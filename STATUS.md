@@ -15,7 +15,7 @@ _Last updated: 2026-11-29_
     built on the pragmatist base.
   - Then an adversarial review by 5 critics (coverage, consistency, feasibility, red team, overbuild): 89 findings,
     all adjudicated and applied (`docs/design-history/`).
-  - Result: spec **v1.1**, split across the topic docs, with **113 logged decisions** (D-01 to D-113). D-101 to D-107 record the 2026-11-29 answers on subscription use and company policy; D-108 to D-112 make it an open-source, self-hostable product (MIT, instance config outside the repo, public-alpha phase P1b).
+  - Result: spec **v1.1**, split across the topic docs, with **118 logged decisions** (D-01 to D-118). D-101 to D-107 record the 2026-11-29 answers on subscription use and company policy; D-108 to D-112 make it an open-source, self-hostable product (MIT, instance config outside the repo, public-alpha phase P1b).
 - **Execution-plane revision (2026-11-29, D-87 to D-97):** this follows the owner's clarified model, "a lead agent on each project, and regular agents that can work on ultracode depending on the task, thus spawning subagents".
   - A mission is now **one Claude Code session**. Its mode (`code` / `deepcode` / `ultracode`) is a configuration profile, and Claude Code spawns its own subagents and workflows.
   - We no longer build `spawn_worker`, our ultracode orchestrator or a subagent catalogue.
@@ -100,7 +100,7 @@ Defaults apply until answered.
 | ~~Q2~~ | ~~Telegram for personal content~~ | **Moot after D-113**: Telegram may carry everything; PWA cockpit from M3 |
 | Q3 | Plan-limit share for system-initiated work, and your plan tier (Max or higher assumed) | Autonomous work stops at 50% of the estimated window (D-104) |
 | Q4 | VPS provider/region | EU, Hetzner-class, 8 vCPU / 16 GB for MVP–P1, resized to 32 GB for P2 |
-| Q5 | P1 personal sources | Gmail + Calendar + GitHub, read-only |
+| ~~Q5~~ | ~~P1 sources~~ | **Answered → D-114/D-117**: Slack (internal app, owner installs), Google Meet transcripts (owner enables transcription), Calendar, GitHub |
 | ~~Q6~~ | ~~Vertex for Gemini~~ | **Moot after D-113**: the plain Gemini API is fine |
 | Q7 | First real project for a Project Lead | Your most-discussed personal repo |
 | ~~Q8~~ | ~~Early Lead on a real repo~~ | **Default now** (M2) after D-113 |

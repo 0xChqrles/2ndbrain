@@ -169,6 +169,24 @@ Each milestone ends in a demo on the VPS and lists the security properties that 
 | **M3 attention & mobile cockpit** | notifier (windows, focus modes, interrupt cap, `deliver()`); daily brief with commitments both ways; **PWA cockpit** (readable threads, reply, approvals, push); revocation and `/pause` | untrusted text can't interrupt; at most 3 interrupts a day | S-focus, S-async, S-halt, R8, R9 |
 | **M4 ops (MVP done)** | systemd unit, deploy script, off-box backups and weekly restore test, alerts and heartbeat, memory export round-trip, correction and deletion, halt drill, nightly live run | supervision ≤ 1 h/week | §15.4 minus the confidentiality items |
 
+### 15.7 Real sources and the owner's daily workflow (D-114–D-118) — amends §15.6 and §16
+
+- **M1:** the first real source becomes **Slack, read-only**, once the app is installed (D-114). GitHub follows.
+- **P1 becomes "Daily driver: Slack, Meet, Calendar, GitHub":**
+  - Slack in and out, with outbound capture and the commitment ledger;
+  - **copy-mode reply cards** with a permalink (D-115);
+  - the **standup message** (D-116);
+  - Calendar sync and the daily agenda;
+  - **Meet transcript import and meeting summaries** (D-117, moved from P5);
+  - the GitHub read-only source;
+  - the Writer on a Gemini API key (D-118).
+- **P4** shrinks to "more work sources" (mail, other tools). **P5** keeps only non-Meet capture, Codex/ACP and remote workers.
+- **The owner's target day** (acceptance narrative for P1 + P2 + M3):
+  1. Morning in the app: overnight mission reports first, then CoS cards with a summary, a link to the original, a draft (copy) and suggested missions (approve). Then today's agenda and meeting briefs.
+  2. Daytime: discuss with a Lead while missions run; CoS cards arrive only when they're worth an interruption.
+  3. After each Meet: a summary card with proposed decisions and actions.
+  4. Evening: `/standup` → edit → approve → posted to Slack.
+
 ## 16. Roadmap after the MVP (each phase useful on its own)
 
 | Phase | Duration (focused) | Delivers | Useful because | Exit criteria |

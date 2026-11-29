@@ -8,6 +8,8 @@
 
 ## 11. Cockpit, UX and notification policy
 
+> **Amended 2026-11-30 (D-113, threat-model reset):** no pointer-only mode; Telegram may carry full content and normal formatting. The mobile surface is the PWA cockpit from M3 (a native wrapper later), plus Remote Control for Lead sessions from M2.
+
 ### 11.1 Surfaces by phase — D-28
 
 | Surface | MVP | P1 | P3 | P4 (work instance) |

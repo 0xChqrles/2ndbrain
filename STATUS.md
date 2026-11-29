@@ -2,7 +2,7 @@
 
 _Last updated: 2026-11-29_
 
-## Phase: architecture complete (spec v1.1) → next: M0 walking skeleton
+## Phase: architecture complete (spec v1.1 + D-113 threat-model reset) → next: M0 walking skeleton
 
 ### Done
 
@@ -15,7 +15,7 @@ _Last updated: 2026-11-29_
     built on the pragmatist base.
   - Then an adversarial review by 5 critics (coverage, consistency, feasibility, red team, overbuild): 89 findings,
     all adjudicated and applied (`docs/design-history/`).
-  - Result: spec **v1.1**, split across the topic docs, with **112 logged decisions** (D-01 to D-112). D-101 to D-107 record the 2026-11-29 answers on subscription use and company policy; D-108 to D-112 make it an open-source, self-hostable product (MIT, instance config outside the repo, public-alpha phase P1b).
+  - Result: spec **v1.1**, split across the topic docs, with **113 logged decisions** (D-01 to D-113). D-101 to D-107 record the 2026-11-29 answers on subscription use and company policy; D-108 to D-112 make it an open-source, self-hostable product (MIT, instance config outside the repo, public-alpha phase P1b).
 - **Execution-plane revision (2026-11-29, D-87 to D-97):** this follows the owner's clarified model, "a lead agent on each project, and regular agents that can work on ultracode depending on the task, thus spawning subagents".
   - A mission is now **one Claude Code session**. Its mode (`code` / `deepcode` / `ultracode`) is a configuration profile, and Claude Code spawns its own subagents and workflows.
   - We no longer build `spawn_worker`, our ultracode orchestrator or a subagent catalogue.
@@ -43,10 +43,10 @@ _Last updated: 2026-11-29_
 
 | | |
 |---|---|
-| MVP size | ≈ 11k LOC TypeScript, ≈ 43 focused days |
-| Elapsed at 2–3 days/week | ≈ 17 weeks; first end-to-end demo (M0) ≈ 4 weeks in |
-| Thinking-partner Lead usable | M3 on the synthetic project; on one real personal repo also at M3 if Q8 = yes (otherwise P1) |
-| Real personal data allowed | only after M4 is green |
+| MVP size (after D-113) | ≈ 20–25 focused days solo-equivalent; ≈ 1–2 weeks with Claude Code implementing (ROADMAP §15.6) [ASSUMPTION] |
+| Elapsed | ≈ 1–2 weeks to M0 with Claude implementing; MVP (M4) ≈ 2–3 weeks [ASSUMPTION] |
+| Thinking-partner Lead usable | M2, on a real repo, also from the phone via Remote Control |
+| Real data allowed | from M0 (D-113: the VPS is trusted; confidentiality is not a design goal) |
 | Model spend | **Anthropic: the owner's subscription** through the unmodified Claude Code binary (D-101). Cash cost is the flat plan fee, a small Gemini/Vertex bill for the Writer, and the VPS. Budgets limit *plan-window usage*, not dollars (D-104) |
 | P2 (task agents) | still ~4–5 wk, now including ultracode (saves the ~1–2 wk P5 carried for our own orchestrator) |
 | Mission caps (default/max) | Become token caps on the subscription (D-104), converted from: code $10/$25, deepcode $30/$60, ultracode $80/$150 with Sonnet workflow agents. Measured locally: all-Opus workflows cost $2–43 per run, so all-Opus ultracode is likely $40–170 per mission |
@@ -97,14 +97,14 @@ Defaults apply until answered.
 | # | Question | Default |
 |---|---|---|
 | ~~Q1~~ | ~~Company policy~~ | **Answered → D-106** (supportive; mostly open source) |
-| Q2 | Telegram as primary cockpit for personal content | Yes for personal, pointer-only for work |
+| ~~Q2~~ | ~~Telegram for personal content~~ | **Moot after D-113**: Telegram may carry everything; PWA cockpit from M3 |
 | Q3 | Plan-limit share for system-initiated work, and your plan tier (Max or higher assumed) | Autonomous work stops at 50% of the estimated window (D-104) |
 | Q4 | VPS provider/region | EU, Hetzner-class, 8 vCPU / 16 GB for MVP–P1, resized to 32 GB for P2 |
 | Q5 | P1 personal sources | Gmail + Calendar + GitHub, read-only |
-| Q6 | GCP project with Vertex AI for Gemini on real data | Writer falls back to Sonnet without it |
+| ~~Q6~~ | ~~Vertex for Gemini~~ | **Moot after D-113**: the plain Gemini API is fine |
 | Q7 | First real project for a Project Lead | Your most-discussed personal repo |
-| Q8 | Early read-only Lead on one personal repo at M3 | Yes, if the repo can go to Anthropic's API |
-| Q9 | FIDO2 security key for high-risk approvals | Yes |
+| ~~Q8~~ | ~~Early Lead on a real repo~~ | **Default now** (M2) after D-113 |
+| ~~Q9~~ | ~~FIDO2 key~~ | **Moot after D-113** |
 | Q10 | Accept that in-mission multi-agent work is Claude Code only (lock-in) | Yes; other engines fall back to deepcode plus N handles |
 | Q11 | Consent to calibrate usage from your local Claude Code transcripts (paid API spikes are moot after D-101) | No transcript reading until you say yes |
 | Q12 | Approve missions and amends from Telegram up to the mode's default cap (ultracode $80), egress `none`/`registries`, inside a $200/7-day allowance | Yes (CLI above that) |

@@ -32,6 +32,8 @@ Value **compounds through a learning loop**:
 
 ### 1.2 Principles (each one is testable)
 
+> **Amended 2026-11-30 (D-113, threat-model reset):** P2 and P3 now mean enforcement of *actions* below the LLM (gate, approvals, budgets), not confidentiality. P11 (physically separate domains) is dropped.
+
 | # | Principle | How it is enforced |
 |---|---|---|
 | P1 | **Attention is the scarcest resource.** Silence is the default. Interruptions are rare and rule-based. | Deterministic notifier (§11). LLMs only *suggest* tiers. P0 needs a rule match. Cap of 3 interrupts a day. Decision windows. |
@@ -107,6 +109,8 @@ The Python-versus-TypeScript tension is resolved for TypeScript:
 ---
 
 ## 3. System overview and deployment model
+
+> **Amended 2026-11-30 (D-113, threat-model reset):** the trust-split process model below (separate gate, llmproxy, orch, runner, cockpit and connector units with per-unit OS users, sockets and `--network none`) is superseded. The deployment is **one `pao` service plus Postgres**. Claude Code sessions run as an unprivileged `pao-agent` user with no access to pao's credentials, config or DB: Leads on a read-only checkout with normal network, task agents in one container per mission with normal network. There is one instance; `domain` is only a routing and briefing tag. The text below stays as design history where it doesn't conflict.
 
 ### 3.1 Component diagram (single VPS, MVP → v1)
 

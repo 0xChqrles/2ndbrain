@@ -26,7 +26,7 @@ their in-process checks are guardrails, not boundaries. 2ndbrain starts from the
 | | 2ndbrain |
 |---|---|
 | **Enforcement below the LLM** | Every side effect is a typed action, checked by deterministic code. Approvals bind to the *exact* action hash, are single-use and expire. Agents can't grant themselves anything |
-| **Reasoning holds no secrets** | Agent processes and Claude Code containers have no credentials, no database and no network. A model proxy and a gateway hold the keys |
+| **Agents can't act on their own** | Claude Code sessions run as an unprivileged user with no access to the credentials that send, push or merge. Only the gate holds those, and it acts only on approved actions |
 | **Attention first** | Silence by default. Notifications fit in 3 lines (what, why, recommendation). Decisions are batched into windows, and untrusted text can never trigger an interrupt |
 | **Memory you own** | Postgres plus git: typed claims (fact, preference, assumption, proposed, confirmed decision) with provenance, time and access control. Portable, never vendor-locked |
 | **Claude Code as the engine** | Leads and task agents run the unmodified Claude Code on **your own subscription**. In ultracode mode, Claude Code spawns its own subagents, inside a sandboxed clone with a budget |
@@ -57,11 +57,11 @@ the unmodified Claude Code binary), their own Telegram bot and their own sources
 
 ## The design in one breath
 
-One TypeScript codebase on one Postgres, run as a few systemd units **split by trust, not by feature**:
+One TypeScript service (`pao`) on one Postgres, plus Claude Code sessions:
 
-- the processes that hold secrets (`pao-gate`, `pao-llmproxy`) never run LLM reasoning;
-- the processes that reason (`pao-runner`, Claude Code containers) hold no secrets, no database access and no
-  network;
+- the `pao` service holds the credentials, and its gate module is the only code path that acts externally;
+- Claude Code sessions (Leads, task agents) run as an unprivileged user without access to those credentials, with one
+  container per mission;
 - agents are definitions plus rows, woken by events, with context assembled per activation;
 - every side effect is a typed action, evaluated by deterministic code and approved by the owner against the
   exact action hash, once, before it expires;

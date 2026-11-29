@@ -8,6 +8,8 @@
 
 ## 8. Memory architecture
 
+> **Amended 2026-11-30 (D-113, threat-model reset):** provenance, epistemic status, the temporal model, correction, deletion and export stay (they are about quality and portability). Access labels, compartments, RLS-as-confidentiality, the retention matrix, encryption and the key hierarchy are dropped.
+
 ### 8.1 Layers mapped to stores
 
 | Brief layer | Canonical store |

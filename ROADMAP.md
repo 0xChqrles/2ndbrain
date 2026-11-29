@@ -157,6 +157,18 @@ Each milestone ends in a demo on the VPS and lists the security properties that 
 
 ---
 
+### 15.6 Simplified milestones after the threat-model reset (D-113) — supersede §15.5
+
+§15.5 is kept for history. These milestones replace it, and the GitHub milestones follow them. Real data may be used from M0. Effort [ASSUMPTION]: about 20–25 focused days solo-equivalent, or about 1–2 weeks with Claude Code implementing.
+
+| Milestone | Builds | Must hold | Demo |
+|---|---|---|---|
+| **M0 walking skeleton** | Spikes: subscription token through the metering proxy (passthrough) and its rate-limit signals; one live Lead consult; Telegram topics. One `pao` service + Postgres: schema subset; gate module (typed actions, deny-by-default policy, approvals bound to the action hash, single-use, expiring; outbox; audit); metering proxy (plan-limit budgets, halt); orch (normalize, route, `deadline.ts`, case states, forced consult); step agents (Q-reader, `cos.case`, Writer) on Claude Code / Gemini; the Lead as Claude Code under the `pao-agent` user on a read-only checkout, with MCP tools to pao; Telegram card with Approve/Reject; `pao sim`; `/halt`; minimal `pao trace` | the gate is the only side-effect path; Claude Code sessions can't read pao's credentials; approvals are exact, single-use and expiring; budgets and halt work | the main flow (§15.1) approved from the phone |
+| **M1 correct under failure** | replay harness; kill -9 crash points → exactly-once; dedup and idempotency keys; approval expiry, invalidation by newer messages, bundle rules, text-yes binding; `github.issue.create` with reconcile; audit under concurrency. **First real read-only source** (GitHub) can be connected | exactly-once side effects | S-crash, S-stale, R2, R3 |
+| **M2 memory & Lead partner** | claims with provenance, epistemic status and time; FTS retrieval; Writer containment (no new facts or commitments); harness contract test (planted repo hooks and settings stay inert); `pao chat`, `pao attach`, recap cards, mode cards; **Remote Control for Lead sessions**; Lead on a real repo | speculation is never silently promoted; drafts add no commitments | S-chat, S-own, R4, R5 |
+| **M3 attention & mobile cockpit** | notifier (windows, focus modes, interrupt cap, `deliver()`); daily brief with commitments both ways; **PWA cockpit** (readable threads, reply, approvals, push); revocation and `/pause` | untrusted text can't interrupt; at most 3 interrupts a day | S-focus, S-async, S-halt, R8, R9 |
+| **M4 ops (MVP done)** | systemd unit, deploy script, off-box backups and weekly restore test, alerts and heartbeat, memory export round-trip, correction and deletion, halt drill, nightly live run | supervision ≤ 1 h/week | §15.4 minus the confidentiality items |
+
 ## 16. Roadmap after the MVP (each phase useful on its own)
 
 | Phase | Duration (focused) | Delivers | Useful because | Exit criteria |

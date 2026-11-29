@@ -14,7 +14,7 @@ Architecture phase; implementation starts with milestone M0 (`ROADMAP.md` §15.5
   `docs/founding-brief.md` wins on conflict. If code must deviate from the spec, update the spec and add a decision
   (`D-xx`) in the same change. Never let them drift silently.
 - **Security invariants are non-negotiable** (`ARCHITECTURE.md` §13.2, `SECURITY.md` §9 and §14). In particular:
-  - processes that run LLM reasoning never get secrets, DB access or network;
+  - Claude Code sessions never get access to pao's credentials, config or DB (D-113);
   - every side effect goes through the gate as a typed action;
   - approvals bind to exact hashes and are single-use;
   - no reasoning process has a write path to policy, grants, sources, agent definitions or control flags.

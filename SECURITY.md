@@ -8,6 +8,8 @@
 
 ## 9. Action Gateway, permissions and approvals
 
+> **Amended 2026-11-30 (D-113, threat-model reset):** everything here that protects *actions* stays: the typed registry, deny-by-default, exact single-use expiring approvals, the outbox, at-most-once, budgets, the kill switch, audit, and agents unable to self-escalate. Confidentiality machinery is dropped: labels, compartments, `recipients_cleared`, the exfil and provenance floors, FIDO2 step-up (high-risk actions are confirmed in the app or the CLI instead), per-domain provider allowlists, and pointer-only Telegram.
+
 ### 9.1 Action registry and risk tiers (code, reviewed like code) — D-18
 
 ```ts
@@ -378,6 +380,8 @@ See the §4.2 table. The dynamic part: when the session label's integrity is `un
 ---
 
 ## 14. Security threat model summary and controls
+
+> **Amended 2026-11-30 (D-113, threat-model reset):** the VPS is trusted and data confidentiality is out of scope. The live threats are agents taking unapproved or wrong actions (error, overeagerness, prompt injection), cost and plan-limit exhaustion, and failures. Threats that are only about data leaving (exfiltration, provider retention, Telegram as a processor, root compromise) are accepted.
 
 ### 14.1 Assets, adversaries, trust boundaries
 

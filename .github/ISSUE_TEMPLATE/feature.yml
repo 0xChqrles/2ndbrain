@@ -1,0 +1,11 @@
+name: Feature / idea
+description: Propose a capability or change to the spec
+labels: [type/feature]
+body:
+  - type: textarea
+    id: problem
+    attributes: { label: Problem, description: "What costs you attention or time today?" }
+    validations: { required: true }
+  - type: textarea
+    id: proposal
+    attributes: { label: Proposal, description: "Which spec sections (§) or decisions (D-xx) does it touch?" }

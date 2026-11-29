@@ -1,0 +1,277 @@
+# Memory architecture
+
+> Organizational memory: layers, canonical homes, schema, epistemic status, temporal model, retrieval, ACLs, deletion, evals.
+>
+> Spec status: **FINAL v1.1 (post-review)**. Section numbers (§) are global across the spec documents; a reference like "§9.4" lives in the file listed in the map at the bottom of this page. `docs/founding-brief.md` wins on any conflict. Evidence tags (`[R:<report>]`, `[ASSUMPTION]`, `[UNVERIFIED]`, `[graft:<proposal> §n]`) are defined at the top of [ARCHITECTURE.md](ARCHITECTURE.md).
+
+---
+
+## 8. Memory architecture
+
+### 8.1 Layers mapped to stores
+
+| Brief layer | Canonical store |
+|---|---|
+| Personal (preferences, style, goals) | `claims` (kind `preference`, `directive`) + `knowledge/personal/owner.md` and style cards (git, owner-confirmed) |
+| Project (architecture, requirements, decisions) | **git** dossier `knowledge/projects/<p>/{LEAD.md, decisions/ (ADRs), open-questions.md, people.md, glossary.md}` + `claims` (decision, fact) linked to ADRs |
+| Operational (tasks, missions, approvals, commitments) | relational tables. Commitments are also claims, for retrieval. **There is no separate tasks table (D-62):** a task is a `commitments` row (`side='me'` for the owner, `side='them'` for another person), a `cases` row (work the CoS is doing) or a `missions` row (work an agent is doing). `pao tasks` and the brief show their union. "Delegate" means: to an agent, a consult or a `mission.propose`; to a person, an outbound message plus a `side='them'` commitment with a reply watcher |
+| Episodic (conversations, meetings, events) | `raw_inbound` (encrypted) + `events` + `messages`. Raw history is always retrievable; claims are an index over it, not a replacement |
+| Semantic (concepts, research, documents) | `claims` (fact) + `doc_chunks` (`knowledge/research/`; from P1 also repo docs `README*`, `docs/**` and documents ingested with `pao ingest doc <file|url>`, each with `project_id`, `doc_rev` provenance and `retention_days`). A Drive/Docs read-only connector is deferred to P4/P5 (company docs need the policy gate first) |
+| Procedural (workflows, skills) | **git**: `knowledge/procedures/*.md`, and for harness agents Claude Code `skills/<name>/SKILL.md` mounted read-only. New skills arrive only through owner-merged PRs [graft:contrarian §7.1] |
+
+### 8.2 Canonical homes (git vs DB) — D-16
+
+| Artifact | Canonical | Write path |
+|---|---|---|
+| Events, messages, transcripts | DB | pipeline |
+| Claims, evidence, transitions | DB | agents propose; only the gate confirms |
+| Operational state | DB | orch and gate |
+| ADRs, RFCs, specs, dossiers, owner card, style cards, procedures | **git** `/srv/pao/knowledge` | agents use `doc.propose` (P1), which makes the gate write branch `proposals/<id>` with a sidecar label; the owner approves the merge. Dossier edits whose label is `owner`/`system` integrity and whose compartments do not exceed the target file's are batched into **one brief line**: "Runtime dossier: 3 edits (+41/−7) · [Review] [Merge all]" [graft:contrarian §7.6]. Edits with an untrusted label are **never batchable**: they carry an `external content` badge and need per-hunk review in the CLI (web cockpit from P3); an edit that widens the file's compartments is a declassification (R3). Merged untrusted hunks are recorded in the sidecar and rendered fenced `<untrusted>` in L1 (SEC-03) |
+| Agent definitions, policy, routing, models, mode cards, notify defaults, **security-relevant owner settings** (`telegram_allowed_domains`, Telegram content ceiling) | **git** `/srv/pao/system` (`system/policy/floors.yaml`) | owner commits and deploys; no agent write path |
+| Owner-tunable **attention** settings (interrupt senders, interrupt rules, after-hours list, focus schedule, decision windows, learned notify rules) | DB `owner_settings`, `interrupt_rules`, `notify_rules` | gate only, on an owner-authenticated command (§11.4); the key allowlist is attention-only |
+| Style learning (P1, D-78) | style cards keyed by `(lang, register, relationship_class)` in git; exemplar pool = opted-in owner outbound events | exemplars are retrieved deterministically (same recipient, then relationship class, then lang/register; ranked by recency and length similarity). A weekly `style.refresh` step diffs `approved_edited` drafts against the sent text, proposes style-card edits via `doc.propose`, and adds owner-edited finals to the exemplar pool. Metric: edit distance of approved drafts (should fall), next to the monthly blind A/B |
+| Embeddings, `/view` renders, Markdown exports | cache | rebuildable |
+
+### 8.3 Core tables (DDL sketch)
+
+```sql
+CREATE TABLE entities (id uuid PRIMARY KEY DEFAULT uuidv7(),
+  kind text NOT NULL CHECK (kind IN ('person','project','channel','repo','org')),
+  name text NOT NULL, domain text NOT NULL, status text NOT NULL DEFAULT 'active', attrs jsonb NOT NULL DEFAULT '{}',
+  merged_into uuid);
+CREATE TABLE entity_aliases (entity_id uuid REFERENCES entities, alias_kind text, value text, PRIMARY KEY (alias_kind, value));
+CREATE TABLE compartments (id text PRIMARY KEY, kind text NOT NULL,
+  member_src text NOT NULL CHECK (member_src IN ('source_membership','thread_participants','owner_curated','none')),
+  audience text NOT NULL DEFAULT 'members' CHECK (audience IN ('members','world')),   -- 'world' = public repo
+  synced_at timestamptz);
+CREATE TABLE compartment_members (compartment_id text REFERENCES compartments, entity_id uuid REFERENCES entities,
+  status text NOT NULL CHECK (status IN ('confirmed','pending')), added_by uuid, since timestamptz NOT NULL,
+  confirmed_by_action uuid, PRIMARY KEY (compartment_id, entity_id));          -- SEC-12: pending is never cleared
+
+CREATE TABLE claims (
+  id uuid PRIMARY KEY DEFAULT uuidv7(), lineage_id uuid NOT NULL,
+  kind text NOT NULL CHECK (kind IN ('fact','preference','directive','assumption','decision','commitment',
+                                     'request','question','risk','procedure','learning','note')),
+  status text NOT NULL CHECK (status IN ('observed','inferred','proposed','confirmed','rejected','superseded','retracted')),
+  text text NOT NULL, subject_id uuid REFERENCES entities, predicate text, object jsonb,
+  attrs jsonb NOT NULL DEFAULT '{}',                       -- due_at, owner_side, counterparty_id, ...
+  valid tstzrange NOT NULL DEFAULT tstzrange(now(), NULL),          -- world time
+  recorded tstzrange NOT NULL DEFAULT tstzrange(now(), NULL),       -- belief time
+  supersedes uuid REFERENCES claims,
+  origin text NOT NULL CHECK (origin IN ('owner','owner_confirmed','system','agent','untrusted')),  -- computed by code
+  clean_chain boolean NOT NULL,                            -- no untrusted evidence and creating session not untrusted
+  created_session uuid NOT NULL, author text NOT NULL,     -- agent id | 'owner' | 'rule:<id>'
+  confirmed_by_action uuid,                                -- approval/confirm action that confirmed it
+  confidence real, salience real NOT NULL DEFAULT 0.5,
+  freshness text NOT NULL DEFAULT 'fresh' CHECK (freshness IN ('fresh','due','stale_suspect','stale')),
+  review_after timestamptz, last_verified_at timestamptz, use_count int NOT NULL DEFAULT 0,
+  domain text NOT NULL, project_id uuid REFERENCES entities, compartments text[] NOT NULL, sensitivity smallint NOT NULL,
+  tsv tsvector GENERATED ALWAYS AS (to_tsvector('simple', unaccent_imm(text))) STORED,
+  embedding halfvec(1024), embedding_model text,           -- NULL until P1 eval says otherwise
+  UNIQUE (lineage_id, recorded WITHOUT OVERLAPS));         -- needs btree_gist; recorded bounds use clock_timestamp(),
+                                                           -- and claim_transition refuses a supersession that would
+                                                           -- produce an empty range (PG18 rejects empty ranges here)
+
+CREATE TABLE claim_evidence (claim_id uuid REFERENCES claims ON DELETE CASCADE,
+  event_id uuid REFERENCES events ON DELETE CASCADE, message_id uuid, doc_path text, doc_rev text,
+  quote text, relation text NOT NULL DEFAULT 'supports' CHECK (relation IN ('supports','contradicts')),
+  CHECK (event_id IS NOT NULL OR message_id IS NOT NULL OR doc_path IS NOT NULL));
+
+CREATE TABLE claim_transitions (id bigserial PRIMARY KEY, claim_id uuid REFERENCES claims,
+  from_status text, to_status text NOT NULL, actor text NOT NULL, action_id uuid, reason text,
+  at timestamptz NOT NULL DEFAULT now());
+
+CREATE TABLE claim_anchors (                               -- P1: code anchors (anti-rot)
+  claim_id uuid REFERENCES claims ON DELETE CASCADE, repo text, path text, symbol text,
+  line_range int4range, commit_sha text NOT NULL, span_hash bytea NOT NULL, PRIMARY KEY (claim_id, repo, path));
+
+CREATE TABLE commitments (id uuid PRIMARY KEY DEFAULT uuidv7(), claim_id uuid REFERENCES claims,
+  side text NOT NULL CHECK (side IN ('me','them')), counterparty_id uuid REFERENCES entities,
+  text text NOT NULL, due_at timestamptz, dated boolean NOT NULL,
+  status text NOT NULL CHECK (status IN ('open','done','dropped','overdue')),
+  followup_at timestamptz, last_nudged_at timestamptz, thread_key text,      -- thread_key: reply watcher for side='them'
+  case_id uuid, mission_id uuid, source_event uuid REFERENCES events,
+  domain text NOT NULL, project_id uuid, compartments text[] NOT NULL, sensitivity smallint NOT NULL);
+
+CREATE TABLE doc_chunks (id uuid PRIMARY KEY DEFAULT uuidv7(), path text, rev text, heading text, text text,
+  domain text NOT NULL, project_id uuid, compartments text[] NOT NULL, sensitivity smallint NOT NULL,
+  label_integrity text NOT NULL, retention_days int, tsv tsvector, embedding halfvec(1024));
+
+CREATE TABLE session_reads (session_id uuid, item_kind text, item_ref text,   -- uuid, or doc:/code: path@rev
+  served_at timestamptz DEFAULT now(),
+  PRIMARY KEY (session_id, item_kind, item_ref));         -- = memory_access_log; drives labels, citations, evals
+
+CREATE TABLE memory_grants (session_id uuid REFERENCES sessions, compartment text NOT NULL,
+  PRIMARY KEY (session_id, compartment));                 -- written by pao_gate at open_session (§8.7 rule)
+
+CREATE TABLE content_specs (id uuid PRIMARY KEY DEFAULT uuidv7(), session_id uuid NOT NULL, case_id uuid,
+  spec jsonb NOT NULL, spec_hash bytea NOT NULL, commitments jsonb NOT NULL,   -- gate-parsed ContentSpec
+  label_integrity text NOT NULL, label_compartments text[] NOT NULL, label_sensitivity smallint NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now());         -- written by pao_gate
+
+CREATE TABLE brief_items (id uuid PRIMARY KEY DEFAULT uuidv7(), kind text NOT NULL,   -- fyi | unrouted | implicit_ask
+  ref_kind text, ref_id uuid, line text NOT NULL,                                     --   | sensitive | forgotten | ...
+  domain text NOT NULL, project_id uuid, compartments text[] NOT NULL, sensitivity smallint NOT NULL,
+  label_integrity text NOT NULL, brief_date date, created_at timestamptz NOT NULL DEFAULT now());   -- written by pao_orch
+
+CREATE TABLE notify_rules (id uuid PRIMARY KEY DEFAULT uuidv7(), match jsonb NOT NULL,            -- P1, learned
+  set_tier text NOT NULL, created_by_action uuid NOT NULL, created_at timestamptz NOT NULL DEFAULT now());  -- pao_gate
+
+CREATE TABLE context_packs (id uuid PRIMARY KEY DEFAULT uuidv7(), mission_id uuid, manifest jsonb NOT NULL,
+  rendered_sha text NOT NULL, label jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now());  -- P2, pao_gate
+
+CREATE TABLE feedback (id uuid PRIMARY KEY DEFAULT uuidv7(),
+  target_type text NOT NULL CHECK (target_type IN ('notification','proposal','action','draft','claim',
+                                                    'consult_reply','turn','triage','silent_sample')),
+  target_id uuid NOT NULL,
+  signal text NOT NULL CHECK (signal IN ('approved_unmodified','approved_edited','rejected','expired','ignored',
+       'thumbs_up','thumbs_down','not_needed','should_be_later','should_be_never','should_be_sooner',
+       'correction','regret','reverted','silent_ok','silent_miss')),
+  detail jsonb, explicit boolean NOT NULL, at timestamptz NOT NULL DEFAULT now());
+
+CREATE TABLE precedents (id uuid PRIMARY KEY DEFAULT uuidv7(),                       -- P1
+  agent_role text NOT NULL, situation_digest jsonb NOT NULL,   -- STRUCTURED: sender, project, kind, tier... (no raw untrusted text)
+  system_did jsonb NOT NULL, owner_wanted jsonb NOT NULL, source_feedback uuid[] NOT NULL,
+  project_id uuid, person_id uuid, weight real NOT NULL DEFAULT 1.0, created_at timestamptz DEFAULT now());
+CREATE TABLE review_queue (claim_id uuid PRIMARY KEY REFERENCES claims, reason text NOT NULL, priority real NOT NULL,
+  enqueued_at timestamptz DEFAULT now());                  -- P1: ≤ 5 items/day surfaced
+CREATE TABLE decision_journal (claim_id uuid PRIMARY KEY REFERENCES claims, options jsonb, owner_leaning text,
+  owner_prediction text, owner_confidence real, review_at date, retro jsonb);             -- P1 record, P3 retros
+```
+
+**Precedent poisoning fix** (security judge). Precedents store a **structured digest**: sender ID, project, kind, tier, action class and owner edit stats. They never store the raw untrusted text. A precedent therefore cannot re-inject an attacker's prose into future prompts (D-22).
+
+### 8.4 Epistemic status rules (enforced in SQL, not prompts) — D-21
+
+- `claims.status` changes only through `claim_transition(claim_id, to_status, action_id, reason)`, and claims are created only through `claim_insert(...)`; both are `SECURITY DEFINER` functions that read the actor from `current_user` and enforce the limits below.
+- **`observed`** (owner-authored evidence) may be created **only by `pao_orch` dispatch**, where code has verified the author against owner aliases through provider-authenticated fields (§7.4). Agent-session writes (through the gate's `memory.propose`) may create only `inferred` and `proposed`; an agent can never assert owner authorship. Both may transition only their own proposals to `superseded`. (This departs from REQUIREMENTS ME-4, which allowed agents only `proposed`/`assumption`: agents may also write `inferred`, recorded as D-67.)
+- **Only `pao_gate` may set `confirmed`, `rejected` or `retracted`**, and only as the executor of an owner action:
+  - `memory.confirm` from a card, a brief tap or a recap tap (subject to the bulk exclusions in §5.7);
+  - the post-execution hook of an approved proposal, for its **bound claims**. Bound claims are **computed by the gate**, not listed by the agent: only claims of kind `commitment` whose text the gate derived from the `commitments[]` of this proposal's ContentSpec. Directives, corrections and every other kind are never bound. Each bound claim is rendered as its own line on the card, so `rendered_hash` covers it. **Approving a send confirms its bound commitment** at zero extra cost [graft:contrarian §7.3] (D-58).
+- **Origin is computed by code (D-67).** Ordering, most to least trusted: `owner > owner_confirmed > system > agent > untrusted`. Event origins map as `owner → owner`, `system → system`, `owner_approved → agent` (its text was LLM-drafted, even though the owner approved it), `external → untrusted`. For a new claim, origin is the least-trusted origin among its evidence, lowered to `untrusted` if the creating session's integrity is `untrusted`. A capture is `owner` only when every quote is a substring of an owner-authored turn (D-21), and for `pao attach` owner turns are those recorded host-side (§5.6).
+- **Untrusted-origin claims** (including bound commitments, whose evidence includes the external request) are never confirmed in place. Confirmation creates a new claim with `origin=owner_confirmed` that supersedes the old one and keeps its evidence. Because the evidence is untrusted, `clean_chain=false` [graft:pragmatist §7.3]. Such claims are rendered in L2 fenced, as `<untrusted confirmed_by_owner="…">`, not as plain confirmed context (SEC-16).
+- **Core-memory purity:** L0 (owner card, directives) accepts only `status=confirmed AND origin IN ('owner') AND clean_chain`. Other confirmed claims appear in L2 retrieval with their citations, never as standing context [graft:security §7.3]. L1 dossiers keep merged untrusted hunks fenced (§8.2).
+- **Directives and notify rules proposed by an agent** need an explicit, **non-batched** owner confirmation, in their own card [graft:security judge]; from Telegram, an L0 write takes effect after 24 h (§5.7).
+- **Memory never feeds policy.** No gate code path reads claims to make an authorization decision. Policy reads only git policy, `owner_settings` and grants.
+
+### 8.5 Temporal model, conflicts, consolidation, anti-rot
+
+- **Time:** `valid` (world time) plus `recorded` (belief time), with `WITHOUT OVERLAPS` per lineage [R:memory]. "As of T" is `recorded @> T`. Supersession closes `recorded` and never overwrites.
+- **Conflicts (P1):** a nightly SQL job looks for the same `(subject, predicate)` single-valued slot with overlapping `valid` periods and different objects. Hits go to the brief and the review queue, never to interrupts. An LLM is used only for semantic near-duplicate *suggestions* [R:memory].
+- **Code anchors (P1):** claims about code must carry anchors. On every mirror sync, a deterministic job recomputes span hashes. On a mismatch the claim becomes `stale_suspect` and is rendered with a warning, and a cheap re-verify Lead step refreshes it or proposes a supersession [graft:intelligence §7.4].
+- **Review horizons (P1):** `review_after` is set per kind (status-fact 21 d, fact 120 d, preference 180 d, assumption 30 d, decision only on contradiction or anchor change, commitment at `due_at`). The review queue is **capped at 5 items a day**, ranked by `salience × use_count × uncertainty`. Unreviewed items stay `proposed` and are rendered as such. They block nothing [graft:intelligence §7.4].
+- **Consolidation (P3):** a weekly job per project drafts one dossier-refresh diff ("4 changes [Approve] [Diff]"). It proposes and never promotes.
+
+### 8.6 Retrieval
+
+- **MVP:**
+  1. Structured filter by entity, project and kind.
+  2. `websearch_to_tsquery('simple', unaccent(q))` ranked by `ts_rank_cd`, plus `pg_trgm` on entity names, over `claims ∪ events ∪ doc_chunks`.
+  3. Score = `rank × status_boost (confirmed 1.0, observed 0.9, inferred 0.6, proposed 0.5) × recency_decay (30-day half-life; none for decisions, preferences and directives) × freshness_penalty`.
+  4. Top 20, then the relevance threshold.
+- **Harness agents** also grep `/view` and `/repo` themselves. Agentic search is very strong on code.
+- **P1, only if the retrieval eval shows FTS misses against the raw-history baseline:** a `pao-embed` sidecar (`llama-server --embedding`, Qwen3-Embedding-0.6B or Harrier-oss-v1-0.6b, chosen on our EN/FR eval), `halfvec` with HNSW and iterative scans, and RRF fusion [R:memory, R:models] (D-17).
+- All agent retrieval runs inside the gate under `SET LOCAL ROLE pao_agent_ro` and `SET LOCAL pao.session = <id>`. RLS keys on the session's grants, and every hit is written to `session_reads`.
+
+### 8.7 ACL enforcement
+
+```sql
+-- one policy per table (events, claims, doc_chunks, commitments, messages, brief_items) for role pao_agent_ro
+-- (FORCE RLS); every one of these tables carries domain, project_id, compartments, sensitivity. The `kind`
+-- predicate exists only on claims.
+CREATE POLICY agent_read ON claims FOR SELECT TO pao_agent_ro USING (
+  domain = ANY (session_domains())
+  AND (project_id IS NULL OR project_id = ANY (session_projects()))
+  AND sensitivity <= session_max_sensitivity()
+  AND (session_kinds() IS NULL OR kind = ANY (session_kinds()))
+  AND compartments <@ session_granted_compartments());   -- = memory_grants rows for this session
+-- session_*() read sessions/memory_grants for current_setting('pao.session'); only pao_gate can SET it
+-- because only pao_gate holds the pao_agent_ro membership.
+```
+
+**Grant derivation (F03).** At `open_session` the gate turns the agent's `memory_scope` into `memory_grants` rows:
+- `project:<p>` for every scoped project;
+- `chan:<id>` for every channel mapped to a scoped project in `routing_rules`;
+- `dm:<x>` only when `memory_scope.dm` lists `x` (an explicit grant, owner-committed in git);
+- `org:people` when `org` includes `people`;
+- `secret:*` never.
+
+Resulting sets for the MVP: **CoS** = `{project:runtime, chan:runtime, org:people}` (no DM grants in the synthetic scenario); **pl:runtime** = `{project:runtime, chan:runtime, org:people}`. Items whose compartments include anything outside the set are invisible.
+
+- **Writer and checker:** no DB access at all. The CoS passes exactly the ContentSpec, the style card, exemplars and the thread excerpt.
+- **EMs:** a frozen context pack only, with no memory search.
+- **Zero-tolerance tests:** for every agent and every seeded item it must not see, no read path returns the item.
+
+### 8.8 Correction, deletion, retention, portability
+
+- **Correction:** a superseding claim. The correction count goes up on the lineage. `session_reads` finds the runs that surfaced the bad claim, and a retrieval regression case is written automatically [graft:intelligence §7.4].
+- **`pao forget <event|claim|source|person>`** (R3):
+  - hard-deletes raw and normalized events (cascade);
+  - retracts claims whose only support was the erased item and wipes their text, **including superseded versions in the lineage**;
+  - cascades over a `content_refs(store, row_ref, event_id|claim_id)` index, written whenever derived text is stored, to wipe or redact `messages`, rolling summaries, `proposals` (`what/why/recommend/details_md`), `actions.params` text, `agent_messages.body`, `content_specs`, `brief_items`, `doc_chunks` and `runs.output`/`context_manifest`;
+  - re-renders views; for dossier lines that cite the item, opens a removal PR and then rewrites the local knowledge-repo history (`git filter-repo` for that path) on approval; the off-box copy is an encrypted bundle, so its horizon is the backup horizon;
+  - deletes delivered Telegram bot messages that carried the content via `deleteMessage` where Telegram still allows it (48 h for bot messages in groups), and records the residue;
+  - destroys the per-source DEK when a whole source is erased.
+
+  The audit log keeps IDs and hashes only. The backup erasure horizon is the 30-day restic retention, which is documented.
+- **Retention:** `sources.retention_days`. A nightly job erases expired raw content. Owner-confirmed claims survive with an `evidence_expired` marker.
+- **Retention matrix (C-12; must be complete before real data, milestone M4).** Every store has a row: store → retention → erasure method.
+
+| Store | Retention | Erasure |
+|---|---|---|
+| `raw_inbound` | `sources.retention_days` | row delete + DEK destroy (whole source) |
+| `events`, `claims` (all versions), `claim_evidence` | per source / until forgotten | cascade via `forget` |
+| `messages`, thread summaries | 365 d (git policy `retention.yaml`) | TTL job + `content_refs` cascade |
+| `runs.output`, `context_manifest` | 90 d (manifests keep ids only after that) | TTL job |
+| `proposals`, `actions.params`, `agent_messages.body`, `content_specs`, `brief_items` | 180 d (ids and hashes kept) | TTL job + `content_refs` cascade |
+| `doc_chunks` | follows the source document | rebuilt from git or source |
+| `/session` SDK volumes | 14 d | volume delete |
+| llmproxy cassettes | **live recording only in domain `synthetic`**; never for `personal`/`work` | n/a |
+| journald / pino logs | 30 d; **content-free** (ids, hashes, counts), enforced by a lint and a test that scans log output | journald vacuum |
+| Telegram delivered messages | outside our control | best-effort `deleteMessage`; documented residue |
+| knowledge and system repos | git history | `filter-repo` on forget; off-box only as encrypted bundles |
+| backups | 30 d restic | restic forget/prune |
+
+The erased-resurrection eval scans every store in this table.
+- **Key hierarchy (C-13).** A per-domain KEK is held only by the gate (`systemd-creds`); its recovery copy is sealed to the owner's age key off-box and is never in any backup. Each source has a DEK pair: connectors hold only the public half and seal payloads (sealed box), so they can encrypt but not decrypt; the private half is stored wrapped by the KEK. Only the gate unwraps, to hand bytes to `pao-normalize`. Destroying a source's wrapped DEK makes its raw rows in every backup unreadable. The weekly restore test also checks that a backup is unreadable without the off-box key.
+- **Portability:**
+  - `pao export --jsonl` of claims, evidence, entities, decisions and commitments, with a **CI round-trip re-import into an empty DB** [graft:intelligence §7.7];
+  - a nightly read-only Markdown projection `knowledge/generated/`;
+  - embeddings tagged `model@revision` and disposable.
+
+### 8.9 Memory evals (first-class)
+
+| Suite | Metric | Gate |
+|---|---|---|
+| retrieval (60 → 200 Q→expected refs, EN/FR, by category) | recall@k against a **raw-history RAG baseline** [R:memory] | regression > 5 pts blocks deploy |
+| ACL leak matrix | leaks | **0 tolerated** |
+| erased resurrection | erased content returned by any tool, index or file, scanning every store in the §8.8 retention matrix | **0** |
+| untrusted in L0 | untrusted-lineage claims in L0 or the dossier without an owner merge | **0** |
+| extraction (60 planted items in the MVP → 200 in P1; ≥ 20% implicit asks, plus undated and them-side commitments, EN/FR) | precision/recall per type, implicit-ask recall reported separately, date and owner accuracy, quote validity | hallucinated quote = 0 |
+| corrections → regression cases | auto-grown | must stay green |
+
+---
+
+## Spec section map
+
+| § | Section | File |
+|---|---|---|
+| 1 | Thesis and key principles | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| 2 | Stack and languages (decided) | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| 3 | System overview and deployment model | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| 4 | Agents catalogue | [ORGANIZATION.md](ORGANIZATION.md) |
+| 5 | Agent runtime and context assembly; how the owner talks to any agent | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| 6 | Inter-agent protocol | [ORGANIZATION.md](ORGANIZATION.md) |
+| 7 | Ingestion and routing pipeline | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| 8 | Memory architecture | [MEMORY.md](MEMORY.md) |
+| 9 | Action Gateway, permissions and approvals | [SECURITY.md](SECURITY.md) |
+| 10 | Execution plane (Phase 2+) | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| 11 | Cockpit, UX and notification policy | [INTERFACE.md](INTERFACE.md) |
+| 12 | Model routing per role | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| 13 | Observability, testing (replay and evals), operations | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| 14 | Security threat model summary and controls | [SECURITY.md](SECURITY.md) |
+| 15 | MVP definition | [ROADMAP.md](ROADMAP.md) |
+| 16 | Roadmap after the MVP (each phase useful on its own) | [ROADMAP.md](ROADMAP.md) |
+| 17 | Risks and unknowns register | [ROADMAP.md](ROADMAP.md) |
+| 18 | Decision log | [DECISIONS.md](DECISIONS.md) |
+| 19 | Questions for the owner | [DECISIONS.md](DECISIONS.md) |

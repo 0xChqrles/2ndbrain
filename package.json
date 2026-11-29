@@ -1,0 +1,21 @@
+{
+  "name": "2ndbrain",
+  "private": true,
+  "type": "module",
+  "description": "2ndbrain: a self-hosted, security-first Personal Agent OS (Chief of Staff, Project Leads, Claude Code task agents)",
+  "packageManager": "pnpm@12.20.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "pnpm -r run build",
+    "typecheck": "pnpm -r run typecheck",
+    "test": "pnpm -r run test",
+    "lint": "pnpm -r run lint"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/0xChqrles/2ndbrain.git"
+  }
+}

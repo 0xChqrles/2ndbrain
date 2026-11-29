@@ -1,0 +1,22 @@
+// DB pool (stub). One pool per process, connected as that unit's own role (§3.2, SECURITY.md §9.2 grants).
+// The runner must never import this module: the dependency-boundary test (test/boundaries.test.ts) fails
+// if src/runner reaches `postgres`, directly or through src/core.
+
+import postgres from 'postgres';
+
+export type DbRole = 'pao_gate' | 'pao_llm' | 'pao_orch' | 'pao_cockpit' | 'pao_conn' | 'pao_deploy';
+export type Sql = postgres.Sql;
+
+export interface PoolOptions {
+  url: string;
+  role: DbRole;
+  max?: number;
+}
+
+export function createPool({ url, role, max = 5 }: PoolOptions): Sql {
+  return postgres(url, {
+    max,
+    onnotice: () => {}, // NOTICE text can carry content; never log it (§13.1)
+    connection: { application_name: `pao/${role}` },
+  });
+}

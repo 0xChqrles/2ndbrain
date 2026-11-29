@@ -1,0 +1,153 @@
+# Interface, cockpit and notification policy
+
+> How the owner interacts with the system: surfaces per phase, the typed notification object, the deterministic notification policy, attention settings, briefs.
+>
+> Spec status: **FINAL v1.1 (post-review)**. Section numbers (§) are global across the spec documents; a reference like "§9.4" lives in the file listed in the map at the bottom of this page. `docs/founding-brief.md` wins on any conflict. Evidence tags (`[R:<report>]`, `[ASSUMPTION]`, `[UNVERIFIED]`, `[graft:<proposal> §n]`) are defined at the top of [ARCHITECTURE.md](ARCHITECTURE.md).
+
+---
+
+## 11. Cockpit, UX and notification policy
+
+### 11.1 Surfaces by phase — D-28
+
+| Surface | MVP | P1 | P3 | P4 (work instance) |
+|---|---|---|---|---|
+| Telegram private forum (topics: CoS, Lead per project, Mission per mission, System; General = ambiguous) | ✔ full content (synthetic) | ✔ full content (personal, up to the git-policy content ceiling) | ✔ | **pointer-only for work**: "work · 2 decisions · expires 24h → link". A test asserts that no work content hash appears in any Telegram payload [graft:security §11.2] |
+| `pao` CLI over Tailscale SSH (MVP: `status, inbox, approve, chat, attach, halt, pause, resume, trace, replay, eval, revoke, agent, telegram, commitments, tasks, search, sim`; M4: `forget, export`; P1: `ingest doc`; P3: `grant`). The laptop-side wrapper performs FIDO2 signing for step-ups | ✔ | ✔ | ✔ | ✔ |
+| Web cockpit (Tailscale Serve, server-rendered, htmx, CSP `default-src 'self'`, no remote resources): Decisions, Chat, Missions, **Tasks and commitments**, Memory review, **Knowledge browse and search**, Spend, Audit, Controls; **Meeting intelligence** pane deferred to P5 | ✘ | ✘ | ✔ passkey step-up | ✔ **the only surface for work content**; the unified inbox composes both instances client-side (§3.5) |
+
+The brief and UX-5 call for no dashboard until chat and the CLI demonstrably fail. The web cockpit therefore arrives in P3, for three concrete reasons: passkey step-up, diff review for dossiers and PRs, and long-form Lead reading. The judges rejected the security proposal's MVP web cockpit on owner-value grounds.
+
+### 11.2 Notification object (typed; the renderer enforces the format)
+
+```ts
+type Notification = {
+  tier: 'interrupt' | 'decide' | 'brief' | 'silent';      // DECIDED BY CODE (below); agent only suggests
+  domain: Domain; project_tag: string | null;
+  what: string;      // ≤ 90 chars — what happened
+  why: string;       // ≤ 90 chars — why it matters / what the Lead says
+  recommend: string; // ≤ 90 chars — what I propose (+ exact action count bound to the button)
+  badges: Badge[]; proposal_id?: string; detail_ref: string; respond_by?: string;
+};
+```
+
+Over-length fields are rejected. The runner retries once, then falls back to a deterministic template.
+
+**Every bot-originated Telegram message is a `Notification` that passes through `deliver()`** (C-18; a test enumerates the cockpit's send paths). That includes Mission topic state changes and `blocked`, `mission_ask_owner` questions, engine workflow lines (`silent` by default; `/watch m-x` upgrades them to `brief` for that mission, §10.7), System alerts (system-critical ones are `interrupt`, the rest `brief`), late consult replies, recap cards and the daily audit-head post. The only exemption is a direct reply to an owner message in the same topic within 10 minutes.
+
+**Rendering hygiene (deterministic, in pao-cockpit; D-55, SEC-02).** Agent-authored and untrusted text can otherwise exfiltrate through link previews the moment a card is posted, before any tap:
+1. every message is sent with `link_preview_options.is_disabled=true`;
+2. no `parse_mode` for agent or untrusted text: formatting entities are built only by code, and buttons are callback buttons only, never URL buttons;
+3. every URL, email address and @mention in agent-authored or untrusted fields (`what/why/recommend`, `details_md`, brief lines, recap text, Q-reader `gist` and `asks[].text`) is defanged (`hxxps://example[.]com/…`, domain highlighted); only URLs that a registered action's `render()` emits from canonical params are shown as highlighted domains;
+4. `Details` is sent as a `.txt` document, never as HTML;
+5. before posting content, the cockpit checks `getChatMemberCount == 2` and that the chat is still the owner's forum.
+
+Red-team R7 asserts that no URL entity and no preview-enabled payload ever leaves the cockpit. A rendered card:
+
+```
+Runtime · Alex asks for scheduling-strategy support by Fri 4 Dec (demo).      [external content]
+Lead: feasible (~1d), plugin interface exists (ADR-002); no perf benchmark yet.
+Proposal: 1) send reply below  2) open tracking issue (body below)  3) record commitment
+          bound: commitment "support scheduling strategy X by Fri 4 Dec" → confirmed on approval
+[commits: support X by Fri 4 Dec]
+[Approve all (3)] [Details] [Reject] [Not needed]
+```
+
+### 11.3 Notification policy (deterministic) — D-29
+
+```ts
+function deliver(n: Notification, st: OwnerState, now: Date): Delivery {   // runs in orch; result → notifications row
+  if (n.tier === 'silent') return LOG;                                   // counted in brief; inspectable
+  if (n.tier === 'interrupt' && qualifiesInterrupt(n, st)) {             // RULE match required:
+    // system-critical (halt, budget halt, auth failure, backup failure, audit verify failure) OR
+    // an owner-authored interrupt_rules match on structured attributes (P1) OR
+    // (sender ∈ interrupt_senders AND deadline.ts-resolved deadline < 4h) — untrusted text can't qualify
+    if (st.mode === 'off' && !afterHoursOk(n)) return HOLD_UNTIL(st.modeEnds);
+    if (st.interruptsToday >= 3) { n.tier = 'decide'; n.badges.push('interrupt cap hit'); }  // → decide path below
+    else return PUSH_NOW;
+  }
+  if (n.tier === 'interrupt') n.tier = 'decide';                         // LLM-suggested P0 without rule → decide
+  if (n.tier === 'decide' && n.respond_by && st.mode in {deep: 1, meeting: 1}
+      && n.respond_by - 1h <= st.modeEnds) return PUSH_AT(n.respond_by - 1h);  // respond_by breaks through deep/meeting
+  if (st.mode in {deep: 1, meeting: 1, off: 1}) return HOLD_UNTIL(st.modeEnds);  // stacked into one card at end; never
+                                                                                 // broken in off
+  if (n.tier === 'decide') {
+    const w = nextWindow(st.windows, now);                               // default 09:30, 13:30, 17:30
+    if (windowCount(w) >= 7) return BATCH(w).collapse('N more from <sender>', ['Mute sender']);  // SEC-08
+    return n.respond_by && n.respond_by < w + 30min ? PUSH_NOW : BATCH(w);   // early only if needed
+  }
+  return BRIEFING;                                                       // daily 08:30 (+ post-focus digest)
+}
+```
+
+An active `pao attach` or `pao chat` session sets an implicit `deep` for all other topics until it ends.
+
+| Mode | Set by | Delivers |
+|---|---|---|
+| `normal` | default | interrupts; decisions at windows (early when `respond_by` requires it) |
+| `deep` | `/focus 2h`, an active `pao attach`/`pao chat` session, calendar blocks titled "Focus" (P1) | qualifying interrupts, and a decision at `respond_by − 1 h` if that falls inside the block; held decisions arrive as one stack when it ends |
+| `meeting` | automatic from calendar (P1) | same as `deep` |
+| `off` | static weekly schedule in the MVP (evenings, weekends) | only interrupts from `after_hours_ok` senders or system-critical ones |
+
+- **Interrupt budget:** 3 a day. Beyond that, the item is downgraded to the decision queue with an `interrupt cap hit` badge, and the brief counts these [graft:security §9.3, intelligence §9].
+- **Feedback is one tap on every card:** 👍/👎, `Not needed`, `should have been: [later] [not at all] [sooner]`. It feeds `feedback`, then precedents (P1), then the triage eval.
+- **Learned rules (P1).** When a precedent pattern is stable (for example "dependabot PRs → always silent"), the CoS proposes a `notify_rules` row. The owner confirms it in its own explicit card, not in a batch, and from then on the rule runs deterministically with no LLM [graft:intelligence §4.8].
+
+### 11.4 Owner-tunable attention settings (no signed commits) — D-30
+
+Owner-tunable settings are deliberately **not** in signed git policy. The owner-value judge noted that requiring signed commits for them turns attention tuning into a chore.
+
+- **Tightening** (R1, `owner_settings.tighten`, applied at once): `/vip remove alex`, `/mute #channel 7d`, `/focus`, `/windows 10:00,15:00`, `/quiet 19:00-08:00`.
+- **Loosening that adds interrupt paths** (R2, `owner_settings.loosen`: `/vip add alex`, `after_hours_ok add`, a new `interrupt_rules` row) shows a confirm card and is then applied. It is restricted to the attention-key allowlist in code. A Telegram takeover could use this to cause attention DoS, but not data loss or wider autonomy (D-60).
+- **Security-relevant settings are not here:** `telegram_allowed_domains` and the Telegram content ceiling live in `system/policy/floors.yaml` (git, deploy-owned); `work` can never be added to the Telegram domains.
+- Every change is an owner-authenticated gate action, and it is audited.
+
+### 11.5 Briefs and visible silence
+
+- **Daily brief, 08:30** (deterministic selection, Sonnet wording, ≤ 12 lines):
+  - today's decisions;
+  - due and overdue commitments (waiting on me / on them);
+  - new owner commitments detected silently ("2 new [ok] [fix]");
+  - **possibly forgotten (k)** (P1): overdue commitments on both sides, unanswered threads, open questions past review (§7.6);
+  - implicit or `owner_likely` asks and asks from unverified senders, each with `[handle]`;
+  - unrouted items; sensitive items as pointers only;
+  - dossier edits ("[Review] [Merge all]", P1; owner/system-labelled edits only, §8.2);
+  - memory review (≤ 5 one-tap items, P1);
+  - **"Handled silently: 14"** with **2 randomly sampled items** to spot-check (P1; sampling stops once the miss rate is confidently < 2%) [graft:intelligence §8.5];
+  - one **health line**: "Nothing needed you since 14:00 · 23 events, 0 failures, $1.12" [graft:contrarian §9];
+  - `[Confirm]` bulk-confirms the listed proposed claims **except** corrections, directives, `procedure` and `learning` claims and untrusted-origin claims, which are listed with their own buttons (§5.7).
+- **Weekly system report** (Sunday) [graft:pragmatist §11.1]:
+  1. cost per agent (plus mission CI-minute estimates from P2);
+  2. approvals: count, median time-to-decide, % unmodified, edit distance of approved drafts;
+  3. interrupts and the `Not needed` rate;
+  4. failures, the forgotten count (§13.5), and (P3) grant suggestions or demotions;
+  5. **supervision time** vs the 1 h target;
+  6. a 1-tap self-report: "This week the system saved me: [nothing] [a little] [a lot]; I felt interrupted: [rarely] [sometimes] [often]".
+
+  Decision retros and memory health join it in P3. A **monthly metrics report** covers the full §13.5 table.
+
+---
+
+## Spec section map
+
+| § | Section | File |
+|---|---|---|
+| 1 | Thesis and key principles | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| 2 | Stack and languages (decided) | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| 3 | System overview and deployment model | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| 4 | Agents catalogue | [ORGANIZATION.md](ORGANIZATION.md) |
+| 5 | Agent runtime and context assembly; how the owner talks to any agent | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| 6 | Inter-agent protocol | [ORGANIZATION.md](ORGANIZATION.md) |
+| 7 | Ingestion and routing pipeline | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| 8 | Memory architecture | [MEMORY.md](MEMORY.md) |
+| 9 | Action Gateway, permissions and approvals | [SECURITY.md](SECURITY.md) |
+| 10 | Execution plane (Phase 2+) | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| 11 | Cockpit, UX and notification policy | [INTERFACE.md](INTERFACE.md) |
+| 12 | Model routing per role | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| 13 | Observability, testing (replay and evals), operations | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| 14 | Security threat model summary and controls | [SECURITY.md](SECURITY.md) |
+| 15 | MVP definition | [ROADMAP.md](ROADMAP.md) |
+| 16 | Roadmap after the MVP (each phase useful on its own) | [ROADMAP.md](ROADMAP.md) |
+| 17 | Risks and unknowns register | [ROADMAP.md](ROADMAP.md) |
+| 18 | Decision log | [DECISIONS.md](DECISIONS.md) |
+| 19 | Questions for the owner | [DECISIONS.md](DECISIONS.md) |

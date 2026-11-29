@@ -1,0 +1,21 @@
+# Model routes (ARCHITECTURE.md §12). Data, not code: route → primary, fallback, effort, max_tokens,
+# allowed_domains. The llmproxy enforces domain_providers. Automated use is API-key only (D-32).
+# Skeleton: model names are the spec's labels; exact API model ids, efforts and max_tokens are pinned after the
+# M0 spike (b) token profile (ROADMAP.md §15.5). OpenAI routes are wired from P1; until then a route whose
+# fallback is OpenAI has no fallback.
+
+routes:
+  qreader:            {primary: anthropic/haiku-5.5,  fallback: openai/gpt-6-luna,    max_tokens: TODO}
+  cos:                {primary: anthropic/sonnet-5.5, fallback: google/gemini-4-carbon, max_tokens: TODO}
+  lead:               {primary: anthropic/opus-5.5,   fallback: anthropic/sonnet-5.5, effort: high, max_tokens: TODO}
+  lead_quick:         {primary: anthropic/sonnet-5.5, fallback: anthropic/haiku-5.5,  max_tokens: TODO}
+  writer:             {primary: google/gemini-4-hydrogen, fallback: anthropic/sonnet-5.5, max_tokens: TODO}   # real data via Vertex AI only (D-33)
+  writer_high_stakes: {primary: google/gemini-4-neon, fallback: anthropic/sonnet-5.5, max_tokens: TODO}
+  checker:            {rule: vendor_differs_from_writer, if_writer_non_anthropic: anthropic/haiku-5.5, if_writer_anthropic: openai/gpt-6-luna}
+  # P1+: extract_hi, embed · P2: em_claude · P3: second_opinion, critic · P5: em_codex, transcribe · judge (evals)
+
+domain_providers:
+  synthetic: [anthropic, google_ai_studio, google_vertex, openai]
+  personal:  [anthropic, google_vertex, openai]          # no AI Studio for real personal data (D-33)
+  work:      []                                          # filled only from the written company policy (P4)
+excluded_models: { work: [fable-*, mythos-*] }           # Covered Models: 30-day retention, no ZDR

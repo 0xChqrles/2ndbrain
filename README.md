@@ -1,0 +1,100 @@
+# 2ndbrain
+
+**A self-hosted, security-first Personal Agent OS.** Run your own small AI organization on a VPS:
+
+- a **Chief of Staff** that triages your messages and protects your attention;
+- a persistent **Project Lead** per project that acts as a thinking partner and long-term project memory;
+- **task agents** that run Claude Code sessions in `code`, `deepcode` or `ultracode` mode to do the work;
+- a **Writing agent** that drafts in your voice.
+
+Every action with outside effects waits for your one-tap approval.
+
+[![ci](https://github.com/0xChqrles/2ndbrain/actions/workflows/ci.yml/badge.svg)](https://github.com/0xChqrles/2ndbrain/actions/workflows/ci.yml)
+![status](https://img.shields.io/badge/status-pre--alpha-orange)
+[![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
+> **Status: pre-alpha.** The architecture is specified and researched, and the scaffold is in place.
+> Implementation follows the [milestones](https://github.com/0xChqrles/2ndbrain/milestones):
+> M0 → M4 (MVP), then P1b, the public alpha you can install yourself. See [`STATUS.md`](STATUS.md).
+
+## Why another personal agent?
+
+OpenClaw and Hermes Agent proved how much people want an always-on personal agent. Their own security docs say
+their in-process checks are guardrails, not boundaries. 2ndbrain starts from the opposite end
+([full comparison](RESEARCH.md)):
+
+| | 2ndbrain |
+|---|---|
+| **Enforcement below the LLM** | Every side effect is a typed action, checked by deterministic code. Approvals bind to the *exact* action hash, are single-use and expire. Agents can't grant themselves anything |
+| **Reasoning holds no secrets** | Agent processes and Claude Code containers have no credentials, no database and no network. A model proxy and a gateway hold the keys |
+| **Attention first** | Silence by default. Notifications fit in 3 lines (what, why, recommendation). Decisions are batched into windows, and untrusted text can never trigger an interrupt |
+| **Memory you own** | Postgres plus git: typed claims (fact, preference, assumption, proposed, confirmed decision) with provenance, time and access control. Portable, never vendor-locked |
+| **Claude Code as the engine** | Leads and task agents run the unmodified Claude Code on **your own subscription**. In ultracode mode, Claude Code spawns its own subagents, inside a sandboxed clone with a budget |
+| **No marketplace** | Connectors are reviewed code, never runtime downloads |
+
+**Bring your own accounts.** Each person runs their own instance with their own Claude subscription (signed in to
+the unmodified Claude Code binary), their own Telegram bot and their own sources. Nothing is hosted for you.
+
+## Read in this order
+
+| Doc | What it answers |
+|---|---|
+| [`VISION.md`](VISION.md) | Why this exists, the roles, the principles (1 page) |
+| [`STATUS.md`](STATUS.md) | Where we are, what's next, what's blocked on the owner |
+| [`ARCHITECTURE.md`](ARCHITECTURE.md) | How it works: stack, processes, runtime, ingestion, execution plane, models, ops (§1–3, 5, 7, 10, 12, 13) |
+| [`ORGANIZATION.md`](ORGANIZATION.md) | The agents: catalogue, lifecycles, tools, Rule-of-Two profiles, inter-agent protocol (§4, 6) |
+| [`MEMORY.md`](MEMORY.md) | Organizational memory: schema, epistemic status, provenance, time, ACLs, retrieval (§8) |
+| [`SECURITY.md`](SECURITY.md) | Action Gateway, approvals, grants, kill switch, budgets, threat model (§9, 14) |
+| [`INTERFACE.md`](INTERFACE.md) | Cockpit surfaces, notification object and policy, attention settings, briefs (§11) |
+| [`ROADMAP.md`](ROADMAP.md) | MVP scenario, acceptance tests, milestones M0–M4, phases P1–P6, risk register (§15–17) |
+| [`DECISIONS.md`](DECISIONS.md) | Decision log D-01…, traceability to the brief, questions for the owner (§18–19) |
+| [`REQUIREMENTS.md`](REQUIREMENTS.md) | Requirement-ID registry (CoS-1, SEC-2, …) derived from the brief |
+| [`RESEARCH.md`](RESEARCH.md) | Research index, Hermes vs OpenClaw comparison, reuse/reject tables |
+| [`docs/founding-brief.md`](docs/founding-brief.md) | The original founding brief (employer name redacted); **wins on any conflict** |
+| [`docs/research/`](docs/research/) | Eleven evidence-tagged research reports (the three most decision-critical independently fact-checked; `ultracode-execution.md` carries its own adversarial-review addendum), plus `DIGEST.md` |
+| [`docs/spikes/`](docs/spikes/) | Spike reports (S01: harness container topology and the observed Claude Code request inventory) |
+| [`docs/design-history/`](docs/design-history/) | The four competing proposals, the judge panel, the review log |
+
+## The design in one breath
+
+One TypeScript codebase on one Postgres, run as a few systemd units **split by trust, not by feature**:
+
+- the processes that hold secrets (`pao-gate`, `pao-llmproxy`) never run LLM reasoning;
+- the processes that reason (`pao-runner`, Claude Code containers) hold no secrets, no database access and no
+  network;
+- agents are definitions plus rows, woken by events, with context assembled per activation;
+- every side effect is a typed action, evaluated by deterministic code and approved by the owner against the
+  exact action hash, once, before it expires;
+- the core product is the *interruption decision*: what reaches the owner, when, and in what smallest form.
+
+## Development
+
+Contributions are welcome: see [`CONTRIBUTING.md`](CONTRIBUTING.md). Report vulnerabilities privately ([`.github/SECURITY.md`](.github/SECURITY.md)).
+
+
+The code targets **Node 24** (`.nvmrc`) and **pnpm 12** (pinned in `package.json` `packageManager`, via
+corepack). Layout: `pao/` is the one binary (`pao <gate|llmproxy|orch|runner|cockpit|conn|…>`, source in
+`pao/src/<unit>/`, shared code in `pao/src/core/`, SQL in `pao/migrations/`); `agent-image/` is the
+in-container entry; `system/` holds deploy-owned agent, policy, mode and model config; `evals/`,
+`fixtures/synthetic/` and `deploy/systemd/` (drafts) complete it. See `DECISIONS.md` D-86.
+
+Run every check without installing Node 24 on the host:
+
+```sh
+docker run --rm -e COREPACK_ENABLE_DOWNLOAD_PROMPT=0 -v "$PWD":/w -w /w node:24-bookworm \
+  sh -c 'corepack enable && pnpm install --ignore-scripts --frozen-lockfile && pnpm typecheck && pnpm lint && pnpm test && pnpm build'
+```
+
+With Node 24 installed: `corepack enable && pnpm install --frozen-lockfile && pnpm typecheck && pnpm test`.
+Dependency scripts never run (`ignoreScripts` in `pnpm-workspace.yaml` and `.npmrc`). Versions are exact
+pins, and pnpm resolves nothing published less than 14 days ago (`minimumReleaseAge`).
+
+`pnpm test` includes the dependency-boundary test (`pao/test/boundaries.test.ts`): it fails if any unit but the
+runner (`pao/src/{gate,llmproxy,orch,cockpit,conn,cli}`, or `pao/src/core`) reaches an AI or provider SDK, or if
+`pao/src/runner` reaches a database driver, following imports through `pao/src/core`. The migration test runs only when `PAO_TEST_DATABASE_URL`
+points at a throwaway PostgreSQL 18 database with pgvector (for example the `pgvector/pgvector:pg18` image on a
+shared Docker network); otherwise it is skipped.
+
+## License
+
+[MIT](LICENSE)

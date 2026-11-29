@@ -1,0 +1,26 @@
+# DRAFT, not installed, never run. Shape from ARCHITECTURE.md §3.2. Do not deploy as is.
+[Unit]
+Description=pao gate: Action Gateway (TCB; no LLM; send/write credentials)
+After=network-online.target postgresql@18-main.service
+
+[Service]
+Type=simple
+User=pao-gate
+ExecStart=/usr/bin/node /srv/pao/app/pao/dist/main.js gate
+Environment=NODE_ENV=production OTEL_SDK_DISABLED=true
+# Secrets: LoadCredentialEncrypted=<name>:/etc/pao/creds/<unit>-<name>.cred  (sops → systemd-creds, §13.4)
+Restart=on-failure
+
+# Baseline hardening (every unit)
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+SystemCallFilter=@system-service
+MemoryMax=1G
+# Egress to integration APIs only (per-UID nftables pinning is P1 hardening).
+# LoadCredentialEncrypted=db-url:/etc/pao/creds/gate-db-url.cred
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,35 @@
+# dependencies and build output
+node_modules/
+dist/
+*.tsbuildinfo
+coverage/
+
+# secrets and local overrides (never commit; AGENTS.md)
+.env
+.env*
+*.local.*
+secrets/*
+!secrets/*.sops.yaml
+# key material and systemd-creds blobs (age identities, TLS/SSH keys)
+*.pem
+*.key
+*.p12
+*.agekey
+keys.txt
+*.cred
+
+# spike artifacts (code and write-ups under spikes/ and docs/spikes/ are committed; their outputs are not)
+spikes/**/out/
+spikes/**/artifacts/
+spikes/**/tmp/
+spikes/**/*.log
+spikes/**/*.cast
+spikes/**/*.tar
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
+
+# S01 planted-canary fixtures are fake by design and must be committed so the spike reproduces from git
+!spikes/**/fixtures/**

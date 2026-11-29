@@ -1,0 +1,26 @@
+# DRAFT, not installed, never run. Shape from ARCHITECTURE.md §3.2. Do not deploy as is.
+[Unit]
+Description=pao cockpit: Telegram cockpit (no LLM; bot token only)
+After=network-online.target postgresql@18-main.service
+
+[Service]
+Type=simple
+User=pao-ui
+ExecStart=/usr/bin/node /srv/pao/app/pao/dist/main.js cockpit
+Environment=NODE_ENV=production OTEL_SDK_DISABLED=true
+# Secrets: LoadCredentialEncrypted=<name>:/etc/pao/creds/<unit>-<name>.cred  (sops → systemd-creds, §13.4)
+Restart=on-failure
+
+# Baseline hardening (every unit)
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+SystemCallFilter=@system-service
+MemoryMax=512M
+# Egress to the Telegram Bot API only (long-poll, outbound).
+# LoadCredentialEncrypted=telegram-token:/etc/pao/creds/cockpit-telegram-token.cred
+
+[Install]
+WantedBy=multi-user.target

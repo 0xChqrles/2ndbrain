@@ -1,0 +1,12 @@
+# Rule-of-Two role profiles (ORGANIZATION.md §4.2; D-20). A = reads untrusted input, B = private data,
+# C = external effect. A CI lint will reject any profile whose union reaches A ∧ B ∧ C-autonomous.
+# Skeleton only: the lint and the loader do not exist yet.
+
+roles:
+  qreader:      {A: true, B: item_only, C: none}
+  cos:          {A: true, B: true,      C: via_owner_approval}
+  project_lead: {A: true, B: true,      C: none}
+  writer:       {A: true, B: minimal,   C: none}
+  checker:      {A: true, B: false,     C: none}
+  # meeting (P1/P5), em (P2; task agent), research (P3): added with their phases.
+  # Engine-native subagents are not roles (D-87): they run inside an em session and are ⊆ its profile.

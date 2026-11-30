@@ -1,0 +1,194 @@
+// `sbrain attach pl:<project>`: the CLI side of the owner's interactive Lead session (ARCHITECTURE.md §5.6; the
+// harness is src/harness/attach.ts). This process is sbrain: it holds the DB and mints the gate session; the
+// container gets only what claude-cli consults get (the subscription token, the proxy URL, its session token and the
+// MCP URL; D-113). `sbrain serve` must be running: the Lead reaches the metering proxy and the gate MCP endpoint on
+// the addresses serve listens on (serviceAddresses, src/core/config.ts).
+//
+//   attach pl:<project> [--mode <m>] [--remote-control [name]] [--quick] [--keep]
+
+import { mkdir, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import type { InstanceConfig } from '../core/config.js';
+import type { Sql } from '../core/db.js';
+import type { Logger } from '../core/log.js';
+import { gateRegistry } from '../gate/actions.js';
+import { closeSession, isHalted, openSession, type GateDeps } from '../gate/gateway.js';
+import { ATTACH_BUDGET_TOKENS, ATTACH_TTL_SECONDS, attach, remoteControlName, type AttachExitHook, type AttachResult,
+} from '../harness/attach.js';
+import type { ClaudeCliEngine } from '../harness/claude.js';
+import { fetchMirror, mirrorDir, prepareRepo } from '../harness/repo.js';
+import { listProjects } from '../orch/projects.js';
+
+export const ATTACH_USAGE = `usage: sbrain attach pl:<project> [--mode <m>] [--remote-control [name]] [--quick] [--keep]
+  an interactive Claude Code session with the project's Lead, in its container, on a read-only checkout
+  --mode <m>              append the interaction mode card system/modes/<m>.md to the system prompt
+  --remote-control [name] start the session with Remote Control (default name "Lead: <project>")
+  --quick                 Sonnet instead of Opus at high effort
+  --keep                  keep the session directory (the Claude Code transcript) after exit`;
+
+export interface AttachArgs {
+  project: string;
+  mode: string | null;
+  remoteControl: string | null;
+  quick: boolean;
+  keep: boolean;
+}
+
+/** Parses the arguments; a string is a usage error. `--remote-control` takes the next argument as its name unless it is an option or `pl:…`. */
+export function parseAttachArgs(argv: readonly string[]): AttachArgs | string {
+  let target: string | null = null;
+  let mode: string | null = null;
+  let remoteControl: string | null = null;
+  let quick = false;
+  let keep = false;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i] ?? '';
+    if (a === '--mode') {
+      const v = argv[++i];
+      if (v === undefined) return '--mode needs a value';
+      mode = v;
+    } else if (a === '--remote-control' || a === '--rc') {
+      const next = argv[i + 1];
+      remoteControl = next !== undefined && !next.startsWith('-') && !next.startsWith('pl:') ? (i++, next) : '';
+    } else if (a.startsWith('--remote-control=')) {
+      remoteControl = a.slice('--remote-control='.length);
+    } else if (a === '--quick') quick = true;
+    else if (a === '--keep') keep = true;
+    else if (a.startsWith('-')) return `unknown option ${a}`;
+    else if (target === null) target = a;
+    else return `unexpected argument ${a}`;
+  }
+  const m = /^pl:([a-z0-9][a-z0-9_-]{0,31})$/.exec(target ?? '');
+  if (!m?.[1]) return 'attach needs a Lead: pl:<project>';
+  if (mode !== null && !/^[a-z][a-z0-9-]{0,31}$/.test(mode)) return 'invalid mode name';
+  if (remoteControl !== null && remoteControl.length > 100) return 'the Remote Control name is too long';
+  return { project: m[1], mode, remoteControl: remoteControl === '' ? remoteControlName(m[1]) : remoteControl, quick, keep };
+}
+
+/** A mode card's body: the text after its YAML frontmatter (the machine parts are the validator's, §5.7). */
+export function modeCardBody(text: string): string {
+  const m = /^---\r?\n[\s\S]*?\r?\n---\r?\n?/.exec(text);
+  return (m ? text.slice(m[0].length) : text).trim();
+}
+
+export interface AttachCommandDeps {
+  sql: Sql;
+  cfg: InstanceConfig;
+  /** Absolute system dir (modes are read from `<systemDir>/modes/<m>.md`). */
+  systemDir: string;
+  engine: ClaudeCliEngine;
+  mcpUrl: string;
+  haltSentinel?: string;
+  log: Logger;
+  out: (line: string) => void;
+  err: (line: string) => void;
+  /** Built per run with the pool: thread storage and the recap card hang off it (not built yet). */
+  onExit?: AttachExitHook;
+  /** Tests: no terminal, a stand-in docker. */
+  stdio?: 'inherit' | 'ignore';
+  dockerUser?: string | null;
+}
+
+export async function runAttach(args: AttachArgs, d: AttachCommandDeps): Promise<{ code: number; result: AttachResult | null }> {
+  const { sql, log } = d;
+  const agentId = `pl:${args.project}`;
+  const [project] = await listProjects(sql, args.project);
+  if (!project?.repo) {
+    d.err(`no project ${args.project} with a repo (sbrain project add, or sim seed for the synthetic world)`);
+    return { code: 1, result: null };
+  }
+  if (project.lead !== null && project.lead !== agentId) {
+    d.err(`project ${args.project}'s Lead is ${project.lead}, not ${agentId}`);
+    return { code: 1, result: null };
+  }
+  const gate: GateDeps = { registry: gateRegistry(), timeZone: 'UTC', ...(d.haltSentinel ? { haltSentinel: d.haltSentinel } : {}) };
+  if (await isHalted(sql, gate)) {
+    d.err('sbrain is halted (sbrain resume --confirm)');
+    return { code: 1, result: null };
+  }
+  let modeCard: { id: string; body: string } | null = null;
+  if (args.mode !== null) {
+    const text = await readFile(join(d.systemDir, 'modes', `${args.mode}.md`), 'utf8').catch(() => null);
+    if (text === null) {
+      d.err(`no mode card system/modes/${args.mode}.md`);
+      return { code: 64, result: null };
+    }
+    modeCard = { id: args.mode, body: modeCardBody(text) };
+  }
+  if (args.remoteControl !== null) {
+    // Observed on 2.1.332 (scripts/attach-mock-check.ts, --debug-file): "Remote Control is only available when using
+    // Claude via api.anthropic.com. ANTHROPIC_BASE_URL is set … --rc flag ignored." The Lead's base URL is the proxy.
+    d.err('note: Claude Code 2.1.332 ignores --remote-control while ANTHROPIC_BASE_URL points at the metering proxy');
+  }
+  const workDir = join(d.cfg.dataDir, 'attach');
+  await mkdir(workDir, { recursive: true, mode: 0o700 });
+  const mirror = mirrorDir(d.cfg.mirrorsDir, project.repo);
+  const result = await attach({
+    async checkout() {
+      const f = await fetchMirror(mirror, { timeoutMs: 15_000 });
+      if (f.status === 'failed') log.warn('mirror fetch failed; using the mirror as it is', { project: project.id, reason: f.reason ?? null });
+      return prepareRepo({ source: mirror, parentDir: workDir });
+    },
+    async openSession() {
+      const s = await openSession(sql, gate, { agentId, domain: project.domain, originChannel: 'cli', priority: 'owner',
+        ttlSeconds: ATTACH_TTL_SECONDS, budgetTokens: ATTACH_BUDGET_TOKENS });
+      return { sessionId: s.id, token: s.token };
+    },
+    closeSession: (id) => closeSession(sql, id),
+  }, {
+    agentId, engine: d.engine, mcpUrl: d.mcpUrl, workDir, model: args.quick ? 'quick' : 'thorough', modeCard,
+    remoteControl: args.remoteControl, keep: args.keep, log, ...(d.onExit ? { onExit: d.onExit } : {}),
+    ...(d.stdio ? { stdio: d.stdio } : {}), ...(d.dockerUser !== undefined ? { dockerUser: d.dockerUser } : {}),
+  });
+  const owner = result.transcript.turns.filter((t) => t.role === 'owner').length;
+  d.out(`attach ended (exit ${result.exitCode ?? 'signal'}): ${owner} owner turns, ${result.transcript.turns.length - owner} Lead turns`
+    + `; gate session ${result.gateSessionId} closed${result.sessionDir ? `; transcript kept in ${result.sessionDir}` : ''}`);
+  if (result.hookError) d.err(`exit hook failed: ${result.hookError}`);
+  return { code: result.exitCode === 0 && !result.hookError ? 0 : 1, result };
+}
+
+/** `sbrain attach …` from the command line: config, credentials, the pool, a reachability check of serve. */
+export async function runAttachCommand(argv: readonly string[], log: Logger): Promise<number> {
+  const args = parseAttachArgs(argv);
+  if (typeof args === 'string') {
+    process.stderr.write(`${args}\n${ATTACH_USAGE}\n`);
+    return 64;
+  }
+  if (!process.stdin.isTTY || !process.stdout.isTTY) {
+    process.stderr.write('attach needs a terminal (stdin and stdout)\n');
+    return 64;
+  }
+  const { loadInstanceConfig, readCredential, serviceAddresses, systemDirPath } = await import('../core/config.js');
+  const { createPool } = await import('../core/db.js');
+  const { haltSentinelPath } = await import('../halt/sentinel.js');
+  const env = process.env;
+  const cfg = loadInstanceConfig(env);
+  let oauthToken: string | null = await readCredential('claude-oauth-token', cfg, env).catch(() => null);
+  if (!oauthToken && cfg.env === 'dev') oauthToken = env['CLAUDE_CODE_OAUTH_TOKEN'] ?? null;
+  if (!oauthToken) {
+    process.stderr.write('no Claude subscription token (credential claude-oauth-token; CLAUDE_CODE_OAUTH_TOKEN in dev)\n');
+    return 78;
+  }
+  const addr = serviceAddresses(env);
+  for (const url of [addr.proxyUrl, addr.mcpUrl]) {
+    // Any HTTP answer will do (the MCP endpoint says 401 without a token); a refused connection means no serve.
+    const up = await fetch(url, { method: 'POST', signal: AbortSignal.timeout(3_000) }).then(() => true, () => false);
+    if (!up) {
+      process.stderr.write(`sbrain serve is not reachable at ${url} (scripts/dev up)\n`);
+      return 69; // EX_UNAVAILABLE
+    }
+  }
+  const sql = createPool({ url: await readCredential('db-url', cfg, env), role: 'sbrain_deploy', max: 2 });
+  try {
+    const { code } = await runAttach(args, {
+      sql, cfg, systemDir: systemDirPath(cfg), mcpUrl: addr.mcpUrl, haltSentinel: haltSentinelPath(env), log,
+      engine: { kind: 'claude-cli', proxyUrl: addr.proxyUrl, oauthToken,
+        isolation: { kind: 'docker', image: env['SBRAIN_AGENT_IMAGE'] ?? 'sbrain-agent:dev',
+          ...(env['SBRAIN_DOCKER_HOST_GATEWAY'] === '1' ? { addHostGateway: true } : {}) } },
+      out: (l) => process.stdout.write(`${l}\n`), err: (l) => process.stderr.write(`${l}\n`),
+    });
+    return code;
+  } finally {
+    await sql.end({ timeout: 2 });
+  }
+}

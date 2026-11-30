@@ -167,6 +167,8 @@ export async function runDev(argv: readonly string[], log: Logger): Promise<numb
     return main(rest.filter((a) => a === '--connectors'));
   }
   if (cmd === 'run' && rest.length > 0) {
+    // `dev run attach pl:<p>` needs the subscription token (CLAUDE_CODE_OAUTH_TOKEN) like serve does.
+    loadDevSecrets();
     Object.assign(process.env, devEnv(await ensurePostgres(log)));
     const { main } = await import('./main.js');
     return main(rest);

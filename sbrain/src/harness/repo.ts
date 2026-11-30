@@ -6,7 +6,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { chmod, copyFile, lstat, mkdir, mkdtemp, readdir, readlink, rm, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
@@ -144,6 +144,79 @@ export function mirrorDir(root: string, repo: string): string {
   const m = REPO_RE.exec(repo);
   if (!m) throw new Error('invalid repo name');
   return join(root, m[1] ?? '', m[2] ?? '');
+}
+
+/** The default clone URL of a GitHub `owner/name` (public repos; issue #32). */
+export function githubUrl(repo: string): string {
+  if (!REPO_RE.test(repo)) throw new Error('invalid repo name');
+  return `https://github.com/${repo}.git`;
+}
+
+/**
+ * Git for mirrors: never prompts for credentials (a private or missing repo fails instead of hanging), ignores the
+ * user's and the system's git config (no credential helper, no URL rewrite, no hooks path), runs no hook.
+ */
+function mirrorGit(args: readonly string[], timeoutMs: number, dir?: string): Promise<{ stdout: string }> {
+  // With a dir: repository discovery stops there, so a mirror path inside another checkout never reads that one.
+  const env = { ...(dir ? { GIT_CEILING_DIRECTORIES: dirname(resolve(dir)) } : {}), PATH: process.env['PATH'] ?? '/usr/bin:/bin', HOME: process.env['HOME'] ?? '/', GIT_TERMINAL_PROMPT: '0',
+    GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_ASKPASS: '/bin/false', SSH_ASKPASS: '/bin/false' };
+  return run('git', ['-c', 'core.hooksPath=/dev/null', ...args], { env, timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024 });
+}
+
+/** The mirror's `origin` URL, or null: a synthetic mirror (`buildSyntheticRepo`, `sim seed`) has no remote. */
+export async function mirrorOrigin(dir: string): Promise<string | null> {
+  try {
+    const { stdout } = await mirrorGit(['-C', dir, 'config', '--get', 'remote.origin.url'], 10_000, dir);
+    return stdout.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Clones `url` as a bare mirror at `dir` (`git clone --mirror`), or fetches it when `dir` is already a mirror of
+ * that URL. Refuses a `dir` that exists with another origin or none (never clobbers a synthetic mirror).
+ */
+export async function cloneMirror(url: string, dir: string, opts: { timeoutMs?: number } = {}): Promise<{ status: 'cloned' | 'fetched'; head: string }> {
+  if (url.startsWith('-')) throw new Error('invalid url');
+  const timeoutMs = opts.timeoutMs ?? 10 * 60_000;
+  const exists = await lstat(dir).then(() => true, () => false);
+  let status: 'cloned' | 'fetched';
+  if (exists) {
+    const origin = await mirrorOrigin(dir);
+    if (origin !== url) throw new Error(origin === null ? 'the mirror directory exists and is not a mirror' : 'the mirror directory has another origin');
+    await mirrorGit(['-C', dir, 'fetch', '--prune', '--quiet'], timeoutMs, dir);
+    status = 'fetched';
+  } else {
+    await mkdir(join(dir, '..'), { recursive: true });
+    try {
+      await mirrorGit(['clone', '--mirror', '--quiet', '--', url, dir], timeoutMs);
+    } catch (err) {
+      await rm(dir, { recursive: true, force: true });
+      throw err;
+    }
+    status = 'cloned';
+  }
+  const { stdout } = await mirrorGit(['-C', dir, 'rev-parse', '--verify', 'HEAD^{commit}'], 10_000, dir);
+  return { status, head: stdout.trim() };
+}
+
+export type FetchStatus = 'fetched' | 'skipped' | 'failed';
+
+/**
+ * Refreshes a real mirror before a checkout (`git fetch --prune`), with a short timeout. A mirror with no origin (the
+ * synthetic ones) is skipped. Never throws: on failure the caller uses the mirror as it is (`failed`, with a reason
+ * free of URLs and output).
+ */
+export async function fetchMirror(dir: string, opts: { timeoutMs?: number } = {}): Promise<{ status: FetchStatus; reason?: string }> {
+  if ((await mirrorOrigin(dir)) === null) return { status: 'skipped' };
+  try {
+    await mirrorGit(['-C', dir, 'fetch', '--prune', '--quiet'], opts.timeoutMs ?? 20_000, dir);
+    return { status: 'fetched' };
+  } catch (err) {
+    const e = err as { killed?: boolean; code?: unknown; signal?: unknown };
+    return { status: 'failed', reason: e.killed || e.signal === 'SIGKILL' ? 'timeout' : `exit ${String(e.code ?? 'unknown')}` };
+  }
 }
 
 /** Fixture names that can't be committed in this repo as-is (a `.env` is ignored and flagged): renamed when built. */

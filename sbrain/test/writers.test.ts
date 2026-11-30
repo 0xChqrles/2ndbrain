@@ -22,6 +22,8 @@ const OWNER: Readonly<Record<string, string | readonly string[]>> = {
   // Orch (docs/m0-runtime.md): its queue, the pipeline's records, cases, the entity directory and step runs.
   jobs: 'orch/', events: 'orch/', event_stages: 'orch/', cases: 'orch/', case_transitions: 'orch/', entities: 'orch/',
   entity_aliases: 'orch/', runs: 'orch/',
+  // Agent definitions: the synthetic world's seed (orch/world.ts) and `sbrain project add` (orch/projects.ts, #32).
+  agents: 'orch/',
   // The CLI's dev clock (`sbrain sim clock`).
   sim_clock: 'cli/',
   // Memory (M2, §8.4): claims are written only by claim_insert / claim_transition (SQL guard trigger); bound claims

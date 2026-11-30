@@ -1,6 +1,7 @@
 // `sbrain <command>`: the owner/ops CLI (ARCHITECTURE.md §13.1, §13.4). So far: `migrate`, `audit`, `trace`,
-// `telegram login`, `halt`, `resume`, `sim` (the synthetic-world driver, src/cli/sim.ts) and `replay` (the scenario
-// harness, src/cli/replay.ts).
+// `telegram login`, `halt`, `resume`, `sim` (the synthetic-world driver, src/cli/sim.ts), `replay` (the scenario
+// harness, src/cli/replay.ts), `attach` (the owner's Lead session, src/cli/attach.ts) and `project` (real repos,
+// src/cli/project.ts).
 
 import { createLogger } from '../core/log.js';
 import type { EntryMain } from '../core/entry.js';
@@ -33,6 +34,12 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             evidence and history, search like an agent, confirm or reject as the owner (a directive
                             confirmed here takes effect at once), list the directives in standing context (L0)
            dev up|run|env   the local dev loop: Postgres in Docker, migrate, seed, serve (sbrain dev help)
+           attach pl:<project> [--mode <m>] [--remote-control [name]] [--quick] [--keep]   an interactive Claude
+                            Code session with the project's Lead in its container (read-only checkout, the gate's
+                            memory tools); needs a running serve and a terminal
+           project add <name> --repo <owner>/<repo> [--domain personal|work] [--url <git url>]   mirror a real
+                            repo and register the project and its Lead pl:<name>
+           project sync [<name>]   fetch the projects' mirrors
            help`;
 
 export const main: EntryMain = async (argv) => {
@@ -61,6 +68,12 @@ export const main: EntryMain = async (argv) => {
       const { runDev } = await import('./dev.js');
       return runDev(argv.slice(1), log);
     }
+    case 'attach': {
+      const { runAttachCommand } = await import('./attach.js');
+      return runAttachCommand(argv.slice(1), createLogger('attach'));
+    }
+    case 'project':
+      return runProjectCommand(argv.slice(1));
     case 'telegram':
       if (argv[1] === 'login' && argv.length === 2) return runTelegramLogin();
       process.stderr.write(`${USAGE}\n`);
@@ -152,6 +165,24 @@ async function runSimCommand(argv: readonly string[]): Promise<number> {
   try {
     return await runSim(argv, sql, { out: (l) => process.stdout.write(`${l}\n`), err: (l) => process.stderr.write(`${l}\n`),
       env: cfg.env, dataDir: cfg.dataDir, mirrorsDir: cfg.mirrorsDir, signal: stop.signal });
+  } finally {
+    await sql.end();
+  }
+}
+
+async function runProjectCommand(argv: readonly string[]): Promise<number> {
+  const { runProject, PROJECT_USAGE } = await import('./project.js');
+  if (argv.length === 0 || argv[0] === 'help') {
+    process.stdout.write(`${PROJECT_USAGE}\n`);
+    return argv.length === 0 ? 64 : 0;
+  }
+  const { loadInstanceConfig, readCredential, systemDirPath } = await import('../core/config.js');
+  const { createPool } = await import('../core/db.js');
+  const cfg = loadInstanceConfig();
+  const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_deploy', max: 2 });
+  try {
+    return await runProject(argv, sql, { out: (l) => process.stdout.write(`${l}\n`), err: (l) => process.stderr.write(`${l}\n`),
+      mirrorsDir: cfg.mirrorsDir, systemDir: systemDirPath(cfg) });
   } finally {
     await sql.end();
   }

@@ -243,7 +243,7 @@ export const main: EntryMain = async (argv) => {
     return 64;
   }
   const { mkdirSync } = await import('node:fs');
-  const { loadInstanceConfig, readCredential } = await import('./core/config.js');
+  const { loadInstanceConfig, readCredential, serviceAddresses } = await import('./core/config.js');
   const { createPool } = await import('./core/db.js');
   const { haltSentinelPath } = await import('./halt/sentinel.js');
   const { geminiKey } = await import('./llmproxy/main.js');
@@ -268,14 +268,8 @@ export const main: EntryMain = async (argv) => {
     log.error('no Claude subscription token (credential claude-oauth-token; CLAUDE_CODE_OAUTH_TOKEN in dev)');
     return 78;
   }
-  const port = (name: string, dflt: number): number => {
-    const p = Number(env[name] ?? dflt);
-    if (!Number.isInteger(p) || p < 0 || p > 65535) throw new Error(`${name} is not a port`);
-    return p;
-  };
-  const proxyHost = env['SBRAIN_LLMPROXY_HOST'] ?? '127.0.0.1';
-  const proxyPort = port('SBRAIN_LLMPROXY_PORT', 8790);
-  const proxyUrl = `http://${proxyHost === '0.0.0.0' ? '127.0.0.1' : proxyHost}:${proxyPort}`;
+  const addr = serviceAddresses(env); // the same addresses `sbrain attach` connects to
+  const proxyUrl = addr.proxyUrl;
 
   const live = createRoutedEngine({
     anthropic: createClaudeCliEngine({ proxyUrl, oauthToken, command: env['SBRAIN_CLAUDE_BIN'] ?? 'claude' }),
@@ -308,8 +302,8 @@ export const main: EntryMain = async (argv) => {
       leadEngine: { kind: 'claude-cli', proxyUrl, oauthToken,
         isolation: { kind: 'docker', image: env['SBRAIN_AGENT_IMAGE'] ?? 'sbrain-agent:dev',
           ...(env['SBRAIN_DOCKER_HOST_GATEWAY'] === '1' ? { addHostGateway: true } : {}) } },
-      proxy: { host: proxyHost, port: proxyPort, googleApiKey: await geminiKey(env) },
-      mcp: { host: env['SBRAIN_GATE_MCP_HOST'] ?? '127.0.0.1', port: port('SBRAIN_GATE_MCP_PORT', 8791) },
+      proxy: { ...addr.proxy, googleApiKey: await geminiKey(env) },
+      mcp: addr.mcp,
       telegram,
     });
   } catch (err) {

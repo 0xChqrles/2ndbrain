@@ -392,7 +392,7 @@ describe.skipIf(!TEST_DB_URL)('Telegram ingestion (live database)', () => {
     f.chats = [{ chat: ALEX, messages: [msgItem(ALEX, 2, recent)] }];
     const stop = new AbortController();
     const done = runTelegramConnector({ sql: db.sql, sourceId: 'tg-test', api: f, log: silent, signal: stop.signal, dataDir,
-      now: () => NOW, sweepEveryMs: 3_600_000 });
+      now: () => NOW, sweepEveryMs: 3_600_000, minSweepGapMs: 0 });
     await waitFor(async () => (await cursor(historyCursorKey(ALEX.peer))) === '2');
     expect(await cursor(PTS_CURSOR)).not.toBeNull();
 
@@ -405,6 +405,22 @@ describe.skipIf(!TEST_DB_URL)('Telegram ingestion (live database)', () => {
     await done;
     expect(f.disconnected).toBe(1);
     expect(JSON.parse((await cursor(PTS_CURSOR)) ?? 'null')).toMatchObject({ pts: 130 });
+  });
+
+  it('the connector folds a storm of sweep requests into one delayed sweep', async () => {
+    const f = new FakeTelegram();
+    let sweeps = 0;
+    const log: Logger = { ...silent, info(msg) { if (msg === 'telegram sweep') sweeps++; } };
+    const stop = new AbortController();
+    const done = runTelegramConnector({ sql: db.sql, sourceId: 'tg-test', api: f, log, signal: stop.signal, dataDir,
+      now: () => NOW, sweepEveryMs: 3_600_000, minSweepGapMs: 300 });
+    await waitFor(async () => sweeps >= 1);
+    await new Promise((r) => setTimeout(r, 50));
+    for (let i = 0; i < 10; i++) f.live?.gap();
+    await new Promise((r) => setTimeout(r, 500));
+    expect(sweeps).toBe(2);
+    stop.abort();
+    await done;
   });
 
   it('the connector refuses a session of another account, and still disconnects', async () => {

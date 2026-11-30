@@ -175,9 +175,16 @@ export function gramjsTelegramApi(client: TelegramClient): TelegramApi {
     },
 
     onLive(h) {
+      // gramjs re-emits `connected` after every successful keep-alive ping (every ~9 s), not only after a reconnect:
+      // only a transition from broken/disconnected back to connected is a reconnect worth a sweep. onLive runs on a
+      // connected client, so it starts as up.
+      let up = true;
       client.addEventHandler((u: unknown) => {
         if (u instanceof UpdateConnectionState) {
-          if (u.state === UpdateConnectionState.connected) h.connected();
+          if (u.state === UpdateConnectionState.connected) {
+            if (!up) h.connected();
+            up = true;
+          } else up = false;
           return;
         }
         const msg = fromUpdate(u);

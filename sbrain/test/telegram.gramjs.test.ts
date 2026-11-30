@@ -7,10 +7,10 @@
 import { Api, TelegramClient } from 'telegram';
 import { Logger, LogLevel } from 'telegram/extensions/Logger.js';
 import { returnBigInt } from 'telegram/Helpers.js';
-import { MTProtoPlainSender, MTProtoSender } from 'telegram/network/index.js';
+import { MTProtoPlainSender, MTProtoSender, UpdateConnectionState } from 'telegram/network/index.js';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { TelegramMethodBlocked } from '../src/conn/telegram/guard.js';
-import { createTelegramClient, setTelegramMode } from '../src/conn/telegram/mtproto.js';
+import { createTelegramClient, gramjsTelegramApi, setTelegramMode } from '../src/conn/telegram/mtproto.js';
 import { chatOf, mediaInfo, tlToJson } from '../src/conn/telegram/shape.js';
 
 const quiet = new Logger(LogLevel.NONE);
@@ -156,5 +156,21 @@ describe('tlToJson on real gramjs objects', () => {
       broadcast: !megagroup, photo: new Api.ChatPhotoEmpty(), date: 0 });
     expect(chatOf(channel(true))?.kind).toBe('supergroup');
     expect(chatOf(channel(false))).toEqual({ peer: '-1001700000001', kind: 'channel', title: 'Partners' });
+  });
+});
+
+describe('live connection state', () => {
+  it('reports a reconnect only after the connection broke, not on every keep-alive', () => {
+    let handler: ((u: unknown) => void) | null = null;
+    const client = { addEventHandler: (fn: (u: unknown) => void) => { handler = fn; } } as unknown as TelegramClient;
+    let reconnects = 0;
+    gramjsTelegramApi(client).onLive({ items: () => {}, gap: () => {}, connected: () => { reconnects++; } });
+    const emit = (state: number): void => handler?.(new UpdateConnectionState(state));
+    for (let i = 0; i < 5; i++) emit(UpdateConnectionState.connected); // gramjs after each ping
+    expect(reconnects).toBe(0);
+    emit(UpdateConnectionState.broken);
+    emit(UpdateConnectionState.connected);
+    emit(UpdateConnectionState.connected);
+    expect(reconnects).toBe(1);
   });
 });

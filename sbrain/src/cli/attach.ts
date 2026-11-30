@@ -218,7 +218,9 @@ export async function runLeadLogin(argv: readonly string[]): Promise<number> {
   const image = process.env['SBRAIN_AGENT_IMAGE'] ?? 'sbrain-agent:dev';
   const user = process.platform === 'linux' && process.getuid && process.getgid ? ['--user', `${process.getuid()}:${process.getgid()}`] : [];
   const code = await new Promise<number>((resolve) => {
-    const p = spawn('docker', ['run', '--rm', '-it', ...user, '--read-only', '--tmpfs', '/tmp:rw', '--cap-drop', 'ALL',
+    // `-t` only with a real terminal: without one, `claude auth login` prints the sign-in URL and reads the code from
+    // stdin ("Paste code here"), which still works.
+    const p = spawn('docker', ['run', '--rm', process.stdin.isTTY ? '-it' : '-i', ...user, '--read-only', '--tmpfs', '/tmp:rw', '--cap-drop', 'ALL',
       '--security-opt', 'no-new-privileges', '--mount', `type=bind,source=${dir},target=/login`,
       '-e', 'HOME=/login', '-e', 'CLAUDE_CONFIG_DIR=/login', '-e', 'DISABLE_AUTOUPDATER=1', '-w', '/tmp',
       image, 'claude', 'auth', 'login'], { stdio: 'inherit' });

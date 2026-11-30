@@ -55,11 +55,13 @@ export function createStepPorts(engine: StepEngine, opts: StepPortsOptions = {})
         if (rejected.has(key)) throw new StepError('draft_rejected', 'writer: this revision already failed the draft check');
         const r = await writeChecked(engine, { spec: input.spec, thread: input.thread, system: charter('writer'),
           recipient: input.recipient ?? null,
+          ...(input.people !== undefined ? { people: input.people } : {}),
+          ...(input.dates !== undefined ? { dates: input.dates } : {}),
           ...(opts.style ? { style: opts.style(input.spec) } : {}) }, auth(a));
         if (r.ok) return { v: 1, text: r.text };
         if (rejected.size >= REJECTED_MAX) rejected.clear();
         rejected.add(key);
-        const scopes = r.writerFlags.flat().map((f) => f.scope).slice(0, 3);
+        const scopes = r.writerFlags.flat().map((f) => f.scope ?? `${f.kind}: ${f.value}`).slice(0, 3);
         throw new StepError('draft_rejected', `writer: draft check failed twice (${scopes.join('; ')})`);
       },
     },

@@ -109,16 +109,6 @@ export class Registry {
   }
 }
 
-const URL_RE = /\bhttps?:\/\/[^\s<>"')\]]+/gi;
-const EMAIL_RE = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi;
-const MENTION_RE = /(?<![\w@])@[A-Za-z0-9][A-Za-z0-9._-]{0,63}/g;
-
-export function extractUrls(text: string): string[] {
-  return [...new Set(text.match(URL_RE) ?? [])];
-}
-
-export function extractMentions(text: string): string[] {
-  const emails = new Set(text.match(EMAIL_RE) ?? []);
-  const mentions = (text.match(MENTION_RE) ?? []).filter((m) => ![...emails].some((e) => e.includes(m)));
-  return [...new Set([...emails, ...mentions])];
-}
+// The URL / email / @mention extractors live in core/containment.ts so the runner's draft check and the gate's
+// derive() and sink check use the same ones.
+export { extractMentions, extractUrls } from '../core/containment.js';

@@ -23,7 +23,8 @@ afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
 describe('claude-cli launch contract', () => {
   it('the harness and the gate agree on the MCP tool names', () => {
-    expect([...LEAD_MCP_TOOLS].sort()).toEqual([...MCP_TOOLS].sort());
+    // A consult callee holds every gate tool except memory_propose (it proposes claims in its reply, D-170).
+    expect([...LEAD_MCP_TOOLS].sort()).toEqual(MCP_TOOLS.filter((t) => t !== 'memory_propose').sort());
     expect(expectedTools()).toEqual(['Glob', 'Grep', 'Read', 'mcp__sbrain__consult_reply', 'mcp__sbrain__memory_get', 'mcp__sbrain__memory_search']);
   });
 

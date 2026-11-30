@@ -16,6 +16,7 @@ import { z } from 'zod';
 import type { Db, Sql } from '../core/db.js';
 import { actionHash, idemKey, sha256, type JsonObject, type JsonValue } from '../core/hash.js';
 import { ConsultReply, ConsultReplyInput, ConsultRequest } from '../core/protocol.js';
+import { proposeClaimTx } from './claims.js';
 import { audit, isHalted, openSessionTx, type GateDeps } from './gateway.js';
 import { evaluate, type EvalSession, type Evaluated } from './policy.js';
 import { NotSentError, Registry, type ActionSpec } from './registry.js';
@@ -281,7 +282,8 @@ export async function submitConsultReply(sql: Sql, deps: GateDeps, input: { sess
     return { ok: false, reason: 'schema',
       issues: parsed.error.issues.slice(0, 10).map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`) };
   }
-  const reply: ConsultReply = ConsultReply.parse({ ...parsed.data, v: 1, related_work: [] });
+  const { proposed_claims: proposedClaims = [], ...replyInput } = parsed.data;
+  const reply: ConsultReply = ConsultReply.parse({ ...replyInput, v: 1, related_work: [] });
 
   return sql.begin(async (tx): Promise<ConsultReplyResult> => {
     const [session] = await tx<SenderRow[]>`
@@ -320,8 +322,16 @@ export async function submitConsultReply(sql: Sql, deps: GateDeps, input: { sess
       UPDATE agent_messages SET status = 'answered' WHERE id = ${req.id} AND status IN ('open', 'timed_out')`;
     if (updated.count !== 1) throw new Error('consult request changed under lock');
     await recordInternal(tx, session, ev, replyId, now);
+    // The Lead's proposed claims (D-170): `proposed`, origin computed (a Lead mounts a repo, so `untrusted`); one
+    // the gate refuses (a bad quote, a foreign supersession) is dropped without failing the reply.
+    let claims = 0;
+    for (const draft of proposedClaims) {
+      const r = await proposeClaimTx(tx, { sessionId: session.id, draft, viaConsultReply: replyId });
+      if (r.ok) claims++;
+    }
     await audit(tx, { actor: 'gate', event: 'consult.reply', sessionId: session.id, ref: replyId,
-      payload: { request: req.id, verdict: reply.verdict, citations: reply.citations.length, late } });
+      payload: { request: req.id, verdict: reply.verdict, citations: reply.citations.length, late, claims,
+        claims_dropped: proposedClaims.length - claims } });
     return { ok: true, replyId, requestId: req.id, caseId: req.case_id, late };
   });
 }

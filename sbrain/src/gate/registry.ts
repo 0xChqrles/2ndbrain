@@ -35,6 +35,8 @@ export interface ExecuteCtx {
   sql: Db;
   idemKey: Buffer;
   domain: string;
+  /** The action being executed (transactional executors use it for their in-transaction bookkeeping). */
+  actionId?: string;
 }
 
 export interface ExecuteResult {

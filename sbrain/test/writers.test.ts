@@ -24,6 +24,15 @@ const OWNER: Readonly<Record<string, string | readonly string[]>> = {
   entity_aliases: 'orch/', runs: 'orch/',
   // The CLI's dev clock (`sbrain sim clock`).
   sim_clock: 'cli/',
+  // Memory (M2, §8.4): claims are written only by claim_insert / claim_transition (SQL guard trigger); bound claims
+  // and their links by the gate; threads, their messages and recap cards by orch.
+  claims: [], claim_evidence: [], claim_transitions: [], proposal_claims: 'gate/', commitments: 'gate/',
+  threads: 'orch/', messages: 'orch/', recaps: 'orch/',
+};
+
+/** Which src/ directories may call the claim functions with which actor (D-21, D-67). */
+const CLAIM_ACTORS: Readonly<Record<string, string>> = {
+  'orch:dispatch': 'orch/', 'orch:capture': 'orch/', 'gate:agent': 'gate/', 'gate:bound': 'gate/', 'gate:owner': 'gate/',
 };
 
 const WRITE_RE = new RegExp(String.raw`\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+(${Object.keys(OWNER).join('|')})\b`, 'gi');
@@ -46,6 +55,17 @@ describe('writer matrix', () => {
         .map((t) => `${name(f)} writes ${t}`),
     );
     expect(offenders).toEqual([]);
+  });
+
+  it('only the owning module calls claim_insert / claim_transition with its actor', () => {
+    const name = (f: string): string => rel(SRC, [f])[0] ?? f;
+    const CALL_RE = /claim_(?:insert|transition)\(\s*'([a-z]+:[a-z]+)'/g;
+    const offenders = listSourceFiles(SRC).flatMap((f) => [...readFileSync(f, 'utf8').matchAll(CALL_RE)]
+      .map((m) => m[1] ?? '')
+      .filter((actor) => !name(f).startsWith(CLAIM_ACTORS[actor] ?? '\0'))
+      .map((actor) => `${name(f)} uses ${actor}`));
+    expect(offenders).toEqual([]);
+    expect([..."claim_insert('gate:agent', x)".matchAll(CALL_RE)].map((m) => m[1])).toEqual(['gate:agent']);
   });
 
   it('read-only commands write no table at all', () => {

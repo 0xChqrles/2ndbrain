@@ -1,0 +1,104 @@
+// Action registry (SECURITY.md §9.1, D-18): every side effect is a typed action, declared here as code and
+// reviewed like code. Anything not registered is denied (§9.4 step 2).
+
+import type { z } from 'zod';
+import { sha256, type JsonObject, type JsonValue } from '../core/hash.js';
+import type { Sql } from '../core/db.js';
+
+export type Tier = 'R0' | 'R1' | 'R2' | 'R3';
+export const TIER_RANK: Readonly<Record<Tier, number>> = { R0: 0, R1: 1, R2: 2, R3: 3 };
+
+/** How a param relates to the owner's intent. Grants (P3) only match params that are all `determined`. */
+export type Determining = 'determined' | 'free_text' | 'template';
+
+/** Facts code derives from the params, never from agent prose. `recipients` is hashed into action_hash. */
+export interface Derived {
+  recipients: string[];
+  /** A recipient never addressed before: routes to the strong-confirmation floor (§9.1). */
+  newRecipient: boolean;
+  urls: string[];
+  mentions: string[];
+}
+
+export interface DeriveCtx {
+  domain: string;
+  /** Recipients the owner has already addressed (owner outbound or an approved send). */
+  knownRecipients: ReadonlySet<string>;
+}
+
+export interface RenderCtx {
+  timeZone: string; // owner time zone (D-75); changing it changes the card, which then no longer matches
+}
+
+export interface ExecuteCtx {
+  sql: Sql;
+  idemKey: Buffer;
+  domain: string;
+}
+
+export interface ExecuteResult {
+  externalRef: string;
+  result: JsonValue;
+}
+
+/** Thrown by an executor when it knows nothing was sent: the action fails cleanly instead of going `unknown`. */
+export class NotSentError extends Error {
+  override name = 'NotSentError';
+}
+
+export interface ActionSpec<P extends JsonObject = JsonObject> {
+  type: string;
+  version: number;
+  tier: Tier;
+  tags?: readonly string[];
+  schema: z.ZodType<P>;
+  determining: Readonly<Record<keyof P & string, Determining>>;
+  derive(p: P, ctx: DeriveCtx): Derived;
+  /** The exact lines shown to the owner, from canonical params only. */
+  render(p: P, d: Derived, ctx: RenderCtx): string[];
+  /** A policy deny specific to this action (§9.4 step 7), e.g. no executor for this domain. */
+  hardDeny?(p: P, d: Derived, ctx: DeriveCtx): string | null;
+  execute(p: P, ctx: ExecuteCtx): Promise<ExecuteResult>;
+  reconcile?(ctx: ExecuteCtx): Promise<'sent' | 'not_sent' | 'unknown'>;
+}
+
+export class Registry {
+  readonly #specs = new Map<string, ActionSpec>();
+
+  register<P extends JsonObject>(spec: ActionSpec<P>): this {
+    if (!/^[a-z][a-z_]*(\.[a-z][a-z_]*)+$/.test(spec.type)) throw new Error(`invalid action type: ${spec.type}`);
+    if (this.#specs.has(spec.type)) throw new Error(`duplicate action type: ${spec.type}`);
+    if (spec.tags?.includes('money')) throw new Error(`money-moving actions are never registered (C-21): ${spec.type}`);
+    if (!Number.isSafeInteger(spec.version) || spec.version < 1) throw new Error(`invalid version: ${spec.type}`);
+    this.#specs.set(spec.type, spec as unknown as ActionSpec);
+    return this;
+  }
+
+  get(type: string): ActionSpec | undefined {
+    return this.#specs.get(type);
+  }
+
+  types(): string[] {
+    return [...this.#specs.keys()].sort();
+  }
+
+  /** Identifies the policy code in force; recorded on every action. Not hashed into approvals (D-80). */
+  policyRev(): string {
+    const ids = this.types().map((t) => `${t}@${this.#specs.get(t)?.version}:${this.#specs.get(t)?.tier}`);
+    return sha256(ids.join('\n')).toString('hex').slice(0, 16);
+  }
+}
+
+const URL_RE = /\bhttps?:\/\/[^\s<>"')\]]+/gi;
+const EMAIL_RE = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi;
+const MENTION_RE = /(?<![\w@])@[A-Za-z0-9][A-Za-z0-9._-]{0,63}/g;
+
+export function extractUrls(text: string): string[] {
+  return [...new Set(text.match(URL_RE) ?? [])];
+}
+
+export function extractMentions(text: string): string[] {
+  const emails = new Set(text.match(EMAIL_RE) ?? []);
+  const mentions = (text.match(MENTION_RE) ?? []).filter((m) => ![...emails].some((e) => e.includes(m)));
+  return [...new Set([...emails, ...mentions])];
+}

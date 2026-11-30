@@ -1,0 +1,115 @@
+// The M0 action types (issue #6): `chat.send` with the sim executor, and `commitment.record`.
+// Real channels (Slack, Telegram) register their own executors in later milestones.
+
+import { z } from 'zod';
+import { extractMentions, extractUrls, NotSentError, Registry, type ActionSpec } from './registry.js';
+
+const ChannelName = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,79}$/);
+const ThreadKey = z.string().min(1).max(200);
+
+export const ChatSendParams = z.strictObject({
+  channel: ChannelName,
+  thread_key: ThreadKey.nullable(),
+  text: z.string().min(1).max(4000),
+});
+export type ChatSendParams = z.infer<typeof ChatSendParams>;
+
+export const chatSend: ActionSpec<ChatSendParams> = {
+  type: 'chat.send',
+  version: 1,
+  tier: 'R2',
+  schema: ChatSendParams,
+  determining: { channel: 'determined', thread_key: 'determined', text: 'free_text' },
+  derive(p, ctx) {
+    const recipient = `chat:${p.channel}`;
+    return {
+      recipients: [recipient],
+      newRecipient: !ctx.knownRecipients.has(recipient),
+      urls: extractUrls(p.text),
+      mentions: extractMentions(p.text),
+    };
+  },
+  render(p) {
+    return [`Send to #${p.channel}${p.thread_key === null ? '' : ' (in thread)'}:`, quoteBlock(p.text)];
+  },
+  hardDeny(_p, _d, ctx) {
+    // M0 has only the sim executor: a real-domain send has nowhere to go and must not be approvable.
+    return ctx.domain === 'synthetic' ? null : 'no_executor_for_domain';
+  },
+  async execute(p, { sql, idemKey, domain }) {
+    if (domain !== 'synthetic') throw new NotSentError('no executor for domain');
+    const [row] = await sql<{ id: string }[]>`
+      WITH ins AS (
+        INSERT INTO sim_outbox (idem_key, channel, thread_key, text)
+        VALUES (${idemKey}, ${p.channel}, ${p.thread_key}, ${p.text})
+        ON CONFLICT (idem_key) DO NOTHING RETURNING id)
+      SELECT id FROM ins UNION ALL SELECT id FROM sim_outbox WHERE idem_key = ${idemKey} LIMIT 1`;
+    if (!row) throw new Error('sim_outbox insert returned nothing');
+    return { externalRef: `sim:${row.id}`, result: { channel: p.channel } };
+  },
+  async reconcile({ sql, idemKey }) {
+    const rows = await sql`SELECT 1 FROM sim_outbox WHERE idem_key = ${idemKey}`;
+    return rows.length > 0 ? 'sent' : 'not_sent';
+  },
+};
+
+export const CommitmentRecordParams = z.strictObject({
+  side: z.enum(['me', 'them']),
+  text: z.string().min(1).max(500),
+  due_at: z.iso.datetime({ offset: true }).nullable(), // resolved by deadline.ts, never by a model
+  thread_key: ThreadKey.nullable(),
+});
+export type CommitmentRecordParams = z.infer<typeof CommitmentRecordParams>;
+
+export const commitmentRecord: ActionSpec<CommitmentRecordParams> = {
+  type: 'commitment.record',
+  version: 1,
+  tier: 'R0',
+  schema: CommitmentRecordParams,
+  determining: { side: 'determined', text: 'free_text', due_at: 'determined', thread_key: 'determined' },
+  derive() {
+    return { recipients: [], newRecipient: false, urls: [], mentions: [] };
+  },
+  render(p, _d, ctx) {
+    const who = p.side === 'me' ? 'you owe' : 'owed to you';
+    const due = p.due_at === null ? 'no date' : `due ${formatDate(p.due_at, ctx.timeZone)}`;
+    return [`Record commitment (${who}, ${due}):`, quoteBlock(p.text)];
+  },
+  async execute(p, { sql, idemKey, domain }) {
+    const [row] = await sql<{ id: string }[]>`
+      WITH ins AS (
+        INSERT INTO commitments (side, text, due_at, dated, thread_key, domain, idem_key)
+        VALUES (${p.side}, ${p.text}, ${p.due_at}, ${p.due_at !== null}, ${p.thread_key}, ${domain}, ${idemKey})
+        ON CONFLICT (idem_key) DO NOTHING RETURNING id)
+      SELECT id FROM ins UNION ALL SELECT id FROM commitments WHERE idem_key = ${idemKey} LIMIT 1`;
+    if (!row) throw new Error('commitments insert returned nothing');
+    return { externalRef: `commitment:${row.id}`, result: null };
+  },
+};
+
+export function m0Registry(): Registry {
+  return new Registry().register(chatSend).register(commitmentRecord);
+}
+
+/** Free text is shown in full, every line prefixed, so it can't pass for card structure. */
+function quoteBlock(text: string): string {
+  return text
+    .split(/\r\n|\r|\n/)
+    .map((l) => `> ${l}`)
+    .join('\n');
+}
+
+function formatDate(iso: string, timeZone: string): string {
+  const d = new Date(iso);
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone,
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).format(d);
+  return `${parts} (${timeZone})`;
+}

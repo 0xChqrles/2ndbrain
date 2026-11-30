@@ -1,36 +1,38 @@
 // Integration test for the migration runner. Runs only when PAO_TEST_DATABASE_URL points at a throwaway
-// PostgreSQL 18 database with pgvector available (see README "Development"); skipped otherwise.
+// PostgreSQL 18 server with pgvector available (see README "Development"); skipped otherwise.
 
-import { cpSync, mkdtempSync, appendFileSync, rmSync } from 'node:fs';
+import { appendFileSync, cpSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
-import { createPool } from '../src/core/db.js';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MIGRATIONS_DIR, migrate } from '../src/core/migrate.js';
+import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 
-const url = process.env['PAO_TEST_DATABASE_URL'];
-
-describe.skipIf(!url)('migrate (live database)', () => {
-  const sql = createPool({ url: url ?? '', role: 'pao_deploy', max: 2 });
+describe.skipIf(!TEST_DB_URL)('migrate (live database)', () => {
+  let db: FreshDb;
   const tmp = mkdtempSync(join(tmpdir(), 'pao-migrations-'));
+  const all = readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith('.sql')).sort();
+  beforeAll(async () => {
+    db = await freshDb({ migrate: false });
+  });
   afterAll(async () => {
     rmSync(tmp, { recursive: true, force: true });
-    await sql.end();
+    await db.drop();
   });
 
-  it('applies 0001 once, then nothing, even when run concurrently', async () => {
-    const [a, b] = await Promise.all([migrate(sql), migrate(sql)]);
-    expect([...(a ?? []), ...(b ?? [])]).toEqual(['0001_extensions.sql']);
-    expect(await migrate(sql)).toEqual([]);
-    const exts = await sql`SELECT extname FROM pg_extension ORDER BY extname`;
+  it('applies every migration once, then nothing, even when run concurrently', async () => {
+    const [a, b] = await Promise.all([migrate(db.sql), migrate(db.sql)]);
+    expect([...(a ?? []), ...(b ?? [])].sort()).toEqual(all);
+    expect(await migrate(db.sql)).toEqual([]);
+    const exts = await db.sql`SELECT extname FROM pg_extension ORDER BY extname`;
     expect(exts.map((r) => r['extname'])).toEqual(expect.arrayContaining(['btree_gist', 'pg_trgm', 'unaccent', 'vector']));
-    const [v] = await sql`SELECT uuidv7() AS id`; // PG18 builtin (§2.2)
+    const [v] = await db.sql`SELECT uuidv7() AS id`; // PG18 builtin (§2.2)
     expect(String(v?.['id'])).toMatch(/^[0-9a-f-]{36}$/);
   });
 
   it('refuses an applied migration whose text changed', async () => {
     cpSync(MIGRATIONS_DIR, tmp, { recursive: true });
     appendFileSync(join(tmp, '0001_extensions.sql'), '\n-- edited\n');
-    await expect(migrate(sql, tmp)).rejects.toThrow(/was modified/);
+    await expect(migrate(db.sql, tmp)).rejects.toThrow(/was modified/);
   });
 });

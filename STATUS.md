@@ -15,7 +15,7 @@ _Last updated: 2026-11-29_
     built on the pragmatist base.
   - Then an adversarial review by 5 critics (coverage, consistency, feasibility, red team, overbuild): 89 findings,
     all adjudicated and applied (`docs/design-history/`).
-  - Result: spec **v1.1**, split across the topic docs, with **118 logged decisions** (D-01 to D-118). D-101 to D-107 record the 2026-11-29 answers on subscription use and company policy; D-108 to D-112 make it an open-source, self-hostable product (MIT, instance config outside the repo, public-alpha phase P1b).
+  - Result: spec **v1.1**, split across the topic docs, with **119 logged decisions** (D-01 to D-119). D-101 to D-107 record the 2026-11-29 answers on subscription use and company policy; D-108 to D-112 make it an open-source, self-hostable product (MIT, instance config outside the repo, public-alpha phase P1b).
 - **Execution-plane revision (2026-11-29, D-87 to D-97):** this follows the owner's clarified model, "a lead agent on each project, and regular agents that can work on ultracode depending on the task, thus spawning subagents".
   - A mission is now **one Claude Code session**. Its mode (`code` / `deepcode` / `ultracode`) is a configuration profile, and Claude Code spawns its own subagents and workflows.
   - We no longer build `spawn_worker`, our ultracode orchestrator or a subagent catalogue.
@@ -68,6 +68,10 @@ If two consecutive weeks of building or supervising cost more than they return, 
 risk R18, and the trigger is written down. R32 tracks the subscription-terms risk.
 
 ## Next (no owner input needed)
+
+**In progress (M0):** the schema subset (#5) and the gate module (#6) are implemented and tested on branch
+`m0/schema-gate` (D-119). Next: the metering proxy with spike S02 (#7, #1), `pao sim` and the synthetic world (#12),
+then orch (#8).
 
 0. **Spike S02 ($0, mock-based, like S01):** run Claude Code with a *placeholder* subscription token behind
    `ANTHROPIC_BASE_URL`. Record which endpoints it calls in OAuth mode and whether the proxy-side token swap works

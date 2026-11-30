@@ -183,6 +183,11 @@ export class StreamState {
   #replyToolIds = new Set<string>();
   #turnIndex = new Map<string, number>();
   #buf = '';
+  readonly #onLine: ((line: string) => void) | undefined;
+
+  constructor(onLine?: (line: string) => void) {
+    this.#onLine = onLine;
+  }
 
   feed(chunk: string): void {
     this.#buf += chunk;
@@ -190,7 +195,10 @@ export class StreamState {
     while ((nl = this.#buf.indexOf('\n')) >= 0) {
       const line = this.#buf.slice(0, nl).trim();
       this.#buf = this.#buf.slice(nl + 1);
-      if (line) this.line(line);
+      if (line) {
+        this.#onLine?.(line);
+        this.line(line);
+      }
     }
   }
 
@@ -297,6 +305,23 @@ export interface ClaudeRunInput extends LeadPromptInput {
   repoDir: string;
   timeoutMs: number;
   signal?: AbortSignal;
+  /** Test seam for the harness contract test only (test/contract.test.ts); production never sets it. */
+  contractTestSeam?: ContractTestSeam;
+}
+
+/**
+ * Hooks the harness contract test (D-99; test/contract.test.ts) uses to run the production launcher with a positive
+ * control and a DNS sinkhole. Every field defaults to production behaviour; nothing in src/ sets this.
+ */
+export interface ContractTestSeam {
+  /** Rewrites the `claude` argv (the positive control re-enables setting sources and project MCP servers). */
+  mapClaudeArgs?: (args: string[]) => string[];
+  /** Rewrites the full `docker run` argv (adds `--dns <sinkhole>`; reads the container name). Docker path only. */
+  mapDockerArgs?: (argv: string[]) => string[];
+  /** false: don't kill the child on a contract violation (the positive control expects one). Default true. */
+  enforceContract?: boolean;
+  /** Every raw stream-json line on stdout. */
+  onLine?: (line: string) => void;
 }
 
 export interface ClaudeRunOutcome {
@@ -316,7 +341,9 @@ export async function runClaudeCli(engine: ClaudeCliEngine, i: ClaudeRunInput): 
   const mcpUrl = inDocker ? viaHost(i.mcpUrl, alias) : i.mcpUrl;
   const childEnv = claudeEnv({ proxyUrl, oauthToken: engine.oauthToken, sessionToken: i.sessionToken,
     home: inDocker ? '/session' : '/tmp/sbrain-agent-home', ...(engine.maxOutputTokens ? { maxOutputTokens: engine.maxOutputTokens } : {}) });
-  const args = claudeArgs({ mcpUrl, mode: i.mode, systemAppend: leadSystemAppend(i) });
+  const seam = i.contractTestSeam;
+  const baseArgs = claudeArgs({ mcpUrl, mode: i.mode, systemAppend: leadSystemAppend(i) });
+  const args = seam?.mapClaudeArgs ? seam.mapClaudeArgs(baseArgs) : baseArgs;
   const containerName = inDocker ? `sbrain-lead-${randomBytes(6).toString('hex')}` : null;
 
   let proc: ChildProcess;
@@ -327,8 +354,8 @@ export async function runClaudeCli(engine: ClaudeCliEngine, i: ClaudeRunInput): 
     const clientEnv: Record<string, string> = {};
     for (const [k, v] of Object.entries(process.env)) if (v !== undefined && (k === 'PATH' || k === 'HOME' || k.startsWith('DOCKER_'))) clientEnv[k] = v;
     for (const k of SECRET_ENV) if (childEnv[k] !== undefined) clientEnv[k] = childEnv[k];
-    proc = spawn(dockerBin, dockerArgs({ name: containerName ?? '', iso, repoDir: i.repoDir, env: childEnv, cmd: args }),
-      { env: clientEnv, stdio: ['pipe', 'pipe', 'pipe'] });
+    const argv = dockerArgs({ name: containerName ?? '', iso, repoDir: i.repoDir, env: childEnv, cmd: args });
+    proc = spawn(dockerBin, seam?.mapDockerArgs ? seam.mapDockerArgs(argv) : argv, { env: clientEnv, stdio: ['pipe', 'pipe', 'pipe'] });
   } else {
     // UNTESTED: sudo keeps only the listed variables; the values never appear on argv.
     proc = spawn(iso.sudo ?? 'sudo', ['-n', '-u', iso.user, `--preserve-env=${Object.keys(childEnv).join(',')}`, '--', iso.claudeBin, ...args],
@@ -340,14 +367,15 @@ export async function runClaudeCli(engine: ClaudeCliEngine, i: ClaudeRunInput): 
   };
   register({ kill: stop, once: (e, l) => proc.once(e, l) });
 
-  const state = new StreamState();
+  const state = new StreamState(seam?.onLine);
+  const enforce = seam?.enforceContract ?? true;
   let violation: string | null = null;
   let timedOut = false;
   let stderr = '';
   proc.stdout?.setEncoding('utf8');
   proc.stdout?.on('data', (c: string) => {
     state.feed(c);
-    if (violation === null && (violation = state.contractViolation()) !== null) stop();
+    if (violation === null && (violation = state.contractViolation()) !== null && enforce) stop();
   });
   proc.stderr?.setEncoding('utf8');
   proc.stderr?.on('data', (c: string) => {

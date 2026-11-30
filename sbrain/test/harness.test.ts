@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process';
 import { chmodSync, existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { afterAll, describe, expect, it } from 'vitest';
 import { killAll, liveCount, register } from '../src/core/children.js';
@@ -79,6 +80,13 @@ describe('claude-cli launch contract', () => {
     expect(args).toContain('type=bind,source=/tmp/r/repo,target=/repo,readonly');
     expect(args).toEqual(expect.arrayContaining(['--read-only', '--cap-drop', 'ALL', '--rm']));
     expect(args.slice(args.indexOf('sbrain-agent:dev'))).toEqual(['sbrain-agent:dev', 'claude', '-p']);
+  });
+
+  it('the contract-test seam is test-only: no production source but its definition names it', async () => {
+    const { listSourceFiles, rel } = await import('./support/imports.js');
+    const src = fileURLToPath(new URL('../src/', import.meta.url));
+    const users = listSourceFiles(src).filter((f) => readFileSync(f, 'utf8').includes('contractTestSeam'));
+    expect(rel(src, users)).toEqual([join('harness', 'claude.ts')]);
   });
 
   it('rewrites loopback URLs for the container', () => {

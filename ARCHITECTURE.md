@@ -1098,8 +1098,8 @@ scenario in CI with cassettes.
   life (a second instance waits 15 s, then refuses; `kill -9` frees it with the connection). Holding it, everything in
   flight at boot was left by a dead process: `running` jobs are queued again at once (not after their 60 s lease),
   `running` runs are marked `abandoned`, sessions minted for event-driven work (step, proposal and consult-callee) are
-  closed, open consult requests cancelled, and `executing` executions reconciled now (a lookup by `idem_key`, never a
-  re-run).
+  closed, open consult requests cancelled, `executing` executions reconciled now (a lookup by `idem_key`, never a
+  re-run), and Lead checkouts left under `<data dir>/checkouts` removed.
 - **The Telegram resend rule** (D-TBD-crash-3): **at-least-once delivery, one live copy.** The card is sent inside
   its notification's row lock and its message id recorded in the same transaction, so a crash after the send rolls the
   record back and the restarted process sends the card again: the owner never loses a card, and may see two. Only the

@@ -38,6 +38,7 @@ import { recoverAtBoot, type GateDeps } from './gate/gateway.js';
 import { createMcpServer, MCP_PATH } from './gate/mcp.js';
 import { startHaltWatcher } from './halt/watch.js';
 import type { LeadEngine, LeadResult } from './harness/lead.js';
+import { removeCheckouts } from './harness/repo.js';
 import { createMeteringProxy } from './llmproxy/proxy.js';
 import { pgMeterStore } from './llmproxy/store.js';
 import type { Notifier } from './orch/ports.js';
@@ -100,15 +101,17 @@ async function acquireServeLock(sql: Sql, waitMs: number): Promise<ReservedSql> 
 /**
  * Boot recovery (#17; ARCHITECTURE.md §13.2): with the lock held, whatever is still in flight was left by a process
  * that died. Its jobs are queued again now (not after their 60 s lease), its runs marked abandoned, its sessions
- * closed, its open consults cancelled and its `executing` executions reconciled (a lookup, never a re-run).
+ * closed, its open consults cancelled, its `executing` executions reconciled (a lookup, never a re-run) and its
+ * Lead checkouts removed.
  */
-async function recoverOrphans(sql: Sql, gate: GateDeps, log: Logger): Promise<void> {
+async function recoverOrphans(sql: Sql, gate: GateDeps, log: Logger, checkoutDir: string): Promise<void> {
   const jobs = await requeueOrphanedJobs(sql);
   const runs = await abandonOrphanedRuns(sql);
   const g = await recoverAtBoot(sql, gate);
-  if (jobs + runs + g.sessions + g.consults + g.reconciled.length > 0) {
+  const checkouts = await removeCheckouts(checkoutDir); // a Lead's read-only checkout whose cleanup never ran
+  if (jobs + runs + g.sessions + g.consults + g.reconciled.length + checkouts > 0) {
     log.warn('boot recovery: work left by a dead process', { jobs, runs, sessions: g.sessions, consults: g.consults,
-      reconciled: g.reconciled.map((r) => r.status).join(',') });
+      reconciled: g.reconciled.map((r) => r.status).join(','), checkouts });
   }
 }
 
@@ -154,7 +157,7 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     lock.release();
   };
   try {
-    await recoverOrphans(sql, gate, log);
+    await recoverOrphans(sql, gate, log, join(o.dataDir, 'checkouts'));
   } catch (err) {
     await unlock();
     throw err;

@@ -21,7 +21,7 @@
 // `SBRAIN_SKIP_CRASH=1 pnpm test` skips it, `pnpm test:crash` runs it alone.
 
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -31,7 +31,7 @@ import type { TgUpdate } from '../src/cockpit/telegram.js';
 import { simSay } from '../src/conn/sim.js';
 import { CRASH_POINTS, parseCrashAt } from '../src/core/crash.js';
 import type { Sql } from '../src/core/db.js';
-import { buildSyntheticRepo, mirrorDir } from '../src/harness/repo.js';
+import { buildSyntheticRepo, mirrorDir, removeCheckouts } from '../src/harness/repo.js';
 import { loadWorld, seedWorld } from '../src/orch/world.js';
 import { FOLLOW_UP, OWNER, T, TEXT } from './support/crash-flow.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
@@ -376,6 +376,9 @@ describe.skipIf(SKIP).concurrent('S-crash: kill -9 at every crash point → exac
 
       child.proc.kill('SIGTERM');
       expect(await child.exited).toEqual({ code: 0, signal: null });
+      // No Lead checkout left behind (a dead process's is removed at the next boot).
+      const checkouts = join(dataDir, 'checkouts');
+      expect(existsSync(checkouts) ? readdirSync(checkouts) : []).toEqual([]);
     } catch (err) {
       const logs = children.map((c, i) => `--- child ${i} stderr ---\n${c.stderr().slice(-4000)}`).join('\n');
       throw new Error(`${err instanceof Error ? err.message : String(err)}\n${logs}`, { cause: err });
@@ -384,6 +387,7 @@ describe.skipIf(SKIP).concurrent('S-crash: kill -9 at every crash point → exac
       await Promise.all(children.map((c) => c.exited));
       await tg.stop();
       await db.drop();
+      await removeCheckouts(join(dataDir, 'checkouts')); // read-only trees, if a run failed before its boot recovery
       rmSync(dataDir, { recursive: true, force: true });
     }
   });

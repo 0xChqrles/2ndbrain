@@ -41,6 +41,17 @@ export interface ExecuteResult {
   result: JsonValue;
 }
 
+/** Context for reconciling an ambiguous execution (§9.6): when the attempt started bounds the provider search. */
+export interface ReconcileCtx extends ExecuteCtx {
+  startedAt: Date | null;
+}
+
+/** What the provider says about an ambiguous send. `unknown` leaves the execution `unknown` (never re-sent). */
+export type ReconcileVerdict =
+  | { status: 'sent'; externalRef: string }
+  | { status: 'not_sent' }
+  | { status: 'unknown' };
+
 /** Thrown by an executor when it knows nothing was sent: the action fails cleanly instead of going `unknown`. */
 export class NotSentError extends Error {
   override name = 'NotSentError';
@@ -59,7 +70,8 @@ export interface ActionSpec<P extends JsonObject = JsonObject> {
   /** A policy deny specific to this action (§9.4 step 7), e.g. no executor for this domain. */
   hardDeny?(p: P, d: Derived, ctx: DeriveCtx): string | null;
   execute(p: P, ctx: ExecuteCtx): Promise<ExecuteResult>;
-  reconcile?(ctx: ExecuteCtx): Promise<'sent' | 'not_sent' | 'unknown'>;
+  /** Looks the send up at the provider by its idempotency key; must never send anything itself. */
+  reconcile?(p: P, ctx: ReconcileCtx): Promise<ReconcileVerdict>;
 }
 
 export class Registry {

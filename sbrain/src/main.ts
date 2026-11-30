@@ -16,6 +16,7 @@ const loaders: Record<Unit | 'cli', () => Promise<{ main: EntryMain }>> = {
   runner: () => import('./runner/main.js'),
   cockpit: () => import('./cockpit/main.js'),
   conn: () => import('./conn/main.js'),
+  serve: () => import('./serve.js'),
   cli: () => import('./cli/main.js'),
 };
 

@@ -18,6 +18,7 @@ import { clearHalt, setHalt } from '../src/gate/halt.js';
 import { syncCases } from '../src/orch/cases.js';
 import { drainJobs, enqueue } from '../src/orch/jobs.js';
 import type { ConsultInput, CosCaseInput, NotificationToDeliver, QReadEvent, WriterInput } from '../src/orch/ports.js';
+import { addresseeOf } from '../src/orch/stages.js';
 import { outboxTick, pipelineHandlers, startOrch, sweepTick } from '../src/orch/start.js';
 import type { OrchDeps } from '../src/orch/support.js';
 import { loadWorld, seedWorld } from '../src/orch/world.js';
@@ -315,6 +316,45 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     expect(fakes.cosCalls[0]?.consult).toEqual({ status: 'none', skippedReason: 'sender is not a stakeholder of runtime' });
     expect((await liveProposal(c!.id))?.why).toBe('Bob asks for a fix list (no Lead consult: sender is not a stakeholder of runtime)');
     expect(await transitions(c!.id)).toEqual(['new>drafting:orch:case.open', 'drafting>proposed:orch:propose']);
+  });
+
+  it('a group ask on the owner\'s project is the owner\'s; elsewhere it stays a group ask (D-150)', async () => {
+    // The live Q-reader (Haiku) reads "Could we … by Friday?" in #runtime as put to the group (cassette qreader-beb7…).
+    const t1 = 'Could we support the new scheduling strategy by Friday? Need it for the demo.';
+    const t2 = 'Could someone look at the flaky retry test by Thursday?';
+    const t3 = 'Anyone up for lunch on Thursday?';
+    const asGroup = (quote: string, due: string | null, topic: QReadOutput['topic'] = 'technical'): QReadOutput => {
+      const q = request(quote, due, topic);
+      return { ...q, asks: q.asks.map((a) => ({ ...a, addressee_hint: 'group' as const })) };
+    };
+    fakes.script = (e) => (e.text === t1 ? asGroup('Could we support the new scheduling strategy by Friday?', 'by Friday')
+      : e.text === t2 ? asGroup(t2, 'by Thursday') : e.text === t3 ? asGroup(t3, null, 'social') : fyi());
+    const a = await say('alex', 'runtime', t1);
+    const b = await say('sam', 'general', t2); // routes to runtime by sender only
+    const c = await say('alex', 'general', t3);
+    await drain();
+    const stage = async (threadKey: string) => (await db.sql<{ result: { asks: { addressee: string; triage: string; reason: string }[] } }[]>`
+      SELECT s.result FROM event_stages s JOIN events e ON e.id = s.event_id WHERE e.thread_key = ${threadKey} AND s.stage = 'qread'`)[0]?.result.asks;
+    expect(await stage(a.threadKey)).toEqual([expect.objectContaining({ addressee: 'owner', triage: 'case', reason: 'group_ask_on_owner_project' })]);
+    expect(await caseOf(a.threadKey)).toMatchObject({ state: 'proposed', consult_status: 'answered' });
+    expect(fakes.consultCalls).toHaveLength(1);
+    expect(await stage(b.threadKey)).toEqual([expect.objectContaining({ addressee: 'group', triage: 'brief', reason: 'addressee:group' })]);
+    expect(await stage(c.threadKey)).toEqual([expect.objectContaining({ addressee: 'group', triage: 'brief' })]);
+    expect(await caseOf(b.threadKey)).toBeUndefined();
+    expect(await caseOf(c.threadKey)).toBeUndefined();
+  });
+
+  it('addresseeOf: the hint, the route and mentions', () => {
+    const r = (owner_member: boolean, project_id: string | null, method: 'channel' | 'thread' | 'sender' | null) => ({ owner_member, project_id, method });
+    expect(addresseeOf('owner', r(true, null, null), false)).toBe('owner');
+    expect(addresseeOf('owner', r(false, null, null), true)).toBe('owner');
+    expect(addresseeOf('owner', r(false, 'p', 'channel'), false)).toBe('owner_likely');
+    expect(addresseeOf('group', r(true, 'p', 'channel'), false)).toBe('owner');
+    expect(addresseeOf('group', r(true, 'p', 'thread'), false)).toBe('owner');
+    expect(addresseeOf('group', r(true, 'p', 'sender'), false)).toBe('group');
+    expect(addresseeOf('group', r(false, 'p', 'channel'), true)).toBe('group');
+    expect(addresseeOf('group', r(true, null, null), true)).toBe('group');
+    expect(addresseeOf('other', r(true, 'p', 'channel'), true)).toBe('other');
   });
 
   it('the quote check drops an ask whose quote is not in the text; no case opens', async () => {

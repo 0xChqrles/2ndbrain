@@ -1,0 +1,73 @@
+// Orch's LeadConsulter port on the gate and the Lead harness (docs/m0-runtime.md "Orch interfaces", D-137, D-138):
+//
+//   gate.consultRequest (bounds, callee session, consult.request row)
+//     → prepareRepo(the project's mirror)   read-only checkout of one commit, no .git, no .env* (R5)
+//     → runLead(callee token)                Claude Code in the agent-image container; answers with consult_reply
+//     → gate.awaitConsultReply(hold 0)       the stored reply, or nothing
+//     → closeSession(callee)                 always, so the child budget is refunded at close
+//
+// The harness only gets the callee's session token and the MCP URL; it never sees the database (D-113).
+
+import { mkdir } from 'node:fs/promises';
+import type { Now } from '../core/clock.js';
+import type { Sql } from '../core/db.js';
+import type { JsonObject } from '../core/hash.js';
+import type { Logger } from '../core/log.js';
+import { awaitConsultReply, consultRequest } from '../gate/consult.js';
+import { closeSession, type GateDeps } from '../gate/gateway.js';
+import { runLead, type LeadEngine, type LeadResult } from '../harness/lead.js';
+import { mirrorDir, prepareRepo } from '../harness/repo.js';
+import type { ConsultInput, ConsultOutcome, LeadConsulter } from '../orch/ports.js';
+
+export interface LeadConsulterDeps {
+  sql: Sql;
+  gate: GateDeps;
+  now: Now;
+  engine: LeadEngine;
+  /** The gate MCP endpoint as this host sees it (the docker launcher rewrites loopback for the container). */
+  mcpUrl: string;
+  /** Project repos are mirrored at `<mirrorsDir>/<owner>/<name>` (sbrain sim seed builds the synthetic ones). */
+  mirrorsDir: string;
+  /** Where checkouts are exported (must be shareable with the container runtime). Default: the OS temp dir. */
+  checkoutDir?: string;
+  log?: Logger;
+  /** Observability hook (the demo record and tests): every Lead run's result, without content. */
+  onLeadResult?: (caseId: string, r: LeadResult) => void;
+}
+
+export function createLeadConsulter(deps: LeadConsulterDeps): LeadConsulter {
+  const { sql, gate, log } = deps;
+  return {
+    async consult(input: ConsultInput): Promise<ConsultOutcome> {
+      const [project] = await sql<{ repo: string | null }[]>`SELECT attrs->>'repo' AS repo FROM entities WHERE id = ${input.projectId}`;
+      if (!project?.repo) return { status: 'failed', reason: 'the project has no repo' };
+      const req = await consultRequest(sql, gate, { fromSessionId: input.fromSessionId, toAgent: input.leadAgent,
+        caseId: input.caseId, request: input.request });
+      if (!req.ok) return { status: 'failed', reason: `consult refused: ${req.reason}` };
+      let cleanup: (() => Promise<void>) | null = null;
+      try {
+        if (deps.checkoutDir) await mkdir(deps.checkoutDir, { recursive: true });
+        const repo = await prepareRepo({ source: mirrorDir(deps.mirrorsDir, project.repo),
+          ...(deps.checkoutDir ? { parentDir: deps.checkoutDir } : {}) });
+        cleanup = repo.cleanup;
+        const until = Math.min(input.deadline.getTime(), req.deadline.getTime());
+        const timeoutMs = Math.max(5_000, until - deps.now().getTime());
+        log?.info('lead starting', { case: input.caseId, lead: input.leadAgent, commit: repo.commit.slice(0, 12),
+          mode: input.request.mode, timeout_ms: timeoutMs });
+        const r = await runLead({ agentId: input.leadAgent, sessionToken: req.callee.token, mcpUrl: deps.mcpUrl,
+          repoDir: repo.dir, question: input.request.question, engine: deps.engine, timeoutMs, mode: input.request.mode,
+          want: input.request.want, why: input.request.why, repoCommit: repo.commit, signal: input.signal });
+        log?.info('lead finished', { case: input.caseId, status: r.status, duration_ms: r.durationMs,
+          tool_calls: r.toolCalls.length, reply_errors: r.replyErrors.length, error: r.error?.slice(0, 120) ?? null });
+        deps.onLeadResult?.(input.caseId, r);
+        const got = await awaitConsultReply(sql, gate, { messageId: req.messageId, holdMs: 0 });
+        if (got.status === 'answered') return { status: 'answered', reply: got.reply as unknown as JsonObject, messageId: got.replyId };
+        if (got.status === 'timed_out' || r.status === 'timeout') return { status: 'timed_out' };
+        return { status: 'failed', reason: `lead ${r.status}` };
+      } finally {
+        await closeSession(sql, req.callee.sessionId);
+        await cleanup?.();
+      }
+    },
+  };
+}

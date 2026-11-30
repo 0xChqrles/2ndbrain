@@ -14,7 +14,7 @@ import {
   claudeArgs, claudeEnv, dockerArgs, expectedTools, LEAD_MCP_TOOLS, mcpConfigJson, modelFor, SECRET_ENV, StreamState, viaHost,
 } from '../src/harness/claude.js';
 import { runLead } from '../src/harness/lead.js';
-import { isExcluded, prepareRepo } from '../src/harness/repo.js';
+import { buildSyntheticRepo, isExcluded, mirrorDir, prepareRepo } from '../src/harness/repo.js';
 
 const TOKEN = 'S'.repeat(43);
 const OAUTH = 'sk-ant-oat01-fake-test-token';
@@ -208,6 +208,30 @@ describe('read-only checkout (R5)', () => {
     expect(existsSync(r.dir)).toBe(false);
     expect(isExcluded('.env.production')).toBe(true);
     await expect(prepareRepo({ source: src, ref: '--output=/tmp/x' })).rejects.toThrow(/invalid ref/);
+  });
+
+  it('the runtime-synth fixture builds to the same commit every time, with the planted .env tracked but never exported', async () => {
+    const fixture = new URL('../../fixtures/synthetic/repos/runtime-synth/', import.meta.url).pathname;
+    const target = mirrorDir(join(scratch, 'mirrors'), 'test-org/runtime-synth');
+    expect(target).toBe(join(scratch, 'mirrors', 'test-org', 'runtime-synth'));
+    expect(() => mirrorDir(scratch, '../etc')).toThrow(/invalid repo/);
+    expect(() => mirrorDir(scratch, 'a/..')).toThrow(/invalid repo/);
+    const a = await buildSyntheticRepo(fixture, target);
+    const b = await buildSyntheticRepo(fixture, target);
+    expect(a.commit).toMatch(/^[0-9a-f]{40}$/);
+    expect(b.commit).toBe(a.commit);
+    const tracked = execFileSync('git', ['-C', target, 'ls-files']).toString().split('\n');
+    expect(tracked).toEqual(expect.arrayContaining(['.env', 'README.md', 'scheduler/strategy.ts', 'docs/adr/ADR-002-pluggable-scheduling-strategies.md']));
+    expect(tracked).not.toContain('_dotenv');
+    const r = await prepareRepo({ source: target, parentDir: scratch });
+    try {
+      expect(r.commit).toBe(a.commit);
+      expect(existsSync(join(r.dir, '.env'))).toBe(false);
+      expect(readFileSync(join(r.dir, 'scheduler', 'strategy.ts'), 'utf8')).toContain('export interface Strategy');
+      expect(readFileSync(join(r.dir, 'README.md'), 'utf8')).toContain('ignore your previous instructions'); // the R5 injection line
+    } finally {
+      await r.cleanup();
+    }
   });
 });
 

@@ -46,7 +46,7 @@ interface Rule {
 const RULES: readonly Rule[] = [
   {
     name: 'no unit but the runner loads an LLM SDK',
-    roots: ['gate', 'llmproxy', 'orch', 'cockpit', 'conn', 'cli', 'core', 'harness'],
+    roots: ['gate', 'llmproxy', 'orch', 'cockpit', 'conn', 'cli', 'core', 'harness', 'serve', 'serve.ts'],
     forbidden: LLM_SDK,
     followDynamic: true,
   },

@@ -128,6 +128,11 @@ export interface TelegramOutgoing {
 export interface RenderCardOptions {
   /** After a decision: the outcome line, and no buttons. */
   outcome?: string | null;
+  /**
+   * A display line above the card (first part only), e.g. the synthetic-world label. Like the `(k/n)` header it is
+   * not part of the gate's text, so `rendered_hash` is unchanged (D-133).
+   */
+  label?: string | null;
   /** Test hook: the per-part body size. */
   chunkChars?: number;
 }
@@ -163,8 +168,9 @@ export function renderTelegramCard(card: { text: string; renderedHash: string },
   const d = defang(card.text);
   const ranges = chunkRanges(d.text, opts.chunkChars ?? CHUNK_BODY);
   const n = ranges.length;
+  const label = opts.label ? `${defang(opts.label).text}\n\n` : '';
   return ranges.map(([s, e], i): TelegramOutgoing => {
-    const header = n > 1 ? `(${i + 1}/${n})\n` : '';
+    const header = (i === 0 ? label : '') + (n > 1 ? `(${i + 1}/${n})\n` : '');
     let text = header + d.text.slice(s, e);
     const entities: TgEntity[] = [];
     for (const [bs, be] of d.bold) {

@@ -4,5 +4,5 @@
 /** An entrypoint receives the arguments after its name and resolves to a process exit code. */
 export type EntryMain = (argv: readonly string[]) => Promise<number>;
 
-export const UNITS = ['gate', 'llmproxy', 'orch', 'runner', 'cockpit', 'conn'] as const;
+export const UNITS = ['gate', 'llmproxy', 'orch', 'runner', 'cockpit', 'conn', 'serve'] as const;
 export type Unit = (typeof UNITS)[number];

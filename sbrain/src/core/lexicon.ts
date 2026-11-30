@@ -6,7 +6,8 @@
 // the sentence, so "I'll support it by Friday and update the docs" is checked as one scope and "update the docs"
 // can't hide behind a conjunction. Weak triggers ("I can", "on peut") count only when the scope also carries a
 // deadline word ("by", "tomorrow", "d'ici", a weekday). Words that carry no deliverable (pronouns, auxiliaries,
-// dates, "send", "ready", "keep you posted") are ignored. It errs on the side of flagging: a flag costs one Writer
+// dates, "send", "ready", "keep you posted", and hedges like "if", "assuming", "you mean" that only qualify a mapped
+// promise: the M0 live run flagged "…by Friday, assuming it's the priority strategy") are ignored. It errs on the side of flagging: a flag costs one Writer
 // retry or the CoS's plain draft, a missed promise costs the owner a commitment they never made.
 
 /** One flagged commitment scope: the text from the trigger to the end of its sentence, and the unmapped words. */
@@ -51,6 +52,7 @@ days hour hours minute minutes time next last end eod cob latest before after un
 monday tuesday wednesday thursday friday saturday sunday mon tue tues wed thu thurs fri sat sun january february
 march april may june july august september october november december jan feb mar apr jun jul aug sep sept oct
 nov dec ok okay yes no not thanks thank please hi hello hey
+if unless assuming assume assumes provided providing suppose supposing mean meant means
 je j' j vais vas va allons allez vont on nous vous tu te t' toi moi me m' m le la les l' l un une des de du d'
 d à a au aux pour par sur dans avec sans et ou mais aussi donc puis alors ça ca cela ce cet cette ces c'est
 c est que qui quoi oui non merci peux peut pouvons pourrai pourrais pourra pourrons compte occupe engage promis
@@ -58,6 +60,7 @@ faire fais fait ferai fera ferons envoyer envoie envoies enverrai enverra prêt 
 après apres demain aujourd'hui soir matin semaine prochaine prochain fin mois jour jours heure heures lundi mardi
 mercredi jeudi vendredi samedi dimanche janvier février fevrier mars avril mai juin juillet août aout septembre
 octobre novembre décembre decembre bien sûr sur
+si sauf supposer suppose supposant condition
 `.split(/\s+/).filter(Boolean));
 
 /** Lowercase, unify apostrophes and quotes, collapse whitespace. */

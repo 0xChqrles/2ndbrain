@@ -17,6 +17,8 @@ export class TelegramBotMock {
   /** Updates not yet confirmed (getUpdates with a higher offset drops them, as Telegram does). */
   queue: TgUpdate[] = [];
   nextMessageId = 1000;
+  /** How long an empty getUpdates is held (0: answer at once, as the unit tests expect). */
+  pollDelayMs = 0;
   ownerId: number;
   /** method → error to return once. */
   failNext = new Map<string, { code: number; description: string }>();
@@ -45,7 +47,13 @@ export class TelegramBotMock {
           this.failNext.delete(method);
           return send(fail.code, { ok: false, error_code: fail.code, description: fail.description });
         }
-        send(200, { ok: true, result: this.answer(method, params) });
+        const result = this.answer(method, params);
+        // Like Telegram's long poll: an empty getUpdates waits a little instead of answering at once (a live loop).
+        if (method === 'getUpdates' && Array.isArray(result) && result.length === 0 && this.pollDelayMs > 0) {
+          setTimeout(() => send(200, { ok: true, result }), this.pollDelayMs);
+        } else {
+          send(200, { ok: true, result });
+        }
       });
     });
     await new Promise<void>((r) => this.server?.listen(0, '127.0.0.1', r));

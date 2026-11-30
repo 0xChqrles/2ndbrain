@@ -4,16 +4,19 @@
 //           [--file <path>]... [--dup] "text"     store a message as source `sim` (orch picks it up)
 //   sim tail [-f]                                  print what the sim `chat.send` executor sent (sim_outbox)
 //   sim clock [+3h | -30m | reset | show]          dev clock offset (orch's `now` follows it)
-//   sim seed [--world <dir>]                       load the synthetic world (entities, agents, owner settings)
+//   sim seed [--world <dir>]                       load the synthetic world (entities, agents, owner settings) and
+//                                                  build each project's synthetic repo as its mirror
 //
 // The CLI owns `sim_clock` and nothing else; raw rows go through src/conn/sim.ts, the world through orch.
 
 import { readFile } from 'node:fs/promises';
-import { basename, extname } from 'node:path';
+import { existsSync } from 'node:fs';
+import { basename, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { simSay, type SimFile } from '../conn/sim.js';
 import { formatOffset, parseOffset } from '../core/clock.js';
 import type { Db, Sql } from '../core/db.js';
+import { buildSyntheticRepo, mirrorDir } from '../harness/repo.js';
 import { loadWorld, seedWorld } from '../orch/world.js';
 
 export const DEFAULT_WORLD_DIR = fileURLToPath(new URL('../../../fixtures/synthetic/world/', import.meta.url));
@@ -30,6 +33,8 @@ export interface SimIo {
   err: (line: string) => void;
   env: 'dev' | 'prod';
   dataDir?: string;
+  /** Where `seed` builds the projects' synthetic repos as mirrors (`<mirrors>/<owner>/<name>`). Unset: not built. */
+  mirrorsDir?: string;
   /** Wall clock; the sim offset is added. Injected by tests. */
   wall?: () => Date;
   /** For `tail -f`: aborted to stop following. */
@@ -171,10 +176,21 @@ async function seed(argv: readonly string[], sql: Sql, io: SimIo): Promise<numbe
   const p = parseArgs(argv, ['--world'], []);
   if (typeof p === 'string' || p.rest.length > 0) return usage(io, typeof p === 'string' ? p : 'seed takes no argument');
   const dir = p.flags.get('--world')?.[0] ?? DEFAULT_WORLD_DIR;
-  const r = await seedWorld(sql, await loadWorld(dir));
+  const world = await loadWorld(dir);
+  const r = await seedWorld(sql, world);
   io.out(`seeded ${r.people} people, ${r.projects} projects, ${r.conversations} conversations, ${r.agents} agents;`
     + ` owner settings set: ${r.ownerSettings.length === 0 ? 'none (already set)' : r.ownerSettings.join(', ')};`
     + ` known recipients added: ${r.knownRecipients}`);
+  // Each project's synthetic repo (fixtures/synthetic/repos/<name>) becomes its mirror, the Lead's checkout source.
+  if (io.mirrorsDir !== undefined) {
+    for (const project of world.world.projects) {
+      if (project.repo === null) continue;
+      const fixture = join(dir, '..', 'repos', project.repo.split('/')[1] ?? '');
+      if (!existsSync(fixture)) continue;
+      const built = await buildSyntheticRepo(fixture, mirrorDir(io.mirrorsDir, project.repo));
+      io.out(`mirror ${project.repo}: ${built.files} files at ${built.commit.slice(0, 12)}`);
+    }
+  }
   return 0;
 }
 

@@ -1,0 +1,9 @@
+{
+  "chat": { "peer": "-4000000001", "kind": "group", "title": "Runtime core" },
+  "message": {
+    "_": "MessageService", "out": false, "id": 8,
+    "fromId": { "_": "PeerUser", "userId": "5000000003" },
+    "peerId": { "_": "PeerChat", "chatId": "4000000001" }, "date": 1796115710,
+    "action": { "_": "MessageActionChatAddUser", "users": ["5000000004"] }
+  }
+}

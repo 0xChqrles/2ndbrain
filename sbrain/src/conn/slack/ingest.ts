@@ -4,8 +4,15 @@
 
 import { z } from 'zod';
 import type { Db, Sql } from '../../core/db.js';
+import { insertAttachments, prepareAttachments, type AttachmentOptions, type PreparedAttachment } from '../attachments.js';
+import { slackAttachmentRefs, type SlackFileDownloader } from './files.js';
 import { compareTs, externalId, RawSlack, SlackMessage, SlackMessageEvent, type ChannelType } from './raw.js';
 import type { SlackConversation, SlackWebApi } from './web.js';
+
+/** Attachment download for a Slack source (D-128); without it, files are neither downloaded nor recorded. */
+export interface SlackFiles extends AttachmentOptions {
+  download: SlackFileDownloader;
+}
 
 export interface SlackSource {
   id: string; // sources.id
@@ -32,14 +39,33 @@ export async function loadSlackSource(sql: Db, sourceId: string, auth: { teamId:
   return { id: sourceId, account, teamId: auth.teamId, ownerUserId: auth.userId, teamUrl: auth.url };
 }
 
-/** Inserts one raw row; false when it was already there (a redelivery, or the same message seen by the sweep). */
-export async function insertRaw(tx: Db, src: SlackSource, raw: RawSlack): Promise<boolean> {
-  const rows = await tx`
+/**
+ * Inserts one raw row, and its attachment rows when it is new; false when it was already there (a redelivery, or
+ * the same message seen by the sweep).
+ */
+export async function insertRaw(tx: Db, src: SlackSource, raw: RawSlack, attachments: readonly PreparedAttachment[] = []): Promise<boolean> {
+  const rows = await tx<{ id: string }[]>`
     INSERT INTO raw_inbound (source_id, account, external_id, payload)
     VALUES (${src.id}, ${src.account}, ${externalId(raw)}, ${tx.json(raw as never)})
     ON CONFLICT (source_id, account, external_id) DO NOTHING
     RETURNING id`;
-  return rows.length > 0;
+  const id = rows[0]?.id;
+  if (id !== undefined) await insertAttachments(tx, id, src.id, attachments);
+  return id !== undefined;
+}
+
+/**
+ * Downloads the files of a raw row that is not stored yet (outside any transaction: a download can take a while).
+ * Null when there is nothing to download or the row already exists.
+ */
+async function prepareFiles(sql: Db, src: SlackSource, raw: RawSlack, files: SlackFiles | undefined): Promise<PreparedAttachment[] | null> {
+  if (!files) return null;
+  const refs = slackAttachmentRefs(raw, files.download);
+  if (refs.length === 0) return null;
+  const [seen] = await sql`
+    SELECT 1 FROM raw_inbound WHERE source_id = ${src.id} AND account = ${src.account} AND external_id = ${externalId(raw)}`;
+  if (seen) return null;
+  return prepareAttachments(sql, src.id, refs, files);
 }
 
 const EventCallback = z.looseObject({
@@ -53,7 +79,8 @@ const EventCallback = z.looseObject({
  * One Events API payload from Socket Mode. Message events of the source's own workspace are stored; anything else
  * is acknowledged and dropped ('ignored'). Throws on a database error, so the envelope stays unacked.
  */
-export async function ingestEvent(sql: Db, src: SlackSource, payload: unknown): Promise<'stored' | 'duplicate' | 'ignored'> {
+export async function ingestEvent(sql: Sql, src: SlackSource, payload: unknown, files?: SlackFiles)
+  : Promise<'stored' | 'duplicate' | 'ignored'> {
   const cb = EventCallback.safeParse(payload);
   if (!cb.success || cb.data.team_id !== src.teamId || cb.data.event.type !== 'message') return 'ignored';
   const ev = SlackMessageEvent.safeParse(cb.data.event);
@@ -62,7 +89,9 @@ export async function ingestEvent(sql: Db, src: SlackSource, payload: unknown): 
   if (channelType === null) return 'ignored';
   const raw = RawSlack.parse({ v: 1, via: 'events', team_id: src.teamId, owner_user_id: src.ownerUserId,
     team_url: src.teamUrl, channel: ev.data.channel, channel_type: channelType, event_id: cb.data.event_id, message: ev.data });
-  return (await insertRaw(sql, src, raw)) ? 'stored' : 'duplicate';
+  const prepared = await prepareFiles(sql, src, raw, files);
+  const stored = prepared === null ? await insertRaw(sql, src, raw) : await sql.begin((tx) => insertRaw(tx, src, raw, prepared));
+  return stored ? 'stored' : 'duplicate';
 }
 
 export function cursorKey(channel: string): string {
@@ -75,6 +104,8 @@ export interface SweepOptions {
   backfillMs?: number;
   /** Page cap per conversation: a conversation with more is stored but its cursor is not advanced. */
   maxPages?: number;
+  /** Download files on the swept messages (D-128). */
+  files?: SlackFiles;
 }
 
 export interface SweepResult {
@@ -102,7 +133,7 @@ export async function sweepHistory(sql: Sql, src: SlackSource, web: SlackWebApi,
     for (const conv of page.conversations) {
       result.conversations++;
       try {
-        const r = await sweepConversation(sql, src, web, conv, fallbackOldest, maxPages);
+        const r = await sweepConversation(sql, src, web, conv, fallbackOldest, maxPages, opts.files);
         result.stored += r.stored;
         result.duplicates += r.duplicates;
         if (!r.complete) result.incomplete.push(conv.id);
@@ -115,7 +146,7 @@ export async function sweepHistory(sql: Sql, src: SlackSource, web: SlackWebApi,
 }
 
 async function sweepConversation(sql: Sql, src: SlackSource, web: SlackWebApi, conv: SlackConversation,
-  fallbackOldest: string, maxPages: number): Promise<{ stored: number; duplicates: number; complete: boolean }> {
+  fallbackOldest: string, maxPages: number, files: SlackFiles | undefined): Promise<{ stored: number; duplicates: number; complete: boolean }> {
   const [cur] = await sql<{ value: string }[]>`
     SELECT value FROM source_cursors WHERE source_id = ${src.id} AND cursor_key = ${cursorKey(conv.id)}`;
   const oldest = cur?.value ?? fallbackOldest;
@@ -152,12 +183,15 @@ async function sweepConversation(sql: Sql, src: SlackSource, web: SlackWebApi, c
     }
   }
 
+  const raws = messages.map((m) => RawSlack.parse({ v: 1, via: 'history', team_id: src.teamId, owner_user_id: src.ownerUserId,
+    team_url: src.teamUrl, channel: conv.id, channel_type: conv.type satisfies ChannelType, event_id: null, message: m }));
+  const prepared: (PreparedAttachment[] | null)[] = [];
+  for (const raw of raws) prepared.push(await prepareFiles(sql, src, raw, files));
+
   return sql.begin(async (tx) => {
     let stored = 0, duplicates = 0;
-    for (const m of messages) {
-      const raw = RawSlack.parse({ v: 1, via: 'history', team_id: src.teamId, owner_user_id: src.ownerUserId,
-        team_url: src.teamUrl, channel: conv.id, channel_type: conv.type satisfies ChannelType, event_id: null, message: m });
-      if (await insertRaw(tx, src, raw)) stored++;
+    for (const [i, raw] of raws.entries()) {
+      if (await insertRaw(tx, src, raw, prepared[i] ?? [])) stored++;
       else duplicates++;
     }
     // The cursor follows top-level messages only (history is keyed on them), and only after a complete fetch.

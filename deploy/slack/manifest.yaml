@@ -10,7 +10,7 @@
 # {in}) and run `sbrain conn <source id>`.
 #
 # Read-only: no write scope of any kind, and no bot user. The connector can read the owner's channels, private
-# channels, DMs and group DMs, and cannot post, react or change anything. D-114 also lists `chat:write`; it is
+# channels, DMs and group DMs and download the files in them, and cannot post, react or change anything. D-114 also lists `chat:write`; it is
 # left out until `send` delivery mode exists (D-115 makes `copy` the default; D-126).
 #
 # Live check (2026-11-30, owner's workspace): a user-token `message.im` event arrived over Socket Mode within
@@ -34,6 +34,8 @@ oauth_config:
       - im:read
       - mpim:read
       - users:read         # resolve user ids to people
+      - files:read         # download files attached to your messages (D-128). Added 2026-11-30: an app installed
+                           # before then must be reinstalled (Install App → Reinstall) for the token to carry it
 
 settings:
   event_subscriptions:

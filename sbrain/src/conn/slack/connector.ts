@@ -3,7 +3,7 @@
 
 import type { Sql } from '../../core/db.js';
 import type { Logger } from '../../core/log.js';
-import { ingestEvent, loadSlackSource, sweepHistory, type SlackSource } from './ingest.js';
+import { ingestEvent, loadSlackSource, sweepHistory, type SlackFiles, type SlackSource } from './ingest.js';
 import { handleFrame, type SocketConn, type SocketTransport } from './socket.js';
 import { SlackApiError, type SlackWebApi } from './web.js';
 
@@ -18,6 +18,8 @@ export interface SlackConnectorDeps {
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
   sweepEveryMs?: number; // default 15 min
   backfillMs?: number;
+  /** Attachment download (D-128); omitted, files are not recorded. */
+  files?: SlackFiles;
 }
 
 /** Runs until `signal` aborts. Throws only if the source or the token is not usable (never starts then). */
@@ -40,7 +42,8 @@ export async function runSlackConnector(deps: SlackConnectorDeps): Promise<void>
       do {
         again = false;
         try {
-          const r = await sweepHistory(deps.sql, src, deps.web, { now: now(), ...(deps.backfillMs ? { backfillMs: deps.backfillMs } : {}) });
+          const r = await sweepHistory(deps.sql, src, deps.web, { now: now(), ...(deps.backfillMs ? { backfillMs: deps.backfillMs } : {}),
+            ...(deps.files ? { files: deps.files } : {}) });
           deps.log.info('slack sweep', { conversations: r.conversations, stored: r.stored, duplicates: r.duplicates,
             incomplete: r.incomplete.length });
         } catch (err) {
@@ -85,7 +88,7 @@ async function oneConnection(deps: SlackConnectorDeps, src: SlackSource, sweep: 
       chain = chain.then(() => handleFrame(text, {
         ack: (id) => conn?.send(JSON.stringify({ envelope_id: id })),
         onEvent: async (payload) => {
-          await ingestEvent(deps.sql, src, payload);
+          await ingestEvent(deps.sql, src, payload, deps.files);
         },
         onHello: sweep, // gap recovery after every (re)connect
         onDisconnect: () => {

@@ -4,9 +4,12 @@
 //     a compromise of one of those packages reaches no secret, no database and no Docker API.
 //  2. The untrusted runner never loads a database driver.
 //  3. src/main.ts, which every unit loads, statically reaches none of the above.
+//  4. The MTProto client (gramjs, npm `telegram`, D-127) is loaded only by the Telegram connector and the
+//     `sbrain telegram login` command, and imported by exactly one file, src/conn/telegram/mtproto.ts, which installs
+//     the read-only guard before any client can exist.
 // Imports are followed transitively through src/core and any other local module.
 
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,6 +31,8 @@ const LLM_SDK: readonly RegExp[] = [
 ];
 /** Anything that can open a database connection. */
 const DB_DRIVER: readonly RegExp[] = [/^postgres$/, /^pg$/, /^pg-/, /^@neondatabase\//, /^graphile-worker$/];
+/** The owner's Telegram account client (full account access; D-127). */
+const MTPROTO: readonly RegExp[] = [/^telegram$/];
 
 interface Rule {
   name: string;
@@ -47,8 +52,14 @@ const RULES: readonly Rule[] = [
   {
     name: 'main.ts (loaded by every unit) statically reaches neither',
     roots: ['main.ts'],
-    forbidden: [...LLM_SDK, ...DB_DRIVER],
+    forbidden: [...LLM_SDK, ...DB_DRIVER, ...MTPROTO],
     followDynamic: false,
+  },
+  {
+    name: 'only the connectors and the CLI load the MTProto client',
+    roots: ['gate', 'llmproxy', 'orch', 'cockpit', 'runner', 'core'],
+    forbidden: MTPROTO,
+    followDynamic: true,
   },
 ];
 
@@ -73,6 +84,12 @@ describe('dependency boundaries', () => {
       expect(violations(rule)).toEqual([]);
     });
   }
+
+  it('exactly one file imports gramjs: src/conn/telegram/mtproto.ts', () => {
+    const importers = listSourceFiles(SRC).filter((f) =>
+      extractImports(readFileSync(f, 'utf8'), f).some((e) => packageName(e.specifier) === 'telegram'));
+    expect(rel(SRC, importers)).toEqual(['conn/telegram/mtproto.ts']);
+  });
 
   it('the runner does not even reach src/core/db.ts or src/core/migrate.ts', () => {
     const { files } = importClosure(entriesFor('runner'), { followDynamic: true });

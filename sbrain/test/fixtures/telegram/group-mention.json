@@ -1,0 +1,9 @@
+{
+  "chat": { "peer": "-4000000001", "kind": "group", "title": "Runtime core" },
+  "message": {
+    "_": "Message", "out": false, "mentioned": true, "id": 7,
+    "fromId": { "_": "PeerUser", "userId": "5000000003" },
+    "peerId": { "_": "PeerChat", "chatId": "4000000001" }, "date": 1796115700,
+    "message": "@owner_synthetic can you review the audit before Friday?"
+  }
+}

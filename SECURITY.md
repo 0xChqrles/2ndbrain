@@ -170,7 +170,7 @@ CREATE TABLE event_stages (event_id uuid, stage text, result jsonb, at timestamp
 | `sbrain_gate` | `sessions`, `memory_grants`, `session_reads`, `agent_messages`, `proposals`, `actions`, `content_specs`, `approvals`, `approval_uses`, `standing_grants`, `executions`, `audit_log` (also appended by triggers on other writers' tables), `system_flags`, `owner_settings`, `interrupt_rules`, `notify_rules`, `agent_overrides`, `sources`, `compartment_members` status changes, `context_packs`, claim confirmations (via `claim_transition`), `threads.awaiting_consult` |
 | `sbrain_orch` | `events`, `event_stages`, `cases`, `case_transitions`, `runs`, `threads`, `messages`, `brief_items`, `commitments`, `notifications`, claim inserts (via `claim_insert`, status limits of §8.4), `doc_chunks`, graphile jobs (via `sbrain.enqueue`) |
 | `sbrain_llm` | `ledger`, budget reservations |
-| `sbrain_conn` | `raw_inbound` (INSERT only) |
+| `sbrain_conn` | `raw_inbound` (INSERT only), `attachments` (INSERT only, D-128), its own `source_cursors` |
 | `sbrain_cockpit` | none (SELECT on `owner_*` views: pending proposals with rendered text, notifications to deliver, thread heads) |
 | `sbrain_backup` | none (read) |
 | `sbrain_deploy` | `agents`, `routing_rules`, `model_prices`, `budgets` |

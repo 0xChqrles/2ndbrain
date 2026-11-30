@@ -1,0 +1,19 @@
+{
+  "chat": { "peer": "-1001700000001", "kind": "supergroup", "title": "Partners (synthetic)" },
+  "message": {
+    "_": "Message", "out": false, "id": 4242,
+    "fromId": { "_": "PeerUser", "userId": "5000000002" },
+    "peerId": { "_": "PeerChannel", "channelId": "1700000001" }, "date": 1796115800,
+    "message": "the audit report, see section 3",
+    "fwdFrom": { "_": "MessageFwdHeader", "fromId": { "_": "PeerUser", "userId": "5000000009" }, "date": 1796000000 },
+    "replyTo": { "_": "MessageReplyHeader", "forumTopic": true, "replyToMsgId": 4000, "replyToTopId": 3990 },
+    "media": {
+      "_": "MessageMediaDocument",
+      "document": {
+        "_": "Document", "id": "6100000000000000001", "accessHash": "-1234567890123", "date": 1796000000,
+        "mimeType": "text/markdown", "size": "2048", "dcId": 4,
+        "attributes": [{ "_": "DocumentAttributeFilename", "fileName": "audit-report.md" }]
+      }
+    }
+  }
+}

@@ -163,8 +163,8 @@ describe('the Slack app manifest', () => {
   const scopes = [...manifest.matchAll(/^\s+- ([a-z_.]+:[a-z_.]+)/gm)].map((m) => m[1]);
 
   it('asks for read scopes only, as a user token, over Socket Mode', () => {
-    expect(scopes.sort()).toEqual(['channels:history', 'channels:read', 'groups:history', 'groups:read', 'im:history', 'im:read',
-      'mpim:history', 'mpim:read', 'users:read']);
+    expect(scopes.sort()).toEqual(['channels:history', 'channels:read', 'files:read', 'groups:history', 'groups:read', 'im:history',
+      'im:read', 'mpim:history', 'mpim:read', 'users:read']);
     expect(manifest).not.toMatch(/^\s*bot:/m);
     expect(manifest).not.toMatch(/^\s*bot_user:/m);
     expect(manifest).toMatch(/^\s*socket_mode_enabled: true\s*(#.*)?$/m);

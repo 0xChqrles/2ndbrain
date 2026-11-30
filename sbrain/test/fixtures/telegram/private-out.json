@@ -1,0 +1,9 @@
+{
+  "chat": { "peer": "5000000002", "kind": "user", "title": "Alex Synthetic" },
+  "message": {
+    "_": "Message", "out": true, "id": 102, "fromId": { "_": "PeerUser", "userId": "5000000001" },
+    "peerId": { "_": "PeerUser", "userId": "5000000002" }, "date": 1796115660,
+    "message": "yes, merged this morning",
+    "replyTo": { "_": "MessageReplyHeader", "replyToMsgId": 101 }
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "chat": { "peer": "-1001700000002", "kind": "channel", "title": "Release notes (synthetic)" },
+  "message": {
+    "_": "Message", "out": false, "post": true, "id": 55,
+    "peerId": { "_": "PeerChannel", "channelId": "1700000002" }, "date": 1796115900,
+    "message": "v1.4.2 is out",
+    "media": {
+      "_": "MessageMediaPhoto",
+      "photo": {
+        "_": "Photo", "id": "6200000000000000001", "accessHash": "42", "date": 1796115900, "dcId": 2,
+        "sizes": [
+          { "_": "PhotoStrippedSize", "type": "i" },
+          { "_": "PhotoSize", "type": "m", "w": 320, "h": 240, "size": 18000 },
+          { "_": "PhotoSizeProgressive", "type": "y", "w": 1280, "h": 960, "sizes": [9000, 40000, 152000] }
+        ]
+      }
+    }
+  }
+}

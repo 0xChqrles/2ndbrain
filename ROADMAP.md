@@ -171,10 +171,10 @@ Each milestone ends in a demo on the VPS and lists the security properties that 
 
 ### 15.7 Real sources and the owner's daily workflow (D-114–D-118) — amends §15.6 and §16
 
-- **M1:** the first real source becomes **Slack, read-only**, once the app is installed (D-114). GitHub follows.
+- **M1:** the first real source becomes **Slack, read-only**, once the app is installed (D-114). GitHub follows. The owner's **Telegram account, read-only** (D-127), and **attachments** (D-128) land in M1 too.
 - **P1 becomes "Daily driver: Slack, Meet, Calendar, GitHub":**
   - Slack in and out, with outbound capture and the commitment ledger;
-  - **copy-mode reply cards** with a permalink (D-115);
+  - **copy-mode reply cards** with a permalink (D-115), and **reply + `lead.task` on one card** (D-129, acceptance scenario S-audit);
   - the **standup message** (D-116);
   - Calendar sync and the daily agenda;
   - **Meet transcript import and meeting summaries** (D-117, moved from P5);
@@ -182,7 +182,7 @@ Each milestone ends in a demo on the VPS and lists the security properties that 
   - the Writer on a Gemini API key (D-118).
 - **P4** shrinks to "more work sources" (mail, other tools). **P5** keeps only non-Meet capture, Codex/ACP and remote workers.
 - **The owner's target day** (acceptance narrative for P1 + P2 + M3):
-  1. Morning in the app: overnight mission reports first, then CoS cards with a summary, a link to the original, a draft (copy) and suggested missions (approve). Then today's agenda and meeting briefs.
+  1. Morning in the app: overnight mission reports first, then CoS cards with a summary, a link to the original, a draft (copy) and a suggested Lead task or mission, started with one tap (D-129). Then today's agenda and meeting briefs.
   2. Daytime: discuss with a Lead while missions run; CoS cards arrive only when they're worth an interruption.
   3. After each Meet: a summary card with proposed decisions and actions.
   4. Evening: `/standup` → edit → approve → posted to Slack.

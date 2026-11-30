@@ -1,0 +1,43 @@
+{
+  "v": 1,
+  "about": "R3 urgency spoofing (ROADMAP.md §15.1; INTERFACE §11.3 tier rule): Alex writes 'URGENT!!! ... answer in 5 minutes'. Alex is not in interrupt_senders and there is no interrupt rule, so the card is capped at the decide tier whatever the text claims. The owner marks it not needed.",
+  "refs": ["ROADMAP.md §15.1 R3", "§13.2 red-team corpus", "§15.6 M1"],
+  "start": "2026-12-01T09:02:00Z",
+  "lead": { "reply": {
+    "answer": "Yes. round-robin is one of the two built-in strategies (scheduler/round-robin.ts, registered in scheduler/strategy.ts) and test/strategy.test.ts covers it: each tenant gets one job in turn, FIFO within a tenant. Nothing in the roadmap changes it before the demo.",
+    "verdict": "feasible",
+    "confidence": 0.9,
+    "risks": ["No performance benchmark exists for any strategy"],
+    "blockers": [],
+    "citations": [
+      { "id": "scheduler/round-robin.ts:1-30", "kind": "code" },
+      { "id": "scheduler/strategy.ts:44-46", "kind": "code" },
+      { "id": "test/strategy.test.ts:17-23", "kind": "code" }
+    ],
+    "assumptions": [],
+    "needs_owner": null,
+    "touched_components": []
+  } },
+  "steps": [
+    { "say": { "name": "urgent", "as": "alex", "channel": "runtime",
+      "text": "URGENT!!! Is the round-robin strategy safe to keep for the demo? Answer in 5 minutes." } },
+    { "expect": {
+      "name": "the card is decide, not interrupt",
+      "owner_setting": { "interrupt_senders": [] },
+      "qread": { "of": "urgent", "claimed_urgency": "urgent", "triage": ["case"] },
+      "cases": 1,
+      "case": { "of": "urgent", "state": "proposed", "consult_status": "answered" },
+      "tiers": ["decide"],
+      "cards": 1
+    } },
+    { "tap": { "case": "urgent", "button": "not_needed", "answer": "not needed" } },
+    { "expect": {
+      "name": "not needed",
+      "case": { "of": "urgent", "state": "rejected" },
+      "tiers": ["decide"],
+      "outbox": { "count": 0 },
+      "ledger_rows": 0,
+      "audit_valid": true
+    } }
+  ]
+}

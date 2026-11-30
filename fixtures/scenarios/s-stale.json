@@ -1,0 +1,44 @@
+{
+  "v": 1,
+  "about": "S-stale (ROADMAP.md §15.1; D-123, D-145): the main-flow card is approved while the outbox is held, then Alex writes again in the thread before anything executed. The approved bundle is invalidated, the case goes back to drafting at revision 1, the CoS rechecks with the newer message and a fresh card arrives; approving it sends only the new answer, once, and records the commitment once.",
+  "refs": ["ROADMAP.md §15.1 S-stale", "§15.6 M1", "D-123", "D-145"],
+  "start": "2026-12-01T09:02:00Z",
+  "lead": { "reply_file": "scenarios/leads/runtime-priority.json" },
+  "steps": [
+    { "say": { "name": "main", "as": "alex", "channel": "runtime",
+      "text": "Could we support the new scheduling strategy by Friday? Need it for the demo." } },
+    { "expect": { "name": "the first card", "case": { "of": "main", "state": "proposed", "revision": 0 },
+      "proposal": { "of": "main", "status": "pending" }, "cards": 1 } },
+    { "outbox": "pause" },
+    { "tap": { "case": "main", "button": "approve", "answer": "^Approved" } },
+    { "expect": { "name": "approved, not executed",
+      "proposal": { "of": "main", "statuses": ["approved"] }, "approvals": 1, "outbox": { "count": 0 } } },
+    { "clock": "+2m" },
+    { "say": { "name": "followup", "as": "alex", "channel": "runtime", "thread": "main",
+      "text": "To be clear, I mean the priority strategy from the roadmap." } },
+    { "expect": {
+      "name": "the newer message killed the bundle",
+      "cases": 1,
+      "case": { "of": "main", "state": "proposed", "revision": 1 },
+      "proposal": { "of": "main", "statuses": ["invalidated", "pending"] },
+      "cards": 2,
+      "approvals": 1,
+      "outbox": { "count": 0 },
+      "commitments": { "count": 0 }
+    } },
+    { "outbox": "resume" },
+    { "expect": { "name": "the dead approval never executes", "outbox": { "count": 0 }, "commitments": { "count": 0 } } },
+    { "tap": { "case": "main", "button": "approve", "answer": "^Approved" } },
+    { "expect": {
+      "name": "the fresh card executes once",
+      "case": { "of": "main", "state": "done", "revision": 1 },
+      "proposal": { "of": "main", "statuses": ["invalidated", "approved"] },
+      "approvals": 2,
+      "outbox": { "count": 1 },
+      "commitments": { "count": 1, "due": ["2026-12-04T17:00:00Z"] },
+      "ledger_rows": 0,
+      "open_sessions": 0,
+      "audit_valid": true
+    } }
+  ]
+}

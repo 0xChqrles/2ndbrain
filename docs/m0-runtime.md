@@ -128,7 +128,7 @@ As built (D-146 to -3), imported from `src/runner/index.ts`:
 - `createRoutedEngine({ anthropic: createClaudeCliEngine({ proxyUrl, oauthToken }), google: createGeminiEngine({ proxyUrl }) })`
   is the live engine; `createCassetteEngine({ dir, mode: 'replay' | 'record' | 'update', inner? })` wraps it.
   Routes and exact model ids are in `src/runner/routes.ts` (`qreader` Haiku 5.5, `cos` Sonnet 5.5, `writer`
-  `gemini-3.5-flash` with `-lite` as the transient fallback).
+  `gemini-3.5-flash-lite` with `gemini-3.5-flash` as the transient fallback, D-TBD-replay-4).
 - **Orch's ports:** `createStepPorts(engine, { systemDir?, style? }) → { qreader: QReader, cos: CosStep, writer:
   WriterStep }` (`src/runner/ports.ts`) is what `serve` passes as orch's `steps`. The Writer adapter runs the draft
   check (commitment lexicon, weekday names) with one retry and throws `draft_rejected` when the second draft is

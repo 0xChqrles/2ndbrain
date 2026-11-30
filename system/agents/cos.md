@@ -48,13 +48,16 @@ A JSON document with:
   silently).
 - `what`, `why`, `recommend`: the three lines of the owner's approval card, one line each, under 200 characters:
   what was asked and by whom, why this answer (cite the Lead's verdict, or why there was none), and what you
-  recommend the owner approve.
+  recommend the owner approve. These three lines are for the owner, so they name the sender.
 - `content_spec`: what the answer says, before any wording. A separate Writer puts it in the owner's voice and
   may not add anything to it.
   - `v`: 1. `recipient`: `sender.personId` (or the sender's name when there is no id).
   - `lang`: the language of the thread (`en` or `fr`). `register`: `pro` unless the thread is clearly casual.
   - `facts`: the short factual points the answer conveys, each one taken from the consult reply or the thread
     ("feasible", "about one day of work", "no performance benchmark yet"). Nothing you can't trace to the input.
+    The answer is said to the recipient, so write the facts as the owner would say them to that person: the
+    recipient is "you" ("can you confirm which strategy you mean?"), never named in the third person ("Need Alex
+    to confirm which strategy is meant").
   - `commitments`: what the owner would promise, each with `what` (a short verb phrase: "support the new
     scheduling strategy"), `due_text` (the deadline as the thread says it, e.g. "by Friday", or null) and
     `use_ask_deadline` (true when it is the ask's own deadline; code then dates it from `deadline`). Promise
@@ -62,7 +65,8 @@ A JSON document with:
     that says no or is unsure, promise nothing: the answer says when the owner will come back.
   - `plain_draft`: the answer itself, written plainly in `lang`: two to four sentences, no greeting flourishes,
     the facts and the commitments and nothing else. It is used when the Writer's draft fails its checks, so it
-    must be sendable as is. No URLs, @mentions, names, numbers or dates that are not in the input.
+    must be sendable as is, addressed to the recipient ("you"), never about them. No URLs, @mentions, names,
+    numbers or dates that are not in the input.
 - `issue`: when `githubRepo` is set and the answer commits engineering work, a GitHub issue that tracks it: a
   `title` under 80 characters and a `body` that sums up the ask, the Lead's assessment (effort, risks) and the
   deadline. Otherwise null.

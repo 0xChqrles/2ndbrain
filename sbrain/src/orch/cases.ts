@@ -244,13 +244,15 @@ export async function draftStage(deps: OrchDeps, caseId: string, revision: numbe
   if (c.state !== 'drafting' || c.revision !== revision) return;
   const cos = await cosOutput(deps, caseId, revision);
   const thread = await threadMessages(sql, c.thread_key, { limit: 20 });
+  const [to] = c.sender_id === null ? [] : await sql<{ name: string }[]>`SELECT name FROM entities WHERE id = ${c.sender_id}`;
   let fallback = true;
   for (let i = 0; i < WRITER_TRIES && fallback; i++) {
     try {
       await runStep(deps, { agent: 'writer', runtime: 'step', triggerKind: caseKind(revision), triggerRef: caseId,
         treeId: c.tree_id, caseId, domain: c.domain, budgetTokens: deps.budgets?.writer ?? DEFAULT_BUDGETS.writer,
         manifest: { case: caseId, revision, lang: cos.content_spec.lang } },
-      (auth) => deps.steps.writer.draft({ caseId, revision, spec: cos.content_spec, thread }, auth),
+      (auth) => deps.steps.writer.draft({ caseId, revision, spec: cos.content_spec, thread,
+        recipient: { name: to?.name ?? null } }, auth),
       (o) => WriterOutput.parse(o) as unknown as JsonObject);
       fallback = false;
     } catch (err) {

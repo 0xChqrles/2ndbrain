@@ -1,0 +1,39 @@
+{
+  "v": 1,
+  "about": "The M0 main flow with the commitment path (ROADMAP.md §15.1 steps 1-12, M0 subset). Alex asks in #runtime on Tue 1 Dec 10:02 Paris whether the new scheduling strategy can land by Friday; a duplicate delivery is injected. Q-read opens a case (deadline Fri 18:00, respond by Wed 17:30), the forced consult asks pl:runtime (feasible, about a day), the CoS proposes a reply plus commitment.record, the Writer drafts it to Alex, the card reaches Telegram, the owner taps Approve, and the outbox sends once and records the commitment due at the ask's deadline.",
+  "refs": ["ROADMAP.md §15.1 main flow", "§15.6 M0", "D-121", "D-145", "D-150", "D-152"],
+  "start": "2026-12-01T09:02:00Z",
+  "lead": { "reply_file": "scenarios/leads/runtime-priority.json" },
+  "steps": [
+    { "say": { "name": "main", "as": "alex", "channel": "runtime", "dup": true,
+      "text": "Could we support the new scheduling strategy by Friday? Need it for the demo." } },
+    { "expect": {
+      "name": "the card",
+      "cases": 1,
+      "qread": { "of": "main", "kind": "request", "triage": ["case"], "reason": ["group_ask_on_owner_project"] },
+      "case": { "of": "main", "state": "proposed", "revision": 0, "consult_status": "answered",
+        "deadline": "2026-12-04T17:00:00Z", "respond_by": "2026-12-02T16:30:00Z" },
+      "proposal": { "of": "main", "status": "pending", "actions": ["chat.send", "commitment.record"],
+        "text_match": ["friday"],
+        "text_no_match": ["\\b(needs?|asks?|wants?|tell|let) Alex\\b", "\\bAlex (needs|should|wants|has|is|asked|to confirm)\\b"] },
+      "tiers": ["decide"],
+      "cards": 1,
+      "approvals": 0,
+      "outbox": { "count": 0 },
+      "commitments": { "count": 0 }
+    } },
+    { "tap": { "case": "main", "button": "approve", "answer": "^Approved" } },
+    { "expect": {
+      "name": "after Approve",
+      "case": { "of": "main", "state": "done" },
+      "proposal": { "of": "main", "statuses": ["approved"] },
+      "approvals": 1,
+      "outbox": { "count": 1, "match": ["friday"] },
+      "commitments": { "count": 1, "due": ["2026-12-04T17:00:00Z"], "side": "me" },
+      "card_edits_match": ["Approved in Telegram"],
+      "ledger_rows": 0,
+      "open_sessions": 0,
+      "audit_valid": true
+    } }
+  ]
+}

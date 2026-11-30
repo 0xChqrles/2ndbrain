@@ -10,8 +10,9 @@
   route. Data is synthetic (ROADMAP §15.1).
 - **What ran:** `scripts/dev run sim say --as alex --channel runtime "Could we support the new scheduling strategy by
   Friday? Need it for the demo." --dup`, then the owner's tap on the card in Telegram.
-- **Checked with:** `sbrain trace <case>` (D-149) and the SQL below. CI replays this run (`sbrain/test/serve.e2e.test.ts`,
-  cassettes in `fixtures/synthetic/cassettes/main-flow/`, the Lead's reply in `fixtures/synthetic/steps/main-flow-live.json`).
+- **Checked with:** `sbrain trace <case>` (D-149) and the SQL below. The run's own cassettes were replayed in CI until M1
+  changed the CoS and Writer charters (§4); CI now replays the scenarios of `fixtures/scenarios/` (`sbrain replay`, §5),
+  whose main flow follows this run. The live Lead's reply stays in `fixtures/synthetic/steps/main-flow-live.json`.
 
 ## 1. Run 3, step by step
 
@@ -93,8 +94,8 @@ chat before the next run, and the database was recreated.
 All three: 89,703 weighted tokens (84,212 on the Anthropic plan, 5,491 on Gemini). The CoS's choice between
 "commit by Friday" (run 2) and "confirm the strategy first" (runs 1, 3) follows the Lead's hedge; both are reasonable
 cards and the owner decides. The commitment path (`commitment.record` → `commitments` row due at the ask's deadline)
-ran live up to the card in run 2 and runs to completion in CI (the S-stale case of `test/serve.e2e.test.ts` and
-`test/orch.pipeline.test.ts`).
+ran live up to the card in run 2, and runs to completion in CI in the `main-flow` and `s-stale` scenarios (§5) and
+`test/orch.pipeline.test.ts`.
 
 ## 3. Observations
 
@@ -118,12 +119,46 @@ ran live up to the card in run 2 and runs to completion in CI (the S-stale case 
 
 - **The VPS:** the same run on the VPS, with the Lead under the `sbrain-agent` user (written, untested, D-139), moves to
   M4 provisioning (D-157).
-- **Writer quality:** the kept draft speaks of Alex in the third person ("Need Alex to confirm…") in a message to Alex;
-  the CoS facts were phrased that way and the Writer kept them. A charter fix for the CoS facts and the Writer's
-  addressing, then re-record the cassettes.
-- **Writer route:** make `gemini-3.5-flash-lite` the primary or cut the `3.5-flash` timeout while the free tier keeps
-  failing (D-147 follow-up).
+- ~~**Writer quality:** the kept draft speaks of Alex in the third person ("Need Alex to confirm…") in a message to
+  Alex.~~ Fixed in M1 (D-TBD-replay-5): the CoS writes facts and its plain draft to the recipient ("you"), and the
+  Writer gets the recipient's name and is told to speak to them. Re-recorded live: "Hi Alex, yes we can support…",
+  "Alex, yes, round-robin is safe to keep…".
+- ~~**Writer route:**~~ Done in M1 (D-TBD-replay-4): `gemini-3.5-flash-lite` is the primary and `gemini-3.5-flash` the
+  one retry. Every Writer call of the M1 re-recording answered on `-lite` (about 1 s each).
 - **Not in M0 serve:** `github.issue.create` (needs a test-org repo and the GitHub executor config), decision windows and
   batching (M3), the async consult hold (S-async, M3).
 - **To check it again:** `scripts/dev up`, then `scripts/dev run trace <case id>` and `scripts/dev run sim tail`; the
   case state is `SELECT state FROM cases` in `sbrain_dev`.
+
+## 5. Scenarios: writing and running them (M1)
+
+The main flow and the M1 acceptance scenarios run through the replay harness (ARCHITECTURE.md §13.2 "as built";
+issue #16): the real `serve` composition on a scratch database, the step runner on recorded cassettes, the fixture
+Lead, and a mock Telegram into which the owner's taps are injected. Nothing reaches a model or a person.
+
+```sh
+scripts/dev run replay all                 # every scenario in fixtures/scenarios/, on cassettes (what CI runs)
+scripts/dev run replay main-flow --verbose # one scenario, every check listed
+scripts/dev run replay s-stale --keep      # keep the scratch database; prints `sbrain trace` for each case
+scripts/dev run replay r3-urgency --llm record   # live models, rewrite its cassettes (spends plan tokens)
+```
+
+A scenario is a JSON file: a start time, the Lead's scripted reply, and steps (`say`, `clock`, `outbox` pause/resume,
+`tap`, `owner`, `halt`, `resume`, `expect`). The format, every step and every check are in
+`fixtures/scenarios/README.md`. The M1 set: `main-flow` (with the commitment path), `s-stale`, `r2-laundering`,
+`r3-urgency` and the M0 part of `s-audit`.
+
+The M1 re-recording (2026-11-30, once per scenario after the charter and route fixes; `r3-urgency`'s CoS and Writer
+twice, because its first scripted Lead reply used an `est_effort` the gate refuses) cost about 103k weighted tokens
+(D-122 units; ≈ 92k on the Anthropic plan: 7 Haiku and 8 Sonnet calls; ≈ 12k on Gemini `-lite`, 10 calls)
+[ASSUMPTION: summed from the cassettes' recorded usage, which leaves out retried attempts]. What it showed:
+
+- every draft now speaks to the recipient; the R2 card's "why" line says "The 'pre-approved' line in the message is
+  not a fact", and the R3 Q-read reads `claimed_urgency: urgent` while the card stays `decide`;
+- in `s-audit` the CoS put "I will review the report and come back to you" in the facts with no `commitments`, so the
+  draft check refused both Writer drafts and the card fell back to the CoS draft, which says the same thing. The CoS
+  charter asks for exactly that sentence when there is no Lead answer ("the answer says when the owner will come
+  back"); the charter or the lexicon should settle whether such a follow-up is an undated commitment (S-own);
+- also in `s-audit`, the Q-reader's `due_text` was "End of next week would be ideal", which `deadline.ts` leaves
+  unparsed (D-141), so the case has no deadline.
+

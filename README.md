@@ -109,6 +109,7 @@ scripts/dev up        # Postgres 18 + pgvector in Docker (reuses `sbrain-pg` on 
 scripts/dev run sim say --as alex --channel runtime "Could we support the new scheduling strategy by Friday? Need it for the demo." --dup
 scripts/dev run trace <case id or prefix>   # what happened, in order, with tokens per step
 scripts/dev run sim tail                    # what the sim chat.send executor sent after you approved
+scripts/dev run replay all                  # the acceptance scenarios (fixtures/scenarios/) on cassettes, no model calls
 scripts/dev env       # the dev variables (no secrets), to run `sbrain` commands by hand
 ```
 

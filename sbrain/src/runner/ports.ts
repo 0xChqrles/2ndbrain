@@ -54,6 +54,7 @@ export function createStepPorts(engine: StepEngine, opts: StepPortsOptions = {})
         const key = `${input.caseId}:${input.revision}`;
         if (rejected.has(key)) throw new StepError('draft_rejected', 'writer: this revision already failed the draft check');
         const r = await writeChecked(engine, { spec: input.spec, thread: input.thread, system: charter('writer'),
+          recipient: input.recipient ?? null,
           ...(opts.style ? { style: opts.style(input.spec) } : {}) }, auth(a));
         if (r.ok) return { v: 1, text: r.text };
         if (rejected.size >= REJECTED_MAX) rejected.clear();

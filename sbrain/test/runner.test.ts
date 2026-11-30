@@ -216,7 +216,7 @@ describe('gemini engine', () => {
     const r = await createGeminiEngine({ proxyUrl: `${base}/` }).run(spec({ route: 'writer' }), AUTH);
     expect(r.output.text).toBe('Yes, by Friday.');
     expect(r.usage).toMatchObject({ provider: 'google', model: 'gemini-3.5-flash', inputTokens: 300, outputTokens: 40, thinkingTokens: 25, attempts: 1 });
-    expect(seen[0]?.url).toBe('/google/v1beta/models/gemini-3.5-flash:generateContent');
+    expect(seen[0]?.url).toBe('/google/v1beta/models/gemini-3.5-flash-lite:generateContent'); // the route's primary
     expect(seen[0]?.headers['x-sbrain-session']).toBe(AUTH.sessionToken);
     expect(seen[0]?.headers['x-goog-api-key']).toBeUndefined();
     expect(seen[0]?.body).toMatchObject({ systemInstruction: { parts: [{ text: 'Be brief.' }] },
@@ -238,8 +238,8 @@ describe('gemini engine', () => {
     seen.length = 0;
     answers = [{ status: 503, body: { error: { code: 503, status: 'UNAVAILABLE' } } }, answer('{"text":"ok"}')];
     expect((await e.run(spec({ route: 'writer' }), AUTH)).output.text).toBe('ok');
-    expect(seen.map((s) => s.url)).toEqual(['/google/v1beta/models/gemini-3.5-flash:generateContent',
-      '/google/v1beta/models/gemini-3.5-flash-lite:generateContent']); // the route's fallback model
+    expect(seen.map((s) => s.url)).toEqual(['/google/v1beta/models/gemini-3.5-flash-lite:generateContent',
+      '/google/v1beta/models/gemini-3.5-flash:generateContent']); // the route's fallback model
     const noFallback = createGeminiEngine({ proxyUrl: base, transientRetryMs: 0, routes: { writer: { provider: 'google', model: 'gemini-x' } } });
     seen.length = 0;
     answers = [{ status: 500, body: { error: { status: 'INTERNAL' } } }, answer('{"text":"ok"}')];
@@ -340,10 +340,11 @@ describe('draftMessage: Writer, draft check, one retry, CoS fallback (§15.1 ste
 
   it('keeps a clean Writer draft, and gives the Writer the spec, the style and the thread', async () => {
     const e = createFakeEngine({ writer: () => W("Yes, I'll have the new scheduling strategy ready for the demo by Friday.") });
-    const r = await draftMessage(e, { ...req, style: { hints: ['No sign-off.'], exemplars: [] } }, AUTH);
+    const r = await draftMessage(e, { ...req, recipient: { name: 'Alex' }, style: { hints: ['No sign-off.'], exemplars: [] } }, AUTH);
     expect(r).toMatchObject({ source: 'writer', ok: true, flags: [], writerFlags: [] });
     expect(e.calls).toHaveLength(1);
-    expect(e.calls[0]?.input).toEqual({ spec: SPEC, style: { hints: ['No sign-off.'], exemplars: [] }, thread: THREAD, feedback: null });
+    expect(e.calls[0]?.input).toEqual({ spec: SPEC, recipient: { name: 'Alex' }, style: { hints: ['No sign-off.'], exemplars: [] },
+      thread: THREAD, feedback: null });
   });
 
   it('scripted variant: the Writer adds "I\'ll also update the docs" twice → CoS plain draft', async () => {

@@ -1,5 +1,6 @@
 // `sbrain <command>`: the owner/ops CLI (ARCHITECTURE.md §13.1, §13.4). So far: `migrate`, `audit`, `trace`,
-// `telegram login`, `halt`, `resume` and `sim` (the synthetic-world driver, src/cli/sim.ts).
+// `telegram login`, `halt`, `resume`, `sim` (the synthetic-world driver, src/cli/sim.ts) and `replay` (the scenario
+// harness, src/cli/replay.ts).
 
 import { createLogger } from '../core/log.js';
 import type { EntryMain } from '../core/entry.js';
@@ -25,6 +26,9 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             default /run/sbrain/halt/HALT) first, then the DB flag; exit 1 only if the sentinel failed
            resume --confirm [reason]   clear the DB flag, then the sentinel (CLI only)
            sim say|tail|clock|seed   drive the synthetic world (sbrain sim help)
+           replay <scenario|all> [--llm cassette|live|record|update] [--keep] [--verbose]   run a scenario from
+                            fixtures/scenarios/ through serve on a scratch database (cassettes by default; record
+                            rewrites them from live models and spends plan tokens)
            dev up|run|env   the local dev loop: Postgres in Docker, migrate, seed, serve (sbrain dev help)
            help`;
 
@@ -43,6 +47,11 @@ export const main: EntryMain = async (argv) => {
       return runResume(argv.slice(1));
     case 'sim':
       return runSimCommand(argv.slice(1));
+    case 'replay': {
+      const { runReplay } = await import('./replay.js');
+      return runReplay(argv.slice(1), { out: (l) => process.stdout.write(`${l}\n`), err: (l) => process.stderr.write(`${l}\n`),
+        log: createLogger('replay') });
+    }
     case 'dev': {
       const { runDev } = await import('./dev.js');
       return runDev(argv.slice(1), log);

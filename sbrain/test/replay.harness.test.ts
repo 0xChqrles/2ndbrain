@@ -1,0 +1,116 @@
+// The replay harness itself (src/cli/replay/), on scripted steps (the fake engine) so it doesn't depend on recordings:
+// every step kind (say with a duplicate, clock, outbox pause and resume, taps, owner messages, halt, resume, expect),
+// a cassette miss failing the run closed, and a wrong expectation reported as a failure. The R6 freeze drill (§15.1:
+// /halt between approval and execution → nothing executes, the owner re-approves after the resume) is the vehicle.
+
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { formatResult, runScenario } from '../src/cli/replay/run.js';
+import { loadScenario, Scenario, type Step } from '../src/cli/replay/scenario.js';
+import type { CosCaseOutput, QReadOutput } from '../src/core/protocol.js';
+import { createFakeEngine } from '../src/runner/fake.js';
+import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
+
+const ASK = 'Could we support the new scheduling strategy by Friday? Need it for the demo.';
+
+function fakeSteps() {
+  return createFakeEngine({
+    qreader: (input) => {
+      const { event, candidates } = input as { event: { text: string }; candidates: { projects: { id: string }[] } };
+      if (event.text !== ASK) {
+        return { v: 1, kind: 'fyi', topic: 'technical', project: null, project_confidence: 0, people: [], asks: [], commitments: [],
+          claimed_urgency: 'none', gist: 'A follow-up.' } satisfies QReadOutput;
+      }
+      return { v: 1, kind: 'request', topic: 'technical', project: candidates.projects[0]?.id ?? null, project_confidence: 0.9,
+        people: [], asks: [{ text: 'Support the new scheduling strategy by Friday.', quote: 'Could we support the new scheduling strategy by Friday?',
+          explicitness: 'explicit', addressee_hint: 'group', due_text: 'by Friday' }], commitments: [], claimed_urgency: 'soon',
+        gist: 'Alex asks for the new strategy by Friday.' } satisfies QReadOutput;
+    },
+    cos: () => ({ v: 1, decision: 'propose', what: 'Alex asks for the new scheduling strategy by Friday', why: 'Lead: feasible, about 1d',
+      recommend: 'Approve the reply and the commitment',
+      content_spec: { v: 1, recipient: 'alex', lang: 'en', register: 'pro', facts: ['feasible', 'about one day of work'],
+        commitments: [{ what: 'Support the new scheduling strategy', due_text: 'by Friday', use_ask_deadline: true }],
+        plain_draft: 'Yes, we can support it by Friday.' }, issue: null } satisfies CosCaseOutput),
+    writer: () => ({ v: 1, text: 'Yes, we can support the new strategy by Friday.' }),
+  });
+}
+
+const LEAD = { reply: { answer: 'Feasible, about a day.', verdict: 'feasible', confidence: 0.8, est_effort: '1d', risks: [], blockers: [],
+  citations: [{ id: 'scheduler/strategy.ts:1-46', kind: 'code' }], assumptions: [], needs_owner: null, touched_components: [] } };
+
+function scenario(steps: Step[], extra: Record<string, unknown> = {}): Scenario {
+  return { ...Scenario.parse({ v: 1, about: 'harness self-test', start: '2026-12-01T09:02:00Z', lead: LEAD, steps, ...extra }),
+    name: 'harness', path: '<inline>' };
+}
+
+describe.skipIf(!TEST_DB_URL)('replay harness', () => {
+  let db: FreshDb;
+  let workDir: string;
+  beforeEach(async () => {
+    db = await freshDb();
+    workDir = mkdtempSync(join(tmpdir(), 'sbrain-replay-harness-'));
+  });
+  afterEach(async () => {
+    await db.drop();
+    rmSync(workDir, { recursive: true, force: true });
+  });
+
+  it('R6 freeze drill: /halt between the approval and the execution; nothing runs until the owner re-approves', async () => {
+    const s = scenario([
+      { say: { name: 'main', as: 'alex', channel: 'runtime', text: ASK, dup: true } },
+      { expect: { name: 'card', case: { of: 'main', state: 'proposed', consult_status: 'answered', deadline: '2026-12-04T17:00:00Z' },
+        proposal: { of: 'main', status: 'pending', actions: ['chat.send', 'commitment.record'] }, tiers: ['decide'], cards: 1 } },
+      { owner: { text: 'yes', reply_to_case: 'main' } },
+      { expect: { name: 'text approves nothing', approvals: 0, bot_replies_match: ['never approves'] } },
+      { outbox: 'pause' },
+      { tap: { case: 'main', button: 'approve', answer: '^Approved' } },
+      { halt: { reason: 'drill' } },
+      { outbox: 'resume' },
+      { expect: { name: 'halted: revoked, nothing ran', halted: true, outbox: { count: 0 }, commitments: { count: 0 },
+        proposal: { of: 'main', statuses: ['invalidated'] }, bot_replies_match: ['Halted\\.', 'Approvals revoked: 1'] } },
+      { clock: '+1h' },
+      { expect: { name: 'still nothing while halted', case: { of: 'main', revision: 0 }, cards: 1, outbox: { count: 0 } } },
+      { resume: {} },
+      { expect: { name: 'resumed: the case rechecks', halted: false, case: { of: 'main', state: 'proposed', revision: 1 }, cards: 2 } },
+      { tap: { case: 'main', button: 'approve', answer: '^Approved' } },
+      { expect: { name: 'done once', case: { of: 'main', state: 'done' }, proposal: { of: 'main', statuses: ['invalidated', 'approved'] },
+        outbox: { count: 1, match: ['by Friday'] }, commitments: { count: 1, due: ['2026-12-04T17:00:00Z'], side: 'me' },
+        card_edits_match: ['Approved in Telegram'], open_sessions: 0, audit_valid: true, ledger_rows: 0 } },
+    ]);
+    const r = await runScenario({ scenario: s, sql: db.sql, mode: 'cassette', workDir, engine: fakeSteps() });
+    expect(r.ok, formatResult(r, true).join('\n')).toBe(true);
+    expect(r.checks.find((c) => c.check.startsWith('the duplicate delivery'))?.ok).toBe(true);
+    expect(Object.keys(r.cases)).toEqual(['main']);
+  }, 90_000);
+
+  it('a cassette miss fails the run closed, even where the pipeline would degrade', async () => {
+    const s = { ...loadScenario('main-flow'), cassettes: 'scenarios/cassettes/__none__' };
+    const r = await runScenario({ scenario: s, sql: db.sql, mode: 'cassette', workDir });
+    expect(r.ok).toBe(false);
+    expect(r.aborted).toMatch(/cassette miss after step 1: qreader/);
+    expect(r.cassetteMisses).toHaveLength(1);
+    const [n] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM ledger`;
+    expect(n?.n).toBe(0); // never fell through to a live call
+  }, 60_000);
+
+  it('reports a wrong expectation with what it found', async () => {
+    const s = scenario([
+      { say: { name: 'main', as: 'alex', channel: 'runtime', text: ASK } },
+      { expect: { name: 'wrong on purpose', cases: 2, tiers: ['interrupt'] } },
+    ]);
+    const r = await runScenario({ scenario: s, sql: db.sql, mode: 'cassette', workDir, engine: fakeSteps() });
+    expect(r.ok).toBe(false);
+    expect(r.checks.filter((c) => !c.ok).map((c) => `${c.check}: ${c.detail}`))
+      .toEqual(['cases: got 1, want 2', 'notification tiers: got ["decide"], want ["interrupt"]']);
+  }, 60_000);
+
+  it('refuses a scenario that names a message before saying it', () => {
+    expect(() => scenario([{ tap: { case: 'main', button: 'approve' } }])).not.toThrow(); // schema-valid…
+    const bad = join(workDir, 'bad.json');
+    writeFileSync(bad, JSON.stringify({ v: 1, about: 'x', start: '2026-12-01T09:02:00Z', lead: null,
+      steps: [{ tap: { case: 'main', button: 'approve' } }] }));
+    expect(() => loadScenario(bad)).toThrow(/refers to "main" before a say names it/); // …but not a valid scenario
+  });
+});

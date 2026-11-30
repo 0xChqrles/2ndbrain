@@ -78,7 +78,7 @@ through the real MCP endpoint). `prepareRepo({ source, ref })` exports the read-
 authenticated by the session bearer token; M0 tools: `consult_reply`, `memory_search` (FTS over events,
 read-only), `memory_get`. The consult step in orch: `gate.consultRequest(...)` (bounds, mints the callee session,
 writes `consult.request`) → `runLead` with `callee.token` → the reply lands through MCP (`McpDeps.onConsultReply`
-fires; `gate.awaitConsultReply` reads it) → `closeSession(callee)`. Decisions D-TBD-harness-1 to -4.
+fires; `gate.awaitConsultReply` reads it) → `closeSession(callee)`. Decisions D-137 to -4.
 
 ## Cockpit (`src/cockpit/`)
 

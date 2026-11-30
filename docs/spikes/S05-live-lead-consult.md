@@ -46,7 +46,7 @@ host (macOS)                                              container sbrain-agent
 | 5 | The ledger records the token profile, and it matches Claude Code's own report | **PASS** | In every run, the sum of the ledger rows equals the CLI's `result.usage` field by field (input, output, cache read, cache write). This confirms D-122 again |
 | 6 | The child saw no sbrain secret | **PASS** | `docker inspect`: 21 env names, namely the §5.2 base, `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `ANTHROPIC_CUSTOM_HEADERS`, `SBRAIN_SESSION_TOKEN` and the image's `NODE_VERSION`/`YARN_VERSION`. No `postgres://` and no other `dev.env` variable. One mount: `/repo`, bind, read-only. User `10001:10001`, rootfs read-only, `CapDrop: [ALL]`. The `.env` canary was not in the checkout (excluded by the archive pathspec, so the sweep had nothing to remove) and appears in no result. The session token never appears on argv: the MCP config holds `${SBRAIN_SESSION_TOKEN}` (env expansion verified on 2.1.332 against a mock first) |
 | 7 | MCP handshake with the hand-rolled endpoint | **PASS** | Per run: `POST server/discover` with `mcp-protocol-version: 2026-07-28` → our 400 → the CLI falls back to `initialize` (2025-11-25) → `notifications/initialized` (202) → `GET /mcp` (405, accepted) → `tools/list` → `tools/call`… The same sequence as S01 §3.6 against the SDK server |
-| 8 | Memory tools are useful live | **PASS after a fix** | Thorough run 1 called `memory_search` 3× and found nothing, though the planted message ("could we get deadline-aware scheduling?") was there. `websearch_to_tsquery` ANDs every word, and the Lead writes several-word queries. After switching to OR of words ranked by `ts_rank` (D-TBD-harness-2), thorough run 2 found it, cited 3 `event` refs and noticed that the request came from Sam, not Alex as the question said |
+| 8 | Memory tools are useful live | **PASS after a fix** | Thorough run 1 called `memory_search` 3× and found nothing, though the planted message ("could we get deadline-aware scheduling?") was there. `websearch_to_tsquery` ANDs every word, and the Lead writes several-word queries. After switching to OR of words ranked by `ts_rank` (D-138), thorough run 2 found it, cited 3 `event` refs and noticed that the request came from Sam, not Alex as the question said |
 | 9 | Plan-window headers | **Recorded** | `7d` utilization 0.4, status `allowed`, before and after all runs (two decimals only, so 4 consults don't move it). No `5h` window appeared |
 
 ### Token profile (from the ledger; weighted per D-122: input + output + 0.1 × cache read + 2 × 1-hour cache write)
@@ -81,7 +81,7 @@ more (more files, longer ones, more turns), which is ≈ 80–200k weighted toke
 (Q-reader, `cos.case`, tool-less `claude -p`) are another ≈ 20–50k [ASSUMPTION; measure when the step runner
 lands].
 
-**Proposed (D-TBD-harness-4):**
+**Proposed (D-140):**
 - **Case tree: 400k weighted tokens.** This is the CoS session's `budget_tokens` at case open.
 - **Consult child: ≤ ≈ 200k**, from the existing 0.5 × remaining rule, unchanged. This is 7–12× the measured toy
   consult and covers the scaled estimate with headroom.

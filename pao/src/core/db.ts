@@ -6,6 +6,8 @@ import postgres from 'postgres';
 
 export type DbRole = 'pao_gate' | 'pao_llm' | 'pao_orch' | 'pao_cockpit' | 'pao_conn' | 'pao_deploy';
 export type Sql = postgres.Sql;
+/** Anything that runs queries: the pool or a transaction. Functions that only query take this. */
+export type Db = postgres.ISql;
 
 export interface PoolOptions {
   url: string;

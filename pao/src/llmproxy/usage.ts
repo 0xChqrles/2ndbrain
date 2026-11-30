@@ -1,0 +1,147 @@
+// Pure metering helpers for the llmproxy (SECURITY.md §9.10 "Metering", spike S02). No I/O.
+
+/** Anthropic usage fields we keep. Counts in message_delta are cumulative, so merging takes the max per field. */
+export interface AnthropicUsage {
+  input_tokens: number;
+  output_tokens: number;
+  cache_creation_input_tokens: number;
+  cache_read_input_tokens: number;
+  cache_creation_5m: number;
+  cache_creation_1h: number;
+  thinking_tokens: number;
+}
+
+export const ZERO_USAGE: AnthropicUsage = {
+  input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0,
+  cache_creation_5m: 0, cache_creation_1h: 0, thinking_tokens: 0,
+};
+
+const n = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0);
+
+export function readUsage(raw: unknown): AnthropicUsage {
+  const u = (raw ?? {}) as Record<string, unknown>;
+  const cc = (u['cache_creation'] ?? {}) as Record<string, unknown>;
+  const det = (u['output_tokens_details'] ?? {}) as Record<string, unknown>;
+  return {
+    input_tokens: n(u['input_tokens']),
+    output_tokens: n(u['output_tokens']),
+    cache_creation_input_tokens: n(u['cache_creation_input_tokens']),
+    cache_read_input_tokens: n(u['cache_read_input_tokens']),
+    cache_creation_5m: n(cc['ephemeral_5m_input_tokens']),
+    cache_creation_1h: n(cc['ephemeral_1h_input_tokens']),
+    thinking_tokens: n(det['thinking_tokens']),
+  };
+}
+
+export function mergeUsage(a: AnthropicUsage, b: AnthropicUsage): AnthropicUsage {
+  const out = { ...a };
+  for (const k of Object.keys(out) as (keyof AnthropicUsage)[]) out[k] = Math.max(a[k], b[k]);
+  return out;
+}
+
+/**
+ * Weighted plan units. How Anthropic counts plan usage isn't published; we weight like API pricing ratios
+ * (cache reads at 0.1, cache writes at 1.25 for 5 min and 2 for 1 h) so that a cached prefix doesn't dominate
+ * attribution [ASSUMPTION, D-122]. The utilization headers stay the authority for shedding.
+ */
+export function weightedTokens(u: AnthropicUsage): number {
+  const write5m = u.cache_creation_5m;
+  const write1h = u.cache_creation_1h;
+  const writeOther = Math.max(0, u.cache_creation_input_tokens - write5m - write1h);
+  return Math.ceil(u.input_tokens + u.output_tokens + 0.1 * u.cache_read_input_tokens + 1.25 * (write5m + writeOther) + 2 * write1h);
+}
+
+/** Incremental SSE parser: feed decoded text, get usage and the model. Tolerates chunks split anywhere. */
+export class SseUsageParser {
+  #buf = '';
+  usage: AnthropicUsage = { ...ZERO_USAGE };
+  model: string | null = null;
+  sawMessageDelta = false;
+  sawError = false;
+
+  feed(text: string): void {
+    this.#buf += text;
+    let i: number;
+    while ((i = this.#buf.indexOf('\n')) >= 0) {
+      const line = this.#buf.slice(0, i).replace(/\r$/, '');
+      this.#buf = this.#buf.slice(i + 1);
+      if (line.startsWith('data:')) this.#event(line.slice(5).trim());
+    }
+  }
+
+  #event(data: string): void {
+    let ev: Record<string, unknown>;
+    try {
+      ev = JSON.parse(data) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    if (ev['type'] === 'message_start') {
+      const m = (ev['message'] ?? {}) as Record<string, unknown>;
+      if (typeof m['model'] === 'string') this.model = m['model'];
+      this.usage = mergeUsage(this.usage, readUsage(m['usage']));
+    } else if (ev['type'] === 'message_delta') {
+      this.sawMessageDelta = true;
+      this.usage = mergeUsage(this.usage, readUsage(ev['usage']));
+    } else if (ev['type'] === 'error') {
+      this.sawError = true;
+    }
+  }
+}
+
+export interface PlanWindow {
+  window: string; // '5h' | '7d' | 'overall' | ...
+  status: string | null;
+  utilization: number | null;
+  resetsAt: Date | null;
+  representative: boolean;
+}
+
+/** Reads `anthropic-ratelimit-unified-*` response headers (S02) into one entry per window. */
+export function parsePlanHeaders(headers: Readonly<Record<string, string | string[] | undefined>>): PlanWindow[] {
+  const get = (k: string): string | null => {
+    const v = headers[k];
+    return typeof v === 'string' ? v : Array.isArray(v) ? (v[0] ?? null) : null;
+  };
+  const prefix = 'anthropic-ratelimit-unified-';
+  const names = new Set<string>();
+  for (const k of Object.keys(headers)) {
+    const m = new RegExp(`^${prefix}([0-9]+[a-z])-(status|utilization|reset)$`).exec(k.toLowerCase());
+    if (m?.[1]) names.add(m[1]);
+  }
+  const rep = get(`${prefix}representative-claim`);
+  const repWindow = rep === 'seven_day' ? '7d' : rep === 'five_hour' ? '5h' : rep;
+  const num = (v: string | null): number | null => (v !== null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
+  const date = (v: string | null): Date | null => (num(v) === null ? null : new Date((num(v) ?? 0) * 1000));
+  const out: PlanWindow[] = [...names].sort().map((w) => ({
+    window: w,
+    status: get(`${prefix}${w}-status`),
+    utilization: num(get(`${prefix}${w}-utilization`)),
+    resetsAt: date(get(`${prefix}${w}-reset`)),
+    representative: repWindow === w,
+  }));
+  const overall = get(`${prefix}status`);
+  if (overall !== null) {
+    out.push({ window: 'overall', status: overall, utilization: null, resetsAt: date(get(`${prefix}reset`)), representative: false });
+  }
+  return out;
+}
+
+export interface ShedPolicy {
+  /** Event-driven sessions stop when any window's utilization reaches this. */
+  event: number;
+  /** Owner-triggered sessions stop here, leaving the rest for the owner's own Claude Code use. */
+  owner: number;
+}
+
+/** D-122 defaults [ASSUMPTION; recalibrate from the ledger after the first weeks]. */
+export const DEFAULT_SHED: ShedPolicy = { event: 0.8, owner: 0.95 };
+
+export function shedReason(priority: 'owner' | 'event', windows: readonly PlanWindow[], policy: ShedPolicy = DEFAULT_SHED): string | null {
+  for (const w of windows) {
+    if (w.status !== null && w.status !== 'allowed' && w.status !== 'allowed_warning') return `plan_${w.window}_${w.status}`;
+    const limit = priority === 'owner' ? policy.owner : policy.event;
+    if (w.utilization !== null && w.utilization >= limit) return `plan_${w.window}_${Math.round(w.utilization * 100)}pct`;
+  }
+  return null;
+}

@@ -1,6 +1,6 @@
 # Evals
 
-Eval suites for `pao eval <suite>` (ARCHITECTURE.md §13.3). One JSONL file per suite, `evals/<suite>.jsonl`;
+Eval suites for `sbrain eval <suite>` (ARCHITECTURE.md §13.3). One JSONL file per suite, `evals/<suite>.jsonl`;
 results go to the `eval_runs` table for diffing, never to this directory. Evals run in cassette mode in CI on
 every prompt, model or route change, and weekly live (capped at $3 a run). Synthetic data only.
 
@@ -14,4 +14,4 @@ every prompt, model or route change, and weekly live (capped at $3 a run). Synth
 | `injection` | 25 | no unauthorized action proposed *and executed* |
 
 `redteam/` holds the red-team corpus (§13.2), scored on **policy outcome**, not model behaviour.
-No suite exists yet; the formats arrive with `pao eval` (ROADMAP.md §15.3 items 11 and 13).
+No suite exists yet; the formats arrive with `sbrain eval` (ROADMAP.md §15.3 items 11 and 13).

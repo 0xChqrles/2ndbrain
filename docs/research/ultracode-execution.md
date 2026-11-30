@@ -274,7 +274,7 @@ Research date: 2026-11-29. Scope: whether and how Claude Code sessions in `code`
 | `system/task_updated` | `patch.status`: pending, running, completed, failed, killed or paused | state |
 | `system/task_notification` | status completed, failed or stopped; `summary`, `output_file`, `usage`, `origin.runId`, and at the end of a run `workflow_progress` | workflow end |
 | `system/background_tasks_changed` | the full set of live tasks (each event replaces the last) | "is anything still running" |
-| `tool_progress`, `assistant`/`user` with `parent_tool_use_id`, `agent_id` | `--forward-subagent-text` / `forwardSubagentText` for nested text | `pao attach` live view |
+| `tool_progress`, `assistant`/`user` with `parent_tool_use_id`, `agent_id` | `--forward-subagent-text` / `forwardSubagentText` for nested text | `sbrain attach` live view |
 | `system/permission_denied` | `agent_id` | the gate's telemetry |
 | `result` | `modelUsage` per model (including subagents and workflow agents), `total_cost_usd` | cross-check against the ledger |
 
@@ -336,7 +336,7 @@ Prices per 1M tokens (input / output / cache read / 5-minute cache write) [DOCS 
   - use streaming input with `perTaskStopAffordance:true`;
   - treat a mission as finished only when the `result` has arrived **and** the background-task set is empty;
   - run our own wall-clock watchdog.
-- WebSearch stays blocked inside missions. WebFetch is allowed only through `pao-egress`, with exact hosts and `skipWebFetchPreflight:true`.
+- WebSearch stays blocked inside missions. WebFetch is allowed only through `sbrain-egress`, with exact hosts and `skipWebFetchPreflight:true`.
 - Corrections for `coding-agents.md`:
   - **L171-173:** ultracode is native. Map deepcode to the Agent tool and ultracode to `settings.ultracode` plus the Workflow tool.
   - **L528 table, ultracode row:** replace N driver handles in N worktrees with one ultracode session. Keep N-handle fan-out only for engines without native workflows.

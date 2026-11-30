@@ -324,7 +324,7 @@ Never use env vars for secrets in agent-adjacent processes. Hermes scrubs creden
 
 | Layer | Personal domain | Professional domain | Mechanism |
 |---|---|---|---|
-| Storage | `pao_personal` DB | `pao_pro` DB | **Separate Postgres databases** (not just schemas or RLS) with separate login roles. AWS ranks separate DB > schema > RLS for isolation. RLS pitfalls include owners bypassing policies unless `FORCE ROW LEVEL SECURITY` [DOCS: https://docs.aws.amazon.com/prescriptive-guidance/latest/saas-multitenant-managed-postgresql/matrix.html] |
+| Storage | `sbrain_personal` DB | `sbrain_pro` DB | **Separate Postgres databases** (not just schemas or RLS) with separate login roles. AWS ranks separate DB > schema > RLS for isolation. RLS pitfalls include owners bypassing policies unless `FORCE ROW LEVEL SECURITY` [DOCS: https://docs.aws.amazon.com/prescriptive-guidance/latest/saas-multitenant-managed-postgresql/matrix.html] |
 | Connectors | `svc-personal-*` units | `svc-pro-*` units | Separate Linux users/systemd units/containers. Each loads only its domain's credentials via systemd-creds |
 | Secrets | age key P | age key W | Separate sops recipients. The company key can be handed over or destroyed at offboarding |
 | Backups | restic repo P | restic repo W | Separate keys and targets |

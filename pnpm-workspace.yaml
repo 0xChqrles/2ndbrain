@@ -1,7 +1,7 @@
 # pnpm 12 reads its settings from this file (a project .npmrc is only used for registry/auth).
 # .npmrc repeats ignore-scripts / save-exact for npm and other tools.
 packages:
-  - pao           # the `pao` binary: every systemd unit is an entrypoint of it (ARCHITECTURE.md §3.2, D-04)
+  - sbrain           # the `sbrain` binary: every systemd unit is an entrypoint of it (ARCHITECTURE.md §3.2, D-04)
   - agent-image   # in-container entry for harness agents; separate dependency set (§2.2, §10)
 
 ignoreScripts: true        # never run dependency lifecycle scripts (AGENTS.md, §13.4)

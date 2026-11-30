@@ -1,6 +1,6 @@
 # Synthetic world
 
-Fixtures for the replay harness (`pao replay fixtures/<scenario>.jsonl --llm cassette|live`, ARCHITECTURE.md
+Fixtures for the replay harness (`sbrain replay fixtures/<scenario>.jsonl --llm cassette|live`, ARCHITECTURE.md
 §13.2) and the MVP scenario (ROADMAP.md §15.1). **Synthetic only**: no real person, message, repo or company
 content may ever land here (AGENTS.md; real data is forbidden until M4 is green).
 

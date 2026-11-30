@@ -17,7 +17,7 @@ const OUT = new URL('./out/', import.meta.url);
 mkdirSync(OUT, { recursive: true });
 const LOG = new URL('requests.jsonl', OUT);
 const UPSTREAM = 'api.anthropic.com';
-const SAFE_REQ = new Set(['anthropic-beta', 'anthropic-version', 'user-agent', 'x-app', 'content-type', 'x-pao-session',
+const SAFE_REQ = new Set(['anthropic-beta', 'anthropic-version', 'user-agent', 'x-app', 'content-type', 'x-sbrain-session',
   'anthropic-dangerous-direct-browser-access', 'x-stainless-retry-count', 'x-stainless-timeout']);
 const log = (o) => appendFileSync(LOG, `${JSON.stringify({ t: new Date().toISOString(), ...o })}\n`);
 
@@ -41,7 +41,7 @@ const reverse = createServer((req, res) => {
     try { const j = JSON.parse(body.toString('utf8')); model = j.model ?? null; stream = j.stream ?? null; maxTokens = j.max_tokens ?? null; } catch {}
     // Strip our own session header before forwarding (the real proxy will do the same).
     const headers = { ...req.headers, host: UPSTREAM };
-    delete headers['x-pao-session'];
+    delete headers['x-sbrain-session'];
     delete headers['content-length'];
     headers['content-length'] = String(body.length);
     const path = req.url.replace(/^\/s\/[A-Za-z0-9_-]+/, ''); // optional /s/<session> base-URL prefix

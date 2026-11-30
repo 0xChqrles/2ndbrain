@@ -90,7 +90,7 @@ The first four columns are what the research recommended. The last column is wha
 | Coding engine (primary) | Claude Agent SDK (TS) → unmodified Claude Code CLI | mature, very fast cadence | `canUseTool`, fail-closed hooks, `interrupt()`, mid-run messages, session store | Adopted: Lead harness (§5.2, D-09) and task agents (§10, D-87) |
 | Coding engine (secondary) | Codex `app-server` (JSON-RPC), or stable `openai-codex` Python SDK | app-server labelled experimental | Use daemon / unix socket for disconnect tolerance | Codex app-server only, from P5 (`CodexAppServerDriver`, §10.3). The Python SDK is not used: TypeScript only (D-01) |
 | Breadth engines | Agent Client Protocol (ACP v1) | stable | Gemini CLI, OpenCode, Goose…; cannot express "approve with edits" | Adopted for P5 (`AcpDriver`, §10.3) |
-| Sandbox / egress | Rootless Docker (optionally gVisor) + Anthropic `sandbox-runtime`-style credential-masking proxy | maturing | Firecracker usually unavailable on VPSs (no `/dev/kvm`) | Adopted: rootless Docker from the MVP; runsc and `pao-egress` (srt vs mitmproxy spike) from P2 (D-27, D-31) |
+| Sandbox / egress | Rootless Docker (optionally gVisor) + Anthropic `sandbox-runtime`-style credential-masking proxy | maturing | Firecracker usually unavailable on VPSs (no `/dev/kvm`) | Adopted: rootless Docker from the MVP; runsc and `sbrain-egress` (srt vs mitmproxy spike) from P2 (D-27, D-31) |
 | Network | Tailscale (grants, SSH, Serve, never Funnel) | mature | No public ports | Adopted (§2.2) |
 | Secrets | sops + age at rest, systemd-creds delivery | mature | | Adopted (§2.2) |
 | Backups | restic → append-only target, per-domain keys | mature | | Adopted (§2.2, §13.4) |

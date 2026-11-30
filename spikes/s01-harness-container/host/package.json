@@ -1,5 +1,5 @@
 {
-  "name": "pao-s01-host",
+  "name": "sbrain-s01-host",
   "private": true,
   "type": "module",
   "dependencies": {

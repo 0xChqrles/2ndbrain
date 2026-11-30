@@ -1,0 +1,33 @@
+{
+  "name": "sbrain",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Personal Agent OS: one binary, one entrypoint per systemd unit (ARCHITECTURE.md §3.2)",
+  "bin": {
+    "sbrain": "./dist/main.js"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "lint": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "dev": "tsx src/main.ts"
+  },
+  "dependencies": {
+    "canonicalize": "5.1.0",
+    "postgres": "4.1.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "fast-check": "4.10.2",
+    "tsx": "4.23.15",
+    "typescript": "7.0.2",
+    "vite": "8.3.8",
+    "vitest": "5.1.0"
+  }
+}

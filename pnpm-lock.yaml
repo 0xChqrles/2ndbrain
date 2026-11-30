@@ -184,7 +184,7 @@ importers:
         specifier: 7.0.2
         version: 7.0.2
 
-  pao:
+  sbrain:
     dependencies:
       canonicalize:
         specifier: 5.1.0

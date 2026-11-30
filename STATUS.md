@@ -15,7 +15,7 @@ _Last updated: 2026-11-29_
     built on the pragmatist base.
   - Then an adversarial review by 5 critics (coverage, consistency, feasibility, red team, overbuild): 89 findings,
     all adjudicated and applied (`docs/design-history/`).
-  - Result: spec **v1.1**, split across the topic docs, with **130 logged decisions** (D-01 to D-130). D-101 to D-107 record the 2026-11-29 answers on subscription use and company policy; D-108 to D-112 make it an open-source, self-hostable product (MIT, instance config outside the repo, public-alpha phase P1b).
+  - Result: spec **v1.1**, split across the topic docs, with **131 logged decisions** (D-01 to D-131). D-101 to D-107 record the 2026-11-29 answers on subscription use and company policy; D-108 to D-112 make it an open-source, self-hostable product (MIT, instance config outside the repo, public-alpha phase P1b).
 - **Execution-plane revision (2026-11-29, D-87 to D-97):** this follows the owner's clarified model, "a lead agent on each project, and regular agents that can work on ultracode depending on the task, thus spawning subagents".
   - A mission is now **one Claude Code session**. Its mode (`code` / `deepcode` / `ultracode`) is a configuration profile, and Claude Code spawns its own subagents and workflows.
   - We no longer build `spawn_worker`, our ultracode orchestrator or a subagent catalogue.
@@ -70,9 +70,9 @@ risk R18, and the trigger is written down. R32 tracks the subscription-terms ris
 ## Next (no owner input needed)
 
 **Done:** M0 schema, gate and metering proxy (PR #51: #5, #6, #7, #1); M1 approval lifecycle, `github.issue.create`,
-`pao audit verify|head` and the read-only Slack connector (PR #53: #18, #19, #20, #45; D-123–D-126).
+`sbrain audit verify|head` and the read-only Slack connector (PR #53: #18, #19, #20, #45; D-123–D-126).
 
-**In progress (M0):** `pao sim` and the synthetic world (#12), then orch (#8). Orch must call `invalidateByInbound`
+**In progress (M0):** `sbrain sim` and the synthetic world (#12), then orch (#8). Orch must call `invalidateByInbound`
 on new inbound events and `normalizeSlack` on Slack rows. Phone (D-120, D-121): conversations in the Claude app
 (Remote Control); notifications and approval cards in a private Telegram chat.
 
@@ -86,7 +86,7 @@ started by one tap (scenario S-audit), and there are no disclosure controls on c
 
 1. **M0 week-1 spikes** (`ROADMAP.md` §15.5): one live Lead consult through the proxy (b, which also settles
    which body fields need their beta), Telegram topic behaviour (d), cgroup delegation (e), and the VPS remainder
-   of (a) listed under R5 (rootless `pao-dock` with ACL'd sockets, socket activation, gate-only restart, x64 image).
+   of (a) listed under R5 (rootless `sbrain-dock` with ACL'd sockets, socket activation, gate-only restart, x64 image).
    The local part of (a) and all of (c) passed in S01. These can still change the container design, so they come
    before any real code.
 2. **Spike S-uc0 ($0, can run now):** read the bundled `/workflow-authoring` skill and the binary strings of the pinned CLI. Check:

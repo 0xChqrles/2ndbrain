@@ -184,7 +184,7 @@ they spawn; `serve` starts one `startHaltWatcher` and passes `haltSentinel` to t
 
 ## Trace (`src/cli/trace.ts`)
 
-`sbrain trace <id> [--json] [--full]` (D-TBD-trace-1): read-only (a `read only` transaction), so any module's rows can
+`sbrain trace <id> [--json] [--full]` (D-149): read-only (a `read only` transaction), so any module's rows can
 be traced without a write path. `resolveTraceId(db, input)` → `{kind, id}` or an error; `collectTrace(db, root, {full})`
 → `Trace` (`{v: 1, root, full, scope, entries[{at, kind, id, summary, data}], totals}`); `renderTrace(trace)` → lines.
 Entries are ordered by the database clock (uuidv7 id time or a `now()` column), never by sim-clock columns, so modules

@@ -18,6 +18,7 @@ export interface TelegramConnectorDeps {
   dataDir: string | null;
   now?: () => Date;
   sweepEveryMs?: number; // default 15 min
+  minSweepGapMs?: number; // default 60 s
   backfillMs?: number;
 }
 
@@ -39,27 +40,39 @@ async function run(deps: TelegramConnectorDeps): Promise<void> {
   const src = await loadTelegramSource(deps.sql, deps.sourceId, ownerId, deps.dataDir);
   deps.log.info('telegram connector starting', { source: src.id });
 
-  // One sweep at a time; a request during a sweep runs one more right after it.
+  // One sweep at a time; a request during a sweep runs one more right after it. Requests closer than
+  // `minSweepGapMs` to the last sweep's start are folded into one delayed sweep (a backstop against update storms).
   let sweeping: Promise<void> | null = null;
   let again = false;
+  let lastStart = -Infinity;
+  let delayed: NodeJS.Timeout | null = null;
+  const minGap = deps.minSweepGapMs ?? 60_000;
   const sweep = (): void => {
     if (sweeping) {
       again = true;
       return;
     }
+    const wait = lastStart + minGap - Date.now();
+    if (wait > 0) {
+      delayed ??= setTimeout(() => {
+        delayed = null;
+        sweep();
+      }, wait);
+      return;
+    }
     sweeping = (async () => {
-      do {
-        again = false;
-        try {
-          const d = await sweepDifference(deps.sql, src, deps.api);
-          const h = await sweepHistory(deps.sql, src, deps.api, { now: now(), ...(deps.backfillMs ? { backfillMs: deps.backfillMs } : {}) });
-          deps.log.info('telegram sweep', { difference_pages: d.pages, chats: h.chats, stored: d.stored + h.stored,
-            duplicates: d.duplicates + h.duplicates, incomplete: h.incomplete.length });
-        } catch (err) {
-          deps.log.warn('telegram sweep failed', { error: errName(err) });
-        }
-      } while (again && !deps.signal.aborted);
+      again = false;
+      lastStart = Date.now();
+      try {
+        const d = await sweepDifference(deps.sql, src, deps.api);
+        const h = await sweepHistory(deps.sql, src, deps.api, { now: now(), ...(deps.backfillMs ? { backfillMs: deps.backfillMs } : {}) });
+        deps.log.info('telegram sweep', { difference_pages: d.pages, chats: h.chats, stored: d.stored + h.stored,
+          duplicates: d.duplicates + h.duplicates, incomplete: h.incomplete.length });
+      } catch (err) {
+        deps.log.warn('telegram sweep failed', { error: errName(err) });
+      }
       sweeping = null;
+      if (again && !deps.signal.aborted) sweep(); // the gap rule applies to the follow-up too
     })();
   };
 
@@ -85,6 +98,7 @@ async function run(deps: TelegramConnectorDeps): Promise<void> {
     });
   } finally {
     clearInterval(timer);
+    if (delayed) clearTimeout(delayed);
     await (sweeping ?? Promise.resolve());
     await chain;
   }

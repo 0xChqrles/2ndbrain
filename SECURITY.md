@@ -320,7 +320,7 @@ await sql`INSERT INTO approval_uses (approval_id, action_id) VALUES (${ap.id}, $
 - deepcode $30/$60;
 - ultracode $80/$150, with Sonnet workflow agents.
 
-The case-tree, child and acceptance budgets are **recomputed in M0 from one measured live Lead consult** (its token profile is recorded in the ledger).
+The case-tree, child and acceptance budgets are **recomputed in M0 from one measured live Lead consult** (its token profile is recorded in the ledger). Done in spike S05 (`docs/spikes/S05-live-lead-consult.md`, D-TBD-harness-4): a consult on a toy repo measured 16k–29k weighted tokens [R:S05], and the case tree on the subscription is **400k weighted tokens**, so a consult child gets ≤ ≈ 200k [ASSUMPTION: real repos read 5–8× more].
 - **Mission ledger coverage (D-90).** The mission ledger includes every subagent, workflow-agent, classifier and compaction call, because they all share the session's virtual key. The contract test S-uc1(a) checks that no request bypasses the proxy.
 - **Mission sub-keys and routes (D-96, D-97).**
   - At `mission.start` the proxy splits the budget into a session key and a review key. The review key (`mission:review`) holds max(10% of the budget, $3) and the task session cannot spend it.

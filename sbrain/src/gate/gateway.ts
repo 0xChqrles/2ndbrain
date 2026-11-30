@@ -39,7 +39,7 @@ export interface GateDeps {
 
 /** Role → action types a session of that role may propose (ORGANIZATION.md §4.2; Rule of Two). */
 export const ROLE_ACTIONS: Readonly<Record<string, readonly string[]>> = {
-  cos: ['chat.send', 'commitment.record', 'github.issue.create'],
+  cos: ['chat.send', 'commitment.record', 'github.issue.create', 'consult.request'],
   project_lead: [],
   qreader: [],
   writer: [],
@@ -99,11 +99,29 @@ export interface OpenedSession {
   allowedActions: readonly string[];
 }
 
+/**
+ * Internal R0 actions a consult callee may keep from its role profile (ORGANIZATION.md §6.3 "Session capabilities"):
+ * a callee never holds an action with an external effect, whatever its definition says, and always holds
+ * `consult.reply`.
+ */
+const R0_INTERNAL: ReadonlySet<string> = new Set(['consult.request', 'consult.reply']);
+
+/** The capability set the gate computes for a new session (§6.3 F02). */
+export function sessionActions(roleActions: readonly string[], originChannel: OpenSessionInput['originChannel']): string[] {
+  if (originChannel !== 'consult') return [...roleActions];
+  return [...new Set([...roleActions.filter((a) => R0_INTERNAL.has(a)), 'consult.reply'])];
+}
+
 /** Mints a session. The token is returned once and only its hash is stored. Capabilities come from the role. */
 export async function openSession(sql: Sql, deps: GateDeps, input: OpenSessionInput): Promise<OpenedSession> {
+  return sql.begin((tx) => openSessionTx(tx, deps, input));
+}
+
+/** openSession inside the caller's transaction (the consult handler mints the callee session with its request). */
+export async function openSessionTx(tx: Tx, deps: GateDeps, input: OpenSessionInput): Promise<OpenedSession> {
   const now = clock(deps);
   if (!(input.ttlSeconds > 0 && input.ttlSeconds <= 24 * 3600)) throw new Error('ttlSeconds out of range');
-  return sql.begin(async (tx) => {
+  {
     const [agent] = await tx<{ role: string; status: string }[]>`SELECT role, status FROM agents WHERE id = ${input.agentId}`;
     if (!agent) throw new Error('unknown agent');
     if (agent.status !== 'active') throw new Error('agent not active');
@@ -116,7 +134,7 @@ export async function openSession(sql: Sql, deps: GateDeps, input: OpenSessionIn
       depth = parent.depth + 1;
       treeId = parent.tree_id;
     }
-    const allowed = (deps.roleActions ?? ROLE_ACTIONS)[agent.role] ?? [];
+    const allowed = sessionActions((deps.roleActions ?? ROLE_ACTIONS)[agent.role] ?? [], input.originChannel);
     const token = randomBytes(32).toString('base64url');
     const expiresAt = new Date(now.getTime() + input.ttlSeconds * 1000);
     const [row] = await tx<{ id: string; tree_id: string }[]>`
@@ -130,7 +148,7 @@ export async function openSession(sql: Sql, deps: GateDeps, input: OpenSessionIn
     await audit(tx, { actor: 'gate', event: 'session.open', ref: row.id, sessionId: row.id,
       payload: { agent: input.agentId, depth, actions: allowed.length } });
     return { id: row.id, treeId: row.tree_id, token, allowedActions: allowed };
-  });
+  }
 }
 
 /** Resolves a presented session token (MCP tools, consult replies) to its session id, or null. */

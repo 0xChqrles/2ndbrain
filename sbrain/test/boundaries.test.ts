@@ -7,6 +7,8 @@
 //  4. The MTProto client (gramjs, npm `telegram`, D-127) is loaded only by the Telegram connector and the
 //     `sbrain telegram login` command, and imported by exactly one file, src/conn/telegram/mtproto.ts, which installs
 //     the read-only guard before any client can exist.
+//  5. The Lead harness (src/harness) holds no sbrain credential: it loads no DB driver, no LLM SDK and no gate code;
+//     it reaches the gate only over HTTP (the MCP endpoint), with the session token it was handed.
 // Imports are followed transitively through src/core and any other local module.
 
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -44,11 +46,12 @@ interface Rule {
 const RULES: readonly Rule[] = [
   {
     name: 'no unit but the runner loads an LLM SDK',
-    roots: ['gate', 'llmproxy', 'orch', 'cockpit', 'conn', 'cli', 'core'],
+    roots: ['gate', 'llmproxy', 'orch', 'cockpit', 'conn', 'cli', 'core', 'harness'],
     forbidden: LLM_SDK,
     followDynamic: true,
   },
   { name: 'runner loads no DB driver', roots: ['runner'], forbidden: DB_DRIVER, followDynamic: true },
+  { name: 'the Lead harness loads no DB driver', roots: ['harness'], forbidden: [...DB_DRIVER, ...MTPROTO], followDynamic: true },
   {
     name: 'main.ts (loaded by every unit) statically reaches neither',
     roots: ['main.ts'],
@@ -89,6 +92,11 @@ describe('dependency boundaries', () => {
     const importers = listSourceFiles(SRC).filter((f) =>
       extractImports(readFileSync(f, 'utf8'), f).some((e) => packageName(e.specifier) === 'telegram'));
     expect(rel(SRC, importers)).toEqual(['conn/telegram/mtproto.ts']);
+  });
+
+  it('the Lead harness reaches no gate, orch or DB module', () => {
+    const { files } = importClosure(entriesFor('harness'), { followDynamic: true });
+    expect(rel(SRC, files).filter((f) => /^(gate|orch|llmproxy|cockpit|conn)\/|core\/(db|migrate|config)\.ts$/.test(f))).toEqual([]);
   });
 
   it('the runner does not even reach src/core/db.ts or src/core/migrate.ts', () => {

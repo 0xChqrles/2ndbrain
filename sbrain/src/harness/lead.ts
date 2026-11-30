@@ -1,0 +1,92 @@
+// The Lead runtime (issue #10; docs/m0-runtime.md "Lead harness"). runLead runs one Project Lead activation that
+// answers one consult through the gate's MCP endpoint. The harness holds no sbrain credential and opens no database
+// connection (test/boundaries.test.ts): it only gets the callee's session token from the gate (consultRequest),
+// and the child gets exactly the subscription token, the proxy URL, that session token and the MCP URL.
+
+import { runClaudeCli, type ClaudeCliEngine, type InitInfo, type ResultInfo, type TurnUsage } from './claude.js';
+import { runFixture, type FixtureEngine } from './fixture.js';
+import type { LeadMode } from './prompt.js';
+
+export type { ClaudeCliEngine, DockerIsolation, UserIsolation } from './claude.js';
+export type { FixtureEngine } from './fixture.js';
+export type { LeadMode } from './prompt.js';
+
+export type LeadEngine = ClaudeCliEngine | FixtureEngine;
+
+export interface RunLeadInput {
+  /** The Lead's agent id, e.g. `pl:runtime`. */
+  agentId: string;
+  /** The callee session token from consultRequest (`callee.token`). */
+  sessionToken: string;
+  /** The gate MCP endpoint, e.g. `http://127.0.0.1:8791/mcp` (rewritten for the container on the docker path). */
+  mcpUrl: string;
+  /** The read-only checkout (prepareRepo). */
+  repoDir: string;
+  question: string;
+  engine: LeadEngine;
+  timeoutMs: number;
+  /** quick → Sonnet, thorough → Opus at high effort (§4.2). Default quick. */
+  mode?: LeadMode;
+  want?: string;
+  why?: string;
+  /** The commit the checkout was exported from (code citations are bound to it). */
+  repoCommit?: string;
+  signal?: AbortSignal;
+}
+
+export type LeadStatus = 'replied' | 'no_reply' | 'timeout' | 'contract_violation' | 'failed';
+
+export interface LeadResult {
+  status: LeadStatus;
+  /** The `consult.reply` agent_messages id the gate returned, when the Lead answered. */
+  replyMessageId: string | null;
+  durationMs: number;
+  /** Tool names in call order (built-ins and `mcp__sbrain__*`). */
+  toolCalls: string[];
+  /** consult_reply errors the Lead got back (it may have retried and succeeded). */
+  replyErrors: string[];
+  /** claude-cli only: every system/init, per-API-response usage, and the final result line. */
+  inits?: InitInfo[];
+  turns?: TurnUsage[];
+  result?: ResultInfo | null;
+  exitCode?: number | null;
+  /** A short reason for non-`replied` statuses; secrets are redacted. */
+  error?: string;
+}
+
+export async function runLead(input: RunLeadInput): Promise<LeadResult> {
+  const started = Date.now();
+  const mode = input.mode ?? 'quick';
+  const prompt = {
+    agentId: input.agentId, question: input.question, mode,
+    ...(input.want ? { want: input.want } : {}), ...(input.why ? { why: input.why } : {}),
+    ...(input.repoCommit ? { repoCommit: input.repoCommit } : {}),
+  };
+  const common = { ...prompt, sessionToken: input.sessionToken, mcpUrl: input.mcpUrl, repoDir: input.repoDir,
+    timeoutMs: input.timeoutMs, ...(input.signal ? { signal: input.signal } : {}) };
+
+  if (input.engine.kind === 'fixture') {
+    try {
+      const f = await runFixture(input.engine, common);
+      return { status: f.replyMessageId ? 'replied' : 'no_reply', replyMessageId: f.replyMessageId,
+        durationMs: Date.now() - started, toolCalls: f.toolCalls, replyErrors: f.replyErrors,
+        ...(f.replyMessageId ? {} : { error: f.replyErrors.join('; ').slice(0, 300) }) };
+    } catch (err) {
+      const timeout = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
+      return { status: timeout ? 'timeout' : 'failed', replyMessageId: null, durationMs: Date.now() - started,
+        toolCalls: [], replyErrors: [], error: err instanceof Error ? err.message.slice(0, 300) : 'fixture failed' };
+    }
+  }
+
+  const o = await runClaudeCli(input.engine, common);
+  const s = o.state;
+  const status: LeadStatus = o.violation ? 'contract_violation'
+    : s.replyMessageId ? 'replied'
+      : o.timedOut ? 'timeout'
+        : o.exitCode === 0 ? 'no_reply' : 'failed';
+  return {
+    status, replyMessageId: s.replyMessageId, durationMs: Date.now() - started, toolCalls: s.toolCalls,
+    replyErrors: s.replyErrors, inits: s.inits, turns: s.turns, result: s.result, exitCode: o.exitCode,
+    ...(status === 'replied' ? {} : { error: (o.violation ?? (o.timedOut ? 'timeout' : o.stderrTail.slice(-300))) || 'no reply' }),
+  };
+}

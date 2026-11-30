@@ -22,7 +22,13 @@ describe('defang', () => {
     expect(d.text).toBe('See hxxps://evil[.]example[.]com/x[.]pdf?u=hxxp://b[.]io and docs[.]example[.]org, mail bob[@]corp[.]com, '
       + 'ping [@]alice, 10[.]0[.]0[.]1');
     const bold = d.bold.map(([s, e]) => d.text.slice(s, e));
-    expect(bold).toEqual(['evil[.]example[.]com', 'b[.]io', 'docs[.]example[.]org', 'corp[.]com']);
+    expect(bold).toEqual(['evil[.]example[.]com', 'x[.]pdf', 'b[.]io', 'docs[.]example[.]org', 'corp[.]com']);
+    for (const re of LINKY) expect(d.text).not.toMatch(re);
+  });
+
+  it("a scheme glued to a domain label does not split it (regression: property test)", () => {
+    const t = ["b.io", ".", "10.0.0.1", "b.io", "10.0.0.1", "com", "https://"].join("");
+    const d = defang(t);
     for (const re of LINKY) expect(d.text).not.toMatch(re);
   });
 

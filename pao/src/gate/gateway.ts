@@ -85,6 +85,8 @@ export interface OpenSessionInput {
   runId?: string | null;
   ttlSeconds: number;
   budgetTokens: number;
+  /** Shedding class at the metering proxy (D-104): owner-triggered work outlives event-driven work. */
+  priority?: 'owner' | 'event';
 }
 
 export interface OpenedSession {
@@ -116,10 +118,10 @@ export async function openSession(sql: Sql, deps: GateDeps, input: OpenSessionIn
     const expiresAt = new Date(now.getTime() + input.ttlSeconds * 1000);
     const [row] = await tx<{ id: string; tree_id: string }[]>`
       INSERT INTO sessions (tree_id, parent_id, run_id, agent_id, domain, depth, case_id, origin_channel,
-                            allowed_actions, token_hash, budget_tokens, expires_at, created_at)
+                            allowed_actions, token_hash, budget_tokens, priority, expires_at, created_at)
       VALUES (coalesce(${treeId}::uuid, uuidv7()), ${input.parentId ?? null}, ${input.runId ?? null}, ${input.agentId},
               ${input.domain}, ${depth}, ${input.caseId ?? null}, ${input.originChannel}, ${[...allowed]}::text[],
-              ${sha256(token)}, ${input.budgetTokens}, ${expiresAt}, ${now})
+              ${sha256(token)}, ${input.budgetTokens}, ${input.priority ?? 'event'}, ${expiresAt}, ${now})
       RETURNING id, tree_id`;
     if (!row) throw new Error('session insert failed');
     await audit(tx, { actor: 'gate', event: 'session.open', ref: row.id, sessionId: row.id,

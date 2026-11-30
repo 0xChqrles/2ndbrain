@@ -8,13 +8,15 @@ import { listSourceFiles, rel } from './support/imports.js';
 
 const SRC = fileURLToPath(new URL('../src/', import.meta.url));
 
-/** Tables only src/gate may INSERT, UPDATE or DELETE. */
-const GATE_ONLY = [
-  'sessions', 'agent_messages', 'proposals', 'actions', 'approvals', 'approval_uses', 'executions', 'audit_log',
-  'system_flags', 'owner_settings', 'sim_outbox', 'known_recipients',
-] as const;
+/** Table → the only src/ directory allowed to INSERT, UPDATE or DELETE it. */
+const OWNER: Readonly<Record<string, string>> = {
+  sessions: 'gate/', agent_messages: 'gate/', proposals: 'gate/', actions: 'gate/', approvals: 'gate/',
+  approval_uses: 'gate/', executions: 'gate/', audit_log: 'gate/', system_flags: 'gate/', owner_settings: 'gate/',
+  sim_outbox: 'gate/', known_recipients: 'gate/',
+  ledger: 'llmproxy/', plan_windows: 'llmproxy/',
+};
 
-const WRITE_RE = new RegExp(String.raw`\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+(${GATE_ONLY.join('|')})\b`, 'gi');
+const WRITE_RE = new RegExp(String.raw`\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+(${Object.keys(OWNER).join('|')})\b`, 'gi');
 
 function gateTableWrites(source: string): string[] {
   return [...source.matchAll(WRITE_RE)].map((m) => (m[1] ?? '').toLowerCase());
@@ -26,11 +28,13 @@ describe('writer matrix', () => {
     expect(gateTableWrites('SELECT * FROM approvals')).toEqual([]);
   });
 
-  it('only src/gate writes the gate-owned tables', () => {
+  it('only the owning module writes each guarded table', () => {
     const name = (f: string): string => rel(SRC, [f])[0] ?? f;
-    const offenders = listSourceFiles(SRC)
-      .filter((f) => !name(f).startsWith('gate/'))
-      .flatMap((f) => gateTableWrites(readFileSync(f, 'utf8')).map((t) => `${name(f)} writes ${t}`));
+    const offenders = listSourceFiles(SRC).flatMap((f) =>
+      gateTableWrites(readFileSync(f, 'utf8'))
+        .filter((t) => !name(f).startsWith(OWNER[t] ?? '\0'))
+        .map((t) => `${name(f)} writes ${t}`),
+    );
     expect(offenders).toEqual([]);
   });
 });

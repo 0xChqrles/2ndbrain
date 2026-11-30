@@ -15,7 +15,7 @@ _Last updated: 2026-11-29_
     built on the pragmatist base.
   - Then an adversarial review by 5 critics (coverage, consistency, feasibility, red team, overbuild): 89 findings,
     all adjudicated and applied (`docs/design-history/`).
-  - Result: spec **v1.1**, split across the topic docs, with **121 logged decisions** (D-01 to D-121). D-101 to D-107 record the 2026-11-29 answers on subscription use and company policy; D-108 to D-112 make it an open-source, self-hostable product (MIT, instance config outside the repo, public-alpha phase P1b).
+  - Result: spec **v1.1**, split across the topic docs, with **122 logged decisions** (D-01 to D-122). D-101 to D-107 record the 2026-11-29 answers on subscription use and company policy; D-108 to D-112 make it an open-source, self-hostable product (MIT, instance config outside the repo, public-alpha phase P1b).
 - **Execution-plane revision (2026-11-29, D-87 to D-97):** this follows the owner's clarified model, "a lead agent on each project, and regular agents that can work on ultracode depending on the task, thus spawning subagents".
   - A mission is now **one Claude Code session**. Its mode (`code` / `deepcode` / `ultracode`) is a configuration profile, and Claude Code spawns its own subagents and workflows.
   - We no longer build `spawn_worker`, our ultracode orchestrator or a subagent catalogue.
@@ -69,9 +69,9 @@ risk R18, and the trigger is written down. R32 tracks the subscription-terms ris
 
 ## Next (no owner input needed)
 
-**In progress (M0):** the schema subset (#5) and the gate module (#6) are implemented and tested on branch
-`m0/schema-gate` (D-119). Next: the metering proxy with spike S02 (#7, #1), `pao sim` and the synthetic world (#12),
-then orch (#8). Phone (D-120, D-121): conversations in the Claude app (Remote Control); notifications and approval cards in a private Telegram chat.
+**In progress (M0):** on branch `m0/schema-gate` (PR #51): the schema subset (#5), the gate module (#6, D-119),
+spike S02 (#1, `docs/spikes/S02-subscription-proxy.md`) and the metering proxy (#7, D-122), verified end to end with
+the owner's subscription token. Next: `pao sim` and the synthetic world (#12), then orch (#8). Phone (D-120, D-121): conversations in the Claude app (Remote Control); notifications and approval cards in a private Telegram chat.
 
 0. **Spike S02 ($0, mock-based, like S01):** run Claude Code with a *placeholder* subscription token behind
    `ANTHROPIC_BASE_URL`. Record which endpoints it calls in OAuth mode and whether the proxy-side token swap works

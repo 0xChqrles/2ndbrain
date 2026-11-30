@@ -186,6 +186,7 @@ CREATE TABLE sessions (                                                      -- 
   allowed_actions text[] NOT NULL,                                           -- computed by the gate from the role profile
   token_hash      bytea NOT NULL UNIQUE CHECK (length(token_hash) = 32),     -- sha256(token); the token is never stored
   budget_tokens   bigint NOT NULL CHECK (budget_tokens >= 0),               -- plan-window usage, not dollars (D-104)
+  priority        text NOT NULL DEFAULT 'event' CHECK (priority IN ('owner', 'event')),  -- shedding class (D-104)
   expires_at      timestamptz NOT NULL,
   closed_at       timestamptz,
   revoked_at      timestamptz,
@@ -394,9 +395,25 @@ CREATE TABLE ledger (                                                        -- 
   provider   text NOT NULL,
   model      text,
   kind       text NOT NULL CHECK (kind IN ('reserve', 'settle', 'release')),
-  tokens     bigint NOT NULL,                                                -- plan-window units (input+output+cache)
-  usage      jsonb,
+  tokens     bigint NOT NULL CHECK (tokens >= 0),                           -- weighted plan units (llmproxy/usage.ts)
+  usage      jsonb,                                                          -- raw provider usage fields
+  incomplete boolean NOT NULL DEFAULT false,                                 -- stream ended without final usage
+  status     int,                                                            -- upstream HTTP status
   at         timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX ledger_session ON ledger (session_id);
+CREATE INDEX ledger_at ON ledger (at);
+
+-- Latest plan-window signal per window, from the `anthropic-ratelimit-unified-*` response headers (spike S02).
+CREATE TABLE plan_windows (
+  provider       text NOT NULL,
+  window_name    text NOT NULL,                                              -- '5h', '7d', 'overall'
+  status         text,                                                       -- 'allowed', 'allowed_warning', 'rejected', ...
+  utilization    real CHECK (utilization >= 0),
+  resets_at      timestamptz,
+  representative boolean NOT NULL DEFAULT false,                             -- the window that currently binds
+  observed_at    timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (provider, window_name)
 );
 
 -- ───────────────────────────── audit log: append-only, hash-chained (§9.12) ─────────────────────────────

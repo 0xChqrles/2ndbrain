@@ -117,7 +117,7 @@ the metering proxy, `ANTHROPIC_CUSTOM_HEADERS=x-sbrain-session: <token>`), `gemi
 proxy's Google route, which holds the key and meters), `cassette` (recorded step traffic keyed by a stable
 hash; a miss fails closed, D-74) and `fake` (scripted, for tests). Output is zod-validated; one retry on invalid.
 
-As built (D-TBD-runner-1 to -3), imported from `src/runner/index.ts`:
+As built (D-146 to -3), imported from `src/runner/index.ts`:
 
 - `createRoutedEngine({ anthropic: createClaudeCliEngine({ proxyUrl, oauthToken }), google: createGeminiEngine({ proxyUrl }) })`
   is the live engine; `createCassetteEngine({ dir, mode: 'replay' | 'record' | 'update', inner? })` wraps it.
@@ -176,7 +176,7 @@ as the proposer, or the re-rendered card won't match its `rendered_hash` and the
 `sbrain halt` and `/halt`: write the sentinel first, then the `system_flags` row through a gate function, then
 kill every registered child process (runner and harness register their children) within 1 s. The proxy already
 refuses on the sentinel, with `403 permission_error` "sbrain: halted" (not 503, which Claude Code kept retrying for
-90 s in a live probe; D-TBD-runner-3). `sbrain resume --confirm` clears both (CLI only).
+90 s in a live probe; D-148). `sbrain resume --confirm` clears both (CLI only).
 As built (D-136): `src/halt/` exports `haltAll(deps, {actor, reason})`, `resumeAll(...)`,
 `haltSentinelPath(env)` and `startHaltWatcher({ sentinel, killAll?, log? })`; `src/gate/halt.ts` exports `setHalt` /
 `clearHalt`; `src/core/children.ts` exports `register(child)` / `killAll()`. Runner and harness `register()` every child

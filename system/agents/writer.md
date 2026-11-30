@@ -4,7 +4,7 @@ id: writer
 role: writer
 runtime: step
 runtime_engine: gemini        # generateContent through the metering proxy's Google route (D-118; src/runner/gemini.ts)
-model_route: writer           # M0: gemini-3.5-flash, free tier (D-118, D-TBD-runner-2); writer_high_stakes later (§12)
+model_route: writer           # M0: gemini-3.5-flash, free tier (D-118, D-147); writer_high_stakes later (§12)
 domain: synthetic
 projects: []
 memory_scope: {projects: [], org: [], max_sensitivity: 0, kinds: [], dm: []}   # none: everything is passed in

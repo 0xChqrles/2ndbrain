@@ -141,7 +141,7 @@ export function createMeteringProxy(opts: ProxyOptions): Server {
     if (!scope) return refuse(401, 'authentication_error', 'unknown session');
     // 403, not 503: Claude Code retries 5xx and overloaded errors with backoff (8 requests in 90 s, never giving up,
     // in the 2026-11-30 probe), so a 503 would keep every step started during a halt alive until its timeout.
-    // A 403 ends the run at once (D-TBD-runner-3).
+    // A 403 ends the run at once (D-148).
     if (await opts.store.halted()) return refuse(403, 'permission_error', 'halted');
     if ((await opts.store.spent(scope.sessionId)) >= scope.budgetTokens) {
       log?.info('budget_exhausted', { session: scope.sessionId });

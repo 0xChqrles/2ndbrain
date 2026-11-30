@@ -16,7 +16,7 @@ export interface RouteTarget {
 export const ROUTES: Readonly<Record<string, RouteTarget>> = {
   qreader: { provider: 'anthropic', model: 'claude-haiku-5-5' },
   cos: { provider: 'anthropic', model: 'claude-sonnet-5-5' },
-  // Free tier (D-118, D-TBD-runner-2). On 2026-11-30 the free tier answered `gemini-3.5-flash` with 503 "high
+  // Free tier (D-118, D-147). On 2026-11-30 the free tier answered `gemini-3.5-flash` with 503 "high
   // demand" for long stretches while `-lite` answered in about 1 s.
   writer: { provider: 'google', model: 'gemini-3.5-flash', fallback: 'gemini-3.5-flash-lite' },
 };

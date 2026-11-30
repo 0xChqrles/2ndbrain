@@ -4,7 +4,7 @@
 # M0 spike (b) token profile (ROADMAP.md §15.5). OpenAI routes are wired from P1; until then a route whose
 # fallback is OpenAI has no fallback.
 
-# M0 (D-TBD-runner-2): exact ids live in sbrain/src/runner/routes.ts until a loader reads this file; keep both in
+# M0 (D-147): exact ids live in sbrain/src/runner/routes.ts until a loader reads this file; keep both in
 # step. Steps on Anthropic run through the `claude` CLI (D-103); the Writer on the Gemini API free tier (D-118).
 
 routes:

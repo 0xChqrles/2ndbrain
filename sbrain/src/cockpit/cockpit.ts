@@ -11,7 +11,7 @@
 
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import type { Sql } from '../core/db.js';
+import type { Db, Sql } from '../core/db.js';
 import type { Logger } from '../core/log.js';
 import { approve, getCard, isHalted, reject, type ApproveResult, type GateDeps } from '../gate/gateway.js';
 import { haltFlag } from '../gate/halt.js';
@@ -81,7 +81,7 @@ export async function deliver(deps: DeliverDeps, notificationId: string): Promis
     if (!card) return { status: 'skipped', reason: 'no_card' };
 
     const ids: number[] = [];
-    for (const part of renderTelegramCard(card, n.proposal_id)) {
+    for (const part of renderTelegramCard(card, n.proposal_id, { label: await domainLabel(tx, n.proposal_id) })) {
       const sent = await send(deps.api, deps.ownerChatId, part);
       ids.push(sent.message_id);
     }
@@ -90,6 +90,16 @@ export async function deliver(deps: DeliverDeps, notificationId: string): Promis
     deps.log?.info('card delivered', { notification: n.id, proposal: n.proposal_id, parts: ids.length });
     return { status: 'sent', messageIds: ids };
   });
+}
+
+/** Shown above a synthetic-world card, so made-up people and messages are never mistaken for real ones. */
+export const SYNTHETIC_LABEL = '[synthetic world] sbrain demo: made-up people and messages, nothing real is sent.';
+
+/** The label for a proposal's domain: only `synthetic` gets one. */
+async function domainLabel(sql: Db, proposalId: string): Promise<string | null> {
+  const [row] = await sql<{ domain: string }[]>`
+    SELECT s.domain FROM proposals p JOIN sessions s ON s.id = p.session_id WHERE p.id = ${proposalId}`;
+  return row?.domain === 'synthetic' ? SYNTHETIC_LABEL : null;
 }
 
 async function send(api: TelegramApi, chatId: number, m: TelegramOutgoing): Promise<TgMessage> {
@@ -191,7 +201,7 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
     try {
       const card = await getCard(deps.sql, deps.gate, proposalId);
       if (!card) return;
-      const last = renderTelegramCard(card, proposalId, { outcome }).at(-1);
+      const last = renderTelegramCard(card, proposalId, { outcome, label: await domainLabel(deps.sql, proposalId) }).at(-1);
       if (!last) return;
       await deps.api.call('editMessageText', { chat_id: msg.chat.id, message_id: msg.message_id, ...last });
     } catch (err) {

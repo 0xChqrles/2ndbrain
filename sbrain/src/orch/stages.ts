@@ -323,13 +323,31 @@ async function classify(deps: OrchDeps, eventId: string): Promise<QReadStage> {
 }
 
 /**
+ * Who an ask is for, decided by code from the Q-reader's hint and the route (D-TBD-int-1):
+ * - `owner` hint: `owner` when the owner is mentioned or a member of the conversation, else `owner_likely`;
+ * - `group` hint (put to everyone in the conversation): `owner` when the conversation is one of the owner's projects'
+ *   (its routing rule or thread maps it to the project, not just the sender) and the owner is a member. On the owner's project the owner is the one who answers for the team, so
+ *   "could we … by Friday?" in #runtime is the owner's to answer; anywhere else a group ask stays a group ask;
+ * - `other` hint: `other`.
+ * Every project in the entity directory is one the owner runs (M0 has no third-party projects).
+ */
+export function addresseeOf(hint: QReadAsk['addressee_hint'], route: Pick<RouteStage, 'owner_member' | 'project_id' | 'method'>,
+  mentionsOwner: boolean): QReadAskResult['addressee'] {
+  if (hint === 'owner') return mentionsOwner || route.owner_member ? 'owner' : 'owner_likely';
+  // The conversation itself must belong to the project (its routing rule, or a thread already on it): a group ask
+  // in #general routed only by its sender's single project is not the owner's to answer.
+  const projectConversation = route.project_id !== null && (route.method === 'channel' || route.method === 'thread');
+  if (hint === 'group') return route.owner_member && projectConversation ? 'owner' : 'group';
+  return 'other';
+}
+
+/**
  * The triage rule (§7.6 dispatch): a case only for an explicit request or question that code finds addressed to the
  * owner, from a sender who is not `unverified` (SEC-08). Implicit and owner-likely asks go to the brief.
  */
 function triage(a: QReadAsk, index: number, q: QReadOutput, route: RouteStage, occurredAt: Date, timeZone: string,
   mentionsOwner: boolean): QReadAskResult {
-  const addressee: QReadAskResult['addressee'] = a.addressee_hint !== 'owner' ? a.addressee_hint
-    : mentionsOwner || route.owner_member ? 'owner' : 'owner_likely';
+  const addressee = addresseeOf(a.addressee_hint, route, mentionsOwner);
   const d = a.due_text === null ? null : resolveDeadline(a.due_text, occurredAt, timeZone);
   const base = { index, addressee, deadline: d?.status === 'resolved' ? d.at.toISOString() : null,
     deadline_unparsed: d?.status === 'unparsed' ? a.due_text : null };
@@ -337,5 +355,5 @@ function triage(a: QReadAsk, index: number, q: QReadOutput, route: RouteStage, o
   if (addressee !== 'owner') return { ...base, triage: 'brief', reason: `addressee:${addressee}` };
   if (a.explicitness !== 'explicit') return { ...base, triage: 'brief', reason: 'implicit' };
   if (route.author_status !== 'active') return { ...base, triage: 'brief', reason: 'unverified_sender' };
-  return { ...base, triage: 'case', reason: 'explicit_ask_to_owner' };
+  return { ...base, triage: 'case', reason: a.addressee_hint === 'group' ? 'group_ask_on_owner_project' : 'explicit_ask_to_owner' };
 }

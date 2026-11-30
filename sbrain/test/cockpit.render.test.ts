@@ -98,6 +98,18 @@ describe('renderTelegramCard', () => {
     expect(m?.reply_markup).toEqual({ inline_keyboard: [] });
   });
 
+  it('a label goes above the first part only, outside the hashed text; entities shift with it', () => {
+    const [m] = renderTelegramCard(card, PID, { label: '[synthetic world] demo at https://x.example.com' });
+    expect(m?.text.startsWith('[synthetic world] demo at hxxps://x[.]example[.]com\n\nAlex asks:')).toBe(true);
+    expect(m?.entities).toEqual([{ type: 'bold', offset: m?.text.indexOf('status[.]'), length: 'status[.]example[.]com'.length }]);
+    const long = { text: Array.from({ length: 300 }, (_, i) => `line ${i}`).join('\n'), renderedHash: HASH };
+    const parts = renderTelegramCard(long, PID, { chunkChars: 1000, label: 'LABEL' });
+    expect(parts[0]?.text.startsWith('LABEL\n\n(1/')).toBe(true);
+    expect(parts.slice(1).every((p) => !p.text.includes('LABEL'))).toBe(true);
+    expect(parts.at(-1)?.reply_markup?.inline_keyboard.flat().map((b) => parseCallbackData(b.callback_data)?.hash8)).toEqual([
+      HASH.slice(0, 8), HASH.slice(0, 8), HASH.slice(0, 8)]);
+  });
+
   it('splits a long card on line boundaries, buttons on the last part only, entities kept in range', () => {
     const long = { text: Array.from({ length: 300 }, (_, i) => `line ${i} see https://h${i}.example.com/p`).join('\n'), renderedHash: HASH };
     const parts = renderTelegramCard(long, PID, { chunkChars: 1000 });

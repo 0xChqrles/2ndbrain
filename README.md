@@ -95,6 +95,31 @@ runner (`sbrain/src/{gate,llmproxy,orch,cockpit,conn,cli}`, or `sbrain/src/core`
 points at a throwaway PostgreSQL 18 database with pgvector (for example the `pgvector/pgvector:pg18` image on a
 shared Docker network); otherwise it is skipped.
 
+### Running it locally (`sbrain dev up`)
+
+The whole system on one machine (macOS with OrbStack or Docker Desktop, or Linux), on the synthetic world. You need
+Docker, a `claude` binary on `PATH` (the step runner spawns it) and `~/.config/2ndbrain/dev.env` with at least
+`CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token`) and `GEMINI_API_KEY`; add `TELEGRAM_BOT_TOKEN` and
+`TELEGRAM_OWNER_ID` to get cards in Telegram. The file is read into the process env only and never printed.
+
+```sh
+scripts/dev up        # Postgres 18 + pgvector in Docker (reuses `sbrain-pg` on network `sbrain-dev`), database
+                      # sbrain_dev, migrations, the synthetic world and its repo mirror, the agent image, then
+                      # `sbrain serve` in the foreground (Ctrl-C stops it)
+scripts/dev run sim say --as alex --channel runtime "Could we support the new scheduling strategy by Friday? Need it for the demo." --dup
+scripts/dev run trace <case id or prefix>   # what happened, in order, with tokens per step
+scripts/dev run sim tail                    # what the sim chat.send executor sent after you approved
+scripts/dev env       # the dev variables (no secrets), to run `sbrain` commands by hand
+```
+
+`scripts/dev` uses the `node` on `PATH` if it is Node 24; otherwise it downloads a pinned Node 24 once into
+`~/.cache/sbrain/` and checks its SHA-256. `serve` runs on the host, not in a container: the Lead runs in its own
+`sbrain-agent:dev` container started through the Docker CLI with its checkout bind-mounted from the host, and the
+step runner runs `claude`; a containerized `serve` would need the Docker socket (root on the host) and identical
+paths on both sides (D-TBD-int-5). Data lives in `~/.local/share/sbrain/dev` (the halt sentinel is
+`halt/HALT` there, since `/run` isn't writable on macOS). The M0 demo run is written up in
+[`docs/m0-demo.md`](docs/m0-demo.md).
+
 ## License
 
 [MIT](LICENSE)

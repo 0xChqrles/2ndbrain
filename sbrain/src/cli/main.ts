@@ -8,7 +8,8 @@ const log = createLogger('cli');
 
 const USAGE = `usage: sbrain <command>
 
-units:     gate | llmproxy | orch | runner | cockpit | conn <source>
+units:     serve [--connectors]   every module in one process (D-113): proxy, gate MCP, orch, cockpit, halt watcher
+           gate | llmproxy | orch | runner | cockpit | conn <source>   one module alone (development, tests)
 commands:  migrate     apply pending SQL migrations (credential: db-url)
            audit verify [--anchor <seq>:<hash>]   check the audit hash chain; exit 1 if broken
            audit head [--as-of <time>]            print the chain head {seq, hash, at} to anchor off-box
@@ -24,6 +25,7 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             default /run/sbrain/halt/HALT) first, then the DB flag; exit 1 only if the sentinel failed
            resume --confirm [reason]   clear the DB flag, then the sentinel (CLI only)
            sim say|tail|clock|seed   drive the synthetic world (sbrain sim help)
+           dev up|run|env   the local dev loop: Postgres in Docker, migrate, seed, serve (sbrain dev help)
            help`;
 
 export const main: EntryMain = async (argv) => {
@@ -41,6 +43,10 @@ export const main: EntryMain = async (argv) => {
       return runResume(argv.slice(1));
     case 'sim':
       return runSimCommand(argv.slice(1));
+    case 'dev': {
+      const { runDev } = await import('./dev.js');
+      return runDev(argv.slice(1), log);
+    }
     case 'telegram':
       if (argv[1] === 'login' && argv.length === 2) return runTelegramLogin();
       process.stderr.write(`${USAGE}\n`);
@@ -116,7 +122,7 @@ async function runSimCommand(argv: readonly string[]): Promise<number> {
   for (const sig of ['SIGTERM', 'SIGINT'] as const) process.once(sig, () => stop.abort());
   try {
     return await runSim(argv, sql, { out: (l) => process.stdout.write(`${l}\n`), err: (l) => process.stderr.write(`${l}\n`),
-      env: cfg.env, dataDir: cfg.dataDir, signal: stop.signal });
+      env: cfg.env, dataDir: cfg.dataDir, mirrorsDir: cfg.mirrorsDir, signal: stop.signal });
   } finally {
     await sql.end();
   }

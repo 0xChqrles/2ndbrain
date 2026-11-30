@@ -38,6 +38,15 @@ describe('unmapped commitments', () => {
     expect(flagged("Feasible, about a day of work. I'll keep you posted.")).toEqual([]);
   });
 
+  it('hedges qualify a mapped promise without adding to it; a deliverable behind a hedge is still flagged', () => {
+    // From the M0 live run (docs/m0-demo.md): both Writer drafts and the CoS's own plain draft were flagged for these.
+    const allow = { ...ALLOW, commitments: ['support the new priority scheduling strategy'] };
+    expect(flagged("Yes, we can support the new scheduling strategy by Friday, assuming it's the priority strategy.", allow)).toEqual([]);
+    expect(flagged('We can support the new scheduling strategy by Friday, assuming you mean the priority strategy.', allow)).toEqual([]);
+    expect(flagged("On peut le faire d'ici vendredi, si c'est la stratégie priority.", { ...allow, commitments: ['faire la stratégie priority'] })).toEqual([]);
+    expect(flagged('We can support it by Friday if we also rewrite the docs.', allow)).toEqual([['rewrite', 'doc']]);
+  });
+
   it('flags any promise the spec does not contain, even behind a conjunction', () => {
     expect(flagged("Yes, I'll support the new scheduling strategy by Friday, and I'll also update the docs.")).toEqual([['update', 'doc']]);
     expect(flagged("I'll support it by Friday and update the docs.")).toEqual([['update', 'doc']]);

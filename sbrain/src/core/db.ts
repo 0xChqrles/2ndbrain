@@ -4,7 +4,7 @@
 
 import postgres from 'postgres';
 
-export type DbRole = 'sbrain_gate' | 'sbrain_llm' | 'sbrain_orch' | 'sbrain_cockpit' | 'sbrain_conn' | 'sbrain_deploy';
+export type DbRole = 'sbrain_serve' | 'sbrain_gate' | 'sbrain_llm' | 'sbrain_orch' | 'sbrain_cockpit' | 'sbrain_conn' | 'sbrain_deploy';
 export type Sql = postgres.Sql;
 /** Anything that runs queries: the pool or a transaction. Functions that only query take this. */
 export type Db = postgres.ISql;

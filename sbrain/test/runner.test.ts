@@ -293,6 +293,35 @@ describe('cassette engine', () => {
     writeFileSync(file, readFileSync(file, 'utf8').replace('"recorded"', '""'));
     await expect(replay.run(spec(), AUTH)).rejects.toMatchObject({ code: 'invalid_output' });
   });
+
+  it('stableIds: a recording made with one set of UUIDs replays with another, ids mapped back (D-TBD-int-3)', async () => {
+    const sdir = join(tmp, 'cassettes-stable');
+    const ids = (a: string, b: string) => ({ project: a, people: [b, a], note: `about ${b}` });
+    const out = z.object({ project: z.string(), who: z.array(z.string()) });
+    const stable = (input: unknown) => ({ ...spec({ input }), output: out });
+    const A1 = '11111111-1111-4111-8111-111111111111';
+    const B1 = '22222222-2222-4222-8222-222222222222';
+    const A2 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const B2 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const inner = createFakeEngine({ qreader: (input) => {
+      const i = input as { project: string; people: string[] };
+      return { project: i.project, who: [...i.people, 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'] };
+    } });
+    const rec = createCassetteEngine({ dir: sdir, mode: 'record', inner, stableIds: true });
+    await rec.run(stable(ids(A1, B1)), AUTH);
+    const [file] = readdirSync(sdir);
+    const saved = readFileSync(join(sdir, file ?? ''), 'utf8');
+    expect(saved).not.toContain(A1);
+    expect(saved).toContain('"uuid:1"');
+
+    const replay = createCassetteEngine({ dir: sdir, mode: 'replay', stableIds: true });
+    const r = await replay.run(stable(ids(A2, B2)), AUTH);
+    expect(r.output).toEqual({ project: A2, who: [B2, A2, 'uuid:3'] }); // an id the input never had stays a placeholder
+    await expect(replay.run(stable(ids(B2, A2)), AUTH)).resolves.toBeDefined(); // same shape, same order of first use
+    await expect(replay.run(stable({ project: A2, people: [A2], note: 'x' }), AUTH)).rejects.toMatchObject({ code: 'cassette_miss' });
+    // Without stableIds the same input keys differently (ids are part of the key).
+    await expect(createCassetteEngine({ dir: sdir, mode: 'replay' }).run(stable(ids(A1, B1)), AUTH)).rejects.toMatchObject({ code: 'cassette_miss' });
+  });
 });
 
 

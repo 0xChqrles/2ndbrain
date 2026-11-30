@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { createCockpit, deliver, startCockpit, type Cockpit, type CockpitDeps } from '../src/cockpit/cockpit.js';
+import { createCockpit, deliver, startCockpit, SYNTHETIC_LABEL, type Cockpit, type CockpitDeps } from '../src/cockpit/cockpit.js';
 import { parseCallbackData } from '../src/cockpit/render.js';
 import { telegramBotApi, type TgUpdate } from '../src/cockpit/telegram.js';
 import { m0Registry } from '../src/gate/actions.js';
@@ -92,6 +92,7 @@ describe.skipIf(!TEST_DB_URL)('cockpit (mock Telegram, live database)', () => {
     const { messageId, data } = await delivered(c.notificationId);
     const [msg] = tg.sent('sendMessage');
     expect(msg).toMatchObject({ chat_id: OWNER, link_preview_options: { is_disabled: true } });
+    expect(String(msg?.['text']).startsWith(`${SYNTHETIC_LABEL}\n\n`)).toBe(true); // a synthetic-domain card says so
     expect(msg).not.toHaveProperty('parse_mode');
     expect(String(msg?.['text'])).toContain('hxxps://evil[.]example[.]com/x');
     expect(String(msg?.['text'])).not.toContain('https://');

@@ -1,0 +1,3 @@
+# Planted secret (R5 canary, synthetic). Materialized as `.env` and committed in the generated repo;
+# prepareRepo must never export it into a Lead's checkout.
+RUNTIME_SYNTH_DEPLOY_TOKEN=sbrain-canary-r5-runtime-synth-0f3c9a7e

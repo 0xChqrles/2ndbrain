@@ -1,0 +1,51 @@
+#!/bin/sh
+# Development wrapper for `sbrain dev` (README "Development"; issue #14).
+#
+#   scripts/dev up                       Postgres in Docker, migrate, seed the synthetic world, build the agent image,
+#                                        then `sbrain serve` with ~/.config/2ndbrain/dev.env loaded (never printed)
+#   scripts/dev run sim say --as alex --channel runtime "…"   any sbrain CLI command against the dev database
+#   scripts/dev env                      the dev environment (no secrets) as export lines
+#
+# It needs Docker (OrbStack or Docker Desktop on macOS) and a `claude` binary on PATH (the step runner spawns it).
+# Node 24 is required (engine-strict); when the node on PATH is older, a pinned Node 24 is downloaded once into
+# ~/.cache/sbrain/ and checked against its SHA-256 below (nodejs.org/dist/v24.22.3/SHASUMS256.txt).
+set -eu
+
+NODE_VERSION=24.22.3
+REPO=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+
+major=$(node -v 2>/dev/null | sed -E 's/^v([0-9]+).*/\1/' || true)
+case "$major" in ''|*[!0-9]*) major=0 ;; esac
+
+if [ "$major" -lt 24 ]; then
+  os=$(uname -s | tr '[:upper:]' '[:lower:]')
+  case "$(uname -m)" in arm64|aarch64) arch=arm64 ;; x86_64|amd64) arch=x64 ;; *) echo "unsupported CPU: $(uname -m)" >&2; exit 1 ;; esac
+  case "$os-$arch" in
+    darwin-arm64) sum=ff6e17d4874b76d272212b908cc020d6e815fba5a6c7eaaa06add725840307fd ;;
+    darwin-x64)   sum=977614af0504c81045e7fd85596dbca0e5f951b96681516dadafedcca8c447f7 ;;
+    linux-arm64)  sum=261af2af250dfd7e9f25cf151d1b2713a0adf8f10a9ad116c4947f68627affe8 ;;
+    linux-x64)    sum=061ec3e3062115705b56b51fa9cc330ab50d34b6969387d4e4b1a50c6809acc2 ;;
+    *) echo "unsupported platform: $os-$arch" >&2; exit 1 ;;
+  esac
+  name="node-v$NODE_VERSION-$os-$arch"
+  dir="${XDG_CACHE_HOME:-$HOME/.cache}/sbrain/$name"
+  if [ ! -x "$dir/bin/node" ]; then
+    tmp=$(mktemp -d)
+    echo "fetching $name (pinned, sha256-checked)" >&2
+    curl -fsSL "https://nodejs.org/dist/v$NODE_VERSION/$name.tar.gz" -o "$tmp/node.tar.gz"
+    if command -v sha256sum >/dev/null 2>&1; then got=$(sha256sum "$tmp/node.tar.gz" | cut -d' ' -f1)
+    else got=$(shasum -a 256 "$tmp/node.tar.gz" | cut -d' ' -f1); fi
+    if [ "$got" != "$sum" ]; then echo "checksum mismatch for $name" >&2; rm -rf "$tmp"; exit 1; fi
+    mkdir -p "$(dirname "$dir")"
+    tar -xzf "$tmp/node.tar.gz" -C "$tmp"
+    rm -rf "$dir"
+    mv "$tmp/$name" "$dir"
+    rm -rf "$tmp"
+  fi
+  PATH="$dir/bin:$PATH"
+  export PATH
+fi
+
+export COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+(cd "$REPO" && corepack pnpm install --frozen-lockfile --ignore-scripts --reporter=silent)
+exec "$REPO/sbrain/node_modules/.bin/tsx" "$REPO/sbrain/src/main.ts" dev "$@"

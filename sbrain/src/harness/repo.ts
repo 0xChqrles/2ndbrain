@@ -4,7 +4,7 @@
 // become 0444 and directories 0555; the docker path also mounts it read-only.
 
 import { execFile, spawn } from 'node:child_process';
-import { chmod, lstat, mkdir, mkdtemp, readdir, readlink, rm, unlink } from 'node:fs/promises';
+import { chmod, copyFile, lstat, mkdir, mkdtemp, readdir, readlink, rm, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -116,4 +116,53 @@ async function makeWritable(root: string): Promise<void> {
   for (const e of await readdir(root, { withFileTypes: true })) {
     if (e.isDirectory()) await makeWritable(join(root, e.name));
   }
+}
+
+// ─────────────────────────────── mirrors ───────────────────────────────
+
+const REPO_RE = /^([A-Za-z0-9-]+)\/([A-Za-z0-9_-][A-Za-z0-9._-]*)$/;
+
+/** Where a project's repo (`owner/name`, the project's `repo` attribute) is mirrored: `<root>/<owner>/<name>` (§13.4). */
+export function mirrorDir(root: string, repo: string): string {
+  const m = REPO_RE.exec(repo);
+  if (!m) throw new Error('invalid repo name');
+  return join(root, m[1] ?? '', m[2] ?? '');
+}
+
+/** Fixture names that can't be committed in this repo as-is (a `.env` is ignored and flagged): renamed when built. */
+const FIXTURE_RENAMES: Readonly<Record<string, string>> = { _dotenv: '.env' };
+
+/**
+ * Builds a synthetic repo (e.g. `fixtures/synthetic/repos/runtime-synth`) as a git repository at `targetDir`, replacing
+ * whatever is there: one commit with a fixed author and date, so the same files always give the same SHA. A nested
+ * `.git` can't be committed here, hence the build at run time. The planted `.env` is committed on purpose (R5): the
+ * Lead's checkout (prepareRepo) must not contain it.
+ */
+export async function buildSyntheticRepo(fixtureDir: string, targetDir: string): Promise<{ commit: string; files: number }> {
+  await rm(targetDir, { recursive: true, force: true });
+  let files = 0;
+  const copy = async (from: string, to: string): Promise<void> => {
+    await mkdir(to, { recursive: true });
+    for (const e of await readdir(from, { withFileTypes: true })) {
+      const target = join(to, FIXTURE_RENAMES[e.name] ?? e.name);
+      if (e.isDirectory()) await copy(join(from, e.name), target);
+      else if (e.isFile()) {
+        await copyFile(join(from, e.name), target);
+        files++;
+      }
+    }
+  };
+  await copy(fixtureDir, targetDir);
+  const who = 'sbrain synthetic';
+  const mail = 'synthetic@example.invalid';
+  const date = '2026-11-02T10:00:00Z';
+  const env = { PATH: process.env['PATH'] ?? '/usr/bin:/bin', GIT_AUTHOR_NAME: who, GIT_AUTHOR_EMAIL: mail,
+    GIT_COMMITTER_NAME: who, GIT_COMMITTER_EMAIL: mail, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date,
+    GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  const git = (...args: string[]) => run('git', ['-C', targetDir, '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', ...args], { env });
+  await git('init', '-q', '-b', 'main');
+  await git('add', '-A', '-f'); // -f: an excludes file must not drop the planted .env
+  await git('commit', '-q', '-m', 'runtime-synth: synthetic toy scheduler (sbrain demo world)');
+  const { stdout } = await git('rev-parse', 'HEAD');
+  return { commit: stdout.trim(), files };
 }

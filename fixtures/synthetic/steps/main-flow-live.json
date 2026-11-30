@@ -1,0 +1,44 @@
+{
+  "_comment": "What the M0 demo's live run saw (docs/m0-demo.md, run 3, 2026-11-30): the time of Alex's message and the reply the live Lead (Sonnet 5.5, in the agent container on runtime-synth) gave through consult_reply, without the fields the gate stamps (v, related_work). sbrain/test/serve.e2e.test.ts replays the run from these and fixtures/synthetic/cassettes/main-flow/.",
+  "occurredAt": "2026-11-30T20:43:12.633Z",
+  "leadReply": {
+    "risks": [
+      "The requester may mean a different strategy (deadline-aware or weighted), which is not a one-day job",
+      "No performance benchmark exists, so the cost of the priority strategy is unmeasured",
+      "Ties must stay FIFO; a naive heap would break that, so the implementation needs a tie-break on submittedAt or sequence number"
+    ],
+    "answer": "Yes, feasible by Friday, assuming \"the new scheduling strategy\" means the `priority` strategy. That is the one the roadmap lists for the demo week, requested by Alex. It's planned but not started. Highest Job.priority runs first, FIFO among ties. Job already has `priority`, so no Job or scheduler-core change is needed (ADR-002 puts the cost at about a day with tests). The work is one class implementing Strategy (enqueue/dequeue/size), one registerStrategy('priority', ...) call in scheduler/strategy.ts, and tests modelled on test/strategy.test.ts. If Alex means deadline-aware or weighted fair share, that is bigger: deadline needs a Job field first, weighted needs per-tenant config. Please confirm which one before replying.",
+    "verdict": "feasible",
+    "blockers": [],
+    "citations": [
+      {
+        "id": "docs/ROADMAP.md:3-13",
+        "kind": "code"
+      },
+      {
+        "id": "scheduler/strategy.ts:1-46",
+        "kind": "code"
+      },
+      {
+        "id": "docs/adr/ADR-002-pluggable-scheduling-strategies.md:12-22",
+        "kind": "code"
+      },
+      {
+        "id": "scheduler/job.ts:2-9",
+        "kind": "code"
+      }
+    ],
+    "confidence": 0.85,
+    "est_effort": "1d",
+    "assumptions": [
+      "'New scheduling strategy' = priority, per ROADMAP",
+      "Alex's thread message does not name the strategy"
+    ],
+    "needs_owner": null,
+    "touched_components": [
+      "scheduler/priority.ts (new)",
+      "scheduler/strategy.ts",
+      "test/strategy.test.ts"
+    ]
+  }
+}

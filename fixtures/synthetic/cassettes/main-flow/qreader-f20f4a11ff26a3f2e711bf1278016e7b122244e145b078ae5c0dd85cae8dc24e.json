@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "f20f4a11ff26a3f2e711bf1278016e7b122244e145b078ae5c0dd85cae8dc24e",
+  "output": {
+    "v": 1,
+    "kind": "request",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.9,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Support the new scheduling strategy in runtime by Friday, needed for the demo",
+        "quote": "Could we support the new scheduling strategy by Friday?",
+        "explicitness": "explicit",
+        "addressee_hint": "group",
+        "due_text": "by Friday"
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "soon",
+    "gist": "Alex asks whether the team can support the new scheduling strategy in runtime by Friday, needed for the demo."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 710,
+    "cacheReadTokens": 0,
+    "cacheWriteTokens": 3974,
+    "thinkingTokens": 273,
+    "durationMs": 3203,
+    "provider": "anthropic",
+    "model": "claude-haiku-5-5"
+  },
+  "recorded_at": "2026-11-30T20:43:16.069Z"
+}

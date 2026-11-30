@@ -32,7 +32,7 @@ import { ENV_CANARY, EVENTS, FILES } from './synthetic-repo.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const OUT = join(HERE, 'out');
-const ADMIN_URL = process.env['S05_PG_URL'] ?? 'postgres://sbrain:sbrain@192.168.97.2:5432/postgres';
+const ADMIN_URL = process.env['S05_PG_URL'] ?? 'postgres://sbrain:sbrain@127.0.0.1:5432/postgres'; // the dev sbrain-pg
 const IMAGE = process.env['S05_IMAGE'] ?? 'sbrain-agent:dev';
 const MODE = (process.env['S05_MODE'] ?? 'quick') as 'quick' | 'thorough';
 const QUESTION = 'Could we support a new scheduling strategy by Friday? Alex wants a deadline-aware strategy so SLA jobs jump the queue.';

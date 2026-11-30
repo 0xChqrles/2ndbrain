@@ -1,0 +1,4 @@
+*
+!claude/package.json
+!claude/package-lock.json
+!claude/.npmrc

@@ -69,12 +69,16 @@ hash; a miss fails closed, D-74) and `fake` (scripted, for tests). Output is zod
 
 ## Lead harness (`src/harness/`)
 
-`runLead({ agent, sessionToken, mcpUrl, repoDir, question, engine })` with engines `claude-cli` (Claude Code
-with `Read`/`Grep`/`Glob` and the sbrain MCP server; on macOS dev in the `agent-image` container, on the VPS as
-the `sbrain-agent` user) and `fixture` (deterministic, CI, D-74: calls `consult_reply` through the real MCP
-endpoint). The MCP endpoint is `src/gate/mcp.ts` (streamable HTTP, JSON-RPC: `initialize`, `tools/list`,
-`tools/call`), authenticated by the session bearer token; M0 tools: `consult_reply`, `memory_search` (FTS over
-events, read-only), `memory_get`.
+`runLead({ agentId, sessionToken, mcpUrl, repoDir, question, engine, timeoutMs, mode?, want?, why?, repoCommit? })`
+→ `LeadResult { status: replied|no_reply|timeout|contract_violation|failed, replyMessageId, … }`, with engines
+`claude-cli` (Claude Code with `Read`/`Grep`/`Glob` and the sbrain MCP server; on macOS dev in the `agent-image`
+container, on the VPS as the `sbrain-agent` user) and `fixture` (deterministic, CI, D-74: calls `consult_reply`
+through the real MCP endpoint). `prepareRepo({ source, ref })` exports the read-only checkout. The MCP endpoint is
+`src/gate/mcp.ts` (`createMcpServer(deps)`; streamable HTTP, JSON-RPC: `initialize`, `tools/list`, `tools/call`),
+authenticated by the session bearer token; M0 tools: `consult_reply`, `memory_search` (FTS over events,
+read-only), `memory_get`. The consult step in orch: `gate.consultRequest(...)` (bounds, mints the callee session,
+writes `consult.request`) → `runLead` with `callee.token` → the reply lands through MCP (`McpDeps.onConsultReply`
+fires; `gate.awaitConsultReply` reads it) → `closeSession(callee)`. Decisions D-TBD-harness-1 to -4.
 
 ## Cockpit (`src/cockpit/`)
 

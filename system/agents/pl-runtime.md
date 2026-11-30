@@ -8,7 +8,7 @@ model_route: lead             # key into system/models.yaml (§12)
 domain: synthetic
 projects: [runtime]
 memory_scope: {projects: [runtime], org: [people], max_sensitivity: 2, kinds: null, dm: []}   # grants: §8.7
-allowed_actions: [memory.propose, consult, consult.reply]   # + doc.propose, repo.docs.propose (P1); mission.propose (P2); research.request (P3)
+allowed_actions: [memory.propose, consult.request, consult.reply]   # + doc.propose, repo.docs.propose (P1); mission.propose (P2); research.request (P3)
 consult: {targets: ["pl:*"], max_depth: 1}   # hops THIS agent may add; §6.3 is the global ceiling
 budget: {per_activation_usd: 1.50, per_day_usd: 8}
 default_mode: discuss

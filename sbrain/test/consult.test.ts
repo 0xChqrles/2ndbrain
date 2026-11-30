@@ -1,0 +1,298 @@
+// Consults through the gate and its MCP endpoint (issue #10): bounds (ORGANIZATION.md §6.3), the reply path through
+// the real HTTP endpoint with the deterministic `fixture` Lead (D-74), timeouts and late replies (§6.4), and the
+// read-only memory tools. Runs only with SBRAIN_TEST_DATABASE_URL.
+
+import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { m0Registry } from '../src/gate/actions.js';
+import { awaitConsultReply, CONSULT_BOUNDS, consultRequest, expireConsults, type ConsultRequestInput } from '../src/gate/consult.js';
+import { openSession, type GateDeps } from '../src/gate/gateway.js';
+import { createMcpServer, MCP_TOOLS, type ConsultReplied } from '../src/gate/mcp.js';
+import type { ConsultRequest } from '../src/core/protocol.js';
+import { sha256 } from '../src/core/hash.js';
+import { runLead } from '../src/harness/lead.js';
+import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
+
+const T0 = new Date('2026-12-01T09:00:00Z');
+let now = T0;
+const deps: GateDeps = { registry: m0Registry(), timeZone: 'UTC', now: () => now };
+
+const ask = (question: string, mode: 'quick' | 'thorough' = 'quick'): ConsultRequest => ({
+  v: 1, question, why: 'Alex asked in #runtime', want: 'feasibility', mode, context_refs: [],
+});
+const goodReply = {
+  answer: 'Yes: strategies are pluggable through the Strategy interface; a new one is a file plus a registry line.',
+  verdict: 'feasible',
+  confidence: 0.8,
+  est_effort: '1d',
+  risks: ['No tests cover strategy selection'],
+  citations: [{ kind: 'code', id: 'scheduler/strategy.ts:1-20' }],
+};
+
+describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () => {
+  let db: FreshDb;
+  let server: Server;
+  let mcpUrl: string;
+  const replied: ConsultReplied[] = [];
+
+  beforeAll(async () => {
+    db = await freshDb();
+    const def = (consult?: unknown) => db.sql.json({ charter: 'test', ...(consult ? { consult } : {}) } as never);
+    await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES
+      ('cos', 'cos', 'step', ${def()}, ${'0'.repeat(64)}),
+      ('pl:runtime', 'project_lead', 'harness', ${def({ targets: ['pl:*'], max_depth: 1 })}, ${'0'.repeat(64)}),
+      ('pl:other', 'project_lead', 'harness', ${def({ targets: ['pl:*'], max_depth: 1 })}, ${'0'.repeat(64)}),
+      ('qreader', 'qreader', 'step', ${def()}, ${'0'.repeat(64)})`;
+    const [ent] = await db.sql<{ id: string }[]>`INSERT INTO entities (kind, name) VALUES ('person', 'Alex') RETURNING id`;
+    for (const [i, text] of ['Can the scheduler do weighted fair queuing?', 'Lunch on Friday', 'Re: scheduler strategy rewrite'].entries()) {
+      await db.sql`
+        INSERT INTO events (source_id, domain, direction, object_key, object_version, occurred_at, thread_key, author_id,
+                            text, content_hash, origin, integrity)
+        VALUES ('sim', 'synthetic', 'in', ${`m${i}`}, 1, ${new Date(T0.getTime() - (3 - i) * 3_600_000)}, 'sim:runtime:1',
+                ${ent?.id ?? null}, ${text}, ${sha256(text)}, 'external', 'untrusted')`;
+    }
+    server = createMcpServer({ sql: db.sql, gate: deps, onConsultReply: (e) => void replied.push(e) });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    mcpUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`;
+  });
+  afterAll(async () => {
+    await new Promise<void>((r) => server.close(() => r()));
+    const [{ broken } = { broken: 'x' }] = await db.sql<{ broken: string | null }[]>`SELECT audit_verify()::text AS broken`;
+    expect(broken).toBeNull();
+    await db.drop();
+  });
+  beforeEach(async () => {
+    now = T0;
+    replied.length = 0;
+    await db.sql`UPDATE system_flags SET value = '{"level": "none"}' WHERE key = 'halt'`;
+  });
+
+  const cos = (budgetTokens = 1_000_000) =>
+    openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 3600, budgetTokens });
+  const consult = async (q: string, extra: Partial<ConsultRequestInput> = {}) => {
+    const s = await cos();
+    const r = await consultRequest(db.sql, deps, { fromSessionId: s.id, toAgent: 'pl:runtime', request: ask(q), ...extra });
+    if (!r.ok) throw new Error(`consult refused: ${r.reason}`);
+    return { sender: s, ...r };
+  };
+  const rpc = async (token: string, method: string, params?: unknown, headers: Record<string, string> = {}) => {
+    const res = await fetch(mcpUrl, { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}`, ...headers } });
+    return { status: res.status, body: res.status === 202 ? null : ((await res.json()) as Record<string, any>) };
+  };
+  const toolCall = async (token: string, name: string, args: unknown) => {
+    const r = await rpc(token, 'tools/call', { name, arguments: args });
+    const text = r.body?.['result']?.content?.[0]?.text as string | undefined;
+    return { ...r, payload: text ? (JSON.parse(text) as Record<string, any>) : null, isError: r.body?.['result']?.isError === true };
+  };
+
+  it('main path: consult → fixture Lead over HTTP → consult.reply row → the caller sees it', async () => {
+    const c = await consult('Could we support a new scheduling strategy by Friday?');
+    expect(c.callee.agentId).toBe('pl:runtime');
+    expect(c.callee.budgetTokens).toBe(500_000); // 0.5 × the CoS session's remaining budget
+    expect(await awaitConsultReply(db.sql, deps, { messageId: c.messageId })).toMatchObject({ status: 'pending' });
+
+    const lead = await runLead({ agentId: 'pl:runtime', sessionToken: c.callee.token, mcpUrl, repoDir: '/nonexistent',
+      question: 'Could we support a new scheduling strategy by Friday?', timeoutMs: 10_000,
+      engine: { kind: 'fixture', reply: goodReply } });
+    expect(lead.status).toBe('replied');
+    expect(lead.replyMessageId).toMatch(/^[0-9a-f-]{36}$/);
+
+    const r = await awaitConsultReply(db.sql, deps, { messageId: c.messageId });
+    expect(r.status).toBe('answered');
+    if (r.status !== 'answered') return;
+    expect(r.replyId).toBe(lead.replyMessageId);
+    expect(r.reply).toMatchObject({ v: 1, verdict: 'feasible', blockers: [], related_work: [], needs_owner: null });
+    expect(r.late).toBe(false);
+    expect(replied).toEqual([{ requestId: c.messageId, replyId: lead.replyMessageId, caseId: null, late: false }]);
+
+    const rows = await db.sql<{ kind: string; status: string; from_agent: string; to_agent: string; depth: number; hop_path: string[] }[]>`
+      SELECT kind, status, from_agent, to_agent, depth, hop_path FROM agent_messages WHERE corr_id = ${c.messageId} ORDER BY created_at, kind DESC`;
+    expect(rows).toEqual([
+      { kind: 'consult.request', status: 'answered', from_agent: 'cos', to_agent: 'pl:runtime', depth: 1, hop_path: ['cos', 'pl:runtime'] },
+      { kind: 'consult.reply', status: 'open', from_agent: 'pl:runtime', to_agent: 'cos', depth: 1, hop_path: ['cos', 'pl:runtime'] },
+    ]);
+    // Both writes are evaluated R0 actions with a builtin execution.
+    const acts = await db.sql<{ type: string; decision: string; status: string; ex: string }[]>`
+      SELECT a.type, a.decision, a.status, e.authorization_kind AS ex FROM actions a JOIN executions e ON e.action_id = a.id
+      WHERE a.session_id IN (${c.sender.id}, ${c.callee.sessionId}) ORDER BY a.created_at, a.type DESC`;
+    expect(acts.map((a) => `${a.type}:${a.decision}:${a.status}:${a.ex}`)).toEqual([
+      'consult.request:allow:succeeded:builtin', 'consult.reply:allow:succeeded:builtin']);
+
+    // A second answer is refused: one consult, one reply.
+    const again = await toolCall(c.callee.token, 'consult_reply', goodReply);
+    expect(again.isError).toBe(true);
+    expect(again.payload).toMatchObject({ ok: false, error: 'already_answered' });
+  });
+
+  it('an invalid reply comes back as a tool error naming the fields, and a corrected one lands', async () => {
+    const c = await consult('Invalid then valid?');
+    const bad = await toolCall(c.callee.token, 'consult_reply', { ...goodReply, verdict: 'maybe', citations: [] });
+    expect(bad.isError).toBe(true);
+    expect(bad.payload?.['error']).toBe('schema');
+    expect((bad.payload?.['issues'] as string[]).join(' ')).toMatch(/verdict.*citations|citations.*verdict/s);
+    const good = await toolCall(c.callee.token, 'consult_reply', { ...goodReply, related_work: [{ kind: 'run', id: 'forged' }] });
+    expect(good.payload).toMatchObject({ ok: true });
+    const r = await awaitConsultReply(db.sql, deps, { messageId: c.messageId });
+    expect(r.status === 'answered' && r.reply.related_work).toEqual([]); // gate-filled, never agent-supplied
+  });
+
+  describe('MCP transport', () => {
+    it('lists consult_reply only for a consult callee', async () => {
+      const c = await consult('Which tools?');
+      const init = await rpc(c.callee.token, 'initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 't', version: '0' } });
+      expect(init.body?.['result']).toMatchObject({ protocolVersion: '2025-11-25', serverInfo: { name: 'sbrain' }, capabilities: { tools: {} } });
+      const callee = await rpc(c.callee.token, 'tools/list');
+      expect((callee.body?.['result']?.tools as { name: string }[]).map((t) => t.name).sort()).toEqual([...MCP_TOOLS].sort());
+      const caller = await rpc(c.sender.token, 'tools/list');
+      expect((caller.body?.['result']?.tools as { name: string }[]).map((t) => t.name).sort()).toEqual(['memory_get', 'memory_search']);
+      const refused = await rpc(c.sender.token, 'tools/call', { name: 'consult_reply', arguments: goodReply });
+      expect(refused.body?.['error']?.code).toBe(-32602);
+    });
+
+    it('refuses bad auth, other methods and unknown protocol versions; accepts notifications', async () => {
+      const c = await consult('Transport edges?');
+      expect((await rpc('x'.repeat(43), 'tools/list')).status).toBe(401);
+      expect((await fetch(mcpUrl, { method: 'POST', body: '{}' })).status).toBe(401);
+      expect((await fetch(mcpUrl, { headers: { authorization: `Bearer ${c.callee.token}` } })).status).toBe(405);
+      expect((await rpc(c.callee.token, 'server/discover', {}, { 'mcp-protocol-version': '2026-07-28' })).status).toBe(400);
+      const note = await fetch(mcpUrl, { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${c.callee.token}` } });
+      expect(note.status).toBe(202);
+      expect((await rpc(c.callee.token, 'resources/list')).body?.['error']?.code).toBe(-32601);
+      const bad = await fetch(mcpUrl, { method: 'POST', body: '{not json', headers: { authorization: `Bearer ${c.callee.token}` } });
+      expect(bad.status).toBe(400);
+    });
+
+    it('a closed or expired session is unauthorized', async () => {
+      const c = await consult('Expiry?');
+      now = new Date(T0.getTime() + 2 * 3_600_000); // past the callee session's TTL (deadline + margin)
+      expect((await rpc(c.callee.token, 'tools/list')).status).toBe(401);
+    });
+  });
+
+  describe('bounds (§6.3)', () => {
+    const roleDeps: GateDeps = { ...deps, roleActions: { cos: ['consult.request'], project_lead: ['consult.request'], qreader: [] } };
+
+    it('refuses a role without the capability and an unknown or disallowed target', async () => {
+      const q = await openSession(db.sql, deps, { agentId: 'qreader', domain: 'synthetic', originChannel: 'event', ttlSeconds: 60, budgetTokens: 1000 });
+      expect(await consultRequest(db.sql, deps, { fromSessionId: q.id, toAgent: 'pl:runtime', request: ask('x') }))
+        .toEqual({ ok: false, reason: 'not_in_role_profile' });
+      const s = await cos();
+      expect(await consultRequest(db.sql, deps, { fromSessionId: s.id, toAgent: 'pl:nope', request: ask('x') }))
+        .toEqual({ ok: false, reason: 'unknown_or_inactive_target' });
+      expect(await consultRequest(db.sql, deps, { fromSessionId: s.id, toAgent: 'qreader', request: ask('x') }))
+        .toEqual({ ok: false, reason: 'target_not_allowed' });
+    });
+
+    it('a consult callee holds consult.reply and no external action, whatever its role says', async () => {
+      const wide: GateDeps = { ...deps, roleActions: { cos: ['consult.request'], project_lead: ['chat.send', 'consult.request'] } };
+      const s = await openSession(db.sql, wide, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1000 });
+      const c = await consultRequest(db.sql, wide, { fromSessionId: s.id, toAgent: 'pl:runtime', request: ask('caps?') });
+      if (!c.ok) throw new Error(c.reason);
+      const [row] = await db.sql<{ allowed_actions: string[]; depth: number; parent_id: string }[]>`
+        SELECT allowed_actions, depth, parent_id FROM sessions WHERE id = ${c.callee.sessionId}`;
+      expect(row?.allowed_actions.sort()).toEqual(['consult.reply', 'consult.request']);
+      expect(row).toMatchObject({ depth: 1, parent_id: s.id });
+    });
+
+    it('depth, cycles and duplicates', async () => {
+      const s = await openSession(db.sql, roleDeps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1_000_000 });
+      const a = await consultRequest(db.sql, roleDeps, { fromSessionId: s.id, toAgent: 'pl:runtime', request: ask('depth') });
+      if (!a.ok) throw new Error(a.reason);
+      expect(await consultRequest(db.sql, roleDeps, { fromSessionId: s.id, toAgent: 'pl:runtime', request: ask('depth') }))
+        .toEqual({ ok: false, reason: 'duplicate' });
+      // Lead → Lead (depth 2) is allowed; back to a Lead already on the path is a cycle.
+      expect(await consultRequest(db.sql, roleDeps, { fromSessionId: a.callee.sessionId, toAgent: 'pl:runtime', request: ask('loop') }))
+        .toEqual({ ok: false, reason: 'cycle' });
+      const b = await consultRequest(db.sql, roleDeps, { fromSessionId: a.callee.sessionId, toAgent: 'pl:other', request: ask('hop') });
+      if (!b.ok) throw new Error(b.reason);
+      const [m] = await db.sql<{ depth: number; hop_path: string[] }[]>`SELECT depth, hop_path FROM agent_messages WHERE id = ${b.messageId}`;
+      expect(m).toEqual({ depth: 2, hop_path: ['cos', 'pl:runtime', 'pl:other'] });
+      // Depth 3 is over the ceiling (2 outside missions).
+      await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('pl:third', 'project_lead', 'harness', '{}', ${'0'.repeat(64)})
+                   ON CONFLICT DO NOTHING`;
+      expect(await consultRequest(db.sql, roleDeps, { fromSessionId: b.callee.sessionId, toAgent: 'pl:third', request: ask('deep') }))
+        .toEqual({ ok: false, reason: 'depth' });
+    });
+
+    it('fan-out per session and per case, and the child budget halves what remains', async () => {
+      const s = await cos(1000);
+      const one = await consultRequest(db.sql, deps, { fromSessionId: s.id, toAgent: 'pl:runtime', request: ask('f1') });
+      const two = await consultRequest(db.sql, deps, { fromSessionId: s.id, toAgent: 'pl:other', request: ask('f2') });
+      expect(one.ok && one.callee.budgetTokens).toBe(500);
+      expect(two.ok && two.callee.budgetTokens).toBe(250); // the first child's reservation counts until it closes
+      expect(await consultRequest(db.sql, deps, { fromSessionId: s.id, toAgent: 'pl:runtime', request: ask('f3') }))
+        .toEqual({ ok: false, reason: 'fanout_session' });
+
+      const tiny = await cos(1);
+      expect(await consultRequest(db.sql, deps, { fromSessionId: tiny.id, toAgent: 'pl:runtime', request: ask('broke') }))
+        .toEqual({ ok: false, reason: 'budget' });
+      const capped = await cos(1000);
+      const c = await consultRequest(db.sql, deps, { fromSessionId: capped.id, toAgent: 'pl:runtime', request: ask('cap'), requestedBudgetTokens: 100 });
+      expect(c.ok && c.callee.budgetTokens).toBe(100);
+
+      const [kase] = await db.sql<{ id: string }[]>`
+        INSERT INTO cases (domain, thread_key, ask_hash) VALUES ('synthetic', 'sim:runtime:9', ${sha256('ask')}) RETURNING id`;
+      const caseId = kase?.id ?? null;
+      for (const i of [1, 2, 3]) {
+        const r = await consultRequest(db.sql, deps, { fromSessionId: (await cos()).id, toAgent: 'pl:runtime', caseId, request: ask(`case ${i}`) });
+        expect(r.ok).toBe(true);
+      }
+      expect(await consultRequest(db.sql, deps, { fromSessionId: (await cos()).id, toAgent: 'pl:runtime', caseId, request: ask('case 4') }))
+        .toEqual({ ok: false, reason: 'fanout_case' });
+    });
+
+    it('halt refuses consults and replies', async () => {
+      const c = await consult('Halted?');
+      await db.sql`UPDATE system_flags SET value = '{"level": "all"}' WHERE key = 'halt'`;
+      expect(await consultRequest(db.sql, deps, { fromSessionId: (await cos()).id, toAgent: 'pl:runtime', request: ask('h2') }))
+        .toEqual({ ok: false, reason: 'halted' });
+      const r = await toolCall(c.callee.token, 'consult_reply', goodReply);
+      expect(r.payload).toMatchObject({ ok: false, error: 'halted' });
+      const m = await toolCall(c.callee.token, 'memory_search', { query: 'scheduler' });
+      expect(m.payload).toMatchObject({ ok: false, error: 'halted' });
+    });
+  });
+
+  it('deadline: an unanswered consult times out; a late reply is still stored, flagged late', async () => {
+    const c = await consult('Slow one?');
+    now = new Date(T0.getTime() + CONSULT_BOUNDS.quickDeadlineMs + 1000);
+    expect(await awaitConsultReply(db.sql, deps, { messageId: c.messageId })).toEqual({ status: 'timed_out' });
+    expect(await expireConsults(db.sql, deps, c.messageId)).toEqual([]); // idempotent
+    const r = await toolCall(c.callee.token, 'consult_reply', goodReply);
+    expect(r.payload).toMatchObject({ ok: true, late: true });
+    expect(replied.at(-1)).toMatchObject({ requestId: c.messageId, late: true });
+    expect(await awaitConsultReply(db.sql, deps, { messageId: c.messageId })).toMatchObject({ status: 'answered', late: true });
+  });
+
+  it('the caller hold is capped and returns pending', async () => {
+    const c = await consult('Hold?');
+    const t = Date.now();
+    expect(await awaitConsultReply(db.sql, deps, { messageId: c.messageId, holdMs: 300, pollMs: 50 })).toMatchObject({ status: 'pending' });
+    expect(Date.now() - t).toBeGreaterThanOrEqual(250);
+  });
+
+  it('memory_search and memory_get are read-only FTS over events in the session domain', async () => {
+    const c = await consult('Memory?');
+    const s = await toolCall(c.callee.token, 'memory_search', { query: 'scheduler' });
+    const hits = s.payload?.['hits'] as { id: string; snippet: string; author: string }[];
+    expect(hits.map((h) => h.snippet).sort()).toEqual(['Can the scheduler do weighted fair queuing?', 'Re: scheduler strategy rewrite']);
+    expect(hits[0]?.author).toBe('Alex');
+    const g = await toolCall(c.callee.token, 'memory_get', { id: hits[0]?.id });
+    expect(g.payload?.['event']).toMatchObject({ id: hits[0]?.id, source: 'sim', integrity: 'untrusted' });
+    expect((await toolCall(c.callee.token, 'memory_get', { id: '00000000-0000-0000-0000-000000000000' })).payload).toMatchObject({ ok: false, error: 'not_found' });
+    const other = await openSession(db.sql, deps, { agentId: 'cos', domain: 'personal', originChannel: 'event', ttlSeconds: 60, budgetTokens: 1 });
+    expect((await toolCall(other.token, 'memory_search', { query: 'scheduler' })).payload?.['hits']).toEqual([]);
+    expect((await toolCall(c.callee.token, 'memory_search', { query: '' })).isError).toBe(true);
+  });
+
+  it('memory_search matches any word and ranks the best match first (S05: AND semantics missed hits)', async () => {
+    const c = await consult('Memory OR?');
+    const s = await toolCall(c.callee.token, 'memory_search', { query: 'strategy rewrite deadline SLA' });
+    const hits = s.payload?.['hits'] as { snippet: string }[];
+    expect(hits[0]?.snippet).toBe('Re: scheduler strategy rewrite');
+    expect((await toolCall(c.callee.token, 'memory_search', { query: '!!! -- &&' })).payload).toMatchObject({ ok: true, hits: [] });
+  });
+});

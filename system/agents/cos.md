@@ -8,7 +8,7 @@ model_route: cos              # Sonnet 5.5 → Gemini 4 Carbon; Opus 5.5 on rule
 domain: synthetic
 projects: ["*"]               # its whole domain, per the grant rule in §8.7
 memory_scope: {projects: ["*"], org: [people], max_sensitivity: 2, kinds: null, dm: []}   # dm:* only by explicit grant
-allowed_actions: [chat.send, github.issue.create, commitment.record, memory.propose]   # MVP main flow (§15.1); C only via owner approval
+allowed_actions: [chat.send, github.issue.create, commitment.record, memory.propose, consult.request]   # MVP main flow (§15.1); C only via owner approval
 consult: {targets: ["pl:*"], max_depth: 1}   # in the MVP orch drives the rule-based consult (§15.1 step 4)
 budget: {per_activation_usd: 0.50, per_day_usd: 5}   # [ASSUMPTION] placeholder; case-tree cap is $1.50 (§15.4)
 default_mode: discuss

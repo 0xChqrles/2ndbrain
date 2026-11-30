@@ -92,7 +92,10 @@ async function oneConnection(deps: SlackConnectorDeps, src: SlackSource, sweep: 
           conn?.close();
           finish();
         },
-      }));
+      })).catch((err: unknown) => {
+        // A frame that can't be handled (e.g. the ack can't be sent) is left unacked: Slack redelivers it.
+        deps.log.warn('slack frame failed', { error: errName(err) });
+      });
     },
     onClose: () => finish(),
   });

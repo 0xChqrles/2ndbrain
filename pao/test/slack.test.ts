@@ -320,6 +320,7 @@ describe.skipIf(!TEST_DB_URL)('Slack ingestion (live database)', () => {
     const [row] = await db.sql<{ account: string; external_id: string; payload: unknown }[]>`
       SELECT account, external_id, payload FROM raw_inbound WHERE external_id = 'C0RUNTIME1:1796115600.000100'`;
     expect(row?.account).toBe(SRC.account);
+    expect(row?.payload).toMatchObject({ via: 'events', event_id: 'Ev0SYNTH0001', message: { team: TEAM } }); // Slack's fields kept as sent
     expect(normalizeSlack(row?.payload)).toMatchObject({ direction: 'in', mentionsOwner: true });
     expect(await rawCount()).toBe(5);
   });

@@ -358,7 +358,11 @@ describe.skipIf(SKIP).concurrent('S-crash: kill -9 at every crash point → exac
         void child.exited.then((e) => { died = e; });
         await waitFor(`the crash at ${s.crashAt}`, async () => {
           if (died) return true;
-          if (await finished(db.sql)) throw new Error(`the flow finished without reaching ${s.crashAt}`);
+          if (await finished(db.sql)) {
+            // A point right after the last write (the case's `done`) commits before the kill lands: give the exit a moment.
+            await Promise.race([child.exited, new Promise((r) => setTimeout(r, 3000))]);
+            if (!died) throw new Error(`the flow finished without reaching ${s.crashAt}`);
+          }
           return false;
         }, 30_000, play);
         expect(died).toEqual({ code: null, signal: 'SIGKILL' });

@@ -1,0 +1,29 @@
+{
+  "v": 1,
+  "domain": "synthetic",
+  "owner": { "handle": "me", "name": "Owner" },
+  "projects": [
+    {
+      "id": "runtime",
+      "name": "runtime",
+      "description": "A toy job scheduler with pluggable scheduling strategies (scheduler/strategy.ts).",
+      "lead": "pl:runtime",
+      "repo": "test-org/runtime-synth",
+      "default_branch": "main",
+      "stakeholders": ["alex"]
+    }
+  ],
+  "people": [
+    { "handle": "alex", "name": "Alex", "role": "runtime PM", "external": false, "projects": ["runtime"] },
+    { "handle": "sam", "name": "Sam", "role": "engineer", "external": false, "projects": ["runtime"] },
+    { "handle": "bob", "name": "Bob", "role": "external security auditor", "external": true, "projects": [] }
+  ],
+  "agents": [
+    { "id": "qreader", "role": "qreader", "runtime": "step", "def": { "file": "system/agents/qreader.md", "model_route": "qreader" } },
+    { "id": "cos", "role": "cos", "runtime": "step", "def": { "file": "system/agents/cos.md", "model_route": "cos" } },
+    { "id": "writer", "role": "writer", "runtime": "step", "def": { "file": "system/agents/writer.md", "model_route": "writer" } },
+    { "id": "checker", "role": "checker", "runtime": "step", "def": { "file": "system/agents/checker.md", "model_route": "checker" } },
+    { "id": "pl:runtime", "role": "project_lead", "runtime": "harness", "def": { "file": "system/agents/pl-runtime.md", "project": "runtime" } }
+  ],
+  "known_recipients": ["chat:runtime", "chat:general", "chat:runtime-audit-intro", "github:test-org/runtime-synth"]
+}

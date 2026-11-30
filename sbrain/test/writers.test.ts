@@ -19,6 +19,11 @@ const OWNER: Readonly<Record<string, string | readonly string[]>> = {
   raw_inbound: 'conn/', source_cursors: 'conn/', attachments: 'conn/',
   // The notifier decides and inserts (orch); the cockpit writes only the delivery fields (docs/m0-runtime.md).
   notifications: ['orch/', 'cockpit/'],
+  // Orch (docs/m0-runtime.md): its queue, the pipeline's records, cases, the entity directory and step runs.
+  jobs: 'orch/', events: 'orch/', event_stages: 'orch/', cases: 'orch/', case_transitions: 'orch/', entities: 'orch/',
+  entity_aliases: 'orch/', runs: 'orch/',
+  // The CLI's dev clock (`sbrain sim clock`).
+  sim_clock: 'cli/',
 };
 
 const WRITE_RE = new RegExp(String.raw`\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+(${Object.keys(OWNER).join('|')})\b`, 'gi');

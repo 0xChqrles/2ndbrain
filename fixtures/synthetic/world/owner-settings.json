@@ -1,0 +1,6 @@
+{
+  "time_zone": "Europe/Paris",
+  "decision_windows": ["09:30", "13:30", "17:30"],
+  "interrupt_senders": [],
+  "mode": "normal"
+}

@@ -1,0 +1,14 @@
+{
+  "v": 1,
+  "conversations": [
+    { "key": "sim:runtime", "name": "runtime", "type": "channel", "project": "runtime", "members": ["me", "alex", "sam"] },
+    { "key": "sim:general", "name": "general", "type": "channel", "project": null, "members": ["me", "alex", "sam"] },
+    { "key": "sim:runtime-audit-intro", "name": "runtime-audit-intro", "type": "group", "project": "runtime", "members": ["me", "sam", "bob"] }
+  ],
+  "senders": [
+    { "alias_kind": "sim_user", "value": "me", "person": "me" },
+    { "alias_kind": "sim_user", "value": "alex", "person": "alex" },
+    { "alias_kind": "sim_user", "value": "sam", "person": "sam" },
+    { "alias_kind": "sim_user", "value": "bob", "person": "bob" }
+  ]
+}

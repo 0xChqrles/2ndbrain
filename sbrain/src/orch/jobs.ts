@@ -1,0 +1,219 @@
+// The job queue (docs/m0-runtime.md "Jobs", D-72; migration 0005). Our own table instead of graphile-worker:
+//
+//   enqueue ─▶ queued ─claim (FOR UPDATE SKIP LOCKED, lease 60 s)─▶ running ─▶ done
+//                 ▲                                                   │
+//                 └──── retry with backoff (attempts < max) ◀── throw ┴─▶ failed (attempts = max, or permanent)
+//
+// • Only registered task names can be enqueued or claimed (TASKS is the allowlist; a worker claims only the tasks it
+//   has handlers for).
+// • job_key collapses pending work only (partial unique index on queued/running). It is not an idempotency key:
+//   handlers are idempotent through domain state (event_stages, guarded case transitions, runs).
+// • A running job's lease is extended by a heartbeat while its handler runs. A lease that runs out (the worker
+//   died or hung) makes the job claimable again; `attempts` fences the old attempt, which can then no longer
+//   finish, retry or extend it. A job whose last attempt's lease ran out is failed, not re-run.
+// • Leases and run_at use the database clock, never the dev sim clock (see 0005_orch.sql).
+
+import type { Db, Sql } from '../core/db.js';
+import type { JsonObject } from '../core/hash.js';
+import type { Logger } from '../core/log.js';
+
+/** Every task orch runs (the allowlist). */
+export const TASKS = ['normalize', 'route', 'qread', 'case.open', 'consult', 'cos.case', 'draft', 'propose', 'notify'] as const;
+export type TaskName = (typeof TASKS)[number];
+
+export function isTask(name: string): name is TaskName {
+  return (TASKS as readonly string[]).includes(name);
+}
+
+export interface EnqueueOptions {
+  jobKey?: string;
+  /** Delay before the job may run (database clock). */
+  delayMs?: number;
+  maxAttempts?: number;
+}
+
+/** Enqueues a job; returns its id, or null when a pending job with the same key already exists. */
+export async function enqueue(sql: Db, task: TaskName, payload: JsonObject, opts: EnqueueOptions = {}): Promise<string | null> {
+  if (!isTask(task)) throw new Error(`unknown task: ${String(task)}`);
+  const rows = await sql<{ id: string }[]>`
+    INSERT INTO jobs (task, payload, job_key, run_at, max_attempts)
+    VALUES (${task}, ${sql.json(payload)}, ${opts.jobKey ?? null},
+            now() + ${Math.max(0, opts.delayMs ?? 0)} * interval '1 millisecond', ${opts.maxAttempts ?? 5})
+    ON CONFLICT (job_key) WHERE status IN ('queued', 'running') DO NOTHING
+    RETURNING id::text`;
+  return rows[0]?.id ?? null;
+}
+
+/** A handler error that must not be retried (bad payload, a state that can never become valid). */
+export class PermanentJobError extends Error {
+  override name = 'PermanentJobError';
+}
+
+export interface JobContext {
+  id: string;
+  task: TaskName;
+  payload: JsonObject;
+  attempt: number;
+  maxAttempts: number;
+  /** Aborted when the lease is lost: another worker may now run this job, so stop starting side effects. */
+  signal: AbortSignal;
+}
+
+export type JobHandler = (job: JobContext) => Promise<void>;
+export type Handlers = Readonly<Partial<Record<TaskName, JobHandler>>>;
+
+export interface WorkerOptions {
+  handlers: Handlers;
+  leaseMs?: number;
+  heartbeatMs?: number;
+  /** Delay before retry `attempt` (1-based count of failed attempts so far). */
+  backoffMs?: (attempt: number) => number;
+  log?: Logger;
+}
+
+export const DEFAULT_LEASE_MS = 60_000;
+
+export function defaultBackoff(attempt: number): number {
+  return Math.min(1000 * 2 ** (attempt - 1), 5 * 60_000);
+}
+
+interface Claimed {
+  id: string;
+  task: TaskName;
+  payload: JsonObject;
+  attempts: number;
+  max_attempts: number;
+}
+
+/** Claims the next runnable job among `tasks`, or null. Fails jobs whose last attempt's lease ran out. */
+export async function claimNext(sql: Db, tasks: readonly string[], leaseMs = DEFAULT_LEASE_MS): Promise<Claimed | null> {
+  await sql`
+    UPDATE jobs SET status = 'failed', lease_until = NULL, updated_at = now(),
+                    last_error = 'lease_expired_on_last_attempt'
+    WHERE status = 'running' AND lease_until < now() AND attempts >= max_attempts`;
+  const [row] = await sql<Claimed[]>`
+    WITH next AS (
+      SELECT id FROM jobs
+      WHERE task = ANY(${[...tasks]}::text[])
+        AND ((status = 'queued' AND run_at <= now()) OR (status = 'running' AND lease_until < now()))
+      ORDER BY run_at, id
+      LIMIT 1
+      FOR UPDATE SKIP LOCKED)
+    UPDATE jobs j SET status = 'running', attempts = j.attempts + 1, updated_at = now(),
+                      lease_until = now() + ${leaseMs} * interval '1 millisecond'
+    FROM next WHERE j.id = next.id
+    RETURNING j.id::text AS id, j.task, j.payload, j.attempts, j.max_attempts`;
+  return row ?? null;
+}
+
+/** Marks the claimed attempt done; false when the lease was lost (another attempt owns the job now). */
+export async function completeJob(sql: Db, id: string, attempt: number): Promise<boolean> {
+  const r = await sql`
+    UPDATE jobs SET status = 'done', lease_until = NULL, updated_at = now()
+    WHERE id = ${id} AND status = 'running' AND attempts = ${attempt}`;
+  return r.count === 1;
+}
+
+/** Records a failed attempt: back to queued after a backoff, or failed for good. */
+export async function failJob(sql: Db, job: { id: string; attempt: number; maxAttempts: number }, error: string,
+  opts: { permanent?: boolean; backoffMs?: number } = {}): Promise<'retry' | 'failed' | 'lost'> {
+  const final = opts.permanent === true || job.attempt >= job.maxAttempts;
+  const r = await sql`
+    UPDATE jobs SET status = ${final ? 'failed' : 'queued'}, lease_until = NULL, updated_at = now(),
+                    last_error = ${error.slice(0, 500)},
+                    run_at = CASE WHEN ${final} THEN run_at ELSE now() + ${opts.backoffMs ?? 0} * interval '1 millisecond' END
+    WHERE id = ${job.id} AND status = 'running' AND attempts = ${job.attempt}`;
+  if (r.count === 0) return 'lost';
+  return final ? 'failed' : 'retry';
+}
+
+/** Extends the lease of the claimed attempt; false when it was lost. */
+export async function extendLease(sql: Db, id: string, attempt: number, leaseMs = DEFAULT_LEASE_MS): Promise<boolean> {
+  const r = await sql`
+    UPDATE jobs SET lease_until = now() + ${leaseMs} * interval '1 millisecond', updated_at = now()
+    WHERE id = ${id} AND status = 'running' AND attempts = ${attempt}`;
+  return r.count === 1;
+}
+
+export type RunOutcome = 'none' | 'done' | 'retry' | 'failed' | 'lost';
+
+/** Claims and runs one job. Never throws for a handler error (it is recorded on the job). */
+export async function runOneJob(sql: Sql, opts: WorkerOptions): Promise<RunOutcome> {
+  const tasks = Object.keys(opts.handlers).filter(isTask);
+  if (tasks.length === 0) return 'none';
+  const leaseMs = opts.leaseMs ?? DEFAULT_LEASE_MS;
+  const job = await claimNext(sql, tasks, leaseMs);
+  if (!job) return 'none';
+  const handler = opts.handlers[job.task];
+  const ref = { id: job.id, attempt: job.attempts, maxAttempts: job.max_attempts };
+  if (!handler) return failJob(sql, ref, 'no_handler', { permanent: true });
+
+  const abort = new AbortController();
+  const beat = setInterval(() => {
+    extendLease(sql, job.id, job.attempts, leaseMs)
+      .then((ok) => { if (!ok) abort.abort(new Error('lease lost')); })
+      .catch(() => {}); // a DB blip: the next beat retries; the lease outlives two missed beats
+  }, opts.heartbeatMs ?? Math.max(10, Math.floor(leaseMs / 3)));
+  try {
+    await handler({ id: job.id, task: job.task, payload: job.payload, attempt: job.attempts, maxAttempts: job.max_attempts,
+      signal: abort.signal });
+  } catch (err) {
+    clearInterval(beat);
+    const e = err instanceof Error ? err : new Error(String(err));
+    const permanent = e instanceof PermanentJobError;
+    const outcome = await failJob(sql, ref, `${e.name}: ${e.message}`,
+      { permanent, backoffMs: (opts.backoffMs ?? defaultBackoff)(job.attempts) });
+    opts.log?.warn('job failed', { job: job.id, task: job.task, attempt: job.attempts, outcome, error: e.name });
+    return outcome;
+  }
+  clearInterval(beat);
+  const done = await completeJob(sql, job.id, job.attempts);
+  if (!done) opts.log?.warn('job lease lost before completion', { job: job.id, task: job.task, attempt: job.attempts });
+  return done ? 'done' : 'lost';
+}
+
+/** Runs jobs until none is runnable (tests, `sbrain sim`). Returns how many ran. */
+export async function drainJobs(sql: Sql, opts: WorkerOptions, max = 10_000): Promise<number> {
+  let n = 0;
+  while (n < max) {
+    const outcome = await runOneJob(sql, opts);
+    if (outcome === 'none') break;
+    n++;
+  }
+  return n;
+}
+
+export interface Stoppable {
+  stop(): Promise<void>;
+}
+
+/** `concurrency` loops that each claim and run jobs, sleeping `pollMs` when the queue is empty. */
+export function startWorker(sql: Sql, opts: WorkerOptions & { concurrency?: number; pollMs?: number }): Stoppable {
+  let stopping = false;
+  const sleepers = new Set<() => void>();
+  const loop = async (): Promise<void> => {
+    while (!stopping) {
+      let outcome: RunOutcome = 'none';
+      try {
+        outcome = await runOneJob(sql, opts);
+      } catch (err) {
+        opts.log?.error('job loop error', { error: err instanceof Error ? err.name : 'unknown' });
+      }
+      if (outcome === 'none' && !stopping) {
+        await new Promise<void>((resolve) => {
+          const wake = (): void => { clearTimeout(t); sleepers.delete(wake); resolve(); };
+          const t = setTimeout(wake, opts.pollMs ?? 250);
+          sleepers.add(wake);
+        });
+      }
+    }
+  };
+  const loops = Array.from({ length: Math.max(1, opts.concurrency ?? 2) }, loop);
+  return {
+    async stop() {
+      stopping = true;
+      for (const wake of [...sleepers]) wake();
+      await Promise.all(loops);
+    },
+  };
+}

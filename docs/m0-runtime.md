@@ -31,6 +31,11 @@ timestamps. A partial unique index on `job_key` where status in (queued, running
 `FOR UPDATE SKIP LOCKED`, lease 60 s; an expired lease is claimable again (crash recovery, #17). Handlers are
 registered by task name (allowlist).
 
+As built (`src/orch/jobs.ts`, migration 0005, D-142): leases and `run_at` use the database clock; `attempts`
+fences a stale attempt; a heartbeat extends the lease while a handler runs; retries back off 1 s × 2^n (≤ 5 min);
+`PermanentJobError` fails at once. `normalize` is enqueued by an `AFTER INSERT` trigger on `raw_inbound`, so
+connectors (and `sbrain sim say`) only write raw rows.
+
 ## Pipeline (task names)
 
 1. `normalize {raw_id}`: connector normalizer (`sim`, `slack` = `normalizeSlack`, `telegram_user` =
@@ -53,6 +58,51 @@ registered by task name (allowlist).
     outcome: case `done`, commitment recorded.
 
 Timers in orch: `gate.runOutbox` (1 s), `expirePending`, `expireApprovals`, `reconcileStuck` (60 s).
+
+As built (D-143 to -5): case jobs carry the revision they were made for (`consult|cos.case|draft
+{case_id, revision}`, `propose {case_id, revision, writer_fallback}`), and a job for an older revision is a no-op.
+Q-read runs only for `pipelineDomains` (default `synthetic`) and events under 72 h old. After every outbox pass,
+sweep and invalidation, `syncCases` moves each case after its latest card; a card that died before anything ran
+(S-stale, an expired approval) sends the case back to `drafting` at the next revision. `sbrain orch` alone runs only
+`normalize` and `route` plus the timers; `serve` passes the real steps to `startOrch(deps)`.
+
+## Orch interfaces (`src/orch/ports.ts`; implemented by the other modules)
+
+Orch reaches models, Leads and the phone only through these, injected as `OrchDeps.steps`. Outputs are untrusted:
+orch validates them with the zod schemas in `src/core/protocol.ts` and never branches on free text. Each step gets
+its own gate session (`StepAuth`), opened and closed by orch; its token is what meters the call at the proxy.
+
+```ts
+interface StepAuth { sessionId: string; sessionToken: string }
+interface QReader { classify(event: QReadEvent, candidates: QReadCandidates, auth: StepAuth): Promise<QReadOutput> }   // runner
+interface LeadConsulter { consult(input: ConsultInput): Promise<ConsultOutcome> }                                    // gate + harness
+interface CosStep { caseStep(input: CosCaseInput, auth: StepAuth): Promise<CosCaseOutput> }                           // runner
+interface WriterStep { draft(input: WriterInput, auth: StepAuth): Promise<WriterOutput> }                              // runner
+interface Notifier { deliver(n: NotificationToDeliver): Promise<void> }                                               // cockpit
+type ConsultOutcome = { status: 'answered'; reply: JsonObject; messageId: string | null } | { status: 'timed_out' }
+  | { status: 'failed'; reason: string }
+```
+
+- **QReader**: `QReadOutput` (`v`, `kind`, `topic`, `project`, `project_confidence`, `people`, `asks[{text, quote,
+  explicitness, addressee_hint, due_text}]`, `commitments[{who, to_owner, text, due_text, quote}]`,
+  `claimed_urgency`, `gist`). `qreadSchemaFor(candidates)` gives the schema with `project`/`people` as enums of the
+  candidate ids, for structured output. Orch drops every ask or commitment whose quote is not in the text.
+- **LeadConsulter**: `ConsultInput` carries the case, the Lead (`pl:<project>`), the CoS session it is made for
+  (`fromSessionId`, for `agent_messages.from_session`), a `ConsultRequest`, a deadline and an `AbortSignal`. The
+  implementation opens the Lead session, writes the request, runs the Lead (which answers with `consult_reply`) and
+  resolves with the stored reply: `gate.consultRequest({ fromSessionId, toAgent: leadAgent, caseId, request })` →
+  `runLead` with the callee token → `gate.awaitConsultReply` → `{ status: 'answered', reply: ConsultReply }` (D-137).
+  Orch blocks the `consult` job until then (lease kept by heartbeat) and enqueues `cos.case` itself, so
+  `McpDeps.onConsultReply` is not needed in M0; a reply that lands after orch gave up is ignored until the S-async
+  hold (M3). The parent CoS session carries the D-140 case-tree budget (400k).
+- **Halt:** while halted, `syncCases` does not start rechecks for the bundles the halt revoked (D-136); they start
+  after the resume, and the owner approves the new card on purpose.
+- **CosStep**: `CosCaseInput` (case, project, sender, ask, resolved deadline, `respondBy`, thread, consult reply or why
+  there was none, `recheck`, `githubRepo`) → `CosCaseOutput` (`decision: propose|no_action`, the three card lines,
+  a `ContentSpec` with `commitments[{what, due_text, use_ask_deadline}]` and `plain_draft`, optional `issue`).
+- **WriterStep**: `{ caseId, revision, spec, thread }` → `{ v: 1, text }`. Two failures → the CoS's `plain_draft`.
+- **Notifier**: `{ id, proposalId, caseId, kind: 'proposal', tier }`, `id` being the `notifications` row orch wrote; the
+  cockpit records `delivered_at` / `telegram_msg_id` on it. Called again while `delivered_at` is null.
 
 ## Step runner (`src/runner/`)
 
@@ -115,7 +165,10 @@ they spawn; `serve` starts one `startHaltWatcher` and passes `haltSentinel` to t
 ## Clock
 
 `core/clock.ts`: `now()` = wall clock, or in dev the `sim_clock` offset (`sbrain sim clock +3h`), so the demo
-can fast-forward. Modules take `now` as a dependency; tests inject it.
+can fast-forward. Modules take `now` as a dependency; tests inject it. As built: `core/clock.ts` is pure
+(`wallClock`, `OffsetClock`, `parseOffset`), so the runner may import it; `startOrch({ simClock })` refreshes the
+offset from `sim_clock` every outbox tick in dev, and the CLI writes the row. `serve` should pass the same
+`clock.now` to orch and to the gate's `GateDeps.now`.
 
 ## Numbering while building in parallel
 

@@ -6,6 +6,7 @@
 //
 //   attach pl:<project> [--mode <m>] [--remote-control [name]] [--quick] [--keep]
 
+import { existsSync } from 'node:fs';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { InstanceConfig } from '../core/config.js';
@@ -89,6 +90,8 @@ export interface AttachCommandDeps {
    * (surface `attach`, or `remote` with Remote Control) and queue `thread.close`, so serve makes the recap card.
    */
   onExit?: AttachExitHook | null;
+  /** The environment the opt-ins are read from (default process.env). */
+  env?: NodeJS.ProcessEnv;
   /** Tests: no terminal, a stand-in docker. */
   stdio?: 'inherit' | 'ignore';
   dockerUser?: string | null;
@@ -120,10 +123,22 @@ export async function runAttach(args: AttachArgs, d: AttachCommandDeps): Promise
     }
     modeCard = { id: args.mode, body: modeCardBody(text) };
   }
+  // Remote Control (D-179, Q16): Claude Code 2.1.332 enables it only on a full-scope login talking to
+  // api.anthropic.com, so it means skipping the metering proxy. That is the owner's call: SBRAIN_LEAD_REMOTE_CONTROL=direct
+  // plus a login made with `sbrain lead login`. Otherwise the flag is passed and the CLI ignores it.
+  let direct: { credentials: string } | null = null;
   if (args.remoteControl !== null) {
-    // Observed on 2.1.332 (scripts/attach-mock-check.ts, --debug-file): "Remote Control is only available when using
-    // Claude via api.anthropic.com. ANTHROPIC_BASE_URL is set … --rc flag ignored." The Lead's base URL is the proxy.
-    d.err('note: Claude Code 2.1.332 ignores --remote-control while ANTHROPIC_BASE_URL points at the metering proxy');
+    const credentials = leadLoginCredentials(d.cfg.dataDir);
+    if ((d.env ?? process.env)['SBRAIN_LEAD_REMOTE_CONTROL'] !== 'direct') {
+      d.err('note: Remote Control needs SBRAIN_LEAD_REMOTE_CONTROL=direct (Q16): without it Claude Code ignores --remote-control '
+        + 'while the Lead goes through the metering proxy');
+    } else if (!existsSync(credentials)) {
+      d.err('Remote Control needs the owner\'s login: run `sbrain lead login` first');
+      return { code: 1, result: null };
+    } else {
+      direct = { credentials };
+      d.err('Remote Control: this session talks to Anthropic directly on your login (no per-session budget or ledger rows)');
+    }
   }
   const directives = (await l0Directives(sql, { domain: project.domain, projectId: project.id })).map((x) => x.text);
   const onExit = d.onExit === undefined ? threadExitHook(sql, { domain: project.domain, projectId: project.id,
@@ -145,7 +160,7 @@ export async function runAttach(args: AttachArgs, d: AttachCommandDeps): Promise
     closeSession: (id) => closeSession(sql, id),
   }, {
     agentId, engine: d.engine, mcpUrl: d.mcpUrl, workDir, model: args.quick ? 'quick' : 'thorough', modeCard,
-    remoteControl: args.remoteControl, keep: args.keep, log, directives, ...(onExit ? { onExit } : {}),
+    remoteControl: args.remoteControl, direct, keep: args.keep, log, directives, ...(onExit ? { onExit } : {}),
     ...(d.stdio ? { stdio: d.stdio } : {}), ...(d.dockerUser !== undefined ? { dockerUser: d.dockerUser } : {}),
   });
   const owner = result.transcript.turns.filter((t) => t.role === 'owner').length;
@@ -173,6 +188,52 @@ export function threadExitHook(sql: Sql, o: { domain: string; projectId: string;
     }
     await enqueueThreadClose(sql, threadId);
   };
+}
+
+/** Where `sbrain lead login` keeps the owner's full-scope Claude login for direct (Remote Control) sessions. */
+export function leadLoginDir(dataDir: string): string {
+  return join(dataDir, 'lead-login');
+}
+export function leadLoginCredentials(dataDir: string): string {
+  return join(leadLoginDir(dataDir), '.credentials.json');
+}
+
+/**
+ * `sbrain lead login`: the owner logs in to Claude once (`claude auth login`, interactive, in the agent image) into a
+ * dedicated config directory (0700) that only direct-mode attach sessions mount, and only its credentials file
+ * (D-179). Never mounted into consult, chat or task containers.
+ */
+export async function runLeadLogin(argv: readonly string[]): Promise<number> {
+  if (argv.length > 0) {
+    process.stderr.write('usage: sbrain lead login\n');
+    return 64;
+  }
+  const { loadInstanceConfig } = await import('../core/config.js');
+  const { chmod } = await import('node:fs/promises');
+  const { spawn } = await import('node:child_process');
+  const cfg = loadInstanceConfig(process.env);
+  const dir = leadLoginDir(cfg.dataDir);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  await chmod(dir, 0o700);
+  const image = process.env['SBRAIN_AGENT_IMAGE'] ?? 'sbrain-agent:dev';
+  const user = process.platform === 'linux' && process.getuid && process.getgid ? ['--user', `${process.getuid()}:${process.getgid()}`] : [];
+  const code = await new Promise<number>((resolve) => {
+    const p = spawn('docker', ['run', '--rm', '-it', ...user, '--read-only', '--tmpfs', '/tmp:rw', '--cap-drop', 'ALL',
+      '--security-opt', 'no-new-privileges', '--mount', `type=bind,source=${dir},target=/login`,
+      '-e', 'HOME=/login', '-e', 'CLAUDE_CONFIG_DIR=/login', '-e', 'DISABLE_AUTOUPDATER=1', '-w', '/tmp',
+      image, 'claude', 'auth', 'login'], { stdio: 'inherit' });
+    p.once('error', () => resolve(1));
+    p.once('close', (c) => resolve(c ?? 1));
+  });
+  const credentials = leadLoginCredentials(cfg.dataDir);
+  if (code !== 0 || !existsSync(credentials)) {
+    process.stderr.write(`login did not complete (exit ${code}); no credentials at ${credentials}\n`);
+    return 1;
+  }
+  await chmod(credentials, 0o600);
+  process.stdout.write(`logged in; credentials at ${credentials} (0600). Enable with SBRAIN_LEAD_REMOTE_CONTROL=direct, then `
+    + '`sbrain attach pl:<project> --remote-control`.\n');
+  return 0;
 }
 
 /** `sbrain attach …` from the command line: config, credentials, the pool, a reachability check of serve. */

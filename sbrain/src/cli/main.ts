@@ -30,6 +30,9 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
            replay <scenario|all> [--llm cassette|live|record|update] [--keep] [--verbose]   run a scenario from
                             fixtures/scenarios/ through serve on a scratch database (cassettes by default; record
                             rewrites them from live models and spends plan tokens)
+           lead login       log in to Claude once (full scope) for Remote Control Lead sessions (D-179, Q16): kept in
+                            <data dir>/lead-login, mounted only into "attach --remote-control" when
+                            SBRAIN_LEAD_REMOTE_CONTROL=direct; those sessions skip the metering proxy
            chat pl:<project> [--mode <m>] [--thorough]   talk with a Project Lead in the terminal (M2 S-chat): one
                             fresh Lead activation per turn with the conversation so far, the mode card (reply validated,
                             redone once) and your L0 directives; /mode <m> switches, /done ends it and serve sends the
@@ -68,6 +71,11 @@ export const main: EntryMain = async (argv) => {
     }
     case 'memory':
       return runMemoryCommand(argv.slice(1));
+    case 'lead': {
+      if (argv[1] !== 'login') { process.stderr.write('usage: sbrain lead login\n'); return 64; }
+      const { runLeadLogin } = await import('./attach.js');
+      return runLeadLogin(argv.slice(2));
+    }
     case 'chat': {
       const { runChatCommand } = await import('./chat.js');
       return runChatCommand(argv.slice(1), createLogger('chat'));

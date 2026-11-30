@@ -90,7 +90,16 @@ export function mcpConfigJson(mcpUrl: string): string {
 }
 
 /** Lead settings (§5.2): workflows off, effort capped. Passed as JSON; no secret in it. */
-const LEAD_SETTINGS = JSON.stringify({ disableWorkflows: true, workflowKeywordTriggerEnabled: false, maxEffortLevel: 'high' });
+const LEAD_SETTINGS_BASE = { disableWorkflows: true, workflowKeywordTriggerEnabled: false, maxEffortLevel: 'high' } as const;
+const LEAD_SETTINGS = JSON.stringify(LEAD_SETTINGS_BASE);
+/**
+ * The config directory a direct (Remote Control) session holds the owner's full-scope login in (D-179, Q16). The Lead
+ * may not read it: Read rules also cover Grep and Glob (absolute-path rule syntax `//`).
+ */
+export const DIRECT_CONFIG_DENY = ['Read(//session/.claude/**)'] as const;
+export function leadSettings(o: { direct?: boolean }): string {
+  return o.direct ? JSON.stringify({ ...LEAD_SETTINGS_BASE, permissions: { deny: [...DIRECT_CONFIG_DENY] } }) : LEAD_SETTINGS;
+}
 
 /**
  * The one option object every Lead launch is generated from (§5.6: the interactive argv comes from the same options
@@ -109,7 +118,14 @@ export interface LeadLaunchOptions {
     sessionId: string;
     /** `--remote-control <name>`; null or absent: not passed. */
     remoteControl?: string | null;
+    /**
+     * Direct to Anthropic on the owner's full-scope login (Remote Control, D-179 / Q16): no metering proxy, no
+     * subscription token; the login's credentials file is mounted and the Lead is denied Read on its config dir.
+     */
+    direct?: boolean;
   };
+  /** Test only: apply the direct-mode Read deny to any launch (test/remote.test.ts checks the rule against the CLI). */
+  denyConfigRead?: boolean;
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -124,7 +140,7 @@ export function claudeArgs(o: LeadLaunchOptions): string[] {
     '--disallowedTools', LEAD_DISALLOWED_TOOLS.join(','),
     '--permission-mode', 'dontAsk',
     '--setting-sources', '',
-    '--settings', LEAD_SETTINGS,
+    '--settings', leadSettings({ direct: o.interactive?.direct === true || o.denyConfigRead === true }),
     '--strict-mcp-config', '--mcp-config', mcpConfigJson(o.mcpUrl),
   ];
   if (!o.interactive) {
@@ -186,7 +202,7 @@ export const SECRET_ENV: readonly string[] = ['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHRO
  * files the container writes there belong to the host user).
  */
 export function dockerArgs(o: { name: string; iso: DockerIsolation; repoDir: string; env: Readonly<Record<string, string>>; cmd: readonly string[];
-  tty?: boolean; sessionDir?: string; user?: string }): string[] {
+  tty?: boolean; sessionDir?: string; user?: string; extraMounts?: readonly string[] }): string[] {
   const alias = o.iso.hostAlias ?? 'host.docker.internal';
   return [
     'run', '--rm', o.tty ? '-it' : '-i', '--name', o.name,
@@ -197,6 +213,7 @@ export function dockerArgs(o: { name: string; iso: DockerIsolation; repoDir: str
     '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--pids-limit', '256', '--memory', o.iso.memory ?? '1g',
     ...(o.iso.addHostGateway ? ['--add-host', `${alias}:host-gateway`] : []),
     '--mount', `type=bind,source=${o.repoDir},target=/repo,readonly`, '-w', '/repo',
+    ...(o.extraMounts ?? []).flatMap((m) => ['--mount', m]),
     ...Object.entries(o.env).flatMap(([k, v]) => ['-e', SECRET_ENV.includes(k) ? k : `${k}=${v}`]),
     o.iso.image, 'claude', ...o.cmd,
   ];
@@ -234,6 +251,11 @@ export function leadProcess(engine: ClaudeCliEngine, o: LeadLaunchOptions & {
   /** Contract-test seam only (test/contract.test.ts): rewrite the `claude` argv / the `docker run` argv. */
   mapClaudeArgs?: (args: string[]) => string[];
   mapDockerArgs?: (argv: string[]) => string[];
+  /**
+   * Direct mode (interactive.direct): the host path of the owner's login credentials (`.credentials.json` written by
+   * `sbrain lead login`), mounted read-write at `/session/.claude/.credentials.json` so the CLI can refresh it.
+   */
+  loginCredentials?: string;
 }): LeadProcess {
   const iso = engine.isolation;
   const inDocker = iso.kind === 'docker';
@@ -243,6 +265,15 @@ export function leadProcess(engine: ClaudeCliEngine, o: LeadLaunchOptions & {
   const home = inDocker ? '/session' : (o.sessionDir ?? '/tmp/sbrain-agent-home');
   const childEnv = claudeEnv({ proxyUrl, oauthToken: engine.oauthToken, sessionToken: o.sessionToken, home,
     ...(engine.maxOutputTokens ? { maxOutputTokens: engine.maxOutputTokens } : {}), ...(o.terminal ? { terminal: o.terminal } : {}) });
+  const direct = o.interactive?.direct === true;
+  if (direct) {
+    // Remote Control runs only on a full-scope login talking to api.anthropic.com (D-179): no proxy, no setup token.
+    // The gate session token stays: the MCP tools still go through the gate.
+    if (!o.loginCredentials || !inDocker) throw new Error('direct mode needs the docker path and the login credentials file');
+    delete childEnv['CLAUDE_CODE_OAUTH_TOKEN'];
+    delete childEnv['ANTHROPIC_BASE_URL'];
+    delete childEnv['ANTHROPIC_CUSTOM_HEADERS'];
+  }
   const base = claudeArgs({ ...o, mcpUrl });
   const claudeArgv = o.mapClaudeArgs ? o.mapClaudeArgs(base) : base;
   if (iso.kind === 'docker') {
@@ -253,7 +284,8 @@ export function leadProcess(engine: ClaudeCliEngine, o: LeadLaunchOptions & {
     for (const [k, v] of Object.entries(o.parentEnv ?? process.env)) if (v !== undefined && (k === 'PATH' || k === 'HOME' || k.startsWith('DOCKER_'))) env[k] = v;
     for (const k of SECRET_ENV) if (childEnv[k] !== undefined) env[k] = childEnv[k];
     const built = dockerArgs({ name: containerName, iso, repoDir: o.repoDir, env: childEnv, cmd: claudeArgv,
-      tty: o.interactive !== undefined, ...(o.sessionDir ? { sessionDir: o.sessionDir } : {}), ...(o.user ? { user: o.user } : {}) });
+      tty: o.interactive !== undefined, ...(o.sessionDir ? { sessionDir: o.sessionDir } : {}), ...(o.user ? { user: o.user } : {}),
+      ...(direct && o.loginCredentials ? { extraMounts: [`type=bind,source=${o.loginCredentials},target=/session/.claude/.credentials.json`] } : {}) });
     const argv = o.mapDockerArgs ? o.mapDockerArgs(built) : built;
     return { command: iso.docker ?? 'docker', argv, env, cwd: undefined, childEnv, claudeArgv, containerName, dockerBin: iso.docker ?? 'docker' };
   }

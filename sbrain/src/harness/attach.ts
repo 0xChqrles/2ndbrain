@@ -206,6 +206,12 @@ export interface AttachInput {
   directives?: readonly string[];
   /** `--remote-control <name>`; null: not passed. */
   remoteControl?: string | null;
+  /**
+   * Direct mode (D-179, Q16): talk to api.anthropic.com on the owner's full-scope login instead of the metering proxy
+   * (the only way Claude Code 2.1.332 enables Remote Control). `credentials`: the host path of the login's
+   * `.credentials.json` (`sbrain lead login`).
+   */
+  direct?: { credentials: string } | null;
   /** Keep the session directory (transcript, CLI config) after exit. */
   keep?: boolean;
   onExit?: AttachExitHook;
@@ -251,11 +257,13 @@ export async function attach(ports: AttachPorts, input: AttachInput): Promise<At
       kind: 'owner', mcpUrl: input.mcpUrl, mode: input.model ?? 'thorough',
       systemAppend: leadOwnerSystemAppend({ agentId: input.agentId, repoCommit: repo.commit, modeCard: input.modeCard ?? null,
         ...(input.directives ? { directives: input.directives } : {}) }),
-      interactive: { sessionId: claudeSessionId, remoteControl: input.remoteControl ?? null },
+      interactive: { sessionId: claudeSessionId, remoteControl: input.remoteControl ?? null, ...(input.direct ? { direct: true } : {}) },
       sessionToken: session.token, repoDir: repo.dir, sessionDir, terminal: term, ...(user ? { user } : {}),
+      ...(input.direct ? { loginCredentials: input.direct.credentials } : {}),
     });
     log?.info('attach starting', { agent: input.agentId, session: session.sessionId, claude_session: claudeSessionId,
-      commit: repo.commit.slice(0, 12), mode: input.modeCard?.id ?? null, remote_control: Boolean(input.remoteControl) });
+      commit: repo.commit.slice(0, 12), mode: input.modeCard?.id ?? null, remote_control: Boolean(input.remoteControl),
+      direct: Boolean(input.direct) });
 
     const startedAt = new Date();
     const exitCode = await runInteractive(lp.command, lp.argv, lp.env, lp.cwd, input.stdio ?? 'inherit', () => {

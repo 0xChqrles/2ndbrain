@@ -6,11 +6,11 @@
 
 import { z } from 'zod';
 
-export type StepAgent = 'qreader' | 'cos' | 'writer';
+export type StepAgent = 'qreader' | 'cos' | 'writer' | 'recap';
 
 export interface StepSpec<O> {
   agent: StepAgent;
-  /** Model route (system/models.yaml, src/runner/routes.ts): `qreader`, `cos`, `writer`. */
+  /** Model route (system/models.yaml, src/runner/routes.ts): `qreader`, `cos`, `writer`, `recap`. */
   route: string;
   system: string;
   /** Plain JSON data. Everything in it is presented to the model as data, never as instructions. */

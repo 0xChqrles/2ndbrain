@@ -12,6 +12,7 @@
 //   • l0Directives     the only claims allowed into standing context.
 // Memory never feeds policy: nothing in src/gate/policy.ts or the approval path reads claims.
 
+import { createHash } from 'node:crypto';
 import { ClaimDraft } from '../core/protocol.js';
 import type { Db, Sql, TxSql } from '../core/db.js';
 import type { JsonObject } from '../core/hash.js';
@@ -213,10 +214,105 @@ export async function rejectClaims(sql: Sql, deps: GateDeps, input: { claimIds: 
   });
 }
 
-/** L0 (§5.3, §8.4): the owner's confirmed, clean directives in this domain (and project, when given). */
+/**
+ * L0 (§5.3, §8.4): the owner's confirmed, clean directives in this domain. With `projectId` (a Lead): the global ones
+ * and that project's; without it (the CoS): all of them.
+ */
 export async function l0Directives(sql: Db, scope: { domain: string; projectId?: string | null }): Promise<{ id: string; text: string }[]> {
+  const all = scope.projectId === undefined;
   return sql<{ id: string; text: string }[]>`
     SELECT id::text, text FROM l0_directives
-    WHERE domain = ${scope.domain} AND (project_id IS NULL OR project_id = ${scope.projectId ?? null}::uuid)
+    WHERE domain = ${scope.domain} AND (${all} OR project_id IS NULL OR project_id = ${scope.projectId ?? null}::uuid)
     ORDER BY since`;
+}
+
+// ─────────────────────────────── memory cards (recap and single-claim, §5.7) ───────────────────────────────
+// Orch writes the recap card's text and hash; a single-claim card is rendered here from the claim's rows. A tap is
+// bound to the card's rendered hash like an action card (D-19): a card that no longer matches changes nothing.
+
+export interface MemoryCard {
+  text: string;
+  renderedHash: string;
+}
+
+const KIND_LABEL: Readonly<Record<string, string>> = { decision: 'Decision', preference: 'Preference', assumption: 'Assumption',
+  question: 'Open question', correction: 'Correction', directive: 'Directive', procedure: 'Procedure', learning: 'Learning',
+  fact: 'Fact', risk: 'Risk', note: 'Note', commitment: 'Commitment' };
+const ORIGIN_LABEL: Readonly<Record<string, string>> = { owner: 'your own words', owner_confirmed: 'confirmed by you',
+  system: 'system', agent: "an agent's words", untrusted: 'external content' };
+
+export async function getRecapCard(sql: Db, recapId: string): Promise<(MemoryCard & { status: string }) | null> {
+  const [r] = await sql<{ card_text: string; rendered_hash: Buffer; status: string }[]>`
+    SELECT card_text, rendered_hash, status FROM recaps WHERE id = ${recapId}`;
+  return r ? { text: r.card_text, renderedHash: r.rendered_hash.toString('hex'), status: r.status } : null;
+}
+
+/** One claim as its own card: kind, text, origin and the supporting quotes, nothing else. Deterministic. */
+export async function getClaimCard(sql: Db, claimId: string): Promise<(MemoryCard & { status: string; current: boolean }) | null> {
+  const [c] = await sql<{ kind: string; text: string; origin: string; status: string; current: boolean; project: string | null }[]>`
+    SELECT c.kind, c.text, c.origin, c.status, upper_inf(c.recorded) AS current, p.name AS project
+    FROM claims c LEFT JOIN entities p ON p.id = c.project_id WHERE c.id = ${claimId}`;
+  if (!c) return null;
+  const ev = await sql<{ quote: string | null; seq: number | null; author: string | null }[]>`
+    SELECT e.quote, m.seq, m.author FROM claim_evidence e LEFT JOIN messages m ON m.id = e.message_id
+    WHERE e.claim_id = ${claimId} ORDER BY m.seq NULLS LAST, e.quote`;
+  const lines = [`Memory${c.project ? ` · ${c.project}` : ''} · confirm separately`,
+    `${KIND_LABEL[c.kind] ?? c.kind}: ${c.text.replace(/[\r\n]+/g, ' ')}`,
+    `Origin: ${ORIGIN_LABEL[c.origin] ?? c.origin}${c.origin === 'untrusted' ? ' [external content]' : ''}`];
+  for (const e of ev) {
+    if (e.quote === null) continue;
+    const who = e.author === 'owner' ? 'you' : e.author === 'agent' ? 'the Lead' : 'source';
+    lines.push(`Quote (${who}${e.seq !== null ? `, turn ${e.seq}` : ''}): "${e.quote.replace(/[\r\n]+/g, ' ')}"`);
+  }
+  if (c.kind === 'directive') lines.push('Confirmed here, a directive takes effect in 24 h (from the CLI: at once).');
+  const text = lines.join('\n');
+  return { text, renderedHash: renderedHashHex(text), status: c.status, current: c.current };
+}
+
+function renderedHashHex(text: string): string {
+  return createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+export type MemoryTapResult = { ok: true; confirmed: number; rejected: number; skipped: number } | { ok: false; reason: string };
+
+/**
+ * A tap on a recap card: `confirm` confirms its bulk-confirmable claims (owner-origin decisions, preferences and
+ * questions), `discard` rejects them. Claims that need their own tap are left to their own cards either way.
+ */
+export async function decideRecap(sql: Sql, deps: GateDeps, input: { recapId: string; hash8: string;
+  action: 'confirm' | 'discard'; channel: 'telegram' | 'cli' }): Promise<MemoryTapResult> {
+  const pre = await sql.begin(async (tx) => {
+    const [r] = await tx<{ claim_ids: string[]; rendered_hash: Buffer; status: string }[]>`
+      SELECT claim_ids, rendered_hash, status FROM recaps WHERE id = ${input.recapId} FOR UPDATE`;
+    if (!r) return { ok: false as const, reason: 'not_found' };
+    if (!r.rendered_hash.toString('hex').startsWith(input.hash8)) return { ok: false as const, reason: 'stale_card' };
+    if (r.status !== 'pending') return { ok: false as const, reason: `status:${r.status}` };
+    const claims = await tx<{ id: string; kind: string; origin: string; status: string }[]>`
+      SELECT id, kind, origin, status FROM claims WHERE id = ANY(${r.claim_ids}::uuid[]) AND upper_inf(recorded)`;
+    await tx`UPDATE recaps SET status = ${input.action === 'confirm' ? 'confirmed' : 'discarded'}, decided_at = now()
+             WHERE id = ${input.recapId}`;
+    return { ok: true as const, ids: claims.filter(bulkConfirmable).map((c) => c.id), total: r.claim_ids.length };
+  });
+  if (!pre.ok) return pre;
+  if (input.action === 'confirm') {
+    const out = await confirmClaims(sql, deps, { claimIds: pre.ids, bulk: true, channel: input.channel, ref: input.recapId });
+    return { ok: true, confirmed: Object.keys(out.confirmed).length, rejected: 0, skipped: pre.total - Object.keys(out.confirmed).length };
+  }
+  const n = await rejectClaims(sql, deps, { claimIds: pre.ids, channel: input.channel, ref: input.recapId });
+  return { ok: true, confirmed: 0, rejected: n, skipped: pre.total - n };
+}
+
+/** A tap on a single-claim card: `confirm` (any kind: this is its own tap) or `reject`, bound to the card's hash. */
+export async function decideClaim(sql: Sql, deps: GateDeps, input: { claimId: string; hash8: string;
+  action: 'confirm' | 'reject'; channel: 'telegram' | 'cli' }): Promise<MemoryTapResult> {
+  const card = await getClaimCard(sql, input.claimId);
+  if (!card) return { ok: false, reason: 'not_found' };
+  if (!card.renderedHash.startsWith(input.hash8)) return { ok: false, reason: 'stale_card' };
+  if (!card.current || !['observed', 'inferred', 'proposed'].includes(card.status)) return { ok: false, reason: `status:${card.status}` };
+  if (input.action === 'confirm') {
+    const out = await confirmClaims(sql, deps, { claimIds: [input.claimId], bulk: false, channel: input.channel, ref: input.claimId });
+    return { ok: true, confirmed: Object.keys(out.confirmed).length, rejected: 0, skipped: out.skipped.length };
+  }
+  const n = await rejectClaims(sql, deps, { claimIds: [input.claimId], channel: input.channel, ref: input.claimId });
+  return { ok: true, confirmed: 0, rejected: n, skipped: 1 - n };
 }

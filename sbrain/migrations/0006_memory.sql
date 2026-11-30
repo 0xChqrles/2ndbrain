@@ -392,10 +392,14 @@ END $$;
 -- ───────────────────────────── L0 purity (§8.4) ─────────────────────────────
 -- Standing context for every agent: only the owner's own, confirmed, clean directives. Everything else confirmed is
 -- L2 retrieval with citations, never standing context.
+-- A directive confirmed from Telegram takes effect 24 h later (§5.7, SEC-11): a takeover of the chat can't plant a
+-- standing instruction at once. Confirmed from the CLI, it takes effect at once.
 CREATE VIEW l0_directives AS
-  SELECT id, lineage_id, text, domain, project_id, confirmed_by_action, lower(recorded) AS since
-  FROM claims
-  WHERE kind = 'directive' AND status = 'confirmed' AND origin = 'owner' AND clean_chain AND upper_inf(recorded);
+  SELECT c.id, c.lineage_id, c.text, c.domain, c.project_id, c.confirmed_by_action, lower(c.recorded) AS since
+  FROM claims c
+  WHERE c.kind = 'directive' AND c.status = 'confirmed' AND c.origin = 'owner' AND c.clean_chain AND upper_inf(c.recorded)
+    AND NOT EXISTS (SELECT 1 FROM claim_transitions t WHERE t.claim_id = c.id AND t.to_status = 'confirmed'
+                    AND t.reason LIKE '% via telegram' AND t.at > now() - interval '24 hours');
 
 -- ───────────────────────────── recap cards (§5.7) ─────────────────────────────
 -- One card per closed thread that produced captures. Taps are bound to rendered_hash like proposal cards.

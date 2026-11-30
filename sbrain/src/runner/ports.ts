@@ -10,12 +10,13 @@
 // src/orch/cases.ts) fails at once and the card falls back to the CoS's plain draft without two more model calls.
 // Engine errors (Google down, timeout) are not remembered: orch's retry is a real retry for them.
 
-import type { ContentSpec, CosCaseOutput, QReadOutput, WriterOutput } from '../core/protocol.js';
-import type { CosStep, QReader, StepAuth as OrchStepAuth, WriterStep } from '../orch/ports.js';
+import type { CaptureOutput, ContentSpec, CosCaseOutput, QReadOutput, WriterOutput } from '../core/protocol.js';
+import type { CosStep, QReader, RecapStep, StepAuth as OrchStepAuth, WriterStep } from '../orch/ports.js';
 import { loadCharter } from './charters.js';
 import { StepError, type StepEngine } from './engine.js';
 import { cosCaseStep } from './steps/cos.js';
 import { qreaderStep } from './steps/qreader.js';
+import { recapStep } from './steps/recap.js';
 import { writeChecked, type StyleHints } from './steps/writer.js';
 
 export interface StepPortsOptions {
@@ -29,12 +30,13 @@ export interface StepPorts {
   qreader: QReader;
   cos: CosStep;
   writer: WriterStep;
+  recap: RecapStep;
 }
 
 const REJECTED_MAX = 1000;
 
 export function createStepPorts(engine: StepEngine, opts: StepPortsOptions = {}): StepPorts {
-  const charter = (agent: 'qreader' | 'cos' | 'writer'): string => (opts.systemDir ? loadCharter(agent, opts.systemDir) : loadCharter(agent));
+  const charter = (agent: 'qreader' | 'cos' | 'writer' | 'recap'): string => (opts.systemDir ? loadCharter(agent, opts.systemDir) : loadCharter(agent));
   const auth = (a: OrchStepAuth) => ({ sessionToken: a.sessionToken });
   const rejected = new Set<string>();
 
@@ -47,6 +49,11 @@ export function createStepPorts(engine: StepEngine, opts: StepPortsOptions = {})
     cos: {
       async caseStep(input, a): Promise<CosCaseOutput> {
         return (await engine.run(cosCaseStep(input, charter('cos')), auth(a))).output;
+      },
+    },
+    recap: {
+      async capture(input, a): Promise<CaptureOutput> {
+        return (await engine.run(recapStep(input, charter('recap')), auth(a))).output;
       },
     },
     writer: {

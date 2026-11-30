@@ -181,3 +181,25 @@ export const WriterOutput = z.object({
   text: z.string().min(1).max(4000),
 });
 export type WriterOutput = z.infer<typeof WriterOutput>;
+
+// ─────────────────────────────── captures (step `recap`, ARCHITECTURE.md §5.7) ───────────────────────────────
+// At the end of an owner conversation with a Lead, the step reads the turns and lists what was decided, preferred,
+// assumed, left open, corrected or instructed, each with verbatim quotes from numbered turns. Code checks every
+// quote against its turn and computes the origin (owner only when every quote is in an owner turn, D-21).
+
+export const CAPTURE_KINDS = ['decision', 'preference', 'assumption', 'question', 'correction', 'directive'] as const;
+
+export const Capture = z.object({
+  kind: z.enum(CAPTURE_KINDS),
+  /** A short standalone statement of it, in the conversation's language. */
+  text: z.string().min(1).max(300),
+  /** Verbatim spans of the numbered turns that support it. */
+  quotes: z.array(z.object({ seq: z.number().int().min(1), quote: z.string().min(1).max(500) })).min(1).max(5),
+});
+export type Capture = z.infer<typeof Capture>;
+
+export const CaptureOutput = z.object({
+  v: z.literal(1),
+  captures: z.array(Capture).max(20),
+});
+export type CaptureOutput = z.infer<typeof CaptureOutput>;

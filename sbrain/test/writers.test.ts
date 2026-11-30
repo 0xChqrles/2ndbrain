@@ -27,7 +27,7 @@ const OWNER: Readonly<Record<string, string | readonly string[]>> = {
   // Memory (M2, §8.4): claims are written only by claim_insert / claim_transition (SQL guard trigger); bound claims
   // and their links by the gate; the owner's observed commitments (S-own) and threads, messages, recaps by orch.
   claims: [], claim_evidence: [], claim_transitions: [], proposal_claims: 'gate/', commitments: ['gate/', 'orch/'],
-  threads: 'orch/', messages: 'orch/', recaps: 'orch/',
+  threads: 'orch/', messages: 'orch/', recaps: ['orch/', 'gate/'],
 };
 
 /** Which src/ directories may call the claim functions with which actor (D-21, D-67). */

@@ -1,7 +1,9 @@
-// The M0 action types (issue #6): `chat.send` with the sim executor, and `commitment.record`.
+// The action types: `chat.send` with the sim executor and `commitment.record` (M0, issue #6), and
+// `github.issue.create` (M1, issue #19, in github.ts).
 // Real channels (Slack, Telegram) register their own executors in later milestones.
 
 import { z } from 'zod';
+import { githubIssueCreate, type GitHubExecutorConfig } from './github.js';
 import { extractMentions, extractUrls, NotSentError, Registry, type ActionSpec } from './registry.js';
 
 const ChannelName = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,79}$/);
@@ -47,9 +49,9 @@ export const chatSend: ActionSpec<ChatSendParams> = {
     if (!row) throw new Error('sim_outbox insert returned nothing');
     return { externalRef: `sim:${row.id}`, result: { channel: p.channel } };
   },
-  async reconcile({ sql, idemKey }) {
-    const rows = await sql`SELECT 1 FROM sim_outbox WHERE idem_key = ${idemKey}`;
-    return rows.length > 0 ? 'sent' : 'not_sent';
+  async reconcile(_p, { sql, idemKey }) {
+    const [row] = await sql<{ id: string }[]>`SELECT id FROM sim_outbox WHERE idem_key = ${idemKey}`;
+    return row ? { status: 'sent', externalRef: `sim:${row.id}` } : { status: 'not_sent' };
   },
 };
 
@@ -89,6 +91,11 @@ export const commitmentRecord: ActionSpec<CommitmentRecordParams> = {
 
 export function m0Registry(): Registry {
   return new Registry().register(chatSend).register(commitmentRecord);
+}
+
+/** The M1 registry: M0 plus `github.issue.create`, denied in every domain its config does not cover (D-124). */
+export function gateRegistry(opts: { github?: GitHubExecutorConfig | null } = {}): Registry {
+  return m0Registry().register(githubIssueCreate(opts.github ?? null));
 }
 
 /** Free text is shown in full, every line prefixed, so it can't pass for card structure. */

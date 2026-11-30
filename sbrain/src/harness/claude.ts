@@ -273,6 +273,10 @@ export function leadProcess(engine: ClaudeCliEngine, o: LeadLaunchOptions & {
     delete childEnv['CLAUDE_CODE_OAUTH_TOKEN'];
     delete childEnv['ANTHROPIC_BASE_URL'];
     delete childEnv['ANTHROPIC_CUSTOM_HEADERS'];
+    // Remote Control needs Claude Code's feature-flag evaluation, which this variable turns off ("Remote Control
+    // requires feature-flag evaluation", 2.1.332). Without a proxy there is nothing for it to keep traffic away from:
+    // a direct session talks to Anthropic by design. Telemetry and error reporting stay off.
+    delete childEnv['CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'];
   }
   const base = claudeArgs({ ...o, mcpUrl });
   const claudeArgv = o.mapClaudeArgs ? o.mapClaudeArgs(base) : base;

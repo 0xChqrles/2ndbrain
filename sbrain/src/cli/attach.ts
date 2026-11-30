@@ -126,7 +126,7 @@ export async function runAttach(args: AttachArgs, d: AttachCommandDeps): Promise
   // Remote Control (D-179, Q16): Claude Code 2.1.332 enables it only on a full-scope login talking to
   // api.anthropic.com, so it means skipping the metering proxy. That is the owner's call: SBRAIN_LEAD_REMOTE_CONTROL=direct
   // plus a login made with `sbrain lead login`. Otherwise the flag is passed and the CLI ignores it.
-  let direct: { credentials: string } | null = null;
+  let direct: { credentials: string; account: Record<string, unknown> | null } | null = null;
   if (args.remoteControl !== null) {
     const credentials = leadLoginCredentials(d.cfg.dataDir);
     if ((d.env ?? process.env)['SBRAIN_LEAD_REMOTE_CONTROL'] !== 'direct') {
@@ -136,7 +136,13 @@ export async function runAttach(args: AttachArgs, d: AttachCommandDeps): Promise
       d.err('Remote Control needs the owner\'s login: run `sbrain lead login` first');
       return { code: 1, result: null };
     } else {
-      direct = { credentials };
+      // The login's account record (organization), which Remote Control checks; never shown to the Lead (Read denied).
+      let account: Record<string, unknown> | null = null;
+      try {
+        const cfg = JSON.parse(await readFile(join(leadLoginDir(d.cfg.dataDir), '.claude.json'), 'utf8')) as { oauthAccount?: Record<string, unknown> };
+        account = cfg.oauthAccount ?? null;
+      } catch { /* no account record: Remote Control may refuse ("unable to determine your organization") */ }
+      direct = { credentials, account };
       d.err('Remote Control: this session talks to Anthropic directly on your login (no per-session budget or ledger rows)');
     }
   }

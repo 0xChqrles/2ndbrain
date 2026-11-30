@@ -13,9 +13,9 @@
 # channels, DMs and group DMs, and cannot post, react or change anything. D-114 also lists `chat:write`; it is
 # left out until `send` delivery mode exists (D-115 makes `copy` the default; D-126).
 #
-# [UNVERIFIED] Whether user-token event subscriptions arrive over Socket Mode is not stated in Slack's docs
-# (docs/research/comms-integrations.md §1.1); the connector's history sweep covers the gap either way. Check it
-# in a Slack developer sandbox before relying on live delivery.
+# Live check (2026-11-30, owner's workspace): a user-token `message.im` event arrived over Socket Mode within
+# seconds. Channel events (`message.channels`/`message.groups`) were not observed yet [UNVERIFIED]; the
+# connector's history sweep covers any gap either way.
 
 display_information:
   name: sbrain (read-only)

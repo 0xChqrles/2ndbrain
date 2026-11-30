@@ -89,7 +89,7 @@ describe.skipIf(!TEST_DB_URL)('sbrain sim (live database)', () => {
 
   it('seed loads the world, idempotently, and never overwrites owner settings', async () => {
     expect(await runSim(['seed'], db.sql, io())).toBe(0);
-    expect(out.pop()).toMatch(/^seeded 4 people, 1 projects, 3 conversations, 5 agents; owner settings set: time_zone, decision_windows, interrupt_senders, mode; known recipients added: 4$/);
+    expect(out.pop()).toMatch(/^seeded 4 people, 1 projects, 3 conversations, 6 agents; owner settings set: time_zone, decision_windows, interrupt_senders, mode; known recipients added: 4$/);
     await db.sql`UPDATE owner_settings SET value = '["09:00"]' WHERE key = 'decision_windows'`;
     expect(await runSim(['seed'], db.sql, io())).toBe(0);
     expect(out.pop()).toMatch(/owner settings set: none \(already set\); known recipients added: 0$/);

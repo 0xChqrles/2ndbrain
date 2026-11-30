@@ -1,0 +1,32 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "8f2f4e5fac3e7f482f4e5e15a206bea8fe6148545c1099bdd1f49f9b584ac4bf",
+  "output": {
+    "kind": "request",
+    "topic": "technical",
+    "asks": [
+      {
+        "text": "Check whether the new scheduling strategy can be supported, needed for the demo",
+        "quote": "Could we support the new scheduling strategy by Friday?",
+        "addressee_hint": "owner",
+        "due_text": "by Friday"
+      }
+    ],
+    "commitments": [],
+    "decisions": []
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 562,
+    "cacheReadTokens": 0,
+    "cacheWriteTokens": 2719,
+    "thinkingTokens": 337,
+    "durationMs": 2752,
+    "provider": "anthropic",
+    "model": "claude-haiku-5-5"
+  },
+  "recorded_at": "2026-11-30T19:46:29.256Z"
+}

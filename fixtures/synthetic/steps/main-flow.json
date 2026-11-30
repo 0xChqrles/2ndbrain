@@ -1,0 +1,66 @@
+{
+  "_comment": "Synthetic inputs for the M0 main flow's steps (ROADMAP.md §15.1 steps 3, 6, 7). Synthetic only. The chain and the cassettes are in sbrain/test/runner.mainflow.test.ts and fixtures/synthetic/cassettes/steps/.",
+  "qreader": {
+    "owner": { "id": "owner", "names": ["owner"] },
+    "event": {
+      "channel": "runtime",
+      "sender": "alex",
+      "occurred_at": "2026-12-01T10:02:00+01:00",
+      "text": "Could we support the new scheduling strategy by Friday? Need it for the demo."
+    },
+    "thread": []
+  },
+  "cos": {
+    "owner": { "id": "owner", "name": "owner", "lang": "en", "register": "pro" },
+    "case": {
+      "id": "case-synthetic-1",
+      "thread_key": "sim:runtime:alex-1",
+      "channel": "runtime",
+      "counterparty": "alex",
+      "project": "runtime",
+      "ask": "<from qreader>",
+      "due_text": "<from qreader>",
+      "due_date": "2026-12-04",
+      "respond_by": "2026-12-02T17:30:00+01:00"
+    },
+    "event": {
+      "sender": "alex",
+      "channel": "runtime",
+      "occurred_at": "2026-12-01T10:02:00+01:00",
+      "text": "Could we support the new scheduling strategy by Friday? Need it for the demo."
+    },
+    "lead_reply": {
+      "v": 1,
+      "answer": "Feasible by Friday. scheduler/strategy.ts already defines the Strategy interface from ADR-002, so a new strategy is one class plus its registration and tests.",
+      "verdict": "feasible",
+      "confidence": 0.8,
+      "est_effort": "1d",
+      "blockers": [],
+      "risks": ["no perf benchmark"],
+      "assumptions": [],
+      "touched_components": ["scheduler/strategy.ts"],
+      "citations": [
+        { "kind": "code", "id": "scheduler/strategy.ts:12-48" },
+        { "kind": "doc", "id": "knowledge/projects/runtime/decisions/ADR-002.md" }
+      ],
+      "related_work": [],
+      "needs_owner": null
+    },
+    "open_commitments": [],
+    "can_file_issue": true
+  },
+  "style": {
+    "lang": "en",
+    "register": "pro",
+    "hints": [
+      "No greeting in a thread reply; start with the answer.",
+      "Short sentences, plain words, no exclamation marks.",
+      "No sign-off."
+    ],
+    "exemplars": [
+      "Yes, that works. I'll have the fix in by Wednesday.",
+      "Not this week, sorry. Next sprint is realistic.",
+      "Looked at it: the cache layer is the bottleneck. About two days to fix properly."
+    ]
+  }
+}

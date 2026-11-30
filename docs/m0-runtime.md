@@ -117,6 +117,23 @@ the metering proxy, `ANTHROPIC_CUSTOM_HEADERS=x-sbrain-session: <token>`), `gemi
 proxy's Google route, which holds the key and meters), `cassette` (recorded step traffic keyed by a stable
 hash; a miss fails closed, D-74) and `fake` (scripted, for tests). Output is zod-validated; one retry on invalid.
 
+As built (D-TBD-runner-1 to -3), imported from `src/runner/index.ts`:
+
+- `createRoutedEngine({ anthropic: createClaudeCliEngine({ proxyUrl, oauthToken }), google: createGeminiEngine({ proxyUrl }) })`
+  is the live engine; `createCassetteEngine({ dir, mode: 'replay' | 'record' | 'update', inner? })` wraps it.
+  Routes and exact model ids are in `src/runner/routes.ts` (`qreader` Haiku 5.5, `cos` Sonnet 5.5, `writer`
+  `gemini-3.5-flash` with `-lite` as the transient fallback).
+- Steps: `qreaderStep(QReadInput) → QReadOutput` (plus `quoteCheck`, the resolve step's quote filter),
+  `cosCaseStep(CosCaseInput) → CosCaseOutput` (`content_spec`, `plain_draft`, `issue`, `rationale`) and
+  `draftMessage(engine, { spec, plainDraft, style, threadExcerpt }, auth) → DraftResult` (Writer, draft check, one
+  retry, CoS plain draft; `ok: false` means even the fallback failed the check). Schemas in `src/core/protocol.ts`.
+- `StepError.code`: `invalid_output`, `timeout`, `killed`, `halted`, `upstream` (with `status`), `cassette_miss`,
+  `input_too_large`, `engine`. `isStop(e)` is true for `halted`, `killed` and `cassette_miss`: stop the job, don't
+  degrade.
+- Google route: `POST <proxy>/google/v1beta/models/<gemini model>:generateContent` with `x-sbrain-session`.
+- Main-flow cassettes: `fixtures/synthetic/cassettes/steps/`, inputs in `fixtures/synthetic/steps/main-flow.json`,
+  chain and recording command in `sbrain/test/runner.mainflow.test.ts`.
+
 ## Lead harness (`src/harness/`)
 
 `runLead({ agentId, sessionToken, mcpUrl, repoDir, question, engine, timeoutMs, mode?, want?, why?, repoCommit? })`
@@ -156,7 +173,8 @@ as the proposer, or the re-rendered card won't match its `rendered_hash` and the
 
 `sbrain halt` and `/halt`: write the sentinel first, then the `system_flags` row through a gate function, then
 kill every registered child process (runner and harness register their children) within 1 s. The proxy already
-refuses with 503 on the sentinel. `sbrain resume --confirm` clears both (CLI only).
+refuses on the sentinel, with `403 permission_error` "sbrain: halted" (not 503, which Claude Code kept retrying for
+90 s in a live probe; D-TBD-runner-3). `sbrain resume --confirm` clears both (CLI only).
 As built (D-136): `src/halt/` exports `haltAll(deps, {actor, reason})`, `resumeAll(...)`,
 `haltSentinelPath(env)` and `startHaltWatcher({ sentinel, killAll?, log? })`; `src/gate/halt.ts` exports `setHalt` /
 `clearHalt`; `src/core/children.ts` exports `register(child)` / `killAll()`. Runner and harness `register()` every child

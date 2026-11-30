@@ -103,6 +103,11 @@ describe('dependency boundaries', () => {
     const { files } = importClosure(entriesFor('runner'), { followDynamic: true });
     expect(rel(SRC, files).filter((f) => /core\/(db|migrate)\.ts$/.test(f))).toEqual([]);
   });
+
+  it('the runner reaches no credential loader, gate or proxy code (it holds no keys; the proxy does)', () => {
+    const { files } = importClosure(entriesFor('runner'), { followDynamic: true });
+    expect(rel(SRC, files).filter((f) => /^(gate|llmproxy|orch|cockpit|conn)\/|core\/config\.ts$/.test(f))).toEqual([]);
+  });
 });
 
 describe('import scanner (self-test)', () => {

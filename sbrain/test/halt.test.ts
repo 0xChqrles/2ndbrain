@@ -1,6 +1,6 @@
 // Kill switch (issue #13; SECURITY.md §9.8, D-24, D-59). Zero-tolerance: the sentinel is written before anything
 // else; registered children die within 1 s of the sentinel appearing; nothing executes while halted, and an
-// approval given before the halt never executes after the resume (R6 freeze drill); the proxy answers 503.
+// approval given before the halt never executes after the resume (R6 freeze drill); the proxy answers 403 (D-TBD-runner-3).
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
@@ -204,7 +204,7 @@ describe.skipIf(!TEST_DB_URL)('halt with the gate and the proxy (live database)'
     }
   });
 
-  it('the metering proxy answers 503 while the sentinel exists, without calling upstream', async () => {
+  it('the metering proxy answers 403 while the sentinel exists, without calling upstream', async () => {
     let upstreamCalls = 0;
     const upstream: Server = createServer((_req, res) => {
       upstreamCalls++;
@@ -227,7 +227,7 @@ describe.skipIf(!TEST_DB_URL)('halt with the gate and the proxy (live database)'
     });
     try {
       await haltAll({ sentinel, sql: null, killAll: () => 0 }, { actor: 'owner:cli' });
-      expect(await post()).toBe(503);
+      expect(await post()).toBe(403); // not 503: Claude Code retries 5xx (D-TBD-runner-3)
       expect(upstreamCalls).toBe(0);
       clearSentinel(sentinel);
       expect(await post()).toBe(200);

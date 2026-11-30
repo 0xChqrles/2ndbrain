@@ -7,7 +7,7 @@ import { gzipSync } from 'node:zlib';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createMeteringProxy, type MeterStore, type Scope, type Settlement } from '../src/llmproxy/proxy.js';
 import { pgMeterStore } from '../src/llmproxy/store.js';
-import { mergeUsage, parsePlanHeaders, readUsage, shedReason, SseUsageParser, weightedTokens, type PlanWindow } from '../src/llmproxy/usage.js';
+import { googleWeightedTokens, mergeUsage, parsePlanHeaders, readGoogleUsage, readUsage, shedReason, SseUsageParser, weightedTokens, type PlanWindow } from '../src/llmproxy/usage.js';
 import { m0Registry } from '../src/gate/actions.js';
 import { openSession } from '../src/gate/gateway.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
@@ -148,7 +148,7 @@ describe('metering proxy', () => {
     expect((await post(port, '/v1/messages', auth)).status).toBe(401);
     expect((await post(port, '/v1/messages', { ...auth, 'x-sbrain-session': 'nope' })).status).toBe(401);
     store.isHalted = true;
-    expect((await post(port, '/v1/messages', { ...auth, 'x-sbrain-session': 'k-event' })).status).toBe(503);
+    expect((await post(port, '/v1/messages', { ...auth, 'x-sbrain-session': 'k-event' })).status).toBe(403); // halted: non-retryable for Claude Code
     store.isHalted = false;
     store.ledger.push({ sessionId: 's-event', provider: 'anthropic', model: null, tokens: 10_000, usage: readUsage({}), incomplete: false, status: 200 });
     const spent = await post(port, '/v1/messages', { ...auth, 'x-sbrain-session': 'k-event' });
@@ -163,6 +163,101 @@ describe('metering proxy', () => {
     expect(shedEvent.status).toBe(402);
     expect(JSON.parse(shedEvent.body.toString()).error.type).toBe('sbrain_plan_shed');
     expect(seen).toHaveLength(1); // only the owner request reached upstream
+  });
+});
+
+// Google route (D-118): a mock generateContent upstream; the proxy injects the key and settles usageMetadata.
+describe('metering proxy: Google route', () => {
+  let upstream: Server;
+  let proxy: Server;
+  let bare: Server;
+  let port = 0;
+  let barePort = 0;
+  const seen: Seen[] = [];
+  const store = new MemStore();
+  let reply: { status: number; body: unknown } = { status: 200, body: {} };
+  const GEN = {
+    candidates: [{ content: { role: 'model', parts: [{ text: '{"text":"hi"}' }] }, finishReason: 'STOP' }],
+    usageMetadata: { promptTokenCount: 1200, cachedContentTokenCount: 1000, candidatesTokenCount: 30, thoughtsTokenCount: 50, totalTokenCount: 1280 },
+    modelVersion: 'gemini-3.5-flash',
+  };
+  const PATH = '/google/v1beta/models/gemini-3.5-flash:generateContent';
+
+  beforeAll(async () => {
+    upstream = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        seen.push({ path: req.url ?? '', headers: { ...req.headers }, body: Buffer.concat(chunks).toString() });
+        res.writeHead(reply.status, { 'content-type': 'application/json', 'x-upstream-secret-header': 'x' }).end(JSON.stringify(reply.body));
+      });
+    });
+    await new Promise<void>((r) => upstream.listen(0, '127.0.0.1', r));
+    const up = new URL(`http://127.0.0.1:${(upstream.address() as AddressInfo).port}`);
+    proxy = createMeteringProxy({ store, upstream: up, google: { apiKey: 'AIza-test-key', upstream: up } });
+    bare = createMeteringProxy({ store, upstream: up });
+    await new Promise<void>((r) => proxy.listen(0, '127.0.0.1', r));
+    await new Promise<void>((r) => bare.listen(0, '127.0.0.1', r));
+    port = (proxy.address() as AddressInfo).port;
+    barePort = (bare.address() as AddressInfo).port;
+  });
+  afterAll(async () => {
+    await new Promise((r) => proxy.close(r));
+    await new Promise((r) => bare.close(r));
+    await new Promise((r) => upstream.close(r));
+  });
+  beforeEach(() => {
+    seen.length = 0;
+    store.ledger = [];
+    store.isHalted = false;
+    store.plan = [{ window: '7d', status: 'allowed', utilization: 0.9, resetsAt: null, representative: true }]; // Anthropic's, irrelevant here
+    store.scopes.set('k-event', { sessionId: 's-event', priority: 'event', budgetTokens: 10_000 });
+    reply = { status: 200, body: GEN };
+  });
+
+  it('injects the key, forwards only the body, relays the answer and settles provider google', async () => {
+    const body = '{"contents":[{"role":"user","parts":[{"text":"x"}]}]}';
+    const r = await post(port, PATH, { 'x-sbrain-session': 'k-event', 'x-goog-api-key': 'client-key', authorization: 'Bearer client' }, body);
+    expect(r.status).toBe(200);
+    expect(JSON.parse(r.body.toString())).toEqual(GEN);
+    expect(r.headers['x-upstream-secret-header']).toBeUndefined();
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.path).toBe('/v1beta/models/gemini-3.5-flash:generateContent');
+    expect(seen[0]?.headers['x-goog-api-key']).toBe('AIza-test-key');
+    expect(seen[0]?.headers['authorization']).toBeUndefined();
+    expect(seen[0]?.headers['x-sbrain-session']).toBeUndefined();
+    expect(seen[0]?.body).toBe(body);
+    // 200 uncached prompt + 0.1 × 1000 cached + 30 output + 50 thinking
+    expect(store.ledger).toEqual([expect.objectContaining({ sessionId: 's-event', provider: 'google', model: 'gemini-3.5-flash', tokens: 380,
+      incomplete: false, status: 200, usage: { prompt_tokens: 1200, candidates_tokens: 30, thoughts_tokens: 50, cached_tokens: 1000, total_tokens: 1280 } })]);
+  });
+
+  it('refuses query strings, other models and methods, unknown sessions, halt and spent budgets without calling Google', async () => {
+    const s = { 'x-sbrain-session': 'k-event' };
+    expect((await post(port, `${PATH}?key=abc`, s)).status).toBe(404);
+    expect((await post(port, '/google/v1beta/models/gemini-3.5-flash:streamGenerateContent', s)).status).toBe(404);
+    expect((await post(port, '/google/v1beta/models/imagen-4:generateContent', s)).status).toBe(404);
+    expect((await post(port, '/google/v1beta/files', s)).status).toBe(404);
+    expect((await post(port, PATH, {})).status).toBe(401);
+    expect((await post(barePort, PATH, s)).status).toBe(404); // no key configured: the route doesn't exist
+    store.isHalted = true;
+    expect((await post(port, PATH, s)).status).toBe(403);
+    store.isHalted = false;
+    store.ledger.push({ sessionId: 's-event', provider: 'google', model: null, tokens: 10_000, usage: readGoogleUsage({}), incomplete: false, status: 200 });
+    const spent = await post(port, PATH, s);
+    expect(spent.status).toBe(402);
+    expect(JSON.parse(spent.body.toString()).error.type).toBe('sbrain_budget_exceeded');
+    expect(seen).toHaveLength(0);
+  });
+
+  it('is not shed by Anthropic plan windows, and relays upstream errors with their status', async () => {
+    store.plan = [{ window: '5h', status: 'rejected', utilization: 1, resetsAt: null, representative: true }];
+    reply = { status: 429, body: { error: { code: 429, status: 'RESOURCE_EXHAUSTED', message: 'quota' } } };
+    const r = await post(port, PATH, { 'x-sbrain-session': 'k-event' });
+    expect(r.status).toBe(429);
+    expect(JSON.parse(r.body.toString()).error.status).toBe('RESOURCE_EXHAUSTED');
+    expect(store.ledger).toEqual([expect.objectContaining({ provider: 'google', tokens: 0, status: 429, incomplete: false })]);
+    expect(googleWeightedTokens(readGoogleUsage({ promptTokenCount: 10, cachedContentTokenCount: 50 }))).toBe(1); // cached capped at prompt
   });
 });
 

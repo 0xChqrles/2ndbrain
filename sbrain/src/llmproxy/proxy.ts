@@ -2,9 +2,14 @@
 // Claude Code sessions set ANTHROPIC_BASE_URL to this server and send `x-sbrain-session: <session token>`
 // (ANTHROPIC_CUSTOM_HEADERS). Auth (the owner's subscription token) passes through unchanged.
 //
-// Per request: endpoint allowlist → session → halt (503) → session budget (402) → plan-window shedding (402) →
+// Per request: endpoint allowlist → session → halt (403) → session budget (402) → plan-window shedding (402) →
 // forward, relaying bytes as they arrive → read usage from a decompressed copy → settle the ledger and record the
 // plan-window headers. No content is logged or stored.
+//
+// Google route (D-118, Writer on Gemini): `POST /google/v1beta/models/<gemini model>:generateContent`, no query
+// string. Same session, halt and budget checks (no plan shedding: the plan windows are Anthropic's). The proxy
+// injects the API key (`x-goog-api-key`); nothing the client sends reaches Google except the body. The response is
+// non-streaming JSON: it is buffered, `usageMetadata` is settled into the ledger (provider `google`), then relayed.
 
 import { createServer, request as httpRequest, type IncomingHttpHeaders, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { request as httpsRequest } from 'node:https';
@@ -12,7 +17,10 @@ import { PassThrough, type Transform } from 'node:stream';
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 import type { Logger } from '../core/log.js';
 import { watchSentinel } from '../halt/watch.js';
-import { parsePlanHeaders, shedReason, SseUsageParser, weightedTokens, type AnthropicUsage, type PlanWindow, type ShedPolicy } from './usage.js';
+import {
+  googleWeightedTokens, parsePlanHeaders, readGoogleUsage, shedReason, SseUsageParser, weightedTokens,
+  type AnthropicUsage, type GoogleUsage, type PlanWindow, type ShedPolicy,
+} from './usage.js';
 
 export interface Scope {
   sessionId: string;
@@ -20,14 +28,19 @@ export interface Scope {
   budgetTokens: number;
 }
 
-export interface Settlement {
+export type Settlement = {
   sessionId: string;
-  provider: 'anthropic';
   model: string | null;
   tokens: number;
-  usage: AnthropicUsage;
   incomplete: boolean;
   status: number;
+} & ({ provider: 'anthropic'; usage: AnthropicUsage } | { provider: 'google'; usage: GoogleUsage });
+
+export interface GoogleRouteOptions {
+  /** The Gemini API key (credential `gemini-api-key`). Only this process holds it. */
+  apiKey: string;
+  upstream?: URL; // default https://generativelanguage.googleapis.com
+  timeoutMs?: number; // default 120 s
 }
 
 export interface MeterStore {
@@ -48,12 +61,15 @@ export interface ProxyOptions {
   /**
    * Halt sentinel (src/halt/sentinel.ts). When it appears, every in-flight upstream call is aborted at once, so a
    * long thinking stream stops within 1 s instead of running to its end (SECURITY.md §9.8 step 3). New requests
-   * are refused by `store.halted()` (503), which also reads the sentinel.
+   * are refused by `store.halted()` (403), which also reads the sentinel.
    */
   haltSentinel?: string;
+  /** Enables the Google route; without it the route answers 404. */
+  google?: GoogleRouteOptions;
 }
 
 const ENDPOINT_RE = /^\/v1\/messages(\/count_tokens)?(\?beta=true)?$/;
+const GOOGLE_RE = /^\/google\/v1beta\/models\/(gemini-[a-z0-9][a-z0-9.-]{0,62}):generateContent$/;
 const SESSION_HEADER = 'x-sbrain-session';
 /** Never forwarded upstream: hop-by-hop, framing (regenerated) and our own. */
 const DROP_REQ = new Set(['host', 'connection', 'keep-alive', 'proxy-authorization', 'proxy-connection', 'te', 'trailer',
@@ -99,36 +115,103 @@ export function createMeteringProxy(opts: ProxyOptions): Server {
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = req.url ?? '';
-    if (req.method !== 'POST' || !ENDPOINT_RE.test(url)) {
+    const google = opts.google ? GOOGLE_RE.exec(url) : null;
+    if (req.method !== 'POST' || (!ENDPOINT_RE.test(url) && !google)) {
       log?.warn('endpoint_refused', { method: req.method ?? '', path: url.split('?')[0]?.slice(0, 80) ?? '' });
       req.resume();
       return apiError(res, 404, 'not_found_error', 'endpoint not allowed');
     }
-    const key = req.headers[SESSION_HEADER];
-    const scope = typeof key === 'string' ? await opts.store.resolve(key) : null;
-    if (!scope) {
-      req.resume();
-      return apiError(res, 401, 'authentication_error', 'unknown session');
-    }
-    if (await opts.store.halted()) {
-      req.resume();
-      return apiError(res, 503, 'overloaded_error', 'halted');
-    }
-    if ((await opts.store.spent(scope.sessionId)) >= scope.budgetTokens) {
-      req.resume();
-      log?.info('budget_exhausted', { session: scope.sessionId });
-      return apiError(res, 402, 'sbrain_budget_exceeded', 'session budget exhausted');
-    }
-    const shed = shedReason(scope.priority, await opts.store.planWindows(), opts.shed);
-    if (shed !== null) {
-      req.resume();
-      log?.info('plan_shed', { session: scope.sessionId, reason: shed });
-      return apiError(res, 402, 'sbrain_plan_shed', shed);
-    }
-
+    const scope = await admit(req, res, google === null);
+    if (!scope) return;
     const body = await readBody(req, maxBody);
     if (body === null) return apiError(res, 413, 'request_too_large', 'body too large');
+    if (google && opts.google) return forwardGoogle(res, scope, google[1] ?? '', body, opts.google);
     await forward(req, res, scope, body);
+  }
+
+  /** Session → halt → budget → (Anthropic only) plan shedding. Answers the refusal itself and returns null. */
+  async function admit(req: IncomingMessage, res: ServerResponse, planShed: boolean): Promise<Scope | null> {
+    const refuse = (status: number, type: string, message: string): null => {
+      req.resume();
+      apiError(res, status, type, message);
+      return null;
+    };
+    const key = req.headers[SESSION_HEADER];
+    const scope = typeof key === 'string' ? await opts.store.resolve(key) : null;
+    if (!scope) return refuse(401, 'authentication_error', 'unknown session');
+    // 403, not 503: Claude Code retries 5xx and overloaded errors with backoff (8 requests in 90 s, never giving up,
+    // in the 2026-11-30 probe), so a 503 would keep every step started during a halt alive until its timeout.
+    // A 403 ends the run at once (D-TBD-runner-3).
+    if (await opts.store.halted()) return refuse(403, 'permission_error', 'halted');
+    if ((await opts.store.spent(scope.sessionId)) >= scope.budgetTokens) {
+      log?.info('budget_exhausted', { session: scope.sessionId });
+      return refuse(402, 'sbrain_budget_exceeded', 'session budget exhausted');
+    }
+    if (planShed) {
+      const shed = shedReason(scope.priority, await opts.store.planWindows(), opts.shed);
+      if (shed !== null) {
+        log?.info('plan_shed', { session: scope.sessionId, reason: shed });
+        return refuse(402, 'sbrain_plan_shed', shed);
+      }
+    }
+    return scope;
+  }
+
+  /** Google route: key injected here, response buffered, usage settled before the client sees the answer. */
+  async function forwardGoogle(res: ServerResponse, scope: Scope, model: string, body: Buffer, g: GoogleRouteOptions): Promise<void> {
+    const up = g.upstream ?? new URL('https://generativelanguage.googleapis.com');
+    const basePath = up.pathname.replace(/\/$/, '');
+    const send = up.protocol === 'https:' ? httpsRequest : httpRequest;
+    let haltedMidway = false;
+    const result = await new Promise<{ status: number; body: Buffer } | null>((resolve) => {
+      const r = send({ protocol: up.protocol, hostname: up.hostname, port: up.port || undefined, method: 'POST',
+        path: `${basePath}/v1beta/models/${model}:generateContent`, timeout: g.timeoutMs ?? 120_000,
+        headers: { host: up.host, 'content-type': 'application/json', 'content-length': String(body.length),
+          'accept-encoding': 'identity', 'x-goog-api-key': g.apiKey } }, (ur) => {
+        const chunks: Buffer[] = [];
+        ur.on('data', (c: Buffer) => chunks.push(c));
+        ur.on('end', () => resolve({ status: ur.statusCode ?? 502, body: Buffer.concat(chunks) }));
+        ur.on('error', () => resolve(null));
+      });
+      r.on('timeout', () => r.destroy());
+      r.on('error', () => resolve(null));
+      const abort = (): void => { // halt: drop the call now
+        haltedMidway = true;
+        r.destroy();
+        resolve(null);
+      };
+      inFlight.add(abort);
+      res.on('close', () => {
+        inFlight.delete(abort);
+        if (!res.writableFinished) r.destroy();
+      });
+      r.end(body);
+    });
+    if (result === null) {
+      await settleQuietly({ sessionId: scope.sessionId, provider: 'google', model, tokens: 0, usage: readGoogleUsage({}), incomplete: true,
+        status: haltedMidway ? 403 : 502 });
+      if (res.headersSent || res.destroyed) return;
+      return haltedMidway ? apiError(res, 403, 'permission_error', 'halted') : apiError(res, 502, 'api_error', 'upstream unreachable');
+    }
+    let parsed: Record<string, unknown> = {};
+    try {
+      parsed = JSON.parse(result.body.toString('utf8')) as Record<string, unknown>;
+    } catch {
+      // settled as incomplete below
+    }
+    const usage = readGoogleUsage(parsed['usageMetadata']);
+    await settleQuietly({ sessionId: scope.sessionId, provider: 'google',
+      model: typeof parsed['modelVersion'] === 'string' ? parsed['modelVersion'] : model, tokens: googleWeightedTokens(usage), usage,
+      incomplete: parsed['usageMetadata'] === undefined && result.status === 200, status: result.status });
+    if (!res.destroyed) res.writeHead(result.status, { 'content-type': 'application/json', 'content-length': result.body.length }).end(result.body);
+  }
+
+  async function settleQuietly(s: Settlement): Promise<void> {
+    try {
+      await opts.store.settle(s);
+    } catch {
+      log?.error('settle_failed', { session: s.sessionId });
+    }
   }
 
   function forward(req: IncomingMessage, res: ServerResponse, scope: Scope, body: Buffer): Promise<void> {
@@ -186,7 +269,7 @@ export function createMeteringProxy(opts: ProxyOptions): Server {
       });
       const abort = (): void => {
         up.destroy();
-        if (!res.headersSent) apiError(res, 503, 'overloaded_error', 'halted');
+        if (!res.headersSent) apiError(res, 403, 'permission_error', 'halted');
         else res.destroy();
         void settle(true);
       };

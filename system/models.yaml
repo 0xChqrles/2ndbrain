@@ -4,12 +4,15 @@
 # M0 spike (b) token profile (ROADMAP.md §15.5). OpenAI routes are wired from P1; until then a route whose
 # fallback is OpenAI has no fallback.
 
+# M0 (D-TBD-runner-2): exact ids live in sbrain/src/runner/routes.ts until a loader reads this file; keep both in
+# step. Steps on Anthropic run through the `claude` CLI (D-103); the Writer on the Gemini API free tier (D-118).
+
 routes:
-  qreader:            {primary: anthropic/haiku-5.5,  fallback: openai/gpt-6-luna,    max_tokens: TODO}
-  cos:                {primary: anthropic/sonnet-5.5, fallback: google/gemini-4-carbon, max_tokens: TODO}
+  qreader:            {primary: anthropic/claude-haiku-5-5,  fallback: openai/gpt-6-luna,    max_tokens: TODO}
+  cos:                {primary: anthropic/claude-sonnet-5-5, fallback: google/gemini-4-carbon, max_tokens: TODO}
   lead:               {primary: anthropic/opus-5.5,   fallback: anthropic/sonnet-5.5, effort: high, max_tokens: TODO}
   lead_quick:         {primary: anthropic/sonnet-5.5, fallback: anthropic/haiku-5.5,  max_tokens: TODO}
-  writer:             {primary: google/gemini-4-hydrogen, fallback: anthropic/sonnet-5.5, max_tokens: TODO}   # real data via Vertex AI only (D-33)
+  writer:             {primary: google/gemini-3.5-flash, fallback: google/gemini-3.5-flash-lite, thinking: low, max_tokens: TODO}   # then the CoS plain draft (§15.1 step 7)
   writer_high_stakes: {primary: google/gemini-4-neon, fallback: anthropic/sonnet-5.5, max_tokens: TODO}
   checker:            {rule: vendor_differs_from_writer, if_writer_non_anthropic: anthropic/haiku-5.5, if_writer_anthropic: openai/gpt-6-luna}
   # P1+: extract_hi, embed · P2: em_claude · P3: second_opinion, critic · P5: em_codex, transcribe · judge (evals)

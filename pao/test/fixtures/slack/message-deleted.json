@@ -1,0 +1,42 @@
+{
+  "envelope_id": "env-0005",
+  "type": "events_api",
+  "accepts_response_payload": false,
+  "retry_attempt": 0,
+  "retry_reason": "",
+  "payload": {
+    "token": "synthetic-verification-token",
+    "team_id": "T0SYNTH01",
+    "api_app_id": "A0SYNTH01",
+    "type": "event_callback",
+    "event_id": "Ev0SYNTH0005",
+    "event_time": 1796115600,
+    "event": {
+      "type": "message",
+      "subtype": "message_deleted",
+      "hidden": true,
+      "channel": "C0RUNTIME1",
+      "channel_type": "channel",
+      "deleted_ts": "1796115660.000200",
+      "ts": "1796115840.000500",
+      "event_ts": "1796115840.000500",
+      "previous_message": {
+        "type": "message",
+        "user": "U0ALEX001",
+        "text": "also, is ADR-002 still current?",
+        "ts": "1796115660.000200",
+        "thread_ts": "1796115600.000100"
+      }
+    },
+    "authorizations": [
+      {
+        "enterprise_id": null,
+        "team_id": "T0SYNTH01",
+        "user_id": "U0OWNER01",
+        "is_bot": false,
+        "is_enterprise_install": false
+      }
+    ],
+    "is_ext_shared_channel": false
+  }
+}

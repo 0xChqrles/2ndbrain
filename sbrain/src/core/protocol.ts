@@ -21,7 +21,7 @@ export type ConsultRequest = z.infer<typeof ConsultRequest>;
 
 /**
  * A consult answer (ORGANIZATION.md §6.2), as the gate stores it in `agent_messages.body` of the `consult.reply` row.
- * M0 subset (D-TBD-harness-1): `proposed_claims` waits for the claim model (M2) and `mission_brief_id` for P2;
+ * M0 subset (D-137): `proposed_claims` waits for the claim model (M2) and `mission_brief_id` for P2;
  * `blockers`, `assumptions` and `touched_components` default to empty so a quick consult can omit them.
  * `related_work` is FILLED BY THE GATE (P1, deterministic search); whatever the agent sends there is discarded.
  */

@@ -1,5 +1,6 @@
 // Table → writer matrix (SECURITY.md §9.2, F05), enforced in code since D-119 (one service, one DB role):
-// only the gate module may write the tables that authorize or record actions. A write anywhere else fails CI.
+// only the gate module may write the tables that authorize or record actions, only the metering proxy its ledger,
+// and only connectors what they ingest. A write anywhere else fails CI.
 
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +15,8 @@ const OWNER: Readonly<Record<string, string>> = {
   approval_uses: 'gate/', executions: 'gate/', audit_log: 'gate/', system_flags: 'gate/', owner_settings: 'gate/',
   sim_outbox: 'gate/', known_recipients: 'gate/',
   ledger: 'llmproxy/', plan_windows: 'llmproxy/',
+  // Connectors (§7.2): raw rows, their files (D-128) and their own cursors.
+  raw_inbound: 'conn/', source_cursors: 'conn/', attachments: 'conn/',
 };
 
 const WRITE_RE = new RegExp(String.raw`\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+(${Object.keys(OWNER).join('|')})\b`, 'gi');

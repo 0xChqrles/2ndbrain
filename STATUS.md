@@ -15,7 +15,7 @@ _Last updated: 2026-11-29_
     built on the pragmatist base.
   - Then an adversarial review by 5 critics (coverage, consistency, feasibility, red team, overbuild): 89 findings,
     all adjudicated and applied (`docs/design-history/`).
-  - Result: spec **v1.1**, split across the topic docs, with **131 logged decisions** (D-01 to D-131). D-101 to D-107 record the 2026-11-29 answers on subscription use and company policy; D-108 to D-112 make it an open-source, self-hostable product (MIT, instance config outside the repo, public-alpha phase P1b).
+  - Result: spec **v1.1**, split across the topic docs, with **132 logged decisions** (D-01 to D-132). D-101 to D-107 record the 2026-11-29 answers on subscription use and company policy; D-108 to D-112 make it an open-source, self-hostable product (MIT, instance config outside the repo, public-alpha phase P1b).
 - **Execution-plane revision (2026-11-29, D-87 to D-97):** this follows the owner's clarified model, "a lead agent on each project, and regular agents that can work on ultracode depending on the task, thus spawning subagents".
   - A mission is now **one Claude Code session**. Its mode (`code` / `deepcode` / `ultracode`) is a configuration profile, and Claude Code spawns its own subagents and workflows.
   - We no longer build `spawn_worker`, our ultracode orchestrator or a subagent catalogue.
@@ -71,6 +71,10 @@ risk R18, and the trigger is written down. R32 tracks the subscription-terms ris
 
 **Done:** M0 schema, gate and metering proxy (PR #51: #5, #6, #7, #1); M1 approval lifecycle, `github.issue.create`,
 `sbrain audit verify|head` and the read-only Slack connector (PR #53: #18, #19, #20, #45; D-123–D-126).
+
+**In review (M1):** the read-only Telegram account connector and attachments (#54, #55; D-132). Owner steps before
+first use: reinstall the Slack app so the token carries `files:read`, then run `sbrain telegram login` (with
+`TELEGRAM_API_ID`/`TELEGRAM_API_HASH` from my.telegram.org) and authorize a `telegram_user` source.
 
 **In progress (M0):** `sbrain sim` and the synthetic world (#12), then orch (#8). Orch must call `invalidateByInbound`
 on new inbound events and `normalizeSlack` on Slack rows. Phone (D-120, D-121): conversations in the Claude app

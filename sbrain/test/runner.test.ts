@@ -294,7 +294,7 @@ describe('cassette engine', () => {
     await expect(replay.run(spec(), AUTH)).rejects.toMatchObject({ code: 'invalid_output' });
   });
 
-  it('stableIds: a recording made with one set of UUIDs replays with another, ids mapped back (D-TBD-int-3)', async () => {
+  it('stableIds: a recording made with one set of UUIDs replays with another, ids mapped back (D-152)', async () => {
     const sdir = join(tmp, 'cassettes-stable');
     const ids = (a: string, b: string) => ({ project: a, people: [b, a], note: `about ${b}` });
     const out = z.object({ project: z.string(), who: z.array(z.string()) });

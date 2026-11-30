@@ -1,7 +1,7 @@
 // The M0 main flow through `sbrain serve` (ROADMAP.md §15.1; issue #15), as a regression test: the real composition
 // (startServe: metering proxy, gate MCP endpoint, orch with the real ports, cockpit, halt watcher) on a fresh database,
 // with the step traffic replayed from the live demo run's cassettes (fixtures/synthetic/cassettes/main-flow/, stable
-// ids, D-TBD-int-3), the fixture Lead answering through the real MCP endpoint with the live Lead's reply, and a mock
+// ids, D-152), the fixture Lead answering through the real MCP endpoint with the live Lead's reply, and a mock
 // Telegram Bot API. The owner's tap is simulated as the callback update Telegram would deliver.
 //
 //   1. main flow (the live run 3 replayed): sim say (+ duplicate) → normalize → route → Q-read → case (deadline

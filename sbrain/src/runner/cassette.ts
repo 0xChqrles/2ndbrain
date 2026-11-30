@@ -35,7 +35,7 @@ const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi
 const PLACEHOLDER_RE = /\buuid:(\d+)\b/g;
 
 /**
- * Stable ids (D-TBD-int-3): database ids are random UUIDs, so a step recorded in one run never keys the same in
+ * Stable ids (D-152): database ids are random UUIDs, so a step recorded in one run never keys the same in
  * another. With `stableIds`, every UUID in the step's input, schema and system prompt is replaced by `uuid:<n>`,
  * numbered by first appearance, before keying; the recorded output is stored with the same placeholders and mapped
  * back to this run's ids on replay. Same flow, same order of ids → same key, across databases.

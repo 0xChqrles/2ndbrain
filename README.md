@@ -116,7 +116,7 @@ scripts/dev env       # the dev variables (no secrets), to run `sbrain` commands
 `~/.cache/sbrain/` and checks its SHA-256. `serve` runs on the host, not in a container: the Lead runs in its own
 `sbrain-agent:dev` container started through the Docker CLI with its checkout bind-mounted from the host, and the
 step runner runs `claude`; a containerized `serve` would need the Docker socket (root on the host) and identical
-paths on both sides (D-TBD-int-5). Data lives in `~/.local/share/sbrain/dev` (the halt sentinel is
+paths on both sides (D-154). Data lives in `~/.local/share/sbrain/dev` (the halt sentinel is
 `halt/HALT` there, since `/run` isn't writable on macOS). The M0 demo run is written up in
 [`docs/m0-demo.md`](docs/m0-demo.md).
 

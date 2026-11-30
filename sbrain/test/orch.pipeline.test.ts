@@ -318,7 +318,7 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     expect(await transitions(c!.id)).toEqual(['new>drafting:orch:case.open', 'drafting>proposed:orch:propose']);
   });
 
-  it('a group ask on the owner\'s project is the owner\'s; elsewhere it stays a group ask (D-TBD-int-1)', async () => {
+  it('a group ask on the owner\'s project is the owner\'s; elsewhere it stays a group ask (D-150)', async () => {
     // The live Q-reader (Haiku) reads "Could we … by Friday?" in #runtime as put to the group (cassette qreader-beb7…).
     const t1 = 'Could we support the new scheduling strategy by Friday? Need it for the demo.';
     const t2 = 'Could someone look at the flaky retry test by Thursday?';

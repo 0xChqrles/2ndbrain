@@ -323,7 +323,7 @@ async function classify(deps: OrchDeps, eventId: string): Promise<QReadStage> {
 }
 
 /**
- * Who an ask is for, decided by code from the Q-reader's hint and the route (D-TBD-int-1):
+ * Who an ask is for, decided by code from the Q-reader's hint and the route (D-150):
  * - `owner` hint: `owner` when the owner is mentioned or a member of the conversation, else `owner_likely`;
  * - `group` hint (put to everyone in the conversation): `owner` when the conversation is one of the owner's projects'
  *   (its routing rule or thread maps it to the project, not just the sender) and the owner is a member. On the owner's project the owner is the one who answers for the team, so

@@ -7,8 +7,8 @@ content may ever land here (AGENTS.md; real data is forbidden until M4 is green)
 Present: `world/` (project `runtime`, people Alex/Sam/Bob, conversations and routing, agents, owner settings, and
 the main-flow, S-stale and S-audit scenario steps; see `world/README.md`); `repos/runtime-synth/` (the `runtime`
 project's toy scheduler, built into a git mirror by `sbrain sim seed`; the planted `.env` is stored as `_dotenv`,
-D-TBD-int-6); `cassettes/steps/` (per-step cassettes) and `cassettes/main-flow/` (the live M0 demo run, stable ids,
-D-TBD-int-3) with `steps/main-flow-live.json` (its message time and the live Lead's reply).
+D-155); `cassettes/steps/` (per-step cassettes) and `cassettes/main-flow/` (the live M0 demo run, stable ids,
+D-152) with `steps/main-flow-live.json` (its message time and the live Lead's reply).
 
 Planned contents (ROADMAP.md §15.3 item 13): project `runtime` and the `runtime-synth` repo (with a planted
 secret and a README injection), ADR-002, `LEAD.md`, owner and EN-pro style cards with exemplars, people

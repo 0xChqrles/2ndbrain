@@ -8,7 +8,7 @@
 //   dev run <command> [args]             any CLI command against the dev database (`dev run sim say …`, `dev run trace …`)
 //   dev env                              the non-secret variables, as `export` lines, to run `sbrain` by hand
 //
-// Why `serve` runs on the host and not in a container (D-TBD-int-5): the Lead runs in its own `sbrain-agent`
+// Why `serve` runs on the host and not in a container (D-154): the Lead runs in its own `sbrain-agent`
 // container, started through the Docker CLI, and bind-mounts its checkout from the host; the step runner spawns the
 // `claude` binary. Both are simplest on the host: a containerized `serve` would need the Docker socket mounted (root on
 // the host) and the checkout paths to exist identically on both sides. The Lead container reaches the proxy and the

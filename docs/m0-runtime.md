@@ -11,7 +11,7 @@ One process, `sbrain serve`, composes the modules below with one Postgres pool. 
 (`sbrain gate|orch|cockpit|llmproxy|conn`) stay for development and tests. `serve` is built in the integration
 wave; each module exposes a `start(deps): Stoppable` function so `serve` only wires them.
 
-As built (D-TBD-int-4, -5): `src/serve.ts` `startServe(opts)` composes the proxy, the gate MCP endpoint, `startOrch`
+As built (D-153, -5): `src/serve.ts` `startServe(opts)` composes the proxy, the gate MCP endpoint, `startOrch`
 with the real ports, the cockpit and one halt watcher around one shared `GateDeps`; the LeadConsulter is
 `src/serve/consulter.ts` (project `repo` → mirror `<SBRAIN_MIRRORS_DIR>/<owner>/<name>` → `consultRequest` →
 `prepareRepo` → `runLead` in docker → `awaitConsultReply` → `closeSession`). `sbrain dev up` (or `scripts/dev up`)

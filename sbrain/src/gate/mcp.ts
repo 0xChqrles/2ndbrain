@@ -10,6 +10,7 @@
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { z } from 'zod';
+import { crashPoint } from '../core/crash.js';
 import type { Sql } from '../core/db.js';
 import type { Logger } from '../core/log.js';
 import { ConsultReplyInput } from '../core/protocol.js';
@@ -259,6 +260,7 @@ export function createMcpServer(deps: McpDeps): Server {
         return rpcResult(id, toolText({ ok: false, error: r.reason, ...(r.issues ? { issues: r.issues } : {}) }, true));
       }
       outcome(true, r.late ? 'late' : '');
+      crashPoint('gate.consult_reply.after_store'); // restart: the consult's re-run finds this reply and reuses it
       try {
         await deps.onConsultReply?.({ requestId: r.requestId, replyId: r.replyId, caseId: r.caseId, late: r.late });
       } catch {

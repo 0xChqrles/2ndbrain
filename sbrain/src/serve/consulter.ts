@@ -10,6 +10,7 @@
 
 import { mkdir } from 'node:fs/promises';
 import type { Now } from '../core/clock.js';
+import { crashPoint } from '../core/crash.js';
 import type { Sql } from '../core/db.js';
 import type { JsonObject } from '../core/hash.js';
 import type { Logger } from '../core/log.js';
@@ -43,7 +44,16 @@ export function createLeadConsulter(deps: LeadConsulterDeps): LeadConsulter {
       if (!project?.repo) return { status: 'failed', reason: 'the project has no repo' };
       const req = await consultRequest(sql, gate, { fromSessionId: input.fromSessionId, toAgent: input.leadAgent,
         caseId: input.caseId, request: input.request });
-      if (!req.ok) return { status: 'failed', reason: `consult refused: ${req.reason}` };
+      if (!req.ok) {
+        // A crashed attempt asked already (#17): its stored reply is the answer, without a second Lead run.
+        if (req.reason === 'duplicate' && req.existing) {
+          const got = await awaitConsultReply(sql, gate, { messageId: req.existing, holdMs: 0 });
+          if (got.status === 'answered') return { status: 'answered', reply: got.reply as unknown as JsonObject, messageId: got.replyId };
+        }
+        return { status: 'failed', reason: `consult refused: ${req.reason}` };
+      }
+      // restart: boot recovery cancels this open request and closes its callee session; the re-run asks again
+      crashPoint('orch.consult.after_request');
       let cleanup: (() => Promise<void>) | null = null;
       try {
         if (deps.checkoutDir) await mkdir(deps.checkoutDir, { recursive: true });

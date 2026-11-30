@@ -8,6 +8,10 @@ export type DbRole = 'sbrain_serve' | 'sbrain_gate' | 'sbrain_llm' | 'sbrain_orc
 export type Sql = postgres.Sql;
 /** Anything that runs queries: the pool or a transaction. Functions that only query take this. */
 export type Db = postgres.ISql;
+/** A transaction (it can open savepoints). */
+export type TxSql = postgres.TransactionSql;
+/** One connection taken out of the pool (session-level state such as an advisory lock). */
+export type ReservedSql = postgres.ReservedSql;
 
 export interface PoolOptions {
   url: string;

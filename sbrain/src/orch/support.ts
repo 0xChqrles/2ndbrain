@@ -3,10 +3,12 @@
 
 import type { Db, Sql } from '../core/db.js';
 import type { Now } from '../core/clock.js';
+import { crashPoint, type CrashPoint } from '../core/crash.js';
 import type { JsonObject, JsonValue } from '../core/hash.js';
 import type { Logger } from '../core/log.js';
 import { closeSession, openSession, type GateDeps } from '../gate/gateway.js';
 import { DEFAULT_DECISION_WINDOWS } from './deadline.js';
+import { enqueue, type TaskName } from './jobs.js';
 import type { CosStep, LeadConsulter, Notifier, QReader, StepAuth, ThreadMessage, WriterStep } from './ports.js';
 
 export interface OrchSteps {
@@ -90,8 +92,10 @@ export async function getStage<T = JsonObject>(sql: Db, eventId: string, stage: 
 
 /** Writes a stage result once; a re-run keeps the first one. Returns the stored result. */
 export async function recordStage<T extends JsonObject>(sql: Db, eventId: string, stage: string, result: T): Promise<T> {
+  // clock_timestamp(), not now(): inside a transaction (normalize) now() is its start, before the event row's own time,
+  // and `sbrain trace` orders rows by the database clock.
   await sql`
-    INSERT INTO event_stages (event_id, stage, result) VALUES (${eventId}, ${stage}, ${sql.json(result)})
+    INSERT INTO event_stages (event_id, stage, result, at) VALUES (${eventId}, ${stage}, ${sql.json(result)}, clock_timestamp())
     ON CONFLICT (event_id, stage) DO NOTHING`;
   return (await getStage<T>(sql, eventId, stage)) ?? result;
 }
@@ -101,13 +105,22 @@ export async function recordStage<T extends JsonObject>(sql: Db, eventId: string
 export type CaseState = 'new' | 'investigating' | 'awaiting_consult' | 'drafting' | 'proposed' | 'approved' | 'executing'
   | 'done' | 'rejected' | 'expired' | 'superseded' | 'failed' | 'halted' | 'paused' | 'closed_silent';
 
+/** The job a state change hands the case to, enqueued in the same transaction as the change. */
+export interface NextJob {
+  task: TaskName;
+  payload: JsonObject;
+  jobKey: string;
+}
+
 /**
  * Moves a case from one of `from` to `to` through the transition trigger (it checks the edge and writes
  * case_transitions with `sbrain.actor`). Guarded: returns false, changing nothing, when the case is not in `from` or
- * (if given) not at `revision`. `bumpRevision` starts a new revision (a recheck).
+ * (if given) not at `revision`. `bumpRevision` starts a new revision (a recheck). `then` is the job the new state
+ * needs, enqueued in the same transaction: a crash can't leave a case in a state whose job was never enqueued (#17).
  */
 export async function transitionCase(sql: Sql, caseId: string, from: readonly CaseState[], to: CaseState, actor: string,
-  opts: { revision?: number; bumpRevision?: boolean; consultStatus?: 'none' | 'pending' | 'answered' | 'timed_out' } = {})
+  opts: { revision?: number; bumpRevision?: boolean; consultStatus?: 'none' | 'pending' | 'answered' | 'timed_out';
+    then?: NextJob | null; crashAt?: CrashPoint } = {})
   : Promise<boolean> {
   return sql.begin(async (tx) => {
     await tx`SELECT set_config('sbrain.actor', ${actor}, true)`; // SET LOCAL sbrain.actor
@@ -118,7 +131,10 @@ export async function transitionCase(sql: Sql, caseId: string, from: readonly Ca
       WHERE id = ${caseId} AND state = ANY(${[...from]}::text[])
         AND (${opts.revision ?? null}::int IS NULL OR revision = ${opts.revision ?? null}::int)
       RETURNING id`;
-    return rows.length === 1;
+    if (rows.length !== 1) return false;
+    if (opts.then) await enqueue(tx, opts.then.task, opts.then.payload, { jobKey: opts.then.jobKey });
+    if (opts.crashAt) crashPoint(opts.crashAt); // inside the transaction: a crash here rolls the change back
+    return true;
   });
 }
 
@@ -152,10 +168,12 @@ export async function runStep<T extends JsonValue>(deps: OrchDeps, spec: StepRun
     SELECT output FROM runs WHERE agent_id = ${spec.agent} AND trigger_kind = ${spec.triggerKind}
       AND trigger_ref = ${spec.triggerRef} AND status = 'ok'`;
   if (done) return parse(done.output);
-  await sql`
+  const dead = await sql<{ session_id: string | null }[]>`
     UPDATE runs SET status = 'failed', error = 'abandoned', ended_at = now()
     WHERE agent_id = ${spec.agent} AND trigger_kind = ${spec.triggerKind} AND trigger_ref = ${spec.triggerRef}
-      AND status IN ('queued', 'running')`;
+      AND status IN ('queued', 'running')
+    RETURNING session_id`;
+  for (const d of dead) if (d.session_id !== null) await closeSession(sql, d.session_id); // the dead attempt's session
   const [agent] = await sql<{ def_sha: string }[]>`SELECT def_sha FROM agents WHERE id = ${spec.agent}`;
   if (!agent) throw new Error(`unknown agent: ${spec.agent}`);
   const session = await openSession(sql, deps.gate, { agentId: spec.sessionAgent ?? spec.agent, domain: spec.domain,
@@ -169,6 +187,8 @@ export async function runStep<T extends JsonValue>(deps: OrchDeps, spec: StepRun
   if (!run) throw new Error('run insert failed');
   try {
     const output = parse(await fn({ sessionId: session.id, sessionToken: session.token }));
+    const point = STEP_CRASH[spec.runtime === 'harness' ? 'consult' : spec.agent];
+    if (point) crashPoint(point); // restart: the run is abandoned and the step called again with the same input
     await sql`UPDATE runs SET status = 'ok', output = ${sql.json(output)}, ended_at = now() WHERE id = ${run.id}`;
     return output;
   } catch (err) {
@@ -178,6 +198,21 @@ export async function runStep<T extends JsonValue>(deps: OrchDeps, spec: StepRun
   } finally {
     await closeSession(sql, session.id);
   }
+}
+
+const STEP_CRASH: Readonly<Record<string, CrashPoint>> = {
+  qreader: 'orch.step.qreader.after_model_call', consult: 'orch.step.consult.after_model_call',
+  cos: 'orch.step.cos.after_model_call', writer: 'orch.step.writer.after_model_call',
+};
+
+/**
+ * Boot recovery (`sbrain serve` only, under its single-instance lock): a run still `running` at boot belongs to a
+ * process that died. It is marked failed (`abandoned`), as runStep does on a re-run; the gate closes the sessions.
+ */
+export async function abandonOrphanedRuns(sql: Db): Promise<number> {
+  const r = await sql`
+    UPDATE runs SET status = 'failed', error = 'abandoned', ended_at = now() WHERE status IN ('queued', 'running')`;
+  return r.count;
 }
 
 /** The latest successful output of an activation, or null. */

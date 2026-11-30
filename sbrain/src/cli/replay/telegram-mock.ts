@@ -12,6 +12,8 @@ export const MOCK_TOKEN = `123456:${'A'.repeat(35)}`;
 export interface MockCall {
   method: string;
   params: Record<string, unknown>;
+  /** What the mock answered (sendMessage: the message, with its id). */
+  result?: unknown;
 }
 
 export class TelegramBotMock {
@@ -43,13 +45,15 @@ export class TelegramBotMock {
         if (!m || m[1] !== MOCK_TOKEN) return send(401, { ok: false, error_code: 401, description: 'Unauthorized' });
         const method = m[2] ?? '';
         const params = chunks.length ? (JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>) : {};
-        this.calls.push({ method, params });
+        const call: MockCall = { method, params };
+        this.calls.push(call);
         const fail = this.failNext.get(method);
         if (fail) {
           this.failNext.delete(method);
           return send(fail.code, { ok: false, error_code: fail.code, description: fail.description });
         }
         const result = this.answer(method, params);
+        call.result = result;
         // Like Telegram's long poll: an empty getUpdates waits a little instead of answering at once (a live loop).
         if (method === 'getUpdates' && Array.isArray(result) && result.length === 0 && this.pollDelayMs > 0) {
           setTimeout(() => send(200, { ok: true, result }), this.pollDelayMs);

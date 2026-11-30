@@ -13,6 +13,7 @@
 //   finish, retry or extend it. A job whose last attempt's lease ran out is failed, not re-run.
 // • Leases and run_at use the database clock, never the dev sim clock (see 0005_orch.sql).
 
+import { crashPoint } from '../core/crash.js';
 import type { Db, Sql } from '../core/db.js';
 import type { JsonObject } from '../core/hash.js';
 import type { Logger } from '../core/log.js';
@@ -135,6 +136,21 @@ export async function extendLease(sql: Db, id: string, attempt: number, leaseMs 
   return r.count === 1;
 }
 
+/**
+ * Boot recovery (`sbrain serve` only, while it holds the single-instance lock, D-113): a `running` job at boot
+ * belongs to a process that died, so it is queued again at once instead of waiting out its lease (60 s); one whose
+ * last attempt died is failed, as an expired lease would be. Returns how many jobs were requeued.
+ */
+export async function requeueOrphanedJobs(sql: Db): Promise<number> {
+  await sql`
+    UPDATE jobs SET status = 'failed', lease_until = NULL, updated_at = now(), last_error = 'worker_died_on_last_attempt'
+    WHERE status = 'running' AND attempts >= max_attempts`;
+  const r = await sql`
+    UPDATE jobs SET status = 'queued', lease_until = NULL, run_at = now(), updated_at = now(), last_error = 'worker_died'
+    WHERE status = 'running'`;
+  return r.count;
+}
+
 export type RunOutcome = 'none' | 'done' | 'retry' | 'failed' | 'lost';
 
 /** Claims and runs one job. Never throws for a handler error (it is recorded on the job). */
@@ -148,6 +164,7 @@ export async function runOneJob(sql: Sql, opts: WorkerOptions): Promise<RunOutco
   const ref = { id: job.id, attempt: job.attempts, maxAttempts: job.max_attempts };
   if (!handler) return failJob(sql, ref, 'no_handler', { permanent: true });
 
+  crashPoint('orch.job.after_claim'); // restart: the job is still `running`; boot recovery requeues it
   const abort = new AbortController();
   const beat = setInterval(() => {
     extendLease(sql, job.id, job.attempts, leaseMs)
@@ -167,6 +184,7 @@ export async function runOneJob(sql: Sql, opts: WorkerOptions): Promise<RunOutco
     return outcome;
   }
   clearInterval(beat);
+  crashPoint('orch.job.before_complete'); // restart: the handler runs again and must find its work done
   const done = await completeJob(sql, job.id, job.attempts);
   if (!done) opts.log?.warn('job lease lost before completion', { job: job.id, task: job.task, attempt: job.attempts });
   return done ? 'done' : 'lost';

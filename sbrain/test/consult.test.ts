@@ -202,7 +202,7 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
       const a = await consultRequest(db.sql, roleDeps, { fromSessionId: s.id, toAgent: 'pl:runtime', request: ask('depth') });
       if (!a.ok) throw new Error(a.reason);
       expect(await consultRequest(db.sql, roleDeps, { fromSessionId: s.id, toAgent: 'pl:runtime', request: ask('depth') }))
-        .toEqual({ ok: false, reason: 'duplicate' });
+        .toEqual({ ok: false, reason: 'duplicate', existing: a.messageId });
       // Lead → Lead (depth 2) is allowed; back to a Lead already on the path is a cycle.
       expect(await consultRequest(db.sql, roleDeps, { fromSessionId: a.callee.sessionId, toAgent: 'pl:runtime', request: ask('loop') }))
         .toEqual({ ok: false, reason: 'cycle' });

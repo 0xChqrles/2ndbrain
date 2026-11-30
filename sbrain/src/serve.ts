@@ -9,6 +9,9 @@
 //   halt watcher    one per process: kills every registered child (claude steps, Lead containers) on the sentinel
 //   connectors      `--connectors`: one per active slack / telegram_user source, in this process
 //
+// One serve per database (D-113): it holds an advisory lock for its life, and at boot recovers what a dead
+// predecessor left in flight (jobs, runs, sessions, consults, executions; #17, ARCHITECTURE.md §13.2 "Crash points").
+//
 // One GateDeps object (registry, owner time zone, halt sentinel, clock) is shared by orch, the cockpit and the MCP
 // endpoint: the card the cockpit re-renders must hash like the one the proposer stored. SIGTERM/SIGINT stop it:
 // new work stops at once, running jobs get a grace period, then model children are killed.
@@ -26,18 +29,21 @@ import { startCockpit, type CockpitHandle } from './cockpit/cockpit.js';
 import type { TelegramApi } from './cockpit/telegram.js';
 import { killAll } from './core/children.js';
 import { OffsetClock } from './core/clock.js';
-import type { Sql } from './core/db.js';
+import { crashArmed } from './core/crash.js';
+import type { ReservedSql, Sql } from './core/db.js';
 import type { EntryMain } from './core/entry.js';
 import { createLogger, type Logger } from './core/log.js';
 import { gateRegistry } from './gate/actions.js';
-import type { GateDeps } from './gate/gateway.js';
+import { recoverAtBoot, type GateDeps } from './gate/gateway.js';
 import { createMcpServer, MCP_PATH } from './gate/mcp.js';
 import { startHaltWatcher } from './halt/watch.js';
 import type { LeadEngine, LeadResult } from './harness/lead.js';
 import { createMeteringProxy } from './llmproxy/proxy.js';
 import { pgMeterStore } from './llmproxy/store.js';
 import type { Notifier } from './orch/ports.js';
+import { requeueOrphanedJobs } from './orch/jobs.js';
 import { startOrch, type StartOrchOptions } from './orch/start.js';
+import { abandonOrphanedRuns } from './orch/support.js';
 import type { StepEngine } from './runner/engine.js';
 import { createStepPorts } from './runner/ports.js';
 import { createLeadConsulter } from './serve/consulter.js';
@@ -66,6 +72,44 @@ export interface ServeOptions {
   clock?: OffsetClock;
   /** How long running jobs may finish after stop() before model children are killed. Default 20 s. */
   stopGraceMs?: number;
+  /** How long to wait for the single-instance lock (a predecessor's connection may still be closing). Default 15 s. */
+  lockWaitMs?: number;
+}
+
+/** The advisory lock one `sbrain serve` holds on its database for its whole life (D-113): boot recovery needs it. */
+export const SERVE_LOCK_KEY = 0x73627376; // 'sbsv'
+
+/**
+ * Takes the single-instance lock on a connection of its own (a session-level advisory lock: PostgreSQL releases it
+ * when that connection ends, so a `kill -9` frees it). Waits up to `waitMs` for a predecessor's backend to go away.
+ */
+async function acquireServeLock(sql: Sql, waitMs: number): Promise<ReservedSql> {
+  const conn = await sql.reserve();
+  const end = Date.now() + waitMs;
+  for (;;) {
+    const [r] = await conn<{ ok: boolean }[]>`SELECT pg_try_advisory_lock(${SERVE_LOCK_KEY}) AS ok`;
+    if (r?.ok) return conn;
+    if (Date.now() >= end) {
+      conn.release();
+      throw new Error('another sbrain serve is running on this database');
+    }
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+}
+
+/**
+ * Boot recovery (#17; ARCHITECTURE.md §13.2): with the lock held, whatever is still in flight was left by a process
+ * that died. Its jobs are queued again now (not after their 60 s lease), its runs marked abandoned, its sessions
+ * closed, its open consults cancelled and its `executing` executions reconciled (a lookup, never a re-run).
+ */
+async function recoverOrphans(sql: Sql, gate: GateDeps, log: Logger): Promise<void> {
+  const jobs = await requeueOrphanedJobs(sql);
+  const runs = await abandonOrphanedRuns(sql);
+  const g = await recoverAtBoot(sql, gate);
+  if (jobs + runs + g.sessions + g.consults + g.reconciled.length > 0) {
+    log.warn('boot recovery: work left by a dead process', { jobs, runs, sessions: g.sessions, consults: g.consults,
+      reconciled: g.reconciled.map((r) => r.status).join(',') });
+  }
 }
 
 export interface Served {
@@ -104,6 +148,18 @@ export async function startServe(o: ServeOptions): Promise<Served> {
   }
   const gate: GateDeps = { registry: gateRegistry(), timeZone: o.timeZone ?? tzRow?.tz ?? 'UTC', haltSentinel: o.haltSentinel,
     now: clock.now };
+  const lock = await acquireServeLock(sql, o.lockWaitMs ?? 15_000);
+  const unlock = async (): Promise<void> => {
+    await lock`SELECT pg_advisory_unlock(${SERVE_LOCK_KEY})`.catch(() => undefined);
+    lock.release();
+  };
+  try {
+    await recoverOrphans(sql, gate, log);
+  } catch (err) {
+    await unlock();
+    throw err;
+  }
+  if (crashArmed()) log.warn('a crash point is armed (SBRAIN_CRASH_AT): this process will kill itself');
   const watcher = startHaltWatcher({ sentinel: o.haltSentinel, log });
   const servers: Server[] = [];
   let cockpit: CockpitHandle | null = null;
@@ -111,6 +167,7 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     await cockpit?.stop();
     await Promise.all(servers.map(close));
     watcher.stop();
+    await unlock();
   };
   try {
     const proxy = createMeteringProxy({ store: pgMeterStore(sql, { haltSentinel: o.haltSentinel }), log, haltSentinel: o.haltSentinel,

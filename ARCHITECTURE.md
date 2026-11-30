@@ -1064,6 +1064,54 @@ scenario in CI with cassettes.
   cassettes; `--llm update` records only the misses (after a charter edit). Both spend plan tokens and are run only
   when asked. The `kill -9` crash points (#17) and the nightly live run are not part of this.
 
+**Crash points, as built (M1, issue #17; S-crash; D-TBD-crash-1 to -6).**
+- **The injector** (`src/core/crash.ts`): `crashPoint('<name>')` calls sit where a `kill -9` is most dangerous. They
+  are no-ops unless the process started with `SBRAIN_CRASH_AT=<name>[:<nth>]`; then, on the nth hit (default the
+  first), the process writes `sbrain: crash point <name>:<nth>` to stderr and SIGKILLs itself, with no cleanup. The
+  environment is read once when the module loads (a disarmed point is one null check), `SBRAIN_ENV=prod` never arms,
+  and an unknown name fails at load.
+- **The 29 points:** the job queue (`orch.job.after_claim`, `orch.job.before_complete`); a stage record written, the
+  next job not yet enqueued (`orch.normalize|route|qread.after_stage_write`); a model step answered, its `runs` row not
+  yet `ok` (`orch.step.qreader|consult|cos|writer.after_model_call`); cases (`orch.case_open.after_insert` and
+  `.after_transition`, `orch.consult.after_request` and `.after_transition`, `orch.cos.before_enqueue_draft`,
+  `orch.propose.after_gate_propose` and `.after_transition`, `orch.notify.after_insert` and `.after_deliver`,
+  `orch.outcome.after_transition`, `orch.recheck.after_transition`); the gate (`gate.consult_reply.after_store`,
+  `gate.approve.before_commit`, `gate.outbox.after_use_insert`, `gate.outbox.after_claim`, `gate.outbox.after_execute`,
+  `gate.commitment.after_insert`); the cockpit (`cockpit.deliver.after_send`, `cockpit.approve.before_gate` and
+  `.after_gate`). Points inside a transaction test that a crash there rolls everything back.
+- **The harness** (`sbrain/test/crash.test.ts`, in `pnpm test`; `pnpm test:crash` alone, `SBRAIN_SKIP_CRASH=1` to
+  skip; about 15 s on 4 cores): for every point, and for nth variants (other jobs, the bundle's second action, later
+  outcomes) and S-stale follow-ups, a fresh database and `sbrain serve` as a **real child process**
+  (`test/support/crash-child.ts`: `startServe` with the `main-flow` scenario's cassettes, the fixture Lead and a mock
+  Telegram Bot API over HTTP). Alex's message is said with a duplicate delivery; the harness plays the owner (Approve
+  on every live card); the child must die at the point (a point the flow never reaches fails); it is restarted without
+  the variable and the flow driven to its end; then every completed job is enqueued again with the same task, payload
+  and key. The end state must be exactly once: one case `done` with the Lead's reply used; one proposal (two only after
+  an S-stale follow-up or a crash before any effect, see below), one notification and one live Telegram message per
+  proposal; one approval per approved proposal, used once per action; one `sim_outbox` row and one commitment, equal to
+  the approved bundle; no failed, pending or running job; no open session; at most one `ok` run per activation; one
+  answered consult; a valid audit chain. A second `serve` on the same database must refuse to start.
+- **Adding a point:** add the name to `CRASH_POINTS` (the harness runs every name and fails on one the flow never
+  reaches; give it a scenario in `SCENARIOS` if it needs a follow-up or an nth), call `crashPoint('<name>')`, and say
+  in a comment what the restart must find there.
+- **Boot recovery** (D-TBD-crash-2): `sbrain serve` holds a session-level advisory lock on its database for its whole
+  life (a second instance waits 15 s, then refuses; `kill -9` frees it with the connection). Holding it, everything in
+  flight at boot was left by a dead process: `running` jobs are queued again at once (not after their 60 s lease),
+  `running` runs are marked `abandoned`, sessions minted for event-driven work (step, proposal and consult-callee) are
+  closed, open consult requests cancelled, and `executing` executions reconciled now (a lookup by `idem_key`, never a
+  re-run).
+- **The Telegram resend rule** (D-TBD-crash-3): **at-least-once delivery, one live copy.** The card is sent inside
+  its notification's row lock and its message id recorded in the same transaction, so a crash after the send rolls the
+  record back and the restarted process sends the card again: the owner never loses a card, and may see two. Only the
+  message id recorded on the notification accepts taps: a tap on the orphan copy is refused ("replaced by a newer
+  one below"), and the orphan is edited to drop its buttons. Even two tappable copies could not approve twice: the gate
+  approves a proposal once (`pending → approved` under its row lock) and each action executes at most once
+  (`approval_uses`).
+- **Crash before any effect** (D-TBD-crash-5): a send whose claim committed but whose executor never ran is
+  reconciled `not_sent` and fails (never re-sent on the used approval, §9.6). When every started member of a bundle
+  failed that way and none succeeded, the case goes back to the CoS at the next revision (`recheck.reason =
+  not_sent`) and the owner approves a fresh card; a bundle with any effect stays `failed`.
+
 ### 13.3 Evals (`evals/*.jsonl`, `sbrain eval <suite>`, results in `eval_runs` for diffing)
 
 | Suite | Start size | Metric | Blocking gate |

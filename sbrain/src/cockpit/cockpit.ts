@@ -11,6 +11,7 @@
 
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { crashPoint } from '../core/crash.js';
 import type { Db, Sql } from '../core/db.js';
 import type { Logger } from '../core/log.js';
 import { approve, getCard, isHalted, reject, type ApproveResult, type GateDeps } from '../gate/gateway.js';
@@ -86,6 +87,9 @@ export async function deliver(deps: DeliverDeps, notificationId: string): Promis
       ids.push(sent.message_id);
     }
     const buttons = ids.at(-1) ?? null;
+    // The Telegram resend rule (#17; ARCHITECTURE.md §13.2): a crash here rolls the row back, so the next attempt
+    // sends the card again. The copy sent now is an orphan: only the message id recorded below accepts taps.
+    crashPoint('cockpit.deliver.after_send');
     await tx`UPDATE notifications SET telegram_msg_id = ${buttons}, delivered_at = ${now()} WHERE id = ${n.id}`;
     deps.log?.info('card delivered', { notification: n.id, proposal: n.proposal_id, parts: ids.length });
     return { status: 'sent', messageIds: ids };
@@ -148,10 +152,18 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
       return;
     }
     // The tap must come from the message this proposal's card was delivered as (not a copy, not another card).
-    const [known] = await deps.sql<{ id: string }[]>`
-      SELECT id FROM notifications WHERE proposal_id = ${cb.proposalId} AND telegram_msg_id = ${msg.message_id}`;
-    if (!known) {
+    const [n] = await deps.sql<{ telegram_msg_id: string | null }[]>`
+      SELECT telegram_msg_id FROM notifications WHERE proposal_id = ${cb.proposalId} AND delivered_at IS NOT NULL`;
+    if (n?.telegram_msg_id !== String(msg.message_id)) {
       log?.warn('callback refused: not a delivered card', { proposal: cb.proposalId, message: msg.message_id });
+      const [other] = await deps.sql`SELECT 1 FROM notifications WHERE telegram_msg_id = ${msg.message_id}`;
+      if (n?.telegram_msg_id != null && !other) {
+        // An orphan copy: the send succeeded but a crash lost its message id, and the card was sent again (the resend
+        // rule). Refuse, and take its buttons away so it can't be mistaken for the live copy.
+        await answer(q, 'This copy of the card was replaced by a newer one below. Nothing changed.', true);
+        await editOutcome(msg, cb.proposalId, 'Replaced by a newer copy of this card. Nothing changed.');
+        return;
+      }
       await answer(q, 'Unknown card. Nothing changed.');
       return;
     }
@@ -160,9 +172,13 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
   }
 
   async function onApprove(q: TgCallbackQuery, msg: TgMessage, cb: ParsedCallback): Promise<void> {
+    // restart (both points): the update cursor wasn't advanced, so Telegram delivers the tap again; the gate approves
+    // it once (a second approve finds the card approved)
+    crashPoint('cockpit.approve.before_gate');
     const r: ApproveResult = await approve(deps.sql, deps.gate, {
       proposalId: cb.proposalId, renderedHash: cb.hash8, channel: 'telegram', channelRef: `${msg.chat.id}:${msg.message_id}`,
     });
+    crashPoint('cockpit.approve.after_gate');
     log?.info('approve tap', { proposal: cb.proposalId, ok: r.ok, reason: r.ok ? null : r.reason });
     if (r.ok) {
       await answer(q, 'Approved.');

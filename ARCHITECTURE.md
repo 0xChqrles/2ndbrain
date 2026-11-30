@@ -465,6 +465,7 @@ pao-conn@<src> ──▶ raw_inbound ──▶ normalize ──▶ events ──
 - **No LLM runs before Q-read** [R:comms].
 - Every stage is a graphile-worker job. Each stage writes its result under `UNIQUE (event_id, stage)` in `event_stages` (or a guarded state transition), and a re-run that finds the row present exits as a no-op; the `job_key` `event:<id>:<stage>` only collapses duplicate pending jobs (D-72).
 - **Normalize (D-65).** In the MVP the `sim` payload is our own JSON. From P1, before the first real source, the gate decrypts the raw payload (bytes only, no parsing) and hands it to `pao-normalize` (no DB, no network), which returns a zod-validated `NormalizedEvent` with **no** origin, integrity, domain or compartment fields. Orch computes those only from the `sources` row and provider-authenticated fields (§7.4). A fuzzed or malicious normalizer output cannot produce `integrity=owner` (invariant 12).
+- **Slack (M1, D-114, D-126).** `pao conn <source>` for a `slack` source reads over Socket Mode with a user token and read scopes only (`deploy/slack/manifest.yaml`), stores each message version once in `raw_inbound` (`external_id` = `<channel>:<ts>`, `:e<edited ts>` for an edit, `:d` for a delete), and keeps a `ts:<channel>` cursor in `source_cursors` that only the history sweep advances. `normalizeSlack(raw)` (`pao/src/conn/slack/normalize.ts`) is the pure normalizer orch calls: it sets `direction='out'` for the owner's own messages and returns the message permalink, stored in `events.permalink`.
 - Push is only a latency optimization. **Every source has a cursor-based reconciliation sweep** [R:comms]: Slack `ts`, Gmail `historyId`, Calendar `syncToken` (a 410 forces a full resync), GitHub `X-GitHub-Delivery` plus a scheduled sweep (GitHub never redelivers automatically), Telegram `update_id`, IMAP `UIDVALIDITY/UID`.
 
 ### 7.2 Source authorization (IN-2)
@@ -514,6 +515,8 @@ CREATE TABLE events (
   tsv tsvector GENERATED ALWAYS AS (to_tsvector('simple', unaccent_imm(coalesce(text,'')))) STORED,
   UNIQUE (source_id, object_key, object_version));
 ```
+
+Since migration 0003 (D-126), `events.permalink` holds the source's link to the original message (Slack), which a copy-mode card links to (D-115).
 
 ### 7.4 Sanitize and label (deterministic)
 

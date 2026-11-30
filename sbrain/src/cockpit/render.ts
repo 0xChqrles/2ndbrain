@@ -1,0 +1,209 @@
+// Telegram rendering of a gate card (ARCHITECTURE.md §11.2 rendering hygiene; SECURITY.md §9.5; D-121).
+// The gate owns the card text and its rendered_hash (`getCard`); this module only makes it safe to show and adds
+// the buttons. Deterministic, no parse_mode ever:
+//   • every message goes out with link previews disabled;
+//   • every URL, bare domain, IP address, e-mail address and @mention is defanged (`hxxps://example[.]com/…`,
+//     `bob[@]example[.]com`, `[@]alice`), so Telegram builds no link or mention entity from card text; the host
+//     of each URL and each bare domain is highlighted with a bold entity built here, by code;
+//   • buttons are callback buttons only (never URL buttons) with `callback_data = v1:<a|r|n>:<proposal hex>:<hash8>`;
+//   • a card longer than one message is split on line boundaries; the buttons go on the last part (D-TBD-cockpit-2).
+// The defanged text is a display transform: the owner approves the gate's card, which `rendered_hash` binds
+// (D-TBD-cockpit-1). Defanging only rewrites link syntax, so what the owner reads is the same content.
+
+import type { TgButton, TgEntity } from './telegram.js';
+
+/** Telegram's limit is 4096 characters per message; leave room for the part header and the outcome footer. */
+export const TELEGRAM_TEXT_LIMIT = 4096;
+const CHUNK_BODY = 3900;
+
+export type CallbackAction = 'a' | 'r' | 'n';
+
+export interface ParsedCallback {
+  action: CallbackAction;
+  proposalId: string; // uuid, dashed
+  hash8: string;
+}
+
+const CALLBACK_RE = /^v1:([arn]):([0-9a-f]{32}):([0-9a-f]{8})$/;
+
+/** `v1:<a|r|n>:<proposal id, 32 hex>:<rendered_hash first 8 hex>`: 46 bytes, under Telegram's 64-byte limit. */
+export function callbackData(action: CallbackAction, proposalId: string, renderedHash: string): string {
+  const hex = proposalId.replaceAll('-', '').toLowerCase();
+  const h8 = renderedHash.slice(0, 8).toLowerCase();
+  const data = `v1:${action}:${hex}:${h8}`;
+  if (!CALLBACK_RE.test(data)) throw new Error('bad proposal id or rendered hash for callback data');
+  return data;
+}
+
+export function parseCallbackData(data: string | undefined): ParsedCallback | null {
+  const m = CALLBACK_RE.exec(data ?? '');
+  if (!m) return null;
+  const hex = m[2] ?? '';
+  const proposalId = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  return { action: m[1] as CallbackAction, proposalId, hash8: m[3] ?? '' };
+}
+
+// ─────────────────────────────── defang ───────────────────────────────
+
+export interface Defanged {
+  text: string;
+  /** [start, end) offsets in UTF-16 code units (what Telegram's entity offsets count). */
+  bold: [number, number][];
+}
+
+interface Part {
+  text: string;
+  bold?: boolean;
+}
+
+const SCHEME_RE = /([a-z][a-z0-9+.-]{0,30}):\/\//gi;
+const DOMAIN_RE = /(?:[\p{L}\p{N}](?:[\p{L}\p{N}-]{0,61}[\p{L}\p{N}])?\.)+\p{L}[\p{L}\p{N}-]{0,61}[\p{L}\p{N}]/giu;
+const IPV4_RE = /\b\d{1,3}(?:\.\d{1,3}){3}\b/g;
+const MENTION_RE = /(^|[^\p{L}\p{N}_[])@([\p{L}\p{N}_]{1,64})/gu;
+const EMAIL_RE = /[^\s@]+@[^\s@]+\.[^\s@]+/u;
+
+const dots = (s: string): string => s.replaceAll('.', '[.]').replaceAll('@', '[@]');
+
+function defangScheme(scheme: string): string {
+  const l = scheme.toLowerCase();
+  if (l === 'http') return 'hxxp://';
+  if (l === 'https') return 'hxxps://';
+  if (l === 'ftp') return 'fxp://';
+  return `${dots(scheme)}[:]//`;
+}
+
+/** A token without a `scheme://`: e-mail addresses, @mentions, IPv4 addresses and bare domains. */
+function defangPlain(tok: string): Part[] {
+  let s = tok;
+  if (EMAIL_RE.test(s)) s = s.replaceAll('@', '[@]');
+  s = s.replace(IPV4_RE, (ip) => ip.replaceAll('.', '[.]'));
+  const parts: Part[] = [];
+  let last = 0;
+  for (const m of s.matchAll(DOMAIN_RE)) {
+    const at = m.index ?? 0;
+    if (at > last) parts.push({ text: s.slice(last, at) });
+    parts.push({ text: m[0].replaceAll('.', '[.]'), bold: true });
+    last = at + m[0].length;
+  }
+  if (last < s.length) parts.push({ text: s.slice(last) });
+  return parts;
+}
+
+function defangToken(raw: string): Part[] {
+  const tok = raw.replace(MENTION_RE, '$1[@]$2');
+  const schemes = [...tok.matchAll(SCHEME_RE)];
+  if (schemes.length === 0) return defangPlain(tok);
+  const first = schemes[0]?.index ?? 0;
+  const parts: Part[] = first > 0 ? defangPlain(tok.slice(0, first)) : [];
+  schemes.forEach((m, i) => {
+    const start = (m.index ?? 0) + m[0].length;
+    const seg = tok.slice(start, schemes[i + 1]?.index ?? tok.length);
+    const cut = seg.search(/[/?#]/);
+    const host = cut < 0 ? seg : seg.slice(0, cut);
+    const rest = cut < 0 ? '' : seg.slice(cut);
+    parts.push({ text: defangScheme(m[1] ?? '') });
+    if (host !== '') parts.push({ text: dots(host), bold: true });
+    if (rest !== '') parts.push({ text: dots(rest) });
+  });
+  return parts;
+}
+
+/** Defangs every link-like token in `text` (see the header). Whitespace and everything else is kept as is. */
+export function defang(text: string): Defanged {
+  let out = '';
+  const bold: [number, number][] = [];
+  let last = 0;
+  for (const m of text.matchAll(/\S+/g)) {
+    const at = m.index ?? 0;
+    out += text.slice(last, at);
+    for (const p of defangToken(m[0])) {
+      if (p.bold && p.text !== '') bold.push([out.length, out.length + p.text.length]);
+      out += p.text;
+    }
+    last = at + m[0].length;
+  }
+  out += text.slice(last);
+  return { text: out, bold };
+}
+
+// ─────────────────────────────── card ───────────────────────────────
+
+export interface TelegramOutgoing {
+  text: string;
+  entities?: TgEntity[];
+  link_preview_options: { is_disabled: true };
+  reply_markup?: { inline_keyboard: TgButton[][] };
+}
+
+export interface RenderCardOptions {
+  /** After a decision: the outcome line, and no buttons. */
+  outcome?: string | null;
+  /** Test hook: the per-part body size. */
+  chunkChars?: number;
+}
+
+/** Splits [0, text.length) into ranges of at most `max` units, preferring line boundaries. */
+function chunkRanges(text: string, max: number): [number, number][] {
+  const out: [number, number][] = [];
+  let start = 0;
+  while (text.length - start > max) {
+    let end = text.lastIndexOf('\n', start + max);
+    if (end <= start) {
+      end = start + max;
+      // never split a surrogate pair
+      const c = text.charCodeAt(end - 1);
+      if (c >= 0xd800 && c <= 0xdbff) end--;
+      out.push([start, end]);
+      start = end;
+    } else {
+      out.push([start, end]);
+      start = end + 1; // drop the newline at the cut
+    }
+  }
+  out.push([start, text.length]);
+  return out;
+}
+
+/**
+ * The Telegram messages for a gate card: one or more parts, buttons (or the outcome line) on the last one.
+ * `card` is `gate.getCard()`'s result; `proposalId` its proposal.
+ */
+export function renderTelegramCard(card: { text: string; renderedHash: string }, proposalId: string,
+  opts: RenderCardOptions = {}): TelegramOutgoing[] {
+  const d = defang(card.text);
+  const ranges = chunkRanges(d.text, opts.chunkChars ?? CHUNK_BODY);
+  const n = ranges.length;
+  return ranges.map(([s, e], i): TelegramOutgoing => {
+    const header = n > 1 ? `(${i + 1}/${n})\n` : '';
+    let text = header + d.text.slice(s, e);
+    const entities: TgEntity[] = [];
+    for (const [bs, be] of d.bold) {
+      const a = Math.max(bs, s);
+      const b = Math.min(be, e);
+      if (a < b) entities.push({ type: 'bold', offset: header.length + a - s, length: b - a });
+    }
+    const msg: TelegramOutgoing = { text, link_preview_options: { is_disabled: true } };
+    if (i === n - 1) {
+      if (opts.outcome) {
+        text += `\n\n${defang(opts.outcome).text}`;
+        msg.text = text;
+        msg.reply_markup = { inline_keyboard: [] };
+      } else {
+        msg.reply_markup = {
+          inline_keyboard: [[
+            { text: 'Approve', callback_data: callbackData('a', proposalId, card.renderedHash) },
+            { text: 'Reject', callback_data: callbackData('r', proposalId, card.renderedHash) },
+            { text: 'Not needed', callback_data: callbackData('n', proposalId, card.renderedHash) },
+          ]],
+        };
+      }
+    }
+    if (entities.length > 0) msg.entities = entities;
+    return msg;
+  });
+}
+
+/** A plain text reply (commands, status): defanged, no entities, no preview. */
+export function plainMessage(text: string): TelegramOutgoing {
+  return { text: defang(text).text.slice(0, TELEGRAM_TEXT_LIMIT), link_preview_options: { is_disabled: true } };
+}

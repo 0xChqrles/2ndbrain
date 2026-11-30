@@ -1064,7 +1064,7 @@ scenario in CI with cassettes.
   cassettes; `--llm update` records only the misses (after a charter edit). Both spend plan tokens and are run only
   when asked. The `kill -9` crash points (#17) and the nightly live run are not part of this.
 
-**Crash points, as built (M1, issue #17; S-crash; D-TBD-crash-1 to -6).**
+**Crash points, as built (M1, issue #17; S-crash; D-163 to -6).**
 - **The injector** (`src/core/crash.ts`): `crashPoint('<name>')` calls sit where a `kill -9` is most dangerous. They
   are no-ops unless the process started with `SBRAIN_CRASH_AT=<name>[:<nth>]`; then, on the nth hit (default the
   first), the process writes `sbrain: crash point <name>:<nth>` to stderr and SIGKILLs itself, with no cleanup. The
@@ -1094,20 +1094,20 @@ scenario in CI with cassettes.
 - **Adding a point:** add the name to `CRASH_POINTS` (the harness runs every name and fails on one the flow never
   reaches; give it a scenario in `SCENARIOS` if it needs a follow-up or an nth), call `crashPoint('<name>')`, and say
   in a comment what the restart must find there.
-- **Boot recovery** (D-TBD-crash-2): `sbrain serve` holds a session-level advisory lock on its database for its whole
+- **Boot recovery** (D-164): `sbrain serve` holds a session-level advisory lock on its database for its whole
   life (a second instance waits 15 s, then refuses; `kill -9` frees it with the connection). Holding it, everything in
   flight at boot was left by a dead process: `running` jobs are queued again at once (not after their 60 s lease),
   `running` runs are marked `abandoned`, sessions minted for event-driven work (step, proposal and consult-callee) are
   closed, open consult requests cancelled, `executing` executions reconciled now (a lookup by `idem_key`, never a
   re-run), and Lead checkouts left under `<data dir>/checkouts` removed.
-- **The Telegram resend rule** (D-TBD-crash-3): **at-least-once delivery, one live copy.** The card is sent inside
+- **The Telegram resend rule** (D-165): **at-least-once delivery, one live copy.** The card is sent inside
   its notification's row lock and its message id recorded in the same transaction, so a crash after the send rolls the
   record back and the restarted process sends the card again: the owner never loses a card, and may see two. Only the
   message id recorded on the notification accepts taps: a tap on the orphan copy is refused ("replaced by a newer
   one below"), and the orphan is edited to drop its buttons. Even two tappable copies could not approve twice: the gate
   approves a proposal once (`pending → approved` under its row lock) and each action executes at most once
   (`approval_uses`).
-- **Crash before any effect** (D-TBD-crash-5): a send whose claim committed but whose executor never ran is
+- **Crash before any effect** (D-167): a send whose claim committed but whose executor never ran is
   reconciled `not_sent` and fails (never re-sent on the used approval, §9.6). When every started member of a bundle
   failed that way and none succeeded, the case goes back to the CoS at the next revision (`recheck.reason =
   not_sent`) and the owner approves a fresh card; a bundle with any effect stays `failed`.

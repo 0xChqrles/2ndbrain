@@ -17,7 +17,7 @@ with the real ports, the cockpit and one halt watcher around one shared `GateDep
 `prepareRepo` → `runLead` in docker → `awaitConsultReply` → `closeSession`). `sbrain dev up` (or `scripts/dev up`)
 starts Postgres, migrates, seeds the synthetic world and its repo mirror, and runs `serve` on the host. `serve` holds
 a single-instance advisory lock on its database and, at boot, recovers what a dead process left in flight (jobs,
-runs, sessions, open consults, `executing` executions; D-TBD-crash-2; ARCHITECTURE.md §13.2 "Crash points").
+runs, sessions, open consults, `executing` executions; D-164; ARCHITECTURE.md §13.2 "Crash points").
 
 | Module | Directory | Owns (writes) | Must not |
 |---|---|---|---|
@@ -43,7 +43,7 @@ As built (`src/orch/jobs.ts`, migration 0005, D-142): leases and `run_at` use th
 fences a stale attempt; a heartbeat extends the lease while a handler runs; retries back off 1 s × 2^n (≤ 5 min);
 `PermanentJobError` fails at once. `normalize` is enqueued by an `AFTER INSERT` trigger on `raw_inbound`, so
 connectors (and `sbrain sim say`) only write raw rows. A state change and the job it hands the case to commit
-together (`transitionCase(…, { then })`, D-TBD-crash-6).
+together (`transitionCase(…, { then })`, D-168).
 
 ## Pipeline (task names)
 

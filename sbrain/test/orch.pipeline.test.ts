@@ -178,6 +178,10 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     expect(String(actions[0]?.params['text'])).toMatch(/^Hi Alex/);
     expect(actions[1]?.params).toMatchObject({ side: 'me', due_at: '2026-12-04T17:00:00.000Z', thread_key: said.threadKey });
     expect(actions.every((a) => a.decision === 'needs_approval')).toBe(true); // known recipient: approvable from Telegram
+    // the Writer's draft check gets the people directory (not the owner) and the deadline in owner-local time
+    expect(fakes.writerCalls[0]).toMatchObject({ recipient: { name: 'Alex' }, dates: ['2026-12-04T18:00'] });
+    expect(fakes.writerCalls[0]?.people).toContain('Alex');
+    expect(fakes.writerCalls[0]?.people).not.toContain('Owner');
     expect(fakes.delivered).toEqual([expect.objectContaining({ proposalId: p!.id, caseId: c!.id, tier: 'decide', kind: 'proposal' })]);
 
     // steps ran once each, under their own sessions

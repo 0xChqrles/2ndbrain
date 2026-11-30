@@ -16,7 +16,7 @@ import { crashPoint } from '../core/crash.js';
 import { ConsultRequest, CosCaseOutput, QReadOutput, WriterOutput, type ContentSpec } from '../core/protocol.js';
 import type { JsonObject, JsonValue } from '../core/hash.js';
 import { closeSession, isHalted, openSession, propose } from '../gate/gateway.js';
-import { resolveDeadline, respondBy } from './deadline.js';
+import { localIsoMinute, resolveDeadline, respondBy } from './deadline.js';
 import { enqueue, PermanentJobError } from './jobs.js';
 import type { ConsultOutcome, CosCaseInput } from './ports.js';
 import type { QReadStage, RouteStage } from './stages.js';
@@ -260,6 +260,7 @@ export async function draftStage(deps: OrchDeps, caseId: string, revision: numbe
   const cos = await cosOutput(deps, caseId, revision);
   const thread = await threadMessages(sql, c.thread_key, { limit: 20 });
   const [to] = c.sender_id === null ? [] : await sql<{ name: string }[]>`SELECT name FROM entities WHERE id = ${c.sender_id}`;
+  const check = await draftCheckAllowance(deps, c, cos.content_spec);
   let fallback = true;
   for (let i = 0; i < WRITER_TRIES && fallback; i++) {
     try {
@@ -267,7 +268,7 @@ export async function draftStage(deps: OrchDeps, caseId: string, revision: numbe
         treeId: c.tree_id, caseId, domain: c.domain, budgetTokens: deps.budgets?.writer ?? DEFAULT_BUDGETS.writer,
         manifest: { case: caseId, revision, lang: cos.content_spec.lang } },
       (auth) => deps.steps.writer.draft({ caseId, revision, spec: cos.content_spec, thread,
-        recipient: { name: to?.name ?? null } }, auth),
+        recipient: { name: to?.name ?? null }, ...check }, auth),
       (o) => WriterOutput.parse(o) as unknown as JsonObject);
       fallback = false;
     } catch (err) {
@@ -276,6 +277,26 @@ export async function draftStage(deps: OrchDeps, caseId: string, revision: numbe
   }
   // Twice failed: the card carries the CoS's plain draft and says so (§15.1 step 7).
   await enqueue(sql, 'propose', { case_id: caseId, revision, writer_fallback: fallback }, { jobKey: `case:${caseId}:propose:${revision}` });
+}
+
+/**
+ * What the Writer's draft check (core/containment.ts) allows beyond spec ∪ thread: the names of known people (the
+ * owner's own left out) and the case's resolved dates in owner-local time, the ask's deadline and each commitment's
+ * due date (the same ones `buildBundle` records). Never shown to the Writer: the step input, and so the cassette
+ * key, stays as it was.
+ */
+async function draftCheckAllowance(deps: OrchDeps, c: CaseRow, spec: ContentSpec)
+  : Promise<{ people: string[]; dates: string[] }> {
+  const people = (await deps.sql<{ name: string }[]>`
+    SELECT DISTINCT name FROM entities
+    WHERE kind = 'person' AND merged_into IS NULL AND coalesce(attrs->>'owner', '') <> 'true'
+    ORDER BY name`).map((r) => r.name);
+  const { timeZone } = await loadOwnerSettings(deps.sql, deps);
+  const [src] = c.source_event === null ? [] : await deps.sql<{ occurred_at: Date }[]>`
+    SELECT occurred_at FROM events WHERE id = ${c.source_event}`;
+  const at = [c.deadline?.toISOString() ?? null, ...spec.commitments.map((k) => commitmentDue(k, c, src?.occurred_at ?? null, timeZone))];
+  const dates = [...new Set(at.flatMap((iso) => (iso === null ? [] : [localIsoMinute(new Date(iso), timeZone)])))];
+  return { people, dates };
 }
 
 async function cosOutput(deps: OrchDeps, caseId: string, revision: number): Promise<CosCaseOutput> {

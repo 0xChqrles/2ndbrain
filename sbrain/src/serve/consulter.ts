@@ -15,6 +15,7 @@ import { crashPoint } from '../core/crash.js';
 import type { Sql } from '../core/db.js';
 import type { JsonObject } from '../core/hash.js';
 import type { Logger } from '../core/log.js';
+import { l0Directives } from '../gate/claims.js';
 import { awaitConsultReply, consultRequest } from '../gate/consult.js';
 import { closeSession, type GateDeps } from '../gate/gateway.js';
 import { runLead, type LeadEngine, type LeadResult } from '../harness/lead.js';
@@ -72,9 +73,12 @@ export function createLeadConsulter(deps: LeadConsulterDeps): LeadConsulter {
         const timeoutMs = Math.max(5_000, until - deps.now().getTime());
         log?.info('lead starting', { case: input.caseId, lead: input.leadAgent, commit: repo.commit.slice(0, 12),
           mode: input.request.mode, timeout_ms: timeoutMs });
+        // L0 (§5.3): the owner's confirmed directives for this project, in the Lead's system prompt.
+        const [p] = await sql<{ domain: string }[]>`SELECT domain FROM sessions WHERE id = ${req.callee.sessionId}`;
+        const directives = (await l0Directives(sql, { domain: p?.domain ?? 'synthetic', projectId: input.projectId })).map((d) => d.text);
         const r = await runLead({ agentId: input.leadAgent, sessionToken: req.callee.token, mcpUrl: deps.mcpUrl,
           repoDir: repo.dir, question: input.request.question, engine: deps.engine, timeoutMs, mode: input.request.mode,
-          want: input.request.want, why: input.request.why, repoCommit: repo.commit, signal: input.signal });
+          want: input.request.want, why: input.request.why, repoCommit: repo.commit, directives, signal: input.signal });
         log?.info('lead finished', { case: input.caseId, status: r.status, duration_ms: r.durationMs,
           tool_calls: r.toolCalls.length, reply_errors: r.replyErrors.length, error: r.error?.slice(0, 120) ?? null });
         deps.onLeadResult?.(input.caseId, r);

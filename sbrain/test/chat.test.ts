@@ -4,7 +4,10 @@
 
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { threadExitHook } from '../src/cli/attach.js';
 import { chatPrompt, runChatLoop, type ChatTurnInput } from '../src/cli/chat.js';
+import { parseTranscript } from '../src/harness/attach.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 
 const SYSTEM = fileURLToPath(new URL('../../system/', import.meta.url));
@@ -43,6 +46,22 @@ describe.skipIf(!TEST_DB_URL)('sbrain chat (scripted Lead, live database)', () =
     expect(t).toEqual({ closed: true, mode: 'review', surface: 'chat' });
     const [j] = await db.sql<{ task: string; status: string }[]>`SELECT task, status FROM jobs WHERE job_key = ${`thread:${r.threadId}:close`}`;
     expect(j).toEqual({ task: 'thread.close', status: 'queued' });
+  });
+
+  it('attach: the harvested transcript becomes a thread (surface attach or remote) and its close is queued', async () => {
+    const [p] = await db.sql<{ id: string }[]>`INSERT INTO entities (kind, name) VALUES ('project', 'runtime') RETURNING id`;
+    const transcript = parseTranscript(readFileSync(new URL('fixtures/attach/transcript-2.1.332.jsonl', import.meta.url), 'utf8'));
+    const owner = transcript.turns.filter((t) => t.role === 'owner').length;
+    expect(owner).toBeGreaterThan(0);
+    const hook = threadExitHook(db.sql, { domain: 'synthetic', projectId: p?.id ?? '', surface: 'remote' });
+    await hook(transcript, { agentId: 'pl:runtime', gateSessionId: '00000000-0000-7000-8000-000000000000', claudeSessionId: null,
+      repoCommit: 'x', mode: 'socratic', exitCode: 0, startedAt: new Date(), endedAt: new Date(), transcriptPath: null } as never);
+    const [t] = await db.sql<{ id: string; surface: string; mode: string; closed: boolean }[]>`
+      SELECT id, surface, mode, closed_at IS NOT NULL AS closed FROM threads WHERE surface = 'remote'`;
+    expect(t).toMatchObject({ surface: 'remote', mode: 'socratic', closed: true });
+    const msgs = await db.sql<{ author: string }[]>`SELECT author FROM messages WHERE thread_id = ${t?.id ?? ''} ORDER BY seq`;
+    expect(msgs.filter((m) => m.author === 'owner')).toHaveLength(owner);
+    expect((await db.sql`SELECT 1 FROM jobs WHERE job_key = ${`thread:${t?.id}:close`}`).length).toBe(1);
   });
 
   it('the prompt carries the conversation and the redo note; end of input closes too', async () => {

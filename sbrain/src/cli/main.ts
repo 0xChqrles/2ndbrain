@@ -30,6 +30,10 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
            replay <scenario|all> [--llm cassette|live|record|update] [--keep] [--verbose]   run a scenario from
                             fixtures/scenarios/ through serve on a scratch database (cassettes by default; record
                             rewrites them from live models and spends plan tokens)
+           chat pl:<project> [--mode <m>] [--thorough]   talk with a Project Lead in the terminal (M2 S-chat): one
+                            fresh Lead activation per turn with the conversation so far, the mode card (reply validated,
+                            redone once) and your L0 directives; /mode <m> switches, /done ends it and serve sends the
+                            recap card to Telegram. Needs sbrain serve (scripts/dev up)
            memory list|show|search|confirm|reject|l0   the claim memory (M2): list current claims, show one with its
                             evidence and history, search like an agent, confirm or reject as the owner (a directive
                             confirmed here takes effect at once), list the directives in standing context (L0)
@@ -64,6 +68,10 @@ export const main: EntryMain = async (argv) => {
     }
     case 'memory':
       return runMemoryCommand(argv.slice(1));
+    case 'chat': {
+      const { runChatCommand } = await import('./chat.js');
+      return runChatCommand(argv.slice(1), createLogger('chat'));
+    }
     case 'dev': {
       const { runDev } = await import('./dev.js');
       return runDev(argv.slice(1), log);

@@ -300,6 +300,8 @@ export class StreamState {
   replyMessageId: string | null = null;
   replyErrors: string[] = [];
   result: ResultInfo | null = null;
+  /** The final assistant text of a print-mode run (the `result` line), for owner chat turns. */
+  resultText: string | null = null;
   #replyToolIds = new Set<string>();
   #turnIndex = new Map<string, number>();
   #buf = '';
@@ -379,6 +381,7 @@ export class StreamState {
         else this.replyErrors.push(String(payload?.['error'] ?? 'unparseable'));
       }
     } else if (type === 'result') {
+      if (typeof m['result'] === 'string') this.resultText = m['result'];
       const num = (k: string): number => (typeof m[k] === 'number' ? (m[k] as number) : 0);
       this.result = {
         subtype: String(m['subtype'] ?? ''), isError: m['is_error'] === true, numTurns: num('num_turns'),

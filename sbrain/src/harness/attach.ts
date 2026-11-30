@@ -202,6 +202,8 @@ export interface AttachInput {
   model?: LeadMode;
   /** The interaction mode card (system/modes/<id>.md body), appended to the system prompt. */
   modeCard?: { id: string; body: string } | null;
+  /** L0 (§5.3): the owner's confirmed directives for this project. */
+  directives?: readonly string[];
   /** `--remote-control <name>`; null: not passed. */
   remoteControl?: string | null;
   /** Keep the session directory (transcript, CLI config) after exit. */
@@ -247,7 +249,8 @@ export async function attach(ports: AttachPorts, input: AttachInput): Promise<At
     const user = input.dockerUser === null ? undefined : (input.dockerUser ?? defaultDockerUser());
     const lp = leadProcess(input.engine, {
       kind: 'owner', mcpUrl: input.mcpUrl, mode: input.model ?? 'thorough',
-      systemAppend: leadOwnerSystemAppend({ agentId: input.agentId, repoCommit: repo.commit, modeCard: input.modeCard ?? null }),
+      systemAppend: leadOwnerSystemAppend({ agentId: input.agentId, repoCommit: repo.commit, modeCard: input.modeCard ?? null,
+        ...(input.directives ? { directives: input.directives } : {}) }),
       interactive: { sessionId: claudeSessionId, remoteControl: input.remoteControl ?? null },
       sessionToken: session.token, repoDir: repo.dir, sessionDir, terminal: term, ...(user ? { user } : {}),
     });

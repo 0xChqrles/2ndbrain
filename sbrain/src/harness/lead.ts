@@ -31,6 +31,8 @@ export interface RunLeadInput {
   why?: string;
   /** The commit the checkout was exported from (code citations are bound to it). */
   repoCommit?: string;
+  /** L0: the owner's confirmed directives, placed in the system prompt (§5.3). */
+  directives?: readonly string[];
   signal?: AbortSignal;
 }
 
@@ -61,6 +63,7 @@ export async function runLead(input: RunLeadInput): Promise<LeadResult> {
     agentId: input.agentId, question: input.question, mode,
     ...(input.want ? { want: input.want } : {}), ...(input.why ? { why: input.why } : {}),
     ...(input.repoCommit ? { repoCommit: input.repoCommit } : {}),
+    ...(input.directives && input.directives.length > 0 ? { directives: input.directives } : {}),
   };
   const common = { ...prompt, sessionToken: input.sessionToken, mcpUrl: input.mcpUrl, repoDir: input.repoDir,
     timeoutMs: input.timeoutMs, ...(input.signal ? { signal: input.signal } : {}) };

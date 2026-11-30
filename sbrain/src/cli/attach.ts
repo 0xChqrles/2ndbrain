@@ -17,7 +17,9 @@ import { ATTACH_BUDGET_TOKENS, ATTACH_TTL_SECONDS, attach, remoteControlName, ty
 } from '../harness/attach.js';
 import type { ClaudeCliEngine } from '../harness/claude.js';
 import { fetchMirror, mirrorDir, prepareRepo } from '../harness/repo.js';
+import { l0Directives } from '../gate/claims.js';
 import { listProjects } from '../orch/projects.js';
+import { appendMessage, enqueueThreadClose, openThread } from '../orch/threads.js';
 
 export const ATTACH_USAGE = `usage: sbrain attach pl:<project> [--mode <m>] [--remote-control [name]] [--quick] [--keep]
   an interactive Claude Code session with the project's Lead, in its container, on a read-only checkout
@@ -82,8 +84,11 @@ export interface AttachCommandDeps {
   log: Logger;
   out: (line: string) => void;
   err: (line: string) => void;
-  /** Built per run with the pool: thread storage and the recap card hang off it (not built yet). */
-  onExit?: AttachExitHook;
+  /**
+   * Called with the harvested transcript before the session closes. Default (`threadExitHook`): store it as a thread
+   * (surface `attach`, or `remote` with Remote Control) and queue `thread.close`, so serve makes the recap card.
+   */
+  onExit?: AttachExitHook | null;
   /** Tests: no terminal, a stand-in docker. */
   stdio?: 'inherit' | 'ignore';
   dockerUser?: string | null;
@@ -120,6 +125,9 @@ export async function runAttach(args: AttachArgs, d: AttachCommandDeps): Promise
     // Claude via api.anthropic.com. ANTHROPIC_BASE_URL is set … --rc flag ignored." The Lead's base URL is the proxy.
     d.err('note: Claude Code 2.1.332 ignores --remote-control while ANTHROPIC_BASE_URL points at the metering proxy');
   }
+  const directives = (await l0Directives(sql, { domain: project.domain, projectId: project.id })).map((x) => x.text);
+  const onExit = d.onExit === undefined ? threadExitHook(sql, { domain: project.domain, projectId: project.id,
+    surface: args.remoteControl !== null ? 'remote' : 'attach' }) : d.onExit;
   const workDir = join(d.cfg.dataDir, 'attach');
   await mkdir(workDir, { recursive: true, mode: 0o700 });
   const mirror = mirrorDir(d.cfg.mirrorsDir, project.repo);
@@ -137,7 +145,7 @@ export async function runAttach(args: AttachArgs, d: AttachCommandDeps): Promise
     closeSession: (id) => closeSession(sql, id),
   }, {
     agentId, engine: d.engine, mcpUrl: d.mcpUrl, workDir, model: args.quick ? 'quick' : 'thorough', modeCard,
-    remoteControl: args.remoteControl, keep: args.keep, log, ...(d.onExit ? { onExit: d.onExit } : {}),
+    remoteControl: args.remoteControl, keep: args.keep, log, directives, ...(onExit ? { onExit } : {}),
     ...(d.stdio ? { stdio: d.stdio } : {}), ...(d.dockerUser !== undefined ? { dockerUser: d.dockerUser } : {}),
   });
   const owner = result.transcript.turns.filter((t) => t.role === 'owner').length;
@@ -145,6 +153,26 @@ export async function runAttach(args: AttachArgs, d: AttachCommandDeps): Promise
     + `; gate session ${result.gateSessionId} closed${result.sessionDir ? `; transcript kept in ${result.sessionDir}` : ''}`);
   if (result.hookError) d.err(`exit hook failed: ${result.hookError}`);
   return { code: result.exitCode === 0 && !result.hookError ? 0 : 1, result };
+}
+
+/**
+ * The default exit hook: the transcript's turns become a thread (owner turns as the owner typed them, the Lead's as
+ * its replies), closed and handed to serve's `thread.close` (captures → recap card in Telegram). Owner turns come from
+ * the CLI's own JSONL record: the Lead has no tool that writes it (Read/Grep/Glob only), which is what the host-side
+ * pty record guarded against in §5.6 (D-180).
+ */
+export function threadExitHook(sql: Sql, o: { domain: string; projectId: string; surface: 'attach' | 'remote' }): AttachExitHook {
+  return async (transcript, ctx) => {
+    if (!transcript.turns.some((t) => t.role === 'owner')) return;
+    const threadId = await openThread(sql, { agentId: ctx.agentId, surface: o.surface, mode: ctx.mode ?? 'discuss',
+      domain: o.domain, projectId: o.projectId });
+    for (const t of transcript.turns) {
+      if (t.text.trim() === '') continue;
+      await appendMessage(sql, threadId, { author: t.role === 'owner' ? 'owner' : 'agent', text: t.text,
+        at: t.at === null ? null : new Date(t.at), mode: ctx.mode ?? null });
+    }
+    await enqueueThreadClose(sql, threadId);
+  };
 }
 
 /** `sbrain attach …` from the command line: config, credentials, the pool, a reachability check of serve. */

@@ -12,6 +12,7 @@ export interface LoginIo {
 }
 
 export async function telegramLogin(opts: { apiId: number; apiHash: string; sessionFile: string; io: LoginIo }): Promise<string> {
+  let tries = 0;
   const client = createTelegramClient('login', { apiId: opts.apiId, apiHash: opts.apiHash, session: '' });
   try {
     await client.start({
@@ -20,8 +21,11 @@ export async function telegramLogin(opts: { apiId: number; apiHash: string; sess
       password: () => opts.io.ask('Two-step verification password: ', true),
       onError: async (err) => {
         const code = (err as { errorMessage?: unknown }).errorMessage;
-        opts.io.say(`login failed: ${typeof code === 'string' ? code : err.name}`);
-        return true; // stop
+        const why = typeof code === 'string' ? code : err.name;
+        // A typo in the phone, code or password asks again; anything else stops.
+        const retry = /^(PHONE_NUMBER_INVALID|PHONE_CODE_INVALID|PASSWORD_HASH_INVALID)$/.test(why) && ++tries < 5;
+        opts.io.say(retry ? `${why}: try again` : `login failed: ${why}`);
+        return !retry; // true stops the login
       },
     });
     const me = await client.getMe();

@@ -89,13 +89,19 @@ async function runTelegramLogin(): Promise<number> {
       sessionFile: cfg.telegramSessionFile,
       io: {
         async ask(question, hidden) {
-          process.stdout.write(question);
-          muted = hidden;
-          try {
-            return (await rl.question('')).trim();
-          } finally {
-            muted = false;
-            if (hidden) process.stdout.write('\n');
+          // In a terminal readline redraws the line when it starts reading, so a prompt written before
+          // rl.question() is wiped: the visible prompt goes through readline; a hidden answer mutes the echo after it.
+          for (;;) {
+            if (hidden) process.stdout.write(question);
+            muted = hidden;
+            let answer: string;
+            try {
+              answer = (await rl.question(hidden ? '' : question)).trim();
+            } finally {
+              muted = false;
+              if (hidden) process.stdout.write('\n');
+            }
+            if (answer !== '') return answer;
           }
         },
         say: (line) => process.stdout.write(`${line}\n`),

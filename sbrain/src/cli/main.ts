@@ -29,6 +29,9 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
            replay <scenario|all> [--llm cassette|live|record|update] [--keep] [--verbose]   run a scenario from
                             fixtures/scenarios/ through serve on a scratch database (cassettes by default; record
                             rewrites them from live models and spends plan tokens)
+           memory list|show|search|confirm|reject|l0   the claim memory (M2): list current claims, show one with its
+                            evidence and history, search like an agent, confirm or reject as the owner (a directive
+                            confirmed here takes effect at once), list the directives in standing context (L0)
            dev up|run|env   the local dev loop: Postgres in Docker, migrate, seed, serve (sbrain dev help)
            help`;
 
@@ -52,6 +55,8 @@ export const main: EntryMain = async (argv) => {
       return runReplay(argv.slice(1), { out: (l) => process.stdout.write(`${l}\n`), err: (l) => process.stderr.write(`${l}\n`),
         log: createLogger('replay') });
     }
+    case 'memory':
+      return runMemoryCommand(argv.slice(1));
     case 'dev': {
       const { runDev } = await import('./dev.js');
       return runDev(argv.slice(1), log);
@@ -95,6 +100,21 @@ async function runAuditCommand(argv: readonly string[]): Promise<number> {
   const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_deploy', max: 1 });
   try {
     return await runAudit(argv, sql, (line) => process.stdout.write(`${line}\n`));
+  } finally {
+    await sql.end();
+  }
+}
+
+async function runMemoryCommand(argv: readonly string[]): Promise<number> {
+  const { loadInstanceConfig, readCredential } = await import('../core/config.js');
+  const { createPool } = await import('../core/db.js');
+  const { gateRegistry } = await import('../gate/actions.js');
+  const { runMemory } = await import('./memory.js');
+  const cfg = loadInstanceConfig();
+  const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_gate', max: 2 });
+  try {
+    return await runMemory(argv, sql, { registry: gateRegistry(), timeZone: 'UTC' }, (line) => process.stdout.write(`${line}\n`),
+      process.env['SBRAIN_DOMAIN'] ? { domain: process.env['SBRAIN_DOMAIN'] } : {});
   } finally {
     await sql.end();
   }

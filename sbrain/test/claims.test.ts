@@ -13,6 +13,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { m0Registry } from '../src/gate/actions.js';
 import { bulkConfirmable, confirmClaims, l0Directives, proposeClaim, rejectClaims } from '../src/gate/claims.js';
 import { approve, getCard, openSession, propose, runOutbox, type GateDeps } from '../src/gate/gateway.js';
+import { runMemory } from '../src/cli/memory.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 
 const deps: GateDeps = {
@@ -256,6 +257,28 @@ describe.skipIf(!TEST_DB_URL)('claims (live database)', () => {
         .toMatchObject({ ok: false });
       expect(await proposeClaim(db.sql, deps, { sessionId: s.id, draft: { kind: 'note', text: 'x', evidence: [{ event_id: '00000000-0000-7000-8000-000000000000' }] } }))
         .toMatchObject({ ok: false });
+    });
+  });
+
+  describe('sbrain memory (CLI)', () => {
+    it('lists, shows and confirms: a directive confirmed on the CLI is in L0 at once', async () => {
+      const [t] = await db.sql<{ id: string }[]>`INSERT INTO threads (agent_id, surface, domain) VALUES ('pl:runtime', 'attach', 'synthetic') RETURNING id`;
+      const [m] = await db.sql<{ id: string }[]>`
+        INSERT INTO messages (thread_id, seq, author, text) VALUES (${t?.id ?? null}, 1, 'owner', 'Always cite the ADR in PR descriptions.') RETURNING id`;
+      const id = await insert('orch:capture', { ...base, kind: 'directive', text: 'Cite the ADR in PR descriptions', status: 'proposed',
+        author: 'pl:runtime', evidence: [{ message_id: m?.id, quote: 'Always cite the ADR in PR descriptions' }] });
+      const lines: string[] = [];
+      const out = (l: string) => void lines.push(l);
+      expect(await runMemory(['list', '--kind', 'directive', '--status', 'proposed'], db.sql, deps, out)).toBe(0);
+      expect(lines.some((l) => l.startsWith(id) && l.includes('directive/proposed/owner'))).toBe(true);
+      expect(await runMemory(['show', id], db.sql, deps, out)).toBe(0);
+      expect(lines.at(-1)).toContain('"quote": "Always cite the ADR in PR descriptions"');
+      expect(await runMemory(['confirm', id], db.sql, deps, out)).toBe(0);
+      expect(lines.at(-1)).toBe(`confirmed ${id}`);
+      lines.length = 0;
+      expect(await runMemory(['l0'], db.sql, deps, out)).toBe(0);
+      expect(lines).toContain(`${id}  Cite the ADR in PR descriptions`);
+      expect(await runMemory(['confirm', 'nope'], db.sql, deps, out)).toBe(64);
     });
   });
 

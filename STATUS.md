@@ -1,8 +1,8 @@
 # Status
 
-_Last updated: 2026-11-29_
+_Last updated: 2026-11-30_
 
-## Phase: architecture complete (spec v1.1 + D-113 threat-model reset) → next: M0 walking skeleton
+## Phase: M0 and M1 built (M0's Remote Control spike #4 pending the owner's phone check) → next: M2 memory & Lead partner
 
 ### Done
 
@@ -69,16 +69,20 @@ risk R18, and the trigger is written down. R32 tracks the subscription-terms ris
 
 ## Next (no owner input needed)
 
-**Done:** M0 schema, gate and metering proxy (PR #51: #5, #6, #7, #1); M1 approval lifecycle, `github.issue.create`,
-`sbrain audit verify|head` and the read-only Slack connector (PR #53: #18, #19, #20, #45; D-123–D-126).
+**Done (M0, walking skeleton):** schema, gate and metering proxy (#51); Telegram cockpit and kill switch (#64);
+Lead runtime, gate MCP endpoint and live consult spike S05 (#65); orch core, `sbrain sim` and the synthetic world (#69);
+step runner on Claude Code and the Gemini Writer (#67); `sbrain trace` (#70); `sbrain serve`, `sbrain dev up` and the
+**live main flow approved from the owner's phone** on the laptop (#71, `docs/m0-demo.md`; the VPS rerun moved to M4,
+D-157). Still open in M0: spike S03 (#4), Remote Control sessions on the phone, which needs the owner.
 
-**In review (M1):** the read-only Telegram account connector and attachments (#54, #55; D-132). Owner steps before
-first use: reinstall the Slack app so the token carries `files:read`, then run `sbrain telegram login` (with
-`TELEGRAM_API_ID`/`TELEGRAM_API_HASH` from my.telegram.org) and authorize a `telegram_user` source.
+**Done (M1, correct under failure):** approval lifecycle, `github.issue.create`, `sbrain audit verify|head`, read-only
+Slack connector (#53); read-only Telegram account connector and attachments (#60, #62); replay harness with the
+main-flow, S-stale, R2, R3 and S-audit scenarios (#72, #74); crash-point injector: 29 points, 39 runs, exactly-once
+end state, 7 bugs fixed (#73). Slack live delivery confirmed for DMs; the Telegram reader ran live on the owner's account.
 
-**In progress (M0):** `sbrain sim` and the synthetic world (#12), then orch (#8). Orch must call `invalidateByInbound`
-on new inbound events and `normalizeSlack` on Slack rows. Phone (D-120, D-121): conversations in the Claude app
-(Remote Control); notifications and approval cards in a private Telegram chat.
+**Run it:** `scripts/dev up`, `scripts/dev run sim say …`, `scripts/dev run trace <case>`, `scripts/dev run replay all`
+(README "Running it locally"). Real Slack/Telegram messages are stored and routed but cost no plan tokens until the
+Q-read domain list is widened (D-143).
 
 **Decided 2026-11-30 (D-127–D-130):** the owner's Telegram account becomes a read-only source (MTProto, never posts;
 replies are copy-mode), attachments are stored and handed to Leads, inbound cases get one card with "reply + `lead.task`"

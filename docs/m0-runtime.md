@@ -82,7 +82,7 @@ Telegram Bot API over `fetch` (no dependency), long polling. `deliver(notificati
 `gate.getCard` with inline buttons; `callback_data` = `v1:<a|r|n>:<proposal id hex>:<rendered_hash first 8 hex>`.
 Checks: `from.id` = owner, chat = the private chat; callbacks only (D-121). After a decision the card is edited
 to show the outcome. Commands: `/halt`, `/status`.
-As built (D-TBD-cockpit-1 to -3):
+As built (D-133 to -3):
 
 ```ts
 // src/cockpit/cockpit.ts
@@ -103,7 +103,7 @@ as the proposer, or the re-rendered card won't match its `rendered_hash` and the
 `sbrain halt` and `/halt`: write the sentinel first, then the `system_flags` row through a gate function, then
 kill every registered child process (runner and harness register their children) within 1 s. The proxy already
 refuses with 503 on the sentinel. `sbrain resume --confirm` clears both (CLI only).
-As built (D-TBD-cockpit-4): `src/halt/` exports `haltAll(deps, {actor, reason})`, `resumeAll(...)`,
+As built (D-136): `src/halt/` exports `haltAll(deps, {actor, reason})`, `resumeAll(...)`,
 `haltSentinelPath(env)` and `startHaltWatcher({ sentinel, killAll?, log? })`; `src/gate/halt.ts` exports `setHalt` /
 `clearHalt`; `src/core/children.ts` exports `register(child)` / `killAll()`. Runner and harness `register()` every child
 they spawn; `serve` starts one `startHaltWatcher` and passes `haltSentinel` to the proxy and to `GateDeps`.

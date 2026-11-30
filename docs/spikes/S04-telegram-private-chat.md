@@ -16,14 +16,14 @@ only; **[UNVERIFIED]** not observed, needs the owner (see the last section).
 
 1. **The configured chat is a private chat with the owner.** `getChat(TELEGRAM_OWNER_CHAT_ID)` returns `type: private`,
    and its id equals `TELEGRAM_OWNER_ID` [R]. The cockpit checks exactly this at start and refuses to run otherwise,
-   and `sbrain cockpit` refuses a configured chat id different from the owner id (D-TBD-cockpit-3).
+   and `sbrain cockpit` refuses a configured chat id different from the owner id (D-135).
 2. **Bot settings:** `can_join_groups: true`, `can_read_all_group_messages: false` (privacy mode on),
    `supports_inline_queries: false` [R]. The bot can be added to groups. The cockpit ignores every chat but the owner's,
    but turning groups off in BotFather (`/setjoingroups` → Disable) removes the case entirely (owner action, optional).
 3. **No webhook is set**, so `getUpdates` works (a webhook would make it fail with 409) [R]. **8 updates were queued**
    (3 `my_chat_member`, 5 `message`), all older than the spike [R]. The spike polled without an offset, so it confirmed
    none of them. On its first start the cockpit will see them, act on none (messages older than 10 minutes are
-   backlog, D-TBD-cockpit-3; `my_chat_member` updates are ignored) and confirm them.
+   backlog, D-135; `my_chat_member` updates are ignored) and confirm them.
 
 ### Long polling
 
@@ -50,7 +50,7 @@ only; **[UNVERIFIED]** not observed, needs the owner (see the last section).
 8. **The defanged card produced no link entity**: its entities were 3 × `bold` (ours: the highlighted hosts) and 1 ×
    `hashtag` (from `#general` in "Send to #general") [R]. A hashtag only opens a search in the client, so it is left as is.
 9. **Too long is refused:** 4 097 characters → `400 Bad Request: message is too long` [R]. Cards longer than one message
-   are split into numbered parts with the buttons on the last one (D-TBD-cockpit-2) [R:mock].
+   are split into numbered parts with the buttons on the last one (D-134) [R:mock].
 
 ### Edits, second taps and deletes
 

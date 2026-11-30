@@ -33,7 +33,7 @@ export interface DeliverDeps {
 export interface CockpitDeps extends DeliverDeps {
   /** The owner's Telegram user id: the only `from.id` the cockpit acts for. */
   ownerId: number;
-  /** File holding the next getUpdates offset (D-TBD-cockpit-3). */
+  /** File holding the next getUpdates offset (D-135). */
   cursorFile: string;
   /** Halt sentinel path (src/halt/sentinel.ts). */
   haltSentinel: string;
@@ -50,7 +50,7 @@ export type DeliverResult =
   | { status: 'already_delivered'; messageId: number | null }
   | { status: 'skipped'; reason: string };
 
-/** A message older than this is backlog (the cockpit was down): not acted on (D-TBD-cockpit-3). */
+/** A message older than this is backlog (the cockpit was down): not acted on (D-135). */
 export const STALE_MESSAGE_MS = 10 * 60_000;
 
 const HELP = 'sbrain cockpit. Commands: /status, /halt [reason]. Decide on cards with their buttons; '

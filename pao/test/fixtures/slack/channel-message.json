@@ -1,0 +1,35 @@
+{
+  "envelope_id": "env-0001",
+  "type": "events_api",
+  "accepts_response_payload": false,
+  "retry_attempt": 0,
+  "retry_reason": "",
+  "payload": {
+    "token": "synthetic-verification-token",
+    "team_id": "T0SYNTH01",
+    "api_app_id": "A0SYNTH01",
+    "type": "event_callback",
+    "event_id": "Ev0SYNTH0001",
+    "event_time": 1796115600,
+    "event": {
+      "type": "message",
+      "channel": "C0RUNTIME1",
+      "channel_type": "channel",
+      "user": "U0ALEX001",
+      "text": "<@U0OWNER01> did the scheduler fix ship?",
+      "ts": "1796115600.000100",
+      "event_ts": "1796115600.000100",
+      "team": "T0SYNTH01"
+    },
+    "authorizations": [
+      {
+        "enterprise_id": null,
+        "team_id": "T0SYNTH01",
+        "user_id": "U0OWNER01",
+        "is_bot": false,
+        "is_enterprise_install": false
+      }
+    ],
+    "is_ext_shared_channel": false
+  }
+}

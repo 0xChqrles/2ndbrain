@@ -1,0 +1,49 @@
+# Slack app manifest for the pao read-only connector (D-114, D-126; issue #45).
+#
+# Each owner creates their own *internal* app from this file (api.slack.com/apps → Create New App → From a
+# manifest) in their workspace, installs it for themselves, and gives pao two credentials:
+#   • slack-user-token  the User OAuth Token (xoxp-…) shown after install; it carries the user scopes below;
+#   • slack-app-token   an app-level token (xapp-…) created under Basic Information → App-Level Tokens with the
+#                       single scope `connections:write`, which Socket Mode needs (app-level tokens can't be
+#                       declared in a manifest).
+# Then authorize the source (`sources` row: connector `slack`, account_ref `<team id>/<your user id>`, directions
+# {in}) and run `pao conn <source id>`.
+#
+# Read-only: no write scope of any kind, and no bot user. The connector can read the owner's channels, private
+# channels, DMs and group DMs, and cannot post, react or change anything. D-114 also lists `chat:write`; it is
+# left out until `send` delivery mode exists (D-115 makes `copy` the default; D-126).
+#
+# [UNVERIFIED] Whether user-token event subscriptions arrive over Socket Mode is not stated in Slack's docs
+# (docs/research/comms-integrations.md §1.1); the connector's history sweep covers the gap either way. Check it
+# in a Slack developer sandbox before relying on live delivery.
+
+display_information:
+  name: pao (read-only)
+  description: Reads your Slack messages into your self-hosted pao instance. Cannot post.
+  background_color: "#2c2d30"
+
+oauth_config:
+  scopes:
+    user:
+      - channels:history   # public channels you are in
+      - groups:history     # private channels you are in
+      - im:history         # your direct messages
+      - mpim:history       # your group direct messages
+      - channels:read      # list them (users.conversations)
+      - groups:read
+      - im:read
+      - mpim:read
+      - users:read         # resolve user ids to people
+
+settings:
+  event_subscriptions:
+    user_events:           # messages seen as you, including the ones you send (outbound capture)
+      - message.channels
+      - message.groups
+      - message.im
+      - message.mpim
+  interactivity:
+    is_enabled: false
+  org_deploy_enabled: false
+  socket_mode_enabled: true   # no public URL: the VPS opens the WebSocket
+  token_rotation_enabled: false

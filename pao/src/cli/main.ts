@@ -1,4 +1,4 @@
-// `pao <command>`: the owner/ops CLI (ARCHITECTURE.md §13.1, §13.4). Only `migrate` exists so far.
+// `pao <command>`: the owner/ops CLI (ARCHITECTURE.md §13.1, §13.4). So far: `migrate` and `audit`.
 
 import { createLogger } from '../core/log.js';
 import type { EntryMain } from '../core/entry.js';
@@ -9,6 +9,8 @@ const USAGE = `usage: pao <command>
 
 units:     gate | llmproxy | orch | runner | cockpit | conn <source>
 commands:  migrate     apply pending SQL migrations (credential: db-url)
+           audit verify [--anchor <seq>:<hash>]   check the audit hash chain; exit 1 if broken
+           audit head [--as-of <time>]            print the chain head {seq, hash, at} to anchor off-box
            help`;
 
 export const main: EntryMain = async (argv) => {
@@ -16,6 +18,8 @@ export const main: EntryMain = async (argv) => {
   switch (command) {
     case 'migrate':
       return runMigrate();
+    case 'audit':
+      return runAuditCommand(argv.slice(1));
     case undefined:
     case 'help':
     case '--help':
@@ -38,6 +42,19 @@ async function runMigrate(): Promise<number> {
     const applied = await migrate(sql);
     log.info('migrations applied', { count: applied.length, last: applied.at(-1) ?? null });
     return 0;
+  } finally {
+    await sql.end();
+  }
+}
+
+async function runAuditCommand(argv: readonly string[]): Promise<number> {
+  const { loadInstanceConfig, readCredential } = await import('../core/config.js');
+  const { createPool } = await import('../core/db.js');
+  const { runAudit } = await import('./audit.js');
+  const cfg = loadInstanceConfig();
+  const sql = createPool({ url: await readCredential('db-url', cfg), role: 'pao_deploy', max: 1 });
+  try {
+    return await runAudit(argv, sql, (line) => process.stdout.write(`${line}\n`));
   } finally {
     await sql.end();
   }

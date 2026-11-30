@@ -21,7 +21,8 @@ interface ActionSpec<P> {
   derive(p: P, ctx: DeriveCtx): Derived;       // recipients, urls, mentions, commitments, new_recipient, destination domain
   render(p: P, d: Derived): string[];          // exact lines shown to the owner (from canonical params, never agent prose)
   execute(p: P, idemKey: string): Promise<{ externalRef: string; result: unknown }>;
-  reconcile?(idemKey: string): Promise<'sent' | 'not_sent' | 'unknown'>;   // at-most-once support
+  reconcile?(p: P, ctx: { idemKey; startedAt; … }):                     // at-most-once support (D-124)
+    Promise<{ status: 'sent'; externalRef: string } | { status: 'not_sent' } | { status: 'unknown' }>;
 }
 ```
 
@@ -235,7 +236,7 @@ await sql`INSERT INTO approval_uses (approval_id, action_id) VALUES (${ap.id}, $
 - **Badges** are derived by code [graft:security §8.6]: `external content`, `forwarded/attachment`, `new recipient`, `recipient added by <sender>`, `discloses: DM with Bob`, `publishes to: world`, `deadline today`, `deadline: unparsed "…"`, `contains commitment: support X by Fri 4 Dec` (from the commitment lexicon), `URL from external content` / `URL introduced by agent`, and highlighted (defanged) URL domains.
 - **Buttons:** `Approve all (N)` (N counts every rendered action) · `Details` · `Reject` · `Not needed` [graft:pragmatist §8.4]; from P1 also `Edit` (direct text edit with a diff re-approval card) and `Approve k only` for `independent` bundles. After `Reject` or `Not needed`, a one-tap label appears: `should have been: [later] [not at all] [sooner]` [graft:intelligence §9]. Buttons are callback buttons only, never URL buttons.
 - **Callback data:** `a:<proposal_short>:<rendered_hash_8>`. On a tap, the gate re-renders from the current rows and compares hashes. On a mismatch (superseded, edited, invalidated) it refuses and posts the current card.
-- **Text "yes".** A typed "yes / go ahead" approves only:
+- **Text "yes".** **[Dropped by D-121: Telegram approvals are callback buttons only, and no message text is ever an approval. Kept for history; not built (D-123).]** A typed "yes / go ahead" approves only:
   - (a) when it is a Telegram *reply* whose `reply_to_message.message_id` equals the card's `message_id` (and differs from `message_thread_id`); or
   - (b) when the message carries a `message_thread_id` equal to the card's topic (never General, never a message with no thread id), that card is the **last bot message** in the topic, **the only pending proposal** in the topic, and **< 30 min old**.
 
@@ -245,11 +246,14 @@ await sql`INSERT INTO approval_uses (approval_id, action_id) VALUES (${ap.id}, $
   - a free-form instruction ("say Monday, not Friday") goes to the CoS, which issues a superseding proposal. The old approvals can no longer match [graft:contrarian §8.4].
 
   In the MVP, `Reject` followed by a free-form instruction covers editing.
-- **Bundle execution (F06, D-81).** An action inside a proposal never executes on its own evaluation, R0 included: it executes only with the bundle's approval, consumed per action through `approval_uses`. An `all_or_nothing` bundle executes **in `seq` order, precondition actions first** (e.g. `mission.start` before the `chat.send` that announces it, P2). If any member fails before its external effect, the remaining members are not executed and the case goes to `recheck`. Invalidating or expiring any member invalidates the whole bundle.
+
+  **As built (D-123):** supersession is explicit. The CoS passes `supersedes: <proposal id>` (a pending card of the same case); the old card becomes `superseded`, and a tap on it is refused and answered with the new card. A second proposal for the same case revision *without* `supersedes` is treated as a crash re-run and returns the existing card (`dedup_key`).
+- **Bundle execution (F06, D-81).** An action inside a proposal never executes on its own evaluation, R0 included: it executes only with the bundle's approval, consumed per action through `approval_uses`. An `all_or_nothing` bundle executes **in `seq` order, precondition actions first** (e.g. `mission.start` before the `chat.send` that announces it, P2). If any member fails before its external effect, the remaining members are not executed and the case goes to `recheck`. Invalidating or expiring any member invalidates the whole bundle. As built (D-123): at execution, a dead member anywhere in the bundle (any `seq`, any cause) keeps every other unstarted member from running; members already started are left as they are.
 - **Pending-proposal TTL** (a card not yet tapped): an R2 reply lives until `respond_by` (48 h if there is none); R1 72 h; R3 24 h. A held stack delivered after a focus period is re-checked first, and expired members are dropped from it.
 - **Approval expiry:** R1 72 h · R2 24 h · R3 1 h · `respond_by`-bound replies `expires_at = min(decided_at + 24 h, respond_by − 1 h)`, clamped to at least 10 min. If less than 10 min would remain, the card does not show Approve; it offers a holding reply instead.
 - **Invalidation and expiry:**
-  - an approved-but-unexecuted **reply is invalidated when its thread receives a newer inbound message**;
+  - an approved-but-unexecuted **reply is invalidated when its thread receives a newer inbound message**. As built (D-123): orch calls the gate's `invalidateByInbound(thread_key, occurred_at)` for every new inbound event; pending cards and approved bundles with an unstarted member on that thread are invalidated when the message is newer than the one the case answers (its `source_event`, else the proposal's creation time);
+  - approvals that run out before every member started are swept by `expireApprovals` (the outbox refuses them at execution regardless);
   - an expired or invalidated proposal goes back to the CoS (`case:<id>:recheck`), which decides whether to re-propose. A reply drafted at 10:00 does not go out unchanged at 18:00 [graft:security §8.6, intelligence §8.3].
 - **Revocation (C-14, D-71).** The executor re-checks every revocation at execution time. Property test: after any revoke, no action authorized through the revoked object executes.
   - `pao revoke approval|grant <id>`;
@@ -262,7 +266,7 @@ await sql`INSERT INTO approval_uses (approval_id, action_id) VALUES (${ap.id}, $
 ### 9.6 Executors, idempotency and at-most-once — D-23
 
 - Executors are idempotent through `idem_key`, which is mapped to provider fields where they exist (Slack `client_msg_id`, email `Message-ID` header, the GitHub issue body marker `<!-- pao:idem:… -->`).
-- **At-most-once on ambiguous failure.** If a call times out or errors after a possible send, the status becomes `unknown`. Then `spec.reconcile(idemKey)` checks the provider or the outbound-capture stream. If the send is found, the action becomes `succeeded`. If it is not found, the action becomes `failed`: **external effects are never retried blindly**, and the CoS is told and must make a fresh proposal [graft:intelligence §8.2]. In the MVP only `github.issue.create` implements `reconcile` (the `sim` executor is a local insert and cannot fail ambiguously).
+- **At-most-once on ambiguous failure.** If a call times out or errors after a possible send, the status becomes `unknown`. Then `spec.reconcile(idemKey)` checks the provider or the outbound-capture stream. If the send is found, the action becomes `succeeded`. If it is not found, the action becomes `failed`: **external effects are never retried blindly**, and the CoS is told and must make a fresh proposal [graft:intelligence §8.2]. In the MVP only `github.issue.create` implements `reconcile` (the `sim` executor is a local insert and cannot fail ambiguously). As built (D-124): a 4xx or a refused connection is `failed` at once; a 5xx, a timeout or an unreadable reply is `unknown`; `reconcileStuck` retries an `unknown` execution's provider lookup for 24 h (listing the repo's issues updated since the attempt) and also covers executions a crash left `executing`. `github.issue.create` is denied in every domain its executor config does not cover, and the `synthetic` domain may only target repos listed there.
 - Proposal dedup (`dedup_key`) means a crash re-run of a CoS step cannot produce a duplicate send card [fixes the contrarian §4.2 gap].
 
 ### 9.7 Standing grants and earned autonomy — D-20 (P3; D-82)
@@ -376,6 +380,7 @@ See the §4.2 table. The dynamic part: when the session label's integrity is `un
 
 - Hash-chained `audit_log`, written in the MVP (~30-line trigger) [graft:contrarian §1a]. It records ids and hashes only.
 - `pao audit verify` checks the chain. The daily head hash is anchored off-box and posted to the System topic (from M4). A verification failure triggers a global auto-freeze, wired only after the 20-writer concurrency test is green (§9.2).
+- As built (D-125): `pao audit verify [--anchor <seq>:<hash>]` exits 1 on the first broken link or hash, and with an anchor also catches a rewritten or dropped tail; `pao audit head [--as-of <time>]` prints the `{seq, hash, at}` to anchor. The concurrency test runs 50 writers. The auto-freeze and the off-box posting are not wired yet.
 
 ---
 

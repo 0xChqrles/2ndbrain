@@ -1,0 +1,50 @@
+{
+  "envelope_id": "env-0004",
+  "type": "events_api",
+  "accepts_response_payload": false,
+  "retry_attempt": 0,
+  "retry_reason": "",
+  "payload": {
+    "token": "synthetic-verification-token",
+    "team_id": "T0SYNTH01",
+    "api_app_id": "A0SYNTH01",
+    "type": "event_callback",
+    "event_id": "Ev0SYNTH0004",
+    "event_time": 1796115600,
+    "event": {
+      "type": "message",
+      "subtype": "message_changed",
+      "hidden": true,
+      "channel": "D0ALEX0001",
+      "channel_type": "im",
+      "ts": "1796115780.000400",
+      "event_ts": "1796115780.000400",
+      "message": {
+        "type": "message",
+        "user": "U0OWNER01",
+        "text": "Yes, merged this morning (v1.4.2).",
+        "ts": "1796115720.000300",
+        "edited": {
+          "user": "U0OWNER01",
+          "ts": "1796115780.000000"
+        }
+      },
+      "previous_message": {
+        "type": "message",
+        "user": "U0OWNER01",
+        "text": "Yes, merged this morning.",
+        "ts": "1796115720.000300"
+      }
+    },
+    "authorizations": [
+      {
+        "enterprise_id": null,
+        "team_id": "T0SYNTH01",
+        "user_id": "U0OWNER01",
+        "is_bot": false,
+        "is_enterprise_install": false
+      }
+    ],
+    "is_ext_shared_channel": false
+  }
+}

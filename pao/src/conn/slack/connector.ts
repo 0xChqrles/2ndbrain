@@ -1,0 +1,132 @@
+// The read-only Slack connector loop (D-114, D-126; issue #45): Socket Mode for live events, a history sweep on
+// every (re)connect and on a timer. It writes raw_inbound and source_cursors only, and never logs content.
+
+import type { Sql } from '../../core/db.js';
+import type { Logger } from '../../core/log.js';
+import { ingestEvent, loadSlackSource, sweepHistory, type SlackSource } from './ingest.js';
+import { handleFrame, type SocketConn, type SocketTransport } from './socket.js';
+import { SlackApiError, type SlackWebApi } from './web.js';
+
+export interface SlackConnectorDeps {
+  sql: Sql;
+  sourceId: string;
+  web: SlackWebApi;
+  transport: SocketTransport;
+  log: Logger;
+  signal: AbortSignal;
+  now?: () => Date;
+  sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
+  sweepEveryMs?: number; // default 15 min
+  backfillMs?: number;
+}
+
+/** Runs until `signal` aborts. Throws only if the source or the token is not usable (never starts then). */
+export async function runSlackConnector(deps: SlackConnectorDeps): Promise<void> {
+  const now = deps.now ?? (() => new Date());
+  const sleep = deps.sleep ?? abortableSleep;
+  const auth = await deps.web.authTest();
+  const src = await loadSlackSource(deps.sql, deps.sourceId, auth);
+  deps.log.info('slack connector starting', { source: src.id });
+
+  // One sweep at a time; a request during a sweep runs one more right after it.
+  let sweeping: Promise<void> | null = null;
+  let again = false;
+  const sweep = (): void => {
+    if (sweeping) {
+      again = true;
+      return;
+    }
+    sweeping = (async () => {
+      do {
+        again = false;
+        try {
+          const r = await sweepHistory(deps.sql, src, deps.web, { now: now(), ...(deps.backfillMs ? { backfillMs: deps.backfillMs } : {}) });
+          deps.log.info('slack sweep', { conversations: r.conversations, stored: r.stored, duplicates: r.duplicates,
+            incomplete: r.incomplete.length });
+        } catch (err) {
+          deps.log.warn('slack sweep failed', { error: errName(err) });
+        }
+      } while (again && !deps.signal.aborted);
+      sweeping = null;
+    })();
+  };
+
+  const timer = setInterval(sweep, deps.sweepEveryMs ?? 15 * 60_000);
+  try {
+    let backoff = 1_000;
+    while (!deps.signal.aborted) {
+      try {
+        await oneConnection(deps, src, sweep);
+        backoff = 1_000; // a clean disconnect (refresh) reconnects at once
+      } catch (err) {
+        deps.log.warn('slack socket error', { error: errName(err), retry_ms: backoff });
+        await sleep(backoff, deps.signal);
+        backoff = Math.min(backoff * 2, 60_000);
+      }
+    }
+  } finally {
+    clearInterval(timer);
+    await (sweeping ?? Promise.resolve());
+  }
+}
+
+/** Opens one Socket Mode connection and resolves when it closes, is told to disconnect, or the signal aborts. */
+async function oneConnection(deps: SlackConnectorDeps, src: SlackSource, sweep: () => void): Promise<void> {
+  const url = await deps.web.openSocketUrl();
+  let conn: SocketConn | null = null;
+  let finish: () => void = () => {};
+  const closed = new Promise<void>((r) => {
+    finish = r;
+  });
+  // Frames are handled in arrival order; each is acked only after its row is committed.
+  let chain: Promise<unknown> = Promise.resolve();
+  conn = await deps.transport.connect(url, {
+    onMessage: (text) => {
+      chain = chain.then(() => handleFrame(text, {
+        ack: (id) => conn?.send(JSON.stringify({ envelope_id: id })),
+        onEvent: async (payload) => {
+          await ingestEvent(deps.sql, src, payload);
+        },
+        onHello: sweep, // gap recovery after every (re)connect
+        onDisconnect: () => {
+          conn?.close();
+          finish();
+        },
+      })).catch((err: unknown) => {
+        // A frame that can't be handled (e.g. the ack can't be sent) is left unacked: Slack redelivers it.
+        deps.log.warn('slack frame failed', { error: errName(err) });
+      });
+    },
+    onClose: () => finish(),
+  });
+  const onAbort = (): void => {
+    conn?.close();
+    finish();
+  };
+  deps.signal.addEventListener('abort', onAbort, { once: true });
+  try {
+    await closed;
+    await chain;
+  } finally {
+    deps.signal.removeEventListener('abort', onAbort);
+  }
+}
+
+function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve();
+    const t = setTimeout(done, ms);
+    function done(): void {
+      clearTimeout(t);
+      signal.removeEventListener('abort', done);
+      resolve();
+    }
+    signal.addEventListener('abort', done, { once: true });
+  });
+}
+
+/** An error's class (and Slack's error code), never its message: driver messages can quote row values. */
+function errName(err: unknown): string {
+  if (err instanceof SlackApiError) return `${err.method}:${err.error}`;
+  return err instanceof Error ? err.name : 'error';
+}

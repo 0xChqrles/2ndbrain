@@ -71,7 +71,12 @@ risk R18, and the trigger is written down. R32 tracks the subscription-terms ris
 
 **In progress (M0):** on branch `m0/schema-gate` (PR #51): the schema subset (#5), the gate module (#6, D-119),
 spike S02 (#1, `docs/spikes/S02-subscription-proxy.md`) and the metering proxy (#7, D-122), verified end to end with
-the owner's subscription token. Next: `pao sim` and the synthetic world (#12), then orch (#8). Phone (D-120, D-121): conversations in the Claude app (Remote Control); notifications and approval cards in a private Telegram chat.
+the owner's subscription token. Next: `pao sim` and the synthetic world (#12), then orch (#8).
+
+**In progress (M1):** on branch `m1/gate-lifecycle-github-slack`: the approval lifecycle (#18, D-123),
+`github.issue.create` with reconcile (#19, D-124), `pao audit verify|head` (#20, D-125) and the read-only Slack
+connector with its app manifest (#45, D-126). Orch still has to call `invalidateByInbound` on new inbound events and
+`normalizeSlack` on Slack rows. Phone (D-120, D-121): conversations in the Claude app (Remote Control); notifications and approval cards in a private Telegram chat.
 
 0. **Spike S02 ($0, mock-based, like S01):** run Claude Code with a *placeholder* subscription token behind
    `ANTHROPIC_BASE_URL`. Record which endpoints it calls in OAuth mode and whether the proxy-side token swap works

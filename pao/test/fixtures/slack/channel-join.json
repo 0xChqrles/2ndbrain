@@ -1,0 +1,35 @@
+{
+  "envelope_id": "env-0007",
+  "type": "events_api",
+  "accepts_response_payload": false,
+  "retry_attempt": 0,
+  "retry_reason": "",
+  "payload": {
+    "token": "synthetic-verification-token",
+    "team_id": "T0SYNTH01",
+    "api_app_id": "A0SYNTH01",
+    "type": "event_callback",
+    "event_id": "Ev0SYNTH0007",
+    "event_time": 1796115600,
+    "event": {
+      "type": "message",
+      "subtype": "channel_join",
+      "channel": "C0RUNTIME1",
+      "channel_type": "channel",
+      "user": "U0SAM0001",
+      "text": "<@U0SAM0001> has joined the channel",
+      "ts": "1796115900.000700",
+      "event_ts": "1796115900.000700"
+    },
+    "authorizations": [
+      {
+        "enterprise_id": null,
+        "team_id": "T0SYNTH01",
+        "user_id": "U0OWNER01",
+        "is_bot": false,
+        "is_enterprise_install": false
+      }
+    ],
+    "is_ext_shared_channel": false
+  }
+}

@@ -60,12 +60,12 @@ export function firstRunConfig(cliVersion = '2.1.332'): Record<string, unknown> 
  * Creates `<root>/session-XXXXXX` with `.claude/.claude.json` pre-answered. The directory is world-writable so the
  * container's uid can write on Linux without `--user`; `root` itself is 0700, so no other host user reaches it.
  */
-export async function createSessionDir(root: string): Promise<string> {
+export async function createSessionDir(root: string, extra: Record<string, unknown> = {}): Promise<string> {
   await mkdir(root, { recursive: true, mode: 0o700 });
   await chmod(root, 0o700);
   const dir = await mkdtemp(join(root, 'session-'));
   await mkdir(join(dir, '.claude'));
-  await writeFile(join(dir, '.claude', '.claude.json'), `${JSON.stringify(firstRunConfig(), null, 2)}\n`);
+  await writeFile(join(dir, '.claude', '.claude.json'), `${JSON.stringify({ ...firstRunConfig(), ...extra }, null, 2)}\n`);
   for (const p of [dir, join(dir, '.claude')]) await chmod(p, 0o777);
   await chmod(join(dir, '.claude', '.claude.json'), 0o666);
   return dir;
@@ -211,7 +211,7 @@ export interface AttachInput {
    * (the only way Claude Code 2.1.332 enables Remote Control). `credentials`: the host path of the login's
    * `.credentials.json` (`sbrain lead login`).
    */
-  direct?: { credentials: string } | null;
+  direct?: { credentials: string; account?: Record<string, unknown> | null } | null;
   /** Keep the session directory (transcript, CLI config) after exit. */
   keep?: boolean;
   onExit?: AttachExitHook;
@@ -248,7 +248,8 @@ export async function attach(ports: AttachPorts, input: AttachInput): Promise<At
   let keepDir = input.keep === true;
   try {
     session = await ports.openSession();
-    sessionDir = await createSessionDir(input.workDir);
+    // Direct mode: Remote Control needs the login's account record (organization) in the global config (D-179).
+    sessionDir = await createSessionDir(input.workDir, input.direct?.account ? { oauthAccount: input.direct.account } : {});
     const claudeSessionId = randomUUID();
     const term = input.terminal ?? { term: process.env['TERM'] || 'xterm-256color',
       ...(process.env['COLORTERM'] ? { colorTerm: process.env['COLORTERM'] } : {}) };

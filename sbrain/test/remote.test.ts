@@ -25,7 +25,8 @@ describe('direct (Remote Control) launch', () => {
     expect(lp.childEnv).not.toHaveProperty('ANTHROPIC_BASE_URL');
     expect(lp.childEnv).not.toHaveProperty('ANTHROPIC_CUSTOM_HEADERS');
     expect(lp.childEnv['SBRAIN_SESSION_TOKEN']).toBe(SESSION_TOKEN);
-    expect(lp.childEnv['CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC']).toBe('1');
+    expect(lp.childEnv).not.toHaveProperty('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'); // Remote Control needs its flags
+    expect(lp.childEnv['DISABLE_TELEMETRY']).toBe('1');
     expect(lp.env).not.toHaveProperty('CLAUDE_CODE_OAUTH_TOKEN');
     const mounts = lp.argv.flatMap((a, i) => (lp.argv[i - 1] === '--mount' ? [a] : []));
     expect(mounts).toEqual(['type=bind,source=/s,target=/session', 'type=bind,source=/r,target=/repo,readonly',

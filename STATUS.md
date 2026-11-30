@@ -2,7 +2,7 @@
 
 _Last updated: 2026-11-30_
 
-## Phase: M0, M1 and M2 built (Remote Control for Leads, #4 and #43: built, waits on the owner's login and phone check) → next: M3 attention & mobile cockpit
+## Phase: M0, M1 and M2 built (Remote Control for Leads verified from the phone, #43) → next: M3 attention & mobile cockpit
 
 ### Done
 
@@ -96,8 +96,9 @@ end state, 7 bugs fixed (#73). Slack live delivery confirmed for DMs; the Telegr
 - **Leads on real repos** (#32): `sbrain project add 2ndbrain --repo 0xChqrles/2ndbrain`.
 - **Scenarios:** S-own and R4 run as replay scenarios (7/7 green). S-chat is covered by `test/chat.test.ts`,
   `test/recap.test.ts` and the live run; R5 by the contract test and the checkout's `.env` exclusion.
-- **Remote Control (#43): built but off.** Claude Code needs a full-scope login and a direct connection to Anthropic
-  for it, the owner said yes (Q16, D-179). What's left is the owner's one-time `sbrain lead login` and a phone check.
+- **Remote Control (#43): verified from the phone on 2026-12-01.** Run `sbrain lead login` once, then
+  `SBRAIN_LEAD_REMOTE_CONTROL=direct sbrain attach pl:<p> --remote-control`. These sessions run direct on the owner's
+  login, not through the metering proxy (Q16, D-179).
 
 **Run it:** `scripts/dev up`, `scripts/dev run sim say …`, `scripts/dev run trace <case>`, `scripts/dev run replay all`
 (README "Running it locally"). Real Slack/Telegram messages are stored and routed but cost no plan tokens until the

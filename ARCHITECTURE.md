@@ -1079,8 +1079,8 @@ scenario in CI with cassettes.
   `gate.approve.before_commit`, `gate.outbox.after_use_insert`, `gate.outbox.after_claim`, `gate.outbox.after_execute`,
   `gate.commitment.after_insert`); the cockpit (`cockpit.deliver.after_send`, `cockpit.approve.before_gate` and
   `.after_gate`). Points inside a transaction test that a crash there rolls everything back.
-- **The harness** (`sbrain/test/crash.test.ts`, in `pnpm test`; `pnpm test:crash` alone, `SBRAIN_SKIP_CRASH=1` to
-  skip; about 15 s on 4 cores): for every point, and for nth variants (other jobs, the bundle's second action, later
+- **The harness** (`sbrain/test/crash.test.ts`, in `pnpm test` as a second vitest run after the rest, so its child
+  processes don't load the in-process replays; `pnpm test:crash` alone, `SBRAIN_SKIP_CRASH=1` to skip; about 15 s): for every point, and for nth variants (other jobs, the bundle's second action, later
   outcomes) and S-stale follow-ups, a fresh database and `sbrain serve` as a **real child process**
   (`test/support/crash-child.ts`: `startServe` with the `main-flow` scenario's cassettes, the fixture Lead and a mock
   Telegram Bot API over HTTP). Alex's message is said with a duplicate delivery; the harness plays the owner (Approve

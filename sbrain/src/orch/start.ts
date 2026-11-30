@@ -3,6 +3,7 @@
 // syncCases, so a case follows its card (approved, executed, invalidated, expired) within a tick.
 
 import { z } from 'zod';
+import { closeAndNotify } from './threads.js';
 import type { OffsetClock } from '../core/clock.js';
 import { expireConsults } from '../gate/consult.js';
 import { expireApprovals, expirePending, reconcileStuck, runOutbox } from '../gate/gateway.js';
@@ -48,6 +49,8 @@ export function pipelineHandlers(deps: OrchDeps): Handlers {
       await proposeStage(deps, p.case_id, p.revision, p.writer_fallback);
     },
     notify: async (j) => { await notifyStage(deps, payload(z.object({ proposal_id: Uuid }), j).proposal_id); },
+    // An owner conversation with a Lead ended (sbrain chat, attach, a Remote Control session): captures → recap cards.
+    'thread.close': async (j) => { await closeAndNotify(deps, payload(z.object({ thread_id: Uuid }), j).thread_id); },
   };
 }
 

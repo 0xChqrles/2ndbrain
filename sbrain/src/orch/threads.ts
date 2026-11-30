@@ -14,6 +14,7 @@ import { sha256 } from '../core/hash.js';
 import type { Db, Sql, TxSql } from '../core/db.js';
 import { CaptureOutput, type Capture } from '../core/protocol.js';
 import { bulkConfirmable } from '../gate/claims.js';
+import { enqueue } from './jobs.js';
 import { DEFAULT_BUDGETS, quoteInText, runStep, type OrchDeps } from './support.js';
 
 export type Surface = 'chat' | 'attach' | 'remote';
@@ -130,6 +131,15 @@ export async function closeThread(deps: OrchDeps, threadId: string): Promise<Rec
     deps.log?.info('recap', { thread: threadId, captures: kept.length, dropped, bulk: bulk.length, own: own.length });
     return { recapId: r.id, captures: kept.length, dropped, notifications };
   });
+}
+
+/**
+ * A surface that has no step runner or cockpit (the `sbrain chat` and `attach` CLI processes) hands the close to
+ * serve: the `thread.close` job runs closeAndNotify there.
+ */
+export async function enqueueThreadClose(sql: Db, threadId: string): Promise<void> {
+  await sql`UPDATE threads SET closed_at = now() WHERE id = ${threadId} AND closed_at IS NULL`;
+  await enqueue(sql, 'thread.close', { thread_id: threadId }, { jobKey: `thread:${threadId}:close` });
 }
 
 /** Closes the thread, makes the recap and hands its cards to the notifier (the cockpit delivers them). */

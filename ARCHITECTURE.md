@@ -461,6 +461,21 @@ D: EDF is non-preemptive in v1 · D: no new deps in sched crate · P: RFC before
   `Confirm all` confirms decisions, preferences and questions whose origin is `owner`. **Excluded from every bulk confirm** (recap, brief, D-58): corrections, directives, and any claim of kind `procedure` or `learning` or with untrusted origin. Each needs its own tap showing an `external content` badge where relevant and its source quote. That fixes the intelligence proposal's fatal flaw, where a correction superseded a claim with no confirmation. A confirmed correction supersedes the old claim and auto-creates a retrieval regression case (§13.3).
 - **Directives and owner-card edits (L0 writes)** confirmed from the CLI take effect immediately. Confirmed from Telegram, they take effect **after 24 h** and are listed meanwhile in `sbrain status` and the System topic with `[cancel]`, so a Telegram takeover cannot silently plant a standing instruction (SEC-11).
 - **Open questions** captured in recaps and MissionReports are stored as `question` claims with `review_after` (default 7 days) and resurface in the brief's "Possibly forgotten" section (§11.5).
+- **As built (M2; D-176, D-177).**
+  - Mode cards: all eight are `system/modes/*.md` with prompt text. `src/core/modes.ts` parses the frontmatter (a YAML
+    flow subset, no YAML dependency) and `validateReply` checks `max_words`, `one_question_per_turn` (exactly one `?`
+    sentence outside code) and `adversarial.min_objections` (numbered or bulleted items under a line starting with
+    `Objections`). A failing reply is redone once with what failed.
+  - Captures come from a tool-less step `recap` (Sonnet, `system/agents/recap.md`) run when a thread closes, not from
+    the Lead's own output: it reads the numbered turns and returns `captures[]` with `{seq, quote}` spans. Orch drops a
+    capture whose quote isn't in its turn, and `claim_insert('orch:capture')` computes the origin from the turns
+    (§8.4).
+  - The recap card (orch's text, `recaps.rendered_hash`) lists the bulk-confirmable captures, with buttons
+    `Confirm all` / `Discard`. Every capture that needs its own tap (a correction, a directive, anything not in the
+    owner's own words) is a `⚠` line on the recap and a card of its own with `Confirm` / `Reject` and its quotes. Taps
+    are callback-only and bound to the card's hash (`v2:`/`v3:` callback data). `Discard` rejects the bulk lines only.
+    There is no separate `[Review]` button: the own-tap cards are the review. `sbrain memory confirm|reject` is the
+    CLI path.
 - **Teaching budget:** at most one unsolicited "worth understanding" aside per thread, collapsible. Educational content never interrupts outside threads.
 - **P1:** decision journal in `decide` mode (the owner's leaning is asked first; prediction, confidence and review date are recorded). **P3:** decision retros in the weekly brief, a cross-vendor critic with a `Dissent:` section, and a planted-flaw thinking-partner eval. The intelligence proposal's "dependency guard" nudge is dropped; the owner-value judge rated it preachy.
 - **Learner profile (P3, measurement, not nudging; D-78).** Socratic and explore sessions and recap cards may propose `learning` claims (`attrs: {topic, status: gap|exploring|understood}`, evidence quote, `review_after`), confirmed individually in the recap. Leads read in-scope learning claims in L2 to target the single aside and to offer a follow-up reading list via `research_request`. A dependency proxy is reported monthly: the share of `decide` sessions where the owner stated a leaning first, and how often that leaning matched the outcome in decision-journal retros.

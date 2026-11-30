@@ -17,7 +17,9 @@ import { decideClaim, l0Directives } from '../src/gate/claims.js';
 import type { GateDeps } from '../src/gate/gateway.js';
 import type { RecapInput } from '../src/orch/ports.js';
 import type { OrchDeps } from '../src/orch/support.js';
-import { appendMessage, closeAndNotify, closeThread, openThread, recapCardText } from '../src/orch/threads.js';
+import { drainJobs } from '../src/orch/jobs.js';
+import { pipelineHandlers } from '../src/orch/start.js';
+import { appendMessage, closeAndNotify, closeThread, enqueueThreadClose, openThread, recapCardText } from '../src/orch/threads.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 import { MOCK_TOKEN, TelegramBotMock } from './support/telegram-bot-mock.js';
 
@@ -178,6 +180,17 @@ describe.skipIf(!TEST_DB_URL)('recap cards (S-chat memory, mock Telegram, live d
     const empty = await chat([['owner', 'Thanks, that is all.']]);
     script = () => ({ v: 1, captures: [] });
     expect(await closeThread(deps, empty)).toMatchObject({ recapId: null, captures: 0 });
+  });
+
+  it('a CLI surface hands the close to serve: the thread.close job makes and delivers the recap once', async () => {
+    const t = await chat([['owner', 'We keep the Postgres advisory lock for serve.']]);
+    script = () => ({ v: 1, captures: [{ kind: 'decision', text: 'Keep the advisory lock for serve', quotes: [{ seq: 1, quote: 'keep the Postgres advisory lock' }] }] });
+    await enqueueThreadClose(db.sql, t);
+    await enqueueThreadClose(db.sql, t);
+    await drainJobs(db.sql, { handlers: pipelineHandlers(deps) });
+    expect(captured).toHaveLength(1);
+    expect(cards()).toHaveLength(1);
+    await expect(appendMessage(db.sql, t, { author: 'owner', text: 'late' })).rejects.toThrow(/closed/);
   });
 
   it('a single-claim card refuses a stale hash and a decided claim; the card text is deterministic', async () => {

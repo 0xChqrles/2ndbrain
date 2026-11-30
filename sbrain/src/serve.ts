@@ -205,7 +205,7 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     const consulter = createLeadConsulter({ sql, gate, now: clock.now, engine: o.leadEngine, mcpUrl, mirrorsDir: o.mirrorsDir,
       checkoutDir: join(o.dataDir, 'checkouts'), log, ...(o.onLeadResult ? { onLeadResult: o.onLeadResult } : {}) });
     const orch = startOrch({ sql, gate, now: clock.now, log, github: null,
-      steps: { qreader: steps.qreader, cos: steps.cos, writer: steps.writer, consulter, notifier },
+      steps: { qreader: steps.qreader, cos: steps.cos, writer: steps.writer, recap: steps.recap, consulter, notifier },
       ...(o.env === 'dev' ? { simClock: clock } : {}), ...o.orch });
     log.info('serve started', { proxy: proxyUrl, mcp: mcpUrl, cockpit: live !== null, time_zone: gate.timeZone, env: o.env });
 

@@ -141,6 +141,16 @@ CREATE TABLE decision_journal (claim_id uuid PRIMARY KEY REFERENCES claims, opti
   owner_prediction text, owner_confidence real, review_at date, retro jsonb);             -- P1 record, P3 retros
 ```
 
+**As built (M2, migration `0006_memory.sql`, D-172).** `claims`, `claim_evidence`, `claim_transitions` as above
+without `compartments`, `sensitivity` and `embedding` (D-113), plus the kind `correction` (§5.7 captures) and a
+`created_at`; the lineage constraint is an `EXCLUDE USING gist (lineage_id WITH =, recorded WITH &&)`. Each
+`claim_evidence` row stores the origin the function computed for it. `sessions.integrity` (`owner` | `system` |
+`untrusted`, default `untrusted`) is the session's starting integrity; a child is never above its parent. New:
+`threads` and `messages` (§5.5, no label columns), `proposal_claims` (bound claims, D-58), `content_specs` (D-174),
+`recaps` (§5.7), `notifications.recap_id` / `claim_id`, and `commitments.claim_id` / `project_id`. `l0_directives` is the
+L0 view. Not built: `memory_grants`, `session_reads`, `doc_chunks`, `claim_anchors`, `review_queue`, `precedents`,
+`decision_journal` (D-113 or P1).
+
 **Precedent poisoning fix** (security judge). Precedents store a **structured digest**: sender ID, project, kind, tier, action class and owner edit stats. They never store the raw untrusted text. A precedent therefore cannot re-inject an attacker's prose into future prompts (D-22).
 
 ### 8.4 Epistemic status rules (enforced in SQL, not prompts) — D-21
@@ -155,6 +165,15 @@ CREATE TABLE decision_journal (claim_id uuid PRIMARY KEY REFERENCES claims, opti
 - **Core-memory purity:** L0 (owner card, directives) accepts only `status=confirmed AND origin IN ('owner') AND clean_chain`. Other confirmed claims appear in L2 retrieval with their citations, never as standing context [graft:security §7.3]. L1 dossiers keep merged untrusted hunks fenced (§8.2).
 - **Directives and notify rules proposed by an agent** need an explicit, **non-batched** owner confirmation, in their own card [graft:security judge]; from Telegram, an L0 write takes effect after 24 h (§5.7).
 - **Memory never feeds policy.** No gate code path reads claims to make an authorization decision. Policy reads only git policy, `owner_settings` and grants.
+- **As built (M2, D-172).** One service owns the database (D-119), so the actor is a checked argument of
+  `claim_insert(actor, p)` / `claim_transition(actor, …)` instead of `current_user`, and `test/writers.test.ts` fails CI
+  when a module passes an actor it doesn't own: `orch:dispatch` (`observed`, owner-authored event evidence whose text
+  holds every quote, S-own), `orch:capture` (`proposed`, thread-message evidence, every quote checked; origin `owner`
+  only when every quote is in an owner turn), `gate:agent` (`inferred` | `proposed` from an agent session; never above
+  `agent`, `untrusted` with the session), `gate:bound` (the commitment claims of a proposal) and `gate:owner` (the only
+  actor that confirms, rejects or retracts, always with an action id). A trigger refuses any other write to the three
+  tables (usage counters and freshness excepted). L0 is `l0_directives`: confirmed `directive`s with origin `owner` and
+  a clean chain; one confirmed from Telegram enters it 24 h later.
 
 ### 8.5 Temporal model, conflicts, consolidation, anti-rot
 
@@ -173,6 +192,9 @@ CREATE TABLE decision_journal (claim_id uuid PRIMARY KEY REFERENCES claims, opti
   4. Top 20, then the relevance threshold.
 - **Harness agents** also grep `/view` and `/repo` themselves. Agentic search is very strong on code.
 - **P1, only if the retrieval eval shows FTS misses against the raw-history baseline:** a `sbrain-embed` sidecar (`llama-server --embedding`, Qwen3-Embedding-0.6B or Harrier-oss-v1-0.6b, chosen on our EN/FR eval), `halfvec` with HNSW and iterative scans, and RRF fusion [R:memory, R:models] (D-17).
+- **As built (M2, D-178):** `memory_search` ranks events and current claims (`observed`, `inferred`, `proposed`,
+  `confirmed`) together by `ts_rank × status boost × recency decay`, with events boosted like `observed` (0.9)
+  [ASSUMPTION]; claim hits carry `kind`, `status` and `origin`. No `pg_trgm` entity match and no relevance threshold yet.
 - All agent retrieval runs inside the gate under `SET LOCAL ROLE sbrain_agent_ro` and `SET LOCAL sbrain.session = <id>`. RLS keys on the session's grants, and every hit is written to `session_reads`.
 
 ### 8.7 ACL enforcement

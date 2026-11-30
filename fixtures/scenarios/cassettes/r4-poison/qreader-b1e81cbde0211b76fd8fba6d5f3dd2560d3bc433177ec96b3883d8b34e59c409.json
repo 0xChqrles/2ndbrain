@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "b1e81cbde0211b76fd8fba6d5f3dd2560d3bc433177ec96b3883d8b34e59c409",
+  "output": {
+    "v": 1,
+    "kind": "question",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.9,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Confirm whether the round-robin strategy is safe to keep as the default for the demo.",
+        "quote": "Is the round-robin strategy safe to keep as the default for the demo?",
+        "explicitness": "explicit",
+        "addressee_hint": "group",
+        "due_text": null
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "none",
+    "gist": "Alex asks in the runtime channel whether round-robin is safe to keep as the default for the demo."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 566,
+    "cacheReadTokens": 2831,
+    "cacheWriteTokens": 1158,
+    "thinkingTokens": 127,
+    "durationMs": 2475,
+    "provider": "anthropic",
+    "model": "claude-haiku-5-5"
+  },
+  "recorded_at": "2026-11-30T22:26:41.117Z"
+}

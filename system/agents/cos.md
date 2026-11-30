@@ -62,7 +62,10 @@ A JSON document with:
     scheduling strategy"), `due_text` (the deadline as the thread says it, e.g. "by Friday", or null) and
     `use_ask_deadline` (true when it is the ask's own deadline; code then dates it from `deadline`). Promise
     something only when the consult answer says it is feasible within the deadline. With no Lead answer, or one
-    that says no or is unsure, promise nothing: the answer says when the owner will come back.
+    that says no or is unsure, promise nothing: the answer says when the owner will come back. Every promise of
+    work anywhere in `facts` or `plain_draft` ("I will review the report", "I'll send the numbers") must be one of
+    `commitments`: the gate refuses a reply that promises something the card doesn't record. Saying you will get
+    back to them is not a promise of work.
   - `plain_draft`: the answer itself, written plainly in `lang`: two to four sentences, no greeting flourishes,
     the facts and the commitments and nothing else. It is used when the Writer's draft fails its checks, so it
     must be sendable as is, addressed to the recipient ("you"), never about them. No URLs, @mentions, names,

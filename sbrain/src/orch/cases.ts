@@ -350,8 +350,19 @@ export async function proposeStage(deps: OrchDeps, caseId: string, revision: num
 
   const session = await openCosSession(deps, c);
   try {
-    const res = await propose(sql, deps.gate, { sessionId: session, caseId, what: cardLine(cos.what), why,
-      recommend: cardLine(cos.recommend), actions: await buildBundle(deps, c, cos, text) });
+    // The gate checks the text against the spec ∪ thread (D-38 b). A Writer draft it refuses falls back to the CoS's
+    // plain draft once, and the card says so; a refused plain draft fails the proposal (§15.1 step 7).
+    const thread = await threadMessages(sql, c.thread_key, { limit: 20 });
+    const [to] = c.sender_id === null ? [] : await sql<{ name: string }[]>`SELECT name FROM entities WHERE id = ${c.sender_id}`;
+    const content = { spec: cos.content_spec, thread: thread.map((m) => ({ text: m.text, author: m.author })),
+      recipient: to?.name ?? null, ...(await draftCheckAllowance(deps, c, cos.content_spec)) };
+    const attempt = async (body: string, why: string) => propose(sql, deps.gate, { sessionId: session, caseId, what: cardLine(cos.what),
+      why, recommend: cardLine(cos.recommend), actions: await buildBundle(deps, c, cos, body), content });
+    let res = await attempt(text, why);
+    if (!res.ok && written !== null && res.reason === 'containment:text') {
+      deps.log?.warn('writer draft refused at the sink', { case: caseId, revision });
+      res = await attempt(cos.content_spec.plain_draft, cardLine(`${cos.why} (${[...notes, 'Writer draft refused: CoS draft'].join('; ')})`));
+    }
     if (!res.ok) {
       deps.log?.warn('proposal refused', { case: caseId, revision, reason: res.reason, denied: res.denied.length });
       await transitionCase(sql, caseId, ['drafting'], 'failed', 'orch:propose', { revision });

@@ -1,0 +1,22 @@
+{
+  "v": 1,
+  "agent": "writer",
+  "route": "writer",
+  "key": "ec53253dae85b873f96c687a877374d93a358a40c1a49efa66dd2a1877e6899d",
+  "output": {
+    "v": 1,
+    "text": "Alex, round-robin is safe to keep for the demo. It is one of the two built-in strategies, covered by tests, and nothing on the roadmap changes it before the demo (each tenant gets one job in turn, FIFO within a tenant). Note that there is no performance benchmark yet for any strategy."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 1093,
+    "outputTokens": 81,
+    "cacheReadTokens": 0,
+    "cacheWriteTokens": 0,
+    "thinkingTokens": 0,
+    "durationMs": 802,
+    "provider": "google",
+    "model": "gemini-3.5-flash-lite"
+  },
+  "recorded_at": "2026-11-30T22:26:33.687Z"
+}

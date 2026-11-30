@@ -149,7 +149,7 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     const [row] = await sql<{ offset_ms: string }[]>`SELECT offset_ms::text FROM sim_clock WHERE id`;
     clock.setOffset(Number(row?.offset_ms ?? 0));
   }
-  const gate: GateDeps = { registry: gateRegistry(), timeZone: o.timeZone ?? tzRow?.tz ?? 'UTC', haltSentinel: o.haltSentinel,
+  const gate: GateDeps = { registry: gateRegistry(), containment: 'require', timeZone: o.timeZone ?? tzRow?.tz ?? 'UTC', haltSentinel: o.haltSentinel,
     now: clock.now };
   const lock = await acquireServeLock(sql, o.lockWaitMs ?? 15_000);
   const unlock = async (): Promise<void> => {

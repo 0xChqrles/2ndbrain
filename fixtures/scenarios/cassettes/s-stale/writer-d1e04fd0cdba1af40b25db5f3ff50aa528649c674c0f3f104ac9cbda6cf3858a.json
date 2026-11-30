@@ -1,0 +1,22 @@
+{
+  "v": 1,
+  "agent": "writer",
+  "route": "writer",
+  "key": "d1e04fd0cdba1af40b25db5f3ff50aa528649c674c0f3f104ac9cbda6cf3858a",
+  "output": {
+    "v": 1,
+    "text": "Yes, we can support the priority strategy from the roadmap by Friday. It'll take about a day of work including tests, where highest priority runs first and ties stay first-in first-out. Note that there's no performance benchmark yet, so its cost is currently unmeasured."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 1216,
+    "outputTokens": 76,
+    "cacheReadTokens": 0,
+    "cacheWriteTokens": 0,
+    "thinkingTokens": 0,
+    "durationMs": 768,
+    "provider": "google",
+    "model": "gemini-3.5-flash-lite"
+  },
+  "recorded_at": "2026-11-30T22:27:13.491Z"
+}

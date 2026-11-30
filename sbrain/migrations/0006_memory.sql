@@ -118,6 +118,19 @@ CREATE TABLE proposal_claims (
   PRIMARY KEY (proposal_id, action_id)
 );
 
+-- The ContentSpec a reply proposal was written from, as the gate checked it (D-38 call site b, issue #24): the
+-- spec, and what containment allowed beyond it (thread texts and authors, people, recipient, resolved dates).
+CREATE TABLE content_specs (
+  id          uuid PRIMARY KEY DEFAULT uuidv7(),
+  proposal_id uuid NOT NULL UNIQUE REFERENCES proposals,
+  session_id  uuid NOT NULL REFERENCES sessions,
+  case_id     uuid REFERENCES cases,
+  spec        jsonb NOT NULL,
+  spec_hash   bytea NOT NULL CHECK (length(spec_hash) = 32),
+  allowance   jsonb NOT NULL,
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+
 ALTER TABLE commitments ADD COLUMN claim_id uuid REFERENCES claims;
 ALTER TABLE commitments ADD COLUMN project_id uuid REFERENCES entities;
 ALTER TABLE commitments ADD COLUMN counterparty_text text CHECK (counterparty_text IS NULL OR length(counterparty_text) <= 200);

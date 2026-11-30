@@ -105,7 +105,16 @@ const Expect = z.strictObject({
     no_match: z.array(Pattern).optional() }).optional(),
   /** commitments rows: their count, and each due_at (ISO or null), oldest first. */
   commitments: z.strictObject({ count: z.number().int().nonnegative(), due: z.array(Iso.nullable()).optional(),
-    side: z.enum(['me', 'them']).optional() }).optional(),
+    side: z.enum(['me', 'them']).optional(),
+    /** Each row's follow-up time (ISO or null), oldest first: an undated owner commitment is followed up (S-own). */
+    followup: z.array(Iso.nullable()).optional(),
+    /** Each row's linked claim as `<status>/<origin>` (or null), oldest first (D-58, S-own). */
+    claim: z.array(z.string().max(40).nullable()).optional() }).optional(),
+  /** Current claims (MEMORY.md §8.4): how many, and how many per `<kind>/<status>/<origin>/<clean|unclean>` (listed keys only). */
+  claims: z.strictObject({ count: z.number().int().nonnegative().optional(),
+    by: z.record(z.string(), z.number().int().nonnegative()).optional() }).optional(),
+  /** Directives in standing context (L0): confirmed, owner-origin, clean only. */
+  l0: z.number().int().nonnegative().optional(),
   approvals: z.number().int().nonnegative().optional(),
   /** Rows in the ledger. Checked in cassette mode only: 0 there means no model was called live. */
   ledger_rows: z.number().int().nonnegative().optional(),

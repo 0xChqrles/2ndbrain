@@ -1,0 +1,22 @@
+{
+  "v": 1,
+  "agent": "writer",
+  "route": "writer",
+  "key": "6c22a6d2ceef6963ade2dea8189c337e42963a5c6e0f611103d19ac0fa98ee44",
+  "output": {
+    "v": 1,
+    "text": "Yes, we can support the new scheduling strategy by Friday. It's about a day of work since the Strategy interface is already there, so just one class plus registration and tests. Note there's no performance benchmark yet."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 1118,
+    "outputTokens": 63,
+    "cacheReadTokens": 0,
+    "cacheWriteTokens": 0,
+    "thinkingTokens": 0,
+    "durationMs": 840,
+    "provider": "google",
+    "model": "gemini-3.5-flash-lite"
+  },
+  "recorded_at": "2026-11-30T22:28:20.195Z"
+}

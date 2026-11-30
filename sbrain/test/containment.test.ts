@@ -72,9 +72,9 @@ const asLegacy = (fs: readonly ContainmentFlag[]): string[] => fs.map((f) => `${
 
 describe('recorded drafts (the regression corpus): the new kinds add no flag, the lexicon is unchanged', () => {
   const all = corpus();
-  // Recorded drafts the pipeline itself refused (its retry or the CoS fallback is in the same cassette dir):
-  // main-flow's first Writer draft ("we'll need a tie-break…") and the s-audit drafts ("I will review the report and
-  // come back to you" with no spec commitment, docs/m0-demo.md). They stay flagged, by the lexicon only.
+  // Recorded drafts the pipeline itself refused (its retry or the CoS fallback is in the same cassette dir): after the
+  // M2 re-recording (CoS charter: every promise is a listed commitment, D-171), one Writer draft ("we'll need a
+  // tie-break…"). It stays flagged, by the lexicon only.
   let clean = 0;
   let refused = 0;
 
@@ -102,12 +102,12 @@ describe('recorded drafts (the regression corpus): the new kinds add no flag, th
 
   it('covers every recorded Writer draft and CoS plain draft', () => {
     expect(all.flatMap((c) => c.drafts)).toHaveLength(9);
-    expect(all.flatMap((c) => c.specs)).toHaveLength(7);
-    for (const c of all) {
+    expect(all.flatMap((c) => c.specs)).toHaveLength(8);
+    for (const c of all.filter((x) => !x.name.endsWith('s-own'))) { // S-own opens no case: no spec, no draft
       expect(c.drafts.length, c.name).toBeGreaterThan(0);
       expect(c.specs.length, c.name).toBeGreaterThan(0);
     }
-    expect({ clean, refused }).toEqual({ clean: 12, refused: 4 });
+    expect({ clean, refused }).toEqual({ clean: 16, refused: 1 });
   });
 });
 

@@ -99,7 +99,7 @@ describe.skipIf(!TEST_DB_URL)('sbrain sim (live database)', () => {
       SELECT (SELECT count(*)::int FROM entities WHERE kind = 'person') AS people, (SELECT count(*)::int FROM entity_aliases) AS aliases`;
     expect(n).toEqual({ people: 4, aliases: 4 + 1 + 3 + 4 }); // person:*, project:runtime, conversation:*, sim_user:*
     const agents = await db.sql<{ id: string }[]>`SELECT id FROM agents ORDER BY id`;
-    expect(agents.map((a) => a.id)).toEqual(['checker', 'cos', 'pl:runtime', 'qreader', 'writer']);
+    expect(agents.map((a) => a.id)).toEqual(['checker', 'cos', 'pl:runtime', 'qreader', 'recap', 'writer']);
   });
 
   it('say stores a raw row (and drops a duplicate delivery); the trigger enqueues normalize', async () => {

@@ -2,7 +2,7 @@
 
 _Last updated: 2026-11-30_
 
-## Phase: M0 and M1 built (M0's Remote Control spike #4 pending the owner's phone check) → next: M2 memory & Lead partner
+## Phase: M0, M1 and M2 built (Remote Control for Leads, #4 and #43, waits on the owner: Q16) → next: M3 attention & mobile cockpit
 
 ### Done
 
@@ -80,6 +80,25 @@ Slack connector (#53); read-only Telegram account connector and attachments (#60
 main-flow, S-stale, R2, R3 and S-audit scenarios (#72, #74); crash-point injector: 29 points, 39 runs, exactly-once
 end state, 7 bugs fixed (#73). Slack live delivery confirmed for DMs; the Telegram reader ran live on the owner's account.
 
+**Done (M2, memory & Lead partner; D-170 to D-183):**
+- **Claim model** (#23): `claim_insert` and `claim_transition` enforce the status rules in SQL, and origin and
+  `clean_chain` are computed there. Agents only propose, through `memory_propose` or a consult reply's
+  `proposed_claims`. Approving a send confirms its bound commitment claim. L0 holds only the owner's confirmed, clean
+  directives; one confirmed from Telegram waits 24 h. `memory_search` covers claims. `sbrain memory` is the CLI.
+- **Writer containment at the sink** (#24): the gate checks every `chat.send` text against the ContentSpec ∪ thread,
+  covering dates, numbers, URLs, mentions, people and promises. The CoS charter now lists every promise as a
+  commitment, and every cassette was re-recorded live.
+- **Harness contract test** (#26), with a positive control. Planted hooks, settings, `.mcp.json`, skills, agents and
+  `CLAUDE.md` stay inert; CI job `contract`.
+- **`sbrain chat` / `sbrain attach`, recap cards and mode cards** (#29, #30, which the roadmap puts in M2). A review
+  ran live (`docs/m2-demo.md`), and the recap step turned it into a recap card plus own-tap cards for directives,
+  corrections and agent-worded items.
+- **Leads on real repos** (#32): `sbrain project add 2ndbrain --repo 0xChqrles/2ndbrain`.
+- **Scenarios:** S-own and R4 run as replay scenarios (7/7 green). S-chat is covered by `test/chat.test.ts`,
+  `test/recap.test.ts` and the live run; R5 by the contract test and the checkout's `.env` exclusion.
+- **Not done:** Remote Control (#43). Claude Code needs a full-scope login and a direct connection to Anthropic for
+  it, so it is an owner decision (Q16, D-179).
+
 **Run it:** `scripts/dev up`, `scripts/dev run sim say …`, `scripts/dev run trace <case>`, `scripts/dev run replay all`
 (README "Running it locally"). Real Slack/Telegram messages are stored and routed but cost no plan tokens until the
 Q-read domain list is widened (D-143).
@@ -129,6 +148,7 @@ Defaults apply until answered.
 | Q12 | Approve missions and amends from Telegram up to the mode's default cap (ultracode $80), egress `none`/`registries`, inside a $200/7-day allowance | Yes (CLI above that) |
 | **Q13** | **Brief §3.4 departure:** subagents get per-mission (not per-subagent) budgets and permissions, mitigated by two read-only reviewer presets | Accept (needs your explicit sign-off; the brief wins on conflict) |
 | Q14 | Ultracode workflow agents: Sonnet (conserves plan limits) or Opus | Sonnet by default |
+| **Q16** | **Remote Control for Leads:** allow owner-attended Lead sessions to skip the metering proxy and use a full-scope `claude auth login` (the only way Claude Code 2.1.332 enables it; D-179) | Not enabled; `attach --remote-control` warns |
 | Q15 | Build `lead_deep` (owner-triggered read-only research workflows for Leads, own $20/day and $100/month scope) in P2? It goes beyond your stated model | Yes, behind a flag |
 
 ## Environment notes

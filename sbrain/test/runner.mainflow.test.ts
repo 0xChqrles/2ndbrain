@@ -83,7 +83,9 @@ describe('main flow steps through the orch ports (cassettes)', () => {
     expect(cos.issue).not.toBeNull();
     expect(checkDraft(spec.plain_draft, spec, INPUTS.cos.thread)).toEqual([]);
 
-    const draft = await steps.writer.draft({ caseId: INPUTS.cos.caseId, revision: 0, spec, thread: INPUTS.cos.thread }, auth);
+    const draft = await steps.writer.draft({ caseId: INPUTS.cos.caseId, revision: 0, spec, thread: INPUTS.cos.thread,
+      recipient: { name: INPUTS.cos.sender.name } }, auth);
+    expect(draft.text).not.toMatch(/\b(needs?|asks?|wants?|tell|let) Alex\b|\bAlex (needs|should|wants|has|is|asked|to confirm)\b/i);
     expect(draft.v).toBe(1);
     expect(checkDraft(draft.text, spec, INPUTS.cos.thread)).toEqual([]);
 

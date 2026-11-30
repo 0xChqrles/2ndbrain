@@ -9,7 +9,7 @@ overwrites owner settings that are already set.
 | `world.json` | the owner (`me`), project `runtime` (Lead `pl:runtime`, repo `test-org/runtime-synth`, stakeholder Alex), people Alex (PM, stakeholder), Sam (engineer), Bob (external auditor), the agents rows, and the recipients the owner has already addressed |
 | `routing.json` | conversations (`sim:runtime` → project runtime, `sim:general` → none, `sim:runtime-audit-intro` group → runtime) with their members, and sender identities → people (`sim_user:alex` → Alex). Unknown senders become `unverified` people when routed |
 | `owner-settings.json` | time zone Europe/Paris, decision windows 09:30 / 13:30 / 17:30, no interrupt senders, mode normal |
-| `scenarios/*.json` | the `sim say` steps of the main flow, S-stale and the S-audit analog (D-129), with what they must produce. `$main` / `$1` name the thread of an earlier step |
+| `scenarios/*.json` | the `sim say` steps of the main flow, S-stale and the S-audit analog (D-129), with what they must produce. `$main` / `$1` name the thread of an earlier step. The runnable acceptance scenarios (with taps, clock moves and checks) are `../../scenarios/*.json` (`sbrain replay`) |
 | `files/` | files attached by scenarios (`sim say --file`) |
 
 Routing lives on entities, not in a table: a conversation is a `channel` entity reached by the alias

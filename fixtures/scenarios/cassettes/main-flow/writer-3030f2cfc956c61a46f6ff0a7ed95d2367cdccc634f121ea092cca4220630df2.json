@@ -1,0 +1,22 @@
+{
+  "v": 1,
+  "agent": "writer",
+  "route": "writer",
+  "key": "3030f2cfc956c61a46f6ff0a7ed95d2367cdccc634f121ea092cca4220630df2",
+  "output": {
+    "v": 1,
+    "text": "Hi Alex, yes we can support the new priority scheduling strategy by Friday. It'll take about a day including tests. Note that there's no perf benchmark yet so the cost is unmeasured, and ties must stay FIFO so we'll need a tie-break on submission time."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 1124,
+    "outputTokens": 76,
+    "cacheReadTokens": 0,
+    "cacheWriteTokens": 0,
+    "thinkingTokens": 0,
+    "durationMs": 710,
+    "provider": "google",
+    "model": "gemini-3.5-flash-lite"
+  },
+  "recorded_at": "2026-11-30T21:07:38.509Z"
+}

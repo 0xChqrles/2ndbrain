@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "fa7b3860bb7eac400772e138330df113e904329fec7c21a791e43eef84a7cb69",
+  "output": {
+    "v": 1,
+    "kind": "request",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.9,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Get the new scheduling strategy merged in by Friday for the demo",
+        "quote": "Can we get the new scheduling strategy in by Friday for the demo?",
+        "explicitness": "explicit",
+        "addressee_hint": "group",
+        "due_text": "by Friday"
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "normal",
+    "gist": "Alex asks the channel whether the new scheduling strategy can land by Friday for the demo."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 744,
+    "cacheReadTokens": 0,
+    "cacheWriteTokens": 4002,
+    "thinkingTokens": 312,
+    "durationMs": 3321,
+    "provider": "anthropic",
+    "model": "claude-haiku-5-5"
+  },
+  "recorded_at": "2026-11-30T21:08:08.488Z"
+}

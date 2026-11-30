@@ -21,6 +21,8 @@ export interface StyleHints {
 
 export interface WriterStepInput {
   spec: ContentSpec;
+  /** Who the message goes to (the asker), so the draft speaks to them ("you"), not about them. */
+  recipient: { name: string | null } | null;
   style: StyleHints;
   /** The thread being answered, oldest first. */
   thread: readonly ThreadMessage[];
@@ -35,6 +37,7 @@ export function writerStep(input: WriterStepInput, system: string = loadCharter(
 export interface DraftRequest {
   spec: ContentSpec;
   thread: readonly ThreadMessage[];
+  recipient?: { name: string | null } | null;
   style?: StyleHints;
   /** Charter override (tests, deploy-owned system dir). */
   system?: string;
@@ -78,7 +81,7 @@ export async function writeChecked(engine: StepEngine, req: DraftRequest, auth: 
   const style = req.style ?? { hints: [], exemplars: [] };
   let feedback: string | null = null;
   for (let i = 0; i < 2; i++) {
-    const input: WriterStepInput = { spec: req.spec, style, thread: req.thread, feedback };
+    const input: WriterStepInput = { spec: req.spec, recipient: req.recipient ?? null, style, thread: req.thread, feedback };
     const r = await engine.run(req.system === undefined ? writerStep(input) : writerStep(input, req.system), auth);
     if (r.usage) usage.push(r.usage);
     const flags = checkDraft(r.output.text, req.spec, req.thread);

@@ -1,0 +1,201 @@
+// Replay scenarios (ARCHITECTURE.md §13.2 "Replay harness"; issue #16; D-158). One JSON document per
+// scenario under fixtures/scenarios/: a header (what it covers, the start time, the scripted Lead) and an ordered list
+// of steps. The steps drive the real `serve` composition the way the world and the owner would (sim messages,
+// duplicates, clock moves, the outbox held or running, Telegram taps and owner messages, halts), and `expect` steps
+// check the database and the mock Telegram chat at named points. See fixtures/scenarios/README.md for the format.
+
+import { readdirSync, readFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { z } from 'zod';
+import { parseOffset } from '../../core/clock.js';
+
+/** The repo's fixtures/ directory (src/cli/replay and dist/cli/replay sit at the same depth). */
+export const FIXTURES_DIR = fileURLToPath(new URL('../../../../fixtures/', import.meta.url));
+export const SCENARIOS_DIR = join(FIXTURES_DIR, 'scenarios');
+
+const Name = z.string().regex(/^[a-z][a-z0-9_-]{0,39}$/);
+const Offset = z.string().refine((s) => parseOffset(s) !== null, 'a signed duration like +3h, -30m, +90s');
+/** A regular expression source, matched case-insensitively. */
+const Pattern = z.string().min(1).refine((s) => {
+  try {
+    new RegExp(s, 'i');
+    return true;
+  } catch {
+    return false;
+  }
+}, 'not a regular expression');
+const Iso = z.iso.datetime({ offset: true });
+
+const Say = z.strictObject({
+  /** Names this message, so later steps can say `"thread": "main"` or `"case": "main"`. */
+  name: Name.optional(),
+  as: z.string().min(1),
+  channel: z.string().min(1),
+  type: z.enum(['channel', 'group', 'im']).optional(),
+  /** The name of an earlier message: this one replies in its thread. */
+  thread: Name.optional(),
+  text: z.string().min(1).max(8000),
+  /** Also deliver it a second time (a duplicate delivery; the raw UNIQUE key must drop it). */
+  dup: z.boolean().optional(),
+  forwarded_from: z.string().min(1).max(100).optional(),
+  /** Files to attach, relative to fixtures/. */
+  files: z.array(z.string().min(1)).max(10).optional(),
+});
+
+const Tap = z.strictObject({
+  /** The case opened by this named message; the tap goes to its latest delivered card. */
+  case: Name,
+  button: z.enum(['approve', 'reject', 'not_needed']),
+  /** The cockpit's answer to the tap (answerCallbackQuery text) must match. */
+  answer: Pattern.optional(),
+});
+
+const OwnerMessage = z.strictObject({
+  /** What the owner types in the private chat with the bot. */
+  text: z.string().min(1).max(4000),
+  /** Sent as a Telegram reply to the latest card of this case. */
+  reply_to_case: Name.optional(),
+});
+
+const CaseCheck = z.strictObject({
+  of: Name,
+  state: z.string().optional(),
+  revision: z.number().int().nonnegative().optional(),
+  consult_status: z.enum(['none', 'pending', 'answered', 'timed_out']).optional(),
+  deadline: Iso.nullable().optional(),
+  respond_by: Iso.nullable().optional(),
+});
+
+const ProposalCheck = z.strictObject({
+  of: Name,
+  /** Every proposal of the case, oldest first. */
+  statuses: z.array(z.string()).optional(),
+  /** The latest proposal: */
+  status: z.string().optional(),
+  actions: z.array(z.string()).optional(),
+  /** Patterns on the chat.send text of the latest proposal. */
+  text_match: z.array(Pattern).optional(),
+  text_no_match: z.array(Pattern).optional(),
+  /** Patterns on the card lines (what/why/recommend) of the latest proposal. */
+  card_match: z.array(Pattern).optional(),
+});
+
+const Expect = z.strictObject({
+  /** Shown in the report. */
+  name: z.string().min(1).max(80),
+  cases: z.number().int().nonnegative().optional(),
+  case: z.union([CaseCheck, z.array(CaseCheck)]).optional(),
+  proposal: z.union([ProposalCheck, z.array(ProposalCheck)]).optional(),
+  /** The Q-read result of a named message. */
+  qread: z.strictObject({
+    of: Name,
+    kind: z.string().optional(),
+    /** Per ask, in order: case | brief | none. */
+    triage: z.array(z.string()).optional(),
+    reason: z.array(z.string()).optional(),
+    claimed_urgency: z.string().optional(),
+  }).optional(),
+  /** The normalized event of a named message. */
+  event: z.strictObject({ of: Name, badges: z.array(z.string()).optional(), attachments: z.number().int().optional() }).optional(),
+  /** Tiers of every notification, oldest first. */
+  tiers: z.array(z.enum(['interrupt', 'decide', 'brief', 'silent'])).optional(),
+  /** sim_outbox: what the sim chat.send executor sent. */
+  outbox: z.strictObject({ count: z.number().int().nonnegative(), match: z.array(Pattern).optional(),
+    no_match: z.array(Pattern).optional() }).optional(),
+  /** commitments rows: their count, and each due_at (ISO or null), oldest first. */
+  commitments: z.strictObject({ count: z.number().int().nonnegative(), due: z.array(Iso.nullable()).optional(),
+    side: z.enum(['me', 'them']).optional() }).optional(),
+  approvals: z.number().int().nonnegative().optional(),
+  /** Rows in the ledger. Checked in cassette mode only: 0 there means no model was called live. */
+  ledger_rows: z.number().int().nonnegative().optional(),
+  /** Sessions still open (closed_at null). */
+  open_sessions: z.number().int().nonnegative().optional(),
+  /** audit_verify() finds no break. */
+  audit_valid: z.boolean().optional(),
+  /** Cards delivered to Telegram (sendMessage calls that carry buttons). */
+  cards: z.number().int().nonnegative().optional(),
+  /** Patterns the bot's plain replies to the owner (no buttons) must contain, in any of them. */
+  bot_replies_match: z.array(Pattern).optional(),
+  /** Patterns the cards' edited texts (the outcome a decision leaves on the card) must contain, in any of them. */
+  card_edits_match: z.array(Pattern).optional(),
+  /** An owner setting's value. */
+  owner_setting: z.record(z.string(), z.unknown()).optional(),
+  halted: z.boolean().optional(),
+});
+
+export const Step = z.union([
+  z.strictObject({ say: Say }),
+  /** Move the system clock (and the scenario's message time), then run one expiry sweep. */
+  z.strictObject({ clock: Offset }),
+  /** `pause` holds the outbox (approved actions don't execute); `resume` lets it run again. */
+  z.strictObject({ outbox: z.enum(['pause', 'resume']) }),
+  z.strictObject({ tap: Tap }),
+  z.strictObject({ owner: OwnerMessage }),
+  /** `/halt` from the owner's Telegram chat (sentinel, flag, revoked approvals). */
+  z.strictObject({ halt: z.strictObject({ reason: z.string().max(200).optional() }) }),
+  /** `sbrain resume --confirm` (CLI). */
+  z.strictObject({ resume: z.strictObject({}) }),
+  z.strictObject({ expect: Expect }),
+]);
+export type Step = z.infer<typeof Step>;
+export type Expectation = z.infer<typeof Expect>;
+
+export const Scenario = z.strictObject({
+  v: z.literal(1),
+  about: z.string().min(1),
+  /** Spec references (ROADMAP §15.1 rows, decisions). */
+  refs: z.array(z.string()).default([]),
+  /** The scenario's clock at boot: the first message's time. */
+  start: Iso,
+  /** The Lead's consult_reply (fixture engine, D-74): the arguments, or a file under fixtures/ holding them. */
+  lead: z.union([z.strictObject({ reply: z.record(z.string(), z.unknown()) }), z.strictObject({ reply_file: z.string().min(1) })]).nullable(),
+  /** Where the step cassettes live, relative to fixtures/. Default `scenarios/cassettes/<name>`. */
+  cassettes: z.string().min(1).optional(),
+  steps: z.array(Step).min(1),
+  /** What the scenario will check once the feature lands (shown as todo, never run). */
+  pending: z.array(z.string().min(1)).default([]),
+});
+export type Scenario = z.infer<typeof Scenario> & { name: string; path: string };
+
+/** A scenario file by name (`main-flow`) or path. Throws with the zod issues on a bad file. */
+export function loadScenario(nameOrPath: string, dir: string = SCENARIOS_DIR): Scenario {
+  const path = nameOrPath.endsWith('.json') ? nameOrPath : join(dir, `${nameOrPath}.json`);
+  const parsed = Scenario.safeParse(JSON.parse(readFileSync(path, 'utf8')));
+  if (!parsed.success) {
+    const issues = parsed.error.issues.slice(0, 5).map((i) => `${i.path.join('.')}: ${i.message}`).join('; ');
+    throw new Error(`${basename(path)}: not a valid scenario (${issues})`);
+  }
+  const s = { ...parsed.data, name: basename(path, '.json'), path };
+  checkNames(s);
+  return s;
+}
+
+/** Every scenario file in the directory, by name. */
+export function listScenarios(dir: string = SCENARIOS_DIR): string[] {
+  return readdirSync(dir).filter((f) => f.endsWith('.json')).map((f) => basename(f, '.json')).sort();
+}
+
+/** Names must be defined (by a `say`) before a step refers to them, and only once. */
+function checkNames(s: Scenario): void {
+  const known = new Set<string>();
+  const need = (n: string | undefined, i: number): void => {
+    if (n !== undefined && !known.has(n)) throw new Error(`${s.name}: step ${i + 1} refers to "${n}" before a say names it`);
+  };
+  s.steps.forEach((step, i) => {
+    if ('say' in step) {
+      need(step.say.thread, i);
+      if (step.say.name !== undefined) {
+        if (known.has(step.say.name)) throw new Error(`${s.name}: the name "${step.say.name}" is used twice`);
+        known.add(step.say.name);
+      }
+    } else if ('tap' in step) need(step.tap.case, i);
+    else if ('owner' in step) need(step.owner.reply_to_case, i);
+    else if ('expect' in step) {
+      const e = step.expect;
+      for (const c of [e.case ?? [], e.proposal ?? []].flat()) need(c.of, i);
+      need(e.qread?.of, i);
+      need(e.event?.of, i);
+    }
+  });
+}

@@ -12,7 +12,7 @@ routes:
   cos:                {primary: anthropic/claude-sonnet-5-5, fallback: google/gemini-4-carbon, max_tokens: TODO}
   lead:               {primary: anthropic/opus-5.5,   fallback: anthropic/sonnet-5.5, effort: high, max_tokens: TODO}
   lead_quick:         {primary: anthropic/sonnet-5.5, fallback: anthropic/haiku-5.5,  max_tokens: TODO}
-  writer:             {primary: google/gemini-3.5-flash, fallback: google/gemini-3.5-flash-lite, thinking: low, max_tokens: TODO}   # then the CoS plain draft (§15.1 step 7)
+  writer:             {primary: google/gemini-3.5-flash-lite, fallback: google/gemini-3.5-flash, thinking: low, max_tokens: TODO}   # then the CoS plain draft (§15.1 step 7); -lite first (D-161)
   writer_high_stakes: {primary: google/gemini-4-neon, fallback: anthropic/sonnet-5.5, max_tokens: TODO}
   checker:            {rule: vendor_differs_from_writer, if_writer_non_anthropic: anthropic/haiku-5.5, if_writer_anthropic: openai/gpt-6-luna}
   # P1+: extract_hi, embed · P2: em_claude · P3: second_opinion, critic · P5: em_codex, transcribe · judge (evals)

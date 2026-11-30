@@ -1,0 +1,22 @@
+{
+  "v": 1,
+  "agent": "writer",
+  "route": "writer",
+  "key": "267c4eea971c508f3beec3185911f946b6749d84dbfa79392d394a138aead438",
+  "output": {
+    "v": 1,
+    "text": "Yes, we can support the new priority scheduling strategy by Friday. It's about a day of work including tests. No perf benchmark exists yet, and ties need a tie-break on submission time."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 1168,
+    "outputTokens": 52,
+    "cacheReadTokens": 0,
+    "cacheWriteTokens": 0,
+    "thinkingTokens": 0,
+    "durationMs": 835,
+    "provider": "google",
+    "model": "gemini-3.5-flash-lite"
+  },
+  "recorded_at": "2026-11-30T21:07:39.346Z"
+}

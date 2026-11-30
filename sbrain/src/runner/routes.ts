@@ -16,9 +16,10 @@ export interface RouteTarget {
 export const ROUTES: Readonly<Record<string, RouteTarget>> = {
   qreader: { provider: 'anthropic', model: 'claude-haiku-5-5' },
   cos: { provider: 'anthropic', model: 'claude-sonnet-5-5' },
-  // Free tier (D-118, D-147). On 2026-11-30 the free tier answered `gemini-3.5-flash` with 503 "high
-  // demand" for long stretches while `-lite` answered in about 1 s.
-  writer: { provider: 'google', model: 'gemini-3.5-flash', fallback: 'gemini-3.5-flash-lite' },
+  // Free tier (D-118, D-147, D-161). On 2026-11-30 the free tier answered `gemini-3.5-flash` with 503
+  // "high demand" or hung to the 45 s timeout on every live call of the M0 demo, while `-lite` answered in about
+  // 1 s each time, so `-lite` is the primary and `3.5-flash` the one retry.
+  writer: { provider: 'google', model: 'gemini-3.5-flash-lite', fallback: 'gemini-3.5-flash' },
 };
 
 export function routeTarget(route: string, routes: Readonly<Record<string, RouteTarget>> = ROUTES): RouteTarget {

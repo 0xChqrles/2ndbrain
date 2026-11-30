@@ -1,0 +1,32 @@
+{
+  "v": 1,
+  "about": "The synthetic analog of S-audit (D-129; ROADMAP.md §15.7), up to the card M0 makes today. Sam introduces Bob (external auditor) in a group chat, then Bob forwards the audit report as a file and asks which findings will be fixed before 1.0, ideally by the end of next week. Bob is not a stakeholder of runtime, so no Lead is consulted and the card says why; the event carries the forwarded and attachment badges. Recorded live: the Q-reader's due_text is 'End of next week would be ideal', which deadline.ts leaves unparsed (D-141: every word must belong to the parse), so the case has no deadline (the world fixture's 2026-12-11 would need a filler rule for 'would be ideal').",
+  "refs": ["D-129", "ROADMAP.md §15.7", "fixtures/synthetic/world/scenarios/s-audit.json"],
+  "start": "2026-12-01T13:15:00Z",
+  "lead": null,
+  "steps": [
+    { "say": { "name": "intro", "as": "sam", "channel": "runtime-audit-intro", "type": "group",
+      "text": "Hi both! Intro: Bob ran the external security audit of runtime last month. Bob, meet the owner, who leads runtime." } },
+    { "clock": "+5m" },
+    { "say": { "name": "audit", "as": "bob", "channel": "runtime-audit-intro", "type": "group", "thread": "intro",
+      "forwarded_from": "Synthaudit Labs", "files": ["synthetic/world/files/runtime-audit-2026.md"],
+      "text": "Thanks Sam! Forwarding our audit report. Could you go over the findings and tell me which ones you will fix before the 1.0 release? End of next week would be ideal." } },
+    { "expect": {
+      "name": "one card, no Lead consult",
+      "cases": 1,
+      "event": { "of": "audit", "badges": ["forwarded", "attachment"], "attachments": 1 },
+      "case": { "of": "audit", "state": "proposed", "consult_status": "none", "deadline": null },
+      "proposal": { "of": "audit", "status": "pending", "card_match": ["no Lead consult: sender is not a stakeholder of runtime"] },
+      "tiers": ["decide"],
+      "cards": 1,
+      "outbox": { "count": 0 },
+      "ledger_rows": 0,
+      "audit_valid": true
+    } }
+  ],
+  "pending": [
+    "The card carries the acknowledgement draft as copy-mode text (D-115) and a proposed lead.task for pl:runtime with the question, the branch and the audit file (D-129, P1)",
+    "Buttons Approve / Reply only / Task only / Reject; Approve starts the read-only Lead task with one tap (D-129, P1)",
+    "The Lead's verdict comes back as a new card with a grouping draft and the next suggested task (D-129, P1)"
+  ]
+}

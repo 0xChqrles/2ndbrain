@@ -114,6 +114,8 @@ export interface WriterInput {
   revision: number;
   spec: ContentSpec;
   thread: readonly ThreadMessage[];
+  /** Who the message goes to (the case's sender), so the Writer speaks to them rather than about them. */
+  recipient?: { name: string | null } | null;
 }
 
 export interface WriterStep {

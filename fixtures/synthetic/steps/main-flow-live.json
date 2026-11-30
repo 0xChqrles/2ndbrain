@@ -1,5 +1,5 @@
 {
-  "_comment": "What the M0 demo's live run saw (docs/m0-demo.md, run 3, 2026-11-30): the time of Alex's message and the reply the live Lead (Sonnet 5.5, in the agent container on runtime-synth) gave through consult_reply, without the fields the gate stamps (v, related_work). sbrain/test/serve.e2e.test.ts replays the run from these and fixtures/synthetic/cassettes/main-flow/.",
+  "_comment": "What the M0 demo's live run saw (docs/m0-demo.md, run 3, 2026-11-30): the time of Alex's message and the reply the live Lead (Sonnet 5.5, in the agent container on runtime-synth) gave through consult_reply, without the fields the gate stamps (v, related_work). Kept as the demo's record; CI now replays the scenarios in fixtures/scenarios/ (sbrain replay, D-158), whose scripted Lead reply (fixtures/scenarios/leads/runtime-priority.json) is modelled on this one.",
   "occurredAt": "2026-11-30T20:43:12.633Z",
   "leadReply": {
     "risks": [

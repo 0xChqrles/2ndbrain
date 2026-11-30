@@ -399,12 +399,49 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     expect(fakes.consultCalls).toHaveLength(0);
   });
 
-  it('the owner\'s own message is owner-integrity and is not Q-read', async () => {
-    const said = await say('me', 'runtime', 'I will look at the flaky test tomorrow.');
+  it('S-own: the owner\'s own commitments are recorded silently, one dated and one undated with a follow-up', async () => {
+    const own = (quote: string, text: string, due: string | null): QReadOutput => ({ v: 1, kind: 'commitment_by_owner',
+      topic: 'technical', project: null, project_confidence: 0, people: [], asks: [{ text: 'can Sam review?', quote,
+        explicitness: 'explicit', addressee_hint: 'other', due_text: null }],
+      commitments: [{ who: 'owner', to_owner: false, text, due_text: due, quote },
+        { who: 'other', to_owner: true, text: 'not mine', due_text: null, quote }],
+      claimed_urgency: 'none', gist: 'owner commitment' });
+    fakes.script = (e) => (e.text?.startsWith("I'll send") ? own('send Sam the benchmark numbers tomorrow', 'send Sam the benchmark numbers', 'tomorrow')
+      : e.text?.startsWith("I'll look") ? own('look into the flaky test', 'look into the flaky test', null) : fyi());
+    const a = await say('me', 'runtime', "I'll send Sam the benchmark numbers tomorrow");
+    const b = await say('me', 'runtime', "I'll look into the flaky test");
     await drain();
+    await drain(); // a re-run of everything records nothing twice
+    await enqueue(db.sql, 'qread', { event_id: (await db.sql<{ id: string }[]>`SELECT id FROM events WHERE thread_key = ${a.threadKey}`)[0]?.id ?? '' });
+    await drain();
+
     const [e] = await db.sql<{ integrity: string; origin: string; direction: string; author_id: string }[]>`
-      SELECT integrity, origin, direction, author_id FROM events WHERE thread_key = ${said.threadKey}`;
+      SELECT integrity, origin, direction, author_id FROM events WHERE thread_key = ${a.threadKey}`;
     expect(e).toEqual({ integrity: 'owner', origin: 'owner', direction: 'out', author_id: await ent('person', 'me') });
+    expect(fakes.qreadCalls.map((q) => q.direction)).toEqual(['out', 'out']);
+    const rows = await db.sql<{ thread_key: string; side: string; text: string; dated: boolean; due_at: Date | null;
+      followup_at: Date | null; status: string; kind: string; cstatus: string; origin: string; clean_chain: boolean; quote: string }[]>`
+      SELECT k.thread_key, k.side, k.text, k.dated, k.due_at, k.followup_at, k.status, c.kind, c.status AS cstatus, c.origin,
+             c.clean_chain, ev.quote
+      FROM commitments k JOIN claims c ON c.id = k.claim_id JOIN claim_evidence ev ON ev.claim_id = c.id
+      WHERE k.thread_key IN (${a.threadKey}, ${b.threadKey}) ORDER BY k.dated DESC`;
+    expect(rows).toHaveLength(2);
+    // Tue 1 Dec 10:02 Paris: "tomorrow" → Wed 2 Dec 18:00 Paris (end of business day); undated → Fri 4 Dec 09:30.
+    expect(rows[0]).toMatchObject({ side: 'me', text: 'send Sam the benchmark numbers', dated: true,
+      due_at: new Date('2026-12-02T17:00:00Z'), followup_at: null, status: 'open', kind: 'commitment', cstatus: 'observed',
+      origin: 'owner', clean_chain: true, quote: 'send Sam the benchmark numbers tomorrow' });
+    expect(rows[1]).toMatchObject({ text: 'look into the flaky test', dated: false, due_at: null,
+      followup_at: new Date('2026-12-04T08:30:00Z'), cstatus: 'observed', origin: 'owner' });
+    // Silent: no case, no card, no notification; the owner's own asks never open a case.
+    expect((await db.sql`SELECT 1 FROM cases WHERE thread_key IN (${a.threadKey}, ${b.threadKey})`).length).toBe(0);
+    expect(fakes.delivered).toHaveLength(0);
+  });
+
+  it('an approved send and a forward are not the owner\'s own text: not read for commitments', async () => {
+    const said = await say('me', 'runtime', 'Forwarding this', { forwardedFrom: 'Bob' });
+    await drain();
+    const [e] = await db.sql<{ origin: string }[]>`SELECT origin FROM events WHERE thread_key = ${said.threadKey}`;
+    expect(e?.origin).not.toBe('owner');
     expect(fakes.qreadCalls).toHaveLength(0);
   });
 

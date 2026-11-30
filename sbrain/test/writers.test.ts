@@ -25,8 +25,8 @@ const OWNER: Readonly<Record<string, string | readonly string[]>> = {
   // The CLI's dev clock (`sbrain sim clock`).
   sim_clock: 'cli/',
   // Memory (M2, §8.4): claims are written only by claim_insert / claim_transition (SQL guard trigger); bound claims
-  // and their links by the gate; threads, their messages and recap cards by orch.
-  claims: [], claim_evidence: [], claim_transitions: [], proposal_claims: 'gate/', commitments: 'gate/',
+  // and their links by the gate; the owner's observed commitments (S-own) and threads, messages, recaps by orch.
+  claims: [], claim_evidence: [], claim_transitions: [], proposal_claims: 'gate/', commitments: ['gate/', 'orch/'],
   threads: 'orch/', messages: 'orch/', recaps: 'orch/',
 };
 

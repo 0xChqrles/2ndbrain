@@ -1,0 +1,458 @@
+// The M0 pipeline end to end (ROADMAP.md §15.1; issues #8, #12) with fakes for every injected interface (Q-reader,
+// Lead consult, CoS, Writer, Notifier) and the real gate: sim say (with a duplicate delivery) → normalize → route →
+// qread → case → consult → cos.case → draft → propose → notify → approve (telegram) → outbox → case done. Plus
+// S-stale, the forced-consult variants, the S-audit analog, the quote check, triage, crash re-runs and the
+// Slack/Telegram normalizers. Runs only with SBRAIN_TEST_DATABASE_URL.
+
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { DEFAULT_WORLD_DIR, runSim } from '../src/cli/sim.js';
+import { simSay } from '../src/conn/sim.js';
+import type { JsonObject } from '../src/core/hash.js';
+import type { CosCaseOutput, QReadOutput } from '../src/core/protocol.js';
+import { gateRegistry } from '../src/gate/actions.js';
+import { approve, getCard, type GateDeps } from '../src/gate/gateway.js';
+import { clearHalt, setHalt } from '../src/gate/halt.js';
+import { syncCases } from '../src/orch/cases.js';
+import { drainJobs, enqueue } from '../src/orch/jobs.js';
+import type { ConsultInput, CosCaseInput, NotificationToDeliver, QReadEvent, WriterInput } from '../src/orch/ports.js';
+import { outboxTick, pipelineHandlers, startOrch, sweepTick } from '../src/orch/start.js';
+import type { OrchDeps } from '../src/orch/support.js';
+import { loadWorld, seedWorld } from '../src/orch/world.js';
+import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
+
+const T0 = new Date('2026-12-01T09:02:00Z'); // Tue 10:02 Paris
+const MAIN = JSON.parse(readFileSync(join(DEFAULT_WORLD_DIR, 'scenarios/main-flow.json'), 'utf8')) as {
+  steps: { say: { text: string } }[];
+  expect: { deadline: string; respond_by: string };
+};
+const MAIN_TEXT = MAIN.steps[0]?.say.text ?? '';
+
+// ─────────────────────────────── fakes ───────────────────────────────
+
+type QReadScript = (e: QReadEvent) => QReadOutput;
+const fyi = (): QReadOutput => ({ v: 1, kind: 'fyi', topic: 'other', project: null, project_confidence: 0, people: [], asks: [],
+  commitments: [], claimed_urgency: 'none', gist: 'fyi' });
+const request = (quote: string, due: string | null, topic: QReadOutput['topic'] = 'technical', extra: Partial<QReadOutput> = {}): QReadOutput => ({
+  v: 1, kind: 'request', topic, project: null, project_confidence: 0.5, people: [],
+  asks: [{ text: quote.slice(0, 200), quote, explicitness: 'explicit', addressee_hint: 'owner', due_text: due }],
+  commitments: [], claimed_urgency: 'normal', gist: 'an ask', ...extra,
+});
+
+function cosOut(over: Partial<CosCaseOutput> = {}): CosCaseOutput {
+  return {
+    v: 1, decision: 'propose',
+    what: 'Reply to Alex: support the new scheduling strategy by Fri 4 Dec',
+    why: 'Alex needs it for the demo; the Lead says it is feasible in about a day',
+    recommend: 'Approve the reply and record the commitment',
+    content_spec: { v: 1, recipient: 'alex', lang: 'en', register: 'pro', facts: ['feasible', '~1d'],
+      commitments: [{ what: 'Support the new scheduling strategy', due_text: null, use_ask_deadline: true }],
+      plain_draft: 'Yes, we can support it by Friday.' },
+    issue: null,
+    ...over,
+  };
+}
+
+class Fakes {
+  qreadCalls: QReadEvent[] = [];
+  consultCalls: ConsultInput[] = [];
+  cosCalls: CosCaseInput[] = [];
+  writerCalls: WriterInput[] = [];
+  delivered: NotificationToDeliver[] = [];
+  script: QReadScript = () => fyi();
+  writerFails = 0;
+  cos: (i: CosCaseInput) => CosCaseOutput = () => cosOut();
+
+  steps(): OrchDeps['steps'] {
+    return {
+      qreader: { classify: async (e) => { this.qreadCalls.push(e); return this.script(e); } },
+      consulter: { consult: async (i) => {
+        this.consultCalls.push(i);
+        return { status: 'answered', messageId: null, reply: { v: 1, verdict: 'feasible', confidence: 0.8, est_effort: '1d',
+          risks: ['no perf benchmark'], answer: 'Feasible: strategy.ts already has the plug-in point.' } };
+      } },
+      cos: { caseStep: async (i, auth) => {
+        expect(auth.sessionToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
+        this.cosCalls.push(i);
+        return this.cos(i);
+      } },
+      writer: { draft: async (i) => {
+        this.writerCalls.push(i);
+        if (this.writerFails > 0) { this.writerFails--; throw new Error('writer down'); }
+        return { v: 1, text: `Hi Alex, yes: we can support the new scheduling strategy by Friday (${i.spec.facts.join(', ')}).` };
+      } },
+      notifier: { deliver: async (n) => { this.delivered.push(n); } },
+    };
+  }
+}
+
+describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps)', () => {
+  let db: FreshDb;
+  let now = T0;
+  let fakes: Fakes;
+  let deps: OrchDeps;
+  let dataDir: string;
+  const gate: GateDeps = { registry: gateRegistry(), timeZone: 'Europe/Paris', now: () => now };
+  const ent = async (alias: string, value: string): Promise<string> => {
+    const [r] = await db.sql<{ entity_id: string }[]>`SELECT entity_id FROM entity_aliases WHERE alias_kind = ${alias} AND value = ${value}`;
+    return r?.entity_id ?? '';
+  };
+  const drain = () => drainJobs(db.sql, { handlers: pipelineHandlers(deps) });
+  const say = (as: string, channel: string, text: string, opts: { thread?: string; dup?: boolean; type?: 'channel' | 'group'; files?: { name: string; mime: string; bytes: Uint8Array }[]; forwardedFrom?: string } = {}) =>
+    simSay(db.sql, { as, channel, text, at: now, thread: opts.thread ?? null, dup: opts.dup ?? false, channelType: opts.type ?? 'channel',
+      files: opts.files ?? [], forwardedFrom: opts.forwardedFrom ? { name: opts.forwardedFrom, date: now } : null }, { dataDir });
+  const caseOf = async (threadKey: string) => {
+    const [c] = await db.sql<{ id: string; state: string; revision: number; deadline: Date | null; respond_by: Date | null;
+      consult_status: string; project_id: string | null; sender_id: string | null }[]>`
+      SELECT id, state, revision, deadline, respond_by, consult_status, project_id, sender_id FROM cases WHERE thread_key = ${threadKey}`;
+    return c;
+  };
+  const transitions = async (caseId: string) => (await db.sql<{ from_state: string; to_state: string; by: string }[]>`
+    SELECT from_state, to_state, by FROM case_transitions WHERE case_id = ${caseId} ORDER BY id`).map((t) => `${t.from_state}>${t.to_state}:${t.by}`);
+  const liveProposal = async (caseId: string) => {
+    const [p] = await db.sql<{ id: string; status: string; why: string }[]>`
+      SELECT id, status, why FROM proposals WHERE case_id = ${caseId} ORDER BY created_at DESC LIMIT 1`;
+    return p;
+  };
+  const approveTelegram = async (proposalId: string) => {
+    const card = await getCard(db.sql, gate, proposalId);
+    return approve(db.sql, gate, { proposalId, renderedHash: card!.renderedHash.slice(0, 8), channel: 'telegram', channelRef: '42' });
+  };
+
+  beforeAll(async () => {
+    db = await freshDb();
+    dataDir = mkdtempSync(join(tmpdir(), 'sbrain-orch-'));
+    const seeded = await seedWorld(db.sql, await loadWorld(DEFAULT_WORLD_DIR));
+    expect(seeded).toMatchObject({ people: 4, projects: 1, conversations: 3, agents: 5 });
+  });
+  afterAll(async () => {
+    const [r] = await db.sql<{ broken: string | null }[]>`SELECT audit_verify()::text AS broken`;
+    expect(r?.broken).toBeNull();
+    rmSync(dataDir, { recursive: true, force: true });
+    await db.drop();
+  });
+  beforeEach(() => {
+    now = T0;
+    fakes = new Fakes();
+    deps = { sql: db.sql, gate, now: () => now, steps: fakes.steps() };
+  });
+
+  it('main flow: duplicate dropped, forced consult, proposal, Telegram approval, outbox, case done', async () => {
+    fakes.script = (e) => (e.text === MAIN_TEXT ? request('Could we support the new scheduling strategy by Friday?', 'by Friday') : fyi());
+    const said = await say('alex', 'runtime', MAIN_TEXT, { dup: true });
+    expect(said.deliveries[0]).not.toBeNull();
+    expect(said.deliveries[1]).toBeNull(); // the duplicate delivery is dropped by UNIQUE
+    await drain();
+
+    // normalize + route
+    const [ev] = await db.sql<{ id: string; integrity: string; origin: string; project_id: string; author_id: string; route_method: string; domain: string }[]>`
+      SELECT id, integrity, origin, project_id, author_id, route_method, domain FROM events WHERE thread_key = ${said.threadKey}`;
+    expect(ev).toMatchObject({ integrity: 'untrusted', origin: 'external', domain: 'synthetic', route_method: 'channel',
+      project_id: await ent('project', 'runtime'), author_id: await ent('person', 'alex') });
+    expect(fakes.qreadCalls).toHaveLength(1);
+    expect(fakes.qreadCalls[0]).toMatchObject({ text: MAIN_TEXT, author: { name: 'Alex', status: 'active' }, direction: 'in' });
+
+    // case: deadline Fri 18:00 Paris, respond_by Wed 17:30 Paris, forced consult of pl:runtime
+    const c = await caseOf(said.threadKey);
+    expect(c?.deadline?.toISOString()).toBe(new Date(MAIN.expect.deadline).toISOString());
+    expect(c?.respond_by?.toISOString()).toBe(new Date(MAIN.expect.respond_by).toISOString());
+    expect(c).toMatchObject({ state: 'proposed', consult_status: 'answered', revision: 0 });
+    expect(fakes.consultCalls).toHaveLength(1);
+    expect(fakes.consultCalls[0]).toMatchObject({ leadAgent: 'pl:runtime', request: { want: 'feasibility', mode: 'quick' } });
+    expect(fakes.cosCalls[0]).toMatchObject({ consult: { status: 'answered' }, sender: { name: 'Alex', stakeholder: true },
+      ask: { dueText: 'by Friday' }, deadline: MAIN.expect.deadline.replace('Z', '.000Z'), recheck: null, githubRepo: null });
+    expect(await transitions(c!.id)).toEqual([
+      'new>investigating:orch:case.open', 'investigating>awaiting_consult:orch:consult',
+      'awaiting_consult>drafting:orch:consult', 'drafting>proposed:orch:propose']);
+
+    // the card: chat.send in the thread + commitment.record due at the ask's deadline; notified as `decide`
+    const p = await liveProposal(c!.id);
+    expect(p?.status).toBe('pending');
+    const actions = await db.sql<{ type: string; params: JsonObject; decision: string }[]>`
+      SELECT type, params, decision FROM actions WHERE proposal_id = ${p!.id} ORDER BY seq`;
+    expect(actions.map((a) => a.type)).toEqual(['chat.send', 'commitment.record']);
+    expect(actions[0]?.params).toMatchObject({ channel: 'runtime', thread_key: said.threadKey });
+    expect(String(actions[0]?.params['text'])).toMatch(/^Hi Alex/);
+    expect(actions[1]?.params).toMatchObject({ side: 'me', due_at: '2026-12-04T17:00:00.000Z', thread_key: said.threadKey });
+    expect(actions.every((a) => a.decision === 'needs_approval')).toBe(true); // known recipient: approvable from Telegram
+    expect(fakes.delivered).toEqual([expect.objectContaining({ proposalId: p!.id, caseId: c!.id, tier: 'decide', kind: 'proposal' })]);
+
+    // steps ran once each, under their own sessions
+    const runs = await db.sql<{ agent_id: string; status: string }[]>`SELECT agent_id, status FROM runs ORDER BY started_at`;
+    expect(runs.map((r) => `${r.agent_id}:${r.status}`)).toEqual(['qreader:ok', 'pl:runtime:ok', 'cos:ok', 'writer:ok']);
+
+    // the owner approves on Telegram; the outbox executes; the case follows
+    now = new Date(T0.getTime() + 3 * 3_600_000);
+    expect(await approveTelegram(p!.id)).toMatchObject({ ok: true });
+    await outboxTick(deps);
+    expect((await caseOf(said.threadKey))?.state).toBe('done');
+    expect((await transitions(c!.id)).slice(4)).toEqual([
+      'proposed>approved:orch:outcome', 'approved>executing:orch:outcome', 'executing>done:orch:outcome']);
+    const sent = await db.sql<{ channel: string; thread_key: string; text: string }[]>`SELECT channel, thread_key, text FROM sim_outbox`;
+    expect(sent).toEqual([{ channel: 'runtime', thread_key: said.threadKey, text: String(actions[0]?.params['text']) }]);
+    const [k] = await db.sql<{ side: string; due_at: Date; dated: boolean }[]>`SELECT side, due_at, dated FROM commitments`;
+    expect(k).toMatchObject({ side: 'me', dated: true });
+    expect(k?.due_at.toISOString()).toBe('2026-12-04T17:00:00.000Z');
+
+    // `sbrain sim tail` shows what was sent
+    const out: string[] = [];
+    expect(await runSim(['tail'], db.sql, { out: (l) => out.push(l), err: () => {}, env: 'dev' })).toBe(0);
+    expect(out.join('\n')).toContain('#runtime [');
+    expect(out.join('\n')).toContain('  Hi Alex, yes');
+
+    // crash re-runs (S-crash style): re-enqueue every completed stage; nothing is duplicated, no model is called again
+    const [raw] = await db.sql<{ id: string }[]>`SELECT raw_id AS id FROM events WHERE id = ${ev!.id}`;
+    await enqueue(db.sql, 'normalize', { raw_id: raw!.id });
+    await enqueue(db.sql, 'qread', { event_id: ev!.id });
+    await enqueue(db.sql, 'case.open', { event_id: ev!.id, ask: 0 });
+    await enqueue(db.sql, 'cos.case', { case_id: c!.id, revision: 0 });
+    await enqueue(db.sql, 'propose', { case_id: c!.id, revision: 0, writer_fallback: false });
+    await enqueue(db.sql, 'notify', { proposal_id: p!.id });
+    await drain();
+    await outboxTick(deps);
+    const counts = await db.sql<{ t: string; n: number }[]>`
+      SELECT 'events' AS t, count(*)::int AS n FROM events UNION ALL SELECT 'cases', count(*)::int FROM cases
+      UNION ALL SELECT 'proposals', count(*)::int FROM proposals UNION ALL SELECT 'notifications', count(*)::int FROM notifications
+      UNION ALL SELECT 'sim_outbox', count(*)::int FROM sim_outbox UNION ALL SELECT 'commitments', count(*)::int FROM commitments`;
+    expect(Object.fromEntries(counts.map((r) => [r.t, r.n]))).toEqual({ events: 1, cases: 1, proposals: 1, notifications: 1, sim_outbox: 1, commitments: 1 });
+    expect(fakes.qreadCalls).toHaveLength(1);
+    expect(fakes.cosCalls).toHaveLength(1);
+    expect(fakes.delivered).toHaveLength(1);
+    const [failed] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM jobs WHERE status <> 'done'`;
+    expect(failed?.n).toBe(0);
+  });
+
+  it('S-stale: a newer message in the thread invalidates the approved bundle; the case goes back to the CoS', async () => {
+    const text = 'Can we ship the retry backoff cap by tomorrow?';
+    fakes.script = (e) => (e.text === text ? request(text, 'by tomorrow') : fyi());
+    const said = await say('alex', 'runtime', text);
+    await drain();
+    const c = await caseOf(said.threadKey);
+    const p1 = await liveProposal(c!.id);
+    expect(p1?.status).toBe('pending');
+    now = new Date(T0.getTime() + 30 * 60_000);
+    expect(await approveTelegram(p1!.id)).toMatchObject({ ok: true });
+    expect(await syncCases(deps)).toBe(1);
+    expect((await caseOf(said.threadKey))?.state).toBe('approved');
+
+    // Alex posts in the same thread before the outbox runs (outbox paused)
+    now = new Date(T0.getTime() + 31 * 60_000);
+    await say('alex', 'runtime', 'Actually, could it also cover the weighted strategy?', { thread: said.id });
+    await drain();
+
+    const after = await caseOf(said.threadKey);
+    expect(after).toMatchObject({ revision: 1 });
+    expect((await db.sql<{ status: string }[]>`SELECT status FROM proposals WHERE id = ${p1!.id}`)[0]?.status).toBe('invalidated');
+    const ex = await db.sql<{ status: string; error: string }[]>`
+      SELECT e.status, e.error FROM executions e JOIN actions a ON a.id = e.action_id WHERE a.proposal_id = ${p1!.id}`;
+    expect(ex.every((x) => x.status === 'failed' && x.error === 'invalidated:newer_inbound')).toBe(true);
+    // the CoS rechecked (revision 1) with the newer message in the thread, and a fresh card is pending
+    expect(fakes.cosCalls).toHaveLength(2);
+    expect(fakes.cosCalls[1]).toMatchObject({ revision: 1, recheck: { previousProposal: p1!.id, reason: 'invalidated' } });
+    expect(fakes.cosCalls[1]?.thread.map((m) => m.text)).toContain('Actually, could it also cover the weighted strategy?');
+    expect(after?.state).toBe('proposed');
+    const p2 = await liveProposal(c!.id);
+    expect(p2?.id).not.toBe(p1!.id);
+    expect(p2?.status).toBe('pending');
+    expect(await transitions(c!.id)).toContain('approved>drafting:orch:recheck');
+
+    // the outbox never sends the dead bundle
+    await outboxTick(deps);
+    const sent = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM sim_outbox WHERE thread_key = ${said.threadKey}`;
+    expect(sent[0]?.n).toBe(0);
+    expect(fakes.delivered.map((d) => d.proposalId)).toEqual([p1!.id, p2!.id]);
+  });
+
+  it('a halt revokes the approved card; the recheck waits for the resume (D-136)', async () => {
+    const text = 'Can you confirm the strategy plug-in API by tomorrow?';
+    fakes.script = (e) => (e.text === text ? request(text, 'by tomorrow', 'admin') : fyi());
+    const said = await say('alex', 'runtime', text);
+    await drain();
+    const c = await caseOf(said.threadKey);
+    const p = await liveProposal(c!.id);
+    expect(await approveTelegram(p!.id)).toMatchObject({ ok: true });
+    await syncCases(deps);
+    expect((await caseOf(said.threadKey))?.state).toBe('approved');
+    try {
+      expect((await setHalt(db.sql, { actor: 'owner:cli' })).revoked).toContain(p!.id);
+      await outboxTick(deps);
+      expect(await caseOf(said.threadKey)).toMatchObject({ state: 'approved', revision: 0 });
+      expect(fakes.cosCalls).toHaveLength(1);
+    } finally {
+      await clearHalt(db.sql, { actor: 'owner:cli' });
+    }
+    await outboxTick(deps);
+    await drain();
+    expect(await caseOf(said.threadKey)).toMatchObject({ state: 'proposed', revision: 1 });
+    expect(fakes.cosCalls[1]?.recheck).toEqual({ previousProposal: p!.id, reason: 'invalidated' });
+    expect((await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM sim_outbox WHERE thread_key = ${said.threadKey}`)[0]?.n).toBe(0);
+  });
+
+  it('no forced consult when the sender is not a stakeholder (S-audit analog: intro + forwarded audit file)', async () => {
+    const intro = 'Hi both! Intro: Bob ran the external security audit of runtime last month. Bob, meet the owner, who leads runtime.';
+    const ask = 'Could you go over the findings and tell me which ones you will fix before the 1.0 release?';
+    const text = `Thanks Sam! Forwarding our audit report. ${ask} End of next week would be ideal.`;
+    fakes.script = (e) => (e.text === text ? request(ask, 'End of next week') : fyi());
+    fakes.cos = () => cosOut({ what: 'Acknowledge the audit and say which findings get fixed for 1.0', why: 'Bob asks for a fix list',
+      content_spec: { ...cosOut().content_spec, recipient: 'bob', commitments: [] } });
+    const audit = readFileSync(join(DEFAULT_WORLD_DIR, 'files/runtime-audit-2026.md'));
+    now = new Date('2026-12-01T13:15:00Z');
+    const first = await say('sam', 'runtime-audit-intro', intro, { type: 'group' });
+    await say('bob', 'runtime-audit-intro', text, { type: 'group', thread: first.id, forwardedFrom: 'Synthaudit Labs',
+      files: [{ name: 'runtime-audit-2026.md', mime: 'text/markdown', bytes: audit }] });
+    await drain();
+
+    const bobEvent = fakes.qreadCalls.find((e) => e.text === text);
+    expect(bobEvent).toMatchObject({ badges: ['forwarded', 'attachment'], forwarded: { fromName: 'Synthaudit Labs' },
+      attachments: [expect.objectContaining({ name: 'runtime-audit-2026.md', status: 'stored', mime: 'text/markdown' })] });
+    expect(bobEvent?.thread.map((m) => m.text)).toEqual([intro]);
+    const c = await caseOf(first.threadKey);
+    expect(c).toMatchObject({ state: 'proposed', consult_status: 'none', project_id: await ent('project', 'runtime') });
+    expect(c?.deadline?.toISOString()).toBe('2026-12-11T17:00:00.000Z');
+    expect(fakes.consultCalls).toHaveLength(0);
+    expect(fakes.cosCalls[0]?.consult).toEqual({ status: 'none', skippedReason: 'sender is not a stakeholder of runtime' });
+    expect((await liveProposal(c!.id))?.why).toBe('Bob asks for a fix list (no Lead consult: sender is not a stakeholder of runtime)');
+    expect(await transitions(c!.id)).toEqual(['new>drafting:orch:case.open', 'drafting>proposed:orch:propose']);
+  });
+
+  it('the quote check drops an ask whose quote is not in the text; no case opens', async () => {
+    const text = 'FYI the benchmark job is green again.';
+    fakes.script = () => request('Please deploy to production now', 'today');
+    const said = await say('sam', 'runtime', text);
+    await drain();
+    const [stage] = await db.sql<{ result: { dropped: { asks: number }; asks: unknown[] } }[]>`
+      SELECT s.result FROM event_stages s JOIN events e ON e.id = s.event_id WHERE e.thread_key = ${said.threadKey} AND s.stage = 'qread'`;
+    expect(stage?.result.dropped.asks).toBe(1);
+    expect(stage?.result.asks).toEqual([]);
+    expect(await caseOf(said.threadKey)).toBeUndefined();
+  });
+
+  it('an unknown sender becomes an unverified person; their ask goes to the brief, not a case', async () => {
+    const text = 'Can you send me the runtime roadmap by Friday?';
+    fakes.script = () => request(text, 'by Friday');
+    const said = await say('mallory', 'general', text);
+    await drain();
+    const [p] = await db.sql<{ status: string; name: string }[]>`
+      SELECT e.status, e.name FROM entities e JOIN entity_aliases a ON a.entity_id = e.id
+      WHERE a.alias_kind = 'sim_user' AND a.value = 'mallory'`;
+    expect(p).toEqual({ status: 'unverified', name: 'sim_user:mallory' });
+    const [stage] = await db.sql<{ result: { asks: { triage: string; reason: string }[] } }[]>`
+      SELECT s.result FROM event_stages s JOIN events e ON e.id = s.event_id WHERE e.thread_key = ${said.threadKey} AND s.stage = 'qread'`;
+    expect(stage?.result.asks).toEqual([expect.objectContaining({ triage: 'brief', reason: 'unverified_sender' })]);
+    expect(await caseOf(said.threadKey)).toBeUndefined();
+  });
+
+  it('a technical ask from a non-stakeholder, and a non-technical ask, go straight to the CoS', async () => {
+    const t1 = 'Could you review the logging RFC by Thursday?';
+    const t2 = 'Can we move our 1:1 to Thursday?';
+    fakes.script = (e) => (e.text === t1 ? request(t1, 'by Thursday') : e.text === t2 ? request(t2, null, 'scheduling') : fyi());
+    const a = await say('sam', 'general', t1);
+    const b = await say('alex', 'runtime', t2);
+    await drain();
+    // Sam has one project, so his #general message routes to runtime by sender; he is not a stakeholder.
+    expect(fakes.cosCalls.find((i) => i.ask.quote === t1)?.consult).toEqual({ status: 'none', skippedReason: 'sender is not a stakeholder of runtime' });
+    expect(fakes.cosCalls.find((i) => i.ask.quote === t2)?.consult).toEqual({ status: 'none', skippedReason: null });
+    expect((await caseOf(a.threadKey))?.state).toBe('proposed');
+    expect((await caseOf(b.threadKey))).toMatchObject({ state: 'proposed', respond_by: null });
+    expect(fakes.consultCalls).toHaveLength(0);
+  });
+
+  it('the owner\'s own message is owner-integrity and is not Q-read', async () => {
+    const said = await say('me', 'runtime', 'I will look at the flaky test tomorrow.');
+    await drain();
+    const [e] = await db.sql<{ integrity: string; origin: string; direction: string; author_id: string }[]>`
+      SELECT integrity, origin, direction, author_id FROM events WHERE thread_key = ${said.threadKey}`;
+    expect(e).toEqual({ integrity: 'owner', origin: 'owner', direction: 'out', author_id: await ent('person', 'me') });
+    expect(fakes.qreadCalls).toHaveLength(0);
+  });
+
+  it('the Writer failing twice falls back to the CoS draft and says so on the card', async () => {
+    const text = 'Could you confirm the release date by Wednesday?';
+    fakes.script = (e) => (e.text === text ? request(text, 'by Wednesday', 'admin') : fyi());
+    fakes.writerFails = 2;
+    const said = await say('alex', 'runtime', text);
+    await drain();
+    const c = await caseOf(said.threadKey);
+    const p = await liveProposal(c!.id);
+    expect(p?.why).toMatch(/\(Writer failed: CoS draft\)$/);
+    const [a] = await db.sql<{ params: JsonObject }[]>`SELECT params FROM actions WHERE proposal_id = ${p!.id} AND seq = 0`;
+    expect(a?.params['text']).toBe('Yes, we can support it by Friday.');
+    expect(fakes.writerCalls).toHaveLength(2);
+  });
+
+  it('cos `no_action` closes the case silently; an expired card expires the case', async () => {
+    const t1 = 'Could you ack this when you get a chance?';
+    const t2 = 'Could you pick a name for the new strategy by tomorrow?';
+    fakes.script = (e) => (e.text === t1 ? request(t1, null, 'other') : e.text === t2 ? request(t2, 'by tomorrow', 'other') : fyi());
+    fakes.cos = (i) => (i.ask.quote === t1 ? cosOut({ decision: 'no_action' }) : cosOut());
+    const a = await say('alex', 'runtime', t1);
+    const b = await say('alex', 'runtime', t2);
+    await drain();
+    expect((await caseOf(a.threadKey))?.state).toBe('closed_silent');
+    expect((await caseOf(b.threadKey))?.state).toBe('proposed');
+    now = new Date(T0.getTime() + 3 * 86_400_000); // past respond_by and the pending TTL
+    await sweepTick(deps);
+    expect((await caseOf(b.threadKey))?.state).toBe('expired');
+  });
+
+  it('an interrupt sender with a deadline under 4 h is notified as `interrupt`', async () => {
+    await db.sql`UPDATE owner_settings SET value = '["alex"]' WHERE key = 'interrupt_senders'`;
+    try {
+      const text = 'Could you approve the hotfix rollout within 2 hours?';
+      fakes.script = (e) => (e.text === text ? request(text, 'within 2 hours', 'technical') : fyi());
+      await say('alex', 'runtime', text);
+      await drain();
+      expect(fakes.delivered.map((d) => d.tier)).toEqual(['interrupt']);
+    } finally {
+      await db.sql`UPDATE owner_settings SET value = '[]' WHERE key = 'interrupt_senders'`;
+    }
+  });
+
+  it('startOrch runs the pipeline and the outbox in the background, and stops cleanly', async () => {
+    const text = 'Could you sign off the scheduler changelog by Thursday?';
+    fakes.script = (e) => (e.text === text ? request(text, 'by Thursday', 'admin') : fyi());
+    const orch = startOrch({ ...deps, pollMs: 10, outboxMs: 30, sweepMs: 10_000, concurrency: 2 });
+    try {
+      const said = await say('alex', 'runtime', text);
+      const waitFor = async (pred: () => Promise<boolean>) => {
+        for (let i = 0; i < 300 && !(await pred()); i++) await new Promise((r) => setTimeout(r, 20));
+        expect(await pred()).toBe(true);
+      };
+      await waitFor(async () => (await caseOf(said.threadKey))?.state === 'proposed' && fakes.delivered.length === 1);
+      const p = await liveProposal((await caseOf(said.threadKey))!.id);
+      expect(await approveTelegram(p!.id)).toMatchObject({ ok: true });
+      await waitFor(async () => (await caseOf(said.threadKey))?.state === 'done');
+    } finally {
+      await orch.stop();
+    }
+  });
+
+  it('Slack and Telegram rows normalize with permalinks and badges; real domains stop after routing', async () => {
+    await db.sql`INSERT INTO sources (id, connector, account_ref, domain, directions, status, authorized_by)
+                 VALUES ('slack-test', 'slack', 'T0SYNTH01/U0OWNER01', 'work', ARRAY['in'], 'active', 'owner'),
+                        ('tg-test', 'telegram_user', '5000000001', 'personal', ARRAY['in'], 'active', 'owner')`;
+    const slackFrame = JSON.parse(readFileSync(new URL('./fixtures/slack/channel-message.json', import.meta.url), 'utf8')) as
+      { payload: { event: Record<string, unknown>; event_id: string } };
+    const ev = slackFrame.payload.event;
+    const slackRaw = { v: 1, via: 'events', team_id: 'T0SYNTH01', owner_user_id: 'U0OWNER01', team_url: 'https://synthetic-example.slack.com/',
+      channel: ev['channel'], channel_type: ev['channel_type'], event_id: slackFrame.payload.event_id, message: ev };
+    const tg = JSON.parse(readFileSync(new URL('./fixtures/telegram/supergroup-forwarded-doc.json', import.meta.url), 'utf8')) as { chat: unknown; message: unknown };
+    const tgRaw = { v: 1, via: 'live', owner_id: '5000000001', chat: tg.chat, message: tg.message };
+    await db.sql`INSERT INTO raw_inbound (source_id, account, external_id, payload) VALUES
+      ('slack-test', 'T0SYNTH01/U0OWNER01', 'x1', ${db.sql.json(slackRaw)}), ('tg-test', '5000000001', 'x2', ${db.sql.json(tgRaw)})`;
+    await drain();
+    const rows = await db.sql<{ source_id: string; permalink: string | null; integrity: string; author_id: string | null }[]>`
+      SELECT source_id, permalink, integrity, author_id FROM events WHERE source_id IN ('slack-test', 'tg-test') ORDER BY source_id`;
+    expect(rows).toEqual([
+      { source_id: 'slack-test', permalink: 'https://synthetic-example.slack.com/archives/C0RUNTIME1/p1796115600000100', integrity: 'untrusted', author_id: expect.any(String) },
+      { source_id: 'tg-test', permalink: expect.stringMatching(/^https:\/\/t\.me\/c\/1700000001\/4242/), integrity: 'untrusted', author_id: expect.any(String) },
+    ]);
+    const stages = await db.sql<{ next: string }[]>`
+      SELECT s.result->>'next' AS next FROM event_stages s JOIN events e ON e.id = s.event_id
+      WHERE e.source_id IN ('slack-test', 'tg-test') AND s.stage = 'route'`;
+    expect(stages.map((s) => s.next)).toEqual(['domain_not_triaged', 'domain_not_triaged']);
+    expect(fakes.qreadCalls).toHaveLength(0);
+  });
+});

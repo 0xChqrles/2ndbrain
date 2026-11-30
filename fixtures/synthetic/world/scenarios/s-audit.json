@@ -1,0 +1,9 @@
+{
+  "about": "Synthetic analog of S-audit (D-129): an intro in a group chat, then the introduced person forwards an audit file and asks for a review. Bob is external and not a stakeholder of runtime, so there is no forced consult; the CoS proposes (in P1 the card also carries a lead.task).",
+  "start": "2026-12-01T13:15:00Z",
+  "steps": [
+    { "say": { "as": "sam", "channel": "runtime-audit-intro", "type": "group", "text": "Hi both! Intro: Bob ran the external security audit of runtime last month. Bob, meet the owner, who leads runtime." } },
+    { "say": { "as": "bob", "channel": "runtime-audit-intro", "type": "group", "thread": "$1", "forwarded_from": "Synthaudit Labs", "file": "files/runtime-audit-2026.md", "text": "Thanks Sam! Forwarding our audit report. Could you go over the findings and tell me which ones you will fix before the 1.0 release? End of next week would be ideal." } }
+  ],
+  "expect": { "cases": 1, "forced_consult": false, "badges": ["forwarded", "attachment"], "deadline": "2026-12-11T17:00:00Z" }
+}

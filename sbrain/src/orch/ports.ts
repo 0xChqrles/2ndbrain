@@ -1,0 +1,137 @@
+// What orch needs from the other M0 modules (docs/m0-runtime.md). Orch owns the pipeline and its state; these
+// interfaces are the only way it reaches a model, a Lead or the owner's phone. Each is injected through
+// `OrchDeps` and implemented elsewhere: QReader, CosStep and WriterStep by the step runner (src/runner/), the
+// LeadConsulter by the gate + Lead harness (src/gate/, src/harness/), the Notifier by the cockpit (src/cockpit/).
+// Tests use fakes. Everything an implementation returns is untrusted: orch validates it with the zod schemas in
+// src/core/protocol.ts and never branches on free text.
+
+import type { ConsultRequest, CosCaseOutput, ContentSpec, QReadOutput, WriterOutput } from '../core/protocol.js';
+import type { JsonObject } from '../core/hash.js';
+
+/** The session a step runs under: minted by the gate for this one activation; the token meters it at the proxy. */
+export interface StepAuth {
+  sessionId: string;
+  sessionToken: string;
+}
+
+// ─────────────────────────────── Q-reader ───────────────────────────────
+
+export interface QReadEvent {
+  eventId: string;
+  sourceId: string;
+  occurredAt: string;
+  conversation: { key: string; type: string | null; title: string | null };
+  author: { personId: string | null; name: string | null; status: 'active' | 'unverified' | 'archived' | null };
+  direction: 'in' | 'out';
+  text: string;
+  mentionsOwner: boolean;
+  /** D-66 badges: forwarded content and attachments are untrusted whoever forwarded them. */
+  badges: readonly string[];
+  forwarded: { fromName: string | null; date: string } | null;
+  attachments: readonly { id: string; name: string | null; mime: string | null; size: number | null; status: string }[];
+  /** Earlier messages of the thread, oldest first (at most 10). */
+  thread: readonly ThreadMessage[];
+}
+
+export interface ThreadMessage {
+  eventId: string;
+  author: string | null;
+  direction: 'in' | 'out' | 'internal';
+  occurredAt: string;
+  text: string;
+}
+
+/** The ids the Q-reader may use in `project` and `people` (qreadSchemaFor builds the constrained schema). */
+export interface QReadCandidates {
+  projects: readonly { id: string; name: string; description: string | null }[];
+  people: readonly { id: string; name: string; role: string | null }[];
+}
+
+export interface QReader {
+  classify(event: QReadEvent, candidates: QReadCandidates, auth: StepAuth): Promise<QReadOutput>;
+}
+
+// ─────────────────────────────── Lead consult ───────────────────────────────
+
+export interface ConsultInput {
+  caseId: string;
+  treeId: string;
+  domain: string;
+  /** The Lead to consult, e.g. 'pl:runtime'. */
+  leadAgent: string;
+  projectId: string;
+  /** The CoS session the consult is made on behalf of (agent_messages.from_session). */
+  fromSessionId: string;
+  request: ConsultRequest;
+  /** Orch stops waiting at this instant (the S-async hold). */
+  deadline: Date;
+  signal: AbortSignal;
+}
+
+export type ConsultOutcome =
+  /** `reply` is the Lead's ConsultReply as the gate stored it; orch passes it to the CoS and never branches on it. */
+  | { status: 'answered'; reply: JsonObject; messageId: string | null }
+  | { status: 'timed_out' }
+  | { status: 'failed'; reason: string };
+
+export interface LeadConsulter {
+  /** Opens the Lead session, writes the consult request, runs the Lead and returns its reply. */
+  consult(input: ConsultInput): Promise<ConsultOutcome>;
+}
+
+// ─────────────────────────────── CoS case step ───────────────────────────────
+
+export interface CosCaseInput {
+  caseId: string;
+  revision: number;
+  domain: string;
+  project: { id: string; name: string; lead: string | null; repo: string | null } | null;
+  sender: { personId: string | null; name: string | null; status: string | null; stakeholder: boolean };
+  ask: { text: string; quote: string; dueText: string | null };
+  /** Resolved by deadline.ts; null when there is none. `deadlineUnparsed` holds due text that didn't resolve. */
+  deadline: string | null;
+  deadlineUnparsed: string | null;
+  respondBy: string | null;
+  thread: readonly ThreadMessage[];
+  consult:
+    | { status: 'none'; skippedReason: string | null }
+    | { status: 'answered'; reply: JsonObject }
+    | { status: 'timed_out' };
+  /** Set on a recheck: why the previous card died (newer message, expired approval). */
+  recheck: { previousProposal: string; reason: string } | null;
+  /** The repo `github.issue.create` would target, or null when no GitHub executor is configured. */
+  githubRepo: string | null;
+}
+
+export interface CosStep {
+  caseStep(input: CosCaseInput, auth: StepAuth): Promise<CosCaseOutput>;
+}
+
+// ─────────────────────────────── Writer ───────────────────────────────
+
+export interface WriterInput {
+  caseId: string;
+  revision: number;
+  spec: ContentSpec;
+  thread: readonly ThreadMessage[];
+}
+
+export interface WriterStep {
+  draft(input: WriterInput, auth: StepAuth): Promise<WriterOutput>;
+}
+
+// ─────────────────────────────── Notifier ───────────────────────────────
+
+export interface NotificationToDeliver {
+  /** notifications.id: the cockpit records delivery on this row (delivered_at, telegram_msg_id). */
+  id: string;
+  proposalId: string | null;
+  caseId: string | null;
+  kind: 'proposal';
+  tier: 'interrupt' | 'decide' | 'brief' | 'silent';
+}
+
+export interface Notifier {
+  /** Delivers now (M0 has no batching windows). Called again for a row whose delivered_at is still null. */
+  deliver(n: NotificationToDeliver): Promise<void>;
+}

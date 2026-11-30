@@ -1,0 +1,8 @@
+{
+  "about": "ROADMAP.md §15.1 S-stale: after the main-flow card is approved and before the outbox runs, Alex posts again in the same thread. The whole bundle is invalidated and the case goes back to the CoS (recheck).",
+  "after": "main-flow.json, approved, outbox paused",
+  "steps": [
+    { "say": { "as": "alex", "channel": "runtime", "thread": "$main", "text": "Actually, could it also cover the weighted strategy?" } }
+  ],
+  "expect": { "bundle": "invalidated", "case": "drafting", "revision": 1 }
+}

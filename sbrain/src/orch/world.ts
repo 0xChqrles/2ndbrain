@@ -1,0 +1,181 @@
+// The synthetic world (ROADMAP.md §15.1 setup; issue #12): projects, people, conversations with their routing,
+// agents and owner settings, read from fixtures/synthetic/world/ and seeded idempotently (`sbrain sim seed`).
+//
+// Routing data lives on entities, so the route stage needs no table of its own: a conversation is a `channel`
+// entity (alias `conversation:<key>`) whose attrs name its project and members; a person is reached through its
+// sender aliases (`sim_user:alex`, `slack_user:U…`); a project's attrs carry its Lead and its stakeholders.
+
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { z } from 'zod';
+import type { Db, Sql } from '../core/db.js';
+import { canonicalJson, sha256, type JsonObject } from '../core/hash.js';
+import { seedKnownRecipients, seedOwnerSettings } from '../gate/settings.js';
+
+const Handle = z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/);
+const AgentId = z.string().regex(/^[a-z][a-z0-9_.:-]{0,63}$/);
+
+export const World = z.strictObject({
+  v: z.literal(1),
+  domain: z.enum(['synthetic', 'personal', 'work']),
+  owner: z.strictObject({ handle: Handle, name: z.string().min(1).max(100) }),
+  projects: z.array(z.strictObject({
+    id: Handle,
+    name: z.string().min(1).max(100),
+    description: z.string().max(300),
+    lead: AgentId.nullable(),
+    repo: z.string().regex(/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/).nullable(),
+    default_branch: z.string().max(100).nullable(),
+    /** People whose technical asks force a Lead consult (SEC-08). */
+    stakeholders: z.array(Handle),
+  })),
+  people: z.array(z.strictObject({
+    handle: Handle,
+    name: z.string().min(1).max(100),
+    role: z.string().max(100),
+    external: z.boolean(),
+    /** Their active projects: a single one routes their messages when no conversation rule does. */
+    projects: z.array(Handle),
+  })),
+  agents: z.array(z.strictObject({
+    id: AgentId,
+    role: z.enum(['cos', 'qreader', 'writer', 'checker', 'project_lead']),
+    runtime: z.enum(['step', 'loop', 'harness']),
+    def: z.record(z.string(), z.unknown()),
+  })),
+  /** Recipients the owner has already addressed (a first send to anyone else is a new-recipient floor). */
+  known_recipients: z.array(z.string()),
+});
+export type World = z.infer<typeof World>;
+
+export const Routing = z.strictObject({
+  v: z.literal(1),
+  conversations: z.array(z.strictObject({
+    key: z.string().min(1).max(200),
+    name: z.string().min(1).max(100),
+    type: z.enum(['channel', 'group', 'im']),
+    project: Handle.nullable(),
+    members: z.array(Handle),
+  })),
+  /** Sender identities → people (alias kinds: sim_user, slack_user, telegram_user, email, …). */
+  senders: z.array(z.strictObject({ alias_kind: z.string().regex(/^[a-z_]{1,40}$/), value: z.string().min(1).max(200), person: Handle })),
+});
+export type Routing = z.infer<typeof Routing>;
+
+export const OwnerSettingsFile = z.strictObject({
+  time_zone: z.string().min(1),
+  decision_windows: z.array(z.string().regex(/^\d{2}:\d{2}$/)).min(1).max(8),
+  interrupt_senders: z.array(Handle),
+  mode: z.enum(['normal', 'deep', 'meeting', 'off']),
+});
+export type OwnerSettingsFile = z.infer<typeof OwnerSettingsFile>;
+
+export interface LoadedWorld {
+  world: World;
+  routing: Routing;
+  ownerSettings: OwnerSettingsFile;
+}
+
+export async function loadWorld(dir: string): Promise<LoadedWorld> {
+  const read = async (name: string): Promise<unknown> => JSON.parse(await readFile(join(dir, name), 'utf8'));
+  const loaded = {
+    world: World.parse(await read('world.json')),
+    routing: Routing.parse(await read('routing.json')),
+    ownerSettings: OwnerSettingsFile.parse(await read('owner-settings.json')),
+  };
+  checkReferences(loaded);
+  return loaded;
+}
+
+function checkReferences({ world, routing }: LoadedWorld): void {
+  const people = new Set([world.owner.handle, ...world.people.map((p) => p.handle)]);
+  const projects = new Set(world.projects.map((p) => p.id));
+  const agents = new Set(world.agents.map((a) => a.id));
+  const bad: string[] = [];
+  for (const p of world.projects) {
+    if (p.lead !== null && !agents.has(p.lead)) bad.push(`project ${p.id}: unknown lead ${p.lead}`);
+    for (const s of p.stakeholders) if (!people.has(s)) bad.push(`project ${p.id}: unknown stakeholder ${s}`);
+  }
+  for (const p of world.people) for (const pr of p.projects) if (!projects.has(pr)) bad.push(`person ${p.handle}: unknown project ${pr}`);
+  for (const c of routing.conversations) {
+    if (c.project !== null && !projects.has(c.project)) bad.push(`conversation ${c.key}: unknown project ${c.project}`);
+    for (const m of c.members) if (!people.has(m)) bad.push(`conversation ${c.key}: unknown member ${m}`);
+  }
+  for (const s of routing.senders) if (!people.has(s.person)) bad.push(`sender ${s.alias_kind}:${s.value}: unknown person ${s.person}`);
+  if (bad.length > 0) throw new Error(`world references: ${bad.join('; ')}`);
+}
+
+/** Finds the entity behind an alias, or creates it with the alias. Updates name and attrs when it exists. */
+async function upsertEntity(tx: Db, alias: { kind: string; value: string }, e: { kind: string; name: string; attrs: JsonObject })
+  : Promise<string> {
+  const [hit] = await tx<{ entity_id: string }[]>`
+    SELECT entity_id FROM entity_aliases WHERE alias_kind = ${alias.kind} AND value = ${alias.value}`;
+  if (hit) {
+    await tx`UPDATE entities SET name = ${e.name}, attrs = ${tx.json(e.attrs)}, status = 'active' WHERE id = ${hit.entity_id}`;
+    return hit.entity_id;
+  }
+  const [row] = await tx<{ id: string }[]>`
+    INSERT INTO entities (kind, name, status, attrs) VALUES (${e.kind}, ${e.name}, 'active', ${tx.json(e.attrs)}) RETURNING id`;
+  if (!row) throw new Error('entity insert failed');
+  await tx`INSERT INTO entity_aliases (entity_id, alias_kind, value) VALUES (${row.id}, ${alias.kind}, ${alias.value})`;
+  return row.id;
+}
+
+async function addAlias(tx: Db, entityId: string, kind: string, value: string): Promise<void> {
+  await tx`
+    INSERT INTO entity_aliases (entity_id, alias_kind, value) VALUES (${entityId}, ${kind}, ${value})
+    ON CONFLICT (alias_kind, value) DO UPDATE SET entity_id = EXCLUDED.entity_id`;
+}
+
+export interface SeedResult {
+  people: number;
+  projects: number;
+  conversations: number;
+  agents: number;
+  ownerSettings: string[];
+  knownRecipients: number;
+}
+
+/** Seeds the world. Idempotent: entities are found by alias and updated; settings already set are kept. */
+export async function seedWorld(sql: Sql, w: LoadedWorld): Promise<SeedResult> {
+  const { world, routing } = w;
+  const counts = await sql.begin(async (tx) => {
+    for (const a of world.agents) {
+      const def = a.def as JsonObject;
+      await tx`
+        INSERT INTO agents (id, role, runtime, def, def_sha, status)
+        VALUES (${a.id}, ${a.role}, ${a.runtime}, ${tx.json(def)}, ${sha256(canonicalJson(def)).toString('hex')}, 'active')
+        ON CONFLICT (id) DO UPDATE SET role = EXCLUDED.role, runtime = EXCLUDED.runtime, def = EXCLUDED.def,
+          def_sha = EXCLUDED.def_sha, status = 'active', updated_at = now()`;
+    }
+    const person = new Map<string, string>();
+    person.set(world.owner.handle, await upsertEntity(tx, { kind: 'person', value: world.owner.handle },
+      { kind: 'person', name: world.owner.name, attrs: { handle: world.owner.handle, owner: true } }));
+    for (const p of world.people) {
+      person.set(p.handle, await upsertEntity(tx, { kind: 'person', value: p.handle },
+        { kind: 'person', name: p.name, attrs: { handle: p.handle, role: p.role, external: p.external, projects: p.projects } }));
+    }
+    const project = new Map<string, string>();
+    for (const p of world.projects) {
+      const stakeholders = p.stakeholders.map((h) => person.get(h) ?? '');
+      project.set(p.id, await upsertEntity(tx, { kind: 'project', value: p.id }, { kind: 'project', name: p.name,
+        attrs: { handle: p.id, description: p.description, lead: p.lead, repo: p.repo, default_branch: p.default_branch,
+          stakeholders } }));
+    }
+    for (const c of routing.conversations) {
+      await upsertEntity(tx, { kind: 'conversation', value: c.key }, { kind: 'channel', name: c.name,
+        attrs: { key: c.key, type: c.type, project_id: c.project === null ? null : project.get(c.project) ?? null,
+          members: c.members.map((m) => person.get(m) ?? '') } });
+    }
+    for (const s of routing.senders) {
+      const id = person.get(s.person);
+      if (id) await addAlias(tx, id, s.alias_kind, s.value);
+    }
+    return { people: person.size, projects: project.size, conversations: routing.conversations.length, agents: world.agents.length };
+  });
+  const s = w.ownerSettings;
+  const ownerSettings = await seedOwnerSettings(sql, { time_zone: s.time_zone, decision_windows: s.decision_windows,
+    interrupt_senders: s.interrupt_senders, mode: s.mode });
+  const knownRecipients = await seedKnownRecipients(sql, world.known_recipients);
+  return { ...counts, ownerSettings, knownRecipients };
+}

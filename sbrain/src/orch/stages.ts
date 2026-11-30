@@ -1,0 +1,341 @@
+// Pipeline stages 1–3 (docs/m0-runtime.md "Pipeline"; ARCHITECTURE.md §7.1–§7.6): normalize, route, qread.
+// Each stage records its result once in event_stages (D-72); a re-run reads the record instead of redoing the work,
+// so a crash after the Q-reader answered never costs a second model call.
+
+import { normalizeSim } from '../conn/sim.js';
+import { normalizeSlack } from '../conn/slack/normalize.js';
+import { normalizeTelegram } from '../conn/telegram/normalize.js';
+import type { Db } from '../core/db.js';
+import { QReadOutput, type QReadAsk } from '../core/protocol.js';
+import type { JsonObject } from '../core/hash.js';
+import { invalidateByInbound } from '../gate/gateway.js';
+import { syncCases } from './cases.js';
+import { resolveDeadline } from './deadline.js';
+import { enqueue, PermanentJobError } from './jobs.js';
+import type { QReadCandidates, QReadEvent } from './ports.js';
+import { DEFAULT_BUDGETS, DEFAULT_TRIAGE_MAX_AGE_MS, getStage, loadOwnerSettings, quoteInText, recordStage, runStep,
+  threadMessages, type OrchDeps } from './support.js';
+
+// ─────────────────────────────── 1. normalize ───────────────────────────────
+
+/** What every normalizer returns, reduced to what orch stores. */
+export interface Normalized {
+  kind: 'message' | 'edit' | 'delete';
+  objectKey: string;
+  objectVersion: number;
+  occurredAt: string;
+  direction: 'in' | 'out';
+  threadKey: string;
+  conversation: { key: string; type: string | null; title: string | null };
+  author: { kind: string; id: string } | null;
+  text: string | null;
+  contentHash: string;
+  permalink: string | null;
+  mentionsOwner: boolean;
+  forwarded: { fromName: string | null; date: string } | null;
+  badges: string[];
+}
+
+/** Picks the source's normalizer. Null: the payload carries nothing someone said. Throws for an unknown connector. */
+export function normalizeRaw(connector: string, payload: unknown): Normalized | null {
+  switch (connector) {
+    case 'sim': {
+      const n = normalizeSim(payload);
+      return { ...n, forwarded: n.forwarded ? { fromName: n.forwarded.fromName, date: n.forwarded.date } : null, badges: [...n.badges] };
+    }
+    case 'slack': {
+      const n = normalizeSlack(payload);
+      if (!n) return null;
+      return { ...n, conversation: { key: n.conversation.key, type: n.conversation.type, title: null }, forwarded: null, badges: [] };
+    }
+    case 'telegram_user': {
+      const n = normalizeTelegram(payload);
+      if (!n) return null;
+      return { ...n, forwarded: n.forwarded ? { fromName: n.forwarded.fromName, date: n.forwarded.date } : null, badges: [...n.badges] };
+    }
+    default:
+      throw new PermanentJobError(`no normalizer for connector ${connector}`);
+  }
+}
+
+export interface NormalizeStage extends JsonObject {
+  kind: Normalized['kind'];
+  conversation: { key: string; type: string | null; title: string | null };
+  author: { kind: string; id: string } | null;
+  mentions_owner: boolean;
+  badges: string[];
+  forwarded: { fromName: string | null; date: string } | null;
+  attachments: { id: string; name: string | null; mime: string | null; size: number | null; status: string }[];
+  invalidated: string[];
+}
+
+export async function normalizeStage(deps: OrchDeps, rawId: string): Promise<string | null> {
+  const { sql } = deps;
+  const [raw] = await sql<{ source_id: string; payload: unknown; connector: string; domain: string; status: string }[]>`
+    SELECT r.source_id, r.payload, s.connector, s.domain, s.status
+    FROM raw_inbound r JOIN sources s ON s.id = r.source_id WHERE r.id = ${rawId}`;
+  if (!raw) throw new PermanentJobError('raw row not found');
+  if (raw.status === 'revoked') return null; // the gate rejects ingestion from revoked sources (§7.2)
+  const n = normalizeRaw(raw.connector, raw.payload);
+  if (!n) return null;
+
+  const files = await sql<{ id: string; name: string | null; mime: string | null; size: string | null; status: string }[]>`
+    SELECT id, name, mime, size::text AS size, status FROM attachments WHERE raw_id = ${rawId} ORDER BY ordinal`;
+  const badges = [...new Set([...n.badges, ...(files.length > 0 ? ['attachment'] : [])])];
+  // Origin and integrity come from code and provider-set fields only (§7.4, D-66): the owner's own message, with no
+  // forwarded content or file in it, is owner-integrity; everything else is untrusted.
+  const owner = n.direction === 'out' && badges.length === 0;
+  const contentHash = Buffer.from(n.contentHash, 'hex');
+  const inserted = await sql<{ id: string }[]>`
+    INSERT INTO events (raw_id, source_id, domain, direction, object_key, object_version, occurred_at, thread_key, text,
+                        content_hash, origin, integrity, permalink)
+    VALUES (${rawId}, ${raw.source_id}, ${raw.domain}, ${n.direction}, ${n.objectKey}, ${n.objectVersion}, ${n.occurredAt},
+            ${n.threadKey}, ${n.text}, ${contentHash}, ${owner ? 'owner' : 'external'}, ${owner ? 'owner' : 'untrusted'},
+            ${n.permalink})
+    ON CONFLICT (source_id, object_key, object_version) DO NOTHING
+    RETURNING id`;
+  let eventId = inserted[0]?.id;
+  if (eventId === undefined) {
+    // The same message version stored twice (a redelivery the raw dedup can't see, e.g. live and sweep).
+    const [existing] = await sql<{ id: string }[]>`
+      SELECT id FROM events WHERE source_id = ${raw.source_id} AND object_key = ${n.objectKey} AND object_version = ${n.objectVersion}`;
+    if (!existing) throw new Error('event conflict without a row');
+    eventId = existing.id;
+  }
+
+  // A newer inbound message on a thread kills the live cards answering an older one (§9.5, D-123).
+  let invalidated: string[] = [];
+  if (inserted.length > 0 && n.direction === 'in' && n.kind !== 'delete') {
+    invalidated = await invalidateByInbound(sql, { threadKey: n.threadKey, occurredAt: new Date(n.occurredAt) });
+  }
+  await recordStage<NormalizeStage>(sql, eventId, 'normalize', {
+    kind: n.kind, conversation: n.conversation, author: n.author, mentions_owner: n.mentionsOwner, badges,
+    forwarded: n.forwarded,
+    attachments: files.map((f) => ({ id: f.id, name: f.name, mime: f.mime, size: f.size === null ? null : Number(f.size), status: f.status })),
+    invalidated,
+  });
+  if (invalidated.length > 0) await syncCases(deps); // their cases go back to the CoS now, not at the next tick
+  await enqueue(sql, 'route', { event_id: eventId }, { jobKey: `event:${eventId}:route` });
+  return eventId;
+}
+
+// ─────────────────────────────── 2. route ───────────────────────────────
+
+export interface RouteStage extends JsonObject {
+  author_id: string | null;
+  author_status: string | null;
+  conversation_id: string | null;
+  /** The conversation's short name (the sim channel for chat.send). */
+  channel: string | null;
+  owner_member: boolean;
+  project_id: string | null;
+  method: 'channel' | 'thread' | 'sender' | null;
+  /** 'qread', or why the event stops here. */
+  next: string;
+}
+
+interface EventRow {
+  id: string;
+  source_id: string;
+  domain: string;
+  direction: 'in' | 'out' | 'internal';
+  occurred_at: Date;
+  thread_key: string | null;
+  text: string | null;
+  project_id: string | null;
+  author_id: string | null;
+}
+
+async function loadEvent(sql: Db, eventId: string): Promise<EventRow> {
+  const [e] = await sql<EventRow[]>`
+    SELECT id, source_id, domain, direction, occurred_at, thread_key, text, project_id, author_id FROM events WHERE id = ${eventId}`;
+  if (!e) throw new PermanentJobError('event not found');
+  return e;
+}
+
+async function entityByAlias(sql: Db, kind: string, value: string): Promise<{ id: string; status: string; attrs: JsonObject } | null> {
+  const [row] = await sql<{ id: string; status: string; attrs: JsonObject }[]>`
+    SELECT e.id, e.status, e.attrs FROM entity_aliases a JOIN entities e ON e.id = a.entity_id
+    WHERE a.alias_kind = ${kind} AND a.value = ${value}`;
+  return row ?? null;
+}
+
+export async function ownerEntityId(sql: Db): Promise<string | null> {
+  const [row] = await sql<{ id: string }[]>`
+    SELECT id FROM entities WHERE kind = 'person' AND attrs->>'owner' = 'true' AND merged_into IS NULL ORDER BY id LIMIT 1`;
+  return row?.id ?? null;
+}
+
+/** The person behind a sender identity; an unknown inbound sender becomes an `unverified` person (§7.5). */
+async function resolveAuthor(sql: Db, author: { kind: string; id: string }, direction: 'in' | 'out' | 'internal')
+  : Promise<{ id: string; status: string }> {
+  const hit = await entityByAlias(sql, author.kind, author.id);
+  if (hit) return hit;
+  let id: string | null = direction === 'out' ? await ownerEntityId(sql) : null;
+  if (id === null) {
+    const owner = direction === 'out';
+    const [row] = await sql<{ id: string }[]>`
+      INSERT INTO entities (kind, name, status, attrs)
+      VALUES ('person', ${owner ? 'Owner' : `${author.kind}:${author.id}`}, ${owner ? 'active' : 'unverified'},
+              ${sql.json(owner ? { owner: true } : { first_seen_as: `${author.kind}:${author.id}` })})
+      RETURNING id`;
+    if (!row) throw new Error('entity insert failed');
+    id = row.id;
+  }
+  await sql`INSERT INTO entity_aliases (entity_id, alias_kind, value) VALUES (${id}, ${author.kind}, ${author.id})
+            ON CONFLICT (alias_kind, value) DO NOTHING`;
+  const winner = await entityByAlias(sql, author.kind, author.id); // a concurrent route may have won the alias
+  if (!winner) throw new Error('alias vanished');
+  return winner;
+}
+
+export async function routeStage(deps: OrchDeps, eventId: string): Promise<RouteStage> {
+  const { sql } = deps;
+  const done = await getStage<RouteStage>(sql, eventId, 'route');
+  if (done) {
+    if (done.next === 'qread') await enqueue(sql, 'qread', { event_id: eventId }, { jobKey: `event:${eventId}:qread` });
+    return done;
+  }
+  const e = await loadEvent(sql, eventId);
+  const norm = await getStage<NormalizeStage>(sql, eventId, 'normalize');
+  if (!norm) throw new PermanentJobError('event has no normalize record');
+
+  const author = norm.author ? await resolveAuthor(sql, norm.author, e.direction) : null;
+  const conv = await entityByAlias(sql, 'conversation', norm.conversation.key);
+  const ownerId = await ownerEntityId(sql);
+  const members = Array.isArray(conv?.attrs['members']) ? (conv.attrs['members'] as string[]) : [];
+  const ownerMember = norm.conversation.type === 'im' || (ownerId !== null && members.includes(ownerId));
+
+  // Project: conversation rule, then thread continuity, then the sender's single active project (§7.5).
+  let projectId: string | null = typeof conv?.attrs['project_id'] === 'string' ? conv.attrs['project_id'] : null;
+  let method: RouteStage['method'] = projectId !== null ? 'channel' : null;
+  if (projectId === null && e.thread_key !== null) {
+    const [prev] = await sql<{ project_id: string }[]>`
+      SELECT project_id FROM events WHERE thread_key = ${e.thread_key} AND project_id IS NOT NULL AND id <> ${eventId}
+      ORDER BY occurred_at LIMIT 1`;
+    if (prev) { projectId = prev.project_id; method = 'thread'; }
+  }
+  if (projectId === null && author) {
+    const [person] = await sql<{ attrs: JsonObject }[]>`SELECT attrs FROM entities WHERE id = ${author.id}`;
+    const projects = Array.isArray(person?.attrs['projects']) ? (person.attrs['projects'] as string[]) : [];
+    if (projects.length === 1) {
+      const p = await entityByAlias(sql, 'project', projects[0] ?? '');
+      if (p) { projectId = p.id; method = 'sender'; }
+    }
+  }
+  await sql`
+    UPDATE events SET author_id = ${author?.id ?? null}, participants = ${author ? [author.id] : []}::uuid[],
+      project_id = ${projectId}, route_method = ${method}, route_confidence = ${method === null ? null : 1}
+    WHERE id = ${eventId}`;
+
+  const domains = deps.pipelineDomains ?? ['synthetic'];
+  const next = !domains.includes(e.domain) ? 'domain_not_triaged'
+    : norm.kind === 'delete' ? 'deleted'
+    : e.direction !== 'in' ? 'owner_outbound' // extraction of the owner's own commitments lands in M2 (S-own)
+    : norm.author === null || /bot|channel|chat$/.test(norm.author.kind) ? 'noise'
+    : (e.text ?? '').trim() === '' ? 'empty'
+    : 'qread';
+  const result = await recordStage<RouteStage>(sql, eventId, 'route', {
+    author_id: author?.id ?? null, author_status: author?.status ?? null, conversation_id: conv?.id ?? null,
+    channel: norm.conversation.title ?? null, owner_member: ownerMember, project_id: projectId, method, next,
+  });
+  if (result.next === 'qread') await enqueue(sql, 'qread', { event_id: eventId }, { jobKey: `event:${eventId}:qread` });
+  return result;
+}
+
+// ─────────────────────────────── 3. qread + triage ───────────────────────────────
+
+export interface QReadAskResult extends JsonObject {
+  index: number;
+  addressee: 'owner' | 'owner_likely' | 'group' | 'other';
+  deadline: string | null;
+  deadline_unparsed: string | null;
+  triage: 'case' | 'brief' | 'none';
+  reason: string;
+}
+
+export interface QReadStage extends JsonObject {
+  skipped: string | null;
+  output: JsonObject | null;
+  dropped: { asks: number; commitments: number };
+  asks: QReadAskResult[];
+}
+
+export async function qreadStage(deps: OrchDeps, eventId: string): Promise<QReadStage> {
+  const { sql } = deps;
+  let stage = await getStage<QReadStage>(sql, eventId, 'qread');
+  if (!stage) stage = await recordStage<QReadStage>(sql, eventId, 'qread', await classify(deps, eventId));
+  for (const a of stage.asks) {
+    if (a.triage === 'case') {
+      await enqueue(sql, 'case.open', { event_id: eventId, ask: a.index }, { jobKey: `event:${eventId}:case:${a.index}` });
+    }
+  }
+  return stage;
+}
+
+async function classify(deps: OrchDeps, eventId: string): Promise<QReadStage> {
+  const { sql } = deps;
+  const e = await loadEvent(sql, eventId);
+  const norm = await getStage<NormalizeStage>(sql, eventId, 'normalize');
+  const route = await getStage<RouteStage>(sql, eventId, 'route');
+  if (!norm || !route) throw new PermanentJobError('event not routed');
+  const skip = (why: string): QReadStage => ({ skipped: why, output: null, dropped: { asks: 0, commitments: 0 }, asks: [] });
+  if (deps.now().getTime() - e.occurred_at.getTime() > (deps.triageMaxAgeMs ?? DEFAULT_TRIAGE_MAX_AGE_MS)) return skip('too_old');
+  const text = e.text ?? '';
+
+  const [author] = route.author_id === null ? [] : await sql<{ name: string; status: 'active' | 'unverified' | 'archived' }[]>`
+    SELECT name, status FROM entities WHERE id = ${route.author_id}`;
+  const projects = await sql<{ id: string; name: string; description: string | null }[]>`
+    SELECT id, name, attrs->>'description' AS description FROM entities
+    WHERE kind = 'project' AND status = 'active' AND merged_into IS NULL ORDER BY name`;
+  const people = await sql<{ id: string; name: string; role: string | null }[]>`
+    SELECT id, name, attrs->>'role' AS role FROM entities
+    WHERE kind = 'person' AND status = 'active' AND merged_into IS NULL ORDER BY name`;
+  const candidates: QReadCandidates = { projects, people };
+  const event: QReadEvent = {
+    eventId, sourceId: e.source_id, occurredAt: e.occurred_at.toISOString(), conversation: norm.conversation,
+    author: { personId: route.author_id, name: author?.name ?? null, status: author?.status ?? null },
+    direction: e.direction === 'out' ? 'out' : 'in', text, mentionsOwner: norm.mentions_owner, badges: norm.badges,
+    forwarded: norm.forwarded, attachments: norm.attachments,
+    thread: e.thread_key === null ? [] : await threadMessages(sql, e.thread_key, { before: e.occurred_at, excludeEvent: eventId, limit: 10 }),
+  };
+
+  const output = await runStep(deps, { agent: 'qreader', runtime: 'step', triggerKind: 'event', triggerRef: eventId,
+    treeId: eventId, caseId: null, domain: e.domain, budgetTokens: deps.budgets?.qreader ?? DEFAULT_BUDGETS.qreader,
+    manifest: { event: eventId, candidates: { projects: projects.length, people: people.length } } },
+  (auth) => deps.steps.qreader.classify(event, candidates, auth),
+  (out) => QReadOutput.parse(out) as unknown as JsonObject);
+  const q = QReadOutput.parse(output);
+
+  // Resolve (§7.6): every quote must be in the text; ids must be candidates; deadlines come from deadline.ts.
+  const asks = q.asks.filter((a) => quoteInText(a.quote, text));
+  const commitments = q.commitments.filter((c) => quoteInText(c.quote, text));
+  const projectIds = new Set(projects.map((p) => p.id));
+  const personIds = new Set(people.map((p) => p.id));
+  const kept: QReadOutput = { ...q, asks, commitments,
+    project: q.project !== null && projectIds.has(q.project) ? q.project : null,
+    people: q.people.filter((p) => personIds.has(p)) };
+  const { timeZone } = await loadOwnerSettings(sql, deps);
+  const results = asks.map((a, index) => triage(a, index, kept, route, e.occurred_at, timeZone, norm.mentions_owner));
+  deps.log?.info('qread', { event: eventId, kind: q.kind, asks: asks.length, dropped: q.asks.length - asks.length });
+  return { skipped: null, output: kept as unknown as JsonObject,
+    dropped: { asks: q.asks.length - asks.length, commitments: q.commitments.length - commitments.length }, asks: results };
+}
+
+/**
+ * The triage rule (§7.6 dispatch): a case only for an explicit request or question that code finds addressed to the
+ * owner, from a sender who is not `unverified` (SEC-08). Implicit and owner-likely asks go to the brief.
+ */
+function triage(a: QReadAsk, index: number, q: QReadOutput, route: RouteStage, occurredAt: Date, timeZone: string,
+  mentionsOwner: boolean): QReadAskResult {
+  const addressee: QReadAskResult['addressee'] = a.addressee_hint !== 'owner' ? a.addressee_hint
+    : mentionsOwner || route.owner_member ? 'owner' : 'owner_likely';
+  const d = a.due_text === null ? null : resolveDeadline(a.due_text, occurredAt, timeZone);
+  const base = { index, addressee, deadline: d?.status === 'resolved' ? d.at.toISOString() : null,
+    deadline_unparsed: d?.status === 'unparsed' ? a.due_text : null };
+  if (q.kind !== 'request' && q.kind !== 'question') return { ...base, triage: 'none', reason: `kind:${q.kind}` };
+  if (addressee !== 'owner') return { ...base, triage: 'brief', reason: `addressee:${addressee}` };
+  if (a.explicitness !== 'explicit') return { ...base, triage: 'brief', reason: 'implicit' };
+  if (route.author_status !== 'active') return { ...base, triage: 'brief', reason: 'unverified_sender' };
+  return { ...base, triage: 'case', reason: 'explicit_ask_to_owner' };
+}

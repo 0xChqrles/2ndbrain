@@ -1,0 +1,442 @@
+// Cases (ARCHITECTURE.md §7.8; docs/m0-runtime.md pipeline steps 4–10):
+//
+//   case.open ─▶ new ─┬─ forced consult ─▶ investigating ─▶ awaiting_consult ─(reply | timeout)─┐
+//                     └──────────────────────────────────────────────────────────▶ drafting ◀─┘
+//   drafting: cos.case ─▶ draft ─▶ propose (gate) ─▶ proposed ─▶ notify
+//   then the outcome follows the proposal (syncCases): approved ─▶ executing ─▶ done | failed; rejected; expired;
+//   an invalidated card (a newer message, S-stale) or an expired approval sends the case back to drafting at a new
+//   revision: the CoS rechecks and proposes again.
+//
+// Every transition is guarded (`UPDATE … WHERE state = … AND revision = …`) and goes through the transition trigger
+// with `sbrain.actor` set. Jobs carry the revision they were made for; a job for an older revision is a no-op.
+
+import { createHash } from 'node:crypto';
+import { z } from 'zod';
+import { ConsultRequest, CosCaseOutput, QReadOutput, WriterOutput, type ContentSpec } from '../core/protocol.js';
+import type { JsonObject, JsonValue } from '../core/hash.js';
+import { closeSession, isHalted, openSession, propose } from '../gate/gateway.js';
+import { resolveDeadline, respondBy } from './deadline.js';
+import { enqueue, PermanentJobError } from './jobs.js';
+import type { ConsultOutcome, CosCaseInput } from './ports.js';
+import type { QReadStage, RouteStage } from './stages.js';
+import { cardLine, DEFAULT_BUDGETS, DEFAULT_CONSULT_TIMEOUT_MS, getStage, loadOwnerSettings, normalizeForQuote, runOutput,
+  runStep, threadMessages, transitionCase, type CaseState, type OrchDeps } from './support.js';
+
+interface CaseRow {
+  id: string;
+  domain: string;
+  project_id: string | null;
+  thread_key: string;
+  revision: number;
+  state: CaseState;
+  consult_status: 'none' | 'pending' | 'answered' | 'timed_out';
+  respond_by: Date | null;
+  deadline: Date | null;
+  deadline_text: string | null;
+  tree_id: string;
+  sender_id: string | null;
+  source_event: string | null;
+}
+
+async function loadCase(deps: OrchDeps, caseId: string): Promise<CaseRow> {
+  const [c] = await deps.sql<CaseRow[]>`
+    SELECT id, domain, project_id, thread_key, revision, state, consult_status, respond_by, deadline, deadline_text,
+           tree_id, sender_id, source_event FROM cases WHERE id = ${caseId}`;
+  if (!c) throw new PermanentJobError('case not found');
+  return c;
+}
+
+const caseKind = (rev: number): string => `case.r${rev}`;
+const consultKind = (rev: number): string => `consult.r${rev}`;
+
+// ─────────────────────────────── 4. case.open ───────────────────────────────
+
+export function askHash(quote: string): Buffer {
+  return createHash('sha256').update(`ask:${normalizeForQuote(quote)}`).digest();
+}
+
+export async function caseOpenStage(deps: OrchDeps, eventId: string, askIndex: number): Promise<string> {
+  const { sql } = deps;
+  const q = await getStage<QReadStage>(sql, eventId, 'qread');
+  const route = await getStage<RouteStage>(sql, eventId, 'route');
+  const result = q?.asks.find((a) => a.index === askIndex);
+  const out = q?.output ? QReadOutput.parse(q.output) : null;
+  const ask = out?.asks[askIndex];
+  if (!q || !route || !result || !ask || result.triage !== 'case') throw new PermanentJobError('no such triaged ask');
+  const [e] = await sql<{ domain: string; thread_key: string | null; occurred_at: Date }[]>`
+    SELECT domain, thread_key, occurred_at FROM events WHERE id = ${eventId}`;
+  if (!e || e.thread_key === null) throw new PermanentJobError('event has no thread');
+  const settings = await loadOwnerSettings(sql, deps);
+  const deadline = result.deadline === null ? null : new Date(result.deadline);
+  const rb = deadline === null ? null : respondBy(deadline, e.occurred_at, settings.windows, settings.timeZone);
+  const inserted = await sql<{ id: string }[]>`
+    INSERT INTO cases (domain, project_id, thread_key, ask_hash, state, respond_by, sender_id, source_event, deadline,
+                       deadline_text)
+    VALUES (${e.domain}, ${route.project_id}, ${e.thread_key}, ${askHash(ask.quote)}, 'new', ${rb}, ${route.author_id},
+            ${eventId}, ${deadline}, ${ask.due_text})
+    ON CONFLICT (thread_key, ask_hash) DO NOTHING
+    RETURNING id`;
+  const [row] = inserted.length > 0 ? inserted : await sql<{ id: string }[]>`
+    SELECT id FROM cases WHERE thread_key = ${e.thread_key} AND ask_hash = ${askHash(ask.quote)}`;
+  if (!row) throw new Error('case conflict without a row');
+  await advanceCase(deps, row.id);
+  return row.id;
+}
+
+/** Why a case does or doesn't consult its project's Lead (§7.8 forced-consult rule). */
+export interface ConsultDecision {
+  consult: boolean;
+  lead: string | null;
+  /** Shown on the card when a technical ask goes without a consult. */
+  skippedReason: string | null;
+}
+
+export async function consultDecision(deps: OrchDeps, c: CaseRow): Promise<ConsultDecision> {
+  const { sql } = deps;
+  const q = c.source_event === null ? null : await getStage<QReadStage>(sql, c.source_event, 'qread');
+  const topic = q?.output ? QReadOutput.parse(q.output).topic : null;
+  if (topic !== 'technical') return { consult: false, lead: null, skippedReason: null };
+  if (c.project_id === null) return { consult: false, lead: null, skippedReason: 'no project for this thread' };
+  const [p] = await sql<{ name: string; attrs: JsonObject }[]>`SELECT name, attrs FROM entities WHERE id = ${c.project_id}`;
+  const lead = typeof p?.attrs['lead'] === 'string' ? p.attrs['lead'] : null;
+  const [agent] = lead === null ? [] : await sql<{ status: string }[]>`SELECT status FROM agents WHERE id = ${lead}`;
+  if (lead === null || agent?.status !== 'active') {
+    return { consult: false, lead: null, skippedReason: `${p?.name ?? 'the project'} has no active Lead` };
+  }
+  const stakeholders = Array.isArray(p?.attrs['stakeholders']) ? (p.attrs['stakeholders'] as string[]) : [];
+  if (c.sender_id === null || !stakeholders.includes(c.sender_id)) {
+    return { consult: false, lead, skippedReason: `sender is not a stakeholder of ${p?.name ?? 'the project'}` };
+  }
+  return { consult: true, lead, skippedReason: null };
+}
+
+/** Moves a new case to its first working state and (re-)enqueues the job its state needs. Safe to call again. */
+export async function advanceCase(deps: OrchDeps, caseId: string): Promise<void> {
+  let c = await loadCase(deps, caseId);
+  if (c.state === 'new') {
+    const d = await consultDecision(deps, c);
+    await transitionCase(deps.sql, caseId, ['new'], d.consult ? 'investigating' : 'drafting', 'orch:case.open');
+    c = await loadCase(deps, caseId);
+  }
+  if (c.state === 'investigating' || c.state === 'awaiting_consult') {
+    await enqueue(deps.sql, 'consult', { case_id: caseId, revision: c.revision }, { jobKey: `case:${caseId}:consult:${c.revision}` });
+  } else if (c.state === 'drafting') {
+    await enqueue(deps.sql, 'cos.case', { case_id: caseId, revision: c.revision }, { jobKey: `case:${caseId}:cos:${c.revision}` });
+  }
+}
+
+// ─────────────────────────────── 5. consult ───────────────────────────────
+
+const ConsultOutcomeSchema = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('answered'), reply: z.record(z.string(), z.unknown()), messageId: z.string().nullable() }),
+  z.object({ status: z.literal('timed_out') }),
+  z.object({ status: z.literal('failed'), reason: z.string().max(200) }),
+]);
+
+export async function consultStage(deps: OrchDeps, caseId: string, revision: number, signal: AbortSignal): Promise<void> {
+  const { sql } = deps;
+  let c = await loadCase(deps, caseId);
+  if (c.revision !== revision) return;
+  if (c.state === 'investigating') {
+    await transitionCase(sql, caseId, ['investigating'], 'awaiting_consult', 'orch:consult', { revision, consultStatus: 'pending' });
+    c = await loadCase(deps, caseId);
+  }
+  if (c.state !== 'awaiting_consult') return;
+  const d = await consultDecision(deps, c);
+  const ask = await caseAsk(deps, c);
+  let outcome: ConsultOutcome;
+  if (!d.consult || d.lead === null || c.project_id === null || !ask) {
+    outcome = { status: 'failed', reason: 'consult_no_longer_applies' };
+  } else {
+    const lead = d.lead;
+    const projectId = c.project_id;
+    const request = ConsultRequest.parse({ v: 1, question: `${ask.text}\n\nQuoted from the thread: "${ask.quote}"`.slice(0, 2000),
+      why: 'The owner needs to know if this is feasible before replying.', want: 'feasibility', mode: 'quick',
+      context_refs: c.source_event === null ? [] : [{ kind: 'event', id: c.source_event }] });
+    const deadline = new Date(deps.now().getTime() + (deps.consultTimeoutMs ?? DEFAULT_CONSULT_TIMEOUT_MS));
+    const out = await runStep(deps, { agent: lead, sessionAgent: 'cos', runtime: 'harness', triggerKind: consultKind(revision),
+      triggerRef: caseId, treeId: c.tree_id, caseId, domain: c.domain,
+      budgetTokens: deps.budgets?.consult ?? DEFAULT_BUDGETS.consult, manifest: { case: caseId, want: 'feasibility' } },
+    (auth) => deps.steps.consulter.consult({ caseId, treeId: c.tree_id, domain: c.domain, leadAgent: lead, projectId,
+      fromSessionId: auth.sessionId, request, deadline, signal }),
+    (o) => ConsultOutcomeSchema.parse(o) as unknown as JsonObject);
+    outcome = ConsultOutcomeSchema.parse(out) as ConsultOutcome;
+  }
+  const answered = outcome.status === 'answered';
+  await transitionCase(sql, caseId, ['awaiting_consult'], 'drafting', 'orch:consult',
+    { revision, consultStatus: answered ? 'answered' : 'timed_out' });
+  await advanceCase(deps, caseId);
+}
+
+// ─────────────────────────────── 6. cos.case ───────────────────────────────
+
+async function caseAsk(deps: OrchDeps, c: CaseRow): Promise<{ text: string; quote: string; due_text: string | null } | null> {
+  if (c.source_event === null) return null;
+  const q = await getStage<QReadStage>(deps.sql, c.source_event, 'qread');
+  const out = q?.output ? QReadOutput.parse(q.output) : null;
+  const hash = await deps.sql<{ ask_hash: Buffer }[]>`SELECT ask_hash FROM cases WHERE id = ${c.id}`;
+  return out?.asks.find((a) => hash[0] !== undefined && askHash(a.quote).equals(hash[0].ask_hash)) ?? null;
+}
+
+/** The latest answered consult of this case (any revision: a recheck doesn't consult again). */
+async function latestConsultReply(deps: OrchDeps, c: CaseRow): Promise<JsonObject | null> {
+  const rows = await deps.sql<{ output: JsonValue }[]>`
+    SELECT output FROM runs WHERE trigger_ref = ${c.id} AND trigger_kind LIKE 'consult.r%' AND status = 'ok'
+    ORDER BY started_at DESC`;
+  for (const r of rows) {
+    const o = ConsultOutcomeSchema.safeParse(r.output);
+    if (o.success && o.data.status === 'answered') return o.data.reply as JsonObject;
+  }
+  return null;
+}
+
+export async function cosCaseStage(deps: OrchDeps, caseId: string, revision: number): Promise<void> {
+  const { sql } = deps;
+  const c = await loadCase(deps, caseId);
+  if (c.state !== 'drafting' || c.revision !== revision) return;
+  const ask = await caseAsk(deps, c);
+  if (!ask) throw new PermanentJobError('case ask not found');
+  const [project] = c.project_id === null ? [] : await sql<{ id: string; name: string; attrs: JsonObject }[]>`
+    SELECT id, name, attrs FROM entities WHERE id = ${c.project_id}`;
+  const [sender] = c.sender_id === null ? [] : await sql<{ name: string; status: string }[]>`
+    SELECT name, status FROM entities WHERE id = ${c.sender_id}`;
+  const stakeholders = Array.isArray(project?.attrs['stakeholders']) ? (project.attrs['stakeholders'] as string[]) : [];
+  const decision = await consultDecision(deps, c);
+  const reply = await latestConsultReply(deps, c);
+  const [prev] = await sql<{ id: string; status: string }[]>`
+    SELECT id, status FROM proposals WHERE case_id = ${caseId} AND status IN ('invalidated', 'expired')
+    ORDER BY created_at DESC LIMIT 1`;
+  const str = (v: JsonValue | undefined): string | null => (typeof v === 'string' ? v : null);
+  const input: CosCaseInput = {
+    caseId, revision, domain: c.domain,
+    project: project ? { id: project.id, name: project.name, lead: str(project.attrs['lead']), repo: str(project.attrs['repo']) } : null,
+    sender: { personId: c.sender_id, name: sender?.name ?? null, status: sender?.status ?? null,
+      stakeholder: c.sender_id !== null && stakeholders.includes(c.sender_id) },
+    ask: { text: ask.text, quote: ask.quote, dueText: ask.due_text },
+    deadline: c.deadline?.toISOString() ?? null,
+    deadlineUnparsed: c.deadline === null ? c.deadline_text : null,
+    respondBy: c.respond_by?.toISOString() ?? null,
+    thread: await threadMessages(sql, c.thread_key, { limit: 20 }),
+    consult: reply !== null ? { status: 'answered', reply }
+      : c.consult_status === 'timed_out' ? { status: 'timed_out' } : { status: 'none', skippedReason: decision.skippedReason },
+    recheck: prev && revision > 0 ? { previousProposal: prev.id, reason: prev.status } : null,
+    githubRepo: deps.github?.repo ?? null,
+  };
+  const out = CosCaseOutput.parse(await runStep(deps, { agent: 'cos', runtime: 'step', triggerKind: caseKind(revision),
+    triggerRef: caseId, treeId: c.tree_id, caseId, domain: c.domain, budgetTokens: deps.budgets?.cos ?? DEFAULT_BUDGETS.cos,
+    manifest: { case: caseId, revision, thread: input.thread.length, consult: input.consult.status } },
+  (auth) => deps.steps.cos.caseStep(input, auth),
+  (o) => CosCaseOutput.parse(o) as unknown as JsonObject));
+  if (out.decision === 'no_action') {
+    await transitionCase(sql, caseId, ['drafting'], 'closed_silent', 'orch:cos.case', { revision });
+    return;
+  }
+  await enqueue(sql, 'draft', { case_id: caseId, revision }, { jobKey: `case:${caseId}:draft:${revision}` });
+}
+
+// ─────────────────────────────── 7. draft ───────────────────────────────
+
+const WRITER_TRIES = 2;
+
+export async function draftStage(deps: OrchDeps, caseId: string, revision: number): Promise<void> {
+  const { sql } = deps;
+  const c = await loadCase(deps, caseId);
+  if (c.state !== 'drafting' || c.revision !== revision) return;
+  const cos = await cosOutput(deps, caseId, revision);
+  const thread = await threadMessages(sql, c.thread_key, { limit: 20 });
+  let fallback = true;
+  for (let i = 0; i < WRITER_TRIES && fallback; i++) {
+    try {
+      await runStep(deps, { agent: 'writer', runtime: 'step', triggerKind: caseKind(revision), triggerRef: caseId,
+        treeId: c.tree_id, caseId, domain: c.domain, budgetTokens: deps.budgets?.writer ?? DEFAULT_BUDGETS.writer,
+        manifest: { case: caseId, revision, lang: cos.content_spec.lang } },
+      (auth) => deps.steps.writer.draft({ caseId, revision, spec: cos.content_spec, thread }, auth),
+      (o) => WriterOutput.parse(o) as unknown as JsonObject);
+      fallback = false;
+    } catch (err) {
+      deps.log?.warn('writer failed', { case: caseId, revision, attempt: i + 1, error: err instanceof Error ? err.name : 'Error' });
+    }
+  }
+  // Twice failed: the card carries the CoS's plain draft and says so (§15.1 step 7).
+  await enqueue(sql, 'propose', { case_id: caseId, revision, writer_fallback: fallback }, { jobKey: `case:${caseId}:propose:${revision}` });
+}
+
+async function cosOutput(deps: OrchDeps, caseId: string, revision: number): Promise<CosCaseOutput> {
+  const out = await runOutput(deps.sql, 'cos', caseKind(revision), caseId);
+  if (out === null) throw new PermanentJobError('no cos.case output for this revision');
+  return CosCaseOutput.parse(out);
+}
+
+// ─────────────────────────────── 8. propose ───────────────────────────────
+
+/** The gate bundle for a case (§15.1 step 8): A1 chat.send, A2 github.issue.create (when configured), then commitments. */
+export async function buildBundle(deps: OrchDeps, c: CaseRow, cos: CosCaseOutput, text: string)
+  : Promise<{ type: string; params: JsonObject }[]> {
+  const route = c.source_event === null ? null : await getStage<RouteStage>(deps.sql, c.source_event, 'route');
+  const [src] = c.source_event === null ? [] : await deps.sql<{ occurred_at: Date }[]>`
+    SELECT occurred_at FROM events WHERE id = ${c.source_event}`;
+  const { timeZone } = await loadOwnerSettings(deps.sql, deps);
+  const actions: { type: string; params: JsonObject }[] = [
+    { type: 'chat.send', params: { channel: route?.channel ?? '', thread_key: c.thread_key, text } },
+  ];
+  if (deps.github && cos.issue) {
+    actions.push({ type: 'github.issue.create', params: { repo: deps.github.repo, title: cos.issue.title, body: cos.issue.body, labels: [] } });
+  }
+  for (const k of cos.content_spec.commitments) {
+    actions.push({ type: 'commitment.record', params: { side: 'me', text: k.what, thread_key: c.thread_key,
+      due_at: commitmentDue(k, c, src?.occurred_at ?? null, timeZone) } });
+  }
+  return actions;
+}
+
+function commitmentDue(k: ContentSpec['commitments'][number], c: CaseRow, ref: Date | null, timeZone: string): string | null {
+  if (k.use_ask_deadline) return c.deadline?.toISOString() ?? null;
+  if (k.due_text === null || ref === null) return null;
+  const d = resolveDeadline(k.due_text, ref, timeZone);
+  return d.status === 'resolved' ? d.at.toISOString() : null;
+}
+
+export async function proposeStage(deps: OrchDeps, caseId: string, revision: number, writerFallback: boolean): Promise<void> {
+  const { sql } = deps;
+  const c = await loadCase(deps, caseId);
+  if (c.state !== 'drafting' || c.revision !== revision) return;
+  const cos = await cosOutput(deps, caseId, revision);
+  const written = writerFallback ? null : await runOutput(sql, 'writer', caseKind(revision), caseId);
+  const text = written === null ? cos.content_spec.plain_draft : WriterOutput.parse(written).text;
+  const notes: string[] = [];
+  const decision = await consultDecision(deps, c);
+  if (c.consult_status === 'timed_out') notes.push('Lead: no answer');
+  else if (decision.skippedReason !== null && c.consult_status === 'none') notes.push(`no Lead consult: ${decision.skippedReason}`);
+  if (written === null) notes.push('Writer failed: CoS draft');
+  const why = cardLine(notes.length === 0 ? cos.why : `${cos.why} (${notes.join('; ')})`);
+
+  const session = await openCosSession(deps, c);
+  try {
+    const res = await propose(sql, deps.gate, { sessionId: session, caseId, what: cardLine(cos.what), why,
+      recommend: cardLine(cos.recommend), actions: await buildBundle(deps, c, cos, text) });
+    if (!res.ok) {
+      deps.log?.warn('proposal refused', { case: caseId, revision, reason: res.reason, denied: res.denied.length });
+      await transitionCase(sql, caseId, ['drafting'], 'failed', 'orch:propose', { revision });
+      return;
+    }
+    await transitionCase(sql, caseId, ['drafting'], 'proposed', 'orch:propose', { revision });
+    await enqueue(sql, 'notify', { proposal_id: res.proposalId }, { jobKey: `proposal:${res.proposalId}:notify` });
+  } finally {
+    await closeSession(sql, session); // execution ignores a closed proposing session; only revocation counts
+  }
+}
+
+/** The CoS session a proposal is made under; it calls no model, so it gets no token budget. */
+async function openCosSession(deps: OrchDeps, c: CaseRow): Promise<string> {
+  const s = await openSession(deps.sql, deps.gate, { agentId: 'cos', domain: c.domain, originChannel: 'event', caseId: c.id,
+    treeId: c.tree_id, ttlSeconds: 600, budgetTokens: 0 });
+  return s.id;
+}
+
+// ─────────────────────────────── 9. notify ───────────────────────────────
+
+const H = 3_600_000;
+
+/**
+ * The tier rule (INTERFACE.md §11.3, M0 subset): `interrupt` only for a sender in interrupt_senders whose resolved
+ * deadline is under 4 h away; untrusted text never buys one. Everything else is `decide`. M0 delivers at once
+ * (decision windows and batching are M3).
+ */
+export async function notifyStage(deps: OrchDeps, proposalId: string): Promise<void> {
+  const { sql } = deps;
+  const [p] = await sql<{ status: string; case_id: string | null }[]>`SELECT status, case_id FROM proposals WHERE id = ${proposalId}`;
+  if (!p) throw new PermanentJobError('proposal not found');
+  if (p.status !== 'pending') return; // dead before it reached the owner (a newer message, a supersession)
+  const [c] = p.case_id === null ? [] : await sql<{ sender_id: string | null; deadline: Date | null }[]>`
+    SELECT sender_id, deadline FROM cases WHERE id = ${p.case_id}`;
+  const settings = await loadOwnerSettings(sql, deps);
+  const now = deps.now();
+  const interrupt = c?.sender_id != null && settings.interruptSenders.includes(c.sender_id)
+    && c.deadline !== null && c.deadline.getTime() - now.getTime() < 4 * H;
+  const tier = interrupt ? 'interrupt' : 'decide';
+  await sql`
+    INSERT INTO notifications (proposal_id, kind, tier, delivery, deliver_at)
+    VALUES (${proposalId}, 'proposal', ${tier}, 'now', ${now})
+    ON CONFLICT (proposal_id, kind) WHERE proposal_id IS NOT NULL DO NOTHING`;
+  const [n] = await sql<{ id: string; tier: 'interrupt' | 'decide' | 'brief' | 'silent'; delivered_at: Date | null }[]>`
+    SELECT id, tier, delivered_at FROM notifications WHERE proposal_id = ${proposalId} AND kind = 'proposal'`;
+  if (!n || n.delivered_at !== null) return;
+  await deps.steps.notifier.deliver({ id: n.id, proposalId, caseId: p.case_id, kind: 'proposal', tier: n.tier });
+}
+
+// ─────────────────────────────── 10. outcome ───────────────────────────────
+
+interface SyncRow {
+  id: string;
+  state: CaseState;
+  revision: number;
+  p_status: string;
+  n: number;
+  ok: number;
+  running: number;
+  started: number;
+  bad: number;
+}
+
+/** The forward path through the case graph from `from` to a terminal or working state. */
+function pathTo(from: CaseState, to: CaseState): CaseState[] {
+  const chain: CaseState[] = ['proposed', 'approved', 'executing'];
+  const i = chain.indexOf(from);
+  if (to === 'done' || to === 'failed') return [...chain.slice(i + 1), to];
+  const j = chain.indexOf(to);
+  if (j >= 0) return j > i ? chain.slice(i + 1, j + 1) : [];
+  return [to];
+}
+
+/**
+ * Brings each case with a live card in line with its latest proposal and that proposal's executions: approved,
+ * executing, done or failed; rejected; expired. A card that died before anything ran (invalidated by a newer
+ * message, or an approval that expired) sends the case back to drafting at the next revision and re-enqueues the
+ * CoS (recheck). Idempotent; runs after every outbox pass, every sweep and every invalidation.
+ */
+export async function syncCases(deps: OrchDeps): Promise<number> {
+  const { sql } = deps;
+  const rows = await sql<SyncRow[]>`
+    SELECT c.id, c.state, c.revision, p.status AS p_status,
+           count(a.id)::int AS n,
+           count(a.id) FILTER (WHERE a.status = 'succeeded')::int AS ok,
+           count(a.id) FILTER (WHERE a.status = 'executing')::int AS running,
+           count(a.id) FILTER (WHERE a.status IN ('executing', 'succeeded', 'failed', 'unknown'))::int AS started,
+           count(a.id) FILTER (WHERE a.status IN ('failed', 'unknown'))::int AS bad
+    FROM cases c
+    JOIN LATERAL (SELECT id, status FROM proposals WHERE case_id = c.id AND status <> 'superseded'
+                  ORDER BY created_at DESC LIMIT 1) p ON true
+    JOIN actions a ON a.proposal_id = p.id
+    WHERE c.state IN ('proposed', 'approved', 'executing')
+    GROUP BY c.id, c.state, c.revision, p.status`;
+  let changed = 0;
+  for (const r of rows) {
+    let target: CaseState | 'recheck' | null;
+    if (r.n > 0 && r.ok === r.n) target = 'done';
+    else if (r.bad > 0 && r.running === 0) target = 'failed';
+    else if (r.started > 0) target = r.running > 0 || r.p_status === 'approved' ? 'executing' : 'failed';
+    else if (r.p_status === 'pending') target = 'proposed';
+    else if (r.p_status === 'approved') target = 'approved';
+    else if (r.p_status === 'rejected') target = 'rejected';
+    else if (r.p_status === 'invalidated') target = 'recheck';
+    else if (r.p_status === 'expired') target = r.state === 'approved' ? 'recheck' : 'expired';
+    else target = null;
+    if (target === null || target === r.state) continue;
+    if (target === 'recheck') {
+      // A halt revokes every unstarted approval (D-136); the recheck waits for the resume, so no model work starts.
+      if (await isHalted(sql, deps.gate)) continue;
+      if (await transitionCase(sql, r.id, [r.state], 'drafting', 'orch:recheck', { revision: r.revision, bumpRevision: true })) {
+        changed++;
+        await enqueue(sql, 'cos.case', { case_id: r.id, revision: r.revision + 1 }, { jobKey: `case:${r.id}:cos:${r.revision + 1}` });
+      }
+      continue;
+    }
+    let from: CaseState = r.state;
+    for (const step of pathTo(r.state, target)) {
+      if (!(await transitionCase(sql, r.id, [from], step, 'orch:outcome', { revision: r.revision }))) break;
+      from = step;
+      changed++;
+    }
+  }
+  return changed;
+}

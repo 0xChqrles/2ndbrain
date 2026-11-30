@@ -1,0 +1,12 @@
+{
+  "about": "ROADMAP.md §15.1 main flow, steps 1-3: Alex asks in #runtime on Tue 1 Dec 2026 10:02 Paris; the harness also injects a duplicate delivery.",
+  "start": "2026-12-01T09:02:00Z",
+  "steps": [
+    { "say": { "as": "alex", "channel": "runtime", "text": "Could we support the new scheduling strategy by Friday? Need it for the demo.", "dup": true } }
+  ],
+  "expect": {
+    "deadline": "2026-12-04T17:00:00Z",
+    "respond_by": "2026-12-02T16:30:00Z",
+    "forced_consult": true
+  }
+}

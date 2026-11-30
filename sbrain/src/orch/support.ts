@@ -1,0 +1,228 @@
+// Shared plumbing for the pipeline stages: the dependencies orch runs with, owner settings, stage records,
+// step runs (runs table) and thread excerpts. Deterministic code only; no model is called here.
+
+import type { Db, Sql } from '../core/db.js';
+import type { Now } from '../core/clock.js';
+import type { JsonObject, JsonValue } from '../core/hash.js';
+import type { Logger } from '../core/log.js';
+import { closeSession, openSession, type GateDeps } from '../gate/gateway.js';
+import { DEFAULT_DECISION_WINDOWS } from './deadline.js';
+import type { CosStep, LeadConsulter, Notifier, QReader, StepAuth, ThreadMessage, WriterStep } from './ports.js';
+
+export interface OrchSteps {
+  qreader: QReader;
+  consulter: LeadConsulter;
+  cos: CosStep;
+  writer: WriterStep;
+  notifier: Notifier;
+}
+
+export interface OrchDeps {
+  sql: Sql;
+  /** The gate's deps; its `now` should be the same clock as `now` here. */
+  gate: GateDeps;
+  now: Now;
+  steps: OrchSteps;
+  /** When set, a proposal may carry `github.issue.create` on this repo (the gate's executor config must allow it). */
+  github?: { repo: string } | null;
+  /**
+   * Domains whose events go past routing (Q-read, cases). Default: synthetic only, so connecting a real source
+   * stores and routes its history without spending plan tokens on it until the owner widens this (D-TBD-orch-3).
+   */
+  pipelineDomains?: readonly string[];
+  /** Events older than this when Q-read would run are stored and searchable, not triaged (backfills). Default 72 h. */
+  triageMaxAgeMs?: number;
+  /** How long a forced consult may take before the CoS proposes without it. Default 5 min. */
+  consultTimeoutMs?: number;
+  /**
+   * Plan-window token budget per step session (D-104). `consult` is the case-tree budget of the CoS session a
+   * consult is made from (D-140: 400k; the Lead gets at most half of what remains).
+   */
+  budgets?: Partial<Record<'qreader' | 'cos' | 'writer' | 'consult', number>>;
+  log?: Logger;
+}
+
+export const DEFAULT_BUDGETS = { qreader: 20_000, cos: 120_000, writer: 40_000, consult: 400_000 } as const;
+export const DEFAULT_TRIAGE_MAX_AGE_MS = 72 * 3_600_000;
+export const DEFAULT_CONSULT_TIMEOUT_MS = 5 * 60_000;
+
+// ─────────────────────────────── owner settings (read side) ───────────────────────────────
+
+export interface OwnerSettings {
+  timeZone: string;
+  windows: readonly string[];
+  /** Person entity ids. */
+  interruptSenders: readonly string[];
+}
+
+export async function loadOwnerSettings(sql: Db, deps: Pick<OrchDeps, 'gate'>): Promise<OwnerSettings> {
+  const rows = await sql<{ key: string; value: JsonValue }[]>`
+    SELECT key, value FROM owner_settings WHERE key IN ('time_zone', 'decision_windows', 'interrupt_senders')`;
+  const get = (k: string): JsonValue | undefined => rows.find((r) => r.key === k)?.value;
+  const tz = get('time_zone');
+  const windows = get('decision_windows');
+  const senders = get('interrupt_senders');
+  const handles = Array.isArray(senders) ? senders.filter((s): s is string => typeof s === 'string') : [];
+  const ids = handles.length === 0 ? [] : (await sql<{ entity_id: string }[]>`
+    SELECT entity_id FROM entity_aliases WHERE alias_kind = 'person' AND value = ANY(${handles}::text[])`).map((r) => r.entity_id);
+  return {
+    timeZone: typeof tz === 'string' && validTimeZone(tz) ? tz : deps.gate.timeZone,
+    windows: Array.isArray(windows) && windows.every((w) => typeof w === 'string') ? (windows as string[]) : DEFAULT_DECISION_WINDOWS,
+    interruptSenders: ids,
+  };
+}
+
+function validTimeZone(tz: string): boolean {
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// ─────────────────────────────── stage records (D-72) ───────────────────────────────
+
+export async function getStage<T = JsonObject>(sql: Db, eventId: string, stage: string): Promise<T | null> {
+  const [row] = await sql<{ result: T }[]>`SELECT result FROM event_stages WHERE event_id = ${eventId} AND stage = ${stage}`;
+  return row?.result ?? null;
+}
+
+/** Writes a stage result once; a re-run keeps the first one. Returns the stored result. */
+export async function recordStage<T extends JsonObject>(sql: Db, eventId: string, stage: string, result: T): Promise<T> {
+  await sql`
+    INSERT INTO event_stages (event_id, stage, result) VALUES (${eventId}, ${stage}, ${sql.json(result)})
+    ON CONFLICT (event_id, stage) DO NOTHING`;
+  return (await getStage<T>(sql, eventId, stage)) ?? result;
+}
+
+// ─────────────────────────────── case transitions ───────────────────────────────
+
+export type CaseState = 'new' | 'investigating' | 'awaiting_consult' | 'drafting' | 'proposed' | 'approved' | 'executing'
+  | 'done' | 'rejected' | 'expired' | 'superseded' | 'failed' | 'halted' | 'paused' | 'closed_silent';
+
+/**
+ * Moves a case from one of `from` to `to` through the transition trigger (it checks the edge and writes
+ * case_transitions with `sbrain.actor`). Guarded: returns false, changing nothing, when the case is not in `from` or
+ * (if given) not at `revision`. `bumpRevision` starts a new revision (a recheck).
+ */
+export async function transitionCase(sql: Sql, caseId: string, from: readonly CaseState[], to: CaseState, actor: string,
+  opts: { revision?: number; bumpRevision?: boolean; consultStatus?: 'none' | 'pending' | 'answered' | 'timed_out' } = {})
+  : Promise<boolean> {
+  return sql.begin(async (tx) => {
+    await tx`SELECT set_config('sbrain.actor', ${actor}, true)`; // SET LOCAL sbrain.actor
+    const rows = await tx`
+      UPDATE cases SET state = ${to},
+        revision = revision + ${opts.bumpRevision === true ? 1 : 0},
+        consult_status = coalesce(${opts.consultStatus ?? null}, consult_status)
+      WHERE id = ${caseId} AND state = ANY(${[...from]}::text[])
+        AND (${opts.revision ?? null}::int IS NULL OR revision = ${opts.revision ?? null}::int)
+      RETURNING id`;
+    return rows.length === 1;
+  });
+}
+
+// ─────────────────────────────── step runs (§13.1) ───────────────────────────────
+
+export interface StepRunSpec {
+  /** runs.agent_id: the agent whose activation this is. */
+  agent: string;
+  /** The agent the session is minted for (default: `agent`); a consult runs under the CoS session it is made for. */
+  sessionAgent?: string;
+  runtime: 'step' | 'harness';
+  /** With `triggerRef`, identifies the activation: at most one successful run per (agent, kind, ref). */
+  triggerKind: string;
+  triggerRef: string;
+  treeId: string;
+  caseId: string | null;
+  domain: string;
+  budgetTokens: number;
+  manifest: JsonObject;
+}
+
+/**
+ * Runs a step at most once successfully: an earlier `ok` run's output is reused (a crash after the model answered
+ * costs no second call). A run left `running` by a dead attempt is marked failed first (the job lease means no other
+ * worker runs this activation now). The session lives for this activation only.
+ */
+export async function runStep<T extends JsonValue>(deps: OrchDeps, spec: StepRunSpec, fn: (auth: StepAuth) => Promise<unknown>,
+  parse: (out: unknown) => T): Promise<T> {
+  const { sql } = deps;
+  const [done] = await sql<{ output: JsonValue }[]>`
+    SELECT output FROM runs WHERE agent_id = ${spec.agent} AND trigger_kind = ${spec.triggerKind}
+      AND trigger_ref = ${spec.triggerRef} AND status = 'ok'`;
+  if (done) return parse(done.output);
+  await sql`
+    UPDATE runs SET status = 'failed', error = 'abandoned', ended_at = now()
+    WHERE agent_id = ${spec.agent} AND trigger_kind = ${spec.triggerKind} AND trigger_ref = ${spec.triggerRef}
+      AND status IN ('queued', 'running')`;
+  const [agent] = await sql<{ def_sha: string }[]>`SELECT def_sha FROM agents WHERE id = ${spec.agent}`;
+  if (!agent) throw new Error(`unknown agent: ${spec.agent}`);
+  const session = await openSession(sql, deps.gate, { agentId: spec.sessionAgent ?? spec.agent, domain: spec.domain,
+    originChannel: 'event', caseId: spec.caseId, treeId: spec.treeId, ttlSeconds: 3600, budgetTokens: spec.budgetTokens });
+  const [run] = await sql<{ id: string }[]>`
+    INSERT INTO runs (session_id, agent_id, runtime, trigger_kind, trigger_ref, tree_id, prompt_bundle_sha,
+                      context_manifest, status)
+    VALUES (${session.id}, ${spec.agent}, ${spec.runtime}, ${spec.triggerKind}, ${spec.triggerRef}, ${spec.treeId},
+            ${agent.def_sha}, ${sql.json(spec.manifest)}, 'running')
+    RETURNING id`;
+  if (!run) throw new Error('run insert failed');
+  try {
+    const output = parse(await fn({ sessionId: session.id, sessionToken: session.token }));
+    await sql`UPDATE runs SET status = 'ok', output = ${sql.json(output)}, ended_at = now() WHERE id = ${run.id}`;
+    return output;
+  } catch (err) {
+    const name = err instanceof Error ? err.name : 'Error';
+    await sql`UPDATE runs SET status = 'failed', error = ${name}, ended_at = now() WHERE id = ${run.id}`;
+    throw err;
+  } finally {
+    await closeSession(sql, session.id);
+  }
+}
+
+/** The latest successful output of an activation, or null. */
+export async function runOutput(sql: Db, agent: string, triggerKind: string, triggerRef: string): Promise<JsonValue | null> {
+  const [row] = await sql<{ output: JsonValue }[]>`
+    SELECT output FROM runs WHERE agent_id = ${agent} AND trigger_kind = ${triggerKind} AND trigger_ref = ${triggerRef}
+      AND status = 'ok' ORDER BY started_at DESC LIMIT 1`;
+  return row?.output ?? null;
+}
+
+// ─────────────────────────────── threads ───────────────────────────────
+
+/** The thread's messages, oldest first: the last `limit` before `before` (inclusive) or all. */
+export async function threadMessages(sql: Db, threadKey: string, opts: { before?: Date; excludeEvent?: string; limit?: number } = {})
+  : Promise<ThreadMessage[]> {
+  const rows = await sql<{ id: string; name: string | null; direction: 'in' | 'out' | 'internal'; occurred_at: Date; text: string }[]>`
+    SELECT e.id, a.name, e.direction, e.occurred_at, e.text FROM events e LEFT JOIN entities a ON a.id = e.author_id
+    WHERE e.thread_key = ${threadKey} AND e.text IS NOT NULL AND e.erased_at IS NULL
+      AND (${opts.before ?? null}::timestamptz IS NULL OR e.occurred_at <= ${opts.before ?? null}::timestamptz)
+      AND (${opts.excludeEvent ?? null}::uuid IS NULL OR e.id <> ${opts.excludeEvent ?? null}::uuid)
+    ORDER BY e.occurred_at DESC, e.id DESC LIMIT ${opts.limit ?? 20}`;
+  return rows.reverse().map((r) => ({ eventId: r.id, author: r.name, direction: r.direction,
+    occurredAt: r.occurred_at.toISOString(), text: r.text }));
+}
+
+// ─────────────────────────────── quotes ───────────────────────────────
+
+/** Normalization for the quote check: Unicode compatibility form, typographic quotes, whitespace and case. */
+export function normalizeForQuote(s: string): string {
+  return s.normalize('NFKC')
+    .replace(/[‘’ʼ`]/g, "'")
+    .replace(/[“”«»]/g, '"')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+/** A quote passes when, normalized, it is a non-empty substring of the normalized event text. */
+export function quoteInText(quote: string, text: string): boolean {
+  const q = normalizeForQuote(quote);
+  return q.length > 0 && normalizeForQuote(text).includes(q);
+}
+
+/** A card line: one line, at most 200 characters. */
+export function cardLine(s: string): string {
+  const one = s.replace(/[\r\n]+/g, ' ').trim();
+  return one.length <= 200 ? one : `${one.slice(0, 199)}…`;
+}

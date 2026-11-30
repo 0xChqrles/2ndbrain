@@ -1,5 +1,5 @@
 // `sbrain <command>`: the owner/ops CLI (ARCHITECTURE.md §13.1, §13.4). So far: `migrate`, `audit`, `telegram login`,
-// `halt` and `resume`.
+// `halt`, `resume` and `sim` (the synthetic-world driver, src/cli/sim.ts).
 
 import { createLogger } from '../core/log.js';
 import type { EntryMain } from '../core/entry.js';
@@ -18,6 +18,7 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
            halt [reason]    stop everything now (SECURITY §9.8): writes the halt sentinel (SBRAIN_HALT_SENTINEL,
                             default /run/sbrain/halt/HALT) first, then the DB flag; exit 1 only if the sentinel failed
            resume --confirm [reason]   clear the DB flag, then the sentinel (CLI only)
+           sim say|tail|clock|seed   drive the synthetic world (sbrain sim help)
            help`;
 
 export const main: EntryMain = async (argv) => {
@@ -31,6 +32,8 @@ export const main: EntryMain = async (argv) => {
       return runHalt(argv.slice(1));
     case 'resume':
       return runResume(argv.slice(1));
+    case 'sim':
+      return runSimCommand(argv.slice(1));
     case 'telegram':
       if (argv[1] === 'login' && argv.length === 2) return runTelegramLogin();
       process.stderr.write(`${USAGE}\n`);
@@ -70,6 +73,26 @@ async function runAuditCommand(argv: readonly string[]): Promise<number> {
   const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_deploy', max: 1 });
   try {
     return await runAudit(argv, sql, (line) => process.stdout.write(`${line}\n`));
+  } finally {
+    await sql.end();
+  }
+}
+
+async function runSimCommand(argv: readonly string[]): Promise<number> {
+  const { loadInstanceConfig, readCredential } = await import('../core/config.js');
+  const { createPool } = await import('../core/db.js');
+  const { runSim, SIM_USAGE } = await import('./sim.js');
+  if (argv.length === 0 || argv[0] === 'help') {
+    process.stdout.write(`${SIM_USAGE}\n`);
+    return argv.length === 0 ? 64 : 0;
+  }
+  const cfg = loadInstanceConfig();
+  const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_deploy', max: 2 });
+  const stop = new AbortController();
+  for (const sig of ['SIGTERM', 'SIGINT'] as const) process.once(sig, () => stop.abort());
+  try {
+    return await runSim(argv, sql, { out: (l) => process.stdout.write(`${l}\n`), err: (l) => process.stderr.write(`${l}\n`),
+      env: cfg.env, dataDir: cfg.dataDir, signal: stop.signal });
   } finally {
     await sql.end();
   }

@@ -1,0 +1,26 @@
+# The synthetic world (`sbrain sim seed`)
+
+The M0 demo world (ROADMAP.md §15.1 setup; issue #12). **Synthetic only**: invented people, project, firm and
+messages. `sbrain sim seed` loads it (`src/orch/world.ts`); re-seeding updates entities in place and never
+overwrites owner settings that are already set.
+
+| File | What |
+|---|---|
+| `world.json` | the owner (`me`), project `runtime` (Lead `pl:runtime`, repo `test-org/runtime-synth`, stakeholder Alex), people Alex (PM, stakeholder), Sam (engineer), Bob (external auditor), the agents rows, and the recipients the owner has already addressed |
+| `routing.json` | conversations (`sim:runtime` → project runtime, `sim:general` → none, `sim:runtime-audit-intro` group → runtime) with their members, and sender identities → people (`sim_user:alex` → Alex). Unknown senders become `unverified` people when routed |
+| `owner-settings.json` | time zone Europe/Paris, decision windows 09:30 / 13:30 / 17:30, no interrupt senders, mode normal |
+| `scenarios/*.json` | the `sim say` steps of the main flow, S-stale and the S-audit analog (D-129), with what they must produce. `$main` / `$1` name the thread of an earlier step |
+| `files/` | files attached by scenarios (`sim say --file`) |
+
+Routing lives on entities, not in a table: a conversation is a `channel` entity reached by the alias
+`conversation:<key>` whose attrs carry `project_id` and `members`; a person is reached by sender aliases; a
+project's attrs carry its `lead` and `stakeholders` (the forced-consult rule, ARCHITECTURE.md §7.8).
+
+The main flow by hand (with orch running inside `sbrain serve`):
+
+```sh
+sbrain sim seed
+sbrain sim say --as alex --channel runtime --dup "Could we support the new scheduling strategy by Friday? Need it for the demo."
+sbrain sim clock +3h      # fast-forward (dev only)
+sbrain sim tail -f        # what the approved chat.send sent
+```

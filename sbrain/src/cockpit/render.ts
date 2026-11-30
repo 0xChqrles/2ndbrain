@@ -6,9 +6,9 @@
 //     `bob[@]example[.]com`, `[@]alice`), so Telegram builds no link or mention entity from card text; the host
 //     of each URL and each bare domain is highlighted with a bold entity built here, by code;
 //   • buttons are callback buttons only (never URL buttons) with `callback_data = v1:<a|r|n>:<proposal hex>:<hash8>`;
-//   • a card longer than one message is split on line boundaries; the buttons go on the last part (D-TBD-cockpit-2).
+//   • a card longer than one message is split on line boundaries; the buttons go on the last part (D-134).
 // The defanged text is a display transform: the owner approves the gate's card, which `rendered_hash` binds
-// (D-TBD-cockpit-1). Defanging only rewrites link syntax, so what the owner reads is the same content.
+// (D-133). Defanging only rewrites link syntax, so what the owner reads is the same content.
 
 import type { TgButton, TgEntity } from './telegram.js';
 

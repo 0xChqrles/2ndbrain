@@ -82,12 +82,31 @@ Telegram Bot API over `fetch` (no dependency), long polling. `deliver(notificati
 `gate.getCard` with inline buttons; `callback_data` = `v1:<a|r|n>:<proposal id hex>:<rendered_hash first 8 hex>`.
 Checks: `from.id` = owner, chat = the private chat; callbacks only (D-121). After a decision the card is edited
 to show the outcome. Commands: `/halt`, `/status`.
+As built (D-TBD-cockpit-1 to -3):
+
+```ts
+// src/cockpit/cockpit.ts
+deliver(deps: DeliverDeps, notificationId: string): Promise<DeliverResult>          // DeliverDeps = { sql, gate, api, ownerChatId, now?, log? }
+startCockpit(deps: CockpitDeps): { ready: Promise<void>; deliver(id): Promise<DeliverResult>; stop(): Promise<void> }
+// src/cockpit/render.ts
+renderTelegramCard(card: { text: string; renderedHash: string }, proposalId: string, opts?): TelegramOutgoing[]
+// src/cockpit/telegram.ts
+telegramBotApi({ token, baseUrl?, fetch? }): TelegramApi
+```
+
+Orch's `notify` step inserts the `notifications` row (proposal, tier) and calls `deliver(deps, id)`. A send failure
+throws, so the job retries; a delivered row is never sent again. The cockpit's `GateDeps` must use the same `timeZone`
+as the proposer, or the re-rendered card won't match its `rendered_hash` and the gate withdraws it.
 
 ## Halt (`src/halt/`)
 
 `sbrain halt` and `/halt`: write the sentinel first, then the `system_flags` row through a gate function, then
 kill every registered child process (runner and harness register their children) within 1 s. The proxy already
 refuses with 503 on the sentinel. `sbrain resume --confirm` clears both (CLI only).
+As built (D-TBD-cockpit-4): `src/halt/` exports `haltAll(deps, {actor, reason})`, `resumeAll(...)`,
+`haltSentinelPath(env)` and `startHaltWatcher({ sentinel, killAll?, log? })`; `src/gate/halt.ts` exports `setHalt` /
+`clearHalt`; `src/core/children.ts` exports `register(child)` / `killAll()`. Runner and harness `register()` every child
+they spawn; `serve` starts one `startHaltWatcher` and passes `haltSentinel` to the proxy and to `GateDeps`.
 
 ## Clock
 

@@ -11,6 +11,7 @@ import { request as httpsRequest } from 'node:https';
 import { PassThrough, type Transform } from 'node:stream';
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 import type { Logger } from '../core/log.js';
+import { watchSentinel } from '../halt/watch.js';
 import { parsePlanHeaders, shedReason, SseUsageParser, weightedTokens, type AnthropicUsage, type PlanWindow, type ShedPolicy } from './usage.js';
 
 export interface Scope {
@@ -44,6 +45,12 @@ export interface ProxyOptions {
   shed?: ShedPolicy;
   log?: Logger;
   maxBodyBytes?: number;
+  /**
+   * Halt sentinel (src/halt/sentinel.ts). When it appears, every in-flight upstream call is aborted at once, so a
+   * long thinking stream stops within 1 s instead of running to its end (SECURITY.md §9.8 step 3). New requests
+   * are refused by `store.halted()` (503), which also reads the sentinel.
+   */
+  haltSentinel?: string;
 }
 
 const ENDPOINT_RE = /^\/v1\/messages(\/count_tokens)?(\?beta=true)?$/;
@@ -69,14 +76,26 @@ export function createMeteringProxy(opts: ProxyOptions): Server {
   const upstream = opts.upstream ?? new URL('https://api.anthropic.com');
   const maxBody = opts.maxBodyBytes ?? 32 * 1024 * 1024;
   const log = opts.log;
+  /** In-flight forwards: aborting one destroys the upstream request and the client response, then settles. */
+  const inFlight = new Set<() => void>();
 
-  return createServer((req, res) => {
+  const server = createServer((req, res) => {
     handle(req, res).catch((err: unknown) => {
       log?.error('proxy_error', { error: err instanceof Error ? err.name : 'unknown' });
       if (!res.headersSent) apiError(res, 502, 'api_error', 'proxy error');
       else res.destroy();
     });
   });
+  if (opts.haltSentinel !== undefined) {
+    const abortAll = (): void => {
+      const n = inFlight.size;
+      for (const abort of [...inFlight]) abort();
+      if (n > 0) log?.warn('halt: in-flight upstream calls aborted', { count: n });
+    };
+    const watch = watchSentinel(opts.haltSentinel, abortAll, { whileHalted: abortAll });
+    server.on('close', () => watch.stop());
+  }
+  return server;
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = req.url ?? '';
@@ -165,9 +184,17 @@ export function createMeteringProxy(opts: ProxyOptions): Server {
           void settle(true);
         });
       });
+      const abort = (): void => {
+        up.destroy();
+        if (!res.headersSent) apiError(res, 503, 'overloaded_error', 'halted');
+        else res.destroy();
+        void settle(true);
+      };
+      inFlight.add(abort);
+      res.on('close', () => inFlight.delete(abort));
       up.on('error', () => {
         if (!res.headersSent) apiError(res, 502, 'api_error', 'upstream unreachable');
-        else res.destroy();
+        else if (!res.writableEnded) res.destroy();
         void settle(true);
       });
       // Client went away mid-stream: stop the upstream call and settle what we saw.

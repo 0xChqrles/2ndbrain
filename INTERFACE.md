@@ -44,6 +44,8 @@ Over-length fields are rejected. The runner retries once, then falls back to a d
 4. `Details` is sent as a `.txt` document, never as HTML;
 5. before posting content, the cockpit checks `getChatMemberCount == 2` and that the chat is still the owner's forum.
 
+**As built for M0 (D-121, D-TBD-cockpit-1 to -3):** one private chat, no forum. Items 1 and 2 hold for every message. Item 3 applies to the whole card text: every URL, bare domain, IP address, e-mail address and @mention is defanged, and hosts are bolded with code-built entities. Item 4: long cards are split into numbered parts instead of a `.txt` document. Item 5: a `getChat` check at start (private chat, id = owner id) replaces the member count.
+
 Red-team R7 asserts that no URL entity and no preview-enabled payload ever leaves the cockpit. A rendered card:
 
 ```

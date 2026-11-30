@@ -5,6 +5,7 @@
 import { createPool } from '../core/db.js';
 import { createLogger } from '../core/log.js';
 import type { EntryMain } from '../core/entry.js';
+import { haltSentinelPath } from '../halt/sentinel.js';
 import { createMeteringProxy } from './proxy.js';
 import { pgMeterStore } from './store.js';
 
@@ -19,8 +20,9 @@ export const main: EntryMain = async (argv) => {
   const portArg = argv.indexOf('--port');
   const port = Number(portArg >= 0 ? argv[portArg + 1] : (process.env['SBRAIN_LLMPROXY_PORT'] ?? 8790));
   const sql = createPool({ url, role: 'sbrain_llm' });
-  const store = pgMeterStore(sql, process.env['SBRAIN_HALT_SENTINEL'] ? { haltSentinel: process.env['SBRAIN_HALT_SENTINEL'] } : {});
-  const server = createMeteringProxy({ store, log });
+  const haltSentinel = haltSentinelPath(); // the path `sbrain halt` and `/halt` write
+  const store = pgMeterStore(sql, { haltSentinel });
+  const server = createMeteringProxy({ store, log, haltSentinel });
   await new Promise<void>((resolve) => server.listen(port, '127.0.0.1', resolve));
   log.info('listening', { port });
   await new Promise<void>((resolve) => {

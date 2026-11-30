@@ -1,4 +1,5 @@
-// `sbrain <command>`: the owner/ops CLI (ARCHITECTURE.md §13.1, §13.4). So far: `migrate`, `audit` and `telegram login`.
+// `sbrain <command>`: the owner/ops CLI (ARCHITECTURE.md §13.1, §13.4). So far: `migrate`, `audit`, `telegram login`,
+// `halt` and `resume`.
 
 import { createLogger } from '../core/log.js';
 import type { EntryMain } from '../core/entry.js';
@@ -14,6 +15,9 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
            telegram login   log in to your Telegram account once, for a telegram_user source (D-127). Reads
                             TELEGRAM_API_ID / TELEGRAM_API_HASH (my.telegram.org), asks for the phone, the code and
                             the 2FA password, and writes SBRAIN_TELEGRAM_SESSION_FILE (mode 0600)
+           halt [reason]    stop everything now (SECURITY §9.8): writes the halt sentinel (SBRAIN_HALT_SENTINEL,
+                            default /run/sbrain/halt/HALT) first, then the DB flag; exit 1 only if the sentinel failed
+           resume --confirm [reason]   clear the DB flag, then the sentinel (CLI only)
            help`;
 
 export const main: EntryMain = async (argv) => {
@@ -23,6 +27,10 @@ export const main: EntryMain = async (argv) => {
       return runMigrate();
     case 'audit':
       return runAuditCommand(argv.slice(1));
+    case 'halt':
+      return runHalt(argv.slice(1));
+    case 'resume':
+      return runResume(argv.slice(1));
     case 'telegram':
       if (argv[1] === 'login' && argv.length === 2) return runTelegramLogin();
       process.stderr.write(`${USAGE}\n`);
@@ -112,5 +120,54 @@ async function runTelegramLogin(): Promise<number> {
     return 0;
   } finally {
     rl.close();
+  }
+}
+
+/** The DB pool for halt/resume, or null when no DB URL is configured (halt still works on the sentinel). */
+async function optionalPool() {
+  const { loadInstanceConfig, readCredential } = await import('../core/config.js');
+  const { createPool } = await import('../core/db.js');
+  const cfg = loadInstanceConfig();
+  let url = process.env['SBRAIN_DATABASE_URL'];
+  if (!url) url = await readCredential('db-url', cfg).catch(() => undefined);
+  return url ? createPool({ url, role: 'sbrain_deploy', max: 1 }) : null;
+}
+
+async function runHalt(argv: readonly string[]): Promise<number> {
+  const { haltSentinelPath } = await import('../halt/sentinel.js');
+  const { haltAll } = await import('../halt/halt.js');
+  const sentinel = haltSentinelPath();
+  const reason = argv.join(' ').trim() || null;
+  const sql = await optionalPool().catch(() => null);
+  try {
+    const r = await haltAll({ sentinel, sql }, { actor: 'owner:cli', reason });
+    process.stdout.write(`sentinel ${r.sentinel} (${sentinel}); DB flag ${r.flag}; approvals revoked ${r.revokedApprovals}\n`);
+    if (r.errors.length > 0) process.stderr.write(`errors: ${r.errors.join(', ')}\n`);
+    return r.sentinel === 'written' ? 0 : 1;
+  } finally {
+    await sql?.end({ timeout: 1 });
+  }
+}
+
+async function runResume(argv: readonly string[]): Promise<number> {
+  if (argv[0] !== '--confirm') {
+    process.stderr.write('resume needs --confirm: sbrain resume --confirm [reason]\n');
+    return 64;
+  }
+  const { haltSentinelPath } = await import('../halt/sentinel.js');
+  const { resumeAll } = await import('../halt/halt.js');
+  const sentinel = haltSentinelPath();
+  const sql = await optionalPool();
+  if (!sql) {
+    process.stderr.write('resume needs the database (SBRAIN_DATABASE_URL or the db-url credential)\n');
+    return 1;
+  }
+  try {
+    const r = await resumeAll({ sentinel, sql }, { actor: 'owner:cli', reason: argv.slice(1).join(' ').trim() || null });
+    process.stdout.write(`DB flag ${r.flag}; sentinel ${r.sentinel} (${sentinel})\n`);
+    if (r.errors.length > 0) process.stderr.write(`errors: ${r.errors.join(', ')}\n`);
+    return r.flag === 'cleared' && r.sentinel === 'cleared' ? 0 : 1;
+  } finally {
+    await sql.end({ timeout: 1 });
   }
 }

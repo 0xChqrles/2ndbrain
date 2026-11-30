@@ -27,7 +27,7 @@ export interface OrchDeps {
   github?: { repo: string } | null;
   /**
    * Domains whose events go past routing (Q-read, cases). Default: synthetic only, so connecting a real source
-   * stores and routes its history without spending plan tokens on it until the owner widens this (D-TBD-orch-3).
+   * stores and routes its history without spending plan tokens on it until the owner widens this (D-143).
    */
   pipelineDomains?: readonly string[];
   /** Events older than this when Q-read would run are stored and searchable, not triaged (backfills). Default 72 h. */

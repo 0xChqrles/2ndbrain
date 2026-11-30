@@ -31,7 +31,7 @@ timestamps. A partial unique index on `job_key` where status in (queued, running
 `FOR UPDATE SKIP LOCKED`, lease 60 s; an expired lease is claimable again (crash recovery, #17). Handlers are
 registered by task name (allowlist).
 
-As built (`src/orch/jobs.ts`, migration 0005, D-TBD-orch-2): leases and `run_at` use the database clock; `attempts`
+As built (`src/orch/jobs.ts`, migration 0005, D-142): leases and `run_at` use the database clock; `attempts`
 fences a stale attempt; a heartbeat extends the lease while a handler runs; retries back off 1 s × 2^n (≤ 5 min);
 `PermanentJobError` fails at once. `normalize` is enqueued by an `AFTER INSERT` trigger on `raw_inbound`, so
 connectors (and `sbrain sim say`) only write raw rows.
@@ -59,7 +59,7 @@ connectors (and `sbrain sim say`) only write raw rows.
 
 Timers in orch: `gate.runOutbox` (1 s), `expirePending`, `expireApprovals`, `reconcileStuck` (60 s).
 
-As built (D-TBD-orch-3 to -5): case jobs carry the revision they were made for (`consult|cos.case|draft
+As built (D-143 to -5): case jobs carry the revision they were made for (`consult|cos.case|draft
 {case_id, revision}`, `propose {case_id, revision, writer_fallback}`), and a job for an older revision is a no-op.
 Q-read runs only for `pipelineDomains` (default `synthetic`) and events under 72 h old. After every outbox pass,
 sweep and invalidation, `syncCases` moves each case after its latest card; a card that died before anything ran

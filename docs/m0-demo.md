@@ -120,10 +120,10 @@ ran live up to the card in run 2, and runs to completion in CI in the `main-flow
 - **The VPS:** the same run on the VPS, with the Lead under the `sbrain-agent` user (written, untested, D-139), moves to
   M4 provisioning (D-157).
 - ~~**Writer quality:** the kept draft speaks of Alex in the third person ("Need Alex to confirm…") in a message to
-  Alex.~~ Fixed in M1 (D-TBD-replay-5): the CoS writes facts and its plain draft to the recipient ("you"), and the
+  Alex.~~ Fixed in M1 (D-162): the CoS writes facts and its plain draft to the recipient ("you"), and the
   Writer gets the recipient's name and is told to speak to them. Re-recorded live: "Hi Alex, yes we can support…",
   "Alex, yes, round-robin is safe to keep…".
-- ~~**Writer route:**~~ Done in M1 (D-TBD-replay-4): `gemini-3.5-flash-lite` is the primary and `gemini-3.5-flash` the
+- ~~**Writer route:**~~ Done in M1 (D-161): `gemini-3.5-flash-lite` is the primary and `gemini-3.5-flash` the
   one retry. Every Writer call of the M1 re-recording answered on `-lite` (about 1 s each).
 - **Not in M0 serve:** `github.issue.create` (needs a test-org repo and the GitHub executor config), decision windows and
   batching (M3), the async consult hold (S-async, M3).

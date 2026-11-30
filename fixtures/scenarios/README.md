@@ -1,6 +1,6 @@
 # Replay scenarios (`sbrain replay`)
 
-Acceptance scenarios for the replay harness (ARCHITECTURE.md §13.2; issue #16; D-TBD-replay-1). Each `<name>.json`
+Acceptance scenarios for the replay harness (ARCHITECTURE.md §13.2; issue #16; D-158). Each `<name>.json`
 drives the real `sbrain serve` composition (metering proxy, gate MCP endpoint, orch with the real ports, cockpit, halt
 watcher) on a scratch database seeded with the synthetic world (`../synthetic/world/`), and checks what happened.
 **Synthetic only**, like everything under `fixtures/`.
@@ -43,7 +43,7 @@ reply. Telegram is a local mock of the Bot API; nothing is sent to anyone. A ref
 
 ## Writing one
 
-A scenario is one JSON document (D-TBD-replay-1: a header plus an ordered list, so JSON rather than JSONL):
+A scenario is one JSON document (D-158: a header plus an ordered list, so JSON rather than JSONL):
 
 ```json
 {

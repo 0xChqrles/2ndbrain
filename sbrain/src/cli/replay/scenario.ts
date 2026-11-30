@@ -1,4 +1,4 @@
-// Replay scenarios (ARCHITECTURE.md §13.2 "Replay harness"; issue #16; D-TBD-replay-1). One JSON document per
+// Replay scenarios (ARCHITECTURE.md §13.2 "Replay harness"; issue #16; D-158). One JSON document per
 // scenario under fixtures/scenarios/: a header (what it covers, the start time, the scripted Lead) and an ordered list
 // of steps. The steps drive the real `serve` composition the way the world and the owner would (sim messages,
 // duplicates, clock moves, the outbox held or running, Telegram taps and owner messages, halts), and `expect` steps

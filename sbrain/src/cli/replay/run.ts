@@ -1,4 +1,4 @@
-// The replay harness (ARCHITECTURE.md §13.2; issue #16; D-74, D-TBD-replay-1..3): runs one scenario through the real
+// The replay harness (ARCHITECTURE.md §13.2; issue #16; D-74, D-158..3): runs one scenario through the real
 // `sbrain serve` composition (startServe: metering proxy, gate MCP endpoint, orch with the real ports, cockpit, halt
 // watcher) on an empty database, with
 //   - the step runner on recorded traffic: `cassette` replays fixtures/scenarios/cassettes/<name>/ (stable ids, D-152)

@@ -1,5 +1,5 @@
-// `sbrain <command>`: the owner/ops CLI (ARCHITECTURE.md §13.1, §13.4). So far: `migrate`, `audit`, `telegram login`,
-// `halt`, `resume` and `sim` (the synthetic-world driver, src/cli/sim.ts).
+// `sbrain <command>`: the owner/ops CLI (ARCHITECTURE.md §13.1, §13.4). So far: `migrate`, `audit`, `trace`,
+// `telegram login`, `halt`, `resume` and `sim` (the synthetic-world driver, src/cli/sim.ts).
 
 import { createLogger } from '../core/log.js';
 import type { EntryMain } from '../core/entry.js';
@@ -12,6 +12,11 @@ units:     gate | llmproxy | orch | runner | cockpit | conn <source>
 commands:  migrate     apply pending SQL migrations (credential: db-url)
            audit verify [--anchor <seq>:<hash>]   check the audit hash chain; exit 1 if broken
            audit head [--as-of <time>]            print the chain head {seq, hash, at} to anchor off-box
+           trace <id> [--json] [--full]   one chronological timeline of everything linked to a case, event,
+                            proposal, raw_inbound or session id (or a unique prefix, ≥ 8 hex digits): deliveries,
+                            stages, jobs, case transitions, sessions, runs, ledger, consults, proposals with their
+                            policy traces, notifications, approvals, executions, commitments, audit rows; then totals.
+                            Read-only. --full: untruncated text (default 120 characters); --json: machine-readable
            telegram login   log in to your Telegram account once, for a telegram_user source (D-127). Reads
                             TELEGRAM_API_ID / TELEGRAM_API_HASH (my.telegram.org), asks for the phone, the code and
                             the 2FA password, and writes SBRAIN_TELEGRAM_SESSION_FILE (mode 0600)
@@ -28,6 +33,8 @@ export const main: EntryMain = async (argv) => {
       return runMigrate();
     case 'audit':
       return runAuditCommand(argv.slice(1));
+    case 'trace':
+      return runTraceCommand(argv.slice(1));
     case 'halt':
       return runHalt(argv.slice(1));
     case 'resume':
@@ -73,6 +80,23 @@ async function runAuditCommand(argv: readonly string[]): Promise<number> {
   const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_deploy', max: 1 });
   try {
     return await runAudit(argv, sql, (line) => process.stdout.write(`${line}\n`));
+  } finally {
+    await sql.end();
+  }
+}
+
+async function runTraceCommand(argv: readonly string[]): Promise<number> {
+  const { runTrace, TRACE_USAGE } = await import('./trace.js');
+  if (argv.length === 0 || argv[0] === 'help' || argv[0] === '--help') {
+    process.stdout.write(`${TRACE_USAGE}\n`);
+    return argv.length === 0 ? 64 : 0;
+  }
+  const { loadInstanceConfig, readCredential } = await import('../core/config.js');
+  const { createPool } = await import('../core/db.js');
+  const cfg = loadInstanceConfig();
+  const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_deploy', max: 1 });
+  try {
+    return await runTrace(argv, sql, { out: (l) => process.stdout.write(`${l}\n`), err: (l) => process.stderr.write(`${l}\n`) });
   } finally {
     await sql.end();
   }

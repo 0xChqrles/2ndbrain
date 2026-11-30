@@ -1018,6 +1018,7 @@ CREATE TABLE system_checks (id bigserial PRIMARY KEY, kind text, ok boolean, det
 - **Commands:**
   - `sbrain status` (one screen): halt and focus state, spend vs caps, pending approvals, oldest open case, failed jobs, connector cursor ages, last backup and restore test;
   - `sbrain trace <case|tree|run>`: a chronological tree of events → runs (with manifest and label evolution) → agent messages → proposals → policy trace → executions;
+    M0 builds a minimal form (D-TBD-trace-1): `sbrain trace <case|event|proposal|raw_inbound|session id or prefix> [--json] [--full]`, one flat timeline ordered by the database clock, then totals (wall time, weighted tokens by agent, models);
   - `sbrain spend --by agent --since 7d`; `sbrain spend --by mission --mode` (from P2; `runs.mode` already exists).
 - **From P2:** the ledger-vs-`modelUsage` reconciliation (§10.7) and any `remote_launched` event are alert-class contract failures. They are reported under alert 3.
 - **Exactly 4 alerts**, to the System topic:

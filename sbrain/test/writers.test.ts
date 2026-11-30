@@ -47,4 +47,13 @@ describe('writer matrix', () => {
     );
     expect(offenders).toEqual([]);
   });
+
+  it('read-only commands write no table at all', () => {
+    // `sbrain trace` (src/cli/trace.ts) only reads; it also runs in a read-only transaction (test/trace.test.ts).
+    const ANY_WRITE = /\b(?:INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|TRUNCATE|MERGE\s+INTO|COPY\s+\w+\s+FROM|ALTER\s+TABLE|CREATE\s+TABLE|DROP\s+TABLE)\b/i;
+    for (const file of ['cli/trace.ts']) {
+      expect(ANY_WRITE.test(readFileSync(`${SRC}${file}`, 'utf8')), `${file} contains a write statement`).toBe(false);
+    }
+    expect(ANY_WRITE.test('await tx`update cases set state = 1`')).toBe(true);
+  });
 });

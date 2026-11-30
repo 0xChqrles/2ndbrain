@@ -16,7 +16,7 @@ Four independent proposals (`proposal-*.md` in this folder) were scored 0-10 by 
 
 I judged on owner value. The deciding question is which design gets a busy new MTS to something genuinely useful soonest without becoming a second job, while leaving room for proposal and conversation quality to compound.
 
-**Pragmatist, the recommended base.** It wins on time-to-value and maintenance burden: about 20 days, 2 services, 4 alerts and a 5-line weekly report (§11.1, §12.2). It also has the cheapest high-quality thinking-partner surface: a read-only Claude Code Lead plus `pao attach` for deep sessions (§4.2, §4.5). Its approval card UX is the most complete (§8.4). Its gaps are a missing learning loop and approval pings that are too eager (§9). Both can be fixed with grafts.
+**Pragmatist, the recommended base.** It wins on time-to-value and maintenance burden: about 20 days, 2 services, 4 alerts and a 5-line weekly report (§11.1, §12.2). It also has the cheapest high-quality thinking-partner surface: a read-only Claude Code Lead plus `sbrain attach` for deep sessions (§4.2, §4.5). Its approval card UX is the most complete (§8.4). Its gaps are a missing learning loop and approval pings that are too eager (§9). Both can be fixed with grafts.
 
 **Intelligence, the main source of grafts.** It is the clear quality leader:
 - precedents and learned notify_rules (§4.8);

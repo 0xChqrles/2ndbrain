@@ -57,9 +57,9 @@ the unmodified Claude Code binary), their own Telegram bot and their own sources
 
 ## The design in one breath
 
-One TypeScript service (`pao`) on one Postgres, plus Claude Code sessions:
+One TypeScript service (`sbrain`) on one Postgres, plus Claude Code sessions:
 
-- the `pao` service holds the credentials, and its gate module is the only code path that acts externally;
+- the `sbrain` service holds the credentials, and its gate module is the only code path that acts externally;
 - Claude Code sessions (Leads, task agents) run as an unprivileged user without access to those credentials, with one
   container per mission;
 - agents are definitions plus rows, woken by events, with context assembled per activation;
@@ -73,8 +73,8 @@ Contributions are welcome: see [`CONTRIBUTING.md`](CONTRIBUTING.md). Report vuln
 
 
 The code targets **Node 24** (`.nvmrc`) and **pnpm 12** (pinned in `package.json` `packageManager`, via
-corepack). Layout: `pao/` is the one binary (`pao <gate|llmproxy|orch|runner|cockpit|conn|…>`, source in
-`pao/src/<unit>/`, shared code in `pao/src/core/`, SQL in `pao/migrations/`); `agent-image/` is the
+corepack). Layout: `sbrain/` is the one binary (`sbrain <gate|llmproxy|orch|runner|cockpit|conn|…>`, source in
+`sbrain/src/<unit>/`, shared code in `sbrain/src/core/`, SQL in `sbrain/migrations/`); `agent-image/` is the
 in-container entry; `system/` holds deploy-owned agent, policy, mode and model config; `evals/`,
 `fixtures/synthetic/` and `deploy/systemd/` (drafts) complete it. See `DECISIONS.md` D-86.
 
@@ -89,9 +89,9 @@ With Node 24 installed: `corepack enable && pnpm install --frozen-lockfile && pn
 Dependency scripts never run (`ignoreScripts` in `pnpm-workspace.yaml` and `.npmrc`). Versions are exact
 pins, and pnpm resolves nothing published less than 14 days ago (`minimumReleaseAge`).
 
-`pnpm test` includes the dependency-boundary test (`pao/test/boundaries.test.ts`): it fails if any unit but the
-runner (`pao/src/{gate,llmproxy,orch,cockpit,conn,cli}`, or `pao/src/core`) reaches an AI or provider SDK, or if
-`pao/src/runner` reaches a database driver, following imports through `pao/src/core`. The migration test runs only when `PAO_TEST_DATABASE_URL`
+`pnpm test` includes the dependency-boundary test (`sbrain/test/boundaries.test.ts`): it fails if any unit but the
+runner (`sbrain/src/{gate,llmproxy,orch,cockpit,conn,cli}`, or `sbrain/src/core`) reaches an AI or provider SDK, or if
+`sbrain/src/runner` reaches a database driver, following imports through `sbrain/src/core`. The migration test runs only when `SBRAIN_TEST_DATABASE_URL`
 points at a throwaway PostgreSQL 18 database with pgvector (for example the `pgvector/pgvector:pg18` image on a
 shared Docker network); otherwise it is skipped.
 

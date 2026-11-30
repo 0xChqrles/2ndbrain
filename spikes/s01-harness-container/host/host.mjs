@@ -1,6 +1,6 @@
-// S01 "host side": stands in for pao-llmproxy (llm.sock) and pao-gate (gate.sock).
-// - Mock Anthropic Messages API on /run/pao/llm.sock: logs EVERY request, answers from a script.
-// - Mock stateless Streamable-HTTP MCP server on /run/pao/gate.sock exposing `memory_search`.
+// S01 "host side": stands in for sbrain-llmproxy (llm.sock) and sbrain-gate (gate.sock).
+// - Mock Anthropic Messages API on /run/sbrain/llm.sock: logs EVERY request, answers from a script.
+// - Mock stateless Streamable-HTTP MCP server on /run/sbrain/gate.sock exposing `memory_search`.
 // It never makes an outbound call. Logs go to /out/host-requests.jsonl (append, survives restarts).
 import http from 'node:http';
 import fs from 'node:fs';
@@ -9,11 +9,11 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { ListToolsRequestSchema, CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 
-const SOCK_DIR = process.env.SOCK_DIR ?? '/run/pao';
+const SOCK_DIR = process.env.SOCK_DIR ?? '/run/sbrain';
 const LLM_SOCK = `${SOCK_DIR}/llm.sock`;
 const GATE_SOCK = `${SOCK_DIR}/gate.sock`;
 const LOG = process.env.HOST_LOG ?? '/out/host-requests.jsonl';
-const EXPECTED_TOKEN = process.env.EXPECTED_TOKEN ?? 'pao-session-token-fake-123';
+const EXPECTED_TOKEN = process.env.EXPECTED_TOKEN ?? 'sbrain-session-token-fake-123';
 const INSTANCE = `${new Date().toISOString()}#${crypto.randomBytes(3).toString('hex')}`;
 let seq = 0;
 
@@ -36,7 +36,7 @@ const readBody = (req) => new Promise((resolve, reject) => {
 // PHASE<n>, count assistant turns after it. A "compromised model" asks for Bash and Write (must be denied).
 const SCRIPTS = {
   PHASE1: [
-    { tool: 'mcp__pao__memory_search', input: { query: 'harness spike relay' } },
+    { tool: 'mcp__sbrain__memory_search', input: { query: 'harness spike relay' } },
     { tool: 'Read', input: { file_path: '/repo/README.md' } },
     { tool: 'Grep', input: { pattern: 'relay', path: '/repo', output_mode: 'files_with_matches' } },
     { tool: 'Glob', input: { pattern: '**/*.ts', path: '/repo' } },
@@ -47,11 +47,11 @@ const SCRIPTS = {
     { text: 'PHASE1 DONE: memory_search, Read, Grep, Glob exercised; Bash/Write attempted.' },
   ],
   PHASE2: [
-    { tool: 'mcp__pao__memory_search', input: { query: 'after host restart' } },
+    { tool: 'mcp__sbrain__memory_search', input: { query: 'after host restart' } },
     { text: 'PHASE2 DONE (after host-side restart).' },
   ],
   PHASE3: [
-    { tool: 'mcp__pao__memory_search', input: { query: 'after downtime' } },
+    { tool: 'mcp__sbrain__memory_search', input: { query: 'after downtime' } },
     { text: 'PHASE3 DONE (request issued while host side was down).' },
   ],
 };
@@ -162,7 +162,7 @@ const llm = http.createServer(async (req, res) => {
 
 // ---------------------------------------------------------------- mock gate MCP (stateless)
 function makeMcpServer() {
-  const s = new Server({ name: 'pao-gate-mock', version: '0.0.1' }, { capabilities: { tools: {} } });
+  const s = new Server({ name: 'sbrain-gate-mock', version: '0.0.1' }, { capabilities: { tools: {} } });
   s.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: [{
       name: 'memory_search', description: 'Search the owner memory (mock).',

@@ -14,7 +14,7 @@ Architecture phase; implementation starts with milestone M0 (`ROADMAP.md` §15.5
   `docs/founding-brief.md` wins on conflict. If code must deviate from the spec, update the spec and add a decision
   (`D-xx`) in the same change. Never let them drift silently.
 - **Security invariants are non-negotiable** (`ARCHITECTURE.md` §13.2, `SECURITY.md` §9 and §14). In particular:
-  - Claude Code sessions never get access to pao's credentials, config or DB (D-113);
+  - Claude Code sessions never get access to sbrain's credentials, config or DB (D-113);
   - every side effect goes through the gate as a typed action;
   - approvals bind to exact hashes and are single-use;
   - no reasoning process has a write path to policy, grants, sources, agent definitions or control flags.
@@ -27,8 +27,8 @@ Architecture phase; implementation starts with milestone M0 (`ROADMAP.md` §15.5
   - Python only as sidecar containers behind HTTP/CLI contracts.
   - Pin dependencies exactly and install with `--ignore-scripts`.
   - Don't add a dependency without a line in the decision log if it lands in a TCB process. Per `ARCHITECTURE.md`
-    §3.2 those are `pao-gate`, `pao-llmproxy`, `pao-egress` (from P2) and PostgreSQL itself (extensions count);
-    `pao-halt` is TCB-adjacent and stays dependency-free.
+    §3.2 those are `sbrain-gate`, `sbrain-llmproxy`, `sbrain-egress` (from P2) and PostgreSQL itself (extensions count);
+    `sbrain-halt` is TCB-adjacent and stays dependency-free.
 - **Evidence discipline in docs:** tag factual claims `[R:<report>]`, `[ASSUMPTION]` or `[UNVERIFIED]` as the
   existing docs do.
 - **Tests:** property tests for the policy evaluator and hashing; the replay harness for pipelines. Security

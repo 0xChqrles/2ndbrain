@@ -1,0 +1,161 @@
+// Dependency boundaries that make the trust split real (ARCHITECTURE.md §3.2 "Why this split", D-04, D-07, D-86):
+//  1. No unit but the runner loads an AI SDK, a provider SDK or the Claude Agent SDK (the AI SDK "only runs in
+//     the untrusted runner", §2.2): not the TCB (gate, llmproxy), orch, cockpit, conn, the CLI, nor src/core. So
+//     a compromise of one of those packages reaches no secret, no database and no Docker API.
+//  2. The untrusted runner never loads a database driver.
+//  3. src/main.ts, which every unit loads, statically reaches none of the above.
+// Imports are followed transitively through src/core and any other local module.
+
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterAll, describe, expect, it } from 'vitest';
+import { extractImports, importClosure, listSourceFiles, packageName, rel } from './support/imports.js';
+
+const SRC = fileURLToPath(new URL('../src/', import.meta.url));
+
+/** LLM client code: the AI SDK, its providers, vendor SDKs, the Claude Agent SDK. */
+const LLM_SDK: readonly RegExp[] = [
+  /^ai$/,
+  /^@ai-sdk\//,
+  /^@anthropic-ai\//, // @anthropic-ai/claude-agent-sdk, @anthropic-ai/sdk, …
+  /^openai$/,
+  /^@openai\//,
+  /^@google\/genai$/,
+  /^@google\/generative-ai$/,
+  /^@google-cloud\/vertexai$/,
+];
+/** Anything that can open a database connection. */
+const DB_DRIVER: readonly RegExp[] = [/^postgres$/, /^pg$/, /^pg-/, /^@neondatabase\//, /^graphile-worker$/];
+
+interface Rule {
+  name: string;
+  roots: readonly string[]; // directories (or files) under src/
+  forbidden: readonly RegExp[];
+  followDynamic: boolean;
+}
+
+const RULES: readonly Rule[] = [
+  {
+    name: 'no unit but the runner loads an LLM SDK',
+    roots: ['gate', 'llmproxy', 'orch', 'cockpit', 'conn', 'cli', 'core'],
+    forbidden: LLM_SDK,
+    followDynamic: true,
+  },
+  { name: 'runner loads no DB driver', roots: ['runner'], forbidden: DB_DRIVER, followDynamic: true },
+  {
+    name: 'main.ts (loaded by every unit) statically reaches neither',
+    roots: ['main.ts'],
+    forbidden: [...LLM_SDK, ...DB_DRIVER],
+    followDynamic: false,
+  },
+];
+
+function entriesFor(root: string): string[] {
+  const path = join(SRC, root);
+  return root.endsWith('.ts') ? [path] : listSourceFiles(path);
+}
+
+function violations(rule: Rule, srcRoot = SRC, entries = rule.roots.flatMap(entriesFor)): string[] {
+  const { packages } = importClosure(entries, { followDynamic: rule.followDynamic });
+  const out: string[] = [];
+  for (const [pkg, importers] of packages) {
+    if (rule.forbidden.some((re) => re.test(pkg))) out.push(`${pkg} ← ${rel(srcRoot, importers).join(', ')}`);
+  }
+  return out.sort();
+}
+
+describe('dependency boundaries', () => {
+  for (const rule of RULES) {
+    it(rule.name, () => {
+      for (const root of rule.roots) expect(entriesFor(root).length, `${root} has no source files`).toBeGreaterThan(0);
+      expect(violations(rule)).toEqual([]);
+    });
+  }
+
+  it('the runner does not even reach src/core/db.ts or src/core/migrate.ts', () => {
+    const { files } = importClosure(entriesFor('runner'), { followDynamic: true });
+    expect(rel(SRC, files).filter((f) => /core\/(db|migrate)\.ts$/.test(f))).toEqual([]);
+  });
+});
+
+describe('import scanner (self-test)', () => {
+  it('extracts every import form', () => {
+    const src = [
+      `import a from 'ai';`,
+      `import { b, c } from "@ai-sdk/anthropic";`,
+      `import type { T } from '@anthropic-ai/claude-agent-sdk';`,
+      `import 'side-effect';`,
+      `export * from './re-export.js';`,
+      `export { x } from 'pkg/sub';`,
+      `import {\n  multi,\n  line,\n} from 'multi-line';`,
+      `const m = await import('postgres');`,
+      'const n = await import(`pg`);',
+      `const r = require('graphile-worker');`,
+      `const s = 'import is just a word here';`,
+      `import{tight}from'no-spaces';`,
+      `export*from"star-no-spaces";`,
+    ].join('\n');
+    expect(extractImports(src).map((e) => e.specifier)).toEqual([
+      'ai',
+      '@ai-sdk/anthropic',
+      '@anthropic-ai/claude-agent-sdk',
+      'side-effect',
+      './re-export.js',
+      'pkg/sub',
+      'multi-line',
+      'no-spaces',
+      'star-no-spaces',
+      'postgres',
+      'pg',
+      'graphile-worker',
+    ]);
+  });
+
+  it('fails closed on imports it cannot check', () => {
+    expect(() => extractImports('const m = await import(name);')).toThrow(/non-literal/);
+    expect(() => extractImports('const r = require(x);')).toThrow(/non-literal/);
+    expect(() => extractImports('const m = await import(`${"a"}i`);')).toThrow(/non-literal/);
+    expect(() => extractImports(`import { createRequire } from 'node:module';`)).toThrow(/createRequire/);
+  });
+
+  it('maps specifiers to package names', () => {
+    expect(packageName('ai')).toBe('ai');
+    expect(packageName('ai/rsc')).toBe('ai');
+    expect(packageName('@ai-sdk/google/internal')).toBe('@ai-sdk/google');
+    expect(packageName('node:fs')).toBeNull();
+    expect(LLM_SDK.some((re) => re.test('aid'))).toBe(false);
+  });
+
+  describe('on a planted tree', () => {
+    const root = mkdtempSync(join(tmpdir(), 'sbrain-boundary-'));
+    afterAll(() => rmSync(root, { recursive: true, force: true }));
+    const write = (path: string, text: string): string => {
+      const full = join(root, path);
+      mkdirSync(join(full, '..'), { recursive: true });
+      writeFileSync(full, text);
+      return full;
+    };
+
+    it('catches a forbidden package reached transitively through core/', () => {
+      const gate = write('gate/main.ts', `import { helper } from '../core/util.js';\nexport const x = helper;`);
+      write('core/util.ts', `export { helper } from './deep/index.js';`);
+      write('core/deep/index.ts', `import { generateText } from 'ai';\nexport const helper = generateText;`);
+      const rule = RULES[0] as Rule;
+      expect(violations(rule, root, [gate])).toEqual(['ai ← core/deep/index.ts']);
+    });
+
+    it('catches a DB driver behind a dynamic import from the runner', () => {
+      const runner = write('runner/main.ts', `export const load = () => import('../core/db.js');`);
+      write('core/db.ts', `import postgres from 'postgres';\nexport default postgres;`);
+      const rule = RULES[1] as Rule;
+      expect(violations(rule, root, [runner])).toEqual(['postgres ← core/db.ts']);
+    });
+
+    it('fails on an unresolvable relative import instead of skipping it', () => {
+      const f = write('orch/main.ts', `import { y } from './missing.js';`);
+      expect(() => importClosure([f], { followDynamic: true })).toThrow(/cannot resolve/);
+    });
+  });
+});

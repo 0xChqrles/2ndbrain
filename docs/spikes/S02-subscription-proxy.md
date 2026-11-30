@@ -11,7 +11,7 @@ set as `HTTPS_PROXY`, so any direct connection that bypasses the base URL shows 
 | Phase | Env | Result |
 |---|---|---|
 | A | defaults | works; **4 direct connections** (3× `api.anthropic.com:443`, 1× `http-intake.logs.us5.datadoghq.com:443`) besides the proxied call |
-| B | `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, `DISABLE_TELEMETRY=1`, `DISABLE_ERROR_REPORTING=1`, `ANTHROPIC_CUSTOM_HEADERS="x-pao-session: …"` | works; **zero direct connections**; the custom header arrives at the proxy |
+| B | `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, `DISABLE_TELEMETRY=1`, `DISABLE_ERROR_REPORTING=1`, `ANTHROPIC_CUSTOM_HEADERS="x-sbrain-session: …"` | works; **zero direct connections**; the custom header arrives at the proxy |
 | C | as B, but the session id as a base-URL path prefix (`…/s/<id>`) | works; the CLI keeps the prefix (`POST /s/<id>/v1/messages?beta=true`) |
 
 ## Findings
@@ -21,7 +21,7 @@ set as `HTTPS_PROXY`, so any direct connection that bypasses the base URL shows 
    sends to the base URL, as in S01. With the non-essential variables set, the CLI makes no direct call at all, in
    OAuth mode too. No OAuth profile, usage or refresh call was seen. A `setup-token` token is long-lived, so there
    is nothing to refresh.
-2. **Session attribution: both mechanisms work.** Use the header (`ANTHROPIC_CUSTOM_HEADERS="x-pao-session: <key>"`),
+2. **Session attribution: both mechanisms work.** Use the header (`ANTHROPIC_CUSTOM_HEADERS="x-sbrain-session: <key>"`),
    because it keeps the base URL identical for every session. The proxy strips it before forwarding. The path prefix
    is the fallback.
 3. **Plan-window signals come on every response**, as `anthropic-ratelimit-unified-*` headers:
@@ -49,7 +49,7 @@ set as `HTTPS_PROXY`, so any direct connection that bypasses the base URL shows 
 ## Decisions it feeds
 
 - **#7 metering proxy:** allowlist `POST /v1/messages` (and `/v1/messages/count_tokens`, unused); session attribution
-  by `x-pao-session`, stripped before forwarding; auth passthrough; decompress a copy to read usage; record
+  by `x-sbrain-session`, stripped before forwarding; auth passthrough; decompress a copy to read usage; record
   `unified-*` headers into a plan-window table; 503 on halt or when the scope's budget is spent.
 - **Session env (§5.2):** the three non-essential variables are mandatory, because they are what removes the direct
   connections (and Datadog). The contract test asserts "zero direct connections".

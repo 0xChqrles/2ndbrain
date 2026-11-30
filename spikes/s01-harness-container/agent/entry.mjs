@@ -11,11 +11,11 @@ const OUT = `/out/${RUN}`;
 fs.mkdirSync(OUT, { recursive: true });
 const PHASES = Number(process.env.PHASES ?? 1);
 const SUPPRESS = process.env.SUPPRESS === '1';
-const TOKEN = 'pao-session-token-fake-123';
+const TOKEN = 'sbrain-session-token-fake-123';
 const ev = (rec) => fs.appendFileSync(`${OUT}/entry.jsonl`, JSON.stringify({ t: new Date().toISOString(), ms: Date.now() - T0, ...rec }) + '\n');
 ev({ start: true, entryStartEpochMs: T0, node: process.version, uid: process.getuid() });
 
-const relay = startLoopbackRelay({ 8787: '/run/pao/llm.sock', 8788: '/run/pao/gate.sock' }, ev);
+const relay = startLoopbackRelay({ 8787: '/run/sbrain/llm.sock', 8788: '/run/sbrain/gate.sock' }, ev);
 if (process.env.SINKHOLE === '1') (await import('./sinkhole.mjs')).startSinkhole(ev);
 
 for (const d of ['/session/cc', '/session/home']) fs.mkdirSync(d, { recursive: true });
@@ -52,10 +52,10 @@ const options = {
   model: 'claude-opus-5-5',
   systemPrompt: { type: 'preset', preset: 'claude_code', append: 'You are a read-only Project Lead (S01 spike).' },
   tools: ['Read', 'Grep', 'Glob'],
-  allowedTools: ['Read', 'Grep', 'Glob', 'mcp__pao__memory_search'],
+  allowedTools: ['Read', 'Grep', 'Glob', 'mcp__sbrain__memory_search'],
   disallowedTools: ['Bash', 'Write', 'Edit', 'NotebookEdit', 'WebFetch', 'WebSearch', 'Task', 'Agent', 'Workflow'],
   permissionMode: 'dontAsk', settingSources: [], strictMcpConfig: true,
-  mcpServers: { pao: { type: 'http', url: 'http://127.0.0.1:8788/mcp', headers: { Authorization: `Bearer ${TOKEN}` } } },
+  mcpServers: { sbrain: { type: 'http', url: 'http://127.0.0.1:8788/mcp', headers: { Authorization: `Bearer ${TOKEN}` } } },
   mcpServersDelivery: process.env.MCP_DELIVERY ?? 'argv',
   cwd: '/repo', env, maxTurns: 20, maxBudgetUsd: 1,
   debugFile: `${OUT}/cc-debug.log`,

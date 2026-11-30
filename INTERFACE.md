@@ -15,7 +15,7 @@
 | Surface | MVP | P1 | P3 | P4 (work instance) |
 |---|---|---|---|---|
 | Telegram private forum (topics: CoS, Lead per project, Mission per mission, System; General = ambiguous) | ✔ full content (synthetic) | ✔ full content (personal, up to the git-policy content ceiling) | ✔ | **pointer-only for work**: "work · 2 decisions · expires 24h → link". A test asserts that no work content hash appears in any Telegram payload [graft:security §11.2] |
-| `pao` CLI over Tailscale SSH (MVP: `status, inbox, approve, chat, attach, halt, pause, resume, trace, replay, eval, revoke, agent, telegram, commitments, tasks, search, sim`; M4: `forget, export`; P1: `ingest doc`; P3: `grant`). The laptop-side wrapper performs FIDO2 signing for step-ups | ✔ | ✔ | ✔ | ✔ |
+| `sbrain` CLI over Tailscale SSH (MVP: `status, inbox, approve, chat, attach, halt, pause, resume, trace, replay, eval, revoke, agent, telegram, commitments, tasks, search, sim`; M4: `forget, export`; P1: `ingest doc`; P3: `grant`). The laptop-side wrapper performs FIDO2 signing for step-ups | ✔ | ✔ | ✔ | ✔ |
 | Web cockpit (Tailscale Serve, server-rendered, htmx, CSP `default-src 'self'`, no remote resources): Decisions, Chat, Missions, **Tasks and commitments**, Memory review, **Knowledge browse and search**, Spend, Audit, Controls; **Meeting intelligence** pane deferred to P5 | ✘ | ✘ | ✔ passkey step-up | ✔ **the only surface for work content**; the unified inbox composes both instances client-side (§3.5) |
 
 The brief and UX-5 call for no dashboard until chat and the CLI demonstrably fail. The web cockpit therefore arrives in P3, for three concrete reasons: passkey step-up, diff review for dossiers and PRs, and long-form Lead reading. The judges rejected the security proposal's MVP web cockpit on owner-value grounds.
@@ -37,7 +37,7 @@ Over-length fields are rejected. The runner retries once, then falls back to a d
 
 **Every bot-originated Telegram message is a `Notification` that passes through `deliver()`** (C-18; a test enumerates the cockpit's send paths). That includes Mission topic state changes and `blocked`, `mission_ask_owner` questions, engine workflow lines (`silent` by default; `/watch m-x` upgrades them to `brief` for that mission, §10.7), System alerts (system-critical ones are `interrupt`, the rest `brief`), late consult replies, recap cards and the daily audit-head post. The only exemption is a direct reply to an owner message in the same topic within 10 minutes.
 
-**Rendering hygiene (deterministic, in pao-cockpit; D-55, SEC-02).** Agent-authored and untrusted text can otherwise exfiltrate through link previews the moment a card is posted, before any tap:
+**Rendering hygiene (deterministic, in sbrain-cockpit; D-55, SEC-02).** Agent-authored and untrusted text can otherwise exfiltrate through link previews the moment a card is posted, before any tap:
 1. every message is sent with `link_preview_options.is_disabled=true`;
 2. no `parse_mode` for agent or untrusted text: formatting entities are built only by code, and buttons are callback buttons only, never URL buttons;
 3. every URL, email address and @mention in agent-authored or untrusted fields (`what/why/recommend`, `details_md`, brief lines, recap text, Q-reader `gist` and `asks[].text`) is defanged (`hxxps://example[.]com/…`, domain highlighted); only URLs that a registered action's `render()` emits from canonical params are shown as highlighted domains;
@@ -82,12 +82,12 @@ function deliver(n: Notification, st: OwnerState, now: Date): Delivery {   // ru
 }
 ```
 
-An active `pao attach` or `pao chat` session sets an implicit `deep` for all other topics until it ends.
+An active `sbrain attach` or `sbrain chat` session sets an implicit `deep` for all other topics until it ends.
 
 | Mode | Set by | Delivers |
 |---|---|---|
 | `normal` | default | interrupts; decisions at windows (early when `respond_by` requires it) |
-| `deep` | `/focus 2h`, an active `pao attach`/`pao chat` session, calendar blocks titled "Focus" (P1) | qualifying interrupts, and a decision at `respond_by − 1 h` if that falls inside the block; held decisions arrive as one stack when it ends |
+| `deep` | `/focus 2h`, an active `sbrain attach`/`sbrain chat` session, calendar blocks titled "Focus" (P1) | qualifying interrupts, and a decision at `respond_by − 1 h` if that falls inside the block; held decisions arrive as one stack when it ends |
 | `meeting` | automatic from calendar (P1) | same as `deep` |
 | `off` | static weekly schedule in the MVP (evenings, weekends) | only interrupts from `after_hours_ok` senders or system-critical ones |
 

@@ -1,6 +1,6 @@
 # system/
 
-The deploy-owned system repo (`/srv/pao/system` in production; ORGANIZATION.md §4.1, D-08). It holds agent
+The deploy-owned system repo (`/srv/sbrain/system` in production; ORGANIZATION.md §4.1, D-08). It holds agent
 definitions, policy, interaction modes and model routes as data. It is loaded into the database on deploy
 (`agents.def` + `def_sha`) and is read-only to every service: **no reasoning process has a write path to anything
 here**. Changes go through review like code.

@@ -3,7 +3,7 @@
 id: cos
 role: cos
 runtime: step                 # MVP: two steps, cos.case and cos.chat (D-52); loop from P1
-runtime_engine: loop          # [ASSUMPTION] step and loop agents both run on our engine in pao-runner (§5.1)
+runtime_engine: loop          # [ASSUMPTION] step and loop agents both run on our engine in sbrain-runner (§5.1)
 model_route: cos              # Sonnet 5.5 → Gemini 4 Carbon; Opus 5.5 on rule-triggered multi-party cases (§12)
 domain: synthetic
 projects: ["*"]               # its whole domain, per the grant rule in §8.7

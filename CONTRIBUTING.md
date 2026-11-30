@@ -13,13 +13,13 @@ Thanks for your interest! 2ndbrain is pre-alpha: the architecture is specified, 
 
 ## Rules that are never negotiable
 
-- Claude Code sessions get no access to pao's credentials, config or DB. Every side effect goes through the gate
+- Claude Code sessions get no access to sbrain's credentials, config or DB. Every side effect goes through the gate
   as a typed action and needs an approval or an explicit standing grant (D-113).
 - No real personal or company data in the repo, tests, fixtures or issues (your own instance is another matter).
 - No third-party skills, plugins or MCP servers in the control plane. Connectors and executors are contributed as
   reviewed code.
 - Exact dependency pins, `--ignore-scripts`. New dependencies in TCB processes need a decision entry.
-- PRs touching `pao/src/gate`, `pao/src/llmproxy`, policy, hashing or migrations get the `security-critical` label
+- PRs touching `sbrain/src/gate`, `sbrain/src/llmproxy`, policy, hashing or migrations get the `security-critical` label
   and a maintainer review.
 
 ## Development

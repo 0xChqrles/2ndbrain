@@ -1,13 +1,13 @@
-# Slack app manifest for the pao read-only connector (D-114, D-126; issue #45).
+# Slack app manifest for the sbrain read-only connector (D-114, D-126; issue #45).
 #
 # Each owner creates their own *internal* app from this file (api.slack.com/apps → Create New App → From a
-# manifest) in their workspace, installs it for themselves, and gives pao two credentials:
+# manifest) in their workspace, installs it for themselves, and gives sbrain two credentials:
 #   • slack-user-token  the User OAuth Token (xoxp-…) shown after install; it carries the user scopes below;
 #   • slack-app-token   an app-level token (xapp-…) created under Basic Information → App-Level Tokens with the
 #                       single scope `connections:write`, which Socket Mode needs (app-level tokens can't be
 #                       declared in a manifest).
 # Then authorize the source (`sources` row: connector `slack`, account_ref `<team id>/<your user id>`, directions
-# {in}) and run `pao conn <source id>`.
+# {in}) and run `sbrain conn <source id>`.
 #
 # Read-only: no write scope of any kind, and no bot user. The connector can read the owner's channels, private
 # channels, DMs and group DMs, and cannot post, react or change anything. D-114 also lists `chat:write`; it is
@@ -18,8 +18,8 @@
 # in a Slack developer sandbox before relying on live delivery.
 
 display_information:
-  name: pao (read-only)
-  description: Reads your Slack messages into your self-hosted pao instance. Cannot post.
+  name: sbrain (read-only)
+  description: Reads your Slack messages into your self-hosted sbrain instance. Cannot post.
   background_color: "#2c2d30"
 
 oauth_config:

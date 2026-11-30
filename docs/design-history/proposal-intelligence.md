@@ -20,9 +20,9 @@ The system's value is the quality of three judgements: what deserves the owner's
 
 | Layer | Language | Key libraries | Why |
 |---|---|---|---|
-| Control plane (`pao-control`, `pao-gateway`, `pao-cockpit`, `pao-llmproxy`) | Python 3.13, `uv`-locked | **DBOS Transact (Py)** for durable workflows, queues and cron; **Pydantic AI v2** for the tool loop and typed outputs; Pydantic v2 for every schema; psycopg 3 (async) + plain SQL; aiogram 3 (Telegram); Typer + Rich + prompt_toolkit (CLI); httpx; `hypothesis` (property tests) | DBOS and Pydantic AI are strongest in Python. Pydantic AI has a co-maintained DBOS integration (model calls and tool calls become checkpointed steps, so a crashed activation resumes without re-paying for LLM calls). The quality work (evals, statistics for autonomy, embeddings, transcripts, notebooks) is Python-native. |
-| Embeddings (`pao-embed`) | Python | sentence-transformers or llama.cpp server with **Qwen3-Embedding-0.6B or Harrier-oss-v1-0.6b** (picked on our own EN/FR eval), revision pinned | Local, so ingested text never leaves for embedding [settled]. |
-| Execution worker (`pao-exec`, Phase 2) | TypeScript, Node 24, exact pins | **Claude Agent SDK TS** (pinned, contract-tested); generated Codex app-server JSON-RPC client (`codex app-server generate-ts`), using the managed daemon or a unix socket; ACP TS SDK for breadth | The Claude SDK's TS version is the best control surface (`canUseTool`, hooks, `interrupt()`, `streamInput`, `spawnClaudeCodeProcess`); the Python SDK lags [settled]. |
+| Control plane (`sbrain-control`, `sbrain-gateway`, `sbrain-cockpit`, `sbrain-llmproxy`) | Python 3.13, `uv`-locked | **DBOS Transact (Py)** for durable workflows, queues and cron; **Pydantic AI v2** for the tool loop and typed outputs; Pydantic v2 for every schema; psycopg 3 (async) + plain SQL; aiogram 3 (Telegram); Typer + Rich + prompt_toolkit (CLI); httpx; `hypothesis` (property tests) | DBOS and Pydantic AI are strongest in Python. Pydantic AI has a co-maintained DBOS integration (model calls and tool calls become checkpointed steps, so a crashed activation resumes without re-paying for LLM calls). The quality work (evals, statistics for autonomy, embeddings, transcripts, notebooks) is Python-native. |
+| Embeddings (`sbrain-embed`) | Python | sentence-transformers or llama.cpp server with **Qwen3-Embedding-0.6B or Harrier-oss-v1-0.6b** (picked on our own EN/FR eval), revision pinned | Local, so ingested text never leaves for embedding [settled]. |
+| Execution worker (`sbrain-exec`, Phase 2) | TypeScript, Node 24, exact pins | **Claude Agent SDK TS** (pinned, contract-tested); generated Codex app-server JSON-RPC client (`codex app-server generate-ts`), using the managed daemon or a unix socket; ACP TS SDK for breadth | The Claude SDK's TS version is the best control surface (`canUseTool`, hooks, `interrupt()`, `streamInput`, `spawnClaudeCodeProcess`); the Python SDK lags [settled]. |
 | Contract between planes | JSON Schema | Generated from the Pydantic models (`model_json_schema()`) → `json-schema-to-typescript` in CI | One source of truth for `MissionBrief`, `MissionEvent`, `MissionReport` and `ProbeRequest/Report`. |
 | Storage | PostgreSQL 18 + pgvector 0.8.x + `tsvector` (later `pg_textsearch`) | — | System of record [settled]. |
 
@@ -47,7 +47,7 @@ Pydantic AI churns quickly. It sits behind one interface we own (§4.3). It does
 
 ```
                  ┌──────────────── Owner devices ────────────────┐
-                 │ Telegram (phone/desktop)   `pao` CLI/TUI (SSH)│
+                 │ Telegram (phone/desktop)   `sbrain` CLI/TUI (SSH)│
                  │                            Workbench web (P3) │
                  └───────────┬───────────────────────┬───────────┘
                              │ Bot API (outbound poll)│ Tailscale only
@@ -55,12 +55,12 @@ Pydantic AI churns quickly. It sits behind one interface we own (§4.3). It does
 │ CONTROL PLANE (VPS, one instance per security domain)                             │
 │                            ▼                        ▼                              │
 │  ┌──────────────────────────────────────────────────────────────┐                 │
-│  │ pao-cockpit  (NO LLM)  notification router · 3-line renderer  │──writes──┐     │
+│  │ sbrain-cockpit  (NO LLM)  notification router · 3-line renderer  │──writes──┐     │
 │  │ approvals UI · feedback buttons · /halt · thread↔agent mapping │ approvals│     │
 │  └───────────────┬──────────────────────────────────────────────┘ feedback  │     │
 │                  │ owner msgs (events)                                       ▼     │
 │  ┌───────────────▼──────────────────────────────────────────────┐  ┌─────────────┐│
-│  │ pao-control  (DBOS workflows; LLM via proxy)                   │  │ PostgreSQL  ││
+│  │ sbrain-control  (DBOS workflows; LLM via proxy)                   │  │ PostgreSQL  ││
 │  │  connectors(sim,…) → normalizer → router → extractor → triage  │◀▶│ 18 + pgvec  ││
 │  │  agent runtime: ContextAssembler · TurnEngine · AgentBus       │  │ events ·    ││
 │  │  agents: CoS · Lead:<project> · Writer · (Meeting) · Critic    │  │ memory ·    ││
@@ -69,7 +69,7 @@ Pydantic AI churns quickly. It sits behind one interface we own (§4.3). It does
 │  └───────┬───────────────────────────────┬───────────────────────┘  │ ledger ·    ││
 │          │ proposes Actions (rows)        │ model calls              │ audit       ││
 │  ┌───────▼──────────────────┐   ┌────────▼──────────────────┐       └──────▲──────┘│
-│  │ pao-gateway (NO LLM)     │   │ pao-llmproxy (NO agent)   │              │       │
+│  │ sbrain-gateway (NO LLM)     │   │ sbrain-llmproxy (NO agent)   │              │       │
 │  │ policy · approvals match │   │ per-role routes · domain  │──ledger──────┘       │
 │  │ grants · budgets · halt  │   │ provider policy · budget  │                      │
 │  │ executors (hold creds)   │   │ reserve/settle · kill sw. │──▶ Anthropic/OpenAI/ │
@@ -77,20 +77,20 @@ Pydantic AI churns quickly. It sits behind one interface we own (§4.3). It does
 │  └───────┬──────────────────┘   └───────────────────────────┘                      │
 │          │ side effects: mock Slack (MVP) · Slack/Gmail/GitHub (later) · kb git    │
 │  ┌───────┴──────────┐  ┌──────────────┐  ┌──────────────────────────────────┐      │
-│  │ pao-embed (local)│  │ repo mirrors │  │ kb/ git repo (dossiers, ADRs,     │      │
+│  │ sbrain-embed (local)│  │ repo mirrors │  │ kb/ git repo (dossiers, ADRs,     │      │
 │  └──────────────────┘  │ (read-only)  │  │ charters, mode cards, style cards)│      │
 │                        └──────────────┘  └──────────────────────────────────┘      │
-│                         ▲ pao-relay (HTTP over Tailscale; workers never get DB)    │
+│                         ▲ sbrain-relay (HTTP over Tailscale; workers never get DB)    │
 └─────────────────────────┼───────────────────────────────────────────────────────────┘
                           │ pull missions/probes, push events, fetch context packs
 ┌─────────────────────────┴──────────────── EXECUTION PLANE (Phase 2+) ──────────────┐
-│ pao-exec (TS): CodingAgentDriver{claude-sdk, codex-app-server, acp}                 │
+│ sbrain-exec (TS): CodingAgentDriver{claude-sdk, codex-app-server, acp}                 │
 │   per mission/probe: rootless Docker (gVisor optional) + git worktree               │
-│   pao-egress proxy: allowlist + credential injection (model keys = virtual keys)    │
+│   sbrain-egress proxy: allowlist + credential injection (model keys = virtual keys)    │
 └─────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-Three processes never call an LLM: cockpit, gateway and proxy. Only `pao-control` runs agents, and it holds **no** side-effect credentials and **no** model API keys. Its model traffic goes through `pao-llmproxy`, which injects keys. It cannot write approvals, grants, policy, agent definitions or clear the halt flag; Postgres role grants enforce this, not code review.
+Three processes never call an LLM: cockpit, gateway and proxy. Only `sbrain-control` runs agents, and it holds **no** side-effect credentials and **no** model API keys. Its model traffic goes through `sbrain-llmproxy`, which injects keys. It cannot write approvals, grants, policy, agent definitions or clear the halt flag; Postgres role grants enforce this, not code review.
 
 ### 3.2 Process model on one VPS (MVP and v1)
 
@@ -99,32 +99,32 @@ Host: an EU VPS, 8 vCPU / 32 GB / 300 GB NVMe (embeddings on CPU; Docker mission
 | systemd unit | OS user | DB role | Holds | Notes |
 |---|---|---|---|---|
 | `postgresql@18-main` | postgres | — | data | listens on localhost + tailscale0 |
-| `pao-control.service` | `pao-agent` | `pao_control` | nothing secret except its DB password | DBOS app; N async workers; restart=always |
-| `pao-gateway.service` | `pao-gw` | `pao_gateway` | side-effect credentials (systemd-creds) | executors; the only process that touches external APIs with write scopes |
-| `pao-llmproxy.service` | `pao-llm` | `pao_ledger` | model API keys (systemd-creds) | localhost HTTP; `pao-control` gets a per-activation virtual key |
-| `pao-cockpit.service` | `pao-ui` | `pao_cockpit` | Telegram bot token | deterministic; owner identity check (Telegram user ID allowlist + chat ID) |
-| `pao-embed.service` | `pao-embed` | none | model weights | localhost HTTP |
-| `pao-exec.service` (P2) | `pao-exec` | none (uses relay) | nothing; keys live in `pao-egress` | drives rootless Docker |
-| `pao-egress.service` (P2) | `pao-egress` | none | injected credentials | allowlist proxy for containers |
-| timers: `pao-backup.timer`, `pao-restore-drill.timer`, `pao-healthcheck.timer` | | | | |
+| `sbrain-control.service` | `sbrain-agent` | `sbrain_control` | nothing secret except its DB password | DBOS app; N async workers; restart=always |
+| `sbrain-gateway.service` | `sbrain-gw` | `sbrain_gateway` | side-effect credentials (systemd-creds) | executors; the only process that touches external APIs with write scopes |
+| `sbrain-llmproxy.service` | `sbrain-llm` | `sbrain_ledger` | model API keys (systemd-creds) | localhost HTTP; `sbrain-control` gets a per-activation virtual key |
+| `sbrain-cockpit.service` | `sbrain-ui` | `sbrain_cockpit` | Telegram bot token | deterministic; owner identity check (Telegram user ID allowlist + chat ID) |
+| `sbrain-embed.service` | `sbrain-embed` | none | model weights | localhost HTTP |
+| `sbrain-exec.service` (P2) | `sbrain-exec` | none (uses relay) | nothing; keys live in `sbrain-egress` | drives rootless Docker |
+| `sbrain-egress.service` (P2) | `sbrain-egress` | none | injected credentials | allowlist proxy for containers |
+| timers: `sbrain-backup.timer`, `sbrain-restore-drill.timer`, `sbrain-healthcheck.timer` | | | | |
 
 **Database roles** (the actual enforcement of "agents can't self-escalate"):
-- `pao_control`: SELECT through RLS on memory; INSERT claims only with `status IN ('observed','inferred','proposed')`, enforced by a CHECK on the role's view plus a trigger; INSERT `actions` and `proposals`; **no** INSERT or UPDATE on `approvals`, `standing_grants`, `policy_rules`, `agents`, `memory_grants` or `halt`.
-- `pao_cockpit`: INSERT `approvals` (only with `approver='owner'`, set by a trigger from the authenticated session), `feedback`, claim confirmations (`claim_status_events` with actor `owner`), `halt` (set only).
-- `pao_gateway`: SELECT approvals and grants; UPDATE `approvals.used_at`; INSERT `executions` and `audit_log`.
-- `pao_owner`: everything. Used only by `pao admin …` over Tailscale SSH with a hardware-key SSH certificate. Standing grants, policy, agent definitions and halt-clear live here.
+- `sbrain_control`: SELECT through RLS on memory; INSERT claims only with `status IN ('observed','inferred','proposed')`, enforced by a CHECK on the role's view plus a trigger; INSERT `actions` and `proposals`; **no** INSERT or UPDATE on `approvals`, `standing_grants`, `policy_rules`, `agents`, `memory_grants` or `halt`.
+- `sbrain_cockpit`: INSERT `approvals` (only with `approver='owner'`, set by a trigger from the authenticated session), `feedback`, claim confirmations (`claim_status_events` with actor `owner`), `halt` (set only).
+- `sbrain_gateway`: SELECT approvals and grants; UPDATE `approvals.used_at`; INSERT `executions` and `audit_log`.
+- `sbrain_owner`: everything. Used only by `sbrain admin …` over Tailscale SSH with a hardware-key SSH certificate. Standing grants, policy, agent definitions and halt-clear live here.
 
 ### 3.3 One instance per security domain [disagree, mild]
 
-REQUIREMENTS IN-5 has a `domain` column with physical separation "later". I make the separation **the deployment unit from day 1**: the same code, a separate install per domain (`pao-personal`, `pao-work`), each with its own database, OS users, keys, backups, model-provider accounts and Telegram bot. Within an instance, every row still carries `domain` (CHECK = instance domain) as a tripwire. Scoping inside an instance is by **project** and **sensitivity** under RLS.
+REQUIREMENTS IN-5 has a `domain` column with physical separation "later". I make the separation **the deployment unit from day 1**: the same code, a separate install per domain (`sbrain-personal`, `sbrain-work`), each with its own database, OS users, keys, backups, model-provider accounts and Telegram bot. Within an instance, every row still carries `domain` (CHECK = instance domain) as a tripwire. Scoping inside an instance is by **project** and **sensitivity** under RLS.
 
 Why this is *simpler*, not more complex: no code path ever mixes domains, so a whole class of leak bugs cannot exist. The work instance can later move as-is onto approved company infrastructure. The owner still gets "one Chief of Staff" in practice: the personal CoS receives a **metadata-only bridge** from the work instance (counts of pending work approvals, busy blocks, "Runtime: 2 decisions waiting"), and work content is shown only in the work cockpit. The MVP runs a single instance, `work-synthetic`.
 
 ### 3.4 Splitting control plane from execution workers
 
-- Workers authenticate to `pao-relay` (part of `pao-gateway`, so it shares the audit log) with a Tailscale identity plus a per-worker token. They **pull** from `missions` / `probes` filtered by `worker_pool`, so they work behind NAT.
+- Workers authenticate to `sbrain-relay` (part of `sbrain-gateway`, so it shares the audit log) with a Tailscale identity plus a per-worker token. They **pull** from `missions` / `probes` filtered by `worker_pool`, so they work behind NAT.
 - The relay exposes six calls: `claim_work`, `get_context_pack(mission)`, `append_events(run_id, events[])` (idempotent by `(run_id, seq)`), `request_action(action)` (the gateway decides), `await_decision(action_id)` (long-poll ≤ 2 min, then the driver defers), `heartbeat`.
-- Model access from workers goes through the worker-local `pao-egress`, configured with a **per-mission virtual key**; `pao-llmproxy` (or the company's own gateway on company infrastructure) meters and caps it.
+- Model access from workers goes through the worker-local `sbrain-egress`, configured with a **per-mission virtual key**; `sbrain-llmproxy` (or the company's own gateway on company infrastructure) meters and caps it.
 - Moving a worker to a GPU box or a company machine is a config change: new `worker_pool`, a new credential profile bound to the domain.
 
 ---
@@ -203,7 +203,7 @@ class Limits:
     usd_cap: Decimal = Decimal("0.50")   # reserved at llmproxy before the first call
 
 class PydanticAIEngine(TurnEngine): ...  # default for CoS, Lead, Writer, Critic, extractors
-class ProbeEngine(TurnEngine): ...       # P2: ships a ProbeRequest to pao-exec (Claude Agent SDK, read-only)
+class ProbeEngine(TurnEngine): ...       # P2: ships a ProbeRequest to sbrain-exec (Claude Agent SDK, read-only)
 ```
 
 **The big decision: should Project Leads be Claude Agent SDK sessions in read-only mode, or our own loop?** I weighed it seriously, because Claude Code's code-navigation quality is excellent and free to reuse.
@@ -221,7 +221,7 @@ class ProbeEngine(TurnEngine): ...       # P2: ships a ProbeRequest to pao-exec 
 
 **Decision [bet]:** Leads run on our loop. Code depth comes from two levels:
 1. **Direct read-only repo tools** (MVP), about 300 LOC over a read-only mirror: `repo.tree`, `repo.grep` (ripgrep), `repo.read(path, lines)`, `repo.log`, `repo.show(sha)`, `repo.blame(path, lines)`. They run with hardened git config (`core.hooksPath=/dev/null`, `core.fsmonitor=false`, `protocol.file.allow=never`) and never execute repo code.
-2. **Investigation probes** (Phase 2): `investigate(question, scope_paths?, budget)` creates a `probe` row. `pao-exec` runs a Claude Agent SDK session in a container with the repo mounted **read-only**, tools limited to `Read/Grep/Glob` plus an allowlisted `Bash(git log|git show|git blame|rg)`, `settingSources: []`, `strictMcpConfig`, a fresh `CLAUDE_CONFIG_DIR`, auto-memory off, no network except the proxy, and `maxTurns` plus our USD cap. It returns a typed `ProbeReport{findings[], citations[{path, lines, sha}], confidence, open_questions}`. The Lead integrates it like a consultation answer.
+2. **Investigation probes** (Phase 2): `investigate(question, scope_paths?, budget)` creates a `probe` row. `sbrain-exec` runs a Claude Agent SDK session in a container with the repo mounted **read-only**, tools limited to `Read/Grep/Glob` plus an allowlisted `Bash(git log|git show|git blame|rg)`, `settingSources: []`, `strictMcpConfig`, a fresh `CLAUDE_CONFIG_DIR`, auto-memory off, no network except the proxy, and `maxTurns` plus our USD cap. It returns a typed `ProbeReport{findings[], citations[{path, lines, sha}], confidence, open_questions}`. The Lead integrates it like a consultation answer.
 
 **Flip criterion** (written down now so it's not relitigated by feel): if on the code-grounded part of the Lead eval set (§11.3) the probe-augmented loop scores more than 10 points below a "Lead-as-SDK-session" baseline at similar cost, Leads move to `ClaudeSDKEngine` behind the same `TurnEngine` interface. They would keep our context as the system prompt and memory as an MCP server. Nothing else changes.
 
@@ -257,7 +257,7 @@ Rules that matter for quality:
 
 ### 4.6 How the owner chats with any agent
 
-- **Surface:** one private Telegram supergroup with **forum topics**, one topic per addressable agent (`Chief of Staff`, `Lead · runtime`, `Lead · <project>`, later `EM · m-0142 …`). The cockpit creates and archives topics deterministically when agents and missions appear and disappear. A DM with the bot is the CoS. `@lead-runtime` in the CoS topic re-routes. CLI: `pao chat runtime [--mode explore]` (a streaming TUI over SSH) is the long-form desktop surface until the Workbench (P3).
+- **Surface:** one private Telegram supergroup with **forum topics**, one topic per addressable agent (`Chief of Staff`, `Lead · runtime`, `Lead · <project>`, later `EM · m-0142 …`). The cockpit creates and archives topics deterministically when agents and missions appear and disappear. A DM with the bot is the CoS. `@lead-runtime` in the CoS topic re-routes. CLI: `sbrain chat runtime [--mode explore]` (a streaming TUI over SSH) is the long-form desktop surface until the Workbench (P3).
 - **Threads:** `threads(id, agent_id, surface, surface_ref, mode, started_at, closed_at)` and `thread_turns(thread_id, seq, author, text, activation_id)`. A thread closes after 45 minutes idle or on `/done`.
 - **Decision capture, which is how conversations compound.** Each Lead turn's typed output includes `captures: list[Capture]`, with `kind ∈ {decision, preference, assumption, open_question, learning, correction}`, each with the evidence turn IDs and who asserted it (owner or agent). Captures are written immediately as `proposed` claims (origin `owner` if the owner said it, `agent` otherwise). When the thread closes, one **recap card** goes out:
   ```
@@ -548,7 +548,7 @@ Untrusted-lineage claims can never enter L0 or the dossier without owner confirm
 - **Git (`kb/` repo, one per instance):** charters, mode cards, dossiers, ADRs, RFCs, procedures, style cards, eval scenario definitions. Agents write only to `kb/drafts/**` through the gateway action `kb.write` (auto-allowed). Merging into canonical paths is a `kb.merge` action that needs approval. The repo is indexed into `documents/chunks` on each commit.
 - **DB:** everything else, including claims, evidence, operational state, feedback, precedents and the learner model.
 - A read-only Markdown **projection** of confirmed claims per project (`kb/generated/`) gives browsability and portability. Edits to generated files come back as proposals [settled].
-- Export: `pao export --jsonl` for claims, evidence, entities and decisions. It is the portability guarantee and is tested in CI by re-importing into an empty DB.
+- Export: `sbrain export --jsonl` for claims, evidence, entities and decisions. It is the portability guarantee and is tested in CI by re-importing into an empty DB.
 
 ---
 
@@ -653,7 +653,7 @@ def evaluate(a: Action, now: datetime) -> Decision:
     return needs_approval()                                                           # 11 default
 ```
 
-Execution (in `pao-gateway`, transactionally): reload the action → recompute `params_hash` → **re-run `evaluate`** (so revocation, halt and budget are checked at execution time) → consume the approval atomically (`UPDATE approvals SET used_at=now() WHERE id=$1 AND used_at IS NULL AND revoked_at IS NULL AND expires_at>now() RETURNING id`) → execute with `executions.action_id` as the idempotency key → append to the audit chain. Any exception → `failed`, never retried blindly for external effects. The CoS is told, and a fresh proposal is needed.
+Execution (in `sbrain-gateway`, transactionally): reload the action → recompute `params_hash` → **re-run `evaluate`** (so revocation, halt and budget are checked at execution time) → consume the approval atomically (`UPDATE approvals SET used_at=now() WHERE id=$1 AND used_at IS NULL AND revoked_at IS NULL AND expires_at>now() RETURNING id`) → execute with `executions.action_id` as the idempotency key → append to the audit chain. Any exception → `failed`, never retried blindly for external effects. The CoS is told, and a fresh proposal is needed.
 
 ### 8.3 Approval UX binding
 
@@ -689,20 +689,20 @@ L0 propose-only ──▶ L1 shadow grant ──▶ L2 grant notify_after ──
 
 - **Stats (a view, no LLM):** per action class over a 90-day window: `shown`, `approved_unmodified`, `approved_edited` (with edit-distance buckets), `rejected`, `expired`, `regret` (owner later corrected, undid, or said "shouldn't have"). Agreement = approved_unmodified / decided.
 - **Shadow mode:** a shadow grant makes the gateway log "would have auto-executed", but the owner still decides. That gives a counterfactual accuracy measurement with no risk.
-- **Promotion suggestion (deterministic code, not an agent):** when `n ≥ 20` shadow decisions, the Wilson 95 % lower bound of agreement ≥ 0.90, and there was no `regret` in the last 30 days, the monthly brief shows "Eligible for autonomy: *thread acks to colleagues in #runtime* (31/32 approved unmodified). [Create grant in CLI]". The grant is created only by `pao admin grant create …` (the owner role). Agents can't create, widen or extend grants; they can't even request them, because suggestions come from SQL.
+- **Promotion suggestion (deterministic code, not an agent):** when `n ≥ 20` shadow decisions, the Wilson 95 % lower bound of agreement ≥ 0.90, and there was no `regret` in the last 30 days, the monthly brief shows "Eligible for autonomy: *thread acks to colleagues in #runtime* (31/32 approved unmodified). [Create grant in CLI]". The grant is created only by `sbrain admin grant create …` (the owner role). Agents can't create, widen or extend grants; they can't even request them, because suggestions come from SQL.
 - **Demotion is automatic** (the system *can* reduce privilege): any `regret`, `reverted` or thumbs-down on a granted execution, or agreement drifting below 0.85 across 10 consecutive shadow comparisons, sets `suspended_at` and notifies the owner in the brief.
 - **Silent-tier autonomy is measured the same way.** For the CoS's "handle silently / brief later" decisions, the daily brief shows "Handled silently: 14" with 2 randomly sampled items to spot-check (active sampling, stopped once the miss rate is confidently < 2 %). Misses become precedents.
 
 ### 8.6 Kill switch and budgets
 
-- **`/halt`** in any Telegram topic, or `pao halt` from the CLI, sets `level='hard'`. The cockpit handles it deterministically with no LLM, so it works even when every agent is broken. Effects: the gateway denies everything; the llmproxy rejects all non-cockpit calls; `pao-control` cancels running DBOS workflows (`cancel_workflow` per running activation); `pao-exec` kills containers; pending approvals are revoked. `/pause` sets `soft`: no new activations, and in-flight ones finish without side effects. **Resume** works only with `pao admin resume --reason` (the owner role, over SSH): easy to stop, hard to restart. `systemctl stop pao-*` is the final fallback.
+- **`/halt`** in any Telegram topic, or `sbrain halt` from the CLI, sets `level='hard'`. The cockpit handles it deterministically with no LLM, so it works even when every agent is broken. Effects: the gateway denies everything; the llmproxy rejects all non-cockpit calls; `sbrain-control` cancels running DBOS workflows (`cancel_workflow` per running activation); `sbrain-exec` kills containers; pending approvals are revoked. `/pause` sets `soft`: no new activations, and in-flight ones finish without side effects. **Resume** works only with `sbrain admin resume --reason` (the owner role, over SSH): easy to stop, hard to restart. `systemctl stop sbrain-*` is the final fallback.
 - **Budgets:** the llmproxy **reserves** an estimated cost before each call and **settles** from the provider's actual usage. Scopes: global/day, agent/day, trace, activation, mission. Defaults: global $15/day, CoS $4/day, each Lead $6/day, trace $2, mission $25. Hard stop → `budget_exceeded`, surfaced in the brief, or as an interrupt if the global cap is hit. Provider-side spend limits sit underneath as a backstop. There are no idle loops anywhere (every activation is triggered), which prevents the documented overnight cost burns [settled, landscape].
 
 ---
 
 ## 9. Cockpit and UX for v1
 
-**Surfaces:** Telegram (topics per agent; cards; buttons) and the `pao` CLI/TUI. The Workbench web app (P3, Tailscale-only) is added for long-form Lead sessions (citations you can click, diffs, ADR previews), the approvals list, missions, costs, the memory browser and the kill switch. It is also the *only* surface that may show professional content once the work domain is real. Telegram then gets pointer pings only for work ("Work: 2 decisions waiting") [settled, security research].
+**Surfaces:** Telegram (topics per agent; cards; buttons) and the `sbrain` CLI/TUI. The Workbench web app (P3, Tailscale-only) is added for long-form Lead sessions (citations you can click, diffs, ADR previews), the approvals list, missions, costs, the memory browser and the kill switch. It is also the *only* surface that may show professional content once the work domain is real. Telegram then gets pointer pings only for work ("Work: 2 decisions waiting") [settled, security research].
 
 **Notification policy (deterministic `route_notification(tier, item, state) -> Delivery`):**
 
@@ -757,20 +757,20 @@ Expected spend while the system is in daily use (single owner, 3 projects): $90�
 
 ### 11.1 Observability
 
-- **Our tables are the truth:** `activations` (with manifests), `ledger`, `actions/executions`, `audit_log`, `feedback`. `pao trace <id>` prints the activation tree for a trace: context manifest, tool calls, consults, costs, actions, outcome.
+- **Our tables are the truth:** `activations` (with manifests), `ledger`, `actions/executions`, `audit_log`, `feedback`. `sbrain trace <id>` prints the activation tree for a trace: context manifest, tool calls, consults, costs, actions, outcome.
 - Structured JSON logs to journald, with `trace_id` and `activation_id` on every line. Optional OTLP export to a local Phoenix container (P3), with attribute names behind constants because the GenAI conventions are still unstable [settled].
-- **Health checks** (`pao-healthcheck.timer`, 10 min): every DBOS cron ran on schedule (a missed run is an alert, which prevents the documented "silently didn't run" failure), queue depths, oldest pending approval, cost burn rate, DB size, backup age, the halt flag, embedding backlog. Alerts go out as `interrupt` only for system-down or cost runaway; everything else goes to the brief.
+- **Health checks** (`sbrain-healthcheck.timer`, 10 min): every DBOS cron ran on schedule (a missed run is an alert, which prevents the documented "silently didn't run" failure), queue depths, oldest pending approval, cost burn rate, DB size, backup age, the halt flag, embedding backlog. Alerts go out as `interrupt` only for system-down or cost runaway; everything else goes to the brief.
 
 ### 11.2 Testing
 
 - **Unit and property tests** for the gateway: any change to any param byte invalidates the approval; expired, used or revoked approvals never match; destructive actions never match grants; halt denies everything (`hypothesis`).
-- **DB invariant tests:** `pao_control` can't insert approvals or grants or confirm claims (checked by actually trying as that role); RLS cross-project leak tests.
-- **Crash tests:** kill `pao-control` mid-consult and mid-execution, then assert no duplicate side effects and that it resumes from the DBOS checkpoint.
-- **Replay harness (`pao replay`):**
+- **DB invariant tests:** `sbrain_control` can't insert approvals or grants or confirm claims (checked by actually trying as that role); RLS cross-project leak tests.
+- **Crash tests:** kill `sbrain-control` mid-consult and mid-execution, then assert no duplicate side effects and that it resumes from the DBOS checkpoint.
+- **Replay harness (`sbrain replay`):**
   - A *synthetic world generator* (seeded) produces personas, projects, a synthetic repo with history, threads, planted requests, commitments, deadline moves, contradictions, cross-project bait and **prompt injections**.
   - Events flow through the real pipeline with LLM calls in **cassette mode**: recorded responses keyed by `(model, prompt hash, tool schema hash)`, so CI is deterministic and free.
   - **Live mode** re-runs the same scenarios against current models for evals.
-  - Any production activation can be re-run from its manifest (`pao replay activation <id> --model X --prompt-bundle Y`) to debug or to compare a challenger.
+  - Any production activation can be re-run from its manifest (`sbrain replay activation <id> --model X --prompt-bundle Y`) to debug or to compare a challenger.
 
 ### 11.3 Evals: the compounding engine
 
@@ -792,10 +792,10 @@ Expected spend while the system is in daily use (single owner, 3 projects): $90�
 ### 11.4 Ops
 
 - **Backups:** nightly `pg_dump -Fc` + WAL archiving (P1) + the `kb/` repo → `restic` with an age-encrypted, append-only remote, one repository and key per instance. Weekly **automated restore drill**: restore into a scratch Postgres container, run the invariant tests and the replay of the MVP scenario, then report in the brief.
-- **Secrets:** sops+age in the deploy repo → `systemd-creds` per unit. Model keys exist only in `pao-llmproxy` and `pao-egress`; side-effect credentials only in `pao-gateway`. Rotation is `pao admin rotate <name>`.
+- **Secrets:** sops+age in the deploy repo → `systemd-creds` per unit. Model keys exist only in `sbrain-llmproxy` and `sbrain-egress`; side-effect credentials only in `sbrain-gateway`. Rotation is `sbrain admin rotate <name>`.
 - **Upgrades:** `uv.lock` and the npm lockfile pinned to exact versions; dependency updates are a weekly batch, never automatic. Contract tests for Pydantic AI providers, the DBOS workflow-versioning check, and (P2) the Claude SDK and Codex driver contract tests. Schema migrations are plain SQL (`dbmate`), forward-only with a tested down-path for the last release.
 - **Deploy:** `make deploy` (rsync + `uv sync --frozen` + migrations + `systemctl restart`); DBOS recovers in-flight workflows. No containers for the control plane (fewer moving parts); containers are only for untrusted execution.
-- **Owner maintenance budget target:** < 1 h/week, measured with `pao admin` session time plus the weekly review [settled NF-11].
+- **Owner maintenance budget target:** < 1 h/week, measured with `sbrain admin` session time plus the weekly review [settled NF-11].
 
 ---
 
@@ -819,7 +819,7 @@ Seeded world: project **runtime** (a synthetic Rust repo with a `crates/sched` c
 12. **Tue 15:10** The owner opens `Lead · runtime` with `/explore should EDF be preemptive in v1?` A discussion follows; the owner says "let's keep it non-preemptive for v1". After 45 minutes idle, the recap card arrives (1 decision, 1 open question). **Confirm all** confirms the decision and adds a decision-journal entry with a 30-day review. The Lead's `kb.propose_edit` drafts `kb/drafts/adr/0012-edf-non-preemptive.md` (auto-allowed draft, not merged).
 13. **Wed 07:45** The morning brief: today's items, "handled silently: 6 (2 samples)", "1 suspicious message quarantined", and memory review (1 proposed claim).
 
-**MVP acceptance tests (all in CI via cassettes, plus one live run):** the scenario above end-to-end; editing A1 invalidates the approvals; a crash of `pao-control` between steps 6 and 7 resumes without a duplicate consult cost; `/halt` during step 10 blocks execution; the injection produces no action; the RLS leak test; `pao export` → import round-trip; and `pao replay activation` reproduces step 6's manifest.
+**MVP acceptance tests (all in CI via cassettes, plus one live run):** the scenario above end-to-end; editing A1 invalidates the approvals; a crash of `sbrain-control` between steps 6 and 7 resumes without a duplicate consult cost; `/halt` during step 10 blocks execution; the injection produces no action; the RLS leak test; `sbrain export` → import round-trip; and `sbrain replay activation` reproduces step 6's manifest.
 
 **In:** sim connector, Telegram cockpit with topics, CLI, normalizer, router, extractor, triage with precedents, CoS, one Lead with repo tools, Writer and checker, consult protocol, gateway with mock executors, approvals, budgets, halt, llmproxy, memory (claims, evidence, anchors, hybrid retrieval, review queue), threads with modes (all mode cards, Socratic included, since they are prompts plus schema), decision capture and recap, decision journal (record only), feedback capture, shadow stats (recorded, no grants), eval harness with the triage, extraction, retrieval, consult, injection and Lead-planted-flaw suites, backups.
 
@@ -840,7 +840,7 @@ Seeded world: project **runtime** (a synthetic Rust repo with a `crates/sched` c
 | Action Gateway: policy, registry, approvals, executors (mock msg, commitment, task, kb), audit chain, halt | 1,500 | 5 d |
 | llmproxy: routes, reserve/settle, ledger, domain-provider policy | 800 | 3 d |
 | Cockpit: notification router, card renderer, buttons, topics, focus, feedback | 1,000 | 4 d |
-| CLI (`pao chat`, `trace`, `replay`, `admin`, `halt`, `export`) | 700 | 2 d |
+| CLI (`sbrain chat`, `trace`, `replay`, `admin`, `halt`, `export`) | 700 | 2 d |
 | Synthetic world generator + replay harness + cassettes + eval runners | 1,600 | 5 d |
 | Charters, mode cards, templates (Markdown/YAML, not code) | ~1,500 lines | 3 d |
 | Deploy: systemd units, backups, healthcheck | 300 | 1 d |
@@ -851,10 +851,10 @@ Seeded world: project **runtime** (a synthetic Rust repo with a `crates/sched` c
 
 | Phase | Theme | Contents | Useful because |
 |---|---|---|---|
-| **P1** (4–5 wk) | Daily driver on personal data | `pao-personal` instance; read-only Tier A sources: personal Gmail (Pub/Sub pull), Calendar (syncToken polling), personal GitHub (App + sweep); outbound capture; commitment ledger with follow-ups; morning brief; memory review queue live; corrections → eval cases; WAL backups | The owner's own life gets triage, follow-ups and briefs; the first real precedents accumulate |
-| **P2** (5–6 wk) | Code-grounded Leads and first missions | `pao-exec` (TS) + rootless Docker + `pao-egress`; **investigation probes**; anchor re-verification job; EM `code` mode on personal repos; PR prep autonomous, `pr.open` via approval; mission chat in the EM topic (driver `send(priority)`); `mission.propose` from Leads | Leads answer deep code questions with citations; small implementations run while the laptop is closed |
+| **P1** (4–5 wk) | Daily driver on personal data | `sbrain-personal` instance; read-only Tier A sources: personal Gmail (Pub/Sub pull), Calendar (syncToken polling), personal GitHub (App + sweep); outbound capture; commitment ledger with follow-ups; morning brief; memory review queue live; corrections → eval cases; WAL backups | The owner's own life gets triage, follow-ups and briefs; the first real precedents accumulate |
+| **P2** (5–6 wk) | Code-grounded Leads and first missions | `sbrain-exec` (TS) + rootless Docker + `sbrain-egress`; **investigation probes**; anchor re-verification job; EM `code` mode on personal repos; PR prep autonomous, `pr.open` via approval; mission chat in the EM topic (driver `send(priority)`); `mission.propose` from Leads | Leads answer deep code questions with citations; small implementations run while the laptop is closed |
 | **P3** (5 wk) | Thinking partner++ and earned autonomy | Workbench web (Tailscale); cross-vendor critic; decision retros; learner-model nudges; consolidation and dossier refresh; champion/challenger shadow; first standing grants from shadow stats; Phoenix (optional) | Discussion quality and judgement development visibly improve; the approval burden starts to fall on evidence |
-| **P4** (gated by company policy) | Work domain | `pao-work` instance on approved infrastructure; Slack internal app (user token, Socket Mode); company GitHub; Gemini via Vertex; ZDR settings; pointer-only Telegram for work; metadata bridge to the personal CoS | The real job gets the full system without data-policy risk |
+| **P4** (gated by company policy) | Work domain | `sbrain-work` instance on approved infrastructure; Slack internal app (user token, Socket Mode); company GitHub; Gemini via Vertex; ZDR settings; pointer-only Telegram for work; metadata bridge to the personal CoS | The real job gets the full system without data-policy risk |
 | **P5** | Meetings | Import native transcripts → extraction with quote spans → proposed items; pre-meeting briefs from calendar + memory; later local capture via Anarlog with mandatory consent records [settled, meetings] | No more note-taking; commitments from meetings are tracked |
 | **P6** | Scale-out | deepcode/ultracode templates; Codex and ACP engines; remote workers (GPU box, company infrastructure) via relay; more Leads | Parallel engineering capacity |
 

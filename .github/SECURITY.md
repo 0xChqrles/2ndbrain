@@ -6,7 +6,7 @@
   vulnerability**.
 - Include affected version/commit, a description, reproduction steps and impact. Proof-of-concepts must use synthetic
   data only.
-- Expect an acknowledgement within 72 hours. Fixes to the trusted core (`pao/src/gate`, `pao/src/llmproxy`, policy,
+- Expect an acknowledgement within 72 hours. Fixes to the trusted core (`sbrain/src/gate`, `sbrain/src/llmproxy`, policy,
   hashing, migrations) are prioritized.
 
 The project's security *architecture* (threat model, Action Gateway, approvals, sandboxing) is documented in

@@ -1,5 +1,5 @@
 {
-  "name": "pao-s01-agent",
+  "name": "sbrain-s01-agent",
   "private": true,
   "type": "module",
   "dependencies": {

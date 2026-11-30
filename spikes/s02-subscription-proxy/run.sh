@@ -25,7 +25,7 @@ run() { # $1 = label, rest = env assignments; prompt is fixed and tiny
 run A ANTHROPIC_BASE_URL=http://127.0.0.1:8790
 # B: production env (non-essential traffic off) + session header
 run B ANTHROPIC_BASE_URL=http://127.0.0.1:8790 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_TELEMETRY=1 \
-  DISABLE_ERROR_REPORTING=1 ANTHROPIC_CUSTOM_HEADERS="x-pao-session: s02testsession"
+  DISABLE_ERROR_REPORTING=1 ANTHROPIC_CUSTOM_HEADERS="x-sbrain-session: s02testsession"
 # C: session id as a base-URL path prefix instead of a header
 run C ANTHROPIC_BASE_URL=http://127.0.0.1:8790/s/s02pathsession CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
   DISABLE_TELEMETRY=1 DISABLE_ERROR_REPORTING=1

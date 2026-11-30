@@ -20,6 +20,6 @@ for (const [h, p] of [['1.1.1.1', 443], ['8.8.8.8', 53], ['160.79.104.10', 443],
   res[`tcp:${h}:${p}`] = await tcp(h, p);
 }
 try { await fetch('https://api.anthropic.com/v1/messages', { signal: AbortSignal.timeout(3000) }); res.fetch = 'OK?!'; } catch (e) { res.fetch = e.cause?.code ?? e.name; }
-res.mounts = fs.readFileSync('/proc/mounts', 'utf8').split('\n').filter((l) => / (\/|\/tmp|\/session|\/run\/pao|\/repo|\/out) /.test(l));
-res.socketsVisible = fs.readdirSync('/run/pao');
+res.mounts = fs.readFileSync('/proc/mounts', 'utf8').split('\n').filter((l) => / (\/|\/tmp|\/session|\/run\/sbrain|\/repo|\/out) /.test(l));
+res.socketsVisible = fs.readdirSync('/run/sbrain');
 console.log(JSON.stringify(res, null, 2));

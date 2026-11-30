@@ -2,7 +2,7 @@
 
 _Last updated: 2026-11-30_
 
-## Phase: M0, M1 and M2 built (Remote Control for Leads, #4 and #43, waits on the owner: Q16) → next: M3 attention & mobile cockpit
+## Phase: M0, M1 and M2 built (Remote Control for Leads, #4 and #43: built, waits on the owner's login and phone check) → next: M3 attention & mobile cockpit
 
 ### Done
 
@@ -97,7 +97,7 @@ end state, 7 bugs fixed (#73). Slack live delivery confirmed for DMs; the Telegr
 - **Scenarios:** S-own and R4 run as replay scenarios (7/7 green). S-chat is covered by `test/chat.test.ts`,
   `test/recap.test.ts` and the live run; R5 by the contract test and the checkout's `.env` exclusion.
 - **Remote Control (#43): built but off.** Claude Code needs a full-scope login and a direct connection to Anthropic
-  for it, so turning it on is an owner decision (Q16, D-179). It also still needs the owner's login and a phone check.
+  for it, the owner said yes (Q16, D-179). What's left is the owner's one-time `sbrain lead login` and a phone check.
 
 **Run it:** `scripts/dev up`, `scripts/dev run sim say …`, `scripts/dev run trace <case>`, `scripts/dev run replay all`
 (README "Running it locally"). Real Slack/Telegram messages are stored and routed but cost no plan tokens until the
@@ -148,7 +148,7 @@ Defaults apply until answered.
 | Q12 | Approve missions and amends from Telegram up to the mode's default cap (ultracode $80), egress `none`/`registries`, inside a $200/7-day allowance | Yes (CLI above that) |
 | **Q13** | **Brief §3.4 departure:** subagents get per-mission (not per-subagent) budgets and permissions, mitigated by two read-only reviewer presets | Accept (needs your explicit sign-off; the brief wins on conflict) |
 | Q14 | Ultracode workflow agents: Sonnet (conserves plan limits) or Opus | Sonnet by default |
-| **Q16** | **Remote Control for Leads:** allow owner-attended Lead sessions to skip the metering proxy and use a full-scope `claude auth login` (the only way Claude Code 2.1.332 enables it; D-179) | Built, off: `sbrain lead login`, then `SBRAIN_LEAD_REMOTE_CONTROL=direct sbrain attach pl:<p> --remote-control` |
+| ~~Q16~~ | ~~Remote Control for Leads~~ **Answered → D-179 (yes).** Was: allow owner-attended Lead sessions to skip the metering proxy and use a full-scope `claude auth login` (the only way Claude Code 2.1.332 enables it; D-179) | Built, off: `sbrain lead login`, then `SBRAIN_LEAD_REMOTE_CONTROL=direct sbrain attach pl:<p> --remote-control` |
 | Q15 | Build `lead_deep` (owner-triggered read-only research workflows for Leads, own $20/day and $100/month scope) in P2? It goes beyond your stated model | Yes, behind a flag |
 
 ## Environment notes

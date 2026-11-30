@@ -56,6 +56,12 @@ function cosOut(over: Partial<CosCaseOutput> = {}): CosCaseOutput {
   };
 }
 
+/** A coherent fake CoS: its plain draft says the ask's own deadline (the gate's containment check reads it, D-38). */
+function coherentCos(i: CosCaseInput): CosCaseOutput {
+  return cosOut({ content_spec: { ...cosOut().content_spec,
+    plain_draft: `Yes, we can support the new scheduling strategy${i.ask.dueText ? ` ${i.ask.dueText}` : ''}.` } });
+}
+
 class Fakes {
   qreadCalls: QReadEvent[] = [];
   consultCalls: ConsultInput[] = [];
@@ -64,7 +70,8 @@ class Fakes {
   delivered: NotificationToDeliver[] = [];
   script: QReadScript = () => fyi();
   writerFails = 0;
-  cos: (i: CosCaseInput) => CosCaseOutput = () => cosOut();
+  // A coherent fake CoS: its plain draft says the ask's own deadline (the gate's containment check reads it, D-38).
+  cos: (i: CosCaseInput) => CosCaseOutput = coherentCos;
 
   steps(): OrchDeps['steps'] {
     return {
@@ -82,7 +89,7 @@ class Fakes {
       writer: { draft: async (i) => {
         this.writerCalls.push(i);
         if (this.writerFails > 0) { this.writerFails--; throw new Error('writer down'); }
-        return { v: 1, text: `Hi Alex, yes: we can support the new scheduling strategy by Friday (${i.spec.facts.join(', ')}).` };
+        return { v: 1, text: `Hi ${i.recipient?.name ?? 'there'}, ${i.spec.plain_draft}` };
       } },
       notifier: { deliver: async (n) => { this.delivered.push(n); } },
     };
@@ -126,7 +133,7 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     db = await freshDb();
     dataDir = mkdtempSync(join(tmpdir(), 'sbrain-orch-'));
     const seeded = await seedWorld(db.sql, await loadWorld(DEFAULT_WORLD_DIR));
-    expect(seeded).toMatchObject({ people: 4, projects: 1, conversations: 3, agents: 5 });
+    expect(seeded).toMatchObject({ people: 4, projects: 1, conversations: 3, agents: 6 });
   });
   afterAll(async () => {
     const [r] = await db.sql<{ broken: string | null }[]>`SELECT audit_verify()::text AS broken`;
@@ -178,6 +185,10 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     expect(String(actions[0]?.params['text'])).toMatch(/^Hi Alex/);
     expect(actions[1]?.params).toMatchObject({ side: 'me', due_at: '2026-12-04T17:00:00.000Z', thread_key: said.threadKey });
     expect(actions.every((a) => a.decision === 'needs_approval')).toBe(true); // known recipient: approvable from Telegram
+    // the Writer's draft check gets the people directory (not the owner) and the deadline in owner-local time
+    expect(fakes.writerCalls[0]).toMatchObject({ recipient: { name: 'Alex' }, dates: ['2026-12-04T18:00'] });
+    expect(fakes.writerCalls[0]?.people).toContain('Alex');
+    expect(fakes.writerCalls[0]?.people).not.toContain('Owner');
     expect(fakes.delivered).toEqual([expect.objectContaining({ proposalId: p!.id, caseId: c!.id, tier: 'decide', kind: 'proposal' })]);
 
     // steps ran once each, under their own sessions
@@ -201,7 +212,7 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     const out: string[] = [];
     expect(await runSim(['tail'], db.sql, { out: (l) => out.push(l), err: () => {}, env: 'dev' })).toBe(0);
     expect(out.join('\n')).toContain('#runtime [');
-    expect(out.join('\n')).toContain('  Hi Alex, yes');
+    expect(out.join('\n')).toContain('  Hi Alex, Yes, we can support');
 
     // crash re-runs (S-crash style): re-enqueue every completed stage; nothing is duplicated, no model is called again
     const [raw] = await db.sql<{ id: string }[]>`SELECT raw_id AS id FROM events WHERE id = ${ev!.id}`;
@@ -297,7 +308,7 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     const text = `Thanks Sam! Forwarding our audit report. ${ask} End of next week would be ideal.`;
     fakes.script = (e) => (e.text === text ? request(ask, 'End of next week') : fyi());
     fakes.cos = () => cosOut({ what: 'Acknowledge the audit and say which findings get fixed for 1.0', why: 'Bob asks for a fix list',
-      content_spec: { ...cosOut().content_spec, recipient: 'bob', commitments: [] } });
+      content_spec: { ...cosOut().content_spec, recipient: 'bob', commitments: [], plain_draft: 'Thanks Bob, got the audit report.' } });
     const audit = readFileSync(join(DEFAULT_WORLD_DIR, 'files/runtime-audit-2026.md'));
     now = new Date('2026-12-01T13:15:00Z');
     const first = await say('sam', 'runtime-audit-intro', intro, { type: 'group' });
@@ -399,12 +410,49 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     expect(fakes.consultCalls).toHaveLength(0);
   });
 
-  it('the owner\'s own message is owner-integrity and is not Q-read', async () => {
-    const said = await say('me', 'runtime', 'I will look at the flaky test tomorrow.');
+  it('S-own: the owner\'s own commitments are recorded silently, one dated and one undated with a follow-up', async () => {
+    const own = (quote: string, text: string, due: string | null): QReadOutput => ({ v: 1, kind: 'commitment_by_owner',
+      topic: 'technical', project: null, project_confidence: 0, people: [], asks: [{ text: 'can Sam review?', quote,
+        explicitness: 'explicit', addressee_hint: 'other', due_text: null }],
+      commitments: [{ who: 'owner', to_owner: false, text, due_text: due, quote },
+        { who: 'other', to_owner: true, text: 'not mine', due_text: null, quote }],
+      claimed_urgency: 'none', gist: 'owner commitment' });
+    fakes.script = (e) => (e.text?.startsWith("I'll send") ? own('send Sam the benchmark numbers tomorrow', 'send Sam the benchmark numbers', 'tomorrow')
+      : e.text?.startsWith("I'll look") ? own('look into the flaky test', 'look into the flaky test', null) : fyi());
+    const a = await say('me', 'runtime', "I'll send Sam the benchmark numbers tomorrow");
+    const b = await say('me', 'runtime', "I'll look into the flaky test");
     await drain();
+    await drain(); // a re-run of everything records nothing twice
+    await enqueue(db.sql, 'qread', { event_id: (await db.sql<{ id: string }[]>`SELECT id FROM events WHERE thread_key = ${a.threadKey}`)[0]?.id ?? '' });
+    await drain();
+
     const [e] = await db.sql<{ integrity: string; origin: string; direction: string; author_id: string }[]>`
-      SELECT integrity, origin, direction, author_id FROM events WHERE thread_key = ${said.threadKey}`;
+      SELECT integrity, origin, direction, author_id FROM events WHERE thread_key = ${a.threadKey}`;
     expect(e).toEqual({ integrity: 'owner', origin: 'owner', direction: 'out', author_id: await ent('person', 'me') });
+    expect(fakes.qreadCalls.map((q) => q.direction)).toEqual(['out', 'out']);
+    const rows = await db.sql<{ thread_key: string; side: string; text: string; dated: boolean; due_at: Date | null;
+      followup_at: Date | null; status: string; kind: string; cstatus: string; origin: string; clean_chain: boolean; quote: string }[]>`
+      SELECT k.thread_key, k.side, k.text, k.dated, k.due_at, k.followup_at, k.status, c.kind, c.status AS cstatus, c.origin,
+             c.clean_chain, ev.quote
+      FROM commitments k JOIN claims c ON c.id = k.claim_id JOIN claim_evidence ev ON ev.claim_id = c.id
+      WHERE k.thread_key IN (${a.threadKey}, ${b.threadKey}) ORDER BY k.dated DESC`;
+    expect(rows).toHaveLength(2);
+    // Tue 1 Dec 10:02 Paris: "tomorrow" → Wed 2 Dec 18:00 Paris (end of business day); undated → Fri 4 Dec 09:30.
+    expect(rows[0]).toMatchObject({ side: 'me', text: 'send Sam the benchmark numbers', dated: true,
+      due_at: new Date('2026-12-02T17:00:00Z'), followup_at: null, status: 'open', kind: 'commitment', cstatus: 'observed',
+      origin: 'owner', clean_chain: true, quote: 'send Sam the benchmark numbers tomorrow' });
+    expect(rows[1]).toMatchObject({ text: 'look into the flaky test', dated: false, due_at: null,
+      followup_at: new Date('2026-12-04T08:30:00Z'), cstatus: 'observed', origin: 'owner' });
+    // Silent: no case, no card, no notification; the owner's own asks never open a case.
+    expect((await db.sql`SELECT 1 FROM cases WHERE thread_key IN (${a.threadKey}, ${b.threadKey})`).length).toBe(0);
+    expect(fakes.delivered).toHaveLength(0);
+  });
+
+  it('an approved send and a forward are not the owner\'s own text: not read for commitments', async () => {
+    const said = await say('me', 'runtime', 'Forwarding this', { forwardedFrom: 'Bob' });
+    await drain();
+    const [e] = await db.sql<{ origin: string }[]>`SELECT origin FROM events WHERE thread_key = ${said.threadKey}`;
+    expect(e?.origin).not.toBe('owner');
     expect(fakes.qreadCalls).toHaveLength(0);
   });
 
@@ -418,7 +466,7 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     const p = await liveProposal(c!.id);
     expect(p?.why).toMatch(/\(Writer failed: CoS draft\)$/);
     const [a] = await db.sql<{ params: JsonObject }[]>`SELECT params FROM actions WHERE proposal_id = ${p!.id} AND seq = 0`;
-    expect(a?.params['text']).toBe('Yes, we can support it by Friday.');
+    expect(a?.params['text']).toBe('Yes, we can support the new scheduling strategy by Wednesday.');
     expect(fakes.writerCalls).toHaveLength(2);
   });
 
@@ -426,7 +474,7 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     const t1 = 'Could you ack this when you get a chance?';
     const t2 = 'Could you pick a name for the new strategy by tomorrow?';
     fakes.script = (e) => (e.text === t1 ? request(t1, null, 'other') : e.text === t2 ? request(t2, 'by tomorrow', 'other') : fyi());
-    fakes.cos = (i) => (i.ask.quote === t1 ? cosOut({ decision: 'no_action' }) : cosOut());
+    fakes.cos = (i) => (i.ask.quote === t1 ? cosOut({ decision: 'no_action' }) : coherentCos(i));
     const a = await say('alex', 'runtime', t1);
     const b = await say('alex', 'runtime', t2);
     await drain();

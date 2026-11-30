@@ -144,11 +144,48 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
       const init = await rpc(c.callee.token, 'initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 't', version: '0' } });
       expect(init.body?.['result']).toMatchObject({ protocolVersion: '2025-11-25', serverInfo: { name: 'sbrain' }, capabilities: { tools: {} } });
       const callee = await rpc(c.callee.token, 'tools/list');
-      expect((callee.body?.['result']?.tools as { name: string }[]).map((t) => t.name).sort()).toEqual([...MCP_TOOLS].sort());
+      expect((callee.body?.['result']?.tools as { name: string }[]).map((t) => t.name).sort())
+        .toEqual(MCP_TOOLS.filter((t) => t !== 'memory_propose').sort());
       const caller = await rpc(c.sender.token, 'tools/list');
       expect((caller.body?.['result']?.tools as { name: string }[]).map((t) => t.name).sort()).toEqual(['memory_get', 'memory_search']);
       const refused = await rpc(c.sender.token, 'tools/call', { name: 'consult_reply', arguments: goodReply });
       expect(refused.body?.['error']?.code).toBe(-32602);
+    });
+
+    it('an owner Lead session proposes claims with memory_propose and finds them with memory_search (M2)', async () => {
+      const owner = await openSession(db.sql, deps, { agentId: 'pl:runtime', domain: 'synthetic', originChannel: 'cli',
+        ttlSeconds: 600, budgetTokens: 1, priority: 'owner' });
+      const tools = await rpc(owner.token, 'tools/list');
+      expect((tools.body?.['result']?.tools as { name: string }[]).map((t) => t.name).sort())
+        .toEqual(['memory_get', 'memory_propose', 'memory_search']);
+      const call = async (name: string, args: unknown) => {
+        const r = await rpc(owner.token, 'tools/call', { name, arguments: args });
+        const content = (r.body?.['result'] as { content: { text: string }[] } | undefined)?.content[0]?.text ?? '{}';
+        return JSON.parse(content) as Record<string, unknown>;
+      };
+      const p = await call('memory_propose', { kind: 'decision', text: 'EDF stays non-preemptive in v1' });
+      expect(p).toMatchObject({ ok: true, status: 'proposed' });
+      expect(await call('memory_propose', { kind: 'fact', text: 'x', status: 'confirmed' })).toMatchObject({ ok: false });
+      expect(await call('memory_propose', { kind: 'commitment', text: 'x' })).toMatchObject({ ok: false });
+      const found = await call('memory_search', { query: 'preemptive EDF' });
+      expect(found['hits']).toEqual([expect.objectContaining({ type: 'claim', id: p['claim_id'], kind: 'decision',
+        status: 'proposed', origin: 'untrusted' })]);
+      expect(await call('memory_get', { id: p['claim_id'] })).toMatchObject({ ok: true,
+        claim: { kind: 'decision', status: 'proposed', origin: 'untrusted', clean_chain: false, evidence: [] } });
+    });
+
+    it('a consult reply\'s proposed_claims become proposed claims; a bad one is dropped, the reply still lands', async () => {
+      const c = await consult('Claims in replies?');
+      const r = await rpc(c.callee.token, 'tools/call', { name: 'consult_reply', arguments: { ...goodReply,
+        proposed_claims: [{ kind: 'risk', text: 'no perf benchmark yet' },
+          { kind: 'fact', text: 'bad evidence', evidence: [{ event_id: '00000000-0000-7000-8000-000000000000' }] }] } });
+      const content = JSON.parse((r.body?.['result'] as { content: { text: string }[] }).content[0]?.text ?? '{}') as { ok: boolean; message_id: string };
+      expect(content.ok).toBe(true);
+      const rows = await db.sql<{ kind: string; status: string; origin: string; reply: string }[]>`
+        SELECT kind, status, origin, attrs->>'consult_reply' AS reply FROM claims WHERE attrs->>'consult_reply' = ${content.message_id}`;
+      expect(rows).toEqual([{ kind: 'risk', status: 'proposed', origin: 'untrusted', reply: content.message_id }]);
+      const [body] = await db.sql<{ body: Record<string, unknown> }[]>`SELECT body FROM agent_messages WHERE id = ${content.message_id}`;
+      expect(body?.body).not.toHaveProperty('proposed_claims');
     });
 
     it('refuses bad auth, other methods and unknown protocol versions; accepts notifications', async () => {

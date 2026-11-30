@@ -9,7 +9,7 @@ import type { Logger } from '../core/log.js';
 import { closeSession, openSession, type GateDeps } from '../gate/gateway.js';
 import { DEFAULT_DECISION_WINDOWS } from './deadline.js';
 import { enqueue, type TaskName } from './jobs.js';
-import type { CosStep, LeadConsulter, Notifier, QReader, StepAuth, ThreadMessage, WriterStep } from './ports.js';
+import type { CosStep, LeadConsulter, Notifier, QReader, RecapStep, StepAuth, ThreadMessage, WriterStep } from './ports.js';
 
 export interface OrchSteps {
   qreader: QReader;
@@ -17,6 +17,8 @@ export interface OrchSteps {
   cos: CosStep;
   writer: WriterStep;
   notifier: Notifier;
+  /** Captures at the end of an owner conversation (S-chat, M2); without it a closed thread gets no recap. */
+  recap?: RecapStep;
 }
 
 export interface OrchDeps {
@@ -40,11 +42,11 @@ export interface OrchDeps {
    * Plan-window token budget per step session (D-104). `consult` is the case-tree budget of the CoS session a
    * consult is made from (D-140: 400k; the Lead gets at most half of what remains).
    */
-  budgets?: Partial<Record<'qreader' | 'cos' | 'writer' | 'consult', number>>;
+  budgets?: Partial<Record<'qreader' | 'cos' | 'writer' | 'consult' | 'recap', number>>;
   log?: Logger;
 }
 
-export const DEFAULT_BUDGETS = { qreader: 20_000, cos: 120_000, writer: 40_000, consult: 400_000 } as const;
+export const DEFAULT_BUDGETS = { qreader: 20_000, cos: 120_000, writer: 40_000, consult: 400_000, recap: 120_000 } as const;
 export const DEFAULT_TRIAGE_MAX_AGE_MS = 72 * 3_600_000;
 export const DEFAULT_CONSULT_TIMEOUT_MS = 5 * 60_000;
 

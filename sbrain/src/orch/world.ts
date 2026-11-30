@@ -39,7 +39,7 @@ export const World = z.strictObject({
   })),
   agents: z.array(z.strictObject({
     id: AgentId,
-    role: z.enum(['cos', 'qreader', 'writer', 'checker', 'project_lead']),
+    role: z.enum(['cos', 'qreader', 'writer', 'checker', 'project_lead', 'recap']),
     runtime: z.enum(['step', 'loop', 'harness']),
     def: z.record(z.string(), z.unknown()),
   })),

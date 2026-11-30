@@ -19,7 +19,8 @@ import type { JsonObject } from '../core/hash.js';
 import type { Logger } from '../core/log.js';
 
 /** Every task orch runs (the allowlist). */
-export const TASKS = ['normalize', 'route', 'qread', 'case.open', 'consult', 'cos.case', 'draft', 'propose', 'notify'] as const;
+export const TASKS = ['normalize', 'route', 'qread', 'case.open', 'consult', 'cos.case', 'draft', 'propose', 'notify',
+  'thread.close'] as const;
 export type TaskName = (typeof TASKS)[number];
 
 export function isTask(name: string): name is TaskName {

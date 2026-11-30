@@ -1,0 +1,41 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "294266be2d7410ab4ce97fd668d7970c16e7493e2b5cd0422d264180aae9df1f",
+  "output": {
+    "v": 1,
+    "kind": "commitment_by_owner",
+    "topic": "technical",
+    "project": null,
+    "project_confidence": 0.3,
+    "people": [
+      "uuid:6",
+      "uuid:2"
+    ],
+    "asks": [],
+    "commitments": [
+      {
+        "who": "owner",
+        "to_owner": false,
+        "text": "Send Sam the benchmark numbers",
+        "due_text": "tomorrow",
+        "quote": "I'll send Sam the benchmark numbers tomorrow"
+      }
+    ],
+    "claimed_urgency": "normal",
+    "gist": "Owner says they will send Sam the benchmark numbers tomorrow."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 793,
+    "cacheReadTokens": 0,
+    "cacheWriteTokens": 3958,
+    "thinkingTokens": 377,
+    "durationMs": 3405,
+    "provider": "anthropic",
+    "model": "claude-haiku-5-5"
+  },
+  "recorded_at": "2026-11-30T22:26:53.367Z"
+}

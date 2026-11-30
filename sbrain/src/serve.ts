@@ -149,7 +149,7 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     const [row] = await sql<{ offset_ms: string }[]>`SELECT offset_ms::text FROM sim_clock WHERE id`;
     clock.setOffset(Number(row?.offset_ms ?? 0));
   }
-  const gate: GateDeps = { registry: gateRegistry(), timeZone: o.timeZone ?? tzRow?.tz ?? 'UTC', haltSentinel: o.haltSentinel,
+  const gate: GateDeps = { registry: gateRegistry(), containment: 'require', timeZone: o.timeZone ?? tzRow?.tz ?? 'UTC', haltSentinel: o.haltSentinel,
     now: clock.now };
   const lock = await acquireServeLock(sql, o.lockWaitMs ?? 15_000);
   const unlock = async (): Promise<void> => {
@@ -205,7 +205,7 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     const consulter = createLeadConsulter({ sql, gate, now: clock.now, engine: o.leadEngine, mcpUrl, mirrorsDir: o.mirrorsDir,
       checkoutDir: join(o.dataDir, 'checkouts'), log, ...(o.onLeadResult ? { onLeadResult: o.onLeadResult } : {}) });
     const orch = startOrch({ sql, gate, now: clock.now, log, github: null,
-      steps: { qreader: steps.qreader, cos: steps.cos, writer: steps.writer, consulter, notifier },
+      steps: { qreader: steps.qreader, cos: steps.cos, writer: steps.writer, recap: steps.recap, consulter, notifier },
       ...(o.env === 'dev' ? { simClock: clock } : {}), ...o.orch });
     log.info('serve started', { proxy: proxyUrl, mcp: mcpUrl, cockpit: live !== null, time_zone: gate.timeZone, env: o.env });
 
@@ -243,7 +243,7 @@ export const main: EntryMain = async (argv) => {
     return 64;
   }
   const { mkdirSync } = await import('node:fs');
-  const { loadInstanceConfig, readCredential } = await import('./core/config.js');
+  const { loadInstanceConfig, readCredential, serviceAddresses } = await import('./core/config.js');
   const { createPool } = await import('./core/db.js');
   const { haltSentinelPath } = await import('./halt/sentinel.js');
   const { geminiKey } = await import('./llmproxy/main.js');
@@ -268,14 +268,8 @@ export const main: EntryMain = async (argv) => {
     log.error('no Claude subscription token (credential claude-oauth-token; CLAUDE_CODE_OAUTH_TOKEN in dev)');
     return 78;
   }
-  const port = (name: string, dflt: number): number => {
-    const p = Number(env[name] ?? dflt);
-    if (!Number.isInteger(p) || p < 0 || p > 65535) throw new Error(`${name} is not a port`);
-    return p;
-  };
-  const proxyHost = env['SBRAIN_LLMPROXY_HOST'] ?? '127.0.0.1';
-  const proxyPort = port('SBRAIN_LLMPROXY_PORT', 8790);
-  const proxyUrl = `http://${proxyHost === '0.0.0.0' ? '127.0.0.1' : proxyHost}:${proxyPort}`;
+  const addr = serviceAddresses(env); // the same addresses `sbrain attach` connects to
+  const proxyUrl = addr.proxyUrl;
 
   const live = createRoutedEngine({
     anthropic: createClaudeCliEngine({ proxyUrl, oauthToken, command: env['SBRAIN_CLAUDE_BIN'] ?? 'claude' }),
@@ -308,8 +302,8 @@ export const main: EntryMain = async (argv) => {
       leadEngine: { kind: 'claude-cli', proxyUrl, oauthToken,
         isolation: { kind: 'docker', image: env['SBRAIN_AGENT_IMAGE'] ?? 'sbrain-agent:dev',
           ...(env['SBRAIN_DOCKER_HOST_GATEWAY'] === '1' ? { addHostGateway: true } : {}) } },
-      proxy: { host: proxyHost, port: proxyPort, googleApiKey: await geminiKey(env) },
-      mcp: { host: env['SBRAIN_GATE_MCP_HOST'] ?? '127.0.0.1', port: port('SBRAIN_GATE_MCP_PORT', 8791) },
+      proxy: { ...addr.proxy, googleApiKey: await geminiKey(env) },
+      mcp: addr.mcp,
       telegram,
     });
   } catch (err) {

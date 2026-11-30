@@ -112,10 +112,10 @@ describe.skipIf(!TEST_DB_URL)('sbrain trace (live database, real pipeline with s
           await meter(auth.sessionId, 'claude-sonnet-4-5', 4_000);
           return cosOut();
         } },
-        writer: { draft: async (i, auth) => {
+        writer: { draft: async (_i, auth) => {
           await db.sql`INSERT INTO ledger (session_id, provider, model, kind, tokens, usage, incomplete, status)
                        VALUES (${auth.sessionId}, 'google', 'gemini-2.5-flash', 'settle', 800, '{}', false, 200)`;
-          return { v: 1, text: `Hi Alex, yes: we can support the new scheduling strategy by Friday (${i.spec.facts.join(', ')}).` };
+          return { v: 1, text: `Hi Alex, yes: we can support the new scheduling strategy by Friday.` };
         } },
         notifier: { deliver: async (n) => { await deliver({ sql: db.sql, gate, api, ownerChatId: OWNER, now: () => now }, n.id); } },
       },

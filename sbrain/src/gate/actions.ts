@@ -3,6 +3,7 @@
 // Real channels (Slack, Telegram) register their own executors in later milestones.
 
 import { z } from 'zod';
+import { confirmBound } from './claims.js';
 import { crashPoint } from '../core/crash.js';
 import { githubIssueCreate, type GitHubExecutorConfig } from './github.js';
 import { extractMentions, extractUrls, NotSentError, Registry, type ActionSpec } from './registry.js';
@@ -82,11 +83,14 @@ export const commitmentRecord: ActionSpec<CommitmentRecordParams> = {
   },
   // An internal record: it commits with the outbox claim, so a crash can't record it without the execution (#17).
   transactional: true,
-  async execute(p, { sql, idemKey, domain }) {
+  async execute(p, { sql, idemKey, domain, actionId }) {
+    // The approval that runs this member confirms its bound claim in the same transaction (D-58).
+    const claimId = actionId === undefined ? null : await confirmBound(sql, actionId);
     const [row] = await sql<{ id: string }[]>`
       WITH ins AS (
-        INSERT INTO commitments (side, text, due_at, dated, thread_key, domain, idem_key)
-        VALUES (${p.side}, ${p.text}, ${p.due_at}, ${p.due_at !== null}, ${p.thread_key}, ${domain}, ${idemKey})
+        INSERT INTO commitments (side, text, due_at, dated, thread_key, domain, idem_key, claim_id, project_id)
+        VALUES (${p.side}, ${p.text}, ${p.due_at}, ${p.due_at !== null}, ${p.thread_key}, ${domain}, ${idemKey}, ${claimId},
+                (SELECT project_id FROM claims WHERE id = ${claimId}))
         ON CONFLICT (idem_key) DO NOTHING RETURNING id)
       SELECT id FROM ins UNION ALL SELECT id FROM commitments WHERE idem_key = ${idemKey} LIMIT 1`;
     if (!row) throw new Error('commitments insert returned nothing');

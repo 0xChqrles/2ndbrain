@@ -1,6 +1,7 @@
 // Orch's LeadConsulter port on the gate and the Lead harness (docs/m0-runtime.md "Orch interfaces", D-137, D-138):
 //
 //   gate.consultRequest (bounds, callee session, consult.request row)
+//     → fetchMirror (real mirrors only)    git fetch --prune, short timeout; on failure the mirror as it is (#32)
 //     → prepareRepo(the project's mirror)   read-only checkout of one commit, no .git, no .env* (R5)
 //     → runLead(callee token)                Claude Code in the agent-image container; answers with consult_reply
 //     → gate.awaitConsultReply(hold 0)       the stored reply, or nothing
@@ -14,10 +15,11 @@ import { crashPoint } from '../core/crash.js';
 import type { Sql } from '../core/db.js';
 import type { JsonObject } from '../core/hash.js';
 import type { Logger } from '../core/log.js';
+import { l0Directives } from '../gate/claims.js';
 import { awaitConsultReply, consultRequest } from '../gate/consult.js';
 import { closeSession, type GateDeps } from '../gate/gateway.js';
 import { runLead, type LeadEngine, type LeadResult } from '../harness/lead.js';
-import { mirrorDir, prepareRepo } from '../harness/repo.js';
+import { fetchMirror, mirrorDir, prepareRepo } from '../harness/repo.js';
 import type { ConsultInput, ConsultOutcome, LeadConsulter } from '../orch/ports.js';
 
 export interface LeadConsulterDeps {
@@ -29,6 +31,8 @@ export interface LeadConsulterDeps {
   mcpUrl: string;
   /** Project repos are mirrored at `<mirrorsDir>/<owner>/<name>` (sbrain sim seed builds the synthetic ones). */
   mirrorsDir: string;
+  /** Timeout of the pre-consult mirror fetch (a real repo's mirror; synthetic ones are never fetched). Default 15 s. */
+  fetchTimeoutMs?: number;
   /** Where checkouts are exported (must be shareable with the container runtime). Default: the OS temp dir. */
   checkoutDir?: string;
   log?: Logger;
@@ -57,16 +61,24 @@ export function createLeadConsulter(deps: LeadConsulterDeps): LeadConsulter {
       let cleanup: (() => Promise<void>) | null = null;
       try {
         if (deps.checkoutDir) await mkdir(deps.checkoutDir, { recursive: true });
-        const repo = await prepareRepo({ source: mirrorDir(deps.mirrorsDir, project.repo),
+        const mirror = mirrorDir(deps.mirrorsDir, project.repo);
+        const fetched = await fetchMirror(mirror, { timeoutMs: deps.fetchTimeoutMs ?? 15_000 });
+        if (fetched.status === 'failed') {
+          log?.warn('mirror fetch failed; using the mirror as it is', { case: input.caseId, project: input.projectId, reason: fetched.reason ?? null });
+        }
+        const repo = await prepareRepo({ source: mirror,
           ...(deps.checkoutDir ? { parentDir: deps.checkoutDir } : {}) });
         cleanup = repo.cleanup;
         const until = Math.min(input.deadline.getTime(), req.deadline.getTime());
         const timeoutMs = Math.max(5_000, until - deps.now().getTime());
         log?.info('lead starting', { case: input.caseId, lead: input.leadAgent, commit: repo.commit.slice(0, 12),
           mode: input.request.mode, timeout_ms: timeoutMs });
+        // L0 (§5.3): the owner's confirmed directives for this project, in the Lead's system prompt.
+        const [p] = await sql<{ domain: string }[]>`SELECT domain FROM sessions WHERE id = ${req.callee.sessionId}`;
+        const directives = (await l0Directives(sql, { domain: p?.domain ?? 'synthetic', projectId: input.projectId })).map((d) => d.text);
         const r = await runLead({ agentId: input.leadAgent, sessionToken: req.callee.token, mcpUrl: deps.mcpUrl,
           repoDir: repo.dir, question: input.request.question, engine: deps.engine, timeoutMs, mode: input.request.mode,
-          want: input.request.want, why: input.request.why, repoCommit: repo.commit, signal: input.signal });
+          want: input.request.want, why: input.request.why, repoCommit: repo.commit, directives, signal: input.signal });
         log?.info('lead finished', { case: input.caseId, status: r.status, duration_ms: r.durationMs,
           tool_calls: r.toolCalls.length, reply_errors: r.replyErrors.length, error: r.error?.slice(0, 120) ?? null });
         deps.onLeadResult?.(input.caseId, r);

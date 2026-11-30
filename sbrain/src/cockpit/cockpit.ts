@@ -15,10 +15,12 @@ import { crashPoint } from '../core/crash.js';
 import type { Db, Sql } from '../core/db.js';
 import type { Logger } from '../core/log.js';
 import { approve, getCard, isHalted, reject, type ApproveResult, type GateDeps } from '../gate/gateway.js';
+import { decideClaim, decideRecap, getClaimCard, getRecapCard } from '../gate/claims.js';
 import { haltFlag } from '../gate/halt.js';
 import { haltAll } from '../halt/halt.js';
 import { sentinelPresent } from '../halt/sentinel.js';
-import { parseCallbackData, plainMessage, renderTelegramCard, type ParsedCallback, type TelegramOutgoing } from './render.js';
+import { parseCallbackData, parseMemoryCallbackData, plainMessage, renderMemoryCard, renderTelegramCard, type ParsedCallback,
+  type ParsedMemoryCallback, type TelegramOutgoing } from './render.js';
 import { TelegramError, type TelegramApi, type TgCallbackQuery, type TgChat, type TgMessage, type TgUpdate, type TgUser } from './telegram.js';
 
 export interface DeliverDeps {
@@ -73,8 +75,8 @@ export async function deliver(deps: DeliverDeps, notificationId: string): Promis
     if (n.delivered_at !== null) {
       return { status: 'already_delivered', messageId: n.telegram_msg_id === null ? null : Number(n.telegram_msg_id) };
     }
-    // M0 notifications are proposal cards; briefs and alerts get their own content source with the notifier (M3).
-    if (n.proposal_id === null) return { status: 'skipped', reason: 'no_proposal' };
+    // Memory cards (M2): a thread's recap, or one capture that needs its own tap.
+    if (n.proposal_id === null) return deliverMemory(deps, tx, n.id, now);
     const [p] = await tx<{ status: string }[]>`SELECT status FROM proposals WHERE id = ${n.proposal_id}`;
     if (!p) return { status: 'skipped', reason: 'proposal_not_found' };
     if (p.status !== 'pending') return { status: 'skipped', reason: `proposal_${p.status}` };
@@ -94,6 +96,28 @@ export async function deliver(deps: DeliverDeps, notificationId: string): Promis
     deps.log?.info('card delivered', { notification: n.id, proposal: n.proposal_id, parts: ids.length });
     return { status: 'sent', messageIds: ids };
   });
+}
+
+async function deliverMemory(deps: DeliverDeps, tx: Db, notificationId: string, now: () => Date): Promise<DeliverResult> {
+  const [n] = await tx<{ recap_id: string | null; claim_id: string | null; domain: string | null }[]>`
+    SELECT n.recap_id, n.claim_id, coalesce(t.domain, c.domain) AS domain
+    FROM notifications n LEFT JOIN recaps r ON r.id = n.recap_id LEFT JOIN threads t ON t.id = r.thread_id
+    LEFT JOIN claims c ON c.id = n.claim_id WHERE n.id = ${notificationId}`;
+  if (!n || (n.recap_id === null && n.claim_id === null)) return { status: 'skipped', reason: 'no_proposal' };
+  const target = n.recap_id !== null ? 'recap' : 'claim';
+  const id = (n.recap_id ?? n.claim_id) as string;
+  const card = target === 'recap' ? await getRecapCard(tx, id) : await getClaimCard(tx, id);
+  if (!card) return { status: 'skipped', reason: 'no_card' };
+  if (target === 'recap' ? card.status !== 'pending' : !['observed', 'inferred', 'proposed'].includes(card.status)) {
+    return { status: 'skipped', reason: `${target}_${card.status}` };
+  }
+  const ids: number[] = [];
+  for (const part of renderMemoryCard(card, target, id, { label: n.domain === 'synthetic' ? SYNTHETIC_LABEL : null })) {
+    ids.push((await send(deps.api, deps.ownerChatId, part)).message_id);
+  }
+  await tx`UPDATE notifications SET telegram_msg_id = ${ids.at(-1) ?? null}, delivered_at = ${now()} WHERE id = ${notificationId}`;
+  deps.log?.info('memory card delivered', { notification: notificationId, target, parts: ids.length });
+  return { status: 'sent', messageIds: ids };
 }
 
 /** Shown above a synthetic-world card, so made-up people and messages are never mistaken for real ones. */
@@ -146,6 +170,8 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
       await answer(q, '');
       return;
     }
+    const mem = parseMemoryCallbackData(q.data);
+    if (mem) return onMemory(q, msg, mem);
     const cb = parseCallbackData(q.data);
     if (!cb) {
       await answer(q, 'Unknown button. Nothing changed.');
@@ -169,6 +195,39 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
     }
     if (cb.action === 'a') await onApprove(q, msg, cb);
     else await onReject(q, msg, cb);
+  }
+
+  /** A tap on a memory card (recap or single claim), from the message that card was delivered as. */
+  async function onMemory(q: TgCallbackQuery, msg: TgMessage, cb: ParsedMemoryCallback): Promise<void> {
+    const [n] = cb.target === 'recap'
+      ? await deps.sql<{ telegram_msg_id: string | null }[]>`
+          SELECT telegram_msg_id FROM notifications WHERE recap_id = ${cb.id} AND delivered_at IS NOT NULL`
+      : await deps.sql<{ telegram_msg_id: string | null }[]>`
+          SELECT telegram_msg_id FROM notifications WHERE claim_id = ${cb.id} AND delivered_at IS NOT NULL`;
+    if (n?.telegram_msg_id !== String(msg.message_id)) {
+      await answer(q, 'Unknown card. Nothing changed.');
+      return;
+    }
+    const r = cb.target === 'recap'
+      ? await decideRecap(deps.sql, deps.gate, { recapId: cb.id, hash8: cb.hash8, action: cb.action === 'c' ? 'confirm' : 'discard', channel: 'telegram' })
+      : await decideClaim(deps.sql, deps.gate, { claimId: cb.id, hash8: cb.hash8, action: cb.action === 'y' ? 'confirm' : 'reject', channel: 'telegram' });
+    log?.info('memory tap', { target: cb.target, id: cb.id, action: cb.action, ok: r.ok, reason: r.ok ? null : r.reason });
+    if (!r.ok) {
+      const [text, alert] = refusal(r.reason);
+      await answer(q, text, alert);
+      return;
+    }
+    const outcome = cb.action === 'c' ? `✅ Confirmed ${r.confirmed} in Telegram${r.skipped > 0 ? ` (${r.skipped} need their own tap)` : ''}.`
+      : cb.action === 'd' ? `✖ Discarded ${r.rejected} in Telegram${r.skipped > 0 ? ` (${r.skipped} on their own cards)` : ''}.`
+        : cb.action === 'y' ? '✅ Confirmed in Telegram.' : '✖ Rejected in Telegram.';
+    await answer(q, outcome.replace(/^\S+ /, ''));
+    try {
+      const card = cb.target === 'recap' ? await getRecapCard(deps.sql, cb.id) : await getClaimCard(deps.sql, cb.id);
+      const last = card ? renderMemoryCard(card, cb.target, cb.id, { outcome }).at(-1) : undefined;
+      if (last) await deps.api.call('editMessageText', { chat_id: msg.chat.id, message_id: msg.message_id, ...last });
+    } catch (err) {
+      log?.warn('memory card edit failed', { id: cb.id, error: err instanceof TelegramError ? err.code : 'unknown' });
+    }
   }
 
   async function onApprove(q: TgCallbackQuery, msg: TgMessage, cb: ParsedCallback): Promise<void> {

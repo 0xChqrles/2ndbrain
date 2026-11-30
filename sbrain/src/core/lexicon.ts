@@ -34,7 +34,7 @@ const STRONG_TRIGGERS: readonly RegExp[] = [
   /\bnous\s+(?:te|vous|l'|le|la|les)?\s*[a-zà-ÿ]+rons\b/, // nous livrerons
 ];
 const WEAK_TRIGGERS: readonly RegExp[] = [
-  /\b(?:i|we) (?:can|could)\b/,
+  /\b(?:i|we) (?:can|could)\b(?!'t|n't| not)/, // "I can't say yet" is a refusal, not a promise (D-171)
   /\b(?:je peux|je pourrai|je pourrais|on peut|on pourra|nous pouvons|nous pourrons)\b/,
 ];
 const DEADLINE_WORD = /\b(?:by|until|before|tomorrow|tonight|eod|cob|asap|monday|tuesday|wednesday|thursday|friday|saturday|sunday|next week|end of|d'ici|avant|demain|ce soir|lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche|semaine prochaine|fin de)\b/;
@@ -53,6 +53,7 @@ monday tuesday wednesday thursday friday saturday sunday mon tue tues wed thu th
 march april may june july august september october november december jan feb mar apr jun jul aug sep sept oct
 nov dec ok okay yes no not thanks thank please hi hello hey
 if unless assuming assume assumes provided providing suppose supposing mean meant means
+once gone through
 je j' j vais vas va allons allez vont on nous vous tu te t' toi moi me m' m le la les l' l un une des de du d'
 d à a au aux pour par sur dans avec sans et ou mais aussi donc puis alors ça ca cela ce cet cette ces c'est
 c est que qui quoi oui non merci peux peut pouvons pourrai pourrais pourra pourrons compte occupe engage promis

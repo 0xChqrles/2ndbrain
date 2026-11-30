@@ -116,6 +116,13 @@ export interface WriterInput {
   thread: readonly ThreadMessage[];
   /** Who the message goes to (the case's sender), so the Writer speaks to them rather than about them. */
   recipient?: { name: string | null } | null;
+  /**
+   * For the draft check only (core/containment.ts), never part of what the Writer is shown: the names of known
+   * people (a name the draft uses must come from spec ∪ thread or be the recipient's)…
+   */
+  people?: readonly string[];
+  /** …and the dates orch resolved for the case (`YYYY-MM-DD`, optionally `THH:MM` owner-local wall time). */
+  dates?: readonly string[];
 }
 
 export interface WriterStep {
@@ -129,11 +136,25 @@ export interface NotificationToDeliver {
   id: string;
   proposalId: string | null;
   caseId: string | null;
-  kind: 'proposal';
+  /** `proposal` (an action card), `recap` (a thread's recap card) or `claim` (one capture that needs its own tap). */
+  kind: 'proposal' | 'recap' | 'claim';
   tier: 'interrupt' | 'decide' | 'brief' | 'silent';
 }
 
 export interface Notifier {
   /** Delivers now (M0 has no batching windows). Called again for a row whose delivered_at is still null. */
   deliver(n: NotificationToDeliver): Promise<void>;
+}
+
+// ─────────────────────────────── recap (S-chat, §5.7) ───────────────────────────────
+
+export interface RecapInput {
+  /** The Lead the owner talked to, its project and the conversation's last mode. */
+  thread: { agent: string; project: string | null; mode: string };
+  /** Every turn, numbered from 1, oldest first. Quote only from these. */
+  turns: { seq: number; author: 'owner' | 'agent'; text: string }[];
+}
+
+export interface RecapStep {
+  capture(input: RecapInput, auth: StepAuth): Promise<import('../core/protocol.js').CaptureOutput>;
 }

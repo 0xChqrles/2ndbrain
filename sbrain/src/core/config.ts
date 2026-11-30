@@ -3,7 +3,8 @@
 // chosen, the instance identity comes from the environment and secrets from systemd credentials.
 
 import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 
 export const InstanceConfig = z.object({
@@ -37,6 +38,34 @@ export function loadInstanceConfig(env: NodeJS.ProcessEnv = process.env): Instan
     telegramSessionFile: env['SBRAIN_TELEGRAM_SESSION_FILE'] ?? `/srv/sbrain/${instance}/secrets/telegram.session`,
     mirrorsDir: env['SBRAIN_MIRRORS_DIR'] ?? join(env['SBRAIN_DATA_DIR'] ?? `/srv/sbrain/${instance}/data`, 'mirrors'),
   });
+}
+
+/** The repository root (the checkout `sbrain` runs from): `system/`, `fixtures/` and `agent-image/` live there. */
+export const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
+
+/** The deploy-owned system dir (agents, modes, policy); a relative SBRAIN_SYSTEM_DIR is taken from the repo root. */
+export function systemDirPath(cfg: InstanceConfig): string {
+  return isAbsolute(cfg.systemDir) ? cfg.systemDir : join(REPO_ROOT, cfg.systemDir);
+}
+
+function envPort(env: NodeJS.ProcessEnv, name: string, dflt: number): number {
+  const p = Number(env[name] ?? dflt);
+  if (!Number.isInteger(p) || p < 0 || p > 65535) throw new Error(`${name} is not a port`);
+  return p;
+}
+
+/**
+ * Where `sbrain serve` listens, as a client on this host reaches it (D-153): the metering proxy
+ * (SBRAIN_LLMPROXY_HOST:PORT, default 127.0.0.1:8790) and the gate MCP endpoint (SBRAIN_GATE_MCP_HOST:PORT, default
+ * 127.0.0.1:8791, path /mcp). A wildcard bind address is reached on loopback.
+ */
+export function serviceAddresses(env: NodeJS.ProcessEnv = process.env): {
+  proxy: { host: string; port: number }; mcp: { host: string; port: number }; proxyUrl: string; mcpUrl: string;
+} {
+  const loopback = (h: string): string => (h === '0.0.0.0' || h === '::' ? '127.0.0.1' : h);
+  const proxy = { host: env['SBRAIN_LLMPROXY_HOST'] ?? '127.0.0.1', port: envPort(env, 'SBRAIN_LLMPROXY_PORT', 8790) };
+  const mcp = { host: env['SBRAIN_GATE_MCP_HOST'] ?? '127.0.0.1', port: envPort(env, 'SBRAIN_GATE_MCP_PORT', 8791) };
+  return { proxy, mcp, proxyUrl: `http://${loopback(proxy.host)}:${proxy.port}`, mcpUrl: `http://${loopback(mcp.host)}:${mcp.port}/mcp` };
 }
 
 /**

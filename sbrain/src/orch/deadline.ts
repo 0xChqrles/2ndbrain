@@ -63,6 +63,13 @@ export function localParts(at: Date, timeZone: string): LocalParts {
   return { y: p['year'] ?? 0, m: p['month'] ?? 0, d: p['day'] ?? 0, h: (p['hour'] ?? 0) % 24, mi: p['minute'] ?? 0, s: p['second'] ?? 0 };
 }
 
+/** `YYYY-MM-DDTHH:MM`, the owner-local wall time of an instant (no zone): the form the draft check takes. */
+export function localIsoMinute(at: Date, timeZone: string): string {
+  const l = localParts(at, timeZone);
+  const p = (n: number, w = 2): string => String(n).padStart(w, '0');
+  return `${p(l.y, 4)}-${p(l.m)}-${p(l.d)}T${p(l.h)}:${p(l.mi)}`;
+}
+
 function offsetMs(at: Date, timeZone: string): number {
   const l = localParts(at, timeZone);
   const asUtc = Date.UTC(l.y, l.m - 1, l.d, l.h, l.mi, l.s);

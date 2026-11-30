@@ -5,6 +5,7 @@
 import { normalizeSim } from '../conn/sim.js';
 import { normalizeSlack } from '../conn/slack/normalize.js';
 import { normalizeTelegram } from '../conn/telegram/normalize.js';
+import { recordOwnerCommitments } from './memory.js';
 import { crashPoint } from '../core/crash.js';
 import type { Db } from '../core/db.js';
 import { QReadOutput, type QReadAsk } from '../core/protocol.js';
@@ -151,11 +152,12 @@ interface EventRow {
   text: string | null;
   project_id: string | null;
   author_id: string | null;
+  origin: 'owner' | 'owner_approved' | 'system' | 'external';
 }
 
 async function loadEvent(sql: Db, eventId: string): Promise<EventRow> {
   const [e] = await sql<EventRow[]>`
-    SELECT id, source_id, domain, direction, occurred_at, thread_key, text, project_id, author_id FROM events WHERE id = ${eventId}`;
+    SELECT id, source_id, domain, direction, occurred_at, thread_key, text, project_id, author_id, origin FROM events WHERE id = ${eventId}`;
   if (!e) throw new PermanentJobError('event not found');
   return e;
 }
@@ -238,7 +240,9 @@ export async function routeStage(deps: OrchDeps, eventId: string): Promise<Route
   const domains = deps.pipelineDomains ?? ['synthetic'];
   const next = !domains.includes(e.domain) ? 'domain_not_triaged'
     : norm.kind === 'delete' ? 'deleted'
-    : e.direction !== 'in' ? 'owner_outbound' // extraction of the owner's own commitments lands in M2 (S-own)
+    // The owner's own messages are read for their commitments (S-own, M2); an approved send (origin owner_approved)
+    // or anything with forwarded content is not the owner's own text, so it isn't.
+    : e.direction !== 'in' ? (e.origin === 'owner' && (e.text ?? '').trim() !== '' ? 'qread' : 'owner_outbound')
     : norm.author === null || /bot|channel|chat$/.test(norm.author.kind) ? 'noise'
     : (e.text ?? '').trim() === '' ? 'empty'
     : 'qread';
@@ -264,6 +268,8 @@ export interface QReadAskResult extends JsonObject {
 
 export interface QReadStage extends JsonObject {
   skipped: string | null;
+  /** The event is the owner's own message: its commitments are recorded, its asks never open a case. */
+  owner_message?: boolean;
   output: JsonObject | null;
   dropped: { asks: number; commitments: number };
   asks: QReadAskResult[];
@@ -275,6 +281,14 @@ export async function qreadStage(deps: OrchDeps, eventId: string): Promise<QRead
   if (!stage) {
     stage = await recordStage<QReadStage>(sql, eventId, 'qread', await classify(deps, eventId));
     crashPoint('orch.qread.after_stage_write'); // restart: the re-run reads the record (no model call), enqueues case.open
+  }
+  // The owner's own commitments (S-own): recorded once, silently; the record is idempotent on its own stage.
+  const owned = stage.output === null ? [] : QReadOutput.parse(stage.output).commitments.filter((k) => k.who === 'owner');
+  if (stage.owner_message === true && owned.length > 0) {
+    const e = await loadEvent(sql, eventId);
+    const { timeZone, windows } = await loadOwnerSettings(sql, deps);
+    await recordOwnerCommitments(sql, { eventId, commitments: owned, occurredAt: e.occurred_at, timeZone, windows,
+      domain: e.domain, projectId: e.project_id, threadKey: e.thread_key });
   }
   for (const a of stage.asks) {
     if (a.triage === 'case') {
@@ -327,9 +341,12 @@ async function classify(deps: OrchDeps, eventId: string): Promise<QReadStage> {
     project: q.project !== null && projectIds.has(q.project) ? q.project : null,
     people: q.people.filter((p) => personIds.has(p)) };
   const { timeZone } = await loadOwnerSettings(sql, deps);
-  const results = asks.map((a, index) => triage(a, index, kept, route, e.occurred_at, timeZone, norm.mentions_owner));
+  const ownerMessage = e.direction === 'out' && e.origin === 'owner';
+  const results = asks.map((a, index) => (ownerMessage
+    ? { index, addressee: 'other' as const, deadline: null, deadline_unparsed: null, triage: 'none' as const, reason: 'owner_message' }
+    : triage(a, index, kept, route, e.occurred_at, timeZone, norm.mentions_owner)));
   deps.log?.info('qread', { event: eventId, kind: q.kind, asks: asks.length, dropped: q.asks.length - asks.length });
-  return { skipped: null, output: kept as unknown as JsonObject,
+  return { skipped: null, ...(ownerMessage ? { owner_message: true } : {}), output: kept as unknown as JsonObject,
     dropped: { asks: q.asks.length - asks.length, commitments: q.commitments.length - commitments.length }, asks: results };
 }
 

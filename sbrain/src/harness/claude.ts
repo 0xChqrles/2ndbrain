@@ -7,6 +7,8 @@
 //   • `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` is load-bearing (S01, S02): no direct api.anthropic.com traffic.
 // Isolation: `docker` (macOS dev and Linux; the agent-image container, repo mounted read-only) or `user` (the
 // VPS's unprivileged `sbrain-agent` user through sudo; written but UNTESTED in M0).
+// leadProcess builds the headless consult and the owner's interactive TUI (`sbrain attach`, ./attach.ts) from one
+// option object (LeadLaunchOptions, §5.6), so both get the same flags, env base and container hardening.
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -15,15 +17,30 @@ import { leadSystemAppend, leadUserPrompt, type LeadPromptInput, type LeadMode }
 
 /** Built-in tools a Lead may use (§4.2). */
 export const LEAD_BUILTIN_TOOLS = ['Read', 'Grep', 'Glob'] as const;
-/** The gate MCP tools a consult callee holds (mirrors src/gate/mcp.ts MCP_TOOLS; test/harness.test.ts checks it). */
-export const LEAD_MCP_TOOLS = ['consult_reply', 'memory_search', 'memory_get'] as const;
+/**
+ * Who a Lead session serves: `consult` = a headless callee answering one consult (it holds `consult_reply`);
+ * `owner` = the owner's interactive session (`sbrain attach pl:<p>`), which never answers a consult.
+ */
+export type LeadSessionKind = 'consult' | 'owner';
+/** The gate MCP tools each kind of Lead session holds (src/gate/mcp.ts lists a tool only if the session holds its action). */
+const LEAD_TOOLS: Readonly<Record<LeadSessionKind, readonly string[]>> = {
+  consult: ['consult_reply', 'memory_search', 'memory_get'],
+  // The owner's own sessions hold `memory.propose` (D-170): they may propose claims the owner confirms later.
+  owner: ['memory_search', 'memory_get', 'memory_propose'],
+};
+export function leadTools(kind: LeadSessionKind): readonly string[] {
+  return LEAD_TOOLS[kind];
+}
+/** The consult callee's MCP tools (kept for callers that predate leadTools). */
+export const LEAD_MCP_TOOLS: readonly string[] = LEAD_TOOLS.consult;
 /** Belt and braces on top of `--tools`: never offered even if a CLI default changes (§5.2 disallowedTools). */
 export const LEAD_DISALLOWED_TOOLS = ['Bash', 'Write', 'Edit', 'NotebookEdit', 'WebFetch', 'WebSearch', 'Task', 'Agent', 'Workflow'] as const;
 export const MCP_SERVER = 'sbrain';
 export const SESSION_TOKEN_ENV = 'SBRAIN_SESSION_TOKEN';
 
-export function expectedTools(): string[] {
-  return [...LEAD_BUILTIN_TOOLS, ...LEAD_MCP_TOOLS.map((t) => `mcp__${MCP_SERVER}__${t}`)].sort();
+/** Every tool name the session's model may see: the built-ins plus `mcp__sbrain__<tool>` for the kind's MCP tools. */
+export function expectedTools(kind: LeadSessionKind = 'consult'): string[] {
+  return [...LEAD_BUILTIN_TOOLS, ...leadTools(kind).map((t) => `mcp__${MCP_SERVER}__${t}`)].sort();
 }
 
 export interface DockerIsolation {
@@ -73,39 +90,89 @@ export function mcpConfigJson(mcpUrl: string): string {
 }
 
 /** Lead settings (§5.2): workflows off, effort capped. Passed as JSON; no secret in it. */
-const LEAD_SETTINGS = JSON.stringify({ disableWorkflows: true, workflowKeywordTriggerEnabled: false, maxEffortLevel: 'high' });
+const LEAD_SETTINGS_BASE = { disableWorkflows: true, workflowKeywordTriggerEnabled: false, maxEffortLevel: 'high' } as const;
+const LEAD_SETTINGS = JSON.stringify(LEAD_SETTINGS_BASE);
+/**
+ * The config directory a direct (Remote Control) session holds the owner's full-scope login in (D-179, Q16). The Lead
+ * may not read it: Read rules also cover Grep and Glob (absolute-path rule syntax `//`).
+ */
+export const DIRECT_CONFIG_DENY = ['Read(//session/.claude/**)'] as const;
+export function leadSettings(o: { direct?: boolean }): string {
+  return o.direct ? JSON.stringify({ ...LEAD_SETTINGS_BASE, permissions: { deny: [...DIRECT_CONFIG_DENY] } }) : LEAD_SETTINGS;
+}
 
-export function claudeArgs(o: { mcpUrl: string; mode: LeadMode; systemAppend: string }): string[] {
+/**
+ * The one option object every Lead launch is generated from (§5.6: the interactive argv comes from the same options
+ * as the headless one). `interactive` absent = headless (`-p`, stream-json on stdout, prompt on stdin, nothing
+ * persisted); present = the owner's TUI (`sbrain attach`), which persists its transcript under the given session id.
+ */
+export interface LeadLaunchOptions {
+  /** Default `consult`. Decides the MCP tools in `--allowedTools` (leadTools). */
+  kind?: LeadSessionKind;
+  mcpUrl: string;
+  /** Model choice (§4.2): quick → Sonnet, thorough → Opus at high effort. */
+  mode: LeadMode;
+  systemAppend: string;
+  interactive?: {
+    /** `--session-id`: fixes the transcript file name (`<config>/projects/<cwd slug>/<id>.jsonl`). */
+    sessionId: string;
+    /** `--remote-control <name>`; null or absent: not passed. */
+    remoteControl?: string | null;
+    /**
+     * Direct to Anthropic on the owner's full-scope login (Remote Control, D-179 / Q16): no metering proxy, no
+     * subscription token; the login's credentials file is mounted and the Lead is denied Read on its config dir.
+     */
+    direct?: boolean;
+  };
+  /** Test only: apply the direct-mode Read deny to any launch (test/remote.test.ts checks the rule against the CLI). */
+  denyConfigRead?: boolean;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+export function claudeArgs(o: LeadLaunchOptions): string[] {
   const { model, effort } = modelFor(o.mode);
-  const allowed = [...LEAD_BUILTIN_TOOLS, ...LEAD_MCP_TOOLS.map((t) => `mcp__${MCP_SERVER}__${t}`)];
-  return [
-    '-p', '--output-format', 'stream-json', '--verbose',
+  const allowed = [...LEAD_BUILTIN_TOOLS, ...leadTools(o.kind ?? 'consult').map((t) => `mcp__${MCP_SERVER}__${t}`)];
+  const hardening = [
     '--model', model, ...(effort ? ['--effort', effort] : []),
     '--tools', LEAD_BUILTIN_TOOLS.join(','),
     '--allowedTools', allowed.join(','),
     '--disallowedTools', LEAD_DISALLOWED_TOOLS.join(','),
     '--permission-mode', 'dontAsk',
     '--setting-sources', '',
-    '--settings', LEAD_SETTINGS,
+    '--settings', leadSettings({ direct: o.interactive?.direct === true || o.denyConfigRead === true }),
     '--strict-mcp-config', '--mcp-config', mcpConfigJson(o.mcpUrl),
-    '--no-session-persistence',
-    '--append-system-prompt', o.systemAppend,
   ];
+  if (!o.interactive) {
+    return ['-p', '--output-format', 'stream-json', '--verbose', ...hardening, '--no-session-persistence',
+      '--append-system-prompt', o.systemAppend];
+  }
+  const { sessionId, remoteControl } = o.interactive;
+  if (!UUID_RE.test(sessionId)) throw new Error('session id must be a lowercase UUID');
+  return [...hardening, '--session-id', sessionId,
+    ...(remoteControl ? ['--remote-control', remoteControl] : []),
+    '--append-system-prompt', o.systemAppend];
 }
 
 /** The explicit env base (§5.2, D-73, D-99). Replaces the parent env: nothing of sbrain's leaks in. */
-export function claudeEnv(o: { proxyUrl: string; oauthToken: string; sessionToken: string; home: string; maxOutputTokens?: number }): Record<string, string> {
+export function claudeEnv(o: { proxyUrl: string; oauthToken: string; sessionToken: string; home: string; maxOutputTokens?: number;
+  /** The owner's TUI: the terminal type it draws for (TERM, plus COLORTERM when set). */
+  terminal?: { term: string; colorTerm?: string } }): Record<string, string> {
   return {
     PATH: '/usr/local/bin:/usr/bin:/bin',
     HOME: o.home,
     TMPDIR: '/tmp',
     LANG: 'C.UTF-8',
+    ...(o.terminal ? { TERM: o.terminal.term, ...(o.terminal.colorTerm ? { COLORTERM: o.terminal.colorTerm } : {}) } : {}),
     CLAUDE_CONFIG_DIR: `${o.home}/.claude`,
     CLAUDE_CODE_OAUTH_TOKEN: o.oauthToken,
     ANTHROPIC_BASE_URL: o.proxyUrl,
     ANTHROPIC_CUSTOM_HEADERS: `x-sbrain-session: ${o.sessionToken}`,
     [SESSION_TOKEN_ENV]: o.sessionToken,
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', // load-bearing (S01 §3.3, S02)
+    // The interactive TUI otherwise clones github.com/anthropics/claude-plugins-official into the config dir on its
+    // first start (seen on 2.1.332 against a mock API); harmless headless, set for both so the env stays one base.
+    CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL: '1',
     DISABLE_TELEMETRY: '1',
     DISABLE_ERROR_REPORTING: '1',
     ENABLE_TOOL_SEARCH: 'false',
@@ -128,18 +195,103 @@ export function viaHost(url: string, alias: string): string {
 /** Env entries that carry a credential: passed to `docker run` by name only, never as a value on argv. */
 export const SECRET_ENV: readonly string[] = ['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_CUSTOM_HEADERS', SESSION_TOKEN_ENV];
 
-/** `docker run` argv. Secret env values are inherited by name from the docker client's env (`-e NAME`). */
-export function dockerArgs(o: { name: string; iso: DockerIsolation; repoDir: string; env: Readonly<Record<string, string>>; cmd: readonly string[] }): string[] {
+/**
+ * `docker run` argv. Secret env values are inherited by name from the docker client's env (`-e NAME`).
+ * `tty`: allocate a terminal (`-it`, the owner's TUI). `sessionDir`: a host directory bind-mounted read-write at
+ * `/session` instead of the tmpfs, so the transcript outlives the container. `user`: `--user uid:gid` (Linux, so the
+ * files the container writes there belong to the host user).
+ */
+export function dockerArgs(o: { name: string; iso: DockerIsolation; repoDir: string; env: Readonly<Record<string, string>>; cmd: readonly string[];
+  tty?: boolean; sessionDir?: string; user?: string; extraMounts?: readonly string[] }): string[] {
   const alias = o.iso.hostAlias ?? 'host.docker.internal';
   return [
-    'run', '--rm', '-i', '--name', o.name,
-    '--read-only', '--tmpfs', '/tmp:rw,nosuid,nodev,size=256m', '--tmpfs', '/session:rw,nosuid,nodev,size=256m,mode=1777',
+    'run', '--rm', o.tty ? '-it' : '-i', '--name', o.name,
+    ...(o.user ? ['--user', o.user] : []),
+    '--read-only', '--tmpfs', '/tmp:rw,nosuid,nodev,size=256m',
+    ...(o.sessionDir ? ['--mount', `type=bind,source=${o.sessionDir},target=/session`]
+      : ['--tmpfs', '/session:rw,nosuid,nodev,size=256m,mode=1777']),
     '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--pids-limit', '256', '--memory', o.iso.memory ?? '1g',
     ...(o.iso.addHostGateway ? ['--add-host', `${alias}:host-gateway`] : []),
     '--mount', `type=bind,source=${o.repoDir},target=/repo,readonly`, '-w', '/repo',
+    ...(o.extraMounts ?? []).flatMap((m) => ['--mount', m]),
     ...Object.entries(o.env).flatMap(([k, v]) => ['-e', SECRET_ENV.includes(k) ? k : `${k}=${v}`]),
     o.iso.image, 'claude', ...o.cmd,
   ];
+}
+
+/** A Lead child process, fully specified: what runClaudeCli and attach spawn. */
+export interface LeadProcess {
+  command: string;
+  argv: string[];
+  /** The spawned process's env: the docker client's (daemon access + the secrets it forwards by name), or the child's. */
+  env: Record<string, string>;
+  cwd: string | undefined;
+  /** The env the Claude Code process itself gets (for tests and the record; holds secrets, never log it). */
+  childEnv: Record<string, string>;
+  /** The claude argv (inside the container on the docker path). */
+  claudeArgv: string[];
+  containerName: string | null;
+  /** How to stop it: `docker kill <name>` on the docker path (killing the client alone leaves the container). */
+  dockerBin: string | null;
+}
+
+/**
+ * Builds the Lead process from one option object, for both the headless consult and the owner's TUI (§5.6): the same
+ * env base, the same tool flags, the same container hardening. Loopback URLs are rewritten for the container.
+ */
+export function leadProcess(engine: ClaudeCliEngine, o: LeadLaunchOptions & {
+  sessionToken: string;
+  repoDir: string;
+  /** Interactive only: the host directory that becomes HOME (`/session` in the container). */
+  sessionDir?: string;
+  terminal?: { term: string; colorTerm?: string };
+  /** docker path, interactive: `--user` (see dockerArgs). */
+  user?: string;
+  parentEnv?: NodeJS.ProcessEnv;
+  /** Contract-test seam only (test/contract.test.ts): rewrite the `claude` argv / the `docker run` argv. */
+  mapClaudeArgs?: (args: string[]) => string[];
+  mapDockerArgs?: (argv: string[]) => string[];
+  /**
+   * Direct mode (interactive.direct): the host path of the owner's login credentials (`.credentials.json` written by
+   * `sbrain lead login`), mounted read-write at `/session/.claude/.credentials.json` so the CLI can refresh it.
+   */
+  loginCredentials?: string;
+}): LeadProcess {
+  const iso = engine.isolation;
+  const inDocker = iso.kind === 'docker';
+  const alias = inDocker ? (iso.hostAlias ?? 'host.docker.internal') : '';
+  const proxyUrl = inDocker ? viaHost(engine.proxyUrl, alias) : engine.proxyUrl;
+  const mcpUrl = inDocker ? viaHost(o.mcpUrl, alias) : o.mcpUrl;
+  const home = inDocker ? '/session' : (o.sessionDir ?? '/tmp/sbrain-agent-home');
+  const childEnv = claudeEnv({ proxyUrl, oauthToken: engine.oauthToken, sessionToken: o.sessionToken, home,
+    ...(engine.maxOutputTokens ? { maxOutputTokens: engine.maxOutputTokens } : {}), ...(o.terminal ? { terminal: o.terminal } : {}) });
+  const direct = o.interactive?.direct === true;
+  if (direct) {
+    // Remote Control runs only on a full-scope login talking to api.anthropic.com (D-179): no proxy, no setup token.
+    // The gate session token stays: the MCP tools still go through the gate.
+    if (!o.loginCredentials || !inDocker) throw new Error('direct mode needs the docker path and the login credentials file');
+    delete childEnv['CLAUDE_CODE_OAUTH_TOKEN'];
+    delete childEnv['ANTHROPIC_BASE_URL'];
+    delete childEnv['ANTHROPIC_CUSTOM_HEADERS'];
+  }
+  const base = claudeArgs({ ...o, mcpUrl });
+  const claudeArgv = o.mapClaudeArgs ? o.mapClaudeArgs(base) : base;
+  if (iso.kind === 'docker') {
+    const containerName = `sbrain-lead-${randomBytes(6).toString('hex')}`;
+    // The docker client needs its own PATH/HOME/DOCKER_* to reach the daemon; it also carries the secret values,
+    // which `-e NAME` copies into the container without putting them on argv.
+    const env: Record<string, string> = {};
+    for (const [k, v] of Object.entries(o.parentEnv ?? process.env)) if (v !== undefined && (k === 'PATH' || k === 'HOME' || k.startsWith('DOCKER_'))) env[k] = v;
+    for (const k of SECRET_ENV) if (childEnv[k] !== undefined) env[k] = childEnv[k];
+    const built = dockerArgs({ name: containerName, iso, repoDir: o.repoDir, env: childEnv, cmd: claudeArgv,
+      tty: o.interactive !== undefined, ...(o.sessionDir ? { sessionDir: o.sessionDir } : {}), ...(o.user ? { user: o.user } : {}),
+      ...(direct && o.loginCredentials ? { extraMounts: [`type=bind,source=${o.loginCredentials},target=/session/.claude/.credentials.json`] } : {}) });
+    const argv = o.mapDockerArgs ? o.mapDockerArgs(built) : built;
+    return { command: iso.docker ?? 'docker', argv, env, cwd: undefined, childEnv, claudeArgv, containerName, dockerBin: iso.docker ?? 'docker' };
+  }
+  // UNTESTED: sudo keeps only the listed variables; the values never appear on argv.
+  return { command: iso.sudo ?? 'sudo', argv: ['-n', '-u', iso.user, `--preserve-env=${Object.keys(childEnv).join(',')}`, '--', iso.claudeBin, ...claudeArgv],
+    env: childEnv, cwd: o.repoDir, childEnv, claudeArgv, containerName: null, dockerBin: null };
 }
 
 // ─────────────────────────────── stream-json ───────────────────────────────
@@ -180,9 +332,16 @@ export class StreamState {
   replyMessageId: string | null = null;
   replyErrors: string[] = [];
   result: ResultInfo | null = null;
+  /** The final assistant text of a print-mode run (the `result` line), for owner chat turns. */
+  resultText: string | null = null;
   #replyToolIds = new Set<string>();
   #turnIndex = new Map<string, number>();
   #buf = '';
+  readonly #onLine: ((line: string) => void) | undefined;
+
+  constructor(onLine?: (line: string) => void) {
+    this.#onLine = onLine;
+  }
 
   feed(chunk: string): void {
     this.#buf += chunk;
@@ -190,7 +349,10 @@ export class StreamState {
     while ((nl = this.#buf.indexOf('\n')) >= 0) {
       const line = this.#buf.slice(0, nl).trim();
       this.#buf = this.#buf.slice(nl + 1);
-      if (line) this.line(line);
+      if (line) {
+        this.#onLine?.(line);
+        this.line(line);
+      }
     }
   }
 
@@ -251,6 +413,7 @@ export class StreamState {
         else this.replyErrors.push(String(payload?.['error'] ?? 'unparseable'));
       }
     } else if (type === 'result') {
+      if (typeof m['result'] === 'string') this.resultText = m['result'];
       const num = (k: string): number => (typeof m[k] === 'number' ? (m[k] as number) : 0);
       this.result = {
         subtype: String(m['subtype'] ?? ''), isError: m['is_error'] === true, numTurns: num('num_turns'),
@@ -263,8 +426,8 @@ export class StreamState {
   }
 
   /** D-99 contract assertion, on every init: exactly the configured tools and exactly the sbrain server. */
-  contractViolation(): string | null {
-    const want = expectedTools().join(',');
+  contractViolation(kind: LeadSessionKind = 'consult'): string | null {
+    const want = expectedTools(kind).join(',');
     for (const init of this.inits) {
       const got = [...init.tools].sort().join(',');
       if (got !== want) return `tools: ${got}`;
@@ -297,6 +460,23 @@ export interface ClaudeRunInput extends LeadPromptInput {
   repoDir: string;
   timeoutMs: number;
   signal?: AbortSignal;
+  /** Test seam for the harness contract test only (test/contract.test.ts); production never sets it. */
+  contractTestSeam?: ContractTestSeam;
+}
+
+/**
+ * Hooks the harness contract test (D-99; test/contract.test.ts) uses to run the production launcher with a positive
+ * control and a DNS sinkhole. Every field defaults to production behaviour; nothing in src/ sets this.
+ */
+export interface ContractTestSeam {
+  /** Rewrites the `claude` argv (the positive control re-enables setting sources and project MCP servers). */
+  mapClaudeArgs?: (args: string[]) => string[];
+  /** Rewrites the full `docker run` argv (adds `--dns <sinkhole>`; reads the container name). Docker path only. */
+  mapDockerArgs?: (argv: string[]) => string[];
+  /** false: don't kill the child on a contract violation (the positive control expects one). Default true. */
+  enforceContract?: boolean;
+  /** Every raw stream-json line on stdout. */
+  onLine?: (line: string) => void;
 }
 
 export interface ClaudeRunOutcome {
@@ -309,45 +489,27 @@ export interface ClaudeRunOutcome {
 }
 
 export async function runClaudeCli(engine: ClaudeCliEngine, i: ClaudeRunInput): Promise<ClaudeRunOutcome> {
-  const iso = engine.isolation;
-  const inDocker = iso.kind === 'docker';
-  const alias = inDocker ? (iso.hostAlias ?? 'host.docker.internal') : '';
-  const proxyUrl = inDocker ? viaHost(engine.proxyUrl, alias) : engine.proxyUrl;
-  const mcpUrl = inDocker ? viaHost(i.mcpUrl, alias) : i.mcpUrl;
-  const childEnv = claudeEnv({ proxyUrl, oauthToken: engine.oauthToken, sessionToken: i.sessionToken,
-    home: inDocker ? '/session' : '/tmp/sbrain-agent-home', ...(engine.maxOutputTokens ? { maxOutputTokens: engine.maxOutputTokens } : {}) });
-  const args = claudeArgs({ mcpUrl, mode: i.mode, systemAppend: leadSystemAppend(i) });
-  const containerName = inDocker ? `sbrain-lead-${randomBytes(6).toString('hex')}` : null;
-
-  let proc: ChildProcess;
-  const dockerBin = iso.kind === 'docker' ? (iso.docker ?? 'docker') : 'docker';
-  if (iso.kind === 'docker') {
-    // The docker client needs its own PATH/HOME/DOCKER_* to reach the daemon; it also carries the secret values,
-    // which `-e NAME` copies into the container without putting them on argv.
-    const clientEnv: Record<string, string> = {};
-    for (const [k, v] of Object.entries(process.env)) if (v !== undefined && (k === 'PATH' || k === 'HOME' || k.startsWith('DOCKER_'))) clientEnv[k] = v;
-    for (const k of SECRET_ENV) if (childEnv[k] !== undefined) clientEnv[k] = childEnv[k];
-    proc = spawn(dockerBin, dockerArgs({ name: containerName ?? '', iso, repoDir: i.repoDir, env: childEnv, cmd: args }),
-      { env: clientEnv, stdio: ['pipe', 'pipe', 'pipe'] });
-  } else {
-    // UNTESTED: sudo keeps only the listed variables; the values never appear on argv.
-    proc = spawn(iso.sudo ?? 'sudo', ['-n', '-u', iso.user, `--preserve-env=${Object.keys(childEnv).join(',')}`, '--', iso.claudeBin, ...args],
-      { env: childEnv, cwd: i.repoDir, stdio: ['pipe', 'pipe', 'pipe'] });
-  }
+  const seam = i.contractTestSeam;
+  const lp = leadProcess(engine, { kind: 'consult', mcpUrl: i.mcpUrl, mode: i.mode, systemAppend: leadSystemAppend(i),
+    sessionToken: i.sessionToken, repoDir: i.repoDir,
+    ...(seam?.mapClaudeArgs ? { mapClaudeArgs: seam.mapClaudeArgs } : {}), ...(seam?.mapDockerArgs ? { mapDockerArgs: seam.mapDockerArgs } : {}) });
+  const { containerName } = lp;
+  const proc: ChildProcess = spawn(lp.command, lp.argv, { env: lp.env, ...(lp.cwd ? { cwd: lp.cwd } : {}), stdio: ['pipe', 'pipe', 'pipe'] });
   const stop = (): void => {
-    if (containerName) spawn(dockerBin, ['kill', containerName], { stdio: 'ignore' }).on('error', () => {});
+    if (containerName && lp.dockerBin) spawn(lp.dockerBin, ['kill', containerName], { stdio: 'ignore' }).on('error', () => {});
     proc.kill('SIGKILL');
   };
   register({ kill: stop, once: (e, l) => proc.once(e, l) });
 
-  const state = new StreamState();
+  const state = new StreamState(seam?.onLine);
+  const enforce = seam?.enforceContract ?? true;
   let violation: string | null = null;
   let timedOut = false;
   let stderr = '';
   proc.stdout?.setEncoding('utf8');
   proc.stdout?.on('data', (c: string) => {
     state.feed(c);
-    if (violation === null && (violation = state.contractViolation()) !== null) stop();
+    if (violation === null && (violation = state.contractViolation()) !== null && enforce) stop();
   });
   proc.stderr?.setEncoding('utf8');
   proc.stderr?.on('data', (c: string) => {

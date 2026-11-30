@@ -16,6 +16,8 @@ export interface RouteTarget {
 export const ROUTES: Readonly<Record<string, RouteTarget>> = {
   qreader: { provider: 'anthropic', model: 'claude-haiku-5-5' },
   cos: { provider: 'anthropic', model: 'claude-sonnet-5-5' },
+  // Captures at the end of an owner conversation (§5.7): reading a thread for decisions with exact quotes.
+  recap: { provider: 'anthropic', model: 'claude-sonnet-5-5' },
   // Free tier (D-118, D-147, D-161). On 2026-11-30 the free tier answered `gemini-3.5-flash` with 503
   // "high demand" or hung to the 45 s timeout on every live call of the M0 demo, while `-lite` answered in about
   // 1 s each time, so `-lite` is the primary and `3.5-flash` the one retry.

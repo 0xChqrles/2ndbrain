@@ -165,6 +165,31 @@ export async function checkExpectation(ctx: CheckContext, e: Expectation): Promi
       cmp('commitments: due', rows.map((r) => iso(r.due_at)), e.commitments.due.map((d) => (d === null ? null : new Date(d).toISOString())));
     }
     if (e.commitments.side !== undefined) cmp('commitments: side', [...new Set(rows.map((r) => r.side))], rows.length === 0 ? [] : [e.commitments.side]);
+    if (e.commitments.followup !== undefined || e.commitments.claim !== undefined) {
+      const more = await sql<{ followup_at: Date | null; claim: string | null }[]>`
+        SELECT k.followup_at, CASE WHEN c.id IS NULL THEN NULL ELSE c.status || '/' || c.origin END AS claim
+        FROM commitments k LEFT JOIN claims c ON c.id = k.claim_id ORDER BY k.created_at, k.id`;
+      if (e.commitments.followup !== undefined) {
+        cmp('commitments: followup', more.map((r) => iso(r.followup_at)), e.commitments.followup.map((d) => (d === null ? null : new Date(d).toISOString())));
+      }
+      if (e.commitments.claim !== undefined) cmp('commitments: claim', more.map((r) => r.claim), e.commitments.claim);
+    }
+  }
+  if (e.claims) {
+    const rows = await sql<{ k: string; n: number }[]>`
+      SELECT kind || '/' || status || '/' || origin || '/' || CASE WHEN clean_chain THEN 'clean' ELSE 'unclean' END AS k,
+             count(*)::int AS n
+      FROM claims WHERE upper_inf(recorded) GROUP BY 1 ORDER BY 1`;
+    if (e.claims.count !== undefined) cmp('claims', rows.reduce((a, r) => a + r.n, 0), e.claims.count);
+    // Only the listed keys are checked (a missing one counts 0), so a scenario names what it is about.
+    if (e.claims.by !== undefined) {
+      const got = Object.fromEntries(rows.map((r) => [r.k, r.n]));
+      cmp('claims: by kind/status/origin', Object.fromEntries(Object.keys(e.claims.by).map((k) => [k, got[k] ?? 0])), e.claims.by);
+    }
+  }
+  if (e.l0 !== undefined) {
+    const [r] = await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM l0_directives`;
+    cmp('L0 directives', r?.n, e.l0);
   }
   if (e.approvals !== undefined) {
     const [r] = await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM approvals`;

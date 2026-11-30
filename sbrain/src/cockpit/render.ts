@@ -43,6 +43,50 @@ export function parseCallbackData(data: string | undefined): ParsedCallback | nu
   return { action: m[1] as CallbackAction, proposalId, hash8: m[3] ?? '' };
 }
 
+// Memory cards (M2, §5.7): `v2:<c|d>:<recap hex>:<h8>` (Confirm all / Discard) and `v3:<y|x>:<claim hex>:<h8>`
+// (Confirm / Reject one claim). Same shape and size as the action cards' data, bound to the memory card's hash.
+export type MemoryCallbackAction = 'c' | 'd' | 'y' | 'x';
+export interface ParsedMemoryCallback {
+  target: 'recap' | 'claim';
+  action: MemoryCallbackAction;
+  id: string;
+  hash8: string;
+}
+const MEMORY_CALLBACK_RE = /^v([23]):([cdyx]):([0-9a-f]{32}):([0-9a-f]{8})$/;
+
+export function memoryCallbackData(action: MemoryCallbackAction, id: string, renderedHash: string): string {
+  const v = action === 'c' || action === 'd' ? 2 : 3;
+  const data = `v${v}:${action}:${id.replaceAll('-', '').toLowerCase()}:${renderedHash.slice(0, 8).toLowerCase()}`;
+  if (!MEMORY_CALLBACK_RE.test(data)) throw new Error('bad id or rendered hash for memory callback data');
+  return data;
+}
+
+export function parseMemoryCallbackData(data: string | undefined): ParsedMemoryCallback | null {
+  const m = MEMORY_CALLBACK_RE.exec(data ?? '');
+  if (!m) return null;
+  const target = m[1] === '2' ? 'recap' : 'claim';
+  const action = m[2] as MemoryCallbackAction;
+  if ((target === 'recap') !== (action === 'c' || action === 'd')) return null;
+  const hex = m[3] ?? '';
+  return { target, action, id: `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`,
+    hash8: m[4] ?? '' };
+}
+
+/** A memory card's messages: the card's own buttons, or (after a tap) the outcome line and none. */
+export function renderMemoryCard(card: { text: string; renderedHash: string }, target: 'recap' | 'claim', id: string,
+  opts: { outcome?: string; label?: string | null } = {}): TelegramOutgoing[] {
+  const buttons = target === 'recap'
+    ? [{ text: 'Confirm all', callback_data: memoryCallbackData('c', id, card.renderedHash) },
+      { text: 'Discard', callback_data: memoryCallbackData('d', id, card.renderedHash) }]
+    : [{ text: 'Confirm', callback_data: memoryCallbackData('y', id, card.renderedHash) },
+      { text: 'Reject', callback_data: memoryCallbackData('x', id, card.renderedHash) }];
+  const parts = renderTelegramCard(card, '00000000-0000-0000-0000-000000000000', { ...(opts.label ? { label: opts.label } : {}),
+    ...(opts.outcome ? { outcome: opts.outcome } : {}) });
+  const last = parts.at(-1);
+  if (last && !opts.outcome) last.reply_markup = { inline_keyboard: [buttons] };
+  return parts;
+}
+
 // ─────────────────────────────── defang ───────────────────────────────
 
 export interface Defanged {

@@ -110,8 +110,17 @@ scripts/dev run sim say --as alex --channel runtime "Could we support the new sc
 scripts/dev run trace <case id or prefix>   # what happened, in order, with tokens per step
 scripts/dev run sim tail                    # what the sim chat.send executor sent after you approved
 scripts/dev run replay all                  # the acceptance scenarios (fixtures/scenarios/) on cassettes, no model calls
+scripts/dev run attach pl:runtime           # talk to the runtime Lead: Claude Code's TUI in its container, on a
+                                            # read-only checkout (serve must be running; --mode socratic, --keep, --quick)
+scripts/dev run project add 2ndbrain --repo 0xChqrles/2ndbrain   # a real repo: bare mirror + project + Lead pl:2ndbrain
+                                            # (domain personal by default); then `attach pl:2ndbrain`, `project sync`
 scripts/dev env       # the dev variables (no secrets), to run `sbrain` commands by hand
 ```
+
+`attach` opens an owner session at the gate (memory tools only, no consult reply, metered by the proxy like any Lead
+run), starts the TUI with its first-run prompts already answered, and on `/exit` harvests the conversation from
+Claude Code's transcript and closes the session. `--remote-control` is passed to Claude Code, which (2.1.332) ignores it
+while the base URL is the metering proxy.
 
 `scripts/dev` uses the `node` on `PATH` if it is Node 24; otherwise it downloads a pinned Node 24 once into
 `~/.cache/sbrain/` and checks its SHA-256. `serve` runs on the host, not in a container: the Lead runs in its own

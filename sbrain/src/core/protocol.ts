@@ -22,7 +22,8 @@ export type ConsultRequest = z.infer<typeof ConsultRequest>;
 
 /**
  * A consult answer (ORGANIZATION.md §6.2), as the gate stores it in `agent_messages.body` of the `consult.reply` row.
- * M0 subset (D-137): `proposed_claims` waits for the claim model (M2) and `mission_brief_id` for P2;
+ * M0 subset (D-137): `proposed_claims` are taken by the gate as claims (M2, D-170; not stored here) and
+ * `mission_brief_id` waits for P2;
  * `blockers`, `assumptions` and `touched_components` default to empty so a quick consult can omit them.
  * `related_work` is FILLED BY THE GATE (P1, deterministic search); whatever the agent sends there is discarded.
  */
@@ -43,8 +44,38 @@ export const ConsultReply = z.object({
 });
 export type ConsultReply = z.infer<typeof ConsultReply>;
 
-/** What a Lead sends to the `consult_reply` MCP tool: the reply without the fields the gate stamps. */
-export const ConsultReplyInput = ConsultReply.omit({ v: true, related_work: true });
+// ─────────────────────────────── claims an agent proposes (MEMORY.md §8.4, D-67) ───────────────────────────────
+
+/** Kinds an agent may propose. Commitments come only from the gate (bound claims) or orch (observed owner ones). */
+export const AGENT_CLAIM_KINDS = ['fact', 'preference', 'directive', 'assumption', 'decision', 'question', 'risk',
+  'procedure', 'learning', 'note', 'correction'] as const;
+
+export const ClaimEvidenceInput = z.union([
+  z.strictObject({ event_id: z.uuid(), quote: z.string().min(1).max(1000).optional() }),
+  z.strictObject({ doc_path: z.string().min(1).max(500), doc_rev: z.string().max(80).optional(),
+    quote: z.string().min(1).max(1000).optional() }),
+]);
+export type ClaimEvidenceInput = z.infer<typeof ClaimEvidenceInput>;
+
+/** What an agent may send (`memory_propose`, ConsultReply.proposed_claims). Status and origin are the gate's. */
+export const ClaimDraft = z.strictObject({
+  kind: z.enum(AGENT_CLAIM_KINDS),
+  text: z.string().min(1).max(1000),
+  status: z.enum(['proposed', 'inferred']).optional(),
+  evidence: z.array(ClaimEvidenceInput).max(10).optional(),
+  confidence: z.number().min(0).max(1).optional(),
+  /** One of this agent's own open proposals that the new claim replaces. */
+  supersedes: z.uuid().optional(),
+});
+export type ClaimDraft = z.infer<typeof ClaimDraft>;
+
+/**
+ * What a Lead sends to the `consult_reply` MCP tool: the reply without the fields the gate stamps, plus up to 5
+ * `proposed_claims` (M2, D-170). The gate stores the claims as `proposed` (never in the reply body, so the CoS's
+ * input stays the reply alone).
+ */
+export const ConsultReplyInput = ConsultReply.omit({ v: true, related_work: true })
+  .extend({ proposed_claims: z.array(ClaimDraft).max(5).optional() });
 export type ConsultReplyInput = z.input<typeof ConsultReplyInput>;
 
 // ─────────────────────────────── Q-reader (step `qreader`, §7.6) ───────────────────────────────
@@ -150,3 +181,25 @@ export const WriterOutput = z.object({
   text: z.string().min(1).max(4000),
 });
 export type WriterOutput = z.infer<typeof WriterOutput>;
+
+// ─────────────────────────────── captures (step `recap`, ARCHITECTURE.md §5.7) ───────────────────────────────
+// At the end of an owner conversation with a Lead, the step reads the turns and lists what was decided, preferred,
+// assumed, left open, corrected or instructed, each with verbatim quotes from numbered turns. Code checks every
+// quote against its turn and computes the origin (owner only when every quote is in an owner turn, D-21).
+
+export const CAPTURE_KINDS = ['decision', 'preference', 'assumption', 'question', 'correction', 'directive'] as const;
+
+export const Capture = z.object({
+  kind: z.enum(CAPTURE_KINDS),
+  /** A short standalone statement of it, in the conversation's language. */
+  text: z.string().min(1).max(300),
+  /** Verbatim spans of the numbered turns that support it. */
+  quotes: z.array(z.object({ seq: z.number().int().min(1), quote: z.string().min(1).max(500) })).min(1).max(5),
+});
+export type Capture = z.infer<typeof Capture>;
+
+export const CaptureOutput = z.object({
+  v: z.literal(1),
+  captures: z.array(Capture).max(20),
+});
+export type CaptureOutput = z.infer<typeof CaptureOutput>;

@@ -20,7 +20,10 @@ import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { crashPoint } from '../core/crash.js';
 import type { Db, Sql, TxSql } from '../core/db.js';
-import { actionHash, bundleHash, idemKey, renderedHash, sha256, type JsonObject, type JsonValue } from '../core/hash.js';
+import { actionHash, bundleHash, canonicalJson, idemKey, renderedHash, sha256, type JsonObject, type JsonValue } from '../core/hash.js';
+import { checkSinkText, formatFlags } from '../core/containment.js';
+import type { ContentSpec } from '../core/protocol.js';
+import { bindCommitments } from './claims.js';
 import { bundleDecision, evaluate, type DecisionKind, type EvalSession, type Evaluated } from './policy.js';
 import { NotSentError, TIER_RANK, type ActionSpec, type Derived, type ExecuteResult, type ReconcileVerdict, type Registry,
   type Tier } from './registry.js';
@@ -32,6 +35,12 @@ const MIN = 60_000;
 export interface GateDeps {
   registry: Registry;
   timeZone: string;
+  /**
+   * Writer containment at the sink (D-38 call site b, issue #24): `require` (serve) refuses a bundle with a
+   * `chat.send` unless it comes with the ContentSpec it was written from; `check` (default) checks when one is
+   * given. Either way a given spec is enforced: no new facts or commitments in the text.
+   */
+  containment?: 'require' | 'check';
   /** Root-owned sentinel file: its presence halts everything even if the DB flag can't be read (§9.8). */
   haltSentinel?: string;
   now?: () => Date;
@@ -42,7 +51,9 @@ export interface GateDeps {
 /** Role → action types a session of that role may propose (ORGANIZATION.md §4.2; Rule of Two). */
 export const ROLE_ACTIONS: Readonly<Record<string, readonly string[]>> = {
   cos: ['chat.send', 'commitment.record', 'github.issue.create', 'consult.request'],
-  project_lead: [],
+  // The owner's own Lead sessions (chat, attach) may propose claims; a consult callee keeps only its R0 internals
+  // (sessionActions), so it proposes through its reply's proposed_claims instead (D-170).
+  project_lead: ['memory.propose'],
   qreader: [],
   writer: [],
   checker: [],
@@ -92,6 +103,11 @@ export interface OpenSessionInput {
   budgetTokens: number;
   /** Shedding class at the metering proxy (D-104): owner-triggered work outlives event-driven work. */
   priority?: 'owner' | 'event';
+  /**
+   * The least-trusted thing the session starts from (§5.4): its trigger's integrity, `untrusted` for anything that
+   * reads external text or mounts a repo. Claims it writes are lowered to it (D-67). Default `untrusted`.
+   */
+  integrity?: 'owner' | 'system' | 'untrusted';
 }
 
 export interface OpenedSession {
@@ -141,16 +157,25 @@ export async function openSessionTx(tx: Tx, deps: GateDeps, input: OpenSessionIn
     const expiresAt = new Date(now.getTime() + input.ttlSeconds * 1000);
     const [row] = await tx<{ id: string; tree_id: string }[]>`
       INSERT INTO sessions (tree_id, parent_id, run_id, agent_id, domain, depth, case_id, origin_channel,
-                            allowed_actions, token_hash, budget_tokens, priority, expires_at, created_at)
+                            allowed_actions, token_hash, budget_tokens, priority, expires_at, created_at, integrity)
       VALUES (coalesce(${treeId}::uuid, uuidv7()), ${input.parentId ?? null}, ${input.runId ?? null}, ${input.agentId},
               ${input.domain}, ${depth}, ${input.caseId ?? null}, ${input.originChannel}, ${[...allowed]}::text[],
-              ${sha256(token)}, ${input.budgetTokens}, ${input.priority ?? 'event'}, ${expiresAt}, ${now})
+              ${sha256(token)}, ${input.budgetTokens}, ${input.priority ?? 'event'}, ${expiresAt}, ${now},
+              ${input.parentId ? await parentIntegrity(tx, input.parentId, input.integrity) : (input.integrity ?? 'untrusted')})
       RETURNING id, tree_id`;
     if (!row) throw new Error('session insert failed');
     await audit(tx, { actor: 'gate', event: 'session.open', ref: row.id, sessionId: row.id,
       payload: { agent: input.agentId, depth, actions: allowed.length } });
     return { id: row.id, treeId: row.tree_id, token, allowedActions: allowed };
   }
+}
+
+/** A child session is never more trusted than its parent at the time of the call (§5.4). */
+async function parentIntegrity(tx: Tx, parentId: string, own: OpenSessionInput['integrity']): Promise<string> {
+  const [p] = await tx<{ integrity: string }[]>`SELECT integrity FROM sessions WHERE id = ${parentId}`;
+  const rank = { untrusted: 0, system: 1, owner: 2 } as Record<string, number>;
+  const a = p?.integrity ?? 'untrusted', b = own ?? 'untrusted';
+  return (rank[a] ?? 0) <= (rank[b] ?? 0) ? a : b;
 }
 
 /** Resolves a presented session token (MCP tools, consult replies) to its session id, or null. */
@@ -189,6 +214,20 @@ export interface ProposeInput {
    * proposal for the same case revision is treated as a crash re-run and returns the existing card (dedup_key).
    */
   supersedes?: string | null;
+  /**
+   * The ContentSpec a reply was written from, and what else it may draw on (D-38, issue #24). The gate checks every
+   * `chat.send` text against it (no new dates, numbers, URLs, mentions, people or commitments) and requires the
+   * bundle's `commitment.record` members to be exactly the spec's commitments.
+   */
+  content?: ProposeContent | null;
+}
+
+export interface ProposeContent {
+  spec: ContentSpec;
+  thread: readonly { text: string; author?: string | null }[];
+  people?: readonly string[];
+  recipient?: string | null;
+  dates?: readonly string[];
 }
 
 export type ProposeResult =
@@ -238,6 +277,14 @@ export async function propose(sql: Sql, deps: GateDeps, input: ProposeInput): Pr
       await audit(tx, { actor: 'gate', event: 'proposal.denied', sessionId: session.id, ref: input.caseId,
         payload: { denied: denied.map((d) => `${d.seq}:${d.reason}`) } });
       return { ok: false, reason: 'denied', denied };
+    }
+
+    // Writer containment at the sink (D-38 b): deterministic, whatever the runner did.
+    const contained = containmentCheck(deps, input);
+    if (contained !== null) {
+      await audit(tx, { actor: 'gate', event: 'proposal.denied', sessionId: session.id, ref: input.caseId,
+        payload: { denied: [contained.reason], ...(contained.flags ? { flags: contained.flags } : {}) } });
+      return { ok: false, reason: contained.reason, denied: [{ seq: contained.seq, reason: contained.reason }] };
     }
 
     let caseRow: { revision: number; respond_by: Date | null; thread_key: string } | undefined;
@@ -300,18 +347,61 @@ export async function propose(sql: Sql, deps: GateDeps, input: ProposeInput): Pr
       return { ok: true, proposalId: existing.id, deduped: true, decision, cardText: existing.card_text };
     }
 
+    const insertedMembers: { actionId: string; type: string; params: JsonObject }[] = [];
     for (const m of members) {
-      await tx`
+      const [row] = await tx<{ id: string }[]>`
         INSERT INTO actions (proposal_id, session_id, type, type_version, tier, params, derived, domain, policy_rev, seq,
                              action_hash, decision, decision_trace, status)
         VALUES (${proposalId}, ${session.id}, ${m.spec.type}, ${m.spec.version}, ${m.spec.tier}, ${tx.json(m.params)},
                 ${tx.json(m.derived as unknown as JsonValue)}, ${session.domain}, ${policyRev}, ${m.seq}, ${m.hash},
-                ${m.evaluated.kind}, ${tx.json(m.evaluated.trace as unknown as JsonValue)}, 'awaiting_approval')`;
+                ${m.evaluated.kind}, ${tx.json(m.evaluated.trace as unknown as JsonValue)}, 'awaiting_approval')
+        RETURNING id`;
+      if (!row) throw new Error('action insert failed');
+      insertedMembers.push({ actionId: row.id, type: m.spec.type, params: m.params });
     }
+    if (input.content) {
+      const spec = input.content.spec as unknown as JsonValue;
+      await tx`
+        INSERT INTO content_specs (proposal_id, session_id, case_id, spec, spec_hash, allowance)
+        VALUES (${proposalId}, ${session.id}, ${input.caseId}, ${tx.json(spec)}, ${sha256(canonicalJson(spec))},
+                ${tx.json({ thread: input.content.thread.map((m) => ({ text: m.text, author: m.author ?? null })),
+                  people: [...(input.content.people ?? [])], recipient: input.content.recipient ?? null,
+                  dates: [...(input.content.dates ?? [])] })})`;
+    }
+    // Bound claims (D-58): computed here from the commitment.record members, never listed by the agent. The card
+    // already renders each of those members as its own line, so rendered_hash covers them.
+    await bindCommitments(tx, { proposalId, sessionId: session.id, caseId: input.caseId, members: insertedMembers });
     await audit(tx, { actor: 'gate', event: 'proposal.create', sessionId: session.id, ref: proposalId,
       payload: { bundle_hash: bundle.toString('hex'), actions: members.length, decision, tier: maxTier } });
     return { ok: true, proposalId, deduped: false, decision, cardText };
   });
+}
+
+/**
+ * D-38 call site (b): every `chat.send` text passes containment against the spec ∪ thread, and the bundle's
+ * commitment.record members are exactly the spec's commitments (same texts, each once). Returns the refusal, or null.
+ */
+function containmentCheck(deps: GateDeps, input: ProposeInput): { seq: number; reason: string; flags?: string } | null {
+  const sends = input.actions.flatMap((a, seq) => (a.type === 'chat.send' ? [{ seq, a }] : []));
+  const c = input.content ?? null;
+  if (c === null) {
+    const first = sends[0];
+    return deps.containment === 'require' && first ? { seq: first.seq, reason: 'containment:no_content_spec' } : null;
+  }
+  for (const { seq, a } of sends) {
+    const text = (a.params as { text?: unknown } | null)?.text;
+    if (typeof text !== 'string') continue; // the schema check denies it
+    const flags = checkSinkText(text, { spec: c.spec, thread: c.thread, ...(c.people ? { people: c.people } : {}),
+      ...(c.recipient !== undefined ? { recipient: c.recipient } : {}), ...(c.dates ? { dates: c.dates } : {}) });
+    if (flags.length > 0) return { seq, reason: 'containment:text', flags: formatFlags(flags) };
+  }
+  const want = c.spec.commitments.map((k) => k.what).sort();
+  const records = input.actions.flatMap((a, seq) => (a.type === 'commitment.record' ? [{ seq, text: String((a.params as { text?: unknown }).text) }] : []));
+  const got = records.map((r) => r.text).sort();
+  if (want.length !== got.length || want.some((w, i) => w !== got[i])) {
+    return { seq: records[0]?.seq ?? 0, reason: 'containment:commitments_not_in_spec' };
+  }
+  return null;
 }
 
 // ─────────────────────────────── card ───────────────────────────────
@@ -732,7 +822,7 @@ async function executeInClaim(tx: TxSql, spec: ActionSpec, action: ActionRow, id
   let outcome: ExecOutcome;
   let result: JsonValue = null;
   try {
-    const r = await tx.savepoint((sp) => spec.execute(params, { sql: sp, idemKey: idem, domain: action.domain })) as ExecuteResult;
+    const r = await tx.savepoint((sp) => spec.execute(params, { sql: sp, idemKey: idem, domain: action.domain, actionId: action.id })) as ExecuteResult;
     crashPoint('gate.outbox.after_execute');
     outcome = { actionId: action.id, status: 'succeeded', externalRef: r.externalRef };
     result = r.result;

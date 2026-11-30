@@ -1,17 +1,23 @@
 // Read-only memory tools served by the gate to harness sessions (`memory_search`, `memory_get`; ORGANIZATION.md
-// §4.2 Project Lead row). M0: full-text search over `events.tsv` in the session's domain, top 10. The grant model of
-// §8.7 (project compartments) and the hybrid retrieval of §8.6 come with the memory work (M2); under D-113 the
-// domain filter is about relevance, not confidentiality. Nothing here writes.
+// §4.2 Project Lead row; MEMORY.md §8.6). M2: full-text search over the session domain's events and current claims,
+// ranked by `ts_rank × status boost × recency decay` (§8.6 MVP step 3), top 10. Under D-113 the domain filter is
+// about relevance, not confidentiality. Nothing here writes.
 
 import type { Db } from '../core/db.js';
 
 export interface MemoryHit {
+  /** `event` (a recorded message) or `claim` (a belief with provenance and status). */
+  type: 'event' | 'claim';
   id: string;
   occurred_at: string;
   source: string;
   thread_key: string | null;
   author: string | null;
   snippet: string;
+  /** Claims only: kind, epistemic status and computed origin (§5.3: epistemics are rendered). */
+  kind?: string;
+  status?: string;
+  origin?: string;
 }
 
 export interface MemoryEvent extends MemoryHit {
@@ -21,38 +27,89 @@ export interface MemoryEvent extends MemoryHit {
   text: string;
 }
 
+export interface MemoryClaim {
+  type: 'claim';
+  id: string;
+  kind: string;
+  status: string;
+  origin: string;
+  clean_chain: boolean;
+  text: string;
+  author: string;
+  recorded_at: string;
+  valid_from: string;
+  attrs: Record<string, unknown>;
+  evidence: { event_id: string | null; message_id: string | null; doc_path: string | null; quote: string | null; origin: string }[];
+}
+
 export const MEMORY_SEARCH_MAX = 10;
 const SNIPPET_CHARS = 280;
 const TEXT_MAX_CHARS = 8000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** Events carry no epistemic status; they rank like an `observed` claim [ASSUMPTION: 0.9]. */
+const EVENT_BOOST = 0.9;
 
 /**
- * Top matches for a free-text query: any of its words (OR; hyphenated words stay phrases), ranked by `ts_rank`,
- * newest first on ties. Simple config, unaccented. AND semantics missed relevant messages in S05: agents write
- * several-word queries, and one absent word dropped the hit.
+ * Top matches for a free-text query: any of its words (OR; hyphenated words stay phrases), simple config,
+ * unaccented, over events and current claims (`rejected`, `superseded` and `retracted` ones are history, not
+ * belief). Score = ts_rank × status boost (confirmed 1.0, observed 0.9, inferred 0.6, proposed 0.5) × a 30-day
+ * half-life recency decay (none for decisions, preferences and directives). AND semantics missed relevant messages
+ * in S05: agents write several-word queries, and one absent word dropped the hit.
  */
 export async function memorySearch(sql: Db, scope: { domain: string }, query: string, limit = MEMORY_SEARCH_MAX): Promise<MemoryHit[]> {
   const q = query.trim();
   if (q.length === 0 || q.length > 500) throw new RangeError('query must be 1–500 characters');
   const n = Math.max(1, Math.min(MEMORY_SEARCH_MAX, Math.floor(limit)));
-  return sql<MemoryHit[]>`
-    SELECT e.id::text, to_char(e.occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS occurred_at,
-           e.source_id AS source, e.thread_key, a.name AS author, left(coalesce(e.text, ''), ${SNIPPET_CHARS}) AS snippet
-    FROM events e LEFT JOIN entities a ON a.id = e.author_id,
-         (SELECT replace(plainto_tsquery('simple', unaccent_imm(${q}))::text, ' & ', ' | ')::tsquery AS tq) q
-    WHERE e.domain = ${scope.domain} AND e.erased_at IS NULL AND e.tsv @@ q.tq
-    ORDER BY ts_rank(e.tsv, q.tq) DESC, e.occurred_at DESC
-    LIMIT ${n}`;
+  const rows = await sql<(MemoryHit & { score: number; kind: string | null; status: string | null; origin: string | null })[]>`
+    WITH q AS (SELECT replace(plainto_tsquery('simple', unaccent_imm(${q}))::text, ' & ', ' | ')::tsquery AS tq),
+    hits AS (
+      SELECT 'event' AS type, e.id, e.occurred_at AS at, e.source_id AS source, e.thread_key, a.name AS author,
+             left(coalesce(e.text, ''), ${SNIPPET_CHARS}) AS snippet, NULL::text AS kind, NULL::text AS status,
+             NULL::text AS origin,
+             ts_rank(e.tsv, q.tq) * ${EVENT_BOOST}
+               * power(0.5, greatest(extract(epoch FROM now() - e.occurred_at), 0) / (30 * 86400.0)) AS score
+      FROM events e LEFT JOIN entities a ON a.id = e.author_id, q
+      WHERE e.domain = ${scope.domain} AND e.erased_at IS NULL AND e.tsv @@ q.tq
+      UNION ALL
+      SELECT 'claim', c.id, lower(c.recorded), 'memory', NULL, c.author, left(c.text, ${SNIPPET_CHARS}), c.kind, c.status,
+             c.origin,
+             ts_rank(c.tsv, q.tq)
+               * CASE c.status WHEN 'confirmed' THEN 1.0 WHEN 'observed' THEN 0.9 WHEN 'inferred' THEN 0.6 ELSE 0.5 END
+               * CASE WHEN c.kind IN ('decision', 'preference', 'directive') THEN 1.0
+                      ELSE power(0.5, greatest(extract(epoch FROM now() - lower(c.recorded)), 0) / (30 * 86400.0)) END
+      FROM claims c, q
+      WHERE c.domain = ${scope.domain} AND upper_inf(c.recorded)
+        AND c.status IN ('observed', 'inferred', 'proposed', 'confirmed') AND c.tsv @@ q.tq
+    )
+    SELECT type, id::text, to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS occurred_at, source, thread_key,
+           author, snippet, kind, status, origin, score
+    FROM hits ORDER BY score DESC, at DESC LIMIT ${n}`;
+  return rows.map(({ score: _s, kind, status, origin, ...h }) => (h.type === 'claim'
+    ? { ...h, kind: kind ?? '', status: status ?? '', origin: origin ?? '' } : h));
 }
 
 /** One event by id, in the session's domain; null when absent, erased or out of scope. */
 export async function memoryGet(sql: Db, scope: { domain: string }, id: string): Promise<MemoryEvent | null> {
   if (!UUID_RE.test(id)) return null;
   const [row] = await sql<MemoryEvent[]>`
-    SELECT e.id::text, to_char(e.occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS occurred_at,
+    SELECT 'event' AS type, e.id::text, to_char(e.occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS occurred_at,
            e.source_id AS source, e.thread_key, a.name AS author, left(coalesce(e.text, ''), ${SNIPPET_CHARS}) AS snippet,
            e.direction, e.integrity, e.permalink, left(coalesce(e.text, ''), ${TEXT_MAX_CHARS}) AS text
     FROM events e LEFT JOIN entities a ON a.id = e.author_id
     WHERE e.id = ${id} AND e.domain = ${scope.domain} AND e.erased_at IS NULL`;
   return row ?? null;
+}
+
+/** One claim by id, with its evidence (any version of the lineage, so a superseded citation still resolves). */
+export async function memoryGetClaim(sql: Db, scope: { domain: string }, id: string): Promise<MemoryClaim | null> {
+  if (!UUID_RE.test(id)) return null;
+  const [c] = await sql<Omit<MemoryClaim, 'evidence' | 'type'>[]>`
+    SELECT id::text, kind, status, origin, clean_chain, text, author, attrs,
+           to_char(lower(recorded) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS recorded_at,
+           to_char(lower(valid) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS valid_from
+    FROM claims WHERE id = ${id} AND domain = ${scope.domain}`;
+  if (!c) return null;
+  const evidence = await sql<MemoryClaim['evidence']>`
+    SELECT event_id::text, message_id::text, doc_path, quote, origin FROM claim_evidence WHERE claim_id = ${id}`;
+  return { type: 'claim', ...c, evidence: [...evidence] };
 }

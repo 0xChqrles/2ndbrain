@@ -56,7 +56,7 @@ interface Part {
   bold?: boolean;
 }
 
-const SCHEME_RE = /([a-z][a-z0-9+.-]{0,30}):\/\//gi;
+const SCHEME_RE = /(?<![\p{L}\p{N}+.-])(https?|ftp)\[:\]\/\//giu;
 const DOMAIN_RE = /(?:[\p{L}\p{N}](?:[\p{L}\p{N}-]{0,61}[\p{L}\p{N}])?\.)+\p{L}[\p{L}\p{N}-]{0,61}[\p{L}\p{N}]/giu;
 /** IPv4-like runs: four or more dotted numbers (`10.0.0.1`, and run-ons such as `10.0.0.110.0.0.1`). */
 const IPV4_RE = /\d+(?:\.\d+){3,}/g;
@@ -90,22 +90,12 @@ function defangPlain(tok: string): Part[] {
 }
 
 function defangToken(raw: string): Part[] {
-  const tok = raw.replace(AT_RE, '[@]');
-  const schemes = [...tok.matchAll(SCHEME_RE)];
-  if (schemes.length === 0) return defangPlain(tok);
-  const first = schemes[0]?.index ?? 0;
-  const parts: Part[] = first > 0 ? defangPlain(tok.slice(0, first)) : [];
-  schemes.forEach((m, i) => {
-    const start = (m.index ?? 0) + m[0].length;
-    const seg = tok.slice(start, schemes[i + 1]?.index ?? tok.length);
-    const cut = seg.search(/[/?#]/);
-    const host = cut < 0 ? seg : seg.slice(0, cut);
-    const rest = cut < 0 ? '' : seg.slice(cut);
-    parts.push({ text: defangScheme(m[1] ?? '') });
-    if (host !== '') parts.push({ text: dots(host), bold: true });
-    if (rest !== '') parts.push({ text: dots(rest) });
-  });
-  return parts;
+  // One string, three passes, so no pass can split what another one needs to see: every `://` is broken first,
+  // well-known schemes are then written back in the familiar `hxxps://` form, then IPs and domains are defanged.
+  let s = raw.replace(AT_RE, '[@]');
+  s = s.replaceAll('://', '[:]//');
+  s = s.replace(SCHEME_RE, (_m, scheme: string) => defangScheme(scheme));
+  return defangPlain(s);
 }
 
 /** Defangs every link-like token in `text` (see the header). Whitespace and everything else is kept as is. */

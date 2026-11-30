@@ -89,6 +89,32 @@ export class SseUsageParser {
   }
 }
 
+/** Gemini `usageMetadata` (generateContent). `candidates` excludes thinking; `cached` is part of `prompt`. */
+export interface GoogleUsage {
+  prompt_tokens: number;
+  candidates_tokens: number;
+  thoughts_tokens: number;
+  cached_tokens: number;
+  total_tokens: number;
+}
+
+export function readGoogleUsage(raw: unknown): GoogleUsage {
+  const u = (raw ?? {}) as Record<string, unknown>;
+  return {
+    prompt_tokens: n(u['promptTokenCount']),
+    candidates_tokens: n(u['candidatesTokenCount']),
+    thoughts_tokens: n(u['thoughtsTokenCount']),
+    cached_tokens: n(u['cachedContentTokenCount']),
+    total_tokens: n(u['totalTokenCount']),
+  };
+}
+
+/** Ledger units for a Gemini call, weighted like the Anthropic ones: cached prompt tokens count 0.1 [ASSUMPTION]. */
+export function googleWeightedTokens(u: GoogleUsage): number {
+  const cached = Math.min(u.cached_tokens, u.prompt_tokens);
+  return Math.ceil(u.prompt_tokens - cached + 0.1 * cached + u.candidates_tokens + u.thoughts_tokens);
+}
+
 export interface PlanWindow {
   window: string; // '5h' | '7d' | 'overall' | ...
   status: string | null;

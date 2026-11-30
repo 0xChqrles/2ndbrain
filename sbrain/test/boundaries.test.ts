@@ -103,6 +103,15 @@ describe('dependency boundaries', () => {
     const { files } = importClosure(entriesFor('runner'), { followDynamic: true });
     expect(rel(SRC, files).filter((f) => /core\/(db|migrate)\.ts$/.test(f))).toEqual([]);
   });
+
+  it('the runner reaches no credential loader, gate, proxy or orch code but orch\'s port interfaces', () => {
+    const { files } = importClosure(entriesFor('runner'), { followDynamic: true });
+    const reached = rel(SRC, files);
+    expect(reached.filter((f) => /^(gate|llmproxy|orch|cockpit|conn|harness|halt)\/|core\/config\.ts$/.test(f))).toEqual(['orch/ports.ts']);
+    // ports.ts is interfaces only: everything it imports is type-only.
+    const src = readFileSync(join(SRC, 'orch/ports.ts'), 'utf8');
+    expect(src.match(/^import (?!type ).*$/gm) ?? []).toEqual([]);
+  });
 });
 
 describe('import scanner (self-test)', () => {

@@ -35,7 +35,7 @@ const result = (structured, extra = {}) => ({
   ...extra,
 });
 
-const good = JSON.parse(process.env.FAKE_CLAUDE_OUTPUT ?? '{"text":"hello"}');
+const good = JSON.parse(process.env.FAKE_CLAUDE_OUTPUT ?? '{"v":1,"text":"hello"}');
 
 if (mode === 'hang') {
   setInterval(() => {}, 1000);

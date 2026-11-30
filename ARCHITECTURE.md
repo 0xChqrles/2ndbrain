@@ -568,10 +568,6 @@ const QReading = z.object({
 });
 ```
 
-  M0 builds a subset of this schema, `QReadOutput` in `sbrain/src/core/protocol.ts` (D-TBD-runner-1). It has no
-  `project` or `people` enums, no `project_confidence`, `explicitness`, `open_questions`, `claimed_urgency` or
-  `gist`, and `side: me|them` replaces `who` and `to_owner`. The missing fields arrive with the code that uses them.
-
 - **Implicit requests (D-63, brief "explicit and implicit requests").** An implicit ask is one with no direct imperative or question to the owner: "would be great if someone could look at the flaky test", "still blocked on the API review", an @mention with no question mark. Its `quote` must be a *supporting* span (the triggering sentence), not a span that states the ask. The final `addressee ∈ {owner, owner_likely, group, other}` is computed by **code**: `owner` if the hint says so and the owner is a direct recipient or mentioned; `owner_likely` if the owner is the owner of the project or component in the entity directory, or the only stakeholder able to answer, or was mentioned; else the hint. Implicit or `owner_likely` asks route to `brief` by default, never to `decide`.
 - **Resolve** (deterministic):
   - **Quote check.** Every extracted item's `quote` must be a substring of the event text after normalization; otherwise the item is dropped and the drop is counted in eval telemetry.

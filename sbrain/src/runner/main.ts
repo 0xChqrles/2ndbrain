@@ -2,7 +2,8 @@
 // reaches models only through the metering proxy. Orch uses the library (src/runner/index.ts); this entrypoint is
 // the dev command that runs one step by hand and records cassettes:
 //
-//   sbrain runner step <qreader|cos|writer|draft> --input <file.json> [--record <dir> | --replay <dir>]
+//   sbrain runner step <qreader|cos|draft> --input <file.json> [--record <dir> | --replay <dir>]
+// Inputs: qreader {event, candidates} (orch QReadEvent, QReadCandidates); cos: orch CosCaseInput; draft: DraftRequest.
 //
 // Env: SBRAIN_LLMPROXY_URL (default http://127.0.0.1:8790), SBRAIN_SESSION_TOKEN (a gate session token),
 // CLAUDE_CODE_OAUTH_TOKEN (passed to the `claude` child only), SBRAIN_CLAUDE_BIN (default `claude`).
@@ -16,9 +17,10 @@ import { createClaudeCliEngine } from './claude-cli.js';
 import { StepError, type StepEngine } from './engine.js';
 import { createGeminiEngine } from './gemini.js';
 import { createRoutedEngine } from './routes.js';
-import { cosCaseStep, type CosCaseInput } from './steps/cos.js';
-import { qreaderStep, type QReadInput } from './steps/qreader.js';
-import { draftMessage, writerStep, type DraftRequest, type WriterInput } from './steps/writer.js';
+import type { CosCaseInput, QReadCandidates, QReadEvent } from '../orch/ports.js';
+import { cosCaseStep } from './steps/cos.js';
+import { qreaderStep } from './steps/qreader.js';
+import { draftMessage, type DraftRequest } from './steps/writer.js';
 
 const log = createLogger('runner');
 
@@ -40,7 +42,7 @@ export const main: EntryMain = async (argv) => {
   const [cmd, agent] = argv;
   const inputPath = flag(argv, '--input');
   if (cmd !== 'step' || !agent || !inputPath) {
-    log.error('usage: sbrain runner step <qreader|cos|writer|draft> --input <file.json> [--record <dir> | --replay <dir>]');
+    log.error('usage: sbrain runner step <qreader|cos|draft> --input <file.json> [--record <dir> | --replay <dir>]');
     return 2;
   }
   const record = flag(argv, '--record');
@@ -56,9 +58,10 @@ export const main: EntryMain = async (argv) => {
   const input: unknown = JSON.parse(readFileSync(inputPath, 'utf8'));
   try {
     let out: unknown;
-    if (agent === 'qreader') out = await engine.run(qreaderStep(input as QReadInput), auth);
-    else if (agent === 'cos') out = await engine.run(cosCaseStep(input as CosCaseInput), auth);
-    else if (agent === 'writer') out = await engine.run(writerStep(input as WriterInput), auth);
+    if (agent === 'qreader') {
+      const q = input as { event: QReadEvent; candidates: QReadCandidates };
+      out = await engine.run(qreaderStep(q.event, q.candidates), auth);
+    } else if (agent === 'cos') out = await engine.run(cosCaseStep(input as CosCaseInput), auth);
     else if (agent === 'draft') out = await draftMessage(engine, input as DraftRequest, auth);
     else {
       log.error('unknown step', { agent });

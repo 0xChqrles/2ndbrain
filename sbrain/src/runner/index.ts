@@ -11,6 +11,10 @@ export { createGeminiEngine, type GeminiOptions } from './gemini.js';
 export { createCassetteEngine, stepKey, type CassetteEntry, type CassetteOptions } from './cassette.js';
 export { createFakeEngine, type FakeCall, type FakeEngine, type FakeHandler } from './fake.js';
 export { loadCharter, DEFAULT_SYSTEM_DIR } from './charters.js';
-export { qreaderStep, quoteCheck, type QReadInput } from './steps/qreader.js';
-export { cosCaseStep, type CosCaseInput } from './steps/cos.js';
-export { checkDraft, dateLabels, draftMessage, writerStep, type DraftRequest, type DraftResult, type StyleHints, type WriterInput } from './steps/writer.js';
+export { createStepPorts, type StepPorts, type StepPortsOptions } from './ports.js';
+export { qreaderStep, qreadSchema } from './steps/qreader.js';
+export { cosCaseStep } from './steps/cos.js';
+export {
+  checkDraft, draftMessage, writeChecked, writerStep,
+  type CheckedDraft, type DraftRequest, type DraftResult, type StyleHints, type WriterStepInput,
+} from './steps/writer.js';

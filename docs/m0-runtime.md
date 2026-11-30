@@ -123,13 +123,15 @@ As built (D-TBD-runner-1 to -3), imported from `src/runner/index.ts`:
   is the live engine; `createCassetteEngine({ dir, mode: 'replay' | 'record' | 'update', inner? })` wraps it.
   Routes and exact model ids are in `src/runner/routes.ts` (`qreader` Haiku 5.5, `cos` Sonnet 5.5, `writer`
   `gemini-3.5-flash` with `-lite` as the transient fallback).
-- Steps: `qreaderStep(QReadInput) → QReadOutput` (plus `quoteCheck`, the resolve step's quote filter),
-  `cosCaseStep(CosCaseInput) → CosCaseOutput` (`content_spec`, `plain_draft`, `issue`, `rationale`) and
-  `draftMessage(engine, { spec, plainDraft, style, threadExcerpt }, auth) → DraftResult` (Writer, draft check, one
-  retry, CoS plain draft; `ok: false` means even the fallback failed the check). Schemas in `src/core/protocol.ts`.
-- `StepError.code`: `invalid_output`, `timeout`, `killed`, `halted`, `upstream` (with `status`), `cassette_miss`,
-  `input_too_large`, `engine`. `isStop(e)` is true for `halted`, `killed` and `cassette_miss`: stop the job, don't
-  degrade.
+- **Orch's ports:** `createStepPorts(engine, { systemDir?, style? }) → { qreader: QReader, cos: CosStep, writer:
+  WriterStep }` (`src/runner/ports.ts`) is what `serve` passes as orch's `steps`. The Writer adapter runs the draft
+  check (commitment lexicon, weekday names) with one retry and throws `draft_rejected` when the second draft is
+  still flagged; orch then uses `content_spec.plain_draft`. Schemas are orch's, in `src/core/protocol.ts`.
+- Lower level: `qreaderStep(event, candidates)`, `cosCaseStep(input)`, `writeChecked(engine, { spec, thread,
+  style? }, auth)` and `draftMessage(...)` (the same plus the plain-draft fallback, for the CLI and tests).
+- `StepError.code`: `invalid_output`, `draft_rejected`, `timeout`, `killed`, `halted`, `upstream` (with `status`),
+  `cassette_miss`, `input_too_large`, `engine`. `isStop(e)` is true for `halted`, `killed` and `cassette_miss`:
+  stop the job, don't degrade.
 - Google route: `POST <proxy>/google/v1beta/models/<gemini model>:generateContent` with `x-sbrain-session`.
 - Main-flow cassettes: `fixtures/synthetic/cassettes/steps/`, inputs in `fixtures/synthetic/steps/main-flow.json`,
   chain and recording command in `sbrain/test/runner.mainflow.test.ts`.

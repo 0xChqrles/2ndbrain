@@ -1,41 +1,28 @@
-// Step `qreader` (ROADMAP.md §15.1 step 3; ARCHITECTURE.md §7.6): classify one inbound item and extract asks,
-// commitments and decisions with verbatim quotes and deadline text. Haiku, tool-less.
+// Step `qreader` (ROADMAP.md §15.1 step 3; ARCHITECTURE.md §7.6): classify one inbound item and extract asks and
+// commitments with verbatim quotes and deadline text. Haiku, tool-less. Input and output are orch's
+// (src/orch/ports.ts `QReader`, src/core/protocol.ts `QReadOutput`); orch's resolve step checks the quotes,
+// the candidate ids and the deadlines.
 
+import { z } from 'zod';
 import { QReadOutput } from '../../core/protocol.js';
-import { normalizeText } from '../../core/lexicon.js';
+import type { QReadCandidates, QReadEvent } from '../../orch/ports.js';
 import type { StepSpec } from '../engine.js';
 import { loadCharter } from '../charters.js';
 
-export interface QReadInput {
-  /** Who "the owner" is in this item: their entity id and the names they go by. */
-  owner: { id: string; names: string[] };
-  event: {
-    channel: string;
-    sender: string; // entity id or display name; `owner` when the owner wrote it
-    occurred_at: string; // ISO 8601, for the model's sense of "today"/"tomorrow" (it never resolves dates)
-    text: string;
-  };
-  /** Up to a few earlier messages of the thread, oldest first, for context only. */
-  thread?: { sender: string; text: string }[];
-}
-
-export function qreaderStep(input: QReadInput, system: string = loadCharter('qreader')): StepSpec<QReadOutput> {
-  return { agent: 'qreader', route: 'qreader', system, input, output: QReadOutput };
-}
-
 /**
- * The resolve step's quote check (§7.6): keeps only the items whose `quote` is a substring of the item text after
- * normalization (case, whitespace, curly quotes). Returns the filtered reading and how many items were dropped.
+ * `QReadOutput` with `project` and `people` constrained to the candidate ids, like `qreadSchemaFor` in
+ * core/protocol.ts, except that an empty candidate list becomes `null` / an empty array instead of `z.never()`,
+ * which has no JSON Schema form a model can satisfy.
  */
-export function quoteCheck(reading: QReadOutput, text: string): { reading: QReadOutput; dropped: number } {
-  const hay = normalizeText(text);
-  const ok = (q: { quote: string }): boolean => {
-    const needle = normalizeText(q.quote).replace(/^["']|["']$/g, '');
-    return needle.length > 0 && hay.includes(needle);
-  };
-  const asks = reading.asks.filter(ok);
-  const commitments = reading.commitments.filter(ok);
-  const decisions = reading.decisions.filter(ok);
-  const dropped = reading.asks.length - asks.length + reading.commitments.length - commitments.length + reading.decisions.length - decisions.length;
-  return { reading: { ...reading, asks, commitments, decisions }, dropped };
+export function qreadSchema(c: QReadCandidates): z.ZodType<QReadOutput> {
+  const projects = c.projects.map((p) => p.id);
+  const people = c.people.map((p) => p.id);
+  return QReadOutput.extend({
+    project: projects.length > 0 ? z.enum(projects as [string, ...string[]]).nullable() : z.null(),
+    people: people.length > 0 ? z.array(z.enum(people as [string, ...string[]])).max(20) : z.array(z.string()).max(0),
+  }) as unknown as z.ZodType<QReadOutput>;
+}
+
+export function qreaderStep(event: QReadEvent, candidates: QReadCandidates, system: string = loadCharter('qreader')): StepSpec<QReadOutput> {
+  return { agent: 'qreader', route: 'qreader', system, input: { event, candidates }, output: qreadSchema(candidates) };
 }

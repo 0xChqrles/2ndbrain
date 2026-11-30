@@ -11,7 +11,8 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { killAll, liveCount } from '../src/core/children.js';
-import { ContentSpec, DraftOutput, QReadOutput } from '../src/core/protocol.js';
+import { CosCaseOutput, type ContentSpec } from '../src/core/protocol.js';
+import type { QReadCandidates, QReadEvent, ThreadMessage } from '../src/orch/ports.js';
 import { createCassetteEngine, stepKey } from '../src/runner/cassette.js';
 import { charterText, loadCharter } from '../src/runner/charters.js';
 import { claudeArgs, createClaudeCliEngine, parseClaudeResult } from '../src/runner/claude-cli.js';
@@ -19,24 +20,50 @@ import { isStop, outputJsonSchema, StepError, type StepSpec } from '../src/runne
 import { createFakeEngine } from '../src/runner/fake.js';
 import { createGeminiEngine } from '../src/runner/gemini.js';
 import { createRoutedEngine } from '../src/runner/routes.js';
-import { quoteCheck } from '../src/runner/steps/qreader.js';
-import { dateLabels, draftMessage, type DraftRequest } from '../src/runner/steps/writer.js';
+import { createStepPorts } from '../src/runner/ports.js';
+import { qreaderStep } from '../src/runner/steps/qreader.js';
+import { draftMessage, type DraftRequest } from '../src/runner/steps/writer.js';
 
 const FAKE_CLAUDE = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
 const AUTH = { sessionToken: 'tok_' + 'a'.repeat(39) };
 const tmp = mkdtempSync(join(tmpdir(), 'sbrain-runner-test-'));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
 
+/** A small output schema for engine-level tests. */
+const TextOut = z.object({ text: z.string().min(1).max(2000) });
 const spec = (over: Partial<StepSpec<{ text: string }>> = {}): StepSpec<{ text: string }> =>
-  ({ agent: 'writer', route: 'qreader', system: 'Be brief.', input: { x: 1 }, output: DraftOutput, ...over });
+  ({ agent: 'writer', route: 'qreader', system: 'Be brief.', input: { x: 1 }, output: TextOut, ...over });
+
+const CANDIDATES: QReadCandidates = {
+  projects: [{ id: 'runtime', name: 'runtime', description: null }],
+  people: [{ id: 'alex', name: 'Alex', role: 'PM' }, { id: 'sam', name: 'Sam', role: null }],
+};
+const EVENT: QReadEvent = {
+  eventId: 'e1', sourceId: 'sim', occurredAt: '2026-12-01T09:02:00.000Z', conversation: { key: 'sim:runtime', type: 'channel', title: 'runtime' },
+  author: { personId: 'alex', name: 'Alex', status: 'active' }, direction: 'in', text: 'Could we support it by Friday?', mentionsOwner: false,
+  badges: [], forwarded: null, attachments: [], thread: [],
+};
+const READING = {
+  v: 1, kind: 'request', topic: 'technical', project: 'runtime', project_confidence: 0.9, people: ['alex'],
+  asks: [{ text: 'support it', quote: 'Could we support it by Friday?', explicitness: 'explicit', addressee_hint: 'owner', due_text: 'by Friday' }],
+  commitments: [], claimed_urgency: 'none', gist: 'Alex asks for the strategy by Friday',
+};
 
 describe('schemas and prompts', () => {
-  it('sends a JSON Schema without $schema, with every field required', () => {
-    const js = outputJsonSchema(QReadOutput);
-    expect(js['$schema']).toBeUndefined();
-    expect(js['required']).toEqual(['kind', 'topic', 'asks', 'commitments', 'decisions']);
-    const cs = outputJsonSchema(ContentSpec) as { required: string[] };
-    expect(cs.required).toContain('ask_lead');
+  it('sends a JSON Schema without $schema, with the Q-reader ids constrained to the candidates', () => {
+    const s = qreaderStep(EVENT, CANDIDATES, 'sys');
+    const js = outputJsonSchema(s.output) as { $schema?: unknown; properties: Record<string, unknown> };
+    expect(js.$schema).toBeUndefined();
+    expect(JSON.stringify(js.properties['project'])).toContain('"enum":["runtime"]');
+    expect(JSON.stringify(js.properties['people'])).toContain('"enum":["alex","sam"]');
+    expect(s.output.safeParse(READING).success).toBe(true);
+    expect(s.output.safeParse({ ...READING, project: 'other' }).success).toBe(false);
+    expect(s.output.safeParse({ ...READING, people: ['bob'] }).success).toBe(false);
+    // No candidates: null and an empty list, never a `not: {}` schema the model cannot satisfy.
+    const empty = qreaderStep(EVENT, { projects: [], people: [] }, 'sys');
+    expect(JSON.stringify(outputJsonSchema(empty.output))).not.toContain('"not"');
+    expect(empty.output.safeParse({ ...READING, project: null, people: [] }).success).toBe(true);
+    expect(s.input).toEqual({ event: EVENT, candidates: CANDIDATES });
   });
 
   it('loads the charters without frontmatter, comments or TODOs', () => {
@@ -98,7 +125,7 @@ describe('claude-cli engine', () => {
       delete process.env['ANTHROPIC_API_KEY'];
     }
     const rec = lastRecord();
-    expect(rec.argv.slice(2)).toEqual(['--tools', '', '--json-schema', JSON.stringify(outputJsonSchema(DraftOutput)), '--output-format', 'json',
+    expect(rec.argv.slice(2)).toEqual(['--tools', '', '--json-schema', JSON.stringify(outputJsonSchema(TextOut)), '--output-format', 'json',
       '--setting-sources', '', '--strict-mcp-config', '--no-session-persistence', '--model', 'claude-haiku-5-5', '--system-prompt', 'Be brief.']);
     expect(rec.argv[0]).toBe('-p');
     expect(rec.argv[1]).toContain('"x": 1');
@@ -193,7 +220,7 @@ describe('gemini engine', () => {
     expect(seen[0]?.headers['x-sbrain-session']).toBe(AUTH.sessionToken);
     expect(seen[0]?.headers['x-goog-api-key']).toBeUndefined();
     expect(seen[0]?.body).toMatchObject({ systemInstruction: { parts: [{ text: 'Be brief.' }] },
-      generationConfig: { responseMimeType: 'application/json', responseJsonSchema: outputJsonSchema(DraftOutput) } });
+      generationConfig: { responseMimeType: 'application/json', responseJsonSchema: outputJsonSchema(TextOut) } });
   });
 
   it('retries a truncated or non-JSON answer once; relays refusals as upstream errors', async () => {
@@ -268,73 +295,44 @@ describe('cassette engine', () => {
   });
 });
 
-describe('qreader quote check', () => {
-  it('drops items whose quote is not in the text, tolerating case, spacing and curly quotes', () => {
-    const text = 'Could we support the new  scheduling strategy by Friday? Need it for the demo.';
-    const reading: QReadOutput = {
-      kind: 'request', topic: 'technical',
-      asks: [
-        { text: 'support strategy', quote: 'could we support the new scheduling strategy by Friday?', addressee_hint: 'owner', due_text: 'by Friday' },
-        { text: 'invented', quote: 'please also update the docs', addressee_hint: 'owner', due_text: null },
-      ],
-      commitments: [], decisions: [{ text: 'x', quote: '“Need it for the demo.”' }],
-    };
-    const { reading: kept, dropped } = quoteCheck(reading, text);
-    expect(dropped).toBe(1);
-    expect(kept.asks.map((a) => a.text)).toEqual(['support strategy']);
-    expect(kept.decisions).toHaveLength(1);
-  });
-});
+
+const THREAD: ThreadMessage[] = [{ eventId: 'e1', author: 'Alex', direction: 'in', occurredAt: '2026-12-01T09:02:00.000Z',
+  text: 'Could we support the new scheduling strategy by Friday? Need it for the demo.' }];
+const SPEC: ContentSpec = {
+  v: 1, recipient: 'alex', lang: 'en', register: 'pro',
+  facts: ['feasible', 'about one day of work', 'no perf benchmark yet'],
+  commitments: [{ what: 'support the new scheduling strategy', due_text: 'by Friday', use_ask_deadline: true }],
+  plain_draft: 'Yes, we can support the new scheduling strategy by Friday. It is about a day of work.',
+};
+const W = (text: string) => ({ v: 1, text });
 
 describe('draftMessage: Writer, draft check, one retry, CoS fallback (§15.1 step 7)', () => {
-  const contentSpec: ContentSpec = {
-    recipient: 'alex', channel: 'runtime', thread_key: 'sim:runtime:1', lang: 'en', register: 'pro',
-    facts: ['feasible', 'about one day of work', 'no perf benchmark yet'],
-    commitments: [{ what: 'support the new scheduling strategy', due: '2026-12-04' }], ask_lead: null,
-  };
-  const req: DraftRequest = {
-    spec: contentSpec, plainDraft: 'Yes, we can support the new scheduling strategy by Friday 4 Dec. It is about a day of work.',
-    style: { lang: 'en', register: 'pro', hints: [], exemplars: [] }, system: 'w',
-    threadExcerpt: [{ sender: 'alex', text: 'Could we support the new scheduling strategy by Friday? Need it for the demo.' }],
-  };
+  const req: DraftRequest = { spec: SPEC, thread: THREAD, system: 'w' };
 
-  it('keeps a clean Writer draft', async () => {
-    const e = createFakeEngine({ writer: () => ({ text: "Yes, I'll have the new scheduling strategy ready for the demo by Friday." }) });
-    const r = await draftMessage(e, req, AUTH);
+  it('keeps a clean Writer draft, and gives the Writer the spec, the style and the thread', async () => {
+    const e = createFakeEngine({ writer: () => W("Yes, I'll have the new scheduling strategy ready for the demo by Friday.") });
+    const r = await draftMessage(e, { ...req, style: { hints: ['No sign-off.'], exemplars: [] } }, AUTH);
     expect(r).toMatchObject({ source: 'writer', ok: true, flags: [], writerFlags: [] });
     expect(e.calls).toHaveLength(1);
+    expect(e.calls[0]?.input).toEqual({ spec: SPEC, style: { hints: ['No sign-off.'], exemplars: [] }, thread: THREAD, feedback: null });
   });
 
   it('scripted variant: the Writer adds "I\'ll also update the docs" twice → CoS plain draft', async () => {
-    const e = createFakeEngine({ writer: () => ({ text: "Yes, I'll support the new scheduling strategy by Friday, and I'll also update the docs." }) });
+    const e = createFakeEngine({ writer: () => W("Yes, I'll support the new scheduling strategy by Friday, and I'll also update the docs.") });
     const r = await draftMessage(e, req, AUTH);
-    expect(r.source).toBe('cos_fallback');
-    expect(r.ok).toBe(true);
-    expect(r.text).toBe(req.plainDraft);
+    expect(r).toMatchObject({ source: 'cos_fallback', ok: true, text: SPEC.plain_draft });
     expect(r.writerFlags).toHaveLength(2);
     expect(r.writerFlags[0]?.[0]?.unmapped).toEqual(['update', 'doc']);
     expect((e.calls[1]?.input as { feedback: string }).feedback).toMatch(/update the docs/);
   });
 
-  it('spells the due dates out for the Writer and sends a wrong weekday back', async () => {
-    expect(dateLabels(contentSpec)).toEqual({ '2026-12-04': 'Friday 4 December' });
-    expect(dateLabels({ ...contentSpec, lang: 'fr' })).toEqual({ '2026-12-04': 'vendredi 4 décembre' });
-    const e = createFakeEngine({ writer: (input) => ({ text: (input as { feedback: string | null }).feedback
-      ? "I'll support the new scheduling strategy by Friday 4 Dec."
-      : "I'll support the new scheduling strategy by Thu 4 Dec." }) });
+  it('sends a wrong weekday back (observed live: "Thu 4 Dec" for a Friday deadline)', async () => {
+    const e = createFakeEngine({ writer: (input) => W((input as { feedback: string | null }).feedback
+      ? "I'll support the new scheduling strategy by Friday."
+      : "I'll support the new scheduling strategy by Thu 4 Dec.") });
     const r = await draftMessage(e, req, AUTH);
     expect(r).toMatchObject({ source: 'writer', ok: true });
-    expect((e.calls[0]?.input as { dates: unknown }).dates).toEqual({ '2026-12-04': 'Friday 4 December' });
-    expect((e.calls[1]?.input as { feedback: string }).feedback).toMatch(/wrong day \("thu"\)/);
-  });
-
-  it('accepts the retry when the Writer drops the extra promise', async () => {
-    const e = createFakeEngine({ writer: (input) => ({ text: (input as { feedback: string | null }).feedback
-      ? 'Yes, we will support the new scheduling strategy by Friday.'
-      : "Sure, I'll support it by Friday and I'll write a migration guide." }) });
-    const r = await draftMessage(e, req, AUTH);
-    expect(r).toMatchObject({ source: 'writer', ok: true });
-    expect(r.writerFlags).toHaveLength(1);
+    expect((e.calls[1]?.input as { feedback: string }).feedback).toMatch(/day that is not in the spec or the thread \("thu"\)/);
   });
 
   it('falls back on a Writer failure, reports a fallback that fails too, and propagates a halt', async () => {
@@ -343,15 +341,70 @@ describe('draftMessage: Writer, draft check, one retry, CoS fallback (§15.1 ste
     expect(r).toMatchObject({ source: 'cos_fallback', ok: true });
     expect(r.writerError).toMatch(/^invalid_output/);
 
-    const bad = await draftMessage(broken, { ...req, plainDraft: 'Yes, and I will also rewrite the scheduler in Rust by Monday.' }, AUTH);
+    const bad = await draftMessage(broken, { ...req, spec: { ...SPEC, plain_draft: 'Yes, and I will also rewrite the scheduler in Rust by Monday.' } }, AUTH);
     expect(bad).toMatchObject({ source: 'cos_fallback', ok: false });
     expect(bad.flags[0]?.unmapped).toEqual(expect.arrayContaining(['rewrite', 'rust']));
+    expect(bad.flags.some((f) => f.scope === 'monday')).toBe(true);
 
     const overloaded = { name: 'o', run: () => Promise.reject(new StepError('upstream', 'gemini: HTTP 503 UNAVAILABLE', 503)) };
     expect(await draftMessage(overloaded, req, AUTH)).toMatchObject({ source: 'cos_fallback', ok: true, writerError: expect.stringMatching(/UNAVAILABLE/) });
-    const halted = { name: 'h', run: () => Promise.reject(new StepError('halted', 'gemini: halted', 503)) };
+    const halted = { name: 'h', run: () => Promise.reject(new StepError('halted', 'gemini: halted', 403)) };
     await expect(draftMessage(halted, req, AUTH)).rejects.toMatchObject({ code: 'halted' });
     const miss = { name: 'm', run: () => Promise.reject(new StepError('cassette_miss', 'no cassette')) };
     await expect(draftMessage(miss, req, AUTH)).rejects.toMatchObject({ code: 'cassette_miss' });
+  });
+});
+
+describe('orch ports on the step engines (src/runner/ports.ts)', () => {
+  const ORCH_AUTH = { sessionId: 's1', sessionToken: AUTH.sessionToken };
+  const COS = {
+    v: 1, decision: 'propose', what: 'Alex asks for the new strategy by Friday', why: 'Lead: feasible, ~1d', recommend: 'Approve the reply',
+    content_spec: SPEC, issue: null,
+  };
+
+  it('QReader and CosStep run their step with the session token and return the validated output', async () => {
+    const e = createFakeEngine({ qreader: () => READING, cos: () => COS });
+    const ports = createStepPorts(e);
+    expect(await ports.qreader.classify(EVENT, CANDIDATES, ORCH_AUTH)).toEqual(READING);
+    expect(e.calls[0]?.input).toEqual({ event: EVENT, candidates: CANDIDATES });
+    const input = {
+      caseId: 'c1', revision: 0, domain: 'synthetic', project: null, sender: { personId: 'alex', name: 'Alex', status: 'active', stakeholder: true },
+      ask: { text: 'support it', quote: 'Could we support it by Friday?', dueText: 'by Friday' }, deadline: '2026-12-04T17:00:00.000Z',
+      deadlineUnparsed: null, respondBy: null, thread: THREAD, consult: { status: 'timed_out' as const }, recheck: null, githubRepo: null,
+    };
+    expect(CosCaseOutput.parse(await ports.cos.caseStep(input, ORCH_AUTH))).toEqual(COS);
+    expect(e.calls[1]?.input).toEqual(input);
+    const badProject = createStepPorts(createFakeEngine({ qreader: () => ({ ...READING, project: 'elsewhere' }) }));
+    await expect(badProject.qreader.classify(EVENT, CANDIDATES, ORCH_AUTH)).rejects.toMatchObject({ code: 'invalid_output' });
+  });
+
+  it('WriterStep returns {v, text}; a draft flagged twice throws draft_rejected once per case revision', async () => {
+    const good = createStepPorts(createFakeEngine({ writer: () => W('Yes, we will support the new scheduling strategy by Friday.') }),
+      { style: (s) => ({ hints: [`lang ${s.lang}`], exemplars: [] }) });
+    expect(await good.writer.draft({ caseId: 'c1', revision: 0, spec: SPEC, thread: THREAD }, ORCH_AUTH))
+      .toEqual(W('Yes, we will support the new scheduling strategy by Friday.'));
+
+    const e = createFakeEngine({ writer: () => W("Sure, by Friday, and I'll also update the docs.") });
+    const ports = createStepPorts(e);
+    const input = { caseId: 'c2', revision: 1, spec: SPEC, thread: THREAD };
+    await expect(ports.writer.draft(input, ORCH_AUTH)).rejects.toMatchObject({ code: 'draft_rejected' });
+    expect(e.calls).toHaveLength(2); // the Writer and its one retry with feedback
+    // orch's second try (WRITER_TRIES = 2) fails at once: no extra model calls before the CoS plain draft.
+    await expect(ports.writer.draft(input, ORCH_AUTH)).rejects.toMatchObject({ code: 'draft_rejected' });
+    expect(e.calls).toHaveLength(2);
+    await expect(ports.writer.draft({ ...input, revision: 2 }, ORCH_AUTH)).rejects.toMatchObject({ code: 'draft_rejected' });
+    expect(e.calls).toHaveLength(4); // a new revision gets its own tries
+  });
+
+  it('WriterStep lets engine errors through without remembering them (orch retries those)', async () => {
+    let n = 0;
+    const flaky = { name: 'f', run: async () => {
+      if (n++ === 0) throw new StepError('upstream', 'gemini: HTTP 503 UNAVAILABLE', 503);
+      return { output: W('Yes, we will support the new scheduling strategy by Friday.') };
+    } } as unknown as Parameters<typeof createStepPorts>[0];
+    const ports = createStepPorts(flaky);
+    const input = { caseId: 'c3', revision: 0, spec: SPEC, thread: THREAD };
+    await expect(ports.writer.draft(input, ORCH_AUTH)).rejects.toMatchObject({ code: 'upstream', status: 503 });
+    expect((await ports.writer.draft(input, ORCH_AUTH)).text).toMatch(/by Friday/);
   });
 });

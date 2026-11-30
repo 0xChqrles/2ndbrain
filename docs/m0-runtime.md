@@ -1,0 +1,100 @@
+# M0 runtime contract (build plan for M0 + M1)
+
+This note fixes the seams between the M0 modules so they can be built in parallel. The spec (§7, §6, §9, §11,
+§15.1, §15.6) stays the contract for behaviour; this file only fixes module boundaries, interfaces and names.
+Decisions taken while building go to `DECISIONS.md` as usual. Threat model: D-113 and D-130 (no
+confidentiality machinery). Synthetic world for tests and the demo; real data may flow from M0 (D-113).
+
+## Process model (D-113)
+
+One process, `sbrain serve`, composes the modules below with one Postgres pool. The existing unit entrypoints
+(`sbrain gate|orch|cockpit|llmproxy|conn`) stay for development and tests. `serve` is built in the integration
+wave; each module exposes a `start(deps): Stoppable` function so `serve` only wires them.
+
+| Module | Directory | Owns (writes) | Must not |
+|---|---|---|---|
+| Gate | `src/gate/` | sessions, agent_messages, proposals, actions, approvals, approval_uses, executions, audit_log, system_flags, owner_settings, sim_outbox, known_recipients, commitments (via executor) | call a model |
+| Metering proxy | `src/llmproxy/` | ledger, plan_windows | |
+| Orchestrator | `src/orch/` | jobs, events, event_stages, cases, case_transitions, entities, entity_aliases, notifications (decision side), runs | write gate tables (use gate functions) |
+| Step runner | `src/runner/` | nothing (no DB import; boundaries test) | import `postgres` |
+| Lead harness | `src/harness/` | nothing directly (the Lead writes through the gate's MCP endpoint) | hold sbrain credentials in the child |
+| Cockpit | `src/cockpit/` | notifications (delivery fields only) | take message text as approval (D-121) |
+| Halt | `src/halt/` | the sentinel file; `system_flags` only through a gate function | |
+| CLI | `src/cli/` | `sim_clock` (dev only) and `raw_inbound` for `sim` (through `conn/`) | |
+
+## Jobs (orch)
+
+Own table `jobs` (no graphile-worker dependency): `id bigserial`, `task text`, `payload jsonb`, `job_key text`,
+`run_at`, `status queued|running|done|failed`, `attempts`, `max_attempts`, `lease_until`, `last_error`,
+timestamps. A partial unique index on `job_key` where status in (queued, running) collapses pending work only
+(D-72); idempotency comes from domain state (`event_stages` primary key, guarded case transitions). Claim with
+`FOR UPDATE SKIP LOCKED`, lease 60 s; an expired lease is claimable again (crash recovery, #17). Handlers are
+registered by task name (allowlist).
+
+## Pipeline (task names)
+
+1. `normalize {raw_id}`: connector normalizer (`sim`, `slack` = `normalizeSlack`, `telegram_user` =
+   `normalizeTelegram`) → `events` row + stage; inbound messages with a thread call `gate.invalidateByInbound`.
+2. `route {event_id}`: routing rules (channel → project, sender → person entity) from the synthetic world
+   (`fixtures/synthetic/world/`) or `system/routing.yaml`.
+3. `qread {event_id}`: step `qreader` (runner) → stage result; `deadline.ts` resolves `due_text`; the triage rule
+   opens a case for a request addressed to the owner.
+4. `case.open` → case row, `respond_by`; forced-consult rule (technical topic + project has a Lead) →
+   `consult`, else `cos.case`.
+5. `consult {case_id}`: gate opens the Lead session and writes the consult request; the harness runs the Lead;
+   the Lead answers with the `consult_reply` MCP tool; the reply enqueues `cos.case`.
+6. `cos.case {case_id}`: step `cos` → ContentSpec + action plan → `draft`.
+7. `draft {case_id}`: step `writer` (Gemini) → text.
+8. `propose {case_id}`: `gate.propose` bundle (`chat.send`, optional `github.issue.create` when configured,
+   `commitment.record`) → `notify`.
+9. `notify {proposal_id}`: tier rule (interrupt only for `interrupt_senders`; otherwise `decide`; M0 delivers
+   immediately, batching windows are M3) → `notifications` row → cockpit `deliver()`.
+10. Owner taps Approve in Telegram → cockpit → `gate.approve(channel: 'telegram')` → outbox loop executes →
+    outcome: case `done`, commitment recorded.
+
+Timers in orch: `gate.runOutbox` (1 s), `expirePending`, `expireApprovals`, `reconcileStuck` (60 s).
+
+## Step runner (`src/runner/`)
+
+```ts
+interface StepSpec<O> { agent: 'qreader' | 'cos' | 'writer'; route: string; system: string; input: unknown; output: z.ZodType<O> }
+interface StepEngine { run<O>(spec: StepSpec<O>, auth: { sessionToken: string }): Promise<{ output: O; usage?: unknown }> }
+```
+
+Engines: `claude-cli` (tool-less `claude -p`, `--tools ""`, `--json-schema`, `--output-format json`,
+`--setting-sources ""`, `--strict-mcp-config`, `--no-session-persistence`, empty temp cwd, D-99 env, base URL =
+the metering proxy, `ANTHROPIC_CUSTOM_HEADERS=x-sbrain-session: <token>`), `gemini` (HTTP to the metering
+proxy's Google route, which holds the key and meters), `cassette` (recorded step traffic keyed by a stable
+hash; a miss fails closed, D-74) and `fake` (scripted, for tests). Output is zod-validated; one retry on invalid.
+
+## Lead harness (`src/harness/`)
+
+`runLead({ agent, sessionToken, mcpUrl, repoDir, question, engine })` with engines `claude-cli` (Claude Code
+with `Read`/`Grep`/`Glob` and the sbrain MCP server; on macOS dev in the `agent-image` container, on the VPS as
+the `sbrain-agent` user) and `fixture` (deterministic, CI, D-74: calls `consult_reply` through the real MCP
+endpoint). The MCP endpoint is `src/gate/mcp.ts` (streamable HTTP, JSON-RPC: `initialize`, `tools/list`,
+`tools/call`), authenticated by the session bearer token; M0 tools: `consult_reply`, `memory_search` (FTS over
+events, read-only), `memory_get`.
+
+## Cockpit (`src/cockpit/`)
+
+Telegram Bot API over `fetch` (no dependency), long polling. `deliver(notification)` sends the card text from
+`gate.getCard` with inline buttons; `callback_data` = `v1:<a|r|n>:<proposal id hex>:<rendered_hash first 8 hex>`.
+Checks: `from.id` = owner, chat = the private chat; callbacks only (D-121). After a decision the card is edited
+to show the outcome. Commands: `/halt`, `/status`.
+
+## Halt (`src/halt/`)
+
+`sbrain halt` and `/halt`: write the sentinel first, then the `system_flags` row through a gate function, then
+kill every registered child process (runner and harness register their children) within 1 s. The proxy already
+refuses with 503 on the sentinel. `sbrain resume --confirm` clears both (CLI only).
+
+## Clock
+
+`core/clock.ts`: `now()` = wall clock, or in dev the `sim_clock` offset (`sbrain sim clock +3h`), so the demo
+can fast-forward. Modules take `now` as a dependency; tests inject it.
+
+## Numbering while building in parallel
+
+Migrations: orch `0005_orch.sql`, cockpit `0006_cockpit.sql`, harness `0007_harness.sql` (only if needed).
+New decisions are written as `D-TBD-<module>-<n>` and renumbered on merge. `STATUS.md` is updated on merge only.

@@ -228,8 +228,15 @@ export async function runOutput(sql: Db, agent: string, triggerKind: string, tri
 /** The thread's messages, oldest first: the last `limit` before `before` (inclusive) or all. */
 export async function threadMessages(sql: Db, threadKey: string, opts: { before?: Date; excludeEvent?: string; limit?: number } = {})
   : Promise<ThreadMessage[]> {
+  // The author's name comes from the route stage's author_id, else from the sender identity the normalize stage
+  // recorded (its alias): a step that runs while a newer message's route job is still queued (a recheck) sees the
+  // same thread either way, so its input, and its cassette key, don't depend on that race.
   const rows = await sql<{ id: string; name: string | null; direction: 'in' | 'out' | 'internal'; occurred_at: Date; text: string }[]>`
-    SELECT e.id, a.name, e.direction, e.occurred_at, e.text FROM events e LEFT JOIN entities a ON a.id = e.author_id
+    SELECT e.id, coalesce(a.name, an.name) AS name, e.direction, e.occurred_at, e.text FROM events e
+      LEFT JOIN entities a ON a.id = e.author_id
+      LEFT JOIN event_stages ns ON ns.event_id = e.id AND ns.stage = 'normalize' AND e.author_id IS NULL
+      LEFT JOIN entity_aliases al ON al.alias_kind = ns.result->'author'->>'kind' AND al.value = ns.result->'author'->>'id'
+      LEFT JOIN entities an ON an.id = al.entity_id
     WHERE e.thread_key = ${threadKey} AND e.text IS NOT NULL AND e.erased_at IS NULL
       AND (${opts.before ?? null}::timestamptz IS NULL OR e.occurred_at <= ${opts.before ?? null}::timestamptz)
       AND (${opts.excludeEvent ?? null}::uuid IS NULL OR e.id <> ${opts.excludeEvent ?? null}::uuid)

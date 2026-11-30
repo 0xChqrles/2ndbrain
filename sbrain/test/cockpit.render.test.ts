@@ -39,10 +39,12 @@ describe('defang', () => {
     const piece = fc.constantFrom('https://', 'http://', 'ftp://', 'tg://', 'evil', '.', 'com', 'example', '@', 'alice', ' ', '\n', '/',
       '10.0.0.1', 'b.io', 'x', '?', 'é', 'пример.рф', '(', ')');
     fc.assert(fc.property(fc.array(piece, { maxLength: 30 }), (parts) => {
+      const t = parts.join('');
+      expect(defang(t).text.replace(/\[([.@]|:)\]/g, '$1').replace(/hxxp/g, 'http').replace(/fxp:/g, 'ftp:')).toBe(t); // nothing lost
       const d = defang(parts.join(''));
       for (const re of LINKY) expect(d.text).not.toMatch(re);
       for (const [s, e] of d.bold) expect(s < e && e <= d.text.length).toBe(true);
-    }));
+    }), { numRuns: 2000 });
   });
 });
 

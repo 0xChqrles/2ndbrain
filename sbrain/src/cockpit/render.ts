@@ -58,11 +58,12 @@ interface Part {
 
 const SCHEME_RE = /([a-z][a-z0-9+.-]{0,30}):\/\//gi;
 const DOMAIN_RE = /(?:[\p{L}\p{N}](?:[\p{L}\p{N}-]{0,61}[\p{L}\p{N}])?\.)+\p{L}[\p{L}\p{N}-]{0,61}[\p{L}\p{N}]/giu;
-const IPV4_RE = /\b\d{1,3}(?:\.\d{1,3}){3}\b/g;
-const MENTION_RE = /(^|[^\p{L}\p{N}_[])@([\p{L}\p{N}_]{1,64})/gu;
-const EMAIL_RE = /[^\s@]+@[^\s@]+\.[^\s@]+/u;
+/** IPv4-like runs: four or more dotted numbers (`10.0.0.1`, and run-ons such as `10.0.0.110.0.0.1`). */
+const IPV4_RE = /\d+(?:\.\d+){3,}/g;
+/** Any `@` followed by a name character: @mentions and e-mail addresses alike (`[@]alice`, `bob[@]corp[.]com`). */
+const AT_RE = /(?<!\[)@(?=[\p{L}\p{N}_])/gu;
 
-const dots = (s: string): string => s.replaceAll('.', '[.]').replaceAll('@', '[@]');
+const dots = (s: string): string => s.replaceAll('.', '[.]').replace(/(?<!\[)@/g, '[@]');
 
 function defangScheme(scheme: string): string {
   const l = scheme.toLowerCase();
@@ -72,10 +73,9 @@ function defangScheme(scheme: string): string {
   return `${dots(scheme)}[:]//`;
 }
 
-/** A token without a `scheme://`: e-mail addresses, @mentions, IPv4 addresses and bare domains. */
+/** A token without a `scheme://` (its `@`s already defanged): IPv4 addresses and bare domains. */
 function defangPlain(tok: string): Part[] {
   let s = tok;
-  if (EMAIL_RE.test(s)) s = s.replaceAll('@', '[@]');
   s = s.replace(IPV4_RE, (ip) => ip.replaceAll('.', '[.]'));
   const parts: Part[] = [];
   let last = 0;
@@ -90,7 +90,7 @@ function defangPlain(tok: string): Part[] {
 }
 
 function defangToken(raw: string): Part[] {
-  const tok = raw.replace(MENTION_RE, '$1[@]$2');
+  const tok = raw.replace(AT_RE, '[@]');
   const schemes = [...tok.matchAll(SCHEME_RE)];
   if (schemes.length === 0) return defangPlain(tok);
   const first = schemes[0]?.index ?? 0;

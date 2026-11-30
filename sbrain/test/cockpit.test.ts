@@ -151,11 +151,18 @@ describe.skipIf(!TEST_DB_URL)('cockpit (mock Telegram, live database)', () => {
     await cockpit.handleUpdate(tap(data.a, messageId, STRANGER));
     await cockpit.handleUpdate(tap(data.a, messageId, OWNER, { id: -100123, type: 'supergroup' } as never));
     await cockpit.handleUpdate(tap(data.a, messageId, OWNER, { id: OWNER, type: 'group' } as never));
-    await cockpit.handleUpdate(tap(data.a, messageId + 1)); // a copy of the buttons on another message
+    // A copy of the buttons on another message: an orphan copy (a crash lost its message id, the card was sent again,
+    // #17). Refused, and its buttons are taken away.
+    await cockpit.handleUpdate(tap(data.a, messageId + 1));
+    expect(tg.sent('editMessageText')).toEqual([expect.objectContaining({ message_id: messageId + 1,
+      reply_markup: { inline_keyboard: [] } })]);
+    expect(String(tg.sent('editMessageText')[0]?.['text'])).toContain('Replaced by a newer copy of this card.');
     const other = await newCard('Other card');
     const o = await delivered(other.notificationId);
     await cockpit.handleUpdate(tap(data.a, o.messageId)); // this card's data on another card's message
-    expect(answers().slice(0, 5)).toEqual(['', '', '', 'Unknown card. Nothing changed.', 'Unknown card. Nothing changed.']);
+    expect(answers().slice(0, 5)).toEqual(['', '', '', 'This copy of the card was replaced by a newer one below. Nothing changed.',
+      'Unknown card. Nothing changed.']);
+    expect(tg.sent('editMessageText')).toHaveLength(1); // another card's message is never edited
     expect(await status(c.proposalId)).toBe('pending');
     expect(await status(other.proposalId)).toBe('pending');
     expect(await approvals(c.proposalId)).toBe(0);

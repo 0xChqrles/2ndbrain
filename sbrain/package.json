@@ -14,7 +14,8 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json",
     "lint": "tsc -p tsconfig.json",
-    "test": "vitest run",
+    "test": "vitest run --exclude test/crash.test.ts && vitest run test/crash.test.ts",
+    "test:crash": "vitest run test/crash.test.ts",
     "dev": "tsx src/main.ts"
   },
   "dependencies": {

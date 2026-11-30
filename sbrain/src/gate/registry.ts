@@ -3,7 +3,7 @@
 
 import type { z } from 'zod';
 import { sha256, type JsonObject, type JsonValue } from '../core/hash.js';
-import type { Sql } from '../core/db.js';
+import type { Db } from '../core/db.js';
 
 export type Tier = 'R0' | 'R1' | 'R2' | 'R3';
 export const TIER_RANK: Readonly<Record<Tier, number>> = { R0: 0, R1: 1, R2: 2, R3: 3 };
@@ -31,7 +31,8 @@ export interface RenderCtx {
 }
 
 export interface ExecuteCtx {
-  sql: Sql;
+  /** The pool, or for a `transactional` action the outbox's claim transaction. */
+  sql: Db;
   idemKey: Buffer;
   domain: string;
 }
@@ -69,6 +70,13 @@ export interface ActionSpec<P extends JsonObject = JsonObject> {
   render(p: P, d: Derived, ctx: RenderCtx): string[];
   /** A policy deny specific to this action (§9.4 step 7), e.g. no executor for this domain. */
   hardDeny?(p: P, d: Derived, ctx: DeriveCtx): string | null;
+  /**
+   * The whole effect is rows in this database (an internal record, never a call out): the executor runs inside the
+   * outbox's claim transaction and its outcome commits with it, so a crash leaves the action queued and it runs
+   * again, exactly once (#17). An action that reaches anything outside the database must not set this: it runs
+   * after the claim commits, and an ambiguous end is `unknown` + reconcile (§9.6).
+   */
+  transactional?: boolean;
   execute(p: P, ctx: ExecuteCtx): Promise<ExecuteResult>;
   /** Looks the send up at the provider by its idempotency key; must never send anything itself. */
   reconcile?(p: P, ctx: ReconcileCtx): Promise<ReconcileVerdict>;

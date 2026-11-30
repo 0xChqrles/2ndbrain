@@ -3,6 +3,7 @@
 // Real channels (Slack, Telegram) register their own executors in later milestones.
 
 import { z } from 'zod';
+import { crashPoint } from '../core/crash.js';
 import { githubIssueCreate, type GitHubExecutorConfig } from './github.js';
 import { extractMentions, extractUrls, NotSentError, Registry, type ActionSpec } from './registry.js';
 
@@ -38,6 +39,8 @@ export const chatSend: ActionSpec<ChatSendParams> = {
     // M0 has only the sim executor: a real-domain send has nowhere to go and must not be approvable.
     return ctx.domain === 'synthetic' ? null : 'no_executor_for_domain';
   },
+  // Not `transactional`, although the sim writes a local row: it stands in for a real channel send, so it runs the
+  // two-phase path (claim, send, record; `unknown` + reconcile) that the Slack and Telegram executors will (#17).
   async execute(p, { sql, idemKey, domain }) {
     if (domain !== 'synthetic') throw new NotSentError('no executor for domain');
     const [row] = await sql<{ id: string }[]>`
@@ -77,6 +80,8 @@ export const commitmentRecord: ActionSpec<CommitmentRecordParams> = {
     const due = p.due_at === null ? 'no date' : `due ${formatDate(p.due_at, ctx.timeZone)}`;
     return [`Record commitment (${who}, ${due}):`, quoteBlock(p.text)];
   },
+  // An internal record: it commits with the outbox claim, so a crash can't record it without the execution (#17).
+  transactional: true,
   async execute(p, { sql, idemKey, domain }) {
     const [row] = await sql<{ id: string }[]>`
       WITH ins AS (
@@ -85,6 +90,7 @@ export const commitmentRecord: ActionSpec<CommitmentRecordParams> = {
         ON CONFLICT (idem_key) DO NOTHING RETURNING id)
       SELECT id FROM ins UNION ALL SELECT id FROM commitments WHERE idem_key = ${idemKey} LIMIT 1`;
     if (!row) throw new Error('commitments insert returned nothing');
+    crashPoint('gate.commitment.after_insert'); // inside the claim transaction: rolled back with it
     return { externalRef: `commitment:${row.id}`, result: null };
   },
 };

@@ -12,6 +12,7 @@
 
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { crashPoint } from '../core/crash.js';
 import { ConsultRequest, CosCaseOutput, QReadOutput, WriterOutput, type ContentSpec } from '../core/protocol.js';
 import type { JsonObject, JsonValue } from '../core/hash.js';
 import { closeSession, isHalted, openSession, propose } from '../gate/gateway.js';
@@ -20,7 +21,7 @@ import { enqueue, PermanentJobError } from './jobs.js';
 import type { ConsultOutcome, CosCaseInput } from './ports.js';
 import type { QReadStage, RouteStage } from './stages.js';
 import { cardLine, DEFAULT_BUDGETS, DEFAULT_CONSULT_TIMEOUT_MS, getStage, loadOwnerSettings, normalizeForQuote, runOutput,
-  runStep, threadMessages, transitionCase, type CaseState, type OrchDeps } from './support.js';
+  runStep, threadMessages, transitionCase, type CaseState, type NextJob, type OrchDeps } from './support.js';
 
 interface CaseRow {
   id: string;
@@ -79,6 +80,7 @@ export async function caseOpenStage(deps: OrchDeps, eventId: string, askIndex: n
   const [row] = inserted.length > 0 ? inserted : await sql<{ id: string }[]>`
     SELECT id FROM cases WHERE thread_key = ${e.thread_key} AND ask_hash = ${askHash(ask.quote)}`;
   if (!row) throw new Error('case conflict without a row');
+  crashPoint('orch.case_open.after_insert'); // restart: the insert conflicts, the re-run advances the existing case
   await advanceCase(deps, row.id);
   return row.id;
 }
@@ -110,19 +112,27 @@ export async function consultDecision(deps: OrchDeps, c: CaseRow): Promise<Consu
   return { consult: true, lead, skippedReason: null };
 }
 
+/** The job a case in `state` at `revision` waits for, or null (it waits for the owner or is finished). */
+export function caseJob(caseId: string, state: CaseState, revision: number): NextJob | null {
+  if (state === 'investigating' || state === 'awaiting_consult') {
+    return { task: 'consult', payload: { case_id: caseId, revision }, jobKey: `case:${caseId}:consult:${revision}` };
+  }
+  if (state === 'drafting') return { task: 'cos.case', payload: { case_id: caseId, revision }, jobKey: `case:${caseId}:cos:${revision}` };
+  return null;
+}
+
 /** Moves a new case to its first working state and (re-)enqueues the job its state needs. Safe to call again. */
 export async function advanceCase(deps: OrchDeps, caseId: string): Promise<void> {
   let c = await loadCase(deps, caseId);
   if (c.state === 'new') {
     const d = await consultDecision(deps, c);
-    await transitionCase(deps.sql, caseId, ['new'], d.consult ? 'investigating' : 'drafting', 'orch:case.open');
+    const to: CaseState = d.consult ? 'investigating' : 'drafting';
+    if (await transitionCase(deps.sql, caseId, ['new'], to, 'orch:case.open', { revision: c.revision,
+      then: caseJob(caseId, to, c.revision), crashAt: 'orch.case_open.after_transition' })) return;
     c = await loadCase(deps, caseId);
   }
-  if (c.state === 'investigating' || c.state === 'awaiting_consult') {
-    await enqueue(deps.sql, 'consult', { case_id: caseId, revision: c.revision }, { jobKey: `case:${caseId}:consult:${c.revision}` });
-  } else if (c.state === 'drafting') {
-    await enqueue(deps.sql, 'cos.case', { case_id: caseId, revision: c.revision }, { jobKey: `case:${caseId}:cos:${c.revision}` });
-  }
+  const job = caseJob(caseId, c.state, c.revision);
+  if (job) await enqueue(deps.sql, job.task, job.payload, { jobKey: job.jobKey });
 }
 
 // ─────────────────────────────── 5. consult ───────────────────────────────
@@ -163,9 +173,11 @@ export async function consultStage(deps: OrchDeps, caseId: string, revision: num
     outcome = ConsultOutcomeSchema.parse(out) as ConsultOutcome;
   }
   const answered = outcome.status === 'answered';
+  // The transition and the cos.case job commit together (#17): a re-run of this job finds the case drafting and
+  // returns, so a crash between the two used to leave the case drafting with no job.
   await transitionCase(sql, caseId, ['awaiting_consult'], 'drafting', 'orch:consult',
-    { revision, consultStatus: answered ? 'answered' : 'timed_out' });
-  await advanceCase(deps, caseId);
+    { revision, consultStatus: answered ? 'answered' : 'timed_out', then: caseJob(caseId, 'drafting', revision),
+      crashAt: 'orch.consult.after_transition' });
 }
 
 // ─────────────────────────────── 6. cos.case ───────────────────────────────
@@ -203,8 +215,10 @@ export async function cosCaseStage(deps: OrchDeps, caseId: string, revision: num
   const stakeholders = Array.isArray(project?.attrs['stakeholders']) ? (project.attrs['stakeholders'] as string[]) : [];
   const decision = await consultDecision(deps, c);
   const reply = await latestConsultReply(deps, c);
+  // The card a recheck replaces: invalidated, expired, or approved but stopped by a crash before any effect.
   const [prev] = await sql<{ id: string; status: string }[]>`
-    SELECT id, status FROM proposals WHERE case_id = ${caseId} AND status IN ('invalidated', 'expired')
+    SELECT id, CASE status WHEN 'approved' THEN 'not_sent' ELSE status END AS status FROM proposals
+    WHERE case_id = ${caseId} AND status IN ('invalidated', 'expired', 'approved')
     ORDER BY created_at DESC LIMIT 1`;
   const str = (v: JsonValue | undefined): string | null => (typeof v === 'string' ? v : null);
   const input: CosCaseInput = {
@@ -231,6 +245,7 @@ export async function cosCaseStage(deps: OrchDeps, caseId: string, revision: num
     await transitionCase(sql, caseId, ['drafting'], 'closed_silent', 'orch:cos.case', { revision });
     return;
   }
+  crashPoint('orch.cos.before_enqueue_draft'); // restart: the re-run reuses the CoS run's output, enqueues draft
   await enqueue(sql, 'draft', { case_id: caseId, revision }, { jobKey: `case:${caseId}:draft:${revision}` });
 }
 
@@ -321,8 +336,13 @@ export async function proposeStage(deps: OrchDeps, caseId: string, revision: num
       await transitionCase(sql, caseId, ['drafting'], 'failed', 'orch:propose', { revision });
       return;
     }
-    await transitionCase(sql, caseId, ['drafting'], 'proposed', 'orch:propose', { revision });
-    await enqueue(sql, 'notify', { proposal_id: res.proposalId }, { jobKey: `proposal:${res.proposalId}:notify` });
+    // restart: the re-run proposes again and the gate returns this card (dedup_key: case, revision, agent)
+    crashPoint('orch.propose.after_gate_propose');
+    // The case and its notify job commit together (#17): a re-run finds the case proposed and returns, so a crash
+    // between the two used to leave a card that was never notified.
+    await transitionCase(sql, caseId, ['drafting'], 'proposed', 'orch:propose', { revision,
+      then: { task: 'notify', payload: { proposal_id: res.proposalId }, jobKey: `proposal:${res.proposalId}:notify` } });
+    crashPoint('orch.propose.after_transition'); // restart: notify runs; boot recovery closes this CoS session
   } finally {
     await closeSession(sql, session); // execution ignores a closed proposing session; only revocation counts
   }
@@ -363,7 +383,9 @@ export async function notifyStage(deps: OrchDeps, proposalId: string): Promise<v
   const [n] = await sql<{ id: string; tier: 'interrupt' | 'decide' | 'brief' | 'silent'; delivered_at: Date | null }[]>`
     SELECT id, tier, delivered_at FROM notifications WHERE proposal_id = ${proposalId} AND kind = 'proposal'`;
   if (!n || n.delivered_at !== null) return;
+  crashPoint('orch.notify.after_insert'); // restart: the row is there, undelivered; the re-run delivers it
   await deps.steps.notifier.deliver({ id: n.id, proposalId, caseId: p.case_id, kind: 'proposal', tier: n.tier });
+  crashPoint('orch.notify.after_deliver'); // restart: the re-run finds the row delivered and sends nothing
 }
 
 // ─────────────────────────────── 10. outcome ───────────────────────────────
@@ -378,10 +400,12 @@ interface SyncRow {
   running: number;
   started: number;
   bad: number;
+  not_sent: number;
 }
 
 /** The forward path through the case graph from `from` to a terminal or working state. */
 function pathTo(from: CaseState, to: CaseState): CaseState[] {
+  if (from === to) return [];
   const chain: CaseState[] = ['proposed', 'approved', 'executing'];
   const i = chain.indexOf(from);
   if (to === 'done' || to === 'failed') return [...chain.slice(i + 1), to];
@@ -394,7 +418,10 @@ function pathTo(from: CaseState, to: CaseState): CaseState[] {
  * Brings each case with a live card in line with its latest proposal and that proposal's executions: approved,
  * executing, done or failed; rejected; expired. A card that died before anything ran (invalidated by a newer
  * message, or an approval that expired) sends the case back to drafting at the next revision and re-enqueues the
- * CoS (recheck). Idempotent; runs after every outbox pass, every sweep and every invalidation.
+ * CoS (recheck). So does a bundle that a crash stopped before any effect: every member that started was found
+ * `not_sent` by reconciliation and none succeeded (SECURITY.md §9.6: never re-sent blindly; the CoS makes a fresh
+ * proposal, which the owner approves again). Idempotent; runs after every outbox pass, every sweep and every
+ * invalidation.
  */
 export async function syncCases(deps: OrchDeps): Promise<number> {
   const { sql } = deps;
@@ -404,17 +431,22 @@ export async function syncCases(deps: OrchDeps): Promise<number> {
            count(a.id) FILTER (WHERE a.status = 'succeeded')::int AS ok,
            count(a.id) FILTER (WHERE a.status = 'executing')::int AS running,
            count(a.id) FILTER (WHERE a.status IN ('executing', 'succeeded', 'failed', 'unknown'))::int AS started,
-           count(a.id) FILTER (WHERE a.status IN ('failed', 'unknown'))::int AS bad
+           count(a.id) FILTER (WHERE a.status IN ('failed', 'unknown'))::int AS bad,
+           count(a.id) FILTER (WHERE a.status = 'failed' AND EXISTS (SELECT 1 FROM executions x WHERE x.action_id = a.id
+                                 AND x.error = 'reconcile:not_sent'))::int AS not_sent
     FROM cases c
     JOIN LATERAL (SELECT id, status FROM proposals WHERE case_id = c.id AND status <> 'superseded'
                   ORDER BY created_at DESC LIMIT 1) p ON true
     JOIN actions a ON a.proposal_id = p.id
     WHERE c.state IN ('proposed', 'approved', 'executing')
+       OR (c.state = 'failed' AND EXISTS (SELECT 1 FROM executions x JOIN actions y ON y.id = x.action_id
+                                           WHERE y.proposal_id = p.id AND x.error = 'reconcile:not_sent'))
     GROUP BY c.id, c.state, c.revision, p.status`;
   let changed = 0;
   for (const r of rows) {
-    let target: CaseState | 'recheck' | null;
+    let target: CaseState | 'recheck' | 'retry' | null;
     if (r.n > 0 && r.ok === r.n) target = 'done';
+    else if (r.ok === 0 && r.running === 0 && r.started > 0 && r.not_sent === r.started) target = 'retry';
     else if (r.bad > 0 && r.running === 0) target = 'failed';
     else if (r.started > 0) target = r.running > 0 || r.p_status === 'approved' ? 'executing' : 'failed';
     else if (r.p_status === 'pending') target = 'proposed';
@@ -424,21 +456,25 @@ export async function syncCases(deps: OrchDeps): Promise<number> {
     else if (r.p_status === 'expired') target = r.state === 'approved' ? 'recheck' : 'expired';
     else target = null;
     if (target === null || target === r.state) continue;
-    if (target === 'recheck') {
-      // A halt revokes every unstarted approval (D-136); the recheck waits for the resume, so no model work starts.
-      if (await isHalted(sql, deps.gate)) continue;
-      if (await transitionCase(sql, r.id, [r.state], 'drafting', 'orch:recheck', { revision: r.revision, bumpRevision: true })) {
-        changed++;
-        await enqueue(sql, 'cos.case', { case_id: r.id, revision: r.revision + 1 }, { jobKey: `case:${r.id}:cos:${r.revision + 1}` });
-      }
-      continue;
-    }
+    if (r.state === 'failed' && target !== 'retry') continue; // a failed case moves again only for a crash retry
+    const recheck = target === 'recheck' || target === 'retry';
+    // A halt revokes every unstarted approval (D-136); the recheck waits for the resume, so no model work starts.
+    if (recheck && await isHalted(sql, deps.gate)) continue;
+    // A retry goes through `failed` (there is no executing → drafting edge); a crash there is picked up by the next
+    // pass, which selects failed cases whose bundle a crash stopped.
+    const path = target === 'recheck' ? [] : pathTo(r.state, target === 'retry' ? 'failed' : target);
     let from: CaseState = r.state;
-    for (const step of pathTo(r.state, target)) {
+    for (const step of path) {
       if (!(await transitionCase(sql, r.id, [from], step, 'orch:outcome', { revision: r.revision }))) break;
       from = step;
       changed++;
+      crashPoint('orch.outcome.after_transition'); // restart: the next pass continues from this state
     }
+    // The new revision and its cos.case job commit together (#17): a crash between them used to leave the case
+    // drafting with no job, out of reach of this sweep.
+    if (recheck && from === (target === 'retry' ? 'failed' : r.state)
+      && await transitionCase(sql, r.id, [from], 'drafting', 'orch:recheck', { revision: r.revision, bumpRevision: true,
+        then: caseJob(r.id, 'drafting', r.revision + 1), crashAt: 'orch.recheck.after_transition' })) changed++;
   }
   return changed;
 }

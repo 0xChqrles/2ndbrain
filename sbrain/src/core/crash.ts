@@ -1,0 +1,92 @@
+// Crash points (issue #17; ARCHITECTURE.md §13.2 "Crash points"): named places in the pipeline where a `kill -9` is
+// most dangerous: between a model call and its record, between a state change and the next job, around the
+// Telegram send, the approval, the outbox claim and the executor. They are no-ops unless the process was started
+// with `SBRAIN_CRASH_AT=<name>[:<nth>]`; then the nth time the named point is reached (default the first) the
+// process SIGKILLs itself there, with no cleanup, exactly as `kill -9` would. test/crash.test.ts runs `sbrain serve`
+// as a child process for every point, lets it die, restarts it and asserts the exactly-once end state.
+//
+// Cost when disarmed: the environment is read once, when this module loads; each point is one null check.
+// `SBRAIN_ENV=prod` never arms (a stray variable must not take production down). An unknown name fails at load, so a
+// renamed point can't silently stop being tested.
+//
+// Adding a point: add its name to CRASH_POINTS (the harness runs every name in this list and fails when a point is
+// never reached in the main flow), call crashPoint('<name>') at the place, and say in the comment what the restart
+// must find there.
+
+import { writeSync } from 'node:fs';
+
+export const CRASH_POINTS = [
+  // orch: job queue
+  'orch.job.after_claim',
+  'orch.job.before_complete',
+  // orch: pipeline stages (event_stages written, next job not yet enqueued)
+  'orch.normalize.after_stage_write',
+  'orch.route.after_stage_write',
+  'orch.qread.after_stage_write',
+  // orch: a model step answered, its `runs` row not yet `ok`
+  'orch.step.qreader.after_model_call',
+  'orch.step.consult.after_model_call',
+  'orch.step.cos.after_model_call',
+  'orch.step.writer.after_model_call',
+  // orch: cases
+  'orch.case_open.after_insert',
+  'orch.case_open.after_transition',
+  'orch.consult.after_request',
+  'orch.consult.after_transition',
+  'orch.cos.before_enqueue_draft',
+  'orch.propose.after_gate_propose',
+  'orch.propose.after_transition',
+  'orch.notify.after_insert',
+  'orch.notify.after_deliver',
+  'orch.outcome.after_transition',
+  'orch.recheck.after_transition',
+  // gate
+  'gate.consult_reply.after_store',
+  'gate.approve.before_commit',
+  'gate.outbox.after_use_insert',
+  'gate.outbox.after_claim',
+  'gate.outbox.after_execute',
+  'gate.commitment.after_insert',
+  // cockpit
+  'cockpit.deliver.after_send',
+  'cockpit.approve.before_gate',
+  'cockpit.approve.after_gate',
+] as const;
+export type CrashPoint = (typeof CRASH_POINTS)[number];
+
+export interface CrashSpec {
+  name: CrashPoint;
+  /** The point fires on its nth hit (1-based). */
+  nth: number;
+}
+
+/** Parses `<name>[:<nth>]`; null for an empty value. Throws for an unknown name or a bad count. */
+export function parseCrashAt(value: string | undefined): CrashSpec | null {
+  if (value === undefined || value.trim() === '') return null;
+  const m = /^([a-z_.]+)(?::(\d{1,4}))?$/.exec(value.trim());
+  const name = m?.[1] ?? '';
+  if (!m || !(CRASH_POINTS as readonly string[]).includes(name)) throw new Error(`SBRAIN_CRASH_AT: unknown crash point ${JSON.stringify(value)}`);
+  const nth = m[2] === undefined ? 1 : Number(m[2]);
+  if (nth < 1) throw new Error('SBRAIN_CRASH_AT: nth must be ≥ 1');
+  return { name: name as CrashPoint, nth };
+}
+
+const armed: (CrashSpec & { hits: number }) | null = (() => {
+  if (process.env['SBRAIN_ENV'] === 'prod') return null;
+  const spec = parseCrashAt(process.env['SBRAIN_CRASH_AT']);
+  return spec === null ? null : { ...spec, hits: 0 };
+})();
+
+/** True when this process was started with a crash point armed. */
+export function crashArmed(): boolean {
+  return armed !== null;
+}
+
+/** A no-op unless armed for `name`; on its nth hit the process dies by SIGKILL, here. */
+export function crashPoint(name: CrashPoint): void {
+  if (armed === null || armed.name !== name) return;
+  armed.hits += 1;
+  if (armed.hits < armed.nth) return;
+  writeSync(2, `sbrain: crash point ${name}:${armed.nth}\n`); // synchronous: the harness reads which point fired
+  process.kill(process.pid, 'SIGKILL');
+}

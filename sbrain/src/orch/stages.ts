@@ -5,10 +5,11 @@
 import { normalizeSim } from '../conn/sim.js';
 import { normalizeSlack } from '../conn/slack/normalize.js';
 import { normalizeTelegram } from '../conn/telegram/normalize.js';
+import { crashPoint } from '../core/crash.js';
 import type { Db } from '../core/db.js';
 import { QReadOutput, type QReadAsk } from '../core/protocol.js';
 import type { JsonObject } from '../core/hash.js';
-import { invalidateByInbound } from '../gate/gateway.js';
+import { invalidateByInboundTx } from '../gate/gateway.js';
 import { syncCases } from './cases.js';
 import { resolveDeadline } from './deadline.js';
 import { enqueue, PermanentJobError } from './jobs.js';
@@ -86,33 +87,39 @@ export async function normalizeStage(deps: OrchDeps, rawId: string): Promise<str
   // forwarded content or file in it, is owner-integrity; everything else is untrusted.
   const owner = n.direction === 'out' && badges.length === 0;
   const contentHash = Buffer.from(n.contentHash, 'hex');
-  const inserted = await sql<{ id: string }[]>`
-    INSERT INTO events (raw_id, source_id, domain, direction, object_key, object_version, occurred_at, thread_key, text,
-                        content_hash, origin, integrity, permalink)
-    VALUES (${rawId}, ${raw.source_id}, ${raw.domain}, ${n.direction}, ${n.objectKey}, ${n.objectVersion}, ${n.occurredAt},
-            ${n.threadKey}, ${n.text}, ${contentHash}, ${owner ? 'owner' : 'external'}, ${owner ? 'owner' : 'untrusted'},
-            ${n.permalink})
-    ON CONFLICT (source_id, object_key, object_version) DO NOTHING
-    RETURNING id`;
-  let eventId = inserted[0]?.id;
-  if (eventId === undefined) {
-    // The same message version stored twice (a redelivery the raw dedup can't see, e.g. live and sweep).
-    const [existing] = await sql<{ id: string }[]>`
-      SELECT id FROM events WHERE source_id = ${raw.source_id} AND object_key = ${n.objectKey} AND object_version = ${n.objectVersion}`;
-    if (!existing) throw new Error('event conflict without a row');
-    eventId = existing.id;
-  }
-
-  // A newer inbound message on a thread kills the live cards answering an older one (§9.5, D-123).
-  let invalidated: string[] = [];
-  if (inserted.length > 0 && n.direction === 'in' && n.kind !== 'delete') {
-    invalidated = await invalidateByInbound(sql, { threadKey: n.threadKey, occurredAt: new Date(n.occurredAt) });
-  }
-  await recordStage<NormalizeStage>(sql, eventId, 'normalize', {
-    kind: n.kind, conversation: n.conversation, author: n.author, mentions_owner: n.mentionsOwner, badges,
-    forwarded: n.forwarded,
-    attachments: files.map((f) => ({ id: f.id, name: f.name, mime: f.mime, size: f.size === null ? null : Number(f.size), status: f.status })),
-    invalidated,
+  // One transaction (#17): the event, the invalidation it causes and its stage record. A crash between the insert and
+  // the invalidation used to store the message without killing the stale cards, and the re-run (which finds the event
+  // already there) never invalidated them. The route job may come after: a re-run finds the event and enqueues it.
+  const { eventId, invalidated } = await sql.begin(async (tx) => {
+    const inserted = await tx<{ id: string }[]>`
+      INSERT INTO events (raw_id, source_id, domain, direction, object_key, object_version, occurred_at, thread_key, text,
+                          content_hash, origin, integrity, permalink)
+      VALUES (${rawId}, ${raw.source_id}, ${raw.domain}, ${n.direction}, ${n.objectKey}, ${n.objectVersion}, ${n.occurredAt},
+              ${n.threadKey}, ${n.text}, ${contentHash}, ${owner ? 'owner' : 'external'}, ${owner ? 'owner' : 'untrusted'},
+              ${n.permalink})
+      ON CONFLICT (source_id, object_key, object_version) DO NOTHING
+      RETURNING id`;
+    let id = inserted[0]?.id;
+    if (id === undefined) {
+      // The same message version stored twice (a redelivery the raw dedup can't see, e.g. live and sweep).
+      const [existing] = await tx<{ id: string }[]>`
+        SELECT id FROM events WHERE source_id = ${raw.source_id} AND object_key = ${n.objectKey} AND object_version = ${n.objectVersion}`;
+      if (!existing) throw new Error('event conflict without a row');
+      id = existing.id;
+    }
+    // A newer inbound message on a thread kills the live cards answering an older one (§9.5, D-123).
+    let killed: string[] = [];
+    if (inserted.length > 0 && n.direction === 'in' && n.kind !== 'delete') {
+      killed = await invalidateByInboundTx(tx, { threadKey: n.threadKey, occurredAt: new Date(n.occurredAt) });
+    }
+    await recordStage<NormalizeStage>(tx, id, 'normalize', {
+      kind: n.kind, conversation: n.conversation, author: n.author, mentions_owner: n.mentionsOwner, badges,
+      forwarded: n.forwarded,
+      attachments: files.map((f) => ({ id: f.id, name: f.name, mime: f.mime, size: f.size === null ? null : Number(f.size), status: f.status })),
+      invalidated: killed,
+    });
+    crashPoint('orch.normalize.after_stage_write'); // inside the transaction: the re-run starts from nothing
+    return { eventId: id, invalidated: killed };
   });
   if (invalidated.length > 0) await syncCases(deps); // their cases go back to the CoS now, not at the next tick
   await enqueue(sql, 'route', { event_id: eventId }, { jobKey: `event:${eventId}:route` });
@@ -239,6 +246,7 @@ export async function routeStage(deps: OrchDeps, eventId: string): Promise<Route
     author_id: author?.id ?? null, author_status: author?.status ?? null, conversation_id: conv?.id ?? null,
     channel: norm.conversation.title ?? null, owner_member: ownerMember, project_id: projectId, method, next,
   });
+  crashPoint('orch.route.after_stage_write'); // restart: the re-run finds the record and enqueues qread
   if (result.next === 'qread') await enqueue(sql, 'qread', { event_id: eventId }, { jobKey: `event:${eventId}:qread` });
   return result;
 }
@@ -264,7 +272,10 @@ export interface QReadStage extends JsonObject {
 export async function qreadStage(deps: OrchDeps, eventId: string): Promise<QReadStage> {
   const { sql } = deps;
   let stage = await getStage<QReadStage>(sql, eventId, 'qread');
-  if (!stage) stage = await recordStage<QReadStage>(sql, eventId, 'qread', await classify(deps, eventId));
+  if (!stage) {
+    stage = await recordStage<QReadStage>(sql, eventId, 'qread', await classify(deps, eventId));
+    crashPoint('orch.qread.after_stage_write'); // restart: the re-run reads the record (no model call), enqueues case.open
+  }
   for (const a of stage.asks) {
     if (a.triage === 'case') {
       await enqueue(sql, 'case.open', { event_id: eventId, ask: a.index }, { jobKey: `event:${eventId}:case:${a.index}` });

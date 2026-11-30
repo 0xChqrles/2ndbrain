@@ -109,6 +109,23 @@ async function freeze(root: string): Promise<void> {
   await walk(root);
 }
 
+/**
+ * Removes every checkout prepareRepo left under `parentDir` (boot recovery: a process killed during a consult never
+ * ran its cleanup, and the read-only tree outlives it). Returns how many were removed.
+ */
+export async function removeCheckouts(parentDir: string): Promise<number> {
+  let n = 0;
+  const entries = await readdir(parentDir, { withFileTypes: true }).catch(() => []);
+  for (const e of entries) {
+    if (!e.isDirectory() || !e.name.startsWith('sbrain-repo-')) continue;
+    const root = join(parentDir, e.name);
+    await makeWritable(root).catch(() => {});
+    await rm(root, { recursive: true, force: true });
+    n++;
+  }
+  return n;
+}
+
 async function makeWritable(root: string): Promise<void> {
   const st = await lstat(root);
   if (!st.isDirectory()) return;

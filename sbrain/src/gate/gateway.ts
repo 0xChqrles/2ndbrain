@@ -18,10 +18,12 @@
 
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import type { Db, Sql } from '../core/db.js';
+import { crashPoint } from '../core/crash.js';
+import type { Db, Sql, TxSql } from '../core/db.js';
 import { actionHash, bundleHash, idemKey, renderedHash, sha256, type JsonObject, type JsonValue } from '../core/hash.js';
 import { bundleDecision, evaluate, type DecisionKind, type EvalSession, type Evaluated } from './policy.js';
-import { NotSentError, TIER_RANK, type Derived, type ReconcileVerdict, type Registry, type Tier } from './registry.js';
+import { NotSentError, TIER_RANK, type ActionSpec, type Derived, type ExecuteResult, type ReconcileVerdict, type Registry,
+  type Tier } from './registry.js';
 
 type Tx = Db;
 const H = 3_600_000;
@@ -444,6 +446,7 @@ export async function approve(sql: Sql, deps: GateDeps, input: ApproveInput): Pr
     await audit(tx, { actor: `owner:${input.channel}`, event: 'approval.create', ref: ap.id,
       payload: { proposal: p.id, bundle_hash: p.bundle_hash.toString('hex'), rendered_hash: p.rendered_hash.toString('hex'),
         actions: actions.length } });
+    crashPoint('gate.approve.before_commit'); // rolled back: no approval; the redelivered tap approves
     return { ok: true, approvalId: ap.id, expiresAt };
   });
   return result;
@@ -512,25 +515,31 @@ async function killProposal(tx: Tx, proposalId: string, status: 'invalidated' | 
  * touched. Returns the invalidated proposal ids (orch routes their cases to recheck).
  */
 export async function invalidateByInbound(sql: Sql, input: { threadKey: string; occurredAt: Date }): Promise<string[]> {
-  return sql.begin(async (tx) => {
-    const rows = await tx<{ id: string }[]>`
-      SELECT p.id FROM proposals p
-        LEFT JOIN cases c ON c.id = p.case_id
-        LEFT JOIN events e ON e.id = c.source_event
-      WHERE p.thread_key = ${input.threadKey} AND p.status IN ('pending', 'approved')
-        AND ${input.occurredAt}::timestamptz > coalesce(e.occurred_at, p.created_at)
-      ORDER BY p.id
-      FOR UPDATE OF p`;
-    const out: string[] = [];
-    for (const r of rows) {
-      const [live] = await tx<{ n: number }[]>`
-        SELECT count(*)::int AS n FROM actions WHERE proposal_id = ${r.id} AND status IN ('awaiting_approval', 'approved')`;
-      if (!live || live.n === 0) continue;
-      await killProposal(tx, r.id, 'invalidated', 'newer_inbound');
-      out.push(r.id);
-    }
-    return out;
-  });
+  return sql.begin((tx) => invalidateByInboundTx(tx, input));
+}
+
+/**
+ * invalidateByInbound inside the caller's transaction: orch stores the event, invalidates and records its normalize
+ * stage atomically, so a crash can't store the message without killing the cards it makes stale (#17).
+ */
+export async function invalidateByInboundTx(tx: Tx, input: { threadKey: string; occurredAt: Date }): Promise<string[]> {
+  const rows = await tx<{ id: string }[]>`
+    SELECT p.id FROM proposals p
+      LEFT JOIN cases c ON c.id = p.case_id
+      LEFT JOIN events e ON e.id = c.source_event
+    WHERE p.thread_key = ${input.threadKey} AND p.status IN ('pending', 'approved')
+      AND ${input.occurredAt}::timestamptz > coalesce(e.occurred_at, p.created_at)
+    ORDER BY p.id
+    FOR UPDATE OF p`;
+  const out: string[] = [];
+  for (const r of rows) {
+    const [live] = await tx<{ n: number }[]>`
+      SELECT count(*)::int AS n FROM actions WHERE proposal_id = ${r.id} AND status IN ('awaiting_approval', 'approved')`;
+    if (!live || live.n === 0) continue;
+    await killProposal(tx, r.id, 'invalidated', 'newer_inbound');
+    out.push(r.id);
+  }
+  return out;
 }
 
 async function expireProposal(tx: Tx, proposalId: string, reason: string): Promise<void> {
@@ -679,13 +688,17 @@ async function executeOne(sql: Sql, deps: GateDeps, proposalId: string, actionId
       await audit(tx, { actor: 'gate', event: 'execution.reuse_refused', ref: actionId, payload: { approval: ap.id } });
       return { actionId, status: 'failed', reason: 'approval_already_used' };
     }
+    crashPoint('gate.outbox.after_use_insert'); // inside the claim transaction: rolled back, the action stays queued
     await tx`UPDATE executions SET status = 'executing', started_at = ${now} WHERE action_id = ${actionId}`;
     await tx`UPDATE actions SET status = 'executing' WHERE id = ${actionId}`;
     await audit(tx, { actor: 'gate', event: 'execution.start', ref: actionId,
       payload: { approval: ap.id, idem_key: e.idem_key.toString('hex') } });
+    if (ev.spec.transactional === true) return executeInClaim(tx, ev.spec, action, e.idem_key, ev.params);
     return { action, idem: e.idem_key, params: ev.params };
   });
   if (!('idem' in claim)) return claim;
+  // restart: the execution is `executing` and nothing was sent; reconciliation finds it not sent (never a re-run)
+  crashPoint('gate.outbox.after_claim');
 
   // Phase 2: the external effect, outside any transaction. Phase 3 records the outcome.
   const spec = deps.registry.get(claim.action.type);
@@ -694,6 +707,8 @@ async function executeOne(sql: Sql, deps: GateDeps, proposalId: string, actionId
   let result: JsonValue = null;
   try {
     const r = await spec.execute(claim.params, { sql, idemKey: claim.idem, domain: claim.action.domain });
+    // restart: the effect happened but the execution is still `executing`; reconciliation finds it sent
+    crashPoint('gate.outbox.after_execute');
     outcome = { actionId, status: 'succeeded', externalRef: r.externalRef };
     result = r.result;
   } catch (err) {
@@ -705,27 +720,83 @@ async function executeOne(sql: Sql, deps: GateDeps, proposalId: string, actionId
   return outcome;
 }
 
+/**
+ * A `transactional` action (its effect is rows in this database): it executes inside the claim transaction, under a
+ * savepoint, and its outcome commits with the claim. A crash anywhere in here rolls the claim back, so the action
+ * is still queued and runs again (exactly once, #17); an executor error rolls back to the savepoint and is a clean
+ * failure, never `unknown`.
+ */
+async function executeInClaim(tx: TxSql, spec: ActionSpec, action: ActionRow, idem: Buffer, params: JsonObject)
+  : Promise<ExecOutcome> {
+  crashPoint('gate.outbox.after_claim');
+  let outcome: ExecOutcome;
+  let result: JsonValue = null;
+  try {
+    const r = await tx.savepoint((sp) => spec.execute(params, { sql: sp, idemKey: idem, domain: action.domain })) as ExecuteResult;
+    crashPoint('gate.outbox.after_execute');
+    outcome = { actionId: action.id, status: 'succeeded', externalRef: r.externalRef };
+    result = r.result;
+  } catch (err) {
+    outcome = { actionId: action.id, status: 'failed', reason: err instanceof NotSentError ? 'not_sent' : 'executor_error' };
+  }
+  await recordOutcomeTx(tx, action, outcome, result, ['executing']);
+  return outcome;
+}
+
 /** Records an outcome for an execution in one of `from`; a no-op (returns false) if another worker got there first. */
 async function recordOutcome(sql: Sql, action: ActionRow, outcome: ExecOutcome, result: JsonValue,
   from: readonly ('executing' | 'unknown')[] = ['executing']): Promise<boolean> {
-  return sql.begin(async (tx) => {
-    const ok = outcome.status === 'succeeded';
-    const updated = await tx`
-      UPDATE executions SET status = ${outcome.status}, finished_at = now(),
-        external_ref = ${ok ? outcome.externalRef : null}, result = ${tx.json(result)},
-        error = ${ok ? null : outcome.reason}
-      WHERE action_id = ${action.id} AND status = ANY(${[...from]}::text[])`;
-    if (updated.count === 0) return false;
-    await tx`UPDATE actions SET status = ${outcome.status} WHERE id = ${action.id}`;
-    if (ok) {
-      for (const r of action.derived.recipients) {
-        await tx`INSERT INTO known_recipients (recipient, via) VALUES (${r}, 'approved_send') ON CONFLICT DO NOTHING`;
-      }
+  return sql.begin((tx) => recordOutcomeTx(tx, action, outcome, result, from));
+}
+
+async function recordOutcomeTx(tx: Tx, action: ActionRow, outcome: ExecOutcome, result: JsonValue,
+  from: readonly ('executing' | 'unknown')[]): Promise<boolean> {
+  const ok = outcome.status === 'succeeded';
+  const updated = await tx`
+    UPDATE executions SET status = ${outcome.status}, finished_at = now(),
+      external_ref = ${ok ? outcome.externalRef : null}, result = ${tx.json(result)},
+      error = ${ok ? null : outcome.reason}
+    WHERE action_id = ${action.id} AND status = ANY(${[...from]}::text[])`;
+  if (updated.count === 0) return false;
+  await tx`UPDATE actions SET status = ${outcome.status} WHERE id = ${action.id}`;
+  if (ok) {
+    for (const r of action.derived.recipients) {
+      await tx`INSERT INTO known_recipients (recipient, via) VALUES (${r}, 'approved_send') ON CONFLICT DO NOTHING`;
     }
-    await audit(tx, { actor: 'gate', event: `execution.${outcome.status}`, ref: action.id,
-      payload: ok ? { external_ref: outcome.externalRef } : { reason: outcome.reason } });
-    return true;
+  }
+  await audit(tx, { actor: 'gate', event: `execution.${outcome.status}`, ref: action.id,
+    payload: ok ? { external_ref: outcome.externalRef } : { reason: outcome.reason } });
+  return true;
+}
+
+export interface BootRecovery {
+  sessions: number;
+  consults: number;
+  reconciled: ExecOutcome[];
+}
+
+/**
+ * Boot recovery (#17), for `sbrain serve` only and only while it holds the single-instance lock (D-113: one process
+ * per database, so everything below belongs to a process that died):
+ *   • sessions minted for event-driven work (step, proposal and consult-callee sessions) are closed: their holder
+ *     died, and a Lead container that outlived it can no longer act through the gate with its token;
+ *   • open consult requests are cancelled (their callee can't answer any more); the consult's re-run asks again;
+ *   • executions left `executing` are reconciled now, without waiting for the 5-minute sweep: a provider lookup by
+ *     idem_key, never a re-run (§9.6).
+ */
+export async function recoverAtBoot(sql: Sql, deps: GateDeps): Promise<BootRecovery> {
+  const { sessions, consults } = await sql.begin(async (tx) => {
+    const s = await tx`
+      UPDATE sessions SET closed_at = now()
+      WHERE closed_at IS NULL AND revoked_at IS NULL AND origin_channel IN ('event', 'consult') RETURNING id`;
+    const c = await tx`
+      UPDATE agent_messages SET status = 'cancelled' WHERE kind = 'consult.request' AND status = 'open' RETURNING id`;
+    if (s.length + c.length > 0) {
+      await audit(tx, { actor: 'gate', event: 'boot.recover', payload: { sessions: s.length, consults: c.length } });
+    }
+    return { sessions: s.length, consults: c.length };
   });
+  return { sessions, consults, reconciled: await reconcileStuck(sql, deps, 0) };
 }
 
 /**

@@ -123,7 +123,8 @@ export type ConsultRequestResult =
       /** The callee session: hand `token` to the harness (runLead); it is shown once and stored only as a hash. */
       callee: { agentId: string; sessionId: string; token: string; budgetTokens: number };
     }
-  | { ok: false; reason: string };
+  /** `existing`: on `duplicate`, the request already asked (a crashed consult's re-run reads its reply). */
+  | { ok: false; reason: string; existing?: string };
 
 interface SenderRow {
   id: string;
@@ -189,15 +190,17 @@ export async function consultRequest(sql: Sql, deps: GateDeps, input: ConsultReq
       SELECT agent_id FROM up ORDER BY n DESC`;
     const hops = chain.map((c) => c.agent_id);
     if (hops.includes(input.toAgent)) return refuse('cycle');
-    const [counts] = await tx<{ dup: number; mine: number; tree: number; open_case: number }[]>`
+    // The same question to the same agent in this tree is asked once; a request cancelled because its callee died
+    // (boot recovery, #17) doesn't count, so the consult's re-run can ask again.
+    const [counts] = await tx<{ dup: string | null; mine: number; tree: number; open_case: number }[]>`
       SELECT
-        count(*) FILTER (WHERE tree_id = ${sender.tree_id} AND to_agent = ${input.toAgent}
-                           AND body->'gate'->>'question_sha' = ${questionSha})::int AS dup,
+        (array_agg(id::text ORDER BY created_at DESC) FILTER (WHERE tree_id = ${sender.tree_id} AND to_agent = ${input.toAgent}
+                           AND body->'gate'->>'question_sha' = ${questionSha} AND status <> 'cancelled'))[1] AS dup,
         count(*) FILTER (WHERE from_session = ${sender.id})::int AS mine,
         count(*) FILTER (WHERE tree_id = ${sender.tree_id})::int AS tree,
         count(*) FILTER (WHERE ${caseId}::uuid IS NOT NULL AND case_id = ${caseId} AND status = 'open')::int AS open_case
       FROM agent_messages WHERE kind = 'consult.request'`;
-    if ((counts?.dup ?? 0) > 0) return refuse('duplicate');
+    if (counts?.dup) return { ...(await refuse('duplicate')), existing: counts.dup } as ConsultRequestResult;
     if ((counts?.mine ?? 0) >= bounds.perSession) return refuse('fanout_session');
     if ((counts?.open_case ?? 0) >= bounds.openPerCase) return refuse('fanout_case');
     if ((counts?.tree ?? 0) >= bounds.perTree) return refuse('fanout_tree');

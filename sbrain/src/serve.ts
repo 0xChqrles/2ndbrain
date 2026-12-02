@@ -25,6 +25,7 @@
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
+import { renderBriefNotification } from './cockpit/brief.js';
 import { notifierResult, startCockpit, type CockpitHandle } from './cockpit/cockpit.js';
 import type { TelegramApi } from './cockpit/telegram.js';
 import { killAll } from './core/children.js';
@@ -190,6 +191,7 @@ export async function startServe(o: ServeOptions): Promise<Served> {
 
     if (o.telegram) {
       cockpit = startCockpit({ sql, gate, api: o.telegram.api, ownerId: o.telegram.ownerId, ownerChatId: o.telegram.ownerChatId,
+        renderers: { brief: renderBriefNotification },
         cursorFile: join(o.dataDir, 'cockpit', 'telegram.offset'), haltSentinel: o.haltSentinel, log, now: clock.now,
         ...(o.telegram.pollTimeoutSec === undefined ? {} : { pollTimeoutSec: o.telegram.pollTimeoutSec }) });
       await cockpit.ready;

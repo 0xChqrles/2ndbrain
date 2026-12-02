@@ -23,6 +23,7 @@ import type { JsonObject } from '../core/hash.js';
 import type { NotifierResult } from '../orch/ports.js';
 import { getOwnerSetting, setOwnerSetting, type OwnerSettingKey, type SetOwnerSettingResult } from '../gate/settings.js';
 import { effectiveMode, loadAttention } from '../orch/notifier.js';
+import { onBriefTap, parseBriefCallback } from './brief.js';
 import { parseFocus, parseQuiet, parseWindows, shortLocal } from './commands.js';
 import { FEEDBACK_VERDICT, parseCallbackData, parseFeedbackData, parseMemoryCallbackData, plainMessage, renderMemoryCard,
   renderPlainNotification, renderTelegramCard, type ParsedCallback, type ParsedMemoryCallback, type TelegramOutgoing } from './render.js';
@@ -210,6 +211,18 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
     }
     const fb = parseFeedbackData(q.data);
     if (fb) return onFeedback(q, msg, fb);
+    const br = parseBriefCallback(q.data);
+    if (br) {
+      // A button on the daily brief (issue #28): ok / fix / handle / Confirm, bound to the brief's hash.
+      const r = await onBriefTap({ sql: deps.sql, gate: deps.gate, ...(deps.now ? { now: deps.now } : {}) }, msg, br);
+      log?.info('brief tap', { brief: br.briefId, item: br.n, action: br.action });
+      await answer(q, r.answer, r.alert);
+      if (r.edit) {
+        await deps.api.call('editMessageText', { chat_id: msg.chat.id, message_id: msg.message_id, ...r.edit })
+          .catch((err: unknown) => log?.warn('brief edit failed', { error: err instanceof TelegramError ? err.code : 'unknown' }));
+      }
+      return;
+    }
     const mem = parseMemoryCallbackData(q.data);
     if (mem) return onMemory(q, msg, mem);
     const cb = parseCallbackData(q.data);

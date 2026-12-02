@@ -9,6 +9,7 @@ import { expireConsults } from '../gate/consult.js';
 import { expireApprovals, expirePending, reconcileStuck, runOutbox } from '../gate/gateway.js';
 import { caseOpenStage, consultStage, cosCaseStage, draftStage, lateConsultTick, notifyStage, proposeStage, syncCases } from './cases.js';
 import { PermanentJobError, startWorker, type Handlers, type JobContext, type Stoppable, type TaskName } from './jobs.js';
+import { briefDeps, briefTick } from './brief.js';
 import { deliverDue, notifierDeps } from './notifier.js';
 import { normalizeStage, qreadStage, routeStage } from './stages.js';
 import type { OrchDeps } from './support.js';
@@ -111,6 +112,9 @@ export function startOrch(deps: StartOrchOptions): Stoppable {
       await outboxTick(deps);
     }),
     every(deps.sweepMs ?? 60_000, 'sweep', () => sweepTick(deps)),
+    // The daily brief (issue #28): once per owner-local day, at brief_time or when a hold over it ends. Not in
+    // `sbrain orch` alone (a task subset, no cockpit).
+    ...(deps.tasks === undefined ? [every(deps.sweepMs ?? 60_000, 'brief', async () => { await briefTick(briefDeps(deps)); })] : []),
   ];
   return {
     async stop() {

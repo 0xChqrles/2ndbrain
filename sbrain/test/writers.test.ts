@@ -30,6 +30,8 @@ const OWNER: Readonly<Record<string, string | readonly string[]>> = {
   // and their links by the gate; the owner's observed commitments (S-own) and threads, messages, recaps by orch.
   claims: [], claim_evidence: [], claim_transitions: [], proposal_claims: 'gate/', commitments: ['gate/', 'orch/'],
   threads: 'orch/', messages: 'orch/', recaps: ['orch/', 'gate/'],
+  // The daily brief (M3, issue #28): built, and its items decided, by orch.
+  briefs: 'orch/', brief_items: 'orch/',
 };
 
 /** Which src/ directories may call the claim functions with which actor (D-21, D-67). */

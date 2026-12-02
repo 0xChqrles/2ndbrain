@@ -21,6 +21,7 @@ import { buildSyntheticRepo, mirrorDir } from '../../harness/repo.js';
 import type { LeadEngine } from '../../harness/lead.js';
 import { resumeAll } from '../../halt/halt.js';
 import { telegramBotApi, type TgMessage, type TgUpdate } from '../../cockpit/telegram.js';
+import { briefDeps, briefNow } from '../../orch/brief.js';
 import { deliverDue, notifierDeps } from '../../orch/notifier.js';
 import { outboxTick, sweepTick } from '../../orch/start.js';
 import type { OrchDeps } from '../../orch/support.js';
@@ -32,7 +33,7 @@ import { createGeminiEngine } from '../../runner/gemini.js';
 import { createRoutedEngine } from '../../runner/routes.js';
 import { startServe, type Served } from '../../serve.js';
 import { DEFAULT_WORLD_DIR } from '../sim.js';
-import { caseIdOf, cardCalls, checkExpectation, closingInvariants, type CheckContext, type CheckResult, type Named } from './expect.js';
+import { caseIdOf, cardCalls, checkExpectation, closingInvariants, latestBrief, type CheckContext, type CheckResult, type Named } from './expect.js';
 import { FIXTURES_DIR, type Scenario, type Step } from './scenario.js';
 import { MOCK_TOKEN, TelegramBotMock } from './telegram-mock.js';
 
@@ -329,6 +330,29 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
         if (r.flag !== 'cleared' || r.sentinel !== 'cleared') throw new ReplayAbort(`resume failed: ${show(r)}`);
         progress(`${label}: sbrain resume --confirm`);
         await settle(label);
+      } else if ('brief' in step) {
+        const b = await briefNow(briefDeps(orchDeps));
+        progress(`${label}: the daily brief (${b.created ? 'built' : 'already built today'}, ${b.text.split('\n').length} lines)`);
+        await settle(label);
+      } else if ('brief_tap' in step) {
+        const shown = latestBrief(tg);
+        const data = shown?.data[shown.buttons.indexOf(step.brief_tap.button)];
+        if (!shown || !data) throw new ReplayAbort(`the brief has no "${step.brief_tap.button}" button`);
+        const [n] = await sql<{ telegram_msg_id: string }[]>`
+          SELECT telegram_msg_id FROM notifications WHERE kind = 'brief' AND delivered_at IS NOT NULL ORDER BY delivered_at DESC LIMIT 1`;
+        if (!n) throw new ReplayAbort('no brief was delivered');
+        const id = `cq${updateId}`;
+        pendingAnswers.set(id, step.brief_tap.answer ?? null);
+        tg.queue.push({ update_id: updateId++, callback_query: { id, from: { id: REPLAY_OWNER_ID, first_name: 'Owner' },
+          chat_instance: 'replay', data, message: { message_id: Number(n.telegram_msg_id), date: Math.floor(clock.now().getTime() / 1000),
+            chat: { id: REPLAY_OWNER_ID, type: 'private' } } } });
+        progress(`${label}: owner taps "${step.brief_tap.button}" on the brief`);
+        await settle(label);
+        const text = answered(id) ?? '';
+        if (step.brief_tap.answer !== undefined) {
+          result.checks.push({ at: label, check: `the tap is answered /${step.brief_tap.answer}/i`,
+            ok: new RegExp(step.brief_tap.answer, 'i').test(text), detail: show(text) });
+        }
       } else {
         const checks = await checkExpectation(ctx, step.expect);
         result.checks.push(...checks);

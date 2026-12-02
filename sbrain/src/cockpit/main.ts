@@ -13,6 +13,7 @@ import type { EntryMain } from '../core/entry.js';
 import { gateRegistry } from '../gate/actions.js';
 import { haltSentinelPath } from '../halt/sentinel.js';
 import { startHaltWatcher } from '../halt/watch.js';
+import { renderBriefNotification } from './brief.js';
 import { startCockpit } from './cockpit.js';
 import { telegramBotApi } from './telegram.js';
 
@@ -56,6 +57,7 @@ export const main: EntryMain = async () => {
     ownerChatId,
     gate: { registry: gateRegistry(), timeZone: process.env['SBRAIN_TIME_ZONE'] ?? 'Europe/Paris', haltSentinel: sentinel },
     cursorFile: join(cfg.dataDir, 'cockpit', 'telegram.offset'),
+    renderers: { brief: renderBriefNotification },
     haltSentinel: sentinel,
     log,
   });

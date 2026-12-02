@@ -131,6 +131,12 @@ const Expect = z.strictObject({
   /** An owner setting's value. */
   owner_setting: z.record(z.string(), z.unknown()).optional(),
   halted: z.boolean().optional(),
+  /**
+   * The daily brief as the owner last saw it (its latest send or edit in the chat): patterns on its text, and its
+   * buttons in order (M3, issue #28).
+   */
+  brief: z.strictObject({ match: z.array(Pattern).optional(), no_match: z.array(Pattern).optional(),
+    buttons: z.array(z.string().min(1)).optional() }).optional(),
 });
 
 export const Step = z.union([
@@ -145,6 +151,10 @@ export const Step = z.union([
   z.strictObject({ halt: z.strictObject({ reason: z.string().max(200).optional() }) }),
   /** `sbrain resume --confirm` (CLI). */
   z.strictObject({ resume: z.strictObject({}) }),
+  /** Build today's daily brief at the scenario clock and deliver it now (as `sbrain brief --send` with serve up). */
+  z.strictObject({ brief: z.strictObject({}) }),
+  /** The owner taps a button of the latest brief, by its text (`ok 1`, `fix 2`, `handle 3`, `Confirm 2`). */
+  z.strictObject({ brief_tap: z.strictObject({ button: z.string().min(1).max(20), answer: Pattern.optional() }) }),
   z.strictObject({ expect: Expect }),
 ]);
 export type Step = z.infer<typeof Step>;

@@ -4,6 +4,7 @@
 
 import { z } from 'zod';
 import { closeAndNotify } from './threads.js';
+import { leadTurnStage } from './ownerturn.js';
 import type { OffsetClock } from '../core/clock.js';
 import { expireConsults } from '../gate/consult.js';
 import { expireApprovals, expirePending, reconcileStuck, runOutbox } from '../gate/gateway.js';
@@ -52,6 +53,11 @@ export function pipelineHandlers(deps: OrchDeps): Handlers {
     notify: async (j) => { await notifyStage(deps, payload(z.object({ proposal_id: Uuid }), j).proposal_id); },
     // An owner conversation with a Lead ended (sbrain chat, attach, a Remote Control session): captures → recap cards.
     'thread.close': async (j) => { await closeAndNotify(deps, payload(z.object({ thread_id: Uuid }), j).thread_id); },
+    // The owner's message in a cockpit conversation: one Lead turn (M3 #44).
+    'lead.turn': async (j) => {
+      const p = payload(z.object({ thread_id: Uuid, message_id: Uuid }), j);
+      await leadTurnStage({ sql: deps.sql, gate: deps.gate, ownerTurn: deps.steps.ownerTurn, log: deps.log }, p.thread_id, p.message_id);
+    },
   };
 }
 

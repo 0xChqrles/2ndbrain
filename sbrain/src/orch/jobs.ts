@@ -20,7 +20,7 @@ import type { Logger } from '../core/log.js';
 
 /** Every task orch runs (the allowlist). */
 export const TASKS = ['normalize', 'route', 'qread', 'case.open', 'consult', 'cos.case', 'draft', 'propose', 'notify',
-  'thread.close'] as const;
+  'thread.close', 'lead.turn'] as const;
 export type TaskName = (typeof TASKS)[number];
 
 export function isTask(name: string): name is TaskName {

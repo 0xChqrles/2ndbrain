@@ -514,7 +514,8 @@ export async function approve(sql: Sql, deps: GateDeps, input: ApproveInput): Pr
       return { ok: false, reason: 'stale_card', currentCard: current };
     }
     const decision = bundleDecision(actions.map((a) => a.decision));
-    if (decision === 'needs_step_up' && input.channel === 'telegram') return { ok: false, reason: 'needs_strong_confirmation' };
+    // needs_step_up (R3, a new recipient): the CLI only, until the app has owner re-auth (a passkey, P3; D-120, D-201).
+    if (decision === 'needs_step_up' && input.channel !== 'cli') return { ok: false, reason: 'needs_strong_confirmation' };
 
     const expiresAt = approvalExpiry(maxTierOf(actions.map((a) => a.tier)), p.respond_by, now);
     if (expiresAt === null) return { ok: false, reason: 'too_late' };
@@ -762,7 +763,7 @@ async function executeOne(sql: Sql, deps: GateDeps, proposalId: string, actionId
       { now, halted: false, inProposal: true, phase: 'execute', limitsOk: true, domain: action.domain, knownRecipients });
     if (ev.kind === 'deny' || !ev.spec || !ev.params || !ev.derived) return fail(`recheck:${ev.reason}`);
     if (ev.spec.version !== action.type_version || ev.spec.tier !== action.tier) return fail('action_spec_changed');
-    if (ev.kind === 'needs_step_up' && ap.channel === 'telegram') return fail('recheck:needs_strong_confirmation');
+    if (ev.kind === 'needs_step_up' && ap.channel !== 'cli') return fail('recheck:needs_strong_confirmation');
     const recomputed = actionHash({ type: ev.spec.type, type_version: ev.spec.version, params: ev.params,
       recipients: ev.derived.recipients, domain: action.domain });
     if (!recomputed.equals(action.action_hash)) return fail('action_hash_mismatch');

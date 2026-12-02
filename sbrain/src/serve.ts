@@ -48,6 +48,9 @@ import { abandonOrphanedRuns } from './orch/support.js';
 import type { StepEngine } from './runner/engine.js';
 import { createStepPorts } from './runner/ports.js';
 import { createLeadConsulter } from './serve/consulter.js';
+import { createOwnerTurnPort } from './serve/ownerturn.js';
+import { startWeb, webOptionsFromEnv, type WebHandle, type WebOptions } from './cockpit/web/index.js';
+import { loadInstanceConfig, systemDirPath } from './core/config.js';
 
 export interface ServeOptions {
   sql: Sql;
@@ -75,6 +78,10 @@ export interface ServeOptions {
   stopGraceMs?: number;
   /** How long to wait for the single-instance lock (a predecessor's connection may still be closing). Default 15 s. */
   lockWaitMs?: number;
+  /** The web cockpit (M3 #44, D-200): off when absent (tests); `sbrain serve` turns it on at 127.0.0.1:8792. */
+  web?: WebOptions | null;
+  /** Mode cards for cockpit conversations (`system/` in the repo by default). */
+  systemDir?: string;
 }
 
 /** The advisory lock one `sbrain serve` holds on its database for its whole life (D-113): boot recovery needs it. */
@@ -168,7 +175,9 @@ export async function startServe(o: ServeOptions): Promise<Served> {
   const watcher = startHaltWatcher({ sentinel: o.haltSentinel, log });
   const servers: Server[] = [];
   let cockpit: CockpitHandle | null = null;
+  let web: WebHandle | null = null;
   const teardown = async (): Promise<void> => {
+    await web?.stop();
     await cockpit?.stop();
     await Promise.all(servers.map(close));
     watcher.stop();
@@ -190,23 +199,33 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     if (o.telegram) {
       cockpit = startCockpit({ sql, gate, api: o.telegram.api, ownerId: o.telegram.ownerId, ownerChatId: o.telegram.ownerChatId,
         cursorFile: join(o.dataDir, 'cockpit', 'telegram.offset'), haltSentinel: o.haltSentinel, log, now: clock.now,
+        cockpitUrl: o.web?.publicUrl ?? null,
         ...(o.telegram.pollTimeoutSec === undefined ? {} : { pollTimeoutSec: o.telegram.pollTimeoutSec }) });
       await cockpit.ready;
     } else {
       log.warn('no Telegram bot configured: cards are not delivered');
     }
     const live = cockpit;
-    const notifier: Notifier = {
+    const telegramNotifier: Notifier = {
       async deliver(n) {
         if (!live) return { status: 'unavailable' }; // stays due; a later serve with a cockpit delivers it
         return notifierResult(await live.deliver(n.id));
       },
     };
+    if (o.web) {
+      web = await startWeb({ ...o.web, sql, gate, now: clock.now, dataDir: o.dataDir, haltSentinel: o.haltSentinel, killAll, log });
+      log.info('web cockpit listening', { url: web.url, push: web.push !== null });
+    }
+    // Every delivery is also pushed to the paired devices; without Telegram the push is the delivery (D-204).
+    const notifier: Notifier = web ? web.wrap(live ? telegramNotifier : null) : telegramNotifier;
+    const ownerTurn = createOwnerTurnPort({ sql, engine: o.leadEngine, mcpUrl, mirrorsDir: o.mirrorsDir,
+      workDir: join(o.dataDir, 'checkouts'), systemDir: o.systemDir ?? systemDirPath(loadInstanceConfig({})), log,
+      ...(web ? { replied: web.replied } : {}) });
     const steps = createStepPorts(o.stepEngine);
     const consulter = createLeadConsulter({ sql, gate, now: clock.now, engine: o.leadEngine, mcpUrl, mirrorsDir: o.mirrorsDir,
       checkoutDir: join(o.dataDir, 'checkouts'), log, ...(o.onLeadResult ? { onLeadResult: o.onLeadResult } : {}) });
     const orch = startOrch({ sql, gate, now: clock.now, log, github: null,
-      steps: { qreader: steps.qreader, cos: steps.cos, writer: steps.writer, recap: steps.recap, consulter, notifier },
+      steps: { qreader: steps.qreader, cos: steps.cos, writer: steps.writer, recap: steps.recap, consulter, notifier, ownerTurn },
       ...(o.env === 'dev' ? { simClock: clock } : {}), ...o.orch });
     log.info('serve started', { proxy: proxyUrl, mcp: mcpUrl, cockpit: live !== null, time_zone: gate.timeZone, env: o.env });
 
@@ -306,6 +325,8 @@ export const main: EntryMain = async (argv) => {
       proxy: { ...addr.proxy, googleApiKey: await geminiKey(env) },
       mcp: addr.mcp,
       telegram,
+      web: webOptionsFromEnv(env),
+      systemDir: systemDirPath(cfg),
     });
   } catch (err) {
     log.error('serve failed to start', { error: err instanceof Error ? err.message.slice(0, 200) : 'unknown' });

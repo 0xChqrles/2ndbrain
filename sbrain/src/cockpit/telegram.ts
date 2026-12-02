@@ -51,9 +51,11 @@ export interface TgUpdate {
   [other: string]: unknown;
 }
 
+/** A callback button; or, only for the cockpit's own "Open" link built by code from SBRAIN_COCKPIT_URL (D-205), a URL. */
 export interface TgButton {
   text: string;
-  callback_data: string;
+  callback_data?: string;
+  url?: string;
 }
 
 export class TelegramError extends Error {

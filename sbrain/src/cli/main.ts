@@ -12,6 +12,9 @@ const USAGE = `usage: sbrain <command>
 
 units:     serve [--connectors]   every module in one process (D-113): proxy, gate MCP, orch, cockpit, halt watcher
            gate | llmproxy | orch | runner | cockpit | conn <source>   one module alone (development, tests)
+           cockpit pair | devices | revoke <id>   pair a phone with the web cockpit (a one-time link, 10 min), list
+                            or revoke paired devices (M3; served by sbrain serve on 127.0.0.1:8792, SBRAIN_WEB=off
+                            turns it off; expose it with tailscale serve)
 commands:  migrate     apply pending SQL migrations (credential: db-url)
            audit verify [--anchor <seq>:<hash>]   check the audit hash chain; exit 1 if broken
            audit head [--as-of <time>]            print the chain head {seq, hash, at} to anchor off-box

@@ -37,6 +37,8 @@ export interface DeliverDeps {
   api: TelegramApi;
   /** Renderers for kinds other modules own (the brief, issue #28; the paused-cases card, issue #31). */
   renderers?: Readonly<Record<string, KindRenderer>>;
+  /** The web cockpit's public base URL (SBRAIN_COCKPIT_URL, an https URL): cards get an "Open" button (D-205). */
+  cockpitUrl?: string | null;
   /** The owner's private chat with the bot (equals the owner's user id for a private chat). */
   ownerChatId: number;
   now?: () => Date;
@@ -122,7 +124,8 @@ export async function deliver(deps: DeliverDeps, notificationId: string): Promis
     const ids: number[] = [];
     const label = [await domainLabel(tx, n.proposal_id), n.badges.length > 0 ? n.badges.map((b) => `[${b}]`).join(' ') : null]
       .filter((l): l is string => l !== null).join('\n') || null;
-    for (const part of renderTelegramCard(card, n.proposal_id, { label, feedbackFor: n.id })) {
+    const openUrl = deps.cockpitUrl ? `${deps.cockpitUrl.replace(/\/+$/, '')}/card/${n.proposal_id}` : null;
+    for (const part of renderTelegramCard(card, n.proposal_id, { label, feedbackFor: n.id, openUrl })) {
       const sent = await send(deps.api, deps.ownerChatId, part);
       ids.push(sent.message_id);
     }

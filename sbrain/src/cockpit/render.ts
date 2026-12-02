@@ -181,6 +181,8 @@ export interface RenderCardOptions {
   chunkChars?: number;
   /** The notification row the card was delivered as: adds the one-tap feedback row (§11.3) under the buttons. */
   feedbackFor?: string | null;
+  /** The web cockpit's page for this card (`<SBRAIN_COCKPIT_URL>/card/<id>`, built by code): an "Open" row (D-205). */
+  openUrl?: string | null;
 }
 
 /** Splits [0, text.length) into ranges of at most `max` units, preferring line boundaries. */
@@ -236,7 +238,8 @@ export function renderTelegramCard(card: { text: string; renderedHash: string },
             { text: 'Approve', callback_data: callbackData('a', proposalId, card.renderedHash) },
             { text: 'Reject', callback_data: callbackData('r', proposalId, card.renderedHash) },
             { text: 'Not needed', callback_data: callbackData('n', proposalId, card.renderedHash) },
-          ], ...(opts.feedbackFor ? [feedbackRow(opts.feedbackFor, false)] : [])],
+          ], ...(opts.feedbackFor ? [feedbackRow(opts.feedbackFor, false)] : []),
+          ...(opts.openUrl ? [[{ text: 'Open', url: opts.openUrl }]] : [])],
         };
       }
     }

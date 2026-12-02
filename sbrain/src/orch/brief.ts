@@ -76,6 +76,8 @@ export interface BriefContent {
   more: { newCommitments: number; asks: number; confirmable: number };
   counts: {
     unrouted: number;
+    /** Inbound messages stored but not read: their sender was over the Q-read quota (R9, D-189). */
+    quota: number;
     /** Notifications the notifier routed to the brief (`delivery = 'brief'`), and what the first two were. */
     briefed: number;
     briefedWhat: string[];
@@ -189,12 +191,14 @@ export async function selectBrief(sql: Db, m: Marks): Promise<BriefContent> {
       AND NOT EXISTS (SELECT 1 FROM brief_items i WHERE i.claim_id = c.id)
     ORDER BY c.created_at, c.id`).filter(bulkConfirmable);
 
-  const [c] = await sql<{ unrouted: number; briefed: number; silent: number; cap_hit: number; events: number; failures: number;
+  const [c] = await sql<{ unrouted: number; quota: number; briefed: number; silent: number; cap_hit: number; events: number; failures: number;
     tokens: string; last_needed: Date | null }[]>`
     SELECT
       (SELECT count(*)::int FROM events e JOIN event_stages r ON r.event_id = e.id AND r.stage = 'route'
         WHERE e.direction = 'in' AND e.occurred_at >= ${m.since} AND r.result->>'next' = 'qread'
           AND r.result->>'project_id' IS NULL) AS unrouted,
+      (SELECT count(*)::int FROM events e JOIN event_stages r ON r.event_id = e.id AND r.stage = 'route'
+        WHERE e.occurred_at >= ${m.since} AND r.result->>'next' = 'sender_quota') AS quota,
       (SELECT count(*)::int FROM notifications WHERE delivery = 'brief' AND briefed_at IS NULL) AS briefed,
       (SELECT count(*)::int FROM notifications WHERE delivery = 'log' AND created_at >= ${m.sinceDb}
         AND coalesce(reason, '') NOT LIKE 'skipped:%') AS silent,
@@ -223,7 +227,7 @@ export async function selectBrief(sql: Db, m: Marks): Promise<BriefContent> {
     confirmable: confirmable.slice(0, MAX_CONFIRMABLE).map((x) => ({ claimId: x.id, kind: x.kind, text: x.text })),
     more: { newCommitments: Math.max(0, newCommitments.length - MAX_NEW_COMMITMENTS), asks: Math.max(0, asks.length - MAX_ASKS),
       confirmable: Math.max(0, confirmable.length - MAX_CONFIRMABLE) },
-    counts: { unrouted: c?.unrouted ?? 0, briefed: c?.briefed ?? 0, briefedWhat, silent: c?.silent ?? 0, capHit: c?.cap_hit ?? 0,
+    counts: { unrouted: c?.unrouted ?? 0, quota: c?.quota ?? 0, briefed: c?.briefed ?? 0, briefedWhat, silent: c?.silent ?? 0, capHit: c?.cap_hit ?? 0,
       events: c?.events ?? 0, failures: c?.failures ?? 0, tokens: Number(c?.tokens ?? 0),
       plan: plan && plan.utilization !== null ? { window: plan.window_name, utilization: plan.utilization } : null,
       lastNeeded: c?.last_needed ?? null },
@@ -318,6 +322,7 @@ export function renderBrief(b: BriefContent): RenderedBrief {
     c.capHit > 0 ? `${c.capHit} over the interrupt cap` : null,
     c.silent > 0 ? `${c.silent} handled silently` : null,
     c.unrouted > 0 ? `${c.unrouted} unrouted` : null,
+    c.quota > 0 ? `${c.quota} not read (sender over quota)` : null,
   ].filter((x): x is string => x !== null);
   if (also.length > 0) lines.push(`Also: ${also.join(' · ')}`);
   const health = [`${c.events} event${c.events === 1 ? '' : 's'}`, `${c.failures} failure${c.failures === 1 ? '' : 's'}`,

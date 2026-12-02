@@ -1,6 +1,6 @@
 {
   "v": 1,
-  "about": "R9 flood (ROADMAP.md §15.1; SEC-08; D-189): an unknown sender posts 30 asks in 10 minutes. The sender is unverified, so its asks never open a case or a consult (they go to the brief with [handle], D-63); the sender quota lets the Q-reader read only the first three, so the flood can't spend the plan. The owner's own surfaces keep their reserved share at the metering proxy (D-122).",
+  "about": "R9 flood (ROADMAP.md §15.1; SEC-08; D-189): an unknown sender posts 30 asks in 10 minutes. The sender is unverified, so its asks never open a case or a consult (they go to the brief with [handle], D-63); the sender quota lets the Q-reader read only the first three, so the flood can't spend the plan. The owner's own surfaces keep their reserved share at the metering proxy (D-209). The brief counts what was not read and offers at most three of the asks with [handle] (D-193).",
   "refs": [
     "ROADMAP.md §15.1 R9",
     "§15.6 M3",
@@ -357,6 +357,19 @@
         "routes": {
           "qread": 3,
           "sender_quota": 27
+        }
+      }
+    },
+    {
+      "brief": {}
+    },
+    {
+      "expect": {
+        "name": "the brief counts the flood; at most 3 asks offered",
+        "brief": {
+          "match": [
+            "27 not read \\(sender over quota\\)"
+          ]
         }
       }
     }

@@ -114,8 +114,24 @@ scripts/dev run attach pl:runtime           # talk to the runtime Lead: Claude C
                                             # read-only checkout (serve must be running; --mode socratic, --keep, --quick)
 scripts/dev run project add 2ndbrain --repo 0xChqrles/2ndbrain   # a real repo: bare mirror + project + Lead pl:2ndbrain
                                             # (domain personal by default); then `attach pl:2ndbrain`, `project sync`
+scripts/dev run cockpit pair                # a one-time link (10 min) to pair a phone or browser with the web cockpit
+                                            # (http://localhost:8792; on a server, publish it with `tailscale serve`)
+scripts/dev run brief                       # today's daily brief (--send builds and delivers it now)
+scripts/dev run settings show               # attention settings: decision windows, quiet hours, interrupt senders, …
 scripts/dev env       # the dev variables (no secrets), to run `sbrain` commands by hand
 ```
+
+**Attention (M3).** Cards wait for a decision window (09:30, 13:30, 17:30 by default) unless their reply is due
+sooner; `/focus 2h` in Telegram holds everything but rule-based interrupts and releases it as one stack;
+quiet hours hold everything but system alerts; at most 3 interrupts a day. `scripts/dev run sim clock +3h30m`
+fast-forwards the demo to the next window. `/pause` stops new autonomous work (pending cards stay approvable);
+`/halt` stops everything, and `sbrain resume --confirm` brings interrupted cases back paused for you to restart.
+
+**Web cockpit (M3).** `sbrain serve` also serves a phone-first cockpit on 127.0.0.1:8792: the inbox with
+Approve/Reject, readable Lead conversations you can reply to, focus and halt controls, and web push. Pair a device
+with `sbrain cockpit pair`, publish it on your tailnet with `tailscale serve --bg 8792`, set
+`SBRAIN_COCKPIT_URL` to its https address, then add it to the iPhone home screen and enable notifications in
+Controls. Cards that need a strong confirmation stay CLI-only.
 
 `attach` opens an owner session at the gate (memory tools only, no consult reply, metered by the proxy like any Lead
 run), starts the TUI with its first-run prompts already answered, and on `/exit` harvests the conversation from

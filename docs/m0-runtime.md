@@ -21,12 +21,12 @@ runs, sessions, open consults, `executing` executions; D-164; ARCHITECTURE.md §
 
 | Module | Directory | Owns (writes) | Must not |
 |---|---|---|---|
-| Gate | `src/gate/` | sessions, agent_messages, proposals, actions, approvals, approval_uses, executions, audit_log, system_flags, owner_settings, sim_outbox, known_recipients, commitments (via executor) | call a model |
+| Gate | `src/gate/` | sessions, agent_messages, proposals, actions, approvals, approval_uses, executions, audit_log, system_flags, owner_settings, sim_outbox, known_recipients, commitments (via executor), sources (revocation, M3) | call a model |
 | Metering proxy | `src/llmproxy/` | ledger, plan_windows | |
-| Orchestrator | `src/orch/` | jobs, events, event_stages, cases, case_transitions, entities, entity_aliases, notifications (decision side), runs | write gate tables (use gate functions) |
+| Orchestrator | `src/orch/` | jobs, events, event_stages, cases, case_transitions, entities, entity_aliases, agents (status, M3), notifications (decision side), briefs, brief_items, runs | write gate tables (use gate functions) |
 | Step runner | `src/runner/` | nothing (no DB import; boundaries test) | import `postgres` |
 | Lead harness | `src/harness/` | nothing directly (the Lead writes through the gate's MCP endpoint) | hold sbrain credentials in the child |
-| Cockpit | `src/cockpit/` | notifications (delivery fields only) | take message text as approval (D-121) |
+| Cockpit | `src/cockpit/`, `src/cockpit/web/` | notifications (delivery fields only), notification_feedback, the `web_*` tables (paired devices, pairing codes, push subscriptions) | take message text as approval (D-121) |
 | Halt | `src/halt/` | the sentinel file; `system_flags` only through a gate function | |
 | CLI | `src/cli/` | `sim_clock` (dev only) and `raw_inbound` for `sim` (through `conn/`) | |
 
@@ -63,7 +63,7 @@ together (`transitionCase(…, { then })`, D-168).
    `commitment.record`) → `notify`.
 9. `notify {proposal_id}`: tier rule (interrupt only for `interrupt_senders`; otherwise `decide`; M0 delivers
    immediately, batching windows are M3) → `notifications` row → cockpit `deliver()`.
-10. Owner taps Approve in Telegram → cockpit → `gate.approve(channel: 'telegram')` → outbox loop executes →
+10. Owner taps Approve in Telegram or the web cockpit → cockpit → `gate.approve(channel: 'telegram' | 'web')` → outbox loop executes →
     outcome: case `done`, commitment recorded.
 
 Timers in orch: `gate.runOutbox` (1 s), `expirePending`, `expireApprovals`, `reconcileStuck` (60 s).
@@ -211,3 +211,19 @@ offset from `sim_clock` every outbox tick in dev, and the CLI writes the row. `s
 
 Migrations: orch `0005_orch.sql`, cockpit `0006_cockpit.sql`, harness `0007_harness.sql` (only if needed).
 New decisions are written as `D-TBD-<module>-<n>` and renumbered on merge. `STATUS.md` is updated on merge only.
+
+## M3 additions (as built; D-184 to D-209)
+
+- **Notifier** (`src/orch/notifier.ts`): `notify(input)` decides and writes every bot message (`notifications`: tier,
+  delivery `now|window|held|collapsed|brief|log`, `deliver_at`, reason, badges); `deliverDue` runs on every outbox
+  tick and hands due rows to the `Notifier` port, which now returns `sent | already_delivered | skipped | unavailable`.
+  `notifyStage` and `thread.close` go through it; the brief, the paused-cases card, system alerts and late consult
+  replies too. Serve's notifier is the Telegram cockpit wrapped by web push (`web.wrap`).
+- **Outbox tick order:** `runOutbox` → `lateConsultTick` (S-async) → `syncCases` → `syncControl` (halt → `halted`,
+  resume → `paused`) → `deliverDue`. The sweep adds `briefTick` (once per owner-local day at `brief_time`).
+- **Tasks:** `lead.turn {thread_id, message_id}` (a cockpit conversation's turn). Claims put owner tasks first
+  (`lead.turn`, `thread.close`); a worker `taskFilter` narrows claims under a pause or a halt; `DeferJobError`
+  requeues without spending an attempt (a paused agent, a step a halt stopped).
+- **Consulter:** orch waits until its deadline; the Lead may run on in the background until its session ends (deadline
+  plus the gate's margin), so a late reply still lands.
+- **Route:** a per-sender Q-read quota per 10 minutes of message time (`next: sender_quota`).

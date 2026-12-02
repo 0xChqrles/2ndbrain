@@ -198,6 +198,18 @@ async function resolveAuthor(sql: Db, author: { kind: string; id: string }, dire
   return winner;
 }
 
+/** The sender-quota window (R9: "30 asks from an unknown sender in 10 min"). */
+export const QUOTA_WINDOW_MS = 10 * 60_000;
+/** Q-reads per sender per window [ASSUMPTION]: an unverified sender gets 3, a known one 20 (owner setting `sender_quota`). */
+export const DEFAULT_SENDER_QUOTA = { unverified: 3, known: 20 } as const;
+
+async function senderQuota(sql: Db, status: string): Promise<number> {
+  const [r] = await sql<{ value: JsonObject }[]>`SELECT value FROM owner_settings WHERE key = 'sender_quota'`;
+  const key = status === 'active' ? 'known' : 'unverified';
+  const v = r?.value?.[key];
+  return typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : DEFAULT_SENDER_QUOTA[key];
+}
+
 export async function routeStage(deps: OrchDeps, eventId: string): Promise<RouteStage> {
   const { sql } = deps;
   const done = await getStage<RouteStage>(sql, eventId, 'route');
@@ -238,7 +250,7 @@ export async function routeStage(deps: OrchDeps, eventId: string): Promise<Route
     WHERE id = ${eventId}`;
 
   const domains = deps.pipelineDomains ?? ['synthetic'];
-  const next = !domains.includes(e.domain) ? 'domain_not_triaged'
+  let next = !domains.includes(e.domain) ? 'domain_not_triaged'
     : norm.kind === 'delete' ? 'deleted'
     // The owner's own messages are read for their commitments (S-own, M2); an approved send (origin owner_approved)
     // or anything with forwarded content is not the owner's own text, so it isn't.
@@ -246,6 +258,18 @@ export async function routeStage(deps: OrchDeps, eventId: string): Promise<Route
     : norm.author === null || /bot|channel|chat$/.test(norm.author.kind) ? 'noise'
     : (e.text ?? '').trim() === '' ? 'empty'
     : 'qread';
+  // Sender quota (R9, SEC-08; D-189): an inbound sender gets at most N Q-reads per 10 minutes of message time, fewer
+  // when unverified. Past it the message is stored, searchable and counted in the brief, but no model reads it, so
+  // a flood can neither spend the plan nor open cases. Message time, not the clock: a replay or a backfill counts
+  // the same way.
+  if (next === 'qread' && e.direction === 'in' && author !== null) {
+    const quota = await senderQuota(sql, author.status);
+    const [q] = await sql<{ n: number }[]>`
+      SELECT count(*)::int AS n FROM events x JOIN event_stages s ON s.event_id = x.id AND s.stage = 'route'
+      WHERE x.author_id = ${author.id} AND x.id <> ${eventId} AND s.result->>'next' = 'qread'
+        AND x.occurred_at > ${new Date(e.occurred_at.getTime() - QUOTA_WINDOW_MS)} AND x.occurred_at <= ${e.occurred_at}`;
+    if ((q?.n ?? 0) >= quota) next = 'sender_quota';
+  }
   const result = await recordStage<RouteStage>(sql, eventId, 'route', {
     author_id: author?.id ?? null, author_status: author?.status ?? null, conversation_id: conv?.id ?? null,
     channel: norm.conversation.title ?? null, owner_member: ownerMember, project_id: projectId, method, next,

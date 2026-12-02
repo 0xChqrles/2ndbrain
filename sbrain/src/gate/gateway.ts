@@ -632,6 +632,20 @@ export async function invalidateByInboundTx(tx: Tx, input: { threadKey: string; 
   return out;
 }
 
+/**
+ * Withdraws a card the owner has not decided yet (S-async: the Lead answered after the CoS went on without it, so
+ * the card was made without the answer). Only a `pending` card: an approved one stays the owner's decision. Returns
+ * whether it was withdrawn (orch's syncCases then rechecks the case).
+ */
+export async function invalidatePending(sql: Sql, proposalId: string, reason: string): Promise<boolean> {
+  return sql.begin(async (tx) => {
+    const [p] = await tx<{ status: string }[]>`SELECT status FROM proposals WHERE id = ${proposalId} FOR UPDATE`;
+    if (p?.status !== 'pending') return false;
+    await killProposal(tx, proposalId, 'invalidated', reason);
+    return true;
+  });
+}
+
 async function expireProposal(tx: Tx, proposalId: string, reason: string): Promise<void> {
   await killProposal(tx, proposalId, 'expired', reason);
 }

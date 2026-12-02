@@ -15,7 +15,7 @@ import { z } from 'zod';
 import { crashPoint } from '../core/crash.js';
 import { ConsultRequest, CosCaseOutput, QReadOutput, WriterOutput, type ContentSpec } from '../core/protocol.js';
 import type { JsonObject, JsonValue } from '../core/hash.js';
-import { closeSession, isHalted, openSession, propose } from '../gate/gateway.js';
+import { closeSession, invalidatePending, isHalted, openSession, propose } from '../gate/gateway.js';
 import { localIsoMinute, resolveDeadline, respondBy } from './deadline.js';
 import { enqueue, PermanentJobError } from './jobs.js';
 import { notifierDeps, notify } from './notifier.js';
@@ -191,7 +191,10 @@ async function caseAsk(deps: OrchDeps, c: CaseRow): Promise<{ text: string; quot
   return out?.asks.find((a) => hash[0] !== undefined && askHash(a.quote).equals(hash[0].ask_hash)) ?? null;
 }
 
-/** The latest answered consult of this case (any revision: a recheck doesn't consult again). */
+/**
+ * The latest answered consult of this case (any revision: a recheck doesn't consult again). A reply that landed
+ * after the consult timed out (S-async) is read from the gate's message, since its run ended `timed_out`.
+ */
 async function latestConsultReply(deps: OrchDeps, c: CaseRow): Promise<JsonObject | null> {
   const rows = await deps.sql<{ output: JsonValue }[]>`
     SELECT output FROM runs WHERE trigger_ref = ${c.id} AND trigger_kind LIKE 'consult.r%' AND status = 'ok'
@@ -200,7 +203,49 @@ async function latestConsultReply(deps: OrchDeps, c: CaseRow): Promise<JsonObjec
     const o = ConsultOutcomeSchema.safeParse(r.output);
     if (o.success && o.data.status === 'answered') return o.data.reply as JsonObject;
   }
-  return null;
+  if (c.consult_status !== 'answered') return null;
+  const [late] = await deps.sql<{ body: JsonObject }[]>`
+    SELECT body FROM agent_messages WHERE case_id = ${c.id} AND kind = 'consult.reply' ORDER BY created_at DESC LIMIT 1`;
+  return late?.body ?? null;
+}
+
+// ─────────────────────────────── S-async: a late consult reply ───────────────────────────────
+
+/**
+ * A Lead reply that landed after orch went on without it (the consult timed out; ROADMAP §15.1 S-async; D-188).
+ * Once the case has its card: a card still pending is withdrawn and the case rechecked with the answer (the CoS
+ * proposes again, the owner decides on the new card); in every case the owner is told, through the notifier, what
+ * the Lead said. Cases still drafting are left alone until they propose. Each late reply is handled once (the case's
+ * consult_status moves from `timed_out` to `answered` under a guard). Returns the number handled.
+ */
+export async function lateConsultTick(deps: OrchDeps): Promise<number> {
+  const { sql } = deps;
+  const rows = await sql<{ case_id: string; state: CaseState; reply_id: string; body: JsonObject; lead: string;
+    p_id: string | null; p_status: string | null }[]>`
+    SELECT c.id AS case_id, c.state, r.id AS reply_id, r.body, r.from_agent AS lead, p.id AS p_id, p.status AS p_status
+    FROM cases c
+    JOIN LATERAL (SELECT id, body, from_agent FROM agent_messages WHERE case_id = c.id AND kind = 'consult.reply'
+                  ORDER BY created_at DESC LIMIT 1) r ON true
+    LEFT JOIN LATERAL (SELECT id, status FROM proposals WHERE case_id = c.id AND status <> 'superseded'
+                       ORDER BY created_at DESC LIMIT 1) p ON true
+    WHERE c.consult_status = 'timed_out' AND c.state NOT IN ('new', 'investigating', 'awaiting_consult', 'drafting')`;
+  let n = 0;
+  for (const r of rows) {
+    const claimed = await sql`UPDATE cases SET consult_status = 'answered' WHERE id = ${r.case_id} AND consult_status = 'timed_out'`;
+    if (claimed.count !== 1) continue;
+    const withdrawn = r.p_id !== null && r.p_status === 'pending' && await invalidatePending(sql, r.p_id, 'consult_late');
+    const verdict = typeof r.body['verdict'] === 'string' ? r.body['verdict'] : 'answered';
+    const conf = typeof r.body['confidence'] === 'number' ? ` (${Math.round(r.body['confidence'] * 100)}%)` : '';
+    const answer = typeof r.body['answer'] === 'string' ? r.body['answer'] : '';
+    const after = r.state === 'approved' || r.state === 'executing' || r.state === 'done';
+    await notify(notifierDeps(deps), { kind: 'consult_late', tier: withdrawn || after ? 'decide' : 'brief', dedupKey: r.reply_id,
+      body: { what: `${r.lead} answered late: ${verdict}${conf}`, why: answer.replace(/\s+/g, ' ').trim() || 'No answer text.',
+        recommend: withdrawn ? 'The card made without it is withdrawn; a new one follows.'
+          : after ? 'You already decided without it; check it still holds.' : 'Nothing to decide: the case is closed.' } });
+    deps.log?.info('late consult reply', { case: r.case_id, state: r.state, withdrawn });
+    n++;
+  }
+  return n;
 }
 
 export async function cosCaseStage(deps: OrchDeps, caseId: string, revision: number): Promise<void> {

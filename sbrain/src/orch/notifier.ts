@@ -505,7 +505,7 @@ async function summarizeCollapsed(deps: NotifierDeps, now: Date): Promise<number
   for (const g of groups) {
     const counts = new Map<string, number>();
     for (const s of g.senders) counts.set(s, (counts.get(s) ?? 0) + 1);
-    const from = [...counts].sort((x, y) => y[1] - x[1]).map(([s, k]) => `${s} (${k})`).join(', ');
+    const from = [...counts].sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0])).map(([s, k]) => `${s} (${k})`).join(', ');
     const line = await notify(deps, { kind: 'collapse', tier: 'decide', ownerInitiated: true, dedupKey: `collapse:${g.at.toISOString()}`,
       body: { what: `${g.ids.length} more decision card${g.ids.length === 1 ? '' : 's'} this window, from ${from}`,
         why: 'Over the per-window card cap.', recommend: 'Open them in the cockpit or with sbrain status.' } });

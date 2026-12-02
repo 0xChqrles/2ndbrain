@@ -7,7 +7,7 @@ import { closeAndNotify } from './threads.js';
 import type { OffsetClock } from '../core/clock.js';
 import { expireConsults } from '../gate/consult.js';
 import { expireApprovals, expirePending, reconcileStuck, runOutbox } from '../gate/gateway.js';
-import { caseOpenStage, consultStage, cosCaseStage, draftStage, notifyStage, proposeStage, syncCases } from './cases.js';
+import { caseOpenStage, consultStage, cosCaseStage, draftStage, lateConsultTick, notifyStage, proposeStage, syncCases } from './cases.js';
 import { PermanentJobError, startWorker, type Handlers, type JobContext, type Stoppable, type TaskName } from './jobs.js';
 import { deliverDue, notifierDeps } from './notifier.js';
 import { normalizeStage, qreadStage, routeStage } from './stages.js';
@@ -58,6 +58,7 @@ export function pipelineHandlers(deps: OrchDeps): Handlers {
 /** One outbox pass, then the cases follow their cards, then the notifications whose time came are delivered. */
 export async function outboxTick(deps: OrchDeps): Promise<void> {
   await runOutbox(deps.sql, deps.gate);
+  await lateConsultTick(deps);
   await syncCases(deps);
   await deliverDue(notifierDeps(deps));
 }

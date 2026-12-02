@@ -160,8 +160,24 @@ export interface ShedPolicy {
   owner: number;
 }
 
-/** D-122 defaults [ASSUMPTION; recalibrate from the ledger after the first weeks]. */
-export const DEFAULT_SHED: ShedPolicy = { event: 0.8, owner: 0.95 };
+/**
+ * D-122 as amended by D-207 (owner, 2026-12-02: two subscriptions, "get rid of this 80% limit"): event-driven and
+ * owner-triggered work both stop at 95% of a window, and at any window whose status is not `allowed`. Override with
+ * SBRAIN_PLAN_SHED=event=<0..1>,owner=<0..1> (`parseShedPolicy`).
+ */
+export const DEFAULT_SHED: ShedPolicy = { event: 0.95, owner: 0.95 };
+
+/** `event=0.9,owner=0.95` → a policy (keys may be omitted); null when malformed. */
+export function parseShedPolicy(spec: string | undefined, base: ShedPolicy = DEFAULT_SHED): ShedPolicy | null {
+  if (spec === undefined || spec.trim() === '') return base;
+  const out = { ...base };
+  for (const part of spec.split(',')) {
+    const m = /^\s*(event|owner)\s*=\s*(0(?:\.\d+)?|1(?:\.0+)?)\s*$/.exec(part);
+    if (!m) return null;
+    out[m[1] as 'event' | 'owner'] = Number(m[2]);
+  }
+  return out;
+}
 
 export function shedReason(priority: 'owner' | 'event', windows: readonly PlanWindow[], policy: ShedPolicy = DEFAULT_SHED): string | null {
   for (const w of windows) {

@@ -8,7 +8,7 @@ import { audit } from './gateway.js';
 
 /** The attention-key allowlist (§11.4): nothing security-relevant lives in owner_settings. */
 export const OWNER_SETTING_KEYS = ['time_zone', 'decision_windows', 'interrupt_senders', 'after_hours_ok', 'mode',
-  'undated_followup'] as const;
+  'undated_followup', 'quiet_hours', 'interrupt_cap', 'window_card_cap', 'brief_time', 'sender_quota'] as const;
 export type OwnerSettingKey = (typeof OWNER_SETTING_KEYS)[number];
 
 /** Inserts the settings that are not set yet; returns the keys it wrote. Unknown keys are refused. */
@@ -45,4 +45,49 @@ export async function seedKnownRecipients(sql: Sql, recipients: readonly string[
     if (n > 0) await audit(tx, { actor, event: 'known_recipients.seed', payload: { count: n } });
     return n;
   });
+}
+
+/**
+ * Which way a change goes (INTERFACE.md §11.4, D-30, D-60): a tightening (fewer interrupt paths, a focus block, more
+ * quiet hours) is applied at once from any owner channel; a loosening (a new interrupt or after-hours sender, a
+ * higher cap, an earlier end of focus is not one: ending a hold only lets held items through) needs the CLI in M3
+ * (D-187). Keys not listed here are CLI-only.
+ */
+export type SettingChange = 'tighten' | 'loosen';
+
+export interface SetOwnerSettingInput {
+  key: OwnerSettingKey;
+  value: JsonValue;
+  /** `owner:telegram`, `owner:cli`, `owner:web`. */
+  actor: string;
+  /** The channel the owner used; a loosening from Telegram is refused. */
+  channel: 'telegram' | 'cli' | 'web';
+  change: SettingChange;
+}
+
+export type SetOwnerSettingResult = { ok: true; previous: JsonValue | null } | { ok: false; reason: string };
+
+/**
+ * Writes one attention setting (the only write path for owner_settings besides the seed), audited with its old and
+ * new value. Security-relevant keys are not settable here at all (the allowlist), and a loosening needs the CLI or
+ * the paired app (D-187).
+ */
+export async function setOwnerSetting(sql: Sql, input: SetOwnerSettingInput): Promise<SetOwnerSettingResult> {
+  if (!(OWNER_SETTING_KEYS as readonly string[]).includes(input.key)) return { ok: false, reason: 'key_not_allowed' };
+  if (input.change === 'loosen' && input.channel === 'telegram') return { ok: false, reason: 'loosening_needs_cli' };
+  return sql.begin(async (tx) => {
+    const [prev] = await tx<{ value: JsonValue }[]>`SELECT value FROM owner_settings WHERE key = ${input.key} FOR UPDATE`;
+    await tx`
+      INSERT INTO owner_settings (key, value, updated_at) VALUES (${input.key}, ${tx.json(input.value)}, now())
+      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`;
+    await audit(tx, { actor: input.actor, event: `owner_settings.${input.change}`,
+      payload: { key: input.key, channel: input.channel, from: prev?.value ?? null, to: input.value } });
+    return { ok: true, previous: prev?.value ?? null };
+  });
+}
+
+/** The current value of one setting, or null. */
+export async function getOwnerSetting(sql: Sql, key: OwnerSettingKey): Promise<JsonValue | null> {
+  const [r] = await sql<{ value: JsonValue }[]>`SELECT value FROM owner_settings WHERE key = ${key}`;
+  return r?.value ?? null;
 }

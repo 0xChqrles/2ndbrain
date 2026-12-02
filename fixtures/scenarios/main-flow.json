@@ -7,6 +7,7 @@
   "steps": [
     { "say": { "name": "main", "as": "alex", "channel": "runtime", "dup": true,
       "text": "Could we support the new scheduling strategy by Friday? Need it for the demo." } },
+    { "clock": "+3h30m" },
     { "expect": {
       "name": "the card",
       "cases": 1,
@@ -34,6 +35,14 @@
       "ledger_rows": 0,
       "open_sessions": 0,
       "audit_valid": true
+    } },
+    { "clock": "+18h59m" },
+    { "brief": {} },
+    { "expect": {
+      "name": "the Wed 08:30 brief (step 13)",
+      "brief": { "match": ["^\\[synthetic world\\]", "\\nBrief · Wed 2 Dec\\n", "Due from you \\(1\\): .*scheduling strategy.* \\(Alex\\) · Fri 4 Dec",
+        "\\nNothing needed you since Tue \\d\\d:\\d\\d · 1 event, 0 failures"],
+        "no_match": ["Decide \\(", "New commitments"], "buttons": [] }
     } }
   ]
 }

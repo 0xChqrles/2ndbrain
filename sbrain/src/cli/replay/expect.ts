@@ -53,13 +53,25 @@ export async function caseIdOf(sql: Sql, n: Named): Promise<string | null> {
   return c?.id ?? null;
 }
 
-/** Telegram sendMessage calls that carried a card's buttons. */
-export function cardCalls(tg: TelegramBotMock): { text: string; data: string[]; buttons: string[] }[] {
+/**
+ * Telegram sendMessage calls that carried an action card's buttons (a `v1:` callback): the first row is the card's
+ * decision buttons, the second (M3) the feedback row. Memory cards, plain notifications and briefs are not counted.
+ */
+export function cardCalls(tg: TelegramBotMock): { text: string; data: string[]; buttons: string[]; feedback: string[] }[] {
   return tg.sent('sendMessage').flatMap((p) => {
     const kb = (p['reply_markup'] as { inline_keyboard?: { text: string; callback_data?: string }[][] } | undefined)?.inline_keyboard;
-    if (!kb) return [];
-    const flat = kb.flat();
-    return [{ text: String(p['text'] ?? ''), data: flat.map((b) => b.callback_data ?? ''), buttons: flat.map((b) => b.text) }];
+    const first = kb?.[0];
+    if (!kb || !first || !first.some((b) => (b.callback_data ?? '').startsWith('v1:'))) return [];
+    return [{ text: String(p['text'] ?? ''), data: first.map((b) => b.callback_data ?? ''), buttons: first.map((b) => b.text),
+      feedback: (kb[1] ?? []).map((b) => b.text) }];
+  });
+}
+
+/** sendMessage calls of every kind, with their callback data (briefs, plain notifications, memory cards). */
+export function sentMessages(tg: TelegramBotMock): { text: string; data: string[] }[] {
+  return tg.sent('sendMessage').map((p) => {
+    const kb = (p['reply_markup'] as { inline_keyboard?: { text: string; callback_data?: string }[][] } | undefined)?.inline_keyboard;
+    return { text: String(p['text'] ?? ''), data: (kb ?? []).flat().map((b) => b.callback_data ?? '') };
   });
 }
 
@@ -212,6 +224,10 @@ export async function checkExpectation(ctx: CheckContext, e: Expectation): Promi
     const replies = botReplies(ctx.tg).join('\n---\n');
     matches('bot replies to the owner', replies.length === 0 ? null : replies, e.bot_replies_match);
   }
+  if (e.messages_match) {
+    const all = sentMessages(ctx.tg).map((m) => m.text).join('\n---\n');
+    matches('messages the bot sent', all.length === 0 ? null : all, e.messages_match);
+  }
   if (e.card_edits_match) {
     const edits = ctx.tg.sent('editMessageText').map((p) => String(p['text'] ?? '')).join('\n---\n');
     matches('edited cards', edits.length === 0 ? null : edits, e.card_edits_match);
@@ -221,7 +237,40 @@ export async function checkExpectation(ctx: CheckContext, e: Expectation): Promi
     cmp(`owner setting ${key}`, r?.value ?? null, want);
   }
   if (e.halted !== undefined) cmp('halted', await isHalted(sql, ctx.gate), e.halted);
+  if (e.notified) {
+    const [c] = await sql<{ held: number; waiting: number }[]>`
+      SELECT count(*) FILTER (WHERE n.delivery = 'held')::int AS held, count(*) FILTER (WHERE n.delivery = 'window')::int AS waiting
+      FROM notifications n LEFT JOIN proposals p ON p.id = n.proposal_id
+      WHERE n.delivered_at IS NULL AND (p.id IS NULL OR p.status = 'pending')`;
+    if (e.notified.held !== undefined) cmp('notifications held', c?.held ?? 0, e.notified.held);
+    if (e.notified.waiting !== undefined) cmp('notifications waiting for a window', c?.waiting ?? 0, e.notified.waiting);
+    if (e.notified.delivered) {
+      const rows = await sql<{ kind: string }[]>`
+        SELECT kind FROM notifications WHERE delivered_at IS NOT NULL ORDER BY delivered_at, telegram_msg_id, id`;
+      cmp('notifications delivered, in order', rows.map((r) => r.kind), e.notified.delivered);
+    }
+  }
+  if (e.routes) {
+    const rows = await sql<{ next: string; n: number }[]>`
+      SELECT result->>'next' AS next, count(*)::int AS n FROM event_stages WHERE stage = 'route' GROUP BY 1`;
+    const got = Object.fromEntries(rows.map((r) => [r.next, r.n]));
+    cmp('route outcomes', Object.fromEntries(Object.keys(e.routes).map((k) => [k, got[k] ?? 0])), e.routes);
+  }
+  if (e.brief) {
+    const b = latestBrief(ctx.tg);
+    matches('the brief', b?.text ?? null, e.brief.match, e.brief.no_match);
+    if (e.brief.buttons) cmp('the brief\'s buttons', b?.buttons ?? null, e.brief.buttons);
+  }
   return out;
+}
+
+/** The daily brief as last shown in the chat: its latest sendMessage or edit (a `Brief · ` text), and its buttons. */
+export function latestBrief(tg: TelegramBotMock): { text: string; buttons: string[]; data: string[] } | null {
+  const call = tg.calls.filter((c) => (c.method === 'sendMessage' || c.method === 'editMessageText')
+    && /(^|\n)Brief · /.test(String(c.params['text'] ?? ''))).at(-1);
+  if (!call) return null;
+  const kb = (call.params['reply_markup'] as { inline_keyboard?: { text: string; callback_data?: string }[][] } | undefined)?.inline_keyboard ?? [];
+  return { text: String(call.params['text'] ?? ''), buttons: kb.flat().map((b) => b.text), data: kb.flat().map((b) => b.callback_data ?? '') };
 }
 
 /**
@@ -250,8 +299,8 @@ export async function closingInvariants(ctx: CheckContext): Promise<CheckResult[
   add('every executed proposal action consumed an approval', x?.foreign === 0, `${x?.foreign}`);
   const cards = cardCalls(ctx.tg);
   const bad = cards.filter((c) => !c.text.startsWith(SYNTHETIC_LABEL) || !same(c.buttons, ['Approve', 'Reject', 'Not needed'])
-    || new Set(c.data.map((d) => d.split(':')[2])).size !== 1);
-  add('every card: synthetic label, Approve/Reject/Not needed bound to one proposal', bad.length === 0,
+    || new Set(c.data.map((d) => d.split(':')[2])).size !== 1 || !same(c.feedback, ['👍', '👎', 'Later', 'Not at all', 'Sooner']));
+  add('every card: synthetic label, Approve/Reject/Not needed bound to one proposal, the feedback row', bad.length === 0,
     `${cards.length} card(s)${bad.length ? `, ${bad.length} wrong` : ''}`);
   const [v] = await sql<{ v: string | null }[]>`SELECT audit_verify()::text AS v`;
   add('audit chain valid', v?.v === null, v?.v ?? 'clean');

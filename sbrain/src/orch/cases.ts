@@ -15,15 +15,18 @@ import { z } from 'zod';
 import { crashPoint } from '../core/crash.js';
 import { ConsultRequest, CosCaseOutput, QReadOutput, WriterOutput, type ContentSpec } from '../core/protocol.js';
 import type { JsonObject, JsonValue } from '../core/hash.js';
-import { closeSession, isHalted, openSession, propose } from '../gate/gateway.js';
+import { cancelCaseConsults } from '../gate/control.js';
+import { closeSession, invalidatePending, isHalted, openSession, propose } from '../gate/gateway.js';
 import { localIsoMinute, resolveDeadline, respondBy } from './deadline.js';
 import { enqueue, PermanentJobError } from './jobs.js';
+import { askHandledFromBrief } from './brief.js';
+import { notifierDeps, notify } from './notifier.js';
 import type { ConsultOutcome, CosCaseInput } from './ports.js';
 import type { QReadStage, RouteStage } from './stages.js';
 import { cardLine, DEFAULT_BUDGETS, DEFAULT_CONSULT_TIMEOUT_MS, getStage, loadOwnerSettings, normalizeForQuote, runOutput,
   runStep, threadMessages, transitionCase, type CaseState, type NextJob, type OrchDeps } from './support.js';
 
-interface CaseRow {
+export interface CaseRow {
   id: string;
   domain: string;
   project_id: string | null;
@@ -39,7 +42,7 @@ interface CaseRow {
   source_event: string | null;
 }
 
-async function loadCase(deps: OrchDeps, caseId: string): Promise<CaseRow> {
+export async function loadCase(deps: OrchDeps, caseId: string): Promise<CaseRow> {
   const [c] = await deps.sql<CaseRow[]>`
     SELECT id, domain, project_id, thread_key, revision, state, consult_status, respond_by, deadline, deadline_text,
            tree_id, sender_id, source_event FROM cases WHERE id = ${caseId}`;
@@ -63,7 +66,11 @@ export async function caseOpenStage(deps: OrchDeps, eventId: string, askIndex: n
   const result = q?.asks.find((a) => a.index === askIndex);
   const out = q?.output ? QReadOutput.parse(q.output) : null;
   const ask = out?.asks[askIndex];
-  if (!q || !route || !result || !ask || result.triage !== 'case') throw new PermanentJobError('no such triaged ask');
+  if (!q || !route || !result || !ask) throw new PermanentJobError('no such triaged ask');
+  // An ask the triage sent to the brief opens a case only when the owner tapped [handle] on it there (D-192).
+  if (result.triage !== 'case' && !(result.triage === 'brief' && await askHandledFromBrief(sql, eventId, askIndex))) {
+    throw new PermanentJobError('no such triaged ask');
+  }
   const [e] = await sql<{ domain: string; thread_key: string | null; occurred_at: Date }[]>`
     SELECT domain, thread_key, occurred_at FROM events WHERE id = ${eventId}`;
   if (!e || e.thread_key === null) throw new PermanentJobError('event has no thread');
@@ -173,6 +180,13 @@ export async function consultStage(deps: OrchDeps, caseId: string, revision: num
     outcome = ConsultOutcomeSchema.parse(out) as ConsultOutcome;
   }
   const answered = outcome.status === 'answered';
+  // A halt during the consult (S-halt, D-198): the Lead was killed, so its silence is not an answer. The case is parked
+  // `halted` with the consult still pending; the owner's restart after the resume asks the Lead again.
+  if (!answered && await isHalted(sql, deps.gate)) {
+    await transitionCase(sql, caseId, ['awaiting_consult'], 'halted', 'orch:halt', { revision });
+    await cancelCaseConsults(sql, caseId, 'orch:halt');
+    return;
+  }
   // The transition and the cos.case job commit together (#17): a re-run of this job finds the case drafting and
   // returns, so a crash between the two used to leave the case drafting with no job.
   await transitionCase(sql, caseId, ['awaiting_consult'], 'drafting', 'orch:consult',
@@ -190,7 +204,10 @@ async function caseAsk(deps: OrchDeps, c: CaseRow): Promise<{ text: string; quot
   return out?.asks.find((a) => hash[0] !== undefined && askHash(a.quote).equals(hash[0].ask_hash)) ?? null;
 }
 
-/** The latest answered consult of this case (any revision: a recheck doesn't consult again). */
+/**
+ * The latest answered consult of this case (any revision: a recheck doesn't consult again). A reply that landed
+ * after the consult timed out (S-async) is read from the gate's message, since its run ended `timed_out`.
+ */
 async function latestConsultReply(deps: OrchDeps, c: CaseRow): Promise<JsonObject | null> {
   const rows = await deps.sql<{ output: JsonValue }[]>`
     SELECT output FROM runs WHERE trigger_ref = ${c.id} AND trigger_kind LIKE 'consult.r%' AND status = 'ok'
@@ -199,7 +216,53 @@ async function latestConsultReply(deps: OrchDeps, c: CaseRow): Promise<JsonObjec
     const o = ConsultOutcomeSchema.safeParse(r.output);
     if (o.success && o.data.status === 'answered') return o.data.reply as JsonObject;
   }
-  return null;
+  if (c.consult_status !== 'answered') return null;
+  const [late] = await deps.sql<{ body: JsonObject }[]>`
+    SELECT body FROM agent_messages WHERE case_id = ${c.id} AND kind = 'consult.reply' ORDER BY created_at DESC LIMIT 1`;
+  return late?.body ?? null;
+}
+
+// ─────────────────────────────── S-async: a late consult reply ───────────────────────────────
+
+/**
+ * A Lead reply that landed after orch went on without it (the consult timed out; ROADMAP §15.1 S-async; D-188).
+ * Once the case has its card: a card still pending is withdrawn and the case rechecked with the answer (the CoS
+ * proposes again, the owner decides on the new card); in every case the owner is told, through the notifier, what
+ * the Lead said. Cases still drafting are left alone until they propose. Each late reply is handled once (the case's
+ * consult_status moves from `timed_out` to `answered` under a guard). Returns the number handled.
+ */
+export async function lateConsultTick(deps: OrchDeps): Promise<number> {
+  const { sql } = deps;
+  const rows = await sql<{ case_id: string; state: CaseState; reply_id: string; body: JsonObject; lead: string;
+    p_id: string | null; p_status: string | null }[]>`
+    SELECT c.id AS case_id, c.state, r.id AS reply_id, r.body, r.from_agent AS lead, p.id AS p_id, p.status AS p_status
+    FROM cases c
+    JOIN LATERAL (SELECT id, body, from_agent FROM agent_messages WHERE case_id = c.id AND kind = 'consult.reply'
+                  ORDER BY created_at DESC LIMIT 1) r ON true
+    LEFT JOIN LATERAL (SELECT id, status FROM proposals WHERE case_id = c.id AND status <> 'superseded'
+                       ORDER BY created_at DESC LIMIT 1) p ON true
+    WHERE c.consult_status = 'timed_out' AND c.state NOT IN ('new', 'investigating', 'awaiting_consult', 'drafting')`;
+  let n = 0;
+  for (const r of rows) {
+    const claimed = await sql`UPDATE cases SET consult_status = 'answered' WHERE id = ${r.case_id} AND consult_status = 'timed_out'`;
+    if (claimed.count !== 1) continue;
+    const withdrawn = r.p_id !== null && r.p_status === 'pending' && await invalidatePending(sql, r.p_id, 'consult_late');
+    const verdict = typeof r.body['verdict'] === 'string' ? r.body['verdict'] : 'answered';
+    const conf = typeof r.body['confidence'] === 'number' ? ` (${Math.round(r.body['confidence'] * 100)}%)` : '';
+    const answer = typeof r.body['answer'] === 'string' ? r.body['answer'] : '';
+    // The card's own status, not only the case's: syncCases runs after this tick, so a card approved a moment ago
+    // still has its case `proposed`.
+    const after = r.p_status === 'approved' || r.state === 'approved' || r.state === 'executing' || r.state === 'done';
+    const parked = r.state === 'halted' || r.state === 'paused';
+    await notify(notifierDeps(deps), { kind: 'consult_late', tier: withdrawn || after ? 'decide' : 'brief', dedupKey: r.reply_id,
+      body: { what: `${r.lead} answered late: ${verdict}${conf}`, why: answer.replace(/\s+/g, ' ').trim() || 'No answer text.',
+        recommend: withdrawn ? 'The card made without it is withdrawn; a new one follows.'
+          : after ? 'You already decided without it; check it still holds.'
+            : parked ? 'The case is paused; restarting it uses this answer.' : 'Nothing to decide: the case is closed.' } });
+    deps.log?.info('late consult reply', { case: r.case_id, state: r.state, withdrawn });
+    n++;
+  }
+  return n;
 }
 
 export async function cosCaseStage(deps: OrchDeps, caseId: string, revision: number): Promise<void> {
@@ -392,31 +455,29 @@ async function openCosSession(deps: OrchDeps, c: CaseRow): Promise<string> {
 const H = 3_600_000;
 
 /**
- * The tier rule (INTERFACE.md §11.3, M0 subset): `interrupt` only for a sender in interrupt_senders whose resolved
- * deadline is under 4 h away; untrusted text never buys one. Everything else is `decide`. M0 delivers at once
- * (decision windows and batching are M3).
+ * Hands the card to the notifier (src/orch/notifier.ts, INTERFACE.md §11.3). The suggested tier is `interrupt` when
+ * the resolved deadline is under 4 h away or the Q-reader read the ask as urgent; the policy grants it only by rule
+ * (the sender is in interrupt_senders and the deadline is under 4 h away), so untrusted text never buys one (R3).
+ * Otherwise the card waits for the next decision window, or a focus block's end, unless its respond_by needs it
+ * sooner.
  */
 export async function notifyStage(deps: OrchDeps, proposalId: string): Promise<void> {
   const { sql } = deps;
-  const [p] = await sql<{ status: string; case_id: string | null }[]>`SELECT status, case_id FROM proposals WHERE id = ${proposalId}`;
+  const [p] = await sql<{ status: string; case_id: string | null; respond_by: Date | null }[]>`
+    SELECT status, case_id, respond_by FROM proposals WHERE id = ${proposalId}`;
   if (!p) throw new PermanentJobError('proposal not found');
   if (p.status !== 'pending') return; // dead before it reached the owner (a newer message, a supersession)
-  const [c] = p.case_id === null ? [] : await sql<{ sender_id: string | null; deadline: Date | null }[]>`
-    SELECT sender_id, deadline FROM cases WHERE id = ${p.case_id}`;
-  const settings = await loadOwnerSettings(sql, deps);
+  const [c] = p.case_id === null ? [] : await sql<{ sender_id: string | null; deadline: Date | null; respond_by: Date | null;
+    urgent: boolean }[]>`
+    SELECT c.sender_id, c.deadline, c.respond_by,
+           coalesce((SELECT s.result #>> '{output,claimed_urgency}' FROM event_stages s
+                     WHERE s.event_id = c.source_event AND s.stage = 'qread') = 'urgent', false) AS urgent
+    FROM cases c WHERE c.id = ${p.case_id}`;
   const now = deps.now();
-  const interrupt = c?.sender_id != null && settings.interruptSenders.includes(c.sender_id)
-    && c.deadline !== null && c.deadline.getTime() - now.getTime() < 4 * H;
-  const tier = interrupt ? 'interrupt' : 'decide';
-  await sql`
-    INSERT INTO notifications (proposal_id, kind, tier, delivery, deliver_at)
-    VALUES (${proposalId}, 'proposal', ${tier}, 'now', ${now})
-    ON CONFLICT (proposal_id, kind) WHERE proposal_id IS NOT NULL DO NOTHING`;
-  const [n] = await sql<{ id: string; tier: 'interrupt' | 'decide' | 'brief' | 'silent'; delivered_at: Date | null }[]>`
-    SELECT id, tier, delivered_at FROM notifications WHERE proposal_id = ${proposalId} AND kind = 'proposal'`;
-  if (!n || n.delivered_at !== null) return;
-  crashPoint('orch.notify.after_insert'); // restart: the row is there, undelivered; the re-run delivers it
-  await deps.steps.notifier.deliver({ id: n.id, proposalId, caseId: p.case_id, kind: 'proposal', tier: n.tier });
+  const soon = c?.deadline != null && c.deadline.getTime() - now.getTime() < 4 * H;
+  crashPoint('orch.notify.after_insert'); // restart: notify finds the row (once per proposal) and delivers it if due
+  await notify(notifierDeps(deps), { kind: 'proposal', tier: soon || c?.urgent === true ? 'interrupt' : 'decide', proposalId,
+    senderId: c?.sender_id ?? null, deadline: c?.deadline ?? null, respondBy: p.respond_by ?? c?.respond_by ?? null });
   crashPoint('orch.notify.after_deliver'); // restart: the re-run finds the row delivered and sends nothing
 }
 

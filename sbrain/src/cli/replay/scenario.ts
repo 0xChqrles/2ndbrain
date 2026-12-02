@@ -41,6 +41,11 @@ const Say = z.strictObject({
   forwarded_from: z.string().min(1).max(100).optional(),
   /** Files to attach, relative to fixtures/. */
   files: z.array(z.string().min(1)).max(10).optional(),
+  /**
+   * Instead of waiting until the system is idle: wait until the message's case is waiting on its Lead (an open consult
+   * request), so the next step lands mid-consult (S-halt). Needs `lead_delay_ms` so the Lead is still thinking.
+   */
+  until: z.enum(['consult']).optional(),
 });
 
 const Tap = z.strictObject({
@@ -126,11 +131,27 @@ const Expect = z.strictObject({
   cards: z.number().int().nonnegative().optional(),
   /** Patterns the bot's plain replies to the owner (no buttons) must contain, in any of them. */
   bot_replies_match: z.array(Pattern).optional(),
+  /** Patterns over every message the bot sent (cards, briefs and plain lines alike), in any of them. */
+  messages_match: z.array(Pattern).optional(),
   /** Patterns the cards' edited texts (the outcome a decision leaves on the card) must contain, in any of them. */
   card_edits_match: z.array(Pattern).optional(),
   /** An owner setting's value. */
   owner_setting: z.record(z.string(), z.unknown()).optional(),
   halted: z.boolean().optional(),
+  /**
+   * The notifier (M3): undelivered rows `held` (a focus, a conversation, quiet hours) and `waiting` (for a window), and
+   * the kinds of the rows delivered so far, in delivery order (`proposal`, `system`, `stack`, `consult_late`, …).
+   */
+  notified: z.strictObject({ held: z.number().int().nonnegative().optional(), waiting: z.number().int().nonnegative().optional(),
+    delivered: z.array(z.string()).optional() }).optional(),
+  /** Route-stage outcomes over all events, by `next` (`qread`, `sender_quota`, …): listed keys only. */
+  routes: z.record(z.string(), z.number().int().nonnegative()).optional(),
+  /**
+   * The daily brief as the owner last saw it (its latest send or edit in the chat): patterns on its text, and its
+   * buttons in order (M3, issue #28).
+   */
+  brief: z.strictObject({ match: z.array(Pattern).optional(), no_match: z.array(Pattern).optional(),
+    buttons: z.array(z.string().min(1)).optional() }).optional(),
 });
 
 export const Step = z.union([
@@ -145,6 +166,20 @@ export const Step = z.union([
   z.strictObject({ halt: z.strictObject({ reason: z.string().max(200).optional() }) }),
   /** `sbrain resume --confirm` (CLI). */
   z.strictObject({ resume: z.strictObject({}) }),
+  /** Build today's daily brief at the scenario clock and deliver it now (as `sbrain brief --send` with serve up). */
+  z.strictObject({ brief: z.strictObject({}) }),
+  /** The owner taps a button of the latest brief, by its text (`ok 1`, `fix 2`, `handle 3`, `Confirm 2`). */
+  z.strictObject({ brief_tap: z.strictObject({ button: z.string().min(1).max(20), answer: Pattern.optional() }) }),
+  /** Wait (wall time, up to 60 s) until the Lead's reply for the case a named message opened has landed (S-async). */
+  z.strictObject({ lead_reply: z.strictObject({ case: Name }) }),
+  /** A system alert written by code, through the notifier (S-focus): not system-critical unless `critical`. */
+  z.strictObject({ alert: z.strictObject({ what: z.string().min(1).max(90), why: z.string().max(90).optional(),
+    critical: z.boolean().optional() }) }),
+  /** `/pause` and `/unpause` from the owner's Telegram chat (the soft pause, D-196). */
+  z.strictObject({ pause: z.strictObject({ reason: z.string().max(200).optional() }) }),
+  z.strictObject({ unpause: z.strictObject({}) }),
+  /** The owner taps Restart or Close for the case a named message opened, on the paused-cases card (D-198). */
+  z.strictObject({ paused_card: z.strictObject({ case: Name, button: z.enum(['restart', 'close']), answer: Pattern.optional() }) }),
   z.strictObject({ expect: Expect }),
 ]);
 export type Step = z.infer<typeof Step>;
@@ -159,6 +194,10 @@ export const Scenario = z.strictObject({
   start: Iso,
   /** The Lead's consult_reply (fixture engine, D-74): the arguments, or a file under fixtures/ holding them. */
   lead: z.union([z.strictObject({ reply: z.record(z.string(), z.unknown()) }), z.strictObject({ reply_file: z.string().min(1) })]).nullable(),
+  /** The fixture Lead's thinking time on its first consult only (a halt can then land mid-consult, S-halt). */
+  lead_delay_ms: z.number().int().min(0).max(120_000).optional(),
+  /** How long orch waits for a Lead before the CoS goes on without it (S-async; default 5 min). */
+  consult_timeout_ms: z.number().int().min(1_000).max(600_000).optional(),
   /** Where the step cassettes live, relative to fixtures/. Default `scenarios/cassettes/<name>`. */
   cassettes: z.string().min(1).optional(),
   steps: z.array(Step).min(1),
@@ -199,6 +238,7 @@ function checkNames(s: Scenario): void {
         known.add(step.say.name);
       }
     } else if ('tap' in step) need(step.tap.case, i);
+    else if ('paused_card' in step) need(step.paused_card.case, i);
     else if ('owner' in step) need(step.owner.reply_to_case, i);
     else if ('expect' in step) {
       const e = step.expect;

@@ -17,6 +17,7 @@ import { approve, getCard, type GateDeps } from '../src/gate/gateway.js';
 import { clearHalt, setHalt } from '../src/gate/halt.js';
 import { syncCases } from '../src/orch/cases.js';
 import { drainJobs, enqueue } from '../src/orch/jobs.js';
+import { deliverDue, notifierDeps } from '../src/orch/notifier.js';
 import type { ConsultInput, CosCaseInput, NotificationToDeliver, QReadEvent, WriterInput } from '../src/orch/ports.js';
 import { addresseeOf } from '../src/orch/stages.js';
 import { outboxTick, pipelineHandlers, startOrch, sweepTick } from '../src/orch/start.js';
@@ -91,7 +92,7 @@ class Fakes {
         if (this.writerFails > 0) { this.writerFails--; throw new Error('writer down'); }
         return { v: 1, text: `Hi ${i.recipient?.name ?? 'there'}, ${i.spec.plain_draft}` };
       } },
-      notifier: { deliver: async (n) => { this.delivered.push(n); } },
+      notifier: { deliver: async (n) => { this.delivered.push(n); return { status: 'sent' as const }; } },
     };
   }
 }
@@ -124,6 +125,10 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
       SELECT id, status, why FROM proposals WHERE case_id = ${caseId} ORDER BY created_at DESC LIMIT 1`;
     return p;
   };
+  /** The notifier's decisions for proposal cards, oldest first (M3: a decision waits for its window). */
+  const notified = async () => db.sql<{ proposalId: string; tier: string; delivery: string; deliverAt: Date | null }[]>`
+    SELECT proposal_id AS "proposalId", tier, delivery, deliver_at AS "deliverAt" FROM notifications
+    WHERE kind = 'proposal' ORDER BY created_at, id`;
   const approveTelegram = async (proposalId: string) => {
     const card = await getCard(db.sql, gate, proposalId);
     return approve(db.sql, gate, { proposalId, renderedHash: card!.renderedHash.slice(0, 8), channel: 'telegram', channelRef: '42' });
@@ -189,6 +194,11 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     expect(fakes.writerCalls[0]).toMatchObject({ recipient: { name: 'Alex' }, dates: ['2026-12-04T18:00'] });
     expect(fakes.writerCalls[0]?.people).toContain('Alex');
     expect(fakes.writerCalls[0]?.people).not.toContain('Owner');
+    // the card waits for the 13:30 window (respond_by Wed 17:30 does not need it sooner, §15.1 step 9)
+    expect(fakes.delivered).toEqual([]);
+    expect(await notified()).toEqual([{ proposalId: p!.id, tier: 'decide', delivery: 'window', deliverAt: new Date('2026-12-01T12:30:00Z') }]);
+    now = new Date('2026-12-01T12:30:05Z');
+    await deliverDue(notifierDeps(deps));
     expect(fakes.delivered).toEqual([expect.objectContaining({ proposalId: p!.id, caseId: c!.id, tier: 'decide', kind: 'proposal' })]);
 
     // steps ran once each, under their own sessions
@@ -274,7 +284,8 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     await outboxTick(deps);
     const sent = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM sim_outbox WHERE thread_key = ${said.threadKey}`;
     expect(sent[0]?.n).toBe(0);
-    expect(fakes.delivered.map((d) => d.proposalId)).toEqual([p1!.id, p2!.id]);
+    expect((await notified()).filter((n) => n.proposalId === p1!.id || n.proposalId === p2!.id).map((n) => n.proposalId))
+      .toEqual([p1!.id, p2!.id]);
   });
 
   it('a halt revokes the approved card; the recheck waits for the resume (D-136)', async () => {
@@ -508,7 +519,7 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
         for (let i = 0; i < 300 && !(await pred()); i++) await new Promise((r) => setTimeout(r, 20));
         expect(await pred()).toBe(true);
       };
-      await waitFor(async () => (await caseOf(said.threadKey))?.state === 'proposed' && fakes.delivered.length === 1);
+      await waitFor(async () => (await caseOf(said.threadKey))?.state === 'proposed' && (await notified()).length > 0);
       const p = await liveProposal((await caseOf(said.threadKey))!.id);
       expect(await approveTelegram(p!.id)).toMatchObject({ ok: true });
       await waitFor(async () => (await caseOf(said.threadKey))?.state === 'done');

@@ -133,3 +133,14 @@ describe('renderTelegramCard', () => {
     expect(plainMessage('see example.com')).toEqual({ text: 'see example[.]com', link_preview_options: { is_disabled: true } });
   });
 });
+
+describe('the Open button URL (D-205)', () => {
+  it('only for an https, non-loopback cockpit address', async () => {
+    const { telegramOpenUrl } = await import('../src/cockpit/cockpit.js');
+    const id = '01a23687-5367-77f6-aeb8-52e9de5b8d3f';
+    expect(telegramOpenUrl('https://box.tail1234.ts.net/', id)).toBe(`https://box.tail1234.ts.net/card/${id}`);
+    for (const dev of ['http://localhost:8792', 'https://localhost:8792', 'https://127.0.0.1', 'https://[::1]:8792', 'http://box.ts.net', 'not a url', null]) {
+      expect(telegramOpenUrl(dev, id)).toBeNull();
+    }
+  });
+});

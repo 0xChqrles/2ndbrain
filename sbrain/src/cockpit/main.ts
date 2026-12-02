@@ -13,6 +13,7 @@ import type { EntryMain } from '../core/entry.js';
 import { gateRegistry } from '../gate/actions.js';
 import { haltSentinelPath } from '../halt/sentinel.js';
 import { startHaltWatcher } from '../halt/watch.js';
+import { renderBriefNotification } from './brief.js';
 import { startCockpit } from './cockpit.js';
 import { telegramBotApi } from './telegram.js';
 
@@ -37,7 +38,29 @@ export async function botTokenFromEnv(env: NodeJS.ProcessEnv = process.env): Pro
   }
 }
 
-export const main: EntryMain = async () => {
+export const main: EntryMain = async (argv) => {
+  // `sbrain cockpit pair | devices | revoke <id>`: the web cockpit's devices (M3 #44, D-201).
+  if (argv.length > 0) {
+    const { isWebCliCommand, runWebCli, WEB_CLI_USAGE } = await import('./web/cli.js');
+    if (!isWebCliCommand(argv)) {
+      process.stderr.write(`${WEB_CLI_USAGE}\n`);
+      return 64;
+    }
+    const wcfg = loadInstanceConfig();
+    const db = createPool({ url: await readCredential('db-url', wcfg), role: 'sbrain_deploy', max: 1 });
+    try {
+      // Codes are checked against serve's clock, which in dev includes the `sbrain sim clock` offset: stamp them on it.
+      let offset = 0;
+      if (wcfg.env === 'dev') {
+        const [row] = await db<{ offset_ms: string }[]>`SELECT offset_ms::text FROM sim_clock WHERE id`;
+        offset = Number(row?.offset_ms ?? 0);
+      }
+      return await runWebCli(argv, db, { out: (l) => process.stdout.write(`${l}\n`), err: (l) => process.stderr.write(`${l}\n`) },
+        process.env, () => new Date(Date.now() + offset));
+    } finally {
+      await db.end({ timeout: 2 });
+    }
+  }
   const url = process.env['SBRAIN_DATABASE_URL'];
   if (!url) {
     log.error('SBRAIN_DATABASE_URL is not set');
@@ -56,6 +79,7 @@ export const main: EntryMain = async () => {
     ownerChatId,
     gate: { registry: gateRegistry(), timeZone: process.env['SBRAIN_TIME_ZONE'] ?? 'Europe/Paris', haltSentinel: sentinel },
     cursorFile: join(cfg.dataDir, 'cockpit', 'telegram.offset'),
+    renderers: { brief: renderBriefNotification },
     haltSentinel: sentinel,
     log,
   });

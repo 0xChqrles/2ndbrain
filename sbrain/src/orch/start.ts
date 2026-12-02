@@ -4,11 +4,15 @@
 
 import { z } from 'zod';
 import { closeAndNotify } from './threads.js';
+import { leadTurnStage } from './ownerturn.js';
 import type { OffsetClock } from '../core/clock.js';
 import { expireConsults } from '../gate/consult.js';
 import { expireApprovals, expirePending, reconcileStuck, runOutbox } from '../gate/gateway.js';
-import { caseOpenStage, consultStage, cosCaseStage, draftStage, notifyStage, proposeStage, syncCases } from './cases.js';
+import { caseOpenStage, consultStage, cosCaseStage, draftStage, lateConsultTick, notifyStage, proposeStage, syncCases } from './cases.js';
 import { PermanentJobError, startWorker, type Handlers, type JobContext, type Stoppable, type TaskName } from './jobs.js';
+import { briefDeps, briefTick } from './brief.js';
+import { claimableTasks, syncControl } from './control.js';
+import { deliverDue, notifierDeps } from './notifier.js';
 import { normalizeStage, qreadStage, routeStage } from './stages.js';
 import type { OrchDeps } from './support.js';
 
@@ -51,13 +55,21 @@ export function pipelineHandlers(deps: OrchDeps): Handlers {
     notify: async (j) => { await notifyStage(deps, payload(z.object({ proposal_id: Uuid }), j).proposal_id); },
     // An owner conversation with a Lead ended (sbrain chat, attach, a Remote Control session): captures → recap cards.
     'thread.close': async (j) => { await closeAndNotify(deps, payload(z.object({ thread_id: Uuid }), j).thread_id); },
+    // The owner's message in a cockpit conversation: one Lead turn (M3 #44).
+    'lead.turn': async (j) => {
+      const p = payload(z.object({ thread_id: Uuid, message_id: Uuid }), j);
+      await leadTurnStage({ sql: deps.sql, gate: deps.gate, ownerTurn: deps.steps.ownerTurn, log: deps.log }, p.thread_id, p.message_id);
+    },
   };
 }
 
-/** One outbox pass, then the cases follow their cards. */
+/** One outbox pass, then the cases follow their cards, then the notifications whose time came are delivered. */
 export async function outboxTick(deps: OrchDeps): Promise<void> {
   await runOutbox(deps.sql, deps.gate);
+  await lateConsultTick(deps);
   await syncCases(deps);
+  await syncControl(deps); // a halt parks cases before their card; a resume pauses them for the owner (D-198)
+  await deliverDue(notifierDeps(deps));
 }
 
 /** The minute sweep: pending, approval and consult expiry, reconciliation of stuck executions, then the cases. */
@@ -67,6 +79,7 @@ export async function sweepTick(deps: OrchDeps): Promise<void> {
   await expireConsults(deps.sql, deps.gate);
   await reconcileStuck(deps.sql, deps.gate);
   await syncCases(deps);
+  await syncControl(deps);
 }
 
 export interface StartOrchOptions extends OrchDeps {
@@ -85,7 +98,7 @@ export function startOrch(deps: StartOrchOptions): Stoppable {
   const all = pipelineHandlers(deps);
   const handlers: Handlers = deps.tasks === undefined ? all
     : Object.fromEntries(deps.tasks.flatMap((t) => (all[t] ? [[t, all[t]]] : [])));
-  const worker = startWorker(deps.sql, { handlers, concurrency: deps.concurrency ?? 2,
+  const worker = startWorker(deps.sql, { handlers, concurrency: deps.concurrency ?? 2, taskFilter: claimableTasks(deps),
     pollMs: deps.pollMs ?? 250, ...(deps.log ? { log: deps.log } : {}) });
   const inFlight = new Set<Promise<void>>();
   const every = (ms: number, name: string, fn: () => Promise<void>): NodeJS.Timeout => {
@@ -108,6 +121,9 @@ export function startOrch(deps: StartOrchOptions): Stoppable {
       await outboxTick(deps);
     }),
     every(deps.sweepMs ?? 60_000, 'sweep', () => sweepTick(deps)),
+    // The daily brief (issue #28): once per owner-local day, at brief_time or when a hold over it ends. Not in
+    // `sbrain orch` alone (a task subset, no cockpit).
+    ...(deps.tasks === undefined ? [every(deps.sweepMs ?? 60_000, 'brief', async () => { await briefTick(briefDeps(deps)); })] : []),
   ];
   return {
     async stop() {

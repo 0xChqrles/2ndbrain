@@ -34,7 +34,40 @@ export const main: EntryMain = async (argv) => {
 };
 
 /** Runs one source's connector until `signal` aborts. Resolves to an exit code (78: unknown source or connector). */
-export async function runConnector(o: { sql: Sql; cfg: InstanceConfig; source: string; signal: AbortSignal; log: Logger }): Promise<number> {
+export async function runConnector(o: { sql: Sql; cfg: InstanceConfig; source: string; signal: AbortSignal; log: Logger;
+  /** How often the source's status is re-read (a revoked or paused source stops the connector). Default 15 s. */
+  statusPollMs?: number }): Promise<number> {
+  const stop = new AbortController();
+  const onOuter = (): void => stop.abort();
+  o.signal.addEventListener('abort', onOuter, { once: true });
+  const watch = watchSourceStatus(o.sql, o.source, stop, o.log, o.statusPollMs ?? 15_000);
+  try {
+    return await runConnectorInner({ ...o, signal: stop.signal });
+  } finally {
+    clearInterval(watch);
+    o.signal.removeEventListener('abort', onOuter);
+  }
+}
+
+/**
+ * Revocation (SECURITY §9.5, D-195): `sbrain revoke source` sets the row `revoked`; the running connector sees it at
+ * its next poll and stops. Rows stored in between are dropped by normalize (orch/stages.ts), so nothing is ingested
+ * after the revoke either way.
+ */
+function watchSourceStatus(sql: Sql, source: string, stop: AbortController, log: Logger, ms: number): NodeJS.Timeout {
+  const t = setInterval(() => {
+    sql<{ status: string }[]>`SELECT status FROM sources WHERE id = ${source}`.then(([r]) => {
+      if (r?.status !== 'active' && !stop.signal.aborted) {
+        log.warn('source no longer active: stopping the connector', { source, status: r?.status ?? 'missing' });
+        stop.abort();
+      }
+    }, () => { /* a DB blip: the next poll retries */ });
+  }, ms);
+  t.unref();
+  return t;
+}
+
+async function runConnectorInner(o: { sql: Sql; cfg: InstanceConfig; source: string; signal: AbortSignal; log: Logger }): Promise<number> {
   const { sql, cfg, source, signal } = o;
   const { readCredential } = await import('../core/config.js');
   const [row] = await sql<{ connector: string; scope: unknown }[]>`SELECT connector, scope FROM sources WHERE id = ${source}`;

@@ -12,6 +12,9 @@ const USAGE = `usage: sbrain <command>
 
 units:     serve [--connectors]   every module in one process (D-113): proxy, gate MCP, orch, cockpit, halt watcher
            gate | llmproxy | orch | runner | cockpit | conn <source>   one module alone (development, tests)
+           cockpit pair | devices | revoke <id>   pair a phone with the web cockpit (a one-time link, 10 min), list
+                            or revoke paired devices (M3; served by sbrain serve on 127.0.0.1:8792, SBRAIN_WEB=off
+                            turns it off; expose it with tailscale serve)
 commands:  migrate     apply pending SQL migrations (credential: db-url)
            audit verify [--anchor <seq>:<hash>]   check the audit hash chain; exit 1 if broken
            audit head [--as-of <time>]            print the chain head {seq, hash, at} to anchor off-box
@@ -25,7 +28,12 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             the 2FA password, and writes SBRAIN_TELEGRAM_SESSION_FILE (mode 0600)
            halt [reason]    stop everything now (SECURITY §9.8): writes the halt sentinel (SBRAIN_HALT_SENTINEL,
                             default /run/sbrain/halt/HALT) first, then the DB flag; exit 1 only if the sentinel failed
-           resume --confirm [reason]   clear the DB flag, then the sentinel (CLI only)
+           resume --confirm [reason]   clear the DB flag, then the sentinel (CLI only); cases the halt parked come
+                            back paused: sbrain case list | restart <id> | close <id>
+           pause [reason] | unpause   the soft pause: no new activation starts; pending cards can still be decided
+           revoke approval|session|tree|source <id>   revocation (SECURITY §9.5): audited, effective at the next check
+           agent pause|resume <id>    stop or restart one agent (DB override, no deploy)
+           telegram lock [reason] | unlock   approve-nothing, pointer-only Telegram; unlock from here only
            sim say|tail|clock|seed   drive the synthetic world (sbrain sim help)
            replay <scenario|all> [--llm cassette|live|record|update] [--keep] [--verbose]   run a scenario from
                             fixtures/scenarios/ through serve on a scratch database (cassettes by default; record
@@ -40,6 +48,10 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
            memory list|show|search|confirm|reject|l0   the claim memory (M2): list current claims, show one with its
                             evidence and history, search like an agent, confirm or reject as the owner (a directive
                             confirmed here takes effect at once), list the directives in standing context (L0)
+           settings show | set <key> <json>   the owner's attention settings (M3, D-187): windows, quiet hours,
+                            interrupt and after-hours senders, caps, sender quota; loosening is made here, not in Telegram
+           brief [--send]   today's daily brief (M3): prints it (or a preview when none is built yet); --send builds
+                            it (once per day) and a running serve delivers it to Telegram
            dev up|run|env   the local dev loop: Postgres in Docker, migrate, seed, serve (sbrain dev help)
            attach pl:<project> [--mode <m>] [--remote-control [name]] [--quick] [--keep]   an interactive Claude
                             Code session with the project's Lead in its container (read-only checkout, the gate's
@@ -71,6 +83,10 @@ export const main: EntryMain = async (argv) => {
     }
     case 'memory':
       return runMemoryCommand(argv.slice(1));
+    case 'settings':
+      return runSettingsCommand(argv.slice(1));
+    case 'brief':
+      return runBriefCommand(argv.slice(1));
     case 'lead': {
       if (argv[1] !== 'login') { process.stderr.write('usage: sbrain lead login\n'); return 64; }
       const { runLeadLogin } = await import('./attach.js');
@@ -90,8 +106,15 @@ export const main: EntryMain = async (argv) => {
     }
     case 'project':
       return runProjectCommand(argv.slice(1));
+    case 'revoke':
+    case 'agent':
+    case 'pause':
+    case 'unpause':
+    case 'case':
+      return runControlCommand(argv);
     case 'telegram':
       if (argv[1] === 'login' && argv.length === 2) return runTelegramLogin();
+      if (argv[1] === 'lock' || argv[1] === 'unlock') return runControlCommand(argv);
       process.stderr.write(`${USAGE}\n`);
       return 64;
     case undefined:
@@ -149,6 +172,40 @@ async function runMemoryCommand(argv: readonly string[]): Promise<number> {
   }
 }
 
+async function runSettingsCommand(argv: readonly string[]): Promise<number> {
+  const { loadInstanceConfig, readCredential } = await import('../core/config.js');
+  const { createPool } = await import('../core/db.js');
+  const { runSettings } = await import('./settings.js');
+  const cfg = loadInstanceConfig();
+  const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_gate', max: 2 });
+  try {
+    return await runSettings(argv, sql, process.env['SBRAIN_TIME_ZONE'] ?? 'UTC', (l) => process.stdout.write(`${l}\n`),
+      (l) => process.stderr.write(`${l}\n`));
+  } finally {
+    await sql.end();
+  }
+}
+
+async function runBriefCommand(argv: readonly string[]): Promise<number> {
+  const { loadInstanceConfig, readCredential } = await import('../core/config.js');
+  const { createPool } = await import('../core/db.js');
+  const { OffsetClock } = await import('../core/clock.js');
+  const { gateRegistry } = await import('../gate/actions.js');
+  const { runBrief } = await import('./brief.js');
+  const cfg = loadInstanceConfig();
+  const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_deploy', max: 2 });
+  try {
+    const clock = new OffsetClock();
+    if (cfg.env === 'dev') { // the dev clock follows `sbrain sim clock`, like serve
+      const [row] = await sql<{ offset_ms: string }[]>`SELECT offset_ms::text FROM sim_clock WHERE id`;
+      clock.setOffset(Number(row?.offset_ms ?? 0));
+    }
+    return await runBrief(argv, sql, { registry: gateRegistry(), timeZone: 'UTC' }, clock.now, (l) => process.stdout.write(`${l}\n`));
+  } finally {
+    await sql.end();
+  }
+}
+
 async function runTraceCommand(argv: readonly string[]): Promise<number> {
   const { runTrace, TRACE_USAGE } = await import('./trace.js');
   if (argv.length === 0 || argv[0] === 'help' || argv[0] === '--help') {
@@ -199,6 +256,22 @@ async function runProjectCommand(argv: readonly string[]): Promise<number> {
   try {
     return await runProject(argv, sql, { out: (l) => process.stdout.write(`${l}\n`), err: (l) => process.stderr.write(`${l}\n`),
       mirrorsDir: cfg.mirrorsDir, systemDir: systemDirPath(cfg) });
+  } finally {
+    await sql.end();
+  }
+}
+
+async function runControlCommand(argv: readonly string[]): Promise<number> {
+  const { loadInstanceConfig, readCredential } = await import('../core/config.js');
+  const { createPool } = await import('../core/db.js');
+  const { gateRegistry } = await import('../gate/actions.js');
+  const { haltSentinelPath } = await import('../halt/sentinel.js');
+  const { runControl } = await import('./control.js');
+  const cfg = loadInstanceConfig();
+  const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_deploy', max: 2 });
+  try {
+    return await runControl(argv, sql, { out: (l) => process.stdout.write(`${l}\n`), err: (l) => process.stderr.write(`${l}\n`) },
+      { gate: { registry: gateRegistry(), timeZone: 'UTC', haltSentinel: haltSentinelPath() }, telegramSessionFile: cfg.telegramSessionFile });
   } finally {
     await sql.end();
   }

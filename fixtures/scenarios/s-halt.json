@@ -1,0 +1,52 @@
+{
+  "v": 1,
+  "about": "S-halt (ROADMAP.md §15.1; SECURITY.md §9.8; D-198): Alex asks the main-flow question; while the Lead is still thinking about it, the owner sends /halt. The sentinel is written, the Lead is killed mid-consult and the case is parked `halted` with its consult still pending; nothing runs while halted. `sbrain resume --confirm` brings the case back `paused` and one card lists it; the owner taps Restart, the Lead is asked again (revision 1), the CoS and the Writer draft, and the card is approved once: one send, one commitment. The DB-stopped and gate-SIGSTOPped variant is the M4 drill.",
+  "refs": ["ROADMAP.md §15.1 S-halt", "§15.6 M3", "SECURITY.md §9.8", "D-136", "D-198"],
+  "start": "2026-12-01T09:02:00Z",
+  "lead": { "reply_file": "scenarios/leads/runtime-priority.json" },
+  "lead_delay_ms": 30000,
+  "steps": [
+    { "say": { "name": "main", "as": "alex", "channel": "runtime", "until": "consult",
+      "text": "Could we support the new scheduling strategy by Friday? Need it for the demo." } },
+    { "halt": { "reason": "drill" } },
+    { "expect": {
+      "name": "halted mid-consult: the case is parked",
+      "halted": true,
+      "case": { "of": "main", "state": "halted", "revision": 0, "consult_status": "pending" },
+      "bot_replies_match": ["Halted\\.", "Sentinel: written", "Child processes killed: \\d"],
+      "cards": 0,
+      "outbox": { "count": 0 },
+      "open_sessions": 0
+    } },
+    { "clock": "+1h" },
+    { "expect": { "name": "nothing runs while halted", "case": { "of": "main", "state": "halted", "revision": 0 }, "cards": 0 } },
+    { "resume": {} },
+    { "expect": {
+      "name": "resumed: the case waits, paused, for the owner",
+      "halted": false,
+      "case": { "of": "main", "state": "paused", "revision": 0 },
+      "messages_match": ["1 case paused by the halt", "Alex \\(runtime\\)"],
+      "cards": 0
+    } },
+    { "paused_card": { "case": "main", "button": "restart", "answer": "^Restarted" } },
+    { "clock": "+2h30m" },
+    { "expect": {
+      "name": "restarted: asked the Lead again, one fresh card",
+      "case": { "of": "main", "state": "proposed", "revision": 1, "consult_status": "answered" },
+      "proposal": { "of": "main", "statuses": ["pending"], "actions": ["chat.send", "commitment.record"] },
+      "card_edits_match": ["Every paused case was restarted or closed"],
+      "cards": 1
+    } },
+    { "tap": { "case": "main", "button": "approve", "answer": "^Approved" } },
+    { "expect": {
+      "name": "completes once",
+      "case": { "of": "main", "state": "done", "revision": 1 },
+      "approvals": 1,
+      "outbox": { "count": 1 },
+      "commitments": { "count": 1, "side": "me" },
+      "ledger_rows": 0,
+      "open_sessions": 0,
+      "audit_valid": true
+    } }
+  ]
+}

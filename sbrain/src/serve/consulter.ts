@@ -6,6 +6,8 @@
 //     → runLead(callee token)                Claude Code in the agent-image container; answers with consult_reply
 //     → gate.awaitConsultReply(hold 0)       the stored reply, or nothing
 //     → closeSession(callee)                 always, so the child budget is refunded at close
+// Past orch's wait the Lead keeps running in the background until its session ends (the consult deadline plus the
+// gate's margin), and orch goes on with "Lead: no answer"; a reply that lands then is a late reply (S-async, D-188).
 //
 // The harness only gets the callee's session token and the MCP URL; it never sees the database (D-113).
 
@@ -16,7 +18,7 @@ import type { Sql } from '../core/db.js';
 import type { JsonObject } from '../core/hash.js';
 import type { Logger } from '../core/log.js';
 import { l0Directives } from '../gate/claims.js';
-import { awaitConsultReply, consultRequest } from '../gate/consult.js';
+import { awaitConsultReply, consultRequest, SESSION_MARGIN_MS } from '../gate/consult.js';
 import { closeSession, type GateDeps } from '../gate/gateway.js';
 import { runLead, type LeadEngine, type LeadResult } from '../harness/lead.js';
 import { fetchMirror, mirrorDir, prepareRepo } from '../harness/repo.js';
@@ -59,6 +61,11 @@ export function createLeadConsulter(deps: LeadConsulterDeps): LeadConsulter {
       // restart: boot recovery cancels this open request and closes its callee session; the re-run asks again
       crashPoint('orch.consult.after_request');
       let cleanup: (() => Promise<void>) | null = null;
+      let background = false;
+      const finish = async (): Promise<void> => {
+        await closeSession(sql, req.callee.sessionId);
+        await cleanup?.();
+      };
       try {
         if (deps.checkoutDir) await mkdir(deps.checkoutDir, { recursive: true });
         const mirror = mirrorDir(deps.mirrorsDir, project.repo);
@@ -69,26 +76,43 @@ export function createLeadConsulter(deps: LeadConsulterDeps): LeadConsulter {
         const repo = await prepareRepo({ source: mirror,
           ...(deps.checkoutDir ? { parentDir: deps.checkoutDir } : {}) });
         cleanup = repo.cleanup;
+        // Orch waits until its own deadline (or the consult's, if sooner); the Lead may keep working until its session
+        // ends (the consult deadline plus the gate's margin), so a late answer still lands (S-async, D-188).
         const until = Math.min(input.deadline.getTime(), req.deadline.getTime());
-        const timeoutMs = Math.max(5_000, until - deps.now().getTime());
+        const waitMs = Math.max(1_000, until - deps.now().getTime());
+        const timeoutMs = Math.max(5_000, req.deadline.getTime() + SESSION_MARGIN_MS - deps.now().getTime());
         log?.info('lead starting', { case: input.caseId, lead: input.leadAgent, commit: repo.commit.slice(0, 12),
-          mode: input.request.mode, timeout_ms: timeoutMs });
+          mode: input.request.mode, wait_ms: waitMs, timeout_ms: timeoutMs });
         // L0 (§5.3): the owner's confirmed directives for this project, in the Lead's system prompt.
         const [p] = await sql<{ domain: string }[]>`SELECT domain FROM sessions WHERE id = ${req.callee.sessionId}`;
         const directives = (await l0Directives(sql, { domain: p?.domain ?? 'synthetic', projectId: input.projectId })).map((d) => d.text);
-        const r = await runLead({ agentId: input.leadAgent, sessionToken: req.callee.token, mcpUrl: deps.mcpUrl,
+        const run = runLead({ agentId: input.leadAgent, sessionToken: req.callee.token, mcpUrl: deps.mcpUrl,
           repoDir: repo.dir, question: input.request.question, engine: deps.engine, timeoutMs, mode: input.request.mode,
-          want: input.request.want, why: input.request.why, repoCommit: repo.commit, directives, signal: input.signal });
-        log?.info('lead finished', { case: input.caseId, status: r.status, duration_ms: r.durationMs,
-          tool_calls: r.toolCalls.length, reply_errors: r.replyErrors.length, error: r.error?.slice(0, 120) ?? null });
-        deps.onLeadResult?.(input.caseId, r);
+          want: input.request.want, why: input.request.why, repoCommit: repo.commit, directives, signal: input.signal })
+          .then((r) => {
+            log?.info('lead finished', { case: input.caseId, status: r.status, duration_ms: r.durationMs,
+              tool_calls: r.toolCalls.length, reply_errors: r.replyErrors.length, error: r.error?.slice(0, 120) ?? null });
+            deps.onLeadResult?.(input.caseId, r);
+            return r;
+          });
+        let timer: NodeJS.Timeout | undefined;
+        const waited = await Promise.race([run, new Promise<'waited'>((resolve) => { timer = setTimeout(() => resolve('waited'), waitMs); })]);
+        clearTimeout(timer);
+        if (waited === 'waited') {
+          // Orch goes on without the answer ("Lead: no answer"); the Lead runs on in the background and its session
+          // and checkout are released when it ends.
+          background = true;
+          log?.info('lead still running past the consult wait: going on without it', { case: input.caseId, wait_ms: waitMs });
+          void run.catch(() => undefined).finally(() => finish().catch((err: unknown) =>
+            log?.warn('late lead cleanup failed', { case: input.caseId, error: err instanceof Error ? err.name : 'Error' })));
+          return { status: 'timed_out' };
+        }
         const got = await awaitConsultReply(sql, gate, { messageId: req.messageId, holdMs: 0 });
         if (got.status === 'answered') return { status: 'answered', reply: got.reply as unknown as JsonObject, messageId: got.replyId };
-        if (got.status === 'timed_out' || r.status === 'timeout') return { status: 'timed_out' };
-        return { status: 'failed', reason: `lead ${r.status}` };
+        if (got.status === 'timed_out' || waited.status === 'timeout') return { status: 'timed_out' };
+        return { status: 'failed', reason: `lead ${waited.status}` };
       } finally {
-        await closeSession(sql, req.callee.sessionId);
-        await cleanup?.();
+        if (!background) await finish();
       }
     },
   };

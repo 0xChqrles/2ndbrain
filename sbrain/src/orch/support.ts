@@ -6,10 +6,10 @@ import type { Now } from '../core/clock.js';
 import { crashPoint, type CrashPoint } from '../core/crash.js';
 import type { JsonObject, JsonValue } from '../core/hash.js';
 import type { Logger } from '../core/log.js';
-import { closeSession, openSession, type GateDeps } from '../gate/gateway.js';
+import { closeSession, isHalted, openSession, type GateDeps } from '../gate/gateway.js';
 import { DEFAULT_DECISION_WINDOWS } from './deadline.js';
-import { enqueue, type TaskName } from './jobs.js';
-import type { CosStep, LeadConsulter, Notifier, QReader, RecapStep, StepAuth, ThreadMessage, WriterStep } from './ports.js';
+import { DeferJobError, enqueue, type TaskName } from './jobs.js';
+import type { CosStep, LeadConsulter, Notifier, OwnerTurnPort, QReader, RecapStep, StepAuth, ThreadMessage, WriterStep } from './ports.js';
 
 export interface OrchSteps {
   qreader: QReader;
@@ -19,6 +19,8 @@ export interface OrchSteps {
   notifier: Notifier;
   /** Captures at the end of an owner conversation (S-chat, M2); without it a closed thread gets no recap. */
   recap?: RecapStep;
+  /** Owner turns of cockpit conversations (`lead.turn`, M3 #44); without it those jobs fail. */
+  ownerTurn?: OwnerTurnPort;
 }
 
 export interface OrchDeps {
@@ -176,8 +178,12 @@ export async function runStep<T extends JsonValue>(deps: OrchDeps, spec: StepRun
       AND status IN ('queued', 'running')
     RETURNING session_id`;
   for (const d of dead) if (d.session_id !== null) await closeSession(sql, d.session_id); // the dead attempt's session
-  const [agent] = await sql<{ def_sha: string }[]>`SELECT def_sha FROM agents WHERE id = ${spec.agent}`;
+  const [agent] = await sql<{ def_sha: string; status: string }[]>`SELECT def_sha, status FROM agents WHERE id = ${spec.agent}`;
   if (!agent) throw new Error(`unknown agent: ${spec.agent}`);
+  // A paused agent (`sbrain agent pause`, D-195) is skipped, not failed: the job waits until it is resumed.
+  const [holder] = spec.sessionAgent && spec.sessionAgent !== spec.agent
+    ? await sql<{ status: string }[]>`SELECT status FROM agents WHERE id = ${spec.sessionAgent}` : [agent];
+  if (agent.status !== 'active' || holder?.status !== 'active') throw new DeferJobError(`agent paused: ${spec.agent}`, 30_000);
   const session = await openSession(sql, deps.gate, { agentId: spec.sessionAgent ?? spec.agent, domain: spec.domain,
     originChannel: 'event', caseId: spec.caseId, treeId: spec.treeId, ttlSeconds: 3600, budgetTokens: spec.budgetTokens });
   const [run] = await sql<{ id: string }[]>`
@@ -196,6 +202,8 @@ export async function runStep<T extends JsonValue>(deps: OrchDeps, spec: StepRun
   } catch (err) {
     const name = err instanceof Error ? err.name : 'Error';
     await sql`UPDATE runs SET status = 'failed', error = ${name}, ended_at = now() WHERE id = ${run.id}`;
+    // A step a halt killed is not a failure of the job: it waits for the resume (D-198) without spending an attempt.
+    if (await isHalted(sql, deps.gate)) throw new DeferJobError('halted');
     throw err;
   } finally {
     await closeSession(sql, session.id);

@@ -20,6 +20,15 @@
 
 The brief and UX-5 call for no dashboard until chat and the CLI demonstrably fail. The web cockpit therefore arrives in P3, for three concrete reasons: passkey step-up, diff review for dossiers and PRs, and long-form Lead reading. The judges rejected the security proposal's MVP web cockpit on owner-value grounds.
 
+**As built for M3 (D-200 to D-206; amends the row above and D-28).** The web cockpit's first slice arrives in M3 (D-113): a PWA served by `sbrain serve` (`sbrain/src/cockpit/web/`, 127.0.0.1:8792, published with `tailscale serve`):
+- **Pages.** Inbox: pending cards with Approve / Reject / Not needed, the held and waiting notifications, and recent decisions. A card page; Threads, with reply and end; Controls: status, focus, halt, push, devices.
+- **Rendering.** Server-rendered with no framework and no dependency (CSP `default-src 'self'`, no inline script; D-202). A paired device (`sbrain cockpit pair`) carries a cookie and a per-device form token (D-201).
+- **Push.** Web push to the home-screen app (RFC 8291/8292 with `node:crypto`, D-204).
+- **Conversations.** A Lead conversation runs in serve as `lead.turn` jobs (D-203).
+- **Not yet.** Step-up stays CLI-only until the passkey (P3). Memory review, Spend, Audit, diff review and the knowledge browser stay P3.
+
+CLI as built through M3: `serve, migrate, audit, trace, halt, resume, pause, unpause, revoke approval|session|tree|source, agent pause|resume, telegram login|lock|unlock, case list|restart|close, settings, brief, cockpit pair|devices|revoke, memory, chat, attach, project, sim, replay, dev`.
+
 ### 11.2 Notification object (typed; the renderer enforces the format)
 
 ```ts
@@ -39,7 +48,7 @@ Over-length fields are rejected. The runner retries once, then falls back to a d
 
 **Rendering hygiene (deterministic, in sbrain-cockpit; D-55, SEC-02).** Agent-authored and untrusted text can otherwise exfiltrate through link previews the moment a card is posted, before any tap:
 1. every message is sent with `link_preview_options.is_disabled=true`;
-2. no `parse_mode` for agent or untrusted text: formatting entities are built only by code, and buttons are callback buttons only, never URL buttons;
+2. no `parse_mode` for agent or untrusted text: formatting entities are built only by code, and buttons are callback buttons only, never URL buttons. Exception (D-205): the cockpit's own `Open` URL button, built by code from `SBRAIN_COCKPIT_URL` and the card's id;
 3. every URL, email address and @mention in agent-authored or untrusted fields (`what/why/recommend`, `details_md`, brief lines, recap text, Q-reader `gist` and `asks[].text`) is defanged (`hxxps://example[.]com/…`, domain highlighted); only URLs that a registered action's `render()` emits from canonical params are shown as highlighted domains;
 4. `Details` is sent as a `.txt` document, never as HTML;
 5. before posting content, the cockpit checks `getChatMemberCount == 2` and that the chat is still the owner's forum.
@@ -95,6 +104,26 @@ An active `sbrain attach` or `sbrain chat` session sets an implicit `deep` for a
 
 - **Interrupt budget:** 3 a day. Beyond that, the item is downgraded to the decision queue with an `interrupt cap hit` badge, and the brief counts these [graft:security §9.3, intelligence §9].
 - **Feedback is one tap on every card:** 👍/👎, `Not needed`, `should have been: [later] [not at all] [sooner]`. It feeds `feedback`, then precedents (P1), then the triage eval.
+**As built for M3 (D-184 to D-189; `sbrain/src/orch/notifier.ts`, migration 0007).**
+- `decide(item, ownerState, now)` is the pure policy above, property-tested (`sbrain/test/notifier.property.test.ts`). Every bot message is a `notifications` row that carries:
+  - the suggested and final tier, a `delivery` (`now`, `window`, `held`, `collapsed`, `brief`, `log`), `deliver_at`, the reason and the badges;
+  - one row per proposal, recap, claim or dedup key, so a re-run never sends twice.
+- **Due tick.** Every outbox pass (1 s), rows whose time came are decided again (a focus extended keeps holding; a respond_by can now break through) and handed to the cockpit:
+  - two or more released from one hold arrive behind one stack line ("4 items held during focus");
+  - the per-window cap's overflow becomes one line ("2 more decision cards this window, from Alex (1), Bob (1)");
+  - a row whose card died first becomes `log`.
+- **Modes.** The effective mode is chosen in this order:
+  1. an explicit `off`, or the static off schedule (`quiet_hours`, `{start, end, weekends}`; the synthetic world uses 19:00–08:00 plus weekends);
+  2. a `/focus` block (the `mode` setting with an end);
+  3. an owner conversation in progress (an open owner session from the CLI or the cockpit: implicit `deep`, decided again every minute);
+  4. `normal`.
+
+  `meeting` waits for Calendar (P1).
+- **Interrupts.** The suggested tier is `interrupt` when the resolved deadline is under 4 h away or the Q-reader read the ask as urgent. The rule alone grants it, on structured facts only. The cap counts interrupts pushed in the owner-local day.
+- **Owner-initiated items skip windows and holds** (D-185): the recap and own-tap cards of a conversation the owner just ended, and the stack and collapse lines.
+- **Telegram commands** (D-187): `/focus 2h | 90m | until 15:30 | off`, `/quiet 19:00-08:00 [weekends] | off`, `/windows 09:30,13:30,17:30`, `/vip remove <handle>`, and `/status` showing the mode and the held and waiting counts. Each one goes through the gate's `setOwnerSetting`, which checks the allowlist and audits the old and new values. Adding an interrupt or after-hours sender, or raising a cap, is a loosening and is CLI-only in M3 (`sbrain settings`).
+- **Feedback** is a second row of callback buttons on every action card and alert (👍 👎 Later · Not at all · Sooner; plain alerts also get Not needed). Each tap records a `notification_feedback` row and decides nothing.
+
 - **Learned rules (P1).** When a precedent pattern is stable (for example "dependabot PRs → always silent"), the CoS proposes a `notify_rules` row. The owner confirms it in its own explicit card, not in a batch, and from then on the rule runs deterministically with no LLM [graft:intelligence §4.8].
 
 ### 11.4 Owner-tunable attention settings (no signed commits) — D-30
@@ -108,7 +137,7 @@ Owner-tunable settings are deliberately **not** in signed git policy. The owner-
 
 ### 11.5 Briefs and visible silence
 
-- **Daily brief, 08:30** (deterministic selection, Sonnet wording, ≤ 12 lines):
+- **Daily brief, at `brief_time`** (default 08:30; a focus, meeting or off span holds it until the span ends, so a quiet weekend has none). Deterministic selection and template wording (D-190, D-191), ≤ 12 lines plus buttons bound to its hash (D-192):
   - today's decisions;
   - due and overdue commitments (waiting on me / on them);
   - new owner commitments detected silently ("2 new [ok] [fix]");
@@ -120,6 +149,17 @@ Owner-tunable settings are deliberately **not** in signed git policy. The owner-
   - **"Handled silently: 14"** with **2 randomly sampled items** to spot-check (P1; sampling stops once the miss rate is confidently < 2%) [graft:intelligence §8.5];
   - one **health line**: "Nothing needed you since 14:00 · 23 events, 0 failures, $1.12" [graft:contrarian §9];
   - `[Confirm]` bulk-confirms the listed proposed claims **except** corrections, directives, `procedure` and `learning` claims and untrusted-origin claims, which are listed with their own buttons (§5.7).
+
+  **As built for M3 (D-190 to D-194).** The brief lists:
+  - pending decisions, without buttons;
+  - commitments due within 7 days or overdue, both sides;
+  - owner commitments recorded silently since the last brief, with [ok n] [fix n];
+  - asks the triage sent to the brief (implicit, probably for the owner, to the group, from an unverified sender), with [handle n];
+  - bulk-confirmable claims, with one [Confirm k];
+  - counts of brief-tier notifications, silent ones, interrupts over the cap, unrouted events and messages over a sender's quota;
+  - the health line.
+
+  Not yet: possibly forgotten, dossier edits, memory review, "Handled silently" with sampled spot-checks (all P1), and the weekly report.
 - **Weekly system report** (Sunday) [graft:pragmatist §11.1]:
   1. cost per agent (plus mission CI-minute estimates from P2);
   2. approvals: count, median time-to-decide, % unmodified, edit distance of approved drafts;

@@ -164,12 +164,14 @@ describe.skipIf(!TEST_DB_URL)('gate (live database)', () => {
       .toMatchObject({ ok: false, reason: 'halted' });
     await db.sql`UPDATE system_flags SET value = '{"level": "none"}' WHERE key = 'halt'`;
     await approve(db.sql, deps, { proposalId: p.proposalId, renderedHash: h, channel: 'telegram' });
-    await db.sql`UPDATE system_flags SET value = '{"level": "soft"}' WHERE key = 'halt'`;
+    await db.sql`UPDATE system_flags SET value = '{"level": "hard"}' WHERE key = 'halt'`;
     const before = await sentCount();
     expect(await runOutbox(db.sql, deps)).toEqual([{ actionId: expect.any(String), status: 'skipped', reason: 'halted' }]);
     expect(await sentCount()).toBe(before);
-    await db.sql`UPDATE system_flags SET value = '{"level": "none"}' WHERE key = 'halt'`;
+    // A pause (`soft`, §9.8, D-196) is not a halt: an approved card still executes.
+    await db.sql`UPDATE system_flags SET value = '{"level": "soft"}' WHERE key = 'halt'`;
     expect((await runOutbox(db.sql, deps)).map((o) => o.status)).toEqual(['succeeded']);
+    await db.sql`UPDATE system_flags SET value = '{"level": "none"}' WHERE key = 'halt'`;
   });
 
   it('expired approvals and revoked approvals never execute', async () => {

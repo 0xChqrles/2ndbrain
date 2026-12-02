@@ -33,6 +33,7 @@
       "owner_setting": { "interrupt_senders": [] }
     } },
     { "say": { "name": "ask", "as": "alex", "channel": "runtime", "text": "Is the round-robin strategy safe to keep as the default for the demo?" } },
+    { "clock": "+3h30m" },
     { "expect": {
       "name": "the Lead's proposed directive is untrusted and proposed",
       "case": { "of": "ask", "state": "proposed", "consult_status": "answered" },

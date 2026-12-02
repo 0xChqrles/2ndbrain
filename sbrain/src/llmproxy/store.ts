@@ -7,6 +7,10 @@ import { sha256 } from '../core/hash.js';
 import type { MeterStore, Scope, Settlement } from './proxy.js';
 import type { PlanWindow } from './usage.js';
 
+/**
+ * `now` is the clock sessions were minted on (serve's shared clock: the wall clock plus the dev sim offset), so a
+ * session's expiry is judged the way the gate set it; plan windows reset on the provider's real time.
+ */
 export function pgMeterStore(sql: Sql, opts: { haltSentinel?: string; now?: () => Date } = {}): MeterStore {
   const now = (): Date => opts.now?.() ?? new Date();
   return {
@@ -25,7 +29,8 @@ export function pgMeterStore(sql: Sql, opts: { haltSentinel?: string; now?: () =
       if (opts.haltSentinel !== undefined && existsSync(opts.haltSentinel)) return true;
       try {
         const [row] = await sql<{ level: string | null }[]>`SELECT value->>'level' AS level FROM system_flags WHERE key = 'halt'`;
-        return row === undefined || row.level !== 'none';
+        // a pause (`soft`) lets in-flight activations finish and owner sessions run (§9.8, D-196)
+        return row === undefined || (row.level !== 'none' && row.level !== 'soft');
       } catch {
         return true; // fail closed
       }
@@ -33,7 +38,7 @@ export function pgMeterStore(sql: Sql, opts: { haltSentinel?: string; now?: () =
     async planWindows() {
       const rows = await sql<{ window_name: string; status: string | null; utilization: number | null; resets_at: Date | null; representative: boolean }[]>`
         SELECT window_name, status, utilization, resets_at, representative FROM plan_windows
-        WHERE provider = 'anthropic' AND (resets_at IS NULL OR resets_at > ${now()})`;
+        WHERE provider = 'anthropic' AND (resets_at IS NULL OR resets_at > ${new Date()})`;
       return rows.map((r) => ({ window: r.window_name, status: r.status, utilization: r.utilization, resetsAt: r.resets_at, representative: r.representative }));
     },
     async settle(s: Settlement) {

@@ -25,7 +25,8 @@
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
-import { startCockpit, type CockpitHandle } from './cockpit/cockpit.js';
+import { renderBriefNotification } from './cockpit/brief.js';
+import { notifierResult, startCockpit, type CockpitHandle } from './cockpit/cockpit.js';
 import type { TelegramApi } from './cockpit/telegram.js';
 import { killAll } from './core/children.js';
 import { OffsetClock } from './core/clock.js';
@@ -41,6 +42,7 @@ import type { LeadEngine, LeadResult } from './harness/lead.js';
 import { removeCheckouts } from './harness/repo.js';
 import { createMeteringProxy } from './llmproxy/proxy.js';
 import { pgMeterStore } from './llmproxy/store.js';
+import { parseShedPolicy, type ShedPolicy } from './llmproxy/usage.js';
 import type { Notifier } from './orch/ports.js';
 import { requeueOrphanedJobs } from './orch/jobs.js';
 import { startOrch, type StartOrchOptions } from './orch/start.js';
@@ -48,6 +50,9 @@ import { abandonOrphanedRuns } from './orch/support.js';
 import type { StepEngine } from './runner/engine.js';
 import { createStepPorts } from './runner/ports.js';
 import { createLeadConsulter } from './serve/consulter.js';
+import { createOwnerTurnPort } from './serve/ownerturn.js';
+import { startWeb, webOptionsFromEnv, type WebHandle, type WebOptions } from './cockpit/web/index.js';
+import { loadInstanceConfig, systemDirPath } from './core/config.js';
 
 export interface ServeOptions {
   sql: Sql;
@@ -60,7 +65,7 @@ export interface ServeOptions {
   stepEngine: StepEngine;
   /** The Lead engine (live: claude-cli in docker; CI: fixture). */
   leadEngine: LeadEngine;
-  proxy: { host: string; port: number; googleApiKey?: string | null; upstream?: URL };
+  proxy: { host: string; port: number; googleApiKey?: string | null; upstream?: URL; shed?: ShedPolicy };
   mcp: { host: string; port: number };
   /** Without it no card is delivered (they stay pending; `sbrain trace` shows them). */
   telegram?: { api: TelegramApi; ownerId: number; ownerChatId: number; pollTimeoutSec?: number } | null;
@@ -75,6 +80,10 @@ export interface ServeOptions {
   stopGraceMs?: number;
   /** How long to wait for the single-instance lock (a predecessor's connection may still be closing). Default 15 s. */
   lockWaitMs?: number;
+  /** The web cockpit (M3 #44, D-200): off when absent (tests); `sbrain serve` turns it on at 127.0.0.1:8792. */
+  web?: WebOptions | null;
+  /** Mode cards for cockpit conversations (`system/` in the repo by default). */
+  systemDir?: string;
 }
 
 /** The advisory lock one `sbrain serve` holds on its database for its whole life (D-113): boot recovery needs it. */
@@ -119,6 +128,8 @@ export interface Served {
   proxyUrl: string;
   mcpUrl: string;
   gate: GateDeps;
+  /** The notifier port orch delivers through (the replay harness ticks it itself). */
+  notifier: Notifier;
   stop(): Promise<void>;
 }
 
@@ -166,15 +177,17 @@ export async function startServe(o: ServeOptions): Promise<Served> {
   const watcher = startHaltWatcher({ sentinel: o.haltSentinel, log });
   const servers: Server[] = [];
   let cockpit: CockpitHandle | null = null;
+  let web: WebHandle | null = null;
   const teardown = async (): Promise<void> => {
+    await web?.stop();
     await cockpit?.stop();
     await Promise.all(servers.map(close));
     watcher.stop();
     await unlock();
   };
   try {
-    const proxy = createMeteringProxy({ store: pgMeterStore(sql, { haltSentinel: o.haltSentinel }), log, haltSentinel: o.haltSentinel,
-      ...(o.proxy.upstream ? { upstream: o.proxy.upstream } : {}),
+    const proxy = createMeteringProxy({ store: pgMeterStore(sql, { haltSentinel: o.haltSentinel, now: clock.now }), log, haltSentinel: o.haltSentinel,
+      ...(o.proxy.upstream ? { upstream: o.proxy.upstream } : {}), ...(o.proxy.shed ? { shed: o.proxy.shed } : {}),
       ...(o.proxy.googleApiKey ? { google: { apiKey: o.proxy.googleApiKey } } : {}) });
     servers.push(proxy);
     const proxyPort = await listen(proxy, o.proxy.host, o.proxy.port);
@@ -187,30 +200,40 @@ export async function startServe(o: ServeOptions): Promise<Served> {
 
     if (o.telegram) {
       cockpit = startCockpit({ sql, gate, api: o.telegram.api, ownerId: o.telegram.ownerId, ownerChatId: o.telegram.ownerChatId,
+        renderers: { brief: renderBriefNotification },
         cursorFile: join(o.dataDir, 'cockpit', 'telegram.offset'), haltSentinel: o.haltSentinel, log, now: clock.now,
+        cockpitUrl: o.web?.publicUrl ?? null,
         ...(o.telegram.pollTimeoutSec === undefined ? {} : { pollTimeoutSec: o.telegram.pollTimeoutSec }) });
       await cockpit.ready;
     } else {
       log.warn('no Telegram bot configured: cards are not delivered');
     }
     const live = cockpit;
-    const notifier: Notifier = {
+    const telegramNotifier: Notifier = {
       async deliver(n) {
-        if (!live) return; // stays undelivered; a later serve with a cockpit does not re-notify (M0)
-        const r = await live.deliver(n.id);
-        if (r.status === 'skipped') log.warn('card not delivered', { notification: n.id, reason: r.reason });
+        if (!live) return { status: 'unavailable' }; // stays due; a later serve with a cockpit delivers it
+        return notifierResult(await live.deliver(n.id));
       },
     };
+    if (o.web) {
+      web = await startWeb({ ...o.web, sql, gate, now: clock.now, dataDir: o.dataDir, haltSentinel: o.haltSentinel, killAll, log });
+      log.info('web cockpit listening', { url: web.url, push: web.push !== null });
+    }
+    // Every delivery is also pushed to the paired devices; without Telegram the push is the delivery (D-204).
+    const notifier: Notifier = web ? web.wrap(live ? telegramNotifier : null) : telegramNotifier;
+    const ownerTurn = createOwnerTurnPort({ sql, engine: o.leadEngine, mcpUrl, mirrorsDir: o.mirrorsDir,
+      workDir: join(o.dataDir, 'checkouts'), systemDir: o.systemDir ?? systemDirPath(loadInstanceConfig({})), log,
+      ...(web ? { replied: web.replied } : {}) });
     const steps = createStepPorts(o.stepEngine);
     const consulter = createLeadConsulter({ sql, gate, now: clock.now, engine: o.leadEngine, mcpUrl, mirrorsDir: o.mirrorsDir,
       checkoutDir: join(o.dataDir, 'checkouts'), log, ...(o.onLeadResult ? { onLeadResult: o.onLeadResult } : {}) });
     const orch = startOrch({ sql, gate, now: clock.now, log, github: null,
-      steps: { qreader: steps.qreader, cos: steps.cos, writer: steps.writer, recap: steps.recap, consulter, notifier },
+      steps: { qreader: steps.qreader, cos: steps.cos, writer: steps.writer, recap: steps.recap, consulter, notifier, ownerTurn },
       ...(o.env === 'dev' ? { simClock: clock } : {}), ...o.orch });
     log.info('serve started', { proxy: proxyUrl, mcp: mcpUrl, cockpit: live !== null, time_zone: gate.timeZone, env: o.env });
 
     return {
-      proxyUrl, mcpUrl, gate,
+      proxyUrl, mcpUrl, gate, notifier,
       async stop() {
         const grace = setTimeout(() => {
           const killed = killAll();
@@ -292,6 +315,11 @@ export const main: EntryMain = async (argv) => {
     telegram = { api: telegramBotApi({ token: botToken }), ownerId, ownerChatId };
   }
 
+  const shed = parseShedPolicy(env['SBRAIN_PLAN_SHED']);
+  if (shed === null) {
+    log.error('SBRAIN_PLAN_SHED must look like event=0.95,owner=0.95');
+    return 78;
+  }
   const haltSentinel = haltSentinelPath(env);
   mkdirSync(cfg.dataDir, { recursive: true });
   const sql = createPool({ url: await readCredential('db-url', cfg, env), role: 'sbrain_serve', max: 10 });
@@ -302,9 +330,11 @@ export const main: EntryMain = async (argv) => {
       leadEngine: { kind: 'claude-cli', proxyUrl, oauthToken,
         isolation: { kind: 'docker', image: env['SBRAIN_AGENT_IMAGE'] ?? 'sbrain-agent:dev',
           ...(env['SBRAIN_DOCKER_HOST_GATEWAY'] === '1' ? { addHostGateway: true } : {}) } },
-      proxy: { ...addr.proxy, googleApiKey: await geminiKey(env) },
+      proxy: { ...addr.proxy, googleApiKey: await geminiKey(env), shed },
       mcp: addr.mcp,
       telegram,
+      web: webOptionsFromEnv(env),
+      systemDir: systemDirPath(cfg),
     });
   } catch (err) {
     log.error('serve failed to start', { error: err instanceof Error ? err.message.slice(0, 200) : 'unknown' });

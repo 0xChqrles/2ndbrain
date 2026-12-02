@@ -1,8 +1,8 @@
 # Status
 
-_Last updated: 2026-11-30_
+_Last updated: 2026-12-02_
 
-## Phase: M0, M1 and M2 built (Remote Control for Leads verified from the phone, #43) → next: M3 attention & mobile cockpit
+## Phase: M0, M1, M2 and M3 built → next: M4 ops (MVP done)
 
 ### Done
 
@@ -100,6 +100,34 @@ end state, 7 bugs fixed (#73). Slack live delivery confirmed for DMs; the Telegr
   `SBRAIN_LEAD_REMOTE_CONTROL=direct sbrain attach pl:<p> --remote-control`. These sessions run direct on the owner's
   login, not through the metering proxy (Q16, D-179).
 
+**Done (M3, attention & mobile cockpit; D-184 to D-209):**
+- **Notifier** (#27). Every bot message is a notifications row that a pure, property-tested policy decided:
+  - cards wait for a decision window unless their respond_by needs them sooner, and past 7 cards a window collapses the rest into one line;
+  - `/focus`, quiet hours and an owner conversation hold items, which arrive as one stack when the hold ends; a respond_by − 1 h inside a focus block breaks through;
+  - an interrupt needs a rule on structured facts, at most 3 a day;
+  - feedback taps on every card;
+  - `/focus`, `/quiet`, `/windows`, `/vip remove` in Telegram, and `sbrain settings` (loosening is CLI-only).
+- **Daily brief** (#28) at 08:30 owner-local, worded by a template rather than a model:
+  - decisions, commitments both ways, silent owner commitments with [ok] [fix], implicit and unverified asks with [handle], [Confirm k];
+  - counts, and the health line;
+  - held by focus or quiet hours, so a quiet weekend has none.
+- **Revocation and `/pause`** (#31): `sbrain revoke approval|session|tree|source`, `agent pause|resume`, and `telegram lock|unlock`. Also:
+  - the soft pause: pending cards stay approvable; autonomous activations wait;
+  - halt parks cases before their card, resume brings them back paused, and the owner restarts or closes each from one card or `sbrain case`;
+  - a property test checks that nothing revoked executes.
+- **PWA cockpit** (#44) in serve on 127.0.0.1:8792:
+  - an inbox with Approve/Reject bound to the full rendered hash, held and waiting items;
+  - readable Lead conversations with reply (`lead.turn` jobs), focus and halt controls;
+  - paired devices (`sbrain cockpit pair`), CSRF tokens, CSP `default-src 'self'`, no dependency;
+  - web push (RFC 8291, checked against its test vector);
+  - Telegram "Open" buttons when `SBRAIN_COCKPIT_URL` is set;
+  - `needs_step_up` stays CLI-only for every other channel.
+- **S-async:** past orch's wait the Lead keeps working in the background. A late answer withdraws the no-answer card and rechecks the case with it, and the owner is told. **R9:** a per-sender Q-read quota, and owner tasks are claimed first.
+- **Scenarios:** S-focus, S-async, S-halt, R8 and R9 run as replay scenarios, recorded live; with the M0–M2 scenarios that makes 13/13 green. The crash suite passes 41/41.
+- **Decided 2026-12-02 (Q3 → D-207):** two subscriptions, so system work may use a plan window up to 95%, like owner work. The 80% limit for event-driven work is gone.
+- **Fixed along the way:** three clock bugs made tests fail once the real date passed the fixtures' dates. Claim session expiry, boot reconcile and the proxy's session check now use the gate's clock. Separately, the commitment lexicon now accepts the CoS's no-answer reply (D-208).
+- **Needs the owner (no code):** publish the cockpit on the tailnet (`tailscale serve --bg 8792`), pair the phone, add it to the home screen and allow notifications (README "Web cockpit").
+
 **Run it:** `scripts/dev up`, `scripts/dev run sim say …`, `scripts/dev run trace <case>`, `scripts/dev run replay all`
 (README "Running it locally"). Real Slack/Telegram messages are stored and routed but cost no plan tokens until the
 Q-read domain list is widened (D-143).
@@ -137,7 +165,7 @@ Defaults apply until answered.
 |---|---|---|
 | ~~Q1~~ | ~~Company policy~~ | **Answered → D-106** (supportive; mostly open source) |
 | ~~Q2~~ | ~~Telegram for personal content~~ | **Moot after D-113**: Telegram may carry everything; PWA cockpit from M3 |
-| Q3 | Plan-limit share for system-initiated work, and your plan tier (Max or higher assumed) | Autonomous work stops at 50% of the estimated window (D-104) |
+| ~~Q3~~ | ~~Plan-limit share for system-initiated work~~ | **Answered → D-207**: two subscriptions; system work may use a window up to 95%, like owner work |
 | Q4 | VPS provider/region | EU, Hetzner-class, 8 vCPU / 16 GB for MVP–P1, resized to 32 GB for P2 |
 | ~~Q5~~ | ~~P1 sources~~ | **Answered → D-114/D-117**: Slack (internal app, owner installs), Google Meet transcripts (owner enables transcription), Calendar, GitHub |
 | ~~Q6~~ | ~~Vertex for Gemini~~ | **Moot after D-113**: the plain Gemini API is fine |

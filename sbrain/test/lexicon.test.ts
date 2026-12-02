@@ -59,6 +59,13 @@ describe('unmapped commitments', () => {
     expect(flagged('It looks feasible; the Lead estimates a day.', none)).toEqual([]);
     expect(flagged("I'll get back to you by Thursday.", none)).toEqual([['(deadline)']]);
     expect(flagged("I'll let you know.", none)).toEqual([]);
+    // S-async's no-answer reply (the CoS charter: "say when the owner will come back"), M3
+    expect(flagged("I can't yet confirm whether we can support the new scheduling strategy by Friday. I will come back to you once I have one.", none)).toEqual([]);
+    expect(flagged("I'll circle back to you.", none)).toEqual([]);
+    expect(flagged("I'll get back to you once I know more.", none)).toEqual([]);
+    expect(flagged("I'll get back to you once I've shipped the fix.", none)).not.toEqual([]);
+    expect(flagged("If we can ship it, great; I'll be in touch.", none)).toEqual([]);
+    expect(flagged("We can support the new scheduling strategy by Friday.", none)).toEqual([['support', 'new', 'scheduling', 'strategy']]);
     expect(flagged("I'll support the new scheduling strategy.", none)).toEqual([['support', 'new', 'scheduling', 'strategy']]);
   });
 });

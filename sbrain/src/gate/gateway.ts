@@ -83,10 +83,19 @@ export async function isHalted(tx: Tx, deps: GateDeps): Promise<boolean> {
   if (deps.haltSentinel !== undefined && existsSync(deps.haltSentinel)) return true;
   try {
     const [row] = await tx<{ level: string | null }[]>`SELECT value->>'level' AS level FROM system_flags WHERE key = 'halt'`;
-    return row === undefined || row.level !== 'none'; // a missing flag row halts (fail closed)
+    // A missing flag row halts (fail closed). `soft` is the pause (§9.8): it stops new activations in orch, never the
+    // gate, so the owner can still approve and execute cards that were already pending (D-196).
+    return row === undefined || (row.level !== 'none' && row.level !== 'soft');
   } catch {
     return true;
   }
+}
+
+/** The Telegram lock (src/gate/control.ts), read inside the caller's transaction; unreadable counts as locked. */
+async function telegramLockedTx(tx: Tx): Promise<boolean> {
+  const [r] = await tx<{ locked: boolean | null }[]>`
+    SELECT (value->>'locked')::boolean AS locked FROM system_flags WHERE key = 'telegram_lock'`;
+  return r?.locked === true;
 }
 
 // ─────────────────────────────── sessions ───────────────────────────────
@@ -504,6 +513,7 @@ export async function approve(sql: Sql, deps: GateDeps, input: ApproveInput): Pr
       return { ok: false, reason: 'expired' };
     }
     if (await isHalted(tx, deps)) return { ok: false, reason: 'halted' };
+    if (input.channel === 'telegram' && await telegramLockedTx(tx)) return { ok: false, reason: 'telegram_locked' };
 
     const current = rerender(deps, p, actions);
     if (!renderedHash(current).equals(p.rendered_hash)) {
@@ -514,7 +524,8 @@ export async function approve(sql: Sql, deps: GateDeps, input: ApproveInput): Pr
       return { ok: false, reason: 'stale_card', currentCard: current };
     }
     const decision = bundleDecision(actions.map((a) => a.decision));
-    if (decision === 'needs_step_up' && input.channel === 'telegram') return { ok: false, reason: 'needs_strong_confirmation' };
+    // needs_step_up (R3, a new recipient): the CLI only, until the app has owner re-auth (a passkey, P3; D-120, D-201).
+    if (decision === 'needs_step_up' && input.channel !== 'cli') return { ok: false, reason: 'needs_strong_confirmation' };
 
     const expiresAt = approvalExpiry(maxTierOf(actions.map((a) => a.tier)), p.respond_by, now);
     if (expiresAt === null) return { ok: false, reason: 'too_late' };
@@ -632,6 +643,20 @@ export async function invalidateByInboundTx(tx: Tx, input: { threadKey: string; 
   return out;
 }
 
+/**
+ * Withdraws a card the owner has not decided yet (S-async: the Lead answered after the CoS went on without it, so
+ * the card was made without the answer). Only a `pending` card: an approved one stays the owner's decision. Returns
+ * whether it was withdrawn (orch's syncCases then rechecks the case).
+ */
+export async function invalidatePending(sql: Sql, proposalId: string, reason: string): Promise<boolean> {
+  return sql.begin(async (tx) => {
+    const [p] = await tx<{ status: string }[]>`SELECT status FROM proposals WHERE id = ${proposalId} FOR UPDATE`;
+    if (p?.status !== 'pending') return false;
+    await killProposal(tx, proposalId, 'invalidated', reason);
+    return true;
+  });
+}
+
 async function expireProposal(tx: Tx, proposalId: string, reason: string): Promise<void> {
   await killProposal(tx, proposalId, 'expired', reason);
 }
@@ -743,6 +768,8 @@ async function executeOne(sql: Sql, deps: GateDeps, proposalId: string, actionId
     if (!ap.approved_action_ids.includes(actionId)) return fail('action_not_approved');
     if (ap.revoked_at !== null) return fail('approval_revoked');
     if (ap.expires_at <= now) return fail('approval_expired');
+    // A Telegram lock (D-197) revokes Telegram approvals when it is set; this catches one given in the same instant.
+    if (ap.channel === 'telegram' && await telegramLockedTx(tx)) return fail('telegram_locked');
 
     const [action] = await tx<ActionRow[]>`SELECT * FROM actions WHERE id = ${actionId} FOR UPDATE`;
     const session = await loadSession(tx, p.session_id);
@@ -762,7 +789,7 @@ async function executeOne(sql: Sql, deps: GateDeps, proposalId: string, actionId
       { now, halted: false, inProposal: true, phase: 'execute', limitsOk: true, domain: action.domain, knownRecipients });
     if (ev.kind === 'deny' || !ev.spec || !ev.params || !ev.derived) return fail(`recheck:${ev.reason}`);
     if (ev.spec.version !== action.type_version || ev.spec.tier !== action.tier) return fail('action_spec_changed');
-    if (ev.kind === 'needs_step_up' && ap.channel === 'telegram') return fail('recheck:needs_strong_confirmation');
+    if (ev.kind === 'needs_step_up' && ap.channel !== 'cli') return fail('recheck:needs_strong_confirmation');
     const recomputed = actionHash({ type: ev.spec.type, type_version: ev.spec.version, params: ev.params,
       recipients: ev.derived.recipients, domain: action.domain });
     if (!recomputed.equals(action.action_hash)) return fail('action_hash_mismatch');
@@ -900,10 +927,11 @@ export async function recoverAtBoot(sql: Sql, deps: GateDeps): Promise<BootRecov
  */
 export async function reconcileStuck(sql: Sql, deps: GateDeps, olderThanMs = 5 * MIN, unknownMaxAgeMs = 24 * H)
   : Promise<ExecOutcome[]> {
-  const cutoff = new Date(clock(deps).getTime() - olderThanMs);
+  // 0 (boot recovery): every `executing` row belongs to a dead process, whatever clock wrote its started_at.
+  const cutoff = olderThanMs === 0 ? null : new Date(clock(deps).getTime() - olderThanMs);
   const stuck = await sql<(ActionRow & { idem_key: Buffer; exec_status: 'executing' | 'unknown'; started_at: Date | null })[]>`
     SELECT a.*, e.idem_key, e.status AS exec_status, e.started_at FROM executions e JOIN actions a ON a.id = e.action_id
-    WHERE (e.status = 'executing' AND e.started_at <= ${cutoff})
+    WHERE (e.status = 'executing' AND (${cutoff}::timestamptz IS NULL OR e.started_at <= ${cutoff}))
        OR (e.status = 'unknown' AND e.finished_at >= now() - ${unknownMaxAgeMs} * interval '1 millisecond')
     ORDER BY e.started_at`;
   const out: ExecOutcome[] = [];

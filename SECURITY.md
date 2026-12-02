@@ -274,6 +274,12 @@ await sql`INSERT INTO approval_uses (approval_id, action_id) VALUES (${ap.id}, $
   - `sbrain revoke session|tree <id>`: proxy 503 for those keys and `docker kill` for that tree only;
   - `sbrain telegram lock` / `sbrain channel disable telegram`: pointer-only, approve-nothing, pending Telegram-bound approvals revoked; re-enabling needs the CLI step-up;
   - `sbrain revoke worker <id>` (P5).
+  - **As built (M3, D-195, D-197):** `sbrain revoke approval|session|tree|source <id>`, `sbrain agent pause|resume <id>` and `sbrain telegram lock|unlock`.
+    - A revoked session's token is refused at once by the metering proxy and the gate, and nothing it proposed executes.
+    - A revoked source's connector stops within 15 s, and its stored credential is deleted where the CLI knows it; revoking at the provider is manual.
+    - A revoke from the CLI does not signal another process's children; their next model or gate call fails.
+    - The Telegram lock is approve-nothing and pointer-only, and only the CLI unlocks it.
+  - **Step-up:** `needs_step_up` is refused for every channel except the CLI, at approval and at execution (D-201), until a passkey exists (P3).
 
 ### 9.6 Executors, idempotency and at-most-once — D-23
 
@@ -303,9 +309,12 @@ await sql`INSERT INTO approval_uses (approval_id, action_id) VALUES (${ap.id}, $
   1. **write the sentinel** `/run/sbrain/halt/HALT` first (root-owned directory, readable by every unit, created by `tmpfiles.d`); no DB is needed [graft:security §8.9];
   2. best effort: set `system_flags.halt=hard` and `NOTIFY sbrain_halt` in a DB transaction;
   3. every unit watches the sentinel with inotify and LISTENs on `sbrain_halt` (no polling): the gate denies every action and revokes unexecuted approvals; the **llmproxy refuses all traffic while the sentinel exists and aborts every in-flight upstream stream** (it keeps a registry of live upstream requests and calls their AbortControllers), so model calls stop within 1 s, not after a long thinking stream; orch stops claiming jobs and `docker kill`s every `label=sbrain.run`; workers interrupt missions, keeping their worktrees for inspection. Engine-native subagents and workflow agents run in-process in their session's container and share its proxy key, so the proxy abort and `docker kill` stop all of them; no subagent registry exists or is needed. This depends on remote dispatch being denied (§10.7, T27).
-- **`/pause`** (soft) starts no new activations; in-flight ones finish but their proposals are held. During a pause the owner can still approve and execute **already-pending** proposals from the CLI or Telegram; no new proposals are created.
+- **`/pause`** (soft) starts no new activations; in-flight ones finish but their proposals are held. During a pause the owner can still approve and execute **already-pending** proposals from the CLI or Telegram; no new proposals are created. **As built (D-196, D-209):**
+  - flag level `soft`, which the gate and the metering proxy treat as running;
+  - orch's worker claims only `normalize`, `route`, `notify` and the owner's own conversation work (`thread.close`, `lead.turn`), so activations wait queued;
+  - `/unpause` works from Telegram, except while it is locked.
 - **Halt-control actions** (`halt`, `pause`, `resume`) are exempt from evaluation step 1, otherwise `resume` could never pass.
-- **Resume is hard.** It needs `sbrain resume --confirm --reason` with the CLI signature (or a passkey from P3). Halted runs and cases come back in state **`paused`**, and the owner picks what restarts (`sbrain resume --pick`).
+- **Resume is hard.** It needs `sbrain resume --confirm --reason` with the CLI signature (or a passkey from P3). Halted runs and cases come back in state **`paused`**, and the owner restarts or closes each one from the paused-cases card or `sbrain case restart|close <id>` (D-198). A restart re-enters at the Lead consult if it never answered, else at the CoS, at a new revision.
 - **Automatic freeze:**
   - **global** only for system-integrity signals: an audit-chain verification failure;
   - **event pool only** for a spend burn above 3× the trailing hourly p95 of the event-triggered pool: event-triggered activations pause and auto-resume after a 1 h cooldown, while owner-initiated chat, attach and briefs keep their reserved pool (§9.10). An external sender can therefore never trigger a global outage (SEC-08);

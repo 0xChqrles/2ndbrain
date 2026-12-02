@@ -14,6 +14,8 @@ const OWNER: Readonly<Record<string, string | readonly string[]>> = {
   sessions: 'gate/', agent_messages: 'gate/', proposals: 'gate/', actions: 'gate/', approvals: 'gate/',
   approval_uses: 'gate/', executions: 'gate/', audit_log: 'gate/', system_flags: 'gate/', owner_settings: 'gate/',
   sim_outbox: 'gate/', known_recipients: 'gate/',
+  // Sources: authorized and revoked through the gate only (§7.2; revocation D-195). The sim row is a migration seed.
+  sources: 'gate/',
   ledger: 'llmproxy/', plan_windows: 'llmproxy/',
   // Connectors (§7.2): raw rows, their files (D-128) and their own cursors.
   raw_inbound: 'conn/', source_cursors: 'conn/', attachments: 'conn/',
@@ -30,6 +32,8 @@ const OWNER: Readonly<Record<string, string | readonly string[]>> = {
   // and their links by the gate; the owner's observed commitments (S-own) and threads, messages, recaps by orch.
   claims: [], claim_evidence: [], claim_transitions: [], proposal_claims: 'gate/', commitments: ['gate/', 'orch/'],
   threads: 'orch/', messages: 'orch/', recaps: ['orch/', 'gate/'],
+  // The daily brief (M3, issue #28): built, and its items decided, by orch.
+  briefs: 'orch/', brief_items: 'orch/',
 };
 
 /** Which src/ directories may call the claim functions with which actor (D-21, D-67). */

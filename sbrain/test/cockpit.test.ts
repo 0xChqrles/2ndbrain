@@ -60,7 +60,7 @@ describe.skipIf(!TEST_DB_URL)('cockpit (mock Telegram, live database)', () => {
       recommend: 'Reply yes', actions: [{ type: 'chat.send', params: { channel, thread_key: null, text } }, ...extra] });
     if (!p.ok) throw new Error(`propose failed: ${p.reason}`);
     const [n] = await db.sql<{ id: string }[]>`
-      INSERT INTO notifications (proposal_id, kind, tier, delivery) VALUES (${p.proposalId}, 'card', 'decide', 'telegram') RETURNING id`;
+      INSERT INTO notifications (proposal_id, kind, tier, delivery) VALUES (${p.proposalId}, 'proposal', 'decide', 'now') RETURNING id`;
     if (!n) throw new Error('notification insert failed');
     return { proposalId: p.proposalId, notificationId: n.id };
   }
@@ -226,7 +226,7 @@ describe.skipIf(!TEST_DB_URL)('cockpit (mock Telegram, live database)', () => {
     const { messageId, data } = await delivered(c.notificationId);
     tg.clear();
     await cockpit.handleUpdate(text('/status'));
-    expect(String(tg.sent('sendMessage')[0]?.['text'])).toMatch(/Pending cards: \d+ \(\d+ delivered here\)\.\nRunning/);
+    expect(String(tg.sent('sendMessage')[0]?.['text'])).toMatch(/Pending cards: \d+ \(\d+ delivered here\)\.\nMode: normal\. Held: 0\. Waiting for a window: 0\.\nRunning/);
     await cockpit.handleUpdate(text('/halt@sbrain_bot  stop now'));
     expect(existsSync(sentinel)).toBe(true);
     expect(JSON.parse(readFileSync(sentinel, 'utf8'))).toMatchObject({ by: 'owner:telegram', reason: 'stop now' });

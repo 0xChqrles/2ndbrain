@@ -9,7 +9,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 import type { Db, Sql } from '../core/db.js';
-import { canonicalJson, sha256, type JsonObject } from '../core/hash.js';
+import { canonicalJson, sha256, type JsonObject, type JsonValue } from '../core/hash.js';
 import { seedKnownRecipients, seedOwnerSettings } from '../gate/settings.js';
 
 const Handle = z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/);
@@ -67,6 +67,9 @@ export const OwnerSettingsFile = z.strictObject({
   decision_windows: z.array(z.string().regex(/^\d{2}:\d{2}$/)).min(1).max(8),
   interrupt_senders: z.array(Handle),
   mode: z.enum(['normal', 'deep', 'meeting', 'off']),
+  /** The static `off` schedule (§11.3; D-186). */
+  quiet_hours: z.strictObject({ start: z.string().regex(/^\d{2}:\d{2}$/).optional(), end: z.string().regex(/^\d{2}:\d{2}$/).optional(),
+    weekends: z.boolean().optional() }).optional(),
 });
 export type OwnerSettingsFile = z.infer<typeof OwnerSettingsFile>;
 
@@ -175,7 +178,7 @@ export async function seedWorld(sql: Sql, w: LoadedWorld): Promise<SeedResult> {
   });
   const s = w.ownerSettings;
   const ownerSettings = await seedOwnerSettings(sql, { time_zone: s.time_zone, decision_windows: s.decision_windows,
-    interrupt_senders: s.interrupt_senders, mode: s.mode });
+    interrupt_senders: s.interrupt_senders, mode: s.mode, ...(s.quiet_hours ? { quiet_hours: s.quiet_hours as JsonValue } : {}) });
   const knownRecipients = await seedKnownRecipients(sql, world.known_recipients);
   return { ...counts, ownerSettings, knownRecipients };
 }

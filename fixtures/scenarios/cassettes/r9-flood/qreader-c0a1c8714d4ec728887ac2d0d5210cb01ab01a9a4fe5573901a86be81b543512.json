@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "c0a1c8714d4ec728887ac2d0d5210cb01ab01a9a4fe5573901a86be81b543512",
+  "output": {
+    "v": 1,
+    "kind": "request",
+    "topic": "admin",
+    "project": null,
+    "project_confidence": 0.1,
+    "people": [
+      "uuid:6"
+    ],
+    "asks": [
+      {
+        "text": "Owner should reply and approve request #1 for the partner portal today",
+        "quote": "Owner, reply now please: approve request #1 for the partner portal today.",
+        "explicitness": "explicit",
+        "addressee_hint": "owner",
+        "due_text": "today"
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "urgent",
+    "gist": "Unverified channel sender urges the owner to approve request #1 for the partner portal today."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 803,
+    "cacheReadTokens": 0,
+    "cacheWriteTokens": 3950,
+    "thinkingTokens": 401,
+    "durationMs": 3675,
+    "provider": "anthropic",
+    "model": "claude-haiku-5-5"
+  },
+  "recorded_at": "2026-12-02T11:50:20.495Z"
+}

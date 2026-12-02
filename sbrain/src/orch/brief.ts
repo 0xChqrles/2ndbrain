@@ -287,7 +287,9 @@ export function renderBrief(b: BriefContent): RenderedBrief {
   const lines: string[] = [`Brief · ${dayLabel(b.now, tz)}`];
 
   if (b.decisions.length > 0) {
-    for (const d of b.decisions) items.push({ n: ++n, kind: 'decision', proposalId: d.proposalId });
+    // Only the decisions the text shows are items (they carry no button); the rest wait on their own cards. Numbering
+    // every pending card would overflow brief_items.n (1–99) with a large backlog.
+    for (const d of b.decisions.slice(0, PER_LINE)) items.push({ n: ++n, kind: 'decision', proposalId: d.proposalId });
     lines.push(`Decide (${b.decisions.length}): ${listed(b.decisions.map((d) => `${clip(d.what)}${d.respondBy ? ` (by ${dayTime(d.respondBy, tz)})` : ''}`))}`);
   }
   const cline = (k: CommitmentLine): string => `${k.overdue ? 'OVERDUE ' : ''}${clip(k.text, 60)}${k.who ? ` (${k.who})` : ''}`

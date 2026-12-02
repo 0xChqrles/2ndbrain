@@ -76,6 +76,7 @@ const NOTICES: Readonly<Record<string, { text: string; kind: 'ok' | 'error' }>> 
   halt_done: { text: 'Halted. Resume from the CLI only: sbrain resume --confirm.', kind: 'ok' },
   halt_failed: { text: 'THE HALT SENTINEL WAS NOT WRITTEN. Run sbrain halt on the server.', kind: 'error' },
   sent: { text: 'Sent. The Lead is answering.', kind: 'ok' },
+  turn_in_progress: { text: 'The Lead is still answering your last message. Send this once the reply is in.', kind: 'error' },
   ended: { text: 'Conversation ended. The recap card follows.', kind: 'ok' },
   empty: { text: 'Type a message first.', kind: 'error' },
   too_long: { text: 'That message is too long.', kind: 'error' },

@@ -250,11 +250,15 @@ export async function lateConsultTick(deps: OrchDeps): Promise<number> {
     const verdict = typeof r.body['verdict'] === 'string' ? r.body['verdict'] : 'answered';
     const conf = typeof r.body['confidence'] === 'number' ? ` (${Math.round(r.body['confidence'] * 100)}%)` : '';
     const answer = typeof r.body['answer'] === 'string' ? r.body['answer'] : '';
-    const after = r.state === 'approved' || r.state === 'executing' || r.state === 'done';
+    // The card's own status, not only the case's: syncCases runs after this tick, so a card approved a moment ago
+    // still has its case `proposed`.
+    const after = r.p_status === 'approved' || r.state === 'approved' || r.state === 'executing' || r.state === 'done';
+    const parked = r.state === 'halted' || r.state === 'paused';
     await notify(notifierDeps(deps), { kind: 'consult_late', tier: withdrawn || after ? 'decide' : 'brief', dedupKey: r.reply_id,
       body: { what: `${r.lead} answered late: ${verdict}${conf}`, why: answer.replace(/\s+/g, ' ').trim() || 'No answer text.',
         recommend: withdrawn ? 'The card made without it is withdrawn; a new one follows.'
-          : after ? 'You already decided without it; check it still holds.' : 'Nothing to decide: the case is closed.' } });
+          : after ? 'You already decided without it; check it still holds.'
+            : parked ? 'The case is paused; restarting it uses this answer.' : 'Nothing to decide: the case is closed.' } });
     deps.log?.info('late consult reply', { case: r.case_id, state: r.state, withdrawn });
     n++;
   }

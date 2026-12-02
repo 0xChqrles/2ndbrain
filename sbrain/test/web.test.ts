@@ -257,6 +257,9 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
       .toBe(`/thread/${threadId}?n=empty`);
     const sent = await call('POST', `/thread/${threadId}/reply`, { form: { text: 'Can we plug a new strategy in?', mode: 'quick', _csrf: csrf } });
     expect(sent.headers['location']).toBe(`/thread/${threadId}?n=sent`);
+    // A second message while the turn is pending (another tab or device) is refused, not left unanswered.
+    expect((await call('POST', `/thread/${threadId}/reply`, { form: { text: 'And the weighted one?', _csrf: csrf } })).headers['location'])
+      .toBe(`/thread/${threadId}?n=turn_in_progress`);
     const waiting = await call('GET', `/thread/${threadId}`);
     expect(waiting.body).toMatch(/The Lead is answering/);
     expect(waiting.body).toMatch(/<meta http-equiv="refresh" content="4">/);

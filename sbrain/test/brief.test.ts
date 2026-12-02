@@ -65,13 +65,15 @@ describe('brief wording (pure)', () => {
       'Decide (9): Card 0 (by Wed 17:30); Card 1 (by Wed 17:30); Card 2 (by Wed 17:30); +6 more',
       'Due from you (1): Support the new scheduling strategy (Alex) · Fri 4 Dec',
       'Waiting on them (1): OVERDUE Send the perf numbers (Sam) · Tue 1 Dec',
-      'New commitments you made (1): [10] look into the flaky test · undated',
-      'Asks that may be for you (3): [11] Bob: "can someone check the release?" (unverified sender); +2 more next time',
+      'New commitments you made (1): [4] look into the flaky test · undated',
+      'Asks that may be for you (3): [5] Bob: "can someone check the release?" (unverified sender); +2 more next time',
       'To confirm (1): decision: Ship round-robin first',
       'Also: 3 held for the brief (A; B; …) · 1 over the interrupt cap · 14 handled silently · 2 unrouted',
       '9 decisions waiting · 0 events, 0 failures, 0 plan tokens, plan 5h 42%',
     ]);
-    expect(r.items.map((i) => `${i.n}:${i.kind}`).slice(8)).toEqual(['9:decision', '10:new_commitment', '11:ask', '12:confirmable']);
+    // Only the three decisions the text shows are items, so a large backlog never overflows brief_items.n (1–99).
+    expect(r.items.map((i) => `${i.n}:${i.kind}`)).toEqual(['1:decision', '2:decision', '3:decision', '4:new_commitment', '5:ask',
+      '6:confirmable']);
   });
 
   it('callback data round-trips, stays under 64 bytes, and Confirm is item 0 only', () => {

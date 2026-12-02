@@ -70,6 +70,24 @@ export type DeliverResult =
   | { status: 'already_delivered'; messageId: number | null }
   | { status: 'skipped'; reason: string };
 
+/**
+ * The card's "Open" link (D-205), only for an https cockpit address that is not loopback: Telegram refuses URL buttons
+ * to localhost and loopback IPs (BUTTON_URL_INVALID) [UNVERIFIED], and a refused send would hold the card back. A dev
+ * address (http://localhost:8792) gets no button.
+ */
+export function telegramOpenUrl(base: string | null, proposalId: string): string | null {
+  if (!base) return null;
+  let u: URL;
+  try {
+    u = new URL(base);
+  } catch {
+    return null;
+  }
+  const host = u.hostname.replace(/^\[|\]$/g, '');
+  if (u.protocol !== 'https:' || host === 'localhost' || host.endsWith('.localhost') || /^127\./.test(host) || host === '::1') return null;
+  return `${base.replace(/\/+$/, '')}/card/${proposalId}`;
+}
+
 /** The orch Notifier port's view of a delivery. */
 export function notifierResult(r: DeliverResult): NotifierResult {
   return r.status === 'sent' ? { status: 'sent' } : r.status === 'already_delivered' ? { status: 'already_delivered' }
@@ -78,6 +96,21 @@ export function notifierResult(r: DeliverResult): NotifierResult {
 
 /** Renderers for kinds this module owns (the paused-cases card, D-198); `deps.renderers` adds or overrides. */
 const BUILTIN_RENDERERS: Readonly<Record<string, KindRenderer>> = { paused_cases: (tx) => pausedCasesRenderer(tx) };
+
+/** Why an item no longer needs the owner (its card was decided or died, its renderer has nothing), or null. */
+async function deadItem(tx: Db, n: { id: string; proposal_id: string | null }, renderer: KindRenderer | undefined): Promise<string | null> {
+  if (n.proposal_id !== null) {
+    const [p] = await tx<{ status: string }[]>`SELECT status FROM proposals WHERE id = ${n.proposal_id}`;
+    return p?.status === 'pending' ? null : `proposal_${p?.status ?? 'not_found'}`;
+  }
+  if (renderer) return (await renderer(tx, n.id)) === null ? 'empty' : null;
+  const [m] = await tx<{ recap: string | null; claim: string | null }[]>`
+    SELECT r.status AS recap, c.status AS claim FROM notifications x LEFT JOIN recaps r ON r.id = x.recap_id
+    LEFT JOIN claims c ON c.id = x.claim_id WHERE x.id = ${n.id}`;
+  if (m?.recap != null) return m.recap === 'pending' ? null : `recap_${m.recap}`;
+  if (m?.claim != null) return ['observed', 'inferred', 'proposed'].includes(m.claim) ? null : `claim_${m.claim}`;
+  return null;
+}
 
 /** A message older than this is backlog (the cockpit was down): not acted on (D-135). */
 export const STALE_MESSAGE_MS = 10 * 60_000;
@@ -104,8 +137,11 @@ export async function deliver(deps: DeliverDeps, notificationId: string): Promis
     if (n.delivered_at !== null) {
       return { status: 'already_delivered', messageId: n.telegram_msg_id === null ? null : Number(n.telegram_msg_id) };
     }
-    // The Telegram lock (D-197): pointer lines only, no content and no buttons; decide from the CLI or the app.
+    // The Telegram lock (D-197): pointer lines only, no content and no buttons; decide from the CLI or the app. Only for
+    // an item that still needs the owner: a card decided or dead first, or an empty brief, is skipped as when unlocked.
     if (await telegramLocked(tx)) {
+      const dead = await deadItem(tx, n, deps.renderers?.[n.kind] ?? BUILTIN_RENDERERS[n.kind]);
+      if (dead !== null) return { status: 'skipped', reason: dead };
       const sent = await send(deps.api, deps.ownerChatId, plainMessage(`sbrain: a ${n.kind.replace('_', ' ')} is waiting. `
         + 'Telegram is locked, so it is not shown here: decide from the CLI or the cockpit app.'));
       await tx`UPDATE notifications SET telegram_msg_id = ${sent.message_id}, delivered_at = ${now()} WHERE id = ${n.id}`;
@@ -140,7 +176,7 @@ export async function deliver(deps: DeliverDeps, notificationId: string): Promis
     const ids: number[] = [];
     const label = [await domainLabel(tx, n.proposal_id), n.badges.length > 0 ? n.badges.map((b) => `[${b}]`).join(' ') : null]
       .filter((l): l is string => l !== null).join('\n') || null;
-    const openUrl = deps.cockpitUrl ? `${deps.cockpitUrl.replace(/\/+$/, '')}/card/${n.proposal_id}` : null;
+    const openUrl = telegramOpenUrl(deps.cockpitUrl ?? null, n.proposal_id);
     for (const part of renderTelegramCard(card, n.proposal_id, { label, feedbackFor: n.id, openUrl })) {
       const sent = await send(deps.api, deps.ownerChatId, part);
       ids.push(sent.message_id);

@@ -38,8 +38,19 @@ export function validSetting(key: OwnerSettingKey, v: JsonValue): string | null 
       return handles(v) ? null : 'a list of person handles';
     case 'mode':
       return v === 'normal' || parseModeSetting(v).mode !== 'normal' ? null : '"normal" or {"mode": "deep|meeting|off", "until": ISO time}';
-    case 'quiet_hours':
-      return v === null || parseQuietHours(v) !== null ? null : 'null or {"start": "HH:MM", "end": "HH:MM", "weekends": true}';
+    case 'quiet_hours': {
+      // Exactly what the reader understands: nothing it would silently drop.
+      const want = 'null or {"start": "HH:MM", "end": "HH:MM", "weekends": true|false} (start and end together, or weekends alone)';
+      if (v === null) return null;
+      if (typeof v !== 'object' || Array.isArray(v)) return want;
+      const o = v as Record<string, JsonValue>;
+      if (Object.keys(o).some((k) => !['start', 'end', 'weekends'].includes(k))) return want;
+      if (('start' in o) !== ('end' in o)) return want;
+      if ('start' in o && (typeof o['start'] !== 'string' || !HM.test(o['start']) || typeof o['end'] !== 'string' || !HM.test(o['end'])
+        || o['start'] === o['end'])) return want;
+      if ('weekends' in o && typeof o['weekends'] !== 'boolean') return want;
+      return parseQuietHours(v) !== null ? null : want;
+    }
     case 'interrupt_cap':
     case 'window_card_cap':
       return cap(v) ? null : 'an integer from 0 to 100';

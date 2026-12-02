@@ -12,7 +12,7 @@ import { caseCallbackData } from '../src/cockpit/control.js';
 import { telegramBotApi, type TgUpdate } from '../src/cockpit/telegram.js';
 import { m0Registry } from '../src/gate/actions.js';
 import { clearTelegramLock, setTelegramLock } from '../src/gate/control.js';
-import { getCard, openSession, propose, type GateDeps } from '../src/gate/gateway.js';
+import { getCard, openSession, propose, reject, type GateDeps } from '../src/gate/gateway.js';
 import { controlLevel } from '../src/gate/halt.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 import { MOCK_TOKEN, TelegramBotMock } from './support/telegram-bot-mock.js';
@@ -108,6 +108,12 @@ describe.skipIf(!TEST_DB_URL)('cockpit controls (mock Telegram, live database)',
     expect(await controlLevel(db.sql)).toBe('soft'); // pausing is allowed (it tightens), unpausing is not
     await cockpit.handleUpdate(text('/status'));
     expect(replies().at(-1)).toMatch(/Telegram is LOCKED/);
+    // A card decided elsewhere before it was due gets no pointer: there is nothing left to decide.
+    const dead = await newCard();
+    expect(await reject(db.sql, gate, { proposalId: dead.proposalId, channel: 'cli' })).toBe(true);
+    tg.clear();
+    expect(await deliver(deps, dead.notificationId)).toEqual({ status: 'skipped', reason: 'proposal_rejected' });
+    expect(tg.sent('sendMessage')).toHaveLength(0);
   });
 
   it('the paused-cases card: Restart and Close per case, from the delivered card only', async () => {

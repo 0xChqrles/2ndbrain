@@ -150,6 +150,20 @@ describe('decide(): properties', () => {
 // ─────────────────────────────── schedules ───────────────────────────────
 
 describe('quiet hours and windows (owner-local, DST-safe)', () => {
+  it('property: the end of an off span is not quiet, and every minute before it is', () => {
+    const arbQ = fc.record({ start: fc.integer({ min: 0, max: 23 }), end: fc.integer({ min: 0, max: 23 }), weekends: fc.boolean() })
+      .filter((x) => x.start !== x.end)
+      .map((x) => ({ start: `${String(x.start).padStart(2, '0')}:00`, end: `${String(x.end).padStart(2, '0')}:00`, weekends: x.weekends }));
+    fc.assert(fc.property(arbQ, fc.integer({ min: 0, max: 14 * 24 * 4 }), (qq, quarter) => {
+      const t = new Date(Date.parse('2026-11-30T00:00:00Z') + quarter * 15 * 60_000);
+      const end = quietUntil(t, qq, TZ);
+      if (!inQuietHours(t, qq, TZ)) { expect(end).toBeNull(); return; }
+      expect(end).not.toBeNull();
+      expect(inQuietHours(end!, qq, TZ)).toBe(false);
+      for (let x = t.getTime(); x < end!.getTime(); x += 15 * 60_000) expect(inQuietHours(new Date(x), qq, TZ)).toBe(true);
+    }), { numRuns: 300 });
+  });
+
   const q = { start: '19:00', end: '08:00', weekends: true };
   it('a weekday evening is off until the next morning; Friday evening until Monday morning', () => {
     expect(inQuietHours(new Date('2026-12-01T09:02:00Z'), q, TZ)).toBe(false); // Tue 10:02
@@ -157,6 +171,9 @@ describe('quiet hours and windows (owner-local, DST-safe)', () => {
     expect(quietUntil(new Date('2026-12-04T19:30:00Z'), q, TZ)).toEqual(new Date('2026-12-07T07:00:00Z')); // Fri 20:30 → Mon 08:00
     expect(quietUntil(new Date('2026-12-06T10:00:00Z'), q, TZ)).toEqual(new Date('2026-12-07T07:00:00Z')); // Sun → Mon 08:00
     expect(quietUntil(new Date('2026-12-01T09:02:00Z'), q, TZ)).toBeNull();
+    // a daytime span with weekends: Sunday ends at Monday 00:00, not at Monday's span end (14:00)
+    expect(quietUntil(new Date('2026-12-06T14:00:00Z'), { start: '12:00', end: '14:00', weekends: true }, TZ))
+      .toEqual(new Date('2026-12-06T23:00:00Z'));
   });
   it('across the spring DST switch the end is still 08:00 local', () => {
     expect(quietUntil(new Date('2027-03-27T22:00:00Z'), { start: '22:00', end: '08:00' }, TZ)).toEqual(new Date('2027-03-28T06:00:00Z'));
@@ -186,6 +203,8 @@ describe('attention commands', () => {
     expect(parseQuiet('weekends')).toEqual({ kind: 'quiet', value: { weekends: true } });
     expect(parseQuiet('off')).toEqual({ kind: 'quiet', value: null });
     expect(parseQuiet('25:00-08:00')).toMatchObject({ kind: 'error' });
+    expect(parseQuiet('19:00-08:00 22:00-23:00')).toMatchObject({ kind: 'error' });
+    expect(parseQuiet('19:00-08:00 sometimes')).toMatchObject({ kind: 'error' });
     expect(parseWindows('17:30, 09:30,13:30')).toEqual({ kind: 'windows', value: ['09:30', '13:30', '17:30'] });
     expect(parseWindows('9:30')).toMatchObject({ kind: 'error' });
   });

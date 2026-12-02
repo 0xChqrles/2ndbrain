@@ -91,9 +91,24 @@ export async function postOwnerMessage(sql: Sql, threadId: string, input: { text
     return { ok: false, reason: 'expired' };
   }
   const mode = input.mode && isMode(input.mode) ? input.mode : t.mode;
-  const m = await appendMessage(sql, threadId, { author: 'owner', text, mode, at: input.now });
-  await enqueue(sql, 'lead.turn', { thread_id: threadId, message_id: m.id }, { jobKey: `thread:${threadId}:turn:${m.id}`, maxAttempts: 2 });
-  return { ok: true, messageId: m.id };
+  // One turn at a time (a second tab or device could post while a turn runs): the reply to the earlier message would
+  // land after the newer one, and the newer one's job would then find it "answered". Checked and written under the
+  // thread's row lock, with the job, in one transaction.
+  return sql.begin(async (tx) => {
+    const [row] = await tx<{ closed: boolean }[]>`SELECT closed_at IS NOT NULL AS closed FROM threads WHERE id = ${threadId} FOR UPDATE`;
+    if (!row || row.closed) return { ok: false as const, reason: 'closed' };
+    const [busy] = await tx`SELECT 1 FROM jobs WHERE task = 'lead.turn' AND payload->>'thread_id' = ${threadId}
+                            AND status IN ('queued', 'running') LIMIT 1`;
+    if (busy) return { ok: false as const, reason: 'turn_in_progress' };
+    await tx`UPDATE threads SET mode = ${mode} WHERE id = ${threadId}`;
+    const [m] = await tx<{ id: string }[]>`
+      INSERT INTO messages (thread_id, seq, author, text, mode, at)
+      VALUES (${threadId}, (SELECT coalesce(max(seq), 0) + 1 FROM messages WHERE thread_id = ${threadId}), 'owner', ${text},
+              ${mode}, ${input.now}) RETURNING id`;
+    if (!m) throw new Error('message insert failed');
+    await enqueue(tx, 'lead.turn', { thread_id: threadId, message_id: m.id }, { jobKey: `thread:${threadId}:turn:${m.id}`, maxAttempts: 2 });
+    return { ok: true as const, messageId: m.id };
+  });
 }
 
 /** Ends a cockpit conversation: the presence session closes and `thread.close` makes the recap card. */

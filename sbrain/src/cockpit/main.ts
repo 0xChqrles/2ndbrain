@@ -49,7 +49,14 @@ export const main: EntryMain = async (argv) => {
     const wcfg = loadInstanceConfig();
     const db = createPool({ url: await readCredential('db-url', wcfg), role: 'sbrain_deploy', max: 1 });
     try {
-      return await runWebCli(argv, db, { out: (l) => process.stdout.write(`${l}\n`), err: (l) => process.stderr.write(`${l}\n`) });
+      // Codes are checked against serve's clock, which in dev includes the `sbrain sim clock` offset: stamp them on it.
+      let offset = 0;
+      if (wcfg.env === 'dev') {
+        const [row] = await db<{ offset_ms: string }[]>`SELECT offset_ms::text FROM sim_clock WHERE id`;
+        offset = Number(row?.offset_ms ?? 0);
+      }
+      return await runWebCli(argv, db, { out: (l) => process.stdout.write(`${l}\n`), err: (l) => process.stderr.write(`${l}\n`) },
+        process.env, () => new Date(Date.now() + offset));
     } finally {
       await db.end({ timeout: 2 });
     }

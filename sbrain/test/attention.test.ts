@@ -13,7 +13,7 @@ import { simSay } from '../src/conn/sim.js';
 import type { CosCaseOutput, QReadOutput } from '../src/core/protocol.js';
 import { gateRegistry } from '../src/gate/actions.js';
 import { consultRequest, submitConsultReply } from '../src/gate/consult.js';
-import { closeSession, openSession, type GateDeps } from '../src/gate/gateway.js';
+import { approve, closeSession, getCard, openSession, type GateDeps } from '../src/gate/gateway.js';
 import { setOwnerSetting } from '../src/gate/settings.js';
 import { isLoosening, runSettings } from '../src/cli/settings.js';
 import { drainJobs } from '../src/orch/jobs.js';
@@ -164,6 +164,10 @@ describe.skipIf(!TEST_DB_URL)('attention (live database)', () => {
     expect(await run('set', 'telegram_allowed_domains', '["work"]')).toBe(64); // a security key is not an attention setting
     expect(await run('set', 'decision_windows', '["9:30"]')).toBe(64);
     expect(err.at(-1)).toMatch(/"HH:MM"/);
+    for (const bad of ['{"start":"25:00","end":"08:00","weekends":true}', '{"start":"19:00"}', '{"weekends":"yes"}', '{"from":"19:00"}']) {
+      expect(await run('set', 'quiet_hours', bad)).toBe(64);
+    }
+    expect(await run('set', 'quiet_hours', '{"start":"19:00","end":"08:00","weekends":true}')).toBe(0);
     expect(await run('set', 'interrupt_senders', '["alex"]')).toBe(0);
     expect(out.at(-1)).toBe('interrupt_senders: [] → ["alex"]');
     const [a] = await db.sql<{ event: string; payload: { channel: string } }[]>`
@@ -286,6 +290,26 @@ describe.skipIf(!TEST_DB_URL)('S-async and R9 (live database, step fakes)', () =
     // handled once
     await outboxTick(deps);
     expect(await db.sql`SELECT 1 FROM notifications WHERE kind = 'consult_late'`).toHaveLength(1);
+  });
+
+  it('S-async: a late answer after the owner approved the card says so, at decide tier, and withdraws nothing', async () => {
+    const text = 'Could we support the fair-share strategy by Friday?';
+    script = (t) => (t === text ? request(text, 'by Friday') : fyi());
+    now = new Date(T0.getTime() + 2 * H);
+    const said = await simSay(db.sql, { as: 'alex', channel: 'runtime', text, at: now, thread: null, dup: false, channelType: 'channel',
+      files: [], forwardedFrom: null }, { dataDir });
+    await drain();
+    const [p] = await db.sql<{ id: string }[]>`
+      SELECT p.id FROM proposals p JOIN cases c ON c.id = p.case_id WHERE c.thread_key = ${said.threadKey} AND p.status = 'pending'`;
+    const card = await getCard(db.sql, gate, p!.id);
+    expect(await approve(db.sql, gate, { proposalId: p!.id, renderedHash: card!.renderedHash.slice(0, 8), channel: 'cli' })).toMatchObject({ ok: true });
+    now = new Date(now.getTime() + 7 * 60_000);
+    expect(await submitConsultReply(db.sql, gate, { sessionId: calleeSession!, reply: LEAD_REPLY })).toMatchObject({ ok: true });
+    await outboxTick(deps); // the late reply is handled before syncCases moves the case to approved
+    const [late] = await db.sql<{ tier: string; recommend: string }[]>`
+      SELECT tier, body->>'recommend' AS recommend FROM notifications WHERE kind = 'consult_late' ORDER BY created_at DESC LIMIT 1`;
+    expect(late).toEqual({ tier: 'decide', recommend: 'You already decided without it; check it still holds.' });
+    expect((await db.sql`SELECT status FROM proposals WHERE id = ${p!.id}`)[0]?.['status']).not.toBe('invalidated');
   });
 
   it('R9 flood: an unknown sender past the quota is stored but not read; no case, no consult; a known sender is unaffected', async () => {

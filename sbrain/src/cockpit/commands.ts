@@ -48,7 +48,11 @@ export function parseQuiet(arg: string): QuietCommand | ParseError {
   if (a === 'off' || a === 'none') return { kind: 'quiet', value: null };
   const parts = a.split(/\s+/).filter(Boolean);
   const weekends = parts.includes('weekends');
-  const span = parts.find((p) => p !== 'weekends');
+  const spans = parts.filter((p) => p !== 'weekends');
+  if (spans.length > 1 || parts.filter((p) => p === 'weekends').length > 1) {
+    return { kind: 'error', message: 'Use /quiet 19:00-08:00 [weekends], /quiet weekends or /quiet off.' };
+  }
+  const span = spans[0];
   if (span === undefined) {
     return weekends ? { kind: 'quiet', value: { weekends: true } }
       : { kind: 'error', message: 'Use /quiet 19:00-08:00 [weekends], /quiet weekends or /quiet off.' };

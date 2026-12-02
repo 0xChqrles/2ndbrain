@@ -9,7 +9,7 @@
 // tells the owner to open the cockpit, where cards are shown and decided as usual.
 
 import { createECDH, createHmac, createPrivateKey, createCipheriv, generateKeyPairSync, randomBytes, sign, type KeyObject } from 'node:crypto';
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 export const b64u = (b: Uint8Array): string => Buffer.from(b).toString('base64url');
@@ -72,17 +72,35 @@ export interface VapidKeys {
 
 interface StoredVapid { v: 1; jwk: { kty: 'EC'; crv: 'P-256'; d: string; x: string; y: string } }
 
-/** Loads the VAPID key pair from `file`, or makes one (0600) the first time. */
+const validStored = (v: unknown): v is StoredVapid => {
+  const j = (v as { jwk?: Record<string, unknown> } | null)?.jwk;
+  return typeof j === 'object' && j !== null && j['kty'] === 'EC' && j['crv'] === 'P-256'
+    && ['d', 'x', 'y'].every((k) => typeof j[k] === 'string' && (j[k] as string).length > 0);
+};
+
+/**
+ * Loads the VAPID key pair from `file`, or makes one (0600) the first time. Written atomically (a temp file renamed),
+ * so a crash can't leave a truncated key; a file that is unreadable as a key anyway is moved aside
+ * (`vapid.json.corrupt-<ms>`) and replaced, so serve still starts. Devices then re-enable push once, since their
+ * subscriptions were made for the old key.
+ */
 export function loadOrCreateVapid(file: string): VapidKeys {
-  let stored: StoredVapid;
+  let stored: StoredVapid | null = null;
   try {
-    stored = JSON.parse(readFileSync(file, 'utf8')) as StoredVapid;
-  } catch {
+    const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
+    if (validStored(parsed)) stored = parsed;
+    else renameSync(file, `${file}.corrupt-${Date.now()}`);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') renameSync(file, `${file}.corrupt-${Date.now()}`);
+  }
+  if (stored === null) {
     const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
     const jwk = privateKey.export({ format: 'jwk' }) as StoredVapid['jwk'];
     stored = { v: 1, jwk: { kty: 'EC', crv: 'P-256', d: jwk.d, x: jwk.x, y: jwk.y } };
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-    writeFileSync(file, `${JSON.stringify(stored)}\n`, { mode: 0o600, flag: 'wx' });
+    const tmp = `${file}.tmp-${process.pid}`;
+    writeFileSync(tmp, `${JSON.stringify(stored)}\n`, { mode: 0o600 });
+    renameSync(tmp, file);
   }
   chmodSync(file, 0o600);
   const privateKey = createPrivateKey({ key: stored.jwk, format: 'jwk' });

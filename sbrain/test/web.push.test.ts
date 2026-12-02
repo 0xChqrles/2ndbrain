@@ -1,7 +1,7 @@
 // Web Push crypto (D-204): RFC 8291 Appendix A's test vector, decryption round trip, VAPID JWT shape and signature,
 // the push-service allowlist and the sender's handling of 201 / 404 / 410 / errors.
 import { createDecipheriv, createECDH, createHmac, createPublicKey, verify } from 'node:crypto';
-import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -78,6 +78,12 @@ describe('web push crypto', () => {
       const k = loadOrCreateVapid(file);
       expect(statSync(file).mode & 0o777).toBe(0o600);
       expect(loadOrCreateVapid(file).publicKey).toBe(k.publicKey); // stable
+      // A truncated or corrupt file is moved aside and replaced: serve still starts.
+      writeFileSync(file, '');
+      const fresh = loadOrCreateVapid(file);
+      expect(fresh.publicKey).not.toBe(k.publicKey);
+      expect(readdirSync(join(dir, 'web')).filter((f) => f.startsWith('vapid.json.corrupt-'))).toHaveLength(1);
+      expect(loadOrCreateVapid(file).publicKey).toBe(fresh.publicKey);
       expect(unb64u(k.publicKey)).toHaveLength(65);
       const now = new Date('2026-12-02T10:00:00Z');
       const h = vapidAuthorization(k, 'https://fcm.googleapis.com/fcm/send/abc', 'mailto:owner@sbrain.invalid', now);

@@ -172,13 +172,14 @@ export function quietUntil(at: Date, q: QuietHours, tz: string): Date | null {
   if (!inQuietHours(at, q, tz)) return null;
   const l = localParts(at, tz);
   const e = hm(q.end) ?? { h: 0, m: 0 };
+  // The candidates (each day's end time and midnight), earliest first: the first that is not quiet ends the span.
+  const candidates: Date[] = [];
   for (let k = 0; k <= 8; k++) {
     const day = addDays({ y: l.y, m: l.m, d: l.d }, k);
-    for (const c of [zonedTime(day, e.h, e.m, tz), zonedTime(day, 0, 0, tz)]) {
-      if (c.getTime() > at.getTime() && !inQuietHours(c, q, tz)) return c;
-    }
+    candidates.push(zonedTime(day, e.h, e.m, tz), zonedTime(day, 0, 0, tz));
   }
-  return null;
+  candidates.sort((a, b) => a.getTime() - b.getTime());
+  return candidates.find((c) => c.getTime() > at.getTime() && !inQuietHours(c, q, tz)) ?? null;
 }
 
 /** The first decision window at or after `at` (owner-local "HH:MM"), or null when none is configured. */

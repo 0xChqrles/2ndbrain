@@ -60,6 +60,7 @@ describe.skipIf(!TEST_DB_URL)('replay harness', () => {
   it('R6 freeze drill: /halt between the approval and the execution; nothing runs until the owner re-approves', async () => {
     const s = scenario([
       { say: { name: 'main', as: 'alex', channel: 'runtime', text: ASK, dup: true } },
+      { clock: '+3h30m' }, // the 13:30 Paris window (§15.1 step 9)
       { expect: { name: 'card', case: { of: 'main', state: 'proposed', consult_status: 'answered', deadline: '2026-12-04T17:00:00Z' },
         proposal: { of: 'main', status: 'pending', actions: ['chat.send', 'commitment.record'] }, tiers: ['decide'], cards: 1 } },
       { owner: { text: 'yes', reply_to_case: 'main' } },
@@ -73,6 +74,7 @@ describe.skipIf(!TEST_DB_URL)('replay harness', () => {
       { clock: '+1h' },
       { expect: { name: 'still nothing while halted', case: { of: 'main', revision: 0 }, cards: 1, outbox: { count: 0 } } },
       { resume: {} },
+      { clock: '+3h' }, // the recheck's card waits for the 17:30 window
       { expect: { name: 'resumed: the case rechecks', halted: false, case: { of: 'main', state: 'proposed', revision: 1 }, cards: 2 } },
       { tap: { case: 'main', button: 'approve', answer: '^Approved' } },
       { expect: { name: 'done once', case: { of: 'main', state: 'done' }, proposal: { of: 'main', statuses: ['invalidated', 'approved'] },

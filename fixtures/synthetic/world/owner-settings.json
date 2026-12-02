@@ -1,6 +1,15 @@
 {
   "time_zone": "Europe/Paris",
-  "decision_windows": ["09:30", "13:30", "17:30"],
+  "decision_windows": [
+    "09:30",
+    "13:30",
+    "17:30"
+  ],
   "interrupt_senders": [],
-  "mode": "normal"
+  "mode": "normal",
+  "quiet_hours": {
+    "start": "19:00",
+    "end": "08:00",
+    "weekends": true
+  }
 }

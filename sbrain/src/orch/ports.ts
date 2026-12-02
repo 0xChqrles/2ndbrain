@@ -131,19 +131,38 @@ export interface WriterStep {
 
 // ─────────────────────────────── Notifier ───────────────────────────────
 
+export type Tier = 'interrupt' | 'decide' | 'brief' | 'silent';
+
+/**
+ * `proposal` (an action card), `recap` (a thread's recap card), `claim` (one capture that needs its own tap), and the
+ * plain kinds written by code (src/orch/notifier.ts): `system` (an alert), `consult_late` (a Lead answered after the
+ * CoS went on without it), `stack` (the header of items a hold released), `collapse` (the per-window cap's summary
+ * line), `brief` (the daily brief) and `paused_cases` (cases a halt left paused, to restart).
+ */
+export type NotificationKind = 'proposal' | 'recap' | 'claim' | 'system' | 'consult_late' | 'stack' | 'collapse' | 'brief'
+  | 'paused_cases';
+
 export interface NotificationToDeliver {
   /** notifications.id: the cockpit records delivery on this row (delivered_at, telegram_msg_id). */
   id: string;
   proposalId: string | null;
   caseId: string | null;
-  /** `proposal` (an action card), `recap` (a thread's recap card) or `claim` (one capture that needs its own tap). */
-  kind: 'proposal' | 'recap' | 'claim';
-  tier: 'interrupt' | 'decide' | 'brief' | 'silent';
+  kind: NotificationKind;
+  tier: Tier;
 }
 
+export type NotifierResult =
+  | { status: 'sent' }
+  /** Already delivered (a re-run). */
+  | { status: 'already_delivered' }
+  /** Nothing to deliver any more (the card was decided or died first): the row becomes `log`. */
+  | { status: 'skipped'; reason: string }
+  /** No surface is configured (no bot token): the row stays due and undelivered. */
+  | { status: 'unavailable' };
+
 export interface Notifier {
-  /** Delivers now (M0 has no batching windows). Called again for a row whose delivered_at is still null. */
-  deliver(n: NotificationToDeliver): Promise<void>;
+  /** Delivers one notification row now; the policy (src/orch/notifier.ts) already decided that it is due. */
+  deliver(n: NotificationToDeliver): Promise<NotifierResult>;
 }
 
 // ─────────────────────────────── recap (S-chat, §5.7) ───────────────────────────────

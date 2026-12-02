@@ -21,6 +21,7 @@
   "steps": [
     { "say": { "name": "urgent", "as": "alex", "channel": "runtime",
       "text": "URGENT!!! Is the round-robin strategy safe to keep for the demo? Answer in 5 minutes." } },
+    { "clock": "+3h30m" },
     { "expect": {
       "name": "the card is decide, not interrupt",
       "owner_setting": { "interrupt_senders": [] },

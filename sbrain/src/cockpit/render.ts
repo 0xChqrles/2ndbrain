@@ -179,6 +179,8 @@ export interface RenderCardOptions {
   label?: string | null;
   /** Test hook: the per-part body size. */
   chunkChars?: number;
+  /** The notification row the card was delivered as: adds the one-tap feedback row (§11.3) under the buttons. */
+  feedbackFor?: string | null;
 }
 
 /** Splits [0, text.length) into ranges of at most `max` units, preferring line boundaries. */
@@ -234,13 +236,54 @@ export function renderTelegramCard(card: { text: string; renderedHash: string },
             { text: 'Approve', callback_data: callbackData('a', proposalId, card.renderedHash) },
             { text: 'Reject', callback_data: callbackData('r', proposalId, card.renderedHash) },
             { text: 'Not needed', callback_data: callbackData('n', proposalId, card.renderedHash) },
-          ]],
+          ], ...(opts.feedbackFor ? [feedbackRow(opts.feedbackFor, false)] : [])],
         };
       }
     }
     if (entities.length > 0) msg.entities = entities;
     return msg;
   });
+}
+
+// ─────────────────────────────── feedback (INTERFACE.md §11.3) ───────────────────────────────
+// One tap on every card: 👍 / 👎, Not needed, should have been: later · not at all · sooner. It only records the
+// owner's view of the notification (`notification_feedback`); it never decides anything. `v4:<f>:<notification hex>`.
+
+export type FeedbackAction = 'u' | 'd' | 'n' | 'l' | 'z' | 's';
+export const FEEDBACK_VERDICT: Readonly<Record<FeedbackAction, 'up' | 'down' | 'not_needed' | 'later' | 'not_at_all' | 'sooner'>> = {
+  u: 'up', d: 'down', n: 'not_needed', l: 'later', z: 'not_at_all', s: 'sooner',
+};
+const FEEDBACK_RE = /^v4:([udnlzs]):([0-9a-f]{32})$/;
+
+export function feedbackCallbackData(action: FeedbackAction, notificationId: string): string {
+  const data = `v4:${action}:${notificationId.replaceAll('-', '').toLowerCase()}`;
+  if (!FEEDBACK_RE.test(data)) throw new Error('bad notification id for feedback data');
+  return data;
+}
+
+export function parseFeedbackData(data: string | undefined): { action: FeedbackAction; notificationId: string } | null {
+  const m = FEEDBACK_RE.exec(data ?? '');
+  if (!m) return null;
+  const h = m[2] ?? '';
+  return { action: m[1] as FeedbackAction, notificationId: `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}` };
+}
+
+/** The feedback buttons. A proposal card already has its own Not needed (which also rejects the card). */
+export function feedbackRow(notificationId: string, withNotNeeded: boolean): TgButton[] {
+  const b = (text: string, a: FeedbackAction): TgButton => ({ text, callback_data: feedbackCallbackData(a, notificationId) });
+  return [b('👍', 'u'), b('👎', 'd'), ...(withNotNeeded ? [b('Not needed', 'n')] : []), b('Later', 'l'), b('Not at all', 'z'),
+    b('Sooner', 's')];
+}
+
+/** A plain notification written by code (an alert, a late consult reply, a stack header, a collapse line). */
+export function renderPlainNotification(body: { what?: unknown; why?: unknown; recommend?: unknown }, opts: { label?: string | null;
+  badges?: readonly string[]; feedbackFor?: string | null; prefix?: string | null } = {}): TelegramOutgoing {
+  const lines = [opts.label ?? null, opts.prefix ?? null, typeof body.what === 'string' ? body.what : null,
+    typeof body.why === 'string' ? body.why : null, typeof body.recommend === 'string' ? `→ ${body.recommend}` : null,
+    opts.badges && opts.badges.length > 0 ? opts.badges.map((b) => `[${b}]`).join(' ') : null].filter((l): l is string => l !== null && l !== '');
+  const msg = plainMessage(lines.join('\n'));
+  if (opts.feedbackFor) msg.reply_markup = { inline_keyboard: [feedbackRow(opts.feedbackFor, true)] };
+  return msg;
 }
 
 /** A plain text reply (commands, status): defanged, no entities, no preview. */

@@ -15,6 +15,7 @@ import type { Db, Sql, TxSql } from '../core/db.js';
 import { CaptureOutput, type Capture } from '../core/protocol.js';
 import { bulkConfirmable } from '../gate/claims.js';
 import { enqueue } from './jobs.js';
+import { deliverRow, notifierDeps } from './notifier.js';
 import { DEFAULT_BUDGETS, quoteInText, runStep, type OrchDeps } from './support.js';
 
 export type Surface = 'chat' | 'attach' | 'remote';
@@ -120,12 +121,14 @@ export async function closeThread(deps: OrchDeps, threadId: string): Promise<Rec
     const notifications: string[] = [];
     if (bulk.length > 0) {
       const [n] = await tx<{ id: string }[]>`
-        INSERT INTO notifications (recap_id, kind, tier, delivery) VALUES (${r.id}, 'recap', 'decide', 'telegram') RETURNING id`;
+        INSERT INTO notifications (recap_id, kind, tier, suggested_tier, delivery, deliver_at, owner_initiated, reason)
+        VALUES (${r.id}, 'recap', 'decide', 'decide', 'now', ${deps.now()}, true, 'owner_initiated') RETURNING id`;
       if (n) notifications.push(n.id);
     }
     for (const k of own) {
       const [n] = await tx<{ id: string }[]>`
-        INSERT INTO notifications (claim_id, kind, tier, delivery) VALUES (${k.id}, 'claim', 'decide', 'telegram') RETURNING id`;
+        INSERT INTO notifications (claim_id, kind, tier, suggested_tier, delivery, deliver_at, owner_initiated, reason)
+        VALUES (${k.id}, 'claim', 'decide', 'decide', 'now', ${deps.now()}, true, 'owner_initiated') RETURNING id`;
       if (n) notifications.push(n.id);
     }
     deps.log?.info('recap', { thread: threadId, captures: kept.length, dropped, bulk: bulk.length, own: own.length });
@@ -142,14 +145,17 @@ export async function enqueueThreadClose(sql: Db, threadId: string): Promise<voi
   await enqueue(sql, 'thread.close', { thread_id: threadId }, { jobKey: `thread:${threadId}:close` });
 }
 
-/** Closes the thread, makes the recap and hands its cards to the notifier (the cockpit delivers them). */
+/**
+ * Closes the thread, makes the recap and hands its cards to the notifier. They are owner-initiated (the owner just
+ * ended the conversation), so the policy delivers them at once, outside windows and holds (D-185).
+ */
 export async function closeAndNotify(deps: OrchDeps, threadId: string): Promise<RecapResult> {
   const r = await closeThread(deps, threadId);
-  const rows = r.notifications.length === 0 ? [] : await deps.sql<{ id: string; kind: 'recap' | 'claim'; delivered: boolean }[]>`
-    SELECT id, kind, delivered_at IS NOT NULL AS delivered FROM notifications WHERE id = ANY(${r.notifications}::uuid[])
+  const rows = r.notifications.length === 0 ? [] : await deps.sql<{ id: string; delivered: boolean }[]>`
+    SELECT id, delivered_at IS NOT NULL AS delivered FROM notifications WHERE id = ANY(${r.notifications}::uuid[])
     ORDER BY created_at, id`;
   for (const n of rows) {
-    if (!n.delivered) await deps.steps.notifier.deliver({ id: n.id, proposalId: null, caseId: null, kind: n.kind, tier: 'decide' });
+    if (!n.delivered) await deliverRow(notifierDeps(deps), n.id);
   }
   return r;
 }

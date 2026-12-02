@@ -7,6 +7,7 @@
   "steps": [
     { "say": { "name": "main", "as": "alex", "channel": "runtime", "dup": true,
       "text": "Could we support the new scheduling strategy by Friday? Need it for the demo." } },
+    { "clock": "+3h30m" },
     { "expect": {
       "name": "the card",
       "cases": 1,

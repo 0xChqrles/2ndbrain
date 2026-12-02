@@ -12,7 +12,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DEFAULT_WORLD_DIR } from '../src/cli/sim.js';
 import { collectTrace, readOnly, resolveTraceId, runTrace, uuidV7Micros, isoMicros, fmtDuration, type Trace,
   type TraceEntry } from '../src/cli/trace.js';
-import { deliver } from '../src/cockpit/cockpit.js';
+import { deliver, notifierResult } from '../src/cockpit/cockpit.js';
+import { deliverDue, notifierDeps } from '../src/orch/notifier.js';
 import { telegramBotApi } from '../src/cockpit/telegram.js';
 import { simSay } from '../src/conn/sim.js';
 import type { JsonObject } from '../src/core/hash.js';
@@ -117,7 +118,7 @@ describe.skipIf(!TEST_DB_URL)('sbrain trace (live database, real pipeline with s
                        VALUES (${auth.sessionId}, 'google', 'gemini-2.5-flash', 'settle', 800, '{}', false, 200)`;
           return { v: 1, text: `Hi Alex, yes: we can support the new scheduling strategy by Friday.` };
         } },
-        notifier: { deliver: async (n) => { await deliver({ sql: db.sql, gate, api, ownerChatId: OWNER, now: () => now }, n.id); } },
+        notifier: { deliver: async (n) => notifierResult(await deliver({ sql: db.sql, gate, api, ownerChatId: OWNER, now: () => now }, n.id)) },
       },
     };
 
@@ -131,7 +132,8 @@ describe.skipIf(!TEST_DB_URL)('sbrain trace (live database, real pipeline with s
       SELECT id, source_event, state FROM cases WHERE thread_key = ${said.threadKey}`;
     expect(c?.state).toBe('proposed');
     const [p] = await db.sql<{ id: string }[]>`SELECT id FROM proposals WHERE case_id = ${c!.id}`;
-    now = new Date(T0.getTime() + 3 * 3_600_000);
+    now = new Date('2026-12-01T12:30:05Z'); // the 13:30 Paris window: the card is delivered then (§15.1 step 9)
+    await deliverDue(notifierDeps(deps));
     const card = await getCard(db.sql, gate, p!.id);
     expect(await approve(db.sql, gate, { proposalId: p!.id, renderedHash: card!.renderedHash.slice(0, 8), channel: 'telegram',
       channelRef: '1000' })).toMatchObject({ ok: true });
@@ -196,7 +198,7 @@ describe.skipIf(!TEST_DB_URL)('sbrain trace (live database, real pipeline with s
       / action +#1 commitment\.record v1 R0 needs_approval \(now succeeded\)/,
       / audit +#\d+ proposal\.create by gate ref=…\w{8}/,
       / case\.transition +drafting → proposed by orch:propose/,
-      / notification +proposal tier=decide delivery=now delivered 2026-12-01T09:02:00\.000Z \(telegram message 1000\)/,
+      / notification +proposal tier=decide delivery=now \(window_reached; was window\) delivered 2026-12-01T12:30:05\.000Z \(telegram message 1000\)/,
       / approval +telegram ref=1000 approved 2 action\(s\)/,
       / audit +#\d+ approval\.create by owner:telegram/,
       / approval\.use +approval …\w{8} consumed by #0 chat\.send \(single use\)/,

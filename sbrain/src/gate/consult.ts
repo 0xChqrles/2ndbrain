@@ -326,7 +326,7 @@ export async function submitConsultReply(sql: Sql, deps: GateDeps, input: { sess
     // the gate refuses (a bad quote, a foreign supersession) is dropped without failing the reply.
     let claims = 0;
     for (const draft of proposedClaims) {
-      const r = await proposeClaimTx(tx, { sessionId: session.id, draft, viaConsultReply: replyId });
+      const r = await proposeClaimTx(tx, { sessionId: session.id, draft, viaConsultReply: replyId, at: now });
       if (r.ok) claims++;
     }
     await audit(tx, { actor: 'gate', event: 'consult.reply', sessionId: session.id, ref: replyId,

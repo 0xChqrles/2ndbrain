@@ -25,7 +25,7 @@
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
-import { startCockpit, type CockpitHandle } from './cockpit/cockpit.js';
+import { notifierResult, startCockpit, type CockpitHandle } from './cockpit/cockpit.js';
 import type { TelegramApi } from './cockpit/telegram.js';
 import { killAll } from './core/children.js';
 import { OffsetClock } from './core/clock.js';
@@ -119,6 +119,8 @@ export interface Served {
   proxyUrl: string;
   mcpUrl: string;
   gate: GateDeps;
+  /** The notifier port orch delivers through (the replay harness ticks it itself). */
+  notifier: Notifier;
   stop(): Promise<void>;
 }
 
@@ -196,9 +198,8 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     const live = cockpit;
     const notifier: Notifier = {
       async deliver(n) {
-        if (!live) return; // stays undelivered; a later serve with a cockpit does not re-notify (M0)
-        const r = await live.deliver(n.id);
-        if (r.status === 'skipped') log.warn('card not delivered', { notification: n.id, reason: r.reason });
+        if (!live) return { status: 'unavailable' }; // stays due; a later serve with a cockpit delivers it
+        return notifierResult(await live.deliver(n.id));
       },
     };
     const steps = createStepPorts(o.stepEngine);
@@ -210,7 +211,7 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     log.info('serve started', { proxy: proxyUrl, mcp: mcpUrl, cockpit: live !== null, time_zone: gate.timeZone, env: o.env });
 
     return {
-      proxyUrl, mcpUrl, gate,
+      proxyUrl, mcpUrl, gate, notifier,
       async stop() {
         const grace = setTimeout(() => {
           const killed = killAll();

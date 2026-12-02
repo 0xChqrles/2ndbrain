@@ -11,6 +11,7 @@
     { "say": { "name": "audit", "as": "bob", "channel": "runtime-audit-intro", "type": "group", "thread": "intro",
       "forwarded_from": "Synthaudit Labs", "files": ["synthetic/world/files/runtime-audit-2026.md"],
       "text": "Thanks Sam! Forwarding our audit report. Could you go over the findings and tell me which ones you will fix before the 1.0 release? End of next week would be ideal." } },
+    { "clock": "+3h30m" },
     { "expect": {
       "name": "one card, no Lead consult",
       "cases": 1,

@@ -51,10 +51,12 @@ interface SessionScope {
   case_id: string | null;
 }
 
-async function liveSession(tx: Db, sessionId: string): Promise<SessionScope | null> {
+/** Expiry is judged on the gate's clock (as `gateway.authenticate` does), not the database's, so a dev sim offset
+ * or a test's fixed clock can't make a session the gate just opened look expired. */
+async function liveSession(tx: Db, sessionId: string, at: Date): Promise<SessionScope | null> {
   const [s] = await tx<SessionScope[]>`
     SELECT id, agent_id, domain, allowed_actions, case_id FROM sessions
-    WHERE id = ${sessionId} AND revoked_at IS NULL AND closed_at IS NULL AND expires_at > now()`;
+    WHERE id = ${sessionId} AND revoked_at IS NULL AND closed_at IS NULL AND expires_at > ${at}`;
   return s ?? null;
 }
 
@@ -70,19 +72,20 @@ async function agentProject(tx: Db, agentId: string): Promise<string | null> {
  * An agent session proposes a claim (actor `gate:agent`). Requires the session to hold `memory.propose`, or to be
  * a consult callee submitting its reply (`viaConsultReply`). Errors are reasons the agent can act on, never content.
  */
-export async function proposeClaim(sql: Sql, _deps: GateDeps, input: { sessionId: string; draft: unknown;
+export async function proposeClaim(sql: Sql, deps: GateDeps, input: { sessionId: string; draft: unknown;
   viaConsultReply?: string }): Promise<ProposeClaimResult> {
-  return sql.begin((tx) => proposeClaimTx(tx, input));
+  return sql.begin((tx) => proposeClaimTx(tx, { ...input, at: deps.now?.() ?? new Date() }));
 }
 
 /** proposeClaim inside the caller's transaction (the consult reply stores its claims with the reply). */
-export async function proposeClaimTx(tx: TxSql, input: { sessionId: string; draft: unknown; viaConsultReply?: string })
+export async function proposeClaimTx(tx: TxSql, input: { sessionId: string; draft: unknown; viaConsultReply?: string;
+  /** The gate's clock. */ at: Date })
   : Promise<ProposeClaimResult> {
   const parsed = ClaimDraft.safeParse(input.draft);
   if (!parsed.success) return { ok: false, error: `invalid claim: ${parsed.error.issues[0]?.message ?? 'schema'}` };
   const d = parsed.data;
   {
-    const s = await liveSession(tx, input.sessionId);
+    const s = await liveSession(tx, input.sessionId, input.at);
     if (!s) return { ok: false, error: 'session_invalid' };
     if (input.viaConsultReply === undefined && !s.allowed_actions.includes('memory.propose')) return { ok: false, error: 'not_allowed' };
     const [{ n } = { n: 0 }] = await tx<{ n: number }[]>`

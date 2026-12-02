@@ -9,6 +9,7 @@ import { expireConsults } from '../gate/consult.js';
 import { expireApprovals, expirePending, reconcileStuck, runOutbox } from '../gate/gateway.js';
 import { caseOpenStage, consultStage, cosCaseStage, draftStage, notifyStage, proposeStage, syncCases } from './cases.js';
 import { PermanentJobError, startWorker, type Handlers, type JobContext, type Stoppable, type TaskName } from './jobs.js';
+import { deliverDue, notifierDeps } from './notifier.js';
 import { normalizeStage, qreadStage, routeStage } from './stages.js';
 import type { OrchDeps } from './support.js';
 
@@ -54,10 +55,11 @@ export function pipelineHandlers(deps: OrchDeps): Handlers {
   };
 }
 
-/** One outbox pass, then the cases follow their cards. */
+/** One outbox pass, then the cases follow their cards, then the notifications whose time came are delivered. */
 export async function outboxTick(deps: OrchDeps): Promise<void> {
   await runOutbox(deps.sql, deps.gate);
   await syncCases(deps);
+  await deliverDue(notifierDeps(deps));
 }
 
 /** The minute sweep: pending, approval and consult expiry, reconciliation of stuck executions, then the cases. */

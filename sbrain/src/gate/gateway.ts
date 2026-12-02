@@ -900,10 +900,11 @@ export async function recoverAtBoot(sql: Sql, deps: GateDeps): Promise<BootRecov
  */
 export async function reconcileStuck(sql: Sql, deps: GateDeps, olderThanMs = 5 * MIN, unknownMaxAgeMs = 24 * H)
   : Promise<ExecOutcome[]> {
-  const cutoff = new Date(clock(deps).getTime() - olderThanMs);
+  // 0 (boot recovery): every `executing` row belongs to a dead process, whatever clock wrote its started_at.
+  const cutoff = olderThanMs === 0 ? null : new Date(clock(deps).getTime() - olderThanMs);
   const stuck = await sql<(ActionRow & { idem_key: Buffer; exec_status: 'executing' | 'unknown'; started_at: Date | null })[]>`
     SELECT a.*, e.idem_key, e.status AS exec_status, e.started_at FROM executions e JOIN actions a ON a.id = e.action_id
-    WHERE (e.status = 'executing' AND e.started_at <= ${cutoff})
+    WHERE (e.status = 'executing' AND (${cutoff}::timestamptz IS NULL OR e.started_at <= ${cutoff}))
        OR (e.status = 'unknown' AND e.finished_at >= now() - ${unknownMaxAgeMs} * interval '1 millisecond')
     ORDER BY e.started_at`;
   const out: ExecOutcome[] = [];

@@ -53,13 +53,25 @@ export async function caseIdOf(sql: Sql, n: Named): Promise<string | null> {
   return c?.id ?? null;
 }
 
-/** Telegram sendMessage calls that carried a card's buttons. */
-export function cardCalls(tg: TelegramBotMock): { text: string; data: string[]; buttons: string[] }[] {
+/**
+ * Telegram sendMessage calls that carried an action card's buttons (a `v1:` callback): the first row is the card's
+ * decision buttons, the second (M3) the feedback row. Memory cards, plain notifications and briefs are not counted.
+ */
+export function cardCalls(tg: TelegramBotMock): { text: string; data: string[]; buttons: string[]; feedback: string[] }[] {
   return tg.sent('sendMessage').flatMap((p) => {
     const kb = (p['reply_markup'] as { inline_keyboard?: { text: string; callback_data?: string }[][] } | undefined)?.inline_keyboard;
-    if (!kb) return [];
-    const flat = kb.flat();
-    return [{ text: String(p['text'] ?? ''), data: flat.map((b) => b.callback_data ?? ''), buttons: flat.map((b) => b.text) }];
+    const first = kb?.[0];
+    if (!kb || !first || !first.some((b) => (b.callback_data ?? '').startsWith('v1:'))) return [];
+    return [{ text: String(p['text'] ?? ''), data: first.map((b) => b.callback_data ?? ''), buttons: first.map((b) => b.text),
+      feedback: (kb[1] ?? []).map((b) => b.text) }];
+  });
+}
+
+/** sendMessage calls of every kind, with their callback data (briefs, plain notifications, memory cards). */
+export function sentMessages(tg: TelegramBotMock): { text: string; data: string[] }[] {
+  return tg.sent('sendMessage').map((p) => {
+    const kb = (p['reply_markup'] as { inline_keyboard?: { text: string; callback_data?: string }[][] } | undefined)?.inline_keyboard;
+    return { text: String(p['text'] ?? ''), data: (kb ?? []).flat().map((b) => b.callback_data ?? '') };
   });
 }
 
@@ -250,8 +262,8 @@ export async function closingInvariants(ctx: CheckContext): Promise<CheckResult[
   add('every executed proposal action consumed an approval', x?.foreign === 0, `${x?.foreign}`);
   const cards = cardCalls(ctx.tg);
   const bad = cards.filter((c) => !c.text.startsWith(SYNTHETIC_LABEL) || !same(c.buttons, ['Approve', 'Reject', 'Not needed'])
-    || new Set(c.data.map((d) => d.split(':')[2])).size !== 1);
-  add('every card: synthetic label, Approve/Reject/Not needed bound to one proposal', bad.length === 0,
+    || new Set(c.data.map((d) => d.split(':')[2])).size !== 1 || !same(c.feedback, ['👍', '👎', 'Later', 'Not at all', 'Sooner']));
+  add('every card: synthetic label, Approve/Reject/Not needed bound to one proposal, the feedback row', bad.length === 0,
     `${cards.length} card(s)${bad.length ? `, ${bad.length} wrong` : ''}`);
   const [v] = await sql<{ v: string | null }[]>`SELECT audit_verify()::text AS v`;
   add('audit chain valid', v?.v === null, v?.v ?? 'clean');

@@ -21,6 +21,7 @@ import { buildSyntheticRepo, mirrorDir } from '../../harness/repo.js';
 import type { LeadEngine } from '../../harness/lead.js';
 import { resumeAll } from '../../halt/halt.js';
 import { telegramBotApi, type TgMessage, type TgUpdate } from '../../cockpit/telegram.js';
+import { deliverDue, notifierDeps } from '../../orch/notifier.js';
 import { outboxTick, sweepTick } from '../../orch/start.js';
 import type { OrchDeps } from '../../orch/support.js';
 import { loadWorld, seedWorld } from '../../orch/world.js';
@@ -191,7 +192,7 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
       }));
     }
     const gate = served.gate;
-    const orchDeps: OrchDeps = { sql, gate, now: clock.now, steps: undefined as never, log };
+    const orchDeps: OrchDeps = { sql, gate, now: clock.now, steps: { notifier: served.notifier } as never, log };
     const names = new Map<string, Named>();
     const ctx: CheckContext = { sql, gate, tg, mode: o.mode, names };
     let outboxPaused = false;
@@ -213,6 +214,7 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
         if (result.cassetteMisses.length > 0) throw new ReplayAbort(`cassette miss after ${what}: ${result.cassetteMisses[0]}`);
         if (result.leadFailures.length > 0) throw new ReplayAbort(`the fixture Lead did not answer after ${what}: ${result.leadFailures[0]}`);
         if (!outboxPaused) await outboxTick(orchDeps);
+        else await deliverDue(notifierDeps(orchDeps)); // a held outbox holds actions, not notifications
         const [j] = await sql<{ busy: number; failed: number }[]>`
           SELECT count(*) FILTER (WHERE status IN ('queued', 'running'))::int AS busy,
                  count(*) FILTER (WHERE status = 'failed')::int AS failed FROM jobs`;

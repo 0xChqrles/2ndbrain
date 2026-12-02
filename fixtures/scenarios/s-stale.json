@@ -7,6 +7,7 @@
   "steps": [
     { "say": { "name": "main", "as": "alex", "channel": "runtime",
       "text": "Could we support the new scheduling strategy by Friday? Need it for the demo." } },
+    { "clock": "+3h30m" },
     { "expect": { "name": "the first card", "case": { "of": "main", "state": "proposed", "revision": 0 },
       "proposal": { "of": "main", "status": "pending" }, "cards": 1 } },
     { "outbox": "pause" },
@@ -16,6 +17,7 @@
     { "clock": "+2m" },
     { "say": { "name": "followup", "as": "alex", "channel": "runtime", "thread": "main",
       "text": "To be clear, I mean the priority strategy from the roadmap." } },
+    { "clock": "+4h" },
     { "expect": {
       "name": "the newer message killed the bundle",
       "cases": 1,

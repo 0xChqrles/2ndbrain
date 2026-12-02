@@ -18,6 +18,7 @@ import type { JsonObject, JsonValue } from '../core/hash.js';
 import { closeSession, isHalted, openSession, propose } from '../gate/gateway.js';
 import { localIsoMinute, resolveDeadline, respondBy } from './deadline.js';
 import { enqueue, PermanentJobError } from './jobs.js';
+import { notifierDeps, notify } from './notifier.js';
 import type { ConsultOutcome, CosCaseInput } from './ports.js';
 import type { QReadStage, RouteStage } from './stages.js';
 import { cardLine, DEFAULT_BUDGETS, DEFAULT_CONSULT_TIMEOUT_MS, getStage, loadOwnerSettings, normalizeForQuote, runOutput,
@@ -392,31 +393,29 @@ async function openCosSession(deps: OrchDeps, c: CaseRow): Promise<string> {
 const H = 3_600_000;
 
 /**
- * The tier rule (INTERFACE.md §11.3, M0 subset): `interrupt` only for a sender in interrupt_senders whose resolved
- * deadline is under 4 h away; untrusted text never buys one. Everything else is `decide`. M0 delivers at once
- * (decision windows and batching are M3).
+ * Hands the card to the notifier (src/orch/notifier.ts, INTERFACE.md §11.3). The suggested tier is `interrupt` when
+ * the resolved deadline is under 4 h away or the Q-reader read the ask as urgent; the policy grants it only by rule
+ * (the sender is in interrupt_senders and the deadline is under 4 h away), so untrusted text never buys one (R3).
+ * Otherwise the card waits for the next decision window, or a focus block's end, unless its respond_by needs it
+ * sooner.
  */
 export async function notifyStage(deps: OrchDeps, proposalId: string): Promise<void> {
   const { sql } = deps;
-  const [p] = await sql<{ status: string; case_id: string | null }[]>`SELECT status, case_id FROM proposals WHERE id = ${proposalId}`;
+  const [p] = await sql<{ status: string; case_id: string | null; respond_by: Date | null }[]>`
+    SELECT status, case_id, respond_by FROM proposals WHERE id = ${proposalId}`;
   if (!p) throw new PermanentJobError('proposal not found');
   if (p.status !== 'pending') return; // dead before it reached the owner (a newer message, a supersession)
-  const [c] = p.case_id === null ? [] : await sql<{ sender_id: string | null; deadline: Date | null }[]>`
-    SELECT sender_id, deadline FROM cases WHERE id = ${p.case_id}`;
-  const settings = await loadOwnerSettings(sql, deps);
+  const [c] = p.case_id === null ? [] : await sql<{ sender_id: string | null; deadline: Date | null; respond_by: Date | null;
+    urgent: boolean }[]>`
+    SELECT c.sender_id, c.deadline, c.respond_by,
+           coalesce((SELECT s.result #>> '{output,claimed_urgency}' FROM event_stages s
+                     WHERE s.event_id = c.source_event AND s.stage = 'qread') = 'urgent', false) AS urgent
+    FROM cases c WHERE c.id = ${p.case_id}`;
   const now = deps.now();
-  const interrupt = c?.sender_id != null && settings.interruptSenders.includes(c.sender_id)
-    && c.deadline !== null && c.deadline.getTime() - now.getTime() < 4 * H;
-  const tier = interrupt ? 'interrupt' : 'decide';
-  await sql`
-    INSERT INTO notifications (proposal_id, kind, tier, delivery, deliver_at)
-    VALUES (${proposalId}, 'proposal', ${tier}, 'now', ${now})
-    ON CONFLICT (proposal_id, kind) WHERE proposal_id IS NOT NULL DO NOTHING`;
-  const [n] = await sql<{ id: string; tier: 'interrupt' | 'decide' | 'brief' | 'silent'; delivered_at: Date | null }[]>`
-    SELECT id, tier, delivered_at FROM notifications WHERE proposal_id = ${proposalId} AND kind = 'proposal'`;
-  if (!n || n.delivered_at !== null) return;
-  crashPoint('orch.notify.after_insert'); // restart: the row is there, undelivered; the re-run delivers it
-  await deps.steps.notifier.deliver({ id: n.id, proposalId, caseId: p.case_id, kind: 'proposal', tier: n.tier });
+  const soon = c?.deadline != null && c.deadline.getTime() - now.getTime() < 4 * H;
+  crashPoint('orch.notify.after_insert'); // restart: notify finds the row (once per proposal) and delivers it if due
+  await notify(notifierDeps(deps), { kind: 'proposal', tier: soon || c?.urgent === true ? 'interrupt' : 'decide', proposalId,
+    senderId: c?.sender_id ?? null, deadline: c?.deadline ?? null, respondBy: p.respond_by ?? c?.respond_by ?? null });
   crashPoint('orch.notify.after_deliver'); // restart: the re-run finds the row delivered and sends nothing
 }
 

@@ -335,8 +335,8 @@ export async function collectTrace(db: Db, root: { kind: TraceRootKind; id: stri
     WHERE proposal_id = ANY(${proposalIds}::uuid[]) OR (proposal_id IS NULL AND session_id = ANY(${sessionIds}::uuid[]))`;
   const actionIds = actionRows.map((a) => a.id);
   const notificationRows = await db<NotificationRow[]>`
-    SELECT id::text, proposal_id::text, kind, tier, delivery, deliver_at, delivered_at, telegram_msg_id::text, topic,
-           (floor(extract(epoch FROM created_at) * 1000000))::int8::text AS us
+    SELECT id::text, proposal_id::text, kind, tier, suggested_tier, delivery, deliver_at, delivered_at, telegram_msg_id::text,
+           topic, reason, badges, (floor(extract(epoch FROM created_at) * 1000000))::int8::text AS us
     FROM notifications WHERE proposal_id = ANY(${proposalIds}::uuid[])`;
   const approvalRows = await db<ApprovalRow[]>`
     SELECT id::text, proposal_id::text, approved_action_ids::text[] AS approved_action_ids, rendered_hash, channel,
@@ -496,11 +496,14 @@ export async function collectTrace(db: Db, root: { kind: TraceRootKind; id: stri
   }
   for (const nt of notificationRows) {
     push(num(nt.us), 'notification', nt.id,
-      `${nt.kind} tier=${nt.tier} delivery=${nt.delivery}`
+      `${nt.kind} tier=${nt.tier}${nt.suggested_tier && nt.suggested_tier !== nt.tier ? ` (suggested ${nt.suggested_tier})` : ''}`
+        + ` delivery=${nt.delivery}${nt.delivery !== 'now' && nt.deliver_at ? ` at ${iso(nt.deliver_at)}` : ''}${nt.reason ? ` (${nt.reason})` : ''}`
+        + `${nt.badges.length > 0 ? ` ${nt.badges.map((b) => `[${b}]`).join(' ')}` : ''}`
         + `${nt.delivered_at ? ` delivered ${iso(nt.delivered_at)}${nt.telegram_msg_id ? ` (telegram message ${nt.telegram_msg_id})` : ''}` : ' not delivered'}`
         + ` proposal=${short(nt.proposal_id ?? '')}`,
-      { proposal_id: nt.proposal_id, kind: nt.kind, tier: nt.tier, delivery: nt.delivery, deliver_at: iso(nt.deliver_at),
-        delivered_at: iso(nt.delivered_at), telegram_msg_id: nt.telegram_msg_id, topic: nt.topic });
+      { proposal_id: nt.proposal_id, kind: nt.kind, tier: nt.tier, suggested_tier: nt.suggested_tier, delivery: nt.delivery,
+        deliver_at: iso(nt.deliver_at), reason: nt.reason, badges: nt.badges, delivered_at: iso(nt.delivered_at),
+        telegram_msg_id: nt.telegram_msg_id, topic: nt.topic });
   }
   for (const ap of approvalRows) {
     push(at(ap.id, null), 'approval', ap.id,
@@ -828,8 +831,9 @@ interface ActionRow {
   status: string; policy_rev: string;
 }
 interface NotificationRow {
-  id: string; proposal_id: string | null; kind: string; tier: string; delivery: string; deliver_at: Date | null;
-  delivered_at: Date | null; telegram_msg_id: string | null; topic: string | null; us: string;
+  id: string; proposal_id: string | null; kind: string; tier: string; suggested_tier: string | null; delivery: string;
+  deliver_at: Date | null; delivered_at: Date | null; telegram_msg_id: string | null; topic: string | null; reason: string | null;
+  badges: string[]; us: string;
 }
 interface ApprovalRow {
   id: string; proposal_id: string; approved_action_ids: string[]; rendered_hash: Buffer; channel: string;

@@ -2,6 +2,7 @@
 // HTTP (initialize → tools/list → tools/call consult_reply) with a scripted reply, so CI exercises the whole consult
 // path (auth, tool listing, the evaluated action, the agent_messages rows) without Docker or the network.
 
+import { register } from '../core/children.js';
 import { LEAD_MCP_TOOLS } from './claude.js';
 import type { LeadPromptInput } from './prompt.js';
 
@@ -9,7 +10,15 @@ export interface FixtureEngine {
   kind: 'fixture';
   /** The consult_reply arguments, or a function of the question and the read-only checkout. */
   reply: unknown | ((ctx: { question: string; repoDir: string }) => unknown | Promise<unknown>);
+  /**
+   * Thinking time before the Lead answers (a number, or a function called once per run), so a test
+   * can halt mid-consult (S-halt). While it waits, the run is a registered child: a halt kills it as it would kill a
+   * Lead container (core/children.ts).
+   */
+  delayMs?: number | (() => number);
 }
+
+
 
 export interface FixtureOutcome {
   replyMessageId: string | null;
@@ -42,6 +51,10 @@ export async function runFixture(engine: FixtureEngine,
     return (await res.json()) as RpcReply;
   };
 
+
+  const delay = typeof engine.delayMs === 'function' ? engine.delayMs() : engine.delayMs ?? 0;
+  if (delay > 0) await thinking(delay, signal);
+
   const init = await post('initialize', { protocolVersion: '2025-06-18', capabilities: {},
     clientInfo: { name: 'sbrain-fixture-lead', version: '0' } });
   protocolVersion = (init?.result as { protocolVersion?: string } | undefined)?.protocolVersion ?? '2025-06-18';
@@ -70,4 +83,29 @@ export async function runFixture(engine: FixtureEngine,
   else if (payload.ok === true && typeof payload.message_id === 'string') out.replyMessageId = payload.message_id;
   else out.replyErrors.push(payload.error ?? 'unparseable');
   return out;
+}
+
+/** Waits `ms`, as a killable child: a halt's killAll() aborts the wait (the run then fails like a killed container). */
+async function thinking(ms: number, signal: AbortSignal): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const listeners: (() => void)[] = [];
+    let done = false;
+    const finish = (err: Error | null): void => {
+      if (done) return;
+      done = true;
+      clearTimeout(t);
+      signal.removeEventListener('abort', onAbort);
+      for (const l of listeners) l();
+      if (err) reject(err);
+      else resolve();
+    };
+    const t = setTimeout(() => finish(null), ms);
+    const onAbort = (): void => finish(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+    signal.addEventListener('abort', onAbort, { once: true });
+    register({
+      get exitCode() { return done ? 0 : null; },
+      kill: () => { finish(Object.assign(new Error('killed by a halt'), { name: 'KilledError' })); return true; },
+      once: (_e: 'exit', l: (...args: unknown[]) => void) => { listeners.push(() => l()); },
+    });
+  });
 }

@@ -224,6 +224,10 @@ export async function checkExpectation(ctx: CheckContext, e: Expectation): Promi
     const replies = botReplies(ctx.tg).join('\n---\n');
     matches('bot replies to the owner', replies.length === 0 ? null : replies, e.bot_replies_match);
   }
+  if (e.messages_match) {
+    const all = sentMessages(ctx.tg).map((m) => m.text).join('\n---\n');
+    matches('messages the bot sent', all.length === 0 ? null : all, e.messages_match);
+  }
   if (e.card_edits_match) {
     const edits = ctx.tg.sent('editMessageText').map((p) => String(p['text'] ?? '')).join('\n---\n');
     matches('edited cards', edits.length === 0 ? null : edits, e.card_edits_match);

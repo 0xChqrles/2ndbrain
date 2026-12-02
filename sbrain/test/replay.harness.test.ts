@@ -87,6 +87,22 @@ describe.skipIf(!TEST_DB_URL)('replay harness', () => {
     expect(Object.keys(r.cases)).toEqual(['main']);
   }, 90_000);
 
+  it('S-halt end to end on scripted steps: halted mid-consult, resumed paused, restarted from the card, done once', async () => {
+    // fixtures/scenarios/s-halt.json itself, with the fake steps standing in for the revision-1 CoS and Writer its
+    // cassettes don't hold yet (issue #31): every check of the scenario must pass.
+    const s = loadScenario('s-halt');
+    const r = await runScenario({ scenario: s, sql: db.sql, mode: 'cassette', workDir, engine: fakeSteps() });
+    expect(r.ok, formatResult(r, true).join('\n')).toBe(true);
+    expect(r.steps).toBe(s.steps.length);
+    const t = await db.sql<{ from_state: string; to_state: string; by: string }[]>`
+      SELECT from_state, to_state, by FROM case_transitions ORDER BY id`;
+    expect(t.map((x) => `${x.from_state}>${x.to_state}:${x.by}`)).toEqual(expect.arrayContaining([
+      'awaiting_consult>halted:orch:halt', 'halted>paused:orch:resume', 'paused>awaiting_consult:owner:telegram']));
+    const consults = await db.sql<{ status: string }[]>`
+      SELECT status FROM agent_messages WHERE kind = 'consult.request' ORDER BY created_at`;
+    expect(consults.map((c) => c.status)).toEqual(['cancelled', 'answered']);
+  }, 120_000);
+
   it('a cassette miss fails the run closed, even where the pipeline would degrade', async () => {
     const s = { ...loadScenario('main-flow'), cassettes: 'scenarios/cassettes/__none__' };
     const r = await runScenario({ scenario: s, sql: db.sql, mode: 'cassette', workDir });

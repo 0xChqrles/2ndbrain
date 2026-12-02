@@ -29,7 +29,8 @@ export function pgMeterStore(sql: Sql, opts: { haltSentinel?: string; now?: () =
       if (opts.haltSentinel !== undefined && existsSync(opts.haltSentinel)) return true;
       try {
         const [row] = await sql<{ level: string | null }[]>`SELECT value->>'level' AS level FROM system_flags WHERE key = 'halt'`;
-        return row === undefined || row.level !== 'none';
+        // a pause (`soft`) lets in-flight activations finish and owner sessions run (§9.8, D-196)
+        return row === undefined || (row.level !== 'none' && row.level !== 'soft');
       } catch {
         return true; // fail closed
       }

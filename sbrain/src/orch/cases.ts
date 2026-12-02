@@ -15,6 +15,7 @@ import { z } from 'zod';
 import { crashPoint } from '../core/crash.js';
 import { ConsultRequest, CosCaseOutput, QReadOutput, WriterOutput, type ContentSpec } from '../core/protocol.js';
 import type { JsonObject, JsonValue } from '../core/hash.js';
+import { cancelCaseConsults } from '../gate/control.js';
 import { closeSession, invalidatePending, isHalted, openSession, propose } from '../gate/gateway.js';
 import { localIsoMinute, resolveDeadline, respondBy } from './deadline.js';
 import { enqueue, PermanentJobError } from './jobs.js';
@@ -25,7 +26,7 @@ import type { QReadStage, RouteStage } from './stages.js';
 import { cardLine, DEFAULT_BUDGETS, DEFAULT_CONSULT_TIMEOUT_MS, getStage, loadOwnerSettings, normalizeForQuote, runOutput,
   runStep, threadMessages, transitionCase, type CaseState, type NextJob, type OrchDeps } from './support.js';
 
-interface CaseRow {
+export interface CaseRow {
   id: string;
   domain: string;
   project_id: string | null;
@@ -41,7 +42,7 @@ interface CaseRow {
   source_event: string | null;
 }
 
-async function loadCase(deps: OrchDeps, caseId: string): Promise<CaseRow> {
+export async function loadCase(deps: OrchDeps, caseId: string): Promise<CaseRow> {
   const [c] = await deps.sql<CaseRow[]>`
     SELECT id, domain, project_id, thread_key, revision, state, consult_status, respond_by, deadline, deadline_text,
            tree_id, sender_id, source_event FROM cases WHERE id = ${caseId}`;
@@ -179,6 +180,13 @@ export async function consultStage(deps: OrchDeps, caseId: string, revision: num
     outcome = ConsultOutcomeSchema.parse(out) as ConsultOutcome;
   }
   const answered = outcome.status === 'answered';
+  // A halt during the consult (S-halt, D-198): the Lead was killed, so its silence is not an answer. The case is parked
+  // `halted` with the consult still pending; the owner's restart after the resume asks the Lead again.
+  if (!answered && await isHalted(sql, deps.gate)) {
+    await transitionCase(sql, caseId, ['awaiting_consult'], 'halted', 'orch:halt', { revision });
+    await cancelCaseConsults(sql, caseId, 'orch:halt');
+    return;
+  }
   // The transition and the cos.case job commit together (#17): a re-run of this job finds the case drafting and
   // returns, so a crash between the two used to leave the case drafting with no job.
   await transitionCase(sql, caseId, ['awaiting_consult'], 'drafting', 'orch:consult',

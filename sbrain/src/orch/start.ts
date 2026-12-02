@@ -10,6 +10,7 @@ import { expireApprovals, expirePending, reconcileStuck, runOutbox } from '../ga
 import { caseOpenStage, consultStage, cosCaseStage, draftStage, lateConsultTick, notifyStage, proposeStage, syncCases } from './cases.js';
 import { PermanentJobError, startWorker, type Handlers, type JobContext, type Stoppable, type TaskName } from './jobs.js';
 import { briefDeps, briefTick } from './brief.js';
+import { claimableTasks, syncControl } from './control.js';
 import { deliverDue, notifierDeps } from './notifier.js';
 import { normalizeStage, qreadStage, routeStage } from './stages.js';
 import type { OrchDeps } from './support.js';
@@ -61,6 +62,7 @@ export async function outboxTick(deps: OrchDeps): Promise<void> {
   await runOutbox(deps.sql, deps.gate);
   await lateConsultTick(deps);
   await syncCases(deps);
+  await syncControl(deps); // a halt parks cases before their card; a resume pauses them for the owner (D-198)
   await deliverDue(notifierDeps(deps));
 }
 
@@ -71,6 +73,7 @@ export async function sweepTick(deps: OrchDeps): Promise<void> {
   await expireConsults(deps.sql, deps.gate);
   await reconcileStuck(deps.sql, deps.gate);
   await syncCases(deps);
+  await syncControl(deps);
 }
 
 export interface StartOrchOptions extends OrchDeps {
@@ -89,7 +92,7 @@ export function startOrch(deps: StartOrchOptions): Stoppable {
   const all = pipelineHandlers(deps);
   const handlers: Handlers = deps.tasks === undefined ? all
     : Object.fromEntries(deps.tasks.flatMap((t) => (all[t] ? [[t, all[t]]] : [])));
-  const worker = startWorker(deps.sql, { handlers, concurrency: deps.concurrency ?? 2,
+  const worker = startWorker(deps.sql, { handlers, concurrency: deps.concurrency ?? 2, taskFilter: claimableTasks(deps),
     pollMs: deps.pollMs ?? 250, ...(deps.log ? { log: deps.log } : {}) });
   const inFlight = new Set<Promise<void>>();
   const every = (ms: number, name: string, fn: () => Promise<void>): NodeJS.Timeout => {

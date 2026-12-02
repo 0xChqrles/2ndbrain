@@ -25,7 +25,12 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             the 2FA password, and writes SBRAIN_TELEGRAM_SESSION_FILE (mode 0600)
            halt [reason]    stop everything now (SECURITY §9.8): writes the halt sentinel (SBRAIN_HALT_SENTINEL,
                             default /run/sbrain/halt/HALT) first, then the DB flag; exit 1 only if the sentinel failed
-           resume --confirm [reason]   clear the DB flag, then the sentinel (CLI only)
+           resume --confirm [reason]   clear the DB flag, then the sentinel (CLI only); cases the halt parked come
+                            back paused: sbrain case list | restart <id> | close <id>
+           pause [reason] | unpause   the soft pause: no new activation starts; pending cards can still be decided
+           revoke approval|session|tree|source <id>   revocation (SECURITY §9.5): audited, effective at the next check
+           agent pause|resume <id>    stop or restart one agent (DB override, no deploy)
+           telegram lock [reason] | unlock   approve-nothing, pointer-only Telegram; unlock from here only
            sim say|tail|clock|seed   drive the synthetic world (sbrain sim help)
            replay <scenario|all> [--llm cassette|live|record|update] [--keep] [--verbose]   run a scenario from
                             fixtures/scenarios/ through serve on a scratch database (cassettes by default; record
@@ -90,8 +95,15 @@ export const main: EntryMain = async (argv) => {
     }
     case 'project':
       return runProjectCommand(argv.slice(1));
+    case 'revoke':
+    case 'agent':
+    case 'pause':
+    case 'unpause':
+    case 'case':
+      return runControlCommand(argv);
     case 'telegram':
       if (argv[1] === 'login' && argv.length === 2) return runTelegramLogin();
+      if (argv[1] === 'lock' || argv[1] === 'unlock') return runControlCommand(argv);
       process.stderr.write(`${USAGE}\n`);
       return 64;
     case undefined:
@@ -199,6 +211,22 @@ async function runProjectCommand(argv: readonly string[]): Promise<number> {
   try {
     return await runProject(argv, sql, { out: (l) => process.stdout.write(`${l}\n`), err: (l) => process.stderr.write(`${l}\n`),
       mirrorsDir: cfg.mirrorsDir, systemDir: systemDirPath(cfg) });
+  } finally {
+    await sql.end();
+  }
+}
+
+async function runControlCommand(argv: readonly string[]): Promise<number> {
+  const { loadInstanceConfig, readCredential } = await import('../core/config.js');
+  const { createPool } = await import('../core/db.js');
+  const { gateRegistry } = await import('../gate/actions.js');
+  const { haltSentinelPath } = await import('../halt/sentinel.js');
+  const { runControl } = await import('./control.js');
+  const cfg = loadInstanceConfig();
+  const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_deploy', max: 2 });
+  try {
+    return await runControl(argv, sql, { out: (l) => process.stdout.write(`${l}\n`), err: (l) => process.stderr.write(`${l}\n`) },
+      { gate: { registry: gateRegistry(), timeZone: 'UTC', haltSentinel: haltSentinelPath() }, telegramSessionFile: cfg.telegramSessionFile });
   } finally {
     await sql.end();
   }

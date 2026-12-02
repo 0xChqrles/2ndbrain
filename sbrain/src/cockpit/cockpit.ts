@@ -21,6 +21,10 @@ import { haltAll } from '../halt/halt.js';
 import { sentinelPresent } from '../halt/sentinel.js';
 import type { JsonObject } from '../core/hash.js';
 import type { NotifierResult } from '../orch/ports.js';
+import { telegramLocked } from '../gate/control.js';
+import { clearPause, setPause } from '../gate/halt.js';
+import { closeCase, restartCase } from '../orch/control.js';
+import { parseCaseCallbackData, pausedCasesRenderer, renderPausedCases } from './control.js';
 import { getOwnerSetting, setOwnerSetting, type OwnerSettingKey, type SetOwnerSettingResult } from '../gate/settings.js';
 import { effectiveMode, loadAttention } from '../orch/notifier.js';
 import { parseFocus, parseQuiet, parseWindows, shortLocal } from './commands.js';
@@ -69,11 +73,15 @@ export function notifierResult(r: DeliverResult): NotifierResult {
     : { status: 'skipped', reason: r.reason };
 }
 
+/** Renderers for kinds this module owns (the paused-cases card, D-198); `deps.renderers` adds or overrides. */
+const BUILTIN_RENDERERS: Readonly<Record<string, KindRenderer>> = { paused_cases: (tx) => pausedCasesRenderer(tx) };
+
 /** A message older than this is backlog (the cockpit was down): not acted on (D-135). */
 export const STALE_MESSAGE_MS = 10 * 60_000;
 
 const HELP = 'sbrain cockpit. Commands: /status, /focus 2h | until 15:30 | off, /quiet 19:00-08:00 [weekends] | off, '
-  + '/windows 09:30,13:30,17:30, /vip remove <handle>, /halt [reason]. Decide on cards with their buttons; '
+  + '/windows 09:30,13:30,17:30, /vip remove <handle>, /pause [reason], /unpause, /halt [reason]. Decide on cards with '
+  + 'their buttons; '
   + 'a text message never approves anything.';
 
 // ─────────────────────────────── deliver ───────────────────────────────
@@ -93,8 +101,15 @@ export async function deliver(deps: DeliverDeps, notificationId: string): Promis
     if (n.delivered_at !== null) {
       return { status: 'already_delivered', messageId: n.telegram_msg_id === null ? null : Number(n.telegram_msg_id) };
     }
+    // The Telegram lock (D-197): pointer lines only, no content and no buttons; decide from the CLI or the app.
+    if (await telegramLocked(tx)) {
+      const sent = await send(deps.api, deps.ownerChatId, plainMessage(`sbrain: a ${n.kind.replace('_', ' ')} is waiting. `
+        + 'Telegram is locked, so it is not shown here: decide from the CLI or the cockpit app.'));
+      await tx`UPDATE notifications SET telegram_msg_id = ${sent.message_id}, delivered_at = ${now()} WHERE id = ${n.id}`;
+      return { status: 'sent', messageIds: [sent.message_id] };
+    }
     // Kinds with their own renderer (the daily brief, the paused-cases card).
-    const special = deps.renderers?.[n.kind];
+    const special = deps.renderers?.[n.kind] ?? BUILTIN_RENDERERS[n.kind];
     if (special) {
       const parts = await special(tx, n.id);
       if (parts === null) return { status: 'skipped', reason: `${n.kind}_empty` };
@@ -208,6 +223,13 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
       await answer(q, '');
       return;
     }
+    if (await telegramLocked(deps.sql)) {
+      log?.warn('callback refused: telegram is locked', { message: msg.message_id });
+      await answer(q, 'Telegram is locked: nothing is decided here. Unlock from the CLI (sbrain telegram unlock).', true);
+      return;
+    }
+    const cc = parseCaseCallbackData(q.data);
+    if (cc) return onCaseControl(q, msg, cc);
     const fb = parseFeedbackData(q.data);
     if (fb) return onFeedback(q, msg, fb);
     const mem = parseMemoryCallbackData(q.data);
@@ -235,6 +257,30 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
     }
     if (cb.action === 'a') await onApprove(q, msg, cb);
     else await onReject(q, msg, cb);
+  }
+
+  /** Restart or Close on the paused-cases card (D-198), from the message that card was delivered as. */
+  async function onCaseControl(q: TgCallbackQuery, msg: TgMessage, cc: { action: 'restart' | 'close'; caseId: string }): Promise<void> {
+    const [n] = await deps.sql`SELECT 1 FROM notifications WHERE kind = 'paused_cases' AND telegram_msg_id = ${msg.message_id}`;
+    if (!n) {
+      await answer(q, 'Unknown card. Nothing changed.');
+      return;
+    }
+    const cdeps = { sql: deps.sql, gate: deps.gate };
+    const r = cc.action === 'restart' ? await restartCase(cdeps, cc.caseId, 'owner:telegram') : await closeCase(cdeps, cc.caseId, 'owner:telegram');
+    log?.info('case control tap', { case: cc.caseId, action: cc.action, ok: r.ok, reason: r.ok ? null : r.reason });
+    if (!r.ok) {
+      await answer(q, r.reason === 'halted' ? 'sbrain is halted: resume from the CLI first.' : `Nothing changed (${r.reason.replace('state:', 'the case is ')}).`, true);
+      return;
+    }
+    await answer(q, cc.action === 'restart' ? 'Restarted: a new card will follow.' : 'Closed.');
+    try {
+      const next = await renderPausedCases(deps.sql);
+      await deps.api.call('editMessageText', { chat_id: msg.chat.id, message_id: msg.message_id,
+        ...(next ?? { ...plainMessage('Every paused case was restarted or closed.'), reply_markup: { inline_keyboard: [] } }) });
+    } catch (err) {
+      log?.warn('paused card edit failed', { error: err instanceof TelegramError ? err.code : 'unknown' });
+    }
   }
 
   /** A feedback tap (§11.3): recorded against the notification the card was delivered as; it decides nothing. */
@@ -372,6 +418,12 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
         return onWindows(m.chat.id, arg);
       case 'vip':
         return onVip(m.chat.id, arg);
+      case 'pause':
+        return onPause(m.chat.id, cmd?.[2] ?? null);
+      case 'unpause':
+        return onUnpause(m.chat.id);
+      case 'resume':
+        return reply(m.chat.id, 'A halt resumes from the CLI only: sbrain resume --confirm. /unpause ends a pause.');
       default:
         return reply(m.chat.id, HELP);
     }
@@ -429,6 +481,26 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
     return reply(chatId, r.ok ? `${handle} no longer interrupts you.` : refused(r));
   }
 
+  async function onPause(chatId: number, reason: string | null): Promise<void> {
+    const r = await setPause(deps.sql, { actor: 'owner:telegram', reason });
+    log?.warn('pause from telegram', { ok: r.ok, reason: r.ok ? null : r.reason });
+    return reply(chatId, r.ok ? 'Paused: no new work starts (no Q-read, Lead, CoS or Writer run); what is running finishes '
+      + 'and its cards wait. Cards already pending can still be decided. /unpause ends it.'
+      : r.reason === 'already_paused' ? 'Already paused. /unpause ends it.' : 'sbrain is halted, which is stronger than a pause.');
+  }
+
+  /**
+   * Ends a pause from Telegram (D-196): a pause stops autonomous drafting, not actions (every card still needs an
+   * approval), so a takeover that unpauses costs attention, not safety. Refused while Telegram is locked. A hard
+   * halt stays CLI-only.
+   */
+  async function onUnpause(chatId: number): Promise<void> {
+    if (await telegramLocked(deps.sql)) return reply(chatId, 'Telegram is locked: unpause from the CLI (sbrain unpause).');
+    const r = await clearPause(deps.sql, { actor: 'owner:telegram' });
+    return reply(chatId, r.ok ? 'Unpaused: new work starts again.' : r.reason === 'not_paused' ? 'Not paused.'
+      : 'sbrain is halted: resume from the CLI only (sbrain resume --confirm).');
+  }
+
   async function onHalt(chatId: number, reason: string | null): Promise<void> {
     const r = await haltAll({ sentinel: deps.haltSentinel, sql: deps.sql, ...(deps.killAll ? { killAll: deps.killAll } : {}) },
       { actor: 'owner:telegram', reason });
@@ -460,7 +532,9 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
         + `Held: ${h?.held ?? 0}. Waiting for a window: ${h?.waiting ?? 0}.`,
       halted
         ? `HALTED (sentinel: ${sentinelPresent(deps.haltSentinel) ? 'present' : 'absent'}, DB flag: ${flag?.level ?? 'unreadable'}). Resume: sbrain resume --confirm (CLI).`
-        : 'Running (not halted).',
+        : flag?.level === 'soft' ? 'PAUSED: no new work starts; pending cards can still be decided. /unpause ends it.'
+          : 'Running (not halted).',
+      ...(await telegramLocked(deps.sql) ? ['Telegram is LOCKED: nothing is decided here (sbrain telegram unlock, CLI).'] : []),
     ];
     await reply(chatId, lines.join('\n'));
   }

@@ -51,6 +51,19 @@ export class PermanentJobError extends Error {
   override name = 'PermanentJobError';
 }
 
+/**
+ * The job can't run now for a reason outside it (a halt or pause, a paused agent; D-196): it goes back to the queue
+ * after `delayMs` without spending an attempt.
+ */
+export class DeferJobError extends Error {
+  override name = 'DeferJobError';
+  readonly delayMs: number;
+  constructor(message: string, delayMs = 5_000) {
+    super(message);
+    this.delayMs = delayMs;
+  }
+}
+
 export interface JobContext {
   id: string;
   task: TaskName;
@@ -71,6 +84,11 @@ export interface WorkerOptions {
   /** Delay before retry `attempt` (1-based count of failed attempts so far). */
   backoffMs?: (attempt: number) => number;
   log?: Logger;
+  /**
+   * Narrows the tasks a claim may take right now (a halt or a pause claims no model task, D-196). Called before every
+   * claim; default: every task with a handler.
+   */
+  taskFilter?: (tasks: readonly TaskName[]) => Promise<readonly TaskName[]>;
 }
 
 export const DEFAULT_LEASE_MS = 60_000;
@@ -156,7 +174,8 @@ export type RunOutcome = 'none' | 'done' | 'retry' | 'failed' | 'lost';
 
 /** Claims and runs one job. Never throws for a handler error (it is recorded on the job). */
 export async function runOneJob(sql: Sql, opts: WorkerOptions): Promise<RunOutcome> {
-  const tasks = Object.keys(opts.handlers).filter(isTask);
+  const all = Object.keys(opts.handlers).filter(isTask);
+  const tasks = opts.taskFilter ? await opts.taskFilter(all) : all;
   if (tasks.length === 0) return 'none';
   const leaseMs = opts.leaseMs ?? DEFAULT_LEASE_MS;
   const job = await claimNext(sql, tasks, leaseMs);
@@ -178,6 +197,14 @@ export async function runOneJob(sql: Sql, opts: WorkerOptions): Promise<RunOutco
   } catch (err) {
     clearInterval(beat);
     const e = err instanceof Error ? err : new Error(String(err));
+    if (e instanceof DeferJobError) {
+      const r = await sql`
+        UPDATE jobs SET status = 'queued', attempts = attempts - 1, lease_until = NULL, updated_at = now(),
+                        last_error = ${`deferred: ${e.message}`.slice(0, 500)}, run_at = now() + ${e.delayMs} * interval '1 millisecond'
+        WHERE id = ${job.id} AND status = 'running' AND attempts = ${job.attempts}`;
+      opts.log?.info('job deferred', { job: job.id, task: job.task, reason: e.message });
+      return r.count === 1 ? 'retry' : 'lost';
+    }
     const permanent = e instanceof PermanentJobError;
     const outcome = await failJob(sql, ref, `${e.name}: ${e.message}`,
       { permanent, backoffMs: (opts.backoffMs ?? defaultBackoff)(job.attempts) });

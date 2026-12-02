@@ -59,7 +59,7 @@ describe('usage helpers', () => {
       { window: 'overall', status: 'allowed', utilization: null, resetsAt: new Date(1796594400_000), representative: false },
     ]);
     const at = (u: number): PlanWindow[] => [{ window: '5h', status: 'allowed', utilization: u, resetsAt: null, representative: true }];
-    expect(shedReason('event', at(0.94))).toBeNull(); // D-207: no separate 80% limit for event-driven work (D-207)
+    expect(shedReason('event', at(0.94))).toBeNull(); // D-207: no separate 80% limit for event-driven work
     expect(shedReason('event', at(0.95))).toBe('plan_5h_95pct');
     expect(shedReason('event', at(0.79), { event: 0.8, owner: 0.95 })).toBeNull();
     expect(shedReason('event', at(0.8), { event: 0.8, owner: 0.95 })).toBe('plan_5h_80pct');

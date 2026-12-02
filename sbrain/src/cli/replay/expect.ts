@@ -233,7 +233,21 @@ export async function checkExpectation(ctx: CheckContext, e: Expectation): Promi
     cmp(`owner setting ${key}`, r?.value ?? null, want);
   }
   if (e.halted !== undefined) cmp('halted', await isHalted(sql, ctx.gate), e.halted);
+  if (e.brief) {
+    const b = latestBrief(ctx.tg);
+    matches('the brief', b?.text ?? null, e.brief.match, e.brief.no_match);
+    if (e.brief.buttons) cmp('the brief\'s buttons', b?.buttons ?? null, e.brief.buttons);
+  }
   return out;
+}
+
+/** The daily brief as last shown in the chat: its latest sendMessage or edit (a `Brief · ` text), and its buttons. */
+export function latestBrief(tg: TelegramBotMock): { text: string; buttons: string[]; data: string[] } | null {
+  const call = tg.calls.filter((c) => (c.method === 'sendMessage' || c.method === 'editMessageText')
+    && /(^|\n)Brief · /.test(String(c.params['text'] ?? ''))).at(-1);
+  if (!call) return null;
+  const kb = (call.params['reply_markup'] as { inline_keyboard?: { text: string; callback_data?: string }[][] } | undefined)?.inline_keyboard ?? [];
+  return { text: String(call.params['text'] ?? ''), buttons: kb.flat().map((b) => b.text), data: kb.flat().map((b) => b.callback_data ?? '') };
 }
 
 /**

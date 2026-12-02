@@ -40,6 +40,8 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
            memory list|show|search|confirm|reject|l0   the claim memory (M2): list current claims, show one with its
                             evidence and history, search like an agent, confirm or reject as the owner (a directive
                             confirmed here takes effect at once), list the directives in standing context (L0)
+           brief [--send]   today's daily brief (M3): prints it (or a preview when none is built yet); --send builds
+                            it (once per day) and a running serve delivers it to Telegram
            dev up|run|env   the local dev loop: Postgres in Docker, migrate, seed, serve (sbrain dev help)
            attach pl:<project> [--mode <m>] [--remote-control [name]] [--quick] [--keep]   an interactive Claude
                             Code session with the project's Lead in its container (read-only checkout, the gate's
@@ -71,6 +73,8 @@ export const main: EntryMain = async (argv) => {
     }
     case 'memory':
       return runMemoryCommand(argv.slice(1));
+    case 'brief':
+      return runBriefCommand(argv.slice(1));
     case 'lead': {
       if (argv[1] !== 'login') { process.stderr.write('usage: sbrain lead login\n'); return 64; }
       const { runLeadLogin } = await import('./attach.js');
@@ -144,6 +148,26 @@ async function runMemoryCommand(argv: readonly string[]): Promise<number> {
   try {
     return await runMemory(argv, sql, { registry: gateRegistry(), timeZone: 'UTC' }, (line) => process.stdout.write(`${line}\n`),
       process.env['SBRAIN_DOMAIN'] ? { domain: process.env['SBRAIN_DOMAIN'] } : {});
+  } finally {
+    await sql.end();
+  }
+}
+
+async function runBriefCommand(argv: readonly string[]): Promise<number> {
+  const { loadInstanceConfig, readCredential } = await import('../core/config.js');
+  const { createPool } = await import('../core/db.js');
+  const { OffsetClock } = await import('../core/clock.js');
+  const { gateRegistry } = await import('../gate/actions.js');
+  const { runBrief } = await import('./brief.js');
+  const cfg = loadInstanceConfig();
+  const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_deploy', max: 2 });
+  try {
+    const clock = new OffsetClock();
+    if (cfg.env === 'dev') { // the dev clock follows `sbrain sim clock`, like serve
+      const [row] = await sql<{ offset_ms: string }[]>`SELECT offset_ms::text FROM sim_clock WHERE id`;
+      clock.setOffset(Number(row?.offset_ms ?? 0));
+    }
+    return await runBrief(argv, sql, { registry: gateRegistry(), timeZone: 'UTC' }, clock.now, (l) => process.stdout.write(`${l}\n`));
   } finally {
     await sql.end();
   }

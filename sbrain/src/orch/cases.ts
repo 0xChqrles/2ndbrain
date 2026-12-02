@@ -18,6 +18,7 @@ import type { JsonObject, JsonValue } from '../core/hash.js';
 import { closeSession, isHalted, openSession, propose } from '../gate/gateway.js';
 import { localIsoMinute, resolveDeadline, respondBy } from './deadline.js';
 import { enqueue, PermanentJobError } from './jobs.js';
+import { askHandledFromBrief } from './brief.js';
 import { notifierDeps, notify } from './notifier.js';
 import type { ConsultOutcome, CosCaseInput } from './ports.js';
 import type { QReadStage, RouteStage } from './stages.js';
@@ -64,7 +65,11 @@ export async function caseOpenStage(deps: OrchDeps, eventId: string, askIndex: n
   const result = q?.asks.find((a) => a.index === askIndex);
   const out = q?.output ? QReadOutput.parse(q.output) : null;
   const ask = out?.asks[askIndex];
-  if (!q || !route || !result || !ask || result.triage !== 'case') throw new PermanentJobError('no such triaged ask');
+  if (!q || !route || !result || !ask) throw new PermanentJobError('no such triaged ask');
+  // An ask the triage sent to the brief opens a case only when the owner tapped [handle] on it there (D-192).
+  if (result.triage !== 'case' && !(result.triage === 'brief' && await askHandledFromBrief(sql, eventId, askIndex))) {
+    throw new PermanentJobError('no such triaged ask');
+  }
   const [e] = await sql<{ domain: string; thread_key: string | null; occurred_at: Date }[]>`
     SELECT domain, thread_key, occurred_at FROM events WHERE id = ${eventId}`;
   if (!e || e.thread_key === null) throw new PermanentJobError('event has no thread');

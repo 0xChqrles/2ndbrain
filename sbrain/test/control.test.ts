@@ -109,7 +109,7 @@ describe.skipIf(!TEST_DB_URL)('owner controls (live database)', () => {
       const filter = claimableTasks(orch);
       expect(await filter(TASKS)).toEqual(TASKS);
       await setPause(db.sql, { actor: 'owner:cli' });
-      expect(await filter(TASKS)).toEqual(['normalize', 'route', 'notify', 'thread.close']);
+      expect(await filter(TASKS)).toEqual(['normalize', 'route', 'notify', 'thread.close', 'lead.turn']);
       await setHalt(db.sql, { actor: 'owner:cli' });
       expect(await filter(TASKS)).toEqual(['normalize', 'route', 'notify']);
       // a queued propose waits: the worker never claims it

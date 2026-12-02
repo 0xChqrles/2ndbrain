@@ -38,7 +38,22 @@ export async function botTokenFromEnv(env: NodeJS.ProcessEnv = process.env): Pro
   }
 }
 
-export const main: EntryMain = async () => {
+export const main: EntryMain = async (argv) => {
+  // `sbrain cockpit pair | devices | revoke <id>`: the web cockpit's devices (M3 #44, D-201).
+  if (argv.length > 0) {
+    const { isWebCliCommand, runWebCli, WEB_CLI_USAGE } = await import('./web/cli.js');
+    if (!isWebCliCommand(argv)) {
+      process.stderr.write(`${WEB_CLI_USAGE}\n`);
+      return 64;
+    }
+    const wcfg = loadInstanceConfig();
+    const db = createPool({ url: await readCredential('db-url', wcfg), role: 'sbrain_deploy', max: 1 });
+    try {
+      return await runWebCli(argv, db, { out: (l) => process.stdout.write(`${l}\n`), err: (l) => process.stderr.write(`${l}\n`) });
+    } finally {
+      await db.end({ timeout: 2 });
+    }
+  }
   const url = process.env['SBRAIN_DATABASE_URL'];
   if (!url) {
     log.error('SBRAIN_DATABASE_URL is not set');

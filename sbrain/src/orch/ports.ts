@@ -177,3 +177,32 @@ export interface RecapInput {
 export interface RecapStep {
   capture(input: RecapInput, auth: StepAuth): Promise<import('../core/protocol.js').CaptureOutput>;
 }
+
+// ─────────────────────────────── owner turns from the cockpit (M3, #44) ───────────────────────────────
+
+export interface OwnerTurnInput {
+  threadId: string;
+  /** `pl:<project>`. */
+  agentId: string;
+  projectId: string | null;
+  domain: string;
+  /** The turn's own owner session (origin `web`, priority `owner`), opened and closed by orch. */
+  sessionToken: string;
+  /** Earlier turns, oldest first, then the owner's new message. */
+  history: { author: 'owner' | 'agent'; text: string }[];
+  message: string;
+  mode: import('../core/modes.js').ModeCard;
+  /** L0: the owner's confirmed directives. */
+  directives: string[];
+  /** Set on the one redo: what the previous reply got wrong. */
+  redo: string | null;
+}
+
+/** One Lead turn of a conversation the owner holds in the web cockpit (`lead.turn`); serve runs it in the container. */
+export interface OwnerTurnPort {
+  /** The mode card (system/modes/<id>.md). */
+  loadMode(id: string): import('../core/modes.js').ModeCard;
+  turn(input: OwnerTurnInput): Promise<{ text: string }>;
+  /** The reply is stored: tell the owner (a push; it answers their own message, so it is not a notifier item). */
+  replied?(r: { threadId: string; agentId: string; text: string }): Promise<void>;
+}

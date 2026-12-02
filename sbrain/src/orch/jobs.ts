@@ -20,8 +20,14 @@ import type { Logger } from '../core/log.js';
 
 /** Every task orch runs (the allowlist). */
 export const TASKS = ['normalize', 'route', 'qread', 'case.open', 'consult', 'cos.case', 'draft', 'propose', 'notify',
-  'thread.close'] as const;
+  'thread.close', 'lead.turn'] as const;
 export type TaskName = (typeof TASKS)[number];
+
+/**
+ * Work the owner is waiting on (a cockpit conversation's turn, the recap of a conversation they ended): claimed before
+ * event-driven work that is due, so a flood of queued Q-reads never delays the owner (R9's owner pool, D-189).
+ */
+export const OWNER_TASKS: readonly TaskName[] = ['lead.turn', 'thread.close'];
 
 export function isTask(name: string): name is TaskName {
   return (TASKS as readonly string[]).includes(name);
@@ -116,7 +122,7 @@ export async function claimNext(sql: Db, tasks: readonly string[], leaseMs = DEF
       SELECT id FROM jobs
       WHERE task = ANY(${[...tasks]}::text[])
         AND ((status = 'queued' AND run_at <= now()) OR (status = 'running' AND lease_until < now()))
-      ORDER BY run_at, id
+      ORDER BY (task = ANY(${[...OWNER_TASKS]}::text[])) DESC, run_at, id
       LIMIT 1
       FOR UPDATE SKIP LOCKED)
     UPDATE jobs j SET status = 'running', attempts = j.attempts + 1, updated_at = now(),

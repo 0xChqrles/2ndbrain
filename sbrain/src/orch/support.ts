@@ -9,7 +9,7 @@ import type { Logger } from '../core/log.js';
 import { closeSession, isHalted, openSession, type GateDeps } from '../gate/gateway.js';
 import { DEFAULT_DECISION_WINDOWS } from './deadline.js';
 import { DeferJobError, enqueue, type TaskName } from './jobs.js';
-import type { CosStep, LeadConsulter, Notifier, QReader, RecapStep, StepAuth, ThreadMessage, WriterStep } from './ports.js';
+import type { CosStep, LeadConsulter, Notifier, OwnerTurnPort, QReader, RecapStep, StepAuth, ThreadMessage, WriterStep } from './ports.js';
 
 export interface OrchSteps {
   qreader: QReader;
@@ -19,6 +19,8 @@ export interface OrchSteps {
   notifier: Notifier;
   /** Captures at the end of an owner conversation (S-chat, M2); without it a closed thread gets no recap. */
   recap?: RecapStep;
+  /** Owner turns of cockpit conversations (`lead.turn`, M3 #44); without it those jobs fail. */
+  ownerTurn?: OwnerTurnPort;
 }
 
 export interface OrchDeps {

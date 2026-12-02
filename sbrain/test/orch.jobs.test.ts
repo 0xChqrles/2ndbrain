@@ -42,6 +42,15 @@ describe.skipIf(!TEST_DB_URL)('jobs (live database)', () => {
     expect((await status(id!))?.status).toBe('queued');
   });
 
+  it('the owner first: a due lead.turn or thread.close is claimed before older event-driven work (R9 owner pool)', async () => {
+    for (let i = 0; i < 3; i++) await enqueue(db.sql, 'qread', { event_id: `00000000-0000-0000-0000-00000000000${i}` });
+    await enqueue(db.sql, 'lead.turn', { n: 1 });
+    const first = await claimNext(db.sql, ['qread', 'lead.turn']);
+    expect(first?.task).toBe('lead.turn');
+    expect((await claimNext(db.sql, ['qread', 'lead.turn']))?.task).toBe('qread');
+    await db.sql`DELETE FROM jobs`;
+  });
+
   it('retries a failing handler with backoff, then fails it after max_attempts', async () => {
     const id = await enqueue(db.sql, 'route', {}, { maxAttempts: 3 });
     let calls = 0;

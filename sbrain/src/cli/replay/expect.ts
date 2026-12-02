@@ -237,6 +237,25 @@ export async function checkExpectation(ctx: CheckContext, e: Expectation): Promi
     cmp(`owner setting ${key}`, r?.value ?? null, want);
   }
   if (e.halted !== undefined) cmp('halted', await isHalted(sql, ctx.gate), e.halted);
+  if (e.notified) {
+    const [c] = await sql<{ held: number; waiting: number }[]>`
+      SELECT count(*) FILTER (WHERE n.delivery = 'held')::int AS held, count(*) FILTER (WHERE n.delivery = 'window')::int AS waiting
+      FROM notifications n LEFT JOIN proposals p ON p.id = n.proposal_id
+      WHERE n.delivered_at IS NULL AND (p.id IS NULL OR p.status = 'pending')`;
+    if (e.notified.held !== undefined) cmp('notifications held', c?.held ?? 0, e.notified.held);
+    if (e.notified.waiting !== undefined) cmp('notifications waiting for a window', c?.waiting ?? 0, e.notified.waiting);
+    if (e.notified.delivered) {
+      const rows = await sql<{ kind: string }[]>`
+        SELECT kind FROM notifications WHERE delivered_at IS NOT NULL ORDER BY delivered_at, telegram_msg_id, id`;
+      cmp('notifications delivered, in order', rows.map((r) => r.kind), e.notified.delivered);
+    }
+  }
+  if (e.routes) {
+    const rows = await sql<{ next: string; n: number }[]>`
+      SELECT result->>'next' AS next, count(*)::int AS n FROM event_stages WHERE stage = 'route' GROUP BY 1`;
+    const got = Object.fromEntries(rows.map((r) => [r.next, r.n]));
+    cmp('route outcomes', Object.fromEntries(Object.keys(e.routes).map((k) => [k, got[k] ?? 0])), e.routes);
+  }
   if (e.brief) {
     const b = latestBrief(ctx.tg);
     matches('the brief', b?.text ?? null, e.brief.match, e.brief.no_match);

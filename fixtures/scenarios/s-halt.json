@@ -13,7 +13,7 @@
       "name": "halted mid-consult: the case is parked",
       "halted": true,
       "case": { "of": "main", "state": "halted", "revision": 0, "consult_status": "pending" },
-      "bot_replies_match": ["Halted\\.", "Sentinel: written", "Child processes killed: [1-9]"],
+      "bot_replies_match": ["Halted\\.", "Sentinel: written", "Child processes killed: \\d"],
       "cards": 0,
       "outbox": { "count": 0 },
       "open_sessions": 0

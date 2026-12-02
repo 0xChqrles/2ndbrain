@@ -442,6 +442,13 @@ export async function deliverDue(deps: NotifierDeps, limit = 50): Promise<number
   const now = deps.now();
   const plan = await deps.sql.begin(async (tx) => {
     await tx`SELECT pg_advisory_xact_lock(${NOTIFIER_LOCK})`;
+    // A card that died while it waited (decided elsewhere, invalidated, superseded, expired) is logged, not released:
+    // it would only be skipped by the cockpit, and it must not count in a stack line.
+    await tx`
+      UPDATE notifications n SET delivery = 'log', reason = left('skipped:proposal_' || p.status, 120)
+      FROM proposals p
+      WHERE p.id = n.proposal_id AND p.status <> 'pending' AND n.delivered_at IS NULL
+        AND n.delivery IN ('window', 'held', 'collapsed') AND n.deliver_at <= ${now}`;
     const rows = await tx<Row[]>`
       SELECT n.id, n.kind, n.tier, n.suggested_tier, n.delivery, n.deliver_at, n.delivered_at, n.proposal_id, n.recap_id,
              n.claim_id, n.sender_id, n.respond_by, n.owner_initiated, n.system_critical, n.reason, c.deadline

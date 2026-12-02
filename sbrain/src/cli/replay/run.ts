@@ -22,7 +22,7 @@ import type { LeadEngine } from '../../harness/lead.js';
 import { resumeAll } from '../../halt/halt.js';
 import { telegramBotApi, type TgMessage, type TgUpdate } from '../../cockpit/telegram.js';
 import { briefDeps, briefNow } from '../../orch/brief.js';
-import { deliverDue, notifierDeps } from '../../orch/notifier.js';
+import { deliverDue, notifierDeps, notify } from '../../orch/notifier.js';
 import { outboxTick, sweepTick } from '../../orch/start.js';
 import type { OrchDeps } from '../../orch/support.js';
 import { loadWorld, seedWorld } from '../../orch/world.js';
@@ -190,7 +190,8 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
       telegram: { api: telegramBotApi({ token: MOCK_TOKEN, baseUrl: tg.baseUrl }), ownerId: REPLAY_OWNER_ID,
         ownerChatId: REPLAY_OWNER_ID, pollTimeoutSec: 1 },
       // The harness runs the outbox and the sweep itself (below), so a scenario can hold the outbox.
-      orch: { pollMs: 25, outboxMs: 3_600_000, sweepMs: 3_600_000 },
+      orch: { pollMs: 25, outboxMs: 3_600_000, sweepMs: 3_600_000,
+        ...(s.consult_timeout_ms ? { consultTimeoutMs: s.consult_timeout_ms } : {}) },
     });
     if (o.live) {
       const proxyUrl = served.proxyUrl;
@@ -382,6 +383,25 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
         const r = await resumeAll({ sentinel: join(o.workDir, 'halt', 'HALT'), sql }, { actor: 'owner:cli', reason: 'replay' });
         if (r.flag !== 'cleared' || r.sentinel !== 'cleared') throw new ReplayAbort(`resume failed: ${show(r)}`);
         progress(`${label}: sbrain resume --confirm`);
+        await settle(label);
+      } else if ('lead_reply' in step) {
+        const n = names.get(step.lead_reply.case);
+        const caseId = n ? await caseIdOf(sql, n) : null;
+        if (!caseId) throw new ReplayAbort(`no case for ${step.lead_reply.case}`);
+        const end = Date.now() + 60_000;
+        for (;;) {
+          const [r] = await sql`SELECT 1 FROM agent_messages WHERE case_id = ${caseId} AND kind = 'consult.reply'`;
+          if (r) break;
+          if (Date.now() > end) throw new ReplayAbort(`no Lead reply for ${step.lead_reply.case} within 60 s`);
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        progress(`${label}: the Lead's reply for ${step.lead_reply.case} landed`);
+        await settle(label);
+      } else if ('alert' in step) {
+        const a = step.alert;
+        const r = await notify(notifierDeps(orchDeps), { kind: 'system', tier: a.critical === true ? 'interrupt' : 'decide',
+          systemCritical: a.critical === true, dedupKey: `replay:${i}`, body: { what: a.what, ...(a.why ? { why: a.why } : {}) } });
+        progress(`${label}: system alert "${a.what}" → ${r?.delivery ?? 'none'}`);
         await settle(label);
       } else if ('brief' in step) {
         const b = await briefNow(briefDeps(orchDeps));

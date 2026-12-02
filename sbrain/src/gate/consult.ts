@@ -54,7 +54,7 @@ export const CONSULT_BOUNDS: Readonly<ConsultBounds> = {
 
 /** Consult targets when the sender's definition names none (§4.2: consults go to Project Leads). */
 const DEFAULT_TARGETS: readonly string[] = ['pl:*'];
-const SESSION_MARGIN_MS = 5 * 60_000; // the callee session outlives the deadline so a late reply can still land
+export const SESSION_MARGIN_MS = 5 * 60_000; // the callee session outlives the deadline so a late reply can still land
 
 // ─────────────────────────────── the two internal actions ───────────────────────────────
 

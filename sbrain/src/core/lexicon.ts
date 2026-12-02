@@ -34,12 +34,16 @@ const STRONG_TRIGGERS: readonly RegExp[] = [
   /\bnous\s+(?:te|vous|l'|le|la|les)?\s*[a-zà-ÿ]+rons\b/, // nous livrerons
 ];
 const WEAK_TRIGGERS: readonly RegExp[] = [
-  /\b(?:i|we) (?:can|could)\b(?!'t|n't| not)/, // "I can't say yet" is a refusal, not a promise (D-171)
+  // "I can't say yet" is a refusal, not a promise (D-171); "whether we can …" / "if we can …" is a question (M3, S-async)
+  /(?<!\b(?:whether|if) )\b(?:i|we) (?:can|could)\b(?!'t|n't| not)/,
   /\b(?:je peux|je pourrai|je pourrais|on peut|on pourra|nous pouvons|nous pourrons)\b/,
 ];
 const DEADLINE_WORD = /\b(?:by|until|before|tomorrow|tonight|eod|cob|asap|monday|tuesday|wednesday|thursday|friday|saturday|sunday|next week|end of|d'ici|avant|demain|ce soir|lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche|semaine prochaine|fin de)\b/;
-/** Follow-up phrases that promise a reply, not a deliverable. */
-const COMMUNICATION = /\b(?:keep (?:you|u) (?:posted|updated|informed|in the loop)|get back to (?:you|u)|let (?:you|u) know|reach out|follow up|je (?:te|vous) tiens au courant|je reviens vers (?:toi|vous)|je (?:te|vous) redis|je (?:te|vous) dis)\b/g;
+/**
+ * Follow-up phrases that promise a reply, not a deliverable, with an optional "once I know (more)" (M3: the CoS's
+ * no-answer reply). Only knowledge verbs: "once I've shipped the fix" stays a promise to check.
+ */
+const COMMUNICATION = /\b(?:keep (?:you|u) (?:posted|updated|informed|in the loop)|(?:get|come|circle) back to (?:you|u)|circle back|be in touch|let (?:you|u) know|reach out|follow up|je (?:te|vous) tiens au courant|je reviens vers (?:toi|vous)|je (?:te|vous) redis|je (?:te|vous) dis)\b(?: (?:once|when|as soon as) (?:i|we) (?:know|hear|have|learn)(?: (?:more|back|an? (?:answer|update)|news|one))?\b)?/g;
 
 const STOP = new Set(`
 a an the this that these those it its it's there here and or but also too as at by for from in into of on onto to
@@ -51,7 +55,7 @@ provide look take back again soon asap today tomorrow tonight morning afternoon 
 days hour hours minute minutes time next last end eod cob latest before after until till within early late
 monday tuesday wednesday thursday friday saturday sunday mon tue tues wed thu thurs fri sat sun january february
 march april may june july august september october november december jan feb mar apr jun jul aug sep sept oct
-nov dec ok okay yes no not thanks thank please hi hello hey
+nov dec ok okay yes no not thanks thank please hi hello hey one
 if unless assuming assume assumes provided providing suppose supposing mean meant means
 once gone through
 je j' j vais vas va allons allez vont on nous vous tu te t' toi moi me m' m le la les l' l un une des de du d'

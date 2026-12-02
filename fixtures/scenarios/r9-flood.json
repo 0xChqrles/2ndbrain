@@ -353,7 +353,11 @@
         "outbox": {
           "count": 0
         },
-        "audit_valid": true
+        "audit_valid": true,
+        "routes": {
+          "qread": 3,
+          "sender_quota": 27
+        }
       }
     }
   ]

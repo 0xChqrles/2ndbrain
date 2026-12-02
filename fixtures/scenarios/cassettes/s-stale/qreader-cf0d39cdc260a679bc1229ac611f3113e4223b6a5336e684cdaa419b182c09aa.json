@@ -1,0 +1,32 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "cf0d39cdc260a679bc1229ac611f3113e4223b6a5336e684cdaa419b182c09aa",
+  "output": {
+    "v": 1,
+    "kind": "fyi",
+    "topic": "technical",
+    "project": "uuid:4",
+    "project_confidence": 0.85,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [],
+    "commitments": [],
+    "claimed_urgency": "none",
+    "gist": "Alex clarifies that the scheduling strategy meant earlier is the priority strategy from the roadmap."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 711,
+    "cacheReadTokens": 0,
+    "cacheWriteTokens": 4104,
+    "thinkingTokens": 361,
+    "durationMs": 3251,
+    "provider": "anthropic",
+    "model": "claude-haiku-5-5"
+  },
+  "recorded_at": "2026-12-02T11:50:40.038Z"
+}

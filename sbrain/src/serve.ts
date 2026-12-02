@@ -41,6 +41,7 @@ import type { LeadEngine, LeadResult } from './harness/lead.js';
 import { removeCheckouts } from './harness/repo.js';
 import { createMeteringProxy } from './llmproxy/proxy.js';
 import { pgMeterStore } from './llmproxy/store.js';
+import { parseShedPolicy, type ShedPolicy } from './llmproxy/usage.js';
 import type { Notifier } from './orch/ports.js';
 import { requeueOrphanedJobs } from './orch/jobs.js';
 import { startOrch, type StartOrchOptions } from './orch/start.js';
@@ -60,7 +61,7 @@ export interface ServeOptions {
   stepEngine: StepEngine;
   /** The Lead engine (live: claude-cli in docker; CI: fixture). */
   leadEngine: LeadEngine;
-  proxy: { host: string; port: number; googleApiKey?: string | null; upstream?: URL };
+  proxy: { host: string; port: number; googleApiKey?: string | null; upstream?: URL; shed?: ShedPolicy };
   mcp: { host: string; port: number };
   /** Without it no card is delivered (they stay pending; `sbrain trace` shows them). */
   telegram?: { api: TelegramApi; ownerId: number; ownerChatId: number; pollTimeoutSec?: number } | null;
@@ -176,7 +177,7 @@ export async function startServe(o: ServeOptions): Promise<Served> {
   };
   try {
     const proxy = createMeteringProxy({ store: pgMeterStore(sql, { haltSentinel: o.haltSentinel, now: clock.now }), log, haltSentinel: o.haltSentinel,
-      ...(o.proxy.upstream ? { upstream: o.proxy.upstream } : {}),
+      ...(o.proxy.upstream ? { upstream: o.proxy.upstream } : {}), ...(o.proxy.shed ? { shed: o.proxy.shed } : {}),
       ...(o.proxy.googleApiKey ? { google: { apiKey: o.proxy.googleApiKey } } : {}) });
     servers.push(proxy);
     const proxyPort = await listen(proxy, o.proxy.host, o.proxy.port);
@@ -293,6 +294,11 @@ export const main: EntryMain = async (argv) => {
     telegram = { api: telegramBotApi({ token: botToken }), ownerId, ownerChatId };
   }
 
+  const shed = parseShedPolicy(env['SBRAIN_PLAN_SHED']);
+  if (shed === null) {
+    log.error('SBRAIN_PLAN_SHED must look like event=0.95,owner=0.95');
+    return 78;
+  }
   const haltSentinel = haltSentinelPath(env);
   mkdirSync(cfg.dataDir, { recursive: true });
   const sql = createPool({ url: await readCredential('db-url', cfg, env), role: 'sbrain_serve', max: 10 });
@@ -303,7 +309,7 @@ export const main: EntryMain = async (argv) => {
       leadEngine: { kind: 'claude-cli', proxyUrl, oauthToken,
         isolation: { kind: 'docker', image: env['SBRAIN_AGENT_IMAGE'] ?? 'sbrain-agent:dev',
           ...(env['SBRAIN_DOCKER_HOST_GATEWAY'] === '1' ? { addHostGateway: true } : {}) } },
-      proxy: { ...addr.proxy, googleApiKey: await geminiKey(env) },
+      proxy: { ...addr.proxy, googleApiKey: await geminiKey(env), shed },
       mcp: addr.mcp,
       telegram,
     });

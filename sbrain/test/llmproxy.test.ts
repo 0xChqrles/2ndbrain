@@ -7,7 +7,7 @@ import { gzipSync } from 'node:zlib';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createMeteringProxy, type MeterStore, type Scope, type Settlement } from '../src/llmproxy/proxy.js';
 import { pgMeterStore } from '../src/llmproxy/store.js';
-import { googleWeightedTokens, mergeUsage, parsePlanHeaders, readGoogleUsage, readUsage, shedReason, SseUsageParser, weightedTokens, type PlanWindow } from '../src/llmproxy/usage.js';
+import { googleWeightedTokens, mergeUsage, parsePlanHeaders, readGoogleUsage, readUsage, parseShedPolicy, shedReason, SseUsageParser, weightedTokens, type PlanWindow } from '../src/llmproxy/usage.js';
 import { m0Registry } from '../src/gate/actions.js';
 import { openSession } from '../src/gate/gateway.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
@@ -59,9 +59,15 @@ describe('usage helpers', () => {
       { window: 'overall', status: 'allowed', utilization: null, resetsAt: new Date(1796594400_000), representative: false },
     ]);
     const at = (u: number): PlanWindow[] => [{ window: '5h', status: 'allowed', utilization: u, resetsAt: null, representative: true }];
-    expect(shedReason('event', at(0.79))).toBeNull();
-    expect(shedReason('event', at(0.8))).toBe('plan_5h_80pct');
+    expect(shedReason('event', at(0.94))).toBeNull(); // D-207: no separate 80% limit for event-driven work (D-207)
+    expect(shedReason('event', at(0.95))).toBe('plan_5h_95pct');
+    expect(shedReason('event', at(0.79), { event: 0.8, owner: 0.95 })).toBeNull();
+    expect(shedReason('event', at(0.8), { event: 0.8, owner: 0.95 })).toBe('plan_5h_80pct');
     expect(shedReason('owner', at(0.9))).toBeNull();
+    expect(parseShedPolicy('event=0.8')).toEqual({ event: 0.8, owner: 0.95 });
+    expect(parseShedPolicy('owner=1,event=0.5')).toEqual({ event: 0.5, owner: 1 });
+    expect(parseShedPolicy('event=80%')).toBeNull();
+    expect(parseShedPolicy(undefined)).toEqual({ event: 0.95, owner: 0.95 });
     expect(shedReason('owner', [{ window: 'overall', status: 'rejected', utilization: null, resetsAt: null, representative: false }])).toBe('plan_overall_rejected');
   });
 });
@@ -158,7 +164,7 @@ describe('metering proxy', () => {
     const shed = await post(port, '/v1/messages', { ...auth, 'x-sbrain-session': 'k-owner' });
     expect(shed.status).toBe(200); // owner-triggered work continues at 85%
     store.scopes.set('k-event2', { sessionId: 's-event2', priority: 'event', budgetTokens: 10_000 });
-    store.plan = [{ window: '5h', status: 'allowed', utilization: 0.85, resetsAt: null, representative: true }];
+    store.plan = [{ window: '5h', status: 'allowed', utilization: 0.96, resetsAt: null, representative: true }];
     const shedEvent = await post(port, '/v1/messages', { ...auth, 'x-sbrain-session': 'k-event2' });
     expect(shedEvent.status).toBe(402);
     expect(JSON.parse(shedEvent.body.toString()).error.type).toBe('sbrain_plan_shed');

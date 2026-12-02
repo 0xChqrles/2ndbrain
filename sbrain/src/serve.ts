@@ -175,7 +175,7 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     await unlock();
   };
   try {
-    const proxy = createMeteringProxy({ store: pgMeterStore(sql, { haltSentinel: o.haltSentinel }), log, haltSentinel: o.haltSentinel,
+    const proxy = createMeteringProxy({ store: pgMeterStore(sql, { haltSentinel: o.haltSentinel, now: clock.now }), log, haltSentinel: o.haltSentinel,
       ...(o.proxy.upstream ? { upstream: o.proxy.upstream } : {}),
       ...(o.proxy.googleApiKey ? { google: { apiKey: o.proxy.googleApiKey } } : {}) });
     servers.push(proxy);

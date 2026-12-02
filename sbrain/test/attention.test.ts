@@ -15,6 +15,7 @@ import { gateRegistry } from '../src/gate/actions.js';
 import { consultRequest, submitConsultReply } from '../src/gate/consult.js';
 import { closeSession, openSession, type GateDeps } from '../src/gate/gateway.js';
 import { setOwnerSetting } from '../src/gate/settings.js';
+import { isLoosening, runSettings } from '../src/cli/settings.js';
 import { drainJobs } from '../src/orch/jobs.js';
 import { deliverDue, notify, type NotifierDeps } from '../src/orch/notifier.js';
 import type { CosCaseInput } from '../src/orch/ports.js';
@@ -154,6 +155,27 @@ describe.skipIf(!TEST_DB_URL)('attention (live database)', () => {
     const [row] = await db.sql<{ deliver_at: Date; reason: string }[]>`SELECT deliver_at, reason FROM notifications WHERE dedup_key = 'quiet-a'`;
     expect(row).toEqual({ deliver_at: new Date('2026-12-02T07:00:00Z'), reason: 'held:off (quiet_hours)' });
     expect(await plain('quiet-crit', { tier: 'interrupt', systemCritical: true })).toMatchObject({ tier: 'interrupt', delivery: 'now', delivered: true });
+  });
+
+  it('sbrain settings: validated, audited; a loosening is recorded as one; Telegram can\'t loosen', async () => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const run = (...a: string[]) => runSettings(a, db.sql, 'Europe/Paris', (l) => out.push(l), (l) => err.push(l));
+    expect(await run('set', 'telegram_allowed_domains', '["work"]')).toBe(64); // a security key is not an attention setting
+    expect(await run('set', 'decision_windows', '["9:30"]')).toBe(64);
+    expect(err.at(-1)).toMatch(/"HH:MM"/);
+    expect(await run('set', 'interrupt_senders', '["alex"]')).toBe(0);
+    expect(out.at(-1)).toBe('interrupt_senders: [] → ["alex"]');
+    const [a] = await db.sql<{ event: string; payload: { channel: string } }[]>`
+      SELECT event, payload FROM audit_log WHERE event LIKE 'owner_settings.%' ORDER BY seq DESC LIMIT 1`;
+    expect(a).toMatchObject({ event: 'owner_settings.loosen', payload: { channel: 'cli' } });
+    expect(await setOwnerSetting(db.sql, { key: 'interrupt_senders', value: ['alex', 'sam'], actor: 'owner:telegram', channel: 'telegram',
+      change: 'loosen' })).toEqual({ ok: false, reason: 'loosening_needs_cli' });
+    expect(isLoosening('interrupt_senders', ['alex'], ['alex'])).toBe(false);
+    expect(isLoosening('interrupt_cap', 3, 2)).toBe(false);
+    expect(isLoosening('interrupt_cap', 3, 4)).toBe(true);
+    expect(await run('show')).toBe(0);
+    expect(out.at(-1)).toMatch(/^effective mode now: /);
   });
 
   it('notify is idempotent per key: a re-run returns the row and sends nothing twice', async () => {

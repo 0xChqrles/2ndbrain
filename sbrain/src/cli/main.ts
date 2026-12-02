@@ -40,6 +40,8 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
            memory list|show|search|confirm|reject|l0   the claim memory (M2): list current claims, show one with its
                             evidence and history, search like an agent, confirm or reject as the owner (a directive
                             confirmed here takes effect at once), list the directives in standing context (L0)
+           settings show | set <key> <json>   the owner's attention settings (M3, D-187): windows, quiet hours,
+                            interrupt and after-hours senders, caps, sender quota; loosening is made here, not in Telegram
            dev up|run|env   the local dev loop: Postgres in Docker, migrate, seed, serve (sbrain dev help)
            attach pl:<project> [--mode <m>] [--remote-control [name]] [--quick] [--keep]   an interactive Claude
                             Code session with the project's Lead in its container (read-only checkout, the gate's
@@ -71,6 +73,8 @@ export const main: EntryMain = async (argv) => {
     }
     case 'memory':
       return runMemoryCommand(argv.slice(1));
+    case 'settings':
+      return runSettingsCommand(argv.slice(1));
     case 'lead': {
       if (argv[1] !== 'login') { process.stderr.write('usage: sbrain lead login\n'); return 64; }
       const { runLeadLogin } = await import('./attach.js');
@@ -144,6 +148,20 @@ async function runMemoryCommand(argv: readonly string[]): Promise<number> {
   try {
     return await runMemory(argv, sql, { registry: gateRegistry(), timeZone: 'UTC' }, (line) => process.stdout.write(`${line}\n`),
       process.env['SBRAIN_DOMAIN'] ? { domain: process.env['SBRAIN_DOMAIN'] } : {});
+  } finally {
+    await sql.end();
+  }
+}
+
+async function runSettingsCommand(argv: readonly string[]): Promise<number> {
+  const { loadInstanceConfig, readCredential } = await import('../core/config.js');
+  const { createPool } = await import('../core/db.js');
+  const { runSettings } = await import('./settings.js');
+  const cfg = loadInstanceConfig();
+  const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_gate', max: 2 });
+  try {
+    return await runSettings(argv, sql, process.env['SBRAIN_TIME_ZONE'] ?? 'UTC', (l) => process.stdout.write(`${l}\n`),
+      (l) => process.stderr.write(`${l}\n`));
   } finally {
     await sql.end();
   }

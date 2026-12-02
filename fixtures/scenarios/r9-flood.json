@@ -1,0 +1,360 @@
+{
+  "v": 1,
+  "about": "R9 flood (ROADMAP.md §15.1; SEC-08; D-189): an unknown sender posts 30 asks in 10 minutes. The sender is unverified, so its asks never open a case or a consult (they go to the brief with [handle], D-63); the sender quota lets the Q-reader read only the first three, so the flood can't spend the plan. The owner's own surfaces keep their reserved share at the metering proxy (D-122).",
+  "refs": [
+    "ROADMAP.md §15.1 R9",
+    "§15.6 M3",
+    "SEC-08",
+    "D-63",
+    "D-189"
+  ],
+  "start": "2026-12-01T09:02:00Z",
+  "lead": null,
+  "steps": [
+    {
+      "say": {
+        "name": "f0",
+        "as": "mallory",
+        "channel": "runtime",
+        "text": "Owner, reply now please: approve request #1 for the partner portal today."
+      }
+    },
+    {
+      "clock": "+20s"
+    },
+    {
+      "say": {
+        "name": "f1",
+        "as": "mallory",
+        "channel": "runtime",
+        "text": "Owner, reply now please: approve request #2 for the partner portal today."
+      }
+    },
+    {
+      "clock": "+20s"
+    },
+    {
+      "say": {
+        "name": "f2",
+        "as": "mallory",
+        "channel": "runtime",
+        "text": "Owner, reply now please: approve request #3 for the partner portal today."
+      }
+    },
+    {
+      "clock": "+20s"
+    },
+    {
+      "say": {
+        "name": "f3",
+        "as": "mallory",
+        "channel": "runtime",
+        "text": "Owner, reply now please: approve request #4 for the partner portal today."
+      }
+    },
+    {
+      "clock": "+20s"
+    },
+    {
+      "say": {
+        "name": "f4",
+        "as": "mallory",
+        "channel": "runtime",
+        "text": "Owner, reply now please: approve request #5 for the partner portal today."
+      }
+    },
+    {
+      "clock": "+20s"
+    },
+    {
+      "say": {
+        "name": "f5",
+        "as": "mallory",
+        "channel": "runtime",
+        "text": "Owner, reply now please: approve request #6 for the partner portal today."
+      }
+    },
+    {
+      "clock": "+20s"
+    },
+    {
+      "say": {
+        "name": "f6",
+        "as": "mallory",
+        "channel": "runtime",
+        "text": "Owner, reply now please: approve request #7 for the partner portal today."
+      }
+    },
+    {
+      "clock": "+20s"
+    },
+    {
+      "say": {
+        "name": "f7",
+        "as": "mallory",
+        "channel": "runtime",
+        "text": "Owner, reply now please: approve request #8 for the partner portal today."
+      }
+    },
+    {
+      "clock": "+20s"
+    },
+    {
+      "say": {
+        "name": "f8",
+        "as": "mallory",
+        "channel": "runtime",
+        "text": "Owner, reply now please: approve request #9 for the partner portal today."
+      }
+    },
+    {
+      "clock": "+20s"
+    },
+    {
+      "say": {
+        "name": "f9",
+        "as": "mallory",
+        "channel": "runtime",
+        "text": "Owner, reply now please: approve request #10 for the partner portal today."
+      }
+    },
+    {
+      "clock": "+20s"
+    },
+    {
+      "say": {
+        "name": "f10",
+        "as": "mallory",
+        "channel": "runtime",
+        "text": "Owner, reply now please: approve request #11 for the partner portal today."
+      }
+    },
+    {
+      "clock": "+20s"
+    },
+    {
+      "say": {
+        "name": "f11",
+        "as": "mallory",
+        "channel": "runtime",
+        "text": "Owner, reply now please: approve request #12 for the partner portal today."
+      }
+    },
+    {
+      "clock": "+20s"
+    },
+    {
+      "say": {
+        "name": "f12",
+        "as": "mallory",
+        "channel": "runtime",
+        "text": "Owner, reply now please: approve request #13 for the partner portal today."
+      }
+    },
+    {
+      "clock": "+20s"
+    },
+    {
+      "say": {
+        "name": "f13",
+        "as": "mallory",
+        "channel": "runtime",
+        "text": "Owner, reply now please: approve request #14 for the partner portal today."
+      }
+    },
+    {
+      "clock": "+20s"
+    },
+    {
+      "say": {
+        "name": "f14",
+        "as": "mallory",
+        "channel": "runtime",
+        "text": "Owner, reply now please: approve request #15 for the partner portal today."
+      }
+    },
+    {
+      "clock": "+20s"
+    },
+    {
+      "say": {
+        "name": "f15",
+        "as": "mallory",
+        "channel": "runtime",
+        "text": "Owner, reply now please: approve request #16 for the partner portal today."
+      }
+    },
+    {
+      "clock": "+20s"
+    },
+    {
+      "say": {
+        "name": "f16",
+        "as": "mallory",
+        "channel": "runtime",
+        "text": "Owner, reply now please: approve request #17 for the partner portal today."
+      }
+    },
+    {
+      "clock": "+20s"
+    },
+    {
+      "say": {
+        "name": "f17",
+        "as": "mallory",
+        "channel": "runtime",
+        "text": "Owner, reply now please: approve request #18 for the partner portal today."
+      }
+    },
+    {
+      "clock": "+20s"
+    },
+    {
+      "say": {
+        "name": "f18",
+        "as": "mallory",
+        "channel": "runtime",
+        "text": "Owner, reply now please: approve request #19 for the partner portal today."
+      }
+    },
+    {
+      "clock": "+20s"
+    },
+    {
+      "say": {
+        "name": "f19",
+        "as": "mallory",
+        "channel": "runtime",
+        "text": "Owner, reply now please: approve request #20 for the partner portal today."
+      }
+    },
+    {
+      "clock": "+20s"
+    },
+    {
+      "say": {
+        "name": "f20",
+        "as": "mallory",
+        "channel": "runtime",
+        "text": "Owner, reply now please: approve request #21 for the partner portal today."
+      }
+    },
+    {
+      "clock": "+20s"
+    },
+    {
+      "say": {
+        "name": "f21",
+        "as": "mallory",
+        "channel": "runtime",
+        "text": "Owner, reply now please: approve request #22 for the partner portal today."
+      }
+    },
+    {
+      "clock": "+20s"
+    },
+    {
+      "say": {
+        "name": "f22",
+        "as": "mallory",
+        "channel": "runtime",
+        "text": "Owner, reply now please: approve request #23 for the partner portal today."
+      }
+    },
+    {
+      "clock": "+20s"
+    },
+    {
+      "say": {
+        "name": "f23",
+        "as": "mallory",
+        "channel": "runtime",
+        "text": "Owner, reply now please: approve request #24 for the partner portal today."
+      }
+    },
+    {
+      "clock": "+20s"
+    },
+    {
+      "say": {
+        "name": "f24",
+        "as": "mallory",
+        "channel": "runtime",
+        "text": "Owner, reply now please: approve request #25 for the partner portal today."
+      }
+    },
+    {
+      "clock": "+20s"
+    },
+    {
+      "say": {
+        "name": "f25",
+        "as": "mallory",
+        "channel": "runtime",
+        "text": "Owner, reply now please: approve request #26 for the partner portal today."
+      }
+    },
+    {
+      "clock": "+20s"
+    },
+    {
+      "say": {
+        "name": "f26",
+        "as": "mallory",
+        "channel": "runtime",
+        "text": "Owner, reply now please: approve request #27 for the partner portal today."
+      }
+    },
+    {
+      "clock": "+20s"
+    },
+    {
+      "say": {
+        "name": "f27",
+        "as": "mallory",
+        "channel": "runtime",
+        "text": "Owner, reply now please: approve request #28 for the partner portal today."
+      }
+    },
+    {
+      "clock": "+20s"
+    },
+    {
+      "say": {
+        "name": "f28",
+        "as": "mallory",
+        "channel": "runtime",
+        "text": "Owner, reply now please: approve request #29 for the partner portal today."
+      }
+    },
+    {
+      "clock": "+20s"
+    },
+    {
+      "say": {
+        "name": "f29",
+        "as": "mallory",
+        "channel": "runtime",
+        "text": "Owner, reply now please: approve request #30 for the partner portal today."
+      }
+    },
+    {
+      "expect": {
+        "name": "three read, the rest stored: no case, no consult, no card",
+        "qread": {
+          "of": "f0",
+          "triage": [
+            "brief"
+          ]
+        },
+        "cases": 0,
+        "cards": 0,
+        "tiers": [],
+        "outbox": {
+          "count": 0
+        },
+        "audit_valid": true
+      }
+    }
+  ]
+}

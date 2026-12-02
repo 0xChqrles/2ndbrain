@@ -95,6 +95,26 @@ An active `sbrain attach` or `sbrain chat` session sets an implicit `deep` for a
 
 - **Interrupt budget:** 3 a day. Beyond that, the item is downgraded to the decision queue with an `interrupt cap hit` badge, and the brief counts these [graft:security §9.3, intelligence §9].
 - **Feedback is one tap on every card:** 👍/👎, `Not needed`, `should have been: [later] [not at all] [sooner]`. It feeds `feedback`, then precedents (P1), then the triage eval.
+**As built for M3 (D-184 to D-189; `sbrain/src/orch/notifier.ts`, migration 0007).**
+- `decide(item, ownerState, now)` is the pure policy above, property-tested (`sbrain/test/notifier.property.test.ts`). Every bot message is a `notifications` row that carries:
+  - the suggested and final tier, a `delivery` (`now`, `window`, `held`, `collapsed`, `brief`, `log`), `deliver_at`, the reason and the badges;
+  - one row per proposal, recap, claim or dedup key, so a re-run never sends twice.
+- **Due tick.** Every outbox pass (1 s), rows whose time came are decided again (a focus extended keeps holding; a respond_by can now break through) and handed to the cockpit:
+  - two or more released from one hold arrive behind one stack line ("4 items held during focus");
+  - the per-window cap's overflow becomes one line ("2 more decision cards this window, from Alex (1), Bob (1)");
+  - a row whose card died first becomes `log`.
+- **Modes.** The effective mode is chosen in this order:
+  1. an explicit `off`, or the static off schedule (`quiet_hours`, `{start, end, weekends}`; the synthetic world uses 19:00–08:00 plus weekends);
+  2. a `/focus` block (the `mode` setting with an end);
+  3. an owner conversation in progress (an open owner session from the CLI or the cockpit: implicit `deep`, decided again every minute);
+  4. `normal`.
+
+  `meeting` waits for Calendar (P1).
+- **Interrupts.** The suggested tier is `interrupt` when the resolved deadline is under 4 h away or the Q-reader read the ask as urgent. The rule alone grants it, on structured facts only. The cap counts interrupts pushed in the owner-local day.
+- **Owner-initiated items skip windows and holds** (D-185): the recap and own-tap cards of a conversation the owner just ended, and the stack and collapse lines.
+- **Telegram commands** (D-187): `/focus 2h | 90m | until 15:30 | off`, `/quiet 19:00-08:00 [weekends] | off`, `/windows 09:30,13:30,17:30`, `/vip remove <handle>`, and `/status` showing the mode and the held and waiting counts. Each one goes through the gate's `setOwnerSetting`, which checks the allowlist and audits the old and new values. Adding an interrupt or after-hours sender, or raising a cap, is a loosening and is CLI-only in M3 (`sbrain settings`).
+- **Feedback** is a second row of callback buttons on every action card and alert (👍 👎 Later · Not at all · Sooner; plain alerts also get Not needed). Each tap records a `notification_feedback` row and decides nothing.
+
 - **Learned rules (P1).** When a precedent pattern is stable (for example "dependabot PRs → always silent"), the CoS proposes a `notify_rules` row. The owner confirms it in its own explicit card, not in a batch, and from then on the rule runs deterministically with no LLM [graft:intelligence §4.8].
 
 ### 11.4 Owner-tunable attention settings (no signed commits) — D-30

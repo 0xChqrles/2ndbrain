@@ -74,6 +74,33 @@ describe('writer matrix', () => {
     expect([..."claim_insert('gate:agent', x)".matchAll(CALL_RE)].map((m) => m[1])).toEqual(['gate:agent']);
   });
 
+  it('claim_correct is called only by the gate, and only as gate:owner (M4, D-211)', () => {
+    const name = (f: string): string => rel(SRC, [f])[0] ?? f;
+    const offenders = listSourceFiles(SRC).flatMap((f) => [...readFileSync(f, 'utf8').matchAll(/claim_correct\(\s*'([a-z]+:[a-z]+)'/g)]
+      .filter((m) => m[1] !== 'gate:owner' || !name(f).startsWith('gate/'))
+      .map((m) => `${name(f)} uses claim_correct as ${m[1]}`));
+    expect(offenders).toEqual([]);
+  });
+
+  it('the memory operations have one caller each, and no module raises the claim or import flags (M4, D-210, D-212)', () => {
+    const name = (f: string): string => rel(SRC, [f])[0] ?? f;
+    // The SQL paths that write memory outside claim_insert / claim_transition / claim_correct.
+    const ONLY: Readonly<Record<string, string>> = {
+      memory_forget: 'gate/forget.ts', memory_import_open: 'gate/portability.ts', memory_import_rows: 'gate/portability.ts',
+      memory_import_close: 'gate/portability.ts',
+    };
+    const offenders: string[] = [];
+    for (const f of listSourceFiles(SRC)) {
+      const src = readFileSync(f, 'utf8');
+      for (const [fn, owner] of Object.entries(ONLY)) {
+        if (new RegExp(String.raw`\b${fn}\s*\(`).test(src) && name(f) !== owner) offenders.push(`${name(f)} calls ${fn}`);
+      }
+      // The write guard and the import path trust these transaction-local settings; only migrations may set them.
+      if (/sbrain\.(?:claims_fn|import)\b/.test(src)) offenders.push(`${name(f)} names a memory write flag`);
+    }
+    expect(offenders).toEqual([]);
+  });
+
   it('read-only commands write no table at all', () => {
     // `sbrain trace` (src/cli/trace.ts) only reads; it also runs in a read-only transaction (test/trace.test.ts).
     const ANY_WRITE = /\b(?:INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|TRUNCATE|MERGE\s+INTO|COPY\s+\w+\s+FROM|ALTER\s+TABLE|CREATE\s+TABLE|DROP\s+TABLE)\b/i;

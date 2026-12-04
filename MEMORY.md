@@ -263,6 +263,37 @@ The erased-resurrection eval scans every store in this table.
   - a nightly read-only Markdown projection `knowledge/generated/`;
   - embeddings tagged `model@revision` and disposable.
 
+**As built (M4, issue #34, migration `0011_memory_ops.sql`, D-210 to D-214).** Of this section, D-113 keeps correction,
+deletion and export. The retention matrix, TTL jobs, the key hierarchy and DEKs, encrypted bundles and the
+knowledge-repo rewrite are superseded.
+- **Correction** (D-211): `sbrain memory correct <id> <new text>` → `claim_correct('gate:owner', …)`. The new claim
+  continues the lineage: `confirmed`, origin `owner`, clean chain, the owner action's id, `attrs.corrects` = the old id,
+  the same world time, no evidence carried. The old claim becomes `superseded`, and a commitments row follows the new
+  claim. The correction count is the view `claim_lineage_corrections`, so no column is stored. A corrected directive
+  enters L0 at once (a CLI action). The `session_reads` regression case is not built (no `session_reads`, D-113).
+- **`sbrain forget event|claim|source|person <id> [--confirm]`** (D-212, D-213). Without `--confirm` it prints the scope
+  (`forget_scope`). With it, one gate transaction:
+  1. every live card in scope is invalidated through the gate (an executed one keeps its approval and hashes);
+  2. `memory_forget` hard-deletes the raw rows, events and stage records (attachments cascade, unreferenced blobs are
+     deleted);
+  3. it retracts the lineages whose latest version stood only on an erased event and wipes the text of every version;
+  4. it wipes the derived text, found **through foreign keys instead of a `content_refs` index**: the events' cases →
+     proposals, actions, executions, `sim_outbox`, `content_specs`, consult `agent_messages`, `runs.output`,
+     notifications and commitments;
+  5. briefs and recap cards, which keep no per-line provenance, lose the lines that show an erased text;
+  6. the cases are closed and their sessions revoked.
+
+  *person* also wipes the entity's name and aliases and the claims about them. *source* covers every raw row and
+  revokes the source. The audit log is never rewritten (ids and hashes only) and gains one `memory.forget` row.
+  Delivered Telegram messages are residue: they are counted and named, not deleted.
+- **Portability** (D-210): `sbrain export --jsonl` writes a canonical, deterministic JSON-lines file: claims (every
+  version), evidence, transitions, commitments, entities, and the events, messages, sessions and agents they cite.
+  `sbrain import --jsonl` loads it into an empty database only, ids and times preserved. CI checks that export →
+  import → export is byte-identical and that the claim graph is the same.
+- **Tests:** `test/memory.ops.test.ts` covers the round trip and correction. `test/forget.test.ts` covers erasure:
+  after the real pipeline carried a marker into every store and the message is forgotten, the marker is in no text,
+  jsonb, array or tsvector column of any table (§8.9 "erased resurrection", database scope).
+
 ### 8.9 Memory evals (first-class)
 
 | Suite | Metric | Gate |

@@ -107,6 +107,10 @@ describe.skipIf(!TEST_DB_URL)('the four alerts', () => {
     await db.sql`UPDATE system_flags SET updated_by = 'budget' WHERE key = 'halt'`;
     keys = (await evaluateAlerts(db.sql, now)).map((c) => `${c.alert}:${c.key}`);
     expect(keys).toContain('3:halt:system');
+    // The reconciler recording the owner's own sentinel (halted while the DB was down, D-216) is not alert 3.
+    await db.sql`UPDATE system_flags SET updated_by = 'system:halt-sentinel' WHERE key = 'halt'`;
+    keys = (await evaluateAlerts(db.sql, now)).map((c) => `${c.alert}:${c.key}`);
+    expect(keys).not.toContain('3:halt:system');
     await clearHalt(db.sql, { actor: 'owner:cli', reason: null });
   });
 

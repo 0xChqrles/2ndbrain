@@ -77,10 +77,11 @@ export async function evaluateAlerts(sql: Sql, now: Date): Promise<AlertConditio
       why: 'new messages from this source are not coming in', recommend: 'journalctl -u sbrain; sbrain revoke source if intended' });
   }
 
-  // 3: a halt nobody on the owner side set, or a plan window that refuses system work.
+  // 3: a halt nobody on the owner side set, or a plan window that refuses system work. `system:halt-sentinel` is the
+  // reconciler writing the flag for a sentinel the owner wrote while the DB was down (D-216): the owner's own halt.
   const [halt] = await sql<{ level: string; by: string }[]>`
     SELECT coalesce(value->>'level', 'none') AS level, updated_by AS by FROM system_flags WHERE key = 'halt'`;
-  if (halt && halt.level !== 'none' && !halt.by.startsWith('owner:')) {
+  if (halt && halt.level !== 'none' && !halt.by.startsWith('owner:') && halt.by !== 'system:halt-sentinel') {
     out.push({ alert: 3, key: 'halt:system', what: `Halted by ${halt.by.slice(0, 40)}`, why: 'no action or model call runs',
       recommend: 'sbrain status; sbrain resume --confirm when safe' });
   }

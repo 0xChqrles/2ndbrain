@@ -1,8 +1,8 @@
 # Status
 
-_Last updated: 2026-12-02_
+_Last updated: 2026-12-04_
 
-## Phase: M0, M1, M2 and M3 built → next: M4 ops (MVP done)
+## Phase: M0–M4 built (MVP) → owner steps for the real VPS, then P1
 
 ### Done
 
@@ -128,6 +128,36 @@ end state, 7 bugs fixed (#73). Slack live delivery confirmed for DMs; the Telegr
 - **Fixed along the way:** three clock bugs made tests fail once the real date passed the fixtures' dates. Claim session expiry, boot reconcile and the proxy's session check now use the gate's clock. Separately, the commitment lexicon now accepts the CoS's no-answer reply (D-208).
 - **Needs the owner (no code):** publish the cockpit on the tailnet (`tailscale serve --bg 8792`), pair the phone, add it to the home screen and allow notifications (README "Web cockpit").
 
+**Done (M4, ops; D-210 to D-236; GitHub milestone #5):**
+- **Deploy** (#33, #36; `deploy/README.md`):
+  - one `sbrain.service`, plus timers for backup, the restore test, the heartbeat and the nightly run;
+  - secrets as root:sbrain files;
+  - `deploy/provision.sh` (idempotent; PGDG Postgres 18, Docker, pinned Node and restic, database role, units, the `sudo sbrain` wrapper) and `deploy/deploy.sh` (build, CLI and agent-image pins, migrate, restart, selftest);
+  - `sbrain status`, `selftest`, `heartbeat` and `ops arm`.
+- **Alerts** (#36): the four alerts from serve's monitor, each opened once and resolved when it clears. 3 and 4 interrupt; 1 and 2 go to the brief. Also a daily audit-chain verification and the dead-man table.
+- **Backups** (#35): `sbrain backup` runs `pg_dump` plus one restic snapshot off-box. `sbrain restore-test` restores into a scratch database and checks the hash, the migration, the counts, the chain anchored at the backup's head, the exactly-once invariants and the forward migration. Real pg_dump, restic and pg_restore run in CI.
+- **Memory** (#34):
+  - `sbrain export --jsonl` / `import`, with a byte-identical round trip in CI;
+  - `sbrain memory correct`;
+  - `sbrain forget event|claim|source|person --confirm`: a planted marker is gone from every column of every table afterwards.
+- **Halt drill, crash points, nightly** (#37):
+  - the S-halt drill runs with the DB stopped and with serve SIGSTOPped. It found two holes, both fixed: approvals from a halt issued with the DB down could run after resume (D-216), and the proxy read the DB before checking the halt (D-217);
+  - 56 crash scenarios (32 points, seeded sample, `SBRAIN_CRASH_SEED`), 62/62 green;
+  - `sbrain nightly` runs main-flow on live models under a 150k-token ceiling.
+- **Evals** (§15.4 item 7): `sbrain eval triage|extraction` (40 + 60 items) on the real Q-reader and tier path. It found a forwarded "URGENT" that could interrupt (D-224, fixed).
+- **On a stand-in VPS** (D-236): an OrbStack Debian 13 arm64 machine with systemd ran:
+  - provisioning, twice;
+  - serve under systemd;
+  - the backup and restore-test units;
+  - the halt drill (CLI halt in 65–85 ms);
+  - Postgres-restart recovery, which found the lost-lock bug, fixed in D-235;
+  - the contract test on Linux Docker, 13/13 (the VPS path of the Lead).
+- **Not done yet, both blocked on plan capacity:**
+  - **the live nightly run:** on the VM, Q-read succeeded and the CoS step was refused, because the subscription's 7-day window was at **99 %** (the 95 % shed, D-207);
+  - **the live eval numbers:** the cassettes aren't recorded, so CI runs those two suites as todo.
+
+  Both run after the window resets (**2026-12-06 22:00 UTC**), or earlier with the second subscription's token: `sudo sbrain nightly` and `scripts/dev run eval all --llm record`.
+
 **Run it:** `scripts/dev up`, `scripts/dev run sim say …`, `scripts/dev run trace <case>`, `scripts/dev run replay all`
 (README "Running it locally"). Real Slack/Telegram messages are stored and routed but cost no plan tokens until the
 Q-read domain list is widened (D-143).
@@ -166,7 +196,7 @@ Defaults apply until answered.
 | ~~Q1~~ | ~~Company policy~~ | **Answered → D-106** (supportive; mostly open source) |
 | ~~Q2~~ | ~~Telegram for personal content~~ | **Moot after D-113**: Telegram may carry everything; PWA cockpit from M3 |
 | ~~Q3~~ | ~~Plan-limit share for system-initiated work~~ | **Answered → D-207**: two subscriptions; system work may use a window up to 95%, like owner work |
-| Q4 | VPS provider/region | EU, Hetzner-class, 8 vCPU / 16 GB for MVP–P1, resized to 32 GB for P2 |
+| Q4 | VPS provider/region | EU, Hetzner-class, 8 vCPU / 16 GB for MVP–P1, resized to 32 GB for P2. **M4 is ready for it:** `sudo sh provision.sh`, then the five steps in `deploy/README.md` (secrets, settings, timers, first backup and `ops arm`), Tailscale and the firewall, and one live card approved from the phone there |
 | ~~Q5~~ | ~~P1 sources~~ | **Answered → D-114/D-117**: Slack (internal app, owner installs), Google Meet transcripts (owner enables transcription), Calendar, GitHub |
 | ~~Q6~~ | ~~Vertex for Gemini~~ | **Moot after D-113**: the plain Gemini API is fine |
 | Q7 | First real project for a Project Lead | Your most-discussed personal repo |

@@ -31,6 +31,19 @@ jobs:
         with:
           node-version-file: .nvmrc
       - run: corepack enable
+      # The backup → restore-test round trip (test/ops.test.ts) needs pg_dump/pg_restore of the server's major (18,
+      # from PGDG) and restic; without them those tests are skipped.
+      - name: PostgreSQL 18 client and restic
+        run: |
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client-18 restic >/dev/null
+          echo "SBRAIN_PG_DUMP=/usr/lib/postgresql/18/bin/pg_dump" >> "$GITHUB_ENV"
+          echo "SBRAIN_PG_RESTORE=/usr/lib/postgresql/18/bin/pg_restore" >> "$GITHUB_ENV"
+      - run: sh -n deploy/provision.sh && sh -n deploy/deploy.sh && sh -n deploy/bin/sbrain
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: pnpm typecheck
       - run: pnpm lint

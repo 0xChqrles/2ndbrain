@@ -1056,6 +1056,18 @@ CREATE TABLE system_checks (id bigserial PRIMARY KEY, kind text, ok boolean, det
   4. a backup or restore-test failure, or an audit-chain verification failure.
 
   An external dead-man heartbeat (`sbrain-heartbeat`, every 5 min, no payload) covers "the box is down" [graft:pragmatist §11.1].
+
+  **As built (M4, D-227, D-228, D-233).**
+  - `system_checks`, `cron_expectations` and `alerts` are migration 0013.
+  - Every scheduled job records each run (`src/ops/checks.ts`). A dead-man row is armed by its job's first run or by `sbrain ops arm`.
+  - serve's monitor (`src/ops/alerts.ts`) runs every minute on the wall clock and opens one `alerts` row per condition key:
+    1. failed jobs, told once per batch, or an overdue job;
+    2. a connector whose `_alive` stamp (every 60 s) is older than 2 min;
+    3. a halt set by an actor that is not `owner:*`, or a plan window that is refused or at ≥ 95 %;
+    4. a failed backup, restore test, selftest, nightly or daily audit verification.
+  - Each opening is one `system` notification: alerts 3 and 4 are system-critical interrupts, alerts 1 and 2 go to the brief. A row resolves when its condition clears.
+  - `sbrain status` is the one-screen view, and "serve running" means a backend holds serve's advisory lock. `sbrain heartbeat` pings `SBRAIN_HEARTBEAT_URL` only while serve is running.
+  - The weekly report and `sbrain spend` are not built yet.
 - **OpenTelemetry is off by default** (`OTEL_SDK_DISABLED=true` in every unit and image), because some dependencies auto-export prompts when OTLP variables are set [R:hermes verification]. Optional export to a Phoenix sidecar from P3, with prompt capture only for synthetic data and GenAI attribute names kept behind constants (semconv v0.1.0) [R:landscape].
 - **Supervision time is measured:** `sbrain` admin-command session time **plus Telegram interaction time** (the dwell between a card's delivery and the owner's tap, capped at 2 min per card), shown in the weekly report.
 
@@ -1258,6 +1270,44 @@ Evals run on every prompt, model or route change (cassette mode in CI) and weekl
   - Tailscale Serve (never Funnel) for the P3 cockpit [R:security].
 - **Git hardening:** mirrors are fetched with `core.hooksPath=/dev/null`, `core.fsmonitor=false`, `protocol.file.allow=never`, `transfer.fsckObjects=true`, and read-only snapshots are exported for containers. In the MVP the only mirror is our own synthetic repo, fetched by the gate; **from P1 (first third-party repo) fetching moves to `sbrain-git`** (own uid, git-host egress only, read-only credential), so no attacker-controlled packfile is parsed in the TCB (D-65). At each sync the secret scanner runs over the snapshot: matching files are excluded from `/repo` (or redacted), and the mount label gets the snapshot's maximum sensitivity (SEC-15).
 - **Host:** OS-only unattended security upgrades; nftables default-deny; disk encryption where the provider allows it [UNVERIFIED per provider].
+
+**As built (M4, D-226, D-229 to D-236; `deploy/README.md`).** After D-113 the deployment is:
+- one `sbrain.service` (`serve --connectors`, user `sbrain`, group `docker` for the Lead containers);
+- four oneshot timers: backup at 03:30, restore test plus selftest on Sundays, heartbeat every 5 min, nightly live run at 04:30;
+- `tmpfiles.d` for `/run/sbrain/halt`;
+- secrets as plain files in `/etc/sbrain/creds/` (root:sbrain 0640), read through `CREDENTIALS_DIRECTORY`. The sops and `systemd-creds` steps above are dropped.
+
+The proxy and the gate MCP endpoint bind the Docker bridge (172.17.0.1).
+
+`deploy/provision.sh` (idempotent; Debian 13 or Ubuntu 24.04) installs:
+- PGDG PostgreSQL 18 and pgvector, with the extensions also in `template1`;
+- Docker;
+- Node 24 and restic 0.19.1, both checked by SHA-256;
+- the `sbrain` user and the database role (`CREATEDB`, for the scratch databases);
+- the units and the `/usr/local/bin/sbrain` wrapper.
+
+It then runs `deploy/deploy.sh`, which follows the five steps above. It also pins the host Claude Code CLI and the agent image to `agent-image/claude`'s lockfile, and waits for serve's lock before running the selftest.
+
+Backups use restic alone, with no age layer:
+- the manifest (migration, audit head, row counts) is written first;
+- then `pg_dump -Fc`;
+- then one snapshot of the spool plus `files/`, `web/` and `cockpit/`;
+- 7/4/6 retention unless the target is append-only.
+
+The restore test (D-230) works on a scratch database:
+- it filters the dump's EXTENSION entries out of the restore list;
+- it checks the hash, the migration version, counts at least the manifest's, the chain anchored at the manifest head, the exactly-once invariants and the forward migration.
+
+The weekly "unreadable without the off-box key" check is dropped with the confidentiality items. serve exits 75 when a Postgres restart takes its advisory lock (D-235), and systemd restarts it through boot recovery.
+
+Verified on an OrbStack Debian 13 arm64 machine standing in for the VPS (D-236):
+- provisioning, run twice;
+- the units, the backup and the restore test;
+- the halt drill;
+- Postgres-restart recovery;
+- the contract test on Linux Docker (13/13).
+
+The real VPS (Q4), an x64 run, Tailscale and the firewall are left to the owner.
 
 ### 13.5 Success metrics (brief §12) — D-78
 

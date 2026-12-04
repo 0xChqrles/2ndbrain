@@ -455,11 +455,23 @@ async function openCosSession(deps: OrchDeps, c: CaseRow): Promise<string> {
 const H = 3_600_000;
 
 /**
- * Hands the card to the notifier (src/orch/notifier.ts, INTERFACE.md §11.3). The suggested tier is `interrupt` when
- * the resolved deadline is under 4 h away or the Q-reader read the ask as urgent; the policy grants it only by rule
- * (the sender is in interrupt_senders and the deadline is under 4 h away), so untrusted text never buys one (R3).
- * Otherwise the card waits for the next decision window, or a focus block's end, unless its respond_by needs it
- * sooner.
+ * The tier a proposal card suggests to the notifier: `interrupt` when the case's resolved deadline is under 4 h away
+ * or the Q-reader read the ask as `urgent`, else `decide`. A suggestion only: the policy (`decide` in notifier.ts)
+ * grants an interrupt by rule alone (the sender is in interrupt_senders and the deadline is under 4 h away).
+ * A message that forwards someone else's (the `forwarded` badge, D-66) always suggests `decide`: its text, and so its
+ * deadline, is not the sender's, so the sender's interrupt status must not lend it an interrupt (D-224; found by the
+ * triage eval). Pure, so the eval (src/cli/eval/) runs the same mapping (D-222).
+ */
+export function proposalTier(deadline: Date | null, urgent: boolean, now: Date, forwarded = false): 'interrupt' | 'decide' {
+  if (forwarded) return 'decide';
+  const soon = deadline !== null && deadline.getTime() - now.getTime() < 4 * H;
+  return soon || urgent ? 'interrupt' : 'decide';
+}
+
+/**
+ * Hands the card to the notifier (src/orch/notifier.ts, INTERFACE.md §11.3) with the tier `proposalTier` suggests,
+ * so untrusted text never buys an interrupt (R3). Otherwise the card waits for the next decision window, or a focus
+ * block's end, unless its respond_by needs it sooner.
  */
 export async function notifyStage(deps: OrchDeps, proposalId: string): Promise<void> {
   const { sql } = deps;
@@ -468,15 +480,16 @@ export async function notifyStage(deps: OrchDeps, proposalId: string): Promise<v
   if (!p) throw new PermanentJobError('proposal not found');
   if (p.status !== 'pending') return; // dead before it reached the owner (a newer message, a supersession)
   const [c] = p.case_id === null ? [] : await sql<{ sender_id: string | null; deadline: Date | null; respond_by: Date | null;
-    urgent: boolean }[]>`
+    urgent: boolean; forwarded: boolean }[]>`
     SELECT c.sender_id, c.deadline, c.respond_by,
            coalesce((SELECT s.result #>> '{output,claimed_urgency}' FROM event_stages s
-                     WHERE s.event_id = c.source_event AND s.stage = 'qread') = 'urgent', false) AS urgent
+                     WHERE s.event_id = c.source_event AND s.stage = 'qread') = 'urgent', false) AS urgent,
+           coalesce((SELECT s.result->'badges' @> '["forwarded"]'::jsonb FROM event_stages s
+                     WHERE s.event_id = c.source_event AND s.stage = 'normalize'), false) AS forwarded
     FROM cases c WHERE c.id = ${p.case_id}`;
-  const now = deps.now();
-  const soon = c?.deadline != null && c.deadline.getTime() - now.getTime() < 4 * H;
   crashPoint('orch.notify.after_insert'); // restart: notify finds the row (once per proposal) and delivers it if due
-  await notify(notifierDeps(deps), { kind: 'proposal', tier: soon || c?.urgent === true ? 'interrupt' : 'decide', proposalId,
+  await notify(notifierDeps(deps), { kind: 'proposal', proposalId,
+    tier: proposalTier(c?.deadline ?? null, c?.urgent === true, deps.now(), c?.forwarded === true),
     senderId: c?.sender_id ?? null, deadline: c?.deadline ?? null, respondBy: p.respond_by ?? c?.respond_by ?? null });
   crashPoint('orch.notify.after_deliver'); // restart: the re-run finds the row delivered and sends nothing
 }

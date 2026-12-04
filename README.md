@@ -76,7 +76,8 @@ The code targets **Node 24** (`.nvmrc`) and **pnpm 12** (pinned in `package.json
 corepack). Layout: `sbrain/` is the one binary (`sbrain <gate|llmproxy|orch|runner|cockpit|conn|…>`, source in
 `sbrain/src/<unit>/`, shared code in `sbrain/src/core/`, SQL in `sbrain/migrations/`); `agent-image/` is the
 in-container entry; `system/` holds deploy-owned agent, policy, mode and model config; `evals/`,
-`fixtures/synthetic/` and `deploy/systemd/` (drafts) complete it. See `DECISIONS.md` D-86.
+`fixtures/synthetic/` and `deploy/` (systemd units, `provision.sh`, `deploy.sh`; how to run it on a VPS is in
+`deploy/README.md`) complete it. See `DECISIONS.md` D-86.
 
 Run every check without installing Node 24 on the host:
 

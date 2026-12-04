@@ -1,0 +1,150 @@
+// `sbrain eval <triage|extraction|all> [--llm cassette|live|record|update] [--no-store] [--json <file>] [--verbose]`
+// (ARCHITECTURE.md §13.3; evals/README.md; D-221 to D-225): runs a suite's items through the real Q-reader step and
+// triage on a scratch database seeded with the synthetic world, scores them, prints the report and stores it in
+// `eval_runs` of the instance database (credential db-url). Exit 1 when a blocking gate fails.
+//
+// The scratch database `sbrain_eval_<hex>` is created on the server of SBRAIN_EVAL_DATABASE_URL (default: the db-url
+// credential), migrated and dropped afterwards; nothing of a run but its `eval_runs` row is kept. Live modes read
+// CLAUDE_CODE_OAUTH_TOKEN (dev: ~/.config/2ndbrain/dev.env, loaded into this process only and never printed).
+
+import { randomBytes } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+import postgres from 'postgres';
+import type { Logger } from '../core/log.js';
+import { SUITES, type Suite } from './eval/dataset.js';
+import type { EvalLlmMode, EvalResult } from './eval/suite.js';
+
+export const EVAL_USAGE = `usage: sbrain eval <triage|extraction|all> [--llm cassette|live|record|update] [--no-store] [--json <file>] [--verbose]
+  triage       40 items: tier accuracy on decide/brief/silent (gate ≥ 0.85) and false-P0 (gate = 0)
+  extraction   60 items: request/commitment P/R, implicit-ask recall; hallucinated quotes (gate = 0)
+  --llm        cassette (default, CI): evals/cassettes/<suite>/, a miss fails; live: live Q-reader, nothing recorded;
+               record: live, and the suite's cassettes are rewritten (spends plan tokens);
+               update: replay what exists and record only the misses
+  --no-store   don't write the eval_runs row (the instance database is then not needed)
+  --json       also write the full results (every item) to <file>
+  --verbose    list every item, not only the misses`;
+
+export interface EvalIo {
+  out: (line: string) => void;
+  err: (line: string) => void;
+  log: Logger;
+  env?: NodeJS.ProcessEnv;
+}
+
+export async function runEval(argv: readonly string[], io: EvalIo): Promise<number> {
+  const env = io.env ?? process.env;
+  let mode: EvalLlmMode = 'cassette';
+  let store = true;
+  let verbose = false;
+  let jsonFile: string | null = null;
+  const targets: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i] ?? '';
+    if (a === '--llm') {
+      const m = argv[++i];
+      if (m !== 'cassette' && m !== 'live' && m !== 'record' && m !== 'update') return usage(io, '--llm takes cassette, live, record or update');
+      mode = m;
+    } else if (a === '--no-store') store = false;
+    else if (a === '--verbose') verbose = true;
+    else if (a === '--json') {
+      const f = argv[++i];
+      if (!f) return usage(io, '--json needs a file');
+      jsonFile = f;
+    } else if (a.startsWith('-')) return usage(io, `unknown option ${a}`);
+    else targets.push(a);
+  }
+  if (targets.length !== 1) return usage(io, 'name one suite, or all');
+  const t = targets[0] ?? '';
+  if (t !== 'all' && !(SUITES as readonly string[]).includes(t)) return usage(io, `unknown suite ${t}`);
+  const suites: Suite[] = t === 'all' ? [...SUITES] : [t as Suite];
+
+  const { loadInstanceConfig, readCredential, systemDirPath } = await import('../core/config.js');
+  const cfg = loadInstanceConfig(env);
+  let live: { oauthToken: string; claudeBin?: string } | undefined;
+  if (mode !== 'cassette') {
+    if (cfg.env === 'dev') {
+      const { loadDevSecrets } = await import('./dev.js');
+      loadDevSecrets(env);
+    }
+    const oauth = await readCredential('claude-oauth-token', cfg, env).catch(() => (cfg.env === 'dev' ? env['CLAUDE_CODE_OAUTH_TOKEN'] : undefined));
+    if (!oauth) {
+      io.err('--llm live/record/update needs the Claude subscription token (credential claude-oauth-token; CLAUDE_CODE_OAUTH_TOKEN in dev)');
+      return 78;
+    }
+    live = { oauthToken: oauth, ...(env['SBRAIN_CLAUDE_BIN'] ? { claudeBin: env['SBRAIN_CLAUDE_BIN'] } : {}) };
+  }
+
+  const instanceUrl = store ? await readCredential('db-url', cfg, env) : null;
+  const serverUrl = env['SBRAIN_EVAL_DATABASE_URL'] ?? instanceUrl ?? await readCredential('db-url', cfg, env);
+  const { createPool } = await import('../core/db.js');
+  const { migrate } = await import('../core/migrate.js');
+  const { formatReport } = await import('./eval/score.js');
+  const { previousEvalRun, runEvalSuite, storeEvalRun } = await import('./eval/suite.js');
+  const systemDir = systemDirPath(cfg);
+  const results: EvalResult[] = [];
+  let failed = 0;
+  for (const suite of suites) {
+    const dbName = `sbrain_eval_${randomBytes(6).toString('hex')}`;
+    const admin = postgres(serverUrl, { max: 1, onnotice: () => {} });
+    await admin.unsafe(`CREATE DATABASE ${dbName}`);
+    await admin.end();
+    const url = new URL(serverUrl);
+    url.pathname = `/${dbName}`;
+    const sql = createPool({ url: url.toString(), role: 'sbrain_serve', max: 4 });
+    let r: EvalResult;
+    try {
+      await migrate(sql);
+      io.out(`${suite} (--llm ${mode})`);
+      r = await runEvalSuite({ suite, mode, sql, systemDir, log: quiet(io.log), ...(live ? { live } : {}),
+        progress: verbose || mode !== 'cassette' ? (l) => io.out(`  ${l}`) : () => {} });
+    } finally {
+      await sql.end({ timeout: 5 });
+      const a = postgres(serverUrl, { max: 1, onnotice: () => {} });
+      await a.unsafe(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+      await a.end();
+    }
+    results.push(r);
+    for (const line of formatReport(r.report, verbose)) io.out(line);
+    if (r.cassetteMisses.length > 0) io.out(`  FAIL cassette miss (re-record with --llm update): ${r.cassetteMisses[0]}`);
+    if (r.stale.length > 0) io.out(`  ${mode === 'cassette' ? 'FAIL' : 'pruned'} ${r.stale.length} unused cassette(s): ${r.stale.slice(0, 3).join(', ')}${r.stale.length > 3 ? ', …' : ''}`);
+    if (r.usage) {
+      const u = r.usage;
+      io.out(`  usage${mode === 'cassette' ? ' (as recorded)' : ''}: ${u.attempts} calls, in ${u.inputTokens} + cache write ${u.cacheWriteTokens} + cache read ${u.cacheReadTokens}, out ${u.outputTokens} (thinking ${u.thinkingTokens}) tokens, ${(u.durationMs / 1000).toFixed(0)} s`);
+    }
+    if (mode === 'record' || mode === 'update') io.out(`  cassettes in ${r.cassetteDir}`);
+    if (instanceUrl !== null) {
+      const db = createPool({ url: instanceUrl, role: 'sbrain_serve', max: 1 });
+      try {
+        const prev = await previousEvalRun(db, suite);
+        if (prev) io.out(`  vs previous run (${prev.mode}, ${prev.at.toISOString()}): ${compare(prev.metrics, r.report.metrics)}`);
+        io.out(`  stored eval_runs ${await storeEvalRun(db, r)}`);
+      } finally {
+        await db.end({ timeout: 5 });
+      }
+    }
+    if (!r.ok) failed++;
+  }
+  if (jsonFile !== null) {
+    writeFileSync(jsonFile, `${JSON.stringify(results.map((r) => ({ ...r.report, ok: r.ok, gates_ok: r.report.ok, mode: r.mode, prompt_bundle_sha: r.promptBundleSha,
+      usage: r.usage, cassette_misses: r.cassetteMisses, stale: r.stale })), null, 2)}\n`);
+  }
+  if (suites.length > 1) io.out(`${suites.length - failed}/${suites.length} suites passed`);
+  return failed === 0 ? 0 : 1;
+}
+
+const WATCHED = ['tier_accuracy', 'false_p0', 'interrupt_recall', 'hallucinated_quotes', 'request_recall', 'implicit_ask_recall'];
+
+function compare(prev: Record<string, number | null>, now: Record<string, number | null>): string {
+  const parts = WATCHED.filter((k) => k in now).map((k) => `${k} ${prev[k] ?? 'n/a'} → ${now[k] ?? 'n/a'}`);
+  return parts.join(', ');
+}
+
+/** Warnings and errors only (the per-module info lines would drown the report). */
+function quiet(log: Logger): Logger {
+  return { debug() {}, info() {}, warn: (m, f) => log.warn(m, f), error: (m, f) => log.error(m, f) };
+}
+
+function usage(io: EvalIo, why: string): number {
+  io.err(`${why}\n${EVAL_USAGE}`);
+  return 64;
+}

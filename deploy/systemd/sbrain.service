@@ -1,0 +1,46 @@
+# sbrain: one service for every module (D-113): the gate, orch, the step agents, the notifier, the Telegram cockpit,
+# the web cockpit, the metering proxy and the connectors. Installed by deploy/provision.sh; restarted by deploy/deploy.sh.
+# Secrets are files in /etc/sbrain/creds (root:sbrain, 0640; D-226): this user reads them, the Lead containers never see
+# them (their only mounts are the read-only checkout and tmpfs).
+[Unit]
+Description=sbrain (gate, orch, cockpit, metering proxy, connectors)
+Documentation=file:///srv/sbrain/app/deploy/README.md
+Wants=network-online.target docker.service
+After=network-online.target postgresql.service docker.service
+
+[Service]
+Type=simple
+User=sbrain
+Group=sbrain
+# The Lead containers are started through the Docker CLI (D-139); the docker group is root-equivalent, which D-113
+# accepts for this service (the VPS and this process are trusted; Claude Code sessions are not, and get no socket).
+SupplementaryGroups=docker
+WorkingDirectory=/srv/sbrain/app
+EnvironmentFile=/etc/sbrain/sbrain.env
+Environment=CREDENTIALS_DIRECTORY=/etc/sbrain/creds NODE_ENV=production OTEL_SDK_DISABLED=true
+ExecStart=/opt/sbrain/node/bin/node /srv/sbrain/app/sbrain/dist/main.js serve --connectors
+Restart=always
+RestartSec=5
+# serve gives running jobs 20 s, then kills its model children (src/serve.ts).
+TimeoutStopSec=40
+
+# Hardening (ARCHITECTURE.md §3.2 baseline, minus what one trusted service needs).
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/srv/sbrain/home /run/sbrain/halt
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0027
+MemoryMax=6G
+
+[Install]
+WantedBy=multi-user.target

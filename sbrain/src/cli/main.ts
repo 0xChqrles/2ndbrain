@@ -1,7 +1,8 @@
 // `sbrain <command>`: the owner/ops CLI (ARCHITECTURE.md §13.1, §13.4). So far: `migrate`, `audit`, `trace`,
 // `telegram login`, `halt`, `resume`, `sim` (the synthetic-world driver, src/cli/sim.ts), `replay` (the scenario
-// harness, src/cli/replay.ts), `attach` (the owner's Lead session, src/cli/attach.ts) and `project` (real repos,
-// src/cli/project.ts).
+// harness, src/cli/replay.ts), `eval` (the eval suites, src/cli/eval.ts), `attach` (the owner's Lead session,
+// src/cli/attach.ts), `project` (real repos, src/cli/project.ts), `export` / `import` / `forget` (memory operations,
+// src/cli/memory-ops.ts) and the ops commands (src/cli/ops.ts).
 
 import { createLogger } from '../core/log.js';
 import type { EntryMain } from '../core/entry.js';
@@ -38,6 +39,10 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
            replay <scenario|all> [--llm cassette|live|record|update] [--keep] [--verbose]   run a scenario from
                             fixtures/scenarios/ through serve on a scratch database (cassettes by default; record
                             rewrites them from live models and spends plan tokens)
+           eval <triage|extraction|all> [--llm cassette|live|record|update] [--no-store] [--json <file>] [--verbose]
+                            run an eval suite from evals/ through the real Q-reader and triage on a scratch database,
+                            score it (exit 1 when a blocking gate fails) and store the report in eval_runs (cassettes
+                            by default; record rewrites them from the live Q-reader and spends plan tokens)
            lead login       log in to Claude once (full scope) for Remote Control Lead sessions (D-179, Q16): kept in
                             <data dir>/lead-login, mounted only into "attach --remote-control" when
                             SBRAIN_LEAD_REMOTE_CONTROL=direct; those sessions skip the metering proxy
@@ -45,9 +50,21 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             fresh Lead activation per turn with the conversation so far, the mode card (reply validated,
                             redone once) and your L0 directives; /mode <m> switches, /done ends it and serve sends the
                             recap card to Telegram. Needs sbrain serve (scripts/dev up)
-           memory list|show|search|confirm|reject|l0   the claim memory (M2): list current claims, show one with its
-                            evidence and history, search like an agent, confirm or reject as the owner (a directive
-                            confirmed here takes effect at once), list the directives in standing context (L0)
+           memory list|show|search|confirm|reject|l0|correct   the claim memory (M2): list current claims, show one
+                            with its evidence, history and correction count, search like an agent, confirm or reject as
+                            the owner (a directive confirmed here takes effect at once), list the directives in standing
+                            context (L0); correct <id> <new text>: your text supersedes the claim, confirmed (M4, D-211)
+           export --jsonl [--out <file>] [--domain <d>]   the claim memory as JSON lines (M4, D-210): every claim
+                            version, evidence, transitions, commitments, entities and the events, messages, sessions
+                            and agents they cite; deterministic (the same memory gives the same bytes)
+           import --jsonl <file>   load an export into an empty database (refused otherwise), ids, statuses, origins,
+                            lineage and times preserved; sources come back paused, agents retired
+           forget event|claim|source|person <id> [--confirm]   erase (R3, M4, D-212): hard-deletes the raw and
+                            normalized events, retracts and wipes the claims they alone supported (every version), wipes
+                            what their cases produced (cards, actions, sends, specs, consults, step outputs, brief and
+                            recap lines) and invalidates their live cards; person: also the name and aliases; source:
+                            also revokes it. Without --confirm it prints what it would erase. The audit log keeps ids
+                            and hashes only; delivered Telegram messages are not deleted (shown as residue)
            settings show | set <key> <json>   the owner's attention settings (M3, D-187): windows, quiet hours,
                             interrupt and after-hours senders, caps, sender quota; loosening is made here, not in Telegram
            brief [--send]   today's daily brief (M3): prints it (or a preview when none is built yet); --send builds
@@ -59,6 +76,17 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
            project add <name> --repo <owner>/<repo> [--domain personal|work] [--url <git url>]   mirror a real
                             repo and register the project and its Lead pl:<name>
            project sync [<name>]   fetch the projects' mirrors
+ops (M4):  status           one screen: serve running, halt/pause, pending cards, failed jobs, open alerts, the last run
+                            of each ops check, connector heartbeats, plan windows
+           selftest [--all]   instance checks, then the main-flow scenario (every scenario with --all) on cassettes
+                            against a scratch database; deploy.sh runs it after every restart. Exit 1 on failure
+           backup           pg_dump + one restic snapshot off-box (SBRAIN_BACKUP_REPO, credential backup-password,
+                            optional backup-env); nightly from sbrain-backup.timer
+           restore-test [--keep]   restore the latest snapshot into a scratch database: dump hash, migration
+                            version, row counts, audit chain anchored at the backup's head, data invariants; weekly
+           nightly          the main-flow scenario with live models (plan tokens; fails above its token ceiling)
+           heartbeat        ping SBRAIN_HEARTBEAT_URL when serve is running (the external dead-man; every 5 min)
+           ops arm | check <kind> ok|fail   arm the dead-man table (provision.sh), or record a check by hand
            help`;
 
 export const main: EntryMain = async (argv) => {
@@ -81,8 +109,17 @@ export const main: EntryMain = async (argv) => {
       return runReplay(argv.slice(1), { out: (l) => process.stdout.write(`${l}\n`), err: (l) => process.stderr.write(`${l}\n`),
         log: createLogger('replay') });
     }
+    case 'eval': {
+      const { runEval } = await import('./eval.js');
+      return runEval(argv.slice(1), { out: (l) => process.stdout.write(`${l}\n`), err: (l) => process.stderr.write(`${l}\n`),
+        log: createLogger('eval') });
+    }
     case 'memory':
       return runMemoryCommand(argv.slice(1));
+    case 'export':
+    case 'import':
+    case 'forget':
+      return runMemoryOpsCommand(argv);
     case 'settings':
       return runSettingsCommand(argv.slice(1));
     case 'brief':
@@ -106,6 +143,17 @@ export const main: EntryMain = async (argv) => {
     }
     case 'project':
       return runProjectCommand(argv.slice(1));
+    case 'status':
+    case 'selftest':
+    case 'backup':
+    case 'restore-test':
+    case 'nightly':
+    case 'heartbeat':
+    case 'ops': {
+      const { runOps } = await import('./ops.js');
+      return runOps(command, argv.slice(1), { out: (l) => process.stdout.write(`${l}\n`),
+        err: (l) => process.stderr.write(`${l}\n`), log: createLogger(command) });
+    }
     case 'revoke':
     case 'agent':
     case 'pause':
@@ -167,6 +215,24 @@ async function runMemoryCommand(argv: readonly string[]): Promise<number> {
   try {
     return await runMemory(argv, sql, { registry: gateRegistry(), timeZone: 'UTC' }, (line) => process.stdout.write(`${line}\n`),
       process.env['SBRAIN_DOMAIN'] ? { domain: process.env['SBRAIN_DOMAIN'] } : {});
+  } finally {
+    await sql.end();
+  }
+}
+
+async function runMemoryOpsCommand(argv: readonly string[]): Promise<number> {
+  const { loadInstanceConfig, readCredential } = await import('../core/config.js');
+  const { createPool } = await import('../core/db.js');
+  const { gateRegistry } = await import('../gate/actions.js');
+  const { runExport, runForget, runImport } = await import('./memory-ops.js');
+  const cfg = loadInstanceConfig();
+  const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_gate', max: 2 });
+  const io = { out: (l: string) => process.stdout.write(`${l}\n`), err: (l: string) => process.stderr.write(`${l}\n`) };
+  try {
+    const [command, ...rest] = argv;
+    if (command === 'export') return await runExport(rest, sql, io);
+    if (command === 'import') return await runImport(rest, sql, io);
+    return await runForget(rest, sql, { registry: gateRegistry(), timeZone: 'UTC' }, io, { dataDir: cfg.dataDir });
   } finally {
     await sql.end();
   }
@@ -366,7 +432,8 @@ async function runResume(argv: readonly string[]): Promise<number> {
   }
   try {
     const r = await resumeAll({ sentinel, sql }, { actor: 'owner:cli', reason: argv.slice(1).join(' ').trim() || null });
-    process.stdout.write(`DB flag ${r.flag}; sentinel ${r.sentinel} (${sentinel})\n`);
+    process.stdout.write(`DB flag ${r.flag}; sentinel ${r.sentinel} (${sentinel})`
+      + `${r.revokedApprovals > 0 ? `; approvals the halt could not reach revoked ${r.revokedApprovals}` : ''}\n`);
     if (r.errors.length > 0) process.stderr.write(`errors: ${r.errors.join(', ')}\n`);
     return r.flag === 'cleared' && r.sentinel === 'cleared' ? 0 : 1;
   } finally {

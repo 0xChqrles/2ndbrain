@@ -6,7 +6,8 @@
 //   orch            the job worker with the real ports: steps = createStepPorts(routed claude-cli + gemini engine),
 //                   consulter = gate + Lead harness (src/serve/consulter.ts), notifier = the cockpit's deliver()
 //   cockpit         Telegram long polling and card delivery (optional: without a bot token, cards stay undelivered)
-//   halt watcher    one per process: kills every registered child (claude steps, Lead containers) on the sentinel
+//   halt watcher    one per process: kills every registered child (claude steps, Lead containers) on the sentinel;
+//                   its reconciler writes a halt whose DB step failed to the DB once it answers (D-216)
 //   connectors      `--connectors`: one per active slack / telegram_user source, in this process
 //
 // One serve per database (D-113): it holds an advisory lock for its life, and at boot recovers what a dead
@@ -37,6 +38,7 @@ import { createLogger, type Logger } from './core/log.js';
 import { gateRegistry } from './gate/actions.js';
 import { recoverAtBoot, type GateDeps } from './gate/gateway.js';
 import { createMcpServer, MCP_PATH } from './gate/mcp.js';
+import { startHaltReconciler } from './halt/reconcile.js';
 import { startHaltWatcher } from './halt/watch.js';
 import type { LeadEngine, LeadResult } from './harness/lead.js';
 import { removeCheckouts } from './harness/repo.js';
@@ -52,6 +54,7 @@ import { createStepPorts } from './runner/ports.js';
 import { createLeadConsulter } from './serve/consulter.js';
 import { createOwnerTurnPort } from './serve/ownerturn.js';
 import { startWeb, webOptionsFromEnv, type WebHandle, type WebOptions } from './cockpit/web/index.js';
+import { startMonitor } from './ops/alerts.js';
 import { loadInstanceConfig, systemDirPath } from './core/config.js';
 
 export interface ServeOptions {
@@ -84,6 +87,12 @@ export interface ServeOptions {
   web?: WebOptions | null;
   /** Mode cards for cockpit conversations (`system/` in the repo by default). */
   systemDir?: string;
+  /** The ops monitor's period (alerts, daily audit verification). Off when absent (tests, replay); `sbrain serve`: 60 s. */
+  monitorMs?: number | null;
+  /** Called once when the single-instance lock is found lost (a Postgres restart). `sbrain serve` stops and exits 75. */
+  onLockLost?: () => void;
+  /** How often the lock is checked. Default 5 s. */
+  lockCheckMs?: number;
 }
 
 /** The advisory lock one `sbrain serve` holds on its database for its whole life (D-113): boot recovery needs it. */
@@ -163,7 +172,25 @@ export async function startServe(o: ServeOptions): Promise<Served> {
   const gate: GateDeps = { registry: gateRegistry(), containment: 'require', timeZone: o.timeZone ?? tzRow?.tz ?? 'UTC', haltSentinel: o.haltSentinel,
     now: clock.now };
   const lock = await acquireServeLock(sql, o.lockWaitMs ?? 15_000);
+  const [{ pid: lockPid } = { pid: 0 }] = await lock<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+  // The lock watchdog (M4, D-235): a Postgres restart ends the lock's backend, and with it the lock, while this process
+  // keeps running. Checked from the pool: once the backend that took the lock no longer holds it, `onLockLost` runs
+  // (`sbrain serve` stops and exits 75, so systemd restarts it through boot recovery). A failed check (the database is
+  // down) decides nothing; the next one will.
+  let lockLost = false;
+  const lockWatch = setInterval(() => {
+    sql<{ held: boolean }[]>`
+      SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted AND classid = 0
+                     AND objid = ${SERVE_LOCK_KEY} AND objsubid = 1 AND pid = ${lockPid}) AS held`.then(([r]) => {
+      if (r?.held !== false || lockLost) return;
+      lockLost = true;
+      log.error('the single-instance lock was lost (its database connection ended)', { pid: lockPid });
+      o.onLockLost?.();
+    }, () => undefined);
+  }, o.lockCheckMs ?? 5_000);
+  lockWatch.unref();
   const unlock = async (): Promise<void> => {
+    clearInterval(lockWatch);
     await lock`SELECT pg_advisory_unlock(${SERVE_LOCK_KEY})`.catch(() => undefined);
     lock.release();
   };
@@ -175,6 +202,8 @@ export async function startServe(o: ServeOptions): Promise<Served> {
   }
   if (crashArmed()) log.warn('a crash point is armed (SBRAIN_CRASH_AT): this process will kill itself');
   const watcher = startHaltWatcher({ sentinel: o.haltSentinel, log });
+  // A halt whose DB step failed (the DB was stopped or unreachable) is written to the DB once it answers (D-216).
+  const reconciler = startHaltReconciler({ sql, sentinel: o.haltSentinel, log });
   const servers: Server[] = [];
   let cockpit: CockpitHandle | null = null;
   let web: WebHandle | null = null;
@@ -183,6 +212,7 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     await cockpit?.stop();
     await Promise.all(servers.map(close));
     watcher.stop();
+    reconciler.stop();
     await unlock();
   };
   try {
@@ -230,6 +260,9 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     const orch = startOrch({ sql, gate, now: clock.now, log, github: null,
       steps: { qreader: steps.qreader, cos: steps.cos, writer: steps.writer, recap: steps.recap, consulter, notifier, ownerTurn },
       ...(o.env === 'dev' ? { simClock: clock } : {}), ...o.orch });
+    // The four alerts and the daily audit verification (M4, src/ops/alerts.ts); the entrypoint turns it on.
+    const monitor = o.monitorMs === undefined || o.monitorMs === null ? null
+      : startMonitor({ sql, log, deps: { sql, now: clock.now, notifier, timeZone: gate.timeZone, log }, everyMs: o.monitorMs });
     log.info('serve started', { proxy: proxyUrl, mcp: mcpUrl, cockpit: live !== null, time_zone: gate.timeZone, env: o.env });
 
     return {
@@ -240,6 +273,7 @@ export async function startServe(o: ServeOptions): Promise<Served> {
           if (killed > 0) log.warn('stop: model children killed after the grace period', { killed });
         }, o.stopGraceMs ?? 20_000);
         try {
+          await monitor?.stop();
           await orch.stop();
         } finally {
           clearTimeout(grace);
@@ -324,6 +358,7 @@ export const main: EntryMain = async (argv) => {
   mkdirSync(cfg.dataDir, { recursive: true });
   const sql = createPool({ url: await readCredential('db-url', cfg, env), role: 'sbrain_serve', max: 10 });
   let served: Served;
+  const lockLost = new AbortController();
   try {
     served = await startServe({
       sql, env: cfg.env, log, haltSentinel, dataDir: cfg.dataDir, mirrorsDir: cfg.mirrorsDir, stepEngine,
@@ -335,6 +370,8 @@ export const main: EntryMain = async (argv) => {
       telegram,
       web: webOptionsFromEnv(env),
       systemDir: systemDirPath(cfg),
+      monitorMs: 60_000,
+      onLockLost: () => lockLost.abort(),
     });
   } catch (err) {
     log.error('serve failed to start', { error: err instanceof Error ? err.message.slice(0, 200) : 'unknown' });
@@ -360,11 +397,12 @@ export const main: EntryMain = async (argv) => {
 
   await new Promise<void>((resolve) => {
     for (const sig of ['SIGTERM', 'SIGINT'] as const) process.once(sig, () => resolve());
+    lockLost.signal.addEventListener('abort', () => resolve(), { once: true });
   });
-  log.info('stopping');
+  log.info('stopping', { reason: lockLost.signal.aborted ? 'lock_lost' : 'signal' });
   stopConnectors.abort();
   await served.stop();
   await Promise.all(running);
   await sql.end({ timeout: 5 });
-  return 0;
+  return lockLost.signal.aborted ? 75 : 0; // EX_TEMPFAIL: systemd restarts serve, boot recovery runs with a fresh lock
 };

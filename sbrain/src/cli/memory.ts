@@ -7,9 +7,10 @@
 //   sbrain memory search <query>                                            the agents' search (events and claims)
 //   sbrain memory confirm <id>…  |  reject <id>…                            owner decisions (one tap each)
 //   sbrain memory l0 [--domain <d>]                                         the directives in standing context
+//   sbrain memory correct <id> <new text>                                   the owner's correction (M4, D-211)
 
 import type { Sql } from '../core/db.js';
-import { confirmClaims, l0Directives, rejectClaims } from '../gate/claims.js';
+import { confirmClaims, correctClaim, l0Directives, rejectClaims } from '../gate/claims.js';
 import type { GateDeps } from '../gate/gateway.js';
 import { memoryGetClaim, memorySearch } from '../gate/memory.js';
 
@@ -18,7 +19,8 @@ export const MEMORY_USAGE = `usage: sbrain memory list [--status <status>] [--ki
        sbrain memory search <query>
        sbrain memory confirm <claim id>…
        sbrain memory reject <claim id>…
-       sbrain memory l0 [--domain <domain>]`;
+       sbrain memory l0 [--domain <domain>]
+       sbrain memory correct <claim id> <new text>`;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -60,7 +62,19 @@ export async function runMemory(argv: readonly string[], sql: Sql, gate: GateDep
         SELECT from_status, to_status, actor, reason, at FROM claim_transitions
         WHERE claim_id IN (SELECT id FROM claims WHERE lineage_id = (SELECT lineage_id FROM claims WHERE id = ${id}))
         ORDER BY at, id`;
-      out(JSON.stringify({ ...c, history: history.map((h) => ({ ...h, at: h.at.toISOString() })) }, null, 2));
+      const [k] = await sql<{ corrections: number }[]>`
+        SELECT corrections FROM claim_lineage_corrections WHERE lineage_id = (SELECT lineage_id FROM claims WHERE id = ${id})`;
+      out(JSON.stringify({ ...c, corrections: k?.corrections ?? 0, history: history.map((h) => ({ ...h, at: h.at.toISOString() })) },
+        null, 2));
+      return 0;
+    }
+    case 'correct': {
+      const [id = '', ...words] = rest;
+      const text = words.join(' ').trim();
+      if (!UUID.test(id) || text === '') return usage(out);
+      const r = await correctClaim(sql, gate, { claimId: id, text, channel: 'cli' });
+      if (!r.ok) { out(`not corrected: ${r.error}`); return 1; }
+      out(`corrected ${id} → ${r.claimId} (confirmed, owner; ${r.corrections} correction${r.corrections === 1 ? '' : 's'} on this lineage)`);
       return 0;
     }
     case 'search': {

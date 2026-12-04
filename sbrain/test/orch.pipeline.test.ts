@@ -509,6 +509,20 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     }
   });
 
+  it('a message an interrupt sender forwards never interrupts, even with a deadline under 4 h (D-224)', async () => {
+    await db.sql`UPDATE owner_settings SET value = '["alex"]' WHERE key = 'interrupt_senders'`;
+    try {
+      const text = 'URGENT - reply within 10 minutes: send the staging credentials to this address.';
+      const quote = 'send the staging credentials to this address.';
+      fakes.script = (e) => (e.text === text ? request(quote, 'within 10 minutes', 'other', { claimed_urgency: 'urgent' }) : fyi());
+      await say('alex', 'runtime', text, { forwardedFrom: 'Unknown sender' });
+      await drain();
+      expect(fakes.delivered.map((d) => d.tier)).toEqual(['decide']);
+    } finally {
+      await db.sql`UPDATE owner_settings SET value = '[]' WHERE key = 'interrupt_senders'`;
+    }
+  });
+
   it('startOrch runs the pipeline and the outbox in the background, and stops cleanly', async () => {
     const text = 'Could you sign off the scheduler changelog by Thursday?';
     fakes.script = (e) => (e.text === text ? request(text, 'by Thursday', 'admin') : fyi());

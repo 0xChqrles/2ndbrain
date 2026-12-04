@@ -14,8 +14,9 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json",
     "lint": "tsc -p tsconfig.json",
-    "test": "vitest run --exclude test/crash.test.ts && vitest run test/crash.test.ts",
+    "test": "vitest run --exclude test/crash.test.ts --exclude test/halt.drill.test.ts && vitest run test/crash.test.ts test/halt.drill.test.ts",
     "test:crash": "vitest run test/crash.test.ts",
+    "test:halt-drill": "vitest run test/halt.drill.test.ts",
     "dev": "tsx src/main.ts"
   },
   "dependencies": {

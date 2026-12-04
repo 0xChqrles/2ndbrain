@@ -15,7 +15,7 @@
 | Surface | MVP | P1 | P3 | P4 (work instance) |
 |---|---|---|---|---|
 | Telegram private forum (topics: CoS, Lead per project, Mission per mission, System; General = ambiguous) | ✔ full content (synthetic) | ✔ full content (personal, up to the git-policy content ceiling) | ✔ | **pointer-only for work**: "work · 2 decisions · expires 24h → link". A test asserts that no work content hash appears in any Telegram payload [graft:security §11.2] |
-| `sbrain` CLI over Tailscale SSH (MVP: `status, inbox, approve, chat, attach, halt, pause, resume, trace, replay, eval, revoke, agent, telegram, commitments, tasks, search, sim`; M4: `forget, export`; P1: `ingest doc`; P3: `grant`). The laptop-side wrapper performs FIDO2 signing for step-ups | ✔ | ✔ | ✔ | ✔ |
+| `sbrain` CLI over Tailscale SSH (MVP: `status, inbox, approve, chat, attach, halt, pause, resume, trace, replay, eval, revoke, agent, telegram, commitments, tasks, search, sim`; M4: `forget, export, import, memory correct` (D-210 to D-212); P1: `ingest doc`; P3: `grant`). The laptop-side wrapper performs FIDO2 signing for step-ups | ✔ | ✔ | ✔ | ✔ |
 | Web cockpit (Tailscale Serve, server-rendered, htmx, CSP `default-src 'self'`, no remote resources): Decisions, Chat, Missions, **Tasks and commitments**, Memory review, **Knowledge browse and search**, Spend, Audit, Controls; **Meeting intelligence** pane deferred to P5 | ✘ | ✘ | ✔ passkey step-up | ✔ **the only surface for work content**; the unified inbox composes both instances client-side (§3.5) |
 
 The brief and UX-5 call for no dashboard until chat and the CLI demonstrably fail. The web cockpit therefore arrives in P3, for three concrete reasons: passkey step-up, diff review for dossiers and PRs, and long-form Lead reading. The judges rejected the security proposal's MVP web cockpit on owner-value grounds.
@@ -27,7 +27,7 @@ The brief and UX-5 call for no dashboard until chat and the CLI demonstrably fai
 - **Conversations.** A Lead conversation runs in serve as `lead.turn` jobs (D-203).
 - **Not yet.** Step-up stays CLI-only until the passkey (P3). Memory review, Spend, Audit, diff review and the knowledge browser stay P3.
 
-CLI as built through M3: `serve, migrate, audit, trace, halt, resume, pause, unpause, revoke approval|session|tree|source, agent pause|resume, telegram login|lock|unlock, case list|restart|close, settings, brief, cockpit pair|devices|revoke, memory, chat, attach, project, sim, replay, dev`.
+CLI as built through M3: `serve, migrate, audit, trace, halt, resume, pause, unpause, revoke approval|session|tree|source, agent pause|resume, telegram login|lock|unlock, case list|restart|close, settings, brief, cockpit pair|devices|revoke, memory, chat, attach, project, sim, replay, dev`. Added in M4: `export, import, forget, memory correct` (D-210 to D-212), `eval` (D-221), and the ops commands `status, selftest, backup, restore-test, nightly, heartbeat, ops arm|check` (D-227 to D-233). On the VPS they run through `sudo sbrain …`, the wrapper that re-enters as the service user (D-226).
 
 ### 11.2 Notification object (typed; the renderer enforces the format)
 
@@ -74,7 +74,8 @@ function deliver(n: Notification, st: OwnerState, now: Date): Delivery {   // ru
   if (n.tier === 'interrupt' && qualifiesInterrupt(n, st)) {             // RULE match required:
     // system-critical (halt, budget halt, auth failure, backup failure, audit verify failure) OR
     // an owner-authored interrupt_rules match on structured attributes (P1) OR
-    // (sender ∈ interrupt_senders AND deadline.ts-resolved deadline < 4h) — untrusted text can't qualify
+    // (sender ∈ interrupt_senders AND deadline.ts-resolved deadline < 4h, and the message is not a forward,
+    //  D-224) — untrusted text can't qualify
     if (st.mode === 'off' && !afterHoursOk(n)) return HOLD_UNTIL(st.modeEnds);
     if (st.interruptsToday >= 3) { n.tier = 'decide'; n.badges.push('interrupt cap hit'); }  // → decide path below
     else return PUSH_NOW;

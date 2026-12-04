@@ -1,0 +1,97 @@
+# Deploying sbrain on a VPS
+
+One host, one `sbrain` service plus PostgreSQL 18 (D-113), the Lead containers on the local Docker, and four timers.
+Tested on Debian 13 (trixie, arm64) in an OrbStack machine standing in for the VPS (D-236); Ubuntu 24.04 and x64 use
+the same script.
+
+| Path | What |
+|---|---|
+| `deploy/provision.sh` | fresh host → instance (packages, pinned Node 24 and restic, users, database, units, first deploy) |
+| `deploy/deploy.sh` | every later deploy: pull, install, build, Claude CLI and agent image pins, migrate, restart, selftest |
+| `deploy/systemd/sbrain.service` | the service: `sbrain serve --connectors` as user `sbrain` |
+| `deploy/systemd/sbrain-{backup,restore-test,heartbeat,nightly}.{service,timer}` | the ops timers |
+| `deploy/tmpfiles.d/sbrain.conf` | `/run/sbrain/halt` (the halt sentinel's directory) |
+| `deploy/bin/sbrain` | `/usr/local/bin/sbrain`: the CLI as the `sbrain` user with the service's settings |
+| `deploy/sbrain.env.example` | `/etc/sbrain/sbrain.env`: non-secret settings |
+
+## First install
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/0xChqrles/2ndbrain/main/deploy/provision.sh
+sudo sh provision.sh            # --ref <branch>, --repo <url>, or --from <local checkout> on a test VM
+```
+
+Then, as the script prints:
+
+1. Secrets, one file each in `/etc/sbrain/creds/` (`chgrp sbrain <file>; chmod 0640 <file>`): `claude-oauth-token`
+   (`claude setup-token`), `telegram-bot-token`, `gemini-api-key`, `backup-password`, and optionally `backup-env`
+   (dotenv lines for the backup target), `slack-user-token`, `slack-app-token`. `db-url` is written by the script.
+2. `/etc/sbrain/sbrain.env`: `SBRAIN_TELEGRAM_OWNER_ID`, `SBRAIN_BACKUP_REPO`, `SBRAIN_HEARTBEAT_URL`, `SBRAIN_COCKPIT_URL`.
+3. `sudo systemctl enable --now sbrain sbrain-backup.timer sbrain-restore-test.timer sbrain-heartbeat.timer sbrain-nightly.timer`
+4. `sudo sbrain backup && sudo sbrain restore-test && sudo sbrain ops arm` (arms the dead-man table)
+5. `sudo sbrain status`
+
+Secrets are plain files readable by the `sbrain` group only (D-226): the service and the CLI read them, the Lead
+containers never see them. They are not in any backup: keep your own copy.
+
+## Deploying
+
+```sh
+sudo sh /srv/sbrain/app/deploy/deploy.sh     # --no-pull to deploy what is checked out, --ref <branch>
+```
+
+Any failing step stops the deploy. The last step is `sbrain selftest`. If it fails, the new code is running but not
+proven; roll back with `git -C /srv/sbrain/app checkout <previous sha> && sudo sh deploy.sh --no-pull`. Migrations are
+forward-only and expand/contract, so the previous code runs on the newer schema. Pending approvals survive a deploy
+(D-80), and stages are idempotent (D-72), so a restart mid-flow is safe.
+
+## Operating
+
+| | |
+|---|---|
+| `sudo sbrain status` | one screen: serve, halt, cards, failed jobs, open alerts, last ops checks, connectors, plan windows |
+| `sudo sbrain halt [reason]` | stop everything now; works with the database or serve down (65–85 ms on the test VM) |
+| `sudo sbrain resume --confirm` | clear the halt (CLI only) |
+| `journalctl -u sbrain` | logs (ids, hashes and counts only, never content) |
+
+**The four alerts** (ARCHITECTURE.md §13.1) are raised by serve's monitor every minute and sent through the notifier:
+1. a dead-lettered job, or a scheduled job that has not succeeded within its window (the dead-man table);
+2. a connector silent for over 2 minutes;
+3. a halt set by anything but you, or a plan window refusing system work;
+4. a failed backup, restore test, selftest, nightly live run or daily audit-chain check.
+
+Alerts 3 and 4 are interrupts. Alerts 1 and 2 go into the daily brief. **The heartbeat** pings `SBRAIN_HEARTBEAT_URL`
+every 5 minutes while serve runs. Use any push monitor (healthchecks.io, Uptime Kuma, Better Stack): when the pings
+stop, it alerts you. That covers "the box is down" without any code on the box.
+
+**Backups** (nightly 03:30): `pg_dump -Fc`, plus attachments and the cockpit keys, in one restic snapshot to
+`SBRAIN_BACKUP_REPO`. Use an off-box target: `rest:` (ideally rest-server `--append-only`, with
+`SBRAIN_BACKUP_APPEND_ONLY=1`; then pruning runs from elsewhere), `s3:` with object lock, or `sftp:`. Retention is
+7 daily, 4 weekly, 6 monthly. A local-path repository needs a drop-in adding its directory to `ReadWritePaths=`.
+**The restore test** (Sundays 05:00) restores the latest snapshot into a scratch database and checks:
+- the dump's hash;
+- the migration version;
+- the row counts;
+- the audit chain, anchored at the backup's head;
+- the exactly-once invariants;
+- the forward migration.
+
+Then it runs the selftest.
+
+**The nightly live run** (04:30) plays the main flow with live models (plan tokens, under 150k weighted), the fixture
+Lead and a mock Telegram, on a scratch database. It sends nothing to anyone.
+
+## Network
+
+Nothing listens on a public interface:
+- the metering proxy and the gate MCP endpoint bind the Docker bridge (`172.17.0.1`);
+- the web cockpit binds `127.0.0.1:8792`, and you publish it on your tailnet with `tailscale serve --bg 8792`;
+- Postgres stays on localhost.
+
+The script changes no firewall and installs no Tailscale. On the VPS, do this:
+- install Tailscale;
+- allow SSH only on `tailscale0`;
+- set nftables to default-deny inbound;
+- turn on unattended security upgrades.
+
+ARCHITECTURE.md §13.4 "Network" and "Host" describe this.

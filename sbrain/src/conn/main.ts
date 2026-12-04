@@ -36,17 +36,39 @@ export const main: EntryMain = async (argv) => {
 /** Runs one source's connector until `signal` aborts. Resolves to an exit code (78: unknown source or connector). */
 export async function runConnector(o: { sql: Sql; cfg: InstanceConfig; source: string; signal: AbortSignal; log: Logger;
   /** How often the source's status is re-read (a revoked or paused source stops the connector). Default 15 s. */
-  statusPollMs?: number }): Promise<number> {
+  statusPollMs?: number;
+  /** How often the connector stamps its `_alive` cursor (alert 2). Default CONNECTOR_HEARTBEAT_MS. */
+  heartbeatMs?: number }): Promise<number> {
   const stop = new AbortController();
   const onOuter = (): void => stop.abort();
   o.signal.addEventListener('abort', onOuter, { once: true });
   const watch = watchSourceStatus(o.sql, o.source, stop, o.log, o.statusPollMs ?? 15_000);
+  const alive = heartbeat(o.sql, o.source, o.heartbeatMs ?? CONNECTOR_HEARTBEAT_MS);
   try {
     return await runConnectorInner({ ...o, signal: stop.signal });
   } finally {
     clearInterval(watch);
+    clearInterval(alive);
     o.signal.removeEventListener('abort', onOuter);
   }
+}
+
+/** A running connector stamps its `_alive` cursor this often; serve's monitor raises alert 2 after twice that (D-228). */
+export const CONNECTOR_HEARTBEAT_MS = 60_000;
+
+/**
+ * The liveness stamp (M4, alert 2): an `_alive` row in the source's own cursors, written at start and every `ms` while
+ * the connector runs. A connector that stopped (an error, a lost session) stops stamping; the monitor sees it.
+ */
+function heartbeat(sql: Sql, source: string, ms: number): NodeJS.Timeout {
+  const stamp = (): void => {
+    sql`INSERT INTO source_cursors (source_id, cursor_key, value, updated_at) VALUES (${source}, '_alive', 'running', now())
+        ON CONFLICT (source_id, cursor_key) DO UPDATE SET updated_at = now()`.then(() => undefined, () => undefined);
+  };
+  stamp();
+  const t = setInterval(stamp, ms);
+  t.unref();
+  return t;
 }
 
 /**

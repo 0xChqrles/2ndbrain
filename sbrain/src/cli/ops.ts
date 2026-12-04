@@ -87,7 +87,8 @@ export async function runOps(command: string, argv: readonly string[], io: Io): 
           live: { oauthToken: oauth, geminiKey: await geminiKey(env), ...(env['SBRAIN_CLAUDE_BIN'] ? { claudeBin: env['SBRAIN_CLAUDE_BIN'] } : {}) } });
         for (const f of r.failures) io.out(`FAIL ${f}`);
         io.out(`nightly ${r.scenario}: ${r.ok && !r.overBudget ? 'passed' : 'FAILED'}; ${r.ledger.calls} model calls, `
-          + `${r.ledger.tokens} weighted tokens (ceiling ${NIGHTLY_MAX_TOKENS}), ${Math.round(r.ms / 1000)} s`);
+          + `${r.ledger.tokens} weighted tokens (ceiling ${NIGHTLY_MAX_TOKENS}), ${Math.round(r.ms / 1000)} s`
+          + `${r.plan.length > 0 ? `; plan windows: ${r.plan.join(', ')}` : ''}`);
         return r.ok && !r.overBudget ? 0 : 1;
       }
       case 'heartbeat': {

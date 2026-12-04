@@ -96,9 +96,16 @@ install -d -m 0750 -g sbrain /etc/sbrain/creds
 say "code"
 if [ -n "$FROM" ]; then
   # A local checkout (testing a branch on a VM): its working tree, tracked and untracked files, minus ignored ones.
+  # The copy replaces the app directory (a file deleted in the checkout must not linger), then swaps it in.
   git config --global --add safe.directory "$FROM" 2>/dev/null || true
+  rm -rf /srv/sbrain/app.new
+  install -d -m 0755 /srv/sbrain/app.new
   (cd "$FROM" && git ls-files -z --cached --others --exclude-standard | xargs -0 -I{} sh -c 'test -e "{}" && printf "%s\0" "{}"' \
-    | tar --null -cf - -T -) | tar -xf - -C /srv/sbrain/app
+    | tar --null -cf - -T -) | tar -xf - -C /srv/sbrain/app.new
+  rm -rf /srv/sbrain/app.old
+  mv /srv/sbrain/app /srv/sbrain/app.old
+  mv /srv/sbrain/app.new /srv/sbrain/app
+  rm -rf /srv/sbrain/app.old
 elif [ -d /srv/sbrain/app/.git ]; then
   git -C /srv/sbrain/app fetch -q origin "$REF" && git -C /srv/sbrain/app checkout -q "$REF" && git -C /srv/sbrain/app pull -q --ff-only
 else

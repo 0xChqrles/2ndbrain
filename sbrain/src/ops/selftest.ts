@@ -30,6 +30,8 @@ export interface ScenarioRun {
   failures: string[];
   /** Settled model calls in the scratch ledger and their weighted plan tokens (llmproxy/usage.ts, D-104). */
   ledger: { calls: number; tokens: number };
+  /** Plan windows the provider reported during the run (`7d allowed 57%`); empty on cassettes. */
+  plan: string[];
   ms: number;
 }
 
@@ -54,10 +56,14 @@ export async function runScratchScenario(o: { serverUrl: string; name: string; m
       ...(o.live ? { live: o.live } : {}) });
     const [l] = await sql<{ calls: number; tokens: string | null }[]>`
       SELECT count(*)::int AS calls, sum(tokens)::text AS tokens FROM ledger WHERE kind = 'settle'`;
+    // The plan windows the provider reported during the run: a live run refused by plan shedding (D-207) says so.
+    const plan = (await sql<{ w: string; status: string | null; u: number | null }[]>`
+      SELECT window_name AS w, status, utilization AS u FROM plan_windows ORDER BY window_name`)
+      .map((p) => `${p.w} ${p.status ?? '?'}${p.u === null ? '' : ` ${Math.round(p.u * 100)}%`}`);
     const failures = [...(r.aborted ? [`aborted: ${r.aborted.slice(0, 160)}`] : []),
       ...r.checks.filter((c) => !c.ok).map((c) => `${c.at}: ${c.check}`.slice(0, 160))];
     return { ok: r.ok, scenario: scenario.name, failures,
-      ledger: { calls: l?.calls ?? 0, tokens: Number(l?.tokens ?? 0) },
+      ledger: { calls: l?.calls ?? 0, tokens: Number(l?.tokens ?? 0) }, plan,
       ms: Date.now() - started };
   } finally {
     await sql.end({ timeout: 5 });
@@ -142,12 +148,12 @@ export async function nightly(o: { sql: Sql; serverUrl: string; live: { oauthTok
     r = await runScratchScenario({ serverUrl: o.serverUrl, name: o.scenario ?? 'main-flow', mode: 'live', live: o.live, log: o.log });
   } catch (err) {
     r = { ok: false, scenario: o.scenario ?? 'main-flow', failures: [err instanceof Error ? err.message.slice(0, 160) : 'unknown'],
-      ledger: { calls: 0, tokens: 0 }, ms: 0 };
+      ledger: { calls: 0, tokens: 0 }, plan: [], ms: 0 };
   }
   const overBudget = r.ledger.tokens > NIGHTLY_MAX_TOKENS;
   const ok = r.ok && !overBudget;
   await recordCheck(o.sql, { kind: 'nightly_live', ok, detail: { scenario: r.scenario, calls: r.ledger.calls,
-    tokens: r.ledger.tokens, ms: r.ms, failed: r.failures.join('; ').slice(0, 300),
+    tokens: r.ledger.tokens, ms: r.ms, plan: r.plan.join(', '), failed: r.failures.join('; ').slice(0, 300),
     ...(ok ? {} : { error: overBudget ? `over budget (${r.ledger.tokens} tokens)` : `${r.failures.length} failure(s)` }) } })
     .catch(() => undefined);
   return { ...r, overBudget };

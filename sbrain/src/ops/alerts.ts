@@ -46,25 +46,19 @@ function hoursSince(since: Date, now: Date): number {
   return Math.max(0, Math.round((now.getTime() - since.getTime()) / 3_600_000));
 }
 
-/** Evaluates the four conditions now. Advances the dead-lettered-job mark (so each failed job is told once). */
+/** Evaluates the four conditions now (read-only; applyAlerts records them, which also moves the dead-letter mark). */
 export async function evaluateAlerts(sql: Sql, now: Date): Promise<AlertCondition[]> {
   const out: AlertCondition[] = [];
 
-  // 1a: dead-lettered jobs since the last mark, grouped by task.
-  const [mark] = await sql<{ id: string }[]>`SELECT coalesce((value->>'id'), '0') AS id FROM system_flags WHERE key = 'ops_failed_job_mark'`;
+  // 1a: dead-lettered jobs above the highest one already told (alert keys `job:<task>:<max id>`), grouped by task.
   const failed = await sql<{ task: string; n: number; max_id: string }[]>`
+    WITH mark AS (SELECT coalesce(max((regexp_match(key, '^job:[^:]+:(\\d+)$'))[1]::bigint), 0) AS id FROM alerts WHERE key LIKE 'job:%')
     SELECT task, count(*)::int AS n, max(id)::text AS max_id FROM jobs
-    WHERE status = 'failed' AND id > ${mark?.id ?? '0'}::bigint GROUP BY task ORDER BY task`;
-  if (failed.length > 0) {
-    const top = failed.reduce((m, f) => (BigInt(f.max_id) > m ? BigInt(f.max_id) : m), BigInt(mark?.id ?? '0'));
-    await sql`
-      INSERT INTO system_flags (key, value, updated_by) VALUES ('ops_failed_job_mark', ${sql.json({ id: top.toString() })}, 'ops:monitor')
-      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = now()`;
-    for (const f of failed) {
-      out.push({ alert: 1, key: `job:${f.task}:${f.max_id}`, oneShot: true,
-        what: `${f.n} ${f.task} job${f.n === 1 ? '' : 's'} failed after every retry`,
-        why: 'the work it carried did not happen', recommend: 'sbrain status, then journalctl -u sbrain' });
-    }
+    WHERE status = 'failed' AND id > (SELECT id FROM mark) GROUP BY task ORDER BY task`;
+  for (const f of failed) {
+    out.push({ alert: 1, key: `job:${f.task}:${f.max_id}`, oneShot: true,
+      what: `${f.n} ${f.task} job${f.n === 1 ? '' : 's'} failed after every retry`,
+      why: 'the work it carried did not happen', recommend: 'sbrain status, then journalctl -u sbrain' });
   }
   // 1b: dead-man misses.
   for (const j of await overdueJobs(sql, now)) {

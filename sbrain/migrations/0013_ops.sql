@@ -37,7 +37,6 @@ CREATE TABLE alerts (
   notification_id uuid REFERENCES notifications
 );
 CREATE UNIQUE INDEX alerts_open_key ON alerts (key) WHERE resolved_at IS NULL;
-
--- Dead-lettered jobs are alerted once each: the monitor remembers the highest failed job id it has seen.
-INSERT INTO system_flags (key, value, updated_by) VALUES ('ops_failed_job_mark', '{"id": 0}', 'seed')
-ON CONFLICT (key) DO NOTHING;
+-- Dead-lettered jobs are told once each: their alert key is `job:<task>:<highest failed job id>`, and the monitor
+-- only looks at failed jobs above the highest id already told (system_flags stays the gate's, test/writers.test.ts).
+CREATE INDEX alerts_job_keys ON alerts (key) WHERE key LIKE 'job:%';

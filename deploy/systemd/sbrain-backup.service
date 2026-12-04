@@ -1,0 +1,27 @@
+# Nightly off-box backup: pg_dump + one restic snapshot (src/ops/backup.ts; ARCHITECTURE.md §13.4). A failure is
+# recorded as the `backup` check, which serve's monitor turns into alert 4; a missed night is alert 1.
+[Unit]
+Description=sbrain backup (pg_dump + restic, off-box)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=sbrain
+Group=sbrain
+WorkingDirectory=/srv/sbrain/app
+EnvironmentFile=/etc/sbrain/sbrain.env
+Environment=CREDENTIALS_DIRECTORY=/etc/sbrain/creds NODE_ENV=production OTEL_SDK_DISABLED=true
+ExecStart=/opt/sbrain/node/bin/node /srv/sbrain/app/sbrain/dist/main.js backup
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=2h
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/srv/sbrain/home
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+SystemCallFilter=@system-service
+UMask=0077

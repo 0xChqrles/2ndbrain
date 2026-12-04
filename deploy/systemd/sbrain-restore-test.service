@@ -1,0 +1,28 @@
+# Weekly restore test (ARCHITECTURE.md §13.4): restore the latest snapshot into a scratch database and check it
+# (dump hash, migration version, row counts, the audit chain anchored at the backup's head, data invariants, forward
+# migration), then the selftest. Each records its check; a failure is alert 4.
+[Unit]
+Description=sbrain restore test (latest snapshot into a scratch database) and selftest
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=sbrain
+Group=sbrain
+WorkingDirectory=/srv/sbrain/app
+EnvironmentFile=/etc/sbrain/sbrain.env
+Environment=CREDENTIALS_DIRECTORY=/etc/sbrain/creds NODE_ENV=production OTEL_SDK_DISABLED=true
+ExecStart=/opt/sbrain/node/bin/node /srv/sbrain/app/sbrain/dist/main.js restore-test
+ExecStart=/opt/sbrain/node/bin/node /srv/sbrain/app/sbrain/dist/main.js selftest
+Nice=10
+TimeoutStartSec=2h
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/srv/sbrain/home
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+SystemCallFilter=@system-service
+UMask=0077

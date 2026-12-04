@@ -59,6 +59,17 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
            project add <name> --repo <owner>/<repo> [--domain personal|work] [--url <git url>]   mirror a real
                             repo and register the project and its Lead pl:<name>
            project sync [<name>]   fetch the projects' mirrors
+ops (M4):  status           one screen: serve running, halt/pause, pending cards, failed jobs, open alerts, the last run
+                            of each ops check, connector heartbeats, plan windows
+           selftest [--all]   instance checks, then the main-flow scenario (every scenario with --all) on cassettes
+                            against a scratch database; deploy.sh runs it after every restart. Exit 1 on failure
+           backup           pg_dump + one restic snapshot off-box (SBRAIN_BACKUP_REPO, credential backup-password,
+                            optional backup-env); nightly from sbrain-backup.timer
+           restore-test [--keep]   restore the latest snapshot into a scratch database: dump hash, migration
+                            version, row counts, audit chain anchored at the backup's head, data invariants; weekly
+           nightly          the main-flow scenario with live models (plan tokens; fails above its token ceiling)
+           heartbeat        ping SBRAIN_HEARTBEAT_URL when serve is running (the external dead-man; every 5 min)
+           ops arm | check <kind> ok|fail   arm the dead-man table (provision.sh), or record a check by hand
            help`;
 
 export const main: EntryMain = async (argv) => {
@@ -106,6 +117,17 @@ export const main: EntryMain = async (argv) => {
     }
     case 'project':
       return runProjectCommand(argv.slice(1));
+    case 'status':
+    case 'selftest':
+    case 'backup':
+    case 'restore-test':
+    case 'nightly':
+    case 'heartbeat':
+    case 'ops': {
+      const { runOps } = await import('./ops.js');
+      return runOps(command, argv.slice(1), { out: (l) => process.stdout.write(`${l}\n`),
+        err: (l) => process.stderr.write(`${l}\n`), log: createLogger(command) });
+    }
     case 'revoke':
     case 'agent':
     case 'pause':

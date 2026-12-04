@@ -1,0 +1,14 @@
+#!/bin/sh
+# /usr/local/bin/sbrain: the CLI on the VPS (installed by deploy/provision.sh). Runs every command as the `sbrain` user
+# with the service's environment and credentials, so `sudo sbrain halt`, `sudo sbrain status`, `sudo sbrain trace …`
+# behave exactly like the service. `halt` needs neither the database nor serve (the sentinel comes first).
+set -eu
+if [ "$(id -un)" != sbrain ]; then
+  exec sudo -u sbrain -- "$0" "$@"
+fi
+set -a
+. /etc/sbrain/sbrain.env
+set +a
+export CREDENTIALS_DIRECTORY=/etc/sbrain/creds NODE_ENV=production OTEL_SDK_DISABLED=true
+cd /srv/sbrain/app
+exec /opt/sbrain/node/bin/node /srv/sbrain/app/sbrain/dist/main.js "$@"

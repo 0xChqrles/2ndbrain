@@ -25,6 +25,11 @@ function isUnit(name: string | undefined): name is Unit {
 }
 
 const [first, ...rest] = process.argv.slice(2);
+// A reader that closed early (`sbrain status | head -2`) is not an error.
+process.stdout.on('error', (err: NodeJS.ErrnoException) => {
+  if (err.code === 'EPIPE') process.exit(process.exitCode ?? 0);
+  throw err;
+});
 try {
   const { main } = isUnit(first) ? await loaders[first]() : await loaders.cli();
   process.exitCode = await main(isUnit(first) ? rest : process.argv.slice(2));

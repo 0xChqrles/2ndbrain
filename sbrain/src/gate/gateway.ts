@@ -91,13 +91,6 @@ export async function isHalted(tx: Tx, deps: GateDeps): Promise<boolean> {
   }
 }
 
-/** The Telegram lock (src/gate/control.ts), read inside the caller's transaction; unreadable counts as locked. */
-async function telegramLockedTx(tx: Tx): Promise<boolean> {
-  const [r] = await tx<{ locked: boolean | null }[]>`
-    SELECT (value->>'locked')::boolean AS locked FROM system_flags WHERE key = 'telegram_lock'`;
-  return r?.locked === true;
-}
-
 // ─────────────────────────────── sessions ───────────────────────────────
 
 export interface OpenSessionInput {
@@ -514,7 +507,6 @@ export async function approve(sql: Sql, deps: GateDeps, input: ApproveInput): Pr
       return { ok: false, reason: 'expired' };
     }
     if (await isHalted(tx, deps)) return { ok: false, reason: 'halted' };
-    if (input.channel === 'telegram' && await telegramLockedTx(tx)) return { ok: false, reason: 'telegram_locked' };
 
     const current = rerender(deps, p, actions);
     if (!renderedHash(current).equals(p.rendered_hash)) {
@@ -769,8 +761,6 @@ async function executeOne(sql: Sql, deps: GateDeps, proposalId: string, actionId
     if (!ap.approved_action_ids.includes(actionId)) return fail('action_not_approved');
     if (ap.revoked_at !== null) return fail('approval_revoked');
     if (ap.expires_at <= now) return fail('approval_expired');
-    // A Telegram lock (D-197) revokes Telegram approvals when it is set; this catches one given in the same instant.
-    if (ap.channel === 'telegram' && await telegramLockedTx(tx)) return fail('telegram_locked');
 
     const [action] = await tx<ActionRow[]>`SELECT * FROM actions WHERE id = ${actionId} FOR UPDATE`;
     const session = await loadSession(tx, p.session_id);

@@ -34,7 +34,6 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
            pause [reason] | unpause   the soft pause: no new activation starts; pending cards can still be decided
            revoke approval|session|tree|source <id>   revocation (SECURITY §9.5): audited, effective at the next check
            agent pause|resume <id>    stop or restart one agent (DB override, no deploy)
-           telegram lock [reason] | unlock   approve-nothing, pointer-only Telegram; unlock from here only
            sim say|tail|clock|seed   drive the synthetic world (sbrain sim help)
            replay <scenario|all> [--llm cassette|live|record|update] [--keep] [--verbose]   run a scenario from
                             fixtures/scenarios/ through serve on a scratch database (cassettes by default; record
@@ -162,7 +161,6 @@ export const main: EntryMain = async (argv) => {
       return runControlCommand(argv);
     case 'telegram':
       if (argv[1] === 'login' && argv.length === 2) return runTelegramLogin();
-      if (argv[1] === 'lock' || argv[1] === 'unlock') return runControlCommand(argv);
       process.stderr.write(`${USAGE}\n`);
       return 64;
     case undefined:

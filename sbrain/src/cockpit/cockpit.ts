@@ -21,7 +21,6 @@ import { haltAll } from '../halt/halt.js';
 import { sentinelPresent } from '../halt/sentinel.js';
 import type { JsonObject } from '../core/hash.js';
 import type { NotifierResult } from '../orch/ports.js';
-import { telegramLocked } from '../gate/control.js';
 import { clearPause, setPause } from '../gate/halt.js';
 import { closeCase, restartCase } from '../orch/control.js';
 import { parseCaseCallbackData, pausedCasesRenderer, renderPausedCases } from './control.js';
@@ -97,21 +96,6 @@ export function notifierResult(r: DeliverResult): NotifierResult {
 /** Renderers for kinds this module owns (the paused-cases card, D-198); `deps.renderers` adds or overrides. */
 const BUILTIN_RENDERERS: Readonly<Record<string, KindRenderer>> = { paused_cases: (tx) => pausedCasesRenderer(tx) };
 
-/** Why an item no longer needs the owner (its card was decided or died, its renderer has nothing), or null. */
-async function deadItem(tx: Db, n: { id: string; proposal_id: string | null }, renderer: KindRenderer | undefined): Promise<string | null> {
-  if (n.proposal_id !== null) {
-    const [p] = await tx<{ status: string }[]>`SELECT status FROM proposals WHERE id = ${n.proposal_id}`;
-    return p?.status === 'pending' ? null : `proposal_${p?.status ?? 'not_found'}`;
-  }
-  if (renderer) return (await renderer(tx, n.id)) === null ? 'empty' : null;
-  const [m] = await tx<{ recap: string | null; claim: string | null }[]>`
-    SELECT r.status AS recap, c.status AS claim FROM notifications x LEFT JOIN recaps r ON r.id = x.recap_id
-    LEFT JOIN claims c ON c.id = x.claim_id WHERE x.id = ${n.id}`;
-  if (m?.recap != null) return m.recap === 'pending' ? null : `recap_${m.recap}`;
-  if (m?.claim != null) return ['observed', 'inferred', 'proposed'].includes(m.claim) ? null : `claim_${m.claim}`;
-  return null;
-}
-
 /** A message older than this is backlog (the cockpit was down): not acted on (D-135). */
 export const STALE_MESSAGE_MS = 10 * 60_000;
 
@@ -136,16 +120,6 @@ export async function deliver(deps: DeliverDeps, notificationId: string): Promis
     if (!n) return { status: 'skipped', reason: 'not_found' };
     if (n.delivered_at !== null) {
       return { status: 'already_delivered', messageId: n.telegram_msg_id === null ? null : Number(n.telegram_msg_id) };
-    }
-    // The Telegram lock (D-197): pointer lines only, no content and no buttons; decide from the CLI or the app. Only for
-    // an item that still needs the owner: a card decided or dead first, or an empty brief, is skipped as when unlocked.
-    if (await telegramLocked(tx)) {
-      const dead = await deadItem(tx, n, deps.renderers?.[n.kind] ?? BUILTIN_RENDERERS[n.kind]);
-      if (dead !== null) return { status: 'skipped', reason: dead };
-      const sent = await send(deps.api, deps.ownerChatId, plainMessage(`sbrain: a ${n.kind.replace('_', ' ')} is waiting. `
-        + 'Telegram is locked, so it is not shown here: decide from the CLI or the cockpit app.'));
-      await tx`UPDATE notifications SET telegram_msg_id = ${sent.message_id}, delivered_at = ${now()} WHERE id = ${n.id}`;
-      return { status: 'sent', messageIds: [sent.message_id] };
     }
     // Kinds with their own renderer (the daily brief, the paused-cases card).
     const special = deps.renderers?.[n.kind] ?? BUILTIN_RENDERERS[n.kind];
@@ -261,11 +235,6 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
     if (!isOwnerChat(q.from, msg?.chat) || !msg) {
       log?.warn('callback refused: not the owner or not the private chat', { from: q.from.id, chat: msg?.chat.id ?? null });
       await answer(q, '');
-      return;
-    }
-    if (await telegramLocked(deps.sql)) {
-      log?.warn('callback refused: telegram is locked', { message: msg.message_id });
-      await answer(q, 'Telegram is locked: nothing is decided here. Unlock from the CLI (sbrain telegram unlock).', true);
       return;
     }
     const cc = parseCaseCallbackData(q.data);
@@ -543,11 +512,9 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
 
   /**
    * Ends a pause from Telegram (D-196): a pause stops autonomous drafting, not actions (every card still needs an
-   * approval), so a takeover that unpauses costs attention, not safety. Refused while Telegram is locked. A hard
-   * halt stays CLI-only.
+   * approval), so a takeover that unpauses costs attention, not safety. A hard halt stays CLI-only.
    */
   async function onUnpause(chatId: number): Promise<void> {
-    if (await telegramLocked(deps.sql)) return reply(chatId, 'Telegram is locked: unpause from the CLI (sbrain unpause).');
     const r = await clearPause(deps.sql, { actor: 'owner:telegram' });
     return reply(chatId, r.ok ? 'Unpaused: new work starts again.' : r.reason === 'not_paused' ? 'Not paused.'
       : 'sbrain is halted: resume from the CLI only (sbrain resume --confirm).');
@@ -586,7 +553,6 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
         ? `HALTED (sentinel: ${sentinelPresent(deps.haltSentinel) ? 'present' : 'absent'}, DB flag: ${flag?.level ?? 'unreadable'}). Resume: sbrain resume --confirm (CLI).`
         : flag?.level === 'soft' ? 'PAUSED: no new work starts; pending cards can still be decided. /unpause ends it.'
           : 'Running (not halted).',
-      ...(await telegramLocked(deps.sql) ? ['Telegram is LOCKED: nothing is decided here (sbrain telegram unlock, CLI).'] : []),
     ];
     await reply(chatId, lines.join('\n'));
   }

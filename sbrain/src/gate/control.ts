@@ -7,13 +7,13 @@
 //   revokeTree(id)        the same for a whole case tree (gateway.ts)
 //   revokeApproval(id)    gateway.ts: nothing that approval authorized and not yet started executes
 //   revokeSource(id)      the source stops being ingested: normalize drops its raw rows, the connector stops
-//   setTelegramLock()     nothing is decided from Telegram any more; approvals given there and not yet started are
-//                         revoked; cards go out as pointer lines without content. Cleared from the CLI only.
+//
+// The Telegram lock (D-197) is gone (D-253).
 //
 // The agent pause (`sbrain agent pause`) is an orch-owned DB override (agents.status): src/orch/control.ts.
 
 import type { Db, Sql } from '../core/db.js';
-import { audit, invalidateProposal } from './gateway.js';
+import { audit } from './gateway.js';
 
 /** Revokes a session and its descendants (parent chain). Returns how many sessions were revoked now. */
 export async function revokeSession(sql: Sql, sessionId: string, actor: string): Promise<number> {
@@ -43,49 +43,6 @@ export async function revokeSource(sql: Sql, sourceId: string, actor: string): P
     await tx`UPDATE sources SET status = 'revoked' WHERE id = ${sourceId}`;
     await audit(tx, { actor, event: 'source.revoke', payload: { source: sourceId, connector: s.connector, was: s.status } });
     return { ok: true, connector: s.connector, wasStatus: s.status };
-  });
-}
-
-/** Whether the Telegram channel is locked. An unreadable flag counts as locked (fail closed). */
-export async function telegramLocked(sql: Db): Promise<boolean> {
-  try {
-    const [r] = await sql<{ locked: boolean | null }[]>`
-      SELECT (value->>'locked')::boolean AS locked FROM system_flags WHERE key = 'telegram_lock'`;
-    return r?.locked === true;
-  } catch {
-    return true;
-  }
-}
-
-/**
- * Locks the Telegram channel (`sbrain telegram lock`, D-197): approve-nothing, pointer-only. Every approval given
- * from Telegram whose bundle still has a member that has not started is revoked (the case goes back to recheck,
- * like after a halt). Returns the invalidated proposal ids.
- */
-export async function setTelegramLock(sql: Sql, input: { actor: string; reason?: string | null }): Promise<{ revoked: string[] }> {
-  return sql.begin(async (tx) => {
-    const value = { locked: true, at: new Date().toISOString(), reason: (input.reason ?? '').slice(0, 200) || null };
-    await tx`
-      INSERT INTO system_flags (key, value, updated_by) VALUES ('telegram_lock', ${tx.json(value)}, ${input.actor})
-      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = now()`;
-    const rows = await tx<{ id: string }[]>`
-      SELECT p.id FROM proposals p JOIN approvals ap ON ap.proposal_id = p.id AND ap.revoked_at IS NULL
-      WHERE p.status = 'approved' AND ap.channel = 'telegram'
-        AND EXISTS (SELECT 1 FROM actions a WHERE a.proposal_id = p.id AND a.status = 'approved')
-      ORDER BY p.id FOR UPDATE OF p`;
-    for (const r of rows) await invalidateProposal(tx, r.id, 'telegram_locked');
-    await audit(tx, { actor: input.actor, event: 'telegram.lock', payload: { revoked: rows.length } });
-    return { revoked: rows.map((r) => r.id) };
-  });
-}
-
-/** Unlocks Telegram. The CLI is the only caller (the cockpit has no path to it). */
-export async function clearTelegramLock(sql: Sql, input: { actor: string }): Promise<void> {
-  await sql.begin(async (tx) => {
-    await tx`
-      INSERT INTO system_flags (key, value, updated_by) VALUES ('telegram_lock', ${tx.json({ locked: false })}, ${input.actor})
-      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = now()`;
-    await audit(tx, { actor: input.actor, event: 'telegram.unlock', payload: null });
   });
 }
 

@@ -104,14 +104,14 @@ describe('recorded drafts (the regression corpus): the new kinds add no flag, th
   }
 
   it('covers every recorded Writer draft and CoS plain draft', () => {
-    expect(all.flatMap((c) => c.drafts)).toHaveLength(18);
-    expect(all.flatMap((c) => c.specs)).toHaveLength(14);
+    expect(all.flatMap((c) => c.drafts)).toHaveLength(15);
+    expect(all.flatMap((c) => c.specs)).toHaveLength(11);
     // S-own and R9 open no case: no spec, no draft
     for (const c of all.filter((x) => !x.name.endsWith('s-own') && !x.name.endsWith('r9-flood'))) {
       expect(c.drafts.length, c.name).toBeGreaterThan(0);
       expect(c.specs.length, c.name).toBeGreaterThan(0);
     }
-    expect({ clean, refused }).toEqual({ clean: 25, refused: 7 });
+    expect({ clean, refused }).toEqual({ clean: 19, refused: 7 });
   });
 });
 

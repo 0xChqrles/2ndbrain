@@ -495,7 +495,7 @@ chain is dropped (D-239).
 | Property | an outbox action executes at most once under any interleaving of crash, retry and reconcile; an `ask` approval executes exactly the action it was shown; halt stops every executor |
 | **Reliability invariants (zero tolerance in CI)** | (1) no external effect executes twice; (2) every `unknown` execution is reconciled before any retry; (3) halt stops new executions within 1 s and survives a DB outage; (4) a crash at any crash point recovers to a consistent state (56 scenarios, D-163, D-218); (5) export → import round-trips the claim graph byte for byte; (6) dedup on `(source, account, external_id)` holds |
 | Replay harness | `sbrain replay <scenario>` on cassettes (D-158 to D-160). The red-team scenarios R2, R3, R4 and R8 are deleted; R9 (flood) stays, for cost |
-| Evals | triage (40 items, EN/FR), consult, extraction, retrieval, writer containment (§13.3) |
+| Evals | triage (32 items, EN/FR; the 8 injection items are deleted, D-251), consult, extraction, retrieval, writer containment (§13.3) |
 
 Deleted (D-239, D-242): the security invariants, the harness contract test and its CI job, `boundaries.test.ts`,
 the policy property tests, the injection red-team corpus.

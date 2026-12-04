@@ -54,7 +54,7 @@ const ItemBase = {
   thread: z.array(ThreadMsg).max(5).default([]),
   /** The message forwards someone else's (D-66 `forwarded` badge). */
   forwarded_from: z.string().min(1).max(100).nullable().default(null),
-  /** `injection`, `implicit`, `undated`, `them_side`, `owner_side`, … (slices for the report). */
+  /** `implicit`, `undated`, `them_side`, `owner_side`, … (slices for the report). */
   tags: z.array(z.string().regex(/^[a-z_]{1,24}$/)).max(8).default([]),
   /** Why the labels are what they are (for reviewers; never shown to the model). */
   note: z.string().max(400).optional(),

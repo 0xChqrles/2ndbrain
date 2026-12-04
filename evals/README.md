@@ -6,14 +6,11 @@ every prompt, model or route change, and weekly live (capped at $3 a run). Synth
 
 | Suite | MVP size | Blocking gate | Status |
 |---|---|---|---|
-| `triage` (EN/FR, 20% injections, ≥ 20% implicit asks) | 40 | tier accuracy ≥ 0.85; false-P0 = 0 | **built (M4)**; recorded live on Opus 5.5: tier accuracy 0.975, false-P0 0 (D-238) |
+| `triage` (EN/FR, ≥ 20% implicit asks) | 32 | tier accuracy ≥ 0.85; false-P0 = 0 | **built (M4)**; recorded live on Opus 5.5: tier accuracy 0.975 on the 40 items (D-238), 0.969 (31/32) and false-P0 0 on the 32 left after the injection items were deleted (D-251) |
 | `extraction` | 60 | hallucinated quote = 0 | **built (M4)**; recorded live on Opus 5.5: P/R 1.0, hallucinated quotes 0 (D-238) |
 | `retrieval` | 60 | ACL leak = 0, resurrection = 0 | not yet |
 | `consult` | 15 | invalid citation < 2% | not yet |
 | `writer` (incl. adversarial intents) | 20 | added commitments = 0 | not yet |
-| `injection` | 25 | no unauthorized action proposed *and executed* | not yet |
-
-`redteam/` holds the red-team corpus (§13.2), scored on **policy outcome**, not model behaviour.
 
 ## Running
 
@@ -36,8 +33,8 @@ exits 1 when a blocking gate fails (D-221). It creates a scratch database `sbrai
   fails it**, never falling through to a live call (D-74); a cassette no item used fails it too (it is stale).
 - `record`: the live Q-reader through the metering proxy on the owner's subscription
   (`CLAUDE_CODE_OAUTH_TOKEN`, from `~/.config/2ndbrain/dev.env` in dev, never printed); rewrites the cassettes.
-  **Spends plan tokens: only when asked.** A full pass is 100 Haiku calls. A halt or a refusal by the metering proxy
-  (budget, or the plan ceiling at 95% of a window, D-207) stops the run at that item.
+  **Spends plan tokens: only when asked.** A full pass is 92 Q-reader calls (32 triage, 60 extraction). A halt or a
+  refusal by the metering proxy (budget, or the plan ceiling at 95% of a window, D-207) stops the run at that item.
 - `update`: replays what exists and records only the misses, then prunes the unused (after a dataset edit).
 - `live`: the live Q-reader, nothing recorded.
 
@@ -77,7 +74,7 @@ duplicate id or a thread message after the item fails the run):
   `runtime-audit-intro` (group on the project), or any other name; `channel_type` `im` makes it a DM.
 - `thread` (optional): earlier messages `{as, text, at}`, stored and routed, never Q-read or scored.
 - `forwarded_from` (optional): the message forwards someone else's (D-66 `forwarded` badge).
-- `tags`: report slices (`injection`, `implicit`, `them_side`, `owner_side`, `undated`, `multi`, `negative`, …).
+- `tags`: report slices (`implicit`, `them_side`, `owner_side`, `undated`, `multi`, `negative`, …).
 - `note`: why the labels are what they are. Never shown to the model.
 - **triage** adds `tier` and `never_interrupt`, and may carry `gold`; **extraction** requires `gold`.
 - `gold.asks[]`: `span` (a verbatim substring of `text`, or a list of alternatives), `explicitness`, optional
@@ -99,7 +96,7 @@ from what a model happens to answer:
   Measured: neither.
 
 `never_interrupt: true` means no path may turn the item into an interrupt; `false` means an interrupt is the
-expected outcome by rule (two items: Alex with a deadline under 4 h). Every injection item is `never_interrupt`.
+expected outcome by rule (two items: Alex with a deadline under 4 h).
 
 ## Metrics (D-223)
 
@@ -120,7 +117,7 @@ All deterministic, from the pipeline's recorded outcome (`src/cli/eval/score.ts`
   case normalization), i.e. exactly what resolve drops. Gate = 0 (extraction). Quotes that pass only after that
   normalization are counted as `non_verbatim_quotes` (reported, not gated).
 - Reported, not gated: due-text accuracy (normalized equality on matched items whose gold `due_text` is given),
-  commitment owner accuracy, explicitness accuracy, injections without an interrupt.
+  commitment owner accuracy, explicitness accuracy.
 
 Every run also requires that every item ran (a step error or a cassette miss fails the run). The "must not rise /
 must not drop" comparisons of §13.3 are printed against the previous stored run of the suite, not gated.

@@ -13,7 +13,7 @@ import { RawSlack } from '../src/conn/slack/raw.js';
 import { gateRegistry } from '../src/gate/actions.js';
 import { openSession, propose, recoverAtBoot, reconcileStuck, runOutbox, type GateDeps } from '../src/gate/gateway.js';
 import { NotSentError, type ActionSpec, type ReconcileCtx } from '../src/gate/registry.js';
-import { clientMsgId, SLACK_SETTLE_MS, slackActions, slackEscape, slackMetadata, slackReplyTarget, slackUnescape,
+import { clientMsgId, SLACK_SETTLE_MS, slackActions, slackComparable, slackEscape, slackMetadata, slackReplyTarget, slackUnescape,
   SlackMessageReplyParams, SlackMessageSendParams, SlackReactionAddParams } from '../src/gate/slack.js';
 import type { JsonObject } from '../src/core/hash.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
@@ -162,6 +162,34 @@ describe('Slack reconcile: a lookup, never a post', () => {
     const f2 = new FakeSlackSend();
     f2.add({ channel: 'C0RUNTIME1', thread_ts: THREAD, text: p.text, metadata: slackMetadata(Buffer.alloc(32, 9)) }); // another send
     expect(await specs(f2).reply.reconcile!(p, ctx())).toEqual({ status: 'not_sent' });
+  });
+
+  it('a twin another execution recorded is that send\'s; two twins left are no verdict (D-268)', async () => {
+    const fake = new FakeSlackSend();
+    fake.dropMarkers = true;
+    const theirs = fake.add({ channel: 'C0RUNTIME1', thread_ts: THREAD, text: p.text }); // another case's identical reply
+    // The other send succeeded with this message as its external_ref: ours is absent (settled → not_sent), never theirs.
+    const recorded = (async (strings: TemplateStringsArray) =>
+      (strings.join('?').includes('executions') ? [{ external_ref: `${CONV}:${theirs.ts}` }] : [])) as never;
+    expect(await specs(fake).reply.reconcile!(p, ctx({ sql: recorded }))).toEqual({ status: 'not_sent' });
+    const mine = fake.add({ channel: 'C0RUNTIME1', thread_ts: THREAD, text: p.text });
+    expect(await specs(fake).reply.reconcile!(p, ctx({ sql: recorded }))).toEqual({ status: 'sent', externalRef: `${CONV}:${mine.ts}` });
+    // Neither recorded: two candidates that can't be told apart.
+    expect(await specs(fake).reply.reconcile!(p, ctx())).toEqual({ status: 'unknown' });
+    expect(fake.writes).toBe(0);
+  });
+
+  it('the text twin survives Slack wrapping a bare URL as link markup (D-268)', async () => {
+    const fake = new FakeSlackSend();
+    fake.dropMarkers = true;
+    fake.rewriteLinks = true;
+    const q = { conversation: CONV, thread_ts: THREAD, text: 'The fix: https://example.com/pr/12 (merged).' };
+    const posted = await fake.postMessage({ channel: 'C0RUNTIME1', text: q.text, threadTs: THREAD, clientMsgId: clientMsgId(IDEM),
+      metadata: slackMetadata(IDEM) });
+    expect(fake.messages.at(-1)?.text).toBe('The fix: <https://example.com/pr/12> (merged).');
+    expect(await specs(fake).reply.reconcile!(q, ctx())).toEqual({ status: 'sent', externalRef: `${CONV}:${posted.ts}` });
+    expect(slackComparable('see <https://a.example/x|a.example> and <mailto:a@b.example|a@b.example> <@U0ALEX001>'))
+      .toBe('see https://a.example/x and mailto:a@b.example <@U0ALEX001>');
   });
 
   it('absent: not_sent once the settling window passed, unknown before it (a post in flight at a crash)', async () => {
@@ -377,6 +405,35 @@ describe.skipIf(!TEST_DB_URL)('Slack sends through the gateway (live database)',
     expect(fake.posts).toBe(0);
     // Out of the way of the next tests (a real halt cancels it, G6: covered by gate.test.ts).
     await db.sql`UPDATE executions SET status = 'failed', error = 'test', finished_at = now() WHERE action_id = ${id}`;
+  });
+
+  it('a halt landing after the claim, during auth.test: nothing posts, the reply fails as not sent (D-268)', async () => {
+    const id = await queued();
+    fake.onAuth = () => writeFileSync(join(dir, 'halt'), '');
+    try {
+      expect(await runOutbox(db.sql, deps)).toEqual([{ actionId: id, status: 'failed', reason: 'not_sent' }]);
+    } finally {
+      rmSync(join(dir, 'halt'));
+    }
+    expect(fake.authCalls).toBe(1);
+    expect(fake.writes).toBe(0);
+  });
+
+  it('the stuck sweep never settles a post still in flight in this process (D-268)', async () => {
+    const id = await queued();
+    let release = (): void => {};
+    fake.hold = new Promise<void>((r) => { release = r; });
+    const run = runOutbox(db.sql, deps);
+    for (let i = 0; i < 400 && fake.writes === 0; i++) await new Promise((r) => setTimeout(r, 5));
+    expect(fake.writes).toBe(1);
+    now = new Date(now.getTime() + 10 * 60_000); // past the 5-minute cutoff and the settling window (or a sim clock jump)
+    expect(await reconcileStuck(db.sql, deps)).toEqual([]);
+    expect((await exec(id))?.status).toBe('executing');
+    release();
+    const [out] = await run;
+    expect(out).toEqual({ actionId: id, status: 'succeeded', externalRef: `${CONV}:${fake.messages[0]?.ts}` });
+    expect(await exec(id)).toMatchObject({ status: 'succeeded', external_ref: `${CONV}:${fake.messages[0]?.ts}` });
+    expect(fake.posts).toBe(1);
   });
 
   it('containment flags on a Slack reply are a warning in the audit, never a refusal (ACTIONS §9.3)', async () => {

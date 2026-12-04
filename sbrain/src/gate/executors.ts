@@ -12,5 +12,8 @@ import type { GateExecutors } from './actions.js';
  */
 export async function loadGateExecutors(cfg: InstanceConfig, env: NodeJS.ProcessEnv = process.env): Promise<GateExecutors> {
   const userToken = await readCredential('slack-user-token', cfg, env).catch(() => null);
-  return { slack: userToken ? { client: fetchSlackWebApi({ userToken }) } : null };
+  // No 429 retries (maxRetries 0): an execute's auth.test and post are each one bounded attempt, so an execution is
+  // never still in flight when the 5-minute stuck sweep reconciles it, nor waiting out a backoff across a halt (D-268).
+  // A rate-limited reconcile read is `unknown`, looked up again on the next sweep.
+  return { slack: userToken ? { client: fetchSlackWebApi({ userToken, maxRetries: 0, timeoutMs: 10_000 }) } : null };
 }

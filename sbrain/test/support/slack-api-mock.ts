@@ -41,11 +41,18 @@ export class FakeSlackSend implements SlackSendApi {
   writes = 0;
   authCalls = 0;
   team = TEAM;
+  /** Runs inside auth.test (a halt landing between the claim and the post). */
+  onAuth: (() => void) | null = null;
+  /** A post waits for this before it reaches Slack (a write still in flight). */
+  hold: Promise<void> | null = null;
+  /** Store a post's bare URLs as Slack's `<https://…>` link markup [UNVERIFIED for user-token posts]. */
+  rewriteLinks = false;
   #clock = Math.floor(Date.now() / 1000); // seconds (the wall clock, as Slack's ts are); every post gets a fresh ts
   #seq = 0;
 
   async authTest() {
     this.authCalls++;
+    this.onAuth?.();
     if (this.readsFail) throw new SlackApiError('auth.test', 'http_503');
     return { teamId: this.team, userId: OWNER, url: TEAM_URL };
   }
@@ -64,9 +71,11 @@ export class FakeSlackSend implements SlackSendApi {
 
   async postMessage(input: { channel: string; text: string; threadTs: string | null; clientMsgId: string; metadata: SlackMetadata }) {
     this.writes++;
+    if (this.hold) await this.hold;
     if (this.mode === 'rejected') throw new SlackApiError('chat.postMessage', 'channel_not_found', true);
     if (this.mode === 'error_before_post') throw new SlackApiError('chat.postMessage', 'http_502');
-    const msg = this.add({ channel: input.channel, text: input.text, client_msg_id: input.clientMsgId, metadata: input.metadata,
+    const text = this.rewriteLinks ? input.text.replace(/https?:\/\/[^\s<>]+/g, (u) => `<${u}>`) : input.text;
+    const msg = this.add({ channel: input.channel, text, client_msg_id: input.clientMsgId, metadata: input.metadata,
       ...(input.threadTs === null ? {} : { thread_ts: input.threadTs }) });
     this.posts++;
     if (this.mode === 'posted_then_error') throw new SlackApiError('chat.postMessage', 'http_502');

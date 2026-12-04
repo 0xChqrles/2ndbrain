@@ -23,6 +23,7 @@ export const main: EntryMain = async (argv) => {
   const { gateRegistry } = await import('../gate/actions.js');
   const { loadGateExecutors } = await import('../gate/executors.js');
   const { startOrch } = await import('./start.js');
+  const { haltSentinelPath } = await import('../halt/sentinel.js');
   const cfg = loadInstanceConfig();
   const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_orch', max: 4 });
   const [tz] = await sql<{ tz: string | null }[]>`SELECT value #>> '{}' AS tz FROM owner_settings WHERE key = 'time_zone'`;
@@ -30,7 +31,9 @@ export const main: EntryMain = async (argv) => {
   const unwired = async (): Promise<never> => { throw new Error('model steps run in sbrain serve'); };
   const orch = startOrch({
     sql,
-    gate: { registry: gateRegistry(await loadGateExecutors(cfg)), timeZone: tz?.tz ?? 'UTC', now: clock.now },
+    // The outbox runs here too, with real Slack executors: the sentinel halts it without the DB (§9.8).
+    gate: { registry: gateRegistry(await loadGateExecutors(cfg)), timeZone: tz?.tz ?? 'UTC', now: clock.now,
+      haltSentinel: haltSentinelPath() },
     now: clock.now,
     steps: { qreader: { classify: unwired }, consulter: { consult: unwired }, cos: { caseStep: unwired },
       writer: { draft: unwired }, notifier: { deliver: unwired } },

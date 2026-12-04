@@ -18,7 +18,7 @@ import { crashPoint } from '../core/crash.js';
 import { ConsultRequest, CosCaseOutput, QReadOutput, WriterOutput, type ContentSpec } from '../core/protocol.js';
 import type { JsonObject, JsonValue } from '../core/hash.js';
 import { cancelCaseConsults } from '../gate/control.js';
-import { closeSession, invalidatePending, isHalted, openSession, propose } from '../gate/gateway.js';
+import { closeSession, invalidatePending, isHalted, openSession, ownerAskTypes, propose } from '../gate/gateway.js';
 import { localIsoMinute, resolveDeadline, respondBy } from './deadline.js';
 import { enqueue, PermanentJobError } from './jobs.js';
 import { askHandledFromBrief } from './brief.js';
@@ -493,15 +493,19 @@ export async function proposeStage(deps: OrchDeps, caseId: string, revision: num
       // Stale at birth (a newer message landed while the case was drafting, D-259): back to the CoS now.
       if (res.status === 'invalidated') await syncCases(deps);
     };
-    // A real channel's reply is never refused for containment (ACTIONS §9.3, D-267): a flagged Writer draft is redrafted
-    // here, before anything is queued (the CoS's plain draft, as for chat.send), and a flagged plain draft goes out with
-    // the warning on the card's why line (shown on the card when the owner asked to review it, and in the trace).
-    const replyType = (await buildBundle(deps, c, cos, text))[0]?.type ?? '';
+    // A real channel's reply is never refused for containment (ACTIONS §9.3, D-267, D-268). When the owner reviews it
+    // (`ask_actions` names a type of the bundle), the Writer's draft goes on the card as written, with the warning on the
+    // why line. Otherwise (auto) a flagged Writer draft is redrafted here, before anything is queued (the CoS's plain
+    // draft, as for chat.send), and a plain draft still flagged goes out with the warning (in the trace).
+    const bundle = await buildBundle(deps, c, cos, text);
+    const replyType = bundle[0]?.type ?? '';
     if (SLACK_SEND_TYPES.has(replyType)) {
       const flags = (t: string) => checkSinkText(t, content);
+      const asks = await ownerAskTypes(sql); // the gate reads it again at propose; a change in between only moves a redraft
+      const reviewed = asks.has('*') || bundle.some((a) => asks.has(a.type));
       let body = text;
       let notesNow = notes;
-      if (written !== null && flags(text).length > 0) {
+      if (written !== null && !reviewed && flags(text).length > 0) {
         deps.log?.warn('writer draft flagged by containment: redrafted', { case: caseId, revision });
         body = cos.content_spec.plain_draft;
         notesNow = [...notes, 'Writer draft flagged: CoS draft'];

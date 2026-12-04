@@ -27,6 +27,11 @@ export interface ExecuteCtx {
   domain: string;
   /** The action being executed (transactional executors use it for their in-transaction bookkeeping). */
   actionId?: string;
+  /**
+   * The halt check (sentinel first, then the DB flag; ACTIONS §9.8), for an executor that does work between the claim
+   * and its effect (Slack's auth.test): true → it throws NotSentError before the effect (D-268). Absent in reconcile.
+   */
+  halted?: () => Promise<boolean>;
 }
 
 export interface ExecuteResult {

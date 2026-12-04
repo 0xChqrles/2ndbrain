@@ -910,6 +910,12 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     const lost = await ingest('tg-test', 'out-105', tgRaw('private-out', { id: 105, message: "I'll review the draft by Friday." }));
     await drain();
     expect(await eventOf(lost)).toMatchObject({ origin: 'owner_approved', next: 'own_echo' });
+    //    The text match unwraps Slack's link markup on both sides (Slack stores a bare URL as `<https://…>`, D-268).
+    await send({ status: 'unknown', ref: null, startedAgoMs: 20 * 60_000, finishedAgoMs: 15 * 60_000,
+      text: 'Notes: https://example.com/n/1 (draft)' });
+    const linked = await ingest('tg-test', 'out-107', tgRaw('private-out', { id: 107, message: 'Notes: <https://example.com/n/1> (draft)' }));
+    await drain();
+    expect(await eventOf(linked)).toMatchObject({ origin: 'owner_approved', next: 'own_echo' });
 
     // 5. An `unknown` send that just ended defers an unmatched outbound message there (the provider may have changed
     //    the text), for the same bounded wait; past it the message is the owner's.
@@ -984,5 +990,33 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     expect(m?.params['text']).toBe('It lands in 3 days.');
     await outboxTick(deps);
     expect(slack.posts).toBe(1);
+  });
+
+  it('containment on a reviewed Slack reply: the Writer draft goes on the card with the warning (ACTIONS §9.3, D-268)', async () => {
+    await realSources();
+    const slack = new FakeSlackSend();
+    deps = { ...deps, gate: { ...gate, containment: 'require', registry: gateRegistry({ slack: { client: slack } }) } };
+    const ask = '<@U0OWNER01> roughly, when does the scheduler fix land?';
+    fakes.script = (e) => (e.text === ask ? request('when does the scheduler fix land?', null, 'admin', { kind: 'question' }) : fyi());
+    fakes.cos = () => cosOut({ content_spec: { ...cosOut().content_spec, commitments: [], plain_draft: 'It lands in 3 days.' } });
+    const base = slackRaw('channel-message') as { message: Record<string, unknown> } & Record<string, unknown>;
+    const ts = '1796117100.000700';
+    await db.sql`INSERT INTO owner_settings (key, value) VALUES ('ask_actions', '["slack.message.reply"]')
+                 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
+    try {
+      await ingest('slack-test', `C0RUNTIME1:${ts}`, { ...base, event_id: 'Ev0SYNTH0700', message: { ...base.message, text: ask, ts, event_ts: ts } });
+      await drain();
+    } finally {
+      await db.sql`DELETE FROM owner_settings WHERE key = 'ask_actions'`;
+    }
+    const c = await caseOf(`slack:T0SYNTH01:C0RUNTIME1:${ts}`);
+    const p = await liveProposal(c!.id);
+    expect(p).toMatchObject({ status: 'pending' });
+    expect(p?.why).toMatch(/warning containment: .*number=1/);
+    expect(p?.why).not.toMatch(/Writer draft flagged/);
+    const [m] = await db.sql<{ params: JsonObject }[]>`SELECT params FROM actions WHERE proposal_id = ${p!.id} AND seq = 0`;
+    expect(String(m?.params['text'])).toMatch(/^Hi .*It lands in 3 days\.$/); // the Writer's draft, as written
+    await outboxTick(deps);
+    expect(slack.posts).toBe(0); // waits for the owner's decision
   });
 });

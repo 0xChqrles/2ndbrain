@@ -235,6 +235,12 @@ describe('fetchSlackWebApi (local mock server)', () => {
     expect(sleeps).toEqual([7000]);
     replies.push({ status: 200, body: { ok: false, error: 'missing_scope' } });
     await expect(api().history('C1', '0.000000', null)).rejects.toThrow(new SlackApiError('conversations.history', 'missing_scope'));
+    // The gate's client (maxRetries 0, D-268): one bounded attempt, so an execute's auth.test never waits out a backoff.
+    sleeps.length = 0;
+    replies.push({ status: 429, body: {}, headers: { 'retry-after': '7' } });
+    const gateClient = fetchSlackWebApi({ userToken: 'xoxp-synthetic', baseUrl: base, maxRetries: 0, sleep: async (ms) => { sleeps.push(ms); } });
+    await expect(gateClient.authTest()).rejects.toThrow(new SlackApiError('auth.test', 'http_429'));
+    expect(sleeps).toEqual([]);
   });
 
   const post = { channel: 'C0RUNTIME1', text: 'On it &amp; noted', threadTs: '1796115600.000100',
@@ -259,7 +265,7 @@ describe('fetchSlackWebApi (local mock server)', () => {
     await expect(writer.openSocketUrl()).rejects.toThrow(/no_app_token/);
   });
 
-  it('a write failure says whether Slack provably posted nothing (failed) or maybe posted (unknown); never retried but a 429', async () => {
+  it('a write failure says whether Slack provably posted nothing (failed) or maybe posted (unknown); never retried', async () => {
     for (const error of ['channel_not_found', 'not_in_channel', 'msg_too_long', 'invalid_auth', 'missing_scope', 'ratelimited']) {
       replies.push({ status: 200, body: { ok: false, error } });
       expect(await failure(api().postMessage(post))).toEqual({ error, notSent: true });
@@ -280,10 +286,11 @@ describe('fetchSlackWebApi (local mock server)', () => {
     expect(await failure(api().postMessage(post))).toEqual({ error: 'bad_response', notSent: false });
     seen.length = 0;
     sleeps.length = 0;
-    for (let i = 0; i < 4; i++) replies.push({ status: 429, body: {}, headers: { 'retry-after': '2' } });
+    // A 429 is a refusal: not sent, and not retried (a backoff could outlive the stuck sweep's cutoff or a halt, D-268).
+    replies.push({ status: 429, body: {}, headers: { 'retry-after': '2' } });
     expect(await failure(api().postMessage(post))).toEqual({ error: 'http_429', notSent: true });
-    expect(seen).toHaveLength(4); // the first try and 3 retries, each refused by Slack
-    expect(sleeps).toEqual([2000, 2000, 2000]);
+    expect(seen).toHaveLength(1);
+    expect(sleeps).toEqual([]);
     // A timeout may have posted: ambiguous.
     const slow = fetchSlackWebApi({ userToken: 'x', baseUrl: base, writeTimeoutMs: 1,
       fetch: ((_u: unknown, init?: RequestInit) => new Promise((_r, reject) => {

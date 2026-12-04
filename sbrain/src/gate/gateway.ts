@@ -842,6 +842,13 @@ interface Claimed {
   params: JsonObject;
 }
 
+/**
+ * The executions this process is running now (claimed, effect not yet recorded). The stuck sweep never reconciles
+ * one of them: it is in flight, not stuck, and a lookup could find nothing yet and settle it as not sent just before
+ * it lands (D-268). One process runs the outbox per database (D-113), so this set is every live execution.
+ */
+const executingHere = new Set<string>();
+
 async function executeOne(sql: Sql, deps: GateDeps, proposalId: string, actionId: string): Promise<ExecOutcome> {
   const now = clock(deps);
   // Phase 1 (one transaction): every check, then the single-use claim. Lock order: proposal → execution → approval.
@@ -930,8 +937,10 @@ async function executeOne(sql: Sql, deps: GateDeps, proposalId: string, actionId
   if (!spec) throw new Error('spec vanished between claim and execute');
   let outcome: ExecOutcome;
   let result: JsonValue = null;
+  executingHere.add(actionId);
   try {
-    const r = await spec.execute(claim.params, { sql, idemKey: claim.idem, domain: claim.action.domain });
+    const r = await spec.execute(claim.params, { sql, idemKey: claim.idem, domain: claim.action.domain,
+      halted: () => isHalted(sql, deps) });
     // restart: the effect happened but the execution is still `executing`; reconciliation finds it sent
     crashPoint('gate.outbox.after_execute');
     outcome = { actionId, status: 'succeeded', externalRef: r.externalRef };
@@ -941,7 +950,11 @@ async function executeOne(sql: Sql, deps: GateDeps, proposalId: string, actionId
       ? { actionId, status: 'failed', reason: 'not_sent' }
       : { actionId, status: 'unknown', reason: 'ambiguous_failure' }; // at-most-once: never retried blindly
   }
-  await recordOutcome(sql, claim.action, outcome, result);
+  try {
+    await recordOutcome(sql, claim.action, outcome, result);
+  } finally {
+    executingHere.delete(actionId);
+  }
   return outcome;
 }
 
@@ -1039,6 +1052,7 @@ export async function reconcileStuck(sql: Sql, deps: GateDeps, olderThanMs = 5 *
     ORDER BY e.started_at`;
   const out: ExecOutcome[] = [];
   for (const a of stuck) {
+    if (a.exec_status === 'executing' && executingHere.has(a.id)) continue; // in flight here, not stuck
     const spec = deps.registry.get(a.type);
     let verdict: ReconcileVerdict = { status: 'unknown' };
     try {

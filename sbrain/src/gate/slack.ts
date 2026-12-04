@@ -4,12 +4,14 @@
 // Idempotency. Slack has no documented idempotency key for chat.postMessage, so the idem key rides on the message
 // itself: `client_msg_id` (a UUID made from the key) and a message `metadata` marker (`sbrain_action`, the key in hex)
 // [UNVERIFIED: that a user-token post keeps both and returns them in history and events; owner live check]. The
-// executor never retries a write: a provable rejection is NotSentError (→ failed); anything that may have posted is a
-// plain error (→ unknown). Reconcile then looks the message up, never posting:
+// executor never retries a write, not even a 429: a provable rejection is NotSentError (→ failed); anything that may
+// have posted is a plain error (→ unknown). A halt that lands after the claim stops it before the write (D-268).
+// Reconcile then looks the message up, never posting:
 //   1. the capture stream: an outbound event the connector already stored whose raw payload carries the marker;
 //   2. the provider: conversations.history (top level) or .replies (a thread) from the attempt's start, with
-//      metadata: the owner's message with the marker → sent; failing that, the owner's message with exactly this
-//      text and no marker of another send → sent (a hand-typed twin costs a missed send, never a duplicate);
+//      metadata: the owner's message with the marker → sent; failing that, the owner's message with this text (links
+//      unwrapped, `slackComparable`) and no marker of another send → sent, unless another execution already recorded
+//      it as its own; two such twins → `unknown` (a hand-typed twin costs a missed send, never a duplicate; D-268);
 //   3. absent from a fully listed window: `not_sent` only once the attempt is older than the settling window
 //      (a post in flight when the process died may not be listed yet: recoverAtBoot reconciles at once); before
 //      that, or when the window is too long to list, `unknown` (looked up again on the next sweep).
@@ -104,6 +106,19 @@ export function slackMetadata(idemKey: Buffer): SlackMetadata {
   return { event_type: SLACK_METADATA_EVENT, event_payload: { idem: idemKey.toString('hex') } };
 }
 
+/**
+ * Text as compared to find an unmarked twin: trimmed, with Slack's link markup unwrapped (`<https://x>` and
+ * `<https://x|label>` → `https://x`), since Slack wraps the bare URLs of a post when it stores it [UNVERIFIED for
+ * user-token posts]. Both sides go through it. orch/stages.ts's own-echo text match does the same in SQL (D-268).
+ */
+export function slackComparable(text: string): string {
+  return text.replace(SLACK_LINK, '$1').trim();
+}
+/** A Slack link: `<scheme:…>` or `<scheme:…|label>` (user and channel mentions start with `@`, `#` or `!`). */
+const SLACK_LINK = /<((?:https?|mailto):[^|>\s]+)(?:\|[^>]*)?>/g;
+/** SLACK_LINK for PostgreSQL's regexp_replace (ARE syntax). */
+export const SLACK_LINK_SQL = '<((?:https?|mailto):[^|>[:space:]]+)(?:\\|[^>]*)?>';
+
 /** The connector's object key for a message (conn/slack/normalize.ts): the own-echo external_ref. */
 export function slackObjectKey(team: string, channel: string, ts: string): string {
   return `slack:${team}:${channel}:${ts}`;
@@ -185,8 +200,8 @@ async function reconcileMessage(cfg: SlackExecutorConfig, owner: () => Promise<{
   // From before the attempt (clock skew), and never later than the wall clock allows (a dev clock ahead of it).
   const startMs = ctx.startedAt?.getTime() ?? ctx.now.getTime() - 24 * H;
   const oldest = tsOf(Math.min(startMs, Date.now()) - LOOKBACK_MS);
-  const text = p.text.trim();
-  let twin: string | null = null;
+  const text = slackComparable(p.text);
+  const twins: string[] = [];
   let cursor: string | null = null;
   for (let page = 0; page < (cfg.reconcilePages ?? 5); page++) {
     const r: { messages: unknown[]; next: string | null } = p.threadTs === null
@@ -198,11 +213,18 @@ async function reconcileMessage(cfg: SlackExecutorConfig, owner: () => Promise<{
       const mk = markers(m.data);
       if (mk.idem === idemHex || mk.clientMsgId === msgId) return { status: 'sent', externalRef: slackObjectKey(team, channel, m.data.ts) };
       // A message carrying another send's marker is that send's, never ours; a client_msg_id alone is any Slack client's.
-      if (mk.idem === null && twin === null && (m.data.text ?? '').trim() === text) twin = m.data.ts;
+      if (mk.idem === null && slackComparable(m.data.text ?? '') === text) twins.push(m.data.ts);
     }
     cursor = r.next;
     if (cursor === null) {
-      if (twin !== null) return { status: 'sent', externalRef: slackObjectKey(team, channel, twin) };
+      // A twin another execution already recorded as its own is that send's (Slack kept no markers for either);
+      // two twins left can't be told apart: no verdict rather than another send's ref (D-268).
+      const keys = twins.map((ts) => slackObjectKey(team, channel, ts));
+      const claimed = keys.length === 0 ? [] : await ctx.sql<{ external_ref: string }[]>`
+        SELECT external_ref FROM executions WHERE external_ref = ANY(${keys}::text[])`;
+      const free = keys.filter((k) => !claimed.some((c) => c.external_ref === k));
+      if (free.length === 1) return { status: 'sent', externalRef: free[0]! };
+      if (free.length > 1) return { status: 'unknown' };
       const settled = ctx.startedAt !== null && ctx.now.getTime() - ctx.startedAt.getTime() >= SLACK_SETTLE_MS;
       return settled ? { status: 'not_sent' } : { status: 'unknown' };
     }
@@ -260,8 +282,9 @@ function messageSpec<P extends SlackMessageSendParams | SlackMessageReplyParams>
       return [head(p), quoteBlock(p.text)];
     },
     unavailable,
-    async execute(p, { idemKey }) {
+    async execute(p, { idemKey, halted }) {
       const w = await checkWorkspace(cfg, owner, p.conversation);
+      if (await halted?.()) throw new NotSentError('halted'); // a halt that landed during auth.test (D-268)
       let posted: { channel: string; ts: string };
       try {
         posted = await w.cfg.client.postMessage({ channel: w.channel, text: p.text, threadTs: threadOf(p),
@@ -303,8 +326,9 @@ export function slackReactionAdd(cfg: SlackExecutorConfig | null, owner: Owner |
       return [`React :${p.emoji}: in Slack ${p.conversation} to message ${p.message_ts}`];
     },
     unavailable,
-    async execute(p) {
+    async execute(p, { halted }) {
       const w = await checkWorkspace(cfg, owner, p.conversation);
+      if (await halted?.()) throw new NotSentError('halted');
       try {
         await w.cfg.client.addReaction(w.channel, p.message_ts, p.emoji);
       } catch (err) {

@@ -22,8 +22,8 @@ _Last updated: 2026-12-04 (spec v2)_
 > `sbrain route set|clear|mute|unmute|list` replace SQL for connecting and routing. Slack sends as the owner
 > (`slack.message.send|reply`, `slack.reaction.add`; a Slack case is answered in the ask's thread, D-267), tested
 > against a scripted Slack only. Owner live checks still open: reinstall the Slack app with `chat:write`, then a real
-> Slack ask answered from the owner's account, and whether user-token posts keep `client_msg_id` and `metadata`
-> (D-267) [UNVERIFIED];
+> Slack ask answered from the owner's account, whether user-token posts keep `client_msg_id` and `metadata`
+> (D-267), and how Slack stores a post's bare URLs (D-268) [UNVERIFIED];
 > Telegram private chats and Slack group DMs triaged end to end on the real accounts [UNVERIFIED]; a bot's DM dropped
 > as noise on the real Telegram account (D-265) [UNVERIFIED]; own echo against a live sender once real sends exist
 > [UNVERIFIED]; re-record the s-audit and r9-flood CoS/Writer cassettes, hand-written for now (D-263; kept out of the

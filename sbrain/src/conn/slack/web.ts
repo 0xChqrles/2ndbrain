@@ -3,7 +3,7 @@
 // `apps.connections.open` uses the app-level token; the writes the send executor makes (gate/slack.ts) are form POSTs
 // with the user token, as the owner (`chat:write`, `reactions:write`).
 //
-// A write never retries anything but a 429 (Slack refused the request). Its failures say whether the request may have
+// A write never retries, not even a 429 (D-268). Its failures say whether the request may have
 // taken effect: `SlackApiError.notSent` is true only when Slack provably did nothing (a 4xx, an `ok: false` that is not
 // a server-side failure, a connection that never opened). Anything else (a 5xx, a timeout, an unreadable reply) may
 // have posted, and the executor turns it into `unknown` + reconcile, never a retry (ACTIONS §9.6).
@@ -77,10 +77,13 @@ export interface FetchSlackWebApiOptions {
   baseUrl?: string;
   fetch?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
-  /** Retries after a 429, honouring Retry-After (history is Tier 3: ~50 requests a minute for an internal app). */
+  /**
+   * Reads only: retries after a 429, honouring Retry-After (history is Tier 3: ~50 requests a minute for an internal
+   * app). Writes never retry. The gate's client sets 0, so an execute's auth.test is bounded too (D-268).
+   */
   maxRetries?: number;
   timeoutMs?: number;
-  /** A write's timeout: short, so a hung post can't hold the sequential outbox (default 10 s). */
+  /** A write's timeout and whole time: short, so a hung post can't hold the sequential outbox (default 10 s). */
   writeTimeoutMs?: number;
 }
 
@@ -130,45 +133,40 @@ export function fetchSlackWebApi(opts: FetchSlackWebApiOptions): SlackWebApi & S
       return json as Record<string, unknown>;
     }
   }
-  /** A write (form POST, user token). Classifies every failure as provably-not-sent or maybe-sent (header comment). */
+  /**
+   * A write (form POST, user token). Classifies every failure as provably-not-sent or maybe-sent (header comment).
+   * One attempt, never a retry, not even after a 429: a write's whole time is bounded by `writeTimeoutMs`, so it can't
+   * outlive the gate's stuck-execution cutoff (a sweep would then settle it as not sent while it is still in flight)
+   * or post long after a halt (ACTIONS §9.8). A 429 is a provable refusal: the action fails and the CoS decides (G5).
+   */
   async function write(method: string, params: Record<string, string>, okErrors: ReadonlySet<string> = new Set())
     : Promise<Record<string, unknown>> {
-    for (let attempt = 0; ; attempt++) {
-      let res: Response;
-      try {
-        res = await doFetch(new URL(`${base}/${method}`), {
-          method: 'POST',
-          headers: { authorization: `Bearer ${opts.userToken}`, 'content-type': 'application/x-www-form-urlencoded' },
-          body: new URLSearchParams(params).toString(),
-          signal: AbortSignal.timeout(writeTimeoutMs),
-          redirect: 'error',
-        });
-      } catch (err) {
-        const code = errorCode(err);
-        throw new SlackApiError(method, NOT_CONNECTED.has(code) ? code.toLowerCase() : 'request_failed', NOT_CONNECTED.has(code));
-      }
-      if (res.status === 429) {
-        // Rate limited: Slack refused the request, so waiting and asking again can't post twice.
-        await res.body?.cancel();
-        if (attempt >= maxRetries) throw new SlackApiError(method, 'http_429', true);
-        const after = Number(res.headers.get('retry-after') ?? '1');
-        await sleep(Math.min(Number.isFinite(after) && after > 0 ? after : 1, 120) * 1000);
-        continue;
-      }
-      if (res.status !== 200) {
-        await res.body?.cancel();
-        throw new SlackApiError(method, `http_${res.status}`, res.status >= 400 && res.status < 500);
-      }
-      const json = (await res.json().catch(() => null)) as unknown;
-      const env = Envelope.safeParse(json);
-      if (!env.success) throw new SlackApiError(method, 'bad_response'); // a 200 we can't read: it may have posted
-      if (!env.data.ok) {
-        const error = env.data.error ?? 'unknown_error';
-        if (okErrors.has(error)) return json as Record<string, unknown>;
-        throw new SlackApiError(method, error, error === 'ratelimited' || !MAYBE_DONE.has(error));
-      }
-      return json as Record<string, unknown>;
+    let res: Response;
+    try {
+      res = await doFetch(new URL(`${base}/${method}`), {
+        method: 'POST',
+        headers: { authorization: `Bearer ${opts.userToken}`, 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams(params).toString(),
+        signal: AbortSignal.timeout(writeTimeoutMs),
+        redirect: 'error',
+      });
+    } catch (err) {
+      const code = errorCode(err);
+      throw new SlackApiError(method, NOT_CONNECTED.has(code) ? code.toLowerCase() : 'request_failed', NOT_CONNECTED.has(code));
     }
+    if (res.status !== 200) {
+      await res.body?.cancel();
+      throw new SlackApiError(method, `http_${res.status}`, res.status >= 400 && res.status < 500); // a 429 included
+    }
+    const json = (await res.json().catch(() => null)) as unknown;
+    const env = Envelope.safeParse(json);
+    if (!env.success) throw new SlackApiError(method, 'bad_response'); // a 200 we can't read: it may have posted
+    if (!env.data.ok) {
+      const error = env.data.error ?? 'unknown_error';
+      if (okErrors.has(error)) return json as Record<string, unknown>;
+      throw new SlackApiError(method, error, error === 'ratelimited' || !MAYBE_DONE.has(error));
+    }
+    return json as Record<string, unknown>;
   }
   const next = (j: Record<string, unknown>): string | null => {
     const c = Envelope.parse(j).response_metadata?.next_cursor;

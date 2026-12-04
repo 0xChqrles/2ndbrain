@@ -11,6 +11,7 @@ import type { Db } from '../core/db.js';
 import { QReadOutput, type QReadAsk } from '../core/protocol.js';
 import type { JsonObject } from '../core/hash.js';
 import { invalidateByInboundTx } from '../gate/gateway.js';
+import { SLACK_LINK_SQL, slackComparable } from '../gate/slack.js';
 import { syncCases } from './cases.js';
 import { resolveDeadline } from './deadline.js';
 import { DeferJobError, enqueue, PermanentJobError } from './jobs.js';
@@ -150,13 +151,15 @@ export const UNKNOWN_ECHO_MAX_MS = 24 * 60 * 60_000;
  * be matched by key; its text is the action's `params.text` (the own-echo contract of every message send).
  */
 async function unsettledSendWithText(sql: Db, conversationKey: string, text: string | null): Promise<boolean> {
-  const t = (text ?? '').trim();
+  // Both sides with Slack's link markup unwrapped: Slack stores a post's bare URLs as `<https://…>` (D-268).
+  const t = slackComparable(text ?? '');
   if (t === '') return false;
   const [hit] = await sql`
     SELECT 1 FROM executions x JOIN actions a ON a.id = x.action_id
     WHERE (x.status = 'executing'
            OR (x.status = 'unknown' AND x.finished_at > now() - ${UNKNOWN_ECHO_MAX_MS} * interval '1 millisecond'))
-      AND a.derived->'recipients' ? ${conversationKey} AND btrim(a.params->>'text', E' \t\r\n') = ${t}
+      AND a.derived->'recipients' ? ${conversationKey}
+      AND btrim(regexp_replace(a.params->>'text', ${SLACK_LINK_SQL}, ${'\\1'}, 'g'), E' \t\r\n') = ${t}
     LIMIT 1`;
   return hit !== undefined;
 }

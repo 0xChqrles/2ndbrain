@@ -13,8 +13,10 @@ import { killAll, liveCount, register } from '../src/core/children.js';
 import type { Sql } from '../src/core/db.js';
 import { m0Registry } from '../src/gate/actions.js';
 import { approve, getCard, openSession, propose, runOutbox, type GateDeps } from '../src/gate/gateway.js';
+import { clearHalt, haltFlag, reconcileHalt } from '../src/gate/halt.js';
 import { haltAll, resumeAll } from '../src/halt/halt.js';
-import { clearSentinel, haltSentinelPath, writeSentinel } from '../src/halt/sentinel.js';
+import { startHaltReconciler } from '../src/halt/reconcile.js';
+import { clearSentinel, haltSentinelPath, readSentinel, sentinelHash, writeSentinel } from '../src/halt/sentinel.js';
 import { startHaltWatcher, type SentinelWatch } from '../src/halt/watch.js';
 import { createMeteringProxy } from '../src/llmproxy/proxy.js';
 import { pgMeterStore } from '../src/llmproxy/store.js';
@@ -139,7 +141,7 @@ describe.skipIf(!TEST_DB_URL)('halt with the gate and the proxy (live database)'
     expect(ap?.['revoked_at']).toBeInstanceOf(Date);
 
     const rs = await resumeAll({ sentinel, sql: db.sql }, { actor: 'owner:cli' });
-    expect(rs).toEqual({ flag: 'cleared', sentinel: 'cleared', errors: [] });
+    expect(rs).toEqual({ flag: 'cleared', sentinel: 'cleared', revokedApprovals: 0, errors: [] });
     expect(existsSync(sentinel)).toBe(false);
     await runOutbox(db.sql, gate);
     expect(await sent()).toBe(before);
@@ -157,10 +159,66 @@ describe.skipIf(!TEST_DB_URL)('halt with the gate and the proxy (live database)'
     const p = await propose(db.sql, gate, { sessionId: s.id, caseId: null, what: 'w', why: 'y', recommend: 'r',
       actions: [{ type: 'chat.send', params: { channel: 'general', thread_key: null, text: 'during halt' } }] });
     expect(p).toMatchObject({ ok: false, denied: [{ seq: 0, reason: 'halted' }] });
+    // Removed by hand (no resume, no serve to reconcile): the gate alone lets the approval run again.
     clearSentinel(sentinel);
     expect((await runOutbox(db.sql, gate)).map((o) => o.status)).toEqual(['succeeded']);
     const [row] = await db.sql`SELECT status FROM proposals WHERE id = ${id}`;
     expect(row?.['status']).toBe('approved');
+  });
+
+  it('D-216: a halt that never reached the DB is reconciled late (flag hard, approval revoked), once', async () => {
+    const id = await approvedCard('approved, then a halt with the DB down');
+    const before = await sent();
+    writeSentinel(sentinel, { by: 'owner:cli', reason: 'db down' });
+    const hash = sentinelHash(readSentinel(sentinel) ?? '');
+    expect(await reconcileHalt(db.sql, { actor: 'system:halt-sentinel', reason: 'db down', sentinelHash: hash }))
+      .toEqual({ changed: true, revoked: [id] });
+    expect(await reconcileHalt(db.sql, { actor: 'system:halt-sentinel', sentinelHash: hash })).toEqual({ changed: false, revoked: [] });
+    expect(await haltFlag(db.sql)).toEqual({ level: 'hard', reason: 'db down' });
+    const rs = await resumeAll({ sentinel, sql: db.sql }, { actor: 'owner:cli' });
+    expect(rs).toEqual({ flag: 'cleared', sentinel: 'cleared', revokedApprovals: 0, errors: [] });
+    expect(await runOutbox(db.sql, gate)).toEqual([]);
+    expect(await sent()).toBe(before);
+    const [halt] = await db.sql`SELECT actor, payload FROM audit_log WHERE event = 'system.halt' ORDER BY seq DESC LIMIT 1`;
+    expect(halt).toMatchObject({ actor: 'system:halt-sentinel', payload: { reconciled: true, revoked: 1 } });
+  });
+
+  it('D-216: the reconciler leaves a resume in progress alone (flag cleared for this sentinel, sentinel not yet removed)', async () => {
+    writeSentinel(sentinel, { by: 'owner:cli' });
+    const hash = sentinelHash(readSentinel(sentinel) ?? '');
+    await clearHalt(db.sql, { actor: 'owner:cli', sentinelHash: hash }); // resume step 1; step 2 removes the sentinel
+    expect(await reconcileHalt(db.sql, { actor: 'system:halt-sentinel', sentinelHash: hash })).toEqual({ changed: false, revoked: [] });
+    expect((await haltFlag(db.sql))?.level).toBe('none');
+    writeSentinel(sentinel, { by: 'owner:cli', at: new Date(Date.now() + 1000) }); // a new halt: another sentinel
+    expect(await reconcileHalt(db.sql, { actor: 'system:halt-sentinel', sentinelHash: sentinelHash(readSentinel(sentinel) ?? '') }))
+      .toMatchObject({ changed: true });
+  });
+
+  it('D-216: with no serve to reconcile, the resume revokes what the halt could not', async () => {
+    const id = await approvedCard('approved, halted with the DB down, no serve running');
+    const before = await sent();
+    writeSentinel(sentinel, { by: 'owner:cli' }); // the flag step failed: the flag is still none
+    const rs = await resumeAll({ sentinel, sql: db.sql }, { actor: 'owner:cli' });
+    expect(rs).toEqual({ flag: 'cleared', sentinel: 'cleared', revokedApprovals: 1, errors: [] });
+    expect(await runOutbox(db.sql, gate)).toEqual([]);
+    expect(await sent()).toBe(before);
+    const [p] = await db.sql`SELECT status FROM proposals WHERE id = ${id}`;
+    expect(p?.['status']).toBe('invalidated');
+  });
+
+  it('D-216: serve\'s reconciler writes the halt as soon as the sentinel appears', async () => {
+    const id = await approvedCard('approved, then the sentinel alone');
+    const rec = startHaltReconciler({ sql: db.sql, sentinel, pollMs: 50 });
+    try {
+      writeSentinel(sentinel, { by: 'owner:cli' });
+      const end = Date.now() + 5_000;
+      while ((await haltFlag(db.sql))?.level !== 'hard' && Date.now() < end) await new Promise((r) => setTimeout(r, 25));
+      expect((await haltFlag(db.sql))?.level).toBe('hard');
+      const [p] = await db.sql`SELECT status FROM proposals WHERE id = ${id}`;
+      expect(p?.['status']).toBe('invalidated');
+    } finally {
+      rec.stop();
+    }
   });
 
   it('the metering proxy aborts an in-flight stream within 1 s of the sentinel appearing, and settles it', async () => {
@@ -237,6 +295,35 @@ describe.skipIf(!TEST_DB_URL)('halt with the gate and the proxy (live database)'
       upstream.closeAllConnections();
       await new Promise<void>((r) => proxy.close(() => r()));
       await new Promise<void>((r) => upstream.close(() => r()));
+    }
+  });
+});
+
+describe('halt with the DB stopped', () => {
+  it('D-217: the proxy refuses on the sentinel before any DB read (a stalled DB never holds a request)', async () => {
+    const sentinel = freshSentinel();
+    const never = <T>(): Promise<T> => new Promise<T>(() => {}); // a stopped DB: every query hangs
+    const store = { resolve: never, spent: never, halted: never, planWindows: never, settle: never, observePlan: never };
+    const proxy = createMeteringProxy({ store, haltSentinel: sentinel, upstream: new URL('http://127.0.0.1:9') });
+    await new Promise<void>((r) => proxy.listen(0, '127.0.0.1', r));
+    const port = (proxy.address() as AddressInfo).port;
+    try {
+      writeSentinel(sentinel, { by: 'test' });
+      const t0 = Date.now();
+      const status = await new Promise<number>((resolve, reject) => {
+        const req = request({ host: '127.0.0.1', port, path: '/v1/messages', method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-sbrain-session': 'x'.repeat(43) } }, (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        });
+        req.on('error', reject);
+        req.end('{}');
+      });
+      expect(status).toBe(403);
+      expect(Date.now() - t0).toBeLessThan(500);
+    } finally {
+      proxy.closeAllConnections();
+      await new Promise<void>((r) => proxy.close(() => r()));
     }
   });
 });

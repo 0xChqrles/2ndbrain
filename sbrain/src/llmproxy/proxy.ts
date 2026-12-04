@@ -2,9 +2,9 @@
 // Claude Code sessions set ANTHROPIC_BASE_URL to this server and send `x-sbrain-session: <session token>`
 // (ANTHROPIC_CUSTOM_HEADERS). Auth (the owner's subscription token) passes through unchanged.
 //
-// Per request: endpoint allowlist → session → halt (403) → session budget (402) → plan-window shedding (402) →
-// forward, relaying bytes as they arrive → read usage from a decompressed copy → settle the ledger and record the
-// plan-window headers. No content is logged or stored.
+// Per request: endpoint allowlist → halt sentinel (403) → session → halt flag (403) → session budget (402) →
+// plan-window shedding (402) → forward, relaying bytes as they arrive → read usage from a decompressed copy → settle
+// the ledger and record the plan-window headers. No content is logged or stored.
 //
 // Google route (D-118, Writer on Gemini): `POST /google/v1beta/models/<gemini model>:generateContent`, no query
 // string. Same session, halt and budget checks (no plan shedding: the plan windows are Anthropic's). The proxy
@@ -16,6 +16,7 @@ import { request as httpsRequest } from 'node:https';
 import { PassThrough, type Transform } from 'node:stream';
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 import type { Logger } from '../core/log.js';
+import { sentinelPresent } from '../halt/sentinel.js';
 import { watchSentinel } from '../halt/watch.js';
 import {
   googleWeightedTokens, parsePlanHeaders, readGoogleUsage, shedReason, SseUsageParser, weightedTokens,
@@ -136,6 +137,9 @@ export function createMeteringProxy(opts: ProxyOptions): Server {
       apiError(res, status, type, message);
       return null;
     };
+    // The sentinel first, before any DB read: with the DB stopped a session lookup would hang, and a halted proxy must
+    // refuse at once (S-halt drill, D-217). The flag is read after the session, by store.halted().
+    if (opts.haltSentinel !== undefined && sentinelPresent(opts.haltSentinel)) return refuse(403, 'permission_error', 'halted');
     const key = req.headers[SESSION_HEADER];
     const scope = typeof key === 'string' ? await opts.store.resolve(key) : null;
     if (!scope) return refuse(401, 'authentication_error', 'unknown session');

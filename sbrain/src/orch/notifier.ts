@@ -17,6 +17,7 @@ import type { Db, Sql } from '../core/db.js';
 import type { JsonObject } from '../core/hash.js';
 import type { Logger } from '../core/log.js';
 import type { Now } from '../core/clock.js';
+import { crashPoint } from '../core/crash.js';
 import { addDays, DEFAULT_DECISION_WINDOWS, localParts, weekday, zonedTime } from './deadline.js';
 import type { NotificationKind, Notifier, Tier } from './ports.js';
 
@@ -392,6 +393,7 @@ export async function notify(deps: NotifierDeps, input: NotifyInput): Promise<{ 
     return r ? { id: r.id, delivery: d.delivery, tier: d.tier, delivered_at: null as Date | null } : await findExisting(tx, input);
   });
   if (!row) return null;
+  crashPoint('orch.notifier.after_write'); // restart: the caller's re-run finds this row (findExisting), never a second one
   if (row.delivery !== 'now' || row.delivered_at !== null) return { id: row.id, delivery: row.delivery, tier: row.tier, delivered: row.delivered_at !== null };
   const sent = await send(deps, row.id);
   return { id: row.id, delivery: row.delivery, tier: row.tier, delivered: sent };
@@ -481,6 +483,8 @@ export async function deliverDue(deps: NotifierDeps, limit = 50): Promise<number
     const heldMode = rows.find((r) => released.includes(r.id))?.reason?.replace(/^held:(\w+).*$/, '$1') ?? null;
     return { deliver, released, heldMode };
   });
+  // Released from its window or hold (`delivery = 'now'`, committed) and not yet sent: the next tick delivers it.
+  if (plan.deliver.length > 0) crashPoint('orch.notifier.release.after_decide');
 
   let delivered = 0;
   if (plan.released.length >= 2) {

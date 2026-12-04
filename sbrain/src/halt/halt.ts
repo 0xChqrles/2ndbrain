@@ -4,12 +4,14 @@
 //   2. best effort: the `system_flags` halt row through the gate (src/gate/halt.ts), which also revokes approvals
 //      that have not run yet;
 //   3. kill every child process this process registered (other processes' watchers kill theirs on the sentinel).
+// When step 2 fails (the DB is stopped or unreachable), serve's reconciler (./reconcile.ts) does it once the DB
+// answers, and the resume does it if no serve did (D-216).
 // Resume clears the DB flag first and the sentinel last, so a failure part-way leaves the system halted.
 
 import { killAll as killAllChildren } from '../core/children.js';
 import type { Sql } from '../core/db.js';
 import { clearHalt, setHalt } from '../gate/halt.js';
-import { clearSentinel, writeSentinel } from './sentinel.js';
+import { clearSentinel, readSentinel, sentinelHash, writeSentinel } from './sentinel.js';
 
 export interface HaltDeps {
   sentinel: string;
@@ -52,14 +54,21 @@ export async function haltAll(deps: HaltDeps, input: { actor: string; reason?: s
 export interface ResumeReport {
   flag: 'cleared' | 'failed';
   sentinel: 'cleared' | 'kept' | 'failed';
+  /** Approvals the halt could not revoke (it never reached the DB, and no serve reconciled it), revoked now. */
+  revokedApprovals: number;
   errors: string[];
 }
 
-/** CLI only (`sbrain resume --confirm`). Needs the DB: a resume that can't clear the flag keeps the sentinel. */
+/**
+ * CLI only (`sbrain resume --confirm`). Needs the DB: a resume that can't clear the flag keeps the sentinel. The flag
+ * is cleared with the hash of the sentinel being resumed (D-216).
+ */
 export async function resumeAll(deps: { sentinel: string; sql: Sql }, input: { actor: string; reason?: string | null }): Promise<ResumeReport> {
-  const report: ResumeReport = { flag: 'failed', sentinel: 'kept', errors: [] };
+  const report: ResumeReport = { flag: 'failed', sentinel: 'kept', revokedApprovals: 0, errors: [] };
   try {
-    await clearHalt(deps.sql, input);
+    const content = readSentinel(deps.sentinel);
+    const { revoked } = await clearHalt(deps.sql, { ...input, sentinelHash: content === null ? null : sentinelHash(content) });
+    report.revokedApprovals = revoked.length;
     report.flag = 'cleared';
   } catch (err) {
     report.errors.push(`flag:${errName(err)}`);

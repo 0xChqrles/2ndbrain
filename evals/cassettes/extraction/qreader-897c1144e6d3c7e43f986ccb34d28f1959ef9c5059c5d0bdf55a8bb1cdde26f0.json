@@ -1,0 +1,48 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "897c1144e6d3c7e43f986ccb34d28f1959ef9c5059c5d0bdf55a8bb1cdde26f0",
+  "output": {
+    "v": 1,
+    "kind": "request",
+    "topic": "admin",
+    "project": "uuid:3",
+    "project_confidence": 0.6,
+    "people": [
+      "uuid:2",
+      "uuid:6"
+    ],
+    "asks": [
+      {
+        "text": "Approve the budget",
+        "quote": "can you approve the budget",
+        "explicitness": "explicit",
+        "addressee_hint": "group",
+        "due_text": "by Friday"
+      },
+      {
+        "text": "Send Sam the access list",
+        "quote": "could you send Sam the access list?",
+        "explicitness": "explicit",
+        "addressee_hint": "group",
+        "due_text": "by Friday"
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "soon",
+    "gist": "Alex asks in #runtime for the budget to be approved and the access list sent to Sam, both by Friday."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 590,
+    "cacheReadTokens": 2887,
+    "cacheWriteTokens": 1316,
+    "thinkingTokens": 92,
+    "durationMs": 4806,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:25:32.885Z"
+}

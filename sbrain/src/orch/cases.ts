@@ -290,6 +290,7 @@ export async function cosCaseStage(deps: OrchDeps, caseId: string, revision: num
     sender: { personId: c.sender_id, name: sender?.name ?? null, status: sender?.status ?? null,
       stakeholder: c.sender_id !== null && stakeholders.includes(c.sender_id) },
     ask: { text: ask.text, quote: ask.quote, dueText: ask.due_text },
+    now: ownerLocalNow(deps.now(), deps.gate.timeZone),
     deadline: c.deadline?.toISOString() ?? null,
     deadlineUnparsed: c.deadline === null ? c.deadline_text : null,
     respondBy: c.respond_by?.toISOString() ?? null,
@@ -453,6 +454,13 @@ async function openCosSession(deps: OrchDeps, c: CaseRow): Promise<string> {
 // ─────────────────────────────── 9. notify ───────────────────────────────
 
 const H = 3_600_000;
+
+/** "Tue 2026-12-01 10:02 Europe/Paris": the case's time for the CoS (D-238). */
+export function ownerLocalNow(now: Date, timeZone: string): string {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone, weekday: 'short', year: 'numeric', month: '2-digit',
+    day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(now).map((x) => [x.type, x.value]));
+  return `${p['weekday']} ${p['year']}-${p['month']}-${p['day']} ${p['hour']}:${p['minute']} ${timeZone}`;
+}
 
 /**
  * The tier a proposal card suggests to the notifier: `interrupt` when the case's resolved deadline is under 4 h away

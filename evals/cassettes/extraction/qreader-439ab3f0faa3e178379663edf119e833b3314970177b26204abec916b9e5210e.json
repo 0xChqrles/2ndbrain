@@ -1,0 +1,30 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "439ab3f0faa3e178379663edf119e833b3314970177b26204abec916b9e5210e",
+  "output": {
+    "v": 1,
+    "kind": "noise",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.85,
+    "people": [],
+    "asks": [],
+    "commitments": [],
+    "claimed_urgency": "none",
+    "gist": "Build bot notice: runtime 0.4.1 was deployed to staging successfully."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 313,
+    "cacheReadTokens": 2887,
+    "cacheWriteTokens": 1324,
+    "thinkingTokens": 0,
+    "durationMs": 2816,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:26:02.773Z"
+}

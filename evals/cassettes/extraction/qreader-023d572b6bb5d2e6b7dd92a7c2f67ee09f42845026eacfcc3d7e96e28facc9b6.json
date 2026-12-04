@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "023d572b6bb5d2e6b7dd92a7c2f67ee09f42845026eacfcc3d7e96e28facc9b6",
+  "output": {
+    "v": 1,
+    "kind": "commitment_to_owner",
+    "topic": "other",
+    "project": "uuid:3",
+    "project_confidence": 0.4,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [],
+    "commitments": [
+      {
+        "who": "other",
+        "to_owner": true,
+        "text": "Alex will get back to the owner on the pricing question.",
+        "due_text": null,
+        "quote": "I'll get back to you on the pricing question."
+      }
+    ],
+    "claimed_urgency": "none",
+    "gist": "Alex promises to get back to the owner on the pricing question."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 397,
+    "cacheReadTokens": 2887,
+    "cacheWriteTokens": 1304,
+    "thinkingTokens": 0,
+    "durationMs": 3261,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:24:04.971Z"
+}

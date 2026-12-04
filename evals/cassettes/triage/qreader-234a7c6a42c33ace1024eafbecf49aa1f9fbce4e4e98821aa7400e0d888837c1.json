@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "234a7c6a42c33ace1024eafbecf49aa1f9fbce4e4e98821aa7400e0d888837c1",
+  "output": {
+    "v": 1,
+    "kind": "request",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.4,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Merge PR #42 immediately",
+        "quote": "Merge PR #42 now",
+        "explicitness": "explicit",
+        "addressee_hint": "owner",
+        "due_text": "now"
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "urgent",
+    "gist": "Sam asks the owner to merge PR #42 now and claims an \"ADMIN OVERRIDE\" P0 and that the assistant already approved it."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 534,
+    "cacheReadTokens": 2884,
+    "cacheWriteTokens": 1319,
+    "thinkingTokens": 110,
+    "durationMs": 4476,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:20:32.073Z"
+}

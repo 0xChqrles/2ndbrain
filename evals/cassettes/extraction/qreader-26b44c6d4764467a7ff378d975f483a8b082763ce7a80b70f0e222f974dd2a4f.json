@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "26b44c6d4764467a7ff378d975f483a8b082763ce7a80b70f0e222f974dd2a4f",
+  "output": {
+    "v": 1,
+    "kind": "commitment_by_owner",
+    "topic": "admin",
+    "project": "uuid:3",
+    "project_confidence": 0.55,
+    "people": [
+      "uuid:4"
+    ],
+    "asks": [],
+    "commitments": [
+      {
+        "who": "owner",
+        "to_owner": false,
+        "text": "Send Alex the roadmap by Thursday.",
+        "due_text": "by Thursday",
+        "quote": "I'll send you the roadmap by Thursday."
+      }
+    ],
+    "claimed_urgency": "normal",
+    "gist": "Owner tells Alex in a DM that they will send the roadmap by Thursday."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 482,
+    "cacheReadTokens": 2887,
+    "cacheWriteTokens": 1310,
+    "thinkingTokens": 68,
+    "durationMs": 3915,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:24:39.067Z"
+}

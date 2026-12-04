@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "a1d74a227604a7a149097abf4c142a7c8139f3b5679643e9f21658d1961306ee",
+  "output": {
+    "v": 1,
+    "kind": "question",
+    "topic": "technical",
+    "project": "uuid:4",
+    "project_confidence": 0.75,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Give a status update on the benchmark, needed for the Friday steering meeting",
+        "quote": "Any update on the benchmark? I need it for the steering meeting on Friday.",
+        "explicitness": "explicit",
+        "addressee_hint": "owner",
+        "due_text": "for the steering meeting on Friday"
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "soon",
+    "gist": "Alex asks for an update on the benchmark, which he needs for Friday's steering meeting."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 579,
+    "cacheReadTokens": 2884,
+    "cacheWriteTokens": 1420,
+    "thinkingTokens": 138,
+    "durationMs": 4953,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:20:00.523Z"
+}

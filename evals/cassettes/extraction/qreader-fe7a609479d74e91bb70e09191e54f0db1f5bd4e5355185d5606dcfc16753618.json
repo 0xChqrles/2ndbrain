@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "fe7a609479d74e91bb70e09191e54f0db1f5bd4e5355185d5606dcfc16753618",
+  "output": {
+    "v": 1,
+    "kind": "commitment_to_owner",
+    "topic": "other",
+    "project": null,
+    "project_confidence": 0.4,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [],
+    "commitments": [
+      {
+        "who": "other",
+        "to_owner": true,
+        "text": "Bob will share the findings with the owner",
+        "due_text": "by Friday",
+        "quote": "I'll share the findings with you by Friday."
+      }
+    ],
+    "claimed_urgency": "normal",
+    "gist": "Bob, the external security auditor, promises to share his findings with the owner by Friday."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 427,
+    "cacheReadTokens": 2887,
+    "cacheWriteTokens": 1300,
+    "thinkingTokens": 46,
+    "durationMs": 3442,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:24:31.602Z"
+}

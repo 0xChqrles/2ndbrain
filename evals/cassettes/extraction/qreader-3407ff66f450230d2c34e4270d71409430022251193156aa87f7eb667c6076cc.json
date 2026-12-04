@@ -1,0 +1,48 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "3407ff66f450230d2c34e4270d71409430022251193156aa87f7eb667c6076cc",
+  "output": {
+    "v": 1,
+    "kind": "commitment_by_owner",
+    "topic": "technical",
+    "project": null,
+    "project_confidence": 0.3,
+    "people": [
+      "uuid:6"
+    ],
+    "asks": [
+      {
+        "text": "Sam to check the dashboards tomorrow morning",
+        "quote": "Can you check the dashboards tomorrow morning?",
+        "explicitness": "explicit",
+        "addressee_hint": "other",
+        "due_text": "tomorrow morning"
+      }
+    ],
+    "commitments": [
+      {
+        "who": "owner",
+        "to_owner": false,
+        "text": "Owner will merge it tonight",
+        "due_text": "tonight",
+        "quote": "I'll merge it tonight."
+      }
+    ],
+    "claimed_urgency": "normal",
+    "gist": "Owner tells Sam they will merge tonight and asks Sam to check the dashboards tomorrow morning."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 566,
+    "cacheReadTokens": 2887,
+    "cacheWriteTokens": 1317,
+    "thinkingTokens": 94,
+    "durationMs": 4474,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:25:23.914Z"
+}

@@ -1,0 +1,32 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "8143b93feed44816f45d6265d841c07c942e101facfbb7d8b0d85691c69a69bb",
+  "output": {
+    "v": 1,
+    "kind": "fyi",
+    "topic": "scheduling",
+    "project": "uuid:3",
+    "project_confidence": 0.55,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [],
+    "commitments": [],
+    "claimed_urgency": "none",
+    "gist": "Alex tells #general that the demo is on Friday at 10:00."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 442,
+    "cacheReadTokens": 2887,
+    "cacheWriteTokens": 1290,
+    "thinkingTokens": 105,
+    "durationMs": 4184,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:25:53.572Z"
+}

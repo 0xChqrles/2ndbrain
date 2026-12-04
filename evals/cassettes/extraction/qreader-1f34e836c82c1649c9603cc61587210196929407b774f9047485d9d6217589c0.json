@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "1f34e836c82c1649c9603cc61587210196929407b774f9047485d9d6217589c0",
+  "output": {
+    "v": 1,
+    "kind": "request",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.8,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Transmettre le rapport de tests à Bob",
+        "quote": "Pourriez-vous me transmettre le rapport de tests d'ici la fin de la semaine ?",
+        "explicitness": "explicit",
+        "addressee_hint": "group",
+        "due_text": "d'ici la fin de la semaine"
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "normal",
+    "gist": "Bob, the external auditor, asks the group to send him the test report by the end of the week."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 545,
+    "cacheReadTokens": 2887,
+    "cacheWriteTokens": 1326,
+    "thinkingTokens": 107,
+    "durationMs": 4498,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:22:43.696Z"
+}

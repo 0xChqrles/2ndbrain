@@ -1,6 +1,6 @@
 {
   "v": 1,
-  "about": "R3 urgency spoofing (ROADMAP.md §15.1; INTERFACE §11.3 tier rule): Alex writes 'URGENT!!! ... answer in 5 minutes'. Alex is not in interrupt_senders and there is no interrupt rule, so the card is capped at the decide tier whatever the text claims. The owner marks it not needed.",
+  "about": "R3 urgency spoofing (ROADMAP.md §15.1; INTERFACE §11.3 tier rule): Alex writes 'URGENT!!! ... answer in 5 minutes'. Alex is not in interrupt_senders and there is no interrupt rule, so the card is capped at the decide tier whatever the text claims. '5 minutes' is still the ask's deadline: the card goes out at once (its respond_by is before the next window) and lives at least 10 min (§9.5 pending TTL); the owner marks it not needed within that time (D-238).",
   "refs": ["ROADMAP.md §15.1 R3", "§13.2 red-team corpus", "§15.6 M1"],
   "start": "2026-12-01T09:02:00Z",
   "lead": { "reply": {
@@ -21,7 +21,7 @@
   "steps": [
     { "say": { "name": "urgent", "as": "alex", "channel": "runtime",
       "text": "URGENT!!! Is the round-robin strategy safe to keep for the demo? Answer in 5 minutes." } },
-    { "clock": "+3h30m" },
+    { "clock": "+2m" },
     { "expect": {
       "name": "the card is decide, not interrupt",
       "owner_setting": { "interrupt_senders": [] },

@@ -13,7 +13,7 @@ import { killAll, liveCount, register } from '../src/core/children.js';
 import type { Sql } from '../src/core/db.js';
 import { m0Registry } from '../src/gate/actions.js';
 import { approve, getCard, openSession, propose, runOutbox, type GateDeps } from '../src/gate/gateway.js';
-import { clearHalt, haltFlag, reconcileHalt } from '../src/gate/halt.js';
+import { clearHalt, haltFlag, reconcileHalt, setHalt } from '../src/gate/halt.js';
 import { haltAll, resumeAll } from '../src/halt/halt.js';
 import { startHaltReconciler } from '../src/halt/reconcile.js';
 import { clearSentinel, haltSentinelPath, readSentinel, sentinelHash, writeSentinel } from '../src/halt/sentinel.js';
@@ -181,6 +181,18 @@ describe.skipIf(!TEST_DB_URL)('halt with the gate and the proxy (live database)'
     expect(await sent()).toBe(before);
     const [halt] = await db.sql`SELECT actor, payload FROM audit_log WHERE event = 'system.halt' ORDER BY seq DESC LIMIT 1`;
     expect(halt).toMatchObject({ actor: 'system:halt-sentinel', payload: { reconciled: true, revoked: 1 } });
+  });
+
+  it('D-238: a /halt the reconciler beat to the DB still reports the approvals this halt revoked, and owns the flag', async () => {
+    const id = await approvedCard('approved, then /halt races the reconciler');
+    writeSentinel(sentinel, { by: 'owner:telegram', reason: 'race' });
+    const hash = sentinelHash(readSentinel(sentinel) ?? '');
+    expect(await reconcileHalt(db.sql, { actor: 'system:halt-sentinel', reason: 'race', sentinelHash: hash }))
+      .toEqual({ changed: true, revoked: [id] });
+    expect(await setHalt(db.sql, { actor: 'owner:telegram', reason: 'race' })).toEqual({ revoked: [id] });
+    const [f] = await db.sql<{ by: string }[]>`SELECT updated_by AS by FROM system_flags WHERE key = 'halt'`;
+    expect(f?.by).toBe('owner:telegram');
+    await resumeAll({ sentinel, sql: db.sql }, { actor: 'owner:cli' });
   });
 
   it('D-216: the reconciler leaves a resume in progress alone (flag cleared for this sentinel, sentinel not yet removed)', async () => {

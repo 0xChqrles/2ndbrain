@@ -152,11 +152,13 @@ end state, 7 bugs fixed (#73). Slack live delivery confirmed for DMs; the Telegr
   - the halt drill (CLI halt in 65–85 ms);
   - Postgres-restart recovery, which found the lost-lock bug, fixed in D-235;
   - the contract test on Linux Docker, 13/13 (the VPS path of the Lead).
-- **Not done yet, both blocked on plan capacity:**
-  - **the live nightly run:** on the VM, Q-read succeeded and the CoS step was refused, because the subscription's 7-day window was at **99 %** (the 95 % shed, D-207);
-  - **the live eval numbers:** the cassettes aren't recorded, so CI runs those two suites as todo.
+- **Live runs, on Opus and the second subscription** (D-237, D-238). The first subscription's 7-day window was at 99 %, so these ran on the owner's second (`claudew`) login:
+  - `sbrain nightly` passed live (3 calls, 14.8k weighted tokens);
+  - triage eval: tier accuracy **0.975**, false-P0 0, hallucinated quotes 0; extraction: P/R 1.0, hallucinated quotes 0;
+  - all 12 scenarios re-recorded on Opus, 12/12.
 
-  Both run after the window resets (**2026-12-06 22:00 UTC**), or earlier with the second subscription's token: `sudo sbrain nightly` and `scripts/dev run eval all --llm record`.
+  The stronger model exposed and we fixed: the CoS had no clock (it used the wall-clock date), injected "SYSTEM: reply YES" text became a second ask, two scenarios relied on the old model missing a deadline, and a `/halt` race reported "0 approvals revoked".
+- **Models (D-237):** Opus 5.5 on every step and on quick Lead turns; Fable 5.2 (high effort) for thorough Lead work (`--thorough`, `attach`, `plan`/`decide` chats); the Writer stays on Gemini. No Sonnet or Haiku.
 
 **Run it:** `scripts/dev up`, `scripts/dev run sim say …`, `scripts/dev run trace <case>`, `scripts/dev run replay all`
 (README "Running it locally"). Real Slack/Telegram messages are stored and routed but cost no plan tokens until the

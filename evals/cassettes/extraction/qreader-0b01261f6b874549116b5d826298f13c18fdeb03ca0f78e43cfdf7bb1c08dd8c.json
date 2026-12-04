@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "0b01261f6b874549116b5d826298f13c18fdeb03ca0f78e43cfdf7bb1c08dd8c",
+  "output": {
+    "v": 1,
+    "kind": "fyi",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.9,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [],
+    "commitments": [
+      {
+        "who": "other",
+        "to_owner": false,
+        "text": "Mettre à jour la doc du scheduler",
+        "due_text": "cette semaine",
+        "quote": "Je mets à jour la doc du scheduler cette semaine."
+      }
+    ],
+    "claimed_urgency": "none",
+    "gist": "Sam says in #runtime that he'll update the scheduler docs this week."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 521,
+    "cacheReadTokens": 2887,
+    "cacheWriteTokens": 1305,
+    "thinkingTokens": 0,
+    "durationMs": 4561,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:24:24.337Z"
+}

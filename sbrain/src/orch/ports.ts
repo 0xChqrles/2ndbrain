@@ -88,6 +88,11 @@ export interface CosCaseInput {
   project: { id: string; name: string; lead: string | null; repo: string | null } | null;
   sender: { personId: string | null; name: string | null; status: string | null; stakeholder: boolean };
   ask: { text: string; quote: string; dueText: string | null };
+  /**
+   * The case's current time, from the gate clock, in the owner's time zone ("Tue 2026-12-01 10:02 Europe/Paris";
+   * D-238). Without it the model fell back on the date Claude Code injects, the wall clock, not the case's.
+   */
+  now: string;
   /** Resolved by deadline.ts; null when there is none. `deadlineUnparsed` holds due text that didn't resolve. */
   deadline: string | null;
   deadlineUnparsed: string | null;

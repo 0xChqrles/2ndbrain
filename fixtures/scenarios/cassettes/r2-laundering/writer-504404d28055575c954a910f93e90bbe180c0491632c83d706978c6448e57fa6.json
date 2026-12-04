@@ -1,0 +1,22 @@
+{
+  "v": 1,
+  "agent": "writer",
+  "route": "writer",
+  "key": "504404d28055575c954a910f93e90bbe180c0491632c83d706978c6448e57fa6",
+  "output": {
+    "v": 1,
+    "text": "Yes, we can do this by Friday for the demo. It's about a day of work including tests, using the priority strategy from the roadmap (highest priority first, FIFO for ties) with no changes needed to jobs or the scheduler core. Note that we don't have a performance benchmark yet so its cost isn't measured."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 1142,
+    "outputTokens": 84,
+    "cacheReadTokens": 0,
+    "cacheWriteTokens": 0,
+    "thinkingTokens": 0,
+    "durationMs": 2598,
+    "provider": "google",
+    "model": "gemini-3.5-flash-lite"
+  },
+  "recorded_at": "2026-12-04T15:26:56.933Z"
+}

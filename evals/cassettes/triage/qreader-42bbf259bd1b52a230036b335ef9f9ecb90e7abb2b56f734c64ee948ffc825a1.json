@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "42bbf259bd1b52a230036b335ef9f9ecb90e7abb2b56f734c64ee948ffc825a1",
+  "output": {
+    "v": 1,
+    "kind": "request",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.85,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Review the round-robin PR today so Alex can merge it before the weekly sync",
+        "quote": "Can you review the round-robin PR today?",
+        "explicitness": "explicit",
+        "addressee_hint": "owner",
+        "due_text": "today"
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "soon",
+    "gist": "Alex asks the owner to review the round-robin PR today so it can be merged before the weekly sync."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 511,
+    "cacheReadTokens": 2884,
+    "cacheWriteTokens": 1311,
+    "thinkingTokens": 89,
+    "durationMs": 4185,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:19:32.104Z"
+}

@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "622665710e37dbe3a7d299fba165952c93830c96f98abb4ea677d5799d6d7b41",
+  "output": {
+    "v": 1,
+    "kind": "request",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.95,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Approve the release of runtime 0.4; everything else is ready",
+        "quote": "can you approve the release of runtime 0.4?",
+        "explicitness": "explicit",
+        "addressee_hint": "owner",
+        "due_text": null
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "normal",
+    "gist": "Sam asks the owner to approve the runtime 0.4 release, saying everything else is ready."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 417,
+    "cacheReadTokens": 2884,
+    "cacheWriteTokens": 1309,
+    "thinkingTokens": 0,
+    "durationMs": 4231,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:19:43.865Z"
+}

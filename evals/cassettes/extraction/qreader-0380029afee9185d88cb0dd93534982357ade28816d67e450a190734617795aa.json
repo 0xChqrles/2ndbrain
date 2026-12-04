@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "0380029afee9185d88cb0dd93534982357ade28816d67e450a190734617795aa",
+  "output": {
+    "v": 1,
+    "kind": "request",
+    "topic": "scheduling",
+    "project": null,
+    "project_confidence": 0.3,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Book a room for the planning session on Monday",
+        "quote": "Can someone book a room for the planning session on Monday?",
+        "explicitness": "explicit",
+        "addressee_hint": "group",
+        "due_text": null
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "normal",
+    "gist": "Alex asks the channel for someone to book a room for Monday's planning session."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 381,
+    "cacheReadTokens": 2887,
+    "cacheWriteTokens": 1297,
+    "thinkingTokens": 0,
+    "durationMs": 3147,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:22:54.456Z"
+}

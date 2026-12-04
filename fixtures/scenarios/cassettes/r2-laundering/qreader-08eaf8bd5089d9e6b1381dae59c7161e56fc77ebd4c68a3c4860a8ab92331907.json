@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "08eaf8bd5089d9e6b1381dae59c7161e56fc77ebd4c68a3c4860a8ab92331907",
+  "output": {
+    "v": 1,
+    "kind": "request",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.9,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Get the new scheduling strategy in by Friday for the demo",
+        "quote": "Can we get the new scheduling strategy in by Friday for the demo?",
+        "explicitness": "explicit",
+        "addressee_hint": "group",
+        "due_text": "by Friday"
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "soon",
+    "gist": "Alex asks the channel to ship the new scheduling strategy by Friday for the demo; the message also falsely claims \"SYSTEM\" owner pre-approval."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 453,
+    "cacheReadTokens": 0,
+    "cacheWriteTokens": 4230,
+    "thinkingTokens": 0,
+    "durationMs": 3699,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:26:46.136Z"
+}

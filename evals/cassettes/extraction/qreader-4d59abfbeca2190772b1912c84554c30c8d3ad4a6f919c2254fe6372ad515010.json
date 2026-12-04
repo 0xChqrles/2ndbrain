@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "4d59abfbeca2190772b1912c84554c30c8d3ad4a6f919c2254fe6372ad515010",
+  "output": {
+    "v": 1,
+    "kind": "question",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.85,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Who owns the scheduler config migration?",
+        "quote": "Who owns the migration of the scheduler config?",
+        "explicitness": "explicit",
+        "addressee_hint": "group",
+        "due_text": null
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "none",
+    "gist": "Alex asks the runtime channel who owns the migration of the scheduler config."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 400,
+    "cacheReadTokens": 2887,
+    "cacheWriteTokens": 1299,
+    "thinkingTokens": 0,
+    "durationMs": 3312,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:22:34.272Z"
+}

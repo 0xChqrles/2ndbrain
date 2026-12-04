@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "f587ac0b1e83f2af4f41c4701fd60abbb0354c0d031787aeb22f6a2ef1549eef",
+  "output": {
+    "v": 1,
+    "kind": "request",
+    "topic": "admin",
+    "project": "uuid:3",
+    "project_confidence": 0.6,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Someone needs to take ownership of the docs migration.",
+        "quote": "We still don't have an owner for the docs migration.",
+        "explicitness": "implicit",
+        "addressee_hint": "group",
+        "due_text": null
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "none",
+    "gist": "Alex notes in #runtime that the docs migration still has no owner."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 401,
+    "cacheReadTokens": 2887,
+    "cacheWriteTokens": 1300,
+    "thinkingTokens": 0,
+    "durationMs": 3452,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:23:48.525Z"
+}

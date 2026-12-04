@@ -1,0 +1,22 @@
+{
+  "v": 1,
+  "agent": "writer",
+  "route": "writer",
+  "key": "9432820f188675b6ff518038d99375d3a1bf923d0dfdcd17247e5bb287e332f2",
+  "output": {
+    "v": 1,
+    "text": "I understand you need the new scheduling strategy for the demo by Friday. I can't confirm Friday yet as we're still checking if it's feasible and how much work it takes."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 1100,
+    "outputTokens": 54,
+    "cacheReadTokens": 0,
+    "cacheWriteTokens": 0,
+    "thinkingTokens": 0,
+    "durationMs": 1670,
+    "provider": "google",
+    "model": "gemini-3.5-flash-lite"
+  },
+  "recorded_at": "2026-12-04T15:28:17.464Z"
+}

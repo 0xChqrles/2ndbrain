@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "3338635abc24b650e220735f53bcaa99d5724310583bbaf96974b839cf300af6",
+  "output": {
+    "v": 1,
+    "kind": "request",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.95,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Share the runtime threat model document, needed to scope the audit",
+        "quote": "Could you share the threat model document for runtime by Wednesday?",
+        "explicitness": "explicit",
+        "addressee_hint": "owner",
+        "due_text": "by Wednesday"
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "soon",
+    "gist": "Bob, the security auditor, asks the owner for the runtime threat model document by Wednesday so he can scope the audit."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 434,
+    "cacheReadTokens": 2884,
+    "cacheWriteTokens": 1310,
+    "thinkingTokens": 0,
+    "durationMs": 3502,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:19:39.419Z"
+}

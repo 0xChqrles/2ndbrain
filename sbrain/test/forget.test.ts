@@ -1,0 +1,299 @@
+// `sbrain forget` (M4, issue #34; MEMORY.md §8.8 "As built (M4)"; D-212, D-213). Zero-tolerance (AGENTS.md: the §8.9
+// "erased resurrection" eval, scoped to the database): a marker planted in a message, carried by the real pipeline
+// into every store it reaches (Q-read, the case, the Lead's consult, the CoS card, the Writer's draft, the content
+// spec, the approval and the send, the bound commitment and its claim, the brief), is found in NO text, jsonb, array
+// or tsvector column of ANY table once the message is forgotten. Also: a pending card and an approved-but-unexecuted
+// one die instead of executing, the audit chain still verifies, and forget claim / person / source each leave no
+// trace of their target.
+// Runs only with SBRAIN_TEST_DATABASE_URL.
+
+import { mkdirSync, mkdtempSync, rmSync, existsSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { formatResult, runScenario } from '../src/cli/replay/run.js';
+import { Scenario, type Step } from '../src/cli/replay/scenario.js';
+import { runAudit } from '../src/cli/audit.js';
+import { runForget } from '../src/cli/memory-ops.js';
+import type { Sql } from '../src/core/db.js';
+import { filePath } from '../src/core/attachments.js';
+import type { CosCaseOutput, QReadOutput } from '../src/core/protocol.js';
+import { gateRegistry, m0Registry } from '../src/gate/actions.js';
+import { confirmClaims, correctClaim, l0Directives, proposeClaim } from '../src/gate/claims.js';
+import { forget } from '../src/gate/forget.js';
+import { approve, getCard, openSession, runOutbox, type GateDeps } from '../src/gate/gateway.js';
+import { createFakeEngine } from '../src/runner/fake.js';
+import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
+
+/** Lower-case letters and digits: it survives the `simple` tsvector unchanged, so the scan sees it there too. */
+const MARK = 'zqxforgetmark';
+const ASK = `Could we support the ${MARK} scheduling strategy by Friday? Need it for the demo.`;
+const ASK_QUOTE = `Could we support the ${MARK} scheduling strategy by Friday?`;
+const ASK2 = `Can you also review the ${MARK}pending rollout plan by Friday? Thanks.`;
+const ASK2_QUOTE = `Can you also review the ${MARK}pending rollout plan by Friday?`;
+const ASK3 = `Could we ship the ${MARK}approved patch by Friday? It blocks the demo.`;
+const ASK3_QUOTE = `Could we ship the ${MARK}approved patch by Friday?`;
+
+const deps: GateDeps = { registry: m0Registry(), timeZone: 'Europe/Paris' };
+
+function fakeSteps() {
+  const quoteOf = (t: string): string | null => (t === ASK ? ASK_QUOTE : t === ASK2 ? ASK2_QUOTE : t === ASK3 ? ASK3_QUOTE : null);
+  return createFakeEngine({
+    qreader: (input) => {
+      const { event, candidates } = input as { event: { text: string }; candidates: { projects: { id: string }[] } };
+      const quote = quoteOf(event.text);
+      if (quote === null) {
+        return { v: 1, kind: 'fyi', topic: 'technical', project: null, project_confidence: 0, people: [], asks: [], commitments: [],
+          claimed_urgency: 'none', gist: 'A follow-up.' } satisfies QReadOutput;
+      }
+      return { v: 1, kind: 'request', topic: 'technical', project: candidates.projects[0]?.id ?? null, project_confidence: 0.9,
+        people: [], asks: [{ text: `Alex asks: ${quote}`, quote, explicitness: 'explicit', addressee_hint: 'group', due_text: 'by Friday' }],
+        commitments: [], claimed_urgency: 'soon', gist: `Alex asks about the ${MARK} work by Friday.` } satisfies QReadOutput;
+    },
+    cos: () => ({ v: 1, decision: 'propose', what: `Alex asks for the ${MARK} work by Friday`, why: `Lead: ${MARK} is feasible, about 1d`,
+      recommend: `Approve the ${MARK} reply and the commitment`,
+      content_spec: { v: 1, recipient: 'alex', lang: 'en', register: 'pro', facts: [`the ${MARK} work is feasible`, 'about one day of work'],
+        commitments: [{ what: `Deliver the ${MARK} work`, due_text: 'by Friday', use_ask_deadline: true }],
+        plain_draft: `Yes, we can deliver the ${MARK} work by Friday.` }, issue: null } satisfies CosCaseOutput),
+    writer: () => ({ v: 1, text: `Yes, we can deliver the ${MARK} work by Friday.` }),
+  });
+}
+
+const LEAD = { reply: { answer: `Feasible: the ${MARK} change is about a day.`, verdict: 'feasible', confidence: 0.8, est_effort: '1d',
+  risks: [`${MARK} touches the scheduler`], blockers: [], citations: [{ id: 'scheduler/strategy.ts:1-46', kind: 'code' }],
+  assumptions: [], needs_owner: null, touched_components: [] } };
+
+function scenario(steps: Step[]): Scenario {
+  return { ...Scenario.parse({ v: 1, about: 'forget self-test', start: '2026-12-01T09:02:00Z', lead: LEAD, steps }), name: 'forget', path: '<inline>' };
+}
+
+/** Every text, jsonb, json, array and tsvector column of every table, and where `needle` appears. bytea (hashes) is not text. */
+async function scan(sql: Sql, needle: string): Promise<string[]> {
+  const cols = await sql<{ t: string; c: string }[]>`
+    SELECT c.table_name AS t, c.column_name AS c FROM information_schema.columns c
+    JOIN information_schema.tables t ON t.table_schema = c.table_schema AND t.table_name = c.table_name
+    WHERE c.table_schema = 'public' AND t.table_type = 'BASE TABLE'
+      AND (c.data_type IN ('text', 'jsonb', 'json', 'ARRAY', 'character varying', 'character') OR c.udt_name = 'tsvector')
+    ORDER BY 1, 2`;
+  expect(cols.length).toBeGreaterThan(100); // the scan really covers the schema
+  const hits: string[] = [];
+  for (const { t, c } of cols) {
+    const [r] = await sql.unsafe<{ n: number }[]>(
+      `SELECT count(*)::int AS n FROM "${t}" WHERE strpos(lower("${c}"::text), $1) > 0`, [needle]);
+    if ((r?.n ?? 0) > 0) hits.push(`${t}.${c} (${r?.n})`);
+  }
+  return hits;
+}
+
+async function auditOk(sql: Sql): Promise<void> {
+  const lines: string[] = [];
+  expect(await runAudit(['verify'], sql, (l) => void lines.push(l))).toBe(0);
+}
+
+describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
+  let db: FreshDb;
+  let workDir: string;
+  let cases: Record<string, string>;
+
+  beforeAll(async () => {
+    db = await freshDb();
+    workDir = mkdtempSync(join(tmpdir(), 'sbrain-forget-'));
+    const r = await runScenario({ scenario: scenario([
+      { say: { name: 'main', as: 'alex', channel: 'runtime', text: ASK } },
+      { clock: '+3h30m' },
+      { expect: { name: 'card', case: { of: 'main', state: 'proposed' }, proposal: { of: 'main', status: 'pending' } } },
+      { tap: { case: 'main', button: 'approve', answer: '^Approved' } },
+      { expect: { name: 'sent', case: { of: 'main', state: 'done' }, outbox: { count: 1, match: [MARK] }, commitments: { count: 1 } } },
+      { clock: '+18h59m' },
+      { brief: {} },
+      { expect: { name: 'brief', brief: { match: [`Due from you \\(1\\): .*${MARK}`] } } },
+      { say: { name: 'pending', as: 'alex', channel: 'runtime', text: ASK2 } },
+      { say: { name: 'approved', as: 'alex', channel: 'runtime', text: ASK3 } },
+      { expect: { name: 'two more cards', proposal: [{ of: 'pending', status: 'pending' }, { of: 'approved', status: 'pending' }] } },
+    ]), sql: db.sql, mode: 'cassette', workDir, engine: fakeSteps() });
+    expect(r.ok, formatResult(r, true).join('\n')).toBe(true);
+    cases = r.cases;
+  }, 120_000);
+
+  afterAll(async () => {
+    await db.drop();
+    rmSync(workDir, { recursive: true, force: true });
+  });
+
+  async function sourceEvent(caseId: string): Promise<string> {
+    const [c] = await db.sql<{ source_event: string }[]>`SELECT source_event FROM cases WHERE id = ${caseId}`;
+    if (!c) throw new Error('case not found');
+    return c.source_event;
+  }
+
+  it('the pipeline carried the marker everywhere it goes (the test would be vacuous otherwise)', async () => {
+    const hits = (await scan(db.sql, MARK)).map((h) => h.replace(/ \(\d+\)$/, ''));
+    for (const store of ['events.text', 'events.tsv', 'raw_inbound.payload', 'event_stages.result', 'proposals.what', 'proposals.card_text',
+      'actions.params', 'sim_outbox.text', 'commitments.text', 'claims.text', 'claims.tsv', 'runs.output', 'agent_messages.body',
+      'content_specs.spec', 'content_specs.allowance', 'briefs.card_text']) {
+      expect(hits, store).toContain(store);
+    }
+    expect(hits.some((h) => h.startsWith('audit_log.'))).toBe(false); // the audit log never held content
+  });
+
+  it('a pending card and an approved, unexecuted one die when their message is forgotten; nothing executes', async () => {
+    const pendingCase = cases['pending'] ?? '';
+    const approvedCase = cases['approved'] ?? '';
+    const [ap] = await db.sql<{ id: string }[]>`SELECT id FROM proposals WHERE case_id = ${approvedCase} AND status = 'pending'`;
+    const card = await getCard(db.sql, deps, ap?.id ?? '');
+    const a = await approve(db.sql, { ...deps, now: () => new Date('2026-12-02T09:00:00Z') },
+      { proposalId: ap?.id ?? '', renderedHash: card?.renderedHash.slice(0, 8) ?? '', channel: 'cli' });
+    expect(a.ok).toBe(true);
+    const [before] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM sim_outbox`;
+
+    for (const c of [pendingCase, approvedCase]) {
+      const ev = await sourceEvent(c);
+      // Without --confirm: a plan, nothing changes.
+      const lines: string[] = [];
+      const io = { out: (l: string) => void lines.push(l), err: (l: string) => void lines.push(l) };
+      expect(await runForget(['event', ev], db.sql, deps, io)).toBe(64);
+      expect(lines.join('\n')).toMatch(/would erase: 1 event\(s\), 1 raw row\(s\).*1 card\(s\), 1 still live/s);
+      const [still] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM events WHERE id = ${ev}`;
+      expect(still?.n).toBe(1);
+      expect(await runForget(['event', ev, '--confirm'], db.sql, deps, io)).toBe(0);
+      expect(lines.at(-1)).toMatch(/^forgotten \(action [0-9a-f-]{36}\): 1 event\(s\).*\(1 invalidated\)/);
+    }
+    const props = await db.sql<{ case_id: string; status: string }[]>`
+      SELECT case_id, status FROM proposals WHERE case_id IN (${pendingCase}, ${approvedCase})`;
+    expect(props.map((p) => p.status)).toEqual(['invalidated', 'invalidated']);
+    const [rev] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM approvals WHERE proposal_id = ${ap?.id ?? ''} AND revoked_at IS NULL`;
+    expect(rev?.n).toBe(0);
+    await runOutbox(db.sql, deps);
+    const [after] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM sim_outbox`;
+    expect(after?.n).toBe(before?.n);
+    const st = await db.sql<{ state: string }[]>`SELECT state FROM cases WHERE id IN (${pendingCase}, ${approvedCase})`;
+    expect(st.map((s) => s.state)).toEqual(['closed_silent', 'closed_silent']);
+    // A late tap on the dead card changes nothing.
+    const [pp] = await db.sql<{ id: string }[]>`SELECT id FROM proposals WHERE case_id = ${pendingCase}`;
+    expect((await approve(db.sql, deps, { proposalId: pp?.id ?? '', renderedHash: '00000000', channel: 'cli' })).ok).toBe(false);
+  });
+
+  it('forgetting the executed message leaves the marker in no column of any table; the audit chain verifies', async () => {
+    const main = cases['main'] ?? '';
+    const ev = await sourceEvent(main);
+    const r = await forget(db.sql, deps, { kind: 'event', target: ev, channel: 'cli' });
+    if (!r.ok) throw new Error(r.error);
+    expect(r.invalidated).toBe(0); // executed: its approval and hashes stay
+    expect(r.counts).toMatchObject({ events: 1, raw: 1, cases: 1, proposals: 1, commitments: 1 });
+    expect(r.counts.claims_retracted).toBeGreaterThanOrEqual(1); // the bound commitment's lineage
+    expect(r.counts.telegram_residue).toBeGreaterThanOrEqual(1); // the delivered card, recorded not deleted
+    expect(await scan(db.sql, MARK)).toEqual([]);
+    await auditOk(db.sql);
+    // What stays is ids, hashes and statuses: the executed approval, the done case, a retracted claim lineage.
+    const [ap] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM approvals a JOIN proposals p ON p.id = a.proposal_id WHERE p.case_id = ${main}`;
+    expect(ap?.n).toBe(1);
+    const [cs] = await db.sql<{ state: string; source_event: string | null }[]>`SELECT state, source_event FROM cases WHERE id = ${main}`;
+    expect(cs).toEqual({ state: 'done', source_event: null });
+    const heads = await db.sql<{ status: string }[]>`
+      SELECT DISTINCT ON (lineage_id) status FROM claims WHERE text = '[forgotten]' ORDER BY lineage_id, lower(recorded) DESC`;
+    expect(heads.length).toBeGreaterThan(0);
+    expect(heads.every((h) => h.status === 'retracted')).toBe(true);
+    const ks = await db.sql<{ status: string; text: string }[]>`SELECT status, text FROM commitments`;
+    expect(ks).toEqual([{ status: 'dropped', text: '[forgotten]' }]);
+    const [{ n } = { n: -1 }] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM audit_log WHERE event = 'memory.forget'`;
+    expect(n).toBe(3);
+    // Forgetting it again: nothing left to find.
+    expect(await forget(db.sql, deps, { kind: 'event', target: ev, channel: 'cli' })).toEqual({ ok: false, error: 'event not found' });
+  });
+
+  it('forget claim wipes every version of the lineage (corrections included) and keeps L0 pure', async () => {
+    const m = `${MARK}claim`;
+    const [t] = await db.sql<{ id: string }[]>`INSERT INTO threads (agent_id, surface, domain) VALUES ('pl:runtime', 'chat', 'synthetic') RETURNING id`;
+    const [msg] = await db.sql<{ id: string }[]>`
+      INSERT INTO messages (thread_id, seq, author, text) VALUES (${t?.id ?? null}, 1, 'owner', ${`Never deploy ${m} on Fridays.`}) RETURNING id`;
+    const [c] = await db.sql<{ id: string }[]>`
+      SELECT claim_insert('orch:capture', ${db.sql.json({ author: 'pl:runtime', kind: 'directive', status: 'proposed',
+        text: `Never deploy ${m} on Fridays`, domain: 'synthetic', evidence: [{ message_id: msg?.id ?? '', quote: `Never deploy ${m} on Fridays` }] })}) AS id`;
+    await confirmClaims(db.sql, deps, { claimIds: [c?.id ?? ''], bulk: false, channel: 'cli' });
+    const k = await correctClaim(db.sql, deps, { claimId: c?.id ?? '', text: `Never deploy ${m} on Fridays or weekends`, channel: 'cli' });
+    if (!k.ok) throw new Error(k.error);
+    expect((await l0Directives(db.sql, { domain: 'synthetic' })).map((d) => d.text)).toEqual([`Never deploy ${m} on Fridays or weekends`]);
+    const r = await forget(db.sql, deps, { kind: 'claim', target: c?.id ?? '', channel: 'cli' });
+    if (!r.ok) throw new Error(r.error);
+    expect(r.counts).toMatchObject({ claims_retracted: 1, claim_versions_wiped: 2, events: 0 });
+    // The owner's own words in the thread are not the belief: they stay (forget the conversation's source for that).
+    expect(await scan(db.sql, m)).toEqual(['messages.text (1)', 'messages.tsv (1)']);
+    expect(await l0Directives(db.sql, { domain: 'synthetic' })).toEqual([]);
+    const [h] = await db.sql<{ status: string; corrections: number }[]>`
+      SELECT c.status, l.corrections FROM claims c JOIN claim_lineage_corrections l USING (lineage_id) WHERE c.id = ${k.claimId}`;
+    expect(h).toEqual({ status: 'retracted', corrections: 1 });
+    await auditOk(db.sql);
+  });
+
+  it('forget person: their messages, the claims about them, what they are owed, their name and aliases', async () => {
+    const m = `${MARK}person`;
+    const [p] = await db.sql<{ id: string }[]>`INSERT INTO entities (kind, name, attrs) VALUES ('person', ${`Zed ${m}`}, ${db.sql.json({ note: m })}) RETURNING id`;
+    await db.sql`INSERT INTO entity_aliases (entity_id, alias_kind, value) VALUES (${p?.id ?? null}, 'sim_user', ${m})`;
+    const [e] = await db.sql<{ id: string }[]>`
+      INSERT INTO events (source_id, domain, direction, object_key, object_version, occurred_at, thread_key, author_id, text, content_hash, origin, integrity)
+      VALUES ('sim', 'synthetic', 'in', ${`sim:zed:${m}`}, 1, now(), 'sim:zed:1', ${p?.id ?? null}, ${`hello from ${m}`}, '\\x00', 'external', 'untrusted') RETURNING id`;
+    const s = await openSession(db.sql, { ...deps, roleActions: { project_lead: ['memory.propose'] } },
+      { agentId: 'pl:runtime', domain: 'synthetic', originChannel: 'cli', ttlSeconds: 600, budgetTokens: 1, integrity: 'owner' });
+    const about = await proposeClaim(db.sql, deps, { sessionId: s.id, draft: { kind: 'fact', text: `Zed ${m} owns the cache` } });
+    if (!about.ok) throw new Error(about.error);
+    await db.sql`INSERT INTO commitments (side, counterparty_id, text, dated, domain, counterparty_text) VALUES ('them', ${p?.id ?? null}, ${`${m} sends the logs`}, false, 'synthetic', ${`Zed ${m}`})`;
+    // A claim about the person, through the subject column.
+    const [sub] = await db.sql<{ id: string }[]>`
+      SELECT claim_insert('gate:agent', ${db.sql.json({ session_id: s.id, author: 'pl:runtime', kind: 'fact', status: 'proposed',
+        text: `${m} prefers async reviews`, domain: 'synthetic', subject_id: p?.id ?? '', evidence: [{ event_id: e?.id ?? '', quote: `hello from ${m}` }] })}) AS id`;
+    void sub;
+    // The claim through the person's own event is retracted with it; the one without evidence is only about them by
+    // text, which forget person does not search (D-212): retract it explicitly as a claim.
+    const r = await forget(db.sql, deps, { kind: 'person', target: p?.id ?? '', channel: 'cli' });
+    if (!r.ok) throw new Error(r.error);
+    expect(r.counts.events).toBe(1);
+    expect((await forget(db.sql, deps, { kind: 'claim', target: about.claimId, channel: 'cli' })).ok).toBe(true);
+    expect(await scan(db.sql, m)).toEqual([]);
+    const [ent] = await db.sql<{ name: string; status: string; aliases: number }[]>`
+      SELECT name, status, (SELECT count(*)::int FROM entity_aliases WHERE entity_id = e.id) AS aliases FROM entities e WHERE id = ${p?.id ?? ''}`;
+    expect(ent).toEqual({ name: '[forgotten]', status: 'archived', aliases: 0 });
+    await auditOk(db.sql);
+  });
+
+  it('forget source: every raw row (read or not), its events, its files; the source is revoked', async () => {
+    const m = `${MARK}source`;
+    const dataDir = join(workDir, 'data');
+    mkdirSync(join(dataDir, 'files'), { recursive: true });
+    await db.sql`INSERT INTO sources (id, connector, account_ref, domain, directions, status, authorized_by)
+                 VALUES ('zsrc', 'sim', 'zsrc', 'synthetic', ARRAY['in'], 'active', 'owner')`;
+    const [raw1, raw2] = await db.sql<{ id: string }[]>`
+      INSERT INTO raw_inbound (source_id, account, external_id, payload) VALUES
+        ('zsrc', 'zsrc', 'a', ${db.sql.json({ text: `first ${m}` })}), ('zsrc', 'zsrc', 'b', ${db.sql.json({ text: `second ${m}` })})
+      RETURNING id`;
+    const sha = 'ab'.repeat(32);
+    writeFileSync(filePath(dataDir, sha), `file ${m}`);
+    await db.sql`INSERT INTO attachments (raw_id, source_id, ordinal, file_key, name, sha256, status)
+                 VALUES (${raw1?.id ?? null}, 'zsrc', 0, 'F1', ${`${m}.txt`}, ${sha}, 'stored')`;
+    await db.sql`
+      INSERT INTO events (raw_id, source_id, domain, direction, object_key, object_version, occurred_at, text, content_hash, origin, integrity)
+      VALUES (${raw1?.id ?? null}, 'zsrc', 'synthetic', 'in', 'zsrc:a', 1, now(), ${`first ${m}`}, '\\x00', 'external', 'untrusted')`;
+    void raw2;
+    const lines: string[] = [];
+    const io = { out: (l: string) => void lines.push(l), err: (l: string) => void lines.push(l) };
+    expect(await runForget(['source', 'zsrc', '--confirm'], db.sql, { registry: gateRegistry(), timeZone: 'UTC' }, io, { dataDir })).toBe(0);
+    expect(lines.at(-1)).toMatch(/1 event\(s\), 2 raw row\(s\), 1 file\(s\)/);
+    expect(existsSync(filePath(dataDir, sha))).toBe(false);
+    expect(await scan(db.sql, m)).toEqual([]);
+    const [src] = await db.sql<{ status: string }[]>`SELECT status FROM sources WHERE id = 'zsrc'`;
+    expect(src?.status).toBe('revoked');
+    // The normalize jobs the raw rows enqueued are gone too.
+    const [j] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM jobs WHERE payload->>'raw_id' IN (${raw1?.id ?? ''}, ${raw2?.id ?? ''})`;
+    expect(j?.n).toBe(0);
+    await auditOk(db.sql);
+  });
+
+  it('refuses agents\' and other actors\' calls, and unknown targets', async () => {
+    for (const actor of ['gate:agent', 'orch:dispatch', 'owner']) {
+      await expect(db.sql`SELECT memory_forget(${actor}, 'claim', '00000000-0000-7000-8000-000000000000', uuidv7())`).rejects.toBeTruthy();
+    }
+    await expect(db.sql`SELECT memory_forget('gate:owner', 'source', 'sim', NULL)`).rejects.toMatchObject({ code: '42501' });
+    expect(await forget(db.sql, deps, { kind: 'claim', target: '00000000-0000-7000-8000-000000000000', channel: 'cli' }))
+      .toEqual({ ok: false, error: 'claim not found' });
+    expect(await forget(db.sql, deps, { kind: 'event', target: 'nope', channel: 'cli' })).toMatchObject({ ok: false });
+  });
+});

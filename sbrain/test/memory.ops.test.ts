@@ -1,0 +1,306 @@
+// Memory operations (M4, issue #34; MEMORY.md §8.8; ARCHITECTURE.md §13.2 "Export round-trip"; D-210, D-211):
+//   • export → import into a fresh database → export again is byte-identical, and the claim graph is the same;
+//   • import refuses a non-empty database, and its write path exists only inside the import transaction;
+//   • a correction is an owner-origin, confirmed claim superseding the old one; the lineage's correction count goes up;
+//     L0 purity holds for a corrected directive.
+// Runs only with SBRAIN_TEST_DATABASE_URL.
+
+import { randomBytes } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { m0Registry } from '../src/gate/actions.js';
+import { confirmClaims, correctClaim, l0Directives, proposeClaim, rejectClaims } from '../src/gate/claims.js';
+import { approve, getCard, openSession, propose, runOutbox, type GateDeps } from '../src/gate/gateway.js';
+import { exportMemory, importMemory, parseExport } from '../src/gate/portability.js';
+import { runMemory } from '../src/cli/memory.js';
+import type { Sql } from '../src/core/db.js';
+import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
+
+const deps: GateDeps = {
+  registry: m0Registry(),
+  timeZone: 'Europe/Paris',
+  roleActions: { cos: ['chat.send', 'commitment.record'], project_lead: ['memory.propose'] },
+};
+
+async function seedBase(sql: Sql): Promise<{ alex: string; project: string }> {
+  await sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES
+    ('cos', 'cos', 'step', '{"v":1}', ${'0'.repeat(64)}), ('pl:runtime', 'project_lead', 'harness', '{"v":1}', ${'1'.repeat(64)})`;
+  const [p] = await sql<{ id: string }[]>`INSERT INTO entities (kind, name) VALUES ('project', 'runtime') RETURNING id`;
+  const [a] = await sql<{ id: string }[]>`INSERT INTO entities (kind, name, attrs) VALUES ('person', 'Alex', '{"role":"eng"}') RETURNING id`;
+  await sql`INSERT INTO entity_aliases (entity_id, alias_kind, value) VALUES (${a?.id ?? null}, 'sim_user', 'alex')`;
+  await sql`INSERT INTO known_recipients (recipient, via) VALUES ('chat:runtime', 'seed')`;
+  return { alex: a?.id ?? '', project: p?.id ?? '' };
+}
+
+async function event(sql: Sql, text: string, origin: 'owner' | 'external' = 'external', author: string | null = null): Promise<string> {
+  const [e] = await sql<{ id: string }[]>`
+    INSERT INTO events (source_id, domain, direction, object_key, object_version, occurred_at, thread_key, author_id, text,
+                        content_hash, origin, integrity)
+    VALUES ('sim', 'synthetic', ${origin === 'external' ? 'in' : 'out'}, ${`k:${randomBytes(6).toString('hex')}`}, 1, now(),
+            'sim:runtime:1', ${author}, ${text}, '\\x0102', ${origin}, ${origin === 'owner' ? 'owner' : 'untrusted'})
+    RETURNING id`;
+  if (!e) throw new Error('event insert failed');
+  return e.id;
+}
+
+async function insert(sql: Sql, actor: string, p: Record<string, unknown>): Promise<string> {
+  const [r] = await sql<{ id: string }[]>`SELECT claim_insert(${actor}, ${sql.json(p as never)}) AS id`;
+  if (!r) throw new Error('no id');
+  return r.id;
+}
+
+async function ownerTurn(sql: Sql, text: string): Promise<string> {
+  const [t] = await sql<{ id: string }[]>`INSERT INTO threads (agent_id, surface, domain) VALUES ('pl:runtime', 'chat', 'synthetic') RETURNING id`;
+  const [m] = await sql<{ id: string }[]>`
+    INSERT INTO messages (thread_id, seq, author, text) VALUES (${t?.id ?? null}, 1, 'owner', ${text}) RETURNING id`;
+  return m?.id ?? '';
+}
+
+/** The claim graph, as one comparable value: every version, its evidence and transitions, L0 and the correction counts. */
+async function claimGraph(sql: Sql): Promise<unknown> {
+  return sql.begin(async (tx) => {
+    await tx`SET LOCAL TimeZone = 'UTC'`;
+    const [g] = await tx<{ g: unknown }[]>`
+      SELECT jsonb_build_object(
+        'claims', (SELECT jsonb_agg(jsonb_build_object('id', id, 'lineage', lineage_id, 'kind', kind, 'status', status,
+                     'origin', origin, 'clean', clean_chain, 'supersedes', supersedes, 'text', text, 'valid', valid::text,
+                     'recorded', recorded::text, 'attrs', attrs, 'by', confirmed_by_action, 'session', created_session,
+                     'author', author, 'subject', subject_id, 'project', project_id, 'created_at', created_at) ORDER BY id) FROM claims),
+        'evidence', (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.claim_id, to_jsonb(e)::text) FROM claim_evidence e),
+        'transitions', (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM claim_transitions t),
+        'l0', (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM l0_directives l),
+        'corrections', (SELECT jsonb_agg(to_jsonb(c) ORDER BY c.lineage_id) FROM claim_lineage_corrections c),
+        'commitments', (SELECT jsonb_agg(to_jsonb(k) - 'case_id' ORDER BY k.id) FROM commitments k),
+        'session_agents', (SELECT jsonb_agg(jsonb_build_object('id', s.id, 'agent', s.agent_id, 'integrity', s.integrity) ORDER BY s.id)
+                           FROM sessions s WHERE s.id IN (SELECT created_session FROM claims))) AS g`;
+    return g?.g;
+  });
+}
+
+describe.skipIf(!TEST_DB_URL)('memory operations (live database)', () => {
+  let db: FreshDb;
+  let base: { alex: string; project: string };
+
+  beforeAll(async () => {
+    db = await freshDb();
+    base = await seedBase(db.sql);
+  });
+  afterAll(async () => {
+    const [r] = await db.sql<{ broken: string | null }[]>`SELECT audit_verify()::text AS broken`;
+    expect(r?.broken).toBeNull();
+    await db.drop();
+  });
+
+  describe('correction (D-211)', () => {
+    it('supersedes with a confirmed owner claim, counts corrections, and keeps L0 pure', async () => {
+      const m = await ownerTurn(db.sql, 'Always squash-merge into main.');
+      const id = await insert(db.sql, 'orch:capture', { author: 'pl:runtime', kind: 'directive', status: 'proposed',
+        text: 'Always squash-merge into main', domain: 'synthetic', evidence: [{ message_id: m, quote: 'Always squash-merge into main' }] });
+      await confirmClaims(db.sql, deps, { claimIds: [id], bulk: false, channel: 'cli' });
+      expect((await l0Directives(db.sql, { domain: 'synthetic' })).map((d) => d.text)).toEqual(['Always squash-merge into main']);
+
+      const r = await correctClaim(db.sql, deps, { claimId: id, text: 'Always rebase-merge into main', channel: 'cli' });
+      if (!r.ok) throw new Error(r.error);
+      expect(r.corrections).toBe(1);
+      const [n] = await db.sql<{ status: string; origin: string; clean_chain: boolean; supersedes: string; lineage_id: string;
+        confirmed_by_action: string; attrs: { corrects?: string } }[]>`
+        SELECT status, origin, clean_chain, supersedes, lineage_id, confirmed_by_action, attrs FROM claims WHERE id = ${r.claimId}`;
+      expect(n).toMatchObject({ status: 'confirmed', origin: 'owner', clean_chain: true, supersedes: id, confirmed_by_action: r.actionId });
+      expect(n?.attrs.corrects).toBe(id);
+      const [o] = await db.sql<{ status: string; current: boolean; lineage_id: string }[]>`
+        SELECT status, upper_inf(recorded) AS current, lineage_id FROM claims WHERE id = ${id}`;
+      expect(o).toMatchObject({ status: 'superseded', current: false, lineage_id: n?.lineage_id });
+      // L0 shows the corrected text only, at once (a CLI action).
+      expect((await l0Directives(db.sql, { domain: 'synthetic' })).map((d) => d.text)).toEqual(['Always rebase-merge into main']);
+      // The audit row names the owner action.
+      const [a] = await db.sql<{ actor: string }[]>`SELECT actor FROM audit_log WHERE event = 'memory.correct' AND ref = ${r.actionId}`;
+      expect(a?.actor).toBe('owner:cli');
+
+      // Through the CLI: the count goes up again; show reports it.
+      const lines: string[] = [];
+      expect(await runMemory(['correct', r.claimId, 'Always', 'merge', 'with', 'a', 'merge', 'commit'], db.sql, deps, (l) => void lines.push(l))).toBe(0);
+      expect(lines.at(-1)).toMatch(/2 corrections on this lineage/);
+      const newest = lines.at(-1)?.match(/→ (\S+)/)?.[1] ?? '';
+      expect(await runMemory(['show', newest], db.sql, deps, (l) => void lines.push(l))).toBe(0);
+      expect(JSON.parse(lines.at(-1) ?? '{}')).toMatchObject({ corrections: 2, text: 'Always merge with a merge commit', status: 'confirmed' });
+      expect((await l0Directives(db.sql, { domain: 'synthetic' })).map((d) => d.text)).toEqual(['Always merge with a merge commit']);
+    });
+
+    it('an untrusted claim corrected by the owner is the owner\'s text: clean, but only a directive reaches L0', async () => {
+      const s = await openSession(db.sql, deps, { agentId: 'pl:runtime', domain: 'synthetic', originChannel: 'cli', ttlSeconds: 600,
+        budgetTokens: 1, integrity: 'untrusted' });
+      const p = await proposeClaim(db.sql, deps, { sessionId: s.id, draft: { kind: 'fact', text: 'The scheduler is preemptive' } });
+      if (!p.ok) throw new Error(p.error);
+      const r = await correctClaim(db.sql, deps, { claimId: p.claimId, text: 'The scheduler is cooperative', channel: 'cli' });
+      if (!r.ok) throw new Error(r.error);
+      const [n] = await db.sql<{ origin: string; clean_chain: boolean; kind: string; ev: number }[]>`
+        SELECT origin, clean_chain, kind, (SELECT count(*)::int FROM claim_evidence WHERE claim_id = c.id) AS ev FROM claims c WHERE id = ${r.claimId}`;
+      expect(n).toMatchObject({ origin: 'owner', clean_chain: true, kind: 'fact', ev: 0 });
+      expect((await l0Directives(db.sql, { domain: 'synthetic' })).map((d) => d.text)).not.toContain('The scheduler is cooperative');
+    });
+
+    it('refuses other actors, non-current claims, empty and unchanged text', async () => {
+      const m = await ownerTurn(db.sql, 'We ship on Tuesdays.');
+      const id = await insert(db.sql, 'orch:capture', { author: 'pl:runtime', kind: 'decision', status: 'proposed', text: 'We ship on Tuesdays',
+        domain: 'synthetic', evidence: [{ message_id: m, quote: 'We ship on Tuesdays' }] });
+      for (const actor of ['gate:agent', 'orch:capture', 'orch:dispatch', 'gate:bound', 'owner']) {
+        await expect(db.sql`SELECT claim_correct(${actor}, ${id}, 'x', uuidv7(), 'r')`).rejects.toMatchObject({ code: '42501' });
+      }
+      await expect(db.sql`SELECT claim_correct('gate:owner', ${id}, 'x', NULL, 'r')`).rejects.toMatchObject({ code: '42501' });
+      expect(await correctClaim(db.sql, deps, { claimId: id, text: 'We ship on Tuesdays', channel: 'cli' })).toMatchObject({ ok: false });
+      expect(await correctClaim(db.sql, deps, { claimId: id, text: '   ', channel: 'cli' })).toMatchObject({ ok: false });
+      const r = await correctClaim(db.sql, deps, { claimId: id, text: 'We ship on Wednesdays', channel: 'cli' });
+      expect(r.ok).toBe(true);
+      expect(await correctClaim(db.sql, deps, { claimId: id, text: 'We ship on Thursdays', channel: 'cli' }))
+        .toMatchObject({ ok: false, error: expect.stringMatching(/not current/) });
+    });
+
+    it('a commitment row follows the correction of its claim', async () => {
+      const own = await event(db.sql, "I'll send Sam the latency numbers tomorrow", 'owner');
+      const id = await insert(db.sql, 'orch:dispatch', { author: 'owner', kind: 'commitment', status: 'observed', text: 'send Sam the latency numbers',
+        domain: 'synthetic', evidence: [{ event_id: own, quote: 'send Sam the latency numbers' }] });
+      await db.sql`INSERT INTO commitments (side, text, dated, domain, source_event, claim_id) VALUES ('me', 'send Sam the latency numbers', false, 'synthetic', ${own}, ${id})`;
+      const r = await correctClaim(db.sql, deps, { claimId: id, text: 'send Sam the p99 latency numbers', channel: 'cli' });
+      if (!r.ok) throw new Error(r.error);
+      const [k] = await db.sql<{ claim_id: string; text: string }[]>`SELECT claim_id, text FROM commitments WHERE source_event = ${own}`;
+      expect(k).toEqual({ claim_id: r.claimId, text: 'send Sam the p99 latency numbers' });
+    });
+  });
+
+  describe('export round-trip (ARCHITECTURE §13.2, D-210)', () => {
+    it('export → import into a fresh database → export is byte-identical, with the same claim graph', async () => {
+      const sql = db.sql;
+      // observed (orch:dispatch), with its S-own commitment row
+      const own = await event(sql, "I'll write the RFC for the cache by Friday", 'owner');
+      const obs = await insert(sql, 'orch:dispatch', { author: 'owner', kind: 'commitment', status: 'observed', text: 'write the RFC for the cache',
+        domain: 'synthetic', project_id: base.project, attrs: { side: 'me', due_at: '2026-12-04T17:00:00Z' },
+        evidence: [{ event_id: own, quote: 'write the RFC for the cache' }] });
+      await sql`INSERT INTO commitments (side, text, due_at, dated, domain, source_event, claim_id, project_id, followup_at)
+                VALUES ('me', 'write the RFC for the cache', '2026-12-04T17:00:00.123456Z', true, 'synthetic', ${own}, ${obs}, ${base.project}, NULL)`;
+      // proposed (an untrusted Lead session), then confirmed → owner_confirmed, clean_chain=false, the old one superseded
+      const lead = await openSession(sql, deps, { agentId: 'pl:runtime', domain: 'synthetic', originChannel: 'cli', ttlSeconds: 600,
+        budgetTokens: 1, integrity: 'untrusted' });
+      const ext = await event(sql, 'Alex: the cache layer adds 40ms at p99', 'external', base.alex);
+      const prop = await proposeClaim(sql, deps, { sessionId: lead.id, draft: { kind: 'fact', text: 'The cache layer adds 40ms at p99',
+        confidence: 0.7, evidence: [{ event_id: ext, quote: 'the cache layer adds 40ms at p99' }, { doc_path: 'docs/cache.md' }] } });
+      if (!prop.ok) throw new Error(prop.error);
+      const conf = await confirmClaims(sql, deps, { claimIds: [prop.claimId], bulk: false, channel: 'telegram' });
+      const ownerConfirmed = conf.confirmed[prop.claimId] ?? '';
+      expect(ownerConfirmed).not.toBe(prop.claimId);
+      // an agent's own supersession, and a still-proposed claim
+      const trusted = await openSession(sql, deps, { agentId: 'pl:runtime', domain: 'synthetic', originChannel: 'cli', ttlSeconds: 600,
+        budgetTokens: 1, integrity: 'owner' });
+      const a1 = await proposeClaim(sql, deps, { sessionId: trusted.id, draft: { kind: 'risk', text: 'no load test yet', status: 'inferred' } });
+      if (!a1.ok) throw new Error(a1.error);
+      const a2 = await proposeClaim(sql, deps, { sessionId: trusted.id, draft: { kind: 'risk', text: 'no load test before the demo', supersedes: a1.claimId } });
+      if (!a2.ok) throw new Error(a2.error);
+      // captures from an owner turn: one confirmed, one rejected, one corrected, one retracted
+      const m = await ownerTurn(sql, 'Decided: Redis stays out of v1. Prefer small PRs. Use tabs. Weekly demo on Fridays.');
+      const dec = await insert(sql, 'orch:capture', { author: 'pl:runtime', kind: 'decision', status: 'proposed', text: 'Redis stays out of v1',
+        domain: 'synthetic', project_id: base.project, evidence: [{ message_id: m, quote: 'Redis stays out of v1' }] });
+      const pref = await insert(sql, 'orch:capture', { author: 'pl:runtime', kind: 'preference', status: 'proposed', text: 'Prefer small PRs',
+        domain: 'synthetic', evidence: [{ message_id: m, quote: 'Prefer small PRs' }] });
+      const tabs = await insert(sql, 'orch:capture', { author: 'pl:runtime', kind: 'preference', status: 'proposed', text: 'Use tabs',
+        domain: 'synthetic', subject_id: base.alex, predicate: 'style', object: { indent: 'tabs' }, evidence: [{ message_id: m, quote: 'Use tabs' }] });
+      const demo = await insert(sql, 'orch:capture', { author: 'pl:runtime', kind: 'decision', status: 'proposed', text: 'Weekly demo on Fridays',
+        domain: 'synthetic', evidence: [{ message_id: m, quote: 'Weekly demo on Fridays' }] });
+      await confirmClaims(sql, deps, { claimIds: [dec, demo], bulk: true, channel: 'cli' });
+      expect(await rejectClaims(sql, deps, { claimIds: [pref], channel: 'cli' })).toBe(1);
+      const corr = await correctClaim(sql, deps, { claimId: tabs, text: 'Use spaces, two of them', channel: 'cli' });
+      if (!corr.ok) throw new Error(corr.error);
+      await sql`SELECT claim_transition('gate:owner', ${demo}, 'retracted', uuidv7(), 'memory.retract via cli')`;
+      // a bound commitment: approving the send confirms it (an external ask → owner_confirmed, unclean)
+      const ask = await event(sql, 'Could we support the new scheduling strategy by Friday?', 'external', base.alex);
+      const [c] = await sql<{ id: string }[]>`
+        INSERT INTO cases (domain, thread_key, ask_hash, source_event, sender_id) VALUES ('synthetic', 'sim:runtime:1', '\\x02', ${ask}, ${base.alex}) RETURNING id`;
+      const cos = await openSession(sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', caseId: c?.id ?? null,
+        ttlSeconds: 600, budgetTokens: 0 });
+      const pr = await propose(sql, deps, { sessionId: cos.id, caseId: c?.id ?? null, what: 'Alex asks', why: 'Direct ask', recommend: 'Reply',
+        actions: [
+          { type: 'chat.send', params: { channel: 'runtime', thread_key: 'sim:runtime:1', text: 'Yes, by Friday.' } },
+          { type: 'commitment.record', params: { side: 'me', text: 'support scheduling strategy X', due_at: '2026-12-04T17:00:00Z', thread_key: 'sim:runtime:1' } },
+        ] });
+      if (!pr.ok) throw new Error(pr.reason);
+      const card = await getCard(sql, deps, pr.proposalId);
+      expect((await approve(sql, deps, { proposalId: pr.proposalId, renderedHash: card?.renderedHash.slice(0, 8) ?? '', channel: 'telegram' })).ok).toBe(true);
+      await runOutbox(sql, deps);
+      const counts = await sql<{ status: string; origin: string; clean_chain: boolean; n: number }[]>`
+        SELECT status, origin, clean_chain, count(*)::int AS n FROM claims GROUP BY 1, 2, 3 ORDER BY 1, 2, 3`;
+      const has = (status: string, origin: string, clean: boolean) => counts.some((r) => r.status === status && r.origin === origin && r.clean_chain === clean);
+      for (const [s, o, cl] of [['observed', 'owner', true], ['proposed', 'agent', true], ['confirmed', 'owner', true],
+        ['confirmed', 'owner_confirmed', false], ['superseded', 'untrusted', false], ['rejected', 'owner', true],
+        ['retracted', 'owner', true], ['superseded', 'owner', true]] as const) {
+        expect(has(s, o, cl), `${s}/${o}/${cl ? 'clean' : 'unclean'}`).toBe(true);
+      }
+
+      // Export, import into a fresh database, export again.
+      const first = await exportMemory(sql);
+      const text = `${first.lines.join('\n')}\n`;
+      expect(first.counts.claim).toBeGreaterThanOrEqual(14);
+      expect(first.counts).toMatchObject({ agent: 2, thread: 3, source: 1, message: 3, entity_alias: 1 });
+      expect(first.counts.session).toBeGreaterThanOrEqual(3);
+      expect(first.counts.commitment).toBeGreaterThanOrEqual(2);
+      const header = JSON.parse(first.lines[0] ?? '{}') as Record<string, unknown>;
+      expect(header).toMatchObject({ type: 'header', format: 'sbrain.memory.jsonl', version: 1, domain: null });
+      expect(parseExport(text).rows.get('claim')?.length).toBe(first.counts.claim);
+
+      const fresh = await freshDb();
+      try {
+        const imp = await importMemory(fresh.sql, text);
+        expect(imp.counts.claim).toBe(first.counts.claim);
+        expect(imp.counts.source).toBe(0); // `sim` is seeded by the migration; the existing row wins
+        const second = await exportMemory(fresh.sql);
+        expect(`${second.lines.join('\n')}\n`).toBe(text);
+        expect(await claimGraph(fresh.sql)).toEqual(await claimGraph(sql));
+
+        // The imported database behaves: the write guard still refuses direct writes, the flags are off, imported
+        // sessions can never authenticate, and a second import is refused.
+        await expect(fresh.sql`UPDATE claims SET status = 'confirmed' WHERE id = ${a2.claimId}`).rejects.toMatchObject({ code: '42501' });
+        const [f] = await fresh.sql<{ c: string | null; i: string | null }[]>`
+          SELECT current_setting('sbrain.claims_fn', true) AS c, current_setting('sbrain.import', true) AS i`;
+        expect(f?.c ?? '').not.toBe('on');
+        expect(f?.i ?? '').toBe('');
+        const [st] = await fresh.sql<{ n: number }[]>`
+          SELECT count(*)::int AS n FROM sessions WHERE revoked_at IS NULL OR closed_at IS NULL OR allowed_actions <> '{}'`;
+        expect(st?.n).toBe(0);
+        const [ag] = await fresh.sql<{ s: string[] }[]>`SELECT array_agg(DISTINCT status) AS s FROM agents`;
+        expect(ag?.s).toEqual(['retired']);
+        await expect(importMemory(fresh.sql, text)).rejects.toMatchObject({ code: '55000' });
+        // The agents came back retired: nothing runs as them until a deploy defines them.
+        await expect(openSession(fresh.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 60,
+          budgetTokens: 0 })).rejects.toThrow(/not active/);
+        // The writers work on the imported memory, and the transition sequence continues after the imported ids.
+        const m2 = await ownerTurn(fresh.sql, 'Keep the changelog short.');
+        const late = await insert(fresh.sql, 'orch:capture', { author: 'pl:runtime', kind: 'preference', status: 'proposed',
+          text: 'Keep the changelog short', domain: 'synthetic', evidence: [{ message_id: m2, quote: 'Keep the changelog short' }] });
+        const [seq] = await fresh.sql<{ ok: boolean }[]>`
+          SELECT (SELECT id FROM claim_transitions WHERE claim_id = ${late}) > (SELECT max(id) FROM claim_transitions WHERE claim_id <> ${late}) AS ok`;
+        expect(seq?.ok).toBe(true);
+      } finally {
+        await fresh.drop();
+      }
+    });
+
+    it('a domain export keeps whole lineages of that domain only', async () => {
+      const r = await exportMemory(db.sql, { domain: 'nope' });
+      expect(r.counts).toMatchObject({ claim: 0, claim_evidence: 0, claim_transition: 0, event: 0, session: 0 });
+      expect(r.counts.entity).toBeGreaterThan(0); // the directory is domain-less (D-113)
+    });
+
+    it('import refuses a non-empty database, and its row path outside an import transaction', async () => {
+      await expect(db.sql`SELECT memory_import_open()`).rejects.toMatchObject({ code: '55000' });
+      await expect(db.sql`SELECT memory_import_rows('claim', '[]'::jsonb)`).rejects.toMatchObject({ code: '42501' });
+      await expect(db.sql`SELECT memory_import_close()`).rejects.toMatchObject({ code: '42501' });
+      const empty = await freshDb();
+      try {
+        // Opened in one transaction, the path is closed in the next one.
+        await empty.sql.begin(async (tx) => { await tx`SELECT memory_import_open()`; });
+        await expect(empty.sql`SELECT memory_import_rows('claim', '[]'::jsonb)`).rejects.toMatchObject({ code: '42501' });
+        await expect(importMemory(empty.sql, '{"type":"header","format":"other","version":1,"counts":{}}\n')).rejects.toThrow(/header/);
+        await expect(importMemory(empty.sql, '{"counts":{"claim":1},"domain":null,"format":"sbrain.memory.jsonl","type":"header","version":1}\n'))
+          .rejects.toThrow(/header says 1 claim rows/);
+      } finally {
+        await empty.drop();
+      }
+    });
+  });
+});

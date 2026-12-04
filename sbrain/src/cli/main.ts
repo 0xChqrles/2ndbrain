@@ -1,7 +1,7 @@
 // `sbrain <command>`: the owner/ops CLI (ARCHITECTURE.md §13.1, §13.4). So far: `migrate`, `audit`, `trace`,
 // `telegram login`, `halt`, `resume`, `sim` (the synthetic-world driver, src/cli/sim.ts), `replay` (the scenario
-// harness, src/cli/replay.ts), `attach` (the owner's Lead session, src/cli/attach.ts) and `project` (real repos,
-// src/cli/project.ts).
+// harness, src/cli/replay.ts), `attach` (the owner's Lead session, src/cli/attach.ts), `project` (real repos,
+// src/cli/project.ts) and `export` / `import` / `forget` (memory operations, src/cli/memory-ops.ts).
 
 import { createLogger } from '../core/log.js';
 import type { EntryMain } from '../core/entry.js';
@@ -45,9 +45,21 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             fresh Lead activation per turn with the conversation so far, the mode card (reply validated,
                             redone once) and your L0 directives; /mode <m> switches, /done ends it and serve sends the
                             recap card to Telegram. Needs sbrain serve (scripts/dev up)
-           memory list|show|search|confirm|reject|l0   the claim memory (M2): list current claims, show one with its
-                            evidence and history, search like an agent, confirm or reject as the owner (a directive
-                            confirmed here takes effect at once), list the directives in standing context (L0)
+           memory list|show|search|confirm|reject|l0|correct   the claim memory (M2): list current claims, show one
+                            with its evidence, history and correction count, search like an agent, confirm or reject as
+                            the owner (a directive confirmed here takes effect at once), list the directives in standing
+                            context (L0); correct <id> <new text>: your text supersedes the claim, confirmed (M4, D-211)
+           export --jsonl [--out <file>] [--domain <d>]   the claim memory as JSON lines (M4, D-210): every claim
+                            version, evidence, transitions, commitments, entities and the events, messages, sessions
+                            and agents they cite; deterministic (the same memory gives the same bytes)
+           import --jsonl <file>   load an export into an empty database (refused otherwise), ids, statuses, origins,
+                            lineage and times preserved; sources come back paused, agents retired
+           forget event|claim|source|person <id> [--confirm]   erase (R3, M4, D-212): hard-deletes the raw and
+                            normalized events, retracts and wipes the claims they alone supported (every version), wipes
+                            what their cases produced (cards, actions, sends, specs, consults, step outputs, brief and
+                            recap lines) and invalidates their live cards; person: also the name and aliases; source:
+                            also revokes it. Without --confirm it prints what it would erase. The audit log keeps ids
+                            and hashes only; delivered Telegram messages are not deleted (shown as residue)
            settings show | set <key> <json>   the owner's attention settings (M3, D-187): windows, quiet hours,
                             interrupt and after-hours senders, caps, sender quota; loosening is made here, not in Telegram
            brief [--send]   today's daily brief (M3): prints it (or a preview when none is built yet); --send builds
@@ -83,6 +95,10 @@ export const main: EntryMain = async (argv) => {
     }
     case 'memory':
       return runMemoryCommand(argv.slice(1));
+    case 'export':
+    case 'import':
+    case 'forget':
+      return runMemoryOpsCommand(argv);
     case 'settings':
       return runSettingsCommand(argv.slice(1));
     case 'brief':
@@ -167,6 +183,24 @@ async function runMemoryCommand(argv: readonly string[]): Promise<number> {
   try {
     return await runMemory(argv, sql, { registry: gateRegistry(), timeZone: 'UTC' }, (line) => process.stdout.write(`${line}\n`),
       process.env['SBRAIN_DOMAIN'] ? { domain: process.env['SBRAIN_DOMAIN'] } : {});
+  } finally {
+    await sql.end();
+  }
+}
+
+async function runMemoryOpsCommand(argv: readonly string[]): Promise<number> {
+  const { loadInstanceConfig, readCredential } = await import('../core/config.js');
+  const { createPool } = await import('../core/db.js');
+  const { gateRegistry } = await import('../gate/actions.js');
+  const { runExport, runForget, runImport } = await import('./memory-ops.js');
+  const cfg = loadInstanceConfig();
+  const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_gate', max: 2 });
+  const io = { out: (l: string) => process.stdout.write(`${l}\n`), err: (l: string) => process.stderr.write(`${l}\n`) };
+  try {
+    const [command, ...rest] = argv;
+    if (command === 'export') return await runExport(rest, sql, io);
+    if (command === 'import') return await runImport(rest, sql, io);
+    return await runForget(rest, sql, { registry: gateRegistry(), timeZone: 'UTC' }, io, { dataDir: cfg.dataDir });
   } finally {
     await sql.end();
   }

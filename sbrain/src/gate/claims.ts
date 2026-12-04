@@ -9,6 +9,7 @@
 //   • confirmBound     inside commitment.record's execution: the approval that ran it confirms its bound claim;
 //   • confirmClaims / rejectClaims   owner taps (recap card, single-claim card, CLI), each one an owner action with
 //                      its own id in the audit log;
+//   • correctClaim     `sbrain memory correct` (M4, D-211): an owner-origin, confirmed claim supersedes the old one;
 //   • l0Directives     the only claims allowed into standing context.
 // Memory never feeds policy: nothing in src/gate/policy.ts or the approval path reads claims.
 
@@ -214,6 +215,38 @@ export async function rejectClaims(sql: Sql, deps: GateDeps, input: { claimIds: 
       payload: { ref: input.ref ?? null, rejected: n } });
     void deps;
     return n;
+  });
+}
+
+export type CorrectResult = { ok: true; claimId: string; actionId: string; corrections: number } | { ok: false; error: string };
+
+/**
+ * The owner corrects a claim (`sbrain memory correct`, §8.8, D-211): a confirmed, owner-origin claim with the new text
+ * supersedes it in the same lineage (claim_correct), and a commitments row that tracked the old claim follows the new
+ * one. One owner action, its id in the audit log and on the new claim. Returns the lineage's correction count.
+ */
+export async function correctClaim(sql: Sql, deps: GateDeps, input: { claimId: string; text: string; channel: 'cli' })
+  : Promise<CorrectResult> {
+  void deps;
+  return sql.begin(async (tx) => {
+    const [{ id: actionId } = { id: '' }] = await tx<{ id: string }[]>`SELECT uuidv7()::text AS id`;
+    let newId: string;
+    try {
+      const [row] = await tx.savepoint((sp: TxSql) => sp<{ id: string }[]>`
+        SELECT claim_correct('gate:owner', ${input.claimId}, ${input.text}, ${actionId}, ${`memory.correct via ${input.channel}`}) AS id`) as { id: string }[];
+      if (!row) throw new Error('claim_correct returned nothing');
+      newId = row.id;
+    } catch (err) {
+      const code = (err as { code?: string }).code;
+      if (code === '23514' || code === '22P02') return { ok: false as const, error: (err as Error).message.replace(/^claim_correct: /, '').slice(0, 200) };
+      throw err;
+    }
+    await tx`UPDATE commitments SET claim_id = ${newId}, text = ${input.text.slice(0, 500)} WHERE claim_id = ${input.claimId}`;
+    const [c] = await tx<{ corrections: number }[]>`
+      SELECT corrections FROM claim_lineage_corrections WHERE lineage_id = (SELECT lineage_id FROM claims WHERE id = ${newId})`;
+    await audit(tx, { actor: `owner:${input.channel}`, event: 'memory.correct', ref: actionId,
+      payload: { claim: input.claimId, new_claim: newId, corrections: c?.corrections ?? 0 } });
+    return { ok: true as const, claimId: newId, actionId, corrections: c?.corrections ?? 0 };
   });
 }
 

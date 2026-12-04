@@ -380,6 +380,7 @@ export async function propose(sql: Sql, deps: GateDeps, input: ProposeInput): Pr
     // Bound claims (D-58): computed here from the commitment.record members, never listed by the agent. The card
     // already renders each of those members as its own line, so rendered_hash covers them.
     await bindCommitments(tx, { proposalId, sessionId: session.id, caseId: input.caseId, members: insertedMembers });
+    crashPoint('gate.propose.after_bind_claims'); // inside the propose transaction: no proposal, no bound claim survives
     await audit(tx, { actor: 'gate', event: 'proposal.create', sessionId: session.id, ref: proposalId,
       payload: { bundle_hash: bundle.toString('hex'), actions: members.length, decision, tier: maxTier } });
     return { ok: true, proposalId, deduped: false, decision, cardText };

@@ -7,11 +7,12 @@
 //
 // Cost when disarmed: the environment is read once, when this module loads; each point is one null check.
 // `SBRAIN_ENV=prod` never arms (a stray variable must not take production down). An unknown name fails at load, so a
-// renamed point can't silently stop being tested.
+// renamed point can't silently stop being tested. `SBRAIN_CRASH_TRACE=1` (never in prod either) makes every point
+// write `sbrain: crash hit <name>` to stderr when reached: the harness counts hits with it (D-218).
 //
 // Adding a point: add its name to CRASH_POINTS (the harness runs every name in this list and fails when a point is
-// never reached in the main flow), call crashPoint('<name>') at the place, and say in the comment what the restart
-// must find there.
+// never reached in the main flow), add its hit counts to HITS in test/crash.test.ts, call crashPoint('<name>') at the
+// place, and say in the comment what the restart must find there.
 
 import { writeSync } from 'node:fs';
 
@@ -40,8 +41,12 @@ export const CRASH_POINTS = [
   'orch.notify.after_deliver',
   'orch.outcome.after_transition',
   'orch.recheck.after_transition',
+  // orch: the notifier (M3): a notification row written, not yet delivered; a held or windowed row released, not yet sent
+  'orch.notifier.after_write',
+  'orch.notifier.release.after_decide',
   // gate
   'gate.consult_reply.after_store',
+  'gate.propose.after_bind_claims',
   'gate.approve.before_commit',
   'gate.outbox.after_use_insert',
   'gate.outbox.after_claim',
@@ -77,6 +82,9 @@ const armed: (CrashSpec & { hits: number }) | null = (() => {
   return spec === null ? null : { ...spec, hits: 0 };
 })();
 
+/** `SBRAIN_CRASH_TRACE=1`: every point writes `sbrain: crash hit <name>` to stderr when reached (the harness's counts). */
+const tracing = process.env['SBRAIN_ENV'] !== 'prod' && process.env['SBRAIN_CRASH_TRACE'] === '1';
+
 /** True when this process was started with a crash point armed. */
 export function crashArmed(): boolean {
   return armed !== null;
@@ -84,6 +92,7 @@ export function crashArmed(): boolean {
 
 /** A no-op unless armed for `name`; on its nth hit the process dies by SIGKILL, here. */
 export function crashPoint(name: CrashPoint): void {
+  if (tracing) writeSync(2, `sbrain: crash hit ${name}\n`);
   if (armed === null || armed.name !== name) return;
   armed.hits += 1;
   if (armed.hits < armed.nth) return;

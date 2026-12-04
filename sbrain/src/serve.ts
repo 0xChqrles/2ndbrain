@@ -6,7 +6,8 @@
 //   orch            the job worker with the real ports: steps = createStepPorts(routed claude-cli + gemini engine),
 //                   consulter = gate + Lead harness (src/serve/consulter.ts), notifier = the cockpit's deliver()
 //   cockpit         Telegram long polling and card delivery (optional: without a bot token, cards stay undelivered)
-//   halt watcher    one per process: kills every registered child (claude steps, Lead containers) on the sentinel
+//   halt watcher    one per process: kills every registered child (claude steps, Lead containers) on the sentinel;
+//                   its reconciler writes a halt whose DB step failed to the DB once it answers (D-216)
 //   connectors      `--connectors`: one per active slack / telegram_user source, in this process
 //
 // One serve per database (D-113): it holds an advisory lock for its life, and at boot recovers what a dead
@@ -37,6 +38,7 @@ import { createLogger, type Logger } from './core/log.js';
 import { gateRegistry } from './gate/actions.js';
 import { recoverAtBoot, type GateDeps } from './gate/gateway.js';
 import { createMcpServer, MCP_PATH } from './gate/mcp.js';
+import { startHaltReconciler } from './halt/reconcile.js';
 import { startHaltWatcher } from './halt/watch.js';
 import type { LeadEngine, LeadResult } from './harness/lead.js';
 import { removeCheckouts } from './harness/repo.js';
@@ -175,6 +177,8 @@ export async function startServe(o: ServeOptions): Promise<Served> {
   }
   if (crashArmed()) log.warn('a crash point is armed (SBRAIN_CRASH_AT): this process will kill itself');
   const watcher = startHaltWatcher({ sentinel: o.haltSentinel, log });
+  // A halt whose DB step failed (the DB was stopped or unreachable) is written to the DB once it answers (D-216).
+  const reconciler = startHaltReconciler({ sql, sentinel: o.haltSentinel, log });
   const servers: Server[] = [];
   let cockpit: CockpitHandle | null = null;
   let web: WebHandle | null = null;
@@ -183,6 +187,7 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     await cockpit?.stop();
     await Promise.all(servers.map(close));
     watcher.stop();
+    reconciler.stop();
     await unlock();
   };
   try {

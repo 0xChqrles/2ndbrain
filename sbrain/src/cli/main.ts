@@ -366,7 +366,8 @@ async function runResume(argv: readonly string[]): Promise<number> {
   }
   try {
     const r = await resumeAll({ sentinel, sql }, { actor: 'owner:cli', reason: argv.slice(1).join(' ').trim() || null });
-    process.stdout.write(`DB flag ${r.flag}; sentinel ${r.sentinel} (${sentinel})\n`);
+    process.stdout.write(`DB flag ${r.flag}; sentinel ${r.sentinel} (${sentinel})`
+      + `${r.revokedApprovals > 0 ? `; approvals the halt could not reach revoked ${r.revokedApprovals}` : ''}\n`);
     if (r.errors.length > 0) process.stderr.write(`errors: ${r.errors.join(', ')}\n`);
     return r.flag === 'cleared' && r.sentinel === 'cleared' ? 0 : 1;
   } finally {

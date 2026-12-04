@@ -1092,23 +1092,39 @@ scenario in CI with cassettes.
   cassettes; `--llm update` records only the misses (after a charter edit). Both spend plan tokens and are run only
   when asked. The `kill -9` crash points (#17) and the nightly live run are not part of this.
 
-**Crash points, as built (M1, issue #17; S-crash; D-163 to -6).**
+**Crash points, as built (M1, issue #17; S-crash; D-163 to -6; M4, issue #37: D-218).**
 - **The injector** (`src/core/crash.ts`): `crashPoint('<name>')` calls sit where a `kill -9` is most dangerous. They
   are no-ops unless the process started with `SBRAIN_CRASH_AT=<name>[:<nth>]`; then, on the nth hit (default the
   first), the process writes `sbrain: crash point <name>:<nth>` to stderr and SIGKILLs itself, with no cleanup. The
   environment is read once when the module loads (a disarmed point is one null check), `SBRAIN_ENV=prod` never arms,
-  and an unknown name fails at load.
-- **The 29 points:** the job queue (`orch.job.after_claim`, `orch.job.before_complete`); a stage record written, the
+  and an unknown name fails at load. `SBRAIN_CRASH_TRACE=1` (never in prod) writes `sbrain: crash hit <name>` at every
+  point reached: the harness's counting runs.
+- **The 32 points:** the job queue (`orch.job.after_claim`, `orch.job.before_complete`); a stage record written, the
   next job not yet enqueued (`orch.normalize|route|qread.after_stage_write`); a model step answered, its `runs` row not
   yet `ok` (`orch.step.qreader|consult|cos|writer.after_model_call`); cases (`orch.case_open.after_insert` and
   `.after_transition`, `orch.consult.after_request` and `.after_transition`, `orch.cos.before_enqueue_draft`,
   `orch.propose.after_gate_propose` and `.after_transition`, `orch.notify.after_insert` and `.after_deliver`,
-  `orch.outcome.after_transition`, `orch.recheck.after_transition`); the gate (`gate.consult_reply.after_store`,
-  `gate.approve.before_commit`, `gate.outbox.after_use_insert`, `gate.outbox.after_claim`, `gate.outbox.after_execute`,
-  `gate.commitment.after_insert`); the cockpit (`cockpit.deliver.after_send`, `cockpit.approve.before_gate` and
-  `.after_gate`). Points inside a transaction test that a crash there rolls everything back.
+  `orch.outcome.after_transition`, `orch.recheck.after_transition`); the notifier (M3: `orch.notifier.after_write`, a
+  notification row committed and not yet delivered; `orch.notifier.release.after_decide`, a windowed or held row
+  released to `now` and not yet sent); the gate (`gate.consult_reply.after_store`, `gate.propose.after_bind_claims`
+  (M2: inside the propose transaction, after the bound commitment claims), `gate.approve.before_commit`,
+  `gate.outbox.after_use_insert`, `gate.outbox.after_claim`, `gate.outbox.after_execute`, `gate.commitment.after_insert`);
+  the cockpit (`cockpit.deliver.after_send`, `cockpit.approve.before_gate` and `.after_gate`). Points inside a
+  transaction test that a crash there rolls everything back. The brief build, recap confirmation and `lead.turn` are
+  not on the main flow, so they have no point yet.
+- **56 crash scenarios, a seeded sample among them** (D-218): every point (32), seven fixed nth variants (other jobs,
+  the bundle's second action, later outcomes), the S-stale follow-up under crash, and **16 nth variants drawn at
+  random** from the 41 that no fixed scenario covers: 8 among the main flow's repeated hits (`orch.job.*` up to the
+  9th, `orch.outcome.after_transition:2`) and 8 among the hits only the S-stale follow-up flow makes (the recheck's
+  path and the second card: `orch.job.*` 10th to 16th, the second Q-read, CoS, proposal, notification and delivery).
+  The candidates come from a hit table (`HITS` in the test: how many times each point is reached in the first process
+  of each flow), which two traced runs without a crash check against the code on every run. The draw is a seeded
+  shuffle (mulberry32) whose seed is `SBRAIN_CRASH_SEED` (default fixed, so CI is deterministic); the seed is in every
+  drawn scenario's name and in every failure message, and `SBRAIN_CRASH_SEED=<seed> pnpm test:crash` replays it.
+  `SBRAIN_CRASH_DRAWS=<n>|all` changes the sample size (all 41 candidates pass, about 30 s).
 - **The harness** (`sbrain/test/crash.test.ts`, in `pnpm test` as a second vitest run after the rest, so its child
-  processes don't load the in-process replays; `pnpm test:crash` alone, `SBRAIN_SKIP_CRASH=1` to skip; about 15 s): for every point, and for nth variants (other jobs, the bundle's second action, later
+  processes don't load the in-process replays; `pnpm test:crash` alone, `SBRAIN_SKIP_CRASH=1` to skip; about 25 s
+  for 62 tests on 4 cores): for every point, and for nth variants (other jobs, the bundle's second action, later
   outcomes) and S-stale follow-ups, a fresh database and `sbrain serve` as a **real child process**
   (`test/support/crash-child.ts`: `startServe` with the `main-flow` scenario's cassettes, the fixture Lead and a mock
   Telegram Bot API over HTTP). Alex's message is said with a duplicate delivery; the harness plays the owner (Approve
@@ -1117,11 +1133,13 @@ scenario in CI with cassettes.
   and key. The end state must be exactly once: one case `done` with the Lead's reply used; one proposal (two only after
   an S-stale follow-up or a crash before any effect, see below), one notification and one live Telegram message per
   proposal; one approval per approved proposal, used once per action; one `sim_outbox` row and one commitment, equal to
-  the approved bundle; no failed, pending or running job; no open session; at most one `ok` run per activation; one
+  the approved bundle; one bound commitment claim per proposal, the approved one `confirmed` and pointed at by the
+  commitment (M2, D-58); no failed, pending or running job; no open session; at most one `ok` run per activation; one
   answered consult; a valid audit chain. A second `serve` on the same database must refuse to start.
 - **Adding a point:** add the name to `CRASH_POINTS` (the harness runs every name and fails on one the flow never
-  reaches; give it a scenario in `SCENARIOS` if it needs a follow-up or an nth), call `crashPoint('<name>')`, and say
-  in a comment what the restart must find there.
+  reaches; give it a scenario in `FIXED` if it needs a follow-up or an nth), add its hits to `HITS` (the traced runs
+  print the observed table when it is wrong), call `crashPoint('<name>')`, and say in a comment what the restart must
+  find there.
 - **Boot recovery** (D-164): `sbrain serve` holds a session-level advisory lock on its database for its whole
   life (a second instance waits 15 s, then refuses; `kill -9` frees it with the connection). Holding it, everything in
   flight at boot was left by a dead process: `running` jobs are queued again at once (not after their 60 s lease),
@@ -1139,6 +1157,30 @@ scenario in CI with cassettes.
   reconciled `not_sent` and fails (never re-sent on the used approval, §9.6). When every started member of a bundle
   failed that way and none succeeded, the case goes back to the CoS at the next revision (`recheck.reason =
   not_sent`) and the owner approves a fresh card; a bundle with any effect stays `failed`.
+
+**S-halt drill, as built (M4, issue #37; invariant 7; SECURITY.md §9.8; D-216, D-217, D-219).**
+`sbrain/test/halt.drill.test.ts`, in `pnpm test`'s second vitest run with the crash harness (its child processes stay
+out of the parallel main run; `pnpm test:halt-drill` alone, about 13 s), with real processes only: `sbrain serve`
+as a child (`test/support/halt-drill-child.ts`) on a fresh database reached through a **TCP link the test controls**
+(stalling it stops reading both ways and holds new connections, as a stopped PostgreSQL does, and restoring it delivers
+everything; the shared test server is never touched); a model call streaming from a mock upstream that never ends,
+through serve's metering proxy; a stand-in for a Lead or step `claude` process that serve registers for halt (its TCP
+connection to the test closes when it dies); an approved `chat.send` held in the outbox (approved through the test's
+own connection while serve could not run it); and the real `sbrain halt` and `sbrain resume --confirm` CLIs.
+- **DB stopped:** stall the link mid-stream (the stream keeps flowing), approve the card, run `sbrain halt`. It exits
+  0 with `sentinel written; DB flag failed` (after its 5 s flag timeout and 1 s pool close, about 6.1 s). Measured from
+  the sentinel's own timestamp, on an Apple-silicon laptop, alone and under a parallel suite: stream aborted, upstream call dropped and
+  stand-in dead in **13 to 65 ms**; a new model call gets 403 in about 1 ms with the DB still stopped (D-217); nothing
+  executes. Restore the link: serve writes the halt to the DB itself within **20 to 150 ms** (flag `hard`, the
+  approval revoked, audit `system.halt` by `system:halt-sentinel` with `reconciled: true`, D-216). `sbrain resume
+  --confirm`, then ten outbox ticks: the approval given before the halt never executes (R6), and model calls flow again.
+- **serve SIGSTOPped:** SIGSTOP serve mid-stream (the stream stalls), approve the card, run `sbrain halt`: it returns
+  in **140 to 350 ms** with `DB flag set; approvals revoked 1`, needing neither serve nor its locks. SIGCONT: stream
+  aborted, upstream call dropped and stand-in dead **1 to 5 ms** after it (the sentinel watcher fires on its first
+  tick); a new call gets 403; nothing executes, then or after the resume.
+- **Not covered yet:** the root helper and `halt.sock` (M4 systemd hardening), `docker kill` of a real Lead container
+  (the stand-in is a plain registered process; the harness's kill wrapper, which also runs `docker kill`, is what serve
+  registers for a Lead), and the ultracode-workflow variant (P2).
 
 ### 13.3 Evals (`evals/*.jsonl`, `sbrain eval <suite>`, results in `eval_runs` for diffing)
 

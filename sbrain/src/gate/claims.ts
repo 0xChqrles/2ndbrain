@@ -3,7 +3,7 @@
 // only code that calls them with a `gate:*` actor (test/writers.test.ts):
 //
 //   • proposeClaim     an agent session's `memory_propose` (MCP) or a consult reply's proposed_claims: `proposed` or
-//                      `inferred`, origin never above `agent`, `untrusted` when the session is;
+//                      `inferred`, origin never above `agent`, lowered by its evidence;
 //   • bindCommitments  at propose time, one `proposed` commitment claim per commitment.record member, derived by the
 //                      gate from the member's params (never listed by the agent);
 //   • confirmBound     inside commitment.record's execution: the approval that ran it confirms its bound claim;
@@ -48,7 +48,6 @@ interface SessionScope {
   id: string;
   agent_id: string;
   domain: string;
-  allowed_actions: string[];
   case_id: string | null;
 }
 
@@ -56,7 +55,7 @@ interface SessionScope {
  * or a test's fixed clock can't make a session the gate just opened look expired. */
 async function liveSession(tx: Db, sessionId: string, at: Date): Promise<SessionScope | null> {
   const [s] = await tx<SessionScope[]>`
-    SELECT id, agent_id, domain, allowed_actions, case_id FROM sessions
+    SELECT id, agent_id, domain, case_id FROM sessions
     WHERE id = ${sessionId} AND revoked_at IS NULL AND closed_at IS NULL AND expires_at > ${at}`;
   return s ?? null;
 }
@@ -70,8 +69,9 @@ async function agentProject(tx: Db, agentId: string): Promise<string | null> {
 }
 
 /**
- * An agent session proposes a claim (actor `gate:agent`). Requires the session to hold `memory.propose`, or to be
- * a consult callee submitting its reply (`viaConsultReply`). Errors are reasons the agent can act on, never content.
+ * An agent session proposes a claim (actor `gate:agent`): any live session may (no capability set since D-256), and
+ * a consult callee also does it through its reply (`viaConsultReply`). Errors are reasons the agent can act on,
+ * never content.
  */
 export async function proposeClaim(sql: Sql, deps: GateDeps, input: { sessionId: string; draft: unknown;
   viaConsultReply?: string }): Promise<ProposeClaimResult> {
@@ -88,7 +88,6 @@ export async function proposeClaimTx(tx: TxSql, input: { sessionId: string; draf
   {
     const s = await liveSession(tx, input.sessionId, input.at);
     if (!s) return { ok: false, error: 'session_invalid' };
-    if (input.viaConsultReply === undefined && !s.allowed_actions.includes('memory.propose')) return { ok: false, error: 'not_allowed' };
     const [{ n } = { n: 0 }] = await tx<{ n: number }[]>`
       SELECT count(*)::int AS n FROM claims WHERE created_session = ${s.id}`;
     if (n >= MAX_PROPOSALS_PER_SESSION) return { ok: false, error: 'too_many_claims' };
@@ -117,8 +116,8 @@ export async function proposeClaimTx(tx: TxSql, input: { sessionId: string; draf
 
 /**
  * Bound claims (D-58), inside the propose transaction: one `proposed` commitment claim per commitment.record member,
- * text and due date from the member's own params, evidence = the case's source event. Its origin follows the
- * proposing session's integrity and that event (an external ask makes it `untrusted`).
+ * text and due date from the member's own params, evidence = the case's source event. Its origin is computed from
+ * that event (an external ask makes it `untrusted`), never above `agent`.
  */
 export async function bindCommitments(tx: Db, input: { proposalId: string; sessionId: string; caseId: string | null;
   members: readonly { actionId: string; type: string; params: JsonObject }[] }): Promise<string[]> {

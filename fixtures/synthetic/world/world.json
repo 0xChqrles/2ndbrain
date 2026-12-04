@@ -25,6 +25,5 @@
     { "id": "checker", "role": "checker", "runtime": "step", "def": { "file": "system/agents/checker.md", "model_route": "checker" } },
     { "id": "recap", "role": "recap", "runtime": "step", "def": { "file": "system/agents/recap.md", "model_route": "recap" } },
     { "id": "pl:runtime", "role": "project_lead", "runtime": "harness", "def": { "file": "system/agents/pl-runtime.md", "project": "runtime" } }
-  ],
-  "known_recipients": ["chat:runtime", "chat:general", "chat:runtime-audit-intro", "github:test-org/runtime-synth"]
+  ]
 }

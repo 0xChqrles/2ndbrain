@@ -104,7 +104,6 @@ describe.skipIf(!TEST_DB_URL)('halt with the gate and the proxy (live database)'
   beforeAll(async () => {
     db = await freshDb();
     await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('cos', 'cos', 'step', '{}', ${'0'.repeat(64)})`;
-    await db.sql`INSERT INTO known_recipients (recipient, via) VALUES ('chat:general', 'seed')`;
   });
   afterAll(async () => {
     const [row] = await db.sql<{ broken: string | null }[]>`SELECT audit_verify()::text AS broken`;

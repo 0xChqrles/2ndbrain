@@ -31,13 +31,12 @@ let now = T0;
 
 const Note = z.strictObject({ n: z.number().int() });
 const note: ActionSpec<z.infer<typeof Note>> = {
-  type: 'test.note', version: 1, tier: 'R1', schema: Note, determining: { n: 'determined' },
-  derive: () => ({ recipients: [], newRecipient: false, urls: [], mentions: [] }),
+  type: 'test.note', version: 1, schema: Note,
+  derive: () => ({ recipients: [], urls: [], mentions: [] }),
   render: (p) => [`note ${p.n}`],
   async execute(p) { return { externalRef: `note:${p.n}`, result: null }; },
 };
-const deps: GateDeps = { registry: m0Registry().register(note), timeZone: 'Europe/Paris', now: () => now,
-  roleActions: { cos: ['chat.send', 'commitment.record', 'test.note'] } };
+const deps: GateDeps = { registry: m0Registry().register(note), timeZone: 'Europe/Paris', now: () => now };
 const send = (text: string) => ({ type: 'chat.send', params: { channel: 'general', thread_key: 'sim:general:1', text } });
 const noteA = (n: number) => ({ type: 'test.note', params: { n } });
 
@@ -50,7 +49,6 @@ describe.skipIf(!TEST_DB_URL)('owner controls (live database)', () => {
     db = await freshDb();
     await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('cos', 'cos', 'step', '{}', ${'0'.repeat(64)}),
                    ('qreader', 'qreader', 'step', '{}', ${'0'.repeat(64)})`;
-    await db.sql`INSERT INTO known_recipients (recipient, via) VALUES ('chat:general', 'seed')`;
     orch = { sql: db.sql, gate: deps, now: () => now, steps: { notifier: { deliver: async (n: NotificationToDeliver) => { notified.push(n.kind); return { status: 'sent' as const }; } } } as never };
   });
   afterAll(async () => {

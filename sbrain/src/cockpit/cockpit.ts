@@ -452,10 +452,9 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
 
   const tz = async (): Promise<string> => (await loadAttention(deps.sql, deps.gate.timeZone)).timeZone;
   const nowFn = deps.now ?? (() => new Date());
-  const set = (key: OwnerSettingKey, value: Parameters<typeof setOwnerSetting>[1]['value'], change: 'tighten' | 'loosen' = 'tighten')
-    : Promise<SetOwnerSettingResult> => setOwnerSetting(deps.sql, { key, value, actor: 'owner:telegram', channel: 'telegram', change });
-  const refused = (r: SetOwnerSettingResult): string => (r.ok ? '' : r.reason === 'loosening_needs_cli'
-    ? 'That widens what can interrupt you: change it from the CLI (sbrain settings).' : `Not changed (${r.reason}).`);
+  const set = (key: OwnerSettingKey, value: Parameters<typeof setOwnerSetting>[1]['value']): Promise<SetOwnerSettingResult> =>
+    setOwnerSetting(deps.sql, { key, value, actor: 'owner:telegram', channel: 'telegram' });
+  const refused = (r: SetOwnerSettingResult): string => (r.ok ? '' : `Not changed (${r.reason}).`);
 
   async function onFocus(chatId: number, arg: string): Promise<void> {
     const zone = await tz();
@@ -589,7 +588,6 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
 }
 
 function refusal(reason: string): [string, boolean] {
-  if (reason === 'needs_strong_confirmation') return ['This card needs the CLI (new recipient or high risk): approve it from the CLI.', true];
   if (reason === 'halted') return ['sbrain is halted: nothing can be approved until sbrain resume --confirm (CLI).', true];
   if (reason === 'stale_card') return ['This card is out of date. Nothing changed.', true];
   if (reason === 'card_changed') return ['This card no longer matches its actions; it was withdrawn. Nothing was approved.', true];

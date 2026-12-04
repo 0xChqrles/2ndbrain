@@ -56,7 +56,7 @@ function exportQueries(): Record<LineType, string> {
     entity: `SELECT to_jsonb(e) AS j FROM entities e ORDER BY e.id`,
     entity_alias: `SELECT to_jsonb(a) AS j FROM entity_aliases a ORDER BY a.alias_kind, a.value`,
     session: `SELECT jsonb_build_object('id', s.id, 'tree_id', s.tree_id, 'agent_id', s.agent_id, 'domain', s.domain,
-                'origin_channel', s.origin_channel, 'integrity', s.integrity, 'created_at', s.created_at) AS j
+                'origin_channel', s.origin_channel, 'created_at', s.created_at) AS j
               FROM (${sessions}) s ORDER BY s.id`,
     event: `SELECT to_jsonb(ev) - 'tsv' - 'raw_id' AS j FROM (${events}) ev ORDER BY ev.id`,
     thread: `SELECT to_jsonb(t) AS j FROM (${threads}) t ORDER BY t.id`,

@@ -84,8 +84,8 @@ export async function normalizeStage(deps: OrchDeps, rawId: string): Promise<str
   const files = await sql<{ id: string; name: string | null; mime: string | null; size: string | null; status: string }[]>`
     SELECT id, name, mime, size::text AS size, status FROM attachments WHERE raw_id = ${rawId} ORDER BY ordinal`;
   const badges = [...new Set([...n.badges, ...(files.length > 0 ? ['attachment'] : [])])];
-  // Origin and integrity come from code and provider-set fields only (§7.4, D-66): the owner's own message, with no
-  // forwarded content or file in it, is owner-integrity; everything else is untrusted.
+  // Origin comes from code and provider-set fields only (§7.4, D-66): the owner's own message, with no forwarded
+  // content or file in it, is `owner`; everything else is `external` (provenance; the integrity label is gone, D-256).
   const owner = n.direction === 'out' && badges.length === 0;
   const contentHash = Buffer.from(n.contentHash, 'hex');
   // One transaction (#17): the event, the invalidation it causes and its stage record. A crash between the insert and
@@ -94,10 +94,9 @@ export async function normalizeStage(deps: OrchDeps, rawId: string): Promise<str
   const { eventId, invalidated } = await sql.begin(async (tx) => {
     const inserted = await tx<{ id: string }[]>`
       INSERT INTO events (raw_id, source_id, domain, direction, object_key, object_version, occurred_at, thread_key, text,
-                          content_hash, origin, integrity, permalink)
+                          content_hash, origin, permalink)
       VALUES (${rawId}, ${raw.source_id}, ${raw.domain}, ${n.direction}, ${n.objectKey}, ${n.objectVersion}, ${n.occurredAt},
-              ${n.threadKey}, ${n.text}, ${contentHash}, ${owner ? 'owner' : 'external'}, ${owner ? 'owner' : 'untrusted'},
-              ${n.permalink})
+              ${n.threadKey}, ${n.text}, ${contentHash}, ${owner ? 'owner' : 'external'}, ${n.permalink})
       ON CONFLICT (source_id, object_key, object_version) DO NOTHING
       RETURNING id`;
     let id = inserted[0]?.id;

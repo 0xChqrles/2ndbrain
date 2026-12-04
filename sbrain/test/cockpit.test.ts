@@ -30,7 +30,6 @@ describe.skipIf(!TEST_DB_URL)('cockpit (mock Telegram, live database)', () => {
   beforeAll(async () => {
     db = await freshDb();
     await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('cos', 'cos', 'step', '{}', ${'0'.repeat(64)})`;
-    await db.sql`INSERT INTO known_recipients (recipient, via) VALUES ('chat:general', 'seed')`;
     tg = new TelegramBotMock(OWNER);
     await tg.start();
     deps = {
@@ -185,12 +184,12 @@ describe.skipIf(!TEST_DB_URL)('cockpit (mock Telegram, live database)', () => {
     expect(await approvals(r.proposalId)).toBe(0);
   });
 
-  it('a needs_step_up card (new recipient) is refused from Telegram with "approve from the CLI"', async () => {
+  it('a card to a recipient never addressed before is approved from Telegram like any other (no step-up, D-256)', async () => {
     const c = await newCard('hello', 'random');
     const { messageId, data } = await delivered(c.notificationId);
     await cockpit.handleUpdate(tap(data.a, messageId));
-    expect(answers()[0]).toMatch(/approve it from the CLI/);
-    expect(await status(c.proposalId)).toBe('pending');
+    expect(answers()[0]).not.toMatch(/CLI/);
+    expect(await status(c.proposalId)).toBe('approved');
   });
 
   it('message text never approves: "yes", a reply to the card, an edit, a forwarded /halt', async () => {

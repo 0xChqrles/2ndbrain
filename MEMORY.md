@@ -158,7 +158,8 @@ CREATE TABLE decision_journal (claim_id uuid PRIMARY KEY REFERENCES claims, opti
 without `compartments`, `sensitivity` and `embedding` (D-113), plus the kind `correction` (§5.7 captures) and a
 `created_at`; the lineage constraint is an `EXCLUDE USING gist (lineage_id WITH =, recorded WITH &&)`. Each
 `claim_evidence` row stores the origin the function computed for it. `sessions.integrity` (`owner` | `system` |
-`untrusted`, default `untrusted`) is the session's starting integrity; a child is never above its parent. New:
+`untrusted`, default `untrusted`) was the session's starting integrity; a child was never above its parent (dropped
+with `events.integrity` by migration 0014, D-256: an agent claim now starts at `agent` and is lowered by its evidence). New:
 `threads` and `messages` (§5.5, no label columns), `proposal_claims` (bound claims, D-58), `content_specs` (D-174),
 `recaps` (§5.7), `notifications.recap_id` / `claim_id`, and `commitments.claim_id` / `project_id`. `l0_directives` is the
 L0 view. Not built: `memory_grants`, `session_reads`, `doc_chunks`, `claim_anchors`, `review_queue`, `precedents`,
@@ -202,7 +203,10 @@ The 24-hour delay on directives confirmed from Telegram and the `clean_chain` re
   `agent`, `untrusted` with the session), `gate:bound` (the commitment claims of a proposal) and `gate:owner` (the only
   actor that confirms, rejects or retracts, always with an action id). A trigger refuses any other write to the three
   tables (usage counters and freshness excepted). L0 is `l0_directives`: confirmed `directive`s with origin `owner` and
-  a clean chain; one confirmed from Telegram enters it 24 h later.
+  a clean chain; one confirmed from Telegram enters it 24 h later. *(Step 2, migration 0014, D-256: `gate:agent` no
+  longer reads a session label, so an agent claim starts at `agent` and clean and is lowered by its evidence; the L0
+  view drops the clean-chain test, which changed nothing since an `owner` claim has no untrusted evidence; the 24-hour
+  Telegram delay stays until the v2 memory rules, step 7.)*
 
 ### 8.5 Temporal model, conflicts, consolidation, anti-rot
 

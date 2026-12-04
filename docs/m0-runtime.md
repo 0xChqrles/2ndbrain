@@ -21,7 +21,7 @@ runs, sessions, open consults, `executing` executions; D-164; ARCHITECTURE.md §
 
 | Module | Directory | Owns (writes) | Must not |
 |---|---|---|---|
-| Gate | `src/gate/` | sessions, agent_messages, proposals, actions, approvals, approval_uses, executions, audit_log, system_flags, owner_settings, sim_outbox, known_recipients, commitments (via executor), sources (revocation, M3) | call a model |
+| Gate | `src/gate/` | sessions, agent_messages, proposals, actions, approvals, approval_uses, executions, audit_log, system_flags, owner_settings, sim_outbox, commitments (via executor), sources (revocation, M3) | call a model |
 | Metering proxy | `src/llmproxy/` | ledger, plan_windows | |
 | Orchestrator | `src/orch/` | jobs, events, event_stages, cases, case_transitions, entities, entity_aliases, agents (status, M3), notifications (decision side), briefs, brief_items, runs | write gate tables (use gate functions) |
 | Step runner | `src/runner/` | nothing (no DB import) | import `postgres` |

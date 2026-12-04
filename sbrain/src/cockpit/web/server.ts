@@ -11,8 +11,8 @@
 //   /pair             one-time pairing (sbrain cockpit pair)
 //
 // Every page but /pair and the static assets needs a paired device's cookie; every POST also needs the device's form
-// token and a same-origin Origin header. Approvals go through the gate with channel `web` and the full rendered hash;
-// a `needs_step_up` card is refused here (CLI only, D-201). Agent and sender text is always escaped (html.ts).
+// token and a same-origin Origin header. Approvals go through the gate with channel `web` and the full rendered hash
+// (no step-up since D-256: every card is approvable here). Agent and sender text is always escaped (html.ts).
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { Sql } from '../../core/db.js';
@@ -64,7 +64,6 @@ const NOTICES: Readonly<Record<string, { text: string; kind: 'ok' | 'error' }>> 
   not_needed: { text: 'Marked not needed.', kind: 'ok' },
   stale_card: { text: 'This card changed since this page was loaded. Nothing changed; read it again.', kind: 'error' },
   card_changed: { text: 'This card no longer matches its actions; it was withdrawn. Nothing was approved.', kind: 'error' },
-  needs_strong_confirmation: { text: 'This card needs the CLI (new recipient or high risk): approve it from the CLI.', kind: 'error' },
   halted: { text: 'sbrain is halted: nothing can be approved until sbrain resume --confirm (CLI).', kind: 'error' },
   expired: { text: 'This card expired. Nothing changed.', kind: 'error' },
   too_late: { text: 'Too late to approve: the reply deadline is too close. Nothing changed.', kind: 'error' },
@@ -270,7 +269,7 @@ export function createWebServer(deps: WebDeps): Server {
       const c = parseFocus(body.get('focus') ?? '', deps.now(), a.timeZone);
       if (c.kind === 'error') return redirect(res, withNotice('/controls', 'focus_bad'));
       const r = await setOwnerSetting(deps.sql, { key: 'mode', value: c.kind === 'focus_off' ? 'normal' : { mode: 'deep', until: c.until.toISOString() },
-        actor: 'owner:web', channel: 'web', change: 'tighten' });
+        actor: 'owner:web', channel: 'web' });
       return redirect(res, withNotice('/controls', !r.ok ? 'focus_bad' : c.kind === 'focus_off' ? 'focus_off' : 'focus_on'));
     }
     if (path === '/controls/halt') {
@@ -318,13 +317,12 @@ export function createWebServer(deps: WebDeps): Server {
 
   interface PendingCard {
     id: string; what: string; respond_by: Date | null; created_at: Date; domain: string; tier: string | null;
-    delivery: string | null; deliver_at: Date | null; delivered_at: Date | null; badges: string[] | null; step_up: boolean;
+    delivery: string | null; deliver_at: Date | null; delivered_at: Date | null; badges: string[] | null;
   }
 
   async function pendingCards(): Promise<PendingCard[]> {
     return deps.sql<PendingCard[]>`
-      SELECT p.id, p.what, p.respond_by, p.created_at, s.domain, n.tier, n.delivery, n.deliver_at, n.delivered_at, n.badges,
-             EXISTS (SELECT 1 FROM actions a WHERE a.proposal_id = p.id AND a.decision = 'needs_step_up') AS step_up
+      SELECT p.id, p.what, p.respond_by, p.created_at, s.domain, n.tier, n.delivery, n.deliver_at, n.delivered_at, n.badges
       FROM proposals p JOIN sessions s ON s.id = p.session_id
       LEFT JOIN notifications n ON n.proposal_id = p.id AND n.kind = 'proposal'
       WHERE p.status = 'pending' ORDER BY p.respond_by NULLS LAST, p.created_at`;
@@ -344,9 +342,7 @@ export function createWebServer(deps: WebDeps): Server {
     const label = c.domain === 'synthetic' ? '<p class="meta">[synthetic world] made-up people and messages, nothing real is sent.</p>' : '';
     const badges = (c.badges ?? []).map((b) => `[${esc(b)}]`).join(' ');
     const hidden = `<input type="hidden" name="hash" value="${esc(card.renderedHash)}">`;
-    const approveBtn = c.step_up
-      ? '<p class="meta">This card needs the CLI (new recipient or high risk): approve it from the CLI.</p>'
-      : '<button class="primary" name="action" value="approve" type="submit">Approve</button>';
+    const approveBtn = '<button class="primary" name="action" value="approve" type="submit">Approve</button>';
     return `<div class="item">${label}
 <div class="meta">${c.respond_by ? `respond by ${esc(when(c.respond_by, tz))} · ` : ''}${esc(deliveryLine(c, tz))}${badges ? ` · ${badges}` : ''}</div>
 <pre class="card">${links(esc(card.text))}</pre>

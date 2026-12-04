@@ -94,8 +94,8 @@ try {
     transcript = r.result?.transcript ?? null;
   }
   const sessions = await db.sql<{ id: string; agent_id: string; origin_channel: string; priority: string; budget_tokens: string;
-    allowed_actions: string[]; closed: boolean }[]>`
-    SELECT id, agent_id, origin_channel, priority, budget_tokens::text, allowed_actions, closed_at IS NOT NULL AS closed FROM sessions`;
+    closed: boolean }[]>`
+    SELECT id, agent_id, origin_channel, priority, budget_tokens::text, closed_at IS NOT NULL AS closed FROM sessions`;
   const session = sessions[0] ?? null;
   if (transcript === null) {
     // --cli: the command kept its session directory (--keep); find the transcript there.

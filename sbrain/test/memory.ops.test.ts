@@ -18,7 +18,6 @@ import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 const deps: GateDeps = {
   registry: m0Registry(),
   timeZone: 'Europe/Paris',
-  roleActions: { cos: ['chat.send', 'commitment.record'], project_lead: ['memory.propose'] },
 };
 
 async function seedBase(sql: Sql): Promise<{ alex: string; project: string }> {
@@ -27,16 +26,15 @@ async function seedBase(sql: Sql): Promise<{ alex: string; project: string }> {
   const [p] = await sql<{ id: string }[]>`INSERT INTO entities (kind, name) VALUES ('project', 'runtime') RETURNING id`;
   const [a] = await sql<{ id: string }[]>`INSERT INTO entities (kind, name, attrs) VALUES ('person', 'Alex', '{"role":"eng"}') RETURNING id`;
   await sql`INSERT INTO entity_aliases (entity_id, alias_kind, value) VALUES (${a?.id ?? null}, 'sim_user', 'alex')`;
-  await sql`INSERT INTO known_recipients (recipient, via) VALUES ('chat:runtime', 'seed')`;
   return { alex: a?.id ?? '', project: p?.id ?? '' };
 }
 
 async function event(sql: Sql, text: string, origin: 'owner' | 'external' = 'external', author: string | null = null): Promise<string> {
   const [e] = await sql<{ id: string }[]>`
     INSERT INTO events (source_id, domain, direction, object_key, object_version, occurred_at, thread_key, author_id, text,
-                        content_hash, origin, integrity)
+                        content_hash, origin)
     VALUES ('sim', 'synthetic', ${origin === 'external' ? 'in' : 'out'}, ${`k:${randomBytes(6).toString('hex')}`}, 1, now(),
-            'sim:runtime:1', ${author}, ${text}, '\\x0102', ${origin}, ${origin === 'owner' ? 'owner' : 'untrusted'})
+            'sim:runtime:1', ${author}, ${text}, '\\x0102', ${origin})
     RETURNING id`;
   if (!e) throw new Error('event insert failed');
   return e.id;
@@ -70,7 +68,7 @@ async function claimGraph(sql: Sql): Promise<unknown> {
         'l0', (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM l0_directives l),
         'corrections', (SELECT jsonb_agg(to_jsonb(c) ORDER BY c.lineage_id) FROM claim_lineage_corrections c),
         'commitments', (SELECT jsonb_agg(to_jsonb(k) - 'case_id' ORDER BY k.id) FROM commitments k),
-        'session_agents', (SELECT jsonb_agg(jsonb_build_object('id', s.id, 'agent', s.agent_id, 'integrity', s.integrity) ORDER BY s.id)
+        'session_agents', (SELECT jsonb_agg(jsonb_build_object('id', s.id, 'agent', s.agent_id, 'origin_channel', s.origin_channel) ORDER BY s.id)
                            FROM sessions s WHERE s.id IN (SELECT created_session FROM claims))) AS g`;
     return g?.g;
   });
@@ -125,9 +123,9 @@ describe.skipIf(!TEST_DB_URL)('memory operations (live database)', () => {
       expect((await l0Directives(db.sql, { domain: 'synthetic' })).map((d) => d.text)).toEqual(['Always merge with a merge commit']);
     });
 
-    it('an untrusted claim corrected by the owner is the owner\'s text: clean, but only a directive reaches L0', async () => {
+    it('an agent claim corrected by the owner is the owner\'s text: clean, but only a directive reaches L0', async () => {
       const s = await openSession(db.sql, deps, { agentId: 'pl:runtime', domain: 'synthetic', originChannel: 'cli', ttlSeconds: 600,
-        budgetTokens: 1, integrity: 'untrusted' });
+        budgetTokens: 1 });
       const p = await proposeClaim(db.sql, deps, { sessionId: s.id, draft: { kind: 'fact', text: 'The scheduler is preemptive' } });
       if (!p.ok) throw new Error(p.error);
       const r = await correctClaim(db.sql, deps, { claimId: p.claimId, text: 'The scheduler is cooperative', channel: 'cli' });
@@ -176,9 +174,9 @@ describe.skipIf(!TEST_DB_URL)('memory operations (live database)', () => {
         evidence: [{ event_id: own, quote: 'write the RFC for the cache' }] });
       await sql`INSERT INTO commitments (side, text, due_at, dated, domain, source_event, claim_id, project_id, followup_at)
                 VALUES ('me', 'write the RFC for the cache', '2026-12-04T17:00:00.123456Z', true, 'synthetic', ${own}, ${obs}, ${base.project}, NULL)`;
-      // proposed (an untrusted Lead session), then confirmed → owner_confirmed, clean_chain=false, the old one superseded
+      // proposed from external evidence (untrusted), then confirmed → owner_confirmed, clean_chain=false, the old one superseded
       const lead = await openSession(sql, deps, { agentId: 'pl:runtime', domain: 'synthetic', originChannel: 'cli', ttlSeconds: 600,
-        budgetTokens: 1, integrity: 'untrusted' });
+        budgetTokens: 1 });
       const ext = await event(sql, 'Alex: the cache layer adds 40ms at p99', 'external', base.alex);
       const prop = await proposeClaim(sql, deps, { sessionId: lead.id, draft: { kind: 'fact', text: 'The cache layer adds 40ms at p99',
         confidence: 0.7, evidence: [{ event_id: ext, quote: 'the cache layer adds 40ms at p99' }, { doc_path: 'docs/cache.md' }] } });
@@ -188,7 +186,7 @@ describe.skipIf(!TEST_DB_URL)('memory operations (live database)', () => {
       expect(ownerConfirmed).not.toBe(prop.claimId);
       // an agent's own supersession, and a still-proposed claim
       const trusted = await openSession(sql, deps, { agentId: 'pl:runtime', domain: 'synthetic', originChannel: 'cli', ttlSeconds: 600,
-        budgetTokens: 1, integrity: 'owner' });
+        budgetTokens: 1 });
       const a1 = await proposeClaim(sql, deps, { sessionId: trusted.id, draft: { kind: 'risk', text: 'no load test yet', status: 'inferred' } });
       if (!a1.ok) throw new Error(a1.error);
       const a2 = await proposeClaim(sql, deps, { sessionId: trusted.id, draft: { kind: 'risk', text: 'no load test before the demo', supersedes: a1.claimId } });
@@ -260,7 +258,7 @@ describe.skipIf(!TEST_DB_URL)('memory operations (live database)', () => {
         expect(f?.c ?? '').not.toBe('on');
         expect(f?.i ?? '').toBe('');
         const [st] = await fresh.sql<{ n: number }[]>`
-          SELECT count(*)::int AS n FROM sessions WHERE revoked_at IS NULL OR closed_at IS NULL OR allowed_actions <> '{}'`;
+          SELECT count(*)::int AS n FROM sessions WHERE revoked_at IS NULL OR closed_at IS NULL OR budget_tokens <> 0`;
         expect(st?.n).toBe(0);
         const [ag] = await fresh.sql<{ s: string[] }[]>`SELECT array_agg(DISTINCT status) AS s FROM agents`;
         expect(ag?.s).toEqual(['retired']);
@@ -277,6 +275,22 @@ describe.skipIf(!TEST_DB_URL)('memory operations (live database)', () => {
         expect(seq?.ok).toBe(true);
       } finally {
         await fresh.drop();
+      }
+
+      // An export written before 0014 carries `integrity` on its session and event lines (and nothing else that is
+      // gone): it still imports, and re-exports as today's format (D-256).
+      const legacy = text.split('\n').map((l) => {
+        if (l === '') return l;
+        const row = JSON.parse(l) as Record<string, unknown>;
+        return row['type'] === 'session' || row['type'] === 'event' ? JSON.stringify({ ...row, integrity: 'untrusted' }) : l;
+      }).join('\n');
+      expect(legacy).toContain('"integrity":"untrusted"');
+      const older = await freshDb();
+      try {
+        expect((await importMemory(older.sql, legacy)).counts.claim).toBe(first.counts.claim);
+        expect(`${(await exportMemory(older.sql)).lines.join('\n')}\n`).toBe(text);
+      } finally {
+        await older.drop();
       }
     });
 

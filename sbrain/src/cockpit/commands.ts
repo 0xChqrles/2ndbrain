@@ -4,11 +4,10 @@
 //   /focus 2h | 90m | until 15:30 | off     a deep-focus block (held items arrive as one stack when it ends)
 //   /quiet 19:00-08:00 [weekends] | off     the static off schedule (only interrupts from after-hours senders)
 //   /windows 09:30,13:30,17:30              the decision windows
-//   /vip remove <handle>                    stop interrupts from a sender (adding one is a loosening: CLI only)
+//   /vip remove <handle>                    stop interrupts from a sender
 //
-// Each one either tightens the owner's attention or only moves when items arrive; none adds an interrupt path, so
-// all of them are allowed from Telegram. Adding an interrupt or after-hours sender, or raising a cap, is a
-// loosening and needs the CLI (`sbrain settings`).
+// Other keys (adding an interrupt or after-hours sender, the caps) are set with `sbrain settings`; there is no
+// tighten/loosen split any more (INTERFACE v2, D-256), only no Telegram command for them yet.
 
 import { addDays, localParts, zonedTime } from '../orch/deadline.js';
 

@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import type { Db, Sql } from '../core/db.js';
 import { canonicalJson, sha256, type JsonObject, type JsonValue } from '../core/hash.js';
-import { seedKnownRecipients, seedOwnerSettings } from '../gate/settings.js';
+import { seedOwnerSettings } from '../gate/settings.js';
 
 const Handle = z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/);
 const AgentId = z.string().regex(/^[a-z][a-z0-9_.:-]{0,63}$/);
@@ -43,8 +43,6 @@ export const World = z.strictObject({
     runtime: z.enum(['step', 'loop', 'harness']),
     def: z.record(z.string(), z.unknown()),
   })),
-  /** Recipients the owner has already addressed (a first send to anyone else is a new-recipient floor). */
-  known_recipients: z.array(z.string()),
 });
 export type World = z.infer<typeof World>;
 
@@ -136,7 +134,6 @@ export interface SeedResult {
   conversations: number;
   agents: number;
   ownerSettings: string[];
-  knownRecipients: number;
 }
 
 /** Seeds the world. Idempotent: entities are found by alias and updated; settings already set are kept. */
@@ -179,6 +176,5 @@ export async function seedWorld(sql: Sql, w: LoadedWorld): Promise<SeedResult> {
   const s = w.ownerSettings;
   const ownerSettings = await seedOwnerSettings(sql, { time_zone: s.time_zone, decision_windows: s.decision_windows,
     interrupt_senders: s.interrupt_senders, mode: s.mode, ...(s.quiet_hours ? { quiet_hours: s.quiet_hours as JsonValue } : {}) });
-  const knownRecipients = await seedKnownRecipients(sql, world.known_recipients);
-  return { ...counts, ownerSettings, knownRecipients };
+  return { ...counts, ownerSettings };
 }

@@ -3,13 +3,13 @@
 // budget from session rows the agents cannot edit. Nothing here calls a model.
 //
 //   consultRequest (caller: orch on the CoS session's behalf, D-52)
-//     → bounds (§6.3) → callee session minted (consult capabilities, child budget) → `consult.request` row
+//     → bounds (§6.3) → callee session minted (child budget) → `consult.request` row
 //   submitConsultReply (callee: the Lead, through the MCP tool `consult_reply`)
 //     → schema → `consult.reply` row → request `open → answered` (guarded, so a re-run is a no-op)
 //   awaitConsultReply (caller: hold ≤ 90 s, then `pending`; past the deadline → `timed_out`, §6.4)
 //
-// Both writes are evaluated R0 actions (`consult.request`, `consult.reply`): the policy evaluator checks the
-// session, halt, registry, schema and the session's capability set, and each allowed call leaves an `actions` row,
+// Both writes are evaluated internal actions (`consult.request`, `consult.reply`): the policy evaluator checks the
+// session, halt, registry and schema (no capability set since D-256), and each allowed call leaves an `actions` row,
 // a `builtin` execution and an audit entry.
 
 import { z } from 'zod';
@@ -73,14 +73,12 @@ const internal = (type: string): ActionSpec['execute'] => async () => {
   // Never reachable through the outbox: these run inline in the handlers below, inside the gate's transaction.
   throw new NotSentError(`${type} is an internal action`);
 };
-const noRecipients = () => ({ recipients: [], newRecipient: false, urls: [], mentions: [] });
+const noRecipients = () => ({ recipients: [], urls: [], mentions: [] });
 
 export const consultRequestAction: ActionSpec<z.infer<typeof ConsultRequestParams>> = {
   type: 'consult.request',
   version: 1,
-  tier: 'R0',
   schema: ConsultRequestParams,
-  determining: { to_agent: 'determined', want: 'determined', mode: 'determined', question_sha: 'free_text' },
   derive: noRecipients,
   render: (p) => [`Consult ${p.to_agent} (${p.want}, ${p.mode})`],
   execute: internal('consult.request'),
@@ -89,9 +87,7 @@ export const consultRequestAction: ActionSpec<z.infer<typeof ConsultRequestParam
 export const consultReplyAction: ActionSpec<z.infer<typeof ConsultReplyParams>> = {
   type: 'consult.reply',
   version: 1,
-  tier: 'R0',
   schema: ConsultReplyParams,
-  determining: { request_id: 'determined', verdict: 'free_text' },
   derive: noRecipients,
   render: (p) => [`Consult reply to ${p.request_id}: ${p.verdict}`],
   execute: internal('consult.reply'),
@@ -133,7 +129,6 @@ interface SenderRow {
   agent_id: string;
   domain: string;
   depth: number;
-  allowed_actions: string[];
   budget_tokens: string;
   priority: 'owner' | 'event';
   expires_at: Date;
@@ -153,8 +148,7 @@ export async function consultRequest(sql: Sql, deps: GateDeps, input: ConsultReq
   return sql.begin(async (tx): Promise<ConsultRequestResult> => {
     // The sender row lock serializes this session's consults, so the fan-out and budget counts below hold.
     const [sender] = await tx<SenderRow[]>`
-      SELECT id, tree_id, agent_id, domain, depth, allowed_actions, budget_tokens, priority, expires_at, closed_at,
-             revoked_at
+      SELECT id, tree_id, agent_id, domain, depth, budget_tokens, priority, expires_at, closed_at, revoked_at
       FROM sessions WHERE id = ${input.fromSessionId} FOR UPDATE`;
     if (!sender) return { ok: false, reason: 'session_invalid' };
     const refuse = async (reason: string, evaluated?: Evaluated): Promise<ConsultRequestResult> => {
@@ -165,8 +159,7 @@ export async function consultRequest(sql: Sql, deps: GateDeps, input: ConsultReq
 
     const params = { to_agent: input.toAgent, want: request.want, mode: request.mode, question_sha: questionSha };
     const ev = evaluate(REGISTRY, evalSession(sender), { type: 'consult.request', params },
-      { now, halted: await isHalted(tx, deps), inProposal: false, phase: 'propose', limitsOk: true,
-        domain: sender.domain, knownRecipients: new Set() });
+      { now, halted: await isHalted(tx, deps), phase: 'propose', domain: sender.domain });
     if (ev.kind !== 'allow') return refuse(ev.reason, ev);
 
     // Target: an active agent the sender's definition may consult, never itself.
@@ -287,8 +280,7 @@ export async function submitConsultReply(sql: Sql, deps: GateDeps, input: { sess
 
   return sql.begin(async (tx): Promise<ConsultReplyResult> => {
     const [session] = await tx<SenderRow[]>`
-      SELECT id, tree_id, agent_id, domain, depth, allowed_actions, budget_tokens, priority, expires_at, closed_at,
-             revoked_at
+      SELECT id, tree_id, agent_id, domain, depth, budget_tokens, priority, expires_at, closed_at, revoked_at
       FROM sessions WHERE id = ${input.sessionId}`;
     if (!session) return { ok: false, reason: 'session_invalid' };
     const [req] = await tx<RequestRow[]>`
@@ -298,8 +290,7 @@ export async function submitConsultReply(sql: Sql, deps: GateDeps, input: { sess
       FOR UPDATE`;
     const ev = evaluate(REGISTRY, evalSession(session),
       { type: 'consult.reply', params: { request_id: req?.id ?? '00000000-0000-0000-0000-000000000000', verdict: reply.verdict } },
-      { now, halted: await isHalted(tx, deps), inProposal: false, phase: 'propose', limitsOk: true,
-        domain: session.domain, knownRecipients: new Set() });
+      { now, halted: await isHalted(tx, deps), phase: 'propose', domain: session.domain });
     const refuse = async (reason: string): Promise<ConsultReplyResult> => {
       await audit(tx, { actor: 'gate', event: 'consult.reply_refused', sessionId: session.id, ref: req?.id ?? null,
         payload: { reason } });
@@ -322,7 +313,7 @@ export async function submitConsultReply(sql: Sql, deps: GateDeps, input: { sess
       UPDATE agent_messages SET status = 'answered' WHERE id = ${req.id} AND status IN ('open', 'timed_out')`;
     if (updated.count !== 1) throw new Error('consult request changed under lock');
     await recordInternal(tx, session, ev, replyId, now);
-    // The Lead's proposed claims (D-170): `proposed`, origin computed (a Lead mounts a repo, so `untrusted`); one
+    // The Lead's proposed claims (D-170): `proposed`, origin computed from the evidence (`agent` at best); one
     // the gate refuses (a bad quote, a foreign supersession) is dropped without failing the reply.
     let claims = 0;
     for (const draft of proposedClaims) {
@@ -396,8 +387,7 @@ function clock(deps: GateDeps): Date {
 }
 
 function evalSession(s: SenderRow): EvalSession {
-  return { id: s.id, domain: s.domain, allowedActions: s.allowed_actions, expiresAt: s.expires_at, closedAt: s.closed_at,
-    revokedAt: s.revoked_at };
+  return { id: s.id, expiresAt: s.expires_at, closedAt: s.closed_at, revokedAt: s.revoked_at };
 }
 
 /** The trail of an allowed internal action: an `actions` row and a `builtin` execution, both already succeeded. */
@@ -407,10 +397,10 @@ async function recordInternal(tx: Db, session: SenderRow, ev: Evaluated, message
   const hash = actionHash({ type: spec.type, type_version: spec.version, params, recipients: derived.recipients,
     domain: session.domain });
   const [action] = await tx<{ id: string }[]>`
-    INSERT INTO actions (proposal_id, session_id, type, type_version, tier, params, derived, domain, policy_rev, seq,
+    INSERT INTO actions (proposal_id, session_id, type, type_version, params, derived, domain, seq,
                          action_hash, decision, decision_trace, status, created_at)
-    VALUES (NULL, ${session.id}, ${spec.type}, ${spec.version}, ${spec.tier}, ${tx.json(params)},
-            ${tx.json(derived as unknown as JsonValue)}, ${session.domain}, ${REGISTRY.policyRev()}, 0, ${hash},
+    VALUES (NULL, ${session.id}, ${spec.type}, ${spec.version}, ${tx.json(params)},
+            ${tx.json(derived as unknown as JsonValue)}, ${session.domain}, 0, ${hash},
             'allow', ${tx.json(ev.trace as unknown as JsonValue)}, 'succeeded', ${now})
     RETURNING id`;
   if (!action) throw new Error('action insert failed');

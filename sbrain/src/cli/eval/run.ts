@@ -53,7 +53,7 @@ export async function runItems(o: EvalRunOptions): Promise<Map<string, ItemOutco
   const { sql } = o;
   await seedWorld(sql, await loadWorld(o.worldDir ?? DEFAULT_WORLD_DIR));
   const set = await setOwnerSetting(sql, { key: 'interrupt_senders', value: [...EVAL_INTERRUPT_SENDERS], actor: 'eval',
-    channel: 'cli', change: 'loosen' });
+    channel: 'cli' });
   if (!set.ok) throw new Error(`eval: cannot set interrupt_senders (${set.reason})`);
 
   const clock = o.clock ?? { now: new Date(0) };

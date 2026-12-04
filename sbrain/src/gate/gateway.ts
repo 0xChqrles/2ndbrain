@@ -8,8 +8,8 @@
 //   • an action executes only with an approval bound to its proposal's bundle_hash and to the exact card text
 //     (rendered_hash), at most once (approval_uses), before the approval expires and while it is not revoked;
 //   • at execution the params are re-parsed, the recipients re-derived and the action_hash recomputed: any change
-//     invalidates the bundle;
-//   • the policy is re-evaluated at execution; a stricter decision than the approval covers invalidates the bundle;
+//     invalidates the bundle; so does an action that became unavailable (halt → schema → availability, §9.5 v2: no
+//     capabilities, tiers, step-up or known recipients since D-256);
 //   • an all_or_nothing bundle runs in seq order and stops at the first failure;
 //   • halt stops execution and approval; an ambiguous executor failure is `unknown`, never retried blindly: only
 //     `reconcile` (a provider lookup by idem_key) may turn it into `succeeded` or `failed`;
@@ -25,8 +25,7 @@ import { checkSinkText, formatFlags } from '../core/containment.js';
 import type { ContentSpec } from '../core/protocol.js';
 import { bindCommitments } from './claims.js';
 import { bundleDecision, evaluate, type DecisionKind, type EvalSession, type Evaluated } from './policy.js';
-import { NotSentError, TIER_RANK, type ActionSpec, type Derived, type ExecuteResult, type ReconcileVerdict, type Registry,
-  type Tier } from './registry.js';
+import { NotSentError, type ActionSpec, type Derived, type ExecuteResult, type ReconcileVerdict, type Registry } from './registry.js';
 
 type Tx = Db;
 const H = 3_600_000;
@@ -44,20 +43,7 @@ export interface GateDeps {
   /** Root-owned sentinel file: its presence halts everything even if the DB flag can't be read (§9.8). */
   haltSentinel?: string;
   now?: () => Date;
-  /** Role → allowed action types; defaults to ROLE_ACTIONS (tests register extra actions). */
-  roleActions?: Readonly<Record<string, readonly string[]>>;
 }
-
-/** Role → action types a session of that role may propose (ORGANIZATION.md §4.2; Rule of Two). */
-export const ROLE_ACTIONS: Readonly<Record<string, readonly string[]>> = {
-  cos: ['chat.send', 'commitment.record', 'github.issue.create', 'consult.request'],
-  // The owner's own Lead sessions (chat, attach) may propose claims; a consult callee keeps only its R0 internals
-  // (sessionActions), so it proposes through its reply's proposed_claims instead (D-170).
-  project_lead: ['memory.propose'],
-  qreader: [],
-  writer: [],
-  checker: [],
-};
 
 // ─────────────────────────────── audit ───────────────────────────────
 
@@ -105,34 +91,18 @@ export interface OpenSessionInput {
   budgetTokens: number;
   /** Shedding class at the metering proxy (D-104): owner-triggered work outlives event-driven work. */
   priority?: 'owner' | 'event';
-  /**
-   * The least-trusted thing the session starts from (§5.4): its trigger's integrity, `untrusted` for anything that
-   * reads external text or mounts a repo. Claims it writes are lowered to it (D-67). Default `untrusted`.
-   */
-  integrity?: 'owner' | 'system' | 'untrusted';
 }
 
 export interface OpenedSession {
   id: string;
   treeId: string;
   token: string;
-  allowedActions: readonly string[];
 }
 
 /**
- * Internal R0 actions a consult callee may keep from its role profile (ORGANIZATION.md §6.3 "Session capabilities"):
- * a callee never holds an action with an external effect, whatever its definition says, and always holds
- * `consult.reply`.
+ * Mints a session. The token is returned once and only its hash is stored. It identifies the run for the trace, the
+ * ledger and the proxy; it is not a capability (ARCHITECTURE §6, D-256): every session may call every tool.
  */
-const R0_INTERNAL: ReadonlySet<string> = new Set(['consult.request', 'consult.reply']);
-
-/** The capability set the gate computes for a new session (§6.3 F02). */
-export function sessionActions(roleActions: readonly string[], originChannel: OpenSessionInput['originChannel']): string[] {
-  if (originChannel !== 'consult') return [...roleActions];
-  return [...new Set([...roleActions.filter((a) => R0_INTERNAL.has(a)), 'consult.reply'])];
-}
-
-/** Mints a session. The token is returned once and only its hash is stored. Capabilities come from the role. */
 export async function openSession(sql: Sql, deps: GateDeps, input: OpenSessionInput): Promise<OpenedSession> {
   return sql.begin((tx) => openSessionTx(tx, deps, input));
 }
@@ -142,7 +112,7 @@ export async function openSessionTx(tx: Tx, deps: GateDeps, input: OpenSessionIn
   const now = clock(deps);
   if (!(input.ttlSeconds > 0 && input.ttlSeconds <= 24 * 3600)) throw new Error('ttlSeconds out of range');
   {
-    const [agent] = await tx<{ role: string; status: string }[]>`SELECT role, status FROM agents WHERE id = ${input.agentId}`;
+    const [agent] = await tx<{ status: string }[]>`SELECT status FROM agents WHERE id = ${input.agentId}`;
     if (!agent) throw new Error('unknown agent');
     if (agent.status !== 'active') throw new Error('agent not active');
     let depth = 0;
@@ -154,30 +124,20 @@ export async function openSessionTx(tx: Tx, deps: GateDeps, input: OpenSessionIn
       depth = parent.depth + 1;
       treeId = parent.tree_id;
     }
-    const allowed = sessionActions((deps.roleActions ?? ROLE_ACTIONS)[agent.role] ?? [], input.originChannel);
     const token = randomBytes(32).toString('base64url');
     const expiresAt = new Date(now.getTime() + input.ttlSeconds * 1000);
     const [row] = await tx<{ id: string; tree_id: string }[]>`
       INSERT INTO sessions (tree_id, parent_id, run_id, agent_id, domain, depth, case_id, origin_channel,
-                            allowed_actions, token_hash, budget_tokens, priority, expires_at, created_at, integrity)
+                            token_hash, budget_tokens, priority, expires_at, created_at)
       VALUES (coalesce(${treeId}::uuid, uuidv7()), ${input.parentId ?? null}, ${input.runId ?? null}, ${input.agentId},
-              ${input.domain}, ${depth}, ${input.caseId ?? null}, ${input.originChannel}, ${[...allowed]}::text[],
-              ${sha256(token)}, ${input.budgetTokens}, ${input.priority ?? 'event'}, ${expiresAt}, ${now},
-              ${input.parentId ? await parentIntegrity(tx, input.parentId, input.integrity) : (input.integrity ?? 'untrusted')})
+              ${input.domain}, ${depth}, ${input.caseId ?? null}, ${input.originChannel},
+              ${sha256(token)}, ${input.budgetTokens}, ${input.priority ?? 'event'}, ${expiresAt}, ${now})
       RETURNING id, tree_id`;
     if (!row) throw new Error('session insert failed');
     await audit(tx, { actor: 'gate', event: 'session.open', ref: row.id, sessionId: row.id,
-      payload: { agent: input.agentId, depth, actions: allowed.length } });
-    return { id: row.id, treeId: row.tree_id, token, allowedActions: allowed };
+      payload: { agent: input.agentId, depth } });
+    return { id: row.id, treeId: row.tree_id, token };
   }
-}
-
-/** A child session is never more trusted than its parent at the time of the call (§5.4). */
-async function parentIntegrity(tx: Tx, parentId: string, own: OpenSessionInput['integrity']): Promise<string> {
-  const [p] = await tx<{ integrity: string }[]>`SELECT integrity FROM sessions WHERE id = ${parentId}`;
-  const rank = { untrusted: 0, system: 1, owner: 2 } as Record<string, number>;
-  const a = p?.integrity ?? 'untrusted', b = own ?? 'untrusted';
-  return (rank[a] ?? 0) <= (rank[b] ?? 0) ? a : b;
 }
 
 /** Resolves a presented session token (MCP tools, consult replies) to its session id, or null. */
@@ -240,7 +200,6 @@ interface SessionRow {
   id: string;
   agent_id: string;
   domain: string;
-  allowed_actions: string[];
   expires_at: Date;
   closed_at: Date | null;
   revoked_at: Date | null;
@@ -258,9 +217,7 @@ export async function propose(sql: Sql, deps: GateDeps, input: ProposeInput): Pr
     const session = await loadSession(tx, input.sessionId);
     if (!session) return { ok: false, reason: 'session_invalid', denied: [] };
     const halted = await isHalted(tx, deps);
-    const knownRecipients = await loadKnownRecipients(tx);
-    const policyRev = deps.registry.policyRev();
-    const ctx = { now, halted, inProposal: true, phase: 'propose' as const, limitsOk: true, domain: session.domain, knownRecipients };
+    const ctx = { now, halted, phase: 'propose' as const, domain: session.domain };
     const evaluated = input.actions.map((a) => evaluate(deps.registry, evalSession(session), a, ctx));
     const decision = bundleDecision(evaluated.map((e) => e.kind));
 
@@ -270,10 +227,10 @@ export async function propose(sql: Sql, deps: GateDeps, input: ProposeInput): Pr
         if (e.kind !== 'deny') continue;
         const a = input.actions[seq];
         await tx`
-          INSERT INTO actions (proposal_id, session_id, type, type_version, tier, params, derived, domain, policy_rev, seq,
+          INSERT INTO actions (proposal_id, session_id, type, type_version, params, derived, domain, seq,
                                action_hash, decision, decision_trace, status)
-          VALUES (NULL, ${session.id}, ${a?.type.slice(0, 100) ?? ''}, ${e.spec?.version ?? 1}, ${e.tier ?? 'R3'},
-                  ${tx.json({})}, ${tx.json({})}, ${session.domain}, ${policyRev}, ${seq}, ${sha256(`denied:${seq}`)},
+          VALUES (NULL, ${session.id}, ${a?.type.slice(0, 100) ?? ''}, ${e.spec?.version ?? 1},
+                  ${tx.json({})}, ${tx.json({})}, ${session.domain}, ${seq}, ${sha256(`denied:${seq}`)},
                   'deny', ${tx.json(e.trace as unknown as JsonValue)}, 'denied')`;
       }
       await audit(tx, { actor: 'gate', event: 'proposal.denied', sessionId: session.id, ref: input.caseId,
@@ -316,11 +273,10 @@ export async function propose(sql: Sql, deps: GateDeps, input: ProposeInput): Pr
       return { seq, spec, params, derived, hash, evaluated: e };
     });
     const bundle = bundleHash({ proposalId, actionHashes: members.map((m) => m.hash), semantics: 'all_or_nothing' });
-    const cardText = renderCard(deps, { what: input.what, why: input.why, recommend: input.recommend, decision },
+    const cardText = renderCard(deps, { what: input.what, why: input.why, recommend: input.recommend },
       members.map((m) => ({ type: m.spec.type, params: m.params, derived: m.derived })));
-    const maxTier = maxTierOf(members.map((m) => m.spec.tier));
     const respondBy = caseRow?.respond_by ?? null;
-    const expiresAt = pendingExpiry(maxTier, respondBy, now);
+    const expiresAt = pendingExpiry(respondBy, now);
     const dedupKey = input.caseId === null
       ? sha256(`proposal:${proposalId}`)
       : sha256(`${input.caseId}|${caseRow?.revision ?? 0}|${session.agent_id}`);
@@ -352,11 +308,11 @@ export async function propose(sql: Sql, deps: GateDeps, input: ProposeInput): Pr
     const insertedMembers: { actionId: string; type: string; params: JsonObject }[] = [];
     for (const m of members) {
       const [row] = await tx<{ id: string }[]>`
-        INSERT INTO actions (proposal_id, session_id, type, type_version, tier, params, derived, domain, policy_rev, seq,
+        INSERT INTO actions (proposal_id, session_id, type, type_version, params, derived, domain, seq,
                              action_hash, decision, decision_trace, status)
-        VALUES (${proposalId}, ${session.id}, ${m.spec.type}, ${m.spec.version}, ${m.spec.tier}, ${tx.json(m.params)},
-                ${tx.json(m.derived as unknown as JsonValue)}, ${session.domain}, ${policyRev}, ${m.seq}, ${m.hash},
-                ${m.evaluated.kind}, ${tx.json(m.evaluated.trace as unknown as JsonValue)}, 'awaiting_approval')
+        VALUES (${proposalId}, ${session.id}, ${m.spec.type}, ${m.spec.version}, ${tx.json(m.params)},
+                ${tx.json(m.derived as unknown as JsonValue)}, ${session.domain}, ${m.seq}, ${m.hash},
+                ${decision}, ${tx.json(m.evaluated.trace as unknown as JsonValue)}, 'awaiting_approval')
         RETURNING id`;
       if (!row) throw new Error('action insert failed');
       insertedMembers.push({ actionId: row.id, type: m.spec.type, params: m.params });
@@ -375,7 +331,7 @@ export async function propose(sql: Sql, deps: GateDeps, input: ProposeInput): Pr
     await bindCommitments(tx, { proposalId, sessionId: session.id, caseId: input.caseId, members: insertedMembers });
     crashPoint('gate.propose.after_bind_claims'); // inside the propose transaction: no proposal, no bound claim survives
     await audit(tx, { actor: 'gate', event: 'proposal.create', sessionId: session.id, ref: proposalId,
-      payload: { bundle_hash: bundle.toString('hex'), actions: members.length, decision, tier: maxTier } });
+      payload: { bundle_hash: bundle.toString('hex'), actions: members.length, decision } });
     return { ok: true, proposalId, deduped: false, decision, cardText };
   });
 }
@@ -413,7 +369,6 @@ interface CardHead {
   what: string;
   why: string;
   recommend: string;
-  decision: DecisionKind;
 }
 
 /** The exact text the owner approves. Deterministic: same rows, same registry, same time zone → same bytes. */
@@ -424,10 +379,8 @@ export function renderCard(deps: GateDeps, head: CardHead, members: readonly { t
     if (!spec) throw new Error(`unregistered action on card: ${m.type}`);
     const [first = '', ...rest] = spec.render(m.params, m.derived, { timeZone: deps.timeZone });
     lines.push(`${i + 1}. ${first}`, ...rest);
-    if (m.derived.newRecipient) lines.push(`   ⚠ new recipient: ${m.derived.recipients.join(', ')}`);
     for (const u of m.derived.urls) lines.push(`   link: ${u}`);
   }
-  if (head.decision === 'needs_step_up') lines.push('', 'Needs confirmation in the CLI or the app (not Telegram).');
   return lines.join('\n');
 }
 
@@ -449,7 +402,6 @@ interface ActionRow {
   id: string;
   type: string;
   type_version: number;
-  tier: Tier;
   params: JsonObject;
   derived: Derived;
   domain: string;
@@ -461,7 +413,7 @@ interface ActionRow {
 
 /** Re-renders a stored proposal from its rows (used on every tap: a mismatch means the card is stale). */
 export function rerender(deps: GateDeps, p: ProposalRow, actions: readonly ActionRow[]): string {
-  return renderCard(deps, { what: p.what, why: p.why, recommend: p.recommend, decision: bundleDecision(actions.map((a) => a.decision)) },
+  return renderCard(deps, { what: p.what, why: p.why, recommend: p.recommend },
     actions.map((a) => ({ type: a.type, params: a.params, derived: a.derived })));
 }
 
@@ -516,11 +468,7 @@ export async function approve(sql: Sql, deps: GateDeps, input: ApproveInput): Pr
     if (!p.rendered_hash.toString('hex').startsWith(input.renderedHash)) {
       return { ok: false, reason: 'stale_card', currentCard: current };
     }
-    const decision = bundleDecision(actions.map((a) => a.decision));
-    // needs_step_up (R3, a new recipient): the CLI only, until the app has owner re-auth (a passkey, P3; D-120, D-201).
-    if (decision === 'needs_step_up' && input.channel !== 'cli') return { ok: false, reason: 'needs_strong_confirmation' };
-
-    const expiresAt = approvalExpiry(maxTierOf(actions.map((a) => a.tier)), p.respond_by, now);
+    const expiresAt = approvalExpiry(p.respond_by, now);
     if (expiresAt === null) return { ok: false, reason: 'too_late' };
 
     const [ap] = await tx<{ id: string }[]>`
@@ -775,12 +723,10 @@ async function executeOne(sql: Sql, deps: GateDeps, proposalId: string, actionId
     const dead = siblings.find((s) => s.id !== actionId && DEAD_MEMBER.has(s.status));
     if (dead) return fail(`bundle_member_${dead.status}`);
 
-    const knownRecipients = await loadKnownRecipients(tx);
     const ev: Evaluated = evaluate(deps.registry, evalSession(session), { type: action.type, params: action.params },
-      { now, halted: false, inProposal: true, phase: 'execute', limitsOk: true, domain: action.domain, knownRecipients });
+      { now, halted: false, phase: 'execute', domain: action.domain });
     if (ev.kind === 'deny' || !ev.spec || !ev.params || !ev.derived) return fail(`recheck:${ev.reason}`);
-    if (ev.spec.version !== action.type_version || ev.spec.tier !== action.tier) return fail('action_spec_changed');
-    if (ev.kind === 'needs_step_up' && ap.channel !== 'cli') return fail('recheck:needs_strong_confirmation');
+    if (ev.spec.version !== action.type_version) return fail('action_spec_changed');
     const recomputed = actionHash({ type: ev.spec.type, type_version: ev.spec.version, params: ev.params,
       recipients: ev.derived.recipients, domain: action.domain });
     if (!recomputed.equals(action.action_hash)) return fail('action_hash_mismatch');
@@ -867,11 +813,6 @@ async function recordOutcomeTx(tx: Tx, action: ActionRow, outcome: ExecOutcome, 
     WHERE action_id = ${action.id} AND status = ANY(${[...from]}::text[])`;
   if (updated.count === 0) return false;
   await tx`UPDATE actions SET status = ${outcome.status} WHERE id = ${action.id}`;
-  if (ok) {
-    for (const r of action.derived.recipients) {
-      await tx`INSERT INTO known_recipients (recipient, via) VALUES (${r}, 'approved_send') ON CONFLICT DO NOTHING`;
-    }
-  }
   await audit(tx, { actor: 'gate', event: `execution.${outcome.status}`, ref: action.id,
     payload: ok ? { external_ref: outcome.externalRef } : { reason: outcome.reason } });
   return true;
@@ -954,38 +895,30 @@ function clock(deps: GateDeps): Date {
 
 async function loadSession(tx: Tx, id: string): Promise<SessionRow | undefined> {
   const [s] = await tx<SessionRow[]>`
-    SELECT id, agent_id, domain, allowed_actions, expires_at, closed_at, revoked_at FROM sessions WHERE id = ${id}`;
+    SELECT id, agent_id, domain, expires_at, closed_at, revoked_at FROM sessions WHERE id = ${id}`;
   return s;
 }
 
-async function loadKnownRecipients(tx: Tx): Promise<Set<string>> {
-  const rows = await tx<{ recipient: string }[]>`SELECT recipient FROM known_recipients`;
-  return new Set(rows.map((r) => r.recipient));
-}
-
 function evalSession(s: SessionRow): EvalSession {
-  return { id: s.id, domain: s.domain, allowedActions: s.allowed_actions, expiresAt: s.expires_at, closedAt: s.closed_at,
-    revokedAt: s.revoked_at };
-}
-
-function maxTierOf(tiers: readonly Tier[]): Tier {
-  return tiers.reduce<Tier>((m, t) => (TIER_RANK[t] > TIER_RANK[m] ? t : m), 'R0');
-}
-
-/** Pending TTL (§9.5): an R2 reply lives until respond_by (48 h if none); R1 72 h; R3 24 h; R0-only 72 h. */
-export function pendingExpiry(tier: Tier, respondBy: Date | null, now: Date): Date {
-  const t = now.getTime();
-  const raw = tier === 'R3' ? t + 24 * H : tier === 'R2' ? (respondBy?.getTime() ?? t + 48 * H) : t + 72 * H;
-  return new Date(Math.max(raw, t + 10 * MIN));
+  return { id: s.id, expiresAt: s.expires_at, closedAt: s.closed_at, revokedAt: s.revoked_at };
 }
 
 /**
- * Approval expiry (§9.5): R1 72 h, R2 24 h, R3 1 h, R0-only 24 h; a reply bound to respond_by expires at
- * min(decided + 24 h, respond_by − 1 h), at least 10 min from now, or the approval is refused (null).
+ * Pending TTL (§9.5): a card lives until its case's respond_by, 48 h if none, at least 10 min. No tier floors
+ * (D-241, D-256).
  */
-export function approvalExpiry(tier: Tier, respondBy: Date | null, now: Date): Date | null {
+export function pendingExpiry(respondBy: Date | null, now: Date): Date {
   const t = now.getTime();
-  let exp = tier === 'R3' ? t + H : tier === 'R1' ? t + 72 * H : t + 24 * H;
-  if (tier === 'R2' && respondBy !== null) exp = Math.min(exp, respondBy.getTime() - H);
+  return new Date(Math.max(respondBy?.getTime() ?? t + 48 * H, t + 10 * MIN));
+}
+
+/**
+ * Approval expiry (§9.5): decided + 24 h, or respond_by − 1 h when the case has an earlier one; at least 10 min from
+ * now, or the approval is refused (null). No tier floors (D-241, D-256).
+ */
+export function approvalExpiry(respondBy: Date | null, now: Date): Date | null {
+  const t = now.getTime();
+  let exp = t + 24 * H;
+  if (respondBy !== null) exp = Math.min(exp, respondBy.getTime() - H);
   return exp - t < 10 * MIN ? null : new Date(exp);
 }

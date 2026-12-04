@@ -1,7 +1,7 @@
 // Read-only memory tools served by the gate to harness sessions (`memory_search`, `memory_get`; ORGANIZATION.md
-// §4.2 Project Lead row; MEMORY.md §8.6). M2: full-text search over the session domain's events and current claims,
-// ranked by `ts_rank × status boost × recency decay` (§8.6 MVP step 3), top 10. Under D-113 the domain filter is
-// about relevance, not confidentiality. Nothing here writes.
+// §4.2 Project Lead row; MEMORY.md §8.6). Full-text search over every event and current claim, ranked by
+// `ts_rank × status boost × recency decay` (§8.6 MVP step 3), top 10. Every agent reads all memory (D-240): the
+// domain filter is gone (D-256); a scope boost in the ranking comes later (ROADMAP §16 step 7). Nothing here writes.
 
 import type { Db } from '../core/db.js';
 
@@ -22,7 +22,6 @@ export interface MemoryHit {
 
 export interface MemoryEvent extends MemoryHit {
   direction: string;
-  integrity: string;
   permalink: string | null;
   text: string;
 }
@@ -56,7 +55,7 @@ const EVENT_BOOST = 0.9;
  * half-life recency decay (none for decisions, preferences and directives). AND semantics missed relevant messages
  * in S05: agents write several-word queries, and one absent word dropped the hit.
  */
-export async function memorySearch(sql: Db, scope: { domain: string }, query: string, limit = MEMORY_SEARCH_MAX): Promise<MemoryHit[]> {
+export async function memorySearch(sql: Db, query: string, limit = MEMORY_SEARCH_MAX): Promise<MemoryHit[]> {
   const q = query.trim();
   if (q.length === 0 || q.length > 500) throw new RangeError('query must be 1–500 characters');
   const n = Math.max(1, Math.min(MEMORY_SEARCH_MAX, Math.floor(limit)));
@@ -69,7 +68,7 @@ export async function memorySearch(sql: Db, scope: { domain: string }, query: st
              ts_rank(e.tsv, q.tq) * ${EVENT_BOOST}
                * power(0.5, greatest(extract(epoch FROM now() - e.occurred_at), 0) / (30 * 86400.0)) AS score
       FROM events e LEFT JOIN entities a ON a.id = e.author_id, q
-      WHERE e.domain = ${scope.domain} AND e.erased_at IS NULL AND e.tsv @@ q.tq
+      WHERE e.erased_at IS NULL AND e.tsv @@ q.tq
       UNION ALL
       SELECT 'claim', c.id, lower(c.recorded), 'memory', NULL, c.author, left(c.text, ${SNIPPET_CHARS}), c.kind, c.status,
              c.origin,
@@ -78,7 +77,7 @@ export async function memorySearch(sql: Db, scope: { domain: string }, query: st
                * CASE WHEN c.kind IN ('decision', 'preference', 'directive') THEN 1.0
                       ELSE power(0.5, greatest(extract(epoch FROM now() - lower(c.recorded)), 0) / (30 * 86400.0)) END
       FROM claims c, q
-      WHERE c.domain = ${scope.domain} AND upper_inf(c.recorded)
+      WHERE upper_inf(c.recorded)
         AND c.status IN ('observed', 'inferred', 'proposed', 'confirmed') AND c.tsv @@ q.tq
     )
     SELECT type, id::text, to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS occurred_at, source, thread_key,
@@ -88,26 +87,26 @@ export async function memorySearch(sql: Db, scope: { domain: string }, query: st
     ? { ...h, kind: kind ?? '', status: status ?? '', origin: origin ?? '' } : h));
 }
 
-/** One event by id, in the session's domain; null when absent, erased or out of scope. */
-export async function memoryGet(sql: Db, scope: { domain: string }, id: string): Promise<MemoryEvent | null> {
+/** One event by id; null when absent or erased. */
+export async function memoryGet(sql: Db, id: string): Promise<MemoryEvent | null> {
   if (!UUID_RE.test(id)) return null;
   const [row] = await sql<MemoryEvent[]>`
     SELECT 'event' AS type, e.id::text, to_char(e.occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS occurred_at,
            e.source_id AS source, e.thread_key, a.name AS author, left(coalesce(e.text, ''), ${SNIPPET_CHARS}) AS snippet,
-           e.direction, e.integrity, e.permalink, left(coalesce(e.text, ''), ${TEXT_MAX_CHARS}) AS text
+           e.direction, e.permalink, left(coalesce(e.text, ''), ${TEXT_MAX_CHARS}) AS text
     FROM events e LEFT JOIN entities a ON a.id = e.author_id
-    WHERE e.id = ${id} AND e.domain = ${scope.domain} AND e.erased_at IS NULL`;
+    WHERE e.id = ${id} AND e.erased_at IS NULL`;
   return row ?? null;
 }
 
 /** One claim by id, with its evidence (any version of the lineage, so a superseded citation still resolves). */
-export async function memoryGetClaim(sql: Db, scope: { domain: string }, id: string): Promise<MemoryClaim | null> {
+export async function memoryGetClaim(sql: Db, id: string): Promise<MemoryClaim | null> {
   if (!UUID_RE.test(id)) return null;
   const [c] = await sql<Omit<MemoryClaim, 'evidence' | 'type'>[]>`
     SELECT id::text, kind, status, origin, clean_chain, text, author, attrs,
            to_char(lower(recorded) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS recorded_at,
            to_char(lower(valid) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS valid_from
-    FROM claims WHERE id = ${id} AND domain = ${scope.domain}`;
+    FROM claims WHERE id = ${id}`;
   if (!c) return null;
   const evidence = await sql<MemoryClaim['evidence']>`
     SELECT event_id::text, message_id::text, doc_path, quote, origin FROM claim_evidence WHERE claim_id = ${id}`;

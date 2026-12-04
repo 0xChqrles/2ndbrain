@@ -30,15 +30,13 @@ const at = (ms: number) => new Date(T0.getTime() + ms);
 
 let now = T0;
 
-// An R1 action with no recipient, so bundles can mix tiers without the new-recipient floor.
+// An action with no recipient, so bundles mix a send with something that isn't one.
 const Note = z.strictObject({ n: z.number().int() });
 const note: ActionSpec<z.infer<typeof Note>> = {
   type: 'test.note',
   version: 1,
-  tier: 'R1',
   schema: Note,
-  determining: { n: 'determined' },
-  derive: () => ({ recipients: [], newRecipient: false, urls: [], mentions: [] }),
+  derive: () => ({ recipients: [], urls: [], mentions: [] }),
   render: (p) => [`note ${p.n}`],
   async execute(p) {
     return { externalRef: `note:${p.n}`, result: null };
@@ -49,7 +47,6 @@ const deps: GateDeps = {
   registry: m0Registry().register(note),
   timeZone: 'Europe/Paris',
   now: () => now,
-  roleActions: { cos: ['chat.send', 'commitment.record', 'test.note'] },
 };
 
 const send = (text: string, thread = 'sim:general:1') => ({ type: 'chat.send', params: { channel: 'general', thread_key: thread, text } });
@@ -61,7 +58,6 @@ describe.skipIf(!TEST_DB_URL)('approval lifecycle (live database)', () => {
   beforeAll(async () => {
     db = await freshDb();
     await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('cos', 'cos', 'step', '{}', ${'0'.repeat(64)})`;
-    await db.sql`INSERT INTO known_recipients (recipient, via) VALUES ('chat:general', 'seed')`;
   });
   afterAll(async () => {
     const [r] = await db.sql<{ broken: string | null }[]>`SELECT audit_verify()::text AS broken`;
@@ -86,8 +82,8 @@ describe.skipIf(!TEST_DB_URL)('approval lifecycle (live database)', () => {
     if (opts.askAt) {
       const [e] = await db.sql<{ id: string }[]>`
         INSERT INTO events (source_id, domain, direction, object_key, object_version, occurred_at, thread_key, content_hash,
-                            origin, integrity)
-        VALUES ('sim', 'synthetic', 'in', ${`${thread}:ask`}, 1, ${opts.askAt}, ${thread}, '\\x00', 'external', 'untrusted')
+                            origin)
+        VALUES ('sim', 'synthetic', 'in', ${`${thread}:ask`}, 1, ${opts.askAt}, ${thread}, '\\x00', 'external')
         RETURNING id`;
       eventId = e?.id ?? null;
     }

@@ -1,7 +1,7 @@
 // normalizeTelegram: raw_inbound payload → NormalizedTelegramEvent (ARCHITECTURE.md §7.1 normalize, §7.3; D-127).
 //
 // Pure and deterministic, like normalizeSlack: same row, same output; no I/O, no clock, no model. Orch calls it and
-// writes `events`. It returns no origin, integrity or domain (D-65): orch derives those from the sources row and the
+// writes `events`. It returns no origin or domain (D-65): orch derives those from the sources row and the
 // provider-set fields used here (`out`, `fromId`, `mentioned`, `fwdFrom`, `media`), never from message text.
 // Forwards and files are surfaced so orch can badge them `forwarded` / `attachment` and keep them untrusted (D-66).
 

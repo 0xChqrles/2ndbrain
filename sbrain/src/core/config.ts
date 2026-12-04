@@ -1,5 +1,5 @@
 // Config loader (stub). The real loader reads /etc/sbrain/instance.yaml and the deploy-owned system repo
-// (agents, policy, floors, models, routing, modes, notify; ROADMAP.md §15.3 item 2). Until a YAML parser is
+// (agents, models, routing, modes, notify; ROADMAP.md §15.3 item 2). Until a YAML parser is
 // chosen, the instance identity comes from the environment and secrets from systemd credentials.
 
 import { readFile } from 'node:fs/promises';

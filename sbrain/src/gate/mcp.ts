@@ -5,9 +5,11 @@
 //   POST /mcp   initialize · notifications/initialized · ping · tools/list · tools/call
 //   GET  /mcp   405 (no server-initiated stream)
 //
-// Tools (snake_case, D-73): `consult_reply` (consult callees only; an evaluated R0 action), `memory_search` and
-// `memory_get` (read-only), `memory_propose` (sessions holding `memory.propose`: the owner's own Lead sessions, M2;
-// it writes `proposed` / `inferred` claims only, origin computed by the gate). Logs carry ids, methods and outcomes only, never arguments or results (§13.1).
+// Tools (snake_case, D-73), listed to every session (no capability set, ARCHITECTURE §6: every agent may call every
+// tool; D-256): `consult_reply` (meaningful for a consult callee only: any other session gets `no_consult_for_session`;
+// an evaluated internal action), `memory_search` and `memory_get` (read-only), `memory_propose` (writes `proposed` /
+// `inferred` claims only, origin computed by the gate). No per-session call cap. Logs carry ids, methods and outcomes
+// only, never arguments or results (§13.1).
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { z } from 'zod';
@@ -42,23 +44,18 @@ export interface McpDeps {
   /** Called after a reply commits (orch enqueues `cos.case`; a late reply bumps the case revision, §6.4). */
   onConsultReply?: (e: ConsultReplied) => void | Promise<void>;
   maxBodyBytes?: number;
-  /** Per-session ceiling on tool calls (§9.10 per-session gate rate limits) [ASSUMPTION: 200]. */
-  maxCallsPerSession?: number;
 }
 
 interface McpSession {
   id: string;
   agentId: string;
   domain: string;
-  allowedActions: readonly string[];
 }
 
 interface ToolDef {
   name: McpToolName;
   description: string;
   inputSchema: Record<string, unknown>;
-  /** The action the session must hold for the tool to be listed and callable; null = any harness session. */
-  action: string | null;
 }
 
 const MemorySearchArgs = z.strictObject({
@@ -75,7 +72,6 @@ function jsonSchema(schema: z.ZodType): Record<string, unknown> {
 const TOOL_DEFS: readonly ToolDef[] = [
   {
     name: 'consult_reply',
-    action: 'consult.reply',
     description: [
       'Submit your answer to the consult you were asked. Call it exactly once, when you are done reading.',
       'citations: at least one; {kind:"code", id:"path/to/file.ts:12-40"} for code (path relative to the repo root,',
@@ -86,7 +82,6 @@ const TOOL_DEFS: readonly ToolDef[] = [
   },
   {
     name: 'memory_search',
-    action: null,
     description: [
       `Full-text search over recorded messages (type "event") and memory claims (type "claim": a belief with kind,`,
       `status and origin). Returns up to ${MEMORY_SEARCH_MAX} hits (type, id, time, source, author, snippet), best first.`,
@@ -96,13 +91,11 @@ const TOOL_DEFS: readonly ToolDef[] = [
   },
   {
     name: 'memory_get',
-    action: null,
     description: 'Fetch one recorded message (event) or claim, with its evidence, by the id memory_search returned. Read-only.',
     inputSchema: jsonSchema(MemoryGetArgs),
   },
   {
     name: 'memory_propose',
-    action: 'memory.propose',
     description: [
       'Propose a claim for the owner to confirm later: a decision, preference, assumption, open question, risk,',
       'fact or correction that came up in this conversation. It is stored as proposed (never confirmed by you);',
@@ -152,8 +145,6 @@ function toolText(payload: unknown, isError = false): { content: { type: 'text';
 
 export function createMcpServer(deps: McpDeps): Server {
   const maxBody = deps.maxBodyBytes ?? 256 * 1024;
-  const maxCalls = deps.maxCallsPerSession ?? 200;
-  const calls = new Map<string, number>();
   const log = deps.log;
 
   const server = createServer((req, res) => {
@@ -215,13 +206,9 @@ export function createMcpServer(deps: McpDeps): Server {
     if (!m?.[1]) return null;
     const id = await sessionByToken(deps.sql, deps.gate, m[1]);
     if (!id) return null;
-    const [row] = await deps.sql<{ agent_id: string; domain: string; allowed_actions: string[] }[]>`
-      SELECT agent_id, domain, allowed_actions FROM sessions WHERE id = ${id}`;
-    return row ? { id, agentId: row.agent_id, domain: row.domain, allowedActions: row.allowed_actions } : null;
-  }
-
-  function toolsFor(session: McpSession): ToolDef[] {
-    return TOOL_DEFS.filter((t) => t.action === null || session.allowedActions.includes(t.action));
+    const [row] = await deps.sql<{ agent_id: string; domain: string }[]>`
+      SELECT agent_id, domain FROM sessions WHERE id = ${id}`;
+    return row ? { id, agentId: row.agent_id, domain: row.domain } : null;
   }
 
   async function dispatch(session: McpSession, message: unknown): Promise<JsonRpcResponse | null> {
@@ -247,7 +234,7 @@ export function createMcpServer(deps: McpDeps): Server {
       case 'ping':
         return rpcResult(id, {});
       case 'tools/list':
-        return rpcResult(id, { tools: toolsFor(session).map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
+        return rpcResult(id, { tools: TOOL_DEFS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
       case 'tools/call':
         return callTool(session, id, params);
       default:
@@ -258,17 +245,10 @@ export function createMcpServer(deps: McpDeps): Server {
   async function callTool(session: McpSession, id: JsonRpcId, params: unknown): Promise<JsonRpcResponse> {
     const p = z.object({ name: z.string(), arguments: z.record(z.string(), z.unknown()).optional() }).safeParse(params);
     if (!p.success) return rpcError(id, INVALID_PARAMS, 'invalid params');
-    const tool = toolsFor(session).find((t) => t.name === p.data.name);
+    const tool = TOOL_DEFS.find((t) => t.name === p.data.name);
     if (!tool) return rpcError(id, INVALID_PARAMS, `unknown tool: ${p.data.name.slice(0, 64)}`);
-    const n = (calls.get(session.id) ?? 0) + 1;
-    if (calls.size > 10_000) calls.clear();
-    calls.set(session.id, n);
     const outcome = (ok: boolean, detail = ''): void =>
       log?.info('mcp_tool', { session: session.id, tool: tool.name, ok, detail: detail.slice(0, 64) });
-    if (n > maxCalls) {
-      outcome(false, 'rate_limited');
-      return rpcResult(id, toolText({ ok: false, error: 'rate_limited' }, true));
-    }
     const args = p.data.arguments ?? {};
 
     if (tool.name === 'consult_reply') {
@@ -294,7 +274,7 @@ export function createMcpServer(deps: McpDeps): Server {
     if (tool.name === 'memory_search') {
       const a = MemorySearchArgs.safeParse(args);
       if (!a.success) return rpcResult(id, toolText({ ok: false, error: 'invalid_arguments' }, true));
-      const hits = await memorySearch(deps.sql, session, a.data.query, a.data.limit);
+      const hits = await memorySearch(deps.sql, a.data.query, a.data.limit);
       outcome(true, `hits=${hits.length}`);
       return rpcResult(id, toolText({ ok: true, hits }));
     }
@@ -305,8 +285,8 @@ export function createMcpServer(deps: McpDeps): Server {
     }
     const a = MemoryGetArgs.safeParse(args);
     if (!a.success) return rpcResult(id, toolText({ ok: false, error: 'invalid_arguments' }, true));
-    const event = await memoryGet(deps.sql, session, a.data.id);
-    const claim = event === null ? await memoryGetClaim(deps.sql, session, a.data.id) : null;
+    const event = await memoryGet(deps.sql, a.data.id);
+    const claim = event === null ? await memoryGetClaim(deps.sql, a.data.id) : null;
     const found = event ?? claim;
     outcome(found !== null, found === null ? 'not_found' : '');
     return rpcResult(id, toolText(found === null ? { ok: false, error: 'not_found' }

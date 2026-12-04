@@ -262,7 +262,7 @@ export async function collectTrace(db: Db, root: { kind: TraceRootKind; id: stri
 
   const eventRows = await db<EventRow[]>`
     SELECT id::text, raw_id::text, source_id, domain, direction, object_key, object_version, occurred_at, thread_key,
-           author_id::text, project_id::text, text, origin, integrity, route_method, permalink, erased_at
+           author_id::text, project_id::text, text, origin, route_method, permalink, erased_at
     FROM events WHERE id = ANY(${[...events]}::uuid[])`;
   for (const e of eventRows) {
     if (e.raw_id) raws.add(e.raw_id);
@@ -276,7 +276,7 @@ export async function collectTrace(db: Db, root: { kind: TraceRootKind; id: stri
     sessions.add(p.session_id);
   }
   const sessionRows = await db<SessionRow[]>`
-    SELECT id::text, tree_id::text, parent_id::text, agent_id, domain, depth, case_id::text, origin_channel, allowed_actions,
+    SELECT id::text, tree_id::text, parent_id::text, agent_id, domain, depth, case_id::text, origin_channel,
            budget_tokens::text, priority, expires_at, closed_at, revoked_at,
            (floor(extract(epoch FROM closed_at) * 1000000))::int8::text AS closed_us, (floor(extract(epoch FROM revoked_at) * 1000000))::int8::text AS revoked_us
     FROM sessions
@@ -329,8 +329,8 @@ export async function collectTrace(db: Db, root: { kind: TraceRootKind; id: stri
            card_text, respond_by, status, supersedes::text, expires_at, decided_at, created_at
     FROM proposals WHERE id = ANY(${proposalIds}::uuid[])`;
   const actionRows = await db<ActionRow[]>`
-    SELECT id::text, proposal_id::text, session_id::text, type, type_version, tier, params, derived, seq, action_hash,
-           decision, decision_trace, status, policy_rev
+    SELECT id::text, proposal_id::text, session_id::text, type, type_version, params, derived, seq, action_hash,
+           decision, decision_trace, status
     FROM actions
     WHERE proposal_id = ANY(${proposalIds}::uuid[]) OR (proposal_id IS NULL AND session_id = ANY(${sessionIds}::uuid[]))`;
   const actionIds = actionRows.map((a) => a.id);
@@ -394,12 +394,12 @@ export async function collectTrace(db: Db, root: { kind: TraceRootKind; id: stri
     const role = e.id === root.id ? 'root' : sourceOf.has(e.id) ? 'case_source' : seedEvents.has(e.id) ? 'root' : 'thread';
     push(at(e.id, null), 'event', e.id,
       `${e.id} ${e.direction} ${e.source_id} by ${name(e.author_id) ?? '-'}${e.project_id ? ` [${name(e.project_id)}]` : ''}`
-        + ` ${e.integrity}${role === 'thread' ? ' (thread context)' : ''}: ${e.erased_at ? '(erased)' : q(e.text)}`
+        + ` ${e.origin}${role === 'thread' ? ' (thread context)' : ''}: ${e.erased_at ? '(erased)' : q(e.text)}`
         + ` · occurred ${iso(e.occurred_at)}`,
       { role, raw_id: e.raw_id, source_id: e.source_id, domain: e.domain, direction: e.direction, object_key: e.object_key,
         object_version: e.object_version, occurred_at: iso(e.occurred_at), thread_key: e.thread_key, author_id: e.author_id,
         author: name(e.author_id), project_id: e.project_id, project: name(e.project_id), origin: e.origin,
-        integrity: e.integrity, route_method: e.route_method, permalink: e.permalink,
+        route_method: e.route_method, permalink: e.permalink,
         text: e.erased_at ? null : e.text, erased_at: iso(e.erased_at) });
   }
   for (const s of stageRows) {
@@ -436,9 +436,9 @@ export async function collectTrace(db: Db, root: { kind: TraceRootKind; id: stri
     push(at(s.id, null), 'session', s.id,
       `${s.id} ${s.agent_id} via ${s.origin_channel} priority=${s.priority} budget=${fmtInt(Number(s.budget_tokens))}`
         + `${s.depth > 0 ? ` depth=${s.depth}` : ''}${s.parent_id ? ` parent=${short(s.parent_id)} (${agentOf.get(s.parent_id) ?? '?'})` : ''}`
-        + ` actions=[${s.allowed_actions.join(',')}] ${end}${caseTag(s.case_id)}`,
+        + ` ${end}${caseTag(s.case_id)}`,
       { agent: s.agent_id, tree_id: s.tree_id, parent_id: s.parent_id, domain: s.domain, depth: s.depth, case_id: s.case_id,
-        origin_channel: s.origin_channel, allowed_actions: s.allowed_actions, budget_tokens: Number(s.budget_tokens),
+        origin_channel: s.origin_channel, budget_tokens: Number(s.budget_tokens),
         priority: s.priority, expires_at: iso(s.expires_at), closed_at: iso(s.closed_at), revoked_at: iso(s.revoked_at) });
   }
   for (const r of runRows) {
@@ -488,11 +488,11 @@ export async function collectTrace(db: Db, root: { kind: TraceRootKind; id: stri
   for (const a of actionRows) {
     const text = typeof a.params['text'] === 'string' ? ` text=${q(a.params['text'])}` : '';
     push(at(a.id, null), 'action', a.id,
-      `#${a.seq} ${a.type} v${a.type_version} ${a.tier} ${a.decision} (now ${a.status})${a.proposal_id ? '' : ' internal'}`
+      `#${a.seq} ${a.type} v${a.type_version} ${a.decision} (now ${a.status})${a.proposal_id ? '' : ' internal'}`
         + ` policy[${policySummary(a.decision_trace)}]${text}`,
-      { proposal_id: a.proposal_id, session_id: a.session_id, seq: a.seq, type: a.type, type_version: a.type_version, tier: a.tier,
+      { proposal_id: a.proposal_id, session_id: a.session_id, seq: a.seq, type: a.type, type_version: a.type_version,
         params: a.params, derived: a.derived, action_hash: a.action_hash.toString('hex'), decision: a.decision,
-        decision_trace: a.decision_trace, status: a.status, policy_rev: a.policy_rev });
+        decision_trace: a.decision_trace, status: a.status });
   }
   for (const nt of notificationRows) {
     push(num(nt.us), 'notification', nt.id,
@@ -793,7 +793,7 @@ interface CaseRow {
 interface EventRow {
   id: string; raw_id: string | null; source_id: string; domain: string; direction: string; object_key: string;
   object_version: number; occurred_at: Date; thread_key: string | null; author_id: string | null; project_id: string | null;
-  text: string | null; origin: string; integrity: string; route_method: string | null; permalink: string | null;
+  text: string | null; origin: string; route_method: string | null; permalink: string | null;
   erased_at: Date | null;
 }
 interface RawRow { id: string; source_id: string; account: string; external_id: string; received_at: Date; us: string; files: number }
@@ -803,7 +803,7 @@ interface JobRow {
 }
 interface SessionRow {
   id: string; tree_id: string; parent_id: string | null; agent_id: string; domain: string; depth: number;
-  case_id: string | null; origin_channel: string; allowed_actions: string[]; budget_tokens: string; priority: string;
+  case_id: string | null; origin_channel: string; budget_tokens: string; priority: string;
   expires_at: Date; closed_at: Date | null; revoked_at: Date | null; closed_us: string | null; revoked_us: string | null;
 }
 interface RunRow {
@@ -826,9 +826,9 @@ interface ProposalRow {
   supersedes: string | null; expires_at: Date; decided_at: Date | null; created_at: Date;
 }
 interface ActionRow {
-  id: string; proposal_id: string | null; session_id: string; type: string; type_version: number; tier: string;
+  id: string; proposal_id: string | null; session_id: string; type: string; type_version: number;
   params: JsonObject; derived: JsonObject; seq: number; action_hash: Buffer; decision: string; decision_trace: JsonValue;
-  status: string; policy_rev: string;
+  status: string;
 }
 interface NotificationRow {
   id: string; proposal_id: string | null; kind: string; tier: string; suggested_tier: string | null; delivery: string;

@@ -30,6 +30,49 @@ describe.skipIf(!TEST_DB_URL)('migrate (live database)', () => {
     expect(String(v?.['id'])).toMatch(/^[0-9a-f-]{36}$/);
   });
 
+  it('0014 (gate v2, D-256) migrates live rows: step-up decisions, capabilities, labels, known recipients, the lock row', async () => {
+    const old = await freshDb({ migrate: false });
+    const dir = mkdtempSync(join(tmpdir(), 'sbrain-migrations-0013-'));
+    try {
+      for (const f of all.filter((f) => f < '0014')) cpSync(join(MIGRATIONS_DIR, f), join(dir, f));
+      await migrate(old.sql, dir);
+      const sql = old.sql;
+      await sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('cos', 'cos', 'step', '{}', ${'0'.repeat(64)})`;
+      const [s] = await sql<{ id: string }[]>`
+        INSERT INTO sessions (tree_id, agent_id, domain, origin_channel, allowed_actions, token_hash, budget_tokens, expires_at, integrity)
+        VALUES (uuidv7(), 'cos', 'synthetic', 'event', '{chat.send}', ${Buffer.alloc(32, 1)}, 1, now() + interval '1 hour', 'owner')
+        RETURNING id`;
+      await sql`
+        INSERT INTO actions (session_id, type, type_version, tier, params, derived, domain, policy_rev, seq, action_hash, decision,
+                             decision_trace, status)
+        VALUES (${s?.id ?? null}, 'chat.send', 1, 'R2', '{}', '{}', 'synthetic', 'x', 0, ${Buffer.alloc(32, 2)}, 'needs_step_up', '[]', 'denied')`;
+      await sql`INSERT INTO known_recipients (recipient, via) VALUES ('chat:general', 'seed')`;
+      await sql`
+        INSERT INTO events (source_id, domain, direction, object_key, object_version, occurred_at, content_hash, origin, integrity)
+        VALUES ('sim', 'synthetic', 'in', 'k1', 1, now(), '\\x00', 'external', 'untrusted')`;
+      expect(await sql`SELECT 1 FROM system_flags WHERE key = 'telegram_lock'`).toHaveLength(1);
+
+      expect(await migrate(sql)).toEqual(all.filter((f) => f >= '0014'));
+      expect(await sql`SELECT decision FROM actions`).toEqual([{ decision: 'needs_approval' }]);
+      await expect(sql`UPDATE actions SET decision = 'needs_step_up'`).rejects.toMatchObject({ code: '23514' });
+      const cols = await sql<{ t: string; c: string }[]>`
+        SELECT table_name AS t, column_name AS c FROM information_schema.columns
+        WHERE (table_name, column_name) IN (('sessions', 'allowed_actions'), ('sessions', 'integrity'), ('events', 'integrity'),
+                                            ('actions', 'tier'), ('actions', 'policy_rev'))`;
+      expect(cols).toEqual([]);
+      expect(await sql`SELECT 1 FROM pg_tables WHERE tablename = 'known_recipients'`).toHaveLength(0);
+      expect(await sql`SELECT 1 FROM system_flags WHERE key = 'telegram_lock'`).toHaveLength(0);
+      // claim_insert no longer reads a session label: an agent claim without evidence is `agent` and clean.
+      const [n] = await sql<{ id: string }[]>`SELECT claim_insert('gate:agent', ${sql.json({ session_id: s?.id ?? null, author: 'cos',
+        kind: 'fact', status: 'proposed', text: 'x', domain: 'synthetic' })}) AS id`;
+      const [c] = await sql<{ origin: string; clean_chain: boolean }[]>`SELECT origin, clean_chain FROM claims WHERE id = ${n?.id ?? null}`;
+      expect(c).toEqual({ origin: 'agent', clean_chain: true });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      await old.drop();
+    }
+  });
+
   it('refuses an applied migration whose text changed', async () => {
     cpSync(MIGRATIONS_DIR, tmp, { recursive: true });
     appendFileSync(join(tmp, '0001_extensions.sql'), '\n-- edited\n');

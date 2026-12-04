@@ -279,7 +279,6 @@ interface Drill {
 async function setUp(): Promise<Drill> {
   const db = await freshDb();
   await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('cos', 'cos', 'step', '{}', ${'0'.repeat(64)})`;
-  await db.sql`INSERT INTO known_recipients (recipient, via) VALUES ('chat:general', 'seed')`;
   const target = new URL(db.url);
   const link = new DbLink(target.hostname, Number(target.port || 5432));
   await link.start();

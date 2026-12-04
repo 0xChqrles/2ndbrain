@@ -53,7 +53,7 @@ class FakeGitHub implements GitHubClient {
 const params = (over: Partial<Record<string, unknown>> = {}) => GithubIssueCreateParams.parse({
   repo: REPO, title: 'Scheduler strategy X', body: 'Feasible, about 1d.\nSee ADR-002.', ...over,
 });
-const derive = { domain: 'personal', knownRecipients: new Set<string>() };
+const derive = { domain: 'personal' };
 
 describe('github.issue.create spec', () => {
   const fake = new FakeGitHub();
@@ -70,7 +70,7 @@ describe('github.issue.create spec', () => {
 
   it('derives the recipient from the repo (case-insensitive) and renders the full text', () => {
     const d = spec.derive(params({ repo: 'Example-Org/Sandbox', body: 'see https://example.org/x @sam' }), derive);
-    expect(d).toEqual({ recipients: ['github:example-org/sandbox'], newRecipient: true, urls: ['https://example.org/x'], mentions: ['@sam'] });
+    expect(d).toEqual({ recipients: ['github:example-org/sandbox'], urls: ['https://example.org/x'], mentions: ['@sam'] });
     expect(spec.render(params({ labels: ['bug'] }), d, { timeZone: 'UTC' })).toEqual([
       'Create GitHub issue in example-org/sandbox with labels bug:',
       '   Title: Scheduler strategy X',
@@ -78,10 +78,10 @@ describe('github.issue.create spec', () => {
     ]);
   });
 
-  it('is denied wherever no executor is configured, and synthetic only reaches listed repos', () => {
+  it('is unavailable wherever no executor is configured; a real domain reaches any repo, synthetic only listed ones', () => {
     const p = params();
     const d = spec.derive(p, derive);
-    const deny = (s: typeof spec, domain: string, pp = p) => s.hardDeny?.(pp, d, { domain, knownRecipients: new Set() }) ?? null;
+    const deny = (s: typeof spec, domain: string, pp = p) => s.unavailable?.(pp, d, { domain }) ?? null;
     expect(deny(githubIssueCreate(null), 'personal')).toBe('no_executor_for_domain');
     expect(deny(githubIssueCreate(null), 'synthetic')).toBe('no_executor_for_domain');
     expect(deny(spec, 'work')).toBe('no_executor_for_domain');
@@ -90,6 +90,10 @@ describe('github.issue.create spec', () => {
     expect(deny(spec, 'synthetic', params({ repo: 'example-org/real' }))).toBe('repo_not_allowed_for_domain');
     const anySynth = githubIssueCreate({ client: fake, domains: { synthetic: { repos: 'any' } } });
     expect(deny(anySynth, 'synthetic')).toBe('synthetic_needs_repo_allowlist');
+    // No per-domain repo allowlist for a real domain any more (D-256): a list there is ignored.
+    const listed = githubIssueCreate({ client: fake, domains: { work: { repos: ['example-org/only'] }, personal: {} } });
+    expect(deny(listed, 'work', params({ repo: 'example-org/other' }))).toBeNull();
+    expect(deny(listed, 'personal')).toBeNull();
   });
 
   it('marks the body with the idempotency key', () => {
@@ -207,7 +211,6 @@ describe.skipIf(!TEST_DB_URL)('github.issue.create through the gateway (live dat
   beforeAll(async () => {
     db = await freshDb();
     await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('cos', 'cos', 'step', '{}', ${'0'.repeat(64)})`;
-    await db.sql`INSERT INTO known_recipients (recipient, via) VALUES ('github:example-org/sandbox', 'seed')`;
   });
   afterAll(async () => {
     const [r] = await db.sql<{ broken: string | null }[]>`SELECT audit_verify()::text AS broken`;
@@ -246,7 +249,6 @@ describe.skipIf(!TEST_DB_URL)('github.issue.create through the gateway (live dat
   });
 
   it('is denied in the synthetic domain when no executor covers it', async () => {
-    await db.sql`INSERT INTO known_recipients (recipient, via) VALUES ('github:example-org/sandbox', 'seed') ON CONFLICT DO NOTHING`;
     expect(await approvedIssue('synthetic')).toMatchObject({ ok: false, denied: [{ seq: 0, reason: 'no_executor_for_domain' }] });
   });
 

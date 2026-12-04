@@ -1,7 +1,7 @@
 // The web cockpit against a live database (M3, issue #44; D-200 to D-206). Zero-tolerance here: only a paired,
 // unrevoked device acts; every POST needs the device's form token and a same-origin Origin; an approval binds the
-// exact rendered hash the page showed and is single-use; a needs_step_up card is never approved from the web; agent and
-// sender text never becomes markup; pages carry the CSP and load no inline script.
+// exact rendered hash the page showed and is single-use (no step-up since D-256: every card is approvable here); agent
+// and sender text never becomes markup; pages carry the CSP and load no inline script.
 
 import { request } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -86,7 +86,6 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
   beforeAll(async () => {
     db = await freshDb();
     await seedWorld(db.sql, await loadWorld(DEFAULT_WORLD_DIR));
-    await db.sql`INSERT INTO known_recipients (recipient, via) VALUES ('chat:general', 'seed') ON CONFLICT DO NOTHING`;
     server = createWebServer({ sql: db.sql, gate, now: () => now, haltSentinel: sentinel, killAll: () => 0, pushPublicKey: 'BKEY' });
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
     port = (server.address() as AddressInfo).port;
@@ -165,7 +164,7 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
     expect(r.status).toBe(303);
     expect(r.headers['location']).toBe('/controls?n=focus_on');
     expect(await effectiveMode(db.sql, await loadAttention(db.sql, 'Europe/Paris'), now)).toMatchObject({ mode: 'deep', source: 'setting' });
-    expect((await db.sql`SELECT 1 FROM audit_log WHERE actor = 'owner:web' AND event = 'owner_settings.tighten'`).length).toBe(1);
+    expect((await db.sql`SELECT 1 FROM audit_log WHERE actor = 'owner:web' AND event = 'owner_settings.set'`).length).toBe(1);
     expect((await call('POST', '/controls/focus', { form: { focus: 'off', _csrf: csrf } })).headers['location']).toBe('/controls?n=focus_off');
     // A revoked device is out at once, on every page.
     await revokeDevice(db.sql, (await db.sql<{ id: string }[]>`SELECT id FROM web_devices WHERE name = 'tablet'`)[0]!.id, now);
@@ -194,7 +193,7 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
     expect((await call('GET', `/card/${id}?n=approved`)).body).toMatch(/Approved\.[\s\S]*approved via web/);
   });
 
-  it('reject and not needed check the hash too; a needs_step_up card has no Approve and is refused by the gate', async () => {
+  it('reject and not needed check the hash too; a card to a new recipient is approvable here like any other (D-256)', async () => {
     const id = await newCard('Sure.');
     const card = await getCard(db.sql, gate, id);
     expect((await call('POST', `/card/${id}/decide`, { form: { action: 'reject', hash: 'a'.repeat(64), _csrf: csrf } })).headers['location'])
@@ -204,15 +203,15 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
       .toBe(`/card/${id}?n=not_needed`);
     expect(await status(id)).toBe('rejected');
 
-    const step = await newCard('hello there', 'random', 'Write to a new channel'); // a new recipient: needs_step_up
-    const sc = await getCard(db.sql, gate, step);
-    const html = (await call('GET', `/card/${step}`)).body;
-    expect(html).toMatch(/needs the CLI/);
-    expect(html).not.toMatch(/value="approve"/);
-    const r = await call('POST', `/card/${step}/decide`, { form: { action: 'approve', hash: sc!.renderedHash, _csrf: csrf } });
-    expect(r.headers['location']).toBe(`/card/${step}?n=needs_strong_confirmation`);
-    expect(await status(step)).toBe('pending');
-    expect(await db.sql`SELECT 1 FROM approvals WHERE proposal_id = ${step}`).toHaveLength(0);
+    const fresh = await newCard('hello there', 'random', 'Write to a new channel'); // a recipient never addressed before
+    const fc = await getCard(db.sql, gate, fresh);
+    const html = (await call('GET', `/card/${fresh}`)).body;
+    expect(html).not.toMatch(/needs the CLI/);
+    expect(html).toMatch(/value="approve"/);
+    const r = await call('POST', `/card/${fresh}/decide`, { form: { action: 'approve', hash: fc!.renderedHash, _csrf: csrf } });
+    expect(r.headers['location']).toBe(`/card/${fresh}?n=approved`);
+    expect(await status(fresh)).toBe('approved');
+    expect(await db.sql`SELECT channel FROM approvals WHERE proposal_id = ${fresh}`).toEqual([{ channel: 'web' }]);
   });
 
   it('card and thread text is escaped so it shows as written; Lead markdown keeps its subset; links are links', async () => {

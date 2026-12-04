@@ -48,9 +48,9 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
     for (const [i, text] of ['Can the scheduler do weighted fair queuing?', 'Lunch on Friday', 'Re: scheduler strategy rewrite'].entries()) {
       await db.sql`
         INSERT INTO events (source_id, domain, direction, object_key, object_version, occurred_at, thread_key, author_id,
-                            text, content_hash, origin, integrity)
+                            text, content_hash, origin)
         VALUES ('sim', 'synthetic', 'in', ${`m${i}`}, 1, ${new Date(T0.getTime() - (3 - i) * 3_600_000)}, 'sim:runtime:1',
-                ${ent?.id ?? null}, ${text}, ${sha256(text)}, 'external', 'untrusted')`;
+                ${ent?.id ?? null}, ${text}, ${sha256(text)}, 'external')`;
     }
     server = createMcpServer({ sql: db.sql, gate: deps, onConsultReply: (e) => void replied.push(e) });
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
@@ -113,7 +113,7 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
       { kind: 'consult.request', status: 'answered', from_agent: 'cos', to_agent: 'pl:runtime', depth: 1, hop_path: ['cos', 'pl:runtime'] },
       { kind: 'consult.reply', status: 'open', from_agent: 'pl:runtime', to_agent: 'cos', depth: 1, hop_path: ['cos', 'pl:runtime'] },
     ]);
-    // Both writes are evaluated R0 actions with a builtin execution.
+    // Both writes are evaluated internal actions with a builtin execution.
     const acts = await db.sql<{ type: string; decision: string; status: string; ex: string }[]>`
       SELECT a.type, a.decision, a.status, e.authorization_kind AS ex FROM actions a JOIN executions e ON e.action_id = a.id
       WHERE a.session_id IN (${c.sender.id}, ${c.callee.sessionId}) ORDER BY a.created_at, a.type DESC`;
@@ -139,17 +139,17 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
   });
 
   describe('MCP transport', () => {
-    it('lists consult_reply only for a consult callee', async () => {
+    it('lists every tool to every session (no capability set, D-256); consult_reply answers only a consult', async () => {
       const c = await consult('Which tools?');
       const init = await rpc(c.callee.token, 'initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 't', version: '0' } });
       expect(init.body?.['result']).toMatchObject({ protocolVersion: '2025-11-25', serverInfo: { name: 'sbrain' }, capabilities: { tools: {} } });
       const callee = await rpc(c.callee.token, 'tools/list');
-      expect((callee.body?.['result']?.tools as { name: string }[]).map((t) => t.name).sort())
-        .toEqual(MCP_TOOLS.filter((t) => t !== 'memory_propose').sort());
+      expect((callee.body?.['result']?.tools as { name: string }[]).map((t) => t.name).sort()).toEqual([...MCP_TOOLS].sort());
       const caller = await rpc(c.sender.token, 'tools/list');
-      expect((caller.body?.['result']?.tools as { name: string }[]).map((t) => t.name).sort()).toEqual(['memory_get', 'memory_search']);
-      const refused = await rpc(c.sender.token, 'tools/call', { name: 'consult_reply', arguments: goodReply });
-      expect(refused.body?.['error']?.code).toBe(-32602);
+      expect((caller.body?.['result']?.tools as { name: string }[]).map((t) => t.name).sort()).toEqual([...MCP_TOOLS].sort());
+      const refused = await toolCall(c.sender.token, 'consult_reply', goodReply);
+      expect(refused).toMatchObject({ isError: true, payload: { ok: false, error: 'no_consult_for_session' } });
+      expect((await rpc(c.sender.token, 'tools/call', { name: 'repo_merge', arguments: {} })).body?.['error']?.code).toBe(-32602);
     });
 
     it('an owner Lead session proposes claims with memory_propose and finds them with memory_search (M2)', async () => {
@@ -157,7 +157,7 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
         ttlSeconds: 600, budgetTokens: 1, priority: 'owner' });
       const tools = await rpc(owner.token, 'tools/list');
       expect((tools.body?.['result']?.tools as { name: string }[]).map((t) => t.name).sort())
-        .toEqual(['memory_get', 'memory_propose', 'memory_search']);
+        .toEqual([...MCP_TOOLS].sort());
       const call = async (name: string, args: unknown) => {
         const r = await rpc(owner.token, 'tools/call', { name, arguments: args });
         const content = (r.body?.['result'] as { content: { text: string }[] } | undefined)?.content[0]?.text ?? '{}';
@@ -169,9 +169,9 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
       expect(await call('memory_propose', { kind: 'commitment', text: 'x' })).toMatchObject({ ok: false });
       const found = await call('memory_search', { query: 'preemptive EDF' });
       expect(found['hits']).toEqual([expect.objectContaining({ type: 'claim', id: p['claim_id'], kind: 'decision',
-        status: 'proposed', origin: 'untrusted' })]);
+        status: 'proposed', origin: 'agent' })]);
       expect(await call('memory_get', { id: p['claim_id'] })).toMatchObject({ ok: true,
-        claim: { kind: 'decision', status: 'proposed', origin: 'untrusted', clean_chain: false, evidence: [] } });
+        claim: { kind: 'decision', status: 'proposed', origin: 'agent', clean_chain: true, evidence: [] } });
     });
 
     it('a consult reply\'s proposed_claims become proposed claims; a bad one is dropped, the reply still lands', async () => {
@@ -183,7 +183,7 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
       expect(content.ok).toBe(true);
       const rows = await db.sql<{ kind: string; status: string; origin: string; reply: string }[]>`
         SELECT kind, status, origin, attrs->>'consult_reply' AS reply FROM claims WHERE attrs->>'consult_reply' = ${content.message_id}`;
-      expect(rows).toEqual([{ kind: 'risk', status: 'proposed', origin: 'untrusted', reply: content.message_id }]);
+      expect(rows).toEqual([{ kind: 'risk', status: 'proposed', origin: 'agent', reply: content.message_id }]);
       const [body] = await db.sql<{ body: Record<string, unknown> }[]>`SELECT body FROM agent_messages WHERE id = ${content.message_id}`;
       expect(body?.body).not.toHaveProperty('proposed_claims');
     });
@@ -210,12 +210,10 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
   });
 
   describe('bounds (§6.3)', () => {
-    const roleDeps: GateDeps = { ...deps, roleActions: { cos: ['consult.request'], project_lead: ['consult.request'], qreader: [] } };
-
-    it('refuses a role without the capability and an unknown or disallowed target', async () => {
+    it('any role may consult (no capability set, D-256); an unknown or disallowed target is refused', async () => {
       const q = await openSession(db.sql, deps, { agentId: 'qreader', domain: 'synthetic', originChannel: 'event', ttlSeconds: 60, budgetTokens: 1000 });
       expect(await consultRequest(db.sql, deps, { fromSessionId: q.id, toAgent: 'pl:runtime', request: ask('x') }))
-        .toEqual({ ok: false, reason: 'not_in_role_profile' });
+        .toMatchObject({ ok: true });
       const s = await cos();
       expect(await consultRequest(db.sql, deps, { fromSessionId: s.id, toAgent: 'pl:nope', request: ask('x') }))
         .toEqual({ ok: false, reason: 'unknown_or_inactive_target' });
@@ -223,34 +221,32 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
         .toEqual({ ok: false, reason: 'target_not_allowed' });
     });
 
-    it('a consult callee holds consult.reply and no external action, whatever its role says', async () => {
-      const wide: GateDeps = { ...deps, roleActions: { cos: ['consult.request'], project_lead: ['chat.send', 'consult.request'] } };
-      const s = await openSession(db.sql, wide, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1000 });
-      const c = await consultRequest(db.sql, wide, { fromSessionId: s.id, toAgent: 'pl:runtime', request: ask('caps?') });
+    it('a consult callee is a child session of its caller, one level deeper', async () => {
+      const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1000 });
+      const c = await consultRequest(db.sql, deps, { fromSessionId: s.id, toAgent: 'pl:runtime', request: ask('caps?') });
       if (!c.ok) throw new Error(c.reason);
-      const [row] = await db.sql<{ allowed_actions: string[]; depth: number; parent_id: string }[]>`
-        SELECT allowed_actions, depth, parent_id FROM sessions WHERE id = ${c.callee.sessionId}`;
-      expect(row?.allowed_actions.sort()).toEqual(['consult.reply', 'consult.request']);
-      expect(row).toMatchObject({ depth: 1, parent_id: s.id });
+      const [row] = await db.sql<{ depth: number; parent_id: string; origin_channel: string }[]>`
+        SELECT depth, parent_id, origin_channel FROM sessions WHERE id = ${c.callee.sessionId}`;
+      expect(row).toMatchObject({ depth: 1, parent_id: s.id, origin_channel: 'consult' });
     });
 
     it('depth, cycles and duplicates', async () => {
-      const s = await openSession(db.sql, roleDeps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1_000_000 });
-      const a = await consultRequest(db.sql, roleDeps, { fromSessionId: s.id, toAgent: 'pl:runtime', request: ask('depth') });
+      const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1_000_000 });
+      const a = await consultRequest(db.sql, deps, { fromSessionId: s.id, toAgent: 'pl:runtime', request: ask('depth') });
       if (!a.ok) throw new Error(a.reason);
-      expect(await consultRequest(db.sql, roleDeps, { fromSessionId: s.id, toAgent: 'pl:runtime', request: ask('depth') }))
+      expect(await consultRequest(db.sql, deps, { fromSessionId: s.id, toAgent: 'pl:runtime', request: ask('depth') }))
         .toEqual({ ok: false, reason: 'duplicate', existing: a.messageId });
       // Lead → Lead (depth 2) is allowed; back to a Lead already on the path is a cycle.
-      expect(await consultRequest(db.sql, roleDeps, { fromSessionId: a.callee.sessionId, toAgent: 'pl:runtime', request: ask('loop') }))
+      expect(await consultRequest(db.sql, deps, { fromSessionId: a.callee.sessionId, toAgent: 'pl:runtime', request: ask('loop') }))
         .toEqual({ ok: false, reason: 'cycle' });
-      const b = await consultRequest(db.sql, roleDeps, { fromSessionId: a.callee.sessionId, toAgent: 'pl:other', request: ask('hop') });
+      const b = await consultRequest(db.sql, deps, { fromSessionId: a.callee.sessionId, toAgent: 'pl:other', request: ask('hop') });
       if (!b.ok) throw new Error(b.reason);
       const [m] = await db.sql<{ depth: number; hop_path: string[] }[]>`SELECT depth, hop_path FROM agent_messages WHERE id = ${b.messageId}`;
       expect(m).toEqual({ depth: 2, hop_path: ['cos', 'pl:runtime', 'pl:other'] });
       // Depth 3 is over the ceiling (2 outside missions).
       await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('pl:third', 'project_lead', 'harness', '{}', ${'0'.repeat(64)})
                    ON CONFLICT DO NOTHING`;
-      expect(await consultRequest(db.sql, roleDeps, { fromSessionId: b.callee.sessionId, toAgent: 'pl:third', request: ask('deep') }))
+      expect(await consultRequest(db.sql, deps, { fromSessionId: b.callee.sessionId, toAgent: 'pl:third', request: ask('deep') }))
         .toEqual({ ok: false, reason: 'depth' });
     });
 
@@ -311,17 +307,20 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
     expect(Date.now() - t).toBeGreaterThanOrEqual(250);
   });
 
-  it('memory_search and memory_get are read-only FTS over events in the session domain', async () => {
+  it('memory_search and memory_get are read-only FTS over every event, whatever the session domain (D-240)', async () => {
     const c = await consult('Memory?');
     const s = await toolCall(c.callee.token, 'memory_search', { query: 'scheduler' });
     const hits = s.payload?.['hits'] as { id: string; snippet: string; author: string }[];
     expect(hits.map((h) => h.snippet).sort()).toEqual(['Can the scheduler do weighted fair queuing?', 'Re: scheduler strategy rewrite']);
     expect(hits[0]?.author).toBe('Alex');
     const g = await toolCall(c.callee.token, 'memory_get', { id: hits[0]?.id });
-    expect(g.payload?.['event']).toMatchObject({ id: hits[0]?.id, source: 'sim', integrity: 'untrusted' });
+    expect(g.payload?.['event']).toMatchObject({ id: hits[0]?.id, source: 'sim', direction: 'in' });
+    expect(g.payload?.['event']).not.toHaveProperty('integrity');
     expect((await toolCall(c.callee.token, 'memory_get', { id: '00000000-0000-0000-0000-000000000000' })).payload).toMatchObject({ ok: false, error: 'not_found' });
     const other = await openSession(db.sql, deps, { agentId: 'cos', domain: 'personal', originChannel: 'event', ttlSeconds: 60, budgetTokens: 1 });
-    expect((await toolCall(other.token, 'memory_search', { query: 'scheduler' })).payload?.['hits']).toEqual([]);
+    expect(((await toolCall(other.token, 'memory_search', { query: 'scheduler' })).payload?.['hits'] as { id: string }[]).map((h) => h.id).sort())
+      .toEqual(hits.map((h) => h.id).sort());
+    expect((await toolCall(other.token, 'memory_get', { id: hits[0]?.id })).payload).toMatchObject({ ok: true });
     expect((await toolCall(c.callee.token, 'memory_search', { query: '' })).isError).toBe(true);
   });
 

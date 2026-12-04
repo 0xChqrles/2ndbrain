@@ -118,7 +118,7 @@ export interface ActionHashInput {
 /**
  * action_hash = sha256(JCS({type, type_version, params, recipients, domain})).
  * The spec writes the member as `derived.recipients`; it is hashed under the key `recipients`.
- * policy_rev is deliberately not hashed (D-80).
+ * No policy revision is hashed (D-80; there is none since D-256).
  */
 export function actionHash(a: ActionHashInput): Buffer {
   if (a.type.length === 0) throw new CanonicalizationError('action type is empty');

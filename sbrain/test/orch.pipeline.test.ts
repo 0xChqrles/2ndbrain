@@ -160,9 +160,9 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     await drain();
 
     // normalize + route
-    const [ev] = await db.sql<{ id: string; integrity: string; origin: string; project_id: string; author_id: string; route_method: string; domain: string }[]>`
-      SELECT id, integrity, origin, project_id, author_id, route_method, domain FROM events WHERE thread_key = ${said.threadKey}`;
-    expect(ev).toMatchObject({ integrity: 'untrusted', origin: 'external', domain: 'synthetic', route_method: 'channel',
+    const [ev] = await db.sql<{ id: string; origin: string; project_id: string; author_id: string; route_method: string; domain: string }[]>`
+      SELECT id, origin, project_id, author_id, route_method, domain FROM events WHERE thread_key = ${said.threadKey}`;
+    expect(ev).toMatchObject({ origin: 'external', domain: 'synthetic', route_method: 'channel',
       project_id: await ent('project', 'runtime'), author_id: await ent('person', 'alex') });
     expect(fakes.qreadCalls).toHaveLength(1);
     expect(fakes.qreadCalls[0]).toMatchObject({ text: MAIN_TEXT, author: { name: 'Alex', status: 'active' }, direction: 'in' });
@@ -437,9 +437,9 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     await enqueue(db.sql, 'qread', { event_id: (await db.sql<{ id: string }[]>`SELECT id FROM events WHERE thread_key = ${a.threadKey}`)[0]?.id ?? '' });
     await drain();
 
-    const [e] = await db.sql<{ integrity: string; origin: string; direction: string; author_id: string }[]>`
-      SELECT integrity, origin, direction, author_id FROM events WHERE thread_key = ${a.threadKey}`;
-    expect(e).toEqual({ integrity: 'owner', origin: 'owner', direction: 'out', author_id: await ent('person', 'me') });
+    const [e] = await db.sql<{ origin: string; direction: string; author_id: string }[]>`
+      SELECT origin, direction, author_id FROM events WHERE thread_key = ${a.threadKey}`;
+    expect(e).toEqual({ origin: 'owner', direction: 'out', author_id: await ent('person', 'me') });
     expect(fakes.qreadCalls.map((q) => q.direction)).toEqual(['out', 'out']);
     const rows = await db.sql<{ thread_key: string; side: string; text: string; dated: boolean; due_at: Date | null;
       followup_at: Date | null; status: string; kind: string; cstatus: string; origin: string; clean_chain: boolean; quote: string }[]>`
@@ -568,11 +568,11 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     await db.sql`INSERT INTO raw_inbound (source_id, account, external_id, payload) VALUES
       ('slack-test', 'T0SYNTH01/U0OWNER01', 'x1', ${db.sql.json(slackRaw)}), ('tg-test', '5000000001', 'x2', ${db.sql.json(tgRaw)})`;
     await drain();
-    const rows = await db.sql<{ source_id: string; permalink: string | null; integrity: string; author_id: string | null }[]>`
-      SELECT source_id, permalink, integrity, author_id FROM events WHERE source_id IN ('slack-test', 'tg-test') ORDER BY source_id`;
+    const rows = await db.sql<{ source_id: string; permalink: string | null; origin: string; author_id: string | null }[]>`
+      SELECT source_id, permalink, origin, author_id FROM events WHERE source_id IN ('slack-test', 'tg-test') ORDER BY source_id`;
     expect(rows).toEqual([
-      { source_id: 'slack-test', permalink: 'https://synthetic-example.slack.com/archives/C0RUNTIME1/p1796115600000100', integrity: 'untrusted', author_id: expect.any(String) },
-      { source_id: 'tg-test', permalink: expect.stringMatching(/^https:\/\/t\.me\/c\/1700000001\/4242/), integrity: 'untrusted', author_id: expect.any(String) },
+      { source_id: 'slack-test', permalink: 'https://synthetic-example.slack.com/archives/C0RUNTIME1/p1796115600000100', origin: 'external', author_id: expect.any(String) },
+      { source_id: 'tg-test', permalink: expect.stringMatching(/^https:\/\/t\.me\/c\/1700000001\/4242/), origin: 'external', author_id: expect.any(String) },
     ]);
     const stages = await db.sql<{ next: string }[]>`
       SELECT s.result->>'next' AS next FROM event_stages s JOIN events e ON e.id = s.event_id

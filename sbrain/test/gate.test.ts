@@ -32,10 +32,8 @@ const Flaky = z.strictObject({ mode: z.enum(['ok', 'ambiguous', 'not_sent']) });
 const flaky: ActionSpec<z.infer<typeof Flaky>> = {
   type: 'test.flaky',
   version: 1,
-  tier: 'R1',
   schema: Flaky,
-  determining: { mode: 'determined' },
-  derive: () => ({ recipients: [], newRecipient: false, urls: [], mentions: [] }),
+  derive: () => ({ recipients: [], urls: [], mentions: [] }),
   render: (p) => [`flaky ${p.mode}`],
   async execute(p) {
     executorCalls.push(p.mode);
@@ -50,7 +48,6 @@ const deps: GateDeps = {
   registry,
   timeZone: 'Europe/Paris',
   now: () => now,
-  roleActions: { cos: ['chat.send', 'commitment.record', 'test.flaky'], qreader: [] },
 };
 
 const send = (text = 'Done, merged this morning.', channel = 'general') => ({
@@ -67,9 +64,8 @@ const commit = { type: 'commitment.record', params: { side: 'me', text: 'Review 
 describe('policy evaluator: halt and schema deny', () => {
   const reg = m0Registry();
   const HALT_CONTROL = ['system.halt', 'system.pause', 'system.resume'];
-  const session: EvalSession = { id: 's', domain: 'synthetic', allowedActions: reg.types(), expiresAt: new Date(T0.getTime() + H), closedAt: null, revokedAt: null };
-  const ctx = (halted: boolean, phase: 'propose' | 'execute'): EvalCtx =>
-    ({ now: T0, halted, inProposal: true, phase, limitsOk: true, domain: 'synthetic', knownRecipients: new Set(['chat:general']) });
+  const session: EvalSession = { id: 's', expiresAt: new Date(T0.getTime() + H), closedAt: null, revokedAt: null };
+  const ctx = (halted: boolean, phase: 'propose' | 'execute'): EvalCtx => ({ now: T0, halted, phase, domain: 'synthetic' });
   const arbAction = fc.oneof(
     fc.record({
       type: fc.constant('chat.send'),
@@ -99,7 +95,7 @@ describe('policy evaluator: halt and schema deny', () => {
         const spec = reg.get(a.type);
         if (!spec) expect(r).toMatchObject({ kind: 'deny', reason: 'unknown_action' });
         else if (!spec.schema.safeParse(a.params).success) expect(r).toMatchObject({ kind: 'deny', reason: 'schema' });
-        else expect(['halted', 'unknown_action', 'schema']).not.toContain(r.reason);
+        else expect(r).toMatchObject({ kind: 'allow' }); // no capability, tier or recipient floor after it (D-256)
         expect(r.trace.length).toBeGreaterThan(0);
       }),
       { numRuns: 2000 },
@@ -116,7 +112,6 @@ describe.skipIf(!TEST_DB_URL)('gate (live database)', () => {
     for (const [id, role] of [['cos', 'cos'], ['qreader', 'qreader']] as const) {
       await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES (${id}, ${role}, 'step', ${db.sql.json(def)}, ${'0'.repeat(64)})`;
     }
-    await db.sql`INSERT INTO known_recipients (recipient, via) VALUES ('chat:general', 'seed')`;
   });
   afterAll(async () => {
     const [{ broken } = { broken: 'x' }] = await db.sql<{ broken: string | null }[]>`SELECT audit_verify()::text AS broken`;
@@ -191,18 +186,18 @@ describe.skipIf(!TEST_DB_URL)('gate (live database)', () => {
     expect(row?.['status']).toBe('invalidated');
   });
 
-  it('a first message to a new recipient needs the CLI or the app, never Telegram', async () => {
+  it('a first message to a recipient never addressed before is an ordinary card, approvable from Telegram (D-256)', async () => {
     const p = await card([send('hello', 'random')]);
     if (!p.ok) throw new Error('propose failed');
-    expect(p.decision).toBe('needs_step_up');
-    expect(p.cardText).toContain('⚠ new recipient: chat:random');
+    expect(p.decision).toBe('needs_approval');
+    expect(p.cardText).not.toMatch(/new recipient|CLI/);
     const h = await prefix(p.proposalId);
-    expect(await approve(db.sql, deps, { proposalId: p.proposalId, renderedHash: h, channel: 'telegram' }))
-      .toMatchObject({ ok: false, reason: 'needs_strong_confirmation' });
-    expect(await approve(db.sql, deps, { proposalId: p.proposalId, renderedHash: h, channel: 'cli' })).toMatchObject({ ok: true });
+    expect(await approve(db.sql, deps, { proposalId: p.proposalId, renderedHash: h, channel: 'telegram' })).toMatchObject({ ok: true });
     expect((await runOutbox(db.sql, deps)).map((o) => o.status)).toEqual(['succeeded']);
-    const known = await db.sql`SELECT via FROM known_recipients WHERE recipient = 'chat:random'`;
-    expect(known[0]?.['via']).toBe('approved_send');
+    const [row] = await db.sql<{ decision: string; trace: string }[]>`
+      SELECT decision, decision_trace::text AS trace FROM actions WHERE proposal_id = ${p.proposalId}`;
+    expect(row?.decision).toBe('needs_approval');
+    expect(row?.trace).not.toMatch(/capability|floor|limits/);
   });
 
   it('halt blocks proposing, approving and executing', async () => {
@@ -233,7 +228,7 @@ describe.skipIf(!TEST_DB_URL)('gate (live database)', () => {
     const a2 = await approve(db.sql, deps, { proposalId: p2.proposalId, renderedHash: await prefix(p2.proposalId), channel: 'telegram' });
     if (!a2.ok) throw new Error('approve failed');
     expect(await revokeApproval(db.sql, a2.approvalId, 'owner:cli')).toBe(true);
-    now = new Date(T0.getTime() + 25 * H); // R2 approvals last 24 h
+    now = new Date(T0.getTime() + 25 * H); // approvals last 24 h (no tiers, D-256)
     const before = await sentCount();
     const out = await runOutbox(db.sql, deps);
     expect(out.map((o) => (o.status === 'succeeded' ? 'ok' : o.reason))).toEqual(['approval_expired']);
@@ -243,16 +238,16 @@ describe.skipIf(!TEST_DB_URL)('gate (live database)', () => {
   it('pending proposals expire; an expired card cannot be approved', async () => {
     const p = await card([send('ttl')]);
     if (!p.ok) throw new Error('propose failed');
-    now = new Date(T0.getTime() + 49 * H); // R2 without respond_by: 48 h
+    now = new Date(T0.getTime() + 49 * H); // no respond_by: 48 h
     expect(await expirePending(db.sql, deps)).toContain(p.proposalId);
     expect(await approve(db.sql, deps, { proposalId: p.proposalId, renderedHash: await prefix(p.proposalId), channel: 'cli' }))
       .toMatchObject({ ok: false, reason: 'status:expired' });
   });
 
-  it('denies what the role may not do, unknown actions and bad params', async () => {
+  it('any role may propose (no capability set); unknown actions, bad params and an unavailable executor are denied', async () => {
     const q = await openSession(db.sql, deps, { agentId: 'qreader', domain: 'synthetic', originChannel: 'event', ttlSeconds: 60, budgetTokens: 1 });
     const base = { sessionId: q.id, caseId: null, what: 'w', why: 'y', recommend: 'r' };
-    expect(await propose(db.sql, deps, { ...base, actions: [send()] })).toMatchObject({ ok: false, denied: [{ reason: 'not_in_role_profile' }] });
+    expect(await propose(db.sql, deps, { ...base, actions: [send('from the qreader')] })).toMatchObject({ ok: true, decision: 'needs_approval' });
     const s = await cos();
     const cbase = { ...base, sessionId: s.id };
     expect(await propose(db.sql, deps, { ...cbase, actions: [{ type: 'repo.merge', params: {} }] }))

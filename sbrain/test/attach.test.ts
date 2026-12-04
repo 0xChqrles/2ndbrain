@@ -326,20 +326,20 @@ describe.skipIf(!TEST_DB_URL)('sbrain attach, CLI path (live database, stand-in 
       await buildSyntheticRepo(join(REPO_ROOT, 'fixtures', 'synthetic', 'repos', 'runtime-synth'), mirrorDir(cfg.mirrorsDir, 'test-org/runtime-synth'));
       const { bin, argvFile } = fakeDocker('docker-cli');
       const lines: string[] = [];
-      let atExit: { open: boolean; budget: string; origin: string; priority: string; actions: string[]; ttlS: number } | null = null;
+      let atExit: { open: boolean; budget: string; origin: string; priority: string; ttlS: number } | null = null;
       const args = parseAttachArgs(['pl:runtime', '--mode', 'socratic']);
       if (typeof args === 'string') throw new Error(args);
       const { code, result } = await runAttach(args, { sql: db.sql, cfg, systemDir: join(REPO_ROOT, 'system'), mcpUrl: 'http://127.0.0.1:8791/mcp',
         engine: engine(bin), log: createLogger('attach-test'), out: (l) => lines.push(l), err: (l) => lines.push(l), stdio: 'ignore', dockerUser: null,
         async onExit(_t, ctx) {
-          const [s] = await db.sql<{ closed_at: Date | null; budget_tokens: string; origin_channel: string; priority: string; allowed_actions: string[]; ttl: number }[]>`
-            SELECT closed_at, budget_tokens::text, origin_channel, priority, allowed_actions,
+          const [s] = await db.sql<{ closed_at: Date | null; budget_tokens: string; origin_channel: string; priority: string; ttl: number }[]>`
+            SELECT closed_at, budget_tokens::text, origin_channel, priority,
                    extract(epoch FROM expires_at - created_at)::int AS ttl FROM sessions WHERE id = ${ctx.gateSessionId}`;
           atExit = s ? { open: s.closed_at === null, budget: s.budget_tokens, origin: s.origin_channel, priority: s.priority,
-            actions: s.allowed_actions, ttlS: s.ttl } : null;
+            ttlS: s.ttl } : null;
         } });
       expect(code).toBe(0);
-      expect(atExit).toEqual({ open: true, budget: String(ATTACH_BUDGET_TOKENS), origin: 'cli', priority: 'owner', actions: ['memory.propose'], ttlS: ATTACH_TTL_SECONDS });
+      expect(atExit).toEqual({ open: true, budget: String(ATTACH_BUDGET_TOKENS), origin: 'cli', priority: 'owner', ttlS: ATTACH_TTL_SECONDS });
       const [s] = await db.sql<{ closed: boolean; domain: string; agent_id: string }[]>`
         SELECT closed_at IS NOT NULL AS closed, domain, agent_id FROM sessions WHERE id = ${result?.gateSessionId ?? null}`;
       expect(s).toEqual({ closed: true, domain: 'synthetic', agent_id: 'pl:runtime' });

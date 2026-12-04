@@ -13,7 +13,7 @@ const SRC = fileURLToPath(new URL('../src/', import.meta.url));
 const OWNER: Readonly<Record<string, string | readonly string[]>> = {
   sessions: 'gate/', agent_messages: 'gate/', proposals: 'gate/', actions: 'gate/', approvals: 'gate/',
   approval_uses: 'gate/', executions: 'gate/', audit_log: 'gate/', system_flags: 'gate/', owner_settings: 'gate/',
-  sim_outbox: 'gate/', known_recipients: 'gate/',
+  sim_outbox: 'gate/',
   // Sources: authorized and revoked through the gate only (§7.2; revocation D-195). The sim row is a migration seed.
   sources: 'gate/',
   ledger: 'llmproxy/', plan_windows: 'llmproxy/',

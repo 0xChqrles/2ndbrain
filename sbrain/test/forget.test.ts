@@ -230,10 +230,10 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
     const [p] = await db.sql<{ id: string }[]>`INSERT INTO entities (kind, name, attrs) VALUES ('person', ${`Zed ${m}`}, ${db.sql.json({ note: m })}) RETURNING id`;
     await db.sql`INSERT INTO entity_aliases (entity_id, alias_kind, value) VALUES (${p?.id ?? null}, 'sim_user', ${m})`;
     const [e] = await db.sql<{ id: string }[]>`
-      INSERT INTO events (source_id, domain, direction, object_key, object_version, occurred_at, thread_key, author_id, text, content_hash, origin, integrity)
-      VALUES ('sim', 'synthetic', 'in', ${`sim:zed:${m}`}, 1, now(), 'sim:zed:1', ${p?.id ?? null}, ${`hello from ${m}`}, '\\x00', 'external', 'untrusted') RETURNING id`;
-    const s = await openSession(db.sql, { ...deps, roleActions: { project_lead: ['memory.propose'] } },
-      { agentId: 'pl:runtime', domain: 'synthetic', originChannel: 'cli', ttlSeconds: 600, budgetTokens: 1, integrity: 'owner' });
+      INSERT INTO events (source_id, domain, direction, object_key, object_version, occurred_at, thread_key, author_id, text, content_hash, origin)
+      VALUES ('sim', 'synthetic', 'in', ${`sim:zed:${m}`}, 1, now(), 'sim:zed:1', ${p?.id ?? null}, ${`hello from ${m}`}, '\\x00', 'external') RETURNING id`;
+    const s = await openSession(db.sql, deps,
+      { agentId: 'pl:runtime', domain: 'synthetic', originChannel: 'cli', ttlSeconds: 600, budgetTokens: 1 });
     const about = await proposeClaim(db.sql, deps, { sessionId: s.id, draft: { kind: 'fact', text: `Zed ${m} owns the cache` } });
     if (!about.ok) throw new Error(about.error);
     await db.sql`INSERT INTO commitments (side, counterparty_id, text, dated, domain, counterparty_text) VALUES ('them', ${p?.id ?? null}, ${`${m} sends the logs`}, false, 'synthetic', ${`Zed ${m}`})`;
@@ -270,8 +270,8 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
     await db.sql`INSERT INTO attachments (raw_id, source_id, ordinal, file_key, name, sha256, status)
                  VALUES (${raw1?.id ?? null}, 'zsrc', 0, 'F1', ${`${m}.txt`}, ${sha}, 'stored')`;
     await db.sql`
-      INSERT INTO events (raw_id, source_id, domain, direction, object_key, object_version, occurred_at, text, content_hash, origin, integrity)
-      VALUES (${raw1?.id ?? null}, 'zsrc', 'synthetic', 'in', 'zsrc:a', 1, now(), ${`first ${m}`}, '\\x00', 'external', 'untrusted')`;
+      INSERT INTO events (raw_id, source_id, domain, direction, object_key, object_version, occurred_at, text, content_hash, origin)
+      VALUES (${raw1?.id ?? null}, 'zsrc', 'synthetic', 'in', 'zsrc:a', 1, now(), ${`first ${m}`}, '\\x00', 'external')`;
     void raw2;
     const lines: string[] = [];
     const io = { out: (l: string) => void lines.push(l), err: (l: string) => void lines.push(l) };

@@ -1,6 +1,6 @@
-// `sbrain settings …` (M3; INTERFACE.md §11.4, D-30, D-187): the owner's attention settings from the CLI, the strong
-// channel. Telegram can tighten (/focus, /quiet, /windows, /vip remove); a loosening (a new interrupt or after-hours
-// sender, a higher cap) is made here. Every write goes through the gate's setOwnerSetting (allowlist, audit).
+// `sbrain settings …` (M3; INTERFACE.md §11.4, D-30, D-187): the owner's attention settings from the CLI. Telegram
+// has commands for some keys (/focus, /quiet, /windows, /vip remove); every key is set here. No tighten/loosen split
+// (INTERFACE v2, D-256). Every write goes through the gate's setOwnerSetting (known keys, audit).
 //
 //   sbrain settings show                  every attention setting and the effective mode now
 //   sbrain settings set <key> <json>      e.g. set interrupt_senders '["alex"]', set quiet_hours '{"start":"19:00","end":"08:00"}'
@@ -65,16 +65,6 @@ export function validSetting(key: OwnerSettingKey, v: JsonValue): string | null 
   }
 }
 
-/** Whether a change adds a way to reach the owner (D-187): such changes are made here, never from Telegram. */
-export function isLoosening(key: OwnerSettingKey, from: JsonValue | null, to: JsonValue): boolean {
-  if (key === 'interrupt_senders' || key === 'after_hours_ok') {
-    const before = new Set(Array.isArray(from) ? from : []);
-    return Array.isArray(to) && to.some((h) => !before.has(h));
-  }
-  if (key === 'interrupt_cap' || key === 'window_card_cap') return typeof to === 'number' && (typeof from !== 'number' || to > from);
-  return false;
-}
-
 export async function runSettings(argv: readonly string[], sql: Sql, defaultTz: string, out: (l: string) => void,
   err: (l: string) => void): Promise<number> {
   const [sub, key, raw] = argv;
@@ -91,7 +81,7 @@ export async function runSettings(argv: readonly string[], sql: Sql, defaultTz: 
     return 64;
   }
   if (!(OWNER_SETTING_KEYS as readonly string[]).includes(key)) {
-    err(`not an attention setting: ${key} (security settings live in system/policy, D-60)`);
+    err(`not an attention setting: ${key}`);
     return 64;
   }
   let value: JsonValue;
@@ -107,9 +97,7 @@ export async function runSettings(argv: readonly string[], sql: Sql, defaultTz: 
     err(`${k}: expected ${bad}`);
     return 64;
   }
-  const [prev] = await sql<{ value: JsonValue }[]>`SELECT value FROM owner_settings WHERE key = ${k}`;
-  const r = await setOwnerSetting(sql, { key: k, value, actor: 'owner:cli', channel: 'cli',
-    change: isLoosening(k, prev?.value ?? null, value) ? 'loosen' : 'tighten' });
+  const r = await setOwnerSetting(sql, { key: k, value, actor: 'owner:cli', channel: 'cli' });
   if (!r.ok) {
     err(`not changed: ${r.reason}`);
     return 1;

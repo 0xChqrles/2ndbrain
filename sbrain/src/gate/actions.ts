@@ -21,14 +21,10 @@ export type ChatSendParams = z.infer<typeof ChatSendParams>;
 export const chatSend: ActionSpec<ChatSendParams> = {
   type: 'chat.send',
   version: 1,
-  tier: 'R2',
   schema: ChatSendParams,
-  determining: { channel: 'determined', thread_key: 'determined', text: 'free_text' },
-  derive(p, ctx) {
-    const recipient = `chat:${p.channel}`;
+  derive(p) {
     return {
-      recipients: [recipient],
-      newRecipient: !ctx.knownRecipients.has(recipient),
+      recipients: [`chat:${p.channel}`],
       urls: extractUrls(p.text),
       mentions: extractMentions(p.text),
     };
@@ -36,8 +32,8 @@ export const chatSend: ActionSpec<ChatSendParams> = {
   render(p) {
     return [`Send to #${p.channel}${p.thread_key === null ? '' : ' (in thread)'}:`, quoteBlock(p.text)];
   },
-  hardDeny(_p, _d, ctx) {
-    // M0 has only the sim executor: a real-domain send has nowhere to go and must not be approvable.
+  unavailable(_p, _d, ctx) {
+    // Only the sim executor: a real-domain send has nowhere to go and must not be approvable.
     return ctx.domain === 'synthetic' ? null : 'no_executor_for_domain';
   },
   // Not `transactional`, although the sim writes a local row: it stands in for a real channel send, so it runs the
@@ -70,11 +66,9 @@ export type CommitmentRecordParams = z.infer<typeof CommitmentRecordParams>;
 export const commitmentRecord: ActionSpec<CommitmentRecordParams> = {
   type: 'commitment.record',
   version: 1,
-  tier: 'R0',
   schema: CommitmentRecordParams,
-  determining: { side: 'determined', text: 'free_text', due_at: 'determined', thread_key: 'determined' },
   derive() {
-    return { recipients: [], newRecipient: false, urls: [], mentions: [] };
+    return { recipients: [], urls: [], mentions: [] };
   },
   render(p, _d, ctx) {
     const who = p.side === 'me' ? 'you owe' : 'owed to you';

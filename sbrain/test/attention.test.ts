@@ -15,7 +15,7 @@ import { gateRegistry } from '../src/gate/actions.js';
 import { consultRequest, submitConsultReply } from '../src/gate/consult.js';
 import { approve, closeSession, getCard, openSession, type GateDeps } from '../src/gate/gateway.js';
 import { setOwnerSetting } from '../src/gate/settings.js';
-import { isLoosening, runSettings } from '../src/cli/settings.js';
+import { runSettings } from '../src/cli/settings.js';
 import { drainJobs } from '../src/orch/jobs.js';
 import { deliverDue, notify, type NotifierDeps } from '../src/orch/notifier.js';
 import type { CosCaseInput } from '../src/orch/ports.js';
@@ -42,7 +42,7 @@ describe.skipIf(!TEST_DB_URL)('attention (live database)', () => {
     return r?.entity_id ?? '';
   };
   const setting = (key: 'mode' | 'interrupt_senders' | 'quiet_hours' | 'sender_quota', value: Parameters<typeof setOwnerSetting>[1]['value']) =>
-    setOwnerSetting(db.sql, { key, value, actor: 'owner:test', channel: 'cli', change: 'tighten' });
+    setOwnerSetting(db.sql, { key, value, actor: 'owner:test', channel: 'cli' });
 
   beforeAll(async () => {
     db = await freshDb();
@@ -157,7 +157,7 @@ describe.skipIf(!TEST_DB_URL)('attention (live database)', () => {
     expect(await plain('quiet-crit', { tier: 'interrupt', systemCritical: true })).toMatchObject({ tier: 'interrupt', delivery: 'now', delivered: true });
   });
 
-  it('sbrain settings: validated, audited; a loosening is recorded as one; Telegram can\'t loosen', async () => {
+  it('sbrain settings: validated, audited; any owner channel sets any attention key (no tighten/loosen split, D-256)', async () => {
     const out: string[] = [];
     const err: string[] = [];
     const run = (...a: string[]) => runSettings(a, db.sql, 'Europe/Paris', (l) => out.push(l), (l) => err.push(l));
@@ -172,12 +172,11 @@ describe.skipIf(!TEST_DB_URL)('attention (live database)', () => {
     expect(out.at(-1)).toBe('interrupt_senders: [] → ["alex"]');
     const [a] = await db.sql<{ event: string; payload: { channel: string } }[]>`
       SELECT event, payload FROM audit_log WHERE event LIKE 'owner_settings.%' ORDER BY seq DESC LIMIT 1`;
-    expect(a).toMatchObject({ event: 'owner_settings.loosen', payload: { channel: 'cli' } });
-    expect(await setOwnerSetting(db.sql, { key: 'interrupt_senders', value: ['alex', 'sam'], actor: 'owner:telegram', channel: 'telegram',
-      change: 'loosen' })).toEqual({ ok: false, reason: 'loosening_needs_cli' });
-    expect(isLoosening('interrupt_senders', ['alex'], ['alex'])).toBe(false);
-    expect(isLoosening('interrupt_cap', 3, 2)).toBe(false);
-    expect(isLoosening('interrupt_cap', 3, 4)).toBe(true);
+    expect(a).toMatchObject({ event: 'owner_settings.set', payload: { channel: 'cli' } });
+    expect(await setOwnerSetting(db.sql, { key: 'interrupt_senders', value: ['alex', 'sam'], actor: 'owner:telegram', channel: 'telegram' }))
+      .toEqual({ ok: true, previous: ['alex'] });
+    expect(await setOwnerSetting(db.sql, { key: 'interrupt_senders', value: ['alex'], actor: 'owner:cli', channel: 'cli' }))
+      .toEqual({ ok: true, previous: ['alex', 'sam'] });
     expect(await run('show')).toBe(0);
     expect(out.at(-1)).toMatch(/^effective mode now: /);
   });

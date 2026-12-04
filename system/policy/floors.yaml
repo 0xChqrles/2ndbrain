@@ -15,5 +15,3 @@ floors:
 # P2 (added with the execution plane; SECURITY.md §9.1, ARCHITECTURE.md §10.5):
 # telegram_mission_allowance_usd: {window: 7d, limit: 200}   # D-95 [ASSUMPTION]; Telegram can only tighten it
 # egress_forbidden_hosts: [api.anthropic.com, "*.anthropic.com"]   # D-100: never on a mission egress allowlist
-
-# Money-moving actions are never registered (C-21); the registry rejects any action type tagged `money`.

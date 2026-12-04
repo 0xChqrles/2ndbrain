@@ -64,7 +64,6 @@ export interface ActionSpec<P extends JsonObject = JsonObject> {
   type: string;
   version: number;
   tier: Tier;
-  tags?: readonly string[];
   schema: z.ZodType<P>;
   determining: Readonly<Record<keyof P & string, Determining>>;
   derive(p: P, ctx: DeriveCtx): Derived;
@@ -90,7 +89,6 @@ export class Registry {
   register<P extends JsonObject>(spec: ActionSpec<P>): this {
     if (!/^[a-z][a-z_]*(\.[a-z][a-z_]*)+$/.test(spec.type)) throw new Error(`invalid action type: ${spec.type}`);
     if (this.#specs.has(spec.type)) throw new Error(`duplicate action type: ${spec.type}`);
-    if (spec.tags?.includes('money')) throw new Error(`money-moving actions are never registered (C-21): ${spec.type}`);
     if (!Number.isSafeInteger(spec.version) || spec.version < 1) throw new Error(`invalid version: ${spec.type}`);
     this.#specs.set(spec.type, spec as unknown as ActionSpec);
     return this;

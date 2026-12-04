@@ -70,8 +70,11 @@ export interface ServeOptions {
   leadEngine: LeadEngine;
   proxy: { host: string; port: number; googleApiKey?: string | null; upstream?: URL; shed?: ShedPolicy };
   mcp: { host: string; port: number };
-  /** Without it no card is delivered (they stay pending; `sbrain trace` shows them). */
-  telegram?: { api: TelegramApi; ownerId: number; ownerChatId: number; pollTimeoutSec?: number } | null;
+  /**
+   * Without it no card is delivered (they stay pending; `sbrain trace` shows them). `botId` (the bot token's numeric
+   * prefix): the bot's private chat is muted for triage, with the cockpit chat when it is a group (D-262).
+   */
+  telegram?: { api: TelegramApi; ownerId: number; ownerChatId: number; botId?: number; pollTimeoutSec?: number } | null;
   /** Owner time zone; default the `time_zone` owner setting, else UTC. */
   timeZone?: string;
   /** Orch tuning (tests). */
@@ -257,7 +260,13 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     const steps = createStepPorts(o.stepEngine);
     const consulter = createLeadConsulter({ sql, gate, now: clock.now, engine: o.leadEngine, mcpUrl, mirrorsDir: o.mirrorsDir,
       checkoutDir: join(o.dataDir, 'checkouts'), log, ...(o.onLeadResult ? { onLeadResult: o.onLeadResult } : {}) });
-    const orch = startOrch({ sql, gate, now: clock.now, log, github: null,
+    // The owner's Telegram account reads the chat with the cockpit bot (and the cockpit group, if it is one): never
+    // triage those, or sbrain would read its own notifications and the owner's turns to its agents (plan T8, D-262).
+    const mutedConversations = o.telegram ? [
+      ...(o.telegram.botId === undefined ? [] : [`telegram:${o.telegram.botId}`]),
+      ...(o.telegram.ownerChatId !== o.telegram.ownerId ? [`telegram:${o.telegram.ownerChatId}`] : []),
+    ] : [];
+    const orch = startOrch({ sql, gate, now: clock.now, log, github: null, mutedConversations,
       steps: { qreader: steps.qreader, cos: steps.cos, writer: steps.writer, recap: steps.recap, consulter, notifier, ownerTurn },
       ...(o.env === 'dev' ? { simClock: clock } : {}), ...o.orch });
     // The four alerts and the daily audit verification (M4, src/ops/alerts.ts); the entrypoint turns it on.
@@ -346,7 +355,9 @@ export const main: EntryMain = async (argv) => {
   const botToken = await botTokenFromEnv(env).catch(() => null);
   if (botToken) {
     const { ownerId, ownerChatId } = ownerIdsFromEnv(env);
-    telegram = { api: telegramBotApi({ token: botToken }), ownerId, ownerChatId };
+    const botId = Number(botToken.split(':')[0]);
+    telegram = { api: telegramBotApi({ token: botToken }), ownerId, ownerChatId,
+      ...(Number.isSafeInteger(botId) && botId > 0 ? { botId } : {}) };
   }
 
   const shed = parseShedPolicy(env['SBRAIN_PLAN_SHED']);

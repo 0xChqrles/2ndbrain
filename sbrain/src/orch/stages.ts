@@ -13,8 +13,9 @@ import type { JsonObject } from '../core/hash.js';
 import { invalidateByInboundTx } from '../gate/gateway.js';
 import { syncCases } from './cases.js';
 import { resolveDeadline } from './deadline.js';
-import { enqueue, PermanentJobError } from './jobs.js';
+import { DeferJobError, enqueue, PermanentJobError } from './jobs.js';
 import type { QReadCandidates, QReadEvent } from './ports.js';
+import { isScope, projectScope } from './scope.js';
 import { DEFAULT_BUDGETS, DEFAULT_TRIAGE_MAX_AGE_MS, getStage, loadOwnerSettings, quoteInText, recordStage, runStep,
   threadMessages, type OrchDeps } from './support.js';
 
@@ -73,8 +74,8 @@ export interface NormalizeStage extends JsonObject {
 
 export async function normalizeStage(deps: OrchDeps, rawId: string): Promise<string | null> {
   const { sql } = deps;
-  const [raw] = await sql<{ source_id: string; payload: unknown; connector: string; domain: string; status: string }[]>`
-    SELECT r.source_id, r.payload, s.connector, s.domain, s.status
+  const [raw] = await sql<{ source_id: string; payload: unknown; connector: string; domain: string; scope: string; status: string }[]>`
+    SELECT r.source_id, r.payload, s.connector, s.domain, coalesce(s.default_scope, domain_scope(s.domain)) AS scope, s.status
     FROM raw_inbound r JOIN sources s ON s.id = r.source_id WHERE r.id = ${rawId}`;
   if (!raw) throw new PermanentJobError('raw row not found');
   if (raw.status === 'revoked') return null; // the gate rejects ingestion from revoked sources (§7.2)
@@ -86,7 +87,11 @@ export async function normalizeStage(deps: OrchDeps, rawId: string): Promise<str
   const badges = [...new Set([...n.badges, ...(files.length > 0 ? ['attachment'] : [])])];
   // Origin comes from code and provider-set fields only (§7.4, D-66): the owner's own message, with no forwarded
   // content or file in it, is `owner`; everything else is `external` (provenance; the integrity label is gone, D-256).
-  const owner = n.direction === 'out' && badges.length === 0;
+  // An outbound message sbrain sent itself (its object key is an execution's external_ref) is `owner_approved`: the
+  // own echo (§7.7, plan T8), never read as the owner's own words. The route stage catches an echo that arrives
+  // before its execution recorded the ref.
+  const echo = n.direction === 'out' && await sentBySbrain(sql, n.objectKey);
+  const origin = echo ? 'owner_approved' : n.direction === 'out' && badges.length === 0 ? 'owner' : 'external';
   const contentHash = Buffer.from(n.contentHash, 'hex');
   // One transaction (#17): the event, the invalidation it causes and its stage record. A crash between the insert and
   // the invalidation used to store the message without killing the stale cards, and the re-run (which finds the event
@@ -94,9 +99,9 @@ export async function normalizeStage(deps: OrchDeps, rawId: string): Promise<str
   const { eventId, invalidated } = await sql.begin(async (tx) => {
     const inserted = await tx<{ id: string }[]>`
       INSERT INTO events (raw_id, source_id, domain, direction, object_key, object_version, occurred_at, thread_key, text,
-                          content_hash, origin, permalink)
+                          content_hash, origin, permalink, scope)
       VALUES (${rawId}, ${raw.source_id}, ${raw.domain}, ${n.direction}, ${n.objectKey}, ${n.objectVersion}, ${n.occurredAt},
-              ${n.threadKey}, ${n.text}, ${contentHash}, ${owner ? 'owner' : 'external'}, ${n.permalink})
+              ${n.threadKey}, ${n.text}, ${contentHash}, ${origin}, ${n.permalink}, ${raw.scope})
       ON CONFLICT (source_id, object_key, object_version) DO NOTHING
       RETURNING id`;
     let id = inserted[0]?.id;
@@ -126,6 +131,12 @@ export async function normalizeStage(deps: OrchDeps, rawId: string): Promise<str
   return eventId;
 }
 
+/** True when an execution sent this object (its external_ref is the connector's object key, the own-echo contract). */
+async function sentBySbrain(sql: Db, objectKey: string): Promise<boolean> {
+  const [hit] = await sql`SELECT 1 FROM executions WHERE external_ref = ${objectKey} LIMIT 1`;
+  return hit !== undefined;
+}
+
 // ─────────────────────────────── 2. route ───────────────────────────────
 
 export interface RouteStage extends JsonObject {
@@ -137,6 +148,11 @@ export interface RouteStage extends JsonObject {
   owner_member: boolean;
   project_id: string | null;
   method: 'channel' | 'thread' | 'sender' | null;
+  /**
+   * The event's scope after routing (plan T4): the project's, else the conversation rule's, else the source default.
+   * Absent on records written before migration 0016.
+   */
+  scope?: string;
   /** 'qread', or why the event stops here. */
   next: string;
 }
@@ -145,6 +161,8 @@ interface EventRow {
   id: string;
   source_id: string;
   domain: string;
+  scope: string;
+  object_key: string;
   direction: 'in' | 'out' | 'internal';
   occurred_at: Date;
   thread_key: string | null;
@@ -156,7 +174,8 @@ interface EventRow {
 
 async function loadEvent(sql: Db, eventId: string): Promise<EventRow> {
   const [e] = await sql<EventRow[]>`
-    SELECT id, source_id, domain, direction, occurred_at, thread_key, text, project_id, author_id, origin FROM events WHERE id = ${eventId}`;
+    SELECT id, source_id, domain, scope, object_key, direction, occurred_at, thread_key, text, project_id, author_id, origin
+    FROM events WHERE id = ${eventId}`;
   if (!e) throw new PermanentJobError('event not found');
   return e;
 }
@@ -197,10 +216,38 @@ async function resolveAuthor(sql: Db, author: { kind: string; id: string }, dire
   return winner;
 }
 
+/** Conversation types the owner is always a member of (plan T2): Slack `im` and `mpim`, a Telegram private chat. */
+const OWNER_MEMBER_TYPES: ReadonlySet<string> = new Set(['im', 'mpim', 'user']);
+
 /** The sender-quota window (R9: "30 asks from an unknown sender in 10 min"). */
 export const QUOTA_WINDOW_MS = 10 * 60_000;
 /** Q-reads per sender per window [ASSUMPTION]: an unverified sender gets 3, a known one 20 (owner setting `sender_quota`). */
 export const DEFAULT_SENDER_QUOTA = { unverified: 3, known: 20 } as const;
+
+/**
+ * How long the route stage waits for an outbound message that may be sbrain's own echo (plan T8): while a send to the
+ * same conversation is `executing` and started less than this ago, the echo can arrive before the execution records
+ * its external_ref. Past it the message is taken as the owner's (a stuck execution is the gate's reconcile, never ours).
+ */
+export const ECHO_WAIT_MS = 2 * 60_000;
+const ECHO_RETRY_MS = 2_000;
+
+/** A send to this conversation is in flight: an `executing` action whose derived recipients name the conversation key. */
+async function sendInFlight(sql: Db, conversationKey: string): Promise<boolean> {
+  const [hit] = await sql`
+    SELECT 1 FROM executions x JOIN actions a ON a.id = x.action_id
+    WHERE x.status = 'executing' AND x.started_at > now() - ${ECHO_WAIT_MS} * interval '1 millisecond'
+      AND a.derived->'recipients' ? ${conversationKey}
+    LIMIT 1`;
+  return hit !== undefined;
+}
+
+/** Conversations whose messages are stored and searchable but never triaged (§7.6): the owner's list, plus serve's. */
+async function mutedConversations(sql: Db, deps: Pick<OrchDeps, 'mutedConversations'>): Promise<Set<string>> {
+  const [r] = await sql<{ value: unknown }[]>`SELECT value FROM owner_settings WHERE key = 'muted_conversations'`;
+  const listed = Array.isArray(r?.value) ? r.value.filter((k): k is string => typeof k === 'string') : [];
+  return new Set([...listed, ...(deps.mutedConversations ?? [])]);
+}
 
 async function senderQuota(sql: Db, status: string): Promise<number> {
   const [r] = await sql<{ value: JsonObject }[]>`SELECT value FROM owner_settings WHERE key = 'sender_quota'`;
@@ -220,11 +267,25 @@ export async function routeStage(deps: OrchDeps, eventId: string): Promise<Route
   const norm = await getStage<NormalizeStage>(sql, eventId, 'normalize');
   if (!norm) throw new PermanentJobError('event has no normalize record');
 
+  // Own echo (§7.7, plan T8): an outbound message normalize took for the owner's may be a send whose external_ref was
+  // recorded after it, or is about to be. Wait (bounded, no attempt spent) while a send to this conversation runs.
+  let origin = e.origin;
+  if (e.direction === 'out' && origin === 'owner') {
+    if (await sentBySbrain(sql, e.object_key)) {
+      origin = 'owner_approved';
+      await sql`UPDATE events SET origin = 'owner_approved' WHERE id = ${eventId}`;
+    } else if (await sendInFlight(sql, norm.conversation.key)) {
+      throw new DeferJobError('a send to this conversation is executing: possible own echo', ECHO_RETRY_MS);
+    }
+  }
+
   const author = norm.author ? await resolveAuthor(sql, norm.author, e.direction) : null;
   const conv = await entityByAlias(sql, 'conversation', norm.conversation.key);
   const ownerId = await ownerEntityId(sql);
   const members = Array.isArray(conv?.attrs['members']) ? (conv.attrs['members'] as string[]) : [];
-  const ownerMember = norm.conversation.type === 'im' || (ownerId !== null && members.includes(ownerId));
+  // The owner is in every one-to-one or small-group private conversation: a Slack DM (`im`) or group DM (`mpim`), a
+  // Telegram private chat (`user`; plan T2). Elsewhere, only when a conversation rule lists them.
+  const ownerMember = OWNER_MEMBER_TYPES.has(norm.conversation.type ?? '') || (ownerId !== null && members.includes(ownerId));
 
   // Project: conversation rule, then thread continuity, then the sender's single active project (§7.5).
   let projectId: string | null = typeof conv?.attrs['project_id'] === 'string' ? conv.attrs['project_id'] : null;
@@ -243,17 +304,23 @@ export async function routeStage(deps: OrchDeps, eventId: string): Promise<Route
       if (p) { projectId = p.id; method = 'sender'; }
     }
   }
+  // Scope (§7.5, plan T4): the project's, else the conversation rule's (`sbrain route set`), else the source default
+  // normalize stored.
+  const convScope = isScope(conv?.attrs['scope']) ? conv.attrs['scope'] : null;
+  const scope = (await projectScope(sql, projectId)) ?? convScope ?? e.scope;
   await sql`
     UPDATE events SET author_id = ${author?.id ?? null}, participants = ${author ? [author.id] : []}::uuid[],
-      project_id = ${projectId}, route_method = ${method}, route_confidence = ${method === null ? null : 1}
+      project_id = ${projectId}, route_method = ${method}, route_confidence = ${method === null ? null : 1}, scope = ${scope}
     WHERE id = ${eventId}`;
 
-  const domains = deps.pipelineDomains ?? ['synthetic'];
-  let next = !domains.includes(e.domain) ? 'domain_not_triaged'
-    : norm.kind === 'delete' ? 'deleted'
-    // The owner's own messages are read for their commitments (S-own, M2); an approved send (origin owner_approved)
-    // or anything with forwarded content is not the owner's own text, so it isn't.
-    : e.direction !== 'in' ? (e.origin === 'owner' && (e.text ?? '').trim() !== '' ? 'qread' : 'owner_outbound')
+  // The prefilter (§7.6): every source is triaged (D-239; the synthetic-only default of D-143 is gone, D-260).
+  const muted = await mutedConversations(sql, deps);
+  let next = norm.kind === 'delete' ? 'deleted'
+    : muted.has(norm.conversation.key) ? 'muted'
+    // The owner's own messages are read for their commitments (S-own, M2); sbrain's own sends (origin owner_approved)
+    // and anything with forwarded content are not the owner's own text, so they aren't.
+    : e.direction !== 'in' ? (origin === 'owner_approved' ? 'own_echo'
+      : origin === 'owner' && (e.text ?? '').trim() !== '' ? 'qread' : 'owner_outbound')
     : norm.author === null || /bot|channel|chat$/.test(norm.author.kind) ? 'noise'
     : (e.text ?? '').trim() === '' ? 'empty'
     : 'qread';
@@ -271,7 +338,7 @@ export async function routeStage(deps: OrchDeps, eventId: string): Promise<Route
   }
   const result = await recordStage<RouteStage>(sql, eventId, 'route', {
     author_id: author?.id ?? null, author_status: author?.status ?? null, conversation_id: conv?.id ?? null,
-    channel: norm.conversation.title ?? null, owner_member: ownerMember, project_id: projectId, method, next,
+    channel: norm.conversation.title ?? null, owner_member: ownerMember, project_id: projectId, method, scope, next,
   });
   crashPoint('orch.route.after_stage_write'); // restart: the re-run finds the record and enqueues qread
   if (result.next === 'qread') await enqueue(sql, 'qread', { event_id: eventId }, { jobKey: `event:${eventId}:qread` });
@@ -311,7 +378,7 @@ export async function qreadStage(deps: OrchDeps, eventId: string): Promise<QRead
     const e = await loadEvent(sql, eventId);
     const { timeZone, windows } = await loadOwnerSettings(sql, deps);
     await recordOwnerCommitments(sql, { eventId, commitments: owned, occurredAt: e.occurred_at, timeZone, windows,
-      domain: e.domain, projectId: e.project_id, threadKey: e.thread_key });
+      domain: e.domain, scope: e.scope, projectId: e.project_id, threadKey: e.thread_key });
   }
   for (const a of stage.asks) {
     if (a.triage === 'case') {
@@ -394,7 +461,8 @@ export function addresseeOf(hint: QReadAsk['addressee_hint'], route: Pick<RouteS
 
 /**
  * The triage rule (§7.6 dispatch): a case only for an explicit request or question that code finds addressed to the
- * owner, from a sender who is not `unverified` (SEC-08). Implicit and owner-likely asks go to the brief.
+ * owner, from any sender (the unverified-sender floor of SEC-08/D-68 is gone, D-260: real senders are created
+ * `unverified` and open cases like anyone). Implicit and owner-likely asks go to the brief.
  */
 function triage(a: QReadAsk, index: number, q: QReadOutput, route: RouteStage, occurredAt: Date, timeZone: string,
   mentionsOwner: boolean): QReadAskResult {
@@ -405,6 +473,5 @@ function triage(a: QReadAsk, index: number, q: QReadOutput, route: RouteStage, o
   if (q.kind !== 'request' && q.kind !== 'question') return { ...base, triage: 'none', reason: `kind:${q.kind}` };
   if (addressee !== 'owner') return { ...base, triage: 'brief', reason: `addressee:${addressee}` };
   if (a.explicitness !== 'explicit') return { ...base, triage: 'brief', reason: 'implicit' };
-  if (route.author_status !== 'active') return { ...base, triage: 'brief', reason: 'unverified_sender' };
   return { ...base, triage: 'case', reason: a.addressee_hint === 'group' ? 'group_ask_on_owner_project' : 'explicit_ask_to_owner' };
 }

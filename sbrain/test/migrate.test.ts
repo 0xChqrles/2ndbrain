@@ -73,6 +73,51 @@ describe.skipIf(!TEST_DB_URL)('migrate (live database)', () => {
     }
   });
 
+  it('0016 (scope, D-261) backfills every row: source default, project, domain; owner-wide claims stay unscoped', async () => {
+    const old = await freshDb({ migrate: false });
+    const dir = mkdtempSync(join(tmpdir(), 'sbrain-migrations-0015-'));
+    try {
+      for (const f of all.filter((f) => f < '0016')) cpSync(join(MIGRATIONS_DIR, f), join(dir, f));
+      await migrate(old.sql, dir);
+      const sql = old.sql;
+      await sql`INSERT INTO sources (id, connector, account_ref, domain, directions, status, authorized_by)
+                VALUES ('tg', 'telegram_user', '1', 'personal', ARRAY['in'], 'active', 'owner')`;
+      const [proj] = await sql<{ id: string }[]>`INSERT INTO entities (kind, name) VALUES ('project', 'atlas') RETURNING id`;
+      await sql`INSERT INTO entity_aliases (entity_id, alias_kind, value) VALUES (${proj?.id ?? null}, 'project', 'atlas')`;
+      const [e1] = await sql<{ id: string }[]>`
+        INSERT INTO events (source_id, domain, direction, object_key, object_version, occurred_at, content_hash, origin)
+        VALUES ('tg', 'personal', 'in', 'k1', 1, now(), '\\x00', 'external') RETURNING id`;
+      await sql`
+        INSERT INTO events (source_id, domain, direction, object_key, object_version, occurred_at, content_hash, origin, project_id)
+        VALUES ('sim', 'synthetic', 'in', 'k2', 1, now(), '\\x00', 'external', ${proj?.id ?? null})`;
+      await sql`INSERT INTO cases (domain, thread_key, ask_hash, source_event) VALUES ('personal', 't1', '\\x01', ${e1?.id ?? null})`;
+      await sql`INSERT INTO commitments (side, text, dated, domain, source_event) VALUES ('me', 'x', false, 'personal', ${e1?.id ?? null})`;
+      await sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('cos', 'cos', 'step', '{}', ${'0'.repeat(64)})`;
+      const [s] = await sql<{ id: string }[]>`
+        INSERT INTO sessions (tree_id, agent_id, domain, origin_channel, token_hash, budget_tokens, expires_at)
+        VALUES (uuidv7(), 'cos', 'personal', 'event', ${Buffer.alloc(32, 1)}, 1, now() + interval '1 hour') RETURNING id`;
+      for (const kind of ['fact', 'preference']) {
+        await sql`SELECT claim_insert('gate:agent', ${sql.json({ session_id: s?.id ?? null, author: 'cos', kind, status: 'proposed',
+          text: kind, domain: 'personal' })})`;
+      }
+
+      expect(await migrate(sql)).toEqual(all.filter((f) => f >= '0016'));
+      expect(await sql`SELECT object_key, scope FROM events ORDER BY object_key`).toEqual([
+        { object_key: 'k1', scope: 'perso' }, { object_key: 'k2', scope: 'project:atlas' }]);
+      expect(await sql`SELECT scope FROM cases`).toEqual([{ scope: 'perso' }]);
+      expect(await sql`SELECT scope FROM commitments`).toEqual([{ scope: 'perso' }]);
+      expect(await sql`SELECT kind, scope FROM claims ORDER BY kind`).toEqual([
+        { kind: 'fact', scope: 'perso' }, { kind: 'preference', scope: null }]);
+      // New rows without a scope get one at insert; a bad scope is refused.
+      await sql`INSERT INTO cases (domain, thread_key, ask_hash, project_id) VALUES ('work', 't2', '\\x02', ${proj?.id ?? null})`;
+      expect(await sql`SELECT scope FROM cases WHERE thread_key = 't2'`).toEqual([{ scope: 'project:atlas' }]);
+      await expect(sql`UPDATE events SET scope = 'team' WHERE object_key = 'k1'`).rejects.toMatchObject({ code: '23514' });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      await old.drop();
+    }
+  });
+
   it('refuses an applied migration whose text changed', async () => {
     cpSync(MIGRATIONS_DIR, tmp, { recursive: true });
     appendFileSync(join(tmp, '0001_extensions.sql'), '\n-- edited\n');

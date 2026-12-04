@@ -47,7 +47,8 @@ it stopped), because a migration may contract the schema: no old process runs on
 contracting migration was applied in between. Migrations are forward-only but not always expand/contract: 0014 drops
 columns and a table the code before it writes (D-256), so rolling back past 0014 also needs a database restore
 (`pg_restore` of the dump in the last restic snapshot). Run `sudo sbrain backup` before deploying a contracting
-migration. Pending approvals survive a deploy (D-80), and stages are idempotent (D-72), so a stop mid-flow is safe.
+migration. 0015 and 0016 are expanding: the code before them runs on their schema (new columns get their value
+from a default or a trigger). Pending approvals survive a deploy (D-80), and stages are idempotent (D-72), so a stop mid-flow is safe.
 
 ## Operating
 

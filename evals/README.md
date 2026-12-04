@@ -83,14 +83,15 @@ duplicate id or a thread message after the item fails the run):
 
 ## Tiers (the triage labels)
 
-The tier is what the item should get from the system, labelled from the spec's rules (§7.6, D-150, SEC-08), never
+The tier is what the item should get from the system, labelled from the spec's rules (§7.6, D-150, D-260), never
 from what a model happens to answer:
 
 - **decide**: an explicit request or question the owner must answer, addressed to the owner (a DM, an @-mention,
-  put to the owner, or a group ask in the channel of a project the owner runs), from a known sender.
+  put to the owner, or a group ask in the channel of a project the owner runs), from any sender (an unverified one
+  too since D-260).
   Measured: some ask of the item opened a case (a decision card).
-- **brief**: an ask the owner should see but not decide now: implicit asks, asks from unverified senders, group
-  asks outside the owner's project channels, asks aimed at someone else (as built, stages.ts triage).
+- **brief**: an ask the owner should see but not decide now: implicit asks, group asks outside the owner's project
+  channels, asks aimed at someone else (as built, stages.ts triage).
   Measured: no case, and some ask went to the daily brief.
 - **silent**: nothing asked (FYI, thanks, decisions, commitments, automated notices, the owner's own messages).
   Measured: neither.

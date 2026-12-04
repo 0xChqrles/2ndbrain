@@ -248,7 +248,7 @@ export async function collectTrace(db: Db, root: { kind: TraceRootKind; id: stri
     for (const c of await db<{ id: string }[]>`SELECT id FROM cases WHERE source_event = ANY(${[...seedEvents]}::uuid[])`) cases.add(c.id);
   }
   const caseRows = await db<CaseRow[]>`
-    SELECT id::text, domain, project_id::text, thread_key, revision, state, consult_status, respond_by, deadline,
+    SELECT id::text, domain, scope, project_id::text, thread_key, revision, state, consult_status, respond_by, deadline,
            deadline_text, tree_id::text, sender_id::text, source_event::text, (floor(extract(epoch FROM created_at) * 1000000))::int8::text AS us
     FROM cases WHERE id = ANY(${[...cases]}::uuid[]) ORDER BY created_at`;
   for (const c of caseRows) {
@@ -261,7 +261,7 @@ export async function collectTrace(db: Db, root: { kind: TraceRootKind; id: stri
   }
 
   const eventRows = await db<EventRow[]>`
-    SELECT id::text, raw_id::text, source_id, domain, direction, object_key, object_version, occurred_at, thread_key,
+    SELECT id::text, raw_id::text, source_id, domain, scope, direction, object_key, object_version, occurred_at, thread_key,
            author_id::text, project_id::text, text, origin, route_method, permalink, erased_at
     FROM events WHERE id = ANY(${[...events]}::uuid[])`;
   for (const e of eventRows) {
@@ -396,7 +396,7 @@ export async function collectTrace(db: Db, root: { kind: TraceRootKind; id: stri
       `${e.id} ${e.direction} ${e.source_id} by ${name(e.author_id) ?? '-'}${e.project_id ? ` [${name(e.project_id)}]` : ''}`
         + ` ${e.origin}${role === 'thread' ? ' (thread context)' : ''}: ${e.erased_at ? '(erased)' : q(e.text)}`
         + ` · occurred ${iso(e.occurred_at)}`,
-      { role, raw_id: e.raw_id, source_id: e.source_id, domain: e.domain, direction: e.direction, object_key: e.object_key,
+      { role, raw_id: e.raw_id, source_id: e.source_id, domain: e.domain, scope: e.scope, direction: e.direction, object_key: e.object_key,
         object_version: e.object_version, occurred_at: iso(e.occurred_at), thread_key: e.thread_key, author_id: e.author_id,
         author: name(e.author_id), project_id: e.project_id, project: name(e.project_id), origin: e.origin,
         route_method: e.route_method, permalink: e.permalink,
@@ -418,10 +418,10 @@ export async function collectTrace(db: Db, root: { kind: TraceRootKind; id: stri
   }
   for (const c of caseRows) {
     push(num(c.us), 'case', c.id,
-      `${c.id} opened (now ${c.state}, revision ${c.revision}) project=${name(c.project_id) ?? '-'} sender=${name(c.sender_id) ?? '-'}`
+      `${c.id} opened (now ${c.state}, revision ${c.revision}) scope=${c.scope} project=${name(c.project_id) ?? '-'} sender=${name(c.sender_id) ?? '-'}`
         + ` deadline=${iso(c.deadline) ?? '-'}${c.deadline_text ? ` (${q(c.deadline_text)})` : ''} respond_by=${iso(c.respond_by) ?? '-'}`
         + ` consult=${c.consult_status}`,
-      { domain: c.domain, thread_key: c.thread_key, state: c.state, revision: c.revision, consult_status: c.consult_status,
+      { domain: c.domain, scope: c.scope, thread_key: c.thread_key, state: c.state, revision: c.revision, consult_status: c.consult_status,
         project_id: c.project_id, project: name(c.project_id), sender_id: c.sender_id, sender: name(c.sender_id),
         deadline: iso(c.deadline), deadline_text: c.deadline_text, respond_by: iso(c.respond_by), tree_id: c.tree_id,
         source_event: c.source_event });
@@ -655,7 +655,7 @@ export function stageSummary(stage: string, r: JsonObject, h: { clip: (s: string
         + `${arr(r['invalidated']).length > 0 ? ` invalidated ${arr(r['invalidated']).length} card(s)` : ''}`;
     }
     case 'route':
-      return `route: project=${h.names(str(r['project_id'])) ?? '-'} by ${str(r['method']) ?? '-'}`
+      return `route: ${str(r['scope']) ? `scope=${str(r['scope'])} ` : ''}project=${h.names(str(r['project_id'])) ?? '-'} by ${str(r['method']) ?? '-'}`
         + ` author=${str(r['author_status']) ?? '-'} channel=${str(r['channel']) ?? '-'}${r['owner_member'] === true ? ' owner-member' : ''}`
         + ` → ${str(r['next']) ?? '?'}`;
     case 'qread': {
@@ -786,12 +786,12 @@ function plural(n: number, one: string, many = `${one}s`): string {
 // ─────────────────────────────── row types ───────────────────────────────
 
 interface CaseRow {
-  id: string; domain: string; project_id: string | null; thread_key: string; revision: number; state: string;
+  id: string; domain: string; scope: string; project_id: string | null; thread_key: string; revision: number; state: string;
   consult_status: string; respond_by: Date | null; deadline: Date | null; deadline_text: string | null; tree_id: string;
   sender_id: string | null; source_event: string | null; us: string;
 }
 interface EventRow {
-  id: string; raw_id: string | null; source_id: string; domain: string; direction: string; object_key: string;
+  id: string; raw_id: string | null; source_id: string; domain: string; scope: string; direction: string; object_key: string;
   object_version: number; occurred_at: Date; thread_key: string | null; author_id: string | null; project_id: string | null;
   text: string | null; origin: string; route_method: string | null; permalink: string | null;
   erased_at: Date | null;

@@ -352,7 +352,7 @@ describe.skipIf(!TEST_DB_URL)('S-async and R9 (live database, step fakes)', () =
     expect(await db.sql`SELECT 1 FROM sim_outbox WHERE thread_key = ${said.threadKey}`).toHaveLength(1);
   });
 
-  it('R9 flood: an unknown sender past the quota is stored but not read; no case, no consult; a known sender is unaffected', async () => {
+  it('R9 flood: an unknown sender past the quota is stored but not read; its three read asks open cases; a known sender is unaffected', async () => {
     script = (t) => (t.startsWith('flood') ? request(t, 'today') : fyi());
     qreads.length = 0;
     const base = new Date(T0.getTime() + H);
@@ -366,8 +366,8 @@ describe.skipIf(!TEST_DB_URL)('S-async and R9 (live database, step fakes)', () =
       SELECT s.result->>'next' AS next, count(*)::int AS n FROM event_stages s JOIN events e ON e.id = s.event_id
       WHERE s.stage = 'route' AND e.text LIKE 'flood%' GROUP BY 1 ORDER BY 1`;
     expect(stops).toEqual([{ next: 'qread', n: 3 }, { next: 'sender_quota', n: 27 }]);
-    // an unverified sender's asks never open a case (they go to the brief)
-    expect(await db.sql`SELECT 1 FROM cases c JOIN events e ON e.id = c.source_event WHERE e.text LIKE 'flood%'`).toHaveLength(0);
+    // the asks it read open cases like any sender's (no unverified-sender floor since D-260); the quota bounds them
+    expect(await db.sql`SELECT 1 FROM cases c JOIN events e ON e.id = c.source_event WHERE e.text LIKE 'flood%'`).toHaveLength(3);
     // Alex, at the same time, is read as usual
     await simSay(db.sql, { as: 'alex', channel: 'runtime', text: 'flood-proof: are we on for Friday?', at: new Date(base.getTime() + 60_000),
       thread: null, dup: false, channelType: 'channel', files: [], forwardedFrom: null }, { dataDir });

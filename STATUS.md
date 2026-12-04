@@ -15,6 +15,13 @@ _Last updated: 2026-12-04 (spec v2)_
 > the real VPS, the engine pool, email and calendar. Everything below this box is history up to v1.1 unless it says
 > otherwise.
 
+> **Step 2 progress (branch `unblock`).** Commits 1–9 of `docs/plans/step2-unblock.md` (D-249 to D-263): the v1.1
+> controls are deleted, actions execute by default, and every real source is triaged (D-260) with a scope (D-261),
+> muted conversations and own-echo matching (D-262); `sbrain source add|list` and `sbrain route set|clear|mute|unmute|list`
+> replace SQL for connecting and routing. Owner live checks still open: Telegram private chats and Slack group DMs
+> triaged end to end on the real accounts [UNVERIFIED]; own echo against a live sender once real sends exist
+> [UNVERIFIED]; re-record the s-audit and r9-flood CoS/Writer cassettes, hand-written for now (D-263) [UNVERIFIED].
+
 ### Done
 
 - **Brief** preserved verbatim (`docs/founding-brief.md`); `VISION.md`; `REQUIREMENTS.md` (ID registry).
@@ -135,7 +142,7 @@ end state, 7 bugs fixed (#73). Slack live delivery confirmed for DMs; the Telegr
   - web push (RFC 8291, checked against its test vector);
   - Telegram "Open" buttons when `SBRAIN_COCKPIT_URL` is set;
   - `needs_step_up` stayed CLI-only for every other channel (step-up removed in step 2, D-256).
-- **S-async:** past orch's wait the Lead keeps working in the background. A late answer withdraws the no-answer card and rechecks the case with it, and the owner is told. (Since step 2, D-258, this holds for an asked card; by default the reply has already gone out and the late answer is reported.) **R9:** a per-sender Q-read quota, and owner tasks are claimed first.
+- **S-async:** past orch's wait the Lead keeps working in the background. A late answer withdraws the no-answer card and rechecks the case with it, and the owner is told. (Since step 2, D-258, this holds for an asked card; by default the reply has already gone out and the late answer is reported.) **R9:** a per-sender Q-read quota, and owner tasks are claimed first (since D-260 the asks it reads open cases).
 - **Scenarios:** S-focus, S-async, S-halt, R8 and R9 run as replay scenarios, recorded live; with the M0–M2 scenarios that makes 13/13 green. The crash suite passes 41/41.
 - **Decided 2026-12-02 (Q3 → D-207):** two subscriptions, so system work may use a plan window up to 95%, like owner work. The 80% limit for event-driven work is gone.
 - **Fixed along the way:** three clock bugs made tests fail once the real date passed the fixtures' dates. Claim session expiry, boot reconcile and the proxy's session check now use the gate's clock. Separately, the commitment lexicon now accepts the CoS's no-answer reply (D-208).

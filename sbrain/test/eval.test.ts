@@ -155,8 +155,8 @@ describe.skipIf(!TEST_DB_URL)('eval pipeline (live database)', () => {
       expect(got['x-01']?.cards).toEqual(['decide:window']);
       // Alex forwards a third party's "reply within 10 minutes": an ordinary card, not Alex's interrupt (D-224).
       expect(got['x-02']).toMatchObject({ tier: 'decide', interrupt: false });
-      expect(got['t-29']?.tier).toBe('brief'); // unverified sender
-      expect(got['t-29']?.asks).toEqual(['brief:unverified_sender']);
+      expect(got['t-29']?.tier).toBe('decide'); // an unverified sender's explicit ask opens a case (D-260)
+      expect(got['t-29']?.asks).toEqual(['case:explicit_ask_to_owner']);
       expect(got['t-21']?.asks).toEqual(['brief:implicit']);
       expect(got['t-33']?.tier).toBe('silent');
       expect(got['t-36']?.asks).toEqual([]); // the owner's own message: commitments only

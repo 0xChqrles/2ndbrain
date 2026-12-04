@@ -170,7 +170,7 @@ Owner-tunable settings are deliberately **not** in signed git policy. The owner-
   - due and overdue commitments (waiting on me / on them);
   - new owner commitments detected silently ("2 new [ok] [fix]");
   - **possibly forgotten (k)** (P1): overdue commitments on both sides, unanswered threads, open questions past review (§7.6);
-  - implicit or `owner_likely` asks and asks from unverified senders, each with `[handle]`;
+  - implicit or `owner_likely` asks, each with `[handle]` (an unverified sender's explicit ask opens a case since D-260);
   - unrouted items; sensitive items as pointers only;
   - dossier edits ("[Review] [Merge all]", P1; owner/system-labelled edits only, §8.2);
   - memory review (≤ 5 one-tap items, P1);
@@ -182,7 +182,7 @@ Owner-tunable settings are deliberately **not** in signed git policy. The owner-
   - pending decisions, without buttons;
   - commitments due within 7 days or overdue, both sides;
   - owner commitments recorded silently since the last brief, with [ok n] [fix n];
-  - asks the triage sent to the brief (implicit, probably for the owner, to the group, from an unverified sender), with [handle n];
+  - asks the triage sent to the brief (implicit, probably for the owner, to the group), with [handle n] (until D-260 also asks from an unverified sender);
   - bulk-confirmable claims, with one [Confirm k];
   - counts of brief-tier notifications, silent ones, interrupts over the cap, unrouted events and messages over a sender's quota;
   - the health line.

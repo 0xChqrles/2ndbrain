@@ -79,7 +79,8 @@ describe('recorded drafts (the regression corpus): the new kinds add no flag, th
   // re-recording (D-237, D-238) the corpus holds 7 such drafts: the Gemini Writer voices the richer Opus specs and
   // more of its first attempts add a promise or a weekday; each was refused and retried or replaced in the run. Since
   // D-258, s-async (auto) and s-async-ask share the revision-0 cassettes, so three checks (two of them refused) are
-  // counted twice.
+  // counted twice. D-263 replaced the s-audit recording (two of its refused Writer drafts) with hand-written cassettes
+  // that pass, and gave r9-flood three CoS specs: 5 refused drafts, 7 refused checks.
   let clean = 0;
   let refused = 0;
 
@@ -106,14 +107,15 @@ describe('recorded drafts (the regression corpus): the new kinds add no flag, th
   }
 
   it('covers every recorded Writer draft and CoS plain draft', () => {
-    expect(all.flatMap((c) => c.drafts)).toHaveLength(17);
-    expect(all.flatMap((c) => c.specs)).toHaveLength(12);
-    // S-own and R9 open no case: no spec, no draft
-    for (const c of all.filter((x) => !x.name.endsWith('s-own') && !x.name.endsWith('r9-flood'))) {
-      expect(c.drafts.length, c.name).toBeGreaterThan(0);
+    expect(all.flatMap((c) => c.drafts)).toHaveLength(16);
+    expect(all.flatMap((c) => c.specs)).toHaveLength(15);
+    // S-own opens no case: no spec, no draft. R9's three cases are closed silently by the CoS (D-263): specs, no draft.
+    // Since D-263 the s-audit and r9-flood CoS / Writer cassettes are hand-written fixtures until re-recorded.
+    for (const c of all.filter((x) => !x.name.endsWith('s-own'))) {
+      if (!c.name.endsWith('r9-flood')) expect(c.drafts.length, c.name).toBeGreaterThan(0);
       expect(c.specs.length, c.name).toBeGreaterThan(0);
     }
-    expect({ clean, refused }).toEqual({ clean: 20, refused: 9 });
+    expect({ clean, refused }).toEqual({ clean: 24, refused: 7 });
   });
 });
 

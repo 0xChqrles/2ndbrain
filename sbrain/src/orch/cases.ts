@@ -31,6 +31,8 @@ import { cardLine, DEFAULT_BUDGETS, DEFAULT_CONSULT_TIMEOUT_MS, getStage, loadOw
 export interface CaseRow {
   id: string;
   domain: string;
+  /** pro, perso or project:<slug> (plan T4): the source event's scope at case.open. */
+  scope: string;
   project_id: string | null;
   thread_key: string;
   revision: number;
@@ -46,7 +48,7 @@ export interface CaseRow {
 
 export async function loadCase(deps: OrchDeps, caseId: string): Promise<CaseRow> {
   const [c] = await deps.sql<CaseRow[]>`
-    SELECT id, domain, project_id, thread_key, revision, state, consult_status, respond_by, deadline, deadline_text,
+    SELECT id, domain, scope, project_id, thread_key, revision, state, consult_status, respond_by, deadline, deadline_text,
            tree_id, sender_id, source_event FROM cases WHERE id = ${caseId}`;
   if (!c) throw new PermanentJobError('case not found');
   return c;
@@ -73,16 +75,16 @@ export async function caseOpenStage(deps: OrchDeps, eventId: string, askIndex: n
   if (result.triage !== 'case' && !(result.triage === 'brief' && await askHandledFromBrief(sql, eventId, askIndex))) {
     throw new PermanentJobError('no such triaged ask');
   }
-  const [e] = await sql<{ domain: string; thread_key: string | null; occurred_at: Date }[]>`
-    SELECT domain, thread_key, occurred_at FROM events WHERE id = ${eventId}`;
+  const [e] = await sql<{ domain: string; scope: string; thread_key: string | null; occurred_at: Date }[]>`
+    SELECT domain, scope, thread_key, occurred_at FROM events WHERE id = ${eventId}`;
   if (!e || e.thread_key === null) throw new PermanentJobError('event has no thread');
   const settings = await loadOwnerSettings(sql, deps);
   const deadline = result.deadline === null ? null : new Date(result.deadline);
   const rb = deadline === null ? null : respondBy(deadline, e.occurred_at, settings.windows, settings.timeZone);
   const inserted = await sql<{ id: string }[]>`
-    INSERT INTO cases (domain, project_id, thread_key, ask_hash, state, respond_by, sender_id, source_event, deadline,
+    INSERT INTO cases (domain, scope, project_id, thread_key, ask_hash, state, respond_by, sender_id, source_event, deadline,
                        deadline_text)
-    VALUES (${e.domain}, ${route.project_id}, ${e.thread_key}, ${askHash(ask.quote)}, 'new', ${rb}, ${route.author_id},
+    VALUES (${e.domain}, ${e.scope}, ${route.project_id}, ${e.thread_key}, ${askHash(ask.quote)}, 'new', ${rb}, ${route.author_id},
             ${eventId}, ${deadline}, ${ask.due_text})
     ON CONFLICT (thread_key, ask_hash) DO NOTHING
     RETURNING id`;
@@ -94,7 +96,10 @@ export async function caseOpenStage(deps: OrchDeps, eventId: string, askIndex: n
   return row.id;
 }
 
-/** Why a case does or doesn't consult its project's Lead (§7.8 forced-consult rule). */
+/**
+ * Why a case does or doesn't consult its project's Lead (§7.8 forced-consult rule): a technical ask in a project with
+ * an active Lead consults that Lead, whoever sent it (the stakeholder condition is gone, plan T6, D-263).
+ */
 export interface ConsultDecision {
   consult: boolean;
   lead: string | null;
@@ -113,10 +118,6 @@ export async function consultDecision(deps: OrchDeps, c: CaseRow): Promise<Consu
   const [agent] = lead === null ? [] : await sql<{ status: string }[]>`SELECT status FROM agents WHERE id = ${lead}`;
   if (lead === null || agent?.status !== 'active') {
     return { consult: false, lead: null, skippedReason: `${p?.name ?? 'the project'} has no active Lead` };
-  }
-  const stakeholders = Array.isArray(p?.attrs['stakeholders']) ? (p.attrs['stakeholders'] as string[]) : [];
-  if (c.sender_id === null || !stakeholders.includes(c.sender_id)) {
-    return { consult: false, lead, skippedReason: `sender is not a stakeholder of ${p?.name ?? 'the project'}` };
   }
   return { consult: true, lead, skippedReason: null };
 }

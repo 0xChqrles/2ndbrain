@@ -13,8 +13,9 @@ overwrites owner settings that are already set.
 | `files/` | files attached by scenarios (`sim say --file`) |
 
 Routing lives on entities, not in a table: a conversation is a `channel` entity reached by the alias
-`conversation:<key>` whose attrs carry `project_id` and `members`; a person is reached by sender aliases; a
-project's attrs carry its `lead` and `stakeholders` (the forced-consult rule, ARCHITECTURE.md §7.8).
+`conversation:<key>` whose attrs carry `project_id` and `members` (and `scope`, as `sbrain route set` writes on real
+conversations, D-261); a person is reached by sender aliases; a project's attrs carry its `lead` (the forced-consult
+rule, ARCHITECTURE.md §7.8) and `stakeholders` (shown to the CoS; the forced consult no longer needs one, D-263).
 
 The main flow by hand (with orch running inside `sbrain serve`):
 

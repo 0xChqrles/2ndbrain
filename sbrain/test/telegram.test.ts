@@ -277,7 +277,7 @@ describe.skipIf(!TEST_DB_URL)('Telegram ingestion (live database)', () => {
   const cursor = async (key: string) => (await db.sql<{ value: string }[]>`
     SELECT value FROM source_cursors WHERE source_id = 'tg-test' AND cursor_key = ${key}`)[0]?.value ?? null;
 
-  it('refuses to start without an active, inbound telegram_user source for this account', async () => {
+  it('refuses to start without an active telegram_user source for this account', async () => {
     await expect(loadTelegramSource(db.sql, 'nope', OWNER, null)).rejects.toThrow(/not found/);
     await expect(loadTelegramSource(db.sql, 'tg-slack', OWNER, null)).rejects.toThrow(/not a telegram_user source/);
     await expect(loadTelegramSource(db.sql, 'tg-paused', OWNER, null)).rejects.toThrow(/paused/);

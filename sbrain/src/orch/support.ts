@@ -32,10 +32,11 @@ export interface OrchDeps {
   /** When set, a proposal may carry `github.issue.create` on this repo (the gate's executor config must allow it). */
   github?: { repo: string } | null;
   /**
-   * Domains whose events go past routing (Q-read, cases). Default: synthetic only, so connecting a real source
-   * stores and routes its history without spending plan tokens on it until the owner widens this (D-143).
+   * Conversation keys never triaged, on top of the owner setting `muted_conversations` (§7.6, plan T8): serve passes
+   * the cockpit bot's private chat and the cockpit chat, which the owner's own Telegram account also reads, so sbrain
+   * never triages its own notifications or the owner's agent conversations (D-262).
    */
-  pipelineDomains?: readonly string[];
+  mutedConversations?: readonly string[];
   /** Events older than this when Q-read would run are stored and searchable, not triaged (backfills). Default 72 h. */
   triageMaxAgeMs?: number;
   /** How long a forced consult may take before the CoS proposes without it. Default 5 min. */

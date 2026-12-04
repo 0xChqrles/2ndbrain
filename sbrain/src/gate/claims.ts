@@ -92,13 +92,15 @@ export async function proposeClaimTx(tx: TxSql, input: { sessionId: string; draf
       SELECT count(*)::int AS n FROM claims WHERE created_session = ${s.id}`;
     if (n >= MAX_PROPOSALS_PER_SESSION) return { ok: false, error: 'too_many_claims' };
     const projectId = await agentProject(tx, s.agent_id);
+    // Scope (plan T4): the case's when the session works one, else the Lead's project (claim_insert's fallback).
+    const [cs] = s.case_id === null ? [] : await tx<{ scope: string }[]>`SELECT scope FROM cases WHERE id = ${s.case_id}`;
     const attrs: JsonObject = input.viaConsultReply ? { consult_reply: input.viaConsultReply } : {};
     try {
       // Under a savepoint: a refused insert (bad quote, foreign supersession) must leave the transaction usable.
       const [row] = await tx.savepoint((sp: TxSql) => sp<{ id: string }[]>`
         SELECT claim_insert('gate:agent', ${tx.json({
           session_id: s.id, author: s.agent_id, kind: d.kind, status: d.status ?? 'proposed', text: d.text,
-          domain: s.domain, project_id: projectId, attrs, confidence: d.confidence ?? null,
+          domain: s.domain, project_id: projectId, scope: cs?.scope ?? null, attrs, confidence: d.confidence ?? null,
           supersedes: d.supersedes ?? null, evidence: (d.evidence ?? []) as unknown as JsonObject[],
         })}) AS id`) as { id: string }[];
       if (!row) throw new Error('claim_insert returned nothing');
@@ -124,8 +126,9 @@ export async function bindCommitments(tx: Db, input: { proposalId: string; sessi
   const ids: string[] = [];
   const [s] = await tx<{ agent_id: string; domain: string }[]>`SELECT agent_id, domain FROM sessions WHERE id = ${input.sessionId}`;
   if (!s) throw new Error('bindCommitments: session not found');
-  const [c] = input.caseId === null ? [] : await tx<{ source_event: string | null; project_id: string | null; sender_id: string | null }[]>`
-    SELECT source_event, project_id, sender_id FROM cases WHERE id = ${input.caseId}`;
+  const [c] = input.caseId === null ? [] : await tx<{ source_event: string | null; project_id: string | null; sender_id: string | null;
+    scope: string }[]>`
+    SELECT source_event, project_id, sender_id, scope FROM cases WHERE id = ${input.caseId}`;
   for (const m of input.members) {
     if (m.type !== 'commitment.record') continue;
     const side = m.params['side'] === 'them' ? 'them' : 'me';
@@ -134,7 +137,7 @@ export async function bindCommitments(tx: Db, input: { proposalId: string; sessi
     const [row] = await tx<{ id: string }[]>`
       SELECT claim_insert('gate:bound', ${tx.json({
         session_id: input.sessionId, author: s.agent_id, kind: 'commitment', status: 'proposed',
-        text: String(m.params['text']), domain: s.domain, project_id: c?.project_id ?? null, attrs,
+        text: String(m.params['text']), domain: s.domain, project_id: c?.project_id ?? null, scope: c?.scope ?? null, attrs,
         evidence: c?.source_event ? [{ event_id: c.source_event }] : [],
       })}) AS id`;
     if (!row) throw new Error('claim_insert returned nothing');

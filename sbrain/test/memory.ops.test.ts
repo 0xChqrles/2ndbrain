@@ -25,7 +25,8 @@ async function seedBase(sql: Sql): Promise<{ alex: string; project: string }> {
     ('cos', 'cos', 'step', '{"v":1}', ${'0'.repeat(64)}), ('pl:runtime', 'project_lead', 'harness', '{"v":1}', ${'1'.repeat(64)})`;
   const [p] = await sql<{ id: string }[]>`INSERT INTO entities (kind, name) VALUES ('project', 'runtime') RETURNING id`;
   const [a] = await sql<{ id: string }[]>`INSERT INTO entities (kind, name, attrs) VALUES ('person', 'Alex', '{"role":"eng"}') RETURNING id`;
-  await sql`INSERT INTO entity_aliases (entity_id, alias_kind, value) VALUES (${a?.id ?? null}, 'sim_user', 'alex')`;
+  await sql`INSERT INTO entity_aliases (entity_id, alias_kind, value) VALUES (${a?.id ?? null}, 'sim_user', 'alex'),
+    (${p?.id ?? null}, 'project', 'runtime')`;
   return { alex: a?.id ?? '', project: p?.id ?? '' };
 }
 
@@ -134,6 +135,9 @@ describe.skipIf(!TEST_DB_URL)('memory operations (live database)', () => {
         SELECT origin, clean_chain, kind, (SELECT count(*)::int FROM claim_evidence WHERE claim_id = c.id) AS ev FROM claims c WHERE id = ${r.claimId}`;
       expect(n).toMatchObject({ origin: 'owner', clean_chain: true, kind: 'fact', ev: 0 });
       expect((await l0Directives(db.sql, { domain: 'synthetic' })).map((d) => d.text)).not.toContain('The scheduler is cooperative');
+      // The Lead's claim is scoped to its project (D-261), and the corrected version keeps that scope.
+      const scopes = await db.sql<{ scope: string | null }[]>`SELECT scope FROM claims WHERE id IN (${p.claimId}, ${r.claimId})`;
+      expect(scopes).toEqual([{ scope: 'project:runtime' }, { scope: 'project:runtime' }]);
     });
 
     it('refuses other actors, non-current claims, empty and unchanged text', async () => {
@@ -234,7 +238,7 @@ describe.skipIf(!TEST_DB_URL)('memory operations (live database)', () => {
       const first = await exportMemory(sql);
       const text = `${first.lines.join('\n')}\n`;
       expect(first.counts.claim).toBeGreaterThanOrEqual(14);
-      expect(first.counts).toMatchObject({ agent: 2, thread: 3, source: 1, message: 3, entity_alias: 1 });
+      expect(first.counts).toMatchObject({ agent: 2, thread: 3, source: 1, message: 3, entity_alias: 2 });
       expect(first.counts.session).toBeGreaterThanOrEqual(3);
       expect(first.counts.commitment).toBeGreaterThanOrEqual(2);
       const header = JSON.parse(first.lines[0] ?? '{}') as Record<string, unknown>;

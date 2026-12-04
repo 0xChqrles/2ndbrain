@@ -20,11 +20,13 @@ import { DEFAULT_BUDGETS, quoteInText, runStep, type OrchDeps } from './support.
 
 export type Surface = 'chat' | 'attach' | 'remote' | 'app';
 
+/** Opens an owner conversation. Its scope (plan T4) is the caller's, else its project's, else none (owner-wide). */
 export async function openThread(sql: Db, input: { agentId: string; surface: Surface; mode: string; domain: string;
-  projectId: string | null }): Promise<string> {
+  projectId: string | null; scope?: string | null }): Promise<string> {
   const [t] = await sql<{ id: string }[]>`
-    INSERT INTO threads (agent_id, surface, mode, domain, project_id)
-    VALUES (${input.agentId}, ${input.surface}, ${input.mode}, ${input.domain}, ${input.projectId}) RETURNING id`;
+    INSERT INTO threads (agent_id, surface, mode, domain, project_id, scope)
+    VALUES (${input.agentId}, ${input.surface}, ${input.mode}, ${input.domain}, ${input.projectId},
+            coalesce(${input.scope ?? null}::text, project_scope(${input.projectId}::uuid))) RETURNING id`;
   if (!t) throw new Error('thread insert failed');
   return t.id;
 }
@@ -61,6 +63,7 @@ interface ThreadRow {
   mode: string;
   domain: string;
   project_id: string | null;
+  scope: string | null;
   project: string | null;
   closed_at: Date | null;
 }
@@ -73,7 +76,7 @@ export async function closeThread(deps: OrchDeps, threadId: string): Promise<Rec
   const { sql } = deps;
   await sql`UPDATE threads SET closed_at = now() WHERE id = ${threadId} AND closed_at IS NULL`;
   const [t] = await sql<ThreadRow[]>`
-    SELECT t.id, t.agent_id, t.mode, t.domain, t.project_id, p.name AS project, t.closed_at
+    SELECT t.id, t.agent_id, t.mode, t.domain, t.project_id, t.scope, p.name AS project, t.closed_at
     FROM threads t LEFT JOIN entities p ON p.id = t.project_id WHERE t.id = ${threadId}`;
   if (!t) throw new Error('thread not found');
   const [existing] = await sql<{ id: string; claim_ids: string[] }[]>`SELECT id, claim_ids FROM recaps WHERE thread_id = ${threadId}`;
@@ -169,7 +172,7 @@ async function insertCapture(tx: TxSql, t: ThreadRow, c: Capture, evidence: { me
     const [row] = await tx.savepoint((sp: TxSql) => sp<{ id: string }[]>`
       SELECT claim_insert('orch:capture', ${sp.json({
         author: t.agent_id, kind: claimKind(c.kind), status: 'proposed', text: c.text, domain: t.domain,
-        project_id: t.project_id, attrs: { thread_id: t.id }, evidence,
+        project_id: t.project_id, scope: t.scope, attrs: { thread_id: t.id }, evidence,
       })}) AS id`) as { id: string }[];
     return row?.id ?? null;
   } catch (err) {

@@ -82,9 +82,9 @@ export const commitmentRecord: ActionSpec<CommitmentRecordParams> = {
     const claimId = actionId === undefined ? null : await confirmBound(sql, actionId);
     const [row] = await sql<{ id: string }[]>`
       WITH ins AS (
-        INSERT INTO commitments (side, text, due_at, dated, thread_key, domain, idem_key, claim_id, project_id)
+        INSERT INTO commitments (side, text, due_at, dated, thread_key, domain, idem_key, claim_id, project_id, scope)
         VALUES (${p.side}, ${p.text}, ${p.due_at}, ${p.due_at !== null}, ${p.thread_key}, ${domain}, ${idemKey}, ${claimId},
-                (SELECT project_id FROM claims WHERE id = ${claimId}))
+                (SELECT project_id FROM claims WHERE id = ${claimId}), (SELECT scope FROM claims WHERE id = ${claimId}))
         ON CONFLICT (idem_key) DO NOTHING RETURNING id)
       SELECT id FROM ins UNION ALL SELECT id FROM commitments WHERE idem_key = ${idemKey} LIMIT 1`;
     if (!row) throw new Error('commitments insert returned nothing');

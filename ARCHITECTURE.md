@@ -304,7 +304,9 @@ connector ─▶ raw_inbound ─▶ normalize ─▶ events ─▶ route-rules �
 
 - Every stage is a job; each writes its result under `UNIQUE (event_id, stage)`, so a re-run is a no-op (D-72, D-142).
 - **Every real source is triaged.** The v1.1 `pipelineDomains = ['synthetic']` default is removed (D-239); `domain`
-  survives only as `synthetic` versus real, for tests.
+  survives as `synthetic`, `work` or `personal`, and gives a source its default scope (§7.5). As built (D-260): no
+  domain gate in the route stage, no `directions` check in the Slack or Telegram ingest, no unverified-sender floor
+  in triage. Events older than 72 h when Q-read would run (history backfills) are still not triaged (D-143).
 - Push is a latency optimization; every source has a cursor-based reconciliation sweep [R:comms].
 
 ### 7.2 Sources
@@ -321,12 +323,16 @@ connector ─▶ raw_inbound ─▶ normalize ─▶ events ─▶ route-rules �
 | iMessage, SMS | via `imsg` on the Mac | send | step 8 |
 | Meetings | transcript import | — | later |
 
-Adding a source is a connector plus a row in `sources`. No authorization step (D-239).
+Adding a source is a connector plus a row in `sources`. No authorization step (D-239). As built (D-260):
+`sbrain source add <id> --connector slack|telegram_user --account <ref> --domain work|personal [--scope …]` writes
+the row (re-adding updates it and makes it active again); `sbrain source list` shows each source's effective default
+scope. `sbrain telegram login` prints the command to run.
 
 ### 7.3 The InboundEvent envelope
 
 As built (M1): `events(id, source, account, external_id, thread_key, sender, occurred_at, text, attachments, raw_id,
-domain, project_id, scope, …)`. The v1.1 integrity fields (`events.integrity`, `sessions.integrity`) were dropped by
+domain, project_id, scope, …)`. `scope` is `pro`, `perso` or `project:<slug>`, NOT NULL, set at insert (migration
+0016, D-261). The v1.1 integrity fields (`events.integrity`, `sessions.integrity`) were dropped by
 migration 0014 (D-256).
 
 ### 7.4 Normalize
@@ -336,20 +342,40 @@ Normalizers are pure functions per source (`normalizeSlack`, `normalizeTelegram`
 
 ### 7.5 Routing (deterministic first)
 
-Rules from `system/routing.yaml`, then thread continuity, then the sender's single active project, then the
-Q-reader's project field when its confidence is ≥ 0.8. Routing sets:
+Conversation rules, then thread continuity, then the sender's single active project, then the Q-reader's project
+field when its confidence is ≥ 0.8. Routing sets:
 
 1. **Scope**: `project:<slug>`, `pro` or `perso`. A work source defaults to `pro`, a personal one to `perso`; a
    project match overrides both.
 2. **People**: `entity_aliases` resolve the sender; unknown senders become `entities(kind=person, status=unknown)`.
 3. **Who looks**: the CoS sees everything; the Lead owning the scope is subscribed through `event_views`.
 
+As built (migration 0016, D-261):
+
+- **Rules are instance data**, never in the public repo (no `system/routing.yaml`): `sbrain route set <conversation>
+  pro|perso|project:<name>` writes `attrs.scope` / `attrs.project_id` on the conversation entity (alias kind
+  `conversation`, the connector key such as `slack:<team>:<channel>` or `telegram:<chat id>`); `sbrain route clear`
+  removes it, `sbrain route list` shows the rules and the muted conversations.
+- **Scope at insert:** a trigger gives every event its scope (its project's, else the source's `default_scope`, else
+  `work` → `pro`, `personal` → `perso`, `synthetic` → `pro` [ASSUMPTION]); the route stage then sets the project's
+  scope, else the conversation rule's, else keeps that default. Cases take their source event's scope; claims their
+  case's (else their project's; a correction keeps its predecessor's); commitments their claim's; threads their
+  project's. Old rows were backfilled by the migration.
+- **Ranking metadata only:** no `event_views` table and no scope boost yet; nothing filters on scope (the CoS sees
+  everything). The Q-reader's input does not carry the scope.
+
 ### 7.6 Prefilter, Q-read and resolve
 
 As built (M0–M1, D-63, D-75, D-141), with two changes:
 
 - **Prefilter:** muted channels, bots, reactions, newsletters and own echo are `noise`; owner outbound goes to
-  extraction only. Sender quotas against floods stay, for cost (D-189).
+  extraction only. Sender quotas against floods stay, for cost (D-189). As built (D-262): a conversation listed in
+  the owner setting `muted_conversations` (`sbrain route mute <conversation>`) is stored and searchable but never
+  triaged (route `muted`); serve also mutes the cockpit bot's own chat and a separate cockpit chat. Own echo (§7.7)
+  routes `own_echo`.
+- **No unverified-sender floor** (D-260): an unknown sender's explicit ask to the owner opens a case like anyone's;
+  the sender quota (fewer Q-reads when unverified) bounds a flood. In a Telegram private chat (`user`) and a Slack
+  group DM (`mpim`), as in a Slack DM, the owner is a member.
 - **Urgency cap:** a message that *claims* urgency cannot by itself interrupt the owner. This is now an attention rule,
   not a trust rule: only owner-defined `interrupt_rules`, VIP senders with a deadline under 4 h, or system-critical
   events interrupt.
@@ -363,7 +389,12 @@ the brief; everything stays searchable. The "possibly forgotten" view feeds the 
 ### 7.7 Reconciliation and outbound loop closure
 
 An outbound message matched to an outbox execution (by provider id or idempotency key) closes the loop; an outbound
-message the owner wrote themselves is captured as owner-authored (D-175). Edits create a new version; a claim whose quote
+message the owner wrote themselves is captured as owner-authored (D-175). As built (D-262): an outbound event whose
+object key (the conversation key and the message id: `telegram:<chat>:<id>`, `slack:<team>:<channel>:<ts>`) equals an execution's `external_ref` is sbrain's own send:
+normalize or the route stage marks it `owner_approved`, and it is never read as the owner's text. While a send whose
+action's `derived.recipients` names the conversation key is executing (started under 2 minutes ago), an unmatched
+outbound event there waits (the route job is deferred, no attempt spent) for the executor to record its
+`external_ref`; after that it is the owner's own. Live senders must record that key [UNVERIFIED: no live sender yet]. Edits create a new version; a claim whose quote
 no longer matches becomes `stale_suspect`. Deletions tombstone the event.
 
 ### 7.8 Cases (the CoS's unit of work)
@@ -372,7 +403,8 @@ As built (D-148, D-163): one case per thread and ask, an explicit state machine 
 D-241: from `drafting` a case goes straight to `executing` unless an owner rule says `ask`, in which case it goes to
 `proposed` and waits. The CoS may also open cases itself (from the heartbeat, a routine or its own judgement), start
 a Lead consult or a mission, and close a case silently when nothing is needed. The forced consult stays: a technical
-ask on a project with a Lead consults that Lead before the CoS acts.
+ask on a project with a Lead consults that Lead before the CoS acts. As built (D-263): the v1.1 condition that the
+sender be a project stakeholder is gone; any sender's technical ask on a project with a Lead forces the consult.
 
 ---
 

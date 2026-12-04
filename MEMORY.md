@@ -253,6 +253,14 @@ preferences), set by routing (§7.5) or by the writing agent. Scope is used for 
 No read path filters by scope, domain or sensitivity. The v1.1 RLS policies, grants, compartments and the "ACL leak
 matrix" eval are removed; the migration that drops them ships with the code simplification (§16 step 2).
 
+As built (migration 0016, D-261): `events.scope` and `cases.scope` are NOT NULL; `claims`, `commitments` and
+`threads` carry a nullable `scope` (a claim without case or project, such as a preference or directive, has none).
+Each is set at insert, without a guard: events by trigger and the route stage (§7.5), cases from their source event,
+claims from their case (else their project; a superseding claim keeps its predecessor's scope), commitments from
+their claim or case, threads from their project. `sources.default_scope` overrides the domain's default. Export and
+import carry every scope column. Not built yet: the ranking boost and the routing to Leads; the scope is stored
+metadata until then.
+
 ### 8.8 Correction, deletion, retention, portability
 
 - **Correction:** a superseding claim. The correction count goes up on the lineage. `session_reads` finds the runs that surfaced the bad claim, and a retrieval regression case is written automatically [graft:intelligence §7.4].

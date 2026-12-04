@@ -2,7 +2,8 @@
 // `telegram login`, `halt`, `resume`, `sim` (the synthetic-world driver, src/cli/sim.ts), `replay` (the scenario
 // harness, src/cli/replay.ts), `eval` (the eval suites, src/cli/eval.ts), `attach` (the owner's Lead session,
 // src/cli/attach.ts), `project` (real repos, src/cli/project.ts), `export` / `import` / `forget` (memory operations,
-// src/cli/memory-ops.ts) and the ops commands (src/cli/ops.ts).
+// src/cli/memory-ops.ts), `source` / `route` (real sources and conversation rules, src/cli/source.ts) and the ops
+// commands (src/cli/ops.ts).
 
 import { createLogger } from '../core/log.js';
 import type { EntryMain } from '../core/entry.js';
@@ -75,6 +76,11 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
            project add <name> --repo <owner>/<repo> [--domain personal|work] [--url <git url>]   mirror a real
                             repo and register the project and its Lead pl:<name>
            project sync [<name>]   fetch the projects' mirrors
+           source add <id> --connector slack|telegram_user --account <ref> --domain work|personal [--scope <s>]
+                            register a real source (D-260): its events are triaged; scope pro|perso|project:<name>
+                            (default: work → pro, personal → perso). source list: every source
+           route set <conversation> pro|perso|project:<name> | clear | mute | unmute <conversation> | list
+                            route one real conversation (D-261) or stop triaging it (D-262)
 ops (M4):  status           one screen: serve running, halt/pause, pending cards, failed jobs, open alerts, the last run
                             of each ops check, connector heartbeats, plan windows
            selftest [--all]   instance checks, then the main-flow scenario (every scenario with --all) on cassettes
@@ -142,6 +148,9 @@ export const main: EntryMain = async (argv) => {
     }
     case 'project':
       return runProjectCommand(argv.slice(1));
+    case 'source':
+    case 'route':
+      return runSourceCommand(command, argv.slice(1));
     case 'status':
     case 'selftest':
     case 'backup':
@@ -325,6 +334,24 @@ async function runProjectCommand(argv: readonly string[]): Promise<number> {
   }
 }
 
+async function runSourceCommand(command: 'source' | 'route', argv: readonly string[]): Promise<number> {
+  const { runRoute, runSource, ROUTE_USAGE, SOURCE_USAGE } = await import('./source.js');
+  if (argv.length === 0 || argv[0] === 'help') {
+    process.stdout.write(`${command === 'source' ? SOURCE_USAGE : ROUTE_USAGE}\n`);
+    return argv.length === 0 ? 64 : 0;
+  }
+  const { loadInstanceConfig, readCredential } = await import('../core/config.js');
+  const { createPool } = await import('../core/db.js');
+  const cfg = loadInstanceConfig();
+  const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_deploy', max: 2 });
+  const io = { out: (l: string) => process.stdout.write(`${l}\n`), err: (l: string) => process.stderr.write(`${l}\n`) };
+  try {
+    return await (command === 'source' ? runSource(argv, sql, io) : runRoute(argv, sql, io));
+  } finally {
+    await sql.end();
+  }
+}
+
 async function runControlCommand(argv: readonly string[]): Promise<number> {
   const { loadInstanceConfig, readCredential } = await import('../core/config.js');
   const { createPool } = await import('../core/db.js');
@@ -382,7 +409,8 @@ async function runTelegramLogin(): Promise<number> {
       },
     });
     process.stdout.write(`Logged in. Session written to ${cfg.telegramSessionFile} (mode 0600).\n`
-      + `Authorize the source with account_ref '${userId}' (connector 'telegram_user', directions {in}), then run sbrain conn <source>.\n`);
+      + `Register the source: sbrain source add <id> --connector telegram_user --account ${userId} --domain personal,\n`
+      + 'then run sbrain conn <id> (or serve --connectors).\n');
     return 0;
   } finally {
     rl.close();

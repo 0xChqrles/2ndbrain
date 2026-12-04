@@ -36,16 +36,15 @@ export function inScope(scope: TelegramScope, chat: TgChat): boolean {
 }
 
 /**
- * The source must exist, be a `telegram_user` source, be active and allow inbound (§7.2), and the session must
- * belong to the account the row names.
+ * The source must exist, be a `telegram_user` source and be active (§7.2; `sbrain source add` registers it), and the
+ * session must belong to the account the row names. No direction check (D-239, plan T3).
  */
 export async function loadTelegramSource(sql: Db, sourceId: string, ownerId: string, dataDir: string | null): Promise<TelegramSource> {
-  const [row] = await sql<{ connector: string; account_ref: string; status: string; directions: string[]; scope: unknown }[]>`
-    SELECT connector, account_ref, status, directions, scope FROM sources WHERE id = ${sourceId}`;
+  const [row] = await sql<{ connector: string; account_ref: string; status: string; scope: unknown }[]>`
+    SELECT connector, account_ref, status, scope FROM sources WHERE id = ${sourceId}`;
   if (!row) throw new Error(`source ${sourceId}: not found`);
   if (row.connector !== 'telegram_user') throw new Error(`source ${sourceId}: not a telegram_user source`);
   if (row.status !== 'active') throw new Error(`source ${sourceId}: ${row.status}`);
-  if (!row.directions.includes('in')) throw new Error(`source ${sourceId}: inbound not authorized`);
   if (row.account_ref !== ownerId) throw new Error(`source ${sourceId}: session belongs to another account`);
   const scope = TelegramScope.parse(row.scope ?? {});
   return { id: sourceId, account: ownerId, scope,

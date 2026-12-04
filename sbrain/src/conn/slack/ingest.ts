@@ -23,17 +23,17 @@ export interface SlackSource {
 }
 
 /**
- * The source must exist, be a Slack source, be active and allow inbound (§7.2: a connector refuses to start
- * without an active sources row), and the token must belong to the account the row names.
+ * The source must exist, be a Slack source and be active (§7.2: a connector refuses to start without an active sources
+ * row; `sbrain source add` registers it), and the token must belong to the account the row names. There is no
+ * direction check: source authorization is gone (D-239, plan T3).
  */
 export async function loadSlackSource(sql: Db, sourceId: string, auth: { teamId: string; userId: string; url: string })
   : Promise<SlackSource> {
-  const [row] = await sql<{ connector: string; account_ref: string; status: string; directions: string[] }[]>`
-    SELECT connector, account_ref, status, directions FROM sources WHERE id = ${sourceId}`;
+  const [row] = await sql<{ connector: string; account_ref: string; status: string }[]>`
+    SELECT connector, account_ref, status FROM sources WHERE id = ${sourceId}`;
   if (!row) throw new Error(`source ${sourceId}: not found`);
   if (row.connector !== 'slack') throw new Error(`source ${sourceId}: not a slack source`);
   if (row.status !== 'active') throw new Error(`source ${sourceId}: ${row.status}`);
-  if (!row.directions.includes('in')) throw new Error(`source ${sourceId}: inbound not authorized`);
   const account = `${auth.teamId}/${auth.userId}`;
   if (row.account_ref !== account) throw new Error(`source ${sourceId}: token belongs to another account`);
   return { id: sourceId, account, teamId: auth.teamId, ownerUserId: auth.userId, teamUrl: auth.url };

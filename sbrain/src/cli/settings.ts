@@ -17,6 +17,8 @@ keys: ${OWNER_SETTING_KEYS.join(', ')}`;
 const HM = /^([01]\d|2[0-3]):[0-5]\d$/;
 const HANDLE = /^[a-z][a-z0-9_-]{0,39}$/;
 const ACTION_TYPE = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
+/** A connector's conversation key: `sim:runtime`, `slack:T0…:C0…`, `telegram:-100…`. */
+export const CONVERSATION_KEY = /^[a-z][a-z0-9_]*:[A-Za-z0-9:_.-]{1,190}$/;
 const handles = (v: JsonValue): boolean => Array.isArray(v) && v.every((h) => typeof h === 'string' && HANDLE.test(h));
 const cap = (v: JsonValue): boolean => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 100;
 
@@ -66,6 +68,9 @@ export function validSetting(key: OwnerSettingKey, v: JsonValue): string | null 
     case 'ask_actions':
       return Array.isArray(v) && v.length <= 50 && v.every((t) => typeof t === 'string' && (t === '*' || ACTION_TYPE.test(t))) ? null
         : 'a list of action types (e.g. ["chat.send"]), or ["*"] for every action';
+    case 'muted_conversations':
+      return Array.isArray(v) && v.length <= 500 && v.every((k) => typeof k === 'string' && CONVERSATION_KEY.test(k)) ? null
+        : 'a list of conversation keys (e.g. ["telegram:-1001234567890", "slack:T0123:C0456"])';
   }
 }
 

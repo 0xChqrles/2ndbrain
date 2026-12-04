@@ -5,6 +5,7 @@
 // forced-consult variants, the S-audit analog, the quote check, triage, crash re-runs and the Slack/Telegram
 // normalizers. Runs only with SBRAIN_TEST_DATABASE_URL.
 
+import { randomBytes } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,6 +22,7 @@ import { restartCase } from '../src/orch/control.js';
 import { drainJobs, enqueue } from '../src/orch/jobs.js';
 import { deliverDue, notifierDeps } from '../src/orch/notifier.js';
 import type { ConsultInput, CosCaseInput, NotificationToDeliver, QReadEvent, WriterInput } from '../src/orch/ports.js';
+import { resolveRouteTarget, setConversationRoute } from '../src/orch/routing.js';
 import { addresseeOf, normalizeStage } from '../src/orch/stages.js';
 import { outboxTick, pipelineHandlers, startOrch, sweepTick } from '../src/orch/start.js';
 import { transitionCase, type OrchDeps } from '../src/orch/support.js';
@@ -484,7 +486,7 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     expect(await db.sql`SELECT 1 FROM executions x JOIN actions a ON a.id = x.action_id WHERE a.proposal_id = ${id}`).toHaveLength(0);
   });
 
-  it('no forced consult when the sender is not a stakeholder (S-audit analog: intro + forwarded audit file)', async () => {
+  it('a technical ask from a non-stakeholder still consults the Lead (S-audit analog: intro + forwarded audit file; T6)', async () => {
     const intro = 'Hi both! Intro: Bob ran the external security audit of runtime last month. Bob, meet the owner, who leads runtime.';
     const ask = 'Could you go over the findings and tell me which ones you will fix before the 1.0 release?';
     const text = `Thanks Sam! Forwarding our audit report. ${ask} End of next week would be ideal.`;
@@ -503,12 +505,16 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
       attachments: [expect.objectContaining({ name: 'runtime-audit-2026.md', status: 'stored', mime: 'text/markdown' })] });
     expect(bobEvent?.thread.map((m) => m.text)).toEqual([intro]);
     const c = await caseOf(first.threadKey);
-    expect(c).toMatchObject({ state: 'proposed', consult_status: 'none', project_id: await ent('project', 'runtime') });
+    expect(c).toMatchObject({ state: 'proposed', consult_status: 'answered', project_id: await ent('project', 'runtime') });
     expect(c?.deadline?.toISOString()).toBe('2026-12-11T17:00:00.000Z');
-    expect(fakes.consultCalls).toHaveLength(0);
-    expect(fakes.cosCalls[0]?.consult).toEqual({ status: 'none', skippedReason: 'sender is not a stakeholder of runtime' });
-    expect((await liveProposal(c!.id))?.why).toBe('Bob asks for a fix list (no Lead consult: sender is not a stakeholder of runtime)');
-    expect(await transitions(c!.id)).toEqual(['new>drafting:orch:case.open', 'drafting>proposed:orch:propose']);
+    // Bob is no stakeholder of runtime: the forced consult no longer asks (plan T6, D-263).
+    expect(fakes.consultCalls).toHaveLength(1);
+    expect(fakes.consultCalls[0]).toMatchObject({ leadAgent: 'pl:runtime' });
+    expect(fakes.cosCalls[0]).toMatchObject({ consult: { status: 'answered' }, sender: { name: 'Bob', stakeholder: false } });
+    expect((await liveProposal(c!.id))?.why).toBe('Bob asks for a fix list');
+    expect(await transitions(c!.id)).toEqual([
+      'new>investigating:orch:case.open', 'investigating>awaiting_consult:orch:consult',
+      'awaiting_consult>drafting:orch:consult', 'drafting>proposed:orch:propose']);
   });
 
   it('a group ask on the owner\'s project is the owner\'s; elsewhere it stays a group ask (D-150)', async () => {
@@ -562,9 +568,9 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     expect(await caseOf(said.threadKey)).toBeUndefined();
   });
 
-  it('an unknown sender becomes an unverified person; their ask goes to the brief, not a case', async () => {
+  it('an unknown sender becomes an unverified person, and their explicit ask opens a case (T1, D-260)', async () => {
     const text = 'Can you send me the runtime roadmap by Friday?';
-    fakes.script = () => request(text, 'by Friday');
+    fakes.script = () => request(text, 'by Friday', 'admin');
     const said = await say('mallory', 'general', text);
     await drain();
     const [p] = await db.sql<{ status: string; name: string }[]>`
@@ -573,23 +579,23 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     expect(p).toEqual({ status: 'unverified', name: 'sim_user:mallory' });
     const [stage] = await db.sql<{ result: { asks: { triage: string; reason: string }[] } }[]>`
       SELECT s.result FROM event_stages s JOIN events e ON e.id = s.event_id WHERE e.thread_key = ${said.threadKey} AND s.stage = 'qread'`;
-    expect(stage?.result.asks).toEqual([expect.objectContaining({ triage: 'brief', reason: 'unverified_sender' })]);
-    expect(await caseOf(said.threadKey)).toBeUndefined();
+    expect(stage?.result.asks).toEqual([expect.objectContaining({ triage: 'case', reason: 'explicit_ask_to_owner' })]);
+    expect(await caseOf(said.threadKey)).toMatchObject({ state: 'proposed', sender_id: expect.any(String) });
   });
 
-  it('a technical ask from a non-stakeholder, and a non-technical ask, go straight to the CoS', async () => {
+  it('a technical ask on a project consults its Lead whoever asks; a non-technical ask goes straight to the CoS', async () => {
     const t1 = 'Could you review the logging RFC by Thursday?';
     const t2 = 'Can we move our 1:1 to Thursday?';
     fakes.script = (e) => (e.text === t1 ? request(t1, 'by Thursday') : e.text === t2 ? request(t2, null, 'scheduling') : fyi());
     const a = await say('sam', 'general', t1);
     const b = await say('alex', 'runtime', t2);
     await drain();
-    // Sam has one project, so his #general message routes to runtime by sender; he is not a stakeholder.
-    expect(fakes.cosCalls.find((i) => i.ask.quote === t1)?.consult).toEqual({ status: 'none', skippedReason: 'sender is not a stakeholder of runtime' });
+    // Sam has one project, so his #general message routes to runtime by sender; he is not a stakeholder (T6, D-263).
+    expect(fakes.cosCalls.find((i) => i.ask.quote === t1)?.consult).toMatchObject({ status: 'answered' });
     expect(fakes.cosCalls.find((i) => i.ask.quote === t2)?.consult).toEqual({ status: 'none', skippedReason: null });
-    expect((await caseOf(a.threadKey))?.state).toBe('proposed');
+    expect((await caseOf(a.threadKey))).toMatchObject({ state: 'proposed', consult_status: 'answered' });
     expect((await caseOf(b.threadKey))).toMatchObject({ state: 'proposed', respond_by: null });
-    expect(fakes.consultCalls).toHaveLength(0);
+    expect(fakes.consultCalls).toHaveLength(1);
   });
 
   it('S-own: the owner\'s own commitments are recorded silently, one dated and one undated with a follow-up', async () => {
@@ -730,30 +736,157 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     }
   });
 
-  it('Slack and Telegram rows normalize with permalinks and badges; real domains stop after routing', async () => {
+  const realSources = async () => {
     await db.sql`INSERT INTO sources (id, connector, account_ref, domain, directions, status, authorized_by)
                  VALUES ('slack-test', 'slack', 'T0SYNTH01/U0OWNER01', 'work', ARRAY['in'], 'active', 'owner'),
-                        ('tg-test', 'telegram_user', '5000000001', 'personal', ARRAY['in'], 'active', 'owner')`;
-    const slackFrame = JSON.parse(readFileSync(new URL('./fixtures/slack/channel-message.json', import.meta.url), 'utf8')) as
+                        ('tg-test', 'telegram_user', '5000000001', 'personal', ARRAY['in'], 'active', 'owner')
+                 ON CONFLICT (id) DO NOTHING`;
+  };
+  const slackRaw = (fixture: string) => {
+    const frame = JSON.parse(readFileSync(new URL(`./fixtures/slack/${fixture}.json`, import.meta.url), 'utf8')) as
       { payload: { event: Record<string, unknown>; event_id: string } };
-    const ev = slackFrame.payload.event;
-    const slackRaw = { v: 1, via: 'events', team_id: 'T0SYNTH01', owner_user_id: 'U0OWNER01', team_url: 'https://synthetic-example.slack.com/',
-      channel: ev['channel'], channel_type: ev['channel_type'], event_id: slackFrame.payload.event_id, message: ev };
-    const tg = JSON.parse(readFileSync(new URL('./fixtures/telegram/supergroup-forwarded-doc.json', import.meta.url), 'utf8')) as { chat: unknown; message: unknown };
-    const tgRaw = { v: 1, via: 'live', owner_id: '5000000001', chat: tg.chat, message: tg.message };
-    await db.sql`INSERT INTO raw_inbound (source_id, account, external_id, payload) VALUES
-      ('slack-test', 'T0SYNTH01/U0OWNER01', 'x1', ${db.sql.json(slackRaw)}), ('tg-test', '5000000001', 'x2', ${db.sql.json(tgRaw)})`;
+    const ev = frame.payload.event;
+    return { v: 1, via: 'events', team_id: 'T0SYNTH01', owner_user_id: 'U0OWNER01', team_url: 'https://synthetic-example.slack.com/',
+      channel: ev['channel'], channel_type: ev['channel_type'], event_id: frame.payload.event_id, message: ev };
+  };
+  const tgRaw = (fixture: string, patch: Record<string, unknown> = {}) => {
+    const tg = JSON.parse(readFileSync(new URL(`./fixtures/telegram/${fixture}.json`, import.meta.url), 'utf8')) as
+      { chat: unknown; message: Record<string, unknown> };
+    return { v: 1, via: 'live', owner_id: '5000000001', chat: tg.chat, message: { ...tg.message, ...patch } };
+  };
+  const ingest = async (source: 'slack-test' | 'tg-test', externalId: string, payload: unknown) => {
+    const [r] = await db.sql<{ id: string }[]>`
+      INSERT INTO raw_inbound (source_id, account, external_id, payload)
+      VALUES (${source}, ${source === 'slack-test' ? 'T0SYNTH01/U0OWNER01' : '5000000001'}, ${externalId}, ${db.sql.json(payload as JsonObject)})
+      RETURNING id`;
+    return r?.id ?? '';
+  };
+  const eventOf = async (rawId: string) => (await db.sql<{ id: string; origin: string; scope: string; next: string | null;
+    owner_member: boolean | null }[]>`
+    SELECT e.id, e.origin, e.scope, s.result->>'next' AS next, (s.result->>'owner_member')::boolean AS owner_member
+    FROM events e LEFT JOIN event_stages s ON s.event_id = e.id AND s.stage = 'route' WHERE e.raw_id = ${rawId}`)[0];
+
+  it('Slack and Telegram rows normalize with permalinks and badges, and every real source is triaged (D-260)', async () => {
+    await realSources();
+    await ingest('slack-test', 'x1', slackRaw('channel-message'));
+    await ingest('tg-test', 'x2', tgRaw('supergroup-forwarded-doc'));
     await drain();
-    const rows = await db.sql<{ source_id: string; permalink: string | null; origin: string; author_id: string | null }[]>`
-      SELECT source_id, permalink, origin, author_id FROM events WHERE source_id IN ('slack-test', 'tg-test') ORDER BY source_id`;
+    const rows = await db.sql<{ source_id: string; permalink: string | null; origin: string; author_id: string | null; scope: string }[]>`
+      SELECT source_id, permalink, origin, author_id, scope FROM events WHERE source_id IN ('slack-test', 'tg-test') ORDER BY source_id`;
+    // Scope from the source's domain (T4): work → pro, personal → perso.
     expect(rows).toEqual([
-      { source_id: 'slack-test', permalink: 'https://synthetic-example.slack.com/archives/C0RUNTIME1/p1796115600000100', origin: 'external', author_id: expect.any(String) },
-      { source_id: 'tg-test', permalink: expect.stringMatching(/^https:\/\/t\.me\/c\/1700000001\/4242/), origin: 'external', author_id: expect.any(String) },
+      { source_id: 'slack-test', permalink: 'https://synthetic-example.slack.com/archives/C0RUNTIME1/p1796115600000100', origin: 'external',
+        author_id: expect.any(String), scope: 'pro' },
+      { source_id: 'tg-test', permalink: expect.stringMatching(/^https:\/\/t\.me\/c\/1700000001\/4242/), origin: 'external',
+        author_id: expect.any(String), scope: 'perso' },
     ]);
-    const stages = await db.sql<{ next: string }[]>`
-      SELECT s.result->>'next' AS next FROM event_stages s JOIN events e ON e.id = s.event_id
-      WHERE e.source_id IN ('slack-test', 'tg-test') AND s.stage = 'route'`;
-    expect(stages.map((s) => s.next)).toEqual(['domain_not_triaged', 'domain_not_triaged']);
-    expect(fakes.qreadCalls).toHaveLength(0);
+    const stages = await db.sql<{ next: string; scope: string }[]>`
+      SELECT s.result->>'next' AS next, s.result->>'scope' AS scope FROM event_stages s JOIN events e ON e.id = s.event_id
+      WHERE e.source_id IN ('slack-test', 'tg-test') AND s.stage = 'route' ORDER BY e.source_id`;
+    expect(stages).toEqual([{ next: 'qread', scope: 'pro' }, { next: 'qread', scope: 'perso' }]);
+    expect(fakes.qreadCalls).toHaveLength(2);
+  });
+
+  it('the owner is a member of a Telegram private chat and a Slack group DM: an explicit ask there opens a case (T1, T2)', async () => {
+    await realSources();
+    fakes.script = (e) => (e.text === 'did the scheduler fix ship?' ? request('did the scheduler fix ship?', null, 'technical', { kind: 'question' }) : fyi());
+    const dm = await ingest('tg-test', 'dm-1', tgRaw('private-in'));
+    const group = await ingest('slack-test', 'mpim-1', slackRaw('group-dm'));
+    await drain();
+    expect(await eventOf(dm)).toMatchObject({ next: 'qread', owner_member: true, scope: 'perso' });
+    expect(await eventOf(group)).toMatchObject({ next: 'qread', owner_member: true });
+    // A real sender is created `unverified`, and still opens a case (no unverified-sender floor, D-260).
+    const [c] = await db.sql<{ scope: string; status: string }[]>`
+      SELECT c.scope, p.status FROM cases c JOIN entities p ON p.id = c.sender_id WHERE c.thread_key = 'telegram:5000000002'`;
+    expect(c).toEqual({ scope: 'perso', status: 'unverified' });
+  });
+
+  it('scope: a project match overrides the source default; a conversation rule sets it (T4, T5)', async () => {
+    fakes.script = () => fyi();
+    const inRuntime = await say('alex', 'runtime', 'The nightly build is green.');
+    const fromNobody = await say('mallory', 'general', 'Hello there.');
+    await drain();
+    const scopeOf = async (threadKey: string) =>
+      (await db.sql<{ scope: string }[]>`SELECT scope FROM events WHERE thread_key = ${threadKey}`)[0]?.scope;
+    expect(await scopeOf(inRuntime.threadKey)).toBe('project:runtime');
+    expect(await scopeOf(fromNobody.threadKey)).toBe('pro'); // the synthetic world defaults to pro
+    const target = await resolveRouteTarget(db.sql, 'perso');
+    await setConversationRoute(db.sql, 'sim:general', target);
+    try {
+      const after = await say('mallory', 'general', 'Hello again.');
+      await drain();
+      expect(await scopeOf(after.threadKey)).toBe('perso');
+      // A project rule names the project too (method `channel`).
+      await setConversationRoute(db.sql, 'sim:general', await resolveRouteTarget(db.sql, 'runtime'));
+      const third = await say('mallory', 'general', 'Hello once more.');
+      await drain();
+      const [ev] = await db.sql<{ scope: string; route_method: string; project_id: string }[]>`
+        SELECT scope, route_method, project_id FROM events WHERE thread_key = ${third.threadKey}`;
+      expect(ev).toEqual({ scope: 'project:runtime', route_method: 'channel', project_id: await ent('project', 'runtime') });
+    } finally {
+      await setConversationRoute(db.sql, 'sim:general', null);
+    }
+    expect(await resolveRouteTarget(db.sql, 'project:nope')).toBeNull();
+  });
+
+  it('a muted conversation is stored but never triaged: the owner setting and serve\'s list (T8, D-262)', async () => {
+    const text = 'Can you send me the logs by Friday?';
+    fakes.script = () => request(text, 'by Friday', 'admin');
+    await db.sql`INSERT INTO owner_settings (key, value) VALUES ('muted_conversations', '["sim:general"]')`;
+    try {
+      const a = await say('mallory', 'general', text);
+      await drain();
+      const viaServe = { ...deps, mutedConversations: ['sim:runtime'] };
+      const b = await say('alex', 'runtime', text);
+      await drainJobs(db.sql, { handlers: pipelineHandlers(viaServe) });
+      const nexts = await db.sql<{ next: string }[]>`
+        SELECT s.result->>'next' AS next FROM event_stages s JOIN events e ON e.id = s.event_id
+        WHERE e.thread_key IN (${a.threadKey}, ${b.threadKey}) AND s.stage = 'route' ORDER BY e.occurred_at, e.id`;
+      expect(nexts.map((n) => n.next)).toEqual(['muted', 'muted']);
+      expect(fakes.qreadCalls).toHaveLength(0);
+    } finally {
+      await db.sql`DELETE FROM owner_settings WHERE key = 'muted_conversations'`;
+    }
+  });
+
+  it('own echo: an outbound message sbrain sent is not the owner\'s; the route waits, bounded, while a send runs (T8)', async () => {
+    await realSources();
+    fakes.script = () => fyi();
+    const sess = await openSession(db.sql, gate, { agentId: 'cos', domain: 'personal', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1 });
+    const send = async (o: { status: 'executing' | 'succeeded'; ref: string | null; startedAgoMs: number }) => {
+      const [a] = await db.sql<{ id: string }[]>`
+        INSERT INTO actions (session_id, type, type_version, params, derived, domain, seq, action_hash, decision, decision_trace, status)
+        VALUES (${sess.id}, 'telegram.message.send', 1, '{}', ${db.sql.json({ recipients: ['telegram:5000000002'], urls: [], mentions: [] })},
+                'personal', 0, ${randomBytes(32)}, 'allow', '[]', ${o.status}) RETURNING id`;
+      await db.sql`
+        INSERT INTO executions (action_id, authorization_kind, idem_key, status, external_ref, started_at)
+        VALUES (${a?.id ?? ''}, 'auto', ${randomBytes(32)}, ${o.status}, ${o.ref}, now() - ${o.startedAgoMs} * interval '1 millisecond')`;
+      return a?.id ?? '';
+    };
+    // 1. The send's outcome is recorded before the echo comes back (the Telegram history sweep): matched at normalize.
+    await send({ status: 'succeeded', ref: 'telegram:5000000002:102', startedAgoMs: 60_000 });
+    const echoed = await ingest('tg-test', 'out-102', tgRaw('private-out'));
+    await drain();
+    expect(await eventOf(echoed)).toMatchObject({ origin: 'owner_approved', next: 'own_echo' });
+
+    // 2. The echo arrives while the send still runs (a Slack Socket Mode echo): the route stage defers, no attempt spent.
+    const running = await send({ status: 'executing', ref: null, startedAgoMs: 1_000 });
+    const early = await ingest('tg-test', 'out-103', tgRaw('private-out', { id: 103, message: 'on it' }));
+    await drain();
+    expect(await eventOf(early)).toMatchObject({ origin: 'owner', next: null });
+    const [job] = await db.sql<{ status: string; attempts: number }[]>`
+      SELECT status, attempts FROM jobs WHERE task = 'route' AND payload->>'event_id' = ${(await eventOf(early))?.id ?? ''}`;
+    expect(job).toEqual({ status: 'queued', attempts: 0 });
+    await db.sql`UPDATE executions SET status = 'succeeded', external_ref = 'telegram:5000000002:103' WHERE action_id = ${running}`;
+    await db.sql`UPDATE jobs SET run_at = now() WHERE task = 'route' AND status = 'queued'`;
+    await drain();
+    expect(await eventOf(early)).toMatchObject({ origin: 'owner_approved', next: 'own_echo' });
+
+    // 3. A send stuck past the wait: the owner's own message is read as the owner's (reconcile is the gate's job).
+    await send({ status: 'executing', ref: null, startedAgoMs: 3 * 60_000 });
+    const own = await ingest('tg-test', 'out-104', tgRaw('private-out', { id: 104, message: "I'll send the notes tomorrow" }));
+    await drain();
+    expect(await eventOf(own)).toMatchObject({ origin: 'owner', next: 'qread' });
+    expect(fakes.qreadCalls.map((q) => q.text)).toEqual(["I'll send the notes tomorrow"]);
   });
 });

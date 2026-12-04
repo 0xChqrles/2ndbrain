@@ -284,7 +284,7 @@ describe.skipIf(!TEST_DB_URL)('Slack ingestion (live database)', () => {
         ('slack-test', 'slack', ${SRC.account}, 'synthetic', ARRAY['in'], 'active', 'seed'),
         ('slack-paused', 'slack', ${SRC.account}, 'synthetic', ARRAY['in'], 'paused', 'seed'),
         ('slack-other', 'slack', 'T0OTHER01/U0OWNER01', 'synthetic', ARRAY['in'], 'active', 'seed'),
-        ('slack-out', 'slack', ${SRC.account}, 'synthetic', ARRAY['out'], 'active', 'seed')`;
+        ('slack-out', 'slack', ${SRC.account}, 'synthetic', ARRAY['out'], 'active', 'seed')`; // no direction check (D-239)
   });
   afterAll(async () => {
     await db.drop();
@@ -299,12 +299,12 @@ describe.skipIf(!TEST_DB_URL)('Slack ingestion (live database)', () => {
     SELECT value FROM source_cursors WHERE source_id = 'slack-test' AND cursor_key = ${cursorKey(ch)}`)[0]?.value ?? null;
   const auth = { teamId: TEAM, userId: OWNER, url: TEAM_URL };
 
-  it('refuses to start without an active, inbound source for this exact account', async () => {
+  it('refuses to start without an active source for this exact account; directions are not checked (plan T3)', async () => {
     await expect(loadSlackSource(db.sql, 'nope', auth)).rejects.toThrow(/not found/);
     await expect(loadSlackSource(db.sql, 'sim', auth)).rejects.toThrow(/not a slack source/);
     await expect(loadSlackSource(db.sql, 'slack-paused', auth)).rejects.toThrow(/paused/);
     await expect(loadSlackSource(db.sql, 'slack-other', auth)).rejects.toThrow(/another account/);
-    await expect(loadSlackSource(db.sql, 'slack-out', auth)).rejects.toThrow(/inbound/);
+    expect(await loadSlackSource(db.sql, 'slack-out', auth)).toEqual({ ...SRC, id: 'slack-out' });
     expect(await loadSlackSource(db.sql, 'slack-test', auth)).toEqual(SRC);
   });
 

@@ -1,9 +1,15 @@
 {
   "v": 1,
-  "about": "The synthetic analog of S-audit (D-129; ROADMAP.md §15.7), up to the reply M0 makes today, which executes at once (spec v2, D-258). Sam introduces Bob (external auditor) in a group chat, then Bob forwards the audit report as a file and asks which findings will be fixed before 1.0, ideally by the end of next week. Bob is not a stakeholder of runtime, so no Lead is consulted and the proposal says why; the event carries the forwarded and attachment badges. Recorded live: the Q-reader's due_text is 'End of next week would be ideal', which deadline.ts leaves unparsed (D-141: every word must belong to the parse), so the case has no deadline (the world fixture's 2026-12-11 would need a filler rule for 'would be ideal').",
-  "refs": ["D-129", "ROADMAP.md §15.7", "fixtures/synthetic/world/scenarios/s-audit.json"],
+  "about": "The synthetic analog of S-audit (D-129; ROADMAP.md §15.7), up to the reply M0 makes today, which executes at once (spec v2, D-258). Sam introduces Bob (external auditor) in a group chat, then Bob forwards the audit report as a file and asks which findings will be fixed before 1.0, ideally by the end of next week. The ask is technical and the thread is on runtime, so the runtime Lead is consulted although Bob is no stakeholder (plan T6, D-263): the scripted Lead finds that three findings name files runtime-synth does not have at main, and the reply asks Bob which revision he audited. The event carries the forwarded and attachment badges. The Q-reader cassettes are live recordings: its due_text is 'End of next week would be ideal', which deadline.ts leaves unparsed (D-141: every word must belong to the parse), so the case has no deadline (the world fixture's 2026-12-11 would need a filler rule for 'would be ideal'). The CoS and Writer cassettes of the consulted flow are hand-written fixtures until the owner re-records the scenario live (D-263) [UNVERIFIED].",
+  "refs": ["D-129", "D-263", "ROADMAP.md §15.7", "fixtures/synthetic/world/scenarios/s-audit.json"],
   "start": "2026-12-01T13:15:00Z",
-  "lead": null,
+  "lead": { "reply": {
+    "answer": "I can't commit to fixes from this report yet. At main, runtime-synth has no scheduler/queue.ts, retry.ts or log.ts, which SA-1, SA-3 and SA-4 point at, so the report may cover another revision. SA-2 does not hold at main: createStrategy only builds strategies registered by name (scheduler/strategy.ts:33-38). SA-5 is right: no benchmark exists; it is on the roadmap's later list. Ask Bob which revision was audited before promising anything for 1.0.",
+    "verdict": "unclear", "confidence": 0.7, "est_effort": "unknown",
+    "risks": ["The report may cover a revision other than main, so its findings can't be checked against the code here"],
+    "blockers": [], "assumptions": ["The audit meant to cover runtime-synth at main, as its scope line says"], "touched_components": [],
+    "citations": [{ "id": "scheduler/strategy.ts:33-38", "kind": "code" }, { "id": "docs/ROADMAP.md:9-13", "kind": "code" }],
+    "needs_owner": null } },
   "steps": [
     { "say": { "name": "intro", "as": "sam", "channel": "runtime-audit-intro", "type": "group",
       "text": "Hi both! Intro: Bob ran the external security audit of runtime last month. Bob, meet the owner, who leads runtime." } },
@@ -13,11 +19,11 @@
       "text": "Thanks Sam! Forwarding our audit report. Could you go over the findings and tell me which ones you will fix before the 1.0 release? End of next week would be ideal." } },
     { "clock": "+3h30m" },
     { "expect": {
-      "name": "one reply, no Lead consult, the owner told",
+      "name": "one reply after the Lead consult, the owner told",
       "cases": 1,
       "event": { "of": "audit", "badges": ["forwarded", "attachment"], "attachments": 1 },
-      "case": { "of": "audit", "state": "done", "consult_status": "none", "deadline": "2026-12-11T17:00:00.000Z" },
-      "proposal": { "of": "audit", "statuses": ["approved"], "card_match": ["no Lead consult: sender is not a stakeholder of runtime"] },
+      "case": { "of": "audit", "state": "done", "consult_status": "answered", "deadline": "2026-12-11T17:00:00.000Z" },
+      "proposal": { "of": "audit", "statuses": ["approved"], "card_match": ["which revision"] },
       "tiers": ["decide"],
       "cards": 0,
       "approvals": 0,

@@ -87,15 +87,15 @@ describe.skipIf(!TEST_DB_URL)('cockpit (mock Telegram, live database)', () => {
     (await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM approvals WHERE proposal_id = ${id}`)[0]?.n ?? 0;
   const answers = () => tg.sent('answerCallbackQuery').map((p) => String(p['text'] ?? ''));
 
-  it('deliver: plain text card, previews off, callback buttons bound to the rendered hash, once', async () => {
+  it('deliver: plain text card, links as written, callback buttons bound to the rendered hash, once', async () => {
     const c = await newCard();
     const { messageId, data } = await delivered(c.notificationId);
     const [msg] = tg.sent('sendMessage');
-    expect(msg).toMatchObject({ chat_id: OWNER, link_preview_options: { is_disabled: true } });
+    expect(msg).toMatchObject({ chat_id: OWNER });
+    expect(msg).not.toHaveProperty('link_preview_options');
     expect(String(msg?.['text']).startsWith(`${SYNTHETIC_LABEL}\n\n`)).toBe(true); // a synthetic-domain card says so
     expect(msg).not.toHaveProperty('parse_mode');
-    expect(String(msg?.['text'])).toContain('hxxps://evil[.]example[.]com/x');
-    expect(String(msg?.['text'])).not.toContain('https://');
+    expect(String(msg?.['text'])).toContain('https://evil.example.com/x');
     const card = await getCard(db.sql, gate, c.proposalId);
     for (const d of Object.values(data)) {
       expect(Buffer.byteLength(d)).toBeLessThanOrEqual(64);
@@ -118,8 +118,7 @@ describe.skipIf(!TEST_DB_URL)('cockpit (mock Telegram, live database)', () => {
     expect(ap).toMatchObject({ channel: 'telegram', channel_ref: `${OWNER}:${messageId}` });
     expect(answers()).toEqual(['Approved.']);
     const [edit] = tg.sent('editMessageText');
-    expect(edit).toMatchObject({ chat_id: OWNER, message_id: messageId, reply_markup: { inline_keyboard: [] },
-      link_preview_options: { is_disabled: true } });
+    expect(edit).toMatchObject({ chat_id: OWNER, message_id: messageId, reply_markup: { inline_keyboard: [] } });
     expect(String(edit?.['text'])).toMatch(/✅ Approved in Telegram\.$/);
 
     tg.clear();
@@ -262,7 +261,6 @@ describe.skipIf(!TEST_DB_URL)('cockpit (mock Telegram, live database)', () => {
     expect(parts.length).toBeGreaterThan(1);
     parts.forEach((p, i) => {
       expect(String(p['text']).length).toBeLessThanOrEqual(4096);
-      expect(p['link_preview_options']).toEqual({ is_disabled: true });
       expect(p['reply_markup'] === undefined).toBe(i < parts.length - 1);
     });
     if (r.status === 'sent') {

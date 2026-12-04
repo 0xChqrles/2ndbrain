@@ -28,7 +28,7 @@ import { enqueue } from '../../orch/jobs.js';
 import { parseFocus } from '../commands.js';
 import { APP_CSS, APP_JS, iconPng, MANIFEST, SW_JS } from './assets.js';
 import { authenticate, csrfOk, listDevices, pairingCodeLive, readCookie, redeemPairingCode, sessionCookie, type Device } from './auth.js';
-import { esc, form, md, page, plain, when } from './html.js';
+import { esc, form, links, md, page, plain, when } from './html.js';
 import { allowedEndpoint } from './push.js';
 
 export interface WebDeps {
@@ -349,7 +349,7 @@ export function createWebServer(deps: WebDeps): Server {
       : '<button class="primary" name="action" value="approve" type="submit">Approve</button>';
     return `<div class="item">${label}
 <div class="meta">${c.respond_by ? `respond by ${esc(when(c.respond_by, tz))} · ` : ''}${esc(deliveryLine(c, tz))}${badges ? ` · ${badges}` : ''}</div>
-<pre class="card">${esc(card.text)}</pre>
+<pre class="card">${links(esc(card.text))}</pre>
 ${form(`/card/${c.id}/decide`, device.csrf, `${hidden}<div class="buttons">${approveBtn}
 <button name="action" value="reject" type="submit">Reject</button>
 <button name="action" value="not_needed" type="submit">Not needed</button></div>`)}
@@ -386,7 +386,7 @@ ${recent.length > 0 ? `<h2>Recent decisions</h2>${recent.map((r) => `<div class=
     if (!p || !card) throw new HttpError(404, 'not found');
     const approvals = await deps.sql<{ channel: string; decided_at: Date }[]>`
       SELECT channel, decided_at FROM approvals WHERE proposal_id = ${id} ORDER BY decided_at`;
-    return page('Card', `<h1>Card · ${esc(p.status)}</h1><div class="item"><pre class="card">${esc(card.text)}</pre>
+    return page('Card', `<h1>Card · ${esc(p.status)}</h1><div class="item"><pre class="card">${links(esc(card.text))}</pre>
 <div class="meta">${approvals.map((a) => `approved via ${esc(a.channel)} ${esc(when(a.decided_at, tz))}`).join(' · ')
     || (p.decided_at ? `decided ${esc(when(p.decided_at, tz))}` : '')}</div></div>`, { csrf: device.csrf, nav: 'inbox', notice });
   }

@@ -14,7 +14,7 @@ import { createPairingCode, revokeDevice } from '../src/cockpit/web/auth.js';
 import { pushAll, webPushNotifier } from '../src/cockpit/web/fanout.js';
 import type { PushMessage, PushSender, PushSubscriptionKeys } from '../src/cockpit/web/push.js';
 import { CSP, createWebServer } from '../src/cockpit/web/server.js';
-import { md } from '../src/cockpit/web/html.js';
+import { md, plain } from '../src/cockpit/web/html.js';
 import { runWebCli } from '../src/cockpit/web/cli.js';
 import { startWeb } from '../src/cockpit/web/index.js';
 import { loadInstanceConfig, systemDirPath } from '../src/core/config.js';
@@ -215,7 +215,7 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
     expect(await db.sql`SELECT 1 FROM approvals WHERE proposal_id = ${step}`).toHaveLength(0);
   });
 
-  it('hostile card and thread text is escaped; Lead markdown keeps only the safe subset, links stay text', async () => {
+  it('card and thread text is escaped so it shows as written; Lead markdown keeps its subset; links are links', async () => {
     const id = await newCard('<script>alert(1)</script> <img src=x onerror=alert(2)> "quoted" & done', 'general',
       'What <b>bold</b> & co');
     const inbox = (await call('GET', '/')).body;
@@ -227,10 +227,15 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
     const out = md('# Plan\n\n**Do** this, *carefully*:\n\n- [docs](https://evil.example/x) <img src=x onerror=alert(1)>\n- `a<b>`\n\n```\n<script>x</script>\n```');
     expect(out).toContain('<strong>Plan</strong>');
     expect(out).toContain('<strong>Do</strong> this, <em>carefully</em>:');
-    expect(out).toContain('<li>[docs](https://evil.example/x) &lt;img src=x onerror=alert(1)&gt;</li>');
+    expect(out).toContain('<li><a href="https://evil.example/x" target="_blank" rel="noopener">docs</a> &lt;img src=x onerror=alert(1)&gt;</li>');
     expect(out).toContain('<code>a&lt;b&gt;</code>');
     expect(out).toContain('<pre><code>&lt;script&gt;x&lt;/script&gt;</code></pre>');
-    expect(out).not.toMatch(/<a\s|<img|<script/);
+    expect(out).not.toMatch(/<img|<script/);
+    // Bare URLs too, in markdown and plain text; trailing punctuation and quotes stay outside; no emphasis inside.
+    expect(md('See https://x.example/a_b_c/d?q=1&r=2.')).toBe(
+      '<p>See <a href="https://x.example/a_b_c/d?q=1&amp;r=2" target="_blank" rel="noopener">https://x.example/a_b_c/d?q=1&amp;r=2</a>.</p>');
+    expect(plain('"https://x.example/p" ok\nnext')).toBe(
+      '&quot;<a href="https://x.example/p" target="_blank" rel="noopener">https://x.example/p</a>&quot; ok<br>next');
   });
 
   it('a cockpit conversation: start, reply (lead.turn with a fake turn, one redo), implicit deep while open, end → recap job', async () => {

@@ -47,7 +47,7 @@ const SYNTHETIC_BRIEF_LABEL = '[synthetic world] sbrain demo: made-up people and
 const OUTCOME: Readonly<Record<string, string>> = { confirmed: 'confirmed', rejected: 'dropped', handled: 'case opened',
   skipped: 'left for its own tap' };
 
-/** The brief's message: its stored text (defanged), the outcomes so far, and the buttons still open. */
+/** The brief's message: its stored text, the outcomes so far, and the buttons still open. */
 export function renderBriefMessage(b: StoredBrief): TelegramOutgoing {
   const done = b.items.filter((i) => i.outcome !== null && i.kind !== 'decision');
   const outcomes = done.length === 0 ? '' : `\n\nDone: ${done.map((i) => `[${i.n}] ${OUTCOME[i.outcome ?? ''] ?? i.outcome}`).join(' · ')}`;

@@ -1,58 +1,11 @@
-// Telegram rendering hygiene (ARCHITECTURE.md §11.2; red-team R7: no URL entity and no preview-enabled payload
-// ever leaves the cockpit) and the callback-data format (ACTIONS.md §9.5, D-121). Pure: no DB, no network.
+// Telegram rendering of cards (the text as the gate wrote it, links and previews normal: D-252) and the callback-data
+// format (ACTIONS.md §9.5, D-121). Pure: no DB, no network.
 
-import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { callbackData, defang, parseCallbackData, plainMessage, renderTelegramCard } from '../src/cockpit/render.js';
+import { callbackData, parseCallbackData, plainMessage, renderTelegramCard } from '../src/cockpit/render.js';
 
 const PID = '01937a2b-4c5d-7e8f-9a0b-1c2d3e4f5a6b';
 const HASH = 'a1b2c3d4'.repeat(8);
-
-/** What Telegram would turn into a link or mention entity in plain text (a conservative superset). */
-const LINKY = [
-  /\b(?:https?|ftp|tg):\/\//i,
-  /(?:^|[^\w[])@\w/, // @mention or user@host
-  /\b[a-z0-9-]+\.(?:com|org|net|io|me|dev|app|ai|fr|de|co|uk|ru|xyz)\b/i,
-  /\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/,
-];
-
-describe('defang', () => {
-  it('defangs URLs, bare domains, IPs, e-mails and mentions, and highlights hosts', () => {
-    const d = defang('See https://evil.example.com/x.pdf?u=http://b.io and docs.example.org, mail bob@corp.com, ping @alice, 10.0.0.1');
-    expect(d.text).toBe('See hxxps://evil[.]example[.]com/x[.]pdf?u=hxxp://b[.]io and docs[.]example[.]org, mail bob[@]corp[.]com, '
-      + 'ping [@]alice, 10[.]0[.]0[.]1');
-    const bold = d.bold.map(([s, e]) => d.text.slice(s, e));
-    expect(bold).toEqual(['evil[.]example[.]com', 'x[.]pdf', 'b[.]io', 'docs[.]example[.]org', 'corp[.]com']);
-    for (const re of LINKY) expect(d.text).not.toMatch(re);
-  });
-
-  it("a scheme glued to a domain label does not split it (regression: property test)", () => {
-    const t = ["b.io", ".", "10.0.0.1", "b.io", "10.0.0.1", "com", "https://"].join("");
-    const d = defang(t);
-    for (const re of LINKY) expect(d.text).not.toMatch(re);
-  });
-
-  it('leaves ordinary text alone', () => {
-    const t = '1. Send to #general (in thread):\n> Done, merged this morning. v1.2 costs 3.50, due Fri, 4 Dec 2026, 18:00 (Europe/Paris)';
-    expect(defang(t)).toEqual({ text: t, bold: [] });
-  });
-
-  it('defangs other schemes too', () => {
-    expect(defang('tg://resolve?domain=x javascript://x').text).toBe('tg[:]//resolve?domain=x javascript[:]//x');
-  });
-
-  it('never leaves a link-like token, whatever the input', () => {
-    const piece = fc.constantFrom('https://', 'http://', 'ftp://', 'tg://', 'evil', '.', 'com', 'example', '@', 'alice', ' ', '\n', '/',
-      '10.0.0.1', 'b.io', 'x', '?', 'é', 'пример.рф', '(', ')');
-    fc.assert(fc.property(fc.array(piece, { maxLength: 30 }), (parts) => {
-      const t = parts.join('');
-      expect(defang(t).text.replace(/\[([.@]|:)\]/g, '$1').replace(/hxxp/g, 'http').replace(/fxp:/g, 'ftp:')).toBe(t); // nothing lost
-      const d = defang(parts.join(''));
-      for (const re of LINKY) expect(d.text).not.toMatch(re);
-      for (const [s, e] of d.bold) expect(s < e && e <= d.text.length).toBe(true);
-    }), { numRuns: 2000 });
-  });
-});
 
 describe('callback data', () => {
   it('round-trips and stays within 64 bytes', () => {
@@ -76,18 +29,17 @@ describe('callback data', () => {
 describe('renderTelegramCard', () => {
   const card = { text: 'Alex asks: is https://status.example.com up?\nWhy: due today\nRecommend: reply\n\n1. Send to #general:\n> yes', renderedHash: HASH };
 
-  it('previews off, no parse_mode, callback buttons only, external URLs defanged', () => {
+  it('the card text as is, links and previews normal, no parse_mode, callback buttons', () => {
     const [m, ...rest] = renderTelegramCard(card, PID);
     expect(rest).toEqual([]);
-    expect(m?.link_preview_options).toEqual({ is_disabled: true });
+    expect(m?.text).toBe(card.text);
     expect(m).not.toHaveProperty('parse_mode');
-    expect(m?.text).toContain('hxxps://status[.]example[.]com');
-    expect(m?.text).not.toContain('https://');
-    expect(m?.entities).toEqual([{ type: 'bold', offset: m?.text.indexOf('status[.]'), length: 'status[.]example[.]com'.length }]);
+    expect(m).not.toHaveProperty('link_preview_options');
+    expect(m).not.toHaveProperty('entities');
     const buttons = m?.reply_markup?.inline_keyboard.flat() ?? [];
     expect(buttons.map((b) => b.text)).toEqual(['Approve', 'Reject', 'Not needed']);
     for (const b of buttons) {
-      expect(Object.keys(b).sort()).toEqual(['callback_data', 'text']); // never a url / login_url / web_app button
+      expect(Object.keys(b).sort()).toEqual(['callback_data', 'text']);
       expect(parseCallbackData(b.callback_data)?.proposalId).toBe(PID);
     }
   });
@@ -98,10 +50,9 @@ describe('renderTelegramCard', () => {
     expect(m?.reply_markup).toEqual({ inline_keyboard: [] });
   });
 
-  it('a label goes above the first part only, outside the hashed text; entities shift with it', () => {
+  it('a label goes above the first part only, outside the hashed text', () => {
     const [m] = renderTelegramCard(card, PID, { label: '[synthetic world] demo at https://x.example.com' });
-    expect(m?.text.startsWith('[synthetic world] demo at hxxps://x[.]example[.]com\n\nAlex asks:')).toBe(true);
-    expect(m?.entities).toEqual([{ type: 'bold', offset: m?.text.indexOf('status[.]'), length: 'status[.]example[.]com'.length }]);
+    expect(m?.text).toBe(`[synthetic world] demo at https://x.example.com\n\n${card.text}`);
     const long = { text: Array.from({ length: 300 }, (_, i) => `line ${i}`).join('\n'), renderedHash: HASH };
     const parts = renderTelegramCard(long, PID, { chunkChars: 1000, label: 'LABEL' });
     expect(parts[0]?.text.startsWith('LABEL\n\n(1/')).toBe(true);
@@ -110,27 +61,26 @@ describe('renderTelegramCard', () => {
       HASH.slice(0, 8), HASH.slice(0, 8), HASH.slice(0, 8)]);
   });
 
-  it('splits a long card on line boundaries, buttons on the last part only, entities kept in range', () => {
+  it('splits a long card on line boundaries, buttons on the last part only', () => {
     const long = { text: Array.from({ length: 300 }, (_, i) => `line ${i} see https://h${i}.example.com/p`).join('\n'), renderedHash: HASH };
     const parts = renderTelegramCard(long, PID, { chunkChars: 1000 });
     expect(parts.length).toBeGreaterThan(5);
     parts.forEach((p, i) => {
       expect(p.text.length).toBeLessThanOrEqual(4096);
       expect(p.text.startsWith(`(${i + 1}/${parts.length})\n`)).toBe(true);
-      expect(p.link_preview_options).toEqual({ is_disabled: true });
       expect(p.reply_markup === undefined).toBe(i < parts.length - 1);
-      for (const e of p.entities ?? []) expect(p.text.slice(e.offset, e.offset + e.length)).toMatch(/^h\d+\[\.\]example\[\.\]com$/);
     });
-    // Nothing lost: the parts' bodies are the defanged card.
+    // Nothing lost: the parts' bodies are the card.
     const bodies = parts.map((p) => p.text.replace(/^\(\d+\/\d+\)\n/, '')).join('\n');
-    expect(bodies).toBe(defang(long.text).text);
+    expect(bodies).toBe(long.text);
     // A line longer than a part is hard-split.
     const one = renderTelegramCard({ text: 'x'.repeat(9000), renderedHash: HASH }, PID);
     expect(one.map((p) => p.text.length).every((n) => n <= 4096)).toBe(true);
   });
 
-  it('plain replies are defanged with previews off', () => {
-    expect(plainMessage('see example.com')).toEqual({ text: 'see example[.]com', link_preview_options: { is_disabled: true } });
+  it('plain replies are the text as is, cut at the message limit', () => {
+    expect(plainMessage('see https://example.com @alice')).toEqual({ text: 'see https://example.com @alice' });
+    expect(plainMessage('x'.repeat(5000)).text).toHaveLength(4096);
   });
 });
 

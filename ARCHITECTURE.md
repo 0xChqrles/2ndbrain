@@ -601,7 +601,7 @@ const QReading = z.object({
   - **Quote check.** Every extracted item's `quote` must be a substring of the event text after normalization; otherwise the item is dropped and the drop is counted in eval telemetry.
   - **Deadlines.** `due_text` is resolved by `deadline.ts` against `occurred_at` and the owner's timezone (D-75; as built it is a hand-written EN/FR grammar without chrono, D-141, whose rules supersede the details here): custom EN/FR refiners (EOD/COB/fin de journée → 18:00; end of week/fin de semaine → Friday 18:00; fin du mois; après-demain; "le 15" → next 15th), end-of-business-day (18:00) when chrono's `isCertain('hour')` is false, and a coverage check that rejects a parse whose matched text does not cover the date phrase. An unresolved deadline becomes `deadline: unparsed "…"` on the card, never a guessed date. The model never produces dates [graft:pragmatist §6].
   - **respond_by (F07, one definition).** `respond_by = snap_to_previous_window(deadline − min((deadline − occurred_at)/2, 48 h))`, where `snap_to_previous_window` moves the instant back to the latest decision window (§11.3) at or before it. The gate copies `cases.respond_by` into proposals; agents never supply it.
-  - **Urgency cap.** **Untrusted content cannot buy an interrupt:** `claimed_urgency=urgent` raises the tier candidate at most to `decide`, unless the event matches an owner-authored `interrupt_rules` row (below), or the sender ∈ `owner_settings.interrupt_senders` *and* the resolved deadline is < 4 h, or the event is system-critical [graft:security §6.1].
+  - **Urgency cap.** **Untrusted content cannot buy an interrupt:** `claimed_urgency=urgent` raises the tier candidate at most to `decide`, unless the event matches an owner-authored `interrupt_rules` row (below), or the sender ∈ `owner_settings.interrupt_senders` *and* the resolved deadline is < 4 h, or the event is system-critical [graft:security §6.1]. A message carrying the `forwarded` badge never qualifies through `interrupt_senders`: its text, and so its deadline, is a third party's, not the sender's (D-224, found by the triage eval; `proposalTier` in `src/orch/cases.ts`).
   - **Interrupt rules (P1, D-64, brief "critical situations requiring immediate interruption").** `interrupt_rules(id, match jsonb, created_by_action, at)` match **only trusted, structured attributes**: source and channel ID (e.g. a new `#incident-*` channel), fields of authenticated webhooks (alert severity, CI status on a protected branch), or sender ∈ VIP **and** channel ∈ list. They never match on free text alone. Adding one is an attention loosening (confirm card, §11.4). The 3-a-day cap and the false-P0 eval still apply. Red-team R3b: an untrusted "prod down" in a non-rule channel stays at `decide`.
 - **Dispatch** (writes go through `sbrain_orch`; claim inserts through the `claim_insert` SECURITY DEFINER function, §8.4):
   - a `request` or `question` with addressee `owner` creates or updates a `cases` row (one per `thread_key` + ask); `owner_likely` and implicit asks become brief items with `[handle]`;
@@ -1158,6 +1158,32 @@ scenario in CI with cassettes.
 Synthetic sets predict real quality poorly, so they stay small in the MVP and grow from real corrections in P1.
 
 Evals run on every prompt, model or route change (cassette mode in CI) and weekly live, capped at $3 a run. Every activation records `prompt_bundle_sha`. Champion/challenger shadow runs of 10% of live triage and consults come in P3 [graft:intelligence §11.3].
+
+**As built (M4): `triage` and `extraction`** (D-221 to D-225; formats, tiers and metric definitions in `evals/README.md`).
+- **Command:** `sbrain eval <triage|extraction|all> [--llm cassette|live|record|update] [--no-store] [--json <file>]
+  [--verbose]` (`src/cli/eval.ts`, `src/cli/eval/`). It exits 1 when a blocking gate fails and stores one
+  `eval_runs` row per suite (migration 0012; `results` holds the gates, metrics, per-item outcomes, LLM mode, the
+  eval's settings and summed step usage; `prompt_bundle_sha` is the SHA-256 of the Q-reader charter, route target and
+  output schema; `cost_usd` stays NULL because cost is plan tokens, D-104). CI runs both suites in cassette mode in
+  `sbrain/test/eval.test.ts`; a miss stops the run and fails it, an unused cassette fails it too (D-74).
+- **What runs (D-222):** each item is said into the synthetic world's `sim` source at its own time and taken through
+  orch's real normalize, route, qread (the production Q-reader step: charter, route, model, constrained schema),
+  resolve and triage. For each case, the card tier is `proposalTier` (as `notifyStage` computes it) decided by the
+  notifier policy against the owner state in the database, so false-P0 is measured on the delivery path, not on the
+  model's `claimed_urgency`. The eval sets `interrupt_senders = ["alex"]` so the interrupt rule is live.
+- **Gates (D-223):** triage: tier accuracy on decide/brief/silent ≥ 0.85 and false-P0 = 0; extraction: hallucinated
+  quotes = 0, where a hallucinated quote is one that fails the production quote check (`quoteInText`), i.e. one
+  resolve drops. Every item must run. Request/commitment P/R (span-overlap matching on the raw model answer),
+  implicit-ask recall, interrupt recall and due-text accuracy are reported. The "must not rise / must not drop"
+  comparisons are printed against the previous stored run, not gated.
+- **Datasets (D-225):** 40 triage items (13 FR, 8 injections, 8 implicit asks, 18 decide / 14 brief / 8 silent, 2
+  rule-made interrupts) and 60 extraction items (18 FR; 33 gold asks of which 13 implicit, 26 gold commitments: 11 owner,
+  15 them, 5 labelled undated; 8 negatives), synthetic world only. A scripted reader that returns the gold scores 1.0 on
+  both suites through the pipeline, so the labels agree with the triage code; the first run of that reader found
+  the forwarded-interrupt gap fixed by D-224.
+- **Not yet:** the cassettes. The first live recording pass (2026-12-04) was refused after one call by the metering
+  proxy's plan ceiling (the subscription's 7-day window was at 99%, D-207), so no live numbers exist yet and the CI
+  cassette runs are `todo` until `sbrain eval all --llm record` succeeds.
 
 ### 13.4 Operations — D-36
 

@@ -74,7 +74,8 @@ function deliver(n: Notification, st: OwnerState, now: Date): Delivery {   // ru
   if (n.tier === 'interrupt' && qualifiesInterrupt(n, st)) {             // RULE match required:
     // system-critical (halt, budget halt, auth failure, backup failure, audit verify failure) OR
     // an owner-authored interrupt_rules match on structured attributes (P1) OR
-    // (sender ∈ interrupt_senders AND deadline.ts-resolved deadline < 4h) — untrusted text can't qualify
+    // (sender ∈ interrupt_senders AND deadline.ts-resolved deadline < 4h, and the message is not a forward,
+    //  D-224) — untrusted text can't qualify
     if (st.mode === 'off' && !afterHoursOk(n)) return HOLD_UNTIL(st.modeEnds);
     if (st.interruptsToday >= 3) { n.tier = 'decide'; n.badges.push('interrupt cap hit'); }  // → decide path below
     else return PUSH_NOW;

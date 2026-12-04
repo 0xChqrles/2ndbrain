@@ -1,7 +1,8 @@
 // `sbrain <command>`: the owner/ops CLI (ARCHITECTURE.md §13.1, §13.4). So far: `migrate`, `audit`, `trace`,
 // `telegram login`, `halt`, `resume`, `sim` (the synthetic-world driver, src/cli/sim.ts), `replay` (the scenario
-// harness, src/cli/replay.ts), `attach` (the owner's Lead session, src/cli/attach.ts), `project` (real repos,
-// src/cli/project.ts) and `export` / `import` / `forget` (memory operations, src/cli/memory-ops.ts).
+// harness, src/cli/replay.ts), `eval` (the eval suites, src/cli/eval.ts), `attach` (the owner's Lead session,
+// src/cli/attach.ts), `project` (real repos, src/cli/project.ts), `export` / `import` / `forget` (memory operations,
+// src/cli/memory-ops.ts) and the ops commands (src/cli/ops.ts).
 
 import { createLogger } from '../core/log.js';
 import type { EntryMain } from '../core/entry.js';
@@ -38,6 +39,10 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
            replay <scenario|all> [--llm cassette|live|record|update] [--keep] [--verbose]   run a scenario from
                             fixtures/scenarios/ through serve on a scratch database (cassettes by default; record
                             rewrites them from live models and spends plan tokens)
+           eval <triage|extraction|all> [--llm cassette|live|record|update] [--no-store] [--json <file>] [--verbose]
+                            run an eval suite from evals/ through the real Q-reader and triage on a scratch database,
+                            score it (exit 1 when a blocking gate fails) and store the report in eval_runs (cassettes
+                            by default; record rewrites them from the live Q-reader and spends plan tokens)
            lead login       log in to Claude once (full scope) for Remote Control Lead sessions (D-179, Q16): kept in
                             <data dir>/lead-login, mounted only into "attach --remote-control" when
                             SBRAIN_LEAD_REMOTE_CONTROL=direct; those sessions skip the metering proxy
@@ -103,6 +108,11 @@ export const main: EntryMain = async (argv) => {
       const { runReplay } = await import('./replay.js');
       return runReplay(argv.slice(1), { out: (l) => process.stdout.write(`${l}\n`), err: (l) => process.stderr.write(`${l}\n`),
         log: createLogger('replay') });
+    }
+    case 'eval': {
+      const { runEval } = await import('./eval.js');
+      return runEval(argv.slice(1), { out: (l) => process.stdout.write(`${l}\n`), err: (l) => process.stderr.write(`${l}\n`),
+        log: createLogger('eval') });
     }
     case 'memory':
       return runMemoryCommand(argv.slice(1));

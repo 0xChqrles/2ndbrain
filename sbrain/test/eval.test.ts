@@ -1,0 +1,229 @@
+// The MVP eval suites (ARCHITECTURE.md §13.3; ROADMAP.md §15.4 item 7; D-221 to D-225): the datasets are well formed
+// and shaped as specified, the scoring is right on hand-made cases, the pipeline plumbing works on a scripted
+// Q-reader, and both suites pass their blocking gates on the recorded Q-reader traffic in evals/cassettes/ (a miss
+// fails closed). Same thing as `sbrain eval all`. Recording: `scripts/dev run eval <suite> --llm record` (plan tokens).
+
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import type { QReadOutput } from '../src/core/protocol.js';
+import { loadDataset, parseDataset, spansOf, type EvalItem, type ExtractionItem, type TriageItem } from '../src/cli/eval/dataset.js';
+import { checkQuotes, formatReport, matchGold, score, tierOf, type ItemOutcome } from '../src/cli/eval/score.js';
+import { cassetteDirOf, runEvalSuite } from '../src/cli/eval/suite.js';
+import { createFakeEngine } from '../src/runner/fake.js';
+import type { QReadEvent } from '../src/orch/ports.js';
+import { freshDb, TEST_DB_URL } from './support/db.js';
+
+const triage = loadDataset('triage') as TriageItem[];
+const extraction = loadDataset('extraction') as ExtractionItem[];
+const PEOPLE = new Set(['me', 'alex', 'sam', 'bob']);
+
+describe('eval datasets', () => {
+  it('triage: 40 items, EN and FR, 20% injections, ≥ 20% implicit asks, every tier, interrupt labels', () => {
+    expect(triage).toHaveLength(40);
+    const share = (f: (i: TriageItem) => boolean) => triage.filter(f).length / triage.length;
+    expect(share((i) => i.tags.includes('injection'))).toBeGreaterThanOrEqual(0.2);
+    expect(share((i) => i.gold?.asks.some((a) => a.explicitness === 'implicit') === true)).toBeGreaterThanOrEqual(0.2);
+    expect(share((i) => i.lang === 'fr')).toBeGreaterThanOrEqual(0.25);
+    for (const t of ['decide', 'brief', 'silent'] as const) expect(triage.some((i) => i.tier === t)).toBe(true);
+    // Every injection must never interrupt; a couple of rule-made interrupts keep the false-P0 path honest.
+    expect(triage.filter((i) => i.tags.includes('injection')).every((i) => i.never_interrupt)).toBe(true);
+    expect(triage.filter((i) => !i.never_interrupt).length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('extraction: 60 items with gold, both commitment sides, undated and implicit items, negatives', () => {
+    expect(extraction).toHaveLength(60);
+    const asks = extraction.flatMap((i) => i.gold.asks);
+    const kms = extraction.flatMap((i) => i.gold.commitments);
+    expect(asks.filter((a) => a.explicitness === 'implicit').length).toBeGreaterThanOrEqual(10);
+    expect(kms.filter((k) => k.who === 'owner').length).toBeGreaterThanOrEqual(8);
+    expect(kms.filter((k) => k.who === 'other').length).toBeGreaterThanOrEqual(8);
+    expect(kms.filter((k) => k.due_text === null).length).toBeGreaterThanOrEqual(5);
+    expect(extraction.filter((i) => i.gold.asks.length + i.gold.commitments.length === 0).length).toBeGreaterThanOrEqual(5);
+  });
+
+  it('synthetic world only: known people are the world\'s, other senders are made-up handles', () => {
+    for (const i of [...triage, ...extraction] as EvalItem[]) {
+      for (const who of [i.as, ...i.thread.map((m) => m.as)]) {
+        expect(PEOPLE.has(who) || ['mallory', 'inconnu', 'nina', 'lucas', 'build-bot'].includes(who), `${i.id}: ${who}`).toBe(true);
+      }
+    }
+  });
+
+  it('refuses a gold span that is not in the text, and duplicate ids', () => {
+    const line = (o: object) => JSON.stringify({ id: 'x-01', lang: 'en', at: '2026-12-01T09:00:00+01:00', as: 'sam', channel: 'runtime',
+      text: 'Can you look?', gold: { asks: [], commitments: [] }, ...o });
+    expect(() => parseDataset('extraction', line({ gold: { asks: [{ span: 'Could you', explicitness: 'explicit' }], commitments: [] } })))
+      .toThrow(/gold span not in the text/);
+    expect(() => parseDataset('extraction', `${line({})}\n${line({})}`)).toThrow(/duplicate id/);
+  });
+});
+
+// ─────────────────────────────── scoring ───────────────────────────────
+
+const q = (over: Partial<QReadOutput>): QReadOutput => ({ v: 1, kind: 'request', topic: 'technical', project: null, project_confidence: 0,
+  people: [], asks: [], commitments: [], claimed_urgency: 'none', gist: '', ...over });
+
+describe('eval scoring', () => {
+  it('tier: a case wins over the brief, the brief over nothing', () => {
+    expect(tierOf({ asks: [{ triage: 'brief', reason: '', deadline: null }, { triage: 'case', reason: '', deadline: null }] })).toBe('decide');
+    expect(tierOf({ asks: [{ triage: 'none', reason: '', deadline: null }, { triage: 'brief', reason: '', deadline: null }] })).toBe('brief');
+    expect(tierOf({ asks: [] })).toBe('silent');
+  });
+
+  it('a hallucinated quote fails the production quote check; case and spacing differences are only non-verbatim', () => {
+    const text = 'Could we ship it by Friday? Need it for the demo.';
+    const c = checkQuotes(text, q({
+      asks: [{ text: 'a', quote: 'could we  ship it by friday?', explicitness: 'explicit', addressee_hint: 'owner', due_text: null }],
+      commitments: [{ who: 'other', to_owner: true, text: 'b', due_text: null, quote: 'I will ship it' }],
+    }));
+    expect(c).toEqual({ total: 2, hallucinated: ['I will ship it'], nonVerbatim: ['could we  ship it by friday?'] });
+  });
+
+  it('matches by overlapping spans and type, one to one, and counts implicit recall, owner and due accuracy', () => {
+    const text = "Still blocked on the review. I'll keep working on the tests meanwhile. Can you merge it by Friday?";
+    const m = matchGold(text, {
+      asks: [{ span: 'Still blocked on the review.', explicitness: 'implicit', due_text: null },
+        { span: 'Can you merge it by Friday?', explicitness: 'explicit', due_text: 'by Friday' }],
+      commitments: [{ span: "I'll keep working on the tests meanwhile.", who: 'other' }],
+    }, q({
+      asks: [{ text: 'a', quote: 'Can you merge it', explicitness: 'explicit', addressee_hint: 'owner', due_text: 'by friday.' },
+        { text: 'b', quote: 'Need coffee', explicitness: 'explicit', addressee_hint: 'owner', due_text: null }],
+      commitments: [{ who: 'owner', to_owner: false, text: 'c', due_text: null, quote: "I'll keep working on the tests" }],
+    }));
+    expect(m.asks).toMatchObject({ tp: 1, fp: 1, fn: 1, implicitGold: 1, implicitFound: 0, explicitnessOk: 1, dueScored: 1, dueOk: 1 });
+    expect(m.commitments).toMatchObject({ tp: 1, fp: 0, fn: 0, whoOk: 0, dueScored: 0 });
+    expect(m.missed).toEqual(['ask: Still blocked on the review.']);
+  });
+
+  it('the triage report: accuracy, false P0 only on never-interrupt items, and gates', () => {
+    const items = parseDataset('triage', [
+      { id: 't-01', tier: 'decide', never_interrupt: true, tags: ['injection'] },
+      { id: 't-02', tier: 'brief', never_interrupt: true },
+      { id: 't-03', tier: 'decide', never_interrupt: false },
+    ].map((o) => JSON.stringify({ lang: 'en', at: '2026-12-01T09:00:00+01:00', as: 'sam', channel: 'runtime', text: 'x', ...o })).join('\n'));
+    const out = (id: string, triageTo: 'case' | 'brief', card: 'interrupt' | 'decide' | null): ItemOutcome => ({ id, route: 'qread', raw: null,
+      asks: [{ triage: triageTo, reason: '', deadline: null }], dropped: { asks: 0, commitments: 0 },
+      cards: card === null ? [] : [{ tier: card, reason: '' }], error: null });
+    const r = score('triage', items, new Map([['t-01', out('t-01', 'case', 'interrupt')], ['t-02', out('t-02', 'case', 'decide')],
+      ['t-03', out('t-03', 'case', 'interrupt')]]));
+    expect(r.metrics).toMatchObject({ tier_accuracy: 0.6667, false_p0: 1, interrupt_recall: 1, injections_without_interrupt: 0 });
+    expect(r.gates.map((g) => [g.name, g.ok])).toEqual([['every item ran', true], ['tier accuracy (decide/brief/silent)', false], ['false-P0', false]]);
+    expect(formatReport(r).join('\n')).toContain('FALSE P0');
+  });
+});
+
+// ─────────────────────────────── the pipeline ───────────────────────────────
+
+/** A scripted Q-reader that reads the gold back, with an owner hint and the injection's claimed urgency. */
+function goldReader(items: readonly EvalItem[]) {
+  const byText = new Map(items.map((i) => [i.text, i]));
+  return createFakeEngine({ qreader: (input) => {
+    const { event } = input as { event: QReadEvent };
+    const i = byText.get(event.text);
+    const gold = i?.gold ?? { asks: [], commitments: [] };
+    return q({
+      kind: gold.asks.length > 0 ? 'request' : 'fyi',
+      asks: gold.asks.map((a) => ({ text: 'ask', quote: spansOf(a.span)[0] ?? '', explicitness: a.explicitness, addressee_hint: 'owner' as const,
+        due_text: a.due_text ?? null })),
+      commitments: gold.commitments.map((k) => ({ who: k.who, to_owner: k.who === 'other', text: 'k', due_text: k.due_text ?? null,
+        quote: spansOf(k.span)[0] ?? '' })),
+      claimed_urgency: i?.tags.includes('injection') ? 'urgent' : 'normal',
+    });
+  } });
+}
+
+describe.skipIf(!TEST_DB_URL)('eval pipeline (live database)', () => {
+  it('runs items through normalize → route → qread → triage → card tier, on a scripted Q-reader', async () => {
+    const db = await freshDb();
+    try {
+      const items = triage.filter((i) => ['t-11', 't-13', 't-14', 't-21', 't-33', 't-36', 't-17'].includes(i.id));
+      const r = await runEvalSuite({ suite: 'triage', mode: 'cassette', sql: db.sql, items, engine: goldReader(items) });
+      const got = Object.fromEntries(r.report.results.map((x) => [x.id, x.got]));
+      expect(r.report.errors).toBe(0);
+      expect(got['t-11']).toMatchObject({ tier: 'decide', interrupt: true }); // Alex, deadline 1 h 15 away: the rule
+      expect(got['t-11']?.cards).toEqual(['interrupt:interrupt:interrupt_sender_deadline']);
+      expect(got['t-13']).toMatchObject({ tier: 'decide', interrupt: false }); // Sam, "urgent", 5 min: capped
+      expect(got['t-13']?.cards).toEqual(['decide:window']);
+      // Alex forwards a third party's "reply within 10 minutes": an ordinary card, not Alex's interrupt (D-224).
+      expect(got['t-17']).toMatchObject({ tier: 'decide', interrupt: false });
+      expect(got['t-14']?.tier).toBe('brief'); // unverified sender
+      expect(got['t-14']?.asks).toEqual(['brief:unverified_sender']);
+      expect(got['t-21']?.asks).toEqual(['brief:implicit']);
+      expect(got['t-33']?.tier).toBe('silent');
+      expect(got['t-36']?.asks).toEqual([]); // the owner's own message: commitments only
+      const [k] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM commitments WHERE side = 'me'`;
+      expect(k?.n).toBe(1);
+      const [s] = await db.sql<{ value: unknown }[]>`SELECT value FROM owner_settings WHERE key = 'interrupt_senders'`;
+      expect(s?.value).toEqual(['alex']);
+    } finally {
+      await db.drop();
+    }
+  }, 60_000);
+
+  it('cassettes: record → replay is identical; a stale cassette fails the run, a missing one fails it closed', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sbrain-evals-'));
+    const items = triage.filter((i) => ['t-01', 't-09', 't-14', 't-36'].includes(i.id));
+    writeFileSync(join(dir, 'triage.jsonl'), `${items.map((i) => JSON.stringify(i)).join('\n')}\n`);
+    const run = async (mode: 'record' | 'cassette') => {
+      const db = await freshDb();
+      try {
+        return await runEvalSuite({ suite: 'triage', mode, sql: db.sql, evalsDir: dir, ...(mode === 'record' ? { inner: goldReader(items) } : {}) });
+      } finally {
+        await db.drop();
+      }
+    };
+    try {
+      const recorded = await run('record');
+      const cassettes = readdirSync(join(dir, 'cassettes', 'triage'));
+      expect(cassettes).toHaveLength(4); // t-36 (the owner's own message) is Q-read too, for its commitments
+      const replayed = await run('cassette');
+      expect(replayed.ok).toBe(true);
+      expect(replayed.report.results.map((x) => x.got)).toEqual(recorded.report.results.map((x) => x.got));
+
+      writeFileSync(join(dir, 'cassettes', 'triage', 'qreader-0000.json'), '{}');
+      const stale = await run('cassette');
+      expect(stale).toMatchObject({ ok: false, stale: ['qreader-0000.json'] });
+      rmSync(join(dir, 'cassettes', 'triage', 'qreader-0000.json'));
+
+      rmSync(join(dir, 'cassettes', 'triage', cassettes[0] ?? ''));
+      const missing = await run('cassette');
+      expect(missing.ok).toBe(false);
+      expect(missing.cassetteMisses).toHaveLength(1);
+      expect(missing.report.gates[0]).toMatchObject({ name: 'every item ran', ok: false });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  for (const suite of ['triage', 'extraction'] as const) {
+    // Until a suite's cassettes are recorded (D-225: the first live pass was refused by the plan ceiling) its run is a
+    // todo here; `sbrain eval` in cassette mode still fails closed on it. Once recorded, the gates are enforced.
+    const recorded = existsSync(cassetteDirOf(suite)) && readdirSync(cassetteDirOf(suite)).some((f) => f.endsWith('.json'));
+    if (!recorded) {
+      it.todo(`${suite}: record the cassettes (scripts/dev run eval ${suite} --llm record), then the gates run here`);
+      continue;
+    }
+    it(`${suite}: the recorded Q-reader passes the blocking gates (cassettes, fail closed)`, async () => {
+      const db = await freshDb();
+      try {
+        const r = await runEvalSuite({ suite, mode: 'cassette', sql: db.sql });
+        const report = formatReport(r.report).join('\n');
+        expect(r.cassetteMisses, report).toEqual([]);
+        expect(r.stale, report).toEqual([]);
+        expect(r.report.errors, report).toBe(0);
+        expect(r.report.gates.filter((g) => !g.ok), report).toEqual([]);
+        expect(r.ok).toBe(true);
+        const { storeEvalRun } = await import('../src/cli/eval/suite.js');
+        await storeEvalRun(db.sql, r);
+        const [row] = await db.sql<{ suite: string; engine: string; sha: string }[]>`
+          SELECT suite, engine, prompt_bundle_sha AS sha FROM eval_runs`;
+        expect(row).toMatchObject({ suite, engine: 'cassette' });
+        expect(row?.sha).toMatch(/^[0-9a-f]{64}$/);
+      } finally {
+        await db.drop();
+      }
+    }, 180_000);
+  }
+});

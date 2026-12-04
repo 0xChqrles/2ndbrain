@@ -39,7 +39,7 @@ describe('claude-cli launch contract', () => {
     expect(flag('--setting-sources')).toBe('');
     expect(args).toContain('--strict-mcp-config');
     expect(args).toContain('--no-session-persistence');
-    expect(flag('--model')).toBe('sonnet');
+    expect(flag('--model')).toBe('claude-opus-5-5');
     expect(args).not.toContain('--effort');
     const mcp = JSON.parse(flag('--mcp-config') ?? '{}') as { mcpServers: Record<string, { headers: Record<string, string> }> };
     expect(Object.keys(mcp.mcpServers)).toEqual(['sbrain']);
@@ -48,9 +48,9 @@ describe('claude-cli launch contract', () => {
     expect(mcpConfigJson('http://x/mcp')).not.toMatch(/[A-Za-z0-9_-]{43}/);
 
     const thorough = claudeArgs({ mcpUrl: 'http://x/mcp', mode: 'thorough', systemAppend: '' });
-    expect(thorough[thorough.indexOf('--model') + 1]).toBe('opus');
+    expect(thorough[thorough.indexOf('--model') + 1]).toBe('claude-fable-5-2');
     expect(thorough[thorough.indexOf('--effort') + 1]).toBe('high');
-    expect(modelFor('quick')).toEqual({ model: 'sonnet', effort: null });
+    expect(modelFor('quick')).toEqual({ model: 'claude-opus-5-5', effort: null });
   });
 
   it('env: an explicit base with only the four things the child may hold', () => {

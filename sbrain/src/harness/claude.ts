@@ -78,9 +78,13 @@ export interface ModelChoice {
   effort: 'high' | null;
 }
 
-/** §4.2: Opus at high effort for thorough consults, Sonnet for quick ones. */
+/**
+ * The Lead's model (owner, 2026-12-04, D-237; amends §4.2): Opus 5.5 by default, Fable 5.2 at high effort for thorough
+ * work (design, `plan` and `decide` conversations, `attach`, thorough consults). No Sonnet or Haiku on any route.
+ */
+export const LEAD_MODELS = { quick: 'claude-opus-5-5', thorough: 'claude-fable-5-2' } as const;
 export function modelFor(mode: LeadMode): ModelChoice {
-  return mode === 'thorough' ? { model: 'opus', effort: 'high' } : { model: 'sonnet', effort: null };
+  return mode === 'thorough' ? { model: LEAD_MODELS.thorough, effort: 'high' } : { model: LEAD_MODELS.quick, effort: null };
 }
 
 /** The MCP config, inline on argv: it holds the URL and an env reference, never the token itself. */

@@ -209,7 +209,9 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
         },
         turn: async (i) => {
           const t = await runLeadTurn(engine, { sessionToken: session.token, mcpUrl: addr.mcpUrl, repoDir: repo.dir,
-            mode: argv.includes('--thorough') ? 'thorough' : 'quick', timeoutMs: TURN_TIMEOUT_MS,
+            // Design conversations (`plan`, `decide`) think on the thorough model, like --thorough (D-237).
+            mode: argv.includes('--thorough') || i.mode.id === 'plan' || i.mode.id === 'decide' ? 'thorough' : 'quick',
+            timeoutMs: TURN_TIMEOUT_MS,
             systemAppend: leadOwnerSystemAppend({ agentId, repoCommit: repo.commit, modeCard: { id: i.mode.id, body: i.mode.prompt },
               directives: i.directives }),
             prompt: chatPrompt(i) });

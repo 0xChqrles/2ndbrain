@@ -126,7 +126,7 @@ describe('claude-cli engine', () => {
     }
     const rec = lastRecord();
     expect(rec.argv.slice(2)).toEqual(['--tools', '', '--json-schema', JSON.stringify(outputJsonSchema(TextOut)), '--output-format', 'json',
-      '--setting-sources', '', '--strict-mcp-config', '--no-session-persistence', '--model', 'claude-haiku-5-5', '--system-prompt', 'Be brief.']);
+      '--setting-sources', '', '--strict-mcp-config', '--no-session-persistence', '--model', 'claude-opus-5-5', '--system-prompt', 'Be brief.']);
     expect(rec.argv[0]).toBe('-p');
     expect(rec.argv[1]).toContain('"x": 1');
     expect(rec.env['ANTHROPIC_BASE_URL']).toBe('http://127.0.0.1:9');

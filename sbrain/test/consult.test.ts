@@ -307,7 +307,7 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
     expect(Date.now() - t).toBeGreaterThanOrEqual(250);
   });
 
-  it('memory_search and memory_get are read-only FTS over every event, whatever the session domain (D-240)', async () => {
+  it('memory_search and memory_get are read-only FTS over every real domain; synthetic and real never mix (D-240, D-257)', async () => {
     const c = await consult('Memory?');
     const s = await toolCall(c.callee.token, 'memory_search', { query: 'scheduler' });
     const hits = s.payload?.['hits'] as { id: string; snippet: string; author: string }[];
@@ -317,11 +317,38 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
     expect(g.payload?.['event']).toMatchObject({ id: hits[0]?.id, source: 'sim', direction: 'in' });
     expect(g.payload?.['event']).not.toHaveProperty('integrity');
     expect((await toolCall(c.callee.token, 'memory_get', { id: '00000000-0000-0000-0000-000000000000' })).payload).toMatchObject({ ok: false, error: 'not_found' });
-    const other = await openSession(db.sql, deps, { agentId: 'cos', domain: 'personal', originChannel: 'event', ttlSeconds: 60, budgetTokens: 1 });
-    expect(((await toolCall(other.token, 'memory_search', { query: 'scheduler' })).payload?.['hits'] as { id: string }[]).map((h) => h.id).sort())
-      .toEqual(hits.map((h) => h.id).sort());
-    expect((await toolCall(other.token, 'memory_get', { id: hits[0]?.id })).payload).toMatchObject({ ok: true });
     expect((await toolCall(c.callee.token, 'memory_search', { query: '' })).isError).toBe(true);
+
+    // Real memory: a work event and a personal one. Every real session reads both, whatever its own domain.
+    const real: Record<string, string> = {};
+    for (const domain of ['work', 'personal']) {
+      const text = `Real ${domain} note about the scheduler`;
+      const [e] = await db.sql<{ id: string }[]>`
+        INSERT INTO events (source_id, domain, direction, object_key, object_version, occurred_at, thread_key, text, content_hash, origin)
+        VALUES ('sim', ${domain}, 'in', ${`real-${domain}`}, 1, ${T0}, ${`sim:${domain}:1`}, ${text}, ${sha256(text)}, 'external')
+        RETURNING id::text`;
+      if (!e) throw new Error('event insert failed');
+      real[domain] = e.id;
+    }
+    const personal = await openSession(db.sql, deps, { agentId: 'cos', domain: 'personal', originChannel: 'event', ttlSeconds: 60, budgetTokens: 1 });
+    const seen = (await toolCall(personal.token, 'memory_search', { query: 'scheduler' })).payload?.['hits'] as { id: string }[];
+    expect(seen.map((h) => h.id).sort()).toEqual([real['work'], real['personal']].sort());
+    expect((await toolCall(personal.token, 'memory_get', { id: real['work'] })).payload).toMatchObject({ ok: true });
+    // A real session never sees the synthetic world ...
+    expect((await toolCall(personal.token, 'memory_get', { id: hits[0]?.id })).payload).toMatchObject({ ok: false, error: 'not_found' });
+    // ... and a synthetic session (the only one that records cassettes) never sees real memory.
+    const again = (await toolCall(c.callee.token, 'memory_search', { query: 'scheduler' })).payload?.['hits'] as { id: string }[];
+    expect(again.map((h) => h.id).sort()).toEqual(hits.map((h) => h.id).sort());
+    expect((await toolCall(c.callee.token, 'memory_get', { id: real['work'] })).payload).toMatchObject({ ok: false, error: 'not_found' });
+
+    // Claims split the same way: a synthetic claim is invisible to a real session.
+    const owner = await openSession(db.sql, deps, { agentId: 'pl:runtime', domain: 'synthetic', originChannel: 'cli',
+      ttlSeconds: 600, budgetTokens: 1, priority: 'owner' });
+    const p = await toolCall(owner.token, 'memory_propose', { kind: 'decision', text: 'The scheduler keeps a synthetic quota' });
+    const claimId = p.payload?.['claim_id'] as string;
+    expect((await toolCall(owner.token, 'memory_get', { id: claimId })).payload).toMatchObject({ ok: true });
+    expect((await toolCall(personal.token, 'memory_get', { id: claimId })).payload).toMatchObject({ ok: false, error: 'not_found' });
+    expect(((await toolCall(personal.token, 'memory_search', { query: 'quota' })).payload?.['hits'] as unknown[])).toEqual([]);
   });
 
   it('memory_search matches any word and ranks the best match first (S05: AND semantics missed hits)', async () => {

@@ -324,8 +324,8 @@ Adding a source is a connector plus a row in `sources`. No authorization step (D
 ### 7.3 The InboundEvent envelope
 
 As built (M1): `events(id, source, account, external_id, thread_key, sender, occurred_at, text, attachments, raw_id,
-domain, project_id, scope, …)`. v1.1 integrity and label fields are dropped by a migration when the code is
-simplified (§16 step 2).
+domain, project_id, scope, …)`. The v1.1 integrity fields (`events.integrity`, `sessions.integrity`) were dropped by
+migration 0014 (D-256).
 
 ### 7.4 Normalize
 
@@ -515,6 +515,9 @@ As built (M4, D-226, D-229 to D-236, `deploy/README.md`): `provision.sh` and `de
 - Upgrades: pinned versions, a monthly window; Claude Code and Codex bumps are tested by the replay suite, not by a
   contract test.
 - Network: Tailscale for owner access and the Mac node. Public ports only if a bridge or webhook needs one.
+- Migrations: forward-only, expand/contract where possible. `deploy.sh` stops serve before `sbrain migrate`, because
+  a migration may contract the schema (0014 does). Rolling code back past a contracting migration needs a DB restore
+  (D-257).
 - The real VPS (Q4) is the first step of §16.
 
 ### 13.5 Success metrics — D-78

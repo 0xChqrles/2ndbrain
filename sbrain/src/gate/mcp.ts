@@ -274,7 +274,7 @@ export function createMcpServer(deps: McpDeps): Server {
     if (tool.name === 'memory_search') {
       const a = MemorySearchArgs.safeParse(args);
       if (!a.success) return rpcResult(id, toolText({ ok: false, error: 'invalid_arguments' }, true));
-      const hits = await memorySearch(deps.sql, a.data.query, a.data.limit);
+      const hits = await memorySearch(deps.sql, session, a.data.query, a.data.limit);
       outcome(true, `hits=${hits.length}`);
       return rpcResult(id, toolText({ ok: true, hits }));
     }
@@ -285,8 +285,8 @@ export function createMcpServer(deps: McpDeps): Server {
     }
     const a = MemoryGetArgs.safeParse(args);
     if (!a.success) return rpcResult(id, toolText({ ok: false, error: 'invalid_arguments' }, true));
-    const event = await memoryGet(deps.sql, a.data.id);
-    const claim = event === null ? await memoryGetClaim(deps.sql, a.data.id) : null;
+    const event = await memoryGet(deps.sql, session, a.data.id);
+    const claim = event === null ? await memoryGetClaim(deps.sql, session, a.data.id) : null;
     const found = event ?? claim;
     outcome(found !== null, found === null ? 'not_found' : '');
     return rpcResult(id, toolText(found === null ? { ok: false, error: 'not_found' }

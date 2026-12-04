@@ -276,7 +276,7 @@ export async function propose(sql: Sql, deps: GateDeps, input: ProposeInput): Pr
     const cardText = renderCard(deps, { what: input.what, why: input.why, recommend: input.recommend },
       members.map((m) => ({ type: m.spec.type, params: m.params, derived: m.derived })));
     const respondBy = caseRow?.respond_by ?? null;
-    const expiresAt = pendingExpiry(respondBy, now);
+    const expiresAt = pendingExpiry(hasRecipients(members.map((m) => m.derived)), respondBy, now);
     const dedupKey = input.caseId === null
       ? sha256(`proposal:${proposalId}`)
       : sha256(`${input.caseId}|${caseRow?.revision ?? 0}|${session.agent_id}`);
@@ -468,7 +468,7 @@ export async function approve(sql: Sql, deps: GateDeps, input: ApproveInput): Pr
     if (!p.rendered_hash.toString('hex').startsWith(input.renderedHash)) {
       return { ok: false, reason: 'stale_card', currentCard: current };
     }
-    const expiresAt = approvalExpiry(p.respond_by, now);
+    const expiresAt = approvalExpiry(hasRecipients(actions.map((a) => a.derived)), p.respond_by, now);
     if (expiresAt === null) return { ok: false, reason: 'too_late' };
 
     const [ap] = await tx<{ id: string }[]>`
@@ -904,21 +904,29 @@ function evalSession(s: SessionRow): EvalSession {
 }
 
 /**
- * Pending TTL (§9.5): a card lives until its case's respond_by, 48 h if none, at least 10 min. No tier floors
- * (D-241, D-256).
+ * Pending TTL (§9.5): a card with an external member (one that has recipients) lives until its case's respond_by,
+ * 48 h if none; an internal-only card (a lone commitment.record, a memory write) lives 48 h whatever the case's
+ * respond_by. At least 10 min. No tier floors (D-241, D-256, D-257).
  */
-export function pendingExpiry(respondBy: Date | null, now: Date): Date {
+export function pendingExpiry(external: boolean, respondBy: Date | null, now: Date): Date {
   const t = now.getTime();
-  return new Date(Math.max(respondBy?.getTime() ?? t + 48 * H, t + 10 * MIN));
+  const raw = external ? (respondBy?.getTime() ?? t + 48 * H) : t + 48 * H;
+  return new Date(Math.max(raw, t + 10 * MIN));
 }
 
 /**
- * Approval expiry (§9.5): decided + 24 h, or respond_by − 1 h when the case has an earlier one; at least 10 min from
- * now, or the approval is refused (null). No tier floors (D-241, D-256).
+ * Approval expiry (§9.5): decided + 24 h; for a card with an external member, respond_by − 1 h when the case has an
+ * earlier one. At least 10 min from now, or the approval is refused (null). Internal-only cards ignore respond_by, so
+ * a commitment on an overdue case can still be recorded. No tier floors (D-241, D-256, D-257).
  */
-export function approvalExpiry(respondBy: Date | null, now: Date): Date | null {
+export function approvalExpiry(external: boolean, respondBy: Date | null, now: Date): Date | null {
   const t = now.getTime();
   let exp = t + 24 * H;
-  if (respondBy !== null) exp = Math.min(exp, respondBy.getTime() - H);
+  if (external && respondBy !== null) exp = Math.min(exp, respondBy.getTime() - H);
   return exp - t < 10 * MIN ? null : new Date(exp);
+}
+
+/** A bundle is external when any member reaches someone (§9.5): only those are bound to the case's respond_by. */
+function hasRecipients(derived: readonly Derived[]): boolean {
+  return derived.some((d) => d.recipients.length > 0);
 }

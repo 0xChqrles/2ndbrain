@@ -40,10 +40,14 @@ containers never see them. They are not in any backup: keep your own copy.
 sudo sh /srv/sbrain/app/deploy/deploy.sh     # --no-pull to deploy what is checked out, --ref <branch>
 ```
 
-Any failing step stops the deploy. The last step is `sbrain selftest`. If it fails, the new code is running but not
-proven; roll back with `git -C /srv/sbrain/app checkout <previous sha> && sudo sh deploy.sh --no-pull`. Migrations are
-forward-only and expand/contract, so the previous code runs on the newer schema. Pending approvals survive a deploy
-(D-80), and stages are idempotent (D-72), so a restart mid-flow is safe.
+Any failing step stops the deploy. serve is stopped before `sbrain migrate` and started after it (`--no-restart` leaves
+it stopped), because a migration may contract the schema: no old process runs on the new one (D-257). The last step is
+`sbrain selftest`. If it fails, the new code is running but not proven; roll back with
+`git -C /srv/sbrain/app checkout <previous sha> && sudo sh deploy.sh --no-pull`. That is enough only when no
+contracting migration was applied in between. Migrations are forward-only but not always expand/contract: 0014 drops
+columns and a table the code before it writes (D-256), so rolling back past 0014 also needs a database restore
+(`pg_restore` of the dump in the last restic snapshot). Run `sudo sbrain backup` before deploying a contracting
+migration. Pending approvals survive a deploy (D-80), and stages are idempotent (D-72), so a stop mid-flow is safe.
 
 ## Operating
 

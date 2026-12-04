@@ -5,12 +5,16 @@
 #   sudo sh /srv/sbrain/app/deploy/deploy.sh [--no-pull] [--no-restart] [--ref <branch>]
 #
 # In order: git pull --ff-only (unless --no-pull); pnpm install --frozen-lockfile --ignore-scripts and build; the
-# pinned Claude Code CLI for the step runner and the agent image (rebuilt only when their pins change); sbrain migrate
-# (forward-only); restart sbrain and wait until it holds its lock; sbrain selftest. Every step stops the deploy on
-# failure. Pending approvals survive a deploy (policy_rev is not in the action hash, D-80); stages are idempotent from
-# domain state (D-72), so a restart mid-flow is safe (the crash suite proves it).
-# Rolling back code: git -C /srv/sbrain/app checkout <previous sha> && sh deploy.sh --no-pull. Migrations are
-# forward-only (expand/contract), so the previous code runs on the newer schema.
+# pinned Claude Code CLI for the step runner and the agent image (rebuilt only when their pins change); stop sbrain;
+# sbrain migrate (forward-only); start sbrain and wait until it holds its lock (unless --no-restart, which leaves it
+# stopped); sbrain selftest. Every step stops the deploy on failure. serve is stopped before migrating because a
+# migration may contract the schema (0014 drops columns the previous code writes, D-256, D-257): no old process may
+# run on the new schema. Pending approvals survive a deploy (the action hash names no policy state, D-80); stages are
+# idempotent from domain state (D-72), so a stop mid-flow is safe (the crash suite proves it).
+# Rolling back code: git -C /srv/sbrain/app checkout <previous sha> && sh deploy.sh --no-pull, valid only when no
+# contracting migration was applied in between. Migrations are forward-only and not always expand/contract: code from
+# before 0014 can't run on the 0014 schema, so a rollback across a contracting migration needs a DB restore (pg_restore
+# of the dump in the last restic snapshot; run `sbrain backup` before deploying one) as well as the code checkout.
 set -eu
 
 APP=/srv/sbrain/app
@@ -64,12 +68,14 @@ if ! docker image inspect "sbrain-agent:$IMG_PIN" >/dev/null 2>&1; then
 fi
 docker tag "sbrain-agent:$IMG_PIN" sbrain-agent:current
 
-say "migrate"
+say "stop sbrain, migrate"
+# A contracting migration must not run under the old serve (D-257); stopping an inactive unit is a no-op.
+systemctl stop sbrain
 /usr/local/bin/sbrain migrate
 
 if [ "$RESTART" = 1 ]; then
-  say "restart"
-  systemctl restart sbrain
+  say "start"
+  systemctl start sbrain
   i=0
   until /usr/local/bin/sbrain status 2>/dev/null | grep -q '^serve      running'; do
     i=$((i + 1))

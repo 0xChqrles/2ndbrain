@@ -3,7 +3,7 @@
 //
 // Spec v2 (D-239, D-241, D-256) withdrew session capabilities, tiers, policy revisions, step-up floors and the
 // new-recipient floor. What is left: the session is still live (revocation is the owner's kill switch for a runaway
-// tree, D-247 G7), halt, the registry and schema, and the action's own availability check (an executor that is not
+// tree: plan G7, D-256), halt, the registry and schema, and the action's own availability check (an executor that is not
 // configured for this domain can't run: that is reliability, not permission). There are no owner rules yet (D-247),
 // so an action that passes is allowed; inside a proposal it still waits for the owner's approval (bundleDecision)
 // until auto-execution lands (ROADMAP §16 step 2, commit 8).

@@ -290,6 +290,18 @@ describe.skipIf(!TEST_DB_URL)('approval lifecycle (live database)', () => {
       const p = await cardOk([send('ten minutes')], c.id);
       expect((await approveOk(p.proposalId)).expiresAt).toEqual(at(10 * MIN));
     });
+
+    it('an internal-only card ignores respond_by: a commitment on a nearly overdue case approves and executes (D-257)', async () => {
+      const c = await mkCase({ respondBy: at(30 * MIN) });
+      const p = await cardOk([{ type: 'commitment.record', params: { side: 'me', text: 'Late but recorded', due_at: null,
+        thread_key: c.thread } }], c.id);
+      const [row] = await db.sql<{ expires_at: Date }[]>`SELECT expires_at FROM proposals WHERE id = ${p.proposalId}`;
+      expect(row?.expires_at).toEqual(at(48 * H));
+      now = at(40 * MIN); // past respond_by
+      expect((await approveOk(p.proposalId)).expiresAt).toEqual(at(40 * MIN + 24 * H));
+      expect((await runOutbox(db.sql, deps)).map((o) => o.status)).toEqual(['succeeded']);
+      expect(Number((await db.sql`SELECT count(*)::int AS n FROM commitments WHERE text = 'Late but recorded'`)[0]?.['n'])).toBe(1);
+    });
   });
 
   // ─────────────── property: after any kill, nothing it authorized executes ───────────────

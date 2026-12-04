@@ -1,4 +1,4 @@
-// The only module that imports gramjs (npm `telegram`; D-127, issue #54; test/boundaries.test.ts pins this).
+// The only module that imports gramjs (npm `telegram`; D-127, issue #54).
 //
 // Read-only by construction: on import, before any client can exist, it wraps gramjs's two lowest send layers with
 // the allowlist in guard.ts. `MessagePacker.append` is where every encrypted request is queued (each

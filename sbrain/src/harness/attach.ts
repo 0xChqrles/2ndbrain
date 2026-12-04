@@ -8,7 +8,7 @@
 //   checkout (ports)  → openSession (ports)  → write the first-run config → run the TUI → harvest the transcript
 //   → onExit(transcript, ctx) → closeSession → remove the checkout and (unless keep) the session directory
 //
-// The harness holds no sbrain credential and opens no database connection (test/boundaries.test.ts): the gate session
+// The harness holds no sbrain credential and opens no database connection: the gate session
 // and the checkout come in through ports the CLI wires (src/cli/attach.ts).
 
 import { spawn } from 'node:child_process';

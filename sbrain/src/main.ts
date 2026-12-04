@@ -3,8 +3,7 @@
 // Anything that is not a unit name is a CLI command (`sbrain migrate`, later `sbrain status`, `sbrain trace`, ...).
 //
 // Units are loaded lazily (dynamic import of a literal path), so each process loads only its own code:
-// `sbrain runner` must never load the DB driver and `sbrain gate` must never load the AI SDK. Everything this file
-// imports statically is loaded by every unit, so it stays dependency-free (enforced by test/boundaries.test.ts).
+// everything this file imports statically is loaded by every unit, so it stays dependency-free.
 
 import { UNITS, type EntryMain, type Unit } from './core/entry.js';
 import { createLogger } from './core/log.js';

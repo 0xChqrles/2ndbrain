@@ -1,6 +1,8 @@
-// Action Gateway integration tests (issue #6). Security invariants here are zero-tolerance (AGENTS.md).
-// Runs only with SBRAIN_TEST_DATABASE_URL (see README "Development").
+// Action Gateway tests (issue #6). Halt and the outbox's at-most-once rule are reliability invariants, zero-tolerance
+// (AGENTS.md). The evaluator's halt and schema properties are pure; the rest runs only with SBRAIN_TEST_DATABASE_URL
+// (see README "Development").
 
+import fc from 'fast-check';
 import { z } from 'zod';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { m0Registry } from '../src/gate/actions.js';
@@ -16,6 +18,7 @@ import {
   runOutbox,
   type GateDeps,
 } from '../src/gate/gateway.js';
+import { evaluate, type EvalCtx, type EvalSession } from '../src/gate/policy.js';
 import { NotSentError, type ActionSpec } from '../src/gate/registry.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 
@@ -55,6 +58,52 @@ const send = (text = 'Done, merged this morning.', channel = 'general') => ({
   params: { channel, thread_key: 'sim:general:42', text },
 });
 const commit = { type: 'commitment.record', params: { side: 'me', text: 'Review the RFC', due_at: '2026-12-04T17:00:00Z', thread_key: null } };
+
+// Halt, then schema, for any action (moved here from the deleted policy property tests, D-250). Halt is checked before
+// the registry, so even an unknown type or garbage params read `halted`; without halt, unregistered types and params
+// that fail the schema are always denied.
+describe('policy evaluator: halt and schema deny', () => {
+  const reg = m0Registry();
+  const HALT_CONTROL = ['system.halt', 'system.pause', 'system.resume'];
+  const session: EvalSession = { id: 's', domain: 'synthetic', allowedActions: reg.types(), expiresAt: new Date(T0.getTime() + H), closedAt: null, revokedAt: null };
+  const ctx = (halted: boolean, phase: 'propose' | 'execute'): EvalCtx =>
+    ({ now: T0, halted, inProposal: true, phase, limitsOk: true, domain: 'synthetic', knownRecipients: new Set(['chat:general']) });
+  const arbAction = fc.oneof(
+    fc.record({
+      type: fc.constant('chat.send'),
+      params: fc.record({ channel: fc.constantFrom('general', 'BAD NAME'), thread_key: fc.constantFrom(null, 't'), text: fc.string({ maxLength: 40 }) }),
+    }),
+    fc.record({
+      type: fc.constant('commitment.record'),
+      params: fc.record({ side: fc.constantFrom('me', 'them', 'x'), text: fc.string({ maxLength: 20 }), due_at: fc.constant(null), thread_key: fc.constant(null) }),
+    }),
+    fc.record({ type: fc.oneof(fc.constantFrom(...reg.types()), fc.string({ maxLength: 20 })), params: fc.anything() }),
+  ).filter((a) => !HALT_CONTROL.includes(a.type));
+  const arbPhase = fc.constantFrom('propose' as const, 'execute' as const);
+
+  it('denies every action while halted, whatever its type or params, in either phase', () => {
+    fc.assert(
+      fc.property(arbAction, arbPhase, (a, phase) => {
+        expect(evaluate(reg, session, a, ctx(true, phase))).toMatchObject({ kind: 'deny', reason: 'halted' });
+      }),
+      { numRuns: 2000 },
+    );
+  });
+
+  it('denies unregistered types and params that fail the schema; everything else gets past both', () => {
+    fc.assert(
+      fc.property(arbAction, arbPhase, (a, phase) => {
+        const r = evaluate(reg, session, a, ctx(false, phase));
+        const spec = reg.get(a.type);
+        if (!spec) expect(r).toMatchObject({ kind: 'deny', reason: 'unknown_action' });
+        else if (!spec.schema.safeParse(a.params).success) expect(r).toMatchObject({ kind: 'deny', reason: 'schema' });
+        else expect(['halted', 'unknown_action', 'schema']).not.toContain(r.reason);
+        expect(r.trace.length).toBeGreaterThan(0);
+      }),
+      { numRuns: 2000 },
+    );
+  });
+});
 
 describe.skipIf(!TEST_DB_URL)('gate (live database)', () => {
   let db: FreshDb;

@@ -1,5 +1,4 @@
 // Public surface of the step runner for orch and `sbrain serve` (docs/m0-runtime.md "Step runner").
-// No DB driver anywhere below this file (test/boundaries.test.ts).
 
 export {
   StepError, isStop, outputJsonSchema, renderPrompt,

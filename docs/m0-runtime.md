@@ -24,7 +24,7 @@ runs, sessions, open consults, `executing` executions; D-164; ARCHITECTURE.md §
 | Gate | `src/gate/` | sessions, agent_messages, proposals, actions, approvals, approval_uses, executions, audit_log, system_flags, owner_settings, sim_outbox, known_recipients, commitments (via executor), sources (revocation, M3) | call a model |
 | Metering proxy | `src/llmproxy/` | ledger, plan_windows | |
 | Orchestrator | `src/orch/` | jobs, events, event_stages, cases, case_transitions, entities, entity_aliases, agents (status, M3), notifications (decision side), briefs, brief_items, runs | write gate tables (use gate functions) |
-| Step runner | `src/runner/` | nothing (no DB import; boundaries test) | import `postgres` |
+| Step runner | `src/runner/` | nothing (no DB import) | import `postgres` |
 | Lead harness | `src/harness/` | nothing directly (the Lead writes through the gate's MCP endpoint) | hold sbrain credentials in the child |
 | Cockpit | `src/cockpit/`, `src/cockpit/web/` | notifications (delivery fields only), notification_feedback, the `web_*` tables (paired devices, pairing codes, push subscriptions) | take message text as approval (D-121) |
 | Halt | `src/halt/` | the sentinel file; `system_flags` only through a gate function | |

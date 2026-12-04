@@ -1,6 +1,6 @@
 // The Lead runtime (issue #10; docs/m0-runtime.md "Lead harness"). runLead runs one Project Lead activation that
 // answers one consult through the gate's MCP endpoint. The harness holds no sbrain credential and opens no database
-// connection (test/boundaries.test.ts): it only gets the callee's session token from the gate (consultRequest),
+// connection: it only gets the callee's session token from the gate (consultRequest),
 // and the child gets exactly the subscription token, the proxy URL, that session token and the MCP URL.
 
 import { runClaudeCli, type ClaudeCliEngine, type InitInfo, type ResultInfo, type TurnUsage } from './claude.js';

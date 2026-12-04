@@ -92,9 +92,7 @@ With Node 24 installed: `corepack enable && pnpm install --frozen-lockfile && pn
 Dependency scripts never run (`ignoreScripts` in `pnpm-workspace.yaml` and `.npmrc`). Versions are exact
 pins, and pnpm resolves nothing published less than 14 days ago (`minimumReleaseAge`).
 
-`pnpm test` includes the dependency-boundary test (`sbrain/test/boundaries.test.ts`): it fails if any unit but the
-runner (`sbrain/src/{gate,llmproxy,orch,cockpit,conn,cli}`, or `sbrain/src/core`) reaches an AI or provider SDK, or if
-`sbrain/src/runner` reaches a database driver, following imports through `sbrain/src/core`. The migration test runs only when `SBRAIN_TEST_DATABASE_URL`
+The migration test runs only when `SBRAIN_TEST_DATABASE_URL`
 points at a throwaway PostgreSQL 18 database with pgvector (for example the `pgvector/pgvector:pg18` image on a
 shared Docker network); otherwise it is skipped.
 

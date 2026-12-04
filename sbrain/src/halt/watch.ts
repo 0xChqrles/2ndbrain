@@ -1,4 +1,4 @@
-// Per-process halt watcher (SECURITY.md §9.8 step 3): when the sentinel appears, every child process this process
+// Per-process halt watcher (ACTIONS.md §9.8 step 3): when the sentinel appears, every child process this process
 // registered (src/core/children.ts) is killed within 1 s. fs.watch on the sentinel's directory reacts at once; a
 // 250 ms existence poll backs it up (fs.watch can miss events, and the directory may not exist yet). Dependency-free.
 

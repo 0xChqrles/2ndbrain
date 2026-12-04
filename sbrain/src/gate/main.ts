@@ -1,5 +1,5 @@
 // `sbrain gate`: the Action Gateway (TCB). No LLM, no AI SDK. Sessions, memory read API, MCP facade, registry,
-// policy, approvals, executors, audit, halt (SECURITY.md §9). Until `sbrain serve` hosts every module in one process
+// policy, approvals, executors, audit, halt (ACTIONS.md §9). Until `sbrain serve` hosts every module in one process
 // (D-113), it runs the MCP endpoint for harness sessions standalone:
 //   SBRAIN_DATABASE_URL=postgres://… sbrain gate [--port 8791]
 

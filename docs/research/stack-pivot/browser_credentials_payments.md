@@ -1,6 +1,6 @@
 # Browsing, credentials and payments for a self-hosted generalist agent (state as of 2026-12-04)
 
-Context: sbrain runs Claude Code agents on a VPS (datacenter IP), with no browser today. The owner is in France, uses Bitwarden, has a Mac, and since the 2026-12-04 pivot hands agents his card and passwords ("anything the owner can do, the agent can do"). These notes rank options on capability, reliability, cost and ban/ToS risk, not on restriction.
+Context: sbrain runs Claude Code agents on a VPS (datacenter IP), with no browser today. The owner is in France, uses Bitwarden, has a Mac, and since the 2026-12-04 pivot hands agents their card and passwords ("anything the owner can do, the agent can do"). These notes rank options on capability, reliability, cost and ban/ToS risk, not on restriction.
 
 Evidence note: this research used ~22 search/fetch calls. Many sources are vendor pages or vendor-run benchmarks, and some are SEO aggregators. Each finding is labeled where that matters. Anything dated before 2026-06-04 is flagged **[>6 mo]**.
 
@@ -80,7 +80,7 @@ On a VPS with a datacenter IP, a plain headless Playwright run will be blocked o
 
 ### Inferences
 - For a personal agent doing a few tasks a day, cost is dominated by LLM tokens, not browser-hours. Browser Use Cloud at $0.06/h plus a few hundred MB of proxy traffic per task comes to cents per task. A managed stealth browser is therefore cheap insurance against the "20 minutes stuck on a CAPTCHA" failure.
-- The most robust option against anti-bot systems is a real Chrome on the owner's residential IP with his real cookies and history. It is real hardware, has a long-lived profile, is not a datacenter ASN, and is already trusted by the target sites. The catch: browser-harness has no documented VPS→Mac remote path. Getting there needs a tunnel (Tailscale) exposing the Mac's CDP port, or a small always-on home device (a Mac mini or N100 box) running headed Chrome. I have not verified that this setup works.
+- The most robust option against anti-bot systems is a real Chrome on the owner's residential IP with their real cookies and history. It is real hardware, has a long-lived profile, is not a datacenter ASN, and is already trusted by the target sites. The catch: browser-harness has no documented VPS→Mac remote path. Getting there needs a tunnel (Tailscale) exposing the Mac's CDP port, or a small always-on home device (a Mac mini or N100 box) running headed Chrome. I have not verified that this setup works.
 - Amazon (amazon.fr included) is the riskiest target for ToS and account bans. Logged-in agent purchases through the owner's own browser and account most closely match the Ninth Circuit's "the user is the accessor" framing. Datacenter IPs, or cloud-hosted sessions that relay the owner's credentials (the Comet-iOS pattern that kept the CFAA claim alive), carry more risk.
 - Self-hosting Camoufox or Patchright plus residential proxies on the VPS is feasible and cheap per GB. But the CAPTCHA-solving, fingerprint upkeep and proxy-tuning work makes it an operations burden, which goes against the vision's "under an hour a week".
 
@@ -112,7 +112,7 @@ Persistent profiles (cookies plus local storage) are standard: Browser Use Cloud
 - Notte describes an "agent identity" that combines a real SMS number, programmatic email and TOTP handling. — [Notte glossary](https://www.notte.cc/glossary/browser-identity/how-do-ai-agents-handle-2fa-mfa)
 
 ### Inferences
-- For the owner's *existing* accounts, codes go to his own phone number and email, not to a rented number. So the practical setup has four parts:
+- For the owner's *existing* accounts, codes go to their own phone number and email, not to a rented number. So the practical setup has four parts:
   1. Migrate every account that allows it to TOTP stored in Bitwarden, so the agent fills it automatically.
   2. Give the agent read access to the owner's mailbox for email codes. sbrain already has connectors to build on.
   3. Add an SMS forwarder on the owner's Android phone, or an iOS Shortcuts automation, that pushes incoming SMS to sbrain. [UNVERIFIED: iOS automation limits]
@@ -165,7 +165,7 @@ Bitwarden now has an official, open-source "Agent Access" protocol and CLI (`aac
 ## 4. Payments: agentic protocols, EU/France availability, cards, and 3-D Secure
 
 ### Takeaway
-As of late 2026, network-level agentic payments (Visa Intelligent Commerce, Mastercard Agent Pay) are live in Europe but only through issuer and merchant programs. In each EU flow, SCA is satisfied by the *human* confirming with a scheme payment passkey. Nothing gives a self-hosted agent a turnkey "agent card" in France. Stripe's Link agent wallet is US-first. Google AP2 has Revolut Pay as its first EU integration (account-to-account). For a self-hosted agent buying on ordinary French merchant sites, the practical method is still to type card details into ordinary checkouts. Use a dedicated virtual card with limits (Revolut virtual or single-use cards, Revolut Business API cards with spending limits). The owner approves 3-D Secure in his banking app on the phone (push), and the agent waits on the 3DS page. The friction cannot be removed by the agent, and frictionless 3DS depends on the issuer and merchant risk engines.
+As of late 2026, network-level agentic payments (Visa Intelligent Commerce, Mastercard Agent Pay) are live in Europe but only through issuer and merchant programs. In each EU flow, SCA is satisfied by the *human* confirming with a scheme payment passkey. Nothing gives a self-hosted agent a turnkey "agent card" in France. Stripe's Link agent wallet is US-first. Google AP2 has Revolut Pay as its first EU integration (account-to-account). For a self-hosted agent buying on ordinary French merchant sites, the practical method is still to type card details into ordinary checkouts. Use a dedicated virtual card with limits (Revolut virtual or single-use cards, Revolut Business API cards with spending limits). The owner approves 3-D Secure in their banking app on the phone (push), and the agent waits on the 3DS page. The friction cannot be removed by the agent, and frictionless 3DS depends on the issuer and merchant risk engines.
 
 ### Cited Findings
 **Card networks**

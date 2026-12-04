@@ -1,4 +1,4 @@
-// The Telegram cockpit (issue #11; D-121; SECURITY.md §9.3, §9.5; ARCHITECTURE.md §11.2). No LLM.
+// The Telegram cockpit (issue #11; D-121; ACTIONS.md §9.3, §9.5; ARCHITECTURE.md §11.2). No LLM.
 //
 //   deliver(notificationId)  notification row → gate.getCard → renderTelegramCard → sendMessage → delivery fields
 //   long polling             getUpdates with a stored update_id cursor → handleUpdate

@@ -2,13 +2,26 @@
 
 > How the owner interacts with the system: surfaces per phase, the typed notification object, the deterministic notification policy, attention settings, briefs.
 >
-> Spec status: **FINAL v1.1 (post-review)**. Section numbers (§) are global across the spec documents; a reference like "§9.4" lives in the file listed in the map at the bottom of this page. `docs/founding-brief.md` wins on any conflict. Evidence tags (`[R:<report>]`, `[ASSUMPTION]`, `[UNVERIFIED]`, `[graft:<proposal> §n]`) are defined at the top of [ARCHITECTURE.md](ARCHITECTURE.md).
+> Spec status: **v2.0 (2026-12-04, D-239 to D-246)**; v1.1 is archived in `docs/design-history/spec-v1.1/INTERFACE.md`. Section numbers (§) are global across the spec documents; a reference like "§9.4" lives in the file listed in the map at the bottom of this page. `docs/founding-brief.md` wins on any conflict. Evidence tags (`[R:<report>]`, `[ASSUMPTION]`, `[UNVERIFIED]`, `[graft:<proposal> §n]`) are defined at the top of [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ---
 
 ## 11. Cockpit, UX and notification policy
 
-> **Amended 2026-11-30 (D-113, threat-model reset):** no pointer-only mode; Telegram may carry full content and normal formatting. The mobile surface is the PWA cockpit from M3 (a native wrapper later), plus Remote Control for Lead sessions from M2.
+> **v2 (D-240, D-241, 2026-12-04).** What changes for the owner:
+> - **Topics per agent:** `CoS`, `Pro`, `Perso`, one per project Lead, one per running mission, `System`. A message
+>   outside any topic goes to the CoS. The owner mostly talks to the Leads; the CoS is the default voice *to* the
+>   owner (§5.6).
+> - **Far fewer cards.** Agents act without approval; a card appears only when an owner rule says `ask` (§9.5), when
+>   the bank asks for 3-D Secure, or when an agent genuinely needs a decision only the owner can make. Typed "yes",
+>   "oui", "go" in the thread approves, like the buttons (D-39 and D-121's callback-only rule are withdrawn).
+> - **Notifications report what was done**, not what is proposed: "Replied to Paul: Thursday works. [undo if possible]".
+> - **No rendering hygiene:** links, previews and formatting are normal (D-55 withdrawn).
+> - **Attention settings are just settings:** no tighten/loosen split, no confirm card for loosening (§11.4).
+> - The tiering, the interrupt cap, decision windows, focus, quiet hours, the brief and visible silence are unchanged:
+>   they are the product.
+> - Text below that describes step-up, passkeys, pointer-only work content, the Telegram lock or defanging is v1.1
+>   history.
 
 ### 11.1 Surfaces by phase — D-28
 
@@ -131,7 +144,9 @@ An active `sbrain attach` or `sbrain chat` session sets an implicit `deep` for a
 
 Owner-tunable settings are deliberately **not** in signed git policy. The owner-value judge noted that requiring signed commits for them turns attention tuning into a chore.
 
-- **Tightening** (R1, `owner_settings.tighten`, applied at once): `/vip remove alex`, `/mute #channel 7d`, `/focus`, `/windows 10:00,15:00`, `/quiet 19:00-08:00`.
+- **v2:** every setting below applies at once, from any surface, in plain language to any agent or as a command;
+  there is no tighten/loosen split and no confirm card. The list:
+- **Tightening** (`owner_settings.tighten`, applied at once): `/vip remove alex`, `/mute #channel 7d`, `/focus`, `/windows 10:00,15:00`, `/quiet 19:00-08:00`.
 - **Loosening that adds interrupt paths** (R2, `owner_settings.loosen`: `/vip add alex`, `after_hours_ok add`, a new `interrupt_rules` row) shows a confirm card and is then applied. It is restricted to the attention-key allowlist in code. A Telegram takeover could use this to cause attention DoS, but not data loss or wider autonomy (D-60).
 - **Security-relevant settings are not here:** `telegram_allowed_domains` and the Telegram content ceiling live in `system/policy/floors.yaml` (git, deploy-owned); `work` can never be added to the Telegram domains.
 - Every change is an owner-authenticated gate action, and it is audited.
@@ -178,21 +193,21 @@ Owner-tunable settings are deliberately **not** in signed git policy. The owner-
 | § | Section | File |
 |---|---|---|
 | 1 | Thesis and key principles | [ARCHITECTURE.md](ARCHITECTURE.md) |
-| 2 | Stack and languages (decided) | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| 2 | Stack and languages | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | 3 | System overview and deployment model | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | 4 | Agents catalogue | [ORGANIZATION.md](ORGANIZATION.md) |
 | 5 | Agent runtime and context assembly; how the owner talks to any agent | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | 6 | Inter-agent protocol | [ORGANIZATION.md](ORGANIZATION.md) |
 | 7 | Ingestion and routing pipeline | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | 8 | Memory architecture | [MEMORY.md](MEMORY.md) |
-| 9 | Action Gateway, permissions and approvals | [SECURITY.md](SECURITY.md) |
-| 10 | Execution plane (Phase 2+) | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| 9 | Actions, hands and control | [ACTIONS.md](ACTIONS.md) |
+| 10 | Execution plane | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | 11 | Cockpit, UX and notification policy | [INTERFACE.md](INTERFACE.md) |
-| 12 | Model routing per role | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| 12 | Engine pool and model routing | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | 13 | Observability, testing (replay and evals), operations | [ARCHITECTURE.md](ARCHITECTURE.md) |
-| 14 | Security threat model summary and controls | [SECURITY.md](SECURITY.md) |
-| 15 | MVP definition | [ROADMAP.md](ROADMAP.md) |
-| 16 | Roadmap after the MVP (each phase useful on its own) | [ROADMAP.md](ROADMAP.md) |
+| 14 | Accepted risks | [ACTIONS.md](ACTIONS.md) |
+| 15 | MVP as built (M0–M4) | [ROADMAP.md](ROADMAP.md) |
+| 16 | Roadmap | [ROADMAP.md](ROADMAP.md) |
 | 17 | Risks and unknowns register | [ROADMAP.md](ROADMAP.md) |
 | 18 | Decision log | [DECISIONS.md](DECISIONS.md) |
 | 19 | Questions for the owner | [DECISIONS.md](DECISIONS.md) |

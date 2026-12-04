@@ -1,5 +1,5 @@
 // Registry of the child processes this process started (step-runner `claude -p` children, Lead harness sessions),
-// so a halt can kill every one of them within 1 s (SECURITY.md §9.8). Whoever spawns a child registers it; the
+// so a halt can kill every one of them within 1 s (ACTIONS.md §9.8). Whoever spawns a child registers it; the
 // halt watcher (src/halt/) calls killAll() when the sentinel appears. Dependency-free: the untrusted runner loads it.
 
 /**

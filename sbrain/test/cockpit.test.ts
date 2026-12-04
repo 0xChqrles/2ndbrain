@@ -1,4 +1,4 @@
-// Telegram cockpit against a mock Bot API and a live database (issue #11, D-121; SECURITY.md §9.5). Security
+// Telegram cockpit against a mock Bot API and a live database (issue #11, D-121; ACTIONS.md §9.5). Security
 // invariants here are zero-tolerance: only the owner's taps in the owner's private chat on the delivered card
 // decide anything; replays and stale hashes change nothing; message text never approves.
 

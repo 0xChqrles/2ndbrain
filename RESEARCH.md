@@ -1,5 +1,12 @@
 # Research
 
+> **2026-12-04: superseded in part by the efficiency-first pivot (D-239 to D-246).** The verdicts below on Hermes
+> and OpenClaw were weighted toward security, which no longer matters. The current stack research is
+> [`docs/research/stack-pivot.md`](docs/research/stack-pivot.md) (French), with its notes in
+> `docs/research/stack-pivot/`. Its conclusion is the same on adoption (no OpenClaw, no Hermes, D-244), for different
+> reasons: their channels model a bot rather than the owner, sbrain already has the brain they lack, and their
+> release churn would make running the system a job.
+
 Snapshot date: **2026-11-29**. This space changes weekly, so re-verify anything marked here before relying on it
 for an irreversible decision.
 

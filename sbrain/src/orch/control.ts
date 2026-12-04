@@ -1,4 +1,4 @@
-// Orch's side of the owner controls (M3, issue #31; SECURITY.md §9.8, §9.5; ROADMAP §15.1 S-halt; as built: D-195,
+// Orch's side of the owner controls (M3, issue #31; ACTIONS.md §9.8, §9.5; ROADMAP §15.1 S-halt; as built: D-195,
 // D-196, D-198). Deterministic, no model.
 //
 //   claimableTasks      a hard halt claims only normalize, route and notify; a soft pause also lets the owner's own

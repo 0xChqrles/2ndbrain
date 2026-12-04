@@ -1,14 +1,27 @@
 # Memory architecture
 
-> Organizational memory: layers, canonical homes, schema, epistemic status, temporal model, retrieval, ACLs, deletion, evals.
+> Organizational memory: layers, canonical homes, schema, epistemic status, temporal model, retrieval, scope ranking, deletion, evals.
 >
-> Spec status: **FINAL v1.1 (post-review)**. Section numbers (§) are global across the spec documents; a reference like "§9.4" lives in the file listed in the map at the bottom of this page. `docs/founding-brief.md` wins on any conflict. Evidence tags (`[R:<report>]`, `[ASSUMPTION]`, `[UNVERIFIED]`, `[graft:<proposal> §n]`) are defined at the top of [ARCHITECTURE.md](ARCHITECTURE.md).
+> Spec status: **v2.0 (2026-12-04, D-239 to D-246)**; v1.1 is archived in `docs/design-history/spec-v1.1/MEMORY.md`. Section numbers (§) are global across the spec documents; a reference like "§9.4" lives in the file listed in the map at the bottom of this page. `docs/founding-brief.md` wins on any conflict. Evidence tags (`[R:<report>]`, `[ASSUMPTION]`, `[UNVERIFIED]`, `[graft:<proposal> §n]`) are defined at the top of [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ---
 
 ## 8. Memory architecture
 
-> **Amended 2026-11-30 (D-113, threat-model reset):** provenance, epistemic status, the temporal model, correction, deletion and export stay (they are about quality and portability). Access labels, compartments, RLS-as-confidentiality, the retention matrix, encryption and the key hierarchy are dropped.
+> **v2 (D-245, 2026-12-04).** One memory for every agent. Provenance, epistemic status, the temporal model,
+> correction, deletion and export stay: they keep answers right. What changes:
+> - **Every agent reads everything.** A `scope` tag (`pro`, `perso`, `project:<slug>`) on events, claims, commitments
+>   and documents ranks results for the agent whose scope matches; it never hides anything (§8.7). Compartments, RLS,
+>   sensitivity and session grants are dropped.
+> - **Agents write claims directly** through `memory_write`. Observed facts and owner-origin captures are confirmed
+>   automatically; inferred claims stay `proposed` and are retrieved with their status. Corrections and directives
+>   still need the owner's word, because they change what every agent believes (§8.4).
+> - **Retrieval is hybrid** (pgvector + pg_textsearch BM25, fused by RRF) behind one `memory_search` tool (§8.6).
+> - **Procedural memory is written by agents:** skills and procedures, with a curator (§8.1).
+> - Claude Code's auto memory points to a shared directory so every session, on the VPS or the Mac, sees what the
+>   others learned.
+> - Text below that describes gate-only writers, session reads, labels or retention matrices is v1.1 history unless
+>   marked as built and still true.
 
 ### 8.1 Layers mapped to stores
 
@@ -19,14 +32,14 @@
 | Operational (tasks, missions, approvals, commitments) | relational tables. Commitments are also claims, for retrieval. **There is no separate tasks table (D-62):** a task is a `commitments` row (`side='me'` for the owner, `side='them'` for another person), a `cases` row (work the CoS is doing) or a `missions` row (work an agent is doing). `sbrain tasks` and the brief show their union. "Delegate" means: to an agent, a consult or a `mission.propose`; to a person, an outbound message plus a `side='them'` commitment with a reply watcher |
 | Episodic (conversations, meetings, events) | `raw_inbound` (encrypted) + `events` + `messages`. Raw history is always retrievable; claims are an index over it, not a replacement |
 | Semantic (concepts, research, documents) | `claims` (fact) + `doc_chunks` (`knowledge/research/`; from P1 also repo docs `README*`, `docs/**` and documents ingested with `sbrain ingest doc <file|url>`, each with `project_id`, `doc_rev` provenance and `retention_days`). A Drive/Docs read-only connector is deferred to P4/P5 (company docs need the policy gate first) |
-| Procedural (workflows, skills) | **git**: `knowledge/procedures/*.md`, and for harness agents Claude Code `skills/<name>/SKILL.md` mounted read-only. New skills arrive only through owner-merged PRs [graft:contrarian §7.1] |
+| Procedural (workflows, skills) | **git**: `knowledge/procedures/*.md` and Claude Code skills (`skills/<name>/SKILL.md`), **written and refined by the agents themselves** (D-245). A nightly curator marks a skill `stale` after 30 days unused and archives it after 90; the weekly report lists new and changed skills |
 
 ### 8.2 Canonical homes (git vs DB) — D-16
 
 | Artifact | Canonical | Write path |
 |---|---|---|
 | Events, messages, transcripts | DB | pipeline |
-| Claims, evidence, transitions | DB | agents propose; only the gate confirms |
+| Claims, evidence, transitions | DB | agents write through `memory_write`; confirmation rules in §8.4 |
 | Operational state | DB | orch and gate |
 | ADRs, RFCs, specs, dossiers, owner card, style cards, procedures | **git** `/srv/sbrain/knowledge` | agents use `doc.propose` (P1), which makes the gate write branch `proposals/<id>` with a sidecar label; the owner approves the merge. Dossier edits whose label is `owner`/`system` integrity and whose compartments do not exceed the target file's are batched into **one brief line**: "Runtime dossier: 3 edits (+41/−7) · [Review] [Merge all]" [graft:contrarian §7.6]. Edits with an untrusted label are **never batchable**: they carry an `external content` badge and need per-hunk review in the CLI (web cockpit from P3); an edit that widens the file's compartments is a declassification (R3). Merged untrusted hunks are recorded in the sidecar and rendered fenced `<untrusted>` in L1 (SEC-03) |
 | Agent definitions, policy, routing, models, mode cards, notify defaults, **security-relevant owner settings** (`telegram_allowed_domains`, Telegram content ceiling) | **git** `/srv/sbrain/system` (`system/policy/floors.yaml`) | owner commits and deploys; no agent write path |
@@ -155,6 +168,22 @@ L0 view. Not built: `memory_grants`, `session_reads`, `doc_chunks`, `claim_ancho
 
 ### 8.4 Epistemic status rules (enforced in SQL, not prompts) — D-21
 
+**v2 rules (D-245), which replace the writer restrictions below:**
+
+| Write | Status it gets | Who |
+|---|---|---|
+| A fact verified from an owner-authored event (outbound capture) | `observed`, confirmed automatically | orch dispatch (as built, S-own) |
+| A capture whose every quote is in an owner turn | `confirmed`, origin `owner`, listed on the recap for undo | recap step |
+| A claim an agent writes from what it read or did | `inferred` (from evidence) or `proposed` (a guess), retrievable with its status | any agent, `memory_write` |
+| A **correction** of an existing claim, or a **directive** | needs the owner's word: a tap or a typed "yes" | the owner; an agent may draft it |
+| Retract, reject | the owner, or the agent that wrote it | |
+
+Status is still rendered everywhere (`[assumption · proposed]`), so a guess never reads like a fact: that is the whole
+point of the model, and it is about correctness. `memory never feeds policy` is moot (there is no policy, §9.5).
+The 24-hour delay on directives confirmed from Telegram and the `clean_chain` requirement are removed.
+
+**v1.1 rules and the M2 implementation, kept as history:**
+
 - `claims.status` changes only through `claim_transition(claim_id, to_status, action_id, reason)`, and claims are created only through `claim_insert(...)`; both are `SECURITY DEFINER` functions that read the actor from `current_user` and enforce the limits below.
 - **`observed`** (owner-authored evidence) may be created **only by `sbrain_orch` dispatch**, where code has verified the author against owner aliases through provider-authenticated fields (§7.4). Agent-session writes (through the gate's `memory.propose`) may create only `inferred` and `proposed`; an agent can never assert owner authorship. Both may transition only their own proposals to `superseded`. (This departs from REQUIREMENTS ME-4, which allowed agents only `proposed`/`assumption`: agents may also write `inferred`, recorded as D-67.)
 - **Only `sbrain_gate` may set `confirmed`, `rejected` or `retracted`**, and only as the executor of an owner action:
@@ -185,6 +214,15 @@ L0 view. Not built: `memory_grants`, `session_reads`, `doc_chunks`, `claim_ancho
 
 ### 8.6 Retrieval
 
+**v2 target (D-245):** one `memory_search` MCP tool for every agent over `claims ∪ events ∪ doc_chunks ∪ messages`:
+structured filters (entity, kind, time), then **BM25 through `pg_textsearch`** and **vectors through pgvector**
+(`halfvec`, HNSW; a local multilingual embedding model chosen on the EN/FR eval), fused by reciprocal rank fusion,
+then multiplied by the status boost, recency decay and a **scope boost** (×1.5 when the item's scope matches the
+asking agent's). Raw history stays searchable: an independent 2026 study found no memory product that beats a
+strong raw-history retrieval [R:stack-pivot]. The retrieval eval (§8.9) decides the weights.
+
+**As built and v1.1 history:**
+
 - **MVP:**
   1. Structured filter by entity, project and kind.
   2. `websearch_to_tsquery('simple', unaccent(q))` ranked by `ts_rank_cd`, plus `pg_trgm` on entity names, over `claims ∪ events ∪ doc_chunks`.
@@ -195,36 +233,18 @@ L0 view. Not built: `memory_grants`, `session_reads`, `doc_chunks`, `claim_ancho
 - **As built (M2, D-178):** `memory_search` ranks events and current claims (`observed`, `inferred`, `proposed`,
   `confirmed`) together by `ts_rank × status boost × recency decay`, with events boosted like `observed` (0.9)
   [ASSUMPTION]; claim hits carry `kind`, `status` and `origin`. No `pg_trgm` entity match and no relevance threshold yet.
-- All agent retrieval runs inside the gate under `SET LOCAL ROLE sbrain_agent_ro` and `SET LOCAL sbrain.session = <id>`. RLS keys on the session's grants, and every hit is written to `session_reads`.
+- (v1.1) All agent retrieval ran under an RLS role keyed on the session's grants. Removed (D-245).
 
-### 8.7 ACL enforcement
+### 8.7 Scope ranking (replaces ACL enforcement)
 
-```sql
--- one policy per table (events, claims, doc_chunks, commitments, messages, brief_items) for role sbrain_agent_ro
--- (FORCE RLS); every one of these tables carries domain, project_id, compartments, sensitivity. The `kind`
--- predicate exists only on claims.
-CREATE POLICY agent_read ON claims FOR SELECT TO sbrain_agent_ro USING (
-  domain = ANY (session_domains())
-  AND (project_id IS NULL OR project_id = ANY (session_projects()))
-  AND sensitivity <= session_max_sensitivity()
-  AND (session_kinds() IS NULL OR kind = ANY (session_kinds()))
-  AND compartments <@ session_granted_compartments());   -- = memory_grants rows for this session
--- session_*() read sessions/memory_grants for current_setting('sbrain.session'); only sbrain_gate can SET it
--- because only sbrain_gate holds the sbrain_agent_ro membership.
-```
+Every content row carries `scope` (`pro`, `perso`, `project:<slug>`, or null for owner-wide items such as people and
+preferences), set by routing (§7.5) or by the writing agent. Scope is used for two things only:
 
-**Grant derivation (F03).** At `open_session` the gate turns the agent's `memory_scope` into `memory_grants` rows:
-- `project:<p>` for every scoped project;
-- `chan:<id>` for every channel mapped to a scoped project in `routing_rules`;
-- `dm:<x>` only when `memory_scope.dm` lists `x` (an explicit grant, owner-committed in git);
-- `org:people` when `org` includes `people`;
-- `secret:*` never.
+- **ranking**: an agent's own scope is boosted in `memory_search` and in L1/L2 of its context pack (§5.3);
+- **routing**: events of a scope wake the Lead that owns it (§4.2).
 
-Resulting sets for the MVP: **CoS** = `{project:runtime, chan:runtime, org:people}` (no DM grants in the synthetic scenario); **pl:runtime** = `{project:runtime, chan:runtime, org:people}`. Items whose compartments include anything outside the set are invisible.
-
-- **Writer and checker:** no DB access at all. The CoS passes exactly the ContentSpec, the style card, exemplars and the thread excerpt.
-- **EMs:** a frozen context pack only, with no memory search.
-- **Zero-tolerance tests:** for every agent and every seeded item it must not see, no read path returns the item.
+No read path filters by scope, domain or sensitivity. The v1.1 RLS policies, grants, compartments and the "ACL leak
+matrix" eval are removed; the migration that drops them ships with the code simplification (§16 step 2).
 
 ### 8.8 Correction, deletion, retention, portability
 
@@ -263,6 +283,8 @@ The erased-resurrection eval scans every store in this table.
   - a nightly read-only Markdown projection `knowledge/generated/`;
   - embeddings tagged `model@revision` and disposable.
 
+**v2:** correction, forget and export stay as built; `sbrain forget` no longer needs to be an R3 action, it runs on the owner's command. The retention matrix above is history.
+
 **As built (M4, issue #34, migration `0011_memory_ops.sql`, D-210 to D-214).** Of this section, D-113 keeps correction,
 deletion and export. The retention matrix, TTL jobs, the key hierarchy and DEKs, encrypted bundles and the
 knowledge-repo rewrite are superseded.
@@ -299,9 +321,8 @@ knowledge-repo rewrite are superseded.
 | Suite | Metric | Gate |
 |---|---|---|
 | retrieval (60 → 200 Q→expected refs, EN/FR, by category) | recall@k against a **raw-history RAG baseline** [R:memory] | regression > 5 pts blocks deploy |
-| ACL leak matrix | leaks | **0 tolerated** |
 | erased resurrection | erased content returned by any tool, index or file, scanning every store in the §8.8 retention matrix | **0** |
-| untrusted in L0 | untrusted-lineage claims in L0 or the dossier without an owner merge | **0** |
+| scope ranking | recall@k for the owning Lead vs another agent on scoped questions | the owning Lead ≥ the other |
 | extraction (60 planted items in the MVP → 200 in P1; ≥ 20% implicit asks, plus undated and them-side commitments, EN/FR) | precision/recall per type, implicit-ask recall reported separately, date and owner accuracy, quote validity | hallucinated quote = 0 |
 | corrections → regression cases | auto-grown | must stay green |
 
@@ -312,21 +333,21 @@ knowledge-repo rewrite are superseded.
 | § | Section | File |
 |---|---|---|
 | 1 | Thesis and key principles | [ARCHITECTURE.md](ARCHITECTURE.md) |
-| 2 | Stack and languages (decided) | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| 2 | Stack and languages | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | 3 | System overview and deployment model | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | 4 | Agents catalogue | [ORGANIZATION.md](ORGANIZATION.md) |
 | 5 | Agent runtime and context assembly; how the owner talks to any agent | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | 6 | Inter-agent protocol | [ORGANIZATION.md](ORGANIZATION.md) |
 | 7 | Ingestion and routing pipeline | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | 8 | Memory architecture | [MEMORY.md](MEMORY.md) |
-| 9 | Action Gateway, permissions and approvals | [SECURITY.md](SECURITY.md) |
-| 10 | Execution plane (Phase 2+) | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| 9 | Actions, hands and control | [ACTIONS.md](ACTIONS.md) |
+| 10 | Execution plane | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | 11 | Cockpit, UX and notification policy | [INTERFACE.md](INTERFACE.md) |
-| 12 | Model routing per role | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| 12 | Engine pool and model routing | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | 13 | Observability, testing (replay and evals), operations | [ARCHITECTURE.md](ARCHITECTURE.md) |
-| 14 | Security threat model summary and controls | [SECURITY.md](SECURITY.md) |
-| 15 | MVP definition | [ROADMAP.md](ROADMAP.md) |
-| 16 | Roadmap after the MVP (each phase useful on its own) | [ROADMAP.md](ROADMAP.md) |
+| 14 | Accepted risks | [ACTIONS.md](ACTIONS.md) |
+| 15 | MVP as built (M0–M4) | [ROADMAP.md](ROADMAP.md) |
+| 16 | Roadmap | [ROADMAP.md](ROADMAP.md) |
 | 17 | Risks and unknowns register | [ROADMAP.md](ROADMAP.md) |
 | 18 | Decision log | [DECISIONS.md](DECISIONS.md) |
 | 19 | Questions for the owner | [DECISIONS.md](DECISIONS.md) |

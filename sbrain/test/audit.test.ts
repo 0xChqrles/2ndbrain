@@ -1,4 +1,4 @@
-// Audit hash chain (issue #20; SECURITY.md §9.12; D-125): 50 concurrent writers in separate transactions that also
+// Audit hash chain (issue #20; ACTIONS.md §9.12; D-125): 50 concurrent writers in separate transactions that also
 // write other tables, verification while they run, `sbrain audit verify|head`, and tampering by a superuser who
 // bypasses the triggers. Runs only with SBRAIN_TEST_DATABASE_URL.
 

@@ -1,4 +1,4 @@
-// The owner's revocation surface on the gate's side (M3, issue #31; SECURITY.md §9.5 "Revocation", C-14, D-71; as
+// The owner's revocation surface on the gate's side (M3, issue #31; ACTIONS.md §9.5 "Revocation", C-14, D-71; as
 // built: D-195, D-197). Every function is audited and takes effect at the next check of the object it revokes:
 //
 //   revokeSession(id)     the session and every session below it (its consult callees): their tokens stop working at

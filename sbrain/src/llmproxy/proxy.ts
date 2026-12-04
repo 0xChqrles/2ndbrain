@@ -1,4 +1,4 @@
-// The metering proxy (issue #7; SECURITY.md §9.10 as amended by D-104 and D-113; spike S02).
+// The metering proxy (issue #7; ACTIONS.md §9.10 as amended by D-104 and D-113; spike S02).
 // Claude Code sessions set ANTHROPIC_BASE_URL to this server and send `x-sbrain-session: <session token>`
 // (ANTHROPIC_CUSTOM_HEADERS). Auth (the owner's subscription token) passes through unchanged.
 //
@@ -61,7 +61,7 @@ export interface ProxyOptions {
   maxBodyBytes?: number;
   /**
    * Halt sentinel (src/halt/sentinel.ts). When it appears, every in-flight upstream call is aborted at once, so a
-   * long thinking stream stops within 1 s instead of running to its end (SECURITY.md §9.8 step 3). New requests
+   * long thinking stream stops within 1 s instead of running to its end (ACTIONS.md §9.8 step 3). New requests
    * are refused by `store.halted()` (403), which also reads the sentinel.
    */
   haltSentinel?: string;

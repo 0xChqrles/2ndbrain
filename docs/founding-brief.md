@@ -4,6 +4,91 @@
 > Condensed and structured versions live in `VISION.md` and `REQUIREMENTS.md`.
 > If those documents ever disagree with this one, this one wins until the owner amends it.
 > Redactions for the public repository are marked with [square brackets] (the author's employer name).
+> **Amended by the owner on 2026-12-04: read the addendum below first. Where the addendum and the original text
+> disagree, the addendum wins.** The original text is kept unedited after it.
+
+---
+
+# Owner addendum (2026-12-04): efficiency first
+
+This addendum is the owner's amendment. It records what the owner said on 2026-12-04, after insisting on it many
+times before. It is recorded as D-239 (pivot) and D-240 to D-246 (what follows from it) in `DECISIONS.md`.
+
+## A1. Efficiency, not security
+
+The system is not security-oriented. It is optimised for capability and speed: "move fast and break things".
+
+- Agents run with root-level access on the VPS and may do anything there.
+- The owner's whole life (personal and professional accounts, documents, finances) may live on the VPS.
+- The owner gives agents their credentials, including their payment card.
+- "Anything I can do, the Chief of Staff can do, without exception." No capability is withheld on security grounds.
+- Installation and setup may be long and manual. That is acceptable.
+
+What survives is what serves **efficiency, reliability and attention**, not protection:
+
+- no message is sent twice and no purchase is made twice, even after a crash (idempotent outbox);
+- a stop button (halt and pause) and a trace of what the agents did;
+- usage limits across subscriptions, so that the owner's own work is never starved;
+- backups;
+- memory that knows where a fact came from, so that answers stay correct;
+- the attention model of §2 and §9: silence by default, short interruptions.
+
+Two limits come from outside the system and cannot be removed by code: **EU payment law** (3-D Secure: the bank asks
+the owner to confirm some payments in its app) and **providers' terms of service** (breaking them costs a whole
+subscription or account, which is an efficiency loss). The law on recording people without consent also still
+applies to meeting capture.
+
+## A2. Scope: the owner's whole life, every channel, every tool
+
+- **Generalist use.** Not only engineering: personal admin, errands, purchases, bookings, finances, family logistics,
+  web research, anything done on a computer or a phone.
+- **Every communication channel**, read and write, acting as the owner: email (read, reply, send, archive), Slack,
+  Telegram, WhatsApp, Signal, iMessage, SMS, Discord and others. Order of delivery is a roadmap matter; Telegram is
+  the channel to talk to the agents first, WhatsApp later.
+- **Web and computer use**: browsing sites that block bots, logging in with the owner's credentials, buying with the
+  owner's card.
+- **All model subscriptions and keys are used**: two Claude subscriptions, a ChatGPT/Codex plan ("x20"), a Gemini
+  plan ("x5"), and Kimi and DeepSeek API keys. Routing chooses among them; nothing is left idle on purpose.
+
+## A3. The agent organization
+
+- **Chief of Staff (CoS).** Sees everything that comes in, decides what deserves the owner's attention, warns the
+  owner, organises and routes. It is conversational: the owner can talk to it, and mostly answers it. It may act on
+  its own initiative and start any Lead or mission.
+- **Lead Pro.** A persistent Lead for the owner's professional life outside specific projects: role, manager and
+  colleagues, recurring meetings, hiring, reviews, career, company-wide topics.
+- **Lead Perso.** A persistent Lead for the owner's personal life: admin, purchases, family, health, travel, finances,
+  home.
+- **One Lead per project**, as before: the technical depth of each project.
+- **One shared memory** for all agents, with a scope tag per item (`pro`, `perso`, `project:<x>`). Every agent may
+  read everything; the tag only ranks what each agent sees first. Conversations stay separate: each agent has its own
+  session and its own Telegram topic.
+- The owner talks mostly to the Leads; the CoS talks to the owner.
+
+## A4. What this addendum supersedes in the original text
+
+Every requirement that withholds a capability for security reasons is withdrawn. In particular:
+
+- **§10 (Autonomy, permissions, and trust)** is replaced by A1. Default autonomy is full; approval is not required for
+  sending messages, creating commitments, opening PRs, changing infrastructure, deploying, merging, connecting data
+  sources or destructive operations. The owner may add their own rules ("ask me before X") at any time; the system
+  starts with none. Kept from §10: audit trail, spending limits, emergency stop, backups.
+- §3.2 "should not modify production code by default" is a role habit, not a permission. Leads have full tools.
+- §3.3 "appropriate sandboxing" and §3.4 "limited permissions": isolation is kept only where it helps concurrency
+  (one workspace per mission); permission limits are withdrawn. Budgets stay.
+- §3.5 "no independent message-sending permissions" for writing agents: a role split, not a rule.
+- §4 "authorized" communications, "where technically and legitimately possible", "security domains", "explicit
+  source authorization", "avoid a centralized … system": withdrawn. Everything may be ingested into one place.
+- §5 "access control" and "selective sharing between agents": withdrawn as controls. Context selection stays, for
+  focus and cost.
+- §7 "prefer approved company infrastructure": withdrawn for the owner's own data. The employer's own rules on the
+  employer's data still apply; that is a contractual matter, not a design goal.
+- §8 "security models" as a selection criterion: withdrawn.
+- §11 "Secure" as an engineering principle: replaced by "reliable".
+- §14 "escalate … security-sensitive decisions" and "do not confuse autonomy with permission to make consequential
+  decisions": withdrawn. The CoS escalates what is irreversible, expensive or strategically important **because the
+  owner's attention is worth it**, not because it lacks permission.
+- §3.6 and §4 meeting consent: **kept** (recording law, not security).
 
 ---
 

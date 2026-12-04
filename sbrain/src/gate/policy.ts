@@ -1,4 +1,4 @@
-// Policy evaluation (SECURITY.md §9.4): deny by default, deterministic, no LLM, no I/O. Every step is traced so a
+// Policy evaluation (ACTIONS.md §9.4): deny by default, deterministic, no LLM, no I/O. Every step is traced so a
 // decision can be explained. Any exception thrown while evaluating is a deny.
 //
 // After D-113 the confidentiality steps (labels, recipients_cleared, containment, processor allowlists) are gone.

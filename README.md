@@ -1,13 +1,16 @@
 # 2ndbrain
 
-**A self-hosted, security-first Personal Agent OS.** Run your own small AI organization on a VPS:
+**A self-hosted, efficiency-first Personal Agent OS.** Run your own small AI organization on a VPS:
 
-- a **Chief of Staff** that triages your messages and protects your attention;
+- a **Chief of Staff** that reads everything that comes in, protects your attention and acts on your behalf;
+- a **Lead Pro** for your working life and a **Lead Perso** for your personal life;
 - a persistent **Project Lead** per project that acts as a thinking partner and long-term project memory;
-- **task agents** that run Claude Code sessions in `code`, `deepcode` or `ultracode` mode to do the work;
+- **missions** that run Claude Code or Codex sessions in `code`, `deepcode` or `ultracode` mode to do the work, from
+  a PR to an errand;
 - a **Writing agent** that drafts in your voice.
 
-Every action with outside effects waits for your one-tap approval.
+Agents act on every channel with every tool you have, without asking, unless you set a rule. Every external effect
+happens exactly once, and one command stops everything.
 
 [![ci](https://github.com/0xChqrles/2ndbrain/actions/workflows/ci.yml/badge.svg)](https://github.com/0xChqrles/2ndbrain/actions/workflows/ci.yml)
 ![status](https://img.shields.io/badge/status-pre--alpha-orange)
@@ -19,18 +22,17 @@ Every action with outside effects waits for your one-tap approval.
 
 ## Why another personal agent?
 
-OpenClaw and Hermes Agent proved how much people want an always-on personal agent. Their own security docs say
-their in-process checks are guardrails, not boundaries. 2ndbrain starts from the opposite end
-([full comparison](RESEARCH.md)):
+OpenClaw and Hermes Agent proved how much people want an always-on personal agent. 2ndbrain keeps the part none of
+them has, the **brain**, and reuses the best **hands** ([stack research](docs/research/stack-pivot.md)):
 
 | | 2ndbrain |
 |---|---|
-| **Enforcement below the LLM** | Every side effect is a typed action, checked by deterministic code. Approvals bind to the *exact* action hash, are single-use and expire. Agents can't grant themselves anything |
-| **Agents can't act on their own** | Claude Code sessions run as an unprivileged user with no access to the credentials that send, push or merge. Only the gate holds those, and it acts only on approved actions |
-| **Attention first** | Silence by default. Notifications fit in 3 lines (what, why, recommendation). Decisions are batched into windows, and untrusted text can never trigger an interrupt |
-| **Memory you own** | Postgres plus git: typed claims (fact, preference, assumption, proposed, confirmed decision) with provenance, time and access control. Portable, never vendor-locked |
-| **Claude Code as the engine** | Leads and task agents run the unmodified Claude Code on **your own subscription**. In ultracode mode, Claude Code spawns its own subagents, inside a sandboxed clone with a budget |
-| **No marketplace** | Connectors are reviewed code, never runtime downloads |
+| **Attention first** | Silence by default. Notifications fit in 3 lines. Decisions are batched into windows; a daily brief; the system tells you what it did, not what it might do |
+| **Commitments both ways** | Every ask to you and every promise to you is extracted, dated and followed up, on every channel |
+| **Exactly once** | Every message, email or purchase goes through an idempotent outbox: a crash never sends twice or buys twice |
+| **Memory you own** | Postgres plus git: typed claims (fact, preference, assumption, decision) with provenance and time, hybrid search, portable export |
+| **Every subscription** | Two Claude plans, a ChatGPT plan, API keys: pooled and routed by headroom, inside each vendor's terms |
+| **Claude Code as the engine** | Leads and missions run the unmodified Claude Code (or Codex) with full tools on **your own subscription** |
 
 **Bring your own accounts.** Each person runs their own instance with their own Claude subscription (signed in to
 the unmodified Claude Code binary), their own Telegram bot and their own sources. Nothing is hosted for you.
@@ -44,7 +46,7 @@ the unmodified Claude Code binary), their own Telegram bot and their own sources
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | How it works: stack, processes, runtime, ingestion, execution plane, models, ops (§1–3, 5, 7, 10, 12, 13) |
 | [`ORGANIZATION.md`](ORGANIZATION.md) | The agents: catalogue, lifecycles, tools, Rule-of-Two profiles, inter-agent protocol (§4, 6) |
 | [`MEMORY.md`](MEMORY.md) | Organizational memory: schema, epistemic status, provenance, time, ACLs, retrieval (§8) |
-| [`SECURITY.md`](SECURITY.md) | Action Gateway, approvals, grants, kill switch, budgets, threat model (§9, 14) |
+| [`ACTIONS.md`](ACTIONS.md) | Actions and the outbox, the hands (channels, email, web, credentials, payments), owner rules, kill switch, budgets, accepted risks (§9, 14) |
 | [`INTERFACE.md`](INTERFACE.md) | Cockpit surfaces, notification object and policy, attention settings, briefs (§11) |
 | [`ROADMAP.md`](ROADMAP.md) | MVP scenario, acceptance tests, milestones M0–M4, phases P1–P6, risk register (§15–17) |
 | [`DECISIONS.md`](DECISIONS.md) | Decision log D-01…, traceability to the brief, questions for the owner (§18–19) |

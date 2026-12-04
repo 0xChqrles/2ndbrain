@@ -1,4 +1,4 @@
-// Approval lifecycle (issue #18; SECURITY.md §9.5, D-19, D-81, D-123): invalidation by a newer inbound message,
+// Approval lifecycle (issue #18; ACTIONS.md §9.5, D-19, D-81, D-123): invalidation by a newer inbound message,
 // supersession, bundle rules, respond_by-bound approvals, and the property "after any revoke, invalidation or
 // expiry, nothing it authorized executes". Zero-tolerance security invariants (AGENTS.md).
 // Runs only with SBRAIN_TEST_DATABASE_URL.

@@ -1,4 +1,4 @@
-// Pure metering helpers for the llmproxy (SECURITY.md §9.10 "Metering", spike S02). No I/O.
+// Pure metering helpers for the llmproxy (ACTIONS.md §9.10 "Metering", spike S02). No I/O.
 
 /** Anthropic usage fields we keep. Counts in message_delta are cumulative, so merging takes the max per field. */
 export interface AnthropicUsage {

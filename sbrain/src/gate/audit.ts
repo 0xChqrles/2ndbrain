@@ -1,4 +1,4 @@
-// Audit chain verification and head export (SECURITY.md §9.12; issue #20; D-125). Read-only: nothing here writes.
+// Audit chain verification and head export (ACTIONS.md §9.12; issue #20; D-125). Read-only: nothing here writes.
 //
 // The chain is built by the `audit_chain` trigger (0002_core.sql): each row's hash covers the previous row's hash
 // and the row itself. Verification walks the rows in seq order and checks both, recomputing each row's hash with

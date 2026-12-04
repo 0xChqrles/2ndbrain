@@ -533,7 +533,7 @@ function pathTo(from: CaseState, to: CaseState): CaseState[] {
  * executing, done or failed; rejected; expired. A card that died before anything ran (invalidated by a newer
  * message, or an approval that expired) sends the case back to drafting at the next revision and re-enqueues the
  * CoS (recheck). So does a bundle that a crash stopped before any effect: every member that started was found
- * `not_sent` by reconciliation and none succeeded (SECURITY.md §9.6: never re-sent blindly; the CoS makes a fresh
+ * `not_sent` by reconciliation and none succeeded (ACTIONS.md §9.6: never re-sent blindly; the CoS makes a fresh
  * proposal, which the owner approves again). Idempotent; runs after every outbox pass, every sweep and every
  * invalidation.
  */

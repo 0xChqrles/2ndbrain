@@ -1,4 +1,4 @@
-// `sbrain audit verify|head` (SECURITY.md §9.12; issue #20). Prints one JSON object on stdout.
+// `sbrain audit verify|head` (ACTIONS.md §9.12; issue #20). Prints one JSON object on stdout.
 //
 //   sbrain audit verify [--anchor <seq>:<hash>]   exit 0 when the chain verifies, 1 when it is broken
 //   sbrain audit head [--as-of <ISO 8601>]        the head {seq, hash, at} to anchor off-box (daily)

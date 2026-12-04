@@ -1,4 +1,4 @@
-// Kill switch (SECURITY.md §9.8, D-24, D-59; issue #13). `sbrain halt [reason]` (CLI) and `/halt` (cockpit) both
+// Kill switch (ACTIONS.md §9.8, D-24, D-59; issue #13). `sbrain halt [reason]` (CLI) and `/halt` (cockpit) both
 // call haltAll(); `sbrain resume --confirm` (CLI only) calls resumeAll(). The order is the contract:
 //   1. write the sentinel: needs neither the gate nor the DB, and halts the gate and the proxy on its own;
 //   2. best effort: the `system_flags` halt row through the gate (src/gate/halt.ts), which also revokes approvals

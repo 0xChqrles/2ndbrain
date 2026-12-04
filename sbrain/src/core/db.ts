@@ -1,4 +1,4 @@
-// DB pool (stub). One pool per process, connected as that unit's own role (§3.2, SECURITY.md §9.2 grants).
+// DB pool (stub). One pool per process, connected as that unit's own role (§3.2, ACTIONS.md §9.2 grants).
 // The runner must never import this module: the dependency-boundary test (test/boundaries.test.ts) fails
 // if src/runner reaches `postgres`, directly or through src/core.
 

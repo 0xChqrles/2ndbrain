@@ -1,4 +1,4 @@
-// The cockpit's side of the owner controls (M3, issue #31; SECURITY.md §9.5, §9.8; D-196 to D-198), against a mock Bot
+// The cockpit's side of the owner controls (M3, issue #31; ACTIONS.md §9.5, §9.8; D-196 to D-198), against a mock Bot
 // API and a live database: /pause and /unpause, the Telegram lock (approve-nothing, pointer-only, unpause refused),
 // and the paused-cases card's Restart / Close buttons, bound to the card message they were delivered on.
 

@@ -1,4 +1,4 @@
-// Writer containment (DECISIONS.md D-38; SECURITY.md §9.4 "Containment, two call sites"; ROADMAP.md §15.6 M2
+// Writer containment (DECISIONS.md D-38; ACTIONS.md §9.4 "Containment, two call sites"; ROADMAP.md §15.6 M2
 // "drafts add no commitments"). Pure code: no DB, no model, no clock, so the untrusted runner (Writer retry
 // feedback, call site (a)) and the gate (sink check on every `free_text` param, call site (b)) run the same rules.
 //

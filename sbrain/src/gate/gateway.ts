@@ -1,4 +1,4 @@
-// The Action Gateway's database operations (SECURITY.md §9.2–9.6; issue #6). This module is the only code path that
+// The Action Gateway's database operations (ACTIONS.md §9.2–9.6; issue #6). This module is the only code path that
 // writes proposals, actions, approvals, approval_uses, executions, sessions and the audit log (test/writers.test.ts),
 // and the only one that runs executors. Nothing here calls a model.
 //

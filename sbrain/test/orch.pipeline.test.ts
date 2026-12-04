@@ -849,18 +849,31 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     }
   });
 
+  it('a bot in a Telegram private chat is noise, not a person asking the owner (D-265)', async () => {
+    await realSources();
+    fakes.script = () => request('Can you approve deploy #88 now?', null, 'admin');
+    const fromBot = await ingest('tg-test', 'bot-301', { ...tgRaw('private-in', { id: 301, message: 'Can you approve deploy #88 now?',
+      peerId: { _: 'PeerUser', userId: '5000000077' } }), chat: { peer: '5000000077', kind: 'user', title: 'Deploy' }, sender_bot: true });
+    await drain();
+    expect(await eventOf(fromBot)).toMatchObject({ origin: 'external', next: 'noise', owner_member: true });
+    expect(fakes.qreadCalls).toHaveLength(0);
+  });
+
   it('own echo: an outbound message sbrain sent is not the owner\'s; the route waits, bounded, while a send runs (T8)', async () => {
     await realSources();
     fakes.script = () => fyi();
     const sess = await openSession(db.sql, gate, { agentId: 'cos', domain: 'personal', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1 });
-    const send = async (o: { status: 'executing' | 'succeeded'; ref: string | null; startedAgoMs: number }) => {
+    const send = async (o: { status: 'executing' | 'succeeded' | 'unknown'; ref: string | null; startedAgoMs: number;
+      text?: string; finishedAgoMs?: number }) => {
+      const params = o.text === undefined ? {} : { chat: '5000000002', text: o.text };
       const [a] = await db.sql<{ id: string }[]>`
         INSERT INTO actions (session_id, type, type_version, params, derived, domain, seq, action_hash, decision, decision_trace, status)
-        VALUES (${sess.id}, 'telegram.message.send', 1, '{}', ${db.sql.json({ recipients: ['telegram:5000000002'], urls: [], mentions: [] })},
+        VALUES (${sess.id}, 'telegram.message.send', 1, ${db.sql.json(params)}, ${db.sql.json({ recipients: ['telegram:5000000002'], urls: [], mentions: [] })},
                 'personal', 0, ${randomBytes(32)}, 'allow', '[]', ${o.status}) RETURNING id`;
       await db.sql`
-        INSERT INTO executions (action_id, authorization_kind, idem_key, status, external_ref, started_at)
-        VALUES (${a?.id ?? ''}, 'auto', ${randomBytes(32)}, ${o.status}, ${o.ref}, now() - ${o.startedAgoMs} * interval '1 millisecond')`;
+        INSERT INTO executions (action_id, authorization_kind, idem_key, status, external_ref, started_at, finished_at)
+        VALUES (${a?.id ?? ''}, 'auto', ${randomBytes(32)}, ${o.status}, ${o.ref}, now() - ${o.startedAgoMs} * interval '1 millisecond',
+                ${o.finishedAgoMs === undefined ? null : new Date(Date.now() - o.finishedAgoMs)})`;
       return a?.id ?? '';
     };
     // 1. The send's outcome is recorded before the echo comes back (the Telegram history sweep): matched at normalize.
@@ -888,5 +901,25 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     await drain();
     expect(await eventOf(own)).toMatchObject({ origin: 'owner', next: 'qread' });
     expect(fakes.qreadCalls.map((q) => q.text)).toEqual(["I'll send the notes tomorrow"]);
+
+    // 4. A send that ended `unknown` (ambiguous failure, no external_ref) may still have posted: its echo is matched by
+    //    its text, even long after the wait, and never read as the owner's commitment (D-264).
+    await send({ status: 'unknown', ref: null, startedAgoMs: 20 * 60_000, finishedAgoMs: 15 * 60_000,
+      text: "I'll review the draft by Friday." });
+    const lost = await ingest('tg-test', 'out-105', tgRaw('private-out', { id: 105, message: "I'll review the draft by Friday." }));
+    await drain();
+    expect(await eventOf(lost)).toMatchObject({ origin: 'owner_approved', next: 'own_echo' });
+
+    // 5. An `unknown` send that just ended defers an unmatched outbound message there (the provider may have changed
+    //    the text), for the same bounded wait; past it the message is the owner's.
+    const failed = await send({ status: 'unknown', ref: null, startedAgoMs: 2_000, finishedAgoMs: 1_000, text: 'See *notes*' });
+    const later = await ingest('tg-test', 'out-106', tgRaw('private-out', { id: 106, message: 'Talk tomorrow then' }));
+    await drain();
+    expect(await eventOf(later)).toMatchObject({ origin: 'owner', next: null });
+    await db.sql`UPDATE executions SET finished_at = now() - interval '3 minutes' WHERE action_id = ${failed}`;
+    await db.sql`UPDATE jobs SET run_at = now() WHERE task = 'route' AND status = 'queued'`;
+    await drain();
+    expect(await eventOf(later)).toMatchObject({ origin: 'owner', next: 'qread' });
+    expect(fakes.qreadCalls.map((q) => q.text)).toEqual(["I'll send the notes tomorrow", 'Talk tomorrow then']);
   });
 });

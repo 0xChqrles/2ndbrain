@@ -363,6 +363,8 @@ As built (migration 0016, D-261):
   project's. Old rows were backfilled by the migration.
 - **Ranking metadata only:** no `event_views` table and no scope boost yet; nothing filters on scope (the CoS sees
   everything). The Q-reader's input does not carry the scope.
+- **Not built yet:** the last routing step, the Q-reader's `project` field when its confidence is ≥ 0.8 (it waits for
+  step 7, plan T7). The route stage runs before Q-read and stops at the sender's single active project.
 
 ### 7.6 Prefilter, Q-read and resolve
 
@@ -372,7 +374,8 @@ As built (M0–M1, D-63, D-75, D-141), with two changes:
   extraction only. Sender quotas against floods stay, for cost (D-189). As built (D-262): a conversation listed in
   the owner setting `muted_conversations` (`sbrain route mute <conversation>`) is stored and searchable but never
   triaged (route `muted`); serve also mutes the cockpit bot's own chat and a separate cockpit chat. Own echo (§7.7)
-  routes `own_echo`.
+  routes `own_echo`. A Telegram bot is a bot like a Slack one (D-265): the connector stores the sender's `bot` flag
+  (`sender_bot`) and the normalizer makes it a `telegram_bot` author, dropped as `noise`, a private chat included.
 - **No unverified-sender floor** (D-260): an unknown sender's explicit ask to the owner opens a case like anyone's;
   the sender quota (fewer Q-reads when unverified) bounds a flood. In a Telegram private chat (`user`) and a Slack
   group DM (`mpim`), as in a Slack DM, the owner is a member.
@@ -394,8 +397,12 @@ object key (the conversation key and the message id: `telegram:<chat>:<id>`, `sl
 normalize or the route stage marks it `owner_approved`, and it is never read as the owner's text. While a send whose
 action's `derived.recipients` names the conversation key is executing (started under 2 minutes ago), an unmatched
 outbound event there waits (the route job is deferred, no attempt spent) for the executor to record its
-`external_ref`; after that it is the owner's own. Live senders must record that key [UNVERIFIED: no live sender yet]. Edits create a new version; a claim whose quote
-no longer matches becomes `stale_suspect`. Deletions tombstone the event.
+`external_ref`; after that it is the owner's own. A send whose outcome is unknown has no `external_ref` (D-264): an
+outbound event there whose text equals its action's `params.text`, while it is `executing` or for 24 hours after it
+ended `unknown` (the reconcile window), is its echo; and an unmatched outbound event waits for 2 minutes after such a
+send ended, as for a running one. Live senders must record that key and keep the text in `params.text`, checked for
+each echoing send type by `test/echo-contract.test.ts` (D-266) [UNVERIFIED: no live sender yet]. Edits create a new
+version; a claim whose quote no longer matches becomes `stale_suspect`. Deletions tombstone the event.
 
 ### 7.8 Cases (the CoS's unit of work)
 

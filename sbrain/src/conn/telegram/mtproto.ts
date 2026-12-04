@@ -100,7 +100,13 @@ export function gramjsTelegramApi(client: TelegramClient): TelegramApi {
         return bytes;
       },
     }];
-    return { chat: chatFor(peer.data, ents), message: json, attachments };
+    // The sender (fromId; in a private chat Telegram omits it and the peer is the sender of an incoming message): a
+    // bot's User entity carries `bot` (D-265), so orch can drop it as noise like any bot.
+    const from = Peer.safeParse(json['fromId']);
+    const sender = from.success ? from.data : json['out'] !== true ? peer.data : null;
+    const senderEntity = sender?._ === 'PeerUser' ? (ents.get(sender.userId) ?? known.get(sender.userId))?.entity : undefined;
+    const senderBot = (senderEntity as { bot?: unknown } | undefined)?.bot === true;
+    return { chat: chatFor(peer.data, ents), message: json, attachments, ...(senderBot ? { senderBot: true as const } : {}) };
   };
 
   const toItems = (msgs: unknown[], ents: Entities): TgItem[] =>

@@ -34,6 +34,11 @@ export const RawTelegram = z.strictObject({
   owner_id: z.string().regex(/^\d+$/),
   chat: TgChat,
   message: TgMessage,
+  /**
+   * Set (only ever `true`) when the sender is a bot: the `bot` flag of its gramjs User entity, which the connector saw
+   * with the message (D-265). Absent on rows stored before it, and when Telegram sent no entity for the sender.
+   */
+  sender_bot: z.literal(true).optional(),
 }).refine((r) => r.chat.peer === peerKey(r.message.peerId), { message: 'chat does not match the message peer' });
 export type RawTelegram = z.infer<typeof RawTelegram>;
 

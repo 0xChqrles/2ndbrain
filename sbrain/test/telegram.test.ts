@@ -113,6 +113,14 @@ describe('normalizeTelegram', () => {
     });
   });
 
+  it('a bot sender (sender_bot, D-265) is a telegram_bot author; the owner never is', () => {
+    expect(normalizeTelegram({ ...rawOf('private-in'), sender_bot: true })).toMatchObject({ direction: 'in',
+      author: { kind: 'telegram_bot', id: '5000000002' } });
+    expect(normalizeTelegram({ ...rawOf('private-out'), sender_bot: true })).toMatchObject({ direction: 'out',
+      author: { kind: 'telegram_user', id: OWNER } });
+    expect(() => normalizeTelegram({ ...rawOf('private-in'), sender_bot: false })).toThrow();
+  });
+
   it("the owner's own messages are outbound; an edit is a new version of the same object", () => {
     const out = normalizeTelegram(rawOf('private-out'));
     expect(out).toMatchObject({ direction: 'out', author: { kind: 'telegram_user', id: OWNER }, threadKey: 'telegram:5000000002' });
@@ -295,6 +303,13 @@ describe.skipIf(!TEST_DB_URL)('Telegram ingestion (live database)', () => {
     expect(normalizeTelegram(row?.payload)).toMatchObject({ kind: 'edit', direction: 'out' });
     expect(await storeItems(db.sql, SRC, [item('private-in')], 'history')).toEqual({ stored: 0, duplicates: 1, skipped: 0 });
     expect(await rawCount()).toBe(5);
+  });
+
+  it("stores a bot sender's flag with the message (D-265)", async () => {
+    await storeItems(db.sql, SRC, [{ ...item('private-in'), senderBot: true }, item('group-mention')], 'live');
+    const rows = await db.sql<{ payload: { sender_bot?: boolean } }[]>`
+      SELECT payload FROM raw_inbound WHERE source_id = 'tg-test' ORDER BY external_id`;
+    expect(rows.map((r) => r.payload.sender_bot ?? false).sort()).toEqual([false, true]);
   });
 
   it('downloads files under the cap, records oversize and failed ones, and reuses a file it already has', async () => {

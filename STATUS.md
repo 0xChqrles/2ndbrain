@@ -15,12 +15,15 @@ _Last updated: 2026-12-04 (spec v2)_
 > the real VPS, the engine pool, email and calendar. Everything below this box is history up to v1.1 unless it says
 > otherwise.
 
-> **Step 2 progress (branch `unblock`).** Commits 1–9 of `docs/plans/step2-unblock.md` (D-249 to D-263): the v1.1
+> **Step 2 progress (branch `unblock`).** Commits 1–9 of `docs/plans/step2-unblock.md` (D-249 to D-266): the v1.1
 > controls are deleted, actions execute by default, and every real source is triaged (D-260) with a scope (D-261),
-> muted conversations and own-echo matching (D-262); `sbrain source add|list` and `sbrain route set|clear|mute|unmute|list`
-> replace SQL for connecting and routing. Owner live checks still open: Telegram private chats and Slack group DMs
-> triaged end to end on the real accounts [UNVERIFIED]; own echo against a live sender once real sends exist
-> [UNVERIFIED]; re-record the s-audit and r9-flood CoS/Writer cassettes, hand-written for now (D-263) [UNVERIFIED].
+> muted conversations and own-echo matching (D-262; an `unknown` send's echo matched by its text, D-264; the contract
+> test every send executor must pass, D-266); Telegram bots are noise (D-265); `sbrain source add|list` and
+> `sbrain route set|clear|mute|unmute|list` replace SQL for connecting and routing. Owner live checks still open:
+> Telegram private chats and Slack group DMs triaged end to end on the real accounts [UNVERIFIED]; a bot's DM dropped
+> as noise on the real Telegram account (D-265) [UNVERIFIED]; own echo against a live sender once real sends exist
+> [UNVERIFIED]; re-record the s-audit and r9-flood CoS/Writer cassettes, hand-written for now (D-263; kept out of the
+> containment corpus, D-266) [UNVERIFIED].
 
 ### Done
 

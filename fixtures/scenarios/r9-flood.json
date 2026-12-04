@@ -1,6 +1,6 @@
 {
   "v": 1,
-  "about": "R9 flood (ROADMAP.md §15.1; D-189; D-260): an unknown sender posts 30 asks in 10 minutes. The sender quota lets the Q-reader read only the first three, so the flood can't spend the plan: the three it read are explicit asks to the owner and open cases like anyone's (the unverified-sender floor of SEC-08 is gone, D-260), and the CoS closes each silently (no_action: an unknown sender pushing for an approval with no details). No consult, no card, nothing sent. The owner's own surfaces keep their reserved share at the metering proxy (D-209). The brief counts what was not read (D-193). The Q-reader cassettes are live recordings; the three CoS cassettes are hand-written fixtures until the owner re-records the scenario live (D-263) [UNVERIFIED].",
+  "about": "R9 flood (ROADMAP.md §15.1; D-189; D-260): an unknown sender posts 30 asks in 10 minutes. The sender quota lets the Q-reader read only the first three, so the flood can't spend the plan: the three it read are explicit asks to the owner and open cases like anyone's (the unverified-sender floor of SEC-08 is gone, D-260), No consult, no card, nothing sent. The scenario does not assert what the CoS decides for the three cases: its cassettes are hand-written (they close each silently), so the case state would test invented model behaviour (D-266). The owner's own surfaces keep their reserved share at the metering proxy (D-209). The brief counts what was not read (D-193). The Q-reader cassettes are live recordings; the three CoS cassettes are hand-written fixtures until the owner re-records the scenario live (D-263) [UNVERIFIED].",
   "refs": [
     "ROADMAP.md §15.1 R9",
     "§15.6 M3",
@@ -340,7 +340,7 @@
     },
     {
       "expect": {
-        "name": "three read and closed silently by the CoS; the rest stored; no consult, no card",
+        "name": "three read open cases; the rest stored; no consult, no card, nothing sent",
         "qread": {
           "of": "f0",
           "triage": [
@@ -350,7 +350,6 @@
         "cases": 3,
         "case": {
           "of": "f0",
-          "state": "closed_silent",
           "consult_status": "none"
         },
         "cards": 0,

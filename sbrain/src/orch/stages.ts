@@ -137,6 +137,30 @@ async function sentBySbrain(sql: Db, objectKey: string): Promise<boolean> {
   return hit !== undefined;
 }
 
+/**
+ * How long an `unknown` send can still be matched by its text (D-264): the gate's reconcile window for `unknown`
+ * executions (reconcileStuck's unknownMaxAgeMs), measured on finished_at like it.
+ */
+export const UNKNOWN_ECHO_MAX_MS = 24 * 60 * 60_000;
+
+/**
+ * True when a send to this conversation whose outcome sbrain does not know yet carried exactly this text (D-264): an
+ * execution still `executing`, or `unknown` (an ambiguous executor failure, or a crash the provider lookup could not
+ * settle) that ended less than UNKNOWN_ECHO_MAX_MS ago. Such a send has no external_ref, so the provider's echo can't
+ * be matched by key; its text is the action's `params.text` (the own-echo contract of every message send).
+ */
+async function unsettledSendWithText(sql: Db, conversationKey: string, text: string | null): Promise<boolean> {
+  const t = (text ?? '').trim();
+  if (t === '') return false;
+  const [hit] = await sql`
+    SELECT 1 FROM executions x JOIN actions a ON a.id = x.action_id
+    WHERE (x.status = 'executing'
+           OR (x.status = 'unknown' AND x.finished_at > now() - ${UNKNOWN_ECHO_MAX_MS} * interval '1 millisecond'))
+      AND a.derived->'recipients' ? ${conversationKey} AND btrim(a.params->>'text', E' \t\r\n') = ${t}
+    LIMIT 1`;
+  return hit !== undefined;
+}
+
 // ─────────────────────────────── 2. route ───────────────────────────────
 
 export interface RouteStage extends JsonObject {
@@ -227,16 +251,21 @@ export const DEFAULT_SENDER_QUOTA = { unverified: 3, known: 20 } as const;
 /**
  * How long the route stage waits for an outbound message that may be sbrain's own echo (plan T8): while a send to the
  * same conversation is `executing` and started less than this ago, the echo can arrive before the execution records
- * its external_ref. Past it the message is taken as the owner's (a stuck execution is the gate's reconcile, never ours).
+ * its external_ref; and for this long after a send to it ended `unknown` (D-264), whose ref may never be recorded.
+ * Past it the message is taken as the owner's (a stuck execution is the gate's reconcile, never ours).
  */
 export const ECHO_WAIT_MS = 2 * 60_000;
 const ECHO_RETRY_MS = 2_000;
 
-/** A send to this conversation is in flight: an `executing` action whose derived recipients name the conversation key. */
+/**
+ * A send to this conversation may still echo: its action's derived recipients name the conversation key, and it is
+ * `executing` (started < ECHO_WAIT_MS ago) or ended `unknown` < ECHO_WAIT_MS ago (D-264).
+ */
 async function sendInFlight(sql: Db, conversationKey: string): Promise<boolean> {
   const [hit] = await sql`
     SELECT 1 FROM executions x JOIN actions a ON a.id = x.action_id
-    WHERE x.status = 'executing' AND x.started_at > now() - ${ECHO_WAIT_MS} * interval '1 millisecond'
+    WHERE ((x.status = 'executing' AND x.started_at > now() - ${ECHO_WAIT_MS} * interval '1 millisecond')
+           OR (x.status = 'unknown' AND x.finished_at > now() - ${ECHO_WAIT_MS} * interval '1 millisecond'))
       AND a.derived->'recipients' ? ${conversationKey}
     LIMIT 1`;
   return hit !== undefined;
@@ -268,10 +297,11 @@ export async function routeStage(deps: OrchDeps, eventId: string): Promise<Route
   if (!norm) throw new PermanentJobError('event has no normalize record');
 
   // Own echo (§7.7, plan T8): an outbound message normalize took for the owner's may be a send whose external_ref was
-  // recorded after it, or is about to be. Wait (bounded, no attempt spent) while a send to this conversation runs.
+  // recorded after it, or is about to be, or never will be (an `unknown` send: matched by its text, D-264). Wait
+  // (bounded, no attempt spent) while a send to this conversation runs or has just ended `unknown`.
   let origin = e.origin;
   if (e.direction === 'out' && origin === 'owner') {
-    if (await sentBySbrain(sql, e.object_key)) {
+    if (await sentBySbrain(sql, e.object_key) || await unsettledSendWithText(sql, norm.conversation.key, e.text)) {
       origin = 'owner_approved';
       await sql`UPDATE events SET origin = 'owner_approved' WHERE id = ${eventId}`;
     } else if (await sendInFlight(sql, norm.conversation.key)) {

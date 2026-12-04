@@ -11,6 +11,7 @@ import { MTProtoPlainSender, MTProtoSender, UpdateConnectionState } from 'telegr
 import { beforeAll, describe, expect, it } from 'vitest';
 import { TelegramMethodBlocked } from '../src/conn/telegram/guard.js';
 import { createTelegramClient, gramjsTelegramApi, setTelegramMode } from '../src/conn/telegram/mtproto.js';
+import type { TgItem } from '../src/conn/telegram/api.js';
 import { chatOf, mediaInfo, tlToJson } from '../src/conn/telegram/shape.js';
 
 const quiet = new Logger(LogLevel.NONE);
@@ -172,5 +173,31 @@ describe('live connection state', () => {
     emit(UpdateConnectionState.connected);
     emit(UpdateConnectionState.connected);
     expect(reconnects).toBe(1);
+  });
+
+  it("flags a bot's message from its User entity: in a private chat (no fromId) and in a group (D-265)", () => {
+    let handler: ((u: unknown) => void) | null = null;
+    const client = { addEventHandler: (fn: (u: unknown) => void) => { handler = fn; } } as unknown as TelegramClient;
+    const got: TgItem[] = [];
+    gramjsTelegramApi(client).onLive({ items: (xs) => { got.push(...xs); }, gap: () => {}, connected: () => {} });
+    const bot = new Api.User({ id: returnBigInt('5000000077'), firstName: 'Deploy', bot: true });
+    const alex = new Api.User({ id: returnBigInt('5000000002'), firstName: 'Alex' });
+    const group = new Api.Chat({ id: returnBigInt('4000000001'), title: 'Runtime core', photo: new Api.ChatPhotoEmpty(),
+      participantsCount: 3, date: 0, version: 1 });
+    const update = (message: Api.Message, entities: (Api.User | Api.Chat)[]): Api.UpdateNewMessage => {
+      const u = new Api.UpdateNewMessage({ message, pts: 1, ptsCount: 1 });
+      (u as unknown as { _entities: Map<string, unknown> })._entities = new Map(entities.map((e) => [e.id.toString(), e]));
+      return u;
+    };
+    const dm = (from: Api.User, id: number): Api.Message => new Api.Message({ id, date: 1796115600, message: 'build #512 passed',
+      peerId: new Api.PeerUser({ userId: from.id }) });
+    const emit = (u: unknown): void => handler?.(u);
+    emit(update(dm(bot, 1), [bot]));
+    emit(update(dm(alex, 2), [alex]));
+    emit(update(new Api.Message({ id: 3, date: 1796115600, message: 'deploy done', peerId: new Api.PeerChat({ chatId: group.id }),
+      fromId: new Api.PeerUser({ userId: bot.id }) }), [group, bot]));
+    // The owner's own message in the bot's chat is not the bot's.
+    emit(update(new Api.Message({ id: 4, date: 1796115600, message: '/status', out: true, peerId: new Api.PeerUser({ userId: bot.id }) }), [bot]));
+    expect(got.map((i) => i.senderBot ?? false)).toEqual([true, false, true, false]);
   });
 });

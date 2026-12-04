@@ -9,6 +9,8 @@ export interface TgItem {
   chat: TgChat;
   message: Json;
   attachments: AttachmentRef[];
+  /** The sender's User entity has `bot` set (D-265): stored as `sender_bot`, normalized to author kind telegram_bot. */
+  senderBot?: true;
 }
 
 /** The common update box state (private chats and basic groups): `updates.getDifference` resumes from it. */

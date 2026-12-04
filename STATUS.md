@@ -135,7 +135,7 @@ end state, 7 bugs fixed (#73). Slack live delivery confirmed for DMs; the Telegr
   - web push (RFC 8291, checked against its test vector);
   - Telegram "Open" buttons when `SBRAIN_COCKPIT_URL` is set;
   - `needs_step_up` stayed CLI-only for every other channel (step-up removed in step 2, D-256).
-- **S-async:** past orch's wait the Lead keeps working in the background. A late answer withdraws the no-answer card and rechecks the case with it, and the owner is told. **R9:** a per-sender Q-read quota, and owner tasks are claimed first.
+- **S-async:** past orch's wait the Lead keeps working in the background. A late answer withdraws the no-answer card and rechecks the case with it, and the owner is told. (Since step 2, D-258, this holds for an asked card; by default the reply has already gone out and the late answer is reported.) **R9:** a per-sender Q-read quota, and owner tasks are claimed first.
 - **Scenarios:** S-focus, S-async, S-halt, R8 and R9 run as replay scenarios, recorded live; with the M0–M2 scenarios that makes 13/13 green. The crash suite passes 41/41.
 - **Decided 2026-12-02 (Q3 → D-207):** two subscriptions, so system work may use a plan window up to 95%, like owner work. The 80% limit for event-driven work is gone.
 - **Fixed along the way:** three clock bugs made tests fail once the real date passed the fixtures' dates. Claim session expiry, boot reconcile and the proxy's session check now use the gate's clock. Separately, the commitment lexicon now accepts the CoS's no-answer reply (D-208).

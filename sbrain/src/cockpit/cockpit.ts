@@ -131,11 +131,13 @@ export async function deliver(deps: DeliverDeps, notificationId: string): Promis
       await tx`UPDATE notifications SET telegram_msg_id = ${ids.at(-1) ?? null}, delivered_at = ${now()} WHERE id = ${n.id}`;
       return { status: 'sent', messageIds: ids };
     }
-    // Plain notifications written by code: an alert, a late consult reply, a stack header, a collapse line.
-    if (n.proposal_id === null && n.body !== null) {
-      const feedback = n.kind === 'system' || n.kind === 'consult_late';
+    // Plain notifications written by code: an alert, a late consult reply, a stack header, a collapse line, what an
+    // auto-executed proposal did (`done`, which names its proposal but is no card).
+    if (n.body !== null && (n.proposal_id === null || n.kind === 'done')) {
+      const feedback = n.kind === 'system' || n.kind === 'consult_late' || n.kind === 'done';
+      const label = n.kind === 'done' && n.proposal_id !== null ? await domainLabel(tx, n.proposal_id) : null;
       const sent = await send(deps.api, deps.ownerChatId, renderPlainNotification(n.body, { badges: n.badges,
-        feedbackFor: feedback ? n.id : null }));
+        feedbackFor: feedback ? n.id : null, label }));
       await tx`UPDATE notifications SET telegram_msg_id = ${sent.message_id}, delivered_at = ${now()} WHERE id = ${n.id}`;
       return { status: 'sent', messageIds: [sent.message_id] };
     }
@@ -294,7 +296,7 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
       await answer(q, r.reason === 'halted' ? 'sbrain is halted: resume from the CLI first.' : `Nothing changed (${r.reason.replace('state:', 'the case is ')}).`, true);
       return;
     }
-    await answer(q, cc.action === 'restart' ? 'Restarted: a new card will follow.' : 'Closed.');
+    await answer(q, cc.action === 'restart' ? 'Restarted: the case picks up where it stopped.' : 'Closed.');
     try {
       const next = await renderPausedCases(deps.sql);
       await deps.api.call('editMessageText', { chat_id: msg.chat.id, message_id: msg.message_id,
@@ -526,7 +528,7 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
     const lines = r.sentinel === 'written'
       ? ['Halted.']
       : [`⚠ HALT SENTINEL NOT WRITTEN (${r.errors.join(', ')}). Run sbrain halt on the server.`];
-    lines.push(`Sentinel: ${r.sentinel}. DB flag: ${r.flag}. Approvals revoked: ${r.revokedApprovals}. Child processes killed: ${r.killed}.`);
+    lines.push(`Sentinel: ${r.sentinel}. DB flag: ${r.flag}. Approved actions stopped: ${r.revokedApprovals}. Child processes killed: ${r.killed}.`);
     lines.push('Resume from the CLI only: sbrain resume --confirm');
     await reply(chatId, lines.join('\n'));
   }

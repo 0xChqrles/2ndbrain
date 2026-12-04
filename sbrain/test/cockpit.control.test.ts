@@ -92,7 +92,7 @@ describe.skipIf(!TEST_DB_URL)('cockpit controls (mock Telegram, live database)',
     await cockpit.handleUpdate(tap(caseCallbackData('r', a), msgId));
     await cockpit.handleUpdate(tap(caseCallbackData('r', a), msgId)); // twice: the case is no longer paused
     await cockpit.handleUpdate(tap(caseCallbackData('c', b), msgId));
-    expect(answers().slice(1)).toEqual(['Restarted: a new card will follow.', expect.stringMatching(/^Nothing changed \(the case is drafting\)/),
+    expect(answers().slice(1)).toEqual(['Restarted: the case picks up where it stopped.', expect.stringMatching(/^Nothing changed \(the case is drafting\)/),
       'Closed.']);
     const states = await db.sql<{ id: string; state: string; revision: number }[]>`SELECT id, state, revision FROM cases WHERE id IN (${a}, ${b})`;
     expect(Object.fromEntries(states.map((s) => [s.id, `${s.state}/${s.revision}`]))).toEqual({ [a]: 'drafting/1', [b]: 'closed_silent/0' });

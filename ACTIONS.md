@@ -31,6 +31,11 @@ type ActionSpec<P> = {
 };
 ```
 
+*As built (step 2, migration 0015, D-258):* `action_submit(type, params, idem?, what?, why?, ask?)` checks halt, then
+the schema and availability, and queues the action in the outbox at once (`authorization_kind = 'auto'`); with
+`ask: true` it makes a pending card instead. The registered types today are `chat.send`, `commitment.record` and
+`github.issue.create`. A case reply the CoS proposes follows the same default.
+
 There are no risk tiers and no "never registered" actions: money-moving actions are ordinary actions (C-21 is
 withdrawn, D-239). An agent that finds no registered action for an effect may still perform it directly with its
 tools; registering it is how we get exactly-once and a trace, so frequent effects are registered first (§16).
@@ -48,6 +53,15 @@ As built (M0–M1, migrations 0002 and 0003), simplified when the code is (§16 
 - `owner_rules(id, text, match jsonb, effect, created_at, active)`, effect `act | ask | block`.
 
 Dropped: sessions with capabilities, grants, policy revisions, labels, step-up records, the hash chain.
+
+*As built (migrations 0014–0015, D-256, D-258):* the M0–M1 tables stay. A proposal executes by default: the gate
+stores it `approved` and its actions `allow` / `approved`, and queues one `executions` row per action with
+`authorization_kind = 'auto'`, no `authorization_id`, and `idem_key = sha256(action_hash ‖ dedup_key ‖ seq ‖ "auto")`
+(the proposal's dedup key: its case and revision, or the submitting agent and its `idem`). A crash re-run computes the
+same keys and finds the same rows. The live-proposal index covers `pending` and `approved`, so a re-run never makes a
+second proposal for a revision that already ran. `approvals` and `approval_uses` are written only for an asked
+proposal (`ask: true`), and the backup's data invariant "every executed action consumed its approval" covers only
+`authorization_kind = 'approval'`.
 
 ### 9.3 The hands: channels and email — D-244
 
@@ -109,6 +123,11 @@ Evaluation order for every action: **halt → schema → owner rules → execute
   once. Editing the draft in the reply ("yes but say Thursday") makes the agent submit a new action.
 - `block` refuses the action and tells the agent why, so it can choose another path.
 
+*As built (D-258):* until `owner_rules` exists, two things produce an `ask`: an agent passing `ask: true` to
+`action_submit`, and the owner setting `ask_actions` (`sbrain settings set ask_actions '["chat.send"]'`, or `["*"]`).
+The setting makes a case reply whose bundle has a listed type wait for a card. It is empty by default. A caseless asked
+proposal reaches the owner as a card through the notifier, like a case's card.
+
 ### 9.6 Executors, idempotency and at-most-once — D-23
 
 As built (M1, D-163, D-166, D-167), unchanged:
@@ -119,6 +138,11 @@ As built (M1, D-163, D-166, D-167), unchanged:
   submitting agent decides what to do. **External effects are never retried blindly.**
 - Actions whose whole effect is rows in our DB are `transactional`.
 - Proposal dedup (`dedup_key`) means a crash re-run cannot create a duplicate action.
+- *As built (D-258):* an auto action takes the same outbox path as an approved one: the same claim
+  (`queued → executing`, conditional), crash points, reconcile and `unknown` handling. The approval checks and the
+  single-use insert are skipped (crash point `gate.outbox.after_auto_checks`). A bundle that reconcile found `not_sent`
+  is never re-queued: the case goes back to the CoS with `recheck.reason = not_sent`, and the owner's `done`
+  notification says that nothing went out (INTERFACE §11, plan G5).
 
 This matters more than in v1.1: with real sends and a payment card, a duplicate is a real cost.
 
@@ -137,6 +161,10 @@ As built (M0, M4, D-136, D-196, D-198, D-209, D-216, D-219), unchanged in substa
 - **`/pause`** starts no new activations; in-flight ones finish.
 - **Resume** with `sbrain resume --confirm` (or `/resume` from Telegram; the CLI-signature requirement is dropped):
   halted cases come back `paused`, and the owner restarts or closes each.
+- *As built (D-258, plan G6):* a halt stops every approved bundle that still has a member not started, asked or auto.
+  Its queued members become `cancelled` (execution error `cancelled:halted`), its approval, if any, is revoked, and orch
+  parks its case `halted`, which becomes `paused` at the resume. Nothing queued before a halt runs after it unless the
+  owner restarts the case. The halt report counts these bundles ("approved actions stopped").
 - **Automatic pause of event-triggered work** on a spend burn above 3× the trailing hourly p95 (cost, not security).
 
 With root agents and a payment card, halt is the main remaining control, so its drill stays in the weekly selftest.

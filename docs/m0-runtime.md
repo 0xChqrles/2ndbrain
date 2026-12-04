@@ -66,6 +66,11 @@ together (`transitionCase(…, { then })`, D-168).
 10. Owner taps Approve in Telegram or the web cockpit → cockpit → `gate.approve(channel: 'telegram' | 'web')` → outbox loop executes →
     outcome: case `done`, commitment recorded.
 
+    *Since step 2 (D-258):* step 8 approves the bundle at once and queues it (`authorization_kind = 'auto'`), there is
+    no `notify` job and no card, and the outbox runs it on its next pass. Once it has finished, orch's outcome pass
+    writes one `done` notification ("Replied to Alex in #runtime: …") for the next decision window. Steps 9 and 10
+    happen only when the owner's `ask_actions` setting names a type in the bundle.
+
 Timers in orch: `gate.runOutbox` (1 s), `expirePending`, `expireApprovals`, `reconcileStuck` (60 s).
 
 As built (D-143 to -5): case jobs carry the revision they were made for (`consult|cos.case|draft
@@ -105,7 +110,9 @@ type ConsultOutcome = { status: 'answered'; reply: JsonObject; messageId: string
   `McpDeps.onConsultReply` is not needed in M0; a reply that lands after orch gave up is ignored until the S-async
   hold (M3). The parent CoS session carries the D-140 case-tree budget (400k).
 - **Halt:** while halted, `syncCases` does not start rechecks for the bundles the halt revoked (D-136); they start
-  after the resume, and the owner approves the new card on purpose.
+  after the resume, and the owner approves the new card on purpose. *Since D-258 (plan G6):* the halt cancels the
+  bundle's queued members (`cancelled:halted`), whether asked or auto, and the case parks `halted`, then `paused` at the
+  resume; the owner restarts it (D-198).
 - **CosStep**: `CosCaseInput` (case, project, sender, ask, resolved deadline, `respondBy`, thread, consult reply or why
   there was none, `recheck`, `githubRepo`) → `CosCaseOutput` (`decision: propose|no_action`, the three card lines,
   a `ContentSpec` with `commitments[{what, due_text, use_ask_deadline}]` and `plain_draft`, optional `issue`).

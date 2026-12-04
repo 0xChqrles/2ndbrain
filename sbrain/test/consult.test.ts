@@ -277,6 +277,38 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
         .toEqual({ ok: false, reason: 'fanout_case' });
     });
 
+    it('action_submit queues an action at once; ask:true waits for the owner; idem dedups; errors queue nothing (D-258)', async () => {
+      const s = await cos();
+      const send = (args: Record<string, unknown>) => toolCall(s.token, 'action_submit', args);
+      const params = { channel: 'general', thread_key: null, text: 'Deploy window moved to 15:00.' };
+      // the default: approved by the gate, queued in the outbox without an approval
+      const r = await send({ type: 'chat.send', params, idem: 'deploy-window-1' });
+      expect(r).toMatchObject({ isError: false, payload: { ok: true, status: 'queued', deduped: false } });
+      const [x] = await db.sql<{ kind: string; approval: string | null; status: string }[]>`
+        SELECT authorization_kind AS kind, authorization_id AS approval, status FROM executions WHERE action_id = ${r.payload?.['action_id']}`;
+      expect(x).toEqual({ kind: 'auto', approval: null, status: 'queued' });
+      // a retry with the same idem returns the first one, never a second action
+      const again = await send({ type: 'chat.send', params, idem: 'deploy-window-1' });
+      expect(again.payload).toMatchObject({ ok: true, deduped: true, proposal_id: r.payload?.['proposal_id'], action_id: r.payload?.['action_id'] });
+      expect(await db.sql`SELECT 1 FROM executions x JOIN actions a ON a.id = x.action_id WHERE a.params->>'text' = ${params.text}`)
+        .toHaveLength(1);
+      // ask: true makes a pending card for the owner, nothing queued
+      const asked = await send({ type: 'chat.send', params: { ...params, text: 'Should we move the deploy window?' }, ask: true,
+        why: 'The CI queue is long this afternoon' });
+      expect(asked.payload).toMatchObject({ ok: true, status: 'awaiting_approval', deduped: false });
+      const [p] = await db.sql<{ status: string; why: string }[]>`SELECT status, why FROM proposals WHERE id = ${asked.payload?.['proposal_id']}`;
+      expect(p).toEqual({ status: 'pending', why: 'The CI queue is long this afternoon' });
+      expect(await db.sql`SELECT 1 FROM executions WHERE action_id = ${asked.payload?.['action_id']}`).toHaveLength(0);
+      // refusals name why, and queue nothing
+      expect((await send({ type: 'repo.merge', params: {} })).payload).toEqual({ ok: false, error: 'unknown_action' });
+      expect((await send({ type: 'chat.send', params: { channel: 'general' } })).payload).toEqual({ ok: false, error: 'schema' });
+      expect((await send({ type: 'chat.send', params, extra: 1 })).payload).toEqual({ ok: false, error: 'invalid_arguments' });
+      expect((await send({ type: 'chat.send', params, idem: '' })).payload).toEqual({ ok: false, error: 'invalid_arguments' });
+      await db.sql`UPDATE system_flags SET value = '{"level": "hard"}' WHERE key = 'halt'`;
+      expect((await send({ type: 'chat.send', params: { ...params, text: 'while halted' } })).payload).toEqual({ ok: false, error: 'halted' });
+      expect(await db.sql`SELECT 1 FROM actions WHERE params->>'text' = 'while halted'`).toHaveLength(0);
+    });
+
     it('halt refuses consults and replies', async () => {
       const c = await consult('Halted?');
       await db.sql`UPDATE system_flags SET value = '{"level": "all"}' WHERE key = 'halt'`;

@@ -212,7 +212,7 @@ describe.skipIf(!TEST_DB_URL)('memory operations (live database)', () => {
         INSERT INTO cases (domain, thread_key, ask_hash, source_event, sender_id) VALUES ('synthetic', 'sim:runtime:1', '\\x02', ${ask}, ${base.alex}) RETURNING id`;
       const cos = await openSession(sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', caseId: c?.id ?? null,
         ttlSeconds: 600, budgetTokens: 0 });
-      const pr = await propose(sql, deps, { sessionId: cos.id, caseId: c?.id ?? null, what: 'Alex asks', why: 'Direct ask', recommend: 'Reply',
+      const pr = await propose(sql, deps, { ask: true, sessionId: cos.id, caseId: c?.id ?? null, what: 'Alex asks', why: 'Direct ask', recommend: 'Reply',
         actions: [
           { type: 'chat.send', params: { channel: 'runtime', thread_key: 'sim:runtime:1', text: 'Yes, by Friday.' } },
           { type: 'commitment.record', params: { side: 'me', text: 'support scheduling strategy X', due_at: '2026-12-04T17:00:00Z', thread_key: 'sim:runtime:1' } },
@@ -292,7 +292,7 @@ describe.skipIf(!TEST_DB_URL)('memory operations (live database)', () => {
       } finally {
         await older.drop();
       }
-    });
+    }, 30_000); // two fresh databases and two full exports: ~3 s alone, past the 5 s default under the full suite's load
 
     it('a domain export keeps whole lineages of that domain only', async () => {
       const r = await exportMemory(db.sql, { domain: 'nope' });

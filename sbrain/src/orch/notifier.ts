@@ -8,7 +8,8 @@
 //   decide(item, state)  the pure policy (below), property-tested in test/notifier.property.test.ts
 //
 // Every bot-originated Telegram message goes through here (C-18): proposal cards, recap and claim cards, system
-// alerts, late consult replies, the held-items stack, the collapse line, the daily brief and the paused-cases card.
+// alerts, late consult replies, what auto actions did, the held-items stack, the collapse line, the daily brief and
+// the paused-cases card.
 // The only exemption is the cockpit's direct answer to an owner command or tap. Untrusted text can never buy an
 // interrupt: the interrupt rules look at structured facts only (who the sender is, the resolved deadline, a
 // system-critical flag set by code).
@@ -450,7 +451,7 @@ export async function deliverDue(deps: NotifierDeps, limit = 50): Promise<number
     await tx`
       UPDATE notifications n SET delivery = 'log', reason = left('skipped:proposal_' || p.status, 120)
       FROM proposals p
-      WHERE p.id = n.proposal_id AND p.status <> 'pending' AND n.delivered_at IS NULL
+      WHERE p.id = n.proposal_id AND n.kind = 'proposal' AND p.status <> 'pending' AND n.delivered_at IS NULL
         AND n.delivery IN ('window', 'held', 'collapsed') AND n.deliver_at <= ${now}`;
     const rows = await tx<Row[]>`
       SELECT n.id, n.kind, n.tier, n.suggested_tier, n.delivery, n.deliver_at, n.delivered_at, n.proposal_id, n.recap_id,

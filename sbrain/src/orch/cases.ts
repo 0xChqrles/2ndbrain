@@ -2,10 +2,12 @@
 //
 //   case.open ─▶ new ─┬─ forced consult ─▶ investigating ─▶ awaiting_consult ─(reply | timeout)─┐
 //                     └──────────────────────────────────────────────────────────▶ drafting ◀─┘
-//   drafting: cos.case ─▶ draft ─▶ propose (gate) ─▶ proposed ─▶ notify
+//   drafting: cos.case ─▶ draft ─▶ propose (gate) ─▶ proposed ─┬─ (default, D-241) the gate already approved it
+//                                                              └─ (ask_actions names a member) notify: the owner's card
 //   then the outcome follows the proposal (syncCases): approved ─▶ executing ─▶ done | failed; rejected; expired;
-//   an invalidated card (a newer message, S-stale) or an expired approval sends the case back to drafting at a new
-//   revision: the CoS rechecks and proposes again.
+//   an invalidated bundle (a newer message, S-stale) or an expired approval sends the case back to drafting at a new
+//   revision: the CoS rechecks and proposes again; a bundle a halt stopped parks the case for the owner (D-198, G6).
+//   Once an auto bundle has finished, the owner is told what was done (outcomes.ts, INTERFACE §11 v2).
 //
 // Every transition is guarded (`UPDATE … WHERE state = … AND revision = …`) and goes through the transition trigger
 // with `sbrain.actor` set. Jobs carry the revision they were made for; a job for an older revision is a no-op.
@@ -253,11 +255,16 @@ export async function lateConsultTick(deps: OrchDeps): Promise<number> {
     // The card's own status, not only the case's: syncCases runs after this tick, so a card approved a moment ago
     // still has its case `proposed`.
     const after = r.p_status === 'approved' || r.state === 'approved' || r.state === 'executing' || r.state === 'done';
+    // An auto proposal (D-241) went out without the owner: say so rather than "you decided".
+    const [auto] = !after || r.p_id === null ? [] : await sql`
+      SELECT 1 FROM executions x JOIN actions a ON a.id = x.action_id WHERE a.proposal_id = ${r.p_id} AND x.authorization_kind = 'auto'
+      LIMIT 1`;
     const parked = r.state === 'halted' || r.state === 'paused';
     await notify(notifierDeps(deps), { kind: 'consult_late', tier: withdrawn || after ? 'decide' : 'brief', dedupKey: r.reply_id,
       body: { what: `${r.lead} answered late: ${verdict}${conf}`, why: answer.replace(/\s+/g, ' ').trim() || 'No answer text.',
         recommend: withdrawn ? 'The card made without it is withdrawn; a new one follows.'
-          : after ? 'You already decided without it; check it still holds.'
+          : after && auto ? 'The reply already went out without it; check it still holds.'
+            : after ? 'You already decided without it; check it still holds.'
             : parked ? 'The case is paused; restarting it uses this answer.' : 'Nothing to decide: the case is closed.' } });
     deps.log?.info('late consult reply', { case: r.case_id, state: r.state, withdrawn });
     n++;
@@ -420,8 +427,14 @@ export async function proposeStage(deps: OrchDeps, caseId: string, revision: num
     const [to] = c.sender_id === null ? [] : await sql<{ name: string }[]>`SELECT name FROM entities WHERE id = ${c.sender_id}`;
     const content = { spec: cos.content_spec, thread: thread.map((m) => ({ text: m.text, author: m.author })),
       recipient: to?.name ?? null, ...(await draftCheckAllowance(deps, c, cos.content_spec)) };
-    const attempt = async (body: string, why: string) => propose(sql, deps.gate, { sessionId: session, caseId, what: cardLine(cos.what),
-      why, recommend: cardLine(cos.recommend), actions: await buildBundle(deps, c, cos, body), content });
+    const askFor = await askActions(sql);
+    const attempt = async (body: string, why: string) => {
+      const actions = await buildBundle(deps, c, cos, body);
+      // The owner's `ask_actions` setting (D-258) is the one `ask` there is until owner rules exist (D-241, D-247).
+      const ask = actions.some((a) => askFor.has('*') || askFor.has(a.type));
+      return propose(sql, deps.gate, { sessionId: session, caseId, what: cardLine(cos.what), why, recommend: cardLine(cos.recommend),
+        actions, content, ask });
+    };
     let res = await attempt(text, why);
     if (!res.ok && written !== null && res.reason === 'containment:text') {
       deps.log?.warn('writer draft refused at the sink', { case: caseId, revision });
@@ -432,16 +445,25 @@ export async function proposeStage(deps: OrchDeps, caseId: string, revision: num
       await transitionCase(sql, caseId, ['drafting'], 'failed', 'orch:propose', { revision });
       return;
     }
-    // restart: the re-run proposes again and the gate returns this card (dedup_key: case, revision, agent)
+    // restart: the re-run proposes again and the gate returns this proposal (dedup_key: case, revision, agent)
     crashPoint('orch.propose.after_gate_propose');
     // The case and its notify job commit together (#17): a re-run finds the case proposed and returns, so a crash
-    // between the two used to leave a card that was never notified.
+    // between the two used to leave a card that was never notified. An auto proposal has no card: syncCases follows
+    // its execution and outcomes.ts reports what was done.
     await transitionCase(sql, caseId, ['drafting'], 'proposed', 'orch:propose', { revision,
-      then: { task: 'notify', payload: { proposal_id: res.proposalId }, jobKey: `proposal:${res.proposalId}:notify` } });
+      then: res.status === 'pending'
+        ? { task: 'notify', payload: { proposal_id: res.proposalId }, jobKey: `proposal:${res.proposalId}:notify` } : null });
     crashPoint('orch.propose.after_transition'); // restart: notify runs; boot recovery closes this CoS session
   } finally {
     await closeSession(sql, session); // execution ignores a closed proposing session; only revocation counts
   }
+}
+
+/** The owner's `ask_actions` setting: the action types (or `*`) whose case proposals wait for a card (D-258). */
+export async function askActions(sql: OrchDeps['sql']): Promise<Set<string>> {
+  const [r] = await sql<{ value: JsonValue }[]>`SELECT value FROM owner_settings WHERE key = 'ask_actions'`;
+  const v = r?.value;
+  return new Set(Array.isArray(v) ? v.filter((t): t is string => typeof t === 'string') : []);
 }
 
 /** The CoS session a proposal is made under; it calls no model, so it gets no token budget. */
@@ -515,6 +537,7 @@ interface SyncRow {
   started: number;
   bad: number;
   not_sent: number;
+  halt_stopped: number;
 }
 
 /** The forward path through the case graph from `from` to a terminal or working state. */
@@ -529,13 +552,14 @@ function pathTo(from: CaseState, to: CaseState): CaseState[] {
 }
 
 /**
- * Brings each case with a live card in line with its latest proposal and that proposal's executions: approved,
- * executing, done or failed; rejected; expired. A card that died before anything ran (invalidated by a newer
+ * Brings each case with a live proposal in line with its latest proposal and that proposal's executions: approved,
+ * executing, done or failed; rejected; expired. A bundle that died before anything ran (invalidated by a newer
  * message, or an approval that expired) sends the case back to drafting at the next revision and re-enqueues the
- * CoS (recheck). So does a bundle that a crash stopped before any effect: every member that started was found
- * `not_sent` by reconciliation and none succeeded (ACTIONS.md §9.6: never re-sent blindly; the CoS makes a fresh
- * proposal, which the owner approves again). Idempotent; runs after every outbox pass, every sweep and every
- * invalidation.
+ * CoS (recheck); one a halt stopped parks the case `halted` instead (G6). So does a bundle that a crash stopped
+ * before any effect: every member that started was found `not_sent` by reconciliation and none succeeded (ACTIONS.md
+ * §9.6: never re-sent blindly). The CoS then decides with the reason (`recheck.reason = not_sent`) whether to propose
+ * again, and the owner has been told what did not go out (outcomes.ts; plan G5, D-258). Idempotent; runs after every
+ * outbox pass, every sweep and every invalidation.
  */
 export async function syncCases(deps: OrchDeps): Promise<number> {
   const { sql } = deps;
@@ -547,7 +571,9 @@ export async function syncCases(deps: OrchDeps): Promise<number> {
            count(a.id) FILTER (WHERE a.status IN ('executing', 'succeeded', 'failed', 'unknown'))::int AS started,
            count(a.id) FILTER (WHERE a.status IN ('failed', 'unknown'))::int AS bad,
            count(a.id) FILTER (WHERE a.status = 'failed' AND EXISTS (SELECT 1 FROM executions x WHERE x.action_id = a.id
-                                 AND x.error = 'reconcile:not_sent'))::int AS not_sent
+                                 AND x.error = 'reconcile:not_sent'))::int AS not_sent,
+           count(a.id) FILTER (WHERE a.status = 'cancelled' AND EXISTS (SELECT 1 FROM executions x WHERE x.action_id = a.id
+                                 AND x.error = 'cancelled:halted'))::int AS halt_stopped
     FROM cases c
     JOIN LATERAL (SELECT id, status FROM proposals WHERE case_id = c.id AND status <> 'superseded'
                   ORDER BY created_at DESC LIMIT 1) p ON true
@@ -566,6 +592,9 @@ export async function syncCases(deps: OrchDeps): Promise<number> {
     else if (r.p_status === 'pending') target = 'proposed';
     else if (r.p_status === 'approved') target = 'approved';
     else if (r.p_status === 'rejected') target = 'rejected';
+    // A bundle a halt stopped before anything ran (G6): the case is parked, then paused at the resume, and the owner
+    // restarts or closes it (D-198). It never re-proposes, and so never re-sends, on its own.
+    else if (r.p_status === 'invalidated' && r.halt_stopped > 0) target = 'halted';
     else if (r.p_status === 'invalidated') target = 'recheck';
     else if (r.p_status === 'expired') target = r.state === 'approved' ? 'recheck' : 'expired';
     else target = null;
@@ -579,7 +608,7 @@ export async function syncCases(deps: OrchDeps): Promise<number> {
     const path = target === 'recheck' ? [] : pathTo(r.state, target === 'retry' ? 'failed' : target);
     let from: CaseState = r.state;
     for (const step of path) {
-      if (!(await transitionCase(sql, r.id, [from], step, 'orch:outcome', { revision: r.revision }))) break;
+      if (!(await transitionCase(sql, r.id, [from], step, step === 'halted' ? 'orch:halt' : 'orch:outcome', { revision: r.revision }))) break;
       from = step;
       changed++;
       crashPoint('orch.outcome.after_transition'); // restart: the next pass continues from this state

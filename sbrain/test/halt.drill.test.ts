@@ -7,7 +7,8 @@
 //   - a model call streaming slowly through serve's metering proxy from a mock upstream that never ends on its own;
 //   - a stand-in for a Lead or step `claude` process, registered for halt by serve; its TCP connection to the test
 //     closes when it dies;
-//   - an approved action held in the outbox: approved through the test's own connection while serve could not run it;
+//   - an approved action held in the outbox: approved through the test's own connection while serve could not run it,
+//     and a reply queued without an approval (the default, D-258): the halt cancels both (G6);
 //   - the real `sbrain halt` and `sbrain resume --confirm` CLIs as processes.
 // Measured times are printed (`S-halt drill …`) and asserted: stream aborted, upstream call dropped and stand-in dead
 // within 1 s of the sentinel (DB stopped) or of SIGCONT (serve stopped); nothing executes, then or after the resume.
@@ -320,12 +321,21 @@ async function tearDown(d: Drill): Promise<void> {
 /** A card approved through the test's own connection: its chat.send waits in the outbox for serve. */
 async function approvedCard(sql: Sql, gate: GateDeps, text: string): Promise<string> {
   const s = await openSession(sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1000 });
-  const p = await propose(sql, gate, { sessionId: s.id, caseId: null, what: 'w', why: 'y', recommend: 'r',
+  const p = await propose(sql, gate, { ask: true, sessionId: s.id, caseId: null, what: 'w', why: 'y', recommend: 'r',
     actions: [{ type: 'chat.send', params: { channel: 'general', thread_key: null, text } }] });
   if (!p.ok) throw new Error(`propose failed: ${JSON.stringify(p)}`);
   const h = (await getCard(sql, gate, p.proposalId))?.renderedHash.slice(0, 8) ?? '';
   const a = await approve(sql, gate, { proposalId: p.proposalId, renderedHash: h, channel: 'telegram' });
   if (!a.ok) throw new Error(`approve failed: ${JSON.stringify(a)}`);
+  return p.proposalId;
+}
+
+/** A reply queued without a card (the default, D-241, D-258): its chat.send waits in the outbox for serve. */
+async function queuedAuto(sql: Sql, gate: GateDeps, text: string): Promise<string> {
+  const s = await openSession(sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1000 });
+  const p = await propose(sql, gate, { sessionId: s.id, caseId: null, what: 'w', why: 'y', recommend: 'r',
+    actions: [{ type: 'chat.send', params: { channel: 'general', thread_key: null, text } }] });
+  if (!p.ok || p.status !== 'approved') throw new Error(`propose failed: ${JSON.stringify(p)}`);
   return p.proposalId;
 }
 
@@ -340,30 +350,36 @@ const sends = async (sql: Sql): Promise<number> => (await sql<{ n: number }[]>`S
 const flagLevel = async (sql: Sql): Promise<string | null> =>
   (await sql<{ level: string | null }[]>`SELECT value->>'level' AS level FROM system_flags WHERE key = 'halt'`)[0]?.level ?? null;
 
-async function assertNothingRan(sql: Sql, proposalId: string): Promise<void> {
+/** Neither the approved card nor the auto-queued reply ran: both bundles stopped (G6), the approval revoked. */
+async function assertNothingRan(sql: Sql, [asked, auto]: readonly [string, string]): Promise<void> {
   expect(await sends(sql)).toBe(0);
-  const [p] = await sql<{ status: string }[]>`SELECT status FROM proposals WHERE id = ${proposalId}`;
-  expect(p?.status).toBe('invalidated');
-  const [a] = await sql<{ revoked: boolean }[]>`SELECT revoked_at IS NOT NULL AS revoked FROM approvals WHERE proposal_id = ${proposalId}`;
+  const ps = await sql<{ id: string; status: string }[]>`SELECT id, status FROM proposals WHERE id IN (${asked}, ${auto}) ORDER BY id`;
+  expect(ps.map((p) => p.status)).toEqual(['invalidated', 'invalidated']);
+  const [a] = await sql<{ revoked: boolean }[]>`SELECT revoked_at IS NOT NULL AS revoked FROM approvals WHERE proposal_id = ${asked}`;
   expect(a?.revoked).toBe(true);
+  expect(await sql`SELECT error FROM executions x JOIN actions a ON a.id = x.action_id WHERE a.proposal_id IN (${asked}, ${auto})`)
+    .toEqual([{ error: 'cancelled:halted' }, { error: 'cancelled:halted' }]);
   expect(await sql`SELECT status FROM executions WHERE status NOT IN ('failed', 'cancelled')`).toEqual([]);
 }
 
-/** Resume through the real CLI, then give the outbox a second (ten ticks): the approval given before the halt must not run. */
-async function resumeAndCheck(d: Drill, proposalId: string): Promise<CliRun> {
+/**
+ * Resume through the real CLI, then give the outbox a second (ten ticks): neither the approval given before the halt nor
+ * the reply queued without one may run.
+ */
+async function resumeAndCheck(d: Drill, proposalIds: readonly [string, string]): Promise<CliRun> {
   const r = await runCli(['resume', '--confirm', 'drill over'], d.cliEnv);
   expect(r.code, r.stderr).toBe(0);
   expect(r.stdout).toMatch(/DB flag cleared; sentinel cleared/);
   expect(await flagLevel(d.db.sql)).toBe('none');
   await sleep(1_000);
-  await assertNothingRan(d.db.sql, proposalId);
+  await assertNothingRan(d.db.sql, proposalIds);
   return r;
 }
 
 // ─────────────────────────────── the drill ───────────────────────────────
 
 describe.skipIf(!TEST_DB_URL)('S-halt drill (M4): halt within 1 s with the DB stopped or serve SIGSTOPped', () => {
-  it('DB stopped: the CLI halts on the sentinel alone; stream, children and outbox stop within 1 s; the approval never runs (R6)', async () => {
+  it('DB stopped: the CLI halts on the sentinel alone; stream, children and outbox stop within 1 s; neither the approval nor the queued reply runs (R6, G6)', async () => {
     const d = await setUp();
     try {
       const token = await streamSession(d);
@@ -375,8 +391,10 @@ describe.skipIf(!TEST_DB_URL)('S-halt drill (M4): halt within 1 s with the DB st
       const before = stream.chunks();
       await sleep(300);
       expect(stream.chunks()).toBeGreaterThan(before);
-      // The owner had approved a card that serve could not run yet: it waits in the outbox.
-      const proposalId = await approvedCard(d.db.sql, d.gate, 'approved before the halt, DB stopped');
+      // The owner had approved a card that serve could not run yet, and a reply was queued without one: both wait in
+      // the outbox.
+      const proposalIds = [await approvedCard(d.db.sql, d.gate, 'approved before the halt, DB stopped'),
+        await queuedAuto(d.db.sql, d.gate, 'queued before the halt, DB stopped')] as const;
 
       const haltRun = runCli(['halt', 'drill: DB stopped'], d.cliEnv);
       const t = await waitFor('the sentinel', async () => { try { return sentinelAt(d.sentinel) > 0; } catch { return false; } }, 15_000);
@@ -404,18 +422,18 @@ describe.skipIf(!TEST_DB_URL)('S-halt drill (M4): halt within 1 s with the DB st
       expect(await sends(d.db.sql)).toBe(0);
       expect(await flagLevel(d.db.sql)).toBe('none'); // the halt never reached the DB
 
-      // PostgreSQL is back: serve writes the halt to the DB itself (D-216) and revokes the approval.
+      // PostgreSQL is back: serve writes the halt to the DB itself (D-216) and stops both bundles.
       const restored = Date.now();
       d.link.restore();
       const reconciled = await waitFor('the reconciled halt flag', async () => (await flagLevel(d.db.sql)) === 'hard', 10_000);
       console.log('S-halt drill, DB stopped: halt reconciled after the DB came back (ms):', reconciled - restored);
       await sleep(500);
-      await assertNothingRan(d.db.sql, proposalId);
+      await assertNothingRan(d.db.sql, proposalIds);
       const [audit] = await d.db.sql`SELECT actor, payload FROM audit_log WHERE event = 'system.halt'`;
-      expect(audit).toMatchObject({ actor: 'system:halt-sentinel', payload: { reconciled: true, revoked: 1, reason: 'drill: DB stopped' } });
+      expect(audit).toMatchObject({ actor: 'system:halt-sentinel', payload: { reconciled: true, revoked: 2, reason: 'drill: DB stopped' } });
 
-      // The resume brings nothing back: the owner re-approves on purpose.
-      await resumeAndCheck(d, proposalId);
+      // The resume brings nothing back: the owner restarts or re-approves on purpose.
+      await resumeAndCheck(d, proposalIds);
       expect((await postOnce(d.serve.proxyUrl, token)).status).toBe(200); // model calls flow again
       expect(d.serve.stderr()).toContain('halt reached the DB late');
     } catch (err) {
@@ -437,13 +455,14 @@ describe.skipIf(!TEST_DB_URL)('S-halt drill (M4): halt within 1 s with the DB st
       const stalledAt = stream.chunks();
       await sleep(300);
       expect(stream.chunks()).toBe(stalledAt);
-      const proposalId = await approvedCard(d.db.sql, d.gate, 'approved before the halt, serve stopped');
+      const proposalIds = [await approvedCard(d.db.sql, d.gate, 'approved before the halt, serve stopped'),
+        await queuedAuto(d.db.sql, d.gate, 'queued before the halt, serve stopped')] as const;
 
       // The halt CLI needs neither serve nor its locks: sentinel, flag and revocation, then exit.
       const halt = await runCli(['halt', 'drill: serve stopped'], d.cliEnv);
       const at = sentinelAt(d.sentinel);
       expect(halt.code, halt.stderr).toBe(0);
-      expect(halt.stdout).toMatch(/sentinel written .*; DB flag set; approvals revoked 1/);
+      expect(halt.stdout).toMatch(/sentinel written .*; DB flag set; approved actions stopped 2/);
       expect(await flagLevel(d.db.sql)).toBe('hard');
       await sleep(300);
       expect(stream.chunks()).toBe(stalledAt); // still frozen: nothing reacts until serve runs again
@@ -468,8 +487,8 @@ describe.skipIf(!TEST_DB_URL)('S-halt drill (M4): halt within 1 s with the DB st
       expect(d.upstream.calls).toHaveLength(1);
 
       await sleep(500);
-      await assertNothingRan(d.db.sql, proposalId);
-      await resumeAndCheck(d, proposalId);
+      await assertNothingRan(d.db.sql, proposalIds);
+      await resumeAndCheck(d, proposalIds);
       expect(d.serve.stderr()).not.toContain('halt reached the DB late'); // the CLI set the flag: nothing to reconcile
     } catch (err) {
       throw new Error(`${err instanceof Error ? err.message : String(err)}\n--- serve stderr ---\n${d.serve.stderr().slice(-4000)}`, { cause: err });

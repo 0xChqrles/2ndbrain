@@ -305,13 +305,14 @@ export async function dataInvariants(sql: Sql): Promise<RestoreCheck[]> {
   const [x] = await sql<{ over_used: number; unapproved: number; double_approved: number }[]>`
     SELECT (SELECT count(*)::int FROM (SELECT action_id FROM approval_uses GROUP BY action_id HAVING count(*) > 1) u) AS over_used,
            (SELECT count(*)::int FROM executions x JOIN actions a ON a.id = x.action_id
-             WHERE a.proposal_id IS NOT NULL AND x.status = 'succeeded'
+             WHERE a.proposal_id IS NOT NULL AND x.status = 'succeeded' AND x.authorization_kind = 'approval'
                AND NOT EXISTS (SELECT 1 FROM approval_uses u WHERE u.action_id = a.id)) AS unapproved,
            (SELECT count(*)::int FROM (SELECT proposal_id FROM approvals WHERE revoked_at IS NULL
               GROUP BY proposal_id HAVING count(*) > 1) p) AS double_approved`;
   return [
     { check: 'no approval used twice for one action', ok: x?.over_used === 0, detail: `${x?.over_used}` },
-    { check: 'every executed proposal action consumed an approval', ok: x?.unapproved === 0, detail: `${x?.unapproved}` },
+    // An asked action (§9.2) runs only on its approval; an `auto` one (D-241) has none to consume (D-258).
+    { check: 'every executed asked action consumed its approval', ok: x?.unapproved === 0, detail: `${x?.unapproved}` },
     { check: 'no proposal approved twice', ok: x?.double_approved === 0, detail: `${x?.double_approved}` },
   ];
 }

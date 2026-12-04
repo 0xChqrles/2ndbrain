@@ -1,0 +1,134 @@
+{
+  "v": 1,
+  "about": "S-async with the card asked (the owner's `ask_actions` setting, D-258; ROADMAP.md §15.1; D-188): the Lead is slower than orch's wait. The CoS goes on without it and proposes a reply with no commitment (\"Lead: no answer\"). The Lead keeps working in the background and answers inside its session's margin: the card made without the answer is withdrawn before the owner saw it, the case is rechecked with the answer, and the owner gets the new card (with the commitment) and one line saying what the Lead said. Approving the new card sends once. s-async is the same story with the default, auto-executed reply.",
+  "refs": [
+    "ROADMAP.md §15.1 S-async",
+    "§15.6 M3",
+    "§6.4",
+    "D-137",
+    "D-188",
+    "D-258"
+  ],
+  "start": "2026-12-01T09:02:00Z",
+  "lead": {
+    "reply_file": "scenarios/leads/runtime-priority.json"
+  },
+  "lead_delay_ms": 8000,
+  "consult_timeout_ms": 3000,
+  "steps": [
+    {
+      "setting": {
+        "key": "ask_actions",
+        "value": [
+          "*"
+        ]
+      }
+    },
+    {
+      "say": {
+        "name": "main",
+        "as": "alex",
+        "channel": "runtime",
+        "text": "Could we support the new scheduling strategy by Friday? Need it for the demo."
+      }
+    },
+    {
+      "expect": {
+        "name": "no answer yet: a card without a commitment",
+        "case": {
+          "of": "main",
+          "state": "proposed",
+          "revision": 0,
+          "consult_status": "timed_out"
+        },
+        "proposal": {
+          "of": "main",
+          "status": "pending",
+          "actions": [
+            "chat.send"
+          ]
+        },
+        "cards": 0,
+        "notified": {
+          "waiting": 1
+        }
+      }
+    },
+    {
+      "lead_reply": {
+        "case": "main"
+      }
+    },
+    {
+      "expect": {
+        "name": "the late answer: the first card withdrawn, the case rechecked with it",
+        "case": {
+          "of": "main",
+          "state": "proposed",
+          "revision": 1,
+          "consult_status": "answered"
+        },
+        "proposal": {
+          "of": "main",
+          "statuses": [
+            "invalidated",
+            "pending"
+          ],
+          "actions": [
+            "chat.send",
+            "commitment.record"
+          ]
+        },
+        "cards": 0,
+        "notified": {
+          "waiting": 2
+        }
+      }
+    },
+    {
+      "clock": "+3h30m"
+    },
+    {
+      "expect": {
+        "name": "at the 13:30 window: the late answer, then the new card",
+        "cards": 1,
+        "notified": {
+          "delivered": [
+            "consult_late",
+            "proposal"
+          ]
+        },
+        "messages_match": [
+          "pl:runtime answered late: feasible",
+          "withdrawn; a new one follows"
+        ]
+      }
+    },
+    {
+      "tap": {
+        "case": "main",
+        "button": "approve",
+        "answer": "^Approved"
+      }
+    },
+    {
+      "expect": {
+        "name": "sent once, with the commitment",
+        "case": {
+          "of": "main",
+          "state": "done",
+          "revision": 1
+        },
+        "outbox": {
+          "count": 1
+        },
+        "commitments": {
+          "count": 1,
+          "side": "me"
+        },
+        "open_sessions": 0,
+        "audit_valid": true
+      }
+    }
+  ]
+}

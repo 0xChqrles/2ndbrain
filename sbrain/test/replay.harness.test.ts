@@ -57,8 +57,9 @@ describe.skipIf(!TEST_DB_URL)('replay harness', () => {
     rmSync(workDir, { recursive: true, force: true });
   });
 
-  it('R6 freeze drill: /halt between the approval and the execution; nothing runs until the owner re-approves', async () => {
+  it('R6 freeze drill: /halt between the approval and the execution; nothing runs until the owner restarts and re-approves', async () => {
     const s = scenario([
+      { setting: { key: 'ask_actions', value: ['*'] } }, // the asked path: a card, then an approval (D-258)
       { say: { name: 'main', as: 'alex', channel: 'runtime', text: ASK, dup: true } },
       { clock: '+3h30m' }, // the 13:30 Paris window (§15.1 step 9)
       { expect: { name: 'card', case: { of: 'main', state: 'proposed', consult_status: 'answered', deadline: '2026-12-04T17:00:00Z' },
@@ -69,13 +70,16 @@ describe.skipIf(!TEST_DB_URL)('replay harness', () => {
       { tap: { case: 'main', button: 'approve', answer: '^Approved' } },
       { halt: { reason: 'drill' } },
       { outbox: 'resume' },
-      { expect: { name: 'halted: revoked, nothing ran', halted: true, outbox: { count: 0 }, commitments: { count: 0 },
-        proposal: { of: 'main', statuses: ['invalidated'] }, bot_replies_match: ['Halted\\.', 'Approvals revoked: 1'] } },
+      { expect: { name: 'halted: stopped, nothing ran', halted: true, outbox: { count: 0 }, commitments: { count: 0 },
+        proposal: { of: 'main', statuses: ['invalidated'] }, bot_replies_match: ['Halted\\.', 'Approved actions stopped: 1'] } },
       { clock: '+1h' },
-      { expect: { name: 'still nothing while halted', case: { of: 'main', revision: 0 }, cards: 1, outbox: { count: 0 } } },
+      { expect: { name: 'still nothing while halted', case: { of: 'main', state: 'halted', revision: 0 }, cards: 1, outbox: { count: 0 } } },
       { resume: {} },
-      { clock: '+3h' }, // the recheck's card waits for the 17:30 window
-      { expect: { name: 'resumed: the case rechecks', halted: false, case: { of: 'main', state: 'proposed', revision: 1 }, cards: 2 } },
+      { expect: { name: 'resumed: the case waits, paused (G6, D-198)', halted: false, case: { of: 'main', state: 'paused', revision: 0 },
+        messages_match: ['1 case paused by the halt'], outbox: { count: 0 } } },
+      { paused_card: { case: 'main', button: 'restart', answer: '^Restarted' } },
+      { clock: '+3h' }, // the restarted card waits for the 17:30 window
+      { expect: { name: 'restarted: a fresh card', case: { of: 'main', state: 'proposed', revision: 1 }, cards: 2 } },
       { tap: { case: 'main', button: 'approve', answer: '^Approved' } },
       { expect: { name: 'done once', case: { of: 'main', state: 'done' }, proposal: { of: 'main', statuses: ['invalidated', 'approved'] },
         outbox: { count: 1, match: ['by Friday'] }, commitments: { count: 1, due: ['2026-12-04T17:00:00Z'], side: 'me' },
@@ -85,6 +89,33 @@ describe.skipIf(!TEST_DB_URL)('replay harness', () => {
     expect(r.ok, formatResult(r, true).join('\n')).toBe(true);
     expect(r.checks.find((c) => c.check.startsWith('the duplicate delivery'))?.ok).toBe(true);
     expect(Object.keys(r.cases)).toEqual(['main']);
+  }, 90_000);
+
+  it('G6: a halt cancels an auto-queued reply; it never runs after the resume, only the owner\'s restart sends (D-258)', async () => {
+    const s = scenario([
+      { outbox: 'pause' },
+      { say: { name: 'main', as: 'alex', channel: 'runtime', text: ASK } },
+      { expect: { name: 'queued without a card', proposal: { of: 'main', statuses: ['approved'] }, cards: 0, approvals: 0,
+        outbox: { count: 0 } } },
+      { halt: { reason: 'drill' } },
+      { outbox: 'resume' },
+      { expect: { name: 'halted: cancelled, nothing ran', halted: true, outbox: { count: 0 }, commitments: { count: 0 },
+        proposal: { of: 'main', statuses: ['invalidated'] }, bot_replies_match: ['Approved actions stopped: 1'] } },
+      { resume: {} },
+      { clock: '+1h' },
+      { expect: { name: 'resumed: paused, still nothing sent', case: { of: 'main', state: 'paused', revision: 0 }, outbox: { count: 0 } } },
+      { paused_card: { case: 'main', button: 'restart', answer: '^Restarted' } },
+      { clock: '+1m' },
+      { expect: { name: 'restarted: sent once', case: { of: 'main', state: 'done', revision: 1 },
+        proposal: { of: 'main', statuses: ['invalidated', 'approved'] }, approvals: 0, outbox: { count: 1 },
+        commitments: { count: 1 }, open_sessions: 0, audit_valid: true } },
+    ]);
+    const r = await runScenario({ scenario: s, sql: db.sql, mode: 'cassette', workDir, engine: fakeSteps() });
+    expect(r.ok, formatResult(r, true).join('\n')).toBe(true);
+    const ex = await db.sql<{ error: string | null; status: string }[]>`
+      SELECT x.status, x.error FROM executions x JOIN actions a ON a.id = x.action_id JOIN proposals p ON p.id = a.proposal_id
+      WHERE p.status = 'invalidated'`;
+    expect(ex).toEqual([0, 1].map(() => ({ status: 'failed', error: 'cancelled:halted' })));
   }, 90_000);
 
   it('S-halt end to end on scripted steps: halted mid-consult, resumed paused, restarted from the card, done once', async () => {

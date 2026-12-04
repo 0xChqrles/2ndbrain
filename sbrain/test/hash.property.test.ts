@@ -6,7 +6,9 @@ import { describe, expect, it } from 'vitest';
 import {
   CanonicalizationError,
   actionHash,
+  autoIdemKey,
   canonicalJson,
+  idemKey,
   jcsSha256,
   renderedHash,
   type JsonObject,
@@ -278,5 +280,43 @@ describe('rendered_hash properties', () => {
       }),
       RUNS,
     );
+  });
+});
+
+describe('auto idem_key properties (D-258)', () => {
+  const digest = fc.uint8Array({ minLength: 32, maxLength: 32 });
+  const seq = fc.integer({ min: 0, max: 0xffff });
+
+  it('is deterministic: the same action, anchor and seq give the same key (a crash re-run sends once)', () => {
+    fc.assert(fc.property(digest, digest, seq, (h, a, s) => {
+      expect(autoIdemKey(h, a, s).equals(autoIdemKey(Uint8Array.from(h), Uint8Array.from(a), s))).toBe(true);
+      expect(autoIdemKey(h, a, s)).toHaveLength(32);
+    }), RUNS);
+  });
+
+  it('changes with any byte of the action hash or the anchor, and with the seq', () => {
+    fc.assert(fc.property(digest, digest, seq, fc.nat(63), fc.integer({ min: 1, max: 255 }), (h, a, s, at, flip) => {
+      const k = autoIdemKey(h, a, s);
+      const h2 = Uint8Array.from(h);
+      const a2 = Uint8Array.from(a);
+      if (at < 32) h2[at] = (h2[at] ?? 0) ^ flip;
+      else a2[at - 32] = (a2[at - 32] ?? 0) ^ flip;
+      expect(autoIdemKey(h2, a2, s).equals(k)).toBe(false);
+      expect(autoIdemKey(h, a, (s + 1) % 0x10000).equals(k)).toBe(false);
+    }), RUNS);
+  });
+
+  it('never equals the approval idem_key of the same action', () => {
+    fc.assert(fc.property(digest, fc.uuid({ version: 7 }), seq, (h, id, s) => {
+      const anchor = Buffer.from(id.replaceAll('-', '').padEnd(64, '0'), 'hex');
+      expect(autoIdemKey(h, anchor, s).equals(idemKey(h, id))).toBe(false);
+    }), RUNS);
+  });
+
+  it('rejects a malformed action hash, anchor or seq', () => {
+    const ok = new Uint8Array(32);
+    expect(() => autoIdemKey(new Uint8Array(31), ok, 0)).toThrow(CanonicalizationError);
+    expect(() => autoIdemKey(ok, new Uint8Array(33), 0)).toThrow(CanonicalizationError);
+    for (const bad of [-1, 0x10000, 1.5, Number.NaN]) expect(() => autoIdemKey(ok, ok, bad)).toThrow(CanonicalizationError);
   });
 });

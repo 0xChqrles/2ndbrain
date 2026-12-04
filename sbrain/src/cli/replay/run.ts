@@ -20,6 +20,8 @@ import { simSay } from '../../conn/sim.js';
 import { buildSyntheticRepo, mirrorDir } from '../../harness/repo.js';
 import type { LeadEngine } from '../../harness/lead.js';
 import { resumeAll } from '../../halt/halt.js';
+import { OWNER_SETTING_KEYS, setOwnerSetting, type OwnerSettingKey } from '../../gate/settings.js';
+import type { JsonValue } from '../../core/hash.js';
 import { telegramBotApi, type TgMessage, type TgUpdate } from '../../cockpit/telegram.js';
 import { briefDeps, briefNow } from '../../orch/brief.js';
 import { deliverDue, notifierDeps, notify } from '../../orch/notifier.js';
@@ -272,7 +274,7 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
       const caseId = await caseIdOf(sql, named(name));
       if (caseId === null) throw new ReplayAbort(`no case was opened by ${name}`);
       const [p] = await sql<{ id: string; telegram_msg_id: string }[]>`
-        SELECT p.id, n.telegram_msg_id FROM proposals p JOIN notifications n ON n.proposal_id = p.id
+        SELECT p.id, n.telegram_msg_id FROM proposals p JOIN notifications n ON n.proposal_id = p.id AND n.kind = 'proposal'
         WHERE p.case_id = ${caseId} AND n.delivered_at IS NOT NULL ORDER BY p.created_at DESC, p.id DESC LIMIT 1`;
       if (!p) throw new ReplayAbort(`no card was delivered for the case of ${name}`);
       const hex = p.id.replaceAll('-', '');
@@ -352,6 +354,13 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
         await ownerSays(`/pause${step.pause.reason ? ` ${step.pause.reason}` : ''}`, null);
         progress(`${label}: owner sends /pause`);
         await settle(label);
+      } else if ('setting' in step) {
+        const key = step.setting.key;
+        if (!(OWNER_SETTING_KEYS as readonly string[]).includes(key)) throw new ReplayAbort(`not an owner setting: ${key}`);
+        const r = await setOwnerSetting(sql, { key: key as OwnerSettingKey, value: step.setting.value as JsonValue, actor: 'owner:cli',
+          channel: 'cli' });
+        if (!r.ok) throw new ReplayAbort(`setting ${key} refused: ${r.reason}`);
+        progress(`${label}: owner sets ${key} = ${JSON.stringify(step.setting.value)}`);
       } else if ('unpause' in step) {
         await ownerSays('/unpause', null);
         progress(`${label}: owner sends /unpause`);

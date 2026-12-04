@@ -77,7 +77,9 @@ describe('recorded drafts (the regression corpus): the new kinds add no flag, th
   // tie-break…"); in M3's S-focus, one ("I can't confirm that I can do it by then yet": "that I can" is not exempted,
   // since "I confirm that I can ship it" is a promise). They stay flagged, by the lexicon only. After the Opus
   // re-recording (D-237, D-238) the corpus holds 7 such drafts: the Gemini Writer voices the richer Opus specs and
-  // more of its first attempts add a promise or a weekday; each was refused and retried or replaced in the run.
+  // more of its first attempts add a promise or a weekday; each was refused and retried or replaced in the run. Since
+  // D-258, s-async (auto) and s-async-ask share the revision-0 cassettes, so three checks (two of them refused) are
+  // counted twice.
   let clean = 0;
   let refused = 0;
 
@@ -104,14 +106,14 @@ describe('recorded drafts (the regression corpus): the new kinds add no flag, th
   }
 
   it('covers every recorded Writer draft and CoS plain draft', () => {
-    expect(all.flatMap((c) => c.drafts)).toHaveLength(15);
-    expect(all.flatMap((c) => c.specs)).toHaveLength(11);
+    expect(all.flatMap((c) => c.drafts)).toHaveLength(17);
+    expect(all.flatMap((c) => c.specs)).toHaveLength(12);
     // S-own and R9 open no case: no spec, no draft
     for (const c of all.filter((x) => !x.name.endsWith('s-own') && !x.name.endsWith('r9-flood'))) {
       expect(c.drafts.length, c.name).toBeGreaterThan(0);
       expect(c.specs.length, c.name).toBeGreaterThan(0);
     }
-    expect({ clean, refused }).toEqual({ clean: 19, refused: 7 });
+    expect({ clean, refused }).toEqual({ clean: 20, refused: 9 });
   });
 });
 

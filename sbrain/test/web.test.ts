@@ -76,7 +76,7 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
 
   async function newCard(text: string, channel = 'general', what = 'Alex asks if the fix shipped') {
     const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1000 });
-    const p = await propose(db.sql, gate, { sessionId: s.id, caseId: null, what, why: 'Direct question', recommend: 'Reply yes',
+    const p = await propose(db.sql, gate, { ask: true, sessionId: s.id, caseId: null, what, why: 'Direct question', recommend: 'Reply yes',
       actions: [{ type: 'chat.send', params: { channel, thread_key: null, text } }] });
     if (!p.ok) throw new Error(`propose failed: ${p.reason}`);
     return p.proposalId;

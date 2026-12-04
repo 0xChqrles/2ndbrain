@@ -16,6 +16,12 @@
 >   the bank asks for 3-D Secure, or when an agent genuinely needs a decision only the owner can make. Typed "yes",
 >   "oui", "go" in the thread approves, like the buttons (D-39 and D-121's callback-only rule are withdrawn).
 > - **Notifications report what was done**, not what is proposed: "Replied to Paul: Thursday works. [undo if possible]".
+>   *As built (step 2, D-258):* once every member of an auto-executed case proposal has finished, orch writes one `done`
+>   notification (kind `done`, tier `decide`, so it waits for the next decision window): what went out ("Replied to
+>   Alex in #runtime: "…""), why (the proposal's line) and what else ran ("Recorded the commitment …"). For a send that
+>   may or may not have gone out it says it is being checked; for one that did not go out it says so and that the CoS
+>   decides whether to try again. A `done` message carries the 👍/👎 feedback buttons, not a card's. A late Lead answer
+>   after an auto reply says "The reply already went out without it; check it still holds." No undo yet.
 > - **No rendering hygiene:** links, previews and formatting are normal (D-55 withdrawn).
 > - **Attention settings are just settings:** no tighten/loosen split, no confirm card for loosening (§11.4).
 > - The tiering, the interrupt cap, decision windows, focus, quiet hours, the brief and visible silence are unchanged:
@@ -150,6 +156,9 @@ Owner-tunable settings are deliberately **not** in signed git policy. The owner-
 - **Loosening that adds interrupt paths** (R2, `owner_settings.loosen`: `/vip add alex`, `after_hours_ok add`, a new `interrupt_rules` row) shows a confirm card and is then applied. It is restricted to the attention-key allowlist in code. A Telegram takeover could use this to cause attention DoS, but not data loss or wider autonomy (D-60).
 - **Security-relevant settings are not here:** `telegram_allowed_domains` and the Telegram content ceiling live in `system/policy/floors.yaml` (git, deploy-owned); `work` can never be added to the Telegram domains. *(v1.1; `system/policy/` was deleted and the split removed in step 2, D-256: `setOwnerSetting` takes any attention key from any owner channel, audited as `owner_settings.set`.)*
 - Every change is an owner-authenticated gate action, and it is audited.
+- *As built (D-258):* `ask_actions`, a list of action types or `["*"]`, empty by default. A case reply whose bundle has
+  a listed type waits for the owner's card instead of executing by default (the stand-in for an owner rule's `ask`,
+  ACTIONS §9.5, until `owner_rules` exists).
 
 ### 11.5 Briefs and visible silence
 

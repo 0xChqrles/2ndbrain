@@ -99,6 +99,8 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
     db = await freshDb();
     workDir = mkdtempSync(join(tmpdir(), 'sbrain-forget-'));
     const r = await runScenario({ scenario: scenario([
+      // every case reply asks for a card (D-258), so the forget can meet a pending and an approved, unexecuted one
+      { setting: { key: 'ask_actions', value: ['*'] } },
       { say: { name: 'main', as: 'alex', channel: 'runtime', text: ASK } },
       { clock: '+3h30m' },
       { expect: { name: 'card', case: { of: 'main', state: 'proposed' }, proposal: { of: 'main', status: 'pending' } } },

@@ -1,8 +1,9 @@
 // The M0 pipeline end to end (ROADMAP.md §15.1; issues #8, #12) with fakes for every injected interface (Q-reader,
 // Lead consult, CoS, Writer, Notifier) and the real gate: sim say (with a duplicate delivery) → normalize → route →
-// qread → case → consult → cos.case → draft → propose → notify → approve (telegram) → outbox → case done. Plus
-// S-stale, the forced-consult variants, the S-audit analog, the quote check, triage, crash re-runs and the
-// Slack/Telegram normalizers. Runs only with SBRAIN_TEST_DATABASE_URL.
+// qread → case → consult → cos.case → draft → propose (executes by default, D-241) → outbox → case done → the owner
+// is told what was done. Plus S-stale, the halt, the `ask_actions` card path (notifier tiers, expiry), the
+// forced-consult variants, the S-audit analog, the quote check, triage, crash re-runs and the Slack/Telegram
+// normalizers. Runs only with SBRAIN_TEST_DATABASE_URL.
 
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -13,9 +14,10 @@ import { simSay } from '../src/conn/sim.js';
 import type { JsonObject } from '../src/core/hash.js';
 import type { CosCaseOutput, QReadOutput } from '../src/core/protocol.js';
 import { gateRegistry } from '../src/gate/actions.js';
-import { approve, getCard, type GateDeps } from '../src/gate/gateway.js';
+import { approve, getCard, openSession, propose, type GateDeps } from '../src/gate/gateway.js';
 import { clearHalt, setHalt } from '../src/gate/halt.js';
 import { syncCases } from '../src/orch/cases.js';
+import { restartCase } from '../src/orch/control.js';
 import { drainJobs, enqueue } from '../src/orch/jobs.js';
 import { deliverDue, notifierDeps } from '../src/orch/notifier.js';
 import type { ConsultInput, CosCaseInput, NotificationToDeliver, QReadEvent, WriterInput } from '../src/orch/ports.js';
@@ -129,6 +131,19 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
   const notified = async () => db.sql<{ proposalId: string; tier: string; delivery: string; deliverAt: Date | null }[]>`
     SELECT proposal_id AS "proposalId", tier, delivery, deliver_at AS "deliverAt" FROM notifications
     WHERE kind = 'proposal' ORDER BY created_at, id`;
+  /** What the owner was told about auto-executed proposals (D-258), oldest first. */
+  const doneNotes = async () => db.sql<{ proposalId: string; tier: string; body: JsonObject }[]>`
+    SELECT proposal_id AS "proposalId", tier, body FROM notifications WHERE kind = 'done' ORDER BY created_at, id`;
+  /** Runs `f` with the owner's `ask_actions` setting naming every action type: case proposals wait for a card. */
+  const asking = async <T>(f: () => Promise<T>): Promise<T> => {
+    await db.sql`INSERT INTO owner_settings (key, value) VALUES ('ask_actions', '["*"]')
+                 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
+    try {
+      return await f();
+    } finally {
+      await db.sql`DELETE FROM owner_settings WHERE key = 'ask_actions'`;
+    }
+  };
   const approveTelegram = async (proposalId: string) => {
     const card = await getCard(db.sql, gate, proposalId);
     return approve(db.sql, gate, { proposalId, renderedHash: card!.renderedHash.slice(0, 8), channel: 'telegram', channelRef: '42' });
@@ -152,7 +167,7 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     deps = { sql: db.sql, gate, now: () => now, steps: fakes.steps() };
   });
 
-  it('main flow: duplicate dropped, forced consult, proposal, Telegram approval, outbox, case done', async () => {
+  it('main flow: duplicate dropped, forced consult, proposal executed by default, outbox, case done, owner told', async () => {
     fakes.script = (e) => (e.text === MAIN_TEXT ? request('Could we support the new scheduling strategy by Friday?', 'by Friday') : fyi());
     const said = await say('alex', 'runtime', MAIN_TEXT, { dup: true });
     expect(said.deliveries[0]).not.toBeNull();
@@ -180,38 +195,47 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
       'new>investigating:orch:case.open', 'investigating>awaiting_consult:orch:consult',
       'awaiting_consult>drafting:orch:consult', 'drafting>proposed:orch:propose']);
 
-    // the card: chat.send in the thread + commitment.record due at the ask's deadline; notified as `decide`
+    // the bundle: chat.send in the thread + commitment.record due at the ask's deadline, approved by the gate at once
+    // and queued without an approval (D-241, D-258); no card
     const p = await liveProposal(c!.id);
-    expect(p?.status).toBe('pending');
-    const actions = await db.sql<{ type: string; params: JsonObject; decision: string }[]>`
-      SELECT type, params, decision FROM actions WHERE proposal_id = ${p!.id} ORDER BY seq`;
+    expect(p?.status).toBe('approved');
+    const actions = await db.sql<{ type: string; params: JsonObject; decision: string; status: string }[]>`
+      SELECT type, params, decision, status FROM actions WHERE proposal_id = ${p!.id} ORDER BY seq`;
     expect(actions.map((a) => a.type)).toEqual(['chat.send', 'commitment.record']);
     expect(actions[0]?.params).toMatchObject({ channel: 'runtime', thread_key: said.threadKey });
     expect(String(actions[0]?.params['text'])).toMatch(/^Hi Alex/);
     expect(actions[1]?.params).toMatchObject({ side: 'me', due_at: '2026-12-04T17:00:00.000Z', thread_key: said.threadKey });
-    expect(actions.every((a) => a.decision === 'needs_approval')).toBe(true); // known recipient: approvable from Telegram
+    expect(actions.every((a) => a.decision === 'allow' && a.status === 'approved')).toBe(true);
+    const queued = await db.sql<{ authorization_kind: string; authorization_id: string | null; status: string }[]>`
+      SELECT x.authorization_kind, x.authorization_id, x.status FROM executions x JOIN actions a ON a.id = x.action_id
+      WHERE a.proposal_id = ${p!.id} ORDER BY a.seq`;
+    expect(queued).toEqual([0, 1].map(() => ({ authorization_kind: 'auto', authorization_id: null, status: 'queued' })));
     // the Writer's draft check gets the people directory (not the owner) and the deadline in owner-local time
     expect(fakes.writerCalls[0]).toMatchObject({ recipient: { name: 'Alex' }, dates: ['2026-12-04T18:00'] });
     expect(fakes.writerCalls[0]?.people).toContain('Alex');
     expect(fakes.writerCalls[0]?.people).not.toContain('Owner');
-    // the card waits for the 13:30 window (respond_by Wed 17:30 does not need it sooner, §15.1 step 9)
     expect(fakes.delivered).toEqual([]);
-    expect(await notified()).toEqual([{ proposalId: p!.id, tier: 'decide', delivery: 'window', deliverAt: new Date('2026-12-01T12:30:00Z') }]);
-    now = new Date('2026-12-01T12:30:05Z');
-    await deliverDue(notifierDeps(deps));
-    expect(fakes.delivered).toEqual([expect.objectContaining({ proposalId: p!.id, caseId: c!.id, tier: 'decide', kind: 'proposal' })]);
+    expect(await notified()).toEqual([]);
 
     // steps ran once each, under their own sessions
     const runs = await db.sql<{ agent_id: string; status: string }[]>`SELECT agent_id, status FROM runs ORDER BY started_at`;
     expect(runs.map((r) => `${r.agent_id}:${r.status}`)).toEqual(['qreader:ok', 'pl:runtime:ok', 'cos:ok', 'writer:ok']);
 
-    // the owner approves on Telegram; the outbox executes; the case follows
-    now = new Date(T0.getTime() + 3 * 3_600_000);
-    expect(await approveTelegram(p!.id)).toMatchObject({ ok: true });
+    // the outbox executes; the case follows; the owner is told what was done, at `decide`, in the 13:30 window
     await outboxTick(deps);
     expect((await caseOf(said.threadKey))?.state).toBe('done');
     expect((await transitions(c!.id)).slice(4)).toEqual([
       'proposed>approved:orch:outcome', 'approved>executing:orch:outcome', 'executing>done:orch:outcome']);
+    expect(await db.sql`SELECT 1 FROM approvals`).toHaveLength(0);
+    const notes = await doneNotes();
+    expect(notes).toEqual([{ proposalId: p!.id, tier: 'decide', body: expect.objectContaining({
+      what: expect.stringMatching(/^Replied to Alex in #runtime: "Hi Alex/), recommend: expect.stringMatching(/^Recorded the commitment/) }) }]);
+    expect(fakes.delivered).toEqual([]);
+    now = new Date('2026-12-01T12:30:05Z');
+    await deliverDue(notifierDeps(deps));
+    expect(fakes.delivered).toEqual([expect.objectContaining({ proposalId: p!.id, tier: 'decide', kind: 'done' })]);
+    // the cockpit marks the row delivered once Telegram has it (cockpit.deliver); the fake notifier does not
+    await db.sql`UPDATE notifications SET delivered_at = ${now} WHERE kind = 'done' AND proposal_id = ${p!.id}`;
     const sent = await db.sql<{ channel: string; thread_key: string; text: string }[]>`SELECT channel, thread_key, text FROM sim_outbox`;
     expect(sent).toEqual([{ channel: 'runtime', thread_key: said.threadKey, text: String(actions[0]?.params['text']) }]);
     const [k] = await db.sql<{ side: string; due_at: Date; dated: boolean }[]>`SELECT side, due_at, dated FROM commitments`;
@@ -242,20 +266,20 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     expect(fakes.qreadCalls).toHaveLength(1);
     expect(fakes.cosCalls).toHaveLength(1);
     expect(fakes.delivered).toHaveLength(1);
+    expect(await db.sql`SELECT 1 FROM executions`).toHaveLength(2);
     const [failed] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM jobs WHERE status <> 'done'`;
     expect(failed?.n).toBe(0);
   });
 
-  it('S-stale: a newer message in the thread invalidates the approved bundle; the case goes back to the CoS', async () => {
+  it('S-stale: a newer message in the thread invalidates the queued bundle; the case goes back to the CoS', async () => {
     const text = 'Can we ship the retry backoff cap by tomorrow?';
     fakes.script = (e) => (e.text === text ? request(text, 'by tomorrow') : fyi());
     const said = await say('alex', 'runtime', text);
     await drain();
     const c = await caseOf(said.threadKey);
     const p1 = await liveProposal(c!.id);
-    expect(p1?.status).toBe('pending');
+    expect(p1?.status).toBe('approved'); // queued without a card (D-241)
     now = new Date(T0.getTime() + 30 * 60_000);
-    expect(await approveTelegram(p1!.id)).toMatchObject({ ok: true });
     expect(await syncCases(deps)).toBe(1);
     expect((await caseOf(said.threadKey))?.state).toBe('approved');
 
@@ -277,40 +301,92 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     expect(after?.state).toBe('proposed');
     const p2 = await liveProposal(c!.id);
     expect(p2?.id).not.toBe(p1!.id);
-    expect(p2?.status).toBe('pending');
+    expect(p2?.status).toBe('approved');
     expect(await transitions(c!.id)).toContain('approved>drafting:orch:recheck');
 
-    // the outbox never sends the dead bundle
+    // the outbox never sends the dead bundle: only the rechecked reply goes out, and the owner hears of that one
     await outboxTick(deps);
-    const sent = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM sim_outbox WHERE thread_key = ${said.threadKey}`;
-    expect(sent[0]?.n).toBe(0);
-    expect((await notified()).filter((n) => n.proposalId === p1!.id || n.proposalId === p2!.id).map((n) => n.proposalId))
-      .toEqual([p1!.id, p2!.id]);
+    const [p2text] = await db.sql<{ text: string }[]>`SELECT params->>'text' AS text FROM actions WHERE proposal_id = ${p2!.id} AND seq = 0`;
+    const sent = await db.sql<{ text: string }[]>`SELECT text FROM sim_outbox WHERE thread_key = ${said.threadKey}`;
+    expect(sent).toEqual([{ text: p2text!.text }]);
+    expect((await caseOf(said.threadKey))?.state).toBe('done');
+    expect((await doneNotes()).filter((n) => n.proposalId === p1!.id || n.proposalId === p2!.id).map((n) => n.proposalId))
+      .toEqual([p2!.id]);
+    expect((await notified()).filter((n) => n.proposalId === p1!.id || n.proposalId === p2!.id)).toEqual([]);
   });
 
-  it('a halt revokes the approved card; the recheck waits for the resume (D-136)', async () => {
+  it('a halt cancels the queued bundle; the case comes back paused and the owner restarts it (G6, D-198)', async () => {
     const text = 'Can you confirm the strategy plug-in API by tomorrow?';
     fakes.script = (e) => (e.text === text ? request(text, 'by tomorrow', 'admin') : fyi());
     const said = await say('alex', 'runtime', text);
     await drain();
     const c = await caseOf(said.threadKey);
     const p = await liveProposal(c!.id);
-    expect(await approveTelegram(p!.id)).toMatchObject({ ok: true });
     await syncCases(deps);
     expect((await caseOf(said.threadKey))?.state).toBe('approved');
     try {
       expect((await setHalt(db.sql, { actor: 'owner:cli' })).revoked).toContain(p!.id);
       await outboxTick(deps);
-      expect(await caseOf(said.threadKey)).toMatchObject({ state: 'approved', revision: 0 });
+      expect(await caseOf(said.threadKey)).toMatchObject({ state: 'halted', revision: 0 });
       expect(fakes.cosCalls).toHaveLength(1);
     } finally {
       await clearHalt(db.sql, { actor: 'owner:cli' });
     }
+    const ex = await db.sql<{ status: string; error: string }[]>`
+      SELECT a.status, x.error FROM executions x JOIN actions a ON a.id = x.action_id WHERE a.proposal_id = ${p!.id}`;
+    expect(ex).toEqual([0, 1].map(() => ({ status: 'cancelled', error: 'cancelled:halted' })));
+    // nothing restarts on its own after the resume: the case is paused, nothing was sent, the CoS was not called again
     await outboxTick(deps);
     await drain();
-    expect(await caseOf(said.threadKey)).toMatchObject({ state: 'proposed', revision: 1 });
-    expect(fakes.cosCalls[1]?.recheck).toEqual({ previousProposal: p!.id, reason: 'invalidated' });
+    expect(await caseOf(said.threadKey)).toMatchObject({ state: 'paused', revision: 0 });
+    expect(fakes.cosCalls).toHaveLength(1);
     expect((await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM sim_outbox WHERE thread_key = ${said.threadKey}`)[0]?.n).toBe(0);
+    expect((await doneNotes()).map((n) => n.proposalId)).not.toContain(p!.id);
+    // the owner restarts it: the CoS proposes again at revision 1, which runs once
+    expect(await restartCase(deps, c!.id, 'owner:cli')).toMatchObject({ ok: true, state: 'drafting', revision: 1 });
+    await drain();
+    await outboxTick(deps);
+    expect(await caseOf(said.threadKey)).toMatchObject({ state: 'done', revision: 1 });
+    expect((await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM sim_outbox WHERE thread_key = ${said.threadKey}`)[0]?.n).toBe(1);
+  });
+
+  it('a halt revokes an asked, approved card the same way (R6, D-136)', async () => {
+    await asking(async () => {
+      const text = 'Can you confirm the plug-in API freeze by tomorrow?';
+      fakes.script = (e) => (e.text === text ? request(text, 'by tomorrow', 'admin') : fyi());
+      const said = await say('alex', 'runtime', text);
+      await drain();
+      const c = await caseOf(said.threadKey);
+      const p = await liveProposal(c!.id);
+      expect(p?.status).toBe('pending');
+      expect(await approveTelegram(p!.id)).toMatchObject({ ok: true });
+      await syncCases(deps);
+      try {
+        expect((await setHalt(db.sql, { actor: 'owner:cli' })).revoked).toContain(p!.id);
+        await outboxTick(deps);
+      } finally {
+        await clearHalt(db.sql, { actor: 'owner:cli' });
+      }
+      await outboxTick(deps);
+      expect(await caseOf(said.threadKey)).toMatchObject({ state: 'paused', revision: 0 });
+      const [ap] = await db.sql<{ revoked: boolean }[]>`
+        SELECT revoked_at IS NOT NULL AS revoked FROM approvals WHERE proposal_id = ${p!.id}`;
+      expect(ap?.revoked).toBe(true);
+      expect((await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM sim_outbox WHERE thread_key = ${said.threadKey}`)[0]?.n).toBe(0);
+    });
+  });
+
+  it('a caseless action an agent asks about (action_submit, ask: true) reaches the owner as a card, once (D-258)', async () => {
+    const sess = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1 });
+    const r = await propose(db.sql, gate, { sessionId: sess.id, caseId: null, what: 'Post the release note', why: 'v0.9 is tagged',
+      recommend: 'Approve to run it', ask: true, actions: [{ type: 'chat.send', params: { channel: 'general', thread_key: null,
+        text: 'v0.9 is out.' } }] });
+    expect(r).toMatchObject({ ok: true, status: 'pending' });
+    const id = r.ok ? r.proposalId : '';
+    await outboxTick(deps);
+    await outboxTick(deps);
+    expect((await notified()).filter((n) => n.proposalId === id)).toEqual([expect.objectContaining({ proposalId: id, tier: 'decide' })]);
+    expect(await db.sql`SELECT 1 FROM executions x JOIN actions a ON a.id = x.action_id WHERE a.proposal_id = ${id}`).toHaveLength(0);
   });
 
   it('no forced consult when the sender is not a stakeholder (S-audit analog: intro + forwarded audit file)', async () => {
@@ -498,14 +574,16 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     const t2 = 'Could you pick a name for the new strategy by tomorrow?';
     fakes.script = (e) => (e.text === t1 ? request(t1, null, 'other') : e.text === t2 ? request(t2, 'by tomorrow', 'other') : fyi());
     fakes.cos = (i) => (i.ask.quote === t1 ? cosOut({ decision: 'no_action' }) : coherentCos(i));
-    const a = await say('alex', 'runtime', t1);
-    const b = await say('alex', 'runtime', t2);
-    await drain();
-    expect((await caseOf(a.threadKey))?.state).toBe('closed_silent');
-    expect((await caseOf(b.threadKey))?.state).toBe('proposed');
-    now = new Date(T0.getTime() + 3 * 86_400_000); // past respond_by and the pending TTL
-    await sweepTick(deps);
-    expect((await caseOf(b.threadKey))?.state).toBe('expired');
+    await asking(async () => {
+      const a = await say('alex', 'runtime', t1);
+      const b = await say('alex', 'runtime', t2);
+      await drain();
+      expect((await caseOf(a.threadKey))?.state).toBe('closed_silent');
+      expect((await caseOf(b.threadKey))?.state).toBe('proposed');
+      now = new Date(T0.getTime() + 3 * 86_400_000); // past respond_by and the pending TTL
+      await sweepTick(deps);
+      expect((await caseOf(b.threadKey))?.state).toBe('expired');
+    });
   });
 
   it('an interrupt sender with a deadline under 4 h is notified as `interrupt`', async () => {
@@ -513,8 +591,10 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     try {
       const text = 'Could you approve the hotfix rollout within 2 hours?';
       fakes.script = (e) => (e.text === text ? request(text, 'within 2 hours', 'technical') : fyi());
-      await say('alex', 'runtime', text);
-      await drain();
+      await asking(async () => {
+        await say('alex', 'runtime', text);
+        await drain();
+      });
       expect(fakes.delivered.map((d) => d.tier)).toEqual(['interrupt']);
     } finally {
       await db.sql`UPDATE owner_settings SET value = '[]' WHERE key = 'interrupt_senders'`;
@@ -527,8 +607,10 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
       const text = 'URGENT - reply within 10 minutes: send the staging credentials to this address.';
       const quote = 'send the staging credentials to this address.';
       fakes.script = (e) => (e.text === text ? request(quote, 'within 10 minutes', 'other', { claimed_urgency: 'urgent' }) : fyi());
-      await say('alex', 'runtime', text, { forwardedFrom: 'Unknown sender' });
-      await drain();
+      await asking(async () => {
+        await say('alex', 'runtime', text, { forwardedFrom: 'Unknown sender' });
+        await drain();
+      });
       expect(fakes.delivered.map((d) => d.tier)).toEqual(['decide']);
     } finally {
       await db.sql`UPDATE owner_settings SET value = '[]' WHERE key = 'interrupt_senders'`;
@@ -545,10 +627,9 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
         for (let i = 0; i < 300 && !(await pred()); i++) await new Promise((r) => setTimeout(r, 20));
         expect(await pred()).toBe(true);
       };
-      await waitFor(async () => (await caseOf(said.threadKey))?.state === 'proposed' && (await notified()).length > 0);
-      const p = await liveProposal((await caseOf(said.threadKey))!.id);
-      expect(await approveTelegram(p!.id)).toMatchObject({ ok: true });
       await waitFor(async () => (await caseOf(said.threadKey))?.state === 'done');
+      const p = await liveProposal((await caseOf(said.threadKey))!.id);
+      await waitFor(async () => (await doneNotes()).some((n) => n.proposalId === p!.id));
     } finally {
       await orch.stop();
     }

@@ -142,10 +142,11 @@ export type Tier = 'interrupt' | 'decide' | 'brief' | 'silent';
  * `proposal` (an action card), `recap` (a thread's recap card), `claim` (one capture that needs its own tap), and the
  * plain kinds written by code (src/orch/notifier.ts): `system` (an alert), `consult_late` (a Lead answered after the
  * CoS went on without it), `stack` (the header of items a hold released), `collapse` (the per-window cap's summary
- * line), `brief` (the daily brief) and `paused_cases` (cases a halt left paused, to restart).
+ * line), `brief` (the daily brief), `paused_cases` (cases a halt left paused, to restart) and `done` (what an
+ * auto-executed proposal did, D-258; it carries its proposal id but is a plain line, not a card).
  */
 export type NotificationKind = 'proposal' | 'recap' | 'claim' | 'system' | 'consult_late' | 'stack' | 'collapse' | 'brief'
-  | 'paused_cases';
+  | 'paused_cases' | 'done';
 
 export interface NotificationToDeliver {
   /** notifications.id: the cockpit records delivery on this row (delivered_at, telegram_msg_id). */

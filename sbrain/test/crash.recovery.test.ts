@@ -47,7 +47,7 @@ describe.skipIf(!TEST_DB_URL)('crash recovery: the fixes the injector needed (li
       VALUES ('synthetic', ${said.threadKey}, '\\x01', 'proposed', ${eventId}) RETURNING id`;
     const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', caseId: c!.id,
       ttlSeconds: 600, budgetTokens: 0 });
-    const p = await propose(db.sql, gate, { sessionId: s.id, caseId: c!.id, what: 'Reply to Alex', why: 'He asked', recommend: 'Approve',
+    const p = await propose(db.sql, gate, { ask: true, sessionId: s.id, caseId: c!.id, what: 'Reply to Alex', why: 'He asked', recommend: 'Approve',
       actions: [{ type: 'chat.send', params: { channel: 'runtime', thread_key: said.threadKey, text: 'Yes.' } },
         { type: 'commitment.record', params: { side: 'me', text: 'Look at it', due_at: null, thread_key: said.threadKey } }] });
     if (!p.ok) throw new Error(p.reason);

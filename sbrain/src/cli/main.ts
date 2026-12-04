@@ -407,7 +407,7 @@ async function runHalt(argv: readonly string[]): Promise<number> {
   const sql = await optionalPool().catch(() => null);
   try {
     const r = await haltAll({ sentinel, sql }, { actor: 'owner:cli', reason });
-    process.stdout.write(`sentinel ${r.sentinel} (${sentinel}); DB flag ${r.flag}; approvals revoked ${r.revokedApprovals}\n`);
+    process.stdout.write(`sentinel ${r.sentinel} (${sentinel}); DB flag ${r.flag}; approved actions stopped ${r.revokedApprovals}\n`);
     if (r.errors.length > 0) process.stderr.write(`errors: ${r.errors.join(', ')}\n`);
     return r.sentinel === 'written' ? 0 : 1;
   } finally {
@@ -431,7 +431,7 @@ async function runResume(argv: readonly string[]): Promise<number> {
   try {
     const r = await resumeAll({ sentinel, sql }, { actor: 'owner:cli', reason: argv.slice(1).join(' ').trim() || null });
     process.stdout.write(`DB flag ${r.flag}; sentinel ${r.sentinel} (${sentinel})`
-      + `${r.revokedApprovals > 0 ? `; approvals the halt could not reach revoked ${r.revokedApprovals}` : ''}\n`);
+      + `${r.revokedApprovals > 0 ? `; approved actions the halt could not reach stopped ${r.revokedApprovals}` : ''}\n`);
     if (r.errors.length > 0) process.stderr.write(`errors: ${r.errors.join(', ')}\n`);
     return r.flag === 'cleared' && r.sentinel === 'cleared' ? 0 : 1;
   } finally {

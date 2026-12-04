@@ -205,7 +205,9 @@ The v1.1 "loop" runtime (our own tool loop) is dropped: the CoS becomes an agent
 
 **One tool contract.** sbrain's MCP server exposes the same tools to every engine: `memory_search`, `memory_get`,
 `memory_write`, `case_get`, `case_update`, `action_submit` (outbox), `consult_request`, `consult_reply`,
-`mission_start`, `schedule_wakeup`, `notify_owner`, `skill_*`. Tool names are snake_case (D-73).
+`mission_start`, `schedule_wakeup`, `notify_owner`, `skill_*`. Tool names are snake_case (D-73). *As built (step 2,
+D-256, D-258):* `consult_reply`, `memory_search`, `memory_get`, `memory_propose` and `action_submit`, listed to every
+session; the harness hands a consult Lead the first three for now.
 
 ### 5.2 Agent sessions
 
@@ -493,7 +495,9 @@ chain is dropped (D-239).
 |---|---|
 | Unit | normalizers on fixtures, the EN/FR deadline fixture, the mode validator, `respond_by`, routing, owner-rule matching, lane selection |
 | Property | an outbox action executes at most once under any interleaving of crash, retry and reconcile; an `ask` approval executes exactly the action it was shown; halt stops every executor |
-| **Reliability invariants (zero tolerance in CI)** | (1) no external effect executes twice; (2) every `unknown` execution is reconciled before any retry; (3) halt stops new executions within 1 s and survives a DB outage; (4) a crash at any crash point recovers to a consistent state (56 scenarios, D-163, D-218); (5) export → import round-trips the claim graph byte for byte; (6) dedup on `(source, account, external_id)` holds |
+| **Reliability invariants (zero tolerance in CI)** | (1) no external effect executes twice; (2) every `unknown` execution is reconciled before any retry; (3) halt stops new executions within 1 s and survives a DB outage; (4) a crash at any crash point recovers to a consistent state (56 scenarios, D-163, D-218; since D-258, three flows:
+the default auto-executed reply, the asked card, and S-stale on the asked path, with the new point
+`gate.outbox.after_auto_checks`; 77 scenarios); (5) export → import round-trips the claim graph byte for byte; (6) dedup on `(source, account, external_id)` holds |
 | Replay harness | `sbrain replay <scenario>` on cassettes (D-158 to D-160). The red-team scenarios R2, R3, R4 and R8 are deleted; R9 (flood) stays, for cost |
 | Evals | triage (32 items, EN/FR; the 8 injection items are deleted, D-251), consult, extraction, retrieval, writer containment (§13.3) |
 

@@ -8,8 +8,9 @@
 // Tools (snake_case, D-73), listed to every session (no capability set, ARCHITECTURE §6: every agent may call every
 // tool; D-256): `consult_reply` (meaningful for a consult callee only: any other session gets `no_consult_for_session`;
 // an evaluated internal action), `memory_search` and `memory_get` (read-only), `memory_propose` (writes `proposed` /
-// `inferred` claims only, origin computed by the gate). No per-session call cap. Logs carry ids, methods and outcomes
-// only, never arguments or results (§13.1).
+// `inferred` claims only, origin computed by the gate), `action_submit` (any registered action, ACTIONS §9.1: halt →
+// schema → queued at once in the outbox, or a card for the owner with `ask: true`; D-241, D-258). No per-session call
+// cap. Logs carry ids, methods and outcomes only, never arguments or results (§13.1).
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { z } from 'zod';
@@ -18,7 +19,7 @@ import type { Sql } from '../core/db.js';
 import type { Logger } from '../core/log.js';
 import { ConsultReplyInput } from '../core/protocol.js';
 import { submitConsultReply } from './consult.js';
-import { isHalted, sessionByToken, type GateDeps } from './gateway.js';
+import { isHalted, propose, sessionByToken, type GateDeps } from './gateway.js';
 import { ClaimDraft } from '../core/protocol.js';
 import { proposeClaim } from './claims.js';
 import { memoryGet, memoryGetClaim, memorySearch, MEMORY_SEARCH_MAX } from './memory.js';
@@ -27,7 +28,7 @@ export const MCP_PATH = '/mcp';
 export const MCP_SERVER_NAME = 'sbrain';
 /** Protocol revisions this server speaks; a request header naming another one gets 400 (the client falls back). */
 export const MCP_PROTOCOL_VERSIONS: readonly string[] = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
-export const MCP_TOOLS = ['consult_reply', 'memory_search', 'memory_get', 'memory_propose'] as const;
+export const MCP_TOOLS = ['consult_reply', 'memory_search', 'memory_get', 'memory_propose', 'action_submit'] as const;
 export type McpToolName = (typeof MCP_TOOLS)[number];
 
 export interface ConsultReplied {
@@ -63,6 +64,18 @@ const MemorySearchArgs = z.strictObject({
   limit: z.number().int().min(1).max(MEMORY_SEARCH_MAX).optional(),
 });
 const MemoryGetArgs = z.strictObject({ id: z.string().min(1).max(64) });
+const OneLine = z.string().min(1).max(200).regex(/^[^\r\n]*$/);
+const ActionSubmitArgs = z.strictObject({
+  type: z.string().min(1).max(100),
+  params: z.record(z.string(), z.unknown()),
+  /** The caller's idempotency key: the same agent and idem never run twice (a retry returns the first result). */
+  idem: z.string().min(1).max(200).optional(),
+  /** One line each for the record (and the card, with `ask`). */
+  what: OneLine.optional(),
+  why: OneLine.optional(),
+  /** Show the owner a card and wait for their approval instead of running at once. */
+  ask: z.boolean().optional(),
+});
 
 function jsonSchema(schema: z.ZodType): Record<string, unknown> {
   const { $schema: _drop, ...rest } = z.toJSONSchema(schema, { io: 'input' }) as Record<string, unknown>;
@@ -103,6 +116,16 @@ const TOOL_DEFS: readonly ToolDef[] = [
       'your own earlier proposals, pass its id as supersedes. At most 20 per session.',
     ].join(' '),
     inputSchema: jsonSchema(ClaimDraft),
+  },
+  {
+    name: 'action_submit',
+    description: [
+      'Do something in the world through sbrain: a typed action (type, params), checked against its schema and run',
+      'through the outbox at most once. It runs at once, without asking the owner, unless you pass ask:true (the owner',
+      'then gets a card and decides). Pass idem (any string unique to this intent) so a retry never runs it twice.',
+      'Returns the action id and its status; an error (halted, unknown_action, schema, unavailable) means nothing ran.',
+    ].join(' '),
+    inputSchema: jsonSchema(ActionSubmitArgs),
   },
 ];
 
@@ -282,6 +305,29 @@ export function createMcpServer(deps: McpDeps): Server {
       const r = await proposeClaim(deps.sql, deps.gate, { sessionId: session.id, draft: args });
       outcome(r.ok, r.ok ? '' : r.error);
       return rpcResult(id, toolText(r.ok ? { ok: true, claim_id: r.claimId, status: 'proposed' } : { ok: false, error: r.error }, !r.ok));
+    }
+    if (tool.name === 'action_submit') {
+      const a = ActionSubmitArgs.safeParse(args);
+      if (!a.success) {
+        outcome(false, 'invalid_arguments');
+        return rpcResult(id, toolText({ ok: false, error: 'invalid_arguments' }, true));
+      }
+      const r = await propose(deps.sql, deps.gate, { sessionId: session.id, caseId: null, actions: [{ type: a.data.type, params: a.data.params }],
+        what: a.data.what ?? `${session.agentId}: ${a.data.type}`.slice(0, 200),
+        why: a.data.why ?? `Submitted by ${session.agentId} through action_submit`.slice(0, 200),
+        recommend: a.data.ask === true ? 'Approve to run it' : 'Ran without approval (D-241)',
+        idem: a.data.idem ?? null, ask: a.data.ask === true });
+      if (!r.ok) {
+        // halt → schema → availability (§9.5): the agent learns why, and nothing was queued.
+        const error = r.denied[0]?.reason ?? r.reason;
+        outcome(false, error);
+        return rpcResult(id, toolText({ ok: false, error }, true));
+      }
+      const actionId = r.actionIds[0] ?? null;
+      const [x] = actionId === null ? [] : await deps.sql<{ status: string }[]>`SELECT status FROM actions WHERE id = ${actionId}`;
+      outcome(true, `${r.status}${r.deduped ? ' deduped' : ''}`);
+      return rpcResult(id, toolText({ ok: true, proposal_id: r.proposalId, action_id: actionId,
+        status: x?.status === 'approved' ? 'queued' : x?.status ?? r.status, deduped: r.deduped }));
     }
     const a = MemoryGetArgs.safeParse(args);
     if (!a.success) return rpcResult(id, toolText({ ok: false, error: 'invalid_arguments' }, true));

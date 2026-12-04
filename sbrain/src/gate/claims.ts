@@ -147,19 +147,22 @@ export async function bindCommitments(tx: Db, input: { proposalId: string; sessi
 /**
  * Called by commitment.record's executor inside the outbox claim transaction: the approval that authorized this
  * action confirms its bound claim (zero extra taps, D-58). Returns the confirmed claim id (a new `owner_confirmed`
- * claim when the bound one was untrusted), or null when the action has no bound claim (written before M2).
+ * claim when the bound one was untrusted), or null when the action has no bound claim (written before M2). An action
+ * that ran without an approval (`auto`, D-241) confirms nothing: the owner did not see it, so its bound claim stays
+ * `proposed` (plan G9; auto-confirmation rules are ROADMAP step 7) and is returned as is, so the commitment still
+ * points at it (D-258).
  */
 export async function confirmBound(tx: Db, actionId: string): Promise<string | null> {
   const [b] = await tx<{ claim_id: string; approval_id: string | null }[]>`
     SELECT pc.claim_id, e.authorization_id AS approval_id
     FROM proposal_claims pc JOIN executions e ON e.action_id = pc.action_id
     WHERE pc.action_id = ${actionId}`;
-  if (!b || b.approval_id === null) return null;
+  if (!b) return null;
   const [cur] = await tx<{ id: string; status: string }[]>`
     SELECT id, status FROM claims WHERE lineage_id = (SELECT lineage_id FROM claims WHERE id = ${b.claim_id})
       AND upper_inf(recorded)`;
   if (!cur) return null;
-  if (cur.status === 'confirmed') return cur.id;
+  if (cur.status === 'confirmed' || b.approval_id === null) return cur.id;
   const [row] = await tx<{ id: string }[]>`
     SELECT claim_transition('gate:owner', ${cur.id}, 'confirmed', ${b.approval_id}, 'approved send') AS id`;
   return row?.id ?? null;

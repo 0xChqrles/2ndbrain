@@ -13,6 +13,7 @@ import { PermanentJobError, startWorker, type Handlers, type JobContext, type St
 import { briefDeps, briefTick } from './brief.js';
 import { claimableTasks, syncControl } from './control.js';
 import { deliverDue, notifierDeps } from './notifier.js';
+import { outcomeTick } from './outcomes.js';
 import { normalizeStage, qreadStage, routeStage } from './stages.js';
 import type { OrchDeps } from './support.js';
 
@@ -69,6 +70,7 @@ export async function outboxTick(deps: OrchDeps): Promise<void> {
   await lateConsultTick(deps);
   await syncCases(deps);
   await syncControl(deps); // a halt parks cases before their card; a resume pauses them for the owner (D-198)
+  await outcomeTick(deps); // what auto actions did (D-258), and caseless asks' cards
   await deliverDue(notifierDeps(deps));
 }
 

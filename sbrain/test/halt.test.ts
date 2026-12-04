@@ -118,7 +118,7 @@ describe.skipIf(!TEST_DB_URL)('halt with the gate and the proxy (live database)'
   const sent = async () => Number((await db.sql`SELECT count(*)::int AS n FROM sim_outbox`)[0]?.['n']);
   async function approvedCard(text: string): Promise<string> {
     const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1000 });
-    const p = await propose(db.sql, gate, { sessionId: s.id, caseId: null, what: 'w', why: 'y', recommend: 'r',
+    const p = await propose(db.sql, gate, { ask: true, sessionId: s.id, caseId: null, what: 'w', why: 'y', recommend: 'r',
       actions: [{ type: 'chat.send', params: { channel: 'general', thread_key: null, text } }] });
     if (!p.ok) throw new Error('propose failed');
     const h = (await getCard(db.sql, gate, p.proposalId))?.renderedHash.slice(0, 8) ?? '';
@@ -155,7 +155,7 @@ describe.skipIf(!TEST_DB_URL)('halt with the gate and the proxy (live database)'
     expect(await runOutbox(db.sql, gate)).toEqual([{ actionId: expect.any(String), status: 'skipped', reason: 'halted' }]);
     expect(await sent()).toBe(before);
     const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1000 });
-    const p = await propose(db.sql, gate, { sessionId: s.id, caseId: null, what: 'w', why: 'y', recommend: 'r',
+    const p = await propose(db.sql, gate, { ask: true, sessionId: s.id, caseId: null, what: 'w', why: 'y', recommend: 'r',
       actions: [{ type: 'chat.send', params: { channel: 'general', thread_key: null, text: 'during halt' } }] });
     expect(p).toMatchObject({ ok: false, denied: [{ seq: 0, reason: 'halted' }] });
     // Removed by hand (no resume, no serve to reconcile): the gate alone lets the approval run again.

@@ -49,6 +49,7 @@ export const CRASH_POINTS = [
   'gate.propose.after_bind_claims',
   'gate.approve.before_commit',
   'gate.outbox.after_use_insert',
+  'gate.outbox.after_auto_checks',
   'gate.outbox.after_claim',
   'gate.outbox.after_execute',
   'gate.commitment.after_insert',

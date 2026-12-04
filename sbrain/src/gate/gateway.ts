@@ -2,17 +2,22 @@
 // writes proposals, actions, approvals, approval_uses, executions, sessions and the audit log (test/writers.test.ts),
 // and the only one that runs executors. Nothing here calls a model.
 //
-//   openSession ─▶ propose ─▶ (card shown) ─▶ approve | reject ─▶ runOutbox ─▶ executor
+//   openSession ─▶ propose ─┬─ (default, D-241) members queued `auto` ──────────────────────────▶ runOutbox ─▶ executor
+//                           └─ (ask: true) card shown ─▶ approve | reject ─▶ members queued `approval` ─┘
 //
 // Invariants (zero-tolerance tests in test/gate.test.ts):
-//   • an action executes only with an approval bound to its proposal's bundle_hash and to the exact card text
+//   • every action executes at most once: one executions row per action, claimed `queued → executing` under its row
+//     lock and never re-queued; its idem_key is stable across crash re-runs (an `auto` key is anchored on the
+//     proposal's dedup key, D-258), so a re-run of `propose` finds the live proposal instead of making a second;
+//   • an asked action executes only with an approval bound to its proposal's bundle_hash and to the exact card text
 //     (rendered_hash), at most once (approval_uses), before the approval expires and while it is not revoked;
 //   • at execution the params are re-parsed, the recipients re-derived and the action_hash recomputed: any change
 //     invalidates the bundle; so does an action that became unavailable (halt → schema → availability, §9.5 v2: no
 //     capabilities, tiers, step-up or known recipients since D-256);
 //   • an all_or_nothing bundle runs in seq order and stops at the first failure;
-//   • halt stops execution and approval; an ambiguous executor failure is `unknown`, never retried blindly: only
-//     `reconcile` (a provider lookup by idem_key) may turn it into `succeeded` or `failed`;
+//   • halt stops execution and approval, and cancels every member not yet started (G6); an ambiguous executor failure
+//     is `unknown`, never retried blindly: only `reconcile` (a provider lookup by idem_key) may turn it into
+//     `succeeded` or `failed`;
 //   • a newer inbound message on the thread, a superseding proposal, a revocation or an expiry kills every member
 //     of the bundle that has not started; a dead member keeps every other unstarted member from running (D-81).
 
@@ -20,7 +25,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { crashPoint } from '../core/crash.js';
 import type { Db, Sql, TxSql } from '../core/db.js';
-import { actionHash, bundleHash, canonicalJson, idemKey, renderedHash, sha256, type JsonObject, type JsonValue } from '../core/hash.js';
+import { actionHash, autoIdemKey, bundleHash, canonicalJson, idemKey, renderedHash, sha256, type JsonObject, type JsonValue } from '../core/hash.js';
 import { checkSinkText, formatFlags } from '../core/containment.js';
 import type { ContentSpec } from '../core/protocol.js';
 import { bindCommitments } from './claims.js';
@@ -182,6 +187,17 @@ export interface ProposeInput {
    * bundle's `commitment.record` members to be exactly the spec's commitments.
    */
   content?: ProposeContent | null;
+  /**
+   * Ask the owner first (D-241's `ask`, D-258): the proposal is a pending card and its members wait for an approval.
+   * Without it the gate approves the proposal itself and queues its members at once (`authorization_kind = 'auto'`).
+   */
+  ask?: boolean;
+  /**
+   * The caller's idempotency key for a proposal outside a case (`action_submit`'s `idem`, ≤ 200 chars): a second call
+   * with the same agent and idem returns the first proposal (deduped) instead of making a new one. A case proposal is
+   * keyed on its case revision instead.
+   */
+  idem?: string | null;
 }
 
 export interface ProposeContent {
@@ -193,7 +209,9 @@ export interface ProposeContent {
 }
 
 export type ProposeResult =
-  | { ok: true; proposalId: string; deduped: boolean; decision: DecisionKind; cardText: string }
+  | { ok: true; proposalId: string; deduped: boolean; decision: DecisionKind; cardText: string;
+    /** `pending` (a card waiting for the owner) or `approved` (queued, or already run); a deduped re-run may find a dead one. */
+    status: string; actionIds: string[] }
   | { ok: false; reason: string; denied: { seq: number; reason: string }[] };
 
 interface SessionRow {
@@ -213,13 +231,16 @@ export async function propose(sql: Sql, deps: GateDeps, input: ProposeInput): Pr
   for (const line of [input.what, input.why, input.recommend]) {
     if (line.length < 1 || line.length > 200 || /[\r\n]/.test(line)) return { ok: false, reason: 'card_lines', denied: [] };
   }
+  const idem = input.idem ?? null;
+  if (idem !== null && (idem.length < 1 || idem.length > 200)) return { ok: false, reason: 'idem', denied: [] };
+  const ask = input.ask === true;
   return sql.begin(async (tx): Promise<ProposeResult> => {
     const session = await loadSession(tx, input.sessionId);
     if (!session) return { ok: false, reason: 'session_invalid', denied: [] };
     const halted = await isHalted(tx, deps);
     const ctx = { now, halted, phase: 'propose' as const, domain: session.domain };
     const evaluated = input.actions.map((a) => evaluate(deps.registry, evalSession(session), a, ctx));
-    const decision = bundleDecision(evaluated.map((e) => e.kind));
+    const decision = bundleDecision(evaluated.map((e) => e.kind), ask);
 
     if (decision === 'deny') {
       const denied = evaluated.flatMap((e, seq) => (e.kind === 'deny' ? [{ seq, reason: e.reason }] : []));
@@ -277,32 +298,48 @@ export async function propose(sql: Sql, deps: GateDeps, input: ProposeInput): Pr
       members.map((m) => ({ type: m.spec.type, params: m.params, derived: m.derived })));
     const respondBy = caseRow?.respond_by ?? null;
     const expiresAt = pendingExpiry(hasRecipients(members.map((m) => m.derived)), respondBy, now);
-    const dedupKey = input.caseId === null
-      ? sha256(`proposal:${proposalId}`)
-      : sha256(`${input.caseId}|${caseRow?.revision ?? 0}|${session.agent_id}`);
+    // The dedup slot (one live proposal per key) and, for `auto` members, the idempotency anchor: the case revision,
+    // else the caller's idem, else this proposal alone (a caller that gave no idem asked for no dedup).
+    const dedupKey = input.caseId !== null ? sha256(`${input.caseId}|${caseRow?.revision ?? 0}|${session.agent_id}`)
+      : idem !== null ? sha256(`submit|${session.agent_id}|${idem}`)
+        : sha256(`proposal:${proposalId}`);
+    const autoKeys = ask ? [] : members.map((m) => autoIdemKey(m.hash, dedupKey, m.seq));
+    if (!ask) {
+      // A crash re-run whose first proposal has since died (halted, invalidated) frees the dedup slot but not its idem
+      // keys: hand back that proposal rather than queue the same effect again (never re-sent blindly, §9.6).
+      for (const key of autoKeys) {
+        const [done] = await tx<{ id: string; card_text: string; status: string }[]>`
+          SELECT p.id, p.card_text, p.status FROM executions x JOIN actions a ON a.id = x.action_id
+            JOIN proposals p ON p.id = a.proposal_id
+          WHERE x.idem_key = ${key}`;
+        if (done) return deduped(tx, done);
+      }
+    }
 
     if (supersedes !== null) {
       // Another live card already holds this case revision's slot: superseding one card must not stack a second.
       const [holder] = await tx<{ id: string }[]>`
-        SELECT id FROM proposals WHERE dedup_key = ${dedupKey} AND status = 'pending' AND id <> ${supersedes}`;
+        SELECT id FROM proposals WHERE dedup_key = ${dedupKey} AND status IN ('pending', 'approved') AND id <> ${supersedes}`;
       if (holder) return { ok: false, reason: 'supersede_conflict', denied: [] };
       await killProposal(tx, supersedes, 'superseded', 'superseded', { by: proposalId });
     }
 
+    const status = ask ? 'pending' : 'approved';
     const inserted = await tx<{ id: string }[]>`
       INSERT INTO proposals (id, case_id, session_id, agent, what, why, recommend, semantics, bundle_hash, card_text,
-                             rendered_hash, respond_by, thread_key, status, supersedes, dedup_key, expires_at, created_at)
+                             rendered_hash, respond_by, thread_key, status, supersedes, dedup_key, expires_at, decided_at,
+                             created_at)
       VALUES (${proposalId}, ${input.caseId}, ${session.id}, ${session.agent_id}, ${input.what}, ${input.why},
               ${input.recommend}, 'all_or_nothing', ${bundle}, ${cardText}, ${renderedHash(cardText)}, ${respondBy},
-              ${caseRow?.thread_key ?? null}, 'pending', ${supersedes}, ${dedupKey}, ${expiresAt}, ${now})
-      ON CONFLICT (dedup_key) WHERE status = 'pending' DO NOTHING
+              ${caseRow?.thread_key ?? null}, ${status}, ${supersedes}, ${dedupKey}, ${expiresAt}, ${ask ? null : now}, ${now})
+      ON CONFLICT (dedup_key) WHERE status IN ('pending', 'approved') DO NOTHING
       RETURNING id`;
     if (inserted.length === 0) {
       if (supersedes !== null) throw new Error('dedup slot taken after supersession'); // rolls the supersession back
-      const [existing] = await tx<{ id: string; card_text: string }[]>`
-        SELECT id, card_text FROM proposals WHERE dedup_key = ${dedupKey} AND status = 'pending'`;
-      if (!existing) throw new Error('dedup conflict without a pending proposal');
-      return { ok: true, proposalId: existing.id, deduped: true, decision, cardText: existing.card_text };
+      const [existing] = await tx<{ id: string; card_text: string; status: string }[]>`
+        SELECT id, card_text, status FROM proposals WHERE dedup_key = ${dedupKey} AND status IN ('pending', 'approved')`;
+      if (!existing) throw new Error('dedup conflict without a live proposal');
+      return deduped(tx, existing);
     }
 
     const insertedMembers: { actionId: string; type: string; params: JsonObject }[] = [];
@@ -312,10 +349,16 @@ export async function propose(sql: Sql, deps: GateDeps, input: ProposeInput): Pr
                              action_hash, decision, decision_trace, status)
         VALUES (${proposalId}, ${session.id}, ${m.spec.type}, ${m.spec.version}, ${tx.json(m.params)},
                 ${tx.json(m.derived as unknown as JsonValue)}, ${session.domain}, ${m.seq}, ${m.hash},
-                ${decision}, ${tx.json(m.evaluated.trace as unknown as JsonValue)}, 'awaiting_approval')
+                ${decision}, ${tx.json(m.evaluated.trace as unknown as JsonValue)}, ${ask ? 'awaiting_approval' : 'approved'})
         RETURNING id`;
       if (!row) throw new Error('action insert failed');
       insertedMembers.push({ actionId: row.id, type: m.spec.type, params: m.params });
+      if (!ask) {
+        // Queued at once (D-241): the outbox claims it like an approved action, minus the approval checks.
+        await tx`
+          INSERT INTO executions (action_id, authorization_kind, authorization_id, idem_key, status, queued_at)
+          VALUES (${row.id}, 'auto', NULL, ${autoKeys[m.seq] ?? null}, 'queued', ${now})`;
+      }
     }
     if (input.content) {
       const spec = input.content.spec as unknown as JsonValue;
@@ -331,9 +374,17 @@ export async function propose(sql: Sql, deps: GateDeps, input: ProposeInput): Pr
     await bindCommitments(tx, { proposalId, sessionId: session.id, caseId: input.caseId, members: insertedMembers });
     crashPoint('gate.propose.after_bind_claims'); // inside the propose transaction: no proposal, no bound claim survives
     await audit(tx, { actor: 'gate', event: 'proposal.create', sessionId: session.id, ref: proposalId,
-      payload: { bundle_hash: bundle.toString('hex'), actions: members.length, decision } });
-    return { ok: true, proposalId, deduped: false, decision, cardText };
+      payload: { bundle_hash: bundle.toString('hex'), actions: members.length, decision, mode: ask ? 'ask' : 'auto' } });
+    return { ok: true, proposalId, deduped: false, decision, cardText, status,
+      actionIds: insertedMembers.map((m) => m.actionId) };
   });
+}
+
+/** The answer to a re-run that found its proposal already made: the first one, as it stands now. */
+async function deduped(tx: Tx, p: { id: string; card_text: string; status: string }): Promise<ProposeResult> {
+  const actions = await tx<{ id: string; decision: DecisionKind }[]>`SELECT id, decision FROM actions WHERE proposal_id = ${p.id} ORDER BY seq`;
+  return { ok: true, proposalId: p.id, deduped: true, decision: actions[0]?.decision ?? 'allow', cardText: p.card_text, status: p.status,
+    actionIds: actions.map((a) => a.id) };
 }
 
 /**
@@ -532,20 +583,36 @@ export async function invalidateProposal(tx: Tx, proposalId: string, reason: str
 
 /**
  * The one way a live bundle dies (D-81): the proposal takes `status`, every member that has not started takes the
- * matching action status, queued executions fail and the approval is revoked. Members already claimed (executing
- * or finished) are left alone: their effect may have happened. Caller holds the proposal row lock.
+ * matching action status (or `memberStatus`), queued executions fail and the approval is revoked. Members already
+ * claimed (executing or finished) are left alone: their effect may have happened. Caller holds the proposal row lock.
  */
 async function killProposal(tx: Tx, proposalId: string, status: 'invalidated' | 'expired' | 'superseded', reason: string,
-  extra: JsonObject = {}): Promise<void> {
-  const actionStatus = status === 'superseded' ? 'cancelled' : status;
+  extra: JsonObject = {}, memberStatus?: 'cancelled'): Promise<void> {
+  const actionStatus = memberStatus ?? (status === 'superseded' ? 'cancelled' : status);
   await tx`UPDATE proposals SET status = ${status} WHERE id = ${proposalId} AND status IN ('pending', 'approved')`;
   await tx`UPDATE actions SET status = ${actionStatus}
            WHERE proposal_id = ${proposalId} AND status IN ('awaiting_approval', 'approved')`;
-  await tx`UPDATE executions SET status = 'failed', error = ${`${status}:${reason}`}, finished_at = now()
+  await tx`UPDATE executions SET status = 'failed', error = ${`${memberStatus ?? status}:${reason}`}, finished_at = now()
            WHERE status = 'queued' AND action_id IN (SELECT id FROM actions WHERE proposal_id = ${proposalId})`;
   await tx`UPDATE approvals SET revoked_at = now() WHERE proposal_id = ${proposalId} AND revoked_at IS NULL`;
   const event = status === 'invalidated' ? 'proposal.invalidate' : status === 'expired' ? 'proposal.expire' : 'proposal.supersede';
   await audit(tx, { actor: 'gate', event, ref: proposalId, payload: { reason, ...extra } });
+}
+
+/**
+ * Halt (§9.8, plan G6): every approved bundle with a member not yet started dies; its unstarted members are
+ * `cancelled` (their queued executions fail `cancelled:halted`) and its approval, if it was asked, is revoked. Executing
+ * members are left to finish or be reconciled. Nothing queued before a halt runs after the resume: an auto bundle is
+ * never re-queued, and orch parks its case for the owner to restart (D-198, D-258). Returns the proposal ids.
+ */
+export async function cancelUnstarted(tx: Tx): Promise<string[]> {
+  const rows = await tx<{ id: string }[]>`
+    SELECT p.id FROM proposals p
+    WHERE p.status = 'approved'
+      AND EXISTS (SELECT 1 FROM actions a WHERE a.proposal_id = p.id AND a.status = 'approved')
+    ORDER BY p.id FOR UPDATE OF p`;
+  for (const r of rows) await killProposal(tx, r.id, 'invalidated', 'halted', {}, 'cancelled');
+  return rows.map((r) => r.id);
 }
 
 /**
@@ -638,7 +705,7 @@ export type ExecOutcome =
 
 /**
  * Runs every queued execution whose turn has come, in bundle order. Safe to call concurrently: rows are claimed
- * under lock and an action can be claimed only once (approval_uses).
+ * under lock and an action can be claimed only once (the `queued → executing` move; approval_uses for an asked one).
  */
 export async function runOutbox(sql: Sql, deps: GateDeps, limit = 50): Promise<ExecOutcome[]> {
   const out: ExecOutcome[] = [];
@@ -690,8 +757,8 @@ async function executeOne(sql: Sql, deps: GateDeps, proposalId: string, actionId
   const claim = await sql.begin(async (tx): Promise<Claimed | ExecOutcome> => {
     const skip = (reason: string): ExecOutcome => ({ actionId, status: 'skipped', reason });
     const [p] = await tx<ProposalRow[]>`SELECT * FROM proposals WHERE id = ${proposalId} FOR UPDATE`;
-    const [e] = await tx<{ authorization_id: string | null; idem_key: Buffer; status: string }[]>`
-      SELECT authorization_id, idem_key, status FROM executions WHERE action_id = ${actionId} FOR UPDATE SKIP LOCKED`;
+    const [e] = await tx<{ authorization_kind: string; authorization_id: string | null; idem_key: Buffer; status: string }[]>`
+      SELECT authorization_kind, authorization_id, idem_key, status FROM executions WHERE action_id = ${actionId} FOR UPDATE SKIP LOCKED`;
     if (!p || !e || e.status !== 'queued') return skip('not_queued');
     if (await isHalted(tx, deps)) return skip('halted');
 
@@ -700,15 +767,21 @@ async function executeOne(sql: Sql, deps: GateDeps, proposalId: string, actionId
       return { actionId, status: 'failed', reason };
     };
     if (p.status !== 'approved') return fail(`proposal_${p.status}`);
-    const [ap] = await tx<{ id: string; bundle_hash: Buffer; approved_action_ids: string[]; rendered_hash: Buffer;
-      channel: string; expires_at: Date; revoked_at: Date | null }[]>`
-      SELECT * FROM approvals WHERE id = ${e.authorization_id} FOR UPDATE`;
-    if (!ap) return fail('approval_missing');
-    if (!ap.bundle_hash.equals(p.bundle_hash)) return fail('bundle_hash_mismatch');
-    if (!ap.rendered_hash.equals(p.rendered_hash)) return fail('rendered_hash_mismatch');
-    if (!ap.approved_action_ids.includes(actionId)) return fail('action_not_approved');
-    if (ap.revoked_at !== null) return fail('approval_revoked');
-    if (ap.expires_at <= now) return fail('approval_expired');
+    // An asked action runs only on its approval (§9.2); an `auto` one (D-241) has none: the gate approved its proposal
+    // when it was made, and its single use is the executions row itself (locked above, moved off `queued` once below).
+    let ap: { id: string; bundle_hash: Buffer; approved_action_ids: string[]; rendered_hash: Buffer; channel: string;
+      expires_at: Date; revoked_at: Date | null } | undefined;
+    if (e.authorization_kind === 'approval') {
+      [ap] = await tx<NonNullable<typeof ap>[]>`SELECT * FROM approvals WHERE id = ${e.authorization_id} FOR UPDATE`;
+      if (!ap) return fail('approval_missing');
+      if (!ap.bundle_hash.equals(p.bundle_hash)) return fail('bundle_hash_mismatch');
+      if (!ap.rendered_hash.equals(p.rendered_hash)) return fail('rendered_hash_mismatch');
+      if (!ap.approved_action_ids.includes(actionId)) return fail('action_not_approved');
+      if (ap.revoked_at !== null) return fail('approval_revoked');
+      if (ap.expires_at <= now) return fail('approval_expired');
+    } else if (e.authorization_kind !== 'auto') {
+      return fail(`authorization_${e.authorization_kind}`);
+    }
 
     const [action] = await tx<ActionRow[]>`SELECT * FROM actions WHERE id = ${actionId} FOR UPDATE`;
     const session = await loadSession(tx, p.session_id);
@@ -731,22 +804,29 @@ async function executeOne(sql: Sql, deps: GateDeps, proposalId: string, actionId
       recipients: ev.derived.recipients, domain: action.domain });
     if (!recomputed.equals(action.action_hash)) return fail('action_hash_mismatch');
 
-    const used = await tx`
-      INSERT INTO approval_uses (approval_id, action_id, consumed_at) VALUES (${ap.id}, ${actionId}, ${now})
-      ON CONFLICT DO NOTHING RETURNING action_id`;
-    if (used.length === 0) {
-      // Already consumed: refuse without touching the proposal (its first use may have succeeded), and don't
-      // throw, so one bad row can't block the outbox.
-      await tx`UPDATE executions SET status = 'failed', error = 'approval_already_used', finished_at = ${now}
-               WHERE action_id = ${actionId}`;
-      await audit(tx, { actor: 'gate', event: 'execution.reuse_refused', ref: actionId, payload: { approval: ap.id } });
-      return { actionId, status: 'failed', reason: 'approval_already_used' };
+    if (ap) {
+      const used = await tx`
+        INSERT INTO approval_uses (approval_id, action_id, consumed_at) VALUES (${ap.id}, ${actionId}, ${now})
+        ON CONFLICT DO NOTHING RETURNING action_id`;
+      if (used.length === 0) {
+        // Already consumed: refuse without touching the proposal (its first use may have succeeded), and don't
+        // throw, so one bad row can't block the outbox.
+        await tx`UPDATE executions SET status = 'failed', error = 'approval_already_used', finished_at = ${now}
+                 WHERE action_id = ${actionId}`;
+        await audit(tx, { actor: 'gate', event: 'execution.reuse_refused', ref: actionId, payload: { approval: ap.id } });
+        return { actionId, status: 'failed', reason: 'approval_already_used' };
+      }
+      crashPoint('gate.outbox.after_use_insert'); // inside the claim transaction: rolled back, the action stays queued
+    } else {
+      crashPoint('gate.outbox.after_auto_checks'); // inside the claim transaction: rolled back, the action stays queued
     }
-    crashPoint('gate.outbox.after_use_insert'); // inside the claim transaction: rolled back, the action stays queued
-    await tx`UPDATE executions SET status = 'executing', started_at = ${now} WHERE action_id = ${actionId}`;
+    // The single-use claim: only the worker that moves the row off `queued` runs it (belt and braces over the lock).
+    const claimed = await tx`UPDATE executions SET status = 'executing', started_at = ${now}
+                             WHERE action_id = ${actionId} AND status = 'queued'`;
+    if (claimed.count !== 1) throw new Error('execution claimed twice'); // rolls the claim back; never runs it
     await tx`UPDATE actions SET status = 'executing' WHERE id = ${actionId}`;
     await audit(tx, { actor: 'gate', event: 'execution.start', ref: actionId,
-      payload: { approval: ap.id, idem_key: e.idem_key.toString('hex') } });
+      payload: { ...(ap ? { approval: ap.id } : { authorization: 'auto' }), idem_key: e.idem_key.toString('hex') } });
     if (ev.spec.transactional === true) return executeInClaim(tx, ev.spec, action, e.idem_key, ev.params);
     return { action, idem: e.idem_key, params: ev.params };
   });

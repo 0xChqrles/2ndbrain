@@ -283,7 +283,7 @@ describe.skipIf(!TEST_DB_URL)('claims (live database)', () => {
         INSERT INTO cases (domain, thread_key, ask_hash, source_event) VALUES ('synthetic', 'sim:runtime:1', '\\x02', ${ext}) RETURNING id`;
       const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', caseId: c?.id ?? null,
         ttlSeconds: 600, budgetTokens: 0 });
-      const r = await propose(db.sql, deps, { sessionId: s.id, caseId: c?.id ?? null, what: 'Alex asks', why: 'Direct ask', recommend: 'Reply',
+      const r = await propose(db.sql, deps, { ask: true, sessionId: s.id, caseId: c?.id ?? null, what: 'Alex asks', why: 'Direct ask', recommend: 'Reply',
         actions: [
           { type: 'chat.send', params: { channel: 'runtime', thread_key: 'sim:runtime:1', text: 'Yes, by Friday.' } },
           { type: 'commitment.record', params: { side: 'me', text: 'support scheduling strategy X', due_at: '2026-12-04T17:00:00Z', thread_key: 'sim:runtime:1' } },

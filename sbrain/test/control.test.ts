@@ -70,7 +70,7 @@ describe.skipIf(!TEST_DB_URL)('owner controls (live database)', () => {
 
   async function card(actions: { type: string; params: unknown }[]) {
     const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 3600, budgetTokens: 1 });
-    const r = await propose(db.sql, deps, { sessionId: s.id, caseId: null, what: 'Alex asks', why: 'Direct ask', recommend: 'Reply', actions });
+    const r = await propose(db.sql, deps, { ask: true, sessionId: s.id, caseId: null, what: 'Alex asks', why: 'Direct ask', recommend: 'Reply', actions });
     if (!r.ok) throw new Error(`propose failed: ${r.reason}`);
     return { proposalId: r.proposalId, session: s };
   }

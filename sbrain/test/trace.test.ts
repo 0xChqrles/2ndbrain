@@ -1,7 +1,8 @@
 // `sbrain trace` (ARCHITECTURE.md §13.1; issue #14) against a fresh database, driving the real pipeline: sim say (with
 // a duplicate delivery) → normalize → route → qread → case → consult through the real gate (agent_messages, callee
 // session) → cos.case → draft → propose → notify through the real cockpit deliver (a local Bot API mock) → approve
-// (telegram) → outbox → case done. The step fakes meter their sessions through the llmproxy's store, as the proxy
+// (telegram, the owner's `ask_actions` setting asks for the card, D-258) → outbox → case done; then an auto-executed
+// case (the default, D-241) with its `done` notification. The step fakes meter their sessions through the llmproxy's store, as the proxy
 // would. Asserts the timeline order, key lines, totals, prefixes and every root kind, redeliveries, read-only-ness,
 // and snapshots the `--json` shape. Runs only with SBRAIN_TEST_DATABASE_URL.
 
@@ -122,7 +123,8 @@ describe.skipIf(!TEST_DB_URL)('sbrain trace (live database, real pipeline with s
       },
     };
 
-    // The main flow (ROADMAP §15.1), as test/orch.pipeline.test.ts drives it.
+    // The main flow (ROADMAP §15.1) on the asked path, so the trace shows the approval and its single uses.
+    await db.sql`INSERT INTO owner_settings (key, value) VALUES ('ask_actions', '["*"]')`;
     script = (text) => (text === MAIN_TEXT ? request(ASK, 'by Friday') : fyi());
     const said = await simSay(db.sql, { as: 'alex', channel: 'runtime', text: MAIN_TEXT, at: now, thread: null, dup: true,
       channelType: 'channel', files: [], forwardedFrom: null }, { dataDir });
@@ -139,6 +141,7 @@ describe.skipIf(!TEST_DB_URL)('sbrain trace (live database, real pipeline with s
       channelRef: '1000' })).toMatchObject({ ok: true });
     await outboxTick(deps);
     expect((await db.sql<{ state: string }[]>`SELECT state FROM cases WHERE id = ${c!.id}`)[0]?.state).toBe('done');
+    await db.sql`DELETE FROM owner_settings WHERE key = 'ask_actions'`;
     const [s] = await db.sql<{ id: string }[]>`SELECT id FROM sessions WHERE agent_id = 'qreader' AND tree_id = ${c!.source_event}`;
     main.caseId = c!.id;
     main.eventId = c!.source_event;
@@ -303,6 +306,26 @@ describe.skipIf(!TEST_DB_URL)('sbrain trace (live database, real pipeline with s
     const fromRaw = await readOnly(db.sql, (tx) => collectTrace(tx, { kind: 'raw_inbound', id: again!.id }));
     expect(fromRaw.scope.events).toEqual([e!.id]);
     expect(fromRaw.scope.raw_inbound.sort()).toEqual([said.deliveries[0], again!.id].sort());
+  });
+
+  it('an auto-executed case shows its executions without an approval, and the done notification (D-258)', async () => {
+    const text = 'Could we also keep the old strategy available until Friday?';
+    script = (t) => (t === text ? request(text, 'until Friday') : fyi());
+    now = new Date(T0.getTime() + 5 * 3_600_000);
+    const said = await simSay(db.sql, { as: 'alex', channel: 'runtime', text, at: now, thread: null, dup: false,
+      channelType: 'channel', files: [], forwardedFrom: null }, { dataDir });
+    await drain();
+    await outboxTick(deps);
+    const [c] = await db.sql<{ id: string; state: string }[]>`SELECT id, state FROM cases WHERE thread_key = ${said.threadKey}`;
+    expect(c?.state).toBe('done');
+    const r = await run([c!.id]);
+    expect(r.code).toBe(0);
+    const lines = r.out.join('\n');
+    expect(lines).toMatch(/ action +#0 chat\.send v1 allow \(now succeeded\)/);
+    expect(lines).toMatch(/ execution +#0 chat\.send succeeded \(auto\) → sim:/);
+    expect(lines).toMatch(/ execution +#1 commitment\.record succeeded \(auto\) → commitment:/);
+    expect(lines).toMatch(/ notification +done tier=decide/);
+    expect(lines).not.toMatch(/ approval(\.use)? /);
   });
 
   it('is read-only: it runs in a read-only transaction that refuses writes, and changes nothing', async () => {

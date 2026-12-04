@@ -272,6 +272,21 @@ export async function lateConsultTick(deps: OrchDeps): Promise<number> {
   return n;
 }
 
+/** How many of the thread's latest messages the CoS sees. */
+const THREAD_WINDOW = 20;
+
+/**
+ * The thread the CoS decided this revision on (its run's manifest, D-259): the gate refuses to run a reply when a
+ * newer inbound message it never saw is on the thread. Null for a run recorded before the manifest carried it.
+ */
+async function cosSeen(deps: OrchDeps, caseId: string, revision: number): Promise<{ eventIds: string[]; since: string | null } | null> {
+  const [r] = await deps.sql<{ seen: JsonValue; since: JsonValue }[]>`
+    SELECT context_manifest->'thread_seen' AS seen, context_manifest->'thread_since' AS since FROM runs
+    WHERE agent_id = 'cos' AND trigger_kind = ${caseKind(revision)} AND trigger_ref = ${caseId} AND status = 'ok'`;
+  if (!r || !Array.isArray(r.seen)) return null;
+  return { eventIds: r.seen.filter((x): x is string => typeof x === 'string'), since: typeof r.since === 'string' ? r.since : null };
+}
+
 export async function cosCaseStage(deps: OrchDeps, caseId: string, revision: number): Promise<void> {
   const { sql } = deps;
   const c = await loadCase(deps, caseId);
@@ -301,7 +316,7 @@ export async function cosCaseStage(deps: OrchDeps, caseId: string, revision: num
     deadline: c.deadline?.toISOString() ?? null,
     deadlineUnparsed: c.deadline === null ? c.deadline_text : null,
     respondBy: c.respond_by?.toISOString() ?? null,
-    thread: await threadMessages(sql, c.thread_key, { limit: 20 }),
+    thread: await threadMessages(sql, c.thread_key, { limit: THREAD_WINDOW }),
     consult: reply !== null ? { status: 'answered', reply }
       : c.consult_status === 'timed_out' ? { status: 'timed_out' } : { status: 'none', skippedReason: decision.skippedReason },
     recheck: prev && revision > 0 ? { previousProposal: prev.id, reason: prev.status } : null,
@@ -309,7 +324,10 @@ export async function cosCaseStage(deps: OrchDeps, caseId: string, revision: num
   };
   const out = CosCaseOutput.parse(await runStep(deps, { agent: 'cos', runtime: 'step', triggerKind: caseKind(revision),
     triggerRef: caseId, treeId: c.tree_id, caseId, domain: c.domain, budgetTokens: deps.budgets?.cos ?? DEFAULT_BUDGETS.cos,
-    manifest: { case: caseId, revision, thread: input.thread.length, consult: input.consult.status } },
+    // thread_seen / thread_since: what the CoS decided on, for the gate's staleness check at propose (S-stale, D-259).
+    manifest: { case: caseId, revision, thread: input.thread.length, consult: input.consult.status,
+      thread_seen: input.thread.map((m) => m.eventId),
+      thread_since: input.thread.length >= THREAD_WINDOW ? (input.thread[0]?.occurredAt ?? null) : null } },
   (auth) => deps.steps.cos.caseStep(input, auth),
   (o) => CosCaseOutput.parse(o) as unknown as JsonObject));
   if (out.decision === 'no_action') {
@@ -329,7 +347,7 @@ export async function draftStage(deps: OrchDeps, caseId: string, revision: numbe
   const c = await loadCase(deps, caseId);
   if (c.state !== 'drafting' || c.revision !== revision) return;
   const cos = await cosOutput(deps, caseId, revision);
-  const thread = await threadMessages(sql, c.thread_key, { limit: 20 });
+  const thread = await threadMessages(sql, c.thread_key, { limit: THREAD_WINDOW });
   const [to] = c.sender_id === null ? [] : await sql<{ name: string }[]>`SELECT name FROM entities WHERE id = ${c.sender_id}`;
   const check = await draftCheckAllowance(deps, c, cos.content_spec);
   let fallback = true;
@@ -423,17 +441,16 @@ export async function proposeStage(deps: OrchDeps, caseId: string, revision: num
   try {
     // The gate checks the text against the spec ∪ thread (D-38 b). A Writer draft it refuses falls back to the CoS's
     // plain draft once, and the card says so; a refused plain draft fails the proposal (§15.1 step 7).
-    const thread = await threadMessages(sql, c.thread_key, { limit: 20 });
+    const thread = await threadMessages(sql, c.thread_key, { limit: THREAD_WINDOW });
     const [to] = c.sender_id === null ? [] : await sql<{ name: string }[]>`SELECT name FROM entities WHERE id = ${c.sender_id}`;
     const content = { spec: cos.content_spec, thread: thread.map((m) => ({ text: m.text, author: m.author })),
       recipient: to?.name ?? null, ...(await draftCheckAllowance(deps, c, cos.content_spec)) };
-    const askFor = await askActions(sql);
+    // The gate applies the owner's `ask_actions` (D-258) and refuses to run a reply decided on an older thread (D-259).
+    const seen = await cosSeen(deps, caseId, revision);
     const attempt = async (body: string, why: string) => {
       const actions = await buildBundle(deps, c, cos, body);
-      // The owner's `ask_actions` setting (D-258) is the one `ask` there is until owner rules exist (D-241, D-247).
-      const ask = actions.some((a) => askFor.has('*') || askFor.has(a.type));
       return propose(sql, deps.gate, { sessionId: session, caseId, what: cardLine(cos.what), why, recommend: cardLine(cos.recommend),
-        actions, content, ask });
+        actions, content, seen });
     };
     let res = await attempt(text, why);
     if (!res.ok && written !== null && res.reason === 'containment:text') {
@@ -454,16 +471,11 @@ export async function proposeStage(deps: OrchDeps, caseId: string, revision: num
       then: res.status === 'pending'
         ? { task: 'notify', payload: { proposal_id: res.proposalId }, jobKey: `proposal:${res.proposalId}:notify` } : null });
     crashPoint('orch.propose.after_transition'); // restart: notify runs; boot recovery closes this CoS session
+    // Stale at birth (a newer message landed while the case was drafting, D-259): back to the CoS now.
+    if (res.status === 'invalidated') await syncCases(deps);
   } finally {
     await closeSession(sql, session); // execution ignores a closed proposing session; only revocation counts
   }
-}
-
-/** The owner's `ask_actions` setting: the action types (or `*`) whose case proposals wait for a card (D-258). */
-export async function askActions(sql: OrchDeps['sql']): Promise<Set<string>> {
-  const [r] = await sql<{ value: JsonValue }[]>`SELECT value FROM owner_settings WHERE key = 'ask_actions'`;
-  const v = r?.value;
-  return new Set(Array.isArray(v) ? v.filter((t): t is string => typeof t === 'string') : []);
 }
 
 /** The CoS session a proposal is made under; it calls no model, so it gets no token budget. */

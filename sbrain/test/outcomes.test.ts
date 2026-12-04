@@ -32,6 +32,24 @@ describe('doneBody', () => {
     expect(doneBody(P, [send('failed', 'provider:403')]).recommend).toBe('Nothing went out.');
   });
 
+  it('a partly done bundle says what went out first, then what did not and why; never "Nothing went out" (D-259)', () => {
+    const issue = (status: string, error: string | null = null) =>
+      ({ type: 'github.issue.create', params: { repo: 'o/r', title: 'T' }, status, error });
+    const b = doneBody(P, [send('succeeded'), issue('failed', 'executor_error'), record('cancelled', null)]);
+    expect(b).toEqual({ what: 'Replied to Alex in #runtime: "Yes, by Friday."',
+      why: 'Not done: Filed an issue on o/r: "T"; Recorded the commitment "Support the new strategy"',
+      recommend: 'Reason: executor_error; the rest will not run on its own.' });
+    expect(JSON.stringify(b)).not.toMatch(/Nothing went out/);
+    // a halt, or a newer message, that stopped the bundle after its reply went out
+    expect(doneBody(P, [send('succeeded'), record('cancelled', 'cancelled:halted')])).toMatchObject({
+      what: 'Replied to Alex in #runtime: "Yes, by Friday."', recommend: 'Stopped by the halt; the rest will not run on its own.' });
+    expect(doneBody(P, [send('succeeded'), record('invalidated', 'invalidated:newer_inbound')]).recommend)
+      .toBe('Stopped: a newer message came in; the rest will not run on its own.');
+    // an ambiguous later member still names what went out
+    expect(doneBody(P, [send('succeeded'), issue('unknown', 'ambiguous_failure')]).recommend)
+      .toBe('Check the thread; went out: Replied to Alex in #runtime: "Yes, by Friday."');
+  });
+
   it('every field fits one card line', () => {
     const long = { type: 'chat.send', params: { channel: 'runtime', text: 'x '.repeat(400) }, status: 'succeeded', error: null };
     const b = doneBody({ what: 'w '.repeat(200), sender: 'Alex' }, [long, long]);

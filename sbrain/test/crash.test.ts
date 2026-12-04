@@ -342,9 +342,12 @@ async function finished(sql: Sql): Promise<boolean> {
        AND NOT EXISTS (SELECT 1 FROM executions WHERE status IN ('queued', 'executing'))
        AND NOT EXISTS (SELECT 1 FROM notifications WHERE delivered_at IS NULL AND delivery IN ('now', 'window', 'held'))
        -- every finished auto proposal has told the owner what was done (orch's outcome pass, D-258)
-       AND NOT EXISTS (SELECT 1 FROM proposals p WHERE p.status = 'approved'
+       AND NOT EXISTS (SELECT 1 FROM proposals p WHERE p.status IN ('approved', 'invalidated')
                          AND EXISTS (SELECT 1 FROM actions a JOIN executions x ON x.action_id = a.id
                                      WHERE a.proposal_id = p.id AND x.authorization_kind = 'auto')
+                         AND EXISTS (SELECT 1 FROM actions a WHERE a.proposal_id = p.id
+                                     AND a.status IN ('succeeded', 'failed', 'unknown'))
+                         AND NOT EXISTS (SELECT 1 FROM actions a WHERE a.proposal_id = p.id AND a.status IN ('approved', 'executing'))
                          AND NOT EXISTS (SELECT 1 FROM notifications n WHERE n.proposal_id = p.id AND n.kind = 'done')) AS ok`;
   return r?.ok === true;
 }

@@ -14,16 +14,16 @@ import { simSay } from '../src/conn/sim.js';
 import type { JsonObject } from '../src/core/hash.js';
 import type { CosCaseOutput, QReadOutput } from '../src/core/protocol.js';
 import { gateRegistry } from '../src/gate/actions.js';
-import { approve, getCard, openSession, propose, type GateDeps } from '../src/gate/gateway.js';
+import { approve, getCard, openSession, propose, runOutbox, type GateDeps } from '../src/gate/gateway.js';
 import { clearHalt, setHalt } from '../src/gate/halt.js';
 import { syncCases } from '../src/orch/cases.js';
 import { restartCase } from '../src/orch/control.js';
 import { drainJobs, enqueue } from '../src/orch/jobs.js';
 import { deliverDue, notifierDeps } from '../src/orch/notifier.js';
 import type { ConsultInput, CosCaseInput, NotificationToDeliver, QReadEvent, WriterInput } from '../src/orch/ports.js';
-import { addresseeOf } from '../src/orch/stages.js';
+import { addresseeOf, normalizeStage } from '../src/orch/stages.js';
 import { outboxTick, pipelineHandlers, startOrch, sweepTick } from '../src/orch/start.js';
-import type { OrchDeps } from '../src/orch/support.js';
+import { transitionCase, type OrchDeps } from '../src/orch/support.js';
 import { loadWorld, seedWorld } from '../src/orch/world.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 
@@ -73,6 +73,8 @@ class Fakes {
   delivered: NotificationToDeliver[] = [];
   script: QReadScript = () => fyi();
   writerFails = 0;
+  /** Runs once, inside the next Writer call: after the CoS has decided on the thread, before propose. */
+  duringDraft: (() => Promise<void>) | null = null;
   // A coherent fake CoS: its plain draft says the ask's own deadline (the gate's containment check reads it, D-38).
   cos: (i: CosCaseInput) => CosCaseOutput = coherentCos;
 
@@ -91,6 +93,9 @@ class Fakes {
       } },
       writer: { draft: async (i) => {
         this.writerCalls.push(i);
+        const hook = this.duringDraft;
+        this.duringDraft = null;
+        if (hook) await hook();
         if (this.writerFails > 0) { this.writerFails--; throw new Error('writer down'); }
         return { v: 1, text: `Hi ${i.recipient?.name ?? 'there'}, ${i.spec.plain_draft}` };
       } },
@@ -348,6 +353,96 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     await outboxTick(deps);
     expect(await caseOf(said.threadKey)).toMatchObject({ state: 'done', revision: 1 });
     expect((await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM sim_outbox WHERE thread_key = ${said.threadKey}`)[0]?.n).toBe(1);
+  });
+
+  it('S-stale at birth: a newer message stored while the case drafts kills the reply before it runs (D-259)', async () => {
+    const text = 'Can we add jitter to the retry backoff by tomorrow?';
+    const follow = 'Also, keep the cap at 30 s please.';
+    fakes.script = (e) => (e.text === text ? request(text, 'by tomorrow') : fyi());
+    const said = await say('alex', 'runtime', text);
+    fakes.duringDraft = async () => {
+      now = new Date(T0.getTime() + 60_000);
+      const s2 = await say('alex', 'runtime', follow, { thread: said.id });
+      await normalizeStage(deps, s2.deliveries[0]!); // stored now: no proposal exists yet for it to invalidate
+    };
+    await drain();
+    const c = await caseOf(said.threadKey);
+    const ps = await db.sql<{ id: string; status: string }[]>`SELECT id, status FROM proposals WHERE case_id = ${c!.id} ORDER BY created_at`;
+    expect(ps.map((p) => p.status)).toEqual(['invalidated', 'approved']);
+    const ex = await db.sql<{ status: string; error: string }[]>`
+      SELECT x.status, x.error FROM executions x JOIN actions a ON a.id = x.action_id WHERE a.proposal_id = ${ps[0]!.id}`;
+    expect(ex.length).toBeGreaterThan(0);
+    expect(ex.every((x) => x.status === 'failed' && x.error === 'invalidated:newer_inbound')).toBe(true);
+    // the CoS rechecked with the newer message, and only that reply goes out
+    expect(fakes.cosCalls).toHaveLength(2);
+    expect(fakes.cosCalls[0]?.thread.map((m) => m.text)).not.toContain(follow);
+    expect(fakes.cosCalls[1]).toMatchObject({ revision: 1, recheck: { previousProposal: ps[0]!.id, reason: 'invalidated' } });
+    expect(fakes.cosCalls[1]?.thread.map((m) => m.text)).toContain(follow);
+    await outboxTick(deps);
+    const [p2text] = await db.sql<{ text: string }[]>`SELECT params->>'text' AS text FROM actions WHERE proposal_id = ${ps[1]!.id} AND seq = 0`;
+    expect(await db.sql`SELECT text FROM sim_outbox WHERE thread_key = ${said.threadKey}`).toEqual([{ text: p2text!.text }]);
+    expect(await caseOf(said.threadKey)).toMatchObject({ state: 'done', revision: 1 });
+    expect((await doneNotes()).filter((n) => ps.some((p) => p.id === n.proposalId)).map((n) => n.proposalId)).toEqual([ps[1]!.id]);
+  });
+
+  it('a halt between members stops the rest; the owner still hears what went out (G4, D-259)', async () => {
+    const text = 'Can you confirm the backoff defaults by tomorrow?';
+    fakes.script = (e) => (e.text === text ? request(text, 'by tomorrow', 'admin') : fyi());
+    const said = await say('alex', 'runtime', text);
+    await drain();
+    const c = await caseOf(said.threadKey);
+    const p = await liveProposal(c!.id);
+    const [seq0] = await db.sql<{ id: string }[]>`SELECT id FROM actions WHERE proposal_id = ${p!.id} AND seq = 0`;
+    // the reply goes out, then a halt lands before the commitment runs
+    expect(await runOutbox(db.sql, gate, 1)).toEqual([expect.objectContaining({ actionId: seq0!.id, status: 'succeeded' })]);
+    try {
+      expect((await setHalt(db.sql, { actor: 'owner:cli' })).revoked).toContain(p!.id);
+      await outboxTick(deps);
+    } finally {
+      await clearHalt(db.sql, { actor: 'owner:cli' });
+    }
+    await outboxTick(deps);
+    expect((await caseOf(said.threadKey))?.state).toBe('failed');
+    const notes = (await doneNotes()).filter((n) => n.proposalId === p!.id);
+    expect(notes).toEqual([{ proposalId: p!.id, tier: 'decide', body: expect.objectContaining({
+      what: expect.stringMatching(/^Replied to Alex in #runtime: "/), why: expect.stringMatching(/^Not done: Recorded the commitment/),
+      recommend: 'Stopped by the halt; the rest will not run on its own.' }) }]);
+    await outboxTick(deps);
+    expect((await doneNotes()).filter((n) => n.proposalId === p!.id)).toHaveLength(1);
+  });
+
+  it('a halt never parks a drafting case whose reply already ran; a paused one that ran is not restarted (D-259)', async () => {
+    const text = 'Can you review the scheduler RFC by tomorrow?';
+    fakes.script = (e) => (e.text === text ? request(text, 'by tomorrow', 'admin') : fyi());
+    const said = await say('alex', 'runtime', text);
+    await drain();
+    const c = await caseOf(said.threadKey);
+    const p = await liveProposal(c!.id);
+    // the window between propose committing and the case's move to `proposed` (a crash at orch.propose.after_gate_propose)
+    expect(await transitionCase(db.sql, c!.id, ['proposed'], 'drafting', 'test', { revision: 0 })).toBe(true);
+    await outboxTick(deps); // the reply runs; syncCases leaves a drafting case alone
+    const sent = async () => (await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM sim_outbox WHERE thread_key = ${said.threadKey}`)[0]?.n;
+    expect(await sent()).toBe(1);
+    // a paused case whose latest proposal ran is not restarted: the CoS would decide again as if nothing went out
+    expect(await transitionCase(db.sql, c!.id, ['drafting'], 'paused', 'test', { revision: 0 })).toBe(true);
+    expect(await restartCase(deps, c!.id, 'owner:cli')).toEqual({ ok: false, reason: 'already_acted' });
+    expect(await transitionCase(db.sql, c!.id, ['paused'], 'drafting', 'test', { revision: 0 })).toBe(true);
+    try {
+      await setHalt(db.sql, { actor: 'owner:cli' });
+      await outboxTick(deps);
+      expect(await caseOf(said.threadKey)).toMatchObject({ state: 'drafting', revision: 0 });
+    } finally {
+      await clearHalt(db.sql, { actor: 'owner:cli' });
+    }
+    // its propose job re-runs after the resume, finds the proposal that ran, and the case follows it to done
+    await enqueue(db.sql, 'propose', { case_id: c!.id, revision: 0, writer_fallback: false });
+    await drain();
+    await outboxTick(deps);
+    expect(await caseOf(said.threadKey)).toMatchObject({ state: 'done', revision: 0 });
+    expect(await db.sql`SELECT 1 FROM proposals WHERE case_id = ${c!.id}`).toHaveLength(1);
+    expect((await liveProposal(c!.id))?.id).toBe(p!.id);
+    expect(await sent()).toBe(1);
+    expect(fakes.cosCalls).toHaveLength(1);
   });
 
   it('a halt revokes an asked, approved card the same way (R6, D-136)', async () => {

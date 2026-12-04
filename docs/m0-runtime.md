@@ -77,7 +77,9 @@ As built (D-143 to -5): case jobs carry the revision they were made for (`consul
 {case_id, revision}`, `propose {case_id, revision, writer_fallback}`), and a job for an older revision is a no-op.
 Q-read runs only for `pipelineDomains` (default `synthetic`) and events under 72 h old. After every outbox pass,
 sweep and invalidation, `syncCases` moves each case after its latest card; a card that died before anything ran
-(S-stale, an expired approval) sends the case back to `drafting` at the next revision. `sbrain orch` alone runs only
+(S-stale, an expired approval) sends the case back to `drafting` at the next revision. So does a reply decided on
+an older thread: the CoS run records the thread it saw, and the gate invalidates the proposal at birth when a newer
+inbound message it never saw is already on the thread (D-259). `sbrain orch` alone runs only
 `normalize` and `route` plus the timers; `serve` passes the real steps to `startOrch(deps)`.
 
 ## Orch interfaces (`src/orch/ports.ts`; implemented by the other modules)

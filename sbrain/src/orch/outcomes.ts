@@ -1,9 +1,11 @@
 // What the owner is told about actions that ran without them (ROADMAP §16 step 2, plan G4; INTERFACE §11 v2
 // "Notifications report what was done"; D-258). Deterministic, no model; every outbox pass.
 //
-//   done notifications   an auto-executed case proposal (D-241) whose members have all finished gets one `done`
-//                        notification: what went out (or did not, and why). Written once per proposal (the
-//                        notifications_one_per_proposal index), so a crash or a re-run never tells the owner twice.
+//   done notifications   an auto-executed case proposal (D-241) whose members have all finished or died, and at
+//                        least one ran, gets one `done` notification: what went out, then what did not and why
+//                        (also when a halt or a newer message stopped the bundle after its reply went out, D-259).
+//                        Written once per proposal (the notifications_one_per_proposal index), so a crash or a
+//                        re-run never tells the owner twice.
 //   caseless asks        a proposal an agent submitted outside a case with `ask: true` (`action_submit`) is a pending
 //                        card nobody else would deliver: it goes to the owner through the notifier like a case's card.
 
@@ -34,25 +36,46 @@ function said(m: Member, to: string | null): string {
   return `Ran ${m.type}`;
 }
 
-/** The plain body of a `done` notification: what happened, why, and what is left for the owner. */
+/** Why a member did not run, as the owner would say it. */
+function whyNot(m: Member): string {
+  const e = m.error ?? m.status;
+  if (e === 'cancelled:halted') return 'Stopped by the halt';
+  if (e.endsWith(':newer_inbound')) return 'Stopped: a newer message came in';
+  if (e === 'reconcile:not_sent' || e === 'not_sent') return 'It did not go out';
+  return `Reason: ${e}`;
+}
+
+/**
+ * The plain body of a `done` notification: what went out first, then what did not and why. "Nothing went out" only
+ * when no member succeeded: a partial bundle (a later member failed, or a halt or a newer message stopped it after
+ * the reply went out) says the reply went out, so the owner never answers by hand a second time (D-259).
+ */
 export function doneBody(p: { what: string; sender: string | null }, members: readonly Member[])
   : { what: string; why: string; recommend?: string } {
   const lead = members[0];
   if (!lead) return { what: clip(`Done: ${p.what}`), why: clip(p.what) };
+  const ok = members.filter((m) => m.status === 'succeeded');
   const unknown = members.find((m) => m.status === 'unknown');
-  const failed = members.find((m) => m.status === 'failed' && m.error !== 'bundle_aborted');
-  if (members.every((m) => m.status === 'succeeded')) {
-    const rest = members.slice(1).map((m) => said(m, p.sender));
+  const notDone = members.filter((m) => m.status !== 'succeeded' && m.status !== 'unknown');
+  const bad = notDone.find((m) => m.error !== 'bundle_aborted') ?? notDone[0];
+  const wentOut = ok.map((m) => said(m, p.sender)).join('; ');
+  if (!unknown && !bad) {
+    const rest = ok.slice(1).map((m) => said(m, p.sender));
     return { what: clip(said(lead, p.sender)), why: clip(p.what), ...(rest.length > 0 ? { recommend: clip(rest.join('; ')) } : {}) };
   }
   if (unknown) {
     return { what: clip(`Not sure it went out: ${said(unknown, p.sender)}`),
       why: 'The send failed ambiguously; it is being checked, never re-sent blindly.',
-      recommend: 'Check the thread before replying yourself.' };
+      recommend: ok.length > 0 ? clip(`Check the thread; went out: ${wentOut}`) : 'Check the thread before replying yourself.' };
   }
-  const bad = failed ?? lead;
-  const notSent = bad.error === 'reconcile:not_sent';
-  return { what: clip(`Not sent: ${said(bad, p.sender)}`), why: clip(`Reason: ${bad.error ?? bad.status}`),
+  const miss = bad ?? lead;
+  if (ok.length > 0) {
+    // Partly done: what went out leads, then what did not and why. Nothing re-runs on its own.
+    return { what: clip(wentOut), why: clip(`Not done: ${notDone.map((m) => said(m, p.sender)).join('; ')}`),
+      recommend: clip(`${whyNot(miss)}; the rest will not run on its own.`) };
+  }
+  const notSent = miss.error === 'reconcile:not_sent';
+  return { what: clip(`Not sent: ${said(miss, p.sender)}`), why: clip(`Reason: ${miss.error ?? miss.status}`),
     recommend: notSent ? 'Nothing went out; the CoS decides whether to try again.' : 'Nothing went out.' };
 }
 
@@ -66,9 +89,11 @@ export async function outcomeTick(deps: OrchDeps, limit = 20): Promise<number> {
   const done = await sql<{ id: string; what: string; sender: string | null }[]>`
     SELECT p.id, p.what, s.name AS sender
     FROM proposals p JOIN cases c ON c.id = p.case_id LEFT JOIN entities s ON s.id = c.sender_id
-    WHERE p.status = 'approved' AND p.created_at > ${since(7)}
+    WHERE p.status IN ('approved', 'invalidated') AND p.created_at > ${since(7)}
       AND EXISTS (SELECT 1 FROM actions a JOIN executions x ON x.action_id = a.id
                   WHERE a.proposal_id = p.id AND x.authorization_kind = 'auto')
+      -- an invalidated bundle counts once a member ran (a halt or a newer message stopped the rest, D-259)
+      AND EXISTS (SELECT 1 FROM actions a WHERE a.proposal_id = p.id AND a.status IN ('succeeded', 'failed', 'unknown'))
       AND NOT EXISTS (SELECT 1 FROM actions a WHERE a.proposal_id = p.id AND a.status IN ('approved', 'executing'))
       AND NOT EXISTS (SELECT 1 FROM notifications nn WHERE nn.proposal_id = p.id AND nn.kind = 'done')
     ORDER BY p.created_at, p.id LIMIT ${limit}`;

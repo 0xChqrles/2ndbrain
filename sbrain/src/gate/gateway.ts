@@ -19,7 +19,9 @@
 //     is `unknown`, never retried blindly: only `reconcile` (a provider lookup by idem_key) may turn it into
 //     `succeeded` or `failed`;
 //   • a newer inbound message on the thread, a superseding proposal, a revocation or an expiry kills every member
-//     of the bundle that has not started; a dead member keeps every other unstarted member from running (D-81).
+//     of the bundle that has not started; a dead member keeps every other unstarted member from running (D-81); a
+//     case reply decided on an older thread (a newer inbound message the CoS never saw) is invalidated at birth (D-259);
+//   • propose and approve hold a share lock on the halt flag: a halt waits for them, then cancels what they queued.
 
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -80,6 +82,35 @@ export async function isHalted(tx: Tx, deps: GateDeps): Promise<boolean> {
   } catch {
     return true;
   }
+}
+
+/**
+ * Takes a share lock on the halt flag row for the rest of the transaction (G6, D-259). A halt's upsert of the flag
+ * waits for every proposal or approval that read the flag as clear, so its `cancelUnstarted`, which runs after the
+ * upsert, sees their rows: nothing queued before a halt survives it. Taken before any proposal lock (lock order:
+ * halt flag → thread → proposal → execution → approval).
+ */
+async function lockHaltFlag(tx: Tx): Promise<void> {
+  await tx`SELECT 1 FROM system_flags WHERE key = 'halt' FOR SHARE`;
+}
+
+/**
+ * Serializes, per thread, the storing of a new inbound message (invalidateByInboundTx) with the making of a case
+ * proposal on that thread (propose's staleness check): whichever commits second sees the other, so a reply drafted
+ * before a newer message never escapes both checks (S-stale, D-259).
+ */
+async function lockThread(tx: Tx, threadKey: string): Promise<void> {
+  await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`thread:${threadKey}`}, 0))`;
+}
+
+/**
+ * The owner's `ask_actions` setting (D-258, D-259): the action types (or `*`) whose proposals wait for a card, whoever
+ * made them (a case reply or `action_submit`). The one `ask` the owner can set until owner rules exist (D-247).
+ */
+export async function ownerAskTypes(db: Db): Promise<Set<string>> {
+  const [r] = await db<{ value: JsonValue }[]>`SELECT value FROM owner_settings WHERE key = 'ask_actions'`;
+  const v = r?.value;
+  return new Set(Array.isArray(v) ? v.filter((t): t is string => typeof t === 'string') : []);
 }
 
 // ─────────────────────────────── sessions ───────────────────────────────
@@ -198,6 +229,13 @@ export interface ProposeInput {
    * keyed on its case revision instead.
    */
   idem?: string | null;
+  /**
+   * What the case reply was decided on (S-stale, D-259): the thread events the CoS saw, and, when its thread window was
+   * full, the oldest message's time (older events were out of view on purpose). A newer inbound message on the thread
+   * that is not among them makes the proposal stale at birth: it is stored and at once invalidated (`newer_inbound`),
+   * so nothing runs and orch rechecks the case, as when the message lands after the proposal.
+   */
+  seen?: { eventIds: readonly string[]; since: string | null } | null;
 }
 
 export interface ProposeContent {
@@ -233,10 +271,13 @@ export async function propose(sql: Sql, deps: GateDeps, input: ProposeInput): Pr
   }
   const idem = input.idem ?? null;
   if (idem !== null && (idem.length < 1 || idem.length > 200)) return { ok: false, reason: 'idem', denied: [] };
-  const ask = input.ask === true;
   return sql.begin(async (tx): Promise<ProposeResult> => {
+    await lockHaltFlag(tx);
     const session = await loadSession(tx, input.sessionId);
     if (!session) return { ok: false, reason: 'session_invalid', denied: [] };
+    // The caller's ask, or the owner's `ask_actions` naming one of the bundle's types (D-258, D-259).
+    const askFor = input.ask === true ? null : await ownerAskTypes(tx);
+    const ask = askFor === null || input.actions.some((a) => askFor.has('*') || askFor.has(a.type));
     const halted = await isHalted(tx, deps);
     const ctx = { now, halted, phase: 'propose' as const, domain: session.domain };
     const evaluated = input.actions.map((a) => evaluate(deps.registry, evalSession(session), a, ctx));
@@ -273,6 +314,8 @@ export async function propose(sql: Sql, deps: GateDeps, input: ProposeInput): Pr
         SELECT revision, respond_by, thread_key FROM cases WHERE id = ${input.caseId}`;
       if (!caseRow) return { ok: false, reason: 'unknown_case', denied: [] };
     }
+    const stale = caseRow !== undefined && input.caseId !== null && input.seen
+      ? await newerUnseen(tx, input.caseId, caseRow.thread_key, input.seen, now) : false;
 
     // Supersession (§9.5 Edit): the target must be a pending card of the same case. It is marked superseded
     // before the insert, so the new card can take its dedup slot; its card can never be approved again.
@@ -375,9 +418,34 @@ export async function propose(sql: Sql, deps: GateDeps, input: ProposeInput): Pr
     crashPoint('gate.propose.after_bind_claims'); // inside the propose transaction: no proposal, no bound claim survives
     await audit(tx, { actor: 'gate', event: 'proposal.create', sessionId: session.id, ref: proposalId,
       payload: { bundle_hash: bundle.toString('hex'), actions: members.length, decision, mode: ask ? 'ask' : 'auto' } });
+    if (stale) {
+      // Decided on an older thread (S-stale): dead before anything could run; orch's syncCases rechecks the case.
+      await killProposal(tx, proposalId, 'invalidated', 'newer_inbound', { at: 'propose' });
+      return { ok: true, proposalId, deduped: false, decision, cardText, status: 'invalidated',
+        actionIds: insertedMembers.map((m) => m.actionId) };
+    }
     return { ok: true, proposalId, deduped: false, decision, cardText, status,
       actionIds: insertedMembers.map((m) => m.actionId) };
   });
+}
+
+/**
+ * Whether the thread holds an inbound message newer than the one the case answers that the proposer did not see
+ * (`seen`, D-259). The same rule as invalidateByInboundTx, at birth; the same messages threadMessages shows (text, not
+ * erased), so a recheck that sees them all is never stale again. Takes the thread lock first.
+ */
+async function newerUnseen(tx: Tx, caseId: string, threadKey: string, seen: NonNullable<ProposeInput['seen']>, now: Date)
+  : Promise<boolean> {
+  await lockThread(tx, threadKey);
+  const [newer] = await tx<{ id: string }[]>`
+    SELECT e.id FROM events e
+    WHERE e.thread_key = ${threadKey} AND e.direction = 'in' AND e.text IS NOT NULL AND e.erased_at IS NULL
+      AND e.occurred_at > coalesce((SELECT s.occurred_at FROM cases c JOIN events s ON s.id = c.source_event
+                                    WHERE c.id = ${caseId}), ${now}::timestamptz)
+      AND (${seen.since}::timestamptz IS NULL OR e.occurred_at > ${seen.since}::timestamptz)
+      AND NOT (e.id = ANY(${[...seen.eventIds]}::uuid[]))
+    LIMIT 1`;
+  return newer !== undefined;
 }
 
 /** The answer to a re-run that found its proposal already made: the first one, as it stands now. */
@@ -396,7 +464,9 @@ function containmentCheck(deps: GateDeps, input: ProposeInput): { seq: number; r
   const c = input.content ?? null;
   if (c === null) {
     const first = sends[0];
-    return deps.containment === 'require' && first ? { seq: first.seq, reason: 'containment:no_content_spec' } : null;
+    // `require` is about Writer drafts (a case reply): a caseless `action_submit` has no draft to check (D-259).
+    return deps.containment === 'require' && input.caseId !== null && first
+      ? { seq: first.seq, reason: 'containment:no_content_spec' } : null;
   }
   for (const { seq, a } of sends) {
     const text = (a.params as { text?: unknown } | null)?.text;
@@ -494,6 +564,7 @@ export async function approve(sql: Sql, deps: GateDeps, input: ApproveInput): Pr
   const now = clock(deps);
   if (!/^[0-9a-f]{8,64}$/.test(input.renderedHash)) return { ok: false, reason: 'bad_hash' };
   const result = await sql.begin(async (tx): Promise<ApproveResult> => {
+    await lockHaltFlag(tx); // before the proposal lock: a halt waits for this approval, then cancels what it queued
     const [p] = await tx<ProposalRow[]>`SELECT * FROM proposals WHERE id = ${input.proposalId} FOR UPDATE`;
     if (!p) return { ok: false, reason: 'not_found' };
     if (p.status === 'superseded') {
@@ -632,6 +703,7 @@ export async function invalidateByInbound(sql: Sql, input: { threadKey: string; 
  * stage atomically, so a crash can't store the message without killing the cards it makes stale (#17).
  */
 export async function invalidateByInboundTx(tx: Tx, input: { threadKey: string; occurredAt: Date }): Promise<string[]> {
+  await lockThread(tx, input.threadKey); // a propose on this thread commits first and is seen, or sees this message
   const rows = await tx<{ id: string }[]>`
     SELECT p.id FROM proposals p
       LEFT JOIN cases c ON c.id = p.case_id

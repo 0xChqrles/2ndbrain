@@ -19,7 +19,7 @@ import type { Sql } from '../core/db.js';
 import type { Logger } from '../core/log.js';
 import { ConsultReplyInput } from '../core/protocol.js';
 import { submitConsultReply } from './consult.js';
-import { isHalted, propose, sessionByToken, type GateDeps } from './gateway.js';
+import { isHalted, ownerAskTypes, propose, sessionByToken, type GateDeps } from './gateway.js';
 import { ClaimDraft } from '../core/protocol.js';
 import { proposeClaim } from './claims.js';
 import { memoryGet, memoryGetClaim, memorySearch, MEMORY_SEARCH_MAX } from './memory.js';
@@ -312,10 +312,14 @@ export function createMcpServer(deps: McpDeps): Server {
         outcome(false, 'invalid_arguments');
         return rpcResult(id, toolText({ ok: false, error: 'invalid_arguments' }, true));
       }
+      // The owner's `ask_actions` applies here too (D-259): the gate asks for a listed type whatever the agent passed;
+      // read here only for the card's recommend line.
+      const asks = await ownerAskTypes(deps.sql);
+      const willAsk = a.data.ask === true || asks.has('*') || asks.has(a.data.type);
       const r = await propose(deps.sql, deps.gate, { sessionId: session.id, caseId: null, actions: [{ type: a.data.type, params: a.data.params }],
         what: a.data.what ?? `${session.agentId}: ${a.data.type}`.slice(0, 200),
         why: a.data.why ?? `Submitted by ${session.agentId} through action_submit`.slice(0, 200),
-        recommend: a.data.ask === true ? 'Approve to run it' : 'Ran without approval (D-241)',
+        recommend: willAsk ? 'Approve to run it' : 'Ran without approval (D-241)',
         idem: a.data.idem ?? null, ask: a.data.ask === true });
       if (!r.ok) {
         // halt → schema → availability (§9.5): the agent learns why, and nothing was queued.

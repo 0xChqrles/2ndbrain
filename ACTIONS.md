@@ -34,7 +34,9 @@ type ActionSpec<P> = {
 *As built (step 2, migration 0015, D-258):* `action_submit(type, params, idem?, what?, why?, ask?)` checks halt, then
 the schema and availability, and queues the action in the outbox at once (`authorization_kind = 'auto'`); with
 `ask: true` it makes a pending card instead. The registered types today are `chat.send`, `commitment.record` and
-`github.issue.create`. A case reply the CoS proposes follows the same default.
+`github.issue.create`. A case reply the CoS proposes follows the same default. *Amended by D-259:* the owner's
+`ask_actions` applies to `action_submit` too, and serve's Writer containment (`require`) applies only to case replies, so
+a caseless `chat.send` has no ContentSpec to bring and is never refused `containment:no_content_spec`.
 
 There are no risk tiers and no "never registered" actions: money-moving actions are ordinary actions (C-21 is
 withdrawn, D-239). An agent that finds no registered action for an effect may still perform it directly with its
@@ -126,7 +128,9 @@ Evaluation order for every action: **halt → schema → owner rules → execute
 *As built (D-258):* until `owner_rules` exists, two things produce an `ask`: an agent passing `ask: true` to
 `action_submit`, and the owner setting `ask_actions` (`sbrain settings set ask_actions '["chat.send"]'`, or `["*"]`).
 The setting makes a case reply whose bundle has a listed type wait for a card. It is empty by default. A caseless asked
-proposal reaches the owner as a card through the notifier, like a case's card.
+proposal reaches the owner as a card through the notifier, like a case's card. *Amended by D-259:* the gate applies the
+setting in `propose`, so it covers every proposal, a case reply or an agent's `action_submit`, as the evaluation order
+above says.
 
 ### 9.6 Executors, idempotency and at-most-once — D-23
 
@@ -165,6 +169,16 @@ As built (M0, M4, D-136, D-196, D-198, D-209, D-216, D-219), unchanged in substa
   Its queued members become `cancelled` (execution error `cancelled:halted`), its approval, if any, is revoked, and orch
   parks its case `halted`, which becomes `paused` at the resume. Nothing queued before a halt runs after it unless the
   owner restarts the case. The halt report counts these bundles ("approved actions stopped").
+- *As built (D-259):* `propose` and `approve` hold a share lock on the halt flag row, so a halt that lands while one is
+  in flight waits for it and then cancels what it queued. A drafting case whose proposal for its revision already
+  exists is not parked (its propose job finds that proposal after the resume), and the owner cannot restart a paused
+  case whose latest proposal has a member that ran or may have (`already_acted`): a new revision would decide, and key,
+  the reply again. A bundle a halt or a newer message stopped after its reply went out ends the case `failed`, and the
+  owner's `done` notification says what went out, then what did not and why.
+- *As built (D-259):* a case reply is also checked against the thread at birth. The CoS run records the thread events it
+  saw; when the thread already holds a newer inbound message the CoS never saw, the gate stores the proposal and
+  invalidates it at once (`newer_inbound`), nothing runs, and the case goes back to the CoS. A per-thread lock shared
+  with the invalidation on ingest means the message is caught by one check or the other.
 - **Automatic pause of event-triggered work** on a spend burn above 3× the trailing hourly p95 (cost, not security).
 
 With root agents and a payment card, halt is the main remaining control, so its drill stays in the weekly selftest.

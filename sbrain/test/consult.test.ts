@@ -278,6 +278,33 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
     });
 
     it('action_submit queues an action at once; ask:true waits for the owner; idem dedups; errors queue nothing (D-258)', async () => {
+      // As serve runs the gate (containment `require`): a caseless chat.send has no Writer draft to check (D-259).
+      deps.containment = 'require';
+      try {
+        await actionSubmitFlow();
+      } finally {
+        delete deps.containment;
+      }
+    });
+
+    it('the owner\'s ask_actions applies to action_submit too: a listed type waits for a card (D-259)', async () => {
+      const s = await cos();
+      await db.sql`INSERT INTO owner_settings (key, value) VALUES ('ask_actions', '["chat.send"]')
+                   ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
+      try {
+        const r = await toolCall(s.token, 'action_submit', { type: 'chat.send',
+          params: { channel: 'general', thread_key: null, text: 'Freeze starts Monday.' } });
+        expect(r.payload).toMatchObject({ ok: true, status: 'awaiting_approval', deduped: false });
+        const [p] = await db.sql<{ status: string; recommend: string }[]>`
+          SELECT status, recommend FROM proposals WHERE id = ${r.payload?.['proposal_id']}`;
+        expect(p).toEqual({ status: 'pending', recommend: 'Approve to run it' });
+        expect(await db.sql`SELECT 1 FROM executions WHERE action_id = ${r.payload?.['action_id']}`).toHaveLength(0);
+      } finally {
+        await db.sql`DELETE FROM owner_settings WHERE key = 'ask_actions'`;
+      }
+    });
+
+    async function actionSubmitFlow(): Promise<void> {
       const s = await cos();
       const send = (args: Record<string, unknown>) => toolCall(s.token, 'action_submit', args);
       const params = { channel: 'general', thread_key: null, text: 'Deploy window moved to 15:00.' };
@@ -307,7 +334,7 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
       await db.sql`UPDATE system_flags SET value = '{"level": "hard"}' WHERE key = 'halt'`;
       expect((await send({ type: 'chat.send', params: { ...params, text: 'while halted' } })).payload).toEqual({ ok: false, error: 'halted' });
       expect(await db.sql`SELECT 1 FROM actions WHERE params->>'text' = 'while halted'`).toHaveLength(0);
-    });
+    }
 
     it('halt refuses consults and replies', async () => {
       const c = await consult('Halted?');

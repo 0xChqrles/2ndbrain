@@ -8,12 +8,14 @@
 //                       awaiting_consult, drafting) is parked `halted`; after the resume, every `halted` case becomes
 //                       `paused` and the owner gets one card to restart or close each (D-198)
 //   restartCase         paused → the stage it stopped at, at a new revision with its job: the Lead consult when it never
-//                       answered, else the CoS. Completes once: jobs of the old revision are no-ops
+//                       answered, else the CoS. Completes once: jobs of the old revision are no-ops. Refused
+//                       (`already_acted`) when the case's latest proposal has a member that ran or may have (D-259)
 //   closeCase           paused → closed_silent
 //   setAgentStatus      `sbrain agent pause|resume` (agents is orch-owned, D-119): the gate opens no session for a
 //                       paused agent, its jobs wait (DeferJobError), and the consult rule skips a paused Lead (D-195)
 
 import type { Db, Sql } from '../core/db.js';
+import { sha256 } from '../core/hash.js';
 import { cancelCaseConsults } from '../gate/control.js';
 import { audit, isHalted } from '../gate/gateway.js';
 import { controlLevel } from '../gate/halt.js';
@@ -55,6 +57,10 @@ export async function syncControl(deps: OrchDeps): Promise<number> {
     const rows = await sql<{ id: string; state: CaseState; revision: number }[]>`
       SELECT id, state, revision FROM cases WHERE state = ANY(${[...PRE_PROPOSAL]}::text[])`;
     for (const r of rows) {
+      // A drafting case whose proposal for this revision is already made (propose committed, the move to `proposed`
+      // not yet) is not parked: its propose job re-runs after the resume, finds that proposal (dedup) and the case
+      // follows it, so a reply that already went out is never restarted as if nothing had (D-259).
+      if (r.state === 'drafting' && await proposalMade(sql, r.id, r.revision)) continue;
       if (await transitionCase(sql, r.id, [r.state], 'halted', 'orch:halt', { revision: r.revision })) moved++;
     }
     return moved;
@@ -75,6 +81,13 @@ export async function syncControl(deps: OrchDeps): Promise<number> {
   return moved;
 }
 
+/** Whether the CoS's proposal for this case revision exists and is live or ran (its dedup slot, gateway.ts). */
+async function proposalMade(sql: Db, caseId: string, revision: number): Promise<boolean> {
+  const [p] = await sql`
+    SELECT 1 FROM proposals WHERE dedup_key = ${sha256(`${caseId}|${revision}|cos`)} AND status IN ('pending', 'approved')`;
+  return p !== undefined;
+}
+
 export type CaseControlResult = { ok: true; state: CaseState; revision: number } | { ok: false; reason: string };
 
 /** Restarts a paused case where it stopped, at a new revision (its old jobs become no-ops). */
@@ -84,6 +97,14 @@ export async function restartCase(deps: Pick<OrchDeps, 'sql' | 'gate'>, caseId: 
   const c = await loadCase(od, caseId).catch(() => null);
   if (!c) return { ok: false, reason: 'not_found' };
   if (c.state !== 'paused') return { ok: false, reason: `state:${c.state}` };
+  // A latest proposal with a member that ran (or may have) is not restarted: the CoS would decide again as if nothing
+  // went out, and a new revision has new idempotency keys (D-259). The owner was told what was done; they close it.
+  const [acted] = await deps.sql`
+    SELECT 1 FROM actions a
+    WHERE a.proposal_id = (SELECT id FROM proposals WHERE case_id = ${caseId} AND status <> 'superseded'
+                           ORDER BY created_at DESC LIMIT 1)
+      AND a.status IN ('executing', 'succeeded', 'unknown')`;
+  if (acted) return { ok: false, reason: 'already_acted' };
   const d = await consultDecision(od, c);
   const target: CaseState = d.consult && c.consult_status !== 'answered' ? 'awaiting_consult' : 'drafting';
   if (target === 'awaiting_consult') await cancelCaseConsults(deps.sql, caseId, actor); // the halted Lead never answers

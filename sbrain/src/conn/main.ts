@@ -3,8 +3,8 @@
 // Implemented:
 //   `slack` (D-114, D-126). Credentials: db-url, slack-user-token (xoxp-), slack-app-token (xapp-). The connector only
 //     reads; sends are the gate's executors (gate/slack.ts, D-267), with the same user token.
-//   `telegram_user` (read-only MTProto, D-127). Credentials: db-url and the session file `sbrain telegram login`
-//     writes (SBRAIN_TELEGRAM_SESSION_FILE).
+//   `telegram_user` (MTProto on mtcute, D-127, D-269). Credentials: db-url and the session file `sbrain telegram
+//     login` writes (SBRAIN_TELEGRAM_SESSION_FILE); the client is the process's shared one (telegram/account.ts).
 // Attachments (D-128) go to SBRAIN_DATA_DIR/files/<sha256>.
 // `sbrain serve --connectors` runs `runConnector` for every active source inside its own process.
 
@@ -111,13 +111,11 @@ async function runConnectorInner(o: { sql: Sql; cfg: InstanceConfig; source: str
     return 0;
   }
   if (row.connector === 'telegram_user') {
-    const { readSessionFile } = await import('./telegram/session.js');
-    const { createTelegramClient, gramjsTelegramApi } = await import('./telegram/mtproto.js');
+    const { leaseTelegramAccount } = await import('./telegram/account.js');
     const { runTelegramConnector } = await import('./telegram/connector.js');
-    const s = await readSessionFile(cfg.telegramSessionFile);
-    const client = createTelegramClient('read', { apiId: s.api_id, apiHash: s.api_hash, session: s.session });
-    await client.connect();
-    await runTelegramConnector({ sql, sourceId: source, api: gramjsTelegramApi(client), log: o.log, signal, dataDir: cfg.dataDir });
+    const lease = await leaseTelegramAccount(cfg.telegramSessionFile);
+    // runTelegramConnector disconnects the api when it ends, which releases the lease.
+    await runTelegramConnector({ sql, sourceId: source, api: lease.api, log: o.log, signal, dataDir: cfg.dataDir });
     return 0;
   }
   o.log.error('no connector implementation', { source, connector: row.connector });

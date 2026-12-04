@@ -1,4 +1,6 @@
-// The Telegram session file (D-127): written by `sbrain telegram login`, read by the `telegram_user` connector.
+// The Telegram session file (D-127, D-269): written by `sbrain telegram login`, read by the `telegram_user` connector.
+// v1 holds a GramJS StringSession (logins before the mtcute migration; converted in memory at each start, mtproto.ts
+// `sessionOf`, and never rewritten), v2 an mtcute session string (logins since).
 // Its path is `SBRAIN_TELEGRAM_SESSION_FILE` (default `/srv/sbrain/<instance>/secrets/telegram.session`, core/config.ts).
 // The session string is full access to the owner's account; the file is created 0600 in a 0700 directory.
 
@@ -7,13 +9,17 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
 
-export const TelegramSessionFile = z.strictObject({
-  v: z.literal(1),
+const fields = {
   api_id: z.number().int().positive(),
   api_hash: z.string().regex(/^[0-9a-f]{32}$/),
   session: z.string().min(1),
   user_id: z.string().regex(/^\d+$/),
-});
+};
+
+export const TelegramSessionFile = z.discriminatedUnion('v', [
+  z.strictObject({ v: z.literal(1), ...fields }), // GramJS StringSession
+  z.strictObject({ v: z.literal(2), ...fields }), // mtcute exportSession()
+]);
 export type TelegramSessionFile = z.infer<typeof TelegramSessionFile>;
 
 export async function readSessionFile(path: string): Promise<TelegramSessionFile> {

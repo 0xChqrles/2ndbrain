@@ -15,13 +15,16 @@ _Last updated: 2026-12-04 (spec v2)_
 > the real VPS, the engine pool, email and calendar. Everything below this box is history up to v1.1 unless it says
 > otherwise.
 
-> **Step 2 progress (branch `unblock`).** Commits 1–10 of `docs/plans/step2-unblock.md` (D-249 to D-267): the v1.1
+> **Step 2 progress (branch `unblock`).** Commits 1–11 of `docs/plans/step2-unblock.md` (D-249 to D-269): the v1.1
 > controls are deleted, actions execute by default, and every real source is triaged (D-260) with a scope (D-261),
 > muted conversations and own-echo matching (D-262; an `unknown` send's echo matched by its text, D-264; the contract
 > test every send executor must pass, D-266); Telegram bots are noise (D-265); `sbrain source add|list` and
 > `sbrain route set|clear|mute|unmute|list` replace SQL for connecting and routing. Slack sends as the owner
 > (`slack.message.send|reply`, `slack.reaction.add`; a Slack case is answered in the ask's thread, D-267), tested
-> against a scripted Slack only. Owner live checks still open: reinstall the Slack app with `chat:write`, then a real
+> against a scripted Slack only. The Telegram account connector runs on mtcute (GramJS removed, the read-only guard
+> gone, the GramJS session converted in memory, the stored payload unchanged, D-269). Owner live checks still open:
+> the first mtcute start on the real session, with every GramJS client stopped first (`AUTH_KEY_DUPLICATED` risk),
+> and read parity on it (D-269) [UNVERIFIED]; reinstall the Slack app with `chat:write`, then a real
 > Slack ask answered from the owner's account, whether user-token posts keep `client_msg_id` and `metadata`
 > (D-267), and how Slack stores a post's bare URLs (D-268) [UNVERIFIED];
 > Telegram private chats and Slack group DMs triaged end to end on the real accounts [UNVERIFIED]; a bot's DM dropped

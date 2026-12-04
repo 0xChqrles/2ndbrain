@@ -1,10 +1,10 @@
-// The few Telegram calls the read-only connector makes, behind an interface (D-127; issue #54), like SlackWebApi.
-// mtproto.ts implements it over gramjs; tests implement it with fixtures. No gramjs import here.
+// The few Telegram calls the account connector makes, behind an interface (D-127, D-269; issue #54), like SlackWebApi.
+// mtproto.ts implements it over mtcute; tests implement it with fixtures. No mtcute import here.
 
 import type { AttachmentRef } from '../attachments.js';
 import type { Json, TgChat } from './shape.js';
 
-/** One message as received: its chat, the gramjs Message as JSON (shape.ts tlToJson), and its file if any. */
+/** One message as received: its chat, the TL message as JSON (shape.ts tlToJson, v1 shape), and its file if any. */
 export interface TgItem {
   chat: TgChat;
   message: Json;
@@ -31,7 +31,7 @@ export interface TelegramLiveHandlers {
   items(items: TgItem[]): void;
   /** Telegram sent an update without the message (a short form) or reported a gap: sweep. */
   gap(): void;
-  /** gramjs (re)connected: sweep what was missed while disconnected. */
+  /** The client reconnected: sweep what was missed while disconnected. */
   connected(): void;
 }
 

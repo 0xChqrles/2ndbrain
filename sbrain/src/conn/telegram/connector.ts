@@ -1,7 +1,7 @@
-// The read-only Telegram connector loop (D-127; issue #54): live updates as they arrive, and two sweeps (getDifference
-// for the common box, per-chat history for everything) at start, on every reconnect or reported gap, and every
-// 15 min. It writes raw_inbound, attachments and source_cursors only, never logs content, and cannot call anything
-// outside the read allowlist (guard.ts, enforced inside gramjs by mtproto.ts).
+// The Telegram account connector loop (D-127, D-269; issue #54): live updates as they arrive, and two sweeps
+// (getDifference for the common box, per-chat history for everything) at start, on every reconnect or reported gap,
+// and every 15 min. It writes raw_inbound, attachments and source_cursors only and never logs content. Sends are the
+// gate's (plan commit 12), not the connector's.
 
 import type { Sql } from '../../core/db.js';
 import type { Logger } from '../../core/log.js';
@@ -104,9 +104,9 @@ async function run(deps: TelegramConnectorDeps): Promise<void> {
   }
 }
 
-/** An error's class (and Telegram's error code), never its message: it can quote content. */
-function errName(err: unknown): string {
+/** An error's class (and Telegram's error code, mtcute's RpcError `text`), never its message: it can quote content. */
+export function errName(err: unknown): string {
   if (!(err instanceof Error)) return 'error';
-  const code = (err as { errorMessage?: unknown }).errorMessage;
+  const code = (err as { text?: unknown }).text;
   return typeof code === 'string' && /^[A-Z0-9_]+$/.test(code) ? `${err.name}:${code}` : err.name;
 }

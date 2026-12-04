@@ -25,9 +25,10 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             stages, jobs, case transitions, sessions, runs, ledger, consults, proposals with their
                             policy traces, notifications, approvals, executions, commitments, audit rows; then totals.
                             Read-only. --full: untruncated text (default 120 characters); --json: machine-readable
-           telegram login   log in to your Telegram account once, for a telegram_user source (D-127). Reads
-                            TELEGRAM_API_ID / TELEGRAM_API_HASH (my.telegram.org), asks for the phone, the code and
-                            the 2FA password, and writes SBRAIN_TELEGRAM_SESSION_FILE (mode 0600)
+           telegram login   log in to your Telegram account once, for a telegram_user source (D-127, D-269: mtcute).
+                            Reads TELEGRAM_API_ID / TELEGRAM_API_HASH (my.telegram.org), asks for the phone, the code
+                            and the 2FA password, and writes SBRAIN_TELEGRAM_SESSION_FILE (mode 0600). A session file
+                            from the GramJS login keeps working (converted at each start); no new login is needed
            halt [reason]    stop everything now (SECURITY §9.8): writes the halt sentinel (SBRAIN_HALT_SENTINEL,
                             default /run/sbrain/halt/HALT) first, then the DB flag; exit 1 only if the sentinel failed
            resume --confirm [reason]   clear the DB flag, then the sentinel (CLI only); cases the halt parked come

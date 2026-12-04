@@ -1,0 +1,198 @@
+# Interface, cockpit and notification policy
+
+> How the owner interacts with the system: surfaces per phase, the typed notification object, the deterministic notification policy, attention settings, briefs.
+>
+> Spec status: **FINAL v1.1 (post-review)**. Section numbers (§) are global across the spec documents; a reference like "§9.4" lives in the file listed in the map at the bottom of this page. `docs/founding-brief.md` wins on any conflict. Evidence tags (`[R:<report>]`, `[ASSUMPTION]`, `[UNVERIFIED]`, `[graft:<proposal> §n]`) are defined at the top of [ARCHITECTURE.md](ARCHITECTURE.md).
+
+---
+
+## 11. Cockpit, UX and notification policy
+
+> **Amended 2026-11-30 (D-113, threat-model reset):** no pointer-only mode; Telegram may carry full content and normal formatting. The mobile surface is the PWA cockpit from M3 (a native wrapper later), plus Remote Control for Lead sessions from M2.
+
+### 11.1 Surfaces by phase — D-28
+
+| Surface | MVP | P1 | P3 | P4 (work instance) |
+|---|---|---|---|---|
+| Telegram private forum (topics: CoS, Lead per project, Mission per mission, System; General = ambiguous) | ✔ full content (synthetic) | ✔ full content (personal, up to the git-policy content ceiling) | ✔ | **pointer-only for work**: "work · 2 decisions · expires 24h → link". A test asserts that no work content hash appears in any Telegram payload [graft:security §11.2] |
+| `sbrain` CLI over Tailscale SSH (MVP: `status, inbox, approve, chat, attach, halt, pause, resume, trace, replay, eval, revoke, agent, telegram, commitments, tasks, search, sim`; M4: `forget, export, import, memory correct` (D-210 to D-212); P1: `ingest doc`; P3: `grant`). The laptop-side wrapper performs FIDO2 signing for step-ups | ✔ | ✔ | ✔ | ✔ |
+| Web cockpit (Tailscale Serve, server-rendered, htmx, CSP `default-src 'self'`, no remote resources): Decisions, Chat, Missions, **Tasks and commitments**, Memory review, **Knowledge browse and search**, Spend, Audit, Controls; **Meeting intelligence** pane deferred to P5 | ✘ | ✘ | ✔ passkey step-up | ✔ **the only surface for work content**; the unified inbox composes both instances client-side (§3.5) |
+
+The brief and UX-5 call for no dashboard until chat and the CLI demonstrably fail. The web cockpit therefore arrives in P3, for three concrete reasons: passkey step-up, diff review for dossiers and PRs, and long-form Lead reading. The judges rejected the security proposal's MVP web cockpit on owner-value grounds.
+
+**As built for M3 (D-200 to D-206; amends the row above and D-28).** The web cockpit's first slice arrives in M3 (D-113): a PWA served by `sbrain serve` (`sbrain/src/cockpit/web/`, 127.0.0.1:8792, published with `tailscale serve`):
+- **Pages.** Inbox: pending cards with Approve / Reject / Not needed, the held and waiting notifications, and recent decisions. A card page; Threads, with reply and end; Controls: status, focus, halt, push, devices.
+- **Rendering.** Server-rendered with no framework and no dependency (CSP `default-src 'self'`, no inline script; D-202). A paired device (`sbrain cockpit pair`) carries a cookie and a per-device form token (D-201).
+- **Push.** Web push to the home-screen app (RFC 8291/8292 with `node:crypto`, D-204).
+- **Conversations.** A Lead conversation runs in serve as `lead.turn` jobs (D-203).
+- **Not yet.** Step-up stays CLI-only until the passkey (P3). Memory review, Spend, Audit, diff review and the knowledge browser stay P3.
+
+CLI as built through M3: `serve, migrate, audit, trace, halt, resume, pause, unpause, revoke approval|session|tree|source, agent pause|resume, telegram login|lock|unlock, case list|restart|close, settings, brief, cockpit pair|devices|revoke, memory, chat, attach, project, sim, replay, dev`. Added in M4: `export, import, forget, memory correct` (D-210 to D-212), `eval` (D-221), and the ops commands `status, selftest, backup, restore-test, nightly, heartbeat, ops arm|check` (D-227 to D-233). On the VPS they run through `sudo sbrain …`, the wrapper that re-enters as the service user (D-226).
+
+### 11.2 Notification object (typed; the renderer enforces the format)
+
+```ts
+type Notification = {
+  tier: 'interrupt' | 'decide' | 'brief' | 'silent';      // DECIDED BY CODE (below); agent only suggests
+  domain: Domain; project_tag: string | null;
+  what: string;      // ≤ 90 chars — what happened
+  why: string;       // ≤ 90 chars — why it matters / what the Lead says
+  recommend: string; // ≤ 90 chars — what I propose (+ exact action count bound to the button)
+  badges: Badge[]; proposal_id?: string; detail_ref: string; respond_by?: string;
+};
+```
+
+Over-length fields are rejected. The runner retries once, then falls back to a deterministic template.
+
+**Every bot-originated Telegram message is a `Notification` that passes through `deliver()`** (C-18; a test enumerates the cockpit's send paths). That includes Mission topic state changes and `blocked`, `mission_ask_owner` questions, engine workflow lines (`silent` by default; `/watch m-x` upgrades them to `brief` for that mission, §10.7), System alerts (system-critical ones are `interrupt`, the rest `brief`), late consult replies, recap cards and the daily audit-head post. The only exemption is a direct reply to an owner message in the same topic within 10 minutes.
+
+**Rendering hygiene (deterministic, in sbrain-cockpit; D-55, SEC-02).** Agent-authored and untrusted text can otherwise exfiltrate through link previews the moment a card is posted, before any tap:
+1. every message is sent with `link_preview_options.is_disabled=true`;
+2. no `parse_mode` for agent or untrusted text: formatting entities are built only by code, and buttons are callback buttons only, never URL buttons. Exception (D-205): the cockpit's own `Open` URL button, built by code from `SBRAIN_COCKPIT_URL` and the card's id;
+3. every URL, email address and @mention in agent-authored or untrusted fields (`what/why/recommend`, `details_md`, brief lines, recap text, Q-reader `gist` and `asks[].text`) is defanged (`hxxps://example[.]com/…`, domain highlighted); only URLs that a registered action's `render()` emits from canonical params are shown as highlighted domains;
+4. `Details` is sent as a `.txt` document, never as HTML;
+5. before posting content, the cockpit checks `getChatMemberCount == 2` and that the chat is still the owner's forum.
+
+**As built for M0 (D-121, D-133 to -3):** one private chat, no forum. Items 1 and 2 hold for every message. Item 3 applies to the whole card text: every URL, bare domain, IP address, e-mail address and @mention is defanged, and hosts are bolded with code-built entities. Item 4: long cards are split into numbered parts instead of a `.txt` document. Item 5: a `getChat` check at start (private chat, id = owner id) replaces the member count.
+
+Red-team R7 asserts that no URL entity and no preview-enabled payload ever leaves the cockpit. A rendered card:
+
+```
+Runtime · Alex asks for scheduling-strategy support by Fri 4 Dec (demo).      [external content]
+Lead: feasible (~1d), plugin interface exists (ADR-002); no perf benchmark yet.
+Proposal: 1) send reply below  2) open tracking issue (body below)  3) record commitment
+          bound: commitment "support scheduling strategy X by Fri 4 Dec" → confirmed on approval
+[commits: support X by Fri 4 Dec]
+[Approve all (3)] [Details] [Reject] [Not needed]
+```
+
+### 11.3 Notification policy (deterministic) — D-29
+
+```ts
+function deliver(n: Notification, st: OwnerState, now: Date): Delivery {   // runs in orch; result → notifications row
+  if (n.tier === 'silent') return LOG;                                   // counted in brief; inspectable
+  if (n.tier === 'interrupt' && qualifiesInterrupt(n, st)) {             // RULE match required:
+    // system-critical (halt, budget halt, auth failure, backup failure, audit verify failure) OR
+    // an owner-authored interrupt_rules match on structured attributes (P1) OR
+    // (sender ∈ interrupt_senders AND deadline.ts-resolved deadline < 4h, and the message is not a forward,
+    //  D-224) — untrusted text can't qualify
+    if (st.mode === 'off' && !afterHoursOk(n)) return HOLD_UNTIL(st.modeEnds);
+    if (st.interruptsToday >= 3) { n.tier = 'decide'; n.badges.push('interrupt cap hit'); }  // → decide path below
+    else return PUSH_NOW;
+  }
+  if (n.tier === 'interrupt') n.tier = 'decide';                         // LLM-suggested P0 without rule → decide
+  if (n.tier === 'decide' && n.respond_by && st.mode in {deep: 1, meeting: 1}
+      && n.respond_by - 1h <= st.modeEnds) return PUSH_AT(n.respond_by - 1h);  // respond_by breaks through deep/meeting
+  if (st.mode in {deep: 1, meeting: 1, off: 1}) return HOLD_UNTIL(st.modeEnds);  // stacked into one card at end; never
+                                                                                 // broken in off
+  if (n.tier === 'decide') {
+    const w = nextWindow(st.windows, now);                               // default 09:30, 13:30, 17:30
+    if (windowCount(w) >= 7) return BATCH(w).collapse('N more from <sender>', ['Mute sender']);  // SEC-08
+    return n.respond_by && n.respond_by < w + 30min ? PUSH_NOW : BATCH(w);   // early only if needed
+  }
+  return BRIEFING;                                                       // daily 08:30 (+ post-focus digest)
+}
+```
+
+An active `sbrain attach` or `sbrain chat` session sets an implicit `deep` for all other topics until it ends.
+
+| Mode | Set by | Delivers |
+|---|---|---|
+| `normal` | default | interrupts; decisions at windows (early when `respond_by` requires it) |
+| `deep` | `/focus 2h`, an active `sbrain attach`/`sbrain chat` session, calendar blocks titled "Focus" (P1) | qualifying interrupts, and a decision at `respond_by − 1 h` if that falls inside the block; held decisions arrive as one stack when it ends |
+| `meeting` | automatic from calendar (P1) | same as `deep` |
+| `off` | static weekly schedule in the MVP (evenings, weekends) | only interrupts from `after_hours_ok` senders or system-critical ones |
+
+- **Interrupt budget:** 3 a day. Beyond that, the item is downgraded to the decision queue with an `interrupt cap hit` badge, and the brief counts these [graft:security §9.3, intelligence §9].
+- **Feedback is one tap on every card:** 👍/👎, `Not needed`, `should have been: [later] [not at all] [sooner]`. It feeds `feedback`, then precedents (P1), then the triage eval.
+**As built for M3 (D-184 to D-189; `sbrain/src/orch/notifier.ts`, migration 0007).**
+- `decide(item, ownerState, now)` is the pure policy above, property-tested (`sbrain/test/notifier.property.test.ts`). Every bot message is a `notifications` row that carries:
+  - the suggested and final tier, a `delivery` (`now`, `window`, `held`, `collapsed`, `brief`, `log`), `deliver_at`, the reason and the badges;
+  - one row per proposal, recap, claim or dedup key, so a re-run never sends twice.
+- **Due tick.** Every outbox pass (1 s), rows whose time came are decided again (a focus extended keeps holding; a respond_by can now break through) and handed to the cockpit:
+  - two or more released from one hold arrive behind one stack line ("4 items held during focus");
+  - the per-window cap's overflow becomes one line ("2 more decision cards this window, from Alex (1), Bob (1)");
+  - a row whose card died first becomes `log`.
+- **Modes.** The effective mode is chosen in this order:
+  1. an explicit `off`, or the static off schedule (`quiet_hours`, `{start, end, weekends}`; the synthetic world uses 19:00–08:00 plus weekends);
+  2. a `/focus` block (the `mode` setting with an end);
+  3. an owner conversation in progress (an open owner session from the CLI or the cockpit: implicit `deep`, decided again every minute);
+  4. `normal`.
+
+  `meeting` waits for Calendar (P1).
+- **Interrupts.** The suggested tier is `interrupt` when the resolved deadline is under 4 h away or the Q-reader read the ask as urgent. The rule alone grants it, on structured facts only. The cap counts interrupts pushed in the owner-local day.
+- **Owner-initiated items skip windows and holds** (D-185): the recap and own-tap cards of a conversation the owner just ended, and the stack and collapse lines.
+- **Telegram commands** (D-187): `/focus 2h | 90m | until 15:30 | off`, `/quiet 19:00-08:00 [weekends] | off`, `/windows 09:30,13:30,17:30`, `/vip remove <handle>`, and `/status` showing the mode and the held and waiting counts. Each one goes through the gate's `setOwnerSetting`, which checks the allowlist and audits the old and new values. Adding an interrupt or after-hours sender, or raising a cap, is a loosening and is CLI-only in M3 (`sbrain settings`).
+- **Feedback** is a second row of callback buttons on every action card and alert (👍 👎 Later · Not at all · Sooner; plain alerts also get Not needed). Each tap records a `notification_feedback` row and decides nothing.
+
+- **Learned rules (P1).** When a precedent pattern is stable (for example "dependabot PRs → always silent"), the CoS proposes a `notify_rules` row. The owner confirms it in its own explicit card, not in a batch, and from then on the rule runs deterministically with no LLM [graft:intelligence §4.8].
+
+### 11.4 Owner-tunable attention settings (no signed commits) — D-30
+
+Owner-tunable settings are deliberately **not** in signed git policy. The owner-value judge noted that requiring signed commits for them turns attention tuning into a chore.
+
+- **Tightening** (R1, `owner_settings.tighten`, applied at once): `/vip remove alex`, `/mute #channel 7d`, `/focus`, `/windows 10:00,15:00`, `/quiet 19:00-08:00`.
+- **Loosening that adds interrupt paths** (R2, `owner_settings.loosen`: `/vip add alex`, `after_hours_ok add`, a new `interrupt_rules` row) shows a confirm card and is then applied. It is restricted to the attention-key allowlist in code. A Telegram takeover could use this to cause attention DoS, but not data loss or wider autonomy (D-60).
+- **Security-relevant settings are not here:** `telegram_allowed_domains` and the Telegram content ceiling live in `system/policy/floors.yaml` (git, deploy-owned); `work` can never be added to the Telegram domains.
+- Every change is an owner-authenticated gate action, and it is audited.
+
+### 11.5 Briefs and visible silence
+
+- **Daily brief, at `brief_time`** (default 08:30; a focus, meeting or off span holds it until the span ends, so a quiet weekend has none). Deterministic selection and template wording (D-190, D-191), ≤ 12 lines plus buttons bound to its hash (D-192):
+  - today's decisions;
+  - due and overdue commitments (waiting on me / on them);
+  - new owner commitments detected silently ("2 new [ok] [fix]");
+  - **possibly forgotten (k)** (P1): overdue commitments on both sides, unanswered threads, open questions past review (§7.6);
+  - implicit or `owner_likely` asks and asks from unverified senders, each with `[handle]`;
+  - unrouted items; sensitive items as pointers only;
+  - dossier edits ("[Review] [Merge all]", P1; owner/system-labelled edits only, §8.2);
+  - memory review (≤ 5 one-tap items, P1);
+  - **"Handled silently: 14"** with **2 randomly sampled items** to spot-check (P1; sampling stops once the miss rate is confidently < 2%) [graft:intelligence §8.5];
+  - one **health line**: "Nothing needed you since 14:00 · 23 events, 0 failures, $1.12" [graft:contrarian §9];
+  - `[Confirm]` bulk-confirms the listed proposed claims **except** corrections, directives, `procedure` and `learning` claims and untrusted-origin claims, which are listed with their own buttons (§5.7).
+
+  **As built for M3 (D-190 to D-194).** The brief lists:
+  - pending decisions, without buttons;
+  - commitments due within 7 days or overdue, both sides;
+  - owner commitments recorded silently since the last brief, with [ok n] [fix n];
+  - asks the triage sent to the brief (implicit, probably for the owner, to the group, from an unverified sender), with [handle n];
+  - bulk-confirmable claims, with one [Confirm k];
+  - counts of brief-tier notifications, silent ones, interrupts over the cap, unrouted events and messages over a sender's quota;
+  - the health line.
+
+  Not yet: possibly forgotten, dossier edits, memory review, "Handled silently" with sampled spot-checks (all P1), and the weekly report.
+- **Weekly system report** (Sunday) [graft:pragmatist §11.1]:
+  1. cost per agent (plus mission CI-minute estimates from P2);
+  2. approvals: count, median time-to-decide, % unmodified, edit distance of approved drafts;
+  3. interrupts and the `Not needed` rate;
+  4. failures, the forgotten count (§13.5), and (P3) grant suggestions or demotions;
+  5. **supervision time** vs the 1 h target;
+  6. a 1-tap self-report: "This week the system saved me: [nothing] [a little] [a lot]; I felt interrupted: [rarely] [sometimes] [often]".
+
+  Decision retros and memory health join it in P3. A **monthly metrics report** covers the full §13.5 table.
+
+---
+
+## Spec section map
+
+| § | Section | File |
+|---|---|---|
+| 1 | Thesis and key principles | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| 2 | Stack and languages (decided) | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| 3 | System overview and deployment model | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| 4 | Agents catalogue | [ORGANIZATION.md](ORGANIZATION.md) |
+| 5 | Agent runtime and context assembly; how the owner talks to any agent | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| 6 | Inter-agent protocol | [ORGANIZATION.md](ORGANIZATION.md) |
+| 7 | Ingestion and routing pipeline | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| 8 | Memory architecture | [MEMORY.md](MEMORY.md) |
+| 9 | Action Gateway, permissions and approvals | [SECURITY.md](SECURITY.md) |
+| 10 | Execution plane (Phase 2+) | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| 11 | Cockpit, UX and notification policy | [INTERFACE.md](INTERFACE.md) |
+| 12 | Model routing per role | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| 13 | Observability, testing (replay and evals), operations | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| 14 | Security threat model summary and controls | [SECURITY.md](SECURITY.md) |
+| 15 | MVP definition | [ROADMAP.md](ROADMAP.md) |
+| 16 | Roadmap after the MVP (each phase useful on its own) | [ROADMAP.md](ROADMAP.md) |
+| 17 | Risks and unknowns register | [ROADMAP.md](ROADMAP.md) |
+| 18 | Decision log | [DECISIONS.md](DECISIONS.md) |
+| 19 | Questions for the owner | [DECISIONS.md](DECISIONS.md) |

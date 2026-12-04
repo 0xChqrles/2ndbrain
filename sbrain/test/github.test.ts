@@ -1,4 +1,4 @@
-// `github.issue.create` (issue #19; SECURITY.md §9.6; D-124): the action spec, the fetch client against a local
+// `github.issue.create` (issue #19; ACTIONS.md §9.6; D-124): the action spec, the fetch client against a local
 // mock server, reconcile, and the at-most-once path through the gateway. GitHub itself is never called.
 
 import { createServer, type IncomingMessage, type Server } from 'node:http';

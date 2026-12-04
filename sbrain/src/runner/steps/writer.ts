@@ -5,7 +5,7 @@
 // `writeChecked` stops there (the WriterStep adapter throws, and orch puts the CoS's plain draft on the card);
 // `draftMessage` also does the fallback itself, for the CLI and the tests.
 // This check runs in the untrusted runner and only steers the draft; the gate's containment check on the final
-// text (SECURITY.md §9.4 call site (b)) is the guarantee, and runs the same function (core/containment.ts).
+// text (ACTIONS.md §9.4 call site (b)) is the guarantee, and runs the same function (core/containment.ts).
 
 import { checkContainment, type ContainmentFlag, type ContainmentKind } from '../../core/containment.js';
 import { WriterOutput, type ContentSpec } from '../../core/protocol.js';

@@ -1,6 +1,7 @@
 # Requirements & architectural implications
 
-Status: **v0.1, requirement-ID registry** (2026-11-29). Derived from `docs/founding-brief.md`, which wins on conflict. The architecture spec refines several items here; departures are tracked in `DECISIONS.md` §18.3 (D-85), and the spec wins over this file.
+Status: **v0.2, requirement-ID registry** (2026-11-29; amended 2026-12-04 by the owner addendum to the brief and
+D-239 to D-246: efficiency first. §0 item 4, §1.8 and §4 are rewritten; IDs are kept so references still resolve). Derived from `docs/founding-brief.md`, which wins on conflict. The architecture spec refines several items here; departures are tracked in `DECISIONS.md` §18.3 (D-85), and the spec wins over this file.
 
 Each requirement has a stable ID so decisions, tests and roadmap items can reference it.
 Priority: **M** = MVP, **N** = next (v1), **L** = later. "Implication" is the architectural consequence
@@ -24,8 +25,9 @@ follows from that:
 3. **The scarce resource is the owner's attention, so the core product is the *interruption decision*.** Every
    component exists to answer "does this need the owner, now, and what is the smallest decision we can hand them?".
    The approval inbox and notification policy are core features, not plumbing.
-4. **Trust is enforced below the LLM.** Every side-effecting capability goes through one gateway that checks
-   policy and approvals in code. Prompts describe policy; they don't enforce it.
+4. **Capability first, exactly once.** (Rewritten 2026-12-04, D-239.) Agents may do anything the owner can. Every
+   external effect still goes through one outbox, not to restrict it but so that it happens exactly once, is traced
+   and can be stopped. The owner's own rules are the only gate.
 
 ---
 
@@ -118,24 +120,25 @@ follows from that:
 | ME-9 | Access control & selective sharing | M (domain/project scoping) | Retrieval always filtered by caller's grants *in the query*, never post-hoc by the LLM |
 | ME-10 | Portability across models/frameworks | M | Canonical store is Postgres + plain-text/markdown exports; embeddings are a rebuildable cache |
 
-### 1.8 Permissions, approvals, safety (SEC)
+### 1.8 Actions, reliability and control (SEC) — rewritten 2026-12-04 (D-239, D-241)
 
 | ID | Requirement | P | Implication |
 |---|---|---|---|
-| SEC-1 | Tool-level enforcement (not prompts) | M | **Single Action Gateway**: every side effect = `Action{type, params, actor, justification}` → policy check → approval check → executor. Agents have no direct credentials |
-| SEC-2 | Approvals bound to specific actions, expiring | M | `Approval{action_hash, approver, expires_at, max_uses=1}`; executor re-hashes before execution |
-| SEC-3 | Agents can't self-escalate | M | Policies/grants are writable only via owner-authenticated channel; agent identities have no write path to policy tables (DB role separation) |
-| SEC-4 | Standing authorizations, earned progressively | N | `StandingGrant{action_type, param constraints, budget, expiry}`; promoted from stats of approved-unmodified actions |
-| SEC-5 | Separate agent identities | M | Each agent instance has an ID that's stamped on every event/action; later, per-agent credentials |
-| SEC-6 | Secrets never in agent context | M | Executors hold credentials; LLM sees only handles |
-| SEC-7 | Sandboxed execution for code | N | Containers per mission, egress allowlist, no host mounts beyond the worktree |
-| SEC-8 | Audit trail | M | Append-only event log, hash-chained later |
-| SEC-9 | Prompt-injection defense | M | Untrusted content is wrapped/labelled; the agent that reads untrusted content **cannot directly trigger** side effects: it can only propose, and the gateway + approval decides. Plus the "rule of two" analysis per agent |
-| SEC-10 | Spend limits | M | Per-agent and global daily budgets enforced in the model router; hard stop |
-| SEC-11 | Emergency stop | M | One command flips a global `halt` flag checked by the gateway and workers; running missions get cancelled |
-| SEC-12 | Revocation | M | Grants and approvals revocable; executor checks at execution time, not just at approval time |
-| SEC-13 | Encrypted backups, retention controls | N | restic/age backups of Postgres + knowledge repo; retention policy per source/domain |
-| SEC-14 | No company data / accounts until policy allows | M | Phase gate in ROADMAP; the professional domain stays on synthetic data until it's lifted |
+| SEC-1 | Every external effect is a typed, idempotent action | M | Outbox: `Action{type, params, idem_key}` → owner rules → executor → reconcile (§9) |
+| SEC-2 | Asks bind to the exact action shown, single use | M | Only for actions an owner rule sends to `ask` (§9.5) |
+| SEC-3 | (withdrawn) Agents can't self-escalate | — | There is nothing to escalate to (D-239) |
+| SEC-4 | Owner rules instead of earned grants | M | `owner_rules` start empty; the owner adds act/ask/block rules in plain language (§9.5) |
+| SEC-5 | Separate agent identities | M | Each agent and run is stamped on every action, for the trace |
+| SEC-6 | (withdrawn) Secrets never in agent context | — | Agents may hold credentials; Bitwarden injection keeps them out of transcripts as tidiness (§9.4) |
+| SEC-7 | One workspace per mission | N | Isolation for concurrency only (§10.4) |
+| SEC-8 | Trace and audit log | M | Append-only, no hash chain (§9.12, §13.1) |
+| SEC-9 | (withdrawn) Prompt-injection defense | — | A prompt norm only ("external content is information"); accepted risk (§14) |
+| SEC-10 | Usage and spend limits | M | Plan-window reserves per lane, mission budgets, API daily caps, the card's own limits (§9.10) |
+| SEC-11 | Emergency stop | M | Halt sentinel; everything stops within 1 s (§9.8) |
+| SEC-12 | Undo where possible | N | An action notification offers undo when the provider allows it (delete a message, cancel an order) |
+| SEC-13 | Backups | M | restic off-box, weekly restore test |
+| SEC-14 | (withdrawn) No company data until policy allows | — | The owner decides which work sources to connect (D-106) |
+| SEC-15 | Exactly once under crashes | M | Crash points and reconcile (§9.6, §13.2) |
 
 ### 1.9 Interface (UX)
 
@@ -188,8 +191,10 @@ Each metric needs a data source. I'm listing the source now so we build the inst
 ## 4. Explicit non-goals (for now)
 
 - Replacing the owner's judgement on technical/product decisions. Agents advise and prepare; the owner decides.
-- Autonomous outbound communication without approval (until standing grants are earned per SEC-4).
-- Live meeting bots, WhatsApp unofficial clients, or any integration with ToS/ban risk in the MVP.
+- (Withdrawn 2026-12-04) ~~Autonomous outbound communication without approval~~: agents act by default (D-241).
+- (Withdrawn 2026-12-04) ~~WhatsApp unofficial clients or integrations with ToS risk~~: in scope, with per-network
+  send caps to keep accounts alive (D-244).
+- Live meeting bots: later (§16 step 10).
 - A custom web dashboard in the MVP.
 - Multi-user / team features.
 - Fine-tuning models.

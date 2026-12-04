@@ -1,4 +1,4 @@
-// Table → writer matrix (SECURITY.md §9.2, F05), enforced in code since D-119 (one service, one DB role):
+// Table → writer matrix (ACTIONS.md §9.2, F05), enforced in code since D-119 (one service, one DB role):
 // only the gate module may write the tables that authorize or record actions, only the metering proxy its ledger,
 // and only connectors what they ingest. A write anywhere else fails CI.
 

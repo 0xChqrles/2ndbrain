@@ -1,4 +1,4 @@
-// Canonical JSON (RFC 8785, JCS) and the SHA-256 hashes that approvals bind to (SECURITY.md §9.2, §9.5; D-19).
+// Canonical JSON (RFC 8785, JCS) and the SHA-256 hashes that approvals bind to (ACTIONS.md §9.2, §9.5; D-19).
 //
 //   action_hash   = sha256(JCS({type, type_version, params, recipients, domain}))
 //   bundle_hash   = sha256(id || ordered(action_hash) || semantics)
@@ -170,7 +170,7 @@ export function renderedHash(cardText: string): Buffer {
   return sha256(cardText);
 }
 
-/** idem_key = sha256(action_hash || authorization_id), the id as 16 raw bytes (SECURITY.md §9.2 `executions`). */
+/** idem_key = sha256(action_hash || authorization_id), the id as 16 raw bytes (ACTIONS.md §9.2 `executions`). */
 export function idemKey(actionHashValue: Uint8Array, authorizationId: string): Buffer {
   return sha256(Buffer.concat([hashBytes(actionHashValue), uuidBytes(authorizationId)]));
 }

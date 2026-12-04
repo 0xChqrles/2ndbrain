@@ -1,4 +1,4 @@
-// S-halt drill (M4, issue #37; ARCHITECTURE.md §13.2 invariant 7 and "S-halt drill, as built"; SECURITY.md §9.8;
+// S-halt drill (M4, issue #37; ARCHITECTURE.md §13.2 invariant 7 and "S-halt drill, as built"; ACTIONS.md §9.8;
 // D-216, D-217): halt stops actions and model calls, in-flight streams included, within 1 s, even with the DB stopped
 // or serve SIGSTOPped. Real processes throughout:
 //   - `sbrain serve` as a child (test/support/halt-drill-child.ts) on a fresh database reached through a TCP link the

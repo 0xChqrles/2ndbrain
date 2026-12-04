@@ -1,4 +1,4 @@
-// The owner's control commands (M3, issue #31; SECURITY.md §9.5 "Revocation", §9.8; D-71; as built: D-195 to D-198).
+// The owner's control commands (M3, issue #31; ACTIONS.md §9.5 "Revocation", §9.8; D-71; as built: D-195 to D-198).
 // Each one goes through a gate or orch function that audits it.
 //
 //   revoke approval <id>          nothing it authorized and not yet started executes

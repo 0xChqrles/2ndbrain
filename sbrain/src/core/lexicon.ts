@@ -1,4 +1,4 @@
-// EN/FR commitment lexicon (SECURITY.md §9.4 containment call site (a), ROADMAP.md §15.1 step 7). Pure code, no
+// EN/FR commitment lexicon (ACTIONS.md §9.4 containment call site (a), ROADMAP.md §15.1 step 7). Pure code, no
 // model: finds the parts of a draft where the owner would promise something, and flags each one whose content
 // words don't come from the ContentSpec's `commitments[]` (or the thread being answered).
 //

@@ -2,7 +2,7 @@
   "name": "2ndbrain",
   "private": true,
   "type": "module",
-  "description": "2ndbrain: a self-hosted, security-first Personal Agent OS (Chief of Staff, Project Leads, Claude Code task agents)",
+  "description": "2ndbrain: a self-hosted, efficiency-first Personal Agent OS (Chief of Staff, Leads, Claude Code and Codex missions)",
   "packageManager": "pnpm@12.20.0",
   "engines": {
     "node": ">=24"

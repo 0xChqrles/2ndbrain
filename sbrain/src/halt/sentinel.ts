@@ -1,4 +1,4 @@
-// The halt sentinel (SECURITY.md §9.8, D-59): a file whose presence halts everything, read by every module
+// The halt sentinel (ACTIONS.md §9.8, D-59): a file whose presence halts everything, read by every module
 // without the gate or the DB. Its path is `SBRAIN_HALT_SENTINEL`, default `/run/sbrain/halt/HALT` (§3.2; created
 // under a tmpfiles.d directory on the VPS). The gate (`isHalted`) and the metering proxy (`pgMeterStore.halted`)
 // only test for existence; the content (when, who, why) is for people, and its hash names one halt (D-216).

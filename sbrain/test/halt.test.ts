@@ -1,4 +1,4 @@
-// Kill switch (issue #13; SECURITY.md §9.8, D-24, D-59). Zero-tolerance: the sentinel is written before anything
+// Kill switch (issue #13; ACTIONS.md §9.8, D-24, D-59). Zero-tolerance: the sentinel is written before anything
 // else; registered children die within 1 s of the sentinel appearing; nothing executes while halted, and an
 // approval given before the halt never executes after the resume (R6 freeze drill); the proxy answers 403 (D-148).
 

@@ -1,4 +1,4 @@
-// Serve's halt reconciler (M4, issue #37; D-216; SECURITY.md §9.8). `sbrain halt` writes the sentinel first and sets
+// Serve's halt reconciler (M4, issue #37; D-216; ACTIONS.md §9.8). `sbrain halt` writes the sentinel first and sets
 // the DB flag second, best effort: with the DB stopped or unreachable the flag step fails, and the approvals it would
 // have revoked stay approved. The sentinel still stops everything (the gate skips every execution while it exists),
 // but once it is removed an approval given before the halt would execute, which R6 forbids.

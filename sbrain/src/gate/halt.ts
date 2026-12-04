@@ -1,4 +1,4 @@
-// The gate's side of the kill switch (SECURITY.md §9.8, D-24, D-59; issue #13). The gate owns `system_flags`
+// The gate's side of the kill switch (ACTIONS.md §9.8, D-24, D-59; issue #13). The gate owns `system_flags`
 // (D-119), so src/halt/ sets and clears the halt flag only through these functions. The sentinel file is
 // written before this runs and is enough on its own: `isHalted` reads the sentinel first and the DB flag second.
 //

@@ -1,8 +1,19 @@
 # Status
 
-_Last updated: 2026-12-04_
+_Last updated: 2026-12-04 (spec v2)_
 
-## Phase: M0–M4 built (MVP) → owner steps for the real VPS, then P1
+## Phase: M0–M4 built (MVP) → spec v2, efficiency first (2026-12-04) → §16 step 2 "Unblock"
+
+> **2026-12-04, owner pivot (D-239 to D-246).** The system is efficiency first, not security first: agents have
+> every capability the owner has (full tools, root-level access, credentials, the payment card), act without approval
+> unless an owner rule says `ask`, use every channel and every subscription. New organization: a conversational CoS,
+> **Lead Pro**, **Lead Perso** and one Lead per project over one shared memory. No OpenClaw, no Hermes: sbrain keeps
+> the brain and adopts the hands. The brief has a dated owner addendum that wins over its original text; the spec is
+> rewritten (v2), v1.1 is archived in `docs/design-history/spec-v1.1/`, `SECURITY.md` became `ACTIONS.md`. The
+> research behind it is `docs/research/stack-pivot.md`. **Next: `ROADMAP.md` §16, step 2 "Unblock"** (triage real
+> messages, real sends, owner rules, full-tool agents, the CoS as an agent session, Lead Pro and Lead Perso), then
+> the real VPS, the engine pool, email and calendar. Everything below this box is history up to v1.1 unless it says
+> otherwise.
 
 ### Done
 
@@ -68,6 +79,8 @@ If two consecutive weeks of building or supervising cost more than they return, 
 risk R18, and the trigger is written down. R32 tracks the subscription-terms risk.
 
 ## Next (no owner input needed)
+
+> **Superseded 2026-12-04:** the next steps are `ROADMAP.md` §16. The list below is the M0–M4 build log.
 
 **Done (M0, walking skeleton):** schema, gate and metering proxy (#51); Telegram cockpit and kill switch (#64);
 Lead runtime, gate MCP endpoint and live consult spike S05 (#65); orch core, `sbrain sim` and the synthetic world (#69);
@@ -191,7 +204,7 @@ started by one tap (scenario S-audit), and there are no disclosure controls on c
 ## Blocked on / waiting for the owner
 
 Full framing for each question (decision, recommendation, trade-off, why it matters) is in `DECISIONS.md` §19.
-Defaults apply until answered.
+Defaults apply until answered. **Moot after D-239:** Q2, Q5, Q6, Q9, Q12, Q13 (and Q10, Q14, Q15 are now plain engineering choices).
 
 | # | Question | Default |
 |---|---|---|
@@ -210,6 +223,14 @@ Defaults apply until answered.
 | **Q13** | **Brief §3.4 departure:** subagents get per-mission (not per-subagent) budgets and permissions, mitigated by two read-only reviewer presets | Accept (needs your explicit sign-off; the brief wins on conflict) |
 | Q14 | Ultracode workflow agents: Sonnet (conserves plan limits) or Opus | Sonnet by default |
 | ~~Q16~~ | ~~Remote Control for Leads~~ **Answered → D-179 (yes).** Was: allow owner-attended Lead sessions to skip the metering proxy and use a full-scope `claude auth login` (the only way Claude Code 2.1.332 enables it; D-179) | Built, off: `sbrain lead login`, then `SBRAIN_LEAD_REMOTE_CONTROL=direct sbrain attach pl:<p> --remote-control` |
+| ~~Q17~~ | ~~Claude plans: Max or Ultra; account B dedicated to background work (D-243)~~ **Answered → D-247.** | see D-247 |
+| ~~Q18~~ | ~~Channels and mailboxes used daily; employer OK for work mail (D-244)~~ **Answered → D-247.** | see D-247 |
+| ~~Q19~~ | ~~Antigravity CLI on the VPS despite a suspension risk (D-243)~~ **Answered → D-247.** | see D-247 |
+| ~~Q20~~ | ~~Keep Opus for triage of every inbound message once every channel is on (D-237)~~ **Answered → D-247.** | see D-247 |
+| ~~Q21~~ | ~~Writer on Gemini or on Fable 5.2~~ **Answered → D-247.** | see D-247 |
+| ~~Q22~~ | ~~Any default owner rule ("ask above X €", drafts before sending) (D-241)~~ **Answered → D-247.** | see D-247 |
+| ~~Q23~~ | ~~Beeper account or self-hosted bridges (D-244)~~ **Answered → D-248.** | see D-248 |
+| ~~Q24~~ | ~~The Mac as an always-on node (D-244)~~ **Answered → D-248.** | see D-248 |
 | Q15 | Build `lead_deep` (owner-triggered read-only research workflows for Leads, own $20/day and $100/month scope) in P2? It goes beyond your stated model | Yes, behind a flag |
 
 ## Environment notes

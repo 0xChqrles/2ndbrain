@@ -1,4 +1,4 @@
-// Property tests for the policy evaluator (SECURITY.md §9.4; AGENTS.md "property tests for the policy evaluator").
+// Property tests for the policy evaluator (ACTIONS.md §9.4; AGENTS.md "property tests for the policy evaluator").
 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';

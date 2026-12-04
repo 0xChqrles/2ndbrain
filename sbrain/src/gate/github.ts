@@ -1,4 +1,4 @@
-// `github.issue.create` (R2) with an idempotency marker and reconcile (SECURITY.md §9.6; issue #19; D-124).
+// `github.issue.create` (R2) with an idempotency marker and reconcile (ACTIONS.md §9.6; issue #19; D-124).
 //
 // The executor never retries. An HTTP or network failure that proves nothing was created throws NotSentError
 // (→ failed); anything else that may have created the issue throws a plain error (→ unknown). Reconcile then

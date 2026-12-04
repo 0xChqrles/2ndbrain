@@ -45,7 +45,7 @@ The built system (M0–M4) is a well-engineered **read, triage, propose and appr
 
 | Requirement | Phase | Evidence |
 |---|---|---|
-| Real sends to Slack, Telegram or anything else (brief 76, 98) | P1, and only in **copy mode** by default: the owner pastes the text himself (D-115). In code, `chat.send` hard-denies every non-synthetic domain ("M0 has only the sim executor") | `sbrain/src/gate/actions.ts:40-41`; D-115; `ROADMAP.md:102-104` |
+| Real sends to Slack, Telegram or anything else (brief 76, 98) | P1, and only in **copy mode** by default: the owner pastes the text themselves (D-115). In code, `chat.send` hard-denies every non-synthetic domain ("M0 has only the sim executor") | `sbrain/src/gate/actions.ts:40-41`; D-115; `ROADMAP.md:102-104` |
 | Calendar, schedule awareness (brief 65, 299) | P1 | `ROADMAP.md:102-109` |
 | Gmail | P1, **read-only** | `ROADMAP.md:121` (P1 row); D-45 |
 | Meeting intelligence: Meet transcripts, pre-meeting briefs (brief 243-280) | P1 (Meet import, D-117). Live assistance P5+ | D-117, `ORGANIZATION.md` §4.2 "Meeting live assistance (deferred, P5+)" |

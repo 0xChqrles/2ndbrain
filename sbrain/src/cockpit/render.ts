@@ -1,4 +1,4 @@
-// Telegram rendering of a gate card (ARCHITECTURE.md §11.2 rendering hygiene; SECURITY.md §9.5; D-121).
+// Telegram rendering of a gate card (ARCHITECTURE.md §11.2 rendering hygiene; ACTIONS.md §9.5; D-121).
 // The gate owns the card text and its rendered_hash (`getCard`); this module only makes it safe to show and adds
 // the buttons. Deterministic, no parse_mode ever:
 //   • every message goes out with link previews disabled;

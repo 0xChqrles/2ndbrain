@@ -1,5 +1,5 @@
 // Telegram rendering hygiene (ARCHITECTURE.md §11.2; red-team R7: no URL entity and no preview-enabled payload
-// ever leaves the cockpit) and the callback-data format (SECURITY.md §9.5, D-121). Pure: no DB, no network.
+// ever leaves the cockpit) and the callback-data format (ACTIONS.md §9.5, D-121). Pure: no DB, no network.
 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';

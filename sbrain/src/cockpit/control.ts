@@ -1,4 +1,4 @@
-// The paused-cases card (M3, issue #31; SECURITY.md §9.8 "Resume is hard … the owner picks what restarts"; D-198).
+// The paused-cases card (M3, issue #31; ACTIONS.md §9.8 "Resume is hard … the owner picks what restarts"; D-198).
 // After `sbrain resume --confirm`, every case the halt parked is `paused`, and one card lists them with a Restart and a
 // Close button each. A restart only lets the pipeline make a new card, which still needs its own approval, so the
 // buttons bind to the case and to the card message they were delivered on, not to a rendered hash.

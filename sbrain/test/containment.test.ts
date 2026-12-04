@@ -1,4 +1,4 @@
-// Writer containment (src/core/containment.ts; D-38, SECURITY.md §9.4): every recorded draft passes, every planted
+// Writer containment (src/core/containment.ts; D-38, ACTIONS.md §9.4): every recorded draft passes, every planted
 // violation is flagged.
 
 import { readdirSync, readFileSync } from 'node:fs';

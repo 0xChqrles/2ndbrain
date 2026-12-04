@@ -1,4 +1,4 @@
-// Action registry (SECURITY.md §9.1, D-18): every side effect is a typed action, declared here as code and
+// Action registry (ACTIONS.md §9.1, D-18): every side effect is a typed action, declared here as code and
 // reviewed like code. Anything not registered is denied (§9.4 step 2).
 
 import type { z } from 'zod';

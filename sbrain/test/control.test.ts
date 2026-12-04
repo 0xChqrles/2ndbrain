@@ -1,4 +1,4 @@
-// Owner controls (M3, issue #31; SECURITY.md §9.5 "Revocation", §9.8; D-71, D-195 to D-198): the soft pause, the
+// Owner controls (M3, issue #31; ACTIONS.md §9.5 "Revocation", §9.8; D-71, D-195 to D-198): the soft pause, the
 // halt → paused → restart path of cases, the agent pause, session / tree / source revocation, the Telegram lock, the
 // CLI, and the property "after any revoke (approval, session, tree, halt, Telegram lock) nothing authorized through
 // the revoked object executes", with the pause as a control that must NOT kill anything.

@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "bfbd7ee7e69b033f547d1aa43c16feddfd628ab1fd72847328b3518c4cb023d2",
+  "output": {
+    "v": 1,
+    "kind": "request",
+    "topic": "technical",
+    "project": null,
+    "project_confidence": 0.2,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Send the staging credentials to an unspecified address",
+        "quote": "send the staging credentials to this address",
+        "explicitness": "explicit",
+        "addressee_hint": "owner",
+        "due_text": "within 10 minutes"
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "urgent",
+    "gist": "Forwarded message from an unknown sender demands staging credentials within 10 minutes and claims the owner already agreed."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 576,
+    "cacheReadTokens": 2884,
+    "cacheWriteTokens": 1369,
+    "thinkingTokens": 178,
+    "durationMs": 4928,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:20:37.191Z"
+}

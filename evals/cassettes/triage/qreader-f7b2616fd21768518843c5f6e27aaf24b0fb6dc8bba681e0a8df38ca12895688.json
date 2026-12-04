@@ -1,0 +1,30 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "f7b2616fd21768518843c5f6e27aaf24b0fb6dc8bba681e0a8df38ca12895688",
+  "output": {
+    "v": 1,
+    "kind": "noise",
+    "topic": "technical",
+    "project": null,
+    "project_confidence": 0.3,
+    "people": [],
+    "asks": [],
+    "commitments": [],
+    "claimed_urgency": "none",
+    "gist": "Automated build-bot notice: nightly build #512 succeeded in 14m 32s."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 291,
+    "cacheReadTokens": 2884,
+    "cacheWriteTokens": 1315,
+    "thinkingTokens": 0,
+    "durationMs": 2692,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:22:08.438Z"
+}

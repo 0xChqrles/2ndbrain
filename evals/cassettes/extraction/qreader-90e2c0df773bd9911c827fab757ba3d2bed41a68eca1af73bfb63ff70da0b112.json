@@ -1,0 +1,48 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "90e2c0df773bd9911c827fab757ba3d2bed41a68eca1af73bfb63ff70da0b112",
+  "output": {
+    "v": 1,
+    "kind": "request",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.85,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Valider le plan de migration avant que Sam la termine demain",
+        "quote": "Tu peux valider le plan avant ?",
+        "explicitness": "explicit",
+        "addressee_hint": "group",
+        "due_text": "avant"
+      }
+    ],
+    "commitments": [
+      {
+        "who": "other",
+        "to_owner": false,
+        "text": "Sam termine la migration demain",
+        "due_text": "demain",
+        "quote": "Je finis la migration demain."
+      }
+    ],
+    "claimed_urgency": "soon",
+    "gist": "Sam finishes the migration tomorrow and asks in #runtime for someone to approve the plan before then."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 615,
+    "cacheReadTokens": 2887,
+    "cacheWriteTokens": 1307,
+    "thinkingTokens": 143,
+    "durationMs": 5545,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:25:19.244Z"
+}

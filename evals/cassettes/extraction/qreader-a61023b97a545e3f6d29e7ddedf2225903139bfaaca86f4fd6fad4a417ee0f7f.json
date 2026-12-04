@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "a61023b97a545e3f6d29e7ddedf2225903139bfaaca86f4fd6fad4a417ee0f7f",
+  "output": {
+    "v": 1,
+    "kind": "request",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.7,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Someone should write the release notes for 0.4, which are still empty",
+        "quote": "The release notes for 0.4 are still empty.",
+        "explicitness": "implicit",
+        "addressee_hint": "group",
+        "due_text": null
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "normal",
+    "gist": "Alex, the runtime PM, points out in #general that the 0.4 release notes are still empty."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 535,
+    "cacheReadTokens": 2887,
+    "cacheWriteTokens": 1292,
+    "thinkingTokens": 120,
+    "durationMs": 4354,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:23:21.126Z"
+}

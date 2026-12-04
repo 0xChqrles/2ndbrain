@@ -85,7 +85,7 @@ describe('interactive launch (one option object for both paths)', () => {
     expect(flag(interactive, '--allowedTools')?.split(',').sort()).toEqual(expectedTools('owner'));
     expect(flag(interactive, '--permission-mode')).toBe('dontAsk');
     expect(flag(interactive, '--setting-sources')).toBe('');
-    expect(flag(interactive, '--model')).toBe('opus');
+    expect(flag(interactive, '--model')).toBe('claude-fable-5-2');
     expect(JSON.parse(flag(interactive, '--mcp-config') ?? '{}')).toEqual({ mcpServers: { sbrain: { type: 'http', url: base.mcpUrl,
       headers: { Authorization: 'Bearer ${SBRAIN_SESSION_TOKEN}' } } } });
     expect(interactive.join(' ')).not.toContain(TOKEN);

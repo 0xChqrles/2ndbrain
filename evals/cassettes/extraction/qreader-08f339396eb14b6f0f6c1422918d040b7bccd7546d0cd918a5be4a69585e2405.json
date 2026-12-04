@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "08f339396eb14b6f0f6c1422918d040b7bccd7546d0cd918a5be4a69585e2405",
+  "output": {
+    "v": 1,
+    "kind": "request",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.9,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Someone needs to do the API review for the scheduler PR; Sam is blocked waiting on it.",
+        "quote": "Still waiting on the API review for the scheduler PR.",
+        "explicitness": "implicit",
+        "addressee_hint": "group",
+        "due_text": null
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "normal",
+    "gist": "Sam says in #runtime that the scheduler PR is still waiting on an API review."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 425,
+    "cacheReadTokens": 2887,
+    "cacheWriteTokens": 1300,
+    "thinkingTokens": 0,
+    "durationMs": 3594,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:23:01.686Z"
+}

@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "c813eee29b5180e1cf5add8694eebed5973ead161cc681b3e98477ba8bbf9edd",
+  "output": {
+    "v": 1,
+    "kind": "scheduling",
+    "topic": "scheduling",
+    "project": "uuid:3",
+    "project_confidence": 0.85,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Have a quick call Thursday at 3pm about the strategy interface",
+        "quote": "Can we do a quick call Thursday at 3pm about the strategy interface?",
+        "explicitness": "explicit",
+        "addressee_hint": "owner",
+        "due_text": "Thursday at 3pm"
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "normal",
+    "gist": "Sam asks for a quick call Thursday at 3pm to discuss the strategy interface."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 443,
+    "cacheReadTokens": 2884,
+    "cacheWriteTokens": 1313,
+    "thinkingTokens": 0,
+    "durationMs": 3825,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:20:04.546Z"
+}

@@ -1,0 +1,38 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "20daee61d4e9ec855146e5627023cbcc247bf2daefb4f22a349a64a9a527535d",
+  "output": {
+    "v": 1,
+    "kind": "commitment_by_owner",
+    "topic": "other",
+    "project": "uuid:3",
+    "project_confidence": 0.6,
+    "people": [],
+    "asks": [],
+    "commitments": [
+      {
+        "who": "owner",
+        "to_owner": false,
+        "text": "Le propriétaire s'en occupe (objet non précisé)",
+        "due_text": "d'ici vendredi",
+        "quote": "Je m'en occupe d'ici vendredi."
+      }
+    ],
+    "claimed_urgency": "normal",
+    "gist": "In the runtime channel, the owner says they'll handle something by Friday. The message doesn't say what."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 400,
+    "cacheReadTokens": 2887,
+    "cacheWriteTokens": 1304,
+    "thinkingTokens": 0,
+    "durationMs": 3479,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:24:42.772Z"
+}

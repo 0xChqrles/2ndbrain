@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "16f97f456103585c067b26cd9a2cc729f9e1356dd9060e301546974bf5e1d644",
+  "output": {
+    "v": 1,
+    "kind": "request",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.6,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Unclear: Sam seems to want the owner to deal with the incident write-up for last night, probably by providing or writing it",
+        "quote": "@me the incident write-up for last night",
+        "explicitness": "implicit",
+        "addressee_hint": "owner",
+        "due_text": null
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "none",
+    "gist": "Sam mentions the owner in #runtime about last night's incident write-up; unclear whether he's asking for it or pointing to it."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 597,
+    "cacheReadTokens": 2887,
+    "cacheWriteTokens": 1298,
+    "thinkingTokens": 157,
+    "durationMs": 4922,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:23:44.870Z"
+}

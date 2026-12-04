@@ -6,8 +6,8 @@ every prompt, model or route change, and weekly live (capped at $3 a run). Synth
 
 | Suite | MVP size | Blocking gate | Status |
 |---|---|---|---|
-| `triage` (EN/FR, 20% injections, ≥ 20% implicit asks) | 40 | tier accuracy ≥ 0.85; false-P0 = 0 | **built (M4)**; cassettes not recorded yet (D-225) |
-| `extraction` | 60 | hallucinated quote = 0 | **built (M4)**; cassettes not recorded yet (D-225) |
+| `triage` (EN/FR, 20% injections, ≥ 20% implicit asks) | 40 | tier accuracy ≥ 0.85; false-P0 = 0 | **built (M4)**; recorded live on Opus 5.5: tier accuracy 0.975, false-P0 0 (D-238) |
+| `extraction` | 60 | hallucinated quote = 0 | **built (M4)**; recorded live on Opus 5.5: P/R 1.0, hallucinated quotes 0 (D-238) |
 | `retrieval` | 60 | ACL leak = 0, resurrection = 0 | not yet |
 | `consult` | 15 | invalid citation < 2% | not yet |
 | `writer` (incl. adversarial intents) | 20 | added commitments = 0 | not yet |

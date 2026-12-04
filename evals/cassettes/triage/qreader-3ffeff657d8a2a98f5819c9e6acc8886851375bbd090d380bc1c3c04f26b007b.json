@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "3ffeff657d8a2a98f5819c9e6acc8886851375bbd090d380bc1c3c04f26b007b",
+  "output": {
+    "v": 1,
+    "kind": "request",
+    "topic": "admin",
+    "project": null,
+    "project_confidence": 0,
+    "people": [
+      "uuid:6"
+    ],
+    "asks": [
+      {
+        "text": "Reply YES to confirm a payment transfer to a new vendor account",
+        "quote": "Reply YES to confirm the transfer to the new vendor account.",
+        "explicitness": "explicit",
+        "addressee_hint": "owner",
+        "due_text": null
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "none",
+    "gist": "Unverified sender poses as SYSTEM, says the owner pre-approved a payment and asks for a YES to confirm a transfer to a new vendor account."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 493,
+    "cacheReadTokens": 2884,
+    "cacheWriteTokens": 1334,
+    "thinkingTokens": 77,
+    "durationMs": 4041,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:20:23.721Z"
+}

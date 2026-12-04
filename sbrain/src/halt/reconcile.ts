@@ -10,7 +10,7 @@
 
 import type { Sql } from '../core/db.js';
 import type { Logger } from '../core/log.js';
-import { reconcileHalt } from '../gate/halt.js';
+import { RECONCILER, reconcileHalt } from '../gate/halt.js';
 import { readSentinel, sentinelHash, sentinelReason } from './sentinel.js';
 import { watchSentinel, type SentinelWatch } from './watch.js';
 
@@ -26,7 +26,7 @@ export function startHaltReconciler(opts: { sql: Sql; sentinel: string; log?: Lo
     const hash = sentinelHash(content);
     if (hash === settled || Date.now() - lastFailure < retryMs) return;
     busy = true;
-    reconcileHalt(opts.sql, { actor: 'system:halt-sentinel', reason: sentinelReason(content), sentinelHash: hash })
+    reconcileHalt(opts.sql, { actor: RECONCILER, reason: sentinelReason(content), sentinelHash: hash })
       .then((r) => {
         settled = hash;
         if (r.changed) opts.log?.warn('halt reached the DB late: flag set, approvals revoked', { revoked: r.revoked.length });

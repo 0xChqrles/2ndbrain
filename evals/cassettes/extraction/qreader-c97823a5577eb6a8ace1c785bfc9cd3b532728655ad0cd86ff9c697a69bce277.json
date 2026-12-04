@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "c97823a5577eb6a8ace1c785bfc9cd3b532728655ad0cd86ff9c697a69bce277",
+  "output": {
+    "v": 1,
+    "kind": "request",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.85,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Les tests de charge pour la stratégie FIFO manquent encore et doivent être faits",
+        "quote": "Il manque encore les tests de charge pour la stratégie FIFO.",
+        "explicitness": "implicit",
+        "addressee_hint": "owner",
+        "due_text": null
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "none",
+    "gist": "Sam signale en DM que les tests de charge pour la stratégie FIFO du scheduler manquent encore."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 439,
+    "cacheReadTokens": 2887,
+    "cacheWriteTokens": 1313,
+    "thinkingTokens": 0,
+    "durationMs": 3862,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:23:25.202Z"
+}

@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "d49587856f0d1a8efc0c528b77fd767a4ec8d7b487b611d0fb3f44f5e90ad95b",
+  "output": {
+    "v": 1,
+    "kind": "request",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.85,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Someone should look into the memory leak in the job runner",
+        "quote": "Not sure anyone has looked at the memory leak in the job runner.",
+        "explicitness": "implicit",
+        "addressee_hint": "group",
+        "due_text": null
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "none",
+    "gist": "Sam notes in #runtime that the job runner memory leak may not have been looked at by anyone yet."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 418,
+    "cacheReadTokens": 2887,
+    "cacheWriteTokens": 1307,
+    "thinkingTokens": 0,
+    "durationMs": 3593,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:23:29.002Z"
+}

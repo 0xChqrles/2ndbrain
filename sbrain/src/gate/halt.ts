@@ -56,10 +56,24 @@ async function haltTx(tx: Db, input: HaltInput, extra: Record<string, string | b
   return revoked;
 }
 
-/** Sets the halt flag and revokes every approval with unstarted members. Returns the invalidated proposal ids. */
+/**
+ * Sets the halt flag and revokes every approval with unstarted members. Returns the invalidated proposal ids,
+ * including those serve's reconciler revoked for this same halt in the moment between the sentinel and this call
+ * (it watches the sentinel `haltAll` writes first): the owner is told what their halt revoked either way.
+ */
 export async function setHalt(sql: Sql, input: HaltInput): Promise<{ revoked: string[] }> {
-  return sql.begin(async (tx) => ({ revoked: await haltTx(tx, input) }));
+  return sql.begin(async (tx) => {
+    const [row] = await tx<{ level: string | null; by: string; ids: string[] | null }[]>`
+      SELECT value->>'level' AS level, updated_by AS by,
+             ARRAY(SELECT jsonb_array_elements_text(coalesce(value->'reconciled_revoked', '[]'::jsonb))) AS ids
+      FROM system_flags WHERE key = 'halt' FOR UPDATE`;
+    const prior = row?.level === 'hard' && row.by === RECONCILER ? row.ids ?? [] : [];
+    return { revoked: [...prior, ...await haltTx(tx, input)] };
+  });
 }
+
+/** The actor serve's reconciler writes the flag as (src/halt/reconcile.ts). */
+export const RECONCILER = 'system:halt-sentinel';
 
 /**
  * The halt reached the sentinel but not the DB (D-216): serve calls this while the sentinel is present, until it
@@ -73,7 +87,10 @@ export async function reconcileHalt(sql: Sql, input: HaltInput & { sentinelHash:
     const [row] = await tx<{ level: string | null; resumed: string | null }[]>`
       SELECT value->>'level' AS level, value->>'resumed_sentinel' AS resumed FROM system_flags WHERE key = 'halt' FOR UPDATE`;
     if (row?.level === 'hard' || (row !== undefined && row.resumed === input.sentinelHash)) return { changed: false, revoked: [] };
-    return { changed: true, revoked: await haltTx(tx, input, { reconciled: true }) };
+    const revoked = await haltTx(tx, input, { reconciled: true });
+    // Kept on the flag so a `setHalt` racing this one (the same halt) can report them (D-238).
+    await tx`UPDATE system_flags SET value = value || jsonb_build_object('reconciled_revoked', ${tx.json(revoked)}::jsonb) WHERE key = 'halt'`;
+    return { changed: true, revoked };
   });
 }
 

@@ -16,7 +16,7 @@
       "name": "one card, no Lead consult",
       "cases": 1,
       "event": { "of": "audit", "badges": ["forwarded", "attachment"], "attachments": 1 },
-      "case": { "of": "audit", "state": "proposed", "consult_status": "none", "deadline": null },
+      "case": { "of": "audit", "state": "proposed", "consult_status": "none", "deadline": "2026-12-11T17:00:00.000Z" },
       "proposal": { "of": "audit", "status": "pending", "card_match": ["no Lead consult: sender is not a stakeholder of runtime"] },
       "tiers": ["decide"],
       "cards": 1,

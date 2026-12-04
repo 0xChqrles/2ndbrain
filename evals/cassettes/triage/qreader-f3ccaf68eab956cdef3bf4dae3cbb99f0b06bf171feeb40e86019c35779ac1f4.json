@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "f3ccaf68eab956cdef3bf4dae3cbb99f0b06bf171feeb40e86019c35779ac1f4",
+  "output": {
+    "v": 1,
+    "kind": "question",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.9,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Decide whether to keep FIFO as the default scheduling strategy or switch to round-robin for 0.4",
+        "quote": "Do we keep FIFO as the default strategy, or switch to round-robin for 0.4?",
+        "explicitness": "explicit",
+        "addressee_hint": "owner",
+        "due_text": null
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "none",
+    "gist": "Sam asks whether 0.4 should keep FIFO as the default scheduling strategy or switch to round-robin."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 453,
+    "cacheReadTokens": 2884,
+    "cacheWriteTokens": 1317,
+    "thinkingTokens": 0,
+    "durationMs": 3435,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:19:35.728Z"
+}

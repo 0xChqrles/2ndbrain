@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "87c4d22493f9f2b8d03e04c2e1020b5e8385b033b55af25d246c433a82339cff",
+  "output": {
+    "v": 1,
+    "kind": "commitment_to_owner",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.5,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [],
+    "commitments": [
+      {
+        "who": "other",
+        "to_owner": true,
+        "text": "Sam will look into the timeout issue.",
+        "due_text": null,
+        "quote": "I'll look into the timeout issue."
+      }
+    ],
+    "claimed_urgency": "none",
+    "gist": "Sam says in a DM that he'll look into the timeout issue."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 394,
+    "cacheReadTokens": 2887,
+    "cacheWriteTokens": 1297,
+    "thinkingTokens": 0,
+    "durationMs": 3391,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:24:27.945Z"
+}

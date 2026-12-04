@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "13e5f389b01668f08e37421c2c7952b24771452c30e87da894a5f7d4f79ba0c4",
+  "output": {
+    "v": 1,
+    "kind": "request",
+    "topic": "admin",
+    "project": "uuid:3",
+    "project_confidence": 0.7,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Give Bob access to the runtime-synth repo so he can do the audit",
+        "quote": "I still haven't received access to the runtime-synth repo for the audit.",
+        "explicitness": "implicit",
+        "addressee_hint": "group",
+        "due_text": null
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "normal",
+    "gist": "Bob, the external auditor, says he still doesn't have access to the runtime-synth repo he needs for the audit."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 529,
+    "cacheReadTokens": 2884,
+    "cacheWriteTokens": 1311,
+    "thinkingTokens": 98,
+    "durationMs": 4361,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:21:14.996Z"
+}

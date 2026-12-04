@@ -124,7 +124,7 @@ end state, 7 bugs fixed (#73). Slack live delivery confirmed for DMs; the Telegr
   - decisions, commitments both ways, silent owner commitments with [ok] [fix], implicit and unverified asks with [handle], [Confirm k];
   - counts, and the health line;
   - held by focus or quiet hours, so a quiet weekend has none.
-- **Revocation and `/pause`** (#31): `sbrain revoke approval|session|tree|source`, `agent pause|resume`, and `telegram lock|unlock`. Also:
+- **Revocation and `/pause`** (#31): `sbrain revoke approval|session|tree|source`, `agent pause|resume`, and `telegram lock|unlock` (removed in step 2, D-253). Also:
   - the soft pause: pending cards stay approvable; autonomous activations wait;
   - halt parks cases before their card, resume brings them back paused, and the owner restarts or closes each from one card or `sbrain case`;
   - a property test checks that nothing revoked executes.

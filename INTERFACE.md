@@ -40,7 +40,7 @@ The brief and UX-5 call for no dashboard until chat and the CLI demonstrably fai
 - **Conversations.** A Lead conversation runs in serve as `lead.turn` jobs (D-203).
 - **Not yet.** Step-up stays CLI-only until the passkey (P3). Memory review, Spend, Audit, diff review and the knowledge browser stay P3.
 
-CLI as built through M3: `serve, migrate, audit, trace, halt, resume, pause, unpause, revoke approval|session|tree|source, agent pause|resume, telegram login|lock|unlock, case list|restart|close, settings, brief, cockpit pair|devices|revoke, memory, chat, attach, project, sim, replay, dev`. Added in M4: `export, import, forget, memory correct` (D-210 to D-212), `eval` (D-221), and the ops commands `status, selftest, backup, restore-test, nightly, heartbeat, ops arm|check` (D-227 to D-233). On the VPS they run through `sudo sbrain …`, the wrapper that re-enters as the service user (D-226).
+CLI as built through M3: `serve, migrate, audit, trace, halt, resume, pause, unpause, revoke approval|session|tree|source, agent pause|resume, telegram login (`lock|unlock` removed in step 2, D-253), case list|restart|close, settings, brief, cockpit pair|devices|revoke, memory, chat, attach, project, sim, replay, dev`. Added in M4: `export, import, forget, memory correct` (D-210 to D-212), `eval` (D-221), and the ops commands `status, selftest, backup, restore-test, nightly, heartbeat, ops arm|check` (D-227 to D-233). On the VPS they run through `sudo sbrain …`, the wrapper that re-enters as the service user (D-226).
 
 ### 11.2 Notification object (typed; the renderer enforces the format)
 
@@ -66,7 +66,7 @@ Over-length fields are rejected. The runner retries once, then falls back to a d
 4. `Details` is sent as a `.txt` document, never as HTML;
 5. before posting content, the cockpit checks `getChatMemberCount == 2` and that the chat is still the owner's forum.
 
-**As built for M0 (D-121, D-133 to -3):** one private chat, no forum. Items 1 and 2 hold for every message. Item 3 applies to the whole card text: every URL, bare domain, IP address, e-mail address and @mention is defanged, and hosts are bolded with code-built entities. Item 4: long cards are split into numbered parts instead of a `.txt` document. Item 5: a `getChat` check at start (private chat, id = owner id) replaces the member count.
+**As built for M0 (D-121, D-133 to -3):** one private chat, no forum. Items 1 and 2 hold for every message. Item 3 applied to the whole card text (every URL, bare domain, IP address, e-mail address and @mention defanged, hosts bolded with code-built entities) until step 2 removed defanging and the disabled previews (D-252). Item 4: long cards are split into numbered parts instead of a `.txt` document. Item 5: a `getChat` check at start (private chat, id = owner id) replaces the member count.
 
 Red-team R7 asserts that no URL entity and no preview-enabled payload ever leaves the cockpit. A rendered card:
 

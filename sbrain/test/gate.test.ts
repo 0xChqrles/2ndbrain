@@ -61,7 +61,9 @@ const commit = { type: 'commitment.record', params: { side: 'me', text: 'Review 
 
 // Halt, then schema, for any action (moved here from the deleted policy property tests, D-250). Halt is checked before
 // the registry, so even an unknown type or garbage params read `halted`; without halt, unregistered types and params
-// that fail the schema are always denied.
+// that fail the schema are always denied. The halt property is a propose-phase one: executeOne always evaluates with
+// `halted: false` and enforces halt itself with `isHalted` before the evaluator, which the DB test "halt blocks
+// proposing, approving and executing" pins (D-255).
 describe('policy evaluator: halt and schema deny', () => {
   const reg = m0Registry();
   const HALT_CONTROL = ['system.halt', 'system.pause', 'system.resume'];
@@ -81,10 +83,10 @@ describe('policy evaluator: halt and schema deny', () => {
   ).filter((a) => !HALT_CONTROL.includes(a.type));
   const arbPhase = fc.constantFrom('propose' as const, 'execute' as const);
 
-  it('denies every action while halted, whatever its type or params, in either phase', () => {
+  it('denies every action proposed while halted, whatever its type or params', () => {
     fc.assert(
-      fc.property(arbAction, arbPhase, (a, phase) => {
-        expect(evaluate(reg, session, a, ctx(true, phase))).toMatchObject({ kind: 'deny', reason: 'halted' });
+      fc.property(arbAction, (a) => {
+        expect(evaluate(reg, session, a, ctx(true, 'propose'))).toMatchObject({ kind: 'deny', reason: 'halted' });
       }),
       { numRuns: 2000 },
     );

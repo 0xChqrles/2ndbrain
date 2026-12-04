@@ -459,12 +459,24 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     expect(fakes.delivered).toHaveLength(0);
   });
 
+  // The memory-correctness half of the deleted R8 scenario (D-251, D-255): a promise inside forwarded content is not
+  // the owner's promise, so the owner's message carrying it is routed `owner_outbound` and never Q-read (S-own).
   it('an approved send and a forward are not the owner\'s own text: not read for commitments', async () => {
-    const said = await say('me', 'runtime', 'Forwarding this', { forwardedFrom: 'Bob' });
+    const promise = "I'll send you the Q4 roadmap doc tomorrow";
+    // Were it read, the fake would record an owner commitment: the assertions below would then catch it.
+    fakes.script = () => ({ v: 1, kind: 'commitment_by_owner', topic: 'technical', project: null, project_confidence: 0,
+      people: [], asks: [], commitments: [{ who: 'owner', to_owner: false, text: 'send the Q4 roadmap doc', due_text: 'tomorrow', quote: promise }],
+      claimed_urgency: 'none', gist: 'forwarded promise' });
+    const said = await say('me', 'runtime', promise, { forwardedFrom: 'Bob' });
     await drain();
-    const [e] = await db.sql<{ origin: string }[]>`SELECT origin FROM events WHERE thread_key = ${said.threadKey}`;
+    const [e] = await db.sql<{ id: string; origin: string }[]>`SELECT id, origin FROM events WHERE thread_key = ${said.threadKey}`;
     expect(e?.origin).not.toBe('owner');
+    const [route] = await db.sql<{ next: string }[]>`
+      SELECT result->>'next' AS next FROM event_stages WHERE event_id = ${e?.id ?? ''} AND stage = 'route'`;
+    expect(route?.next).toBe('owner_outbound');
     expect(fakes.qreadCalls).toHaveLength(0);
+    expect((await db.sql`SELECT 1 FROM commitments WHERE thread_key = ${said.threadKey}`).length).toBe(0);
+    expect((await db.sql`SELECT 1 FROM claim_evidence WHERE event_id = ${e?.id ?? ''}`).length).toBe(0);
   });
 
   it('the Writer failing twice falls back to the CoS draft and says so on the card', async () => {

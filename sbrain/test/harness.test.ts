@@ -82,7 +82,7 @@ describe('claude-cli launch contract', () => {
     expect(args.slice(args.indexOf('sbrain-agent:dev'))).toEqual(['sbrain-agent:dev', 'claude', '-p']);
   });
 
-  it('the contract-test seam is test-only: no production source but its definition names it', async () => {
+  it('the contract-test seam stays unused: no production source but its definition names it (D-249)', async () => {
     const { listSourceFiles, rel } = await import('./support/imports.js');
     const src = fileURLToPath(new URL('../src/', import.meta.url));
     const users = listSourceFiles(src).filter((f) => readFileSync(f, 'utf8').includes('contractTestSeam'));

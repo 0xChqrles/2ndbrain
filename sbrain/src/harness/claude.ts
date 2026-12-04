@@ -252,7 +252,7 @@ export function leadProcess(engine: ClaudeCliEngine, o: LeadLaunchOptions & {
   /** docker path, interactive: `--user` (see dockerArgs). */
   user?: string;
   parentEnv?: NodeJS.ProcessEnv;
-  /** Contract-test seam only (test/contract.test.ts): rewrite the `claude` argv / the `docker run` argv. */
+  /** Contract-test seam only (no user since the contract test was deleted; kept until the step-2 harness rewrite, D-249). */
   mapClaudeArgs?: (args: string[]) => string[];
   mapDockerArgs?: (argv: string[]) => string[];
   /**
@@ -468,13 +468,14 @@ export interface ClaudeRunInput extends LeadPromptInput {
   repoDir: string;
   timeoutMs: number;
   signal?: AbortSignal;
-  /** Test seam for the harness contract test only (test/contract.test.ts); production never sets it. */
+  /** Seam of the deleted harness contract test (D-249: kept until the step-2 harness rewrite); production never sets it. */
   contractTestSeam?: ContractTestSeam;
 }
 
 /**
- * Hooks the harness contract test (D-99; test/contract.test.ts) uses to run the production launcher with a positive
- * control and a DNS sinkhole. Every field defaults to production behaviour; nothing in src/ sets this.
+ * Hooks the harness contract test (D-99, deleted by D-249) used to run the production launcher with a positive control
+ * and a DNS sinkhole. Kept until the step-2 harness rewrite removes it (D-249). Every field defaults to production
+ * behaviour; nothing in src/ sets this.
  */
 export interface ContractTestSeam {
   /** Rewrites the `claude` argv (the positive control re-enables setting sources and project MCP servers). */

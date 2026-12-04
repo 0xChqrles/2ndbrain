@@ -107,7 +107,7 @@ by the commit that applies them.
 
 | # | Commit | Main files |
 |---|---|---|
-| 1 | Delete the harness contract test and its CI job | `test/contract.test.ts`, `test/support/contract.ts`, planted-repo fixture, `remote.test.ts` (switch to `mock-anthropic`), `ci.yml` |
+| 1 | Delete the harness contract test and its CI job | `test/contract.test.ts`, `test/support/contract.ts`, planted-repo fixture, `remote.test.ts` (drop the live config-dir deny check, D-249), `ci.yml` |
 | 2 | Delete `boundaries.test.ts` and the policy property tests | those tests, halt/schema cases into `gate.test.ts`, comment-only src edits, README |
 | 3 | Delete the injection red-team scenarios and eval items | `fixtures/scenarios/r{2,3,4,8}*` + cassettes, `evals/triage.jsonl` t-13..t-20 + cassettes, eval and replay tests, containment counts re-measured |
 | 4 | Remove URL defanging | `cockpit/render.ts`, `cockpit/brief.ts`, `cockpit/web/html.ts`, their tests |

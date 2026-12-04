@@ -482,7 +482,7 @@ See the §4.2 table. The dynamic part: when the session label's integrity is `un
   - backups and a restore test;
   - no public ports;
   - sops + systemd-creds.
-- **M4 (the gate into real data, P1):** retention matrix and `forget`; KEK/DEK hierarchy and raw-payload sealing; encrypted off-box repos; export round-trip; audit anchor; ≥ 50 crash points.
+- **M4 (the gate into real data, P1):** retention matrix and `forget`; KEK/DEK hierarchy and raw-payload sealing; encrypted off-box repos; export round-trip; audit anchor; ≥ 50 crash points. As built for issue #34: `forget`, `export`/`import` and `memory correct` (D-210 to D-214). `forget` is a CLI-only owner command behind `--confirm`, like `resume`, because the FIDO2 challenge isn't built for any command (D-213). It invalidates live cards through the gate before it erases anything. The retention matrix and the key hierarchy are superseded by D-113.
 - **P1:** `sbrain-normalize` sandbox and `sbrain-git` before the first real source or third-party repo; provider-authenticated origin fields; per-UID nftables egress; fail-closed quoted-content splitting; WAL archiving (encrypted); GitHub App short-lived tokens; anchors.
 - **P2:** the mission sandbox stack (runsc, egress proxy with exact hosts and path shapes, credential substitution, host-side push through `sbrain-push`, pinned check harness); mode profiles bound at the proxy, per-session gate rate limits, the Telegram mission allowance, and the governance contract test (S-uc1) before `modes.ultracode.enabled` or `modes.lead_deep.enabled` is switched on.
 - **P3:** passkey web cockpit; optional signed-commit verification for the system repo.

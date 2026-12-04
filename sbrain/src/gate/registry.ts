@@ -37,6 +37,8 @@ export interface ExecuteResult {
 /** Context for reconciling an ambiguous execution (§9.6): when the attempt started bounds the provider search. */
 export interface ReconcileCtx extends ExecuteCtx {
   startedAt: Date | null;
+  /** The gate's clock (the one that wrote startedAt): a settling window is measured on it (D-267). */
+  now: Date;
 }
 
 /** What the provider says about an ambiguous send. `unknown` leaves the execution `unknown` (never re-sent). */

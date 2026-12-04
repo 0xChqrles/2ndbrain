@@ -1,5 +1,6 @@
-// The read-only Slack connector (issue #45; D-114, D-126): normalization, Socket Mode frames, the Web API client
-// against a local mock server, raw ingestion with dedup, the history sweep and its cursor, and the connector loop.
+// The Slack connector (issue #45; D-114, D-126): normalization, Socket Mode frames, the Web API client (reads, and the
+// writes the send executor makes, D-267) against a local mock server, raw ingestion with dedup, the history sweep and
+// its cursor, and the connector loop. The send executor itself is in slack.send.test.ts.
 // Synthetic fixtures only (test/fixtures/slack); Slack is never called.
 
 import { readFileSync } from 'node:fs';
@@ -162,9 +163,9 @@ describe('the Slack app manifest', () => {
   const manifest = readFileSync(fileURLToPath(new URL('../../deploy/slack/manifest.yaml', import.meta.url)), 'utf8');
   const scopes = [...manifest.matchAll(/^\s+- ([a-z_.]+:[a-z_.]+)/gm)].map((m) => m[1]);
 
-  it('asks for read scopes only, as a user token, over Socket Mode', () => {
-    expect(scopes.sort()).toEqual(['channels:history', 'channels:read', 'files:read', 'groups:history', 'groups:read', 'im:history',
-      'im:read', 'mpim:history', 'mpim:read', 'users:read']);
+  it('asks for the read scopes plus chat:write and reactions (send as the owner, D-267), as a user token, over Socket Mode', () => {
+    expect(scopes.sort()).toEqual(['channels:history', 'channels:read', 'chat:write', 'files:read', 'groups:history', 'groups:read',
+      'im:history', 'im:read', 'mpim:history', 'mpim:read', 'reactions:read', 'reactions:write', 'users:read']);
     expect(manifest).not.toMatch(/^\s*bot:/m);
     expect(manifest).not.toMatch(/^\s*bot_user:/m);
     expect(manifest).toMatch(/^\s*socket_mode_enabled: true\s*(#.*)?$/m);
@@ -177,7 +178,7 @@ describe('fetchSlackWebApi (local mock server)', () => {
   let server: Server;
   let base: string;
   const seen: { method: string; url: string; auth: string | undefined; body: string }[] = [];
-  const replies: { status: number; body: unknown; headers?: Record<string, string> }[] = [];
+  const replies: { status: number; body: unknown; headers?: Record<string, string>; raw?: string }[] = [];
   beforeAll(async () => {
     server = createServer((req: IncomingMessage, res) => {
       let body = '';
@@ -186,7 +187,7 @@ describe('fetchSlackWebApi (local mock server)', () => {
         seen.push({ method: req.method ?? '', url: req.url ?? '', auth: req.headers.authorization, body });
         const r = replies.shift() ?? { status: 200, body: { ok: true } };
         res.writeHead(r.status, { 'content-type': 'application/json', ...r.headers });
-        res.end(JSON.stringify(r.body));
+        res.end(r.raw ?? JSON.stringify(r.body));
       });
     });
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
@@ -215,7 +216,8 @@ describe('fetchSlackWebApi (local mock server)', () => {
       ['GET', 'Bearer xoxp-synthetic']]);
     const u = new URL(seen[2]?.url ?? '', base);
     expect(u.pathname).toBe('/api/conversations.history');
-    expect(Object.fromEntries(u.searchParams)).toEqual({ channel: 'C0RUNTIME1', oldest: '1796115600.000000', inclusive: 'false', limit: '200', cursor: 'c1' });
+    expect(Object.fromEntries(u.searchParams)).toEqual({ channel: 'C0RUNTIME1', oldest: '1796115600.000000', inclusive: 'false',
+      include_all_metadata: 'true', limit: '200', cursor: 'c1' });
     expect(seen[2]?.body).toBe('');
   });
 
@@ -233,6 +235,88 @@ describe('fetchSlackWebApi (local mock server)', () => {
     expect(sleeps).toEqual([7000]);
     replies.push({ status: 200, body: { ok: false, error: 'missing_scope' } });
     await expect(api().history('C1', '0.000000', null)).rejects.toThrow(new SlackApiError('conversations.history', 'missing_scope'));
+  });
+
+  const post = { channel: 'C0RUNTIME1', text: 'On it &amp; noted', threadTs: '1796115600.000100',
+    clientMsgId: '00112233-4455-4677-8899-aabbccddeeff', metadata: { event_type: 'sbrain_action', event_payload: { idem: 'ab'.repeat(32) } } };
+  const failure = async (p: Promise<unknown>) => {
+    const err = await p.then(() => null, (e: unknown) => e);
+    expect(err).toBeInstanceOf(SlackApiError);
+    return { error: (err as SlackApiError).error, notSent: (err as SlackApiError).notSent };
+  };
+
+  it('posts as the owner: a form POST with the user token, the thread, client_msg_id and the metadata marker (D-267)', async () => {
+    replies.push({ status: 200, body: { ok: true, channel: 'C0RUNTIME1', ts: '1796115700.000200', message: {} } });
+    const writer = fetchSlackWebApi({ userToken: 'xoxp-synthetic', baseUrl: base }); // no app token: the gate's client
+    expect(await writer.postMessage(post)).toEqual({ channel: 'C0RUNTIME1', ts: '1796115700.000200' });
+    expect(seen[0]).toMatchObject({ method: 'POST', url: '/api/chat.postMessage', auth: 'Bearer xoxp-synthetic' });
+    expect(Object.fromEntries(new URLSearchParams(seen[0]?.body))).toEqual({ channel: 'C0RUNTIME1', text: 'On it &amp; noted',
+      thread_ts: '1796115600.000100', client_msg_id: post.clientMsgId, metadata: JSON.stringify(post.metadata),
+      unfurl_links: 'false', unfurl_media: 'false' });
+    replies.push({ status: 200, body: { ok: true, channel: 'D0OWNERDM1', ts: '1796115700.000300' } });
+    await writer.postMessage({ ...post, channel: 'D0OWNERDM1', threadTs: null });
+    expect(new URLSearchParams(seen[1]?.body).has('thread_ts')).toBe(false);
+    await expect(writer.openSocketUrl()).rejects.toThrow(/no_app_token/);
+  });
+
+  it('a write failure says whether Slack provably posted nothing (failed) or maybe posted (unknown); never retried but a 429', async () => {
+    for (const error of ['channel_not_found', 'not_in_channel', 'msg_too_long', 'invalid_auth', 'missing_scope', 'ratelimited']) {
+      replies.push({ status: 200, body: { ok: false, error } });
+      expect(await failure(api().postMessage(post))).toEqual({ error, notSent: true });
+    }
+    for (const error of ['internal_error', 'fatal_error', 'request_timeout', 'service_unavailable']) {
+      replies.push({ status: 200, body: { ok: false, error } });
+      expect(await failure(api().postMessage(post))).toEqual({ error, notSent: false });
+    }
+    replies.push({ status: 403, body: {} });
+    expect(await failure(api().postMessage(post))).toEqual({ error: 'http_403', notSent: true });
+    replies.push({ status: 500, body: {} });
+    expect(await failure(api().postMessage(post))).toEqual({ error: 'http_500', notSent: false });
+    replies.push({ status: 502, body: {} });
+    expect(await failure(api().postMessage(post))).toEqual({ error: 'http_502', notSent: false });
+    replies.push({ status: 200, body: null, raw: 'not json' });
+    expect(await failure(api().postMessage(post))).toEqual({ error: 'bad_response', notSent: false });
+    replies.push({ status: 200, body: { ok: true } }); // posted, but no ts to name it by
+    expect(await failure(api().postMessage(post))).toEqual({ error: 'bad_response', notSent: false });
+    seen.length = 0;
+    sleeps.length = 0;
+    for (let i = 0; i < 4; i++) replies.push({ status: 429, body: {}, headers: { 'retry-after': '2' } });
+    expect(await failure(api().postMessage(post))).toEqual({ error: 'http_429', notSent: true });
+    expect(seen).toHaveLength(4); // the first try and 3 retries, each refused by Slack
+    expect(sleeps).toEqual([2000, 2000, 2000]);
+    // A timeout may have posted: ambiguous.
+    const slow = fetchSlackWebApi({ userToken: 'x', baseUrl: base, writeTimeoutMs: 1,
+      fetch: ((_u: unknown, init?: RequestInit) => new Promise((_r, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+      })) as typeof fetch });
+    expect(await failure(slow.postMessage(post))).toEqual({ error: 'request_failed', notSent: false });
+  });
+
+  it('a refused connection provably posted nothing', async () => {
+    const dead = createServer();
+    await new Promise<void>((r) => dead.listen(0, '127.0.0.1', r));
+    const port = (dead.address() as AddressInfo).port;
+    await new Promise<void>((r) => dead.close(() => r()));
+    const w = fetchSlackWebApi({ userToken: 'x', baseUrl: `http://127.0.0.1:${port}/api` });
+    expect(await failure(w.postMessage(post))).toEqual({ error: 'econnrefused', notSent: true });
+  });
+
+  it('reacts (already_reacted is success) and reads reactions and history with metadata for reconcile', async () => {
+    replies.push({ status: 200, body: { ok: false, error: 'already_reacted' } });
+    await api().addReaction('C1', '1.000001', 'thumbsup');
+    expect(Object.fromEntries(new URLSearchParams(seen[0]?.body))).toEqual({ channel: 'C1', timestamp: '1.000001', name: 'thumbsup' });
+    replies.push({ status: 200, body: { ok: false, error: 'invalid_name' } });
+    expect(await failure(api().addReaction('C1', '1.000001', 'nope'))).toEqual({ error: 'invalid_name', notSent: true });
+    replies.push({ status: 200, body: { ok: true, type: 'message', message: { ts: '1.000001', reactions: [{ name: 'eyes', users: [OWNER], count: 1 }] } } });
+    expect(await api().reactions('C1', '1.000001')).toEqual([{ name: 'eyes', users: [OWNER] }]);
+    expect(Object.fromEntries(new URL(seen[2]?.url ?? '', base).searchParams)).toEqual({ channel: 'C1', timestamp: '1.000001', full: 'true' });
+    replies.push({ status: 200, body: { ok: true, messages: [] } }, { status: 200, body: { ok: true, messages: [] } });
+    await api().historyFrom('C1', '1796115000.000000', null);
+    await api().repliesFrom('C1', '1796115600.000100', '1796115000.000000', 'c9');
+    expect(Object.fromEntries(new URL(seen[3]?.url ?? '', base).searchParams)).toEqual({ channel: 'C1', oldest: '1796115000.000000',
+      inclusive: 'true', include_all_metadata: 'true', limit: '200' });
+    expect(Object.fromEntries(new URL(seen[4]?.url ?? '', base).searchParams)).toEqual({ channel: 'C1', ts: '1796115600.000100',
+      oldest: '1796115000.000000', inclusive: 'true', include_all_metadata: 'true', limit: '200', cursor: 'c9' });
   });
 });
 

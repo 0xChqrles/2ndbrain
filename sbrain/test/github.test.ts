@@ -106,7 +106,7 @@ describe('github.issue.create spec', () => {
     const f = new FakeGitHub();
     const cfg: GitHubExecutorConfig = { client: f, domains: { personal: { repos: 'any' } }, reconcilePages: 2 };
     const s = githubIssueCreate(cfg);
-    const ctx = { sql: undefined as never, idemKey: IDEM, domain: 'personal', startedAt: new Date() };
+    const ctx = { sql: undefined as never, idemKey: IDEM, domain: 'personal', startedAt: new Date(), now: new Date() };
     expect(await s.reconcile?.(params(), ctx)).toEqual({ status: 'not_sent' });
     const filler = (n: number): ListedIssue => ({ number: n, htmlUrl: '', body: `other ${n}`, isPullRequest: false });
     f.issues.set(REPO, [

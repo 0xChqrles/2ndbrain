@@ -24,7 +24,9 @@ import { enqueue, PermanentJobError } from './jobs.js';
 import { askHandledFromBrief } from './brief.js';
 import { notifierDeps, notify } from './notifier.js';
 import type { ConsultOutcome, CosCaseInput } from './ports.js';
-import type { QReadStage, RouteStage } from './stages.js';
+import type { NormalizeStage, QReadStage, RouteStage } from './stages.js';
+import { SLACK_SEND_TYPES, slackEscape, slackReplyTarget } from '../gate/slack.js';
+import { checkSinkText, formatFlags } from '../core/containment.js';
 import { cardLine, DEFAULT_BUDGETS, DEFAULT_CONSULT_TIMEOUT_MS, getStage, loadOwnerSettings, normalizeForQuote, runOutput,
   runStep, threadMessages, transitionCase, type CaseState, type NextJob, type OrchDeps } from './support.js';
 
@@ -397,15 +399,22 @@ async function cosOutput(deps: OrchDeps, caseId: string, revision: number): Prom
 
 // ─────────────────────────────── 8. propose ───────────────────────────────
 
-/** The gate bundle for a case (§15.1 step 8): A1 chat.send, A2 github.issue.create (when configured), then commitments. */
+/**
+ * The gate bundle for a case (§15.1 step 8): A1 the reply, A2 github.issue.create (when configured), then commitments.
+ * The reply goes back where the ask came from: `slack.message.reply` for a Slack source (in the ask's thread, or at the
+ * top level of an unthreaded DM; the Writer's plain text escaped for mrkdwn, D-267), else the sim's `chat.send`.
+ */
 export async function buildBundle(deps: OrchDeps, c: CaseRow, cos: CosCaseOutput, text: string)
   : Promise<{ type: string; params: JsonObject }[]> {
   const route = c.source_event === null ? null : await getStage<RouteStage>(deps.sql, c.source_event, 'route');
   const [src] = c.source_event === null ? [] : await deps.sql<{ occurred_at: Date }[]>`
     SELECT occurred_at FROM events WHERE id = ${c.source_event}`;
   const { timeZone } = await loadOwnerSettings(deps.sql, deps);
+  const slack = await slackReplyOf(deps, c);
   const actions: { type: string; params: JsonObject }[] = [
-    { type: 'chat.send', params: { channel: route?.channel ?? '', thread_key: c.thread_key, text } },
+    slack !== null
+      ? { type: 'slack.message.reply', params: { conversation: slack.conversation, thread_ts: slack.thread_ts, text: slackEscape(text) } }
+      : { type: 'chat.send', params: { channel: route?.channel ?? '', thread_key: c.thread_key, text } },
   ];
   if (deps.github && cos.issue) {
     actions.push({ type: 'github.issue.create', params: { repo: deps.github.repo, title: cos.issue.title, body: cos.issue.body, labels: [] } });
@@ -415,6 +424,19 @@ export async function buildBundle(deps: OrchDeps, c: CaseRow, cos: CosCaseOutput
       due_at: commitmentDue(k, c, src?.occurred_at ?? null, timeZone) } });
   }
   return actions;
+}
+
+/** Where a Slack-sourced case's reply goes (conversation key and thread), or null for any other source. */
+async function slackReplyOf(deps: OrchDeps, c: CaseRow): Promise<{ conversation: string; thread_ts: string | null } | null> {
+  if (c.source_event === null) return null;
+  const [s] = await deps.sql<{ connector: string }[]>`
+    SELECT s.connector FROM events e JOIN sources s ON s.id = e.source_id WHERE e.id = ${c.source_event}`;
+  if (s?.connector !== 'slack') return null;
+  const norm = await getStage<NormalizeStage>(deps.sql, c.source_event, 'normalize');
+  const conversation = norm?.conversation.key ?? '';
+  const target = slackReplyTarget(conversation, c.thread_key);
+  if (target === null) throw new PermanentJobError('slack case thread is not in its conversation');
+  return { conversation, thread_ts: target.thread_ts };
 }
 
 function commitmentDue(k: ContentSpec['commitments'][number], c: CaseRow, ref: Date | null, timeZone: string): string | null {
@@ -453,27 +475,49 @@ export async function proposeStage(deps: OrchDeps, caseId: string, revision: num
       return propose(sql, deps.gate, { sessionId: session, caseId, what: cardLine(cos.what), why, recommend: cardLine(cos.recommend),
         actions, content, seen });
     };
+    const afterPropose = async (res: Awaited<ReturnType<typeof attempt>>): Promise<void> => {
+      if (!res.ok) {
+        deps.log?.warn('proposal refused', { case: caseId, revision, reason: res.reason, denied: res.denied.length });
+        await transitionCase(sql, caseId, ['drafting'], 'failed', 'orch:propose', { revision });
+        return;
+      }
+      // restart: the re-run proposes again and the gate returns this proposal (dedup_key: case, revision, agent)
+      crashPoint('orch.propose.after_gate_propose');
+      // The case and its notify job commit together (#17): a re-run finds the case proposed and returns, so a crash
+      // between the two used to leave a card that was never notified. An auto proposal has no card: syncCases follows
+      // its execution and outcomes.ts reports what was done.
+      await transitionCase(sql, caseId, ['drafting'], 'proposed', 'orch:propose', { revision,
+        then: res.status === 'pending'
+          ? { task: 'notify', payload: { proposal_id: res.proposalId }, jobKey: `proposal:${res.proposalId}:notify` } : null });
+      crashPoint('orch.propose.after_transition'); // restart: notify runs; boot recovery closes this CoS session
+      // Stale at birth (a newer message landed while the case was drafting, D-259): back to the CoS now.
+      if (res.status === 'invalidated') await syncCases(deps);
+    };
+    // A real channel's reply is never refused for containment (ACTIONS §9.3, D-267): a flagged Writer draft is redrafted
+    // here, before anything is queued (the CoS's plain draft, as for chat.send), and a flagged plain draft goes out with
+    // the warning on the card's why line (shown on the card when the owner asked to review it, and in the trace).
+    const replyType = (await buildBundle(deps, c, cos, text))[0]?.type ?? '';
+    if (SLACK_SEND_TYPES.has(replyType)) {
+      const flags = (t: string) => checkSinkText(t, content);
+      let body = text;
+      let notesNow = notes;
+      if (written !== null && flags(text).length > 0) {
+        deps.log?.warn('writer draft flagged by containment: redrafted', { case: caseId, revision });
+        body = cos.content_spec.plain_draft;
+        notesNow = [...notes, 'Writer draft flagged: CoS draft'];
+      }
+      const left = flags(body);
+      if (left.length > 0) notesNow = [...notesNow, `warning ${formatFlags(left)}`];
+      const res = await attempt(body, cardLine(notesNow.length === 0 ? cos.why : `${cos.why} (${notesNow.join('; ')})`));
+      await afterPropose(res);
+      return;
+    }
     let res = await attempt(text, why);
     if (!res.ok && written !== null && res.reason === 'containment:text') {
       deps.log?.warn('writer draft refused at the sink', { case: caseId, revision });
       res = await attempt(cos.content_spec.plain_draft, cardLine(`${cos.why} (${[...notes, 'Writer draft refused: CoS draft'].join('; ')})`));
     }
-    if (!res.ok) {
-      deps.log?.warn('proposal refused', { case: caseId, revision, reason: res.reason, denied: res.denied.length });
-      await transitionCase(sql, caseId, ['drafting'], 'failed', 'orch:propose', { revision });
-      return;
-    }
-    // restart: the re-run proposes again and the gate returns this proposal (dedup_key: case, revision, agent)
-    crashPoint('orch.propose.after_gate_propose');
-    // The case and its notify job commit together (#17): a re-run finds the case proposed and returns, so a crash
-    // between the two used to leave a card that was never notified. An auto proposal has no card: syncCases follows
-    // its execution and outcomes.ts reports what was done.
-    await transitionCase(sql, caseId, ['drafting'], 'proposed', 'orch:propose', { revision,
-      then: res.status === 'pending'
-        ? { task: 'notify', payload: { proposal_id: res.proposalId }, jobKey: `proposal:${res.proposalId}:notify` } : null });
-    crashPoint('orch.propose.after_transition'); // restart: notify runs; boot recovery closes this CoS session
-    // Stale at birth (a newer message landed while the case was drafting, D-259): back to the CoS now.
-    if (res.status === 'invalidated') await syncCases(deps);
+    await afterPropose(res);
   } finally {
     await closeSession(sql, session); // execution ignores a closed proposing session; only revocation counts
   }

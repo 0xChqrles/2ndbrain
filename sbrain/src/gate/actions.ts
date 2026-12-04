@@ -1,11 +1,13 @@
-// The action types: `chat.send` with the sim executor and `commitment.record` (M0, issue #6), and
-// `github.issue.create` (M1, issue #19, in github.ts).
-// Real channels (Slack, Telegram) register their own executors in later milestones.
+// The action types: `chat.send` with the sim executor and `commitment.record` (M0, issue #6),
+// `github.issue.create` (M1, issue #19, in github.ts), and the Slack hands `slack.message.send`,
+// `slack.message.reply` and `slack.reaction.add` (step 2, plan commit 10, in slack.ts). Telegram registers its own in
+// a later commit; one cross-channel `message.send` comes in step 5 (plan H1).
 
 import { z } from 'zod';
 import { confirmBound } from './claims.js';
 import { crashPoint } from '../core/crash.js';
 import { githubIssueCreate, type GitHubExecutorConfig } from './github.js';
+import { slackActions, type SlackExecutorConfig } from './slack.js';
 import { extractMentions, extractUrls, NotSentError, Registry, type ActionSpec } from './registry.js';
 
 const ChannelName = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,79}$/);
@@ -97,9 +99,21 @@ export function m0Registry(): Registry {
   return new Registry().register(chatSend).register(commitmentRecord);
 }
 
-/** The M1 registry: M0 plus `github.issue.create`, denied in every domain its config does not cover (D-124). */
-export function gateRegistry(opts: { github?: GitHubExecutorConfig | null } = {}): Registry {
-  return m0Registry().register(githubIssueCreate(opts.github ?? null));
+export interface GateExecutors {
+  github?: GitHubExecutorConfig | null;
+  /** The owner's Slack user token client. Without it the Slack types are still registered (every process's registry
+   * agrees on the types and on evaluation), and a send fails cleanly at execution (`slack_not_configured`). */
+  slack?: SlackExecutorConfig | null;
+}
+
+/**
+ * The gate's registry: M0 plus `github.issue.create` (denied in every domain its config does not cover, D-124) and the
+ * Slack hands (D-267). Every process builds it; the ones that run the outbox (serve, `sbrain orch`) pass the executors
+ * they read from their credentials (`loadGateExecutors`).
+ */
+export function gateRegistry(opts: GateExecutors = {}): Registry {
+  const [send, reply, react] = slackActions(opts.slack ?? null);
+  return m0Registry().register(githubIssueCreate(opts.github ?? null)).register(send).register(reply).register(react);
 }
 
 /** Free text is shown in full, every line prefixed, so it can't pass for card structure. */

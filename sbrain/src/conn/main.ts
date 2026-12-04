@@ -1,7 +1,8 @@
 // `sbrain conn <source>`: one connector per source (sbrain-conn@<source>.service, from P1). INSERT into raw_inbound and
 // its own source_cursors only, with that source's read credentials only (ARCHITECTURE.md §3.2, §7.2).
 // Implemented:
-//   `slack` (read-only, D-114, D-126). Credentials: db-url, slack-user-token (xoxp-), slack-app-token (xapp-).
+//   `slack` (D-114, D-126). Credentials: db-url, slack-user-token (xoxp-), slack-app-token (xapp-). The connector only
+//     reads; sends are the gate's executors (gate/slack.ts, D-267), with the same user token.
 //   `telegram_user` (read-only MTProto, D-127). Credentials: db-url and the session file `sbrain telegram login`
 //     writes (SBRAIN_TELEGRAM_SESSION_FILE).
 // Attachments (D-128) go to SBRAIN_DATA_DIR/files/<sha256>.

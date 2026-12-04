@@ -33,8 +33,9 @@ type ActionSpec<P> = {
 
 *As built (step 2, migration 0015, D-258):* `action_submit(type, params, idem?, what?, why?, ask?)` checks halt, then
 the schema and availability, and queues the action in the outbox at once (`authorization_kind = 'auto'`); with
-`ask: true` it makes a pending card instead. The registered types today are `chat.send`, `commitment.record` and
-`github.issue.create`. A case reply the CoS proposes follows the same default. *Amended by D-259:* the owner's
+`ask: true` it makes a pending card instead. The registered types today are `chat.send`, `commitment.record`,
+`github.issue.create`, and (plan commit 10, D-267) `slack.message.send`, `slack.message.reply` and
+`slack.reaction.add`. A case reply the CoS proposes follows the same default. *Amended by D-259:* the owner's
 `ask_actions` applies to `action_submit` too, and serve's Writer containment (`require`) applies only to case replies, so
 a caseless `chat.send` has no ContentSpec to bring and is never refused `containment:no_content_spec`.
 
@@ -71,7 +72,7 @@ proposal (`ask: true`), and the backup's data invariant "every executed action c
 |---|---|---|---|
 | Telegram (owner account) | `message.send`, `message.reply`, `message.read` | `mtcute` on the owner's MTProto session | `random_id` derived from the idem key |
 | Telegram (bot) | `notify_owner`, cards | `grammy` | message id per notification row |
-| Slack | `message.send`, `message.reply`, `reaction.add` | user token, `chat.postMessage` as the owner | `client_msg_id` |
+| Slack | `message.send`, `message.reply`, `reaction.add` (built as `slack.*`, D-267) | user token, `chat.postMessage` / `reactions.add` as the owner | `client_msg_id` + a message `metadata` marker from the idem key; reconcile by the capture stream, then `conversations.history`/`.replies` (owner + exact text as a fallback), after a settling window [UNVERIFIED: user-token support of both markers] |
 | Email | `email.send`, `email.reply`, `email.archive`, `email.label` | Gmail API (Personal-mode OAuth client), IMAP/SMTP or JMAP for other providers | `Message-ID` header |
 | Calendar | `calendar.create`, `calendar.respond`, `calendar.move` | Google Calendar API | event `iCalUID` |
 | WhatsApp (later) | `message.send` | owner's account via bridge; agents' own number via the existing Baileys adapter | bridge message id |
@@ -86,6 +87,14 @@ the accounts alive. It is an efficiency control: a banned account is a lost chan
 The Writer drafts in the owner's voice (EN/FR). Containment (no new dates, numbers or promises, D-38, D-174) stays as
 a **warning** shown with the draft when an owner rule asks for review, and as an automatic redraft otherwise: it is
 about accuracy (brief §3.5), not permission.
+
+*As built (step 2, D-267):* step 2 uses connector-prefixed types (plan H1; one cross-channel `message.send` is step 5).
+For a Slack reply, orch checks the Writer's draft before proposing: a flagged draft is replaced by the CoS's plain
+draft (the redraft), and a plain draft still flagged goes out with `warning containment: …` on the card's why line
+(seen on the card when `ask_actions` asks for review, and in the trace); the gate records the flags
+(`proposal.containment_warning`) and never refuses a Slack send for them. The sim's `chat.send` keeps D-38's refusal
+until the synthetic world moves to a real-channel type (its replay corpus depends on it). Slack is not a watched
+network: no send cap (plan H2).
 
 ### 9.4 The hands: web, credentials, payments — D-244
 

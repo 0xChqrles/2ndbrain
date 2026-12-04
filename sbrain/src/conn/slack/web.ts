@@ -1,6 +1,12 @@
-// The few Slack Web API calls the read-only connector makes, behind an interface (D-126; issue #45).
-// `fetchSlackWebApi` is plain `fetch`: read methods use GET with a query string (no body) and the user token;
-// `apps.connections.open` uses the app-level token. Nothing here can post: the app has no write scope (D-114).
+// The Slack Web API calls sbrain makes, behind interfaces (D-126; issue #45; plan commit 10, H2).
+// `fetchSlackWebApi` is plain `fetch`, no SDK: read methods use GET with a query string (no body) and the user token;
+// `apps.connections.open` uses the app-level token; the writes the send executor makes (gate/slack.ts) are form POSTs
+// with the user token, as the owner (`chat:write`, `reactions:write`).
+//
+// A write never retries anything but a 429 (Slack refused the request). Its failures say whether the request may have
+// taken effect: `SlackApiError.notSent` is true only when Slack provably did nothing (a 4xx, an `ok: false` that is not
+// a server-side failure, a connection that never opened). Anything else (a 5xx, a timeout, an unreadable reply) may
+// have posted, and the executor turns it into `unknown` + reconcile, never a retry (ACTIONS §9.6).
 
 import { z } from 'zod';
 import { ChannelType } from './raw.js';
@@ -23,39 +29,78 @@ export interface SlackWebApi {
   replies(channel: string, threadTs: string, oldest: string, cursor: string | null): Promise<{ messages: unknown[]; next: string | null }>;
 }
 
+/** Reads made to settle an ambiguous send: from `oldest` inclusive, with message metadata (the idem marker). */
+export interface SlackLookupApi {
+  /** auth.test with the user token. */
+  authTest(): Promise<{ teamId: string; userId: string; url: string }>;
+  /** conversations.history from `oldest` (inclusive), newest first, with `include_all_metadata`. */
+  historyFrom(channel: string, oldest: string, cursor: string | null): Promise<{ messages: unknown[]; next: string | null }>;
+  /** conversations.replies of one thread from `oldest` (inclusive), with `include_all_metadata`. */
+  repliesFrom(channel: string, threadTs: string, oldest: string, cursor: string | null): Promise<{ messages: unknown[]; next: string | null }>;
+  /** reactions.get (full): each emoji on the message with the users who reacted. */
+  reactions(channel: string, ts: string): Promise<{ name: string; users: string[] }[]>;
+}
+
+/** The message metadata sbrain attaches to a post: Slack's `metadata` argument (event_type + event_payload). */
+export interface SlackMetadata {
+  event_type: string;
+  event_payload: Record<string, string>;
+}
+
+/** The writes the send executor makes, as the owner, plus the reads that settle them. */
+export interface SlackSendApi extends SlackLookupApi {
+  /** chat.postMessage. Throws SlackApiError with `notSent` true only when Slack provably posted nothing. */
+  postMessage(input: { channel: string; text: string; threadTs: string | null; clientMsgId: string; metadata: SlackMetadata })
+    : Promise<{ channel: string; ts: string }>;
+  /** reactions.add; `already_reacted` is success (the reaction is there). Same error contract as postMessage. */
+  addReaction(channel: string, ts: string, name: string): Promise<void>;
+}
+
 export class SlackApiError extends Error {
   override name = 'SlackApiError';
   readonly method: string;
   readonly error: string;
-  constructor(method: string, error: string) {
+  /** For a write: Slack provably did nothing (safe to report the action failed). Reads leave it false. */
+  readonly notSent: boolean;
+  constructor(method: string, error: string, notSent = false) {
     super(`slack ${method}: ${error}`);
     this.method = method;
     this.error = error;
+    this.notSent = notSent;
   }
 }
 
 export interface FetchSlackWebApiOptions {
   userToken: string; // xoxp-
-  appToken: string; // xapp- (connections:write)
+  /** xapp- (connections:write): only the connector's Socket Mode needs it; the send executor does not. */
+  appToken?: string;
   baseUrl?: string;
   fetch?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
   /** Retries after a 429, honouring Retry-After (history is Tier 3: ~50 requests a minute for an internal app). */
   maxRetries?: number;
   timeoutMs?: number;
+  /** A write's timeout: short, so a hung post can't hold the sequential outbox (default 10 s). */
+  writeTimeoutMs?: number;
 }
+
+/** Network errors raised before any byte of the request could reach Slack. */
+const NOT_CONNECTED = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'UND_ERR_CONNECT_TIMEOUT']);
+/** `ok: false` errors that are Slack failing on its side, after which the write may still have happened. */
+const MAYBE_DONE = new Set(['internal_error', 'fatal_error', 'request_timeout', 'service_unavailable']);
 
 const Envelope = z.looseObject({ ok: z.boolean(), error: z.string().optional(),
   response_metadata: z.looseObject({ next_cursor: z.string().optional() }).optional() });
 const Conversation = z.looseObject({ id: z.string(), is_im: z.boolean().optional(), is_mpim: z.boolean().optional(),
   is_private: z.boolean().optional() });
 
-export function fetchSlackWebApi(opts: FetchSlackWebApiOptions): SlackWebApi {
+export function fetchSlackWebApi(opts: FetchSlackWebApiOptions): SlackWebApi & SlackSendApi {
   const base = (opts.baseUrl ?? 'https://slack.com/api').replace(/\/+$/, '');
   const doFetch = opts.fetch ?? fetch;
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const maxRetries = opts.maxRetries ?? 3;
   const timeoutMs = opts.timeoutMs ?? 30_000;
+  const writeTimeoutMs = opts.writeTimeoutMs ?? 10_000;
 
   async function call(method: string, token: string, params: Record<string, string>, post = false): Promise<Record<string, unknown>> {
     for (let attempt = 0; ; attempt++) {
@@ -85,6 +130,46 @@ export function fetchSlackWebApi(opts: FetchSlackWebApiOptions): SlackWebApi {
       return json as Record<string, unknown>;
     }
   }
+  /** A write (form POST, user token). Classifies every failure as provably-not-sent or maybe-sent (header comment). */
+  async function write(method: string, params: Record<string, string>, okErrors: ReadonlySet<string> = new Set())
+    : Promise<Record<string, unknown>> {
+    for (let attempt = 0; ; attempt++) {
+      let res: Response;
+      try {
+        res = await doFetch(new URL(`${base}/${method}`), {
+          method: 'POST',
+          headers: { authorization: `Bearer ${opts.userToken}`, 'content-type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams(params).toString(),
+          signal: AbortSignal.timeout(writeTimeoutMs),
+          redirect: 'error',
+        });
+      } catch (err) {
+        const code = errorCode(err);
+        throw new SlackApiError(method, NOT_CONNECTED.has(code) ? code.toLowerCase() : 'request_failed', NOT_CONNECTED.has(code));
+      }
+      if (res.status === 429) {
+        // Rate limited: Slack refused the request, so waiting and asking again can't post twice.
+        await res.body?.cancel();
+        if (attempt >= maxRetries) throw new SlackApiError(method, 'http_429', true);
+        const after = Number(res.headers.get('retry-after') ?? '1');
+        await sleep(Math.min(Number.isFinite(after) && after > 0 ? after : 1, 120) * 1000);
+        continue;
+      }
+      if (res.status !== 200) {
+        await res.body?.cancel();
+        throw new SlackApiError(method, `http_${res.status}`, res.status >= 400 && res.status < 500);
+      }
+      const json = (await res.json().catch(() => null)) as unknown;
+      const env = Envelope.safeParse(json);
+      if (!env.success) throw new SlackApiError(method, 'bad_response'); // a 200 we can't read: it may have posted
+      if (!env.data.ok) {
+        const error = env.data.error ?? 'unknown_error';
+        if (okErrors.has(error)) return json as Record<string, unknown>;
+        throw new SlackApiError(method, error, error === 'ratelimited' || !MAYBE_DONE.has(error));
+      }
+      return json as Record<string, unknown>;
+    }
+  }
   const next = (j: Record<string, unknown>): string | null => {
     const c = Envelope.parse(j).response_metadata?.next_cursor;
     return c === undefined || c === '' ? null : c;
@@ -97,6 +182,7 @@ export function fetchSlackWebApi(opts: FetchSlackWebApiOptions): SlackWebApi {
       return { teamId: j.team_id, userId: j.user_id, url: j.url.endsWith('/') ? j.url : `${j.url}/` };
     },
     async openSocketUrl() {
+      if (opts.appToken === undefined) throw new SlackApiError('apps.connections.open', 'no_app_token');
       const j = z.looseObject({ url: z.string().startsWith('wss://') }).parse(await call('apps.connections.open', opts.appToken, {}, true));
       return j.url;
     },
@@ -110,13 +196,55 @@ export function fetchSlackWebApi(opts: FetchSlackWebApiOptions): SlackWebApi {
       };
     },
     async history(channel, oldest, cursor) {
-      const j = await call('conversations.history', opts.userToken, withCursor({ channel, oldest, inclusive: 'false', limit: '200' }, cursor));
+      // With metadata: a message sbrain sent carries its idem marker, which the send reconcile reads from the stored row.
+      const j = await call('conversations.history', opts.userToken,
+        withCursor({ channel, oldest, inclusive: 'false', include_all_metadata: 'true', limit: '200' }, cursor));
       return { messages: z.array(z.unknown()).parse(j['messages']), next: next(j) };
     },
     async replies(channel, threadTs, oldest, cursor) {
       const j = await call('conversations.replies', opts.userToken,
-        withCursor({ channel, ts: threadTs, oldest, inclusive: 'false', limit: '200' }, cursor));
+        withCursor({ channel, ts: threadTs, oldest, inclusive: 'false', include_all_metadata: 'true', limit: '200' }, cursor));
       return { messages: z.array(z.unknown()).parse(j['messages']), next: next(j) };
     },
+    async historyFrom(channel, oldest, cursor) {
+      const j = await call('conversations.history', opts.userToken,
+        withCursor({ channel, oldest, inclusive: 'true', include_all_metadata: 'true', limit: '200' }, cursor));
+      return { messages: z.array(z.unknown()).parse(j['messages']), next: next(j) };
+    },
+    async repliesFrom(channel, threadTs, oldest, cursor) {
+      const j = await call('conversations.replies', opts.userToken,
+        withCursor({ channel, ts: threadTs, oldest, inclusive: 'true', include_all_metadata: 'true', limit: '200' }, cursor));
+      return { messages: z.array(z.unknown()).parse(j['messages']), next: next(j) };
+    },
+    async reactions(channel, ts) {
+      const j = await call('reactions.get', opts.userToken, { channel, timestamp: ts, full: 'true' });
+      const m = z.looseObject({ message: z.looseObject({ reactions: z.array(Reaction).optional() }) }).parse(j);
+      return (m.message.reactions ?? []).map((r) => ({ name: r.name, users: r.users ?? [] }));
+    },
+    async postMessage(input) {
+      const j = await write('chat.postMessage', {
+        channel: input.channel, text: input.text, client_msg_id: input.clientMsgId, metadata: JSON.stringify(input.metadata),
+        unfurl_links: 'false', unfurl_media: 'false',
+        ...(input.threadTs === null ? {} : { thread_ts: input.threadTs }),
+      });
+      const posted = z.looseObject({ channel: z.string(), ts: z.string() }).safeParse(j);
+      // Posted (ok: true) but the reply lacks its id: it is there, we just can't name it; reconcile will.
+      if (!posted.success) throw new SlackApiError('chat.postMessage', 'bad_response');
+      return { channel: posted.data.channel, ts: posted.data.ts };
+    },
+    async addReaction(channel, ts, name) {
+      await write('reactions.add', { channel, timestamp: ts, name }, new Set(['already_reacted']));
+    },
   };
+}
+
+const Reaction = z.looseObject({ name: z.string(), users: z.array(z.string()).optional() });
+
+function errorCode(err: unknown): string {
+  for (let e: unknown = err, depth = 0; e !== null && typeof e === 'object' && depth < 4; depth++) {
+    const code = (e as { code?: unknown }).code;
+    if (typeof code === 'string') return code;
+    e = (e as { cause?: unknown }).cause;
+  }
+  return '';
 }

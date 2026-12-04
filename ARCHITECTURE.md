@@ -84,7 +84,7 @@ adding one needs no decision-log line.
 | Engines | Claude Code CLI (pinned), Codex CLI `app-server` (pinned), Gemini API through `ai` + `@ai-sdk/google` | §12 |
 | MCP | `@modelcontextprotocol/sdk`, Streamable HTTP | sbrain's tools for every agent (§5.1) |
 | Telegram | `grammy` (bot, cockpit) and `mtcute` (owner account, read and send) | GramJS was archived in July 2026 [R:stack-pivot] |
-| Slack | `@slack/web-api`, Socket Mode | User token with `chat:write` |
+| Slack | plain `fetch` against the Web API (no SDK, D-126, D-267), Socket Mode | User token with `chat:write`, `reactions:write`, `reactions:read` |
 | Email | `googleapis` (Gmail API), `imapflow` + `nodemailer`, JMAP over HTTP | §9.3 |
 | Web | Claude Code WebFetch/WebSearch, Playwright MCP, Browser Use Cloud, the Mac's Chrome over CDP | §9.4 |
 | Credentials | Bitwarden CLI (`bw`), later Agent Access (`aac`) | §9.4 |
@@ -314,7 +314,7 @@ connector ─▶ raw_inbound ─▶ normalize ─▶ events ─▶ route-rules �
 | Source | Read | Write (as the owner) | Status |
 |---|---|---|---|
 | Telegram (owner account, MTProto) | all chats | send, reply, mark read | read built (M1); send and the mtcute migration: step 2 (§16) |
-| Slack (user token) | all conversations | `chat.postMessage` as the owner | read built (M1); send: step 2 |
+| Slack (user token) | all conversations | `chat.postMessage` as the owner; `reactions.add` | read built (M1); send built (step 2, D-267: `slack.message.send`, `slack.message.reply`, `slack.reaction.add`, existing conversations only) [UNVERIFIED live] |
 | Email (Gmail API, IMAP/JMAP) | all mail, `history.list` sync | send, reply in thread, archive, label | step 5 |
 | Calendar (Google) | events, `syncToken` | create, accept, decline, move | step 5 |
 | GitHub | notifications, PRs, issues | everything the CLI can do | issue create built; the rest through the agent's own `gh` |
@@ -401,7 +401,9 @@ outbound event there waits (the route job is deferred, no attempt spent) for the
 outbound event there whose text equals its action's `params.text`, while it is `executing` or for 24 hours after it
 ended `unknown` (the reconcile window), is its echo; and an unmatched outbound event waits for 2 minutes after such a
 send ended, as for a running one. Live senders must record that key and keep the text in `params.text`, checked for
-each echoing send type by `test/echo-contract.test.ts` (D-266) [UNVERIFIED: no live sender yet]. Edits create a new
+each echoing send type by `test/echo-contract.test.ts` (D-266); the Slack sends satisfy it (D-267), and their reconcile
+also reads this capture stream (a stored outbound event carrying the send's `client_msg_id` or metadata marker)
+[UNVERIFIED: against the live Slack workspace]. Edits create a new
 version; a claim whose quote no longer matches becomes `stale_suspect`. Deletions tombstone the event.
 
 ### 7.8 Cases (the CoS's unit of work)

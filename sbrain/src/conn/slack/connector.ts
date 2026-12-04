@@ -1,5 +1,6 @@
-// The read-only Slack connector loop (D-114, D-126; issue #45): Socket Mode for live events, a history sweep on
-// every (re)connect and on a timer. It writes raw_inbound and source_cursors only, and never logs content.
+// The Slack connector loop (D-114, D-126; issue #45): Socket Mode for live events, a history sweep on every (re)connect
+// and on a timer. It only reads (sends are the gate's executors, gate/slack.ts); it writes raw_inbound and
+// source_cursors only, and never logs content.
 
 import type { Sql } from '../../core/db.js';
 import type { Logger } from '../../core/log.js';

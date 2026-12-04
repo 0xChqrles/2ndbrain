@@ -32,6 +32,7 @@ import { checkSinkText, formatFlags } from '../core/containment.js';
 import type { ContentSpec } from '../core/protocol.js';
 import { bindCommitments } from './claims.js';
 import { bundleDecision, evaluate, type DecisionKind, type EvalSession, type Evaluated } from './policy.js';
+import { SLACK_SEND_TYPES, slackUnescape } from './slack.js';
 import { NotSentError, type ActionSpec, type Derived, type ExecuteResult, type ReconcileVerdict, type Registry } from './registry.js';
 
 type Tx = Db;
@@ -44,7 +45,8 @@ export interface GateDeps {
   /**
    * Writer containment at the sink (D-38 call site b, issue #24): `require` (serve) refuses a bundle with a
    * `chat.send` unless it comes with the ContentSpec it was written from; `check` (default) checks when one is
-   * given. Either way a given spec is enforced: no new facts or commitments in the text.
+   * given. Either way a given spec is enforced: no new facts or commitments in the text. A Slack send's flags are
+   * audited warnings, never a refusal (D-267).
    */
   containment?: 'require' | 'check';
   /** Root-owned sentinel file: its presence halts everything even if the DB flag can't be read (§9.8). */
@@ -301,7 +303,7 @@ export async function propose(sql: Sql, deps: GateDeps, input: ProposeInput): Pr
     }
 
     // Writer containment at the sink (D-38 b): deterministic, whatever the runner did.
-    const contained = containmentCheck(deps, input);
+    const { refusal: contained, warnings } = containmentCheck(deps, input);
     if (contained !== null) {
       await audit(tx, { actor: 'gate', event: 'proposal.denied', sessionId: session.id, ref: input.caseId,
         payload: { denied: [contained.reason], ...(contained.flags ? { flags: contained.flags } : {}) } });
@@ -418,6 +420,11 @@ export async function propose(sql: Sql, deps: GateDeps, input: ProposeInput): Pr
     crashPoint('gate.propose.after_bind_claims'); // inside the propose transaction: no proposal, no bound claim survives
     await audit(tx, { actor: 'gate', event: 'proposal.create', sessionId: session.id, ref: proposalId,
       payload: { bundle_hash: bundle.toString('hex'), actions: members.length, decision, mode: ask ? 'ask' : 'auto' } });
+    if (warnings.length > 0) {
+      // Containment flags on a real send (D-267): recorded, never a refusal. Flag kinds and counts only, no text.
+      await audit(tx, { actor: 'gate', event: 'proposal.containment_warning', sessionId: session.id, ref: proposalId,
+        payload: { warnings: warnings.map((w) => `${w.seq}:${w.flags}`) } });
+    }
     if (stale) {
       // Decided on an older thread (S-stale): dead before anything could run; orch's syncCases rechecks the case.
       await killProposal(tx, proposalId, 'invalidated', 'newer_inbound', { at: 'propose' });
@@ -458,30 +465,42 @@ async function deduped(tx: Tx, p: { id: string; card_text: string; status: strin
 /**
  * D-38 call site (b): every `chat.send` text passes containment against the spec ∪ thread, and the bundle's
  * commitment.record members are exactly the spec's commitments (same texts, each once). Returns the refusal, or null.
+ * A real channel's send (`slack.message.send` / `.reply`, D-267) is checked the same way but never refused: its flags
+ * are warnings (ACTIONS §9.3: containment is about accuracy, not permission; orch redrafts before it proposes).
  */
-function containmentCheck(deps: GateDeps, input: ProposeInput): { seq: number; reason: string; flags?: string } | null {
+function containmentCheck(deps: GateDeps, input: ProposeInput): {
+  refusal: { seq: number; reason: string; flags?: string } | null; warnings: { seq: number; flags: string }[] } {
   const sends = input.actions.flatMap((a, seq) => (a.type === 'chat.send' ? [{ seq, a }] : []));
+  const warned = input.actions.flatMap((a, seq) => (SLACK_SEND_TYPES.has(a.type) ? [{ seq, a }] : []));
   const c = input.content ?? null;
   if (c === null) {
     const first = sends[0];
     // `require` is about Writer drafts (a case reply): a caseless `action_submit` has no draft to check (D-259).
-    return deps.containment === 'require' && input.caseId !== null && first
-      ? { seq: first.seq, reason: 'containment:no_content_spec' } : null;
+    return { refusal: deps.containment === 'require' && input.caseId !== null && first
+      ? { seq: first.seq, reason: 'containment:no_content_spec' } : null, warnings: [] };
   }
+  const flagsOf = (text: string) => checkSinkText(text, { spec: c.spec, thread: c.thread, ...(c.people ? { people: c.people } : {}),
+    ...(c.recipient !== undefined ? { recipient: c.recipient } : {}), ...(c.dates ? { dates: c.dates } : {}) });
   for (const { seq, a } of sends) {
     const text = (a.params as { text?: unknown } | null)?.text;
     if (typeof text !== 'string') continue; // the schema check denies it
-    const flags = checkSinkText(text, { spec: c.spec, thread: c.thread, ...(c.people ? { people: c.people } : {}),
-      ...(c.recipient !== undefined ? { recipient: c.recipient } : {}), ...(c.dates ? { dates: c.dates } : {}) });
-    if (flags.length > 0) return { seq, reason: 'containment:text', flags: formatFlags(flags) };
+    const flags = flagsOf(text);
+    if (flags.length > 0) return { refusal: { seq, reason: 'containment:text', flags: formatFlags(flags) }, warnings: [] };
+  }
+  const warnings: { seq: number; flags: string }[] = [];
+  for (const { seq, a } of warned) {
+    const text = (a.params as { text?: unknown } | null)?.text;
+    if (typeof text !== 'string') continue;
+    const flags = flagsOf(slackUnescape(text)); // what the reader sees, not the mrkdwn escapes
+    if (flags.length > 0) warnings.push({ seq, flags: formatFlags(flags) });
   }
   const want = c.spec.commitments.map((k) => k.what).sort();
   const records = input.actions.flatMap((a, seq) => (a.type === 'commitment.record' ? [{ seq, text: String((a.params as { text?: unknown }).text) }] : []));
   const got = records.map((r) => r.text).sort();
   if (want.length !== got.length || want.some((w, i) => w !== got[i])) {
-    return { seq: records[0]?.seq ?? 0, reason: 'containment:commitments_not_in_spec' };
+    return { refusal: { seq: records[0]?.seq ?? 0, reason: 'containment:commitments_not_in_spec' }, warnings };
   }
-  return null;
+  return { refusal: null, warnings };
 }
 
 // ─────────────────────────────── card ───────────────────────────────
@@ -1025,7 +1044,8 @@ export async function reconcileStuck(sql: Sql, deps: GateDeps, olderThanMs = 5 *
     try {
       const parsed = spec?.schema.safeParse(a.params);
       if (spec?.reconcile && parsed?.success) {
-        verdict = await spec.reconcile(parsed.data, { sql, idemKey: a.idem_key, domain: a.domain, startedAt: a.started_at });
+        verdict = await spec.reconcile(parsed.data, { sql, idemKey: a.idem_key, domain: a.domain, startedAt: a.started_at,
+          now: clock(deps) });
       }
     } catch {
       verdict = { status: 'unknown' };

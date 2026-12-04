@@ -28,6 +28,7 @@ import { outboxTick, pipelineHandlers, startOrch, sweepTick } from '../src/orch/
 import { transitionCase, type OrchDeps } from '../src/orch/support.js';
 import { loadWorld, seedWorld } from '../src/orch/world.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
+import { FakeSlackSend } from './support/slack-api-mock.js';
 
 const T0 = new Date('2026-12-01T09:02:00Z'); // Tue 10:02 Paris
 const MAIN = JSON.parse(readFileSync(join(DEFAULT_WORLD_DIR, 'scenarios/main-flow.json'), 'utf8')) as {
@@ -921,5 +922,67 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     await drain();
     expect(await eventOf(later)).toMatchObject({ origin: 'owner', next: 'qread' });
     expect(fakes.qreadCalls.map((q) => q.text)).toEqual(["I'll send the notes tomorrow", 'Talk tomorrow then']);
+  });
+
+  it('a Slack ask is answered from the owner\'s account: slack.message.reply in the ask\'s thread, then its echo is own (D-267)', async () => {
+    await realSources();
+    const slack = new FakeSlackSend();
+    deps = { ...deps, gate: { ...gate, registry: gateRegistry({ slack: { client: slack } }) } };
+    const ask = '<@U0OWNER01> can you confirm the scheduler fix & its test ship by Friday?';
+    fakes.script = (e) => (e.text === ask ? request('can you confirm the scheduler fix & its test ship by Friday?', 'by Friday', 'admin') : fyi());
+    const base = slackRaw('channel-message') as { message: Record<string, unknown> } & Record<string, unknown>;
+    const ts = '1796117000.000500';
+    const raw = await ingest('slack-test', `C0RUNTIME1:${ts}`, { ...base, event_id: 'Ev0SYNTH0500',
+      message: { ...base.message, text: ask, ts, event_ts: ts } });
+    await drain();
+    const threadKey = `slack:T0SYNTH01:C0RUNTIME1:${ts}`;
+    const c = await caseOf(threadKey);
+    expect(c?.state).toBe('proposed');
+    const members = await db.sql<{ type: string; params: JsonObject }[]>`
+      SELECT a.type, a.params FROM actions a JOIN proposals p ON p.id = a.proposal_id WHERE p.case_id = ${c!.id} ORDER BY a.seq`;
+    expect(members.map((m) => m.type)).toEqual(['slack.message.reply', 'commitment.record']);
+    expect(members[0]?.params).toMatchObject({ conversation: 'slack:T0SYNTH01:C0RUNTIME1', thread_ts: ts });
+    await outboxTick(deps);
+    expect(slack.posts).toBe(1);
+    const posted = slack.messages[0]!;
+    expect(posted).toMatchObject({ channel: 'C0RUNTIME1', thread_ts: ts, text: members[0]?.params['text'] });
+    expect((await caseOf(threadKey))?.state).toBe('done');
+    const [x] = await db.sql<{ external_ref: string }[]>`
+      SELECT x.external_ref FROM executions x JOIN actions a ON a.id = x.action_id WHERE a.proposal_id = (
+        SELECT id FROM proposals WHERE case_id = ${c!.id}) AND a.type = 'slack.message.reply'`;
+    expect(x?.external_ref).toBe(`slack:T0SYNTH01:C0RUNTIME1:${posted.ts}`);
+    // The owner is told what was done, in Slack terms.
+    const note = (await doneNotes()).at(-1);
+    expect(String(note?.body['what'])).toMatch(/^Replied .*in Slack \(in thread\): "/);
+    // The connector stores the post as the owner's outbound message: matched by its object key, never read as theirs.
+    const echo = await ingest('slack-test', `C0RUNTIME1:${posted.ts}`, slack.echo(posted));
+    const qreads = fakes.qreadCalls.length;
+    await drain();
+    expect(await eventOf(echo)).toMatchObject({ origin: 'owner_approved', next: 'own_echo' });
+    expect(fakes.qreadCalls).toHaveLength(qreads);
+    expect(await eventOf(raw)).toMatchObject({ origin: 'external', next: 'qread' });
+  });
+
+  it('containment on a Slack reply redrafts, then warns; it never refuses (ACTIONS §9.3, D-267)', async () => {
+    await realSources();
+    const slack = new FakeSlackSend();
+    deps = { ...deps, gate: { ...gate, containment: 'require', registry: gateRegistry({ slack: { client: slack } }) } };
+    const ask = '<@U0OWNER01> when does the scheduler fix land?';
+    fakes.script = (e) => (e.text === ask ? request('when does the scheduler fix land?', null, 'admin', { kind: 'question' }) : fyi());
+    // A plain draft with a number the spec and the thread don't have: the Writer's draft (which carries it) is flagged,
+    // so orch redrafts with the plain draft, which is flagged too, and goes out with the warning on the why line.
+    fakes.cos = () => cosOut({ content_spec: { ...cosOut().content_spec, commitments: [], plain_draft: 'It lands in 3 days.' } });
+    const base = slackRaw('channel-message') as { message: Record<string, unknown> } & Record<string, unknown>;
+    const ts = '1796117100.000600';
+    await ingest('slack-test', `C0RUNTIME1:${ts}`, { ...base, event_id: 'Ev0SYNTH0600', message: { ...base.message, text: ask, ts, event_ts: ts } });
+    await drain();
+    const c = await caseOf(`slack:T0SYNTH01:C0RUNTIME1:${ts}`);
+    const p = await liveProposal(c!.id);
+    expect(p).toMatchObject({ status: 'approved' });
+    expect(p?.why).toMatch(/Writer draft flagged: CoS draft; warning containment: .*number=1/);
+    const [m] = await db.sql<{ params: JsonObject }[]>`SELECT params FROM actions WHERE proposal_id = ${p!.id} AND seq = 0`;
+    expect(m?.params['text']).toBe('It lands in 3 days.');
+    await outboxTick(deps);
+    expect(slack.posts).toBe(1);
   });
 });

@@ -10,6 +10,7 @@
 //                        card nobody else would deliver: it goes to the owner through the notifier like a case's card.
 
 import type { JsonObject } from '../core/hash.js';
+import { slackUnescape } from '../gate/slack.js';
 import { notifierDeps, notify } from './notifier.js';
 import type { OrchDeps } from './support.js';
 
@@ -31,6 +32,10 @@ function said(m: Member, to: string | null): string {
   const p = m.params;
   const str = (k: string): string => (typeof p[k] === 'string' ? (p[k] as string) : '');
   if (m.type === 'chat.send') return `Replied${to ? ` to ${to}` : ''} in #${str('channel')}: "${str('text')}"`;
+  if (m.type === 'slack.message.reply' || m.type === 'slack.message.send') {
+    return `Replied${to ? ` to ${to}` : ''} in Slack${p['thread_ts'] ? ' (in thread)' : ''}: "${slackUnescape(str('text'))}"`;
+  }
+  if (m.type === 'slack.reaction.add') return `Reacted :${str('emoji')}: in Slack`;
   if (m.type === 'commitment.record') return `Recorded the commitment "${str('text')}"`;
   if (m.type === 'github.issue.create') return `Filed an issue on ${str('repo')}: "${str('title')}"`;
   return `Ran ${m.type}`;

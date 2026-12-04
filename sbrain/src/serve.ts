@@ -35,7 +35,7 @@ import { crashArmed } from './core/crash.js';
 import type { ReservedSql, Sql } from './core/db.js';
 import type { EntryMain } from './core/entry.js';
 import { createLogger, type Logger } from './core/log.js';
-import { gateRegistry } from './gate/actions.js';
+import { gateRegistry, type GateExecutors } from './gate/actions.js';
 import { recoverAtBoot, type GateDeps } from './gate/gateway.js';
 import { createMcpServer, MCP_PATH } from './gate/mcp.js';
 import { startHaltReconciler } from './halt/reconcile.js';
@@ -96,6 +96,8 @@ export interface ServeOptions {
   onLockLost?: () => void;
   /** How often the lock is checked. Default 5 s. */
   lockCheckMs?: number;
+  /** The executors' clients (the Slack user token, D-267); `sbrain serve` reads them from its credentials. */
+  executors?: GateExecutors;
 }
 
 /** The advisory lock one `sbrain serve` holds on its database for its whole life (D-113): boot recovery needs it. */
@@ -172,7 +174,7 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     const [row] = await sql<{ offset_ms: string }[]>`SELECT offset_ms::text FROM sim_clock WHERE id`;
     clock.setOffset(Number(row?.offset_ms ?? 0));
   }
-  const gate: GateDeps = { registry: gateRegistry(), containment: 'require', timeZone: o.timeZone ?? tzRow?.tz ?? 'UTC', haltSentinel: o.haltSentinel,
+  const gate: GateDeps = { registry: gateRegistry(o.executors ?? {}), containment: 'require', timeZone: o.timeZone ?? tzRow?.tz ?? 'UTC', haltSentinel: o.haltSentinel,
     now: clock.now };
   const lock = await acquireServeLock(sql, o.lockWaitMs ?? 15_000);
   const [{ pid: lockPid } = { pid: 0 }] = await lock<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
@@ -310,6 +312,7 @@ export const main: EntryMain = async (argv) => {
   }
   const { mkdirSync } = await import('node:fs');
   const { loadInstanceConfig, readCredential, serviceAddresses } = await import('./core/config.js');
+  const { loadGateExecutors } = await import('./gate/executors.js');
   const { createPool } = await import('./core/db.js');
   const { haltSentinelPath } = await import('./halt/sentinel.js');
   const { geminiKey } = await import('./llmproxy/main.js');
@@ -383,6 +386,7 @@ export const main: EntryMain = async (argv) => {
       systemDir: systemDirPath(cfg),
       monitorMs: 60_000,
       onLockLost: () => lockLost.abort(),
+      executors: await loadGateExecutors(cfg, env),
     });
   } catch (err) {
     log.error('serve failed to start', { error: err instanceof Error ? err.message.slice(0, 200) : 'unknown' });

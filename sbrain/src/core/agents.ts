@@ -92,8 +92,16 @@ function parseDefinition(file: string, text: string): { def: AgentDef; body: str
 export function readAgentDefinitions(systemDir: string): AgentDefinitions {
   const dir = join(systemDir, 'agents');
   const files = readdirSync(dir).filter((f) => f.endsWith('.md')).sort();
-  const texts = new Map(files.map((f) => [f, readFileSync(join(dir, f), 'utf8')]));
   const errors: string[] = [];
+  // A read failure (a directory or broken link named *.md, an unreadable file) is reported like a parse failure.
+  const texts = new Map<string, string>();
+  for (const f of files) {
+    try {
+      texts.set(f, readFileSync(join(dir, f), 'utf8'));
+    } catch (err) {
+      errors.push(`${f}: unreadable (${err instanceof Error ? err.message : String(err)})`);
+    }
+  }
   const parsed: { file: string; def: AgentDef; body: string }[] = [];
   const sessionFiles = new Set<string>();
   for (const [file, text] of texts) {

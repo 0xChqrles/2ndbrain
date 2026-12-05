@@ -3,7 +3,7 @@
 // untouched by their frontmatter, and the loader makes the production rows (keeping a paused agent paused, reviving
 // an import's retired placeholder, skipping a broken definition without touching its row).
 
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -79,6 +79,24 @@ describe('agent definitions (system/agents)', () => {
       expect(() => sessionCharter('lead:perso', dir)).toThrow(/no definition for agent lead:perso \(lead-perso\.md: /);
       rmSync(join(dir, 'agents', 'cos-session.md'));
       expect(readAgentDefinitions(dir).errors).toContain('cos.md: session_charter cos-session.md is missing');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('an unreadable entry (a directory named *.md) is reported and left out; the others still load', () => {
+    const dir = scratchSystem();
+    try {
+      mkdirSync(join(dir, 'agents', 'drafts.md'));
+      const d = readAgentDefinitions(dir);
+      expect(d.agents.map((a) => a.def.id).sort()).toEqual(['checker', 'cos', 'lead:perso', 'lead:pro', 'qreader', 'recap', 'writer']);
+      expect(d.template).not.toBeNull();
+      expect(d.errors).toEqual([expect.stringMatching(/^drafts\.md: unreadable \(.*EISDIR/)]);
+      expect(sessionCharter('pl:runtime', dir)).toMatch(/^# Project Lead: runtime\n/);
+      rmSync(join(dir, 'agents', 'cos-session.md'));
+      mkdirSync(join(dir, 'agents', 'cos-session.md'));
+      expect(readAgentDefinitions(dir).errors).toContain('cos.md: session_charter cos-session.md is missing');
+      expect(() => sessionCharter('cos', dir)).toThrow(/no definition for agent cos \(cos\.md: session_charter/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

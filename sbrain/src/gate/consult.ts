@@ -52,7 +52,10 @@ export const CONSULT_BOUNDS: Readonly<ConsultBounds> = {
   maxHoldMs: 90_000,
 };
 
-/** Consult targets when the sender's definition names none (§4.2: consults go to Project Leads). */
+/**
+ * Consult targets when the sender's definition names none (§4.2: consults go to Project Leads). The v2 definition
+ * schema has no `consult` key, so every loaded agent gets this list until plan commit 15 drops it (D-276).
+ */
 const DEFAULT_TARGETS: readonly string[] = ['pl:*'];
 export const SESSION_MARGIN_MS = 5 * 60_000; // the callee session outlives the deadline so a late reply can still land
 

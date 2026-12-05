@@ -30,7 +30,10 @@ Then, as the script prints:
    `slack-user-token` reads and also sends as you (the Slack send executors, D-267): install the app from
    `deploy/slack/manifest.yaml`, and reinstall it if it predates the `chat:write` scope. The Telegram session file (`sbrain telegram login`)
    also sends as you (`telegram.message.send`, D-271; at most 30 sends an hour, into existing conversations only).
-2. `/etc/sbrain/sbrain.env`: `SBRAIN_TELEGRAM_OWNER_ID`, `SBRAIN_BACKUP_REPO`, `SBRAIN_HEARTBEAT_URL`, `SBRAIN_COCKPIT_URL`.
+2. `/etc/sbrain/sbrain.env`: `SBRAIN_TELEGRAM_OWNER_ID`, `SBRAIN_BACKUP_REPO`, `SBRAIN_HEARTBEAT_URL`, `SBRAIN_COCKPIT_URL`,
+   and for the agents' topics `SBRAIN_TELEGRAM_FORUM_CHAT_ID` (a Telegram group with you and the bot, Topics on, the bot an
+   admin with "Manage topics"), then `sudo sbrain topics setup` (one topic per agent, D-279; run it again after
+   `sbrain project add`). Without a forum the private chat with the bot does everything.
 3. `sudo systemctl enable --now sbrain sbrain-backup.timer sbrain-restore-test.timer sbrain-heartbeat.timer sbrain-nightly.timer`
 4. `sudo sbrain backup && sudo sbrain restore-test && sudo sbrain ops arm` (arms the dead-man table)
 5. `sudo sbrain status`

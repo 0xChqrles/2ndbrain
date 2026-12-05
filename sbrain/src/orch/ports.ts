@@ -217,6 +217,10 @@ export interface OwnerTurnPort {
   loadMode(id: string): import('../core/modes.js').ModeCard;
   /** `engineSessionId`: the session to resume next turn (unchanged or absent: keep the thread's). */
   turn(input: OwnerTurnInput): Promise<{ text: string; engineSessionId?: string | null }>;
-  /** The reply is stored: tell the owner (a push; it answers their own message, so it is not a notifier item). */
-  replied?(r: { threadId: string; agentId: string; text: string }): Promise<void>;
+  /**
+   * The reply is stored: tell the owner (a push; it answers their own message, so it is not a notifier item). `telegram`:
+   * a Telegram turn, answered in the chat and topic the owner wrote in (D-279); null: a web cockpit turn.
+   */
+  replied?(r: { threadId: string; agentId: string; text: string;
+    telegram: { chat_id: number; topic_id: number | null; message_id: number } | null }): Promise<void>;
 }

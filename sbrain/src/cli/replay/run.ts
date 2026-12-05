@@ -168,7 +168,8 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
   const leadEngine: LeadEngine = { kind: 'fixture', reply: () => {
     if (reply === null) throw new Error('this scenario scripts no Lead reply');
     return reply;
-  }, ...(s.lead_delay_ms ? { delayMs: () => {
+  }, turnReply: ({ agentId }) => `Noted (fixture ${agentId}).`, // the owner's text to an agent (D-279)
+  ...(s.lead_delay_ms ? { delayMs: () => {
     const ms = firstConsult ? s.lead_delay_ms ?? 0 : 0;
     firstConsult = false;
     return ms;

@@ -199,6 +199,12 @@ export function renderPlainNotification(body: { what?: unknown; why?: unknown; r
   return msg;
 }
 
+/** An agent's reply in Telegram (D-279): as many messages as it takes, cut at line boundaries, nothing dropped. */
+export function textParts(text: string): TelegramOutgoing[] {
+  const t = text.trim() === '' ? '(empty reply)' : text;
+  return chunkRanges(t, TELEGRAM_TEXT_LIMIT).map(([a, z]) => ({ text: t.slice(a, z) })).filter((m) => m.text.trim() !== '');
+}
+
 /** A plain text reply (commands, status), cut at Telegram's limit. */
 export function plainMessage(text: string): TelegramOutgoing {
   return { text: text.slice(0, TELEGRAM_TEXT_LIMIT) };

@@ -109,6 +109,8 @@ describe.skipIf(!TEST_DB_URL)('agent session tools (live database)', () => {
     expect(act1.payload).toMatchObject({ ok: true, status: 'queued', deduped: false });
     expect(mis1.payload).toMatchObject({ ok: true, status: 'queued', deduped: false });
     expect(not1.payload).toMatchObject({ ok: true, deduped: false });
+    // notify_owner posts in the caller's own Telegram topic (D-279).
+    expect((await db.sql`SELECT topic FROM notifications WHERE id = ${String(not1.payload['notification_id'])}`)[0]).toEqual({ topic: 'cos' });
 
     // The turn crashed before its run was recorded: the re-run mints a new session and makes the same calls.
     const again = await runSession('cos', ref);

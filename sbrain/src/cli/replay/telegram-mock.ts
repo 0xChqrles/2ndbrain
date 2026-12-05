@@ -26,6 +26,11 @@ export class TelegramBotMock {
   ownerId: number;
   /** method → error to return once. */
   failNext = new Map<string, { code: number; description: string }>();
+  /** Chat ids that are forum supergroups (getChat answers `supergroup`, `is_forum`; D-279). */
+  forums = new Set<number>();
+  /** getChatMember answers, by user id (default: the owner a member, the bot an admin that may manage topics). */
+  members = new Map<number, { status: string; can_manage_topics?: boolean }>();
+  nextThreadId = 500;
   private server: Server | null = null;
   baseUrl = '';
 
@@ -78,14 +83,33 @@ export class TelegramBotMock {
         return this.queue;
       }
       case 'sendMessage':
-        return { message_id: this.nextMessageId++, date: 1, chat: { id: params['chat_id'], type: 'private' }, text: params['text'] };
+        return { message_id: this.nextMessageId++, date: 1, chat: { id: params['chat_id'], type: this.chatType(params['chat_id']) },
+          text: params['text'], ...(typeof params['message_thread_id'] === 'number'
+            ? { message_thread_id: params['message_thread_id'], is_topic_message: true } : {}) };
       case 'editMessageText':
-        return { message_id: params['message_id'], date: 1, chat: { id: params['chat_id'], type: 'private' }, text: params['text'] };
+        return { message_id: params['message_id'], date: 1, chat: { id: params['chat_id'], type: this.chatType(params['chat_id']) },
+          text: params['text'] };
       case 'getChat':
-        return { id: params['chat_id'], type: params['chat_id'] === this.ownerId ? 'private' : 'group' };
+        return { id: params['chat_id'], type: this.chatType(params['chat_id']),
+          ...(this.forums.has(params['chat_id'] as number) ? { is_forum: true, title: 'sbrain' } : {}) };
+      case 'getMe':
+        return { id: Number(MOCK_TOKEN.split(':')[0]), is_bot: true, first_name: 'sbrain', username: 'sbrain_test_bot' };
+      case 'getChatMember': {
+        const id = params['user_id'] as number;
+        const bot = Number(MOCK_TOKEN.split(':')[0]);
+        const m = this.members.get(id) ?? (id === this.ownerId ? { status: 'member' }
+          : id === bot ? { status: 'administrator', can_manage_topics: true } : { status: 'left' });
+        return { ...m, user: { id, is_bot: id === bot } };
+      }
+      case 'createForumTopic':
+        return { message_thread_id: this.nextThreadId++, name: params['name'], icon_color: 7322096 };
       default:
         return true;
     }
+  }
+
+  private chatType(id: unknown): string {
+    return id === this.ownerId ? 'private' : this.forums.has(id as number) ? 'supergroup' : 'group';
   }
 
   sent(method: string): Record<string, unknown>[] {

@@ -29,7 +29,7 @@ describe.skipIf(!TEST_DB_URL)('cockpit (mock Telegram, live database)', () => {
 
   beforeAll(async () => {
     db = await freshDb();
-    await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('cos', 'cos', 'step', '{}', ${'0'.repeat(64)})`;
+    await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('cos', 'cos', 'agent', '{}', ${'0'.repeat(64)})`;
     tg = new TelegramBotMock(OWNER);
     await tg.start();
     deps = {
@@ -192,7 +192,7 @@ describe.skipIf(!TEST_DB_URL)('cockpit (mock Telegram, live database)', () => {
     expect(await status(c.proposalId)).toBe('approved');
   });
 
-  it('message text never approves: "yes", a reply to the card, an edit, a forwarded /halt', async () => {
+  it('message text never approves: "yes" and a reply to the card go to the CoS as a turn; an edit, a forwarded /halt', async () => {
     const c = await newCard();
     const { messageId } = await delivered(c.notificationId);
     tg.clear();
@@ -201,11 +201,24 @@ describe.skipIf(!TEST_DB_URL)('cockpit (mock Telegram, live database)', () => {
     await cockpit.handleUpdate({ update_id: updateId++, edited_message: { message_id: 2, date: 1, chat: { id: OWNER, type: 'private' }, from: { id: OWNER }, text: 'yes' } });
     await cockpit.handleUpdate(text('/halt', { forward_origin: { type: 'user', date: 1 } }));
     await cockpit.handleUpdate(text('/status', {}, STRANGER));
+    await cockpit.handleUpdate(text('/nope'));
     expect(await status(c.proposalId)).toBe('pending');
+    expect(await approvals(c.proposalId)).toBe(0);
     expect(existsSync(sentinel)).toBe(false);
-    const replies = tg.sent('sendMessage');
-    expect(replies).toHaveLength(3); // help lines for the owner's three messages; nothing for the edit or the stranger
-    for (const r of replies) expect(String(r['text'])).toMatch(/never approves/);
+    // Outside any topic, the owner's text is a turn of the CoS (D-279), answered in this chat; one turn at a time.
+    const jobs = await db.sql<{ payload: { telegram: unknown } }[]>`SELECT payload FROM jobs WHERE task = 'lead.turn'`;
+    expect(jobs.map((j) => j.payload.telegram)).toEqual([{ chat_id: OWNER, topic_id: null, message_id: 1 }]);
+    const [thread] = await db.sql`SELECT agent_id, surface FROM threads`;
+    expect(thread).toEqual({ agent_id: 'cos', surface: 'telegram' });
+    const replies = tg.sent('sendMessage').map((r) => String(r['text']));
+    // 'approve' and the forwarded '/halt' (text, not a command) arrive while the CoS is still on 'yes'; nothing for the
+    // edit or the stranger; an unknown command gets the help line.
+    expect(replies).toHaveLength(3);
+    expect(replies.slice(0, 2)).toEqual([expect.stringMatching(/still answering/), expect.stringMatching(/still answering/)]);
+    expect(replies[2]).toMatch(/never approves/);
+    await db.sql`DELETE FROM jobs WHERE task IN ('lead.turn', 'thread.close')`;
+    await db.sql`DELETE FROM messages`;
+    await db.sql`DELETE FROM threads`;
   });
 
   it('backlog: a message older than 10 minutes is not acted on; a stale /halt says so', async () => {

@@ -6,7 +6,8 @@
 //                   memory, actions, missions, notify_owner, cases; D-277), with orch's hooks and the consult callee runner
 //   orch            the job worker with the real ports: steps = createStepPorts(routed claude-cli + gemini engine),
 //                   consulter = gate + Lead harness (src/serve/consulter.ts), notifier = the cockpit's deliver()
-//   cockpit         Telegram long polling and card delivery (optional: without a bot token, cards stay undelivered)
+//   cockpit         Telegram long polling and card delivery (optional: without a bot token, cards stay undelivered); with
+//                   a forum, one topic per agent: the owner's message in a topic is a turn of that agent (D-279)
 //   halt watcher    one per process: kills every registered child (claude steps, agent sessions with their whole
 //                   process trees) on the sentinel;
 //                   its reconciler writes a halt whose DB step failed to the DB once it answers (D-216)
@@ -14,7 +15,8 @@
 //
 // One serve per database (D-113): it holds an advisory lock for its life, and at boot recovers what a dead
 // predecessor left in flight (jobs, runs, sessions, consults, executions; #17, ARCHITECTURE.md §13.2 "Crash points"),
-// then loads the agent definitions (system/agents/*.md) into `agents` (orch/agents.ts, plan A5).
+// then loads the agent definitions (system/agents/*.md) into `agents` (orch/agents.ts, plan A5) and makes sure the
+// knowledge repository exists (a git repo with pro/ and perso/, harness/knowledge.ts, plan A6).
 //
 // One GateDeps object (registry, owner time zone, halt sentinel, clock) is shared by orch, the cockpit and the MCP
 // endpoint: the card the cockpit re-renders must hash like the one the proposer stored. SIGTERM/SIGINT stop it:
@@ -49,7 +51,8 @@ import { pruneWorktrees } from './harness/repo.js';
 import { createMeteringProxy } from './llmproxy/proxy.js';
 import { pgMeterStore } from './llmproxy/store.js';
 import { parseShedPolicy, type ShedPolicy } from './llmproxy/usage.js';
-import type { Notifier } from './orch/ports.js';
+import type { Notifier, OwnerTurnPort } from './orch/ports.js';
+import { ensureKnowledgeRepo } from './harness/knowledge.js';
 import { requeueOrphanedJobs } from './orch/jobs.js';
 import { startOrch, type StartOrchOptions } from './orch/start.js';
 import { abandonOrphanedRuns } from './orch/support.js';
@@ -69,7 +72,10 @@ export interface ServeOptions {
   haltSentinel: string;
   dataDir: string;
   mirrorsDir: string;
-  /** The knowledge repository (plan A6); default `<dataDir>/../knowledge`. */
+  /**
+   * The knowledge repository (plan A6); default `<dataDir>/../knowledge`. Given explicitly (`sbrain serve` does), boot
+   * creates it when missing: a git repository with `pro/` and `perso/` (harness/knowledge.ts, D-279).
+   */
   knowledgeDir?: string;
   /** The step engine for Q-reader, CoS and Writer (live: routed claude-cli + gemini; CI: cassettes). */
   stepEngine: StepEngine;
@@ -81,7 +87,9 @@ export interface ServeOptions {
    * Without it no card is delivered (they stay pending; `sbrain trace` shows them). `botId` (the bot token's numeric
    * prefix): the bot's private chat is muted for triage, with the cockpit chat when it is a group (D-262).
    */
-  telegram?: { api: TelegramApi; ownerId: number; ownerChatId: number; botId?: number; pollTimeoutSec?: number } | null;
+  telegram?: { api: TelegramApi; ownerId: number; ownerChatId: number; botId?: number; pollTimeoutSec?: number;
+    /** The cockpit's forum supergroup (D-279): its topics are the agents' conversations; muted for triage too. */
+    forumChatId?: number | null } | null;
   /** Owner time zone; default the `time_zone` owner setting, else UTC. */
   timeZone?: string;
   /** Orch tuning (tests). */
@@ -213,6 +221,10 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     const agents = await loadAgents(sql, systemDir);
     for (const e of agents.errors) log.error('agent definition skipped', { error: e.slice(0, 300) });
     log.info('agents loaded', { agents: agents.loaded.join(',') });
+    if (o.knowledgeDir !== undefined) {
+      const k = ensureKnowledgeRepo(o.knowledgeDir);
+      if (k.created.length > 0 || k.error !== null) log.info('knowledge repository', { created: k.created.join(','), error: k.error });
+    }
   } catch (err) {
     await unlock();
     throw err;
@@ -250,6 +262,7 @@ export async function startServe(o: ServeOptions): Promise<Served> {
 
     if (o.telegram) {
       cockpit = startCockpit({ sql, gate, api: o.telegram.api, ownerId: o.telegram.ownerId, ownerChatId: o.telegram.ownerChatId,
+        forumChatId: o.telegram.forumChatId ?? null,
         renderers: { brief: renderBriefNotification },
         cursorFile: join(o.dataDir, 'cockpit', 'telegram.offset'), haltSentinel: o.haltSentinel, log, now: clock.now,
         cockpitUrl: o.web?.publicUrl ?? null,
@@ -273,17 +286,28 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     const notifier: Notifier = web ? web.wrap(live ? telegramNotifier : null) : telegramNotifier;
     const worktreesDir = join(o.dataDir, 'worktrees');
     const knowledgeDir = o.knowledgeDir ?? defaultKnowledgeDir(o.dataDir);
+    // A Telegram turn is answered in Telegram, where the owner wrote; a web turn is pushed to the paired devices.
+    const webReplied = web?.replied;
+    const replied: OwnerTurnPort['replied'] = async (r) => {
+      if (r.telegram !== null) {
+        if (!live) throw new Error('no Telegram cockpit to answer in');
+        await live.reply(r.telegram, r.text);
+        return;
+      }
+      await webReplied?.(r);
+    };
     const ownerTurn = createOwnerTurnPort({ sql, engine: o.leadEngine, mcpUrl, mirrorsDir: o.mirrorsDir, worktreesDir,
-      knowledgeDir, dataDir: o.dataDir, systemDir, log, halted: () => watcher.halted(),
-      ...(web ? { replied: web.replied } : {}) });
+      knowledgeDir, dataDir: o.dataDir, systemDir, log, halted: () => watcher.halted(), replied });
     const steps = createStepPorts(o.stepEngine);
     const consulter = createLeadConsulter({ sql, gate, now: clock.now, engine: o.leadEngine, mcpUrl, mirrorsDir: o.mirrorsDir,
       worktreesDir, knowledgeDir, dataDir: o.dataDir, systemDir, log, ...(o.onLeadResult ? { onLeadResult: o.onLeadResult } : {}) });
-    // The owner's Telegram account reads the chat with the cockpit bot (and the cockpit group, if it is one): never
-    // triage those, or sbrain would read its own notifications and the owner's turns to its agents (plan T8, D-262).
+    // The owner's Telegram account reads the chat with the cockpit bot and the cockpit's forum: never triage those, or
+    // sbrain would read its own notifications and the owner's turns to its agents (plan T8, D-262, D-279).
+    const forumChatId = o.telegram?.forumChatId ?? null;
     const mutedConversations = o.telegram ? [
       ...(o.telegram.botId === undefined ? [] : [`telegram:${o.telegram.botId}`]),
       ...(o.telegram.ownerChatId !== o.telegram.ownerId ? [`telegram:${o.telegram.ownerChatId}`] : []),
+      ...(forumChatId === null ? [] : [`telegram:${forumChatId}`]),
     ] : [];
     const orchDeps: StartOrchOptions = { sql, gate, now: clock.now, log, github: null, mutedConversations,
       steps: { qreader: steps.qreader, cos: steps.cos, writer: steps.writer, recap: steps.recap, consulter, notifier, ownerTurn },
@@ -376,9 +400,9 @@ export const main: EntryMain = async (argv) => {
   let telegram: ServeOptions['telegram'] = null;
   const botToken = await botTokenFromEnv(env).catch(() => null);
   if (botToken) {
-    const { ownerId, ownerChatId } = ownerIdsFromEnv(env);
+    const { ownerId, ownerChatId, forumChatId } = ownerIdsFromEnv(env);
     const botId = Number(botToken.split(':')[0]);
-    telegram = { api: telegramBotApi({ token: botToken }), ownerId, ownerChatId,
+    telegram = { api: telegramBotApi({ token: botToken }), ownerId, ownerChatId, forumChatId,
       ...(Number.isSafeInteger(botId) && botId > 0 ? { botId } : {}) };
   }
 

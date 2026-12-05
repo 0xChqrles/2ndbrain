@@ -18,6 +18,11 @@ export interface FixtureEngine {
    * Lead session (core/children.ts).
    */
   delayMs?: number | (() => number);
+  /**
+   * An owner turn's reply (a cockpit or Telegram conversation, D-279), so the replay harness can run one end to end
+   * without a model; absent, an owner turn on the fixture engine fails.
+   */
+  turnReply?: string | ((ctx: { agentId: string; message: string }) => string);
 }
 
 

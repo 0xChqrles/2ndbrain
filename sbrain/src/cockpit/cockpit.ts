@@ -1,10 +1,13 @@
 // The Telegram cockpit (issue #11; D-121; ACTIONS.md §9.3, §9.5; ARCHITECTURE.md §11.2). No LLM.
 //
-//   deliver(notificationId)  notification row → gate.getCard → renderTelegramCard → sendMessage → delivery fields
+//   deliver(notificationId)  notification row → gate.getCard → renderTelegramCard → sendMessage → delivery fields;
+//                            with a forum (D-279) in the notification's topic (an agent's; System for alerts; else CoS)
 //   long polling             getUpdates with a stored update_id cursor → handleUpdate
-//   callback (button tap)    owner + private-chat checks → the card must be the one delivered for that proposal →
+//   callback (button tap)    owner + owner-chat checks → the card must be the one delivered for that proposal →
 //                            gate.approve (channel 'telegram') / gate.reject → answer → edit the card to the outcome
-//   message                  owner only: /halt, /status, anything else → a help line. Text never approves (D-121).
+//   message                  owner only, in the private chat or the forum: commands first (/halt never waits for a
+//                            topic lookup or the DB); other text goes to the topic's agent (outside any topic: the CoS)
+//                            as a `lead.turn`, answered in place by reply(). Text never approves a card (D-121).
 //
 // The cockpit writes only the delivery fields of `notifications` (docs/m0-runtime.md). Everything else goes
 // through gate functions; halting goes through src/halt.
@@ -28,9 +31,11 @@ import { getOwnerSetting, setOwnerSetting, type OwnerSettingKey, type SetOwnerSe
 import { effectiveMode, loadAttention } from '../orch/notifier.js';
 import { onBriefTap, parseBriefCallback } from './brief.js';
 import { parseFocus, parseQuiet, parseWindows, shortLocal } from './commands.js';
+import { endTopicThread, postTopicMessage, type TelegramTarget } from '../orch/ownerturn.js';
 import { FEEDBACK_VERDICT, parseCallbackData, parseFeedbackData, parseMemoryCallbackData, plainMessage, renderMemoryCard,
-  renderPlainNotification, renderTelegramCard, type ParsedCallback, type ParsedMemoryCallback, type TelegramOutgoing } from './render.js';
+  renderPlainNotification, renderTelegramCard, textParts, type ParsedCallback, type ParsedMemoryCallback, type TelegramOutgoing } from './render.js';
 import { TelegramError, type TelegramApi, type TgCallbackQuery, type TgChat, type TgMessage, type TgUpdate, type TgUser } from './telegram.js';
+import { isForumChatId, SYSTEM_TOPIC, topicKeyOf, topicThreadOf } from './topics.js';
 
 /** Renders a notification kind that has its own card (the brief, the paused-cases card); null: nothing to send. */
 export type KindRenderer = (tx: Db, notificationId: string) => Promise<TelegramOutgoing[] | null>;
@@ -45,6 +50,11 @@ export interface DeliverDeps {
   cockpitUrl?: string | null;
   /** The owner's private chat with the bot (equals the owner's user id for a private chat). */
   ownerChatId: number;
+  /**
+   * The cockpit's forum supergroup (SBRAIN_TELEGRAM_FORUM_CHAT_ID, D-279): deliveries go to its topics, and the owner
+   * talks to the agents there. Absent or null: the private chat does everything (the fallback).
+   */
+  forumChatId?: number | null;
   now?: () => Date;
   log?: Logger;
 }
@@ -99,10 +109,10 @@ const BUILTIN_RENDERERS: Readonly<Record<string, KindRenderer>> = { paused_cases
 /** A message older than this is backlog (the cockpit was down): not acted on (D-135). */
 export const STALE_MESSAGE_MS = 10 * 60_000;
 
-const HELP = 'sbrain cockpit. Commands: /status, /focus 2h | until 15:30 | off, /quiet 19:00-08:00 [weekends] | off, '
+const HELP = 'sbrain cockpit. Write to an agent in its topic (outside any topic: the CoS); /done ends that conversation. '
+  + 'Commands: /status, /focus 2h | until 15:30 | off, /quiet 19:00-08:00 [weekends] | off, '
   + '/windows 09:30,13:30,17:30, /vip remove <handle>, /pause [reason], /unpause, /halt [reason]. Decide on cards with '
-  + 'their buttons; '
-  + 'a text message never approves anything.';
+  + 'their buttons; a text message never approves anything.';
 
 // ─────────────────────────────── deliver ───────────────────────────────
 
@@ -115,19 +125,20 @@ export async function deliver(deps: DeliverDeps, notificationId: string): Promis
   const now = deps.now ?? (() => new Date());
   return deps.sql.begin(async (tx): Promise<DeliverResult> => {
     const [n] = await tx<{ id: string; kind: string; proposal_id: string | null; delivered_at: Date | null; telegram_msg_id: string | null;
-      body: JsonObject | null; badges: string[] }[]>`
-      SELECT id, kind, proposal_id, delivered_at, telegram_msg_id, body, badges FROM notifications WHERE id = ${notificationId} FOR UPDATE`;
+      body: JsonObject | null; badges: string[]; topic: string | null }[]>`
+      SELECT id, kind, proposal_id, delivered_at, telegram_msg_id, body, badges, topic FROM notifications WHERE id = ${notificationId} FOR UPDATE`;
     if (!n) return { status: 'skipped', reason: 'not_found' };
     if (n.delivered_at !== null) {
       return { status: 'already_delivered', messageId: n.telegram_msg_id === null ? null : Number(n.telegram_msg_id) };
     }
+    const where = await deliveryTarget(tx, deps, n.topic ?? (SYSTEM_KINDS.includes(n.kind) ? SYSTEM_TOPIC : 'cos'));
     // Kinds with their own renderer (the daily brief, the paused-cases card).
     const special = deps.renderers?.[n.kind] ?? BUILTIN_RENDERERS[n.kind];
     if (special) {
       const parts = await special(tx, n.id);
       if (parts === null) return { status: 'skipped', reason: `${n.kind}_empty` };
       const ids: number[] = [];
-      for (const part of parts) ids.push((await send(deps.api, deps.ownerChatId, part)).message_id);
+      for (const part of parts) ids.push((await send(deps.api, where, part)).message_id);
       await tx`UPDATE notifications SET telegram_msg_id = ${ids.at(-1) ?? null}, delivered_at = ${now()} WHERE id = ${n.id}`;
       return { status: 'sent', messageIds: ids };
     }
@@ -136,13 +147,13 @@ export async function deliver(deps: DeliverDeps, notificationId: string): Promis
     if (n.body !== null && (n.proposal_id === null || n.kind === 'done')) {
       const feedback = n.kind === 'system' || n.kind === 'consult_late' || n.kind === 'done';
       const label = n.kind === 'done' && n.proposal_id !== null ? await domainLabel(tx, n.proposal_id) : null;
-      const sent = await send(deps.api, deps.ownerChatId, renderPlainNotification(n.body, { badges: n.badges,
+      const sent = await send(deps.api, where, renderPlainNotification(n.body, { badges: n.badges,
         feedbackFor: feedback ? n.id : null, label }));
       await tx`UPDATE notifications SET telegram_msg_id = ${sent.message_id}, delivered_at = ${now()} WHERE id = ${n.id}`;
       return { status: 'sent', messageIds: [sent.message_id] };
     }
     // Memory cards (M2): a thread's recap, or one capture that needs its own tap.
-    if (n.proposal_id === null) return deliverMemory(deps, tx, n.id, now);
+    if (n.proposal_id === null) return deliverMemory(deps, tx, n.id, now, n.topic);
     const [p] = await tx<{ status: string }[]>`SELECT status FROM proposals WHERE id = ${n.proposal_id}`;
     if (!p) return { status: 'skipped', reason: 'proposal_not_found' };
     if (p.status !== 'pending') return { status: 'skipped', reason: `proposal_${p.status}` };
@@ -154,7 +165,7 @@ export async function deliver(deps: DeliverDeps, notificationId: string): Promis
       .filter((l): l is string => l !== null).join('\n') || null;
     const openUrl = telegramOpenUrl(deps.cockpitUrl ?? null, n.proposal_id);
     for (const part of renderTelegramCard(card, n.proposal_id, { label, feedbackFor: n.id, openUrl })) {
-      const sent = await send(deps.api, deps.ownerChatId, part);
+      const sent = await send(deps.api, where, part);
       ids.push(sent.message_id);
     }
     const buttons = ids.at(-1) ?? null;
@@ -167,9 +178,10 @@ export async function deliver(deps: DeliverDeps, notificationId: string): Promis
   });
 }
 
-async function deliverMemory(deps: DeliverDeps, tx: Db, notificationId: string, now: () => Date): Promise<DeliverResult> {
-  const [n] = await tx<{ recap_id: string | null; claim_id: string | null; domain: string | null }[]>`
-    SELECT n.recap_id, n.claim_id, coalesce(t.domain, c.domain) AS domain
+async function deliverMemory(deps: DeliverDeps, tx: Db, notificationId: string, now: () => Date, topic: string | null)
+  : Promise<DeliverResult> {
+  const [n] = await tx<{ recap_id: string | null; claim_id: string | null; domain: string | null; agent_id: string | null }[]>`
+    SELECT n.recap_id, n.claim_id, coalesce(t.domain, c.domain) AS domain, t.agent_id
     FROM notifications n LEFT JOIN recaps r ON r.id = n.recap_id LEFT JOIN threads t ON t.id = r.thread_id
     LEFT JOIN claims c ON c.id = n.claim_id WHERE n.id = ${notificationId}`;
   if (!n || (n.recap_id === null && n.claim_id === null)) return { status: 'skipped', reason: 'no_proposal' };
@@ -181,8 +193,10 @@ async function deliverMemory(deps: DeliverDeps, tx: Db, notificationId: string, 
     return { status: 'skipped', reason: `${target}_${card.status}` };
   }
   const ids: number[] = [];
+  // A conversation's recap goes to the topic of the agent the owner talked to.
+  const where = await deliveryTarget(tx, deps, topic ?? n.agent_id ?? 'cos');
   for (const part of renderMemoryCard(card, target, id, { label: n.domain === 'synthetic' ? SYNTHETIC_LABEL : null })) {
-    ids.push((await send(deps.api, deps.ownerChatId, part)).message_id);
+    ids.push((await send(deps.api, where, part)).message_id);
   }
   await tx`UPDATE notifications SET telegram_msg_id = ${ids.at(-1) ?? null}, delivered_at = ${now()} WHERE id = ${notificationId}`;
   deps.log?.info('memory card delivered', { notification: notificationId, target, parts: ids.length });
@@ -199,8 +213,36 @@ async function domainLabel(sql: Db, proposalId: string): Promise<string | null> 
   return row?.domain === 'synthetic' ? SYNTHETIC_LABEL : null;
 }
 
-async function send(api: TelegramApi, chatId: number, m: TelegramOutgoing): Promise<TgMessage> {
-  return api.call<TgMessage>('sendMessage', { chat_id: chatId, ...m });
+/** Where a message goes: a chat, and in a forum a topic (null: General). */
+export interface Where {
+  chatId: number;
+  topicId: number | null;
+}
+
+/** Notification kinds that go to the System topic. */
+const SYSTEM_KINDS: readonly string[] = ['system', 'paused_cases'];
+
+/** The private chat, or with a forum the topic of `key` (an agent id or `system`; else the CoS topic, else General). */
+async function deliveryTarget(sql: Db, deps: DeliverDeps, key: string): Promise<Where> {
+  const forum = deps.forumChatId ?? null;
+  if (forum === null) return { chatId: deps.ownerChatId, topicId: null };
+  return { chatId: forum, topicId: await topicThreadOf(sql, forum, key) };
+}
+
+/**
+ * sendMessage in a chat or topic. A topic the owner deleted ("message thread not found") gets the message in General
+ * instead, so a notification is never stuck on a missing topic.
+ */
+async function send(api: TelegramApi, where: Where, m: TelegramOutgoing & { reply_parameters?: Record<string, unknown> })
+  : Promise<TgMessage> {
+  const params = { chat_id: where.chatId, ...(where.topicId === null ? {} : { message_thread_id: where.topicId }), ...m };
+  try {
+    return await api.call<TgMessage>('sendMessage', params);
+  } catch (err) {
+    if (where.topicId === null || !(err instanceof TelegramError) || err.code !== 400 || !/thread/i.test(err.description)) throw err;
+    const { message_thread_id: _gone, ...general } = params;
+    return api.call<TgMessage>('sendMessage', general);
+  }
 }
 
 // ─────────────────────────────── updates ───────────────────────────────
@@ -211,13 +253,23 @@ export interface Cockpit {
   handleUpdate(u: TgUpdate): Promise<void>;
   /** One getUpdates round from the stored cursor; returns how many updates were handled. */
   pollOnce(signal?: AbortSignal): Promise<number>;
+  /**
+   * An agent's reply to the owner's Telegram message (the owner-turn port's `replied`, D-279): in the chat and topic the
+   * owner wrote in, quoting their message. Only to the owner's private chat or the forum. Throws when Telegram fails.
+   */
+  reply(target: TelegramTarget, text: string): Promise<number[]>;
 }
 
 export function createCockpit(deps: CockpitDeps): Cockpit {
   const log = deps.log;
+  const forum = deps.forumChatId ?? null;
+  // In memory only: /halt from the forum never waits for the DB.
   const isOwnerChat = (from: TgUser | undefined, chat: TgChat | undefined): boolean =>
-    from !== undefined && chat !== undefined && from.id === deps.ownerId && chat.id === deps.ownerChatId
-    && chat.type === 'private' && from.is_bot !== true;
+    from !== undefined && chat !== undefined && from.id === deps.ownerId && from.is_bot !== true
+    && ((chat.id === deps.ownerChatId && chat.type === 'private') || (forum !== null && chat.id === forum && chat.type === 'supergroup'));
+  /** Where an answer to this message goes: its chat, and its topic when it was sent in one. */
+  const whereOf = (m: TgMessage): Where => ({ chatId: m.chat.id,
+    topicId: m.is_topic_message === true && typeof m.message_thread_id === 'number' ? m.message_thread_id : null });
 
   async function answer(q: TgCallbackQuery, text: string, alert = false): Promise<void> {
     try {
@@ -228,14 +280,14 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
     }
   }
 
-  async function reply(chatId: number, text: string): Promise<void> {
-    await deps.api.call('sendMessage', { chat_id: chatId, ...plainMessage(text) });
+  async function reply(where: Where, text: string): Promise<void> {
+    await send(deps.api, where, plainMessage(text));
   }
 
   async function onCallback(q: TgCallbackQuery): Promise<void> {
     const msg = q.message;
     if (!isOwnerChat(q.from, msg?.chat) || !msg) {
-      log?.warn('callback refused: not the owner or not the private chat', { from: q.from.id, chat: msg?.chat.id ?? null });
+      log?.warn('callback refused: not the owner or not the owner\'s chat', { from: q.from.id, chat: msg?.chat.id ?? null });
       await answer(q, '');
       return;
     }
@@ -409,9 +461,10 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
 
   async function onMessage(m: TgMessage): Promise<void> {
     if (!isOwnerChat(m.from, m.chat)) {
-      log?.warn('message ignored: not the owner or not the private chat', { from: m.from?.id ?? null, chat: m.chat.id });
+      log?.warn('message ignored: not the owner or not the owner\'s chat', { from: m.from?.id ?? null, chat: m.chat.id });
       return;
     }
+    const where = whereOf(m);
     const text = (m.text ?? '').trim();
     // A command must be typed: forwarded and quoted messages carry someone else's (or an old) text.
     const cmd = m.forward_origin === undefined ? /^\/([a-z_]+)(?:@\w+)?(?:\s+([\s\S]*))?$/i.exec(text) : null;
@@ -422,34 +475,71 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
       // needs no answer. Say so for /halt only.
       log?.info('stale message ignored', { ageSec: Math.round(age / 1000), command: name ?? null });
       if (name === 'halt') {
-        await reply(m.chat.id, `Ignored a /halt sent ${Math.round(age / 60_000)} min ago (the cockpit was not running). `
+        await reply(where, `Ignored a /halt sent ${Math.round(age / 60_000)} min ago (the cockpit was not running). `
           + 'Send /halt again if you still mean it.');
       }
       return;
     }
     const arg = cmd?.[2] ?? '';
+    // Commands first, in any chat or topic: /halt needs no topic lookup (and no DB) before it acts.
     switch (name) {
       case 'halt':
-        return onHalt(m.chat.id, cmd?.[2] ?? null);
+        return onHalt(where, cmd?.[2] ?? null);
       case 'status':
-        return onStatus(m.chat.id);
+        return onStatus(where);
       case 'focus':
-        return onFocus(m.chat.id, arg);
+        return onFocus(where, arg);
       case 'quiet':
-        return onQuiet(m.chat.id, arg);
+        return onQuiet(where, arg);
       case 'windows':
-        return onWindows(m.chat.id, arg);
+        return onWindows(where, arg);
       case 'vip':
-        return onVip(m.chat.id, arg);
+        return onVip(where, arg);
       case 'pause':
-        return onPause(m.chat.id, cmd?.[2] ?? null);
+        return onPause(where, cmd?.[2] ?? null);
       case 'unpause':
-        return onUnpause(m.chat.id);
+        return onUnpause(where);
       case 'resume':
-        return reply(m.chat.id, 'A halt resumes from the CLI only: sbrain resume --confirm. /unpause ends a pause.');
+        return reply(where, 'A halt resumes from the CLI only: sbrain resume --confirm. /unpause ends a pause.');
+      case 'done':
+        return onDone(m, where);
+      case 'help':
+      case 'start':
+        return reply(where, HELP);
+      case undefined:
+        return onText(m, where, text);
       default:
-        return reply(m.chat.id, HELP);
+        return reply(where, HELP);
     }
+  }
+
+  /** The agent a message in this chat and topic goes to: the topic's agent; outside any topic (or System) the CoS. */
+  async function agentOf(m: TgMessage, where: Where): Promise<string> {
+    if (forum === null || m.chat.id !== forum || where.topicId === null) return 'cos';
+    const key = await topicKeyOf(deps.sql, forum, where.topicId);
+    return key === null || key === SYSTEM_TOPIC ? 'cos' : key;
+  }
+
+  /** The owner's text to an agent (§5.6): one turn of its Telegram conversation, answered in place (reply()). */
+  async function onText(m: TgMessage, where: Where, text: string): Promise<void> {
+    if (text === '') return reply(where, 'Text only for now: files, photos and voice notes are not read here yet.');
+    const agentId = await agentOf(m, where);
+    const r = await postTopicMessage(deps.sql, deps.gate, { agentId, text, now: nowFn(),
+      telegram: { chat_id: m.chat.id, topic_id: where.topicId, message_id: m.message_id } });
+    log?.info('owner message to agent', { agent: agentId, ok: r.ok, reason: r.ok ? null : r.reason });
+    if (!r.ok) return reply(where, TEXT_REFUSED[r.reason]?.(agentId) ?? `Not sent to ${agentId} (${r.reason}).`);
+    if ((await haltFlag(deps.sql).catch(() => null))?.level === 'soft') {
+      return reply(where, `Paused: ${agentId} answers after /unpause.`); // the turn waits with every other activation
+    }
+    await deps.api.call('sendChatAction', { chat_id: where.chatId, action: 'typing',
+      ...(where.topicId === null ? {} : { message_thread_id: where.topicId }) }).catch(() => undefined);
+  }
+
+  /** /done: ends the conversation with this topic's agent; its recap card follows (§5.5). */
+  async function onDone(m: TgMessage, where: Where): Promise<void> {
+    const agentId = await agentOf(m, where);
+    const ended = await endTopicThread(deps.sql, agentId);
+    return reply(where, ended ? `Conversation with ${agentId} ended; its recap follows.` : `No open conversation with ${agentId}.`);
   }
 
   const tz = async (): Promise<string> => (await loadAttention(deps.sql, deps.gate.timeZone)).timeZone;
@@ -458,7 +548,7 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
     setOwnerSetting(deps.sql, { key, value, actor: 'owner:telegram', channel: 'telegram' });
   const refused = (r: SetOwnerSettingResult): string => (r.ok ? '' : `Not changed (${r.reason}).`);
 
-  async function onFocus(chatId: number, arg: string): Promise<void> {
+  async function onFocus(chatId: Where, arg: string): Promise<void> {
     const zone = await tz();
     const now = nowFn();
     const c = parseFocus(arg, now, zone);
@@ -473,7 +563,7 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
         + 'reply is due within the hour after it breaks through; interrupts only by rule.');
   }
 
-  async function onQuiet(chatId: number, arg: string): Promise<void> {
+  async function onQuiet(chatId: Where, arg: string): Promise<void> {
     const c = parseQuiet(arg);
     if (c.kind === 'error') return reply(chatId, c.message);
     const r = await set('quiet_hours', c.value);
@@ -484,14 +574,14 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
         + 'Only system alerts and after-hours senders come through then.');
   }
 
-  async function onWindows(chatId: number, arg: string): Promise<void> {
+  async function onWindows(chatId: Where, arg: string): Promise<void> {
     const c = parseWindows(arg);
     if (c.kind === 'error') return reply(chatId, c.message);
     const r = await set('decision_windows', c.value);
     return reply(chatId, r.ok ? `Decision windows: ${c.value.join(', ')}.` : refused(r));
   }
 
-  async function onVip(chatId: number, arg: string): Promise<void> {
+  async function onVip(chatId: Where, arg: string): Promise<void> {
     const m = /^(add|remove)\s+([a-z][a-z0-9_-]{0,39})$/i.exec(arg.trim());
     if (!m) return reply(chatId, 'Use /vip remove <handle>. Adding a sender who may interrupt you is done from the CLI.');
     if (m[1]?.toLowerCase() === 'add') return reply(chatId, 'That widens what can interrupt you: change it from the CLI (sbrain settings).');
@@ -503,7 +593,7 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
     return reply(chatId, r.ok ? `${handle} no longer interrupts you.` : refused(r));
   }
 
-  async function onPause(chatId: number, reason: string | null): Promise<void> {
+  async function onPause(chatId: Where, reason: string | null): Promise<void> {
     const r = await setPause(deps.sql, { actor: 'owner:telegram', reason });
     log?.warn('pause from telegram', { ok: r.ok, reason: r.ok ? null : r.reason });
     return reply(chatId, r.ok ? 'Paused: no new work starts (no Q-read, Lead, CoS or Writer run); what is running finishes '
@@ -515,13 +605,13 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
    * Ends a pause from Telegram (D-196): a pause stops autonomous drafting, not actions (every card still needs an
    * approval), so a takeover that unpauses costs attention, not safety. A hard halt stays CLI-only.
    */
-  async function onUnpause(chatId: number): Promise<void> {
+  async function onUnpause(chatId: Where): Promise<void> {
     const r = await clearPause(deps.sql, { actor: 'owner:telegram' });
     return reply(chatId, r.ok ? 'Unpaused: new work starts again.' : r.reason === 'not_paused' ? 'Not paused.'
       : 'sbrain is halted: resume from the CLI only (sbrain resume --confirm).');
   }
 
-  async function onHalt(chatId: number, reason: string | null): Promise<void> {
+  async function onHalt(chatId: Where, reason: string | null): Promise<void> {
     const r = await haltAll({ sentinel: deps.haltSentinel, sql: deps.sql, ...(deps.killAll ? { killAll: deps.killAll } : {}) },
       { actor: 'owner:telegram', reason });
     log?.warn('halt from telegram', { sentinel: r.sentinel, flag: r.flag, revoked: r.revokedApprovals, killed: r.killed });
@@ -533,7 +623,7 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
     await reply(chatId, lines.join('\n'));
   }
 
-  async function onStatus(chatId: number): Promise<void> {
+  async function onStatus(chatId: Where): Promise<void> {
     const [c] = await deps.sql<{ pending: number; delivered: number }[]>`
       SELECT (SELECT count(*)::int FROM proposals WHERE status = 'pending') AS pending,
              (SELECT count(DISTINCT n.proposal_id)::int FROM notifications n JOIN proposals p ON p.id = n.proposal_id
@@ -586,8 +676,31 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
     return updates.length;
   }
 
-  return { deliver: (id) => deliver(deps, id), handleUpdate, pollOnce };
+  async function replyTo(target: TelegramTarget, text: string): Promise<number[]> {
+    if (!(target.chat_id === deps.ownerChatId || (forum !== null && target.chat_id === forum))) {
+      throw new Error('a reply goes only to the owner\'s private chat or the forum');
+    }
+    const where: Where = { chatId: target.chat_id, topicId: target.topic_id };
+    const ids: number[] = [];
+    for (const [i, part] of textParts(text).entries()) {
+      ids.push((await send(deps.api, where, { ...part,
+        ...(i === 0 ? { reply_parameters: { message_id: target.message_id, allow_sending_without_reply: true } } : {}) })).message_id);
+    }
+    return ids;
+  }
+
+  return { deliver: (id) => deliver(deps, id), handleUpdate, pollOnce, reply: replyTo };
 }
+
+/** What the owner is told when their text could not go to the agent. */
+const TEXT_REFUSED: Readonly<Record<string, (agent: string) => string>> = {
+  turn_in_progress: (a) => `${a} is still answering your last message: send this again once it has replied.`,
+  halted: () => 'sbrain is halted: no agent runs until sbrain resume --confirm (CLI).',
+  no_agent: (a) => `${a} is not running (paused, or not loaded yet).`,
+  no_repo: (a) => `${a}'s project has no repo (sbrain project add … --repo).`,
+  no_project: (a) => `${a}'s project is not active.`,
+  too_long: () => 'Too long for one message: send it in parts.',
+};
 
 function refusal(reason: string): [string, boolean] {
   if (reason === 'halted') return ['sbrain is halted: nothing can be approved until sbrain resume --confirm (CLI).', true];
@@ -625,15 +738,21 @@ export interface CockpitHandle {
   /** Resolves once the private-chat preflight passed; rejects (and the loop does not start) otherwise. */
   ready: Promise<void>;
   deliver(notificationId: string): Promise<DeliverResult>;
+  /** Cockpit.reply, once ready. */
+  reply(target: TelegramTarget, text: string): Promise<number[]>;
+  /** The forum in use after the preflight (null: the private chat only). */
+  forum(): number | null;
   stop(): Promise<void>;
 }
 
 /**
  * Starts long polling. Preflight: `getChat(ownerChatId)` must be a private chat whose id is the owner's id, so the
- * cockpit never posts cards anywhere else.
+ * cockpit never posts cards anywhere else. A forum (D-279) must be a supergroup with topics; when it is not (or the
+ * check fails), the cockpit runs on the private chat alone and says why there, so /halt from the phone keeps working.
  */
 export function startCockpit(deps: CockpitDeps): CockpitHandle {
-  const cockpit = createCockpit(deps);
+  let cockpit: Cockpit | null = null;
+  let forum: number | null = null;
   const ac = new AbortController();
   let stopped = false;
   const ready = (async () => {
@@ -641,19 +760,27 @@ export function startCockpit(deps: CockpitDeps): CockpitHandle {
     if (chat.type !== 'private' || chat.id !== deps.ownerId || deps.ownerChatId !== deps.ownerId) {
       throw new Error('owner chat is not the private chat with the owner');
     }
+    forum = await checkForum(deps);
+    cockpit = createCockpit({ ...deps, forumChatId: forum });
   })();
+  const live = async (): Promise<Cockpit> => {
+    await ready;
+    if (!cockpit) throw new Error('cockpit not started');
+    return cockpit;
+  };
   const loop = (async () => {
+    let c: Cockpit;
     try {
-      await ready;
+      c = await live();
     } catch (err) {
       deps.log?.error('cockpit preflight failed', { error: err instanceof Error ? err.message.slice(0, 120) : 'unknown' });
       return;
     }
-    deps.log?.info('cockpit polling');
+    deps.log?.info('cockpit polling', { forum: forum !== null });
     let delay = deps.retryMs ?? 1000;
     while (!stopped) {
       try {
-        await cockpit.pollOnce(ac.signal);
+        await c.pollOnce(ac.signal);
         delay = deps.retryMs ?? 1000;
       } catch (err) {
         if (stopped) break;
@@ -667,13 +794,41 @@ export function startCockpit(deps: CockpitDeps): CockpitHandle {
   ready.catch(() => undefined); // observed by the loop; callers may await it too
   return {
     ready,
-    deliver: (id) => cockpit.deliver(id),
+    deliver: async (id) => (await live()).deliver(id),
+    reply: async (target, text) => (await live()).reply(target, text),
+    forum: () => forum,
     async stop() {
       stopped = true;
       ac.abort();
       await loop;
     },
   };
+}
+
+/**
+ * The forum to use, or null: it must be a supergroup with topics. Anything else (a wrong id, the bot not in it, a
+ * network error) leaves the cockpit on the private chat, where the owner is told; it never stops the cockpit.
+ */
+async function checkForum(deps: CockpitDeps): Promise<number | null> {
+  const id = deps.forumChatId ?? null;
+  if (id === null) return null;
+  let why: string | null = null;
+  if (!isForumChatId(id)) {
+    why = 'it is not a supergroup chat id (-100…)';
+  } else {
+    try {
+      const chat = await deps.api.call<TgChat>('getChat', { chat_id: id });
+      if (chat.type !== 'supergroup' || chat.is_forum !== true) why = 'it is not a supergroup with topics';
+    } catch (err) {
+      why = err instanceof TelegramError ? `getChat failed (${err.code} ${err.description})` : 'getChat failed';
+    }
+  }
+  if (why === null) return id;
+  deps.log?.error('forum unusable: the cockpit runs on the private chat', { reason: why });
+  await deps.api.call('sendMessage', { chat_id: deps.ownerChatId,
+    ...plainMessage(`The forum ${id} is not usable (${why}): cards and agents stay in this chat until it is fixed and `
+      + 'sbrain serve restarts. sbrain topics setup checks it.') }).catch(() => undefined);
+  return null;
 }
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {

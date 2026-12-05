@@ -39,6 +39,8 @@ const OWNER: Readonly<Record<string, string | readonly string[]>> = {
   // written by orch's hooks (orch/agenttools.ts), so the rows above keep their single writer (plan G10, updated on
   // purpose with commit 15).
   missions: 'orch/',
+  // The cockpit's forum topics (D-279): created and recorded by `sbrain topics setup` (cockpit/topics.ts).
+  telegram_topics: 'cockpit/',
 };
 
 /** Which src/ directories may call the claim functions with which actor (D-21, D-67). */

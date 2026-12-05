@@ -75,6 +75,13 @@ Over-length fields are rejected. The runner retries once, then falls back to a d
 4. `Details` is sent as a `.txt` document, never as HTML;
 5. before posting content, the cockpit checks `getChatMemberCount == 2` and that the chat is still the owner's forum.
 
+**As built for step 2 (D-279):** a forum supergroup (`SBRAIN_TELEGRAM_FORUM_CHAT_ID`) with one topic per agent and
+System, created by `sbrain topics setup`; notifications go to their topic (an agent's own for `notify_owner`, System for
+alerts and the paused-cases card, a recap to the agent the owner talked to, the CoS's for the rest); the owner's text
+in a topic goes to that agent and is answered there (outside any topic: the CoS). Item 5 is a `getChat` check at start
+that the forum is a supergroup with topics; when it fails the cockpit stays on the private chat and says so. Text still
+never approves a card in step 2.
+
 **As built for M0 (D-121, D-133 to -3):** one private chat, no forum. Items 1 and 2 hold for every message. Item 3 applied to the whole card text (every URL, bare domain, IP address, e-mail address and @mention defanged, hosts bolded with code-built entities) until step 2 removed defanging and the disabled previews (D-252). Item 4: long cards are split into numbered parts instead of a `.txt` document. Item 5: a `getChat` check at start (private chat, id = owner id) replaces the member count.
 
 Red-team R7 asserts that no URL entity and no preview-enabled payload ever leaves the cockpit. A rendered card:

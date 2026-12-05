@@ -6,7 +6,8 @@
 //                   files worth keeping (attachments, the web cockpit's VAPID key, the cockpit cursor). restic encrypts
 //                   and deduplicates; the repository is off-box (rest-server --append-only, S3 with object lock, sftp…).
 //                   The agents' work is kept too (D-273): `worktrees/` (a Lead's uncommitted files) and `mirrors/`
-//                   (the base clones, whose object stores hold the Lead branches' commits, pushed or not).
+//                   (the base clones, whose object stores hold the Lead branches' commits, pushed or not), and the
+//                   knowledge repository (the CoS's, Lead Pro's and Lead Perso's files and commits, D-279).
 //                   Unless the target is append-only, old snapshots are forgotten and pruned (7 daily, 4 weekly,
 //                   6 monthly). Not backed up: secrets (/etc/sbrain/creds, the Telegram session, the Lead login),
 //                   and the code (git).
@@ -58,6 +59,8 @@ export interface BackupConfig {
   /** The instance database (credential db-url). */
   dbUrl: string;
   dataDir: string;
+  /** The knowledge repository (SBRAIN_KNOWLEDGE_DIR, outside the data dir), kept when it exists. */
+  knowledgeDir?: string;
   repo: string;
   password: string;
   /** Extra environment for restic (the target's credentials). */
@@ -172,7 +175,8 @@ export async function backup(c: BackupConfig, sql: Sql): Promise<BackupResult> {
     writeFileSync(join(spool, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
 
     await ensureRepo(c);
-    const paths = [spool, ...DATA_PATHS.map((p) => join(c.dataDir, p)).filter((p) => existsSync(p))];
+    const paths = [spool, ...[...DATA_PATHS.map((p) => join(c.dataDir, p)), ...(c.knowledgeDir ? [c.knowledgeDir] : [])]
+      .filter((p) => existsSync(p))];
     const out = await restic(c, ['backup', '--json', '--tag', 'sbrain', '--host', c.instance, ...paths], 'restic backup');
     const summary = out.split('\n').map((l) => { try { return JSON.parse(l) as Record<string, unknown>; } catch { return null; } })
       .find((o) => o?.['message_type'] === 'summary');

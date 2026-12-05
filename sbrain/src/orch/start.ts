@@ -4,7 +4,7 @@
 
 import { z } from 'zod';
 import { closeAndNotify } from './threads.js';
-import { leadTurnStage } from './ownerturn.js';
+import { closeIdleTopicThreads, leadTurnStage, TelegramTarget } from './ownerturn.js';
 import type { OffsetClock } from '../core/clock.js';
 import { expireConsults } from '../gate/consult.js';
 import { expireApprovals, expirePending, reconcileStuck, runOutbox } from '../gate/gateway.js';
@@ -56,10 +56,11 @@ export function pipelineHandlers(deps: OrchDeps): Handlers {
     notify: async (j) => { await notifyStage(deps, payload(z.object({ proposal_id: Uuid }), j).proposal_id); },
     // An owner conversation with a Lead ended (sbrain chat, attach, a Remote Control session): captures → recap cards.
     'thread.close': async (j) => { await closeAndNotify(deps, payload(z.object({ thread_id: Uuid }), j).thread_id); },
-    // The owner's message in a cockpit conversation: one Lead turn (M3 #44).
+    // The owner's message in a cockpit conversation (web, M3 #44) or a Telegram topic (`telegram`: where to answer, D-279).
     'lead.turn': async (j) => {
-      const p = payload(z.object({ thread_id: Uuid, message_id: Uuid }), j);
-      await leadTurnStage({ sql: deps.sql, gate: deps.gate, ownerTurn: deps.steps.ownerTurn, log: deps.log }, p.thread_id, p.message_id);
+      const p = payload(z.object({ thread_id: Uuid, message_id: Uuid, telegram: TelegramTarget.optional() }), j);
+      await leadTurnStage({ sql: deps.sql, gate: deps.gate, ownerTurn: deps.steps.ownerTurn, log: deps.log }, p.thread_id, p.message_id,
+        p.telegram ?? null);
     },
   };
 }
@@ -74,7 +75,10 @@ export async function outboxTick(deps: OrchDeps): Promise<void> {
   await deliverDue(notifierDeps(deps));
 }
 
-/** The minute sweep: pending, approval and consult expiry, reconciliation of stuck executions, then the cases. */
+/**
+ * The minute sweep: pending, approval and consult expiry, reconciliation of stuck executions, then the cases, then idle
+ * Telegram conversations.
+ */
 export async function sweepTick(deps: OrchDeps): Promise<void> {
   await expirePending(deps.sql, deps.gate);
   await expireApprovals(deps.sql, deps.gate);
@@ -82,6 +86,7 @@ export async function sweepTick(deps: OrchDeps): Promise<void> {
   await reconcileStuck(deps.sql, deps.gate);
   await syncCases(deps);
   await syncControl(deps);
+  await closeIdleTopicThreads(deps.sql, deps.now()); // Telegram conversations idle 45 min: closed, recap (§5.5)
 }
 
 export interface StartOrchOptions extends OrchDeps {

@@ -31,6 +31,10 @@ export function createOwnerTurnPort(o: { sql: Sql; engine: LeadEngine; mcpUrl: s
   return {
     loadMode: (id) => loadModeCard(id, o.systemDir),
     async turn(i) {
+      if (o.engine.kind === 'fixture' && o.engine.turnReply !== undefined) { // the replay harness (D-279)
+        const r = o.engine.turnReply;
+        return { text: typeof r === 'function' ? r({ agentId: i.agentId, message: i.message }) : r };
+      }
       if (o.engine.kind !== 'claude-cli') throw new Error('owner turns need the claude-cli Lead engine');
       const engine = o.engine;
       const charter = sessionCharter(i.agentId, o.systemDir);

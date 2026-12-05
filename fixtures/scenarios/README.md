@@ -83,7 +83,7 @@ running, no Telegram update waiting, every tap answered.
 | `{"clock": "+2m"}` | moves the clock, then runs one expiry sweep |
 | `{"outbox": "pause"}` / `{"outbox": "resume"}` | holds or releases the outbox: approved and auto-queued actions don't execute while it is held |
 | `{"tap": {"case": "main", "button": "approve", "answer": "^Approved"}}` | the owner taps a button (`approve`, `reject`, `not_needed`) on the latest delivered card of the case the named message opened, as the Telegram callback; `answer` checks the cockpit's reply |
-| `{"owner": {"text": "yes", "reply_to_case": "main"}}` | the owner types in the private chat (optionally as a reply to that case's card) |
+| `{"owner": {"text": "yes", "reply_to_case": "main"}}` | the owner types in the private chat (optionally as a reply to that case's card); a command is handled by the cockpit, other text is a turn of the CoS, which the fixture answers `Noted (fixture cos).` (D-279) |
 | `{"halt": {"reason": "drill"}}` | the owner sends `/halt` in Telegram |
 | `{"resume": {}}` | `sbrain resume --confirm` |
 | `{"brief": {}}` | builds today's daily brief at the scenario clock and delivers it now (as `sbrain brief --send` with serve up; once per owner-local date) |

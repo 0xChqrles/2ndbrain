@@ -342,6 +342,11 @@ export interface NotifyInput {
   body?: { what: string; why?: string; recommend?: string; text?: string } | null;
   /** Rows without a proposal, recap or claim are written once per (kind, dedupKey). */
   dedupKey?: string | null;
+  /**
+   * The Telegram forum topic it goes to (`notifications.topic`: an agent id, D-279); null: the cockpit decides (System
+   * for system alerts, else the CoS).
+   */
+  topic?: string | null;
 }
 
 interface Row {
@@ -391,11 +396,11 @@ export async function notify(deps: NotifierDeps, input: NotifyInput): Promise<{ 
       ...(input.body.text ? { text: input.body.text.slice(0, TEXT_MAX) } : {}) } as JsonObject : null;
     const [r] = await tx<{ id: string }[]>`
       INSERT INTO notifications (proposal_id, recap_id, claim_id, kind, tier, suggested_tier, delivery, deliver_at, badges,
-                                 reason, respond_by, sender_id, body, owner_initiated, system_critical, dedup_key)
+                                 reason, respond_by, sender_id, body, owner_initiated, system_critical, dedup_key, topic)
       VALUES (${input.proposalId ?? null}, ${input.recapId ?? null}, ${input.claimId ?? null}, ${input.kind}, ${d.tier},
               ${input.tier}, ${d.delivery}, ${d.at}, ${d.badges}::text[], ${`${d.reason}${st.source !== 'none' ? ` (${st.source})` : ''}`.slice(0, 120)},
               ${input.respondBy ?? null}, ${input.senderId ?? null}, ${body === null ? null : tx.json(body)},
-              ${input.ownerInitiated === true}, ${input.systemCritical === true}, ${input.dedupKey ?? null})
+              ${input.ownerInitiated === true}, ${input.systemCritical === true}, ${input.dedupKey ?? null}, ${input.topic ?? null})
       ON CONFLICT DO NOTHING RETURNING id`;
     return r ? { id: r.id, delivery: d.delivery, tier: d.tier, delivered_at: null as Date | null } : await findExisting(tx, input);
   });

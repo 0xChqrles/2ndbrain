@@ -18,7 +18,7 @@ import { enqueue } from './jobs.js';
 import { deliverRow, notifierDeps } from './notifier.js';
 import { DEFAULT_BUDGETS, quoteInText, runStep, type OrchDeps } from './support.js';
 
-export type Surface = 'chat' | 'attach' | 'remote' | 'app';
+export type Surface = 'chat' | 'attach' | 'remote' | 'app' | 'telegram';
 
 /** Opens an owner conversation. Its scope (plan T4) is the caller's, else its project's, else none (owner-wide). */
 export async function openThread(sql: Db, input: { agentId: string; surface: Surface; mode: string; domain: string;

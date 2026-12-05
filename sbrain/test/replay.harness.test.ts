@@ -65,7 +65,8 @@ describe.skipIf(!TEST_DB_URL)('replay harness', () => {
       { expect: { name: 'card', case: { of: 'main', state: 'proposed', consult_status: 'answered', deadline: '2026-12-04T17:00:00Z' },
         proposal: { of: 'main', status: 'pending', actions: ['chat.send', 'commitment.record'] }, tiers: ['decide'], cards: 1 } },
       { owner: { text: 'yes', reply_to_case: 'main' } },
-      { expect: { name: 'text approves nothing', approvals: 0, bot_replies_match: ['never approves'] } },
+      // Text is a turn of the CoS (outside any topic, D-279), answered in the chat; it approves nothing.
+      { expect: { name: 'text approves nothing', approvals: 0, bot_replies_match: ['^Noted \\(fixture cos\\)\\.$'] } },
       { outbox: 'pause' },
       { tap: { case: 'main', button: 'approve', answer: '^Approved' } },
       { halt: { reason: 'drill' } },

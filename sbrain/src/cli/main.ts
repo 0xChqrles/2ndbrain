@@ -2,8 +2,8 @@
 // `telegram login`, `halt`, `resume`, `sim` (the synthetic-world driver, src/cli/sim.ts), `replay` (the scenario
 // harness, src/cli/replay.ts), `eval` (the eval suites, src/cli/eval.ts), `attach` (the owner's Lead session,
 // src/cli/attach.ts), `project` (real repos, src/cli/project.ts), `export` / `import` / `forget` (memory operations,
-// src/cli/memory-ops.ts), `source` / `route` (real sources and conversation rules, src/cli/source.ts) and the ops
-// commands (src/cli/ops.ts).
+// src/cli/memory-ops.ts), `source` / `route` (real sources and conversation rules, src/cli/source.ts), `topics` (the
+// cockpit's forum topics, src/cli/topics.ts) and the ops commands (src/cli/ops.ts).
 
 import { createLogger } from '../core/log.js';
 import type { EntryMain } from '../core/entry.js';
@@ -82,6 +82,9 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             (default: work → pro, personal → perso). source list: every source
            route set <conversation> pro|perso|project:<name> | clear | mute | unmute <conversation> | list
                             route one real conversation (D-261) or stop triaging it (D-262)
+           topics setup | list [--chat <id>]   the cockpit's forum (D-279): one topic per agent (CoS, Pro, Perso, each
+                            Project Lead) and System; the owner talks to an agent in its topic. The forum is
+                            SBRAIN_TELEGRAM_FORUM_CHAT_ID; setup also mutes it for triage (sbrain topics help)
 ops (M4):  status           one screen: serve running, halt/pause, pending cards, failed jobs, open alerts, the last run
                             of each ops check, connector heartbeats, plan windows
            selftest [--all]   instance checks, then the main-flow scenario (every scenario with --all) on cassettes
@@ -152,6 +155,8 @@ export const main: EntryMain = async (argv) => {
     case 'source':
     case 'route':
       return runSourceCommand(command, argv.slice(1));
+    case 'topics':
+      return runTopicsCommand(argv.slice(1));
     case 'status':
     case 'selftest':
     case 'backup':
@@ -330,6 +335,30 @@ async function runProjectCommand(argv: readonly string[]): Promise<number> {
   try {
     return await runProject(argv, sql, { out: (l) => process.stdout.write(`${l}\n`), err: (l) => process.stderr.write(`${l}\n`),
       mirrorsDir: cfg.mirrorsDir, systemDir: systemDirPath(cfg) });
+  } finally {
+    await sql.end();
+  }
+}
+
+async function runTopicsCommand(argv: readonly string[]): Promise<number> {
+  const { runTopics, TOPICS_USAGE } = await import('./topics.js');
+  if (argv.length === 0 || argv[0] === 'help') {
+    process.stdout.write(`${TOPICS_USAGE}\n`);
+    return argv.length === 0 ? 64 : 0;
+  }
+  const { loadInstanceConfig, readCredential } = await import('../core/config.js');
+  const { createPool } = await import('../core/db.js');
+  const { botTokenFromEnv, forumChatIdFromEnv, ownerIdsFromEnv } = await import('../cockpit/main.js');
+  const { telegramBotApi } = await import('../cockpit/telegram.js');
+  const cfg = loadInstanceConfig();
+  const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_deploy', max: 2 });
+  const io = { out: (l: string) => process.stdout.write(`${l}\n`), err: (l: string) => process.stderr.write(`${l}\n`) };
+  try {
+    return await runTopics(argv, { sql, api: async () => telegramBotApi({ token: await botTokenFromEnv() }),
+      ownerId: () => ownerIdsFromEnv().ownerId, forumChatId: forumChatIdFromEnv() }, io);
+  } catch (err) {
+    io.err(`topics: ${err instanceof Error ? err.message.slice(0, 200) : 'failed'}`);
+    return 1;
   } finally {
     await sql.end();
   }

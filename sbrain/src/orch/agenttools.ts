@@ -4,7 +4,8 @@
 //
 //   missionStart   a `missions` row (queued) and its `mission.run` job in one transaction, once per idempotency key;
 //                  the runner is plan commit 17 (until then the job waits: no worker claims a task without a handler)
-//   notifyOwner    a notifier item of kind `agent` (the policy decides the tier; text never buys an interrupt), once per key
+//   notifyOwner    a notifier item of kind `agent` (the policy decides the tier; text never buys an interrupt), once per key,
+//                  posted in the calling agent's Telegram topic
 //   caseGet        a case as an agent reads it
 //   caseUpdate     close silently (before any live proposal, or paused) or restart a paused case, guarded on the revision;
 //                  the close and the gate's propose lock the case row, so a reply is never queued for a closed case
@@ -31,7 +32,7 @@ export function agentTools(deps: OrchDeps): Required<Omit<AgentTools, 'runConsul
       const firstLine = i.text.split(/\r?\n/).find((l) => l.trim() !== '')?.trim() ?? i.text.trim();
       const before = await deps.sql`SELECT 1 FROM notifications WHERE kind = 'agent' AND dedup_key = ${i.dedupKey}`;
       const r = await notify(notifierDeps(deps), { kind: 'agent', tier: i.when === 'brief' ? 'brief' : 'decide', dedupKey: i.dedupKey,
-        body: { what: `${i.agentId}: ${firstLine}`, text: i.text } });
+        body: { what: `${i.agentId}: ${firstLine}`, text: i.text }, topic: i.agentId }); // in the agent's own topic (D-279)
       if (!r) return { ok: false, error: 'not_written' };
       return { ok: true, notification_id: r.id, delivery: r.delivery, deduped: before.length > 0 };
     },

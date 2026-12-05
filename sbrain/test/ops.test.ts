@@ -6,7 +6,7 @@
 // note, when a tool is missing; CI installs both.
 
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -291,8 +291,11 @@ describe.skipIf(!TEST_DB_URL)('serve lock watchdog', () => {
     const served = await startServe({ sql: db.sql, env: 'dev', log: QUIET, haltSentinel: join(dir, 'halt', 'HALT'), dataDir: dir,
       mirrorsDir: join(dir, 'mirrors'), stepEngine: { name: 'none', run: () => Promise.reject(new Error('no model in this test')) },
       leadEngine: { kind: 'fixture', reply: null } as never, proxy: { host: '127.0.0.1', port: 0 }, mcp: { host: '127.0.0.1', port: 0 },
-      telegram: null, lockCheckMs: 50, onLockLost: () => { lost++; } });
+      telegram: null, lockCheckMs: 50, onLockLost: () => { lost++; }, knowledgeDir: join(dir, 'knowledge') });
     try {
+      // Boot made the knowledge repository (plan A6, D-279).
+      expect(existsSync(join(dir, 'knowledge', '.git'))).toBe(true);
+      expect(existsSync(join(dir, 'knowledge', 'perso', 'LEAD.md'))).toBe(true);
       await new Promise((r) => setTimeout(r, 200));
       expect(lost).toBe(0);
       expect(await serveRunning(db.sql)).toBe(true);

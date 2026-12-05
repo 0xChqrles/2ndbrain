@@ -3,7 +3,8 @@
 //   SBRAIN_DATABASE_URL=postgres://… SBRAIN_TELEGRAM_OWNER_ID=… sbrain cockpit
 // Bot token: credential `telegram-bot-token` (systemd credentials; in dev SBRAIN_CRED_TELEGRAM_BOT_TOKEN or
 // TELEGRAM_BOT_TOKEN). Owner: SBRAIN_TELEGRAM_OWNER_ID (or TELEGRAM_OWNER_ID); the chat id defaults to the owner
-// id, which is what a private chat's id is. Cursor: <data dir>/cockpit/telegram.offset.
+// id, which is what a private chat's id is. The forum (optional, D-279): SBRAIN_TELEGRAM_FORUM_CHAT_ID, the supergroup
+// whose topics `sbrain topics setup` made. Cursor: <data dir>/cockpit/telegram.offset.
 
 import { join } from 'node:path';
 import { loadInstanceConfig, readCredential } from '../core/config.js';
@@ -19,12 +20,21 @@ import { telegramBotApi } from './telegram.js';
 
 const log = createLogger('cockpit');
 
-export function ownerIdsFromEnv(env: NodeJS.ProcessEnv = process.env): { ownerId: number; ownerChatId: number } {
+export function ownerIdsFromEnv(env: NodeJS.ProcessEnv = process.env): { ownerId: number; ownerChatId: number; forumChatId: number | null } {
   const id = Number(env['SBRAIN_TELEGRAM_OWNER_ID'] ?? env['TELEGRAM_OWNER_ID']);
-  const chat = Number(env['SBRAIN_TELEGRAM_OWNER_CHAT_ID'] ?? env['TELEGRAM_OWNER_CHAT_ID'] ?? id);
+  const chat = Number(env['SBRAIN_TELEGRAM_OWNER_CHAT_ID'] || env['TELEGRAM_OWNER_CHAT_ID'] || id);
   if (!Number.isSafeInteger(id) || id <= 0) throw new Error('SBRAIN_TELEGRAM_OWNER_ID is not set');
   if (chat !== id) throw new Error('the owner chat must be the private chat with the owner (chat id = owner id)');
-  return { ownerId: id, ownerChatId: chat };
+  return { ownerId: id, ownerChatId: chat, forumChatId: forumChatIdFromEnv(env) };
+}
+
+/** SBRAIN_TELEGRAM_FORUM_CHAT_ID: the cockpit's forum supergroup (D-279), or null when unset. */
+export function forumChatIdFromEnv(env: NodeJS.ProcessEnv = process.env): number | null {
+  const raw = (env['SBRAIN_TELEGRAM_FORUM_CHAT_ID'] ?? '').trim();
+  if (raw === '') return null;
+  const n = Number(raw);
+  if (!Number.isSafeInteger(n)) throw new Error('SBRAIN_TELEGRAM_FORUM_CHAT_ID is not a chat id');
+  return n;
 }
 
 export async function botTokenFromEnv(env: NodeJS.ProcessEnv = process.env): Promise<string> {
@@ -67,7 +77,7 @@ export const main: EntryMain = async (argv) => {
     return 2;
   }
   const cfg = loadInstanceConfig();
-  const { ownerId, ownerChatId } = ownerIdsFromEnv();
+  const { ownerId, ownerChatId, forumChatId } = ownerIdsFromEnv();
   const api = telegramBotApi({ token: await botTokenFromEnv() });
   const sentinel = haltSentinelPath();
   const sql = createPool({ url, role: 'sbrain_cockpit' });
@@ -77,6 +87,7 @@ export const main: EntryMain = async (argv) => {
     api,
     ownerId,
     ownerChatId,
+    forumChatId,
     gate: { registry: gateRegistry(), timeZone: process.env['SBRAIN_TIME_ZONE'] ?? 'Europe/Paris', haltSentinel: sentinel },
     cursorFile: join(cfg.dataDir, 'cockpit', 'telegram.offset'),
     renderers: { brief: renderBriefNotification },

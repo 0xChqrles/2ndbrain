@@ -191,24 +191,29 @@ export interface ShedPolicy {
   event: number;
   /** Owner-triggered sessions stop here, leaving the rest for the owner's own Claude Code use. */
   owner: number;
+  /**
+   * A mission's pre-flight pick (llmproxy/pool.ts, plan L5): a plan above this does not start a mission, so a long
+   * one does not start at 94% and get shed mid-run. The proxy never reads it: a running mission is `event` work.
+   */
+  mission?: number;
 }
 
 /**
  * D-122 as amended by D-207 (owner, 2026-12-02: two subscriptions, "get rid of this 80% limit"): event-driven and
- * owner-triggered work both stop at 95% of a window, and at any window whose status is not `allowed`. Override with
- * SBRAIN_PLAN_SHED=event=<0..1>,owner=<0..1> (`parseShedPolicy`). Applied per lane (D-290): a session is shed on its
- * own lane's windows only.
+ * owner-triggered work both stop at 95% of a window, and at any window whose status is not `allowed`; a mission's
+ * pre-flight pick stops at 90% (D-291). Override with SBRAIN_PLAN_SHED=event=<0..1>,owner=<0..1>,mission=<0..1>
+ * (`parseShedPolicy`). Applied per lane (D-290): a session is shed on its own lane's windows only.
  */
-export const DEFAULT_SHED: ShedPolicy = { event: 0.95, owner: 0.95 };
+export const DEFAULT_SHED: ShedPolicy = { event: 0.95, owner: 0.95, mission: 0.9 };
 
-/** `event=0.9,owner=0.95` → a policy (keys may be omitted); null when malformed. */
+/** `event=0.9,owner=0.95,mission=0.9` → a policy (keys may be omitted); null when malformed. */
 export function parseShedPolicy(spec: string | undefined, base: ShedPolicy = DEFAULT_SHED): ShedPolicy | null {
   if (spec === undefined || spec.trim() === '') return base;
   const out = { ...base };
   for (const part of spec.split(',')) {
-    const m = /^\s*(event|owner)\s*=\s*(0(?:\.\d+)?|1(?:\.0+)?)\s*$/.exec(part);
+    const m = /^\s*(event|owner|mission)\s*=\s*(0(?:\.\d+)?|1(?:\.0+)?)\s*$/.exec(part);
     if (!m) return null;
-    out[m[1] as 'event' | 'owner'] = Number(m[2]);
+    out[m[1] as 'event' | 'owner' | 'mission'] = Number(m[2]);
   }
   return out;
 }

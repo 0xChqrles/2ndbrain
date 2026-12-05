@@ -459,7 +459,7 @@ export const main: EntryMain = async (argv) => {
 
   const shed = parseShedPolicy(env['SBRAIN_PLAN_SHED']);
   if (shed === null) {
-    log.error('SBRAIN_PLAN_SHED must look like event=0.95,owner=0.95');
+    log.error('SBRAIN_PLAN_SHED must look like event=0.95,owner=0.95,mission=0.90');
     return 78;
   }
   const haltSentinel = haltSentinelPath(env);

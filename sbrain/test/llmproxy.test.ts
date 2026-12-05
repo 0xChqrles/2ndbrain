@@ -68,10 +68,12 @@ describe('usage helpers', () => {
     expect(shedReason('event', at(0.79), { event: 0.8, owner: 0.95 })).toBeNull();
     expect(shedReason('event', at(0.8), { event: 0.8, owner: 0.95 })).toBe('plan_5h_80pct');
     expect(shedReason('owner', at(0.9))).toBeNull();
-    expect(parseShedPolicy('event=0.8')).toEqual({ event: 0.8, owner: 0.95 });
-    expect(parseShedPolicy('owner=1,event=0.5')).toEqual({ event: 0.5, owner: 1 });
+    expect(parseShedPolicy('event=0.8')).toEqual({ event: 0.8, owner: 0.95, mission: 0.9 });
+    expect(parseShedPolicy('owner=1,event=0.5')).toEqual({ event: 0.5, owner: 1, mission: 0.9 });
+    expect(parseShedPolicy('mission=0.85')).toEqual({ event: 0.95, owner: 0.95, mission: 0.85 });
     expect(parseShedPolicy('event=80%')).toBeNull();
-    expect(parseShedPolicy(undefined)).toEqual({ event: 0.95, owner: 0.95 });
+    expect(parseShedPolicy('missions=0.8')).toBeNull();
+    expect(parseShedPolicy(undefined)).toEqual({ event: 0.95, owner: 0.95, mission: 0.9 });
     expect(shedReason('owner', [{ window: 'overall', status: 'rejected', utilization: null, resetsAt: null, representative: false }])).toBe('plan_overall_rejected');
   });
 

@@ -586,6 +586,17 @@ sent to a non-Anthropic base URL.
 - **Ladder when a lane is exhausted (D-247):** the other Claude plan → `claude-api` → `codex` (top models) → queue
   until the next reset. Waiting beats paying when the deadline allows.
 
+> **As built (D-291, step 4):** `sbrain/src/llmproxy/pool.ts` `pickLane` is the one pure decision (no I/O, no clock):
+> it walks the route's own ladder from `system/models.yaml` (§12.3, so not every route has every rung) for a priority
+> (`owner`, `event`, or `mission` for a mission's pre-flight pick) and returns a lane and account, or a time to queue
+> until. Among the Claude plans eligible for the priority it takes the **plan in use**, the one with the highest
+> utilization on its binding window, ties to plan A (D-247 over "use it or lose it" for the plans: one plan until it
+> reaches the reserve, with no stored state); "use it or lose it" orders the codex accounts (soonest weekly reset).
+> Limits: owner 0.95, event 0.95, mission 0.90 (`SBRAIN_PLAN_SHED` key `mission=`; the proxy's hard stop stays 0.95).
+> The API lanes are eligible under the owner's `lane_budgets` caps. A Claude plan is picked only for the `claude`
+> harness. With nothing eligible it queues until the earliest moment a blocked lane reopens. The callers (steps,
+> owner turns, consults, missions) are wired in the next commits.
+
 ### 12.3 Routes
 
 | Route | Role | Primary | Ladder |

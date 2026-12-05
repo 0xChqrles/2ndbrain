@@ -2,10 +2,11 @@
 // Writer's Gemini calls (D-118). No AI SDK.
 // Until `sbrain serve` hosts every module in one process (D-113), it also runs standalone:
 //   SBRAIN_DATABASE_URL=postgres://… sbrain llmproxy [--port 8790]   (bind address: SBRAIN_LLMPROXY_HOST, default 127.0.0.1)
-// The Gemini key comes from the credential `gemini-api-key` (systemd credentials; SBRAIN_CRED_GEMINI_API_KEY in
-// dev), or GEMINI_API_KEY in dev. Without one, the Google route is off (404).
+// The Gemini key is the gemini-api lane's (core/lanes.ts: credential `gemini-api-key`; SBRAIN_CRED_GEMINI_API_KEY or
+// GEMINI_API_KEY in dev). Without one, the Google route is off (404).
 
-import { loadInstanceConfig, readCredential } from '../core/config.js';
+import { loadInstanceConfig } from '../core/config.js';
+import { loadLanes } from '../core/lanes.js';
 import { createPool } from '../core/db.js';
 import { createLogger } from '../core/log.js';
 import type { EntryMain } from '../core/entry.js';
@@ -17,13 +18,7 @@ const log = createLogger('llmproxy');
 
 /** The Gemini API key, or null when none is configured. */
 export async function geminiKey(env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
-  const cfg = loadInstanceConfig(env);
-  try {
-    return await readCredential('gemini-api-key', cfg, env);
-  } catch {
-    const dev = env['GEMINI_API_KEY'];
-    return cfg.env === 'dev' && dev ? dev : null;
-  }
+  return (await loadLanes(loadInstanceConfig(env), env)).gemini?.key ?? null;
 }
 
 export const main: EntryMain = async (argv) => {

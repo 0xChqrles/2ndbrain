@@ -5,6 +5,7 @@
 // which holds the key.
 
 import { z } from 'zod';
+import type { ClaudeLane } from '../core/lanes.js';
 
 export type StepAgent = 'qreader' | 'cos' | 'writer' | 'recap';
 
@@ -21,6 +22,8 @@ export interface StepSpec<O> {
 export interface StepAuth {
   /** The gate session token; the proxy attributes and meters the call by it (`x-sbrain-session`, D-122). */
   sessionToken: string;
+  /** The Claude lane to run on (the pick's, plan L4); absent: the first configured (core/lanes.ts). */
+  lane?: ClaudeLane;
 }
 
 /** Usage summed over the attempts of one step. Token counts as the provider reports them. */

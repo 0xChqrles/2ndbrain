@@ -220,10 +220,11 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
     process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
     return 78;
   }
-  let oauthToken: string | null = await readCredential('claude-oauth-token', cfg, env).catch(() => null);
-  if (!oauthToken && cfg.env === 'dev') oauthToken = env['CLAUDE_CODE_OAUTH_TOKEN'] ?? null;
-  if (!oauthToken) {
-    process.stderr.write('no Claude subscription token (credential claude-oauth-token; CLAUDE_CODE_OAUTH_TOKEN in dev)\n');
+  // The owner's sessions run on the plans only (plan L7), the first configured until the picker (D-288).
+  const { claudeCredentials, loadLanes, NO_CLAUDE_PLAN } = await import('../core/lanes.js');
+  const credentials = claudeCredentials(await loadLanes(cfg, env), { plansOnly: true });
+  if (Object.keys(credentials).length === 0) {
+    process.stderr.write(`${NO_CLAUDE_PLAN}\n`);
     return 78;
   }
   const addr = serviceAddresses(env);
@@ -268,7 +269,7 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
     // The agent's engine session, resumed turn after turn (§5.5): only the new message is sent.
     let engineSessionId: string | null = null;
     const activate = chatActivation({ sql, gate }, { agentId, domain });
-    const engine = { kind: 'claude-cli' as const, proxyUrl: addr.proxyUrl, oauthToken, claudeBin: env['SBRAIN_CLAUDE_BIN'] ?? 'claude', models };
+    const engine = { kind: 'claude-cli' as const, proxyUrl: addr.proxyUrl, credentials, claudeBin: env['SBRAIN_CLAUDE_BIN'] ?? 'claude', models };
     // A halt kills the running turn's whole process tree within the watcher's poll, and any turn started while halted.
     const watcher = startHaltWatcher({ sentinel: gate.haltSentinel, log });
     // The turn's session leads its own process group, so it would outlive this process: a SIGHUP (the ssh session

@@ -40,6 +40,7 @@ import { startServe, type Served } from '../../serve.js';
 import { DEFAULT_WORLD_DIR } from '../sim.js';
 import { caseIdOf, cardCalls, sentMessages, checkExpectation, closingInvariants, latestBrief, type CheckContext, type CheckResult, type Named } from './expect.js';
 import { FIXTURES_DIR, type Scenario, type Step } from './scenario.js';
+import type { ClaudeCredentials } from '../../core/lanes.js';
 import { MOCK_TOKEN, TelegramBotMock } from './telegram-mock.js';
 
 export type LlmMode = 'cassette' | 'live' | 'record' | 'update';
@@ -55,7 +56,7 @@ export interface ReplayOptions {
   /** Scratch directory: repo mirrors, checkouts, the halt sentinel, the cockpit cursor. */
   workDir: string;
   /** For `live` and `record`: the credentials serve's proxy and the `claude` children use. Never logged. */
-  live?: { oauthToken: string; geminiKey: string | null; claudeBin?: string };
+  live?: { credentials: ClaudeCredentials; geminiKey: string | null; claudeBin?: string };
   /** Tests only: the step engine to use instead of cassettes (scripted fakes); reported as cassette mode. */
   engine?: StepEngine;
   /** How long one step may take to settle. Default 60 s with cassettes, 10 min live. */
@@ -202,7 +203,7 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
     if (o.live) {
       const proxyUrl = served.proxyUrl;
       live.set(createRoutedEngine({
-        anthropic: createClaudeCliEngine({ proxyUrl, oauthToken: o.live.oauthToken, command: o.live.claudeBin ?? 'claude' }),
+        anthropic: createClaudeCliEngine({ proxyUrl, credentials: o.live.credentials, command: o.live.claudeBin ?? 'claude' }),
         google: createGeminiEngine({ proxyUrl }),
       }));
     }

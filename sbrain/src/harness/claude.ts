@@ -4,7 +4,8 @@
 //     CLAUDE.md and MCP servers apply; the sbrain MCP server is added with `--mcp-config` (not strict);
 //   • cwd = the agent's writable workdir (a Lead's persistent git worktree, ./repo.ts);
 //   • env = the parent's env, then the lane's, minus inherited Anthropic credentials (D-243), plus the metering path:
-//     the subscription token, ANTHROPIC_BASE_URL = the metering proxy and the `x-sbrain-session` header (D-104, D-122);
+//     the lane's one credential (CLAUDE_CODE_OAUTH_TOKEN on a plan, ANTHROPIC_API_KEY on claude-api, never both;
+//     D-288), ANTHROPIC_BASE_URL = the metering proxy and the `x-sbrain-session` header (D-104, D-122);
 //   • the session token stays off argv: the MCP config references `${SBRAIN_SESSION_TOKEN}`, which Claude Code expands
 //     from the env (argv is world-readable in /proc; free hygiene, not a control).
 // Headless sessions lead their own process group, and halt kills the whole tree, sudo children included
@@ -15,6 +16,7 @@ import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { register } from '../core/children.js';
+import { claudeAuthEnv, claudeSecrets, resolveClaudeAuth, type ClaudeAuth, type ClaudeCredentials, type ClaudeLane } from '../core/lanes.js';
 import { killTree } from '../core/proctree.js';
 import { claudeRoute, defaultModels, type Effort, type Models } from '../runner/models.js';
 import { leadSystemAppend, leadUserPrompt, type LeadPromptInput, type LeadMode } from './prompt.js';
@@ -26,8 +28,10 @@ export interface ClaudeCliEngine {
   kind: 'claude-cli';
   /** The metering proxy (ANTHROPIC_BASE_URL). */
   proxyUrl: string;
-  /** The owner's subscription token (CLAUDE_CODE_OAUTH_TOKEN), passed through to the provider (D-101, D-243). */
-  oauthToken: string;
+  /** The configured Claude lanes' credentials (core/lanes.ts), passed through to the provider (D-101, D-243). */
+  credentials: ClaudeCredentials;
+  /** The lane this engine's sessions run on (the pick's, plan L4); absent: the first configured, in config order. */
+  lane?: ClaudeLane;
   /** The Claude Code binary: SBRAIN_CLAUDE_BIN, default `claude` on the PATH. */
   claudeBin?: string;
   /** The lane's env (§12, step 4), e.g. its CLAUDE_CONFIG_DIR: over the parent's env, under the metering variables. */
@@ -114,16 +118,20 @@ export const STRIPPED_ENV: readonly string[] = ['ANTHROPIC_API_KEY', 'ANTHROPIC_
   'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS', SESSION_TOKEN_ENV, 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT',
   'CLAUDE_CODE_SSE_PORT'];
 
-/** The session's env (§5.2 `env: { ...process.env, ...lane.env }`), with the metering path on top. */
+/**
+ * The session's env (§5.2 `env: { ...process.env, ...lane.env }`), with the metering path on top. `auth` is the lane's
+ * one credential (D-288): CLAUDE_CODE_OAUTH_TOKEN for a plan, ANTHROPIC_API_KEY for claude-api, never both; the
+ * parent's and laneEnv's copies of either are dropped.
+ */
 export function sessionEnv(o: { parentEnv: NodeJS.ProcessEnv; laneEnv?: Readonly<Record<string, string>> | undefined;
-  proxyUrl: string; oauthToken: string; sessionToken: string; maxOutputTokens?: number | undefined }): Record<string, string> {
+  proxyUrl: string; auth: ClaudeAuth; sessionToken: string; maxOutputTokens?: number | undefined }): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(o.parentEnv)) if (v !== undefined && !STRIPPED_ENV.includes(k)) env[k] = v;
-  Object.assign(env, o.laneEnv ?? {});
+  for (const [k, v] of Object.entries(o.laneEnv ?? {})) if (!STRIPPED_ENV.includes(k)) env[k] = v;
   env['SHELL'] ??= '/bin/bash'; // the Bash tool needs one; systemd units set none
   return {
     ...env,
-    CLAUDE_CODE_OAUTH_TOKEN: o.oauthToken,
+    ...claudeAuthEnv(o.auth),
     ANTHROPIC_BASE_URL: o.proxyUrl,
     ANTHROPIC_CUSTOM_HEADERS: `x-sbrain-session: ${o.sessionToken}`,
     [SESSION_TOKEN_ENV]: o.sessionToken,
@@ -155,13 +163,15 @@ export function leadProcess(engine: ClaudeCliEngine, o: LeadLaunchOptions & {
   /** Direct mode (interactive.direct): the config directory of the owner's full-scope login (`sbrain lead login`). */
   directConfigDir?: string;
 }): LeadProcess {
+  const lane = resolveClaudeAuth(engine.credentials, engine.lane);
+  if (lane === null) throw new Error(engine.lane ? `lane ${engine.lane} is not configured` : 'no Claude lane configured');
   const env = sessionEnv({ parentEnv: o.parentEnv ?? process.env, laneEnv: engine.laneEnv, proxyUrl: engine.proxyUrl,
-    oauthToken: engine.oauthToken, sessionToken: o.sessionToken, maxOutputTokens: engine.maxOutputTokens });
+    auth: lane.auth, sessionToken: o.sessionToken, maxOutputTokens: engine.maxOutputTokens });
   if (o.interactive?.direct === true) {
     // Remote Control runs only on a full-scope login talking to api.anthropic.com (D-179): no proxy, no setup token,
     // and it needs Claude Code's feature-flag evaluation. The gate session token stays: MCP tools go through the gate.
     if (!o.directConfigDir) throw new Error('direct mode needs the login config directory (sbrain lead login)');
-    for (const k of ['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC']) delete env[k];
+    for (const k of ['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC']) delete env[k];
     env['CLAUDE_CONFIG_DIR'] = o.directConfigDir;
   }
   const configDir = env['CLAUDE_CONFIG_DIR'] || join(env['HOME'] || homedir(), '.claude');
@@ -401,7 +411,7 @@ export interface ClaudeRunInput extends LeadPromptInput {
 export async function runClaudeCli(engine: ClaudeCliEngine, i: ClaudeRunInput): Promise<HeadlessOutcome> {
   const lp = leadProcess(engine, { mcpUrl: i.mcpUrl, mode: i.mode, systemAppend: leadSystemAppend(i), sessionToken: i.sessionToken, cwd: i.cwd });
   return runHeadless(lp, { prompt: leadUserPrompt(i), timeoutMs: i.timeoutMs, signal: i.signal,
-    secrets: [engine.oauthToken, i.sessionToken], ...(i.onLine ? { onLine: i.onLine } : {}) });
+    secrets: [...claudeSecrets(engine.credentials), i.sessionToken], ...(i.onLine ? { onLine: i.onLine } : {}) });
 }
 
 export function redact(text: string, secrets: readonly string[]): string {

@@ -1,15 +1,18 @@
-// `sbrain runner`: the step runtime (ARCHITECTURE.md §5.1, D-103). No DB driver, no credentials of its own: it
-// reaches models only through the metering proxy. Orch uses the library (src/runner/index.ts); this entrypoint is
+// `sbrain runner`: the step runtime (ARCHITECTURE.md §5.1, D-103). No DB driver: it reaches models only through the
+// metering proxy, the Claude lanes' credentials passed to the `claude` child only. Orch uses the library (src/runner/index.ts); this entrypoint is
 // the dev command that runs one step by hand and records cassettes:
 //
 //   sbrain runner step <qreader|cos|draft> --input <file.json> [--record <dir> | --replay <dir>]
 // Inputs: qreader {event, candidates} (orch QReadEvent, QReadCandidates); cos: orch CosCaseInput; draft: DraftRequest.
 //
 // Env: SBRAIN_LLMPROXY_URL (default http://127.0.0.1:8790), SBRAIN_SESSION_TOKEN (a gate session token),
-// CLAUDE_CODE_OAUTH_TOKEN (passed to the `claude` child only), SBRAIN_CLAUDE_BIN (default `claude`).
+// the Claude lanes (core/lanes.ts: credentials claude-oauth-token, claude-oauth-token-b, anthropic-api-key; in dev
+// SBRAIN_CRED_<NAME> or CLAUDE_CODE_OAUTH_TOKEN), SBRAIN_CLAUDE_BIN (default `claude`).
 // Prints `{output, usage}` (or the DraftResult for `draft`) as JSON on stdout.
 
 import { readFileSync } from 'node:fs';
+import { loadInstanceConfig } from '../core/config.js';
+import { claudeCredentials, loadLanes } from '../core/lanes.js';
 import { createLogger } from '../core/log.js';
 import type { EntryMain } from '../core/entry.js';
 import { createCassetteEngine } from './cassette.js';
@@ -29,11 +32,11 @@ function flag(argv: readonly string[], name: string): string | undefined {
   return i >= 0 ? argv[i + 1] : undefined;
 }
 
-export function liveEngine(env: NodeJS.ProcessEnv = process.env): StepEngine {
+export async function liveEngine(env: NodeJS.ProcessEnv = process.env): Promise<StepEngine> {
   const proxyUrl = env['SBRAIN_LLMPROXY_URL'] ?? 'http://127.0.0.1:8790';
-  const oauth = env['CLAUDE_CODE_OAUTH_TOKEN'];
+  const credentials = claudeCredentials(await loadLanes(loadInstanceConfig(env), env));
   return createRoutedEngine({
-    anthropic: createClaudeCliEngine({ proxyUrl, command: env['SBRAIN_CLAUDE_BIN'] ?? 'claude', ...(oauth ? { oauthToken: oauth } : {}) }),
+    anthropic: createClaudeCliEngine({ proxyUrl, command: env['SBRAIN_CLAUDE_BIN'] ?? 'claude', credentials }),
     google: createGeminiEngine({ proxyUrl }),
   });
 }
@@ -48,8 +51,8 @@ export const main: EntryMain = async (argv) => {
   const record = flag(argv, '--record');
   const replay = flag(argv, '--replay');
   const engine = replay !== undefined ? createCassetteEngine({ dir: replay, mode: 'replay' })
-    : record !== undefined ? createCassetteEngine({ dir: record, mode: 'record', inner: liveEngine() })
-      : liveEngine();
+    : record !== undefined ? createCassetteEngine({ dir: record, mode: 'record', inner: await liveEngine() })
+      : await liveEngine();
   const auth = { sessionToken: process.env['SBRAIN_SESSION_TOKEN'] ?? '' };
   if (replay === undefined && auth.sessionToken === '') {
     log.error('SBRAIN_SESSION_TOKEN is not set');

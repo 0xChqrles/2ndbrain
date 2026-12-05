@@ -10,6 +10,7 @@ import { createServer, type AddressInfo, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
+import { planACredentials } from '../src/core/lanes.js';
 import { killAll } from '../src/core/children.js';
 import { killTrees } from '../src/core/proctree.js';
 import { leadProcess, runHeadless, STDIO_DRAIN_MS } from '../src/harness/claude.js';
@@ -20,7 +21,7 @@ const SBRAIN_DIR = new URL('..', import.meta.url).pathname;
 const FIXTURE = new URL('../../fixtures/synthetic/repos/runtime-synth/', import.meta.url).pathname;
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'sbrain-sessions-test-')));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
-const ENGINE = { kind: 'claude-cli' as const, proxyUrl: 'http://127.0.0.1:1', oauthToken: 'sk-ant-oat01-fake-test-token' };
+const ENGINE = { kind: 'claude-cli' as const, proxyUrl: 'http://127.0.0.1:1', credentials: planACredentials('sk-ant-oat01-fake-test-token') };
 
 function standIn(name: string, script: string): string {
   const js = join(scratch, `${name}.cjs`);

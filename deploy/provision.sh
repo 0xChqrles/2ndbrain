@@ -162,8 +162,9 @@ mv /etc/sudoers.d/sbrain-agent.new /etc/sudoers.d/sbrain-agent
 systemctl daemon-reload
 
 say "build, migrate, restart, selftest (deploy.sh)"
-# serve refuses to start without the Claude token: restart it only once that secret is in place.
-if [ "$START" = 1 ] && [ -s /etc/sbrain/creds/claude-oauth-token ]; then
+# serve refuses to start without a Claude lane (D-288): restart it only once one of those secrets is in place.
+if [ "$START" = 1 ] && { [ -s /etc/sbrain/creds/claude-oauth-token ] || [ -s /etc/sbrain/creds/claude-oauth-token-b ] \
+  || [ -s /etc/sbrain/creds/anthropic-api-key ]; }; then
   sh /srv/sbrain/app/deploy/deploy.sh --no-pull
 else
   sh /srv/sbrain/app/deploy/deploy.sh --no-pull --no-restart
@@ -174,6 +175,7 @@ cat <<'EOF'
 == provisioned. Next, as the owner:
   1. secrets, one file each in /etc/sbrain/creds (then: chgrp sbrain <file>; chmod 0640 <file>):
        claude-oauth-token (claude setup-token), telegram-bot-token, gemini-api-key, backup-password [, backup-env]
+       [, claude-oauth-token-b (plan B), anthropic-api-key (Console key)]
   2. /etc/sbrain/sbrain.env: SBRAIN_TELEGRAM_OWNER_ID, SBRAIN_BACKUP_REPO, SBRAIN_HEARTBEAT_URL, SBRAIN_COCKPIT_URL
   3. systemctl enable --now sbrain sbrain-backup.timer sbrain-restore-test.timer sbrain-heartbeat.timer sbrain-nightly.timer
   4. sudo sbrain backup && sudo sbrain restore-test && sudo sbrain ops arm

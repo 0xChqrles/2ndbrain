@@ -6,7 +6,7 @@
 //
 // The scratch database `sbrain_eval_<hex>` is created on the server of SBRAIN_EVAL_DATABASE_URL (default: the db-url
 // credential), migrated and dropped afterwards; nothing of a run but its `eval_runs` row is kept. Live modes read
-// CLAUDE_CODE_OAUTH_TOKEN (dev: ~/.config/2ndbrain/dev.env, loaded into this process only and never printed). The
+// the Claude lanes (core/lanes.ts; dev: ~/.config/2ndbrain/dev.env, loaded into this process only and never printed). The
 // Q-reader runs the instance's system/models.yaml route; `--model` overrides it to measure a candidate (D-285), and
 // the stored row names the model that answered (as recorded, in cassette mode).
 
@@ -87,18 +87,19 @@ export async function runEval(argv: readonly string[], io: EvalIo): Promise<numb
   } catch (err) {
     return usage(io, err instanceof Error ? err.message : String(err));
   }
-  let live: { oauthToken: string; claudeBin?: string } | undefined;
+  let live: { credentials: import('../core/lanes.js').ClaudeCredentials; claudeBin?: string } | undefined;
   if (mode !== 'cassette') {
     if (cfg.env === 'dev') {
       const { loadDevSecrets } = await import('./dev.js');
       loadDevSecrets(env);
     }
-    const oauth = await readCredential('claude-oauth-token', cfg, env).catch(() => (cfg.env === 'dev' ? env['CLAUDE_CODE_OAUTH_TOKEN'] : undefined));
-    if (!oauth) {
-      io.err('--llm live/record/update needs the Claude subscription token (credential claude-oauth-token; CLAUDE_CODE_OAUTH_TOKEN in dev)');
+    const { claudeCredentials, loadLanes, NO_CLAUDE_LANE } = await import('../core/lanes.js');
+    const lanes = await loadLanes(cfg, env);
+    if (lanes.claude.length === 0) {
+      io.err(`--llm live/record/update needs a Claude lane: ${NO_CLAUDE_LANE}`);
       return 78;
     }
-    live = { oauthToken: oauth, ...(env['SBRAIN_CLAUDE_BIN'] ? { claudeBin: env['SBRAIN_CLAUDE_BIN'] } : {}) };
+    live = { credentials: claudeCredentials(lanes), ...(env['SBRAIN_CLAUDE_BIN'] ? { claudeBin: env['SBRAIN_CLAUDE_BIN'] } : {}) };
   }
 
   const instanceUrl = store ? await readCredential('db-url', cfg, env) : null;

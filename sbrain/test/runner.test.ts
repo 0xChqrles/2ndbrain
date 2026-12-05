@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { planACredentials } from '../src/core/lanes.js';
 import { z } from 'zod';
 import { killAll, liveCount } from '../src/core/children.js';
 import { CosCaseOutput, type ContentSpec } from '../src/core/protocol.js';
@@ -104,7 +105,7 @@ describe('claude-cli engine', () => {
   const run = (mode: string, extra: Record<string, string> = {}, timeoutMs = 10_000) => {
     const state = join(tmp, `state-${Math.random().toString(36).slice(2)}`);
     const engine = createClaudeCliEngine({
-      proxyUrl: 'http://127.0.0.1:9', oauthToken: 'sk-ant-oat01-test', command: [process.execPath, FAKE_CLAUDE],
+      proxyUrl: 'http://127.0.0.1:9', credentials: planACredentials('sk-ant-oat01-test'), command: [process.execPath, FAKE_CLAUDE],
       timeoutMs, extraEnv: { FAKE_CLAUDE_MODE: mode, FAKE_CLAUDE_STATE: state, FAKE_CLAUDE_RECORD: record, ...extra },
     });
     return engine.run(spec(), AUTH);

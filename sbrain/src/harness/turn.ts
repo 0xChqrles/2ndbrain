@@ -3,6 +3,7 @@
 // option object, §5.6), the conversation so far in the prompt (or `--resume` of the session when the caller keeps
 // one), and the final assistant text read from the stream-json `result` line. Halt kills its whole process tree.
 
+import { claudeSecrets } from '../core/lanes.js';
 import { leadProcess, runHeadless, type ClaudeCliEngine } from './claude.js';
 import type { LeadMode } from './prompt.js';
 
@@ -30,7 +31,7 @@ export async function runLeadTurn(engine: ClaudeCliEngine, i: LeadTurnInput): Pr
   const started = Date.now();
   const lp = leadProcess(engine, { mcpUrl: i.mcpUrl, mode: i.mode, systemAppend: i.systemAppend, sessionToken: i.sessionToken,
     cwd: i.cwd, ...(i.session ? { session: i.session } : {}) });
-  const o = await runHeadless(lp, { prompt: i.prompt, timeoutMs: i.timeoutMs, signal: i.signal, secrets: [engine.oauthToken, i.sessionToken] });
+  const o = await runHeadless(lp, { prompt: i.prompt, timeoutMs: i.timeoutMs, signal: i.signal, secrets: [...claudeSecrets(engine.credentials), i.sessionToken] });
   const durationMs = Date.now() - started;
   if (o.timedOut) return { ok: false, reason: 'timeout', detail: 'timeout', durationMs, toolCalls: o.state.toolCalls };
   const text = o.state.resultText?.trim() ?? '';

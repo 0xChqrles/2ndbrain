@@ -13,6 +13,7 @@
 //
 // Prints `ready <proxy url> <grandchild pid>` on stdout once serving; SIGTERM stops it cleanly (exit 0).
 
+import { planACredentials } from '../../src/core/lanes.js';
 import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { killAll } from '../../src/core/children.js';
@@ -46,7 +47,7 @@ c.unref(); require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(c
 const claudeBin = join(dataDir, 'claude');
 writeFileSync(claudeBin, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(script)}\n`);
 chmodSync(claudeBin, 0o755);
-void runClaudeCli({ kind: 'claude-cli', proxyUrl: served.proxyUrl, oauthToken: 'sk-ant-oat01-drill-placeholder', claudeBin }, {
+void runClaudeCli({ kind: 'claude-cli', proxyUrl: served.proxyUrl, credentials: planACredentials('sk-ant-oat01-drill-placeholder'), claudeBin }, {
   agentId: 'pl:runtime', charter: 'charter', question: 'stand-in', mode: 'quick', sessionToken: 'drill-session-token', mcpUrl: served.mcpUrl, cwd: dataDir,
   timeoutMs: 600_000 });
 while (!existsSync(pidFile) || readFileSync(pidFile, 'utf8') === '') await new Promise((r) => setTimeout(r, 20));

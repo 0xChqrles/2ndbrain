@@ -546,6 +546,18 @@ and the reverse) [R:stack-pivot]. Engine-native subagents are governed by the mi
 | `claude-api` | any harness, Console key | the plans' included API credits | overflow; any non-Claude harness that needs Claude | spend |
 | `codex` | `codex app-server daemon` per account ("Sign in with ChatGPT") | ChatGPT plan | cross-vendor review, code, web errands | `account/rateLimits/read` (5 h and weekly `usedPercent`) |
 | `gemini-api` | Gemini API, paid key | Google | the Writer only | spend |
+
+> **As built (D-288, step 4):** `sbrain/src/core/lanes.ts` `loadLanes()` is the one lane configuration, read by serve
+> and every CLI that runs a model. Credentials (files in `/etc/sbrain/creds`; dev: `SBRAIN_CRED_<NAME>`):
+> `claude-oauth-token` → `claude-a` (account `a`), `claude-oauth-token-b` → `claude-b` (`b`), `anthropic-api-key` →
+> `claude-api` (`default`), `gemini-api-key` → `gemini-api` (`default`); a codex account is an existing
+> `<dataDir>/codex/<account>` directory (its `CODEX_HOME`). A lane whose credential is absent is not configured; with
+> only plan A, nothing changes. Both Claude spawners (the `claude -p` step engine and the agent sessions) drop every
+> inherited Anthropic credential and set the lane's one: `CLAUDE_CODE_OAUTH_TOKEN` on a plan, `ANTHROPIC_API_KEY` on
+> `claude-api`, never both, always with `ANTHROPIC_BASE_URL` = the metering proxy. `claude-api` runs the same
+> unmodified `claude` binary. Until the picker, a call runs on the first configured lane (a, b, api); `attach` and
+> `chat` on the plans only.
+
 Antigravity is not integrated (Q19, D-247): Google's terms forbid third-party use of its consumer login and
 suspensions have hit the official CLI too [R:stack-pivot]; the owner runs `agy` by hand.
 

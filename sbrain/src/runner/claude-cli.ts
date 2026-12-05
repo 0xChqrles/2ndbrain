@@ -2,8 +2,8 @@
 // metering proxy (D-101, D-122). Launch hygiene (D-99, spike S02):
 //   - no tools (`--tools ""`), no settings, no MCP, no session files, our system prompt only;
 //   - an empty temp directory as cwd and HOME, stdin closed, a fresh env built from scratch: the base URL, the
-//     session header, the OAuth token passed through (D-113), the non-essential-traffic switches, PATH; never
-//     ANTHROPIC_API_KEY;
+//     session header, the lane's one credential passed through (D-113, D-288: CLAUDE_CODE_OAUTH_TOKEN on a plan,
+//     ANTHROPIC_API_KEY on claude-api, never both), the non-essential-traffic switches, PATH;
 //   - the child is registered with src/core/children.ts so halt can kill it, and killed on timeout.
 //
 // Observed result shape (2.1.332, `--output-format json --json-schema`): one JSON object on stdout with
@@ -16,6 +16,7 @@ import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { register } from '../core/children.js';
+import { CLAUDE_AUTH_ENV, claudeAuthEnv, resolveClaudeAuth, type ClaudeCredentials } from '../core/lanes.js';
 import {
   outputJsonSchema, PROXY_HALTED, renderPrompt, StepError, validated, ZERO_STEP_USAGE,
   type RawAttempt, type StepAuth, type StepEngine, type StepResult, type StepSpec, type StepUsage,
@@ -25,8 +26,8 @@ import { routeTarget, defaultRoutes, type RouteTarget } from './routes.js';
 export interface ClaudeCliOptions {
   /** The metering proxy's base URL (ANTHROPIC_BASE_URL), e.g. http://127.0.0.1:8790. */
   proxyUrl: string;
-  /** The owner's `claude setup-token` token (CLAUDE_CODE_OAUTH_TOKEN), passed through to the child only. */
-  oauthToken?: string;
+  /** The configured Claude lanes' credentials (core/lanes.ts), passed through to the child only. */
+  credentials?: ClaudeCredentials;
   /** The binary, or a command with leading arguments (tests run a node script). Default `claude`. */
   command?: string | readonly string[];
   /** Per attempt. Default 120 s. */
@@ -71,9 +72,17 @@ export function claudeEnv(opts: ClaudeCliOptions, auth: StepAuth, home: string):
     ENABLE_TOOL_SEARCH: 'false',
     ...opts.extraEnv,
   };
-  if (opts.oauthToken) env['CLAUDE_CODE_OAUTH_TOKEN'] = opts.oauthToken;
-  delete env['ANTHROPIC_API_KEY'];
-  delete env['ANTHROPIC_AUTH_TOKEN'];
+  for (const k of CLAUDE_AUTH_ENV) delete env[k];
+  // The step's lane (auth.lane, the pick's), else the first configured; a named lane that is not configured is an error.
+  const lane = resolveClaudeAuth(opts.credentials ?? {}, auth.lane);
+  if (auth.lane !== undefined && lane === null) throw new StepError('engine', `lane ${auth.lane} is not configured`);
+  if (lane !== null) {
+    try {
+      Object.assign(env, claudeAuthEnv(lane.auth));
+    } catch (e) {
+      throw new StepError('engine', e instanceof Error ? e.message : String(e));
+    }
+  }
   return env;
 }
 

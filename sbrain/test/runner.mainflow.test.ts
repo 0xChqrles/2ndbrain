@@ -56,7 +56,7 @@ describe('main flow steps through the orch ports (cassettes)', () => {
     stop = () => new Promise((r) => proxy.close(() => r()));
     const proxyUrl = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`;
     engine = createCassetteEngine({ dir: CASSETTES, mode: RECORD_MODE === 'update' ? 'update' : 'record',
-      inner: liveEngine({ ...process.env, SBRAIN_LLMPROXY_URL: proxyUrl }) });
+      inner: await liveEngine({ ...process.env, SBRAIN_LLMPROXY_URL: proxyUrl }) });
   }, 30_000);
 
   afterAll(async () => {

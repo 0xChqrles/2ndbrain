@@ -101,7 +101,9 @@ shared Docker network); otherwise it is skipped.
 
 The whole system on one machine (macOS with OrbStack or Docker Desktop, or Linux), on the synthetic world. You need
 Docker, a `claude` binary on `PATH` (the step runner and the agent sessions spawn it) and `~/.config/2ndbrain/dev.env` with at least
-`CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token`) and `GEMINI_API_KEY`; add `TELEGRAM_BOT_TOKEN` and
+`CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token`) and `GEMINI_API_KEY`, and for the other lanes
+`SBRAIN_CRED_CLAUDE_OAUTH_TOKEN_B` and `SBRAIN_CRED_ANTHROPIC_API_KEY` (any credential `<name>` is `SBRAIN_CRED_<NAME>`
+in dev; D-288); add `TELEGRAM_BOT_TOKEN` and
 `TELEGRAM_OWNER_ID` to get cards in Telegram. The file is read into the process env only and never printed.
 
 ```sh

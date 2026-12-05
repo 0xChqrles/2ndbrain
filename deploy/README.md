@@ -26,7 +26,9 @@ Then, as the script prints:
 
 1. Secrets, one file each in `/etc/sbrain/creds/` (`chgrp sbrain <file>; chmod 0640 <file>`): `claude-oauth-token`
    (`claude setup-token`), `telegram-bot-token`, `gemini-api-key`, `backup-password`, and optionally `backup-env`
-   (dotenv lines for the backup target), `slack-user-token`, `slack-app-token`. `db-url` is written by the script.
+   (dotenv lines for the backup target), `slack-user-token`, `slack-app-token`, and the engine pool's other lanes
+   (D-288): `claude-oauth-token-b` (plan B: `claude setup-token` signed in to account B) and `anthropic-api-key` (a
+   Console key, the `claude-api` lane). `db-url` is written by the script.
    `slack-user-token` reads and also sends as you (the Slack send executors, D-267): install the app from
    `deploy/slack/manifest.yaml`, and reinstall it if it predates the `chat:write` scope. The Telegram session file (`sbrain telegram login`)
    also sends as you (`telegram.message.send`, D-271; at most 30 sends an hour, into existing conversations only).

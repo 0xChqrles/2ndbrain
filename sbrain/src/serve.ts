@@ -24,8 +24,9 @@
 // endpoint: the card the cockpit re-renders must hash like the one the proposer stored. SIGTERM/SIGINT stop it:
 // new work stops at once, running jobs get a grace period, then model children are killed.
 //
-// Config (dev: SBRAIN_ENV=dev and plain env vars; prod: systemd credentials): credential db-url; CLAUDE_CODE_OAUTH_TOKEN
-// (credential claude-oauth-token); gemini-api-key (GEMINI_API_KEY); telegram-bot-token (TELEGRAM_BOT_TOKEN) with
+// Config (dev: SBRAIN_ENV=dev and plain env vars; prod: systemd credentials): credential db-url; the lanes
+// (core/lanes.ts: claude-oauth-token, claude-oauth-token-b, anthropic-api-key, gemini-api-key, <data>/codex/<account>;
+// in dev SBRAIN_CRED_<NAME>, or CLAUDE_CODE_OAUTH_TOKEN and GEMINI_API_KEY); telegram-bot-token (TELEGRAM_BOT_TOKEN) with
 // SBRAIN_TELEGRAM_OWNER_ID / TELEGRAM_OWNER_ID; SBRAIN_HALT_SENTINEL; SBRAIN_DATA_DIR; SBRAIN_MIRRORS_DIR;
 // SBRAIN_CLAUDE_BIN (default `claude`, the step runner's and the agent sessions'); SBRAIN_STEP_CASSETTES=<dir>
 // with SBRAIN_STEP_CASSETTE_MODE=record|update|replay to record or replay the step traffic (stable ids).
@@ -370,7 +371,7 @@ export const main: EntryMain = async (argv) => {
   const { loadGateExecutors } = await import('./gate/executors.js');
   const { createPool } = await import('./core/db.js');
   const { haltSentinelPath } = await import('./halt/sentinel.js');
-  const { geminiKey } = await import('./llmproxy/main.js');
+  const { claudeCredentials, laneSummary, loadLanes, NO_CLAUDE_LANE } = await import('./core/lanes.js');
   const { botTokenFromEnv, ownerIdsFromEnv } = await import('./cockpit/main.js');
   const { telegramBotApi } = await import('./cockpit/telegram.js');
   const { loadCheckedModels } = await import('./runner/models.js');
@@ -405,25 +406,21 @@ export const main: EntryMain = async (argv) => {
   const { createClaudeCliEngine } = await import('./runner/claude-cli.js');
   const { createGeminiEngine } = await import('./runner/gemini.js');
   const { createCassetteEngine } = await import('./runner/cassette.js');
-  const secret = async (name: string, devVar: string): Promise<string | null> => {
-    try {
-      return await readCredential(name, cfg, env);
-    } catch {
-      const v = env[devVar];
-      return cfg.env === 'dev' && v ? v : null;
-    }
-  };
-  const oauthToken = await secret('claude-oauth-token', 'CLAUDE_CODE_OAUTH_TOKEN');
-  if (!oauthToken) {
-    log.error('no Claude subscription token (credential claude-oauth-token; CLAUDE_CODE_OAUTH_TOKEN in dev)');
+  // The lanes this instance runs on (D-288). Until the picker (plan commits 5, 6), every Claude call runs on the first
+  // configured lane in config order: plan A when it is configured, as before.
+  const lanes = await loadLanes(cfg, env);
+  const credentials = claudeCredentials(lanes);
+  if (lanes.claude.length === 0) {
+    log.error(NO_CLAUDE_LANE);
     return 78;
   }
+  log.info('lanes', laneSummary(lanes));
   const addr = serviceAddresses(env); // the same addresses `sbrain attach` connects to
   const proxyUrl = addr.proxyUrl;
 
   const routes = stepRoutes(models);
   const live = createRoutedEngine({
-    anthropic: createClaudeCliEngine({ proxyUrl, oauthToken, command: env['SBRAIN_CLAUDE_BIN'] ?? 'claude', routes }),
+    anthropic: createClaudeCliEngine({ proxyUrl, credentials, command: env['SBRAIN_CLAUDE_BIN'] ?? 'claude', routes }),
     google: createGeminiEngine({ proxyUrl, routes }),
   }, routes);
   const cassettes = env['SBRAIN_STEP_CASSETTES'];
@@ -458,8 +455,8 @@ export const main: EntryMain = async (argv) => {
   try {
     served = await startServe({
       sql, env: cfg.env, log, haltSentinel, dataDir: cfg.dataDir, mirrorsDir: cfg.mirrorsDir, knowledgeDir: cfg.knowledgeDir, stepEngine,
-      leadEngine: { kind: 'claude-cli', proxyUrl, oauthToken, claudeBin: env['SBRAIN_CLAUDE_BIN'] ?? 'claude', models },
-      proxy: { ...addr.proxy, googleApiKey: await geminiKey(env), shed },
+      leadEngine: { kind: 'claude-cli', proxyUrl, credentials, claudeBin: env['SBRAIN_CLAUDE_BIN'] ?? 'claude', models },
+      proxy: { ...addr.proxy, googleApiKey: lanes.gemini?.key ?? null, shed },
       mcp: addr.mcp,
       telegram,
       web: webOptionsFromEnv(env),

@@ -10,6 +10,7 @@ import { createServer, type AddressInfo, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
+import { planACredentials } from '../src/core/lanes.js';
 import { sessionCharter } from '../src/core/agents.js';
 import { DEFAULT_SYSTEM_DIR } from '../src/runner/charters.js';
 import { killAll, liveCount, register } from '../src/core/children.js';
@@ -25,7 +26,7 @@ const TOKEN = 'S'.repeat(43);
 const OAUTH = 'sk-ant-oat01-fake-test-token';
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'sbrain-harness-test-')));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
-const ENGINE = { kind: 'claude-cli' as const, proxyUrl: 'http://127.0.0.1:8790', oauthToken: OAUTH };
+const ENGINE = { kind: 'claude-cli' as const, proxyUrl: 'http://127.0.0.1:8790', credentials: planACredentials(OAUTH) };
 
 describe('claude-cli launch (D-242)', () => {
   it('argv: bypassPermissions, the owner\'s setting sources, the sbrain MCP server added, no allowlist, no token', () => {
@@ -68,7 +69,7 @@ describe('claude-cli launch (D-242)', () => {
       ANTHROPIC_API_KEY: 'sk-ant-api-should-go', ANTHROPIC_AUTH_TOKEN: 'x', CLAUDE_CODE_OAUTH_TOKEN: 'parent-token',
       ANTHROPIC_BASE_URL: 'https://api.anthropic.com', SBRAIN_SESSION_TOKEN: 'parent-session', CLAUDECODE: '1', GH_TOKEN: 'gh' };
     const env = sessionEnv({ parentEnv, laneEnv: { CLAUDE_CONFIG_DIR: '/lanes/a' }, proxyUrl: 'http://127.0.0.1:8790',
-      oauthToken: OAUTH, sessionToken: TOKEN });
+      auth: { kind: 'oauth', token: OAUTH }, sessionToken: TOKEN });
     expect(env['ANTHROPIC_API_KEY']).toBeUndefined();
     expect(env['ANTHROPIC_AUTH_TOKEN']).toBeUndefined();
     expect(env['CLAUDECODE']).toBeUndefined();

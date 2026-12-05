@@ -76,15 +76,15 @@ export async function runOps(command: string, argv: readonly string[], io: Io): 
       }
       case 'nightly': {
         if (argv.length > 0) return usage(io);
-        const oauth = await readCredential('claude-oauth-token', cfg, env).catch(() => (cfg.env === 'dev' ? env['CLAUDE_CODE_OAUTH_TOKEN'] : undefined));
-        if (!oauth) {
-          io.err('nightly needs the Claude subscription token (credential claude-oauth-token; CLAUDE_CODE_OAUTH_TOKEN in dev)');
+        const { claudeCredentials, loadLanes, NO_CLAUDE_LANE } = await import('../core/lanes.js');
+        const lanes = await loadLanes(cfg, env);
+        if (lanes.claude.length === 0) {
+          io.err(`nightly needs a Claude lane: ${NO_CLAUDE_LANE}`);
           return 78;
         }
-        const { geminiKey } = await import('../llmproxy/main.js');
         const { nightly, NIGHTLY_MAX_TOKENS } = await import('../ops/selftest.js');
         const r = await nightly({ sql, serverUrl: env['SBRAIN_REPLAY_DATABASE_URL'] ?? dbUrl, log: quiet(io.log),
-          live: { oauthToken: oauth, geminiKey: await geminiKey(env), ...(env['SBRAIN_CLAUDE_BIN'] ? { claudeBin: env['SBRAIN_CLAUDE_BIN'] } : {}) } });
+          live: { credentials: claudeCredentials(lanes), geminiKey: lanes.gemini?.key ?? null, ...(env['SBRAIN_CLAUDE_BIN'] ? { claudeBin: env['SBRAIN_CLAUDE_BIN'] } : {}) } });
         for (const f of r.failures) io.out(`FAIL ${f}`);
         io.out(`nightly ${r.scenario}: ${r.ok && !r.overBudget ? 'passed' : 'FAILED'}; ${r.ledger.calls} model calls, `
           + `${r.ledger.tokens} weighted tokens (ceiling ${NIGHTLY_MAX_TOKENS}), ${Math.round(r.ms / 1000)} s`

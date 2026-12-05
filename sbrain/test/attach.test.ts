@@ -12,6 +12,7 @@ import { createServer, type AddressInfo, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
+import { planACredentials } from '../src/core/lanes.js';
 import { modeCardBody, parseAttachArgs, runAttach } from '../src/cli/attach.js';
 import { DEFAULT_WORLD_DIR } from '../src/cli/sim.js';
 import { sessionCharter } from '../src/core/agents.js';
@@ -37,7 +38,7 @@ afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 const CONFIG = join(scratch, 'claude-config');
 const PARENT_ENV = { ...process.env, CLAUDE_CONFIG_DIR: CONFIG };
 
-const engine = (claudeBin?: string): ClaudeCliEngine => ({ kind: 'claude-cli', proxyUrl: 'http://127.0.0.1:8790', oauthToken: OAUTH,
+const engine = (claudeBin?: string): ClaudeCliEngine => ({ kind: 'claude-cli', proxyUrl: 'http://127.0.0.1:8790', credentials: planACredentials(OAUTH),
   ...(claudeBin ? { claudeBin } : {}) });
 
 describe('interactive launch (one option object for both paths)', () => {

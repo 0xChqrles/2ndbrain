@@ -14,6 +14,7 @@
 // [UNVERIFIED] since the step-2 host launch (D-273): not re-run against the pinned CLI yet.
 // Writes a JSON result (exit code, transcript, what the mock saw, the ledger and session rows) for the test to check.
 
+import { planACredentials } from '../../src/core/lanes.js';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
@@ -101,7 +102,7 @@ try {
     if (typeof args === 'string') throw new Error(args);
     const r = await runAttach(args, {
       sql: db.sql, cfg, systemDir: join(REPO_ROOT, 'system'), mcpUrl: `http://127.0.0.1:${mcpPort}/mcp`, log: createLogger('attach-check'),
-      engine: { kind: 'claude-cli', proxyUrl: `http://127.0.0.1:${proxyPort}`, oauthToken, claudeBin },
+      engine: { kind: 'claude-cli', proxyUrl: `http://127.0.0.1:${proxyPort}`, credentials: planACredentials(oauthToken), claudeBin },
       parentEnv: { ...process.env, CLAUDE_CONFIG_DIR: configDir }, haltSentinel: env.SBRAIN_HALT_SENTINEL,
       out: (l) => process.stdout.write(`${l}\r\n`), err: (l) => process.stderr.write(`${l}\r\n`),
       async onExit(t, ctx) {

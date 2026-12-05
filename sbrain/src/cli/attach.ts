@@ -282,10 +282,11 @@ export async function runAttachCommand(argv: readonly string[], log: Logger): Pr
     process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
     return 78;
   }
-  let oauthToken: string | null = await readCredential('claude-oauth-token', cfg, env).catch(() => null);
-  if (!oauthToken && cfg.env === 'dev') oauthToken = env['CLAUDE_CODE_OAUTH_TOKEN'] ?? null;
-  if (!oauthToken) {
-    process.stderr.write('no Claude subscription token (credential claude-oauth-token; CLAUDE_CODE_OAUTH_TOKEN in dev)\n');
+  // The owner's sessions run on the plans only (plan L7), the first configured until the picker (D-288).
+  const { claudeCredentials, loadLanes, NO_CLAUDE_PLAN } = await import('../core/lanes.js');
+  const credentials = claudeCredentials(await loadLanes(cfg, env), { plansOnly: true });
+  if (Object.keys(credentials).length === 0) {
+    process.stderr.write(`${NO_CLAUDE_PLAN}\n`);
     return 78;
   }
   const addr = serviceAddresses(env);
@@ -301,7 +302,7 @@ export async function runAttachCommand(argv: readonly string[], log: Logger): Pr
   try {
     const { code } = await runAttach(args, {
       sql, cfg, systemDir: systemDirPath(cfg), mcpUrl: addr.mcpUrl, haltSentinel: haltSentinelPath(env), log,
-      engine: { kind: 'claude-cli', proxyUrl: addr.proxyUrl, oauthToken, claudeBin: env['SBRAIN_CLAUDE_BIN'] ?? 'claude', models },
+      engine: { kind: 'claude-cli', proxyUrl: addr.proxyUrl, credentials, claudeBin: env['SBRAIN_CLAUDE_BIN'] ?? 'claude', models },
       out: (l) => process.stdout.write(`${l}\n`), err: (l) => process.stderr.write(`${l}\n`),
     });
     return code;

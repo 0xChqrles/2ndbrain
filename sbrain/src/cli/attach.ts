@@ -16,10 +16,13 @@ import { closeSession, isHalted, openSession, type GateDeps } from '../gate/gate
 import { ATTACH_BUDGET_TOKENS, ATTACH_TTL_SECONDS, attach, remoteControlName, type AttachExitHook, type AttachResult,
 } from '../harness/attach.js';
 import type { ClaudeCliEngine } from '../harness/claude.js';
-import { ensureWorktree, fetchMirror, leadWorkspace, mirrorDir } from '../harness/repo.js';
+import { fetchMirror, leadWorkspace, leaseLeadWorktree, mirrorDir } from '../harness/repo.js';
 import { l0Directives } from '../gate/claims.js';
 import { listProjects } from '../orch/projects.js';
 import { appendMessage, enqueueThreadClose, openThread } from '../orch/threads.js';
+
+/** How long attach waits for a consult or turn running in the Lead's worktree before taking a side one [ASSUMPTION]. */
+const ATTACH_LEASE_WAIT_MS = 30_000;
 
 export const ATTACH_USAGE = `usage: sbrain attach pl:<project> [--mode <m>] [--remote-control [name]] [--quick]
   an interactive Claude Code session with the project's Lead: full tools, in its own writable worktree
@@ -144,7 +147,11 @@ export async function runAttach(args: AttachArgs, d: AttachCommandDeps): Promise
     async worktree() {
       const f = await fetchMirror(mirror, { timeoutMs: 15_000 });
       if (f.status === 'failed') log.warn('mirror fetch failed; using the mirror as it is', { project: project.id, reason: f.reason ?? null });
-      return ensureWorktree({ base: mirror, ...leadWorkspace(join(d.cfg.dataDir, 'worktrees'), agentId), log });
+      // Held for the whole session; a consult or turn running in it gets a while to finish first (D-274).
+      const repo = await leaseLeadWorktree({ base: mirror, ...leadWorkspace(join(d.cfg.dataDir, 'worktrees'), agentId), log,
+        waitMs: ATTACH_LEASE_WAIT_MS });
+      if (repo.side) d.err(`the Lead is busy in another session: this one works in a side worktree on ${repo.branch}`);
+      return repo;
     },
     async openSession() {
       const s = await openSession(sql, gate, { agentId, domain: project.domain, originChannel: 'cli', priority: 'owner',

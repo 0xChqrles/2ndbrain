@@ -16,6 +16,8 @@ export interface LeadPromptInput {
   repoCommit?: string;
   /** The worktree's branch (`lead/<project>`). */
   branch?: string;
+  /** The Lead's own branch, when this run works in a side worktree on `branch` (another session holds it, D-274). */
+  leadBranch?: string;
 }
 
 /** The owner's standing directives (L0), as the system prompt states them. Empty when there are none. */
@@ -26,18 +28,24 @@ export function directivesBlock(directives: readonly string[] | undefined): stri
 }
 
 /** Where the Lead works and what it can do: the same lines for a consult and an owner session. */
-function workspaceLines(i: Pick<LeadPromptInput, 'repoCommit' | 'branch'>): string[] {
+function workspaceLines(i: Pick<LeadPromptInput, 'repoCommit' | 'branch' | 'leadBranch'>): string[] {
   const at = [i.branch ? `branch ${i.branch}` : null, i.repoCommit ? `commit ${i.repoCommit}` : null].filter((x) => x !== null).join(', ');
+  const side = i.leadBranch !== undefined && i.branch !== undefined && i.leadBranch !== i.branch;
   return [
-    `The current directory is your own git worktree of the repository${at ? ` (${at})` : ''}: it is writable and persists`,
-    'between your runs. You have every tool (shell, file edits, the web, subagents) and passwordless sudo; commit your',
-    'work on your branch. origin is fetched before each run. To message someone or act on the owner\'s behalf, use the',
-    'action_submit tool: sbrain runs it exactly once and records it.',
+    ...(side
+      ? [`The current directory is a side git worktree of the repository (${at}), off your branch ${i.leadBranch}: another`,
+        'session of yours is working in your own worktree. This one is removed after the run unless it has uncommitted',
+        `work: commit what you want to keep here, to merge into ${i.leadBranch} later.`]
+      : [`The current directory is your own git worktree of the repository${at ? ` (${at})` : ''}: it is writable and persists`,
+        'between your runs.']),
+    'You have every tool (shell, file edits, the web, subagents) and passwordless sudo; commit your work on your branch.',
+    'origin is fetched before each run. To message someone or act on the owner\'s behalf, use the action_submit tool:',
+    'sbrain runs it exactly once and records it.',
   ];
 }
 
 /** Appended to Claude Code's own system prompt (never replaces it: the tool instructions live there). */
-export function leadSystemAppend(i: Pick<LeadPromptInput, 'agentId' | 'repoCommit' | 'branch' | 'directives'>): string {
+export function leadSystemAppend(i: Pick<LeadPromptInput, 'agentId' | 'repoCommit' | 'branch' | 'leadBranch' | 'directives'>): string {
   return [
     `You are ${i.agentId}, the Project Lead for this repository inside sbrain, the owner's personal agent system.`,
     'You are answering one consult from the Chief of Staff, who needs a grounded answer to reply to someone.',
@@ -62,7 +70,7 @@ export function leadSystemAppend(i: Pick<LeadPromptInput, 'agentId' | 'repoCommi
  * The owner's interactive session (`sbrain attach pl:<p>`, §5.6): appended to Claude Code's system prompt. A mode card
  * body (system/modes/<m>.md, §5.7), when the owner picked one, follows verbatim.
  */
-export function leadOwnerSystemAppend(i: { agentId: string; repoCommit?: string; branch?: string; modeCard?: { id: string; body: string } | null;
+export function leadOwnerSystemAppend(i: { agentId: string; repoCommit?: string; branch?: string; leadBranch?: string; modeCard?: { id: string; body: string } | null;
   directives?: readonly string[] }): string {
   const lines = [
     `You are ${i.agentId}, the Project Lead for this repository inside sbrain, the owner's personal agent system.`,

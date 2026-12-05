@@ -135,8 +135,11 @@ export function parseTranscript(jsonl: string): AttachTranscript {
 // ─────────────────────────────── attach ───────────────────────────────
 
 export interface AttachPorts {
-  /** The Lead's persistent worktree (the CLI refreshes a real repo's base first). Never removed. */
-  worktree(): Promise<{ dir: string; branch: string; commit: string }>;
+  /**
+   * The Lead's persistent worktree (the CLI refreshes a real repo's base first), held for the session: `release` is
+   * called when it ends (a side worktree when another session holds it, D-274). Never removed.
+   */
+  worktree(): Promise<{ dir: string; branch: string; commit: string; leadBranch?: string; release?: () => Promise<void> }>;
   /** Mints the owner's gate session for the Lead (origin `cli`, priority `owner`, ATTACH_TTL_SECONDS, ATTACH_BUDGET_TOKENS). */
   openSession(): Promise<{ sessionId: string; token: string }>;
   closeSession(sessionId: string): Promise<void>;
@@ -213,6 +216,7 @@ export async function attach(ports: AttachPorts, input: AttachInput): Promise<At
     const lp = leadProcess(input.engine, {
       mcpUrl: input.mcpUrl, mode: input.model ?? 'thorough',
       systemAppend: leadOwnerSystemAppend({ agentId: input.agentId, repoCommit: repo.commit, branch: repo.branch,
+        ...(repo.leadBranch ? { leadBranch: repo.leadBranch } : {}),
         modeCard: input.modeCard ?? null, ...(input.directives ? { directives: input.directives } : {}) }),
       interactive: { sessionId: claudeSessionId, remoteControl: input.remoteControl ?? null, ...(input.direct ? { direct: true } : {}) },
       sessionToken: session.token, cwd: repo.dir, ...(input.parentEnv ? { parentEnv: input.parentEnv } : {}),
@@ -245,7 +249,11 @@ export async function attach(ports: AttachPorts, input: AttachInput): Promise<At
     return { exitCode, transcript, gateSessionId: session.sessionId, claudeSessionId, repoCommit: repo.commit, transcriptPath,
       halted, hookError };
   } finally {
-    if (session) await ports.closeSession(session.sessionId);
+    try {
+      if (session) await ports.closeSession(session.sessionId);
+    } finally {
+      await repo.release?.();
+    }
   }
 }
 
@@ -259,11 +267,17 @@ function runInteractive(lp: LeadProcess, stdio: 'inherit' | 'ignore', haltSentin
   return new Promise((resolve) => {
     const proc = spawn(lp.command, lp.argv, { env: lp.env, cwd: lp.cwd, stdio });
     let halted = false;
+    const pid = proc.pid;
+    // The TUI shares this process's group, so once it exits nothing of its tree can be found any more (its leftovers
+    // are reparented): an accepted escape (ACTIONS.md §14). Never signal its pid after the exit (it may be reused).
+    const exited = (): boolean => proc.exitCode !== null || proc.signalCode !== null;
     const stop = (): void => {
-      if (proc.pid !== undefined && proc.exitCode === null && proc.signalCode === null) killTree(proc.pid, { group: false });
+      if (pid !== undefined && !exited()) killTree(pid, { group: false });
     };
-    register({ get exitCode() { return proc.exitCode; }, get signalCode() { return proc.signalCode; },
-      kill: () => { stop(); return true; }, once: (e, l) => proc.once(e, l) });
+    if (pid !== undefined) {
+      register({ get exitCode() { return proc.exitCode; }, get signalCode() { return proc.signalCode; },
+        get tree() { return { pid, group: false, exited: exited() }; }, kill: () => { stop(); return true; }, once: (e, l) => proc.once(e, l) });
+    }
     const watch = haltSentinel ? watchSentinel(haltSentinel, () => { halted = true; stop(); }, { whileHalted: stop }) : null;
     const ignore = (): void => {};
     process.on('SIGINT', ignore);

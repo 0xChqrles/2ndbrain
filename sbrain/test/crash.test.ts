@@ -31,7 +31,7 @@
 // `SBRAIN_SKIP_CRASH=1 pnpm test` skips it, `pnpm test:crash` runs it alone.
 
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -624,11 +624,17 @@ describe.skipIf(SKIP).concurrent('S-crash: kill -9 at every crash point → exac
       child.proc.kill('SIGTERM');
       expect(await child.exited).toEqual({ code: 0, signal: null });
       // The Lead's persistent worktree survived every crash and restart (D-273: never removed at boot), and nothing
-      // else was left in the worktrees directory.
+      // else was left in the worktrees directory but, after a kill -9, the dead holder's lease, which the next run
+      // takes over (D-274).
       const worktrees = join(dataDir, 'worktrees');
       if (existsSync(worktrees)) {
         expect(readdirSync(worktrees)).toEqual(['lead']);
-        expect(readdirSync(join(worktrees, 'lead'))).toEqual(['runtime']);
+        expect(readdirSync(join(worktrees, 'lead')).filter((n) => n !== 'runtime.lease')).toEqual(['runtime']);
+        const lease = join(worktrees, 'lead', 'runtime.lease');
+        if (existsSync(lease)) {
+          const holder = (JSON.parse(readFileSync(lease, 'utf8')) as { pid: number }).pid;
+          expect(children.some((c) => c.proc.pid === holder && c.proc.exitCode === null && c.proc.signalCode === null)).toBe(false);
+        }
         expect(existsSync(join(worktrees, 'lead', 'runtime', '.git'))).toBe(true);
       }
       expect(existsSync(join(dataDir, 'checkouts'))).toBe(false);

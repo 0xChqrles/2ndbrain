@@ -23,6 +23,8 @@ export interface RunLeadInput {
   cwd: string;
   /** The worktree's branch (`lead/<project>`), named in the prompt. */
   branch?: string;
+  /** The Lead's own branch when `cwd` is a side worktree (leaseLeadWorktree, D-274). */
+  leadBranch?: string;
   question: string;
   engine: LeadEngine;
   timeoutMs: number;
@@ -64,6 +66,7 @@ export async function runLead(input: RunLeadInput): Promise<LeadResult> {
     agentId: input.agentId, question: input.question, mode,
     ...(input.want ? { want: input.want } : {}), ...(input.why ? { why: input.why } : {}),
     ...(input.repoCommit ? { repoCommit: input.repoCommit } : {}), ...(input.branch ? { branch: input.branch } : {}),
+    ...(input.leadBranch ? { leadBranch: input.leadBranch } : {}),
     ...(input.directives && input.directives.length > 0 ? { directives: input.directives } : {}),
   };
   const common = { ...prompt, sessionToken: input.sessionToken, mcpUrl: input.mcpUrl, cwd: input.cwd,

@@ -246,9 +246,14 @@ endpoint bind `127.0.0.1`. Metering is unchanged: `ANTHROPIC_BASE_URL` points at
 `x-sbrain-session` header, and every inherited `ANTHROPIC_*` key or token is stripped from the session's env (D-243).
 Each project Lead has one persistent worktree, `<data>/worktrees/lead/<project>` on branch `lead/<project>`, of a bare
 base clone that fetches `origin` into `refs/remotes/origin/*`; each run fetches and fast-forwards the branch when it
-can, never resets it, and boot never deletes it (an invalid directory is moved aside, never removed). Missions get a
-worktree per run (`missionWorkspace`). Lead worktrees and base clones are in the backup. Halt kills each session's
-whole process tree, sudo children included (`core/proctree.ts`; ACTIONS.md §9.8).
+can, never resets it, and boot never deletes it (a directory that is positively not a worktree of the base is moved
+aside, never removed; `sim seed` never rebuilds a synthetic base, so its Leads' branches survive `dev up`). One
+session at a time works in a Lead's worktree, across processes (a `<worktree>.lease` file): a run that finds it busy
+for 5 s (`attach`: 30 s) works in a side worktree on its own branch `lead/<project>.run-<id>` off the Lead's, removed
+after the run unless it holds uncommitted work, its branch kept if it has commits (D-274). Missions get a worktree per
+run (`missionWorkspace`). Lead worktrees and base clones are in the backup. Halt kills each session's whole process
+tree, sudo children included, and a headless session's leftovers die when its root exits (`core/proctree.ts`;
+ACTIONS.md §9.8; D-274).
 
 ### 5.3 Context assembly — D-10
 

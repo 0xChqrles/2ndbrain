@@ -320,22 +320,33 @@ export interface HeadlessOutcome {
   stderrTail: string;
 }
 
+/** After the root exits, how long its stdout and stderr may stay open (a leftover holding them) before they are cut. */
+export const STDIO_DRAIN_MS = 2_000;
+
 /**
  * Runs one headless session: the prompt on stdin, stream-json read from stdout. The child leads its own process group
- * and is registered for halt; a halt, the timeout or the signal kills its whole tree (core/proctree.ts).
+ * and is registered for halt; a halt, the timeout or the signal kills its whole tree (core/proctree.ts). When the root
+ * exits, whatever is left in its group (a `cmd &` from the Bash tool) is killed too: a session's processes end with
+ * it, so no later halt has to find them (D-274). The run resolves on the root's exit plus at most STDIO_DRAIN_MS, even
+ * if a process outside the group still holds the pipes.
  */
 export async function runHeadless(lp: LeadProcess, o: { prompt: string; timeoutMs: number; signal?: AbortSignal | undefined;
   secrets: readonly string[]; onLine?: (line: string) => void }): Promise<HeadlessOutcome> {
   const proc = spawn(lp.command, lp.argv, { env: lp.env, cwd: lp.cwd, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+  const pid = proc.pid;
+  const exited = (): boolean => proc.exitCode !== null || proc.signalCode !== null;
   const stop = (): void => {
-    if (proc.pid !== undefined && proc.exitCode === null && proc.signalCode === null) killTree(proc.pid, { group: true });
+    if (pid !== undefined) killTree(pid, { group: true, exited: exited() });
   };
-  register({
-    get exitCode() { return proc.exitCode; },
-    get signalCode() { return proc.signalCode; },
-    kill: () => { stop(); return true; },
-    once: (e, l) => proc.once(e, l),
-  });
+  if (pid !== undefined) {
+    register({
+      get exitCode() { return proc.exitCode; },
+      get signalCode() { return proc.signalCode; },
+      get tree() { return { pid, group: true, exited: exited() }; },
+      kill: () => { stop(); return true; },
+      once: (e, l) => proc.once(e, l),
+    });
+  }
   const state = new StreamState(o.onLine);
   let timedOut = false;
   let stderr = '';
@@ -345,13 +356,28 @@ export async function runHeadless(lp: LeadProcess, o: { prompt: string; timeoutM
   proc.stderr?.on('data', (c: string) => { stderr = (stderr + c).slice(-4000); });
   proc.stdin?.on('error', () => {}); // a child that exits before reading its prompt
   proc.stdin?.end(o.prompt);
-  const timer = setTimeout(() => { timedOut = true; stop(); }, o.timeoutMs);
+  const timer = setTimeout(() => {
+    if (exited()) return;
+    timedOut = true;
+    stop();
+  }, o.timeoutMs);
   const onAbort = (): void => stop();
   o.signal?.addEventListener('abort', onAbort, { once: true });
+  let drain: NodeJS.Timeout | undefined;
   const exitCode = await new Promise<number | null>((resolve) => {
     proc.once('error', () => resolve(null));
+    proc.once('exit', (code) => {
+      clearTimeout(timer);
+      stop(); // the leftovers in the session's group
+      drain = setTimeout(() => {
+        proc.stdout?.destroy();
+        proc.stderr?.destroy();
+        resolve(code);
+      }, STDIO_DRAIN_MS);
+    });
     proc.once('close', (code) => resolve(code));
   });
+  clearTimeout(drain);
   clearTimeout(timer);
   o.signal?.removeEventListener('abort', onAbort);
   return { state, exitCode, timedOut, stderrTail: redact(stderr, o.secrets) };

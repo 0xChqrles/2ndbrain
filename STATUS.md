@@ -15,7 +15,7 @@ _Last updated: 2026-12-05 (spec v2, step 2 in progress)_
 > the real VPS, the engine pool, email and calendar. Everything below this box is history up to v1.1 unless it says
 > otherwise.
 
-> **Step 2 progress (branch `unblock`).** Commits 1–13 of `docs/plans/step2-unblock.md` (D-249 to D-273): the v1.1
+> **Step 2 progress (branch `unblock`).** Commits 1–13 of `docs/plans/step2-unblock.md` (D-249 to D-274): the v1.1
 > controls are deleted, actions execute by default, and every real source is triaged (D-260) with a scope (D-261),
 > muted conversations and own-echo matching (D-262; an `unknown` send's echo matched by its text, D-264; the contract
 > test every send executor must pass, D-266); Telegram bots are noise (D-265); `sbrain source add|list` and
@@ -28,9 +28,11 @@ _Last updated: 2026-12-05 (spec v2, step 2 in progress)_
 > scripted account only. Agent sessions (Lead consults, `chat`, cockpit conversations, `attach`) run Claude Code on the
 > host with full tools (`bypassPermissions`, the owner's settings) in a persistent worktree per Lead (`lead/<project>`),
 > the agent container is gone, the `sbrain` user has passwordless sudo, and halt kills each session's process tree,
-> sudo children included (D-273). Owner live checks still open: the pinned CLI running `bypassPermissions` headless
-> and the TUI's first run as `sbrain` on the VPS, `sbrain lead login` on macOS, and a Lead committing on its branch in
-> a real project (D-273) [UNVERIFIED]; a real Telegram send and reply from the owner's account and its
+> sudo children included (D-273); one session at a time holds a Lead's worktree (a busy one gives a side worktree), a
+> headless session's leftovers die with it, and `chat` kills its turn on hangup (D-274). Owner live checks still open:
+> the pinned CLI running `bypassPermissions` headless and the TUI's first run as `sbrain` on the VPS, `sbrain lead
+> login` on macOS, and a Lead committing on its branch in a real project (D-273) [UNVERIFIED]; a consult during an
+> `attach` landing in a side worktree, and `chat` over ssh killing its turn on hangup (D-274) [UNVERIFIED]; a real Telegram send and reply from the owner's account and its
 > echo routed `own_echo` (D-271), and mtcute's 400 TIMEOUT on a slow send taken as maybe sent (D-272) [UNVERIFIED];
 > the first mtcute start on the real session, with every GramJS client stopped first (`AUTH_KEY_DUPLICATED` risk),
 > and read parity on it (D-269) [UNVERIFIED]; reinstall the Slack app with `chat:write`, then a real

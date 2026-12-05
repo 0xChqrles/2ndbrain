@@ -8,12 +8,16 @@
 //                `lead/<project>` at `<data>/worktrees/lead/<project>` (never deleted: it holds the Lead's uncommitted
 //                work; backed up, ops/backup.ts); a mission gets one per run (removeWorktree after). Each run first
 //                fast-forwards a Lead's branch to the base's default branch when it can (never losing work).
+//   lease        one session at a time in a Lead's worktree, across processes (leaseLeadWorktree, `<dir>.lease`): a
+//                run that finds it busy works in a side worktree on a branch of its own off the Lead's (D-274).
 //
 // Git runs with the user's own config (identity, credential helper: agents push from their worktrees) and never
 // prompts (GIT_TERMINAL_PROMPT=0, timeouts), so a private or missing repo fails instead of hanging.
 
 import { execFile } from 'node:child_process';
-import { copyFile, lstat, mkdir, readdir, realpath, rename, rm } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { copyFile, link, lstat, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { uptime } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import type { Logger } from '../core/log.js';
@@ -159,19 +163,30 @@ export interface Worktree {
   status: 'created' | 'kept' | 'recreated';
 }
 
-/** Whether `dir` is a working tree of `base` (its toplevel is `dir`, its common git dir is the base's). */
+const missing = (err: unknown): boolean => (err as NodeJS.ErrnoException).code === 'ENOENT';
+
+/**
+ * Whether `dir` is a working tree of `base` (its toplevel is `dir`, its common git dir is the base's). False only on a
+ * positive mismatch: no `.git`, a `.git` file whose gitdir is gone (the base was rebuilt), or git naming another
+ * toplevel or common dir. Any other failure (a git timeout, ENOMEM) throws: the run fails and nothing is moved.
+ */
 async function isWorktreeOf(base: string, dir: string): Promise<boolean> {
-  try {
-    const [top, common, baseCommon] = await Promise.all([
-      git(['-C', dir, 'rev-parse', '--show-toplevel'], 10_000, dir),
-      git(['-C', dir, 'rev-parse', '--path-format=absolute', '--git-common-dir'], 10_000, dir),
-      git(['-C', base, 'rev-parse', '--path-format=absolute', '--git-common-dir'], 10_000, base),
-    ]);
-    const real = async (p: string): Promise<string> => realpath(p.trim()).catch(() => p.trim());
-    return (await real(top.stdout)) === (await real(dir)) && (await real(common.stdout)) === (await real(baseCommon.stdout));
-  } catch {
-    return false;
+  const dotGit = join(dir, '.git');
+  const st = await lstat(dotGit).catch((err: unknown) => { if (missing(err)) return null; throw err; });
+  if (st === null) return false;
+  if (st.isFile()) {
+    const m = /^gitdir:\s*(.+?)\s*$/m.exec(await readFile(dotGit, 'utf8'));
+    if (!m?.[1]) return false;
+    const gitdir = resolve(dir, m[1]);
+    if (!(await lstat(gitdir).then(() => true, (err: unknown) => { if (missing(err)) return false; throw err; }))) return false;
   }
+  const [top, common, baseCommon] = await Promise.all([
+    git(['-C', dir, 'rev-parse', '--show-toplevel'], 10_000, dir),
+    git(['-C', dir, 'rev-parse', '--path-format=absolute', '--git-common-dir'], 10_000, dir),
+    git(['-C', base, 'rev-parse', '--path-format=absolute', '--git-common-dir'], 10_000, base),
+  ]);
+  const real = async (p: string): Promise<string> => realpath(p.trim()).catch(() => p.trim());
+  return (await real(top.stdout)) === (await real(dir)) && (await real(common.stdout)) === (await real(baseCommon.stdout));
 }
 
 const locks = new Map<string, Promise<unknown>>();
@@ -226,6 +241,144 @@ export function ensureWorktree(o: { base: string; dir: string; branch: string; l
   });
 }
 
+// ─────────────────────────────── the Lead's lease ───────────────────────────────
+
+/** A Lead's workspace for one session: its worktree, or a side one when another session holds it (D-274). */
+export interface LeadLease extends Worktree {
+  /** The branch of the Lead's own worktree (`lead/<project>`); differs from `branch` in a side worktree. */
+  leadBranch: string;
+  /** Another session held the Lead's worktree: this one runs in a side worktree on a branch of its own. */
+  side: boolean;
+  /**
+   * Ends the session: frees the Lead's worktree, or removes the side worktree (kept when it has uncommitted work; its
+   * branch kept when it has commits). Idempotent; never throws.
+   */
+  release(): Promise<void>;
+}
+
+/** How long a headless run waits for a busy Lead worktree before it takes a side worktree. */
+export const LEASE_WAIT_MS = 5_000;
+const LEASE_POLL_MS = 100;
+/** Lease files this process holds: the in-process half of the lease (the file is the cross-process half). */
+const heldLeases = new Set<string>();
+
+/** When this host booted, in minutes: a lease written before a reboot is stale even if its pid is in use again. */
+const bootMinute = (): number => Math.round((Date.now() / 1000 - uptime()) / 60);
+
+function leaseHolderAlive(text: string): boolean {
+  try {
+    const h = JSON.parse(text) as { pid?: unknown; boot?: unknown };
+    if (typeof h.pid !== 'number' || !Number.isInteger(h.pid) || h.pid <= 0) return false;
+    if (typeof h.boot === 'number' && Math.abs(h.boot - bootMinute()) > 2) return false;
+    if (h.pid === process.pid) return false; // ours but not in heldLeases: a leak from a run that never released
+    process.kill(h.pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM'; // alive under another uid; unparseable or ESRCH: stale
+  }
+}
+
+/** One attempt at the lease file: written whole, then linked into place (atomic, fails if it exists). */
+async function tryLease(file: string): Promise<boolean> {
+  if (heldLeases.has(file)) return false;
+  heldLeases.add(file); // reserved before any await: two runs of this process never both pass
+  let ok = false;
+  try {
+    const body = `${JSON.stringify({ pid: process.pid, boot: bootMinute(), at: new Date().toISOString() })}\n`;
+    for (let attempt = 0; attempt < 2 && !ok; attempt++) {
+      const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}`;
+      await writeFile(tmp, body);
+      try {
+        await link(tmp, file);
+        ok = true;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+      } finally {
+        await rm(tmp, { force: true });
+      }
+      if (ok) break;
+      const text = await readFile(file, 'utf8').catch(() => null);
+      if (text === null) continue; // released meanwhile
+      if (leaseHolderAlive(text)) return false;
+      // Stale (its process died, or before a reboot): take it over unless someone else just did.
+      if ((await readFile(file, 'utf8').catch(() => null)) === text) await rm(file, { force: true });
+    }
+    return ok;
+  } finally {
+    if (!ok) heldLeases.delete(file);
+  }
+}
+
+async function dropLease(file: string): Promise<void> {
+  if (!heldLeases.delete(file)) return;
+  const text = await readFile(file, 'utf8').catch(() => null);
+  try {
+    if (text !== null && (JSON.parse(text) as { pid?: unknown }).pid === process.pid) await rm(file, { force: true });
+  } catch {
+    // not ours any more
+  }
+}
+
+/**
+ * The Lead's worktree for one session, held until `release()` (D-274): one session at a time works in it and only
+ * the holder runs ensureWorktree (whose fast-forward and move-aside touch the directory), across processes (`sbrain
+ * attach` or `chat` next to serve) through `<dir>.lease` ({pid, boot}; a dead holder's lease is taken over). A run
+ * that still finds it busy after `waitMs` gets a side worktree `<dir>.run-<id>` on a new branch `<branch>.run-<id>`
+ * off the Lead's branch (its commits included), so two sessions never share a directory or a branch.
+ */
+export async function leaseLeadWorktree(o: { base: string; dir: string; branch: string; log?: Logger; waitMs?: number }): Promise<LeadLease> {
+  const file = `${resolve(o.dir)}.lease`;
+  await mkdir(dirname(file), { recursive: true });
+  const deadline = Date.now() + (o.waitMs ?? LEASE_WAIT_MS);
+  while (!(await tryLease(file))) {
+    if (Date.now() >= deadline) return sideWorktree(o);
+    await new Promise((r) => setTimeout(r, LEASE_POLL_MS));
+  }
+  try {
+    const wt = await ensureWorktree(o);
+    let released = false;
+    return { ...wt, leadBranch: o.branch, side: false, release: async () => {
+      if (released) return;
+      released = true;
+      await dropLease(file);
+    } };
+  } catch (err) {
+    await dropLease(file);
+    throw err;
+  }
+}
+
+async function sideWorktree(o: { base: string; dir: string; branch: string; log?: Logger }): Promise<LeadLease> {
+  const T = 60_000;
+  const id = `${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`;
+  const dir = `${o.dir}.run-${id}`;
+  const branch = `${o.branch}.run-${id}`;
+  const own = await git(['-C', o.base, 'show-ref', '--verify', '--quiet', `refs/heads/${o.branch}`], T, o.base).then(() => true, () => false);
+  const start = own ? `refs/heads/${o.branch}` : await upstreamRef(o.base);
+  await git(['-C', o.base, 'worktree', 'add', '--quiet', '-b', branch, dir, start], T, o.base);
+  const commit = (await git(['-C', dir, 'rev-parse', 'HEAD'], T, dir)).stdout.trim();
+  o.log?.warn('the Lead\'s worktree is busy (another session): this run works in a side worktree', { dir, branch });
+  let released = false;
+  return { dir, branch, commit, status: 'created', leadBranch: o.branch, side: true, release: async () => {
+    if (released) return;
+    released = true;
+    try {
+      const dirty = await git(['-C', dir, 'status', '--porcelain'], T, dir).then((r) => r.stdout.trim() !== '', () => true);
+      if (dirty) {
+        o.log?.warn('side worktree kept: it has uncommitted work', { dir, branch });
+        return;
+      }
+      const ahead = await git(['-C', o.base, 'rev-list', '--count', `${commit}..refs/heads/${branch}`], T, o.base)
+        .then((r) => Number(r.stdout.trim()), () => 1);
+      await removeWorktree(o.base, dir);
+      if (ahead === 0) await git(['-C', o.base, 'branch', '-D', '--quiet', branch], T, o.base).catch(() => undefined);
+      else o.log?.info('side branch kept with the run\'s commits', { branch, commits: ahead });
+    } catch {
+      // cleanup only: the worktree stays where it is
+    }
+  } };
+}
+
 /** Removes a per-run worktree (a mission's) and forgets it; the branch stays. Never used on a Lead's worktree. */
 export async function removeWorktree(base: string, dir: string): Promise<void> {
   await git(['-C', base, 'worktree', 'remove', '--force', dir], 60_000, base).catch(() => undefined);
@@ -248,6 +401,32 @@ export async function pruneWorktrees(mirrorsDir: string): Promise<number> {
     }
   }
   return n;
+}
+
+/**
+ * `sim seed`'s synthetic base: built from the fixture when missing, kept when already at the fixture's commit, and
+ * moved to a changed fixture's commit by a fetch (never rebuilt): the Leads' `lead/*` branches and their commits
+ * live in this repository and survive every `dev up` (D-274).
+ */
+export async function seedSyntheticRepo(fixtureDir: string, targetDir: string): Promise<{ commit: string; files: number; status: 'built' | 'kept' | 'updated' }> {
+  const tmp = `${targetDir}.seed-${process.pid}-${randomBytes(3).toString('hex')}`;
+  try {
+    const built = await buildSyntheticRepo(fixtureDir, tmp);
+    const current = await git(['-C', targetDir, 'rev-parse', '--verify', '--quiet', 'refs/heads/main^{commit}'], 10_000, targetDir)
+      .then((r) => r.stdout.trim(), () => null);
+    if (current === built.commit) return { ...built, status: 'kept' };
+    if (current !== null) {
+      await git(['-C', targetDir, 'fetch', '--quiet', '--update-head-ok', tmp, '+refs/heads/main:refs/heads/main'], 60_000, targetDir);
+      await git(['-C', targetDir, 'reset', '--hard', '--quiet', 'refs/heads/main'], 60_000, targetDir);
+      return { ...built, status: 'updated' };
+    }
+    await rm(targetDir, { recursive: true, force: true }); // not a repository: nothing of a Lead's can be in it
+    await mkdir(dirname(targetDir), { recursive: true });
+    await rename(tmp, targetDir);
+    return { ...built, status: 'built' };
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
 }
 
 /** Fixture names that can't be committed in this repo as-is (a `.env` is ignored and flagged): renamed when built. */

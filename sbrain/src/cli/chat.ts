@@ -145,13 +145,15 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
   const { loadInstanceConfig, readCredential, serviceAddresses, systemDirPath } = await import('../core/config.js');
   const { createPool } = await import('../core/db.js');
   const { createInterface } = await import('node:readline');
+  const { constants } = await import('node:os');
+  const { killAll, killChildrenOnSignals } = await import('../core/children.js');
   const { join } = await import('node:path');
   const { gateRegistry } = await import('../gate/actions.js');
   const { closeSession, isHalted, openSession } = await import('../gate/gateway.js');
   const { haltSentinelPath } = await import('../halt/sentinel.js');
   const { startHaltWatcher } = await import('../halt/watch.js');
   const { leadOwnerSystemAppend } = await import('../harness/prompt.js');
-  const { ensureWorktree, fetchMirror, leadWorkspace, mirrorDir } = await import('../harness/repo.js');
+  const { fetchMirror, leadWorkspace, leaseLeadWorktree, mirrorDir } = await import('../harness/repo.js');
   const { runLeadTurn } = await import('../harness/turn.js');
   const { listProjects } = await import('../orch/projects.js');
   const env = process.env;
@@ -188,12 +190,36 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
     const mirror = mirrorDir(cfg.mirrorsDir, project.repo);
     const f = await fetchMirror(mirror, { timeoutMs: 15_000 });
     if (f.status === 'failed') log.warn('mirror fetch failed; using the mirror as it is', { project: project.id });
-    const repo = await ensureWorktree({ base: mirror, ...leadWorkspace(join(cfg.dataDir, 'worktrees'), agentId), log });
+    const workspace = leadWorkspace(join(cfg.dataDir, 'worktrees'), agentId);
     const session = await openSession(sql, gate, { agentId, domain: project.domain, originChannel: 'cli', priority: 'owner',
       ttlSeconds: CHAT_TTL_SECONDS, budgetTokens: CHAT_BUDGET_TOKENS });
     const engine = { kind: 'claude-cli' as const, proxyUrl: addr.proxyUrl, oauthToken, claudeBin: env['SBRAIN_CLAUDE_BIN'] ?? 'claude' };
     // A halt kills the running turn's whole process tree within the watcher's poll, and any turn started while halted.
     const watcher = startHaltWatcher({ sentinel: gate.haltSentinel, log });
+    // The turn's session leads its own process group, so it would outlive this process: a SIGHUP (the ssh session
+    // went away), SIGTERM or SIGINT kills it first, then ends the conversation as /done does (the thread and the gate
+    // session are closed), with a hard exit if that hangs (D-274). Ctrl-C on a terminal (readline's) does the same.
+    const stop: { signal: NodeJS.Signals | null; closing: boolean } = { signal: null, closing: false };
+    const exitCode = (sig: NodeJS.Signals): number => 128 + (constants.signals[sig] ?? 15);
+    const stopChat = (sig: NodeJS.Signals): void => {
+      const code = exitCode(sig);
+      const exit = (): never => {
+        killAll(); // a turn that started meanwhile
+        process.exit(code);
+      };
+      if (stop.signal !== null) exit(); // a second signal: now
+      stop.signal = sig;
+      stop.closing = true;
+      process.stdout.on('error', () => {}); // a hung-up terminal
+      rl.close(); // the pending read returns end of input
+      setTimeout(exit, 5_000).unref();
+    };
+    const offSignals = killChildrenOnSignals(stopChat);
+    rl.on('SIGINT', () => {
+      stop.closing = true;
+      killAll();
+      rl.close();
+    });
     try {
       const r = await runChatLoop({ sql, agentId, domain: project.domain, projectId: project.id, systemDir: systemDirPath(cfg),
         ...(mode ? { mode } : {}),
@@ -207,19 +233,27 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
         },
         turn: async (i) => {
           if (watcher.halted()) throw new Error('sbrain is halted (sbrain resume --confirm)');
+          if (stop.closing) throw new Error('sbrain chat is stopping');
+          // The Lead's worktree is held for the turn only, so serve's consults and turns can use it between turns (D-274).
+          const repo = await leaseLeadWorktree({ base: mirror, ...workspace, log });
+          if (stop.closing || watcher.halted()) {
+            await repo.release();
+            throw new Error(stop.closing ? 'sbrain chat is stopping' : 'sbrain is halted (sbrain resume --confirm)');
+          }
           const t = await runLeadTurn(engine, { sessionToken: session.token, mcpUrl: addr.mcpUrl, cwd: repo.dir,
             // Design conversations (`plan`, `decide`) think on the thorough model, like --thorough (D-237).
             mode: argv.includes('--thorough') || i.mode.id === 'plan' || i.mode.id === 'decide' ? 'thorough' : 'quick',
             timeoutMs: TURN_TIMEOUT_MS,
-            systemAppend: leadOwnerSystemAppend({ agentId, repoCommit: repo.commit, branch: repo.branch,
+            systemAppend: leadOwnerSystemAppend({ agentId, repoCommit: repo.commit, branch: repo.branch, leadBranch: repo.leadBranch,
               modeCard: { id: i.mode.id, body: i.mode.prompt }, directives: i.directives }),
-            prompt: chatPrompt(i) });
+            prompt: chatPrompt(i) }).finally(() => repo.release());
           if (!t.ok) throw new Error(`${t.reason}: ${t.detail}`);
           return { text: t.text };
         } });
-      log.info('chat closed', { thread: r.threadId, turns: r.turns, redone: r.redone });
-      return 0;
+      log.info('chat closed', { thread: r.threadId, turns: r.turns, redone: r.redone, signal: stop.signal });
+      return stop.signal === null ? 0 : exitCode(stop.signal);
     } finally {
+      offSignals();
       watcher.stop();
       await closeSession(sql, session.id);
     }

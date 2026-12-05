@@ -10,6 +10,7 @@
 //               nothing, so the service's own grace period raises the alarm; "the box is down" needs no code at all.
 
 import type { Sql } from '../core/db.js';
+import { planLaneLabel } from '../llmproxy/store.js';
 import { SERVE_LOCK_KEY } from '../serve.js';
 
 /** Whether a live `sbrain serve` holds its single-instance lock on this database (D-164). */
@@ -87,10 +88,12 @@ export async function statusLines(sql: Sql, now: Date = new Date()): Promise<str
     LEFT JOIN source_cursors c ON c.source_id = s.id AND c.cursor_key = '_alive'
     WHERE s.connector <> 'sim' ORDER BY s.id`;
   for (const s of conns) lines.push(`connector  ${s.id} (${s.status}): heartbeat ${ago(s.at, now)}`);
-  const windows = await sql<{ window_name: string; status: string | null; utilization: number | null; resets_at: Date | null }[]>`
-    SELECT window_name, status, utilization, resets_at FROM plan_windows ORDER BY representative DESC, window_name`;
+  const windows = await sql<{ lane: string; account: string; window_name: string; status: string | null; utilization: number | null;
+    resets_at: Date | null }[]>`
+    SELECT lane, account, window_name, status, utilization, resets_at FROM plan_windows
+    ORDER BY lane, account, representative DESC, window_name`;
   for (const w of windows) {
-    lines.push(`plan       ${w.window_name}: ${w.utilization === null ? '?' : `${Math.round(w.utilization * 100)}%`} ${w.status ?? ''}`
+    lines.push(`plan       ${planLaneLabel(w.lane, w.account)}${w.window_name}: ${w.utilization === null ? '?' : `${Math.round(w.utilization * 100)}%`} ${w.status ?? ''}`
       + `${w.resets_at ? `, resets ${w.resets_at.toISOString().slice(0, 16)}Z` : ''}`);
   }
   return lines;

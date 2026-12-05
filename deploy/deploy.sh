@@ -16,7 +16,7 @@
 # (D-72), so a stop mid-flow is safe (the crash suite proves it).
 # Rolling back code: git -C /srv/sbrain/app checkout <previous sha> && sh deploy.sh --no-pull, valid only when no
 # contracting migration was applied in between. Migrations are forward-only and not always expand/contract: code from
-# before 0014 (or 0017) can't run on that schema, so a rollback across a contracting migration needs a DB restore (pg_restore
+# before 0014 (or 0017, or 0022) can't run on that schema, so a rollback across a contracting migration needs a DB restore (pg_restore
 # of the dump in the last restic snapshot; run `sbrain backup` before deploying one) as well as the code checkout.
 set -eu
 

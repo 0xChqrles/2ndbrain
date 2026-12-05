@@ -21,6 +21,7 @@ import type { Logger } from '../core/log.js';
 import { migrate, MIGRATIONS_DIR } from '../core/migrate.js';
 import { verifyAuditChain } from '../gate/audit.js';
 import { sentinelPresent } from '../halt/sentinel.js';
+import { planLaneLabel } from '../llmproxy/store.js';
 import { recordCheck } from './checks.js';
 
 export interface ScenarioRun {
@@ -57,9 +58,9 @@ export async function runScratchScenario(o: { serverUrl: string; name: string; m
     const [l] = await sql<{ calls: number; tokens: string | null }[]>`
       SELECT count(*)::int AS calls, sum(tokens)::text AS tokens FROM ledger WHERE kind = 'settle'`;
     // The plan windows the provider reported during the run: a live run refused by plan shedding (D-207) says so.
-    const plan = (await sql<{ w: string; status: string | null; u: number | null }[]>`
-      SELECT window_name AS w, status, utilization AS u FROM plan_windows ORDER BY window_name`)
-      .map((p) => `${p.w} ${p.status ?? '?'}${p.u === null ? '' : ` ${Math.round(p.u * 100)}%`}`);
+    const plan = (await sql<{ lane: string; account: string; w: string; status: string | null; u: number | null }[]>`
+      SELECT lane, account, window_name AS w, status, utilization AS u FROM plan_windows ORDER BY lane, account, window_name`)
+      .map((p) => `${planLaneLabel(p.lane, p.account)}${p.w} ${p.status ?? '?'}${p.u === null ? '' : ` ${Math.round(p.u * 100)}%`}`);
     const failures = [...(r.aborted ? [`aborted: ${r.aborted.slice(0, 160)}`] : []),
       ...r.checks.filter((c) => !c.ok).map((c) => `${c.at}: ${c.check}`.slice(0, 160))];
     return { ok: r.ok, scenario: scenario.name, failures,

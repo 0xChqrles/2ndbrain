@@ -235,13 +235,15 @@ describe.skipIf(!TEST_DB_URL)('memory operations (live database)', () => {
       }
 
       // A resumable engine session is a cache of this host (D-277): never exported, so the round trip is unchanged.
-      await sql`UPDATE threads SET engine_session_id = gen_random_uuid()`;
+      // Nor is the lane its transcript lives on (D-287).
+      await sql`UPDATE threads SET engine_session_id = gen_random_uuid(), engine_lane = 'claude-b'`;
       // Export, import into a fresh database, export again.
       const first = await exportMemory(sql);
       const text = `${first.lines.join('\n')}\n`;
       expect(first.counts.claim).toBeGreaterThanOrEqual(14);
       expect(first.counts).toMatchObject({ agent: 2, thread: 3, source: 1, message: 3, entity_alias: 2 });
       expect(text).not.toContain('engine_session_id');
+      expect(text).not.toContain('engine_lane');
       expect(first.counts.session).toBeGreaterThanOrEqual(3);
       expect(first.counts.commitment).toBeGreaterThanOrEqual(2);
       const header = JSON.parse(first.lines[0] ?? '{}') as Record<string, unknown>;

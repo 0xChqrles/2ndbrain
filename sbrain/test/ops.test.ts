@@ -99,11 +99,20 @@ describe.skipIf(!TEST_DB_URL)('the four alerts', () => {
     await db.sql`INSERT INTO source_cursors (source_id, cursor_key, value, updated_at) VALUES
       ('slack-x', '_alive', 'running', ${new Date(now.getTime() - 5 * 60_000)}), ('tg-x', '_alive', 'running', ${now})`;
     await setHalt(db.sql, { actor: 'owner:cli', reason: null });
-    await db.sql`INSERT INTO plan_windows (provider, window_name, status, utilization, resets_at, observed_at)
-      VALUES ('anthropic', '5h', 'allowed_warning', 0.97, ${new Date(now.getTime() + H)}, ${now}),
-             ('anthropic', '7d', 'allowed', 0.4, ${new Date(now.getTime() + 24 * H)}, ${now})`;
-    let keys = (await evaluateAlerts(db.sql, now)).map((c) => `${c.alert}:${c.key}`);
-    expect(keys).toEqual(['2:source:slack-x', '3:plan:anthropic:5h']); // the owner's own halt is not an alert
+    await db.sql`INSERT INTO plan_windows (lane, account, provider, window_name, status, utilization, resets_at, observed_at)
+      VALUES ('claude-a', 'a', 'anthropic', '5h', 'allowed_warning', 0.97, ${new Date(now.getTime() + H)}, ${now}),
+             ('claude-a', 'a', 'anthropic', '7d', 'allowed', 0.4, ${new Date(now.getTime() + 24 * H)}, ${now})`;
+    const c3 = await evaluateAlerts(db.sql, now);
+    let keys = c3.map((c) => `${c.alert}:${c.key}`);
+    expect(keys).toEqual(['2:source:slack-x', '3:plan:claude-a:a:5h']); // the owner's own halt is not an alert
+    expect(c3.find((c) => c.alert === 3)?.what).toBe('anthropic 5h plan window allowed_warning at 97%'); // plan A: as before the pool
+    // Another plan's window of the same name is its own alert, named by its lane (D-287).
+    await db.sql`INSERT INTO plan_windows (lane, account, provider, window_name, status, utilization, resets_at, observed_at)
+      VALUES ('claude-b', 'b', 'anthropic', '5h', 'rejected', 1, ${new Date(now.getTime() + H)}, ${now})`;
+    const both = (await evaluateAlerts(db.sql, now)).filter((c) => c.alert === 3);
+    expect(both.map((c) => [c.key, c.what])).toEqual([['plan:claude-a:a:5h', 'anthropic 5h plan window allowed_warning at 97%'],
+      ['plan:claude-b:b:5h', 'anthropic claude-b/b 5h plan window rejected at 100%']]);
+    await db.sql`DELETE FROM plan_windows WHERE lane = 'claude-b'`;
     await db.sql`UPDATE system_flags SET updated_by = 'budget' WHERE key = 'halt'`;
     keys = (await evaluateAlerts(db.sql, now)).map((c) => `${c.alert}:${c.key}`);
     expect(keys).toContain('3:halt:system');
@@ -152,6 +161,13 @@ describe.skipIf(!TEST_DB_URL)('heartbeat and status', () => {
       const lines = await statusLines(db.sql);
       expect(lines[0]).toBe('serve      running');
       expect(lines.some((l) => l.startsWith('checks     none armed'))).toBe(true);
+      // Plan windows: plan A's lines read as before the pool; another lane's are named (D-287).
+      await db.sql`DELETE FROM plan_windows`;
+      await db.sql`INSERT INTO plan_windows (lane, account, provider, window_name, status, utilization, representative) VALUES
+        ('claude-a', 'a', 'anthropic', '7d', 'allowed', 0.42, true), ('codex', 'main', 'openai', '5h', 'allowed', 0.3, false)`;
+      expect((await statusLines(db.sql)).filter((l) => l.startsWith('plan '))).toEqual([
+        'plan       7d: 42% allowed', 'plan       codex/main 5h: 30% allowed']);
+      await db.sql`DELETE FROM plan_windows`;
       await conn`SELECT pg_advisory_unlock(${SERVE_LOCK_KEY})`;
     } finally {
       conn.release();

@@ -211,8 +211,10 @@ export async function selectBrief(sql: Db, m: Marks): Promise<BriefContent> {
   const briefedWhat = (await sql<{ what: string | null }[]>`
     SELECT coalesce(n.body->>'what', p.what, n.kind) AS what FROM notifications n LEFT JOIN proposals p ON p.id = n.proposal_id
     WHERE n.delivery = 'brief' AND n.briefed_at IS NULL ORDER BY n.created_at, n.id LIMIT 2`).map((r) => clip(r.what ?? '', 50));
+  // The binding window of the Claude plan observed last (the per-lane Lanes line is plan commit 7).
   const [plan] = await sql<{ window_name: string; utilization: number | null }[]>`
-    SELECT window_name, utilization FROM plan_windows WHERE representative ORDER BY observed_at DESC LIMIT 1`;
+    SELECT window_name, utilization FROM plan_windows WHERE representative AND provider = 'anthropic'
+    ORDER BY observed_at DESC, lane, account LIMIT 1`;
 
   for (const x of [...newCommitments, ...asks, ...confirmable]) domains.add(x.domain);
   return {

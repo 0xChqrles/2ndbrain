@@ -289,5 +289,20 @@ describe.skipIf(!TEST_DB_URL)('metering store (live database)', () => {
     await store.observePlan([{ window: '7d', status: 'allowed', utilization: 0.2, resetsAt: new Date(1796594400_000), representative: true }]);
     const w = await store.planWindows();
     expect(w.find((x) => x.window === '7d')?.utilization).toBeCloseTo(0.2);
+    // Until the lane configuration, everything is filed under plan A (D-287); another lane's windows never shed plan A.
+    const rows = await db.sql<{ lane: string; account: string; provider: string }[]>`
+      SELECT DISTINCT lane, account, provider FROM plan_windows`;
+    expect(rows).toEqual([{ lane: 'claude-a', account: 'a', provider: 'anthropic' }]);
+    await db.sql`INSERT INTO plan_windows (lane, account, provider, window_name, status, utilization)
+      VALUES ('claude-b', 'b', 'anthropic', 'overall', 'rejected', 1), ('codex', 'main', 'openai', '5h', 'rejected', 1)`;
+    expect((await store.planWindows()).map((x) => x.window).sort()).toEqual(w.map((x) => x.window).sort());
+    await store.settle({ sessionId: s.id, provider: 'google', model: 'g', tokens: 5, usage: readGoogleUsage({}), incomplete: false, status: 200 });
+    expect(await db.sql`SELECT provider, lane, account, usd_micros FROM ledger WHERE session_id = ${s.id} ORDER BY id`).toEqual([
+      { provider: 'anthropic', lane: 'claude-a', account: 'a', usd_micros: null },
+      { provider: 'anthropic', lane: 'claude-a', account: 'a', usd_micros: null },
+      { provider: 'google', lane: 'gemini-api', account: 'default', usd_micros: null }]);
+    // Lane names are a closed set (the lane_name domain).
+    await expect(db.sql`INSERT INTO plan_windows (lane, account, provider, window_name) VALUES ('claude_a', 'a', 'anthropic', '5h')`)
+      .rejects.toMatchObject({ code: '23514' });
   });
 });

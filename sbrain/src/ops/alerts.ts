@@ -16,6 +16,7 @@ import { CONNECTOR_HEARTBEAT_MS } from '../conn/main.js';
 import type { Sql } from '../core/db.js';
 import type { Logger } from '../core/log.js';
 import { verifyAuditChain } from '../gate/audit.js';
+import { planLaneLabel } from '../llmproxy/store.js';
 import { notify, type NotifierDeps } from '../orch/notifier.js';
 import { EXPECTATIONS, lastChecks, overdueJobs, recordCheck } from './checks.js';
 
@@ -85,15 +86,17 @@ export async function evaluateAlerts(sql: Sql, now: Date): Promise<AlertConditio
     out.push({ alert: 3, key: 'halt:system', what: `Halted by ${halt.by.slice(0, 40)}`, why: 'no action or model call runs',
       recommend: 'sbrain status; sbrain resume --confirm when safe' });
   }
-  const windows = await sql<{ provider: string; window_name: string; status: string | null; utilization: number | null }[]>`
-    SELECT provider, window_name, status, utilization FROM plan_windows
+  const windows = await sql<{ lane: string; account: string; provider: string; window_name: string; status: string | null;
+    utilization: number | null }[]>`
+    SELECT lane, account, provider, window_name, status, utilization FROM plan_windows
     WHERE (resets_at IS NULL OR resets_at > ${now}) AND observed_at > ${new Date(now.getTime() - 6 * 3_600_000)}
       AND ((status IS NOT NULL AND status NOT IN ('allowed', 'allowed_warning')) OR utilization >= ${PLAN_ALERT_UTILIZATION})
-    ORDER BY provider, window_name`;
+    ORDER BY lane, account, window_name`;
   for (const w of windows) {
     const pct = w.utilization === null ? null : Math.round(w.utilization * 100);
-    out.push({ alert: 3, key: `plan:${w.provider}:${w.window_name}`,
-      what: `${w.provider} ${w.window_name} plan window ${w.status ?? ''}${pct === null ? '' : ` at ${pct}%`}`.replace(/\s+/g, ' '),
+    // Keyed by lane and account (D-287): two plans' windows of the same name are two alerts.
+    out.push({ alert: 3, key: `plan:${w.lane}:${w.account}:${w.window_name}`,
+      what: `${w.provider} ${planLaneLabel(w.lane, w.account)}${w.window_name} plan window ${w.status ?? ''}${pct === null ? '' : ` at ${pct}%`}`.replace(/\s+/g, ' '),
       why: 'system model calls are refused until it resets', recommend: 'wait for the reset, or sbrain pause' });
   }
 

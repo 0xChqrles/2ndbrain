@@ -73,8 +73,10 @@ columns and a table the code before it writes (D-256), so rolling back past 0014
 (`pg_restore` of the dump in the last restic snapshot). 0017 contracts too: it narrows `agents.runtime` to `step` and
 `agent`, and the code before it writes `harness` (D-278). Run `sudo sbrain backup` before deploying a contracting
 migration. 0015 and 0016 are expanding: the code before them runs on their schema (new columns get their value
-from a default or a trigger); 0018 to 0021 are expanding too. Pending approvals survive a deploy, except, across 0014,
-a card that needed step-up (R3 or a new recipient, a first reply to someone): 0014 drops the step-up footer and the
+from a default or a trigger); 0018 to 0021 are expanding too. 0022 contracts: it drops and recreates `plan_windows`
+with the key (lane, account, window_name), which the code before it cannot write (D-287); the table is a cache, so
+nothing is lost, but a rollback past 0022 needs a database restore like 0014 and 0017. Pending approvals survive a
+deploy, except, across 0014, a card that needed step-up (R3 or a new recipient, a first reply to someone): 0014 drops the step-up footer and the
 "new recipient" line, so the card no longer matches its hash and the next tap invalidates it (`card_changed`): nothing
 executes from it, and its case goes back to the CoS (D-284 (16)). Stages are idempotent (D-72), so a stop mid-flow is
 safe.

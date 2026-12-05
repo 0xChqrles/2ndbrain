@@ -555,8 +555,10 @@ sent to a non-Anthropic base URL.
 
 ### 12.2 Routing rules
 
-- **Windows:** `plan_windows(lane, account, window, used_pct, resets_at, observed_at)`, filled from headers and
-  pollers.
+- **Windows:** `plan_windows(lane, account, window_name, provider, status, utilization, resets_at, representative,
+  observed_at)`, key `(lane, account, window_name)`, utilization 0..1, windows `5h` and `7d` for both vendors (plus
+  Claude's `overall`), filled from headers and pollers. A cache: not exported, rebuilt by migration 0022 (D-287). Lane
+  names are a closed set (the `lane_name` domain); `account` is a config label, never an email or an id.
 - **Owner first:** owner-interactive work may use a window up to 95%; system work stops at the owner's reserve and
   moves down the ladder (D-207).
 - **Use it or lose it:** among lanes with headroom, prefer the window that resets soonest.

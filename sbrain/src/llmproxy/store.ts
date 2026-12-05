@@ -8,6 +8,22 @@ import type { MeterStore, Scope, Settlement } from './proxy.js';
 import type { PlanWindow } from './usage.js';
 
 /**
+ * The lane and account the proxy files Claude calls and plan headers under, until the lane configuration lands (plan
+ * commit 3): there is one plan, plan A (D-287). Gemini calls are filed under the `gemini-api` lane, whose one key is
+ * account `default`.
+ */
+export const DEFAULT_CLAUDE_LANE = { lane: 'claude-a', account: 'a' } as const;
+const GEMINI_LANE = { lane: 'gemini-api', account: 'default' } as const;
+
+/**
+ * How status, alerts and the selftest name a plan_windows row: nothing for plan A (the one plan before the pool, so
+ * their output is unchanged), `<lane>/<account> ` for any other lane.
+ */
+export function planLaneLabel(lane: string, account: string): string {
+  return lane === DEFAULT_CLAUDE_LANE.lane && account === DEFAULT_CLAUDE_LANE.account ? '' : `${lane}/${account} `;
+}
+
+/**
  * `now` is the clock sessions were minted on (serve's shared clock: the wall clock plus the dev sim offset), so a
  * session's expiry is judged the way the gate set it; plan windows reset on the provider's real time.
  */
@@ -38,20 +54,24 @@ export function pgMeterStore(sql: Sql, opts: { haltSentinel?: string; now?: () =
     async planWindows() {
       const rows = await sql<{ window_name: string; status: string | null; utilization: number | null; resets_at: Date | null; representative: boolean }[]>`
         SELECT window_name, status, utilization, resets_at, representative FROM plan_windows
-        WHERE provider = 'anthropic' AND (resets_at IS NULL OR resets_at > ${new Date()})`;
+        WHERE lane = ${DEFAULT_CLAUDE_LANE.lane} AND account = ${DEFAULT_CLAUDE_LANE.account}
+          AND (resets_at IS NULL OR resets_at > ${new Date()})`;
       return rows.map((r) => ({ window: r.window_name, status: r.status, utilization: r.utilization, resetsAt: r.resets_at, representative: r.representative }));
     },
     async settle(s: Settlement) {
+      const { lane, account } = s.provider === 'google' ? GEMINI_LANE : DEFAULT_CLAUDE_LANE;
       await sql`
-        INSERT INTO ledger (session_id, provider, model, kind, tokens, usage, incomplete, status)
-        VALUES (${s.sessionId}, ${s.provider}, ${s.model}, 'settle', ${s.tokens}, ${sql.json({ ...s.usage })}, ${s.incomplete}, ${s.status})`;
+        INSERT INTO ledger (session_id, provider, model, kind, tokens, usage, incomplete, status, lane, account)
+        VALUES (${s.sessionId}, ${s.provider}, ${s.model}, 'settle', ${s.tokens}, ${sql.json({ ...s.usage })}, ${s.incomplete}, ${s.status},
+                ${lane}, ${account})`;
     },
     async observePlan(windows: readonly PlanWindow[]) {
       for (const w of windows) {
         await sql`
-          INSERT INTO plan_windows (provider, window_name, status, utilization, resets_at, representative, observed_at)
-          VALUES ('anthropic', ${w.window}, ${w.status}, ${w.utilization}, ${w.resetsAt}, ${w.representative}, ${now()})
-          ON CONFLICT (provider, window_name) DO UPDATE SET status = EXCLUDED.status, utilization = EXCLUDED.utilization,
+          INSERT INTO plan_windows (lane, account, provider, window_name, status, utilization, resets_at, representative, observed_at)
+          VALUES (${DEFAULT_CLAUDE_LANE.lane}, ${DEFAULT_CLAUDE_LANE.account}, 'anthropic', ${w.window}, ${w.status}, ${w.utilization},
+                  ${w.resetsAt}, ${w.representative}, ${now()})
+          ON CONFLICT (lane, account, window_name) DO UPDATE SET status = EXCLUDED.status, utilization = EXCLUDED.utilization,
             resets_at = EXCLUDED.resets_at, representative = EXCLUDED.representative, observed_at = EXCLUDED.observed_at
           WHERE plan_windows.observed_at <= EXCLUDED.observed_at`;
       }

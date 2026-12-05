@@ -59,7 +59,8 @@ As built (M0–M1, migrations 0002 and 0003), simplified when the code is (§16 
   than what the owner saw).
 - `owner_rules(id, text, match jsonb, effect, created_at, active)`, effect `act | ask | block`.
 
-Dropped: sessions with capabilities, grants, policy revisions, labels, step-up records, the hash chain.
+Dropped: sessions with capabilities, grants, policy revisions, labels, step-up records, the hash chain. *As built
+(step 2):* the first five are gone (migration 0014, D-256); the hash chain stays for now (plan G8, §9.12).
 
 *As built (migrations 0014–0015, D-256, D-258):* the M0–M1 tables stay. A proposal executes by default: the gate
 stores it `approved` and its actions `allow` / `approved`, and queues one `executions` row per action with
@@ -75,7 +76,7 @@ proposal (`ask: true`), and the backup's data invariant "every executed action c
 | Hand | Action types | Mechanism | Idempotency |
 |---|---|---|---|
 | Telegram (owner account) | `message.send`, `message.reply`, `message.read` (built: `telegram.message.send` with `topic_id` and `reply_to_msg_id`, D-271; `message.read` later) | `mtcute` on the owner's MTProto session (one shared client per process, D-269) | `random_id` = bytes 0–7 of the idem key; one attempt, no flood-wait or internal-error retry; reconcile by the capture stream, then `messages.getHistory` (the owner's message with the same text, never one another send recorded), after a settling window (D-271) [UNVERIFIED live] |
-| Telegram (bot) | `notify_owner`, cards | `grammy` | message id per notification row |
+| Telegram (bot) | `notify_owner`, cards | our `fetch` client for the Bot API (`cockpit/telegram.ts`, no dependency; v2's draft said `grammy`, corrected by D-283) | message id per notification row |
 | Slack | `message.send`, `message.reply`, `reaction.add` (built as `slack.*`, D-267) | user token, `chat.postMessage` / `reactions.add` as the owner | `client_msg_id` + a message `metadata` marker from the idem key; reconcile by the capture stream, then `conversations.history`/`.replies` (owner + the same text, links unwrapped, as a fallback; never a twin another send recorded, D-268), after a settling window; one attempt per write, no 429 retry (D-268) [UNVERIFIED: user-token support of both markers] |
 | Email | `email.send`, `email.reply`, `email.archive`, `email.label` | Gmail API (Personal-mode OAuth client), IMAP/SMTP or JMAP for other providers | `Message-ID` header |
 | Calendar | `calendar.create`, `calendar.respond`, `calendar.move` | Google Calendar API | event `iCalUID` |
@@ -186,7 +187,8 @@ As built (M0, M4, D-136, D-196, D-198, D-209, D-216, D-219), unchanged in substa
   *As built (D-280):* under a halt the worker still claims the deterministic tasks (normalize, route, notify) and
   `telegram.reply`, which pushes a reply an agent already wrote to the owner's message (no model, no third party).
 - **Resume** with `sbrain resume --confirm` (or `/resume` from Telegram; the CLI-signature requirement is dropped):
-  halted cases come back `paused`, and the owner restarts or closes each.
+  halted cases come back `paused`, and the owner restarts or closes each. *As built (step 2):* `/resume` in Telegram
+  still answers that a halt resumes from the CLI only; allowing it is a small later change (D-283).
 - *As built (D-258, plan G6):* a halt stops every approved bundle that still has a member not started, asked or auto.
   Its queued members become `cancelled` (execution error `cancelled:halted`), its approval, if any, is revoked, and orch
   parks its case `halted`, which becomes `paused` at the resume. Nothing queued before a halt runs after it unless the
@@ -243,7 +245,8 @@ Removed (D-239).
 
 `audit_log` stays append-only and records every action, execution, approval, rule change, halt and resume, with ids
 and short summaries. The hash chain, `sbrain audit verify` and the off-box anchor are dropped (D-239); the trace
-(§13.1) is the way to answer "what did the agents do yesterday".
+(§13.1) is the way to answer "what did the agents do yesterday". *As built (step 2, plan G8, D-283):* the chain,
+`sbrain audit verify|head` and the monitor's daily verification are kept until a later cleanup removes them.
 
 ---
 

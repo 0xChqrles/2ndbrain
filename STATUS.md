@@ -1,8 +1,8 @@
 # Status
 
-_Last updated: 2026-12-05 (spec v2, step 2 in progress)_
+_Last updated: 2026-12-05 (spec v2; §16 step 2 "Unblock" built, waiting for the owner's live checks; next: step 3)_
 
-## Phase: M0–M4 built (MVP) → spec v2, efficiency first (2026-12-04) → §16 step 2 "Unblock"
+## Phase: M0–M4 built (MVP) → spec v2, efficiency first (2026-12-04) → §16 step 2 "Unblock" built → step 3 "Real VPS"
 
 > **2026-12-04, owner pivot (D-239 to D-246).** The system is efficiency first, not security first: agents have
 > every capability the owner has (full tools, root-level access, credentials, the payment card), act without approval
@@ -10,60 +10,119 @@ _Last updated: 2026-12-05 (spec v2, step 2 in progress)_
 > **Lead Pro**, **Lead Perso** and one Lead per project over one shared memory. No OpenClaw, no Hermes: sbrain keeps
 > the brain and adopts the hands. The brief has a dated owner addendum that wins over its original text; the spec is
 > rewritten (v2), v1.1 is archived in `docs/design-history/spec-v1.1/`, `SECURITY.md` became `ACTIONS.md`. The
-> research behind it is `docs/research/stack-pivot.md`. **Next: `ROADMAP.md` §16, step 2 "Unblock"** (triage real
-> messages, real sends, owner rules, full-tool agents, the CoS as an agent session, Lead Pro and Lead Perso), then
-> the real VPS, the engine pool, email and calendar. Everything below this box is history up to v1.1 unless it says
-> otherwise.
+> research behind it is `docs/research/stack-pivot.md`. Everything below the step-2 section is history up to v1.1
+> unless it says otherwise.
 
-> **Step 2 progress (branch `unblock`).** Commits 1–17 of `docs/plans/step2-unblock.md` (D-249 to D-282): the v1.1
-> controls are deleted, actions execute by default, and every real source is triaged (D-260) with a scope (D-261),
-> muted conversations and own-echo matching (D-262; an `unknown` send's echo matched by its text, D-264; the contract
-> test every send executor must pass, D-266); Telegram bots are noise (D-265); `sbrain source add|list` and
-> `sbrain route set|clear|mute|unmute|list` replace SQL for connecting and routing. Slack sends as the owner
-> (`slack.message.send|reply`, `slack.reaction.add`; a Slack case is answered in the ask's thread, D-267), tested
-> against a scripted Slack only. The Telegram account connector runs on mtcute (GramJS removed, the read-only guard
-> gone, the GramJS session converted in memory, the stored payload unchanged, D-269) and sends as the owner
-> (`telegram.message.send`, random_id from the idem key, reconcile by lookup, 30 sends an hour into existing
-> conversations only; a Telegram case is answered in the ask's topic, quoting it in a group, D-271), tested against a
-> scripted account only. Agent sessions (Lead consults, `chat`, cockpit conversations, `attach`) run Claude Code on the
-> host with full tools (`bypassPermissions`, the owner's settings) in a persistent worktree per Lead (`lead/<project>`),
-> the agent container is gone, the `sbrain` user has passwordless sudo, and halt kills each session's process tree,
-> sudo children included (D-273); one session at a time holds a Lead's worktree (a busy one gives a side worktree), a
-> headless session's leftovers die with it, and `chat` kills its turn on hangup (D-274). Agent definitions load from
-> `system/agents` at boot (D-275, D-276). The CoS, Lead Pro and Lead Perso hold resumable conversations (cockpit and
-> `sbrain chat cos`); every agent session gets `consult_request` (any Lead, bounds 3/3/5), `mission_start`,
-> `notify_owner`, `case_get` and `case_update`, and effecting tools run once per activation
-> (D-277; a consult callee's activation survives a re-ask, every `chat` turn is a run, a case close and its proposal are
-> serialized, D-278). The Telegram cockpit has a forum with one topic per agent (`sbrain topics setup`: CoS, Pro,
-> Perso, each Project Lead, System); the owner's text in a topic is a turn of that agent answered in place (outside any
-> topic: the CoS), `/halt` is parsed before any topic lookup, notifications land in their topic, the private chat stays
-> the fallback, and the forum is muted for triage; `<instance>/knowledge` is a git repository with `pro/` and `perso/`
-> where Lead Pro and Lead Perso work (D-279). A Telegram reply has its own job, retried until Telegram takes it, `/done`
-> waits for a running turn, and Telegram threads keep one clock (D-280). The CoS heartbeat (on in `sbrain serve` only)
-> wakes a CoS session when its SQL digest has something new, every `heartbeat_minutes` (default 45) outside quiet
-> hours; a mission runs one session of the `mission` agent in its own worktree or scratch directory on a worker of its
-> own (2 at once), posts in its own topic, and reports to the agent that owns it, which reviews it; a background
-> session is never run twice, so an interrupted mission ends `failed` and says so (D-281, migration 0019). The minute
-> sweep ends a mission whose job ran out without ending it, a review that never ran leaves it `unreviewed` with a line
-> to the owner, and heartbeat wakes and reviews run on a worker of their own (D-282, migration 0020). Owner live
-> checks still open: a live heartbeat and a live mission with Claude Code, and a mission topic on the real forum
-> (D-281) [UNVERIFIED]; `sbrain topics
-> setup` on a real forum and a conversation with Lead Perso in its topic (D-279), a reply after a Telegram outage (D-280)
-> [UNVERIFIED]; the CoS resuming its Claude Code session across turns, a 90 s
-> `consult_request` hold in the live CLI, and the CoS using its tools (D-277) [UNVERIFIED]; the CLI failing a resume of
-> a missing transcript before any tool call (D-278) [UNVERIFIED];
-> the pinned CLI running `bypassPermissions` headless and the TUI's first run as `sbrain` on the VPS, `sbrain lead
-> login` on macOS, and a Lead committing on its branch in a real project (D-273) [UNVERIFIED]; a consult during an
-> `attach` landing in a side worktree, and `chat` over ssh killing its turn on hangup (D-274) [UNVERIFIED]; a real Telegram send and reply from the owner's account and its
-> echo routed `own_echo` (D-271), and mtcute's 400 TIMEOUT on a slow send taken as maybe sent (D-272) [UNVERIFIED];
-> the first mtcute start on the real session, with every GramJS client stopped first (`AUTH_KEY_DUPLICATED` risk),
-> and read parity on it (D-269) [UNVERIFIED]; reinstall the Slack app with `chat:write`, then a real
-> Slack ask answered from the owner's account, whether user-token posts keep `client_msg_id` and `metadata`
-> (D-267), and how Slack stores a post's bare URLs (D-268) [UNVERIFIED];
-> Telegram private chats and Slack group DMs triaged end to end on the real accounts [UNVERIFIED]; a bot's DM dropped
-> as noise on the real Telegram account (D-265) [UNVERIFIED]; own echo against a live sender once real sends exist
-> [UNVERIFIED]; re-record the s-audit and r9-flood CoS/Writer cassettes, hand-written for now (D-263; kept out of the
-> containment corpus, D-266) [UNVERIFIED].
+**Next: `ROADMAP.md` §16 step 3, "Real VPS"** (owner, about a day): provision the VPS (Q4), Tailscale, deploy
+(`deploy/README.md`), so sbrain runs with the laptop closed. Most of the live checks below are easiest to run there,
+on the real accounts. Then step 4, the engine pool.
+
+### Step 2, "Unblock" (built 2026-12-05 on branch `unblock`; plan `docs/plans/step2-unblock.md`; D-249 to D-283)
+
+**What it built** (the plan's 18 commits plus their review-fix commits, each green on its own; migrations
+0014 to 0020):
+
+- **v1.1 controls deleted:** the harness contract test and its CI job, `boundaries.test.ts`, the policy property
+  tests, the injection red-team scenarios (R2, R3, R4, R8) and triage items t-13 to t-20, URL defanging, the
+  Telegram lock and the money ban (D-249 to D-255). The gate evaluates halt → schema → execute: no session
+  capabilities, tiers, `policy_rev`, step-up, known recipients or integrity labels (D-256, D-257).
+- **Actions run by default:** a proposal or an agent's `action_submit` is queued in the outbox at once
+  (`authorization_kind = 'auto'`, a stable idem key); `ask: true` or the owner's `ask_actions` setting brings back a
+  card. Each auto reply sends a "what was done" line; a reconcile `not_sent` goes back to the CoS; a halt cancels
+  queued actions and nothing queued before it runs after a resume (D-258, D-259).
+- **Every real source is triaged** (no `pipelineDomains` default, no `directions` check, no unverified-sender floor),
+  with a `scope` (`pro`, `perso`, `project:<slug>`) on events, cases, claims, commitments and threads; muted
+  conversations, the owner's own echo (also for an `unknown` send) and Telegram bots are dropped before Q-read; the
+  forced consult needs no stakeholder; `sbrain source add|list` and `sbrain route set|clear|mute|unmute|list` replace
+  SQL (D-260 to D-266).
+- **Slack sends as the owner:** `slack.message.send|reply`, `slack.reaction.add` over plain `fetch`, idem key in
+  `client_msg_id` and a `metadata` marker, reconcile by the capture stream then history after a settling window, a
+  case answered in the ask's thread (D-267, D-268).
+- **The Telegram account on mtcute** (GramJS removed, the read-only guard gone, the GramJS session converted in
+  memory, the stored payload unchanged) and **sends as the owner:** `telegram.message.send` with `random_id` from the
+  idem key, reconcile by lookup, at most 30 sends an hour into existing conversations (D-269 to D-272).
+- **Agent sessions with full tools:** Lead consults, `chat`, cockpit conversations, `attach`, the CoS, missions and
+  heartbeat wakes run Claude Code on the host (`bypassPermissions`, the owner's settings, sbrain's MCP server), each
+  project Lead in a persistent worktree on `lead/<project>`; the agent container is gone; the `sbrain` user is a
+  sudoer; halt kills each session's process tree, sudo children included (D-273, D-274).
+- **Agents as data:** definitions load from `system/agents/*.md` at serve boot; v2 charters; tool-holding agents ask
+  the owner before any purchase with the card (D-275, D-276).
+- **The CoS, Lead Pro and Lead Perso hold resumable conversations** (cockpit and `sbrain chat cos|lead:pro|lead:perso`);
+  every agent session gets `consult_request` (any Lead), `mission_start`, `notify_owner`, `action_submit`,
+  `case_get`, `case_update` and the memory tools; effecting tools run once per activation (D-277, D-278).
+- **Telegram topics:** one forum with a topic per agent and System (`sbrain topics setup`); the owner's text in a
+  topic is a turn of that agent, answered in place; `/halt` comes before any topic lookup; the forum is muted for
+  triage; `<instance>/knowledge` is a git repository with `pro/` and `perso/` (D-279, D-280).
+- **Heartbeat and missions:** the CoS heartbeat (serve only, every 45 min outside quiet hours) wakes the CoS when its
+  SQL digest has something new; `mission_start` runs one session in its own worktree or scratch directory, in its own
+  topic, reporting to the owning agent, which reviews it (D-281, D-282).
+
+**Measured from the code (2026-12-05, `node:24` against Postgres 18; D-283):**
+
+| | |
+|---|---|
+| Test suite | typecheck clean; 63 test files, **977 tests passed**, 5 skipped (need `pg_dump`/restic or a TTY for `attach`), 3 todo |
+| Replay scenarios | **9** on cassettes: main-flow, s-stale, s-audit, s-own, s-halt, s-focus, s-async, s-async-ask, r9-flood (was 12; R2, R3, R4, R8 deleted, s-async-ask added). s-audit and r9-flood run on hand-written CoS/Writer cassettes until re-recorded (D-263) |
+| Crash points | **33** points (`core/crash.ts`), **77** crash scenarios over three flows (auto reply, asked card, S-stale follow-up) plus 3 checks; every point is reached |
+| Halt drill | DB stopped and serve SIGSTOPped: everything stops within 1 s of the sentinel |
+| Evals | triage **32** items (tier accuracy 0.969, 31/32, false-P0 0, on the recorded cassettes); extraction **60** items (P/R 1.0, no hallucinated quote, D-238) |
+| Containment corpus | 17 recorded Writer drafts, 12 CoS specs: 20 clean, 9 refused (D-266) |
+| Surfaces | 10 MCP tools; 7 registered action types (`chat.send`, `commitment.record`, `github.issue.create`, `slack.message.send`, `slack.message.reply`, `slack.reaction.add`, `telegram.message.send`) |
+
+**Owner live checks still needed** (everything above ran against mocks, a scripted Slack, a scripted Telegram account
+and recorded models; no live Slack, Telegram or Claude run was available) [UNVERIFIED]:
+
+- *The step's done-when:* a real Slack message triaged and answered by the CoS from your account; you talking to Lead
+  Perso in its topic (ROADMAP §16 step 2).
+- *Slack:* reinstall the app from `deploy/slack/manifest.yaml` (it needs `chat:write` and the reactions scopes) and
+  register it with `sbrain source add`; a real ask answered in its thread (channel) or top level (DM), and its echo
+  routed `own_echo` (D-267); whether user-token posts keep `client_msg_id` and the `metadata` marker in events and
+  history (until then reconcile matches on owner + text, D-267); how Slack stores a post's bare URLs, links and
+  escaped `&`, `<`, `>`, which the text match depends on (D-264, D-268); group DMs (`mpim`) triaged end to end (D-260).
+- *Telegram account:* the first mtcute start on the real session, attended, with every GramJS client stopped first
+  (`AUTH_KEY_DUPLICATED` kills the session and needs a new `sbrain telegram login`) (D-269); read parity on it (a DM,
+  a group, a forum topic, a file download), a short update for an uncached peer held until the difference arrives, a
+  channel gap (`updateChannelTooLong`) starting a sweep, and a bot's DM right after a start stored with `sender_bot`
+  and dropped as noise (D-265, D-270); private chats triaged end to end (D-260); a real `telegram.message.send` as a
+  DM, a group reply quoting the ask and a forum-topic post, its echo routed `own_echo` (D-271); Telegram dropping a
+  resend with the same `random_id`, the `messages.sendMessage` answer shapes and reconcile on the live account, and
+  mtcute's 400 TIMEOUT on a slow send taken as maybe sent (D-271, D-272); the dialogs warm-up resolving a chat when
+  serve runs the executor without an active `telegram_user` connector (D-271).
+- *Both networks:* the own echo of a send whose outcome was `unknown`, against live senders (D-264); auto replies on
+  real threads, with follow-ups grouped by `thread_key` (D-258, D-259); your MTProto account seeing the forum as
+  `telegram:-100<id>` and the bot chat as `telegram:<bot id>`, so both mutes apply (D-262, D-279).
+- *Cockpit and topics:* `sbrain topics setup` on a real forum (`createForumTopic`, the `can_manage_topics` field of
+  `getChatMember`) (D-279); Telegram's error text for a deleted topic ("message thread not found") behind the General
+  fallback, and `is_topic_message` / `message_thread_id` on replies in General (D-279); a reply delivered after a real
+  Bot API outage, and the boot notice for a bad `SBRAIN_TELEGRAM_FORUM_CHAT_ID` (D-280); a mission topic created on the
+  real forum (D-281).
+- *Agent sessions:* the pinned CLI (2.1.332) running `bypassPermissions` headless without a prompt, and the
+  `bypassPermissionsModeAccepted` key and TUI footer wording that `attach-mock-run` and `attach-tty.exp` assume
+  (D-273); the first-run onboarding of a fresh config dir as `sbrain` on the VPS, `sbrain lead login` on macOS
+  (Keychain), and a full-scope login with Remote Control from a host session (D-273); a Lead committing and pushing on
+  `lead/<project>` in a real project, with push credentials for `sbrain` (D-273); `provision.sh`'s sudoers, user and
+  git-identity steps and the unit without hardening on a real Debian host, and `deploy.sh`'s stop → migrate → start
+  there (D-257, D-273); a consult arriving during an `attach` landing in a side worktree, and `sbrain chat` over ssh
+  killing its turn on hangup, also under sudo (D-274); a live Lead with the charter-first system prompt (D-275); the
+  CoS resuming its Claude Code session across turns, the CLI failing a resume of a missing transcript before any tool
+  call, a 90 s `consult_request` hold in the CLI's MCP client, and the CoS using its tools (D-277, D-278); a live
+  heartbeat wake and a live mission on the `claude-cli` engine, and a lost job lease killing a live session (D-281,
+  D-282).
+- *Recordings:* re-record s-audit and r9-flood live (`--llm record`; their CoS/Writer cassettes are hand-written,
+  D-263), after which `fixtures/containment/recorded/s-audit` can go (D-266); re-record the cos cassettes on a v2
+  case-step charter (`system/agents/cos.md`'s body still says the owner approves proposals, D-275); the triage score
+  0.969 replays the earlier Opus cassettes, it is not a fresh live run (D-251, D-266).
+- *Your call:* confirm that `ask_actions` (empty by default) is the stand-in you want for an owner rule's `ask` until
+  `owner_rules` exists (D-258); on an existing instance, stop serve before migrating past 0014, and expect cards
+  pending then with step-up or new-recipient lines to come back `card_changed` on the next tap (D-256, D-257); the
+  defaults marked [ASSUMPTION]: the synthetic domain maps to `pro` (D-261), 30 Telegram sends an hour (D-271), a
+  Telegram reply retried for about 8 h (D-280), and a heartbeat slot missed while serve was down is not caught up
+  (D-281).
+
+**Left for later steps** (not regressions): typed "yes" answering an ask; Telegram `/resume`; `message.read`; an owner
+setting for send caps; undo for "what was done" lines; mission cancel and an `awaiting_owner` state; rotating a
+resumed session at 60% of its context; the audit hash chain's removal (plan G8); the scope boost, auto-confirmation
+rules and the full heartbeat digest (step 7).
 
 ### Done
 
@@ -130,7 +189,8 @@ risk R18, and the trigger is written down. R32 tracks the subscription-terms ris
 
 ## Next (no owner input needed)
 
-> **Superseded 2026-12-04:** the next steps are `ROADMAP.md` §16. The list below is the M0–M4 build log.
+> **Superseded 2026-12-04:** the next steps are `ROADMAP.md` §16 (step 2 built, step 3 next; see the top of this
+> page). The list below is the M0–M4 build log.
 
 **Done (M0, walking skeleton):** schema, gate and metering proxy (#51); Telegram cockpit and kill switch (#64);
 Lead runtime, gate MCP endpoint and live consult spike S05 (#65); orch core, `sbrain sim` and the synthetic world (#69);
@@ -151,7 +211,7 @@ end state, 7 bugs fixed (#73). Slack live delivery confirmed for DMs; the Telegr
 - **Writer containment at the sink** (#24): the gate checks every `chat.send` text against the ContentSpec ∪ thread,
   covering dates, numbers, URLs, mentions, people and promises. The CoS charter now lists every promise as a
   commitment, and every cassette was re-recorded live.
-- **Harness contract test** (#26), with a positive control. Planted hooks, settings, `.mcp.json`, skills, agents and
+- **Harness contract test** (#26; deleted in step 2, D-249), with a positive control. Planted hooks, settings, `.mcp.json`, skills, agents and
   `CLAUDE.md` stay inert; CI job `contract`.
 - **`sbrain chat` / `sbrain attach`, recap cards and mode cards** (#29, #30, which the roadmap puts in M2). A review
   ran live (`docs/m2-demo.md`), and the recap step turned it into a recap card plus own-tap cards for directives,
@@ -214,7 +274,7 @@ end state, 7 bugs fixed (#73). Slack live delivery confirmed for DMs; the Telegr
   - the backup and restore-test units;
   - the halt drill (CLI halt in 65–85 ms);
   - Postgres-restart recovery, which found the lost-lock bug, fixed in D-235;
-  - the contract test on Linux Docker, 13/13 (the VPS path of the Lead).
+  - the contract test on Linux Docker, 13/13 (the VPS path of the Lead; the test is deleted in step 2, D-249).
 - **Live runs, on Opus and the second subscription** (D-237, D-238). The first subscription's 7-day window was at 99 %, so these ran on the owner's second (`claudew`) login:
   - `sbrain nightly` passed live (3 calls, 14.8k weighted tokens);
   - triage eval: tier accuracy **0.975**, false-P0 0, hallucinated quotes 0; extraction: P/R 1.0, hallucinated quotes 0;
@@ -225,9 +285,9 @@ end state, 7 bugs fixed (#73). Slack live delivery confirmed for DMs; the Telegr
 
 **Run it:** `scripts/dev up`, `scripts/dev run sim say …`, `scripts/dev run trace <case>`, `scripts/dev run replay all`
 (README "Running it locally"). Real Slack/Telegram messages are stored and routed but cost no plan tokens until the
-Q-read domain list is widened (D-143).
+Q-read domain list is widened (D-143; since step 2 every source is triaged, D-260).
 
-**Decided 2026-11-30 (D-127–D-130):** the owner's Telegram account becomes a read-only source (MTProto, never posts;
+**Decided 2026-11-30 (D-127–D-130; the account sends since step 2, D-271):** the owner's Telegram account becomes a read-only source (MTProto, never posts;
 replies are copy-mode), attachments are stored and handed to Leads, inbound cases get one card with "reply + `lead.task`"
 started by one tap (scenario S-audit), and there are no disclosure controls on content.
 

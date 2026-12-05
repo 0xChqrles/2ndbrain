@@ -83,7 +83,7 @@ adding one needs no decision-log line.
 | Schemas | `zod` 4 | Exported as JSON Schema for MCP tools |
 | Engines | Claude Code CLI (pinned), Codex CLI `app-server` (pinned), Gemini API through `ai` + `@ai-sdk/google` | §12 |
 | MCP | `@modelcontextprotocol/sdk`, Streamable HTTP | sbrain's tools for every agent (§5.1) |
-| Telegram | `grammy` (bot, cockpit) and `mtcute` (owner account, read and send) | GramJS was archived in July 2026 [R:stack-pivot] |
+| Telegram | the cockpit bot on our own `fetch` client for the Bot API (`cockpit/telegram.ts`, no dependency, as built since M0) and `mtcute` (owner account, read and send, D-269) | GramJS was archived in July 2026 [R:stack-pivot]; v2's first draft named `grammy` for the bot, corrected in step 2 (plan H4, D-283) |
 | Slack | plain `fetch` against the Web API (no SDK, D-126, D-267), Socket Mode | User token with `chat:write`, `reactions:write`, `reactions:read` |
 | Email | `googleapis` (Gmail API), `imapflow` + `nodemailer`, JMAP over HTTP | §9.3 |
 | Web | Claude Code WebFetch/WebSearch, Playwright MCP, Browser Use Cloud, the Mac's Chrome over CDP | §9.4 |
@@ -589,7 +589,8 @@ the Writer (D-248); the deterministic prefilter keeps noise away from it.
 
 Our tables are the trace: `runs`, `actions`, `executions`, `ledger`, `notifications`, `case_transitions`,
 `mission_events`. `sbrain trace <id>` walks any of them (as built, M0). The audit log stays append-only; its hash
-chain is dropped (D-239).
+chain is dropped (D-239). *As built (step 2, plan G8, D-283):* the chain, `sbrain audit verify` and the monitor's daily
+check are still there; dropping them is a later cleanup, not a step-2 item.
 
 ### 13.2 Testing — D-35
 
@@ -597,11 +598,9 @@ chain is dropped (D-239).
 |---|---|
 | Unit | normalizers on fixtures, the EN/FR deadline fixture, the mode validator, `respond_by`, routing, owner-rule matching, lane selection |
 | Property | an outbox action executes at most once under any interleaving of crash, retry and reconcile; an `ask` approval executes exactly the action it was shown; halt stops every executor |
-| **Reliability invariants (zero tolerance in CI)** | (1) no external effect executes twice; (2) every `unknown` execution is reconciled before any retry; (3) halt stops new executions within 1 s and survives a DB outage; (4) a crash at any crash point recovers to a consistent state (56 scenarios, D-163, D-218; since D-258, three flows:
-the default auto-executed reply, the asked card, and S-stale on the asked path, with the new point
-`gate.outbox.after_auto_checks`; 77 scenarios); (5) export → import round-trips the claim graph byte for byte; (6) dedup on `(source, account, external_id)` holds |
-| Replay harness | `sbrain replay <scenario>` on cassettes (D-158 to D-160). The red-team scenarios R2, R3, R4 and R8 are deleted; R9 (flood) stays, for cost |
-| Evals | triage (32 items, EN/FR; the 8 injection items are deleted, D-251), consult, extraction, retrieval, writer containment (§13.3) |
+| **Reliability invariants (zero tolerance in CI)** | (1) no external effect executes twice; (2) every `unknown` execution is reconciled before any retry; (3) halt stops new executions within 1 s and survives a DB outage; (4) a crash at any crash point recovers to a consistent state (56 scenarios, D-163, D-218; since D-258, three flows: the default auto-executed reply, the asked card, and S-stale on the asked path, with the new point `gate.outbox.after_auto_checks`; measured after step 2: 33 points, 77 scenarios, D-283); (5) export → import round-trips the claim graph byte for byte; (6) dedup on `(source, account, external_id)` holds |
+| Replay harness | `sbrain replay <scenario>` on cassettes (D-158 to D-160). The red-team scenarios R2, R3, R4 and R8 are deleted; R9 (flood) stays, for cost. After step 2: 9 scenarios (main-flow, s-stale, s-audit, s-own, s-halt, s-focus, s-async, s-async-ask, r9-flood), two of them on hand-written CoS/Writer cassettes until re-recorded (D-263) |
+| Evals | triage (32 items, EN/FR; the 8 injection items are deleted, D-251) and extraction (60 items) are built; consult, retrieval and writer containment are not yet (§13.3). The containment regression corpus over the recorded cassettes holds 17 Writer drafts and 12 CoS specs (D-266) |
 
 Deleted (D-239, D-242): the security invariants, the harness contract test and its CI job, `boundaries.test.ts`,
 the policy property tests, the injection red-team corpus.

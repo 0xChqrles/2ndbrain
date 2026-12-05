@@ -1,9 +1,10 @@
 # M0 runtime contract (build plan for M0 + M1)
 
-This note fixes the seams between the M0 modules so they can be built in parallel. The spec (§7, §6, §9, §11,
+This note fixes the seams between the M0 modules so they can be built in parallel. It is kept current where the code
+moved (the step-2 notes below). The spec (§7, §6, §9, §11,
 §15.1, §15.6) stays the contract for behaviour; this file only fixes module boundaries, interfaces and names.
 Decisions taken while building go to `DECISIONS.md` as usual. Threat model: D-113 and D-130 (no
-confidentiality machinery). Synthetic world for tests and the demo; real data may flow from M0 (D-113).
+confidentiality machinery); since spec v2, efficiency first (D-239). Synthetic world for tests and the demo; real data may flow from M0 (D-113).
 
 ## Process model (D-113)
 
@@ -22,12 +23,12 @@ runs, sessions, open consults, `executing` executions; D-164; ARCHITECTURE.md §
 
 | Module | Directory | Owns (writes) | Must not |
 |---|---|---|---|
-| Gate | `src/gate/` | sessions, agent_messages, proposals, actions, approvals, approval_uses, executions, audit_log, system_flags, owner_settings, sim_outbox, commitments (via executor), sources (revocation, M3) | call a model |
+| Gate | `src/gate/` | sessions, agent_messages, proposals, actions, approvals, approval_uses, executions, audit_log, system_flags, owner_settings, sim_outbox, commitments (via executor), sources (`sbrain source add`, D-260; revocation, M3) | call a model |
 | Metering proxy | `src/llmproxy/` | ledger, plan_windows | |
-| Orchestrator | `src/orch/` | jobs, events, event_stages, cases, case_transitions, entities, entity_aliases, agents (definitions loaded at boot, D-275; status, M3), notifications (decision side), briefs, brief_items, runs | write gate tables (use gate functions) |
+| Orchestrator | `src/orch/` | jobs, events, event_stages, cases, case_transitions, entities, entity_aliases, agents (definitions loaded at boot, D-275; status, M3), notifications (decision side), briefs, brief_items, runs, threads, messages, missions (D-277), heartbeats (D-281) | write gate tables (use gate functions) |
 | Step runner | `src/runner/` | nothing (no DB import) | import `postgres` |
-| Lead harness | `src/harness/` | nothing directly (the Lead writes through the gate's MCP endpoint) | hold sbrain credentials in the child |
-| Cockpit | `src/cockpit/`, `src/cockpit/web/` | notifications (delivery fields only), notification_feedback, the `web_*` tables (paired devices, pairing codes, push subscriptions) | take message text as approval (D-121) |
+| Lead harness | `src/harness/` | nothing directly (the Lead writes through the gate's MCP endpoint) | (M0: hold sbrain credentials in the child; withdrawn by D-242: agents may read them) |
+| Cockpit | `src/cockpit/`, `src/cockpit/web/` | notifications (delivery fields only), notification_feedback, the `web_*` tables (paired devices, pairing codes, push subscriptions), telegram_topics (D-279) | take message text as approval (D-121; still true in step 2) |
 | Halt | `src/halt/` | the sentinel file; `system_flags` only through a gate function | |
 | CLI | `src/cli/` | `sim_clock` (dev only) and `raw_inbound` for `sim` (through `conn/`) | |
 
@@ -51,7 +52,9 @@ together (`transitionCase(…, { then })`, D-168).
 1. `normalize {raw_id}`: connector normalizer (`sim`, `slack` = `normalizeSlack`, `telegram_user` =
    `normalizeTelegram`) → `events` row + stage; inbound messages with a thread call `gate.invalidateByInbound`.
 2. `route {event_id}`: routing rules (channel → project, sender → person entity) from the synthetic world
-   (`fixtures/synthetic/world/`) or `system/routing.yaml`.
+   (`fixtures/synthetic/world/`); for real conversations, the conversation entity's `attrs.scope` / `attrs.project_id`
+   set with `sbrain route set` (instance data, D-261). The prefilter drops muted conversations and the owner's own
+   echo (D-262, D-264) and Telegram bots (D-265). (`system/routing.yaml` was never built.)
 3. `qread {event_id}`: step `qreader` (runner) → stage result; `deadline.ts` resolves `due_text`; the triage rule
    opens a case for a request addressed to the owner.
 4. `case.open` → case row, `respond_by`; forced-consult rule (technical topic + project has a Lead) →
@@ -140,8 +143,9 @@ As built (D-146 to -3), imported from `src/runner/index.ts`:
 
 - `createRoutedEngine({ anthropic: createClaudeCliEngine({ proxyUrl, oauthToken }), google: createGeminiEngine({ proxyUrl }) })`
   is the live engine; `createCassetteEngine({ dir, mode: 'replay' | 'record' | 'update', inner? })` wraps it.
-  Routes and exact model ids are in `src/runner/routes.ts` (`qreader` Haiku 5.5, `cos` Sonnet 5.5, `writer`
-  `gemini-3.5-flash-lite` with `gemini-3.5-flash` as the transient fallback, D-161).
+  Routes and exact model ids are in `src/runner/routes.ts` (M0: `qreader` Haiku 5.5, `cos` Sonnet 5.5; since D-237
+  Opus 5.5 on every Anthropic route; `writer` `gemini-3.5-flash-lite` with `gemini-3.5-flash` as the transient
+  fallback, D-161).
 - **Orch's ports:** `createStepPorts(engine, { systemDir?, style? }) → { qreader: QReader, cos: CosStep, writer:
   WriterStep }` (`src/runner/ports.ts`) is what `serve` passes as orch's `steps`. The Writer adapter runs the draft
   check (commitment lexicon, weekday names) with one retry and throws `draft_rejected` when the second draft is
@@ -176,7 +180,10 @@ fires; `gate.awaitConsultReply` reads it) → `closeSession(callee)`. Decisions 
 Telegram Bot API over `fetch` (no dependency), long polling. `deliver(notification)` sends the card text from
 `gate.getCard` with inline buttons; `callback_data` = `v1:<a|r|n>:<proposal id hex>:<rendered_hash first 8 hex>`.
 Checks: `from.id` = owner, chat = the private chat; callbacks only (D-121). After a decision the card is edited
-to show the outcome. Commands: `/halt`, `/status`.
+to show the outcome. Commands: `/halt`, `/status`. *Since step 2 (D-279, D-280):* the chat may also be the forum
+supergroup `SBRAIN_TELEGRAM_FORUM_CHAT_ID`, with one topic per agent; `/halt` is parsed before any topic lookup; the
+owner's other text in a topic is a `lead.turn` of that agent (outside any topic: the CoS), answered in place by a
+`telegram.reply` job.
 As built (D-133 to -3):
 
 ```ts

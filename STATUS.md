@@ -15,7 +15,7 @@ _Last updated: 2026-12-05 (spec v2, step 2 in progress)_
 > the real VPS, the engine pool, email and calendar. Everything below this box is history up to v1.1 unless it says
 > otherwise.
 
-> **Step 2 progress (branch `unblock`).** Commits 1–17 of `docs/plans/step2-unblock.md` (D-249 to D-281): the v1.1
+> **Step 2 progress (branch `unblock`).** Commits 1–17 of `docs/plans/step2-unblock.md` (D-249 to D-282): the v1.1
 > controls are deleted, actions execute by default, and every real source is triaged (D-260) with a scope (D-261),
 > muted conversations and own-echo matching (D-262; an `unknown` send's echo matched by its text, D-264; the contract
 > test every send executor must pass, D-266); Telegram bots are noise (D-265); `sbrain source add|list` and
@@ -43,7 +43,9 @@ _Last updated: 2026-12-05 (spec v2, step 2 in progress)_
 > wakes a CoS session when its SQL digest has something new, every `heartbeat_minutes` (default 45) outside quiet
 > hours; a mission runs one session of the `mission` agent in its own worktree or scratch directory on a worker of its
 > own (2 at once), posts in its own topic, and reports to the agent that owns it, which reviews it; a background
-> session is never run twice, so an interrupted mission ends `failed` and says so (D-281, migration 0019). Owner live
+> session is never run twice, so an interrupted mission ends `failed` and says so (D-281, migration 0019). The minute
+> sweep ends a mission whose job ran out without ending it, a review that never ran leaves it `unreviewed` with a line
+> to the owner, and heartbeat wakes and reviews run on a worker of their own (D-282, migration 0020). Owner live
 > checks still open: a live heartbeat and a live mission with Claude Code, and a mission topic on the real forum
 > (D-281) [UNVERIFIED]; `sbrain topics
 > setup` on a real forum and a conversation with Lead Perso in its topic (D-279), a reply after a Telegram outage (D-280)

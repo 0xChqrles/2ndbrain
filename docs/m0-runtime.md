@@ -235,7 +235,17 @@ New decisions are written as `D-TBD-<module>-<n>` and renumbered on merge. `STAT
 - **Outbox tick order:** `runOutbox` → `lateConsultTick` (S-async) → `syncCases` → `syncControl` (halt → `halted`,
   resume → `paused`) → `deliverDue`. The sweep adds `briefTick` (once per owner-local day at `brief_time`).
 - **Tasks:** `lead.turn {thread_id, message_id}` (a cockpit conversation's turn; `telegram` for a Telegram turn) and
-  `telegram.reply {thread_id, message_id, telegram}` (that turn's stored reply, pushed until Telegram takes it, D-280).
+  `telegram.reply {thread_id, message_id, telegram}` (that turn's stored reply, pushed until Telegram takes it, D-280),
+  `cos.heartbeat {heartbeat_id}` (a heartbeat whose digest had something new wakes the CoS), `mission.run {mission_id}`
+  (a mission's session, queued by `mission_start`, 3 attempts) and `mission.report {mission_id}` (the owning agent
+  reviews the report) (D-281, D-282).
+- **Workers:** the pipeline's (`concurrency`, default 2) runs every other task; `mission.run` has its own
+  (`missionConcurrency`, default 2) and `cos.heartbeat` and `mission.report` share a third (`backgroundConcurrency`,
+  default 2), so a session of up to an hour or ten minutes never holds a pipeline slot (D-281, D-282). Background
+  sessions get the job's lease-lost signal, which kills them.
+- **Heartbeat timer:** `sbrain serve` only, every 60 s (`heartbeatMs`); off in tests, the replay, crash runs and `sbrain
+  orch` alone. It writes a `heartbeats` row once `heartbeat_minutes` have passed (D-281). The minute sweep also ends
+  missions whose job ended without ending them (D-282).
   Claims put owner tasks first (`lead.turn`, `telegram.reply`, `thread.close`); a worker `taskFilter` narrows claims under a pause or a halt; `DeferJobError`
   requeues without spending an attempt (a paused agent, a step a halt stopped).
 - **Consulter:** orch waits until its deadline; the Lead may run on in the background until its session ends (deadline

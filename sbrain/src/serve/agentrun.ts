@@ -2,7 +2,9 @@
 // `mission.run` and `mission.report` jobs, with Claude Code on the host with full tools (harness/turn.ts), the agent's
 // charter and a system prompt that says the owner is not in the conversation (harness/prompt.ts backgroundSystemAppend).
 //   • the working directory: a mission's workspace (given), a Project Lead's persistent worktree (fetched base, leased
-//     for the run, D-273, D-274), or the agent's own directory (core/agents.ts agentWorkdir);
+//     for the run, D-273, D-274), or the agent's own directory (core/agents.ts agentWorkdir); orch takes the last two
+//     with prepare() before the run's row exists, so a failure there is retried (D-282);
+//   • the job's lease-lost signal kills the session (another attempt may own the activation now);
 //   • a fresh engine session under a new id (returned, so a later step can resume it);
 //   • a mission's workspace: a worktree of the brief's repository's local base on `mission/<id>` (harness/repo.ts
 //     missionWorkspace, ensureWorktree), else a scratch directory `<data>/missions/<id>`. Never deleted here.
@@ -56,7 +58,7 @@ export function createAgentRunPort(o: { sql: Sql; engine: LeadEngine; mcpUrl: st
       const where = i.cwd !== null ? { dir: i.cwd, release: async () => undefined } : await ownDir(i.agentId);
       const id = randomUUID();
       const t = await runLeadTurn(engine, { sessionToken: i.sessionToken, mcpUrl: o.mcpUrl, cwd: where.dir, mode: 'quick',
-        timeoutMs: i.timeoutMs, session: { id, resume: false }, prompt: i.prompt,
+        timeoutMs: i.timeoutMs, session: { id, resume: false }, prompt: i.prompt, ...(i.signal ? { signal: i.signal } : {}),
         systemAppend: backgroundSystemAppend({ agentId: i.agentId, charter, workdir: where.dir, purpose: i.purpose, directives: i.directives }) })
         .finally(() => where.release());
       if (!t.ok) throw new Error(`${t.reason}: ${t.detail}`.slice(0, 300));
@@ -80,5 +82,7 @@ export function createAgentRunPort(o: { sql: Sql; engine: LeadEngine; mcpUrl: st
     },
 
     head: (dir) => worktreeHead(dir),
+
+    prepare: (agentId) => ownDir(agentId),
   };
 }

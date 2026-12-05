@@ -13,7 +13,9 @@
 //   cosHeartbeatStage  the `cos.heartbeat` job: one CoS agent session (runStep: agent `cos`, trigger `heartbeat`, the
 //                      row's id) given the digest as data; it acts with its tools and tells the owner only what matters
 //                      (notify_owner). Run at most once: an attempt that started and did not finish is not run again
-//                      (its shell and web effects would repeat); its sbrain tools are keyed on the trigger (D-277)
+//                      (its shell and web effects would repeat); its sbrain tools are keyed on the trigger (D-277). The
+//                      directives and the CoS's directory are prepared before the run's row (a failure retries), and the
+//                      job's lease-lost signal kills the session (D-282)
 //
 // No crash point: the row and its job commit together, and the session's run is never repeated (D-281).
 
@@ -199,7 +201,7 @@ export function heartbeatPrompt(d: HeartbeatDigest, timeZone: string): string {
 const Output = z.object({ text: z.string(), engine_session_id: z.string().nullable() });
 
 /** The `cos.heartbeat` job (see the header). */
-export async function cosHeartbeatStage(deps: OrchDeps, heartbeatId: string): Promise<void> {
+export async function cosHeartbeatStage(deps: OrchDeps, heartbeatId: string, signal?: AbortSignal): Promise<void> {
   const { sql } = deps;
   const [h] = await sql<{ id: string; woke: boolean; digest: HeartbeatDigest; items: number }[]>`
     SELECT id::text, woke, digest, items FROM heartbeats WHERE id = ${heartbeatId}`;
@@ -210,18 +212,24 @@ export async function cosHeartbeatStage(deps: OrchDeps, heartbeatId: string): Pr
     deps.log?.warn('heartbeat session interrupted earlier: not run again', { heartbeat: heartbeatId });
     return;
   }
+  if (state === 'ok') return;
   const port = deps.steps.agentRun;
-  if (!port && state === 'none') throw new PermanentJobError('no agent runner in this process');
+  if (!port) throw new PermanentJobError('no agent runner in this process');
   const domain = await ownerConversationDomain(sql);
   const timeZone = (await loadAttention(sql, deps.gate.timeZone)).timeZone;
-  await runStep(deps, { agent: 'cos', runtime: 'agent', triggerKind: 'heartbeat', triggerRef: heartbeatId, treeId: heartbeatId,
-    caseId: null, domain, budgetTokens: deps.budgets?.heartbeat ?? DEFAULT_BUDGETS.heartbeat, originChannel: 'event', priority: 'event',
-    ttlSeconds: HEARTBEAT_TIMEOUT_MS / 1000 + 600, crashAt: null, manifest: { heartbeat: heartbeatId, items: h.items } },
-  async (auth) => {
-    if (!port) throw new PermanentJobError('no agent runner in this process');
-    const directives = (await l0Directives(sql, { domain, projectId: null })).map((d) => d.text);
-    const r = await port.run({ agentId: 'cos', purpose: 'heartbeat', sessionToken: auth.sessionToken, cwd: null,
-      prompt: heartbeatPrompt(h.digest, timeZone), directives, timeoutMs: HEARTBEAT_TIMEOUT_MS });
-    return { text: r.text.slice(0, 8000), engine_session_id: r.engineSessionId };
-  }, (o) => Output.parse(o) as unknown as JsonObject);
+  // Deterministic preparation before the run's row, so its failure is a job retry, not an attempted session (D-282).
+  const directives = (await l0Directives(sql, { domain, projectId: null })).map((d) => d.text);
+  const where = port.prepare ? await port.prepare('cos') : null;
+  try {
+    await runStep(deps, { agent: 'cos', runtime: 'agent', triggerKind: 'heartbeat', triggerRef: heartbeatId, treeId: heartbeatId,
+      caseId: null, domain, budgetTokens: deps.budgets?.heartbeat ?? DEFAULT_BUDGETS.heartbeat, originChannel: 'event', priority: 'event',
+      ttlSeconds: HEARTBEAT_TIMEOUT_MS / 1000 + 600, crashAt: null, manifest: { heartbeat: heartbeatId, items: h.items } },
+    async (auth) => {
+      const r = await port.run({ agentId: 'cos', purpose: 'heartbeat', sessionToken: auth.sessionToken, cwd: where?.dir ?? null,
+        prompt: heartbeatPrompt(h.digest, timeZone), directives, timeoutMs: HEARTBEAT_TIMEOUT_MS, ...(signal ? { signal } : {}) });
+      return { text: r.text.slice(0, 8000), engine_session_id: r.engineSessionId };
+    }, (o) => Output.parse(o) as unknown as JsonObject);
+  } finally {
+    await where?.release();
+  }
 }

@@ -18,7 +18,7 @@ import type { AgentTools } from '../gate/mcp.js';
 import { askHash } from './cases.js';
 import { restartCase } from './control.js';
 import { enqueue } from './jobs.js';
-import { MISSION_AGENT, missionTopic } from './missions.js';
+import { MISSION_AGENT, MISSION_RUN_ATTEMPTS, missionTopic } from './missions.js';
 import { notifierDeps, notify } from './notifier.js';
 import { getStage, threadMessages, type CaseState, type OrchDeps } from './support.js';
 import type { QReadStage } from './stages.js';
@@ -107,7 +107,7 @@ export async function missionStart(sql: Sql, i: { sessionId: string; agentId: st
       if (!old) throw new Error('mission conflict without a row');
       return { ok: true as const, mission_id: old.id, status: old.status, deduped: true };
     }
-    await enqueue(tx, 'mission.run', { mission_id: m.id }, { jobKey: `mission:${m.id}` });
+    await enqueue(tx, 'mission.run', { mission_id: m.id }, { jobKey: `mission:${m.id}`, maxAttempts: MISSION_RUN_ATTEMPTS });
     return { ok: true as const, mission_id: m.id, status: 'queued', deduped: false };
   });
 }

@@ -9,25 +9,32 @@
 //                       running → reviewing (the session answered: its last message is the report) or failed, the
 //                       report stored and the `mission.report` job queued in one transaction; a line in the topic
 //   missionReportStage  the owning agent (a Lead, or the CoS) gets one background session with the report, tells the
-//                       owner what matters (notify_owner) and follows up; reviewing → done
+//                       owner what matters (notify_owner) and follows up; reviewing → done, or `unreviewed` when that
+//                       session failed or was interrupted (a line in the topic says so; D-282)
+//   missionSweep        the minute sweep: a mission still queued or running whose `mission.run` job ended (out of
+//                       attempts, its last attempt's lease ran out, its worker died) ends `failed` and reports; one still
+//                       reviewing whose `mission.report` job ended is `unreviewed` (D-282)
 //
 // At most once (ACTIONS §9.6 spirit for direct effects): a mission's session, like the review, is never run twice. A
 // re-entry that finds an attempt that started and never succeeded (a crash, a halt, a timeout) ends the mission
 // `failed` (`interrupted`, `halted`, the error) and reports that, instead of running the brief again: its shell, git
 // and web effects would repeat. Its sbrain tools are keyed on the run's trigger (D-277). Every transition is one guarded
 // UPDATE, so a re-run of a job finds its work done; the topic lines are notifier rows keyed per mission and event.
-// No crash point: nothing between two writes needs one (D-281).
+// No crash point: nothing between two writes needs one (D-281). The deterministic preparation (the L0 directives, the
+// owning agent's working directory) runs before the run's row exists, so its failure is a job retry, not an attempted
+// session; the job's lease-lost signal kills a session another attempt may now own (D-282).
 //
 // Missions run on a worker of their own (orch/start.ts): at most `missionConcurrency` (default 2, §10.6) at once,
 // so a long mission never holds a slot of the pipeline's worker.
 
 import { z } from 'zod';
+import { projectOfLead } from '../core/agents.js';
 import type { Db } from '../core/db.js';
 import type { JsonObject } from '../core/hash.js';
 import { MissionBrief, MissionReport } from '../core/protocol.js';
 import { l0Directives } from '../gate/claims.js';
 import { isHalted } from '../gate/gateway.js';
-import { enqueue, PermanentJobError } from './jobs.js';
+import { DeferJobError, enqueue, PermanentJobError } from './jobs.js';
 import { notifierDeps, notify } from './notifier.js';
 import { ownerConversationDomain } from './ownerturn.js';
 import type { AgentRunPort, MissionWorkspace } from './ports.js';
@@ -39,11 +46,13 @@ export const MISSION_AGENT = 'mission';
 export const MISSION_TIMEOUT_MS = 60 * 60_000;
 /** The owning agent's review of the report [ASSUMPTION: 10 min]. */
 export const MISSION_REPORT_TIMEOUT_MS = 10 * 60_000;
+/** Attempts of a `mission.run` job (D-281 (6)): a re-run after a crash only sees the attempt and ends the mission. */
+export const MISSION_RUN_ATTEMPTS = 3;
 /** Attempts of a `mission.report` job: a re-run after a crash only sees the attempt and moves on. */
 export const MISSION_REPORT_ATTEMPTS = 3;
 const SUMMARY_MAX = 8000;
 
-export type MissionStatus = 'queued' | 'running' | 'awaiting_owner' | 'reviewing' | 'done' | 'failed' | 'cancelled';
+export type MissionStatus = 'queued' | 'running' | 'awaiting_owner' | 'reviewing' | 'unreviewed' | 'done' | 'failed' | 'cancelled';
 
 interface MissionRow {
   id: string;
@@ -76,7 +85,7 @@ function titleOf(m: MissionRow): string {
 }
 
 /** A line in the mission's topic: one per mission and event (the notifier's dedup key), so a re-run never repeats it. */
-async function topicLine(deps: OrchDeps, m: MissionRow, event: 'started' | 'ended', what: string, text: string): Promise<void> {
+async function topicLine(deps: OrchDeps, m: MissionRow, event: 'started' | 'ended' | 'unreviewed', what: string, text: string): Promise<void> {
   await notify(notifierDeps(deps), { kind: 'agent', tier: 'decide', dedupKey: `mission:${m.id}:${event}`,
     body: { what, text }, topic: missionTopic(m.id) });
 }
@@ -88,6 +97,19 @@ async function missionDomain(sql: Db, m: MissionRow): Promise<string> {
     if (s) return s.domain;
   }
   return ownerConversationDomain(sql);
+}
+
+/**
+ * The project whose directives a mission's sessions get: its owner's when that is a Project Lead (`pl:<project>`, the
+ * project entity by its alias, as serve/agentrun.ts finds its repo), else none (the CoS, Lead Pro, Lead Perso).
+ */
+export async function ownerProjectId(sql: Db, ownerAgent: string): Promise<string | null> {
+  const slug = projectOfLead(ownerAgent);
+  if (slug === null) return null;
+  const [p] = await sql<{ id: string }[]>`
+    SELECT e.id::text FROM entity_aliases a JOIN entities e ON e.id = a.entity_id
+    WHERE a.alias_kind = 'project' AND a.value = ${slug} AND e.kind = 'project' LIMIT 1`;
+  return p?.id ?? null;
 }
 
 const Workspace = z.object({ kind: z.enum(['worktree', 'scratch']), dir: z.string(), branch: z.string().nullable(),
@@ -139,7 +161,7 @@ const Output = z.object({ text: z.string(), engine_session_id: z.string().nullab
 const parseOutput = (o: unknown): JsonObject => Output.parse(o) as unknown as JsonObject;
 
 /** The `mission.run` job (see the header). */
-export async function missionRunStage(deps: OrchDeps, missionId: string): Promise<void> {
+export async function missionRunStage(deps: OrchDeps, missionId: string, signal?: AbortSignal): Promise<void> {
   const { sql } = deps;
   let m = await loadMission(sql, missionId);
   if (!m) throw new PermanentJobError('mission not found');
@@ -175,6 +197,7 @@ export async function missionRunStage(deps: OrchDeps, missionId: string): Promis
   await topicLine(deps, m, 'started', `Mission started: ${title}`,
     `${title}\nFor ${m.owner_agent}, started by ${m.created_by_agent}.\n\n${brief.data.brief.slice(0, 1200)}`);
   const domain = await missionDomain(sql, m);
+  const directives = (await l0Directives(sql, { domain, projectId: await ownerProjectId(sql, m.owner_agent) })).map((d) => d.text);
   const mission = m;
   let out: z.infer<typeof Output>;
   try {
@@ -183,9 +206,8 @@ export async function missionRunStage(deps: OrchDeps, missionId: string): Promis
       priority: 'event', ttlSeconds: MISSION_TIMEOUT_MS / 1000 + 600, crashAt: null,
       manifest: { mission: m.id, owner: m.owner_agent, workspace: ws.kind } },
     async (auth) => {
-      const directives = (await l0Directives(sql, { domain, projectId: null })).map((d) => d.text);
       const r = await port.run({ agentId: MISSION_AGENT, purpose: 'mission', sessionToken: auth.sessionToken, cwd: ws.dir,
-        prompt: missionPrompt(mission, brief.data, ws), directives, timeoutMs: MISSION_TIMEOUT_MS });
+        prompt: missionPrompt(mission, brief.data, ws), directives, timeoutMs: MISSION_TIMEOUT_MS, ...(signal ? { signal } : {}) });
       return { text: r.text.slice(0, SUMMARY_MAX), engine_session_id: r.engineSessionId };
     }, parseOutput));
   } catch (err) {
@@ -204,9 +226,9 @@ export async function missionRunStage(deps: OrchDeps, missionId: string): Promis
  * running (or queued) → reviewing (done) or failed, with its report and the `mission.report` job, in one transaction;
  * then the topic line. A second call finds the mission ended and only makes sure of the line.
  */
-async function finish(deps: OrchDeps, port: AgentRunPort, m: MissionRow, ws: MissionWorkspace | null,
+async function finish(deps: OrchDeps, port: AgentRunPort | undefined, m: MissionRow, ws: MissionWorkspace | null,
   r: { status: 'done' | 'failed'; reason: string | null; summary: string }, engineSessionId: string | null): Promise<void> {
-  const head = ws?.kind === 'worktree' ? await port.head?.(ws.dir).catch(() => null) ?? null : null;
+  const head = ws?.kind === 'worktree' ? await port?.head?.(ws.dir).catch(() => null) ?? null : null;
   const report: MissionReport = MissionReport.parse({ v: 1, status: r.status, summary: r.summary.slice(0, SUMMARY_MAX),
     reason: r.reason?.slice(0, 200) ?? null,
     workspace: { kind: ws?.kind ?? 'scratch', dir: (ws?.dir ?? '').slice(0, 500), branch: ws?.branch ?? null, base: ws?.commit ?? null, head } });
@@ -234,10 +256,11 @@ async function endedLine(deps: OrchDeps, m: MissionRow): Promise<void> {
 }
 
 /** The `mission.report` job (see the header). */
-export async function missionReportStage(deps: OrchDeps, missionId: string): Promise<void> {
+export async function missionReportStage(deps: OrchDeps, missionId: string, signal?: AbortSignal): Promise<void> {
   const { sql } = deps;
   const m = await loadMission(sql, missionId);
   if (!m) throw new PermanentJobError('mission not found');
+  if (m.status === 'unreviewed') return; // the review failed earlier: told already
   if (m.status !== 'reviewing' && m.status !== 'failed' && m.status !== 'done') throw new PermanentJobError(`mission ${m.status}`);
   const report = MissionReport.safeParse(m.report);
   if (!report.success) throw new PermanentJobError('mission without a report');
@@ -245,28 +268,98 @@ export async function missionReportStage(deps: OrchDeps, missionId: string): Pro
   const state = await activationState(sql, owner, 'mission_report', m.id);
   if (state === 'attempted') {
     deps.log?.warn('mission review interrupted earlier: not run again', { mission: m.id, owner });
-  } else {
+    await reviewFailed(deps, m, 'interrupted');
+    return;
+  }
+  if (state === 'none') {
     const port = deps.steps.agentRun;
-    if (!port && state === 'none') throw new PermanentJobError('no agent runner in this process');
+    if (!port) throw new PermanentJobError('no agent runner in this process');
     const brief = MissionBrief.safeParse(m.brief);
     const domain = await missionDomain(sql, m);
+    // Deterministic preparation before the run's row: a failure (a database blip, a project without a repo, a held
+    // worktree lease) is a job retry, and after the last attempt the sweep marks the mission unreviewed (D-282).
+    const directives = (await l0Directives(sql, { domain, projectId: await ownerProjectId(sql, owner) })).map((d) => d.text);
+    const where = port.prepare ? await port.prepare(owner) : null;
     try {
       await runStep(deps, { agent: owner, runtime: 'agent', triggerKind: 'mission_report', triggerRef: m.id, treeId: m.id, caseId: null,
         domain, budgetTokens: deps.budgets?.mission ?? DEFAULT_BUDGETS.mission, originChannel: 'event', priority: 'event',
         ttlSeconds: MISSION_REPORT_TIMEOUT_MS / 1000 + 600, crashAt: null, manifest: { mission: m.id, status: report.data.status } },
       async (auth) => {
-        if (!port) throw new PermanentJobError('no agent runner in this process');
-        const projectId = null;
-        const directives = (await l0Directives(sql, { domain, projectId })).map((d) => d.text);
-        const r = await port.run({ agentId: owner, purpose: 'mission_report', sessionToken: auth.sessionToken, cwd: null,
+        const r = await port.run({ agentId: owner, purpose: 'mission_report', sessionToken: auth.sessionToken, cwd: where?.dir ?? null,
           prompt: missionReportPrompt(m, titleOf(m), brief.success ? brief.data : null, report.data), directives,
-          timeoutMs: MISSION_REPORT_TIMEOUT_MS });
+          timeoutMs: MISSION_REPORT_TIMEOUT_MS, ...(signal ? { signal } : {}) });
         return { text: r.text.slice(0, SUMMARY_MAX), engine_session_id: r.engineSessionId };
       }, parseOutput);
     } catch (err) {
       if (await activationState(sql, owner, 'mission_report', m.id) === 'none') throw err; // nothing ran: wait or retry
+      if (err instanceof DeferJobError) throw err; // halted mid-review: the re-run after the resume records it
       deps.log?.warn('mission review failed: not run again', { mission: m.id, owner, error: err instanceof Error ? err.name : 'Error' });
+      await reviewFailed(deps, m, err instanceof Error ? err.message.slice(0, 200) : 'failed');
+      return;
+    } finally {
+      await where?.release();
     }
   }
   await sql`UPDATE missions SET status = 'done' WHERE id = ${m.id} AND status = 'reviewing'`;
+}
+
+/**
+ * The owning agent never reviewed the report (its session failed or was interrupted, or its job ran out of attempts):
+ * reviewing → `unreviewed` (a failed mission stays `failed`), and a line in the mission's topic tells the owner (D-282).
+ */
+async function reviewFailed(deps: OrchDeps, m: MissionRow, reason: string): Promise<void> {
+  await deps.sql`UPDATE missions SET status = 'unreviewed' WHERE id = ${m.id} AND status = 'reviewing'`;
+  const title = titleOf(m);
+  const what = `Mission not reviewed: ${title}`;
+  await topicLine(deps, m, 'unreviewed', what,
+    `${what}\n${m.owner_agent} could not review its report (${reason}); the report above is all there is. It is not retried.`);
+  deps.log?.warn('mission unreviewed', { mission: m.id, owner: m.owner_agent, reason });
+}
+
+/** How a mission job's last error reads in the report or the topic. */
+function jobEnd(lastError: string | null): string {
+  if (lastError === null) return 'its job ended';
+  if (/^(lease_expired|worker_died)/.test(lastError)) return 'interrupted';
+  return lastError.slice(0, 200);
+}
+
+/**
+ * The minute sweep (orch/start.ts sweepTick; D-282). A mission's job can end without the mission ending: out of
+ * attempts before its session (a workspace that could not be made), or failed by the queue when its last attempt's
+ * lease ran out or its worker died (jobs.ts claimNext, requeueOrphanedJobs) without its handler running again. Such a
+ * mission (queued or running, no pending `mission.run` job) ends `failed` and reports; one still `reviewing` with no
+ * pending `mission.report` job is `unreviewed`. Halt and pause leave jobs queued, so they are never swept.
+ */
+export async function missionSweep(deps: OrchDeps): Promise<number> {
+  const { sql } = deps;
+  const stuck = await sql<(MissionRow & { last_error: string | null })[]>`
+    SELECT m.id::text, m.owner_agent, m.created_by_agent, m.created_by_session::text, m.brief, m.status, m.workspace, m.report,
+           (SELECT j.last_error FROM jobs j WHERE j.task = 'mission.run' AND j.job_key = 'mission:' || m.id::text
+            ORDER BY j.created_at DESC LIMIT 1) AS last_error
+    FROM missions m
+    WHERE m.status IN ('queued', 'running', 'reviewing')
+      AND NOT EXISTS (
+        SELECT 1 FROM jobs j
+        WHERE j.task IN ('mission.run', 'mission.report') AND j.status IN ('queued', 'running')
+          AND j.job_key IN ('mission:' || m.id::text, 'mission:' || m.id::text || ':report'))
+    ORDER BY m.created_at`;
+  for (const m of stuck) {
+    if (m.status === 'reviewing') {
+      const [j] = await sql<{ last_error: string | null }[]>`
+        SELECT last_error FROM jobs WHERE task = 'mission.report' AND job_key = ${`mission:${m.id}:report`}
+        ORDER BY created_at DESC LIMIT 1`;
+      await reviewFailed(deps, m, jobEnd(j?.last_error ?? null));
+      continue;
+    }
+    const parsed = Workspace.safeParse(m.workspace);
+    const reason = jobEnd(m.last_error);
+    await finish(deps, deps.steps.agentRun, m, parsed.success ? parsed.data : null, { status: 'failed', reason,
+      summary: m.status === 'queued'
+        ? `The mission could not start (${reason}) and is not run again.`
+        : reason === 'interrupted'
+          ? 'The mission\'s session was interrupted (sbrain restarted or lost its job while it ran) and is not run again. '
+            + 'Its workspace keeps whatever it did.'
+          : `The mission's run failed (${reason}) and is not run again. Its workspace keeps whatever it did.` }, null);
+  }
+  return stuck.length;
 }

@@ -1,5 +1,6 @@
 // Orch as a module of `sbrain serve` (docs/m0-runtime.md): the job worker running the pipeline handlers, a second
-// worker for missions (at most `missionConcurrency` at once, §10.6, so a long mission never holds a pipeline slot), plus
+// worker for missions (at most `missionConcurrency` at once, §10.6, so a long mission never holds a pipeline slot), a
+// third for the other background sessions (heartbeat wakes, mission reviews: up to 10 min each, D-282), plus
 // the timers: the gate's outbox every second, the expiry and reconciliation sweeps every minute, and, when the
 // entrypoint turns it on, the CoS heartbeat (plan A8, D-281). Each pass ends with syncCases, so a case follows its card
 // (approved, executed, invalidated, expired) within a tick.
@@ -17,7 +18,7 @@ import { claimableTasks, syncControl } from './control.js';
 import { deliverDue, notifierDeps } from './notifier.js';
 import { outcomeTick } from './outcomes.js';
 import { cosHeartbeatStage, heartbeatTick } from './heartbeat.js';
-import { missionReportStage, missionRunStage } from './missions.js';
+import { missionReportStage, missionRunStage, missionSweep } from './missions.js';
 import { normalizeStage, qreadStage, routeStage } from './stages.js';
 import type { OrchDeps } from './support.js';
 
@@ -73,10 +74,11 @@ export function pipelineHandlers(deps: OrchDeps): Handlers {
         p.message_id, p.telegram);
     },
     // A heartbeat whose digest had something new: one CoS session (plan A8, D-281).
-    'cos.heartbeat': async (j) => { await cosHeartbeatStage(deps, payload(z.object({ heartbeat_id: Uuid }), j).heartbeat_id); },
+    // Background sessions get the job's lease-lost signal: it kills a session another attempt may now own (D-282).
+    'cos.heartbeat': async (j) => { await cosHeartbeatStage(deps, payload(z.object({ heartbeat_id: Uuid }), j).heartbeat_id, j.signal); },
     // A mission's session in its workspace, then its report to the agent that owns it (plan A9, D-281).
-    'mission.run': async (j) => { await missionRunStage(deps, payload(z.object({ mission_id: Uuid }), j).mission_id); },
-    'mission.report': async (j) => { await missionReportStage(deps, payload(z.object({ mission_id: Uuid }), j).mission_id); },
+    'mission.run': async (j) => { await missionRunStage(deps, payload(z.object({ mission_id: Uuid }), j).mission_id, j.signal); },
+    'mission.report': async (j) => { await missionReportStage(deps, payload(z.object({ mission_id: Uuid }), j).mission_id, j.signal); },
   };
 }
 
@@ -84,6 +86,13 @@ export function pipelineHandlers(deps: OrchDeps): Handlers {
 export const MISSION_TASKS: readonly TaskName[] = ['mission.run'];
 /** Missions at once (§10.6) [ASSUMPTION: 2, the spec's default]. */
 export const DEFAULT_MISSION_CONCURRENCY = 2;
+/**
+ * Background agent sessions of up to 10 minutes (a heartbeat wake, a mission's review): a worker of their own, so the
+ * pipeline's slots only run short jobs and the owner's replies are never held behind them (D-282).
+ */
+export const BACKGROUND_TASKS: readonly TaskName[] = ['cos.heartbeat', 'mission.report'];
+/** Background sessions at once [ASSUMPTION: 2: a heartbeat and a review side by side]. */
+export const DEFAULT_BACKGROUND_CONCURRENCY = 2;
 
 /** One outbox pass, then the cases follow their cards, then the notifications whose time came are delivered. */
 export async function outboxTick(deps: OrchDeps): Promise<void> {
@@ -97,7 +106,7 @@ export async function outboxTick(deps: OrchDeps): Promise<void> {
 
 /**
  * The minute sweep: pending, approval and consult expiry, reconciliation of stuck executions, then the cases, then idle
- * Telegram conversations.
+ * Telegram conversations, then missions whose job ended without ending them.
  */
 export async function sweepTick(deps: OrchDeps): Promise<void> {
   await expirePending(deps.sql, deps.gate);
@@ -107,6 +116,7 @@ export async function sweepTick(deps: OrchDeps): Promise<void> {
   await syncCases(deps);
   await syncControl(deps);
   await closeIdleTopicThreads(deps.sql, deps.now()); // Telegram conversations idle 45 min: closed, recap (§5.5)
+  await missionSweep(deps); // missions whose job ended without ending them: failed and reported, or unreviewed (D-282)
 }
 
 export interface StartOrchOptions extends OrchDeps {
@@ -125,6 +135,8 @@ export interface StartOrchOptions extends OrchDeps {
   heartbeatMs?: number | null;
   /** Missions running at once (§10.6). Default 2. */
   missionConcurrency?: number;
+  /** Background sessions (heartbeat wakes, mission reviews) running at once. Default 2. */
+  backgroundConcurrency?: number;
 }
 
 /** Starts the worker and the timers. `stop()` waits for in-flight passes and jobs to finish. */
@@ -132,13 +144,14 @@ export function startOrch(deps: StartOrchOptions): Stoppable {
   const all = pipelineHandlers(deps);
   const chosen: Handlers = deps.tasks === undefined ? all
     : Object.fromEntries(deps.tasks.flatMap((t) => (all[t] ? [[t, all[t]]] : [])));
-  const pick = (mission: boolean): Handlers => Object.fromEntries(Object.entries(chosen)
-    .filter(([t]) => MISSION_TASKS.includes(t as TaskName) === mission));
+  const own = new Set<TaskName>([...MISSION_TASKS, ...BACKGROUND_TASKS]);
+  const pick = (f: (t: TaskName) => boolean): Handlers => Object.fromEntries(Object.entries(chosen).filter(([t]) => f(t as TaskName)));
   const common = { taskFilter: claimableTasks(deps), pollMs: deps.pollMs ?? 250, ...(deps.log ? { log: deps.log } : {}) };
-  const worker = startWorker(deps.sql, { handlers: pick(false), concurrency: deps.concurrency ?? 2, ...common });
-  const missionHandlers = pick(true);
-  const missionWorker = Object.keys(missionHandlers).length === 0 ? null
-    : startWorker(deps.sql, { handlers: missionHandlers, concurrency: deps.missionConcurrency ?? DEFAULT_MISSION_CONCURRENCY, ...common });
+  const worker = startWorker(deps.sql, { handlers: pick((t) => !own.has(t)), concurrency: deps.concurrency ?? 2, ...common });
+  const side = (handlers: Handlers, concurrency: number): Stoppable | null => Object.keys(handlers).length === 0 ? null
+    : startWorker(deps.sql, { handlers, concurrency, ...common });
+  const missionWorker = side(pick((t) => MISSION_TASKS.includes(t)), deps.missionConcurrency ?? DEFAULT_MISSION_CONCURRENCY);
+  const backgroundWorker = side(pick((t) => BACKGROUND_TASKS.includes(t)), deps.backgroundConcurrency ?? DEFAULT_BACKGROUND_CONCURRENCY);
   const inFlight = new Set<Promise<void>>();
   const every = (ms: number, name: string, fn: () => Promise<void>): NodeJS.Timeout => {
     let busy = false;
@@ -171,7 +184,7 @@ export function startOrch(deps: StartOrchOptions): Stoppable {
     async stop() {
       for (const t of timers) clearInterval(t);
       await Promise.all([...inFlight]);
-      await Promise.all([worker.stop(), missionWorker?.stop()]);
+      await Promise.all([worker.stop(), missionWorker?.stop(), backgroundWorker?.stop()]);
     },
   };
 }

@@ -246,6 +246,8 @@ export interface AgentRunInput {
   /** L0: the owner's confirmed directives. */
   directives: string[];
   timeoutMs: number;
+  /** The job's lease-lost signal: aborted, the session is killed (another attempt may now own the activation). */
+  signal?: AbortSignal;
 }
 
 export interface MissionWorkspace {
@@ -270,4 +272,10 @@ export interface AgentRunPort {
   missionWorkspace(missionId: string, repo: string | null): Promise<MissionWorkspace>;
   /** A worktree's HEAD now (the mission's report), or null when it can't be read. */
   head?(dir: string): Promise<string | null>;
+  /**
+   * The agent's own working directory, held for one run (a Project Lead's leased worktree; core/agents.ts agentWorkdir
+   * otherwise). Orch calls it before the run's row exists, so a failure here (a project without a repo, a held lease)
+   * is a job retry, not an attempted session (D-282). Absent: run() picks the directory itself when cwd is null.
+   */
+  prepare?(agentId: string): Promise<{ dir: string; release(): Promise<void> }>;
 }

@@ -17,10 +17,10 @@ import { openSession, type GateDeps } from '../src/gate/gateway.js';
 import { buildSyntheticRepo, mirrorDir } from '../src/harness/repo.js';
 import { agentTools, missionStart } from '../src/orch/agenttools.js';
 import { claimableTasks } from '../src/orch/control.js';
-import { drainJobs } from '../src/orch/jobs.js';
-import { missionReportStage, missionRunStage } from '../src/orch/missions.js';
+import { claimNext, drainJobs } from '../src/orch/jobs.js';
+import { missionReportStage, missionRunStage, missionSweep, ownerProjectId } from '../src/orch/missions.js';
 import type { AgentRunInput, AgentRunPort, MissionWorkspace, NotificationToDeliver } from '../src/orch/ports.js';
-import { pipelineHandlers, startOrch } from '../src/orch/start.js';
+import { pipelineHandlers, startOrch, sweepTick } from '../src/orch/start.js';
 import type { OrchDeps } from '../src/orch/support.js';
 import { createAgentRunPort } from '../src/serve/agentrun.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
@@ -70,13 +70,17 @@ describe.skipIf(!TEST_DB_URL)('missions (live database)', () => {
   const runs: AgentRunInput[] = [];
   const delivered: string[] = [];
   let behave: (i: AgentRunInput) => Promise<string> = async (i) => `${i.purpose} done`;
+  let workspaceError: string | null = null;
   const ws = (id: string): MissionWorkspace => ({ kind: 'scratch', dir: `/data/missions/${id}`, branch: null, commit: null });
   const port: AgentRunPort = {
     run: async (i) => {
       runs.push(i);
       return { text: await behave(i), engineSessionId: '01a24448-0000-7000-8000-00000000abcd' };
     },
-    missionWorkspace: async (id) => ws(id),
+    missionWorkspace: async (id) => {
+      if (workspaceError !== null) throw new Error(workspaceError);
+      return ws(id);
+    },
   };
   let deps: OrchDeps;
 
@@ -95,6 +99,8 @@ describe.skipIf(!TEST_DB_URL)('missions (live database)', () => {
   beforeEach(async () => {
     runs.length = 0;
     behave = async (i) => `${i.purpose} done`;
+    workspaceError = null;
+    delete port.prepare;
     await db.sql`UPDATE system_flags SET value = '{"level": "none"}' WHERE key = 'halt'`;
     await db.sql`UPDATE jobs SET status = 'done' WHERE status IN ('queued', 'running')`;
   });
@@ -107,7 +113,9 @@ describe.skipIf(!TEST_DB_URL)('missions (live database)', () => {
     return r.mission_id;
   };
   const session = () => openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1000 });
-  const drain = () => drainJobs(db.sql, { handlers: pipelineHandlers(deps), taskFilter: claimableTasks(deps) });
+  const drain = () => drainJobs(db.sql, { handlers: pipelineHandlers(deps), taskFilter: claimableTasks(deps), backoffMs: () => 0 });
+  /** Missions other tests left open are closed, so a sweep here only sees this test's. */
+  const closeOthers = () => db.sql`UPDATE missions SET status = 'done' WHERE status IN ('queued', 'running', 'reviewing')`;
   const mission = async (id: string) => (await db.sql<{ status: string; workdir: string | null; workspace: JsonObject | null;
     report: JsonObject | null; engine_session_id: string | null; started_at: Date | null; ended_at: Date | null }[]>`
     SELECT status, workdir, workspace, report, engine_session_id::text, started_at, ended_at FROM missions WHERE id = ${id}`)[0];
@@ -123,6 +131,9 @@ describe.skipIf(!TEST_DB_URL)('missions (live database)', () => {
     expect(runs[0]?.prompt).toContain('Compare three shops near home.');
     expect(runs[0]?.prompt).toContain('you report to lead:perso');
     expect(runs[1]?.prompt).toContain('mission done'); // the mission's last message is the report
+    expect(runs[0]?.signal).toBeInstanceOf(AbortSignal); // the job's lease-lost signal kills the session (D-282)
+    expect(runs[1]?.signal).toBeInstanceOf(AbortSignal);
+    expect(await db.sql`SELECT max_attempts FROM jobs WHERE job_key = ${`mission:${id}`}`).toEqual([{ max_attempts: 3 }]);
     const m = await mission(id);
     expect(m).toMatchObject({ status: 'done', workdir: `/data/missions/${id}`, workspace: ws(id), engine_session_id: '01a24448-0000-7000-8000-00000000abcd' });
     expect(MissionReport.parse(m?.report)).toEqual({ v: 1, status: 'done', summary: 'mission done', reason: null,
@@ -201,6 +212,85 @@ describe.skipIf(!TEST_DB_URL)('missions (live database)', () => {
     expect(runs).toHaveLength(0);
   });
 
+  it('a mission whose job runs out of attempts before its session ends failed and reports (the minute sweep)', async () => {
+    await closeOthers();
+    workspaceError = 'git worktree add failed';
+    const id = await start();
+    expect(await missionSweep(deps)).toBe(0); // its job is pending: nothing to sweep
+    await drain();
+    expect(await db.sql`SELECT status, attempts FROM jobs WHERE job_key = ${`mission:${id}`}`).toEqual([{ status: 'failed', attempts: 3 }]);
+    expect((await mission(id))?.status).toBe('queued');
+    expect(runs).toHaveLength(0);
+    workspaceError = null;
+    await sweepTick(deps);
+    const m = await mission(id);
+    expect(m?.status).toBe('failed');
+    expect(m?.report).toMatchObject({ status: 'failed', reason: 'Error: git worktree add failed' });
+    expect((await lines(id)).map((l) => l.what)).toEqual(['Mission failed: Compare passport photo shops (Error: git worktree add failed)']);
+    await drain(); // its owner hears of it
+    expect(runs.map((r) => [r.agentId, r.purpose])).toEqual([['lead:perso', 'mission_report']]);
+    expect(runs[0]?.prompt).toMatch(/could not start/);
+    expect(await missionSweep(deps)).toBe(0);
+  });
+
+  it('a running mission whose last attempt\'s lease ran out (or whose worker died) is failed by the sweep, interrupted', async () => {
+    await closeOthers();
+    const id = await start();
+    await db.sql`UPDATE missions SET status = 'running', started_at = now(), workspace = ${db.sql.json(ws(id) as unknown as JsonObject)} WHERE id = ${id}`;
+    await db.sql`UPDATE jobs SET status = 'running', attempts = max_attempts, lease_until = now() - interval '1 second'
+                 WHERE job_key = ${`mission:${id}`}`;
+    await claimNext(db.sql, ['mission.run']); // the queue fails it without running the handler again
+    expect(await db.sql`SELECT status, last_error FROM jobs WHERE job_key = ${`mission:${id}`}`)
+      .toEqual([{ status: 'failed', last_error: 'lease_expired_on_last_attempt' }]);
+    expect(await missionSweep(deps)).toBe(1);
+    const m = await mission(id);
+    expect(m?.status).toBe('failed');
+    expect(m?.report).toMatchObject({ status: 'failed', reason: 'interrupted', workspace: { kind: 'scratch', dir: `/data/missions/${id}` } });
+    expect(await db.sql`SELECT status FROM jobs WHERE job_key = ${`mission:${id}:report`}`).toEqual([{ status: 'queued' }]);
+    // A halted or deferred job stays queued: such a mission is never swept.
+    const waiting = await start();
+    await db.sql`UPDATE jobs SET run_at = now() + interval '1 hour', last_error = 'deferred: halted' WHERE job_key = ${`mission:${waiting}`}`;
+    await missionSweep(deps);
+    expect((await mission(waiting))?.status).toBe('queued');
+  });
+
+  it('a review that cannot be prepared retries without an attempt, then the mission is unreviewed; a failed review is unreviewed too', async () => {
+    await closeOthers();
+    await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('pl:shop', 'lead', 'agent', '{}', ${'0'.repeat(64)})
+                 ON CONFLICT DO NOTHING`;
+    const [p] = await db.sql<{ id: string }[]>`INSERT INTO entities (kind, name, status, attrs) VALUES ('project', 'shop', 'active', '{}') RETURNING id::text`;
+    await db.sql`INSERT INTO entity_aliases (entity_id, alias_kind, value) VALUES (${p?.id ?? ''}, 'project', 'shop')`;
+    expect(await ownerProjectId(db.sql, 'pl:shop')).toBe(p?.id);
+    expect(await ownerProjectId(db.sql, 'lead:perso')).toBeNull();
+    expect(await ownerProjectId(db.sql, 'cos')).toBeNull();
+    const prepared: string[] = [];
+    port.prepare = async (agent) => { prepared.push(agent); throw new Error('the project has no repo'); };
+    const id = await start(undefined, 'pl:shop');
+    await drain();
+    expect(runs.map((r) => r.purpose)).toEqual(['mission']); // the mission ran; its review never started
+    expect(prepared).toEqual(['pl:shop', 'pl:shop', 'pl:shop']);
+    expect(await runRows(id)).toEqual([{ agent_id: 'mission', trigger_kind: 'mission', status: 'ok' }]);
+    expect((await mission(id))?.status).toBe('reviewing');
+    expect(await missionSweep(deps)).toBe(1);
+    expect((await mission(id))?.status).toBe('unreviewed');
+    expect((await lines(id)).map((l) => l.what)).toEqual(['Mission started: Compare passport photo shops',
+      'Mission finished: Compare passport photo shops', 'Mission not reviewed: Compare passport photo shops']);
+    await missionReportStage(deps, id); // a late re-run: nothing more
+    expect(prepared).toHaveLength(3);
+
+    // The review's session fails: not run again, and the mission is unreviewed, not done.
+    delete port.prepare;
+    runs.length = 0;
+    behave = async (i) => { if (i.purpose === 'mission_report') throw new Error('timeout: timeout'); return 'found two shops'; };
+    const failed = await start();
+    await drain();
+    expect(runs.map((r) => r.purpose)).toEqual(['mission', 'mission_report']);
+    expect((await mission(failed))?.status).toBe('unreviewed');
+    expect((await lines(failed)).at(-1)?.what).toBe('Mission not reviewed: Compare passport photo shops');
+    await missionReportStage(deps, failed);
+    expect(runs).toHaveLength(2);
+  });
+
   it('a mission\'s notify_owner goes to its topic; its own mission_start reports to the same owner', async () => {
     const id = await start();
     const tools = agentTools(deps);
@@ -244,9 +334,9 @@ describe.skipIf(!TEST_DB_URL)('missions (live database)', () => {
       await until(() => running === 2);
       expect(running).toBe(2);
       // The pipeline's single slot is free: a job of its own runs while two missions hold the missions' worker.
-      await db.sql`INSERT INTO jobs (task, payload) VALUES ('mission.report', ${db.sql.json({ mission_id: '00000000-0000-7000-8000-000000000000' })})`;
+      await db.sql`INSERT INTO jobs (task, payload) VALUES ('notify', ${db.sql.json({ proposal_id: '00000000-0000-7000-8000-000000000000' })})`;
       await new Promise((r) => setTimeout(r, 200));
-      expect(await db.sql`SELECT status FROM jobs WHERE payload->>'mission_id' = '00000000-0000-7000-8000-000000000000'`).toEqual([{ status: 'failed' }]);
+      expect(await db.sql`SELECT status FROM jobs WHERE payload->>'proposal_id' = '00000000-0000-7000-8000-000000000000'`).toEqual([{ status: 'failed' }]);
       while (release.length > 0 || running > 0 || (await db.sql`SELECT 1 FROM missions WHERE id = ANY(${ids}::uuid[]) AND status IN ('queued', 'running')`).length > 0) {
         release.shift()?.();
         await new Promise((r) => setTimeout(r, 25));
@@ -256,5 +346,36 @@ describe.skipIf(!TEST_DB_URL)('missions (live database)', () => {
     }
     expect(peak).toBe(2);
     expect(runs.filter((r) => r.purpose === 'mission')).toHaveLength(3);
+  });
+
+  it('heartbeat wakes and reviews run on a worker of their own: a long review never holds the pipeline\'s slot', async () => {
+    await db.sql`UPDATE jobs SET status = 'done' WHERE status IN ('queued', 'running')`;
+    await closeOthers();
+    let release: (() => void) | null = null;
+    behave = async (i) => {
+      if (i.purpose !== 'mission_report') return 'done';
+      await new Promise<void>((r) => { release = r; });
+      return 'reviewed';
+    };
+    const id = await start();
+    const orch = startOrch({ ...deps, pollMs: 20, outboxMs: 60_000, sweepMs: 60_000, concurrency: 1, backgroundConcurrency: 1 });
+    try {
+      const until = async (f: () => boolean) => { for (let i = 0; i < 200 && !f(); i++) await new Promise((r) => setTimeout(r, 25)); };
+      await until(() => release !== null);
+      expect(release).not.toBeNull();
+      // The pipeline's single slot is free while the review runs: a job of its own runs (and fails on its bad payload).
+      await db.sql`INSERT INTO jobs (task, payload) VALUES ('notify', ${db.sql.json({ bogus: true })})`;
+      for (let i = 0; i < 40; i++) {
+        if ((await db.sql`SELECT 1 FROM jobs WHERE task = 'notify' AND payload->>'bogus' = 'true' AND status = 'failed'`).length > 0) break;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      expect(await db.sql`SELECT status FROM jobs WHERE task = 'notify' AND payload->>'bogus' = 'true'`).toEqual([{ status: 'failed' }]);
+      (release as (() => void) | null)?.();
+      for (let i = 0; i < 200 && (await mission(id))?.status !== 'done'; i++) await new Promise((r) => setTimeout(r, 25));
+    } finally {
+      (release as (() => void) | null)?.();
+      await orch.stop();
+    }
+    expect((await mission(id))?.status).toBe('done');
   });
 });

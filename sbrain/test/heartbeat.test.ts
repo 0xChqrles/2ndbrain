@@ -10,7 +10,7 @@ import { openSession, propose, type GateDeps } from '../src/gate/gateway.js';
 import { cosHeartbeatStage, digestItems, digestSha, heartbeatMinutes, heartbeatPrompt, heartbeatTick,
   type HeartbeatDigest } from '../src/orch/heartbeat.js';
 import { drainJobs } from '../src/orch/jobs.js';
-import type { AgentRunInput, NotificationToDeliver } from '../src/orch/ports.js';
+import type { AgentRunInput, AgentRunPort, NotificationToDeliver } from '../src/orch/ports.js';
 import { claimableTasks } from '../src/orch/control.js';
 import { pipelineHandlers } from '../src/orch/start.js';
 import type { OrchDeps } from '../src/orch/support.js';
@@ -180,6 +180,31 @@ describe.skipIf(!TEST_DB_URL)('heartbeat (live database)', () => {
     const [row] = await db.sql<{ digest: HeartbeatDigest }[]>`SELECT digest FROM heartbeats ORDER BY created_at DESC LIMIT 1`;
     expect(row?.digest.cases.map((c) => c.state).sort()).toEqual(['awaiting_consult', 'paused']);
     expect(row?.digest.proposals.map((x) => x.what)).toEqual(['Post the release note']);
+  });
+
+  it('a failed preparation is retried (no run, so not an attempt); the session gets the job\'s signal and the prepared directory', async () => {
+    await db.sql`UPDATE jobs SET status = 'done' WHERE status IN ('queued', 'running')`;
+    await triaged('question');
+    const r = await tick('2026-12-04T15:00:00Z');
+    expect(r.status).toBe('woke');
+    const id = r.status === 'woke' ? r.id : '';
+    const port = (deps.steps as { agentRun: AgentRunPort }).agentRun;
+    let fails = 1;
+    const released: string[] = [];
+    port.prepare = async (agent) => {
+      if (fails-- > 0) throw new Error('the database blinked');
+      return { dir: `/knowledge/${agent}`, release: async () => { released.push(agent); } };
+    };
+    try {
+      await expect(cosHeartbeatStage(deps, id)).rejects.toThrow(/blinked/);
+      expect(await db.sql`SELECT 1 FROM runs WHERE trigger_kind = 'heartbeat' AND trigger_ref = ${id}`).toHaveLength(0);
+      await drain();
+      expect(runs.map((x) => x.cwd)).toEqual(['/knowledge/cos']);
+      expect(runs[0]?.signal).toBeInstanceOf(AbortSignal);
+      expect(released).toEqual(['cos']);
+    } finally {
+      delete port.prepare;
+    }
   });
 
   it('a heartbeat session that started and did not finish is never run again', async () => {

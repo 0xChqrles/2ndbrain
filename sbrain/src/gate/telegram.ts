@@ -4,14 +4,16 @@
 // Idempotency. messages.sendMessage takes a `random_id` that Telegram uses to deduplicate the call: here it is the
 // first 8 bytes of the idem key (never random), so a resend of the same request (mtcute after a reconnect) posts
 // once. The executor makes one attempt and never retries, not even a flood wait: a refusal (400/401/403/404/406/420,
-// or a chat this process can't resolve) is NotSentError (→ failed); anything that may have posted (a timeout, an
-// internal error, RANDOM_ID_DUPLICATE, an answer without the message) is a plain error (→ unknown). A halt that lands
+// or a chat this process can't resolve) is NotSentError (→ failed); anything that may have posted (a timeout, which
+// mtcute reports as 400 TIMEOUT, D-272; an internal error, RANDOM_ID_DUPLICATE, an answer without the message) is a
+// plain error (→ unknown). A halt that lands
 // after the claim stops it before the request (D-268). A stored message does not carry its random_id and a lost
 // answer cannot be recovered, so reconcile looks the message up, never sending:
 //   1. the capture stream: a message the connector already stored in that chat, the owner's (`out`), dated from just
 //      before the attempt, with exactly this text (trimmed), in the same topic;
 //   2. the provider: messages.getHistory of the chat back to the same date (up to 5 pages of 100), the same match;
-//   3. a match another execution already recorded as its own is that send's; one free match → sent; two → unknown
+//   3. a match another execution already recorded as its own is that send's; while an older send of this text to this
+//      chat is unsettled, no verdict (it may own the match, D-272); one free match → sent; two → unknown
 //      (a hand-typed twin costs a missed send, never a duplicate); none in a fully listed window → `not_sent` only once
 //      the attempt is older than the settling window, else `unknown` (looked up again on the next sweep).
 //
@@ -84,6 +86,8 @@ const LOOKBACK_S = 10 * 60;
 const DAY_MS = 24 * 3_600_000;
 /** How long getting the shared client may take before the send fails as not sent (a connect never retried forever). */
 const ACCOUNT_TIMEOUT_MS = 30_000;
+/** How long reconcile's provider lookup may take (a throw is `unknown`): one reconcile never holds the sweep. */
+const LOOKUP_TIMEOUT_MS = 90_000;
 
 export interface TelegramExecutorConfig {
   /** The owner account's sending surface on the process's shared client (connects on first use; throws if it can't). */
@@ -133,6 +137,20 @@ async function captured(sql: Db, peer: string, since: number): Promise<TgOwnMess
   });
 }
 
+/**
+ * Whether an older send of this text to this chat is still unsettled (executing or unknown, no external_ref): its
+ * message, if posted, is its own to claim first (D-272). Ordered by (started_at, idem_key), so exactly one of two
+ * twins goes first and the other waits for it.
+ */
+async function olderTwinUnsettled(sql: Db, p: TelegramMessageSendParams, idemKey: Buffer, start: Date): Promise<boolean> {
+  const rows = await sql<{ text: string | null }[]>`
+    SELECT a.params ->> 'text' AS text FROM executions e JOIN actions a ON a.id = e.action_id
+    WHERE a.type = 'telegram.message.send' AND e.status IN ('executing', 'unknown') AND e.external_ref IS NULL
+      AND a.params ->> 'conversation' = ${p.conversation} AND e.idem_key <> ${idemKey}
+      AND (coalesce(e.started_at, e.queued_at), e.idem_key) < (${start}::timestamptz, ${idemKey}::bytea)`;
+  return rows.some((r) => typeof r.text === 'string' && comparable(r.text) === comparable(p.text));
+}
+
 /** The matches no other execution recorded as its own. */
 async function unclaimed(sql: Db, peer: string, ids: readonly number[]): Promise<number[]> {
   const unique = [...new Set(ids)];
@@ -144,13 +162,15 @@ async function unclaimed(sql: Db, peer: string, ids: readonly number[]): Promise
 }
 
 async function reconcileSend(cfg: TelegramExecutorConfig | null, p: TelegramMessageSendParams,
-  ctx: { sql: Db; startedAt: Date | null; now: Date }): Promise<ReconcileVerdict> {
+  ctx: { sql: Db; idemKey: Buffer; startedAt: Date | null; now: Date }): Promise<ReconcileVerdict> {
   const peer = peerOf(p.conversation);
   // From before the attempt (clock skew), never later than the wall clock allows (a dev clock ahead of it).
   const startMs = ctx.startedAt?.getTime() ?? ctx.now.getTime() - DAY_MS;
   const since = Math.floor(Math.min(startMs, Date.now()) / 1000) - LOOKBACK_S;
   const verdict = async (found: TgOwnMessage[]): Promise<ReconcileVerdict | null> => {
     const free = await unclaimed(ctx.sql, peer, found.filter((m) => matches(p, m)).map((m) => m.id));
+    // An older unsettled twin may own the match: wait for it rather than take its message (and leave it not_sent).
+    if (free.length > 0 && await olderTwinUnsettled(ctx.sql, p, ctx.idemKey, new Date(startMs))) return { status: 'unknown' };
     if (free.length === 1) return { status: 'sent', externalRef: telegramObjectKey(peer, free[0]!) };
     if (free.length > 1) return { status: 'unknown' }; // twins can't be told apart: no verdict rather than another's ref
     return null;
@@ -159,7 +179,7 @@ async function reconcileSend(cfg: TelegramExecutorConfig | null, p: TelegramMess
   if (fromCapture !== null) return fromCapture;
   if (!cfg) return { status: 'unknown' };
   const api = await withTimeout(cfg.account(), ACCOUNT_TIMEOUT_MS);
-  const listed = await api.ownMessagesSince(peer, since, cfg.reconcilePages ?? 5); // throws (→ unknown) if unreadable
+  const listed = await withTimeout(api.ownMessagesSince(peer, since, cfg.reconcilePages ?? 5), LOOKUP_TIMEOUT_MS); // throws → unknown
   const fromHistory = await verdict(listed.messages);
   if (fromHistory !== null) return fromHistory;
   if (!listed.complete) return { status: 'unknown' }; // the window is longer than we list: no verdict

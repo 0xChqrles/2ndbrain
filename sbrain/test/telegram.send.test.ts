@@ -12,7 +12,7 @@ import fc from 'fast-check';
 import { Long, tl, type TelegramClient } from '@mtcute/node';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { TelegramSendError } from '../src/conn/telegram/api.js';
-import { mtcuteTelegramSend, TELEGRAM_SEND_TIMEOUT_MS } from '../src/conn/telegram/mtproto.js';
+import { mtcuteTelegramSend, TELEGRAM_READ_CALL, TELEGRAM_SEND_TIMEOUT_MS } from '../src/conn/telegram/mtproto.js';
 import { normalizeTelegram } from '../src/conn/telegram/normalize.js';
 import { gateRegistry } from '../src/gate/actions.js';
 import { openSession, propose, recoverAtBoot, reconcileStuck, runOutbox, SEND_CAPS, type GateDeps } from '../src/gate/gateway.js';
@@ -217,7 +217,10 @@ describe('mtcuteTelegramSend: one messages.sendMessage, never retried', () => {
   });
 
   it('refusals are not sent; internal errors, RANDOM_ID_DUPLICATE and timeouts may have sent', async () => {
+    // mtcute ends a call whose `timeout` ran out as RpcError(400, 'TIMEOUT') (session-connection _cancelRpc), even when
+    // the request already went out: a 400 that is not a refusal (D-272).
     const cases: [unknown, boolean][] = [
+      [new tl.RpcError(400, 'TIMEOUT'), false],
       [new tl.RpcError(400, 'PEER_ID_INVALID'), true], [new tl.RpcError(403, 'CHAT_WRITE_FORBIDDEN'), true],
       [new tl.RpcError(420, 'FLOOD_WAIT_%d'), true], [new tl.RpcError(401, 'AUTH_KEY_UNREGISTERED'), true],
       [new tl.RpcError(406, 'AUTH_KEY_DUPLICATED'), true],
@@ -242,6 +245,7 @@ describe('mtcuteTelegramSend: one messages.sendMessage, never retried', () => {
     const send = mtcuteTelegramSend(client);
     expect(await send.sendText(PEER, 'hi', opts)).toEqual({ id: 9, date: 1 });
     expect(fake.calls.map((c) => c.req['_'])).toEqual(['messages.getDialogs', 'messages.sendMessage']);
+    expect(fake.calls[0]!.opts).toEqual(TELEGRAM_READ_CALL); // the sweep is bounded: it never holds the outbox
     await expect(send.sendText('5000000099', 'hi', opts)).rejects.toMatchObject({ notSent: true, code: 'peer_not_found' });
     await expect(send.sendText(PEER, 'hi', { ...opts, beforeSend: async () => true })).rejects.toMatchObject({ notSent: true, code: 'halted' });
     expect(fake.calls.filter((c) => c.req['_'] === 'messages.sendMessage')).toHaveLength(1);
@@ -263,6 +267,7 @@ describe('mtcuteTelegramSend: one messages.sendMessage, never retried', () => {
     expect(r.messages[0]).toEqual({ id: 300, date: 2000, text: 'm300', topicId: 7 });
     expect(r.messages[50]).toEqual({ id: 200, date: 1500, text: 'm200', topicId: null });
     expect(fake.calls[1]!.req).toMatchObject({ offsetId: 201 });
+    expect(fake.calls.every((c) => c.opts === TELEGRAM_READ_CALL)).toBe(true); // bounded: never holds the sweep
     n = 0;
     expect((await mtcuteTelegramSend(client).ownMessagesSince(GROUP, 1000, 1)).complete).toBe(false);
   });
@@ -370,6 +375,47 @@ describe.skipIf(!TEST_DB_URL)('Telegram sends through the gateway (live database
     expect(await reconcileStuck(db.sql, deps)).toEqual([{ actionId: id, status: 'failed', reason: 'reconcile:not_sent' }]);
     expect(fake.posts).toBe(0);
     expect(fake.requests).toBe(1);
+  });
+
+  it('mtcute\'s 400 TIMEOUT after Telegram posted → unknown → reconcile finds it → succeeded, never re-sent', async () => {
+    const posted: Record<string, unknown>[] = [];
+    const { fake: client, client: mt } = fakeClient({
+      'messages.sendMessage': (req) => { posted.push(req); throw new tl.RpcError(400, 'TIMEOUT'); }, // the answer never came
+      'messages.getHistory': () => ({ _: 'messages.messages', users: [], chats: [], messages: posted.map((r, i) => ({ _: 'message', id: 1_900_000 + i,
+        date: Math.floor(Date.now() / 1000), out: true, message: r['message'], peerId: { _: 'peerUser', userId: Number(PEER) } })) }),
+    });
+    const real: GateDeps = { ...deps, registry: gateRegistry({ telegram: { account: async () => mtcuteTelegramSend(mt) } }) };
+    const id = await queued({}, real);
+    expect((await runOutbox(db.sql, real)).map((o) => [o.actionId, o.status])).toEqual([[id, 'unknown']]);
+    expect(await runOutbox(db.sql, real)).toEqual([]);
+    expect(await reconcileStuck(db.sql, real)).toEqual([{ actionId: id, status: 'succeeded', externalRef: `${CONV}:1900000` }]);
+    expect(client.calls.filter((c) => c.req['_'] === 'messages.sendMessage')).toHaveLength(1);
+  });
+
+  it('an older unsettled twin owns the match: a later send of the same text waits for it, never takes its message', async () => {
+    const text = 'Same words.';
+    const c = await queued({ text });
+    await crashAfterClaim(c);
+    const y = await fake.sendText(PEER, text, { randomId: telegramRandomId((await exec(c))!.idem_key), replyTo: null, topicId: null });
+    now = new Date(now.getTime() + 1000);
+    const b = await queued({ text }); // a fresh proposal of the same words: nothing posted for it
+    await crashAfterClaim(b);
+    // C's lookup fails once (Telegram flaky): C stays unsettled while B is looked up in the same pass.
+    let reads = 0;
+    const flaky: GateDeps = { ...deps, registry: gateRegistry({ telegram: { account: async () => ({
+      sendText: (...a) => fake.sendText(...a),
+      ownMessagesSince: async (...a) => {
+        if (reads++ === 0) throw new Error('telegram unreachable');
+        return fake.ownMessagesSince(...a);
+      },
+    }) } }) };
+    now = new Date(now.getTime() + TELEGRAM_SETTLE_MS);
+    expect((await recoverAtBoot(db.sql, flaky)).reconciled).toEqual([
+      { actionId: c, status: 'unknown', reason: 'reconcile:unknown' }, { actionId: b, status: 'unknown', reason: 'reconcile:unknown' }]);
+    expect(await reconcileStuck(db.sql, flaky)).toEqual([
+      { actionId: c, status: 'succeeded', externalRef: `${CONV}:${y.id}` }, { actionId: b, status: 'failed', reason: 'reconcile:not_sent' }]);
+    expect(fake.posts).toBe(1);
+    expect(fake.requests).toBe(1); // the crashed process's send; reconcile never sends
   });
 
   it('a refusal fails at once; no session fails cleanly; the synthetic world is refused at propose', async () => {
@@ -534,6 +580,8 @@ describe.skipIf(!TEST_DB_URL)('a Telegram send executes at most once (property, 
   it('under any interleaving of crash, ambiguous failure, reconcile and recovery', async () => {
     await fc.assert(fc.asyncProperty(fc.array(arbOp, { minLength: 1, maxLength: 12 }), async (ops) => {
       const fake = new FakeTelegramSend();
+      // No random_id dedup (its window is undocumented, D-271): a blind resend would post twice and fail the property.
+      fake.dedup = false;
       let now = new Date('2026-12-01T09:00:00Z');
       const deps: GateDeps = { registry: gateRegistry({ telegram: { account: async () => fake } }), timeZone: 'UTC', now: () => now,
         sendCaps: {} };
@@ -568,12 +616,15 @@ describe.skipIf(!TEST_DB_URL)('a Telegram send executes at most once (property, 
           now = new Date(now.getTime() + o.ms);
         }
         expect(fake.posts).toBeLessThanOrEqual(1);
+        // At most one request ever reaches Telegram, the crashed process's included: nothing is re-sent.
+        expect(fake.requests).toBeLessThanOrEqual(1);
       }
       fake.readsFail = false;
       now = new Date(now.getTime() + TELEGRAM_SETTLE_MS);
       await recoverAtBoot(db.sql, deps);
       const end = await row();
       expect(fake.posts).toBeLessThanOrEqual(1);
+      expect(fake.requests).toBeLessThanOrEqual(1);
       if (end.status === 'succeeded') {
         expect(fake.posts).toBe(1);
         expect(end.external_ref).toBe(`${CONV}:${fake.messages[0]?.id}`);

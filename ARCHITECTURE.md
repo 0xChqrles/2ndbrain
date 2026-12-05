@@ -403,7 +403,9 @@ ended `unknown` (the reconcile window), is its echo; and an unmatched outbound e
 send ended, as for a running one. Live senders must record that key and keep the text in `params.text`, checked for
 each echoing send type by `test/echo-contract.test.ts` (D-266); the Slack sends satisfy it (D-267), and their reconcile
 also reads this capture stream (a stored outbound event carrying the send's `client_msg_id` or metadata marker)
-[UNVERIFIED: against the live Slack workspace]. Edits create a new
+[UNVERIFIED: against the live Slack workspace]; so does the Telegram account's send (D-271, D-272): its reconcile reads
+the owner's stored `out` messages with the same text in the chat, then `messages.getHistory` [UNVERIFIED: against the
+owner's live account]. Edits create a new
 version; a claim whose quote no longer matches becomes `stale_suspect`. Deletions tombstone the event.
 
 ### 7.8 Cases (the CoS's unit of work)

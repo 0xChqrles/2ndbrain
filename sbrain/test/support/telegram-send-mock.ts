@@ -35,6 +35,8 @@ export class FakeTelegramSend implements TelegramSendApi {
   readsFail = false;
   /** Chats the account can't resolve (never seen, no access hash). */
   unknownPeers = new Set<string>();
+  /** Telegram's random_id dedup; off, every request that posts makes a new message (a resend would show twice). */
+  dedup = true;
   /** Messages per history page. */
   pageSize = 100;
   /** Sends that posted a message (a random_id Telegram deduplicated posts nothing new). */
@@ -65,15 +67,15 @@ export class FakeTelegramSend implements TelegramSendApi {
     this.requests++;
     if (this.hold) await this.hold;
     if (this.mode === 'refused') throw new TelegramSendError('CHAT_WRITE_FORBIDDEN', true);
-    if (this.mode === 'error_before_send') throw new TelegramSendError('MtTimeoutError', false);
+    if (this.mode === 'error_before_send') throw new TelegramSendError('TIMEOUT', false); // mtcute's 400 TIMEOUT, D-272
     if (this.mode === 'random_id_duplicate') throw new TelegramSendError('RANDOM_ID_DUPLICATE', false);
     // Telegram deduplicates by random_id: the same call again returns the message it already made.
-    let msg = this.messages.find((m) => m.peer === peer && m.randomId === opts.randomId);
+    let msg = this.dedup ? this.messages.find((m) => m.peer === peer && m.randomId === opts.randomId) : undefined;
     if (!msg) {
       msg = this.add({ peer, text: text.trim(), topicId: opts.topicId, replyTo: opts.replyTo, randomId: opts.randomId });
       this.posts++;
     }
-    if (this.mode === 'sent_then_error') throw new TelegramSendError('MtTimeoutError', false);
+    if (this.mode === 'sent_then_error') throw new TelegramSendError('TIMEOUT', false);
     return { id: msg.id, date: msg.date };
   }
 

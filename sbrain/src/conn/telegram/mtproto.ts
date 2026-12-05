@@ -62,6 +62,9 @@ export async function connectTelegram(client: TelegramClient, session: MtcuteSes
   return String(me.id);
 }
 
+/** mtcute's per-call options (timeout, retries, flood-wait sleep). */
+type CallParams = Parameters<TelegramClient['call']>[1];
+
 type Entities = Map<string, { chat: TgChat; bot: boolean }>;
 
 function entitiesOf(...lists: Iterable<unknown>[]): Entities {
@@ -97,7 +100,7 @@ function messageOf(u: tl.TypeUpdate): tl.TypeMessage | null {
  * The TelegramApi the connector uses, over a client `connectTelegram` connected. `release` replaces destroying the
  * client on `disconnect` (account.ts shares one client per process).
  */
-export function mtcuteTelegramApi(client: TelegramClient, opts: { release?: () => Promise<void> } = {}): TelegramApi {
+export function mtcuteTelegramApi(client: TelegramClient, opts: { release?: () => Promise<void>; call?: CallParams } = {}): TelegramApi {
   // Chats seen in dialogs or updates: their kind and title for scope, and whether a user is a bot (D-265).
   const known: Entities = new Map();
   const remember = (m: Entities): Entities => {
@@ -167,7 +170,7 @@ export function mtcuteTelegramApi(client: TelegramClient, opts: { release?: () =
       let offsetDate = 0, offsetId = 0;
       let offsetPeer: tl.TypeInputPeer = { _: 'inputPeerEmpty' };
       for (let page = 0; page < 50; page++) {
-        const r = await client.call({ _: 'messages.getDialogs', offsetDate, offsetId, offsetPeer, limit: 100, hash: Long.ZERO });
+        const r = await client.call({ _: 'messages.getDialogs', offsetDate, offsetId, offsetPeer, limit: 100, hash: Long.ZERO }, opts.call);
         if (r._ === 'messages.dialogsNotModified') break;
         const ents = remember(entitiesOf(r.users, r.chats));
         let last: { key: string; top: number } | null = null;
@@ -260,14 +263,35 @@ function keyOf(p: tl.TypePeer): string | null {
 /** How long one send may take before it is an ambiguous failure (the outbox's stuck sweep waits 5 minutes). */
 export const TELEGRAM_SEND_TIMEOUT_MS = 15_000;
 
+/**
+ * The sending surface's reads (resolving a chat, the dialogs sweep, reconcile's history): each call bounded, a few
+ * internal-error retries and short flood waits at most, so an outage never holds the outbox or the reconcile sweep.
+ */
+export const TELEGRAM_READ_CALL = { timeout: 15_000, maxRetryCount: 2, floodSleepThreshold: 5_000 } as const;
+/** How long resolving a chat (with its one dialogs sweep) may take before the send fails as not sent. */
+export const TELEGRAM_RESOLVE_TIMEOUT_MS = 30_000;
+
 /** RPC error codes that are a refusal: the request was not carried out (400, 401, 403, 404, 406, 420 flood wait). */
 const REFUSED = new Set([400, 401, 403, 404, 406, 420]);
+
+/**
+ * Errors whose code says refusal but whose request may have been carried out (D-272): mtcute answers a call whose
+ * `timeout` ran out with a synthetic 400 TIMEOUT (session-connection _cancelRpc), even when the request already went
+ * out; a duplicate random_id means an earlier call with this key is (or was) being carried out.
+ */
+const MAYBE_SENT = new Set(['TIMEOUT', 'RANDOM_ID_DUPLICATE']);
+
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  return Promise.race([p, new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('timeout')), ms);
+  })]).finally(() => clearTimeout(timer));
+}
 
 /** A sendMessage failure: provably not sent (a refusal) or maybe sent (everything else). */
 function sendFailure(err: unknown): TelegramSendError {
   if (tl.RpcError.is(err)) {
-    // A duplicate random_id means an earlier call with this key is (or was) being carried out: it may have posted.
-    if (err.text === 'RANDOM_ID_DUPLICATE') return new TelegramSendError(err.text, false, { cause: err });
+    if (MAYBE_SENT.has(err.text)) return new TelegramSendError(err.text, false, { cause: err });
     return new TelegramSendError(err.text, REFUSED.has(err.code), { cause: err });
   }
   return new TelegramSendError(err instanceof Error ? err.name : 'error', false, { cause: err });
@@ -303,17 +327,19 @@ function topicOf(m: tl.RawMessage): number | null {
  */
 export function mtcuteTelegramSend(client: TelegramClient): TelegramSendApi {
   let swept: Promise<void> | null = null;
-  const resolve = async (peer: string): Promise<tl.TypeInputPeer> => {
+  const lookup = async (peer: string): Promise<tl.TypeInputPeer> => {
     try {
       return await client.resolvePeer(Number(peer));
     } catch {
-      swept ??= mtcuteTelegramApi(client).dialogs().then(() => undefined, () => {
+      swept ??= mtcuteTelegramApi(client, { call: TELEGRAM_READ_CALL }).dialogs().then(() => undefined, () => {
         swept = null; // a failed sweep is tried again next time
       });
       await swept;
       return client.resolvePeer(Number(peer));
     }
   };
+  // Bounded as a whole: resolvePeer's own lookups run on mtcute's defaults (unbounded internal-error retries).
+  const resolve = (peer: string): Promise<tl.TypeInputPeer> => withTimeout(lookup(peer), TELEGRAM_RESOLVE_TIMEOUT_MS);
 
   return {
     async sendText(peer: string, text: string, opts: TgSendOptions): Promise<TgSent> {
@@ -331,6 +357,7 @@ export function mtcuteTelegramSend(client: TelegramClient): TelegramSendApi {
       try {
         // One attempt: no flood-wait sleep and no internal-error retry (either could post after a halt or outlive the
         // stuck sweep); mtcute resending the same request after a reconnect reuses this random_id, which Telegram dedups.
+        // The timeout ends as RpcError(400, 'TIMEOUT'), which may have posted (MAYBE_SENT).
         res = await client.call({ _: 'messages.sendMessage', peer: input, message: text, randomId, ...(replyTo ? { replyTo } : {}) },
           { maxRetryCount: 0, floodSleepThreshold: 0, timeout: TELEGRAM_SEND_TIMEOUT_MS });
       } catch (err) {
@@ -355,7 +382,7 @@ export function mtcuteTelegramSend(client: TelegramClient): TelegramSendApi {
       let offsetId = 0;
       for (let page = 0; page < maxPages; page++) {
         const r = await client.call({ _: 'messages.getHistory', peer: input, offsetId, offsetDate: 0, addOffset: 0, limit: 100, maxId: 0,
-          minId: 0, hash: Long.ZERO });
+          minId: 0, hash: Long.ZERO }, TELEGRAM_READ_CALL);
         if (r._ === 'messages.messagesNotModified') return { messages, complete: true };
         let past = false;
         for (const m of r.messages) {

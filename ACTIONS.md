@@ -34,8 +34,8 @@ type ActionSpec<P> = {
 *As built (step 2, migration 0015, D-258):* `action_submit(type, params, idem?, what?, why?, ask?)` checks halt, then
 the schema and availability, and queues the action in the outbox at once (`authorization_kind = 'auto'`); with
 `ask: true` it makes a pending card instead. The registered types today are `chat.send`, `commitment.record`,
-`github.issue.create`, and (plan commit 10, D-267) `slack.message.send`, `slack.message.reply` and
-`slack.reaction.add`. A case reply the CoS proposes follows the same default. *Amended by D-259:* the owner's
+`github.issue.create`, (plan commit 10, D-267) `slack.message.send`, `slack.message.reply` and
+`slack.reaction.add`, and (plan commit 12, D-271) `telegram.message.send`. A case reply the CoS proposes follows the same default. *Amended by D-259:* the owner's
 `ask_actions` applies to `action_submit` too, and serve's Writer containment (`require`) applies only to case replies, so
 a caseless `chat.send` has no ContentSpec to bring and is never refused `containment:no_content_spec`.
 
@@ -94,12 +94,12 @@ The Writer drafts in the owner's voice (EN/FR). Containment (no new dates, numbe
 a **warning** shown with the draft when an owner rule asks for review, and as an automatic redraft otherwise: it is
 about accuracy (brief §3.5), not permission.
 
-*As built (step 2, D-267):* step 2 uses connector-prefixed types (plan H1; one cross-channel `message.send` is step 5).
-For a Slack reply, orch checks the Writer's draft before proposing. When `ask_actions` names a type of the bundle (the
+*As built (step 2, D-267, D-271):* step 2 uses connector-prefixed types (plan H1; one cross-channel `message.send` is
+step 5). For a Slack or Telegram reply, orch checks the Writer's draft before proposing. When `ask_actions` names a type of the bundle (the
 owner reviews it), the Writer's draft goes on the card as written with `warning containment: …` on its why line.
 Otherwise (auto) a flagged draft is replaced by the CoS's plain draft (the redraft), and a plain draft still flagged
 goes out with the warning on the why line (in the trace) (D-268). The gate records the flags
-(`proposal.containment_warning`) and never refuses a Slack send for them. The sim's `chat.send` keeps D-38's refusal
+(`proposal.containment_warning`) and never refuses a Slack or Telegram send for them. The sim's `chat.send` keeps D-38's refusal
 until the synthetic world moves to a real-channel type (its replay corpus depends on it). Slack is not a watched
 network: no send cap (plan H2).
 

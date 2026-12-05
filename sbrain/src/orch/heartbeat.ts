@@ -22,6 +22,8 @@
 import { z } from 'zod';
 import type { Db } from '../core/db.js';
 import { canonicalJson, sha256, type JsonObject, type JsonValue } from '../core/hash.js';
+import { isClaudeLane } from '../core/lanes.js';
+import { StepError } from '../runner/engine.js';
 import { l0Directives } from '../gate/claims.js';
 import { controlLevel } from '../gate/halt.js';
 import { enqueue, PermanentJobError } from './jobs.js';
@@ -240,12 +242,20 @@ export async function cosHeartbeatStage(deps: OrchDeps, heartbeatId: string, sig
   try {
     await runStep(deps, { agent: 'cos', runtime: 'agent', triggerKind: 'heartbeat', triggerRef: heartbeatId, treeId: heartbeatId,
       caseId: null, domain, budgetTokens: deps.budgets?.heartbeat ?? DEFAULT_BUDGETS.heartbeat, originChannel: 'event', priority: 'event',
-      ttlSeconds: HEARTBEAT_TIMEOUT_MS / 1000 + 600, crashAt: null, manifest: { heartbeat: heartbeatId, items: h.items } },
+      ttlSeconds: HEARTBEAT_TIMEOUT_MS / 1000 + 600, crashAt: null, manifest: { heartbeat: heartbeatId, items: h.items },
+      // A background session on the plans only (waiting beats paying, plan L6). With no room this heartbeat is skipped,
+      // unattempted: a later tick builds a fresh digest once a plan has room (D-293).
+      pick: { route: 'lead', only: ['claude-plans'], onExhausted: 'throw' } },
     async (auth) => {
       const r = await port.run({ agentId: 'cos', purpose: 'heartbeat', sessionToken: auth.sessionToken, cwd: where?.dir ?? null,
-        prompt: heartbeatPrompt(h.digest, timeZone), directives, timeoutMs: HEARTBEAT_TIMEOUT_MS, ...(signal ? { signal } : {}) });
+        prompt: heartbeatPrompt(h.digest, timeZone), directives, timeoutMs: HEARTBEAT_TIMEOUT_MS, ...(signal ? { signal } : {}),
+        ...(isClaudeLane(auth.lane) ? { lane: auth.lane } : {}) });
+      if (r.usage) auth.onUsage?.(r.usage);
       return { text: r.text.slice(0, 8000), engine_session_id: r.engineSessionId };
     }, (o) => Output.parse(o) as unknown as JsonObject);
+  } catch (err) {
+    if (!(err instanceof StepError && err.code === 'exhausted')) throw err;
+    deps.log?.info('heartbeat skipped: no plan has room', { heartbeat: heartbeatId, until: err.until?.toISOString() ?? null });
   } finally {
     await where?.release();
   }

@@ -68,7 +68,8 @@ export function createRoutedEngine(engines: Partial<Record<Provider, StepEngine>
   return {
     name: 'routed',
     async run<O>(spec: StepSpec<O>, auth: StepAuth): Promise<StepResult<O>> {
-      const { provider } = routeTarget(spec.route, routes ?? defaultRoutes());
+      // The pick's ladder step may run another provider than the route's primary (the Writer's Opus step, D-293).
+      const provider = auth.target?.provider ?? routeTarget(spec.route, routes ?? defaultRoutes()).provider;
       const engine = engines[provider];
       if (!engine) throw new StepError('engine', `no engine for provider ${provider}`);
       return engine.run(spec, auth);

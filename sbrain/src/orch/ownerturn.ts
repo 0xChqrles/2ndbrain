@@ -29,8 +29,11 @@ import { z } from 'zod';
 import type { Db, Sql } from '../core/db.js';
 import type { JsonObject } from '../core/hash.js';
 import { DEFAULT_MODE, isMode, redoInstruction, validateReply } from '../core/modes.js';
+import { isClaudeLane, LANES, type ClaudeLane, type Lane } from '../core/lanes.js';
 import { l0Directives } from '../gate/claims.js';
 import { closeSession, isHalted, openSession, type GateDeps } from '../gate/gateway.js';
+import { exhaustedText, type LanePicker } from '../llmproxy/picker.js';
+import { StepError } from '../runner/engine.js';
 import { enqueue, PermanentJobError, type TaskName } from './jobs.js';
 import type { OwnerTurnPort } from './ports.js';
 import { haltedActivation, runStep } from './support.js';
@@ -48,6 +51,8 @@ export interface OwnerTurnDeps {
   sql: Sql;
   gate: GateDeps;
   ownerTurn?: OwnerTurnPort | undefined;
+  /** The lane picker (D-293); absent: every turn runs on the default plan. */
+  picker?: LanePicker | null | undefined;
   log?: import('../core/log.js').Logger | undefined;
 }
 
@@ -121,13 +126,15 @@ export interface AppThreadState {
   session_id: string | null;
   /** The conversation's resumable engine session (§5.5), or null. */
   engine_session_id: string | null;
+  /** The lane that session lives on (plan L9): it is resumed only there; null before the pool (plan A's). */
+  engine_lane: Lane | null;
   /** The presence session is still live (an app thread whose session expired is ended on the next read). */
   live: boolean;
 }
 
 export async function appThread(sql: Sql, threadId: string, now: Date): Promise<AppThreadState | null> {
   const [t] = await sql<AppThreadState[]>`
-    SELECT t.id, t.agent_id, t.surface, t.mode, t.domain, t.project_id, t.closed_at, t.session_id, t.engine_session_id,
+    SELECT t.id, t.agent_id, t.surface, t.mode, t.domain, t.project_id, t.closed_at, t.session_id, t.engine_session_id, t.engine_lane,
            coalesce(s.closed_at IS NULL AND s.revoked_at IS NULL AND s.expires_at > ${now}, false) AS live
     FROM threads t LEFT JOIN sessions s ON s.id = t.session_id WHERE t.id = ${threadId}`;
   return t ?? null;
@@ -275,7 +282,23 @@ export async function closeIdleTopicThreads(sql: Sql, now: Date): Promise<number
   return idle.length;
 }
 
-const TurnOutput = z.object({ text: z.string(), engine_session_id: z.uuid().nullable() });
+const TurnOutput = z.object({ text: z.string(), engine_session_id: z.uuid().nullable(),
+  /** The lane engine_session_id lives on (absent in outputs stored before the pool). */
+  engine_lane: z.enum(LANES).nullable().optional() });
+
+/**
+ * Whether a thread's engine session may be resumed on this turn's lane (plan L9): only on the lane it lives on. A
+ * session from before the pool (no lane) lived on plan A. Without a pick (no picker) the turn resumes as before.
+ */
+export function resumableOn(threadLane: Lane | null, lane: ClaudeLane | undefined): boolean {
+  return lane === undefined || (threadLane ?? 'claude-a') === lane;
+}
+
+/** The owner's reply when no lane has room for their turn (plan L7): nothing ran, and when it can. */
+export function noLaneReply(until: Date | null, timeZone: string): string {
+  return 'No Claude lane has room for this right now: both plans are at their reserve and the API lane is capped or '
+    + `not configured (${exhaustedText(until, timeZone)}). Nothing ran; send it again then.`;
+}
 
 /**
  * The `lead.turn` job: the model run only. `telegram`: where to answer a Telegram turn; the reply is stored with its
@@ -307,48 +330,66 @@ export async function leadTurnStage(deps: OwnerTurnDeps, threadId: string, messa
   if (await isHalted(sql, deps.gate)) throw new PermanentJobError('halted');
 
   const card = port.loadMode(msg.mode ?? t.mode);
+  /** A reply written by sbrain itself (nothing ran), stored and pushed where the owner wrote. */
+  const plainReply = async (text: string): Promise<void> => {
+    await appendMessage(sql, threadId, { author: 'agent', text, mode: card.id, at: deps.gate.now?.() ?? new Date() },
+      telegram === null ? undefined : async (tx) => { await enqueueReply(tx, threadId, messageId, telegram); });
+    if (telegram === null) {
+      await port.replied?.({ threadId, agentId: t.agent_id, text, telegram: null })
+        .catch((err: unknown) => deps.log?.warn('reply push failed', { thread: threadId, error: err instanceof Error ? err.name : 'Error' }));
+    }
+  };
   // A turn a halt killed is not run again after the resume: its session had full tools, and its shell, git and web
   // effects would repeat (ACTIONS §9.8; D-284 (3)). The owner gets a reply saying so, where they wrote.
   if (await haltedActivation(sql, t.agent_id, 'message', messageId)) {
-    const stopped = 'Stopped by the halt before I finished; nothing restarts on its own. Send it again if you still want it.';
-    await appendMessage(sql, threadId, { author: 'agent', text: stopped, mode: card.id, at: deps.gate.now?.() ?? new Date() },
-      telegram === null ? undefined : async (tx) => { await enqueueReply(tx, threadId, messageId, telegram); });
-    if (telegram === null) {
-      await port.replied?.({ threadId, agentId: t.agent_id, text: stopped, telegram: null })
-        .catch((err: unknown) => deps.log?.warn('reply push failed', { thread: threadId, error: err instanceof Error ? err.name : 'Error' }));
-    }
+    await plainReply('Stopped by the halt before I finished; nothing restarts on its own. Send it again if you still want it.');
     return;
   }
   const directives = (await l0Directives(sql, { domain: t.domain, projectId: t.project_id })).map((d) => d.text);
   const history = msgs.slice(0, at).slice(-OWNER_TURN_HISTORY).map((m) => ({ author: m.author, text: m.text }));
   // One run per owner message (agent, `message`, its id): its output is reused by a re-run, and its trigger keys the
   // agent's effecting tools (D-277). The session is the run's: origin `web` (`telegram` for a topic turn), priority
-  // `owner`, closed after the turn.
-  const out = TurnOutput.parse(await runStep(deps, { agent: t.agent_id, runtime: 'agent', triggerKind: 'message', triggerRef: messageId,
-    treeId: messageId, caseId: null, domain: t.domain, budgetTokens: TURN_BUDGET_TOKENS,
-    originChannel: t.surface === 'telegram' ? 'telegram' : 'web', priority: 'owner',
-    ttlSeconds: TURN_TTL_SECONDS, crashAt: null, manifest: { thread: threadId, message: messageId, mode: card.id, history: history.length } },
-  async (auth) => {
-    let engineSessionId = t.engine_session_id;
-    const base = { threadId, agentId: t.agent_id, projectId: t.project_id, domain: t.domain, sessionToken: auth.sessionToken,
-      history, message: msg.text, mode: card, directives };
-    const ask = async (redo: string | null): Promise<string> => {
-      const r = await port.turn({ ...base, redo, engineSessionId });
-      if (r.engineSessionId !== undefined && r.engineSessionId !== null) engineSessionId = r.engineSessionId;
-      return r.text;
-    };
-    let text = await ask(null);
-    const problems = validateReply(card, text);
-    if (problems.length > 0) {
-      text = await ask(redoInstruction(card, problems));
-      const still = validateReply(card, text);
-      if (still.length > 0) deps.log?.warn('reply still breaks the mode card', { thread: threadId, mode: card.id, problems: still.length });
-    }
-    return { text, engine_session_id: engineSessionId };
-  }, (o) => TurnOutput.parse(o) as unknown as JsonObject));
-  // A re-run after a crash here finds the reply and stops above.
+  // `owner`, closed after the turn. Its lane (plan L7, L9; D-293): the lead ladder (a plan, then the API lane), the
+  // thread's own lane kept while it has room; with no room anywhere the owner is told and nothing runs.
+  let out: z.infer<typeof TurnOutput>;
+  try {
+    out = TurnOutput.parse(await runStep(deps, { agent: t.agent_id, runtime: 'agent', triggerKind: 'message', triggerRef: messageId,
+      treeId: messageId, caseId: null, domain: t.domain, budgetTokens: TURN_BUDGET_TOKENS,
+      originChannel: t.surface === 'telegram' ? 'telegram' : 'web', priority: 'owner',
+      ttlSeconds: TURN_TTL_SECONDS, crashAt: null, manifest: { thread: threadId, message: messageId, mode: card.id, history: history.length },
+      pick: { route: 'lead', harness: 'claude', prefer: t.engine_lane, onExhausted: 'throw' } },
+    async (auth) => {
+      const lane = isClaudeLane(auth.lane) ? auth.lane : undefined;
+      // The thread's engine session is resumed only on its own lane; on another, a fresh session is seeded with the
+      // conversation so far (harness/session.ts), never a resume across lanes (L9).
+      let engineSessionId = resumableOn(t.engine_lane, lane) ? t.engine_session_id : null;
+      const base = { threadId, agentId: t.agent_id, projectId: t.project_id, domain: t.domain, sessionToken: auth.sessionToken,
+        history, message: msg.text, mode: card, directives, ...(lane ? { lane } : {}) };
+      const ask = async (redo: string | null): Promise<string> => {
+        const r = await port.turn({ ...base, redo, engineSessionId });
+        if (r.engineSessionId !== undefined && r.engineSessionId !== null) engineSessionId = r.engineSessionId;
+        if (r.usage) auth.onUsage?.(r.usage);
+        return r.text;
+      };
+      let text = await ask(null);
+      const problems = validateReply(card, text);
+      if (problems.length > 0) {
+        text = await ask(redoInstruction(card, problems));
+        const still = validateReply(card, text);
+        if (still.length > 0) deps.log?.warn('reply still breaks the mode card', { thread: threadId, mode: card.id, problems: still.length });
+      }
+      return { text, engine_session_id: engineSessionId, engine_lane: lane ?? t.engine_lane };
+    }, (o) => TurnOutput.parse(o) as unknown as JsonObject));
+  } catch (err) {
+    if (!(err instanceof StepError && err.code === 'exhausted')) throw err;
+    deps.log?.info('owner turn: no lane has room', { thread: threadId, until: err.until?.toISOString() ?? null });
+    await plainReply(noLaneReply(err.until, deps.gate.timeZone));
+    return;
+  }
+  // A re-run after a crash here finds the reply and stops above. The thread is pinned to the lane its session lives on.
   if (out.engine_session_id !== null) {
-    await sql`UPDATE threads SET engine_session_id = ${out.engine_session_id} WHERE id = ${threadId}`;
+    await sql`UPDATE threads SET engine_session_id = ${out.engine_session_id}, engine_lane = ${out.engine_lane ?? null}
+              WHERE id = ${threadId}`;
   }
   const text = out.text;
   // Stamped on the injected clock, like the owner's message, so the idle checks compare one clock (not the DB's).

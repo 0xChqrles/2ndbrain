@@ -15,6 +15,7 @@
 
 import { z } from 'zod';
 import type { Db, Sql } from '../core/db.js';
+import type { Lane } from '../core/lanes.js';
 import { actionHash, idemKey, sha256, type JsonObject, type JsonValue } from '../core/hash.js';
 import { ConsultReply, ConsultReplyInput, ConsultRequest } from '../core/protocol.js';
 import { activationOf, consultActivation } from './activation.js';
@@ -109,6 +110,8 @@ export interface ConsultRequestInput {
   request: ConsultRequest;
   /** Weighted tokens the caller asks for; the callee gets min(this, share × the caller's remaining budget). */
   requestedBudgetTokens?: number;
+  /** The lane the callee was picked onto (its session's `lane`, D-293); absent: none named. */
+  lane?: Lane | null;
 }
 
 export type ConsultRequestResult =
@@ -213,7 +216,7 @@ export async function consultRequest(sql: Sql, deps: GateDeps, input: ConsultReq
     const calleeSession = await openSessionTx(tx, deps, {
       agentId: input.toAgent, domain: sender.domain, originChannel: 'consult', caseId, parentId: sender.id,
       ttlSeconds: Math.ceil((deadline.getTime() - now.getTime() + SESSION_MARGIN_MS) / 1000),
-      budgetTokens: childBudget, priority: sender.priority,
+      budgetTokens: childBudget, priority: sender.priority, lane: input.lane ?? null,
     });
 
     const [{ id: messageId } = { id: '' }] = await tx<{ id: string }[]>`SELECT uuidv7()::text AS id`;

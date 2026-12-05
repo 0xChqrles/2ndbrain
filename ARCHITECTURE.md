@@ -594,8 +594,21 @@ sent to a non-Anthropic base URL.
 > reaches the reserve, with no stored state); "use it or lose it" orders the codex accounts (soonest weekly reset).
 > Limits: owner 0.95, event 0.95, mission 0.90 (`SBRAIN_PLAN_SHED` key `mission=`; the proxy's hard stop stays 0.95).
 > The API lanes are eligible under the owner's `lane_budgets` caps. A Claude plan is picked only for the `claude`
-> harness. With nothing eligible it queues until the earliest moment a blocked lane reopens. The callers (steps,
-> owner turns, consults, missions) are wired in the next commits.
+> harness. With nothing eligible it queues until the earliest moment a blocked lane reopens.
+>
+> **As built (D-293, step 4):** `sbrain/src/llmproxy/picker.ts` reads `plan_windows`, the API spend and `lane_budgets`
+> (read-only) and calls `pickLane`. Orch's `runStep` picks before the session: the lane rides on the session's insert
+> (`sessions.lane`) and the run's (`runs.engine` = the lane, `runs.model`), so a pick adds no write, and with no room
+> the job is deferred until the first reopening with no session and no run (not an attempt) — or, for a caller with a
+> fallback, StepError `exhausted`: the Writer's card takes the CoS's plain draft, an owner turn (web, Telegram, `sbrain
+> chat`) is answered "no lane has room… nothing ran", the heartbeat is skipped. A tool-less step whose lane refuses
+> before answering (StepError `shed`: the proxy's `sbrain_plan_shed` / `sbrain_spend_cap`, a 429, a usage limit) runs
+> again on the next lane in the same run, its session moved there; an agent session never does (D-281, D-282). Routes:
+> the steps their own, consults and owner turns `lead` (plan → other plan → `claude-api`, L7), the heartbeat and a
+> mission's review `lead` on the plans only, attach and chat the plans only (attach exits 75 when both are at their
+> reserve). A conversation is **pinned** to the lane its engine session lives on (`threads.engine_lane`), kept while
+> that lane has room; on another lane the turn seeds a fresh session, never a resume across lanes (L9). Missions are
+> routed in commit 12. Tests, the replay and the crash harnesses run without a picker (no lane, as before the pool).
 
 ### 12.3 Routes
 
@@ -639,6 +652,10 @@ Our tables are the trace: `runs`, `actions`, `executions`, `ledger`, `notificati
 `mission_events`. `sbrain trace <id>` walks any of them (as built, M0). The audit log stays append-only; its hash
 chain is dropped (D-239). *As built (step 2, plan G8, D-283):* the chain, `sbrain audit verify` and the monitor's daily
 check are still there; dropping them is a later cleanup, not a step-2 item.
+*As built (step 4, plan L12, D-293):* each run records the lane that served it (`runs.engine`), the model the engine
+reported (`runs.model`, else the pick's) and its token usage as the engine saw it (`runs.tokens`: input, output, cache
+read and write, thinking; the proxy ledger stays the metering authority); `sbrain trace` prints them on the run line,
+the session's lane on the session line and the lane and account on each ledger line.
 
 ### 13.2 Testing — D-35
 

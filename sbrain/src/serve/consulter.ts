@@ -25,9 +25,12 @@ import type { Logger } from '../core/log.js';
 import type { ConsultRequest } from '../core/protocol.js';
 import { l0Directives } from '../gate/claims.js';
 import { awaitConsultReply, consultRequest, SESSION_MARGIN_MS } from '../gate/consult.js';
-import { closeSession, type GateDeps } from '../gate/gateway.js';
+import { closeSession, setSessionLane, type GateDeps } from '../gate/gateway.js';
 import type { ConsultToRun } from '../gate/mcp.js';
+import { turnsUsage } from '../harness/claude.js';
 import { runLead, type LeadEngine, type LeadResult } from '../harness/lead.js';
+import type { LanePicker } from '../llmproxy/picker.js';
+import { isClaudeLane, type ClaudeLane } from '../core/lanes.js';
 import { fetchMirror, leadWorkspace, leaseLeadWorktree, mirrorDir } from '../harness/repo.js';
 import type { ConsultInput, ConsultOutcome, LeadConsulter } from '../orch/ports.js';
 import { DEFAULT_SYSTEM_DIR } from '../runner/charters.js';
@@ -53,6 +56,11 @@ export interface LeadConsulterDeps {
   log?: Logger;
   /** Observability hook (the demo record and tests): every Lead run's result, without content. */
   onLeadResult?: (caseId: string, r: LeadResult) => void;
+  /**
+   * The lane picker (D-293) for the callee of an agent's own consult_request, whose session the MCP tool opened: the
+   * lead ladder, the callee session moved onto the lane before the run. Orch's consults are picked by runStep.
+   */
+  picker?: LanePicker | null;
 }
 
 export interface AgentConsulter extends LeadConsulter {
@@ -106,15 +114,18 @@ export function createLeadConsulter(deps: LeadConsulterDeps): AgentConsulter {
 
   /** One callee run in its workspace: the charter, the L0 directives of its domain (and project), the question. */
   async function startCallee(c: { agentId: string; token: string; sessionId: string; request: ConsultRequest; deadline: Date;
-    from: string; charter: string; ws: Workspace; signal?: AbortSignal; caseId: string | null }): Promise<LeadResult> {
+    from: string; charter: string; ws: Workspace; signal?: AbortSignal; caseId: string | null; lane?: ClaudeLane | undefined })
+    : Promise<LeadResult> {
     const timeoutMs = Math.max(5_000, c.deadline.getTime() + SESSION_MARGIN_MS - deps.now().getTime());
     const [p] = await sql<{ domain: string }[]>`SELECT domain FROM sessions WHERE id = ${c.sessionId}`;
     const directives = (await l0Directives(sql, { domain: p?.domain ?? 'synthetic', projectId: c.ws.projectId })).map((d) => d.text);
     log?.info('lead starting', { case: c.caseId, lead: c.agentId, commit: c.ws.repo?.commit.slice(0, 12) ?? null,
-      side: c.ws.repo?.side ?? false, mode: c.request.mode, want: c.request.want, timeout_ms: timeoutMs });
+      side: c.ws.repo?.side ?? false, mode: c.request.mode, want: c.request.want, timeout_ms: timeoutMs, lane: c.lane ?? null });
+    // The callee's lane (the pick's, plan L7): its session carries the same one, so the proxy sheds it there.
+    const engine: LeadEngine = c.lane && deps.engine.kind === 'claude-cli' ? { ...deps.engine, lane: c.lane } : deps.engine;
     const r = await runLead({ agentId: c.agentId, charter: c.charter, sessionToken: c.token, mcpUrl: deps.mcpUrl, cwd: c.ws.cwd,
       ...(c.ws.repo ? { branch: c.ws.repo.branch, leadBranch: c.ws.repo.leadBranch, repoCommit: c.ws.repo.commit } : { workdir: c.ws.cwd }),
-      question: c.request.question, engine: deps.engine, timeoutMs, mode: c.request.mode, want: c.request.want, why: c.request.why,
+      question: c.request.question, engine, timeoutMs, mode: c.request.mode, want: c.request.want, why: c.request.why,
       from: c.from, directives, ...(c.signal ? { signal: c.signal } : {}) });
     log?.info('lead finished', { case: c.caseId, lead: c.agentId, status: r.status, duration_ms: r.durationMs,
       tool_calls: r.toolCalls.length, reply_errors: r.replyErrors.length, error: r.error?.slice(0, 120) ?? null });
@@ -132,7 +143,7 @@ export function createLeadConsulter(deps: LeadConsulterDeps): AgentConsulter {
         return { status: 'failed', reason: `no charter: ${err instanceof Error ? err.message : String(err)}`.slice(0, 300) };
       }
       const req = await consultRequest(sql, gate, { fromSessionId: input.fromSessionId, toAgent: input.leadAgent,
-        caseId: input.caseId, request: input.request });
+        caseId: input.caseId, request: input.request, lane: input.lane ?? null });
       if (!req.ok) {
         // A crashed attempt asked already (#17): its stored reply is the answer, without a second Lead run.
         if (req.reason === 'duplicate' && req.existing) {
@@ -156,9 +167,12 @@ export function createLeadConsulter(deps: LeadConsulterDeps): AgentConsulter {
         const until = Math.min(input.deadline.getTime(), req.deadline.getTime());
         const waitMs = Math.max(1_000, until - deps.now().getTime());
         const run = startCallee({ agentId: input.leadAgent, token: req.callee.token, sessionId: req.callee.sessionId,
-          request: input.request, deadline: req.deadline, from: 'cos', charter, ws, signal: input.signal, caseId: input.caseId })
+          request: input.request, deadline: req.deadline, from: 'cos', charter, ws, signal: input.signal, caseId: input.caseId,
+          lane: input.lane })
           .then((r) => {
             deps.onLeadResult?.(input.caseId, r);
+            const u = r.turns ? turnsUsage(r.turns) : null;
+            if (u) input.onUsage?.(u);
             return r;
           });
         let timer: NodeJS.Timeout | undefined;
@@ -188,9 +202,22 @@ export function createLeadConsulter(deps: LeadConsulterDeps): AgentConsulter {
         try {
           const [m] = await sql<{ from_agent: string }[]>`SELECT from_agent FROM agent_messages WHERE id = ${c.messageId}`;
           const charter = sessionCharter(c.callee.agentId, systemDir);
+          // The callee's lane (plan L7, D-293): the lead ladder at the caller's priority; with no room it does not run
+          // and the consult times out at its deadline, as when the callee cannot start.
+          let lane: ClaudeLane | undefined;
+          if (deps.picker) {
+            const [s] = await sql<{ priority: 'owner' | 'event' }[]>`SELECT priority FROM sessions WHERE id = ${c.callee.sessionId}`;
+            const pick = await deps.picker.pick({ route: c.request.mode === 'thorough' ? 'lead_thorough' : 'lead',
+              priority: s?.priority ?? 'event', harness: 'claude' });
+            if (pick.kind === 'queue') throw new Error(`no lane has room (${pick.reasons.join('; ').slice(0, 150)})`);
+            if (isClaudeLane(pick.lane)) {
+              lane = pick.lane;
+              await setSessionLane(sql, c.callee.sessionId, lane);
+            }
+          }
           ws = await workspace(c.callee.agentId, await projectRepo(c.callee.agentId, null), c.caseId);
           await startCallee({ agentId: c.callee.agentId, token: c.callee.token, sessionId: c.callee.sessionId, request: c.request,
-            deadline: c.deadline, from: m?.from_agent ?? 'cos', charter, ws, caseId: c.caseId });
+            deadline: c.deadline, from: m?.from_agent ?? 'cos', charter, ws, caseId: c.caseId, lane });
         } catch (err) {
           // Nothing ran (no charter, no repo): the consult times out at its deadline and the caller reads `timed_out`.
           log?.warn('consult callee did not run', { consult: c.messageId, lead: c.callee.agentId,

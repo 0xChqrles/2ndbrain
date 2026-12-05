@@ -28,6 +28,10 @@
 >   *Amended by D-259:* a bundle that went out only in part (a later member failed, or a halt or a newer message stopped
 >   it after the reply) gets its `done` notification too: what went out first, then what did not and why. It says
 >   "Nothing went out" only when no member succeeded.
+> - **When no lane has room** (step 4, D-293): an owner turn (web, a topic, `sbrain chat`) is answered at once with
+>   "No Claude lane has room for this right now: both plans are at their reserve and the API lane is capped or not
+>   configured (the first one reopens <day> <time> <zone>). Nothing ran; send it again then." (`sbrain chat` prints its
+>   own line); `sbrain attach` says both plans are at their reserve and exits 75. Background work waits silently.
 > - **No rendering hygiene:** links, previews and formatting are normal (D-55 withdrawn).
 > - **Attention settings are just settings:** no tighten/loosen split, no confirm card for loosening (§11.4).
 > - The tiering, the interrupt cap, decision windows, focus, quiet hours, the brief and visible silence are unchanged:

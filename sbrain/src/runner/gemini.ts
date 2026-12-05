@@ -3,7 +3,7 @@
 // injects the API key and meters the call; the runner never holds the key. Plain `fetch`, no SDK.
 
 import {
-  outputJsonSchema, PROXY_HALTED, renderPrompt, StepError, validated, ZERO_STEP_USAGE,
+  outputJsonSchema, PROXY_HALTED, PROXY_SHED_TYPES, renderPrompt, StepError, validated, ZERO_STEP_USAGE,
   type RawAttempt, type StepAuth, type StepEngine, type StepResult, type StepSpec, type StepUsage,
 } from './engine.js';
 import { routeTarget, defaultRoutes, type RouteTarget } from './routes.js';
@@ -72,7 +72,10 @@ export function createGeminiEngine(opts: GeminiOptions): StepEngine {
   return {
     name: 'gemini',
     async run<O>(spec: StepSpec<O>, auth: StepAuth): Promise<StepResult<O>> {
-      const target = routeTarget(spec.route, opts.routes ?? defaultRoutes());
+      const route = routeTarget(spec.route, opts.routes ?? defaultRoutes());
+      // The pick's ladder step (auth.target) over the route's primary (D-293); the retry model is the primary's only.
+      const target = auth.target === undefined ? route
+        : { ...auth.target, ...(auth.target.model === route.model && route.retry ? { retry: route.retry } : {}) };
       if (target.provider !== 'google') throw new StepError('engine', `route ${spec.route} is not a Google route`);
       for (const m of [target.model, target.retry ?? target.model]) {
         if (!/^[a-z0-9][a-z0-9.-]*$/.test(m)) throw new StepError('engine', 'invalid model id');
@@ -101,6 +104,10 @@ export function createGeminiEngine(opts: GeminiOptions): StepEngine {
         if (!res.ok) {
           const err = ((body ?? {}) as Record<string, unknown>)['error'] as Record<string, unknown> | undefined;
           if (err?.['message'] === PROXY_HALTED) throw new StepError('halted', 'gemini: halted', res.status);
+          // The lane has no room (D-293): the proxy's spend cap on gemini-api (402, by its error type).
+          if (typeof err?.['type'] === 'string' && PROXY_SHED_TYPES.includes(err['type'])) {
+            throw new StepError('shed', `gemini: lane refused (HTTP ${res.status})`, res.status);
+          }
           const kind = typeof err?.['status'] === 'string' ? err['status'] : typeof err?.['type'] === 'string' ? err['type'] : 'error';
           throw new StepError('upstream', `gemini: HTTP ${res.status} ${kind}`, res.status);
         }

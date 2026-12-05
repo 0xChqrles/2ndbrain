@@ -13,7 +13,7 @@
 import type { CaptureOutput, ContentSpec, CosCaseOutput, QReadOutput, WriterOutput } from '../core/protocol.js';
 import type { CosStep, QReader, RecapStep, StepAuth as OrchStepAuth, WriterStep } from '../orch/ports.js';
 import { loadCharter } from './charters.js';
-import { StepError, type StepEngine } from './engine.js';
+import { StepError, type StepAuth, type StepEngine } from './engine.js';
 import { cosCaseStep } from './steps/cos.js';
 import { qreaderStep } from './steps/qreader.js';
 import { recapStep } from './steps/recap.js';
@@ -37,30 +37,40 @@ const REJECTED_MAX = 1000;
 
 export function createStepPorts(engine: StepEngine, opts: StepPortsOptions = {}): StepPorts {
   const charter = (agent: 'qreader' | 'cos' | 'writer' | 'recap'): string => (opts.systemDir ? loadCharter(agent, opts.systemDir) : loadCharter(agent));
-  const auth = (a: OrchStepAuth) => ({ sessionToken: a.sessionToken });
+  // The pick's lane and model (orch's runStep, D-293) go to the engine; each model call's usage goes back to the run.
+  const auth = (a: OrchStepAuth): StepAuth => ({ sessionToken: a.sessionToken, ...(a.lane ? { lane: a.lane } : {}),
+    ...(a.target ? { target: a.target } : {}) });
+  const metered = (a: OrchStepAuth): StepEngine => (a.onUsage === undefined ? engine : {
+    name: engine.name,
+    async run(spec, au) {
+      const r = await engine.run(spec, au);
+      if (r.usage) a.onUsage?.(r.usage);
+      return r;
+    },
+  });
   const rejected = new Set<string>();
 
   return {
     qreader: {
       async classify(event, candidates, a): Promise<QReadOutput> {
-        return (await engine.run(qreaderStep(event, candidates, charter('qreader')), auth(a))).output;
+        return (await metered(a).run(qreaderStep(event, candidates, charter('qreader')), auth(a))).output;
       },
     },
     cos: {
       async caseStep(input, a): Promise<CosCaseOutput> {
-        return (await engine.run(cosCaseStep(input, charter('cos')), auth(a))).output;
+        return (await metered(a).run(cosCaseStep(input, charter('cos')), auth(a))).output;
       },
     },
     recap: {
       async capture(input, a): Promise<CaptureOutput> {
-        return (await engine.run(recapStep(input, charter('recap')), auth(a))).output;
+        return (await metered(a).run(recapStep(input, charter('recap')), auth(a))).output;
       },
     },
     writer: {
       async draft(input, a): Promise<WriterOutput> {
         const key = `${input.caseId}:${input.revision}`;
         if (rejected.has(key)) throw new StepError('draft_rejected', 'writer: this revision already failed the draft check');
-        const r = await writeChecked(engine, { spec: input.spec, thread: input.thread, system: charter('writer'),
+        const r = await writeChecked(metered(a), { spec: input.spec, thread: input.thread, system: charter('writer'),
           recipient: input.recipient ?? null,
           ...(input.people !== undefined ? { people: input.people } : {}),
           ...(input.dates !== undefined ? { dates: input.dates } : {}),

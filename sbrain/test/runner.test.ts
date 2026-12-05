@@ -98,6 +98,14 @@ describe('fake engine: validation and the single retry', () => {
     expect((await r.run(spec({ route: 'writer' }), AUTH)).output.text).toBe('from google');
     await expect(r.run(spec({ route: 'nope' }), AUTH)).rejects.toMatchObject({ code: 'engine' });
   });
+
+  it('routes a step to the provider of the pick\'s ladder step (the Writer\'s Opus step, D-293)', async () => {
+    const a = createFakeEngine({ writer: () => ({ text: 'from anthropic' }) });
+    const g = createFakeEngine({ writer: () => ({ text: 'from google' }) });
+    const r = createRoutedEngine({ anthropic: a, google: g });
+    expect((await r.run(spec({ route: 'writer' }), { ...AUTH, lane: 'claude-a',
+      target: { provider: 'anthropic', model: 'claude-opus-5-5', effort: 'medium' } })).output.text).toBe('from anthropic');
+  });
 });
 
 describe('claude-cli engine', () => {
@@ -157,6 +165,20 @@ describe('claude-cli engine', () => {
     expect(claudeArgs('m', 's', {}, 'p')).not.toContain('--effort'); // a route without an effort (tests only) passes none
   });
 
+  it('runs the pick\'s lane and ladder step (D-293): its credential and its model, never another vendor\'s lane', async () => {
+    const engine = createClaudeCliEngine({
+      proxyUrl: 'http://127.0.0.1:9', command: [process.execPath, FAKE_CLAUDE],
+      credentials: { ...planACredentials('sk-ant-oat01-aaaa'), 'claude-b': { kind: 'oauth', token: 'sk-ant-oat01-bbbb' } },
+      extraEnv: { FAKE_CLAUDE_MODE: 'ok', FAKE_CLAUDE_RECORD: record },
+    });
+    await engine.run(spec({ route: 'writer' }), { ...AUTH, lane: 'claude-b', target: { provider: 'anthropic', model: 'claude-opus-5-5', effort: 'high' } });
+    const rec = lastRecord();
+    expect(rec.env['CLAUDE_CODE_OAUTH_TOKEN']).toBe('sk-ant-oat01-bbbb');
+    expect(rec.argv.slice(rec.argv.indexOf('--model'), rec.argv.indexOf('--model') + 4)).toEqual(['--model', 'claude-opus-5-5', '--effort', 'high']);
+    await expect(engine.run(spec(), { ...AUTH, lane: 'gemini-api' })).rejects.toMatchObject({ code: 'engine' });
+    await expect(engine.run(spec({ route: 'writer' }), AUTH)).rejects.toMatchObject({ code: 'engine' }); // a Google route without a pick
+  });
+
   it('retries once on an invalid answer, with the validation note in the prompt', async () => {
     const r = await run('invalid-then-ok');
     expect(r.output.text).toBe('hello');
@@ -196,6 +218,23 @@ describe('claude-cli engine', () => {
     const a = parseClaudeResult({ stdout: JSON.stringify(observed), stderr: '', code: 0, signal: null, timedOut: false }, 'm');
     expect(a).toMatchObject({ ok: true, value: { kind: 'request' }, usage: { model: 'claude-haiku-5-5', durationMs: 1007 } });
     expect(claudeArgs('m', 's', {}, 'p')).not.toContain('--tools=');
+  });
+
+  it('a lane with no room is `shed` (D-293): the proxy\'s plan or spend refusal, a 429, a usage limit; a session budget is not', () => {
+    const out = (o: Record<string, unknown>) => ({ stdout: JSON.stringify({ type: 'result', is_error: true, subtype: 'success', ...o }),
+      stderr: '', code: 1, signal: null, timedOut: false });
+    const shedText = 'API Error: 402 {"type":"error","error":{"type":"sbrain_plan_shed","message":"sbrain: 5h at 96%"}}';
+    expect(() => parseClaudeResult(out({ api_error_status: 402, result: shedText }), 'm')).toThrow(expect.objectContaining({ code: 'shed', status: 402 }));
+    expect(() => parseClaudeResult(out({ api_error_status: 402, result: 'API Error: 402 {"error":{"type":"sbrain_spend_cap"}}' }), 'm'))
+      .toThrow(expect.objectContaining({ code: 'shed' }));
+    expect(() => parseClaudeResult(out({ api_error_status: 429, result: 'API Error: 429 rate_limit_error' }), 'm')).toThrow(expect.objectContaining({ code: 'shed' }));
+    expect(() => parseClaudeResult(out({ api_error_status: null, result: 'Claude AI usage limit reached|1765000000' }), 'm'))
+      .toThrow(expect.objectContaining({ code: 'shed' }));
+    expect(() => parseClaudeResult(out({ api_error_status: 402, result: 'API Error: 402 {"error":{"type":"sbrain_budget_exceeded"}}' }), 'm'))
+      .toThrow(expect.objectContaining({ code: 'upstream', status: 402 }));
+    expect(() => parseClaudeResult(out({ api_error_status: 403, result: 'sbrain: halted' }), 'm')).toThrow(expect.objectContaining({ code: 'halted' }));
+    expect(isStop(new StepError('shed', 'x'))).toBe(false);
+    expect(new StepError('exhausted', 'x', null, new Date(5)).until?.getTime()).toBe(5);
   });
 });
 
@@ -244,6 +283,16 @@ describe('gemini engine', () => {
     await expect(createGeminiEngine({ proxyUrl: base }).run(spec({ route: 'writer' }), AUTH))
       .rejects.toMatchObject({ code: 'upstream', status: 402, message: expect.stringContaining('sbrain_budget_exceeded') });
     await expect(createGeminiEngine({ proxyUrl: base }).run(spec({ route: 'qreader' }), AUTH)).rejects.toMatchObject({ code: 'engine' });
+  });
+
+  it('runs the pick\'s model (auth.target) and calls the proxy\'s spend cap `shed` (D-293)', async () => {
+    seen.length = 0;
+    answers = [answer('{"text":"ok"}')];
+    await createGeminiEngine({ proxyUrl: base }).run(spec({ route: 'writer' }), { ...AUTH, lane: 'gemini-api',
+      target: { provider: 'google', model: 'gemini-4-carbon', thinking: 'low' } });
+    expect(seen[0]?.url).toBe('/google/v1beta/models/gemini-4-carbon:generateContent');
+    answers = [{ status: 402, body: { type: 'error', error: { type: 'sbrain_spend_cap', message: 'sbrain: gemini-api day cap' } } }];
+    await expect(createGeminiEngine({ proxyUrl: base }).run(spec({ route: 'writer' }), AUTH)).rejects.toMatchObject({ code: 'shed', status: 402 });
   });
 
   it('retries a transient Google error once, and tells the proxy halt apart from Google being overloaded', async () => {
@@ -404,6 +453,20 @@ describe('orch ports on the step engines (src/runner/ports.ts)', () => {
     v: 1, decision: 'propose', what: 'Alex asks for the new strategy by Friday', why: 'Lead: feasible, ~1d', recommend: 'Approve the reply',
     content_spec: SPEC, issue: null,
   };
+
+  it('passes the pick\'s lane and model to the engine and reports each call\'s usage to the run (D-293)', async () => {
+    const seen: unknown[] = [];
+    const usage: unknown[] = [];
+    const e = { name: 'spy', async run<O>(sp: StepSpec<O>, au: unknown) {
+      seen.push(au);
+      return { output: sp.output.parse(READING), usage: { provider: 'anthropic' as const, model: 'claude-opus-5-5', attempts: 1, inputTokens: 10,
+        outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0, thinkingTokens: 0, durationMs: 1 } };
+    } };
+    await createStepPorts(e).qreader.classify(EVENT, CANDIDATES, { ...ORCH_AUTH, lane: 'claude-b',
+      target: { provider: 'anthropic', model: 'claude-opus-5-5', effort: 'medium' }, onUsage: (u) => usage.push(u) });
+    expect(seen).toEqual([{ sessionToken: AUTH.sessionToken, lane: 'claude-b', target: { provider: 'anthropic', model: 'claude-opus-5-5', effort: 'medium' } }]);
+    expect(usage).toMatchObject([{ model: 'claude-opus-5-5', inputTokens: 10, outputTokens: 5 }]);
+  });
 
   it('QReader and CosStep run their step with the session token and return the validated output', async () => {
     const e = createFakeEngine({ qreader: () => READING, cos: () => COS });

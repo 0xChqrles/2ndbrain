@@ -25,7 +25,9 @@ import {
 } from '../src/harness/attach.js';
 import { claudeArgs, leadProcess, type ClaudeCliEngine } from '../src/harness/claude.js';
 import { buildSyntheticRepo, ensureWorktree, leadWorkspace, mirrorDir } from '../src/harness/repo.js';
+import { createLanePicker } from '../src/llmproxy/picker.js';
 import { loadWorld, seedWorld } from '../src/orch/world.js';
+import { defaultModels } from '../src/runner/models.js';
 import { freshDb, TEST_DB_URL } from './support/db.js';
 
 const TOKEN = 'S'.repeat(43);
@@ -382,6 +384,29 @@ describe.skipIf(!TEST_DB_URL)('sbrain attach, CLI path (live database, stand-in 
       expect(readFileSync(argvFile, 'utf8')).toContain('--remote-control');
       await db.sql`DELETE FROM jobs`;
 
+      // The owner's TUI runs on the plan the picker names (D-293), and stops, saying so, when both are at their reserve.
+      const picker = createLanePicker({ sql: db.sql, models: defaultModels(),
+        lanes: { claude: [{ lane: 'claude-a', account: 'a' }, { lane: 'claude-b', account: 'b' }], codex: [], gemini: null } });
+      const plan = async (lane: string, account: string, u: number): Promise<void> => {
+        await db.sql`INSERT INTO plan_windows (lane, account, provider, window_name, status, utilization, resets_at)
+          VALUES (${lane}, ${account}, 'anthropic', '5h', 'allowed', ${u}, ${new Date(Date.now() + 3_600_000)})
+          ON CONFLICT (lane, account, window_name) DO UPDATE SET utilization = EXCLUDED.utilization`;
+      };
+      await plan('claude-a', 'a', 0.3);
+      await plan('claude-b', 'b', 0.96);
+      const picked = await runAttach(args, { ...common, picker, onExit: async (_t, ctx) => {
+        const [s] = await db.sql<{ lane: string | null }[]>`SELECT lane FROM sessions WHERE id = ${ctx.gateSessionId}`;
+        rcLines.push(`lane=${s?.lane ?? 'none'}`);
+      } });
+      expect(picked.code).toBe(0);
+      expect(rcLines).toContain('lane=claude-a');
+      await plan('claude-a', 'a', 0.99);
+      const full = await runAttach(args, { ...common, picker });
+      expect(full.code).toBe(75);
+      expect(rcLines.at(-1)).toMatch(/^both Claude plans are at their reserve \(the first one reopens .*\): the proxy would refuse this session$/);
+      await db.sql`DELETE FROM plan_windows`;
+      await db.sql`DELETE FROM jobs`;
+
       // An unknown project and a halted system are refused before any session is minted.
       const unknown = await runAttach({ ...args, project: 'nope' }, { sql: db.sql, cfg, systemDir: join(REPO_ROOT, 'system'), mcpUrl: 'x', engine: engine(bin),
         log: createLogger('attach-test'), out: () => {}, err: () => {}, stdio: 'ignore' });
@@ -391,7 +416,7 @@ describe.skipIf(!TEST_DB_URL)('sbrain attach, CLI path (live database, stand-in 
         log: createLogger('attach-test'), out: () => {}, err: () => {}, stdio: 'ignore' });
       expect(halted.code).toBe(1);
       const [n] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM sessions WHERE agent_id = 'pl:runtime'`;
-      expect(n?.n).toBe(3); // the first attach and the two Remote Control runs that launched
+      expect(n?.n).toBe(4); // the first attach, the two Remote Control runs that launched and the picked one
     } finally {
       await db.drop();
     }

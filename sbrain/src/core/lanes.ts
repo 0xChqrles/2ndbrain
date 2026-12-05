@@ -199,6 +199,13 @@ export function laneFingerprints(lanes: Lanes): ReadonlyMap<string, { lane: Clau
   return new Map(lanes.claude.map((l) => [l.fingerprint, { lane: l.lane, account: l.account }]));
 }
 
+/** The lanes as the picker takes them (llmproxy/pool.ts PoolLanes): names and account labels only, no secret. */
+export function poolLanes(lanes: Lanes): { claude: { lane: ClaudeLane; account: string }[]; codex: { account: string }[];
+  gemini: { account: string } | null } {
+  return { claude: lanes.claude.map((l) => ({ lane: l.lane, account: l.account })), codex: lanes.codex.map((c) => ({ account: c.account })),
+    gemini: lanes.gemini === null ? null : { account: lanes.gemini.account } };
+}
+
 /** Names only, for a log line (never a secret): comma-separated Claude lanes and codex accounts. */
 export function laneSummary(lanes: Lanes): { claude: string; gemini: boolean; codex: string } {
   return { claude: lanes.claude.map((l) => l.lane).join(','), gemini: lanes.gemini !== null, codex: lanes.codex.map((c) => c.account).join(',') };

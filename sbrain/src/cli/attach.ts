@@ -19,6 +19,8 @@ import { ATTACH_BUDGET_TOKENS, ATTACH_TTL_SECONDS, attach, remoteControlName, ty
 import type { ClaudeCliEngine } from '../harness/claude.js';
 import { fetchMirror, leadWorkspace, leaseLeadWorktree, mirrorDir } from '../harness/repo.js';
 import { l0Directives } from '../gate/claims.js';
+import { isClaudeLane, type ClaudeLane } from '../core/lanes.js';
+import { exhaustedText, type LanePicker } from '../llmproxy/picker.js';
 import { listProjects } from '../orch/projects.js';
 import { appendMessage, enqueueThreadClose, openThread } from '../orch/threads.js';
 
@@ -95,6 +97,11 @@ export interface AttachCommandDeps {
   stdio?: 'inherit' | 'ignore';
   /** The session's parent env (default process.env). */
   parentEnv?: NodeJS.ProcessEnv;
+  /**
+   * The lane picker over the plans (D-293): the session runs on the plan it names, and attach says so and stops when
+   * both are at their reserve (plan L7). Absent (tests): the default plan.
+   */
+  picker?: LanePicker | null;
 }
 
 export async function runAttach(args: AttachArgs, d: AttachCommandDeps): Promise<{ code: number; result: AttachResult | null }> {
@@ -147,6 +154,18 @@ export async function runAttach(args: AttachArgs, d: AttachCommandDeps): Promise
     d.err(err instanceof Error ? err.message : String(err));
     return { code: 1, result: null };
   }
+  // The plan (plan L7, D-293): the owner's TUI runs on the plans only, the one the picker names for its model's route. A
+  // direct (Remote Control) session runs on the owner's own login, outside the plans and the proxy: no pick.
+  let lane: ClaudeLane | undefined;
+  if (d.picker && direct === null) {
+    const pick = await d.picker.pick({ route: args.quick ? 'lead' : 'lead_thorough', priority: 'owner', only: ['claude-plans'], harness: 'claude' });
+    if (pick.kind === 'queue') {
+      d.err(`both Claude plans are at their reserve (${exhaustedText(pick.until)}): the proxy would refuse this session`);
+      return { code: 75, result: null }; // EX_TEMPFAIL
+    }
+    if (isClaudeLane(pick.lane)) lane = pick.lane;
+  }
+  const engine: ClaudeCliEngine = lane ? { ...d.engine, lane } : d.engine;
   const directives = (await l0Directives(sql, { domain: project.domain, projectId: project.id })).map((x) => x.text);
   const onExit = d.onExit === undefined ? threadExitHook(sql, { domain: project.domain, projectId: project.id,
     surface: args.remoteControl !== null ? 'remote' : 'attach' }) : d.onExit;
@@ -163,12 +182,12 @@ export async function runAttach(args: AttachArgs, d: AttachCommandDeps): Promise
     },
     async openSession() {
       const s = await openSession(sql, gate, { agentId, domain: project.domain, originChannel: 'cli', priority: 'owner',
-        ttlSeconds: ATTACH_TTL_SECONDS, budgetTokens: ATTACH_BUDGET_TOKENS });
+        ttlSeconds: ATTACH_TTL_SECONDS, budgetTokens: ATTACH_BUDGET_TOKENS, lane: lane ?? null });
       return { sessionId: s.id, token: s.token };
     },
     closeSession: (id) => closeSession(sql, id),
   }, {
-    agentId, charter, engine: d.engine, mcpUrl: d.mcpUrl, model: args.quick ? 'quick' : 'thorough', modeCard,
+    agentId, charter, engine, mcpUrl: d.mcpUrl, model: args.quick ? 'quick' : 'thorough', modeCard,
     remoteControl: args.remoteControl, direct, log, directives, ...(onExit ? { onExit } : {}),
     ...(d.haltSentinel ? { haltSentinel: d.haltSentinel } : {}),
     ...(d.stdio ? { stdio: d.stdio } : {}), ...(d.parentEnv ? { parentEnv: d.parentEnv } : {}),
@@ -282,13 +301,21 @@ export async function runAttachCommand(argv: readonly string[], log: Logger): Pr
     process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
     return 78;
   }
-  // The owner's sessions run on the plans only (plan L7), the first configured until the picker (D-288).
-  const { claudeCredentials, loadLanes, NO_CLAUDE_PLAN } = await import('../core/lanes.js');
-  const credentials = claudeCredentials(await loadLanes(cfg, env), { plansOnly: true });
+  // The owner's sessions run on the plans only (plan L7), on the plan the picker names (D-293).
+  const { claudeCredentials, loadLanes, NO_CLAUDE_PLAN, poolLanes, CLAUDE_PLAN_LANES } = await import('../core/lanes.js');
+  const lanes = await loadLanes(cfg, env);
+  const credentials = claudeCredentials(lanes, { plansOnly: true });
   if (Object.keys(credentials).length === 0) {
     process.stderr.write(`${NO_CLAUDE_PLAN}\n`);
     return 78;
   }
+  const { parseShedPolicy } = await import('../llmproxy/usage.js');
+  const shed = parseShedPolicy(env['SBRAIN_PLAN_SHED']);
+  if (shed === null) {
+    process.stderr.write('SBRAIN_PLAN_SHED must look like event=0.95,owner=0.95,mission=0.90\n');
+    return 78;
+  }
+  const pool = poolLanes(lanes);
   const addr = serviceAddresses(env);
   for (const url of [addr.proxyUrl, addr.mcpUrl]) {
     // Any HTTP answer will do (the MCP endpoint says 401 without a token); a refused connection means no serve.
@@ -300,8 +327,11 @@ export async function runAttachCommand(argv: readonly string[], log: Logger): Pr
   }
   const sql = createPool({ url: await readCredential('db-url', cfg, env), role: 'sbrain_deploy', max: 2 });
   try {
+    const { createLanePicker } = await import('../llmproxy/picker.js');
+    const picker = createLanePicker({ sql, models, policy: shed,
+      lanes: { claude: pool.claude.filter((c) => CLAUDE_PLAN_LANES.includes(c.lane)), codex: [], gemini: null } });
     const { code } = await runAttach(args, {
-      sql, cfg, systemDir: systemDirPath(cfg), mcpUrl: addr.mcpUrl, haltSentinel: haltSentinelPath(env), log,
+      sql, cfg, systemDir: systemDirPath(cfg), mcpUrl: addr.mcpUrl, haltSentinel: haltSentinelPath(env), log, picker,
       engine: { kind: 'claude-cli', proxyUrl: addr.proxyUrl, credentials, claudeBin: env['SBRAIN_CLAUDE_BIN'] ?? 'claude', models },
       out: (l) => process.stdout.write(`${l}\n`), err: (l) => process.stderr.write(`${l}\n`),
     });

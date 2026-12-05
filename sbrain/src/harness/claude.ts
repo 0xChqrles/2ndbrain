@@ -311,6 +311,29 @@ export class StreamState {
 
 }
 
+/** A session's usage as Claude Code reported it (orch's RunUsage): runs.tokens and runs.model (plan L12, D-293). */
+export interface SessionUsage {
+  model: string | null;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+}
+
+/** The sum over a run's API responses (the CLI's view; the proxy ledger stays the metering authority); null: none. */
+export function sessionUsage(state: StreamState): SessionUsage | null {
+  return turnsUsage(state.turns);
+}
+
+/** sessionUsage over the per-response usage a run collected (LeadResult.turns). */
+export function turnsUsage(turns: readonly TurnUsage[]): SessionUsage | null {
+  if (turns.length === 0) return null;
+  return turns.reduce<SessionUsage>((a, t) => ({ model: t.model ?? a.model, inputTokens: a.inputTokens + t.input_tokens,
+    outputTokens: a.outputTokens + t.output_tokens, cacheReadTokens: a.cacheReadTokens + t.cache_read_input_tokens,
+    cacheWriteTokens: a.cacheWriteTokens + t.cache_creation_input_tokens }),
+  { model: null, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
+}
+
 function toolResultJson(content: unknown): Record<string, unknown> | null {
   const text = typeof content === 'string' ? content
     : Array.isArray(content) ? (content as { type?: unknown; text?: unknown }[]).filter((c) => c.type === 'text').map((c) => String(c.text)).join('')

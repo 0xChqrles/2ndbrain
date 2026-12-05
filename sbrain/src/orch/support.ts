@@ -5,11 +5,17 @@ import type { Db, Sql } from '../core/db.js';
 import type { Now } from '../core/clock.js';
 import { crashPoint, type CrashPoint } from '../core/crash.js';
 import type { JsonObject, JsonValue } from '../core/hash.js';
+import type { Lane } from '../core/lanes.js';
 import type { Logger } from '../core/log.js';
-import { closeSession, isHalted, openSession, type GateDeps } from '../gate/gateway.js';
+import { closeSession, isHalted, openSession, setSessionLane, type GateDeps } from '../gate/gateway.js';
+import type { LanePicker, LanePickRequest } from '../llmproxy/picker.js';
+import type { Harness, Pick as LanePick, PickPriority } from '../llmproxy/pool.js';
+import { StepError, type StepTarget } from '../runner/engine.js';
+import type { LaneRef } from '../runner/models.js';
 import { DEFAULT_DECISION_WINDOWS } from './deadline.js';
 import { DeferJobError, enqueue, type TaskName } from './jobs.js';
-import type { AgentRunPort, CosStep, LeadConsulter, Notifier, OwnerTurnPort, QReader, RecapStep, StepAuth, ThreadMessage, WriterStep } from './ports.js';
+import type { AgentRunPort, CosStep, LeadConsulter, Notifier, OwnerTurnPort, QReader, RecapStep, RunUsage, StepAuth, ThreadMessage,
+  WriterStep } from './ports.js';
 
 export interface OrchSteps {
   qreader: QReader;
@@ -48,6 +54,12 @@ export interface OrchDeps {
    * consult is made from (D-140: 400k; the Lead gets at most half of what remains).
    */
   budgets?: Partial<Record<'qreader' | 'cos' | 'writer' | 'consult' | 'recap' | 'heartbeat' | 'mission', number>>;
+  /**
+   * The engine pool's lane picker (llmproxy/picker.ts, D-293): runStep opens each session on the lane it picks, or
+   * defers the job when the route's whole ladder is out of room. Absent (tests, the replay and crash harnesses): no
+   * pick, every session runs on the default plan, as before the pool.
+   */
+  picker?: LanePicker | null;
   log?: Logger;
 }
 
@@ -177,6 +189,50 @@ export interface StepRunSpec {
    * agent run that names none). Every point listed in core/crash.ts must be reached by the crash flow.
    */
   crashAt?: CrashPoint | null;
+  /** The lane pick (with `deps.picker`; D-293): the route whose ladder is walked, and how. Absent: no pick. */
+  pick?: StepPick;
+}
+
+/** How runStep picks a run's lane (llmproxy/picker.ts LanePickRequest, plus what to do when nothing has room). */
+export interface StepPick {
+  /** The models.yaml route: its ladder (plan L6). */
+  route: string;
+  /** Default: the session's priority (`event` when unset). A mission's pre-flight pick is `mission` (L5). */
+  priority?: PickPriority;
+  only?: readonly LaneRef[];
+  harness?: Harness;
+  /** A conversation's pinned lane (threads.engine_lane, L9), kept while it has room. */
+  prefer?: Lane | null;
+  /**
+   * When the whole ladder is out of room: `defer` (default) the job until the first lane reopens, without a run row (a
+   * deferral is not an attempt); `throw` StepError `exhausted` for a caller that says so or has a fallback (an owner
+   * turn tells the owner, the Writer's card carries the CoS's plain draft).
+   */
+  onExhausted?: 'defer' | 'throw';
+}
+
+/** How long a job waits when no lane says when it reopens [ASSUMPTION: 15 min]; at least 30 s otherwise. */
+export const EXHAUSTED_RETRY_MS = 15 * 60_000;
+
+/** The error for a ladder with no room: a deferral of the job until `until`, or StepError `exhausted`. */
+function noRoom(spec: StepRunSpec, pick: Extract<LanePick, { kind: 'queue' }>): Error {
+  const why = `${spec.agent}: no lane has room on route ${spec.pick?.route ?? '?'} (${pick.reasons.join('; ').slice(0, 300)})`;
+  if (spec.pick?.onExhausted === 'throw') return new StepError('exhausted', why, null, pick.until);
+  const delay = pick.until === null ? EXHAUSTED_RETRY_MS : Math.max(30_000, pick.until.getTime() - Date.now());
+  return new DeferJobError(why, delay);
+}
+
+function targetOf(pick: Extract<LanePick, { kind: 'lane' }>): StepTarget {
+  return { ...pick.model, ...(pick.effort ? { effort: pick.effort } : {}), ...(pick.thinking ? { thinking: pick.thinking } : {}) };
+}
+
+/** runs.tokens: the usage the engine reported over the run's model calls (§13.1, plan L12). */
+interface RunTokens {
+  input: number;
+  output: number;
+  cache_read: number;
+  cache_write: number;
+  thinking: number;
 }
 
 /**
@@ -184,8 +240,10 @@ export interface StepRunSpec {
  * costs no second call). A run left `running` by a dead attempt is marked failed first (the job lease means no other
  * worker runs this activation now). The session lives for this activation only.
  */
-export async function runStep<T extends JsonValue>(deps: Pick<OrchDeps, 'sql' | 'gate'>, spec: StepRunSpec, fn: (auth: StepAuth) => Promise<unknown>,
-  parse: (out: unknown) => T): Promise<T> {
+export type StepDeps = Pick<OrchDeps, 'sql' | 'gate'> & { picker?: LanePicker | null | undefined; log?: Logger | undefined };
+
+export async function runStep<T extends JsonValue>(deps: StepDeps,
+  spec: StepRunSpec, fn: (auth: StepAuth) => Promise<unknown>, parse: (out: unknown) => T): Promise<T> {
   const { sql } = deps;
   const [done] = await sql<{ output: JsonValue }[]>`
     SELECT output FROM runs WHERE agent_id = ${spec.agent} AND trigger_kind = ${spec.triggerKind}
@@ -203,28 +261,73 @@ export async function runStep<T extends JsonValue>(deps: Pick<OrchDeps, 'sql' | 
   const [holder] = spec.sessionAgent && spec.sessionAgent !== spec.agent
     ? await sql<{ status: string }[]>`SELECT status FROM agents WHERE id = ${spec.sessionAgent}` : [agent];
   if (agent.status !== 'active' || holder?.status !== 'active') throw new DeferJobError(`agent paused: ${spec.agent}`, 30_000);
+  // The lane (D-293): read-only, before the session; a ladder with no room defers the job (or throws) with no session
+  // and no run row, so it is not an attempt. The lane rides on the session's and the run's own inserts: no new write.
+  const picker = spec.pick ? deps.picker ?? null : null;
+  const request: LanePickRequest | null = picker && spec.pick ? { route: spec.pick.route,
+    priority: spec.pick.priority ?? spec.priority ?? 'event', ...(spec.pick.only ? { only: spec.pick.only } : {}),
+    ...(spec.pick.harness ? { harness: spec.pick.harness } : {}), prefer: spec.pick.prefer ?? null } : null;
+  const first = picker && request ? await picker.pick(request) : null;
+  if (first?.kind === 'queue') throw noRoom(spec, first);
+  let lane: Lane | undefined = first?.lane;
+  let target: StepTarget | undefined = first ? targetOf(first) : undefined;
   const session = await openSession(sql, deps.gate, { agentId: spec.sessionAgent ?? spec.agent, domain: spec.domain,
     originChannel: spec.originChannel ?? 'event', caseId: spec.caseId, treeId: spec.treeId, ttlSeconds: spec.ttlSeconds ?? 3600,
-    budgetTokens: spec.budgetTokens, ...(spec.priority ? { priority: spec.priority } : {}) });
+    budgetTokens: spec.budgetTokens, ...(spec.priority ? { priority: spec.priority } : {}), lane: lane ?? null });
   const [run] = await sql<{ id: string }[]>`
     INSERT INTO runs (session_id, agent_id, runtime, trigger_kind, trigger_ref, tree_id, prompt_bundle_sha,
-                      context_manifest, status)
+                      context_manifest, status, engine, model)
     VALUES (${session.id}, ${spec.agent}, ${spec.runtime}, ${spec.triggerKind}, ${spec.triggerRef}, ${spec.treeId},
-            ${agent.def_sha}, ${sql.json(spec.manifest)}, 'running')
+            ${agent.def_sha}, ${sql.json(spec.manifest)}, 'running', ${lane ?? null}, ${target?.model ?? null})
     RETURNING id`;
   if (!run) throw new Error('run insert failed');
+  let tokens: RunTokens | null = null;
+  let model: string | null = null;
+  const onUsage = (u: RunUsage): void => {
+    const t = tokens ?? { input: 0, output: 0, cache_read: 0, cache_write: 0, thinking: 0 };
+    tokens = { input: t.input + u.inputTokens, output: t.output + u.outputTokens, cache_read: t.cache_read + u.cacheReadTokens,
+      cache_write: t.cache_write + u.cacheWriteTokens, thinking: t.thinking + (u.thinkingTokens ?? 0) };
+    model = u.model ?? model;
+  };
+  const ended = (): { engine: string | null; model: string | null; tokens: JsonObject | null } => ({ engine: lane ?? null,
+    model: model ?? target?.model ?? null, tokens: tokens as JsonObject | null });
   try {
-    const output = parse(await fn({ sessionId: session.id, sessionToken: session.token }));
+    const tried: Lane[] = [];
+    let raw: unknown;
+    for (;;) {
+      try {
+        raw = await fn({ sessionId: session.id, sessionToken: session.token, ...(lane ? { lane } : {}), ...(target ? { target } : {}),
+          onUsage });
+        break;
+      } catch (err) {
+        // A tool-less step the lane refused before it answered runs again on the next lane of its ladder, in this
+        // activation (plan L10): it has no effect to repeat, and runStep keeps one `ok` output. An agent session
+        // never does: it moves lanes at its next activation (D-281, D-282).
+        if (!(picker && request && lane !== undefined && spec.runtime === 'step' && err instanceof StepError && err.code === 'shed')) throw err;
+        tried.push(lane);
+        const next = await picker.pick({ ...request, exclude: tried, prefer: null });
+        if (next.kind === 'queue') throw noRoom(spec, next);
+        deps.log?.info('step fell over to the next lane', { agent: spec.agent, from: lane, to: next.lane });
+        lane = next.lane;
+        target = targetOf(next);
+        await setSessionLane(sql, session.id, next.lane);
+      }
+    }
+    const output = parse(raw);
     const point = spec.crashAt !== undefined ? spec.crashAt : spec.runtime === 'step' ? STEP_CRASH[spec.agent] : undefined;
     if (point) crashPoint(point); // restart: the run is abandoned and the step called again with the same input
-    await sql`UPDATE runs SET status = 'ok', output = ${sql.json(output)}, ended_at = now() WHERE id = ${run.id}`;
+    const e = ended();
+    await sql`UPDATE runs SET status = 'ok', output = ${sql.json(output)}, ended_at = now(), engine = ${e.engine}, model = ${e.model},
+                tokens = ${e.tokens === null ? null : sql.json(e.tokens)} WHERE id = ${run.id}`;
     return output;
   } catch (err) {
     // A run that ends while sbrain is halted is recorded `halted` (the halt killed it): an activation with direct
     // effects (an owner turn with full tools) is not run again after the resume (D-284 (3)).
     const halted = await isHalted(sql, deps.gate);
     const name = halted ? HALTED_RUN : err instanceof Error ? err.name : 'Error';
-    await sql`UPDATE runs SET status = 'failed', error = ${name}, ended_at = now() WHERE id = ${run.id}`;
+    const e = ended();
+    await sql`UPDATE runs SET status = 'failed', error = ${name}, ended_at = now(), engine = ${e.engine}, model = ${e.model},
+                tokens = ${e.tokens === null ? null : sql.json(e.tokens)} WHERE id = ${run.id}`;
     // A step a halt killed is not a failure of the job: it waits for the resume (D-198) without spending an attempt.
     if (halted) throw new DeferJobError('halted');
     throw err;

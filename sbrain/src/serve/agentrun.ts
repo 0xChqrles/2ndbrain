@@ -53,7 +53,8 @@ export function createAgentRunPort(o: { sql: Sql; engine: LeadEngine; mcpUrl: st
         return { text: typeof r === 'function' ? await r({ agentId: i.agentId, purpose: i.purpose, prompt: i.prompt, cwd }) : r,
           engineSessionId: null };
       }
-      const engine = o.engine;
+      // The session's lane (orch's pick, D-293).
+      const engine = i.lane ? { ...o.engine, lane: i.lane } : o.engine;
       const charter = sessionCharter(i.agentId, o.systemDir);
       const where = i.cwd !== null ? { dir: i.cwd, release: async () => undefined } : await ownDir(i.agentId);
       const id = randomUUID();
@@ -62,7 +63,7 @@ export function createAgentRunPort(o: { sql: Sql; engine: LeadEngine; mcpUrl: st
         systemAppend: backgroundSystemAppend({ agentId: i.agentId, charter, workdir: where.dir, purpose: i.purpose, directives: i.directives }) })
         .finally(() => where.release());
       if (!t.ok) throw new Error(`${t.reason}: ${t.detail}`.slice(0, 300));
-      return { text: t.text, engineSessionId: id };
+      return { text: t.text, engineSessionId: id, usage: t.usage ?? null };
     },
 
     async missionWorkspace(missionId, repo): Promise<MissionWorkspace> {

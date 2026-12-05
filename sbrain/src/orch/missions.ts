@@ -31,6 +31,7 @@ import { z } from 'zod';
 import { projectOfLead } from '../core/agents.js';
 import type { Db } from '../core/db.js';
 import type { JsonObject } from '../core/hash.js';
+import { isClaudeLane } from '../core/lanes.js';
 import { MissionBrief, MissionReport } from '../core/protocol.js';
 import { l0Directives } from '../gate/claims.js';
 import { isHalted } from '../gate/gateway.js';
@@ -290,11 +291,14 @@ export async function missionReportStage(deps: OrchDeps, missionId: string, sign
     try {
       await runStep(deps, { agent: owner, runtime: 'agent', triggerKind: 'mission_report', triggerRef: m.id, treeId: m.id, caseId: null,
         domain, budgetTokens: deps.budgets?.mission ?? DEFAULT_BUDGETS.mission, originChannel: 'event', priority: 'event',
-        ttlSeconds: MISSION_REPORT_TIMEOUT_MS / 1000 + 600, crashAt: null, manifest: { mission: m.id, status: report.data.status } },
+        ttlSeconds: MISSION_REPORT_TIMEOUT_MS / 1000 + 600, crashAt: null, manifest: { mission: m.id, status: report.data.status },
+        // A background session on the plans only (waiting beats paying): with no room the job waits, unattempted.
+        pick: { route: 'lead', only: ['claude-plans'] } },
       async (auth) => {
         const r = await port.run({ agentId: owner, purpose: 'mission_report', sessionToken: auth.sessionToken, cwd: where?.dir ?? null,
           prompt: missionReportPrompt(m, titleOf(m), brief.success ? brief.data : null, report.data), directives,
-          timeoutMs: MISSION_REPORT_TIMEOUT_MS, ...(signal ? { signal } : {}) });
+          timeoutMs: MISSION_REPORT_TIMEOUT_MS, ...(signal ? { signal } : {}), ...(isClaudeLane(auth.lane) ? { lane: auth.lane } : {}) });
+        if (r.usage) auth.onUsage?.(r.usage);
         return { text: r.text.slice(0, SUMMARY_MAX), engine_session_id: r.engineSessionId };
       }, parseOutput);
     } catch (err) {

@@ -15,6 +15,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { crashPoint } from '../core/crash.js';
+import { isClaudeLane } from '../core/lanes.js';
 import { ConsultRequest, CosCaseOutput, QReadOutput, WriterOutput, type ContentSpec } from '../core/protocol.js';
 import { sha256, type JsonObject, type JsonValue } from '../core/hash.js';
 import { cancelCaseConsults } from '../gate/control.js';
@@ -180,9 +181,12 @@ export async function consultStage(deps: OrchDeps, caseId: string, revision: num
     const out = await runStep(deps, { agent: lead, sessionAgent: 'cos', runtime: 'agent', triggerKind: consultKind(revision),
       crashAt: 'orch.step.consult.after_model_call',
       triggerRef: caseId, treeId: c.tree_id, caseId, domain: c.domain,
-      budgetTokens: deps.budgets?.consult ?? DEFAULT_BUDGETS.consult, manifest: { case: caseId, want: 'feasibility' } },
+      budgetTokens: deps.budgets?.consult ?? DEFAULT_BUDGETS.consult, manifest: { case: caseId, want: 'feasibility' },
+      // The Lead's lane (plan L7): the lead ladder, the other plan then the API lane; the callee session carries it.
+      pick: { route: request.mode === 'thorough' ? 'lead_thorough' : 'lead', harness: 'claude' } },
     (auth) => deps.steps.consulter.consult({ caseId, treeId: c.tree_id, domain: c.domain, leadAgent: lead, projectId,
-      fromSessionId: auth.sessionId, request, deadline, signal }),
+      fromSessionId: auth.sessionId, request, deadline, signal, ...(isClaudeLane(auth.lane) ? { lane: auth.lane } : {}),
+      ...(auth.onUsage ? { onUsage: auth.onUsage } : {}) }),
     (o) => ConsultOutcomeSchema.parse(o) as unknown as JsonObject);
     outcome = ConsultOutcomeSchema.parse(out) as ConsultOutcome;
   }
@@ -329,6 +333,7 @@ export async function cosCaseStage(deps: OrchDeps, caseId: string, revision: num
   };
   const out = CosCaseOutput.parse(await runStep(deps, { agent: 'cos', runtime: 'step', triggerKind: caseKind(revision),
     triggerRef: caseId, treeId: c.tree_id, caseId, domain: c.domain, budgetTokens: deps.budgets?.cos ?? DEFAULT_BUDGETS.cos,
+    pick: { route: 'cos' },
     // thread_seen / thread_since: what the CoS decided on, for the gate's staleness check at propose (S-stale, D-259).
     manifest: { case: caseId, revision, thread: input.thread.length, consult: input.consult.status,
       thread_seen: input.thread.map((m) => m.eventId),
@@ -360,7 +365,9 @@ export async function draftStage(deps: OrchDeps, caseId: string, revision: numbe
     try {
       await runStep(deps, { agent: 'writer', runtime: 'step', triggerKind: caseKind(revision), triggerRef: caseId,
         treeId: c.tree_id, caseId, domain: c.domain, budgetTokens: deps.budgets?.writer ?? DEFAULT_BUDGETS.writer,
-        manifest: { case: caseId, revision, lang: cos.content_spec.lang } },
+        manifest: { case: caseId, revision, lang: cos.content_spec.lang },
+        // Gemini, then Opus on a plan (plan L6); with no room on either the card carries the CoS's plain draft.
+        pick: { route: 'writer', onExhausted: 'throw' } },
       (auth) => deps.steps.writer.draft({ caseId, revision, spec: cos.content_spec, thread,
         recipient: { name: to?.name ?? null }, ...check }, auth),
       (o) => WriterOutput.parse(o) as unknown as JsonObject);

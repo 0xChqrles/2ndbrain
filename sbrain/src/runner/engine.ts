@@ -5,7 +5,8 @@
 // which holds the key.
 
 import { z } from 'zod';
-import type { ClaudeLane } from '../core/lanes.js';
+import type { Lane } from '../core/lanes.js';
+import type { Effort, Provider, Thinking } from './models.js';
 
 export type StepAgent = 'qreader' | 'cos' | 'writer' | 'recap';
 
@@ -22,8 +23,21 @@ export interface StepSpec<O> {
 export interface StepAuth {
   /** The gate session token; the proxy attributes and meters the call by it (`x-sbrain-session`, D-122). */
   sessionToken: string;
-  /** The Claude lane to run on (the pick's, plan L4); absent: the first configured plan (core/lanes.ts, D-289). */
-  lane?: ClaudeLane;
+  /**
+   * The lane to run on (the pick's, plan L4; llmproxy/picker.ts); absent: the route's provider, on the first configured
+   * plan for a Claude route (core/lanes.ts, D-289).
+   */
+  lane?: Lane;
+  /** The pick's model on that lane (its ladder step, system/models.yaml); absent: the route's primary (D-293). */
+  target?: StepTarget;
+}
+
+/** A ladder step's model: what runs the step on the picked lane. */
+export interface StepTarget {
+  provider: Provider;
+  model: string;
+  effort?: Effort;
+  thinking?: Thinking;
 }
 
 /** Usage summed over the attempts of one step. Token counts as the provider reports them. */
@@ -56,6 +70,8 @@ export type StepErrorCode =
   | 'killed' // the child died from a signal (halt's killAll, OOM)
   | 'halted' // the metering proxy refused because the system is halted (its own refusal, not a provider's)
   | 'upstream' // the proxy or the provider refused or failed (status in `status`)
+  | 'shed' // the lane refused before answering: the proxy's plan or spend refusal, or the provider's usage limit (D-293)
+  | 'exhausted' // no lane of the route's ladder has room now; `until`: the earliest reopening, when known (D-293)
   | 'cassette_miss' // replay has no recording for this exact step (D-74: fail closed)
   | 'input_too_large'
   | 'engine'; // anything else (the binary is missing, unparsable output)
@@ -64,12 +80,18 @@ export class StepError extends Error {
   override readonly name = 'StepError';
   readonly code: StepErrorCode;
   readonly status: number | null;
-  constructor(code: StepErrorCode, message: string, status: number | null = null) {
+  /** `exhausted`: when the first lane of the ladder reopens; null when nothing says. */
+  readonly until: Date | null;
+  constructor(code: StepErrorCode, message: string, status: number | null = null, until: Date | null = null) {
     super(message);
     this.code = code;
     this.status = status;
+    this.until = until;
   }
 }
+
+/** The proxy's refusals that mean "this lane has no room" (llmproxy/proxy.ts), as opposed to a session's own budget. */
+export const PROXY_SHED_TYPES: readonly string[] = ['sbrain_plan_shed', 'sbrain_spend_cap'];
 
 /** The metering proxy's halt refusal message (src/llmproxy/proxy.ts), as opposed to a provider's own 503. */
 export const PROXY_HALTED = 'sbrain: halted';

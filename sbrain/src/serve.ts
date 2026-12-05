@@ -52,6 +52,9 @@ import { startHaltWatcher } from './halt/watch.js';
 import type { LeadEngine, LeadResult } from './harness/lead.js';
 import { pruneWorktrees } from './harness/repo.js';
 import { createMeteringProxy, type ProxyLanes } from './llmproxy/proxy.js';
+import { createLanePicker } from './llmproxy/picker.js';
+import type { PoolLanes } from './llmproxy/pool.js';
+import type { Models } from './runner/models.js';
 import { pgMeterStore } from './llmproxy/store.js';
 import { parseShedPolicy, type ShedPolicy } from './llmproxy/usage.js';
 import type { Notifier, OwnerTurnPort } from './orch/ports.js';
@@ -90,6 +93,11 @@ export interface ServeOptions {
    * `upstream`: tests' mock Anthropic (only an Anthropic host or a loopback address is accepted).
    */
   proxy: { host: string; port: number; googleApiKey?: string | null; upstream?: URL; shed?: ShedPolicy; lanes?: ProxyLanes };
+  /**
+   * The engine pool (D-293): the configured lanes and the route table the lane picker walks (llmproxy/picker.ts, with
+   * the proxy's shed policy). Absent (tests, the replay and crash harnesses): no pick, every session on the default plan.
+   */
+  pool?: { lanes: PoolLanes; models: Models } | null;
   mcp: { host: string; port: number };
   /**
    * Without it no card is delivered (they stay pending; `sbrain trace` shows them). `botId` (the bot token's numeric
@@ -317,8 +325,10 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     const agentRun = createAgentRunPort({ sql, engine: o.leadEngine, mcpUrl, mirrorsDir: o.mirrorsDir, worktreesDir, knowledgeDir,
       dataDir: o.dataDir, systemDir, log });
     const steps = createStepPorts(o.stepEngine, { systemDir }); // the step charters from the same system dir as the agents
+    // Plan windows are read on the wall clock, like the proxy's own reads (they reset on real time).
+    const picker = o.pool ? createLanePicker({ sql, lanes: o.pool.lanes, models: o.pool.models, ...(o.proxy.shed ? { policy: o.proxy.shed } : {}) }) : null;
     const consulter = createLeadConsulter({ sql, gate, now: clock.now, engine: o.leadEngine, mcpUrl, mirrorsDir: o.mirrorsDir,
-      worktreesDir, knowledgeDir, dataDir: o.dataDir, systemDir, log, ...(o.onLeadResult ? { onLeadResult: o.onLeadResult } : {}) });
+      worktreesDir, knowledgeDir, dataDir: o.dataDir, systemDir, log, picker, ...(o.onLeadResult ? { onLeadResult: o.onLeadResult } : {}) });
     // The owner's Telegram account reads the chat with the cockpit bot and the cockpit's forum: never triage those, or
     // sbrain would read its own notifications and the owner's turns to its agents (plan T8, D-262, D-279).
     const forumChatId = o.telegram?.forumChatId ?? null;
@@ -327,7 +337,7 @@ export async function startServe(o: ServeOptions): Promise<Served> {
       ...(o.telegram.ownerChatId !== o.telegram.ownerId ? [`telegram:${o.telegram.ownerChatId}`] : []),
       ...(forumChatId === null ? [] : [`telegram:${forumChatId}`]),
     ] : [];
-    const orchDeps: StartOrchOptions = { sql, gate, now: clock.now, log, github: null, mutedConversations,
+    const orchDeps: StartOrchOptions = { sql, gate, now: clock.now, log, github: null, mutedConversations, picker,
       steps: { qreader: steps.qreader, cos: steps.cos, writer: steps.writer, recap: steps.recap, consulter, notifier, ownerTurn, agentRun },
       ...(o.env === 'dev' ? { simClock: clock } : {}), heartbeatMs: o.heartbeatMs ?? null, ...o.orch };
     Object.assign(tools, agentTools(orchDeps), { runConsult: (c) => consulter.runCallee(c) } satisfies AgentTools);
@@ -376,7 +386,7 @@ export const main: EntryMain = async (argv) => {
   const { loadGateExecutors } = await import('./gate/executors.js');
   const { createPool } = await import('./core/db.js');
   const { haltSentinelPath } = await import('./halt/sentinel.js');
-  const { claudeCredentials, defaultPlanLane, laneFingerprints, laneSummary, loadLanes, NO_CLAUDE_PLAN } = await import('./core/lanes.js');
+  const { claudeCredentials, defaultPlanLane, laneFingerprints, laneSummary, loadLanes, NO_CLAUDE_PLAN, poolLanes } = await import('./core/lanes.js');
   const { botTokenFromEnv, ownerIdsFromEnv } = await import('./cockpit/main.js');
   const { telegramBotApi } = await import('./cockpit/telegram.js');
   const { loadCheckedModels } = await import('./runner/models.js');
@@ -411,9 +421,9 @@ export const main: EntryMain = async (argv) => {
   const { createClaudeCliEngine } = await import('./runner/claude-cli.js');
   const { createGeminiEngine } = await import('./runner/gemini.js');
   const { createCassetteEngine } = await import('./runner/cassette.js');
-  // The lanes this instance runs on (D-288). Until the picker (plan commits 5, 6), every Claude call runs on the first
-  // configured plan: plan A when it is configured, as before. serve needs a plan: a Console key alone would put every
-  // step and session on API billing (D-289). The step engine never gets claude-api (plan L6: waiting beats paying);
+  // The lanes this instance runs on (D-288). The lane picker (D-293) names each session's lane; without a pick (no
+  // pool) a Claude call runs on the first configured plan, plan A when it is configured. serve needs a plan: a Console
+  // key alone would put every step and session on API billing (D-289). The step engine never gets claude-api (plan L6: waiting beats paying);
   // the Lead engine keeps it for the picks that may name it (lead, owner turns, consults, L7).
   let lanes: Awaited<ReturnType<typeof loadLanes>>;
   try {
@@ -472,6 +482,7 @@ export const main: EntryMain = async (argv) => {
       sql, env: cfg.env, log, haltSentinel, dataDir: cfg.dataDir, mirrorsDir: cfg.mirrorsDir, knowledgeDir: cfg.knowledgeDir, stepEngine,
       leadEngine: { kind: 'claude-cli', proxyUrl, credentials, claudeBin: env['SBRAIN_CLAUDE_BIN'] ?? 'claude', models },
       proxy: { ...addr.proxy, googleApiKey: lanes.gemini?.key ?? null, shed, lanes: { fingerprints: laneFingerprints(lanes), default: claudeLane } },
+      pool: { lanes: poolLanes(lanes), models },
       mcp: addr.mcp,
       telegram,
       web: webOptionsFromEnv(env),

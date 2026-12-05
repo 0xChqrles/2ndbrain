@@ -36,7 +36,8 @@ export function createOwnerTurnPort(o: { sql: Sql; engine: LeadEngine; mcpUrl: s
         return { text: typeof r === 'function' ? r({ agentId: i.agentId, message: i.message }) : r };
       }
       if (o.engine.kind !== 'claude-cli') throw new Error('owner turns need the claude-cli Lead engine');
-      const engine = o.engine;
+      // The turn's lane (orch's pick, plan L7, D-293); the engine session orch passes lives on it.
+      const engine = i.lane ? { ...o.engine, lane: i.lane } : o.engine;
       const charter = sessionCharter(i.agentId, o.systemDir);
       const modeCard = { id: i.mode.id, body: i.mode.prompt };
       if (projectOfLead(i.agentId) === null) {
@@ -49,7 +50,7 @@ export function createOwnerTurnPort(o: { sql: Sql; engine: LeadEngine; mcpUrl: s
           prompts: { resume: chatPrompt({ history: [], message: i.message, redo: i.redo }),
             fresh: chatPrompt({ history: i.history, message: i.message, redo: i.redo }) } });
         if (!t.ok) throw new Error(`${t.reason}: ${t.detail}`.slice(0, 300));
-        return { text: t.text, engineSessionId: t.engineSessionId };
+        return { text: t.text, engineSessionId: t.engineSessionId, usage: t.usage ?? null };
       }
       const [p] = i.projectId === null ? [] : await o.sql<{ repo: string | null }[]>`
         SELECT attrs->>'repo' AS repo FROM entities WHERE id = ${i.projectId}`;
@@ -64,7 +65,7 @@ export function createOwnerTurnPort(o: { sql: Sql; engine: LeadEngine; mcpUrl: s
           modeCard, directives: i.directives }),
         prompt: chatPrompt({ history: i.history, message: i.message, redo: i.redo }) }).finally(() => repo.release());
       if (!t.ok) throw new Error(`${t.reason}: ${t.detail}`.slice(0, 300));
-      return { text: t.text };
+      return { text: t.text, usage: t.usage ?? null };
     },
     ...(o.replied ? { replied: o.replied } : {}),
   };

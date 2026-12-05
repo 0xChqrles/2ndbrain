@@ -479,7 +479,7 @@ async function classify(deps: OrchDeps, eventId: string): Promise<QReadStage> {
 
   const output = await runStep(deps, { agent: 'qreader', runtime: 'step', triggerKind: 'event', triggerRef: eventId,
     treeId: eventId, caseId: null, domain: e.domain, budgetTokens: deps.budgets?.qreader ?? DEFAULT_BUDGETS.qreader,
-    manifest: { event: eventId, candidates: { projects: projects.length, people: people.length } } },
+    manifest: { event: eventId, candidates: { projects: projects.length, people: people.length } }, pick: { route: 'qreader' } },
   (auth) => deps.steps.qreader.classify(event, candidates, auth),
   (out) => QReadOutput.parse(out) as unknown as JsonObject);
   const q = QReadOutput.parse(output);

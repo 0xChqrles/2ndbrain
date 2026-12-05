@@ -16,9 +16,9 @@ import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { register } from '../core/children.js';
-import { CLAUDE_AUTH_ENV, claudeAuthEnv, resolveClaudeAuth, type ClaudeCredentials } from '../core/lanes.js';
+import { CLAUDE_AUTH_ENV, claudeAuthEnv, isClaudeLane, resolveClaudeAuth, type ClaudeCredentials } from '../core/lanes.js';
 import {
-  outputJsonSchema, PROXY_HALTED, renderPrompt, StepError, validated, ZERO_STEP_USAGE,
+  outputJsonSchema, PROXY_HALTED, PROXY_SHED_TYPES, renderPrompt, StepError, validated, ZERO_STEP_USAGE,
   type RawAttempt, type StepAuth, type StepEngine, type StepResult, type StepSpec, type StepUsage,
 } from './engine.js';
 import { routeTarget, defaultRoutes, type RouteTarget } from './routes.js';
@@ -74,6 +74,7 @@ export function claudeEnv(opts: ClaudeCliOptions, auth: StepAuth, home: string):
   };
   for (const k of CLAUDE_AUTH_ENV) delete env[k];
   // The step's lane (auth.lane, the pick's), else the first configured plan (D-289); a named lane that is not configured is an error.
+  if (auth.lane !== undefined && !isClaudeLane(auth.lane)) throw new StepError('engine', `lane ${auth.lane} does not run the claude binary`);
   const lane = resolveClaudeAuth(opts.credentials ?? {}, auth.lane);
   if (auth.lane !== undefined && lane === null) throw new StepError('engine', `lane ${auth.lane} is not configured`);
   if (lane !== null) {
@@ -161,7 +162,13 @@ export function parseClaudeResult(o: ChildOutcome, model: string): RawAttempt {
   const usage = usageOf(result, model);
   if (result['is_error'] === true || result['subtype'] !== 'success') {
     const status = typeof result['api_error_status'] === 'number' ? result['api_error_status'] : null;
-    if (typeof result['result'] === 'string' && result['result'].includes(PROXY_HALTED)) throw new StepError('halted', 'claude: halted', status);
+    const text = typeof result['result'] === 'string' ? result['result'] : '';
+    if (text.includes(PROXY_HALTED)) throw new StepError('halted', 'claude: halted', status);
+    // The lane has no room (D-293): the proxy's plan or spend refusal (402, by its error type), or the provider's own
+    // usage limit (429, or Claude Code's "usage limit" result). The caller may run the step on the next lane.
+    if (PROXY_SHED_TYPES.some((t) => text.includes(t)) || status === 429 || (status === null && /usage limit/i.test(text))) {
+      throw new StepError('shed', `claude: lane refused${status !== null ? ` (HTTP ${status})` : ''}`, status);
+    }
     // A run that ended without a schema-valid object is a model failure, worth the retry; anything else is not.
     if (status === null && typeof result['subtype'] === 'string' && /structured|schema/i.test(result['subtype'])) {
       return { ok: false, note: `no schema-valid output (${result['subtype']})`, usage };
@@ -188,7 +195,8 @@ export function createClaudeCliEngine(opts: ClaudeCliOptions): StepEngine {
   return {
     name: 'claude-cli',
     async run<O>(spec: StepSpec<O>, auth: StepAuth): Promise<StepResult<O>> {
-      const target = routeTarget(spec.route, opts.routes ?? defaultRoutes());
+      // The pick's ladder step (auth.target) over the route's primary (D-293): e.g. the Writer's Opus step.
+      const target = auth.target ?? routeTarget(spec.route, opts.routes ?? defaultRoutes());
       if (target.provider !== 'anthropic') throw new StepError('engine', `route ${spec.route} is not an Anthropic route`);
       const schema = outputJsonSchema(spec.output);
       return validated(spec, async (note) => {

@@ -10,6 +10,8 @@ import { chatActivation, chatPrompt, runChatLoop, type ChatTurnInput } from '../
 import { m0Registry } from '../src/gate/actions.js';
 import { activationOf } from '../src/gate/mcp.js';
 import { parseTranscript } from '../src/harness/attach.js';
+import { createLanePicker } from '../src/llmproxy/picker.js';
+import { defaultModels } from '../src/runner/models.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 
 const SYSTEM = fileURLToPath(new URL('../../system/', import.meta.url));
@@ -74,6 +76,37 @@ describe.skipIf(!TEST_DB_URL)('sbrain chat (scripted Lead, live database)', () =
     expect(runs.map((x) => [x.status, x.closed, x.origin])).toEqual([['ok', true, 'cli'], ['ok', true, 'cli']]);
     const agent = await db.sql<{ run_id: string }[]>`SELECT run_id::text FROM messages WHERE thread_id = ${r.threadId} AND author = 'agent' ORDER BY seq`;
     expect(agent.map((m) => m.run_id)).toEqual(runs.map((x) => x.id));
+  });
+
+  it('each turn runs on the plan the picker names (D-293); with both plans at their reserve the turn says so and nothing runs', async () => {
+    const gate = { registry: m0Registry(), timeZone: 'UTC' };
+    const picker = createLanePicker({ sql: db.sql, models: defaultModels(),
+      lanes: { claude: [{ lane: 'claude-a', account: 'a' }, { lane: 'claude-b', account: 'b' }], codex: [], gemini: null } });
+    const plan = async (lane: string, account: string, u: number): Promise<void> => {
+      await db.sql`INSERT INTO plan_windows (lane, account, provider, window_name, status, utilization, resets_at)
+        VALUES (${lane}, ${account}, 'anthropic', '5h', 'allowed', ${u}, ${new Date(Date.now() + 3_600_000)})
+        ON CONFLICT (lane, account, window_name) DO UPDATE SET utilization = EXCLUDED.utilization`;
+    };
+    await plan('claude-a', 'a', 0.97);
+    await plan('claude-b', 'b', 0.4);
+    const lines = ['First question.', 'Second question.', '/done'];
+    const out: string[] = [];
+    const lanes: (string | undefined)[] = [];
+    await runChatLoop({ sql: db.sql, agentId: 'pl:runtime', domain: 'synthetic', projectId: null, systemDir: SYSTEM,
+      activate: chatActivation({ sql: db.sql, gate, picker }, { agentId: 'pl:runtime', domain: 'synthetic' }),
+      io: { read: async () => {
+        const l = lines.shift() ?? null;
+        if (l === 'Second question.') await plan('claude-b', 'b', 0.99);
+        return l;
+      }, write: (t) => void out.push(t) },
+      turn: async (i) => {
+        lanes.push(i.auth?.lane);
+        return { text: 'Fine.' };
+      } });
+    expect(lanes).toEqual(['claude-b']);
+    expect(out.some((l) => /^\(the Lead did not answer: both Claude plans are at their reserve \(the first one reopens .*\); nothing ran\)$/.test(l)))
+      .toBe(true);
+    await db.sql`DELETE FROM plan_windows`;
   });
 
   it('attach: the harvested transcript becomes a thread (surface attach or remote) and its close is queued', async () => {

@@ -11,9 +11,12 @@
 // `runChatCommand` below for the live wiring (with a halt watcher, D-273) and test/chat.test.ts for a scripted one.
 
 import type { Sql } from '../core/db.js';
+import { isClaudeLane, type ClaudeLane, type Lane } from '../core/lanes.js';
 import { DEFAULT_MODE, isMode, loadModeCard, redoInstruction, validateReply, type ModeCard } from '../core/modes.js';
 import { l0Directives } from '../gate/claims.js';
-import { runStep, type OrchDeps } from '../orch/support.js';
+import { exhaustedText } from '../llmproxy/picker.js';
+import { StepError } from '../runner/engine.js';
+import { runStep, type StepDeps } from '../orch/support.js';
 import { appendMessage, enqueueThreadClose, openThread } from '../orch/threads.js';
 
 /** Turns of the conversation given to each activation (§5.5 "the last N turns verbatim") [ASSUMPTION: 20]. */
@@ -35,6 +38,8 @@ export interface ChatTurnInput {
 export interface ChatTurnAuth {
   sessionId: string;
   sessionToken: string;
+  /** The plan the turn was picked onto (D-293); absent: no picker, the default plan. */
+  lane?: ClaudeLane;
 }
 
 export type ChatTurn = (input: ChatTurnInput) => Promise<{ text: string; runId?: string | null }>;
@@ -141,17 +146,34 @@ export async function runChatLoop(o: ChatOptions): Promise<ChatResult> {
  * session (origin `cli`, priority `owner`, closed after the turn), so the consult bounds (ORGANIZATION §6.3) and the
  * effect keys (D-277) are the turn's.
  */
-export function chatActivation(deps: Pick<OrchDeps, 'sql' | 'gate'>, o: { agentId: string; domain: string }): ChatActivate {
+export function chatActivation(deps: StepDeps, o: { agentId: string; domain: string;
+  /** The turn's session route by its mode card (lead, or lead_thorough for design conversations); default lead. */
+  route?: (mode: string) => string;
+  /** The plan the conversation's engine session lives on (kept while it has room, plan L9). */
+  prefer?: () => Lane | null;
+  timeZone?: string }): ChatActivate {
   return async (t, answer) => {
-    const out = await runStep(deps, { agent: o.agentId, runtime: 'agent', triggerKind: 'message', triggerRef: t.messageId,
-      treeId: t.messageId, caseId: null, domain: o.domain, budgetTokens: TURN_BUDGET_TOKENS, originChannel: 'cli', priority: 'owner',
-      ttlSeconds: TURN_TTL_SECONDS, crashAt: null, manifest: { thread: t.threadId, message: t.messageId, mode: t.mode } },
-    async (auth) => ({ text: (await answer(auth)).text }),
-    (x) => {
-      const text = (x as { text?: unknown } | null)?.text;
-      if (typeof text !== 'string') throw new Error('turn output without text');
-      return { text };
-    });
+    let out: { text: string };
+    try {
+      out = await runStep(deps, { agent: o.agentId, runtime: 'agent', triggerKind: 'message', triggerRef: t.messageId,
+        treeId: t.messageId, caseId: null, domain: o.domain, budgetTokens: TURN_BUDGET_TOKENS, originChannel: 'cli', priority: 'owner',
+        ttlSeconds: TURN_TTL_SECONDS, crashAt: null, manifest: { thread: t.threadId, message: t.messageId, mode: t.mode },
+        // The owner's terminal sessions run on the plans only (plan L7): with no room the turn says so, nothing runs.
+        pick: { route: o.route?.(t.mode) ?? 'lead', only: ['claude-plans'], harness: 'claude', prefer: o.prefer?.() ?? null,
+          onExhausted: 'throw' } },
+      async (auth) => ({ text: (await answer({ sessionId: auth.sessionId, sessionToken: auth.sessionToken,
+        ...(isClaudeLane(auth.lane) ? { lane: auth.lane } : {}) })).text }),
+      (x) => {
+        const text = (x as { text?: unknown } | null)?.text;
+        if (typeof text !== 'string') throw new Error('turn output without text');
+        return { text };
+      });
+    } catch (err) {
+      if (err instanceof StepError && err.code === 'exhausted') {
+        throw new Error(`both Claude plans are at their reserve (${exhaustedText(err.until, o.timeZone)}); nothing ran`);
+      }
+      throw err;
+    }
     const [run] = await deps.sql<{ id: string }[]>`
       SELECT id FROM runs WHERE agent_id = ${o.agentId} AND trigger_kind = 'message' AND trigger_ref = ${t.messageId} AND status = 'ok'`;
     return { text: out.text, runId: run?.id ?? null };
@@ -220,13 +242,22 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
     process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
     return 78;
   }
-  // The owner's sessions run on the plans only (plan L7), the first configured until the picker (D-288).
-  const { claudeCredentials, loadLanes, NO_CLAUDE_PLAN } = await import('../core/lanes.js');
-  const credentials = claudeCredentials(await loadLanes(cfg, env), { plansOnly: true });
+  // The owner's sessions run on the plans only (plan L7), on the plan the picker names turn by turn (D-293).
+  const { claudeCredentials, loadLanes, NO_CLAUDE_PLAN, poolLanes, CLAUDE_PLAN_LANES } = await import('../core/lanes.js');
+  const lanes = await loadLanes(cfg, env);
+  const credentials = claudeCredentials(lanes, { plansOnly: true });
   if (Object.keys(credentials).length === 0) {
     process.stderr.write(`${NO_CLAUDE_PLAN}\n`);
     return 78;
   }
+  const { parseShedPolicy } = await import('../llmproxy/usage.js');
+  const shed = parseShedPolicy(env['SBRAIN_PLAN_SHED']);
+  if (shed === null) {
+    process.stderr.write('SBRAIN_PLAN_SHED must look like event=0.95,owner=0.95,mission=0.90\n');
+    return 78;
+  }
+  const pool = poolLanes(lanes);
+  const planLanes = { ...pool, claude: pool.claude.filter((c) => CLAUDE_PLAN_LANES.includes(c.lane)), codex: [], gemini: null };
   const addr = serviceAddresses(env);
   for (const url of [addr.proxyUrl, addr.mcpUrl]) {
     const up = await fetch(url, { method: 'POST', signal: AbortSignal.timeout(3_000) }).then(() => true, () => false);
@@ -266,9 +297,19 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
     const plainDir = plainAgent === null ? null : agentWorkdir(plainAgent, plainRow?.workdir, cfg);
     if (plainDir !== null) mkdirSync(plainDir, { recursive: true });
     const domain = project?.domain ?? await agentConversationDomain(sql, agentId);
-    // The agent's engine session, resumed turn after turn (§5.5): only the new message is sent.
+    // The agent's engine session, resumed turn after turn (§5.5): only the new message is sent, and only on the plan it
+    // lives on; a turn picked onto the other plan seeds a fresh one with the conversation so far (plan L9).
     let engineSessionId: string | null = null;
-    const activate = chatActivation({ sql, gate }, { agentId, domain });
+    let engineLane: ClaudeLane | null = null;
+    const { createLanePicker } = await import('../llmproxy/picker.js');
+    const picker = createLanePicker({ sql, lanes: planLanes, models, policy: shed });
+    const thorough = (modeId: string): boolean => argv.includes('--thorough') || modeId === 'plan' || modeId === 'decide';
+    const route = (modeId: string): string => (thorough(modeId) ? 'lead_thorough' : 'lead');
+    const activate = chatActivation({ sql, gate, picker, log }, { agentId, domain, route, prefer: () => engineLane, timeZone: gate.timeZone });
+    {
+      const now = await picker.pick({ route: route(mode ?? DEFAULT_MODE), priority: 'owner', only: ['claude-plans'], harness: 'claude' });
+      if (now.kind === 'queue') process.stderr.write(`note: both Claude plans are at their reserve (${exhaustedText(now.until, gate.timeZone)}); turns are refused until then\n`);
+    }
     const engine = { kind: 'claude-cli' as const, proxyUrl: addr.proxyUrl, credentials, claudeBin: env['SBRAIN_CLAUDE_BIN'] ?? 'claude', models };
     // A halt kills the running turn's whole process tree within the watcher's poll, and any turn started while halted.
     const watcher = startHaltWatcher({ sentinel: gate.haltSentinel, log });
@@ -313,15 +354,19 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
           const session = { token: i.auth.sessionToken };
           if (stop.closing) throw new Error('sbrain chat is stopping');
           // Design conversations (`plan`, `decide`) think on the thorough model, like --thorough (D-237).
-          const turnMode = argv.includes('--thorough') || i.mode.id === 'plan' || i.mode.id === 'decide' ? 'thorough' : 'quick';
+          const turnMode = thorough(i.mode.id) ? 'thorough' : 'quick';
+          const lane = i.auth.lane;
+          const laneEngine = lane ? { ...engine, lane } : engine;
           if (plainDir !== null || mirror === null || workspace === null) {
             const cwd = plainDir ?? '.';
-            const t = await runAgentTurn(engine, { sessionToken: session.token, mcpUrl: addr.mcpUrl, cwd, mode: turnMode,
-              timeoutMs: TURN_TIMEOUT_MS, engineSessionId, halted: () => watcher.halted(),
+            const resume = lane === undefined || engineLane === lane ? engineSessionId : null;
+            const t = await runAgentTurn(laneEngine, { sessionToken: session.token, mcpUrl: addr.mcpUrl, cwd, mode: turnMode,
+              timeoutMs: TURN_TIMEOUT_MS, engineSessionId: resume, halted: () => watcher.halted(),
               systemAppend: agentSessionSystemAppend({ agentId, charter, workdir: cwd, modeCard: { id: i.mode.id, body: i.mode.prompt },
                 directives: i.directives }),
               prompts: { resume: chatPrompt({ history: [], message: i.message, redo: i.redo }), fresh: chatPrompt(i) } });
             if (!t.ok) throw new Error(`${t.reason}: ${t.detail}`);
+            engineLane = lane ?? engineLane; // the session the next turn resumes lives on this plan
             engineSessionId = t.engineSessionId;
             return { text: t.text };
           }
@@ -331,7 +376,7 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
             await repo.release();
             throw new Error(stop.closing ? 'sbrain chat is stopping' : 'sbrain is halted (sbrain resume --confirm)');
           }
-          const t = await runLeadTurn(engine, { sessionToken: session.token, mcpUrl: addr.mcpUrl, cwd: repo.dir,
+          const t = await runLeadTurn(laneEngine, { sessionToken: session.token, mcpUrl: addr.mcpUrl, cwd: repo.dir,
             mode: turnMode,
             timeoutMs: TURN_TIMEOUT_MS,
             systemAppend: leadOwnerSystemAppend({ agentId, charter, repoCommit: repo.commit, branch: repo.branch, leadBranch: repo.leadBranch,

@@ -7,11 +7,29 @@
 
 import type { ConsultRequest, CosCaseOutput, ContentSpec, QReadOutput, WriterOutput } from '../core/protocol.js';
 import type { JsonObject } from '../core/hash.js';
+import type { ClaudeLane, Lane } from '../core/lanes.js';
+import type { StepTarget } from '../runner/engine.js';
 
 /** The session a step runs under: minted by the gate for this one activation; the token meters it at the proxy. */
 export interface StepAuth {
   sessionId: string;
   sessionToken: string;
+  /** The lane the run was picked onto (sessions.lane; orch's runStep, D-293); absent: no pick (tests, replay). */
+  lane?: Lane;
+  /** The pick's model on that lane (its ladder step); absent: the route's primary. */
+  target?: StepTarget;
+  /** Reports a model call's usage, summed into the run's `tokens` and `model` (D-293). */
+  onUsage?: (u: RunUsage) => void;
+}
+
+/** One model call's (or one session's) usage, as the engine reports it: runs.tokens and runs.model (§13.1, plan L12). */
+export interface RunUsage {
+  model: string | null;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  thinkingTokens?: number;
 }
 
 // ─────────────────────────────── Q-reader ───────────────────────────────
@@ -69,6 +87,10 @@ export interface ConsultInput {
   /** Orch stops waiting at this instant (the S-async hold). */
   deadline: Date;
   signal: AbortSignal;
+  /** The Claude lane the Lead runs on (the pick's; the callee session carries it); absent: the default plan. */
+  lane?: ClaudeLane;
+  /** Reports the Lead session's usage (the run's tokens). */
+  onUsage?: (u: RunUsage) => void;
 }
 
 export type ConsultOutcome =
@@ -211,6 +233,11 @@ export interface OwnerTurnInput {
    * the earlier turns are in its context; null on the first turn. A Project Lead's turn is a fresh activation.
    */
   engineSessionId: string | null;
+  /**
+   * The Claude lane the turn runs on (the pick's, plan L7, L9; D-293); absent: the default plan. `engineSessionId` is
+   * only ever one that lives on this lane: orch passes null when the thread's session lives on another one.
+   */
+  lane?: ClaudeLane;
 }
 
 /** One agent turn of a conversation the owner holds in the web cockpit (`lead.turn`); serve runs it on the host. */
@@ -218,7 +245,7 @@ export interface OwnerTurnPort {
   /** The mode card (system/modes/<id>.md). */
   loadMode(id: string): import('../core/modes.js').ModeCard;
   /** `engineSessionId`: the session to resume next turn (unchanged or absent: keep the thread's). */
-  turn(input: OwnerTurnInput): Promise<{ text: string; engineSessionId?: string | null }>;
+  turn(input: OwnerTurnInput): Promise<{ text: string; engineSessionId?: string | null; usage?: RunUsage | null }>;
   /**
    * The reply is stored: tell the owner (a push; it answers their own message, so it is not a notifier item). `telegram`:
    * a Telegram turn, answered in the chat and topic the owner wrote in (D-279); null: a web cockpit turn.
@@ -250,6 +277,8 @@ export interface AgentRunInput {
   timeoutMs: number;
   /** The job's lease-lost signal: aborted, the session is killed (another attempt may now own the activation). */
   signal?: AbortSignal;
+  /** The Claude lane the session runs on (the pick's, D-293); absent: the default plan. */
+  lane?: ClaudeLane;
 }
 
 export interface MissionWorkspace {
@@ -266,7 +295,7 @@ export interface MissionWorkspace {
  * runs one activation twice (orch/missions.ts, orch/heartbeat.ts).
  */
 export interface AgentRunPort {
-  run(input: AgentRunInput): Promise<{ text: string; engineSessionId: string | null }>;
+  run(input: AgentRunInput): Promise<{ text: string; engineSessionId: string | null; usage?: RunUsage | null }>;
   /**
    * A mission's per-run workspace (ARCHITECTURE §10.4): a worktree of `repo`'s local base on `mission/<id>` when the
    * repository has one, else a scratch directory. Idempotent (a re-run gets the same one); never deleted by sbrain.

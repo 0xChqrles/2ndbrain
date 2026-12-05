@@ -102,7 +102,7 @@ export async function closeThread(deps: OrchDeps, threadId: string): Promise<Rec
 
   const out = await runStep(deps, { agent: 'recap', runtime: 'step', triggerKind: 'thread', triggerRef: threadId,
     treeId: threadId, caseId: null, domain: t.domain, budgetTokens: deps.budgets?.recap ?? DEFAULT_BUDGETS.recap,
-    manifest: { thread: threadId, turns: turns.length } },
+    manifest: { thread: threadId, turns: turns.length }, pick: { route: 'recap' } },
   (auth) => recap.capture({ thread: { agent: t.agent_id, project: t.project, mode: t.mode },
     turns: turns.map((m) => ({ seq: m.seq, author: m.author, text: m.text })) }, auth),
   (o) => CaptureOutput.parse(o) as unknown as import('../core/hash.js').JsonObject);

@@ -22,12 +22,14 @@ import { ConsultReply, type CosCaseOutput, type QReadOutput } from '../src/core/
 import { gateRegistry } from '../src/gate/actions.js';
 import { consultRequest, submitConsultReply } from '../src/gate/consult.js';
 import { approve, closeSession, getCard, type GateDeps } from '../src/gate/gateway.js';
+import { createLanePicker } from '../src/llmproxy/picker.js';
 import { pgMeterStore } from '../src/llmproxy/store.js';
 import { ZERO_USAGE } from '../src/llmproxy/usage.js';
 import { drainJobs } from '../src/orch/jobs.js';
 import { outboxTick, pipelineHandlers } from '../src/orch/start.js';
 import type { OrchDeps } from '../src/orch/support.js';
 import { loadWorld, seedWorld } from '../src/orch/world.js';
+import { defaultModels } from '../src/runner/models.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 import { MOCK_TOKEN, TelegramBotMock } from './support/telegram-bot-mock.js';
 
@@ -91,9 +93,14 @@ describe.skipIf(!TEST_DB_URL)('sbrain trace (live database, real pipeline with s
     const api = telegramBotApi({ token: MOCK_TOKEN, baseUrl: mock.baseUrl });
     deps = {
       sql: db.sql, gate, now: () => now,
+      // The engine pool's picker over two plans, none observed yet: every step lands on plan A (D-293).
+      picker: createLanePicker({ sql: db.sql, models: defaultModels(),
+        lanes: { claude: [{ lane: 'claude-a', account: 'a' }, { lane: 'claude-b', account: 'b' }], codex: [], gemini: null } }),
       steps: {
         qreader: { classify: async (e, _c, auth) => {
           await meter(auth.sessionId, 'claude-haiku-4-5', 1_500);
+          // what the step engine reports to the run (runs.model and runs.tokens, D-293)
+          auth.onUsage?.({ model: 'claude-haiku-4-5', inputTokens: 1_500, outputTokens: 200, cacheReadTokens: 30, cacheWriteTokens: 0 });
           return script(e.text);
         } },
         consulter: { consult: async (i) => {
@@ -177,9 +184,9 @@ describe.skipIf(!TEST_DB_URL)('sbrain trace (live database, real pipeline with s
       / event +\S+ in sim by Alex \[runtime\] external: "Could we support the new scheduling strategy by Friday\? Need it for the demo\."/,
       / stage +normalize: message in sim:runtime from sim_user:alex/,
       / stage +route: scope=project:runtime project=runtime by channel author=active channel=runtime owner-member → qread/,
-      / session +\S+ qreader via event priority=event budget=20,000/,
-      / run +qreader step event ok in /,
-      / ledger +qreader anthropic\/claude-haiku-4-5 settle 1,500 tokens/,
+      / session +\S+ qreader via event priority=event lane=claude-a budget=20,000/,
+      / run +qreader step event ok in \S+ model=claude-haiku-4-5 engine=claude-a tokens=1,500 in 200 out 30 cache-read session=/,
+      / ledger +qreader anthropic\/claude-haiku-4-5 settle 1,500 tokens http 200 lane=claude-a\/a session=/,
       / stage +qread: request\/technical urgency=normal asks=1 · ask 0 → case \(explicit_ask_to_owner\) due 2026-12-04T17:00:00.000Z/,
       / case +\S+ opened \(now done, revision 0\) scope=project:runtime project=runtime sender=Alex deadline=2026-12-04T17:00:00.000Z \("by Friday"\) respond_by=2026-12-02T16:30:00.000Z consult=answered/,
       / case\.transition +new → investigating by orch:case\.open/,
@@ -192,9 +199,9 @@ describe.skipIf(!TEST_DB_URL)('sbrain trace (live database, real pipeline with s
       / ledger +pl:runtime anthropic\/claude-opus-4-1 settle 1,200 tokens INCOMPLETE/,
       / message +consult\.reply pl:runtime → cos open: verdict=feasible confidence=0\.8 effort=1d citations=1 answer "Feasible: strategy\.ts/,
       / case\.transition +awaiting_consult → drafting by orch:consult/,
-      / run +cos step case\.r0 ok/,
+      / run +cos step case\.r0 ok in \S+ model=claude-opus-5-5 engine=claude-a session=/,
       / ledger +cos anthropic\/claude-sonnet-4-5 settle 4,000 tokens/,
-      / run +writer step case\.r0 ok/,
+      / run +writer step case\.r0 ok in \S+ model=claude-opus-5-5 engine=claude-a session=/,
       / ledger +writer google\/gemini-2\.5-flash settle 800 tokens/,
       / proposal +\S+ approved by cos: "Reply to Alex: support the new scheduling strategy by Fri 4 Dec" · why /,
       / action +#0 chat\.send v1 needs_approval \(now succeeded\) policy\[.*available✓ decision✓\(allow\)\] text="Hi Alex, yes/,

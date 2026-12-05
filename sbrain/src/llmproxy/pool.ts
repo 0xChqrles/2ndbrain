@@ -1,7 +1,7 @@
 // The engine pool's lane picker (ARCHITECTURE.md §12.2; ROADMAP §16 step 4, plan L4–L7, L10; D-291). Pure: no I/O, no
-// clock, the same answer for the same input whatever the order of the window rows. The callers (plan commit 6 for
-// steps, owner turns and consults, commit 12 for missions) read `plan_windows`, the lane configuration and the API
-// spend, call `pickLane`, open the session on the lane it names (`sessions.lane`), or defer the job until `until`.
+// clock, the same answer for the same input whatever the order of the window rows. The callers (picker.ts, wired into
+// steps, owner turns, consults and the CLIs by D-293; missions in plan commit 12) read `plan_windows`, the lane
+// configuration and the API spend, call `pickLane`, open the session on the lane it names (`sessions.lane`), or defer the job until `until`.
 //
 // Rules, per ladder step in order (the route's ladder from system/models.yaml; a step with `enabled: false` is skipped):
 //   claude-plans  among the configured plans (a, b) eligible for the priority, the plan in use: the one with the

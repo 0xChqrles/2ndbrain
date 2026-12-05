@@ -29,6 +29,7 @@ import { crashPoint } from '../core/crash.js';
 import type { Db, Sql, TxSql } from '../core/db.js';
 import { actionHash, autoIdemKey, bundleHash, canonicalJson, idemKey, renderedHash, sha256, type JsonObject, type JsonValue } from '../core/hash.js';
 import { checkSinkText, formatFlags } from '../core/containment.js';
+import type { Lane } from '../core/lanes.js';
 import type { ContentSpec } from '../core/protocol.js';
 import { bindCommitments } from './claims.js';
 import { bundleDecision, evaluate, type DecisionKind, type EvalSession, type Evaluated } from './policy.js';
@@ -147,6 +148,8 @@ export interface OpenSessionInput {
   budgetTokens: number;
   /** Shedding class at the metering proxy (D-104): owner-triggered work outlives event-driven work. */
   priority?: 'owner' | 'event';
+  /** The lane the session was picked onto (sessions.lane, plan L8): the proxy admits and sheds its calls there. */
+  lane?: Lane | null;
 }
 
 export interface OpenedSession {
@@ -184,10 +187,10 @@ export async function openSessionTx(tx: Tx, deps: GateDeps, input: OpenSessionIn
     const expiresAt = new Date(now.getTime() + input.ttlSeconds * 1000);
     const [row] = await tx<{ id: string; tree_id: string }[]>`
       INSERT INTO sessions (tree_id, parent_id, run_id, agent_id, domain, depth, case_id, origin_channel,
-                            token_hash, budget_tokens, priority, expires_at, created_at)
+                            token_hash, budget_tokens, priority, expires_at, created_at, lane)
       VALUES (coalesce(${treeId}::uuid, uuidv7()), ${input.parentId ?? null}, ${input.runId ?? null}, ${input.agentId},
               ${input.domain}, ${depth}, ${input.caseId ?? null}, ${input.originChannel},
-              ${sha256(token)}, ${input.budgetTokens}, ${input.priority ?? 'event'}, ${expiresAt}, ${now})
+              ${sha256(token)}, ${input.budgetTokens}, ${input.priority ?? 'event'}, ${expiresAt}, ${now}, ${input.lane ?? null})
       RETURNING id, tree_id`;
     if (!row) throw new Error('session insert failed');
     await audit(tx, { actor: 'gate', event: 'session.open', ref: row.id, sessionId: row.id,
@@ -203,6 +206,14 @@ export async function sessionByToken(sql: Sql, deps: GateDeps, token: string): P
     SELECT id FROM sessions WHERE token_hash = ${sha256(token)}
       AND revoked_at IS NULL AND closed_at IS NULL AND expires_at > ${clock(deps)}`;
   return row?.id ?? null;
+}
+
+/**
+ * Moves a live session to another lane (sessions.lane): a tool-less step that fell over inside its activation, or a
+ * consult callee picked after the MCP tool opened its session (D-293). The proxy reads it per request.
+ */
+export async function setSessionLane(sql: Sql, sessionId: string, lane: Lane): Promise<void> {
+  await sql`UPDATE sessions SET lane = ${lane} WHERE id = ${sessionId} AND closed_at IS NULL`;
 }
 
 export async function closeSession(sql: Sql, sessionId: string): Promise<void> {

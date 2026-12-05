@@ -84,6 +84,7 @@ const NOTICES: Readonly<Record<string, { text: string; kind: 'ok' | 'error' }>> 
   no_project: { text: 'No such project.', kind: 'error' },
   no_repo: { text: 'That project has no repo to read.', kind: 'error' },
   no_lead: { text: 'That project has no active Lead.', kind: 'error' },
+  no_agent: { text: 'That agent is not active.', kind: 'error' },
   retried: { text: 'Asked the Lead again.', kind: 'ok' },
 };
 
@@ -249,7 +250,10 @@ export function createWebServer(deps: WebDeps): Server {
     let m = /^\/card\/([0-9a-f-]{36})\/decide$/.exec(path);
     if (m && UUID.test(m[1] ?? '')) return redirect(res, withNotice(`/card/${m[1]}`, await decide(m[1] ?? '', body, device)));
     if (path === '/threads') {
-      const r = await openAppThread(deps.sql, deps.gate, { projectName: body.get('project') ?? '', mode: body.get('mode') ?? '' });
+      // `agent`: `cos` or `pl:<project>` (the form's select); `project`: a project name (older pages).
+      const agent = body.get('agent');
+      const r = await openAppThread(deps.sql, deps.gate, { ...(agent ? { agentId: agent } : { projectName: body.get('project') ?? '' }),
+        mode: body.get('mode') ?? '' });
       return r.ok ? redirect(res, `/thread/${r.threadId}`) : redirect(res, withNotice('/threads', r.reason === 'halted' ? 'halted' : r.reason));
     }
     m = /^\/thread\/([0-9a-f-]{36})\/(reply|end|retry)$/.exec(path);
@@ -402,11 +406,15 @@ ${recent.length > 0 ? `<h2>Recent decisions</h2>${recent.map((r) => `<div class=
              (SELECT left(m.text, 160) FROM messages m WHERE m.thread_id = t.id ORDER BY m.seq DESC LIMIT 1) AS last
       FROM threads t ORDER BY (t.closed_at IS NULL) DESC, t.opened_at DESC LIMIT 50`;
     const projects = (await listProjects(deps.sql)).filter((p) => p.repo !== null);
-    const start = projects.length === 0 ? '<p class="meta">No project with a repo yet (sbrain project add).</p>'
-      : form('/threads', device.csrf, `<div class="buttons"><select name="project">${projects.map((p) =>
-        `<option value="${esc(p.name)}">pl:${esc(p.name)}</option>`).join('')}</select>
+    // The CoS (and any other agent without a repository) first, then each project's Lead (D-277).
+    const agents = await deps.sql<{ id: string }[]>`
+      SELECT id FROM agents WHERE status = 'active' AND runtime = 'agent' AND id NOT LIKE 'pl:%' ORDER BY id <> 'cos', id`;
+    const choices = [...agents.map((a) => a.id), ...projects.map((p) => `pl:${p.name}`)];
+    const start = choices.length === 0 ? '<p class="meta">No agent to talk to yet (sbrain project add).</p>'
+      : form('/threads', device.csrf, `<div class="buttons"><select name="agent">${choices.map((id) =>
+        `<option value="${esc(id)}">${esc(id)}</option>`).join('')}</select>
 <select name="mode">${MODES.map((m) => `<option${m === 'discuss' ? ' selected' : ''}>${m}</option>`).join('')}</select>
-<button class="primary" type="submit">Talk to the Lead</button></div>`);
+<button class="primary" type="submit">Talk</button></div>`);
     return page('Threads', `<h1>Conversations</h1>${start}
 ${threads.map((t) => `<div class="item"><a href="/thread/${t.id}">${esc(t.agent_id)}</a>
 <div class="meta">${esc(t.surface)} · ${esc(t.mode)} · ${t.n} turn${t.n === 1 ? '' : 's'} · ${t.closed_at ? `ended ${esc(when(t.closed_at, tz))}`
@@ -427,11 +435,11 @@ ${threads.map((t) => `<div class="item"><a href="/thread/${t.id}">${esc(t.agent_
       const [job] = await deps.sql<{ status: string; last_error: string | null }[]>`
         SELECT status, last_error FROM jobs WHERE job_key = ${`thread:${id}:turn:${last.id}`} ORDER BY id DESC LIMIT 1`;
       if (job?.status === 'failed') {
-        state = `<p class="notice error">The Lead did not answer (${esc((job.last_error ?? 'error').slice(0, 120))}).</p>
+        state = `<p class="notice error">${esc(t.agent_id)} did not answer (${esc((job.last_error ?? 'error').slice(0, 120))}).</p>
 ${form(`/thread/${id}/retry`, device.csrf, '<button type="submit">Ask again</button>')}`;
       } else {
         waiting = true;
-        state = '<p class="meta">The Lead is answering… (this page reloads)</p>';
+        state = `<p class="meta">${esc(t.agent_id)} is answering… (this page reloads)</p>`;
       }
     }
     const open = t.surface === 'app' && t.closed_at === null;

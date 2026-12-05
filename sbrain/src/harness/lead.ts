@@ -21,8 +21,12 @@ export interface RunLeadInput {
   sessionToken: string;
   /** The gate MCP endpoint, e.g. `http://127.0.0.1:8791/mcp`. */
   mcpUrl: string;
-  /** The Lead's writable worktree (ensureWorktree), the session's cwd. */
+  /** The Lead's writable worktree (ensureWorktree), or the agent's working directory; the session's cwd. */
   cwd: string;
+  /** Set for an agent without a repository (Lead Pro, Lead Perso, the CoS): the prompt names `cwd` as its directory. */
+  workdir?: string;
+  /** The consult's sender (default the CoS). */
+  from?: string;
   /** The worktree's branch (`lead/<project>`), named in the prompt. */
   branch?: string;
   /** The Lead's own branch when `cwd` is a side worktree (leaseLeadWorktree, D-274). */
@@ -69,6 +73,7 @@ export async function runLead(input: RunLeadInput): Promise<LeadResult> {
     ...(input.want ? { want: input.want } : {}), ...(input.why ? { why: input.why } : {}),
     ...(input.repoCommit ? { repoCommit: input.repoCommit } : {}), ...(input.branch ? { branch: input.branch } : {}),
     ...(input.leadBranch ? { leadBranch: input.leadBranch } : {}),
+    ...(input.workdir ? { workdir: input.workdir } : {}), ...(input.from ? { from: input.from } : {}),
     ...(input.directives && input.directives.length > 0 ? { directives: input.directives } : {}),
   };
   const common = { ...prompt, sessionToken: input.sessionToken, mcpUrl: input.mcpUrl, cwd: input.cwd,

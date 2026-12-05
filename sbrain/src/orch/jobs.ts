@@ -18,9 +18,13 @@ import type { Db, Sql } from '../core/db.js';
 import type { JsonObject } from '../core/hash.js';
 import type { Logger } from '../core/log.js';
 
-/** Every task orch runs (the allowlist). */
+/**
+ * Every task orch runs (the allowlist). `lead.turn` is one turn of an owner conversation with any agent session (a
+ * project Lead, the CoS, D-277); `mission.run` is queued by the `mission_start` tool and runs from plan commit 17 (no
+ * handler until then, so no worker claims it).
+ */
 export const TASKS = ['normalize', 'route', 'qread', 'case.open', 'consult', 'cos.case', 'draft', 'propose', 'notify',
-  'thread.close', 'lead.turn'] as const;
+  'thread.close', 'lead.turn', 'mission.run'] as const;
 export type TaskName = (typeof TASKS)[number];
 
 /**

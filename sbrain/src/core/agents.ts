@@ -11,7 +11,7 @@
 //                         That file has no frontmatter and is not a definition
 
 import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { z } from 'zod';
 import { canonicalJson, sha256 } from './hash.js';
 import { MODES, parseFlowYaml } from './modes.js';
@@ -164,4 +164,19 @@ export function sessionCharter(agentId: string, systemDir: string): string {
   const text = d.sessionCharter ?? d.charter;
   if (text.length === 0 || /^TODO\b/m.test(text)) throw new Error(`agent ${agentId} has no charter text`);
   return project === null ? text : text.replace(PROJECT_PLACEHOLDER, project);
+}
+
+/**
+ * The working directory of an agent session that has no repository (the CoS, Lead Pro, Lead Perso; ARCHITECTURE §5.2,
+ * plan A6): its definition's `workdir`, where `knowledge[/…]` is under the instance's knowledge repository and any
+ * other path under `<dataDir>/agents`; without one, `<dataDir>/agents/<id>` (the agent's home). A Project Lead's is its
+ * worktree (harness/repo.ts), never this.
+ */
+export function agentWorkdir(agentId: string, workdir: string | null | undefined, dirs: { knowledgeDir: string; dataDir: string }): string {
+  if (workdir && !workdir.split('/').includes('..')) {
+    const [head, ...rest] = workdir.split('/').filter((p) => p !== '' && p !== '.');
+    if (head === 'knowledge') return resolve(dirs.knowledgeDir, ...rest);
+    if (head !== undefined) return resolve(dirs.dataDir, 'agents', head, ...rest);
+  }
+  return resolve(dirs.dataDir, 'agents', agentId.replaceAll(':', '-'));
 }

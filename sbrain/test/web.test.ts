@@ -265,7 +265,7 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
     expect((await call('POST', `/thread/${threadId}/reply`, { form: { text: 'And the weighted one?', _csrf: csrf } })).headers['location'])
       .toBe(`/thread/${threadId}?n=turn_in_progress`);
     const waiting = await call('GET', `/thread/${threadId}`);
-    expect(waiting.body).toMatch(/The Lead is answering/);
+    expect(waiting.body).toMatch(/pl:runtime is answering/);
     expect(waiting.body).toMatch(/<meta http-equiv="refresh" content="4">/);
 
     const handlers = { 'lead.turn': async (j: { payload: Record<string, unknown> }) => {
@@ -284,7 +284,7 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
     const view = (await call('GET', `/thread/${threadId}`)).body;
     expect(view).toContain('<code>scheduler/strategy.ts</code>');
     expect(view).toContain('&lt;img src=x onerror=alert(1)&gt;');
-    expect(view).not.toMatch(/The Lead is answering/);
+    expect(view).not.toMatch(/pl:runtime is answering/);
     // A re-run of the job changes nothing.
     const [m] = await db.sql<{ id: string }[]>`SELECT id FROM messages WHERE thread_id = ${threadId} AND author = 'owner'`;
     await leadTurnStage({ sql: db.sql, gate, ownerTurn: port }, threadId, m!.id);

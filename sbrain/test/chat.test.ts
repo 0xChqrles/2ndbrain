@@ -16,7 +16,7 @@ describe.skipIf(!TEST_DB_URL)('sbrain chat (scripted Lead, live database)', () =
   let db: FreshDb;
   beforeAll(async () => {
     db = await freshDb();
-    await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('pl:runtime', 'project_lead', 'harness', '{}', ${'0'.repeat(64)})`;
+    await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('pl:runtime', 'project_lead', 'agent', '{}', ${'0'.repeat(64)})`;
   });
   afterAll(async () => { await db.drop(); });
 

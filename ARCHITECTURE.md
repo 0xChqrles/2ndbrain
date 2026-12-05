@@ -206,9 +206,14 @@ The v1.1 "loop" runtime (our own tool loop) is dropped: the CoS becomes an agent
 **One tool contract.** sbrain's MCP server exposes the same tools to every engine: `memory_search`, `memory_get`,
 `memory_write`, `case_get`, `case_update`, `action_submit` (outbox), `consult_request`, `consult_reply`,
 `mission_start`, `schedule_wakeup`, `notify_owner`, `skill_*`. Tool names are snake_case (D-73). *As built (step 2,
-D-256, D-258):* `consult_reply`, `memory_search`, `memory_get`, `memory_propose` and `action_submit`, listed to every
-session, and every agent session (consult, owner turn, attach) now gets all of them plus the full Claude Code tool set
-(D-273).
+D-256, D-258, D-277):* `consult_reply`, `memory_search`, `memory_get`, `memory_propose` (in place of `memory_write`),
+`action_submit`, `consult_request`, `mission_start`, `notify_owner`, `case_get` and `case_update`, listed to every
+session; every agent session (consult, owner turn, attach) gets all of them plus the full Claude Code tool set
+(D-273). `schedule_wakeup` and `skill_*` come with later steps. The effecting tools (`action_submit`, `mission_start`,
+`notify_owner`) run at most once per activation and call: their idempotency key is derived by the gate from the agent,
+the activation (the run's trigger, else the consult, else the session), the tool and the call (the agent's `idem`,
+else its arguments), so a re-run of a crashed activation finds its first effect (D-277). The gate validates each
+call and checks halt; orch's hooks write orch's tables (missions, jobs, notifications, cases).
 
 ### 5.2 Agent sessions
 
@@ -283,6 +288,12 @@ Removed (D-239). The section number is kept for references.
   above 60% at the start of an activation the session is rotated (a fresh session seeded with the rolling summary,
   the last turns and L0/L1).
 - A thread closes after 45 minutes idle or on `/done`, and produces a recap (§5.7).
+- *As built (step 2, D-277):* a cockpit conversation with the CoS, Lead Pro or Lead Perso stores Claude Code's session
+  id in `threads.engine_session_id`; each turn resumes it (`--resume`) and sends only the new message, and a failed
+  resume falls back to a fresh session seeded with the conversation so far. The id is a host-local cache: it is
+  neither exported nor imported. Each owner turn is a run on the owner's message (`runs`, trigger `message`), so its
+  effecting tools key on that message. Project Leads keep a fresh, seeded activation per turn (D-273). The 60%
+  rotation is not built yet [UNVERIFIED: live resume behaviour of the Claude Code CLI].
 
 ### 5.6 How the owner talks to any agent
 
@@ -450,6 +461,10 @@ lifecycle are those of v1.1 (`docs/design-history/spec-v1.1/ARCHITECTURE.md` §1
   on overflow.
 - **Any work.** Missions are not only code: "plan the March trip", "compare energy contracts and switch", "clean up
   my subscriptions" are missions of Lead Perso.
+
+*As built (step 2, D-277):* `mission_start` writes a `missions` row (`queued`) and its `mission.run` job in one
+transaction, once per idempotency key; the runner is the next step's work (plan commit 17), and until then the job
+waits, because no worker claims a task without a handler.
 
 Progress goes to the mission's Telegram topic only on state changes, `blocked`, or when asked. A `MissionReport` goes
 back to the Lead that owns the mission, which tells the owner what matters.

@@ -9,16 +9,8 @@
 // definition exists. A definition that does not parse is skipped and reported: its row, if any, stays as it was.
 
 import type { Db } from '../core/db.js';
-import { readAgentDefinitions, type AgentDef } from '../core/agents.js';
+import { readAgentDefinitions } from '../core/agents.js';
 import { assertJsonValue } from '../core/hash.js';
-
-/**
- * agents.runtime as the schema accepts it today: a definition's `agent` runtime is stored as `harness`, the value the
- * agent sessions' rows already use, until migration 0017 (plan commit 15) adds `agent` to the CHECK (D-275).
- */
-export function dbRuntime(runtime: AgentDef['runtime']): 'step' | 'harness' {
-  return runtime === 'agent' ? 'harness' : 'step';
-}
 
 export interface LoadAgentsResult {
   /** Agent ids upserted, sorted. */
@@ -36,7 +28,7 @@ export async function loadAgents(db: Db, systemDir: string): Promise<LoadAgentsR
     assertJsonValue(def);
     await db`
       INSERT INTO agents (id, role, runtime, def, def_sha, status)
-      VALUES (${a.def.id}, ${a.def.role}, ${dbRuntime(a.def.runtime)}, ${db.json(def)}, ${a.sha}, 'active')
+      VALUES (${a.def.id}, ${a.def.role}, ${a.def.runtime}, ${db.json(def)}, ${a.sha}, 'active')
       ON CONFLICT (id) DO UPDATE SET role = EXCLUDED.role, runtime = EXCLUDED.runtime, def = EXCLUDED.def,
         def_sha = EXCLUDED.def_sha, status = CASE WHEN agents.status = 'retired' THEN 'active' ELSE agents.status END,
         updated_at = now()`;

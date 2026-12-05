@@ -1,0 +1,111 @@
+// Orch's side of the agent session tools (ARCHITECTURE §5.1; plan A7, G10; D-277). The gate's MCP endpoint validates a
+// call, checks halt and derives the idempotency key from the calling activation; these hooks then write orch's own
+// tables (missions, jobs, notifications, cases), so the writer matrix (test/writers.test.ts) keeps one writer per table.
+//
+//   missionStart   a `missions` row (queued) and its `mission.run` job in one transaction, once per idempotency key;
+//                  the runner is plan commit 17 (until then the job waits: no worker claims a task without a handler)
+//   notifyOwner    a notifier item of kind `agent` (the policy decides the tier; text never buys an interrupt), once per key
+//   caseGet        a case as an agent reads it
+//   caseUpdate     close silently (before any proposal, or paused) or restart a paused case, guarded on the revision
+
+import type { Sql } from '../core/db.js';
+import type { JsonObject, JsonValue } from '../core/hash.js';
+import { QReadOutput } from '../core/protocol.js';
+import { cancelCaseConsults } from '../gate/control.js';
+import type { AgentTools } from '../gate/mcp.js';
+import { askHash } from './cases.js';
+import { restartCase } from './control.js';
+import { enqueue } from './jobs.js';
+import { notifierDeps, notify } from './notifier.js';
+import { getStage, threadMessages, transitionCase, type CaseState, type OrchDeps } from './support.js';
+import type { QReadStage } from './stages.js';
+
+/** States a case may be closed from by an agent: before any proposal, or parked by a halt (nothing ran, D-198). */
+const CLOSABLE: readonly CaseState[] = ['new', 'investigating', 'awaiting_consult', 'drafting', 'halted', 'paused'];
+
+export function agentTools(deps: OrchDeps): Required<Omit<AgentTools, 'runConsult'>> {
+  return {
+    missionStart: (i) => missionStart(deps.sql, i),
+    async notifyOwner(i) {
+      const firstLine = i.text.split(/\r?\n/).find((l) => l.trim() !== '')?.trim() ?? i.text.trim();
+      const before = await deps.sql`SELECT 1 FROM notifications WHERE kind = 'agent' AND dedup_key = ${i.dedupKey}`;
+      const r = await notify(notifierDeps(deps), { kind: 'agent', tier: i.when === 'brief' ? 'brief' : 'decide', dedupKey: i.dedupKey,
+        body: { what: `${i.agentId}: ${firstLine}`, text: i.text } });
+      if (!r) return { ok: false, error: 'not_written' };
+      return { ok: true, notification_id: r.id, delivery: r.delivery, deduped: before.length > 0 };
+    },
+    caseGet: (caseId) => caseGet(deps, caseId),
+    async caseUpdate(i) {
+      const actor = `agent:${i.agentId}`;
+      const [c] = await deps.sql<{ state: CaseState; revision: number }[]>`SELECT state, revision FROM cases WHERE id = ${i.caseId}`;
+      if (!c) return { ok: false, error: 'not_found' };
+      if (i.revision !== null && c.revision !== i.revision) return { ok: false, error: `revision:${c.revision}` };
+      if (i.op === 'restart') {
+        const r = await restartCase(deps, i.caseId, actor);
+        return r.ok ? { ok: true, state: r.state, revision: r.revision } : { ok: false, error: r.reason };
+      }
+      if (c.state === 'closed_silent') return { ok: true, state: c.state, revision: c.revision }; // a re-run: done already
+      if (!CLOSABLE.includes(c.state)) return { ok: false, error: `state:${c.state}` };
+      const ok = await transitionCase(deps.sql, i.caseId, [c.state], 'closed_silent', actor, { revision: c.revision });
+      if (!ok) return { ok: false, error: 'changed' };
+      await cancelCaseConsults(deps.sql, i.caseId, actor); // a Lead still working on it has nobody to answer
+      return { ok: true, state: 'closed_silent', revision: c.revision };
+    },
+  };
+}
+
+/** The mission and its job, once per idempotency key (a re-run of the calling activation finds the first one). */
+export async function missionStart(sql: Sql, i: { sessionId: string; agentId: string; ownerAgent: string; brief: JsonObject;
+  idemKey: string }): Promise<{ ok: true; mission_id: string; status: string; deduped: boolean } | { ok: false; error: string }> {
+  return sql.begin(async (tx) => {
+    const [owner] = await tx<{ status: string; runtime: string }[]>`SELECT status, runtime FROM agents WHERE id = ${i.ownerAgent}`;
+    if (!owner || owner.status !== 'active' || owner.runtime !== 'agent') return { ok: false as const, error: 'unknown_owner_agent' };
+    const [m] = await tx<{ id: string }[]>`
+      INSERT INTO missions (owner_agent, created_by_agent, created_by_session, brief, idem_key)
+      VALUES (${i.ownerAgent}, ${i.agentId}, ${i.sessionId}, ${tx.json(i.brief)}, ${i.idemKey})
+      ON CONFLICT (idem_key) DO NOTHING RETURNING id`;
+    if (!m) {
+      const [old] = await tx<{ id: string; status: string }[]>`SELECT id, status FROM missions WHERE idem_key = ${i.idemKey}`;
+      if (!old) throw new Error('mission conflict without a row');
+      return { ok: true as const, mission_id: old.id, status: old.status, deduped: true };
+    }
+    await enqueue(tx, 'mission.run', { mission_id: m.id }, { jobKey: `mission:${m.id}` });
+    return { ok: true as const, mission_id: m.id, status: 'queued', deduped: false };
+  });
+}
+
+async function caseGet(deps: OrchDeps, caseId: string): Promise<{ ok: true; case: JsonObject } | { ok: false; error: string }> {
+  const { sql } = deps;
+  const [c] = await sql<{ id: string; state: string; revision: number; scope: string; domain: string; thread_key: string;
+    consult_status: string; deadline: Date | null; respond_by: Date | null; created_at: Date; source_event: string | null;
+    sender: string | null; project: string | null; ask_hash: Buffer }[]>`
+    SELECT c.id, c.state, c.revision, c.scope, c.domain, c.thread_key, c.consult_status, c.deadline, c.respond_by, c.created_at,
+           c.source_event, s.name AS sender, p.name AS project, c.ask_hash
+    FROM cases c LEFT JOIN entities s ON s.id = c.sender_id LEFT JOIN entities p ON p.id = c.project_id WHERE c.id = ${caseId}`;
+  if (!c) return { ok: false, error: 'not_found' };
+  const q = c.source_event === null ? null : await getStage<QReadStage>(sql, c.source_event, 'qread');
+  const out = q?.output ? QReadOutput.safeParse(q.output) : null;
+  const ask = out?.success ? out.data.asks.find((a) => askHash(a.quote).equals(c.ask_hash)) ?? null : null;
+  const thread = await threadMessages(sql, c.thread_key, { limit: 10 });
+  const consults = await sql<{ id: string; to_agent: string; status: string; answer: string | null; verdict: string | null }[]>`
+    SELECT q.id, q.to_agent, q.status, r.body->>'answer' AS answer, r.body->>'verdict' AS verdict
+    FROM agent_messages q LEFT JOIN agent_messages r ON r.parent_id = q.id AND r.kind = 'consult.reply'
+    WHERE q.case_id = ${caseId} AND q.kind = 'consult.request' ORDER BY q.created_at`;
+  const proposals = await sql<{ id: string; status: string; what: string; created_at: Date;
+    actions: { type: string; status: string }[] }[]>`
+    SELECT p.id, p.status, p.what, p.created_at,
+           coalesce((SELECT jsonb_agg(jsonb_build_object('type', a.type, 'status', a.status) ORDER BY a.seq)
+                     FROM actions a WHERE a.proposal_id = p.id), '[]'::jsonb) AS actions
+    FROM proposals p WHERE p.case_id = ${caseId} ORDER BY p.created_at`;
+  const iso = (d: Date | null): string | null => d?.toISOString() ?? null;
+  const json = {
+    id: c.id, state: c.state, revision: c.revision, scope: c.scope, domain: c.domain, project: c.project, sender: c.sender,
+    ask: ask ? { text: ask.text, quote: ask.quote, due_text: ask.due_text } : null,
+    deadline: iso(c.deadline), respond_by: iso(c.respond_by), opened_at: c.created_at.toISOString(),
+    consult_status: c.consult_status,
+    thread: thread.map((m) => ({ event_id: m.eventId, author: m.author, direction: m.direction, at: m.occurredAt, text: m.text })),
+    consults: consults.map((x) => ({ id: x.id, to: x.to_agent, status: x.status, verdict: x.verdict, answer: x.answer })),
+    proposals: proposals.map((p) => ({ id: p.id, status: p.status, what: p.what, at: p.created_at.toISOString(), actions: p.actions })),
+  };
+  return { ok: true, case: JSON.parse(JSON.stringify(json)) as Record<string, JsonValue> };
+}

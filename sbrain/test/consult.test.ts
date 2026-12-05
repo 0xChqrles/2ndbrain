@@ -41,8 +41,8 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
     const def = (consult?: unknown) => db.sql.json({ charter: 'test', ...(consult ? { consult } : {}) } as never);
     await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES
       ('cos', 'cos', 'step', ${def()}, ${'0'.repeat(64)}),
-      ('pl:runtime', 'project_lead', 'harness', ${def({ targets: ['pl:*'], max_depth: 1 })}, ${'0'.repeat(64)}),
-      ('pl:other', 'project_lead', 'harness', ${def({ targets: ['pl:*'], max_depth: 1 })}, ${'0'.repeat(64)}),
+      ('pl:runtime', 'project_lead', 'agent', ${def({ targets: ['pl:*'], max_depth: 1 })}, ${'0'.repeat(64)}),
+      ('pl:other', 'project_lead', 'agent', ${def({ targets: ['pl:*'], max_depth: 1 })}, ${'0'.repeat(64)}),
       ('qreader', 'qreader', 'step', ${def()}, ${'0'.repeat(64)})`;
     const [ent] = await db.sql<{ id: string }[]>`INSERT INTO entities (kind, name) VALUES ('person', 'Alex') RETURNING id`;
     for (const [i, text] of ['Can the scheduler do weighted fair queuing?', 'Lunch on Friday', 'Re: scheduler strategy rewrite'].entries()) {
@@ -210,7 +210,7 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
   });
 
   describe('bounds (§6.3)', () => {
-    it('any role may consult (no capability set, D-256); an unknown or disallowed target is refused', async () => {
+    it('any role may consult any agent session (D-256, D-277); an unknown target or a step is refused', async () => {
       const q = await openSession(db.sql, deps, { agentId: 'qreader', domain: 'synthetic', originChannel: 'event', ttlSeconds: 60, budgetTokens: 1000 });
       expect(await consultRequest(db.sql, deps, { fromSessionId: q.id, toAgent: 'pl:runtime', request: ask('x') }))
         .toMatchObject({ ok: true });
@@ -243,10 +243,12 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
       if (!b.ok) throw new Error(b.reason);
       const [m] = await db.sql<{ depth: number; hop_path: string[] }[]>`SELECT depth, hop_path FROM agent_messages WHERE id = ${b.messageId}`;
       expect(m).toEqual({ depth: 2, hop_path: ['cos', 'pl:runtime', 'pl:other'] });
-      // Depth 3 is over the ceiling (2 outside missions).
-      await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('pl:third', 'project_lead', 'harness', '{}', ${'0'.repeat(64)})
-                   ON CONFLICT DO NOTHING`;
-      expect(await consultRequest(db.sql, deps, { fromSessionId: b.callee.sessionId, toAgent: 'pl:third', request: ask('deep') }))
+      // Depth 3 is the ceiling (ORGANIZATION §6.3, D-277): a third hop is allowed, a fourth refused.
+      await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('pl:third', 'project_lead', 'agent', '{}', ${'0'.repeat(64)}),
+                   ('pl:fourth', 'project_lead', 'agent', '{}', ${'0'.repeat(64)}) ON CONFLICT DO NOTHING`;
+      const c3 = await consultRequest(db.sql, deps, { fromSessionId: b.callee.sessionId, toAgent: 'pl:third', request: ask('deep') });
+      if (!c3.ok) throw new Error(c3.reason);
+      expect(await consultRequest(db.sql, deps, { fromSessionId: c3.callee.sessionId, toAgent: 'pl:fourth', request: ask('deeper') }))
         .toEqual({ ok: false, reason: 'depth' });
     });
 
@@ -256,8 +258,10 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
       const two = await consultRequest(db.sql, deps, { fromSessionId: s.id, toAgent: 'pl:other', request: ask('f2') });
       expect(one.ok && one.callee.budgetTokens).toBe(500);
       expect(two.ok && two.callee.budgetTokens).toBe(250); // the first child's reservation counts until it closes
-      expect(await consultRequest(db.sql, deps, { fromSessionId: s.id, toAgent: 'pl:runtime', request: ask('f3') }))
-        .toEqual({ ok: false, reason: 'fanout_session' });
+      const three = await consultRequest(db.sql, deps, { fromSessionId: s.id, toAgent: 'pl:runtime', request: ask('f3') });
+      expect(three.ok && three.callee.budgetTokens).toBe(125);
+      expect(await consultRequest(db.sql, deps, { fromSessionId: s.id, toAgent: 'pl:runtime', request: ask('f4') }))
+        .toEqual({ ok: false, reason: 'fanout_session' }); // three per turn (§6.3)
 
       const tiny = await cos(1);
       expect(await consultRequest(db.sql, deps, { fromSessionId: tiny.id, toAgent: 'pl:runtime', request: ask('broke') }))
@@ -269,12 +273,12 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
       const [kase] = await db.sql<{ id: string }[]>`
         INSERT INTO cases (domain, thread_key, ask_hash) VALUES ('synthetic', 'sim:runtime:9', ${sha256('ask')}) RETURNING id`;
       const caseId = kase?.id ?? null;
-      for (const i of [1, 2, 3]) {
+      for (const i of [1, 2, 3, 4, 5]) {
         const r = await consultRequest(db.sql, deps, { fromSessionId: (await cos()).id, toAgent: 'pl:runtime', caseId, request: ask(`case ${i}`) });
         expect(r.ok).toBe(true);
       }
-      expect(await consultRequest(db.sql, deps, { fromSessionId: (await cos()).id, toAgent: 'pl:runtime', caseId, request: ask('case 4') }))
-        .toEqual({ ok: false, reason: 'fanout_case' });
+      expect(await consultRequest(db.sql, deps, { fromSessionId: (await cos()).id, toAgent: 'pl:runtime', caseId, request: ask('case 6') }))
+        .toEqual({ ok: false, reason: 'fanout_case' }); // five open per case (§6.3)
     });
 
     it('action_submit queues an action at once; ask:true waits for the owner; idem dedups; errors queue nothing (D-258)', async () => {

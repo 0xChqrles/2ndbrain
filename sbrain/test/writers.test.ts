@@ -34,6 +34,11 @@ const OWNER: Readonly<Record<string, string | readonly string[]>> = {
   threads: 'orch/', messages: 'orch/', recaps: ['orch/', 'gate/'],
   // The daily brief (M3, issue #28): built, and its items decided, by orch.
   briefs: 'orch/', brief_items: 'orch/',
+  // Missions (§10.1, D-277): queued by the `mission_start` MCP tool. The agent session tools (gate/mcp.ts) write no
+  // orch table themselves: missions, their jobs, `notify_owner`'s notifications and `case_update`'s transitions are
+  // written by orch's hooks (orch/agenttools.ts), so the rows above keep their single writer (plan G10, updated on
+  // purpose with commit 15).
+  missions: 'orch/',
 };
 
 /** Which src/ directories may call the claim functions with which actor (D-21, D-67). */

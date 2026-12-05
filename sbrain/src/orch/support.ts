@@ -150,7 +150,8 @@ export interface StepRunSpec {
   agent: string;
   /** The agent the session is minted for (default: `agent`); a consult runs under the CoS session it is made for. */
   sessionAgent?: string;
-  runtime: 'step' | 'harness';
+  /** runs.runtime: a tool-less step, or an agent session (a consult's Lead, an owner turn; D-277). */
+  runtime: 'step' | 'agent';
   /** With `triggerRef`, identifies the activation: at most one successful run per (agent, kind, ref). */
   triggerKind: string;
   triggerRef: string;
@@ -159,6 +160,16 @@ export interface StepRunSpec {
   domain: string;
   budgetTokens: number;
   manifest: JsonObject;
+  /** The session's origin and shedding class (default `event`): an owner turn runs as `web`/`cli` with `owner`. */
+  originChannel?: 'telegram' | 'cli' | 'web' | 'event' | 'consult';
+  priority?: 'owner' | 'event';
+  /** The session's TTL (default 1 h). */
+  ttlSeconds?: number;
+  /**
+   * The crash point between the model's answer and the run's `ok` (default: the step's own, STEP_CRASH; none for an
+   * agent run that names none). Every point listed in core/crash.ts must be reached by the crash flow.
+   */
+  crashAt?: CrashPoint | null;
 }
 
 /**
@@ -166,7 +177,7 @@ export interface StepRunSpec {
  * costs no second call). A run left `running` by a dead attempt is marked failed first (the job lease means no other
  * worker runs this activation now). The session lives for this activation only.
  */
-export async function runStep<T extends JsonValue>(deps: OrchDeps, spec: StepRunSpec, fn: (auth: StepAuth) => Promise<unknown>,
+export async function runStep<T extends JsonValue>(deps: Pick<OrchDeps, 'sql' | 'gate'>, spec: StepRunSpec, fn: (auth: StepAuth) => Promise<unknown>,
   parse: (out: unknown) => T): Promise<T> {
   const { sql } = deps;
   const [done] = await sql<{ output: JsonValue }[]>`
@@ -186,7 +197,8 @@ export async function runStep<T extends JsonValue>(deps: OrchDeps, spec: StepRun
     ? await sql<{ status: string }[]>`SELECT status FROM agents WHERE id = ${spec.sessionAgent}` : [agent];
   if (agent.status !== 'active' || holder?.status !== 'active') throw new DeferJobError(`agent paused: ${spec.agent}`, 30_000);
   const session = await openSession(sql, deps.gate, { agentId: spec.sessionAgent ?? spec.agent, domain: spec.domain,
-    originChannel: 'event', caseId: spec.caseId, treeId: spec.treeId, ttlSeconds: 3600, budgetTokens: spec.budgetTokens });
+    originChannel: spec.originChannel ?? 'event', caseId: spec.caseId, treeId: spec.treeId, ttlSeconds: spec.ttlSeconds ?? 3600,
+    budgetTokens: spec.budgetTokens, ...(spec.priority ? { priority: spec.priority } : {}) });
   const [run] = await sql<{ id: string }[]>`
     INSERT INTO runs (session_id, agent_id, runtime, trigger_kind, trigger_ref, tree_id, prompt_bundle_sha,
                       context_manifest, status)
@@ -196,7 +208,7 @@ export async function runStep<T extends JsonValue>(deps: OrchDeps, spec: StepRun
   if (!run) throw new Error('run insert failed');
   try {
     const output = parse(await fn({ sessionId: session.id, sessionToken: session.token }));
-    const point = STEP_CRASH[spec.runtime === 'harness' ? 'consult' : spec.agent];
+    const point = spec.crashAt !== undefined ? spec.crashAt : spec.runtime === 'step' ? STEP_CRASH[spec.agent] : undefined;
     if (point) crashPoint(point); // restart: the run is abandoned and the step called again with the same input
     await sql`UPDATE runs SET status = 'ok', output = ${sql.json(output)}, ended_at = now() WHERE id = ${run.id}`;
     return output;
@@ -212,7 +224,7 @@ export async function runStep<T extends JsonValue>(deps: OrchDeps, spec: StepRun
 }
 
 const STEP_CRASH: Readonly<Record<string, CrashPoint>> = {
-  qreader: 'orch.step.qreader.after_model_call', consult: 'orch.step.consult.after_model_call',
+  qreader: 'orch.step.qreader.after_model_call',
   cos: 'orch.step.cos.after_model_call', writer: 'orch.step.writer.after_model_call',
 };
 

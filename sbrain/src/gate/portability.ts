@@ -59,7 +59,8 @@ function exportQueries(): Record<LineType, string> {
                 'origin_channel', s.origin_channel, 'created_at', s.created_at) AS j
               FROM (${sessions}) s ORDER BY s.id`,
     event: `SELECT to_jsonb(ev) - 'tsv' - 'raw_id' AS j FROM (${events}) ev ORDER BY ev.id`,
-    thread: `SELECT to_jsonb(t) AS j FROM (${threads}) t ORDER BY t.id`,
+    // engine_session_id names a transcript on this host (a cache, §5.5): never exported (D-277).
+    thread: `SELECT to_jsonb(t) - 'engine_session_id' AS j FROM (${threads}) t ORDER BY t.id`,
     message: `SELECT to_jsonb(m) - 'tsv' - 'run_id' AS j FROM (${messages}) m ORDER BY m.id`,
     claim: `SELECT to_jsonb(c) - 'tsv' AS j FROM (${claims}) c ORDER BY c.id`,
     claim_evidence: `SELECT to_jsonb(e) AS j FROM (${evidence}) e ORDER BY e.claim_id, to_jsonb(e)::text`,

@@ -21,6 +21,10 @@ export interface LeadPromptInput {
   branch?: string;
   /** The Lead's own branch, when this run works in a side worktree on `branch` (another session holds it, D-274). */
   leadBranch?: string;
+  /** An agent without a repository (Lead Pro, Lead Perso, the CoS): its working directory (core/agents.ts agentWorkdir). */
+  workdir?: string;
+  /** Who asks (the consult's sender agent); default the Chief of Staff. */
+  from?: string;
 }
 
 /** The owner's standing directives (L0), as the system prompt states them. Empty when there are none. */
@@ -31,7 +35,8 @@ export function directivesBlock(directives: readonly string[] | undefined): stri
 }
 
 /** Where the Lead works and what it can do: the same lines for a consult and an owner session. */
-function workspaceLines(i: Pick<LeadPromptInput, 'repoCommit' | 'branch' | 'leadBranch'>): string[] {
+function workspaceLines(i: Pick<LeadPromptInput, 'repoCommit' | 'branch' | 'leadBranch' | 'workdir'>): string[] {
+  if (i.workdir !== undefined && i.branch === undefined && i.repoCommit === undefined) return dirLines(i.workdir);
   const at = [i.branch ? `branch ${i.branch}` : null, i.repoCommit ? `commit ${i.repoCommit}` : null].filter((x) => x !== null).join(', ');
   const side = i.leadBranch !== undefined && i.branch !== undefined && i.leadBranch !== i.branch;
   return [
@@ -46,14 +51,35 @@ function workspaceLines(i: Pick<LeadPromptInput, 'repoCommit' | 'branch' | 'lead
   ];
 }
 
+/** An agent without a repository: its own directory, every tool. */
+function dirLines(workdir: string): string[] {
+  return [
+    `The current directory, ${workdir}, is your own working directory: it is writable and persists between your runs.`,
+    'You have every tool (shell, file edits, the web, subagents) and passwordless sudo.',
+  ];
+}
+
+/** sbrain's tools, named for agents whose charter predates them (the code-built part of L0). */
+const TOOL_LINES = [
+  "sbrain's tools are on its MCP server (mcp__sbrain__*): memory_search, memory_get and memory_propose; consult_request",
+  '(ask any agent; want "errand" hands work over); mission_start; notify_owner; action_submit (act in the world, at most',
+  'once); case_get and case_update. A tool that changes something (action_submit, mission_start, notify_owner) does it',
+  'once per call in this turn, even if this turn is run again: to do the same thing twice, pass a different idem.',
+];
+
 /** Appended to Claude Code's own system prompt (never replaces it: the tool instructions live there). */
-export function leadSystemAppend(i: Pick<LeadPromptInput, 'agentId' | 'charter' | 'repoCommit' | 'branch' | 'leadBranch' | 'directives'>): string {
+export function leadSystemAppend(i: Pick<LeadPromptInput, 'agentId' | 'charter' | 'repoCommit' | 'branch' | 'leadBranch' | 'directives'
+  | 'workdir' | 'from' | 'want'>): string {
+  const who = i.from === undefined || i.from === 'cos' ? 'the Chief of Staff' : i.from;
   return [
     i.charter.trim(),
     '',
     `## This run (${i.agentId})`,
     '',
-    'You are answering one consult from the Chief of Staff, who needs a grounded answer to reply to someone.',
+    i.want === 'errand'
+      ? `You are answering one consult from ${who}: an errand, a piece of work handed over to you. Do it (or start it,`
+        + ' for example as a mission), then report with consult_reply what you did and what is left.'
+      : `You are answering one consult from ${who}, who needs a grounded answer to reply to someone.`,
     ...workspaceLines(i),
     'Prefer concrete file and line references over general statements.',
     'When you have enough evidence, call the consult_reply tool exactly once with your structured answer:',
@@ -82,6 +108,29 @@ export function leadOwnerSystemAppend(i: { agentId: string; charter: string; rep
     '',
     'The owner is talking to you directly, in an interactive session.',
     ...workspaceLines(i),
+    "The owner's own decisions are captured from this conversation when it ends.",
+    ...directivesBlock(i.directives),
+  ];
+  const body = i.modeCard?.body.trim();
+  if (body) lines.push('', `Interaction mode: ${i.modeCard?.id}.`, body);
+  return lines.join('\n');
+}
+
+/**
+ * An owner conversation with an agent session that has no repository (the CoS, Lead Pro, Lead Perso; plan A7, D-277):
+ * appended to Claude Code's system prompt. The engine session is resumed from turn to turn (§5.5), so the earlier
+ * turns are in its context. A mode card body (§5.7), when the owner picked one, follows verbatim.
+ */
+export function agentSessionSystemAppend(i: { agentId: string; charter: string; workdir: string;
+  modeCard?: { id: string; body: string } | null; directives?: readonly string[] }): string {
+  const lines = [
+    i.charter.trim(),
+    '',
+    `## This session (${i.agentId})`,
+    '',
+    'The owner is talking to you directly. Each of their messages resumes this conversation.',
+    ...dirLines(i.workdir),
+    ...TOOL_LINES,
     "The owner's own decisions are captured from this conversation when it ends.",
     ...directivesBlock(i.directives),
   ];

@@ -177,7 +177,8 @@ export async function consultStage(deps: OrchDeps, caseId: string, revision: num
       why: 'The owner needs to know if this is feasible before replying.', want: 'feasibility', mode: 'quick',
       context_refs: c.source_event === null ? [] : [{ kind: 'event', id: c.source_event }] });
     const deadline = new Date(deps.now().getTime() + (deps.consultTimeoutMs ?? DEFAULT_CONSULT_TIMEOUT_MS));
-    const out = await runStep(deps, { agent: lead, sessionAgent: 'cos', runtime: 'harness', triggerKind: consultKind(revision),
+    const out = await runStep(deps, { agent: lead, sessionAgent: 'cos', runtime: 'agent', triggerKind: consultKind(revision),
+      crashAt: 'orch.step.consult.after_model_call',
       triggerRef: caseId, treeId: c.tree_id, caseId, domain: c.domain,
       budgetTokens: deps.budgets?.consult ?? DEFAULT_BUDGETS.consult, manifest: { case: caseId, want: 'feasibility' } },
     (auth) => deps.steps.consulter.consult({ caseId, treeId: c.tree_id, domain: c.domain, leadAgent: lead, projectId,

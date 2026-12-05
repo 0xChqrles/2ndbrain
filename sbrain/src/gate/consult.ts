@@ -2,7 +2,8 @@
 // `agent_messages` row written here, by the gate, which stamps tree, hop path, depth, deadline and the callee's
 // budget from session rows the agents cannot edit. Nothing here calls a model.
 //
-//   consultRequest (caller: orch on the CoS session's behalf, D-52)
+//   consultRequest (caller: orch on the CoS session's behalf for a case's forced consult, D-52; any agent session
+//                   through the MCP tool `consult_request`, D-277)
 //     → bounds (§6.3) → callee session minted (child budget) → `consult.request` row
 //   submitConsultReply (callee: the Lead, through the MCP tool `consult_reply`)
 //     → schema → `consult.reply` row → request `open → answered` (guarded, so a re-run is a no-op)
@@ -24,9 +25,9 @@ import { NotSentError, Registry, type ActionSpec } from './registry.js';
 // ─────────────────────────────── bounds (§6.3) ───────────────────────────────
 
 export interface ConsultBounds {
-  /** Global depth ceiling outside missions: event → CoS (0) → Lead (1) → other Lead (2). */
+  /** Global depth ceiling: event → CoS (0) → Lead (1) → other Lead (2) → a third (3) (ORGANIZATION §6.3). */
   maxDepth: number;
-  /** Consults one session may send ("per turn": a step or harness session is one turn in the MVP). */
+  /** Consults one session may send ("fan-out ≤ 3 per turn": a session is one turn). */
   perSession: number;
   /** Open consults per case. */
   openPerCase: number;
@@ -42,9 +43,9 @@ export interface ConsultBounds {
 }
 
 export const CONSULT_BOUNDS: Readonly<ConsultBounds> = {
-  maxDepth: 2,
-  perSession: 2,
-  openPerCase: 3,
+  maxDepth: 3,
+  perSession: 3,
+  openPerCase: 5,
   perTree: 12,
   childShare: 0.5,
   quickDeadlineMs: 5 * 60_000,
@@ -52,11 +53,6 @@ export const CONSULT_BOUNDS: Readonly<ConsultBounds> = {
   maxHoldMs: 90_000,
 };
 
-/**
- * Consult targets when the sender's definition names none (§4.2: consults go to Project Leads). The v2 definition
- * schema has no `consult` key, so every loaded agent gets this list until plan commit 15 drops it (D-276).
- */
-const DEFAULT_TARGETS: readonly string[] = ['pl:*'];
 export const SESSION_MARGIN_MS = 5 * 60_000; // the callee session outlives the deadline so a late reply can still land
 
 // ─────────────────────────────── the two internal actions ───────────────────────────────
@@ -165,16 +161,11 @@ export async function consultRequest(sql: Sql, deps: GateDeps, input: ConsultReq
       { now, halted: await isHalted(tx, deps), phase: 'propose', domain: sender.domain });
     if (ev.kind !== 'allow') return refuse(ev.reason, ev);
 
-    // Target: an active agent the sender's definition may consult, never itself.
-    const [callee] = await tx<{ status: string }[]>`SELECT status FROM agents WHERE id = ${input.toAgent}`;
+    // Target: any active agent that runs as an agent session (every agent may consult every agent, D-240, D-277); a
+    // step has no session to answer with (`target_not_allowed`). The self and cycle checks below are loop bounds.
+    const [callee] = await tx<{ status: string; runtime: string }[]>`SELECT status, runtime FROM agents WHERE id = ${input.toAgent}`;
     if (!callee || callee.status !== 'active') return refuse('unknown_or_inactive_target');
-    const [senderDef] = await tx<{ targets: string[] | null }[]>`
-      SELECT ARRAY(SELECT jsonb_array_elements_text(def->'consult'->'targets')) AS targets FROM agents
-      WHERE id = ${sender.agent_id} AND jsonb_typeof(def->'consult'->'targets') = 'array'`;
-    const targets = senderDef?.targets ?? DEFAULT_TARGETS;
-    if (!targets.some((t) => (t.endsWith('*') ? input.toAgent.startsWith(t.slice(0, -1)) : t === input.toAgent))) {
-      return refuse('target_not_allowed');
-    }
+    if (callee.runtime !== 'agent') return refuse('target_not_allowed');
 
     // Depth and cycles: the hop path is the chain of agents from the tree root down to the sender.
     const depth = sender.depth + 1;

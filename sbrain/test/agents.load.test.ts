@@ -118,8 +118,8 @@ describe.skipIf(!TEST_DB_URL)('loadAgents (live database)', () => {
     const rows = await db.sql<{ id: string; role: string; runtime: string; def: Record<string, unknown>; status: string }[]>`
       SELECT id, role, runtime, def, status FROM agents ORDER BY id`;
     expect(rows.map((r) => [r.id, r.role, r.runtime, r.status])).toEqual([
-      ['checker', 'step', 'step', 'active'], ['cos', 'cos', 'harness', 'active'], ['lead:perso', 'lead', 'harness', 'active'],
-      ['lead:pro', 'lead', 'harness', 'active'], ['qreader', 'step', 'step', 'active'], ['recap', 'step', 'step', 'active'],
+      ['checker', 'step', 'step', 'active'], ['cos', 'cos', 'agent', 'active'], ['lead:perso', 'lead', 'agent', 'active'],
+      ['lead:pro', 'lead', 'agent', 'active'], ['qreader', 'step', 'step', 'active'], ['recap', 'step', 'step', 'active'],
       ['writer', 'step', 'step', 'active']]);
     expect(rows.find((r) => r.id === 'lead:perso')?.def).toMatchObject({ file: 'system/agents/lead-perso.md', runtime: 'agent', scope: 'perso' });
 

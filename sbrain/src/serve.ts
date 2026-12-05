@@ -2,7 +2,8 @@
 //
 //   metering proxy  HTTP on SBRAIN_LLMPROXY_HOST:PORT (127.0.0.1:8790); the step runner's `claude` children and the
 //                   agent sessions (Claude Code on the host, D-273) meter through it; the Google route holds the Gemini key
-//   gate MCP        HTTP on SBRAIN_GATE_MCP_HOST:PORT (127.0.0.1:8791) /mcp; the Leads' consult_reply and memory tools
+//   gate MCP        HTTP on SBRAIN_GATE_MCP_HOST:PORT (127.0.0.1:8791) /mcp; every agent session's tools (consults,
+//                   memory, actions, missions, notify_owner, cases; D-277), with orch's hooks and the consult callee runner
 //   orch            the job worker with the real ports: steps = createStepPorts(routed claude-cli + gemini engine),
 //                   consulter = gate + Lead harness (src/serve/consulter.ts), notifier = the cockpit's deliver()
 //   cockpit         Telegram long polling and card delivery (optional: without a bot token, cards stay undelivered)
@@ -39,7 +40,8 @@ import type { EntryMain } from './core/entry.js';
 import { createLogger, type Logger } from './core/log.js';
 import { gateRegistry, type GateExecutors } from './gate/actions.js';
 import { recoverAtBoot, type GateDeps } from './gate/gateway.js';
-import { createMcpServer, MCP_PATH } from './gate/mcp.js';
+import { createMcpServer, MCP_PATH, type AgentTools } from './gate/mcp.js';
+import { agentTools } from './orch/agenttools.js';
 import { startHaltReconciler } from './halt/reconcile.js';
 import { startHaltWatcher } from './halt/watch.js';
 import type { LeadEngine, LeadResult } from './harness/lead.js';
@@ -58,7 +60,7 @@ import { createLeadConsulter } from './serve/consulter.js';
 import { createOwnerTurnPort } from './serve/ownerturn.js';
 import { startWeb, webOptionsFromEnv, type WebHandle, type WebOptions } from './cockpit/web/index.js';
 import { startMonitor } from './ops/alerts.js';
-import { loadInstanceConfig, systemDirPath } from './core/config.js';
+import { defaultKnowledgeDir, loadInstanceConfig, systemDirPath } from './core/config.js';
 
 export interface ServeOptions {
   sql: Sql;
@@ -67,6 +69,8 @@ export interface ServeOptions {
   haltSentinel: string;
   dataDir: string;
   mirrorsDir: string;
+  /** The knowledge repository (plan A6); default `<dataDir>/../knowledge`. */
+  knowledgeDir?: string;
   /** The step engine for Q-reader, CoS and Writer (live: routed claude-cli + gemini; CI: cassettes). */
   stepEngine: StepEngine;
   /** The Lead engine (live: claude-cli on the host; CI: fixture). */
@@ -235,7 +239,9 @@ export async function startServe(o: ServeOptions): Promise<Served> {
       ...(o.proxy.googleApiKey ? { google: { apiKey: o.proxy.googleApiKey } } : {}) });
     servers.push(proxy);
     const proxyPort = await listen(proxy, o.proxy.host, o.proxy.port);
-    const mcp = createMcpServer({ sql, gate, log });
+    // The agent session tools' hooks (consult callees, orch's missions, notifications and cases), filled below.
+    const tools: AgentTools = {};
+    const mcp = createMcpServer({ sql, gate, log, tools });
     servers.push(mcp);
     const mcpPort = await listen(mcp, o.mcp.host, o.mcp.port);
     const loopback = (h: string): string => (h === '0.0.0.0' || h === '::' ? '127.0.0.1' : h);
@@ -266,21 +272,24 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     // Every delivery is also pushed to the paired devices; without Telegram the push is the delivery (D-204).
     const notifier: Notifier = web ? web.wrap(live ? telegramNotifier : null) : telegramNotifier;
     const worktreesDir = join(o.dataDir, 'worktrees');
+    const knowledgeDir = o.knowledgeDir ?? defaultKnowledgeDir(o.dataDir);
     const ownerTurn = createOwnerTurnPort({ sql, engine: o.leadEngine, mcpUrl, mirrorsDir: o.mirrorsDir, worktreesDir,
-      systemDir, log,
+      knowledgeDir, dataDir: o.dataDir, systemDir, log,
       ...(web ? { replied: web.replied } : {}) });
     const steps = createStepPorts(o.stepEngine);
     const consulter = createLeadConsulter({ sql, gate, now: clock.now, engine: o.leadEngine, mcpUrl, mirrorsDir: o.mirrorsDir,
-      worktreesDir, systemDir, log, ...(o.onLeadResult ? { onLeadResult: o.onLeadResult } : {}) });
+      worktreesDir, knowledgeDir, dataDir: o.dataDir, systemDir, log, ...(o.onLeadResult ? { onLeadResult: o.onLeadResult } : {}) });
     // The owner's Telegram account reads the chat with the cockpit bot (and the cockpit group, if it is one): never
     // triage those, or sbrain would read its own notifications and the owner's turns to its agents (plan T8, D-262).
     const mutedConversations = o.telegram ? [
       ...(o.telegram.botId === undefined ? [] : [`telegram:${o.telegram.botId}`]),
       ...(o.telegram.ownerChatId !== o.telegram.ownerId ? [`telegram:${o.telegram.ownerChatId}`] : []),
     ] : [];
-    const orch = startOrch({ sql, gate, now: clock.now, log, github: null, mutedConversations,
+    const orchDeps: StartOrchOptions = { sql, gate, now: clock.now, log, github: null, mutedConversations,
       steps: { qreader: steps.qreader, cos: steps.cos, writer: steps.writer, recap: steps.recap, consulter, notifier, ownerTurn },
-      ...(o.env === 'dev' ? { simClock: clock } : {}), ...o.orch });
+      ...(o.env === 'dev' ? { simClock: clock } : {}), ...o.orch };
+    Object.assign(tools, agentTools(orchDeps), { runConsult: (c) => consulter.runCallee(c) } satisfies AgentTools);
+    const orch = startOrch(orchDeps);
     // The four alerts and the daily audit verification (M4, src/ops/alerts.ts); the entrypoint turns it on.
     const monitor = o.monitorMs === undefined || o.monitorMs === null ? null
       : startMonitor({ sql, log, deps: { sql, now: clock.now, notifier, timeZone: gate.timeZone, log }, everyMs: o.monitorMs });
@@ -385,7 +394,7 @@ export const main: EntryMain = async (argv) => {
   const lockLost = new AbortController();
   try {
     served = await startServe({
-      sql, env: cfg.env, log, haltSentinel, dataDir: cfg.dataDir, mirrorsDir: cfg.mirrorsDir, stepEngine,
+      sql, env: cfg.env, log, haltSentinel, dataDir: cfg.dataDir, mirrorsDir: cfg.mirrorsDir, knowledgeDir: cfg.knowledgeDir, stepEngine,
       leadEngine: { kind: 'claude-cli', proxyUrl, oauthToken, claudeBin: env['SBRAIN_CLAUDE_BIN'] ?? 'claude' },
       proxy: { ...addr.proxy, googleApiKey: await geminiKey(env), shed },
       mcp: addr.mcp,

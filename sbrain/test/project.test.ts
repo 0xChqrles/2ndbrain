@@ -127,7 +127,7 @@ describe.skipIf(!TEST_DB_URL)('sbrain project (live database)', () => {
     const def = leadDefinition({ name: '2ndbrain', domain: 'personal', template: { file: LEAD_TEMPLATE_FILE, sha: sha256(template).toString('hex') } });
     const [agent] = await db.sql<{ role: string; runtime: string; def: unknown; def_sha: string; status: string }[]>`
       SELECT role, runtime, def, def_sha, status FROM agents WHERE id = 'pl:2ndbrain'`;
-    expect(agent).toEqual({ role: 'lead', runtime: 'harness', def, def_sha: sha256(canonicalJson(def)).toString('hex'), status: 'active' });
+    expect(agent).toEqual({ role: 'lead', runtime: 'agent', def, def_sha: sha256(canonicalJson(def)).toString('hex'), status: 'active' });
     expect(def).toMatchObject({ file: 'system/agents/pl-template.md', project: '2ndbrain', domain: 'personal' });
     expect(lines.at(-1)).toMatch(/^project 2ndbrain created .*; lead pl:2ndbrain; mirror cloned at /);
 
@@ -181,7 +181,8 @@ describe.skipIf(!TEST_DB_URL)('sbrain project (live database)', () => {
       const seen: { files: boolean; commit: string; cwd: string }[] = [];
       const leadErrors: string[] = [];
       const consulter = createLeadConsulter({ sql: db.sql, gate: deps, now: () => new Date(), mcpUrl, mirrorsDir: mirrors,
-        worktreesDir: join(scratch, 'worktrees'), onLeadResult: (_c, r) => leadErrors.push(r.error ?? ''),
+        worktreesDir: join(scratch, 'worktrees'), knowledgeDir: join(scratch, 'knowledge'), dataDir: join(scratch, 'data'),
+        onLeadResult: (_c, r) => leadErrors.push(r.error ?? ''),
         engine: { kind: 'fixture', reply: ({ cwd }: { cwd: string }) => {
           seen.push({ files: existsSync(join(cwd, 'ONLY-UPSTREAM.md')), commit: gitIn(cwd, 'rev-parse', 'HEAD'), cwd });
           return { answer: 'It is there.', verdict: 'feasible', confidence: 0.9, est_effort: 'hours', risks: [], citations: [{ kind: 'doc', id: 'README.md' }] };

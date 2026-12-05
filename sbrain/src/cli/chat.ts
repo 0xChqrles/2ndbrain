@@ -1,5 +1,6 @@
-// `sbrain chat pl:<project> [--mode <m>]` (M2 S-chat; ARCHITECTURE.md §5.5–5.7, D-12, D-13): a line-based
-// conversation with a Project Lead in the terminal. Our tables are canonical: every turn is a `messages` row as it
+// `sbrain chat <pl:<project> | cos | lead:pro | lead:perso> [--mode <m>]` (M2 S-chat; ARCHITECTURE.md §5.5–5.7, D-12,
+// D-13, D-277): a line-based conversation with a Project Lead, or with an agent without a repository (its engine
+// session resumed from turn to turn), in the terminal. Our tables are canonical: every turn is a `messages` row as it
 // happens, so owner turns are exactly what the owner typed (§5.6). The MVP runs a fresh Lead activation per turn,
 // seeded with the conversation so far (§5.5), the mode card and the L0 directives; a reply that breaks the mode
 // card's machine parts is redone once (§5.7). On `/done` or end of input the thread closes and serve makes the recap
@@ -125,7 +126,7 @@ export function chatPrompt(i: Pick<ChatTurnInput, 'history' | 'message' | 'redo'
 
 // ─────────────────────────────── the live command ───────────────────────────────
 
-export const CHAT_USAGE = 'usage: sbrain chat pl:<project> [--mode <quick|discuss|explore|review|brainstorm|socratic|decide|plan>] [--thorough]';
+export const CHAT_USAGE = 'usage: sbrain chat <pl:<project> | cos | lead:pro | lead:perso> [--mode <quick|discuss|explore|review|brainstorm|socratic|decide|plan>] [--thorough]';
 
 /** Per turn: a quick turn answers in a few tool calls; a thorough one may read more [ASSUMPTION]. */
 const TURN_TIMEOUT_MS = 5 * 60_000;
@@ -135,13 +136,15 @@ const CHAT_BUDGET_TOKENS = 3_000_000;
 /** `sbrain chat …` from the command line (needs `sbrain serve`: its metering proxy, gate MCP endpoint and orch). */
 export async function runChatCommand(argv: readonly string[], log: import('../core/log.js').Logger): Promise<number> {
   const m = /^pl:([a-z0-9][a-z0-9_-]{0,31})$/.exec(argv[0] ?? '');
+  // An agent without a repository (the CoS, Lead Pro, Lead Perso; D-277): its working directory, its engine session resumed.
+  const plainAgent = m === null && /^[a-z][a-z0-9_.:-]{0,63}$/.test(argv[0] ?? '') && !(argv[0] ?? '').startsWith('pl:') ? argv[0] ?? null : null;
   const modeAt = argv.indexOf('--mode');
   const mode = modeAt >= 0 ? argv[modeAt + 1] : undefined;
-  if (!m?.[1] || (modeAt >= 0 && (!mode || !isMode(mode)))) {
+  if ((!m?.[1] && plainAgent === null) || (modeAt >= 0 && (!mode || !isMode(mode)))) {
     process.stderr.write(`${CHAT_USAGE}\n`);
     return 64;
   }
-  const projectName = m[1];
+  const projectName = m?.[1] ?? null;
   const { loadInstanceConfig, readCredential, serviceAddresses, systemDirPath } = await import('../core/config.js');
   const { createPool } = await import('../core/db.js');
   const { createInterface } = await import('node:readline');
@@ -152,11 +155,14 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
   const { closeSession, isHalted, openSession } = await import('../gate/gateway.js');
   const { haltSentinelPath } = await import('../halt/sentinel.js');
   const { startHaltWatcher } = await import('../halt/watch.js');
-  const { leadOwnerSystemAppend } = await import('../harness/prompt.js');
-  const { sessionCharter } = await import('../core/agents.js');
+  const { agentSessionSystemAppend, leadOwnerSystemAppend } = await import('../harness/prompt.js');
+  const { agentWorkdir, sessionCharter } = await import('../core/agents.js');
   const { fetchMirror, leadWorkspace, leaseLeadWorktree, mirrorDir } = await import('../harness/repo.js');
   const { runLeadTurn } = await import('../harness/turn.js');
+  const { runAgentTurn } = await import('../harness/session.js');
   const { listProjects } = await import('../orch/projects.js');
+  const { ownerConversationDomain } = await import('../orch/ownerturn.js');
+  const { mkdirSync } = await import('node:fs');
   const env = process.env;
   const cfg = loadInstanceConfig(env);
   let oauthToken: string | null = await readCredential('claude-oauth-token', cfg, env).catch(() => null);
@@ -177,9 +183,15 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
   const rl = createInterface({ input: process.stdin, output: process.stdout, terminal: Boolean(process.stdin.isTTY) });
   const lines = rl[Symbol.asyncIterator]();
   try {
-    const [project] = await listProjects(sql, projectName);
-    if (!project?.repo) {
+    const [project] = projectName === null ? [] : await listProjects(sql, projectName);
+    if (projectName !== null && !project?.repo) {
       process.stderr.write(`no project ${projectName} with a repo (sbrain project add, or sim seed for the synthetic world)\n`);
+      return 1;
+    }
+    const [plainRow] = plainAgent === null ? [] : await sql<{ status: string; runtime: string; workdir: string | null }[]>`
+      SELECT status, runtime, def->>'workdir' AS workdir FROM agents WHERE id = ${plainAgent}`;
+    if (plainAgent !== null && (plainRow?.status !== 'active' || plainRow.runtime !== 'agent')) {
+      process.stderr.write(`no active agent ${plainAgent} with a session (system/agents/*.md, loaded by sbrain serve)\n`);
       return 1;
     }
     const gate = { registry: gateRegistry(), timeZone: 'UTC', haltSentinel: haltSentinelPath(env) };
@@ -187,13 +199,20 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
       process.stderr.write('sbrain is halted (sbrain resume --confirm)\n');
       return 1;
     }
-    const agentId = `pl:${projectName}`;
+    const agentId = plainAgent ?? `pl:${projectName}`;
     const charter = sessionCharter(agentId, systemDirPath(cfg));
-    const mirror = mirrorDir(cfg.mirrorsDir, project.repo);
-    const f = await fetchMirror(mirror, { timeoutMs: 15_000 });
-    if (f.status === 'failed') log.warn('mirror fetch failed; using the mirror as it is', { project: project.id });
-    const workspace = leadWorkspace(join(cfg.dataDir, 'worktrees'), agentId);
-    const session = await openSession(sql, gate, { agentId, domain: project.domain, originChannel: 'cli', priority: 'owner',
+    const mirror = project?.repo ? mirrorDir(cfg.mirrorsDir, project.repo) : null;
+    if (mirror !== null) {
+      const f = await fetchMirror(mirror, { timeoutMs: 15_000 });
+      if (f.status === 'failed') log.warn('mirror fetch failed; using the mirror as it is', { project: project?.id ?? null });
+    }
+    const workspace = mirror === null ? null : leadWorkspace(join(cfg.dataDir, 'worktrees'), agentId);
+    const plainDir = plainAgent === null ? null : agentWorkdir(plainAgent, plainRow?.workdir, cfg);
+    if (plainDir !== null) mkdirSync(plainDir, { recursive: true });
+    const domain = project?.domain ?? await ownerConversationDomain(sql);
+    // The agent's engine session, resumed turn after turn (§5.5): only the new message is sent.
+    let engineSessionId: string | null = null;
+    const session = await openSession(sql, gate, { agentId, domain, originChannel: 'cli', priority: 'owner',
       ttlSeconds: CHAT_TTL_SECONDS, budgetTokens: CHAT_BUDGET_TOKENS });
     const engine = { kind: 'claude-cli' as const, proxyUrl: addr.proxyUrl, oauthToken, claudeBin: env['SBRAIN_CLAUDE_BIN'] ?? 'claude' };
     // A halt kills the running turn's whole process tree within the watcher's poll, and any turn started while halted.
@@ -223,7 +242,7 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
       rl.close();
     });
     try {
-      const r = await runChatLoop({ sql, agentId, domain: project.domain, projectId: project.id, systemDir: systemDirPath(cfg),
+      const r = await runChatLoop({ sql, agentId, domain, projectId: project?.id ?? null, systemDir: systemDirPath(cfg),
         ...(mode ? { mode } : {}),
         io: {
           async read() {
@@ -236,6 +255,19 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
         turn: async (i) => {
           if (watcher.halted()) throw new Error('sbrain is halted (sbrain resume --confirm)');
           if (stop.closing) throw new Error('sbrain chat is stopping');
+          // Design conversations (`plan`, `decide`) think on the thorough model, like --thorough (D-237).
+          const turnMode = argv.includes('--thorough') || i.mode.id === 'plan' || i.mode.id === 'decide' ? 'thorough' : 'quick';
+          if (plainDir !== null || mirror === null || workspace === null) {
+            const cwd = plainDir ?? '.';
+            const t = await runAgentTurn(engine, { sessionToken: session.token, mcpUrl: addr.mcpUrl, cwd, mode: turnMode,
+              timeoutMs: TURN_TIMEOUT_MS, engineSessionId,
+              systemAppend: agentSessionSystemAppend({ agentId, charter, workdir: cwd, modeCard: { id: i.mode.id, body: i.mode.prompt },
+                directives: i.directives }),
+              prompts: { resume: chatPrompt({ history: [], message: i.message, redo: i.redo }), fresh: chatPrompt(i) } });
+            if (!t.ok) throw new Error(`${t.reason}: ${t.detail}`);
+            engineSessionId = t.engineSessionId;
+            return { text: t.text };
+          }
           // The Lead's worktree is held for the turn only, so serve's consults and turns can use it between turns (D-274).
           const repo = await leaseLeadWorktree({ base: mirror, ...workspace, log });
           if (stop.closing || watcher.halted()) {
@@ -243,8 +275,7 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
             throw new Error(stop.closing ? 'sbrain chat is stopping' : 'sbrain is halted (sbrain resume --confirm)');
           }
           const t = await runLeadTurn(engine, { sessionToken: session.token, mcpUrl: addr.mcpUrl, cwd: repo.dir,
-            // Design conversations (`plan`, `decide`) think on the thorough model, like --thorough (D-237).
-            mode: argv.includes('--thorough') || i.mode.id === 'plan' || i.mode.id === 'decide' ? 'thorough' : 'quick',
+            mode: turnMode,
             timeoutMs: TURN_TIMEOUT_MS,
             systemAppend: leadOwnerSystemAppend({ agentId, charter, repoCommit: repo.commit, branch: repo.branch, leadBranch: repo.leadBranch,
               modeCard: { id: i.mode.id, body: i.mode.prompt }, directives: i.directives }),

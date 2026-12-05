@@ -118,6 +118,35 @@ describe.skipIf(!TEST_DB_URL)('migrate (live database)', () => {
     }
   });
 
+  it('0017 (agents v2, D-277): agent sessions\' runtime becomes `agent`, the legacy names are refused afterwards', async () => {
+    const old = await freshDb({ migrate: false });
+    const dir = mkdtempSync(join(tmpdir(), 'sbrain-migrations-0016-'));
+    try {
+      for (const f of all.filter((f) => f < '0017')) cpSync(join(MIGRATIONS_DIR, f), join(dir, f));
+      await migrate(old.sql, dir);
+      const sql = old.sql;
+      await sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('cos', 'cos', 'harness', '{}', ${'0'.repeat(64)}),
+                ('qreader', 'step', 'step', '{}', ${'0'.repeat(64)}), ('pl:x', 'lead', 'harness', '{}', ${'0'.repeat(64)})`;
+      await sql`INSERT INTO threads (agent_id, surface, domain) VALUES ('cos', 'app', 'synthetic')`;
+
+      expect(await migrate(sql)).toEqual(all.filter((f) => f >= '0017'));
+      expect(await sql`SELECT id, runtime FROM agents ORDER BY id`).toEqual([
+        { id: 'cos', runtime: 'agent' }, { id: 'pl:x', runtime: 'agent' }, { id: 'qreader', runtime: 'step' }]);
+      await expect(sql`UPDATE agents SET runtime = 'harness' WHERE id = 'cos'`).rejects.toMatchObject({ code: '23514' });
+      expect(await sql`SELECT engine_session_id FROM threads`).toEqual([{ engine_session_id: null }]);
+      await sql`INSERT INTO threads (agent_id, surface, domain) VALUES ('cos', 'telegram', 'synthetic')`;
+      const [m] = await sql<{ id: string }[]>`
+        INSERT INTO missions (owner_agent, created_by_agent, brief, idem_key) VALUES ('cos', 'cos', '{"v":1}', 'k') RETURNING id`;
+      await expect(sql`INSERT INTO missions (owner_agent, created_by_agent, brief, idem_key) VALUES ('cos', 'cos', '{}', 'k')`)
+        .rejects.toMatchObject({ code: '23505' });
+      expect(m?.id).toBeDefined();
+      await sql`INSERT INTO notifications (kind, tier, delivery, dedup_key) VALUES ('agent', 'decide', 'now', 'x')`;
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      await old.drop();
+    }
+  });
+
   it('refuses an applied migration whose text changed', async () => {
     cpSync(MIGRATIONS_DIR, tmp, { recursive: true });
     appendFileSync(join(tmp, '0001_extensions.sql'), '\n-- edited\n');

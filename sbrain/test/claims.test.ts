@@ -27,8 +27,8 @@ describe.skipIf(!TEST_DB_URL)('claims (live database)', () => {
   beforeAll(async () => {
     db = await freshDb();
     await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES
-      ('cos', 'cos', 'step', '{}', ${'0'.repeat(64)}), ('pl:runtime', 'project_lead', 'harness', '{}', ${'0'.repeat(64)}),
-      ('pl:other', 'project_lead', 'harness', '{}', ${'0'.repeat(64)})`;
+      ('cos', 'cos', 'step', '{}', ${'0'.repeat(64)}), ('pl:runtime', 'project_lead', 'agent', '{}', ${'0'.repeat(64)}),
+      ('pl:other', 'project_lead', 'agent', '{}', ${'0'.repeat(64)})`;
     await db.sql`INSERT INTO entities (kind, name) VALUES ('project', 'runtime')`;
   });
   afterAll(async () => {

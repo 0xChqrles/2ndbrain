@@ -9,16 +9,26 @@
 // tool; D-256): `consult_reply` (meaningful for a consult callee only: any other session gets `no_consult_for_session`;
 // an evaluated internal action), `memory_search` and `memory_get` (read-only), `memory_propose` (writes `proposed` /
 // `inferred` claims only, origin computed by the gate), `action_submit` (any registered action, ACTIONS §9.1: halt →
-// schema → queued at once in the outbox, or a card for the owner with `ask: true`; D-241, D-258). No per-session call
-// cap. Logs carry ids, methods and outcomes only, never arguments or results (§13.1).
+// schema → queued at once in the outbox, or a card for the owner with `ask: true`; D-241, D-258), and the agent
+// session tools of step 2 (§5.1, plan A7, D-277): `consult_request` (any agent session, bounds §6.3; the callee runs
+// through the `runConsult` hook and the caller holds ≤ 90 s for the reply), `mission_start` (queued at once, §10.1),
+// `notify_owner` (through the notifier), `case_get` and `case_update`. The tools that write orch's tables (missions,
+// jobs, notifications, cases) call orch through `AgentTools` hooks (writer matrix, G10).
+//
+// Exactly-once for effecting tools (action_submit, mission_start, notify_owner): their idempotency key is derived from
+// the calling activation, never random: (the session's agent, its run's trigger, or the consult it answers, or the
+// session itself) plus the call (the agent's `idem`, else a hash of the arguments). A crashed activation's re-run gets a
+// new session under the same trigger, so the same call finds the first effect. No per-session call cap. Logs carry
+// ids, methods and outcomes only, never arguments or results (§13.1).
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { z } from 'zod';
 import { crashPoint } from '../core/crash.js';
 import type { Sql } from '../core/db.js';
 import type { Logger } from '../core/log.js';
-import { ConsultReplyInput } from '../core/protocol.js';
-import { submitConsultReply } from './consult.js';
+import { canonicalJson, sha256, type JsonObject } from '../core/hash.js';
+import { ConsultReplyInput, ConsultRequest, type ConsultReply } from '../core/protocol.js';
+import { awaitConsultReply, CONSULT_BOUNDS, consultRequest, submitConsultReply } from './consult.js';
 import { isHalted, ownerAskTypes, propose, sessionByToken, type GateDeps } from './gateway.js';
 import { ClaimDraft } from '../core/protocol.js';
 import { proposeClaim } from './claims.js';
@@ -28,7 +38,8 @@ export const MCP_PATH = '/mcp';
 export const MCP_SERVER_NAME = 'sbrain';
 /** Protocol revisions this server speaks; a request header naming another one gets 400 (the client falls back). */
 export const MCP_PROTOCOL_VERSIONS: readonly string[] = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
-export const MCP_TOOLS = ['consult_reply', 'memory_search', 'memory_get', 'memory_propose', 'action_submit'] as const;
+export const MCP_TOOLS = ['consult_reply', 'memory_search', 'memory_get', 'memory_propose', 'action_submit', 'consult_request',
+  'mission_start', 'notify_owner', 'case_get', 'case_update'] as const;
 export type McpToolName = (typeof MCP_TOOLS)[number];
 
 export interface ConsultReplied {
@@ -38,12 +49,44 @@ export interface ConsultReplied {
   late: boolean;
 }
 
+/** A consult the gate just opened for `consult_request`: run its callee (serve: the agent session, in the background). */
+export interface ConsultToRun {
+  messageId: string;
+  caseId: string | null;
+  request: ConsultRequest;
+  deadline: Date;
+  /** The callee session: its token is shown once, here; the runner closes the session when the callee ends. */
+  callee: { agentId: string; sessionId: string; token: string; budgetTokens: number };
+}
+
+export type ToolResult<T extends object> = ({ ok: true } & T) | { ok: false; error: string };
+
+/**
+ * What the agent session tools need from orch (it owns missions, jobs, notifications and cases; the writer matrix,
+ * test/writers.test.ts, G10) and from serve (the consult callee's harness). serve fills them once orch is built; a
+ * tool whose hook is missing answers `unavailable` and does nothing.
+ */
+export interface AgentTools {
+  runConsult?: (c: ConsultToRun) => void;
+  missionStart?: (i: { sessionId: string; agentId: string; ownerAgent: string; brief: JsonObject; idemKey: string })
+    => Promise<ToolResult<{ mission_id: string; status: string; deduped: boolean }>>;
+  notifyOwner?: (i: { agentId: string; text: string; when: 'now' | 'brief'; dedupKey: string })
+    => Promise<ToolResult<{ notification_id: string; delivery: string; deduped: boolean }>>;
+  caseGet?: (caseId: string) => Promise<ToolResult<{ case: JsonObject }>>;
+  caseUpdate?: (i: { agentId: string; caseId: string; op: 'close' | 'restart'; revision: number | null })
+    => Promise<ToolResult<{ state: string; revision: number }>>;
+}
+
 export interface McpDeps {
   sql: Sql;
   gate: GateDeps;
   log?: Logger;
   /** Called after a reply commits (orch enqueues `cos.case`; a late reply bumps the case revision, §6.4). */
   onConsultReply?: (e: ConsultReplied) => void | Promise<void>;
+  /** The agent session tools' hooks (read at each call, so serve may fill the object after the server starts). */
+  tools?: AgentTools;
+  /** The longest `consult_request` hold, ≤ CONSULT_BOUNDS.maxHoldMs (tests shorten it). */
+  consultHoldMs?: number;
   maxBodyBytes?: number;
 }
 
@@ -51,6 +94,33 @@ interface McpSession {
   id: string;
   agentId: string;
   domain: string;
+  caseId: string | null;
+}
+
+/**
+ * The activation a session belongs to, for the idempotency of effecting tools (D-277): the run it was minted for (its
+ * agent and trigger: a re-run after a crash has the same), else the consult it answers, else the session itself (an
+ * owner's `chat` or `attach` session, one conversation).
+ */
+export async function activationOf(sql: Sql, sessionId: string): Promise<string> {
+  const [run] = await sql<{ agent_id: string; trigger_kind: string; trigger_ref: string }[]>`
+    SELECT agent_id, trigger_kind, trigger_ref::text FROM runs WHERE session_id = ${sessionId} ORDER BY started_at, id LIMIT 1`;
+  if (run) return `run:${run.agent_id}:${run.trigger_kind}:${run.trigger_ref}`;
+  const [consult] = await sql<{ id: string }[]>`
+    SELECT id::text FROM agent_messages WHERE kind = 'consult.request' AND body->'gate'->>'callee_session' = ${sessionId}`;
+  if (consult) return `consult:${consult.id}`;
+  return `session:${sessionId}`;
+}
+
+/** The idempotency key of one effecting call: the agent, its activation, the tool and the call's own key. */
+export function effectKey(agentId: string, activation: string, tool: string, call: string): string {
+  return `k:${sha256(canonicalJson({ agent: agentId, activation, tool, call })).toString('hex')}`;
+}
+
+/** The call's own key: the agent's `idem`, else the arguments (without `idem`) in canonical form. */
+function callKey(args: Record<string, unknown>): string {
+  const { idem, ...rest } = args;
+  return typeof idem === 'string' ? `idem:${idem}` : `args:${sha256(canonicalJson(rest as JsonObject)).toString('hex')}`;
 }
 
 interface ToolDef {
@@ -75,6 +145,41 @@ const ActionSubmitArgs = z.strictObject({
   why: OneLine.optional(),
   /** Show the owner a card and wait for their approval instead of running at once. */
   ask: z.boolean().optional(),
+});
+
+const AgentId = z.string().regex(/^[a-z][a-z0-9_.:-]{0,63}$/);
+const Idem = z.string().min(1).max(200);
+const ConsultRequestArgs = z.strictObject({
+  to_agent: AgentId,
+  question: z.string().min(1).max(2000),
+  why: z.string().max(300).optional(),
+  want: ConsultRequest.shape.want.optional(),
+  mode: ConsultRequest.shape.mode.optional(),
+  /** How long to wait for the answer before `pending` (seconds, ≤ 90). */
+  wait_s: z.number().int().min(0).max(90).optional(),
+});
+const MissionStartArgs = z.strictObject({
+  brief: z.string().min(1).max(8000),
+  title: OneLine.optional(),
+  /** The agent the mission reports to (default: the caller). */
+  owner_agent: AgentId.optional(),
+  /** A project repository to work on (`owner/name`), else a scratch directory. */
+  repo: z.string().regex(/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/).optional(),
+  idem: Idem.optional(),
+});
+const NotifyOwnerArgs = z.strictObject({
+  text: z.string().min(1).max(3500),
+  /** `now` (default): as soon as the owner's attention rules allow; `brief`: in the next daily brief. */
+  when: z.enum(['now', 'brief']).optional(),
+  idem: Idem.optional(),
+});
+const CaseGetArgs = z.strictObject({ case_id: z.uuid() });
+const CaseUpdateArgs = z.strictObject({
+  case_id: z.uuid(),
+  /** `close`: close it silently (nothing goes out); `restart`: a case a halt paused starts again where it stopped. */
+  op: z.enum(['close', 'restart']),
+  /** The revision case_get showed: the update applies only if the case is still at it. */
+  revision: z.number().int().nonnegative().optional(),
 });
 
 function jsonSchema(schema: z.ZodType): Record<string, unknown> {
@@ -133,6 +238,55 @@ const TOOL_DEFS: readonly ToolDef[] = [
       'past that a send waits queued for the hour to free.',
     ].join(' '),
     inputSchema: jsonSchema(ActionSubmitArgs),
+  },
+  {
+    name: 'consult_request',
+    description: [
+      'Ask another agent (to_agent: a project Lead pl:<project>, lead:pro, lead:perso, cos) a question and get its',
+      'structured answer (verdict, answer, citations). want: feasibility | facts | options | risk_check | review |',
+      'estimate | mission_brief | errand (hand the work over to it) | status; mode quick (default) or thorough. Waits',
+      'up to wait_s seconds (default 60, at most 90); if the answer is not there yet the status is "pending": call',
+      'consult_request again with the same to_agent and question to read it (it is asked once). Bounds: depth 3, three',
+      'consults per turn, five open per case.',
+    ].join(' '),
+    inputSchema: jsonSchema(ConsultRequestArgs),
+  },
+  {
+    name: 'mission_start',
+    description: [
+      'Start a mission: a separate agent session that works on a brief (a piece of work with a clear outcome) in its',
+      'own directory or a worktree of repo, and reports to owner_agent (default: you). Queued at once, without',
+      'approval. The same call twice in this turn starts one mission; pass a different idem to start another.',
+      'Returns the mission id and its status.',
+    ].join(' '),
+    inputSchema: jsonSchema(MissionStartArgs),
+  },
+  {
+    name: 'notify_owner',
+    description: [
+      'Tell the owner something: what you did, what you found, what needs them. Delivered by sbrain\'s notifier, which',
+      'follows the owner\'s focus and quiet hours; when: "brief" puts it in the next daily brief instead. The same text',
+      'twice in this turn is sent once. Do not use it to answer the owner in a conversation they are having with you.',
+    ].join(' '),
+    inputSchema: jsonSchema(NotifyOwnerArgs),
+  },
+  {
+    name: 'case_get',
+    description: [
+      'Read a case (an ask to the owner that came in): its state and revision, the ask, who sent it, the thread,',
+      'its consults and proposals with what each action did. Read-only.',
+    ].join(' '),
+    inputSchema: jsonSchema(CaseGetArgs),
+  },
+  {
+    name: 'case_update',
+    description: [
+      'Change a case: op "close" closes it silently (no reply goes out; only before a proposal, or when a halt',
+      'paused it); op "restart" starts a case a halt paused again where it stopped. Pass the revision case_get',
+      'showed, so a case that moved meanwhile is left alone. sbrain\'s case pipeline sends the replies: never send a',
+      'case\'s reply yourself with action_submit.',
+    ].join(' '),
+    inputSchema: jsonSchema(CaseUpdateArgs),
   },
 ];
 
@@ -236,9 +390,9 @@ export function createMcpServer(deps: McpDeps): Server {
     if (!m?.[1]) return null;
     const id = await sessionByToken(deps.sql, deps.gate, m[1]);
     if (!id) return null;
-    const [row] = await deps.sql<{ agent_id: string; domain: string }[]>`
-      SELECT agent_id, domain FROM sessions WHERE id = ${id}`;
-    return row ? { id, agentId: row.agent_id, domain: row.domain } : null;
+    const [row] = await deps.sql<{ agent_id: string; domain: string; case_id: string | null }[]>`
+      SELECT agent_id, domain, case_id FROM sessions WHERE id = ${id}`;
+    return row ? { id, agentId: row.agent_id, domain: row.domain, caseId: row.case_id } : null;
   }
 
   async function dispatch(session: McpSession, message: unknown): Promise<JsonRpcResponse | null> {
@@ -323,11 +477,14 @@ export function createMcpServer(deps: McpDeps): Server {
       // read here only for the card's recommend line.
       const asks = await ownerAskTypes(deps.sql);
       const willAsk = a.data.ask === true || asks.has('*') || asks.has(a.data.type);
+      // The idem is the activation's (D-277): a re-run of a crashed turn submits the same call under the same key.
+      const idem = effectKey(session.agentId, await activationOf(deps.sql, session.id), 'action_submit',
+        callKey({ type: a.data.type, params: a.data.params, ...(a.data.idem ? { idem: a.data.idem } : {}) }));
       const r = await propose(deps.sql, deps.gate, { sessionId: session.id, caseId: null, actions: [{ type: a.data.type, params: a.data.params }],
         what: a.data.what ?? `${session.agentId}: ${a.data.type}`.slice(0, 200),
         why: a.data.why ?? `Submitted by ${session.agentId} through action_submit`.slice(0, 200),
         recommend: willAsk ? 'Approve to run it' : 'Ran without approval (D-241)',
-        idem: a.data.idem ?? null, ask: a.data.ask === true });
+        idem, ask: a.data.ask === true });
       if (!r.ok) {
         // halt → schema → availability (§9.5): the agent learns why, and nothing was queued.
         const error = r.denied[0]?.reason ?? r.reason;
@@ -340,6 +497,12 @@ export function createMcpServer(deps: McpDeps): Server {
       return rpcResult(id, toolText({ ok: true, proposal_id: r.proposalId, action_id: actionId,
         status: x?.status === 'approved' ? 'queued' : x?.status ?? r.status, deduped: r.deduped }));
     }
+    if (tool.name === 'consult_request') return consultRequestTool(session, id, args, outcome);
+    if (tool.name === 'mission_start' || tool.name === 'notify_owner' || tool.name === 'case_get' || tool.name === 'case_update') {
+      const r = await orchTool(session, tool.name, args);
+      outcome(r.ok, r.ok ? '' : r.error);
+      return rpcResult(id, toolText(r, !r.ok));
+    }
     const a = MemoryGetArgs.safeParse(args);
     if (!a.success) return rpcResult(id, toolText({ ok: false, error: 'invalid_arguments' }, true));
     const event = await memoryGet(deps.sql, session, a.data.id);
@@ -348,6 +511,83 @@ export function createMcpServer(deps: McpDeps): Server {
     outcome(found !== null, found === null ? 'not_found' : '');
     return rpcResult(id, toolText(found === null ? { ok: false, error: 'not_found' }
       : event !== null ? { ok: true, event } : { ok: true, claim }, found === null));
+  }
+
+  /**
+   * `consult_request`: the gate opens the consult (bounds, callee session) and serve runs the callee in the background;
+   * the caller holds for the reply. Asking the same question of the same agent again in this activation's tree reads
+   * the first consult (the gate's duplicate check) rather than starting a second one.
+   */
+  async function consultRequestTool(session: McpSession, id: JsonRpcId, args: Record<string, unknown>,
+    outcome: (ok: boolean, detail?: string) => void): Promise<JsonRpcResponse> {
+    const fail = (error: string): JsonRpcResponse => {
+      outcome(false, error);
+      return rpcResult(id, toolText({ ok: false, error }, true));
+    };
+    const a = ConsultRequestArgs.safeParse(args);
+    if (!a.success) return fail('invalid_arguments');
+    const run = deps.tools?.runConsult;
+    if (!run) return fail('unavailable');
+    const request: ConsultRequest = { v: 1, question: a.data.question, why: a.data.why ?? '', want: a.data.want ?? 'facts',
+      mode: a.data.mode ?? 'quick', context_refs: [] };
+    const r = await consultRequest(deps.sql, deps.gate, { fromSessionId: session.id, toAgent: a.data.to_agent, caseId: session.caseId,
+      request });
+    let messageId: string;
+    if (r.ok) {
+      messageId = r.messageId;
+      try {
+        run({ messageId, caseId: session.caseId, request, deadline: r.deadline, callee: r.callee });
+      } catch {
+        log?.error('mcp_run_consult_failed', { consult: messageId }); // the request times out; boot recovery cancels it
+      }
+    } else if (r.reason === 'duplicate' && r.existing) {
+      messageId = r.existing;
+    } else {
+      return fail(r.reason);
+    }
+    const holdMs = Math.min((a.data.wait_s ?? 60) * 1000, deps.consultHoldMs ?? CONSULT_BOUNDS.maxHoldMs);
+    const got = await awaitConsultReply(deps.sql, deps.gate, { messageId, holdMs });
+    outcome(true, got.status);
+    const reply = (x: ConsultReply): JsonObject => x as unknown as JsonObject;
+    return rpcResult(id, toolText(got.status === 'answered'
+      ? { ok: true, consult_id: messageId, status: 'answered', late: got.late, reply: reply(got.reply) }
+      : got.status === 'pending'
+        ? { ok: true, consult_id: messageId, status: 'pending', deadline: got.deadline.toISOString(),
+          next: 'Call consult_request again with the same to_agent and question to read the answer.' }
+        : { ok: true, consult_id: messageId, status: got.status }));
+  }
+
+  /** The tools orch carries out (AgentTools hooks); the gate validates, derives the idempotency key and checks halt. */
+  async function orchTool(session: McpSession, name: 'mission_start' | 'notify_owner' | 'case_get' | 'case_update',
+    args: Record<string, unknown>): Promise<ToolResult<object>> {
+    const tools = deps.tools ?? {};
+    const key = async (tool: string, call: Record<string, unknown>): Promise<string> =>
+      effectKey(session.agentId, await activationOf(deps.sql, session.id), tool, callKey(call));
+    if (name === 'mission_start') {
+      const a = MissionStartArgs.safeParse(args);
+      if (!a.success) return { ok: false, error: 'invalid_arguments' };
+      if (!tools.missionStart) return { ok: false, error: 'unavailable' };
+      const brief: JsonObject = { v: 1, title: a.data.title ?? null, brief: a.data.brief, repo: a.data.repo ?? null };
+      return tools.missionStart({ sessionId: session.id, agentId: session.agentId, ownerAgent: a.data.owner_agent ?? session.agentId,
+        brief, idemKey: await key('mission_start', args) });
+    }
+    if (name === 'notify_owner') {
+      const a = NotifyOwnerArgs.safeParse(args);
+      if (!a.success) return { ok: false, error: 'invalid_arguments' };
+      if (!tools.notifyOwner) return { ok: false, error: 'unavailable' };
+      return tools.notifyOwner({ agentId: session.agentId, text: a.data.text, when: a.data.when ?? 'now',
+        dedupKey: await key('notify_owner', args) });
+    }
+    if (name === 'case_get') {
+      const a = CaseGetArgs.safeParse(args);
+      if (!a.success) return { ok: false, error: 'invalid_arguments' };
+      if (!tools.caseGet) return { ok: false, error: 'unavailable' };
+      return tools.caseGet(a.data.case_id);
+    }
+    const a = CaseUpdateArgs.safeParse(args);
+    if (!a.success) return { ok: false, error: 'invalid_arguments' };
+    if (!tools.caseUpdate) return { ok: false, error: 'unavailable' };
+    return tools.caseUpdate({ agentId: session.agentId, caseId: a.data.case_id, op: a.data.op, revision: a.data.revision ?? null });
   }
 }
 

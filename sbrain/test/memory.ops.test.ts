@@ -22,7 +22,7 @@ const deps: GateDeps = {
 
 async function seedBase(sql: Sql): Promise<{ alex: string; project: string }> {
   await sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES
-    ('cos', 'cos', 'step', '{"v":1}', ${'0'.repeat(64)}), ('pl:runtime', 'project_lead', 'harness', '{"v":1}', ${'1'.repeat(64)})`;
+    ('cos', 'cos', 'step', '{"v":1}', ${'0'.repeat(64)}), ('pl:runtime', 'project_lead', 'agent', '{"v":1}', ${'1'.repeat(64)})`;
   const [p] = await sql<{ id: string }[]>`INSERT INTO entities (kind, name) VALUES ('project', 'runtime') RETURNING id`;
   const [a] = await sql<{ id: string }[]>`INSERT INTO entities (kind, name, attrs) VALUES ('person', 'Alex', '{"role":"eng"}') RETURNING id`;
   await sql`INSERT INTO entity_aliases (entity_id, alias_kind, value) VALUES (${a?.id ?? null}, 'sim_user', 'alex'),
@@ -234,11 +234,14 @@ describe.skipIf(!TEST_DB_URL)('memory operations (live database)', () => {
         expect(has(s, o, cl), `${s}/${o}/${cl ? 'clean' : 'unclean'}`).toBe(true);
       }
 
+      // A resumable engine session is a cache of this host (D-277): never exported, so the round trip is unchanged.
+      await sql`UPDATE threads SET engine_session_id = gen_random_uuid()`;
       // Export, import into a fresh database, export again.
       const first = await exportMemory(sql);
       const text = `${first.lines.join('\n')}\n`;
       expect(first.counts.claim).toBeGreaterThanOrEqual(14);
       expect(first.counts).toMatchObject({ agent: 2, thread: 3, source: 1, message: 3, entity_alias: 2 });
+      expect(text).not.toContain('engine_session_id');
       expect(first.counts.session).toBeGreaterThanOrEqual(3);
       expect(first.counts.commitment).toBeGreaterThanOrEqual(2);
       const header = JSON.parse(first.lines[0] ?? '{}') as Record<string, unknown>;
@@ -282,13 +285,16 @@ describe.skipIf(!TEST_DB_URL)('memory operations (live database)', () => {
       }
 
       // An export written before 0014 carries `integrity` on its session and event lines (and nothing else that is
-      // gone): it still imports, and re-exports as today's format (D-256).
+      // gone), and before 0017 the agent sessions' runtime `harness`: it still imports, and re-exports as today's
+      // format (D-256, D-277).
       const legacy = text.split('\n').map((l) => {
         if (l === '') return l;
         const row = JSON.parse(l) as Record<string, unknown>;
+        if (row['type'] === 'agent' && row['runtime'] === 'agent') return JSON.stringify({ ...row, runtime: 'harness' });
         return row['type'] === 'session' || row['type'] === 'event' ? JSON.stringify({ ...row, integrity: 'untrusted' }) : l;
       }).join('\n');
       expect(legacy).toContain('"integrity":"untrusted"');
+      expect(legacy).toContain('"runtime":"harness"');
       const older = await freshDb();
       try {
         expect((await importMemory(older.sql, legacy)).counts.claim).toBe(first.counts.claim);

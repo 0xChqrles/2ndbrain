@@ -184,7 +184,7 @@ describe.skipIf(!TEST_DB_URL)('sbrain trace (live database, real pipeline with s
       / case +\S+ opened \(now done, revision 0\) scope=project:runtime project=runtime sender=Alex deadline=2026-12-04T17:00:00.000Z \("by Friday"\) respond_by=2026-12-02T16:30:00.000Z consult=answered/,
       / case\.transition +new → investigating by orch:case\.open/,
       / case\.transition +investigating → awaiting_consult by orch:consult/,
-      / run +pl:runtime harness consult\.r0 ok/,
+      / run +pl:runtime agent consult\.r0 ok/,
       / session +\S+ pl:runtime via consult priority=event budget=200,000 depth=1 parent=…\w{8} \(cos\) closed after/,
       / message +consult\.request cos → pl:runtime answered: want=feasibility mode=quick budget=200,000/,
       / action +#0 consult\.request v1 allow \(now succeeded\) internal policy\[.*decision✓\(allow\)\]/,

@@ -335,8 +335,11 @@ export interface NotifyInput {
   respondBy?: Date | null;
   systemCritical?: boolean;
   ownerInitiated?: boolean;
-  /** Plain notifications: what happened, why it matters, what to do (≤ 90 chars each, §11.2). */
-  body?: { what: string; why?: string; recommend?: string } | null;
+  /**
+   * Plain notifications: what happened, why it matters, what to do (≤ 90 chars each, §11.2); `text`, an agent's own
+   * message (kind `agent`), is kept whole up to TEXT_MAX.
+   */
+  body?: { what: string; why?: string; recommend?: string; text?: string } | null;
   /** Rows without a proposal, recap or claim are written once per (kind, dedupKey). */
   dedupKey?: string | null;
 }
@@ -364,6 +367,8 @@ interface Row {
 const NOTIFIER_LOCK = 0x736e6f74; // 'snot'
 
 const FIELD_MAX = 90;
+/** An agent's message to the owner (`notify_owner`): a Telegram message's worth, with room for the header lines. */
+export const TEXT_MAX = 3500;
 const clip = (s: string | undefined): string | undefined => (s === undefined ? undefined : s.length > FIELD_MAX ? `${s.slice(0, FIELD_MAX - 1)}…` : s);
 
 /**
@@ -382,7 +387,8 @@ export async function notify(deps: NotifierDeps, input: NotifyInput): Promise<{ 
     const d = decide({ tier: input.tier, systemCritical: input.systemCritical === true, ownerInitiated: input.ownerInitiated === true,
       senderId: input.senderId ?? null, deadline: input.deadline ?? null, respondBy: input.respondBy ?? null, due: false }, st, now);
     const body = input.body ? { what: clip(input.body.what), ...(input.body.why ? { why: clip(input.body.why) } : {}),
-      ...(input.body.recommend ? { recommend: clip(input.body.recommend) } : {}) } as JsonObject : null;
+      ...(input.body.recommend ? { recommend: clip(input.body.recommend) } : {}),
+      ...(input.body.text ? { text: input.body.text.slice(0, TEXT_MAX) } : {}) } as JsonObject : null;
     const [r] = await tx<{ id: string }[]>`
       INSERT INTO notifications (proposal_id, recap_id, claim_id, kind, tier, suggested_tier, delivery, deliver_at, badges,
                                  reason, respond_by, sender_id, body, owner_initiated, system_critical, dedup_key)

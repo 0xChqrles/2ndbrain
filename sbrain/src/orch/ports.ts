@@ -59,7 +59,8 @@ export interface ConsultInput {
   domain: string;
   /** The Lead to consult, e.g. 'pl:runtime'. */
   leadAgent: string;
-  projectId: string;
+  /** The case's project (a Project Lead works in its repo); null for an agent without one. */
+  projectId: string | null;
   /** The CoS session the consult is made on behalf of (agent_messages.from_session). */
   fromSessionId: string;
   request: ConsultRequest;
@@ -143,10 +144,11 @@ export type Tier = 'interrupt' | 'decide' | 'brief' | 'silent';
  * plain kinds written by code (src/orch/notifier.ts): `system` (an alert), `consult_late` (a Lead answered after the
  * CoS went on without it), `stack` (the header of items a hold released), `collapse` (the per-window cap's summary
  * line), `brief` (the daily brief), `paused_cases` (cases a halt left paused, to restart) and `done` (what an
- * auto-executed proposal did, D-258; it carries its proposal id but is a plain line, not a card).
+ * auto-executed proposal did, D-258; it carries its proposal id but is a plain line, not a card), and `agent` (an
+ * agent's own message to the owner, from the `notify_owner` MCP tool, D-277).
  */
 export type NotificationKind = 'proposal' | 'recap' | 'claim' | 'system' | 'consult_late' | 'stack' | 'collapse' | 'brief'
-  | 'paused_cases' | 'done';
+  | 'paused_cases' | 'done' | 'agent';
 
 export interface NotificationToDeliver {
   /** notifications.id: the cockpit records delivery on this row (delivered_at, telegram_msg_id). */
@@ -188,7 +190,7 @@ export interface RecapStep {
 
 export interface OwnerTurnInput {
   threadId: string;
-  /** `pl:<project>`. */
+  /** `pl:<project>`, or an agent without a repository (`cos`, `lead:pro`, `lead:perso`; D-277). */
   agentId: string;
   projectId: string | null;
   domain: string;
@@ -202,13 +204,19 @@ export interface OwnerTurnInput {
   directives: string[];
   /** Set on the one redo: what the previous reply got wrong. */
   redo: string | null;
+  /**
+   * The conversation's engine session (threads.engine_session_id, §5.5): an agent without a repository resumes it, so
+   * the earlier turns are in its context; null on the first turn. A Project Lead's turn is a fresh activation.
+   */
+  engineSessionId: string | null;
 }
 
-/** One Lead turn of a conversation the owner holds in the web cockpit (`lead.turn`); serve runs it in the container. */
+/** One agent turn of a conversation the owner holds in the web cockpit (`lead.turn`); serve runs it on the host. */
 export interface OwnerTurnPort {
   /** The mode card (system/modes/<id>.md). */
   loadMode(id: string): import('../core/modes.js').ModeCard;
-  turn(input: OwnerTurnInput): Promise<{ text: string }>;
+  /** `engineSessionId`: the session to resume next turn (unchanged or absent: keep the thread's). */
+  turn(input: OwnerTurnInput): Promise<{ text: string; engineSessionId?: string | null }>;
   /** The reply is stored: tell the owner (a push; it answers their own message, so it is not a notifier item). */
   replied?(r: { threadId: string; agentId: string; text: string }): Promise<void>;
 }

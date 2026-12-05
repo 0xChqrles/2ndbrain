@@ -14,7 +14,8 @@ export const ConsultRequest = z.object({
   v: z.literal(1),
   question: z.string().max(2000),
   why: z.string().max(300), // what decision it unblocks
-  want: z.enum(['feasibility', 'facts', 'options', 'risk_check', 'review', 'estimate', 'mission_brief']),
+  // `errand` hands a piece of work over to the callee, `status` asks where something stands (ORGANIZATION §6.2, D-277).
+  want: z.enum(['feasibility', 'facts', 'options', 'risk_check', 'review', 'estimate', 'mission_brief', 'errand', 'status']),
   mode: z.enum(['quick', 'thorough']),
   context_refs: z.array(Ref).max(20), // refs only; the callee re-reads under ITS grants
 });

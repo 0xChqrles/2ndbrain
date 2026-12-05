@@ -1,28 +1,34 @@
-// Orch's LeadConsulter port on the gate and the Lead harness (docs/m0-runtime.md "Orch interfaces", D-137, D-138):
+// Orch's LeadConsulter port on the gate and the agent harness (docs/m0-runtime.md "Orch interfaces", D-137, D-138),
+// and the runner of the callee of an agent's own `consult_request` (gate/mcp.ts, D-277):
 //
-//   gate.consultRequest (bounds, callee session, consult.request row)
-//     → fetchMirror (real repos only)      git fetch --prune origin, short timeout; on failure the base as it is (#32)
-//     → leaseLeadWorktree(the Lead's)       its persistent writable worktree on lead/<project>, fast-forwarded (D-273),
-//                                           held for the run (a busy one: a side worktree, D-274)
-//     → runLead(callee token)                Claude Code on the host with full tools, the Lead's charter (L0) first in
-//                                           its system prompt; answers with consult_reply
+//   gate.consultRequest (bounds, callee session, consult.request row)   (the MCP tool opens it itself)
+//     → workspace                            a Project Lead: fetchMirror (real repos only: git fetch --prune origin,
+//                                            short timeout; on failure the base as it is, #32), then its persistent
+//                                            writable worktree on lead/<project>, fast-forwarded and held for the run
+//                                            (D-273; a busy one: a side worktree, D-274). Any other agent (Lead Pro,
+//                                            Lead Perso, the CoS): its working directory (core/agents.ts agentWorkdir)
+//     → runLead(callee token)                Claude Code on the host with full tools, the agent's charter (L0) first in
+//                                            its system prompt; answers with consult_reply
 //     → gate.awaitConsultReply(hold 0)       the stored reply, or nothing
 //     → closeSession(callee)                 always, so the child budget is refunded at close
 // Past orch's wait the Lead keeps running in the background until its session ends (the consult deadline plus the
 // gate's margin), and orch goes on with "Lead: no answer"; a reply that lands then is a late reply (S-async, D-188).
 // The worktree is never removed: it is the Lead's (plan A2); the lease on it is released when the run ends.
 
+import { mkdirSync } from 'node:fs';
 import type { Now } from '../core/clock.js';
-import { sessionCharter } from '../core/agents.js';
+import { agentWorkdir, projectOfLead, sessionCharter } from '../core/agents.js';
 import { crashPoint } from '../core/crash.js';
 import type { Sql } from '../core/db.js';
 import type { JsonObject } from '../core/hash.js';
 import type { Logger } from '../core/log.js';
+import type { ConsultRequest } from '../core/protocol.js';
 import { l0Directives } from '../gate/claims.js';
 import { awaitConsultReply, consultRequest, SESSION_MARGIN_MS } from '../gate/consult.js';
 import { closeSession, type GateDeps } from '../gate/gateway.js';
+import type { ConsultToRun } from '../gate/mcp.js';
 import { runLead, type LeadEngine, type LeadResult } from '../harness/lead.js';
-import { fetchMirror, leadWorkspace, leaseLeadWorktree, mirrorDir, type LeadLease } from '../harness/repo.js';
+import { fetchMirror, leadWorkspace, leaseLeadWorktree, mirrorDir } from '../harness/repo.js';
 import type { ConsultInput, ConsultOutcome, LeadConsulter } from '../orch/ports.js';
 import { DEFAULT_SYSTEM_DIR } from '../runner/charters.js';
 
@@ -39,22 +45,89 @@ export interface LeadConsulterDeps {
   fetchTimeoutMs?: number;
   /** The agents' worktrees (`<data dir>/worktrees`): a Lead's is `<worktreesDir>/lead/<project>`. */
   worktreesDir: string;
-  /** Where the Lead's charter is read (`<systemDir>/agents/pl-template.md`). Default: the repo's `system/`. */
+  /** Where an agent without a repository works (agentWorkdir): the knowledge repository and the data directory. */
+  knowledgeDir: string;
+  dataDir: string;
+  /** Where the agents' charters are read (`<systemDir>/agents/*.md`). Default: the repo's `system/`. */
   systemDir?: string;
   log?: Logger;
   /** Observability hook (the demo record and tests): every Lead run's result, without content. */
   onLeadResult?: (caseId: string, r: LeadResult) => void;
 }
 
-export function createLeadConsulter(deps: LeadConsulterDeps): LeadConsulter {
+export interface AgentConsulter extends LeadConsulter {
+  /** Runs the callee of a consult an agent opened (`consult_request`), in the background; closes its session after. */
+  runCallee(c: ConsultToRun): void;
+}
+
+interface Workspace {
+  cwd: string;
+  /** A Project Lead's worktree. */
+  repo: { commit: string; branch: string; leadBranch: string; side: boolean } | null;
+  projectId: string | null;
+  release(): Promise<void>;
+}
+
+export function createLeadConsulter(deps: LeadConsulterDeps): AgentConsulter {
   const { sql, gate, log } = deps;
+  const systemDir = deps.systemDir ?? DEFAULT_SYSTEM_DIR;
+
+  /** A Project Lead's repo (by the consult's project, else by the Lead's id), or null for an agent without one. */
+  async function projectRepo(agentId: string, projectId: string | null)
+    : Promise<{ projectId: string; repo: string | null } | null> {
+    const slug = projectOfLead(agentId);
+    if (slug === null) return null;
+    const [p] = projectId !== null
+      ? await sql<{ id: string; repo: string | null }[]>`SELECT id, attrs->>'repo' AS repo FROM entities WHERE id = ${projectId}`
+      : await sql<{ id: string; repo: string | null }[]>`
+          SELECT e.id, e.attrs->>'repo' AS repo FROM entity_aliases a JOIN entities e ON e.id = a.entity_id
+          WHERE a.alias_kind = 'project' AND a.value = ${slug} AND e.kind = 'project'`;
+    return { projectId: p?.id ?? projectId ?? '', repo: p?.repo ?? null };
+  }
+
+  async function workspace(agentId: string, project: { projectId: string; repo: string | null } | null, caseId: string | null)
+    : Promise<Workspace> {
+    if (project !== null) {
+      if (!project.repo) throw new Error('the project has no repo');
+      const mirror = mirrorDir(deps.mirrorsDir, project.repo);
+      const fetched = await fetchMirror(mirror, { timeoutMs: deps.fetchTimeoutMs ?? 15_000 });
+      if (fetched.status === 'failed') {
+        log?.warn('mirror fetch failed; using the mirror as it is', { case: caseId, project: project.projectId, reason: fetched.reason ?? null });
+      }
+      const lease = await leaseLeadWorktree({ base: mirror, ...leadWorkspace(deps.worktreesDir, agentId), ...(log ? { log } : {}) });
+      return { cwd: lease.dir, repo: { commit: lease.commit, branch: lease.branch, leadBranch: lease.leadBranch, side: lease.side },
+        projectId: project.projectId, release: () => lease.release() };
+    }
+    const [a] = await sql<{ workdir: string | null }[]>`SELECT def->>'workdir' AS workdir FROM agents WHERE id = ${agentId}`;
+    const dir = agentWorkdir(agentId, a?.workdir, { knowledgeDir: deps.knowledgeDir, dataDir: deps.dataDir });
+    mkdirSync(dir, { recursive: true });
+    return { cwd: dir, repo: null, projectId: null, release: async () => undefined };
+  }
+
+  /** One callee run in its workspace: the charter, the L0 directives of its domain (and project), the question. */
+  async function startCallee(c: { agentId: string; token: string; sessionId: string; request: ConsultRequest; deadline: Date;
+    from: string; charter: string; ws: Workspace; signal?: AbortSignal; caseId: string | null }): Promise<LeadResult> {
+    const timeoutMs = Math.max(5_000, c.deadline.getTime() + SESSION_MARGIN_MS - deps.now().getTime());
+    const [p] = await sql<{ domain: string }[]>`SELECT domain FROM sessions WHERE id = ${c.sessionId}`;
+    const directives = (await l0Directives(sql, { domain: p?.domain ?? 'synthetic', projectId: c.ws.projectId })).map((d) => d.text);
+    log?.info('lead starting', { case: c.caseId, lead: c.agentId, commit: c.ws.repo?.commit.slice(0, 12) ?? null,
+      side: c.ws.repo?.side ?? false, mode: c.request.mode, want: c.request.want, timeout_ms: timeoutMs });
+    const r = await runLead({ agentId: c.agentId, charter: c.charter, sessionToken: c.token, mcpUrl: deps.mcpUrl, cwd: c.ws.cwd,
+      ...(c.ws.repo ? { branch: c.ws.repo.branch, leadBranch: c.ws.repo.leadBranch, repoCommit: c.ws.repo.commit } : { workdir: c.ws.cwd }),
+      question: c.request.question, engine: deps.engine, timeoutMs, mode: c.request.mode, want: c.request.want, why: c.request.why,
+      from: c.from, directives, ...(c.signal ? { signal: c.signal } : {}) });
+    log?.info('lead finished', { case: c.caseId, lead: c.agentId, status: r.status, duration_ms: r.durationMs,
+      tool_calls: r.toolCalls.length, reply_errors: r.replyErrors.length, error: r.error?.slice(0, 120) ?? null });
+    return r;
+  }
+
   return {
     async consult(input: ConsultInput): Promise<ConsultOutcome> {
-      const [project] = await sql<{ repo: string | null }[]>`SELECT attrs->>'repo' AS repo FROM entities WHERE id = ${input.projectId}`;
-      if (!project?.repo) return { status: 'failed', reason: 'the project has no repo' };
+      const project = await projectRepo(input.leadAgent, input.projectId);
+      if (project !== null && !project.repo) return { status: 'failed', reason: 'the project has no repo' };
       let charter: string;
       try {
-        charter = sessionCharter(input.leadAgent, deps.systemDir ?? DEFAULT_SYSTEM_DIR);
+        charter = sessionCharter(input.leadAgent, systemDir);
       } catch (err) {
         return { status: 'failed', reason: `no charter: ${err instanceof Error ? err.message : String(err)}`.slice(0, 300) };
       }
@@ -71,34 +144,20 @@ export function createLeadConsulter(deps: LeadConsulterDeps): LeadConsulter {
       // restart: boot recovery cancels this open request and closes its callee session; the re-run asks again
       crashPoint('orch.consult.after_request');
       let background = false;
-      let repo: LeadLease | null = null;
+      let ws: Workspace | null = null;
       const finish = async (): Promise<void> => {
-        await repo?.release();
+        await ws?.release();
         await closeSession(sql, req.callee.sessionId);
       };
       try {
-        const mirror = mirrorDir(deps.mirrorsDir, project.repo);
-        const fetched = await fetchMirror(mirror, { timeoutMs: deps.fetchTimeoutMs ?? 15_000 });
-        if (fetched.status === 'failed') {
-          log?.warn('mirror fetch failed; using the mirror as it is', { case: input.caseId, project: input.projectId, reason: fetched.reason ?? null });
-        }
-        repo = await leaseLeadWorktree({ base: mirror, ...leadWorkspace(deps.worktreesDir, input.leadAgent), ...(log ? { log } : {}) });
+        ws = await workspace(input.leadAgent, project, input.caseId);
         // Orch waits until its own deadline (or the consult's, if sooner); the Lead may keep working until its session
         // ends (the consult deadline plus the gate's margin), so a late answer still lands (S-async, D-188).
         const until = Math.min(input.deadline.getTime(), req.deadline.getTime());
         const waitMs = Math.max(1_000, until - deps.now().getTime());
-        const timeoutMs = Math.max(5_000, req.deadline.getTime() + SESSION_MARGIN_MS - deps.now().getTime());
-        log?.info('lead starting', { case: input.caseId, lead: input.leadAgent, commit: repo.commit.slice(0, 12), side: repo.side,
-          mode: input.request.mode, wait_ms: waitMs, timeout_ms: timeoutMs });
-        // L0 (§5.3): the owner's confirmed directives for this project, in the Lead's system prompt.
-        const [p] = await sql<{ domain: string }[]>`SELECT domain FROM sessions WHERE id = ${req.callee.sessionId}`;
-        const directives = (await l0Directives(sql, { domain: p?.domain ?? 'synthetic', projectId: input.projectId })).map((d) => d.text);
-        const run = runLead({ agentId: input.leadAgent, charter, sessionToken: req.callee.token, mcpUrl: deps.mcpUrl,
-          cwd: repo.dir, branch: repo.branch, leadBranch: repo.leadBranch, question: input.request.question, engine: deps.engine, timeoutMs, mode: input.request.mode,
-          want: input.request.want, why: input.request.why, repoCommit: repo.commit, directives, signal: input.signal })
+        const run = startCallee({ agentId: input.leadAgent, token: req.callee.token, sessionId: req.callee.sessionId,
+          request: input.request, deadline: req.deadline, from: 'cos', charter, ws, signal: input.signal, caseId: input.caseId })
           .then((r) => {
-            log?.info('lead finished', { case: input.caseId, status: r.status, duration_ms: r.durationMs,
-              tool_calls: r.toolCalls.length, reply_errors: r.replyErrors.length, error: r.error?.slice(0, 120) ?? null });
             deps.onLeadResult?.(input.caseId, r);
             return r;
           });
@@ -121,6 +180,26 @@ export function createLeadConsulter(deps: LeadConsulterDeps): LeadConsulter {
       } finally {
         if (!background) await finish();
       }
+    },
+
+    runCallee(c: ConsultToRun): void {
+      void (async () => {
+        let ws: Workspace | null = null;
+        try {
+          const [m] = await sql<{ from_agent: string }[]>`SELECT from_agent FROM agent_messages WHERE id = ${c.messageId}`;
+          const charter = sessionCharter(c.callee.agentId, systemDir);
+          ws = await workspace(c.callee.agentId, await projectRepo(c.callee.agentId, null), c.caseId);
+          await startCallee({ agentId: c.callee.agentId, token: c.callee.token, sessionId: c.callee.sessionId, request: c.request,
+            deadline: c.deadline, from: m?.from_agent ?? 'cos', charter, ws, caseId: c.caseId });
+        } catch (err) {
+          // Nothing ran (no charter, no repo): the consult times out at its deadline and the caller reads `timed_out`.
+          log?.warn('consult callee did not run', { consult: c.messageId, lead: c.callee.agentId,
+            error: err instanceof Error ? err.message.slice(0, 200) : 'Error' });
+        } finally {
+          await ws?.release().catch(() => undefined);
+          await closeSession(sql, c.callee.sessionId).catch(() => undefined);
+        }
+      })();
     },
   };
 }

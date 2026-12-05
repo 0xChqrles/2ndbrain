@@ -188,10 +188,11 @@ export function feedbackRow(notificationId: string, withNotNeeded: boolean): TgB
 }
 
 /** A plain notification written by code (an alert, a late consult reply, a stack header, a collapse line). */
-export function renderPlainNotification(body: { what?: unknown; why?: unknown; recommend?: unknown }, opts: { label?: string | null;
-  badges?: readonly string[]; feedbackFor?: string | null; prefix?: string | null } = {}): TelegramOutgoing {
+export function renderPlainNotification(body: { what?: unknown; why?: unknown; recommend?: unknown; text?: unknown }, opts: {
+  label?: string | null; badges?: readonly string[]; feedbackFor?: string | null; prefix?: string | null } = {}): TelegramOutgoing {
   const lines = [opts.label ?? null, opts.prefix ?? null, typeof body.what === 'string' ? body.what : null,
     typeof body.why === 'string' ? body.why : null, typeof body.recommend === 'string' ? `→ ${body.recommend}` : null,
+    typeof body.text === 'string' ? `\n${body.text}` : null,
     opts.badges && opts.badges.length > 0 ? opts.badges.map((b) => `[${b}]`).join(' ') : null].filter((l): l is string => l !== null && l !== '');
   const msg = plainMessage(lines.join('\n'));
   if (opts.feedbackFor) msg.reply_markup = { inline_keyboard: [feedbackRow(opts.feedbackFor, true)] };

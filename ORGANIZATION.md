@@ -21,8 +21,10 @@ owner sees the diff in the weekly report (D-239 withdraws D-08).
 restart; a definition that does not parse is skipped and logged. The file name is the id with `:` as `-`. Project
 Leads share one template, `system/agents/pl-template.md` (id `pl:<project>`), from which `sbrain project add` makes the
 row `pl:<name>`. A definition whose body is a step's charter names its agent session's charter in `session_charter`
-(the CoS: `cos.md` keys the case step's cassettes, `cos-session.md` is the session's). Until migration 0017,
-`agents.runtime` stores runtime `agent` as `harness`.
+(the CoS: `cos.md` keys the case step's cassettes, `cos-session.md` is the session's). Since migration 0017
+(D-277), `agents.runtime` stores `step` or `agent`; an older export's `harness` or `loop` is imported as `agent`.
+Lead Pro and Lead Perso work in `<knowledge dir>/pro` and `<knowledge dir>/perso` (`SBRAIN_KNOWLEDGE_DIR`, default
+`<data dir>/../knowledge`), the CoS in the knowledge directory itself (`workdir: knowledge`).
 
 ```yaml
 # system/agents/lead-perso.md (frontmatter)
@@ -90,7 +92,7 @@ agent to **think**, not for getting access.
 changes:
 
 - `ConsultRequest.want` adds `errand` (ask Lead Perso or Lead Pro to take something over) and `status` (ask for the
-  state of a domain).
+  state of a domain). *As built (D-277).*
 - `Proposal` loses `suggested_tier` as an agent field (the notifier decides) and gains nothing else: it is now what an
   agent submits only when an owner rule says `ask` (§9.5).
 - `MissionBrief`: `budget_usd` becomes a plan-token budget, `egress_profile` is removed, `repo` and `base_ref` are
@@ -107,6 +109,11 @@ changes:
 | Fan-out | ≤ 3 consults per turn, ≤ 5 open per case | cost |
 | Budgets | per case tree, per consult, per mission (§9.10) | protects the plan windows |
 | Concurrency | §10.6 | the owner's slot stays free |
+
+*As built (step 2, D-277):* depth 3, three consults per calling session (one session is one turn or one consult),
+five open per case, and cycle and duplicate checks as before. Any active agent session (`runtime = 'agent'`: the CoS,
+Lead Pro, Lead Perso, any project Lead) may be consulted through `consult_request`; a step may not. The caller holds
+up to 90 s (`wait_s`), then gets `pending` and reads the answer by asking again.
 
 Who may start a mission: any agent and the owner (D-240, D-241).
 

@@ -68,6 +68,8 @@ export function validSetting(key: OwnerSettingKey, v: JsonValue): string | null 
     case 'ask_actions':
       return Array.isArray(v) && v.length <= 50 && v.every((t) => typeof t === 'string' && (t === '*' || ACTION_TYPE.test(t))) ? null
         : 'a list of action types (e.g. ["chat.send"]), or ["*"] for every action';
+    case 'heartbeat_minutes':
+      return typeof v === 'number' && Number.isInteger(v) && v >= 30 && v <= 60 ? null : 'an integer from 30 to 60 (minutes)';
     case 'muted_conversations':
       return Array.isArray(v) && v.length <= 500 && v.every((k) => typeof k === 'string' && CONVERSATION_KEY.test(k)) ? null
         : 'a list of conversation keys (e.g. ["telegram:-1001234567890", "slack:T0123:C0456"])';

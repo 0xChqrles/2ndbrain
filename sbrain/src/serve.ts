@@ -5,7 +5,9 @@
 //   gate MCP        HTTP on SBRAIN_GATE_MCP_HOST:PORT (127.0.0.1:8791) /mcp; every agent session's tools (consults,
 //                   memory, actions, missions, notify_owner, cases; D-277), with orch's hooks and the consult callee runner
 //   orch            the job worker with the real ports: steps = createStepPorts(routed claude-cli + gemini engine),
-//                   consulter = gate + Lead harness (src/serve/consulter.ts), notifier = the cockpit's deliver()
+//                   consulter = gate + Lead harness (src/serve/consulter.ts), notifier = the cockpit's deliver(),
+//                   background agent sessions (src/serve/agentrun.ts: the CoS heartbeat, missions and their reviews,
+//                   D-281); the missions' own worker; the heartbeat timer when the entrypoint turns it on
 //   cockpit         Telegram long polling and card delivery (optional: without a bot token, cards stay undelivered); with
 //                   a forum, one topic per agent: the owner's message in a topic is a turn of that agent (D-279)
 //   halt watcher    one per process: kills every registered child (claude steps, agent sessions with their whole
@@ -61,6 +63,7 @@ import type { StepEngine } from './runner/engine.js';
 import { createStepPorts } from './runner/ports.js';
 import { createLeadConsulter } from './serve/consulter.js';
 import { createOwnerTurnPort } from './serve/ownerturn.js';
+import { createAgentRunPort } from './serve/agentrun.js';
 import { startWeb, webOptionsFromEnv, type WebHandle, type WebOptions } from './cockpit/web/index.js';
 import { startMonitor } from './ops/alerts.js';
 import { defaultKnowledgeDir, loadInstanceConfig, systemDirPath } from './core/config.js';
@@ -95,7 +98,12 @@ export interface ServeOptions {
   /** Owner time zone; default the `time_zone` owner setting, else UTC. */
   timeZone?: string;
   /** Orch tuning (tests). */
-  orch?: Pick<StartOrchOptions, 'pollMs' | 'outboxMs' | 'sweepMs' | 'concurrency' | 'consultTimeoutMs'>;
+  orch?: Pick<StartOrchOptions, 'pollMs' | 'outboxMs' | 'sweepMs' | 'concurrency' | 'consultTimeoutMs' | 'missionConcurrency'>;
+  /**
+   * The CoS heartbeat timer's period (plan A8, D-281). Off when absent (tests, the replay and crash runs: no unscripted
+   * CoS run); `sbrain serve` turns it on at 60 s. The interval between heartbeats is the owner's `heartbeat_minutes`.
+   */
+  heartbeatMs?: number | null;
   onLeadResult?: (caseId: string, r: LeadResult) => void;
   /** The clock shared by orch, the gate and the cockpit (tests). Default: the wall clock plus the dev sim offset. */
   clock?: OffsetClock;
@@ -300,6 +308,8 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     };
     const ownerTurn = createOwnerTurnPort({ sql, engine: o.leadEngine, mcpUrl, mirrorsDir: o.mirrorsDir, worktreesDir,
       knowledgeDir, dataDir: o.dataDir, systemDir, log, halted: () => watcher.halted(), replied });
+    const agentRun = createAgentRunPort({ sql, engine: o.leadEngine, mcpUrl, mirrorsDir: o.mirrorsDir, worktreesDir, knowledgeDir,
+      dataDir: o.dataDir, systemDir, log });
     const steps = createStepPorts(o.stepEngine);
     const consulter = createLeadConsulter({ sql, gate, now: clock.now, engine: o.leadEngine, mcpUrl, mirrorsDir: o.mirrorsDir,
       worktreesDir, knowledgeDir, dataDir: o.dataDir, systemDir, log, ...(o.onLeadResult ? { onLeadResult: o.onLeadResult } : {}) });
@@ -312,8 +322,8 @@ export async function startServe(o: ServeOptions): Promise<Served> {
       ...(forumChatId === null ? [] : [`telegram:${forumChatId}`]),
     ] : [];
     const orchDeps: StartOrchOptions = { sql, gate, now: clock.now, log, github: null, mutedConversations,
-      steps: { qreader: steps.qreader, cos: steps.cos, writer: steps.writer, recap: steps.recap, consulter, notifier, ownerTurn },
-      ...(o.env === 'dev' ? { simClock: clock } : {}), ...o.orch };
+      steps: { qreader: steps.qreader, cos: steps.cos, writer: steps.writer, recap: steps.recap, consulter, notifier, ownerTurn, agentRun },
+      ...(o.env === 'dev' ? { simClock: clock } : {}), heartbeatMs: o.heartbeatMs ?? null, ...o.orch };
     Object.assign(tools, agentTools(orchDeps), { runConsult: (c) => consulter.runCallee(c) } satisfies AgentTools);
     const orch = startOrch(orchDeps);
     // The four alerts and the daily audit verification (M4, src/ops/alerts.ts); the entrypoint turns it on.
@@ -428,6 +438,7 @@ export const main: EntryMain = async (argv) => {
       web: webOptionsFromEnv(env),
       systemDir: systemDirPath(cfg),
       monitorMs: 60_000,
+      heartbeatMs: 60_000,
       onLockLost: () => lockLost.abort(),
       executors: await loadGateExecutors(cfg, env, { telegram: true }),
     });

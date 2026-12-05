@@ -9,7 +9,7 @@ import type { Logger } from '../core/log.js';
 import { closeSession, isHalted, openSession, type GateDeps } from '../gate/gateway.js';
 import { DEFAULT_DECISION_WINDOWS } from './deadline.js';
 import { DeferJobError, enqueue, type TaskName } from './jobs.js';
-import type { CosStep, LeadConsulter, Notifier, OwnerTurnPort, QReader, RecapStep, StepAuth, ThreadMessage, WriterStep } from './ports.js';
+import type { AgentRunPort, CosStep, LeadConsulter, Notifier, OwnerTurnPort, QReader, RecapStep, StepAuth, ThreadMessage, WriterStep } from './ports.js';
 
 export interface OrchSteps {
   qreader: QReader;
@@ -21,6 +21,8 @@ export interface OrchSteps {
   recap?: RecapStep;
   /** Owner turns of cockpit conversations (`lead.turn`, M3 #44); without it those jobs fail. */
   ownerTurn?: OwnerTurnPort;
+  /** Background agent sessions: the CoS heartbeat, missions and their reports (plan A8, A9); without it those jobs fail. */
+  agentRun?: AgentRunPort;
 }
 
 export interface OrchDeps {
@@ -45,11 +47,16 @@ export interface OrchDeps {
    * Plan-window token budget per step session (D-104). `consult` is the case-tree budget of the CoS session a
    * consult is made from (D-140: 400k; the Lead gets at most half of what remains).
    */
-  budgets?: Partial<Record<'qreader' | 'cos' | 'writer' | 'consult' | 'recap', number>>;
+  budgets?: Partial<Record<'qreader' | 'cos' | 'writer' | 'consult' | 'recap' | 'heartbeat' | 'mission', number>>;
   log?: Logger;
 }
 
-export const DEFAULT_BUDGETS = { qreader: 20_000, cos: 120_000, writer: 40_000, consult: 400_000, recap: 120_000 } as const;
+/**
+ * `heartbeat`: one CoS heartbeat session; `mission`: a mission's session, and the owning agent's review of its report
+ * (plan A8, A9) [ASSUMPTION: 1M and 5M plan tokens, like an owner turn's 3M].
+ */
+export const DEFAULT_BUDGETS = { qreader: 20_000, cos: 120_000, writer: 40_000, consult: 400_000, recap: 120_000, heartbeat: 1_000_000,
+  mission: 5_000_000 } as const;
 export const DEFAULT_TRIAGE_MAX_AGE_MS = 72 * 3_600_000;
 export const DEFAULT_CONSULT_TIMEOUT_MS = 5 * 60_000;
 
@@ -236,6 +243,20 @@ export async function abandonOrphanedRuns(sql: Db): Promise<number> {
   const r = await sql`
     UPDATE runs SET status = 'failed', error = 'abandoned', ended_at = now() WHERE status IN ('queued', 'running')`;
   return r.count;
+}
+
+/**
+ * Where an activation stands: `ok` (a run succeeded: its output is stored), `attempted` (a run started and never
+ * succeeded: it failed, was killed by a halt, or its process died), or `none`. A background agent session (the
+ * heartbeat, a mission, a mission's review) is never run a second time after `attempted`: its direct effects (shell,
+ * git, the web) would repeat (D-281).
+ */
+export async function activationState(sql: Db, agent: string, triggerKind: string, triggerRef: string)
+  : Promise<'ok' | 'attempted' | 'none'> {
+  const rows = await sql<{ status: string }[]>`
+    SELECT status FROM runs WHERE agent_id = ${agent} AND trigger_kind = ${triggerKind} AND trigger_ref = ${triggerRef}`;
+  if (rows.some((r) => r.status === 'ok')) return 'ok';
+  return rows.length > 0 ? 'attempted' : 'none';
 }
 
 /** The latest successful output of an activation, or null. */

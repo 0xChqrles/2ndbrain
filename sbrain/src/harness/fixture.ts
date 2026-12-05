@@ -23,6 +23,11 @@ export interface FixtureEngine {
    * without a model; absent, an owner turn on the fixture engine fails.
    */
   turnReply?: string | ((ctx: { agentId: string; message: string }) => string);
+  /**
+   * A background session's last message (a heartbeat, a mission, a mission's review; plan A8, A9), so a test can run
+   * one through serve without a model; absent, a background run on the fixture engine fails.
+   */
+  agentRunReply?: string | ((ctx: { agentId: string; purpose: string; prompt: string; cwd: string }) => string | Promise<string>);
 }
 
 

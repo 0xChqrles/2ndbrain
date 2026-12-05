@@ -224,3 +224,50 @@ export interface OwnerTurnPort {
   replied?(r: { threadId: string; agentId: string; text: string;
     telegram: { chat_id: number; topic_id: number | null; message_id: number } | null }): Promise<void>;
 }
+
+// ─────────────────────────────── background agent sessions (heartbeat, missions; plan A8, A9) ───────────────────────────────
+
+/** Why a background agent session runs; the session's system prompt says so (the owner is not in the conversation). */
+export type AgentRunPurpose = 'heartbeat' | 'mission' | 'mission_report';
+
+export interface AgentRunInput {
+  /** `cos` (a heartbeat), `mission` (a mission's own session), or the agent a mission reports to. */
+  agentId: string;
+  purpose: AgentRunPurpose;
+  /** The run's own session (origin `event`), opened and closed by orch (runStep); the token meters it at the proxy. */
+  sessionToken: string;
+  /**
+   * The working directory: a mission's workspace (missionWorkspace below); null: the agent's own (core/agents.ts
+   * agentWorkdir, or a Project Lead's persistent worktree).
+   */
+  cwd: string | null;
+  /** What the session is given: the digest, the brief, or the report, rendered by orch as data. */
+  prompt: string;
+  /** L0: the owner's confirmed directives. */
+  directives: string[];
+  timeoutMs: number;
+}
+
+export interface MissionWorkspace {
+  kind: 'worktree' | 'scratch';
+  dir: string;
+  branch: string | null;
+  /** HEAD when it was prepared (a worktree), else null. */
+  commit: string | null;
+}
+
+/**
+ * One background session of an agent with full tools (serve: Claude Code on the host, harness/turn.ts; the replay and
+ * tests: a fake). Its effects go through sbrain's tools (keyed on the run's trigger) or its own (Bash, git); orch never
+ * runs one activation twice (orch/missions.ts, orch/heartbeat.ts).
+ */
+export interface AgentRunPort {
+  run(input: AgentRunInput): Promise<{ text: string; engineSessionId: string | null }>;
+  /**
+   * A mission's per-run workspace (ARCHITECTURE §10.4): a worktree of `repo`'s local base on `mission/<id>` when the
+   * repository has one, else a scratch directory. Idempotent (a re-run gets the same one); never deleted by sbrain.
+   */
+  missionWorkspace(missionId: string, repo: string | null): Promise<MissionWorkspace>;
+  /** A worktree's HEAD now (the mission's report), or null when it can't be read. */
+  head?(dir: string): Promise<string | null>;
+}

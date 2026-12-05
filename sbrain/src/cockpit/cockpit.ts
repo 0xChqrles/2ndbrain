@@ -35,7 +35,7 @@ import { endTopicThread, postTopicMessage, type TelegramTarget } from '../orch/o
 import { FEEDBACK_VERDICT, parseCallbackData, parseFeedbackData, parseMemoryCallbackData, plainMessage, renderMemoryCard,
   renderPlainNotification, renderTelegramCard, textParts, type ParsedCallback, type ParsedMemoryCallback, type TelegramOutgoing } from './render.js';
 import { TelegramError, type TelegramApi, type TgCallbackQuery, type TgChat, type TgMessage, type TgUpdate, type TgUser } from './telegram.js';
-import { isForumChatId, SYSTEM_TOPIC, topicKeyOf, topicThreadOf } from './topics.js';
+import { ensureMissionTopic, isForumChatId, missionOfTopic, SYSTEM_TOPIC, topicKeyOf, topicThreadOf } from './topics.js';
 
 /** Renders a notification kind that has its own card (the brief, the paused-cases card); null: nothing to send. */
 export type KindRenderer = (tx: Db, notificationId: string) => Promise<TelegramOutgoing[] | null>;
@@ -230,10 +230,20 @@ export interface Where {
 /** Notification kinds that go to the System topic. */
 const SYSTEM_KINDS: readonly string[] = ['system', 'paused_cases'];
 
-/** The private chat, or with a forum the topic of `key` (an agent id or `system`; else the CoS topic, else General). */
+/**
+ * The private chat, or with a forum the topic of `key` (an agent id or `system`; else the CoS topic, else General). A
+ * mission's topic is created on its first line (D-281); when that fails the line goes to the CoS topic.
+ */
 async function deliveryTarget(sql: Db, deps: DeliverDeps, key: string): Promise<Where> {
   const forum = deps.forumChatId ?? null;
   if (forum === null) return { chatId: deps.ownerChatId, topicId: null };
+  if (missionOfTopic(key) !== null) {
+    const thread = await ensureMissionTopic(deps.sql, deps.api, forum, key).catch((err: unknown) => {
+      deps.log?.warn('mission topic not created', { key, error: err instanceof Error ? err.name : 'Error' });
+      return null;
+    });
+    if (thread !== null) return { chatId: forum, topicId: thread };
+  }
   return { chatId: forum, topicId: await topicThreadOf(sql, forum, key) };
 }
 
@@ -521,11 +531,18 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
     }
   }
 
-  /** The agent a message in this chat and topic goes to: the topic's agent; outside any topic (or System) the CoS. */
+  /**
+   * The agent a message in this chat and topic goes to: the topic's agent; in a mission's topic the agent that owns the
+   * mission (D-281); outside any topic (or System) the CoS.
+   */
   async function agentOf(m: TgMessage, where: Where): Promise<string> {
     if (forum === null || m.chat.id !== forum || where.topicId === null) return 'cos';
     const key = await topicKeyOf(deps.sql, forum, where.topicId);
-    return key === null || key === SYSTEM_TOPIC ? 'cos' : key;
+    if (key === null || key === SYSTEM_TOPIC) return 'cos';
+    const mission = missionOfTopic(key);
+    if (mission === null) return key;
+    const [owner] = await deps.sql<{ owner_agent: string }[]>`SELECT owner_agent FROM missions WHERE id = ${mission}`;
+    return owner?.owner_agent ?? 'cos';
   }
 
   /** The owner's text to an agent (§5.6): one turn of its Telegram conversation, answered in place (reply()). */

@@ -6,7 +6,8 @@
 //                repos (buildSyntheticRepo) are plain repositories without an origin and serve as bases the same way.
 //   worktrees    `git worktree add` on the base: a Lead keeps one persistent, writable worktree on branch
 //                `lead/<project>` at `<data>/worktrees/lead/<project>` (never deleted: it holds the Lead's uncommitted
-//                work; backed up, ops/backup.ts); a mission gets one per run (removeWorktree after). Each run first
+//                work; backed up, ops/backup.ts); a mission gets one per run on `mission/<id>`, kept after it ends for
+//                the owning agent's review (orch/missions.ts, D-281; removeWorktree is never called on it). Each run first
 //                fast-forwards a Lead's branch to the base's default branch when it can (never losing work).
 //   lease        one session at a time in a Lead's worktree, across processes (leaseLeadWorktree, `<dir>.lease`): a
 //                run that finds it busy works in a side worktree on a branch of its own off the Lead's (D-274).
@@ -379,7 +380,12 @@ async function sideWorktree(o: { base: string; dir: string; branch: string; log?
   } };
 }
 
-/** Removes a per-run worktree (a mission's) and forgets it; the branch stays. Never used on a Lead's worktree. */
+/** A worktree's HEAD, or null when it can't be read (a mission's report names it, D-281). */
+export async function worktreeHead(dir: string): Promise<string | null> {
+  return git(['-C', dir, 'rev-parse', 'HEAD'], 10_000, dir).then((r) => r.stdout.trim() || null, () => null);
+}
+
+/** Removes a per-run worktree and forgets it; the branch stays. Never used on a Lead's worktree. */
 export async function removeWorktree(base: string, dir: string): Promise<void> {
   await git(['-C', base, 'worktree', 'remove', '--force', dir], 60_000, base).catch(() => undefined);
   await rm(dir, { recursive: true, force: true });

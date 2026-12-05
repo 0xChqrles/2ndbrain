@@ -7,7 +7,8 @@
 //                   and deduplicates; the repository is off-box (rest-server --append-only, S3 with object lock, sftp…).
 //                   The agents' work is kept too (D-273): `worktrees/` (a Lead's uncommitted files) and `mirrors/`
 //                   (the base clones, whose object stores hold the Lead branches' commits, pushed or not), and the
-//                   knowledge repository (the CoS's, Lead Pro's and Lead Perso's files and commits, D-279).
+//                   knowledge repository (the CoS's, Lead Pro's and Lead Perso's files and commits, D-279), and
+//                   `missions/` (missions' scratch directories; their worktrees are under `worktrees/`, D-281).
 //                   Unless the target is append-only, old snapshots are forgotten and pruned (7 daily, 4 weekly,
 //                   6 monthly). Not backed up: secrets (/etc/sbrain/creds, the Telegram session, the Lead login),
 //                   and the code (git).
@@ -50,9 +51,10 @@ export const COUNTED_TABLES = [
  * Data-dir entries a backup keeps (relative to the data dir; the Lead login is left out). `mirrors` (the default
  * SBRAIN_MIRRORS_DIR) and `worktrees` go together: restored to the same paths, each Lead worktree is again linked to
  * its base clone with its commits. A worktree whose link is broken (a base clone elsewhere, not restored) is moved
- * aside on the next run and a fresh one is made (ensureWorktree), so its files are kept either way.
+ * aside on the next run and a fresh one is made (ensureWorktree), so its files are kept either way. `missions`: the
+ * scratch directories of missions without a repository (D-281).
  */
-export const DATA_PATHS = ['files', 'web', 'cockpit', 'mirrors', 'worktrees'] as const;
+export const DATA_PATHS = ['files', 'web', 'cockpit', 'mirrors', 'worktrees', 'missions'] as const;
 
 export interface BackupConfig {
   instance: string;

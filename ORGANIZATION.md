@@ -72,6 +72,13 @@ run:      queued → running → ok | failed | timeout | budget_exceeded | cance
 halted runs and cases → paused (on resume) → restarted or closed by the owner
 ```
 
+*As built (step 2, D-281):* the CoS heartbeat wakes a fresh CoS session only when its SQL digest has something new (new
+triaged events, commitments overdue or due within 2 h, cases waiting on someone, pending cards); the interval is the
+owner's `heartbeat_minutes` (30–60, default 45), quiet hours and halts skip it. A mission is a run of the one `mission`
+agent: queued → running → reviewing → done, or failed; `awaiting_owner` and `cancelled` are not reached yet (step 9). A
+mission's session, like a heartbeat's and a review's, is never run twice: one that started and did not succeed ends
+the mission `failed` with a report saying why.
+
 ---
 
 ## 6. Inter-agent protocol
@@ -84,6 +91,9 @@ Agents talk through `agent_messages` rows written by sbrain's MCP tools (`consul
 
 Every agent can also read every thread and every memory item directly (§8), so a consult is for asking another
 agent to **think**, not for getting access.
+
+*As built (step 2, D-281):* a mission's report reaches the agent that owns it through `missions.report` and the
+`mission.report` job (which wakes that agent with the report), not an `agent_messages` row.
 
 ### 6.2 Schemas
 

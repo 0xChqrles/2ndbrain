@@ -242,6 +242,36 @@ describe.skipIf(!TEST_DB_URL)('cockpit forum topics (mock Telegram, live databas
     expect(tg.sent('sendMessage')[0]).not.toHaveProperty('message_thread_id');
   });
 
+  it('a mission\'s lines go to its own topic, created on the first one; the owner writing there talks to its owner (D-281)', async () => {
+    const [m] = await db.sql<{ id: string }[]>`
+      INSERT INTO missions (owner_agent, created_by_agent, brief, idem_key)
+      VALUES ('lead:perso', 'cos', ${db.sql.json({ v: 1, title: 'Compare energy contracts', brief: 'Compare and switch.', repo: null })}, 'k-topic')
+      RETURNING id`;
+    const key = `mission:${m?.id ?? ''}`;
+    const insert = async () => (await db.sql<{ id: string }[]>`
+      INSERT INTO notifications (kind, tier, delivery, body, topic) VALUES ('agent', 'decide', 'now', ${db.sql.json({ what: 'mission line' })}, ${key})
+      RETURNING id`)[0]?.id ?? '';
+    expect(await deliver(deps, await insert())).toMatchObject({ status: 'sent' });
+    expect(await deliver(deps, await insert())).toMatchObject({ status: 'sent' });
+    expect(tg.sent('createForumTopic').map((p) => p['name'])).toEqual(['Mission: Compare energy contracts']);
+    const thread = (await listTopics(db.sql, FORUM)).find((t) => t.key === key)?.thread_id;
+    expect(thread).toBeGreaterThan(0);
+    expect(tg.sent('sendMessage').map((p) => p['message_thread_id'])).toEqual([thread, thread]);
+    // The owner answers in the mission's topic: a turn of the agent that owns the mission.
+    await createCockpit(deps).handleUpdate(say('Go with the cheapest green one', { topic: thread }));
+    expect((await turns()).map((t) => [t.agent_id, t.text, t.telegram.topic_id])).toEqual([['lead:perso', 'Go with the cheapest green one', thread]]);
+    // A mission whose topic cannot be created: its line goes to the CoS topic rather than nowhere.
+    tg.clear();
+    const [m2] = await db.sql<{ id: string }[]>`
+      INSERT INTO missions (owner_agent, created_by_agent, brief, idem_key)
+      VALUES ('cos', 'cos', ${db.sql.json({ v: 1, title: null, brief: 'Tidy the downloads folder', repo: null })}, 'k-topic-2') RETURNING id`;
+    tg.failNext.set('createForumTopic', { code: 400, description: 'Bad Request: not enough rights to create a topic' });
+    await deliver(deps, (await db.sql<{ id: string }[]>`
+      INSERT INTO notifications (kind, tier, delivery, body, topic) VALUES ('agent', 'decide', 'now', ${db.sql.json({ what: 'x' })}, ${`mission:${m2?.id ?? ''}`})
+      RETURNING id`)[0]?.id ?? '');
+    expect(tg.sent('sendMessage').map((p) => p['message_thread_id'])).toEqual([topics['cos']]);
+  });
+
   it('reply() answers where the owner wrote, quoting the message, in as many parts as it takes; never anywhere else', async () => {
     const cockpit = createCockpit(deps);
     const long = `${'a'.repeat(3000)}\n${'b'.repeat(3000)}`;

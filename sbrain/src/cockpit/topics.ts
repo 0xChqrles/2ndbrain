@@ -6,7 +6,9 @@
 // `sbrain topics setup` checks the forum, creates the topics that are missing (createForumTopic) and records them in
 // `telegram_topics`; it also mutes the forum and the bot's private chat for triage (`muted_conversations`, plan T8),
 // since the owner's Telegram account reads both. The cockpit routes an owner message by its topic (none, General or
-// System → the CoS) and posts a notification in its topic. This module is the table's only writer.
+// System → the CoS; a mission's → the agent that owns it) and posts a notification in its topic. A running mission
+// gets its own topic (`mission:<id>`, titled after its brief) when its first line is delivered (ensureMissionTopic,
+// D-281). This module is the table's only writer.
 
 import type { Db, Sql } from '../core/db.js';
 import type { JsonValue } from '../core/hash.js';
@@ -48,6 +50,38 @@ export async function topicThreadOf(sql: Db, chatId: number, key: string): Promi
   const rows = await sql<{ key: string; thread_id: number }[]>`
     SELECT key, thread_id FROM telegram_topics WHERE chat_id = ${chatId} AND key IN (${key}, 'cos')`;
   return rows.find((r) => r.key === key)?.thread_id ?? rows.find((r) => r.key === 'cos')?.thread_id ?? null;
+}
+
+/** A mission's topic key (orch/missions.ts missionTopic): `mission:<uuid>`. */
+const MISSION_KEY = /^mission:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+
+/** The mission a topic key names, or null. */
+export function missionOfTopic(key: string): string | null {
+  return MISSION_KEY.exec(key)?.[1] ?? null;
+}
+
+/**
+ * A mission's topic in the forum, created on first use (D-281): its thread id, or null when the key is not a mission's
+ * or the mission is unknown. Recorded as soon as Telegram created it (on `sql`, outside the caller's transaction, so a
+ * failed send after it does not forget it); two deliveries racing may create a second, unused topic (the first row
+ * wins), as setupTopics' crash window may.
+ */
+export async function ensureMissionTopic(sql: Sql, api: TelegramApi, chatId: number, key: string): Promise<number | null> {
+  const missionId = missionOfTopic(key);
+  if (missionId === null) return null;
+  const [have] = await sql<{ thread_id: number }[]>`SELECT thread_id FROM telegram_topics WHERE chat_id = ${chatId} AND key = ${key}`;
+  if (have) return have.thread_id;
+  const [m] = await sql<{ title: string | null; brief: string | null }[]>`
+    SELECT brief->>'title' AS title, brief->>'brief' AS brief FROM missions WHERE id = ${missionId}`;
+  if (!m) return null;
+  const line = (m.title ?? m.brief?.split(/\r?\n/)[0] ?? '').trim().replace(/\s+/g, ' ');
+  const title = `Mission: ${line === '' ? missionId.slice(0, 8) : line}`.slice(0, 128);
+  const topic = await api.call<TgForumTopic>('createForumTopic', { chat_id: chatId, name: title });
+  await sql`
+    INSERT INTO telegram_topics (chat_id, key, thread_id, title) VALUES (${chatId}, ${key}, ${topic.message_thread_id}, ${title})
+    ON CONFLICT DO NOTHING`;
+  const [row] = await sql<{ thread_id: number }[]>`SELECT thread_id FROM telegram_topics WHERE chat_id = ${chatId} AND key = ${key}`;
+  return row?.thread_id ?? topic.message_thread_id;
 }
 
 /** The topics this instance should have: the fixed ones, one per active Project Lead, then System. */

@@ -71,7 +71,7 @@ export interface AgentTools {
   runConsult?: (c: ConsultToRun) => void;
   missionStart?: (i: { sessionId: string; agentId: string; ownerAgent: string; brief: JsonObject; idemKey: string })
     => Promise<ToolResult<{ mission_id: string; status: string; deduped: boolean }>>;
-  notifyOwner?: (i: { agentId: string; text: string; when: 'now' | 'brief'; dedupKey: string })
+  notifyOwner?: (i: { sessionId: string; agentId: string; text: string; when: 'now' | 'brief'; dedupKey: string })
     => Promise<ToolResult<{ notification_id: string; delivery: string; deduped: boolean }>>;
   caseGet?: (caseId: string) => Promise<ToolResult<{ case: JsonObject }>>;
   caseUpdate?: (i: { agentId: string; caseId: string; op: 'close' | 'restart'; revision: number | null })
@@ -562,7 +562,7 @@ export function createMcpServer(deps: McpDeps): Server {
       const a = NotifyOwnerArgs.safeParse(args);
       if (!a.success) return { ok: false, error: 'invalid_arguments' };
       if (!tools.notifyOwner) return { ok: false, error: 'unavailable' };
-      return tools.notifyOwner({ agentId: session.agentId, text: a.data.text, when: a.data.when ?? 'now',
+      return tools.notifyOwner({ sessionId: session.id, agentId: session.agentId, text: a.data.text, when: a.data.when ?? 'now',
         dedupKey: await key('notify_owner', args) });
     }
     if (name === 'case_get') {

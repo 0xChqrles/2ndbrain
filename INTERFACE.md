@@ -11,7 +11,10 @@
 > **v2 (D-240, D-241, 2026-12-04).** What changes for the owner:
 > - **Topics per agent:** `CoS`, `Pro`, `Perso`, one per project Lead, one per running mission, `System`. A message
 >   outside any topic goes to the CoS. The owner mostly talks to the Leads; the CoS is the default voice *to* the
->   owner (§5.6).
+>   owner (§5.6). *As built (step 2, D-281):* a mission's topic (`Mission: <title>`) is created on its first line (it
+>   started; it finished or failed, with its report's start); the mission's own `notify_owner` lands there, and the
+>   owner writing there talks to the agent that owns the mission. These lines are notifier items (kind `agent`, tier
+>   `decide`).
 > - **Far fewer cards.** Agents act without approval; a card appears only when an owner rule says `ask` (§9.5), when
 >   the bank asks for 3-D Secure, or when an agent genuinely needs a decision only the owner can make. Typed "yes",
 >   "oui", "go" in the thread approves, like the buttons (D-39 and D-121's callback-only rule are withdrawn).
@@ -172,6 +175,8 @@ Owner-tunable settings are deliberately **not** in signed git policy. The owner-
 - *As built (D-258, D-259):* `ask_actions`, a list of action types or `["*"]`, empty by default. A proposal (a case
   reply or an agent's `action_submit`) with a listed type waits for the owner's card instead of executing by default (the stand-in for an owner rule's `ask`,
   ACTIONS §9.5, until `owner_rules` exists).
+- *As built (D-281):* `heartbeat_minutes`, the interval between CoS heartbeats, an integer from 30 to 60 (default 45).
+  The heartbeat skips quiet hours and mode `off`, and wakes the CoS only when its digest has something new.
 
 ### 11.5 Briefs and visible silence
 

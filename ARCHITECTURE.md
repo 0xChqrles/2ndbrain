@@ -259,7 +259,9 @@ aside, never removed; `sim seed` never rebuilds a synthetic base, so its Leads' 
 session at a time works in a Lead's worktree, across processes (a `<worktree>.lease` file): a run that finds it busy
 for 5 s (`attach`: 30 s) works in a side worktree on its own branch `lead/<project>.run-<id>` off the Lead's, removed
 after the run unless it holds uncommitted work, its branch kept if it has commits (D-274). Missions get a worktree per
-run (`missionWorkspace`). Lead worktrees and base clones are in the backup. Halt kills each session's whole process
+run (`missionWorkspace`, branch `mission/<id>`), kept after the run for the owning agent's review, or a scratch
+directory `<data>/missions/<id>` without a local base (D-281). Lead worktrees, mission workspaces and base clones are in
+the backup. Halt kills each session's whole process
 tree, sudo children included, and a headless session's leftovers die when its root exits (`core/proctree.ts`;
 ACTIONS.md §9.8; D-274).
 
@@ -320,7 +322,8 @@ private chat: the CoS), answered in the same topic as a reply to the message by 
 until Telegram takes it (D-280); one turn at a time per agent; the thread closes after 45 min idle (on the injected
 clock) or `/done` (refused while the agent is still answering). Commands, `/halt` first, are parsed before any topic lookup. Notifications go to a
 topic (an agent's own for `notify_owner`, System for alerts, the CoS's otherwise). Without a usable forum the private
-chat does everything. Mission topics and typed "yes" come later [UNVERIFIED: built against a Bot API mock].
+chat does everything. A running mission gets its own topic on its first line, and the owner writing there talks to the
+agent that owns it (D-281). Typed "yes" comes later [UNVERIFIED: built against a Bot API mock].
 
 ### 5.7 Interaction modes, decision capture and learning — D-13
 
@@ -476,9 +479,15 @@ lifecycle are those of v1.1 (`docs/design-history/spec-v1.1/ARCHITECTURE.md` §1
 - **Any work.** Missions are not only code: "plan the March trip", "compare energy contracts and switch", "clean up
   my subscriptions" are missions of Lead Perso.
 
-*As built (step 2, D-277):* `mission_start` writes a `missions` row (`queued`) and its `mission.run` job in one
-transaction, once per idempotency key; the runner is the next step's work (plan commit 17), and until then the job
-waits, because no worker claims a task without a handler.
+*As built (step 2, D-277, D-281):* `mission_start` writes a `missions` row (`queued`) and its `mission.run` job in one
+transaction, once per idempotency key. The runner (`orch/missions.ts`) is one agent session of the `mission` agent
+(`system/agents/mission.md`; the mission's id is the run's trigger) in a per-run workspace: a worktree of the brief's
+repository's local base on `mission/<id>`, else a scratch directory, kept after the run for the review. It posts a line
+in the mission's topic when it starts and ends; its last message becomes the `MissionReport` (filled by orch), and the
+`mission.report` job gives the owning agent one background session to review it and tell the owner what matters.
+States: queued → running → reviewing → done, or failed. A session that started and never succeeded (a crash, a halt, a
+timeout) is not run again: the mission ends `failed` and reports why. Missions run on their own worker, at most 2 at
+once (§10.6). Modes, budgets and engines per mission, `awaiting_owner` and cancellation are step 9.
 
 Progress goes to the mission's Telegram topic only on state changes, `blocked`, or when asked. A `MissionReport` goes
 back to the Lead that owns the mission, which tells the owner what matters.

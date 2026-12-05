@@ -147,3 +147,35 @@ export function leadUserPrompt(i: LeadPromptInput): string {
     : 'This is a thorough consult: check the relevant code paths and tests before answering.');
   return lines.join('\n');
 }
+
+const BACKGROUND_PURPOSE: Readonly<Record<'heartbeat' | 'mission' | 'mission_report', string[]>> = {
+  heartbeat: ['This is a heartbeat: sbrain woke you because its digest of what changed is not empty. Decide what needs',
+    'doing and do it (act, delegate, start a mission), tell the owner what matters, and do nothing when nothing does.'],
+  mission: ['You are a mission: one piece of work with a brief, started for the agent that owns it. Work until the brief is',
+    'done or you are blocked; your last message is your report to that agent.'],
+  mission_report: ['A mission you own has ended and its report is below. Review it, tell the owner what matters, and follow up',
+    'when work is left (a new mission, a consult).'],
+};
+
+/**
+ * A background session of an agent (the CoS heartbeat, a mission, a Lead reading a mission's report; plan A8, A9):
+ * appended to Claude Code's system prompt. Nobody reads the conversation: the owner hears only what the agent sends
+ * with notify_owner (or an action). `workdir` is the session's directory: the agent's own, or a mission's workspace.
+ */
+export function backgroundSystemAppend(i: { agentId: string; charter: string; workdir: string;
+  purpose: 'heartbeat' | 'mission' | 'mission_report'; directives?: readonly string[] }): string {
+  return [
+    i.charter.trim(),
+    '',
+    `## This run (${i.agentId})`,
+    '',
+    ...BACKGROUND_PURPOSE[i.purpose],
+    'The owner is not in this conversation and does not read it: to tell the owner something, use notify_owner.',
+    i.purpose === 'mission'
+      ? `The current directory, ${i.workdir}, is this mission's own workspace: it is writable and kept after the run.`
+      : dirLines(i.workdir)[0] ?? '',
+    'You have every tool (shell, file edits, the web, subagents) and passwordless sudo.',
+    ...TOOL_LINES,
+    ...directivesBlock(i.directives),
+  ].join('\n');
+}

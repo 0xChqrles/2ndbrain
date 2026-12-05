@@ -204,3 +204,39 @@ export const CaptureOutput = z.object({
   captures: z.array(Capture).max(20),
 });
 export type CaptureOutput = z.infer<typeof CaptureOutput>;
+
+// ─────────────────────────────── missions (ORGANIZATION.md §6.2, ARCHITECTURE.md §10.1; plan A9, D-281) ───────────────────────────────
+
+/**
+ * A mission's brief as `mission_start` stores it (missions.brief). Step 2's minimum: a title, the brief, and an
+ * optional repository (`owner/name`) to work on in a per-run worktree; without one the mission works in a scratch
+ * directory. The plan-token budget, mode and engine of the full v2 shape come with step 9.
+ */
+export const MissionBrief = z.object({
+  v: z.literal(1),
+  title: z.string().max(200).nullable(),
+  brief: z.string().min(1).max(8000),
+  repo: z.string().max(201).nullable(),
+});
+export type MissionBrief = z.infer<typeof MissionBrief>;
+
+/**
+ * What a mission hands back to the agent that owns it (missions.report), filled by orch, not by the mission: how it
+ * ended, its final message, and where its work is (the workspace; for a worktree, the branch and the commits it made).
+ */
+export const MissionReport = z.object({
+  v: z.literal(1),
+  status: z.enum(['done', 'failed']),
+  /** done: the mission's final message; failed: why (`interrupted`, `halted`, `timeout`, an error name). */
+  summary: z.string().max(8000),
+  reason: z.string().max(200).nullable(),
+  workspace: z.object({
+    kind: z.enum(['worktree', 'scratch']),
+    dir: z.string().max(500),
+    branch: z.string().max(200).nullable(),
+    /** The worktree's HEAD when the mission started, and when it ended (null: a scratch directory, or unknown). */
+    base: z.string().max(64).nullable(),
+    head: z.string().max(64).nullable(),
+  }),
+});
+export type MissionReport = z.infer<typeof MissionReport>;

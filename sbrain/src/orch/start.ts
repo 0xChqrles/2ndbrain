@@ -1,6 +1,8 @@
-// Orch as a module of `sbrain serve` (docs/m0-runtime.md): the job worker running the pipeline handlers, plus the
-// timers: the gate's outbox every second, and the expiry and reconciliation sweeps every minute. Each pass ends with
-// syncCases, so a case follows its card (approved, executed, invalidated, expired) within a tick.
+// Orch as a module of `sbrain serve` (docs/m0-runtime.md): the job worker running the pipeline handlers, a second
+// worker for missions (at most `missionConcurrency` at once, §10.6, so a long mission never holds a pipeline slot), plus
+// the timers: the gate's outbox every second, the expiry and reconciliation sweeps every minute, and, when the
+// entrypoint turns it on, the CoS heartbeat (plan A8, D-281). Each pass ends with syncCases, so a case follows its card
+// (approved, executed, invalidated, expired) within a tick.
 
 import { z } from 'zod';
 import { closeAndNotify } from './threads.js';
@@ -14,6 +16,8 @@ import { briefDeps, briefTick } from './brief.js';
 import { claimableTasks, syncControl } from './control.js';
 import { deliverDue, notifierDeps } from './notifier.js';
 import { outcomeTick } from './outcomes.js';
+import { cosHeartbeatStage, heartbeatTick } from './heartbeat.js';
+import { missionReportStage, missionRunStage } from './missions.js';
 import { normalizeStage, qreadStage, routeStage } from './stages.js';
 import type { OrchDeps } from './support.js';
 
@@ -68,8 +72,18 @@ export function pipelineHandlers(deps: OrchDeps): Handlers {
       await telegramReplyStage({ sql: deps.sql, gate: deps.gate, ownerTurn: deps.steps.ownerTurn, log: deps.log }, p.thread_id,
         p.message_id, p.telegram);
     },
+    // A heartbeat whose digest had something new: one CoS session (plan A8, D-281).
+    'cos.heartbeat': async (j) => { await cosHeartbeatStage(deps, payload(z.object({ heartbeat_id: Uuid }), j).heartbeat_id); },
+    // A mission's session in its workspace, then its report to the agent that owns it (plan A9, D-281).
+    'mission.run': async (j) => { await missionRunStage(deps, payload(z.object({ mission_id: Uuid }), j).mission_id); },
+    'mission.report': async (j) => { await missionReportStage(deps, payload(z.object({ mission_id: Uuid }), j).mission_id); },
   };
 }
+
+/** Tasks the missions' worker runs, and only it. */
+export const MISSION_TASKS: readonly TaskName[] = ['mission.run'];
+/** Missions at once (§10.6) [ASSUMPTION: 2, the spec's default]. */
+export const DEFAULT_MISSION_CONCURRENCY = 2;
 
 /** One outbox pass, then the cases follow their cards, then the notifications whose time came are delivered. */
 export async function outboxTick(deps: OrchDeps): Promise<void> {
@@ -104,15 +118,27 @@ export interface StartOrchOptions extends OrchDeps {
   sweepMs?: number;
   /** Dev only: a clock whose offset follows the `sim_clock` row (`sbrain sim clock`), refreshed every outbox tick. */
   simClock?: OffsetClock;
+  /**
+   * The heartbeat timer's period (plan A8): off when absent or null (tests, the replay and crash runs never wake an
+   * unscripted CoS); `sbrain serve` turns it on at 60 s. The interval between heartbeats is the owner's setting.
+   */
+  heartbeatMs?: number | null;
+  /** Missions running at once (§10.6). Default 2. */
+  missionConcurrency?: number;
 }
 
 /** Starts the worker and the timers. `stop()` waits for in-flight passes and jobs to finish. */
 export function startOrch(deps: StartOrchOptions): Stoppable {
   const all = pipelineHandlers(deps);
-  const handlers: Handlers = deps.tasks === undefined ? all
+  const chosen: Handlers = deps.tasks === undefined ? all
     : Object.fromEntries(deps.tasks.flatMap((t) => (all[t] ? [[t, all[t]]] : [])));
-  const worker = startWorker(deps.sql, { handlers, concurrency: deps.concurrency ?? 2, taskFilter: claimableTasks(deps),
-    pollMs: deps.pollMs ?? 250, ...(deps.log ? { log: deps.log } : {}) });
+  const pick = (mission: boolean): Handlers => Object.fromEntries(Object.entries(chosen)
+    .filter(([t]) => MISSION_TASKS.includes(t as TaskName) === mission));
+  const common = { taskFilter: claimableTasks(deps), pollMs: deps.pollMs ?? 250, ...(deps.log ? { log: deps.log } : {}) };
+  const worker = startWorker(deps.sql, { handlers: pick(false), concurrency: deps.concurrency ?? 2, ...common });
+  const missionHandlers = pick(true);
+  const missionWorker = Object.keys(missionHandlers).length === 0 ? null
+    : startWorker(deps.sql, { handlers: missionHandlers, concurrency: deps.missionConcurrency ?? DEFAULT_MISSION_CONCURRENCY, ...common });
   const inFlight = new Set<Promise<void>>();
   const every = (ms: number, name: string, fn: () => Promise<void>): NodeJS.Timeout => {
     let busy = false;
@@ -137,12 +163,15 @@ export function startOrch(deps: StartOrchOptions): Stoppable {
     // The daily brief (issue #28): once per owner-local day, at brief_time or when a hold over it ends. Not in
     // `sbrain orch` alone (a task subset, no cockpit).
     ...(deps.tasks === undefined ? [every(deps.sweepMs ?? 60_000, 'brief', async () => { await briefTick(briefDeps(deps)); })] : []),
+    // The CoS heartbeat (plan A8): only when the entrypoint turns it on, and not in `sbrain orch` alone.
+    ...(deps.tasks === undefined && typeof deps.heartbeatMs === 'number' && deps.heartbeatMs > 0
+      ? [every(deps.heartbeatMs, 'heartbeat', async () => { await heartbeatTick(deps); })] : []),
   ];
   return {
     async stop() {
       for (const t of timers) clearInterval(t);
       await Promise.all([...inFlight]);
-      await worker.stop();
+      await Promise.all([worker.stop(), missionWorker?.stop()]);
     },
   };
 }

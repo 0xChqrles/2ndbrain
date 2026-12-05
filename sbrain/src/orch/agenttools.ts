@@ -3,9 +3,9 @@
 // tables (missions, jobs, notifications, cases), so the writer matrix (test/writers.test.ts) keeps one writer per table.
 //
 //   missionStart   a `missions` row (queued) and its `mission.run` job in one transaction, once per idempotency key;
-//                  the runner is plan commit 17 (until then the job waits: no worker claims a task without a handler)
+//                  orch/missions.ts runs it (D-281). A mission that starts another one gives it its own owner
 //   notifyOwner    a notifier item of kind `agent` (the policy decides the tier; text never buys an interrupt), once per key,
-//                  posted in the calling agent's Telegram topic
+//                  posted in the calling agent's Telegram topic (a mission's: its own, `mission:<id>`)
 //   caseGet        a case as an agent reads it
 //   caseUpdate     close silently (before any live proposal, or paused) or restart a paused case, guarded on the revision;
 //                  the close and the gate's propose lock the case row, so a reply is never queued for a closed case
@@ -18,6 +18,7 @@ import type { AgentTools } from '../gate/mcp.js';
 import { askHash } from './cases.js';
 import { restartCase } from './control.js';
 import { enqueue } from './jobs.js';
+import { MISSION_AGENT, missionTopic } from './missions.js';
 import { notifierDeps, notify } from './notifier.js';
 import { getStage, threadMessages, type CaseState, type OrchDeps } from './support.js';
 import type { QReadStage } from './stages.js';
@@ -27,12 +28,20 @@ const CLOSABLE: readonly CaseState[] = ['new', 'investigating', 'awaiting_consul
 
 export function agentTools(deps: OrchDeps): Required<Omit<AgentTools, 'runConsult'>> {
   return {
-    missionStart: (i) => missionStart(deps.sql, i),
+    async missionStart(i) {
+      // A mission's own mission_start: the new one reports to the same owner as its parent (a mission owns nothing).
+      const parent = i.agentId === MISSION_AGENT ? await missionOfSession(deps.sql, i.sessionId) : null;
+      const ownerAgent = i.ownerAgent === MISSION_AGENT ? parent?.owner_agent ?? 'cos' : i.ownerAgent;
+      return missionStart(deps.sql, { ...i, ownerAgent });
+    },
     async notifyOwner(i) {
       const firstLine = i.text.split(/\r?\n/).find((l) => l.trim() !== '')?.trim() ?? i.text.trim();
       const before = await deps.sql`SELECT 1 FROM notifications WHERE kind = 'agent' AND dedup_key = ${i.dedupKey}`;
+      // In the agent's own topic (D-279); a mission's goes to the mission's topic (D-281).
+      const mission = i.agentId === MISSION_AGENT ? await missionOfSession(deps.sql, i.sessionId) : null;
       const r = await notify(notifierDeps(deps), { kind: 'agent', tier: i.when === 'brief' ? 'brief' : 'decide', dedupKey: i.dedupKey,
-        body: { what: `${i.agentId}: ${firstLine}`, text: i.text }, topic: i.agentId }); // in the agent's own topic (D-279)
+        body: { what: `${mission ? `mission ${mission.id.slice(0, 8)}` : i.agentId}: ${firstLine}`, text: i.text },
+        topic: mission ? missionTopic(mission.id) : i.agentId });
       if (!r) return { ok: false, error: 'not_written' };
       return { ok: true, notification_id: r.id, delivery: r.delivery, deduped: before.length > 0 };
     },
@@ -73,6 +82,14 @@ async function closeSilently(sql: Sql, caseId: string, revision: number | null, 
     await tx`UPDATE cases SET state = 'closed_silent' WHERE id = ${caseId}`;
     return { ok: true as const, state: 'closed_silent', revision: c.revision };
   });
+}
+
+/** The mission a session of the `mission` agent runs (its run's trigger), or null. */
+async function missionOfSession(sql: Sql, sessionId: string): Promise<{ id: string; owner_agent: string } | null> {
+  const [m] = await sql<{ id: string; owner_agent: string }[]>`
+    SELECT m.id::text, m.owner_agent FROM runs r JOIN missions m ON m.id = r.trigger_ref
+    WHERE r.session_id = ${sessionId} AND r.agent_id = ${MISSION_AGENT} AND r.trigger_kind = 'mission' LIMIT 1`;
+  return m ?? null;
 }
 
 /** The mission and its job, once per idempotency key (a re-run of the calling activation finds the first one). */

@@ -29,12 +29,12 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             Reads TELEGRAM_API_ID / TELEGRAM_API_HASH (my.telegram.org), asks for the phone, the code
                             and the 2FA password, and writes SBRAIN_TELEGRAM_SESSION_FILE (mode 0600). A session file
                             from the GramJS login keeps working (converted at each start); no new login is needed
-           halt [reason]    stop everything now (SECURITY §9.8): writes the halt sentinel (SBRAIN_HALT_SENTINEL,
+           halt [reason]    stop everything now (ACTIONS §9.8): writes the halt sentinel (SBRAIN_HALT_SENTINEL,
                             default /run/sbrain/halt/HALT) first, then the DB flag; exit 1 only if the sentinel failed
            resume --confirm [reason]   clear the DB flag, then the sentinel (CLI only); cases the halt parked come
                             back paused: sbrain case list | restart <id> | close <id>
            pause [reason] | unpause   the soft pause: no new activation starts; pending cards can still be decided
-           revoke approval|session|tree|source <id>   revocation (SECURITY §9.5): audited, effective at the next check
+           revoke approval|session|tree|source <id>   revocation (ACTIONS §9.5): audited, effective at the next check
            agent pause|resume <id>    stop or restart one agent (DB override, no deploy)
            sim say|tail|clock|seed   drive the synthetic world (sbrain sim help)
            replay <scenario|all> [--llm cassette|live|record|update] [--keep] [--verbose]   run a scenario from

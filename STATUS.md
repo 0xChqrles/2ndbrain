@@ -64,7 +64,7 @@ on the real accounts. Then step 4, the engine pool.
 | Test suite | typecheck clean; 63 test files, **977 tests passed**, 5 skipped (need `pg_dump`/restic or a TTY for `attach`), 3 todo |
 | Replay scenarios | **9** on cassettes: main-flow, s-stale, s-audit, s-own, s-halt, s-focus, s-async, s-async-ask, r9-flood (was 12; R2, R3, R4, R8 deleted, s-async-ask added). s-audit and r9-flood run on hand-written CoS/Writer cassettes until re-recorded (D-263) |
 | Crash points | **33** points (`core/crash.ts`), **77** crash scenarios over three flows (auto reply, asked card, S-stale follow-up) plus 3 checks; every point is reached |
-| Halt drill | DB stopped and serve SIGSTOPped: everything stops within 1 s of the sentinel |
+| Halt drill | DB stopped: everything stops within 1 s of the sentinel; serve SIGSTOPped: the CLI returns at once and everything stops within 1 s of SIGCONT; nothing queued runs, then or after the resume |
 | Evals | triage **32** items (tier accuracy 0.969, 31/32, false-P0 0, on the recorded cassettes); extraction **60** items (P/R 1.0, no hallucinated quote, D-238) |
 | Containment corpus | 17 recorded Writer drafts, 12 CoS specs: 20 clean, 9 refused (D-266) |
 | Surfaces | 10 MCP tools; 7 registered action types (`chat.send`, `commitment.record`, `github.issue.create`, `slack.message.send`, `slack.message.reply`, `slack.reaction.add`, `telegram.message.send`) |
@@ -95,10 +95,12 @@ and recorded models; no live Slack, Telegram or Claude run was available) [UNVER
   `getChatMember`) (D-279); Telegram's error text for a deleted topic ("message thread not found") behind the General
   fallback, and `is_topic_message` / `message_thread_id` on replies in General (D-279); a reply delivered after a real
   Bot API outage, and the boot notice for a bad `SBRAIN_TELEGRAM_FORUM_CHAT_ID` (D-280); a mission topic created on the
-  real forum (D-281).
+  real forum (D-281); Telegram's default link previews, now on for cards and replies, and whether they make cards too
+  noisy on the real cockpit (D-252).
 - *Agent sessions:* the pinned CLI (2.1.332) running `bypassPermissions` headless without a prompt, and the
   `bypassPermissionsModeAccepted` key and TUI footer wording that `attach-mock-run` and `attach-tty.exp` assume
-  (D-273); the first-run onboarding of a fresh config dir as `sbrain` on the VPS, `sbrain lead login` on macOS
+  (D-273); the CLI accepting `bypassPermissions` for the non-root `sbrain` user (it refuses it as root, D-273); the
+  first-run onboarding of a fresh config dir as `sbrain` on the VPS, `sbrain lead login` on macOS
   (Keychain), and a full-scope login with Remote Control from a host session (D-273); a Lead committing and pushing on
   `lead/<project>` in a real project, with push credentials for `sbrain` (D-273); `provision.sh`'s sudoers, user and
   git-identity steps and the unit without hardening on a real Debian host, and `deploy.sh`'s stop → migrate → start

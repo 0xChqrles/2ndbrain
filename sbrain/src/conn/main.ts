@@ -73,7 +73,7 @@ function heartbeat(sql: Sql, source: string, ms: number): NodeJS.Timeout {
 }
 
 /**
- * Revocation (SECURITY §9.5, D-195): `sbrain revoke source` sets the row `revoked`; the running connector sees it at
+ * Revocation (ACTIONS §9.5, D-195): `sbrain revoke source` sets the row `revoked`; the running connector sees it at
  * its next poll and stops. Rows stored in between are dropped by normalize (orch/stages.ts), so nothing is ingested
  * after the revoke either way.
  */

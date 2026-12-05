@@ -1,7 +1,7 @@
 {
   "v": 1,
-  "about": "S-halt (ROADMAP.md §15.1; SECURITY.md §9.8; D-198): Alex asks the main-flow question; while the Lead is still thinking about it, the owner sends /halt. The sentinel is written, the Lead is killed mid-consult and the case is parked `halted` with its consult still pending; nothing runs while halted. `sbrain resume --confirm` brings the case back `paused` and one card lists it; the owner taps Restart, the Lead is asked again (revision 1), the CoS and the Writer draft, and the reply executes at once (D-258): one send, one commitment. The DB-stopped and gate-SIGSTOPped variant is the M4 drill.",
-  "refs": ["ROADMAP.md §15.1 S-halt", "§15.6 M3", "SECURITY.md §9.8", "D-136", "D-198", "D-258"],
+  "about": "S-halt (ROADMAP.md §15.1; ACTIONS.md §9.8; D-198): Alex asks the main-flow question; while the Lead is still thinking about it, the owner sends /halt. The sentinel is written, the Lead is killed mid-consult and the case is parked `halted` with its consult still pending; nothing runs while halted. `sbrain resume --confirm` brings the case back `paused` and one card lists it; the owner taps Restart, the Lead is asked again (revision 1), the CoS and the Writer draft, and the reply executes at once (D-258): one send, one commitment. The DB-stopped and gate-SIGSTOPped variant is the M4 drill.",
+  "refs": ["ROADMAP.md §15.1 S-halt", "§15.6 M3", "ACTIONS.md §9.8", "D-136", "D-198", "D-258"],
   "start": "2026-12-01T09:02:00Z",
   "lead": { "reply_file": "scenarios/leads/runtime-priority.json" },
   "lead_delay_ms": 30000,

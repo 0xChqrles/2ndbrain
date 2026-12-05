@@ -23,7 +23,8 @@ export interface LeadTurnInput {
 
 export type LeadTurnResult =
   | { ok: true; text: string; toolCalls: string[]; durationMs: number }
-  | { ok: false; reason: 'timeout' | 'no_reply' | 'failed'; detail: string; durationMs: number };
+  /** `toolCalls`: what the run did before it failed (a resume that failed after acting is not re-run, harness/session.ts). */
+  | { ok: false; reason: 'timeout' | 'no_reply' | 'failed'; detail: string; durationMs: number; toolCalls: string[] };
 
 export async function runLeadTurn(engine: ClaudeCliEngine, i: LeadTurnInput): Promise<LeadTurnResult> {
   const started = Date.now();
@@ -31,8 +32,9 @@ export async function runLeadTurn(engine: ClaudeCliEngine, i: LeadTurnInput): Pr
     cwd: i.cwd, ...(i.session ? { session: i.session } : {}) });
   const o = await runHeadless(lp, { prompt: i.prompt, timeoutMs: i.timeoutMs, signal: i.signal, secrets: [engine.oauthToken, i.sessionToken] });
   const durationMs = Date.now() - started;
-  if (o.timedOut) return { ok: false, reason: 'timeout', detail: 'timeout', durationMs };
+  if (o.timedOut) return { ok: false, reason: 'timeout', detail: 'timeout', durationMs, toolCalls: o.state.toolCalls };
   const text = o.state.resultText?.trim() ?? '';
   if (o.exitCode === 0 && text !== '' && o.state.result?.isError !== true) return { ok: true, text, toolCalls: o.state.toolCalls, durationMs };
-  return { ok: false, reason: o.exitCode === 0 ? 'no_reply' : 'failed', detail: o.stderrTail.slice(-300) || `exit ${o.exitCode}`, durationMs };
+  return { ok: false, reason: o.exitCode === 0 ? 'no_reply' : 'failed', detail: o.stderrTail.slice(-300) || `exit ${o.exitCode}`, durationMs,
+    toolCalls: o.state.toolCalls };
 }

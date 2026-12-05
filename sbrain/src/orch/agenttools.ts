@@ -6,7 +6,8 @@
 //                  the runner is plan commit 17 (until then the job waits: no worker claims a task without a handler)
 //   notifyOwner    a notifier item of kind `agent` (the policy decides the tier; text never buys an interrupt), once per key
 //   caseGet        a case as an agent reads it
-//   caseUpdate     close silently (before any proposal, or paused) or restart a paused case, guarded on the revision
+//   caseUpdate     close silently (before any live proposal, or paused) or restart a paused case, guarded on the revision;
+//                  the close and the gate's propose lock the case row, so a reply is never queued for a closed case
 
 import type { Sql } from '../core/db.js';
 import type { JsonObject, JsonValue } from '../core/hash.js';
@@ -17,7 +18,7 @@ import { askHash } from './cases.js';
 import { restartCase } from './control.js';
 import { enqueue } from './jobs.js';
 import { notifierDeps, notify } from './notifier.js';
-import { getStage, threadMessages, transitionCase, type CaseState, type OrchDeps } from './support.js';
+import { getStage, threadMessages, type CaseState, type OrchDeps } from './support.js';
 import type { QReadStage } from './stages.js';
 
 /** States a case may be closed from by an agent: before any proposal, or parked by a halt (nothing ran, D-198). */
@@ -44,14 +45,33 @@ export function agentTools(deps: OrchDeps): Required<Omit<AgentTools, 'runConsul
         const r = await restartCase(deps, i.caseId, actor);
         return r.ok ? { ok: true, state: r.state, revision: r.revision } : { ok: false, error: r.reason };
       }
-      if (c.state === 'closed_silent') return { ok: true, state: c.state, revision: c.revision }; // a re-run: done already
-      if (!CLOSABLE.includes(c.state)) return { ok: false, error: `state:${c.state}` };
-      const ok = await transitionCase(deps.sql, i.caseId, [c.state], 'closed_silent', actor, { revision: c.revision });
-      if (!ok) return { ok: false, error: 'changed' };
+      const closed = await closeSilently(deps.sql, i.caseId, i.revision, actor);
+      if (!closed.ok) return closed;
       await cancelCaseConsults(deps.sql, i.caseId, actor); // a Lead still working on it has nobody to answer
-      return { ok: true, state: 'closed_silent', revision: c.revision };
+      return closed;
     },
   };
+}
+
+/**
+ * Closes a case silently under its row lock (D-278). The gate's `propose` takes the same lock, so the two are
+ * serialized: a case with a live proposal (pending, or approved and queued at once, D-241) is not closable, because
+ * its reply may already be on its way; a case closed first makes `propose` refuse (`case_closed`).
+ */
+async function closeSilently(sql: Sql, caseId: string, revision: number | null, actor: string)
+  : Promise<{ ok: true; state: string; revision: number } | { ok: false; error: string }> {
+  return sql.begin(async (tx) => {
+    const [c] = await tx<{ state: CaseState; revision: number }[]>`SELECT state, revision FROM cases WHERE id = ${caseId} FOR UPDATE`;
+    if (!c) return { ok: false as const, error: 'not_found' };
+    if (revision !== null && c.revision !== revision) return { ok: false as const, error: `revision:${c.revision}` };
+    if (c.state === 'closed_silent') return { ok: true as const, state: c.state, revision: c.revision }; // a re-run: done already
+    if (!CLOSABLE.includes(c.state)) return { ok: false as const, error: `state:${c.state}` };
+    const [live] = await tx`SELECT 1 FROM proposals WHERE case_id = ${caseId} AND status IN ('pending', 'approved') LIMIT 1`;
+    if (live) return { ok: false as const, error: 'proposed' };
+    await tx`SELECT set_config('sbrain.actor', ${actor}, true)`; // the case_transitions row's `by` (transitionCase does the same)
+    await tx`UPDATE cases SET state = 'closed_silent' WHERE id = ${caseId}`;
+    return { ok: true as const, state: 'closed_silent', revision: c.revision };
+  });
 }
 
 /** The mission and its job, once per idempotency key (a re-run of the calling activation finds the first one). */

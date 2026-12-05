@@ -15,7 +15,7 @@ _Last updated: 2026-12-05 (spec v2, step 2 in progress)_
 > the real VPS, the engine pool, email and calendar. Everything below this box is history up to v1.1 unless it says
 > otherwise.
 
-> **Step 2 progress (branch `unblock`).** Commits 1–15 of `docs/plans/step2-unblock.md` (D-249 to D-277): the v1.1
+> **Step 2 progress (branch `unblock`).** Commits 1–15 of `docs/plans/step2-unblock.md` (D-249 to D-278): the v1.1
 > controls are deleted, actions execute by default, and every real source is triaged (D-260) with a scope (D-261),
 > muted conversations and own-echo matching (D-262; an `unknown` send's echo matched by its text, D-264; the contract
 > test every send executor must pass, D-266); Telegram bots are noise (D-265); `sbrain source add|list` and
@@ -33,8 +33,10 @@ _Last updated: 2026-12-05 (spec v2, step 2 in progress)_
 > `system/agents` at boot (D-275, D-276). The CoS, Lead Pro and Lead Perso hold resumable conversations (cockpit and
 > `sbrain chat cos`); every agent session gets `consult_request` (any Lead, bounds 3/3/5), `mission_start` (queued; the
 > runner is commit 17), `notify_owner`, `case_get` and `case_update`, and effecting tools run once per activation
-> (D-277). Owner live checks still open: the CoS resuming its Claude Code session across turns, a 90 s
-> `consult_request` hold in the live CLI, and the CoS using its tools (D-277) [UNVERIFIED];
+> (D-277; a consult callee's activation survives a re-ask, every `chat` turn is a run, a case close and its proposal are
+> serialized, D-278). Owner live checks still open: the CoS resuming its Claude Code session across turns, a 90 s
+> `consult_request` hold in the live CLI, and the CoS using its tools (D-277) [UNVERIFIED]; the CLI failing a resume of
+> a missing transcript before any tool call (D-278) [UNVERIFIED];
 > the pinned CLI running `bypassPermissions` headless and the TUI's first run as `sbrain` on the VPS, `sbrain lead
 > login` on macOS, and a Lead committing on its branch in a real project (D-273) [UNVERIFIED]; a consult during an
 > `attach` landing in a side worktree, and `chat` over ssh killing its turn on hangup (D-274) [UNVERIFIED]; a real Telegram send and reply from the owner's account and its

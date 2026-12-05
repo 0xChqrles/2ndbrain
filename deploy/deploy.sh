@@ -8,12 +8,13 @@
 # pinned Claude Code CLI for the step runner and the agent sessions (reinstalled only when its pin changes); stop sbrain;
 # sbrain migrate (forward-only); start sbrain and wait until it holds its lock (unless --no-restart, which leaves it
 # stopped); sbrain selftest. Every step stops the deploy on failure. serve is stopped before migrating because a
-# migration may contract the schema (0014 drops columns the previous code writes, D-256, D-257): no old process may
+# migration may contract the schema (0014 drops columns the previous code writes, D-256, D-257; 0017 narrows
+# agents.runtime, D-278): no old process may
 # run on the new schema. Pending approvals survive a deploy (the action hash names no policy state, D-80); stages are
 # idempotent from domain state (D-72), so a stop mid-flow is safe (the crash suite proves it).
 # Rolling back code: git -C /srv/sbrain/app checkout <previous sha> && sh deploy.sh --no-pull, valid only when no
 # contracting migration was applied in between. Migrations are forward-only and not always expand/contract: code from
-# before 0014 can't run on the 0014 schema, so a rollback across a contracting migration needs a DB restore (pg_restore
+# before 0014 (or 0017) can't run on that schema, so a rollback across a contracting migration needs a DB restore (pg_restore
 # of the dump in the last restic snapshot; run `sbrain backup` before deploying one) as well as the code checkout.
 set -eu
 

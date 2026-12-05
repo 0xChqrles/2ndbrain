@@ -6,7 +6,9 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { threadExitHook } from '../src/cli/attach.js';
-import { chatPrompt, runChatLoop, type ChatTurnInput } from '../src/cli/chat.js';
+import { chatActivation, chatPrompt, runChatLoop, type ChatTurnInput } from '../src/cli/chat.js';
+import { m0Registry } from '../src/gate/actions.js';
+import { activationOf } from '../src/gate/mcp.js';
 import { parseTranscript } from '../src/harness/attach.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 
@@ -46,6 +48,32 @@ describe.skipIf(!TEST_DB_URL)('sbrain chat (scripted Lead, live database)', () =
     expect(t).toEqual({ closed: true, mode: 'review', surface: 'chat' });
     const [j] = await db.sql<{ task: string; status: string }[]>`SELECT task, status FROM jobs WHERE job_key = ${`thread:${r.threadId}:close`}`;
     expect(j).toEqual({ task: 'thread.close', status: 'queued' });
+  });
+
+  it('each owner turn is its own activation: a run on the owner\'s message, its own session, shared by the redo (D-278)', async () => {
+    const gate = { registry: m0Registry(), timeZone: 'UTC' };
+    const lines = ['/mode review', 'Review the queue design.', 'And the retry policy?', '/done'];
+    const seen: { token: string; activation: string; redo: boolean }[] = [];
+    const r = await runChatLoop({ sql: db.sql, agentId: 'pl:runtime', domain: 'synthetic', projectId: null, systemDir: SYSTEM,
+      activate: chatActivation({ sql: db.sql, gate }, { agentId: 'pl:runtime', domain: 'synthetic' }),
+      io: { read: async () => lines.shift() ?? null, write: () => {} },
+      turn: async (i) => {
+        if (!i.auth) throw new Error('no auth');
+        seen.push({ token: i.auth.sessionToken, activation: await activationOf(db.sql, i.auth.sessionId), redo: i.redo !== null });
+        return { text: i.redo || i.message.startsWith('And') ? 'Objections:\n1. a\n2. b\n3. c' : 'Fine.' };
+      } });
+    expect(r).toMatchObject({ turns: 2, redone: 1 });
+    expect(seen.map((x) => x.redo)).toEqual([false, true, false]);
+    expect(seen[1]?.token).toBe(seen[0]?.token); // the redo is the same activation
+    expect(seen[2]?.token).not.toBe(seen[0]?.token); // the next owner turn is another
+    const owner = await db.sql<{ id: string }[]>`SELECT id FROM messages WHERE thread_id = ${r.threadId} AND author = 'owner' ORDER BY seq`;
+    expect(seen.map((x) => x.activation)).toEqual([0, 0, 1].map((n) => `run:pl:runtime:message:${owner[n]?.id}`));
+    const runs = await db.sql<{ id: string; status: string; closed: boolean; origin: string }[]>`
+      SELECT r.id, r.status, s.closed_at IS NOT NULL AS closed, s.origin_channel AS origin FROM runs r JOIN sessions s ON s.id = r.session_id
+      WHERE r.trigger_kind = 'message' AND r.trigger_ref = ANY(${owner.map((m) => m.id)}::uuid[]) ORDER BY r.started_at`;
+    expect(runs.map((x) => [x.status, x.closed, x.origin])).toEqual([['ok', true, 'cli'], ['ok', true, 'cli']]);
+    const agent = await db.sql<{ run_id: string }[]>`SELECT run_id::text FROM messages WHERE thread_id = ${r.threadId} AND author = 'agent' ORDER BY seq`;
+    expect(agent.map((m) => m.run_id)).toEqual(runs.map((x) => x.id));
   });
 
   it('attach: the harvested transcript becomes a thread (surface attach or remote) and its close is queued', async () => {

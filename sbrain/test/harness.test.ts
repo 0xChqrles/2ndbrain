@@ -17,6 +17,7 @@ import { sessionProcesses } from '../src/core/proctree.js';
 import { startHaltWatcher } from '../src/halt/watch.js';
 import { claudeArgs, leadProcess, mcpConfigJson, modelFor, sessionEnv, StreamState, STRIPPED_ENV } from '../src/harness/claude.js';
 import { runLead } from '../src/harness/lead.js';
+import { runAgentTurn } from '../src/harness/session.js';
 import { buildSyntheticRepo, cloneMirror, ensureWorktree, fetchMirror, leadWorkspace, missionWorkspace, mirrorDir, pruneWorktrees,
   removeWorktree, upstreamRef } from '../src/harness/repo.js';
 
@@ -230,6 +231,48 @@ describe('claude-cli engine on the host, against a stand-in claude', () => {
       { pid: 13, ppid: 1, pgid: 10, uid: 5 }, { pid: 14, ppid: 1, pgid: 14, uid: 5 }];
     expect(sessionProcesses(10, true, procs).map((p) => p.pid).sort()).toEqual([11, 12, 13]);
     expect(sessionProcesses(10, false, procs).map((p) => p.pid).sort()).toEqual([11, 12]);
+  });
+});
+
+describe('agent session turns: resume, and the fresh fallback (harness/session.ts, D-278)', () => {
+  /** A stand-in whose `--resume` fails (after a tool call when `acted`); a fresh session answers. Logs each start. */
+  const turnStandIn = (name: string, acted: boolean): { bin: string; starts: () => string[] } => {
+    const log = join(scratch, `${name}.log`);
+    const toolUse = JSON.stringify({ type: 'assistant', message: { id: 'm1', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: {} }] } });
+    const bin = standIn(name, `
+      const fs = require('node:fs');
+      const resume = process.argv.includes('--resume');
+      fs.appendFileSync(${JSON.stringify(log)}, (resume ? 'resume' : 'fresh') + '\\n');
+      process.stdin.resume();
+      process.stdin.on('end', () => {
+        if (resume) {
+          if (${acted}) process.stdout.write(${JSON.stringify(toolUse)} + '\\n');
+          process.stderr.write('No conversation found with session ID: 0190e7a0-0000-7000-8000-000000000009\\n');
+          process.exit(1);
+        }
+        process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'fresh answer' }) + '\\n');
+      });`);
+    return { bin, starts: () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []) };
+  };
+  const turn = (bin: string, extra: { halted?: () => boolean } = {}) => runAgentTurn({ ...ENGINE, claudeBin: bin }, {
+    sessionToken: TOKEN, mcpUrl: 'http://127.0.0.1:8791/mcp', cwd: scratch, systemAppend: 'x', mode: 'quick', timeoutMs: 10_000,
+    engineSessionId: '0190e7a0-0000-7000-8000-000000000009', prompts: { resume: 'new message', fresh: 'whole conversation' }, ...extra });
+
+  it('a resume that failed before doing anything (a lost transcript) falls back to a fresh, seeded session', async () => {
+    const s = turnStandIn('claude-lost', false);
+    const r = await turn(s.bin);
+    expect(r).toMatchObject({ ok: true, text: 'fresh answer', resumed: false });
+    expect(r.engineSessionId).not.toBe('0190e7a0-0000-7000-8000-000000000009');
+    expect(s.starts()).toEqual(['resume', 'fresh']);
+  });
+
+  it('no fallback after a tool call (its effects would repeat) or while halted (no process starts after a halt)', async () => {
+    const acted = turnStandIn('claude-acted', true);
+    expect(await turn(acted.bin)).toMatchObject({ ok: false, reason: 'failed', toolCalls: ['Bash'], resumed: true });
+    expect(acted.starts()).toEqual(['resume']);
+    const halted = turnStandIn('claude-halted', false);
+    expect(await turn(halted.bin, { halted: () => true })).toMatchObject({ ok: false, reason: 'failed', resumed: true });
+    expect(halted.starts()).toEqual(['resume']);
   });
 });
 

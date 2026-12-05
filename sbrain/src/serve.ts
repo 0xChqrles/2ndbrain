@@ -274,7 +274,7 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     const worktreesDir = join(o.dataDir, 'worktrees');
     const knowledgeDir = o.knowledgeDir ?? defaultKnowledgeDir(o.dataDir);
     const ownerTurn = createOwnerTurnPort({ sql, engine: o.leadEngine, mcpUrl, mirrorsDir: o.mirrorsDir, worktreesDir,
-      knowledgeDir, dataDir: o.dataDir, systemDir, log,
+      knowledgeDir, dataDir: o.dataDir, systemDir, log, halted: () => watcher.halted(),
       ...(web ? { replied: web.replied } : {}) });
     const steps = createStepPorts(o.stepEngine);
     const consulter = createLeadConsulter({ sql, gate, now: clock.now, engine: o.leadEngine, mcpUrl, mirrorsDir: o.mirrorsDir,

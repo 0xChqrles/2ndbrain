@@ -110,7 +110,8 @@ changes:
 | Budgets | per case tree, per consult, per mission (§9.10) | protects the plan windows |
 | Concurrency | §10.6 | the owner's slot stays free |
 
-*As built (step 2, D-277):* depth 3, three consults per calling session (one session is one turn or one consult),
+*As built (step 2, D-277, D-278):* depth 3, three consults per calling session (one session is one owner turn, in the
+cockpit or `sbrain chat`, or one consult; an `attach` session is one for its whole length),
 five open per case, and cycle and duplicate checks as before. Any active agent session (`runtime = 'agent'`: the CoS,
 Lead Pro, Lead Perso, any project Lead) may be consulted through `consult_request`; a step may not. The caller holds
 up to 90 s (`wait_s`), then gets `pending` and reads the answer by asking again.

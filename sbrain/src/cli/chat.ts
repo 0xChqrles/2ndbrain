@@ -1,9 +1,10 @@
 // `sbrain chat <pl:<project> | cos | lead:pro | lead:perso> [--mode <m>]` (M2 S-chat; ARCHITECTURE.md §5.5–5.7, D-12,
 // D-13, D-277): a line-based conversation with a Project Lead, or with an agent without a repository (its engine
 // session resumed from turn to turn), in the terminal. Our tables are canonical: every turn is a `messages` row as it
-// happens, so owner turns are exactly what the owner typed (§5.6). The MVP runs a fresh Lead activation per turn,
-// seeded with the conversation so far (§5.5), the mode card and the L0 directives; a reply that breaks the mode
-// card's machine parts is redone once (§5.7). On `/done` or end of input the thread closes and serve makes the recap
+// happens, so owner turns are exactly what the owner typed (§5.6). Each owner turn is one activation, a run on the
+// owner's message with its own gate session (D-278); a Project Lead's is fresh and seeded with the conversation so far
+// (§5.5), with the mode card and the L0 directives; a reply that breaks the mode card's machine parts is redone once,
+// in the same activation (§5.7). On `/done` or end of input the thread closes and serve makes the recap
 // card (`thread.close`).
 //
 // The Lead turn itself (Claude Code on the host with full tools, in the Lead's worktree) is injected: see
@@ -12,6 +13,7 @@
 import type { Sql } from '../core/db.js';
 import { DEFAULT_MODE, isMode, loadModeCard, redoInstruction, validateReply, type ModeCard } from '../core/modes.js';
 import { l0Directives } from '../gate/claims.js';
+import { runStep, type OrchDeps } from '../orch/support.js';
 import { appendMessage, enqueueThreadClose, openThread } from '../orch/threads.js';
 
 /** Turns of the conversation given to each activation (§5.5 "the last N turns verbatim") [ASSUMPTION: 20]. */
@@ -26,9 +28,24 @@ export interface ChatTurnInput {
   directives: string[];
   /** Set on the one redo: what the previous reply got wrong. */
   redo: string | null;
+  /** The gate session of this owner turn (its activation, `activate`), or null when the loop runs without one. */
+  auth: ChatTurnAuth | null;
+}
+
+export interface ChatTurnAuth {
+  sessionId: string;
+  sessionToken: string;
 }
 
 export type ChatTurn = (input: ChatTurnInput) => Promise<{ text: string; runId?: string | null }>;
+
+/**
+ * Runs one owner turn (its first try and its one redo) as one activation keyed on the owner's message (D-278): the live
+ * command runs it through orch's runStep, as the web cockpit's `lead.turn` does, so the turn's gate session, consult
+ * bounds and effect keys are the turn's, not the whole conversation's.
+ */
+export type ChatActivate = (turn: { threadId: string; messageId: string; mode: string },
+  answer: (auth: ChatTurnAuth) => Promise<{ text: string }>) => Promise<{ text: string; runId: string | null }>;
 
 export interface ChatIo {
   /** Next line the owner typed, or null at end of input. */
@@ -44,6 +61,8 @@ export interface ChatOptions {
   mode?: string;
   systemDir: string;
   turn: ChatTurn;
+  /** Without it the turns run with `auth: null` (tests with a scripted Lead). */
+  activate?: ChatActivate;
   io: ChatIo;
   surface?: 'chat';
 }
@@ -81,26 +100,31 @@ export async function runChatLoop(o: ChatOptions): Promise<ChatResult> {
       }
       if (text.startsWith('/')) { o.io.write(HELP); continue; }
 
-      await appendMessage(o.sql, threadId, { author: 'owner', text, mode: card.id });
+      const owner = await appendMessage(o.sql, threadId, { author: 'owner', text, mode: card.id });
       const directives = (await l0Directives(o.sql, { domain: o.domain, projectId: o.projectId })).map((d) => d.text);
       const base = { history: history.slice(-CHAT_HISTORY_TURNS), message: text, mode: card, directives };
-      let reply: { text: string; runId?: string | null };
-      try {
-        reply = await o.turn({ ...base, redo: null });
-        const problems = validateReply(card, reply.text);
+      const turnCard = card;
+      const answer = async (auth: ChatTurnAuth | null): Promise<{ text: string; runId: string | null }> => {
+        let r = await o.turn({ ...base, redo: null, auth });
+        const problems = validateReply(turnCard, r.text);
         if (problems.length > 0) {
           redone++;
-          reply = await o.turn({ ...base, redo: redoInstruction(card, problems) });
-          const still = validateReply(card, reply.text);
-          if (still.length > 0) o.io.write(`(the reply still breaks the ${card.id} mode: ${still.map((p) => p.detail).join('; ')})`);
+          r = await o.turn({ ...base, redo: redoInstruction(turnCard, problems), auth });
+          const still = validateReply(turnCard, r.text);
+          if (still.length > 0) o.io.write(`(the reply still breaks the ${turnCard.id} mode: ${still.map((p) => p.detail).join('; ')})`);
         }
+        return { text: r.text, runId: r.runId ?? null };
+      };
+      let reply: { text: string; runId: string | null };
+      try {
+        reply = o.activate ? await o.activate({ threadId, messageId: owner.id, mode: card.id }, answer) : await answer(null);
       } catch (err) {
         // No reply is stored for a failed turn: the owner's message stays, and the next turn sees it in the history.
         o.io.write(`(the Lead did not answer: ${err instanceof Error ? err.message.slice(0, 200) : 'error'})`);
         history.push({ author: 'owner', text });
         continue;
       }
-      await appendMessage(o.sql, threadId, { author: 'agent', text: reply.text, mode: card.id, runId: reply.runId ?? null });
+      await appendMessage(o.sql, threadId, { author: 'agent', text: reply.text, mode: card.id, runId: reply.runId });
       history.push({ author: 'owner', text }, { author: 'agent', text: reply.text });
       turns++;
       o.io.write(reply.text);
@@ -110,6 +134,28 @@ export async function runChatLoop(o: ChatOptions): Promise<ChatResult> {
   }
   o.io.write(turns > 0 ? 'Conversation closed. The recap card will arrive in Telegram.' : 'Conversation closed.');
   return { threadId, turns, redone };
+}
+
+/**
+ * The live `activate`: each owner turn is a run on the owner's message, as the web cockpit's (D-278), with its own gate
+ * session (origin `cli`, priority `owner`, closed after the turn), so the consult bounds (ORGANIZATION §6.3) and the
+ * effect keys (D-277) are the turn's.
+ */
+export function chatActivation(deps: Pick<OrchDeps, 'sql' | 'gate'>, o: { agentId: string; domain: string }): ChatActivate {
+  return async (t, answer) => {
+    const out = await runStep(deps, { agent: o.agentId, runtime: 'agent', triggerKind: 'message', triggerRef: t.messageId,
+      treeId: t.messageId, caseId: null, domain: o.domain, budgetTokens: TURN_BUDGET_TOKENS, originChannel: 'cli', priority: 'owner',
+      ttlSeconds: TURN_TTL_SECONDS, crashAt: null, manifest: { thread: t.threadId, message: t.messageId, mode: t.mode } },
+    async (auth) => ({ text: (await answer(auth)).text }),
+    (x) => {
+      const text = (x as { text?: unknown } | null)?.text;
+      if (typeof text !== 'string') throw new Error('turn output without text');
+      return { text };
+    });
+    const [run] = await deps.sql<{ id: string }[]>`
+      SELECT id FROM runs WHERE agent_id = ${o.agentId} AND trigger_kind = 'message' AND trigger_ref = ${t.messageId} AND status = 'ok'`;
+    return { text: out.text, runId: run?.id ?? null };
+  };
 }
 
 /** The user prompt of one chat activation: the conversation so far, then the new message (and a redo note). */
@@ -130,8 +176,9 @@ export const CHAT_USAGE = 'usage: sbrain chat <pl:<project> | cos | lead:pro | l
 
 /** Per turn: a quick turn answers in a few tool calls; a thorough one may read more [ASSUMPTION]. */
 const TURN_TIMEOUT_MS = 5 * 60_000;
-const CHAT_TTL_SECONDS = 8 * 3600;
-const CHAT_BUDGET_TOKENS = 3_000_000;
+/** The turn's gate session: its two tries (first and redo) and a margin [ASSUMPTION: as the web turn, 30 min]. */
+const TURN_TTL_SECONDS = 30 * 60;
+const TURN_BUDGET_TOKENS = 3_000_000;
 
 /** `sbrain chat …` from the command line (needs `sbrain serve`: its metering proxy, gate MCP endpoint and orch). */
 export async function runChatCommand(argv: readonly string[], log: import('../core/log.js').Logger): Promise<number> {
@@ -152,7 +199,7 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
   const { killAll, killChildrenOnSignals } = await import('../core/children.js');
   const { join } = await import('node:path');
   const { gateRegistry } = await import('../gate/actions.js');
-  const { closeSession, isHalted, openSession } = await import('../gate/gateway.js');
+  const { isHalted } = await import('../gate/gateway.js');
   const { haltSentinelPath } = await import('../halt/sentinel.js');
   const { startHaltWatcher } = await import('../halt/watch.js');
   const { agentSessionSystemAppend, leadOwnerSystemAppend } = await import('../harness/prompt.js');
@@ -212,8 +259,7 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
     const domain = project?.domain ?? await ownerConversationDomain(sql);
     // The agent's engine session, resumed turn after turn (§5.5): only the new message is sent.
     let engineSessionId: string | null = null;
-    const session = await openSession(sql, gate, { agentId, domain, originChannel: 'cli', priority: 'owner',
-      ttlSeconds: CHAT_TTL_SECONDS, budgetTokens: CHAT_BUDGET_TOKENS });
+    const activate = chatActivation({ sql, gate }, { agentId, domain });
     const engine = { kind: 'claude-cli' as const, proxyUrl: addr.proxyUrl, oauthToken, claudeBin: env['SBRAIN_CLAUDE_BIN'] ?? 'claude' };
     // A halt kills the running turn's whole process tree within the watcher's poll, and any turn started while halted.
     const watcher = startHaltWatcher({ sentinel: gate.haltSentinel, log });
@@ -243,7 +289,7 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
     });
     try {
       const r = await runChatLoop({ sql, agentId, domain, projectId: project?.id ?? null, systemDir: systemDirPath(cfg),
-        ...(mode ? { mode } : {}),
+        ...(mode ? { mode } : {}), activate,
         io: {
           async read() {
             process.stdout.write('\n> ');
@@ -254,13 +300,15 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
         },
         turn: async (i) => {
           if (watcher.halted()) throw new Error('sbrain is halted (sbrain resume --confirm)');
+          if (i.auth === null) throw new Error('a turn without its activation');
+          const session = { token: i.auth.sessionToken };
           if (stop.closing) throw new Error('sbrain chat is stopping');
           // Design conversations (`plan`, `decide`) think on the thorough model, like --thorough (D-237).
           const turnMode = argv.includes('--thorough') || i.mode.id === 'plan' || i.mode.id === 'decide' ? 'thorough' : 'quick';
           if (plainDir !== null || mirror === null || workspace === null) {
             const cwd = plainDir ?? '.';
             const t = await runAgentTurn(engine, { sessionToken: session.token, mcpUrl: addr.mcpUrl, cwd, mode: turnMode,
-              timeoutMs: TURN_TIMEOUT_MS, engineSessionId,
+              timeoutMs: TURN_TIMEOUT_MS, engineSessionId, halted: () => watcher.halted(),
               systemAppend: agentSessionSystemAppend({ agentId, charter, workdir: cwd, modeCard: { id: i.mode.id, body: i.mode.prompt },
                 directives: i.directives }),
               prompts: { resume: chatPrompt({ history: [], message: i.message, redo: i.redo }), fresh: chatPrompt(i) } });
@@ -288,7 +336,6 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
     } finally {
       offSignals();
       watcher.stop();
-      await closeSession(sql, session.id);
     }
   } finally {
     rl.close();

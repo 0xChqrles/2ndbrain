@@ -5,6 +5,9 @@
 -- are gone). The CoS's owner conversations resume one Claude Code session per thread (§5.5). Missions are queued by
 -- the `mission_start` MCP tool (§10.1) and run by orch (plan commit 17). Agents tell the owner things through the
 -- notifier (`notify_owner`, kind `agent`).
+-- Contracting (D-257, D-278): agents.runtime narrows to ('step', 'agent'), and the code before it writes `harness`
+-- (orch/agents.ts, orch/projects.ts), so an older serve fails to load its agents on this schema. Deploy: stop
+-- `sbrain serve` before migrating; a code rollback past 0017 needs a database restore.
 
 -- 1. agents.runtime: `step` or `agent`. Rows of the agent sessions (`harness`, written until now for project Leads,
 -- the CoS, Lead Pro and Lead Perso) become `agent`; an older export's `harness` / `loop` is mapped on import (below).

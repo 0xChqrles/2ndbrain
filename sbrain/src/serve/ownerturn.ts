@@ -25,7 +25,9 @@ const TURN_TIMEOUT_MS = 5 * 60_000;
 
 /** `worktreesDir`: the agents' worktrees (`<data dir>/worktrees`); the Lead's is kept between turns. */
 export function createOwnerTurnPort(o: { sql: Sql; engine: LeadEngine; mcpUrl: string; mirrorsDir: string; worktreesDir: string;
-  knowledgeDir: string; dataDir: string; systemDir: string; log?: Logger; replied?: OwnerTurnPort['replied'] }): OwnerTurnPort {
+  knowledgeDir: string; dataDir: string; systemDir: string; log?: Logger; replied?: OwnerTurnPort['replied'];
+  /** The process's halt watcher: no fallback run starts after a halt killed a resumed turn (harness/session.ts). */
+  halted?: () => boolean; }): OwnerTurnPort {
   return {
     loadMode: (id) => loadModeCard(id, o.systemDir),
     async turn(i) {
@@ -38,7 +40,7 @@ export function createOwnerTurnPort(o: { sql: Sql; engine: LeadEngine; mcpUrl: s
         const cwd = agentWorkdir(i.agentId, a?.workdir, { knowledgeDir: o.knowledgeDir, dataDir: o.dataDir });
         mkdirSync(cwd, { recursive: true });
         const t = await runAgentTurn(engine, { sessionToken: i.sessionToken, mcpUrl: o.mcpUrl, cwd, mode: 'quick',
-          timeoutMs: TURN_TIMEOUT_MS, engineSessionId: i.engineSessionId,
+          timeoutMs: TURN_TIMEOUT_MS, engineSessionId: i.engineSessionId, ...(o.halted ? { halted: o.halted } : {}),
           systemAppend: agentSessionSystemAppend({ agentId: i.agentId, charter, workdir: cwd, modeCard, directives: i.directives }),
           prompts: { resume: chatPrompt({ history: [], message: i.message, redo: i.redo }),
             fresh: chatPrompt({ history: i.history, message: i.message, redo: i.redo }) } });

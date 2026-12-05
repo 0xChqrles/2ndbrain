@@ -17,6 +17,7 @@ import { z } from 'zod';
 import type { Db, Sql } from '../core/db.js';
 import { actionHash, idemKey, sha256, type JsonObject, type JsonValue } from '../core/hash.js';
 import { ConsultReply, ConsultReplyInput, ConsultRequest } from '../core/protocol.js';
+import { activationOf, consultActivation } from './activation.js';
 import { proposeClaimTx } from './claims.js';
 import { audit, isHalted, openSessionTx, type GateDeps } from './gateway.js';
 import { evaluate, type EvalSession, type Evaluated } from './policy.js';
@@ -216,9 +217,13 @@ export async function consultRequest(sql: Sql, deps: GateDeps, input: ConsultReq
     });
 
     const [{ id: messageId } = { id: '' }] = await tx<{ id: string }[]>`SELECT uuidv7()::text AS id`;
+    // The callee's activation (D-278): the caller's own activation, the callee and the question. A re-run of the caller
+    // that asks again after boot recovery cancelled this consult gets a new row and a new callee session, but the same
+    // activation, so the new callee's effecting tools find what the first one did.
+    const activation = consultActivation(await activationOf(tx, sender.id), input.toAgent, questionSha);
     const body: JsonObject = {
       request: request as unknown as JsonValue,
-      gate: { callee_session: calleeSession.id, budget_tokens: childBudget, question_sha: questionSha },
+      gate: { callee_session: calleeSession.id, budget_tokens: childBudget, question_sha: questionSha, activation },
     };
     await tx`
       INSERT INTO agent_messages (id, tree_id, corr_id, parent_id, kind, from_session, from_agent, to_agent, case_id,

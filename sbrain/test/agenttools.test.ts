@@ -11,7 +11,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { loadModeCard } from '../src/core/modes.js';
 import { sha256 } from '../src/core/hash.js';
 import { m0Registry } from '../src/gate/actions.js';
-import { openSession, type GateDeps } from '../src/gate/gateway.js';
+import { openSession, propose, recoverAtBoot, type GateDeps } from '../src/gate/gateway.js';
 import { activationOf, createMcpServer, effectKey, type AgentTools, type ConsultToRun } from '../src/gate/mcp.js';
 import { runLead } from '../src/harness/lead.js';
 import { agentTools } from '../src/orch/agenttools.js';
@@ -164,6 +164,48 @@ describe.skipIf(!TEST_DB_URL)('agent session tools (live database)', () => {
     }
   });
 
+  it('a consult callee\'s effect runs once across a crash: boot recovery cancels the consult, the re-ask\'s callee dedups', async () => {
+    const callees: ConsultToRun[] = [];
+    const run = tools.runConsult;
+    tools.runConsult = (c) => void callees.push(c); // the callee is driven by hand below, then "dies" with serve
+    try {
+      const ref = await uuid();
+      const ask = { to_agent: 'lead:perso', question: 'Please tell the family thread the dinner moved to 20:00.', want: 'errand', wait_s: 0 };
+      const params = { channel: 'family', thread_key: null, text: 'Dinner moved to 20:00.' };
+      const caller1 = await runSession('cos', ref);
+      expect((await toolCall(caller1.token, 'consult_request', ask)).payload).toMatchObject({ ok: true, status: 'pending' });
+      const first = callees[0];
+      if (!first) throw new Error('no callee');
+      const act1 = await toolCall(first.callee.token, 'action_submit', { type: 'chat.send', params });
+      expect(act1.payload).toMatchObject({ ok: true, status: 'queued', deduped: false });
+
+      // serve crashes before either run is ok; boot recovery cancels the open consult and closes the callee's session.
+      await recoverAtBoot(db.sql, gate);
+      expect((await db.sql<{ status: string }[]>`SELECT status FROM agent_messages WHERE id = ${first.messageId}`)[0]?.status).toBe('cancelled');
+
+      // The CoS turn re-runs (new session, same trigger) and asks again: a new consult and a new callee session...
+      const caller2 = await runSession('cos', ref);
+      expect((await toolCall(caller2.token, 'consult_request', ask)).payload).toMatchObject({ ok: true, status: 'pending' });
+      const second = callees[1];
+      if (!second) throw new Error('no second callee');
+      expect(second.messageId).not.toBe(first.messageId);
+      expect(await activationOf(db.sql, second.callee.sessionId)).toBe(await activationOf(db.sql, first.callee.sessionId));
+      // ...whose same call finds the first action: the message goes out once.
+      const act2 = await toolCall(second.callee.token, 'action_submit', { type: 'chat.send', params });
+      expect(act2.payload).toMatchObject({ ok: true, deduped: true, action_id: act1.payload['action_id'] });
+      expect(await db.sql`SELECT 1 FROM actions WHERE params->>'text' = ${params.text}`).toHaveLength(1);
+
+      // Another question (or another caller activation) is another activation.
+      const other = await runSession('cos', await uuid());
+      await toolCall(other.token, 'consult_request', { ...ask, wait_s: 0 });
+      const third = callees[2];
+      if (!third) throw new Error('no third callee');
+      expect(await activationOf(db.sql, third.callee.sessionId)).not.toBe(await activationOf(db.sql, first.callee.sessionId));
+    } finally {
+      if (run) tools.runConsult = run;
+    }
+  });
+
   it('case_get reads a case; case_update closes it once (guarded on the revision) or restarts a paused one', async () => {
     const s = await runSession('cos', await uuid());
     const [ev] = await db.sql<{ id: string }[]>`
@@ -185,6 +227,31 @@ describe.skipIf(!TEST_DB_URL)('agent session tools (live database)', () => {
     expect(t?.by).toBe('agent:cos');
     expect((await toolCall(s.token, 'case_update', { case_id: c.id, op: 'restart' })).payload).toEqual({ ok: false, error: 'state:closed_silent' });
     expect((await toolCall(s.token, 'case_get', { case_id: '00000000-0000-7000-8000-000000000000' })).payload).toEqual({ ok: false, error: 'not_found' });
+  });
+
+  it('case_update close and the case proposal are serialized on the case row: no reply is queued for a closed case', async () => {
+    const s = await runSession('cos', await uuid());
+    const draftingCase = async (n: string): Promise<string> => {
+      const [c] = await db.sql<{ id: string }[]>`
+        INSERT INTO cases (domain, thread_key, ask_hash, state) VALUES ('synthetic', ${`sim:race:${n}`}, ${sha256(n)}, 'drafting') RETURNING id`;
+      if (!c) throw new Error('no case');
+      return c.id;
+    };
+    const reply = (caseId: string, text: string) => propose(db.sql, gate, { sessionId: s.id, caseId, what: 'Reply', why: 'Asked',
+      recommend: 'Send', actions: [{ type: 'chat.send', params: { channel: 'general', thread_key: null, text } }] });
+
+    // The proposal first (auto: its reply is queued at once, D-241), the case still `drafting`: the close is refused.
+    const a = await draftingCase('a');
+    expect(await reply(a, 'On my way.')).toMatchObject({ ok: true, status: 'approved' });
+    expect((await toolCall(s.token, 'case_update', { case_id: a, op: 'close' })).payload).toEqual({ ok: false, error: 'proposed' });
+    expect((await db.sql<{ state: string }[]>`SELECT state FROM cases WHERE id = ${a}`)[0]?.state).toBe('drafting');
+
+    // The close first: the proposal is refused and nothing is queued.
+    const b = await draftingCase('b');
+    expect((await toolCall(s.token, 'case_update', { case_id: b, op: 'close', revision: 0 })).payload)
+      .toEqual({ ok: true, state: 'closed_silent', revision: 0 });
+    expect(await reply(b, 'Too late.')).toMatchObject({ ok: false, reason: 'case_closed' });
+    expect(await db.sql`SELECT 1 FROM actions WHERE params->>'text' = 'Too late.'`).toHaveLength(0);
   });
 
   it('every new tool refuses under halt, and nothing is written', async () => {

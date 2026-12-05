@@ -37,7 +37,11 @@ the schema and availability, and queues the action in the outbox at once (`autho
 `github.issue.create`, (plan commit 10, D-267) `slack.message.send`, `slack.message.reply` and
 `slack.reaction.add`, and (plan commit 12, D-271) `telegram.message.send`. A case reply the CoS proposes follows the same default. *Amended by D-259:* the owner's
 `ask_actions` applies to `action_submit` too, and serve's Writer containment (`require`) applies only to case replies, so
-a caseless `chat.send` has no ContentSpec to bring and is never refused `containment:no_content_spec`.
+a caseless `chat.send` has no ContentSpec to bring and is never refused `containment:no_content_spec`. *Amended by
+D-277 and D-278:* `idem` is scoped to the calling activation, not to the agent: the gate derives the action's key from
+the agent, the activation (the run's trigger; for a consult callee, the caller's activation, the callee and the
+question; else the session), the tool and the call (`idem`, else the arguments). A crashed activation's re-run finds
+its first action; the same `idem` in another owner turn is another action.
 
 There are no risk tiers and no "never registered" actions: money-moving actions are ordinary actions (C-21 is
 withdrawn, D-239). An agent that finds no registered action for an effect may still perform it directly with its

@@ -212,7 +212,10 @@ session; every agent session (consult, owner turn, attach) gets all of them plus
 (D-273). `schedule_wakeup` and `skill_*` come with later steps. The effecting tools (`action_submit`, `mission_start`,
 `notify_owner`) run at most once per activation and call: their idempotency key is derived by the gate from the agent,
 the activation (the run's trigger, else the consult, else the session), the tool and the call (the agent's `idem`,
-else its arguments), so a re-run of a crashed activation finds its first effect (D-277). The gate validates each
+else its arguments), so a re-run of a crashed activation finds its first effect (D-277). A consult callee's activation
+is the caller's activation, the callee and the question, so a re-ask after boot recovery cancelled the first consult
+reaches the first callee's effects (D-278). Every owner turn, web or `sbrain chat`, is a run on the owner's message;
+an `attach` session is one activation for its whole length (D-278). The gate validates each
 call and checks halt; orch's hooks write orch's tables (missions, jobs, notifications, cases).
 
 ### 5.2 Agent sessions
@@ -290,9 +293,11 @@ Removed (D-239). The section number is kept for references.
 - A thread closes after 45 minutes idle or on `/done`, and produces a recap (§5.7).
 - *As built (step 2, D-277):* a cockpit conversation with the CoS, Lead Pro or Lead Perso stores Claude Code's session
   id in `threads.engine_session_id`; each turn resumes it (`--resume`) and sends only the new message, and a failed
-  resume falls back to a fresh session seeded with the conversation so far. The id is a host-local cache: it is
-  neither exported nor imported. Each owner turn is a run on the owner's message (`runs`, trigger `message`), so its
-  effecting tools key on that message. Project Leads keep a fresh, seeded activation per turn (D-273). The 60%
+  resume falls back to a fresh session seeded with the conversation so far, but only a resume that failed before any
+  tool call, outside a timeout, an abort or a halt (D-278). The id is a host-local cache: it is
+  neither exported nor imported. Each owner turn, in the cockpit or in `sbrain chat`, is a run on the owner's message
+  (`runs`, trigger `message`) with its own gate session, so its effecting tools key on that message and its consult
+  bounds are the turn's (D-278). Project Leads keep a fresh, seeded activation per turn (D-273). The 60%
   rotation is not built yet [UNVERIFIED: live resume behaviour of the Claude Code CLI].
 
 ### 5.6 How the owner talks to any agent
@@ -596,7 +601,7 @@ As built (M4, D-226, D-229 to D-236, `deploy/README.md`): `provision.sh` and `de
   contract test.
 - Network: Tailscale for owner access and the Mac node. Public ports only if a bridge or webhook needs one.
 - Migrations: forward-only, expand/contract where possible. `deploy.sh` stops serve before `sbrain migrate`, because
-  a migration may contract the schema (0014 does). Rolling code back past a contracting migration needs a DB restore
+  a migration may contract the schema (0014 and 0017 do). Rolling code back past a contracting migration needs a DB restore
   (D-257).
 - The real VPS (Q4) is the first step of §16.
 

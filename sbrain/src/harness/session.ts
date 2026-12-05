@@ -2,8 +2,10 @@
 // agent without a repository) in an owner conversation. Claude Code keeps the transcript under its config directory,
 // keyed by the session id and the working directory; the thread stores the id (threads.engine_session_id), and each
 // activation runs `claude -p --resume <id>` with only the owner's new message. Without an id, or when the resume fails
-// (the transcript is gone: another host, a cleaned config dir), a fresh session under a new id is seeded with the
-// conversation so far. Halt kills the turn's whole process tree (claude.ts runHeadless).
+// before doing anything (the transcript is gone: another host, a cleaned config dir), a fresh session under a new id is
+// seeded with the conversation so far (D-278). A resume that failed after a tool call is not re-run (its direct effects
+// would repeat), nor one that timed out, was aborted, or ran into a halt: the halt watcher kills the turn's whole
+// process tree (claude.ts runHeadless), and no fallback process starts while halted.
 
 import { randomUUID } from 'node:crypto';
 import type { ClaudeCliEngine } from './claude.js';
@@ -23,6 +25,8 @@ export interface AgentTurnInput {
   /** `resume`: the new message alone (the session holds the rest); `fresh`: the conversation so far, then the message. */
   prompts: { resume: string; fresh: string };
   signal?: AbortSignal;
+  /** Whether sbrain is halted now (the halt watcher's view: the sentinel, no DB); checked before a fallback run. */
+  halted?: () => boolean;
 }
 
 export type AgentTurnResult = LeadTurnResult & { engineSessionId: string | null; resumed: boolean };
@@ -32,8 +36,9 @@ export async function runAgentTurn(engine: ClaudeCliEngine, i: AgentTurnInput): 
     timeoutMs: i.timeoutMs, ...(i.signal ? { signal: i.signal } : {}) };
   if (i.engineSessionId !== null) {
     const r = await runLeadTurn(engine, { ...base, prompt: i.prompts.resume, session: { id: i.engineSessionId, resume: true } });
-    // A timeout or a halt is not a lost transcript: no second run.
-    if (r.ok || r.reason === 'timeout' || i.signal?.aborted === true) return { ...r, engineSessionId: i.engineSessionId, resumed: true };
+    // Only a resume that did nothing is a lost transcript; a timeout, an abort, a halt or a run that acted gets no second run.
+    const lost = !r.ok && r.reason !== 'timeout' && r.toolCalls.length === 0 && i.signal?.aborted !== true && i.halted?.() !== true;
+    if (!lost) return { ...r, engineSessionId: i.engineSessionId, resumed: true };
   }
   const id = randomUUID();
   const r = await runLeadTurn(engine, { ...base, prompt: i.prompts.fresh, session: { id, resume: false } });

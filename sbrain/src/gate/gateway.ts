@@ -328,11 +328,14 @@ export async function propose(sql: Sql, deps: GateDeps, input: ProposeInput): Pr
       return { ok: false, reason: contained.reason, denied: [{ seq: contained.seq, reason: contained.reason }] };
     }
 
-    let caseRow: { revision: number; respond_by: Date | null; thread_key: string } | undefined;
+    let caseRow: { revision: number; respond_by: Date | null; thread_key: string; state: string } | undefined;
     if (input.caseId !== null) {
-      [caseRow] = await tx<{ revision: number; respond_by: Date | null; thread_key: string }[]>`
-        SELECT revision, respond_by, thread_key FROM cases WHERE id = ${input.caseId}`;
+      // The case row is locked for the proposal (D-278): an agent's `case_update` close takes the same lock and refuses
+      // once a live proposal exists, so a close and a proposal are serialized, and a case closed first proposes nothing.
+      [caseRow] = await tx<{ revision: number; respond_by: Date | null; thread_key: string; state: string }[]>`
+        SELECT revision, respond_by, thread_key, state FROM cases WHERE id = ${input.caseId} FOR UPDATE`;
       if (!caseRow) return { ok: false, reason: 'unknown_case', denied: [] };
+      if (caseRow.state === 'closed_silent') return { ok: false, reason: 'case_closed', denied: [] };
     }
     const stale = caseRow !== undefined && input.caseId !== null && input.seen
       ? await newerUnseen(tx, input.caseId, caseRow.thread_key, input.seen, now) : false;

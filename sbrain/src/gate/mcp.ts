@@ -28,6 +28,7 @@ import type { Sql } from '../core/db.js';
 import type { Logger } from '../core/log.js';
 import { canonicalJson, sha256, type JsonObject } from '../core/hash.js';
 import { ConsultReplyInput, ConsultRequest, type ConsultReply } from '../core/protocol.js';
+import { activationOf, effectKey } from './activation.js';
 import { awaitConsultReply, CONSULT_BOUNDS, consultRequest, submitConsultReply } from './consult.js';
 import { isHalted, ownerAskTypes, propose, sessionByToken, type GateDeps } from './gateway.js';
 import { ClaimDraft } from '../core/protocol.js';
@@ -97,25 +98,7 @@ interface McpSession {
   caseId: string | null;
 }
 
-/**
- * The activation a session belongs to, for the idempotency of effecting tools (D-277): the run it was minted for (its
- * agent and trigger: a re-run after a crash has the same), else the consult it answers, else the session itself (an
- * owner's `chat` or `attach` session, one conversation).
- */
-export async function activationOf(sql: Sql, sessionId: string): Promise<string> {
-  const [run] = await sql<{ agent_id: string; trigger_kind: string; trigger_ref: string }[]>`
-    SELECT agent_id, trigger_kind, trigger_ref::text FROM runs WHERE session_id = ${sessionId} ORDER BY started_at, id LIMIT 1`;
-  if (run) return `run:${run.agent_id}:${run.trigger_kind}:${run.trigger_ref}`;
-  const [consult] = await sql<{ id: string }[]>`
-    SELECT id::text FROM agent_messages WHERE kind = 'consult.request' AND body->'gate'->>'callee_session' = ${sessionId}`;
-  if (consult) return `consult:${consult.id}`;
-  return `session:${sessionId}`;
-}
-
-/** The idempotency key of one effecting call: the agent, its activation, the tool and the call's own key. */
-export function effectKey(agentId: string, activation: string, tool: string, call: string): string {
-  return `k:${sha256(canonicalJson({ agent: agentId, activation, tool, call })).toString('hex')}`;
-}
+export { activationOf, effectKey } from './activation.js';
 
 /** The call's own key: the agent's `idem`, else the arguments (without `idem`) in canonical form. */
 function callKey(args: Record<string, unknown>): string {
@@ -138,7 +121,11 @@ const OneLine = z.string().min(1).max(200).regex(/^[^\r\n]*$/);
 const ActionSubmitArgs = z.strictObject({
   type: z.string().min(1).max(100),
   params: z.record(z.string(), z.unknown()),
-  /** The caller's idempotency key: the same agent and idem never run twice (a retry returns the first result). */
+  /**
+   * The caller's own key for this call within its activation (D-277): the same agent, activation and idem never run
+   * twice (a crashed activation's re-run returns the first result); another activation (the next owner turn) is another
+   * effect. Without it the arguments are the call's key.
+   */
   idem: z.string().min(1).max(200).optional(),
   /** One line each for the record (and the card, with `ask`). */
   what: OneLine.optional(),

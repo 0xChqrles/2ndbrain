@@ -2,15 +2,16 @@
 // on the owner's MTProto session and implements TelegramApi over it with raw TL calls, so what the connector stores
 // stays the RawTelegram v1 payload (shape.ts maps mtcute's TL names to the gramjs-style ones v1 rows use).
 //
-// No guard and no modes (D-239 withdrew the read-only account, D-127/D-132): the client may call anything. Peers live
+// No guard and no modes (D-239 withdrew the read-only account, D-127/D-132): the client may call anything, and sends
+// as the owner through `mtcuteTelegramSend` (the gate's executor, D-271). Peers live
 // in memory (MemoryStorage: better-sqlite3's native addon is never built under `ignoreScripts`); every call result
 // caches the users and chats it carries, and the connector's dialogs sweep at start fills the cache.
 
 import { convertFromGramjsSession } from '@mtcute/convert';
-import { FileLocation, Long, MemoryStorage, Photo, TelegramClient, type ConnectionState, type RawUpdateInfo,
-  type tl } from '@mtcute/node';
+import { FileLocation, Long, MemoryStorage, Photo, TelegramClient, tl, type ConnectionState, type RawUpdateInfo } from '@mtcute/node';
 import type { AttachmentRef } from '../attachments.js';
-import type { TelegramApi, TelegramLiveHandlers, TgDialog, TgItem, TgState } from './api.js';
+import { TelegramSendError, type TelegramApi, type TelegramLiveHandlers, type TelegramSendApi, type TgDialog, type TgItem,
+  type TgOwnMessage, type TgSendOptions, type TgSent, type TgState } from './api.js';
 import type { TelegramSessionFile } from './session.js';
 import { chatOf, mediaInfo, Peer, peerKey, telegramPermalink, tlToJson, type Json, type TgChat } from './shape.js';
 
@@ -252,4 +253,120 @@ export function mtcuteTelegramApi(client: TelegramClient, opts: { release?: () =
 function keyOf(p: tl.TypePeer): string | null {
   const parsed = Peer.safeParse(tlToJson(p));
   return parsed.success ? peerKey(parsed.data) : null;
+}
+
+// ─────────────────────────────── sending (D-271) ───────────────────────────────
+
+/** How long one send may take before it is an ambiguous failure (the outbox's stuck sweep waits 5 minutes). */
+export const TELEGRAM_SEND_TIMEOUT_MS = 15_000;
+
+/** RPC error codes that are a refusal: the request was not carried out (400, 401, 403, 404, 406, 420 flood wait). */
+const REFUSED = new Set([400, 401, 403, 404, 406, 420]);
+
+/** A sendMessage failure: provably not sent (a refusal) or maybe sent (everything else). */
+function sendFailure(err: unknown): TelegramSendError {
+  if (tl.RpcError.is(err)) {
+    // A duplicate random_id means an earlier call with this key is (or was) being carried out: it may have posted.
+    if (err.text === 'RANDOM_ID_DUPLICATE') return new TelegramSendError(err.text, false, { cause: err });
+    return new TelegramSendError(err.text, REFUSED.has(err.code), { cause: err });
+  }
+  return new TelegramSendError(err instanceof Error ? err.name : 'error', false, { cause: err });
+}
+
+const NEW_MESSAGE = new Set(['updateNewMessage', 'updateNewChannelMessage']);
+
+/**
+ * The message a sendMessage answer carries: `updateShortSentMessage` (private chats and basic groups), or an
+ * `updates` container whose `updateMessageID` maps our random_id to the new id. Null when it holds no such message.
+ */
+function sentOf(res: tl.TypeUpdates, randomId: Long): TgSent | null {
+  if (res._ === 'updateShortSentMessage') return { id: res.id, date: res.date };
+  if (res._ !== 'updates' && res._ !== 'updatesCombined') return null;
+  const mapped = res.updates.find((u) => u._ === 'updateMessageID' && u.randomId.eq(randomId)) as tl.RawUpdateMessageID | undefined;
+  const news = res.updates.flatMap((u) => (NEW_MESSAGE.has(u._) ? [(u as { message: tl.TypeMessage }).message] : []))
+    .filter((m): m is tl.RawMessage => m._ === 'message' && m.out === true);
+  const msg = mapped ? news.find((m) => m.id === mapped.id) : news.length === 1 ? news[0] : undefined;
+  if (msg) return { id: msg.id, date: msg.date };
+  return mapped ? { id: mapped.id, date: res.date } : null;
+}
+
+/** The forum topic a stored message is in, as normalize reads it (its thread key `…:t<top>`). */
+function topicOf(m: tl.RawMessage): number | null {
+  const r = m.replyTo;
+  if (r?._ !== 'messageReplyHeader' || r.forumTopic !== true) return null;
+  return r.replyToTopId ?? r.replyToMsgId ?? null;
+}
+
+/**
+ * The owner account's sending surface over the shared client. A chat this process has not seen yet (mtcute keeps its
+ * peers in memory, D-269) is looked up once with a dialogs sweep before giving up.
+ */
+export function mtcuteTelegramSend(client: TelegramClient): TelegramSendApi {
+  let swept: Promise<void> | null = null;
+  const resolve = async (peer: string): Promise<tl.TypeInputPeer> => {
+    try {
+      return await client.resolvePeer(Number(peer));
+    } catch {
+      swept ??= mtcuteTelegramApi(client).dialogs().then(() => undefined, () => {
+        swept = null; // a failed sweep is tried again next time
+      });
+      await swept;
+      return client.resolvePeer(Number(peer));
+    }
+  };
+
+  return {
+    async sendText(peer: string, text: string, opts: TgSendOptions): Promise<TgSent> {
+      let input: tl.TypeInputPeer;
+      try {
+        input = await resolve(peer);
+      } catch (err) {
+        throw new TelegramSendError('peer_not_found', true, { cause: err });
+      }
+      if (await opts.beforeSend?.()) throw new TelegramSendError('halted', true);
+      const randomId = Long.fromString(opts.randomId.toString());
+      const replyTo: tl.TypeInputReplyTo | undefined = opts.replyTo === null && opts.topicId === null ? undefined
+        : { _: 'inputReplyToMessage', replyToMsgId: opts.replyTo ?? opts.topicId ?? 0, ...(opts.topicId === null ? {} : { topMsgId: opts.topicId }) };
+      let res: tl.TypeUpdates;
+      try {
+        // One attempt: no flood-wait sleep and no internal-error retry (either could post after a halt or outlive the
+        // stuck sweep); mtcute resending the same request after a reconnect reuses this random_id, which Telegram dedups.
+        res = await client.call({ _: 'messages.sendMessage', peer: input, message: text, randomId, ...(replyTo ? { replyTo } : {}) },
+          { maxRetryCount: 0, floodSleepThreshold: 0, timeout: TELEGRAM_SEND_TIMEOUT_MS });
+      } catch (err) {
+        throw sendFailure(err);
+      }
+      const sent = sentOf(res, randomId);
+      if (sent === null) throw new TelegramSendError('no_message_in_answer', false); // it went out, its id is unknown
+      // The updates manager gets the answer (pts stays in step; the connector stores the message live as the owner's).
+      if (res._ !== 'updateShortSentMessage') {
+        try {
+          client.handleClientUpdate(res);
+        } catch {
+          // the send is done; a gap here is caught by mtcute's next difference
+        }
+      }
+      return sent;
+    },
+
+    async ownMessagesSince(peer: string, sinceUnix: number, maxPages: number) {
+      const input = await resolve(peer);
+      const messages: TgOwnMessage[] = [];
+      let offsetId = 0;
+      for (let page = 0; page < maxPages; page++) {
+        const r = await client.call({ _: 'messages.getHistory', peer: input, offsetId, offsetDate: 0, addOffset: 0, limit: 100, maxId: 0,
+          minId: 0, hash: Long.ZERO });
+        if (r._ === 'messages.messagesNotModified') return { messages, complete: true };
+        let past = false;
+        for (const m of r.messages) {
+          if (m._ === 'messageEmpty') continue;
+          if (m.date < sinceUnix) past = true;
+          else if (m._ === 'message' && m.out === true) messages.push({ id: m.id, date: m.date, text: m.message, topicId: topicOf(m) });
+        }
+        if (past || r.messages.length < 100) return { messages, complete: true };
+        offsetId = Math.min(...r.messages.map((m) => m.id));
+      }
+      return { messages, complete: false };
+    },
+  };
 }

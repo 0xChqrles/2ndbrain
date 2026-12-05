@@ -59,8 +59,8 @@ together (`transitionCase(…, { then })`, D-168).
    the Lead answers with the `consult_reply` MCP tool; the reply enqueues `cos.case`.
 6. `cos.case {case_id}`: step `cos` → ContentSpec + action plan → `draft`.
 7. `draft {case_id}`: step `writer` (Gemini) → text.
-8. `propose {case_id}`: `gate.propose` bundle (the reply: `slack.message.reply` for a Slack source, D-267, else the
-   sim's `chat.send`; optional `github.issue.create` when configured; `commitment.record`) → `notify`.
+8. `propose {case_id}`: `gate.propose` bundle (the reply: `slack.message.reply` for a Slack source, D-267, `telegram.message.send` for the owner's Telegram
+   account, D-271, else the sim's `chat.send`; optional `github.issue.create` when configured; `commitment.record`) → `notify`.
 9. `notify {proposal_id}`: tier rule (interrupt only for `interrupt_senders`; otherwise `decide`; M0 delivers
    immediately, batching windows are M3) → `notifications` row → cockpit `deliver()`.
 10. Owner taps Approve in Telegram or the web cockpit → cockpit → `gate.approve(channel: 'telegram' | 'web')` → outbox loop executes →

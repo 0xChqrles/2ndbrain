@@ -33,6 +33,7 @@ import type { ContentSpec } from '../core/protocol.js';
 import { bindCommitments } from './claims.js';
 import { bundleDecision, evaluate, type DecisionKind, type EvalSession, type Evaluated } from './policy.js';
 import { SLACK_SEND_TYPES, slackUnescape } from './slack.js';
+import { TELEGRAM_SEND_TYPES } from './telegram.js';
 import { NotSentError, type ActionSpec, type Derived, type ExecuteResult, type ReconcileVerdict, type Registry } from './registry.js';
 
 type Tx = Db;
@@ -45,14 +46,31 @@ export interface GateDeps {
   /**
    * Writer containment at the sink (D-38 call site b, issue #24): `require` (serve) refuses a bundle with a
    * `chat.send` unless it comes with the ContentSpec it was written from; `check` (default) checks when one is
-   * given. Either way a given spec is enforced: no new facts or commitments in the text. A Slack send's flags are
-   * audited warnings, never a refusal (D-267).
+   * given. Either way a given spec is enforced: no new facts or commitments in the text. A Slack or Telegram send's
+   * flags are audited warnings, never a refusal (D-267, D-271).
    */
   containment?: 'require' | 'check';
   /** Root-owned sentinel file: its presence halts everything even if the DB flag can't be read (§9.8). */
   haltSentinel?: string;
   now?: () => Date;
+  /** The per-network send caps (default SEND_CAPS); tests set their own. */
+  sendCaps?: Readonly<Record<string, SendCap>>;
 }
+
+/**
+ * A network's send cap (ACTIONS §9.3, D-271): at most `perHour` executions of its action types claimed in any hour
+ * (the gate's clock), and, with `existingConversationsOnly`, only into a conversation someone else already wrote in
+ * (an inbound event in it). Applied by the outbox before the claim: over the cap the action waits `queued` for the
+ * window to free; a new conversation fails the proposal (`new_conversation`, nothing sent). Account survival, not
+ * permission: Telegram watches automated accounts and a banned account is a lost channel.
+ */
+export interface SendCap {
+  perHour: number;
+  existingConversationsOnly: boolean;
+}
+
+/** Telegram: 30 sends an hour, replies in existing conversations only (plan H3). Slack is not watched (plan H2). */
+export const SEND_CAPS: Readonly<Record<string, SendCap>> = { telegram: { perHour: 30, existingConversationsOnly: true } };
 
 // ─────────────────────────────── audit ───────────────────────────────
 
@@ -465,13 +483,14 @@ async function deduped(tx: Tx, p: { id: string; card_text: string; status: strin
 /**
  * D-38 call site (b): every `chat.send` text passes containment against the spec ∪ thread, and the bundle's
  * commitment.record members are exactly the spec's commitments (same texts, each once). Returns the refusal, or null.
- * A real channel's send (`slack.message.send` / `.reply`, D-267) is checked the same way but never refused: its flags
- * are warnings (ACTIONS §9.3: containment is about accuracy, not permission; orch redrafts before it proposes).
+ * A real channel's send (`slack.message.send` / `.reply`, D-267; `telegram.message.send`, D-271) is checked the same
+ * way but never refused: its flags are warnings (ACTIONS §9.3: containment is about accuracy, not permission; orch
+ * redrafts before it proposes).
  */
 function containmentCheck(deps: GateDeps, input: ProposeInput): {
   refusal: { seq: number; reason: string; flags?: string } | null; warnings: { seq: number; flags: string }[] } {
   const sends = input.actions.flatMap((a, seq) => (a.type === 'chat.send' ? [{ seq, a }] : []));
-  const warned = input.actions.flatMap((a, seq) => (SLACK_SEND_TYPES.has(a.type) ? [{ seq, a }] : []));
+  const warned = input.actions.flatMap((a, seq) => (SLACK_SEND_TYPES.has(a.type) || TELEGRAM_SEND_TYPES.has(a.type) ? [{ seq, a }] : []));
   const c = input.content ?? null;
   if (c === null) {
     const first = sends[0];
@@ -491,7 +510,7 @@ function containmentCheck(deps: GateDeps, input: ProposeInput): {
   for (const { seq, a } of warned) {
     const text = (a.params as { text?: unknown } | null)?.text;
     if (typeof text !== 'string') continue;
-    const flags = flagsOf(slackUnescape(text)); // what the reader sees, not the mrkdwn escapes
+    const flags = flagsOf(SLACK_SEND_TYPES.has(a.type) ? slackUnescape(text) : text); // what the reader sees, not mrkdwn escapes
     if (flags.length > 0) warnings.push({ seq, flags: formatFlags(flags) });
   }
   const want = c.spec.commitments.map((k) => k.what).sort();
@@ -800,10 +819,13 @@ export type ExecOutcome =
  */
 export async function runOutbox(sql: Sql, deps: GateDeps, limit = 50): Promise<ExecOutcome[]> {
   const out: ExecOutcome[] = [];
+  // The types of a network found over its send cap in this pass: their queued rows wait for a later pass, so they
+  // never hold up anything behind them.
+  const capped = new Set<string>();
   for (let i = 0; i < limit; i++) {
     const [next] = await sql<{ action_id: string; proposal_id: string }[]>`
       SELECT e.action_id, a.proposal_id FROM executions e JOIN actions a ON a.id = e.action_id
-      WHERE e.status = 'queued'
+      WHERE e.status = 'queued' AND NOT (a.type = ANY(${[...capped]}::text[]))
         AND NOT EXISTS (SELECT 1 FROM actions b WHERE b.proposal_id = a.proposal_id AND b.seq < a.seq
                         AND b.status <> 'succeeded')
       ORDER BY e.queued_at, a.seq LIMIT 1`;
@@ -814,8 +836,40 @@ export async function runOutbox(sql: Sql, deps: GateDeps, limit = 50): Promise<E
     const r = await executeOne(sql, deps, next.proposal_id, next.action_id);
     out.push(r);
     if (r.status === 'skipped' && r.reason === 'halted') break;
+    if (r.status === 'skipped' && r.reason.startsWith('send_cap:')) {
+      for (const t of networkTypes(deps.registry, r.reason.slice('send_cap:'.length))) capped.add(t);
+    }
   }
   return out;
+}
+
+/** The registered action types that post on `network`. */
+function networkTypes(registry: Registry, network: string): string[] {
+  return registry.types().filter((t) => registry.get(t)?.network === network);
+}
+
+/**
+ * The network's send cap (SEND_CAPS), checked in the claim transaction before the claim: `null` when the action may
+ * run, else the outcome. The count and the claim are serialized per network (an advisory lock held to commit), so
+ * concurrent outbox passes never claim past the cap.
+ */
+async function sendCapCheck(tx: Tx, deps: GateDeps, network: string | undefined, recipients: readonly string[], now: Date)
+  : Promise<'new_conversation' | 'over_cap' | null> {
+  const cap = network === undefined ? undefined : (deps.sendCaps ?? SEND_CAPS)[network];
+  if (network === undefined || cap === undefined) return null;
+  if (cap.existingConversationsOnly) {
+    // A conversation exists once someone else wrote in it: an inbound event in that conversation or one of its threads.
+    const [r] = await tx<{ known: number }[]>`
+      SELECT count(*)::int AS known FROM unnest(${[...new Set(recipients)]}::text[]) AS c(key)
+      WHERE EXISTS (SELECT 1 FROM events e WHERE e.direction = 'in'
+                    AND (e.thread_key = c.key OR starts_with(e.thread_key, c.key || ':')))`;
+    if ((r?.known ?? 0) < new Set(recipients).size) return 'new_conversation';
+  }
+  await tx`SELECT pg_advisory_xact_lock(hashtext(${`sbrain.send_cap:${network}`}))`;
+  const [c] = await tx<{ n: number }[]>`
+    SELECT count(*)::int AS n FROM executions e JOIN actions a ON a.id = e.action_id
+    WHERE a.type = ANY(${networkTypes(deps.registry, network)}::text[]) AND e.started_at > ${new Date(now.getTime() - H)}`;
+  return (c?.n ?? 0) >= cap.perHour ? 'over_cap' : null;
 }
 
 /** Queued members behind a failed member of an all_or_nothing bundle never run. */
@@ -901,6 +955,10 @@ async function executeOne(sql: Sql, deps: GateDeps, proposalId: string, actionId
     const recomputed = actionHash({ type: ev.spec.type, type_version: ev.spec.version, params: ev.params,
       recipients: ev.derived.recipients, domain: action.domain });
     if (!recomputed.equals(action.action_hash)) return fail('action_hash_mismatch');
+    // The network's send cap (ACTIONS §9.3, D-271), before an asked action's approval is consumed.
+    const capped = await sendCapCheck(tx, deps, ev.spec.network, ev.derived.recipients, now);
+    if (capped === 'new_conversation') return fail('new_conversation');
+    if (capped === 'over_cap') return skip(`send_cap:${ev.spec.network ?? ''}`); // stays queued: runs once the hour frees
 
     if (ap) {
       const used = await tx`

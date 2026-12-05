@@ -29,6 +29,7 @@ import { transitionCase, type OrchDeps } from '../src/orch/support.js';
 import { loadWorld, seedWorld } from '../src/orch/world.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 import { FakeSlackSend } from './support/slack-api-mock.js';
+import { FakeTelegramSend } from './support/telegram-send-mock.js';
 
 const T0 = new Date('2026-12-01T09:02:00Z'); // Tue 10:02 Paris
 const MAIN = JSON.parse(readFileSync(join(DEFAULT_WORLD_DIR, 'scenarios/main-flow.json'), 'utf8')) as {
@@ -962,6 +963,36 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     expect(String(note?.body['what'])).toMatch(/^Replied .*in Slack \(in thread\): "/);
     // The connector stores the post as the owner's outbound message: matched by its object key, never read as theirs.
     const echo = await ingest('slack-test', `C0RUNTIME1:${posted.ts}`, slack.echo(posted));
+    const qreads = fakes.qreadCalls.length;
+    await drain();
+    expect(await eventOf(echo)).toMatchObject({ origin: 'owner_approved', next: 'own_echo' });
+    expect(fakes.qreadCalls).toHaveLength(qreads);
+    expect(await eventOf(raw)).toMatchObject({ origin: 'external', next: 'qread' });
+  });
+
+  it('a Telegram ask is answered from the owner\'s account: telegram.message.send quoting it, then its echo is own (D-271)', async () => {
+    await realSources();
+    const tg = new FakeTelegramSend();
+    deps = { ...deps, gate: { ...gate, registry: gateRegistry({ telegram: { account: async () => tg } }) } };
+    const ask = '@owner_synthetic can you review the audit before Friday? The release notes too.';
+    fakes.script = (e) => (e.text === ask ? request('can you review the audit before Friday?', 'before Friday', 'admin') : fyi());
+    const raw = await ingest('tg-test', '-4000000001:70', tgRaw('group-mention', { id: 70, message: ask }));
+    await drain();
+    const c = await caseOf('telegram:-4000000001');
+    expect(c?.state).toBe('proposed');
+    const members = await db.sql<{ type: string; params: JsonObject }[]>`
+      SELECT a.type, a.params FROM actions a JOIN proposals p ON p.id = a.proposal_id WHERE p.case_id = ${c!.id} ORDER BY a.seq`;
+    expect(members.map((m) => m.type)).toEqual(['telegram.message.send', 'commitment.record']);
+    expect(members[0]?.params).toMatchObject({ conversation: 'telegram:-4000000001', topic_id: null, reply_to_msg_id: 70 });
+    await outboxTick(deps);
+    expect(tg.posts).toBe(1);
+    const posted = tg.messages[0]!;
+    expect(posted).toMatchObject({ peer: '-4000000001', replyTo: 70, text: String(members[0]?.params['text']).trim() });
+    expect((await caseOf('telegram:-4000000001'))?.state).toBe('done');
+    const note = (await doneNotes()).at(-1);
+    expect(String(note?.body['what'])).toMatch(/^Replied .*in Telegram: "/);
+    // The connector stores the post as the owner's outbound message: matched by its object key, never read as theirs.
+    const echo = await ingest('tg-test', `-4000000001:${posted.id}`, tg.echo(posted, 'group', 'Runtime core'));
     const qreads = fakes.qreadCalls.length;
     await drain();
     expect(await eventOf(echo)).toMatchObject({ origin: 'owner_approved', next: 'own_echo' });

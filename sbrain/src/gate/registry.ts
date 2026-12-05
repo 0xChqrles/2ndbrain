@@ -76,6 +76,12 @@ export interface ActionSpec<P extends JsonObject = JsonObject> {
    * after the claim commits, and an ambiguous end is `unknown` + reconcile (§9.6).
    */
   transactional?: boolean;
+  /**
+   * The network the action posts on as the owner, when that network watches automated accounts (ACTIONS §9.3): the
+   * outbox applies the network's send cap (gateway.ts SEND_CAPS) before it claims the execution. An efficiency
+   * control (a banned account is a lost channel), not a permission (D-271).
+   */
+  network?: string;
   execute(p: P, ctx: ExecuteCtx): Promise<ExecuteResult>;
   /** Looks the send up at the provider by its idempotency key; must never send anything itself. */
   reconcile?(p: P, ctx: ReconcileCtx): Promise<ReconcileVerdict>;

@@ -70,7 +70,7 @@ proposal (`ask: true`), and the backup's data invariant "every executed action c
 
 | Hand | Action types | Mechanism | Idempotency |
 |---|---|---|---|
-| Telegram (owner account) | `message.send`, `message.reply`, `message.read` | `mtcute` on the owner's MTProto session | `random_id` derived from the idem key |
+| Telegram (owner account) | `message.send`, `message.reply`, `message.read` (built: `telegram.message.send` with `topic_id` and `reply_to_msg_id`, D-271; `message.read` later) | `mtcute` on the owner's MTProto session (one shared client per process, D-269) | `random_id` = bytes 0–7 of the idem key; one attempt, no flood-wait or internal-error retry; reconcile by the capture stream, then `messages.getHistory` (the owner's message with the same text, never one another send recorded), after a settling window (D-271) [UNVERIFIED live] |
 | Telegram (bot) | `notify_owner`, cards | `grammy` | message id per notification row |
 | Slack | `message.send`, `message.reply`, `reaction.add` (built as `slack.*`, D-267) | user token, `chat.postMessage` / `reactions.add` as the owner | `client_msg_id` + a message `metadata` marker from the idem key; reconcile by the capture stream, then `conversations.history`/`.replies` (owner + the same text, links unwrapped, as a fallback; never a twin another send recorded, D-268), after a settling window; one attempt per write, no 429 retry (D-268) [UNVERIFIED: user-token support of both markers] |
 | Email | `email.send`, `email.reply`, `email.archive`, `email.label` | Gmail API (Personal-mode OAuth client), IMAP/SMTP or JMAP for other providers | `Message-ID` header |
@@ -83,6 +83,12 @@ proposal (`ask: true`), and the backup's data invariant "every executed action c
 **Send caps per network.** WhatsApp, LinkedIn, Discord and Telegram watch automated accounts. A deterministic cap per
 network and per hour in the outbox (default: replies in existing conversations only, no bulk sends, a stable IP) keeps
 the accounts alive. It is an efficiency control: a banned account is a lost channel [R:stack-pivot].
+
+*As built (step 2, D-271):* an action type names its network (`ActionSpec.network`); the outbox checks the network's
+cap in the claim transaction. Telegram: 30 executions started per hour (the gate's clock), and only into a
+conversation where someone else already wrote (an inbound event in it); over the cap the send stays `queued` and
+runs once the hour frees, nothing behind it waits; a new conversation fails the proposal (`new_conversation`). The
+cap is a code default (`SEND_CAPS`), not an owner setting yet. Slack declares no network (plan H2).
 
 The Writer drafts in the owner's voice (EN/FR). Containment (no new dates, numbers or promises, D-38, D-174) stays as
 a **warning** shown with the draft when an owner rule asks for review, and as an automatic redraft otherwise: it is

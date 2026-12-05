@@ -313,7 +313,7 @@ connector ─▶ raw_inbound ─▶ normalize ─▶ events ─▶ route-rules �
 
 | Source | Read | Write (as the owner) | Status |
 |---|---|---|---|
-| Telegram (owner account, MTProto) | all chats | send, reply, mark read | read built (M1), on mtcute since step 2 (D-269: GramJS session converted, payload unchanged) [UNVERIFIED live]; send: step 2 (§16) |
+| Telegram (owner account, MTProto) | all chats | send, reply, mark read | read built (M1), on mtcute since step 2 (D-269: GramJS session converted, payload unchanged) [UNVERIFIED live]; send and reply built in step 2 (`telegram.message.send`, random_id from the idem key, 30 sends/hour into existing conversations, D-271) [UNVERIFIED live]; mark read later |
 | Slack (user token) | all conversations | `chat.postMessage` as the owner; `reactions.add` | read built (M1); send built (step 2, D-267: `slack.message.send`, `slack.message.reply`, `slack.reaction.add`, existing conversations only) [UNVERIFIED live] |
 | Email (Gmail API, IMAP/JMAP) | all mail, `history.list` sync | send, reply in thread, archive, label | step 5 |
 | Calendar (Google) | events, `syncToken` | create, accept, decline, move | step 5 |

@@ -1,7 +1,7 @@
 // The Telegram account connector loop (D-127, D-269; issue #54): live updates as they arrive, and two sweeps
 // (getDifference for the common box, per-chat history for everything) at start, on every reconnect or reported gap,
 // and every 15 min. It writes raw_inbound, attachments and source_cursors only and never logs content. Sends are the
-// gate's (plan commit 12), not the connector's.
+// gate's (gate/telegram.ts, D-271), not the connector's.
 
 import type { Sql } from '../../core/db.js';
 import type { Logger } from '../../core/log.js';

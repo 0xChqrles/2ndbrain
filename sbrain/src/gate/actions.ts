@@ -1,13 +1,14 @@
 // The action types: `chat.send` with the sim executor and `commitment.record` (M0, issue #6),
 // `github.issue.create` (M1, issue #19, in github.ts), and the Slack hands `slack.message.send`,
-// `slack.message.reply` and `slack.reaction.add` (step 2, plan commit 10, in slack.ts). Telegram registers its own in
-// a later commit; one cross-channel `message.send` comes in step 5 (plan H1).
+// `slack.message.reply` and `slack.reaction.add` (step 2, plan commit 10, in slack.ts), and the Telegram account's
+// `telegram.message.send` (plan commit 12, in telegram.ts). One cross-channel `message.send` comes in step 5 (plan H1).
 
 import { z } from 'zod';
 import { confirmBound } from './claims.js';
 import { crashPoint } from '../core/crash.js';
 import { githubIssueCreate, type GitHubExecutorConfig } from './github.js';
 import { slackActions, type SlackExecutorConfig } from './slack.js';
+import { telegramMessageSend, type TelegramExecutorConfig } from './telegram.js';
 import { extractMentions, extractUrls, NotSentError, Registry, type ActionSpec } from './registry.js';
 
 const ChannelName = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,79}$/);
@@ -104,16 +105,20 @@ export interface GateExecutors {
   /** The owner's Slack user token client. Without it the Slack types are still registered (every process's registry
    * agrees on the types and on evaluation), and a send fails cleanly at execution (`slack_not_configured`). */
   slack?: SlackExecutorConfig | null;
+  /** The owner's Telegram account (the process's shared mtcute client, serve only). Without it the type is still
+   * registered, and a send fails cleanly at execution (`telegram_not_configured`); reconcile reads the capture stream. */
+  telegram?: TelegramExecutorConfig | null;
 }
 
 /**
  * The gate's registry: M0 plus `github.issue.create` (denied in every domain its config does not cover, D-124) and the
- * Slack hands (D-267). Every process builds it; the ones that run the outbox (serve, `sbrain orch`) pass the executors
- * they read from their credentials (`loadGateExecutors`).
+ * Slack hands (D-267) and the Telegram account's send (D-271). Every process builds it; the ones that run the outbox
+ * (serve, `sbrain orch`) pass the executors they read from their credentials (`loadGateExecutors`).
  */
 export function gateRegistry(opts: GateExecutors = {}): Registry {
   const [send, reply, react] = slackActions(opts.slack ?? null);
-  return m0Registry().register(githubIssueCreate(opts.github ?? null)).register(send).register(reply).register(react);
+  return m0Registry().register(githubIssueCreate(opts.github ?? null)).register(send).register(reply).register(react)
+    .register(telegramMessageSend(opts.telegram ?? null));
 }
 
 /** Free text is shown in full, every line prefixed, so it can't pass for card structure. */

@@ -1,5 +1,5 @@
-// One mtcute client per process and session file (D-269): the `telegram_user` connector and, from plan commit 12,
-// the gate's Telegram executor lease the same connected client, so `serve --connectors` holds a single connection set
+// One mtcute client per process and session file (D-269): the `telegram_user` connector and the gate's Telegram
+// executor (gate/executors.ts, D-271) lease the same connected client, so `serve --connectors` holds a single connection set
 // on the owner's auth key (two clients on one key risk AUTH_KEY_DUPLICATED) and one peer cache. The last release
 // destroys the client.
 

@@ -27,7 +27,8 @@ Then, as the script prints:
    (`claude setup-token`), `telegram-bot-token`, `gemini-api-key`, `backup-password`, and optionally `backup-env`
    (dotenv lines for the backup target), `slack-user-token`, `slack-app-token`. `db-url` is written by the script.
    `slack-user-token` reads and also sends as you (the Slack send executors, D-267): install the app from
-   `deploy/slack/manifest.yaml`, and reinstall it if it predates the `chat:write` scope.
+   `deploy/slack/manifest.yaml`, and reinstall it if it predates the `chat:write` scope. The Telegram session file (`sbrain telegram login`)
+   also sends as you (`telegram.message.send`, D-271; at most 30 sends an hour, into existing conversations only).
 2. `/etc/sbrain/sbrain.env`: `SBRAIN_TELEGRAM_OWNER_ID`, `SBRAIN_BACKUP_REPO`, `SBRAIN_HEARTBEAT_URL`, `SBRAIN_COCKPIT_URL`.
 3. `sudo systemctl enable --now sbrain sbrain-backup.timer sbrain-restore-test.timer sbrain-heartbeat.timer sbrain-nightly.timer`
 4. `sudo sbrain backup && sudo sbrain restore-test && sudo sbrain ops arm` (arms the dead-man table)

@@ -26,6 +26,7 @@ import { notifierDeps, notify } from './notifier.js';
 import type { ConsultOutcome, CosCaseInput } from './ports.js';
 import type { NormalizeStage, QReadStage, RouteStage } from './stages.js';
 import { SLACK_SEND_TYPES, slackEscape, slackReplyTarget } from '../gate/slack.js';
+import { TELEGRAM_SEND_TYPES, telegramTopicOf } from '../gate/telegram.js';
 import { checkSinkText, formatFlags } from '../core/containment.js';
 import { cardLine, DEFAULT_BUDGETS, DEFAULT_CONSULT_TIMEOUT_MS, getStage, loadOwnerSettings, normalizeForQuote, runOutput,
   runStep, threadMessages, transitionCase, type CaseState, type NextJob, type OrchDeps } from './support.js';
@@ -402,7 +403,9 @@ async function cosOutput(deps: OrchDeps, caseId: string, revision: number): Prom
 /**
  * The gate bundle for a case (§15.1 step 8): A1 the reply, A2 github.issue.create (when configured), then commitments.
  * The reply goes back where the ask came from: `slack.message.reply` for a Slack source (in the ask's thread, or at the
- * top level of an unthreaded DM; the Writer's plain text escaped for mrkdwn, D-267), else the sim's `chat.send`.
+ * top level of an unthreaded DM; the Writer's plain text escaped for mrkdwn, D-267), `telegram.message.send` for the
+ * owner's Telegram account (in the ask's forum topic; quoting the ask in a group, not in a private chat; D-271), else
+ * the sim's `chat.send`.
  */
 export async function buildBundle(deps: OrchDeps, c: CaseRow, cos: CosCaseOutput, text: string)
   : Promise<{ type: string; params: JsonObject }[]> {
@@ -411,10 +414,13 @@ export async function buildBundle(deps: OrchDeps, c: CaseRow, cos: CosCaseOutput
     SELECT occurred_at FROM events WHERE id = ${c.source_event}`;
   const { timeZone } = await loadOwnerSettings(deps.sql, deps);
   const slack = await slackReplyOf(deps, c);
+  const telegram = slack === null ? await telegramReplyOf(deps, c) : null;
   const actions: { type: string; params: JsonObject }[] = [
     slack !== null
       ? { type: 'slack.message.reply', params: { conversation: slack.conversation, thread_ts: slack.thread_ts, text: slackEscape(text) } }
-      : { type: 'chat.send', params: { channel: route?.channel ?? '', thread_key: c.thread_key, text } },
+      : telegram !== null
+        ? { type: 'telegram.message.send', params: { ...telegram, text } }
+        : { type: 'chat.send', params: { channel: route?.channel ?? '', thread_key: c.thread_key, text } },
   ];
   if (deps.github && cos.issue) {
     actions.push({ type: 'github.issue.create', params: { repo: deps.github.repo, title: cos.issue.title, body: cos.issue.body, labels: [] } });
@@ -437,6 +443,26 @@ async function slackReplyOf(deps: OrchDeps, c: CaseRow): Promise<{ conversation:
   const target = slackReplyTarget(conversation, c.thread_key);
   if (target === null) throw new PermanentJobError('slack case thread is not in its conversation');
   return { conversation, thread_ts: target.thread_ts };
+}
+
+/**
+ * Where a reply to a case from the owner's Telegram account goes, or null for any other source: the conversation, its
+ * forum topic (from the thread key), and, in a group, the ask's message id as the reply quote (a private chat gets a
+ * plain message, as a person would answer).
+ */
+async function telegramReplyOf(deps: OrchDeps, c: CaseRow)
+  : Promise<{ conversation: string; topic_id: number | null; reply_to_msg_id: number | null } | null> {
+  if (c.source_event === null) return null;
+  const [s] = await deps.sql<{ connector: string; object_key: string }[]>`
+    SELECT s.connector, e.object_key FROM events e JOIN sources s ON s.id = e.source_id WHERE e.id = ${c.source_event}`;
+  if (s?.connector !== 'telegram_user') return null;
+  const norm = await getStage<NormalizeStage>(deps.sql, c.source_event, 'normalize');
+  const conversation = norm?.conversation.key ?? '';
+  const target = telegramTopicOf(conversation, c.thread_key);
+  if (target === null) throw new PermanentJobError('telegram case thread is not in its conversation');
+  const ask = s.object_key.startsWith(`${conversation}:`) ? Number(s.object_key.slice(conversation.length + 1)) : NaN;
+  const quote = norm?.conversation.type !== 'user' && Number.isSafeInteger(ask) && ask > 0 ? ask : null;
+  return { conversation, topic_id: target.topic_id, reply_to_msg_id: quote };
 }
 
 function commitmentDue(k: ContentSpec['commitments'][number], c: CaseRow, ref: Date | null, timeZone: string): string | null {
@@ -499,7 +525,7 @@ export async function proposeStage(deps: OrchDeps, caseId: string, revision: num
     // draft, as for chat.send), and a plain draft still flagged goes out with the warning (in the trace).
     const bundle = await buildBundle(deps, c, cos, text);
     const replyType = bundle[0]?.type ?? '';
-    if (SLACK_SEND_TYPES.has(replyType)) {
+    if (SLACK_SEND_TYPES.has(replyType) || TELEGRAM_SEND_TYPES.has(replyType)) {
       const flags = (t: string) => checkSinkText(t, content);
       const asks = await ownerAskTypes(sql); // the gate reads it again at propose; a change in between only moves a redraft
       const reviewed = asks.has('*') || bundle.some((a) => asks.has(a.type));

@@ -6,7 +6,7 @@
 //   • params.text is the posted text (the match when the execution ends `unknown` with no ref).
 // Each registered action type must be classified below. A message send that echoes needs an ECHOING case, which
 // runs its executor against a mocked provider and normalizes the echo the connector would store: the Slack send
-// executors are here (plan commit 10, D-267); Telegram adds its own (plan commit 12).
+// executors are here (plan commit 10, D-267), and the Telegram account's (plan commit 12, D-271).
 
 import { describe, expect, it } from 'vitest';
 import type { JsonObject } from '../src/core/hash.js';
@@ -14,6 +14,7 @@ import { gateRegistry } from '../src/gate/actions.js';
 import type { ActionSpec, ExecuteResult, ReconcileVerdict, Registry } from '../src/gate/registry.js';
 import { normalizeRaw } from '../src/orch/stages.js';
 import { FakeSlackSend } from './support/slack-api-mock.js';
+import { FakeTelegramSend } from './support/telegram-send-mock.js';
 
 interface EchoCase {
   params: JsonObject;
@@ -42,11 +43,30 @@ function slackCase(params: JsonObject, channelType: 'channel' | 'im'): EchoCase 
   };
 }
 
+/** A Telegram send against the scripted account: execute, then reconcile (found in the chat's history), then the echo row. */
+function telegramCase(params: JsonObject, kind: 'user' | 'supergroup'): EchoCase {
+  const fake = new FakeTelegramSend();
+  return {
+    params, domain: 'personal',
+    registry: () => gateRegistry({ telegram: { account: async () => fake } }),
+    async send(spec, p) {
+      const idemKey = Buffer.alloc(32, 9);
+      const sql = (async () => []) as never; // the capture stream finds nothing stored yet, and no other send claims it
+      const executed = await spec.execute(p, { sql, idemKey, domain: 'personal' });
+      const reconciled = await spec.reconcile!(p, { sql, idemKey, domain: 'personal', startedAt: new Date(), now: new Date() });
+      const posted = fake.messages[fake.messages.length - 1]!;
+      return { executed, reconciled, echo: { connector: 'telegram_user', payload: fake.echo(posted, kind, kind === 'user' ? null : 'Runtime') } };
+    },
+  };
+}
+
 /** Message sends whose message comes back through a connector. */
 const ECHOING: Record<string, EchoCase> = {
   'slack.message.reply': slackCase({ conversation: 'slack:T0SYNTH01:C0RUNTIME1', thread_ts: '1796115600.000100',
     text: 'On it: the fix &amp; its test ship today.' }, 'channel'),
   'slack.message.send': slackCase({ conversation: 'slack:T0SYNTH01:D0OWNERDM1', text: 'Sent from sbrain.' }, 'im'),
+  'telegram.message.send': telegramCase({ conversation: 'telegram:-1001700000001', topic_id: 7, reply_to_msg_id: 42,
+    text: 'On it: the fix ships today.' }, 'supergroup'),
 };
 
 /** Message sends with no echo, and why. */

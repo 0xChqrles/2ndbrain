@@ -36,6 +36,9 @@ function said(m: Member, to: string | null): string {
     return `Replied${to ? ` to ${to}` : ''} in Slack${p['thread_ts'] ? ' (in thread)' : ''}: "${slackUnescape(str('text'))}"`;
   }
   if (m.type === 'slack.reaction.add') return `Reacted :${str('emoji')}: in Slack`;
+  if (m.type === 'telegram.message.send') {
+    return `Replied${to ? ` to ${to}` : ''} in Telegram${p['topic_id'] ? ' (in topic)' : ''}: "${str('text')}"`;
+  }
   if (m.type === 'commitment.record') return `Recorded the commitment "${str('text')}"`;
   if (m.type === 'github.issue.create') return `Filed an issue on ${str('repo')}: "${str('title')}"`;
   return `Ran ${m.type}`;

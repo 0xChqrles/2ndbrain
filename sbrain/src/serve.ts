@@ -96,7 +96,7 @@ export interface ServeOptions {
   onLockLost?: () => void;
   /** How often the lock is checked. Default 5 s. */
   lockCheckMs?: number;
-  /** The executors' clients (the Slack user token, D-267); `sbrain serve` reads them from its credentials. */
+  /** The executors' clients (the Slack user token, D-267; the Telegram account, D-271); `sbrain serve` reads them. */
   executors?: GateExecutors;
 }
 
@@ -218,6 +218,7 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     await Promise.all(servers.map(close));
     watcher.stop();
     reconciler.stop();
+    await o.executors?.telegram?.close?.().catch(() => undefined); // the gate's lease on the shared Telegram client
     await unlock();
   };
   try {
@@ -386,7 +387,7 @@ export const main: EntryMain = async (argv) => {
       systemDir: systemDirPath(cfg),
       monitorMs: 60_000,
       onLockLost: () => lockLost.abort(),
-      executors: await loadGateExecutors(cfg, env),
+      executors: await loadGateExecutors(cfg, env, { telegram: true }),
     });
   } catch (err) {
     log.error('serve failed to start', { error: err instanceof Error ? err.message.slice(0, 200) : 'unknown' });

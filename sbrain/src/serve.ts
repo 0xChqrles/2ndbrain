@@ -89,7 +89,9 @@ export interface ServeOptions {
    */
   telegram?: { api: TelegramApi; ownerId: number; ownerChatId: number; botId?: number; pollTimeoutSec?: number;
     /** The cockpit's forum supergroup (D-279): its topics are the agents' conversations; muted for triage too. */
-    forumChatId?: number | null } | null;
+    forumChatId?: number | null;
+    /** The forum setting could not be read: the cockpit runs on the private chat and says why there (D-280). */
+    forumError?: string | null } | null;
   /** Owner time zone; default the `time_zone` owner setting, else UTC. */
   timeZone?: string;
   /** Orch tuning (tests). */
@@ -262,7 +264,7 @@ export async function startServe(o: ServeOptions): Promise<Served> {
 
     if (o.telegram) {
       cockpit = startCockpit({ sql, gate, api: o.telegram.api, ownerId: o.telegram.ownerId, ownerChatId: o.telegram.ownerChatId,
-        forumChatId: o.telegram.forumChatId ?? null,
+        forumChatId: o.telegram.forumChatId ?? null, forumError: o.telegram.forumError ?? null,
         renderers: { brief: renderBriefNotification },
         cursorFile: join(o.dataDir, 'cockpit', 'telegram.offset'), haltSentinel: o.haltSentinel, log, now: clock.now,
         cockpitUrl: o.web?.publicUrl ?? null,
@@ -400,9 +402,9 @@ export const main: EntryMain = async (argv) => {
   let telegram: ServeOptions['telegram'] = null;
   const botToken = await botTokenFromEnv(env).catch(() => null);
   if (botToken) {
-    const { ownerId, ownerChatId, forumChatId } = ownerIdsFromEnv(env);
+    const { ownerId, ownerChatId, forumChatId, forumError } = ownerIdsFromEnv(env);
     const botId = Number(botToken.split(':')[0]);
-    telegram = { api: telegramBotApi({ token: botToken }), ownerId, ownerChatId, forumChatId,
+    telegram = { api: telegramBotApi({ token: botToken }), ownerId, ownerChatId, forumChatId, forumError,
       ...(Number.isSafeInteger(botId) && botId > 0 ? { botId } : {}) };
   }
 

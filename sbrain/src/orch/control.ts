@@ -1,9 +1,9 @@
 // Orch's side of the owner controls (M3, issue #31; ACTIONS.md §9.8, §9.5; ROADMAP §15.1 S-halt; as built: D-195,
 // D-196, D-198). Deterministic, no model.
 //
-//   claimableTasks      a hard halt claims only normalize, route and notify; a soft pause also lets the owner's own
-//                       conversations run (lead.turn, thread.close); every other task (Q-read, case.open, the Lead consult,
-//                       the CoS, the Writer, propose) is an activation and waits (D-196)
+//   claimableTasks      a hard halt claims only normalize, route, notify and telegram.reply; a soft pause also lets
+//                       the owner's own conversations run (lead.turn, thread.close); every other task (Q-read,
+//                       case.open, the Lead consult, the CoS, the Writer, propose) is an activation and waits (D-196)
 //   syncControl         every outbox tick: while halted, a case that had not reached a card (new, investigating,
 //                       awaiting_consult, drafting) is parked `halted`; after the resume, every `halted` case becomes
 //                       `paused` and the owner gets one card to restart or close each (D-198)
@@ -24,8 +24,11 @@ import type { TaskName } from './jobs.js';
 import { notifierDeps, notify } from './notifier.js';
 import { transitionCase, type CaseState, type OrchDeps } from './support.js';
 
-/** Deterministic tasks that keep running under a halt: they store and route what arrives, and deliver cards. */
-export const HALT_TASKS: readonly TaskName[] = ['normalize', 'route', 'notify'];
+/**
+ * Deterministic tasks that keep running under a halt: they store and route what arrives, and deliver cards and the
+ * replies agents already wrote to the owner's own messages (`telegram.reply`, D-280: no model, no third party).
+ */
+export const HALT_TASKS: readonly TaskName[] = ['normalize', 'route', 'notify', 'telegram.reply'];
 /**
  * A pause also lets the owner's own conversations run: a cockpit turn and the recap of a conversation the owner ended
  * (§9.8: a pause stops autonomous activations, not the owner's work; `sbrain chat` keeps working too).

@@ -1,6 +1,7 @@
 // The cockpit's forum topics (ROADMAP §16 step 2, commit 16; ARCHITECTURE §5.6; plan A10, T8; D-279), against a mock
 // Bot API and a live database: `sbrain topics setup`, an owner message in a topic becoming that agent's turn, the
-// reply in place, deliveries in topics, /halt before any topic lookup, the private-chat fallback.
+// reply in place (its own retried job, D-280), deliveries in topics, /halt before any topic lookup, the private-chat
+// fallback.
 
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -8,6 +9,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createCockpit, deliver, startCockpit, type CockpitDeps } from '../src/cockpit/cockpit.js';
+import { forumChatIdFromEnv, ownerIdsFromEnv } from '../src/cockpit/main.js';
 import { parseCallbackData } from '../src/cockpit/render.js';
 import { telegramBotApi, type TgUpdate } from '../src/cockpit/telegram.js';
 import { listTopics, setupTopics } from '../src/cockpit/topics.js';
@@ -17,7 +19,11 @@ import { loadModeCard } from '../src/core/modes.js';
 import { m0Registry } from '../src/gate/actions.js';
 import { getOwnerSetting } from '../src/gate/settings.js';
 import { openSession, propose, type GateDeps } from '../src/gate/gateway.js';
-import { closeIdleTopicThreads, leadTurnStage, postTopicMessage, type TelegramTarget } from '../src/orch/ownerturn.js';
+import { claimableTasks } from '../src/orch/control.js';
+import { drainJobs } from '../src/orch/jobs.js';
+import { closeIdleTopicThreads, leadTurnStage, postTopicMessage, TELEGRAM_REPLY_ATTEMPTS, telegramReplyStage,
+  type TelegramTarget } from '../src/orch/ownerturn.js';
+import { appendMessage, openThread } from '../src/orch/threads.js';
 import type { OwnerTurnInput, OwnerTurnPort } from '../src/orch/ports.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 import { MOCK_TOKEN, TelegramBotMock } from './support/telegram-bot-mock.js';
@@ -154,12 +160,18 @@ describe.skipIf(!TEST_DB_URL)('cockpit forum topics (mock Telegram, live databas
     expect(texts()).toHaveLength(1);
     expect(await turns()).toHaveLength(1);
 
-    // Paused: the turn is queued and waits with every other activation; the owner is told.
+    // Paused: a pause does not hold the owner's own conversations, so the turn runs now (no "after /unpause" line).
     await db.sql`UPDATE system_flags SET value = '{"level": "soft"}' WHERE key = 'halt'`;
     tg.clear();
     await cockpit.handleUpdate(say('Later is fine', { topic: topics['lead:pro'] }));
-    expect(texts()).toEqual(['Paused: lead:pro answers after /unpause.']);
+    expect(texts()).toEqual([]);
+    expect(tg.sent('sendChatAction')).toEqual([expect.objectContaining({ chat_id: FORUM, message_thread_id: topics['lead:pro'] })]);
     expect((await turns()).map((t) => t.agent_id)).toEqual(['cos', 'lead:pro']);
+    const ran: string[] = [];
+    expect(await drainJobs(db.sql, { handlers: { 'lead.turn': async (j) => { ran.push(String(j.payload['message_id'])); } },
+      taskFilter: claimableTasks({ sql: db.sql, gate }) })).toBe(2);
+    expect(ran).toHaveLength(2);
+    expect(await turns()).toEqual([]);
   });
 
   it('/halt in a topic halts at once with no topic lookup and no database, and answers in that topic', async () => {
@@ -210,6 +222,19 @@ describe.skipIf(!TEST_DB_URL)('cockpit forum topics (mock Telegram, live databas
     expect(await deliver(deps, await insert('agent', 'lead:pro'))).toMatchObject({ status: 'sent' });
     expect(tg.sent('sendMessage').map((m) => m['message_thread_id'] ?? null)).toEqual([topics['lead:pro'], null]);
 
+    // A capture on its own card (no recap) goes to the topic of the conversation it was captured from.
+    tg.clear();
+    const th = await openThread(db.sql, { agentId: 'lead:perso', surface: 'telegram', mode: 'quick', domain: 'synthetic', projectId: null,
+      scope: 'perso' });
+    const om = await appendMessage(db.sql, th, { author: 'owner', text: 'Call the plumber on Monday' });
+    const [claim] = await db.sql<{ id: string }[]>`SELECT claim_insert('orch:capture', ${db.sql.json({ author: 'lead:perso',
+      kind: 'decision', status: 'proposed', text: 'Call the plumber on Monday', domain: 'synthetic', project_id: null, scope: 'perso',
+      attrs: { thread_id: th }, evidence: [{ message_id: om.id, quote: 'Call the plumber on Monday' }] })}) AS id`;
+    const [cn] = await db.sql<{ id: string }[]>`
+      INSERT INTO notifications (claim_id, kind, tier, delivery) VALUES (${claim?.id ?? null}, 'claim', 'decide', 'now') RETURNING id`;
+    expect(await deliver(deps, cn?.id ?? '')).toMatchObject({ status: 'sent' });
+    expect(tg.sent('sendMessage').map((m) => m['message_thread_id'])).toEqual([topics['lead:perso']]);
+
     // Without a forum, everything stays in the private chat.
     tg.clear();
     await deliver({ ...deps, forumChatId: null }, await insert('agent', 'lead:perso'));
@@ -239,12 +264,24 @@ describe.skipIf(!TEST_DB_URL)('cockpit forum topics (mock Telegram, live databas
     await good.ready;
     expect(good.forum()).toBe(FORUM);
     await good.stop();
+
+    // A forum setting that is not a chat id never stops the cockpit: the private chat, and the owner is told there.
+    const env = { SBRAIN_TELEGRAM_OWNER_ID: String(OWNER), SBRAIN_TELEGRAM_OWNER_CHAT_ID: '', SBRAIN_TELEGRAM_FORUM_CHAT_ID: 'sbrain' };
+    const ids = ownerIdsFromEnv(env);
+    expect(ids).toEqual({ ownerId: OWNER, ownerChatId: OWNER, forumChatId: null, forumError: expect.stringMatching(/not a chat id/) });
+    expect(() => forumChatIdFromEnv(env)).toThrow(/not a chat id/); // `sbrain topics` keeps the hard error
+    tg.clear();
+    const unread = startCockpit({ ...deps, forumChatId: ids.forumChatId, forumError: ids.forumError });
+    await unread.ready;
+    expect(unread.forum()).toBeNull();
+    expect(tg.sent('sendMessage')).toEqual([expect.objectContaining({ chat_id: OWNER, text: expect.stringMatching(/not usable \(SBRAIN_TELEGRAM_FORUM_CHAT_ID is not a chat id\)/) })]);
+    await unread.stop();
   });
 
-  it('a Telegram turn: the reply goes where the owner wrote; a failed push is pushed again by the retry, the agent runs once', async () => {
+  it('a Telegram turn: the agent runs once; its reply is pushed where the owner wrote by its own job, retried until Telegram takes it', async () => {
     const calls: OwnerTurnInput[] = [];
     const pushed: { text: string; telegram: unknown }[] = [];
-    let failPush = true;
+    let failPushes = 3; // longer than lead.turn's two attempts
     const port: OwnerTurnPort = {
       loadMode: (m) => loadModeCard(m, SYSTEM_DIR),
       async turn(i) {
@@ -252,25 +289,52 @@ describe.skipIf(!TEST_DB_URL)('cockpit forum topics (mock Telegram, live databas
         return { text: 'Booked Tuesday 9:30.', engineSessionId: '0193a5c4-0000-7000-8000-0000000000aa' };
       },
       async replied(r) {
-        if (failPush) {
-          failPush = false;
+        if (failPushes > 0) {
+          failPushes--;
           throw new Error('telegram down');
         }
         pushed.push({ text: r.text, telegram: r.telegram });
       },
     };
+    // The injected clock runs two hours behind the database's (the dev sim clock, the replay harness).
+    await db.sql`UPDATE threads SET closed_at = now() WHERE closed_at IS NULL`;
+    now = new Date(Date.now() - 2 * 3600_000);
     const target = { chat_id: FORUM, topic_id: topics['lead:perso'] ?? null, message_id: 777 };
     const m = await postTopicMessage(db.sql, gate, { agentId: 'lead:perso', text: 'Book the dentist', now, telegram: target });
     if (!m.ok) throw new Error(m.reason);
-    await expect(leadTurnStage({ sql: db.sql, gate, ownerTurn: port }, m.threadId, m.messageId, target)).rejects.toThrow(/telegram down/);
-    await leadTurnStage({ sql: db.sql, gate, ownerTurn: port }, m.threadId, m.messageId, target);
+    const odeps = { sql: db.sql, gate, ownerTurn: port };
+    await leadTurnStage(odeps, m.threadId, m.messageId, target);
+    await leadTurnStage(odeps, m.threadId, m.messageId, target); // a re-run (a crash before the job completed)
     expect(calls).toHaveLength(1);
     expect(calls[0]).toMatchObject({ agentId: 'lead:perso', projectId: null, message: 'Book the dentist' });
+    expect(pushed).toEqual([]); // the turn never pushes; its reply job does
+    const jobs = await db.sql<{ job_key: string; max_attempts: number; payload: Record<string, unknown> }[]>`
+      SELECT job_key, max_attempts, payload FROM jobs WHERE task = 'telegram.reply' AND status = 'queued'`;
+    expect(jobs).toEqual([{ job_key: `thread:${m.threadId}:reply:${m.messageId}`, max_attempts: TELEGRAM_REPLY_ATTEMPTS,
+      payload: { thread_id: m.threadId, message_id: m.messageId, telegram: target } }]);
+
+    // Telegram is down for three attempts; the job keeps trying and the fourth pushes the stored reply, once.
+    const handlers = { 'telegram.reply': async (j: { payload: Record<string, unknown> }) => {
+      await telegramReplyStage(odeps, String(j.payload['thread_id']), String(j.payload['message_id']), j.payload['telegram'] as TelegramTarget);
+    } };
+    expect(await drainJobs(db.sql, { handlers, backoffMs: () => 0 })).toBe(4);
     expect(pushed).toEqual([{ text: 'Booked Tuesday 9:30.', telegram: target }]);
+    expect(await db.sql`SELECT status, attempts FROM jobs WHERE task = 'telegram.reply'`).toEqual([{ status: 'done', attempts: 4 }]);
+    await leadTurnStage(odeps, m.threadId, m.messageId, target); // a late re-run queues no second push
+    expect(await db.sql`SELECT 1 FROM jobs WHERE task = 'telegram.reply'`).toHaveLength(1);
+
     const [t] = await db.sql`SELECT engine_session_id, surface FROM threads WHERE id = ${m.threadId}`;
     expect(t).toEqual({ engine_session_id: '0193a5c4-0000-7000-8000-0000000000aa', surface: 'telegram' });
     expect(await db.sql`SELECT origin_channel FROM sessions s JOIN runs r ON r.session_id = s.id WHERE r.trigger_ref = ${m.messageId}`)
       .toEqual([{ origin_channel: 'telegram' }]);
+    // One clock: the thread, the owner's message and the reply are on the injected clock, so the sweep closes it 45 min
+    // later on that clock.
+    expect(await db.sql`SELECT author, at FROM messages WHERE thread_id = ${m.threadId} ORDER BY seq`)
+      .toEqual([{ author: 'owner', at: now }, { author: 'agent', at: now }]);
+    expect(await db.sql`SELECT opened_at FROM threads WHERE id = ${m.threadId}`).toEqual([{ opened_at: now }]);
+    await db.sql`UPDATE jobs SET status = 'done' WHERE task = 'lead.turn' AND status = 'queued'`; // ran above, by hand
+    expect(await closeIdleTopicThreads(db.sql, new Date(now.getTime() + 44 * 60_000))).toBe(0);
+    expect(await closeIdleTopicThreads(db.sql, new Date(now.getTime() + 46 * 60_000))).toBe(1);
   });
 
   it('a conversation idle 45 min closes on the sweep, the next message opens a new one, and /done ends it', async () => {
@@ -292,6 +356,11 @@ describe.skipIf(!TEST_DB_URL)('cockpit forum topics (mock Telegram, live databas
 
     const c = await postTopicMessage(db.sql, gate, { agentId: 'lead:perso', text: 'third', now, telegram: target });
     if (!c.ok) throw new Error(c.reason);
+    // Not while the agent answers: its reply would find the thread closed and be lost.
+    tg.clear();
+    await createCockpit(deps).handleUpdate(say('/done', { topic: topics['lead:perso'] }));
+    expect(texts()).toEqual(['lead:perso is still answering: send /done again once it has replied.']);
+    expect(await db.sql`SELECT closed_at IS NOT NULL AS closed FROM threads WHERE id = ${c.threadId}`).toEqual([{ closed: false }]);
     await db.sql`UPDATE jobs SET status = 'done' WHERE status = 'queued'`;
     tg.clear();
     await createCockpit(deps).handleUpdate(say('/done', { topic: topics['lead:perso'] }));

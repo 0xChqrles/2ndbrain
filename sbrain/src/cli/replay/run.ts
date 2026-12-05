@@ -9,7 +9,8 @@
 //   - a local mock of the Telegram Bot API, where the owner's taps and messages are injected as the updates Telegram
 //     would deliver.
 // The harness drives the outbox itself (so a scenario can hold it), moves the clock, and after every step waits until
-// the system is idle (no queued or running job, no update waiting in the mock) before the next one.
+// the system is idle (no running job, no queued job the worker may claim now, no update waiting in the mock) before the
+// next one. A job a halt or a pause holds (control.ts claimableTasks) waits for the resume and is not busy.
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -24,6 +25,8 @@ import { OWNER_SETTING_KEYS, setOwnerSetting, type OwnerSettingKey } from '../..
 import type { JsonValue } from '../../core/hash.js';
 import { telegramBotApi, type TgMessage, type TgUpdate } from '../../cockpit/telegram.js';
 import { briefDeps, briefNow } from '../../orch/brief.js';
+import { claimableTasks } from '../../orch/control.js';
+import { TASKS } from '../../orch/jobs.js';
 import { deliverDue, notifierDeps, notify } from '../../orch/notifier.js';
 import { outboxTick, sweepTick } from '../../orch/start.js';
 import type { OrchDeps } from '../../orch/support.js';
@@ -218,7 +221,10 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
       return call === undefined ? undefined : String(call.params['text'] ?? '');
     };
 
-    /** Waits until no job is queued or running, the mock has no update waiting and every tap was answered. */
+    /**
+     * Waits until no job is running or queued and claimable now (a job the halt holds waits for the resume), the mock
+     * has no update waiting and every tap was answered.
+     */
     const settle = async (what: string): Promise<void> => {
       const end = Date.now() + timeout;
       let quiet = 0;
@@ -227,8 +233,9 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
         if (result.leadFailures.length > 0) throw new ReplayAbort(`the fixture Lead did not answer after ${what}: ${result.leadFailures[0]}`);
         if (!outboxPaused) await outboxTick(orchDeps);
         else await deliverDue(notifierDeps(orchDeps)); // a held outbox holds actions, not notifications
+        const claimable = await claimableTasks(orchDeps)(TASKS);
         const [j] = await sql<{ busy: number; failed: number }[]>`
-          SELECT count(*) FILTER (WHERE status IN ('queued', 'running'))::int AS busy,
+          SELECT count(*) FILTER (WHERE status = 'running' OR (status = 'queued' AND task = ANY(${[...claimable]}::text[])))::int AS busy,
                  count(*) FILTER (WHERE status = 'failed')::int AS failed FROM jobs`;
         if ((j?.failed ?? 0) > failedSeen) {
           const rows = await sql<{ task: string; last_error: string | null }[]>`

@@ -20,18 +20,19 @@ import type { Logger } from '../core/log.js';
 
 /**
  * Every task orch runs (the allowlist). `lead.turn` is one turn of an owner conversation with any agent session (a
- * project Lead, the CoS, D-277); `mission.run` is queued by the `mission_start` tool and runs from plan commit 17 (no
- * handler until then, so no worker claims it).
+ * project Lead, the CoS, D-277); `telegram.reply` pushes a Telegram turn's stored reply to where the owner wrote, retried
+ * on its own until it is delivered (D-280); `mission.run` is queued by the `mission_start` tool and runs from plan
+ * commit 17 (no handler until then, so no worker claims it).
  */
 export const TASKS = ['normalize', 'route', 'qread', 'case.open', 'consult', 'cos.case', 'draft', 'propose', 'notify',
-  'thread.close', 'lead.turn', 'mission.run'] as const;
+  'thread.close', 'lead.turn', 'telegram.reply', 'mission.run'] as const;
 export type TaskName = (typeof TASKS)[number];
 
 /**
  * Work the owner is waiting on (a cockpit conversation's turn, the recap of a conversation they ended): claimed before
  * event-driven work that is due, so a flood of queued Q-reads never delays the owner (R9's owner pool, D-189).
  */
-export const OWNER_TASKS: readonly TaskName[] = ['lead.turn', 'thread.close'];
+export const OWNER_TASKS: readonly TaskName[] = ['lead.turn', 'telegram.reply', 'thread.close'];
 
 export function isTask(name: string): name is TaskName {
   return (TASKS as readonly string[]).includes(name);

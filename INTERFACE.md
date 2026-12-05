@@ -79,8 +79,11 @@ Over-length fields are rejected. The runner retries once, then falls back to a d
 System, created by `sbrain topics setup`; notifications go to their topic (an agent's own for `notify_owner`, System for
 alerts and the paused-cases card, a recap to the agent the owner talked to, the CoS's for the rest); the owner's text
 in a topic goes to that agent and is answered there (outside any topic: the CoS). Item 5 is a `getChat` check at start
-that the forum is a supergroup with topics; when it fails the cockpit stays on the private chat and says so. Text still
-never approves a card in step 2.
+that the forum is a supergroup with topics; when it fails (or `SBRAIN_TELEGRAM_FORUM_CHAT_ID` is not a chat id) the
+cockpit stays on the private chat and says so. Text still never approves a card in step 2. The C-18 exemptions as built
+(D-280): an agent's reply to the owner's message is pushed in place by its own `telegram.reply` job, retried until
+Telegram takes it, and is exempt from `deliver()` whatever its age (after a retry or a halt, not only within 10 minutes);
+the cockpit's boot notice that the forum is unusable is a second exemption (once per start, to the private chat).
 
 **As built for M0 (D-121, D-133 to -3):** one private chat, no forum. Items 1 and 2 hold for every message. Item 3 applied to the whole card text (every URL, bare domain, IP address, e-mail address and @mention defanged, hosts bolded with code-built entities) until step 2 removed defanging and the disabled previews (D-252). Item 4: long cards are split into numbered parts instead of a `.txt` document. Item 5: a `getChat` check at start (private chat, id = owner id) replaces the member count.
 

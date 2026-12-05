@@ -20,20 +20,28 @@ import { DEFAULT_BUDGETS, quoteInText, runStep, type OrchDeps } from './support.
 
 export type Surface = 'chat' | 'attach' | 'remote' | 'app' | 'telegram';
 
-/** Opens an owner conversation. Its scope (plan T4) is the caller's, else its project's, else none (owner-wide). */
+/**
+ * Opens an owner conversation. Its scope (plan T4) is the caller's, else its project's, else none (owner-wide).
+ * `openedAt`: the caller's clock (a Telegram thread's idle check compares it with that clock); default the DB's.
+ */
 export async function openThread(sql: Db, input: { agentId: string; surface: Surface; mode: string; domain: string;
-  projectId: string | null; scope?: string | null }): Promise<string> {
+  projectId: string | null; scope?: string | null; openedAt?: Date | null }): Promise<string> {
   const [t] = await sql<{ id: string }[]>`
-    INSERT INTO threads (agent_id, surface, mode, domain, project_id, scope)
+    INSERT INTO threads (agent_id, surface, mode, domain, project_id, scope, opened_at)
     VALUES (${input.agentId}, ${input.surface}, ${input.mode}, ${input.domain}, ${input.projectId},
-            coalesce(${input.scope ?? null}::text, project_scope(${input.projectId}::uuid))) RETURNING id`;
+            coalesce(${input.scope ?? null}::text, project_scope(${input.projectId}::uuid)),
+            coalesce(${input.openedAt ?? null}::timestamptz, now())) RETURNING id`;
   if (!t) throw new Error('thread insert failed');
   return t.id;
 }
 
-/** Appends one turn; `seq` is the next number in the thread. */
+/**
+ * Appends one turn; `seq` is the next number in the thread. `then` runs in the same transaction (a Telegram turn's
+ * reply job commits with its reply, D-280).
+ */
 export async function appendMessage(sql: Sql, threadId: string, m: { author: 'owner' | 'agent'; text: string;
-  mode?: string | null; at?: Date | null; runId?: string | null }): Promise<{ id: string; seq: number }> {
+  mode?: string | null; at?: Date | null; runId?: string | null },
+  then?: (tx: TxSql, row: { id: string; seq: number }) => Promise<void>): Promise<{ id: string; seq: number }> {
   return sql.begin(async (tx) => {
     const [t] = await tx<{ closed: boolean }[]>`SELECT closed_at IS NOT NULL AS closed FROM threads WHERE id = ${threadId} FOR UPDATE`;
     if (!t) throw new Error('thread not found');
@@ -45,6 +53,7 @@ export async function appendMessage(sql: Sql, threadId: string, m: { author: 'ow
               ${m.text.slice(0, 100_000)}, ${m.runId ?? null}, ${m.mode ?? null}, coalesce(${m.at ?? null}::timestamptz, now()))
       RETURNING id, seq`;
     if (!r) throw new Error('message insert failed');
+    if (then) await then(tx, r);
     return r;
   });
 }

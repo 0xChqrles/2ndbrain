@@ -102,13 +102,13 @@ describe.skipIf(!TEST_DB_URL)('owner controls (live database)', () => {
       expect(await started(p.proposalId)).toBe(1);
     });
 
-    it('claims no activation while paused or halted; normalize, route and notify keep running', async () => {
+    it('claims no activation while paused or halted; normalize, route, notify and telegram.reply keep running', async () => {
       const filter = claimableTasks(orch);
       expect(await filter(TASKS)).toEqual(TASKS);
       await setPause(db.sql, { actor: 'owner:cli' });
-      expect(await filter(TASKS)).toEqual(['normalize', 'route', 'notify', 'thread.close', 'lead.turn']);
+      expect(await filter(TASKS)).toEqual(['normalize', 'route', 'notify', 'thread.close', 'lead.turn', 'telegram.reply']);
       await setHalt(db.sql, { actor: 'owner:cli' });
-      expect(await filter(TASKS)).toEqual(['normalize', 'route', 'notify']);
+      expect(await filter(TASKS)).toEqual(['normalize', 'route', 'notify', 'telegram.reply']);
       // a queued propose waits: the worker never claims it
       await enqueue(db.sql, 'propose', { case_id: '00000000-0000-0000-0000-000000000000', revision: 0, writer_fallback: false });
       let ran = 0;

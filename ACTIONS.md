@@ -182,7 +182,9 @@ As built (M0, M4, D-136, D-196, D-198, D-209, D-216, D-219), unchanged in substa
   needed), then sets the flag. Every process watches the sentinel; the proxy refuses and aborts all model traffic,
   executors stop, registered children are killed. Measured: everything stops 13–65 ms after the sentinel, with the DB
   down.
-- **`/pause`** starts no new activations; in-flight ones finish.
+- **`/pause`** starts no new activations; in-flight ones finish. The owner's own conversations still run (D-196).
+  *As built (D-280):* under a halt the worker still claims the deterministic tasks (normalize, route, notify) and
+  `telegram.reply`, which pushes a reply an agent already wrote to the owner's message (no model, no third party).
 - **Resume** with `sbrain resume --confirm` (or `/resume` from Telegram; the CLI-signature requirement is dropped):
   halted cases come back `paused`, and the owner restarts or closes each.
 - *As built (D-258, plan G6):* a halt stops every approved bundle that still has a member not started, asked or auto.

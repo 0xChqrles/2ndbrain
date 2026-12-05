@@ -234,8 +234,9 @@ New decisions are written as `D-TBD-<module>-<n>` and renumbered on merge. `STAT
   replies too. Serve's notifier is the Telegram cockpit wrapped by web push (`web.wrap`).
 - **Outbox tick order:** `runOutbox` → `lateConsultTick` (S-async) → `syncCases` → `syncControl` (halt → `halted`,
   resume → `paused`) → `deliverDue`. The sweep adds `briefTick` (once per owner-local day at `brief_time`).
-- **Tasks:** `lead.turn {thread_id, message_id}` (a cockpit conversation's turn). Claims put owner tasks first
-  (`lead.turn`, `thread.close`); a worker `taskFilter` narrows claims under a pause or a halt; `DeferJobError`
+- **Tasks:** `lead.turn {thread_id, message_id}` (a cockpit conversation's turn; `telegram` for a Telegram turn) and
+  `telegram.reply {thread_id, message_id, telegram}` (that turn's stored reply, pushed until Telegram takes it, D-280).
+  Claims put owner tasks first (`lead.turn`, `telegram.reply`, `thread.close`); a worker `taskFilter` narrows claims under a pause or a halt; `DeferJobError`
   requeues without spending an attempt (a paused agent, a step a halt stopped).
 - **Consulter:** orch waits until its deadline; the Lead may run on in the background until its session ends (deadline
   plus the gate's margin), so a late reply still lands.

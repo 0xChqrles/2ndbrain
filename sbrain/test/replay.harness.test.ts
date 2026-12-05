@@ -34,6 +34,7 @@ function fakeSteps() {
         commitments: [{ what: 'Support the new scheduling strategy', due_text: 'by Friday', use_ask_deadline: true }],
         plain_draft: 'Yes, we can support it by Friday.' }, issue: null } satisfies CosCaseOutput),
     writer: () => ({ v: 1, text: 'Yes, we can support the new strategy by Friday.' }),
+    recap: () => ({ v: 1, captures: [] }), // a Telegram conversation's recap (it closes 45 min idle, D-279)
   });
 }
 
@@ -90,6 +91,11 @@ describe.skipIf(!TEST_DB_URL)('replay harness', () => {
     expect(r.ok, formatResult(r, true).join('\n')).toBe(true);
     expect(r.checks.find((c) => c.check.startsWith('the duplicate delivery'))?.ok).toBe(true);
     expect(Object.keys(r.cases)).toEqual(['main']);
+    // The owner's text was a CoS turn on the scenario's clock: its conversation closed 45 min idle (held by the halt,
+    // closed after the resume) and its recap ran.
+    expect(await db.sql`SELECT t.agent_id, t.closed_at IS NOT NULL AS closed, j.status FROM threads t
+      JOIN jobs j ON j.task = 'thread.close' AND j.payload->>'thread_id' = t.id::text WHERE t.surface = 'telegram'`)
+      .toEqual([{ agent_id: 'cos', closed: true, status: 'done' }]);
   }, 90_000);
 
   it('G6: a halt cancels an auto-queued reply; it never runs after the resume, only the owner\'s restart sends (D-258)', async () => {

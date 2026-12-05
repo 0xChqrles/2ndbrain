@@ -316,8 +316,9 @@ the CoS for cross-cutting asks ("what's on this week", "free Thursday afternoon"
 *As built (step 2, D-279):* the forum is `SBRAIN_TELEGRAM_FORUM_CHAT_ID`; `sbrain topics setup` creates the topics CoS,
 Pro, Perso, one per active Project Lead and System (table `telegram_topics`) and mutes the forum and the bot's chat for
 triage. An owner message in a topic is a `lead.turn` of that agent's open `telegram` thread (General, System and the
-private chat: the CoS), answered in the same topic as a reply to the message; one turn at a time per agent; the thread
-closes after 45 min idle or `/done`. Commands, `/halt` first, are parsed before any topic lookup. Notifications go to a
+private chat: the CoS), answered in the same topic as a reply to the message by its own `telegram.reply` job, retried
+until Telegram takes it (D-280); one turn at a time per agent; the thread closes after 45 min idle (on the injected
+clock) or `/done` (refused while the agent is still answering). Commands, `/halt` first, are parsed before any topic lookup. Notifications go to a
 topic (an agent's own for `notify_owner`, System for alerts, the CoS's otherwise). Without a usable forum the private
 chat does everything. Mission topics and typed "yes" come later [UNVERIFIED: built against a Bot API mock].
 

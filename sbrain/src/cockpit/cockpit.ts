@@ -55,6 +55,11 @@ export interface DeliverDeps {
    * talks to the agents there. Absent or null: the private chat does everything (the fallback).
    */
   forumChatId?: number | null;
+  /**
+   * SBRAIN_TELEGRAM_FORUM_CHAT_ID was set but could not be read (forumChatId is then null): the cockpit runs on the
+   * private chat and says why there at start, like a forum that fails its check.
+   */
+  forumError?: string | null;
   now?: () => Date;
   log?: Logger;
 }
@@ -180,10 +185,13 @@ export async function deliver(deps: DeliverDeps, notificationId: string): Promis
 
 async function deliverMemory(deps: DeliverDeps, tx: Db, notificationId: string, now: () => Date, topic: string | null)
   : Promise<DeliverResult> {
+  // The conversation: the recap's thread, or for a capture on its own card the thread it was captured from.
   const [n] = await tx<{ recap_id: string | null; claim_id: string | null; domain: string | null; agent_id: string | null }[]>`
     SELECT n.recap_id, n.claim_id, coalesce(t.domain, c.domain) AS domain, t.agent_id
-    FROM notifications n LEFT JOIN recaps r ON r.id = n.recap_id LEFT JOIN threads t ON t.id = r.thread_id
-    LEFT JOIN claims c ON c.id = n.claim_id WHERE n.id = ${notificationId}`;
+    FROM notifications n LEFT JOIN recaps r ON r.id = n.recap_id LEFT JOIN claims c ON c.id = n.claim_id
+    LEFT JOIN threads t ON t.id = coalesce(r.thread_id, CASE WHEN c.attrs->>'thread_id' ~* '^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$'
+                                                             THEN (c.attrs->>'thread_id')::uuid END)
+    WHERE n.id = ${notificationId}`;
   if (!n || (n.recap_id === null && n.claim_id === null)) return { status: 'skipped', reason: 'no_proposal' };
   const target = n.recap_id !== null ? 'recap' : 'claim';
   const id = (n.recap_id ?? n.claim_id) as string;
@@ -193,7 +201,7 @@ async function deliverMemory(deps: DeliverDeps, tx: Db, notificationId: string, 
     return { status: 'skipped', reason: `${target}_${card.status}` };
   }
   const ids: number[] = [];
-  // A conversation's recap goes to the topic of the agent the owner talked to.
+  // A conversation's recap and its own-tap captures go to the topic of the agent the owner talked to.
   const where = await deliveryTarget(tx, deps, topic ?? n.agent_id ?? 'cos');
   for (const part of renderMemoryCard(card, target, id, { label: n.domain === 'synthetic' ? SYNTHETIC_LABEL : null })) {
     ids.push((await send(deps.api, where, part)).message_id);
@@ -528,18 +536,18 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
       telegram: { chat_id: m.chat.id, topic_id: where.topicId, message_id: m.message_id } });
     log?.info('owner message to agent', { agent: agentId, ok: r.ok, reason: r.ok ? null : r.reason });
     if (!r.ok) return reply(where, TEXT_REFUSED[r.reason]?.(agentId) ?? `Not sent to ${agentId} (${r.reason}).`);
-    if ((await haltFlag(deps.sql).catch(() => null))?.level === 'soft') {
-      return reply(where, `Paused: ${agentId} answers after /unpause.`); // the turn waits with every other activation
-    }
+    // A pause does not hold the owner's own conversations (control.ts PAUSE_TASKS): the turn runs now.
     await deps.api.call('sendChatAction', { chat_id: where.chatId, action: 'typing',
       ...(where.topicId === null ? {} : { message_thread_id: where.topicId }) }).catch(() => undefined);
   }
 
-  /** /done: ends the conversation with this topic's agent; its recap card follows (§5.5). */
+  /** /done: ends the conversation with this topic's agent; its recap card follows (§5.5). Not while it answers. */
   async function onDone(m: TgMessage, where: Where): Promise<void> {
     const agentId = await agentOf(m, where);
-    const ended = await endTopicThread(deps.sql, agentId);
-    return reply(where, ended ? `Conversation with ${agentId} ended; its recap follows.` : `No open conversation with ${agentId}.`);
+    const r = await endTopicThread(deps.sql, agentId);
+    return reply(where, r === 'ended' ? `Conversation with ${agentId} ended; its recap follows.`
+      : r === 'busy' ? `${agentId} is still answering: send /done again once it has replied.`
+        : `No open conversation with ${agentId}.`);
   }
 
   const tz = async (): Promise<string> => (await loadAttention(deps.sql, deps.gate.timeZone)).timeZone;
@@ -597,7 +605,8 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
     const r = await setPause(deps.sql, { actor: 'owner:telegram', reason });
     log?.warn('pause from telegram', { ok: r.ok, reason: r.ok ? null : r.reason });
     return reply(chatId, r.ok ? 'Paused: no new work starts (no Q-read, Lead, CoS or Writer run); what is running finishes '
-      + 'and its cards wait. Cards already pending can still be decided. /unpause ends it.'
+      + 'and its cards wait. Cards already pending can still be decided, and your own messages to agents are still '
+      + 'answered. /unpause ends it.'
       : r.reason === 'already_paused' ? 'Already paused. /unpause ends it.' : 'sbrain is halted, which is stronger than a pause.');
   }
 
@@ -806,14 +815,18 @@ export function startCockpit(deps: CockpitDeps): CockpitHandle {
 }
 
 /**
- * The forum to use, or null: it must be a supergroup with topics. Anything else (a wrong id, the bot not in it, a
- * network error) leaves the cockpit on the private chat, where the owner is told; it never stops the cockpit.
+ * The forum to use, or null: it must be a supergroup with topics. Anything else (a setting that is not a chat id, a
+ * wrong id, the bot not in it, a network error) leaves the cockpit on the private chat, where the owner is told; it
+ * never stops the cockpit. The notice is the cockpit's own boot notice, sent directly (no notifier in a standalone
+ * cockpit; the second exemption of INTERFACE §11, D-280).
  */
 async function checkForum(deps: CockpitDeps): Promise<number | null> {
   const id = deps.forumChatId ?? null;
-  if (id === null) return null;
+  if (id === null && !deps.forumError) return null;
   let why: string | null = null;
-  if (!isForumChatId(id)) {
+  if (id === null) {
+    why = deps.forumError ?? 'unreadable';
+  } else if (!isForumChatId(id)) {
     why = 'it is not a supergroup chat id (-100…)';
   } else {
     try {
@@ -826,8 +839,8 @@ async function checkForum(deps: CockpitDeps): Promise<number | null> {
   if (why === null) return id;
   deps.log?.error('forum unusable: the cockpit runs on the private chat', { reason: why });
   await deps.api.call('sendMessage', { chat_id: deps.ownerChatId,
-    ...plainMessage(`The forum ${id} is not usable (${why}): cards and agents stay in this chat until it is fixed and `
-      + 'sbrain serve restarts. sbrain topics setup checks it.') }).catch(() => undefined);
+    ...plainMessage(`The forum ${id ?? '(SBRAIN_TELEGRAM_FORUM_CHAT_ID)'} is not usable (${why}): cards and agents stay in `
+      + 'this chat until it is fixed and sbrain serve restarts. sbrain topics setup checks it.') }).catch(() => undefined);
   return null;
 }
 

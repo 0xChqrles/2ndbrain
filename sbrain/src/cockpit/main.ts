@@ -20,21 +20,36 @@ import { telegramBotApi } from './telegram.js';
 
 const log = createLogger('cockpit');
 
-export function ownerIdsFromEnv(env: NodeJS.ProcessEnv = process.env): { ownerId: number; ownerChatId: number; forumChatId: number | null } {
+/**
+ * The owner's ids and the forum. A forum setting that is not a chat id never stops the cockpit (its /halt): forumChatId
+ * is then null and `forumError` says why, for the cockpit to tell the owner in the private chat (D-280).
+ */
+export function ownerIdsFromEnv(env: NodeJS.ProcessEnv = process.env)
+  : { ownerId: number; ownerChatId: number; forumChatId: number | null; forumError: string | null } {
   const id = Number(env['SBRAIN_TELEGRAM_OWNER_ID'] ?? env['TELEGRAM_OWNER_ID']);
   const chat = Number(env['SBRAIN_TELEGRAM_OWNER_CHAT_ID'] || env['TELEGRAM_OWNER_CHAT_ID'] || id);
   if (!Number.isSafeInteger(id) || id <= 0) throw new Error('SBRAIN_TELEGRAM_OWNER_ID is not set');
   if (chat !== id) throw new Error('the owner chat must be the private chat with the owner (chat id = owner id)');
-  return { ownerId: id, ownerChatId: chat, forumChatId: forumChatIdFromEnv(env) };
+  const forum = readForumChatId(env);
+  if (forum.error !== null) log.error('forum setting unusable: the cockpit runs on the private chat', { reason: forum.error });
+  return { ownerId: id, ownerChatId: chat, forumChatId: forum.id, forumError: forum.error };
 }
 
-/** SBRAIN_TELEGRAM_FORUM_CHAT_ID: the cockpit's forum supergroup (D-279), or null when unset. */
-export function forumChatIdFromEnv(env: NodeJS.ProcessEnv = process.env): number | null {
+function readForumChatId(env: NodeJS.ProcessEnv): { id: number | null; error: string | null } {
   const raw = (env['SBRAIN_TELEGRAM_FORUM_CHAT_ID'] ?? '').trim();
-  if (raw === '') return null;
+  if (raw === '') return { id: null, error: null };
   const n = Number(raw);
-  if (!Number.isSafeInteger(n)) throw new Error('SBRAIN_TELEGRAM_FORUM_CHAT_ID is not a chat id');
-  return n;
+  return Number.isSafeInteger(n) ? { id: n, error: null } : { id: null, error: 'SBRAIN_TELEGRAM_FORUM_CHAT_ID is not a chat id' };
+}
+
+/**
+ * SBRAIN_TELEGRAM_FORUM_CHAT_ID: the cockpit's forum supergroup (D-279), or null when unset. Strict, for `sbrain topics`:
+ * a value that is not a chat id throws.
+ */
+export function forumChatIdFromEnv(env: NodeJS.ProcessEnv = process.env): number | null {
+  const r = readForumChatId(env);
+  if (r.error !== null) throw new Error(r.error);
+  return r.id;
 }
 
 export async function botTokenFromEnv(env: NodeJS.ProcessEnv = process.env): Promise<string> {
@@ -77,7 +92,7 @@ export const main: EntryMain = async (argv) => {
     return 2;
   }
   const cfg = loadInstanceConfig();
-  const { ownerId, ownerChatId, forumChatId } = ownerIdsFromEnv();
+  const { ownerId, ownerChatId, forumChatId, forumError } = ownerIdsFromEnv();
   const api = telegramBotApi({ token: await botTokenFromEnv() });
   const sentinel = haltSentinelPath();
   const sql = createPool({ url, role: 'sbrain_cockpit' });
@@ -88,6 +103,7 @@ export const main: EntryMain = async (argv) => {
     ownerId,
     ownerChatId,
     forumChatId,
+    forumError,
     gate: { registry: gateRegistry(), timeZone: process.env['SBRAIN_TIME_ZONE'] ?? 'Europe/Paris', haltSentinel: sentinel },
     cursorFile: join(cfg.dataDir, 'cockpit', 'telegram.offset'),
     renderers: { brief: renderBriefNotification },

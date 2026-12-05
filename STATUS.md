@@ -15,7 +15,7 @@ _Last updated: 2026-12-05 (spec v2, step 2 in progress)_
 > the real VPS, the engine pool, email and calendar. Everything below this box is history up to v1.1 unless it says
 > otherwise.
 
-> **Step 2 progress (branch `unblock`).** Commits 1–16 of `docs/plans/step2-unblock.md` (D-249 to D-279): the v1.1
+> **Step 2 progress (branch `unblock`).** Commits 1–16 of `docs/plans/step2-unblock.md` (D-249 to D-280): the v1.1
 > controls are deleted, actions execute by default, and every real source is triaged (D-260) with a scope (D-261),
 > muted conversations and own-echo matching (D-262; an `unknown` send's echo matched by its text, D-264; the contract
 > test every send executor must pass, D-266); Telegram bots are noise (D-265); `sbrain source add|list` and
@@ -38,8 +38,10 @@ _Last updated: 2026-12-05 (spec v2, step 2 in progress)_
 > Perso, each Project Lead, System); the owner's text in a topic is a turn of that agent answered in place (outside any
 > topic: the CoS), `/halt` is parsed before any topic lookup, notifications land in their topic, the private chat stays
 > the fallback, and the forum is muted for triage; `<instance>/knowledge` is a git repository with `pro/` and `perso/`
-> where Lead Pro and Lead Perso work (D-279). Owner live checks still open: `sbrain topics setup` on a real forum and
-> a conversation with Lead Perso in its topic (D-279) [UNVERIFIED]; the CoS resuming its Claude Code session across turns, a 90 s
+> where Lead Pro and Lead Perso work (D-279). A Telegram reply has its own job, retried until Telegram takes it, `/done`
+> waits for a running turn, and Telegram threads keep one clock (D-280). Owner live checks still open: `sbrain topics
+> setup` on a real forum and a conversation with Lead Perso in its topic (D-279), a reply after a Telegram outage (D-280)
+> [UNVERIFIED]; the CoS resuming its Claude Code session across turns, a 90 s
 > `consult_request` hold in the live CLI, and the CoS using its tools (D-277) [UNVERIFIED]; the CLI failing a resume of
 > a missing transcript before any tool call (D-278) [UNVERIFIED];
 > the pinned CLI running `bypassPermissions` headless and the TUI's first run as `sbrain` on the VPS, `sbrain lead

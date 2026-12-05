@@ -4,7 +4,7 @@
 
 import { z } from 'zod';
 import { closeAndNotify } from './threads.js';
-import { closeIdleTopicThreads, leadTurnStage, TelegramTarget } from './ownerturn.js';
+import { closeIdleTopicThreads, leadTurnStage, TelegramTarget, telegramReplyStage } from './ownerturn.js';
 import type { OffsetClock } from '../core/clock.js';
 import { expireConsults } from '../gate/consult.js';
 import { expireApprovals, expirePending, reconcileStuck, runOutbox } from '../gate/gateway.js';
@@ -61,6 +61,12 @@ export function pipelineHandlers(deps: OrchDeps): Handlers {
       const p = payload(z.object({ thread_id: Uuid, message_id: Uuid, telegram: TelegramTarget.optional() }), j);
       await leadTurnStage({ sql: deps.sql, gate: deps.gate, ownerTurn: deps.steps.ownerTurn, log: deps.log }, p.thread_id, p.message_id,
         p.telegram ?? null);
+    },
+    // A Telegram turn's stored reply, pushed where the owner wrote until Telegram takes it (D-280).
+    'telegram.reply': async (j) => {
+      const p = payload(z.object({ thread_id: Uuid, message_id: Uuid, telegram: TelegramTarget }), j);
+      await telegramReplyStage({ sql: deps.sql, gate: deps.gate, ownerTurn: deps.steps.ownerTurn, log: deps.log }, p.thread_id,
+        p.message_id, p.telegram);
     },
   };
 }

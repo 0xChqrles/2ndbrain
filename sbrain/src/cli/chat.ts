@@ -260,7 +260,9 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
     // The agent's engine session, resumed turn after turn (§5.5): only the new message is sent.
     let engineSessionId: string | null = null;
     const activate = chatActivation({ sql, gate }, { agentId, domain });
-    const engine = { kind: 'claude-cli' as const, proxyUrl: addr.proxyUrl, oauthToken, claudeBin: env['SBRAIN_CLAUDE_BIN'] ?? 'claude' };
+    const { loadModels } = await import('../runner/models.js');
+    const engine = { kind: 'claude-cli' as const, proxyUrl: addr.proxyUrl, oauthToken, claudeBin: env['SBRAIN_CLAUDE_BIN'] ?? 'claude',
+      models: loadModels(systemDirPath(cfg)) };
     // A halt kills the running turn's whole process tree within the watcher's poll, and any turn started while halted.
     const watcher = startHaltWatcher({ sentinel: gate.haltSentinel, log });
     // The turn's session leads its own process group, so it would outlive this process: a SIGHUP (the ssh session

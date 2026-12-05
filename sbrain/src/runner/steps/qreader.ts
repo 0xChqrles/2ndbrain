@@ -1,5 +1,5 @@
 // Step `qreader` (ROADMAP.md §15.1 step 3; ARCHITECTURE.md §7.6): classify one inbound item and extract asks and
-// commitments with verbatim quotes and deadline text. Haiku, tool-less. Input and output are orch's
+// commitments with verbatim quotes and deadline text. Tool-less; the model is route `qreader` of system/models.yaml. Input and output are orch's
 // (src/orch/ports.ts `QReader`, src/core/protocol.ts `QReadOutput`); orch's resolve step checks the quotes,
 // the candidate ids and the deadlines.
 

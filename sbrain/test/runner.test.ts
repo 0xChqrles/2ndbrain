@@ -19,7 +19,7 @@ import { claudeArgs, createClaudeCliEngine, parseClaudeResult } from '../src/run
 import { isStop, outputJsonSchema, StepError, type StepSpec } from '../src/runner/engine.js';
 import { createFakeEngine } from '../src/runner/fake.js';
 import { createGeminiEngine } from '../src/runner/gemini.js';
-import { createRoutedEngine } from '../src/runner/routes.js';
+import { createRoutedEngine, overrideRoute, ROUTES } from '../src/runner/routes.js';
 import { createStepPorts } from '../src/runner/ports.js';
 import { qreaderStep } from '../src/runner/steps/qreader.js';
 import { draftMessage, type DraftRequest } from '../src/runner/steps/writer.js';
@@ -126,7 +126,8 @@ describe('claude-cli engine', () => {
     }
     const rec = lastRecord();
     expect(rec.argv.slice(2)).toEqual(['--tools', '', '--json-schema', JSON.stringify(outputJsonSchema(TextOut)), '--output-format', 'json',
-      '--setting-sources', '', '--strict-mcp-config', '--no-session-persistence', '--model', 'claude-opus-5-5', '--system-prompt', 'Be brief.']);
+      '--setting-sources', '', '--strict-mcp-config', '--no-session-persistence', '--model', 'claude-opus-5-5', '--effort', 'medium',
+      '--system-prompt', 'Be brief.']);
     expect(rec.argv[0]).toBe('-p');
     expect(rec.argv[1]).toContain('"x": 1');
     expect(rec.env['ANTHROPIC_BASE_URL']).toBe('http://127.0.0.1:9');
@@ -142,6 +143,17 @@ describe('claude-cli engine', () => {
     expect(rec.stdinBytes).toBe(0);
     expect(existsSync(rec.cwd)).toBe(false); // the temp dir is removed afterwards
     expect(liveCount()).toBe(0);
+  });
+
+  it('passes the route table it is given: an eval override runs the candidate model at its effort (D-285)', async () => {
+    const engine = createClaudeCliEngine({
+      proxyUrl: 'http://127.0.0.1:9', command: [process.execPath, FAKE_CLAUDE], routes: overrideRoute(ROUTES, 'qreader=claude-sonnet-5-5@high'),
+      extraEnv: { FAKE_CLAUDE_MODE: 'ok', FAKE_CLAUDE_RECORD: record },
+    });
+    await engine.run(spec(), AUTH);
+    const argv = lastRecord().argv;
+    expect(argv.slice(argv.indexOf('--model'), argv.indexOf('--model') + 4)).toEqual(['--model', 'claude-sonnet-5-5', '--effort', 'high']);
+    expect(claudeArgs('m', 's', {}, 'p')).not.toContain('--effort'); // a route without an effort (tests only) passes none
   });
 
   it('retries once on an invalid answer, with the validation note in the prompt', async () => {
@@ -239,7 +251,7 @@ describe('gemini engine', () => {
     answers = [{ status: 503, body: { error: { code: 503, status: 'UNAVAILABLE' } } }, answer('{"text":"ok"}')];
     expect((await e.run(spec({ route: 'writer' }), AUTH)).output.text).toBe('ok');
     expect(seen.map((s) => s.url)).toEqual(['/google/v1beta/models/gemini-3.5-flash-lite:generateContent',
-      '/google/v1beta/models/gemini-3.5-flash:generateContent']); // the route's fallback model
+      '/google/v1beta/models/gemini-3.5-flash:generateContent']); // the route's retry model
     const noFallback = createGeminiEngine({ proxyUrl: base, transientRetryMs: 0, routes: { writer: { provider: 'google', model: 'gemini-x' } } });
     seen.length = 0;
     answers = [{ status: 500, body: { error: { status: 'INTERNAL' } } }, answer('{"text":"ok"}')];

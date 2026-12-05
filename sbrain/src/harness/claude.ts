@@ -16,6 +16,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { register } from '../core/children.js';
 import { killTree } from '../core/proctree.js';
+import { claudeRoute, defaultModels, type Effort, type Models } from '../runner/models.js';
 import { leadSystemAppend, leadUserPrompt, type LeadPromptInput, type LeadMode } from './prompt.js';
 
 export const MCP_SERVER = 'sbrain';
@@ -33,20 +34,22 @@ export interface ClaudeCliEngine {
   laneEnv?: Readonly<Record<string, string>>;
   /** CLAUDE_CODE_MAX_OUTPUT_TOKENS; unset: the CLI's default. */
   maxOutputTokens?: number;
+  /** The route table (`<systemDir>/models.yaml`, D-285); unset: the repo's. */
+  models?: Models;
 }
 
 export interface ModelChoice {
   model: string;
-  effort: 'high' | null;
+  effort: Effort;
 }
 
 /**
- * The Lead's model (owner, 2026-12-04, D-237; amends §4.2): Opus 5.5 by default, Fable 5.2 at high effort for thorough
- * work (design, `plan` and `decide` conversations, `attach`, thorough consults). No Sonnet or Haiku on any route.
+ * The Lead's model (owner, 2026-12-04, D-237, D-247; amends §4.2), from system/models.yaml: route `lead` (Opus 5.5 at
+ * medium effort) by default, `lead_thorough` (Fable 5.2 at high effort) for thorough work (design, `plan` and `decide`
+ * conversations, `attach`, thorough consults). The effort is always passed, so no session runs at the CLI's default.
  */
-export const LEAD_MODELS = { quick: 'claude-opus-5-5', thorough: 'claude-fable-5-2' } as const;
-export function modelFor(mode: LeadMode): ModelChoice {
-  return mode === 'thorough' ? { model: LEAD_MODELS.thorough, effort: 'high' } : { model: LEAD_MODELS.quick, effort: null };
+export function modelFor(mode: LeadMode, models: Models = defaultModels()): ModelChoice {
+  return claudeRoute(models, mode === 'thorough' ? 'lead_thorough' : 'lead');
 }
 
 /** The MCP config, inline on argv: it holds the URL and an env reference, never the token itself. */
@@ -62,7 +65,7 @@ export function mcpConfigJson(mcpUrl: string): string {
  */
 export interface LeadLaunchOptions {
   mcpUrl: string;
-  /** Model choice (§4.2): quick → Opus, thorough → Fable at high effort. */
+  /** Model choice (§4.2, models.yaml): quick → route `lead` (Opus, medium), thorough → `lead_thorough` (Fable, high). */
   mode: LeadMode;
   systemAppend: string;
   /** Headless continuity (§5.5): start a session under this id, or resume it. Absent: a new session the CLI names. */
@@ -82,10 +85,10 @@ export interface LeadLaunchOptions {
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-export function claudeArgs(o: LeadLaunchOptions): string[] {
-  const { model, effort } = modelFor(o.mode);
+export function claudeArgs(o: LeadLaunchOptions, models?: Models): string[] {
+  const { model, effort } = modelFor(o.mode, models);
   const common = [
-    '--model', model, ...(effort ? ['--effort', effort] : []),
+    '--model', model, '--effort', effort,
     '--permission-mode', 'bypassPermissions',
     '--setting-sources', 'user,project,local',
     '--mcp-config', mcpConfigJson(o.mcpUrl),
@@ -162,7 +165,7 @@ export function leadProcess(engine: ClaudeCliEngine, o: LeadLaunchOptions & {
     env['CLAUDE_CONFIG_DIR'] = o.directConfigDir;
   }
   const configDir = env['CLAUDE_CONFIG_DIR'] || join(env['HOME'] || homedir(), '.claude');
-  return { command: engine.claudeBin ?? 'claude', argv: claudeArgs(o), env, cwd: o.cwd, configDir };
+  return { command: engine.claudeBin ?? 'claude', argv: claudeArgs(o, engine.models), env, cwd: o.cwd, configDir };
 }
 
 // ─────────────────────────────── stream-json ───────────────────────────────

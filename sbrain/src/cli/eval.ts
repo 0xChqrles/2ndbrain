@@ -1,25 +1,33 @@
-// `sbrain eval <triage|extraction|all> [--llm cassette|live|record|update] [--no-store] [--json <file>] [--verbose]`
+// `sbrain eval <triage|extraction|all> [--llm cassette|live|record|update] [--model <route>=<model>[@<effort>]] [--no-store]
+// [--json <file>] [--verbose]`
 // (ARCHITECTURE.md §13.3; evals/README.md; D-221 to D-225): runs a suite's items through the real Q-reader step and
 // triage on a scratch database seeded with the synthetic world, scores them, prints the report and stores it in
 // `eval_runs` of the instance database (credential db-url). Exit 1 when a blocking gate fails.
 //
 // The scratch database `sbrain_eval_<hex>` is created on the server of SBRAIN_EVAL_DATABASE_URL (default: the db-url
 // credential), migrated and dropped afterwards; nothing of a run but its `eval_runs` row is kept. Live modes read
-// CLAUDE_CODE_OAUTH_TOKEN (dev: ~/.config/2ndbrain/dev.env, loaded into this process only and never printed).
+// CLAUDE_CODE_OAUTH_TOKEN (dev: ~/.config/2ndbrain/dev.env, loaded into this process only and never printed). The
+// Q-reader runs the instance's system/models.yaml route; `--model` overrides it to measure a candidate (D-285), and
+// the stored row names the model that answered (as recorded, in cassette mode).
 
 import { randomBytes } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import postgres from 'postgres';
 import type { Logger } from '../core/log.js';
+import type { RouteTarget } from '../runner/routes.js';
 import { SUITES, type Suite } from './eval/dataset.js';
 import type { EvalLlmMode, EvalResult } from './eval/suite.js';
 
-export const EVAL_USAGE = `usage: sbrain eval <triage|extraction|all> [--llm cassette|live|record|update] [--no-store] [--json <file>] [--verbose]
+export const EVAL_USAGE = `usage: sbrain eval <triage|extraction|all> [--llm cassette|live|record|update] [--model <route>=<model>[@<effort>]]
+                   [--no-store] [--json <file>] [--verbose]
   triage       32 items: tier accuracy on decide/brief/silent (gate ≥ 0.85) and false-P0 (gate = 0)
   extraction   60 items: request/commitment P/R, implicit-ask recall; hallucinated quotes (gate = 0)
   --llm        cassette (default, CI): evals/cassettes/<suite>/, a miss fails; live: live Q-reader, nothing recorded;
                record: live, and the suite's cassettes are rewritten (spends plan tokens);
                update: replay what exists and record only the misses
+  --model      live modes: run a route on another model to measure it, e.g. qreader=claude-sonnet-5-5@medium
+               (the route's provider; its effort unless given). Recording with it writes cassettes the model guard
+               test then rejects until system/models.yaml names that model
   --no-store   don't write the eval_runs row (the instance database is then not needed)
   --json       also write the full results (every item) to <file>
   --verbose    list every item, not only the misses`;
@@ -37,6 +45,7 @@ export async function runEval(argv: readonly string[], io: EvalIo): Promise<numb
   let store = true;
   let verbose = false;
   let jsonFile: string | null = null;
+  const overrides: string[] = [];
   const targets: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i] ?? '';
@@ -44,6 +53,10 @@ export async function runEval(argv: readonly string[], io: EvalIo): Promise<numb
       const m = argv[++i];
       if (m !== 'cassette' && m !== 'live' && m !== 'record' && m !== 'update') return usage(io, '--llm takes cassette, live, record or update');
       mode = m;
+    } else if (a === '--model') {
+      const o = argv[++i];
+      if (!o) return usage(io, '--model needs <route>=<model>');
+      overrides.push(o);
     } else if (a === '--no-store') store = false;
     else if (a === '--verbose') verbose = true;
     else if (a === '--json') {
@@ -57,9 +70,21 @@ export async function runEval(argv: readonly string[], io: EvalIo): Promise<numb
   const t = targets[0] ?? '';
   if (t !== 'all' && !(SUITES as readonly string[]).includes(t)) return usage(io, `unknown suite ${t}`);
   const suites: Suite[] = t === 'all' ? [...SUITES] : [t as Suite];
+  if (overrides.length > 0 && mode === 'cassette') return usage(io, '--model needs --llm live, record or update (cassettes replay what they recorded)');
 
   const { loadInstanceConfig, readCredential, systemDirPath } = await import('../core/config.js');
   const cfg = loadInstanceConfig(env);
+  const systemDir = systemDirPath(cfg);
+  // The instance's route table (system/models.yaml, D-285), with the measurement overrides on top.
+  const { overrideRoute, stepRoutes } = await import('../runner/routes.js');
+  const { loadModels } = await import('../runner/models.js');
+  let routes: Record<string, RouteTarget>;
+  try {
+    routes = stepRoutes(loadModels(systemDir));
+    for (const o of overrides) routes = overrideRoute(routes, o);
+  } catch (err) {
+    return usage(io, err instanceof Error ? err.message : String(err));
+  }
   let live: { oauthToken: string; claudeBin?: string } | undefined;
   if (mode !== 'cassette') {
     if (cfg.env === 'dev') {
@@ -80,7 +105,6 @@ export async function runEval(argv: readonly string[], io: EvalIo): Promise<numb
   const { migrate } = await import('../core/migrate.js');
   const { formatReport } = await import('./eval/score.js');
   const { previousEvalRun, runEvalSuite, storeEvalRun } = await import('./eval/suite.js');
-  const systemDir = systemDirPath(cfg);
   const results: EvalResult[] = [];
   let failed = 0;
   for (const suite of suites) {
@@ -94,8 +118,9 @@ export async function runEval(argv: readonly string[], io: EvalIo): Promise<numb
     let r: EvalResult;
     try {
       await migrate(sql);
-      io.out(`${suite} (--llm ${mode})`);
-      r = await runEvalSuite({ suite, mode, sql, systemDir, log: quiet(io.log), ...(live ? { live } : {}),
+      const q = routes['qreader'];
+      io.out(`${suite} (--llm ${mode}${mode === 'cassette' ? '' : `, qreader ${q?.model ?? '?'}${q?.effort ? ` at ${q.effort}` : ''}`})`);
+      r = await runEvalSuite({ suite, mode, sql, systemDir, routes, log: quiet(io.log), ...(live ? { live } : {}),
         progress: verbose || mode !== 'cassette' ? (l) => io.out(`  ${l}`) : () => {} });
     } finally {
       await sql.end({ timeout: 5 });
@@ -111,6 +136,7 @@ export async function runEval(argv: readonly string[], io: EvalIo): Promise<numb
       const u = r.usage;
       io.out(`  usage${mode === 'cassette' ? ' (as recorded)' : ''}: ${u.attempts} calls, in ${u.inputTokens} + cache write ${u.cacheWriteTokens} + cache read ${u.cacheReadTokens}, out ${u.outputTokens} (thinking ${u.thinkingTokens}) tokens, ${(u.durationMs / 1000).toFixed(0)} s`);
     }
+    if (r.models.length > 0) io.out(`  model${r.models.length > 1 ? 's' : ''}${mode === 'cassette' ? ' (as recorded)' : ''}: ${r.models.join(', ')}`);
     if (mode === 'record' || mode === 'update') io.out(`  cassettes in ${r.cassetteDir}`);
     if (instanceUrl !== null) {
       const db = createPool({ url: instanceUrl, role: 'sbrain_serve', max: 1 });
@@ -125,7 +151,8 @@ export async function runEval(argv: readonly string[], io: EvalIo): Promise<numb
     if (!r.ok) failed++;
   }
   if (jsonFile !== null) {
-    writeFileSync(jsonFile, `${JSON.stringify(results.map((r) => ({ ...r.report, ok: r.ok, gates_ok: r.report.ok, mode: r.mode, prompt_bundle_sha: r.promptBundleSha,
+    writeFileSync(jsonFile, `${JSON.stringify(results.map((r) => ({ ...r.report, ok: r.ok, gates_ok: r.report.ok, mode: r.mode, models: r.models,
+      route_target: r.mode === 'cassette' ? null : r.route, prompt_bundle_sha: r.promptBundleSha,
       usage: r.usage, cassette_misses: r.cassetteMisses, stale: r.stale })), null, 2)}\n`);
   }
   if (suites.length > 1) io.out(`${suites.length - failed}/${suites.length} suites passed`);

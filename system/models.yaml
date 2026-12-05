@@ -1,26 +1,46 @@
-# Model routes (ARCHITECTURE.md §12). Data, not code: route → primary, fallback, effort, max_tokens,
-# allowed_domains. The llmproxy enforces domain_providers. Automated use is API-key only (D-32).
-# Skeleton: model names are the spec's labels; exact API model ids, efforts and max_tokens are pinned after the
-# M0 spike (b) token profile (ROADMAP.md §15.5). OpenAI routes are wired from P1; until then a route whose
-# fallback is OpenAI has no fallback.
+# Model routes (ARCHITECTURE.md §12.3). Data, not code: sbrain/src/runner/models.ts reads this file (D-285); serve
+# reads <systemDir>/models.yaml at start and refuses to start on a file that does not load. One `name: {…}` line per
+# route under `routes:`; a flow map whose brackets are still open continues on the next lines.
+#
+#   primary   <provider>/<exact model id>; provider anthropic, google or openai
+#   effort    low | medium | high | xhigh | max, for Anthropic and OpenAI models. Passed explicitly (`--effort`) on
+#             every Claude call; medium is the floor (D-247)
+#   thinking  minimal | low | medium | high, for Google models (the Gemini thinking level)
+#   retry     a same-provider model for the one retry after a transient Google error (Gemini engine only)
+#   rule      other_vendor: no primary; the ladder lists every candidate (the cross-vendor review)
+#   ladder    the lanes in order (§12.2, plan L6), the primary's own lane first. `claude-plans` = the Claude plan in use,
+#             then the other (D-247); `claude-api`, `codex`, `gemini-api` are single lanes. A bare lane runs the
+#             primary; a map {lane, model, effort | thinking} runs that model there. `enabled: false`: listed, not
+#             used yet (the codex step engine stays off until a lane-quality eval, plan W3). Waiting beats paying:
+#             at the bottom of a ladder the work waits for the next reset.
+#
+# Lanes run one vendor each: claude-plans and claude-api Anthropic (the unmodified claude binary), codex OpenAI (its
+# own ChatGPT login), gemini-api Google (D-243). Exact ids from the live checks (Claude 2026-11-30, codex model/list
+# 2026-12-05). Owner, 2026-12-04 (D-237, D-247): Opus 5.5 at medium effort is the floor; Fable 5.2 for design and
+# really high thinking; below the floor only the Writer (Gemini) and, after its eval, triage (Sonnet 5.5, D-248).
 
-# M0 (D-147): exact ids live in sbrain/src/runner/routes.ts until a loader reads this file; keep both in
-# step. Steps on Anthropic run through the `claude` CLI (D-103); the Writer on the Gemini API free tier (D-118).
-
-# Owner, 2026-12-04 (D-237): Opus always; Fable for design and really high thinking; no Sonnet or Haiku.
 routes:
-  qreader:            {primary: anthropic/claude-opus-5-5,  fallback: openai/gpt-6-luna,      max_tokens: TODO}
-  cos:                {primary: anthropic/claude-opus-5-5,  fallback: google/gemini-4-carbon, max_tokens: TODO}
-  recap:              {primary: anthropic/claude-opus-5-5,  max_tokens: TODO}
-  lead:               {primary: anthropic/claude-fable-5-2, fallback: anthropic/claude-opus-5-5, effort: high, max_tokens: TODO}   # thorough, attach, plan/decide
-  lead_quick:         {primary: anthropic/claude-opus-5-5,  max_tokens: TODO}
-  writer:             {primary: google/gemini-3.5-flash-lite, fallback: google/gemini-3.5-flash, thinking: low, max_tokens: TODO}   # then the CoS plain draft (§15.1 step 7); -lite first (D-161)
-  writer_high_stakes: {primary: google/gemini-4-neon, fallback: anthropic/sonnet-5.5, max_tokens: TODO}
-  checker:            {rule: vendor_differs_from_writer, if_writer_non_anthropic: anthropic/haiku-5.5, if_writer_anthropic: openai/gpt-6-luna}
-  # P1+: extract_hi, embed · P2: em_claude · P3: second_opinion, critic · P5: em_codex, transcribe · judge (evals)
-
-domain_providers:
-  synthetic: [anthropic, google_ai_studio, google_vertex, openai]
-  personal:  [anthropic, google_vertex, openai]          # no AI Studio for real personal data (D-33)
-  work:      []                                          # filled only from the written company policy (P4)
-excluded_models: { work: [fable-*, mythos-*] }           # Covered Models: 30-day retention, no ZDR
+  qreader:  {primary: anthropic/claude-opus-5-5, effort: medium,
+             ladder: [claude-plans, {lane: codex, model: openai/gpt-6.2-sol, effort: medium, enabled: false}]}
+  cos:      {primary: anthropic/claude-opus-5-5, effort: medium,
+             ladder: [claude-plans, {lane: codex, model: openai/gpt-6.2-sol, effort: medium, enabled: false}]}
+  recap:    {primary: anthropic/claude-opus-5-5, effort: medium,
+             ladder: [claude-plans, {lane: codex, model: openai/gpt-6.2-sol, effort: medium, enabled: false}]}
+  bulk:     {primary: anthropic/claude-opus-5-5, effort: medium,
+             ladder: [claude-plans, {lane: codex, model: openai/gpt-6.2-sol, effort: medium, enabled: false}]}
+  # Agent sessions (Leads, the CoS, the heartbeat, missions) in quick mode, and Lead thorough work: `--thorough`,
+  # attach, thorough consults, chat in the plan and decide modes. Owner turns resume Claude transcripts: no codex.
+  lead:          {primary: anthropic/claude-opus-5-5, effort: medium, ladder: [claude-plans, claude-api]}
+  lead_thorough: {primary: anthropic/claude-fable-5-2, effort: high, ladder: [claude-plans, claude-api]}
+  # Outgoing drafts in the owner's voice; at the bottom of the ladder the card carries the CoS's plain draft (§15.1
+  # step 7). Free tier, -lite first (D-161) until the paid key and its model id are confirmed (plan W1).
+  writer:   {primary: google/gemini-3.5-flash-lite, retry: google/gemini-3.5-flash, thinking: low,
+             ladder: [gemini-api, {lane: claude-plans, model: anthropic/claude-opus-5-5, effort: medium}]}
+  # Missions; the §10.2 profiles (code, deepcode, ultracode) add mission_<profile> rows when they are built.
+  mission:  {primary: anthropic/claude-opus-5-5, effort: medium,
+             ladder: [claude-plans, {lane: codex, model: openai/gpt-6.2-sol, effort: medium}]}
+  review:   {rule: other_vendor,
+             ladder: [{lane: codex, model: openai/gpt-6.2-sol, effort: high}, {lane: claude-plans, model: anthropic/claude-opus-5-5, effort: high}]}
+  # Not built: no step runs it yet (system/agents/checker.md). Another vendor than the Writer's draft.
+  checker:  {primary: anthropic/claude-opus-5-5, effort: medium, ladder: [claude-plans]}
+  # Later: extract_hi, embed (when the eval asks), second_opinion, critic, transcribe, judge (evals).

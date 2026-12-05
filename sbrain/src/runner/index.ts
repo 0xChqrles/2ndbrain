@@ -4,7 +4,11 @@ export {
   StepError, isStop, outputJsonSchema, renderPrompt,
   type StepAgent, type StepAuth, type StepEngine, type StepErrorCode, type StepResult, type StepSpec, type StepUsage,
 } from './engine.js';
-export { ROUTES, createRoutedEngine, routeTarget, type Provider, type RouteTarget } from './routes.js';
+export { ROUTES, createRoutedEngine, overrideRoute, routeTarget, stepRoutes, type Provider, type RouteTarget } from './routes.js';
+export {
+  claudeRoute, defaultModels, loadModels, modelRoute, parseModels,
+  type Effort, type LadderStep, type LaneRef, type ModelRoute, type Models, type Thinking,
+} from './models.js';
 export { createClaudeCliEngine, type ClaudeCliOptions } from './claude-cli.js';
 export { createGeminiEngine, type GeminiOptions } from './gemini.js';
 export { createCassetteEngine, stepKey, type CassetteEntry, type CassetteOptions } from './cassette.js';

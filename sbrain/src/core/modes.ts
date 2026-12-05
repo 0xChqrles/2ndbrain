@@ -112,6 +112,56 @@ export function parseFlowYaml(text: string): Record<string, unknown> {
   return out;
 }
 
+/** True when every `{`/`[` outside quotes is closed. */
+function flowClosed(s: string): boolean {
+  let depth = 0;
+  let q: string | null = null;
+  for (const c of s) {
+    if (q) { if (c === q) q = null; continue; }
+    if (c === '"' || c === "'") q = c;
+    else if (c === '{' || c === '[') depth++;
+    else if (c === '}' || c === ']') depth--;
+  }
+  return depth <= 0;
+}
+
+/**
+ * parseFlowYaml plus one level of sections (system/models.yaml): a top-level `name:` with no value opens a section
+ * whose indented `key: value` lines make a map, and a flow value whose brackets are still open continues on the next
+ * lines. Duplicate keys, an indented line outside a section and an empty section are errors.
+ */
+export function parseFlowYamlSections(text: string, what: string): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  let section: Record<string, unknown> | null = null;
+  const lines = text.split('\n');
+  for (let n = 0; n < lines.length; n++) {
+    const line = stripComment(lines[n] ?? '');
+    if (line.trim() === '') continue;
+    const m = /^([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.*)$/.exec(line.trim());
+    if (!m) throw new Error(`${what}: bad line ${n + 1} "${line.trim().slice(0, 40)}"`);
+    const key = m[1] ?? '';
+    let value = m[2] ?? '';
+    while (!flowClosed(value) && n + 1 < lines.length) value += ` ${stripComment(lines[++n] ?? '').trim()}`;
+    const parse = (): unknown => {
+      const p = new FlowParser(value);
+      const v = p.value();
+      p.ws();
+      if (p.i !== p.s.length) throw new Error(`${what}: trailing text after ${key}`);
+      return v;
+    };
+    const target: Record<string, unknown> = /^\s/.test(line) ? (section ?? (() => { throw new Error(`${what}: indented line ${n + 1} outside a section`); })()) : out;
+    if (Object.hasOwn(target, key)) throw new Error(`${what}: duplicate key ${key}`);
+    if (target === out) {
+      if (section && Object.keys(section).length === 0) throw new Error(`${what}: empty section before ${key}`);
+      section = null;
+      if (value.trim() === '') { section = {}; out[key] = section; continue; }
+    } else if (value.trim() === '') throw new Error(`${what}: ${key} has no value`);
+    target[key] = parse();
+  }
+  if (section && Object.keys(section).length === 0) throw new Error(`${what}: empty section at the end`);
+  return out;
+}
+
 export function parseModeCard(markdown: string): ModeCard {
   const m = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/.exec(markdown);
   if (!m) throw new Error('mode card: no frontmatter');

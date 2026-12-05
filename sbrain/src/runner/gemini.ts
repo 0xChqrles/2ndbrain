@@ -15,8 +15,8 @@ export interface GeminiOptions {
   timeoutMs?: number;
   routes?: Readonly<Record<string, RouteTarget>>;
   /**
-   * Gemini 3 thinking level. Default `low`: at the model default a three-sentence draft took 30 s and ~1200
-   * thinking tokens in the 2026-11-30 live check.
+   * Gemini 3 thinking level over the route's `thinking` (system/models.yaml). Default `low`: at the model default a
+   * three-sentence draft took 30 s and ~1200 thinking tokens in the 2026-11-30 live check.
    */
   thinkingLevel?: 'minimal' | 'low' | 'medium' | 'high';
   /** Pause before the single retry of a transient provider error (429/500/503). Default 2 s. */
@@ -74,7 +74,7 @@ export function createGeminiEngine(opts: GeminiOptions): StepEngine {
     async run<O>(spec: StepSpec<O>, auth: StepAuth): Promise<StepResult<O>> {
       const target = routeTarget(spec.route, opts.routes ?? ROUTES);
       if (target.provider !== 'google') throw new StepError('engine', `route ${spec.route} is not a Google route`);
-      for (const m of [target.model, target.fallback ?? target.model]) {
+      for (const m of [target.model, target.retry ?? target.model]) {
         if (!/^[a-z0-9][a-z0-9.-]*$/.test(m)) throw new StepError('engine', 'invalid model id');
       }
       const schema = outputJsonSchema(spec.output);
@@ -85,7 +85,7 @@ export function createGeminiEngine(opts: GeminiOptions): StepEngine {
           res = await doFetch(`${base}/google/v1beta/models/${model}:generateContent`, {
             method: 'POST',
             headers: { 'content-type': 'application/json', 'x-sbrain-session': auth.sessionToken },
-            body: JSON.stringify(geminiRequest(spec.system, renderPrompt(spec.input, note), schema, opts.thinkingLevel ?? 'low')),
+            body: JSON.stringify(geminiRequest(spec.system, renderPrompt(spec.input, note), schema, opts.thinkingLevel ?? target.thinking ?? 'low')),
             signal: AbortSignal.timeout(timeoutMs),
           });
         } catch (e) {
@@ -111,13 +111,13 @@ export function createGeminiEngine(opts: GeminiOptions): StepEngine {
           return await once(target.model, note);
         } catch (e) {
           // Google's own 500/503 ("high demand") and 429 (free-tier rate) are often transient: one retry, on the
-          // route's fallback model when it has one (no pause), else on the same model after a pause. A timeout is
-          // retried only when there is a fallback model.
+          // route's retry model when it has one (no pause), else on the same model after a pause. A timeout is
+          // retried only when there is a retry model.
           const transient = e instanceof StepError && ((e.code === 'upstream' && (e.status === 429 || e.status === 500 || e.status === 503))
-            || (e.code === 'timeout' && target.fallback !== undefined));
+            || (e.code === 'timeout' && target.retry !== undefined));
           if (!transient) throw e;
-          if (target.fallback === undefined) await new Promise((r) => setTimeout(r, opts.transientRetryMs ?? 2_000));
-          return once(target.fallback ?? target.model, note);
+          if (target.retry === undefined) await new Promise((r) => setTimeout(r, opts.transientRetryMs ?? 2_000));
+          return once(target.retry ?? target.model, note);
         }
       });
     },

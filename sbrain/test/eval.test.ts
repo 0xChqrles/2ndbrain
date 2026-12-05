@@ -12,6 +12,8 @@ import { loadDataset, parseDataset, spansOf, type EvalItem, type ExtractionItem,
 import { checkQuotes, formatReport, matchGold, score, tierOf, type ItemOutcome } from '../src/cli/eval/score.js';
 import { cassetteDirOf, runEvalSuite } from '../src/cli/eval/suite.js';
 import { createFakeEngine } from '../src/runner/fake.js';
+import { overrideRoute, ROUTES } from '../src/runner/routes.js';
+import { runEval } from '../src/cli/eval.js';
 import type { QReadEvent } from '../src/orch/ports.js';
 import { freshDb, TEST_DB_URL } from './support/db.js';
 
@@ -204,6 +206,16 @@ describe.skipIf(!TEST_DB_URL)('eval pipeline (live database)', () => {
     }
   }, 120_000);
 
+  it('sbrain eval --model: refused in cassette mode and on a bad override, before any credential or database', async () => {
+    const errs: string[] = [];
+    const io = { out: () => {}, err: (l: string) => errs.push(l), log: { debug() {}, info() {}, warn() {}, error() {} } };
+    expect(await runEval(['triage', '--model', 'qreader=claude-sonnet-5-5'], io)).toBe(64);
+    expect(errs.join('\n')).toMatch(/--model needs --llm live/);
+    errs.length = 0;
+    expect(await runEval(['triage', '--llm', 'live', '--model', 'qreader=openai/gpt-6.2-sol'], { ...io, env: {} })).toBe(64);
+    expect(errs.join('\n')).toMatch(/runs anthropic models/);
+  });
+
   for (const suite of ['triage', 'extraction'] as const) {
     // Until a suite's cassettes are recorded (D-225: the first live pass was refused by the plan ceiling) its run is a
     // todo here; `sbrain eval` in cassette mode still fails closed on it. Once recorded, the gates are enforced.
@@ -224,10 +236,21 @@ describe.skipIf(!TEST_DB_URL)('eval pipeline (live database)', () => {
         expect(r.ok).toBe(true);
         const { storeEvalRun } = await import('../src/cli/eval/suite.js');
         await storeEvalRun(db.sql, r);
-        const [row] = await db.sql<{ suite: string; engine: string; sha: string }[]>`
-          SELECT suite, engine, prompt_bundle_sha AS sha FROM eval_runs`;
-        expect(row).toMatchObject({ suite, engine: 'cassette' });
-        expect(row?.sha).toMatch(/^[0-9a-f]{64}$/);
+        // The stored model is the one that answered (as recorded), even when the route table says otherwise: a cassette
+        // run with a candidate model on the route still replays, and is labelled with, the recorded model (D-285).
+        const relabelled = await runEvalSuite({ suite, mode: 'cassette', sql: db.sql, routes: overrideRoute(ROUTES, 'qreader=claude-sonnet-5-5') });
+        expect(relabelled.ok).toBe(true);
+        expect(relabelled.route.model).toBe('claude-sonnet-5-5');
+        expect(relabelled.promptBundleSha).not.toBe(r.promptBundleSha);
+        await storeEvalRun(db.sql, relabelled);
+        const rows = await db.sql<{ suite: string; engine: string; sha: string; results: { model: string; models: string[]; route_target: unknown } }[]>`
+          SELECT suite, engine, prompt_bundle_sha AS sha, results FROM eval_runs ORDER BY at, id`;
+        expect(rows).toHaveLength(2);
+        for (const row of rows) {
+          expect(row).toMatchObject({ suite, engine: 'cassette' });
+          expect(row.sha).toMatch(/^[0-9a-f]{64}$/);
+          expect(row.results).toMatchObject({ model: ROUTES['qreader']?.model, models: [ROUTES['qreader']?.model], route_target: null });
+        }
       } finally {
         await db.drop();
       }

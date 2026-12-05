@@ -38,7 +38,7 @@ describe('claude-cli launch (D-242)', () => {
       expect(args, gone).not.toContain(gone);
     }
     expect(flag('--model')).toBe('claude-opus-5-5');
-    expect(args).not.toContain('--effort');
+    expect(flag('--effort')).toBe('medium'); // explicit, never the CLI's default (D-247, models.yaml route lead)
     expect(flag('--append-system-prompt')).toBe('charter');
     const mcp = JSON.parse(flag('--mcp-config') ?? '{}') as { mcpServers: Record<string, { headers: Record<string, string> }> };
     expect(Object.keys(mcp.mcpServers)).toEqual(['sbrain']);
@@ -49,7 +49,8 @@ describe('claude-cli launch (D-242)', () => {
     const thorough = claudeArgs({ mcpUrl: 'http://x/mcp', mode: 'thorough', systemAppend: '' });
     expect(thorough[thorough.indexOf('--model') + 1]).toBe('claude-fable-5-2');
     expect(thorough[thorough.indexOf('--effort') + 1]).toBe('high');
-    expect(modelFor('quick')).toEqual({ model: 'claude-opus-5-5', effort: null });
+    expect(modelFor('quick')).toEqual({ model: 'claude-opus-5-5', effort: 'medium' });
+    expect(modelFor('thorough')).toEqual({ model: 'claude-fable-5-2', effort: 'high' });
   });
 
   it('headless continuity: --session-id for a new session, --resume for an existing one (§5.5)', () => {

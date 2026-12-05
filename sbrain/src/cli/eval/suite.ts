@@ -20,7 +20,7 @@ import { cassettePath, createCassetteEngine, IdMap } from '../../runner/cassette
 import { loadCharter } from '../../runner/charters.js';
 import { createClaudeCliEngine } from '../../runner/claude-cli.js';
 import { addUsage, outputJsonSchema, StepError, type StepEngine, type StepSpec, type StepUsage } from '../../runner/engine.js';
-import { createRoutedEngine, ROUTES } from '../../runner/routes.js';
+import { createRoutedEngine, ROUTES, routeTarget, type RouteTarget } from '../../runner/routes.js';
 import { EVALS_DIR, loadDataset, type EvalItem, type Suite } from './dataset.js';
 import { EVAL_INTERRUPT_SENDERS, NOTIFY_DELAY_MS, runItems } from './run.js';
 import { score, type SuiteReport } from './score.js';
@@ -34,6 +34,11 @@ export interface EvalOptions {
   sql: Sql;
   /** Live modes: the subscription token for the `claude` children (never logged) and the binary. */
   live?: { oauthToken: string; claudeBin?: string };
+  /**
+   * The route table the live Q-reader runs with (default ROUTES, the repo's system/models.yaml); `sbrain eval --model`
+   * passes an override to measure a candidate model. Cassette mode replays what was recorded, whatever it says.
+   */
+  routes?: Readonly<Record<string, RouteTarget>>;
   /** Tests: items instead of evals/<suite>.jsonl, and an engine instead of cassettes (reported as cassette mode). */
   items?: readonly EvalItem[];
   engine?: StepEngine;
@@ -54,14 +59,18 @@ export interface EvalResult {
   stale: string[];
   /** Summed step usage: live calls in live modes, the recorded usage in cassette mode. */
   usage: StepUsage | null;
+  /** Every model that answered (`usage.model` of each step, as recorded in cassette mode), sorted. */
+  models: string[];
+  /** The Q-reader route target the run was set up with (live: what ran; cassette: what the route says now). */
+  route: RouteTarget;
   promptBundleSha: string;
   ok: boolean;
 }
 
 /** The prompt bundle the Q-reader runs with: charter, route target and output schema (eval_runs.prompt_bundle_sha). */
-export function qreaderBundleSha(systemDir?: string): string {
+export function qreaderBundleSha(systemDir?: string, routes: Readonly<Record<string, RouteTarget>> = ROUTES): string {
   const bundle = { agent: 'qreader', charter: systemDir ? loadCharter('qreader', systemDir) : loadCharter('qreader'),
-    route: { ...ROUTES['qreader'] }, schema: outputJsonSchema(QReadOutput) };
+    route: { ...routeTarget('qreader', routes) }, schema: outputJsonSchema(QReadOutput) };
   const json = JSON.parse(JSON.stringify(bundle)) as JsonValue; // plain JSON, as stepKey keys it
   return sha256(canonicalJson(json)).toString('hex');
 }
@@ -85,14 +94,16 @@ export async function runEvalSuite(o: EvalOptions): Promise<EvalResult> {
     await new Promise<void>((r) => proxy.listen(0, '127.0.0.1', r));
     stopProxy = () => new Promise((r) => proxy.close(() => r()));
     const proxyUrl = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`;
+    const routes = o.routes ?? ROUTES;
     live = createRoutedEngine({ anthropic: createClaudeCliEngine({ proxyUrl, oauthToken: o.live.oauthToken,
-      command: o.live.claudeBin ?? 'claude' }) });
+      command: o.live.claudeBin ?? 'claude', routes }) }, routes);
   }
   const base: StepEngine = o.engine ?? (o.mode === 'cassette' ? createCassetteEngine({ dir, mode: 'replay', stableIds: true })
     : o.mode === 'live' ? (live as StepEngine)
       : createCassetteEngine({ dir, mode: o.mode, inner: o.inner ?? (live as StepEngine), stableIds: true }));
   const used = new Set<string>();
   const misses: string[] = [];
+  const models = new Set<string>();
   let usage: StepUsage | null = null;
   const engine: StepEngine = {
     name: `eval-${o.mode}`,
@@ -101,6 +112,7 @@ export async function runEvalSuite(o: EvalOptions): Promise<EvalResult> {
       try {
         const r = await base.run(spec, auth);
         if (r.usage) usage = usage === null ? r.usage : addUsage(usage, r.usage);
+        if (r.usage?.model) models.add(r.usage.model);
         return r;
       } catch (err) {
         if (err instanceof StepError && err.code === 'cassette_miss') misses.push(err.message);
@@ -127,15 +139,23 @@ export async function runEvalSuite(o: EvalOptions): Promise<EvalResult> {
     }
   }
   const staleFails = o.mode === 'cassette' && stale.length > 0 && report.errors === 0;
-  return { report, mode: o.mode, cassetteDir: dir, cassetteMisses: misses, stale, usage, promptBundleSha: qreaderBundleSha(o.systemDir),
+  const routes = o.routes ?? ROUTES;
+  return { report, mode: o.mode, cassetteDir: dir, cassetteMisses: misses, stale, usage, models: [...models].sort(),
+    route: routeTarget('qreader', routes), promptBundleSha: qreaderBundleSha(o.systemDir, routes),
     ok: report.ok && misses.length === 0 && !staleFails };
 }
 
-/** The `eval_runs` row (ARCHITECTURE.md §13.1): results are the whole report, with the run's settings. */
+/**
+ * The `eval_runs` row (ARCHITECTURE.md §13.1): results are the whole report, with the run's settings. `model` is the
+ * model that answered (from each step's usage, so a cassette run names the recorded model, not the route's), else the
+ * route's; `models` lists them all when several answered.
+ */
 export async function storeEvalRun(sql: Sql, r: EvalResult): Promise<string> {
-  const target = ROUTES['qreader'];
   const results = {
-    ok: r.ok, mode: r.mode, model: target?.model ?? null, gates: r.report.gates, metrics: r.report.metrics,
+    ok: r.ok, mode: r.mode, model: r.models.length === 1 ? r.models[0] : r.models.length === 0 ? r.route.model : r.models.join(','),
+    // The live target (model and effort) a live or recording run used; a cassette run replays what was recorded.
+    models: r.models, route_target: r.mode === 'cassette' ? null : { ...r.route },
+    gates: r.report.gates, metrics: r.report.metrics,
     confusion: r.report.confusion ?? null, items: r.report.items, errors: r.report.errors,
     cassette_misses: r.cassetteMisses, stale_cassettes: r.stale, usage: r.usage,
     settings: { interrupt_senders: [...EVAL_INTERRUPT_SENDERS], notify_delay_ms: NOTIFY_DELAY_MS },

@@ -582,6 +582,15 @@ sent to a non-Anthropic base URL.
 Routes are data in `system/models.yaml`. Triage runs on Sonnet 5.5 medium, the only route below the Opus floor besides
 the Writer (D-248); the deterministic prefilter keeps noise away from it.
 
+> **As built (D-285, step 4):** `sbrain/src/runner/models.ts` loads and validates the file (one source of truth; serve
+> reads `<systemDir>/models.yaml` and stops on a bad file). Each route has a primary, an explicit effort (Gemini: a
+> thinking level) and its ladder; a ladder entry names a lane, and a lane runs only its vendor's models (D-243).
+> Every Claude call passes `--effort` (Opus steps and Lead quick medium, Lead thorough high). The Lead is two rows,
+> `lead` (Opus 5.5) and `lead_thorough` (Fable 5.2), both with the `lead` ladder; missions are one `mission` row
+> until the §10.2 profiles exist. The codex entries of the step ladders are `enabled: false` until a
+> lane-quality eval (plan W3). Triage stays on Opus 5.5 medium until the Sonnet eval passes (D-248); `sbrain eval
+> --model` measures a candidate, and a test ties the eval cassettes' recorded model to the `qreader` primary.
+
 ---
 
 ## 13. Observability, testing (replay and evals), operations

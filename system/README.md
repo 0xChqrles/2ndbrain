@@ -9,7 +9,7 @@ may edit any definition, including its own, through a normal commit; the owner s
 |---|---|---|
 | `agents/<id>.md` | YAML frontmatter + charter, one file per agent; the file name is the id with `:` as `-` (`lead-perso.md`). `pl-template.md` is the one Project Lead definition (`pl:<project>`); `cos-session.md` is the CoS agent session's charter (cos.md's body is the case step's) | §4.1, §4.2 |
 | `modes/<id>.md` | interaction mode cards with machine-checkable parts | §5.7, D-13 |
-| `models.yaml` | route → primary, fallback, effort, max_tokens, allowed_domains; per-domain provider allowlist | §12 |
+| `models.yaml` | route → primary model, effort (or Gemini thinking), retry model, lane ladder; read by `sbrain/src/runner/models.ts`, serve stops on a bad file (D-285) | §12 |
 
 Not yet here: `routing.yaml` (§7.5), the P2 execution-mode files (`engine/claude/modes/<mode>.json` profiles and `policy/modes.yaml`, §10.2, D-88/D-89; distinct from the interaction modes in `modes/`), notify rules, style and owner cards (they live in the knowledge repo).
 `policy/floors.yaml` and `policy/roles.yaml` (hard floors, the Telegram domain ceiling, Rule-of-Two role profiles) were

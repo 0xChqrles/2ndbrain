@@ -1,0 +1,167 @@
+// The model route table (ARCHITECTURE.md §12.3): system/models.yaml is the one source of truth for which model, effort
+// and lane ladder every route uses (D-285; it closes D-147's "until a loader reads this file"). Pure: parse and
+// validate, no DB. serve reads `<systemDir>/models.yaml` at start and stops on a file that does not load; tests,
+// replay, eval and the dev CLIs read the repo's copy (defaultModels). Nothing here feeds a step's system prompt or
+// input, so a route's model or effort never changes a cassette key (cassette.ts: route, system, input, schema).
+
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { z } from 'zod';
+import { parseFlowYamlSections } from '../core/modes.js';
+import { DEFAULT_SYSTEM_DIR } from './charters.js';
+
+export const PROVIDERS = ['anthropic', 'google', 'openai'] as const;
+export type Provider = (typeof PROVIDERS)[number];
+/** `--effort` of the Claude CLI and Codex's reasoning effort (D-247: medium is the floor for Claude work). */
+export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type Effort = (typeof EFFORTS)[number];
+/** The Gemini thinking level. */
+export const THINKING = ['minimal', 'low', 'medium', 'high'] as const;
+export type Thinking = (typeof THINKING)[number];
+
+/**
+ * Ladder entries name lanes (§12.1, plan L1, L6). `claude-plans` is the Claude plan in use, then the other one (D-247:
+ * one plan until it reaches the reserve; which one is the picker's choice); the others are single lanes.
+ */
+export const LANE_REFS = ['claude-plans', 'claude-api', 'codex', 'gemini-api'] as const;
+export type LaneRef = (typeof LANE_REFS)[number];
+/** The vendor whose models a lane runs (D-243: a Claude token only ever reaches Anthropic, through the claude binary). */
+export const LANE_VENDOR: Readonly<Record<LaneRef, Provider>> = {
+  'claude-plans': 'anthropic', 'claude-api': 'anthropic', codex: 'openai', 'gemini-api': 'google',
+};
+
+export interface ModelRef {
+  provider: Provider;
+  model: string;
+}
+
+export interface LadderStep extends ModelRef {
+  lane: LaneRef;
+  effort?: Effort;
+  thinking?: Thinking;
+  /** false: listed but not used yet (the codex step engine stays off until a lane-quality eval, plan W3). */
+  enabled: boolean;
+}
+
+export interface ModelRoute {
+  name: string;
+  /** null for a rule-only route (`review`: the other vendor than the author's). */
+  primary: ModelRef | null;
+  effort?: Effort;
+  thinking?: Thinking;
+  /** Same-provider model for the one retry after a transient provider error (the Gemini engine). */
+  retry?: string;
+  rule?: 'other_vendor';
+  /** In order, the primary's own lane first (or every candidate of a rule route). */
+  ladder: LadderStep[];
+}
+
+export interface Models {
+  routes: Readonly<Record<string, ModelRoute>>;
+}
+
+const MODEL_ID = /^[a-z0-9][a-z0-9.-]*$/;
+const ModelRefText = z.string().regex(/^(anthropic|google|openai)\/[a-z0-9][a-z0-9.-]*$/, 'expected <provider>/<model id>');
+const LadderEntry = z.union([
+  z.enum(LANE_REFS),
+  z.object({
+    lane: z.enum(LANE_REFS), model: ModelRefText, effort: z.enum(EFFORTS).optional(), thinking: z.enum(THINKING).optional(),
+    enabled: z.boolean().optional(),
+  }).strict(),
+]);
+const RouteSchema = z.object({
+  primary: ModelRefText.optional(),
+  effort: z.enum(EFFORTS).optional(),
+  thinking: z.enum(THINKING).optional(),
+  retry: ModelRefText.optional(),
+  rule: z.literal('other_vendor').optional(),
+  ladder: z.array(LadderEntry).min(1),
+}).strict();
+const FileSchema = z.object({ routes: z.record(z.string().regex(/^[a-z][a-z0-9_]{0,31}$/), RouteSchema) }).strict();
+
+export function parseModelRef(text: string): ModelRef {
+  const i = text.indexOf('/');
+  const provider = text.slice(0, i) as Provider;
+  const model = text.slice(i + 1);
+  if (i < 0 || !PROVIDERS.includes(provider) || !MODEL_ID.test(model)) throw new Error(`bad model reference ${text}`);
+  return { provider, model };
+}
+
+/** Effort for Anthropic and OpenAI models, thinking for Google's: the other one is a mistake in the file. */
+function checkKnobs(where: string, provider: Provider, effort: Effort | undefined, thinking: Thinking | undefined): void {
+  if (provider === 'google') {
+    if (effort !== undefined) throw new Error(`${where}: a Google model takes thinking, not effort`);
+  } else {
+    if (effort === undefined) throw new Error(`${where}: an ${provider} model needs an explicit effort`);
+    if (thinking !== undefined) throw new Error(`${where}: thinking is for Google models; use effort`);
+  }
+}
+
+export function parseModels(text: string): Models {
+  const parsed = FileSchema.safeParse(parseFlowYamlSections(text, 'models.yaml'));
+  if (!parsed.success) {
+    const i = parsed.error.issues[0];
+    throw new Error(`models.yaml: ${i?.path.join('.') ?? ''}: ${i?.message ?? 'invalid'}`);
+  }
+  const routes: Record<string, ModelRoute> = {};
+  for (const [name, r] of Object.entries(parsed.data.routes)) {
+    const where = `models.yaml: route ${name}`;
+    if ((r.primary === undefined) === (r.rule === undefined)) throw new Error(`${where}: give a primary or a rule, not both`);
+    const primary = r.primary === undefined ? null : parseModelRef(r.primary);
+    if (primary) checkKnobs(where, primary.provider, r.effort, r.thinking);
+    else if (r.effort !== undefined || r.thinking !== undefined || r.retry !== undefined) {
+      throw new Error(`${where}: a rule route sets effort per ladder entry`);
+    }
+    const retry = r.retry === undefined ? undefined : parseModelRef(r.retry);
+    if (retry && (retry.provider !== primary?.provider || retry.provider !== 'google')) {
+      throw new Error(`${where}: retry is a same-provider model of a Google primary`);
+    }
+    const ladder = r.ladder.map((e, k): LadderStep => {
+      const at = `${where} ladder[${k}]`;
+      if (typeof e === 'string') {
+        if (!primary) throw new Error(`${at}: a rule route names the model on every entry`);
+        if (LANE_VENDOR[e] !== primary.provider) throw new Error(`${at}: lane ${e} cannot run ${primary.provider}/${primary.model}`);
+        return { lane: e, ...primary, ...(r.effort ? { effort: r.effort } : {}), ...(r.thinking ? { thinking: r.thinking } : {}), enabled: true };
+      }
+      const ref = parseModelRef(e.model);
+      if (LANE_VENDOR[e.lane] !== ref.provider) throw new Error(`${at}: lane ${e.lane} cannot run ${e.model}`);
+      checkKnobs(at, ref.provider, e.effort, e.thinking);
+      return { lane: e.lane, ...ref, ...(e.effort ? { effort: e.effort } : {}), ...(e.thinking ? { thinking: e.thinking } : {}),
+        enabled: e.enabled ?? true };
+    });
+    if (primary && (ladder[0]?.provider !== primary.provider || ladder[0].model !== primary.model)) {
+      throw new Error(`${where}: the ladder starts on the primary's lane`);
+    }
+    routes[name] = { name, primary, ...(r.effort ? { effort: r.effort } : {}), ...(r.thinking ? { thinking: r.thinking } : {}),
+      ...(retry ? { retry: retry.model } : {}), ...(r.rule ? { rule: r.rule } : {}), ladder };
+  }
+  return { routes };
+}
+
+export function modelsPath(systemDir: string = DEFAULT_SYSTEM_DIR): string {
+  return join(systemDir, 'models.yaml');
+}
+
+export function loadModels(systemDir: string = DEFAULT_SYSTEM_DIR): Models {
+  return parseModels(readFileSync(modelsPath(systemDir), 'utf8'));
+}
+
+let defaults: Models | null = null;
+/** The repo's system/models.yaml, read once (tests, replay, eval, the dev CLIs; serve passes its own). */
+export function defaultModels(): Models {
+  defaults ??= loadModels();
+  return defaults;
+}
+
+export function modelRoute(models: Models, name: string): ModelRoute {
+  const r = models.routes[name];
+  if (!r) throw new Error(`models.yaml has no route ${name}`);
+  return r;
+}
+
+/** A route that must run an Anthropic model through the claude binary: its model and explicit effort. */
+export function claudeRoute(models: Models, name: string): { model: string; effort: Effort } {
+  const r = modelRoute(models, name);
+  if (r.primary?.provider !== 'anthropic' || r.effort === undefined) throw new Error(`route ${name} is not an Anthropic route with an effort`);
+  return { model: r.primary.model, effort: r.effort };
+}

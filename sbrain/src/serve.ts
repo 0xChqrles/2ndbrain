@@ -310,7 +310,7 @@ export async function startServe(o: ServeOptions): Promise<Served> {
       knowledgeDir, dataDir: o.dataDir, systemDir, log, halted: () => watcher.halted(), replied });
     const agentRun = createAgentRunPort({ sql, engine: o.leadEngine, mcpUrl, mirrorsDir: o.mirrorsDir, worktreesDir, knowledgeDir,
       dataDir: o.dataDir, systemDir, log });
-    const steps = createStepPorts(o.stepEngine);
+    const steps = createStepPorts(o.stepEngine, { systemDir }); // the step charters from the same system dir as the agents
     const consulter = createLeadConsulter({ sql, gate, now: clock.now, engine: o.leadEngine, mcpUrl, mirrorsDir: o.mirrorsDir,
       worktreesDir, knowledgeDir, dataDir: o.dataDir, systemDir, log, ...(o.onLeadResult ? { onLeadResult: o.onLeadResult } : {}) });
     // The owner's Telegram account reads the chat with the cockpit bot and the cockpit's forum: never triage those, or
@@ -373,7 +373,8 @@ export const main: EntryMain = async (argv) => {
   const { geminiKey } = await import('./llmproxy/main.js');
   const { botTokenFromEnv, ownerIdsFromEnv } = await import('./cockpit/main.js');
   const { telegramBotApi } = await import('./cockpit/telegram.js');
-  const { createRoutedEngine } = await import('./runner/routes.js');
+  const { createRoutedEngine, stepRoutes } = await import('./runner/routes.js');
+  const { loadModels } = await import('./runner/models.js');
   const { createClaudeCliEngine } = await import('./runner/claude-cli.js');
   const { createGeminiEngine } = await import('./runner/gemini.js');
   const { createCassetteEngine } = await import('./runner/cassette.js');
@@ -395,10 +396,19 @@ export const main: EntryMain = async (argv) => {
   const addr = serviceAddresses(env); // the same addresses `sbrain attach` connects to
   const proxyUrl = addr.proxyUrl;
 
+  // The route table of this instance's system dir (D-285): a file that does not load stops serve here.
+  let models: ReturnType<typeof loadModels>;
+  try {
+    models = loadModels(systemDirPath(cfg));
+  } catch (err) {
+    log.error(`models.yaml: ${err instanceof Error ? err.message : String(err)}`);
+    return 78;
+  }
+  const routes = stepRoutes(models);
   const live = createRoutedEngine({
-    anthropic: createClaudeCliEngine({ proxyUrl, oauthToken, command: env['SBRAIN_CLAUDE_BIN'] ?? 'claude' }),
-    google: createGeminiEngine({ proxyUrl }),
-  });
+    anthropic: createClaudeCliEngine({ proxyUrl, oauthToken, command: env['SBRAIN_CLAUDE_BIN'] ?? 'claude', routes }),
+    google: createGeminiEngine({ proxyUrl, routes }),
+  }, routes);
   const cassettes = env['SBRAIN_STEP_CASSETTES'];
   const mode = env['SBRAIN_STEP_CASSETTE_MODE'] ?? 'record';
   if (cassettes && mode !== 'record' && mode !== 'update' && mode !== 'replay') {
@@ -431,7 +441,7 @@ export const main: EntryMain = async (argv) => {
   try {
     served = await startServe({
       sql, env: cfg.env, log, haltSentinel, dataDir: cfg.dataDir, mirrorsDir: cfg.mirrorsDir, knowledgeDir: cfg.knowledgeDir, stepEngine,
-      leadEngine: { kind: 'claude-cli', proxyUrl, oauthToken, claudeBin: env['SBRAIN_CLAUDE_BIN'] ?? 'claude' },
+      leadEngine: { kind: 'claude-cli', proxyUrl, oauthToken, claudeBin: env['SBRAIN_CLAUDE_BIN'] ?? 'claude', models },
       proxy: { ...addr.proxy, googleApiKey: await geminiKey(env), shed },
       mcp: addr.mcp,
       telegram,

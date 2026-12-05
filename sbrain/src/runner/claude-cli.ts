@@ -40,7 +40,8 @@ export interface ClaudeCliOptions {
   extraEnv?: Readonly<Record<string, string>>;
 }
 
-export function claudeArgs(model: string, system: string, schema: Record<string, unknown>, prompt: string): string[] {
+/** `effort`: the route's (D-247: every Opus step at medium, passed explicitly); not part of the cassette key. */
+export function claudeArgs(model: string, system: string, schema: Record<string, unknown>, prompt: string, effort?: string): string[] {
   return [
     '-p', prompt,
     '--tools', '',
@@ -50,6 +51,7 @@ export function claudeArgs(model: string, system: string, schema: Record<string,
     '--strict-mcp-config',
     '--no-session-persistence',
     '--model', model,
+    ...(effort ? ['--effort', effort] : []),
     '--system-prompt', system,
   ];
 }
@@ -191,7 +193,7 @@ export function createClaudeCliEngine(opts: ClaudeCliOptions): StepEngine {
           const home = join(dir, 'home');
           mkdirSync(cwd);
           mkdirSync(home);
-          const outcome = await runChild(command, claudeArgs(target.model, spec.system, schema, prompt), claudeEnv(opts, auth, home), cwd, timeoutMs);
+          const outcome = await runChild(command, claudeArgs(target.model, spec.system, schema, prompt, target.effort), claudeEnv(opts, auth, home), cwd, timeoutMs);
           return parseClaudeResult(outcome, target.model);
         } finally {
           rmSync(dir, { recursive: true, force: true });

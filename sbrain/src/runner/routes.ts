@@ -1,33 +1,58 @@
-// Route → provider and exact model id for the steps (Opus on every Anthropic route, D-237). Mirrors system/models.yaml (which nothing parses yet:
-// there is no YAML parser in the tree); keep the two in step. Exact ids from the 2026-11-30 live check.
+// Route → provider, exact model id and effort for the steps, as system/models.yaml says (D-285: the file is the one
+// source of truth, read by ./models.ts). ROUTES is the repo's copy; serve passes the routes of its own systemDir.
 
 import type { StepAuth, StepEngine, StepResult, StepSpec } from './engine.js';
 import { StepError } from './engine.js';
+import { defaultModels, EFFORTS, parseModelRef, type Effort, type Models, type Provider, type Thinking } from './models.js';
 
-export type Provider = 'anthropic' | 'google';
+export type { Provider } from './models.js';
 
 export interface RouteTarget {
   provider: Provider;
   model: string;
+  /** `--effort` for an Anthropic route (D-247: passed explicitly, medium at least). */
+  effort?: Effort;
+  /** The Gemini thinking level. */
+  thinking?: Thinking;
   /** Same-provider model for the single retry after a transient provider error (Gemini engine only). */
-  fallback?: string;
+  retry?: string;
 }
 
-export const ROUTES: Readonly<Record<string, RouteTarget>> = {
-  qreader: { provider: 'anthropic', model: 'claude-opus-5-5' },
-  cos: { provider: 'anthropic', model: 'claude-opus-5-5' },
-  // Captures at the end of an owner conversation (§5.7): reading a thread for decisions with exact quotes.
-  recap: { provider: 'anthropic', model: 'claude-opus-5-5' },
-  // Free tier (D-118, D-147, D-161). On 2026-11-30 the free tier answered `gemini-3.5-flash` with 503
-  // "high demand" or hung to the 45 s timeout on every live call of the M0 demo, while `-lite` answered in about
-  // 1 s each time, so `-lite` is the primary and `3.5-flash` the one retry.
-  writer: { provider: 'google', model: 'gemini-3.5-flash-lite', fallback: 'gemini-3.5-flash' },
-};
+/** The step targets of a route table: every route with a primary (a rule-only route such as `review` has none). */
+export function stepRoutes(models: Models): Record<string, RouteTarget> {
+  const out: Record<string, RouteTarget> = {};
+  for (const r of Object.values(models.routes)) {
+    if (!r.primary) continue;
+    out[r.name] = { ...r.primary, ...(r.effort ? { effort: r.effort } : {}), ...(r.thinking ? { thinking: r.thinking } : {}),
+      ...(r.retry ? { retry: r.retry } : {}) };
+  }
+  return out;
+}
+
+export const ROUTES: Readonly<Record<string, RouteTarget>> = stepRoutes(defaultModels());
 
 export function routeTarget(route: string, routes: Readonly<Record<string, RouteTarget>> = ROUTES): RouteTarget {
   const t = routes[route];
   if (!t) throw new StepError('engine', `unknown route: ${route}`);
   return t;
+}
+
+/**
+ * A measurement override (`sbrain eval --model qreader=claude-sonnet-5-5`): `<route>=[<provider>/]<model>[@<effort>]`.
+ * The provider stays the route's (the eval runs one engine per provider); the effort stays the route's unless given.
+ * The retry model is dropped: it belongs to the replaced model.
+ */
+export function overrideRoute(routes: Readonly<Record<string, RouteTarget>>, spec: string): Record<string, RouteTarget> {
+  const m = /^([a-z][a-z0-9_]*)=([a-z0-9/.-]+?)(?:@([a-z]+))?$/.exec(spec);
+  if (!m) throw new Error(`--model takes <route>=<model>[@<effort>], got ${spec}`);
+  const [, name = '', modelText = '', effort] = m;
+  const base = routes[name];
+  if (!base) throw new Error(`unknown route ${name}`);
+  const ref = modelText.includes('/') ? parseModelRef(modelText) : parseModelRef(`${base.provider}/${modelText}`);
+  if (ref.provider !== base.provider) throw new Error(`route ${name} runs ${base.provider} models`);
+  if (effort !== undefined && (base.provider === 'google' || !(EFFORTS as readonly string[]).includes(effort))) throw new Error(`bad effort ${effort} for route ${name}`);
+  const { retry: _retry, ...rest } = base;
+  return { ...routes, [name]: { ...rest, model: ref.model, ...(effort ? { effort: effort as Effort } : {}) } };
 }
 
 /** Dispatches each step to the engine for its route's provider (`claude-cli` for Anthropic, `gemini` for Google). */

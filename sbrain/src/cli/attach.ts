@@ -293,7 +293,8 @@ export async function runAttachCommand(argv: readonly string[], log: Logger): Pr
   try {
     const { code } = await runAttach(args, {
       sql, cfg, systemDir: systemDirPath(cfg), mcpUrl: addr.mcpUrl, haltSentinel: haltSentinelPath(env), log,
-      engine: { kind: 'claude-cli', proxyUrl: addr.proxyUrl, oauthToken, claudeBin: env['SBRAIN_CLAUDE_BIN'] ?? 'claude' },
+      engine: { kind: 'claude-cli', proxyUrl: addr.proxyUrl, oauthToken, claudeBin: env['SBRAIN_CLAUDE_BIN'] ?? 'claude',
+        models: (await import('../runner/models.js')).loadModels(systemDirPath(cfg)) },
       out: (l) => process.stdout.write(`${l}\n`), err: (l) => process.stderr.write(`${l}\n`),
     });
     return code;

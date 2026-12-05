@@ -543,7 +543,7 @@ and the reverse) [R:stack-pivot]. Engine-native subagents are governed by the mi
 |---|---|---|---|---|
 | `claude-a` | unmodified `claude` binary, OAuth token | Claude plan A | everything, one plan at a time; Remote Control | `anthropic-ratelimit-unified-*` headers through the proxy (D-122) |
 | `claude-b` | same | Claude plan B | everything, when plan A has no usage left | same |
-| `claude-api` | any harness, Console key | the plans' included API credits | overflow; any non-Claude harness that needs Claude | spend |
+| `claude-api` | unmodified `claude` binary, Console key (D-291, D-292) | the plans' included API credits | overflow on the lead, owner turns and consults | spend |
 | `codex` | `codex app-server daemon` per account ("Sign in with ChatGPT") | ChatGPT plan | cross-vendor review, code, web errands | `account/rateLimits/read` (5 h and weekly `usedPercent`) |
 | `gemini-api` | Gemini API, paid key | Google | the Writer only | spend |
 

@@ -12,7 +12,8 @@
 //   gemini-api
 // Eligible (plans and codex): every live window that limits the step's model has an `allowed` / `allowed_warning`
 // status (or none) and a utilization below the priority's limit: owner 0.95, event 0.95 (D-207, the proxy's own hard
-// stop), mission 0.90 (pre-flight, plan L5: a long mission does not start at 94% and get shed mid-run). A lane never
+// stop), mission 0.90 capped at the event limit (pre-flight, plan L5: a long mission does not start at 94% and get shed
+// mid-run). A lane never
 // observed is eligible at utilization 0. A window whose `resets_at` has passed has reset and is ignored.
 // When no step has an eligible lane: queue until the earliest moment a blocked lane reopens (each blocked lane reopens
 // when all its blocking windows have reset); null when no blocking window says when (plan L10: waiting beats paying).
@@ -73,9 +74,13 @@ export type Pick =
 const HARNESS: Readonly<Record<LaneRef, Harness>> = { 'claude-plans': 'claude', 'claude-api': 'claude', codex: 'codex', 'gemini-api': 'gemini' };
 const OK_STATUS = new Set(['allowed', 'allowed_warning']);
 
-/** The utilization at which a priority stops on a plan or codex account. */
+/**
+ * The utilization at which a priority stops on a plan or codex account. A mission's pre-flight limit never exceeds the
+ * event limit: a running mission is `event` work at the proxy, so a lower `SBRAIN_PLAN_SHED` event value would shed it
+ * at once on a plan the pick let it start on (D-292).
+ */
 export function priorityLimit(priority: PickPriority, policy: ShedPolicy = DEFAULT_SHED): number {
-  if (priority === 'mission') return policy.mission ?? DEFAULT_SHED.mission ?? 0.9;
+  if (priority === 'mission') return Math.min(policy.mission ?? DEFAULT_SHED.mission ?? 0.9, policy.event);
   return priority === 'owner' ? policy.owner : policy.event;
 }
 

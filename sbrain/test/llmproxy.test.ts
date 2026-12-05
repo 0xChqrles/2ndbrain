@@ -3,13 +3,13 @@
 
 import { createServer, request, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { gzipSync } from 'node:zlib';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { validSetting } from '../src/cli/settings.js';
 import { credentialFingerprint } from '../src/core/lanes.js';
 import type { Logger } from '../src/core/log.js';
 import { anthropicUpstream, createMeteringProxy, type LaneAccount, type MeterStore, type Scope, type Settlement } from '../src/llmproxy/proxy.js';
-import { claudeUsdMicros, laneBudgetsProblem, resolveLaneBudgets, spendCapReason, type ApiLane, type LaneSpend } from '../src/llmproxy/prices.js';
+import { claudeUsdMicros, geminiUsdMicros, laneBudgetsProblem, resolveLaneBudgets, spendCapReason, type ApiLane, type LaneSpend } from '../src/llmproxy/prices.js';
 import { pgMeterStore } from '../src/llmproxy/store.js';
 import { googleWeightedTokens, mergeUsage, parsePlanHeaders, readGoogleUsage, readUsage, parseShedPolicy, shedReason, SseUsageParser, weightedTokens, windowApplies, type PlanWindow } from '../src/llmproxy/usage.js';
 import { m0Registry } from '../src/gate/actions.js';
@@ -110,6 +110,18 @@ describe('API lane prices and caps', () => {
       .toEqual({ micros: 500 + 5000 + 250, known: true });
     expect(claudeUsdMicros('claude-opus-9', u({ input_tokens: 1, output_tokens: 1 }))).toEqual({ micros: 48, known: false });
     expect(claudeUsdMicros(null, u({}))).toEqual({ micros: 0, known: false });
+  });
+
+  it('prices a Gemini call from its usageMetadata, unknown models at Carbon\'s rate', () => {
+    const g = (o: Record<string, unknown>) => readGoogleUsage(o);
+    // 3.5 Flash-Lite: $0.30 in, $2.50 out, $0.03 cached [R:models §1.3]; thinking billed as output; cached is part of the prompt
+    expect(geminiUsdMicros('gemini-3.5-flash-lite', g({ promptTokenCount: 1200, cachedContentTokenCount: 1000, candidatesTokenCount: 30,
+      thoughtsTokenCount: 50 }))).toEqual({ micros: Math.ceil(200 * 0.3 + 1000 * 0.03 + 80 * 2.5), known: true });
+    expect(geminiUsdMicros('gemini-4-hydrogen-001', g({ promptTokenCount: 10, candidatesTokenCount: 10 }))).toEqual({ micros: 90, known: true });
+    expect(geminiUsdMicros('gemini-4-carbon', g({ promptTokenCount: 1, candidatesTokenCount: 1 }))).toEqual({ micros: 24, known: true });
+    // 3.5 Flash (not Flash-Lite) is not in the table: Carbon's price, so the cap can only trip early
+    expect(geminiUsdMicros('gemini-3.5-flash', g({ promptTokenCount: 1, candidatesTokenCount: 1 }))).toEqual({ micros: 24, known: false });
+    expect(geminiUsdMicros('gemini-3.5-flash', g({ promptTokenCount: 10, cachedContentTokenCount: 50 }))).toEqual({ micros: 2, known: false }); // cached capped at prompt
   });
 
   it('resolves the owner caps over the defaults and refuses at the cap', () => {
@@ -276,7 +288,14 @@ describe('metering proxy: lanes', () => {
       const chunks: Buffer[] = [];
       req.on('data', (c: Buffer) => chunks.push(c));
       req.on('end', () => {
-        seen.push({ path: req.url ?? '', headers: { ...req.headers }, body: Buffer.concat(chunks).toString() });
+        const text = Buffer.concat(chunks).toString();
+        seen.push({ path: req.url ?? '', headers: { ...req.headers }, body: text });
+        if ((JSON.parse(text) as { stream?: boolean }).stream === false) { // a non-streaming reply (Claude Code's fallback)
+          res.writeHead(200, { 'content-type': 'application/json', 'content-encoding': 'gzip' });
+          res.end(gzipSync(JSON.stringify({ id: 'msg_1', type: 'message', role: 'assistant', model: 'claude-opus-5-5',
+            content: [{ type: 'text', text: 'hi' }], stop_reason: 'end_turn', usage: { input_tokens: 100, output_tokens: 50, cache_read_input_tokens: 1000 } })));
+          return;
+        }
         res.writeHead(200, { 'content-type': 'text/event-stream', 'content-encoding': 'gzip', ...PLAN_HEADERS });
         res.end(gzipSync(SSE));
       });
@@ -329,6 +348,12 @@ describe('metering proxy: lanes', () => {
     expect((await post(port, '/v1/messages', { authorization: 'Bearer sk-ant-oat01-other', 'x-sbrain-session': 'k-owner-claude-b' })).status).toBe(200);
     expect(store.ledger.at(-1)).toMatchObject({ lane: 'claude-b', account: 'b' });
     expect(logged).toEqual([['credential_not_a_lane', { session: 's-owner-claude-b', api_key: false }]]);
+    // ... but its plan headers are another account's: plan B's windows are left as they were (D-292)
+    const planB = [{ window: '7d', status: 'allowed', utilization: 0.5, resetsAt: null, representative: true }];
+    store.lanes.set('claude-b/b', planB);
+    expect((await post(port, '/v1/messages', { authorization: 'Bearer sk-ant-oat01-other', 'x-sbrain-session': 'k-event-claude-b' })).status).toBe(200);
+    expect(store.lanes.get('claude-b/b')).toBe(planB);
+    expect(store.plan).toEqual([]);
     // an unknown bearer is a plan's even when the session names the Console lane: never billed in dollars
     expect((await post(port, '/v1/messages', { authorization: 'Bearer sk-ant-oat01-other', 'x-sbrain-session': 'k-owner-claude-api' })).status).toBe(200);
     expect(store.ledger.at(-1)).toMatchObject({ lane: 'claude-a', account: 'a', usdMicros: null });
@@ -379,6 +404,19 @@ describe('metering proxy: lanes', () => {
     expect((await post(port, '/v1/messages', { authorization: `Bearer ${TA}`, 'x-sbrain-session': 'k-owner-claude-a' })).status).toBe(200);
     expect(seen).toHaveLength(3);
     expect(store.ledger.map((l) => l.usdMicros)).toEqual([36, 36, null]);
+  });
+
+  it('settles a non-streaming JSON reply from its body: tokens, model and dollars', async () => {
+    const r = await post(port, '/v1/messages', { 'x-api-key': KEY, 'x-sbrain-session': 'k-owner-claude-api' },
+      JSON.stringify({ model: 'claude-opus-5-5', stream: false }));
+    expect(r.status).toBe(200);
+    expect(JSON.parse(gunzipSync(r.body).toString()).type).toBe('message'); // relayed untouched, still gzipped
+    // Opus 5.5: 100 in × 4 + 50 out × 20 + 1000 cache reads × 0.20
+    expect(store.ledger).toEqual([expect.objectContaining({ lane: 'claude-api', model: 'claude-opus-5-5', usdMicros: 400 + 1000 + 200,
+      tokens: 100 + 50 + 100, incomplete: false })]);
+    // the same on a plan: weighted tokens, no dollars
+    await post(port, '/v1/messages', { authorization: `Bearer ${TA}`, 'x-sbrain-session': 'k-owner-claude-a' }, JSON.stringify({ model: 'claude-opus-5-5', stream: false }));
+    expect(store.ledger.at(-1)).toMatchObject({ lane: 'claude-a', tokens: 250, usdMicros: null, incomplete: false });
   });
 });
 
@@ -447,7 +485,7 @@ describe('metering proxy: Google route', () => {
     // 200 uncached prompt + 0.1 × 1000 cached + 30 output + 50 thinking
     expect(store.ledger).toEqual([expect.objectContaining({ sessionId: 's-event', provider: 'google', model: 'gemini-3.5-flash', tokens: 380,
       incomplete: false, status: 200, usage: { prompt_tokens: 1200, candidates_tokens: 30, thoughts_tokens: 50, cached_tokens: 1000, total_tokens: 1280 },
-      lane: 'gemini-api', account: 'default', usdMicros: null })]);
+      lane: 'gemini-api', account: 'default', usdMicros: 200 * 4 + 1000 * 0.2 + 80 * 20 })]); // 3.5 Flash is unpriced: Carbon's rate
   });
 
   it('refuses query strings, other models and methods, unknown sessions, halt and spent budgets without calling Google', async () => {

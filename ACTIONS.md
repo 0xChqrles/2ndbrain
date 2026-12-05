@@ -249,8 +249,9 @@ settled in micro-dollars (`ledger.usd_micros`) from the response usage and a pri
 [R:models §1.1]), and the proxy refuses them before the upstream call (402 `sbrain_spend_cap`) once this UTC day's or
 month's spend reaches the owner setting `lane_budgets` (`{"claude-api": {"day": d, "month": m}, "gemini-api": {…}}`,
 dollars; a month without a day gets day = month / 10; defaults: no cap of ours on `claude-api` [ASSUMPTION: the owner
-sets the plans' included credit], $2 a day and $20 a month on `gemini-api` [ASSUMPTION]). Gemini calls are not priced
-yet (the Writer's paid model id comes first, plan W1), so the `gemini-api` cap counts nothing until then.
+sets the plans' included credit], $2 a day and $20 a month on `gemini-api` [ASSUMPTION]). Gemini calls are priced
+the same way from their `usageMetadata` ([R:models §1.3]; a model not in the table at Carbon's rate, a free-tier key at
+list price), and a non-streaming Claude reply is settled from its JSON body (D-292).
 
 ### 9.11 Rule of Two
 

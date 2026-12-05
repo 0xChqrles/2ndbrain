@@ -69,6 +69,23 @@ export class SseUsageParser {
     }
   }
 
+  /**
+   * A non-streaming reply's whole JSON body (a `message` object: Claude Code's fallback after a failed stream): its
+   * model and usage, counted as complete when it carries a usage. Anything else (an error, `count_tokens`) adds nothing.
+   */
+  feedMessage(body: string): void {
+    let m: Record<string, unknown>;
+    try {
+      m = JSON.parse(body) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    if (m === null || typeof m !== 'object' || m['type'] !== 'message' || typeof m['usage'] !== 'object' || m['usage'] === null) return;
+    if (typeof m['model'] === 'string') this.model = m['model'];
+    this.usage = mergeUsage(this.usage, readUsage(m['usage']));
+    this.sawMessageDelta = true;
+  }
+
   #event(data: string): void {
     let ev: Record<string, unknown>;
     try {
@@ -193,7 +210,8 @@ export interface ShedPolicy {
   owner: number;
   /**
    * A mission's pre-flight pick (llmproxy/pool.ts, plan L5): a plan above this does not start a mission, so a long
-   * one does not start at 94% and get shed mid-run. The proxy never reads it: a running mission is `event` work.
+   * one does not start at 94% and get shed mid-run. The proxy never reads it: a running mission is `event` work, so
+   * the picker caps it at `event` (D-292).
    */
   mission?: number;
 }

@@ -11,7 +11,7 @@
 // says which lane's windows admit and shed the call. The credential the call carries (sha256 of its bearer token or
 // `x-api-key`, matched against the configured lanes) says which lane and account actually served it: the ledger row
 // and the plan headers are filed there, and a mismatch with the session's lane is logged (information, not a
-// control). A call on the Console key (`claude-api`) is settled in micro-dollars (prices.ts) and refused at admission
+// control). A credential that is no configured lane is filed by fallback, and its plan headers are dropped (D-292). A call on the Console key (`claude-api`) is settled in micro-dollars (prices.ts) and refused at admission
 // once the owner's `lane_budgets` cap for the day or the month is reached. The upstream is api.anthropic.com: an
 // override that is neither an Anthropic host nor a loopback test mock is logged and ignored (D-243: a Claude credential
 // only ever reaches Anthropic).
@@ -19,7 +19,8 @@
 // Google route (D-118, Writer on Gemini): `POST /google/v1beta/models/<gemini model>:generateContent`, no query
 // string. Same session, halt and budget checks (no plan shedding: the plan windows are Anthropic's). The proxy
 // injects the API key (`x-goog-api-key`); nothing the client sends reaches Google except the body. The response is
-// non-streaming JSON: it is buffered, `usageMetadata` is settled into the ledger (provider `google`), then relayed.
+// non-streaming JSON: it is buffered, `usageMetadata` is settled into the ledger (provider `google`, priced in
+// micro-dollars for the `gemini-api` cap, D-292), then relayed.
 
 import { createServer, request as httpRequest, type IncomingHttpHeaders, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { request as httpsRequest } from 'node:https';
@@ -29,7 +30,7 @@ import { claudeLaneAccount, credentialFingerprint, isClaudeLane, type ClaudeLane
 import type { Logger } from '../core/log.js';
 import { sentinelPresent } from '../halt/sentinel.js';
 import { watchSentinel } from '../halt/watch.js';
-import { claudeUsdMicros, resolveLaneBudgets, spendCapReason, type ApiLane, type LaneSpend } from './prices.js';
+import { claudeUsdMicros, geminiUsdMicros, resolveLaneBudgets, spendCapReason, type ApiLane, type LaneSpend } from './prices.js';
 import {
   googleWeightedTokens, parsePlanHeaders, readGoogleUsage, shedReason, SseUsageParser, weightedTokens, windowFamily,
   type AnthropicUsage, type GoogleUsage, type PlanWindow, type ShedPolicy,
@@ -49,6 +50,15 @@ export interface LaneAccount {
   account: string;
 }
 
+/**
+ * A Claude call's filing, and whether its plan headers may update that lane's `plan_windows`: only when the credential
+ * is the lane's own (a fingerprint hit), or when no lane is configured (tests, the eval scratch proxy). Another
+ * account's headers (an owner settings override) would otherwise overwrite a configured plan's windows (D-292).
+ */
+interface Filing extends LaneAccount {
+  planHeaders: boolean;
+}
+
 export type Settlement = {
   sessionId: string;
   model: string | null;
@@ -58,7 +68,7 @@ export type Settlement = {
   /** The lane and account that served the call (its credential's, D-290). */
   lane: Lane;
   account: string;
-  /** What the call cost in micro-dollars on an API lane; null on the plans. */
+  /** What the call cost in micro-dollars on an API lane (prices.ts); null on the plans. */
   usdMicros: number | null;
 } & ({ provider: 'anthropic'; usage: AnthropicUsage } | { provider: 'google'; usage: GoogleUsage });
 
@@ -227,23 +237,25 @@ export function createMeteringProxy(opts: ProxyOptions): Server {
   /**
    * The lane and account that serve a Claude call: its credential's, by fingerprint; for a credential that is no
    * configured lane, the Console lane when it is an `x-api-key`, else the session's plan lane, else the default plan.
+   * Such a call's ledger row is filed there, but its plan headers are dropped (they are another account's).
    */
-  function attribute(headers: IncomingHttpHeaders, scope: Scope): LaneAccount {
+  function attribute(headers: IncomingHttpHeaders, scope: Scope): Filing {
     const cred = credentialOf(headers);
     const hit = cred ? fingerprints.get(credentialFingerprint(cred.secret)) : undefined;
     if (hit) {
       if (scope.lane !== null && scope.lane !== hit.lane) {
         noteOnce(`mismatch:${scope.sessionId}`, () => log?.warn('lane_mismatch', { session: scope.sessionId, session_lane: scope.lane, credential_lane: hit.lane }));
       }
-      return hit;
+      return { lane: hit.lane, account: hit.account, planHeaders: true };
     }
-    if (fingerprints.size > 0) {
+    const planHeaders = fingerprints.size === 0;
+    if (!planHeaders) {
       noteOnce(`unknown:${scope.sessionId}`, () => log?.warn('credential_not_a_lane', { session: scope.sessionId, api_key: cred?.api ?? false }));
     }
-    if (cred?.api) return { lane: 'claude-api', account: claudeLaneAccount('claude-api') };
+    if (cred?.api) return { lane: 'claude-api', account: claudeLaneAccount('claude-api'), planHeaders };
     // a bearer token is a plan's, never billed in dollars, whatever lane the session names
-    if (isClaudeLane(scope.lane) && scope.lane !== 'claude-api') return { lane: scope.lane, account: claudeLaneAccount(scope.lane) };
-    return defaultLane;
+    if (isClaudeLane(scope.lane) && scope.lane !== 'claude-api') return { lane: scope.lane, account: claudeLaneAccount(scope.lane), planHeaders };
+    return { ...defaultLane, planHeaders };
   }
 
   /**
@@ -251,7 +263,7 @@ export function createMeteringProxy(opts: ProxyOptions): Server {
    * and returns false, or returns the request's model when a model-scoped window needed it (else null).
    */
   async function planShed(res: ServerResponse, scope: Scope, filing: LaneAccount, body: Buffer): Promise<string | null | false> {
-    const at = isClaudeLane(scope.lane) ? { lane: scope.lane, account: claudeLaneAccount(scope.lane) } : filing;
+    const at = isClaudeLane(scope.lane) ? { lane: scope.lane, account: claudeLaneAccount(scope.lane) } : { lane: filing.lane, account: filing.account };
     const windows = await opts.store.planWindows(at);
     const model = windows.some((w) => windowFamily(w.window) !== null) || filing.lane === 'claude-api' ? bodyModel(body) : null;
     const shed = shedReason(scope.priority, windows, opts.shed, model);
@@ -328,7 +340,7 @@ export function createMeteringProxy(opts: ProxyOptions): Server {
     });
     if (result === null) {
       await settleQuietly({ sessionId: scope.sessionId, provider: 'google', model, tokens: 0, usage: readGoogleUsage({}), incomplete: true,
-        status: haltedMidway ? 403 : 502, ...GEMINI, usdMicros: null });
+        status: haltedMidway ? 403 : 502, ...GEMINI, usdMicros: 0 });
       if (res.headersSent || res.destroyed) return;
       return haltedMidway ? apiError(res, 403, 'permission_error', 'halted') : apiError(res, 502, 'api_error', 'upstream unreachable');
     }
@@ -339,9 +351,11 @@ export function createMeteringProxy(opts: ProxyOptions): Server {
       // settled as incomplete below
     }
     const usage = readGoogleUsage(parsed['usageMetadata']);
-    await settleQuietly({ sessionId: scope.sessionId, provider: 'google',
-      model: typeof parsed['modelVersion'] === 'string' ? parsed['modelVersion'] : model, tokens: googleWeightedTokens(usage), usage,
-      incomplete: parsed['usageMetadata'] === undefined && result.status === 200, status: result.status, ...GEMINI, usdMicros: null });
+    const served = typeof parsed['modelVersion'] === 'string' ? parsed['modelVersion'] : model;
+    const cost = geminiUsdMicros(served, usage);
+    if (!cost.known) noteOnce(`price:${served}`, () => log?.warn('model_not_priced', { model: served }));
+    await settleQuietly({ sessionId: scope.sessionId, provider: 'google', model: served, tokens: googleWeightedTokens(usage), usage,
+      incomplete: parsed['usageMetadata'] === undefined && result.status === 200, status: result.status, ...GEMINI, usdMicros: cost.micros });
     if (!res.destroyed) res.writeHead(result.status, { 'content-type': 'application/json', 'content-length': result.body.length }).end(result.body);
   }
 
@@ -353,7 +367,7 @@ export function createMeteringProxy(opts: ProxyOptions): Server {
     }
   }
 
-  function forward(req: IncomingMessage, res: ServerResponse, scope: Scope, body: Buffer, filing: LaneAccount,
+  function forward(req: IncomingMessage, res: ServerResponse, scope: Scope, body: Buffer, filing: Filing,
     requestModel: string | null): Promise<void> {
     const headers: Record<string, string | string[]> = {};
     for (const [k, v] of Object.entries(req.headers)) if (v !== undefined && !DROP_REQ.has(k)) headers[k] = v;
@@ -364,12 +378,16 @@ export function createMeteringProxy(opts: ProxyOptions): Server {
 
     return new Promise<void>((resolve) => {
       const parser = new SseUsageParser();
+      /** A non-streaming reply (`application/json`): its decoded body, read once it has ended (bounded). */
+      let json: string[] | null = null;
+      let jsonBytes = 0;
       let settling: Promise<void> | null = null;
       let status = 0;
       // Settles exactly once. The client's response ends only after the ledger row is written, so the session's
       // next request always sees its up-to-date spend (no overdraw beyond the request in flight).
       const settle = (incomplete: boolean): Promise<void> => {
         settling ??= (async () => {
+          if (json !== null && !incomplete) parser.feedMessage(json.join(''));
           const usage = parser.usage;
           let usdMicros: number | null = null;
           if (filing.lane === 'claude-api') {
@@ -394,7 +412,9 @@ export function createMeteringProxy(opts: ProxyOptions): Server {
         method: 'POST', path: basePath + (req.url ?? ''), headers }, (ur) => {
         status = ur.statusCode ?? 502;
         const plan = parsePlanHeaders(ur.headers as IncomingHttpHeaders);
-        if (plan.length > 0) opts.store.observePlan(filing, plan).catch(() => log?.error('plan_observe_failed', {}));
+        if (plan.length > 0 && filing.planHeaders) {
+          opts.store.observePlan({ lane: filing.lane, account: filing.account }, plan).catch(() => log?.error('plan_observe_failed', {}));
+        }
         const outHeaders: Record<string, string | string[]> = {};
         for (const [k, v] of Object.entries(ur.headers)) if (v !== undefined && !DROP_RES.has(k)) outHeaders[k] = v;
         res.writeHead(status, outHeaders);
@@ -402,7 +422,14 @@ export function createMeteringProxy(opts: ProxyOptions): Server {
 
         const copy = decoder(typeof ur.headers['content-encoding'] === 'string' ? ur.headers['content-encoding'] : undefined);
         copy.setEncoding('utf8');
-        copy.on('data', (t: string) => parser.feed(t));
+        const ctype = typeof ur.headers['content-type'] === 'string' ? ur.headers['content-type'] : '';
+        if (/^application\/json\b/i.test(ctype)) json = [];
+        copy.on('data', (t: string) => {
+          if (json === null) return parser.feed(t);
+          jsonBytes += t.length;
+          if (jsonBytes <= maxBody) json.push(t);
+          else json.length = 0; // too large to read: settled with what it says (nothing), flagged incomplete
+        });
         copy.on('error', () => void settle(true).then(() => res.end())); // unreadable encoding: settle flagged
         copy.on('end', () => void settle(false).then(() => res.end()));
         ur.on('data', (c: Buffer) => {

@@ -44,6 +44,12 @@ describe('pickLane: the rules', () => {
     }
     expect(priorityLimit('mission', { event: 0.95, owner: 0.95, mission: 0.8 })).toBe(0.8);
     expect(priorityLimit('mission', { event: 0.95, owner: 0.95 })).toBe(0.9);
+    // never above the event limit: a running mission is event work at the proxy (D-292)
+    const event80 = { event: 0.8, owner: 0.95, mission: 0.9 };
+    expect(priorityLimit('mission', event80)).toBe(0.8);
+    expect(priorityLimit('mission', { event: 0.8, owner: 0.95 })).toBe(0.8);
+    expect(laneOf(pick('mission', 'mission', [A(0.85), B(0.1)], { policy: event80 }))).toBe('claude-b/b');
+    expect(laneOf(pick('mission', 'mission', [A(0.79), B(0.1)], { policy: event80 }))).toBe('claude-a/a');
   });
 
   it('the plan in use is the eligible plan with the highest utilization; ties go to plan A; a never-observed plan is at 0', () => {
@@ -153,23 +159,31 @@ const lanesArb = fc.record({
   gemini: c.gemini ? { account: 'default' } : null,
 }));
 
+/** `SBRAIN_PLAN_SHED` overrides: any mission value, event at most owner (otherwise owner work would stop first). */
+const policyArb = fc.option(fc.record({
+  owner: fc.constantFrom(0.8, 0.9, 0.95, 1),
+  event: fc.constantFrom(0.5, 0.8, 0.9, 0.95, 1),
+  mission: fc.option(fc.constantFrom(0.7, 0.85, 0.9, 0.99), { nil: undefined }),
+}).map(({ owner, event, mission }) => ({ owner, event: Math.min(event, owner), ...(mission === undefined ? {} : { mission }) })), { nil: undefined });
+
 const inputArb = fc.record({
   route: fc.constantFrom(...ROUTES),
+  policy: policyArb,
   enableAll: fc.boolean(),
   priority: fc.constantFrom<PickPriority>('owner', 'event', 'mission'),
   windows: windowsArb,
   lanes: lanesArb,
   harness: fc.option(fc.constantFrom<Harness>('claude', 'codex', 'gemini'), { nil: undefined }),
   apiSpentUsd: fc.constantFrom(0, 5, 50),
-}).map(({ route, enableAll, apiSpentUsd, harness, ...r }): PickInput => ({
-  ...r, ...(harness ? { harness } : {}), ladder: enableAll ? enabled(ladder(route)) : ladder(route), now: NOW,
+}).map(({ route, enableAll, apiSpentUsd, harness, policy, ...r }): PickInput => ({
+  ...r, ...(harness ? { harness } : {}), ...(policy ? { policy } : {}), ladder: enableAll ? enabled(ladder(route)) : ladder(route), now: NOW,
   budgets: resolveLaneBudgets({ 'claude-api': { day: 10 } }),
   spend: { 'claude-api': { dayMicros: apiSpentUsd * 1e6, monthMicros: apiSpentUsd * 1e6 } },
 }));
 
 /** The test's own reading of "eligible": every live window that limits the model is allowed and under the limit. */
 function eligible(i: PickInput, lane: Lane, account: string, model: string): boolean {
-  const limit = priorityLimit(i.priority);
+  const limit = priorityLimit(i.priority, i.policy);
   return i.windows.filter((x) => x.lane === lane && x.account === account && (x.resetsAt === null || x.resetsAt > i.now)
     && windowApplies(x.window, model))
     .every((x) => (x.status === null || x.status === 'allowed' || x.status === 'allowed_warning') && (x.utilization === null || x.utilization < limit));

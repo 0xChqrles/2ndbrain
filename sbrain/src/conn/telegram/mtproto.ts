@@ -213,18 +213,23 @@ export function mtcuteTelegramApi(client: TelegramClient, opts: { release?: () =
             up = true;
           } else if (s === 'connecting' || s === 'offline') up = false;
         },
+        // `peers` carries the message's entities. Short forms (updateShortMessage, updateShortChatMessage) come with
+        // an empty index, which mtcute's updates manager fills from its peer storage (every call result's users and chats)
+        // before dispatching, or, for a peer it has not cached, it fetches the difference instead, whose message
+        // carries its entities. So the sender's `bot` flag and the chat's title arrive with the message.
         raw: ({ update, peers }: RawUpdateInfo) => {
           const msg = messageOf(update);
-          if (msg !== null) {
-            const items = toItems([msg], remember(entitiesOf(peers.users.values(), peers.chats.values())));
-            if (items.length > 0) h.items(items);
-            return;
-          }
-          if (update._ === 'updateChannelTooLong') h.gap();
+          if (msg === null) return;
+          const items = toItems([msg], remember(entitiesOf(peers.users.values(), peers.chats.values())));
+          if (items.length > 0) h.items(items);
         },
-        // A gap Telegram reports: mtcute fetches the difference itself, and the sweeps cover what it does not.
+        // A gap Telegram reports, seen on the server's update containers: mtcute consumes both signals there and never
+        // dispatches them on onRawUpdate. It fetches the difference itself, but for a channel only when it holds a
+        // base pts and the channel's peer (not after a start on the in-memory storage), so the sweeps cover the rest.
         server: (u: tl.TypeUpdates) => {
-          if (u._ === 'updatesTooLong') h.gap();
+          if (u._ === 'updatesTooLong'
+            || ((u._ === 'updates' || u._ === 'updatesCombined') && u.updates.some((x) => x._ === 'updateChannelTooLong'))
+            || (u._ === 'updateShort' && u.update._ === 'updateChannelTooLong')) h.gap();
         },
       };
       client.onConnectionState.add(handlers.state);

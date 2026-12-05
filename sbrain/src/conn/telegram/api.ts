@@ -29,7 +29,7 @@ export interface TgDialog {
 export interface TelegramLiveHandlers {
   /** Messages that arrived with their content (new or edited). */
   items(items: TgItem[]): void;
-  /** Telegram sent an update without the message (a short form) or reported a gap: sweep. */
+  /** Telegram reported a gap (updatesTooLong, updateChannelTooLong): sweep. */
   gap(): void;
   /** The client reconnected: sweep what was missed while disconnected. */
   connected(): void;

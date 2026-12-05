@@ -1,5 +1,6 @@
-// The Telegram account connector on mtcute (D-269): read parity with the gramjs connector it replaced (the stored
-// RawTelegram v1 payload and so normalize, the fixtures and the replay are unchanged), the GramJS session converted
+// The Telegram account connector on mtcute (D-269, D-270): read parity with the gramjs connector it replaced (the
+// stored RawTelegram v1 payload, int53 fields aside, and so normalize, the fixtures and the replay are unchanged), the
+// GramJS session converted
 // locally, one shared client per process, the login. Real mtcute objects and a real client on an in-memory storage;
 // nothing opens a socket and Telegram is never called.
 
@@ -28,10 +29,18 @@ const OWNER = '5000000001';
 const HASH = '0123456789abcdef0123456789abcdef';
 
 /**
- * A stored v1 message JSON back into the object mtcute would hand the connector: TL names in mtcute's case, peer ids
- * as numbers (int53), 64-bit ids and hashes as Long.
+ * TL `long` fields mtcute reads as int53 JS numbers (its d.ts types them `number`) outside Peer objects, which GramJS
+ * stored as decimal strings: a document's `size`, the user ids of a service action (`users`). The fixtures hold them as
+ * strings; mtcute delivers numbers and `tlToJson` keeps them numbers (D-270).
  */
-function toMtcute(v: unknown, peer = false): unknown {
+const INT53_FIELDS = ['size', 'users'];
+const digits = (x: unknown): x is string => typeof x === 'string' && /^-?\d+$/.test(x);
+
+/**
+ * A stored v1 message JSON back into the object mtcute would hand the connector, with mtcute's real types: TL names in
+ * mtcute's case, peer ids and the other int53 fields as numbers, 64-bit ids and hashes as Long.
+ */
+function toMtcute(v: unknown): unknown {
   if (Array.isArray(v)) return v.map((x) => toMtcute(x));
   if (v === null || typeof v !== 'object') return v;
   const o = v as Record<string, unknown>;
@@ -42,10 +51,23 @@ function toMtcute(v: unknown, peer = false): unknown {
       const dot = x.lastIndexOf('.') + 1;
       out[k] = x.slice(0, dot) + x.charAt(dot).toLowerCase() + x.slice(dot + 1);
     } else if (isPeer && typeof x === 'string') out[k] = Number(x);
-    else if (typeof x === 'string' && /^-?\d+$/.test(x) && ['id', 'accessHash', 'size'].includes(k)) out[k] = Long.fromString(x);
-    else out[k] = toMtcute(x, peer);
+    else if (digits(x) && ['id', 'accessHash'].includes(k)) out[k] = Long.fromString(x);
+    else out[k] = toMtcute(x);
   }
-  return out;
+  return int53AsNumbers(out);
+}
+
+/** The fixture as an mtcute-era row stores it: identical but for the int53 fields, numbers rather than strings. */
+function int53AsNumbers<T>(v: T): T {
+  if (Array.isArray(v)) return v.map((x) => int53AsNumbers(x)) as T;
+  if (v === null || typeof v !== 'object' || Long.isLong(v)) return v;
+  const out: Record<string, unknown> = {};
+  for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
+    out[k] = !INT53_FIELDS.includes(k) ? int53AsNumbers(x)
+      : digits(x) ? Number(x)
+        : Array.isArray(x) ? x.map((y) => (digits(y) ? Number(y) : y)) : x;
+  }
+  return out as T;
 }
 
 const rawOf = (chat: TgChat, message: unknown, via: RawTelegram['via'] = 'difference'): RawTelegram =>
@@ -98,9 +120,20 @@ describe('tlToJson on mtcute TL objects: the stored shape does not change (RawTe
     expect(className('Message')).toBe('Message'); // already stored: unchanged
   });
 
-  it.each(FIXTURES)('%s: the object mtcute would deliver serializes back to the stored fixture, byte for byte', (name) => {
+  it.each(FIXTURES)('%s: the object mtcute would deliver serializes back to the stored fixture (int53 fields as numbers), and normalizes the same', (name) => {
     const f = fixture(name);
-    expect(tlToJson(toMtcute(f.message))).toEqual(f.message);
+    const stored = tlToJson(toMtcute(f.message)) as Record<string, unknown>;
+    expect(stored).toEqual(int53AsNumbers(f.message));
+    expect(normalizeTelegram(rawOf(f.chat, stored))).toEqual(normalizeTelegram(rawOf(f.chat, f.message)));
+    expect(mediaInfo(stored as never)).toEqual(mediaInfo(f.message as never));
+  });
+
+  it('the int53 drift is exactly the fields mtcute types as numbers (a fixture gaining another string int must say so)', () => {
+    const stored = (name: string) => JSON.stringify(tlToJson(toMtcute(fixture(name).message)));
+    expect(stored('supergroup-forwarded-doc')).toContain('"size":2048');
+    expect(stored('service-join')).toContain('"users":[5000000004]');
+    const changed = FIXTURES.filter((n) => JSON.stringify(int53AsNumbers(fixture(n).message)) !== JSON.stringify(fixture(n).message));
+    expect(changed).toEqual(['service-join', 'supergroup-forwarded-doc']);
   });
 
   it('a real mtcute message: Long and peer ids to strings, bytes dropped, int53 sizes kept as numbers', () => {
@@ -175,7 +208,7 @@ describe('the TelegramApi over mtcute (read parity)', () => {
     for (const [i, it] of r.items.entries()) {
       const f = fx[i]!;
       expect(it.chat).toEqual(f.chat);
-      expect(it.message).toEqual(f.message);
+      expect(it.message).toEqual(int53AsNumbers(f.message));
       expect(normalizeTelegram(rawOf(it.chat, it.message))).toEqual(normalizeTelegram(rawOf(f.chat, f.message)));
     }
   });
@@ -232,7 +265,7 @@ describe('the TelegramApi over mtcute (read parity)', () => {
     expect(items).toHaveLength(1);
     const it0 = items[0]!;
     expect(it0.chat).toEqual(f.chat);
-    expect(it0.message).toEqual(f.message);
+    expect(it0.message).toEqual(int53AsNumbers(f.message));
     expect(it0.attachments).toHaveLength(1);
     expect(it0.attachments[0]).toMatchObject({ fileKey: 'doc:6100000000000000001', name: 'audit-report.md', mime: 'text/markdown',
       size: 2048, link: 'https://t.me/c/1700000001/4242' });
@@ -267,10 +300,21 @@ describe('the TelegramApi over mtcute (read parity)', () => {
     fake.onConnectionState.emit('offline');
     fake.onConnectionState.emit('connected');
     expect(reconnects).toBe(2);
+    // Gaps arrive on the server's containers (mtcute never dispatches them on onRawUpdate).
+    const channelTooLong = { _: 'updateChannelTooLong', channelId: 1700000001, pts: 9 };
+    const container = (_: string, updates: unknown[]) => ({ _, updates, users: [], chats: [], date: 0, seq: 0, seqStart: 0 });
     fake.onServerUpdate.emit({ _: 'updatesTooLong' });
-    fake.onServerUpdate.emit({ _: 'updateShort' });
-    fake.onRawUpdate.emit({ update: { _: 'updateChannelTooLong', channelId: 1 }, peers: new PeersIndex() });
-    expect(gaps).toBe(2);
+    expect(gaps).toBe(1);
+    fake.onServerUpdate.emit(container('updates', [{ _: 'updateUserTyping', userId: 1 }, channelTooLong]) as never);
+    fake.onServerUpdate.emit(container('updatesCombined', [channelTooLong]) as never);
+    fake.onServerUpdate.emit({ _: 'updateShort', update: channelTooLong, date: 0 } as never);
+    expect(gaps).toBe(4);
+    // No gap: a short form (mtcute expands it to a full message), a container without one, anything on onRawUpdate.
+    fake.onServerUpdate.emit({ _: 'updateShortMessage' });
+    fake.onServerUpdate.emit({ _: 'updateShort', update: { _: 'updateUserTyping', userId: 1 }, date: 0 } as never);
+    fake.onServerUpdate.emit(container('updates', [{ _: 'updateUserTyping', userId: 1 }]) as never);
+    fake.onRawUpdate.emit({ update: channelTooLong, peers: new PeersIndex() });
+    expect(gaps).toBe(4);
   });
 
   it("live: messages with the update's peers; a bot's message flagged from its User entity (D-265)", () => {

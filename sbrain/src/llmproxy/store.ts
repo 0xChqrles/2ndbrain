@@ -8,9 +8,10 @@ import type { MeterStore, Scope, Settlement } from './proxy.js';
 import type { PlanWindow } from './usage.js';
 
 /**
- * The lane and account the proxy files Claude calls and plan headers under, until the lane configuration lands (plan
- * commit 3): there is one plan, plan A (D-287). Gemini calls are filed under the `gemini-api` lane, whose one key is
- * account `default`.
+ * The lane and account the proxy files Claude calls and plan headers under when its caller names none (tests, the
+ * eval suite's scratch proxy): plan A (D-287). serve and the standalone proxy pass the instance's default plan lane
+ * (`claudeLane`), the one every unnamed spawn runs on, until plan commit 4 files each call by its credential's
+ * fingerprint (D-289). Gemini calls are filed under the `gemini-api` lane, whose one key is account `default`.
  */
 export const DEFAULT_CLAUDE_LANE = { lane: 'claude-a', account: 'a' } as const;
 const GEMINI_LANE = { lane: 'gemini-api', account: 'default' } as const;
@@ -27,8 +28,9 @@ export function planLaneLabel(lane: string, account: string): string {
  * `now` is the clock sessions were minted on (serve's shared clock: the wall clock plus the dev sim offset), so a
  * session's expiry is judged the way the gate set it; plan windows reset on the provider's real time.
  */
-export function pgMeterStore(sql: Sql, opts: { haltSentinel?: string; now?: () => Date } = {}): MeterStore {
+export function pgMeterStore(sql: Sql, opts: { haltSentinel?: string; now?: () => Date; claudeLane?: { lane: string; account: string } } = {}): MeterStore {
   const now = (): Date => opts.now?.() ?? new Date();
+  const claude = opts.claudeLane ?? DEFAULT_CLAUDE_LANE;
   return {
     async resolve(key) {
       if (!/^[A-Za-z0-9_-]{43}$/.test(key)) return null;
@@ -54,12 +56,12 @@ export function pgMeterStore(sql: Sql, opts: { haltSentinel?: string; now?: () =
     async planWindows() {
       const rows = await sql<{ window_name: string; status: string | null; utilization: number | null; resets_at: Date | null; representative: boolean }[]>`
         SELECT window_name, status, utilization, resets_at, representative FROM plan_windows
-        WHERE lane = ${DEFAULT_CLAUDE_LANE.lane} AND account = ${DEFAULT_CLAUDE_LANE.account}
+        WHERE lane = ${claude.lane} AND account = ${claude.account}
           AND (resets_at IS NULL OR resets_at > ${new Date()})`;
       return rows.map((r) => ({ window: r.window_name, status: r.status, utilization: r.utilization, resetsAt: r.resets_at, representative: r.representative }));
     },
     async settle(s: Settlement) {
-      const { lane, account } = s.provider === 'google' ? GEMINI_LANE : DEFAULT_CLAUDE_LANE;
+      const { lane, account } = s.provider === 'google' ? GEMINI_LANE : claude;
       await sql`
         INSERT INTO ledger (session_id, provider, model, kind, tokens, usage, incomplete, status, lane, account)
         VALUES (${s.sessionId}, ${s.provider}, ${s.model}, 'settle', ${s.tokens}, ${sql.json({ ...s.usage })}, ${s.incomplete}, ${s.status},
@@ -69,7 +71,7 @@ export function pgMeterStore(sql: Sql, opts: { haltSentinel?: string; now?: () =
       for (const w of windows) {
         await sql`
           INSERT INTO plan_windows (lane, account, provider, window_name, status, utilization, resets_at, representative, observed_at)
-          VALUES (${DEFAULT_CLAUDE_LANE.lane}, ${DEFAULT_CLAUDE_LANE.account}, 'anthropic', ${w.window}, ${w.status}, ${w.utilization},
+          VALUES (${claude.lane}, ${claude.account}, 'anthropic', ${w.window}, ${w.status}, ${w.utilization},
                   ${w.resetsAt}, ${w.representative}, ${now()})
           ON CONFLICT (lane, account, window_name) DO UPDATE SET status = EXCLUDED.status, utilization = EXCLUDED.utilization,
             resets_at = EXCLUDED.resets_at, representative = EXCLUDED.representative, observed_at = EXCLUDED.observed_at

@@ -34,7 +34,7 @@ function flag(argv: readonly string[], name: string): string | undefined {
 
 export async function liveEngine(env: NodeJS.ProcessEnv = process.env): Promise<StepEngine> {
   const proxyUrl = env['SBRAIN_LLMPROXY_URL'] ?? 'http://127.0.0.1:8790';
-  const credentials = claudeCredentials(await loadLanes(loadInstanceConfig(env), env));
+  const credentials = claudeCredentials(await loadLanes(loadInstanceConfig(env), env), { plansOnly: true }); // steps: plans only (L6)
   return createRoutedEngine({
     anthropic: createClaudeCliEngine({ proxyUrl, command: env['SBRAIN_CLAUDE_BIN'] ?? 'claude', credentials }),
     google: createGeminiEngine({ proxyUrl }),

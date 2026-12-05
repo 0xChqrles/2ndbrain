@@ -80,12 +80,20 @@ export function credentialFingerprint(secret: string): string {
   return createHash('sha256').update(secret, 'utf8').digest('hex');
 }
 
+/**
+ * A credential's value, null when it is not configured: no such file in the credentials directory, or (without one)
+ * no dev variable. Any other read error (a file serve cannot read after a forgotten chgrp/chmod, a directory) is
+ * thrown: counting it as absent would start serve on whatever other lane is left.
+ */
 async function secret(name: string, cfg: InstanceConfig, env: NodeJS.ProcessEnv, devAlias?: string): Promise<string | null> {
   try {
     const v = await readCredential(name, cfg, env);
     if (v !== '') return v;
-  } catch {
-    // not configured
+  } catch (e) {
+    // without a credentials directory, readCredential throws "not available" when the dev variable is unset
+    if (env['CREDENTIALS_DIRECTORY'] && (e as NodeJS.ErrnoException).code !== 'ENOENT') {
+      throw new Error(`credential ${name} cannot be read: ${(e as NodeJS.ErrnoException).code ?? (e instanceof Error ? e.message : String(e))}`);
+    }
   }
   const dev = devAlias ? env[devAlias]?.trim() : undefined;
   return cfg.env === 'dev' && dev ? dev : null;
@@ -103,7 +111,8 @@ export function codexAccounts(dataDir: string): CodexLaneConfig[] {
   return names.filter((n) => CODEX_ACCOUNT_RE.test(n)).sort().map((account) => ({ lane: 'codex', account, home: join(root, account) }));
 }
 
-/** Reads this instance's lanes. A lane whose credential is missing or empty is not configured. */
+/** Reads this instance's lanes. A lane whose credential is missing or empty is not configured; one that exists but
+ *  cannot be read throws. */
 export async function loadLanes(cfg: InstanceConfig, env: NodeJS.ProcessEnv = process.env): Promise<Lanes> {
   const claude: ClaudeLaneConfig[] = [];
   for (const s of CLAUDE_SPECS) {
@@ -132,12 +141,23 @@ export function planACredentials(token: string): ClaudeCredentials {
   return { 'claude-a': { kind: 'oauth', token } };
 }
 
-/** The first configured Claude lane in config order (a, b, api): the lane used until a pick names one. */
+/**
+ * The lane a spawn runs on when no pick names one: the first configured subscription plan (a, then b). Never
+ * `claude-api`: the API lane is reached only when a pick names it (lead, owner turns, consults; plan L6, L7), because
+ * waiting beats paying (ARCHITECTURE §12.2, D-289).
+ */
 export function defaultClaudeLane(creds: ClaudeCredentials): ClaudeLane | null {
-  return CLAUDE_LANES.find((l) => creds[l] !== undefined) ?? null;
+  return CLAUDE_PLAN_LANES.find((l) => creds[l] !== undefined) ?? null;
 }
 
-/** The credential a spawn runs on: the named lane's, else the default lane's; null when none is configured. */
+/** The default lane's config (lane and account), what the proxy files Claude calls under until commit 4's attribution. */
+export function defaultPlanLane(lanes: Lanes): { lane: ClaudeLane; account: string } | null {
+  const l = defaultClaudeLane(claudeCredentials(lanes));
+  const c = lanes.claude.find((x) => x.lane === l);
+  return c ? { lane: c.lane, account: c.account } : null;
+}
+
+/** The credential a spawn runs on: the named lane's, else the default (plan) lane's; null when none is configured. */
 export function resolveClaudeAuth(creds: ClaudeCredentials, lane?: ClaudeLane): { lane: ClaudeLane; auth: ClaudeAuth } | null {
   const l = lane ?? defaultClaudeLane(creds);
   if (l === null) return null;
@@ -173,9 +193,9 @@ export function laneSummary(lanes: Lanes): { claude: string; gemini: boolean; co
   return { claude: lanes.claude.map((l) => l.lane).join(','), gemini: lanes.gemini !== null, codex: lanes.codex.map((c) => c.account).join(',') };
 }
 
-/** The operator's hint when a command needs a Claude lane and none is configured. */
-export const NO_CLAUDE_LANE = 'no Claude lane configured (credential claude-oauth-token, claude-oauth-token-b or anthropic-api-key; '
-  + 'in dev SBRAIN_CRED_<NAME> or CLAUDE_CODE_OAUTH_TOKEN)';
-/** The same for the commands that run on the plans only (attach, chat). */
+/**
+ * The operator's hint when a command needs a Claude plan and neither is configured: serve, the live CLIs, attach and
+ * chat. A Console key alone is not enough (the default lane is a plan, D-289).
+ */
 export const NO_CLAUDE_PLAN = 'no Claude subscription token (credential claude-oauth-token or claude-oauth-token-b; '
   + 'in dev CLAUDE_CODE_OAUTH_TOKEN or SBRAIN_CRED_CLAUDE_OAUTH_TOKEN_B)';

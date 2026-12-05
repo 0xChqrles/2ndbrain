@@ -1,7 +1,7 @@
 // The step runner behind orch's ports (src/orch/ports.ts): `QReader`, `CosStep` and `WriterStep` on any
 // StepEngine, so `sbrain serve` plugs them in directly:
 //
-//   const engine = createRoutedEngine({ anthropic: createClaudeCliEngine({ proxyUrl, oauthToken }),
+//   const engine = createRoutedEngine({ anthropic: createClaudeCliEngine({ proxyUrl, credentials }),
 //                                       google: createGeminiEngine({ proxyUrl }) });
 //   orch.start({ ..., steps: createStepPorts(engine) });
 //

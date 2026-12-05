@@ -73,7 +73,7 @@ export function claudeEnv(opts: ClaudeCliOptions, auth: StepAuth, home: string):
     ...opts.extraEnv,
   };
   for (const k of CLAUDE_AUTH_ENV) delete env[k];
-  // The step's lane (auth.lane, the pick's), else the first configured; a named lane that is not configured is an error.
+  // The step's lane (auth.lane, the pick's), else the first configured plan (D-289); a named lane that is not configured is an error.
   const lane = resolveClaudeAuth(opts.credentials ?? {}, auth.lane);
   if (auth.lane !== undefined && lane === null) throw new StepError('engine', `lane ${auth.lane} is not configured`);
   if (lane !== null) {

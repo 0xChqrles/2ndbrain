@@ -93,13 +93,15 @@ export async function runEval(argv: readonly string[], io: EvalIo): Promise<numb
       const { loadDevSecrets } = await import('./dev.js');
       loadDevSecrets(env);
     }
-    const { claudeCredentials, loadLanes, NO_CLAUDE_LANE } = await import('../core/lanes.js');
+    const { claudeCredentials, loadLanes, NO_CLAUDE_PLAN } = await import('../core/lanes.js');
     const lanes = await loadLanes(cfg, env);
-    if (lanes.claude.length === 0) {
-      io.err(`--llm live/record/update needs a Claude lane: ${NO_CLAUDE_LANE}`);
+    // the step routes run on the plans only (plan L6, D-289): a Console key alone is not enough
+    const credentials = claudeCredentials(lanes, { plansOnly: true });
+    if (Object.keys(credentials).length === 0) {
+      io.err(`--llm live/record/update needs a Claude plan: ${NO_CLAUDE_PLAN}`);
       return 78;
     }
-    live = { credentials: claudeCredentials(lanes), ...(env['SBRAIN_CLAUDE_BIN'] ? { claudeBin: env['SBRAIN_CLAUDE_BIN'] } : {}) };
+    live = { credentials, ...(env['SBRAIN_CLAUDE_BIN'] ? { claudeBin: env['SBRAIN_CLAUDE_BIN'] } : {}) };
   }
 
   const instanceUrl = store ? await readCredential('db-url', cfg, env) : null;

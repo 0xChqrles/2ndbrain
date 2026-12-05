@@ -22,7 +22,7 @@ export interface StepSpec<O> {
 export interface StepAuth {
   /** The gate session token; the proxy attributes and meters the call by it (`x-sbrain-session`, D-122). */
   sessionToken: string;
-  /** The Claude lane to run on (the pick's, plan L4); absent: the first configured (core/lanes.ts). */
+  /** The Claude lane to run on (the pick's, plan L4); absent: the first configured plan (core/lanes.ts, D-289). */
   lane?: ClaudeLane;
 }
 

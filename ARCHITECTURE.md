@@ -551,12 +551,14 @@ and the reverse) [R:stack-pivot]. Engine-native subagents are governed by the mi
 > and every CLI that runs a model. Credentials (files in `/etc/sbrain/creds`; dev: `SBRAIN_CRED_<NAME>`):
 > `claude-oauth-token` → `claude-a` (account `a`), `claude-oauth-token-b` → `claude-b` (`b`), `anthropic-api-key` →
 > `claude-api` (`default`), `gemini-api-key` → `gemini-api` (`default`); a codex account is an existing
-> `<dataDir>/codex/<account>` directory (its `CODEX_HOME`). A lane whose credential is absent is not configured; with
-> only plan A, nothing changes. Both Claude spawners (the `claude -p` step engine and the agent sessions) drop every
+> `<dataDir>/codex/<account>` directory (its `CODEX_HOME`). A lane whose credential is absent is not configured (one
+> that exists but cannot be read stops the load); with only plan A, nothing changes. Both Claude spawners (the `claude -p` step engine and the agent sessions) drop every
 > inherited Anthropic credential and set the lane's one: `CLAUDE_CODE_OAUTH_TOKEN` on a plan, `ANTHROPIC_API_KEY` on
 > `claude-api`, never both, always with `ANTHROPIC_BASE_URL` = the metering proxy. `claude-api` runs the same
-> unmodified `claude` binary. Until the picker, a call runs on the first configured lane (a, b, api); `attach` and
-> `chat` on the plans only.
+> unmodified `claude` binary. Until the picker, a call runs on the first configured plan (a, then b), never on
+> `claude-api`, which only a pick may name (lead, owner turns, consults): serve, the live CLIs, `attach` and `chat` need
+> a plan, and the step engine never gets the Console key (D-289). Until the proxy's attribution (commit 4), it files
+> Claude calls and plan headers under that default plan lane.
 
 Antigravity is not integrated (Q19, D-247): Google's terms forbid third-party use of its consumer login and
 suspensions have hit the official CLI too [R:stack-pivot]; the owner runs `agy` by hand.

@@ -162,9 +162,9 @@ mv /etc/sudoers.d/sbrain-agent.new /etc/sudoers.d/sbrain-agent
 systemctl daemon-reload
 
 say "build, migrate, restart, selftest (deploy.sh)"
-# serve refuses to start without a Claude lane (D-288): restart it only once one of those secrets is in place.
-if [ "$START" = 1 ] && { [ -s /etc/sbrain/creds/claude-oauth-token ] || [ -s /etc/sbrain/creds/claude-oauth-token-b ] \
-  || [ -s /etc/sbrain/creds/anthropic-api-key ]; }; then
+# serve refuses to start without a Claude plan (D-288, D-289; a Console key alone is not enough): restart it only
+# once a plan token is in place.
+if [ "$START" = 1 ] && { [ -s /etc/sbrain/creds/claude-oauth-token ] || [ -s /etc/sbrain/creds/claude-oauth-token-b ]; }; then
   sh /srv/sbrain/app/deploy/deploy.sh --no-pull
 else
   sh /srv/sbrain/app/deploy/deploy.sh --no-pull --no-restart

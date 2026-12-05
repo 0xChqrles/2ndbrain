@@ -66,13 +66,15 @@ export async function runReplay(argv: readonly string[], io: ReplayIo): Promise<
       const { loadDevSecrets } = await import('./dev.js');
       loadDevSecrets(env);
     }
-    const { claudeCredentials, loadLanes, NO_CLAUDE_LANE } = await import('../core/lanes.js');
+    const { claudeCredentials, loadLanes, NO_CLAUDE_PLAN } = await import('../core/lanes.js');
     const lanes = await loadLanes(cfg, env);
-    if (lanes.claude.length === 0) {
-      io.err(`--llm live/record needs a Claude lane: ${NO_CLAUDE_LANE}`);
+    // the step routes run on the plans only (plan L6, D-289): a Console key alone is not enough
+    const credentials = claudeCredentials(lanes, { plansOnly: true });
+    if (Object.keys(credentials).length === 0) {
+      io.err(`--llm live/record needs a Claude plan: ${NO_CLAUDE_PLAN}`);
       return 78;
     }
-    live = { credentials: claudeCredentials(lanes), geminiKey: lanes.gemini?.key ?? null, ...(env['SBRAIN_CLAUDE_BIN'] ? { claudeBin: env['SBRAIN_CLAUDE_BIN'] } : {}) };
+    live = { credentials, geminiKey: lanes.gemini?.key ?? null, ...(env['SBRAIN_CLAUDE_BIN'] ? { claudeBin: env['SBRAIN_CLAUDE_BIN'] } : {}) };
     if (live.geminiKey === null) io.err('warning: no Gemini key (credential gemini-api-key; GEMINI_API_KEY in dev): Writer calls will fail');
   }
 

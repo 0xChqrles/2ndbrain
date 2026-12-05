@@ -6,7 +6,7 @@
 // GEMINI_API_KEY in dev). Without one, the Google route is off (404).
 
 import { loadInstanceConfig } from '../core/config.js';
-import { loadLanes } from '../core/lanes.js';
+import { defaultPlanLane, loadLanes } from '../core/lanes.js';
 import { createPool } from '../core/db.js';
 import { createLogger } from '../core/log.js';
 import type { EntryMain } from '../core/entry.js';
@@ -16,10 +16,6 @@ import { pgMeterStore } from './store.js';
 
 const log = createLogger('llmproxy');
 
-/** The Gemini API key, or null when none is configured. */
-export async function geminiKey(env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
-  return (await loadLanes(loadInstanceConfig(env), env)).gemini?.key ?? null;
-}
 
 export const main: EntryMain = async (argv) => {
   const url = process.env['SBRAIN_DATABASE_URL'];
@@ -32,8 +28,11 @@ export const main: EntryMain = async (argv) => {
   const host = process.env['SBRAIN_LLMPROXY_HOST'] ?? '127.0.0.1';
   const sql = createPool({ url, role: 'sbrain_llm' });
   const haltSentinel = haltSentinelPath(); // the path `sbrain halt` and `/halt` write
-  const store = pgMeterStore(sql, { haltSentinel });
-  const apiKey = await geminiKey();
+  // Claude calls are filed under the default plan lane until commit 4's attribution (D-289); plan A when none loads.
+  const lanes = await loadLanes(loadInstanceConfig(process.env), process.env);
+  const claudeLane = defaultPlanLane(lanes);
+  const store = pgMeterStore(sql, { haltSentinel, ...(claudeLane ? { claudeLane } : {}) });
+  const apiKey = lanes.gemini?.key ?? null;
   const server = createMeteringProxy({ store, log, haltSentinel, ...(apiKey ? { google: { apiKey } } : {}) });
   await new Promise<void>((resolve) => server.listen(port, host, resolve));
   log.info('listening', { port, google: apiKey !== null });

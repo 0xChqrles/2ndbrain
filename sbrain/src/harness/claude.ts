@@ -30,7 +30,7 @@ export interface ClaudeCliEngine {
   proxyUrl: string;
   /** The configured Claude lanes' credentials (core/lanes.ts), passed through to the provider (D-101, D-243). */
   credentials: ClaudeCredentials;
-  /** The lane this engine's sessions run on (the pick's, plan L4); absent: the first configured, in config order. */
+  /** The lane this engine's sessions run on (the pick's, plan L4); absent: the first configured plan (D-289). */
   lane?: ClaudeLane;
   /** The Claude Code binary: SBRAIN_CLAUDE_BIN, default `claude` on the PATH. */
   claudeBin?: string;

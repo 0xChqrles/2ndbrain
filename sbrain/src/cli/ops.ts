@@ -76,15 +76,17 @@ export async function runOps(command: string, argv: readonly string[], io: Io): 
       }
       case 'nightly': {
         if (argv.length > 0) return usage(io);
-        const { claudeCredentials, loadLanes, NO_CLAUDE_LANE } = await import('../core/lanes.js');
+        const { claudeCredentials, loadLanes, NO_CLAUDE_PLAN } = await import('../core/lanes.js');
         const lanes = await loadLanes(cfg, env);
-        if (lanes.claude.length === 0) {
-          io.err(`nightly needs a Claude lane: ${NO_CLAUDE_LANE}`);
+        // the step routes run on the plans only (plan L6, D-289): a Console key alone is not enough
+        const credentials = claudeCredentials(lanes, { plansOnly: true });
+        if (Object.keys(credentials).length === 0) {
+          io.err(`nightly needs a Claude plan: ${NO_CLAUDE_PLAN}`);
           return 78;
         }
         const { nightly, NIGHTLY_MAX_TOKENS } = await import('../ops/selftest.js');
         const r = await nightly({ sql, serverUrl: env['SBRAIN_REPLAY_DATABASE_URL'] ?? dbUrl, log: quiet(io.log),
-          live: { credentials: claudeCredentials(lanes), geminiKey: lanes.gemini?.key ?? null, ...(env['SBRAIN_CLAUDE_BIN'] ? { claudeBin: env['SBRAIN_CLAUDE_BIN'] } : {}) } });
+          live: { credentials, geminiKey: lanes.gemini?.key ?? null, ...(env['SBRAIN_CLAUDE_BIN'] ? { claudeBin: env['SBRAIN_CLAUDE_BIN'] } : {}) } });
         for (const f of r.failures) io.out(`FAIL ${f}`);
         io.out(`nightly ${r.scenario}: ${r.ok && !r.overBudget ? 'passed' : 'FAILED'}; ${r.ledger.calls} model calls, `
           + `${r.ledger.tokens} weighted tokens (ceiling ${NIGHTLY_MAX_TOKENS}), ${Math.round(r.ms / 1000)} s`

@@ -85,7 +85,8 @@ export interface ServeOptions {
   stepEngine: StepEngine;
   /** The Lead engine (live: claude-cli on the host; CI: fixture). */
   leadEngine: LeadEngine;
-  proxy: { host: string; port: number; googleApiKey?: string | null; upstream?: URL; shed?: ShedPolicy };
+  /** `claudeLane`: the lane and account the proxy files Claude calls under until commit 4's attribution (D-289). */
+  proxy: { host: string; port: number; googleApiKey?: string | null; upstream?: URL; shed?: ShedPolicy; claudeLane?: { lane: string; account: string } };
   mcp: { host: string; port: number };
   /**
    * Without it no card is delivered (they stay pending; `sbrain trace` shows them). `botId` (the bot token's numeric
@@ -257,7 +258,7 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     await unlock();
   };
   try {
-    const proxy = createMeteringProxy({ store: pgMeterStore(sql, { haltSentinel: o.haltSentinel, now: clock.now }), log, haltSentinel: o.haltSentinel,
+    const proxy = createMeteringProxy({ store: pgMeterStore(sql, { haltSentinel: o.haltSentinel, now: clock.now, ...(o.proxy.claudeLane ? { claudeLane: o.proxy.claudeLane } : {}) }), log, haltSentinel: o.haltSentinel,
       ...(o.proxy.upstream ? { upstream: o.proxy.upstream } : {}), ...(o.proxy.shed ? { shed: o.proxy.shed } : {}),
       ...(o.proxy.googleApiKey ? { google: { apiKey: o.proxy.googleApiKey } } : {}) });
     servers.push(proxy);
@@ -371,7 +372,7 @@ export const main: EntryMain = async (argv) => {
   const { loadGateExecutors } = await import('./gate/executors.js');
   const { createPool } = await import('./core/db.js');
   const { haltSentinelPath } = await import('./halt/sentinel.js');
-  const { claudeCredentials, laneSummary, loadLanes, NO_CLAUDE_LANE } = await import('./core/lanes.js');
+  const { claudeCredentials, defaultPlanLane, laneSummary, loadLanes, NO_CLAUDE_PLAN } = await import('./core/lanes.js');
   const { botTokenFromEnv, ownerIdsFromEnv } = await import('./cockpit/main.js');
   const { telegramBotApi } = await import('./cockpit/telegram.js');
   const { loadCheckedModels } = await import('./runner/models.js');
@@ -407,11 +408,21 @@ export const main: EntryMain = async (argv) => {
   const { createGeminiEngine } = await import('./runner/gemini.js');
   const { createCassetteEngine } = await import('./runner/cassette.js');
   // The lanes this instance runs on (D-288). Until the picker (plan commits 5, 6), every Claude call runs on the first
-  // configured lane in config order: plan A when it is configured, as before.
-  const lanes = await loadLanes(cfg, env);
+  // configured plan: plan A when it is configured, as before. serve needs a plan: a Console key alone would put every
+  // step and session on API billing (D-289). The step engine never gets claude-api (plan L6: waiting beats paying);
+  // the Lead engine keeps it for the picks that may name it (lead, owner turns, consults, L7).
+  let lanes: Awaited<ReturnType<typeof loadLanes>>;
+  try {
+    lanes = await loadLanes(cfg, env);
+  } catch (err) {
+    log.error(err instanceof Error ? err.message : String(err));
+    return 78;
+  }
   const credentials = claudeCredentials(lanes);
-  if (lanes.claude.length === 0) {
-    log.error(NO_CLAUDE_LANE);
+  const planCredentials = claudeCredentials(lanes, { plansOnly: true });
+  const claudeLane = defaultPlanLane(lanes);
+  if (claudeLane === null) {
+    log.error(NO_CLAUDE_PLAN);
     return 78;
   }
   log.info('lanes', laneSummary(lanes));
@@ -420,7 +431,7 @@ export const main: EntryMain = async (argv) => {
 
   const routes = stepRoutes(models);
   const live = createRoutedEngine({
-    anthropic: createClaudeCliEngine({ proxyUrl, credentials, command: env['SBRAIN_CLAUDE_BIN'] ?? 'claude', routes }),
+    anthropic: createClaudeCliEngine({ proxyUrl, credentials: planCredentials, command: env['SBRAIN_CLAUDE_BIN'] ?? 'claude', routes }),
     google: createGeminiEngine({ proxyUrl, routes }),
   }, routes);
   const cassettes = env['SBRAIN_STEP_CASSETTES'];
@@ -456,7 +467,7 @@ export const main: EntryMain = async (argv) => {
     served = await startServe({
       sql, env: cfg.env, log, haltSentinel, dataDir: cfg.dataDir, mirrorsDir: cfg.mirrorsDir, knowledgeDir: cfg.knowledgeDir, stepEngine,
       leadEngine: { kind: 'claude-cli', proxyUrl, credentials, claudeBin: env['SBRAIN_CLAUDE_BIN'] ?? 'claude', models },
-      proxy: { ...addr.proxy, googleApiKey: lanes.gemini?.key ?? null, shed },
+      proxy: { ...addr.proxy, googleApiKey: lanes.gemini?.key ?? null, shed, claudeLane },
       mcp: addr.mcp,
       telegram,
       web: webOptionsFromEnv(env),

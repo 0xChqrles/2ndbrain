@@ -289,7 +289,7 @@ describe.skipIf(!TEST_DB_URL)('metering store (live database)', () => {
     await store.observePlan([{ window: '7d', status: 'allowed', utilization: 0.2, resetsAt: new Date(1796594400_000), representative: true }]);
     const w = await store.planWindows();
     expect(w.find((x) => x.window === '7d')?.utilization).toBeCloseTo(0.2);
-    // Until the lane configuration, everything is filed under plan A (D-287); another lane's windows never shed plan A.
+    // With no lane named, everything is filed under plan A (D-287); another lane's windows never shed plan A.
     const rows = await db.sql<{ lane: string; account: string; provider: string }[]>`
       SELECT DISTINCT lane, account, provider FROM plan_windows`;
     expect(rows).toEqual([{ lane: 'claude-a', account: 'a', provider: 'anthropic' }]);
@@ -301,6 +301,14 @@ describe.skipIf(!TEST_DB_URL)('metering store (live database)', () => {
       { provider: 'anthropic', lane: 'claude-a', account: 'a', usd_micros: null },
       { provider: 'anthropic', lane: 'claude-a', account: 'a', usd_micros: null },
       { provider: 'google', lane: 'gemini-api', account: 'default', usd_micros: null }]);
+    // serve names the instance's default plan lane until commit 4's attribution (D-289): a plan-B-only instance files
+    // its calls and windows as plan B and sheds on plan B's windows, never plan A's.
+    const b = pgMeterStore(db.sql, { claudeLane: { lane: 'claude-b', account: 'b' } });
+    await b.settle({ sessionId: s.id, provider: 'anthropic', model: 'm', tokens: 7, usage: readUsage({}), incomplete: false, status: 200 });
+    await b.observePlan([{ window: '5h', status: 'allowed', utilization: 0.4, resetsAt: new Date(Date.now() + 3600_000), representative: false }]);
+    expect((await b.planWindows()).map((x) => [x.window, x.status]).sort()).toEqual([['5h', 'allowed'], ['overall', 'rejected']]);
+    expect(await db.sql`SELECT lane, account FROM ledger WHERE session_id = ${s.id} AND tokens = 7`).toEqual([{ lane: 'claude-b', account: 'b' }]);
+    expect((await store.planWindows()).map((x) => x.window).sort()).toEqual(w.map((x) => x.window).sort());
     // Lane names are a closed set (the lane_name domain).
     await expect(db.sql`INSERT INTO plan_windows (lane, account, provider, window_name) VALUES ('claude_a', 'a', 'anthropic', '5h')`)
       .rejects.toMatchObject({ code: '23514' });

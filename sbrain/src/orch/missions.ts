@@ -36,7 +36,7 @@ import { l0Directives } from '../gate/claims.js';
 import { isHalted } from '../gate/gateway.js';
 import { DeferJobError, enqueue, PermanentJobError } from './jobs.js';
 import { notifierDeps, notify } from './notifier.js';
-import { ownerConversationDomain } from './ownerturn.js';
+import { agentConversationDomain } from './ownerturn.js';
 import type { AgentRunPort, MissionWorkspace } from './ports.js';
 import { activationState, DEFAULT_BUDGETS, runStep, type OrchDeps } from './support.js';
 
@@ -96,7 +96,7 @@ async function missionDomain(sql: Db, m: MissionRow): Promise<string> {
     const [s] = await sql<{ domain: string }[]>`SELECT domain FROM sessions WHERE id = ${m.created_by_session}`;
     if (s) return s.domain;
   }
-  return ownerConversationDomain(sql);
+  return agentConversationDomain(sql, m.owner_agent);
 }
 
 /**
@@ -252,7 +252,10 @@ async function endedLine(deps: OrchDeps, m: MissionRow): Promise<void> {
   if (!r.success) return;
   const title = titleOf(m);
   const what = r.data.status === 'done' ? `Mission finished: ${title}` : `Mission failed: ${title} (${r.data.reason ?? 'unknown'})`;
-  await topicLine(deps, m, 'ended', what, `${what}\nReport sent to ${m.owner_agent}.\n\n${r.data.summary.slice(0, 1500)}`);
+  const next = r.data.status === 'failed' && r.data.reason === 'halted'
+    ? 'Stopped by the halt: nothing restarts it. Ask an agent to start it again if you still want it.'
+    : `Report sent to ${m.owner_agent}.`;
+  await topicLine(deps, m, 'ended', what, `${what}\n${next}\n\n${r.data.summary.slice(0, 1500)}`);
 }
 
 /** The `mission.report` job (see the header). */
@@ -264,6 +267,10 @@ export async function missionReportStage(deps: OrchDeps, missionId: string, sign
   if (m.status !== 'reviewing' && m.status !== 'failed' && m.status !== 'done') throw new PermanentJobError(`mission ${m.status}`);
   const report = MissionReport.safeParse(m.report);
   if (!report.success) throw new PermanentJobError('mission without a report');
+  // A mission a halt stopped gets no review session: the owning agent would be invited to follow up, i.e. start the
+  // halted work again, and only the owner restarts what a halt stopped (ACTIONS §9.8; D-284 (4)). Its topic line
+  // already told the owner.
+  if (report.data.status === 'failed' && report.data.reason === 'halted') return;
   const owner = m.owner_agent;
   const state = await activationState(sql, owner, 'mission_report', m.id);
   if (state === 'attempted') {

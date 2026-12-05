@@ -132,8 +132,12 @@ export function mtcuteTelegramApi(client: TelegramClient, opts: { release?: () =
     // bot's User entity carries `bot` (D-265), so orch can drop it as noise like any bot.
     const from = Peer.safeParse(json['fromId']);
     const sender = from.success ? from.data : json['out'] !== true ? peer.data : null;
-    const senderBot = sender?._ === 'PeerUser' && (ents.get(sender.userId) ?? known.get(sender.userId))?.bot === true;
-    return { chat: chatFor(peer.data, ents), message: json, attachments, ...(senderBot ? { senderBot: true as const } : {}) };
+    const senderEnt = sender?._ === 'PeerUser' ? ents.get(sender.userId) ?? known.get(sender.userId) : undefined;
+    const senderBot = senderEnt?.bot === true;
+    // The sender's display name (its User entity), so orch names a first-seen person (D-284 (12)).
+    const senderName = senderEnt?.chat.title ?? null;
+    return { chat: chatFor(peer.data, ents), message: json, attachments, ...(senderBot ? { senderBot: true as const } : {}),
+      ...(senderName !== null ? { senderName: senderName.slice(0, 200) } : {}) };
   };
 
   const toItems = (msgs: readonly tl.TypeMessage[], ents: Entities): TgItem[] =>

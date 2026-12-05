@@ -29,7 +29,7 @@ import { z } from 'zod';
 import type { Db } from '../core/db.js';
 import { Ts } from '../conn/slack/raw.js';
 import { SlackApiError, type SlackMetadata, type SlackSendApi } from '../conn/slack/web.js';
-import { extractMentions, extractUrls, NotSentError, type ActionSpec, type ReconcileVerdict } from './registry.js';
+import { extractMentions, extractUrls, HaltedNotSentError, NotSentError, type ActionSpec, type ReconcileVerdict } from './registry.js';
 
 // ─────────────────────────────── params ───────────────────────────────
 
@@ -284,7 +284,7 @@ function messageSpec<P extends SlackMessageSendParams | SlackMessageReplyParams>
     unavailable,
     async execute(p, { idemKey, halted }) {
       const w = await checkWorkspace(cfg, owner, p.conversation);
-      if (await halted?.()) throw new NotSentError('halted'); // a halt that landed during auth.test (D-268)
+      if (await halted?.()) throw new HaltedNotSentError(); // a halt that landed during auth.test (D-268)
       let posted: { channel: string; ts: string };
       try {
         posted = await w.cfg.client.postMessage({ channel: w.channel, text: p.text, threadTs: threadOf(p),
@@ -328,7 +328,7 @@ export function slackReactionAdd(cfg: SlackExecutorConfig | null, owner: Owner |
     unavailable,
     async execute(p, { halted }) {
       const w = await checkWorkspace(cfg, owner, p.conversation);
-      if (await halted?.()) throw new NotSentError('halted');
+      if (await halted?.()) throw new HaltedNotSentError();
       try {
         await w.cfg.client.addReaction(w.channel, p.message_ts, p.emoji);
       } catch (err) {

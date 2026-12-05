@@ -1,6 +1,7 @@
 // Orch as a module of `sbrain serve` (docs/m0-runtime.md): the job worker running the pipeline handlers, a second
 // worker for missions (at most `missionConcurrency` at once, §10.6, so a long mission never holds a pipeline slot), a
-// third for the other background sessions (heartbeat wakes, mission reviews: up to 10 min each, D-282), plus
+// third for the other background sessions (heartbeat wakes, mission reviews: up to 10 min each, D-282), a fourth for
+// the owner's turns and the Lead consults (minutes each, D-284), plus
 // the timers: the gate's outbox every second, the expiry and reconciliation sweeps every minute, and, when the
 // entrypoint turns it on, the CoS heartbeat (plan A8, D-281). Each pass ends with syncCases, so a case follows its card
 // (approved, executed, invalidated, expired) within a tick.
@@ -93,6 +94,14 @@ export const DEFAULT_MISSION_CONCURRENCY = 2;
 export const BACKGROUND_TASKS: readonly TaskName[] = ['cos.heartbeat', 'mission.report'];
 /** Background sessions at once [ASSUMPTION: 2: a heartbeat and a review side by side]. */
 export const DEFAULT_BACKGROUND_CONCURRENCY = 2;
+/**
+ * Owner turns (up to 5 min per Claude Code call, twice with a mode-card redo) and Lead consults (they wait for the
+ * Lead's answer, up to its deadline): a worker of their own, so two of them never hold both pipeline slots while
+ * Q-reads, cards and the owner's Telegram replies wait (D-284 (13)).
+ */
+export const SESSION_TASKS: readonly TaskName[] = ['lead.turn', 'consult'];
+/** Owner turns and consults at once [ASSUMPTION: 3: the CoS, a Lead and a consult side by side]. */
+export const DEFAULT_SESSION_CONCURRENCY = 3;
 
 /** One outbox pass, then the cases follow their cards, then the notifications whose time came are delivered. */
 export async function outboxTick(deps: OrchDeps): Promise<void> {
@@ -137,6 +146,8 @@ export interface StartOrchOptions extends OrchDeps {
   missionConcurrency?: number;
   /** Background sessions (heartbeat wakes, mission reviews) running at once. Default 2. */
   backgroundConcurrency?: number;
+  /** Owner turns and Lead consults running at once. Default 3. */
+  sessionConcurrency?: number;
 }
 
 /** Starts the worker and the timers. `stop()` waits for in-flight passes and jobs to finish. */
@@ -144,7 +155,7 @@ export function startOrch(deps: StartOrchOptions): Stoppable {
   const all = pipelineHandlers(deps);
   const chosen: Handlers = deps.tasks === undefined ? all
     : Object.fromEntries(deps.tasks.flatMap((t) => (all[t] ? [[t, all[t]]] : [])));
-  const own = new Set<TaskName>([...MISSION_TASKS, ...BACKGROUND_TASKS]);
+  const own = new Set<TaskName>([...MISSION_TASKS, ...BACKGROUND_TASKS, ...SESSION_TASKS]);
   const pick = (f: (t: TaskName) => boolean): Handlers => Object.fromEntries(Object.entries(chosen).filter(([t]) => f(t as TaskName)));
   const common = { taskFilter: claimableTasks(deps), pollMs: deps.pollMs ?? 250, ...(deps.log ? { log: deps.log } : {}) };
   const worker = startWorker(deps.sql, { handlers: pick((t) => !own.has(t)), concurrency: deps.concurrency ?? 2, ...common });
@@ -152,6 +163,7 @@ export function startOrch(deps: StartOrchOptions): Stoppable {
     : startWorker(deps.sql, { handlers, concurrency, ...common });
   const missionWorker = side(pick((t) => MISSION_TASKS.includes(t)), deps.missionConcurrency ?? DEFAULT_MISSION_CONCURRENCY);
   const backgroundWorker = side(pick((t) => BACKGROUND_TASKS.includes(t)), deps.backgroundConcurrency ?? DEFAULT_BACKGROUND_CONCURRENCY);
+  const sessionWorker = side(pick((t) => SESSION_TASKS.includes(t)), deps.sessionConcurrency ?? DEFAULT_SESSION_CONCURRENCY);
   const inFlight = new Set<Promise<void>>();
   const every = (ms: number, name: string, fn: () => Promise<void>): NodeJS.Timeout => {
     let busy = false;
@@ -184,7 +196,7 @@ export function startOrch(deps: StartOrchOptions): Stoppable {
     async stop() {
       for (const t of timers) clearInterval(t);
       await Promise.all([...inFlight]);
-      await Promise.all([worker.stop(), missionWorker?.stop(), backgroundWorker?.stop()]);
+      await Promise.all([worker.stop(), missionWorker?.stop(), backgroundWorker?.stop(), sessionWorker?.stop()]);
     },
   };
 }

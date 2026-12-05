@@ -16,7 +16,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { crashPoint } from '../core/crash.js';
 import { ConsultRequest, CosCaseOutput, QReadOutput, WriterOutput, type ContentSpec } from '../core/protocol.js';
-import type { JsonObject, JsonValue } from '../core/hash.js';
+import { sha256, type JsonObject, type JsonValue } from '../core/hash.js';
 import { cancelCaseConsults } from '../gate/control.js';
 import { closeSession, invalidatePending, isHalted, openSession, ownerAskTypes, propose } from '../gate/gateway.js';
 import { localIsoMinute, resolveDeadline, respondBy } from './deadline.js';
@@ -477,6 +477,13 @@ export async function proposeStage(deps: OrchDeps, caseId: string, revision: num
   const { sql } = deps;
   const c = await loadCase(deps, caseId);
   if (c.state !== 'drafting' || c.revision !== revision) return;
+  // The owner revoked the case's session tree (`sbrain revoke session|tree`): nothing it would propose executes, so the
+  // case closes silently instead of proposing from a fresh session in the same tree (D-284 (8)).
+  const [revoked] = await sql`SELECT 1 FROM sessions WHERE tree_id = ${c.tree_id} AND revoked_at IS NOT NULL LIMIT 1`;
+  if (revoked) {
+    await transitionCase(sql, caseId, ['drafting'], 'closed_silent', 'orch:revoked', { revision });
+    return;
+  }
   const cos = await cosOutput(deps, caseId, revision);
   const written = writerFallback ? null : await runOutput(sql, 'writer', caseKind(revision), caseId);
   const text = written === null ? cos.content_spec.plain_draft : WriterOutput.parse(written).text;
@@ -626,6 +633,10 @@ interface SyncRow {
   bad: number;
   not_sent: number;
   halt_stopped: number;
+  halt_refused: number;
+  owner_stopped: boolean;
+  p_dedup: Buffer;
+  not_sent_proposals: number;
 }
 
 /** The forward path through the case graph from `from` to a terminal or working state. */
@@ -661,20 +672,40 @@ export async function syncCases(deps: OrchDeps): Promise<number> {
            count(a.id) FILTER (WHERE a.status = 'failed' AND EXISTS (SELECT 1 FROM executions x WHERE x.action_id = a.id
                                  AND x.error = 'reconcile:not_sent'))::int AS not_sent,
            count(a.id) FILTER (WHERE a.status = 'cancelled' AND EXISTS (SELECT 1 FROM executions x WHERE x.action_id = a.id
-                                 AND x.error = 'cancelled:halted'))::int AS halt_stopped
+                                 AND x.error = 'cancelled:halted'))::int AS halt_stopped,
+           -- claimed, then refused by the executor's own halt check before anything went out (D-268, D-284)
+           count(a.id) FILTER (WHERE a.status = 'failed' AND EXISTS (SELECT 1 FROM executions x WHERE x.action_id = a.id
+                                 AND x.error = 'cancelled:halted'))::int AS halt_refused,
+           -- the owner stopped it: a revoked session (sbrain revoke session|tree), a revoked approval, a forget
+           (bool_or(EXISTS (SELECT 1 FROM executions x WHERE x.action_id = a.id
+                              AND x.error IN ('invalidated:recheck:session_revoked', 'invalidated:approval_revoked',
+                                              'invalidated:forgotten')))
+            OR EXISTS (SELECT 1 FROM sessions s WHERE s.id = p.session_id AND s.revoked_at IS NOT NULL)) AS owner_stopped,
+           p.dedup_key AS p_dedup,
+           (SELECT count(DISTINCT y.proposal_id)::int FROM executions x JOIN actions y ON y.id = x.action_id
+            JOIN proposals q ON q.id = y.proposal_id
+            WHERE q.case_id = c.id AND x.error = 'reconcile:not_sent') AS not_sent_proposals
     FROM cases c
-    JOIN LATERAL (SELECT id, status FROM proposals WHERE case_id = c.id AND status <> 'superseded'
+    JOIN LATERAL (SELECT id, status, session_id, dedup_key FROM proposals WHERE case_id = c.id AND status <> 'superseded'
                   ORDER BY created_at DESC LIMIT 1) p ON true
     JOIN actions a ON a.proposal_id = p.id
     WHERE c.state IN ('proposed', 'approved', 'executing')
        OR (c.state = 'failed' AND EXISTS (SELECT 1 FROM executions x JOIN actions y ON y.id = x.action_id
                                            WHERE y.proposal_id = p.id AND x.error = 'reconcile:not_sent'))
-    GROUP BY c.id, c.state, c.revision, p.status`;
+    GROUP BY c.id, c.state, c.revision, p.status, p.session_id, p.dedup_key`;
   let changed = 0;
   for (const r of rows) {
     let target: CaseState | 'recheck' | 'retry' | null;
     if (r.n > 0 && r.ok === r.n) target = 'done';
-    else if (r.ok === 0 && r.running === 0 && r.started > 0 && r.not_sent === r.started) target = 'retry';
+    // G5, once per case (D-284 (7)): only the current revision's bundle retries (a refused re-propose leaves the old
+    // not-sent bundle latest, and must not bump the revision again on every pass), and only the case's first not-sent
+    // bundle (a reconcile that wrongly says "absent" must not post again and again). Otherwise the case fails.
+    else if (r.ok === 0 && r.running === 0 && r.started > 0 && r.not_sent === r.started) {
+      target = r.p_dedup.equals(sha256(`${r.id}|${r.revision}|cos`)) && r.not_sent_proposals === 1 ? 'retry' : 'failed';
+    }
+    // Claimed, then refused by the executor's halt check before anything went out: parked like a bundle the halt
+    // cancelled before its claim (G6; D-284 (6)).
+    else if (r.ok === 0 && r.running === 0 && r.started > 0 && r.halt_refused === r.started) target = 'halted';
     else if (r.bad > 0 && r.running === 0) target = 'failed';
     else if (r.started > 0) target = r.running > 0 || r.p_status === 'approved' ? 'executing' : 'failed';
     else if (r.p_status === 'pending') target = 'proposed';
@@ -683,6 +714,9 @@ export async function syncCases(deps: OrchDeps): Promise<number> {
     // A bundle a halt stopped before anything ran (G6): the case is parked, then paused at the resume, and the owner
     // restarts or closes it (D-198). It never re-proposes, and so never re-sends, on its own.
     else if (r.p_status === 'invalidated' && r.halt_stopped > 0) target = 'halted';
+    // A bundle the owner stopped (a revoked session or tree, a revoked approval, a forget) is not decided again: a
+    // recheck would propose a new, auto-executed reply in a fresh session (D-284 (8)). The case closes silently.
+    else if (r.p_status === 'invalidated' && r.owner_stopped) target = 'closed_silent';
     else if (r.p_status === 'invalidated') target = 'recheck';
     else if (r.p_status === 'expired') target = r.state === 'approved' ? 'recheck' : 'expired';
     else target = null;

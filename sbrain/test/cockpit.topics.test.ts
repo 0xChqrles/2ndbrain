@@ -367,6 +367,54 @@ describe.skipIf(!TEST_DB_URL)('cockpit forum topics (mock Telegram, live databas
     expect(await closeIdleTopicThreads(db.sql, new Date(now.getTime() + 46 * 60_000))).toBe(1);
   });
 
+  it('a turn a halt killed is not run again after the resume: the owner is told where they wrote (D-284)', async () => {
+    const calls: OwnerTurnInput[] = [];
+    const port: OwnerTurnPort = {
+      loadMode: (m) => loadModeCard(m, SYSTEM_DIR),
+      async turn(i) {
+        calls.push(i);
+        await db.sql`UPDATE system_flags SET value = '{"level": "hard"}' WHERE key = 'halt'`; // the owner halts mid-turn
+        throw new Error('session killed');
+      },
+    };
+    await db.sql`UPDATE threads SET closed_at = now() WHERE closed_at IS NULL`;
+    const target = { chat_id: FORUM, topic_id: topics['lead:pro'] ?? null, message_id: 778 };
+    const m = await postTopicMessage(db.sql, gate, { agentId: 'lead:pro', text: 'Delete the old deploy branches and push', now, telegram: target });
+    if (!m.ok) throw new Error(m.reason);
+    const odeps = { sql: db.sql, gate, ownerTurn: port };
+    await expect(leadTurnStage(odeps, m.threadId, m.messageId, target)).rejects.toThrow(/halted/); // deferred, no attempt spent
+    await db.sql`UPDATE system_flags SET value = '{"level": "none"}' WHERE key = 'halt'`; // resume
+    await leadTurnStage(odeps, m.threadId, m.messageId, target); // the job claimed again after the resume
+    expect(calls).toHaveLength(1);
+    expect(await db.sql`SELECT author, text FROM messages WHERE thread_id = ${m.threadId} ORDER BY seq`).toEqual([
+      { author: 'owner', text: 'Delete the old deploy branches and push' },
+      { author: 'agent', text: expect.stringMatching(/^Stopped by the halt/) }]);
+    expect(await db.sql`SELECT job_key FROM jobs WHERE task = 'telegram.reply' AND status = 'queued'`)
+      .toEqual([{ job_key: `thread:${m.threadId}:reply:${m.messageId}` }]);
+    await leadTurnStage(odeps, m.threadId, m.messageId, target); // answered: a re-run does nothing
+    expect(calls).toHaveLength(1);
+  });
+
+  it('Lead Perso talks in the personal domain and Lead Pro in work, whatever other sources exist (D-284)', async () => {
+    await db.sql`INSERT INTO sources (id, connector, account_ref, domain, directions, status, authorized_by) VALUES
+      ('slack-dom', 'slack', 'T0SYNTH01/U0OWNER01', 'work', ARRAY['in'], 'active', 'owner'),
+      ('tg-dom', 'telegram_user', '5000000001', 'personal', ARRAY['in'], 'active', 'owner')`;
+    try {
+      await db.sql`UPDATE threads SET closed_at = now() WHERE closed_at IS NULL`;
+      const domains: Record<string, string> = {};
+      for (const agentId of ['lead:perso', 'lead:pro', 'cos']) {
+        const m = await postTopicMessage(db.sql, gate, { agentId, text: 'hello', now, telegram: { chat_id: FORUM, topic_id: null, message_id: 1 } });
+        if (!m.ok) throw new Error(m.reason);
+        const [t] = await db.sql<{ domain: string }[]>`SELECT domain FROM threads WHERE id = ${m.threadId}`;
+        domains[agentId] = t?.domain ?? '';
+      }
+      expect(domains).toEqual({ 'lead:perso': 'personal', 'lead:pro': 'work', cos: 'work' });
+    } finally {
+      await db.sql`UPDATE sources SET status = 'revoked' WHERE id IN ('slack-dom', 'tg-dom')`;
+      await db.sql`UPDATE threads SET closed_at = now() WHERE closed_at IS NULL`;
+    }
+  });
+
   it('a conversation idle 45 min closes on the sweep, the next message opens a new one, and /done ends it', async () => {
     const target = { chat_id: FORUM, topic_id: topics['lead:pro'] ?? null, message_id: 1 };
     await db.sql`UPDATE threads SET closed_at = now() WHERE closed_at IS NULL`;

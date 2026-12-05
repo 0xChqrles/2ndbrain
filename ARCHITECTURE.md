@@ -490,7 +490,8 @@ or failed. A session that started and never succeeded (a crash, a halt, a timeou
 `failed` and reports why; the minute sweep fails, and reports, a mission whose `mission.run` job ended without ending it
 (out of attempts, or its last attempt's lease ran out or its worker died), and marks `unreviewed` one whose
 `mission.report` job did (D-282). Missions run on their own worker, at most 2 at once (§10.6); heartbeat wakes and
-reviews on a third, so the pipeline's slots only run short jobs (D-282). Modes, budgets and engines per mission, `awaiting_owner` and cancellation are step 9.
+reviews on a third, and owner turns and Lead consults on a fourth, so the pipeline's slots only run short jobs (D-282,
+D-284). Modes, budgets and engines per mission, `awaiting_owner` and cancellation are step 9.
 
 Progress goes to the mission's Telegram topic only on state changes, `blocked`, or when asked. A `MissionReport` goes
 back to the Lead that owns the mission, which tells the owner what matters.

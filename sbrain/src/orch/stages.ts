@@ -32,6 +32,8 @@ export interface Normalized {
   threadKey: string;
   conversation: { key: string; type: string | null; title: string | null };
   author: { kind: string; id: string } | null;
+  /** The author's display name as the connector saw it (D-284 (12)): names a first-seen person. */
+  authorName?: string | null;
   text: string | null;
   contentHash: string;
   permalink: string | null;
@@ -50,12 +52,18 @@ export function normalizeRaw(connector: string, payload: unknown): Normalized | 
     case 'slack': {
       const n = normalizeSlack(payload);
       if (!n) return null;
-      return { ...n, conversation: { key: n.conversation.key, type: n.conversation.type, title: null }, forwarded: null, badges: [] };
+      const names = (payload as { user_names?: Record<string, string> }).user_names;
+      const authorName = n.direction === 'in' && n.author?.kind === 'slack_user' ? names?.[n.author.id] ?? null : null;
+      return { ...n, conversation: { key: n.conversation.key, type: n.conversation.type, title: null }, forwarded: null, badges: [],
+        authorName };
     }
     case 'telegram_user': {
       const n = normalizeTelegram(payload);
       if (!n) return null;
-      return { ...n, forwarded: n.forwarded ? { fromName: n.forwarded.fromName, date: n.forwarded.date } : null, badges: [...n.badges] };
+      const name = (payload as { sender_name?: string }).sender_name;
+      const authorName = n.direction === 'in' && n.author?.kind === 'telegram_user' && typeof name === 'string' ? name : null;
+      return { ...n, forwarded: n.forwarded ? { fromName: n.forwarded.fromName, date: n.forwarded.date } : null, badges: [...n.badges],
+        authorName };
     }
     default:
       throw new PermanentJobError(`no normalizer for connector ${connector}`);
@@ -66,6 +74,8 @@ export interface NormalizeStage extends JsonObject {
   kind: Normalized['kind'];
   conversation: { key: string; type: string | null; title: string | null };
   author: { kind: string; id: string } | null;
+  /** The author's display name the connector saw (D-284 (12)); absent when none. */
+  author_name?: string;
   mentions_owner: boolean;
   badges: string[];
   forwarded: { fromName: string | null; date: string } | null;
@@ -119,7 +129,8 @@ export async function normalizeStage(deps: OrchDeps, rawId: string): Promise<str
       killed = await invalidateByInboundTx(tx, { threadKey: n.threadKey, occurredAt: new Date(n.occurredAt) });
     }
     await recordStage<NormalizeStage>(tx, id, 'normalize', {
-      kind: n.kind, conversation: n.conversation, author: n.author, mentions_owner: n.mentionsOwner, badges,
+      kind: n.kind, conversation: n.conversation, author: n.author, ...(n.authorName ? { author_name: n.authorName } : {}),
+      mentions_owner: n.mentionsOwner, badges,
       forwarded: n.forwarded,
       attachments: files.map((f) => ({ id: f.id, name: f.name, mime: f.mime, size: f.size === null ? null : Number(f.size), status: f.status })),
       invalidated: killed,
@@ -221,17 +232,24 @@ export async function ownerEntityId(sql: Db): Promise<string | null> {
 }
 
 /** The person behind a sender identity; an unknown inbound sender becomes an `unverified` person (§7.5). */
-async function resolveAuthor(sql: Db, author: { kind: string; id: string }, direction: 'in' | 'out' | 'internal')
-  : Promise<{ id: string; status: string }> {
+async function resolveAuthor(sql: Db, author: { kind: string; id: string }, direction: 'in' | 'out' | 'internal',
+  name: string | null = null): Promise<{ id: string; status: string }> {
+  const placeholder = `${author.kind}:${author.id}`;
   const hit = await entityByAlias(sql, author.kind, author.id);
-  if (hit) return hit;
+  if (hit) {
+    // A person first seen without a name gets the one the connector now saw (D-284 (12)); a name the owner set stays.
+    if (name !== null && direction === 'in' && hit.status === 'unverified') {
+      await sql`UPDATE entities SET name = ${name} WHERE id = ${hit.id} AND name = ${placeholder} AND status = 'unverified'`;
+    }
+    return hit;
+  }
   let id: string | null = direction === 'out' ? await ownerEntityId(sql) : null;
   if (id === null) {
     const owner = direction === 'out';
     const [row] = await sql<{ id: string }[]>`
       INSERT INTO entities (kind, name, status, attrs)
-      VALUES ('person', ${owner ? 'Owner' : `${author.kind}:${author.id}`}, ${owner ? 'active' : 'unverified'},
-              ${sql.json(owner ? { owner: true } : { first_seen_as: `${author.kind}:${author.id}` })})
+      VALUES ('person', ${owner ? 'Owner' : name ?? placeholder}, ${owner ? 'active' : 'unverified'},
+              ${sql.json(owner ? { owner: true } : { first_seen_as: placeholder })})
       RETURNING id`;
     if (!row) throw new Error('entity insert failed');
     id = row.id;
@@ -312,7 +330,7 @@ export async function routeStage(deps: OrchDeps, eventId: string): Promise<Route
     }
   }
 
-  const author = norm.author ? await resolveAuthor(sql, norm.author, e.direction) : null;
+  const author = norm.author ? await resolveAuthor(sql, norm.author, e.direction, norm.author_name ?? null) : null;
   const conv = await entityByAlias(sql, 'conversation', norm.conversation.key);
   const ownerId = await ownerEntityId(sql);
   const members = Array.isArray(conv?.attrs['members']) ? (conv.attrs['members'] as string[]) : [];
@@ -357,6 +375,17 @@ export async function routeStage(deps: OrchDeps, eventId: string): Promise<Route
     : norm.author === null || /bot|channel|chat$/.test(norm.author.kind) ? 'noise'
     : (e.text ?? '').trim() === '' ? 'empty'
     : 'qread';
+  // An edit of a message already read (§7.7: an edit is a new version of the same object) is stored and shown in its
+  // thread, but not Q-read again: a corrected typo would otherwise open a second case on the same ask, and the sender
+  // would get two replies (D-284 (10)). A case still drafting sees the edit in its thread; a live bundle on the
+  // thread was already invalidated by the edit's arrival (newer inbound).
+  if (next === 'qread' && norm.kind === 'edit') {
+    const [read] = await sql`
+      SELECT 1 FROM events o JOIN event_stages s ON s.event_id = o.id AND s.stage = 'route'
+      WHERE o.source_id = ${e.source_id} AND o.object_key = ${e.object_key} AND o.id <> ${eventId}
+        AND s.result->>'next' IN ('qread', 'edited', 'sender_quota') LIMIT 1`;
+    if (read) next = 'edited';
+  }
   // Sender quota (R9, SEC-08; D-189): an inbound sender gets at most N Q-reads per 10 minutes of message time, fewer
   // when unverified. Past it the message is stored, searchable and counted in the brief, but no model reads it, so
   // a flood can neither spend the plan nor open cases. Message time, not the clock: a replay or a backfill counts
@@ -465,12 +494,22 @@ async function classify(deps: OrchDeps, eventId: string): Promise<QReadStage> {
     people: q.people.filter((p) => personIds.has(p)) };
   const { timeZone } = await loadOwnerSettings(sql, deps);
   const ownerMessage = e.direction === 'out' && e.origin === 'owner';
+  // The connector's first sweep backfills days of history: an ask older than the source's first connector run goes to
+  // the brief, never to a case whose reply would go out on its own, as the owner, days late (D-284 (9)).
+  const [first] = await sql<{ at: Date }[]>`
+    SELECT value::timestamptz AS at FROM source_cursors WHERE source_id = ${e.source_id} AND cursor_key = '_first_run'`;
+  const backfill = first !== undefined && e.occurred_at < first.at;
   const results = asks.map((a, index) => (ownerMessage
     ? { index, addressee: 'other' as const, deadline: null, deadline_unparsed: null, triage: 'none' as const, reason: 'owner_message' }
-    : triage(a, index, kept, route, e.occurred_at, timeZone, norm.mentions_owner)));
+    : backfilled(triage(a, index, kept, route, e.occurred_at, timeZone, norm.mentions_owner), backfill)));
   deps.log?.info('qread', { event: eventId, kind: q.kind, asks: asks.length, dropped: q.asks.length - asks.length });
   return { skipped: null, ...(ownerMessage ? { owner_message: true } : {}), output: kept as unknown as JsonObject,
     dropped: { asks: q.asks.length - asks.length, commitments: q.commitments.length - commitments.length }, asks: results };
+}
+
+/** An ask from before the source's first connector run: a case becomes a brief item (D-284 (9)). */
+function backfilled(r: QReadAskResult, backfill: boolean): QReadAskResult {
+  return backfill && r.triage === 'case' ? { ...r, triage: 'brief', reason: 'before_first_run' } : r;
 }
 
 /**

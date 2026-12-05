@@ -55,6 +55,22 @@ describe.skipIf(!TEST_DB_URL)('source and route commands (live database)', () =>
     expect(audit?.n).toBe(2);
   });
 
+  it('source add for Slack fills the account from auth.test, or refuses one that is not the token\'s (D-284)', async () => {
+    const slackAuth = async () => ({ teamId: 'T0SYNTH02', userId: 'U0OWNER02' });
+    lines = [];
+    expect(await runSource(['add', 'slack-two', '--connector', 'slack', '--domain', 'work'], db.sql, io, { slackAuth })).toBe(0);
+    const [row] = await db.sql<{ account_ref: string }[]>`SELECT account_ref FROM sources WHERE id = 'slack-two'`;
+    expect(row?.account_ref).toBe('T0SYNTH02/U0OWNER02');
+    lines = [];
+    expect(await runSource(['add', 'slack-two', '--connector', 'slack', '--account', 'E0ENT/U0OWNER02', '--domain', 'work'], db.sql, io,
+      { slackAuth })).toBe(64);
+    expect(lines.join('\n')).toContain('auth.test says T0SYNTH02/U0OWNER02');
+    lines = [];
+    expect(await runSource(['add', 'slack-three', '--connector', 'slack', '--domain', 'work'], db.sql, io,
+      { slackAuth: async () => { throw new Error('no credential'); } })).toBe(64);
+    await db.sql`UPDATE sources SET status = 'revoked' WHERE id = 'slack-two'`;
+  });
+
   it('source add refuses bad arguments and a connector change', async () => {
     expect((await run(runSource, ['add', 'x', '--connector', 'email', '--account', 'a', '--domain', 'work'])).code).toBe(64);
     expect((await run(runSource, ['add', 'x', '--connector', 'slack', '--account', 'a', '--domain', 'synthetic'])).code).toBe(64);

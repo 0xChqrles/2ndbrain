@@ -26,7 +26,7 @@
 import { z } from 'zod';
 import type { Db } from '../core/db.js';
 import { TelegramSendError, type TelegramSendApi, type TgOwnMessage } from '../conn/telegram/api.js';
-import { extractMentions, extractUrls, NotSentError, type ActionSpec, type ReconcileVerdict } from './registry.js';
+import { extractMentions, extractUrls, HaltedNotSentError, NotSentError, type ActionSpec, type ReconcileVerdict } from './registry.js';
 
 // ─────────────────────────────── params ───────────────────────────────
 
@@ -229,7 +229,9 @@ export function telegramMessageSend(cfg: TelegramExecutorConfig | null): ActionS
         sent = await api.sendText(peer, p.text, { randomId: telegramRandomId(idemKey), replyTo: p.reply_to_msg_id, topicId: p.topic_id,
           beforeSend: async () => (await halted?.()) ?? false });
       } catch (err) {
-        if (err instanceof TelegramSendError && err.notSent) throw new NotSentError(`telegram: ${err.code}`);
+        if (err instanceof TelegramSendError && err.notSent) {
+          throw err.code === 'halted' ? new HaltedNotSentError() : new NotSentError(`telegram: ${err.code}`);
+        }
         throw new Error('telegram: the send may have happened', { cause: err });
       }
       // Never the text: forget clears executions.result, and the message lives on at Telegram.

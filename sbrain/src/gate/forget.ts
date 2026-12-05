@@ -4,7 +4,8 @@
 //   forgetPlan   what the target reaches (forget_scope, read-only): shown before --confirm
 //   forget       invalidates every live card in the scope through the gate's own invalidateProposal (a pending or
 //                approved-but-unstarted bundle never executes; an executed one keeps its approval and hashes), then
-//                memory_forget (migrations/0011_memory_ops.sql) deletes and wipes, and the audit row is appended
+//                memory_forget (migrations/0011_memory_ops.sql; 0021 wraps it for the step-2 tables) deletes and
+//                wipes, and the audit row is appended
 //
 // This module is the only caller of memory_forget (test/writers.test.ts). The hash-chained audit log holds ids and
 // hashes only, so nothing in it is rewritten and `sbrain audit verify` still passes.
@@ -68,6 +69,11 @@ export interface ForgetCounts {
   recaps: number;
   /** Delivered Telegram messages that showed the content: not deleted (D-213). */
   telegram_residue: number;
+  /** Step-2 copies redacted (migration 0021, D-284): heartbeat digests, missions, `agent` notifications, session outputs. */
+  heartbeats: number;
+  missions: number;
+  agent_notifications: number;
+  background_runs: number;
 }
 
 export type ForgetResult = { ok: true; actionId: string; invalidated: number; counts: ForgetCounts;

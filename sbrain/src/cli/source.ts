@@ -20,7 +20,8 @@ import { CONVERSATION_KEY } from './settings.js';
 export const SOURCE_USAGE = `usage: sbrain source add <id> --connector ${SOURCE_CONNECTORS.join('|')} --account <ref> --domain work|personal
                          [--scope pro|perso|project:<name>] [--read-scope <json>]
        sbrain source list
-  --account: slack <team id>/<user id>; telegram_user the Telegram user id \`sbrain telegram login\` printed.
+  --account: slack <team id>/<user id> (optional: filled from auth.test with the slack-user-token credential, and
+  checked against it when given); telegram_user the Telegram user id \`sbrain telegram login\` printed.
   --scope: the default scope of its events (else work → pro, personal → perso). Re-adding a source updates it and
   makes it active again.`;
 
@@ -35,7 +36,8 @@ interface Io {
   err: (l: string) => void;
 }
 
-export async function runSource(argv: readonly string[], sql: Sql, io: Io): Promise<number> {
+export async function runSource(argv: readonly string[], sql: Sql, io: Io,
+  opts: { slackAuth?: () => Promise<{ teamId: string; userId: string }> } = {}): Promise<number> {
   const [sub, ...rest] = argv;
   if (sub === 'list') {
     const rows = await listSources(sql);
@@ -59,9 +61,26 @@ export async function runSource(argv: readonly string[], sql: Sql, io: Io): Prom
     return 64;
   }
   const { values: v, positionals } = parsed;
-  if (positionals.length !== 1 || !v.connector || !v.account || !v.domain) {
+  if (positionals.length !== 1 || !v.connector || (!v.account && v.connector !== 'slack') || !v.domain) {
     io.err(SOURCE_USAGE);
     return 64;
+  }
+  let accountRef = v.account ?? '';
+  // Slack: the connector refuses to start unless the account is exactly the token's `<team id>/<user id>`, which no
+  // Slack screen shows; auth.test gives it (D-284 (15)).
+  if (v.connector === 'slack') {
+    const auth = opts.slackAuth ? await opts.slackAuth().catch(() => null) : null;
+    const account = auth ? `${auth.teamId}/${auth.userId}` : null;
+    if (account === null && !v.account) {
+      io.err('--account <team id>/<user id> is needed: the slack-user-token credential could not be read or auth.test failed');
+      return 64;
+    }
+    if (account !== null && v.account && v.account !== account) {
+      io.err(`--account ${v.account} is not the token's account: auth.test says ${account}`);
+      return 64;
+    }
+    if (account === null && opts.slackAuth) io.err('warning: auth.test could not check --account (the connector refuses a mismatch at start)');
+    accountRef = account ?? accountRef;
   }
   let readScope: Record<string, unknown> | undefined;
   if (v['read-scope'] !== undefined) {
@@ -74,7 +93,7 @@ export async function runSource(argv: readonly string[], sql: Sql, io: Io): Prom
       return 64;
     }
   }
-  const input = sourceInputOf({ id: positionals[0], connector: v.connector, accountRef: v.account, domain: v.domain,
+  const input = sourceInputOf({ id: positionals[0], connector: v.connector, accountRef, domain: v.domain,
     defaultScope: v.scope ?? null, ...(readScope ? { readScope } : {}) });
   if (typeof input === 'string') {
     io.err(input);
@@ -86,7 +105,8 @@ export async function runSource(argv: readonly string[], sql: Sql, io: Io): Prom
     return 1;
   }
   io.out(`${r.created ? 'added' : `updated (was ${r.was})`}: ${input.id} (${input.connector}, ${input.domain}`
-    + `${input.defaultScope ? `, scope ${input.defaultScope}` : ''}). Start it with sbrain conn ${input.id}, or serve --connectors.`);
+    + `${input.defaultScope ? `, scope ${input.defaultScope}` : ''}). A running serve --connectors starts it within 30 s`
+    + ` (sbrain conn ${input.id} only when serve is not running: never both on one Telegram session).`);
   return 0;
 }
 

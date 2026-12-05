@@ -74,7 +74,7 @@ export interface AgentTools {
   notifyOwner?: (i: { sessionId: string; agentId: string; text: string; when: 'now' | 'brief'; dedupKey: string })
     => Promise<ToolResult<{ notification_id: string; delivery: string; deduped: boolean }>>;
   caseGet?: (caseId: string) => Promise<ToolResult<{ case: JsonObject }>>;
-  caseUpdate?: (i: { agentId: string; caseId: string; op: 'close' | 'restart'; revision: number | null })
+  caseUpdate?: (i: { agentId: string; caseId: string; op: 'close'; revision: number | null })
     => Promise<ToolResult<{ state: string; revision: number }>>;
 }
 
@@ -163,8 +163,8 @@ const NotifyOwnerArgs = z.strictObject({
 const CaseGetArgs = z.strictObject({ case_id: z.uuid() });
 const CaseUpdateArgs = z.strictObject({
   case_id: z.uuid(),
-  /** `close`: close it silently (nothing goes out); `restart`: a case a halt paused starts again where it stopped. */
-  op: z.enum(['close', 'restart']),
+  /** `close`: close it silently (nothing goes out). A case a halt paused is the owner's to restart or close (D-284). */
+  op: z.enum(['close']),
   /** The revision case_get showed: the update applies only if the case is still at it. */
   revision: z.number().int().nonnegative().optional(),
 });
@@ -268,8 +268,8 @@ const TOOL_DEFS: readonly ToolDef[] = [
   {
     name: 'case_update',
     description: [
-      'Change a case: op "close" closes it silently (no reply goes out; only before a proposal, or when a halt',
-      'paused it); op "restart" starts a case a halt paused again where it stopped. Pass the revision case_get',
+      'Change a case: op "close" closes it silently (no reply goes out; only before a proposal). A case a halt',
+      'paused is the owner\'s to restart or close: tell them. Pass the revision case_get',
       'showed, so a case that moved meanwhile is left alone. sbrain\'s case pipeline sends the replies: never send a',
       'case\'s reply yourself with action_submit.',
     ].join(' '),

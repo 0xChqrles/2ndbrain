@@ -208,7 +208,7 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
   const { runLeadTurn } = await import('../harness/turn.js');
   const { runAgentTurn } = await import('../harness/session.js');
   const { listProjects } = await import('../orch/projects.js');
-  const { ownerConversationDomain } = await import('../orch/ownerturn.js');
+  const { agentConversationDomain } = await import('../orch/ownerturn.js');
   const { mkdirSync } = await import('node:fs');
   const env = process.env;
   const cfg = loadInstanceConfig(env);
@@ -256,7 +256,7 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
     const workspace = mirror === null ? null : leadWorkspace(join(cfg.dataDir, 'worktrees'), agentId);
     const plainDir = plainAgent === null ? null : agentWorkdir(plainAgent, plainRow?.workdir, cfg);
     if (plainDir !== null) mkdirSync(plainDir, { recursive: true });
-    const domain = project?.domain ?? await ownerConversationDomain(sql);
+    const domain = project?.domain ?? await agentConversationDomain(sql, agentId);
     // The agent's engine session, resumed turn after turn (§5.5): only the new message is sent.
     let engineSessionId: string | null = null;
     const activate = chatActivation({ sql, gate }, { agentId, domain });

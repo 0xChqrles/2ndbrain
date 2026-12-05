@@ -39,6 +39,8 @@ export interface ThreadMessage {
   direction: 'in' | 'out' | 'internal';
   occurredAt: string;
   text: string;
+  /** An edited version of an earlier message in this list (same message, new text; D-284 (10)). */
+  edited?: true;
 }
 
 /** The ids the Q-reader may use in `project` and `people` (qreadSchemaFor builds the constrained schema). */

@@ -29,6 +29,20 @@ export async function runSlackConnector(deps: SlackConnectorDeps): Promise<void>
   const sleep = deps.sleep ?? abortableSleep;
   const auth = await deps.web.authTest();
   const src = await loadSlackSource(deps.sql, deps.sourceId, auth);
+  const lookup = deps.web.userName?.bind(deps.web);
+  if (lookup) {
+    // Authors' display names for the raw rows (D-284 (12)): one users.info per user per process, a failure is no name.
+    const names = new Map<string, string | null>();
+    src.userNames = async (ids) => {
+      const out: Record<string, string> = {};
+      for (const id of ids) {
+        if (!names.has(id)) names.set(id, await lookup(id).catch(() => null));
+        const n = names.get(id);
+        if (n) out[id] = n;
+      }
+      return out;
+    };
+  }
   deps.log.info('slack connector starting', { source: src.id });
 
   // One sweep at a time; a request during a sweep runs one more right after it.

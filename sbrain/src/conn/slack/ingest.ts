@@ -20,6 +20,19 @@ export interface SlackSource {
   teamId: string;
   ownerUserId: string;
   teamUrl: string;
+  /** Looks up authors' display names (the connector sets it over users.info, with a cache; D-284 (12)). */
+  userNames?: (userIds: readonly string[]) => Promise<Record<string, string>>;
+}
+
+/** The raw row with its authors' display names (other than the owner), when the source can look them up. */
+async function withNames(src: SlackSource, raw: RawSlack): Promise<RawSlack> {
+  if (!src.userNames) return raw;
+  const m = raw.message as Partial<SlackMessageEvent>;
+  const ids = [...new Set([m.user, m.message?.user, m.previous_message?.user]
+    .filter((u): u is string => typeof u === 'string' && u !== src.ownerUserId))];
+  if (ids.length === 0) return raw;
+  const names = await src.userNames(ids).catch(() => ({}));
+  return Object.keys(names).length === 0 ? raw : { ...raw, user_names: names };
 }
 
 /**
@@ -87,8 +100,8 @@ export async function ingestEvent(sql: Sql, src: SlackSource, payload: unknown, 
   if (!ev.success) return 'ignored';
   const channelType = ev.data.channel_type ?? null;
   if (channelType === null) return 'ignored';
-  const raw = RawSlack.parse({ v: 1, via: 'events', team_id: src.teamId, owner_user_id: src.ownerUserId,
-    team_url: src.teamUrl, channel: ev.data.channel, channel_type: channelType, event_id: cb.data.event_id, message: ev.data });
+  const raw = await withNames(src, RawSlack.parse({ v: 1, via: 'events', team_id: src.teamId, owner_user_id: src.ownerUserId,
+    team_url: src.teamUrl, channel: ev.data.channel, channel_type: channelType, event_id: cb.data.event_id, message: ev.data }));
   const prepared = await prepareFiles(sql, src, raw, files);
   const stored = prepared === null ? await insertRaw(sql, src, raw) : await sql.begin((tx) => insertRaw(tx, src, raw, prepared));
   return stored ? 'stored' : 'duplicate';
@@ -183,8 +196,11 @@ async function sweepConversation(sql: Sql, src: SlackSource, web: SlackWebApi, c
     }
   }
 
-  const raws = messages.map((m) => RawSlack.parse({ v: 1, via: 'history', team_id: src.teamId, owner_user_id: src.ownerUserId,
-    team_url: src.teamUrl, channel: conv.id, channel_type: conv.type satisfies ChannelType, event_id: null, message: m }));
+  const raws: RawSlack[] = [];
+  for (const m of messages) {
+    raws.push(await withNames(src, RawSlack.parse({ v: 1, via: 'history', team_id: src.teamId, owner_user_id: src.ownerUserId,
+      team_url: src.teamUrl, channel: conv.id, channel_type: conv.type satisfies ChannelType, event_id: null, message: m })));
+  }
   const prepared: (PreparedAttachment[] | null)[] = [];
   for (const raw of raws) prepared.push(await prepareFiles(sql, src, raw, files));
 

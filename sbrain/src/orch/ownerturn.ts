@@ -33,7 +33,7 @@ import { l0Directives } from '../gate/claims.js';
 import { closeSession, isHalted, openSession, type GateDeps } from '../gate/gateway.js';
 import { enqueue, PermanentJobError, type TaskName } from './jobs.js';
 import type { OwnerTurnPort } from './ports.js';
-import { runStep } from './support.js';
+import { haltedActivation, runStep } from './support.js';
 import { appendMessage, enqueueThreadClose, openThread } from './threads.js';
 
 /** Turns given to each activation (`sbrain chat`'s CHAT_HISTORY_TURNS) [ASSUMPTION: 20]. */
@@ -52,13 +52,24 @@ export interface OwnerTurnDeps {
 }
 
 /**
- * The domain of the owner's conversations with an agent that has no project (the CoS): a real one when the instance
- * ingests a real source (memory_search then reads all real memory, D-240), else the synthetic world (dev, tests).
+ * The domain of the owner's conversations with an agent that has no project: a real one when the instance ingests a
+ * real source (memory_search then reads all real memory, D-240), else the synthetic world (dev, tests). The agent's
+ * scope picks it when it can (D-284 (11)): Lead Perso (`perso`) works in `personal`, Lead Pro (`pro`) in `work`, when
+ * such a source is active, so their L0 directives and recap claims carry their own domain; the CoS (no scope) takes
+ * the first active real domain.
  */
-export async function ownerConversationDomain(sql: Db): Promise<string> {
+export async function ownerConversationDomain(sql: Db, scope: string | null = null): Promise<string> {
+  const want = scope === 'perso' ? 'personal' : scope === 'pro' ? 'work' : null;
   const [r] = await sql<{ domain: string }[]>`
-    SELECT domain FROM sources WHERE status = 'active' AND domain <> 'synthetic' ORDER BY domain DESC LIMIT 1`;
+    SELECT domain FROM sources WHERE status = 'active' AND domain <> 'synthetic'
+    ORDER BY (domain = ${want}) DESC NULLS LAST, domain DESC LIMIT 1`;
   return r?.domain ?? 'synthetic';
+}
+
+/** ownerConversationDomain for an agent, by the scope its definition declares. */
+export async function agentConversationDomain(sql: Db, agentId: string): Promise<string> {
+  const [a] = await sql<{ scope: string | null }[]>`SELECT def->>'scope' AS scope FROM agents WHERE id = ${agentId}`;
+  return ownerConversationDomain(sql, a?.scope ?? null);
 }
 
 /**
@@ -73,7 +84,7 @@ export async function openAppThread(sql: Sql, gate: GateDeps, input: { projectNa
     const [agent] = await sql<{ status: string; runtime: string }[]>`SELECT status, runtime FROM agents WHERE id = ${agentId}`;
     if (agent?.status !== 'active' || agent.runtime !== 'agent') return { ok: false, reason: 'no_agent' };
     if (await isHalted(sql, gate)) return { ok: false, reason: 'halted' };
-    const domain = await ownerConversationDomain(sql);
+    const domain = await agentConversationDomain(sql, agentId);
     const presence = await openSession(sql, gate, { agentId, domain, originChannel: 'web', priority: 'owner',
       ttlSeconds: APP_THREAD_TTL_SECONDS, budgetTokens: 0 });
     const threadId = await openThread(sql, { agentId, surface: 'app', mode, domain, projectId: null });
@@ -198,7 +209,7 @@ export async function postTopicMessage(sql: Sql, gate: GateDeps, input: { agentI
     project = { id: p.id, domain: p.domain ?? 'synthetic' };
   }
   if (await isHalted(sql, gate)) return { ok: false, reason: 'halted' };
-  const domain = project?.domain ?? await ownerConversationDomain(sql);
+  const domain = project?.domain ?? await ownerConversationDomain(sql, agent.scope);
   const mode = agent.mode && isMode(agent.mode) ? agent.mode : DEFAULT_MODE;
   return sql.begin(async (tx) => {
     // One open thread per agent: two messages at once must not open two.
@@ -296,6 +307,18 @@ export async function leadTurnStage(deps: OwnerTurnDeps, threadId: string, messa
   if (await isHalted(sql, deps.gate)) throw new PermanentJobError('halted');
 
   const card = port.loadMode(msg.mode ?? t.mode);
+  // A turn a halt killed is not run again after the resume: its session had full tools, and its shell, git and web
+  // effects would repeat (ACTIONS §9.8; D-284 (3)). The owner gets a reply saying so, where they wrote.
+  if (await haltedActivation(sql, t.agent_id, 'message', messageId)) {
+    const stopped = 'Stopped by the halt before I finished; nothing restarts on its own. Send it again if you still want it.';
+    await appendMessage(sql, threadId, { author: 'agent', text: stopped, mode: card.id, at: deps.gate.now?.() ?? new Date() },
+      telegram === null ? undefined : async (tx) => { await enqueueReply(tx, threadId, messageId, telegram); });
+    if (telegram === null) {
+      await port.replied?.({ threadId, agentId: t.agent_id, text: stopped, telegram: null })
+        .catch((err: unknown) => deps.log?.warn('reply push failed', { thread: threadId, error: err instanceof Error ? err.name : 'Error' }));
+    }
+    return;
+  }
   const directives = (await l0Directives(sql, { domain: t.domain, projectId: t.project_id })).map((d) => d.text);
   const history = msgs.slice(0, at).slice(-OWNER_TURN_HISTORY).map((m) => ({ author: m.author, text: m.text }));
   // One run per owner message (agent, `message`, its id): its output is reused by a re-run, and its trigger keys the

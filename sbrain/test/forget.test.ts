@@ -22,6 +22,7 @@ import { gateRegistry, m0Registry } from '../src/gate/actions.js';
 import { confirmClaims, correctClaim, l0Directives, proposeClaim } from '../src/gate/claims.js';
 import { forget } from '../src/gate/forget.js';
 import { approve, getCard, openSession, runOutbox, type GateDeps } from '../src/gate/gateway.js';
+import { heartbeatTick } from '../src/orch/heartbeat.js';
 import { createFakeEngine } from '../src/runner/fake.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 
@@ -178,10 +179,18 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
   it('forgetting the executed message leaves the marker in no column of any table; the audit chain verifies', async () => {
     const main = cases['main'] ?? '';
     const ev = await sourceEvent(main);
+    // The step-2 tables that copy memory text (D-284 (5)): a heartbeat digest (the overdue bound commitment) and a
+    // mission whose brief quotes it.
+    const tick = await heartbeatTick({ sql: db.sql, gate: deps, now: () => new Date('2026-12-07T10:00:00Z') });
+    expect(tick.status).toBe('woke');
+    await db.sql`INSERT INTO missions (owner_agent, created_by_agent, brief, idem_key)
+                 VALUES ('cos', 'cos', ${db.sql.json({ v: 1, brief: `Follow up: deliver the ${MARK} work`, repo: null, title: null })}, 'forget-test')`;
+    const before = (await scan(db.sql, MARK)).map((h) => h.replace(/ \(\d+\)$/, ''));
+    expect(before).toEqual(expect.arrayContaining(['heartbeats.digest', 'missions.brief']));
     const r = await forget(db.sql, deps, { kind: 'event', target: ev, channel: 'cli' });
     if (!r.ok) throw new Error(r.error);
     expect(r.invalidated).toBe(0); // executed: its approval and hashes stay
-    expect(r.counts).toMatchObject({ events: 1, raw: 1, cases: 1, proposals: 1, commitments: 1 });
+    expect(r.counts).toMatchObject({ events: 1, raw: 1, cases: 1, proposals: 1, commitments: 1, heartbeats: 1, missions: 1 });
     expect(r.counts.claims_retracted).toBeGreaterThanOrEqual(1); // the bound commitment's lineage
     expect(r.counts.telegram_residue).toBeGreaterThanOrEqual(1); // the delivered card, recorded not deleted
     expect(await scan(db.sql, MARK)).toEqual([]);

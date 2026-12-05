@@ -188,11 +188,17 @@ As built (M0, M4, D-136, D-196, D-198, D-209, D-216, D-219), unchanged in substa
   `telegram.reply`, which pushes a reply an agent already wrote to the owner's message (no model, no third party).
 - **Resume** with `sbrain resume --confirm` (or `/resume` from Telegram; the CLI-signature requirement is dropped):
   halted cases come back `paused`, and the owner restarts or closes each. *As built (step 2):* `/resume` in Telegram
-  still answers that a halt resumes from the CLI only; allowing it is a small later change (D-283).
+  still answers that a halt resumes from the CLI only; allowing it is a small later change (D-283). Only the owner
+  restarts what a halt stopped (D-284 (3), (4)): an agent's `case_update` cannot restart or close a `halted` or
+  `paused` case, a mission the halt stopped gets no review session (which would invite its owner to start it again),
+  and an owner turn a halt killed is not run again after the resume: the owner gets a reply saying so where they
+  wrote.
 - *As built (D-258, plan G6):* a halt stops every approved bundle that still has a member not started, asked or auto.
   Its queued members become `cancelled` (execution error `cancelled:halted`), its approval, if any, is revoked, and orch
   parks its case `halted`, which becomes `paused` at the resume. Nothing queued before a halt runs after it unless the
-  owner restarts the case. The halt report counts these bundles ("approved actions stopped").
+  owner restarts the case. The halt report counts these bundles ("approved actions stopped"). *As built (D-284 (6)):*
+  a send already claimed that the executor's own halt check refuses before anything goes out (D-268) is recorded
+  `cancelled:halted` too, so its case is parked the same way instead of ending `failed`.
 - *As built (D-259):* `propose` and `approve` hold a share lock on the halt flag row, so a halt that lands while one is
   in flight waits for it and then cancels what it queued. A drafting case whose proposal for its revision already
   exists is not parked (its propose job finds that proposal after the resume), and the owner cannot restart a paused

@@ -17,10 +17,10 @@ _Last updated: 2026-12-05 (spec v2; §16 step 2 "Unblock" built, waiting for the
 (`deploy/README.md`), so sbrain runs with the laptop closed. Most of the live checks below are easiest to run there,
 on the real accounts. Then step 4, the engine pool.
 
-### Step 2, "Unblock" (built 2026-12-05 on branch `unblock`; plan `docs/plans/step2-unblock.md`; D-249 to D-283)
+### Step 2, "Unblock" (built 2026-12-05 on branch `unblock`; plan `docs/plans/step2-unblock.md`; D-249 to D-284)
 
 **What it built** (the plan's 18 commits plus their review-fix commits, each green on its own; migrations
-0014 to 0020):
+0014 to 0021):
 
 - **v1.1 controls deleted:** the harness contract test and its CI job, `boundaries.test.ts`, the policy property
   tests, the injection red-team scenarios (R2, R3, R4, R8) and triage items t-13 to t-20, URL defanging, the
@@ -56,12 +56,18 @@ on the real accounts. Then step 4, the engine pool.
 - **Heartbeat and missions:** the CoS heartbeat (serve only, every 45 min outside quiet hours) wakes the CoS when its
   SQL digest has something new; `mission_start` runs one session in its own worktree or scratch directory, in its own
   topic, reporting to the owning agent, which reviews it (D-281, D-282).
+- **Final review fixes** (D-284): only the owner restarts what a halt stopped (owner turns, paused cases, missions);
+  a heartbeat wake that never finished is no dedup reference; a revoked session tree closes its case instead of
+  re-proposing; the G5 retry happens once per case; a halt refused inside an executor parks the case; forget covers
+  heartbeats, missions and agent notifications (0021); backfilled asks and edits never auto-reply; first-seen senders
+  are named; Lead Perso works in the personal domain; owner turns and consults have their own worker; serve picks up
+  new sources; `source add` reads the Slack account from `auth.test`.
 
 **Measured from the code (2026-12-05, `node:24` against Postgres 18; D-283):**
 
 | | |
 |---|---|
-| Test suite | typecheck clean; 63 test files, **977 tests passed**, 5 skipped (need `pg_dump`/restic or a TTY for `attach`), 3 todo |
+| Test suite | typecheck clean; 63 test files, **984 tests passed**, 5 skipped (need `pg_dump`/restic or a TTY for `attach`), 3 todo |
 | Replay scenarios | **9** on cassettes: main-flow, s-stale, s-audit, s-own, s-halt, s-focus, s-async, s-async-ask, r9-flood (was 12; R2, R3, R4, R8 deleted, s-async-ask added). s-audit and r9-flood run on hand-written CoS/Writer cassettes until re-recorded (D-263) |
 | Crash points | **33** points (`core/crash.ts`), **77** crash scenarios over three flows (auto reply, asked card, S-stale follow-up) plus 3 checks; every point is reached |
 | Halt drill | DB stopped: everything stops within 1 s of the sentinel; serve SIGSTOPped: the CLI returns at once and everything stops within 1 s of SIGCONT; nothing queued runs, then or after the resume |

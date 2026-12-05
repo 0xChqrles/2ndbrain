@@ -25,7 +25,7 @@ import type { ConsultInput, CosCaseInput, NotificationToDeliver, QReadEvent, Wri
 import { resolveRouteTarget, setConversationRoute } from '../src/orch/routing.js';
 import { addresseeOf, normalizeStage } from '../src/orch/stages.js';
 import { outboxTick, pipelineHandlers, startOrch, sweepTick } from '../src/orch/start.js';
-import { transitionCase, type OrchDeps } from '../src/orch/support.js';
+import { threadMessages, transitionCase, type OrchDeps } from '../src/orch/support.js';
 import { loadWorld, seedWorld } from '../src/orch/world.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 import { FakeSlackSend } from './support/slack-api-mock.js';
@@ -801,6 +801,43 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     const [c] = await db.sql<{ scope: string; status: string }[]>`
       SELECT c.scope, p.status FROM cases c JOIN entities p ON p.id = c.sender_id WHERE c.thread_key = 'telegram:5000000002'`;
     expect(c).toEqual({ scope: 'perso', status: 'unverified' });
+  });
+
+  it('a first-seen sender is named from the connector; an edit of a read message is not read again; backfill goes to the brief (D-284)', async () => {
+    await realSources();
+    fakes.script = (e) => (e.text.startsWith('can you send the deck') ? request(e.text, null, 'other', { kind: 'question' }) : fyi());
+    // The connector saw the sender's name (raw sender_name): the person is named, here renamed from its placeholder.
+    const first = await ingest('tg-test', 'names-1', { ...tgRaw('private-in', { id: 9001, message: 'can you send the deck by tomorow?' }),
+      sender_name: 'Alex Synthetic' });
+    await drain();
+    const [p] = await db.sql<{ name: string }[]>`
+      SELECT e.name FROM entities e JOIN entity_aliases a ON a.entity_id = e.id WHERE a.alias_kind = 'telegram_user' AND a.value = '5000000002'`;
+    expect(p?.name).toBe('Alex Synthetic');
+    expect(await eventOf(first)).toMatchObject({ next: 'qread' });
+    const reads = fakes.qreadCalls.length;
+    // Ten seconds later the sender fixes the typo: the edit is stored, shown in the thread, and not Q-read again.
+    const edit = await ingest('tg-test', 'names-1e', tgRaw('private-in', { id: 9001, message: 'can you send the deck by tomorrow?',
+      editDate: 1796115610 }));
+    await drain();
+    expect(await eventOf(edit)).toMatchObject({ next: 'edited' });
+    expect(fakes.qreadCalls).toHaveLength(reads);
+    const [cases] = await db.sql<{ n: number }[]>`
+      SELECT count(*)::int AS n FROM cases WHERE thread_key = 'telegram:5000000002' AND source_event IN
+        (SELECT id FROM events WHERE raw_id IN (${first}, ${edit}))`;
+    expect(cases?.n).toBe(1);
+    const thread = await threadMessages(db.sql, 'telegram:5000000002');
+    expect(thread.filter((m) => m.text.startsWith('can you send the deck')).map((m) => m.edited ?? false)).toEqual([false, true]);
+    // A message from before the source's first connector run (the first sweep's backfill) never opens a case.
+    await db.sql`INSERT INTO source_cursors (source_id, cursor_key, value) VALUES ('tg-test', '_first_run', '2100-01-01T00:00:00Z')`;
+    try {
+      const old = await ingest('tg-test', 'names-2', tgRaw('private-in', { id: 9002, message: 'can you send the deck by Monday?' }));
+      await drain();
+      const [q] = await db.sql<{ asks: { triage: string; reason: string }[] }[]>`
+        SELECT s.result->'asks' AS asks FROM event_stages s JOIN events e ON e.id = s.event_id WHERE e.raw_id = ${old} AND s.stage = 'qread'`;
+      expect(q?.asks).toEqual([expect.objectContaining({ triage: 'brief', reason: 'before_first_run' })]);
+    } finally {
+      await db.sql`DELETE FROM source_cursors WHERE source_id = 'tg-test' AND cursor_key = '_first_run'`;
+    }
   });
 
   it('scope: a project match overrides the source default; a conversation rule sets it (T4, T5)', async () => {

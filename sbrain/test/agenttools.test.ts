@@ -221,13 +221,16 @@ describe.skipIf(!TEST_DB_URL)('agent session tools (live database)', () => {
     const got = await toolCall(s.token, 'case_get', { case_id: c.id });
     expect(got.payload).toMatchObject({ ok: true, case: { id: c.id, state: 'drafting', revision: 0, ask: null, proposals: [], consults: [],
       thread: [expect.objectContaining({ text: 'Can you send me the photos?', direction: 'in' })] } });
+    await db.sql`UPDATE cases SET state = 'paused' WHERE id = ${c.id}`; // a case a halt paused is the owner's (D-284)
+    expect((await toolCall(s.token, 'case_update', { case_id: c.id, op: 'close' })).payload).toEqual({ ok: false, error: 'paused_by_halt:owner_decides' });
+    await db.sql`UPDATE cases SET state = 'drafting' WHERE id = ${c.id}`;
     expect((await toolCall(s.token, 'case_update', { case_id: c.id, op: 'close', revision: 3 })).payload).toEqual({ ok: false, error: 'revision:0' });
     expect((await toolCall(s.token, 'case_update', { case_id: c.id, op: 'close', revision: 0 })).payload)
       .toEqual({ ok: true, state: 'closed_silent', revision: 0 });
     expect((await toolCall(s.token, 'case_update', { case_id: c.id, op: 'close' })).payload).toEqual({ ok: true, state: 'closed_silent', revision: 0 });
     const [t] = await db.sql<{ by: string }[]>`SELECT by FROM case_transitions WHERE case_id = ${c.id} AND to_state = 'closed_silent'`;
     expect(t?.by).toBe('agent:cos');
-    expect((await toolCall(s.token, 'case_update', { case_id: c.id, op: 'restart' })).payload).toEqual({ ok: false, error: 'state:closed_silent' });
+    expect((await toolCall(s.token, 'case_update', { case_id: c.id, op: 'restart' })).payload).toEqual({ ok: false, error: 'invalid_arguments' });
     expect((await toolCall(s.token, 'case_get', { case_id: '00000000-0000-7000-8000-000000000000' })).payload).toEqual({ ok: false, error: 'not_found' });
   });
 

@@ -319,6 +319,10 @@ knowledge-repo rewrite are superseded.
      notifications and commitments;
   5. briefs and recap cards, which keep no per-line provenance, lose the lines that show an erased text;
   6. the cases are closed and their sessions revoked.
+  7. *As built (step 2, migration 0021, D-284 (5)):* the step-2 copies of memory text are redacted too: heartbeat
+     digests that name an id in the scope or show one of its texts, missions (brief and report) started by a session
+     in the scope or showing one of its texts, `agent` notifications (`notify_owner`) and the outputs of background
+     sessions (heartbeat, mission, mission review) that show one. Texts are matched by fragment, as briefs are.
 
   *person* also wipes the entity's name and aliases and the claims about them. *source* covers every raw row and
   revokes the source. The audit log is never rewritten (ids and hashes only) and gains one `memory.forget` row.

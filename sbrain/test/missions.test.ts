@@ -169,7 +169,7 @@ describe.skipIf(!TEST_DB_URL)('missions (live database)', () => {
     expect((await lines(id)).map((l) => l.what)).toEqual(['Mission failed: Compare passport photo shops (interrupted)']);
   });
 
-  it('a failed session ends the mission failed (no retry); a halt mid-run too, and its review waits for the resume', async () => {
+  it('a failed session ends the mission failed (no retry); a halt mid-run too, and gets no review (the owner restarts it)', async () => {
     behave = async (i) => { if (i.purpose === 'mission') throw new Error('timeout: timeout'); return 'noted'; };
     const id = await start();
     await drain();
@@ -189,9 +189,11 @@ describe.skipIf(!TEST_DB_URL)('missions (live database)', () => {
     expect(runs.map((r) => r.purpose)).toEqual(['mission']);
     await db.sql`UPDATE system_flags SET value = '{"level": "none"}' WHERE key = 'halt'`;
     await drain();
-    expect(runs.map((r) => r.purpose)).toEqual(['mission', 'mission_report']);
+    // No review after the resume: the owning agent would be invited to start the halted work again (D-284 (4)).
+    expect(runs.map((r) => r.purpose)).toEqual(['mission']);
+    expect((await mission(halted))?.status).toBe('failed');
     await missionRunStage(deps, halted); // and never again
-    expect(runs).toHaveLength(2);
+    expect(runs).toHaveLength(1);
   });
 
   it('a paused mission agent waits (nothing ran); a bad brief fails without a session', async () => {

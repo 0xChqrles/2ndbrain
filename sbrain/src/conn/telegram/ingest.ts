@@ -69,7 +69,7 @@ export async function storeItems(sql: Sql, src: TelegramSource, items: readonly 
   for (const it of items) {
     const parsed = inScope(src.scope, it.chat)
       ? RawTelegram.safeParse({ v: 1, via, owner_id: src.account, chat: it.chat, message: it.message,
-        ...(it.senderBot === true ? { sender_bot: true } : {}) })
+        ...(it.senderBot === true ? { sender_bot: true } : {}), ...(it.senderName !== undefined ? { sender_name: it.senderName } : {}) })
       : null;
     if (!parsed?.success) {
       result.skipped++;

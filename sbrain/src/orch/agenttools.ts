@@ -7,8 +7,9 @@
 //   notifyOwner    a notifier item of kind `agent` (the policy decides the tier; text never buys an interrupt), once per key,
 //                  posted in the calling agent's Telegram topic (a mission's: its own, `mission:<id>`)
 //   caseGet        a case as an agent reads it
-//   caseUpdate     close silently (before any live proposal, or paused) or restart a paused case, guarded on the revision;
-//                  the close and the gate's propose lock the case row, so a reply is never queued for a closed case
+//   caseUpdate     close silently (before any live proposal), guarded on the revision; the close and the gate's propose
+//                  lock the case row, so a reply is never queued for a closed case. A case a halt stopped (halted,
+//                  paused) is the owner's to restart or close (D-284 (4))
 
 import type { Sql } from '../core/db.js';
 import type { JsonObject, JsonValue } from '../core/hash.js';
@@ -16,7 +17,6 @@ import { QReadOutput } from '../core/protocol.js';
 import { cancelCaseConsults } from '../gate/control.js';
 import type { AgentTools } from '../gate/mcp.js';
 import { askHash } from './cases.js';
-import { restartCase } from './control.js';
 import { enqueue } from './jobs.js';
 import { MISSION_AGENT, MISSION_RUN_ATTEMPTS, missionTopic } from './missions.js';
 import { notifierDeps, notify } from './notifier.js';
@@ -24,7 +24,7 @@ import { getStage, threadMessages, type CaseState, type OrchDeps } from './suppo
 import type { QReadStage } from './stages.js';
 
 /** States a case may be closed from by an agent: before any proposal, or parked by a halt (nothing ran, D-198). */
-const CLOSABLE: readonly CaseState[] = ['new', 'investigating', 'awaiting_consult', 'drafting', 'halted', 'paused'];
+const CLOSABLE: readonly CaseState[] = ['new', 'investigating', 'awaiting_consult', 'drafting'];
 
 export function agentTools(deps: OrchDeps): Required<Omit<AgentTools, 'runConsult'>> {
   return {
@@ -51,10 +51,9 @@ export function agentTools(deps: OrchDeps): Required<Omit<AgentTools, 'runConsul
       const [c] = await deps.sql<{ state: CaseState; revision: number }[]>`SELECT state, revision FROM cases WHERE id = ${i.caseId}`;
       if (!c) return { ok: false, error: 'not_found' };
       if (i.revision !== null && c.revision !== i.revision) return { ok: false, error: `revision:${c.revision}` };
-      if (i.op === 'restart') {
-        const r = await restartCase(deps, i.caseId, actor);
-        return r.ok ? { ok: true, state: r.state, revision: r.revision } : { ok: false, error: r.reason };
-      }
+      // A paused case is one a halt stopped: only the owner restarts or closes it (ACTIONS §9.8, ORGANIZATION §4.3;
+      // D-284 (4)), from the paused-cases card or `sbrain case restart|close`.
+      if (c.state === 'paused' || c.state === 'halted') return { ok: false, error: 'paused_by_halt:owner_decides' };
       const closed = await closeSilently(deps.sql, i.caseId, i.revision, actor);
       if (!closed.ok) return closed;
       await cancelCaseConsults(deps.sql, i.caseId, actor); // a Lead still working on it has nobody to answer

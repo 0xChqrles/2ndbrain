@@ -450,18 +450,42 @@ export const main: EntryMain = async (argv) => {
 
   const stopConnectors = new AbortController();
   const running: Promise<number>[] = [];
+  let sourcePoll: NodeJS.Timeout | null = null;
   if (connectors) {
     const { runConnector } = await import('./conn/main.js');
-    const sources = await sql<{ id: string }[]>`
-      SELECT id FROM sources WHERE status = 'active' AND connector IN ('slack', 'telegram_user') ORDER BY id`;
-    for (const s of sources) {
-      const clog = createLogger(`conn:${s.id}`);
-      running.push(runConnector({ sql, cfg, source: s.id, signal: stopConnectors.signal, log: clog }).catch((err: unknown) => {
-        clog.error('connector stopped', { error: err instanceof Error ? err.name : 'Error' });
-        return 1;
-      }));
-    }
-    log.info('connectors started', { count: sources.length });
+    // Every active source gets a connector, including one added or re-activated while serve runs (`sbrain source add`
+    // needs no restart): the sources are re-read every 30 s. A connector that stops (an error, a revoke) is started
+    // again while its source is active, after a backoff that doubles up to 15 min (D-284 (14)). The error's message
+    // is logged (an id or a reason, never content), so a wrong `--account` says why.
+    const live = new Map<string, { running: boolean; failures: number; retryAt: number }>();
+    const startDue = async (): Promise<void> => {
+      const sources = await sql<{ id: string }[]>`
+        SELECT id FROM sources WHERE status = 'active' AND connector IN ('slack', 'telegram_user') ORDER BY id`;
+      let started = 0;
+      for (const s of sources) {
+        const st = live.get(s.id) ?? { running: false, failures: 0, retryAt: 0 };
+        if (st.running || Date.now() < st.retryAt || stopConnectors.signal.aborted) continue;
+        st.running = true;
+        live.set(s.id, st);
+        started++;
+        const clog = createLogger(`conn:${s.id}`);
+        running.push(runConnector({ sql, cfg, source: s.id, signal: stopConnectors.signal, log: clog }).catch((err: unknown) => {
+          clog.error('connector stopped', { error: err instanceof Error ? err.message.slice(0, 200) : 'Error' });
+          return 1;
+        }).then((code) => {
+          st.running = false;
+          st.failures = code === 0 ? 0 : st.failures + 1;
+          st.retryAt = Date.now() + (code === 0 ? 30_000 : Math.min(15 * 60_000, 30_000 * 2 ** Math.min(st.failures - 1, 5)));
+          return code;
+        }));
+      }
+      if (started > 0) log.info('connectors started', { count: started });
+    };
+    await startDue();
+    sourcePoll = setInterval(() => {
+      startDue().catch((err: unknown) => log.warn('source poll failed', { error: err instanceof Error ? err.name : 'Error' }));
+    }, 30_000);
+    sourcePoll.unref();
   }
 
   await new Promise<void>((resolve) => {
@@ -469,6 +493,7 @@ export const main: EntryMain = async (argv) => {
     lockLost.signal.addEventListener('abort', () => resolve(), { once: true });
   });
   log.info('stopping', { reason: lockLost.signal.aborted ? 'lock_lost' : 'signal' });
+  if (sourcePoll) clearInterval(sourcePoll);
   stopConnectors.abort();
   await served.stop();
   await Promise.all(running);

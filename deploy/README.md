@@ -31,8 +31,14 @@ Then, as the script prints:
    `deploy/slack/manifest.yaml`, and reinstall it if it predates the `chat:write` scope. The Telegram session file (`sbrain telegram login`)
    also sends as you (`telegram.message.send`, D-271; at most 30 sends an hour, into existing conversations only).
    Register each account as a source, or serve ingests nothing from it: `sudo sbrain source add <id> --connector slack
-   --account <team id>/<user id> --domain work` and `sudo sbrain source add <id> --connector telegram_user --account
-   <user id> --domain personal` (D-260; every message of an active source is triaged). `sudo sbrain route set
+   --domain work` (the account `<team id>/<user id>` is read from `auth.test` with the `slack-user-token` credential, and
+   checked against `--account` when you give one) and `sudo sbrain source add <id> --connector telegram_user --account
+   <user id> --domain personal` (D-260; every message of an active source is triaged). A running serve starts the
+   connector of a source added later within 30 s; never run `sbrain conn` for a Telegram source beside serve (two
+   clients on one session). Replies are sent as you without a card unless `ask_actions` says otherwise (D-241); the
+   first sweep reads 7 days back, and asks older than the connector's first run go to the brief, never to an
+   auto-executed case (D-284). For a supervised first run, `sudo sbrain settings set ask_actions '["*"]'` makes every
+   reply a card. `sudo sbrain route set
    <conversation> pro|perso|project:<name>` routes a conversation and `sudo sbrain route mute <conversation>` stops
    triaging it (D-261, D-262); these rules are instance data, never in the repo.
 2. `/etc/sbrain/sbrain.env`: `SBRAIN_TELEGRAM_OWNER_ID`, `SBRAIN_BACKUP_REPO`, `SBRAIN_HEARTBEAT_URL`, `SBRAIN_COCKPIT_URL`,
@@ -67,7 +73,11 @@ columns and a table the code before it writes (D-256), so rolling back past 0014
 (`pg_restore` of the dump in the last restic snapshot). 0017 contracts too: it narrows `agents.runtime` to `step` and
 `agent`, and the code before it writes `harness` (D-278). Run `sudo sbrain backup` before deploying a contracting
 migration. 0015 and 0016 are expanding: the code before them runs on their schema (new columns get their value
-from a default or a trigger). Pending approvals survive a deploy (D-80), and stages are idempotent (D-72), so a stop mid-flow is safe.
+from a default or a trigger); 0018 to 0021 are expanding too. Pending approvals survive a deploy, except, across 0014,
+a card that needed step-up (R3 or a new recipient, a first reply to someone): 0014 drops the step-up footer and the
+"new recipient" line, so the card no longer matches its hash and the next tap invalidates it (`card_changed`): nothing
+executes from it, and its case goes back to the CoS (D-284 (16)). Stages are idempotent (D-72), so a stop mid-flow is
+safe.
 
 ## Operating
 

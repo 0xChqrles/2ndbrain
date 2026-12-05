@@ -376,7 +376,12 @@ async function runSourceCommand(command: 'source' | 'route', argv: readonly stri
   const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_deploy', max: 2 });
   const io = { out: (l: string) => process.stdout.write(`${l}\n`), err: (l: string) => process.stderr.write(`${l}\n`) };
   try {
-    return await (command === 'source' ? runSource(argv, sql, io) : runRoute(argv, sql, io));
+    // A Slack source's account is checked against (or filled from) auth.test with the instance's user token (D-284).
+    const slackAuth = async (): Promise<{ teamId: string; userId: string }> => {
+      const { fetchSlackWebApi } = await import('../conn/slack/web.js');
+      return fetchSlackWebApi({ userToken: await readCredential('slack-user-token', cfg), maxRetries: 1 }).authTest();
+    };
+    return await (command === 'source' ? runSource(argv, sql, io, { slackAuth }) : runRoute(argv, sql, io));
   } finally {
     await sql.end();
   }
@@ -440,7 +445,7 @@ async function runTelegramLogin(): Promise<number> {
     });
     process.stdout.write(`Logged in. Session written to ${cfg.telegramSessionFile} (mode 0600).\n`
       + `Register the source: sbrain source add <id> --connector telegram_user --account ${userId} --domain personal,\n`
-      + 'then run sbrain conn <id> (or serve --connectors).\n');
+      + 'and a running serve --connectors starts it within 30 s (sbrain conn <id> only when serve is not running).\n');
     return 0;
   } finally {
     rl.close();

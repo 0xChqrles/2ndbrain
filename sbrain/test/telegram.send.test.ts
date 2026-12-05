@@ -469,7 +469,7 @@ describe.skipIf(!TEST_DB_URL)('Telegram sends through the gateway (live database
     expect((await recoverAtBoot(db.sql, deps)).reconciled).toEqual([{ actionId: id2, status: 'failed', reason: 'reconcile:not_sent' }]);
   });
 
-  it('halted: nothing sends; a halt landing after the claim fails the send as not sent', async () => {
+  it('halted: nothing sends; a halt landing after the claim fails the send as the halt\'s cancellation (D-284)', async () => {
     const id = await queued();
     writeFileSync(join(dir, 'halt'), '');
     try {
@@ -484,7 +484,7 @@ describe.skipIf(!TEST_DB_URL)('Telegram sends through the gateway (live database
       return fake;
     } } }) };
     try {
-      expect(await runOutbox(db.sql, slow)).toEqual([{ actionId: id2, status: 'failed', reason: 'not_sent' }]);
+      expect(await runOutbox(db.sql, slow)).toEqual([{ actionId: id2, status: 'failed', reason: 'cancelled:halted' }]);
     } finally {
       rmSync(join(dir, 'halt'));
     }

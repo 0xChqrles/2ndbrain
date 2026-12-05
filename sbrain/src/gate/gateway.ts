@@ -34,7 +34,7 @@ import { bindCommitments } from './claims.js';
 import { bundleDecision, evaluate, type DecisionKind, type EvalSession, type Evaluated } from './policy.js';
 import { SLACK_SEND_TYPES, slackUnescape } from './slack.js';
 import { TELEGRAM_SEND_TYPES } from './telegram.js';
-import { NotSentError, type ActionSpec, type Derived, type ExecuteResult, type ReconcileVerdict, type Registry } from './registry.js';
+import { HaltedNotSentError, NotSentError, type ActionSpec, type Derived, type ExecuteResult, type ReconcileVerdict, type Registry } from './registry.js';
 
 type Tx = Db;
 const H = 3_600_000;
@@ -1007,7 +1007,9 @@ async function executeOne(sql: Sql, deps: GateDeps, proposalId: string, actionId
     outcome = { actionId, status: 'succeeded', externalRef: r.externalRef };
     result = r.result;
   } catch (err) {
-    outcome = err instanceof NotSentError
+    // The executor's own halt check (D-268) is the halt's cancellation, after the claim: `cancelled:halted` (D-284).
+    outcome = err instanceof HaltedNotSentError ? { actionId, status: 'failed', reason: 'cancelled:halted' }
+      : err instanceof NotSentError
       ? { actionId, status: 'failed', reason: 'not_sent' }
       : { actionId, status: 'unknown', reason: 'ambiguous_failure' }; // at-most-once: never retried blindly
   }

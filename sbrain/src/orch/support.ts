@@ -220,14 +220,27 @@ export async function runStep<T extends JsonValue>(deps: Pick<OrchDeps, 'sql' | 
     await sql`UPDATE runs SET status = 'ok', output = ${sql.json(output)}, ended_at = now() WHERE id = ${run.id}`;
     return output;
   } catch (err) {
-    const name = err instanceof Error ? err.name : 'Error';
+    // A run that ends while sbrain is halted is recorded `halted` (the halt killed it): an activation with direct
+    // effects (an owner turn with full tools) is not run again after the resume (D-284 (3)).
+    const halted = await isHalted(sql, deps.gate);
+    const name = halted ? HALTED_RUN : err instanceof Error ? err.name : 'Error';
     await sql`UPDATE runs SET status = 'failed', error = ${name}, ended_at = now() WHERE id = ${run.id}`;
     // A step a halt killed is not a failure of the job: it waits for the resume (D-198) without spending an attempt.
-    if (await isHalted(sql, deps.gate)) throw new DeferJobError('halted');
+    if (halted) throw new DeferJobError('halted');
     throw err;
   } finally {
     await closeSession(sql, session.id);
   }
+}
+
+/** `runs.error` of a run that ended under a halt (runStep). */
+export const HALTED_RUN = 'halted';
+
+/** Whether an activation's run was stopped by a halt and never succeeded since. */
+export async function haltedActivation(sql: Db, agent: string, triggerKind: string, triggerRef: string): Promise<boolean> {
+  const rows = await sql<{ status: string; error: string | null }[]>`
+    SELECT status, error FROM runs WHERE agent_id = ${agent} AND trigger_kind = ${triggerKind} AND trigger_ref = ${triggerRef}`;
+  return !rows.some((r) => r.status === 'ok') && rows.some((r) => r.status === 'failed' && r.error === HALTED_RUN);
 }
 
 const STEP_CRASH: Readonly<Record<string, CrashPoint>> = {
@@ -275,8 +288,12 @@ export async function threadMessages(sql: Db, threadKey: string, opts: { before?
   // The author's name comes from the route stage's author_id, else from the sender identity the normalize stage
   // recorded (its alias): a step that runs while a newer message's route job is still queued (a recheck) sees the
   // same thread either way, so its input, and its cassette key, don't depend on that race.
-  const rows = await sql<{ id: string; name: string | null; direction: 'in' | 'out' | 'internal'; occurred_at: Date; text: string }[]>`
-    SELECT e.id, coalesce(a.name, an.name) AS name, e.direction, e.occurred_at, e.text FROM events e
+  const rows = await sql<{ id: string; name: string | null; direction: 'in' | 'out' | 'internal'; occurred_at: Date; text: string;
+    edited: boolean }[]>`
+    SELECT e.id, coalesce(a.name, an.name) AS name, e.direction, e.occurred_at, e.text,
+           EXISTS (SELECT 1 FROM events o WHERE o.source_id = e.source_id AND o.object_key = e.object_key
+                     AND o.object_version < e.object_version) AS edited
+    FROM events e
       LEFT JOIN entities a ON a.id = e.author_id
       LEFT JOIN event_stages ns ON ns.event_id = e.id AND ns.stage = 'normalize' AND e.author_id IS NULL
       LEFT JOIN entity_aliases al ON al.alias_kind = ns.result->'author'->>'kind' AND al.value = ns.result->'author'->>'id'
@@ -286,7 +303,7 @@ export async function threadMessages(sql: Db, threadKey: string, opts: { before?
       AND (${opts.excludeEvent ?? null}::uuid IS NULL OR e.id <> ${opts.excludeEvent ?? null}::uuid)
     ORDER BY e.occurred_at DESC, e.id DESC LIMIT ${opts.limit ?? 20}`;
   return rows.reverse().map((r) => ({ eventId: r.id, author: r.name, direction: r.direction,
-    occurredAt: r.occurred_at.toISOString(), text: r.text }));
+    occurredAt: r.occurred_at.toISOString(), text: r.text, ...(r.edited ? { edited: true as const } : {}) }));
 }
 
 // ─────────────────────────────── quotes ───────────────────────────────

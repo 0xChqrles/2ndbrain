@@ -207,6 +207,39 @@ describe.skipIf(!TEST_DB_URL)('heartbeat (live database)', () => {
     }
   });
 
+  it('a wake whose session did not finish is no dedup reference; an ask triaged into a case is not listed (D-284)', async () => {
+    await db.sql`UPDATE jobs SET status = 'done' WHERE status IN ('queued', 'running')`;
+    now = new Date('2026-12-06T08:59:00Z');
+    const [e] = await db.sql<{ id: string }[]>`
+      INSERT INTO events (source_id, domain, direction, object_key, object_version, occurred_at, thread_key, text, content_hash, origin)
+      VALUES ('sim', 'synthetic', 'in', 'hb-case', 1, ${now}, 'sim:general:9', 'Can you review it?', ${sha256('hb-case')}, 'external')
+      RETURNING id`;
+    await db.sql`INSERT INTO event_stages (event_id, stage, result) VALUES (${e?.id ?? null}, 'qread',
+      ${db.sql.json({ skipped: null, output: { v: 1, kind: 'request', topic: 'other', project: null, project_confidence: 0, people: [],
+        asks: [], commitments: [], claimed_urgency: 'none', gist: 'asks for a review' }, dropped: { asks: 0, commitments: 0 },
+        asks: [{ index: 0, addressee: 'owner', deadline: null, deadline_unparsed: null, triage: 'case', reason: 'explicit_ask_to_owner' }] })})`;
+    await db.sql`INSERT INTO commitments (side, text, due_at, dated, domain) VALUES ('me', 'Ship the heartbeat fix', '2026-12-06T10:00:00Z', true, 'synthetic')`;
+    const first = await tick('2026-12-06T09:00:00Z');
+    expect(first.status).toBe('woke');
+    const id = first.status === 'woke' ? first.id : '';
+    const [row] = await db.sql<{ digest: HeartbeatDigest }[]>`SELECT digest FROM heartbeats WHERE id = ${id}`;
+    expect(row?.digest.events.map((x) => x.id)).not.toContain(e?.id); // the case pipeline's, even before case.open runs
+    // The owner halts while the CoS works: the session is killed and never run again (D-281 (6)).
+    reply = async () => { await db.sql`UPDATE system_flags SET value = '{"level": "hard"}' WHERE key = 'halt'`; throw new Error('killed'); };
+    await expect(cosHeartbeatStage(deps, id)).rejects.toThrow();
+    await db.sql`UPDATE system_flags SET value = '{"level": "none"}' WHERE key = 'halt'`;
+    await cosHeartbeatStage(deps, id); // after the resume: seen as attempted, not run again
+    expect(runs).toHaveLength(1);
+    // The same standing items 45 min later: the CoS never saw them, so it is woken again rather than `unchanged`.
+    reply = async () => 'noted';
+    const again = await tick('2026-12-06T09:45:00Z');
+    expect(again.status).toBe('woke');
+    await cosHeartbeatStage(deps, again.status === 'woke' ? again.id : '');
+    expect(runs).toHaveLength(2);
+    // Handled now: the next tick with the same items is `unchanged`.
+    expect((await tick('2026-12-06T10:30:00Z')).status).toBe('unchanged');
+  });
+
   it('a heartbeat session that started and did not finish is never run again', async () => {
     await triaged('question');
     const r = await tick('2026-12-05T09:00:00Z');

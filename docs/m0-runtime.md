@@ -248,8 +248,9 @@ New decisions are written as `D-TBD-<module>-<n>` and renumbered on merge. `STAT
   reviews the report) (D-281, D-282).
 - **Workers:** the pipeline's (`concurrency`, default 2) runs every other task; `mission.run` has its own
   (`missionConcurrency`, default 2) and `cos.heartbeat` and `mission.report` share a third (`backgroundConcurrency`,
-  default 2), so a session of up to an hour or ten minutes never holds a pipeline slot (D-281, D-282). Background
-  sessions get the job's lease-lost signal, which kills them.
+  default 2), so a session of up to an hour or ten minutes never holds a pipeline slot (D-281, D-282); `lead.turn`
+  and `consult` share a fourth (`sessionConcurrency`, default 3, D-284). Background sessions get the job's
+  lease-lost signal, which kills them.
 - **Heartbeat timer:** `sbrain serve` only, every 60 s (`heartbeatMs`); off in tests, the replay, crash runs and `sbrain
   orch` alone. It writes a `heartbeats` row once `heartbeat_minutes` have passed (D-281). The minute sweep also ends
   missions whose job ended without ending them (D-282).

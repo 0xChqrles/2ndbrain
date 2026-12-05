@@ -43,6 +43,7 @@ export async function runConnector(o: { sql: Sql; cfg: InstanceConfig; source: s
   const stop = new AbortController();
   const onOuter = (): void => stop.abort();
   o.signal.addEventListener('abort', onOuter, { once: true });
+  await stampFirstRun(o.sql, o.source);
   const watch = watchSourceStatus(o.sql, o.source, stop, o.log, o.statusPollMs ?? 15_000);
   const alive = heartbeat(o.sql, o.source, o.heartbeatMs ?? CONNECTOR_HEARTBEAT_MS);
   try {
@@ -52,6 +53,19 @@ export async function runConnector(o: { sql: Sql; cfg: InstanceConfig; source: s
     clearInterval(alive);
     o.signal.removeEventListener('abort', onOuter);
   }
+}
+
+/**
+ * The first time a connector ran for this source (`_first_run`, written once, database time). The first sweep
+ * backfills days of history; orch never opens an auto-executing case for a message older than this (orch/stages.ts
+ * triage, D-284 (9)): those asks go to the brief.
+ */
+export const FIRST_RUN_CURSOR = '_first_run';
+
+async function stampFirstRun(sql: Sql, source: string): Promise<void> {
+  await sql`INSERT INTO source_cursors (source_id, cursor_key, value, updated_at)
+            SELECT id, ${FIRST_RUN_CURSOR}, now()::text, now() FROM sources WHERE id = ${source}
+            ON CONFLICT (source_id, cursor_key) DO NOTHING`;
 }
 
 /** A running connector stamps its `_alive` cursor this often; serve's monitor raises alert 2 after twice that (D-228). */

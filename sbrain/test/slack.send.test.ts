@@ -407,11 +407,11 @@ describe.skipIf(!TEST_DB_URL)('Slack sends through the gateway (live database)',
     await db.sql`UPDATE executions SET status = 'failed', error = 'test', finished_at = now() WHERE action_id = ${id}`;
   });
 
-  it('a halt landing after the claim, during auth.test: nothing posts, the reply fails as not sent (D-268)', async () => {
+  it('a halt landing after the claim, during auth.test: nothing posts, the reply fails as the halt\'s cancellation (D-268, D-284)', async () => {
     const id = await queued();
     fake.onAuth = () => writeFileSync(join(dir, 'halt'), '');
     try {
-      expect(await runOutbox(db.sql, deps)).toEqual([{ actionId: id, status: 'failed', reason: 'not_sent' }]);
+      expect(await runOutbox(db.sql, deps)).toEqual([{ actionId: id, status: 'failed', reason: 'cancelled:halted' }]);
     } finally {
       rmSync(join(dir, 'halt'));
     }

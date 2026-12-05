@@ -6,7 +6,7 @@ The catalogue of the system's own agents is in `ORGANIZATION.md` (see `DECISIONS
 ## Project state
 
 MVP built (M0–M4). Spec v2 (2026-12-04): **efficiency first** (D-239 to D-246). `ROADMAP.md` §16 step 2, "Unblock",
-is built (D-249 to D-283) and waits for the owner's live checks listed in `STATUS.md`. Next is step 3, "Real VPS".
+is built (D-249 to D-284) and waits for the owner's live checks listed in `STATUS.md`. Next is step 3, "Real VPS".
 Read `STATUS.md` first.
 
 ## Ground rules

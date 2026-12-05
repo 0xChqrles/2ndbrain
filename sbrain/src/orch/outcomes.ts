@@ -83,8 +83,10 @@ export function doneBody(p: { what: string; sender: string | null }, members: re
       recommend: clip(`${whyNot(miss)}; the rest will not run on its own.`) };
   }
   const notSent = miss.error === 'reconcile:not_sent';
-  return { what: clip(`Not sent: ${said(miss, p.sender)}`), why: clip(`Reason: ${miss.error ?? miss.status}`),
-    recommend: notSent ? 'Nothing went out; the CoS decides whether to try again.' : 'Nothing went out.' };
+  const halted = miss.error === 'cancelled:halted';
+  return { what: clip(`Not sent: ${said(miss, p.sender)}`), why: clip(halted ? whyNot(miss) : `Reason: ${miss.error ?? miss.status}`),
+    recommend: notSent ? 'Nothing went out; the CoS decides whether to try again.'
+      : halted ? 'Nothing went out; after the resume, restart or close the paused case.' : 'Nothing went out.' };
 }
 
 /** Writes (and, when due, delivers) the owner's notifications for finished auto proposals and caseless asks. */

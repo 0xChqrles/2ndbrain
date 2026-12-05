@@ -73,7 +73,7 @@ describe.skipIf(!TEST_DB_URL)('sbrain trace (live database, real pipeline with s
 
   const meter = async (sessionId: string, model: string, tokens: number, incomplete = false): Promise<void> => {
     await pgMeterStore(db.sql).settle({ sessionId, provider: 'anthropic', model, tokens, usage: { ...ZERO_USAGE }, incomplete,
-      status: 200 });
+      status: 200, lane: 'claude-a', account: 'a', usdMicros: null });
   };
   const run = async (argv: string[]): Promise<{ code: number; out: string[]; err: string[] }> => {
     const out: string[] = [];

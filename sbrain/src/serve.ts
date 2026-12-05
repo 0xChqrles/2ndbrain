@@ -51,7 +51,7 @@ import { startHaltReconciler } from './halt/reconcile.js';
 import { startHaltWatcher } from './halt/watch.js';
 import type { LeadEngine, LeadResult } from './harness/lead.js';
 import { pruneWorktrees } from './harness/repo.js';
-import { createMeteringProxy } from './llmproxy/proxy.js';
+import { createMeteringProxy, type ProxyLanes } from './llmproxy/proxy.js';
 import { pgMeterStore } from './llmproxy/store.js';
 import { parseShedPolicy, type ShedPolicy } from './llmproxy/usage.js';
 import type { Notifier, OwnerTurnPort } from './orch/ports.js';
@@ -85,8 +85,11 @@ export interface ServeOptions {
   stepEngine: StepEngine;
   /** The Lead engine (live: claude-cli on the host; CI: fixture). */
   leadEngine: LeadEngine;
-  /** `claudeLane`: the lane and account the proxy files Claude calls under until commit 4's attribution (D-289). */
-  proxy: { host: string; port: number; googleApiKey?: string | null; upstream?: URL; shed?: ShedPolicy; claudeLane?: { lane: string; account: string } };
+  /**
+   * `lanes`: the configured Claude lanes' fingerprints and the default plan lane, for the proxy's attribution (D-290).
+   * `upstream`: tests' mock Anthropic (only an Anthropic host or a loopback address is accepted).
+   */
+  proxy: { host: string; port: number; googleApiKey?: string | null; upstream?: URL; shed?: ShedPolicy; lanes?: ProxyLanes };
   mcp: { host: string; port: number };
   /**
    * Without it no card is delivered (they stay pending; `sbrain trace` shows them). `botId` (the bot token's numeric
@@ -258,8 +261,9 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     await unlock();
   };
   try {
-    const proxy = createMeteringProxy({ store: pgMeterStore(sql, { haltSentinel: o.haltSentinel, now: clock.now, ...(o.proxy.claudeLane ? { claudeLane: o.proxy.claudeLane } : {}) }), log, haltSentinel: o.haltSentinel,
+    const proxy = createMeteringProxy({ store: pgMeterStore(sql, { haltSentinel: o.haltSentinel, now: clock.now }), log, haltSentinel: o.haltSentinel,
       ...(o.proxy.upstream ? { upstream: o.proxy.upstream } : {}), ...(o.proxy.shed ? { shed: o.proxy.shed } : {}),
+      ...(o.proxy.lanes ? { lanes: o.proxy.lanes } : {}),
       ...(o.proxy.googleApiKey ? { google: { apiKey: o.proxy.googleApiKey } } : {}) });
     servers.push(proxy);
     const proxyPort = await listen(proxy, o.proxy.host, o.proxy.port);
@@ -372,7 +376,7 @@ export const main: EntryMain = async (argv) => {
   const { loadGateExecutors } = await import('./gate/executors.js');
   const { createPool } = await import('./core/db.js');
   const { haltSentinelPath } = await import('./halt/sentinel.js');
-  const { claudeCredentials, defaultPlanLane, laneSummary, loadLanes, NO_CLAUDE_PLAN } = await import('./core/lanes.js');
+  const { claudeCredentials, defaultPlanLane, laneFingerprints, laneSummary, loadLanes, NO_CLAUDE_PLAN } = await import('./core/lanes.js');
   const { botTokenFromEnv, ownerIdsFromEnv } = await import('./cockpit/main.js');
   const { telegramBotApi } = await import('./cockpit/telegram.js');
   const { loadCheckedModels } = await import('./runner/models.js');
@@ -467,7 +471,7 @@ export const main: EntryMain = async (argv) => {
     served = await startServe({
       sql, env: cfg.env, log, haltSentinel, dataDir: cfg.dataDir, mirrorsDir: cfg.mirrorsDir, knowledgeDir: cfg.knowledgeDir, stepEngine,
       leadEngine: { kind: 'claude-cli', proxyUrl, credentials, claudeBin: env['SBRAIN_CLAUDE_BIN'] ?? 'claude', models },
-      proxy: { ...addr.proxy, googleApiKey: lanes.gemini?.key ?? null, shed, claudeLane },
+      proxy: { ...addr.proxy, googleApiKey: lanes.gemini?.key ?? null, shed, lanes: { fingerprints: laneFingerprints(lanes), default: claudeLane } },
       mcp: addr.mcp,
       telegram,
       web: webOptionsFromEnv(env),

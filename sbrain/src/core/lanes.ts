@@ -72,6 +72,16 @@ const CLAUDE_SPECS: readonly { lane: ClaudeLane; account: string; credential: st
   { lane: 'claude-api', account: 'default', credential: 'anthropic-api-key', kind: 'apikey' },
 ];
 
+/** Whether a value names a Claude lane. */
+export function isClaudeLane(v: unknown): v is ClaudeLane {
+  return typeof v === 'string' && (CLAUDE_LANES as readonly string[]).includes(v);
+}
+
+/** A Claude lane's account label (each Claude lane has one account: `a`, `b`, `default`). */
+export function claudeLaneAccount(lane: ClaudeLane): string {
+  return CLAUDE_SPECS.find((s) => s.lane === lane)?.account ?? 'default';
+}
+
 /** A codex account name: a short label (it names a directory and a plan_windows row). */
 export const CODEX_ACCOUNT_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 
@@ -150,7 +160,8 @@ export function defaultClaudeLane(creds: ClaudeCredentials): ClaudeLane | null {
   return CLAUDE_PLAN_LANES.find((l) => creds[l] !== undefined) ?? null;
 }
 
-/** The default lane's config (lane and account), what the proxy files Claude calls under until commit 4's attribution. */
+/** The default lane's config (lane and account): what the proxy files a Claude call under when neither its credential
+ *  nor its session names a lane (D-290). */
 export function defaultPlanLane(lanes: Lanes): { lane: ClaudeLane; account: string } | null {
   const l = defaultClaudeLane(claudeCredentials(lanes));
   const c = lanes.claude.find((x) => x.lane === l);

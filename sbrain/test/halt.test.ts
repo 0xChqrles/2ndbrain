@@ -314,7 +314,8 @@ describe('halt with the DB stopped', () => {
   it('D-217: the proxy refuses on the sentinel before any DB read (a stalled DB never holds a request)', async () => {
     const sentinel = freshSentinel();
     const never = <T>(): Promise<T> => new Promise<T>(() => {}); // a stopped DB: every query hangs
-    const store = { resolve: never, spent: never, halted: never, planWindows: never, settle: never, observePlan: never };
+    const store = { resolve: never, spent: never, halted: never, planWindows: never, settle: never, observePlan: never, laneBudgets: never,
+      spentUsd: never };
     const proxy = createMeteringProxy({ store, haltSentinel: sentinel, upstream: new URL('http://127.0.0.1:9') });
     await new Promise<void>((r) => proxy.listen(0, '127.0.0.1', r));
     const port = (proxy.address() as AddressInfo).port;

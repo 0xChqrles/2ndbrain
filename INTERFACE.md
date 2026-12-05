@@ -178,6 +178,9 @@ Owner-tunable settings are deliberately **not** in signed git policy. The owner-
   ACTIONS §9.5, until `owner_rules` exists).
 - *As built (D-281):* `heartbeat_minutes`, the interval between CoS heartbeats, an integer from 30 to 60 (default 45).
   The heartbeat skips quiet hours and mode `off`, and wakes the CoS only when its digest has something new.
+- *As built (D-290):* `lane_budgets`, the API lanes' dollar caps, e.g. `{"claude-api": {"day": 10, "month": 100},
+  "gemini-api": {"day": 2, "month": 20}}` (`null` = no cap); the metering proxy refuses an API-lane call at the cap
+  (ACTIONS §9.10).
 
 ### 11.5 Briefs and visible silence
 

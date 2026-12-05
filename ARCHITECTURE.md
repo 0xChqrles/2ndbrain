@@ -557,8 +557,9 @@ and the reverse) [R:stack-pivot]. Engine-native subagents are governed by the mi
 > `claude-api`, never both, always with `ANTHROPIC_BASE_URL` = the metering proxy. `claude-api` runs the same
 > unmodified `claude` binary. Until the picker, a call runs on the first configured plan (a, then b), never on
 > `claude-api`, which only a pick may name (lead, owner turns, consults): serve, the live CLIs, `attach` and `chat` need
-> a plan, and the step engine never gets the Console key (D-289). Until the proxy's attribution (commit 4), it files
-> Claude calls and plan headers under that default plan lane.
+> a plan, and the step engine never gets the Console key (D-289). The metering proxy files each Claude call and its
+> plan headers under the lane of the credential it carries (sha256 fingerprint of the bearer token or `x-api-key`),
+> and admits and sheds it on the windows of its session's lane (`sessions.lane`); a mismatch is logged (D-290).
 
 Antigravity is not integrated (Q19, D-247): Google's terms forbid third-party use of its consumer login and
 suspensions have hit the official CLI too [R:stack-pivot]; the owner runs `agy` by hand.
@@ -574,7 +575,11 @@ sent to a non-Anthropic base URL.
   Claude's `overall`), filled from headers and pollers. A cache: not exported, rebuilt by migration 0022 (D-287). Lane
   names are a closed set (the `lane_name` domain); `account` is a config label, never an email or an id.
 - **Owner first:** owner-interactive work may use a window up to 95%; system work stops at the owner's reserve and
-  moves down the ladder (D-207).
+  moves down the ladder (D-207). *As built (D-290):* the proxy applies it per lane, on the windows of the session's
+  own lane (the credential's lane when the session names none); a window scoped to a model family (`7d_fable`
+  [UNVERIFIED name]) sheds only that family's calls. Calls on `claude-api` are settled in micro-dollars
+  (`ledger.usd_micros`, `llmproxy/prices.ts`) and refused at admission (402 `sbrain_spend_cap`) at the owner's
+  `lane_budgets` cap for the UTC day or month.
 - **Use it or lose it:** among lanes with headroom, prefer the window that resets soonest.
 - **Pin per conversation:** a thread keeps its model and lane for its whole session (caches and thinking blocks are
   model-bound); rotation happens only between activations.

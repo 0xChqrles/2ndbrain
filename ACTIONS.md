@@ -243,6 +243,15 @@ never burns a lane (§12):
 
 The ledger is the proxy's (built); the Codex poller and the API lanes add rows to it (§16 step 4).
 
+*As built (D-290, step 4):* every proxy ledger row carries the lane and account of the credential that served it.
+The plan reserve is checked per lane, on the session's own lane. Calls on the Console key (`claude-api`) are
+settled in micro-dollars (`ledger.usd_micros`) from the response usage and a price table (`llmproxy/prices.ts`
+[R:models §1.1]), and the proxy refuses them before the upstream call (402 `sbrain_spend_cap`) once this UTC day's or
+month's spend reaches the owner setting `lane_budgets` (`{"claude-api": {"day": d, "month": m}, "gemini-api": {…}}`,
+dollars; a month without a day gets day = month / 10; defaults: no cap of ours on `claude-api` [ASSUMPTION: the owner
+sets the plans' included credit], $2 a day and $20 a month on `gemini-api` [ASSUMPTION]). Gemini calls are not priced
+yet (the Writer's paid model id comes first, plan W1), so the `gemini-api` cap counts nothing until then.
+
 ### 9.11 Rule of Two
 
 Removed (D-239).

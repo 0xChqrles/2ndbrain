@@ -12,11 +12,12 @@ import { audit } from './gateway.js';
  * case proposals the owner wants to see as a card before they run, the one `ask` the owner can set until owner rules
  * exist (D-241, D-247). Absent or empty: every proposal executes at once. Plus `muted_conversations` (D-262): the
  * conversation keys orch stores but never triages (`sbrain route mute`). Plus `heartbeat_minutes` (D-281): the interval
- * between CoS heartbeats, 30 to 60 (default 45).
+ * between CoS heartbeats, 30 to 60 (default 45). Plus `lane_budgets` (D-290): the API lanes' dollar caps per day and
+ * month, which the metering proxy checks at admission (llmproxy/prices.ts).
  */
 export const OWNER_SETTING_KEYS = ['time_zone', 'decision_windows', 'interrupt_senders', 'after_hours_ok', 'mode',
   'undated_followup', 'quiet_hours', 'interrupt_cap', 'window_card_cap', 'brief_time', 'sender_quota', 'ask_actions',
-  'muted_conversations', 'heartbeat_minutes'] as const;
+  'muted_conversations', 'heartbeat_minutes', 'lane_budgets'] as const;
 export type OwnerSettingKey = (typeof OWNER_SETTING_KEYS)[number];
 
 /** Inserts the settings that are not set yet; returns the keys it wrote. Unknown keys are refused. */

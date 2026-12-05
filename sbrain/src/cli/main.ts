@@ -71,9 +71,9 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
            brief [--send]   today's daily brief (M3): prints it (or a preview when none is built yet); --send builds
                             it (once per day) and a running serve delivers it to Telegram
            dev up|run|env   the local dev loop: Postgres in Docker, migrate, seed, serve (sbrain dev help)
-           attach pl:<project> [--mode <m>] [--remote-control [name]] [--quick] [--keep]   an interactive Claude
-                            Code session with the project's Lead in its container (read-only checkout, the gate's
-                            memory tools); needs a running serve and a terminal
+           attach pl:<project> [--mode <m>] [--remote-control [name]] [--quick]   an interactive Claude Code
+                            session with the project's Lead on this host (full tools, its own worktree lead/<project>,
+                            the gate's MCP tools); needs a running serve and a terminal
            project add <name> --repo <owner>/<repo> [--domain personal|work] [--url <git url>]   mirror a real
                             repo and register the project and its Lead pl:<name>
            project sync [<name>]   fetch the projects' mirrors

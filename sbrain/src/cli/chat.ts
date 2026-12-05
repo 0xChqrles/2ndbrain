@@ -5,8 +5,8 @@
 // card's machine parts is redone once (§5.7). On `/done` or end of input the thread closes and serve makes the recap
 // card (`thread.close`).
 //
-// The Lead turn itself (Claude Code in the agent container, owner tool set) is injected: see `runChat` in
-// src/cli/main.ts for the live wiring and test/chat.test.ts for a scripted one.
+// The Lead turn itself (Claude Code on the host with full tools, in the Lead's worktree) is injected: see
+// `runChatCommand` below for the live wiring (with a halt watcher, D-273) and test/chat.test.ts for a scripted one.
 
 import type { Sql } from '../core/db.js';
 import { DEFAULT_MODE, isMode, loadModeCard, redoInstruction, validateReply, type ModeCard } from '../core/modes.js';
@@ -145,13 +145,13 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
   const { loadInstanceConfig, readCredential, serviceAddresses, systemDirPath } = await import('../core/config.js');
   const { createPool } = await import('../core/db.js');
   const { createInterface } = await import('node:readline');
-  const { mkdir } = await import('node:fs/promises');
   const { join } = await import('node:path');
   const { gateRegistry } = await import('../gate/actions.js');
   const { closeSession, isHalted, openSession } = await import('../gate/gateway.js');
   const { haltSentinelPath } = await import('../halt/sentinel.js');
+  const { startHaltWatcher } = await import('../halt/watch.js');
   const { leadOwnerSystemAppend } = await import('../harness/prompt.js');
-  const { fetchMirror, mirrorDir, prepareRepo } = await import('../harness/repo.js');
+  const { ensureWorktree, fetchMirror, leadWorkspace, mirrorDir } = await import('../harness/repo.js');
   const { runLeadTurn } = await import('../harness/turn.js');
   const { listProjects } = await import('../orch/projects.js');
   const env = process.env;
@@ -185,17 +185,15 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
       return 1;
     }
     const agentId = `pl:${projectName}`;
-    const workDir = join(cfg.dataDir, 'chat');
-    await mkdir(workDir, { recursive: true, mode: 0o700 });
     const mirror = mirrorDir(cfg.mirrorsDir, project.repo);
     const f = await fetchMirror(mirror, { timeoutMs: 15_000 });
     if (f.status === 'failed') log.warn('mirror fetch failed; using the mirror as it is', { project: project.id });
-    const repo = await prepareRepo({ source: mirror, parentDir: workDir });
+    const repo = await ensureWorktree({ base: mirror, ...leadWorkspace(join(cfg.dataDir, 'worktrees'), agentId), log });
     const session = await openSession(sql, gate, { agentId, domain: project.domain, originChannel: 'cli', priority: 'owner',
       ttlSeconds: CHAT_TTL_SECONDS, budgetTokens: CHAT_BUDGET_TOKENS });
-    const engine = { kind: 'claude-cli' as const, proxyUrl: addr.proxyUrl, oauthToken,
-      isolation: { kind: 'docker' as const, image: env['SBRAIN_AGENT_IMAGE'] ?? 'sbrain-agent:dev',
-        ...(env['SBRAIN_DOCKER_HOST_GATEWAY'] === '1' ? { addHostGateway: true } : {}) } };
+    const engine = { kind: 'claude-cli' as const, proxyUrl: addr.proxyUrl, oauthToken, claudeBin: env['SBRAIN_CLAUDE_BIN'] ?? 'claude' };
+    // A halt kills the running turn's whole process tree within the watcher's poll, and any turn started while halted.
+    const watcher = startHaltWatcher({ sentinel: gate.haltSentinel, log });
     try {
       const r = await runChatLoop({ sql, agentId, domain: project.domain, projectId: project.id, systemDir: systemDirPath(cfg),
         ...(mode ? { mode } : {}),
@@ -208,12 +206,13 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
           write: (t) => process.stdout.write(`${t}\n`),
         },
         turn: async (i) => {
-          const t = await runLeadTurn(engine, { sessionToken: session.token, mcpUrl: addr.mcpUrl, repoDir: repo.dir,
+          if (watcher.halted()) throw new Error('sbrain is halted (sbrain resume --confirm)');
+          const t = await runLeadTurn(engine, { sessionToken: session.token, mcpUrl: addr.mcpUrl, cwd: repo.dir,
             // Design conversations (`plan`, `decide`) think on the thorough model, like --thorough (D-237).
             mode: argv.includes('--thorough') || i.mode.id === 'plan' || i.mode.id === 'decide' ? 'thorough' : 'quick',
             timeoutMs: TURN_TIMEOUT_MS,
-            systemAppend: leadOwnerSystemAppend({ agentId, repoCommit: repo.commit, modeCard: { id: i.mode.id, body: i.mode.prompt },
-              directives: i.directives }),
+            systemAppend: leadOwnerSystemAppend({ agentId, repoCommit: repo.commit, branch: repo.branch,
+              modeCard: { id: i.mode.id, body: i.mode.prompt }, directives: i.directives }),
             prompt: chatPrompt(i) });
           if (!t.ok) throw new Error(`${t.reason}: ${t.detail}`);
           return { text: t.text };
@@ -221,8 +220,8 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
       log.info('chat closed', { thread: r.threadId, turns: r.turns, redone: r.redone });
       return 0;
     } finally {
+      watcher.stop();
       await closeSession(sql, session.id);
-      await repo.cleanup();
     }
   } finally {
     rl.close();

@@ -5,8 +5,9 @@
 //     test controls (DbLink below): stalling it is a stopped PostgreSQL (connections accepted, nothing answered,
 //     everything delivered on restore) without touching the shared test server;
 //   - a model call streaming slowly through serve's metering proxy from a mock upstream that never ends on its own;
-//   - a stand-in for a Lead or step `claude` process, registered for halt by serve; its TCP connection to the test
-//     closes when it dies;
+//   - an agent session started the way the Lead harness starts one (a host process leading its own group) whose
+//     stand-in `claude` put a tool child in a process group of its own; that grandchild's TCP connection to the test
+//     closes when it dies, so halt must reach it through the session's process tree (D-273);
 //   - an approved action held in the outbox: approved through the test's own connection while serve could not run it,
 //     and a reply queued without an approval (the default, D-258): the halt cancels both (G6);
 //   - the real `sbrain halt` and `sbrain resume --confirm` CLIs as processes.

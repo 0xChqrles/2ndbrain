@@ -1,13 +1,14 @@
 # Deploying sbrain on a VPS
 
-One host, one `sbrain` service plus PostgreSQL 18 (D-113), the Lead containers on the local Docker, and four timers.
+One host, one `sbrain` service plus PostgreSQL 18 (D-113), and four timers. The agent sessions (Claude Code with full
+tools, D-242) run inside the service as the `sbrain` user, which has passwordless sudo (D-273).
 Tested on Debian 13 (trixie, arm64) in an OrbStack machine standing in for the VPS (D-236); Ubuntu 24.04 and x64 use
 the same script.
 
 | Path | What |
 |---|---|
 | `deploy/provision.sh` | fresh host → instance (packages, pinned Node 24 and restic, users, database, units, first deploy) |
-| `deploy/deploy.sh` | every later deploy: pull, install, build, Claude CLI and agent image pins, migrate, restart, selftest |
+| `deploy/deploy.sh` | every later deploy: pull, install, build, the Claude CLI pin (`deploy/claude`), migrate, restart, selftest |
 | `deploy/systemd/sbrain.service` | the service: `sbrain serve --connectors` as user `sbrain` |
 | `deploy/systemd/sbrain-{backup,restore-test,heartbeat,nightly}.{service,timer}` | the ops timers |
 | `deploy/tmpfiles.d/sbrain.conf` | `/run/sbrain/halt` (the halt sentinel's directory) |
@@ -34,8 +35,14 @@ Then, as the script prints:
 4. `sudo sbrain backup && sudo sbrain restore-test && sudo sbrain ops arm` (arms the dead-man table)
 5. `sudo sbrain status`
 
-Secrets are plain files readable by the `sbrain` group only (D-226): the service and the CLI read them, the Lead
-containers never see them. They are not in any backup: keep your own copy.
+Secrets are plain files readable by the `sbrain` group only (D-226): the service, the CLI and the agent sessions (which
+run as `sbrain`, D-241) read them. They are not in any backup: keep your own copy.
+
+**Agent sessions** (D-242, D-273): every Lead, consult and owner turn is the pinned Claude Code
+(`/opt/sbrain/claude/bin/claude`) on the host with `--permission-mode bypassPermissions`. Each Lead works in its own git
+worktree, `data/worktrees/lead/<project>` on branch `lead/<project>`, which persists across runs and restarts and is in
+the backup. The `sbrain` user's git identity is set by provision.sh; give it push rights (a deploy key or a token in its
+git credential helper) if the Leads should push. Halt kills every session's process tree, sudo children included.
 
 ## Deploying
 
@@ -72,10 +79,10 @@ Alerts 3 and 4 are interrupts. Alerts 1 and 2 go into the daily brief. **The hea
 every 5 minutes while serve runs. Use any push monitor (healthchecks.io, Uptime Kuma, Better Stack): when the pings
 stop, it alerts you. That covers "the box is down" without any code on the box.
 
-**Backups** (nightly 03:30): `pg_dump -Fc`, plus attachments and the cockpit keys, in one restic snapshot to
+**Backups** (nightly 03:30): `pg_dump -Fc`, plus attachments, the cockpit keys, the Lead worktrees and the repo base clones (with the Leads' commits), in one restic snapshot to
 `SBRAIN_BACKUP_REPO`. Use an off-box target: `rest:` (ideally rest-server `--append-only`, with
 `SBRAIN_BACKUP_APPEND_ONLY=1`; then pruning runs from elsewhere), `s3:` with object lock, or `sftp:`. Retention is
-7 daily, 4 weekly, 6 monthly. A local-path repository needs a drop-in adding its directory to `ReadWritePaths=`.
+7 daily, 4 weekly, 6 monthly.
 **The restore test** (Sundays 05:00) restores the latest snapshot into a scratch database and checks:
 - the dump's hash;
 - the migration version;
@@ -92,7 +99,7 @@ Lead and a mock Telegram, on a scratch database. It sends nothing to anyone.
 ## Network
 
 Nothing listens on a public interface:
-- the metering proxy and the gate MCP endpoint bind the Docker bridge (`172.17.0.1`);
+- the metering proxy and the gate MCP endpoint bind `127.0.0.1` (the agent sessions run on the host, D-273);
 - the web cockpit binds `127.0.0.1:8792`, and you publish it on your tailnet with `tailscale serve --bg 8792`;
 - Postgres stays on localhost.
 

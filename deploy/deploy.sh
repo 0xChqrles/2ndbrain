@@ -5,7 +5,7 @@
 #   sudo sh /srv/sbrain/app/deploy/deploy.sh [--no-pull] [--no-restart] [--ref <branch>]
 #
 # In order: git pull --ff-only (unless --no-pull); pnpm install --frozen-lockfile --ignore-scripts and build; the
-# pinned Claude Code CLI for the step runner and the agent image (rebuilt only when their pins change); stop sbrain;
+# pinned Claude Code CLI for the step runner and the agent sessions (reinstalled only when its pin changes); stop sbrain;
 # sbrain migrate (forward-only); start sbrain and wait until it holds its lock (unless --no-restart, which leaves it
 # stopped); sbrain selftest. Every step stops the deploy on failure. serve is stopped before migrating because a
 # migration may contract the schema (0014 drops columns the previous code writes, D-256, D-257): no old process may
@@ -45,12 +45,12 @@ say "install and build ($REV)"
 corepack pnpm install --frozen-lockfile --ignore-scripts --reporter=silent
 corepack pnpm -r run build >/dev/null
 
-say "Claude Code CLI for the step runner (pinned by agent-image/claude)"
-PIN=$(sha256sum agent-image/claude/package-lock.json | cut -d' ' -f1)
+say "Claude Code CLI for the step runner and the agent sessions (pinned by deploy/claude)"
+PIN=$(sha256sum deploy/claude/package-lock.json | cut -d' ' -f1)
 if [ "$(cat /opt/sbrain/claude/.pin 2>/dev/null || true)" != "$PIN" ]; then
   rm -rf /opt/sbrain/claude.new
   install -d /opt/sbrain/claude.new
-  cp agent-image/claude/package.json agent-image/claude/package-lock.json agent-image/claude/.npmrc /opt/sbrain/claude.new/
+  cp deploy/claude/package.json deploy/claude/package-lock.json deploy/claude/.npmrc /opt/sbrain/claude.new/
   (cd /opt/sbrain/claude.new && npm ci --omit=dev --ignore-scripts --no-audit --no-fund --silent)
   arch=$(uname -m | sed 's/x86_64/x64/; s/aarch64/arm64/')
   install -d /opt/sbrain/claude.new/bin
@@ -61,15 +61,10 @@ if [ "$(cat /opt/sbrain/claude/.pin 2>/dev/null || true)" != "$PIN" ]; then
 fi
 /opt/sbrain/claude/bin/claude --version
 
-say "agent image"
-IMG_PIN=$(cat agent-image/Dockerfile agent-image/claude/package-lock.json | sha256sum | cut -c1-12)
-if ! docker image inspect "sbrain-agent:$IMG_PIN" >/dev/null 2>&1; then
-  docker build -q -t "sbrain-agent:$IMG_PIN" agent-image
-fi
-docker tag "sbrain-agent:$IMG_PIN" sbrain-agent:current
-
 say "stop sbrain, migrate"
-# A contracting migration must not run under the old serve (D-257); stopping an inactive unit is a no-op.
+# A contracting migration must not run under the old serve (D-257); stopping an inactive unit is a no-op. Stopping it
+# also kills every agent session (systemd kills the unit's whole cgroup, root-owned sudo children included); the Lead
+# worktrees and their commits stay (D-273).
 systemctl stop sbrain
 /usr/local/bin/sbrain migrate
 

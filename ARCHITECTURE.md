@@ -207,7 +207,8 @@ The v1.1 "loop" runtime (our own tool loop) is dropped: the CoS becomes an agent
 `memory_write`, `case_get`, `case_update`, `action_submit` (outbox), `consult_request`, `consult_reply`,
 `mission_start`, `schedule_wakeup`, `notify_owner`, `skill_*`. Tool names are snake_case (D-73). *As built (step 2,
 D-256, D-258):* `consult_reply`, `memory_search`, `memory_get`, `memory_propose` and `action_submit`, listed to every
-session; the harness hands a consult Lead the first three for now.
+session, and every agent session (consult, owner turn, attach) now gets all of them plus the full Claude Code tool set
+(D-273).
 
 ### 5.2 Agent sessions
 
@@ -236,6 +237,18 @@ const options = {
 
 The v1.1 read-only checkout, tool allowlists, planted-config hygiene, contract test and DNS sinkhole are deleted
 (D-242).
+
+*As built (step 2, D-273):* Lead consults, owner turns (`chat`, cockpit conversations) and `attach` run the CLI
+(`SBRAIN_CLAUDE_BIN`) on the host as the `sbrain` user (dev: the owner's user) with `--permission-mode
+bypassPermissions`, `--setting-sources user,project,local` and `--mcp-config` (the MCP bearer comes from the
+`SBRAIN_SESSION_TOKEN` env reference, never argv). The agent container (`agent-image/`) is gone; the proxy and the MCP
+endpoint bind `127.0.0.1`. Metering is unchanged: `ANTHROPIC_BASE_URL` points at the proxy with the
+`x-sbrain-session` header, and every inherited `ANTHROPIC_*` key or token is stripped from the session's env (D-243).
+Each project Lead has one persistent worktree, `<data>/worktrees/lead/<project>` on branch `lead/<project>`, of a bare
+base clone that fetches `origin` into `refs/remotes/origin/*`; each run fetches and fast-forwards the branch when it
+can, never resets it, and boot never deletes it (an invalid directory is moved aside, never removed). Missions get a
+worktree per run (`missionWorkspace`). Lead worktrees and base clones are in the backup. Halt kills each session's
+whole process tree, sudo children included (`core/proctree.ts`; ACTIONS.md §9.8).
 
 ### 5.3 Context assembly — D-10
 

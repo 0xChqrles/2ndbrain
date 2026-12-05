@@ -41,7 +41,7 @@ import type { TgUpdate } from '../src/cockpit/telegram.js';
 import { simSay } from '../src/conn/sim.js';
 import { CRASH_POINTS, parseCrashAt, type CrashPoint } from '../src/core/crash.js';
 import type { Sql } from '../src/core/db.js';
-import { buildSyntheticRepo, mirrorDir, removeCheckouts } from '../src/harness/repo.js';
+import { buildSyntheticRepo, mirrorDir } from '../src/harness/repo.js';
 import { loadWorld, seedWorld } from '../src/orch/world.js';
 import { FOLLOW_UP, OWNER, T, TEXT } from './support/crash-flow.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
@@ -623,9 +623,15 @@ describe.skipIf(SKIP).concurrent('S-crash: kill -9 at every crash point → exac
 
       child.proc.kill('SIGTERM');
       expect(await child.exited).toEqual({ code: 0, signal: null });
-      // No Lead checkout left behind (a dead process's is removed at the next boot).
-      const checkouts = join(dataDir, 'checkouts');
-      expect(existsSync(checkouts) ? readdirSync(checkouts) : []).toEqual([]);
+      // The Lead's persistent worktree survived every crash and restart (D-273: never removed at boot), and nothing
+      // else was left in the worktrees directory.
+      const worktrees = join(dataDir, 'worktrees');
+      if (existsSync(worktrees)) {
+        expect(readdirSync(worktrees)).toEqual(['lead']);
+        expect(readdirSync(join(worktrees, 'lead'))).toEqual(['runtime']);
+        expect(existsSync(join(worktrees, 'lead', 'runtime', '.git'))).toBe(true);
+      }
+      expect(existsSync(join(dataDir, 'checkouts'))).toBe(false);
     } catch (err) {
       const logs = children.map((c, i) => `--- child ${i} stderr ---\n${c.stderr().replaceAll(/^sbrain: crash hit .*\n/gm, '').slice(-4000)}`)
         .join('\n');
@@ -635,7 +641,6 @@ describe.skipIf(SKIP).concurrent('S-crash: kill -9 at every crash point → exac
       await Promise.all(children.map((c) => c.exited));
       await tg.stop();
       await db.drop();
-      await removeCheckouts(join(dataDir, 'checkouts')); // read-only trees, if a run failed before its boot recovery
       rmSync(dataDir, { recursive: true, force: true });
     }
   });

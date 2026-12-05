@@ -5,9 +5,11 @@
 //                   audit head, row counts, the dump's SHA-256), then one restic snapshot of that spool plus the data
 //                   files worth keeping (attachments, the web cockpit's VAPID key, the cockpit cursor). restic encrypts
 //                   and deduplicates; the repository is off-box (rest-server --append-only, S3 with object lock, sftp…).
+//                   The agents' work is kept too (D-273): `worktrees/` (a Lead's uncommitted files) and `mirrors/`
+//                   (the base clones, whose object stores hold the Lead branches' commits, pushed or not).
 //                   Unless the target is append-only, old snapshots are forgotten and pruned (7 daily, 4 weekly,
 //                   6 monthly). Not backed up: secrets (/etc/sbrain/creds, the Telegram session, the Lead login),
-//                   repo mirrors and Lead checkouts (fetched again), and the code (git).
+//                   and the code (git).
 //   restoreTest()   restores the latest snapshot's spool into a temporary directory, checks the dump's SHA-256,
 //                   pg_restore's it into a scratch database, and checks there: the migration version, the row counts
 //                   and the audit-chain head against the manifest, the chain itself, and the exactly-once data
@@ -43,8 +45,13 @@ export const COUNTED_TABLES = [
   'claims', 'claim_evidence', 'claim_transitions', 'entities', 'sources', 'attachments', 'briefs', 'jobs',
 ] as const;
 
-/** Data-dir entries a backup keeps (relative to the data dir). Mirrors, checkouts and the Lead login are left out. */
-export const DATA_PATHS = ['files', 'web', 'cockpit'] as const;
+/**
+ * Data-dir entries a backup keeps (relative to the data dir; the Lead login is left out). `mirrors` (the default
+ * SBRAIN_MIRRORS_DIR) and `worktrees` go together: restored to the same paths, each Lead worktree is again linked to
+ * its base clone with its commits. A worktree whose link is broken (a base clone elsewhere, not restored) is moved
+ * aside on the next run and a fresh one is made (ensureWorktree), so its files are kept either way.
+ */
+export const DATA_PATHS = ['files', 'web', 'cockpit', 'mirrors', 'worktrees'] as const;
 
 export interface BackupConfig {
   instance: string;

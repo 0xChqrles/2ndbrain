@@ -1,13 +1,12 @@
-// The Lead runtime (issue #10; docs/m0-runtime.md "Lead harness"). runLead runs one Project Lead activation that
-// answers one consult through the gate's MCP endpoint. The harness holds no sbrain credential and opens no database
-// connection: it only gets the callee's session token from the gate (consultRequest),
-// and the child gets exactly the subscription token, the proxy URL, that session token and the MCP URL.
+// The Lead runtime (issue #10; docs/m0-runtime.md "Lead harness"; D-242, D-273). runLead runs one Project Lead
+// activation that answers one consult through the gate's MCP endpoint: Claude Code on the host with full tools, in
+// the Lead's writable worktree, under the callee's session token from the gate (consultRequest).
 
 import { runClaudeCli, type ClaudeCliEngine, type InitInfo, type ResultInfo, type TurnUsage } from './claude.js';
 import { runFixture, type FixtureEngine } from './fixture.js';
 import type { LeadMode } from './prompt.js';
 
-export type { ClaudeCliEngine, DockerIsolation, UserIsolation } from './claude.js';
+export type { ClaudeCliEngine } from './claude.js';
 export type { FixtureEngine } from './fixture.js';
 export type { LeadMode } from './prompt.js';
 
@@ -18,25 +17,27 @@ export interface RunLeadInput {
   agentId: string;
   /** The callee session token from consultRequest (`callee.token`). */
   sessionToken: string;
-  /** The gate MCP endpoint, e.g. `http://127.0.0.1:8791/mcp` (rewritten for the container on the docker path). */
+  /** The gate MCP endpoint, e.g. `http://127.0.0.1:8791/mcp`. */
   mcpUrl: string;
-  /** The read-only checkout (prepareRepo). */
-  repoDir: string;
+  /** The Lead's writable worktree (ensureWorktree), the session's cwd. */
+  cwd: string;
+  /** The worktree's branch (`lead/<project>`), named in the prompt. */
+  branch?: string;
   question: string;
   engine: LeadEngine;
   timeoutMs: number;
-  /** quick → Sonnet, thorough → Opus at high effort (§4.2). Default quick. */
+  /** quick → Opus, thorough → Fable at high effort (§4.2, D-237). Default quick. */
   mode?: LeadMode;
   want?: string;
   why?: string;
-  /** The commit the checkout was exported from (code citations are bound to it). */
+  /** The worktree's HEAD when the run started (code citations are bound to it). */
   repoCommit?: string;
   /** L0: the owner's confirmed directives, placed in the system prompt (§5.3). */
   directives?: readonly string[];
   signal?: AbortSignal;
 }
 
-export type LeadStatus = 'replied' | 'no_reply' | 'timeout' | 'contract_violation' | 'failed';
+export type LeadStatus = 'replied' | 'no_reply' | 'timeout' | 'failed';
 
 export interface LeadResult {
   status: LeadStatus;
@@ -62,10 +63,10 @@ export async function runLead(input: RunLeadInput): Promise<LeadResult> {
   const prompt = {
     agentId: input.agentId, question: input.question, mode,
     ...(input.want ? { want: input.want } : {}), ...(input.why ? { why: input.why } : {}),
-    ...(input.repoCommit ? { repoCommit: input.repoCommit } : {}),
+    ...(input.repoCommit ? { repoCommit: input.repoCommit } : {}), ...(input.branch ? { branch: input.branch } : {}),
     ...(input.directives && input.directives.length > 0 ? { directives: input.directives } : {}),
   };
-  const common = { ...prompt, sessionToken: input.sessionToken, mcpUrl: input.mcpUrl, repoDir: input.repoDir,
+  const common = { ...prompt, sessionToken: input.sessionToken, mcpUrl: input.mcpUrl, cwd: input.cwd,
     timeoutMs: input.timeoutMs, ...(input.signal ? { signal: input.signal } : {}) };
 
   if (input.engine.kind === 'fixture') {
@@ -83,13 +84,12 @@ export async function runLead(input: RunLeadInput): Promise<LeadResult> {
 
   const o = await runClaudeCli(input.engine, common);
   const s = o.state;
-  const status: LeadStatus = o.violation ? 'contract_violation'
-    : s.replyMessageId ? 'replied'
-      : o.timedOut ? 'timeout'
-        : o.exitCode === 0 ? 'no_reply' : 'failed';
+  const status: LeadStatus = s.replyMessageId ? 'replied'
+    : o.timedOut ? 'timeout'
+      : o.exitCode === 0 ? 'no_reply' : 'failed';
   return {
     status, replyMessageId: s.replyMessageId, durationMs: Date.now() - started, toolCalls: s.toolCalls,
     replyErrors: s.replyErrors, inits: s.inits, turns: s.turns, result: s.result, exitCode: o.exitCode,
-    ...(status === 'replied' ? {} : { error: (o.violation ?? (o.timedOut ? 'timeout' : o.stderrTail.slice(-300))) || 'no reply' }),
+    ...(status === 'replied' ? {} : { error: (o.timedOut ? 'timeout' : o.stderrTail.slice(-300)) || 'no reply' }),
   };
 }

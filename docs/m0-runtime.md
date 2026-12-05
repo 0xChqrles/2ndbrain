@@ -14,7 +14,8 @@ wave; each module exposes a `start(deps): Stoppable` function so `serve` only wi
 As built (D-153, -5): `src/serve.ts` `startServe(opts)` composes the proxy, the gate MCP endpoint, `startOrch`
 with the real ports, the cockpit and one halt watcher around one shared `GateDeps`; the LeadConsulter is
 `src/serve/consulter.ts` (project `repo` → mirror `<SBRAIN_MIRRORS_DIR>/<owner>/<name>` → `consultRequest` →
-`prepareRepo` → `runLead` in docker → `awaitConsultReply` → `closeSession`). `sbrain dev up` (or `scripts/dev up`)
+`prepareRepo` → `runLead` in docker → `awaitConsultReply` → `closeSession`; since step 2: `ensureWorktree` → `runLead`
+on the host, D-273). `sbrain dev up` (or `scripts/dev up`)
 starts Postgres, migrates, seeds the synthetic world and its repo mirror, and runs `serve` on the host. `serve` holds
 a single-instance advisory lock on its database and, at boot, recovers what a dead process left in flight (jobs,
 runs, sessions, open consults, `executing` executions; D-164; ARCHITECTURE.md §13.2 "Crash points").
@@ -156,11 +157,13 @@ As built (D-146 to -3), imported from `src/runner/index.ts`:
 
 ## Lead harness (`src/harness/`)
 
-`runLead({ agentId, sessionToken, mcpUrl, repoDir, question, engine, timeoutMs, mode?, want?, why?, repoCommit? })`
-→ `LeadResult { status: replied|no_reply|timeout|contract_violation|failed, replyMessageId, … }`, with engines
-`claude-cli` (Claude Code with `Read`/`Grep`/`Glob` and the sbrain MCP server; on macOS dev in the `agent-image`
-container, on the VPS as the `sbrain-agent` user) and `fixture` (deterministic, CI, D-74: calls `consult_reply`
-through the real MCP endpoint). `prepareRepo({ source, ref })` exports the read-only checkout. The MCP endpoint is
+`runLead({ agentId, sessionToken, mcpUrl, cwd, branch?, question, engine, timeoutMs, mode?, want?, why?, repoCommit? })`
+→ `LeadResult { status: replied|no_reply|timeout|failed, replyMessageId, … }`, with engines `claude-cli` (Claude Code
+on the host with full tools, `--permission-mode bypassPermissions` and the sbrain MCP server; step 2, D-273) and
+`fixture` (deterministic, CI, D-74: calls `consult_reply` through the real MCP endpoint). `ensureWorktree({ base, dir,
+branch })` gives the Lead its persistent writable worktree (`leadWorkspace`: `worktrees/lead/<project>`, branch
+`lead/<project>`). *(M0 shipped a read-only checkout and a three-tool allowlist in the `agent-image` container; both
+were removed in step 2.)* The MCP endpoint is
 `src/gate/mcp.ts` (`createMcpServer(deps)`; streamable HTTP, JSON-RPC: `initialize`, `tools/list`, `tools/call`),
 authenticated by the session bearer token; M0 tools: `consult_reply`, `memory_search` (FTS over events,
 read-only), `memory_get`. The consult step in orch: `gate.consultRequest(...)` (bounds, mints the callee session,

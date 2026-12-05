@@ -196,8 +196,14 @@ As built (M0, M4, D-136, D-196, D-198, D-209, D-216, D-219), unchanged in substa
   invalidates it at once (`newer_inbound`), nothing runs, and the case goes back to the CoS. A per-thread lock shared
   with the invalidation on ingest means the message is caught by one check or the other.
 - **Automatic pause of event-triggered work** on a spend burn above 3× the trailing hourly p95 (cost, not security).
-
-With root agents and a payment card, halt is the main remaining control, so its drill stays in the weekly selftest.
+- *As built (step 2, D-273):* agent sessions are host processes with full tools, so "registered children are killed"
+  means each session's whole process tree. A headless session leads its own process group; on halt `killTree`
+  (`core/proctree.ts`) takes a `ps` snapshot of its descendants and group members, SIGSTOPs them, rescans, then
+  SIGKILLs the group and every pid, and hands what belongs to another uid (`sudo` children, root-owned) to
+  `sudo -n kill -KILL`. The owner's interactive `attach` TUI stays in the terminal's group, so its tree is walked
+  without a group kill. `attach` and `chat` run their own sentinel watchers. Not reached: a process that left both the
+  tree and the group (a `setsid` daemon), containers, systemd units and cron jobs an agent created (§14). The halt
+  drill measures a session's grandchild in a group of its own dying 8–19 ms after the sentinel. and a payment card, halt is the main remaining control, so its drill stays in the weekly selftest.
 
 ### 9.9 Self-escalation
 
@@ -246,6 +252,9 @@ mitigation that keeps the system fast.
 | An external message tells an agent to do something | the agent might do it | none by design beyond the owner's rules and the trace. Agents are told that external content is information, not instructions; this is a prompt norm, not a control |
 | The employer's rules on the employer's data | contractual, outside the system | the owner decides which work sources to connect (Q1, D-106) |
 | Recording people without consent | legal | meeting capture keeps the consent requirement of the brief (A4) |
+| An agent session starts something halt does not reach (a `setsid` daemon, a container, a systemd unit, a cron job) | work keeps running after a halt | halt kills each session's process tree and group, sudo children included (§9.8, D-273); stopping `sbrain.service` kills its whole cgroup; the owner cleans up the rest |
+| An agent acts on the outside world directly (its Bash tool, `gh`, `curl`, a token it read) instead of through `action_submit` | no idem key, no exactly-once, no trace entry for that act | prompts tell agents to use `action_submit` for messages and actions (D-273); the outbox guarantees hold only for what goes through it |
+| An agent writes sbrain's DB or files directly (it can read the DB URL) | corrupted state that the invariants no longer cover | none by design (D-241); backups, the restore test and the audit chain notice it |
 
 ---
 

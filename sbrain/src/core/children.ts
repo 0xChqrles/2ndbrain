@@ -1,10 +1,10 @@
-// Registry of the child processes this process started (step-runner `claude -p` children, Lead harness sessions),
+// Registry of the child processes this process started (step-runner `claude -p` children, agent sessions),
 // so a halt can kill every one of them within 1 s (ACTIONS.md §9.8). Whoever spawns a child registers it; the
 // halt watcher (src/halt/) calls killAll() when the sentinel appears. Dependency-free: the untrusted runner loads it.
 
 /**
- * Anything halt can kill: a ChildProcess, or a wrapper whose kill also stops what the process started (the Lead
- * harness's `docker run` client, whose kill also runs `docker kill`, since SIGKILL to the client leaves the container).
+ * Anything halt can kill: a ChildProcess, or a wrapper whose kill also stops what the process started (an agent
+ * session's wrapper kills its whole process tree, sudo children included: core/proctree.ts).
  */
 export interface Child {
   readonly exitCode?: number | null;

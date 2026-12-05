@@ -1,12 +1,13 @@
 // `sbrain serve`: every M0 module in one process with one Postgres pool (D-113; docs/m0-runtime.md "Process model").
 //
 //   metering proxy  HTTP on SBRAIN_LLMPROXY_HOST:PORT (127.0.0.1:8790); the step runner's `claude` children and the
-//                   Lead containers (via host.docker.internal) meter through it; the Google route holds the Gemini key
+//                   agent sessions (Claude Code on the host, D-273) meter through it; the Google route holds the Gemini key
 //   gate MCP        HTTP on SBRAIN_GATE_MCP_HOST:PORT (127.0.0.1:8791) /mcp; the Leads' consult_reply and memory tools
 //   orch            the job worker with the real ports: steps = createStepPorts(routed claude-cli + gemini engine),
 //                   consulter = gate + Lead harness (src/serve/consulter.ts), notifier = the cockpit's deliver()
 //   cockpit         Telegram long polling and card delivery (optional: without a bot token, cards stay undelivered)
-//   halt watcher    one per process: kills every registered child (claude steps, Lead containers) on the sentinel;
+//   halt watcher    one per process: kills every registered child (claude steps, agent sessions with their whole
+//                   process trees) on the sentinel;
 //                   its reconciler writes a halt whose DB step failed to the DB once it answers (D-216)
 //   connectors      `--connectors`: one per active slack / telegram_user source, in this process
 //
@@ -20,7 +21,7 @@
 // Config (dev: SBRAIN_ENV=dev and plain env vars; prod: systemd credentials): credential db-url; CLAUDE_CODE_OAUTH_TOKEN
 // (credential claude-oauth-token); gemini-api-key (GEMINI_API_KEY); telegram-bot-token (TELEGRAM_BOT_TOKEN) with
 // SBRAIN_TELEGRAM_OWNER_ID / TELEGRAM_OWNER_ID; SBRAIN_HALT_SENTINEL; SBRAIN_DATA_DIR; SBRAIN_MIRRORS_DIR;
-// SBRAIN_CLAUDE_BIN (default `claude`); SBRAIN_AGENT_IMAGE (default sbrain-agent:dev); SBRAIN_STEP_CASSETTES=<dir>
+// SBRAIN_CLAUDE_BIN (default `claude`, the step runner's and the agent sessions'); SBRAIN_STEP_CASSETTES=<dir>
 // with SBRAIN_STEP_CASSETTE_MODE=record|update|replay to record or replay the step traffic (stable ids).
 
 import type { Server } from 'node:http';
@@ -41,7 +42,7 @@ import { createMcpServer, MCP_PATH } from './gate/mcp.js';
 import { startHaltReconciler } from './halt/reconcile.js';
 import { startHaltWatcher } from './halt/watch.js';
 import type { LeadEngine, LeadResult } from './harness/lead.js';
-import { removeCheckouts } from './harness/repo.js';
+import { pruneWorktrees } from './harness/repo.js';
 import { createMeteringProxy } from './llmproxy/proxy.js';
 import { pgMeterStore } from './llmproxy/store.js';
 import { parseShedPolicy, type ShedPolicy } from './llmproxy/usage.js';
@@ -66,7 +67,7 @@ export interface ServeOptions {
   mirrorsDir: string;
   /** The step engine for Q-reader, CoS and Writer (live: routed claude-cli + gemini; CI: cassettes). */
   stepEngine: StepEngine;
-  /** The Lead engine (live: claude-cli in docker; CI: fixture). */
+  /** The Lead engine (live: claude-cli on the host; CI: fixture). */
   leadEngine: LeadEngine;
   proxy: { host: string; port: number; googleApiKey?: string | null; upstream?: URL; shed?: ShedPolicy };
   mcp: { host: string; port: number };
@@ -124,17 +125,17 @@ async function acquireServeLock(sql: Sql, waitMs: number): Promise<ReservedSql> 
 /**
  * Boot recovery (#17; ARCHITECTURE.md §13.2): with the lock held, whatever is still in flight was left by a process
  * that died. Its jobs are queued again now (not after their 60 s lease), its runs marked abandoned, its sessions
- * closed, its open consults cancelled, its `executing` executions reconciled (a lookup, never a re-run) and its
- * Lead checkouts removed.
+ * closed, its open consults cancelled and its `executing` executions reconciled (a lookup, never a re-run). The agents'
+ * worktrees are kept (they hold uncommitted work, D-273): only the bases forget worktrees whose directory is gone.
  */
-async function recoverOrphans(sql: Sql, gate: GateDeps, log: Logger, checkoutDir: string): Promise<void> {
+async function recoverOrphans(sql: Sql, gate: GateDeps, log: Logger, mirrorsDir: string): Promise<void> {
   const jobs = await requeueOrphanedJobs(sql);
   const runs = await abandonOrphanedRuns(sql);
   const g = await recoverAtBoot(sql, gate);
-  const checkouts = await removeCheckouts(checkoutDir); // a Lead's read-only checkout whose cleanup never ran
-  if (jobs + runs + g.sessions + g.consults + g.reconciled.length + checkouts > 0) {
+  await pruneWorktrees(mirrorsDir);
+  if (jobs + runs + g.sessions + g.consults + g.reconciled.length > 0) {
     log.warn('boot recovery: work left by a dead process', { jobs, runs, sessions: g.sessions, consults: g.consults,
-      reconciled: g.reconciled.map((r) => r.status).join(','), checkouts });
+      reconciled: g.reconciled.map((r) => r.status).join(',') });
   }
 }
 
@@ -200,7 +201,7 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     lock.release();
   };
   try {
-    await recoverOrphans(sql, gate, log, join(o.dataDir, 'checkouts'));
+    await recoverOrphans(sql, gate, log, o.mirrorsDir);
   } catch (err) {
     await unlock();
     throw err;
@@ -257,12 +258,13 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     }
     // Every delivery is also pushed to the paired devices; without Telegram the push is the delivery (D-204).
     const notifier: Notifier = web ? web.wrap(live ? telegramNotifier : null) : telegramNotifier;
-    const ownerTurn = createOwnerTurnPort({ sql, engine: o.leadEngine, mcpUrl, mirrorsDir: o.mirrorsDir,
-      workDir: join(o.dataDir, 'checkouts'), systemDir: o.systemDir ?? systemDirPath(loadInstanceConfig({})), log,
+    const worktreesDir = join(o.dataDir, 'worktrees');
+    const ownerTurn = createOwnerTurnPort({ sql, engine: o.leadEngine, mcpUrl, mirrorsDir: o.mirrorsDir, worktreesDir,
+      systemDir: o.systemDir ?? systemDirPath(loadInstanceConfig({})), log,
       ...(web ? { replied: web.replied } : {}) });
     const steps = createStepPorts(o.stepEngine);
     const consulter = createLeadConsulter({ sql, gate, now: clock.now, engine: o.leadEngine, mcpUrl, mirrorsDir: o.mirrorsDir,
-      checkoutDir: join(o.dataDir, 'checkouts'), log, ...(o.onLeadResult ? { onLeadResult: o.onLeadResult } : {}) });
+      worktreesDir, log, ...(o.onLeadResult ? { onLeadResult: o.onLeadResult } : {}) });
     // The owner's Telegram account reads the chat with the cockpit bot (and the cockpit group, if it is one): never
     // triage those, or sbrain would read its own notifications and the owner's turns to its agents (plan T8, D-262).
     const mutedConversations = o.telegram ? [
@@ -377,9 +379,7 @@ export const main: EntryMain = async (argv) => {
   try {
     served = await startServe({
       sql, env: cfg.env, log, haltSentinel, dataDir: cfg.dataDir, mirrorsDir: cfg.mirrorsDir, stepEngine,
-      leadEngine: { kind: 'claude-cli', proxyUrl, oauthToken,
-        isolation: { kind: 'docker', image: env['SBRAIN_AGENT_IMAGE'] ?? 'sbrain-agent:dev',
-          ...(env['SBRAIN_DOCKER_HOST_GATEWAY'] === '1' ? { addHostGateway: true } : {}) } },
+      leadEngine: { kind: 'claude-cli', proxyUrl, oauthToken, claudeBin: env['SBRAIN_CLAUDE_BIN'] ?? 'claude' },
       proxy: { ...addr.proxy, googleApiKey: await geminiKey(env), shed },
       mcp: addr.mcp,
       telegram,

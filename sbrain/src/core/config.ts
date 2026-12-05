@@ -40,7 +40,7 @@ export function loadInstanceConfig(env: NodeJS.ProcessEnv = process.env): Instan
   });
 }
 
-/** The repository root (the checkout `sbrain` runs from): `system/`, `fixtures/` and `agent-image/` live there. */
+/** The repository root (the checkout `sbrain` runs from): `system/`, `fixtures/` and `deploy/` live there. */
 export const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 
 /** The deploy-owned system dir (agents, modes, policy); a relative SBRAIN_SYSTEM_DIR is taken from the repo root. */

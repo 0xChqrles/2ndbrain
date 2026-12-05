@@ -1070,7 +1070,7 @@ export interface BootRecovery {
  * Boot recovery (#17), for `sbrain serve` only and only while it holds the single-instance lock (D-113: one process
  * per database, so everything below belongs to a process that died):
  *   • sessions minted for event-driven work (step, proposal and consult-callee sessions) are closed: their holder
- *     died, and a Lead container that outlived it can no longer act through the gate with its token;
+ *     died, and an agent session that outlived it can no longer act through the gate with its token;
  *   • open consult requests are cancelled (their callee can't answer any more); the consult's re-run asks again;
  *   • executions left `executing` are reconciled now, without waiting for the 5-minute sweep: a provider lookup by
  *     idem_key, never a re-run (§9.6).

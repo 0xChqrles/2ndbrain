@@ -1,6 +1,6 @@
 # Status
 
-_Last updated: 2026-12-04 (spec v2)_
+_Last updated: 2026-12-05 (spec v2, step 2 in progress)_
 
 ## Phase: M0–M4 built (MVP) → spec v2, efficiency first (2026-12-04) → §16 step 2 "Unblock"
 
@@ -15,7 +15,7 @@ _Last updated: 2026-12-04 (spec v2)_
 > the real VPS, the engine pool, email and calendar. Everything below this box is history up to v1.1 unless it says
 > otherwise.
 
-> **Step 2 progress (branch `unblock`).** Commits 1–12 of `docs/plans/step2-unblock.md` (D-249 to D-272): the v1.1
+> **Step 2 progress (branch `unblock`).** Commits 1–13 of `docs/plans/step2-unblock.md` (D-249 to D-273): the v1.1
 > controls are deleted, actions execute by default, and every real source is triaged (D-260) with a scope (D-261),
 > muted conversations and own-echo matching (D-262; an `unknown` send's echo matched by its text, D-264; the contract
 > test every send executor must pass, D-266); Telegram bots are noise (D-265); `sbrain source add|list` and
@@ -25,7 +25,12 @@ _Last updated: 2026-12-04 (spec v2)_
 > gone, the GramJS session converted in memory, the stored payload unchanged, D-269) and sends as the owner
 > (`telegram.message.send`, random_id from the idem key, reconcile by lookup, 30 sends an hour into existing
 > conversations only; a Telegram case is answered in the ask's topic, quoting it in a group, D-271), tested against a
-> scripted account only. Owner live checks still open: a real Telegram send and reply from the owner's account and its
+> scripted account only. Agent sessions (Lead consults, `chat`, cockpit conversations, `attach`) run Claude Code on the
+> host with full tools (`bypassPermissions`, the owner's settings) in a persistent worktree per Lead (`lead/<project>`),
+> the agent container is gone, the `sbrain` user has passwordless sudo, and halt kills each session's process tree,
+> sudo children included (D-273). Owner live checks still open: the pinned CLI running `bypassPermissions` headless
+> and the TUI's first run as `sbrain` on the VPS, `sbrain lead login` on macOS, and a Lead committing on its branch in
+> a real project (D-273) [UNVERIFIED]; a real Telegram send and reply from the owner's account and its
 > echo routed `own_echo` (D-271), and mtcute's 400 TIMEOUT on a slow send taken as maybe sent (D-272) [UNVERIFIED];
 > the first mtcute start on the real session, with every GramJS client stopped first (`AUTH_KEY_DUPLICATED` risk),
 > and read parity on it (D-269) [UNVERIFIED]; reinstall the Slack app with `chat:write`, then a real
@@ -166,7 +171,7 @@ end state, 7 bugs fixed (#73). Slack live delivery confirmed for DMs; the Telegr
 - **Deploy** (#33, #36; `deploy/README.md`):
   - one `sbrain.service`, plus timers for backup, the restore test, the heartbeat and the nightly run;
   - secrets as root:sbrain files;
-  - `deploy/provision.sh` (idempotent; PGDG Postgres 18, Docker, pinned Node and restic, database role, units, the `sudo sbrain` wrapper) and `deploy/deploy.sh` (build, CLI and agent-image pins, migrate, restart, selftest);
+  - `deploy/provision.sh` (idempotent; PGDG Postgres 18, Docker, pinned Node and restic, database role, units, the `sudo sbrain` wrapper) and `deploy/deploy.sh` (build, CLI and agent-image pins, migrate, restart, selftest; since step 2 the CLI pin is `deploy/claude` and there is no agent image, D-273);
   - `sbrain status`, `selftest`, `heartbeat` and `ops arm`.
 - **Alerts** (#36): the four alerts from serve's monitor, each opened once and resolved when it clears. 3 and 4 interrupt; 1 and 2 go to the brief. Also a daily audit-chain verification and the dead-man table.
 - **Backups** (#35): `sbrain backup` runs `pg_dump` plus one restic snapshot off-box. `sbrain restore-test` restores into a scratch database and checks the hash, the migration, the counts, the chain anchored at the backup's head, the exactly-once invariants and the forward migration. Real pg_dump, restic and pg_restore run in CI.

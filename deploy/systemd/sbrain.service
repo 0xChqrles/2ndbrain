@@ -1,46 +1,34 @@
 # sbrain: one service for every module (D-113): the gate, orch, the step agents, the notifier, the Telegram cockpit,
 # the web cockpit, the metering proxy and the connectors. Installed by deploy/provision.sh; restarted by deploy/deploy.sh.
-# Secrets are files in /etc/sbrain/creds (root:sbrain, 0640; D-226): this user reads them, the Lead containers never see
-# them (their only mounts are the read-only checkout and tmpfs).
+# Secrets are files in /etc/sbrain/creds (root:sbrain, 0640; D-226). The agent sessions (Claude Code on the host with
+# full tools and passwordless sudo, D-242, D-273) run as this user inside this unit, so they can read them too (D-241).
 [Unit]
-Description=sbrain (gate, orch, cockpit, metering proxy, connectors)
+Description=sbrain (gate, orch, cockpit, metering proxy, connectors, agent sessions)
 Documentation=file:///srv/sbrain/app/deploy/README.md
-Wants=network-online.target docker.service
-After=network-online.target postgresql.service docker.service
+Wants=network-online.target
+After=network-online.target postgresql.service
 
 [Service]
 Type=simple
 User=sbrain
 Group=sbrain
-# The Lead containers are started through the Docker CLI (D-139); the docker group is root-equivalent, which D-113
-# accepts for this service (the VPS and this process are trusted; Claude Code sessions are not, and get no socket).
-SupplementaryGroups=docker
 WorkingDirectory=/srv/sbrain/app
 EnvironmentFile=/etc/sbrain/sbrain.env
 Environment=CREDENTIALS_DIRECTORY=/etc/sbrain/creds NODE_ENV=production OTEL_SDK_DISABLED=true
+# The agents' Bash tool finds the pinned node and claude first, then the system's tools.
+Environment=PATH=/opt/sbrain/claude/bin:/opt/sbrain/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 ExecStart=/opt/sbrain/node/bin/node /srv/sbrain/app/sbrain/dist/main.js serve --connectors
 Restart=always
 RestartSec=5
-# serve gives running jobs 20 s, then kills its model children (src/serve.ts).
+# serve gives running jobs 20 s, then kills its model children and agent sessions (src/serve.ts); systemd then kills
+# what is left in the cgroup (KillMode=control-group, the default), sudo children included.
 TimeoutStopSec=40
 
-# Hardening (ARCHITECTURE.md §3.2 baseline, minus what one trusted service needs).
-NoNewPrivileges=yes
-ProtectSystem=strict
-ReadWritePaths=/srv/sbrain/home /run/sbrain/halt
-ProtectHome=yes
-PrivateTmp=yes
-PrivateDevices=yes
-ProtectKernelTunables=yes
-ProtectKernelModules=yes
-ProtectControlGroups=yes
-RestrictSUIDSGID=yes
-LockPersonality=yes
-CapabilityBoundingSet=
-SystemCallArchitectures=native
-SystemCallFilter=@system-service
+# No sandboxing: the agent sessions need the whole host, sudo included (D-239, D-242; the v1.1 hardening block is
+# withdrawn, D-273). The memory cap is for reliability: a runaway session is OOM-killed inside this unit, not
+# PostgreSQL. Raise it with a drop-in on a bigger host.
 UMask=0027
-MemoryMax=6G
+MemoryMax=12G
 
 [Install]
 WantedBy=multi-user.target

@@ -1,25 +1,25 @@
 // `sbrain attach pl:<p>`: the owner's interactive Claude Code session with a Project Lead (ARCHITECTURE.md §5.6;
-// ROADMAP §15.6 M2). The same Lead container as a consult (leadProcess in ./claude.ts builds both from one option
-// object): Read/Grep/Glob plus the gate's MCP tools for an owner session, `dontAsk`, no setting sources, strict MCP
-// config with the session token by env reference, the explicit env base, read-only rootfs and `/repo`, cap-drop.
-// What differs: a TTY (`docker run -it`, the owner's terminal attached), no `-p`, a fixed `--session-id`, and a
-// per-attach host directory mounted at `/session` (HOME and CLAUDE_CONFIG_DIR) so the JSONL transcript survives exit.
+// ROADMAP §15.6 M2; D-242, D-273). The same launch as a consult (leadProcess in ./claude.ts builds both from one option
+// object): Claude Code on the host, full tools, bypassPermissions, the owner's settings and skills, the sbrain MCP
+// server, cwd = the Lead's persistent worktree. What differs: the owner's terminal (the TUI stays in the terminal's
+// foreground process group, so halt kills its process tree, not a group), no `-p`, and a fixed `--session-id`, so the
+// JSONL transcript is found in the config dir afterwards (and stays there: Claude Code can resume it).
 //
-//   checkout (ports)  → openSession (ports)  → write the first-run config → run the TUI → harvest the transcript
-//   → onExit(transcript, ctx) → closeSession → remove the checkout and (unless keep) the session directory
+//   worktree (ports) → openSession (ports) → run the TUI (halt watcher on) → harvest the transcript
+//   → onExit(transcript, ctx) → closeSession
 //
-// The harness holds no sbrain credential and opens no database connection: the gate session
-// and the checkout come in through ports the CLI wires (src/cli/attach.ts).
+// The gate session and the worktree come in through ports the CLI wires (src/cli/attach.ts).
 
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { register } from '../core/children.js';
 import type { Logger } from '../core/log.js';
-import { leadProcess, type ClaudeCliEngine } from './claude.js';
+import { killTree } from '../core/proctree.js';
+import { watchSentinel } from '../halt/watch.js';
+import { leadProcess, type ClaudeCliEngine, type LeadProcess } from './claude.js';
 import { leadOwnerSystemAppend, type LeadMode } from './prompt.js';
-import type { PreparedRepo } from './repo.js';
 
 /** An owner session lives for hours (a deep architecture session); the gate caps any session at 24 h. */
 export const ATTACH_TTL_SECONDS = 8 * 3600;
@@ -32,51 +32,21 @@ export const ATTACH_BUDGET_TOKENS = 5_000_000;
 /** The default Remote Control name (`--remote-control "<name>"`). */
 export const remoteControlName = (project: string): string => `Lead: ${project}`;
 
-// ─────────────────────────────── first-run config ───────────────────────────────
-
-/**
- * The global config (`$CLAUDE_CONFIG_DIR/.claude.json`) a fresh session dir starts from, so the TUI opens straight on
- * the prompt. Checked on CLI 2.1.332 against a mock API (test/attach.test.ts, scripts/attach-mock-check.ts): without
- * `hasCompletedOnboarding` the theme picker shows first; the folder-trust dialog is keyed by the cwd (`/repo`); the
- * marketplace keys stop the first-start clone of the official plugin marketplace (the env var does too). With
- * `CLAUDE_CODE_OAUTH_TOKEN` set there is no login prompt, and `--permission-mode dontAsk` shows no acknowledgement.
- */
-export function firstRunConfig(cliVersion = '2.1.332'): Record<string, unknown> {
-  return {
-    hasCompletedOnboarding: true,
-    lastOnboardingVersion: cliVersion,
-    lastReleaseNotesSeen: cliVersion,
-    theme: 'dark',
-    autoUpdates: false,
-    officialMarketplaceAutoInstallAttempted: true,
-    officialMarketplaceAutoInstalled: true,
-    projects: {
-      '/repo': { hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true, projectOnboardingSeenCount: 1, allowedTools: [] },
-    },
-  };
+/** Claude Code's project directory name for a cwd: every non-alphanumeric character becomes `-` (`/repo` → `-repo`). */
+export function projectSlug(cwd: string): string {
+  return cwd.replace(/[^A-Za-z0-9]/g, '-');
 }
 
 /**
- * Creates `<root>/session-XXXXXX` with `.claude/.claude.json` pre-answered. The directory is world-writable so the
- * container's uid can write on Linux without `--user`; `root` itself is 0700, so no other host user reaches it.
+ * Where Claude Code wrote the session's transcript: `<config>/projects/<cwd slug>/<session id>.jsonl`. The cwd's slug
+ * is tried first, then every other project directory (a symlinked path slugs differently).
  */
-export async function createSessionDir(root: string, extra: Record<string, unknown> = {}): Promise<string> {
-  await mkdir(root, { recursive: true, mode: 0o700 });
-  await chmod(root, 0o700);
-  const dir = await mkdtemp(join(root, 'session-'));
-  await mkdir(join(dir, '.claude'));
-  await writeFile(join(dir, '.claude', '.claude.json'), `${JSON.stringify({ ...firstRunConfig(), ...extra }, null, 2)}\n`);
-  for (const p of [dir, join(dir, '.claude')]) await chmod(p, 0o777);
-  await chmod(join(dir, '.claude', '.claude.json'), 0o666);
-  return dir;
-}
-
-/** Where Claude Code wrote the session's transcript: `<config>/projects/<cwd slug>/<session id>.jsonl` (`-repo` for /repo). */
-export async function findTranscript(sessionDir: string, sessionId: string): Promise<string | null> {
-  const projects = join(sessionDir, '.claude', 'projects');
+export async function findTranscript(configDir: string, sessionId: string, cwd?: string): Promise<string | null> {
+  const projects = join(configDir, 'projects');
   const name = `${sessionId}.jsonl`;
+  const first = cwd ? projectSlug(cwd) : null;
   const slugs = await readdir(projects).catch(() => [] as string[]);
-  for (const slug of ['-repo', ...slugs.filter((s) => s !== '-repo')]) {
+  for (const slug of [...(first ? [first] : []), ...slugs.filter((s) => s !== first)]) {
     const p = join(projects, slug, name);
     if (await stat(p).then((s) => s.isFile(), () => false)) return p;
   }
@@ -165,8 +135,8 @@ export function parseTranscript(jsonl: string): AttachTranscript {
 // ─────────────────────────────── attach ───────────────────────────────
 
 export interface AttachPorts {
-  /** The read-only checkout of the project's mirror (the CLI refreshes a real mirror first). */
-  checkout(): Promise<PreparedRepo>;
+  /** The Lead's persistent worktree (the CLI refreshes a real repo's base first). Never removed. */
+  worktree(): Promise<{ dir: string; branch: string; commit: string }>;
   /** Mints the owner's gate session for the Lead (origin `cli`, priority `owner`, ATTACH_TTL_SECONDS, ATTACH_BUDGET_TOKENS). */
   openSession(): Promise<{ sessionId: string; token: string }>;
   closeSession(sessionId: string): Promise<void>;
@@ -184,7 +154,7 @@ export interface AttachExitContext {
   exitCode: number | null;
   startedAt: Date;
   endedAt: Date;
-  /** Where the transcript file was (removed after the hook unless `keep`), or null if none was written. */
+  /** Where the transcript is (Claude Code's own file, kept), or null if none was written. */
   transcriptPath: string | null;
 }
 
@@ -194,11 +164,9 @@ export type AttachExitHook = (transcript: AttachTranscript, ctx: AttachExitConte
 export interface AttachInput {
   agentId: string;
   engine: ClaudeCliEngine;
-  /** The gate MCP endpoint as this host sees it (rewritten for the container). */
+  /** The gate MCP endpoint. */
   mcpUrl: string;
-  /** Per-attach session directories are created here (0700). */
-  workDir: string;
-  /** Model choice: thorough (Opus, high effort; default) or quick (Sonnet). */
+  /** Model choice: thorough (Fable, high effort; default) or quick (Opus). */
   model?: LeadMode;
   /** The interaction mode card (system/modes/<id>.md body), appended to the system prompt. */
   modeCard?: { id: string; body: string } | null;
@@ -208,19 +176,17 @@ export interface AttachInput {
   remoteControl?: string | null;
   /**
    * Direct mode (D-179, Q16): talk to api.anthropic.com on the owner's full-scope login instead of the metering proxy
-   * (the only way Claude Code 2.1.332 enables Remote Control). `credentials`: the host path of the login's
-   * `.credentials.json` (`sbrain lead login`).
+   * (the only way Claude Code 2.1.332 enables Remote Control). `configDir`: the login's config directory
+   * (`sbrain lead login`), which the session then runs on.
    */
-  direct?: { credentials: string; account?: Record<string, unknown> | null } | null;
-  /** Keep the session directory (transcript, CLI config) after exit. */
-  keep?: boolean;
+  direct?: { configDir: string } | null;
   onExit?: AttachExitHook;
-  /** Default: the parent's TERM / COLORTERM. */
-  terminal?: { term: string; colorTerm?: string };
-  /** docker `--user`; default `<uid>:<gid>` on Linux, none elsewhere (OrbStack and Docker Desktop map ownership). */
-  dockerUser?: string | null;
+  /** The halt sentinel: while it is present the session's process tree is killed (within the 250 ms poll). */
+  haltSentinel?: string;
   /** Default `inherit` (the owner's terminal). Tests pass `ignore`. */
   stdio?: 'inherit' | 'ignore';
+  /** Default process.env (tests point CLAUDE_CONFIG_DIR somewhere). */
+  parentEnv?: NodeJS.ProcessEnv;
   log?: Logger;
 }
 
@@ -230,49 +196,38 @@ export interface AttachResult {
   gateSessionId: string;
   claudeSessionId: string;
   repoCommit: string;
-  /** The session directory when kept (`keep`, or the hook failed and the transcript must not be lost); else null. */
-  sessionDir: string | null;
+  /** Claude Code's transcript file (kept where the CLI wrote it), or null. */
+  transcriptPath: string | null;
+  /** The session was killed by a halt. */
+  halted: boolean;
   hookError: string | null;
-}
-
-function defaultDockerUser(): string | undefined {
-  if (process.platform !== 'linux' || typeof process.getuid !== 'function' || typeof process.getgid !== 'function') return undefined;
-  return `${process.getuid()}:${process.getgid()}`;
 }
 
 export async function attach(ports: AttachPorts, input: AttachInput): Promise<AttachResult> {
   const log = input.log;
-  const repo = await ports.checkout();
+  const repo = await ports.worktree();
   let session: { sessionId: string; token: string } | null = null;
-  let sessionDir: string | null = null;
-  let keepDir = input.keep === true;
   try {
     session = await ports.openSession();
-    // Direct mode: Remote Control needs the login's account record (organization) in the global config (D-179).
-    sessionDir = await createSessionDir(input.workDir, input.direct?.account ? { oauthAccount: input.direct.account } : {});
     const claudeSessionId = randomUUID();
-    const term = input.terminal ?? { term: process.env['TERM'] || 'xterm-256color',
-      ...(process.env['COLORTERM'] ? { colorTerm: process.env['COLORTERM'] } : {}) };
-    const user = input.dockerUser === null ? undefined : (input.dockerUser ?? defaultDockerUser());
     const lp = leadProcess(input.engine, {
-      kind: 'owner', mcpUrl: input.mcpUrl, mode: input.model ?? 'thorough',
-      systemAppend: leadOwnerSystemAppend({ agentId: input.agentId, repoCommit: repo.commit, modeCard: input.modeCard ?? null,
-        ...(input.directives ? { directives: input.directives } : {}) }),
+      mcpUrl: input.mcpUrl, mode: input.model ?? 'thorough',
+      systemAppend: leadOwnerSystemAppend({ agentId: input.agentId, repoCommit: repo.commit, branch: repo.branch,
+        modeCard: input.modeCard ?? null, ...(input.directives ? { directives: input.directives } : {}) }),
       interactive: { sessionId: claudeSessionId, remoteControl: input.remoteControl ?? null, ...(input.direct ? { direct: true } : {}) },
-      sessionToken: session.token, repoDir: repo.dir, sessionDir, terminal: term, ...(user ? { user } : {}),
-      ...(input.direct ? { loginCredentials: input.direct.credentials } : {}),
+      sessionToken: session.token, cwd: repo.dir, ...(input.parentEnv ? { parentEnv: input.parentEnv } : {}),
+      ...(input.direct ? { directConfigDir: input.direct.configDir } : {}),
     });
     log?.info('attach starting', { agent: input.agentId, session: session.sessionId, claude_session: claudeSessionId,
       commit: repo.commit.slice(0, 12), mode: input.modeCard?.id ?? null, remote_control: Boolean(input.remoteControl),
       direct: Boolean(input.direct) });
 
     const startedAt = new Date();
-    const exitCode = await runInteractive(lp.command, lp.argv, lp.env, lp.cwd, input.stdio ?? 'inherit', () => {
-      if (lp.containerName && lp.dockerBin) spawn(lp.dockerBin, ['kill', lp.containerName], { stdio: 'ignore' }).on('error', () => {});
-    });
+    const { exitCode, halted } = await runInteractive(lp, input.stdio ?? 'inherit', input.haltSentinel);
     const endedAt = new Date();
+    if (halted) log?.warn('attach: halted, the session was killed', { agent: input.agentId, session: session.sessionId });
 
-    const transcriptPath = await findTranscript(sessionDir, claudeSessionId);
+    const transcriptPath = await findTranscript(lp.configDir, claudeSessionId, repo.dir);
     const transcript = transcriptPath ? parseTranscript(await readFile(transcriptPath, 'utf8')) : { sessionId: null, turns: [] };
     log?.info('attach ended', { agent: input.agentId, session: session.sessionId, exit_code: exitCode,
       transcript: transcriptPath !== null, owner_turns: transcript.turns.filter((t) => t.role === 'owner').length,
@@ -284,42 +239,42 @@ export async function attach(ports: AttachPorts, input: AttachInput): Promise<At
           repoCommit: repo.commit, mode: input.modeCard?.id ?? null, exitCode, startedAt, endedAt, transcriptPath });
       } catch (err) {
         hookError = err instanceof Error ? err.message.slice(0, 300) : 'onExit failed';
-        keepDir = true; // the transcript is the only copy
-        log?.error('attach exit hook failed; session directory kept', { session: session.sessionId });
+        log?.error('attach exit hook failed; the transcript stays in the config dir', { session: session.sessionId });
       }
     }
-    return { exitCode, transcript, gateSessionId: session.sessionId, claudeSessionId, repoCommit: repo.commit,
-      sessionDir: keepDir ? sessionDir : null, hookError };
+    return { exitCode, transcript, gateSessionId: session.sessionId, claudeSessionId, repoCommit: repo.commit, transcriptPath,
+      halted, hookError };
   } finally {
     if (session) await ports.closeSession(session.sessionId);
-    await repo.cleanup();
-    if (sessionDir && !keepDir) await rm(sessionDir, { recursive: true, force: true });
   }
 }
 
 /**
- * Runs the TUI with the owner's terminal. The parent ignores SIGINT while it runs (the TUI reads Ctrl-C itself;
- * docker puts the terminal in raw mode) and turns SIGTERM / SIGHUP into a container kill, so the transcript is still
- * harvested and the gate session closed.
+ * Runs the TUI with the owner's terminal, in this process's group (a new group would lose the terminal). The parent
+ * ignores SIGINT while it runs (the TUI reads Ctrl-C itself); SIGTERM, SIGHUP and the halt sentinel kill the session's
+ * whole process tree (sudo children included, core/proctree.ts), so the transcript is still harvested and the gate
+ * session closed.
  */
-function runInteractive(command: string, argv: string[], env: Record<string, string>, cwd: string | undefined,
-  stdio: 'inherit' | 'ignore', kill: () => void): Promise<number | null> {
+function runInteractive(lp: LeadProcess, stdio: 'inherit' | 'ignore', haltSentinel: string | undefined): Promise<{ exitCode: number | null; halted: boolean }> {
   return new Promise((resolve) => {
-    const proc = spawn(command, argv, { env, ...(cwd ? { cwd } : {}), stdio });
+    const proc = spawn(lp.command, lp.argv, { env: lp.env, cwd: lp.cwd, stdio });
+    let halted = false;
     const stop = (): void => {
-      kill();
-      proc.kill('SIGTERM');
+      if (proc.pid !== undefined && proc.exitCode === null && proc.signalCode === null) killTree(proc.pid, { group: false });
     };
-    register({ kill: stop, once: (e, l) => proc.once(e, l) });
+    register({ get exitCode() { return proc.exitCode; }, get signalCode() { return proc.signalCode; },
+      kill: () => { stop(); return true; }, once: (e, l) => proc.once(e, l) });
+    const watch = haltSentinel ? watchSentinel(haltSentinel, () => { halted = true; stop(); }, { whileHalted: stop }) : null;
     const ignore = (): void => {};
     process.on('SIGINT', ignore);
     process.on('SIGTERM', stop);
     process.on('SIGHUP', stop);
     const done = (code: number | null): void => {
+      watch?.stop();
       process.off('SIGINT', ignore);
       process.off('SIGTERM', stop);
       process.off('SIGHUP', stop);
-      resolve(code);
+      resolve({ exitCode: code, halted });
     };
     proc.once('error', () => done(null));
     proc.once('close', (code) => done(code));

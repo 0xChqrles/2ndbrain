@@ -76,10 +76,9 @@ Contributions are welcome: see [`CONTRIBUTING.md`](CONTRIBUTING.md). Report vuln
 
 The code targets **Node 24** (`.nvmrc`) and **pnpm 12** (pinned in `package.json` `packageManager`, via
 corepack). Layout: `sbrain/` is the one binary (`sbrain <gate|llmproxy|orch|runner|cockpit|conn|…>`, source in
-`sbrain/src/<unit>/`, shared code in `sbrain/src/core/`, SQL in `sbrain/migrations/`); `agent-image/` is the
-in-container entry; `system/` holds deploy-owned agent, policy, mode and model config; `evals/`,
-`fixtures/synthetic/` and `deploy/` (systemd units, `provision.sh`, `deploy.sh`; how to run it on a VPS is in
-`deploy/README.md`) complete it. See `DECISIONS.md` D-86.
+`sbrain/src/<unit>/`, shared code in `sbrain/src/core/`, SQL in `sbrain/migrations/`); `system/` holds deploy-owned agent, policy, mode and model config; `evals/`,
+`fixtures/synthetic/` and `deploy/` (systemd units, `provision.sh`, `deploy.sh`, the Claude Code CLI pin in
+`deploy/claude/`; how to run it on a VPS is in `deploy/README.md`) complete it. See `DECISIONS.md` D-86.
 
 Run every check without installing Node 24 on the host:
 
@@ -99,20 +98,20 @@ shared Docker network); otherwise it is skipped.
 ### Running it locally (`sbrain dev up`)
 
 The whole system on one machine (macOS with OrbStack or Docker Desktop, or Linux), on the synthetic world. You need
-Docker, a `claude` binary on `PATH` (the step runner spawns it) and `~/.config/2ndbrain/dev.env` with at least
+Docker, a `claude` binary on `PATH` (the step runner and the agent sessions spawn it) and `~/.config/2ndbrain/dev.env` with at least
 `CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token`) and `GEMINI_API_KEY`; add `TELEGRAM_BOT_TOKEN` and
 `TELEGRAM_OWNER_ID` to get cards in Telegram. The file is read into the process env only and never printed.
 
 ```sh
 scripts/dev up        # Postgres 18 + pgvector in Docker (reuses `sbrain-pg` on network `sbrain-dev`), database
-                      # sbrain_dev, migrations, the synthetic world and its repo mirror, the agent image, then
+                      # sbrain_dev, migrations, the synthetic world and its repo mirror, then
                       # `sbrain serve` in the foreground (Ctrl-C stops it)
 scripts/dev run sim say --as alex --channel runtime "Could we support the new scheduling strategy by Friday? Need it for the demo." --dup
 scripts/dev run trace <case id or prefix>   # what happened, in order, with tokens per step
 scripts/dev run sim tail                    # what the sim chat.send executor sent after you approved
 scripts/dev run replay all                  # the acceptance scenarios (fixtures/scenarios/) on cassettes, no model calls
-scripts/dev run attach pl:runtime           # talk to the runtime Lead: Claude Code's TUI in its container, on a
-                                            # read-only checkout (serve must be running; --mode socratic, --keep, --quick)
+scripts/dev run attach pl:runtime           # talk to the runtime Lead: Claude Code's TUI on your machine with full
+                                            # tools, in the Lead's worktree (serve must be running; --mode socratic, --quick)
 scripts/dev run project add 2ndbrain --repo 0xChqrles/2ndbrain   # a real repo: bare mirror + project + Lead pl:2ndbrain
                                             # (domain personal by default); then `attach pl:2ndbrain`, `project sync`
 scripts/dev run cockpit pair                # a one-time link (10 min) to pair a phone or browser with the web cockpit
@@ -134,16 +133,16 @@ with `sbrain cockpit pair`, publish it on your tailnet with `tailscale serve --b
 `SBRAIN_COCKPIT_URL` to its https address, then add it to the iPhone home screen and enable notifications in
 Controls. Cards that need a strong confirmation stay CLI-only.
 
-`attach` opens an owner session at the gate (memory tools only, no consult reply, metered by the proxy like any Lead
-run), starts the TUI with its first-run prompts already answered, and on `/exit` harvests the conversation from
-Claude Code's transcript and closes the session. `--remote-control` is passed to Claude Code, which (2.1.332) ignores it
+`attach` opens an owner session at the gate (metered by the proxy like any Lead run), starts Claude Code's TUI on the
+host with every tool (`--permission-mode bypassPermissions`, your settings and skills) in the Lead's own worktree
+(`<data>/worktrees/lead/<project>`, branch `lead/<project>`, kept across runs), and on `/exit` harvests the
+conversation from Claude Code's transcript and closes the session. Every agent session works the same way (D-242,
+D-273): a fresh config dir (the `sbrain` user on a VPS) asks Claude Code's first-run questions once. `--remote-control` is passed to Claude Code, which (2.1.332) ignores it
 while the base URL is the metering proxy.
 
 `scripts/dev` uses the `node` on `PATH` if it is Node 24; otherwise it downloads a pinned Node 24 once into
-`~/.cache/sbrain/` and checks its SHA-256. `serve` runs on the host, not in a container: the Lead runs in its own
-`sbrain-agent:dev` container started through the Docker CLI with its checkout bind-mounted from the host, and the
-step runner runs `claude`; a containerized `serve` would need the Docker socket (root on the host) and identical
-paths on both sides (D-154). Data lives in `~/.local/share/sbrain/dev` (the halt sentinel is
+`~/.cache/sbrain/` and checks its SHA-256. `serve` runs on the host, not in a container: the agent sessions and the
+step runner are host `claude` processes, run in dev as your user (D-154, D-273). Data lives in `~/.local/share/sbrain/dev` (the halt sentinel is
 `halt/HALT` there, since `/run` isn't writable on macOS). The M0 demo run is written up in
 [`docs/m0-demo.md`](docs/m0-demo.md).
 

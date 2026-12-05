@@ -3,16 +3,14 @@
 //
 //   dev up [--no-serve] [--connectors]   Postgres 18 + pgvector in Docker (reuses `sbrain-pg` on network `sbrain-dev`,
 //                                        creates it if missing), database `sbrain_dev`, migrations, the synthetic
-//                                        world and its repo mirrors (`sim seed`), the agent image if missing, then
-//                                        `sbrain serve` with the dev env
+//                                        world and its repo mirrors (`sim seed`), then `sbrain serve` with the dev env
 //   dev run <command> [args]             any CLI command against the dev database (`dev run sim say …`, `dev run trace …`)
 //   dev env                              the non-secret variables, as `export` lines, to run `sbrain` by hand
 //
-// Why `serve` runs on the host and not in a container (D-154): the Lead runs in its own `sbrain-agent`
-// container, started through the Docker CLI, and bind-mounts its checkout from the host; the step runner spawns the
-// `claude` binary. Both are simplest on the host: a containerized `serve` would need the Docker socket mounted (root on
-// the host) and the checkout paths to exist identically on both sides. The Lead container reaches the proxy and the
-// MCP endpoint on the host's loopback through `host.docker.internal` (OrbStack and Docker Desktop provide it).
+// Why `serve` runs on the host and not in a container (D-154, D-273): agent sessions (Claude Code with full tools, in
+// worktrees under the data dir) and the step runner's `claude` children are host processes, run in dev as the owner's
+// own user with the owner's settings and skills; they reach the proxy and the MCP endpoint on loopback. Only Postgres
+// runs in Docker.
 //
 // Secrets: `~/.config/2ndbrain/dev.env` (or SBRAIN_DEV_ENV) is read into this process's env only, never printed.
 // Variables already set in the environment win.
@@ -21,14 +19,13 @@ import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { Logger } from '../core/log.js';
 
 const run = promisify(execFile);
 
 export const DEV_USAGE = `usage: sbrain dev <command>
-  up [--no-serve] [--connectors]   start Postgres, migrate, seed the synthetic world, build the agent image, run serve
+  up [--no-serve] [--connectors]   start Postgres, migrate, seed the synthetic world, run serve
   run <command> [args]             run a CLI command against the dev database (e.g. dev run sim tail)
   env                              print the dev environment (no secrets) as export lines`;
 
@@ -38,8 +35,6 @@ export const PG_NETWORK = 'sbrain-dev';
 export const PG_IMAGE = 'pgvector/pgvector:pg18@sha256:38681dc6eaf55308e2a4c6de392d131652dcfac70e1263e35cd9b5ea3fe39782';
 export const PG_HOST_PORT = 55432;
 export const DEV_DB = 'sbrain_dev';
-export const AGENT_IMAGE = 'sbrain-agent:dev';
-const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 
 /** Parses a dotenv file: `NAME=value` lines, optional quotes, `#` comments. Values are never logged. */
 export function parseDotenv(text: string): Record<string, string> {
@@ -127,12 +122,6 @@ export function devEnv(dbUrl: string, env: NodeJS.ProcessEnv = process.env): Rec
   };
 }
 
-async function ensureAgentImage(log: Logger): Promise<void> {
-  if (await dockerOk(['image', 'inspect', AGENT_IMAGE])) return;
-  log.info('building the agent image', { image: AGENT_IMAGE });
-  await docker(['build', '-t', AGENT_IMAGE, join(REPO_ROOT, 'agent-image')]);
-}
-
 export async function runDev(argv: readonly string[], log: Logger): Promise<number> {
   const [cmd, ...rest] = argv;
   if (cmd === 'up') {
@@ -161,7 +150,6 @@ export async function runDev(argv: readonly string[], log: Logger): Promise<numb
     } finally {
       await sql.end();
     }
-    await ensureAgentImage(log);
     if (rest.includes('--no-serve')) return 0;
     const { main } = await import('../serve.js');
     return main(rest.filter((a) => a === '--connectors'));

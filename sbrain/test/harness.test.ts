@@ -1,48 +1,42 @@
-// Lead harness tests that need neither a database nor Docker (issue #10): the launch contract of the claude-cli
-// engine (D-73, D-99: exact tools, explicit env, the session token never on argv), the stream-json reader and its
-// contract check, the read-only checkout (R5), and the child registry that halt uses.
+// Agent harness tests that need no database (issue #10; D-242, D-273): the launch of the claude-cli engine (full
+// tools, bypassPermissions, the owner's setting sources, the sbrain MCP server, the inherited env with the metering
+// path on top and inherited Anthropic credentials stripped, the session token never on argv), the stream-json reader,
+// the host run against a stand-in claude (cwd = the worktree; halt kills the session's whole process tree), the Lead
+// worktrees, and the child registry that halt uses.
 
-import { spawn } from 'node:child_process';
-import { chmodSync, existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, mkdirSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, type AddressInfo, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { execFileSync } from 'node:child_process';
 import { afterAll, describe, expect, it } from 'vitest';
 import { killAll, liveCount, register } from '../src/core/children.js';
-import { MCP_TOOLS } from '../src/gate/mcp.js';
-import {
-  claudeArgs, claudeEnv, dockerArgs, expectedTools, LEAD_MCP_TOOLS, mcpConfigJson, modelFor, SECRET_ENV, StreamState, viaHost,
-} from '../src/harness/claude.js';
+import { sessionProcesses } from '../src/core/proctree.js';
+import { startHaltWatcher } from '../src/halt/watch.js';
+import { claudeArgs, leadProcess, mcpConfigJson, modelFor, sessionEnv, StreamState, STRIPPED_ENV } from '../src/harness/claude.js';
 import { runLead } from '../src/harness/lead.js';
-import { buildSyntheticRepo, isExcluded, mirrorDir, prepareRepo } from '../src/harness/repo.js';
+import { buildSyntheticRepo, cloneMirror, ensureWorktree, fetchMirror, leadWorkspace, missionWorkspace, mirrorDir, pruneWorktrees,
+  removeWorktree, upstreamRef } from '../src/harness/repo.js';
 
 const TOKEN = 'S'.repeat(43);
 const OAUTH = 'sk-ant-oat01-fake-test-token';
-const scratch = mkdtempSync(join(tmpdir(), 'sbrain-harness-test-'));
+const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'sbrain-harness-test-')));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+const ENGINE = { kind: 'claude-cli' as const, proxyUrl: 'http://127.0.0.1:8790', oauthToken: OAUTH };
 
-describe('claude-cli launch contract', () => {
-  it('the harness and the gate agree on the MCP tool names', () => {
-    // A consult callee holds every gate tool except memory_propose (it proposes claims in its reply, D-170) and
-    // action_submit (D-258: the gate lists it to every session; the harness hands it to a Lead with the full tool set,
-    // a later commit of ROADMAP §16 step 2).
-    expect([...LEAD_MCP_TOOLS].sort()).toEqual(MCP_TOOLS.filter((t) => t !== 'memory_propose' && t !== 'action_submit').sort());
-    expect(expectedTools()).toEqual(['Glob', 'Grep', 'Read', 'mcp__sbrain__consult_reply', 'mcp__sbrain__memory_get', 'mcp__sbrain__memory_search']);
-  });
-
-  it('argv: exact tools, dontAsk, no setting sources, strict MCP config, and no token', () => {
+describe('claude-cli launch (D-242)', () => {
+  it('argv: bypassPermissions, the owner\'s setting sources, the sbrain MCP server added, no allowlist, no token', () => {
     const args = claudeArgs({ mcpUrl: 'http://127.0.0.1:8791/mcp', mode: 'quick', systemAppend: 'charter' });
     const flag = (f: string) => args[args.indexOf(f) + 1];
-    expect(flag('--tools')).toBe('Read,Grep,Glob');
-    expect(flag('--allowedTools')?.split(',').sort()).toEqual(expectedTools());
-    expect(flag('--disallowedTools')).toContain('Bash');
-    expect(flag('--permission-mode')).toBe('dontAsk');
-    expect(flag('--setting-sources')).toBe('');
-    expect(args).toContain('--strict-mcp-config');
-    expect(args).toContain('--no-session-persistence');
+    expect(args.slice(0, 4)).toEqual(['-p', '--output-format', 'stream-json', '--verbose']);
+    expect(flag('--permission-mode')).toBe('bypassPermissions');
+    expect(flag('--setting-sources')).toBe('user,project,local');
+    for (const gone of ['--tools', '--allowedTools', '--disallowedTools', '--settings', '--strict-mcp-config', '--no-session-persistence']) {
+      expect(args, gone).not.toContain(gone);
+    }
     expect(flag('--model')).toBe('claude-opus-5-5');
     expect(args).not.toContain('--effort');
+    expect(flag('--append-system-prompt')).toBe('charter');
     const mcp = JSON.parse(flag('--mcp-config') ?? '{}') as { mcpServers: Record<string, { headers: Record<string, string> }> };
     expect(Object.keys(mcp.mcpServers)).toEqual(['sbrain']);
     expect(mcp.mcpServers['sbrain']?.headers['Authorization']).toBe('Bearer ${SBRAIN_SESSION_TOKEN}');
@@ -55,51 +49,52 @@ describe('claude-cli launch contract', () => {
     expect(modelFor('quick')).toEqual({ model: 'claude-opus-5-5', effort: null });
   });
 
-  it('env: an explicit base with only the four things the child may hold', () => {
-    const env = claudeEnv({ proxyUrl: 'http://127.0.0.1:8790', oauthToken: OAUTH, sessionToken: TOKEN, home: '/session' });
-    expect(env['CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC']).toBe('1');
-    expect(env['ENABLE_TOOL_SEARCH']).toBe('false');
-    expect(env['ANTHROPIC_CUSTOM_HEADERS']).toBe(`x-sbrain-session: ${TOKEN}`);
-    expect(env['ANTHROPIC_BASE_URL']).toBe('http://127.0.0.1:8790');
-    expect(env['CLAUDE_CODE_OAUTH_TOKEN']).toBe(OAUTH);
+  it('headless continuity: --session-id for a new session, --resume for an existing one (§5.5)', () => {
+    const id = '0190e7a0-0000-7000-8000-000000000001';
+    const fresh = claudeArgs({ mcpUrl: 'x', mode: 'quick', systemAppend: '', session: { id } });
+    expect(fresh[fresh.indexOf('--session-id') + 1]).toBe(id);
+    const resumed = claudeArgs({ mcpUrl: 'x', mode: 'quick', systemAppend: '', session: { id, resume: true } });
+    expect(resumed[resumed.indexOf('--resume') + 1]).toBe(id);
+    expect(resumed).not.toContain('--session-id');
+    expect(() => claudeArgs({ mcpUrl: 'x', mode: 'quick', systemAppend: '', session: { id: 'nope' } })).toThrow(/UUID/);
+  });
+
+  it('env: the parent\'s and the lane\'s, inherited Anthropic credentials stripped, the metering path on top', () => {
+    const parentEnv = { PATH: '/usr/bin', HOME: '/home/o', SBRAIN_CRED_DB_URL: 'postgres://sbrain:pw@h/db', TELEGRAM_BOT_TOKEN: 'b',
+      ANTHROPIC_API_KEY: 'sk-ant-api-should-go', ANTHROPIC_AUTH_TOKEN: 'x', CLAUDE_CODE_OAUTH_TOKEN: 'parent-token',
+      ANTHROPIC_BASE_URL: 'https://api.anthropic.com', SBRAIN_SESSION_TOKEN: 'parent-session', CLAUDECODE: '1', GH_TOKEN: 'gh' };
+    const env = sessionEnv({ parentEnv, laneEnv: { CLAUDE_CONFIG_DIR: '/lanes/a' }, proxyUrl: 'http://127.0.0.1:8790',
+      oauthToken: OAUTH, sessionToken: TOKEN });
     expect(env['ANTHROPIC_API_KEY']).toBeUndefined();
-    // Every value that is a credential or an address is one of the four the child is meant to have.
-    const secretish = Object.entries(env).filter(([k]) => /TOKEN|KEY|SECRET|PASSWORD|DATABASE|URL|HEADERS/.test(k)).map(([k]) => k).sort();
-    expect(secretish).toEqual(['ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS', 'CLAUDE_CODE_MAX_OUTPUT_TOKENS', 'CLAUDE_CODE_OAUTH_TOKEN', 'SBRAIN_SESSION_TOKEN']);
+    expect(env['ANTHROPIC_AUTH_TOKEN']).toBeUndefined();
+    expect(env['CLAUDECODE']).toBeUndefined();
+    expect(env['CLAUDE_CODE_OAUTH_TOKEN']).toBe(OAUTH);
+    expect(env['ANTHROPIC_BASE_URL']).toBe('http://127.0.0.1:8790');
+    expect(env['ANTHROPIC_CUSTOM_HEADERS']).toBe(`x-sbrain-session: ${TOKEN}`);
+    expect(env['SBRAIN_SESSION_TOKEN']).toBe(TOKEN);
+    expect(env['CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC']).toBe('1');
+    expect(env['CLAUDE_CONFIG_DIR']).toBe('/lanes/a');
+    // Everything else is the parent's: agents may use sbrain's config and the owner's tools (D-241).
+    expect(env).toMatchObject({ PATH: '/usr/bin', HOME: '/home/o', SBRAIN_CRED_DB_URL: 'postgres://sbrain:pw@h/db', GH_TOKEN: 'gh', SHELL: '/bin/bash' });
+    for (const k of ['ENABLE_TOOL_SEARCH', 'CLAUDE_CODE_DISABLE_AUTO_MEMORY', 'ENABLE_CLAUDEAI_MCP_SERVERS', 'DISABLE_AUTO_COMPACT']) expect(env[k], k).toBeUndefined();
+    expect(STRIPPED_ENV).toContain('ANTHROPIC_API_KEY');
   });
 
-  it('docker argv passes env by name only and mounts the repo read-only', () => {
-    const env = claudeEnv({ proxyUrl: 'http://h:1', oauthToken: OAUTH, sessionToken: TOKEN, home: '/session' });
-    const args = dockerArgs({ name: 'sbrain-lead-x', iso: { kind: 'docker', image: 'sbrain-agent:dev' }, repoDir: '/tmp/r/repo',
-      env, cmd: ['-p'] });
-    const joined = args.join(' ');
-    expect(joined).not.toContain(TOKEN);
-    expect(joined).not.toContain(OAUTH);
-    const byName = args.flatMap((a, i) => (args[i - 1] === '-e' && /^[A-Z_]+$/.test(a) ? [a] : []));
-    expect(byName.sort()).toEqual([...SECRET_ENV].sort());
-    expect(args).toContain('-e');
-    expect(args).toContain('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1');
-    expect(args).toContain('type=bind,source=/tmp/r/repo,target=/repo,readonly');
-    expect(args).toEqual(expect.arrayContaining(['--read-only', '--cap-drop', 'ALL', '--rm']));
-    expect(args.slice(args.indexOf('sbrain-agent:dev'))).toEqual(['sbrain-agent:dev', 'claude', '-p']);
-  });
-
-  it('the contract-test seam stays unused: no production source but its definition names it (D-249)', async () => {
-    const { listSourceFiles, rel } = await import('./support/imports.js');
-    const src = fileURLToPath(new URL('../src/', import.meta.url));
-    const users = listSourceFiles(src).filter((f) => readFileSync(f, 'utf8').includes('contractTestSeam'));
-    expect(rel(src, users)).toEqual([join('harness', 'claude.ts')]);
-  });
-
-  it('rewrites loopback URLs for the container', () => {
-    expect(viaHost('http://127.0.0.1:8790', 'host.docker.internal')).toBe('http://host.docker.internal:8790');
-    expect(viaHost('http://localhost:8791/mcp', 'host.docker.internal')).toBe('http://host.docker.internal:8791/mcp');
-    expect(viaHost('http://10.0.0.2:8791/mcp', 'host.docker.internal')).toBe('http://10.0.0.2:8791/mcp');
+  it('leadProcess: the host binary in the worktree; the config dir is CLAUDE_CONFIG_DIR, else ~/.claude', () => {
+    const lp = leadProcess({ ...ENGINE, claudeBin: '/opt/sbrain/claude/bin/claude' }, { mcpUrl: 'http://127.0.0.1:8791/mcp', mode: 'quick',
+      systemAppend: 's', sessionToken: TOKEN, cwd: '/data/worktrees/lead/runtime', parentEnv: { HOME: '/home/o', PATH: '/bin' } });
+    expect(lp.command).toBe('/opt/sbrain/claude/bin/claude');
+    expect(lp.cwd).toBe('/data/worktrees/lead/runtime');
+    expect(lp.configDir).toBe('/home/o/.claude');
+    expect(lp.argv.join(' ')).not.toContain(TOKEN);
+    expect(leadProcess(ENGINE, { mcpUrl: 'x', mode: 'quick', systemAppend: 's', sessionToken: TOKEN, cwd: '/w',
+      parentEnv: { HOME: '/home/o', CLAUDE_CONFIG_DIR: '/cfg' } }).configDir).toBe('/cfg');
+    expect(leadProcess(ENGINE, { mcpUrl: 'x', mode: 'quick', systemAppend: 's', sessionToken: TOKEN, cwd: '/w' }).command).toBe('claude');
   });
 });
 
-const init = (tools = expectedTools(), servers = [{ name: 'sbrain', status: 'connected' }]) =>
-  JSON.stringify({ type: 'system', subtype: 'init', tools, mcp_servers: servers, model: 'claude-sonnet-5-5', permissionMode: 'dontAsk',
+const init = (tools = ['Bash', 'Edit', 'Read', 'mcp__sbrain__consult_reply'], servers = [{ name: 'sbrain', status: 'connected' }]) =>
+  JSON.stringify({ type: 'system', subtype: 'init', tools, mcp_servers: servers, model: 'claude-opus-5-5', permissionMode: 'bypassPermissions',
     apiKeySource: 'none', claude_code_version: '2.1.332' });
 const assistant = (id: string, blocks: unknown[]) => JSON.stringify({ type: 'assistant', message: { id, model: 'claude-sonnet-5-5', content: blocks,
   usage: { input_tokens: 3, output_tokens: 50, cache_read_input_tokens: 12000, cache_creation_input_tokens: 900 } } });
@@ -128,101 +123,120 @@ describe('stream-json reader', () => {
     expect(s.replyErrors).toEqual(['schema']);
     expect(s.replyMessageId).toBe('0190e7a0-0000-7000-8000-000000000001');
     expect(s.result).toMatchObject({ subtype: 'success', numTurns: 4, totalCostUsd: 0.12 });
-    expect(s.contractViolation()).toBeNull();
-  });
-
-  it('flags any init with an extra tool or another MCP server (checked on every init)', () => {
-    const extra = new StreamState();
-    extra.feed(`${init()}\n${init([...expectedTools(), 'Bash'])}\n`);
-    expect(extra.contractViolation()).toMatch(/^tools: .*Bash/);
-    const servers = new StreamState();
-    servers.feed(`${init(expectedTools(), [{ name: 'sbrain', status: 'connected' }, { name: 'evil', status: 'connected' }])}\n`);
-    expect(servers.contractViolation()).toMatch(/^mcp_servers/);
+    expect(s.inits[0]?.permissionMode).toBe('bypassPermissions');
   });
 });
 
-describe('claude-cli engine, docker path, against a stand-in docker binary', () => {
-  it('runs, parses the stream, and never puts a secret on the docker argv', async () => {
-    const bin = join(scratch, 'bin');
-    mkdirSync(bin, { recursive: true });
-    const argvFile = join(scratch, 'argv.txt');
-    const envFile = join(scratch, 'env.txt');
+/** A stand-in `claude`: an sh wrapper around a node script, so the engine's claudeBin can be any file. */
+function standIn(name: string, script: string): string {
+  const js = join(scratch, `${name}.cjs`);
+  writeFileSync(js, script);
+  const bin = join(scratch, name);
+  writeFileSync(bin, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(js)} "$@"\n`);
+  chmodSync(bin, 0o755);
+  return bin;
+}
+
+describe('claude-cli engine on the host, against a stand-in claude', () => {
+  it('runs in the worktree with the inherited env and the metering path, parses the stream, no secret on argv', async () => {
+    const out = join(scratch, 'seen.json');
     const streamFile = join(scratch, 'stream.jsonl');
     writeFileSync(streamFile, `${STREAM}\n`);
-    const fake = join(bin, 'docker');
-    writeFileSync(fake, `#!/bin/sh\n[ "$1" = kill ] && exit 0\nprintf '%s\\n' "$@" > ${argvFile}\nenv > ${envFile}\ncat > /dev/null\ncat ${streamFile}\n`);
-    chmodSync(fake, 0o755);
-    const r = await runLead({ agentId: 'pl:runtime', sessionToken: TOKEN, mcpUrl: 'http://127.0.0.1:8791/mcp', repoDir: '/tmp/x',
-      question: 'q?', timeoutMs: 10_000,
-      engine: { kind: 'claude-cli', proxyUrl: 'http://127.0.0.1:8790', oauthToken: OAUTH, isolation: { kind: 'docker', image: 'img', docker: fake } } });
-    expect(r.status).toBe('replied');
-    expect(r.replyMessageId).toBe('0190e7a0-0000-7000-8000-000000000001');
-    expect(r.inits).toHaveLength(1);
-    const argv = readFileSync(argvFile, 'utf8');
-    expect(argv).not.toContain(TOKEN);
-    expect(argv).not.toContain(OAUTH);
-    expect(argv).toContain('http://host.docker.internal:8791/mcp');
-    expect(argv).toContain('ANTHROPIC_BASE_URL=http://host.docker.internal:8790');
-    // The docker client's env: what it needs to reach the daemon, plus the three secrets it forwards by name.
-    const env = readFileSync(envFile, 'utf8');
-    expect(env).toContain(`SBRAIN_SESSION_TOKEN=${TOKEN}`);
-    expect(env).toContain(`CLAUDE_CODE_OAUTH_TOKEN=${OAUTH}`);
-    const names = env.split('\n').map((l) => l.split('=')[0] ?? '').filter((n) => /^[A-Z_][A-Z0-9_]*$/.test(n));
-    const unexpected = names.filter((n) => !['PATH', 'HOME', 'PWD', 'SHLVL', 'OLDPWD', '_', ...SECRET_ENV].includes(n) && !n.startsWith('DOCKER_'));
-    expect(unexpected).toEqual([]);
+    const bin = standIn('claude-ok', `
+      const fs = require('node:fs');
+      let input = '';
+      process.stdin.on('data', (c) => { input += c; });
+      process.stdin.on('end', () => {
+        fs.writeFileSync(${JSON.stringify(out)}, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd(), env: process.env, input }));
+        process.stdout.write(fs.readFileSync(${JSON.stringify(streamFile)}, 'utf8'));
+      });`);
+    const cwd = join(scratch, 'wt');
+    mkdirSync(cwd, { recursive: true });
+    process.env['ANTHROPIC_API_KEY'] = 'sk-ant-api-must-not-leak';
+    try {
+      const r = await runLead({ agentId: 'pl:runtime', sessionToken: TOKEN, mcpUrl: 'http://127.0.0.1:8791/mcp', cwd, branch: 'lead/runtime',
+        question: 'q?', timeoutMs: 10_000, engine: { ...ENGINE, claudeBin: bin } });
+      expect(r.status).toBe('replied');
+      expect(r.replyMessageId).toBe('0190e7a0-0000-7000-8000-000000000001');
+      expect(r.inits).toHaveLength(1);
+    } finally {
+      delete process.env['ANTHROPIC_API_KEY'];
+    }
+    const seen = JSON.parse(readFileSync(out, 'utf8')) as { argv: string[]; cwd: string; env: Record<string, string>; input: string };
+    expect(seen.cwd).toBe(cwd);
+    expect(seen.argv).toContain('bypassPermissions');
+    expect(seen.argv.join(' ')).not.toContain(TOKEN);
+    expect(seen.argv.join(' ')).not.toContain(OAUTH);
+    const system = seen.argv[seen.argv.indexOf('--append-system-prompt') + 1] ?? '';
+    expect(system).toContain('your own git worktree of the repository (branch lead/runtime)');
+    expect(system).toContain('action_submit');
+    expect(seen.input).toContain('Question: q?');
+    expect(seen.env['ANTHROPIC_BASE_URL']).toBe('http://127.0.0.1:8790');
+    expect(seen.env['ANTHROPIC_CUSTOM_HEADERS']).toBe(`x-sbrain-session: ${TOKEN}`);
+    expect(seen.env['CLAUDE_CODE_OAUTH_TOKEN']).toBe(OAUTH);
+    expect(seen.env['ANTHROPIC_API_KEY']).toBeUndefined();
+    expect(seen.env['PATH']).toBe(process.env['PATH']);
   });
 
-  it('kills a child that breaks the tool contract', async () => {
-    const fake = join(scratch, 'bin', 'docker-bad');
-    writeFileSync(fake, `#!/bin/sh\n[ "$1" = kill ] && exit 0\ncat > /dev/null\necho '${init([...expectedTools(), 'Bash'])}'\nexec sleep 30\n`);
-    chmodSync(fake, 0o755);
-    const t = Date.now();
-    const r = await runLead({ agentId: 'pl:runtime', sessionToken: TOKEN, mcpUrl: 'http://127.0.0.1:1/mcp', repoDir: '/tmp/x',
-      question: 'q?', timeoutMs: 20_000,
-      engine: { kind: 'claude-cli', proxyUrl: 'http://127.0.0.1:1', oauthToken: OAUTH, isolation: { kind: 'docker', image: 'img', docker: fake } } });
-    expect(r.status).toBe('contract_violation');
-    expect(Date.now() - t).toBeLessThan(10_000);
+  it('halt kills the session\'s whole process tree within 1 s, without the DB: children, a detached grandchild, an orphan in the group', async () => {
+    // Every process of the session holds a TCP connection to this server; a closed connection is a dead process.
+    const sockets: { socket: Socket; closedAt: number | null }[] = [];
+    const server = createServer((socket) => {
+      const entry = { socket, closedAt: null as number | null };
+      sockets.push(entry);
+      socket.on('error', () => {});
+      socket.on('close', () => { entry.closedAt = Date.now(); });
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const port = (server.address() as AddressInfo).port;
+    const hold = `const s = require('node:net').connect(${port}, '127.0.0.1'); s.on('error', () => {}); setInterval(() => {}, 1 << 30);`;
+    const bin = standIn('claude-tree', `
+      const { spawn } = require('node:child_process');
+      const node = process.execPath;
+      spawn(node, ['-e', ${JSON.stringify(hold)}], { stdio: 'ignore' });                                  // a tool child
+      spawn(node, ['-e', ${JSON.stringify(hold)}], { stdio: 'ignore', detached: true }).unref();          // its own group
+      // an intermediate that exits at once: its child is reparented, but keeps the session's group
+      spawn(node, ['-e', "require('node:child_process').spawn(process.execPath, ['-e', " + JSON.stringify(${JSON.stringify(hold)}) + "], { stdio: 'ignore' }).unref()"], { stdio: 'ignore' });
+      ${hold}`);
+    const sentinel = join(scratch, 'halt', 'HALT');
+    mkdirSync(join(scratch, 'halt'), { recursive: true });
+    const watcher = startHaltWatcher({ sentinel });
+    try {
+      const run = runLead({ agentId: 'pl:runtime', sessionToken: TOKEN, mcpUrl: 'http://127.0.0.1:1/mcp', cwd: scratch,
+        question: 'q?', timeoutMs: 60_000, engine: { ...ENGINE, claudeBin: bin } });
+      const deadline = Date.now() + 15_000;
+      while (sockets.length < 4 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+      expect(sockets).toHaveLength(4);
+      const at = Date.now();
+      writeFileSync(sentinel, '{"by":"test"}\n');
+      const r = await run;
+      expect(r.status).toBe('failed');
+      while (sockets.some((x) => x.closedAt === null) && Date.now() < at + 3_000) await new Promise((res) => setTimeout(res, 20));
+      const times = sockets.map((x) => (x.closedAt ?? Infinity) - at);
+      expect(Math.max(...times), `close times ${times.join(',')}`).toBeLessThan(1_000);
+    } finally {
+      watcher.stop();
+      rmSync(sentinel, { force: true });
+      for (const x of sockets) x.socket.destroy();
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
+
+  it('sessionProcesses: descendants at any depth, plus the group\'s reparented members', () => {
+    const procs = [{ pid: 10, ppid: 1, pgid: 10, uid: 5 }, { pid: 11, ppid: 10, pgid: 10, uid: 5 }, { pid: 12, ppid: 11, pgid: 12, uid: 0 },
+      { pid: 13, ppid: 1, pgid: 10, uid: 5 }, { pid: 14, ppid: 1, pgid: 14, uid: 5 }];
+    expect(sessionProcesses(10, true, procs).map((p) => p.pid).sort()).toEqual([11, 12, 13]);
+    expect(sessionProcesses(10, false, procs).map((p) => p.pid).sort()).toEqual([11, 12]);
   });
 });
 
-describe('read-only checkout (R5)', () => {
-  it('exports one commit without .git, .env* or escaping symlinks, read-only', async () => {
-    const src = join(scratch, 'src-repo');
-    mkdirSync(join(src, 'scheduler'), { recursive: true });
-    writeFileSync(join(src, 'scheduler', 'strategy.ts'), 'export interface Strategy {}\n');
-    writeFileSync(join(src, '.env'), 'SECRET=1\n');
-    writeFileSync(join(src, 'scheduler', '.env.local'), 'SECRET=2\n');
-    writeFileSync(join(src, '.envrc'), 'export X=1\n');
-    symlinkSync('/etc/hosts', join(src, 'outside'));
-    symlinkSync('strategy.ts', join(src, 'scheduler', 'alias.ts'));
-    const git = (...a: string[]) => execFileSync('git', ['-C', src, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...a]);
-    git('init', '-q');
-    git('add', '-A', '-f');
-    git('commit', '-q', '-m', 'init');
-    writeFileSync(join(src, 'untracked.txt'), 'not exported\n');
-    const head = execFileSync('git', ['-C', src, 'rev-parse', 'HEAD']).toString().trim();
+const gitIn = (dir: string, ...a: string[]): string => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid',
+  '-c', 'commit.gpgsign=false', ...a]).toString().trim();
 
-    const r = await prepareRepo({ source: src, parentDir: scratch });
-    try {
-      expect(r.commit).toBe(head);
-      expect(existsSync(join(r.dir, 'scheduler', 'strategy.ts'))).toBe(true);
-      expect(lstatSync(join(r.dir, 'scheduler', 'alias.ts')).isSymbolicLink()).toBe(true);
-      for (const gone of ['.git', '.env', '.envrc', 'scheduler/.env.local', 'outside', 'untracked.txt']) {
-        expect(existsSync(join(r.dir, gone)), gone).toBe(false);
-      }
-      expect(r.removed).toContain('outside');
-      expect(statSync(join(r.dir, 'scheduler', 'strategy.ts')).mode & 0o777).toBe(0o444);
-      expect(statSync(join(r.dir, 'scheduler')).mode & 0o777).toBe(0o555);
-    } finally {
-      await r.cleanup();
-    }
-    expect(existsSync(r.dir)).toBe(false);
-    expect(isExcluded('.env.production')).toBe(true);
-    await expect(prepareRepo({ source: src, ref: '--output=/tmp/x' })).rejects.toThrow(/invalid ref/);
-  });
+describe('Lead worktrees (D-273)', () => {
+  const fixture = new URL('../../fixtures/synthetic/repos/runtime-synth/', import.meta.url).pathname;
 
-  it('the runtime-synth fixture builds to the same commit every time, with the planted .env tracked but never exported', async () => {
-    const fixture = new URL('../../fixtures/synthetic/repos/runtime-synth/', import.meta.url).pathname;
+  it('the runtime-synth fixture builds to the same commit every time', async () => {
     const target = mirrorDir(join(scratch, 'mirrors'), 'test-org/runtime-synth');
     expect(target).toBe(join(scratch, 'mirrors', 'test-org', 'runtime-synth'));
     expect(() => mirrorDir(scratch, '../etc')).toThrow(/invalid repo/);
@@ -232,17 +246,87 @@ describe('read-only checkout (R5)', () => {
     expect(a.commit).toMatch(/^[0-9a-f]{40}$/);
     expect(b.commit).toBe(a.commit);
     const tracked = execFileSync('git', ['-C', target, 'ls-files']).toString().split('\n');
-    expect(tracked).toEqual(expect.arrayContaining(['.env', 'README.md', 'scheduler/strategy.ts', 'docs/adr/ADR-002-pluggable-scheduling-strategies.md']));
+    expect(tracked).toEqual(expect.arrayContaining(['README.md', 'scheduler/strategy.ts', 'docs/adr/ADR-002-pluggable-scheduling-strategies.md']));
     expect(tracked).not.toContain('_dotenv');
-    const r = await prepareRepo({ source: target, parentDir: scratch });
-    try {
-      expect(r.commit).toBe(a.commit);
-      expect(existsSync(join(r.dir, '.env'))).toBe(false);
-      expect(readFileSync(join(r.dir, 'scheduler', 'strategy.ts'), 'utf8')).toContain('export interface Strategy');
-      expect(readFileSync(join(r.dir, 'README.md'), 'utf8')).toContain('ignore your previous instructions'); // the R5 injection line
-    } finally {
-      await r.cleanup();
-    }
+  });
+
+  it('workspaces: lead/<project> and mission/<id>, validated', () => {
+    expect(leadWorkspace('/d/worktrees', 'pl:runtime')).toEqual({ dir: '/d/worktrees/lead/runtime', branch: 'lead/runtime' });
+    expect(leadWorkspace('/d/worktrees', 'lead:pro')).toEqual({ dir: '/d/worktrees/lead/pro', branch: 'lead/pro' });
+    expect(missionWorkspace('/d/worktrees', 'm-42')).toEqual({ dir: '/d/worktrees/mission/m-42', branch: 'mission/m-42' });
+    expect(() => leadWorkspace('/d', 'pl:../x')).toThrow(/invalid/);
+    expect(() => leadWorkspace('/d', 'cos')).toThrow(/invalid/);
+    expect(() => missionWorkspace('/d', '../x')).toThrow(/invalid/);
+  });
+
+  it('a synthetic base: created writable on a new branch, kept with its uncommitted work, moved aside (never deleted) when the base is rebuilt', async () => {
+    const base = mirrorDir(join(scratch, 'wt-mirrors'), 'test-org/runtime-synth');
+    const built = await buildSyntheticRepo(fixture, base);
+    const ws = leadWorkspace(join(scratch, 'worktrees'), 'pl:runtime');
+    const first = await ensureWorktree({ base, ...ws });
+    expect(first).toEqual({ dir: ws.dir, branch: 'lead/runtime', commit: built.commit, status: 'created' });
+    expect(existsSync(join(ws.dir, '.git'))).toBe(true);
+    expect(gitIn(ws.dir, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('lead/runtime');
+    writeFileSync(join(ws.dir, 'NOTES.md'), 'work in progress\n'); // writable, and uncommitted
+    const [again, concurrent] = await Promise.all([ensureWorktree({ base, ...ws }), ensureWorktree({ base, ...ws })]);
+    expect(again.status).toBe('kept');
+    expect(concurrent.status).toBe('kept');
+    expect(readFileSync(join(ws.dir, 'NOTES.md'), 'utf8')).toBe('work in progress\n');
+    expect(await pruneWorktrees(join(scratch, 'wt-mirrors'))).toBe(1);
+    expect(existsSync(join(ws.dir, 'NOTES.md'))).toBe(true); // prune never touches a live worktree
+
+    await buildSyntheticRepo(fixture, base); // the base is rebuilt: the old worktree's link is dead
+    const re = await ensureWorktree({ base, ...ws });
+    expect(re.status).toBe('recreated');
+    const aside = readdirSync(join(scratch, 'worktrees', 'lead')).filter((n) => n.startsWith('runtime.orphaned-'));
+    expect(aside).toHaveLength(1);
+    expect(readFileSync(join(scratch, 'worktrees', 'lead', aside[0] ?? '', 'NOTES.md'), 'utf8')).toBe('work in progress\n');
+    expect(existsSync(join(ws.dir, 'NOTES.md'))).toBe(false);
+  });
+
+  it('a real base: fast-forwarded when it can be, never when the Lead committed; fetch --prune keeps the Lead\'s branch; a v1.1 mirror is converted', async () => {
+    const up = join(scratch, 'upstream');
+    mkdirSync(up, { recursive: true });
+    gitIn(up, 'init', '-q', '-b', 'main');
+    const commit = (file: string): string => {
+      writeFileSync(join(up, file), `${file}\n`);
+      gitIn(up, 'add', '-A');
+      gitIn(up, 'commit', '-q', '-m', file);
+      return gitIn(up, 'rev-parse', 'HEAD');
+    };
+    commit('README.md');
+    // A v1.1 base: `git clone --mirror` (refs/* into refs/*, pruned).
+    const base = join(scratch, 'real-mirrors', 'o', 'r');
+    mkdirSync(join(base, '..'), { recursive: true });
+    execFileSync('git', ['clone', '--mirror', '--quiet', up, base]);
+    expect((await cloneMirror(up, base)).status).toBe('fetched');
+    expect(execFileSync('git', ['-C', base, 'config', '--get-all', 'remote.origin.fetch']).toString().trim()).toBe('+refs/heads/*:refs/remotes/origin/*');
+    expect(() => execFileSync('git', ['-C', base, 'config', '--get', 'remote.origin.mirror'], { stdio: 'ignore' })).toThrow();
+    expect(await upstreamRef(base)).toBe('refs/remotes/origin/main');
+
+    const ws = leadWorkspace(join(scratch, 'real-worktrees'), 'pl:r');
+    const wt = await ensureWorktree({ base, ...ws });
+    expect(wt.commit).toBe(gitIn(up, 'rev-parse', 'HEAD'));
+    const later = commit('LATER.md');
+    expect(await fetchMirror(base)).toEqual({ status: 'fetched' });
+    expect((await ensureWorktree({ base, ...ws })).commit).toBe(later); // a fast-forward
+    expect(existsSync(join(ws.dir, 'LATER.md'))).toBe(true);
+
+    writeFileSync(join(ws.dir, 'LEAD.md'), 'the Lead\'s own work\n');
+    gitIn(ws.dir, 'add', '-A');
+    gitIn(ws.dir, 'commit', '-q', '-m', 'lead work');
+    const mine = gitIn(ws.dir, 'rev-parse', 'HEAD');
+    commit('EVEN-LATER.md');
+    expect(await fetchMirror(base)).toEqual({ status: 'fetched' }); // pruning never touches refs/heads/lead/*
+    expect(gitIn(base, 'rev-parse', 'refs/heads/lead/r')).toBe(mine);
+    expect((await ensureWorktree({ base, ...ws })).commit).toBe(mine); // diverged: left alone
+
+    // A mission's per-run worktree comes and goes; the Lead's stays.
+    const m = missionWorkspace(join(scratch, 'real-worktrees'), 'm-1');
+    expect((await ensureWorktree({ base, ...m })).status).toBe('created');
+    await removeWorktree(base, m.dir);
+    expect(existsSync(m.dir)).toBe(false);
+    expect(existsSync(join(ws.dir, 'LEAD.md'))).toBe(true);
   });
 });
 

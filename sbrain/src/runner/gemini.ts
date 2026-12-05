@@ -6,7 +6,7 @@ import {
   outputJsonSchema, PROXY_HALTED, renderPrompt, StepError, validated, ZERO_STEP_USAGE,
   type RawAttempt, type StepAuth, type StepEngine, type StepResult, type StepSpec, type StepUsage,
 } from './engine.js';
-import { routeTarget, ROUTES, type RouteTarget } from './routes.js';
+import { routeTarget, defaultRoutes, type RouteTarget } from './routes.js';
 
 export interface GeminiOptions {
   /** The metering proxy's base URL, e.g. http://127.0.0.1:8790. */
@@ -72,7 +72,7 @@ export function createGeminiEngine(opts: GeminiOptions): StepEngine {
   return {
     name: 'gemini',
     async run<O>(spec: StepSpec<O>, auth: StepAuth): Promise<StepResult<O>> {
-      const target = routeTarget(spec.route, opts.routes ?? ROUTES);
+      const target = routeTarget(spec.route, opts.routes ?? defaultRoutes());
       if (target.provider !== 'google') throw new StepError('engine', `route ${spec.route} is not a Google route`);
       for (const m of [target.model, target.retry ?? target.model]) {
         if (!/^[a-z0-9][a-z0-9.-]*$/.test(m)) throw new StepError('engine', 'invalid model id');

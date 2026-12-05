@@ -1,5 +1,5 @@
 // Route → provider, exact model id and effort for the steps, as system/models.yaml says (D-285: the file is the one
-// source of truth, read by ./models.ts). ROUTES is the repo's copy; serve passes the routes of its own systemDir.
+// source of truth, read by ./models.ts). defaultRoutes() is the repo's copy; serve passes the routes of its own systemDir.
 
 import type { StepAuth, StepEngine, StepResult, StepSpec } from './engine.js';
 import { StepError } from './engine.js';
@@ -29,9 +29,17 @@ export function stepRoutes(models: Models): Record<string, RouteTarget> {
   return out;
 }
 
-export const ROUTES: Readonly<Record<string, RouteTarget>> = stepRoutes(defaultModels());
+let defaults: Readonly<Record<string, RouteTarget>> | null = null;
+/**
+ * The repo's step routes, read on first use, never at module load: importing this module (serve does, before it
+ * loads `<systemDir>/models.yaml`) must not throw on a bad file, so serve can stop with its own exit 78.
+ */
+export function defaultRoutes(): Readonly<Record<string, RouteTarget>> {
+  defaults ??= stepRoutes(defaultModels());
+  return defaults;
+}
 
-export function routeTarget(route: string, routes: Readonly<Record<string, RouteTarget>> = ROUTES): RouteTarget {
+export function routeTarget(route: string, routes: Readonly<Record<string, RouteTarget>> = defaultRoutes()): RouteTarget {
   const t = routes[route];
   if (!t) throw new StepError('engine', `unknown route: ${route}`);
   return t;
@@ -56,11 +64,11 @@ export function overrideRoute(routes: Readonly<Record<string, RouteTarget>>, spe
 }
 
 /** Dispatches each step to the engine for its route's provider (`claude-cli` for Anthropic, `gemini` for Google). */
-export function createRoutedEngine(engines: Partial<Record<Provider, StepEngine>>, routes = ROUTES): StepEngine {
+export function createRoutedEngine(engines: Partial<Record<Provider, StepEngine>>, routes?: Readonly<Record<string, RouteTarget>>): StepEngine {
   return {
     name: 'routed',
     async run<O>(spec: StepSpec<O>, auth: StepAuth): Promise<StepResult<O>> {
-      const { provider } = routeTarget(spec.route, routes);
+      const { provider } = routeTarget(spec.route, routes ?? defaultRoutes());
       const engine = engines[provider];
       if (!engine) throw new StepError('engine', `no engine for provider ${provider}`);
       return engine.run(spec, auth);

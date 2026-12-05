@@ -38,10 +38,12 @@ exits 1 when a blocking gate fails (D-221). It creates a scratch database `sbrai
 - `update`: replays what exists and records only the misses, then prunes the unused (after a dataset edit).
 - `live`: the live Q-reader, nothing recorded.
 
-`--model qreader=claude-sonnet-5-5[@medium]` (live modes only) runs the Q-reader on a candidate model, on the
-route's provider and at its effort unless one is given, to measure it before `system/models.yaml` changes (D-285);
-`--llm live --json <file>` measures without touching the cassettes. The stored `eval_runs` row names the model that
-answered (`results.model`, `results.models`), taken from each step's usage: a cassette run names the recorded model.
+`--llm live --model qreader=claude-sonnet-5-5[@medium]` runs the Q-reader on a candidate model, on the route's
+provider and at its effort unless one is given, to measure it before `system/models.yaml` changes (D-285), without
+touching the cassettes. `--model` is refused in the other modes: `update` would replay the recorded model's answers,
+and `record` and `update` would write the candidate's into `evals/cassettes/`, which the model guard rejects. The
+stored `eval_runs` row names the model that answered (`results.model`, `results.models`), taken from each step's
+usage: a cassette run names the recorded model.
 
 Changing the Q-reader charter (`system/agents/qreader.md`), its route name or its output schema changes every
 cassette key: re-record the suites **and** the replay scenarios' cassettes in the same change. The route's model and

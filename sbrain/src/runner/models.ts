@@ -1,7 +1,8 @@
 // The model route table (ARCHITECTURE.md §12.3): system/models.yaml is the one source of truth for which model, effort
 // and lane ladder every route uses (D-285; it closes D-147's "until a loader reads this file"). Pure: parse and
-// validate, no DB. serve reads `<systemDir>/models.yaml` at start and stops on a file that does not load; tests,
-// replay, eval and the dev CLIs read the repo's copy (defaultModels). Nothing here feeds a step's system prompt or
+// validate, no DB. serve reads `<systemDir>/models.yaml` at start and stops on a file that does not load or lacks a
+// route the code runs (loadCheckedModels, D-286); chat, attach and eval read the instance's file; tests, replay and
+// the crash harness read the repo's copy (defaultModels), lazily: never at module load. Nothing here feeds a step's system prompt or
 // input, so a route's model or effort never changes a cassette key (cassette.ts: route, system, input, schema).
 
 import { readFileSync } from 'node:fs';
@@ -147,7 +148,7 @@ export function loadModels(systemDir: string = DEFAULT_SYSTEM_DIR): Models {
 }
 
 let defaults: Models | null = null;
-/** The repo's system/models.yaml, read once (tests, replay, eval, the dev CLIs; serve passes its own). */
+/** The repo's system/models.yaml, read once on first use (tests, replay, the crash harness; serve passes its own). */
 export function defaultModels(): Models {
   defaults ??= loadModels();
   return defaults;
@@ -164,4 +165,63 @@ export function claudeRoute(models: Models, name: string): { model: string; effo
   const r = modelRoute(models, name);
   if (r.primary?.provider !== 'anthropic' || r.effort === undefined) throw new Error(`route ${name} is not an Anthropic route with an effort`);
   return { model: r.primary.model, effort: r.effort };
+}
+
+/** The routes the agent sessions run by name (harness/claude.ts modelFor: quick and thorough). */
+export const SESSION_ROUTES = ['lead', 'lead_thorough'] as const;
+/** The routes the built steps run by name (runner/steps/*: the Q-reader, the CoS case step, the recap, the Writer). */
+export const STEP_ROUTES = ['qreader', 'cos', 'recap', 'writer'] as const;
+
+export interface RouteNeeds {
+  /** The session routes must be Anthropic routes with an effort (they run the claude binary). */
+  sessions?: boolean;
+  /** The providers that have a step engine (serve: anthropic and google); each step route's primary needs one. */
+  stepEngines?: readonly Provider[];
+}
+
+/**
+ * What a route table lacks for the code that runs it (D-286): a file can be well formed and still miss a route the
+ * code names, or point one at a provider nothing runs. Empty when it is usable.
+ */
+export function routeProblems(models: Models, need: RouteNeeds): string[] {
+  const out: string[] = [];
+  if (need.sessions) {
+    for (const name of SESSION_ROUTES) {
+      if (!models.routes[name]) {
+        out.push(`no route ${name}`);
+        continue;
+      }
+      try {
+        claudeRoute(models, name);
+      } catch (err) {
+        out.push(err instanceof Error ? err.message : String(err));
+      }
+    }
+  }
+  if (need.stepEngines) {
+    for (const name of STEP_ROUTES) {
+      const r = models.routes[name];
+      if (!r) out.push(`no route ${name}`);
+      else if (!r.primary) out.push(`route ${name} runs a step: it needs a primary, not a rule`);
+      else if (!need.stepEngines.includes(r.primary.provider)) out.push(`route ${name}: no step engine runs ${r.primary.provider} models`);
+    }
+  }
+  return out;
+}
+
+/**
+ * Loads `<systemDir>/models.yaml` and checks it has what the caller runs (serve, chat, attach): every failure is one
+ * Error whose message starts with `models.yaml`, so the caller logs it and exits 78.
+ */
+export function loadCheckedModels(systemDir: string, need: RouteNeeds): Models {
+  let models: Models;
+  try {
+    models = loadModels(systemDir);
+  } catch (err) {
+    const m = err instanceof Error ? err.message : String(err);
+    throw new Error(m.startsWith('models.yaml') ? m : `models.yaml: ${m}`);
+  }
+  const problems = routeProblems(models, need);
+  if (problems.length > 0) throw new Error(`models.yaml: ${problems.join('; ')}`);
+  return models;
 }

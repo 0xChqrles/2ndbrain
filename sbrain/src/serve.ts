@@ -373,13 +373,38 @@ export const main: EntryMain = async (argv) => {
   const { geminiKey } = await import('./llmproxy/main.js');
   const { botTokenFromEnv, ownerIdsFromEnv } = await import('./cockpit/main.js');
   const { telegramBotApi } = await import('./cockpit/telegram.js');
+  const { loadCheckedModels } = await import('./runner/models.js');
+  const env = process.env;
+  const cfg = loadInstanceConfig(env);
+  // The route table of this instance's system dir (D-285, D-286), before anything else reads a route: a file that
+  // does not load, or lacks a route the code runs (the Lead's two, the four step routes on a provider with an engine),
+  // stops serve here.
+  let models: ReturnType<typeof loadCheckedModels>;
+  try {
+    models = loadCheckedModels(systemDirPath(cfg), { sessions: true, stepEngines: ['anthropic', 'google'] });
+  } catch (err) {
+    log.error(err instanceof Error ? err.message : String(err));
+    return 78;
+  }
+  {
+    // An agent definition's model_route is not read for sessions yet (they run lead / lead_thorough, D-286): one that
+    // names no route is a warning, like any other bad definition edit (§4.1), never a reason to stop.
+    const { readAgentDefinitions } = await import('./core/agents.js');
+    const defs = (() => {
+      try {
+        return readAgentDefinitions(systemDirPath(cfg));
+      } catch {
+        return null; // no agents dir: loading the agents reports it
+      }
+    })();
+    for (const { def } of defs ? [...defs.agents, ...(defs.template ? [defs.template] : [])] : []) {
+      if (!models.routes[def.model_route]) log.warn('agent definition names a route models.yaml does not have', { agent: def.id, route: def.model_route });
+    }
+  }
   const { createRoutedEngine, stepRoutes } = await import('./runner/routes.js');
-  const { loadModels } = await import('./runner/models.js');
   const { createClaudeCliEngine } = await import('./runner/claude-cli.js');
   const { createGeminiEngine } = await import('./runner/gemini.js');
   const { createCassetteEngine } = await import('./runner/cassette.js');
-  const env = process.env;
-  const cfg = loadInstanceConfig(env);
   const secret = async (name: string, devVar: string): Promise<string | null> => {
     try {
       return await readCredential(name, cfg, env);
@@ -396,14 +421,6 @@ export const main: EntryMain = async (argv) => {
   const addr = serviceAddresses(env); // the same addresses `sbrain attach` connects to
   const proxyUrl = addr.proxyUrl;
 
-  // The route table of this instance's system dir (D-285): a file that does not load stops serve here.
-  let models: ReturnType<typeof loadModels>;
-  try {
-    models = loadModels(systemDirPath(cfg));
-  } catch (err) {
-    log.error(`models.yaml: ${err instanceof Error ? err.message : String(err)}`);
-    return 78;
-  }
   const routes = stepRoutes(models);
   const live = createRoutedEngine({
     anthropic: createClaudeCliEngine({ proxyUrl, oauthToken, command: env['SBRAIN_CLAUDE_BIN'] ?? 'claude', routes }),

@@ -274,6 +274,14 @@ export async function runAttachCommand(argv: readonly string[], log: Logger): Pr
   const { haltSentinelPath } = await import('../halt/sentinel.js');
   const env = process.env;
   const cfg = loadInstanceConfig(env);
+  // The Lead's two session routes of this instance's models.yaml (D-286): a bad file stops here.
+  let models: import('../runner/models.js').Models;
+  try {
+    models = (await import('../runner/models.js')).loadCheckedModels(systemDirPath(cfg), { sessions: true });
+  } catch (err) {
+    process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
+    return 78;
+  }
   let oauthToken: string | null = await readCredential('claude-oauth-token', cfg, env).catch(() => null);
   if (!oauthToken && cfg.env === 'dev') oauthToken = env['CLAUDE_CODE_OAUTH_TOKEN'] ?? null;
   if (!oauthToken) {
@@ -293,8 +301,7 @@ export async function runAttachCommand(argv: readonly string[], log: Logger): Pr
   try {
     const { code } = await runAttach(args, {
       sql, cfg, systemDir: systemDirPath(cfg), mcpUrl: addr.mcpUrl, haltSentinel: haltSentinelPath(env), log,
-      engine: { kind: 'claude-cli', proxyUrl: addr.proxyUrl, oauthToken, claudeBin: env['SBRAIN_CLAUDE_BIN'] ?? 'claude',
-        models: (await import('../runner/models.js')).loadModels(systemDirPath(cfg)) },
+      engine: { kind: 'claude-cli', proxyUrl: addr.proxyUrl, oauthToken, claudeBin: env['SBRAIN_CLAUDE_BIN'] ?? 'claude', models },
       out: (l) => process.stdout.write(`${l}\n`), err: (l) => process.stderr.write(`${l}\n`),
     });
     return code;

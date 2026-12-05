@@ -3,7 +3,8 @@
 // cassette-model guard (plan W2): every recorded eval cassette was answered by the Q-reader route's primary model, so
 // moving the route without re-recording fails here instead of keeping CI green on another model's answers.
 
-import { readdirSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parseFlowYamlSections } from '../src/core/modes.js';
@@ -11,15 +12,15 @@ import { readAgentDefinitions } from '../src/core/agents.js';
 import { cassetteDirOf } from '../src/cli/eval/suite.js';
 import { SUITES } from '../src/cli/eval/dataset.js';
 import { DEFAULT_SYSTEM_DIR } from '../src/runner/charters.js';
-import { claudeRoute, defaultModels, LANE_VENDOR, loadModels, parseModels } from '../src/runner/models.js';
-import { overrideRoute, ROUTES, stepRoutes } from '../src/runner/routes.js';
+import { claudeRoute, defaultModels, LANE_VENDOR, loadCheckedModels, loadModels, parseModels, routeProblems } from '../src/runner/models.js';
+import { overrideRoute, defaultRoutes, stepRoutes } from '../src/runner/routes.js';
 
 const models = defaultModels();
 
 describe('system/models.yaml', () => {
-  it('loads, and ROUTES is its step view', () => {
+  it('loads, and defaultRoutes() is its step view', () => {
     expect(loadModels()).toEqual(models);
-    expect(ROUTES).toEqual(stepRoutes(models));
+    expect(defaultRoutes()).toEqual(stepRoutes(models));
     expect(Object.keys(models.routes).sort()).toEqual(
       ['bulk', 'checker', 'cos', 'lead', 'lead_thorough', 'mission', 'qreader', 'recap', 'review', 'writer']);
   });
@@ -29,7 +30,7 @@ describe('system/models.yaml', () => {
       expect(claudeRoute(models, r), r).toEqual({ model: 'claude-opus-5-5', effort: 'medium' });
     }
     expect(claudeRoute(models, 'lead_thorough')).toEqual({ model: 'claude-fable-5-2', effort: 'high' });
-    expect(ROUTES['writer']).toEqual({ provider: 'google', model: 'gemini-3.5-flash-lite', thinking: 'low', retry: 'gemini-3.5-flash' });
+    expect(defaultRoutes()['writer']).toEqual({ provider: 'google', model: 'gemini-3.5-flash-lite', thinking: 'low', retry: 'gemini-3.5-flash' });
     expect(models.routes['review']).toMatchObject({ primary: null, rule: 'other_vendor' });
   });
 
@@ -81,6 +82,39 @@ describe('system/models.yaml', () => {
     for (const [text, why] of bad) expect(() => parseModels(text), text).toThrow(why);
   });
 
+  it('a well-formed file still needs the routes the code runs (D-286)', () => {
+    const full = { sessions: true, stepEngines: ['anthropic', 'google'] as const };
+    expect(routeProblems(models, full)).toEqual([]);
+    const line = (name: string, body: string): string => `  ${name}: {${body}}\n`;
+    const opus = 'primary: anthropic/claude-opus-5-5, effort: medium, ladder: [claude-plans]';
+    const rows: Record<string, string> = { lead: opus, lead_thorough: opus, qreader: opus, cos: opus, recap: opus,
+      writer: 'primary: google/gemini-x, thinking: low, ladder: [gemini-api]' };
+    const file = (r: Record<string, string>): string => `routes:\n${Object.entries(r).map(([n, b]) => line(n, b)).join('')}`;
+    expect(routeProblems(parseModels(file(rows)), full)).toEqual([]);
+    const { recap: _r, ...noRecap } = rows;
+    expect(routeProblems(parseModels(file(noRecap)), full)).toEqual(['no route recap']);
+    expect(routeProblems(parseModels(file({ ...rows, lead: 'primary: openai/gpt-6.2-sol, effort: medium, ladder: [codex]' })), full))
+      .toEqual(['route lead is not an Anthropic route with an effort']);
+    expect(routeProblems(parseModels(file({ ...rows, qreader: 'primary: openai/gpt-6.2-sol, effort: medium, ladder: [codex]' })), full))
+      .toEqual(['route qreader: no step engine runs openai models']);
+    expect(routeProblems(parseModels(file({ ...rows, cos: 'rule: other_vendor, ladder: [{lane: codex, model: openai/gpt-6.2-sol, effort: high}]' })), full))
+      .toEqual(['route cos runs a step: it needs a primary, not a rule']);
+    // chat and attach run sessions only.
+    expect(routeProblems(parseModels(file({ lead: opus, lead_thorough: opus })), { sessions: true })).toEqual([]);
+    const dir = mkdtempSync(join(tmpdir(), 'sbrain-models-'));
+    try {
+      expect(() => loadCheckedModels(dir, full)).toThrow(/^models\.yaml: .*ENOENT/);
+      writeFileSync(join(dir, 'models.yaml'), file(noRecap));
+      expect(() => loadCheckedModels(dir, full)).toThrow('models.yaml: no route recap');
+      writeFileSync(join(dir, 'models.yaml'), 'routes:\n  a: {primary: anthropic/claude-opus-5-5, ladder: [claude-plans]}\n');
+      expect(() => loadCheckedModels(dir, full)).toThrow(/^models\.yaml: route a: .*explicit effort/);
+      writeFileSync(join(dir, 'models.yaml'), file(rows));
+      expect(loadCheckedModels(dir, full).routes['writer']?.primary).toEqual({ provider: 'google', model: 'gemini-x' });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('the sectioned flow parser: comments, continuation lines, and errors', () => {
     expect(parseFlowYamlSections('# c\ntop: 1\nsec:\n  a: {x: [1,\n     2]}  # c\n  b: "q # not a comment"\n', 't'))
       .toEqual({ top: 1, sec: { a: { x: [1, 2] }, b: 'q # not a comment' } });
@@ -93,23 +127,23 @@ describe('system/models.yaml', () => {
 
 describe('eval route override (sbrain eval --model)', () => {
   it('swaps the model on the route\'s provider, keeps its effort unless given, drops nothing else', () => {
-    const o = overrideRoute(ROUTES, 'qreader=claude-sonnet-5-5');
+    const o = overrideRoute(defaultRoutes(), 'qreader=claude-sonnet-5-5');
     expect(o['qreader']).toEqual({ provider: 'anthropic', model: 'claude-sonnet-5-5', effort: 'medium' });
-    expect(o['cos']).toEqual(ROUTES['cos']);
-    expect(overrideRoute(ROUTES, 'qreader=anthropic/claude-sonnet-5-5@high')['qreader']).toMatchObject({ model: 'claude-sonnet-5-5', effort: 'high' });
-    expect(overrideRoute(ROUTES, 'writer=gemini-3.6-flash')['writer']).toEqual({ provider: 'google', model: 'gemini-3.6-flash', thinking: 'low' });
-    expect(ROUTES['qreader']?.model).toBe('claude-opus-5-5'); // not mutated
-    expect(() => overrideRoute(ROUTES, 'qreader=openai/gpt-6.2-sol')).toThrow(/runs anthropic/);
-    expect(() => overrideRoute(ROUTES, 'nope=claude-sonnet-5-5')).toThrow(/unknown route/);
-    expect(() => overrideRoute(ROUTES, 'qreader=claude-sonnet-5-5@huge')).toThrow(/bad effort/);
-    expect(() => overrideRoute(ROUTES, 'writer=gemini-x@high')).toThrow(/bad effort/);
-    expect(() => overrideRoute(ROUTES, 'qreader')).toThrow(/<route>=<model>/);
+    expect(o['cos']).toEqual(defaultRoutes()['cos']);
+    expect(overrideRoute(defaultRoutes(), 'qreader=anthropic/claude-sonnet-5-5@high')['qreader']).toMatchObject({ model: 'claude-sonnet-5-5', effort: 'high' });
+    expect(overrideRoute(defaultRoutes(), 'writer=gemini-3.6-flash')['writer']).toEqual({ provider: 'google', model: 'gemini-3.6-flash', thinking: 'low' });
+    expect(defaultRoutes()['qreader']?.model).toBe('claude-opus-5-5'); // not mutated
+    expect(() => overrideRoute(defaultRoutes(), 'qreader=openai/gpt-6.2-sol')).toThrow(/runs anthropic/);
+    expect(() => overrideRoute(defaultRoutes(), 'nope=claude-sonnet-5-5')).toThrow(/unknown route/);
+    expect(() => overrideRoute(defaultRoutes(), 'qreader=claude-sonnet-5-5@huge')).toThrow(/bad effort/);
+    expect(() => overrideRoute(defaultRoutes(), 'writer=gemini-x@high')).toThrow(/bad effort/);
+    expect(() => overrideRoute(defaultRoutes(), 'qreader')).toThrow(/<route>=<model>/);
   });
 });
 
 describe('cassette-model guard (plan W2)', () => {
   // The cassette key has no model (D-161), so only this test ties the recorded eval traffic to the route's model.
-  const primary = ROUTES['qreader']?.model;
+  const primary = defaultRoutes()['qreader']?.model;
   for (const suite of SUITES) {
     it(`${suite}: every cassette was answered by the qreader primary (${primary})`, () => {
       const dir = cassetteDirOf(suite);

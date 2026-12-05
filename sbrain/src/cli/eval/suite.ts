@@ -20,7 +20,7 @@ import { cassettePath, createCassetteEngine, IdMap } from '../../runner/cassette
 import { loadCharter } from '../../runner/charters.js';
 import { createClaudeCliEngine } from '../../runner/claude-cli.js';
 import { addUsage, outputJsonSchema, StepError, type StepEngine, type StepSpec, type StepUsage } from '../../runner/engine.js';
-import { createRoutedEngine, ROUTES, routeTarget, type RouteTarget } from '../../runner/routes.js';
+import { createRoutedEngine, defaultRoutes, routeTarget, type RouteTarget } from '../../runner/routes.js';
 import { EVALS_DIR, loadDataset, type EvalItem, type Suite } from './dataset.js';
 import { EVAL_INTERRUPT_SENDERS, NOTIFY_DELAY_MS, runItems } from './run.js';
 import { score, type SuiteReport } from './score.js';
@@ -35,7 +35,7 @@ export interface EvalOptions {
   /** Live modes: the subscription token for the `claude` children (never logged) and the binary. */
   live?: { oauthToken: string; claudeBin?: string };
   /**
-   * The route table the live Q-reader runs with (default ROUTES, the repo's system/models.yaml); `sbrain eval --model`
+   * The route table the live Q-reader runs with (default defaultRoutes(): the repo's system/models.yaml); `sbrain eval --model`
    * passes an override to measure a candidate model. Cassette mode replays what was recorded, whatever it says.
    */
   routes?: Readonly<Record<string, RouteTarget>>;
@@ -68,7 +68,7 @@ export interface EvalResult {
 }
 
 /** The prompt bundle the Q-reader runs with: charter, route target and output schema (eval_runs.prompt_bundle_sha). */
-export function qreaderBundleSha(systemDir?: string, routes: Readonly<Record<string, RouteTarget>> = ROUTES): string {
+export function qreaderBundleSha(systemDir?: string, routes: Readonly<Record<string, RouteTarget>> = defaultRoutes()): string {
   const bundle = { agent: 'qreader', charter: systemDir ? loadCharter('qreader', systemDir) : loadCharter('qreader'),
     route: { ...routeTarget('qreader', routes) }, schema: outputJsonSchema(QReadOutput) };
   const json = JSON.parse(JSON.stringify(bundle)) as JsonValue; // plain JSON, as stepKey keys it
@@ -94,7 +94,7 @@ export async function runEvalSuite(o: EvalOptions): Promise<EvalResult> {
     await new Promise<void>((r) => proxy.listen(0, '127.0.0.1', r));
     stopProxy = () => new Promise((r) => proxy.close(() => r()));
     const proxyUrl = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`;
-    const routes = o.routes ?? ROUTES;
+    const routes = o.routes ?? defaultRoutes();
     live = createRoutedEngine({ anthropic: createClaudeCliEngine({ proxyUrl, oauthToken: o.live.oauthToken,
       command: o.live.claudeBin ?? 'claude', routes }) }, routes);
   }
@@ -139,7 +139,7 @@ export async function runEvalSuite(o: EvalOptions): Promise<EvalResult> {
     }
   }
   const staleFails = o.mode === 'cassette' && stale.length > 0 && report.errors === 0;
-  const routes = o.routes ?? ROUTES;
+  const routes = o.routes ?? defaultRoutes();
   return { report, mode: o.mode, cassetteDir: dir, cassetteMisses: misses, stale, usage, models: [...models].sort(),
     route: routeTarget('qreader', routes), promptBundleSha: qreaderBundleSha(o.systemDir, routes),
     ok: report.ok && misses.length === 0 && !staleFails };

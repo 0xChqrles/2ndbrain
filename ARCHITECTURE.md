@@ -582,14 +582,20 @@ sent to a non-Anthropic base URL.
 Routes are data in `system/models.yaml`. Triage runs on Sonnet 5.5 medium, the only route below the Opus floor besides
 the Writer (D-248); the deterministic prefilter keeps noise away from it.
 
-> **As built (D-285, step 4):** `sbrain/src/runner/models.ts` loads and validates the file (one source of truth; serve
-> reads `<systemDir>/models.yaml` and stops on a bad file). Each route has a primary, an explicit effort (Gemini: a
+> **As built (D-285, D-286, step 4):** `sbrain/src/runner/models.ts` loads and validates the file (one source of
+> truth; serve reads `<systemDir>/models.yaml` first and exits 78 on a file that does not load or lacks a route the
+> code runs: `lead` and `lead_thorough` Anthropic, `qreader`, `cos`, `recap`, `writer` on a provider with a step
+> engine; `chat` and `attach` check the two Lead routes). Each route has a primary, an explicit effort (Gemini: a
 > thinking level) and its ladder; a ladder entry names a lane, and a lane runs only its vendor's models (D-243).
 > Every Claude call passes `--effort` (Opus steps and Lead quick medium, Lead thorough high). The Lead is two rows,
 > `lead` (Opus 5.5) and `lead_thorough` (Fable 5.2), both with the `lead` ladder; missions are one `mission` row
 > until the §10.2 profiles exist. The codex entries of the step ladders are `enabled: false` until a
 > lane-quality eval (plan W3). Triage stays on Opus 5.5 medium until the Sonnet eval passes (D-248); `sbrain eval
-> --model` measures a candidate, and a test ties the eval cassettes' recorded model to the `qreader` primary.
+> --llm live --model` measures a candidate, and a test ties the eval cassettes' recorded model to the `qreader`
+> primary. **Sessions (D-286):** every agent session (the CoS's session and heartbeat, Leads, missions, owner turns)
+> runs on `lead` (quick) or `lead_thorough` (thorough) for now; `cos` is the CoS case step's route, and neither the
+> `mission` row nor an agent definition's `model_route` drives a session yet. Mission routing (plan commit 12) reads
+> `mission`; the heartbeat CoS session's codex rung (L7) comes with the session pick, as a route of its own.
 
 ---
 

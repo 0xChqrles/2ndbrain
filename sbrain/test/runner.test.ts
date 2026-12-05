@@ -19,7 +19,7 @@ import { claudeArgs, createClaudeCliEngine, parseClaudeResult } from '../src/run
 import { isStop, outputJsonSchema, StepError, type StepSpec } from '../src/runner/engine.js';
 import { createFakeEngine } from '../src/runner/fake.js';
 import { createGeminiEngine } from '../src/runner/gemini.js';
-import { createRoutedEngine, overrideRoute, ROUTES } from '../src/runner/routes.js';
+import { createRoutedEngine, overrideRoute, defaultRoutes } from '../src/runner/routes.js';
 import { createStepPorts } from '../src/runner/ports.js';
 import { qreaderStep } from '../src/runner/steps/qreader.js';
 import { draftMessage, type DraftRequest } from '../src/runner/steps/writer.js';
@@ -147,7 +147,7 @@ describe('claude-cli engine', () => {
 
   it('passes the route table it is given: an eval override runs the candidate model at its effort (D-285)', async () => {
     const engine = createClaudeCliEngine({
-      proxyUrl: 'http://127.0.0.1:9', command: [process.execPath, FAKE_CLAUDE], routes: overrideRoute(ROUTES, 'qreader=claude-sonnet-5-5@high'),
+      proxyUrl: 'http://127.0.0.1:9', command: [process.execPath, FAKE_CLAUDE], routes: overrideRoute(defaultRoutes(), 'qreader=claude-sonnet-5-5@high'),
       extraEnv: { FAKE_CLAUDE_MODE: 'ok', FAKE_CLAUDE_RECORD: record },
     });
     await engine.run(spec(), AUTH);

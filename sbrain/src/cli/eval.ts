@@ -25,9 +25,9 @@ export const EVAL_USAGE = `usage: sbrain eval <triage|extraction|all> [--llm cas
   --llm        cassette (default, CI): evals/cassettes/<suite>/, a miss fails; live: live Q-reader, nothing recorded;
                record: live, and the suite's cassettes are rewritten (spends plan tokens);
                update: replay what exists and record only the misses
-  --model      live modes: run a route on another model to measure it, e.g. qreader=claude-sonnet-5-5@medium
-               (the route's provider; its effort unless given). Recording with it writes cassettes the model guard
-               test then rejects until system/models.yaml names that model
+  --model      with --llm live only: run a route on another model to measure it, e.g.
+               qreader=claude-sonnet-5-5@medium (the route's provider; its effort unless given). Not with record or
+               update: they replay the recorded model's answers and would write the candidate's into evals/cassettes
   --no-store   don't write the eval_runs row (the instance database is then not needed)
   --json       also write the full results (every item) to <file>
   --verbose    list every item, not only the misses`;
@@ -70,7 +70,9 @@ export async function runEval(argv: readonly string[], io: EvalIo): Promise<numb
   const t = targets[0] ?? '';
   if (t !== 'all' && !(SUITES as readonly string[]).includes(t)) return usage(io, `unknown suite ${t}`);
   const suites: Suite[] = t === 'all' ? [...SUITES] : [t as Suite];
-  if (overrides.length > 0 && mode === 'cassette') return usage(io, '--model needs --llm live, record or update (cassettes replay what they recorded)');
+  // Only live measures the candidate: cassette and update replay the recorded model's answers, and record and update
+  // write the candidate's answers into the repo's evals/cassettes, which the cassette-model guard then rejects.
+  if (overrides.length > 0 && mode !== 'live') return usage(io, '--model needs --llm live (cassettes hold the recorded model\'s answers)');
 
   const { loadInstanceConfig, readCredential, systemDirPath } = await import('../core/config.js');
   const cfg = loadInstanceConfig(env);

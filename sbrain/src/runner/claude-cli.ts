@@ -20,7 +20,7 @@ import {
   outputJsonSchema, PROXY_HALTED, renderPrompt, StepError, validated, ZERO_STEP_USAGE,
   type RawAttempt, type StepAuth, type StepEngine, type StepResult, type StepSpec, type StepUsage,
 } from './engine.js';
-import { routeTarget, ROUTES, type RouteTarget } from './routes.js';
+import { routeTarget, defaultRoutes, type RouteTarget } from './routes.js';
 
 export interface ClaudeCliOptions {
   /** The metering proxy's base URL (ANTHROPIC_BASE_URL), e.g. http://127.0.0.1:8790. */
@@ -179,7 +179,7 @@ export function createClaudeCliEngine(opts: ClaudeCliOptions): StepEngine {
   return {
     name: 'claude-cli',
     async run<O>(spec: StepSpec<O>, auth: StepAuth): Promise<StepResult<O>> {
-      const target = routeTarget(spec.route, opts.routes ?? ROUTES);
+      const target = routeTarget(spec.route, opts.routes ?? defaultRoutes());
       if (target.provider !== 'anthropic') throw new StepError('engine', `route ${spec.route} is not an Anthropic route`);
       const schema = outputJsonSchema(spec.output);
       return validated(spec, async (note) => {

@@ -212,6 +212,14 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
   const { mkdirSync } = await import('node:fs');
   const env = process.env;
   const cfg = loadInstanceConfig(env);
+  // The Lead's two session routes of this instance's models.yaml (D-286): a bad file stops here, not mid-turn.
+  let models: import('../runner/models.js').Models;
+  try {
+    models = (await import('../runner/models.js')).loadCheckedModels(systemDirPath(cfg), { sessions: true });
+  } catch (err) {
+    process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
+    return 78;
+  }
   let oauthToken: string | null = await readCredential('claude-oauth-token', cfg, env).catch(() => null);
   if (!oauthToken && cfg.env === 'dev') oauthToken = env['CLAUDE_CODE_OAUTH_TOKEN'] ?? null;
   if (!oauthToken) {
@@ -260,9 +268,7 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
     // The agent's engine session, resumed turn after turn (§5.5): only the new message is sent.
     let engineSessionId: string | null = null;
     const activate = chatActivation({ sql, gate }, { agentId, domain });
-    const { loadModels } = await import('../runner/models.js');
-    const engine = { kind: 'claude-cli' as const, proxyUrl: addr.proxyUrl, oauthToken, claudeBin: env['SBRAIN_CLAUDE_BIN'] ?? 'claude',
-      models: loadModels(systemDirPath(cfg)) };
+    const engine = { kind: 'claude-cli' as const, proxyUrl: addr.proxyUrl, oauthToken, claudeBin: env['SBRAIN_CLAUDE_BIN'] ?? 'claude', models };
     // A halt kills the running turn's whole process tree within the watcher's poll, and any turn started while halted.
     const watcher = startHaltWatcher({ sentinel: gate.haltSentinel, log });
     // The turn's session leads its own process group, so it would outlive this process: a SIGHUP (the ssh session

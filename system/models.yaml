@@ -1,6 +1,7 @@
 # Model routes (ARCHITECTURE.md §12.3). Data, not code: sbrain/src/runner/models.ts reads this file (D-285); serve
-# reads <systemDir>/models.yaml at start and refuses to start on a file that does not load. One `name: {…}` line per
-# route under `routes:`; a flow map whose brackets are still open continues on the next lines.
+# reads <systemDir>/models.yaml at start and refuses to start (exit 78) on a file that does not load or lacks a route
+# the code runs (D-286: lead, lead_thorough, qreader, cos, recap, writer). One `name: {…}` line per route under
+# `routes:`; a flow map whose brackets are still open continues on the next lines.
 #
 #   primary   <provider>/<exact model id>; provider anthropic, google or openai
 #   effort    low | medium | high | xhigh | max, for Anthropic and OpenAI models. Passed explicitly (`--effort`) on
@@ -20,6 +21,7 @@
 # really high thinking; below the floor only the Writer (Gemini) and, after its eval, triage (Sonnet 5.5, D-248).
 
 routes:
+  # Steps: the Q-reader, the CoS case step (runner/steps/cos.ts; the CoS's session runs on `lead`), captures, bulk.
   qreader:  {primary: anthropic/claude-opus-5-5, effort: medium,
              ladder: [claude-plans, {lane: codex, model: openai/gpt-6.2-sol, effort: medium, enabled: false}]}
   cos:      {primary: anthropic/claude-opus-5-5, effort: medium,
@@ -28,15 +30,17 @@ routes:
              ladder: [claude-plans, {lane: codex, model: openai/gpt-6.2-sol, effort: medium, enabled: false}]}
   bulk:     {primary: anthropic/claude-opus-5-5, effort: medium,
              ladder: [claude-plans, {lane: codex, model: openai/gpt-6.2-sol, effort: medium, enabled: false}]}
-  # Agent sessions (Leads, the CoS, the heartbeat, missions) in quick mode, and Lead thorough work: `--thorough`,
-  # attach, thorough consults, chat in the plan and decide modes. Owner turns resume Claude transcripts: no codex.
+  # Every agent session (Leads, the CoS, the heartbeat, missions) in quick mode, and thorough work: `--thorough`,
+  # attach, thorough consults, chat in the plan and decide modes (D-286: an agent definition's model_route does not
+  # pick a session's route yet). Owner turns resume Claude transcripts: no codex.
   lead:          {primary: anthropic/claude-opus-5-5, effort: medium, ladder: [claude-plans, claude-api]}
   lead_thorough: {primary: anthropic/claude-fable-5-2, effort: high, ladder: [claude-plans, claude-api]}
   # Outgoing drafts in the owner's voice; at the bottom of the ladder the card carries the CoS's plain draft (§15.1
   # step 7). Free tier, -lite first (D-161) until the paid key and its model id are confirmed (plan W1).
   writer:   {primary: google/gemini-3.5-flash-lite, retry: google/gemini-3.5-flash, thinking: low,
              ladder: [gemini-api, {lane: claude-plans, model: anthropic/claude-opus-5-5, effort: medium}]}
-  # Missions; the §10.2 profiles (code, deepcode, ultracode) add mission_<profile> rows when they are built.
+  # Missions, read by mission routing (plan commit 12; until then missions run on `lead`, D-286); the §10.2
+  # profiles (code, deepcode, ultracode) add mission_<profile> rows when they are built.
   mission:  {primary: anthropic/claude-opus-5-5, effort: medium,
              ladder: [claude-plans, {lane: codex, model: openai/gpt-6.2-sol, effort: medium}]}
   review:   {rule: other_vendor,

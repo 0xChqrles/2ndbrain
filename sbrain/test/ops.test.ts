@@ -193,6 +193,8 @@ describe.skipIf(!TEST_DB_URL || !TOOLS)('backup and the restore test', () => {
     mkdirSync(join(dataDir, 'files'), { recursive: true });
     writeFileSync(join(dataDir, 'files', 'a'.repeat(64)), 'attachment bytes');
     mkdirSync(join(dataDir, 'mirrors'), { recursive: true });
+    mkdirSync(join(dataDir, 'worktrees', 'pl-runtime'), { recursive: true });
+    writeFileSync(join(dataDir, 'worktrees', 'pl-runtime', 'notes.md'), 'uncommitted Lead work');
     return { instance: 'test', dbUrl: db.url, dataDir, repo: join(dir, 'repo'), password: 'correct horse', log: QUIET,
       restic: RESTIC, pgDump: PG_DUMP, pgRestore: PG_RESTORE };
   }
@@ -213,12 +215,14 @@ describe.skipIf(!TEST_DB_URL || !TOOLS)('backup and the restore test', () => {
     expect(r.checks.map((x) => x.check)).toContain('audit chain verifies (anchored at the manifest head)');
     const checks = await db.sql<{ kind: string; ok: boolean }[]>`SELECT kind, ok FROM system_checks ORDER BY id`;
     expect(checks).toEqual([{ kind: 'backup', ok: true }, { kind: 'restore_test', ok: true }]);
-    // The snapshot holds the spool and the attachments, not the mirrors.
+    // The snapshot holds the spool, the attachments and the agents' work: the base clones and the Lead worktrees
+    // (D-273).
     const ls = execFileSync(RESTIC, ['ls', 'latest', '--json'], { encoding: 'utf8',
       env: { ...process.env, RESTIC_REPOSITORY: c.repo, RESTIC_PASSWORD: c.password } });
     expect(ls).toContain('sbrain.dump');
     expect(ls).toContain('a'.repeat(64));
-    expect(ls).not.toContain('/mirrors');
+    expect(ls).toContain('/mirrors');
+    expect(ls).toContain('notes.md');
     await clearHalt(db.sql, { actor: 'owner:cli', reason: null });
   }, 120_000);
 

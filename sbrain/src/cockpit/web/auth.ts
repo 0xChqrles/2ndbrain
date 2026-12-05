@@ -8,7 +8,7 @@
 //                            same-origin Origin header (CSRF, D-201)
 //   sbrain cockpit revoke    the device and its push subscriptions are gone at once
 //
-// The cookie is the owner's credential for this surface. A `needs_step_up` card still needs the CLI (D-201).
+// The cookie is the owner's credential for this surface.
 
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { Db, Sql } from '../../core/db.js';

@@ -1,7 +1,7 @@
 // The web cockpit against a live database (M3, issue #44; D-200 to D-206). Zero-tolerance here: only a paired,
 // unrevoked device acts; every POST needs the device's form token and a same-origin Origin; an approval binds the
-// exact rendered hash the page showed and is single-use; a needs_step_up card is never approved from the web; agent and
-// sender text never becomes markup; pages carry the CSP and load no inline script.
+// exact rendered hash the page showed and is single-use (no step-up since D-256: every card is approvable here); agent
+// and sender text never becomes markup; pages carry the CSP and load no inline script.
 
 import { request } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -14,7 +14,7 @@ import { createPairingCode, revokeDevice } from '../src/cockpit/web/auth.js';
 import { pushAll, webPushNotifier } from '../src/cockpit/web/fanout.js';
 import type { PushMessage, PushSender, PushSubscriptionKeys } from '../src/cockpit/web/push.js';
 import { CSP, createWebServer } from '../src/cockpit/web/server.js';
-import { md } from '../src/cockpit/web/html.js';
+import { md, plain } from '../src/cockpit/web/html.js';
 import { runWebCli } from '../src/cockpit/web/cli.js';
 import { startWeb } from '../src/cockpit/web/index.js';
 import { loadInstanceConfig, systemDirPath } from '../src/core/config.js';
@@ -76,7 +76,7 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
 
   async function newCard(text: string, channel = 'general', what = 'Alex asks if the fix shipped') {
     const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1000 });
-    const p = await propose(db.sql, gate, { sessionId: s.id, caseId: null, what, why: 'Direct question', recommend: 'Reply yes',
+    const p = await propose(db.sql, gate, { ask: true, sessionId: s.id, caseId: null, what, why: 'Direct question', recommend: 'Reply yes',
       actions: [{ type: 'chat.send', params: { channel, thread_key: null, text } }] });
     if (!p.ok) throw new Error(`propose failed: ${p.reason}`);
     return p.proposalId;
@@ -86,7 +86,6 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
   beforeAll(async () => {
     db = await freshDb();
     await seedWorld(db.sql, await loadWorld(DEFAULT_WORLD_DIR));
-    await db.sql`INSERT INTO known_recipients (recipient, via) VALUES ('chat:general', 'seed') ON CONFLICT DO NOTHING`;
     server = createWebServer({ sql: db.sql, gate, now: () => now, haltSentinel: sentinel, killAll: () => 0, pushPublicKey: 'BKEY' });
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
     port = (server.address() as AddressInfo).port;
@@ -165,7 +164,7 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
     expect(r.status).toBe(303);
     expect(r.headers['location']).toBe('/controls?n=focus_on');
     expect(await effectiveMode(db.sql, await loadAttention(db.sql, 'Europe/Paris'), now)).toMatchObject({ mode: 'deep', source: 'setting' });
-    expect((await db.sql`SELECT 1 FROM audit_log WHERE actor = 'owner:web' AND event = 'owner_settings.tighten'`).length).toBe(1);
+    expect((await db.sql`SELECT 1 FROM audit_log WHERE actor = 'owner:web' AND event = 'owner_settings.set'`).length).toBe(1);
     expect((await call('POST', '/controls/focus', { form: { focus: 'off', _csrf: csrf } })).headers['location']).toBe('/controls?n=focus_off');
     // A revoked device is out at once, on every page.
     await revokeDevice(db.sql, (await db.sql<{ id: string }[]>`SELECT id FROM web_devices WHERE name = 'tablet'`)[0]!.id, now);
@@ -194,7 +193,7 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
     expect((await call('GET', `/card/${id}?n=approved`)).body).toMatch(/Approved\.[\s\S]*approved via web/);
   });
 
-  it('reject and not needed check the hash too; a needs_step_up card has no Approve and is refused by the gate', async () => {
+  it('reject and not needed check the hash too; a card to a new recipient is approvable here like any other (D-256)', async () => {
     const id = await newCard('Sure.');
     const card = await getCard(db.sql, gate, id);
     expect((await call('POST', `/card/${id}/decide`, { form: { action: 'reject', hash: 'a'.repeat(64), _csrf: csrf } })).headers['location'])
@@ -204,18 +203,18 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
       .toBe(`/card/${id}?n=not_needed`);
     expect(await status(id)).toBe('rejected');
 
-    const step = await newCard('hello there', 'random', 'Write to a new channel'); // a new recipient: needs_step_up
-    const sc = await getCard(db.sql, gate, step);
-    const html = (await call('GET', `/card/${step}`)).body;
-    expect(html).toMatch(/needs the CLI/);
-    expect(html).not.toMatch(/value="approve"/);
-    const r = await call('POST', `/card/${step}/decide`, { form: { action: 'approve', hash: sc!.renderedHash, _csrf: csrf } });
-    expect(r.headers['location']).toBe(`/card/${step}?n=needs_strong_confirmation`);
-    expect(await status(step)).toBe('pending');
-    expect(await db.sql`SELECT 1 FROM approvals WHERE proposal_id = ${step}`).toHaveLength(0);
+    const fresh = await newCard('hello there', 'random', 'Write to a new channel'); // a recipient never addressed before
+    const fc = await getCard(db.sql, gate, fresh);
+    const html = (await call('GET', `/card/${fresh}`)).body;
+    expect(html).not.toMatch(/needs the CLI/);
+    expect(html).toMatch(/value="approve"/);
+    const r = await call('POST', `/card/${fresh}/decide`, { form: { action: 'approve', hash: fc!.renderedHash, _csrf: csrf } });
+    expect(r.headers['location']).toBe(`/card/${fresh}?n=approved`);
+    expect(await status(fresh)).toBe('approved');
+    expect(await db.sql`SELECT channel FROM approvals WHERE proposal_id = ${fresh}`).toEqual([{ channel: 'web' }]);
   });
 
-  it('hostile card and thread text is escaped; Lead markdown keeps only the safe subset, links stay text', async () => {
+  it('card and thread text is escaped so it shows as written; Lead markdown keeps its subset; links are links', async () => {
     const id = await newCard('<script>alert(1)</script> <img src=x onerror=alert(2)> "quoted" & done', 'general',
       'What <b>bold</b> & co');
     const inbox = (await call('GET', '/')).body;
@@ -227,10 +226,15 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
     const out = md('# Plan\n\n**Do** this, *carefully*:\n\n- [docs](https://evil.example/x) <img src=x onerror=alert(1)>\n- `a<b>`\n\n```\n<script>x</script>\n```');
     expect(out).toContain('<strong>Plan</strong>');
     expect(out).toContain('<strong>Do</strong> this, <em>carefully</em>:');
-    expect(out).toContain('<li>[docs](https://evil.example/x) &lt;img src=x onerror=alert(1)&gt;</li>');
+    expect(out).toContain('<li><a href="https://evil.example/x" target="_blank" rel="noopener">docs</a> &lt;img src=x onerror=alert(1)&gt;</li>');
     expect(out).toContain('<code>a&lt;b&gt;</code>');
     expect(out).toContain('<pre><code>&lt;script&gt;x&lt;/script&gt;</code></pre>');
-    expect(out).not.toMatch(/<a\s|<img|<script/);
+    expect(out).not.toMatch(/<img|<script/);
+    // Bare URLs too, in markdown and plain text; trailing punctuation and quotes stay outside; no emphasis inside.
+    expect(md('See https://x.example/a_b_c/d?q=1&r=2.')).toBe(
+      '<p>See <a href="https://x.example/a_b_c/d?q=1&amp;r=2" target="_blank" rel="noopener">https://x.example/a_b_c/d?q=1&amp;r=2</a>.</p>');
+    expect(plain('"https://x.example/p" ok\nnext')).toBe(
+      '&quot;<a href="https://x.example/p" target="_blank" rel="noopener">https://x.example/p</a>&quot; ok<br>next');
   });
 
   it('a cockpit conversation: start, reply (lead.turn with a fake turn, one redo), implicit deep while open, end → recap job', async () => {
@@ -261,7 +265,7 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
     expect((await call('POST', `/thread/${threadId}/reply`, { form: { text: 'And the weighted one?', _csrf: csrf } })).headers['location'])
       .toBe(`/thread/${threadId}?n=turn_in_progress`);
     const waiting = await call('GET', `/thread/${threadId}`);
-    expect(waiting.body).toMatch(/The Lead is answering/);
+    expect(waiting.body).toMatch(/pl:runtime is answering/);
     expect(waiting.body).toMatch(/<meta http-equiv="refresh" content="4">/);
 
     const handlers = { 'lead.turn': async (j: { payload: Record<string, unknown> }) => {
@@ -280,7 +284,7 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
     const view = (await call('GET', `/thread/${threadId}`)).body;
     expect(view).toContain('<code>scheduler/strategy.ts</code>');
     expect(view).toContain('&lt;img src=x onerror=alert(1)&gt;');
-    expect(view).not.toMatch(/The Lead is answering/);
+    expect(view).not.toMatch(/pl:runtime is answering/);
     // A re-run of the job changes nothing.
     const [m] = await db.sql<{ id: string }[]>`SELECT id FROM messages WHERE thread_id = ${threadId} AND author = 'owner'`;
     await leadTurnStage({ sql: db.sql, gate, ownerTurn: port }, threadId, m!.id);

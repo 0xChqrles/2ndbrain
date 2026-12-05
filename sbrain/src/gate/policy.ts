@@ -1,15 +1,18 @@
-// Policy evaluation (ACTIONS.md §9.4): deny by default, deterministic, no LLM, no I/O. Every step is traced so a
-// decision can be explained. Any exception thrown while evaluating is a deny.
+// Policy evaluation (ACTIONS.md §9.5, v2): halt → schema → execute. Deterministic, no LLM, no I/O. Every step is
+// traced so a decision can be explained. Any exception thrown while evaluating is a deny.
 //
-// After D-113 the confidentiality steps (labels, recipients_cleared, containment, processor allowlists) are gone.
-// What is left guards *acting*: session validity, halt, registry and schema, the role's capability set, the action's
-// own hard denies, limits, and the floors that need a strong confirmation (R3, first message to a new recipient).
-// There is no grant path before P3 (§9.7): nothing outside R0 is ever allowed without an approval.
+// Spec v2 (D-239, D-241, D-256) withdrew session capabilities, tiers, policy revisions, step-up floors and the
+// new-recipient floor. What is left: the session is still live (revocation is the owner's kill switch for a runaway
+// tree: plan G7, D-256), halt, the registry and schema, and the action's own availability check (an executor that is not
+// configured for this domain can't run: that is reliability, not permission). There are no owner rules yet (D-247),
+// so an action that passes is allowed and a proposal executes at once (D-241, D-258); a proposal submitted with
+// `ask: true` (the caller chose to ask, or the owner's `ask_actions` setting names one of its types) waits for the
+// owner's approval instead (bundleDecision).
 
 import type { JsonObject } from '../core/hash.js';
-import type { ActionSpec, DeriveCtx, Derived, Registry, Tier } from './registry.js';
+import type { ActionSpec, DeriveCtx, Derived, Registry } from './registry.js';
 
-export type DecisionKind = 'allow' | 'needs_approval' | 'needs_step_up' | 'deny';
+export type DecisionKind = 'allow' | 'needs_approval' | 'deny';
 
 export interface TraceStep {
   step: string;
@@ -19,8 +22,6 @@ export interface TraceStep {
 
 export interface EvalSession {
   id: string;
-  domain: string;
-  allowedActions: readonly string[];
   expiresAt: Date;
   closedAt: Date | null;
   revokedAt: Date | null;
@@ -29,11 +30,8 @@ export interface EvalSession {
 export interface EvalCtx extends DeriveCtx {
   now: Date;
   halted: boolean;
-  /** Inside a proposal, R0 actions wait for the bundle's approval too (§9.5 bundle execution). */
-  inProposal: boolean;
   /** At execution time the proposing session may have closed; only revocation still counts (M0 rule). */
   phase: 'propose' | 'execute';
-  limitsOk: boolean;
 }
 
 export interface Evaluated {
@@ -41,12 +39,11 @@ export interface Evaluated {
   reason: string;
   trace: TraceStep[];
   spec?: ActionSpec;
-  tier?: Tier;
   params?: JsonObject;
   derived?: Derived;
 }
 
-/** Action types that keep working while halted (§9.8). None are registered in M0. */
+/** Action types that keep working while halted (§9.8). None are registered yet. */
 const HALT_CONTROL: ReadonlySet<string> = new Set(['system.resume', 'system.halt', 'system.pause']);
 
 export function evaluate(registry: Registry, s: EvalSession, a: { type: string; params: unknown }, ctx: EvalCtx): Evaluated {
@@ -60,7 +57,7 @@ export function evaluate(registry: Registry, s: EvalSession, a: { type: string; 
   };
 
   try {
-    // 0. session
+    // 0. session: revoked (the owner's kill switch), or closed / expired when proposing
     if (s.revokedAt !== null) return deny('session', 'session_revoked');
     if (ctx.phase === 'propose' && (s.closedAt !== null || s.expiresAt <= ctx.now)) return deny('session', 'session_invalid');
     pass('session');
@@ -69,7 +66,7 @@ export function evaluate(registry: Registry, s: EvalSession, a: { type: string; 
     if (ctx.halted && !HALT_CONTROL.has(a.type)) return deny('halt', 'halted');
     pass('halt');
 
-    // 2. registry and schema (deny by default)
+    // 2. registry and schema
     const spec = registry.get(a.type);
     if (!spec) return deny('registry', 'unknown_action');
     const parsed = spec.schema.safeParse(a.params);
@@ -77,51 +74,26 @@ export function evaluate(registry: Registry, s: EvalSession, a: { type: string; 
     const params = parsed.data;
     pass('registry', `${spec.type}@${spec.version}`);
 
-    // 3. capability: the role profile computed by the gate when it minted the session
-    if (!s.allowedActions.includes(spec.type)) return deny('capability', 'not_in_role_profile');
-    pass('capability');
-
-    // 4. domain binding: the action executes in the session's domain, never another
-    if (ctx.domain !== s.domain) return deny('domain', 'cross_domain');
     const derived = spec.derive(params, ctx);
     pass('derive', `recipients=${derived.recipients.length}`);
 
-    // 7. action-specific hard denies
-    const hard = spec.hardDeny?.(params, derived, ctx) ?? null;
-    if (hard !== null) return deny('hard_deny', hard);
-    pass('hard_deny');
+    // 3. availability: an executor not configured for this domain can't run (no queuing what can never execute)
+    const unavailable = spec.unavailable?.(params, derived, ctx) ?? null;
+    if (unavailable !== null) return deny('available', unavailable);
+    pass('available');
 
-    // 8. rate and budget limits
-    if (!ctx.limitsOk) return deny('limits', 'rate_or_budget');
-    pass('limits');
-
-    const base = { trace, spec, tier: spec.tier, params, derived };
-
-    // 9. safe internal work, outside a proposal
-    if (spec.tier === 'R0' && !ctx.inProposal) {
-      trace.push({ step: 'decision', result: 'pass', detail: 'allow:internal' });
-      return { kind: 'allow', reason: 'internal', ...base };
-    }
-
-    // 10. floors that need a strong confirmation (CLI or app, never Telegram)
-    if (spec.tier === 'R3' || derived.newRecipient) {
-      const reason = spec.tier === 'R3' ? 'floor:r3' : 'floor:new_recipient';
-      trace.push({ step: 'decision', result: 'pass', detail: reason });
-      return { kind: 'needs_step_up', reason, ...base };
-    }
-
-    // 11. grants: absent until P3. 12. default
-    trace.push({ step: 'decision', result: 'pass', detail: 'needs_approval' });
-    return { kind: 'needs_approval', reason: 'default', ...base };
+    trace.push({ step: 'decision', result: 'pass', detail: 'allow' });
+    return { kind: 'allow', reason: 'allow', trace, spec, params, derived };
   } catch {
     return deny('exception', 'evaluation_error');
   }
 }
 
-/** Decision for a whole bundle: any deny denies all; otherwise the strictest member decides. */
-export function bundleDecision(kinds: readonly DecisionKind[]): DecisionKind {
-  if (kinds.includes('deny')) return 'deny';
-  if (kinds.includes('needs_step_up')) return 'needs_step_up';
-  if (kinds.includes('needs_approval') || kinds.includes('allow')) return 'needs_approval';
-  return 'deny';
+/**
+ * Decision for a whole bundle: any deny denies all; otherwise it is allowed (it executes without an approval, D-241),
+ * or it waits for the owner's approval when the proposal asks (`ask: true`, D-258).
+ */
+export function bundleDecision(kinds: readonly DecisionKind[], ask = false): DecisionKind {
+  if (kinds.length === 0 || kinds.includes('deny')) return 'deny';
+  return ask ? 'needs_approval' : 'allow';
 }

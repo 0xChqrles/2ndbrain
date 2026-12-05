@@ -13,7 +13,7 @@ const SRC = fileURLToPath(new URL('../src/', import.meta.url));
 const OWNER: Readonly<Record<string, string | readonly string[]>> = {
   sessions: 'gate/', agent_messages: 'gate/', proposals: 'gate/', actions: 'gate/', approvals: 'gate/',
   approval_uses: 'gate/', executions: 'gate/', audit_log: 'gate/', system_flags: 'gate/', owner_settings: 'gate/',
-  sim_outbox: 'gate/', known_recipients: 'gate/',
+  sim_outbox: 'gate/',
   // Sources: authorized and revoked through the gate only (§7.2; revocation D-195). The sim row is a migration seed.
   sources: 'gate/',
   ledger: 'llmproxy/', plan_windows: 'llmproxy/',
@@ -34,6 +34,16 @@ const OWNER: Readonly<Record<string, string | readonly string[]>> = {
   threads: 'orch/', messages: 'orch/', recaps: ['orch/', 'gate/'],
   // The daily brief (M3, issue #28): built, and its items decided, by orch.
   briefs: 'orch/', brief_items: 'orch/',
+  // Missions (§10.1, D-277): queued by the `mission_start` MCP tool. The agent session tools (gate/mcp.ts) write no
+  // orch table themselves: missions, their jobs, `notify_owner`'s notifications and `case_update`'s transitions are
+  // written by orch's hooks (orch/agenttools.ts), so the rows above keep their single writer (plan G10, updated on
+  // purpose with commit 15).
+  missions: 'orch/',
+  // The CoS heartbeat's rows (D-281): written by the tick, with its job (orch/heartbeat.ts).
+  heartbeats: 'orch/',
+  // The cockpit's forum topics (D-279): created and recorded by `sbrain topics setup` (cockpit/topics.ts), a mission's on
+  // its first line (D-281).
+  telegram_topics: 'cockpit/',
 };
 
 /** Which src/ directories may call the claim functions with which actor (D-21, D-67). */

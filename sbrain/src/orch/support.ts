@@ -9,7 +9,7 @@ import type { Logger } from '../core/log.js';
 import { closeSession, isHalted, openSession, type GateDeps } from '../gate/gateway.js';
 import { DEFAULT_DECISION_WINDOWS } from './deadline.js';
 import { DeferJobError, enqueue, type TaskName } from './jobs.js';
-import type { CosStep, LeadConsulter, Notifier, OwnerTurnPort, QReader, RecapStep, StepAuth, ThreadMessage, WriterStep } from './ports.js';
+import type { AgentRunPort, CosStep, LeadConsulter, Notifier, OwnerTurnPort, QReader, RecapStep, StepAuth, ThreadMessage, WriterStep } from './ports.js';
 
 export interface OrchSteps {
   qreader: QReader;
@@ -21,6 +21,8 @@ export interface OrchSteps {
   recap?: RecapStep;
   /** Owner turns of cockpit conversations (`lead.turn`, M3 #44); without it those jobs fail. */
   ownerTurn?: OwnerTurnPort;
+  /** Background agent sessions: the CoS heartbeat, missions and their reports (plan A8, A9); without it those jobs fail. */
+  agentRun?: AgentRunPort;
 }
 
 export interface OrchDeps {
@@ -32,10 +34,11 @@ export interface OrchDeps {
   /** When set, a proposal may carry `github.issue.create` on this repo (the gate's executor config must allow it). */
   github?: { repo: string } | null;
   /**
-   * Domains whose events go past routing (Q-read, cases). Default: synthetic only, so connecting a real source
-   * stores and routes its history without spending plan tokens on it until the owner widens this (D-143).
+   * Conversation keys never triaged, on top of the owner setting `muted_conversations` (§7.6, plan T8): serve passes
+   * the cockpit bot's private chat and the cockpit chat, which the owner's own Telegram account also reads, so sbrain
+   * never triages its own notifications or the owner's agent conversations (D-262).
    */
-  pipelineDomains?: readonly string[];
+  mutedConversations?: readonly string[];
   /** Events older than this when Q-read would run are stored and searchable, not triaged (backfills). Default 72 h. */
   triageMaxAgeMs?: number;
   /** How long a forced consult may take before the CoS proposes without it. Default 5 min. */
@@ -44,11 +47,16 @@ export interface OrchDeps {
    * Plan-window token budget per step session (D-104). `consult` is the case-tree budget of the CoS session a
    * consult is made from (D-140: 400k; the Lead gets at most half of what remains).
    */
-  budgets?: Partial<Record<'qreader' | 'cos' | 'writer' | 'consult' | 'recap', number>>;
+  budgets?: Partial<Record<'qreader' | 'cos' | 'writer' | 'consult' | 'recap' | 'heartbeat' | 'mission', number>>;
   log?: Logger;
 }
 
-export const DEFAULT_BUDGETS = { qreader: 20_000, cos: 120_000, writer: 40_000, consult: 400_000, recap: 120_000 } as const;
+/**
+ * `heartbeat`: one CoS heartbeat session; `mission`: a mission's session, and the owning agent's review of its report
+ * (plan A8, A9) [ASSUMPTION: 1M and 5M plan tokens, like an owner turn's 3M].
+ */
+export const DEFAULT_BUDGETS = { qreader: 20_000, cos: 120_000, writer: 40_000, consult: 400_000, recap: 120_000, heartbeat: 1_000_000,
+  mission: 5_000_000 } as const;
 export const DEFAULT_TRIAGE_MAX_AGE_MS = 72 * 3_600_000;
 export const DEFAULT_CONSULT_TIMEOUT_MS = 5 * 60_000;
 
@@ -149,7 +157,8 @@ export interface StepRunSpec {
   agent: string;
   /** The agent the session is minted for (default: `agent`); a consult runs under the CoS session it is made for. */
   sessionAgent?: string;
-  runtime: 'step' | 'harness';
+  /** runs.runtime: a tool-less step, or an agent session (a consult's Lead, an owner turn; D-277). */
+  runtime: 'step' | 'agent';
   /** With `triggerRef`, identifies the activation: at most one successful run per (agent, kind, ref). */
   triggerKind: string;
   triggerRef: string;
@@ -158,6 +167,16 @@ export interface StepRunSpec {
   domain: string;
   budgetTokens: number;
   manifest: JsonObject;
+  /** The session's origin and shedding class (default `event`): an owner turn runs as `web`/`cli` with `owner`. */
+  originChannel?: 'telegram' | 'cli' | 'web' | 'event' | 'consult';
+  priority?: 'owner' | 'event';
+  /** The session's TTL (default 1 h). */
+  ttlSeconds?: number;
+  /**
+   * The crash point between the model's answer and the run's `ok` (default: the step's own, STEP_CRASH; none for an
+   * agent run that names none). Every point listed in core/crash.ts must be reached by the crash flow.
+   */
+  crashAt?: CrashPoint | null;
 }
 
 /**
@@ -165,7 +184,7 @@ export interface StepRunSpec {
  * costs no second call). A run left `running` by a dead attempt is marked failed first (the job lease means no other
  * worker runs this activation now). The session lives for this activation only.
  */
-export async function runStep<T extends JsonValue>(deps: OrchDeps, spec: StepRunSpec, fn: (auth: StepAuth) => Promise<unknown>,
+export async function runStep<T extends JsonValue>(deps: Pick<OrchDeps, 'sql' | 'gate'>, spec: StepRunSpec, fn: (auth: StepAuth) => Promise<unknown>,
   parse: (out: unknown) => T): Promise<T> {
   const { sql } = deps;
   const [done] = await sql<{ output: JsonValue }[]>`
@@ -185,7 +204,8 @@ export async function runStep<T extends JsonValue>(deps: OrchDeps, spec: StepRun
     ? await sql<{ status: string }[]>`SELECT status FROM agents WHERE id = ${spec.sessionAgent}` : [agent];
   if (agent.status !== 'active' || holder?.status !== 'active') throw new DeferJobError(`agent paused: ${spec.agent}`, 30_000);
   const session = await openSession(sql, deps.gate, { agentId: spec.sessionAgent ?? spec.agent, domain: spec.domain,
-    originChannel: 'event', caseId: spec.caseId, treeId: spec.treeId, ttlSeconds: 3600, budgetTokens: spec.budgetTokens });
+    originChannel: spec.originChannel ?? 'event', caseId: spec.caseId, treeId: spec.treeId, ttlSeconds: spec.ttlSeconds ?? 3600,
+    budgetTokens: spec.budgetTokens, ...(spec.priority ? { priority: spec.priority } : {}) });
   const [run] = await sql<{ id: string }[]>`
     INSERT INTO runs (session_id, agent_id, runtime, trigger_kind, trigger_ref, tree_id, prompt_bundle_sha,
                       context_manifest, status)
@@ -195,23 +215,36 @@ export async function runStep<T extends JsonValue>(deps: OrchDeps, spec: StepRun
   if (!run) throw new Error('run insert failed');
   try {
     const output = parse(await fn({ sessionId: session.id, sessionToken: session.token }));
-    const point = STEP_CRASH[spec.runtime === 'harness' ? 'consult' : spec.agent];
+    const point = spec.crashAt !== undefined ? spec.crashAt : spec.runtime === 'step' ? STEP_CRASH[spec.agent] : undefined;
     if (point) crashPoint(point); // restart: the run is abandoned and the step called again with the same input
     await sql`UPDATE runs SET status = 'ok', output = ${sql.json(output)}, ended_at = now() WHERE id = ${run.id}`;
     return output;
   } catch (err) {
-    const name = err instanceof Error ? err.name : 'Error';
+    // A run that ends while sbrain is halted is recorded `halted` (the halt killed it): an activation with direct
+    // effects (an owner turn with full tools) is not run again after the resume (D-284 (3)).
+    const halted = await isHalted(sql, deps.gate);
+    const name = halted ? HALTED_RUN : err instanceof Error ? err.name : 'Error';
     await sql`UPDATE runs SET status = 'failed', error = ${name}, ended_at = now() WHERE id = ${run.id}`;
     // A step a halt killed is not a failure of the job: it waits for the resume (D-198) without spending an attempt.
-    if (await isHalted(sql, deps.gate)) throw new DeferJobError('halted');
+    if (halted) throw new DeferJobError('halted');
     throw err;
   } finally {
     await closeSession(sql, session.id);
   }
 }
 
+/** `runs.error` of a run that ended under a halt (runStep). */
+export const HALTED_RUN = 'halted';
+
+/** Whether an activation's run was stopped by a halt and never succeeded since. */
+export async function haltedActivation(sql: Db, agent: string, triggerKind: string, triggerRef: string): Promise<boolean> {
+  const rows = await sql<{ status: string; error: string | null }[]>`
+    SELECT status, error FROM runs WHERE agent_id = ${agent} AND trigger_kind = ${triggerKind} AND trigger_ref = ${triggerRef}`;
+  return !rows.some((r) => r.status === 'ok') && rows.some((r) => r.status === 'failed' && r.error === HALTED_RUN);
+}
+
 const STEP_CRASH: Readonly<Record<string, CrashPoint>> = {
-  qreader: 'orch.step.qreader.after_model_call', consult: 'orch.step.consult.after_model_call',
+  qreader: 'orch.step.qreader.after_model_call',
   cos: 'orch.step.cos.after_model_call', writer: 'orch.step.writer.after_model_call',
 };
 
@@ -223,6 +256,20 @@ export async function abandonOrphanedRuns(sql: Db): Promise<number> {
   const r = await sql`
     UPDATE runs SET status = 'failed', error = 'abandoned', ended_at = now() WHERE status IN ('queued', 'running')`;
   return r.count;
+}
+
+/**
+ * Where an activation stands: `ok` (a run succeeded: its output is stored), `attempted` (a run started and never
+ * succeeded: it failed, was killed by a halt, or its process died), or `none`. A background agent session (the
+ * heartbeat, a mission, a mission's review) is never run a second time after `attempted`: its direct effects (shell,
+ * git, the web) would repeat (D-281).
+ */
+export async function activationState(sql: Db, agent: string, triggerKind: string, triggerRef: string)
+  : Promise<'ok' | 'attempted' | 'none'> {
+  const rows = await sql<{ status: string }[]>`
+    SELECT status FROM runs WHERE agent_id = ${agent} AND trigger_kind = ${triggerKind} AND trigger_ref = ${triggerRef}`;
+  if (rows.some((r) => r.status === 'ok')) return 'ok';
+  return rows.length > 0 ? 'attempted' : 'none';
 }
 
 /** The latest successful output of an activation, or null. */
@@ -241,8 +288,12 @@ export async function threadMessages(sql: Db, threadKey: string, opts: { before?
   // The author's name comes from the route stage's author_id, else from the sender identity the normalize stage
   // recorded (its alias): a step that runs while a newer message's route job is still queued (a recheck) sees the
   // same thread either way, so its input, and its cassette key, don't depend on that race.
-  const rows = await sql<{ id: string; name: string | null; direction: 'in' | 'out' | 'internal'; occurred_at: Date; text: string }[]>`
-    SELECT e.id, coalesce(a.name, an.name) AS name, e.direction, e.occurred_at, e.text FROM events e
+  const rows = await sql<{ id: string; name: string | null; direction: 'in' | 'out' | 'internal'; occurred_at: Date; text: string;
+    edited: boolean }[]>`
+    SELECT e.id, coalesce(a.name, an.name) AS name, e.direction, e.occurred_at, e.text,
+           EXISTS (SELECT 1 FROM events o WHERE o.source_id = e.source_id AND o.object_key = e.object_key
+                     AND o.object_version < e.object_version) AS edited
+    FROM events e
       LEFT JOIN entities a ON a.id = e.author_id
       LEFT JOIN event_stages ns ON ns.event_id = e.id AND ns.stage = 'normalize' AND e.author_id IS NULL
       LEFT JOIN entity_aliases al ON al.alias_kind = ns.result->'author'->>'kind' AND al.value = ns.result->'author'->>'id'
@@ -252,7 +303,7 @@ export async function threadMessages(sql: Db, threadKey: string, opts: { before?
       AND (${opts.excludeEvent ?? null}::uuid IS NULL OR e.id <> ${opts.excludeEvent ?? null}::uuid)
     ORDER BY e.occurred_at DESC, e.id DESC LIMIT ${opts.limit ?? 20}`;
   return rows.reverse().map((r) => ({ eventId: r.id, author: r.name, direction: r.direction,
-    occurredAt: r.occurred_at.toISOString(), text: r.text }));
+    occurredAt: r.occurred_at.toISOString(), text: r.text, ...(r.edited ? { edited: true as const } : {}) }));
 }
 
 // ─────────────────────────────── quotes ───────────────────────────────

@@ -1,49 +1,70 @@
-// The live OwnerTurnPort (M3, issue #44; D-203): one Lead turn of a cockpit conversation, run by serve's `lead.turn`
-// job the way `sbrain chat` runs one in the terminal (src/cli/chat.ts): fetch the project's mirror (real repos only),
-// a read-only checkout of one commit, then Claude Code in the agent container with the owner tool set, the mode card,
-// the L0 directives and the conversation so far; the checkout is removed after the turn. Orch opens and closes the
-// turn's session and validates the reply against the mode card.
+// The live OwnerTurnPort (M3, issue #44; D-203, D-277): one agent turn of a cockpit conversation, run by serve's
+// `lead.turn` job the way `sbrain chat` runs one in the terminal (src/cli/chat.ts), with Claude Code on the host with
+// full tools, the agent's charter, the mode card and the L0 directives.
+//   • A Project Lead: fetch the project's base (real repos only), the Lead's persistent worktree held for the turn
+//     (D-273, D-274), a fresh activation seeded with the conversation so far.
+//   • An agent without a repository (the CoS, Lead Pro, Lead Perso; plan A7): its working directory (agentWorkdir),
+//     and the thread's engine session resumed (harness/session.ts), so only the new message is sent.
+// Orch opens and closes the turn's session and validates the reply against the mode card.
 
-import { mkdir } from 'node:fs/promises';
+import { mkdirSync } from 'node:fs';
 import { chatPrompt } from '../cli/chat.js';
+import { agentWorkdir, projectOfLead, sessionCharter } from '../core/agents.js';
 import type { Sql } from '../core/db.js';
 import type { Logger } from '../core/log.js';
 import { loadModeCard } from '../core/modes.js';
 import type { LeadEngine } from '../harness/lead.js';
-import { leadOwnerSystemAppend } from '../harness/prompt.js';
-import { fetchMirror, mirrorDir, prepareRepo } from '../harness/repo.js';
+import { agentSessionSystemAppend, leadOwnerSystemAppend } from '../harness/prompt.js';
+import { fetchMirror, leadWorkspace, leaseLeadWorktree, mirrorDir } from '../harness/repo.js';
+import { runAgentTurn } from '../harness/session.js';
 import { runLeadTurn } from '../harness/turn.js';
 import type { OwnerTurnPort } from '../orch/ports.js';
 
 /** Per turn [ASSUMPTION: as `sbrain chat`]. */
 const TURN_TIMEOUT_MS = 5 * 60_000;
 
-/** `workDir`: serve's Lead checkout directory (`<data dir>/checkouts`), so boot recovery removes a crashed turn's. */
-export function createOwnerTurnPort(o: { sql: Sql; engine: LeadEngine; mcpUrl: string; mirrorsDir: string; workDir: string;
-  systemDir: string; log?: Logger; replied?: OwnerTurnPort['replied'] }): OwnerTurnPort {
+/** `worktreesDir`: the agents' worktrees (`<data dir>/worktrees`); the Lead's is kept between turns. */
+export function createOwnerTurnPort(o: { sql: Sql; engine: LeadEngine; mcpUrl: string; mirrorsDir: string; worktreesDir: string;
+  knowledgeDir: string; dataDir: string; systemDir: string; log?: Logger; replied?: OwnerTurnPort['replied'];
+  /** The process's halt watcher: no fallback run starts after a halt killed a resumed turn (harness/session.ts). */
+  halted?: () => boolean; }): OwnerTurnPort {
   return {
     loadMode: (id) => loadModeCard(id, o.systemDir),
     async turn(i) {
+      if (o.engine.kind === 'fixture' && o.engine.turnReply !== undefined) { // the replay harness (D-279)
+        const r = o.engine.turnReply;
+        return { text: typeof r === 'function' ? r({ agentId: i.agentId, message: i.message }) : r };
+      }
       if (o.engine.kind !== 'claude-cli') throw new Error('owner turns need the claude-cli Lead engine');
+      const engine = o.engine;
+      const charter = sessionCharter(i.agentId, o.systemDir);
+      const modeCard = { id: i.mode.id, body: i.mode.prompt };
+      if (projectOfLead(i.agentId) === null) {
+        const [a] = await o.sql<{ workdir: string | null }[]>`SELECT def->>'workdir' AS workdir FROM agents WHERE id = ${i.agentId}`;
+        const cwd = agentWorkdir(i.agentId, a?.workdir, { knowledgeDir: o.knowledgeDir, dataDir: o.dataDir });
+        mkdirSync(cwd, { recursive: true });
+        const t = await runAgentTurn(engine, { sessionToken: i.sessionToken, mcpUrl: o.mcpUrl, cwd, mode: 'quick',
+          timeoutMs: TURN_TIMEOUT_MS, engineSessionId: i.engineSessionId, ...(o.halted ? { halted: o.halted } : {}),
+          systemAppend: agentSessionSystemAppend({ agentId: i.agentId, charter, workdir: cwd, modeCard, directives: i.directives }),
+          prompts: { resume: chatPrompt({ history: [], message: i.message, redo: i.redo }),
+            fresh: chatPrompt({ history: i.history, message: i.message, redo: i.redo }) } });
+        if (!t.ok) throw new Error(`${t.reason}: ${t.detail}`.slice(0, 300));
+        return { text: t.text, engineSessionId: t.engineSessionId };
+      }
       const [p] = i.projectId === null ? [] : await o.sql<{ repo: string | null }[]>`
         SELECT attrs->>'repo' AS repo FROM entities WHERE id = ${i.projectId}`;
       if (!p?.repo) throw new Error('the project has no repo');
-      await mkdir(o.workDir, { recursive: true, mode: 0o700 });
       const mirror = mirrorDir(o.mirrorsDir, p.repo);
       const f = await fetchMirror(mirror, { timeoutMs: 15_000 });
       if (f.status === 'failed') o.log?.warn('mirror fetch failed; using the mirror as it is', { project: i.projectId });
-      const repo = await prepareRepo({ source: mirror, parentDir: o.workDir });
-      try {
-        const t = await runLeadTurn(o.engine, { sessionToken: i.sessionToken, mcpUrl: o.mcpUrl, repoDir: repo.dir, mode: 'quick',
-          timeoutMs: TURN_TIMEOUT_MS,
-          systemAppend: leadOwnerSystemAppend({ agentId: i.agentId, repoCommit: repo.commit, modeCard: { id: i.mode.id, body: i.mode.prompt },
-            directives: i.directives }),
-          prompt: chatPrompt({ history: i.history, message: i.message, redo: i.redo }) });
-        if (!t.ok) throw new Error(`${t.reason}: ${t.detail}`.slice(0, 300));
-        return { text: t.text };
-      } finally {
-        await repo.cleanup();
-      }
+      const repo = await leaseLeadWorktree({ base: mirror, ...leadWorkspace(o.worktreesDir, i.agentId), ...(o.log ? { log: o.log } : {}) });
+      const t = await runLeadTurn(engine, { sessionToken: i.sessionToken, mcpUrl: o.mcpUrl, cwd: repo.dir, mode: 'quick',
+        timeoutMs: TURN_TIMEOUT_MS,
+        systemAppend: leadOwnerSystemAppend({ agentId: i.agentId, charter, repoCommit: repo.commit, branch: repo.branch, leadBranch: repo.leadBranch,
+          modeCard, directives: i.directives }),
+        prompt: chatPrompt({ history: i.history, message: i.message, redo: i.redo }) }).finally(() => repo.release());
+      if (!t.ok) throw new Error(`${t.reason}: ${t.detail}`.slice(0, 300));
+      return { text: t.text };
     },
     ...(o.replied ? { replied: o.replied } : {}),
   };

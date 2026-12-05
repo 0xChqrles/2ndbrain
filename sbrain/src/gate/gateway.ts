@@ -2,31 +2,39 @@
 // writes proposals, actions, approvals, approval_uses, executions, sessions and the audit log (test/writers.test.ts),
 // and the only one that runs executors. Nothing here calls a model.
 //
-//   openSession ─▶ propose ─▶ (card shown) ─▶ approve | reject ─▶ runOutbox ─▶ executor
+//   openSession ─▶ propose ─┬─ (default, D-241) members queued `auto` ──────────────────────────▶ runOutbox ─▶ executor
+//                           └─ (ask: true) card shown ─▶ approve | reject ─▶ members queued `approval` ─┘
 //
 // Invariants (zero-tolerance tests in test/gate.test.ts):
-//   • an action executes only with an approval bound to its proposal's bundle_hash and to the exact card text
+//   • every action executes at most once: one executions row per action, claimed `queued → executing` under its row
+//     lock and never re-queued; its idem_key is stable across crash re-runs (an `auto` key is anchored on the
+//     proposal's dedup key, D-258), so a re-run of `propose` finds the live proposal instead of making a second;
+//   • an asked action executes only with an approval bound to its proposal's bundle_hash and to the exact card text
 //     (rendered_hash), at most once (approval_uses), before the approval expires and while it is not revoked;
 //   • at execution the params are re-parsed, the recipients re-derived and the action_hash recomputed: any change
-//     invalidates the bundle;
-//   • the policy is re-evaluated at execution; a stricter decision than the approval covers invalidates the bundle;
+//     invalidates the bundle; so does an action that became unavailable (halt → schema → availability, §9.5 v2: no
+//     capabilities, tiers, step-up or known recipients since D-256);
 //   • an all_or_nothing bundle runs in seq order and stops at the first failure;
-//   • halt stops execution and approval; an ambiguous executor failure is `unknown`, never retried blindly: only
-//     `reconcile` (a provider lookup by idem_key) may turn it into `succeeded` or `failed`;
+//   • halt stops execution and approval, and cancels every member not yet started (G6); an ambiguous executor failure
+//     is `unknown`, never retried blindly: only `reconcile` (a provider lookup by idem_key) may turn it into
+//     `succeeded` or `failed`;
 //   • a newer inbound message on the thread, a superseding proposal, a revocation or an expiry kills every member
-//     of the bundle that has not started; a dead member keeps every other unstarted member from running (D-81).
+//     of the bundle that has not started; a dead member keeps every other unstarted member from running (D-81); a
+//     case reply decided on an older thread (a newer inbound message the CoS never saw) is invalidated at birth (D-259);
+//   • propose and approve hold a share lock on the halt flag: a halt waits for them, then cancels what they queued.
 
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { crashPoint } from '../core/crash.js';
 import type { Db, Sql, TxSql } from '../core/db.js';
-import { actionHash, bundleHash, canonicalJson, idemKey, renderedHash, sha256, type JsonObject, type JsonValue } from '../core/hash.js';
+import { actionHash, autoIdemKey, bundleHash, canonicalJson, idemKey, renderedHash, sha256, type JsonObject, type JsonValue } from '../core/hash.js';
 import { checkSinkText, formatFlags } from '../core/containment.js';
 import type { ContentSpec } from '../core/protocol.js';
 import { bindCommitments } from './claims.js';
 import { bundleDecision, evaluate, type DecisionKind, type EvalSession, type Evaluated } from './policy.js';
-import { NotSentError, TIER_RANK, type ActionSpec, type Derived, type ExecuteResult, type ReconcileVerdict, type Registry,
-  type Tier } from './registry.js';
+import { SLACK_SEND_TYPES, slackUnescape } from './slack.js';
+import { TELEGRAM_SEND_TYPES } from './telegram.js';
+import { HaltedNotSentError, NotSentError, type ActionSpec, type Derived, type ExecuteResult, type ReconcileVerdict, type Registry } from './registry.js';
 
 type Tx = Db;
 const H = 3_600_000;
@@ -38,26 +46,31 @@ export interface GateDeps {
   /**
    * Writer containment at the sink (D-38 call site b, issue #24): `require` (serve) refuses a bundle with a
    * `chat.send` unless it comes with the ContentSpec it was written from; `check` (default) checks when one is
-   * given. Either way a given spec is enforced: no new facts or commitments in the text.
+   * given. Either way a given spec is enforced: no new facts or commitments in the text. A Slack or Telegram send's
+   * flags are audited warnings, never a refusal (D-267, D-271).
    */
   containment?: 'require' | 'check';
   /** Root-owned sentinel file: its presence halts everything even if the DB flag can't be read (§9.8). */
   haltSentinel?: string;
   now?: () => Date;
-  /** Role → allowed action types; defaults to ROLE_ACTIONS (tests register extra actions). */
-  roleActions?: Readonly<Record<string, readonly string[]>>;
+  /** The per-network send caps (default SEND_CAPS); tests set their own. */
+  sendCaps?: Readonly<Record<string, SendCap>>;
 }
 
-/** Role → action types a session of that role may propose (ORGANIZATION.md §4.2; Rule of Two). */
-export const ROLE_ACTIONS: Readonly<Record<string, readonly string[]>> = {
-  cos: ['chat.send', 'commitment.record', 'github.issue.create', 'consult.request'],
-  // The owner's own Lead sessions (chat, attach) may propose claims; a consult callee keeps only its R0 internals
-  // (sessionActions), so it proposes through its reply's proposed_claims instead (D-170).
-  project_lead: ['memory.propose'],
-  qreader: [],
-  writer: [],
-  checker: [],
-};
+/**
+ * A network's send cap (ACTIONS §9.3, D-271): at most `perHour` executions of its action types claimed in any hour
+ * (the gate's clock), and, with `existingConversationsOnly`, only into a conversation someone else already wrote in
+ * (an inbound event in it). Applied by the outbox before the claim: over the cap the action waits `queued` for the
+ * window to free; a new conversation fails the proposal (`new_conversation`, nothing sent). Account survival, not
+ * permission: Telegram watches automated accounts and a banned account is a lost channel.
+ */
+export interface SendCap {
+  perHour: number;
+  existingConversationsOnly: boolean;
+}
+
+/** Telegram: 30 sends an hour, replies in existing conversations only (plan H3). Slack is not watched (plan H2). */
+export const SEND_CAPS: Readonly<Record<string, SendCap>> = { telegram: { perHour: 30, existingConversationsOnly: true } };
 
 // ─────────────────────────────── audit ───────────────────────────────
 
@@ -91,11 +104,33 @@ export async function isHalted(tx: Tx, deps: GateDeps): Promise<boolean> {
   }
 }
 
-/** The Telegram lock (src/gate/control.ts), read inside the caller's transaction; unreadable counts as locked. */
-async function telegramLockedTx(tx: Tx): Promise<boolean> {
-  const [r] = await tx<{ locked: boolean | null }[]>`
-    SELECT (value->>'locked')::boolean AS locked FROM system_flags WHERE key = 'telegram_lock'`;
-  return r?.locked === true;
+/**
+ * Takes a share lock on the halt flag row for the rest of the transaction (G6, D-259). A halt's upsert of the flag
+ * waits for every proposal or approval that read the flag as clear, so its `cancelUnstarted`, which runs after the
+ * upsert, sees their rows: nothing queued before a halt survives it. Taken before any proposal lock (lock order:
+ * halt flag → thread → proposal → execution → approval).
+ */
+async function lockHaltFlag(tx: Tx): Promise<void> {
+  await tx`SELECT 1 FROM system_flags WHERE key = 'halt' FOR SHARE`;
+}
+
+/**
+ * Serializes, per thread, the storing of a new inbound message (invalidateByInboundTx) with the making of a case
+ * proposal on that thread (propose's staleness check): whichever commits second sees the other, so a reply drafted
+ * before a newer message never escapes both checks (S-stale, D-259).
+ */
+async function lockThread(tx: Tx, threadKey: string): Promise<void> {
+  await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`thread:${threadKey}`}, 0))`;
+}
+
+/**
+ * The owner's `ask_actions` setting (D-258, D-259): the action types (or `*`) whose proposals wait for a card, whoever
+ * made them (a case reply or `action_submit`). The one `ask` the owner can set until owner rules exist (D-247).
+ */
+export async function ownerAskTypes(db: Db): Promise<Set<string>> {
+  const [r] = await db<{ value: JsonValue }[]>`SELECT value FROM owner_settings WHERE key = 'ask_actions'`;
+  const v = r?.value;
+  return new Set(Array.isArray(v) ? v.filter((t): t is string => typeof t === 'string') : []);
 }
 
 // ─────────────────────────────── sessions ───────────────────────────────
@@ -112,34 +147,18 @@ export interface OpenSessionInput {
   budgetTokens: number;
   /** Shedding class at the metering proxy (D-104): owner-triggered work outlives event-driven work. */
   priority?: 'owner' | 'event';
-  /**
-   * The least-trusted thing the session starts from (§5.4): its trigger's integrity, `untrusted` for anything that
-   * reads external text or mounts a repo. Claims it writes are lowered to it (D-67). Default `untrusted`.
-   */
-  integrity?: 'owner' | 'system' | 'untrusted';
 }
 
 export interface OpenedSession {
   id: string;
   treeId: string;
   token: string;
-  allowedActions: readonly string[];
 }
 
 /**
- * Internal R0 actions a consult callee may keep from its role profile (ORGANIZATION.md §6.3 "Session capabilities"):
- * a callee never holds an action with an external effect, whatever its definition says, and always holds
- * `consult.reply`.
+ * Mints a session. The token is returned once and only its hash is stored. It identifies the run for the trace, the
+ * ledger and the proxy; it is not a capability (ARCHITECTURE §6, D-256): every session may call every tool.
  */
-const R0_INTERNAL: ReadonlySet<string> = new Set(['consult.request', 'consult.reply']);
-
-/** The capability set the gate computes for a new session (§6.3 F02). */
-export function sessionActions(roleActions: readonly string[], originChannel: OpenSessionInput['originChannel']): string[] {
-  if (originChannel !== 'consult') return [...roleActions];
-  return [...new Set([...roleActions.filter((a) => R0_INTERNAL.has(a)), 'consult.reply'])];
-}
-
-/** Mints a session. The token is returned once and only its hash is stored. Capabilities come from the role. */
 export async function openSession(sql: Sql, deps: GateDeps, input: OpenSessionInput): Promise<OpenedSession> {
   return sql.begin((tx) => openSessionTx(tx, deps, input));
 }
@@ -149,7 +168,7 @@ export async function openSessionTx(tx: Tx, deps: GateDeps, input: OpenSessionIn
   const now = clock(deps);
   if (!(input.ttlSeconds > 0 && input.ttlSeconds <= 24 * 3600)) throw new Error('ttlSeconds out of range');
   {
-    const [agent] = await tx<{ role: string; status: string }[]>`SELECT role, status FROM agents WHERE id = ${input.agentId}`;
+    const [agent] = await tx<{ status: string }[]>`SELECT status FROM agents WHERE id = ${input.agentId}`;
     if (!agent) throw new Error('unknown agent');
     if (agent.status !== 'active') throw new Error('agent not active');
     let depth = 0;
@@ -161,30 +180,20 @@ export async function openSessionTx(tx: Tx, deps: GateDeps, input: OpenSessionIn
       depth = parent.depth + 1;
       treeId = parent.tree_id;
     }
-    const allowed = sessionActions((deps.roleActions ?? ROLE_ACTIONS)[agent.role] ?? [], input.originChannel);
     const token = randomBytes(32).toString('base64url');
     const expiresAt = new Date(now.getTime() + input.ttlSeconds * 1000);
     const [row] = await tx<{ id: string; tree_id: string }[]>`
       INSERT INTO sessions (tree_id, parent_id, run_id, agent_id, domain, depth, case_id, origin_channel,
-                            allowed_actions, token_hash, budget_tokens, priority, expires_at, created_at, integrity)
+                            token_hash, budget_tokens, priority, expires_at, created_at)
       VALUES (coalesce(${treeId}::uuid, uuidv7()), ${input.parentId ?? null}, ${input.runId ?? null}, ${input.agentId},
-              ${input.domain}, ${depth}, ${input.caseId ?? null}, ${input.originChannel}, ${[...allowed]}::text[],
-              ${sha256(token)}, ${input.budgetTokens}, ${input.priority ?? 'event'}, ${expiresAt}, ${now},
-              ${input.parentId ? await parentIntegrity(tx, input.parentId, input.integrity) : (input.integrity ?? 'untrusted')})
+              ${input.domain}, ${depth}, ${input.caseId ?? null}, ${input.originChannel},
+              ${sha256(token)}, ${input.budgetTokens}, ${input.priority ?? 'event'}, ${expiresAt}, ${now})
       RETURNING id, tree_id`;
     if (!row) throw new Error('session insert failed');
     await audit(tx, { actor: 'gate', event: 'session.open', ref: row.id, sessionId: row.id,
-      payload: { agent: input.agentId, depth, actions: allowed.length } });
-    return { id: row.id, treeId: row.tree_id, token, allowedActions: allowed };
+      payload: { agent: input.agentId, depth } });
+    return { id: row.id, treeId: row.tree_id, token };
   }
-}
-
-/** A child session is never more trusted than its parent at the time of the call (§5.4). */
-async function parentIntegrity(tx: Tx, parentId: string, own: OpenSessionInput['integrity']): Promise<string> {
-  const [p] = await tx<{ integrity: string }[]>`SELECT integrity FROM sessions WHERE id = ${parentId}`;
-  const rank = { untrusted: 0, system: 1, owner: 2 } as Record<string, number>;
-  const a = p?.integrity ?? 'untrusted', b = own ?? 'untrusted';
-  return (rank[a] ?? 0) <= (rank[b] ?? 0) ? a : b;
 }
 
 /** Resolves a presented session token (MCP tools, consult replies) to its session id, or null. */
@@ -229,6 +238,24 @@ export interface ProposeInput {
    * bundle's `commitment.record` members to be exactly the spec's commitments.
    */
   content?: ProposeContent | null;
+  /**
+   * Ask the owner first (D-241's `ask`, D-258): the proposal is a pending card and its members wait for an approval.
+   * Without it the gate approves the proposal itself and queues its members at once (`authorization_kind = 'auto'`).
+   */
+  ask?: boolean;
+  /**
+   * The caller's idempotency key for a proposal outside a case (`action_submit`'s `idem`, ≤ 200 chars): a second call
+   * with the same agent and idem returns the first proposal (deduped) instead of making a new one. A case proposal is
+   * keyed on its case revision instead.
+   */
+  idem?: string | null;
+  /**
+   * What the case reply was decided on (S-stale, D-259): the thread events the CoS saw, and, when its thread window was
+   * full, the oldest message's time (older events were out of view on purpose). A newer inbound message on the thread
+   * that is not among them makes the proposal stale at birth: it is stored and at once invalidated (`newer_inbound`),
+   * so nothing runs and orch rechecks the case, as when the message lands after the proposal.
+   */
+  seen?: { eventIds: readonly string[]; since: string | null } | null;
 }
 
 export interface ProposeContent {
@@ -240,14 +267,15 @@ export interface ProposeContent {
 }
 
 export type ProposeResult =
-  | { ok: true; proposalId: string; deduped: boolean; decision: DecisionKind; cardText: string }
+  | { ok: true; proposalId: string; deduped: boolean; decision: DecisionKind; cardText: string;
+    /** `pending` (a card waiting for the owner) or `approved` (queued, or already run); a deduped re-run may find a dead one. */
+    status: string; actionIds: string[] }
   | { ok: false; reason: string; denied: { seq: number; reason: string }[] };
 
 interface SessionRow {
   id: string;
   agent_id: string;
   domain: string;
-  allowed_actions: string[];
   expires_at: Date;
   closed_at: Date | null;
   revoked_at: Date | null;
@@ -261,15 +289,19 @@ export async function propose(sql: Sql, deps: GateDeps, input: ProposeInput): Pr
   for (const line of [input.what, input.why, input.recommend]) {
     if (line.length < 1 || line.length > 200 || /[\r\n]/.test(line)) return { ok: false, reason: 'card_lines', denied: [] };
   }
+  const idem = input.idem ?? null;
+  if (idem !== null && (idem.length < 1 || idem.length > 200)) return { ok: false, reason: 'idem', denied: [] };
   return sql.begin(async (tx): Promise<ProposeResult> => {
+    await lockHaltFlag(tx);
     const session = await loadSession(tx, input.sessionId);
     if (!session) return { ok: false, reason: 'session_invalid', denied: [] };
+    // The caller's ask, or the owner's `ask_actions` naming one of the bundle's types (D-258, D-259).
+    const askFor = input.ask === true ? null : await ownerAskTypes(tx);
+    const ask = askFor === null || input.actions.some((a) => askFor.has('*') || askFor.has(a.type));
     const halted = await isHalted(tx, deps);
-    const knownRecipients = await loadKnownRecipients(tx);
-    const policyRev = deps.registry.policyRev();
-    const ctx = { now, halted, inProposal: true, phase: 'propose' as const, limitsOk: true, domain: session.domain, knownRecipients };
+    const ctx = { now, halted, phase: 'propose' as const, domain: session.domain };
     const evaluated = input.actions.map((a) => evaluate(deps.registry, evalSession(session), a, ctx));
-    const decision = bundleDecision(evaluated.map((e) => e.kind));
+    const decision = bundleDecision(evaluated.map((e) => e.kind), ask);
 
     if (decision === 'deny') {
       const denied = evaluated.flatMap((e, seq) => (e.kind === 'deny' ? [{ seq, reason: e.reason }] : []));
@@ -277,10 +309,10 @@ export async function propose(sql: Sql, deps: GateDeps, input: ProposeInput): Pr
         if (e.kind !== 'deny') continue;
         const a = input.actions[seq];
         await tx`
-          INSERT INTO actions (proposal_id, session_id, type, type_version, tier, params, derived, domain, policy_rev, seq,
+          INSERT INTO actions (proposal_id, session_id, type, type_version, params, derived, domain, seq,
                                action_hash, decision, decision_trace, status)
-          VALUES (NULL, ${session.id}, ${a?.type.slice(0, 100) ?? ''}, ${e.spec?.version ?? 1}, ${e.tier ?? 'R3'},
-                  ${tx.json({})}, ${tx.json({})}, ${session.domain}, ${policyRev}, ${seq}, ${sha256(`denied:${seq}`)},
+          VALUES (NULL, ${session.id}, ${a?.type.slice(0, 100) ?? ''}, ${e.spec?.version ?? 1},
+                  ${tx.json({})}, ${tx.json({})}, ${session.domain}, ${seq}, ${sha256(`denied:${seq}`)},
                   'deny', ${tx.json(e.trace as unknown as JsonValue)}, 'denied')`;
       }
       await audit(tx, { actor: 'gate', event: 'proposal.denied', sessionId: session.id, ref: input.caseId,
@@ -289,19 +321,24 @@ export async function propose(sql: Sql, deps: GateDeps, input: ProposeInput): Pr
     }
 
     // Writer containment at the sink (D-38 b): deterministic, whatever the runner did.
-    const contained = containmentCheck(deps, input);
+    const { refusal: contained, warnings } = containmentCheck(deps, input);
     if (contained !== null) {
       await audit(tx, { actor: 'gate', event: 'proposal.denied', sessionId: session.id, ref: input.caseId,
         payload: { denied: [contained.reason], ...(contained.flags ? { flags: contained.flags } : {}) } });
       return { ok: false, reason: contained.reason, denied: [{ seq: contained.seq, reason: contained.reason }] };
     }
 
-    let caseRow: { revision: number; respond_by: Date | null; thread_key: string } | undefined;
+    let caseRow: { revision: number; respond_by: Date | null; thread_key: string; state: string } | undefined;
     if (input.caseId !== null) {
-      [caseRow] = await tx<{ revision: number; respond_by: Date | null; thread_key: string }[]>`
-        SELECT revision, respond_by, thread_key FROM cases WHERE id = ${input.caseId}`;
+      // The case row is locked for the proposal (D-278): an agent's `case_update` close takes the same lock and refuses
+      // once a live proposal exists, so a close and a proposal are serialized, and a case closed first proposes nothing.
+      [caseRow] = await tx<{ revision: number; respond_by: Date | null; thread_key: string; state: string }[]>`
+        SELECT revision, respond_by, thread_key, state FROM cases WHERE id = ${input.caseId} FOR UPDATE`;
       if (!caseRow) return { ok: false, reason: 'unknown_case', denied: [] };
+      if (caseRow.state === 'closed_silent') return { ok: false, reason: 'case_closed', denied: [] };
     }
+    const stale = caseRow !== undefined && input.caseId !== null && input.seen
+      ? await newerUnseen(tx, input.caseId, caseRow.thread_key, input.seen, now) : false;
 
     // Supersession (§9.5 Edit): the target must be a pending card of the same case. It is marked superseded
     // before the insert, so the new card can take its dedup slot; its card can never be approved again.
@@ -323,50 +360,71 @@ export async function propose(sql: Sql, deps: GateDeps, input: ProposeInput): Pr
       return { seq, spec, params, derived, hash, evaluated: e };
     });
     const bundle = bundleHash({ proposalId, actionHashes: members.map((m) => m.hash), semantics: 'all_or_nothing' });
-    const cardText = renderCard(deps, { what: input.what, why: input.why, recommend: input.recommend, decision },
+    const cardText = renderCard(deps, { what: input.what, why: input.why, recommend: input.recommend },
       members.map((m) => ({ type: m.spec.type, params: m.params, derived: m.derived })));
-    const maxTier = maxTierOf(members.map((m) => m.spec.tier));
     const respondBy = caseRow?.respond_by ?? null;
-    const expiresAt = pendingExpiry(maxTier, respondBy, now);
-    const dedupKey = input.caseId === null
-      ? sha256(`proposal:${proposalId}`)
-      : sha256(`${input.caseId}|${caseRow?.revision ?? 0}|${session.agent_id}`);
+    const expiresAt = pendingExpiry(hasRecipients(members.map((m) => m.derived)), respondBy, now);
+    // The dedup slot (one live proposal per key) and, for `auto` members, the idempotency anchor: the case revision,
+    // else the caller's idem, else this proposal alone (a caller that gave no idem asked for no dedup).
+    const dedupKey = input.caseId !== null ? sha256(`${input.caseId}|${caseRow?.revision ?? 0}|${session.agent_id}`)
+      : idem !== null ? sha256(`submit|${session.agent_id}|${idem}`)
+        : sha256(`proposal:${proposalId}`);
+    const autoKeys = ask ? [] : members.map((m) => autoIdemKey(m.hash, dedupKey, m.seq));
+    if (!ask) {
+      // A crash re-run whose first proposal has since died (halted, invalidated) frees the dedup slot but not its idem
+      // keys: hand back that proposal rather than queue the same effect again (never re-sent blindly, §9.6).
+      for (const key of autoKeys) {
+        const [done] = await tx<{ id: string; card_text: string; status: string }[]>`
+          SELECT p.id, p.card_text, p.status FROM executions x JOIN actions a ON a.id = x.action_id
+            JOIN proposals p ON p.id = a.proposal_id
+          WHERE x.idem_key = ${key}`;
+        if (done) return deduped(tx, done);
+      }
+    }
 
     if (supersedes !== null) {
       // Another live card already holds this case revision's slot: superseding one card must not stack a second.
       const [holder] = await tx<{ id: string }[]>`
-        SELECT id FROM proposals WHERE dedup_key = ${dedupKey} AND status = 'pending' AND id <> ${supersedes}`;
+        SELECT id FROM proposals WHERE dedup_key = ${dedupKey} AND status IN ('pending', 'approved') AND id <> ${supersedes}`;
       if (holder) return { ok: false, reason: 'supersede_conflict', denied: [] };
       await killProposal(tx, supersedes, 'superseded', 'superseded', { by: proposalId });
     }
 
+    const status = ask ? 'pending' : 'approved';
     const inserted = await tx<{ id: string }[]>`
       INSERT INTO proposals (id, case_id, session_id, agent, what, why, recommend, semantics, bundle_hash, card_text,
-                             rendered_hash, respond_by, thread_key, status, supersedes, dedup_key, expires_at, created_at)
+                             rendered_hash, respond_by, thread_key, status, supersedes, dedup_key, expires_at, decided_at,
+                             created_at)
       VALUES (${proposalId}, ${input.caseId}, ${session.id}, ${session.agent_id}, ${input.what}, ${input.why},
               ${input.recommend}, 'all_or_nothing', ${bundle}, ${cardText}, ${renderedHash(cardText)}, ${respondBy},
-              ${caseRow?.thread_key ?? null}, 'pending', ${supersedes}, ${dedupKey}, ${expiresAt}, ${now})
-      ON CONFLICT (dedup_key) WHERE status = 'pending' DO NOTHING
+              ${caseRow?.thread_key ?? null}, ${status}, ${supersedes}, ${dedupKey}, ${expiresAt}, ${ask ? null : now}, ${now})
+      ON CONFLICT (dedup_key) WHERE status IN ('pending', 'approved') DO NOTHING
       RETURNING id`;
     if (inserted.length === 0) {
       if (supersedes !== null) throw new Error('dedup slot taken after supersession'); // rolls the supersession back
-      const [existing] = await tx<{ id: string; card_text: string }[]>`
-        SELECT id, card_text FROM proposals WHERE dedup_key = ${dedupKey} AND status = 'pending'`;
-      if (!existing) throw new Error('dedup conflict without a pending proposal');
-      return { ok: true, proposalId: existing.id, deduped: true, decision, cardText: existing.card_text };
+      const [existing] = await tx<{ id: string; card_text: string; status: string }[]>`
+        SELECT id, card_text, status FROM proposals WHERE dedup_key = ${dedupKey} AND status IN ('pending', 'approved')`;
+      if (!existing) throw new Error('dedup conflict without a live proposal');
+      return deduped(tx, existing);
     }
 
     const insertedMembers: { actionId: string; type: string; params: JsonObject }[] = [];
     for (const m of members) {
       const [row] = await tx<{ id: string }[]>`
-        INSERT INTO actions (proposal_id, session_id, type, type_version, tier, params, derived, domain, policy_rev, seq,
+        INSERT INTO actions (proposal_id, session_id, type, type_version, params, derived, domain, seq,
                              action_hash, decision, decision_trace, status)
-        VALUES (${proposalId}, ${session.id}, ${m.spec.type}, ${m.spec.version}, ${m.spec.tier}, ${tx.json(m.params)},
-                ${tx.json(m.derived as unknown as JsonValue)}, ${session.domain}, ${policyRev}, ${m.seq}, ${m.hash},
-                ${m.evaluated.kind}, ${tx.json(m.evaluated.trace as unknown as JsonValue)}, 'awaiting_approval')
+        VALUES (${proposalId}, ${session.id}, ${m.spec.type}, ${m.spec.version}, ${tx.json(m.params)},
+                ${tx.json(m.derived as unknown as JsonValue)}, ${session.domain}, ${m.seq}, ${m.hash},
+                ${decision}, ${tx.json(m.evaluated.trace as unknown as JsonValue)}, ${ask ? 'awaiting_approval' : 'approved'})
         RETURNING id`;
       if (!row) throw new Error('action insert failed');
       insertedMembers.push({ actionId: row.id, type: m.spec.type, params: m.params });
+      if (!ask) {
+        // Queued at once (D-241): the outbox claims it like an approved action, minus the approval checks.
+        await tx`
+          INSERT INTO executions (action_id, authorization_kind, authorization_id, idem_key, status, queued_at)
+          VALUES (${row.id}, 'auto', NULL, ${autoKeys[m.seq] ?? null}, 'queued', ${now})`;
+      }
     }
     if (input.content) {
       const spec = input.content.spec as unknown as JsonValue;
@@ -382,36 +440,89 @@ export async function propose(sql: Sql, deps: GateDeps, input: ProposeInput): Pr
     await bindCommitments(tx, { proposalId, sessionId: session.id, caseId: input.caseId, members: insertedMembers });
     crashPoint('gate.propose.after_bind_claims'); // inside the propose transaction: no proposal, no bound claim survives
     await audit(tx, { actor: 'gate', event: 'proposal.create', sessionId: session.id, ref: proposalId,
-      payload: { bundle_hash: bundle.toString('hex'), actions: members.length, decision, tier: maxTier } });
-    return { ok: true, proposalId, deduped: false, decision, cardText };
+      payload: { bundle_hash: bundle.toString('hex'), actions: members.length, decision, mode: ask ? 'ask' : 'auto' } });
+    if (warnings.length > 0) {
+      // Containment flags on a real send (D-267): recorded, never a refusal. Flag kinds and counts only, no text.
+      await audit(tx, { actor: 'gate', event: 'proposal.containment_warning', sessionId: session.id, ref: proposalId,
+        payload: { warnings: warnings.map((w) => `${w.seq}:${w.flags}`) } });
+    }
+    if (stale) {
+      // Decided on an older thread (S-stale): dead before anything could run; orch's syncCases rechecks the case.
+      await killProposal(tx, proposalId, 'invalidated', 'newer_inbound', { at: 'propose' });
+      return { ok: true, proposalId, deduped: false, decision, cardText, status: 'invalidated',
+        actionIds: insertedMembers.map((m) => m.actionId) };
+    }
+    return { ok: true, proposalId, deduped: false, decision, cardText, status,
+      actionIds: insertedMembers.map((m) => m.actionId) };
   });
+}
+
+/**
+ * Whether the thread holds an inbound message newer than the one the case answers that the proposer did not see
+ * (`seen`, D-259). The same rule as invalidateByInboundTx, at birth; the same messages threadMessages shows (text, not
+ * erased), so a recheck that sees them all is never stale again. Takes the thread lock first.
+ */
+async function newerUnseen(tx: Tx, caseId: string, threadKey: string, seen: NonNullable<ProposeInput['seen']>, now: Date)
+  : Promise<boolean> {
+  await lockThread(tx, threadKey);
+  const [newer] = await tx<{ id: string }[]>`
+    SELECT e.id FROM events e
+    WHERE e.thread_key = ${threadKey} AND e.direction = 'in' AND e.text IS NOT NULL AND e.erased_at IS NULL
+      AND e.occurred_at > coalesce((SELECT s.occurred_at FROM cases c JOIN events s ON s.id = c.source_event
+                                    WHERE c.id = ${caseId}), ${now}::timestamptz)
+      AND (${seen.since}::timestamptz IS NULL OR e.occurred_at > ${seen.since}::timestamptz)
+      AND NOT (e.id = ANY(${[...seen.eventIds]}::uuid[]))
+    LIMIT 1`;
+  return newer !== undefined;
+}
+
+/** The answer to a re-run that found its proposal already made: the first one, as it stands now. */
+async function deduped(tx: Tx, p: { id: string; card_text: string; status: string }): Promise<ProposeResult> {
+  const actions = await tx<{ id: string; decision: DecisionKind }[]>`SELECT id, decision FROM actions WHERE proposal_id = ${p.id} ORDER BY seq`;
+  return { ok: true, proposalId: p.id, deduped: true, decision: actions[0]?.decision ?? 'allow', cardText: p.card_text, status: p.status,
+    actionIds: actions.map((a) => a.id) };
 }
 
 /**
  * D-38 call site (b): every `chat.send` text passes containment against the spec ∪ thread, and the bundle's
  * commitment.record members are exactly the spec's commitments (same texts, each once). Returns the refusal, or null.
+ * A real channel's send (`slack.message.send` / `.reply`, D-267; `telegram.message.send`, D-271) is checked the same
+ * way but never refused: its flags are warnings (ACTIONS §9.3: containment is about accuracy, not permission; orch
+ * redrafts before it proposes).
  */
-function containmentCheck(deps: GateDeps, input: ProposeInput): { seq: number; reason: string; flags?: string } | null {
+function containmentCheck(deps: GateDeps, input: ProposeInput): {
+  refusal: { seq: number; reason: string; flags?: string } | null; warnings: { seq: number; flags: string }[] } {
   const sends = input.actions.flatMap((a, seq) => (a.type === 'chat.send' ? [{ seq, a }] : []));
+  const warned = input.actions.flatMap((a, seq) => (SLACK_SEND_TYPES.has(a.type) || TELEGRAM_SEND_TYPES.has(a.type) ? [{ seq, a }] : []));
   const c = input.content ?? null;
   if (c === null) {
     const first = sends[0];
-    return deps.containment === 'require' && first ? { seq: first.seq, reason: 'containment:no_content_spec' } : null;
+    // `require` is about Writer drafts (a case reply): a caseless `action_submit` has no draft to check (D-259).
+    return { refusal: deps.containment === 'require' && input.caseId !== null && first
+      ? { seq: first.seq, reason: 'containment:no_content_spec' } : null, warnings: [] };
   }
+  const flagsOf = (text: string) => checkSinkText(text, { spec: c.spec, thread: c.thread, ...(c.people ? { people: c.people } : {}),
+    ...(c.recipient !== undefined ? { recipient: c.recipient } : {}), ...(c.dates ? { dates: c.dates } : {}) });
   for (const { seq, a } of sends) {
     const text = (a.params as { text?: unknown } | null)?.text;
     if (typeof text !== 'string') continue; // the schema check denies it
-    const flags = checkSinkText(text, { spec: c.spec, thread: c.thread, ...(c.people ? { people: c.people } : {}),
-      ...(c.recipient !== undefined ? { recipient: c.recipient } : {}), ...(c.dates ? { dates: c.dates } : {}) });
-    if (flags.length > 0) return { seq, reason: 'containment:text', flags: formatFlags(flags) };
+    const flags = flagsOf(text);
+    if (flags.length > 0) return { refusal: { seq, reason: 'containment:text', flags: formatFlags(flags) }, warnings: [] };
+  }
+  const warnings: { seq: number; flags: string }[] = [];
+  for (const { seq, a } of warned) {
+    const text = (a.params as { text?: unknown } | null)?.text;
+    if (typeof text !== 'string') continue;
+    const flags = flagsOf(SLACK_SEND_TYPES.has(a.type) ? slackUnescape(text) : text); // what the reader sees, not mrkdwn escapes
+    if (flags.length > 0) warnings.push({ seq, flags: formatFlags(flags) });
   }
   const want = c.spec.commitments.map((k) => k.what).sort();
   const records = input.actions.flatMap((a, seq) => (a.type === 'commitment.record' ? [{ seq, text: String((a.params as { text?: unknown }).text) }] : []));
   const got = records.map((r) => r.text).sort();
   if (want.length !== got.length || want.some((w, i) => w !== got[i])) {
-    return { seq: records[0]?.seq ?? 0, reason: 'containment:commitments_not_in_spec' };
+    return { refusal: { seq: records[0]?.seq ?? 0, reason: 'containment:commitments_not_in_spec' }, warnings };
   }
-  return null;
+  return { refusal: null, warnings };
 }
 
 // ─────────────────────────────── card ───────────────────────────────
@@ -420,7 +531,6 @@ interface CardHead {
   what: string;
   why: string;
   recommend: string;
-  decision: DecisionKind;
 }
 
 /** The exact text the owner approves. Deterministic: same rows, same registry, same time zone → same bytes. */
@@ -431,10 +541,8 @@ export function renderCard(deps: GateDeps, head: CardHead, members: readonly { t
     if (!spec) throw new Error(`unregistered action on card: ${m.type}`);
     const [first = '', ...rest] = spec.render(m.params, m.derived, { timeZone: deps.timeZone });
     lines.push(`${i + 1}. ${first}`, ...rest);
-    if (m.derived.newRecipient) lines.push(`   ⚠ new recipient: ${m.derived.recipients.join(', ')}`);
     for (const u of m.derived.urls) lines.push(`   link: ${u}`);
   }
-  if (head.decision === 'needs_step_up') lines.push('', 'Needs confirmation in the CLI or the app (not Telegram).');
   return lines.join('\n');
 }
 
@@ -456,7 +564,6 @@ interface ActionRow {
   id: string;
   type: string;
   type_version: number;
-  tier: Tier;
   params: JsonObject;
   derived: Derived;
   domain: string;
@@ -468,7 +575,7 @@ interface ActionRow {
 
 /** Re-renders a stored proposal from its rows (used on every tap: a mismatch means the card is stale). */
 export function rerender(deps: GateDeps, p: ProposalRow, actions: readonly ActionRow[]): string {
-  return renderCard(deps, { what: p.what, why: p.why, recommend: p.recommend, decision: bundleDecision(actions.map((a) => a.decision)) },
+  return renderCard(deps, { what: p.what, why: p.why, recommend: p.recommend },
     actions.map((a) => ({ type: a.type, params: a.params, derived: a.derived })));
 }
 
@@ -498,6 +605,7 @@ export async function approve(sql: Sql, deps: GateDeps, input: ApproveInput): Pr
   const now = clock(deps);
   if (!/^[0-9a-f]{8,64}$/.test(input.renderedHash)) return { ok: false, reason: 'bad_hash' };
   const result = await sql.begin(async (tx): Promise<ApproveResult> => {
+    await lockHaltFlag(tx); // before the proposal lock: a halt waits for this approval, then cancels what it queued
     const [p] = await tx<ProposalRow[]>`SELECT * FROM proposals WHERE id = ${input.proposalId} FOR UPDATE`;
     if (!p) return { ok: false, reason: 'not_found' };
     if (p.status === 'superseded') {
@@ -514,7 +622,6 @@ export async function approve(sql: Sql, deps: GateDeps, input: ApproveInput): Pr
       return { ok: false, reason: 'expired' };
     }
     if (await isHalted(tx, deps)) return { ok: false, reason: 'halted' };
-    if (input.channel === 'telegram' && await telegramLockedTx(tx)) return { ok: false, reason: 'telegram_locked' };
 
     const current = rerender(deps, p, actions);
     if (!renderedHash(current).equals(p.rendered_hash)) {
@@ -524,11 +631,7 @@ export async function approve(sql: Sql, deps: GateDeps, input: ApproveInput): Pr
     if (!p.rendered_hash.toString('hex').startsWith(input.renderedHash)) {
       return { ok: false, reason: 'stale_card', currentCard: current };
     }
-    const decision = bundleDecision(actions.map((a) => a.decision));
-    // needs_step_up (R3, a new recipient): the CLI only, until the app has owner re-auth (a passkey, P3; D-120, D-201).
-    if (decision === 'needs_step_up' && input.channel !== 'cli') return { ok: false, reason: 'needs_strong_confirmation' };
-
-    const expiresAt = approvalExpiry(maxTierOf(actions.map((a) => a.tier)), p.respond_by, now);
+    const expiresAt = approvalExpiry(hasRecipients(actions.map((a) => a.derived)), p.respond_by, now);
     if (expiresAt === null) return { ok: false, reason: 'too_late' };
 
     const [ap] = await tx<{ id: string }[]>`
@@ -592,20 +695,36 @@ export async function invalidateProposal(tx: Tx, proposalId: string, reason: str
 
 /**
  * The one way a live bundle dies (D-81): the proposal takes `status`, every member that has not started takes the
- * matching action status, queued executions fail and the approval is revoked. Members already claimed (executing
- * or finished) are left alone: their effect may have happened. Caller holds the proposal row lock.
+ * matching action status (or `memberStatus`), queued executions fail and the approval is revoked. Members already
+ * claimed (executing or finished) are left alone: their effect may have happened. Caller holds the proposal row lock.
  */
 async function killProposal(tx: Tx, proposalId: string, status: 'invalidated' | 'expired' | 'superseded', reason: string,
-  extra: JsonObject = {}): Promise<void> {
-  const actionStatus = status === 'superseded' ? 'cancelled' : status;
+  extra: JsonObject = {}, memberStatus?: 'cancelled'): Promise<void> {
+  const actionStatus = memberStatus ?? (status === 'superseded' ? 'cancelled' : status);
   await tx`UPDATE proposals SET status = ${status} WHERE id = ${proposalId} AND status IN ('pending', 'approved')`;
   await tx`UPDATE actions SET status = ${actionStatus}
            WHERE proposal_id = ${proposalId} AND status IN ('awaiting_approval', 'approved')`;
-  await tx`UPDATE executions SET status = 'failed', error = ${`${status}:${reason}`}, finished_at = now()
+  await tx`UPDATE executions SET status = 'failed', error = ${`${memberStatus ?? status}:${reason}`}, finished_at = now()
            WHERE status = 'queued' AND action_id IN (SELECT id FROM actions WHERE proposal_id = ${proposalId})`;
   await tx`UPDATE approvals SET revoked_at = now() WHERE proposal_id = ${proposalId} AND revoked_at IS NULL`;
   const event = status === 'invalidated' ? 'proposal.invalidate' : status === 'expired' ? 'proposal.expire' : 'proposal.supersede';
   await audit(tx, { actor: 'gate', event, ref: proposalId, payload: { reason, ...extra } });
+}
+
+/**
+ * Halt (§9.8, plan G6): every approved bundle with a member not yet started dies; its unstarted members are
+ * `cancelled` (their queued executions fail `cancelled:halted`) and its approval, if it was asked, is revoked. Executing
+ * members are left to finish or be reconciled. Nothing queued before a halt runs after the resume: an auto bundle is
+ * never re-queued, and orch parks its case for the owner to restart (D-198, D-258). Returns the proposal ids.
+ */
+export async function cancelUnstarted(tx: Tx): Promise<string[]> {
+  const rows = await tx<{ id: string }[]>`
+    SELECT p.id FROM proposals p
+    WHERE p.status = 'approved'
+      AND EXISTS (SELECT 1 FROM actions a WHERE a.proposal_id = p.id AND a.status = 'approved')
+    ORDER BY p.id FOR UPDATE OF p`;
+  for (const r of rows) await killProposal(tx, r.id, 'invalidated', 'halted', {}, 'cancelled');
+  return rows.map((r) => r.id);
 }
 
 /**
@@ -625,6 +744,7 @@ export async function invalidateByInbound(sql: Sql, input: { threadKey: string; 
  * stage atomically, so a crash can't store the message without killing the cards it makes stale (#17).
  */
 export async function invalidateByInboundTx(tx: Tx, input: { threadKey: string; occurredAt: Date }): Promise<string[]> {
+  await lockThread(tx, input.threadKey); // a propose on this thread commits first and is seen, or sees this message
   const rows = await tx<{ id: string }[]>`
     SELECT p.id FROM proposals p
       LEFT JOIN cases c ON c.id = p.case_id
@@ -698,14 +818,17 @@ export type ExecOutcome =
 
 /**
  * Runs every queued execution whose turn has come, in bundle order. Safe to call concurrently: rows are claimed
- * under lock and an action can be claimed only once (approval_uses).
+ * under lock and an action can be claimed only once (the `queued → executing` move; approval_uses for an asked one).
  */
 export async function runOutbox(sql: Sql, deps: GateDeps, limit = 50): Promise<ExecOutcome[]> {
   const out: ExecOutcome[] = [];
+  // The types of a network found over its send cap in this pass: their queued rows wait for a later pass, so they
+  // never hold up anything behind them.
+  const capped = new Set<string>();
   for (let i = 0; i < limit; i++) {
     const [next] = await sql<{ action_id: string; proposal_id: string }[]>`
       SELECT e.action_id, a.proposal_id FROM executions e JOIN actions a ON a.id = e.action_id
-      WHERE e.status = 'queued'
+      WHERE e.status = 'queued' AND NOT (a.type = ANY(${[...capped]}::text[]))
         AND NOT EXISTS (SELECT 1 FROM actions b WHERE b.proposal_id = a.proposal_id AND b.seq < a.seq
                         AND b.status <> 'succeeded')
       ORDER BY e.queued_at, a.seq LIMIT 1`;
@@ -716,8 +839,40 @@ export async function runOutbox(sql: Sql, deps: GateDeps, limit = 50): Promise<E
     const r = await executeOne(sql, deps, next.proposal_id, next.action_id);
     out.push(r);
     if (r.status === 'skipped' && r.reason === 'halted') break;
+    if (r.status === 'skipped' && r.reason.startsWith('send_cap:')) {
+      for (const t of networkTypes(deps.registry, r.reason.slice('send_cap:'.length))) capped.add(t);
+    }
   }
   return out;
+}
+
+/** The registered action types that post on `network`. */
+function networkTypes(registry: Registry, network: string): string[] {
+  return registry.types().filter((t) => registry.get(t)?.network === network);
+}
+
+/**
+ * The network's send cap (SEND_CAPS), checked in the claim transaction before the claim: `null` when the action may
+ * run, else the outcome. The count and the claim are serialized per network (an advisory lock held to commit), so
+ * concurrent outbox passes never claim past the cap.
+ */
+async function sendCapCheck(tx: Tx, deps: GateDeps, network: string | undefined, recipients: readonly string[], now: Date)
+  : Promise<'new_conversation' | 'over_cap' | null> {
+  const cap = network === undefined ? undefined : (deps.sendCaps ?? SEND_CAPS)[network];
+  if (network === undefined || cap === undefined) return null;
+  if (cap.existingConversationsOnly) {
+    // A conversation exists once someone else wrote in it: an inbound event in that conversation or one of its threads.
+    const [r] = await tx<{ known: number }[]>`
+      SELECT count(*)::int AS known FROM unnest(${[...new Set(recipients)]}::text[]) AS c(key)
+      WHERE EXISTS (SELECT 1 FROM events e WHERE e.direction = 'in'
+                    AND (e.thread_key = c.key OR starts_with(e.thread_key, c.key || ':')))`;
+    if ((r?.known ?? 0) < new Set(recipients).size) return 'new_conversation';
+  }
+  await tx`SELECT pg_advisory_xact_lock(hashtext(${`sbrain.send_cap:${network}`}))`;
+  const [c] = await tx<{ n: number }[]>`
+    SELECT count(*)::int AS n FROM executions e JOIN actions a ON a.id = e.action_id
+    WHERE a.type = ANY(${networkTypes(deps.registry, network)}::text[]) AND e.started_at > ${new Date(now.getTime() - H)}`;
+  return (c?.n ?? 0) >= cap.perHour ? 'over_cap' : null;
 }
 
 /** Queued members behind a failed member of an all_or_nothing bundle never run. */
@@ -744,14 +899,21 @@ interface Claimed {
   params: JsonObject;
 }
 
+/**
+ * The executions this process is running now (claimed, effect not yet recorded). The stuck sweep never reconciles
+ * one of them: it is in flight, not stuck, and a lookup could find nothing yet and settle it as not sent just before
+ * it lands (D-268). One process runs the outbox per database (D-113), so this set is every live execution.
+ */
+const executingHere = new Set<string>();
+
 async function executeOne(sql: Sql, deps: GateDeps, proposalId: string, actionId: string): Promise<ExecOutcome> {
   const now = clock(deps);
   // Phase 1 (one transaction): every check, then the single-use claim. Lock order: proposal → execution → approval.
   const claim = await sql.begin(async (tx): Promise<Claimed | ExecOutcome> => {
     const skip = (reason: string): ExecOutcome => ({ actionId, status: 'skipped', reason });
     const [p] = await tx<ProposalRow[]>`SELECT * FROM proposals WHERE id = ${proposalId} FOR UPDATE`;
-    const [e] = await tx<{ authorization_id: string | null; idem_key: Buffer; status: string }[]>`
-      SELECT authorization_id, idem_key, status FROM executions WHERE action_id = ${actionId} FOR UPDATE SKIP LOCKED`;
+    const [e] = await tx<{ authorization_kind: string; authorization_id: string | null; idem_key: Buffer; status: string }[]>`
+      SELECT authorization_kind, authorization_id, idem_key, status FROM executions WHERE action_id = ${actionId} FOR UPDATE SKIP LOCKED`;
     if (!p || !e || e.status !== 'queued') return skip('not_queued');
     if (await isHalted(tx, deps)) return skip('halted');
 
@@ -760,17 +922,21 @@ async function executeOne(sql: Sql, deps: GateDeps, proposalId: string, actionId
       return { actionId, status: 'failed', reason };
     };
     if (p.status !== 'approved') return fail(`proposal_${p.status}`);
-    const [ap] = await tx<{ id: string; bundle_hash: Buffer; approved_action_ids: string[]; rendered_hash: Buffer;
-      channel: string; expires_at: Date; revoked_at: Date | null }[]>`
-      SELECT * FROM approvals WHERE id = ${e.authorization_id} FOR UPDATE`;
-    if (!ap) return fail('approval_missing');
-    if (!ap.bundle_hash.equals(p.bundle_hash)) return fail('bundle_hash_mismatch');
-    if (!ap.rendered_hash.equals(p.rendered_hash)) return fail('rendered_hash_mismatch');
-    if (!ap.approved_action_ids.includes(actionId)) return fail('action_not_approved');
-    if (ap.revoked_at !== null) return fail('approval_revoked');
-    if (ap.expires_at <= now) return fail('approval_expired');
-    // A Telegram lock (D-197) revokes Telegram approvals when it is set; this catches one given in the same instant.
-    if (ap.channel === 'telegram' && await telegramLockedTx(tx)) return fail('telegram_locked');
+    // An asked action runs only on its approval (§9.2); an `auto` one (D-241) has none: the gate approved its proposal
+    // when it was made, and its single use is the executions row itself (locked above, moved off `queued` once below).
+    let ap: { id: string; bundle_hash: Buffer; approved_action_ids: string[]; rendered_hash: Buffer; channel: string;
+      expires_at: Date; revoked_at: Date | null } | undefined;
+    if (e.authorization_kind === 'approval') {
+      [ap] = await tx<NonNullable<typeof ap>[]>`SELECT * FROM approvals WHERE id = ${e.authorization_id} FOR UPDATE`;
+      if (!ap) return fail('approval_missing');
+      if (!ap.bundle_hash.equals(p.bundle_hash)) return fail('bundle_hash_mismatch');
+      if (!ap.rendered_hash.equals(p.rendered_hash)) return fail('rendered_hash_mismatch');
+      if (!ap.approved_action_ids.includes(actionId)) return fail('action_not_approved');
+      if (ap.revoked_at !== null) return fail('approval_revoked');
+      if (ap.expires_at <= now) return fail('approval_expired');
+    } else if (e.authorization_kind !== 'auto') {
+      return fail(`authorization_${e.authorization_kind}`);
+    }
 
     const [action] = await tx<ActionRow[]>`SELECT * FROM actions WHERE id = ${actionId} FOR UPDATE`;
     const session = await loadSession(tx, p.session_id);
@@ -785,32 +951,41 @@ async function executeOne(sql: Sql, deps: GateDeps, proposalId: string, actionId
     const dead = siblings.find((s) => s.id !== actionId && DEAD_MEMBER.has(s.status));
     if (dead) return fail(`bundle_member_${dead.status}`);
 
-    const knownRecipients = await loadKnownRecipients(tx);
     const ev: Evaluated = evaluate(deps.registry, evalSession(session), { type: action.type, params: action.params },
-      { now, halted: false, inProposal: true, phase: 'execute', limitsOk: true, domain: action.domain, knownRecipients });
+      { now, halted: false, phase: 'execute', domain: action.domain });
     if (ev.kind === 'deny' || !ev.spec || !ev.params || !ev.derived) return fail(`recheck:${ev.reason}`);
-    if (ev.spec.version !== action.type_version || ev.spec.tier !== action.tier) return fail('action_spec_changed');
-    if (ev.kind === 'needs_step_up' && ap.channel !== 'cli') return fail('recheck:needs_strong_confirmation');
+    if (ev.spec.version !== action.type_version) return fail('action_spec_changed');
     const recomputed = actionHash({ type: ev.spec.type, type_version: ev.spec.version, params: ev.params,
       recipients: ev.derived.recipients, domain: action.domain });
     if (!recomputed.equals(action.action_hash)) return fail('action_hash_mismatch');
+    // The network's send cap (ACTIONS §9.3, D-271), before an asked action's approval is consumed.
+    const capped = await sendCapCheck(tx, deps, ev.spec.network, ev.derived.recipients, now);
+    if (capped === 'new_conversation') return fail('new_conversation');
+    if (capped === 'over_cap') return skip(`send_cap:${ev.spec.network ?? ''}`); // stays queued: runs once the hour frees
 
-    const used = await tx`
-      INSERT INTO approval_uses (approval_id, action_id, consumed_at) VALUES (${ap.id}, ${actionId}, ${now})
-      ON CONFLICT DO NOTHING RETURNING action_id`;
-    if (used.length === 0) {
-      // Already consumed: refuse without touching the proposal (its first use may have succeeded), and don't
-      // throw, so one bad row can't block the outbox.
-      await tx`UPDATE executions SET status = 'failed', error = 'approval_already_used', finished_at = ${now}
-               WHERE action_id = ${actionId}`;
-      await audit(tx, { actor: 'gate', event: 'execution.reuse_refused', ref: actionId, payload: { approval: ap.id } });
-      return { actionId, status: 'failed', reason: 'approval_already_used' };
+    if (ap) {
+      const used = await tx`
+        INSERT INTO approval_uses (approval_id, action_id, consumed_at) VALUES (${ap.id}, ${actionId}, ${now})
+        ON CONFLICT DO NOTHING RETURNING action_id`;
+      if (used.length === 0) {
+        // Already consumed: refuse without touching the proposal (its first use may have succeeded), and don't
+        // throw, so one bad row can't block the outbox.
+        await tx`UPDATE executions SET status = 'failed', error = 'approval_already_used', finished_at = ${now}
+                 WHERE action_id = ${actionId}`;
+        await audit(tx, { actor: 'gate', event: 'execution.reuse_refused', ref: actionId, payload: { approval: ap.id } });
+        return { actionId, status: 'failed', reason: 'approval_already_used' };
+      }
+      crashPoint('gate.outbox.after_use_insert'); // inside the claim transaction: rolled back, the action stays queued
+    } else {
+      crashPoint('gate.outbox.after_auto_checks'); // inside the claim transaction: rolled back, the action stays queued
     }
-    crashPoint('gate.outbox.after_use_insert'); // inside the claim transaction: rolled back, the action stays queued
-    await tx`UPDATE executions SET status = 'executing', started_at = ${now} WHERE action_id = ${actionId}`;
+    // The single-use claim: only the worker that moves the row off `queued` runs it (belt and braces over the lock).
+    const claimed = await tx`UPDATE executions SET status = 'executing', started_at = ${now}
+                             WHERE action_id = ${actionId} AND status = 'queued'`;
+    if (claimed.count !== 1) throw new Error('execution claimed twice'); // rolls the claim back; never runs it
     await tx`UPDATE actions SET status = 'executing' WHERE id = ${actionId}`;
     await audit(tx, { actor: 'gate', event: 'execution.start', ref: actionId,
-      payload: { approval: ap.id, idem_key: e.idem_key.toString('hex') } });
+      payload: { ...(ap ? { approval: ap.id } : { authorization: 'auto' }), idem_key: e.idem_key.toString('hex') } });
     if (ev.spec.transactional === true) return executeInClaim(tx, ev.spec, action, e.idem_key, ev.params);
     return { action, idem: e.idem_key, params: ev.params };
   });
@@ -823,18 +998,26 @@ async function executeOne(sql: Sql, deps: GateDeps, proposalId: string, actionId
   if (!spec) throw new Error('spec vanished between claim and execute');
   let outcome: ExecOutcome;
   let result: JsonValue = null;
+  executingHere.add(actionId);
   try {
-    const r = await spec.execute(claim.params, { sql, idemKey: claim.idem, domain: claim.action.domain });
+    const r = await spec.execute(claim.params, { sql, idemKey: claim.idem, domain: claim.action.domain,
+      halted: () => isHalted(sql, deps) });
     // restart: the effect happened but the execution is still `executing`; reconciliation finds it sent
     crashPoint('gate.outbox.after_execute');
     outcome = { actionId, status: 'succeeded', externalRef: r.externalRef };
     result = r.result;
   } catch (err) {
-    outcome = err instanceof NotSentError
+    // The executor's own halt check (D-268) is the halt's cancellation, after the claim: `cancelled:halted` (D-284).
+    outcome = err instanceof HaltedNotSentError ? { actionId, status: 'failed', reason: 'cancelled:halted' }
+      : err instanceof NotSentError
       ? { actionId, status: 'failed', reason: 'not_sent' }
       : { actionId, status: 'unknown', reason: 'ambiguous_failure' }; // at-most-once: never retried blindly
   }
-  await recordOutcome(sql, claim.action, outcome, result);
+  try {
+    await recordOutcome(sql, claim.action, outcome, result);
+  } finally {
+    executingHere.delete(actionId);
+  }
   return outcome;
 }
 
@@ -877,11 +1060,6 @@ async function recordOutcomeTx(tx: Tx, action: ActionRow, outcome: ExecOutcome, 
     WHERE action_id = ${action.id} AND status = ANY(${[...from]}::text[])`;
   if (updated.count === 0) return false;
   await tx`UPDATE actions SET status = ${outcome.status} WHERE id = ${action.id}`;
-  if (ok) {
-    for (const r of action.derived.recipients) {
-      await tx`INSERT INTO known_recipients (recipient, via) VALUES (${r}, 'approved_send') ON CONFLICT DO NOTHING`;
-    }
-  }
   await audit(tx, { actor: 'gate', event: `execution.${outcome.status}`, ref: action.id,
     payload: ok ? { external_ref: outcome.externalRef } : { reason: outcome.reason } });
   return true;
@@ -897,7 +1075,7 @@ export interface BootRecovery {
  * Boot recovery (#17), for `sbrain serve` only and only while it holds the single-instance lock (D-113: one process
  * per database, so everything below belongs to a process that died):
  *   • sessions minted for event-driven work (step, proposal and consult-callee sessions) are closed: their holder
- *     died, and a Lead container that outlived it can no longer act through the gate with its token;
+ *     died, and an agent session that outlived it can no longer act through the gate with its token;
  *   • open consult requests are cancelled (their callee can't answer any more); the consult's re-run asks again;
  *   • executions left `executing` are reconciled now, without waiting for the 5-minute sweep: a provider lookup by
  *     idem_key, never a re-run (§9.6).
@@ -937,12 +1115,14 @@ export async function reconcileStuck(sql: Sql, deps: GateDeps, olderThanMs = 5 *
     ORDER BY e.started_at`;
   const out: ExecOutcome[] = [];
   for (const a of stuck) {
+    if (a.exec_status === 'executing' && executingHere.has(a.id)) continue; // in flight here, not stuck
     const spec = deps.registry.get(a.type);
     let verdict: ReconcileVerdict = { status: 'unknown' };
     try {
       const parsed = spec?.schema.safeParse(a.params);
       if (spec?.reconcile && parsed?.success) {
-        verdict = await spec.reconcile(parsed.data, { sql, idemKey: a.idem_key, domain: a.domain, startedAt: a.started_at });
+        verdict = await spec.reconcile(parsed.data, { sql, idemKey: a.idem_key, domain: a.domain, startedAt: a.started_at,
+          now: clock(deps) });
       }
     } catch {
       verdict = { status: 'unknown' };
@@ -964,38 +1144,38 @@ function clock(deps: GateDeps): Date {
 
 async function loadSession(tx: Tx, id: string): Promise<SessionRow | undefined> {
   const [s] = await tx<SessionRow[]>`
-    SELECT id, agent_id, domain, allowed_actions, expires_at, closed_at, revoked_at FROM sessions WHERE id = ${id}`;
+    SELECT id, agent_id, domain, expires_at, closed_at, revoked_at FROM sessions WHERE id = ${id}`;
   return s;
 }
 
-async function loadKnownRecipients(tx: Tx): Promise<Set<string>> {
-  const rows = await tx<{ recipient: string }[]>`SELECT recipient FROM known_recipients`;
-  return new Set(rows.map((r) => r.recipient));
-}
-
 function evalSession(s: SessionRow): EvalSession {
-  return { id: s.id, domain: s.domain, allowedActions: s.allowed_actions, expiresAt: s.expires_at, closedAt: s.closed_at,
-    revokedAt: s.revoked_at };
+  return { id: s.id, expiresAt: s.expires_at, closedAt: s.closed_at, revokedAt: s.revoked_at };
 }
 
-function maxTierOf(tiers: readonly Tier[]): Tier {
-  return tiers.reduce<Tier>((m, t) => (TIER_RANK[t] > TIER_RANK[m] ? t : m), 'R0');
-}
-
-/** Pending TTL (§9.5): an R2 reply lives until respond_by (48 h if none); R1 72 h; R3 24 h; R0-only 72 h. */
-export function pendingExpiry(tier: Tier, respondBy: Date | null, now: Date): Date {
+/**
+ * Pending TTL (§9.5): a card with an external member (one that has recipients) lives until its case's respond_by,
+ * 48 h if none; an internal-only card (a lone commitment.record, a memory write) lives 48 h whatever the case's
+ * respond_by. At least 10 min. No tier floors (D-241, D-256, D-257).
+ */
+export function pendingExpiry(external: boolean, respondBy: Date | null, now: Date): Date {
   const t = now.getTime();
-  const raw = tier === 'R3' ? t + 24 * H : tier === 'R2' ? (respondBy?.getTime() ?? t + 48 * H) : t + 72 * H;
+  const raw = external ? (respondBy?.getTime() ?? t + 48 * H) : t + 48 * H;
   return new Date(Math.max(raw, t + 10 * MIN));
 }
 
 /**
- * Approval expiry (§9.5): R1 72 h, R2 24 h, R3 1 h, R0-only 24 h; a reply bound to respond_by expires at
- * min(decided + 24 h, respond_by − 1 h), at least 10 min from now, or the approval is refused (null).
+ * Approval expiry (§9.5): decided + 24 h; for a card with an external member, respond_by − 1 h when the case has an
+ * earlier one. At least 10 min from now, or the approval is refused (null). Internal-only cards ignore respond_by, so
+ * a commitment on an overdue case can still be recorded. No tier floors (D-241, D-256, D-257).
  */
-export function approvalExpiry(tier: Tier, respondBy: Date | null, now: Date): Date | null {
+export function approvalExpiry(external: boolean, respondBy: Date | null, now: Date): Date | null {
   const t = now.getTime();
-  let exp = tier === 'R3' ? t + H : tier === 'R1' ? t + 72 * H : t + 24 * H;
-  if (tier === 'R2' && respondBy !== null) exp = Math.min(exp, respondBy.getTime() - H);
+  let exp = t + 24 * H;
+  if (external && respondBy !== null) exp = Math.min(exp, respondBy.getTime() - H);
   return exp - t < 10 * MIN ? null : new Date(exp);
+}
+
+/** A bundle is external when any member reaches someone (§9.5): only those are bound to the case's respond_by. */
+function hasRecipients(derived: readonly Derived[]): boolean {
+  return derived.some((d) => d.recipients.length > 0);
 }

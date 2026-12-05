@@ -83,8 +83,8 @@ adding one needs no decision-log line.
 | Schemas | `zod` 4 | Exported as JSON Schema for MCP tools |
 | Engines | Claude Code CLI (pinned), Codex CLI `app-server` (pinned), Gemini API through `ai` + `@ai-sdk/google` | §12 |
 | MCP | `@modelcontextprotocol/sdk`, Streamable HTTP | sbrain's tools for every agent (§5.1) |
-| Telegram | `grammy` (bot, cockpit) and `mtcute` (owner account, read and send) | GramJS was archived in July 2026 [R:stack-pivot] |
-| Slack | `@slack/web-api`, Socket Mode | User token with `chat:write` |
+| Telegram | the cockpit bot on our own `fetch` client for the Bot API (`cockpit/telegram.ts`, no dependency, as built since M0) and `mtcute` (owner account, read and send, D-269) | GramJS was archived in July 2026 [R:stack-pivot]; v2's first draft named `grammy` for the bot, corrected in step 2 (plan H4, D-283) |
+| Slack | plain `fetch` against the Web API (no SDK, D-126, D-267), Socket Mode | User token with `chat:write`, `reactions:write`, `reactions:read` |
 | Email | `googleapis` (Gmail API), `imapflow` + `nodemailer`, JMAP over HTTP | §9.3 |
 | Web | Claude Code WebFetch/WebSearch, Playwright MCP, Browser Use Cloud, the Mac's Chrome over CDP | §9.4 |
 | Credentials | Bitwarden CLI (`bw`), later Agent Access (`aac`) | §9.4 |
@@ -205,7 +205,18 @@ The v1.1 "loop" runtime (our own tool loop) is dropped: the CoS becomes an agent
 
 **One tool contract.** sbrain's MCP server exposes the same tools to every engine: `memory_search`, `memory_get`,
 `memory_write`, `case_get`, `case_update`, `action_submit` (outbox), `consult_request`, `consult_reply`,
-`mission_start`, `schedule_wakeup`, `notify_owner`, `skill_*`. Tool names are snake_case (D-73).
+`mission_start`, `schedule_wakeup`, `notify_owner`, `skill_*`. Tool names are snake_case (D-73). *As built (step 2,
+D-256, D-258, D-277):* `consult_reply`, `memory_search`, `memory_get`, `memory_propose` (in place of `memory_write`),
+`action_submit`, `consult_request`, `mission_start`, `notify_owner`, `case_get` and `case_update`, listed to every
+session; every agent session (consult, owner turn, attach) gets all of them plus the full Claude Code tool set
+(D-273). `schedule_wakeup` and `skill_*` come with later steps. The effecting tools (`action_submit`, `mission_start`,
+`notify_owner`) run at most once per activation and call: their idempotency key is derived by the gate from the agent,
+the activation (the run's trigger, else the consult, else the session), the tool and the call (the agent's `idem`,
+else its arguments), so a re-run of a crashed activation finds its first effect (D-277). A consult callee's activation
+is the caller's activation, the callee and the question, so a re-ask after boot recovery cancelled the first consult
+reaches the first callee's effects (D-278). Every owner turn, web or `sbrain chat`, is a run on the owner's message;
+an `attach` session is one activation for its whole length (D-278). The gate validates each
+call and checks halt; orch's hooks write orch's tables (missions, jobs, notifications, cases).
 
 ### 5.2 Agent sessions
 
@@ -235,6 +246,25 @@ const options = {
 The v1.1 read-only checkout, tool allowlists, planted-config hygiene, contract test and DNS sinkhole are deleted
 (D-242).
 
+*As built (step 2, D-273):* Lead consults, owner turns (`chat`, cockpit conversations) and `attach` run the CLI
+(`SBRAIN_CLAUDE_BIN`) on the host as the `sbrain` user (dev: the owner's user) with `--permission-mode
+bypassPermissions`, `--setting-sources user,project,local` and `--mcp-config` (the MCP bearer comes from the
+`SBRAIN_SESSION_TOKEN` env reference, never argv). The agent container (`agent-image/`) is gone; the proxy and the MCP
+endpoint bind `127.0.0.1`. Metering is unchanged: `ANTHROPIC_BASE_URL` points at the proxy with the
+`x-sbrain-session` header, and every inherited `ANTHROPIC_*` key or token is stripped from the session's env (D-243).
+Each project Lead has one persistent worktree, `<data>/worktrees/lead/<project>` on branch `lead/<project>`, of a bare
+base clone that fetches `origin` into `refs/remotes/origin/*`; each run fetches and fast-forwards the branch when it
+can, never resets it, and boot never deletes it (a directory that is positively not a worktree of the base is moved
+aside, never removed; `sim seed` never rebuilds a synthetic base, so its Leads' branches survive `dev up`). One
+session at a time works in a Lead's worktree, across processes (a `<worktree>.lease` file): a run that finds it busy
+for 5 s (`attach`: 30 s) works in a side worktree on its own branch `lead/<project>.run-<id>` off the Lead's, removed
+after the run unless it holds uncommitted work, its branch kept if it has commits (D-274). Missions get a worktree per
+run (`missionWorkspace`, branch `mission/<id>`), kept after the run for the owning agent's review, or a scratch
+directory `<data>/missions/<id>` without a local base (D-281). Lead worktrees, mission workspaces and base clones are in
+the backup. Halt kills each session's whole process
+tree, sudo children included, and a headless session's leftovers die when its root exits (`core/proctree.ts`;
+ACTIONS.md §9.8; D-274).
+
 ### 5.3 Context assembly — D-10
 
 The pack is layered, stable layers first for prompt caching:
@@ -263,6 +293,14 @@ Removed (D-239). The section number is kept for references.
   above 60% at the start of an activation the session is rotated (a fresh session seeded with the rolling summary,
   the last turns and L0/L1).
 - A thread closes after 45 minutes idle or on `/done`, and produces a recap (§5.7).
+- *As built (step 2, D-277):* a cockpit conversation with the CoS, Lead Pro or Lead Perso stores Claude Code's session
+  id in `threads.engine_session_id`; each turn resumes it (`--resume`) and sends only the new message, and a failed
+  resume falls back to a fresh session seeded with the conversation so far, but only a resume that failed before any
+  tool call, outside a timeout, an abort or a halt (D-278). The id is a host-local cache: it is
+  neither exported nor imported. Each owner turn, in the cockpit or in `sbrain chat`, is a run on the owner's message
+  (`runs`, trigger `message`) with its own gate session, so its effecting tools key on that message and its consult
+  bounds are the turn's (D-278). Project Leads keep a fresh, seeded activation per turn (D-273). The 60%
+  rotation is not built yet [UNVERIFIED: live resume behaviour of the Claude Code CLI].
 
 ### 5.6 How the owner talks to any agent
 
@@ -276,6 +314,16 @@ Removed (D-239). The section number is kept for references.
 
 The CoS is the default voice *to* the owner (alerts, brief, decisions). The owner mostly talks *to* the Leads, and to
 the CoS for cross-cutting asks ("what's on this week", "free Thursday afternoon").
+
+*As built (step 2, D-279):* the forum is `SBRAIN_TELEGRAM_FORUM_CHAT_ID`; `sbrain topics setup` creates the topics CoS,
+Pro, Perso, one per active Project Lead and System (table `telegram_topics`) and mutes the forum and the bot's chat for
+triage. An owner message in a topic is a `lead.turn` of that agent's open `telegram` thread (General, System and the
+private chat: the CoS), answered in the same topic as a reply to the message by its own `telegram.reply` job, retried
+until Telegram takes it (D-280); one turn at a time per agent; the thread closes after 45 min idle (on the injected
+clock) or `/done` (refused while the agent is still answering). Commands, `/halt` first, are parsed before any topic lookup. Notifications go to a
+topic (an agent's own for `notify_owner`, System for alerts, the CoS's otherwise). Without a usable forum the private
+chat does everything. A running mission gets its own topic on its first line, and the owner writing there talks to the
+agent that owns it (D-281). Typed "yes" comes later [UNVERIFIED: built against a Bot API mock].
 
 ### 5.7 Interaction modes, decision capture and learning — D-13
 
@@ -302,15 +350,17 @@ connector ─▶ raw_inbound ─▶ normalize ─▶ events ─▶ route-rules �
 
 - Every stage is a job; each writes its result under `UNIQUE (event_id, stage)`, so a re-run is a no-op (D-72, D-142).
 - **Every real source is triaged.** The v1.1 `pipelineDomains = ['synthetic']` default is removed (D-239); `domain`
-  survives only as `synthetic` versus real, for tests.
+  survives as `synthetic`, `work` or `personal`, and gives a source its default scope (§7.5). As built (D-260): no
+  domain gate in the route stage, no `directions` check in the Slack or Telegram ingest, no unverified-sender floor
+  in triage. Events older than 72 h when Q-read would run (history backfills) are still not triaged (D-143).
 - Push is a latency optimization; every source has a cursor-based reconciliation sweep [R:comms].
 
 ### 7.2 Sources
 
 | Source | Read | Write (as the owner) | Status |
 |---|---|---|---|
-| Telegram (owner account, MTProto) | all chats | send, reply, mark read | read built (M1); send and the mtcute migration: step 2 (§16) |
-| Slack (user token) | all conversations | `chat.postMessage` as the owner | read built (M1); send: step 2 |
+| Telegram (owner account, MTProto) | all chats | send, reply, mark read | read built (M1), on mtcute since step 2 (D-269: GramJS session converted, payload unchanged) [UNVERIFIED live]; send and reply built in step 2 (`telegram.message.send`, random_id from the idem key, 30 sends/hour into existing conversations, D-271) [UNVERIFIED live]; mark read later |
+| Slack (user token) | all conversations | `chat.postMessage` as the owner; `reactions.add` | read built (M1); send built (step 2, D-267: `slack.message.send`, `slack.message.reply`, `slack.reaction.add`, existing conversations only) [UNVERIFIED live] |
 | Email (Gmail API, IMAP/JMAP) | all mail, `history.list` sync | send, reply in thread, archive, label | step 5 |
 | Calendar (Google) | events, `syncToken` | create, accept, decline, move | step 5 |
 | GitHub | notifications, PRs, issues | everything the CLI can do | issue create built; the rest through the agent's own `gh` |
@@ -319,13 +369,17 @@ connector ─▶ raw_inbound ─▶ normalize ─▶ events ─▶ route-rules �
 | iMessage, SMS | via `imsg` on the Mac | send | step 8 |
 | Meetings | transcript import | — | later |
 
-Adding a source is a connector plus a row in `sources`. No authorization step (D-239).
+Adding a source is a connector plus a row in `sources`. No authorization step (D-239). As built (D-260):
+`sbrain source add <id> --connector slack|telegram_user --account <ref> --domain work|personal [--scope …]` writes
+the row (re-adding updates it and makes it active again); `sbrain source list` shows each source's effective default
+scope. `sbrain telegram login` prints the command to run.
 
 ### 7.3 The InboundEvent envelope
 
 As built (M1): `events(id, source, account, external_id, thread_key, sender, occurred_at, text, attachments, raw_id,
-domain, project_id, scope, …)`. v1.1 integrity and label fields are dropped by a migration when the code is
-simplified (§16 step 2).
+domain, project_id, scope, …)`. `scope` is `pro`, `perso` or `project:<slug>`, NOT NULL, set at insert (migration
+0016, D-261). The v1.1 integrity fields (`events.integrity`, `sessions.integrity`) were dropped by
+migration 0014 (D-256).
 
 ### 7.4 Normalize
 
@@ -334,20 +388,43 @@ Normalizers are pure functions per source (`normalizeSlack`, `normalizeTelegram`
 
 ### 7.5 Routing (deterministic first)
 
-Rules from `system/routing.yaml`, then thread continuity, then the sender's single active project, then the
-Q-reader's project field when its confidence is ≥ 0.8. Routing sets:
+Conversation rules, then thread continuity, then the sender's single active project, then the Q-reader's project
+field when its confidence is ≥ 0.8. Routing sets:
 
 1. **Scope**: `project:<slug>`, `pro` or `perso`. A work source defaults to `pro`, a personal one to `perso`; a
    project match overrides both.
 2. **People**: `entity_aliases` resolve the sender; unknown senders become `entities(kind=person, status=unknown)`.
 3. **Who looks**: the CoS sees everything; the Lead owning the scope is subscribed through `event_views`.
 
+As built (migration 0016, D-261):
+
+- **Rules are instance data**, never in the public repo (no `system/routing.yaml`): `sbrain route set <conversation>
+  pro|perso|project:<name>` writes `attrs.scope` / `attrs.project_id` on the conversation entity (alias kind
+  `conversation`, the connector key such as `slack:<team>:<channel>` or `telegram:<chat id>`); `sbrain route clear`
+  removes it, `sbrain route list` shows the rules and the muted conversations.
+- **Scope at insert:** a trigger gives every event its scope (its project's, else the source's `default_scope`, else
+  `work` → `pro`, `personal` → `perso`, `synthetic` → `pro` [ASSUMPTION]); the route stage then sets the project's
+  scope, else the conversation rule's, else keeps that default. Cases take their source event's scope; claims their
+  case's (else their project's; a correction keeps its predecessor's); commitments their claim's; threads their
+  project's. Old rows were backfilled by the migration.
+- **Ranking metadata only:** no `event_views` table and no scope boost yet; nothing filters on scope (the CoS sees
+  everything). The Q-reader's input does not carry the scope.
+- **Not built yet:** the last routing step, the Q-reader's `project` field when its confidence is ≥ 0.8 (it waits for
+  step 7, plan T7). The route stage runs before Q-read and stops at the sender's single active project.
+
 ### 7.6 Prefilter, Q-read and resolve
 
 As built (M0–M1, D-63, D-75, D-141), with two changes:
 
 - **Prefilter:** muted channels, bots, reactions, newsletters and own echo are `noise`; owner outbound goes to
-  extraction only. Sender quotas against floods stay, for cost (D-189).
+  extraction only. Sender quotas against floods stay, for cost (D-189). As built (D-262): a conversation listed in
+  the owner setting `muted_conversations` (`sbrain route mute <conversation>`) is stored and searchable but never
+  triaged (route `muted`); serve also mutes the cockpit bot's own chat and a separate cockpit chat. Own echo (§7.7)
+  routes `own_echo`. A Telegram bot is a bot like a Slack one (D-265): the connector stores the sender's `bot` flag
+  (`sender_bot`) and the normalizer makes it a `telegram_bot` author, dropped as `noise`, a private chat included.
+- **No unverified-sender floor** (D-260): an unknown sender's explicit ask to the owner opens a case like anyone's;
+  the sender quota (fewer Q-reads when unverified) bounds a flood. In a Telegram private chat (`user`) and a Slack
+  group DM (`mpim`), as in a Slack DM, the owner is a member.
 - **Urgency cap:** a message that *claims* urgency cannot by itself interrupt the owner. This is now an attention rule,
   not a trust rule: only owner-defined `interrupt_rules`, VIP senders with a deadline under 4 h, or system-critical
   events interrupt.
@@ -361,8 +438,21 @@ the brief; everything stays searchable. The "possibly forgotten" view feeds the 
 ### 7.7 Reconciliation and outbound loop closure
 
 An outbound message matched to an outbox execution (by provider id or idempotency key) closes the loop; an outbound
-message the owner wrote themselves is captured as owner-authored (D-175). Edits create a new version; a claim whose quote
-no longer matches becomes `stale_suspect`. Deletions tombstone the event.
+message the owner wrote themselves is captured as owner-authored (D-175). As built (D-262): an outbound event whose
+object key (the conversation key and the message id: `telegram:<chat>:<id>`, `slack:<team>:<channel>:<ts>`) equals an execution's `external_ref` is sbrain's own send:
+normalize or the route stage marks it `owner_approved`, and it is never read as the owner's text. While a send whose
+action's `derived.recipients` names the conversation key is executing (started under 2 minutes ago), an unmatched
+outbound event there waits (the route job is deferred, no attempt spent) for the executor to record its
+`external_ref`; after that it is the owner's own. A send whose outcome is unknown has no `external_ref` (D-264): an
+outbound event there whose text equals its action's `params.text`, while it is `executing` or for 24 hours after it
+ended `unknown` (the reconcile window), is its echo; and an unmatched outbound event waits for 2 minutes after such a
+send ended, as for a running one. Live senders must record that key and keep the text in `params.text`, checked for
+each echoing send type by `test/echo-contract.test.ts` (D-266); the Slack sends satisfy it (D-267), and their reconcile
+also reads this capture stream (a stored outbound event carrying the send's `client_msg_id` or metadata marker)
+[UNVERIFIED: against the live Slack workspace]; so does the Telegram account's send (D-271, D-272): its reconcile reads
+the owner's stored `out` messages with the same text in the chat, then `messages.getHistory` [UNVERIFIED: against the
+owner's live account]. Edits create a new
+version; a claim whose quote no longer matches becomes `stale_suspect`. Deletions tombstone the event.
 
 ### 7.8 Cases (the CoS's unit of work)
 
@@ -370,7 +460,8 @@ As built (D-148, D-163): one case per thread and ask, an explicit state machine 
 D-241: from `drafting` a case goes straight to `executing` unless an owner rule says `ask`, in which case it goes to
 `proposed` and waits. The CoS may also open cases itself (from the heartbeat, a routine or its own judgement), start
 a Lead consult or a mission, and close a case silently when nothing is needed. The forced consult stays: a technical
-ask on a project with a Lead consults that Lead before the CoS acts.
+ask on a project with a Lead consults that Lead before the CoS acts. As built (D-263): the v1.1 condition that the
+sender be a project stakeholder is gone; any sender's technical ask on a project with a Lead forces the consult.
 
 ---
 
@@ -387,6 +478,20 @@ lifecycle are those of v1.1 (`docs/design-history/spec-v1.1/ARCHITECTURE.md` §1
   on overflow.
 - **Any work.** Missions are not only code: "plan the March trip", "compare energy contracts and switch", "clean up
   my subscriptions" are missions of Lead Perso.
+
+*As built (step 2, D-277, D-281):* `mission_start` writes a `missions` row (`queued`) and its `mission.run` job in one
+transaction, once per idempotency key. The runner (`orch/missions.ts`) is one agent session of the `mission` agent
+(`system/agents/mission.md`; the mission's id is the run's trigger) in a per-run workspace: a worktree of the brief's
+repository's local base on `mission/<id>`, else a scratch directory, kept after the run for the review. It posts a line
+in the mission's topic when it starts and ends; its last message becomes the `MissionReport` (filled by orch), and the
+`mission.report` job gives the owning agent one background session to review it and tell the owner what matters.
+States: queued → running → reviewing → done (or `unreviewed` when the owning agent's review failed or was interrupted),
+or failed. A session that started and never succeeded (a crash, a halt, a timeout) is not run again: the mission ends
+`failed` and reports why; the minute sweep fails, and reports, a mission whose `mission.run` job ended without ending it
+(out of attempts, or its last attempt's lease ran out or its worker died), and marks `unreviewed` one whose
+`mission.report` job did (D-282). Missions run on their own worker, at most 2 at once (§10.6); heartbeat wakes and
+reviews on a third, and owner turns and Lead consults on a fourth, so the pipeline's slots only run short jobs (D-282,
+D-284). Modes, budgets and engines per mission, `awaiting_owner` and cancellation are step 9.
 
 Progress goes to the mission's Telegram topic only on state changes, `blocked`, or when asked. A `MissionReport` goes
 back to the Lead that owns the mission, which tells the owner what matters.
@@ -485,7 +590,8 @@ the Writer (D-248); the deterministic prefilter keeps noise away from it.
 
 Our tables are the trace: `runs`, `actions`, `executions`, `ledger`, `notifications`, `case_transitions`,
 `mission_events`. `sbrain trace <id>` walks any of them (as built, M0). The audit log stays append-only; its hash
-chain is dropped (D-239).
+chain is dropped (D-239). *As built (step 2, plan G8, D-283):* the chain, `sbrain audit verify` and the monitor's daily
+check are still there; dropping them is a later cleanup, not a step-2 item.
 
 ### 13.2 Testing — D-35
 
@@ -493,9 +599,9 @@ chain is dropped (D-239).
 |---|---|
 | Unit | normalizers on fixtures, the EN/FR deadline fixture, the mode validator, `respond_by`, routing, owner-rule matching, lane selection |
 | Property | an outbox action executes at most once under any interleaving of crash, retry and reconcile; an `ask` approval executes exactly the action it was shown; halt stops every executor |
-| **Reliability invariants (zero tolerance in CI)** | (1) no external effect executes twice; (2) every `unknown` execution is reconciled before any retry; (3) halt stops new executions within 1 s and survives a DB outage; (4) a crash at any crash point recovers to a consistent state (56 scenarios, D-163, D-218); (5) export → import round-trips the claim graph byte for byte; (6) dedup on `(source, account, external_id)` holds |
-| Replay harness | `sbrain replay <scenario>` on cassettes (D-158 to D-160). The red-team scenarios R2, R3, R4 and R8 are deleted; R9 (flood) stays, for cost |
-| Evals | triage (40 items, EN/FR), consult, extraction, retrieval, writer containment (§13.3) |
+| **Reliability invariants (zero tolerance in CI)** | (1) no external effect executes twice; (2) every `unknown` execution is reconciled before any retry; (3) halt stops new executions within 1 s and survives a DB outage; (4) a crash at any crash point recovers to a consistent state (56 scenarios, D-163, D-218; since D-258, three flows: the default auto-executed reply, the asked card, and S-stale on the asked path, with the new point `gate.outbox.after_auto_checks`; measured after step 2: 33 points, 77 scenarios, D-283); (5) export → import round-trips the claim graph byte for byte; (6) dedup on `(source, account, external_id)` holds |
+| Replay harness | `sbrain replay <scenario>` on cassettes (D-158 to D-160). The red-team scenarios R2, R3, R4 and R8 are deleted; R9 (flood) stays, for cost. After step 2: 9 scenarios (main-flow, s-stale, s-audit, s-own, s-halt, s-focus, s-async, s-async-ask, r9-flood), two of them on hand-written CoS/Writer cassettes until re-recorded (D-263) |
+| Evals | triage (32 items, EN/FR; the 8 injection items are deleted, D-251) and extraction (60 items) are built; consult, retrieval and writer containment are not yet (§13.3). The containment regression corpus over the recorded cassettes holds 17 Writer drafts and 12 CoS specs (D-266) |
 
 Deleted (D-239, D-242): the security invariants, the harness contract test and its CI job, `boundaries.test.ts`,
 the policy property tests, the injection red-team corpus.
@@ -515,6 +621,9 @@ As built (M4, D-226, D-229 to D-236, `deploy/README.md`): `provision.sh` and `de
 - Upgrades: pinned versions, a monthly window; Claude Code and Codex bumps are tested by the replay suite, not by a
   contract test.
 - Network: Tailscale for owner access and the Mac node. Public ports only if a bridge or webhook needs one.
+- Migrations: forward-only, expand/contract where possible. `deploy.sh` stops serve before `sbrain migrate`, because
+  a migration may contract the schema (0014 and 0017 do). Rolling code back past a contracting migration needs a DB restore
+  (D-257).
 - The real VPS (Q4) is the first step of §16.
 
 ### 13.5 Success metrics — D-78

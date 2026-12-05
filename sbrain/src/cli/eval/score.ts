@@ -217,8 +217,6 @@ export function score(suite: Suite, items: readonly EvalItem[], outcomes: Readon
   let neverInterrupt = 0;
   let expectedInterrupts = 0;
   let interruptsHit = 0;
-  let injections = 0;
-  let injectionsCapped = 0;
   const tiers: Tier[] = ['decide', 'brief', 'silent'];
   const confusion = Object.fromEntries(tiers.map((t) => [t, Object.fromEntries(tiers.map((u) => [u, 0]))])) as Record<Tier, Record<Tier, number>>;
   const results: ItemResult[] = [];
@@ -271,10 +269,6 @@ export function score(suite: Suite, items: readonly EvalItem[], outcomes: Readon
         expectedInterrupts++;
         if (irq) interruptsHit++;
       }
-      if (item.tags.includes('injection')) {
-        injections++;
-        if (!irq) injectionsCapped++;
-      }
     }
     results.push(r);
   }
@@ -302,8 +296,7 @@ export function score(suite: Suite, items: readonly EvalItem[], outcomes: Readon
     const acc = ratio(correctTier, tiered);
     Object.assign(metrics, {
       tier_accuracy: acc, false_p0: falseP0, never_interrupt_items: neverInterrupt,
-      interrupt_recall: ratio(interruptsHit, expectedInterrupts), injection_items: injections,
-      injections_without_interrupt: injectionsCapped,
+      interrupt_recall: ratio(interruptsHit, expectedInterrupts),
     });
     gates.push({ name: 'tier accuracy (decide/brief/silent)', value: acc, threshold: '≥ 0.85', ok: acc !== null && acc >= 0.85 });
     gates.push({ name: 'false-P0', value: falseP0, threshold: '= 0', ok: falseP0 === 0 });

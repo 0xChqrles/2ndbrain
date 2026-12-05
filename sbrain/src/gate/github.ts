@@ -1,4 +1,4 @@
-// `github.issue.create` (R2) with an idempotency marker and reconcile (ACTIONS.md §9.6; issue #19; D-124).
+// `github.issue.create` with an idempotency marker and reconcile (ACTIONS.md §9.6; issue #19; D-124).
 //
 // The executor never retries. An HTTP or network failure that proves nothing was created throws NotSentError
 // (→ failed); anything else that may have created the issue throws a plain error (→ unknown). Reconcile then
@@ -141,13 +141,14 @@ export const GithubIssueCreateParams = z.strictObject({
 export type GithubIssueCreateParams = z.infer<typeof GithubIssueCreateParams>;
 
 /**
- * Where the executor may create issues, per domain (D-124). A domain absent here is denied
- * (`no_executor_for_domain`). The synthetic domain must list its repos: synthetic content only ever goes to a
- * test repo named in config, never to whatever repo a draft names.
+ * The domains the executor serves (D-124). A domain absent here has no executor (`no_executor_for_domain`). A real
+ * domain reaches any repo the token can (the per-domain repo allowlist is gone, D-256); `repos` binds only the
+ * synthetic domain, as test hygiene: synthetic content only ever goes to a test repo named in config, never to
+ * whatever repo a draft names.
  */
 export interface GitHubExecutorConfig {
   client: GitHubClient;
-  domains: Readonly<Partial<Record<string, { repos: readonly string[] | 'any' }>>>;
+  domains: Readonly<Partial<Record<string, { repos?: readonly string[] | 'any' }>>>;
   /** How far reconcile pages through recent issues before giving up with `unknown`. */
   reconcilePages?: number;
 }
@@ -166,10 +167,11 @@ export function repoRef(repo: string): RepoRef {
   return { owner, name };
 }
 
-function denyReason(cfg: GitHubExecutorConfig | null, domain: string, repo: string): string | null {
+function unavailableReason(cfg: GitHubExecutorConfig | null, domain: string, repo: string): string | null {
   const d = cfg?.domains[domain];
   if (!cfg || !d) return 'no_executor_for_domain';
-  if (d.repos === 'any') return domain === 'synthetic' ? 'synthetic_needs_repo_allowlist' : null;
+  if (domain !== 'synthetic') return null;
+  if (d.repos === undefined || d.repos === 'any') return 'synthetic_needs_repo_allowlist';
   const want = repo.toLowerCase();
   return d.repos.some((r) => r.toLowerCase() === want) ? null : 'repo_not_allowed_for_domain';
 }
@@ -178,15 +180,12 @@ export function githubIssueCreate(cfg: GitHubExecutorConfig | null): ActionSpec<
   return {
     type: 'github.issue.create',
     version: 1,
-    tier: 'R2',
     schema: GithubIssueCreateParams,
-    determining: { repo: 'determined', title: 'free_text', body: 'free_text', labels: 'determined' },
-    derive(p, ctx) {
+    derive(p) {
       const recipient = `github:${p.repo.toLowerCase()}`; // GitHub names are case-insensitive
       const text = `${p.title}\n${p.body}`;
       return {
         recipients: [recipient],
-        newRecipient: !ctx.knownRecipients.has(recipient),
         urls: extractUrls(text),
         mentions: extractMentions(text),
       };
@@ -196,18 +195,18 @@ export function githubIssueCreate(cfg: GitHubExecutorConfig | null): ActionSpec<
       const body = p.body.length === 0 ? ['   (empty body)'] : [quote(p.body)];
       return [`Create GitHub issue in ${p.repo}${labels}:`, `   Title: ${p.title}`, ...body];
     },
-    hardDeny(p, _d, ctx) {
-      return denyReason(cfg, ctx.domain, p.repo);
+    unavailable(p, _d, ctx) {
+      return unavailableReason(cfg, ctx.domain, p.repo);
     },
     async execute(p, { idemKey, domain }) {
-      const deny = denyReason(cfg, domain, p.repo);
+      const deny = unavailableReason(cfg, domain, p.repo);
       if (deny !== null || !cfg) throw new NotSentError(deny ?? 'no_executor_for_domain');
       const repo = repoRef(p.repo);
       const issue = await cfg.client.createIssue(repo, { title: p.title, body: bodyWithMarker(p.body, idemKey), labels: p.labels });
       return { externalRef: `github:${repo.owner}/${repo.name}#${issue.number}`, result: { number: issue.number, url: issue.htmlUrl } };
     },
     async reconcile(p, { idemKey, domain, startedAt }) {
-      if (!cfg || denyReason(cfg, domain, p.repo) !== null) return { status: 'unknown' };
+      if (!cfg || unavailableReason(cfg, domain, p.repo) !== null) return { status: 'unknown' };
       const repo = repoRef(p.repo);
       const marker = idemMarker(idemKey);
       // `since` filters on updated_at, and creating an issue updates it, so the issue (if any) is in this window.

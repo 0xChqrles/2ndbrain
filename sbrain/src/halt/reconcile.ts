@@ -29,7 +29,7 @@ export function startHaltReconciler(opts: { sql: Sql; sentinel: string; log?: Lo
     reconcileHalt(opts.sql, { actor: RECONCILER, reason: sentinelReason(content), sentinelHash: hash })
       .then((r) => {
         settled = hash;
-        if (r.changed) opts.log?.warn('halt reached the DB late: flag set, approvals revoked', { revoked: r.revoked.length });
+        if (r.changed) opts.log?.warn('halt reached the DB late: flag set, approved bundles stopped', { revoked: r.revoked.length });
       })
       .catch((err: unknown) => {
         lastFailure = Date.now();

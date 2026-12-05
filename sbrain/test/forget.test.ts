@@ -22,6 +22,7 @@ import { gateRegistry, m0Registry } from '../src/gate/actions.js';
 import { confirmClaims, correctClaim, l0Directives, proposeClaim } from '../src/gate/claims.js';
 import { forget } from '../src/gate/forget.js';
 import { approve, getCard, openSession, runOutbox, type GateDeps } from '../src/gate/gateway.js';
+import { heartbeatTick } from '../src/orch/heartbeat.js';
 import { createFakeEngine } from '../src/runner/fake.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 
@@ -99,6 +100,8 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
     db = await freshDb();
     workDir = mkdtempSync(join(tmpdir(), 'sbrain-forget-'));
     const r = await runScenario({ scenario: scenario([
+      // every case reply asks for a card (D-258), so the forget can meet a pending and an approved, unexecuted one
+      { setting: { key: 'ask_actions', value: ['*'] } },
       { say: { name: 'main', as: 'alex', channel: 'runtime', text: ASK } },
       { clock: '+3h30m' },
       { expect: { name: 'card', case: { of: 'main', state: 'proposed' }, proposal: { of: 'main', status: 'pending' } } },
@@ -176,10 +179,18 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
   it('forgetting the executed message leaves the marker in no column of any table; the audit chain verifies', async () => {
     const main = cases['main'] ?? '';
     const ev = await sourceEvent(main);
+    // The step-2 tables that copy memory text (D-284 (5)): a heartbeat digest (the overdue bound commitment) and a
+    // mission whose brief quotes it.
+    const tick = await heartbeatTick({ sql: db.sql, gate: deps, now: () => new Date('2026-12-07T10:00:00Z') });
+    expect(tick.status).toBe('woke');
+    await db.sql`INSERT INTO missions (owner_agent, created_by_agent, brief, idem_key)
+                 VALUES ('cos', 'cos', ${db.sql.json({ v: 1, brief: `Follow up: deliver the ${MARK} work`, repo: null, title: null })}, 'forget-test')`;
+    const before = (await scan(db.sql, MARK)).map((h) => h.replace(/ \(\d+\)$/, ''));
+    expect(before).toEqual(expect.arrayContaining(['heartbeats.digest', 'missions.brief']));
     const r = await forget(db.sql, deps, { kind: 'event', target: ev, channel: 'cli' });
     if (!r.ok) throw new Error(r.error);
     expect(r.invalidated).toBe(0); // executed: its approval and hashes stay
-    expect(r.counts).toMatchObject({ events: 1, raw: 1, cases: 1, proposals: 1, commitments: 1 });
+    expect(r.counts).toMatchObject({ events: 1, raw: 1, cases: 1, proposals: 1, commitments: 1, heartbeats: 1, missions: 1 });
     expect(r.counts.claims_retracted).toBeGreaterThanOrEqual(1); // the bound commitment's lineage
     expect(r.counts.telegram_residue).toBeGreaterThanOrEqual(1); // the delivered card, recorded not deleted
     expect(await scan(db.sql, MARK)).toEqual([]);
@@ -230,10 +241,10 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
     const [p] = await db.sql<{ id: string }[]>`INSERT INTO entities (kind, name, attrs) VALUES ('person', ${`Zed ${m}`}, ${db.sql.json({ note: m })}) RETURNING id`;
     await db.sql`INSERT INTO entity_aliases (entity_id, alias_kind, value) VALUES (${p?.id ?? null}, 'sim_user', ${m})`;
     const [e] = await db.sql<{ id: string }[]>`
-      INSERT INTO events (source_id, domain, direction, object_key, object_version, occurred_at, thread_key, author_id, text, content_hash, origin, integrity)
-      VALUES ('sim', 'synthetic', 'in', ${`sim:zed:${m}`}, 1, now(), 'sim:zed:1', ${p?.id ?? null}, ${`hello from ${m}`}, '\\x00', 'external', 'untrusted') RETURNING id`;
-    const s = await openSession(db.sql, { ...deps, roleActions: { project_lead: ['memory.propose'] } },
-      { agentId: 'pl:runtime', domain: 'synthetic', originChannel: 'cli', ttlSeconds: 600, budgetTokens: 1, integrity: 'owner' });
+      INSERT INTO events (source_id, domain, direction, object_key, object_version, occurred_at, thread_key, author_id, text, content_hash, origin)
+      VALUES ('sim', 'synthetic', 'in', ${`sim:zed:${m}`}, 1, now(), 'sim:zed:1', ${p?.id ?? null}, ${`hello from ${m}`}, '\\x00', 'external') RETURNING id`;
+    const s = await openSession(db.sql, deps,
+      { agentId: 'pl:runtime', domain: 'synthetic', originChannel: 'cli', ttlSeconds: 600, budgetTokens: 1 });
     const about = await proposeClaim(db.sql, deps, { sessionId: s.id, draft: { kind: 'fact', text: `Zed ${m} owns the cache` } });
     if (!about.ok) throw new Error(about.error);
     await db.sql`INSERT INTO commitments (side, counterparty_id, text, dated, domain, counterparty_text) VALUES ('them', ${p?.id ?? null}, ${`${m} sends the logs`}, false, 'synthetic', ${`Zed ${m}`})`;
@@ -270,8 +281,8 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
     await db.sql`INSERT INTO attachments (raw_id, source_id, ordinal, file_key, name, sha256, status)
                  VALUES (${raw1?.id ?? null}, 'zsrc', 0, 'F1', ${`${m}.txt`}, ${sha}, 'stored')`;
     await db.sql`
-      INSERT INTO events (raw_id, source_id, domain, direction, object_key, object_version, occurred_at, text, content_hash, origin, integrity)
-      VALUES (${raw1?.id ?? null}, 'zsrc', 'synthetic', 'in', 'zsrc:a', 1, now(), ${`first ${m}`}, '\\x00', 'external', 'untrusted')`;
+      INSERT INTO events (raw_id, source_id, domain, direction, object_key, object_version, occurred_at, text, content_hash, origin)
+      VALUES (${raw1?.id ?? null}, 'zsrc', 'synthetic', 'in', 'zsrc:a', 1, now(), ${`first ${m}`}, '\\x00', 'external')`;
     void raw2;
     const lines: string[] = [];
     const io = { out: (l: string) => void lines.push(l), err: (l: string) => void lines.push(l) };

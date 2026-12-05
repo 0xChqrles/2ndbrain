@@ -1,0 +1,119 @@
+// `sbrain source add|list` and `sbrain route set|clear|mute|unmute|list` (plan T3, T5, T8; D-260 to D-262): real
+// sources and conversation rules without SQL. Synthetic ids only. The DB parts run only with SBRAIN_TEST_DATABASE_URL.
+
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { runRoute, runSource } from '../src/cli/source.js';
+import { validSetting } from '../src/cli/settings.js';
+import { loadSlackSource } from '../src/conn/slack/ingest.js';
+import { addSource } from '../src/gate/sources.js';
+import { addProject } from '../src/orch/projects.js';
+import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
+
+describe('muted_conversations setting', () => {
+  it('takes connector conversation keys only', () => {
+    expect(validSetting('muted_conversations', ['telegram:-1001700000001', 'slack:T0SYNTH01:C0RUNTIME1', 'sim:general'])).toBeNull();
+    expect(validSetting('muted_conversations', [])).toBeNull();
+    expect(validSetting('muted_conversations', ['general'])).not.toBeNull();
+    expect(validSetting('muted_conversations', 'telegram:1')).not.toBeNull();
+  });
+});
+
+describe.skipIf(!TEST_DB_URL)('source and route commands (live database)', () => {
+  let db: FreshDb;
+  let lines: string[] = [];
+  const io = { out: (l: string) => lines.push(l), err: (l: string) => lines.push(`ERR ${l}`) };
+  const run = async (f: typeof runSource, argv: string[]) => {
+    lines = [];
+    const code = await f(argv, db.sql, io);
+    return { code, out: lines.join('\n') };
+  };
+
+  beforeAll(async () => {
+    db = await freshDb();
+  });
+  afterAll(async () => {
+    await db.drop();
+  });
+
+  it('source add registers an active source a connector can start from; re-adding updates and reactivates it', async () => {
+    const add = await run(runSource, ['add', 'slack-work', '--connector', 'slack', '--account', 'T0SYNTH01/U0OWNER01', '--domain', 'work']);
+    expect(add).toMatchObject({ code: 0, out: expect.stringMatching(/^added: slack-work/) });
+    const [row] = await db.sql<{ status: string; directions: string[]; default_scope: string | null; authorized_by: string }[]>`
+      SELECT status, directions, default_scope, authorized_by FROM sources WHERE id = 'slack-work'`;
+    expect(row).toEqual({ status: 'active', directions: ['in', 'out'], default_scope: null, authorized_by: 'owner' });
+    expect(await loadSlackSource(db.sql, 'slack-work', { teamId: 'T0SYNTH01', userId: 'U0OWNER01', url: 'https://x.invalid/' }))
+      .toMatchObject({ id: 'slack-work', account: 'T0SYNTH01/U0OWNER01' });
+
+    await db.sql`UPDATE sources SET status = 'paused' WHERE id = 'slack-work'`;
+    const again = await run(runSource, ['add', 'slack-work', '--connector', 'slack', '--account', 'T0SYNTH01/U0OWNER01',
+      '--domain', 'personal', '--scope', 'perso']);
+    expect(again).toMatchObject({ code: 0, out: expect.stringMatching(/^updated \(was paused\)/) });
+    const list = await run(runSource, ['list']);
+    expect(list.out).toContain('slack-work  slack  T0SYNTH01/U0OWNER01  personal → perso  active');
+    expect(list.out).toContain('sim  sim  sim  synthetic → pro  active');
+    const [audit] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM audit_log WHERE event = 'source.add'`;
+    expect(audit?.n).toBe(2);
+  });
+
+  it('source add for Slack fills the account from auth.test, or refuses one that is not the token\'s (D-284)', async () => {
+    const slackAuth = async () => ({ teamId: 'T0SYNTH02', userId: 'U0OWNER02' });
+    lines = [];
+    expect(await runSource(['add', 'slack-two', '--connector', 'slack', '--domain', 'work'], db.sql, io, { slackAuth })).toBe(0);
+    const [row] = await db.sql<{ account_ref: string }[]>`SELECT account_ref FROM sources WHERE id = 'slack-two'`;
+    expect(row?.account_ref).toBe('T0SYNTH02/U0OWNER02');
+    lines = [];
+    expect(await runSource(['add', 'slack-two', '--connector', 'slack', '--account', 'E0ENT/U0OWNER02', '--domain', 'work'], db.sql, io,
+      { slackAuth })).toBe(64);
+    expect(lines.join('\n')).toContain('auth.test says T0SYNTH02/U0OWNER02');
+    lines = [];
+    expect(await runSource(['add', 'slack-three', '--connector', 'slack', '--domain', 'work'], db.sql, io,
+      { slackAuth: async () => { throw new Error('no credential'); } })).toBe(64);
+    await db.sql`UPDATE sources SET status = 'revoked' WHERE id = 'slack-two'`;
+  });
+
+  it('source add refuses bad arguments and a connector change', async () => {
+    expect((await run(runSource, ['add', 'x', '--connector', 'email', '--account', 'a', '--domain', 'work'])).code).toBe(64);
+    expect((await run(runSource, ['add', 'x', '--connector', 'slack', '--account', 'a', '--domain', 'synthetic'])).code).toBe(64);
+    expect((await run(runSource, ['add', 'x', '--connector', 'slack', '--account', 'a', '--domain', 'work', '--scope', 'team'])).code).toBe(64);
+    expect((await run(runSource, ['add', 'Bad_Id', '--connector', 'slack', '--account', 'a', '--domain', 'work'])).code).toBe(64);
+    expect((await run(runSource, ['add', 'slack-work', '--connector', 'telegram_user', '--account', '1', '--domain', 'work'])).code).toBe(1);
+    expect(await addSource(db.sql, { id: 'slack-work', connector: 'telegram_user', accountRef: '1', domain: 'work', defaultScope: null },
+      'owner:cli')).toEqual({ ok: false, reason: 'connector_mismatch' });
+  });
+
+  it('a Telegram source keeps its read scope unless it is given again', async () => {
+    await run(runSource, ['add', 'tg-me', '--connector', 'telegram_user', '--account', '5000000001', '--domain', 'personal',
+      '--read-scope', '{"channels":["-1001700000002"]}']);
+    await run(runSource, ['add', 'tg-me', '--connector', 'telegram_user', '--account', '5000000001', '--domain', 'personal']);
+    const [row] = await db.sql<{ scope: unknown }[]>`SELECT scope FROM sources WHERE id = 'tg-me'`;
+    expect(row?.scope).toEqual({ channels: ['-1001700000002'] });
+    expect((await run(runSource, ['add', 'tg-me', '--connector', 'telegram_user', '--account', '1', '--domain', 'personal',
+      '--read-scope', '[]'])).code).toBe(64);
+  });
+
+  it('route set|clear writes the conversation entity; mute|unmute the owner setting; list shows both', async () => {
+    await addProject(db.sql, { name: 'atlas', repo: 'test-org/atlas', domain: 'work', url: 'file:///nowhere', defaultBranch: 'main',
+      template: { file: 'system/agents/pl-template.md', sha: '0'.repeat(64) } });
+    expect(await run(runRoute, ['set', 'telegram:-1001700000001', 'pro'])).toMatchObject({ code: 0, out: 'telegram:-1001700000001 → pro' });
+    expect(await run(runRoute, ['set', 'slack:T0SYNTH01:C0ATLAS01', 'atlas'])).toMatchObject({ code: 0, out: expect.stringContaining('project:atlas') });
+    expect((await run(runRoute, ['set', 'slack:T0SYNTH01:C0ATLAS01', 'project:nope'])).code).toBe(64);
+    expect((await run(runRoute, ['set', 'not a key', 'pro'])).code).toBe(64);
+    expect((await run(runRoute, ['set', 'telegram:1'])).code).toBe(64);
+    const [conv] = await db.sql<{ kind: string; attrs: Record<string, unknown> }[]>`
+      SELECT e.kind, e.attrs FROM entities e JOIN entity_aliases a ON a.entity_id = e.id
+      WHERE a.alias_kind = 'conversation' AND a.value = 'slack:T0SYNTH01:C0ATLAS01'`;
+    expect(conv).toMatchObject({ kind: 'channel', attrs: { key: 'slack:T0SYNTH01:C0ATLAS01', scope: 'project:atlas', project_id: expect.any(String) } });
+
+    expect((await run(runRoute, ['mute', 'telegram:5000000009'])).code).toBe(0);
+    expect((await run(runRoute, ['mute', 'telegram:5000000009'])).out).toContain('already muted');
+    const list = await run(runRoute, ['list']);
+    expect(list.out.split('\n')).toEqual([
+      'slack:T0SYNTH01:C0ATLAS01 → project:atlas (project atlas)', 'telegram:-1001700000001 → pro', 'telegram:5000000009 muted']);
+
+    await run(runRoute, ['clear', 'telegram:-1001700000001']);
+    await run(runRoute, ['unmute', 'telegram:5000000009']);
+    expect((await run(runRoute, ['list'])).out).toBe('slack:T0SYNTH01:C0ATLAS01 → project:atlas (project atlas)');
+    const [s] = await db.sql<{ value: unknown }[]>`SELECT value FROM owner_settings WHERE key = 'muted_conversations'`;
+    expect(s?.value).toEqual([]);
+  });
+});

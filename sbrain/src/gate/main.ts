@@ -6,7 +6,7 @@
 import { createPool } from '../core/db.js';
 import { createLogger } from '../core/log.js';
 import type { EntryMain } from '../core/entry.js';
-import { m0Registry } from './actions.js';
+import { gateRegistry } from './actions.js';
 import { createMcpServer } from './mcp.js';
 
 const log = createLogger('gate');
@@ -22,7 +22,7 @@ export const main: EntryMain = async (argv) => {
   const sql = createPool({ url, role: 'sbrain_gate' });
   const haltSentinel = process.env['SBRAIN_HALT_SENTINEL'];
   const server = createMcpServer({ sql, log,
-    gate: { registry: m0Registry(), timeZone: process.env['SBRAIN_TIME_ZONE'] ?? 'UTC', ...(haltSentinel ? { haltSentinel } : {}) } });
+    gate: { registry: gateRegistry(), timeZone: process.env['SBRAIN_TIME_ZONE'] ?? 'UTC', ...(haltSentinel ? { haltSentinel } : {}) } });
   await new Promise<void>((resolve) => server.listen(port, '127.0.0.1', resolve));
   log.info('mcp_listening', { port });
   await new Promise<void>((resolve) => {

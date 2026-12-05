@@ -1,6 +1,7 @@
 #!/usr/bin/expect -f
 # Drives `sbrain attach`'s interactive Claude Code TUI in a pseudo-terminal (test/support/attach-mock-run.ts, against
-# the mock Anthropic API): waits for the prompt (no onboarding, theme or trust dialog may come first), asks a question
+# the mock Anthropic API): waits for the prompt (no onboarding, theme or trust dialog may come first; the footer names
+# the bypassPermissions mode, D-273 [UNVERIFIED wording on 2.1.332]), asks a question
 # that makes the mock Read the README, one that makes it call the gate's memory_search, runs `/cost`, asks a plain
 # question, then `/exit`. Exit status: 0 = the whole dialogue happened and the program exited; 2..6 = the step that
 # timed out (the screen is in the log file).
@@ -27,7 +28,7 @@ proc ask {text} {
   send -- "\r"
 }
 
-step "don't ask on" 2
+step "bypass permissions on" 2
 ask "What does this repo do? Read the README please."
 step "DONE-README" 3
 ask "Search MEMORY for the strategy discussion."

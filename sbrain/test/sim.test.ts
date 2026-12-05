@@ -90,17 +90,17 @@ describe.skipIf(!TEST_DB_URL)('sbrain sim (live database)', () => {
 
   it('seed loads the world, idempotently, and never overwrites owner settings', async () => {
     expect(await runSim(['seed'], db.sql, io())).toBe(0);
-    expect(out.pop()).toMatch(/^seeded 4 people, 1 projects, 3 conversations, 6 agents; owner settings set: time_zone, decision_windows, interrupt_senders, mode, quiet_hours; known recipients added: 4$/);
+    expect(out.pop()).toMatch(/^seeded 4 people, 1 projects, 3 conversations, 9 agents; owner settings set: time_zone, decision_windows, interrupt_senders, mode, quiet_hours$/);
     await db.sql`UPDATE owner_settings SET value = '["09:00"]' WHERE key = 'decision_windows'`;
     expect(await runSim(['seed'], db.sql, io())).toBe(0);
-    expect(out.pop()).toMatch(/owner settings set: none \(already set\); known recipients added: 0$/);
+    expect(out.pop()).toMatch(/owner settings set: none \(already set\)$/);
     const [w] = await db.sql<{ value: unknown }[]>`SELECT value FROM owner_settings WHERE key = 'decision_windows'`;
     expect(w?.value).toEqual(['09:00']);
     const [n] = await db.sql<{ people: number; aliases: number }[]>`
       SELECT (SELECT count(*)::int FROM entities WHERE kind = 'person') AS people, (SELECT count(*)::int FROM entity_aliases) AS aliases`;
     expect(n).toEqual({ people: 4, aliases: 4 + 1 + 3 + 4 }); // person:*, project:runtime, conversation:*, sim_user:*
     const agents = await db.sql<{ id: string }[]>`SELECT id FROM agents ORDER BY id`;
-    expect(agents.map((a) => a.id)).toEqual(['checker', 'cos', 'pl:runtime', 'qreader', 'recap', 'writer']);
+    expect(agents.map((a) => a.id)).toEqual(['checker', 'cos', 'lead:perso', 'lead:pro', 'mission', 'pl:runtime', 'qreader', 'recap', 'writer']);
   });
 
   it('say stores a raw row (and drops a duplicate delivery); the trigger enqueues normalize', async () => {

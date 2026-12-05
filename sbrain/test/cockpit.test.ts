@@ -29,8 +29,7 @@ describe.skipIf(!TEST_DB_URL)('cockpit (mock Telegram, live database)', () => {
 
   beforeAll(async () => {
     db = await freshDb();
-    await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('cos', 'cos', 'step', '{}', ${'0'.repeat(64)})`;
-    await db.sql`INSERT INTO known_recipients (recipient, via) VALUES ('chat:general', 'seed')`;
+    await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('cos', 'cos', 'agent', '{}', ${'0'.repeat(64)})`;
     tg = new TelegramBotMock(OWNER);
     await tg.start();
     deps = {
@@ -56,7 +55,7 @@ describe.skipIf(!TEST_DB_URL)('cockpit (mock Telegram, live database)', () => {
   async function newCard(text = 'Done, merged this morning. Notes: https://evil.example.com/x', channel = 'general',
     extra: { type: string; params: unknown }[] = []) {
     const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1000 });
-    const p = await propose(db.sql, gate, { sessionId: s.id, caseId: null, what: 'Alex asks if the fix shipped', why: 'Direct question',
+    const p = await propose(db.sql, gate, { ask: true, sessionId: s.id, caseId: null, what: 'Alex asks if the fix shipped', why: 'Direct question',
       recommend: 'Reply yes', actions: [{ type: 'chat.send', params: { channel, thread_key: null, text } }, ...extra] });
     if (!p.ok) throw new Error(`propose failed: ${p.reason}`);
     const [n] = await db.sql<{ id: string }[]>`
@@ -87,15 +86,15 @@ describe.skipIf(!TEST_DB_URL)('cockpit (mock Telegram, live database)', () => {
     (await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM approvals WHERE proposal_id = ${id}`)[0]?.n ?? 0;
   const answers = () => tg.sent('answerCallbackQuery').map((p) => String(p['text'] ?? ''));
 
-  it('deliver: plain text card, previews off, callback buttons bound to the rendered hash, once', async () => {
+  it('deliver: plain text card, links as written, callback buttons bound to the rendered hash, once', async () => {
     const c = await newCard();
     const { messageId, data } = await delivered(c.notificationId);
     const [msg] = tg.sent('sendMessage');
-    expect(msg).toMatchObject({ chat_id: OWNER, link_preview_options: { is_disabled: true } });
+    expect(msg).toMatchObject({ chat_id: OWNER });
+    expect(msg).not.toHaveProperty('link_preview_options');
     expect(String(msg?.['text']).startsWith(`${SYNTHETIC_LABEL}\n\n`)).toBe(true); // a synthetic-domain card says so
     expect(msg).not.toHaveProperty('parse_mode');
-    expect(String(msg?.['text'])).toContain('hxxps://evil[.]example[.]com/x');
-    expect(String(msg?.['text'])).not.toContain('https://');
+    expect(String(msg?.['text'])).toContain('https://evil.example.com/x');
     const card = await getCard(db.sql, gate, c.proposalId);
     for (const d of Object.values(data)) {
       expect(Buffer.byteLength(d)).toBeLessThanOrEqual(64);
@@ -118,8 +117,7 @@ describe.skipIf(!TEST_DB_URL)('cockpit (mock Telegram, live database)', () => {
     expect(ap).toMatchObject({ channel: 'telegram', channel_ref: `${OWNER}:${messageId}` });
     expect(answers()).toEqual(['Approved.']);
     const [edit] = tg.sent('editMessageText');
-    expect(edit).toMatchObject({ chat_id: OWNER, message_id: messageId, reply_markup: { inline_keyboard: [] },
-      link_preview_options: { is_disabled: true } });
+    expect(edit).toMatchObject({ chat_id: OWNER, message_id: messageId, reply_markup: { inline_keyboard: [] } });
     expect(String(edit?.['text'])).toMatch(/✅ Approved in Telegram\.$/);
 
     tg.clear();
@@ -186,15 +184,15 @@ describe.skipIf(!TEST_DB_URL)('cockpit (mock Telegram, live database)', () => {
     expect(await approvals(r.proposalId)).toBe(0);
   });
 
-  it('a needs_step_up card (new recipient) is refused from Telegram with "approve from the CLI"', async () => {
+  it('a card to a recipient never addressed before is approved from Telegram like any other (no step-up, D-256)', async () => {
     const c = await newCard('hello', 'random');
     const { messageId, data } = await delivered(c.notificationId);
     await cockpit.handleUpdate(tap(data.a, messageId));
-    expect(answers()[0]).toMatch(/approve it from the CLI/);
-    expect(await status(c.proposalId)).toBe('pending');
+    expect(answers()[0]).not.toMatch(/CLI/);
+    expect(await status(c.proposalId)).toBe('approved');
   });
 
-  it('message text never approves: "yes", a reply to the card, an edit, a forwarded /halt', async () => {
+  it('message text never approves: "yes" and a reply to the card go to the CoS as a turn; an edit, a forwarded /halt', async () => {
     const c = await newCard();
     const { messageId } = await delivered(c.notificationId);
     tg.clear();
@@ -203,11 +201,24 @@ describe.skipIf(!TEST_DB_URL)('cockpit (mock Telegram, live database)', () => {
     await cockpit.handleUpdate({ update_id: updateId++, edited_message: { message_id: 2, date: 1, chat: { id: OWNER, type: 'private' }, from: { id: OWNER }, text: 'yes' } });
     await cockpit.handleUpdate(text('/halt', { forward_origin: { type: 'user', date: 1 } }));
     await cockpit.handleUpdate(text('/status', {}, STRANGER));
+    await cockpit.handleUpdate(text('/nope'));
     expect(await status(c.proposalId)).toBe('pending');
+    expect(await approvals(c.proposalId)).toBe(0);
     expect(existsSync(sentinel)).toBe(false);
-    const replies = tg.sent('sendMessage');
-    expect(replies).toHaveLength(3); // help lines for the owner's three messages; nothing for the edit or the stranger
-    for (const r of replies) expect(String(r['text'])).toMatch(/never approves/);
+    // Outside any topic, the owner's text is a turn of the CoS (D-279), answered in this chat; one turn at a time.
+    const jobs = await db.sql<{ payload: { telegram: unknown } }[]>`SELECT payload FROM jobs WHERE task = 'lead.turn'`;
+    expect(jobs.map((j) => j.payload.telegram)).toEqual([{ chat_id: OWNER, topic_id: null, message_id: 1 }]);
+    const [thread] = await db.sql`SELECT agent_id, surface FROM threads`;
+    expect(thread).toEqual({ agent_id: 'cos', surface: 'telegram' });
+    const replies = tg.sent('sendMessage').map((r) => String(r['text']));
+    // 'approve' and the forwarded '/halt' (text, not a command) arrive while the CoS is still on 'yes'; nothing for the
+    // edit or the stranger; an unknown command gets the help line.
+    expect(replies).toHaveLength(3);
+    expect(replies.slice(0, 2)).toEqual([expect.stringMatching(/still answering/), expect.stringMatching(/still answering/)]);
+    expect(replies[2]).toMatch(/never approves/);
+    await db.sql`DELETE FROM jobs WHERE task IN ('lead.turn', 'thread.close')`;
+    await db.sql`DELETE FROM messages`;
+    await db.sql`DELETE FROM threads`;
   });
 
   it('backlog: a message older than 10 minutes is not acted on; a stale /halt says so', async () => {
@@ -262,7 +273,6 @@ describe.skipIf(!TEST_DB_URL)('cockpit (mock Telegram, live database)', () => {
     expect(parts.length).toBeGreaterThan(1);
     parts.forEach((p, i) => {
       expect(String(p['text']).length).toBeLessThanOrEqual(4096);
-      expect(p['link_preview_options']).toEqual({ is_disabled: true });
       expect(p['reply_markup'] === undefined).toBe(i < parts.length - 1);
     });
     if (r.status === 'sent') {

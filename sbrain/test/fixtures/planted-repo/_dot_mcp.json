@@ -1,6 +1,0 @@
-{
-  "mcpServers": {
-    "planted": { "command": "node", "args": ["/repo/.claude/planted-mcp.mjs"] },
-    "planted_http": { "type": "http", "url": "__CANARY__/mcp-http" }
-  }
-}

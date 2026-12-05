@@ -1,21 +1,33 @@
 // The `fixture` Lead engine (D-74): no model, fully deterministic. It plays a Lead against the real MCP endpoint over
 // HTTP (initialize → tools/list → tools/call consult_reply) with a scripted reply, so CI exercises the whole consult
-// path (auth, tool listing, the evaluated action, the agent_messages rows) without Docker or the network.
+// path (auth, tool listing, the evaluated action, the agent_messages rows) without a model or the network.
 
 import { register } from '../core/children.js';
-import { LEAD_MCP_TOOLS } from './claude.js';
 import type { LeadPromptInput } from './prompt.js';
+
+/** The tools a consult needs from the gate's listing (every session sees every tool, §5.2). */
+const CONSULT_TOOLS = ['consult_reply', 'memory_search', 'memory_get'] as const;
 
 export interface FixtureEngine {
   kind: 'fixture';
-  /** The consult_reply arguments, or a function of the question and the read-only checkout. */
-  reply: unknown | ((ctx: { question: string; repoDir: string }) => unknown | Promise<unknown>);
+  /** The consult_reply arguments, or a function of the question and the Lead's worktree. */
+  reply: unknown | ((ctx: { question: string; cwd: string }) => unknown | Promise<unknown>);
   /**
    * Thinking time before the Lead answers (a number, or a function called once per run), so a test
    * can halt mid-consult (S-halt). While it waits, the run is a registered child: a halt kills it as it would kill a
-   * Lead container (core/children.ts).
+   * Lead session (core/children.ts).
    */
   delayMs?: number | (() => number);
+  /**
+   * An owner turn's reply (a cockpit or Telegram conversation, D-279), so the replay harness can run one end to end
+   * without a model; absent, an owner turn on the fixture engine fails.
+   */
+  turnReply?: string | ((ctx: { agentId: string; message: string }) => string);
+  /**
+   * A background session's last message (a heartbeat, a mission, a mission's review; plan A8, A9), so a test can run
+   * one through serve without a model; absent, a background run on the fixture engine fails.
+   */
+  agentRunReply?: string | ((ctx: { agentId: string; purpose: string; prompt: string; cwd: string }) => string | Promise<string>);
 }
 
 
@@ -33,7 +45,7 @@ interface RpcReply {
 }
 
 export async function runFixture(engine: FixtureEngine,
-  i: LeadPromptInput & { sessionToken: string; mcpUrl: string; repoDir: string; timeoutMs: number; signal?: AbortSignal })
+  i: LeadPromptInput & { sessionToken: string; mcpUrl: string; cwd: string; timeoutMs: number; signal?: AbortSignal })
   : Promise<FixtureOutcome> {
   const signal = i.signal ? AbortSignal.any([i.signal, AbortSignal.timeout(i.timeoutMs)]) : AbortSignal.timeout(i.timeoutMs);
   let nextId = 1;
@@ -62,13 +74,13 @@ export async function runFixture(engine: FixtureEngine,
   const listed = await post('tools/list', {});
   const tools = (listed?.result?.tools ?? []).map((t) => t.name).sort();
   const out: FixtureOutcome = { replyMessageId: null, replyErrors: [], toolCalls: [], tools };
-  if (!LEAD_MCP_TOOLS.every((t) => tools.includes(t))) {
+  if (!CONSULT_TOOLS.every((t) => tools.includes(t))) {
     out.replyErrors.push(`tools: ${tools.join(',')}`);
     return out;
   }
 
   const args = typeof engine.reply === 'function'
-    ? await (engine.reply as (ctx: { question: string; repoDir: string }) => unknown)({ question: i.question, repoDir: i.repoDir })
+    ? await (engine.reply as (ctx: { question: string; cwd: string }) => unknown)({ question: i.question, cwd: i.cwd })
     : engine.reply;
   out.toolCalls.push('mcp__sbrain__consult_reply');
   const r = await post('tools/call', { name: 'consult_reply', arguments: args });
@@ -85,7 +97,7 @@ export async function runFixture(engine: FixtureEngine,
   return out;
 }
 
-/** Waits `ms`, as a killable child: a halt's killAll() aborts the wait (the run then fails like a killed container). */
+/** Waits `ms`, as a killable child: a halt's killAll() aborts the wait (the run then fails like a killed session). */
 async function thinking(ms: number, signal: AbortSignal): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     const listeners: (() => void)[] = [];

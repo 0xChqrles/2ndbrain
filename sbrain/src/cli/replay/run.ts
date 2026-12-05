@@ -9,7 +9,8 @@
 //   - a local mock of the Telegram Bot API, where the owner's taps and messages are injected as the updates Telegram
 //     would deliver.
 // The harness drives the outbox itself (so a scenario can hold it), moves the clock, and after every step waits until
-// the system is idle (no queued or running job, no update waiting in the mock) before the next one.
+// the system is idle (no running job, no queued job the worker may claim now, no update waiting in the mock) before the
+// next one. A job a halt or a pause holds (control.ts claimableTasks) waits for the resume and is not busy.
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -20,8 +21,12 @@ import { simSay } from '../../conn/sim.js';
 import { buildSyntheticRepo, mirrorDir } from '../../harness/repo.js';
 import type { LeadEngine } from '../../harness/lead.js';
 import { resumeAll } from '../../halt/halt.js';
+import { OWNER_SETTING_KEYS, setOwnerSetting, type OwnerSettingKey } from '../../gate/settings.js';
+import type { JsonValue } from '../../core/hash.js';
 import { telegramBotApi, type TgMessage, type TgUpdate } from '../../cockpit/telegram.js';
 import { briefDeps, briefNow } from '../../orch/brief.js';
+import { claimableTasks } from '../../orch/control.js';
+import { TASKS } from '../../orch/jobs.js';
 import { deliverDue, notifierDeps, notify } from '../../orch/notifier.js';
 import { outboxTick, sweepTick } from '../../orch/start.js';
 import type { OrchDeps } from '../../orch/support.js';
@@ -166,7 +171,8 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
   const leadEngine: LeadEngine = { kind: 'fixture', reply: () => {
     if (reply === null) throw new Error('this scenario scripts no Lead reply');
     return reply;
-  }, ...(s.lead_delay_ms ? { delayMs: () => {
+  }, turnReply: ({ agentId }) => `Noted (fixture ${agentId}).`, // the owner's text to an agent (D-279)
+  ...(s.lead_delay_ms ? { delayMs: () => {
     const ms = firstConsult ? s.lead_delay_ms ?? 0 : 0;
     firstConsult = false;
     return ms;
@@ -215,7 +221,10 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
       return call === undefined ? undefined : String(call.params['text'] ?? '');
     };
 
-    /** Waits until no job is queued or running, the mock has no update waiting and every tap was answered. */
+    /**
+     * Waits until no job is running or queued and claimable now (a job the halt holds waits for the resume), the mock
+     * has no update waiting and every tap was answered.
+     */
     const settle = async (what: string): Promise<void> => {
       const end = Date.now() + timeout;
       let quiet = 0;
@@ -224,8 +233,9 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
         if (result.leadFailures.length > 0) throw new ReplayAbort(`the fixture Lead did not answer after ${what}: ${result.leadFailures[0]}`);
         if (!outboxPaused) await outboxTick(orchDeps);
         else await deliverDue(notifierDeps(orchDeps)); // a held outbox holds actions, not notifications
+        const claimable = await claimableTasks(orchDeps)(TASKS);
         const [j] = await sql<{ busy: number; failed: number }[]>`
-          SELECT count(*) FILTER (WHERE status IN ('queued', 'running'))::int AS busy,
+          SELECT count(*) FILTER (WHERE status = 'running' OR (status = 'queued' AND task = ANY(${[...claimable]}::text[])))::int AS busy,
                  count(*) FILTER (WHERE status = 'failed')::int AS failed FROM jobs`;
         if ((j?.failed ?? 0) > failedSeen) {
           const rows = await sql<{ task: string; last_error: string | null }[]>`
@@ -272,7 +282,7 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
       const caseId = await caseIdOf(sql, named(name));
       if (caseId === null) throw new ReplayAbort(`no case was opened by ${name}`);
       const [p] = await sql<{ id: string; telegram_msg_id: string }[]>`
-        SELECT p.id, n.telegram_msg_id FROM proposals p JOIN notifications n ON n.proposal_id = p.id
+        SELECT p.id, n.telegram_msg_id FROM proposals p JOIN notifications n ON n.proposal_id = p.id AND n.kind = 'proposal'
         WHERE p.case_id = ${caseId} AND n.delivered_at IS NOT NULL ORDER BY p.created_at DESC, p.id DESC LIMIT 1`;
       if (!p) throw new ReplayAbort(`no card was delivered for the case of ${name}`);
       const hex = p.id.replaceAll('-', '');
@@ -352,6 +362,13 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
         await ownerSays(`/pause${step.pause.reason ? ` ${step.pause.reason}` : ''}`, null);
         progress(`${label}: owner sends /pause`);
         await settle(label);
+      } else if ('setting' in step) {
+        const key = step.setting.key;
+        if (!(OWNER_SETTING_KEYS as readonly string[]).includes(key)) throw new ReplayAbort(`not an owner setting: ${key}`);
+        const r = await setOwnerSetting(sql, { key: key as OwnerSettingKey, value: step.setting.value as JsonValue, actor: 'owner:cli',
+          channel: 'cli' });
+        if (!r.ok) throw new ReplayAbort(`setting ${key} refused: ${r.reason}`);
+        progress(`${label}: owner sets ${key} = ${JSON.stringify(step.setting.value)}`);
       } else if ('unpause' in step) {
         await ownerSays('/unpause', null);
         progress(`${label}: owner sends /unpause`);

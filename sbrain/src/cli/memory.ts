@@ -55,8 +55,7 @@ export async function runMemory(argv: readonly string[], sql: Sql, gate: GateDep
     case 'show': {
       const id = rest[0] ?? '';
       if (!UUID.test(id)) return usage(out);
-      const [d] = await sql<{ domain: string }[]>`SELECT domain FROM claims WHERE id = ${id}`;
-      const c = d ? await memoryGetClaim(sql, { domain: d.domain }, id) : null;
+      const c = await memoryGetClaim(sql, null, id);
       if (!c) { out('not found'); return 1; }
       const history = await sql<{ from_status: string | null; to_status: string; actor: string; reason: string | null; at: Date }[]>`
         SELECT from_status, to_status, actor, reason, at FROM claim_transitions
@@ -80,7 +79,7 @@ export async function runMemory(argv: readonly string[], sql: Sql, gate: GateDep
     case 'search': {
       const q = rest.join(' ').trim();
       if (q === '') return usage(out);
-      for (const h of await memorySearch(sql, { domain }, q)) {
+      for (const h of await memorySearch(sql, null, q)) {
         out(`${h.type === 'claim' ? `claim ${h.kind}/${h.status}/${h.origin}` : `event ${h.source}`}  ${h.id}  ${h.occurred_at}  `
           + `${h.snippet.replace(/\s+/g, ' ').slice(0, 120)}`);
       }

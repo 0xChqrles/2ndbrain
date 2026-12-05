@@ -6,15 +6,16 @@ overwrites owner settings that are already set.
 
 | File | What |
 |---|---|
-| `world.json` | the owner (`me`), project `runtime` (Lead `pl:runtime`, repo `test-org/runtime-synth`, stakeholder Alex), people Alex (PM, stakeholder), Sam (engineer), Bob (external auditor), the agents rows, and the recipients the owner has already addressed |
+| `world.json` | the owner (`me`), project `runtime` (Lead `pl:runtime`, repo `test-org/runtime-synth`, stakeholder Alex), people Alex (PM, stakeholder), Sam (engineer), Bob (external auditor). Its agents are the system's definitions (`system/agents/`, loaded as `sbrain serve` loads them at boot) and the project's Lead `pl:runtime`, made from the Project Lead template like `sbrain project add` does |
 | `routing.json` | conversations (`sim:runtime` → project runtime, `sim:general` → none, `sim:runtime-audit-intro` group → runtime) with their members, and sender identities → people (`sim_user:alex` → Alex). Unknown senders become `unverified` people when routed |
 | `owner-settings.json` | time zone Europe/Paris, decision windows 09:30 / 13:30 / 17:30, no interrupt senders, mode normal |
 | `scenarios/*.json` | the `sim say` steps of the main flow, S-stale and the S-audit analog (D-129), with what they must produce. `$main` / `$1` name the thread of an earlier step. The runnable acceptance scenarios (with taps, clock moves and checks) are `../../scenarios/*.json` (`sbrain replay`) |
 | `files/` | files attached by scenarios (`sim say --file`) |
 
 Routing lives on entities, not in a table: a conversation is a `channel` entity reached by the alias
-`conversation:<key>` whose attrs carry `project_id` and `members`; a person is reached by sender aliases; a
-project's attrs carry its `lead` and `stakeholders` (the forced-consult rule, ARCHITECTURE.md §7.8).
+`conversation:<key>` whose attrs carry `project_id` and `members` (and `scope`, as `sbrain route set` writes on real
+conversations, D-261); a person is reached by sender aliases; a project's attrs carry its `lead` (the forced-consult
+rule, ARCHITECTURE.md §7.8) and `stakeholders` (shown to the CoS; the forced consult no longer needs one, D-263).
 
 The main flow by hand (with orch running inside `sbrain serve`):
 

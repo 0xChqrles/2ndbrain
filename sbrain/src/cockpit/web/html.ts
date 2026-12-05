@@ -1,7 +1,7 @@
-// HTML for the web cockpit (D-202). Everything that came from an agent, a sender or the owner is escaped here; tags
-// are only ever written by this code. Lead replies get a tiny markdown subset (paragraphs, line breaks, lists,
-// fenced and inline code, bold, italic, headings as bold lines). Links stay text: no anchor is ever built from
-// content, and the CSP (`default-src 'self'`) blocks any remote resource anyway.
+// HTML for the web cockpit (D-202). Everything that came from an agent, a sender or the owner is escaped here, so it
+// shows as written; tags are only ever written by this code. Lead replies get a tiny markdown subset (paragraphs,
+// line breaks, lists, fenced and inline code, bold, italic, headings as bold lines, links). http(s) links are links
+// everywhere: `[label](url)` and bare URLs (D-252).
 
 const ESC: Readonly<Record<string, string>> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 
@@ -9,15 +9,42 @@ export function esc(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ESC[c] ?? c);
 }
 
-/** Inline markup on already-escaped text: `code`, **bold**, *italic* / _italic_. */
+/** `[label](url)` or a bare http(s) URL, on escaped text (a bare URL ends before a quote or `>`). */
+const LINK_RE = /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|https?:\/\/(?:(?!&quot;|&#39;|&gt;)[^\s<])+/g;
+
+function anchor(href: string, label: string): string {
+  return `<a href="${href}" target="_blank" rel="noopener">${label}</a>`;
+}
+
+/** Turns the links of already-escaped text into anchors; `rest` formats the text between them. */
+export function links(escaped: string, rest: (s: string) => string = (s) => s): string {
+  let out = '';
+  let last = 0;
+  for (const m of escaped.matchAll(LINK_RE)) {
+    const at = m.index ?? 0;
+    let a: string;
+    let end = at + m[0].length;
+    if (m[1] !== undefined) a = anchor(m[2] ?? '', m[1]);
+    else {
+      const url = m[0].replace(/[.,:!?)\]]+$/, ''); // trailing punctuation stays text
+      end = at + url.length;
+      a = anchor(url, url);
+    }
+    out += rest(escaped.slice(last, at)) + a;
+    last = end;
+  }
+  return out + rest(escaped.slice(last));
+}
+
+/** Inline markup on already-escaped text: `code`, links, **bold**, *italic* / _italic_. */
 function inline(escaped: string): string {
   const parts = escaped.split(/(`[^`\n]+`)/g);
   return parts.map((p) => {
     if (/^`[^`\n]+`$/.test(p)) return `<code>${p.slice(1, -1)}</code>`;
-    return p
+    return links(p, (t) => t
       .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
       .replace(/(^|[^\w*])\*([^*\n]+)\*(?![\w*])/g, '$1<em>$2</em>')
-      .replace(/(^|[^\w])_([^_\n]+)_(?!\w)/g, '$1<em>$2</em>');
+      .replace(/(^|[^\w])_([^_\n]+)_(?!\w)/g, '$1<em>$2</em>'));
   }).join('');
 }
 
@@ -48,9 +75,9 @@ export function md(text: string): string {
   return out.join('\n');
 }
 
-/** Plain text with its line breaks (owner turns, card text is in a <pre>). */
+/** Plain text with its line breaks and links (owner turns, card text is in a <pre>). */
 export function plain(text: string): string {
-  return esc(text).replace(/\n/g, '<br>');
+  return links(esc(text)).replace(/\n/g, '<br>');
 }
 
 export interface PageOptions {

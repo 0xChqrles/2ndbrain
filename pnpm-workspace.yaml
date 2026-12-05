@@ -2,7 +2,6 @@
 # .npmrc repeats ignore-scripts / save-exact for npm and other tools.
 packages:
   - sbrain           # the `sbrain` binary: every systemd unit is an entrypoint of it (ARCHITECTURE.md §3.2, D-04)
-  - agent-image   # in-container entry for harness agents; separate dependency set (§2.2, §10)
 
 ignoreScripts: true        # never run dependency lifecycle scripts (AGENTS.md, §13.4)
 saveExact: true            # exact pins only

@@ -11,8 +11,8 @@
 //   /pair             one-time pairing (sbrain cockpit pair)
 //
 // Every page but /pair and the static assets needs a paired device's cookie; every POST also needs the device's form
-// token and a same-origin Origin header. Approvals go through the gate with channel `web` and the full rendered hash;
-// a `needs_step_up` card is refused here (CLI only, D-201). Agent and sender text is always escaped (html.ts).
+// token and a same-origin Origin header. Approvals go through the gate with channel `web` and the full rendered hash
+// (no step-up since D-256: every card is approvable here). Agent and sender text is always escaped (html.ts).
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { Sql } from '../../core/db.js';
@@ -28,7 +28,7 @@ import { enqueue } from '../../orch/jobs.js';
 import { parseFocus } from '../commands.js';
 import { APP_CSS, APP_JS, iconPng, MANIFEST, SW_JS } from './assets.js';
 import { authenticate, csrfOk, listDevices, pairingCodeLive, readCookie, redeemPairingCode, sessionCookie, type Device } from './auth.js';
-import { esc, form, md, page, plain, when } from './html.js';
+import { esc, form, links, md, page, plain, when } from './html.js';
 import { allowedEndpoint } from './push.js';
 
 export interface WebDeps {
@@ -64,7 +64,6 @@ const NOTICES: Readonly<Record<string, { text: string; kind: 'ok' | 'error' }>> 
   not_needed: { text: 'Marked not needed.', kind: 'ok' },
   stale_card: { text: 'This card changed since this page was loaded. Nothing changed; read it again.', kind: 'error' },
   card_changed: { text: 'This card no longer matches its actions; it was withdrawn. Nothing was approved.', kind: 'error' },
-  needs_strong_confirmation: { text: 'This card needs the CLI (new recipient or high risk): approve it from the CLI.', kind: 'error' },
   halted: { text: 'sbrain is halted: nothing can be approved until sbrain resume --confirm (CLI).', kind: 'error' },
   expired: { text: 'This card expired. Nothing changed.', kind: 'error' },
   too_late: { text: 'Too late to approve: the reply deadline is too close. Nothing changed.', kind: 'error' },
@@ -85,6 +84,7 @@ const NOTICES: Readonly<Record<string, { text: string; kind: 'ok' | 'error' }>> 
   no_project: { text: 'No such project.', kind: 'error' },
   no_repo: { text: 'That project has no repo to read.', kind: 'error' },
   no_lead: { text: 'That project has no active Lead.', kind: 'error' },
+  no_agent: { text: 'That agent is not active.', kind: 'error' },
   retried: { text: 'Asked the Lead again.', kind: 'ok' },
 };
 
@@ -250,7 +250,10 @@ export function createWebServer(deps: WebDeps): Server {
     let m = /^\/card\/([0-9a-f-]{36})\/decide$/.exec(path);
     if (m && UUID.test(m[1] ?? '')) return redirect(res, withNotice(`/card/${m[1]}`, await decide(m[1] ?? '', body, device)));
     if (path === '/threads') {
-      const r = await openAppThread(deps.sql, deps.gate, { projectName: body.get('project') ?? '', mode: body.get('mode') ?? '' });
+      // `agent`: `cos` or `pl:<project>` (the form's select); `project`: a project name (older pages).
+      const agent = body.get('agent');
+      const r = await openAppThread(deps.sql, deps.gate, { ...(agent ? { agentId: agent } : { projectName: body.get('project') ?? '' }),
+        mode: body.get('mode') ?? '' });
       return r.ok ? redirect(res, `/thread/${r.threadId}`) : redirect(res, withNotice('/threads', r.reason === 'halted' ? 'halted' : r.reason));
     }
     m = /^\/thread\/([0-9a-f-]{36})\/(reply|end|retry)$/.exec(path);
@@ -270,7 +273,7 @@ export function createWebServer(deps: WebDeps): Server {
       const c = parseFocus(body.get('focus') ?? '', deps.now(), a.timeZone);
       if (c.kind === 'error') return redirect(res, withNotice('/controls', 'focus_bad'));
       const r = await setOwnerSetting(deps.sql, { key: 'mode', value: c.kind === 'focus_off' ? 'normal' : { mode: 'deep', until: c.until.toISOString() },
-        actor: 'owner:web', channel: 'web', change: 'tighten' });
+        actor: 'owner:web', channel: 'web' });
       return redirect(res, withNotice('/controls', !r.ok ? 'focus_bad' : c.kind === 'focus_off' ? 'focus_off' : 'focus_on'));
     }
     if (path === '/controls/halt') {
@@ -318,13 +321,12 @@ export function createWebServer(deps: WebDeps): Server {
 
   interface PendingCard {
     id: string; what: string; respond_by: Date | null; created_at: Date; domain: string; tier: string | null;
-    delivery: string | null; deliver_at: Date | null; delivered_at: Date | null; badges: string[] | null; step_up: boolean;
+    delivery: string | null; deliver_at: Date | null; delivered_at: Date | null; badges: string[] | null;
   }
 
   async function pendingCards(): Promise<PendingCard[]> {
     return deps.sql<PendingCard[]>`
-      SELECT p.id, p.what, p.respond_by, p.created_at, s.domain, n.tier, n.delivery, n.deliver_at, n.delivered_at, n.badges,
-             EXISTS (SELECT 1 FROM actions a WHERE a.proposal_id = p.id AND a.decision = 'needs_step_up') AS step_up
+      SELECT p.id, p.what, p.respond_by, p.created_at, s.domain, n.tier, n.delivery, n.deliver_at, n.delivered_at, n.badges
       FROM proposals p JOIN sessions s ON s.id = p.session_id
       LEFT JOIN notifications n ON n.proposal_id = p.id AND n.kind = 'proposal'
       WHERE p.status = 'pending' ORDER BY p.respond_by NULLS LAST, p.created_at`;
@@ -344,12 +346,10 @@ export function createWebServer(deps: WebDeps): Server {
     const label = c.domain === 'synthetic' ? '<p class="meta">[synthetic world] made-up people and messages, nothing real is sent.</p>' : '';
     const badges = (c.badges ?? []).map((b) => `[${esc(b)}]`).join(' ');
     const hidden = `<input type="hidden" name="hash" value="${esc(card.renderedHash)}">`;
-    const approveBtn = c.step_up
-      ? '<p class="meta">This card needs the CLI (new recipient or high risk): approve it from the CLI.</p>'
-      : '<button class="primary" name="action" value="approve" type="submit">Approve</button>';
+    const approveBtn = '<button class="primary" name="action" value="approve" type="submit">Approve</button>';
     return `<div class="item">${label}
 <div class="meta">${c.respond_by ? `respond by ${esc(when(c.respond_by, tz))} · ` : ''}${esc(deliveryLine(c, tz))}${badges ? ` · ${badges}` : ''}</div>
-<pre class="card">${esc(card.text)}</pre>
+<pre class="card">${links(esc(card.text))}</pre>
 ${form(`/card/${c.id}/decide`, device.csrf, `${hidden}<div class="buttons">${approveBtn}
 <button name="action" value="reject" type="submit">Reject</button>
 <button name="action" value="not_needed" type="submit">Not needed</button></div>`)}
@@ -386,7 +386,7 @@ ${recent.length > 0 ? `<h2>Recent decisions</h2>${recent.map((r) => `<div class=
     if (!p || !card) throw new HttpError(404, 'not found');
     const approvals = await deps.sql<{ channel: string; decided_at: Date }[]>`
       SELECT channel, decided_at FROM approvals WHERE proposal_id = ${id} ORDER BY decided_at`;
-    return page('Card', `<h1>Card · ${esc(p.status)}</h1><div class="item"><pre class="card">${esc(card.text)}</pre>
+    return page('Card', `<h1>Card · ${esc(p.status)}</h1><div class="item"><pre class="card">${links(esc(card.text))}</pre>
 <div class="meta">${approvals.map((a) => `approved via ${esc(a.channel)} ${esc(when(a.decided_at, tz))}`).join(' · ')
     || (p.decided_at ? `decided ${esc(when(p.decided_at, tz))}` : '')}</div></div>`, { csrf: device.csrf, nav: 'inbox', notice });
   }
@@ -406,11 +406,15 @@ ${recent.length > 0 ? `<h2>Recent decisions</h2>${recent.map((r) => `<div class=
              (SELECT left(m.text, 160) FROM messages m WHERE m.thread_id = t.id ORDER BY m.seq DESC LIMIT 1) AS last
       FROM threads t ORDER BY (t.closed_at IS NULL) DESC, t.opened_at DESC LIMIT 50`;
     const projects = (await listProjects(deps.sql)).filter((p) => p.repo !== null);
-    const start = projects.length === 0 ? '<p class="meta">No project with a repo yet (sbrain project add).</p>'
-      : form('/threads', device.csrf, `<div class="buttons"><select name="project">${projects.map((p) =>
-        `<option value="${esc(p.name)}">pl:${esc(p.name)}</option>`).join('')}</select>
+    // The CoS (and any other agent without a repository) first, then each project's Lead (D-277).
+    const agents = await deps.sql<{ id: string }[]>`
+      SELECT id FROM agents WHERE status = 'active' AND runtime = 'agent' AND id NOT LIKE 'pl:%' ORDER BY id <> 'cos', id`;
+    const choices = [...agents.map((a) => a.id), ...projects.map((p) => `pl:${p.name}`)];
+    const start = choices.length === 0 ? '<p class="meta">No agent to talk to yet (sbrain project add).</p>'
+      : form('/threads', device.csrf, `<div class="buttons"><select name="agent">${choices.map((id) =>
+        `<option value="${esc(id)}">${esc(id)}</option>`).join('')}</select>
 <select name="mode">${MODES.map((m) => `<option${m === 'discuss' ? ' selected' : ''}>${m}</option>`).join('')}</select>
-<button class="primary" type="submit">Talk to the Lead</button></div>`);
+<button class="primary" type="submit">Talk</button></div>`);
     return page('Threads', `<h1>Conversations</h1>${start}
 ${threads.map((t) => `<div class="item"><a href="/thread/${t.id}">${esc(t.agent_id)}</a>
 <div class="meta">${esc(t.surface)} · ${esc(t.mode)} · ${t.n} turn${t.n === 1 ? '' : 's'} · ${t.closed_at ? `ended ${esc(when(t.closed_at, tz))}`
@@ -431,11 +435,11 @@ ${threads.map((t) => `<div class="item"><a href="/thread/${t.id}">${esc(t.agent_
       const [job] = await deps.sql<{ status: string; last_error: string | null }[]>`
         SELECT status, last_error FROM jobs WHERE job_key = ${`thread:${id}:turn:${last.id}`} ORDER BY id DESC LIMIT 1`;
       if (job?.status === 'failed') {
-        state = `<p class="notice error">The Lead did not answer (${esc((job.last_error ?? 'error').slice(0, 120))}).</p>
+        state = `<p class="notice error">${esc(t.agent_id)} did not answer (${esc((job.last_error ?? 'error').slice(0, 120))}).</p>
 ${form(`/thread/${id}/retry`, device.csrf, '<button type="submit">Ask again</button>')}`;
       } else {
         waiting = true;
-        state = '<p class="meta">The Lead is answering… (this page reloads)</p>';
+        state = `<p class="meta">${esc(t.agent_id)} is answering… (this page reloads)</p>`;
       }
     }
     const open = t.surface === 'app' && t.closed_at === null;

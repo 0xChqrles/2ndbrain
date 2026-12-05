@@ -9,8 +9,12 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 import type { Db, Sql } from '../core/db.js';
-import { canonicalJson, sha256, type JsonObject, type JsonValue } from '../core/hash.js';
-import { seedKnownRecipients, seedOwnerSettings } from '../gate/settings.js';
+import { LEAD_TEMPLATE_FILE } from '../core/agents.js';
+import { sha256, type JsonObject, type JsonValue } from '../core/hash.js';
+import { DEFAULT_SYSTEM_DIR } from '../runner/charters.js';
+import { loadAgents } from './agents.js';
+import { leadAgentId, leadDefinition, upsertLeadAgent } from './projects.js';
+import { seedOwnerSettings } from '../gate/settings.js';
 
 const Handle = z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/);
 const AgentId = z.string().regex(/^[a-z][a-z0-9_.:-]{0,63}$/);
@@ -23,6 +27,7 @@ export const World = z.strictObject({
     id: Handle,
     name: z.string().min(1).max(100),
     description: z.string().max(300),
+    /** The project's Lead, `pl:<id>` (plan A4), made from the template (system/agents/pl-template.md); null: none. */
     lead: AgentId.nullable(),
     repo: z.string().regex(/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/).nullable(),
     default_branch: z.string().max(100).nullable(),
@@ -37,14 +42,6 @@ export const World = z.strictObject({
     /** Their active projects: a single one routes their messages when no conversation rule does. */
     projects: z.array(Handle),
   })),
-  agents: z.array(z.strictObject({
-    id: AgentId,
-    role: z.enum(['cos', 'qreader', 'writer', 'checker', 'project_lead', 'recap']),
-    runtime: z.enum(['step', 'loop', 'harness']),
-    def: z.record(z.string(), z.unknown()),
-  })),
-  /** Recipients the owner has already addressed (a first send to anyone else is a new-recipient floor). */
-  known_recipients: z.array(z.string()),
 });
 export type World = z.infer<typeof World>;
 
@@ -93,10 +90,9 @@ export async function loadWorld(dir: string): Promise<LoadedWorld> {
 function checkReferences({ world, routing }: LoadedWorld): void {
   const people = new Set([world.owner.handle, ...world.people.map((p) => p.handle)]);
   const projects = new Set(world.projects.map((p) => p.id));
-  const agents = new Set(world.agents.map((a) => a.id));
   const bad: string[] = [];
   for (const p of world.projects) {
-    if (p.lead !== null && !agents.has(p.lead)) bad.push(`project ${p.id}: unknown lead ${p.lead}`);
+    if (p.lead !== null && p.lead !== leadAgentId(p.id)) bad.push(`project ${p.id}: its lead is ${leadAgentId(p.id)}, not ${p.lead}`);
     for (const s of p.stakeholders) if (!people.has(s)) bad.push(`project ${p.id}: unknown stakeholder ${s}`);
   }
   for (const p of world.people) for (const pr of p.projects) if (!projects.has(pr)) bad.push(`person ${p.handle}: unknown project ${pr}`);
@@ -136,20 +132,26 @@ export interface SeedResult {
   conversations: number;
   agents: number;
   ownerSettings: string[];
-  knownRecipients: number;
 }
 
-/** Seeds the world. Idempotent: entities are found by alias and updated; settings already set are kept. */
-export async function seedWorld(sql: Sql, w: LoadedWorld): Promise<SeedResult> {
+/**
+ * Seeds the world. Idempotent: entities are found by alias and updated; settings already set are kept. The agents are
+ * the system's definitions (orch/agents.ts, as `sbrain serve` loads them at boot) plus each project's Lead from the
+ * template, as `sbrain project add` makes it.
+ */
+export async function seedWorld(sql: Sql, w: LoadedWorld, o: { systemDir?: string } = {}): Promise<SeedResult> {
   const { world, routing } = w;
+  const systemDir = o.systemDir ?? DEFAULT_SYSTEM_DIR;
+  const templateSha = sha256(await readFile(join(systemDir, 'agents', LEAD_TEMPLATE_FILE), 'utf8')).toString('hex');
   const counts = await sql.begin(async (tx) => {
-    for (const a of world.agents) {
-      const def = a.def as JsonObject;
-      await tx`
-        INSERT INTO agents (id, role, runtime, def, def_sha, status)
-        VALUES (${a.id}, ${a.role}, ${a.runtime}, ${tx.json(def)}, ${sha256(canonicalJson(def)).toString('hex')}, 'active')
-        ON CONFLICT (id) DO UPDATE SET role = EXCLUDED.role, runtime = EXCLUDED.runtime, def = EXCLUDED.def,
-          def_sha = EXCLUDED.def_sha, status = 'active', updated_at = now()`;
+    const system = await loadAgents(tx, systemDir);
+    if (system.errors.length > 0) throw new Error(`agent definitions: ${system.errors.join('; ')}`);
+    let leads = 0;
+    for (const p of world.projects) {
+      if (p.lead === null) continue;
+      await upsertLeadAgent(tx, p.lead, leadDefinition({ name: p.id, domain: world.domain,
+        template: { file: `system/agents/${LEAD_TEMPLATE_FILE}`, sha: templateSha } }));
+      leads++;
     }
     const person = new Map<string, string>();
     person.set(world.owner.handle, await upsertEntity(tx, { kind: 'person', value: world.owner.handle },
@@ -174,11 +176,10 @@ export async function seedWorld(sql: Sql, w: LoadedWorld): Promise<SeedResult> {
       const id = person.get(s.person);
       if (id) await addAlias(tx, id, s.alias_kind, s.value);
     }
-    return { people: person.size, projects: project.size, conversations: routing.conversations.length, agents: world.agents.length };
+    return { people: person.size, projects: project.size, conversations: routing.conversations.length, agents: system.loaded.length + leads };
   });
   const s = w.ownerSettings;
   const ownerSettings = await seedOwnerSettings(sql, { time_zone: s.time_zone, decision_windows: s.decision_windows,
     interrupt_senders: s.interrupt_senders, mode: s.mode, ...(s.quiet_hours ? { quiet_hours: s.quiet_hours as JsonValue } : {}) });
-  const knownRecipients = await seedKnownRecipients(sql, world.known_recipients);
-  return { ...counts, ownerSettings, knownRecipients };
+  return { ...counts, ownerSettings };
 }

@@ -1,7 +1,7 @@
 // normalizeTelegram: raw_inbound payload → NormalizedTelegramEvent (ARCHITECTURE.md §7.1 normalize, §7.3; D-127).
 //
 // Pure and deterministic, like normalizeSlack: same row, same output; no I/O, no clock, no model. Orch calls it and
-// writes `events`. It returns no origin, integrity or domain (D-65): orch derives those from the sources row and the
+// writes `events`. It returns no origin or domain (D-65): orch derives those from the sources row and the
 // provider-set fields used here (`out`, `fromId`, `mentioned`, `fwdFrom`, `media`), never from message text.
 // Forwards and files are surfaced so orch can badge them `forwarded` / `attachment` and keep them untrusted (D-66).
 
@@ -19,7 +19,8 @@ export interface NormalizedTelegramEvent {
   direction: 'in' | 'out';
   threadKey: string;
   conversation: { key: string; type: ChatKind; title: string | null };
-  author: { kind: 'telegram_user' | 'telegram_chat' | 'telegram_channel'; id: string } | null;
+  /** `telegram_bot` for a user the connector saw flagged as a bot (raw `sender_bot`, D-265): orch drops it as noise. */
+  author: { kind: 'telegram_user' | 'telegram_bot' | 'telegram_chat' | 'telegram_channel'; id: string } | null;
   text: string;
   contentHash: string; // sha256 hex of the text
   /** Only supergroups and channels have message links; for other chats the card names the chat. */
@@ -60,7 +61,7 @@ export function normalizeTelegram(input: unknown): NormalizedTelegramEvent | nul
     direction,
     threadKey: threadKey(conv, m),
     conversation: { key: conv, type: raw.chat.kind, title: raw.chat.title },
-    author: author(m, raw.owner_id, direction),
+    author: botOrNot(author(m, raw.owner_id, direction), raw.sender_bot === true && direction === 'in'),
     text,
     contentHash: sha256(text).toString('hex'),
     permalink: telegramPermalink(m.peerId, m.id),
@@ -88,6 +89,11 @@ function author(m: TgMessage, ownerId: string, direction: 'in' | 'out'): Normali
   if (m.peerId._ === 'PeerUser') return { kind: 'telegram_user', id: direction === 'out' ? ownerId : m.peerId.userId };
   if (m.peerId._ === 'PeerChannel') return authorOf(m.peerId);
   return null;
+}
+
+/** A bot sender is a `telegram_bot` author (never the owner: only an incoming message's sender can be one). */
+function botOrNot(a: NormalizedTelegramEvent['author'], bot: boolean): NormalizedTelegramEvent['author'] {
+  return bot && a?.kind === 'telegram_user' ? { kind: 'telegram_bot', id: a.id } : a;
 }
 
 function authorOf(p: Peer): NonNullable<NormalizedTelegramEvent['author']> {

@@ -1,9 +1,10 @@
 // `sbrain conn <source>`: one connector per source (sbrain-conn@<source>.service, from P1). INSERT into raw_inbound and
 // its own source_cursors only, with that source's read credentials only (ARCHITECTURE.md §3.2, §7.2).
 // Implemented:
-//   `slack` (read-only, D-114, D-126). Credentials: db-url, slack-user-token (xoxp-), slack-app-token (xapp-).
-//   `telegram_user` (read-only MTProto, D-127). Credentials: db-url and the session file `sbrain telegram login`
-//     writes (SBRAIN_TELEGRAM_SESSION_FILE).
+//   `slack` (D-114, D-126). Credentials: db-url, slack-user-token (xoxp-), slack-app-token (xapp-). The connector only
+//     reads; sends are the gate's executors (gate/slack.ts, D-267), with the same user token.
+//   `telegram_user` (MTProto on mtcute, D-127, D-269). Credentials: db-url and the session file `sbrain telegram
+//     login` writes (SBRAIN_TELEGRAM_SESSION_FILE); the client is the process's shared one (telegram/account.ts).
 // Attachments (D-128) go to SBRAIN_DATA_DIR/files/<sha256>.
 // `sbrain serve --connectors` runs `runConnector` for every active source inside its own process.
 
@@ -42,6 +43,7 @@ export async function runConnector(o: { sql: Sql; cfg: InstanceConfig; source: s
   const stop = new AbortController();
   const onOuter = (): void => stop.abort();
   o.signal.addEventListener('abort', onOuter, { once: true });
+  await stampFirstRun(o.sql, o.source);
   const watch = watchSourceStatus(o.sql, o.source, stop, o.log, o.statusPollMs ?? 15_000);
   const alive = heartbeat(o.sql, o.source, o.heartbeatMs ?? CONNECTOR_HEARTBEAT_MS);
   try {
@@ -51,6 +53,19 @@ export async function runConnector(o: { sql: Sql; cfg: InstanceConfig; source: s
     clearInterval(alive);
     o.signal.removeEventListener('abort', onOuter);
   }
+}
+
+/**
+ * The first time a connector ran for this source (`_first_run`, written once, database time). The first sweep
+ * backfills days of history; orch never opens an auto-executing case for a message older than this (orch/stages.ts
+ * triage, D-284 (9)): those asks go to the brief.
+ */
+export const FIRST_RUN_CURSOR = '_first_run';
+
+async function stampFirstRun(sql: Sql, source: string): Promise<void> {
+  await sql`INSERT INTO source_cursors (source_id, cursor_key, value, updated_at)
+            SELECT id, ${FIRST_RUN_CURSOR}, now()::text, now() FROM sources WHERE id = ${source}
+            ON CONFLICT (source_id, cursor_key) DO NOTHING`;
 }
 
 /** A running connector stamps its `_alive` cursor this often; serve's monitor raises alert 2 after twice that (D-228). */
@@ -72,7 +87,7 @@ function heartbeat(sql: Sql, source: string, ms: number): NodeJS.Timeout {
 }
 
 /**
- * Revocation (SECURITY §9.5, D-195): `sbrain revoke source` sets the row `revoked`; the running connector sees it at
+ * Revocation (ACTIONS §9.5, D-195): `sbrain revoke source` sets the row `revoked`; the running connector sees it at
  * its next poll and stops. Rows stored in between are dropped by normalize (orch/stages.ts), so nothing is ingested
  * after the revoke either way.
  */
@@ -110,13 +125,11 @@ async function runConnectorInner(o: { sql: Sql; cfg: InstanceConfig; source: str
     return 0;
   }
   if (row.connector === 'telegram_user') {
-    const { readSessionFile } = await import('./telegram/session.js');
-    const { createTelegramClient, gramjsTelegramApi } = await import('./telegram/mtproto.js');
+    const { leaseTelegramAccount } = await import('./telegram/account.js');
     const { runTelegramConnector } = await import('./telegram/connector.js');
-    const s = await readSessionFile(cfg.telegramSessionFile);
-    const client = createTelegramClient('read', { apiId: s.api_id, apiHash: s.api_hash, session: s.session });
-    await client.connect();
-    await runTelegramConnector({ sql, sourceId: source, api: gramjsTelegramApi(client), log: o.log, signal, dataDir: cfg.dataDir });
+    const lease = await leaseTelegramAccount(cfg.telegramSessionFile);
+    // runTelegramConnector disconnects the api when it ends, which releases the lease.
+    await runTelegramConnector({ sql, sourceId: source, api: lease.api, log: o.log, signal, dataDir: cfg.dataDir });
     return 0;
   }
   o.log.error('no connector implementation', { source, connector: row.connector });

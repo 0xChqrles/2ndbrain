@@ -41,7 +41,7 @@ describe.skipIf(!TEST_DB_URL)('recap cards (S-chat memory, mock Telegram, live d
   beforeAll(async () => {
     db = await freshDb();
     await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES
-      ('pl:runtime', 'project_lead', 'harness', '{}', ${'0'.repeat(64)}), ('recap', 'recap', 'step', '{}', ${'0'.repeat(64)})`;
+      ('pl:runtime', 'project_lead', 'agent', '{}', ${'0'.repeat(64)}), ('recap', 'recap', 'step', '{}', ${'0'.repeat(64)})`;
     const [p] = await db.sql<{ id: string }[]>`INSERT INTO entities (kind, name) VALUES ('project', 'runtime') RETURNING id`;
     projectId = p?.id ?? '';
     tg = new TelegramBotMock(OWNER);

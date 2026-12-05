@@ -1,5 +1,5 @@
 // Config loader (stub). The real loader reads /etc/sbrain/instance.yaml and the deploy-owned system repo
-// (agents, policy, floors, models, routing, modes, notify; ROADMAP.md §15.3 item 2). Until a YAML parser is
+// (agents, models, routing, modes, notify; ROADMAP.md §15.3 item 2). Until a YAML parser is
 // chosen, the instance identity comes from the environment and secrets from systemd credentials.
 
 import { readFile } from 'node:fs/promises';
@@ -18,6 +18,8 @@ export const InstanceConfig = z.object({
   telegramSessionFile: z.string().min(1),
   /** Read-only mirrors of the projects' repos, `<mirrors>/<owner>/<name>`: the Leads' checkout source (§13.4). */
   mirrorsDir: z.string().min(1),
+  /** The owner's knowledge repository (plan A6): the CoS works at its root, Lead Pro in `pro/`, Lead Perso in `perso/`. */
+  knowledgeDir: z.string().min(1),
 });
 export type InstanceConfig = z.infer<typeof InstanceConfig>;
 
@@ -26,6 +28,7 @@ export type InstanceConfig = z.infer<typeof InstanceConfig>;
  *   SBRAIN_DATA_DIR               default `/srv/sbrain/<instance>/data`
  *   SBRAIN_TELEGRAM_SESSION_FILE  default `/srv/sbrain/<instance>/secrets/telegram.session` (mode 0600)
  *   SBRAIN_MIRRORS_DIR            default `<data dir>/mirrors`
+ *   SBRAIN_KNOWLEDGE_DIR          default `<data dir>/../knowledge` (`/srv/sbrain/<instance>/knowledge`)
  */
 export function loadInstanceConfig(env: NodeJS.ProcessEnv = process.env): InstanceConfig {
   const instance = env['SBRAIN_INSTANCE'] ?? 'home';
@@ -37,10 +40,16 @@ export function loadInstanceConfig(env: NodeJS.ProcessEnv = process.env): Instan
     dataDir: env['SBRAIN_DATA_DIR'] ?? `/srv/sbrain/${instance}/data`,
     telegramSessionFile: env['SBRAIN_TELEGRAM_SESSION_FILE'] ?? `/srv/sbrain/${instance}/secrets/telegram.session`,
     mirrorsDir: env['SBRAIN_MIRRORS_DIR'] ?? join(env['SBRAIN_DATA_DIR'] ?? `/srv/sbrain/${instance}/data`, 'mirrors'),
+    knowledgeDir: env['SBRAIN_KNOWLEDGE_DIR'] ?? defaultKnowledgeDir(env['SBRAIN_DATA_DIR'] ?? `/srv/sbrain/${instance}/data`),
   });
 }
 
-/** The repository root (the checkout `sbrain` runs from): `system/`, `fixtures/` and `agent-image/` live there. */
+/** The knowledge repository next to the data directory (`/srv/sbrain/<instance>/knowledge`, D-110 layout). */
+export function defaultKnowledgeDir(dataDir: string): string {
+  return join(dataDir, '..', 'knowledge');
+}
+
+/** The repository root (the checkout `sbrain` runs from): `system/`, `fixtures/` and `deploy/` live there. */
 export const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 
 /** The deploy-owned system dir (agents, modes, policy); a relative SBRAIN_SYSTEM_DIR is taken from the repo root. */

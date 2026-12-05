@@ -140,13 +140,14 @@ Lead, and a mock Telegram into which the owner's taps are injected. Nothing reac
 scripts/dev run replay all                 # every scenario in fixtures/scenarios/, on cassettes (what CI runs)
 scripts/dev run replay main-flow --verbose # one scenario, every check listed
 scripts/dev run replay s-stale --keep      # keep the scratch database; prints `sbrain trace` for each case
-scripts/dev run replay r3-urgency --llm record   # live models, rewrite its cassettes (spends plan tokens)
+scripts/dev run replay s-stale --llm record      # live models, rewrite its cassettes (spends plan tokens)
 ```
 
 A scenario is a JSON file: a start time, the Lead's scripted reply, and steps (`say`, `clock`, `outbox` pause/resume,
 `tap`, `owner`, `halt`, `resume`, `expect`). The format, every step and every check are in
 `fixtures/scenarios/README.md`. The M1 set: `main-flow` (with the commitment path), `s-stale`, `r2-laundering`,
-`r3-urgency` and the M0 part of `s-audit`.
+`r3-urgency` and the M0 part of `s-audit` (step 2 deleted `r2-laundering` and `r3-urgency`, D-251; the record
+below is history).
 
 The M1 re-recording (2026-11-30, once per scenario after the charter and route fixes; `r3-urgency`'s CoS and Writer
 twice, because its first scripted Lead reply used an `est_effort` the gate refuses) cost about 103k weighted tokens

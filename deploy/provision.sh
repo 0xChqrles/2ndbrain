@@ -5,10 +5,11 @@
 #
 #   sudo sh provision.sh [--repo <git url>] [--ref <branch>] [--from <local checkout>] [--no-start]
 #
-# It installs: PostgreSQL 18 + pgvector (PGDG), Docker, git, a pinned Node 24 and restic (SHA-256 checked), the pinned
-# Claude Code CLI for the step runner (the agent image's package); creates the `sbrain` user, /srv/sbrain, the database
-# role (LOGIN CREATEDB, a random password) and database; writes /etc/sbrain/creds/db-url; installs the units, tmpfiles
-# and the /usr/local/bin/sbrain wrapper; then runs deploy/deploy.sh (build, migrate, agent image, restart, selftest).
+# It installs: PostgreSQL 18 + pgvector (PGDG), Docker (a tool for the agents; sbrain itself no longer uses it), git, a
+# pinned Node 24 and restic (SHA-256 checked), the pinned Claude Code CLI (deploy/claude); creates the `sbrain` user
+# (a bash shell and passwordless sudo: agent sessions run as this user with full tools, D-242, D-273), /srv/sbrain, the
+# database role (LOGIN CREATEDB, a random password) and database; writes /etc/sbrain/creds/db-url; installs the units,
+# tmpfiles and the /usr/local/bin/sbrain wrapper; then runs deploy/deploy.sh (build, migrate, restart, selftest).
 # What it leaves to the owner (printed at the end): the other secrets, the Telegram owner id, the backup target and the
 # heartbeat URL, then enabling the timers and `sbrain ops arm`. No firewall or Tailscale changes are made here: see
 # deploy/README.md "Network".
@@ -85,13 +86,25 @@ if ! /usr/local/bin/restic version 2>/dev/null | grep -q "restic $RESTIC_VERSION
 fi
 
 say "users and directories"
-id sbrain >/dev/null 2>&1 || useradd --system --home-dir /srv/sbrain/home --shell /usr/sbin/nologin --user-group sbrain
-usermod -aG docker sbrain
+id sbrain >/dev/null 2>&1 || useradd --system --home-dir /srv/sbrain/home --shell /bin/bash --user-group sbrain
+# Agent sessions (Claude Code with full tools, D-242) run as sbrain: a login shell for their Bash tool, Docker, and
+# passwordless sudo for anything that needs root (installing packages, …). Halt kills their sudo children through the
+# same rule (core/proctree.ts, D-273).
+usermod -s /bin/bash -aG docker sbrain
 install -d -m 0755 /srv/sbrain /srv/sbrain/app
 install -d -m 0750 -o sbrain -g sbrain /srv/sbrain/home /srv/sbrain/home/data
 install -d -m 0700 -o sbrain -g sbrain /srv/sbrain/home/secrets
+# The owner's knowledge repository (plan A6, D-279): the CoS works at its root, Lead Pro in pro/, Lead Perso in perso/.
+# sbrain serve adds the dossier stubs and the first commit at boot; agents commit there.
+install -d -m 0750 -o sbrain -g sbrain /srv/sbrain/home/knowledge /srv/sbrain/home/knowledge/pro /srv/sbrain/home/knowledge/perso
+[ -d /srv/sbrain/home/knowledge/.git ] || sudo -u sbrain -H git -C /srv/sbrain/home/knowledge init -q
 install -d -m 0755 /etc/sbrain
 install -d -m 0750 -g sbrain /etc/sbrain/creds
+# The agents commit in their worktrees (Lead branches lead/<project>, D-273): a git identity of their own.
+sudo -u sbrain -H git config --global user.name >/dev/null 2>&1 \
+  || sudo -u sbrain -H git config --global user.name "sbrain agent"
+sudo -u sbrain -H git config --global user.email >/dev/null 2>&1 \
+  || sudo -u sbrain -H git config --global user.email "sbrain@localhost"
 
 say "code"
 if [ -n "$FROM" ]; then
@@ -141,9 +154,14 @@ fi
 # prompt for this one command only.
 printf '%%sudo ALL=(sbrain) NOPASSWD: /usr/local/bin/sbrain\n' > /etc/sudoers.d/sbrain
 chmod 0440 /etc/sudoers.d/sbrain
+# The sbrain user (the service and its agent sessions) may run anything as root without a password (D-242, D-273).
+printf 'sbrain ALL=(ALL:ALL) NOPASSWD: ALL\n' > /etc/sudoers.d/sbrain-agent.new
+chmod 0440 /etc/sudoers.d/sbrain-agent.new
+visudo -cqf /etc/sudoers.d/sbrain-agent.new
+mv /etc/sudoers.d/sbrain-agent.new /etc/sudoers.d/sbrain-agent
 systemctl daemon-reload
 
-say "build, migrate, agent image, restart, selftest (deploy.sh)"
+say "build, migrate, restart, selftest (deploy.sh)"
 # serve refuses to start without the Claude token: restart it only once that secret is in place.
 if [ "$START" = 1 ] && [ -s /etc/sbrain/creds/claude-oauth-token ]; then
   sh /srv/sbrain/app/deploy/deploy.sh --no-pull

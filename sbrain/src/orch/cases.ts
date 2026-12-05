@@ -2,10 +2,12 @@
 //
 //   case.open ─▶ new ─┬─ forced consult ─▶ investigating ─▶ awaiting_consult ─(reply | timeout)─┐
 //                     └──────────────────────────────────────────────────────────▶ drafting ◀─┘
-//   drafting: cos.case ─▶ draft ─▶ propose (gate) ─▶ proposed ─▶ notify
+//   drafting: cos.case ─▶ draft ─▶ propose (gate) ─▶ proposed ─┬─ (default, D-241) the gate already approved it
+//                                                              └─ (ask_actions names a member) notify: the owner's card
 //   then the outcome follows the proposal (syncCases): approved ─▶ executing ─▶ done | failed; rejected; expired;
-//   an invalidated card (a newer message, S-stale) or an expired approval sends the case back to drafting at a new
-//   revision: the CoS rechecks and proposes again.
+//   an invalidated bundle (a newer message, S-stale) or an expired approval sends the case back to drafting at a new
+//   revision: the CoS rechecks and proposes again; a bundle a halt stopped parks the case for the owner (D-198, G6).
+//   Once an auto bundle has finished, the owner is told what was done (outcomes.ts, INTERFACE §11 v2).
 //
 // Every transition is guarded (`UPDATE … WHERE state = … AND revision = …`) and goes through the transition trigger
 // with `sbrain.actor` set. Jobs carry the revision they were made for; a job for an older revision is a no-op.
@@ -14,21 +16,26 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { crashPoint } from '../core/crash.js';
 import { ConsultRequest, CosCaseOutput, QReadOutput, WriterOutput, type ContentSpec } from '../core/protocol.js';
-import type { JsonObject, JsonValue } from '../core/hash.js';
+import { sha256, type JsonObject, type JsonValue } from '../core/hash.js';
 import { cancelCaseConsults } from '../gate/control.js';
-import { closeSession, invalidatePending, isHalted, openSession, propose } from '../gate/gateway.js';
+import { closeSession, invalidatePending, isHalted, openSession, ownerAskTypes, propose } from '../gate/gateway.js';
 import { localIsoMinute, resolveDeadline, respondBy } from './deadline.js';
 import { enqueue, PermanentJobError } from './jobs.js';
 import { askHandledFromBrief } from './brief.js';
 import { notifierDeps, notify } from './notifier.js';
 import type { ConsultOutcome, CosCaseInput } from './ports.js';
-import type { QReadStage, RouteStage } from './stages.js';
+import type { NormalizeStage, QReadStage, RouteStage } from './stages.js';
+import { SLACK_SEND_TYPES, slackEscape, slackReplyTarget } from '../gate/slack.js';
+import { TELEGRAM_SEND_TYPES, telegramTopicOf } from '../gate/telegram.js';
+import { checkSinkText, formatFlags } from '../core/containment.js';
 import { cardLine, DEFAULT_BUDGETS, DEFAULT_CONSULT_TIMEOUT_MS, getStage, loadOwnerSettings, normalizeForQuote, runOutput,
   runStep, threadMessages, transitionCase, type CaseState, type NextJob, type OrchDeps } from './support.js';
 
 export interface CaseRow {
   id: string;
   domain: string;
+  /** pro, perso or project:<slug> (plan T4): the source event's scope at case.open. */
+  scope: string;
   project_id: string | null;
   thread_key: string;
   revision: number;
@@ -44,7 +51,7 @@ export interface CaseRow {
 
 export async function loadCase(deps: OrchDeps, caseId: string): Promise<CaseRow> {
   const [c] = await deps.sql<CaseRow[]>`
-    SELECT id, domain, project_id, thread_key, revision, state, consult_status, respond_by, deadline, deadline_text,
+    SELECT id, domain, scope, project_id, thread_key, revision, state, consult_status, respond_by, deadline, deadline_text,
            tree_id, sender_id, source_event FROM cases WHERE id = ${caseId}`;
   if (!c) throw new PermanentJobError('case not found');
   return c;
@@ -71,16 +78,16 @@ export async function caseOpenStage(deps: OrchDeps, eventId: string, askIndex: n
   if (result.triage !== 'case' && !(result.triage === 'brief' && await askHandledFromBrief(sql, eventId, askIndex))) {
     throw new PermanentJobError('no such triaged ask');
   }
-  const [e] = await sql<{ domain: string; thread_key: string | null; occurred_at: Date }[]>`
-    SELECT domain, thread_key, occurred_at FROM events WHERE id = ${eventId}`;
+  const [e] = await sql<{ domain: string; scope: string; thread_key: string | null; occurred_at: Date }[]>`
+    SELECT domain, scope, thread_key, occurred_at FROM events WHERE id = ${eventId}`;
   if (!e || e.thread_key === null) throw new PermanentJobError('event has no thread');
   const settings = await loadOwnerSettings(sql, deps);
   const deadline = result.deadline === null ? null : new Date(result.deadline);
   const rb = deadline === null ? null : respondBy(deadline, e.occurred_at, settings.windows, settings.timeZone);
   const inserted = await sql<{ id: string }[]>`
-    INSERT INTO cases (domain, project_id, thread_key, ask_hash, state, respond_by, sender_id, source_event, deadline,
+    INSERT INTO cases (domain, scope, project_id, thread_key, ask_hash, state, respond_by, sender_id, source_event, deadline,
                        deadline_text)
-    VALUES (${e.domain}, ${route.project_id}, ${e.thread_key}, ${askHash(ask.quote)}, 'new', ${rb}, ${route.author_id},
+    VALUES (${e.domain}, ${e.scope}, ${route.project_id}, ${e.thread_key}, ${askHash(ask.quote)}, 'new', ${rb}, ${route.author_id},
             ${eventId}, ${deadline}, ${ask.due_text})
     ON CONFLICT (thread_key, ask_hash) DO NOTHING
     RETURNING id`;
@@ -92,7 +99,10 @@ export async function caseOpenStage(deps: OrchDeps, eventId: string, askIndex: n
   return row.id;
 }
 
-/** Why a case does or doesn't consult its project's Lead (§7.8 forced-consult rule). */
+/**
+ * Why a case does or doesn't consult its project's Lead (§7.8 forced-consult rule): a technical ask in a project with
+ * an active Lead consults that Lead, whoever sent it (the stakeholder condition is gone, plan T6, D-263).
+ */
 export interface ConsultDecision {
   consult: boolean;
   lead: string | null;
@@ -111,10 +121,6 @@ export async function consultDecision(deps: OrchDeps, c: CaseRow): Promise<Consu
   const [agent] = lead === null ? [] : await sql<{ status: string }[]>`SELECT status FROM agents WHERE id = ${lead}`;
   if (lead === null || agent?.status !== 'active') {
     return { consult: false, lead: null, skippedReason: `${p?.name ?? 'the project'} has no active Lead` };
-  }
-  const stakeholders = Array.isArray(p?.attrs['stakeholders']) ? (p.attrs['stakeholders'] as string[]) : [];
-  if (c.sender_id === null || !stakeholders.includes(c.sender_id)) {
-    return { consult: false, lead, skippedReason: `sender is not a stakeholder of ${p?.name ?? 'the project'}` };
   }
   return { consult: true, lead, skippedReason: null };
 }
@@ -171,7 +177,8 @@ export async function consultStage(deps: OrchDeps, caseId: string, revision: num
       why: 'The owner needs to know if this is feasible before replying.', want: 'feasibility', mode: 'quick',
       context_refs: c.source_event === null ? [] : [{ kind: 'event', id: c.source_event }] });
     const deadline = new Date(deps.now().getTime() + (deps.consultTimeoutMs ?? DEFAULT_CONSULT_TIMEOUT_MS));
-    const out = await runStep(deps, { agent: lead, sessionAgent: 'cos', runtime: 'harness', triggerKind: consultKind(revision),
+    const out = await runStep(deps, { agent: lead, sessionAgent: 'cos', runtime: 'agent', triggerKind: consultKind(revision),
+      crashAt: 'orch.step.consult.after_model_call',
       triggerRef: caseId, treeId: c.tree_id, caseId, domain: c.domain,
       budgetTokens: deps.budgets?.consult ?? DEFAULT_BUDGETS.consult, manifest: { case: caseId, want: 'feasibility' } },
     (auth) => deps.steps.consulter.consult({ caseId, treeId: c.tree_id, domain: c.domain, leadAgent: lead, projectId,
@@ -253,16 +260,36 @@ export async function lateConsultTick(deps: OrchDeps): Promise<number> {
     // The card's own status, not only the case's: syncCases runs after this tick, so a card approved a moment ago
     // still has its case `proposed`.
     const after = r.p_status === 'approved' || r.state === 'approved' || r.state === 'executing' || r.state === 'done';
+    // An auto proposal (D-241) went out without the owner: say so rather than "you decided".
+    const [auto] = !after || r.p_id === null ? [] : await sql`
+      SELECT 1 FROM executions x JOIN actions a ON a.id = x.action_id WHERE a.proposal_id = ${r.p_id} AND x.authorization_kind = 'auto'
+      LIMIT 1`;
     const parked = r.state === 'halted' || r.state === 'paused';
     await notify(notifierDeps(deps), { kind: 'consult_late', tier: withdrawn || after ? 'decide' : 'brief', dedupKey: r.reply_id,
       body: { what: `${r.lead} answered late: ${verdict}${conf}`, why: answer.replace(/\s+/g, ' ').trim() || 'No answer text.',
         recommend: withdrawn ? 'The card made without it is withdrawn; a new one follows.'
-          : after ? 'You already decided without it; check it still holds.'
+          : after && auto ? 'The reply already went out without it; check it still holds.'
+            : after ? 'You already decided without it; check it still holds.'
             : parked ? 'The case is paused; restarting it uses this answer.' : 'Nothing to decide: the case is closed.' } });
     deps.log?.info('late consult reply', { case: r.case_id, state: r.state, withdrawn });
     n++;
   }
   return n;
+}
+
+/** How many of the thread's latest messages the CoS sees. */
+const THREAD_WINDOW = 20;
+
+/**
+ * The thread the CoS decided this revision on (its run's manifest, D-259): the gate refuses to run a reply when a
+ * newer inbound message it never saw is on the thread. Null for a run recorded before the manifest carried it.
+ */
+async function cosSeen(deps: OrchDeps, caseId: string, revision: number): Promise<{ eventIds: string[]; since: string | null } | null> {
+  const [r] = await deps.sql<{ seen: JsonValue; since: JsonValue }[]>`
+    SELECT context_manifest->'thread_seen' AS seen, context_manifest->'thread_since' AS since FROM runs
+    WHERE agent_id = 'cos' AND trigger_kind = ${caseKind(revision)} AND trigger_ref = ${caseId} AND status = 'ok'`;
+  if (!r || !Array.isArray(r.seen)) return null;
+  return { eventIds: r.seen.filter((x): x is string => typeof x === 'string'), since: typeof r.since === 'string' ? r.since : null };
 }
 
 export async function cosCaseStage(deps: OrchDeps, caseId: string, revision: number): Promise<void> {
@@ -294,7 +321,7 @@ export async function cosCaseStage(deps: OrchDeps, caseId: string, revision: num
     deadline: c.deadline?.toISOString() ?? null,
     deadlineUnparsed: c.deadline === null ? c.deadline_text : null,
     respondBy: c.respond_by?.toISOString() ?? null,
-    thread: await threadMessages(sql, c.thread_key, { limit: 20 }),
+    thread: await threadMessages(sql, c.thread_key, { limit: THREAD_WINDOW }),
     consult: reply !== null ? { status: 'answered', reply }
       : c.consult_status === 'timed_out' ? { status: 'timed_out' } : { status: 'none', skippedReason: decision.skippedReason },
     recheck: prev && revision > 0 ? { previousProposal: prev.id, reason: prev.status } : null,
@@ -302,7 +329,10 @@ export async function cosCaseStage(deps: OrchDeps, caseId: string, revision: num
   };
   const out = CosCaseOutput.parse(await runStep(deps, { agent: 'cos', runtime: 'step', triggerKind: caseKind(revision),
     triggerRef: caseId, treeId: c.tree_id, caseId, domain: c.domain, budgetTokens: deps.budgets?.cos ?? DEFAULT_BUDGETS.cos,
-    manifest: { case: caseId, revision, thread: input.thread.length, consult: input.consult.status } },
+    // thread_seen / thread_since: what the CoS decided on, for the gate's staleness check at propose (S-stale, D-259).
+    manifest: { case: caseId, revision, thread: input.thread.length, consult: input.consult.status,
+      thread_seen: input.thread.map((m) => m.eventId),
+      thread_since: input.thread.length >= THREAD_WINDOW ? (input.thread[0]?.occurredAt ?? null) : null } },
   (auth) => deps.steps.cos.caseStep(input, auth),
   (o) => CosCaseOutput.parse(o) as unknown as JsonObject));
   if (out.decision === 'no_action') {
@@ -322,7 +352,7 @@ export async function draftStage(deps: OrchDeps, caseId: string, revision: numbe
   const c = await loadCase(deps, caseId);
   if (c.state !== 'drafting' || c.revision !== revision) return;
   const cos = await cosOutput(deps, caseId, revision);
-  const thread = await threadMessages(sql, c.thread_key, { limit: 20 });
+  const thread = await threadMessages(sql, c.thread_key, { limit: THREAD_WINDOW });
   const [to] = c.sender_id === null ? [] : await sql<{ name: string }[]>`SELECT name FROM entities WHERE id = ${c.sender_id}`;
   const check = await draftCheckAllowance(deps, c, cos.content_spec);
   let fallback = true;
@@ -371,15 +401,27 @@ async function cosOutput(deps: OrchDeps, caseId: string, revision: number): Prom
 
 // ─────────────────────────────── 8. propose ───────────────────────────────
 
-/** The gate bundle for a case (§15.1 step 8): A1 chat.send, A2 github.issue.create (when configured), then commitments. */
+/**
+ * The gate bundle for a case (§15.1 step 8): A1 the reply, A2 github.issue.create (when configured), then commitments.
+ * The reply goes back where the ask came from: `slack.message.reply` for a Slack source (in the ask's thread, or at the
+ * top level of an unthreaded DM; the Writer's plain text escaped for mrkdwn, D-267), `telegram.message.send` for the
+ * owner's Telegram account (in the ask's forum topic; quoting the ask in a group, not in a private chat; D-271), else
+ * the sim's `chat.send`.
+ */
 export async function buildBundle(deps: OrchDeps, c: CaseRow, cos: CosCaseOutput, text: string)
   : Promise<{ type: string; params: JsonObject }[]> {
   const route = c.source_event === null ? null : await getStage<RouteStage>(deps.sql, c.source_event, 'route');
   const [src] = c.source_event === null ? [] : await deps.sql<{ occurred_at: Date }[]>`
     SELECT occurred_at FROM events WHERE id = ${c.source_event}`;
   const { timeZone } = await loadOwnerSettings(deps.sql, deps);
+  const slack = await slackReplyOf(deps, c);
+  const telegram = slack === null ? await telegramReplyOf(deps, c) : null;
   const actions: { type: string; params: JsonObject }[] = [
-    { type: 'chat.send', params: { channel: route?.channel ?? '', thread_key: c.thread_key, text } },
+    slack !== null
+      ? { type: 'slack.message.reply', params: { conversation: slack.conversation, thread_ts: slack.thread_ts, text: slackEscape(text) } }
+      : telegram !== null
+        ? { type: 'telegram.message.send', params: { ...telegram, text } }
+        : { type: 'chat.send', params: { channel: route?.channel ?? '', thread_key: c.thread_key, text } },
   ];
   if (deps.github && cos.issue) {
     actions.push({ type: 'github.issue.create', params: { repo: deps.github.repo, title: cos.issue.title, body: cos.issue.body, labels: [] } });
@@ -389,6 +431,39 @@ export async function buildBundle(deps: OrchDeps, c: CaseRow, cos: CosCaseOutput
       due_at: commitmentDue(k, c, src?.occurred_at ?? null, timeZone) } });
   }
   return actions;
+}
+
+/** Where a Slack-sourced case's reply goes (conversation key and thread), or null for any other source. */
+async function slackReplyOf(deps: OrchDeps, c: CaseRow): Promise<{ conversation: string; thread_ts: string | null } | null> {
+  if (c.source_event === null) return null;
+  const [s] = await deps.sql<{ connector: string }[]>`
+    SELECT s.connector FROM events e JOIN sources s ON s.id = e.source_id WHERE e.id = ${c.source_event}`;
+  if (s?.connector !== 'slack') return null;
+  const norm = await getStage<NormalizeStage>(deps.sql, c.source_event, 'normalize');
+  const conversation = norm?.conversation.key ?? '';
+  const target = slackReplyTarget(conversation, c.thread_key);
+  if (target === null) throw new PermanentJobError('slack case thread is not in its conversation');
+  return { conversation, thread_ts: target.thread_ts };
+}
+
+/**
+ * Where a reply to a case from the owner's Telegram account goes, or null for any other source: the conversation, its
+ * forum topic (from the thread key), and, in a group, the ask's message id as the reply quote (a private chat gets a
+ * plain message, as a person would answer).
+ */
+async function telegramReplyOf(deps: OrchDeps, c: CaseRow)
+  : Promise<{ conversation: string; topic_id: number | null; reply_to_msg_id: number | null } | null> {
+  if (c.source_event === null) return null;
+  const [s] = await deps.sql<{ connector: string; object_key: string }[]>`
+    SELECT s.connector, e.object_key FROM events e JOIN sources s ON s.id = e.source_id WHERE e.id = ${c.source_event}`;
+  if (s?.connector !== 'telegram_user') return null;
+  const norm = await getStage<NormalizeStage>(deps.sql, c.source_event, 'normalize');
+  const conversation = norm?.conversation.key ?? '';
+  const target = telegramTopicOf(conversation, c.thread_key);
+  if (target === null) throw new PermanentJobError('telegram case thread is not in its conversation');
+  const ask = s.object_key.startsWith(`${conversation}:`) ? Number(s.object_key.slice(conversation.length + 1)) : NaN;
+  const quote = norm?.conversation.type !== 'user' && Number.isSafeInteger(ask) && ask > 0 ? ask : null;
+  return { conversation, topic_id: target.topic_id, reply_to_msg_id: quote };
 }
 
 function commitmentDue(k: ContentSpec['commitments'][number], c: CaseRow, ref: Date | null, timeZone: string): string | null {
@@ -402,6 +477,13 @@ export async function proposeStage(deps: OrchDeps, caseId: string, revision: num
   const { sql } = deps;
   const c = await loadCase(deps, caseId);
   if (c.state !== 'drafting' || c.revision !== revision) return;
+  // The owner revoked the case's session tree (`sbrain revoke session|tree`): nothing it would propose executes, so the
+  // case closes silently instead of proposing from a fresh session in the same tree (D-284 (8)).
+  const [revoked] = await sql`SELECT 1 FROM sessions WHERE tree_id = ${c.tree_id} AND revoked_at IS NOT NULL LIMIT 1`;
+  if (revoked) {
+    await transitionCase(sql, caseId, ['drafting'], 'closed_silent', 'orch:revoked', { revision });
+    return;
+  }
   const cos = await cosOutput(deps, caseId, revision);
   const written = writerFallback ? null : await runOutput(sql, 'writer', caseKind(revision), caseId);
   const text = written === null ? cos.content_spec.plain_draft : WriterOutput.parse(written).text;
@@ -416,29 +498,64 @@ export async function proposeStage(deps: OrchDeps, caseId: string, revision: num
   try {
     // The gate checks the text against the spec ∪ thread (D-38 b). A Writer draft it refuses falls back to the CoS's
     // plain draft once, and the card says so; a refused plain draft fails the proposal (§15.1 step 7).
-    const thread = await threadMessages(sql, c.thread_key, { limit: 20 });
+    const thread = await threadMessages(sql, c.thread_key, { limit: THREAD_WINDOW });
     const [to] = c.sender_id === null ? [] : await sql<{ name: string }[]>`SELECT name FROM entities WHERE id = ${c.sender_id}`;
     const content = { spec: cos.content_spec, thread: thread.map((m) => ({ text: m.text, author: m.author })),
       recipient: to?.name ?? null, ...(await draftCheckAllowance(deps, c, cos.content_spec)) };
-    const attempt = async (body: string, why: string) => propose(sql, deps.gate, { sessionId: session, caseId, what: cardLine(cos.what),
-      why, recommend: cardLine(cos.recommend), actions: await buildBundle(deps, c, cos, body), content });
+    // The gate applies the owner's `ask_actions` (D-258) and refuses to run a reply decided on an older thread (D-259).
+    const seen = await cosSeen(deps, caseId, revision);
+    const attempt = async (body: string, why: string) => {
+      const actions = await buildBundle(deps, c, cos, body);
+      return propose(sql, deps.gate, { sessionId: session, caseId, what: cardLine(cos.what), why, recommend: cardLine(cos.recommend),
+        actions, content, seen });
+    };
+    const afterPropose = async (res: Awaited<ReturnType<typeof attempt>>): Promise<void> => {
+      if (!res.ok) {
+        deps.log?.warn('proposal refused', { case: caseId, revision, reason: res.reason, denied: res.denied.length });
+        await transitionCase(sql, caseId, ['drafting'], 'failed', 'orch:propose', { revision });
+        return;
+      }
+      // restart: the re-run proposes again and the gate returns this proposal (dedup_key: case, revision, agent)
+      crashPoint('orch.propose.after_gate_propose');
+      // The case and its notify job commit together (#17): a re-run finds the case proposed and returns, so a crash
+      // between the two used to leave a card that was never notified. An auto proposal has no card: syncCases follows
+      // its execution and outcomes.ts reports what was done.
+      await transitionCase(sql, caseId, ['drafting'], 'proposed', 'orch:propose', { revision,
+        then: res.status === 'pending'
+          ? { task: 'notify', payload: { proposal_id: res.proposalId }, jobKey: `proposal:${res.proposalId}:notify` } : null });
+      crashPoint('orch.propose.after_transition'); // restart: notify runs; boot recovery closes this CoS session
+      // Stale at birth (a newer message landed while the case was drafting, D-259): back to the CoS now.
+      if (res.status === 'invalidated') await syncCases(deps);
+    };
+    // A real channel's reply is never refused for containment (ACTIONS §9.3, D-267, D-268). When the owner reviews it
+    // (`ask_actions` names a type of the bundle), the Writer's draft goes on the card as written, with the warning on the
+    // why line. Otherwise (auto) a flagged Writer draft is redrafted here, before anything is queued (the CoS's plain
+    // draft, as for chat.send), and a plain draft still flagged goes out with the warning (in the trace).
+    const bundle = await buildBundle(deps, c, cos, text);
+    const replyType = bundle[0]?.type ?? '';
+    if (SLACK_SEND_TYPES.has(replyType) || TELEGRAM_SEND_TYPES.has(replyType)) {
+      const flags = (t: string) => checkSinkText(t, content);
+      const asks = await ownerAskTypes(sql); // the gate reads it again at propose; a change in between only moves a redraft
+      const reviewed = asks.has('*') || bundle.some((a) => asks.has(a.type));
+      let body = text;
+      let notesNow = notes;
+      if (written !== null && !reviewed && flags(text).length > 0) {
+        deps.log?.warn('writer draft flagged by containment: redrafted', { case: caseId, revision });
+        body = cos.content_spec.plain_draft;
+        notesNow = [...notes, 'Writer draft flagged: CoS draft'];
+      }
+      const left = flags(body);
+      if (left.length > 0) notesNow = [...notesNow, `warning ${formatFlags(left)}`];
+      const res = await attempt(body, cardLine(notesNow.length === 0 ? cos.why : `${cos.why} (${notesNow.join('; ')})`));
+      await afterPropose(res);
+      return;
+    }
     let res = await attempt(text, why);
     if (!res.ok && written !== null && res.reason === 'containment:text') {
       deps.log?.warn('writer draft refused at the sink', { case: caseId, revision });
       res = await attempt(cos.content_spec.plain_draft, cardLine(`${cos.why} (${[...notes, 'Writer draft refused: CoS draft'].join('; ')})`));
     }
-    if (!res.ok) {
-      deps.log?.warn('proposal refused', { case: caseId, revision, reason: res.reason, denied: res.denied.length });
-      await transitionCase(sql, caseId, ['drafting'], 'failed', 'orch:propose', { revision });
-      return;
-    }
-    // restart: the re-run proposes again and the gate returns this card (dedup_key: case, revision, agent)
-    crashPoint('orch.propose.after_gate_propose');
-    // The case and its notify job commit together (#17): a re-run finds the case proposed and returns, so a crash
-    // between the two used to leave a card that was never notified.
-    await transitionCase(sql, caseId, ['drafting'], 'proposed', 'orch:propose', { revision,
-      then: { task: 'notify', payload: { proposal_id: res.proposalId }, jobKey: `proposal:${res.proposalId}:notify` } });
-    crashPoint('orch.propose.after_transition'); // restart: notify runs; boot recovery closes this CoS session
+    await afterPropose(res);
   } finally {
     await closeSession(sql, session); // execution ignores a closed proposing session; only revocation counts
   }
@@ -515,6 +632,11 @@ interface SyncRow {
   started: number;
   bad: number;
   not_sent: number;
+  halt_stopped: number;
+  halt_refused: number;
+  owner_stopped: boolean;
+  p_dedup: Buffer;
+  not_sent_proposals: number;
 }
 
 /** The forward path through the case graph from `from` to a terminal or working state. */
@@ -529,13 +651,14 @@ function pathTo(from: CaseState, to: CaseState): CaseState[] {
 }
 
 /**
- * Brings each case with a live card in line with its latest proposal and that proposal's executions: approved,
- * executing, done or failed; rejected; expired. A card that died before anything ran (invalidated by a newer
+ * Brings each case with a live proposal in line with its latest proposal and that proposal's executions: approved,
+ * executing, done or failed; rejected; expired. A bundle that died before anything ran (invalidated by a newer
  * message, or an approval that expired) sends the case back to drafting at the next revision and re-enqueues the
- * CoS (recheck). So does a bundle that a crash stopped before any effect: every member that started was found
- * `not_sent` by reconciliation and none succeeded (ACTIONS.md §9.6: never re-sent blindly; the CoS makes a fresh
- * proposal, which the owner approves again). Idempotent; runs after every outbox pass, every sweep and every
- * invalidation.
+ * CoS (recheck); one a halt stopped parks the case `halted` instead (G6). So does a bundle that a crash stopped
+ * before any effect: every member that started was found `not_sent` by reconciliation and none succeeded (ACTIONS.md
+ * §9.6: never re-sent blindly). The CoS then decides with the reason (`recheck.reason = not_sent`) whether to propose
+ * again, and the owner has been told what did not go out (outcomes.ts; plan G5, D-258). Idempotent; runs after every
+ * outbox pass, every sweep and every invalidation.
  */
 export async function syncCases(deps: OrchDeps): Promise<number> {
   const { sql } = deps;
@@ -547,25 +670,53 @@ export async function syncCases(deps: OrchDeps): Promise<number> {
            count(a.id) FILTER (WHERE a.status IN ('executing', 'succeeded', 'failed', 'unknown'))::int AS started,
            count(a.id) FILTER (WHERE a.status IN ('failed', 'unknown'))::int AS bad,
            count(a.id) FILTER (WHERE a.status = 'failed' AND EXISTS (SELECT 1 FROM executions x WHERE x.action_id = a.id
-                                 AND x.error = 'reconcile:not_sent'))::int AS not_sent
+                                 AND x.error = 'reconcile:not_sent'))::int AS not_sent,
+           count(a.id) FILTER (WHERE a.status = 'cancelled' AND EXISTS (SELECT 1 FROM executions x WHERE x.action_id = a.id
+                                 AND x.error = 'cancelled:halted'))::int AS halt_stopped,
+           -- claimed, then refused by the executor's own halt check before anything went out (D-268, D-284)
+           count(a.id) FILTER (WHERE a.status = 'failed' AND EXISTS (SELECT 1 FROM executions x WHERE x.action_id = a.id
+                                 AND x.error = 'cancelled:halted'))::int AS halt_refused,
+           -- the owner stopped it: a revoked session (sbrain revoke session|tree), a revoked approval, a forget
+           (bool_or(EXISTS (SELECT 1 FROM executions x WHERE x.action_id = a.id
+                              AND x.error IN ('invalidated:recheck:session_revoked', 'invalidated:approval_revoked',
+                                              'invalidated:forgotten')))
+            OR EXISTS (SELECT 1 FROM sessions s WHERE s.id = p.session_id AND s.revoked_at IS NOT NULL)) AS owner_stopped,
+           p.dedup_key AS p_dedup,
+           (SELECT count(DISTINCT y.proposal_id)::int FROM executions x JOIN actions y ON y.id = x.action_id
+            JOIN proposals q ON q.id = y.proposal_id
+            WHERE q.case_id = c.id AND x.error = 'reconcile:not_sent') AS not_sent_proposals
     FROM cases c
-    JOIN LATERAL (SELECT id, status FROM proposals WHERE case_id = c.id AND status <> 'superseded'
+    JOIN LATERAL (SELECT id, status, session_id, dedup_key FROM proposals WHERE case_id = c.id AND status <> 'superseded'
                   ORDER BY created_at DESC LIMIT 1) p ON true
     JOIN actions a ON a.proposal_id = p.id
     WHERE c.state IN ('proposed', 'approved', 'executing')
        OR (c.state = 'failed' AND EXISTS (SELECT 1 FROM executions x JOIN actions y ON y.id = x.action_id
                                            WHERE y.proposal_id = p.id AND x.error = 'reconcile:not_sent'))
-    GROUP BY c.id, c.state, c.revision, p.status`;
+    GROUP BY c.id, c.state, c.revision, p.status, p.session_id, p.dedup_key`;
   let changed = 0;
   for (const r of rows) {
     let target: CaseState | 'recheck' | 'retry' | null;
     if (r.n > 0 && r.ok === r.n) target = 'done';
-    else if (r.ok === 0 && r.running === 0 && r.started > 0 && r.not_sent === r.started) target = 'retry';
+    // G5, once per case (D-284 (7)): only the current revision's bundle retries (a refused re-propose leaves the old
+    // not-sent bundle latest, and must not bump the revision again on every pass), and only the case's first not-sent
+    // bundle (a reconcile that wrongly says "absent" must not post again and again). Otherwise the case fails.
+    else if (r.ok === 0 && r.running === 0 && r.started > 0 && r.not_sent === r.started) {
+      target = r.p_dedup.equals(sha256(`${r.id}|${r.revision}|cos`)) && r.not_sent_proposals === 1 ? 'retry' : 'failed';
+    }
+    // Claimed, then refused by the executor's halt check before anything went out: parked like a bundle the halt
+    // cancelled before its claim (G6; D-284 (6)).
+    else if (r.ok === 0 && r.running === 0 && r.started > 0 && r.halt_refused === r.started) target = 'halted';
     else if (r.bad > 0 && r.running === 0) target = 'failed';
     else if (r.started > 0) target = r.running > 0 || r.p_status === 'approved' ? 'executing' : 'failed';
     else if (r.p_status === 'pending') target = 'proposed';
     else if (r.p_status === 'approved') target = 'approved';
     else if (r.p_status === 'rejected') target = 'rejected';
+    // A bundle a halt stopped before anything ran (G6): the case is parked, then paused at the resume, and the owner
+    // restarts or closes it (D-198). It never re-proposes, and so never re-sends, on its own.
+    else if (r.p_status === 'invalidated' && r.halt_stopped > 0) target = 'halted';
+    // A bundle the owner stopped (a revoked session or tree, a revoked approval, a forget) is not decided again: a
+    // recheck would propose a new, auto-executed reply in a fresh session (D-284 (8)). The case closes silently.
+    else if (r.p_status === 'invalidated' && r.owner_stopped) target = 'closed_silent';
     else if (r.p_status === 'invalidated') target = 'recheck';
     else if (r.p_status === 'expired') target = r.state === 'approved' ? 'recheck' : 'expired';
     else target = null;
@@ -579,7 +730,7 @@ export async function syncCases(deps: OrchDeps): Promise<number> {
     const path = target === 'recheck' ? [] : pathTo(r.state, target === 'retry' ? 'failed' : target);
     let from: CaseState = r.state;
     for (const step of path) {
-      if (!(await transitionCase(sql, r.id, [from], step, 'orch:outcome', { revision: r.revision }))) break;
+      if (!(await transitionCase(sql, r.id, [from], step, step === 'halted' ? 'orch:halt' : 'orch:outcome', { revision: r.revision }))) break;
       from = step;
       changed++;
       crashPoint('orch.outcome.after_transition'); // restart: the next pass continues from this state

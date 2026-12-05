@@ -16,9 +16,10 @@ happens exactly once, and one command stops everything.
 ![status](https://img.shields.io/badge/status-pre--alpha-orange)
 [![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-> **Status: pre-alpha.** The architecture is specified and researched, and the scaffold is in place.
-> Implementation follows the [milestones](https://github.com/0xChqrles/2ndbrain/milestones):
-> M0 → M4 (MVP), then P1b, the public alpha you can install yourself. See [`STATUS.md`](STATUS.md).
+> **Status: pre-alpha.** The MVP (M0–M4) is built; spec v2 (efficiency first) followed, and its first build step,
+> "Unblock" (`ROADMAP.md` §16 step 2), triages real Slack and Telegram messages, sends from the owner's accounts, and
+> runs the CoS, Lead Pro, Lead Perso and the Project Leads as Claude Code sessions with full tools. Next: the real VPS.
+> See [`STATUS.md`](STATUS.md).
 
 ## Why another personal agent?
 
@@ -44,11 +45,11 @@ the unmodified Claude Code binary), their own Telegram bot and their own sources
 | [`VISION.md`](VISION.md) | Why this exists, the roles, the principles (1 page) |
 | [`STATUS.md`](STATUS.md) | Where we are, what's next, what's blocked on the owner |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | How it works: stack, processes, runtime, ingestion, execution plane, models, ops (§1–3, 5, 7, 10, 12, 13) |
-| [`ORGANIZATION.md`](ORGANIZATION.md) | The agents: catalogue, lifecycles, tools, Rule-of-Two profiles, inter-agent protocol (§4, 6) |
-| [`MEMORY.md`](MEMORY.md) | Organizational memory: schema, epistemic status, provenance, time, ACLs, retrieval (§8) |
+| [`ORGANIZATION.md`](ORGANIZATION.md) | The agents: catalogue, lifecycles, tools, inter-agent protocol (§4, 6) |
+| [`MEMORY.md`](MEMORY.md) | Organizational memory: schema, epistemic status, provenance, time, scope, retrieval (§8) |
 | [`ACTIONS.md`](ACTIONS.md) | Actions and the outbox, the hands (channels, email, web, credentials, payments), owner rules, kill switch, budgets, accepted risks (§9, 14) |
 | [`INTERFACE.md`](INTERFACE.md) | Cockpit surfaces, notification object and policy, attention settings, briefs (§11) |
-| [`ROADMAP.md`](ROADMAP.md) | MVP scenario, acceptance tests, milestones M0–M4, phases P1–P6, risk register (§15–17) |
+| [`ROADMAP.md`](ROADMAP.md) | The MVP as built (M0–M4), the ordered steps after it, the risk register (§15–17) |
 | [`DECISIONS.md`](DECISIONS.md) | Decision log D-01…, traceability to the brief, questions for the owner (§18–19) |
 | [`REQUIREMENTS.md`](REQUIREMENTS.md) | Requirement-ID registry (CoS-1, SEC-2, …) derived from the brief |
 | [`RESEARCH.md`](RESEARCH.md) | Research index, Hermes vs OpenClaw comparison, reuse/reject tables |
@@ -61,12 +62,13 @@ the unmodified Claude Code binary), their own Telegram bot and their own sources
 
 One TypeScript service (`sbrain`) on one Postgres, plus Claude Code sessions:
 
-- the `sbrain` service holds the credentials, and its gate module is the only code path that acts externally;
-- Claude Code sessions (Leads, task agents) run as an unprivileged user without access to those credentials, with one
-  container per mission;
-- agents are definitions plus rows, woken by events, with context assembled per activation;
-- every side effect is a typed action, evaluated by deterministic code and approved by the owner against the
-  exact action hash, once, before it expires;
+- the `sbrain` service triages every message that comes in, keeps the memory, runs the outbox and the cockpit;
+- Claude Code sessions (the CoS, the Leads, missions) run on the host with every tool, the owner's settings and
+  sbrain's MCP tools, each Lead in its own writable worktree (D-242, D-273);
+- agents are definitions plus rows, woken by events, the heartbeat or the owner, with context assembled per activation;
+- every message or action in the owner's name is a typed action that goes through the outbox with an idempotency
+  key: it runs at once, exactly once even across a crash, unless the owner asked to see it first (D-241);
+- `/halt` stops everything within a second, even with the database down;
 - the core product is the *interruption decision*: what reaches the owner, when, and in what smallest form.
 
 ## Development
@@ -76,10 +78,9 @@ Contributions are welcome: see [`CONTRIBUTING.md`](CONTRIBUTING.md). Report vuln
 
 The code targets **Node 24** (`.nvmrc`) and **pnpm 12** (pinned in `package.json` `packageManager`, via
 corepack). Layout: `sbrain/` is the one binary (`sbrain <gate|llmproxy|orch|runner|cockpit|conn|…>`, source in
-`sbrain/src/<unit>/`, shared code in `sbrain/src/core/`, SQL in `sbrain/migrations/`); `agent-image/` is the
-in-container entry; `system/` holds deploy-owned agent, policy, mode and model config; `evals/`,
-`fixtures/synthetic/` and `deploy/` (systemd units, `provision.sh`, `deploy.sh`; how to run it on a VPS is in
-`deploy/README.md`) complete it. See `DECISIONS.md` D-86.
+`sbrain/src/<unit>/`, shared code in `sbrain/src/core/`, SQL in `sbrain/migrations/`); `system/` holds deploy-owned agent, policy, mode and model config; `evals/`,
+`fixtures/synthetic/` and `deploy/` (systemd units, `provision.sh`, `deploy.sh`, the Claude Code CLI pin in
+`deploy/claude/`; how to run it on a VPS is in `deploy/README.md`) complete it. See `DECISIONS.md` D-86.
 
 Run every check without installing Node 24 on the host:
 
@@ -92,29 +93,27 @@ With Node 24 installed: `corepack enable && pnpm install --frozen-lockfile && pn
 Dependency scripts never run (`ignoreScripts` in `pnpm-workspace.yaml` and `.npmrc`). Versions are exact
 pins, and pnpm resolves nothing published less than 14 days ago (`minimumReleaseAge`).
 
-`pnpm test` includes the dependency-boundary test (`sbrain/test/boundaries.test.ts`): it fails if any unit but the
-runner (`sbrain/src/{gate,llmproxy,orch,cockpit,conn,cli}`, or `sbrain/src/core`) reaches an AI or provider SDK, or if
-`sbrain/src/runner` reaches a database driver, following imports through `sbrain/src/core`. The migration test runs only when `SBRAIN_TEST_DATABASE_URL`
+The migration test runs only when `SBRAIN_TEST_DATABASE_URL`
 points at a throwaway PostgreSQL 18 database with pgvector (for example the `pgvector/pgvector:pg18` image on a
 shared Docker network); otherwise it is skipped.
 
 ### Running it locally (`sbrain dev up`)
 
 The whole system on one machine (macOS with OrbStack or Docker Desktop, or Linux), on the synthetic world. You need
-Docker, a `claude` binary on `PATH` (the step runner spawns it) and `~/.config/2ndbrain/dev.env` with at least
+Docker, a `claude` binary on `PATH` (the step runner and the agent sessions spawn it) and `~/.config/2ndbrain/dev.env` with at least
 `CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token`) and `GEMINI_API_KEY`; add `TELEGRAM_BOT_TOKEN` and
 `TELEGRAM_OWNER_ID` to get cards in Telegram. The file is read into the process env only and never printed.
 
 ```sh
 scripts/dev up        # Postgres 18 + pgvector in Docker (reuses `sbrain-pg` on network `sbrain-dev`), database
-                      # sbrain_dev, migrations, the synthetic world and its repo mirror, the agent image, then
+                      # sbrain_dev, migrations, the synthetic world and its repo mirror, then
                       # `sbrain serve` in the foreground (Ctrl-C stops it)
 scripts/dev run sim say --as alex --channel runtime "Could we support the new scheduling strategy by Friday? Need it for the demo." --dup
 scripts/dev run trace <case id or prefix>   # what happened, in order, with tokens per step
-scripts/dev run sim tail                    # what the sim chat.send executor sent after you approved
+scripts/dev run sim tail                    # what the sim chat.send executor sent (replies go out at once, D-241)
 scripts/dev run replay all                  # the acceptance scenarios (fixtures/scenarios/) on cassettes, no model calls
-scripts/dev run attach pl:runtime           # talk to the runtime Lead: Claude Code's TUI in its container, on a
-                                            # read-only checkout (serve must be running; --mode socratic, --keep, --quick)
+scripts/dev run attach pl:runtime           # talk to the runtime Lead: Claude Code's TUI on your machine with full
+                                            # tools, in the Lead's worktree (serve must be running; --mode socratic, --quick)
 scripts/dev run project add 2ndbrain --repo 0xChqrles/2ndbrain   # a real repo: bare mirror + project + Lead pl:2ndbrain
                                             # (domain personal by default); then `attach pl:2ndbrain`, `project sync`
 scripts/dev run cockpit pair                # a one-time link (10 min) to pair a phone or browser with the web cockpit
@@ -127,25 +126,26 @@ scripts/dev env       # the dev variables (no secrets), to run `sbrain` commands
 **Attention (M3).** Cards wait for a decision window (09:30, 13:30, 17:30 by default) unless their reply is due
 sooner; `/focus 2h` in Telegram holds everything but rule-based interrupts and releases it as one stack;
 quiet hours hold everything but system alerts; at most 3 interrupts a day. `scripts/dev run sim clock +3h30m`
-fast-forwards the demo to the next window. `/pause` stops new autonomous work (pending cards stay approvable);
+fast-forwards the demo to the next window (since step 2 a reply goes out at once and the window brings a line saying
+what was done; `sbrain settings set ask_actions '["*"]'` brings the cards back). `/pause` stops new autonomous work (pending cards stay approvable);
 `/halt` stops everything, and `sbrain resume --confirm` brings interrupted cases back paused for you to restart.
 
 **Web cockpit (M3).** `sbrain serve` also serves a phone-first cockpit on 127.0.0.1:8792: the inbox with
 Approve/Reject, readable Lead conversations you can reply to, focus and halt controls, and web push. Pair a device
 with `sbrain cockpit pair`, publish it on your tailnet with `tailscale serve --bg 8792`, set
 `SBRAIN_COCKPIT_URL` to its https address, then add it to the iPhone home screen and enable notifications in
-Controls. Cards that need a strong confirmation stay CLI-only.
+Controls.
 
-`attach` opens an owner session at the gate (memory tools only, no consult reply, metered by the proxy like any Lead
-run), starts the TUI with its first-run prompts already answered, and on `/exit` harvests the conversation from
-Claude Code's transcript and closes the session. `--remote-control` is passed to Claude Code, which (2.1.332) ignores it
+`attach` opens an owner session at the gate (metered by the proxy like any Lead run), starts Claude Code's TUI on the
+host with every tool (`--permission-mode bypassPermissions`, your settings and skills) in the Lead's own worktree
+(`<data>/worktrees/lead/<project>`, branch `lead/<project>`, kept across runs), and on `/exit` harvests the
+conversation from Claude Code's transcript and closes the session. Every agent session works the same way (D-242,
+D-273): a fresh config dir (the `sbrain` user on a VPS) asks Claude Code's first-run questions once. `--remote-control` is passed to Claude Code, which (2.1.332) ignores it
 while the base URL is the metering proxy.
 
 `scripts/dev` uses the `node` on `PATH` if it is Node 24; otherwise it downloads a pinned Node 24 once into
-`~/.cache/sbrain/` and checks its SHA-256. `serve` runs on the host, not in a container: the Lead runs in its own
-`sbrain-agent:dev` container started through the Docker CLI with its checkout bind-mounted from the host, and the
-step runner runs `claude`; a containerized `serve` would need the Docker socket (root on the host) and identical
-paths on both sides (D-154). Data lives in `~/.local/share/sbrain/dev` (the halt sentinel is
+`~/.cache/sbrain/` and checks its SHA-256. `serve` runs on the host, not in a container: the agent sessions and the
+step runner are host `claude` processes, run in dev as your user (D-154, D-273). Data lives in `~/.local/share/sbrain/dev` (the halt sentinel is
 `halt/HALT` there, since `/run` isn't writable on macOS). The M0 demo run is written up in
 [`docs/m0-demo.md`](docs/m0-demo.md).
 

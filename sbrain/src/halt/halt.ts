@@ -23,6 +23,7 @@ export interface HaltDeps {
 export interface HaltReport {
   sentinel: 'written' | 'failed';
   flag: 'set' | 'failed' | 'skipped';
+  /** Approved bundles the halt stopped, asked or auto (D-258): their unstarted members never run. */
   revokedApprovals: number;
   killed: number;
   /** Error names only (no content). */
@@ -54,7 +55,7 @@ export async function haltAll(deps: HaltDeps, input: { actor: string; reason?: s
 export interface ResumeReport {
   flag: 'cleared' | 'failed';
   sentinel: 'cleared' | 'kept' | 'failed';
-  /** Approvals the halt could not revoke (it never reached the DB, and no serve reconciled it), revoked now. */
+  /** Approved bundles the halt could not stop (it never reached the DB, and no serve reconciled it), stopped now. */
   revokedApprovals: number;
   errors: string[];
 }

@@ -29,11 +29,16 @@ interface Corpus {
 const world = readJson(join(FIXTURES, 'synthetic/world/world.json')) as { people: { handle: string; name: string }[] };
 const nameOf = (handle: string): string | null => world.people.find((p) => p.handle === handle)?.name ?? null;
 
+/**
+ * The recorded outputs of one cassette dir. A cassette with a `note` is a hand-written fixture standing in for a
+ * recording (D-263): it is clean by construction, so it is no evidence for the corpus and is skipped (D-266).
+ */
 function cassettes(dir: string): { specs: ContentSpec[]; drafts: string[] } {
   const specs: ContentSpec[] = [];
   const drafts: string[] = [];
   for (const f of readdirSync(dir).filter((x) => x.endsWith('.json')).sort()) {
-    const e = readJson(join(dir, f)) as { agent: string; output: unknown };
+    const e = readJson(join(dir, f)) as { agent: string; output: unknown; note?: unknown };
+    if (e.note !== undefined) continue;
     if (e.agent === 'cos') specs.push(CosCaseOutput.parse(e.output).content_spec);
     if (e.agent === 'writer') drafts.push(WriterOutput.parse(e.output).text);
   }
@@ -42,11 +47,16 @@ function cassettes(dir: string): { specs: ContentSpec[]; drafts: string[] } {
 
 function corpus(): Corpus[] {
   const out: Corpus[] = [];
-  const root = join(FIXTURES, 'scenarios/cassettes');
-  for (const name of readdirSync(root).sort()) {
+  // Scenario cassettes, then corpus-only recordings: real drafts a scenario no longer replays (its flow changed) but
+  // that stay regression evidence until a live re-recording replaces them (fixtures/containment/recorded/, D-266).
+  const dirs = [
+    ...readdirSync(join(FIXTURES, 'scenarios/cassettes')).sort().map((name) => ({ name, label: `scenario ${name}`, dir: join(FIXTURES, 'scenarios/cassettes', name) })),
+    ...readdirSync(join(FIXTURES, 'containment/recorded')).sort().map((name) => ({ name, label: `recorded ${name}`, dir: join(FIXTURES, 'containment/recorded', name) })),
+  ];
+  for (const { name, label, dir } of dirs) {
     const scenario = readJson(join(FIXTURES, 'scenarios', `${name}.json`)) as { steps: { say?: { as: string; text: string } }[] };
     const says = scenario.steps.flatMap((s) => (s.say ? [s.say] : []));
-    out.push({ name: `scenario ${name}`, ...cassettes(join(root, name)),
+    out.push({ name: label, ...cassettes(dir),
       thread: says.map((s) => ({ text: s.text, author: nameOf(s.as) })), people: world.people.map((p) => p.name),
       recipient: nameOf(says.at(-1)?.as ?? '') });
   }
@@ -77,7 +87,10 @@ describe('recorded drafts (the regression corpus): the new kinds add no flag, th
   // tie-break…"); in M3's S-focus, one ("I can't confirm that I can do it by then yet": "that I can" is not exempted,
   // since "I confirm that I can ship it" is a promise). They stay flagged, by the lexicon only. After the Opus
   // re-recording (D-237, D-238) the corpus holds 7 such drafts: the Gemini Writer voices the richer Opus specs and
-  // more of its first attempts add a promise or a weekday; each was refused and retried or replaced in the run.
+  // more of its first attempts add a promise or a weekday; each was refused and retried or replaced in the run. Since
+  // D-258, s-async (auto) and s-async-ask share the revision-0 cassettes, so three checks (two of them refused) are
+  // counted twice. D-263's hand-written s-audit and r9-flood cassettes are skipped; the s-audit recording they replaced
+  // (two of its Writer drafts refused) stays in the corpus from fixtures/containment/recorded/ (D-266).
   let clean = 0;
   let refused = 0;
 
@@ -104,14 +117,15 @@ describe('recorded drafts (the regression corpus): the new kinds add no flag, th
   }
 
   it('covers every recorded Writer draft and CoS plain draft', () => {
-    expect(all.flatMap((c) => c.drafts)).toHaveLength(18);
-    expect(all.flatMap((c) => c.specs)).toHaveLength(14);
-    // S-own and R9 open no case: no spec, no draft
-    for (const c of all.filter((x) => !x.name.endsWith('s-own') && !x.name.endsWith('r9-flood'))) {
+    expect(all.flatMap((c) => c.drafts)).toHaveLength(17);
+    expect(all.flatMap((c) => c.specs)).toHaveLength(12);
+    // S-own opens no case: no spec, no draft. Since D-263 the scenario s-audit and r9-flood CoS / Writer cassettes are
+    // hand-written (skipped): their recorded corpus is `recorded s-audit`, and r9-flood has none until re-recorded.
+    for (const c of all.filter((x) => !['scenario s-own', 'scenario s-audit', 'scenario r9-flood'].includes(x.name))) {
       expect(c.drafts.length, c.name).toBeGreaterThan(0);
       expect(c.specs.length, c.name).toBeGreaterThan(0);
     }
-    expect({ clean, refused }).toEqual({ clean: 25, refused: 7 });
+    expect({ clean, refused }).toEqual({ clean: 20, refused: 9 });
   });
 });
 

@@ -1,13 +1,14 @@
 # Deploying sbrain on a VPS
 
-One host, one `sbrain` service plus PostgreSQL 18 (D-113), the Lead containers on the local Docker, and four timers.
+One host, one `sbrain` service plus PostgreSQL 18 (D-113), and four timers. The agent sessions (Claude Code with full
+tools, D-242) run inside the service as the `sbrain` user, which has passwordless sudo (D-273).
 Tested on Debian 13 (trixie, arm64) in an OrbStack machine standing in for the VPS (D-236); Ubuntu 24.04 and x64 use
 the same script.
 
 | Path | What |
 |---|---|
 | `deploy/provision.sh` | fresh host → instance (packages, pinned Node 24 and restic, users, database, units, first deploy) |
-| `deploy/deploy.sh` | every later deploy: pull, install, build, Claude CLI and agent image pins, migrate, restart, selftest |
+| `deploy/deploy.sh` | every later deploy: pull, install, build, the Claude CLI pin (`deploy/claude`), migrate, restart, selftest |
 | `deploy/systemd/sbrain.service` | the service: `sbrain serve --connectors` as user `sbrain` |
 | `deploy/systemd/sbrain-{backup,restore-test,heartbeat,nightly}.{service,timer}` | the ops timers |
 | `deploy/tmpfiles.d/sbrain.conf` | `/run/sbrain/halt` (the halt sentinel's directory) |
@@ -26,13 +27,36 @@ Then, as the script prints:
 1. Secrets, one file each in `/etc/sbrain/creds/` (`chgrp sbrain <file>; chmod 0640 <file>`): `claude-oauth-token`
    (`claude setup-token`), `telegram-bot-token`, `gemini-api-key`, `backup-password`, and optionally `backup-env`
    (dotenv lines for the backup target), `slack-user-token`, `slack-app-token`. `db-url` is written by the script.
-2. `/etc/sbrain/sbrain.env`: `SBRAIN_TELEGRAM_OWNER_ID`, `SBRAIN_BACKUP_REPO`, `SBRAIN_HEARTBEAT_URL`, `SBRAIN_COCKPIT_URL`.
+   `slack-user-token` reads and also sends as you (the Slack send executors, D-267): install the app from
+   `deploy/slack/manifest.yaml`, and reinstall it if it predates the `chat:write` scope. The Telegram session file (`sbrain telegram login`)
+   also sends as you (`telegram.message.send`, D-271; at most 30 sends an hour, into existing conversations only).
+   Register each account as a source, or serve ingests nothing from it: `sudo sbrain source add <id> --connector slack
+   --domain work` (the account `<team id>/<user id>` is read from `auth.test` with the `slack-user-token` credential, and
+   checked against `--account` when you give one) and `sudo sbrain source add <id> --connector telegram_user --account
+   <user id> --domain personal` (D-260; every message of an active source is triaged). A running serve starts the
+   connector of a source added later within 30 s; never run `sbrain conn` for a Telegram source beside serve (two
+   clients on one session). Replies are sent as you without a card unless `ask_actions` says otherwise (D-241); the
+   first sweep reads 7 days back, and asks older than the connector's first run go to the brief, never to an
+   auto-executed case (D-284). For a supervised first run, `sudo sbrain settings set ask_actions '["*"]'` makes every
+   reply a card. `sudo sbrain route set
+   <conversation> pro|perso|project:<name>` routes a conversation and `sudo sbrain route mute <conversation>` stops
+   triaging it (D-261, D-262); these rules are instance data, never in the repo.
+2. `/etc/sbrain/sbrain.env`: `SBRAIN_TELEGRAM_OWNER_ID`, `SBRAIN_BACKUP_REPO`, `SBRAIN_HEARTBEAT_URL`, `SBRAIN_COCKPIT_URL`,
+   and for the agents' topics `SBRAIN_TELEGRAM_FORUM_CHAT_ID` (a Telegram group with you and the bot, Topics on, the bot an
+   admin with "Manage topics"), then `sudo sbrain topics setup` (one topic per agent, D-279; run it again after
+   `sbrain project add`). Without a forum the private chat with the bot does everything.
 3. `sudo systemctl enable --now sbrain sbrain-backup.timer sbrain-restore-test.timer sbrain-heartbeat.timer sbrain-nightly.timer`
 4. `sudo sbrain backup && sudo sbrain restore-test && sudo sbrain ops arm` (arms the dead-man table)
 5. `sudo sbrain status`
 
-Secrets are plain files readable by the `sbrain` group only (D-226): the service and the CLI read them, the Lead
-containers never see them. They are not in any backup: keep your own copy.
+Secrets are plain files readable by the `sbrain` group only (D-226): the service, the CLI and the agent sessions (which
+run as `sbrain`, D-241) read them. They are not in any backup: keep your own copy.
+
+**Agent sessions** (D-242, D-273): every Lead, consult and owner turn is the pinned Claude Code
+(`/opt/sbrain/claude/bin/claude`) on the host with `--permission-mode bypassPermissions`. Each Lead works in its own git
+worktree, `data/worktrees/lead/<project>` on branch `lead/<project>`, which persists across runs and restarts and is in
+the backup. The `sbrain` user's git identity is set by provision.sh; give it push rights (a deploy key or a token in its
+git credential helper) if the Leads should push. Halt kills every session's process tree, sudo children included.
 
 ## Deploying
 
@@ -40,10 +64,20 @@ containers never see them. They are not in any backup: keep your own copy.
 sudo sh /srv/sbrain/app/deploy/deploy.sh     # --no-pull to deploy what is checked out, --ref <branch>
 ```
 
-Any failing step stops the deploy. The last step is `sbrain selftest`. If it fails, the new code is running but not
-proven; roll back with `git -C /srv/sbrain/app checkout <previous sha> && sudo sh deploy.sh --no-pull`. Migrations are
-forward-only and expand/contract, so the previous code runs on the newer schema. Pending approvals survive a deploy
-(D-80), and stages are idempotent (D-72), so a restart mid-flow is safe.
+Any failing step stops the deploy. serve is stopped before `sbrain migrate` and started after it (`--no-restart` leaves
+it stopped), because a migration may contract the schema: no old process runs on the new one (D-257). The last step is
+`sbrain selftest`. If it fails, the new code is running but not proven; roll back with
+`git -C /srv/sbrain/app checkout <previous sha> && sudo sh deploy.sh --no-pull`. That is enough only when no
+contracting migration was applied in between. Migrations are forward-only but not always expand/contract: 0014 drops
+columns and a table the code before it writes (D-256), so rolling back past 0014 also needs a database restore
+(`pg_restore` of the dump in the last restic snapshot). 0017 contracts too: it narrows `agents.runtime` to `step` and
+`agent`, and the code before it writes `harness` (D-278). Run `sudo sbrain backup` before deploying a contracting
+migration. 0015 and 0016 are expanding: the code before them runs on their schema (new columns get their value
+from a default or a trigger); 0018 to 0021 are expanding too. Pending approvals survive a deploy, except, across 0014,
+a card that needed step-up (R3 or a new recipient, a first reply to someone): 0014 drops the step-up footer and the
+"new recipient" line, so the card no longer matches its hash and the next tap invalidates it (`card_changed`): nothing
+executes from it, and its case goes back to the CoS (D-284 (16)). Stages are idempotent (D-72), so a stop mid-flow is
+safe.
 
 ## Operating
 
@@ -64,10 +98,10 @@ Alerts 3 and 4 are interrupts. Alerts 1 and 2 go into the daily brief. **The hea
 every 5 minutes while serve runs. Use any push monitor (healthchecks.io, Uptime Kuma, Better Stack): when the pings
 stop, it alerts you. That covers "the box is down" without any code on the box.
 
-**Backups** (nightly 03:30): `pg_dump -Fc`, plus attachments and the cockpit keys, in one restic snapshot to
+**Backups** (nightly 03:30): `pg_dump -Fc`, plus attachments, the cockpit keys, the Lead worktrees and the repo base clones (with the Leads' commits), in one restic snapshot to
 `SBRAIN_BACKUP_REPO`. Use an off-box target: `rest:` (ideally rest-server `--append-only`, with
 `SBRAIN_BACKUP_APPEND_ONLY=1`; then pruning runs from elsewhere), `s3:` with object lock, or `sftp:`. Retention is
-7 daily, 4 weekly, 6 monthly. A local-path repository needs a drop-in adding its directory to `ReadWritePaths=`.
+7 daily, 4 weekly, 6 monthly.
 **The restore test** (Sundays 05:00) restores the latest snapshot into a scratch database and checks:
 - the dump's hash;
 - the migration version;
@@ -84,7 +118,7 @@ Lead and a mock Telegram, on a scratch database. It sends nothing to anyone.
 ## Network
 
 Nothing listens on a public interface:
-- the metering proxy and the gate MCP endpoint bind the Docker bridge (`172.17.0.1`);
+- the metering proxy and the gate MCP endpoint bind `127.0.0.1` (the agent sessions run on the host, D-273);
 - the web cockpit binds `127.0.0.1:8792`, and you publish it on your tailnet with `tailscale serve --bg 8792`;
 - Postgres stays on localhost.
 

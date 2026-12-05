@@ -1,4 +1,4 @@
-# Slack app manifest for the sbrain read-only connector (D-114, D-126; issue #45).
+# Slack app manifest for sbrain: reads and sends your Slack messages as you (D-114, D-126, D-244, D-267; issue #45).
 #
 # Each owner creates their own *internal* app from this file (api.slack.com/apps → Create New App → From a
 # manifest) in their workspace, installs it for themselves, and gives sbrain two credentials:
@@ -6,20 +6,22 @@
 #   • slack-app-token   an app-level token (xapp-…) created under Basic Information → App-Level Tokens with the
 #                       single scope `connections:write`, which Socket Mode needs (app-level tokens can't be
 #                       declared in a manifest).
-# Then authorize the source (`sources` row: connector `slack`, account_ref `<team id>/<your user id>`, directions
-# {in}) and run `sbrain conn <source id>`.
+# Then register the source (`sbrain source add`) and run `sbrain conn <source id>` (or `sbrain serve --connectors`).
+# serve and `sbrain orch` read slack-user-token too: the gate's Slack send executors post with it, as you
+# (`slack.message.send`, `slack.message.reply`, `slack.reaction.add`; D-267).
 #
-# Read-only: no write scope of any kind, and no bot user. The connector can read the owner's channels, private
-# channels, DMs and group DMs and download the files in them, and cannot post, react or change anything. D-114 also lists `chat:write`; it is
-# left out until `send` delivery mode exists (D-115 makes `copy` the default; D-126).
+# No bot user: everything sbrain reads or sends is as you, with the user token. Write scopes added 2026-12-05
+# (`chat:write`, `reactions:write`, `reactions:read`): an app installed before then must be reinstalled
+# (Install App → Reinstall) for the token to carry them. Step 2 sends only to conversations that already exist (no
+# `im:write` / `mpim:write` to open new DMs).
 #
 # Live check (2026-11-30, owner's workspace): a user-token `message.im` event arrived over Socket Mode within
 # seconds. Channel events (`message.channels`/`message.groups`) were not observed yet [UNVERIFIED]; the
 # connector's history sweep covers any gap either way.
 
 display_information:
-  name: sbrain (read-only)
-  description: Reads your Slack messages into your self-hosted sbrain instance. Cannot post.
+  name: sbrain
+  description: Reads and sends your Slack messages as you, from your self-hosted sbrain instance.
   background_color: "#2c2d30"
 
 oauth_config:
@@ -36,6 +38,9 @@ oauth_config:
       - users:read         # resolve user ids to people
       - files:read         # download files attached to your messages (D-128). Added 2026-11-30: an app installed
                            # before then must be reinstalled (Install App → Reinstall) for the token to carry it
+      - chat:write         # post and reply as you (chat.postMessage; the send executors, D-267)
+      - reactions:write    # react as you (reactions.add)
+      - reactions:read     # check a reaction went on (reactions.get, when a send's outcome is unknown)
 
 settings:
   event_subscriptions:

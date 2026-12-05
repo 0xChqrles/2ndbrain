@@ -1,0 +1,78 @@
+// Registering a real source (plan T3; ARCHITECTURE.md §7.2; D-260): `sbrain source add` writes the `sources` row a
+// connector needs to start, so the owner never writes SQL. There is no authorization step (D-239): the row says which
+// connector reads which account, in which domain, and the default scope its events get (else the domain's, D-261).
+// The gate owns `sources` (test/writers.test.ts); revocation stays in control.ts (`sbrain revoke source`, plan G7).
+
+import { z } from 'zod';
+import type { Sql } from '../core/db.js';
+import type { JsonObject } from '../core/hash.js';
+import { audit } from './gateway.js';
+
+export const SourceId = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/);
+/** The connectors `sbrain conn` / `serve --connectors` can run (the sim source is a migration seed). */
+export const SOURCE_CONNECTORS = ['slack', 'telegram_user'] as const;
+export const SourceConnector = z.enum(SOURCE_CONNECTORS);
+export const SourceDomain = z.enum(['work', 'personal', 'synthetic']);
+const ScopeValue = z.string().regex(/^(pro|perso|project:[a-z0-9][a-z0-9_-]{0,31})$/);
+
+export const AddSourceInput = z.strictObject({
+  id: SourceId,
+  connector: SourceConnector,
+  /** Slack: `<team id>/<user id>`; telegram_user: the owner's Telegram user id (what the connector checks). */
+  accountRef: z.string().min(1).max(200),
+  domain: SourceDomain,
+  /** Null: the domain's default (work → pro, personal → perso, synthetic → pro). */
+  defaultScope: ScopeValue.nullable(),
+  /** The connector's read scope (sources.scope, e.g. Telegram `channels` / `exclude`); undefined keeps the current one. */
+  readScope: z.record(z.string(), z.unknown()).optional(),
+});
+export type AddSourceInput = z.infer<typeof AddSourceInput>;
+
+export type AddSourceResult = { ok: true; created: boolean; was: string | null } | { ok: false; reason: 'connector_mismatch' };
+
+/**
+ * Creates the source, or updates it (account, domain, default scope, read scope) and makes it active again: a paused,
+ * imported or revoked row comes back by re-adding it. A source id names one connector for good. Audited.
+ */
+export async function addSource(sql: Sql, raw: AddSourceInput, actor: string): Promise<AddSourceResult> {
+  const input = AddSourceInput.parse(raw);
+  return sql.begin(async (tx) => {
+    const [prev] = await tx<{ connector: string; status: string }[]>`
+      SELECT connector, status FROM sources WHERE id = ${input.id} FOR UPDATE`;
+    if (prev && prev.connector !== input.connector) return { ok: false, reason: 'connector_mismatch' } as const;
+    const readScope = (input.readScope ?? null) as JsonObject | null;
+    if (prev) {
+      await tx`
+        UPDATE sources SET account_ref = ${input.accountRef}, domain = ${input.domain}, default_scope = ${input.defaultScope},
+          scope = coalesce(${readScope === null ? null : tx.json(readScope)}::jsonb, scope), status = 'active',
+          authorized_by = 'owner', authorized_at = now()
+        WHERE id = ${input.id}`;
+    } else {
+      await tx`
+        INSERT INTO sources (id, connector, account_ref, domain, directions, scope, default_scope, status, authorized_by)
+        VALUES (${input.id}, ${input.connector}, ${input.accountRef}, ${input.domain}, ARRAY['in', 'out'],
+                ${tx.json(readScope ?? {})}, ${input.defaultScope}, 'active', 'owner')`;
+    }
+    await audit(tx, { actor, event: 'source.add', payload: { source: input.id, connector: input.connector,
+      domain: input.domain, default_scope: input.defaultScope, was: prev?.status ?? null } });
+    return { ok: true, created: !prev, was: prev?.status ?? null };
+  });
+}
+
+export interface SourceRow {
+  id: string;
+  connector: string;
+  account_ref: string;
+  domain: string;
+  /** The effective default scope (the row's, else the domain's). */
+  default_scope: string;
+  status: string;
+  authorized_at: Date;
+}
+
+export async function listSources(sql: Sql): Promise<SourceRow[]> {
+  return sql<SourceRow[]>`
+    SELECT id, connector, account_ref, domain, coalesce(default_scope, domain_scope(domain)) AS default_scope, status,
+           authorized_at
+    FROM sources ORDER BY id`;
+}

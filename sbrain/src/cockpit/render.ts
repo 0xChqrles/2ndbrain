@@ -1,16 +1,10 @@
-// Telegram rendering of a gate card (ARCHITECTURE.md §11.2 rendering hygiene; ACTIONS.md §9.5; D-121).
-// The gate owns the card text and its rendered_hash (`getCard`); this module only makes it safe to show and adds
-// the buttons. Deterministic, no parse_mode ever:
-//   • every message goes out with link previews disabled;
-//   • every URL, bare domain, IP address, e-mail address and @mention is defanged (`hxxps://example[.]com/…`,
-//     `bob[@]example[.]com`, `[@]alice`), so Telegram builds no link or mention entity from card text; the host
-//     of each URL and each bare domain is highlighted with a bold entity built here, by code;
-//   • buttons are callback buttons only (never URL buttons) with `callback_data = v1:<a|r|n>:<proposal hex>:<hash8>`;
+// Telegram rendering of a gate card (ACTIONS.md §9.5; D-121, D-252). The gate owns the card text and its
+// rendered_hash (`getCard`); this module shows it as is and adds the buttons. Deterministic, no parse_mode:
+//   • links, previews and mentions are Telegram's normal ones (rendering hygiene is withdrawn, INTERFACE §11 v2);
+//   • the card's buttons are callback buttons with `callback_data = v1:<a|r|n>:<proposal hex>:<hash8>`;
 //   • a card longer than one message is split on line boundaries; the buttons go on the last part (D-134).
-// The defanged text is a display transform: the owner approves the gate's card, which `rendered_hash` binds
-// (D-133). Defanging only rewrites link syntax, so what the owner reads is the same content.
 
-import type { TgButton, TgEntity } from './telegram.js';
+import type { TgButton } from './telegram.js';
 
 /** Telegram's limit is 4096 characters per message; leave room for the part header and the outcome footer. */
 export const TELEGRAM_TEXT_LIMIT = 4096;
@@ -87,85 +81,10 @@ export function renderMemoryCard(card: { text: string; renderedHash: string }, t
   return parts;
 }
 
-// ─────────────────────────────── defang ───────────────────────────────
-
-export interface Defanged {
-  text: string;
-  /** [start, end) offsets in UTF-16 code units (what Telegram's entity offsets count). */
-  bold: [number, number][];
-}
-
-interface Part {
-  text: string;
-  bold?: boolean;
-}
-
-const SCHEME_RE = /(?<![\p{L}\p{N}+.-])(https?|ftp)\[:\]\/\//giu;
-const DOMAIN_RE = /(?:[\p{L}\p{N}](?:[\p{L}\p{N}-]{0,61}[\p{L}\p{N}])?\.)+\p{L}[\p{L}\p{N}-]{0,61}[\p{L}\p{N}]/giu;
-/** IPv4-like runs: four or more dotted numbers (`10.0.0.1`, and run-ons such as `10.0.0.110.0.0.1`). */
-const IPV4_RE = /\d+(?:\.\d+){3,}/g;
-/** Any `@` followed by a name character: @mentions and e-mail addresses alike (`[@]alice`, `bob[@]corp[.]com`). */
-const AT_RE = /(?<!\[)@(?=[\p{L}\p{N}_])/gu;
-
-const dots = (s: string): string => s.replaceAll('.', '[.]').replace(/(?<!\[)@/g, '[@]');
-
-function defangScheme(scheme: string): string {
-  const l = scheme.toLowerCase();
-  if (l === 'http') return 'hxxp://';
-  if (l === 'https') return 'hxxps://';
-  if (l === 'ftp') return 'fxp://';
-  return `${dots(scheme)}[:]//`;
-}
-
-/** A token without a `scheme://` (its `@`s already defanged): IPv4 addresses and bare domains. */
-function defangPlain(tok: string): Part[] {
-  let s = tok;
-  s = s.replace(IPV4_RE, (ip) => ip.replaceAll('.', '[.]'));
-  const parts: Part[] = [];
-  let last = 0;
-  for (const m of s.matchAll(DOMAIN_RE)) {
-    const at = m.index ?? 0;
-    if (at > last) parts.push({ text: s.slice(last, at) });
-    parts.push({ text: m[0].replaceAll('.', '[.]'), bold: true });
-    last = at + m[0].length;
-  }
-  if (last < s.length) parts.push({ text: s.slice(last) });
-  return parts;
-}
-
-function defangToken(raw: string): Part[] {
-  // One string, three passes, so no pass can split what another one needs to see: every `://` is broken first,
-  // well-known schemes are then written back in the familiar `hxxps://` form, then IPs and domains are defanged.
-  let s = raw.replace(AT_RE, '[@]');
-  s = s.replaceAll('://', '[:]//');
-  s = s.replace(SCHEME_RE, (_m, scheme: string) => defangScheme(scheme));
-  return defangPlain(s);
-}
-
-/** Defangs every link-like token in `text` (see the header). Whitespace and everything else is kept as is. */
-export function defang(text: string): Defanged {
-  let out = '';
-  const bold: [number, number][] = [];
-  let last = 0;
-  for (const m of text.matchAll(/\S+/g)) {
-    const at = m.index ?? 0;
-    out += text.slice(last, at);
-    for (const p of defangToken(m[0])) {
-      if (p.bold && p.text !== '') bold.push([out.length, out.length + p.text.length]);
-      out += p.text;
-    }
-    last = at + m[0].length;
-  }
-  out += text.slice(last);
-  return { text: out, bold };
-}
-
 // ─────────────────────────────── card ───────────────────────────────
 
 export interface TelegramOutgoing {
   text: string;
-  entities?: TgEntity[];
-  link_preview_options: { is_disabled: true };
   reply_markup?: { inline_keyboard: TgButton[][] };
 }
 
@@ -213,24 +132,15 @@ function chunkRanges(text: string, max: number): [number, number][] {
  */
 export function renderTelegramCard(card: { text: string; renderedHash: string }, proposalId: string,
   opts: RenderCardOptions = {}): TelegramOutgoing[] {
-  const d = defang(card.text);
-  const ranges = chunkRanges(d.text, opts.chunkChars ?? CHUNK_BODY);
+  const ranges = chunkRanges(card.text, opts.chunkChars ?? CHUNK_BODY);
   const n = ranges.length;
-  const label = opts.label ? `${defang(opts.label).text}\n\n` : '';
+  const label = opts.label ? `${opts.label}\n\n` : '';
   return ranges.map(([s, e], i): TelegramOutgoing => {
     const header = (i === 0 ? label : '') + (n > 1 ? `(${i + 1}/${n})\n` : '');
-    let text = header + d.text.slice(s, e);
-    const entities: TgEntity[] = [];
-    for (const [bs, be] of d.bold) {
-      const a = Math.max(bs, s);
-      const b = Math.min(be, e);
-      if (a < b) entities.push({ type: 'bold', offset: header.length + a - s, length: b - a });
-    }
-    const msg: TelegramOutgoing = { text, link_preview_options: { is_disabled: true } };
+    const msg: TelegramOutgoing = { text: header + card.text.slice(s, e) };
     if (i === n - 1) {
       if (opts.outcome) {
-        text += `\n\n${defang(opts.outcome).text}`;
-        msg.text = text;
+        msg.text += `\n\n${opts.outcome}`;
         msg.reply_markup = { inline_keyboard: [] };
       } else {
         msg.reply_markup = {
@@ -243,7 +153,6 @@ export function renderTelegramCard(card: { text: string; renderedHash: string },
         };
       }
     }
-    if (entities.length > 0) msg.entities = entities;
     return msg;
   });
 }
@@ -279,17 +188,24 @@ export function feedbackRow(notificationId: string, withNotNeeded: boolean): TgB
 }
 
 /** A plain notification written by code (an alert, a late consult reply, a stack header, a collapse line). */
-export function renderPlainNotification(body: { what?: unknown; why?: unknown; recommend?: unknown }, opts: { label?: string | null;
-  badges?: readonly string[]; feedbackFor?: string | null; prefix?: string | null } = {}): TelegramOutgoing {
+export function renderPlainNotification(body: { what?: unknown; why?: unknown; recommend?: unknown; text?: unknown }, opts: {
+  label?: string | null; badges?: readonly string[]; feedbackFor?: string | null; prefix?: string | null } = {}): TelegramOutgoing {
   const lines = [opts.label ?? null, opts.prefix ?? null, typeof body.what === 'string' ? body.what : null,
     typeof body.why === 'string' ? body.why : null, typeof body.recommend === 'string' ? `→ ${body.recommend}` : null,
+    typeof body.text === 'string' ? `\n${body.text}` : null,
     opts.badges && opts.badges.length > 0 ? opts.badges.map((b) => `[${b}]`).join(' ') : null].filter((l): l is string => l !== null && l !== '');
   const msg = plainMessage(lines.join('\n'));
   if (opts.feedbackFor) msg.reply_markup = { inline_keyboard: [feedbackRow(opts.feedbackFor, true)] };
   return msg;
 }
 
-/** A plain text reply (commands, status): defanged, no entities, no preview. */
+/** An agent's reply in Telegram (D-279): as many messages as it takes, cut at line boundaries, nothing dropped. */
+export function textParts(text: string): TelegramOutgoing[] {
+  const t = text.trim() === '' ? '(empty reply)' : text;
+  return chunkRanges(t, TELEGRAM_TEXT_LIMIT).map(([a, z]) => ({ text: t.slice(a, z) })).filter((m) => m.text.trim() !== '');
+}
+
+/** A plain text reply (commands, status), cut at Telegram's limit. */
 export function plainMessage(text: string): TelegramOutgoing {
-  return { text: defang(text).text.slice(0, TELEGRAM_TEXT_LIMIT), link_preview_options: { is_disabled: true } };
+  return { text: text.slice(0, TELEGRAM_TEXT_LIMIT) };
 }

@@ -18,16 +18,22 @@ import type { Db, Sql } from '../core/db.js';
 import type { JsonObject } from '../core/hash.js';
 import type { Logger } from '../core/log.js';
 
-/** Every task orch runs (the allowlist). */
+/**
+ * Every task orch runs (the allowlist). `lead.turn` is one turn of an owner conversation with any agent session (a
+ * project Lead, the CoS, D-277); `telegram.reply` pushes a Telegram turn's stored reply to where the owner wrote, retried
+ * on its own until it is delivered (D-280); `cos.heartbeat` wakes the CoS on a non-empty heartbeat digest; `mission.run`
+ * (queued by the `mission_start` tool) runs a mission on the missions' own worker, and `mission.report` hands its report
+ * to the agent that owns it (plan A8, A9; D-281).
+ */
 export const TASKS = ['normalize', 'route', 'qread', 'case.open', 'consult', 'cos.case', 'draft', 'propose', 'notify',
-  'thread.close', 'lead.turn'] as const;
+  'thread.close', 'lead.turn', 'telegram.reply', 'cos.heartbeat', 'mission.run', 'mission.report'] as const;
 export type TaskName = (typeof TASKS)[number];
 
 /**
  * Work the owner is waiting on (a cockpit conversation's turn, the recap of a conversation they ended): claimed before
  * event-driven work that is due, so a flood of queued Q-reads never delays the owner (R9's owner pool, D-189).
  */
-export const OWNER_TASKS: readonly TaskName[] = ['lead.turn', 'thread.close'];
+export const OWNER_TASKS: readonly TaskName[] = ['lead.turn', 'telegram.reply', 'thread.close'];
 
 export function isTask(name: string): name is TaskName {
   return (TASKS as readonly string[]).includes(name);

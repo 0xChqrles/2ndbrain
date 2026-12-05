@@ -8,11 +8,10 @@
 //   agent pause|resume <id>       a DB override: no session opens for it, its jobs wait, the consult rule skips it
 //   pause [reason] | unpause      the soft pause: no new activation starts; pending cards can still be decided
 //   case list | restart <id> | close <id>   the cases a halt left paused
-//   telegram lock [reason] | unlock         approve-nothing, pointer-only Telegram; unlock is here only
 
 import { existsSync, rmSync } from 'node:fs';
 import type { Sql } from '../core/db.js';
-import { clearTelegramLock, revokeSession, revokeSource, setTelegramLock } from '../gate/control.js';
+import { revokeSession, revokeSource } from '../gate/control.js';
 import { revokeApproval, revokeTree, type GateDeps } from '../gate/gateway.js';
 import { clearPause, setPause } from '../gate/halt.js';
 import { closeCase, pausedCases, restartCase, setAgentStatus } from '../orch/control.js';
@@ -21,8 +20,7 @@ export const CONTROL_USAGE = `usage:
   sbrain revoke approval|session|tree|source <id>
   sbrain agent pause|resume <agent id>
   sbrain pause [reason] | sbrain unpause
-  sbrain case list | restart <case id> | close <case id>
-  sbrain telegram lock [reason] | sbrain telegram unlock`;
+  sbrain case list | restart <case id> | close <case id>`;
 
 export interface ControlIo {
   out(line: string): void;
@@ -112,20 +110,6 @@ export async function runControl(argv: readonly string[], sql: Sql, io: ControlI
       if (!r.ok) { io.err(`case ${cid}: ${r.reason}`); return 1; }
       io.out(`case ${cid}: ${r.state} (revision ${r.revision})`);
       return 0;
-    }
-    case 'telegram': {
-      if (sub === 'lock') {
-        const r = await setTelegramLock(sql, { actor: ACTOR, reason: [id, ...rest].filter(Boolean).join(' ') || null });
-        io.out(`Telegram locked: nothing is decided there and cards carry no content; approvals revoked: ${r.revoked.length}. `
-          + 'Unlock: sbrain telegram unlock');
-        return 0;
-      }
-      if (sub === 'unlock' && id === undefined) {
-        await clearTelegramLock(sql, { actor: ACTOR });
-        io.out('Telegram unlocked');
-        return 0;
-      }
-      return usage();
     }
     default:
       return usage();

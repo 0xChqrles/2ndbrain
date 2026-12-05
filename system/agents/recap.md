@@ -1,18 +1,14 @@
 ---
-# Shape: ORGANIZATION.md §4.1. ARCHITECTURE.md §5.7 "Captures" and "Recap card".
+# Shape: ORGANIZATION.md §4.1; catalogue row §4.2 "Recap", ARCHITECTURE.md §5.7. Loaded into `agents` at serve boot.
 id: recap
-role: recap
+role: step
+scope: null
 runtime: step
 runtime_engine: claude-cli    # tool-less `claude -p` with JSON-schema output (D-103)
-model_route: recap            # Sonnet 5.5
-domain: synthetic
-projects: []
-memory_scope: {projects: [], org: [], max_sensitivity: 0, kinds: [], dm: []}   # the turns only
-allowed_actions: []
-consult: {targets: [], max_depth: 0}
-budget: {per_activation_usd: 0.10, per_day_usd: 2}   # [ASSUMPTION] placeholder
+model_route: recap
+workdir: null
 default_mode: null
-wake: {owner_msg: false, consult: false, routed_events: none, schedule: null}   # on thread close only
+wake: {owner_msg: false, consult: false, routed_events: none, heartbeat: false, schedule: []}   # on thread close only
 ---
 
 # Recap

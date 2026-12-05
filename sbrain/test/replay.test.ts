@@ -14,8 +14,8 @@ import { freshDb, TEST_DB_URL } from './support/db.js';
 const names = listScenarios();
 
 describe('scenario files', () => {
-  it('the M1 set is there and every file is a valid scenario', () => {
-    expect(names).toEqual(expect.arrayContaining(['main-flow', 's-stale', 'r2-laundering', 'r3-urgency', 's-audit']));
+  it('the core set is there and every file is a valid scenario', () => {
+    expect(names).toEqual(expect.arrayContaining(['main-flow', 's-stale', 's-audit', 's-halt', 'r9-flood']));
     for (const n of names) expect(loadScenario(n).name).toBe(n);
   });
 });

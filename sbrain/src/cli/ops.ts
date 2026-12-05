@@ -132,7 +132,7 @@ async function backupConfig(env: NodeJS.ProcessEnv, cfg: Cfg, dbUrl: string, log
   if (!password) return 'no backup password (credential backup-password; SBRAIN_CRED_BACKUP_PASSWORD in dev)';
   const { parseDotenv } = await import('./dev.js');
   const targetEnv = parseDotenv(await readCredential('backup-env', cfg, env).catch(() => ''));
-  return { instance: cfg.instance, dbUrl, dataDir: cfg.dataDir, repo, password, targetEnv, log,
+  return { instance: cfg.instance, dbUrl, dataDir: cfg.dataDir, knowledgeDir: cfg.knowledgeDir, repo, password, targetEnv, log,
     ...(env['SBRAIN_RESTIC'] ? { restic: env['SBRAIN_RESTIC'] } : {}),
     ...(env['SBRAIN_PG_DUMP'] ? { pgDump: env['SBRAIN_PG_DUMP'] } : {}),
     ...(env['SBRAIN_PG_RESTORE'] ? { pgRestore: env['SBRAIN_PG_RESTORE'] } : {}),

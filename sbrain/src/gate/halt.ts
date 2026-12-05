@@ -2,9 +2,10 @@
 // (D-119), so src/halt/ sets and clears the halt flag only through these functions. The sentinel file is
 // written before this runs and is enough on its own: `isHalted` reads the sentinel first and the DB flag second.
 //
-// setHalt: flag `hard`, NOTIFY sbrain_halt, and every approval whose bundle still has a member that has not
-// started is revoked (its proposal is invalidated, so the case goes back to recheck). An approval given before a
-// halt therefore never executes after the resume: the owner re-approves on purpose (R6 freeze drill).
+// setHalt: flag `hard`, NOTIFY sbrain_halt, and every approved bundle that still has a member not started is stopped:
+// its queued members are cancelled (`cancelled:halted`), its approval, if it was asked, revoked, and orch parks its
+// case for the owner (plan G6, D-258). An approval given before a halt, or an action queued without one, therefore
+// never executes after the resume: the owner restarts on purpose (R6 freeze drill).
 // reconcileHalt (M4, D-216): the same, done late by serve when the sentinel is present but the halt never reached
 // the DB (it was stopped or unreachable when `sbrain halt` ran).
 // clearHalt: flag `none`. Only `sbrain resume --confirm` (CLI) calls it. It records which sentinel it resumes, so the
@@ -16,7 +17,7 @@
 
 import { existsSync } from 'node:fs';
 import type { Db, Sql } from '../core/db.js';
-import { audit, invalidateProposal } from './gateway.js';
+import { audit, cancelUnstarted } from './gateway.js';
 
 export const HALT_CHANNEL = 'sbrain_halt';
 
@@ -32,15 +33,12 @@ function clip(reason: string | null | undefined): string | null {
   return r === '' ? null : r.slice(0, 200);
 }
 
-/** Revokes every approval whose bundle still has a member that has not started. Returns the invalidated proposal ids. */
+/**
+ * Stops every approved bundle that still has a member not started, asked or auto (G6): its queued members are
+ * cancelled and its approval, if any, revoked. Returns the stopped proposal ids.
+ */
 async function revokeUnstarted(tx: Db): Promise<string[]> {
-  const rows = await tx<{ id: string }[]>`
-    SELECT p.id FROM proposals p
-    WHERE p.status = 'approved'
-      AND EXISTS (SELECT 1 FROM actions a WHERE a.proposal_id = p.id AND a.status = 'approved')
-    ORDER BY p.id FOR UPDATE OF p`;
-  for (const r of rows) await invalidateProposal(tx, r.id, 'halted');
-  return rows.map((r) => r.id);
+  return cancelUnstarted(tx);
 }
 
 async function haltTx(tx: Db, input: HaltInput, extra: Record<string, string | boolean> = {}): Promise<string[]> {

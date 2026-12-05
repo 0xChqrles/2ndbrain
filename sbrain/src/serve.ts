@@ -12,7 +12,8 @@
 //   connectors      `--connectors`: one per active slack / telegram_user source, in this process
 //
 // One serve per database (D-113): it holds an advisory lock for its life, and at boot recovers what a dead
-// predecessor left in flight (jobs, runs, sessions, consults, executions; #17, ARCHITECTURE.md §13.2 "Crash points").
+// predecessor left in flight (jobs, runs, sessions, consults, executions; #17, ARCHITECTURE.md §13.2 "Crash points"),
+// then loads the agent definitions (system/agents/*.md) into `agents` (orch/agents.ts, plan A5).
 //
 // One GateDeps object (registry, owner time zone, halt sentinel, clock) is shared by orch, the cockpit and the MCP
 // endpoint: the card the cockpit re-renders must hash like the one the proposer stored. SIGTERM/SIGINT stop it:
@@ -50,6 +51,7 @@ import type { Notifier } from './orch/ports.js';
 import { requeueOrphanedJobs } from './orch/jobs.js';
 import { startOrch, type StartOrchOptions } from './orch/start.js';
 import { abandonOrphanedRuns } from './orch/support.js';
+import { loadAgents } from './orch/agents.js';
 import type { StepEngine } from './runner/engine.js';
 import { createStepPorts } from './runner/ports.js';
 import { createLeadConsulter } from './serve/consulter.js';
@@ -89,7 +91,7 @@ export interface ServeOptions {
   lockWaitMs?: number;
   /** The web cockpit (M3 #44, D-200): off when absent (tests); `sbrain serve` turns it on at 127.0.0.1:8792. */
   web?: WebOptions | null;
-  /** Mode cards for cockpit conversations (`system/` in the repo by default). */
+  /** Agent definitions (loaded at boot), charters and mode cards (`system/` in the repo by default). */
   systemDir?: string;
   /** The ops monitor's period (alerts, daily audit verification). Off when absent (tests, replay); `sbrain serve`: 60 s. */
   monitorMs?: number | null;
@@ -200,8 +202,13 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     await lock`SELECT pg_advisory_unlock(${SERVE_LOCK_KEY})`.catch(() => undefined);
     lock.release();
   };
+  const systemDir = o.systemDir ?? systemDirPath(loadInstanceConfig({}));
   try {
     await recoverOrphans(sql, gate, log, o.mirrorsDir);
+    // The agent definitions (system/agents/*.md) become their rows, so an edit applies after a restart (plan A5).
+    const agents = await loadAgents(sql, systemDir);
+    for (const e of agents.errors) log.error('agent definition skipped', { error: e.slice(0, 300) });
+    log.info('agents loaded', { agents: agents.loaded.join(',') });
   } catch (err) {
     await unlock();
     throw err;
@@ -260,11 +267,11 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     const notifier: Notifier = web ? web.wrap(live ? telegramNotifier : null) : telegramNotifier;
     const worktreesDir = join(o.dataDir, 'worktrees');
     const ownerTurn = createOwnerTurnPort({ sql, engine: o.leadEngine, mcpUrl, mirrorsDir: o.mirrorsDir, worktreesDir,
-      systemDir: o.systemDir ?? systemDirPath(loadInstanceConfig({})), log,
+      systemDir, log,
       ...(web ? { replied: web.replied } : {}) });
     const steps = createStepPorts(o.stepEngine);
     const consulter = createLeadConsulter({ sql, gate, now: clock.now, engine: o.leadEngine, mcpUrl, mirrorsDir: o.mirrorsDir,
-      worktreesDir, log, ...(o.onLeadResult ? { onLeadResult: o.onLeadResult } : {}) });
+      worktreesDir, systemDir, log, ...(o.onLeadResult ? { onLeadResult: o.onLeadResult } : {}) });
     // The owner's Telegram account reads the chat with the cockpit bot (and the cockpit group, if it is one): never
     // triage those, or sbrain would read its own notifications and the owner's turns to its agents (plan T8, D-262).
     const mutedConversations = o.telegram ? [

@@ -1,10 +1,11 @@
 // The live OwnerTurnPort (M3, issue #44; D-203): one Lead turn of a cockpit conversation, run by serve's `lead.turn`
 // job the way `sbrain chat` runs one in the terminal (src/cli/chat.ts): fetch the project's base (real repos only),
-// the Lead's persistent worktree held for the turn (D-273, D-274), then Claude Code on the host with full tools, the mode card, the L0
-// directives and the conversation so far. Orch opens and closes the turn's session and validates the reply against
+// the Lead's persistent worktree held for the turn (D-273, D-274), then Claude Code on the host with full tools, its
+// charter, the mode card, the L0 directives and the conversation so far. Orch opens and closes the turn's session and validates the reply against
 // the mode card.
 
 import { chatPrompt } from '../cli/chat.js';
+import { sessionCharter } from '../core/agents.js';
 import type { Sql } from '../core/db.js';
 import type { Logger } from '../core/log.js';
 import { loadModeCard } from '../core/modes.js';
@@ -30,10 +31,11 @@ export function createOwnerTurnPort(o: { sql: Sql; engine: LeadEngine; mcpUrl: s
       const mirror = mirrorDir(o.mirrorsDir, p.repo);
       const f = await fetchMirror(mirror, { timeoutMs: 15_000 });
       if (f.status === 'failed') o.log?.warn('mirror fetch failed; using the mirror as it is', { project: i.projectId });
+      const charter = sessionCharter(i.agentId, o.systemDir);
       const repo = await leaseLeadWorktree({ base: mirror, ...leadWorkspace(o.worktreesDir, i.agentId), ...(o.log ? { log: o.log } : {}) });
       const t = await runLeadTurn(o.engine, { sessionToken: i.sessionToken, mcpUrl: o.mcpUrl, cwd: repo.dir, mode: 'quick',
         timeoutMs: TURN_TIMEOUT_MS,
-        systemAppend: leadOwnerSystemAppend({ agentId: i.agentId, repoCommit: repo.commit, branch: repo.branch, leadBranch: repo.leadBranch,
+        systemAppend: leadOwnerSystemAppend({ agentId: i.agentId, charter, repoCommit: repo.commit, branch: repo.branch, leadBranch: repo.leadBranch,
           modeCard: { id: i.mode.id, body: i.mode.prompt }, directives: i.directives }),
         prompt: chatPrompt({ history: i.history, message: i.message, redo: i.redo }) }).finally(() => repo.release());
       if (!t.ok) throw new Error(`${t.reason}: ${t.detail}`.slice(0, 300));

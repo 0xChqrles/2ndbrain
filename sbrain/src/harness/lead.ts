@@ -15,6 +15,8 @@ export type LeadEngine = ClaudeCliEngine | FixtureEngine;
 export interface RunLeadInput {
   /** The Lead's agent id, e.g. `pl:runtime`. */
   agentId: string;
+  /** The Lead's charter (sessionCharter, core/agents.ts), first in its system prompt. */
+  charter: string;
   /** The callee session token from consultRequest (`callee.token`). */
   sessionToken: string;
   /** The gate MCP endpoint, e.g. `http://127.0.0.1:8791/mcp`. */
@@ -63,7 +65,7 @@ export async function runLead(input: RunLeadInput): Promise<LeadResult> {
   const started = Date.now();
   const mode = input.mode ?? 'quick';
   const prompt = {
-    agentId: input.agentId, question: input.question, mode,
+    agentId: input.agentId, charter: input.charter, question: input.question, mode,
     ...(input.want ? { want: input.want } : {}), ...(input.why ? { why: input.why } : {}),
     ...(input.repoCommit ? { repoCommit: input.repoCommit } : {}), ...(input.branch ? { branch: input.branch } : {}),
     ...(input.leadBranch ? { leadBranch: input.leadBranch } : {}),

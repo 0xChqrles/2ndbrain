@@ -10,6 +10,8 @@ import { createServer, type AddressInfo, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
+import { sessionCharter } from '../src/core/agents.js';
+import { DEFAULT_SYSTEM_DIR } from '../src/runner/charters.js';
 import { killAll, liveCount, register } from '../src/core/children.js';
 import { sessionProcesses } from '../src/core/proctree.js';
 import { startHaltWatcher } from '../src/halt/watch.js';
@@ -154,7 +156,7 @@ describe('claude-cli engine on the host, against a stand-in claude', () => {
     mkdirSync(cwd, { recursive: true });
     process.env['ANTHROPIC_API_KEY'] = 'sk-ant-api-must-not-leak';
     try {
-      const r = await runLead({ agentId: 'pl:runtime', sessionToken: TOKEN, mcpUrl: 'http://127.0.0.1:8791/mcp', cwd, branch: 'lead/runtime',
+      const r = await runLead({ agentId: 'pl:runtime', charter: sessionCharter('pl:runtime', DEFAULT_SYSTEM_DIR), sessionToken: TOKEN, mcpUrl: 'http://127.0.0.1:8791/mcp', cwd, branch: 'lead/runtime',
         question: 'q?', timeoutMs: 10_000, engine: { ...ENGINE, claudeBin: bin } });
       expect(r.status).toBe('replied');
       expect(r.replyMessageId).toBe('0190e7a0-0000-7000-8000-000000000001');
@@ -170,6 +172,7 @@ describe('claude-cli engine on the host, against a stand-in claude', () => {
     const system = seen.argv[seen.argv.indexOf('--append-system-prompt') + 1] ?? '';
     expect(system).toContain('your own git worktree of the repository (branch lead/runtime)');
     expect(system).toContain('action_submit');
+    expect(system).toMatch(/^# Project Lead: runtime\n[\s\S]*without asking the owner first[\s\S]*## This run \(pl:runtime\)/);
     expect(seen.input).toContain('Question: q?');
     expect(seen.env['ANTHROPIC_BASE_URL']).toBe('http://127.0.0.1:8790');
     expect(seen.env['ANTHROPIC_CUSTOM_HEADERS']).toBe(`x-sbrain-session: ${TOKEN}`);
@@ -202,7 +205,7 @@ describe('claude-cli engine on the host, against a stand-in claude', () => {
     mkdirSync(join(scratch, 'halt'), { recursive: true });
     const watcher = startHaltWatcher({ sentinel });
     try {
-      const run = runLead({ agentId: 'pl:runtime', sessionToken: TOKEN, mcpUrl: 'http://127.0.0.1:1/mcp', cwd: scratch,
+      const run = runLead({ agentId: 'pl:runtime', charter: 'charter', sessionToken: TOKEN, mcpUrl: 'http://127.0.0.1:1/mcp', cwd: scratch,
         question: 'q?', timeoutMs: 60_000, engine: { ...ENGINE, claudeBin: bin } });
       const deadline = Date.now() + 15_000;
       while (sockets.length < 4 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));

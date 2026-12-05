@@ -93,7 +93,7 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
     expect(c.callee.budgetTokens).toBe(500_000); // 0.5 × the CoS session's remaining budget
     expect(await awaitConsultReply(db.sql, deps, { messageId: c.messageId })).toMatchObject({ status: 'pending' });
 
-    const lead = await runLead({ agentId: 'pl:runtime', sessionToken: c.callee.token, mcpUrl, cwd: '/nonexistent',
+    const lead = await runLead({ agentId: 'pl:runtime', charter: 'charter', sessionToken: c.callee.token, mcpUrl, cwd: '/nonexistent',
       question: 'Could we support a new scheduling strategy by Friday?', timeoutMs: 10_000,
       engine: { kind: 'fixture', reply: goodReply } });
     expect(lead.status).toBe('replied');

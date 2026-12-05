@@ -17,6 +17,13 @@ deploy, plus its rows: threads, memory, runs. Agents are roles over durable stat
 while idle. Any agent may edit any definition, including its own, through a normal commit to the system repo; the
 owner sees the diff in the weekly report (D-239 withdraws D-08).
 
+*As built (step 2, D-275):* `sbrain serve` loads every definition at boot (`orch/agents.ts`), so an edit applies after a
+restart; a definition that does not parse is skipped and logged. The file name is the id with `:` as `-`. Project
+Leads share one template, `system/agents/pl-template.md` (id `pl:<project>`), from which `sbrain project add` makes the
+row `pl:<name>`. A definition whose body is a step's charter names its agent session's charter in `session_charter`
+(the CoS: `cos.md` keys the case step's cassettes, `cos-session.md` is the session's). Until migration 0017,
+`agents.runtime` stores runtime `agent` as `harness`.
+
 ```yaml
 # system/agents/lead-perso.md (frontmatter)
 id: lead:perso
@@ -37,7 +44,7 @@ wake: {owner_msg: true, consult: true, routed_events: digest, heartbeat: false, 
 | **Chief of Staff** (`cos`) | Everything that comes in. Triage, commitments both ways, possibly-forgotten items, the daily brief, the attention budget, routing work to the right Lead, cross-cutting asks ("what's on this week", "free Thursday afternoon"). Acts on its own initiative: answers, schedules, delegates, starts missions, closes cases silently | every case step, owner message in the `CoS` topic or outside any topic, heartbeat (every 30–60 min in waking hours when the SQL digest is non-empty, D-245), brief cron, consult replies, mission reports | agent session (Claude Code, full tools), route `cos` |
 | **Lead Pro** (`lead:pro`) | The owner's working life outside specific projects: role and responsibilities, manager and colleagues, recurring meetings and their prep, hiring, reviews, career, company-wide topics, status reports across projects (consulting project Leads for content). Long-lived dossier in `knowledge/pro/` | owner message in the `Pro` topic, consult, events scoped `pro`, its own scheduled wake-ups | agent session, route `lead` |
 | **Lead Perso** (`lead:perso`) | Personal life: admin and paperwork, purchases and errands, family logistics, health appointments, travel, finances and subscriptions, home. Runs long errands as missions (compare, buy, book, cancel). Dossier in `knowledge/perso/` | owner message in the `Perso` topic, consult, events scoped `perso`, its own scheduled wake-ups | agent session, route `lead` |
-| **Project Lead** (`lead:<project>`) | Thinking partner and long-term memory of one project: architecture, specs, ADRs, RFCs, docs, feasibility, related work, consistency between decisions, docs and code, mission briefs and review of mission output. Works on a writable worktree of the real repo | owner message in its topic, `sbrain attach`, consult, project events (daily digest), mission reports | agent session, route `lead` (Fable for design and decide/plan, Opus otherwise) |
+| **Project Lead** (`pl:<project>`) | Thinking partner and long-term memory of one project: architecture, specs, ADRs, RFCs, docs, feasibility, related work, consistency between decisions, docs and code, mission briefs and review of mission output. Works on a writable worktree of the real repo | owner message in its topic, `sbrain attach`, consult, project events (daily digest), mission reports | agent session, route `lead` (Fable for design and decide/plan, Opus otherwise) |
 | **Mission** (`mission:<id>`) | One piece of work with a brief, a mode and a budget: code, research, an errand. Started by the CoS, any Lead or the owner, without approval (D-241) | `mission_start`; retired at the end | agent session in its own worktree (§10), profile `code` / `deepcode` / `ultracode` |
 | **Q-reader** (`qreader`) | Reads one inbound item: kind, asks, commitments, decisions, deadline text, people, project, with verbatim quotes | every routed event the rules didn't settle | step, route `qreader` |
 | **Writer** (`writer`) | Turns what the CoS or a Lead wants to say into the owner's voice (EN/FR) without adding facts | called through `draft_message` | step, route `writer` |

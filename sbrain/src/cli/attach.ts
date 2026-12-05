@@ -8,6 +8,7 @@
 import { existsSync } from 'node:fs';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { sessionCharter } from '../core/agents.js';
 import type { InstanceConfig } from '../core/config.js';
 import type { Sql } from '../core/db.js';
 import type { Logger } from '../core/log.js';
@@ -139,6 +140,13 @@ export async function runAttach(args: AttachArgs, d: AttachCommandDeps): Promise
       d.err('Remote Control: this session talks to Anthropic directly on your login (no per-session budget or ledger rows)');
     }
   }
+  let charter: string;
+  try {
+    charter = sessionCharter(agentId, d.systemDir);
+  } catch (err) {
+    d.err(err instanceof Error ? err.message : String(err));
+    return { code: 1, result: null };
+  }
   const directives = (await l0Directives(sql, { domain: project.domain, projectId: project.id })).map((x) => x.text);
   const onExit = d.onExit === undefined ? threadExitHook(sql, { domain: project.domain, projectId: project.id,
     surface: args.remoteControl !== null ? 'remote' : 'attach' }) : d.onExit;
@@ -160,7 +168,7 @@ export async function runAttach(args: AttachArgs, d: AttachCommandDeps): Promise
     },
     closeSession: (id) => closeSession(sql, id),
   }, {
-    agentId, engine: d.engine, mcpUrl: d.mcpUrl, model: args.quick ? 'quick' : 'thorough', modeCard,
+    agentId, charter, engine: d.engine, mcpUrl: d.mcpUrl, model: args.quick ? 'quick' : 'thorough', modeCard,
     remoteControl: args.remoteControl, direct, log, directives, ...(onExit ? { onExit } : {}),
     ...(d.haltSentinel ? { haltSentinel: d.haltSentinel } : {}),
     ...(d.stdio ? { stdio: d.stdio } : {}), ...(d.parentEnv ? { parentEnv: d.parentEnv } : {}),

@@ -4,7 +4,8 @@
 //     → fetchMirror (real repos only)      git fetch --prune origin, short timeout; on failure the base as it is (#32)
 //     → leaseLeadWorktree(the Lead's)       its persistent writable worktree on lead/<project>, fast-forwarded (D-273),
 //                                           held for the run (a busy one: a side worktree, D-274)
-//     → runLead(callee token)                Claude Code on the host with full tools; answers with consult_reply
+//     → runLead(callee token)                Claude Code on the host with full tools, the Lead's charter (L0) first in
+//                                           its system prompt; answers with consult_reply
 //     → gate.awaitConsultReply(hold 0)       the stored reply, or nothing
 //     → closeSession(callee)                 always, so the child budget is refunded at close
 // Past orch's wait the Lead keeps running in the background until its session ends (the consult deadline plus the
@@ -12,6 +13,7 @@
 // The worktree is never removed: it is the Lead's (plan A2); the lease on it is released when the run ends.
 
 import type { Now } from '../core/clock.js';
+import { sessionCharter } from '../core/agents.js';
 import { crashPoint } from '../core/crash.js';
 import type { Sql } from '../core/db.js';
 import type { JsonObject } from '../core/hash.js';
@@ -22,6 +24,7 @@ import { closeSession, type GateDeps } from '../gate/gateway.js';
 import { runLead, type LeadEngine, type LeadResult } from '../harness/lead.js';
 import { fetchMirror, leadWorkspace, leaseLeadWorktree, mirrorDir, type LeadLease } from '../harness/repo.js';
 import type { ConsultInput, ConsultOutcome, LeadConsulter } from '../orch/ports.js';
+import { DEFAULT_SYSTEM_DIR } from '../runner/charters.js';
 
 export interface LeadConsulterDeps {
   sql: Sql;
@@ -36,6 +39,8 @@ export interface LeadConsulterDeps {
   fetchTimeoutMs?: number;
   /** The agents' worktrees (`<data dir>/worktrees`): a Lead's is `<worktreesDir>/lead/<project>`. */
   worktreesDir: string;
+  /** Where the Lead's charter is read (`<systemDir>/agents/pl-template.md`). Default: the repo's `system/`. */
+  systemDir?: string;
   log?: Logger;
   /** Observability hook (the demo record and tests): every Lead run's result, without content. */
   onLeadResult?: (caseId: string, r: LeadResult) => void;
@@ -47,6 +52,12 @@ export function createLeadConsulter(deps: LeadConsulterDeps): LeadConsulter {
     async consult(input: ConsultInput): Promise<ConsultOutcome> {
       const [project] = await sql<{ repo: string | null }[]>`SELECT attrs->>'repo' AS repo FROM entities WHERE id = ${input.projectId}`;
       if (!project?.repo) return { status: 'failed', reason: 'the project has no repo' };
+      let charter: string;
+      try {
+        charter = sessionCharter(input.leadAgent, deps.systemDir ?? DEFAULT_SYSTEM_DIR);
+      } catch (err) {
+        return { status: 'failed', reason: `no charter: ${err instanceof Error ? err.message : String(err)}`.slice(0, 300) };
+      }
       const req = await consultRequest(sql, gate, { fromSessionId: input.fromSessionId, toAgent: input.leadAgent,
         caseId: input.caseId, request: input.request });
       if (!req.ok) {
@@ -82,7 +93,7 @@ export function createLeadConsulter(deps: LeadConsulterDeps): LeadConsulter {
         // L0 (§5.3): the owner's confirmed directives for this project, in the Lead's system prompt.
         const [p] = await sql<{ domain: string }[]>`SELECT domain FROM sessions WHERE id = ${req.callee.sessionId}`;
         const directives = (await l0Directives(sql, { domain: p?.domain ?? 'synthetic', projectId: input.projectId })).map((d) => d.text);
-        const run = runLead({ agentId: input.leadAgent, sessionToken: req.callee.token, mcpUrl: deps.mcpUrl,
+        const run = runLead({ agentId: input.leadAgent, charter, sessionToken: req.callee.token, mcpUrl: deps.mcpUrl,
           cwd: repo.dir, branch: repo.branch, leadBranch: repo.leadBranch, question: input.request.question, engine: deps.engine, timeoutMs, mode: input.request.mode,
           want: input.request.want, why: input.request.why, repoCommit: repo.commit, directives, signal: input.signal })
           .then((r) => {

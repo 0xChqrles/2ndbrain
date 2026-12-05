@@ -153,6 +153,7 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
   const { haltSentinelPath } = await import('../halt/sentinel.js');
   const { startHaltWatcher } = await import('../halt/watch.js');
   const { leadOwnerSystemAppend } = await import('../harness/prompt.js');
+  const { sessionCharter } = await import('../core/agents.js');
   const { fetchMirror, leadWorkspace, leaseLeadWorktree, mirrorDir } = await import('../harness/repo.js');
   const { runLeadTurn } = await import('../harness/turn.js');
   const { listProjects } = await import('../orch/projects.js');
@@ -187,6 +188,7 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
       return 1;
     }
     const agentId = `pl:${projectName}`;
+    const charter = sessionCharter(agentId, systemDirPath(cfg));
     const mirror = mirrorDir(cfg.mirrorsDir, project.repo);
     const f = await fetchMirror(mirror, { timeoutMs: 15_000 });
     if (f.status === 'failed') log.warn('mirror fetch failed; using the mirror as it is', { project: project.id });
@@ -244,7 +246,7 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
             // Design conversations (`plan`, `decide`) think on the thorough model, like --thorough (D-237).
             mode: argv.includes('--thorough') || i.mode.id === 'plan' || i.mode.id === 'decide' ? 'thorough' : 'quick',
             timeoutMs: TURN_TIMEOUT_MS,
-            systemAppend: leadOwnerSystemAppend({ agentId, repoCommit: repo.commit, branch: repo.branch, leadBranch: repo.leadBranch,
+            systemAppend: leadOwnerSystemAppend({ agentId, charter, repoCommit: repo.commit, branch: repo.branch, leadBranch: repo.leadBranch,
               modeCard: { id: i.mode.id, body: i.mode.prompt }, directives: i.directives }),
             prompt: chatPrompt(i) }).finally(() => repo.release());
           if (!t.ok) throw new Error(`${t.reason}: ${t.detail}`);

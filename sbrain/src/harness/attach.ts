@@ -166,6 +166,8 @@ export type AttachExitHook = (transcript: AttachTranscript, ctx: AttachExitConte
 
 export interface AttachInput {
   agentId: string;
+  /** The Lead's charter (sessionCharter, core/agents.ts), first in the appended system prompt. */
+  charter: string;
   engine: ClaudeCliEngine;
   /** The gate MCP endpoint. */
   mcpUrl: string;
@@ -215,7 +217,7 @@ export async function attach(ports: AttachPorts, input: AttachInput): Promise<At
     const claudeSessionId = randomUUID();
     const lp = leadProcess(input.engine, {
       mcpUrl: input.mcpUrl, mode: input.model ?? 'thorough',
-      systemAppend: leadOwnerSystemAppend({ agentId: input.agentId, repoCommit: repo.commit, branch: repo.branch,
+      systemAppend: leadOwnerSystemAppend({ agentId: input.agentId, charter: input.charter, repoCommit: repo.commit, branch: repo.branch,
         ...(repo.leadBranch ? { leadBranch: repo.leadBranch } : {}),
         modeCard: input.modeCard ?? null, ...(input.directives ? { directives: input.directives } : {}) }),
       interactive: { sessionId: claudeSessionId, remoteControl: input.remoteControl ?? null, ...(input.direct ? { direct: true } : {}) },

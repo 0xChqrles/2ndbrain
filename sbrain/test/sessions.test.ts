@@ -178,9 +178,9 @@ describe('the Lead\'s lease (D-274)', () => {
     expect(clean.dir).toMatch(/runtime\.run-/);
     expect(clean.branch).toMatch(/^lead\/runtime\.run-/);
     expect(clean.commit).toBe(leadTip);
-    expect(leadSystemAppend({ agentId: 'pl:runtime', branch: clean.branch, leadBranch: clean.leadBranch }))
+    expect(leadSystemAppend({ agentId: 'pl:runtime', charter: 'c', branch: clean.branch, leadBranch: clean.leadBranch }))
       .toContain('side git worktree of the repository');
-    expect(leadOwnerSystemAppend({ agentId: 'pl:runtime', branch: main.branch, leadBranch: main.leadBranch }))
+    expect(leadOwnerSystemAppend({ agentId: 'pl:runtime', charter: 'c', branch: main.branch, leadBranch: main.leadBranch }))
       .toContain('your own git worktree of the repository (branch lead/runtime)');
     await clean.release();
     expect(existsSync(clean.dir)).toBe(false);

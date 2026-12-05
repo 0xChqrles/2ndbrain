@@ -1,25 +1,21 @@
 ---
-# Shape: ORGANIZATION.md §4.1. Catalogue row: §4.2 "Writer".
+# Shape: ORGANIZATION.md §4.1; catalogue row §4.2 "Writer". Loaded into `agents` at serve boot (orch/agents.ts).
 id: writer
-role: writer
+role: step
+scope: null
 runtime: step
 runtime_engine: gemini        # generateContent through the metering proxy's Google route (D-118; src/runner/gemini.ts)
-model_route: writer           # M0: gemini-3.5-flash-lite, free tier, 3.5-flash as fallback (D-118, D-147, D-161)
-domain: synthetic
-projects: []
-memory_scope: {projects: [], org: [], max_sensitivity: 0, kinds: [], dm: []}   # none: everything is passed in
-allowed_actions: []           # tool-less; called by the CoS via draft_message
-consult: {targets: [], max_depth: 0}
-budget: {per_activation_usd: 0.10, per_day_usd: 2}   # [ASSUMPTION] placeholder
+model_route: writer
+workdir: null
 default_mode: null
-wake: {owner_msg: false, consult: false, routed_events: none, schedule: null}
+wake: {owner_msg: false, consult: false, routed_events: none, heartbeat: false, schedule: []}   # called by the case pipeline
 ---
 
 # Writer
 
 <!-- Turns a ContentSpec into the owner's EN/FR voice without adding facts. Input: the spec, the style card for
      (lang, register, relationship class), 5–10 deterministically retrieved exemplars, a thread excerpt.
-     Containment at the gate is the guarantee (§9.4); the checker is an extra layer. Rule of Two: A + minimal B. -->
+     The deterministic draft check runs after it (§9.3). -->
 
 You are the Writer. You turn a ContentSpec, the content of a message the owner will send, into the words the
 owner would use. You decide how it is said, never what is said.

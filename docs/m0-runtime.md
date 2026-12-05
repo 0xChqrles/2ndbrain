@@ -24,7 +24,7 @@ runs, sessions, open consults, `executing` executions; D-164; ARCHITECTURE.md §
 |---|---|---|---|
 | Gate | `src/gate/` | sessions, agent_messages, proposals, actions, approvals, approval_uses, executions, audit_log, system_flags, owner_settings, sim_outbox, commitments (via executor), sources (revocation, M3) | call a model |
 | Metering proxy | `src/llmproxy/` | ledger, plan_windows | |
-| Orchestrator | `src/orch/` | jobs, events, event_stages, cases, case_transitions, entities, entity_aliases, agents (status, M3), notifications (decision side), briefs, brief_items, runs | write gate tables (use gate functions) |
+| Orchestrator | `src/orch/` | jobs, events, event_stages, cases, case_transitions, entities, entity_aliases, agents (definitions loaded at boot, D-275; status, M3), notifications (decision side), briefs, brief_items, runs | write gate tables (use gate functions) |
 | Step runner | `src/runner/` | nothing (no DB import) | import `postgres` |
 | Lead harness | `src/harness/` | nothing directly (the Lead writes through the gate's MCP endpoint) | hold sbrain credentials in the child |
 | Cockpit | `src/cockpit/`, `src/cockpit/web/` | notifications (delivery fields only), notification_feedback, the `web_*` tables (paired devices, pairing codes, push subscriptions) | take message text as approval (D-121) |
@@ -157,12 +157,13 @@ As built (D-146 to -3), imported from `src/runner/index.ts`:
 
 ## Lead harness (`src/harness/`)
 
-`runLead({ agentId, sessionToken, mcpUrl, cwd, branch?, question, engine, timeoutMs, mode?, want?, why?, repoCommit? })`
+`runLead({ agentId, charter, sessionToken, mcpUrl, cwd, branch?, question, engine, timeoutMs, mode?, want?, why?, repoCommit? })`
 → `LeadResult { status: replied|no_reply|timeout|failed, replyMessageId, … }`, with engines `claude-cli` (Claude Code
 on the host with full tools, `--permission-mode bypassPermissions` and the sbrain MCP server; step 2, D-273) and
 `fixture` (deterministic, CI, D-74: calls `consult_reply` through the real MCP endpoint). `ensureWorktree({ base, dir,
 branch })` gives the Lead its persistent writable worktree (`leadWorkspace`: `worktrees/lead/<project>`, branch
-`lead/<project>`). *(M0 shipped a read-only checkout and a three-tool allowlist in the `agent-image` container; both
+`lead/<project>`). `charter` is the Lead's L0 from its definition (`sessionCharter`, `src/core/agents.ts`:
+`system/agents/pl-template.md` with the project's name; D-275), first in the appended system prompt. *(M0 shipped a read-only checkout and a three-tool allowlist in the `agent-image` container; both
 were removed in step 2.)* The MCP endpoint is
 `src/gate/mcp.ts` (`createMcpServer(deps)`; streamable HTTP, JSON-RPC: `initialize`, `tools/list`, `tools/call`),
 authenticated by the session bearer token; M0 tools: `consult_reply`, `memory_search` (FTS over events,

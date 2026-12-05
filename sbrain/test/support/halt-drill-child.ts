@@ -47,7 +47,7 @@ const claudeBin = join(dataDir, 'claude');
 writeFileSync(claudeBin, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(script)}\n`);
 chmodSync(claudeBin, 0o755);
 void runClaudeCli({ kind: 'claude-cli', proxyUrl: served.proxyUrl, oauthToken: 'sk-ant-oat01-drill-placeholder', claudeBin }, {
-  agentId: 'pl:runtime', question: 'stand-in', mode: 'quick', sessionToken: 'drill-session-token', mcpUrl: served.mcpUrl, cwd: dataDir,
+  agentId: 'pl:runtime', charter: 'charter', question: 'stand-in', mode: 'quick', sessionToken: 'drill-session-token', mcpUrl: served.mcpUrl, cwd: dataDir,
   timeoutMs: 600_000 });
 while (!existsSync(pidFile) || readFileSync(pidFile, 'utf8') === '') await new Promise((r) => setTimeout(r, 20));
 process.stdout.write(`ready ${served.proxyUrl} ${readFileSync(pidFile, 'utf8').trim()}\n`);

@@ -14,6 +14,8 @@ import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { modeCardBody, parseAttachArgs, runAttach } from '../src/cli/attach.js';
 import { DEFAULT_WORLD_DIR } from '../src/cli/sim.js';
+import { sessionCharter } from '../src/core/agents.js';
+import { DEFAULT_SYSTEM_DIR } from '../src/runner/charters.js';
 import { loadInstanceConfig, REPO_ROOT } from '../src/core/config.js';
 import { createLogger } from '../src/core/log.js';
 import {
@@ -233,7 +235,7 @@ describe('attach flow (stand-in claude)', () => {
     const events: string[] = [];
     const { bin, argvFile, envFile } = fakeClaude('claude-attach');
     let seen: { t: AttachTranscript; ctx: AttachExitContext } | null = null;
-    const r = await attach(ports(events), { agentId: 'pl:runtime', engine: engine(bin), mcpUrl: 'http://127.0.0.1:8791/mcp',
+    const r = await attach(ports(events), { agentId: 'pl:runtime', charter: sessionCharter('pl:runtime', DEFAULT_SYSTEM_DIR), engine: engine(bin), mcpUrl: 'http://127.0.0.1:8791/mcp',
       modeCard: { id: 'socratic', body: 'One question per turn.' }, remoteControl: 'Lead: runtime', stdio: 'ignore', parentEnv: PARENT_ENV,
       onExit: (t, ctx) => {
         events.push('exit-hook');
@@ -253,7 +255,9 @@ describe('attach flow (stand-in claude)', () => {
     expect(argv[argv.indexOf('--session-id') + 1]).toBe(r.claudeSessionId);
     expect(argv[argv.indexOf('--remote-control') + 1]).toBe('Lead: runtime');
     expect(argv[argv.indexOf('--permission-mode') + 1]).toBe('bypassPermissions');
-    expect(argv[argv.indexOf('--append-system-prompt') + 1]).toMatch(/^You are pl:runtime, the Project Lead/);
+    expect(argv[argv.indexOf('--append-system-prompt') + 1]).toBe('# Project Lead: runtime'); // the charter first (argv is split by lines here)
+    const whole = readFileSync(argvFile, 'utf8');
+    expect(whole).toMatch(/without asking the owner first[\s\S]*## This session \(pl:runtime\)/);
     expect(argv.join('\n')).toContain('Interaction mode: socratic.\nOne question per turn.'); // the prompt spans lines
     expect(argv.join('\n')).toContain('(branch lead/runtime, commit ');
     expect(readFileSync(envFile, 'utf8')).toContain(`ANTHROPIC_CUSTOM_HEADERS=x-sbrain-session: ${TOKEN}`);
@@ -263,7 +267,7 @@ describe('attach flow (stand-in claude)', () => {
   it('a failing exit hook is reported, the session is closed anyway and the transcript stays', async () => {
     const { bin } = fakeClaude('claude-attach-2');
     const events: string[] = [];
-    const failed = await attach(ports(events), { agentId: 'pl:runtime', engine: engine(bin), mcpUrl: 'http://127.0.0.1:8791/mcp',
+    const failed = await attach(ports(events), { agentId: 'pl:runtime', charter: 'charter', engine: engine(bin), mcpUrl: 'http://127.0.0.1:8791/mcp',
       stdio: 'ignore', parentEnv: PARENT_ENV, onExit: () => { throw new Error('thread store down'); } });
     expect(failed.hookError).toBe('thread store down');
     expect(existsSync(failed.transcriptPath ?? '/nonexistent')).toBe(true);
@@ -272,7 +276,7 @@ describe('attach flow (stand-in claude)', () => {
 
   it('closes the session when the launch fails', async () => {
     const events: string[] = [];
-    const r = await attach(ports(events), { agentId: 'pl:runtime', engine: engine(join(scratch, 'no-such-claude')), mcpUrl: 'http://x/mcp',
+    const r = await attach(ports(events), { agentId: 'pl:runtime', charter: 'charter', engine: engine(join(scratch, 'no-such-claude')), mcpUrl: 'http://x/mcp',
       stdio: 'ignore', parentEnv: PARENT_ENV });
     expect(r.exitCode).toBeNull();
     expect(r.transcript.turns).toEqual([]);
@@ -296,7 +300,7 @@ describe('attach flow (stand-in claude)', () => {
     mkdirSync(join(scratch, 'attach-halt'), { recursive: true });
     const events: string[] = [];
     try {
-      const run = attach(ports(events), { agentId: 'pl:runtime', engine: engine(bin), mcpUrl: 'http://127.0.0.1:1/mcp', stdio: 'ignore',
+      const run = attach(ports(events), { agentId: 'pl:runtime', charter: 'charter', engine: engine(bin), mcpUrl: 'http://127.0.0.1:1/mcp', stdio: 'ignore',
         parentEnv: PARENT_ENV, haltSentinel: sentinel });
       const deadline = Date.now() + 15_000;
       while (sockets.length < 2 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));

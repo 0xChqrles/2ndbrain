@@ -209,6 +209,7 @@ export async function missionRunStage(deps: OrchDeps, missionId: string, signal?
     async (auth) => {
       const r = await port.run({ agentId: MISSION_AGENT, purpose: 'mission', sessionToken: auth.sessionToken, cwd: ws.dir,
         prompt: missionPrompt(mission, brief.data, ws), directives, timeoutMs: MISSION_TIMEOUT_MS, ...(signal ? { signal } : {}) });
+      if (r.usage) auth.onUsage?.(r.usage); // runs.tokens (L12, D-293 (7))
       return { text: r.text.slice(0, SUMMARY_MAX), engine_session_id: r.engineSessionId };
     }, parseOutput));
   } catch (err) {

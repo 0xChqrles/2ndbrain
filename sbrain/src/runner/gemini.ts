@@ -124,7 +124,16 @@ export function createGeminiEngine(opts: GeminiOptions): StepEngine {
             || (e.code === 'timeout' && target.retry !== undefined));
           if (!transient) throw e;
           if (target.retry === undefined) await new Promise((r) => setTimeout(r, opts.transientRetryMs ?? 2_000));
-          return once(target.retry ?? target.model, note);
+          try {
+            return await once(target.retry ?? target.model, note);
+          } catch (again) {
+            // A second 429 (RESOURCE_EXHAUSTED: Google's rate or quota) is the lane refusing, not a failure (D-293 (3)):
+            // `shed`, so a picked Writer falls over to Opus on a plan (L6) instead of keeping the plain draft.
+            if (again instanceof StepError && again.code === 'upstream' && again.status === 429) {
+              throw new StepError('shed', `gemini: lane refused (HTTP 429, ${again.message.replace(/^gemini: HTTP 429 /, '')})`, 429);
+            }
+            throw again;
+          }
         }
       });
     },

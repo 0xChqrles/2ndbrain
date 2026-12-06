@@ -10,13 +10,15 @@
 //   only      keep these ladder lanes (attach and chat: the plans only, plan L7; background agent sessions: the plans,
 //             waiting beats paying)
 //   exclude   lanes already refused in this activation (a tool-less step's fallover, plan L10)
-//   prefer    a conversation's pinned lane (threads.engine_lane, L9): kept while it is eligible
+//   prefer    a conversation's pinned lane (threads.engine_lane, L9): kept while it is eligible, if it is a plan. A paid
+//             API lane (claude-api, gemini-api) is never sticky: the full ladder is walked again, so a thread that fell
+//             over to the Console key goes back to a plan as soon as one has room (L6, L7: the API lane is overflow only)
 
 import type { Sql } from '../core/db.js';
 import type { Lane } from '../core/lanes.js';
 import { modelRoute, type LaneRef, type Models } from '../runner/models.js';
 import { pickLane, type Harness, type Pick, type PickPriority, type PoolLanes, type PoolWindow } from './pool.js';
-import { resolveLaneBudgets } from './prices.js';
+import { API_LANES, resolveLaneBudgets } from './prices.js';
 import { pgMeterStore } from './store.js';
 import type { ShedPolicy } from './usage.js';
 
@@ -75,7 +77,7 @@ export function createLanePicker(o: LanePickerOptions): LanePicker {
         ...(api && gemini ? { spend: { 'claude-api': api, 'gemini-api': gemini } } : {}),
       };
       const prefer = req.prefer ?? null;
-      if (prefer !== null && !exclude.has(prefer)) {
+      if (prefer !== null && !exclude.has(prefer) && !(API_LANES as readonly Lane[]).includes(prefer)) {
         const kept = pickLane({ ...base, lanes: laneSubset(o.lanes, (l) => l === prefer) });
         if (kept.kind === 'lane') return kept;
       }

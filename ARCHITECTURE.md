@@ -601,13 +601,15 @@ sent to a non-Anthropic base URL.
 > (`sessions.lane`) and the run's (`runs.engine` = the lane, `runs.model`), so a pick adds no write, and with no room
 > the job is deferred until the first reopening with no session and no run (not an attempt) — or, for a caller with a
 > fallback, StepError `exhausted`: the Writer's card takes the CoS's plain draft, an owner turn (web, Telegram, `sbrain
-> chat`) is answered "no lane has room… nothing ran", the heartbeat is skipped. A tool-less step whose lane refuses
+> chat`) is answered "no lane has room… nothing ran". The heartbeat tick writes no wake while no plan has room, so its
+> next tick covers the same events (D-294). A tool-less step whose lane refuses
 > before answering (StepError `shed`: the proxy's `sbrain_plan_shed` / `sbrain_spend_cap`, a 429, a usage limit) runs
 > again on the next lane in the same run, its session moved there; an agent session never does (D-281, D-282). Routes:
 > the steps their own, consults and owner turns `lead` (plan → other plan → `claude-api`, L7), the heartbeat and a
 > mission's review `lead` on the plans only, attach and chat the plans only (attach exits 75 when both are at their
 > reserve). A conversation is **pinned** to the lane its engine session lives on (`threads.engine_lane`), kept while
-> that lane has room; on another lane the turn seeds a fresh session, never a resume across lanes (L9). Missions are
+> that lane has room and is a plan (a paid API lane is never kept, D-294); on another lane the turn seeds a fresh session,
+> never a resume across lanes (L9). Missions are
 > routed in commit 12. Tests, the replay and the crash harnesses run without a picker (no lane, as before the pool).
 
 ### 12.3 Routes

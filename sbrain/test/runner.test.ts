@@ -307,8 +307,13 @@ describe('gemini engine', () => {
     answers = [{ status: 500, body: { error: { status: 'INTERNAL' } } }, answer('{"text":"ok"}')];
     expect((await noFallback.run(spec({ route: 'writer' }), AUTH)).output.text).toBe('ok');
     expect(seen.map((s) => s.url)).toEqual(['/google/v1beta/models/gemini-x:generateContent', '/google/v1beta/models/gemini-x:generateContent']);
+    // A 429 twice (Google's rate or quota) is the lane refusing: `shed`, so a picked Writer falls over to Opus (D-293 (3)).
     answers = [{ status: 429, body: { error: { status: 'RESOURCE_EXHAUSTED' } } }, { status: 429, body: { error: { status: 'RESOURCE_EXHAUSTED' } } }];
-    await expect(e.run(spec({ route: 'writer' }), AUTH)).rejects.toMatchObject({ code: 'upstream', status: 429 });
+    await expect(e.run(spec({ route: 'writer' }), AUTH)).rejects.toMatchObject({ code: 'shed', status: 429,
+      message: expect.stringContaining('RESOURCE_EXHAUSTED') });
+    // A 429 then another failure keeps that failure's code.
+    answers = [{ status: 429, body: { error: { status: 'RESOURCE_EXHAUSTED' } } }, { status: 500, body: { error: { status: 'INTERNAL' } } }];
+    await expect(e.run(spec({ route: 'writer' }), AUTH)).rejects.toMatchObject({ code: 'upstream', status: 500 });
     answers = [{ status: 403, body: { type: 'error', error: { type: 'permission_error', message: 'sbrain: halted' } } }];
     seen.length = 0;
     await expect(e.run(spec({ route: 'writer' }), AUTH)).rejects.toMatchObject({ code: 'halted' });

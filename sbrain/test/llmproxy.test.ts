@@ -31,13 +31,14 @@ const SSE = [
   '',
 ].join('\n');
 
+// Resets far in the future (2100-01-01): planWindows drops a window whose reset has passed.
 const PLAN_HEADERS = {
   'anthropic-ratelimit-unified-status': 'allowed',
   'anthropic-ratelimit-unified-representative-claim': 'seven_day',
-  'anthropic-ratelimit-unified-reset': '1796594400',
+  'anthropic-ratelimit-unified-reset': '4102444800',
   'anthropic-ratelimit-unified-7d-status': 'allowed',
   'anthropic-ratelimit-unified-7d-utilization': '0.14',
-  'anthropic-ratelimit-unified-7d-reset': '1796594400',
+  'anthropic-ratelimit-unified-7d-reset': '4102444800',
 };
 
 describe('usage helpers', () => {
@@ -59,8 +60,8 @@ describe('usage helpers', () => {
   it('reads the unified plan headers and sheds by priority', () => {
     const w = parsePlanHeaders(PLAN_HEADERS);
     expect(w).toEqual([
-      { window: '7d', status: 'allowed', utilization: 0.14, resetsAt: new Date(1796594400_000), representative: true },
-      { window: 'overall', status: 'allowed', utilization: null, resetsAt: new Date(1796594400_000), representative: false },
+      { window: '7d', status: 'allowed', utilization: 0.14, resetsAt: new Date(4102444800_000), representative: true },
+      { window: 'overall', status: 'allowed', utilization: null, resetsAt: new Date(4102444800_000), representative: false },
     ]);
     const at = (u: number): PlanWindow[] => [{ window: '5h', status: 'allowed', utilization: u, resetsAt: null, representative: true }];
     expect(shedReason('event', at(0.94))).toBeNull(); // D-207: no separate 80% limit for event-driven work
@@ -81,7 +82,7 @@ describe('usage helpers', () => {
     const w = parsePlanHeaders({ ...PLAN_HEADERS,
       'anthropic-ratelimit-unified-representative-claim': 'seven_day_fable',
       'anthropic-ratelimit-unified-7d_fable-status': 'rejected', 'anthropic-ratelimit-unified-7d_fable-utilization': '1',
-      'anthropic-ratelimit-unified-overage-status': 'rejected', 'anthropic-ratelimit-unified-overage-reset': '1796594400',
+      'anthropic-ratelimit-unified-overage-status': 'rejected', 'anthropic-ratelimit-unified-overage-reset': '4102444800',
       'anthropic-ratelimit-unified-fallback-percentage': '0.5' });
     expect(w.map((x) => [x.window, x.status, x.representative])).toEqual([
       ['7d', 'allowed', false], ['7d_fable', 'rejected', true], ['overall', 'allowed', false]]);
@@ -547,7 +548,7 @@ describe.skipIf(!TEST_DB_URL)('metering store (live database)', () => {
     expect(await store.spent(s.id)).toBe(150);
     expect(await store.halted()).toBe(false);
     await store.observePlan(A, parsePlanHeaders(PLAN_HEADERS));
-    await store.observePlan(A, [{ window: '7d', status: 'allowed', utilization: 0.2, resetsAt: new Date(1796594400_000), representative: true }]);
+    await store.observePlan(A, [{ window: '7d', status: 'allowed', utilization: 0.2, resetsAt: new Date(4102444800_000), representative: true }]);
     const w = await store.planWindows(A);
     expect(w.map((x) => x.window)).toEqual(['7d', 'overall']);
     expect(w.find((x) => x.window === '7d')?.utilization).toBeCloseTo(0.2);

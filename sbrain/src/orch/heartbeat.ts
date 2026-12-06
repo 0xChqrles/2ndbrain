@@ -5,7 +5,9 @@
 //                      monitor): once `heartbeat_minutes` (owner setting, 30–60, default 45) have passed since the last
 //                      row, outside quiet hours (or mode `off`) and with no halt or pause, it computes the digest and
 //                      writes one `heartbeats` row: empty → no wake; no new event and the same standing items as the
-//                      last wake the CoS handled (or will) → no wake; otherwise the row and its `cos.heartbeat` job, in one transaction
+//                      last wake the CoS handled (or will) → no wake; otherwise the row and its `cos.heartbeat` job, in one transaction.
+//                      With a lane picker (serve) and no plan with room for the wake, no row at all (`no_room`): the
+//                      next tick's window still starts at the last row, so no event is dropped (D-293 (2))
 //   heartbeatDigest    the digest over the data step 2 has: events triaged since the last row that opened no case (and
 //                      had no ask triaged into one) and are not noise or the owner's own; commitments overdue or due within 2 h; cases waiting on the
 //                      owner or a Lead (proposed, paused, awaiting_consult); proposals pending the owner. The full
@@ -15,7 +17,8 @@
 //                      (notify_owner). Run at most once: an attempt that started and did not finish is not run again
 //                      (its shell and web effects would repeat); its sbrain tools are keyed on the trigger (D-277). The
 //                      directives and the CoS's directory are prepared before the run's row (a failure retries), and the
-//                      job's lease-lost signal kills the session (D-282)
+//                      job's lease-lost signal kills the session (D-282). On the plans only; with no room (the tick saw
+//                      some, a plan filled since) the job is deferred until the first reopening, unattempted (D-293 (2))
 //
 // No crash point: the row and its job commit together, and the session's run is never repeated (D-281).
 
@@ -23,13 +26,12 @@ import { z } from 'zod';
 import type { Db } from '../core/db.js';
 import { canonicalJson, sha256, type JsonObject, type JsonValue } from '../core/hash.js';
 import { isClaudeLane } from '../core/lanes.js';
-import { StepError } from '../runner/engine.js';
 import { l0Directives } from '../gate/claims.js';
 import { controlLevel } from '../gate/halt.js';
 import { enqueue, PermanentJobError } from './jobs.js';
 import { effectiveMode, loadAttention } from './notifier.js';
 import { ownerConversationDomain } from './ownerturn.js';
-import { activationState, DEFAULT_BUDGETS, runStep, type OrchDeps } from './support.js';
+import { activationState, DEFAULT_BUDGETS, runStep, type OrchDeps, type StepPick } from './support.js';
 
 /** The interval between heartbeats (owner setting `heartbeat_minutes`), clamped to D-245's 30–60 minutes. */
 export const HEARTBEAT_MINUTES = { min: 30, max: 60, default: 45 } as const;
@@ -41,6 +43,8 @@ export const DIGEST_LIMIT = 20;
 export const HEARTBEAT_TIMEOUT_MS = 10 * 60_000;
 /** Attempts of a `cos.heartbeat` job: a re-run after a crash only sees the attempt and stops (cosHeartbeatStage). */
 export const HEARTBEAT_ATTEMPTS = 3;
+/** The CoS's heartbeat session: a background session on the plans only (waiting beats paying, plan L6; D-293 (5)). */
+export const HEARTBEAT_PICK = { route: 'lead', only: ['claude-plans'], priority: 'event' } as const satisfies StepPick;
 
 const HEARTBEAT_LOCK = 0x73686274; // 'shbt': one tick at a time (one serve per database; tests may call it concurrently)
 /** Cases waiting on someone: the owner (a card, a paused case) or a Lead. In-flight pipeline states are not listed. */
@@ -148,10 +152,12 @@ export function heartbeatMinutes(v: unknown): number {
 
 export type HeartbeatTickResult =
   | { status: 'not_due' | 'halted' | 'quiet' }
+  /** A wake was due but no plan has room: no row, so the next tick's window still covers these events. */
+  | { status: 'no_room'; until: Date | null; items: number }
   | { status: 'empty' | 'unchanged' | 'woke'; id: string; items: number };
 
 /** One tick of the heartbeat timer (see the header). Never calls a model; at most one row per due tick. */
-export async function heartbeatTick(deps: Pick<OrchDeps, 'sql' | 'gate' | 'now' | 'log'>): Promise<HeartbeatTickResult> {
+export async function heartbeatTick(deps: Pick<OrchDeps, 'sql' | 'gate' | 'now' | 'log' | 'picker'>): Promise<HeartbeatTickResult> {
   const { sql } = deps;
   const now = deps.now();
   // An autonomous activation: none under a halt or a pause (D-196), and none in the owner's quiet hours.
@@ -185,6 +191,13 @@ export async function heartbeatTick(deps: Pick<OrchDeps, 'sql' | 'gate' | 'now' 
                                                        AND r.trigger_ref = h.id AND r.status NOT IN ('ok', 'running'))))
       ORDER BY h.created_at DESC, h.id DESC LIMIT 1`;
     const reason = items === 0 ? 'empty' : digest.events_total === 0 && lastWake?.digest_sha.equals(sha) === true ? 'unchanged' : 'woke';
+    // A wake no plan has room for writes no row: a woke row would move the next window past these events while its
+    // session waited, and every later tick would add another waiting wake. The next tick (a minute later: no row, so
+    // it is due) tries again over the same window (D-293 (2)).
+    if (reason === 'woke' && deps.picker) {
+      const room = await deps.picker.pick(HEARTBEAT_PICK);
+      if (room.kind === 'queue') return { status: 'no_room', until: room.until, items };
+    }
     const [row] = await tx<{ id: string }[]>`
       INSERT INTO heartbeats (slot, since, digest, digest_sha, items, woke, reason)
       VALUES (${now}, ${since}::timestamptz, ${tx.json(digest)}, ${sha}, ${items}, ${reason === 'woke'}, ${reason})
@@ -194,6 +207,7 @@ export async function heartbeatTick(deps: Pick<OrchDeps, 'sql' | 'gate' | 'now' 
     return { status: reason, id: row.id, items };
   });
   if (r.status === 'woke') deps.log?.info('heartbeat: waking the CoS', { heartbeat: r.id, items: r.items });
+  if (r.status === 'no_room') deps.log?.debug('heartbeat: no plan has room, waiting', { items: r.items, until: r.until?.toISOString() ?? null });
   return r;
 }
 
@@ -243,9 +257,9 @@ export async function cosHeartbeatStage(deps: OrchDeps, heartbeatId: string, sig
     await runStep(deps, { agent: 'cos', runtime: 'agent', triggerKind: 'heartbeat', triggerRef: heartbeatId, treeId: heartbeatId,
       caseId: null, domain, budgetTokens: deps.budgets?.heartbeat ?? DEFAULT_BUDGETS.heartbeat, originChannel: 'event', priority: 'event',
       ttlSeconds: HEARTBEAT_TIMEOUT_MS / 1000 + 600, crashAt: null, manifest: { heartbeat: heartbeatId, items: h.items },
-      // A background session on the plans only (waiting beats paying, plan L6). With no room this heartbeat is skipped,
-      // unattempted: a later tick builds a fresh digest once a plan has room (D-293).
-      pick: { route: 'lead', only: ['claude-plans'], onExhausted: 'throw' } },
+      // With no room the job is deferred until the first reopening, unattempted (the default `defer`): this digest's
+      // events are seen then, and the tick writes no new wake meanwhile (D-293 (2)).
+      pick: HEARTBEAT_PICK },
     async (auth) => {
       const r = await port.run({ agentId: 'cos', purpose: 'heartbeat', sessionToken: auth.sessionToken, cwd: where?.dir ?? null,
         prompt: heartbeatPrompt(h.digest, timeZone), directives, timeoutMs: HEARTBEAT_TIMEOUT_MS, ...(signal ? { signal } : {}),
@@ -253,9 +267,6 @@ export async function cosHeartbeatStage(deps: OrchDeps, heartbeatId: string, sig
       if (r.usage) auth.onUsage?.(r.usage);
       return { text: r.text.slice(0, 8000), engine_session_id: r.engineSessionId };
     }, (o) => Output.parse(o) as unknown as JsonObject);
-  } catch (err) {
-    if (!(err instanceof StepError && err.code === 'exhausted')) throw err;
-    deps.log?.info('heartbeat skipped: no plan has room', { heartbeat: heartbeatId, until: err.until?.toISOString() ?? null });
   } finally {
     await where?.release();
   }

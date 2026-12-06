@@ -16,6 +16,7 @@ import { DEFAULT_MODE, isMode, loadModeCard, redoInstruction, validateReply, typ
 import { l0Directives } from '../gate/claims.js';
 import { exhaustedText } from '../llmproxy/picker.js';
 import { StepError } from '../runner/engine.js';
+import type { RunUsage } from '../orch/ports.js';
 import { runStep, type StepDeps } from '../orch/support.js';
 import { appendMessage, enqueueThreadClose, openThread } from '../orch/threads.js';
 
@@ -40,6 +41,8 @@ export interface ChatTurnAuth {
   sessionToken: string;
   /** The plan the turn was picked onto (D-293); absent: no picker, the default plan. */
   lane?: ClaudeLane;
+  /** Reports the session's usage as Claude Code gave it: the run's tokens and model (L12, D-293 (7)). */
+  onUsage?: (u: RunUsage) => void;
 }
 
 export type ChatTurn = (input: ChatTurnInput) => Promise<{ text: string; runId?: string | null }>;
@@ -162,7 +165,7 @@ export function chatActivation(deps: StepDeps, o: { agentId: string; domain: str
         pick: { route: o.route?.(t.mode) ?? 'lead', only: ['claude-plans'], harness: 'claude', prefer: o.prefer?.() ?? null,
           onExhausted: 'throw' } },
       async (auth) => ({ text: (await answer({ sessionId: auth.sessionId, sessionToken: auth.sessionToken,
-        ...(isClaudeLane(auth.lane) ? { lane: auth.lane } : {}) })).text }),
+        ...(isClaudeLane(auth.lane) ? { lane: auth.lane } : {}), ...(auth.onUsage ? { onUsage: auth.onUsage } : {}) })).text }),
       (x) => {
         const text = (x as { text?: unknown } | null)?.text;
         if (typeof text !== 'string') throw new Error('turn output without text');
@@ -365,6 +368,7 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
               systemAppend: agentSessionSystemAppend({ agentId, charter, workdir: cwd, modeCard: { id: i.mode.id, body: i.mode.prompt },
                 directives: i.directives }),
               prompts: { resume: chatPrompt({ history: [], message: i.message, redo: i.redo }), fresh: chatPrompt(i) } });
+            if (t.usage) i.auth.onUsage?.(t.usage);
             if (!t.ok) throw new Error(`${t.reason}: ${t.detail}`);
             engineLane = lane ?? engineLane; // the session the next turn resumes lives on this plan
             engineSessionId = t.engineSessionId;
@@ -382,6 +386,7 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
             systemAppend: leadOwnerSystemAppend({ agentId, charter, repoCommit: repo.commit, branch: repo.branch, leadBranch: repo.leadBranch,
               modeCard: { id: i.mode.id, body: i.mode.prompt }, directives: i.directives }),
             prompt: chatPrompt(i) }).finally(() => repo.release());
+          if (t.usage) i.auth.onUsage?.(t.usage);
           if (!t.ok) throw new Error(`${t.reason}: ${t.detail}`);
           return { text: t.text };
         } });

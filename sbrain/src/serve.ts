@@ -290,6 +290,8 @@ export async function startServe(o: ServeOptions): Promise<Served> {
         renderers: { brief: renderBriefNotification },
         cursorFile: join(o.dataDir, 'cockpit', 'telegram.offset'), haltSentinel: o.haltSentinel, log, now: clock.now,
         cockpitUrl: o.web?.publicUrl ?? null,
+        // /status's Lanes line reads the configured lanes and the shed policy, like the picker (D-295)
+        lanes: o.pool ? { lanes: o.pool.lanes, ...(o.proxy.shed ? { policy: o.proxy.shed } : {}) } : null,
         ...(o.telegram.pollTimeoutSec === undefined ? {} : { pollTimeoutSec: o.telegram.pollTimeoutSec }) });
       await cockpit.ready;
     } else {
@@ -344,7 +346,8 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     const orch = startOrch(orchDeps);
     // The four alerts and the daily audit verification (M4, src/ops/alerts.ts); the entrypoint turns it on.
     const monitor = o.monitorMs === undefined || o.monitorMs === null ? null
-      : startMonitor({ sql, log, deps: { sql, now: clock.now, notifier, timeZone: gate.timeZone, log }, everyMs: o.monitorMs });
+      : startMonitor({ sql, log, deps: { sql, now: clock.now, notifier, timeZone: gate.timeZone, log }, everyMs: o.monitorMs,
+        pool: picker?.pool ?? null });
     log.info('serve started', { proxy: proxyUrl, mcp: mcpUrl, cockpit: live !== null, time_zone: gate.timeZone, env: o.env });
 
     return {

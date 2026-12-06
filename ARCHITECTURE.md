@@ -611,6 +611,12 @@ sent to a non-Anthropic base URL.
 > that lane has room and is a plan (a paid API lane is never kept, D-294); on another lane the turn seeds a fresh session,
 > never a resume across lanes (L9). Missions are
 > routed in commit 12. Tests, the replay and the crash harnesses run without a picker (no lane, as before the pool).
+>
+> **As built (D-295, step 4):** `sbrain/src/llmproxy/headroom.ts` is the pool's read model: the picker's inputs
+> (`readPoolInputs`) judged by the picker's code (`metered` at the `event` limit, the spend caps). It gives the daily
+> brief's `Lanes:` line (INTERFACE §11.5), the same text in `sbrain status` and the Telegram `/status`, and alert 3,
+> which fires only when a route's whole ladder has no lane with room for system work (one condition per set of rungs
+> that could serve); one lane reaching its reserve is silent.
 
 ### 12.3 Routes
 
@@ -696,6 +702,8 @@ As built (M4, D-226, D-229 to D-236, `deploy/README.md`): `provision.sh` and `de
 
 As in v1.1 §13.5, with two changes: "approval burden" becomes **owner interventions per day** (asks answered,
 corrections, undos), and a new line tracks **lane headroom** (share of hours where every lane was above 80%).
+*Deferred (step 4, plan B2, D-295):* the lane-headroom history needs samples over time that nothing stores yet; it
+joins the weekly report when that is built. Until then the brief's `Lanes:` line shows each lane's headroom once a day.
 
 ---
 

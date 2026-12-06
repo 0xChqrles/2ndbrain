@@ -279,7 +279,9 @@ async function runBriefCommand(argv: readonly string[]): Promise<number> {
       const [row] = await sql<{ offset_ms: string }[]>`SELECT offset_ms::text FROM sim_clock WHERE id`;
       clock.setOffset(Number(row?.offset_ms ?? 0));
     }
-    return await runBrief(argv, sql, { registry: gateRegistry(), timeZone: 'UTC' }, clock.now, (l) => process.stdout.write(`${l}\n`));
+    const { instanceHeadroomConfig } = await import('../llmproxy/headroom.js');
+    return await runBrief(argv, sql, { registry: gateRegistry(), timeZone: 'UTC' }, clock.now, (l) => process.stdout.write(`${l}\n`),
+      await instanceHeadroomConfig(cfg));
   } finally {
     await sql.end();
   }

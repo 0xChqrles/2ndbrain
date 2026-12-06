@@ -21,6 +21,7 @@ import { approve, getCard, isHalted, reject, type ApproveResult, type GateDeps }
 import { decideClaim, decideRecap, getClaimCard, getRecapCard } from '../gate/claims.js';
 import { haltFlag } from '../gate/halt.js';
 import { haltAll } from '../halt/halt.js';
+import { lanesText, readHeadroom, type HeadroomConfig } from '../llmproxy/headroom.js';
 import { sentinelPresent } from '../halt/sentinel.js';
 import type { JsonObject } from '../core/hash.js';
 import type { NotifierResult } from '../orch/ports.js';
@@ -75,6 +76,8 @@ export interface CockpitDeps extends DeliverDeps {
   killAll?: () => number;
   /** getUpdates long-poll timeout in seconds (default 25). */
   pollTimeoutSec?: number;
+  /** The configured lanes and shed policy for /status's Lanes line (D-295); absent: the observed lanes. */
+  lanes?: HeadroomConfig | null;
   /** Delay after a failed poll, before backoff (default 1 s). */
   retryMs?: number;
 }
@@ -671,6 +674,9 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
         : flag?.level === 'soft' ? 'PAUSED: no new work starts; pending cards can still be decided. /unpause ends it.'
           : 'Running (not halted).',
     ];
+    // The brief's Lanes line, read now (llmproxy/headroom.ts); omitted while no lane was observed.
+    const lanes = lanesText(await readHeadroom(deps.sql, deps.lanes ?? {}), a.timeZone);
+    if (lanes !== null) lines.push(`Lanes: ${lanes}`);
     await reply(chatId, lines.join('\n'));
   }
 

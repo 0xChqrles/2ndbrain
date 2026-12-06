@@ -31,7 +31,8 @@
 > - **When no lane has room** (step 4, D-293): an owner turn (web, a topic, `sbrain chat`) is answered at once with
 >   "No Claude lane has room for this right now: both plans are at their reserve and the API lane is capped or not
 >   configured (the first one reopens <day> <time> <zone>). Nothing ran; send it again then." (`sbrain chat` prints its
->   own line); `sbrain attach` says both plans are at their reserve and exits 75. Background work waits silently.
+>   own line); `sbrain attach` says both plans are at their reserve and exits 75. Background work waits silently;
+>   alert 3 tells the owner once when a route's whole ladder has no room (D-295).
 > - **No rendering hygiene:** links, previews and formatting are normal (D-55 withdrawn).
 > - **Attention settings are just settings:** no tighten/loosen split, no confirm card for loosening (§11.4).
 > - The tiering, the interrupt cap, decision windows, focus, quiet hours, the brief and visible silence are unchanged:
@@ -211,6 +212,14 @@ Owner-tunable settings are deliberately **not** in signed git policy. The owner-
   - the health line.
 
   Not yet: possibly forgotten, dossier edits, memory review, "Handled silently" with sampled spot-checks (all P1), and the weekly report.
+
+  **As built for step 4 (D-295):** a `Lanes:` line before the health line: each Claude plan and codex account (its
+  binding window's utilization and reset, "at reserve until …" or "refused until …" when system work skips it, "no
+  data yet" when configured but never observed), then `claude-api` and `gemini-api` with their spend this month
+  against the cap when one is set (`llmproxy/headroom.ts`, the picker's own inputs and thresholds). Omitted while no
+  lane was observed, so replay and selftest output stay byte-stable; it replaces the health line's plan percentage.
+  `sbrain status` and `/status` print the same text. Alert 3 fires when a route's whole ladder is exhausted; reaching
+  one lane's reserve is silent. The lane-headroom history (§13.5) waits for the weekly report.
 - **Weekly system report** (Sunday) [graft:pragmatist §11.1]:
   1. cost per agent (plus mission CI-minute estimates from P2);
   2. approvals: count, median time-to-decide, % unmodified, edit distance of approved drafts;

@@ -3,7 +3,9 @@
 //
 //   1  a dead-lettered job (once per failed job, grouped by task), or a dead-man miss (cron_expectations overdue)
 //   2  a connector stale for more than 2× its heartbeat interval (the connector's `_alive` cursor, src/conn/main.ts)
-//   3  a budget halt or freeze: the halt flag set by anything but the owner, or a plan window refused or at ≥ 95 %
+//   3  a budget halt or freeze: the halt flag set by anything but the owner, or a whole lane ladder exhausted (step 4,
+//      plan B1, D-295: no lane of a route's ladder has room for system work; one lane reaching its reserve is silent,
+//      the ladder moves on, INTERFACE §11)
 //   4  the latest backup, restore test, selftest, nightly live run or audit-chain verification failed
 //
 // A condition opens one `alerts` row (one open row per key) and one notification through the notifier (kind
@@ -16,7 +18,9 @@ import { CONNECTOR_HEARTBEAT_MS } from '../conn/main.js';
 import type { Sql } from '../core/db.js';
 import type { Logger } from '../core/log.js';
 import { verifyAuditChain } from '../gate/audit.js';
-import { planLaneLabel } from '../llmproxy/store.js';
+import { exhaustedLadders, type HeadroomConfig } from '../llmproxy/headroom.js';
+import { exhaustedText } from '../llmproxy/picker.js';
+import { defaultModels, type Models } from '../runner/models.js';
 import { notify, type NotifierDeps } from '../orch/notifier.js';
 import { EXPECTATIONS, lastChecks, overdueJobs, recordCheck } from './checks.js';
 
@@ -34,8 +38,13 @@ export interface AlertCondition {
   oneShot?: boolean;
 }
 
-/** A plan window at or above this utilization is a budget halt for the system (D-207's shed threshold). */
-export const PLAN_ALERT_UTILIZATION = 0.95;
+/**
+ * What alert 3 reads the ladders against: the configured lanes, the route table and SBRAIN_PLAN_SHED (serve: the lane
+ * picker's). Absent (tests, an older caller): the lanes observed in `plan_windows` and the repo's route table.
+ */
+export interface AlertPool extends HeadroomConfig {
+  models?: Models;
+}
 const CHECKS_ALERTED = ['backup', 'restore_test', 'selftest', 'nightly_live', 'audit_verify'] as const;
 
 const LABEL: Record<string, string> = {
@@ -48,7 +57,7 @@ function hoursSince(since: Date, now: Date): number {
 }
 
 /** Evaluates the four conditions now (read-only; applyAlerts records them, which also moves the dead-letter mark). */
-export async function evaluateAlerts(sql: Sql, now: Date): Promise<AlertCondition[]> {
+export async function evaluateAlerts(sql: Sql, now: Date, pool: AlertPool = {}): Promise<AlertCondition[]> {
   const out: AlertCondition[] = [];
 
   // 1a: dead-lettered jobs above the highest one already told (alert keys `job:<task>:<max id>`), grouped by task.
@@ -78,26 +87,23 @@ export async function evaluateAlerts(sql: Sql, now: Date): Promise<AlertConditio
       why: 'new messages from this source are not coming in', recommend: 'journalctl -u sbrain; sbrain revoke source if intended' });
   }
 
-  // 3: a halt nobody on the owner side set, or a plan window that refuses system work. `system:halt-sentinel` is the
-  // reconciler writing the flag for a sentinel the owner wrote while the DB was down (D-216): the owner's own halt.
+  // 3: a halt nobody on the owner side set, or a ladder with no lane left for system work. `system:halt-sentinel` is
+  // the reconciler writing the flag for a sentinel the owner wrote while the DB was down (D-216): the owner's own halt.
   const [halt] = await sql<{ level: string; by: string }[]>`
     SELECT coalesce(value->>'level', 'none') AS level, updated_by AS by FROM system_flags WHERE key = 'halt'`;
   if (halt && halt.level !== 'none' && !halt.by.startsWith('owner:') && halt.by !== 'system:halt-sentinel') {
     out.push({ alert: 3, key: 'halt:system', what: `Halted by ${halt.by.slice(0, 40)}`, why: 'no action or model call runs',
       recommend: 'sbrain status; sbrain resume --confirm when safe' });
   }
-  const windows = await sql<{ lane: string; account: string; provider: string; window_name: string; status: string | null;
-    utilization: number | null }[]>`
-    SELECT lane, account, provider, window_name, status, utilization FROM plan_windows
-    WHERE (resets_at IS NULL OR resets_at > ${now}) AND observed_at > ${new Date(now.getTime() - 6 * 3_600_000)}
-      AND ((status IS NOT NULL AND status NOT IN ('allowed', 'allowed_warning')) OR utilization >= ${PLAN_ALERT_UTILIZATION})
-    ORDER BY lane, account, window_name`;
-  for (const w of windows) {
-    const pct = w.utilization === null ? null : Math.round(w.utilization * 100);
-    // Keyed by lane and account (D-287): two plans' windows of the same name are two alerts.
-    out.push({ alert: 3, key: `plan:${w.lane}:${w.account}:${w.window_name}`,
-      what: `${w.provider} ${planLaneLabel(w.lane, w.account)}${w.window_name} plan window ${w.status ?? ''}${pct === null ? '' : ` at ${pct}%`}`.replace(/\s+/g, ' '),
-      why: 'system model calls are refused until it resets', recommend: 'wait for the reset, or sbrain pause' });
+  // The picker's own decision (llmproxy/headroom.ts → pool.ts pickLane at the `event` limit), one condition per set of
+  // rungs that could serve, keyed by it: `ladder:claude-plans` is the step routes, the heartbeat and (with no codex
+  // account) missions waiting on both plans. It stays open while the ladder has no room (the pick defers the work, so
+  // no call refreshes the windows until they reset) and resolves when one lane reopens.
+  for (const x of await exhaustedLadders(sql, pool.models ?? defaultModels(), pool, now)) {
+    const rungs = x.ladder.split('>').join(' → ');
+    out.push({ alert: 3, key: `ladder:${x.ladder}`, what: clip90(`No lane has room for ${x.routes.join(', ')}`),
+      why: clip90(`${rungs}: all full; ${exhaustedText(x.until)}`),
+      recommend: 'the work waits; sbrain status shows each lane; lane_budgets caps the API lanes' });
   }
 
   // 4: the latest run of each checked job failed.
@@ -110,6 +116,8 @@ export async function evaluateAlerts(sql: Sql, now: Date): Promise<AlertConditio
   }
   return out;
 }
+
+const clip90 = (s: string): string => (s.length > 90 ? `${s.slice(0, 89)}…` : s);
 
 function capitalize(s: string): string {
   return s.length === 0 ? s : `${s[0]?.toUpperCase() ?? ''}${s.slice(1)}`;
@@ -156,17 +164,17 @@ export async function auditVerifyIfDue(sql: Sql, now: Date): Promise<boolean> {
 
 /** One monitor pass: the daily audit verification, then the alerts. */
 // Ops time is the wall clock, not the dev sim clock: the stamps it compares (checks, heartbeats, plan windows) are.
-export async function monitorTick(sql: Sql, deps: NotifierDeps, now: Date = new Date()): Promise<MonitorResult> {
+export async function monitorTick(sql: Sql, deps: NotifierDeps, now: Date = new Date(), pool: AlertPool = {}): Promise<MonitorResult> {
   await auditVerifyIfDue(sql, now);
-  return applyAlerts(sql, deps, await evaluateAlerts(sql, now), now);
+  return applyAlerts(sql, deps, await evaluateAlerts(sql, now, pool), now);
 }
 
 /** serve's monitor: every `everyMs` (default a minute), never two passes at once. */
-export function startMonitor(o: { sql: Sql; deps: NotifierDeps; log: Logger; everyMs?: number }): { stop(): Promise<void> } {
+export function startMonitor(o: { sql: Sql; deps: NotifierDeps; log: Logger; everyMs?: number; pool?: AlertPool | null }): { stop(): Promise<void> } {
   let busy: Promise<void> | null = null;
   const timer = setInterval(() => {
     if (busy) return;
-    busy = monitorTick(o.sql, o.deps)
+    busy = monitorTick(o.sql, o.deps, new Date(), o.pool ?? {})
       .then((r) => {
         if (r.opened.length + r.resolved.length > 0) o.log.warn('alerts changed', { opened: r.opened.join(','), resolved: r.resolved.join(',') });
       })

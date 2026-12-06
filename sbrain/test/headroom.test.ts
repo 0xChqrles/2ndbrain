@@ -1,0 +1,144 @@
+// Lane headroom (ROADMAP §16 step 4, plan B1; D-295; src/llmproxy/headroom.ts): the brief's Lanes line, `sbrain status`,
+// `/status` and alert 3 read the picker's inputs with the picker's thresholds. Pure cases on fixed inputs (each lane's
+// words, the line omitted without observations, a ladder exhausted only when every rung is out), then the database
+// reads (spend and caps, the brief's line, the alert's conditions).
+
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { Lane } from '../src/core/lanes.js';
+import { exhaustedOf, headroomOf, lanesText, laneText, readHeadroom, type LaneHeadroom } from '../src/llmproxy/headroom.js';
+import type { PoolInputs } from '../src/llmproxy/picker.js';
+import type { PoolLanes, PoolWindow } from '../src/llmproxy/pool.js';
+import { resolveLaneBudgets } from '../src/llmproxy/prices.js';
+import { evaluateAlerts } from '../src/ops/alerts.js';
+import { briefDeps, buildBrief } from '../src/orch/brief.js';
+import { createLanePicker } from '../src/llmproxy/picker.js';
+import type { Sql } from '../src/core/db.js';
+import { gateRegistry } from '../src/gate/actions.js';
+import { defaultModels } from '../src/runner/models.js';
+import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
+
+const NOW = new Date('2030-01-07T12:00:00Z'); // a Monday; pure cases only take it as an argument
+const H = 3_600_000;
+const at = (ms: number, from = NOW): Date => new Date(from.getTime() + ms);
+const w = (lane: Lane, account: string, window: string, utilization: number | null, o: Partial<PoolWindow> = {}): PoolWindow =>
+  ({ lane, account, window, status: 'allowed', utilization, resetsAt: at(26 * H), ...o });
+const inputs = (windows: PoolWindow[], o: Partial<PoolInputs> = {}): PoolInputs => ({ windows, budgets: resolveLaneBudgets(null), ...o });
+
+const PLANS: PoolLanes = { claude: [{ lane: 'claude-a', account: 'a' }, { lane: 'claude-b', account: 'b' }], codex: [], gemini: null };
+const ALL: PoolLanes = { claude: [...PLANS.claude, { lane: 'claude-api', account: 'default' }], codex: [{ account: 'main' }],
+  gemini: { account: 'default' } };
+const text = (h: LaneHeadroom[]): string | null => lanesText(h, 'UTC');
+
+describe('headroom (pure)', () => {
+  it('omits the line when nothing was observed, configured or not', () => {
+    expect(text(headroomOf(inputs([]), {}, NOW))).toBeNull();
+    expect(headroomOf(inputs([]), {}, NOW)).toEqual([]);
+    expect(text(headroomOf(inputs([]), { lanes: ALL }, NOW))).toBeNull(); // configured, never observed: still nothing
+  });
+
+  it('each plan and codex account: binding window, utilization, reset; the reserve at the event limit; refused; never seen', () => {
+    const ws = [w('claude-a', 'a', '5h', 0.62, { resetsAt: at(2 * H) }), w('claude-a', 'a', '7d', 0.3),
+      w('codex', 'main', '7d', 0.96, { resetsAt: at(30 * H) })];
+    expect(text(headroomOf(inputs(ws), { lanes: ALL }, NOW))).toBe(
+      'claude-a 5h 62% (resets Mon 14:00) · claude-b no data yet · codex/main 7d 96% (at reserve until Tue 18:00)'
+      + ' · claude-api $0.00 this month · gemini-api $0.00/$20 this month');
+    // The same threshold as the picker: SBRAIN_PLAN_SHED's event limit.
+    expect(text(headroomOf(inputs(ws), { lanes: PLANS, policy: { event: 0.6, owner: 0.95 } }, NOW)))
+      .toBe('claude-a 5h 62% (at reserve until Mon 14:00) · claude-b no data yet');
+    const refused = [w('claude-b', 'b', '5h', 0.4, { status: 'rejected', resetsAt: at(3 * H) })];
+    expect(text(headroomOf(inputs(refused), { lanes: PLANS }, NOW))).toBe('claude-a no data yet · claude-b 5h rejected (refused until Mon 15:00)');
+    // A lane whose windows all reset since they were seen has its headroom back.
+    expect(laneText(headroomOf(inputs([w('claude-a', 'a', '5h', 0.99, { resetsAt: at(-H) })]), {}, NOW)[0]!, 'UTC')).toBe('claude-a windows reset');
+  });
+
+  it('without the configuration: the observed lanes, and an API lane only once it spent this month', () => {
+    const spend = { 'claude-api': { dayMicros: 0, monthMicros: 0 }, 'gemini-api': { dayMicros: 2_100_000, monthMicros: 4_400_000 } };
+    const h = headroomOf(inputs([w('claude-b', 'b', '7d', 0.12, { resetsAt: null })], { spend }), {}, NOW);
+    expect(text(h)).toBe('claude-b 7d 12% · gemini-api $4.40/$20 this month (day cap reached)');
+    // An API lane alone counts as an observation; a month cap, and no cap at all.
+    const budgets = resolveLaneBudgets({ 'claude-api': { month: 50 }, 'gemini-api': { day: null, month: 4 } });
+    expect(text(headroomOf(inputs([], { spend, budgets }), {}, NOW))).toBe('gemini-api $4.40/$4 this month (cap reached)');
+    expect(text(headroomOf(inputs([], { spend: { ...spend, 'claude-api': { dayMicros: 1, monthMicros: 3_200_000 } }, budgets }), { lanes: ALL }, NOW)))
+      .toBe('claude-a no data yet · claude-b no data yet · codex/main no data yet · claude-api $3.20/$50 this month · gemini-api $4.40/$4 this month (cap reached)');
+  });
+
+  it('a ladder is exhausted only when every rung that can serve is out; reaching one reserve is silent', () => {
+    const models = defaultModels();
+    const full = (lane: 'claude-a' | 'claude-b', account: string, resets: number): PoolWindow => w(lane, account, '7d', 0.97, { resetsAt: at(resets) });
+    // plan A at its reserve, plan B has room: nothing
+    expect(exhaustedOf(inputs([full('claude-a', 'a', 5 * H)]), models, { lanes: PLANS }, NOW)).toEqual([]);
+    // both plans out, plans only: every route waits on the plans, one condition, until the first reopening
+    const both = [full('claude-a', 'a', 5 * H), full('claude-b', 'b', 2 * H)];
+    const plans = exhaustedOf(inputs(both), models, { lanes: PLANS }, NOW);
+    expect(plans.map((x) => x.ladder)).toEqual(['claude-plans']);
+    expect(plans[0]?.routes).toEqual(Object.keys(models.routes));
+    expect(plans[0]?.until).toEqual(at(2 * H));
+    // with the Console key, gemini and a codex account: the lead routes overflow to claude-api, the Writer to Gemini,
+    // missions and the review to codex; the step routes still wait (their codex rung is off, plan W3)
+    const many = exhaustedOf(inputs(both), models, { lanes: ALL }, NOW);
+    expect(many.map((x) => [x.ladder, x.routes])).toEqual([['claude-plans', ['qreader', 'cos', 'recap', 'bulk', 'checker']]]);
+    // the Console key at its cap: the lead routes join, as their own condition
+    const capped = exhaustedOf(inputs(both, { budgets: resolveLaneBudgets({ 'claude-api': { month: 1 } }),
+      spend: { 'claude-api': { dayMicros: 0, monthMicros: 1_000_000 }, 'gemini-api': { dayMicros: 0, monthMicros: 0 } } }), models, { lanes: ALL }, NOW);
+    expect(capped.map((x) => [x.ladder, x.routes])).toEqual([['claude-plans', ['qreader', 'cos', 'recap', 'bulk', 'checker']],
+      ['claude-plans>claude-api', ['lead', 'lead_thorough']]]);
+    // no lane configured or observed: a configuration gap, not an exhaustion
+    expect(exhaustedOf(inputs([]), models, {}, NOW)).toEqual([]);
+  });
+
+  it("serve's brief reads the picker's lanes and policy (one source with the pick)", () => {
+    const sql = {} as Sql; // never queried: the picker reads only when it picks
+    const policy = { event: 0.9, owner: 0.95 };
+    const picker = createLanePicker({ sql, lanes: ALL, models: defaultModels(), policy });
+    const deps = { sql, gate: { registry: gateRegistry(), timeZone: 'UTC' }, now: () => NOW, steps: { notifier: { deliver: async () => ({ status: 'unavailable' as const }) } } };
+    expect(briefDeps({ ...deps, picker }).lanes).toMatchObject({ lanes: ALL, policy });
+    expect(briefDeps({ ...deps, picker: null }).lanes).toBeUndefined();
+  });
+});
+
+describe.skipIf(!TEST_DB_URL)('headroom (database)', () => {
+  let db: FreshDb;
+  beforeEach(async () => { db = await freshDb(); });
+  afterEach(async () => { await db.drop(); });
+
+  const window = async (lane: string, account: string, name: string, utilization: number, resetsAt: Date): Promise<void> => {
+    await db.sql`INSERT INTO plan_windows (lane, account, provider, window_name, status, utilization, resets_at, representative, observed_at)
+      VALUES (${lane}, ${account}, 'anthropic', ${name}, 'allowed', ${utilization}, ${resetsAt}, true, now())`;
+  };
+
+  it('reads spend and caps like the proxy, and the brief prints the Lanes line before the health line', async () => {
+    const now = new Date();
+    expect(await readHeadroom(db.sql)).toEqual([]);
+    await window('claude-a', 'a', '5h', 0.4, at(3 * H, now));
+    await db.sql`INSERT INTO ledger (provider, kind, tokens, lane, account, usd_micros) VALUES ('google', 'settle', 10, 'gemini-api', 'default', 1250000)`;
+    await db.sql`INSERT INTO owner_settings (key, value) VALUES ('lane_budgets', ${db.sql.json({ 'gemini-api': { month: 30 } })})`;
+    const h = await readHeadroom(db.sql, { lanes: { claude: [{ lane: 'claude-a', account: 'a' }], codex: [], gemini: { account: 'default' } } });
+    expect(h.map((x) => (x.kind === 'api' ? `${x.lane} ${x.spend.monthMicros} ${x.budget.monthUsd}` : `${x.lane} ${x.window?.utilization}`)))
+      .toEqual(['claude-a 0.4', 'gemini-api 1250000 30']);
+    const gate = { registry: gateRegistry(), timeZone: 'UTC' };
+    const b = await buildBrief({ sql: db.sql, gate, now: () => now,
+      lanes: { lanes: { claude: [{ lane: 'claude-a', account: 'a' }], codex: [], gemini: { account: 'default' } } } });
+    const lines = b.text.split('\n');
+    expect(lines.at(-2)).toMatch(/^Lanes: claude-a 5h 40% \(resets \w{3} \d\d:\d\d\) · gemini-api \$1\.25\/\$30 this month$/);
+    expect(lines.at(-1)).toMatch(/0 plan tokens$/); // the health line no longer carries a plan percentage
+    const [c] = await db.sql<{ lanes: string | null }[]>`SELECT counts->>'lanes' AS lanes FROM briefs WHERE id = ${b.id}`;
+    expect(c?.lanes).toBe(lines.at(-2)?.slice('Lanes: '.length));
+  });
+
+  it('alert 3: one plan at its reserve is silent; the whole ladder out is one alert until a lane reopens', async () => {
+    const now = new Date();
+    await window('claude-a', 'a', '7d', 0.97, at(30 * H, now));
+    const plans = { lanes: { claude: [{ lane: 'claude-a' as const, account: 'a' }, { lane: 'claude-b' as const, account: 'b' }], codex: [], gemini: null } };
+    expect((await evaluateAlerts(db.sql, now, plans)).filter((c) => c.alert === 3)).toEqual([]);
+    // an observation from hours ago still counts: a lane at its reserve gets no calls, so no fresher header
+    await db.sql`INSERT INTO plan_windows (lane, account, provider, window_name, status, utilization, resets_at, observed_at)
+      VALUES ('claude-b', 'b', 'anthropic', '5h', 'rejected', 1, ${at(2 * H, now)}, ${at(-8 * H, now)})`;
+    const a3 = (await evaluateAlerts(db.sql, now, plans)).filter((c) => c.alert === 3);
+    expect(a3.map((c) => c.key)).toEqual(['ladder:claude-plans']);
+    expect(a3[0]?.what).toMatch(/^No lane has room for qreader, cos, recap, bulk, lead, /);
+    expect(a3[0]?.what.length).toBeLessThanOrEqual(90);
+    expect(a3[0]?.why).toMatch(/^claude-plans: all full; the first one reopens \w{3} \d\d:\d\d UTC$/);
+    await db.sql`DELETE FROM plan_windows WHERE lane = 'claude-b'`;
+    expect((await evaluateAlerts(db.sql, now, plans)).filter((c) => c.alert === 3)).toEqual([]);
+  });
+});

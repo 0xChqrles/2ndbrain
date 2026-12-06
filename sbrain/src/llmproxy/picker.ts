@@ -14,11 +14,11 @@
 //             API lane (claude-api, gemini-api) is never sticky: the full ladder is walked again, so a thread that fell
 //             over to the Console key goes back to a plan as soon as one has room (L6, L7: the API lane is overflow only)
 
-import type { Sql } from '../core/db.js';
+import type { Db, Sql } from '../core/db.js';
 import type { Lane } from '../core/lanes.js';
 import { modelRoute, type LaneRef, type Models } from '../runner/models.js';
 import { pickLane, type Harness, type Pick, type PickPriority, type PoolLanes, type PoolWindow } from './pool.js';
-import { API_LANES, resolveLaneBudgets } from './prices.js';
+import { API_LANES, resolveLaneBudgets, type ApiLane, type LaneBudgets, type LaneSpend } from './prices.js';
 import { pgMeterStore } from './store.js';
 import type { ShedPolicy } from './usage.js';
 
@@ -33,6 +33,8 @@ export interface LanePickRequest {
 
 export interface LanePicker {
   pick(req: LanePickRequest): Promise<Pick>;
+  /** What it picks from: the configured lanes, the route table and the shed policy (the brief's Lanes line, D-295). */
+  readonly pool: { lanes: PoolLanes; models: Models; policy?: ShedPolicy };
 }
 
 export interface LanePickerOptions {
@@ -55,26 +57,42 @@ function laneSubset(lanes: PoolLanes, keep: (l: Lane) => boolean): PoolLanes {
   };
 }
 
+/** What the picker decides from, as read now: every `plan_windows` row, and with `api` the caps and the API spend. */
+export interface PoolInputs {
+  windows: PoolWindow[];
+  budgets: LaneBudgets;
+  spend?: Record<ApiLane, LaneSpend>;
+}
+
+/**
+ * Reads the picker's inputs (read-only). The one reader for the pick, the brief's Lanes line, `sbrain status`, `/status`
+ * and alert 3 (headroom.ts), so they all see the same rows. `Db`: a transaction works too (the brief builds in one).
+ */
+export async function readPoolInputs(sql: Db, o: { api: boolean }): Promise<PoolInputs> {
+  const rows = await sql<{ lane: Lane; account: string; window_name: string; status: string | null; utilization: number | null;
+    resets_at: Date | null }[]>`
+    SELECT lane, account, window_name, status, utilization, resets_at FROM plan_windows ORDER BY lane, account, window_name`;
+  const windows: PoolWindow[] = rows.map((r) => ({ lane: r.lane, account: r.account, window: r.window_name, status: r.status,
+    utilization: r.utilization, resetsAt: r.resets_at }));
+  if (!o.api) return { windows, budgets: resolveLaneBudgets(null) };
+  const store = pgMeterStore(sql as Sql); // laneBudgets and spentUsd only run plain queries, which a transaction has too
+  const [budgets, api, gemini] = await Promise.all([store.laneBudgets(), store.spentUsd('claude-api'), store.spentUsd('gemini-api')]);
+  return { windows, budgets: resolveLaneBudgets(budgets), spend: { 'claude-api': api, 'gemini-api': gemini } };
+}
+
 export function createLanePicker(o: LanePickerOptions): LanePicker {
-  const store = pgMeterStore(o.sql);
   return {
+    pool: { lanes: o.lanes, models: o.models, ...(o.policy ? { policy: o.policy } : {}) },
     async pick(req) {
       const route = modelRoute(o.models, req.route);
       const ladder = req.only ? route.ladder.filter((s) => req.only?.includes(s.lane)) : route.ladder;
-      const rows = await o.sql<{ lane: Lane; account: string; window_name: string; status: string | null; utilization: number | null;
-        resets_at: Date | null }[]>`
-        SELECT lane, account, window_name, status, utilization, resets_at FROM plan_windows ORDER BY lane, account, window_name`;
-      const windows: PoolWindow[] = rows.map((r) => ({ lane: r.lane, account: r.account, window: r.window_name, status: r.status,
-        utilization: r.utilization, resetsAt: r.resets_at }));
       const apiLanes = ladder.some((s) => s.lane === 'claude-api' || s.lane === 'gemini-api');
-      const [budgets, api, gemini] = apiLanes
-        ? await Promise.all([store.laneBudgets(), store.spentUsd('claude-api'), store.spentUsd('gemini-api')])
-        : [null, undefined, undefined];
+      const { windows, budgets, spend } = await readPoolInputs(o.sql, { api: apiLanes });
       const exclude = new Set(req.exclude ?? []);
       const base = {
-        ladder, priority: req.priority, windows, now: o.now?.() ?? new Date(), budgets: resolveLaneBudgets(budgets),
+        ladder, priority: req.priority, windows, now: o.now?.() ?? new Date(), budgets,
         ...(o.policy ? { policy: o.policy } : {}), ...(req.harness ? { harness: req.harness } : {}),
-        ...(api && gemini ? { spend: { 'claude-api': api, 'gemini-api': gemini } } : {}),
+        ...(spend ? { spend } : {}),
       };
       const prefer = req.prefer ?? null;
       if (prefer !== null && !exclude.has(prefer) && !(API_LANES as readonly Lane[]).includes(prefer)) {

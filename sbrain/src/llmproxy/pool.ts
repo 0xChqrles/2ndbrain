@@ -73,6 +73,8 @@ export type Pick =
 
 const HARNESS: Readonly<Record<LaneRef, Harness>> = { 'claude-plans': 'claude', 'claude-api': 'claude', codex: 'codex', 'gemini-api': 'gemini' };
 const OK_STATUS = new Set(['allowed', 'allowed_warning']);
+/** A window whose status refuses calls (`rejected`, or anything but `allowed` / `allowed_warning`). */
+export const refuses = (w: { status: string | null }): boolean => w.status !== null && !OK_STATUS.has(w.status);
 
 /**
  * The utilization at which a priority stops on a plan or codex account. A mission's pre-flight limit never exceeds the
@@ -84,12 +86,19 @@ export function priorityLimit(priority: PickPriority, policy: ShedPolicy = DEFAU
   return priority === 'owner' ? policy.owner : policy.event;
 }
 
-interface Metered {
+/** A plan's or codex account's state for one model and one priority limit (the picker's; headroom.ts reads it too). */
+export interface Metered {
   lane: Lane;
   account: string;
   ok: boolean;
   /** max utilization over the live windows that limit the model (0 when none). */
   binding: number;
+  /** The live window that sets `binding` (ties to the window name), null when it has no live window. */
+  bindingWindow: PoolWindow | null;
+  /** Its live windows at or above the limit or with a refusing status, by window name. */
+  blocking: readonly PoolWindow[];
+  /** How many of its rows are live (their reset not passed). */
+  live: number;
   /** When it reopens if blocked: the latest reset of its blocking windows; null when one of them has no reset. */
   reopensAt: Date | null;
   /** Its weekly window's reset, else its soonest live reset (codex order); +∞ when unknown. */
@@ -97,12 +106,17 @@ interface Metered {
   reason: string;
 }
 
-/** A plan's or codex account's state for a model and a priority limit, from its own rows only. */
-function metered(lane: Lane, account: string, windows: readonly PoolWindow[], model: string, now: Date, limit: number): Metered {
+/**
+ * A plan's or codex account's state for a model and a priority limit, from its own rows only. `model` null: every
+ * window applies (the brief's and the alert's view of a lane, headroom.ts).
+ */
+export function metered(lane: Lane, account: string, windows: readonly PoolWindow[], model: string | null, now: Date, limit: number): Metered {
   const live = windows.filter((w) => w.lane === lane && w.account === account && (w.resetsAt === null || w.resetsAt.getTime() > now.getTime())
     && windowApplies(w.window, model));
-  const blocking = live.filter((w) => (w.status !== null && !OK_STATUS.has(w.status)) || (w.utilization !== null && w.utilization >= limit));
+  const blocking = live.filter((w) => refuses(w) || (w.utilization !== null && w.utilization >= limit));
   const binding = live.reduce((m, w) => Math.max(m, w.utilization ?? 0), 0);
+  const byName = (x: PoolWindow, y: PoolWindow): number => (x.window < y.window ? -1 : x.window > y.window ? 1 : 0);
+  const bindingWindow = [...live].sort(byName).find((w) => (w.utilization ?? 0) === binding) ?? null;
   const resets = blocking.map((w) => w.resetsAt);
   const reopensAt = resets.length > 0 && resets.every((r) => r !== null)
     ? new Date(Math.max(...resets.map((r) => (r as Date).getTime()))) : null;
@@ -110,10 +124,12 @@ function metered(lane: Lane, account: string, windows: readonly PoolWindow[], mo
   const soonest = live.reduce((m, w) => (w.resetsAt === null ? m : Math.min(m, w.resetsAt.getTime())), Infinity);
   const resetKey = weekly ? weekly.getTime() : soonest;
   // the reason names the windows in a fixed order, so the answer does not depend on the order of the rows
-  const reason = [...blocking].sort((x, y) => (x.window < y.window ? -1 : x.window > y.window ? 1 : 0))
-    .map((w) => (w.status !== null && !OK_STATUS.has(w.status) ? `${w.window}_${w.status}` : `${w.window}_${Math.round((w.utilization ?? 0) * 100)}pct`))
+  const sortedBlocking = [...blocking].sort(byName);
+  const reason = sortedBlocking
+    .map((w) => (refuses(w) ? `${w.window}_${w.status}` : `${w.window}_${Math.round((w.utilization ?? 0) * 100)}pct`))
     .join(',');
-  return { lane, account, ok: blocking.length === 0, binding, reopensAt, resetKey, reason };
+  return { lane, account, ok: blocking.length === 0, binding, bindingWindow, blocking: sortedBlocking, live: live.length, reopensAt, resetKey,
+    reason };
 }
 
 /** Picks the lane for one piece of work, or says until when to queue it. */

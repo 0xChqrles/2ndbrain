@@ -237,15 +237,20 @@ describe.skipIf(!TEST_DB_URL)('cockpit (mock Telegram, live database)', () => {
     const { messageId, data } = await delivered(c.notificationId);
     tg.clear();
     await cockpit.handleUpdate(text('/status'));
-    expect(String(tg.sent('sendMessage')[0]?.['text'])).toMatch(/Pending cards: \d+ \(\d+ delivered here\)\.\nMode: normal\. Held: 0\. Waiting for a window: 0\.\nRunning/);
+    expect(String(tg.sent('sendMessage')[0]?.['text'])).toMatch(/Pending cards: \d+ \(\d+ delivered here\)\.\nMode: normal\. Held: 0\. Waiting for a window: 0\.\nRunning \(not halted\)\.$/);
+    // The brief's Lanes line once a lane was observed (D-295).
+    await db.sql`INSERT INTO plan_windows (lane, account, provider, window_name, status, utilization) VALUES ('claude-a', 'a', 'anthropic', '7d', 'allowed', 0.4)`;
+    await cockpit.handleUpdate(text('/status'));
+    expect(String(tg.sent('sendMessage')[1]?.['text'])).toMatch(/\nRunning \(not halted\)\.\nLanes: claude-a 7d 40%$/);
+    await db.sql`DELETE FROM plan_windows`;
     await cockpit.handleUpdate(text('/halt@sbrain_bot  stop now'));
     expect(existsSync(sentinel)).toBe(true);
     expect(JSON.parse(readFileSync(sentinel, 'utf8'))).toMatchObject({ by: 'owner:telegram', reason: 'stop now' });
     const [flag] = await db.sql`SELECT value->>'level' AS level, updated_by FROM system_flags WHERE key = 'halt'`;
     expect(flag).toEqual({ level: 'hard', updated_by: 'owner:telegram' });
-    expect(String(tg.sent('sendMessage')[1]?.['text'])).toMatch(/^Halted\.\nSentinel: written\. DB flag: set\./);
+    expect(String(tg.sent('sendMessage')[2]?.['text'])).toMatch(/^Halted\.\nSentinel: written\. DB flag: set\./);
     await cockpit.handleUpdate(text('/status'));
-    expect(String(tg.sent('sendMessage')[2]?.['text'])).toMatch(/HALTED \(sentinel: present, DB flag: hard\)/);
+    expect(String(tg.sent('sendMessage')[3]?.['text'])).toMatch(/HALTED \(sentinel: present, DB flag: hard\)/);
     await cockpit.handleUpdate(tap(data.a, messageId));
     expect(answers()).toEqual(['sbrain is halted: nothing can be approved until sbrain resume --confirm (CLI).']);
     expect(await status(c.proposalId)).toBe('pending');

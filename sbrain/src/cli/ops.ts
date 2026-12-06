@@ -1,6 +1,6 @@
 // The ops commands (M4; ARCHITECTURE.md §13.1, §13.4; deploy/systemd runs them from timers):
 //
-//   sbrain status                       one screen: serve, halt, cards, jobs, alerts, checks, connectors, plan windows
+//   sbrain status                       one screen: serve, halt, cards, jobs, alerts, checks, connectors, lanes, plan windows
 //   sbrain selftest [--all]             instance checks + the main-flow scenario (or all) on cassettes; exit 1 on failure
 //   sbrain backup                       pg_dump + restic snapshot off-box (SBRAIN_BACKUP_REPO, credential backup-password)
 //   sbrain restore-test [--keep]        restore the latest snapshot into a scratch database and check it
@@ -41,7 +41,8 @@ export async function runOps(command: string, argv: readonly string[], io: Io): 
     switch (command) {
       case 'status': {
         const { statusLines } = await import('../ops/status.js');
-        for (const l of await statusLines(sql)) io.out(l);
+        const { instanceHeadroomConfig } = await import('../llmproxy/headroom.js');
+        for (const l of await statusLines(sql, new Date(), await instanceHeadroomConfig(cfg, env))) io.out(l);
         return 0;
       }
       case 'selftest': {

@@ -91,7 +91,7 @@ describe.skipIf(!TEST_DB_URL)('the four alerts', () => {
     expect(await evaluateAlerts(db.sql, now)).toEqual([]); // the mark moved past them
   });
 
-  it('a stale connector is alert 2; a halt not set by the owner and a refusing plan window are alert 3', async () => {
+  it('a stale connector is alert 2; a halt not set by the owner and an exhausted ladder are alert 3', async () => {
     const now = new Date();
     await db.sql`INSERT INTO sources (id, connector, account_ref, domain, directions, status, authorized_by)
       VALUES ('slack-x', 'slack', 'T1', 'personal', ARRAY['in'], 'active', 'owner'),
@@ -102,16 +102,18 @@ describe.skipIf(!TEST_DB_URL)('the four alerts', () => {
     await db.sql`INSERT INTO plan_windows (lane, account, provider, window_name, status, utilization, resets_at, observed_at)
       VALUES ('claude-a', 'a', 'anthropic', '5h', 'allowed_warning', 0.97, ${new Date(now.getTime() + H)}, ${now}),
              ('claude-a', 'a', 'anthropic', '7d', 'allowed', 0.4, ${new Date(now.getTime() + 24 * H)}, ${now})`;
+    // Without the lane configuration the observed lanes are the pool: plan A alone at its reserve leaves no lane (D-295).
     const c3 = await evaluateAlerts(db.sql, now);
     let keys = c3.map((c) => `${c.alert}:${c.key}`);
-    expect(keys).toEqual(['2:source:slack-x', '3:plan:claude-a:a:5h']); // the owner's own halt is not an alert
-    expect(c3.find((c) => c.alert === 3)?.what).toBe('anthropic 5h plan window allowed_warning at 97%'); // plan A: as before the pool
-    // Another plan's window of the same name is its own alert, named by its lane (D-287).
+    expect(keys).toEqual(['2:source:slack-x', '3:ladder:claude-plans']); // the owner's own halt is not an alert
+    // With plan B configured and unobserved, plan A at its reserve is silent: the ladder moves on (INTERFACE §11).
+    const plans = { lanes: { claude: [{ lane: 'claude-a' as const, account: 'a' }, { lane: 'claude-b' as const, account: 'b' }], codex: [], gemini: null } };
+    expect((await evaluateAlerts(db.sql, now, plans)).filter((c) => c.alert === 3)).toEqual([]);
+    // Plan B refusing too: one condition for the whole ladder, not one per window.
     await db.sql`INSERT INTO plan_windows (lane, account, provider, window_name, status, utilization, resets_at, observed_at)
       VALUES ('claude-b', 'b', 'anthropic', '5h', 'rejected', 1, ${new Date(now.getTime() + H)}, ${now})`;
-    const both = (await evaluateAlerts(db.sql, now)).filter((c) => c.alert === 3);
-    expect(both.map((c) => [c.key, c.what])).toEqual([['plan:claude-a:a:5h', 'anthropic 5h plan window allowed_warning at 97%'],
-      ['plan:claude-b:b:5h', 'anthropic claude-b/b 5h plan window rejected at 100%']]);
+    const both = (await evaluateAlerts(db.sql, now, plans)).filter((c) => c.alert === 3);
+    expect(both.map((c) => c.key)).toEqual(['ladder:claude-plans']);
     await db.sql`DELETE FROM plan_windows WHERE lane = 'claude-b'`;
     await db.sql`UPDATE system_flags SET updated_by = 'budget' WHERE key = 'halt'`;
     keys = (await evaluateAlerts(db.sql, now)).map((c) => `${c.alert}:${c.key}`);
@@ -167,6 +169,9 @@ describe.skipIf(!TEST_DB_URL)('heartbeat and status', () => {
         ('claude-a', 'a', 'anthropic', '7d', 'allowed', 0.42, true), ('codex', 'main', 'openai', '5h', 'allowed', 0.3, false)`;
       expect((await statusLines(db.sql)).filter((l) => l.startsWith('plan '))).toEqual([
         'plan       7d: 42% allowed', 'plan       codex/main 5h: 30% allowed']);
+      // The brief's Lanes line, the same words (D-295); none before any observation.
+      expect((await statusLines(db.sql)).filter((l) => l.startsWith('lanes '))).toEqual(['lanes      claude-a 7d 42% · codex/main 5h 30%']);
+      expect(lines.some((l) => l.startsWith('lanes '))).toBe(false);
       await db.sql`DELETE FROM plan_windows`;
       await conn`SELECT pg_advisory_unlock(${SERVE_LOCK_KEY})`;
     } finally {

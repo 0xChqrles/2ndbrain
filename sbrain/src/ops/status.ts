@@ -2,15 +2,18 @@
 // external dead-man heartbeat; as built: D-233).
 //
 //   status      one screen, read-only: serve running (its advisory lock is held), halt / pause, pending cards, the
-//               oldest open case, failed jobs, open alerts, the last run of each ops check, connector heartbeats and
-//               plan windows. Exit 0 always (a report, not a check).
+//               oldest open case, failed jobs, open alerts, the last run of each ops check, connector heartbeats, the
+//               brief's Lanes line (step 4, plan B1, D-295: llmproxy/headroom.ts, in the owner's time zone; omitted
+//               while no lane was observed) and every plan window. Exit 0 always (a report, not a check).
 //   heartbeat   the external dead-man (sbrain-heartbeat.timer, every 5 min): when the box is healthy (the database
 //               answers and serve holds its lock) it fetches SBRAIN_HEARTBEAT_URL with no payload (healthchecks.io,
 //               Uptime Kuma push, Better Stack: any service that alerts when the pings stop). An unhealthy box sends
 //               nothing, so the service's own grace period raises the alarm; "the box is down" needs no code at all.
 
 import type { Sql } from '../core/db.js';
+import { lanesText, readHeadroom, type HeadroomConfig } from '../llmproxy/headroom.js';
 import { planLaneLabel } from '../llmproxy/store.js';
+import { loadAttention } from '../orch/notifier.js';
 import { SERVE_LOCK_KEY } from '../serve.js';
 
 /** Whether a live `sbrain serve` holds its single-instance lock on this database (D-164). */
@@ -53,8 +56,8 @@ const ago = (d: Date | null, now: Date): string => {
   return `${Math.round(s / 86_400)} d ago`;
 };
 
-/** The one-screen status as lines. */
-export async function statusLines(sql: Sql, now: Date = new Date()): Promise<string[]> {
+/** The one-screen status as lines. `lanes`: the instance's lanes for the Lanes line (absent: the observed ones). */
+export async function statusLines(sql: Sql, now: Date = new Date(), lanes: HeadroomConfig = {}): Promise<string[]> {
   const lines: string[] = [];
   const running = await serveRunning(sql);
   const [h] = await sql<{ level: string | null; by: string | null; at: Date | null }[]>`
@@ -88,6 +91,8 @@ export async function statusLines(sql: Sql, now: Date = new Date()): Promise<str
     LEFT JOIN source_cursors c ON c.source_id = s.id AND c.cursor_key = '_alive'
     WHERE s.connector <> 'sim' ORDER BY s.id`;
   for (const s of conns) lines.push(`connector  ${s.id} (${s.status}): heartbeat ${ago(s.at, now)}`);
+  const lanesLine = lanesText(await readHeadroom(sql, lanes, now), (await loadAttention(sql, 'UTC')).timeZone);
+  if (lanesLine !== null) lines.push(`lanes      ${lanesLine}`);
   const windows = await sql<{ lane: string; account: string; window_name: string; status: string | null; utilization: number | null;
     resets_at: Date | null }[]>`
     SELECT lane, account, window_name, status, utilization, resets_at FROM plan_windows

@@ -10,7 +10,7 @@
 //     from the env (argv is world-readable in /proc; free hygiene, not a control).
 // Headless sessions lead their own process group, and halt kills the whole tree, sudo children included
 // (core/proctree.ts). leadProcess builds the headless runs and the owner's TUI (`sbrain attach`, ./attach.ts) from
-// one option object (§5.6).
+// one option object (§5.6). Agent sessions reach this file through the Claude driver (./claude-driver.ts, plan M1).
 
 import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
@@ -19,6 +19,7 @@ import { register } from '../core/children.js';
 import { claudeAuthEnv, claudeSecrets, resolveClaudeAuth, type ClaudeAuth, type ClaudeCredentials, type ClaudeLane } from '../core/lanes.js';
 import { killTree } from '../core/proctree.js';
 import { claudeRoute, defaultModels, type Effort, type Models } from '../runner/models.js';
+import type { DriverEvent, SessionUsage } from './driver.js';
 import { leadSystemAppend, leadUserPrompt, type LeadPromptInput, type LeadMode } from './prompt.js';
 
 export const MCP_SERVER = 'sbrain';
@@ -208,7 +209,10 @@ export interface TurnUsage {
   cache_creation_input_tokens: number;
 }
 
-/** Incremental reader of `--output-format stream-json`: collects init, tool calls, the consult reply and the result. */
+/**
+ * Incremental reader of `--output-format stream-json`: collects init, tool calls, the consult reply and the result, and
+ * reports init, each tool call and the result as driver events (./driver.ts) when given `onEvent`.
+ */
 export class StreamState {
   inits: InitInfo[] = [];
   toolCalls: string[] = [];
@@ -222,9 +226,11 @@ export class StreamState {
   #turnIndex = new Map<string, number>();
   #buf = '';
   readonly #onLine: ((line: string) => void) | undefined;
+  readonly #onEvent: ((e: DriverEvent) => void) | undefined;
 
-  constructor(onLine?: (line: string) => void) {
+  constructor(onLine?: (line: string) => void, onEvent?: (e: DriverEvent) => void) {
     this.#onLine = onLine;
+    this.#onEvent = onEvent;
   }
 
   feed(chunk: string): void {
@@ -258,6 +264,7 @@ export class StreamState {
         apiKeySource: String(m['apiKeySource'] ?? ''),
         version: String(m['claude_code_version'] ?? ''),
       });
+      this.#onEvent?.({ kind: 'started', model: String(m['model'] ?? '') });
     } else if (type === 'assistant') {
       const msg = (m['message'] ?? {}) as { id?: unknown; model?: unknown; content?: unknown; usage?: Record<string, unknown> };
       // One API response can arrive as several assistant lines (one per content block): one turn per message id,
@@ -285,6 +292,7 @@ export class StreamState {
         if (b['type'] !== 'tool_use') continue;
         const name = String(b['name']);
         this.toolCalls.push(name);
+        this.#onEvent?.({ kind: 'tool_call', name });
         if (name === `mcp__${MCP_SERVER}__consult_reply`) this.#replyToolIds.add(String(b['id']));
       }
     } else if (type === 'user') {
@@ -306,19 +314,13 @@ export class StreamState {
         usage: (m['usage'] as Record<string, unknown> | undefined) ?? null,
         modelUsage: (m['modelUsage'] as Record<string, unknown> | undefined) ?? null,
       };
+      this.#onEvent?.({ kind: 'finished', isError: this.result.isError });
     }
   }
 
 }
 
-/** A session's usage as Claude Code reported it (orch's RunUsage): runs.tokens and runs.model (plan L12, D-293). */
-export interface SessionUsage {
-  model: string | null;
-  inputTokens: number;
-  outputTokens: number;
-  cacheReadTokens: number;
-  cacheWriteTokens: number;
-}
+export type { SessionUsage } from './driver.js';
 
 /** The sum over a run's API responses (the CLI's view; the proxy ledger stays the metering authority); null: none. */
 export function sessionUsage(state: StreamState): SessionUsage | null {
@@ -367,7 +369,7 @@ export const STDIO_DRAIN_MS = 2_000;
  * if a process outside the group still holds the pipes.
  */
 export async function runHeadless(lp: LeadProcess, o: { prompt: string; timeoutMs: number; signal?: AbortSignal | undefined;
-  secrets: readonly string[]; onLine?: (line: string) => void }): Promise<HeadlessOutcome> {
+  secrets: readonly string[]; onLine?: (line: string) => void; onEvent?: ((e: DriverEvent) => void) | undefined }): Promise<HeadlessOutcome> {
   const proc = spawn(lp.command, lp.argv, { env: lp.env, cwd: lp.cwd, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
   const pid = proc.pid;
   const exited = (): boolean => proc.exitCode !== null || proc.signalCode !== null;
@@ -383,7 +385,7 @@ export async function runHeadless(lp: LeadProcess, o: { prompt: string; timeoutM
       once: (e, l) => proc.once(e, l),
     });
   }
-  const state = new StreamState(o.onLine);
+  const state = new StreamState(o.onLine, o.onEvent);
   let timedOut = false;
   let stderr = '';
   proc.stdout?.setEncoding('utf8');

@@ -1,0 +1,91 @@
+// The Claude driver (plan step 4 M1, D-297): Claude Code sessions behind the CodingAgentDriver seam (./driver.ts), with
+// the launch unchanged (./claude.ts leadProcess and runHeadless; test/driver.test.ts pins argv, stdin and env).
+//   • A turn is one headless `claude -p` process on the session's lane (the engine's `lane`, the pick's, D-293): the
+//     prompt on stdin, the final assistant text from the stream-json `result` line, killed with its whole tree by a
+//     halt, the timeout, the caller's signal or interrupt() (core/proctree.ts; D-274).
+//   • Continuity is Claude Code's transcript (§5.5): `fresh` names the session with a new UUID (`--session-id` on the
+//     first turn, `--resume` on later ones), `resume` passes `--resume <id>` from the first turn, `once` passes neither
+//     (the CLI names a session nobody resumes) and takes a single turn.
+//   • Usage is the CLI's per-response count, summed per turn and over the session (the proxy ledger meters, D-104).
+
+import { randomUUID } from 'node:crypto';
+import { claudeSecrets } from '../core/lanes.js';
+import { leadProcess, runHeadless, turnsUsage, type ClaudeCliEngine, type TurnUsage } from './claude.js';
+import type { CodingAgentDriver, DriverOpen, DriverSession, DriverTurnOptions, DriverTurnResult, SessionUsage } from './driver.js';
+
+export function claudeDriver(engine: ClaudeCliEngine): CodingAgentDriver {
+  return {
+    engine: 'claude',
+    open: async (o) => new ClaudeSession(engine, o),
+  };
+}
+
+class ClaudeSession implements DriverSession {
+  readonly engine = 'claude' as const;
+  readonly #engine: ClaudeCliEngine;
+  readonly #o: Omit<DriverOpen, 'systemAppend'> & { systemAppend: string };
+  readonly #id: string | null;
+  /** Whether the transcript exists (a resume, or a turn ran): the next turn passes `--resume`. */
+  #begun: boolean;
+  #turnsTaken = 0;
+  #turns: TurnUsage[] = [];
+  #running: AbortController | null = null;
+
+  constructor(engine: ClaudeCliEngine, o: DriverOpen) {
+    this.#engine = engine;
+    this.#o = { ...o, systemAppend: typeof o.systemAppend === 'function' ? o.systemAppend() : o.systemAppend };
+    this.#id = o.start.kind === 'resume' ? o.start.id : o.start.kind === 'fresh' ? randomUUID() : null;
+    this.#begun = o.start.kind === 'resume';
+    this.#launch(); // a lane that is not configured, or a malformed id, fails the open, before any turn
+  }
+
+  get engineSessionId(): string | null {
+    return this.#id;
+  }
+
+  #launch(): ReturnType<typeof leadProcess> {
+    const o = this.#o;
+    return leadProcess(this.#engine, { mcpUrl: o.mcpUrl, mode: o.mode, systemAppend: o.systemAppend, sessionToken: o.sessionToken,
+      cwd: o.cwd, ...(this.#id === null ? {} : { session: { id: this.#id, resume: this.#begun } }) });
+  }
+
+  async turn(prompt: string, t: DriverTurnOptions): Promise<DriverTurnResult> {
+    if (this.#running) throw new Error('a turn is already running in this session');
+    if (this.#id === null && this.#turnsTaken > 0) throw new Error('a one-off session takes one turn');
+    const started = Date.now();
+    const lp = this.#launch();
+    const ctl = new AbortController();
+    this.#running = ctl;
+    this.#turnsTaken += 1;
+    const signal = t.signal ? AbortSignal.any([t.signal, ctl.signal]) : ctl.signal;
+    let o: Awaited<ReturnType<typeof runHeadless>>;
+    try {
+      o = await runHeadless(lp, { prompt, timeoutMs: t.timeoutMs, signal,
+        secrets: [...claudeSecrets(this.#engine.credentials), this.#o.sessionToken], onEvent: t.onEvent });
+    } finally {
+      this.#running = null;
+      if (this.#id !== null) this.#begun = true;
+    }
+    const durationMs = Date.now() - started;
+    this.#turns.push(...o.state.turns);
+    const u = turnsUsage(o.state.turns);
+    const usage = u === null ? {} : { usage: u };
+    if (o.timedOut) return { ok: false, reason: 'timeout', detail: 'timeout', durationMs, toolCalls: o.state.toolCalls, ...usage };
+    const text = o.state.resultText?.trim() ?? '';
+    if (o.exitCode === 0 && text !== '' && o.state.result?.isError !== true) return { ok: true, text, toolCalls: o.state.toolCalls, durationMs, ...usage };
+    return { ok: false, reason: o.exitCode === 0 ? 'no_reply' : 'failed', detail: o.stderrTail.slice(-300) || `exit ${o.exitCode}`, durationMs,
+      toolCalls: o.state.toolCalls, ...usage };
+  }
+
+  interrupt(): void {
+    this.#running?.abort();
+  }
+
+  usage(): SessionUsage | null {
+    return turnsUsage(this.#turns);
+  }
+
+  async close(): Promise<void> {
+    this.interrupt();
+  }
+}

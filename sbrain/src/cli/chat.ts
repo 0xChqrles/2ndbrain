@@ -232,6 +232,7 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
   const { fetchMirror, leadWorkspace, leaseLeadWorktree, mirrorDir } = await import('../harness/repo.js');
   const { runLeadTurn } = await import('../harness/turn.js');
   const { runAgentTurn } = await import('../harness/session.js');
+  const { claudeDriver } = await import('../harness/claude-driver.js');
   const { listProjects } = await import('../orch/projects.js');
   const { agentConversationDomain } = await import('../orch/ownerturn.js');
   const { mkdirSync } = await import('node:fs');
@@ -363,7 +364,7 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
           if (plainDir !== null || mirror === null || workspace === null) {
             const cwd = plainDir ?? '.';
             const resume = lane === undefined || engineLane === lane ? engineSessionId : null;
-            const t = await runAgentTurn(laneEngine, { sessionToken: session.token, mcpUrl: addr.mcpUrl, cwd, mode: turnMode,
+            const t = await runAgentTurn(claudeDriver(laneEngine), { sessionToken: session.token, mcpUrl: addr.mcpUrl, cwd, mode: turnMode,
               timeoutMs: TURN_TIMEOUT_MS, engineSessionId: resume, halted: () => watcher.halted(),
               systemAppend: agentSessionSystemAppend({ agentId, charter, workdir: cwd, modeCard: { id: i.mode.id, body: i.mode.prompt },
                 directives: i.directives }),

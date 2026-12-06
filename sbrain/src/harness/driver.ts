@@ -1,0 +1,101 @@
+// The coding-agent driver seam (plan step 4 M1, D-297; ARCHITECTURE §5.2, §10.2): what an agent session needs from an
+// engine, so the callers that run sessions (serve's AgentRunPort: missions, their reports, the CoS heartbeat; owner
+// turns resumed through harness/session.ts) do not know which engine runs them. One driver per engine:
+//   • `claude` (./claude-driver.ts): the Claude Code CLI on the host, one `claude -p` process per turn, continuity by
+//     transcript id (`--session-id` on the first turn, `--resume` after); the launch is ./claude.ts leadProcess,
+//     unchanged by the extraction (test/driver.test.ts pins argv, stdin and env);
+//   • `fixture` (./fixture.ts fixtureDriver): no model, the engine's scripted background reply (CI, replay);
+//   • `codex` comes with plan commits 9–10 (one `codex app-server` stdio child per session, plan C1).
+// A session is opened (`start`: a one-off the engine names, a new session sbrain keeps, or a resume of a kept one),
+// takes turns, can be interrupted, reports events and usage, and is closed. A driver never re-sends a turn on its own:
+// a turn that failed, timed out or was interrupted is the caller's to judge (a resume that did nothing may be seeded
+// fresh, harness/session.ts; nothing else is re-run, D-281). Halt is the engine's: every process a driver starts is
+// registered in core/children.ts and its tree is killed within a second, without the DB.
+// Consults (./lead.ts runLead) and the owner's TUI (./attach.ts) stay on Claude's own launch: they read the consult
+// reply from the stream and run interactively, and their threads resume Claude transcripts (plan L7).
+
+import type { LeadMode } from './prompt.js';
+
+export type DriverEngine = 'claude' | 'fixture';
+
+/**
+ * How a session starts. `once`: a one-off the engine names and sbrain never resumes (a Lead's owner turn seeded with
+ * the conversation); `fresh`: a new session under an id the driver returns (engineSessionId), so a later activation can
+ * resume it; `resume`: continue the engine session `id` (threads.engine_session_id).
+ */
+export type DriverStart = { kind: 'once' } | { kind: 'fresh' } | { kind: 'resume'; id: string };
+
+export interface DriverOpen {
+  start: DriverStart;
+  /** The session's gate token (sessions.token): the MCP bearer and the metering proxy's attribution. Never on argv. */
+  sessionToken: string;
+  /** The gate's MCP endpoint (the sbrain tools). */
+  mcpUrl: string;
+  /** The working directory, the same on every turn of a session (Claude keys its transcripts by it). */
+  cwd: string;
+  /** The model choice for the session's route (quick → `lead`, thorough → `lead_thorough`; system/models.yaml). */
+  mode: LeadMode;
+  /** The system prompt's addition (charter, run card, directives); a function is called once, when the session opens. */
+  systemAppend: string | (() => string);
+  /** Who runs and why (a background run's agent and purpose): the fixture driver's scripted reply reads them. */
+  who?: { agentId: string; purpose: string };
+}
+
+/** What a turn reports while it runs: metadata only (plan M3's mission_events will store these, never content). */
+export type DriverEvent =
+  | { kind: 'started'; model: string }
+  | { kind: 'tool_call'; name: string }
+  | { kind: 'finished'; isError: boolean };
+
+/** A session's usage as the engine reported it (orch's RunUsage: runs.tokens and runs.model, plan L12, D-293). */
+export interface SessionUsage {
+  model: string | null;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+}
+
+/** `usage`: what this turn used, as the engine reported it (the proxy ledger stays the metering authority). */
+export type DriverTurnResult =
+  | { ok: true; text: string; toolCalls: string[]; durationMs: number; usage?: SessionUsage }
+  /** `toolCalls`: what the turn did before it failed (a resume that failed after acting is not re-run, ./session.ts). */
+  | { ok: false; reason: 'timeout' | 'no_reply' | 'failed'; detail: string; durationMs: number; toolCalls: string[]; usage?: SessionUsage };
+
+export interface DriverTurnOptions {
+  timeoutMs: number;
+  /** Aborted: the turn is stopped as by interrupt() (a job's lost lease, a caller's abort). */
+  signal?: AbortSignal | undefined;
+  onEvent?: (e: DriverEvent) => void;
+}
+
+export interface DriverSession {
+  readonly engine: DriverEngine;
+  /** The engine's session id (Claude: the transcript id), known once opened; null for a one-off or an engine that keeps none. */
+  readonly engineSessionId: string | null;
+  /** One turn: the prompt in, the engine's final message out. One at a time; never re-sent by the driver. */
+  turn(prompt: string, o: DriverTurnOptions): Promise<DriverTurnResult>;
+  /** Stops the running turn (Claude: kills its process tree); the turn then resolves as failed. A no-op when idle. */
+  interrupt(): void;
+  /** What the session's turns used so far; null when the engine reported nothing. */
+  usage(): SessionUsage | null;
+  /** Ends the session: interrupts a running turn and frees what the session holds. */
+  close(): Promise<void>;
+}
+
+export interface CodingAgentDriver {
+  readonly engine: DriverEngine;
+  /** Opens a session; may throw (a lane that is not configured, a fixture with no scripted reply) before any turn runs. */
+  open(o: DriverOpen): Promise<DriverSession>;
+}
+
+/** One turn in a session opened for it, then closed: a one-shot activation (a background run, a Lead's owner turn). */
+export async function runOneTurn(driver: CodingAgentDriver, open: DriverOpen, prompt: string, o: DriverTurnOptions)
+  : Promise<DriverTurnResult & { engineSessionId: string | null }> {
+  const s = await driver.open(open);
+  try {
+    return { ...(await s.turn(prompt, o)), engineSessionId: s.engineSessionId };
+  } finally {
+    await s.close();
+  }
+}

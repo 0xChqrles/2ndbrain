@@ -135,13 +135,17 @@ rules and the full heartbeat digest (step 7).
 ### Step 4, "Engine pool" (in progress on branch `engine-pool`; plan `docs/plans/step4-engine-pool.md`; D-285 onward)
 
 Built so far: the route table, migration 0022, the lane configuration, the proxy per lane, the picker and its wiring,
-the brief's `Lanes:` line with alert 3 on an exhausted ladder (D-285 to D-296). The full owner live-check list is
-gathered by the step's docs commit (plan B3); added by commit 7 [UNVERIFIED]:
+the brief's `Lanes:` line with alert 3 on an exhausted ladder, the `CodingAgentDriver` seam with the Claude driver
+extracted (D-285 to D-297). The full owner live-check list is gathered by the step's docs commit (plan B3); added by
+commits 7 and 8 [UNVERIFIED]:
 
 - *Lanes line and alert 3* (D-295): the brief's `Lanes:` line, `sbrain status` and `/status` on live plan headers
   (plan A and B), a codex account and a paid Gemini key; alert 3 paging once when both plans are at their reserve with
   no overflow lane, and resolving at the reset; `sbrain status` run as the deploy user reading the lane names (a
   credential it cannot read, or no Claude plan among the ones it can, falls back to the observed lanes, D-296).
+- *Claude driver* (D-297): a mission, its report, a heartbeat and a CoS owner turn (resumed, then after a cleared
+  config dir seeded fresh) on the real `claude` binary after the extraction; the argv, stdin and env are pinned by
+  snapshots, but the real CLI's stream and transcripts are not exercised in CI.
 
 ### Done
 

@@ -4,7 +4,8 @@
 //   • A Project Lead: fetch the project's base (real repos only), the Lead's persistent worktree held for the turn
 //     (D-273, D-274), a fresh activation seeded with the conversation so far.
 //   • An agent without a repository (the CoS, Lead Pro, Lead Perso; plan A7): its working directory (agentWorkdir),
-//     and the thread's engine session resumed (harness/session.ts), so only the new message is sent.
+//     and the thread's engine session resumed through the Claude driver (harness/session.ts, plan M1), so only the new
+//     message is sent.
 // Orch opens and closes the turn's session and validates the reply against the mode card.
 
 import { mkdirSync } from 'node:fs';
@@ -16,6 +17,7 @@ import { loadModeCard } from '../core/modes.js';
 import type { LeadEngine } from '../harness/lead.js';
 import { agentSessionSystemAppend, leadOwnerSystemAppend } from '../harness/prompt.js';
 import { fetchMirror, leadWorkspace, leaseLeadWorktree, mirrorDir } from '../harness/repo.js';
+import { claudeDriver } from '../harness/claude-driver.js';
 import { runAgentTurn } from '../harness/session.js';
 import { runLeadTurn } from '../harness/turn.js';
 import type { OwnerTurnPort } from '../orch/ports.js';
@@ -44,7 +46,7 @@ export function createOwnerTurnPort(o: { sql: Sql; engine: LeadEngine; mcpUrl: s
         const [a] = await o.sql<{ workdir: string | null }[]>`SELECT def->>'workdir' AS workdir FROM agents WHERE id = ${i.agentId}`;
         const cwd = agentWorkdir(i.agentId, a?.workdir, { knowledgeDir: o.knowledgeDir, dataDir: o.dataDir });
         mkdirSync(cwd, { recursive: true });
-        const t = await runAgentTurn(engine, { sessionToken: i.sessionToken, mcpUrl: o.mcpUrl, cwd, mode: 'quick',
+        const t = await runAgentTurn(claudeDriver(engine), { sessionToken: i.sessionToken, mcpUrl: o.mcpUrl, cwd, mode: 'quick',
           timeoutMs: TURN_TIMEOUT_MS, engineSessionId: i.engineSessionId, ...(o.halted ? { halted: o.halted } : {}),
           systemAppend: agentSessionSystemAppend({ agentId: i.agentId, charter, workdir: cwd, modeCard, directives: i.directives }),
           prompts: { resume: chatPrompt({ history: [], message: i.message, redo: i.redo }),

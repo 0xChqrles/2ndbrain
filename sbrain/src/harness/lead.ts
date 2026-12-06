@@ -2,8 +2,11 @@
 // activation that answers one consult through the gate's MCP endpoint: Claude Code on the host with full tools, in
 // the Lead's writable worktree, under the callee's session token from the gate (consultRequest).
 
+import type { ClaudeLane } from '../core/lanes.js';
+import { claudeDriver } from './claude-driver.js';
 import { runClaudeCli, type ClaudeCliEngine, type InitInfo, type ResultInfo, type TurnUsage } from './claude.js';
-import { runFixture, type FixtureEngine } from './fixture.js';
+import type { CodingAgentDriver } from './driver.js';
+import { fixtureDriver, runFixture, type FixtureEngine } from './fixture.js';
 import type { LeadMode } from './prompt.js';
 
 export type { ClaudeCliEngine } from './claude.js';
@@ -11,6 +14,12 @@ export type { FixtureEngine } from './fixture.js';
 export type { LeadMode } from './prompt.js';
 
 export type LeadEngine = ClaudeCliEngine | FixtureEngine;
+
+/** The agent-session driver of serve's configured engine (plan M1), on `lane` when the pick named one (D-293). */
+export function driverFor(engine: LeadEngine, lane?: ClaudeLane): CodingAgentDriver {
+  if (engine.kind === 'fixture') return fixtureDriver(engine);
+  return claudeDriver(lane ? { ...engine, lane } : engine);
+}
 
 export interface RunLeadInput {
   /** The Lead's agent id, e.g. `pl:runtime`. */

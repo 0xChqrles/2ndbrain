@@ -17,6 +17,7 @@ import { killAll, liveCount, register } from '../src/core/children.js';
 import { sessionProcesses } from '../src/core/proctree.js';
 import { startHaltWatcher } from '../src/halt/watch.js';
 import { claudeArgs, leadProcess, mcpConfigJson, modelFor, sessionEnv, StreamState, STRIPPED_ENV } from '../src/harness/claude.js';
+import { claudeDriver } from '../src/harness/claude-driver.js';
 import { runLead } from '../src/harness/lead.js';
 import { runAgentTurn } from '../src/harness/session.js';
 import { buildSyntheticRepo, cloneMirror, ensureWorktree, fetchMirror, leadWorkspace, missionWorkspace, mirrorDir, pruneWorktrees,
@@ -256,7 +257,7 @@ describe('agent session turns: resume, and the fresh fallback (harness/session.t
       });`);
     return { bin, starts: () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []) };
   };
-  const turn = (bin: string, extra: { halted?: () => boolean } = {}) => runAgentTurn({ ...ENGINE, claudeBin: bin }, {
+  const turn = (bin: string, extra: { halted?: () => boolean } = {}) => runAgentTurn(claudeDriver({ ...ENGINE, claudeBin: bin }), {
     sessionToken: TOKEN, mcpUrl: 'http://127.0.0.1:8791/mcp', cwd: scratch, systemAppend: 'x', mode: 'quick', timeoutMs: 10_000,
     engineSessionId: '0190e7a0-0000-7000-8000-000000000009', prompts: { resume: 'new message', fresh: 'whole conversation' }, ...extra });
 

@@ -3,19 +3,28 @@
 // words, the line omitted without observations, a ladder exhausted only when every rung is out), then the database
 // reads (spend and caps, the brief's line, the alert's conditions).
 
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { telegramBotApi } from '../src/cockpit/telegram.js';
+import { loadInstanceConfig } from '../src/core/config.js';
 import type { Lane } from '../src/core/lanes.js';
-import { exhaustedOf, headroomOf, lanesText, laneText, readHeadroom, type LaneHeadroom } from '../src/llmproxy/headroom.js';
+import type { Logger } from '../src/core/log.js';
+import { exhaustedOf, headroomOf, instanceHeadroomConfig, laneModels, lanesText, laneText, readHeadroom,
+  type LaneHeadroom } from '../src/llmproxy/headroom.js';
 import type { PoolInputs } from '../src/llmproxy/picker.js';
-import type { PoolLanes, PoolWindow } from '../src/llmproxy/pool.js';
+import { pickLane, type PoolLanes, type PoolWindow } from '../src/llmproxy/pool.js';
+import { recordCheck } from '../src/ops/checks.js';
 import { resolveLaneBudgets } from '../src/llmproxy/prices.js';
 import { evaluateAlerts } from '../src/ops/alerts.js';
 import { briefDeps, buildBrief } from '../src/orch/brief.js';
 import { createLanePicker } from '../src/llmproxy/picker.js';
 import type { Sql } from '../src/core/db.js';
 import { gateRegistry } from '../src/gate/actions.js';
-import { defaultModels } from '../src/runner/models.js';
+import { defaultModels, modelRoute } from '../src/runner/models.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
+import { MOCK_TOKEN, TelegramBotMock } from './support/telegram-bot-mock.js';
 
 const NOW = new Date('2030-01-07T12:00:00Z'); // a Monday; pure cases only take it as an argument
 const H = 3_600_000;
@@ -81,9 +90,65 @@ describe('headroom (pure)', () => {
     const capped = exhaustedOf(inputs(both, { budgets: resolveLaneBudgets({ 'claude-api': { month: 1 } }),
       spend: { 'claude-api': { dayMicros: 0, monthMicros: 1_000_000 }, 'gemini-api': { dayMicros: 0, monthMicros: 0 } } }), models, { lanes: ALL }, NOW);
     expect(capped.map((x) => [x.ladder, x.routes])).toEqual([['claude-plans', ['qreader', 'cos', 'recap', 'bulk', 'checker']],
-      ['claude-plans>claude-api', ['lead', 'lead_thorough']]]);
+      ['claude-plans+claude-api', ['lead', 'lead_thorough']]]);
     // no lane configured or observed: a configuration gap, not an exhaustion
     expect(exhaustedOf(inputs([]), models, {}, NOW)).toEqual([]);
+  });
+
+  it('one condition per set of rungs, whatever their order in the ladder (mission: plans then codex; review: codex first)', () => {
+    const models = defaultModels();
+    expect(modelRoute(models, 'mission').ladder.map((s) => s.lane)).toEqual(['claude-plans', 'codex']);
+    expect(modelRoute(models, 'review').ladder.map((s) => s.lane)).toEqual(['codex', 'claude-plans']);
+    const lanes: PoolLanes = { ...PLANS, codex: [{ account: 'main' }] };
+    const out = [w('claude-a', 'a', '7d', 0.97), w('claude-b', 'b', '7d', 0.98), w('codex', 'main', '7d', 0.99)];
+    const x = exhaustedOf(inputs(out), models, { lanes }, NOW);
+    expect(x.map((g) => g.ladder)).toEqual(['claude-plans', 'claude-plans+codex']);
+    expect(x[1]?.routes).toEqual(['mission', 'review']);
+  });
+
+  it('judges a lane for the models the routes run there, as the picker does (D-296)', () => {
+    const models = defaultModels();
+    const opus = modelRoute(models, 'cos').ladder; // claude-plans on Opus
+    const onA: PoolLanes = { claude: [{ lane: 'claude-a', account: 'a' }], codex: [], gemini: null };
+    const picks = (ws: PoolWindow[]): string => pickLane({ ladder: opus, priority: 'event', windows: ws, lanes: onA, now: NOW }).kind;
+    expect(laneModels(models, 'claude-plans')).toContain(opus[0]?.model);
+    expect(laneModels(models, 'claude-plans').some((m) => m.includes('fable'))).toBe(true); // lead_thorough
+    // a full window scoped to a family no route runs on the plans: neither closes the lane nor binds it
+    const sonnet = [w('claude-a', 'a', '7d', 0.3), w('claude-a', 'a', '7d_sonnet', 0.97)];
+    expect(text(headroomOf(inputs(sonnet), { lanes: onA }, NOW))).toBe('claude-a 7d 30% (resets Tue 14:00)');
+    expect(picks(sonnet)).toBe('lane');
+    // full for Opus, open for Fable: still open (lead_thorough runs there), and the line says what is closed
+    const opusFull = [w('claude-a', 'a', '7d', 0.3), w('claude-a', 'a', '7d_opus', 0.97)];
+    const h = headroomOf(inputs(opusFull), { lanes: onA }, NOW);
+    expect(h[0]).toMatchObject({ full: false, reopensAt: null });
+    expect(text(h)).toBe('claude-a 7d 30% (resets Tue 14:00; 7d_opus 97% at reserve)');
+    expect(picks(opusFull)).toBe('queue');
+    // full for every model run there: at reserve until the first of them reopens
+    const allFull = [w('claude-a', 'a', '7d', 0.3), w('claude-a', 'a', '7d_opus', 0.97), w('claude-a', 'a', '7d_fable', 0.98, { resetsAt: at(30 * H) })];
+    expect(text(headroomOf(inputs(allFull), { lanes: onA }, NOW))).toBe('claude-a 7d_fable 98% (at reserve until Tue 14:00)');
+    // a route table that runs Sonnet on the plans: the same Sonnet window now closes the lane
+    const onSonnet = { ...models, routes: { cos: { ...modelRoute(models, 'cos'),
+      ladder: opus.map((s) => ({ ...s, model: 'claude-sonnet-5-1' })) } } };
+    expect(text(headroomOf(inputs(sonnet), { lanes: onA, models: onSonnet }, NOW))).toBe('claude-a 7d_sonnet 97% (at reserve until Tue 14:00)');
+  });
+
+  it("a CLI's configuration: the instance's lanes only when this shell sees a Claude plan, else the observed lanes", async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sbrain-headroom-'));
+    try {
+      const base = { SBRAIN_ENV: 'dev', SBRAIN_DATA_DIR: dir, SBRAIN_PLAN_SHED: 'event=0.9,owner=0.95' };
+      const none = await instanceHeadroomConfig(loadInstanceConfig(base), base);
+      expect(none.lanes).toBeNull();
+      expect(none.policy).toMatchObject({ event: 0.9, owner: 0.95 });
+      expect(Object.keys(none.models?.routes ?? {})).toEqual(Object.keys(defaultModels().routes));
+      // a Console key alone does not run an instance (NO_CLAUDE_PLAN): still the observed lanes
+      const key = { ...base, SBRAIN_CRED_ANTHROPIC_API_KEY: 'sk-ant-api-test' };
+      expect((await instanceHeadroomConfig(loadInstanceConfig(key), key)).lanes).toBeNull();
+      const plan = { ...key, CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat-test' };
+      expect((await instanceHeadroomConfig(loadInstanceConfig(plan), plan)).lanes).toEqual({
+        claude: [{ lane: 'claude-a', account: 'a' }, { lane: 'claude-api', account: 'default' }], codex: [], gemini: null });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("serve's brief reads the picker's lanes and policy (one source with the pick)", () => {
@@ -140,5 +205,41 @@ describe.skipIf(!TEST_DB_URL)('headroom (database)', () => {
     expect(a3[0]?.why).toMatch(/^claude-plans: all full; the first one reopens \w{3} \d\d:\d\d UTC$/);
     await db.sql`DELETE FROM plan_windows WHERE lane = 'claude-b'`;
     expect((await evaluateAlerts(db.sql, now, plans)).filter((c) => c.alert === 3)).toEqual([]);
+  });
+
+  it('serve hands the configured lanes to alert 3 and /status: plan B unseen keeps the ladder open', async () => {
+    const OWNER = 777_000_333;
+    const QUIET: Logger = { debug() {}, info() {}, warn() {}, error() {} };
+    const { startServe } = await import('../src/serve.js');
+    const dir = mkdtempSync(join(tmpdir(), 'sbrain-headroom-serve-'));
+    const tg = new TelegramBotMock(OWNER);
+    tg.pollDelayMs = 20;
+    await tg.start();
+    const now = new Date();
+    await window('claude-a', 'a', '7d', 0.97, at(30 * H, now)); // plan A at its reserve; plan B configured, never called
+    // without the configuration the monitor would see plan A alone and call the ladder exhausted
+    expect((await evaluateAlerts(db.sql, now)).filter((c) => c.alert === 3).map((c) => c.key)).toEqual(['ladder:claude-plans']);
+    await recordCheck(db.sql, { kind: 'backup', ok: false }); // alert 4: proof that a monitor pass ran
+    const served = await startServe({ sql: db.sql, env: 'dev', log: QUIET, haltSentinel: join(dir, 'halt', 'HALT'), dataDir: dir,
+      mirrorsDir: join(dir, 'mirrors'), knowledgeDir: join(dir, 'knowledge'),
+      stepEngine: { name: 'none', run: () => Promise.reject(new Error('no model in this test')) },
+      leadEngine: { kind: 'fixture', reply: null } as never, proxy: { host: '127.0.0.1', port: 0 }, mcp: { host: '127.0.0.1', port: 0 },
+      telegram: { api: telegramBotApi({ token: MOCK_TOKEN, baseUrl: tg.baseUrl }), ownerId: OWNER, ownerChatId: OWNER, pollTimeoutSec: 0 },
+      pool: { lanes: PLANS, models: defaultModels() }, monitorMs: 30 });
+    try {
+      tg.queue.push({ update_id: 1, message: { message_id: 1, date: Math.floor(Date.now() / 1000), chat: { id: OWNER, type: 'private' },
+        from: { id: OWNER }, text: '/status' } } as never);
+      const reply = async (): Promise<string | undefined> => tg.sent('sendMessage').map((m) => String(m['text'])).find((t) => t.includes('Lanes:'));
+      const keys = async (): Promise<string[]> => (await db.sql<{ key: string }[]>`SELECT key FROM alerts ORDER BY id`).map((r) => r.key);
+      const end = Date.now() + 10_000;
+      while ((!(await reply()) || !(await keys()).includes('check:backup')) && Date.now() < end) await new Promise((r) => setTimeout(r, 30));
+      expect(await reply()).toMatch(/\nLanes: claude-a 7d 97% \(at reserve until \w{3} \d\d:\d\d\) · claude-b no data yet$/);
+      await new Promise((r) => setTimeout(r, 150)); // a few more passes
+      expect(await keys()).toEqual(['check:backup']);
+    } finally {
+      await served.stop();
+      await tg.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

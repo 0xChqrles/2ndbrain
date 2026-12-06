@@ -272,6 +272,10 @@ async function runBriefCommand(argv: readonly string[]): Promise<number> {
   const { gateRegistry } = await import('../gate/actions.js');
   const { runBrief } = await import('./brief.js');
   const cfg = loadInstanceConfig();
+  if (cfg.env === 'dev') { // the plan credentials in dev.env, as serve and `sbrain status` see them (the Lanes line)
+    const { loadDevSecrets } = await import('./dev.js');
+    loadDevSecrets();
+  }
   const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_deploy', max: 2 });
   try {
     const clock = new OffsetClock();

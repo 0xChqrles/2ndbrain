@@ -616,7 +616,8 @@ sent to a non-Anthropic base URL.
 > (`readPoolInputs`) judged by the picker's code (`metered` at the `event` limit, the spend caps). It gives the daily
 > brief's `Lanes:` line (INTERFACE §11.5), the same text in `sbrain status` and the Telegram `/status`, and alert 3,
 > which fires only when a route's whole ladder has no lane with room for system work (one condition per set of rungs
-> that could serve); one lane reaching its reserve is silent.
+> that could serve); one lane reaching its reserve is silent. A plan or codex account is judged for the models the
+> route table runs on it, so a window scoped to another model family never marks it at its reserve (D-296).
 
 ### 12.3 Routes
 
@@ -664,6 +665,9 @@ check are still there; dropping them is a later cleanup, not a step-2 item.
 reported (`runs.model`, else the pick's) and its token usage as the engine saw it (`runs.tokens`: input, output, cache
 read and write, thinking; the proxy ledger stays the metering authority); `sbrain trace` prints them on the run line,
 the session's lane on the session line and the lane and account on each ledger line.
+*As built (step 4, D-295, D-296):* alert 3 (the four alerts, D-228) no longer fires on one plan window at its reserve;
+it fires once per set of lanes (`ladder:claude-plans+codex`, a fixed order) when a route's whole ladder has no room
+for system work, and resolves when a lane reopens.
 
 ### 13.2 Testing — D-35
 

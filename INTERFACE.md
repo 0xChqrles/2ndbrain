@@ -218,8 +218,10 @@ Owner-tunable settings are deliberately **not** in signed git policy. The owner-
   data yet" when configured but never observed), then `claude-api` and `gemini-api` with their spend this month
   against the cap when one is set (`llmproxy/headroom.ts`, the picker's own inputs and thresholds). Omitted while no
   lane was observed, so replay and selftest output stay byte-stable; it replaces the health line's plan percentage.
-  `sbrain status` and `/status` print the same text. Alert 3 fires when a route's whole ladder is exhausted; reaching
-  one lane's reserve is silent. The lane-headroom history (§13.5) waits for the weekly report.
+  `sbrain status` and `/status` print the same text. A lane is judged for the models the routes run on it (D-296): a
+  full window scoped to a family no route runs there is not shown, and a lane closed for some of its models only reads
+  `claude-a 7d 30% (resets Mon 14:00; 7d_opus 97% at reserve)`. Alert 3 fires when a route's whole ladder is
+  exhausted; reaching one lane's reserve is silent. The lane-headroom history (§13.5) waits for the weekly report.
 - **Weekly system report** (Sunday) [graft:pragmatist §11.1]:
   1. cost per agent (plus mission CI-minute estimates from P2);
   2. approvals: count, median time-to-decide, % unmodified, edit distance of approved drafts;

@@ -96,7 +96,8 @@ safe.
 **The four alerts** (ARCHITECTURE.md §13.1) are raised by serve's monitor every minute and sent through the notifier:
 1. a dead-lettered job, or a scheduled job that has not succeeded within its window (the dead-man table);
 2. a connector silent for over 2 minutes;
-3. a halt set by anything but you, or a plan window refusing system work;
+3. a halt set by anything but you, or a route whose whole lane ladder has no room for system work (one plan at its
+   reserve is silent: the next lane takes the work);
 4. a failed backup, restore test, selftest, nightly live run or daily audit-chain check.
 
 Alerts 3 and 4 are interrupts. Alerts 1 and 2 go into the daily brief. **The heartbeat** pings `SBRAIN_HEARTBEAT_URL`

@@ -57,7 +57,7 @@ describe('brief wording (pure)', () => {
       confirmable: [{ claimId: 'c2', kind: 'decision', text: 'Ship round-robin first' }],
       more: { newCommitments: 0, asks: 2, confirmable: 0 },
       counts: { ...content().counts, briefed: 3, briefedWhat: ['A', 'B'], silent: 14, capHit: 1, unrouted: 2 },
-      lanes: [{ kind: 'metered', lane: 'claude-a', account: 'a', observed: true, live: 2, full: false, refused: null, reopensAt: null,
+      lanes: [{ kind: 'metered', lane: 'claude-a', account: 'a', observed: true, live: 2, full: false, refused: null, closedFor: null, reopensAt: null,
         window: { lane: 'claude-a', account: 'a', window: '5h', status: 'allowed', utilization: 0.42, resetsAt: new Date('2026-12-02T12:00:00Z') } }],
     }));
     const lines = r.text.split('\n');

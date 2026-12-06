@@ -108,7 +108,7 @@ export interface Metered {
 
 /**
  * A plan's or codex account's state for a model and a priority limit, from its own rows only. `model` null: every
- * window applies (the brief's and the alert's view of a lane, headroom.ts).
+ * window applies (headroom.ts, for a lane no route runs a model on).
  */
 export function metered(lane: Lane, account: string, windows: readonly PoolWindow[], model: string | null, now: Date, limit: number): Metered {
   const live = windows.filter((w) => w.lane === lane && w.account === account && (w.resetsAt === null || w.resetsAt.getTime() > now.getTime())

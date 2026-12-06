@@ -52,6 +52,7 @@ import { startHaltWatcher } from './halt/watch.js';
 import type { LeadEngine, LeadResult } from './harness/lead.js';
 import { pruneWorktrees } from './harness/repo.js';
 import { createMeteringProxy, type ProxyLanes } from './llmproxy/proxy.js';
+import type { HeadroomConfig } from './llmproxy/headroom.js';
 import { createLanePicker } from './llmproxy/picker.js';
 import type { PoolLanes } from './llmproxy/pool.js';
 import type { Models } from './runner/models.js';
@@ -284,14 +285,16 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     const proxyUrl = `http://${loopback(o.proxy.host)}:${proxyPort}`;
     const mcpUrl = `http://${loopback(o.mcp.host)}:${mcpPort}${MCP_PATH}`;
 
+    // What /status's Lanes line and alert 3 read (D-295, D-296): the lanes, route table and shed policy the picker uses.
+    const headroom: HeadroomConfig | null = o.pool
+      ? { lanes: o.pool.lanes, models: o.pool.models, ...(o.proxy.shed ? { policy: o.proxy.shed } : {}) } : null;
     if (o.telegram) {
       cockpit = startCockpit({ sql, gate, api: o.telegram.api, ownerId: o.telegram.ownerId, ownerChatId: o.telegram.ownerChatId,
         forumChatId: o.telegram.forumChatId ?? null, forumError: o.telegram.forumError ?? null,
         renderers: { brief: renderBriefNotification },
         cursorFile: join(o.dataDir, 'cockpit', 'telegram.offset'), haltSentinel: o.haltSentinel, log, now: clock.now,
         cockpitUrl: o.web?.publicUrl ?? null,
-        // /status's Lanes line reads the configured lanes and the shed policy, like the picker (D-295)
-        lanes: o.pool ? { lanes: o.pool.lanes, ...(o.proxy.shed ? { policy: o.proxy.shed } : {}) } : null,
+        lanes: headroom,
         ...(o.telegram.pollTimeoutSec === undefined ? {} : { pollTimeoutSec: o.telegram.pollTimeoutSec }) });
       await cockpit.ready;
     } else {
@@ -347,7 +350,7 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     // The four alerts and the daily audit verification (M4, src/ops/alerts.ts); the entrypoint turns it on.
     const monitor = o.monitorMs === undefined || o.monitorMs === null ? null
       : startMonitor({ sql, log, deps: { sql, now: clock.now, notifier, timeZone: gate.timeZone, log }, everyMs: o.monitorMs,
-        pool: picker?.pool ?? null });
+        pool: headroom });
     log.info('serve started', { proxy: proxyUrl, mcp: mcpUrl, cockpit: live !== null, time_zone: gate.timeZone, env: o.env });
 
     return {

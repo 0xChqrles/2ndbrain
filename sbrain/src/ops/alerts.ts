@@ -20,7 +20,7 @@ import type { Logger } from '../core/log.js';
 import { verifyAuditChain } from '../gate/audit.js';
 import { exhaustedLadders, type HeadroomConfig } from '../llmproxy/headroom.js';
 import { exhaustedText } from '../llmproxy/picker.js';
-import { defaultModels, type Models } from '../runner/models.js';
+import { defaultModels } from '../runner/models.js';
 import { notify, type NotifierDeps } from '../orch/notifier.js';
 import { EXPECTATIONS, lastChecks, overdueJobs, recordCheck } from './checks.js';
 
@@ -42,9 +42,7 @@ export interface AlertCondition {
  * What alert 3 reads the ladders against: the configured lanes, the route table and SBRAIN_PLAN_SHED (serve: the lane
  * picker's). Absent (tests, an older caller): the lanes observed in `plan_windows` and the repo's route table.
  */
-export interface AlertPool extends HeadroomConfig {
-  models?: Models;
-}
+export type AlertPool = HeadroomConfig;
 const CHECKS_ALERTED = ['backup', 'restore_test', 'selftest', 'nightly_live', 'audit_verify'] as const;
 
 const LABEL: Record<string, string> = {
@@ -100,7 +98,7 @@ export async function evaluateAlerts(sql: Sql, now: Date, pool: AlertPool = {}):
   // account) missions waiting on both plans. It stays open while the ladder has no room (the pick defers the work, so
   // no call refreshes the windows until they reset) and resolves when one lane reopens.
   for (const x of await exhaustedLadders(sql, pool.models ?? defaultModels(), pool, now)) {
-    const rungs = x.ladder.split('>').join(' → ');
+    const rungs = x.ladder.split('+').join(', ');
     out.push({ alert: 3, key: `ladder:${x.ladder}`, what: clip90(`No lane has room for ${x.routes.join(', ')}`),
       why: clip90(`${rungs}: all full; ${exhaustedText(x.until)}`),
       recommend: 'the work waits; sbrain status shows each lane; lane_budgets caps the API lanes' });

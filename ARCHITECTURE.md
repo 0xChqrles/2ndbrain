@@ -493,10 +493,13 @@ or failed. A session that started and never succeeded (a crash, a halt, a timeou
 reviews on a third, and owner turns and Lead consults on a fourth, so the pipeline's slots only run short jobs (D-282,
 D-284). Modes, budgets and engines per mission, `awaiting_owner` and cancellation are step 9.
 
-*As built (step 4, D-305, D-306):* the engine is picked before anything is written: route `mission` at priority
+*As built (step 4, D-305, D-306, D-307):* the engine is picked before anything is written: route `mission` at priority
 `mission` (0.90), the Claude plan in use, the other plan, then a codex account with a poller reading from the last 15
 minutes and a free session slot. With no room on the whole ladder the `mission.run` job is deferred until the first
-reopening with no workspace, no session and no run (not an attempt; the mission stays `queued`). The queued → running
+reopening with no workspace, no session and no run (not an attempt; the mission stays `queued`); when a codex account
+was passed over as stale or busy, the deferral is at most 5 minutes (the poller's interval), never a plan's reset days
+away. A codex pick takes one of the account's session slots at once, so two missions picked together never share the
+last one: the loser is deferred 5 minutes before its run row, instead of failing on the driver's refusal (D-307). The queued → running
 update pins `missions.engine`, `lane` and `model`; a re-entry before the session started picks again, keeping the pin
 while it has room. A codex pin runs the codex driver (§10.3) in the account's `CODEX_HOME` at gpt-6.2-sol medium,
 metered by the poller's hooks; a Claude pin runs the Claude driver on its plan at the rung's model and effort. The
@@ -616,7 +619,9 @@ and the reverse) [R:stack-pivot]. Engine-native subagents are governed by the mi
 > short-lived stdio `codex app-server` (registered for halt, never spawned while the sentinel exists) and one
 > `account/rateLimits/read`; `sbrain/src/llmproxy/codex.ts` writes its windows to `plan_windows` (300 min → `5h`, 10080
 > min → `7d`, `usedPercent` / 100; `rejected` when ordinary usage is not allowed or a limit was reached; an
-> observation older than the account's rows writes nothing, D-304), merged with the sessions'
+> observation older than the account's rows writes nothing, D-304; a read with no 5h or 7d window writes an `overall`
+> row, `allowed` with no utilization, so a signed-in account still has a fresh reading, D-307; a poll that skipped an
+> account for the halt sentinel runs again within 2 seconds of its removal, D-307), merged with the sessions'
 > `account/rateLimits/updated` in between. Each codex turn adds one `ledger` row (lane `codex`, provider
 > `openai`, the turn's total tokens, no dollars) on its session. No account configured: no codex process at all.
 
@@ -670,8 +675,9 @@ sent to a non-Anthropic base URL.
 > that lane has room and is a plan (a paid API lane is never kept, D-294); on another lane the turn seeds a fresh session,
 > never a resume across lanes (L9). Missions pick their engine before their workspace and pin it in the queued →
 > running update (D-305; runStep's `pinned`); a codex account is eligible only with a poller reading from the last 15
-> minutes and a free session slot, for the picker and alert 3 alike (D-306). Tests, the replay and the crash harnesses
-> run without a picker (no lane, as before the pool).
+> minutes and a free session slot, for the picker and alert 3 alike (D-306); one passed over for either caps the
+> picker's queue time at 5 minutes, and alert 3 drops the freshness rule while sbrain is halted, since the poller reads
+> nothing then (D-307). Tests, the replay and the crash harnesses run without a picker (no lane, as before the pool).
 >
 > **As built (D-295, step 4):** `sbrain/src/llmproxy/headroom.ts` is the pool's read model: the picker's inputs
 > (`readPoolInputs`) judged by the picker's code (`metered` at the `event` limit, the spend caps). It gives the daily
@@ -700,7 +706,8 @@ the Writer (D-248); the deterministic prefilter keeps noise away from it.
 > **As built (D-285, D-286, step 4):** `sbrain/src/runner/models.ts` loads and validates the file (one source of
 > truth; serve reads `<systemDir>/models.yaml` first and exits 78 on a file that does not load or lacks a route the
 > code runs: `lead` and `lead_thorough` Anthropic, `qreader`, `cos`, `recap`, `writer` on a provider with a step
-> engine; `chat` and `attach` check the two Lead routes). Each route has a primary, an explicit effort (Gemini: a
+> engine, `mission` Anthropic with its codex rung on a model the codex driver runs (D-307); `chat` and `attach` check
+> the two Lead routes). Each route has a primary, an explicit effort (Gemini: a
 > thinking level) and its ladder; a ladder entry names a lane, and a lane runs only its vendor's models (D-243).
 > Every Claude call passes `--effort` (Opus steps and Lead quick medium, Lead thorough high). The Lead is two rows,
 > `lead` (Opus 5.5) and `lead_thorough` (Fable 5.2), both with the `lead` ladder; missions are one `mission` row

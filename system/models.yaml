@@ -1,6 +1,7 @@
 # Model routes (ARCHITECTURE.md §12.3). Data, not code: sbrain/src/runner/models.ts reads this file (D-285); serve
 # reads <systemDir>/models.yaml at start and refuses to start (exit 78) on a file that does not load or lacks a route
-# the code runs (D-286: lead, lead_thorough, qreader, cos, recap, writer). One `name: {…}` line per route under
+# the code runs (D-286: lead, lead_thorough, qreader, cos, recap, writer; D-307: mission, its codex rung on a model the
+# codex driver runs). One `name: {…}` line per route under
 # `routes:`; a flow map whose brackets are still open continues on the next lines.
 #
 #   primary   <provider>/<exact model id>; provider anthropic, google or openai

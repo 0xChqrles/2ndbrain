@@ -57,7 +57,7 @@ import type { LeadEngine, LeadResult } from './harness/lead.js';
 import { pruneWorktrees } from './harness/repo.js';
 import { createMeteringProxy, type ProxyLanes } from './llmproxy/proxy.js';
 import { startCodexPoller, type CodexPoller } from './llmproxy/codex-poller.js';
-import { CODEX_MAX_SESSIONS, codexSessionsOpen } from './harness/codex/driver.js';
+import { CODEX_MAX_SESSIONS, CODEX_MODELS, codexSessionsOpen, takeCodexSlot } from './harness/codex/driver.js';
 import type { CodexLaneConfig } from './core/lanes.js';
 import type { HeadroomConfig } from './llmproxy/headroom.js';
 import { createLanePicker } from './llmproxy/picker.js';
@@ -356,7 +356,8 @@ export async function startServe(o: ServeOptions): Promise<Served> {
         onRateLimits: (account, r) => poller.onRateLimits(account, r), onTurnUsage: (u) => poller.onTurnUsage(u) } : null });
     const steps = createStepPorts(o.stepEngine, { systemDir }); // the step charters from the same system dir as the agents
     // Plan windows are read on the wall clock, like the proxy's own reads (they reset on real time). A codex account
-    // with every session slot of this process taken is passed over (D-303, D-305), so a mission waits instead of failing.
+    // with every session slot of this process taken is passed over (D-303, D-305), so a mission waits instead of failing;
+    // a mission pinned to codex takes its slot at the pick (codexSlot), so two picks never share the last one (D-307).
     const maxCodex = codex?.maxSessions ?? CODEX_MAX_SESSIONS;
     const picker = o.pool ? createLanePicker({ sql, lanes: o.pool.lanes, models: o.pool.models, ...(o.proxy.shed ? { policy: o.proxy.shed } : {}),
       codexBusy: (account) => codexSessionsOpen(account) >= maxCodex }) : null;
@@ -371,6 +372,7 @@ export async function startServe(o: ServeOptions): Promise<Served> {
       ...(forumChatId === null ? [] : [`telegram:${forumChatId}`]),
     ] : [];
     const orchDeps: StartOrchOptions = { sql, gate, now: clock.now, log, github: null, mutedConversations, picker,
+      codexSlot: codex ? (account) => takeCodexSlot(account, maxCodex) : null,
       steps: { qreader: steps.qreader, cos: steps.cos, writer: steps.writer, recap: steps.recap, consulter, notifier, ownerTurn, agentRun },
       ...(o.env === 'dev' ? { simClock: clock } : {}), heartbeatMs: o.heartbeatMs ?? null, ...o.orch };
     Object.assign(tools, agentTools(orchDeps), { runConsult: (c) => consulter.runCallee(c) } satisfies AgentTools);
@@ -428,11 +430,11 @@ export const main: EntryMain = async (argv) => {
   const env = process.env;
   const cfg = loadInstanceConfig(env);
   // The route table of this instance's system dir (D-285, D-286), before anything else reads a route: a file that
-  // does not load, or lacks a route the code runs (the Lead's two, the four step routes on a provider with an engine),
-  // stops serve here.
+  // does not load, or lacks a route the code runs (the Lead's two, the four step routes on a provider with an engine,
+  // the missions' route with its codex rung on a model the driver runs: D-307), stops serve here.
   let models: ReturnType<typeof loadCheckedModels>;
   try {
-    models = loadCheckedModels(systemDirPath(cfg), { sessions: true, stepEngines: ['anthropic', 'google'] });
+    models = loadCheckedModels(systemDirPath(cfg), { sessions: true, stepEngines: ['anthropic', 'google'], missions: { codexModels: CODEX_MODELS } });
   } catch (err) {
     log.error(err instanceof Error ? err.message : String(err));
     return 78;

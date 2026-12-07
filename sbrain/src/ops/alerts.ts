@@ -96,8 +96,10 @@ export async function evaluateAlerts(sql: Sql, now: Date, pool: AlertPool = {}):
   // The picker's own decision (llmproxy/headroom.ts → pool.ts pickLane at the `event` limit), one condition per set of
   // rungs that could serve, keyed by it: `ladder:claude-plans` is the step routes, the heartbeat and (with no codex
   // account) missions waiting on both plans. It stays open while the ladder has no room (the pick defers the work, so
-  // no call refreshes the windows until they reset) and resolves when one lane reopens.
-  for (const x of await exhaustedLadders(sql, pool.models ?? defaultModels(), pool, now)) {
+  // no call refreshes the windows until they reset) and resolves when one lane reopens. While halted the codex poller
+  // reads nothing, so a codex account is judged by its last reading, not paged as stale (D-307).
+  const halted = halt !== undefined && halt.level !== 'none';
+  for (const x of await exhaustedLadders(sql, pool.models ?? defaultModels(), pool, now, { codexFresh: !halted })) {
     const rungs = x.ladder.split('+').join(', ');
     out.push({ alert: 3, key: `ladder:${x.ladder}`, what: clip90(`No lane has room for ${x.routes.join(', ')}`),
       why: clip90(`${rungs}: all full; ${exhaustedText(x.until)}`),

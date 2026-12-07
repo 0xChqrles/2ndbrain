@@ -101,6 +101,18 @@ describe('system/models.yaml', () => {
       .toEqual(['route cos runs a step: it needs a primary, not a rule']);
     // chat and attach run sessions only.
     expect(routeProblems(parseModels(file({ lead: opus, lead_thorough: opus })), { sessions: true })).toEqual([]);
+    // serve runs missions by name on route `mission` (D-305): it must be there, Anthropic with an effort, and its codex
+    // rung on a model the codex driver runs (D-307)
+    const missions = { ...full, missions: { codexModels: ['gpt-6.2-sol', 'gpt-6.2-astra'] } };
+    expect(routeProblems(models, missions)).toEqual([]);
+    expect(routeProblems(parseModels(file(rows)), missions)).toEqual(['no route mission']);
+    const mission = (ladder: string): Record<string, string> => ({ ...rows, mission: `primary: anthropic/claude-opus-5-5, effort: medium, ladder: ${ladder}` });
+    expect(routeProblems(parseModels(file(mission('[claude-plans, {lane: codex, model: openai/gpt-6.2-sol, effort: medium}]'))), missions)).toEqual([]);
+    expect(routeProblems(parseModels(file(mission('[claude-plans, {lane: codex, model: openai/gpt-7, effort: medium}]'))), missions))
+      .toEqual(['route mission: the codex driver does not run gpt-7 (gpt-6.2-sol, gpt-6.2-astra)']);
+    expect(routeProblems(parseModels(file(mission('[claude-plans, {lane: codex, model: openai/gpt-7, effort: medium, enabled: false}]'))), missions)).toEqual([]);
+    expect(routeProblems(parseModels(file({ ...rows, mission: 'primary: openai/gpt-6.2-sol, effort: medium, ladder: [codex]' })), missions))
+      .toEqual(['route mission is not an Anthropic route with an effort']);
     const dir = mkdtempSync(join(tmpdir(), 'sbrain-models-'));
     try {
       expect(() => loadCheckedModels(dir, full)).toThrow(/^models\.yaml: .*ENOENT/);

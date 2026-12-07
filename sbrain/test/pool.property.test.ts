@@ -7,7 +7,7 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import type { ClaudeLane, Lane } from '../src/core/lanes.js';
-import { CODEX_FRESH_MS, freshness, pickLane, priorityLimit, type Harness, type PickInput, type PickPriority, type PoolLanes, type PoolWindow } from '../src/llmproxy/pool.js';
+import { CODEX_FRESH_MS, CODEX_RETRY_MS, freshness, pickLane, priorityLimit, type Harness, type PickInput, type PickPriority, type PoolLanes, type PoolWindow } from '../src/llmproxy/pool.js';
 import { resolveLaneBudgets } from '../src/llmproxy/prices.js';
 import { windowApplies } from '../src/llmproxy/usage.js';
 import { defaultModels, modelRoute, type LadderStep } from '../src/runner/models.js';
@@ -99,7 +99,7 @@ describe('pickLane: the rules', () => {
     expect(laneOf(pick('mission', 'mission', [...ws, w('codex', 'main', '5h', 0.1, { resetsAt: at(H) })]))).toBe('codex/alt');
   });
 
-  it('with codexFreshMs, a codex account needs a fresh reading; a busy account is passed over (D-305)', () => {
+  it('with codexFreshMs, a codex account needs a fresh reading; a busy account is passed over (D-306)', () => {
     const spent = [A(0.99), B(0.99)];
     const fresh = { observedAt: at(-5 * 60_000) };
     const o = { codexFreshMs: CODEX_FRESH_MS };
@@ -119,6 +119,29 @@ describe('pickLane: the rules', () => {
       reasons: expect.arrayContaining(['codex/main: sessions_full', 'codex/alt: sessions_full']) });
     expect(freshness('codex', 'main', both, NOW, CODEX_FRESH_MS)).toBe('fresh');
     expect(freshness('codex', 'gone', both, NOW, CODEX_FRESH_MS)).toBe('none');
+  });
+
+  it('with codexRetryMs, a codex account passed over as busy or stale caps the queue time, not a plan\'s reset days away (D-307)', () => {
+    const far = { resetsAt: at(72 * H) }; // both plans at the reserve on a weekly window that resets in 3 days
+    const spent = [A(0.92, far), B(0.92, far)];
+    const o = { codexFreshMs: CODEX_FRESH_MS, codexRetryMs: CODEX_RETRY_MS };
+    const lanes: PoolLanes = { ...PLANS, codex: [{ account: 'main' }] };
+    const stale = w('codex', 'main', '7d', 0.3, { observedAt: at(-20 * 60_000) }); // a halt or a boot the poller has not caught up with
+    expect(pick('mission', 'mission', [...spent, stale], { ...o, lanes })).toEqual({ kind: 'queue', until: at(CODEX_RETRY_MS),
+      reasons: ['claude-a/a: 7d_92pct', 'claude-b/b: 7d_92pct', 'codex/main: no_fresh_observation'] });
+    const fresh = w('codex', 'main', '7d', 0.3, { observedAt: at(-60_000) });
+    expect(pick('mission', 'mission', [...spent, fresh], { ...o, lanes, codexBusy: ['main'] }))
+      .toMatchObject({ kind: 'queue', until: at(CODEX_RETRY_MS), reasons: expect.arrayContaining(['codex/main: sessions_full']) });
+    // never read at all, nothing else reopening: the retry, not the caller's 15-minute default
+    expect(pick('mission', 'mission', [A(0.92, { resetsAt: null }), B(0.92, { resetsAt: null })], { ...o, lanes }))
+      .toMatchObject({ kind: 'queue', until: at(CODEX_RETRY_MS) });
+    // a plan reopening sooner than the retry keeps its own time; a codex account that is fresh and full keeps its reset
+    expect(pick('mission', 'mission', [A(0.92, { resetsAt: at(60_000) }), B(0.92, far), stale], { ...o, lanes }))
+      .toMatchObject({ kind: 'queue', until: at(60_000) });
+    expect(pick('mission', 'mission', [...spent, { ...fresh, utilization: 0.95, resetsAt: at(96 * H) }], { ...o, lanes }))
+      .toMatchObject({ kind: 'queue', until: at(72 * H) });
+    // without the option (alert 3's view): the plans' reset, the real first reopening
+    expect(pick('mission', 'mission', [...spent, stale], { codexFreshMs: CODEX_FRESH_MS, lanes })).toMatchObject({ kind: 'queue', until: at(72 * H) });
   });
 
   it('never picks a Claude plan for another harness, nor a plan for a non-Anthropic model', () => {
@@ -226,7 +249,7 @@ describe('pickLane: properties', () => {
     }), RUNS);
   });
 
-  it('with codexFreshMs and codexBusy: a codex pick is fresh with a free slot, else as if the other accounts were not there (D-305)', () => {
+  it('with codexFreshMs and codexBusy: a codex pick is fresh with a free slot, else as if the other accounts were not there (D-306); codexRetryMs caps the wait (D-307)', () => {
     const ages = fc.array(fc.option(fc.integer({ min: 0, max: 40 }), { nil: null }), { minLength: 14, maxLength: 14 });
     fc.assert(fc.property(inputArb, ages, fc.subarray(['main', 'alt']), (i, age, busy) => {
       const windows = i.windows.map((x, k) => ({ ...x, observedAt: age[k] == null ? null : at(-(age[k] as number) * 60_000) }));
@@ -236,6 +259,16 @@ describe('pickLane: properties', () => {
       const plain = pickLane({ ...i, windows, lanes: { ...i.lanes, codex: i.lanes.codex.filter((c) => ok(c.account)) } });
       expect(laneOf(p)).toBe(laneOf(plain));
       if (p.kind === 'queue' && plain.kind === 'queue') expect(p.until).toEqual(plain.until);
+      // with the retry: the same lane; a queue waits at most CODEX_RETRY_MS when the codex rung passed an account over
+      const r = pickLane({ ...i, windows, codexFreshMs: CODEX_FRESH_MS, codexBusy: busy, codexRetryMs: CODEX_RETRY_MS });
+      expect(laneOf(r)).toBe(laneOf(p));
+      if (r.kind === 'queue' && plain.kind === 'queue') {
+        const codexRung = i.ladder.some((s) => s.enabled && s.lane === 'codex' && (i.harness === undefined || i.harness === 'codex'));
+        const skipped = codexRung && i.lanes.codex.some((c) => !ok(c.account));
+        const soon = NOW.getTime() + CODEX_RETRY_MS;
+        const want = skipped ? Math.min(plain.until?.getTime() ?? Infinity, soon) : plain.until?.getTime() ?? null;
+        expect(r.until?.getTime() ?? null).toBe(want);
+      }
     }), RUNS);
   });
 

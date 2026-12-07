@@ -17,7 +17,7 @@ import { codexAccounts, codexHome, codexRuntime, type CodexLaneConfig } from '..
 import type { Logger, LogFields } from '../src/core/log.js';
 import { m0Registry } from '../src/gate/actions.js';
 import { openSession } from '../src/gate/gateway.js';
-import { codexDriver, codexHomeEnv, codexSessionsOpen, type CodexEngine, type CodexTurnUsage } from '../src/harness/codex/driver.js';
+import { codexDriver, codexHomeEnv, codexSessionsOpen, takeCodexSlot, type CodexEngine, type CodexSlot, type CodexTurnUsage } from '../src/harness/codex/driver.js';
 import type { GetAccountRateLimitsResponse } from '../src/harness/codex/protocol/index.js';
 import type { RateLimitSnapshot } from '../src/harness/codex/protocol/v2/RateLimitSnapshot.js';
 import { runOneTurn, type DriverOpen } from '../src/harness/driver.js';
@@ -69,9 +69,15 @@ describe('codex windows (llmproxy/codex.ts, plan L2, C7)', () => {
     expect(codexPlanWindows(codexLimitsFromRead(read({ primary: win(1, 300, R5 * 1000) }))).windows[0]?.resetsAt).toEqual(new Date(R5 * 1000));
   });
 
-  it('a duration with no window name is reported, not written; a missing window is skipped', () => {
+  it('a duration with no window name is reported, not written; a missing window is skipped; a read with none left keeps an allowed marker (D-307)', () => {
+    const marker = { window: 'overall', status: 'allowed', utilization: null, resetsAt: null, representative: false };
     const r = codexPlanWindows(codexLimitsFromRead(read({ primary: win(10, 60, R5), secondary: win(50, null, null) })));
-    expect(r).toEqual({ windows: [], unmapped: [60, -1] });
+    expect(r).toEqual({ windows: [marker], unmapped: [60, -1] });
+    // both windows null (the fake app-server's default): a signed-in read all the same
+    expect(codexPlanWindows(codexLimitsFromRead(read({})))).toEqual({ windows: [marker], unmapped: [] });
+    // one mapped window: no marker
+    expect(codexPlanWindows(codexLimitsFromRead(read({ primary: win(10, 60, R5), secondary: win(5, 300, R5) }))).windows.map((w) => w.window))
+      .toEqual(['5h']);
   });
 
   it('rejected when ordinary usage is not allowed (every window) or a limit was reached (the full windows, else every one)', () => {
@@ -200,6 +206,46 @@ describe('codex driver metering and cap (plan C8, C9)', () => {
     // a session whose open failed releases its slot too
     await expect(codexDriver(engine(fakeBin({ models: ['other-model'] }).bin, { account: 'capped', maxSessions: 1 })).open(OPEN)).rejects.toThrow(/model\/list/);
     expect(codexSessionsOpen('capped')).toBe(0);
+  });
+
+  it('a slot taken ahead (a mission\'s pick, D-307) counts against the cap; the session opens on it, once, and close releases it', async () => {
+    const f = fakeBin({});
+    const e = engine(f.bin, { account: 'slotted', maxSessions: 1 });
+    const take = (account: string): CodexSlot => {
+      const s = takeCodexSlot(account, 1);
+      if (s === null) throw new Error(`no free slot on ${account}`);
+      return s;
+    };
+    const slot = take('slotted');
+    expect(slot.held).toBe(true);
+    expect(codexSessionsOpen('slotted')).toBe(1);
+    expect(takeCodexSlot('slotted', 1)).toBeNull(); // the last slot: a second taker loses at once
+    await expect(codexDriver(e).open(OPEN)).rejects.toThrow(/has 1 sessions open, its cap \(1\)/); // nor can an open without it
+    const s = await codexDriver({ ...e, slot }).open(OPEN);
+    expect(codexSessionsOpen('slotted')).toBe(1); // the session took the slot over: not counted twice
+    await expect(codexDriver({ ...e, slot }).open(OPEN)).rejects.toThrow(/its cap \(1\)/); // a slot opens one session
+    await s.close();
+    expect(slot.held).toBe(false);
+    expect(codexSessionsOpen('slotted')).toBe(0);
+    slot.release(); // the holder's own release after the session's: a no-op
+    expect(codexSessionsOpen('slotted')).toBe(0);
+    // a slot released before any session (a deferral after the pick) frees it; one failed open releases its slot
+    const unused = take('slotted');
+    unused.release();
+    unused.release();
+    expect(codexSessionsOpen('slotted')).toBe(0);
+    const doomed = take('slotted');
+    await expect(codexDriver(engine(fakeBin({ models: ['other-model'] }).bin, { account: 'slotted', maxSessions: 1, slot: doomed })).open(OPEN))
+      .rejects.toThrow(/model\/list/);
+    expect(doomed.held).toBe(false);
+    expect(codexSessionsOpen('slotted')).toBe(0);
+    // a slot of another account is ignored: the session takes its own
+    const elsewhere = take('elsewhere');
+    const t = await codexDriver({ ...e, slot: elsewhere }).open(OPEN);
+    expect([codexSessionsOpen('slotted'), codexSessionsOpen('elsewhere')]).toEqual([1, 1]);
+    await t.close();
+    elsewhere.release();
+    expect([codexSessionsOpen('slotted'), codexSessionsOpen('elsewhere')]).toEqual([0, 0]);
   });
 });
 
@@ -441,6 +487,31 @@ describe.skipIf(!TEST_DB_URL)('codex poller and ledger rows (live database; plan
     const none = startCodexPoller({ sql: db.sql, accounts: [], codexBin: join(scratch, 'no-such-codex'), haltSentinel: sentinel, log: QUIET });
     await none.pollNow();
     await none.stop();
+  });
+
+  it('a poll that skipped an account for the halt runs again as soon as the sentinel is gone, not at the next interval (D-307)', async () => {
+    const a = account('main');
+    const f = fakeBin({ rateLimits: read({ primary: win(12, 300, R5) }) });
+    mkdirSync(join(dir, 'halt'), { recursive: true });
+    writeFileSync(sentinel, 'halt');
+    const log = recorder();
+    const p = startCodexPoller({ sql: db.sql, accounts: [a], codexBin: f.bin, haltSentinel: sentinel, everyMs: 3_600_000, resumeCheckMs: 50, log });
+    try {
+      await new Promise((r) => setTimeout(r, 300)); // the first poll at start skipped the account; the resume check sees the sentinel
+      expect(existsSync(f.argv)).toBe(false);
+      expect(log.events.map(([m]) => m)).toContain('codex_poll_skipped_halted');
+      rmSync(sentinel); // resume
+      const deadline = Date.now() + 10_000;
+      while ((await rows()).length === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+      expect((await rows()).map((r) => r.window_name)).toEqual(['5h']);
+      expect(log.events.map(([m]) => m)).toContain('codex_poll_after_halt');
+      // once caught up, the check polls nothing more until the next skip
+      const spawned = readFileSync(f.frames, 'utf8').split('\n').filter((l) => l.includes('"initialize"')).length;
+      await new Promise((r) => setTimeout(r, 300));
+      expect(readFileSync(f.frames, 'utf8').split('\n').filter((l) => l.includes('"initialize"')).length).toBe(spawned);
+    } finally {
+      await p.stop();
+    }
   });
 
   it('halt kills a poll\'s app-server within a second; stop() kills one in flight', async () => {

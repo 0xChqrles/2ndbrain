@@ -51,7 +51,8 @@ export function createAgentRunPort(o: { sql: Sql; engine: LeadEngine; mcpUrl: st
     const c = o.codex;
     return codexDriver({ kind: 'codex', account: account.account, home: account.home, codexBin: c.bin, model: i.model.model,
       effort: i.model.effort, ...(o.log ? { log: o.log } : {}), ...(c.maxSessions !== undefined ? { maxSessions: c.maxSessions } : {}),
-      ...(c.onRateLimits ? { onRateLimits: c.onRateLimits } : {}), ...(c.onTurnUsage ? { onTurnUsage: c.onTurnUsage } : {}) });
+      ...(c.onRateLimits ? { onRateLimits: c.onRateLimits } : {}), ...(c.onTurnUsage ? { onTurnUsage: c.onTurnUsage } : {}),
+      ...(i.codex.slot ? { slot: i.codex.slot } : {}) });
   }
 
   /** The agent's own directory, or a Project Lead's worktree held for the run. */

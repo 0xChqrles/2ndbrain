@@ -5,7 +5,9 @@
 //     under its CODEX_HOME (the allowlisted env of every codex child, D-243): `initialize`, `account/rateLimits/read`
 //     (no reset-credit details), then its stdin is closed and what is left of it killed. Never the managed daemon (C1).
 //   • Halt (C5): each child is registered in core/children.ts (a halt kills its tree within a second, without the DB),
-//     and none is spawned while the halt sentinel exists. stop() kills a poll in flight.
+//     and none is spawned while the halt sentinel exists. stop() kills a poll in flight. A poll that skipped an account
+//     for the sentinel is run again as soon as the sentinel is gone (checked every CODEX_RESUME_CHECK_MS, a file test,
+//     no process), so a resume after a long halt has fresh readings in seconds, not at the next 5-minute tick (D-307).
 //   • Between polls, the codex driver's `account/rateLimits/updated` notifications (onRateLimits) are merged into the
 //     account's last read (./codex.ts mergeCodexUpdate) and written the same way; writes are serialized.
 //   • A failed read (not signed in: -32600 "codex account authentication required…", a timeout, a dead binary) is
@@ -25,6 +27,8 @@ import { codexLimitsFromRead, codexMeter, codexPlanWindows, mergeCodexUpdate, ty
 
 /** How often each account is polled (plan C7). */
 export const CODEX_POLL_MS = 5 * 60_000;
+/** How often the poller checks whether a halt that made it skip an account has ended (D-307). */
+export const CODEX_RESUME_CHECK_MS = 2_000;
 /** How long one poll's requests may take. */
 export const CODEX_POLL_REQUEST_MS = 30_000;
 
@@ -37,6 +41,8 @@ export interface CodexPollerOptions {
   log?: Logger;
   /** Default CODEX_POLL_MS; null: no timer, polls only through pollNow() (tests). */
   everyMs?: number | null;
+  /** Default CODEX_RESUME_CHECK_MS (only with a timer). */
+  resumeCheckMs?: number;
   /** The env the allowlist reads from; default process.env. */
   parentEnv?: NodeJS.ProcessEnv;
   requestMs?: number;
@@ -89,6 +95,7 @@ export function startCodexPoller(o: CodexPollerOptions): CodexPoller {
   let stopped = false;
   let inFlight: Promise<void> | null = null;
   let killCurrent: (() => void) | null = null;
+  let skippedHalted = false; // an account was skipped for the halt sentinel: poll again once it is gone
 
   const write = (account: string, limits: CodexLimits, why: 'poll' | 'update'): Promise<void> => {
     const { windows, unmapped } = codexPlanWindows(limits);
@@ -105,6 +112,7 @@ export function startCodexPoller(o: CodexPollerOptions): CodexPoller {
       if (stopped) return;
       if (existsSync(o.haltSentinel)) {
         o.log?.info('codex_poll_skipped_halted', { account: account.account });
+        skippedHalted = true;
         continue;
       }
       try {
@@ -131,10 +139,18 @@ export function startCodexPoller(o: CodexPollerOptions): CodexPoller {
 
   const everyMs = o.everyMs === undefined ? CODEX_POLL_MS : o.everyMs;
   let timer: NodeJS.Timeout | null = null;
+  let resumeTimer: NodeJS.Timeout | null = null;
   if (o.accounts.length > 0 && everyMs !== null) {
     void pollNow();
     timer = setInterval(() => { void pollNow(); }, everyMs);
     timer.unref();
+    resumeTimer = setInterval(() => {
+      if (!skippedHalted || inFlight !== null || existsSync(o.haltSentinel)) return;
+      skippedHalted = false;
+      o.log?.info('codex_poll_after_halt', {});
+      void pollNow();
+    }, o.resumeCheckMs ?? CODEX_RESUME_CHECK_MS);
+    resumeTimer.unref();
   }
 
   return {
@@ -150,6 +166,7 @@ export function startCodexPoller(o: CodexPollerOptions): CodexPoller {
     async stop() {
       stopped = true;
       if (timer !== null) clearInterval(timer);
+      if (resumeTimer !== null) clearInterval(resumeTimer);
       killCurrent?.();
       await inFlight?.catch(() => undefined);
       await writes;

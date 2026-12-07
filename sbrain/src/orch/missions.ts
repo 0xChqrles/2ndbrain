@@ -5,7 +5,9 @@
 //
 //   missionRunStage     the engine pick (with a picker, D-305: route `mission`, priority `mission` at 0.90, the Claude
 //                       plan in use, then the other, then a codex account; no room on the whole ladder defers the job
-//                       until the first reopening, before any run row, so a deferral is not an attempt), then queued →
+//                       until the first reopening, before any run row, so a deferral is not an attempt; a codex account
+//                       passed over as busy or stale retries within CODEX_RETRY_MS, and a codex pin takes its session
+//                       slot at the pick, D-307), then queued →
 //                       running with the workspace (a worktree of the brief's repository on `mission/<id>`, else a
 //                       scratch directory; never deleted by sbrain) and the pin (missions.engine, lane, model) in the
 //                       same guarded UPDATE, a line in the mission's Telegram topic, then one agent session (runStep:
@@ -45,17 +47,19 @@ import { isClaudeLane, type Lane } from '../core/lanes.js';
 import { MissionBrief, MissionReport } from '../core/protocol.js';
 import { l0Directives } from '../gate/claims.js';
 import { isHalted } from '../gate/gateway.js';
+import { CODEX_RETRY_MS } from '../llmproxy/pool.js';
 import { DeferJobError, enqueue, PermanentJobError } from './jobs.js';
 import { notifierDeps, notify } from './notifier.js';
 import { agentConversationDomain } from './ownerturn.js';
 import type { StepTarget } from '../runner/engine.js';
-import type { AgentRunEngine, AgentRunPort, MissionWorkspace } from './ports.js';
+import { MISSION_ROUTE_NAME } from '../runner/models.js';
+import type { AgentRunEngine, AgentRunPort, CodexSlotHandle, MissionWorkspace } from './ports.js';
 import { activationState, DEFAULT_BUDGETS, deferUntilRoom, noRoomText, runStep, targetOf, type OrchDeps } from './support.js';
 
 /** The agent id every mission's session runs as (system/agents/mission.md); the mission's id is its run's trigger. */
 export const MISSION_AGENT = 'mission';
-/** The models.yaml route a mission's engine is picked on (plan L6: the Claude plans, then codex). */
-export const MISSION_ROUTE = 'mission';
+/** The models.yaml route a mission's engine is picked on (plan L6: the Claude plans, then codex); serve checks it at start. */
+export const MISSION_ROUTE = MISSION_ROUTE_NAME;
 /** A mission's session wall time [ASSUMPTION: 60 min; the full profiles (code, deepcode, ultracode) are step 9]. */
 export const MISSION_TIMEOUT_MS = 60 * 60_000;
 /** The owning agent's review of the report [ASSUMPTION: 10 min]. */
@@ -96,13 +100,18 @@ interface MissionPin {
   lane: Lane;
   account: string;
   target: StepTarget;
+  /** A codex pin's session slot, taken at the pick (D-307); released when the stage ends, or by the session's close. */
+  slot?: CodexSlotHandle;
 }
 
 /**
  * The mission's pre-flight pick (plan M2, L5, L6): route `mission` at priority `mission` (0.90, so a long mission does
  * not start at 94% and get shed mid-run), the Claude plan in use, the other plan, then a codex account. A ladder with
- * no room defers the job until its first reopening; nothing is written, so it is not an attempt. `m.lane` (a pin from
- * an earlier entry whose session never started) is kept while it has room. Null without a picker.
+ * no room defers the job until its first reopening (at most CODEX_RETRY_MS when a codex account was passed over as
+ * busy or stale, D-307); nothing is written, so it is not an attempt. `m.lane` (a pin from an earlier entry whose
+ * session never started) is kept while it has room. A codex pick takes one of the account's session slots at once
+ * (`deps.codexSlot`): another mission that took the last one since the pick defers this one CODEX_RETRY_MS, before
+ * anything is written, instead of the driver refusing after its run row (D-307). Null without a picker.
  */
 async function missionPick(deps: OrchDeps, m: MissionRow): Promise<MissionPin | null> {
   if (!deps.picker) return null;
@@ -112,7 +121,17 @@ async function missionPick(deps: OrchDeps, m: MissionRow): Promise<MissionPin | 
     deps.log?.info('mission waits for a lane with room', { mission: m.id, until: p.until?.toISOString() ?? null });
     throw deferUntilRoom(noRoomText(MISSION_AGENT, MISSION_ROUTE, p), p.until);
   }
-  return { harness: p.harness === 'codex' ? 'codex' : 'claude', lane: p.lane, account: p.account, target: targetOf(p) };
+  const harness = p.harness === 'codex' ? 'codex' : 'claude';
+  if (harness === 'codex' && deps.codexSlot) {
+    const slot = deps.codexSlot(p.account);
+    if (slot === null) {
+      deps.log?.info('mission waits for a codex session slot', { mission: m.id, account: p.account });
+      throw deferUntilRoom(`${MISSION_AGENT}: codex/${p.account}: sessions_full (its last slot was taken after the pick)`,
+        new Date(Date.now() + CODEX_RETRY_MS));
+    }
+    return { harness, lane: p.lane, account: p.account, target: targetOf(p), slot };
+  }
+  return { harness, lane: p.lane, account: p.account, target: targetOf(p) };
 }
 
 /** The mission's Telegram topic key (cockpit/topics.ts creates the topic on its first line, D-281). */
@@ -235,8 +254,21 @@ export async function missionRunStage(deps: OrchDeps, missionId: string, signal?
   // The engine (D-305): picked before anything is written, so no room defers the job with nothing to undo. A session
   // that already succeeded (a crash before the finish) needs no pick: runStep reuses its output.
   const pin = state === 'none' ? await missionPick(deps, m) : null;
+  try {
+    await missionRunPinned(deps, port, m, brief.data, pin, signal);
+  } finally {
+    pin?.slot?.release(); // the session's close released it already when one opened on it; idempotent
+  }
+}
+
+/** missionRunStage after the pick: the start, the session on the pin, the finish. */
+async function missionRunPinned(deps: OrchDeps, port: AgentRunPort, m0: MissionRow, brief: MissionBrief, pin: MissionPin | null,
+  signal?: AbortSignal): Promise<void> {
+  const { sql } = deps;
+  const missionId = m0.id;
+  let m = m0;
   if (m.status === 'queued') {
-    const ws = await port.missionWorkspace(m.id, brief.data.repo);
+    const ws = await port.missionWorkspace(m.id, brief.repo);
     await sql`UPDATE missions SET status = 'running', started_at = ${deps.now()}, workdir = ${ws.dir}, workspace = ${sql.json(ws as unknown as JsonObject)},
                 engine = ${pin?.harness ?? null}, lane = ${pin?.lane ?? null}, model = ${pin?.target.model ?? null}
               WHERE id = ${m.id} AND status = 'queued'`;
@@ -250,11 +282,11 @@ export async function missionRunStage(deps: OrchDeps, missionId: string, signal?
     if (m.status !== 'running') return;
   }
   const parsedWs = Workspace.safeParse(m.workspace);
-  const ws: MissionWorkspace = parsedWs.success ? parsedWs.data : await port.missionWorkspace(m.id, brief.data.repo);
+  const ws: MissionWorkspace = parsedWs.success ? parsedWs.data : await port.missionWorkspace(m.id, brief.repo);
   const title = titleOf(m);
   const on = pin ? `\nOn ${engineName(pin)} (${pin.target.model}).` : '';
   await topicLine(deps, m, 'started', `Mission started: ${title}`,
-    `${title}\nFor ${m.owner_agent}, started by ${m.created_by_agent}.${on}\n\n${brief.data.brief.slice(0, 1200)}`);
+    `${title}\nFor ${m.owner_agent}, started by ${m.created_by_agent}.${on}\n\n${brief.brief.slice(0, 1200)}`);
   const domain = await missionDomain(sql, m);
   const directives = (await l0Directives(sql, { domain, projectId: await ownerProjectId(sql, m.owner_agent) })).map((d) => d.text);
   const mission = m;
@@ -268,8 +300,8 @@ export async function missionRunStage(deps: OrchDeps, missionId: string, signal?
       ...(pin ? { pinned: { lane: pin.lane, target: pin.target } } : {}) },
     async (auth) => {
       const r = await port.run({ agentId: MISSION_AGENT, purpose: 'mission', sessionToken: auth.sessionToken, cwd: ws.dir,
-        prompt: missionPrompt(mission, brief.data, ws), directives, timeoutMs: MISSION_TIMEOUT_MS, budgetTokens, ...(signal ? { signal } : {}),
-        ...(pin?.harness === 'codex' ? { codex: { account: pin.account } } : isClaudeLane(pin?.lane) ? { lane: pin.lane } : {}),
+        prompt: missionPrompt(mission, brief, ws), directives, timeoutMs: MISSION_TIMEOUT_MS, budgetTokens, ...(signal ? { signal } : {}),
+        ...(pin?.harness === 'codex' ? { codex: { account: pin.account, ...(pin.slot ? { slot: pin.slot } : {}) } } : isClaudeLane(pin?.lane) ? { lane: pin.lane } : {}),
         ...(pin?.target.effort ? { model: { model: pin.target.model, effort: pin.target.effort } } : {}) });
       if (r.usage) auth.onUsage?.(r.usage); // runs.tokens (L12, D-293 (7))
       return { text: r.text.slice(0, SUMMARY_MAX), engine_session_id: r.engineSessionId,

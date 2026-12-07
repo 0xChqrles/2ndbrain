@@ -171,12 +171,19 @@ export function claudeRoute(models: Models, name: string): { model: string; effo
 export const SESSION_ROUTES = ['lead', 'lead_thorough'] as const;
 /** The routes the built steps run by name (runner/steps/*: the Q-reader, the CoS case step, the recap, the Writer). */
 export const STEP_ROUTES = ['qreader', 'cos', 'recap', 'writer'] as const;
+/** The route missions are picked on by name (orch/missions.ts MISSION_ROUTE, D-305). */
+export const MISSION_ROUTE_NAME = 'mission';
 
 export interface RouteNeeds {
   /** The session routes must be Anthropic routes with an effort (they run the claude binary). */
   sessions?: boolean;
   /** The providers that have a step engine (serve: anthropic and google); each step route's primary needs one. */
   stepEngines?: readonly Provider[];
+  /**
+   * Missions run (serve): route `mission` must be an Anthropic route with an effort (its claude-plans rung runs the
+   * claude binary), and each enabled codex rung must name a model the codex driver runs (D-307).
+   */
+  missions?: { codexModels: readonly string[] };
 }
 
 /**
@@ -204,6 +211,23 @@ export function routeProblems(models: Models, need: RouteNeeds): string[] {
       if (!r) out.push(`no route ${name}`);
       else if (!r.primary) out.push(`route ${name} runs a step: it needs a primary, not a rule`);
       else if (!need.stepEngines.includes(r.primary.provider)) out.push(`route ${name}: no step engine runs ${r.primary.provider} models`);
+    }
+  }
+  if (need.missions) {
+    const name = MISSION_ROUTE_NAME;
+    const r = models.routes[name];
+    if (!r) out.push(`no route ${name}`);
+    else {
+      try {
+        claudeRoute(models, name);
+      } catch (err) {
+        out.push(err instanceof Error ? err.message : String(err));
+      }
+      for (const s of r.ladder) {
+        if (s.enabled && s.lane === 'codex' && !need.missions.codexModels.includes(s.model)) {
+          out.push(`route ${name}: the codex driver does not run ${s.model} (${need.missions.codexModels.join(', ')})`);
+        }
+      }
     }
   }
   return out;

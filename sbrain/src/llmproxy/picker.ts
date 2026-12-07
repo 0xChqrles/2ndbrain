@@ -16,12 +16,12 @@
 //             over to the Console key goes back to a plan as soon as one has room (L6, L7: the API lane is overflow only)
 // A codex account is picked only with a reading from the last CODEX_FRESH_MS (a lapsed sign-in leaves none) and while
 // it has a free session slot in this process (`codexBusy`, serve: codexSessionsOpen at SBRAIN_CODEX_MAX_SESSIONS;
-// D-305).
+// D-305 (5), D-306). One passed over for either caps a queue answer at CODEX_RETRY_MS from now (D-307).
 
 import type { Db, Sql } from '../core/db.js';
 import type { Lane } from '../core/lanes.js';
 import { modelRoute, type LaneRef, type Models } from '../runner/models.js';
-import { CODEX_FRESH_MS, pickLane, type Harness, type Pick, type PickPriority, type PoolLanes, type PoolWindow } from './pool.js';
+import { CODEX_FRESH_MS, CODEX_RETRY_MS, pickLane, type Harness, type Pick, type PickPriority, type PoolLanes, type PoolWindow } from './pool.js';
 import { API_LANES, resolveLaneBudgets, type ApiLane, type LaneBudgets, type LaneSpend } from './prices.js';
 import { pgMeterStore } from './store.js';
 import type { ShedPolicy } from './usage.js';
@@ -98,6 +98,7 @@ export function createLanePicker(o: LanePickerOptions): LanePicker {
       const busy = o.codexBusy ? o.lanes.codex.map((c) => c.account).filter((a) => o.codexBusy?.(a) === true) : [];
       const base = {
         ladder, priority: req.priority, windows, now: o.now?.() ?? new Date(), budgets, codexFreshMs: CODEX_FRESH_MS,
+        codexRetryMs: CODEX_RETRY_MS,
         ...(busy.length > 0 ? { codexBusy: busy } : {}),
         ...(o.policy ? { policy: o.policy } : {}), ...(req.harness ? { harness: req.harness } : {}),
         ...(spend ? { spend } : {}),

@@ -59,11 +59,14 @@ describe('headroom (pure)', () => {
     // A lane whose windows all reset since they were seen has its headroom back.
     expect(laneText(headroomOf(inputs([w('claude-a', 'a', '5h', 0.99, { resetsAt: at(-H) })]), {}, NOW)[0]!, 'UTC')).toBe('claude-a windows reset');
     // A codex account with no reading in the last 15 min (a lapsed sign-in: the poller writes nothing) says so; a plan
-    // never ages out (it gets no header while the pick keeps work off it) (D-305).
+    // never ages out (it gets no header while the pick keeps work off it) (D-306).
     const stale = [w('codex', 'main', '7d', 0.3, { observedAt: at(-16 * 60_000) }), w('claude-a', 'a', '5h', 0.4, { observedAt: at(-24 * H) })];
     expect(text(headroomOf(inputs(stale), { lanes: { ...PLANS, codex: [{ account: 'main' }] } }, NOW)))
       .toBe('claude-a 5h 40% (resets Tue 14:00) · claude-b no data yet · codex/main no fresh reading (last Mon 11:44)');
     expect(text(headroomOf(inputs([w('codex', 'main', '7d', 0.3, { observedAt: at(-14 * 60_000) })]), {}, NOW))).toBe('codex/main 7d 30% (resets Tue 14:00)');
+    // A read that succeeded with no 5h or 7d window: the poller's `overall` marker row (D-307), a signed-in account
+    const marker = w('codex', 'main', 'overall', null, { resetsAt: null });
+    expect(text(headroomOf(inputs([marker]), {}, NOW))).toBe('codex/main no window reported');
   });
 
   it('without the configuration: the observed lanes, and an API lane only once it spent this month', () => {
@@ -93,11 +96,18 @@ describe('headroom (pure)', () => {
     const polled = [...both, w('codex', 'main', '7d', 0.1)];
     const many = exhaustedOf(inputs(polled), models, { lanes: ALL }, NOW);
     expect(many.map((x) => [x.ladder, x.routes])).toEqual([['claude-plans', ['qreader', 'cos', 'recap', 'bulk', 'checker']]]);
-    // a codex account with no fresh reading cannot take them (D-305): missions and the review wait too, as the picker says
+    // a codex account with no fresh reading cannot take them (D-306): missions and the review wait too, as the picker says
     for (const codex of [[], [w('codex', 'main', '7d', 0.1, { observedAt: at(-H) })]]) {
       expect(exhaustedOf(inputs([...both, ...codex]), models, { lanes: ALL }, NOW).map((x) => [x.ladder, x.routes]))
         .toEqual([['claude-plans', ['qreader', 'cos', 'recap', 'bulk', 'checker']], ['claude-plans+codex', ['mission', 'review']]]);
     }
+    // while halted the poller reads nothing (D-307): a stale codex account is judged by its last reading, so no page;
+    // its reopening time is the plans' (the alert's text), never a codex retry
+    const halted = exhaustedOf(inputs([...both, w('codex', 'main', '7d', 0.1, { observedAt: at(-H) })]), models, { lanes: ALL }, NOW, { codexFresh: false });
+    expect(halted.map((x) => [x.ladder, x.routes])).toEqual([['claude-plans', ['qreader', 'cos', 'recap', 'bulk', 'checker']]]);
+    // the poller's marker row for a read with no mapped window is a fresh reading: missions and the review have codex
+    expect(exhaustedOf(inputs([...both, w('codex', 'main', 'overall', null, { resetsAt: null })]), models, { lanes: ALL }, NOW).map((x) => x.ladder))
+      .toEqual(['claude-plans']);
     // the Console key at its cap: the lead routes join, as their own condition
     const capped = exhaustedOf(inputs(polled, { budgets: resolveLaneBudgets({ 'claude-api': { month: 1 } }),
       spend: { 'claude-api': { dayMicros: 0, monthMicros: 1_000_000 }, 'gemini-api': { dayMicros: 0, monthMicros: 0 } } }), models, { lanes: ALL }, NOW);
@@ -217,6 +227,26 @@ describe.skipIf(!TEST_DB_URL)('headroom (database)', () => {
     expect(a3[0]?.why).toMatch(/^claude-plans: all full; the first one reopens \w{3} \d\d:\d\d UTC$/);
     await db.sql`DELETE FROM plan_windows WHERE lane = 'claude-b'`;
     expect((await evaluateAlerts(db.sql, now, plans)).filter((c) => c.alert === 3)).toEqual([]);
+  });
+
+  it('alert 3 while halted: a codex account the poller could not read is judged by its last reading, not paged (D-307)', async () => {
+    const now = new Date();
+    await window('claude-a', 'a', '7d', 0.97, at(30 * H, now));
+    await window('claude-b', 'b', '7d', 0.98, at(30 * H, now));
+    await db.sql`INSERT INTO plan_windows (lane, account, provider, window_name, status, utilization, resets_at, observed_at)
+      VALUES ('codex', 'main', 'openai', '7d', 'allowed', 0.3, ${at(50 * H, now)}, ${at(-20 * 60_000, now)})`; // the halt began 20 min ago
+    const lanes = { lanes: { claude: [{ lane: 'claude-a' as const, account: 'a' }, { lane: 'claude-b' as const, account: 'b' }],
+      codex: [{ account: 'main' }], gemini: null } };
+    const keys = async (): Promise<string[]> => (await evaluateAlerts(db.sql, now, lanes)).filter((c) => c.alert === 3).map((c) => c.key);
+    expect(await keys()).toEqual(['ladder:claude-plans', 'ladder:claude-plans+codex']); // not halted: the freshness rule pages
+    await db.sql`INSERT INTO system_flags (key, value, updated_by) VALUES ('halt', '{"level": "full"}', 'owner:test')
+      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by`;
+    try {
+      expect(await keys()).toEqual(['ladder:claude-plans']); // the owner's own halt: no halt:system, no codex page
+    } finally {
+      await db.sql`DELETE FROM system_flags WHERE key = 'halt'`;
+      await db.sql`DELETE FROM plan_windows`;
+    }
   });
 
   it('serve hands the configured lanes to alert 3 and /status: plan B unseen keeps the ladder open', async () => {

@@ -14,8 +14,8 @@ import { StepError, type StepTarget } from '../runner/engine.js';
 import type { LaneRef } from '../runner/models.js';
 import { DEFAULT_DECISION_WINDOWS } from './deadline.js';
 import { DeferJobError, enqueue, type TaskName } from './jobs.js';
-import type { AgentRunPort, CosStep, LeadConsulter, Notifier, OwnerTurnPort, QReader, RecapStep, RunUsage, StepAuth, ThreadMessage,
-  WriterStep } from './ports.js';
+import type { AgentRunPort, CodexSlotHandle, CosStep, LeadConsulter, Notifier, OwnerTurnPort, QReader, RecapStep, RunUsage, StepAuth,
+  ThreadMessage, WriterStep } from './ports.js';
 
 export interface OrchSteps {
   qreader: QReader;
@@ -60,6 +60,12 @@ export interface OrchDeps {
    * pick, every session runs on the default plan, as before the pool.
    */
   picker?: LanePicker | null;
+  /**
+   * Takes one of a codex account's session slots in this process now, or null when all are taken (serve:
+   * harness/codex/driver.ts takeCodexSlot at SBRAIN_CODEX_MAX_SESSIONS). A mission pinned to codex takes it at its
+   * pick, so a pick and another mission's open never race for the last slot (D-307). Absent: the driver takes it.
+   */
+  codexSlot?: ((account: string) => CodexSlotHandle | null) | null;
   log?: Logger;
 }
 

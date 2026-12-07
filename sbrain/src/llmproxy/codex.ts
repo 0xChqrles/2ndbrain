@@ -100,7 +100,12 @@ export function codexPlanWindows(l: CodexLimits): { windows: PlanWindow[]; unmap
     window: name, status: refusing.has(name) ? 'rejected' : 'allowed', utilization: Math.max(0, w.usedPercent) / 100,
     resetsAt: resetDate(w.resetsAt), representative: name === representative,
   }));
-  if (rejected && windows.length === 0) windows.push({ window: 'overall', status: 'rejected', utilization: null, resetsAt: null, representative: false });
+  // No window carries the answer: an `overall` row keeps it, so the account still has a reading. A refusal says
+  // `rejected`; a read that succeeded with no 5h or 7d window (both null, or only unmapped durations) says `allowed`
+  // with no utilization, so the picker's freshness rule (D-306) sees a signed-in account, not a lapsed one (D-307).
+  if (windows.length === 0) {
+    windows.push({ window: 'overall', status: rejected ? 'rejected' : 'allowed', utilization: null, resetsAt: null, representative: false });
+  }
   return { windows, unmapped };
 }
 

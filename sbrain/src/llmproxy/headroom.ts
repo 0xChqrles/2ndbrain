@@ -18,8 +18,10 @@
 // any observation; without it (tests, replay, a shell that cannot see a Claude plan's credential) the lanes seen in
 // `plan_windows` and the API lanes that spent this month. A window whose reset has passed is ignored, as by the picker; a
 // plan's observations are not aged out, because a plan at its reserve gets no calls (the pick defers them) and so no
-// fresh header until it resets. A codex account's are (D-305): the poller reads it every 5 min whatever its use, so a
+// fresh header until it resets. A codex account's are (D-306): the poller reads it every 5 min whatever its use, so a
 // reading older than CODEX_FRESH_MS (a lapsed sign-in) closes it for the picker and alert 3, and its line says so.
+// While sbrain is halted the poller reads nothing, so alert 3 then judges codex accounts by their last reading
+// (`codexFresh: false`, D-307).
 
 import { systemDirPath, type InstanceConfig } from '../core/config.js';
 import type { Db } from '../core/db.js';
@@ -64,7 +66,7 @@ export type LaneHeadroom =
        */
       closedFor: PoolWindow | null;
       reopensAt: Date | null;
-      /** A codex account observed, but not within CODEX_FRESH_MS: its latest reading (the picker passes it over, D-305). */
+      /** A codex account observed, but not within CODEX_FRESH_MS: its latest reading (the picker passes it over, D-306). */
       staleSince?: Date | null }
   | { kind: 'api'; lane: ApiLane; account: string; spend: LaneSpend; budget: LaneBudget; capped: string | null };
 
@@ -196,6 +198,7 @@ export function laneText(h: LaneHeadroom, tz: string): string {
   if (h.window === null) return `${name} windows reset`;
   const until = h.reopensAt ? ` until ${when(h.reopensAt, tz)}` : '';
   if (h.refused) return `${name} ${h.refused.window} ${h.refused.status ?? ''} (refused${until})`;
+  if (h.lane === 'codex' && h.window.utilization === null) return `${name} no window reported`; // a read with no 5h or 7d window (D-307)
   if (h.full) return `${name} ${h.window.window} ${pct(h.window.utilization)} (at reserve${until})`;
   const notes = [...(h.window.resetsAt ? [`resets ${when(h.window.resetsAt, tz)}`] : []),
     ...(h.closedFor ? [`${h.closedFor.window} ${refuses(h.closedFor) ? h.closedFor.status ?? '' : `${pct(h.closedFor.utilization)} at reserve`}`] : [])];
@@ -220,12 +223,21 @@ export interface ExhaustedLadder {
   until: Date | null;
 }
 
+export interface ExhaustedOptions {
+  /**
+   * Apply the picker's codex freshness rule (D-306); default true. False while sbrain is halted: the poller reads
+   * nothing then, so a stale reading says nothing about the account (D-307).
+   */
+  codexFresh?: boolean;
+}
+
 /**
  * The routes whose whole ladder has no lane with room for system work, grouped by the rungs that could have served
  * them (so the four step routes on the plans are one condition, not four). A route with no configured rung is a
  * configuration gap, not an exhaustion, and is left out. Pure.
  */
-export function exhaustedOf(inputs: PoolInputs, models: Models, config: HeadroomConfig, now: Date): ExhaustedLadder[] {
+export function exhaustedOf(inputs: PoolInputs, models: Models, config: HeadroomConfig, now: Date,
+  o: ExhaustedOptions = {}): ExhaustedLadder[] {
   const lanes = reportedLanes(config, inputs.windows);
   const configured: Readonly<Record<LaneRef, boolean>> = {
     'claude-plans': lanes.claude.some((c) => (CLAUDE_PLAN_LANES as readonly Lane[]).includes(c.lane)),
@@ -237,7 +249,8 @@ export function exhaustedOf(inputs: PoolInputs, models: Models, config: Headroom
   for (const route of Object.values(models.routes)) {
     const ladder = route.ladder.filter((s) => s.enabled && configured[s.lane]);
     if (ladder.length === 0) continue;
-    const p = pickLane({ ladder, priority: 'event', windows: inputs.windows, lanes, now, budgets: inputs.budgets, codexFreshMs: CODEX_FRESH_MS,
+    const p = pickLane({ ladder, priority: 'event', windows: inputs.windows, lanes, now, budgets: inputs.budgets,
+      ...(o.codexFresh === false ? {} : { codexFreshMs: CODEX_FRESH_MS }),
       ...(config.policy ? { policy: config.policy } : {}), ...(inputs.spend ? { spend: inputs.spend } : {}) });
     if (p.kind !== 'queue') continue;
     const key = LANE_REFS.filter((r) => ladder.some((s) => s.lane === r)).join('+');
@@ -251,6 +264,7 @@ export function exhaustedOf(inputs: PoolInputs, models: Models, config: Headroom
   return [...groups.values()];
 }
 
-export async function exhaustedLadders(sql: Db, models: Models, config: HeadroomConfig = {}, now: Date = new Date()): Promise<ExhaustedLadder[]> {
-  return exhaustedOf(await readPoolInputs(sql, { api: true }), models, config, now);
+export async function exhaustedLadders(sql: Db, models: Models, config: HeadroomConfig = {}, now: Date = new Date(),
+  o: ExhaustedOptions = {}): Promise<ExhaustedLadder[]> {
+  return exhaustedOf(await readPoolInputs(sql, { api: true }), models, config, now, o);
 }

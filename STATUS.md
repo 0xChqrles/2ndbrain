@@ -138,7 +138,7 @@ Built so far: the route table, migration 0022, the lane configuration, the proxy
 the brief's `Lanes:` line with alert 3 on an exhausted ladder, the `CodingAgentDriver` seam with the Claude driver
 extracted, the Codex app-server JSON-RPC client with its vendored protocol types and a fake app-server, the Codex
 driver, the codex poller with ledger rows for codex turns, `sbrain codex login|status` and the codex deploy pin,
-mission routing with the codex fallover (D-285 to D-306). The full owner live-check list is gathered by the step's docs
+mission routing with the codex fallover (D-285 to D-307). The full owner live-check list is gathered by the step's docs
 commit (plan B3); added by commits 7 to 12 [UNVERIFIED]:
 
 - *Lanes line and alert 3* (D-295): the brief's `Lanes:` line, `sbrain status` and `/status` on live plan headers
@@ -177,7 +177,11 @@ commit (plan B3); added by commits 7 to 12 [UNVERIFIED]:
   `sudo sbrain halt` during that mission kills the app-server and its shell children within a second. With the account's
   sign-in lapsed (its `account/rateLimits/read` failing), the Lanes line says `codex/main no fresh reading` within 15
   minutes and missions wait instead of failing (whether a lapsed ChatGPT sign-in fails the read rather than answering
-  stale values is itself unverified).
+  stale values is itself unverified). After a `sudo sbrain halt` of more than 15 minutes with both plans at their
+  reserve, alert 3 does not page `claude-plans+codex`; on `sbrain resume` the journal shows `codex_poll_after_halt`
+  within seconds and a queued mission runs on codex within 5 minutes (D-307). `sbrain codex status` on the signed-in
+  account shows its 5 h and weekly windows, not only an `overall` row (an `overall` row alone means the account answered
+  with no window sbrain maps).
 
 ### Done
 

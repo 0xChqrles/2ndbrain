@@ -139,7 +139,7 @@ the brief's `Lanes:` line with alert 3 on an exhausted ladder, the `CodingAgentD
 extracted, the Codex app-server JSON-RPC client with its vendored protocol types and a fake app-server, the Codex
 driver, the codex poller with ledger rows for codex turns, `sbrain codex login|status` and the codex deploy pin,
 mission routing with the codex fallover, migration 0023 with `mission_events`, `missions.review` and their forget
-coverage, the cross-vendor review job (D-285 to D-309). The full owner live-check list is gathered by the step's docs
+coverage, the cross-vendor review job (D-285 to D-310). The full owner live-check list is gathered by the step's docs
 commit (plan B3); added by commits 7 to 14 [UNVERIFIED]:
 
 - *Lanes line and alert 3* (D-295): the brief's `Lanes:` line, `sbrain status` and `/status` on live plan headers

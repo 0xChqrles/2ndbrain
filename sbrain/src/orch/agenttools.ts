@@ -3,9 +3,10 @@
 // tables (missions, jobs, notifications, cases), so the writer matrix (test/writers.test.ts) keeps one writer per table.
 //
 //   missionStart   a `missions` row (queued) and its `mission.run` job in one transaction, once per idempotency key;
-//                  orch/missions.ts runs it (D-281). A mission that starts another one gives it its own owner
+//                  orch/missions.ts runs it (D-281). A mission (or its reviewer) that starts another one gives it the
+//                  reviewed mission's owner
 //   notifyOwner    a notifier item of kind `agent` (the policy decides the tier; text never buys an interrupt), once per key,
-//                  posted in the calling agent's Telegram topic (a mission's: its own, `mission:<id>`)
+//                  posted in the calling agent's Telegram topic (a mission's or its reviewer's: the mission's, `mission:<id>`)
 //   caseGet        a case as an agent reads it
 //   caseUpdate     close silently (before any live proposal), guarded on the revision; the close and the gate's propose
 //                  lock the case row, so a reply is never queued for a closed case. A case a halt stopped (halted,
@@ -18,7 +19,7 @@ import { cancelCaseConsults } from '../gate/control.js';
 import type { AgentTools } from '../gate/mcp.js';
 import { askHash } from './cases.js';
 import { enqueue } from './jobs.js';
-import { MISSION_AGENT, MISSION_RUN_ATTEMPTS, missionTopic } from './missions.js';
+import { MISSION_AGENT, MISSION_RUN_ATTEMPTS, missionTopic, REVIEWER_AGENT } from './missions.js';
 import { notifierDeps, notify } from './notifier.js';
 import { getStage, threadMessages, type CaseState, type OrchDeps } from './support.js';
 import type { QReadStage } from './stages.js';
@@ -26,21 +27,30 @@ import type { QReadStage } from './stages.js';
 /** States a case may be closed from by an agent: before any proposal, or parked by a halt (nothing ran, D-198). */
 const CLOSABLE: readonly CaseState[] = ['new', 'investigating', 'awaiting_consult', 'drafting'];
 
+/**
+ * The per-mission agents: one agent row for many activations, each triggered by (`mission`, <mission id>) and owning
+ * nothing (the mission's own session, D-281, and its cross-vendor reviewer, D-309): their notes go to the mission's
+ * topic and a mission they start reports to the mission's owner (D-310 (3)).
+ */
+const PER_MISSION_AGENTS: ReadonlySet<string> = new Set([MISSION_AGENT, REVIEWER_AGENT]);
+
 export function agentTools(deps: OrchDeps): Required<Omit<AgentTools, 'runConsult'>> {
   return {
     async missionStart(i) {
-      // A mission's own mission_start: the new one reports to the same owner as its parent (a mission owns nothing).
-      const parent = i.agentId === MISSION_AGENT ? await missionOfSession(deps.sql, i.sessionId) : null;
-      const ownerAgent = i.ownerAgent === MISSION_AGENT ? parent?.owner_agent ?? 'cos' : i.ownerAgent;
+      // A mission's (or its reviewer's) own mission_start: the new one reports to the same owner as the mission it runs
+      // in (neither owns anything).
+      const parent = PER_MISSION_AGENTS.has(i.agentId) ? await missionOfSession(deps.sql, i.sessionId, i.agentId) : null;
+      const ownerAgent = PER_MISSION_AGENTS.has(i.ownerAgent) ? parent?.owner_agent ?? 'cos' : i.ownerAgent;
       return missionStart(deps.sql, { ...i, ownerAgent });
     },
     async notifyOwner(i) {
       const firstLine = i.text.split(/\r?\n/).find((l) => l.trim() !== '')?.trim() ?? i.text.trim();
       const before = await deps.sql`SELECT 1 FROM notifications WHERE kind = 'agent' AND dedup_key = ${i.dedupKey}`;
-      // In the agent's own topic (D-279); a mission's goes to the mission's topic (D-281).
-      const mission = i.agentId === MISSION_AGENT ? await missionOfSession(deps.sql, i.sessionId) : null;
+      // In the agent's own topic (D-279); a mission's, or its reviewer's, goes to the mission's topic (D-281, D-310 (3)).
+      const mission = PER_MISSION_AGENTS.has(i.agentId) ? await missionOfSession(deps.sql, i.sessionId, i.agentId) : null;
+      const who = mission ? `${i.agentId === MISSION_AGENT ? '' : `${i.agentId} of `}mission ${mission.id.slice(0, 8)}` : i.agentId;
       const r = await notify(notifierDeps(deps), { kind: 'agent', tier: i.when === 'brief' ? 'brief' : 'decide', dedupKey: i.dedupKey,
-        body: { what: `${mission ? `mission ${mission.id.slice(0, 8)}` : i.agentId}: ${firstLine}`, text: i.text },
+        body: { what: `${who}: ${firstLine}`, text: i.text },
         topic: mission ? missionTopic(mission.id) : i.agentId });
       if (!r) return { ok: false, error: 'not_written' };
       return { ok: true, notification_id: r.id, delivery: r.delivery, deduped: before.length > 0 };
@@ -83,11 +93,11 @@ async function closeSilently(sql: Sql, caseId: string, revision: number | null, 
   });
 }
 
-/** The mission a session of the `mission` agent runs (its run's trigger), or null. */
-async function missionOfSession(sql: Sql, sessionId: string): Promise<{ id: string; owner_agent: string } | null> {
+/** The mission a session of a per-mission agent (`mission`, `reviewer`) runs in (its run's trigger), or null. */
+async function missionOfSession(sql: Sql, sessionId: string, agentId: string): Promise<{ id: string; owner_agent: string } | null> {
   const [m] = await sql<{ id: string; owner_agent: string }[]>`
     SELECT m.id::text, m.owner_agent FROM runs r JOIN missions m ON m.id = r.trigger_ref
-    WHERE r.session_id = ${sessionId} AND r.agent_id = ${MISSION_AGENT} AND r.trigger_kind = 'mission' LIMIT 1`;
+    WHERE r.session_id = ${sessionId} AND r.agent_id = ${agentId} AND r.trigger_kind = 'mission' LIMIT 1`;
   return m ?? null;
 }
 

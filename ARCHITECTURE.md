@@ -605,7 +605,11 @@ and the reverse) [R:stack-pivot]. Engine-native subagents are governed by the mi
 > queued in one transaction; the topic gets one line, and the owner's report prompt carries the notes as data. Like
 > every background session it is never run twice: an attempted review is recorded `failed`, and the sweep records one
 > whose job ended. Posting it on the pull request is a step-9 outbox action [UNVERIFIED live: Codex's review on a
-> real account, §STATUS].
+> real account, §STATUS]. *Review fixes (D-310):* the Claude reviewer's answer is parsed from its whole final message
+> and kept on the review's run beside the text (only that text is cut, at 8,000 chars), so a long answer inside the
+> schema keeps its verdict and findings, also on a re-entry after a crash; like the mission's own session, the
+> reviewer's `notify_owner` lands in the mission's topic and a mission it starts reports to the reviewed mission's
+> owner.
 
 ---
 

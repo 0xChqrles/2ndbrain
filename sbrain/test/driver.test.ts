@@ -53,8 +53,9 @@ describe('Claude launch snapshots (no behaviour change, plan M1)', () => {
   });
 });
 
-/** A stand-in `claude` that logs each start (argv, cwd, stdin, env) and answers with a result line. */
-function recorder(name: string, lines: readonly string[] = []): { bin: string; starts: () => { argv: string[]; cwd: string; input: string; env: Record<string, string> }[] } {
+/** A stand-in `claude` that logs each start (argv, cwd, stdin, env) and answers with a result line (`result`, last). */
+function recorder(name: string, lines: readonly string[] = [],
+  result: Record<string, unknown> = { type: 'result', subtype: 'success', is_error: false, result: 'the answer' }): { bin: string; starts: () => { argv: string[]; cwd: string; input: string; env: Record<string, string> }[] } {
   const log = join(scratch, `${name}.jsonl`);
   const js = join(scratch, `${name}.cjs`);
   writeFileSync(js, `
@@ -66,7 +67,7 @@ function recorder(name: string, lines: readonly string[] = []): { bin: string; s
       for (const l of ${JSON.stringify(lines)}) process.stdout.write(l + '\\n');
       process.stdout.write(JSON.stringify({ type: 'assistant', message: { id: 'm1', model: 'claude-opus-5-5', content: [{ type: 'text', text: 'hi' }],
         usage: { input_tokens: 5, output_tokens: 7, cache_read_input_tokens: 11, cache_creation_input_tokens: 13 } } }) + '\\n');
-      process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'the answer' }) + '\\n');
+      process.stdout.write(${JSON.stringify(JSON.stringify(result))} + '\\n');
     });`);
   const bin = join(scratch, name);
   writeFileSync(bin, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(js)} "$@"\n`);
@@ -214,12 +215,12 @@ describe('the Claude driver (plan M1)', () => {
 
   it('an output schema is passed as --json-schema; the structured result is the turn\'s text; no review of its own (D-309)', async () => {
     const answer = { verdict: 'concerns', summary: 'One edge case.', findings: [] };
-    const r = recorder('claude-schema', [JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'prose', structured_output: answer })]);
+    const r = recorder('claude-schema', [], { type: 'result', subtype: 'success', is_error: false, result: 'prose', structured_output: answer });
     const schema = { type: 'object', properties: { verdict: { type: 'string' } } };
     const s = await claudeDriver({ ...ENGINE, claudeBin: r.bin }).open({ ...OPEN, cwd: scratch, start: { kind: 'once' }, outputSchema: schema });
     expect(s.review).toBeUndefined(); // a review on Claude is an ordinary turn with the prompt (runOneTurn)
-    // the recorder's own final result line comes last; the structured one is read when it is the result
-    expect(await s.turn('review it', { timeoutMs: 10_000 })).toMatchObject({ ok: true });
+    // the result line's structured_output, not its prose, is the turn's text (parseXreviewAnswer reads it)
+    expect(await s.turn('review it', { timeoutMs: 10_000 })).toMatchObject({ ok: true, text: JSON.stringify(answer) });
     const argv = r.starts()[0]?.argv ?? [];
     expect(argv[argv.indexOf('--json-schema') + 1]).toBe(JSON.stringify(schema));
     expect(argv.indexOf('--json-schema')).toBeLessThan(argv.indexOf('--append-system-prompt'));

@@ -509,8 +509,13 @@ function authorOf(m: MissionRow, r: MissionReport): 'claude' | 'codex' {
 
 const otherVendor = (v: 'claude' | 'codex'): 'claude' | 'codex' => (v === 'codex' ? 'claude' : 'codex');
 
-/** A review run's output (runs.output): the reviewer's final text, and what served it. */
+/**
+ * A review run's output (runs.output): the reviewer's final text (cut at SUMMARY_MAX), the Claude reviewer's answer
+ * parsed from the whole text before that cut (a valid answer can run to ~30k chars; absent in a codex review's), and
+ * what served it.
+ */
 const ReviewOutput = z.object({ text: z.string(), engine_session_id: z.string().nullable(),
+  answer: XReviewAnswer.nullable().optional(),
   engine: z.enum(['claude', 'codex', 'fixture']).optional(), model: z.string().optional(), lane: z.string().nullable(),
   account: z.string().nullable() });
 const parseReviewOutput = (o: unknown): JsonObject => ReviewOutput.parse(o) as unknown as JsonObject;
@@ -653,7 +658,9 @@ async function xreviewPinned(deps: OrchDeps, m: MissionRow, report: MissionRepor
         await events?.close();
       }
       if (r.usage) auth.onUsage?.(r.usage);
-      return { text: r.text.slice(0, SUMMARY_MAX), engine_session_id: r.engineSessionId, ...(r.engine ? { engine: r.engine } : {}),
+      // The answer is parsed from the whole text: only the prose kept as the run's text is cut (D-310 (1)).
+      return { text: r.text.slice(0, SUMMARY_MAX), engine_session_id: r.engineSessionId,
+        ...(reviewer === 'claude' ? { answer: parseXreviewAnswer(r.text) } : {}), ...(r.engine ? { engine: r.engine } : {}),
         ...(r.usage?.model ? { model: r.usage.model } : {}), lane: pin?.lane ?? null, account: pin?.account ?? null };
     }, parseReviewOutput));
   } catch (err) {
@@ -671,7 +678,7 @@ async function xreviewPinned(deps: OrchDeps, m: MissionRow, report: MissionRepor
     await recordReview(deps, m, { ...base, status: 'reviewed', reason: null, engine, verdict: null, summary: out.text, findings: [] });
     return;
   }
-  const a = parseXreviewAnswer(out.text);
+  const a = out.answer ?? parseXreviewAnswer(out.text);
   await recordReview(deps, m, a
     ? { ...base, status: 'reviewed', reason: null, engine, verdict: a.verdict, summary: a.summary, findings: a.findings }
     : { ...base, status: 'reviewed', reason: 'the answer did not follow the schema: its text is kept', engine, verdict: null,

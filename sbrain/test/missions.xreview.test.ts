@@ -5,7 +5,9 @@
 // with the answer schema on a plan) and the review goes into missions.review, the topic and the owner's report prompt,
 // with the report queued in the same transaction; no headroom (or no picker) skips it with the reason; an attempted
 // review is recorded failed and never run again; a failed session is a failed review; a mission with no commit, or one
-// the halt stopped, is reported directly; the sweep records a review whose job ended and queues the report.
+// the halt stopped, is reported directly (one that failed otherwise is reviewed); the sweep records a review whose job
+// ended and queues the report; a long schema answer is parsed whole; a halt mid-review and a crash after the review's
+// run are recorded once; the reviewer's notify_owner and mission_start belong to the reviewed mission (D-310).
 // Runs only with SBRAIN_TEST_DATABASE_URL; never a real codex account.
 
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
@@ -21,9 +23,9 @@ import { openSession, type GateDeps } from '../src/gate/gateway.js';
 import { codexSessionsOpen, takeCodexSlot } from '../src/harness/codex/driver.js';
 import { createLanePicker } from '../src/llmproxy/picker.js';
 import type { PoolLanes } from '../src/llmproxy/pool.js';
-import { missionStart } from '../src/orch/agenttools.js';
+import { agentTools, missionStart } from '../src/orch/agenttools.js';
 import { claimableTasks } from '../src/orch/control.js';
-import { drainJobs } from '../src/orch/jobs.js';
+import { DeferJobError, drainJobs } from '../src/orch/jobs.js';
 import {
   missionReportStage, missionRunStage, missionSweep, missionXreviewStage, parseXreviewAnswer, XREVIEW_SCHEMA,
 } from '../src/orch/missions.js';
@@ -316,4 +318,137 @@ describe.skipIf(!TEST_DB_URL)('cross-vendor review (live database)', () => {
     expect((await mission(id))?.status).toBe('reviewing'); // its report is pending now
     expect(await missionSweep(noPicker)).toBe(0);
   });
+
+  it('a schema answer longer than the stored text is parsed whole: verdict and every finding kept (D-310 (1))', async () => {
+    await planAt('claude-a', 'a', 0.95);
+    await planAt('claude-b', 'b', 0.97);
+    await codexAt(0.3);
+    const id = await start();
+    await missionRunStage(deps, id);
+    await planAt('claude-a', 'a', 0.2);
+    const big = { verdict: 'blocking', summary: 'S'.repeat(1500),
+      findings: Array.from({ length: 10 }, (_, k) => ({ severity: 'high', file: `src/f${k}.ts`, note: `${k}:${'n'.repeat(700)}` })) };
+    expect(JSON.stringify(big).length).toBeGreaterThan(8000);
+    claudeReply = (purpose) => (purpose === 'xreview' ? JSON.stringify(big) : `${purpose} done on claude`);
+    await missionXreviewStage(deps, id);
+    const review = MissionReview.parse((await mission(id))?.review);
+    expect(review).toMatchObject({ status: 'reviewed', reason: null, verdict: 'blocking', summary: big.summary });
+    expect(review.findings).toEqual(big.findings);
+    // the run keeps the parsed answer beside the cut text, so a re-entry after a crash reads it back whole
+    const [run] = await db.sql<{ output: { text: string; answer: unknown } }[]>`
+      SELECT output FROM runs WHERE agent_id = 'reviewer' AND trigger_ref = ${id} AND status = 'ok'`;
+    expect(run?.output.text.length).toBe(8000);
+    expect(run?.output.answer).toEqual(big);
+  }, 60_000);
+
+  it('a halt mid-review defers the job with the review unwritten; the re-run after the resume records it, never run again', async () => {
+    await codexAt(0.3);
+    const id = await start();
+    await missionRunStage(deps, id);
+    let calls = 0;
+    const halting: OrchDeps = { ...deps, steps: { ...deps.steps, agentRun: { ...deps.steps.agentRun!,
+      run: async (i) => {
+        calls++;
+        runs.push(i);
+        await db.sql`UPDATE system_flags SET value = '{"level": "hard"}' WHERE key = 'halt'`;
+        throw new Error('killed by the halt');
+      } } } };
+    await expect(missionXreviewStage(halting, id)).rejects.toBeInstanceOf(DeferJobError);
+    expect(calls).toBe(1);
+    expect((await mission(id))?.review).toBeNull();
+    expect((await jobs(id)).map((j) => j.task)).toEqual(['mission.run', 'mission.xreview']); // no report queued during the halt
+    expect(codexSessionsOpen('main')).toBe(0);
+    await db.sql`UPDATE system_flags SET value = '{"level": "none"}' WHERE key = 'halt'`;
+    await missionXreviewStage(halting, id);
+    expect(calls).toBe(1);
+    expect(MissionReview.parse((await mission(id))?.review)).toMatchObject({ status: 'failed',
+      reason: 'the review session was stopped by the halt' });
+    expect((await jobs(id)).map((j) => j.task)).toEqual(['mission.run', 'mission.xreview', 'mission.report']);
+  }, 60_000);
+
+  it('a crash after the review\'s run was ok and before the review was written: the re-run records its output, with no pick', async () => {
+    await codexAt(0.3);
+    const id = await start();
+    await missionRunStage(deps, id);
+    const before = runs.length;
+    const output = { text: '[P1] src/strategy.ts: off by one.', engine_session_id: null, engine: 'codex', lane: 'codex', account: 'main' };
+    await db.sql`INSERT INTO runs (agent_id, runtime, trigger_kind, trigger_ref, tree_id, prompt_bundle_sha, context_manifest, status, output)
+                 VALUES ('reviewer', 'agent', 'mission', ${id}, ${id}, 'x', '{}', 'ok', ${db.sql.json(output)})`;
+    // every codex slot taken: a pick would skip it, so a review recorded proves none was made
+    const noSlot: OrchDeps = { ...deps, codexSlot: () => null };
+    await missionXreviewStage(noSlot, id);
+    expect(runs).toHaveLength(before);
+    expect(MissionReview.parse((await mission(id))?.review)).toMatchObject({ status: 'reviewed', reason: null,
+      engine: { kind: 'codex', lane: 'codex', account: 'main', model: null }, summary: output.text });
+    expect(await db.sql`SELECT status FROM jobs WHERE job_key = ${`mission:${id}:report`}`).toEqual([{ status: 'queued' }]);
+  }, 60_000);
+
+  it('the pick\'s other skips: the codex account\'s last slot taken, a lane of the wrong harness', async () => {
+    await codexAt(0.3);
+    const full = await start();
+    await missionRunStage(deps, full);
+    await missionXreviewStage({ ...deps, codexSlot: () => null }, full);
+    expect(MissionReview.parse((await mission(full))?.review)).toMatchObject({ status: 'skipped', reviewer: 'codex',
+      reason: 'no headroom: codex/main: sessions_full' });
+    expect(await reviewRuns(full)).toEqual([]);
+    const wrong = await start();
+    await missionRunStage(deps, wrong);
+    const claudePick: OrchDeps = { ...deps, picker: { pool: deps.picker!.pool, pick: async () => ({ kind: 'lane', lane: 'claude-a', account: 'a',
+      harness: 'claude', model: 'claude-opus-5-5', step: 0, utilization: 0.1 }) as never } };
+    await missionXreviewStage(claudePick, wrong);
+    expect(MissionReview.parse((await mission(wrong))?.review)).toMatchObject({ status: 'skipped', reviewer: 'codex',
+      reason: 'route review picked claude-a, not a codex lane' });
+    expect(await reviewRuns(wrong)).toEqual([]);
+    expect(runs.map((r) => r.purpose)).toEqual(['mission', 'mission']);
+  }, 60_000);
+
+  it('a mission that failed (not halted) after committing is reviewed; the sweep takes a failed one whose review job ended', async () => {
+    // the sweep sees this test's only
+    await db.sql`UPDATE missions SET status = 'done' WHERE status IN ('queued', 'running', 'reviewing') OR (status = 'failed' AND review IS NULL)`;
+    await codexAt(0.3);
+    const timingOut: OrchDeps = { ...noPicker, steps: { ...noPicker.steps, agentRun: { ...noPicker.steps.agentRun!,
+      run: async (i) => { runs.push(i); throw new Error('timed out after 90 min'); } } } };
+    const id = await start();
+    await missionRunStage(timingOut, id);
+    expect((await mission(id))?.report).toMatchObject({ status: 'failed', reason: 'timed out after 90 min', workspace: { base: BASE, head: HEAD } });
+    expect((await mission(id))?.status).toBe('failed');
+    expect((await jobs(id)).map((j) => j.task)).toEqual(['mission.run', 'mission.xreview']);
+    await missionXreviewStage(deps, id);
+    expect(runs[1]).toMatchObject({ agentId: 'reviewer', purpose: 'xreview' });
+    expect(runs[1]?.prompt).toContain('it failed (timed out after 90 min).');
+    expect(MissionReview.parse((await mission(id))?.review)).toMatchObject({ status: 'reviewed', reviewer: 'codex' });
+
+    const died = await start();
+    await missionRunStage(timingOut, died);
+    expect(await missionSweep(noPicker)).toBe(0); // its review job is pending
+    await db.sql`UPDATE jobs SET status = 'failed', last_error = 'worker_died' WHERE job_key = ${`mission:${died}:xreview`}`;
+    expect(await missionSweep(noPicker)).toBe(1);
+    expect(MissionReview.parse((await mission(died))?.review)).toMatchObject({ status: 'failed', reason: 'the review job ended (interrupted)' });
+    expect(await db.sql`SELECT status FROM jobs WHERE job_key = ${`mission:${died}:report`}`).toEqual([{ status: 'queued' }]);
+    expect((await mission(died))?.status).toBe('failed');
+  }, 60_000);
+
+  it('the reviewer\'s notify_owner goes to the mission\'s topic; a mission it starts reports to the mission\'s owner (D-310 (3))', async () => {
+    await codexAt(0.3);
+    const id = await start();
+    await missionRunStage(deps, id);
+    const tools = agentTools(deps);
+    const asking: OrchDeps = { ...deps, steps: { ...deps.steps, agentRun: { ...deps.steps.agentRun!,
+      run: async (i) => {
+        runs.push(i);
+        const [s] = await db.sql<{ session_id: string }[]>`
+          SELECT session_id::text FROM runs WHERE agent_id = 'reviewer' AND trigger_ref = ${id} AND status = 'running'`;
+        const sessionId = s?.session_id ?? '';
+        expect(await tools.notifyOwner({ sessionId, agentId: 'reviewer', text: 'blocking: the migration drops a column', when: 'now',
+          dedupKey: `rv-${id}` })).toMatchObject({ ok: true });
+        expect(await tools.missionStart({ sessionId, agentId: 'reviewer', ownerAgent: 'reviewer', idemKey: `rv-child-${id}`,
+          brief: { v: 1, title: null, brief: 'Restore the column', repo: null } })).toMatchObject({ ok: true, status: 'queued' });
+        return { text: 'blocking: the migration drops a column', engineSessionId: null, usage: null, engine: 'codex' };
+      } } } };
+    await missionXreviewStage(asking, id);
+    expect(await db.sql`SELECT topic, body->>'what' AS what FROM notifications WHERE dedup_key = ${`rv-${id}`}`)
+      .toEqual([{ topic: `mission:${id}`, what: `reviewer of mission ${id.slice(0, 8)}: blocking: the migration drops a column` }]);
+    expect(await db.sql`SELECT owner_agent, created_by_agent FROM missions WHERE idem_key = ${`rv-child-${id}`}`)
+      .toEqual([{ owner_agent: 'lead:perso', created_by_agent: 'reviewer' }]);
+  }, 60_000);
 });

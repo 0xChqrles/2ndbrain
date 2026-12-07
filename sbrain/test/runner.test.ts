@@ -268,7 +268,7 @@ describe('gemini engine', () => {
     const r = await createGeminiEngine({ proxyUrl: `${base}/` }).run(spec({ route: 'writer' }), AUTH);
     expect(r.output.text).toBe('Yes, by Friday.');
     expect(r.usage).toMatchObject({ provider: 'google', model: 'gemini-3.5-flash', inputTokens: 300, outputTokens: 40, thinkingTokens: 25, attempts: 1 });
-    expect(seen[0]?.url).toBe('/google/v1beta/models/gemini-3.5-flash-lite:generateContent'); // the route's primary
+    expect(seen[0]?.url).toBe('/google/v1beta/models/gemini-4-hydrogen:generateContent'); // the route's primary (D-311)
     expect(seen[0]?.headers['x-sbrain-session']).toBe(AUTH.sessionToken);
     expect(seen[0]?.headers['x-goog-api-key']).toBeUndefined();
     expect(seen[0]?.body).toMatchObject({ systemInstruction: { parts: [{ text: 'Be brief.' }] },
@@ -300,8 +300,16 @@ describe('gemini engine', () => {
     seen.length = 0;
     answers = [{ status: 503, body: { error: { code: 503, status: 'UNAVAILABLE' } } }, answer('{"text":"ok"}')];
     expect((await e.run(spec({ route: 'writer' }), AUTH)).output.text).toBe('ok');
-    expect(seen.map((s) => s.url)).toEqual(['/google/v1beta/models/gemini-3.5-flash-lite:generateContent',
-      '/google/v1beta/models/gemini-3.5-flash:generateContent']); // the route's retry model
+    // The Writer's route has no retry model (D-311): the same model again, after the pause.
+    expect(seen.map((s) => s.url)).toEqual(['/google/v1beta/models/gemini-4-hydrogen:generateContent',
+      '/google/v1beta/models/gemini-4-hydrogen:generateContent']);
+    // A route with a retry model retries on it (no pause), a timeout included.
+    const withRetry = createGeminiEngine({ proxyUrl: base, transientRetryMs: 60_000,
+      routes: { writer: { provider: 'google', model: 'gemini-x', retry: 'gemini-y' } } });
+    seen.length = 0;
+    answers = [{ status: 503, body: { error: { code: 503, status: 'UNAVAILABLE' } } }, answer('{"text":"ok"}')];
+    expect((await withRetry.run(spec({ route: 'writer' }), AUTH)).output.text).toBe('ok');
+    expect(seen.map((s) => s.url)).toEqual(['/google/v1beta/models/gemini-x:generateContent', '/google/v1beta/models/gemini-y:generateContent']);
     const noFallback = createGeminiEngine({ proxyUrl: base, transientRetryMs: 0, routes: { writer: { provider: 'google', model: 'gemini-x' } } });
     seen.length = 0;
     answers = [{ status: 500, body: { error: { status: 'INTERNAL' } } }, answer('{"text":"ok"}')];

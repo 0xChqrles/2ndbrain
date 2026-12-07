@@ -367,8 +367,10 @@ export async function draftStage(deps: OrchDeps, caseId: string, revision: numbe
       await runStep(deps, { agent: 'writer', runtime: 'step', triggerKind: caseKind(revision), triggerRef: caseId,
         treeId: c.tree_id, caseId, domain: c.domain, budgetTokens: deps.budgets?.writer ?? DEFAULT_BUDGETS.writer,
         manifest: { case: caseId, revision, lang: cos.content_spec.lang },
-        // Gemini, then Opus on a plan (plan L6); with no room on either the card carries the CoS's plain draft.
-        pick: { route: 'writer', onExhausted: 'throw' } },
+        // Gemini, then Opus on a plan (plan L6, W1), when Gemini refused (`shed`) or failed to answer (an error, a
+        // timeout, invalid output: fallOverOnFailure); with no room on either, or both failing, the card carries the
+        // CoS's plain draft. A draft the check refused twice does not fall over (draft_rejected, steps/writer.ts).
+        pick: { route: 'writer', onExhausted: 'throw', fallOverOnFailure: true } },
       (auth) => deps.steps.writer.draft({ caseId, revision, spec: cos.content_spec, thread,
         recipient: { name: to?.name ?? null }, ...check }, auth),
       (o) => WriterOutput.parse(o) as unknown as JsonObject);

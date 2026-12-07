@@ -139,8 +139,8 @@ the brief's `Lanes:` line with alert 3 on an exhausted ladder, the `CodingAgentD
 extracted, the Codex app-server JSON-RPC client with its vendored protocol types and a fake app-server, the Codex
 driver, the codex poller with ledger rows for codex turns, `sbrain codex login|status` and the codex deploy pin,
 mission routing with the codex fallover, migration 0023 with `mission_events`, `missions.review` and their forget
-coverage, the cross-vendor review job (D-285 to D-310). The full owner live-check list is gathered by the step's docs
-commit (plan B3); added by commits 7 to 14 [UNVERIFIED]:
+coverage, the cross-vendor review job, the Writer on Gemini 4 Hydrogen with its Opus fallover (D-285 to D-311). The
+full owner live-check list is gathered by the step's docs commit (plan B3); added by commits 7 to 15 [UNVERIFIED]:
 
 - *Lanes line and alert 3* (D-295): the brief's `Lanes:` line, `sbrain status` and `/status` on live plan headers
   (plan A and B), a codex account and a paid Gemini key; alert 3 paging once when both plans are at their reserve with
@@ -200,6 +200,15 @@ commit (plan B3); added by commits 7 to 14 [UNVERIFIED]:
   "did not follow the schema"), stores a verdict and findings. With codex unsigned or stale, the review is `skipped`
   with `no headroom: … no_fresh_observation` and the report goes out at once. A review stopped by `sudo sbrain halt` is
   recorded `failed` after `sbrain resume`, and the report follows.
+- *Writer on Gemini 4 Hydrogen* (D-311), with the paid (billing-enabled) key as `gemini-api-key`: a case's draft runs on
+  `gemini-4-hydrogen` (`sbrain trace` on the writer run: `engine=gemini-api model=gemini-4-hydrogen`; the ledger row
+  priced at Hydrogen's rate), so Hydrogen accepts `thinkingLevel: low` and `responseJsonSchema` and reports
+  `modelVersion` `gemini-4-hydrogen` (else the cassette guard's model needs the reported id), within the 45 s timeout.
+  Re-record the scenarios (`sbrain replay all --llm record`) so the Writer cassettes are Hydrogen's, re-run the
+  containment corpus on them (`test/containment.test.ts`: counts and refusals in D-266's terms), then drop the guard's
+  old-route allowance in `test/models.test.ts`. The fallover: with the Gemini key revoked or the `gemini-api` day cap at
+  0, a draft is written by Opus on a plan (writer run `engine=claude-a`, the journal's `step fell over to the next
+  lane`), not the CoS plain draft.
 
 ### Done
 

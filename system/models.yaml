@@ -36,9 +36,11 @@ routes:
   # pick a session's route yet). Owner turns resume Claude transcripts: no codex.
   lead:          {primary: anthropic/claude-opus-5-5, effort: medium, ladder: [claude-plans, claude-api]}
   lead_thorough: {primary: anthropic/claude-fable-5-2, effort: high, ladder: [claude-plans, claude-api]}
-  # Outgoing drafts in the owner's voice; at the bottom of the ladder the card carries the CoS's plain draft (§15.1
-  # step 7). Free tier, -lite first (D-161) until the paid key and its model id are confirmed (plan W1).
-  writer:   {primary: google/gemini-3.5-flash-lite, retry: google/gemini-3.5-flash, thinking: low,
+  # Outgoing drafts in the owner's voice, on the paid key: Gemini 4 Hydrogen, the tier below Neon (D-247; id from the
+  # API's model list 2026-12-07, D-311). No retry model: a transient Google error is retried once on Hydrogen, then
+  # the draft falls over to Opus on a plan, as on a refusal (orch fallOverOnFailure); at the bottom of the ladder the
+  # card carries the CoS's plain draft (§15.1 step 7).
+  writer:   {primary: google/gemini-4-hydrogen, thinking: low,
              ladder: [gemini-api, {lane: claude-plans, model: anthropic/claude-opus-5-5, effort: medium}]}
   # Missions: picked before the mission starts, at the 0.90 pre-flight limit, and pinned (D-305); the rung's model
   # and effort run its session. The §10.2 profiles (code, deepcode, ultracode) add mission_<profile> rows when built.

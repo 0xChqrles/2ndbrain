@@ -702,7 +702,10 @@ sent to a non-Anthropic base URL.
 > chat`) is answered "no lane has room… nothing ran". The heartbeat tick writes no wake while no plan has room, so its
 > next tick covers the same events (D-294). A tool-less step whose lane refuses
 > before answering (StepError `shed`: the proxy's `sbrain_plan_shed` / `sbrain_spend_cap`, a 429, a usage limit) runs
-> again on the next lane in the same run, its session moved there; an agent session never does (D-281, D-282). Routes:
+> again on the next lane in the same run, its session moved there; an agent session never does (D-281, D-282). The
+> Writer also falls over when its lane fails to answer (an upstream error other than the session's own budget, a
+> timeout, invalid output twice, an engine error): the next rung of another vendor, so Gemini → Opus on a plan → the
+> CoS's plain draft (D-311, plan W1); a draft the check refused twice does not fall over. Routes:
 > the steps their own, consults and owner turns `lead` (plan → other plan → `claude-api`, L7), the heartbeat and a
 > mission's review `lead` on the plans only, attach and chat the plans only (attach exits 75 when both are at their
 > reserve). A conversation is **pinned** to the lane its engine session lives on (`threads.engine_lane`), kept while
@@ -753,7 +756,11 @@ the Writer (D-248); the deterministic prefilter keeps noise away from it.
 > runs on `lead` (quick) or `lead_thorough` (thorough) for now; `cos` is the CoS case step's route, and neither the
 > `mission` row nor an agent definition's `model_route` drives a session yet. Mission routing reads `mission`
 > (D-305): its rung's model and effort run the mission's session on Claude or Codex. The heartbeat CoS session's codex
-> rung (L7) comes with a route of its own; until then it stays on the plans (D-294).
+> rung (L7) comes with a route of its own; until then it stays on the plans (D-294). **Writer (D-311, plan W1):**
+> `gemini-4-hydrogen` (Gemini 4 Hydrogen, the tier below Neon by price; the id read from the API's model list on
+> 2026-12-07) at thinking `low` on the paid key, no retry model, then Opus 5.5 medium on a plan, then the CoS's plain
+> draft; a test ties every recorded Writer draft to the route's model (drafts recorded on 3.5 Flash-Lite before the
+> move stay until the scenarios are re-recorded) [UNVERIFIED: a live Hydrogen draft].
 
 ---
 

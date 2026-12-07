@@ -15,6 +15,7 @@ import { simSay } from '../src/conn/sim.js';
 import type { JsonObject } from '../src/core/hash.js';
 import type { CosCaseOutput, QReadOutput } from '../src/core/protocol.js';
 import { gateRegistry } from '../src/gate/actions.js';
+import { createLanePicker } from '../src/llmproxy/picker.js';
 import { approve, getCard, openSession, propose, runOutbox, type GateDeps } from '../src/gate/gateway.js';
 import { clearHalt, setHalt } from '../src/gate/halt.js';
 import { syncCases } from '../src/orch/cases.js';
@@ -27,6 +28,8 @@ import { addresseeOf, normalizeStage } from '../src/orch/stages.js';
 import { outboxTick, pipelineHandlers, startOrch, sweepTick } from '../src/orch/start.js';
 import { threadMessages, transitionCase, type OrchDeps } from '../src/orch/support.js';
 import { loadWorld, seedWorld } from '../src/orch/world.js';
+import { defaultModels } from '../src/runner/models.js';
+import { StepError } from '../src/runner/engine.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 import { FakeSlackSend } from './support/slack-api-mock.js';
 import { FakeTelegramSend } from './support/telegram-send-mock.js';
@@ -77,6 +80,9 @@ class Fakes {
   delivered: NotificationToDeliver[] = [];
   script: QReadScript = () => fyi();
   writerFails = 0;
+  /** The lane the Writer fails on, as Gemini down does (a 503 after its retry: `upstream`), and the lanes it ran on. */
+  writerFailsOn: string | null = null;
+  writerLanes: (string | undefined)[] = [];
   /** Runs once, inside the next Writer call: after the CoS has decided on the thread, before propose. */
   duringDraft: (() => Promise<void>) | null = null;
   // A coherent fake CoS: its plain draft says the ask's own deadline (the gate's containment check reads it, D-38).
@@ -95,8 +101,10 @@ class Fakes {
         this.cosCalls.push(i);
         return this.cos(i);
       } },
-      writer: { draft: async (i) => {
+      writer: { draft: async (i, auth) => {
         this.writerCalls.push(i);
+        this.writerLanes.push(auth.lane);
+        if (auth.lane !== undefined && auth.lane === this.writerFailsOn) throw new StepError('upstream', 'gemini: HTTP 503 UNAVAILABLE', 503);
         const hook = this.duringDraft;
         this.duringDraft = null;
         if (hook) await hook();
@@ -670,6 +678,25 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     const [a] = await db.sql<{ params: JsonObject }[]>`SELECT params FROM actions WHERE proposal_id = ${p!.id} AND seq = 0`;
     expect(a?.params['text']).toBe('Yes, we can support the new scheduling strategy by Wednesday.');
     expect(fakes.writerCalls).toHaveLength(2);
+  });
+
+  it('with the engine pool, the Writer whose Gemini lane fails drafts on Opus on a plan; the card has its draft (plan W1)', async () => {
+    const text = 'Could you confirm the rollout date by Thursday?';
+    fakes.script = (e) => (e.text === text ? request(text, 'by Thursday', 'admin') : fyi());
+    fakes.writerFailsOn = 'gemini-api';
+    deps = { ...deps, picker: createLanePicker({ sql: db.sql, models: defaultModels(),
+      lanes: { claude: [{ lane: 'claude-a', account: 'a' }], codex: [], gemini: { account: 'default' } } }) };
+    const said = await say('alex', 'runtime', text);
+    await drain();
+    const c = await caseOf(said.threadKey);
+    const p = await liveProposal(c!.id);
+    expect(p?.why).not.toMatch(/Writer failed/);
+    const [a] = await db.sql<{ params: JsonObject }[]>`SELECT params FROM actions WHERE proposal_id = ${p!.id} AND seq = 0`;
+    expect(a?.params['text']).toMatch(/^Hi Alex/);
+    expect(fakes.writerLanes).toEqual(['gemini-api', 'claude-a']);
+    const runs = await db.sql<{ status: string; engine: string | null; model: string | null }[]>`
+      SELECT status, engine, model FROM runs WHERE agent_id = 'writer' AND trigger_ref = ${c!.id}`;
+    expect(runs).toEqual([{ status: 'ok', engine: 'claude-a', model: 'claude-opus-5-5' }]);
   });
 
   it('cos `no_action` closes the case silently; an expired card expires the case', async () => {

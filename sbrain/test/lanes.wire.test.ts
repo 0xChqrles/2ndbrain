@@ -2,9 +2,10 @@
 // database with `plan_windows` rows written as the proxy would: runStep opens the session on the picked lane and
 // records the run's lane, model and tokens; a ladder with no room defers the job with no session and no run (or throws
 // `exhausted` for the callers that say so); a tool-less step the lane refused falls over to the next lane inside its
-// activation, an agent session never does; an owner turn keeps its thread's lane while it has room, never resumes an
-// engine session across lanes, and tells the owner when no lane has room; a paid API lane is never sticky; consult
-// callees run on the pick; a replay cassette miss never falls over. Runs only with SBRAIN_TEST_DATABASE_URL.
+// activation, an agent session never does; the Writer also falls over to Opus when Gemini failed to answer (plan W1);
+// an owner turn keeps its thread's lane while it has room, never resumes an engine session across lanes, and tells the
+// owner when no lane has room; a paid API lane is never sticky; consult callees run on the pick; a replay cassette miss
+// never falls over. Runs only with SBRAIN_TEST_DATABASE_URL.
 
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -154,7 +155,7 @@ describe.skipIf(!TEST_DB_URL)('the lane pick in the activations (live database)'
     const w = step({ agent: 'writer', pick: { route: 'writer', onExhausted: 'throw' } });
     const seen: StepAuth[] = [];
     await runStep({ sql: db.sql, gate, picker: picker(ALL) }, w, async (a) => { seen.push(a); return {}; }, (o) => o as JsonObject);
-    expect(seen[0]).toMatchObject({ lane: 'gemini-api', target: { provider: 'google', model: 'gemini-3.5-flash-lite' } });
+    expect(seen[0]).toMatchObject({ lane: 'gemini-api', target: { provider: 'google', model: 'gemini-4-hydrogen' } });
     await db.sql`INSERT INTO owner_settings (key, value) VALUES ('lane_budgets', ${db.sql.json({ 'gemini-api': { day: 0 } })})
                  ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
     const w2 = step({ agent: 'writer', pick: { route: 'writer', onExhausted: 'throw' } });
@@ -172,8 +173,54 @@ describe.skipIf(!TEST_DB_URL)('the lane pick in the activations (live database)'
       if (a.lane === 'gemini-api') throw new StepError('shed', 'gemini: lane refused (HTTP 429, RESOURCE_EXHAUSTED)', 429);
       return { v: 1, text: 'drafted' };
     }, (o) => o as JsonObject);
-    expect(seen.map((a) => [a.lane, a.target?.model])).toEqual([['gemini-api', 'gemini-3.5-flash-lite'], ['claude-a', 'claude-opus-5-5']]);
+    expect(seen.map((a) => [a.lane, a.target?.model])).toEqual([['gemini-api', 'gemini-4-hydrogen'], ['claude-a', 'claude-opus-5-5']]);
     expect(await runOf(w)).toEqual([expect.objectContaining({ status: 'ok', engine: 'claude-a', lane: 'claude-a' })]);
+  });
+
+  it('a Writer whose Gemini lane failed to answer runs again on Opus in the same run; Opus failing too, the failure stands (W1)', async () => {
+    await window('claude-a', 'a', 0.1);
+    await window('claude-b', 'b', 0.05);
+    const writer = (): StepRunSpec => step({ agent: 'writer', pick: { route: 'writer', onExhausted: 'throw', fallOverOnFailure: true } });
+    // Google down (a 503 after the engine's own retry), a timeout, invalid output twice, an engine error: each falls over.
+    for (const failure of [new StepError('upstream', 'gemini: HTTP 503 UNAVAILABLE', 503), new StepError('timeout', 'gemini: timed out'),
+      new StepError('invalid_output', 'writer: output invalid after retry'), new StepError('engine', 'invalid model id')]) {
+      const w = writer();
+      const seen: StepAuth[] = [];
+      const out = await runStep({ sql: db.sql, gate, picker: picker(ALL) }, w, async (a) => {
+        seen.push(a);
+        if (a.lane === 'gemini-api') throw failure;
+        a.onUsage?.(usage);
+        return { v: 1, text: 'drafted' };
+      }, (o) => o as JsonObject);
+      expect(out, failure.code).toEqual({ v: 1, text: 'drafted' });
+      expect(seen.map((a) => [a.lane, a.target?.model]), failure.code).toEqual([['gemini-api', 'gemini-4-hydrogen'], ['claude-a', 'claude-opus-5-5']]);
+      expect(await runOf(w), failure.code).toEqual([expect.objectContaining({ status: 'ok', engine: 'claude-a', lane: 'claude-a', model: 'claude-opus-5-5' })]);
+    }
+    // Opus fails too: plan B is the same vendor, so it is not tried; the Opus failure is thrown (not `exhausted`), the
+    // run is failed on claude-a, and orch's card carries the CoS's plain draft.
+    const both = writer();
+    const lanes: (Lane | undefined)[] = [];
+    await expect(runStep({ sql: db.sql, gate, picker: picker(ALL) }, both, async (a) => {
+      lanes.push(a.lane);
+      throw a.lane === 'gemini-api' ? new StepError('upstream', 'gemini: HTTP 500 INTERNAL', 500) : new StepError('engine', 'claude: exit 1, no JSON result');
+    }, (o) => o as JsonObject)).rejects.toMatchObject({ code: 'engine', message: 'claude: exit 1, no JSON result' });
+    expect(lanes).toEqual(['gemini-api', 'claude-a']);
+    expect(await runOf(both)).toEqual([expect.objectContaining({ status: 'failed', engine: 'claude-a' })]);
+    // Not a lane failure: the draft check's refusal, the session's own budget (402), a halt. One call, no fallover.
+    for (const stop of [new StepError('draft_rejected', 'writer: draft check failed twice'),
+      new StepError('upstream', 'gemini: HTTP 402 sbrain_budget_exceeded', 402), new StepError('halted', 'gemini: halted', 403)]) {
+      const w = writer();
+      let calls = 0;
+      await expect(runStep({ sql: db.sql, gate, picker: picker(ALL) }, w, async () => { calls++; throw stop; }, (o) => o as JsonObject))
+        .rejects.toMatchObject({ code: stop.code });
+      expect(calls, `${stop.code} ${stop.status}`).toBe(1);
+    }
+    // A step whose pick does not ask for it (every route but the Writer) does not fall over on a failure.
+    const q = step();
+    let qcalls = 0;
+    await expect(runStep({ sql: db.sql, gate, picker: picker(ALL) }, q, async () => { qcalls++; throw new StepError('upstream', 'x', 500); },
+      (o) => o as JsonObject)).rejects.toMatchObject({ code: 'upstream' });
+    expect(qcalls).toBe(1);
   });
 
   it('a replay cassette miss under a picker stays `cassette_miss` and never falls over (D-74)', async () => {

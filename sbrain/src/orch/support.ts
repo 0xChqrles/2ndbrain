@@ -5,7 +5,7 @@ import type { Db, Sql } from '../core/db.js';
 import type { Now } from '../core/clock.js';
 import { crashPoint, type CrashPoint } from '../core/crash.js';
 import type { JsonObject, JsonValue } from '../core/hash.js';
-import type { Lane } from '../core/lanes.js';
+import { CLAUDE_LANES, type Lane } from '../core/lanes.js';
 import type { Logger } from '../core/log.js';
 import { closeSession, isHalted, openSession, setSessionLane, type GateDeps } from '../gate/gateway.js';
 import type { LanePicker, LanePickRequest } from '../llmproxy/picker.js';
@@ -221,6 +221,30 @@ export interface StepPick {
    * turn tells the owner, the Writer's card carries the CoS's plain draft).
    */
   onExhausted?: 'defer' | 'throw';
+  /**
+   * A tool-less step whose lane failed to answer (`laneFailed`: the provider erred, timed out, or answered invalid
+   * output twice) also runs again in this activation, on the next rung of another vendor (the lanes of the failed one's
+   * vendor are excluded); with none left the failure itself is thrown. Default false: a step only falls over when its
+   * lane refused (`shed`). Set by the Writer: Gemini → Opus on a plan → the CoS's plain draft (plan W1, L6).
+   */
+  fallOverOnFailure?: boolean;
+}
+
+/**
+ * Whether a step's error is its lane failing to answer, which another vendor's model may not (plan W1): an upstream
+ * error, a timeout, output still invalid after the engine's retry, or an engine error. Not a refusal (`shed`, its own
+ * fallover), a stop (halt, kill, cassette miss), the draft check (`draft_rejected`: the content, not the lane), nor
+ * the session's own budget (HTTP 402 `sbrain_budget_exceeded`: the same session on another lane is refused alike).
+ */
+export function laneFailed(err: unknown): err is StepError {
+  if (!(err instanceof StepError)) return false;
+  if (err.code === 'upstream') return err.status !== 402;
+  return err.code === 'timeout' || err.code === 'invalid_output' || err.code === 'engine';
+}
+
+/** The lanes that run the same vendor's models as `lane` (a failure falls over to another vendor, plan W1). */
+function vendorLanes(lane: Lane): readonly Lane[] {
+  return (CLAUDE_LANES as readonly Lane[]).includes(lane) ? CLAUDE_LANES : [lane];
 }
 
 /** How long a job waits when no lane says when it reopens [ASSUMPTION: 15 min]; at least 30 s otherwise. */
@@ -325,12 +349,16 @@ export async function runStep<T extends JsonValue>(deps: StepDeps,
       } catch (err) {
         // A tool-less step the lane refused before it answered runs again on the next lane of its ladder, in this
         // activation (plan L10): it has no effect to repeat, and runStep keeps one `ok` output. An agent session
-        // never does: it moves lanes at its next activation (D-281, D-282).
-        if (!(picker && request && lane !== undefined && spec.runtime === 'step' && err instanceof StepError && err.code === 'shed')) throw err;
-        tried.push(lane);
+        // never does: it moves lanes at its next activation (D-281, D-282). A step whose pick says so also falls
+        // over when its lane failed to answer, to another vendor's rung; with none left, the failure stands (plan W1).
+        if (!(picker && request && lane !== undefined && spec.runtime === 'step')) throw err;
+        const shed = err instanceof StepError && err.code === 'shed';
+        if (!shed && !(spec.pick?.fallOverOnFailure === true && laneFailed(err))) throw err;
+        tried.push(...(shed ? [lane] : vendorLanes(lane)));
         const next = await picker.pick({ ...request, exclude: tried, prefer: null });
-        if (next.kind === 'queue') throw noRoom(spec, next);
-        deps.log?.info('step fell over to the next lane', { agent: spec.agent, from: lane, to: next.lane });
+        if (next.kind === 'queue') throw shed ? noRoom(spec, next) : err;
+        deps.log?.info('step fell over to the next lane', { agent: spec.agent, from: lane, to: next.lane,
+          reason: err instanceof StepError ? err.code : null });
         lane = next.lane;
         target = targetOf(next);
         await setSessionLane(sql, session.id, next.lane);

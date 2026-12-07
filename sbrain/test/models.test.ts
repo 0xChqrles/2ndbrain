@@ -1,15 +1,18 @@
 // The route table (ARCHITECTURE.md §12.3, D-285): system/models.yaml loads and says what the spec says, the agent
 // definitions name routes it has, a bad file is refused with a reason, the eval's measurement override, and the
 // cassette-model guard (plan W2): every recorded eval cassette was answered by the Q-reader route's primary model, so
-// moving the route without re-recording fails here instead of keeping CI green on another model's answers.
+// moving the route without re-recording fails here instead of keeping CI green on another model's answers; the same
+// guard for the Writer's recorded drafts (plan W1, D-311).
 
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { parseFlowYamlSections } from '../src/core/modes.js';
 import { readAgentDefinitions } from '../src/core/agents.js';
 import { cassetteDirOf } from '../src/cli/eval/suite.js';
+import { FIXTURES_DIR } from '../src/cli/replay/scenario.js';
 import { SUITES } from '../src/cli/eval/dataset.js';
 import { DEFAULT_SYSTEM_DIR } from '../src/runner/charters.js';
 import { claudeRoute, defaultModels, LANE_VENDOR, loadCheckedModels, loadModels, parseModels, routeProblems } from '../src/runner/models.js';
@@ -30,7 +33,7 @@ describe('system/models.yaml', () => {
       expect(claudeRoute(models, r), r).toEqual({ model: 'claude-opus-5-5', effort: 'medium' });
     }
     expect(claudeRoute(models, 'lead_thorough')).toEqual({ model: 'claude-fable-5-2', effort: 'high' });
-    expect(defaultRoutes()['writer']).toEqual({ provider: 'google', model: 'gemini-3.5-flash-lite', thinking: 'low', retry: 'gemini-3.5-flash' });
+    expect(defaultRoutes()['writer']).toEqual({ provider: 'google', model: 'gemini-4-hydrogen', thinking: 'low' }); // D-311
     expect(models.routes['review']).toMatchObject({ primary: null, rule: 'other_vendor' });
   });
 
@@ -174,4 +177,50 @@ describe('cassette-model guard (plan W2)', () => {
       expect(off, `re-record with: sbrain eval ${suite} --llm record`).toEqual([]);
     });
   }
+});
+
+describe('Writer cassette-model guard (plan W1)', () => {
+  // As for the Q-reader: the cassette key has no model (D-161), so only this ties the recorded Writer drafts (replay
+  // scenarios, synthetic steps, the containment corpus, any eval) to the `writer` route's model. A recording carries
+  // the model Google reported (`modelVersion`), which is what is compared.
+  const route = defaultRoutes()['writer'];
+  const allowed = [route?.model, route?.retry].filter((m): m is string => m !== undefined);
+  // The route moved to Gemini 4 Hydrogen on 2026-12-07 (D-311) with no live re-recording: drafts recorded before that,
+  // on the old route's models (3.5 Flash-Lite, and 3.5 Flash, which reported itself as gemini-3.6-flash, D-147), stay
+  // until the scenarios are re-recorded (STATUS, owner live checks). Anything recorded since must be on the route.
+  const MOVED = Date.parse('2026-12-07T00:00:00Z');
+  const OLD_ROUTE = ['gemini-3.5-flash-lite', 'gemini-3.6-flash'];
+  const ROOTS = [join(FIXTURES_DIR, 'scenarios/cassettes'), join(FIXTURES_DIR, 'synthetic/cassettes'), join(FIXTURES_DIR, 'containment/recorded'),
+    fileURLToPath(new URL('../../evals/cassettes/', import.meta.url))];
+  const files = (dir: string): string[] => readdirSync(dir).flatMap((f) => {
+    const p = join(dir, f);
+    return statSync(p).isDirectory() ? files(p) : f.endsWith('.json') ? [p] : [];
+  });
+  interface Recorded { route?: string; note?: string; recorded_at?: string; usage?: { model?: string } }
+  const recordings = ROOTS.flatMap(files).map((p) => [relative(FIXTURES_DIR, p), JSON.parse(readFileSync(p, 'utf8')) as Recorded] as const)
+    // A cassette with a `note` is a hand-written stand-in (D-263): no model answered it.
+    .filter(([, c]) => c.route === 'writer' && c.note === undefined);
+
+  const onRoute = (c: Recorded): boolean => {
+    const model = c.usage?.model;
+    if (model === undefined) return false;
+    return allowed.includes(model) || (OLD_ROUTE.includes(model) && Date.parse(c.recorded_at ?? '') < MOVED);
+  };
+
+  it(`every recorded Writer draft was answered by the writer route's model (${allowed.join(', ')}), or predates its move`, () => {
+    expect(recordings.length).toBeGreaterThan(0);
+    const off = recordings.filter(([, c]) => !onRoute(c)).map(([f, c]) => [f, c.usage?.model, c.recorded_at]);
+    expect(off, 're-record with: sbrain replay <scenario> --llm record').toEqual([]);
+  });
+
+  it('the guard rejects a recording on another model, or one on the old route made after the move', () => {
+    const now = new Date().toISOString();
+    const judge = onRoute;
+    expect(judge({ usage: { model: route?.model ?? '' }, recorded_at: now })).toBe(true);
+    expect(judge({ usage: { model: 'gemini-4-neon' }, recorded_at: now })).toBe(false);
+    expect(judge({ usage: { model: 'gemini-3.5-flash-lite' }, recorded_at: now })).toBe(false);
+    expect(judge({ usage: { model: 'gemini-3.5-flash-lite' }, recorded_at: '2026-12-04T15:28:15.793Z' })).toBe(true);
+    expect(judge({ usage: { model: 'gemini-3.5-flash-lite' } })).toBe(false);
+    expect(judge({ recorded_at: '2026-12-04T15:28:15.793Z' })).toBe(false);
+  });
 });

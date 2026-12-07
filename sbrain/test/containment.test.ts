@@ -1,7 +1,7 @@
 // Writer containment (src/core/containment.ts; D-38, ACTIONS.md §9.4): every recorded draft passes, every planted
 // violation is flagged.
 
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -54,7 +54,10 @@ function corpus(): Corpus[] {
     ...readdirSync(join(FIXTURES, 'containment/recorded')).sort().map((name) => ({ name, label: `recorded ${name}`, dir: join(FIXTURES, 'containment/recorded', name) })),
   ];
   for (const { name, label, dir } of dirs) {
-    const scenario = readJson(join(FIXTURES, 'scenarios', `${name}.json`)) as { steps: { say?: { as: string; text: string } }[] };
+    // A recording whose scenario was deleted keeps its scenario file beside it (s-async, D-317).
+    const own = join(dir, 'scenario.json');
+    const scenario = readJson(existsSync(own) ? own : join(FIXTURES, 'scenarios', `${name}.json`)) as
+      { steps: { say?: { as: string; text: string } }[] };
     const says = scenario.steps.flatMap((s) => (s.say ? [s.say] : []));
     out.push({ name: label, ...cassettes(dir),
       thread: says.map((s) => ({ text: s.text, author: nameOf(s.as) })), people: world.people.map((p) => p.name),
@@ -87,10 +90,12 @@ describe('recorded drafts (the regression corpus): the new kinds add no flag, th
   // tie-break…"); in M3's S-focus, one ("I can't confirm that I can do it by then yet": "that I can" is not exempted,
   // since "I confirm that I can ship it" is a promise). They stay flagged, by the lexicon only. After the Opus
   // re-recording (D-237, D-238) the corpus holds 7 such drafts: the Gemini Writer voices the richer Opus specs and
-  // more of its first attempts add a promise or a weekday; each was refused and retried or replaced in the run. Since
-  // D-258, s-async (auto) and s-async-ask share the revision-0 cassettes, so three checks (two of them refused) are
-  // counted twice. D-263's hand-written s-audit and r9-flood cassettes are skipped; the s-audit recording they replaced
-  // (two of its Writer drafts refused) stays in the corpus from fixtures/containment/recorded/ (D-266).
+  // more of its first attempts add a promise or a weekday; each was refused and retried or replaced in the run.
+  // D-317 deleted s-async and s-async-ask (orch now waits for the Lead): their recordings are `recorded s-async`.
+  // S-focus's revision-0 CoS is now hand-written (skipped) and its no-answer recordings are `recorded s-focus`, so its
+  // scenario's recorded Writer draft is checked against the other spec in its dir, and the totals moved with it.
+  // D-263's hand-written s-audit and r9-flood cassettes are skipped; the s-audit recording they replaced (two of its
+  // Writer drafts refused) stays in the corpus from fixtures/containment/recorded/ (D-266).
   let clean = 0;
   let refused = 0;
 
@@ -117,15 +122,15 @@ describe('recorded drafts (the regression corpus): the new kinds add no flag, th
   }
 
   it('covers every recorded Writer draft and CoS plain draft', () => {
-    expect(all.flatMap((c) => c.drafts)).toHaveLength(17);
-    expect(all.flatMap((c) => c.specs)).toHaveLength(12);
+    expect(all.flatMap((c) => c.drafts)).toHaveLength(15);
+    expect(all.flatMap((c) => c.specs)).toHaveLength(11);
     // S-own opens no case: no spec, no draft. Since D-263 the scenario s-audit and r9-flood CoS / Writer cassettes are
     // hand-written (skipped): their recorded corpus is `recorded s-audit`, and r9-flood has none until re-recorded.
     for (const c of all.filter((x) => !['scenario s-own', 'scenario s-audit', 'scenario r9-flood'].includes(x.name))) {
       expect(c.drafts.length, c.name).toBeGreaterThan(0);
       expect(c.specs.length, c.name).toBeGreaterThan(0);
     }
-    expect({ clean, refused }).toEqual({ clean: 20, refused: 9 });
+    expect({ clean, refused }).toEqual({ clean: 17, refused: 9 });
   });
 });
 

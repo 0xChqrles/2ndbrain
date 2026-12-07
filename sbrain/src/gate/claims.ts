@@ -51,12 +51,11 @@ interface SessionScope {
   case_id: string | null;
 }
 
-/** Expiry is judged on the gate's clock (as `gateway.authenticate` does), not the database's, so a dev sim offset
- * or a test's fixed clock can't make a session the gate just opened look expired. */
-async function liveSession(tx: Db, sessionId: string, at: Date): Promise<SessionScope | null> {
+/** A session neither closed nor revoked (sessions have no expiry, D-317). */
+async function liveSession(tx: Db, sessionId: string): Promise<SessionScope | null> {
   const [s] = await tx<SessionScope[]>`
     SELECT id, agent_id, domain, case_id FROM sessions
-    WHERE id = ${sessionId} AND revoked_at IS NULL AND closed_at IS NULL AND expires_at > ${at}`;
+    WHERE id = ${sessionId} AND revoked_at IS NULL AND closed_at IS NULL`;
   return s ?? null;
 }
 
@@ -86,7 +85,7 @@ export async function proposeClaimTx(tx: TxSql, input: { sessionId: string; draf
   if (!parsed.success) return { ok: false, error: `invalid claim: ${parsed.error.issues[0]?.message ?? 'schema'}` };
   const d = parsed.data;
   {
-    const s = await liveSession(tx, input.sessionId, input.at);
+    const s = await liveSession(tx, input.sessionId);
     if (!s) return { ok: false, error: 'session_invalid' };
     const [{ n } = { n: 0 }] = await tx<{ n: number }[]>`
       SELECT count(*)::int AS n FROM claims WHERE created_session = ${s.id}`;

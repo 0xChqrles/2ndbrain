@@ -238,7 +238,12 @@ const options = {
 - **Workspaces:** Leads work on writable worktrees of the real repos. Lead Pro and Lead Perso work in
   `knowledge/pro/` and `knowledge/perso/` plus whatever they need on the machine.
 - **Run token:** the bearer on the MCP endpoint identifies the run, for the trace and the ledger. It is not a
-  capability: every agent may call every tool.
+  capability: every agent may call every tool. A session has no expiry: it ends when its run ends (`closed_at`, boot
+  recovery) or when the owner revokes it (`revoked_at`); `sessions.expires_at` is written NULL (D-317).
+- **No time limit on agent work (D-317):** a session runs until it is done. Only a session that shows no progress (no
+  output line, no engine event) for 30 minutes (`SESSION_IDLE_MS`) is reaped as hung; a tool-less step attempt after
+  10 minutes (`STEP_IDLE_MS`; `claude -p --output-format json` and Gemini report nothing before they answer, so for
+  them it is a 10-minute hang watchdog). Halt, the owner's interrupt and a lost job lease still kill at once.
 - **Remote Control** stays available on account A for owner-attended sessions (D-179).
 - **Seam:** `runtime_engine` selects `claude` | `codex`. Identity, transcript and
   memory are ours whichever engine runs.
@@ -319,8 +324,9 @@ the CoS for cross-cutting asks ("what's on this week", "free Thursday afternoon"
 Pro, Perso, one per active Project Lead and System (table `telegram_topics`) and mutes the forum and the bot's chat for
 triage. An owner message in a topic is a `lead.turn` of that agent's open `telegram` thread (General, System and the
 private chat: the CoS), answered in the same topic as a reply to the message by its own `telegram.reply` job, retried
-until Telegram takes it (D-280); one turn at a time per agent; the thread closes after 45 min idle (on the injected
-clock) or `/done` (refused while the agent is still answering). Commands, `/halt` first, are parsed before any topic lookup. Notifications go to a
+until Telegram takes it (D-280). A message while the agent is still answering is queued, never refused: its turn waits
+for the running one and each reply is placed right after the message it answers (D-317). The thread closes after 45 min
+idle (on the injected clock) or `/done` (while the agent answers: once it has replied, D-317). Commands, `/halt` first, are parsed before any topic lookup. Notifications go to a
 topic (an agent's own for `notify_owner`, System for alerts, the CoS's otherwise). Without a usable forum the private
 chat does everything. A running mission gets its own topic on its first line, and the owner writing there talks to the
 agent that owns it (D-281). Typed "yes" comes later [UNVERIFIED: built against a Bot API mock].
@@ -488,9 +494,10 @@ States: queued → running → reviewing → done (or `unreviewed` when the owni
 or failed. A session that started and never succeeded (a crash, a halt, a timeout) is not run again: the mission ends
 `failed` and reports why; the minute sweep fails, and reports, a mission whose `mission.run` job ended without ending it
 (out of attempts, or its last attempt's lease ran out or its worker died), and marks `unreviewed` one whose
-`mission.report` job did (D-282). Missions run on their own worker, at most 2 at once (§10.6); heartbeat wakes and
-reviews on a third, and owner turns and Lead consults on a fourth, so the pipeline's slots only run short jobs (D-282,
-D-284). Modes, budgets and engines per mission, `awaiting_owner` and cancellation are step 9.
+`mission.report` job did (D-282). Missions run on their own worker, every queued one at once (§10.6); heartbeat wakes
+and reviews on a third, and owner turns and Lead consults on a fourth, so the pipeline's claim loop is never held
+behind them (D-282, D-284, D-317). A mission's session has no wall time: only 30 minutes without progress reaps it as
+hung (D-317). Modes, budgets and engines per mission, `awaiting_owner` and cancellation are step 9.
 
 *As built (step 4, D-305, D-306, D-307; amended by D-316):* the engine is picked before anything is written: route
 `mission`, the Claude plan in use, the other plan, a codex account with a poller reading from the last 15 minutes, then
@@ -579,8 +586,9 @@ Removed (D-239).
 
 ### 10.6 Concurrency
 
-At most 2 missions at once by default (configurable), at most 1 in ultracode; one slot is always kept for the
-owner's interactive sessions.
+No concurrency cap (D-317): every queued mission runs at once, as does every other job a worker claims (the
+pipeline, background sessions, owner turns and consults). The job lease and the attempt fence keep each job to one
+run; the machine and the vendors' own limits are the only bounds.
 
 ### 10.7 Review
 
@@ -703,7 +711,7 @@ sent to a non-Anthropic base URL.
 > fallback, StepError `exhausted`: the Writer's card takes the CoS's plain draft, an owner turn (web, Telegram, `sbrain
 > chat`) is answered "Anthropic refuses every configured Claude lane… nothing ran". The heartbeat tick writes its wake
 > whatever the lanes say; its job waits (D-316, superseding D-294's `no_room`), and a consult callee waits for a lane
-> up to the consult's deadline instead of not running. A tool-less step whose lane refuses
+> however long (D-317) instead of not running. A tool-less step whose lane refuses
 > before answering (StepError `shed`: the proxy's `sbrain_plan_shed`, a 429, a usage limit) runs
 > again on the next lane in the same run, its session moved there; an agent session never does (D-281, D-282). The
 > Writer also falls over when its lane fails to answer (an upstream error, a
@@ -799,7 +807,7 @@ refused by its vendor, and resolves when a lane reopens.
 | Unit | normalizers on fixtures, the EN/FR deadline fixture, the mode validator, `respond_by`, routing, owner-rule matching, lane selection |
 | Property | an outbox action executes at most once under any interleaving of crash, retry and reconcile; an `ask` approval executes exactly the action it was shown; halt stops every executor |
 | **Reliability invariants (zero tolerance in CI)** | (1) no external effect executes twice; (2) every `unknown` execution is reconciled before any retry; (3) halt stops new executions within 1 s and survives a DB outage; (4) a crash at any crash point recovers to a consistent state (56 scenarios, D-163, D-218; since D-258, three flows: the default auto-executed reply, the asked card, and S-stale on the asked path, with the new point `gate.outbox.after_auto_checks`; measured after step 2: 33 points, 77 scenarios, D-283); (5) export → import round-trips the claim graph byte for byte; (6) dedup on `(source, account, external_id)` holds |
-| Replay harness | `sbrain replay <scenario>` on cassettes (D-158 to D-160). The red-team scenarios R2, R3, R4 and R8 are deleted; R9 (flood) stays, for cost. After step 2: 9 scenarios (main-flow, s-stale, s-audit, s-own, s-halt, s-focus, s-async, s-async-ask, r9-flood), two of them on hand-written CoS/Writer cassettes until re-recorded (D-263) |
+| Replay harness | `sbrain replay <scenario>` on cassettes (D-158 to D-160). The red-team scenarios R2, R3, R4 and R8 are deleted; R9 (flood) stays, for cost. After step 2: 9 scenarios; since D-317 7 (main-flow, s-stale, s-audit, s-own, s-halt, s-focus, r9-flood: s-async and s-async-ask are deleted, orch waits for the Lead), three of them on hand-written CoS/Writer cassettes until re-recorded (D-263, D-317: S-focus's revision-0 CoS) |
 | Evals | triage (32 items, EN/FR; the 8 injection items are deleted, D-251) and extraction (60 items) are built; consult, retrieval and writer containment are not yet (§13.3). The containment regression corpus over the recorded cassettes holds 17 Writer drafts and 12 CoS specs (D-266) |
 
 Deleted (D-239, D-242): the security invariants, the harness contract test and its CI job, `boundaries.test.ts`,

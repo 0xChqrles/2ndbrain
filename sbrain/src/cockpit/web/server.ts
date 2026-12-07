@@ -75,12 +75,10 @@ const NOTICES: Readonly<Record<string, { text: string; kind: 'ok' | 'error' }>> 
   halt_done: { text: 'Halted. Resume from the CLI only: sbrain resume --confirm.', kind: 'ok' },
   halt_failed: { text: 'THE HALT SENTINEL WAS NOT WRITTEN. Run sbrain halt on the server.', kind: 'error' },
   sent: { text: 'Sent. The Lead is answering.', kind: 'ok' },
-  turn_in_progress: { text: 'The Lead is still answering your last message. Send this once the reply is in.', kind: 'error' },
   ended: { text: 'Conversation ended. The recap card follows.', kind: 'ok' },
   empty: { text: 'Type a message first.', kind: 'error' },
   too_long: { text: 'That message is too long.', kind: 'error' },
   closed: { text: 'This conversation is closed.', kind: 'error' },
-  expired_thread: { text: 'This conversation timed out and was ended.', kind: 'error' },
   no_project: { text: 'No such project.', kind: 'error' },
   no_repo: { text: 'That project has no repo to read.', kind: 'error' },
   no_lead: { text: 'That project has no active Lead.', kind: 'error' },
@@ -261,7 +259,7 @@ export function createWebServer(deps: WebDeps): Server {
       const id = m[1] ?? '';
       if (m[2] === 'reply') {
         const r = await postOwnerMessage(deps.sql, id, { text: body.get('text') ?? '', mode: body.get('mode'), now: deps.now() });
-        return redirect(res, withNotice(`/thread/${id}`, r.ok ? 'sent' : r.reason === 'expired' ? 'expired_thread' : r.reason));
+        return redirect(res, withNotice(`/thread/${id}`, r.ok ? 'sent' : r.reason));
       }
       if (m[2] === 'retry') return redirect(res, withNotice(`/thread/${id}`, await retryTurn(id)));
       const t = await appThread(deps.sql, id, deps.now());
@@ -392,11 +390,10 @@ ${recent.length > 0 ? `<h2>Recent decisions</h2>${recent.map((r) => `<div class=
   }
 
   async function threadsPage(device: Device, notice: { text: string; kind: 'ok' | 'error' } | null): Promise<string> {
-    const now = deps.now();
-    // A cockpit conversation whose presence session ran out is ended (its recap card follows).
+    // A cockpit conversation whose presence session was closed or revoked is ended (its recap card follows).
     const stale = await deps.sql<{ id: string }[]>`
       SELECT t.id FROM threads t JOIN sessions s ON s.id = t.session_id
-      WHERE t.surface = 'app' AND t.closed_at IS NULL AND (s.closed_at IS NOT NULL OR s.revoked_at IS NOT NULL OR s.expires_at <= ${now})`;
+      WHERE t.surface = 'app' AND t.closed_at IS NULL AND (s.closed_at IS NOT NULL OR s.revoked_at IS NOT NULL)`;
     for (const s of stale) await endAppThread(deps.sql, s.id);
     const tz = (await loadAttention(deps.sql, deps.gate.timeZone)).timeZone;
     const threads = await deps.sql<{ id: string; agent_id: string; surface: string; mode: string; opened_at: Date; closed_at: Date | null;
@@ -445,7 +442,7 @@ ${form(`/thread/${id}/retry`, device.csrf, '<button type="submit">Ask again</but
     const open = t.surface === 'app' && t.closed_at === null;
     const reply = open ? `${form(`/thread/${id}/reply`, device.csrf, `<textarea name="text" maxlength="8000" required></textarea>
 <div class="buttons"><select name="mode">${MODES.map((m) => `<option${m === t.mode ? ' selected' : ''}>${m}</option>`).join('')}</select>
-<button class="primary" type="submit"${waiting ? ' disabled' : ''}>Send</button></div>`)}
+<button class="primary" type="submit">Send</button></div>`)}
 ${form(`/thread/${id}/end`, device.csrf, '<button type="submit">End the conversation</button>', '')}` : '';
     const body = `<h1>${esc(t.agent_id)} <span class="meta">${esc(t.surface)} · ${esc(t.mode)}${t.closed_at ? ` · ended ${esc(when(t.closed_at, tz))}` : ''}</span></h1>
 ${msgs.map((m) => `<div class="msg ${m.author}"><div class="who">${m.author === 'owner' ? 'You' : esc(t.agent_id)} · ${esc(when(m.at, tz))}${

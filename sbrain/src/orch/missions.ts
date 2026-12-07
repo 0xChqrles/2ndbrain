@@ -38,8 +38,9 @@
 // owning agent's working directory) runs before the run's row exists, so its failure is a job retry, not an attempted
 // session; the job's lease-lost signal kills a session another attempt may now own (D-282).
 //
-// Missions run on a worker of their own (orch/start.ts): at most `missionConcurrency` (default 2, §10.6) at once,
-// so a long mission never holds a slot of the pipeline's worker.
+// Missions run on a worker of their own (orch/start.ts), as many at once as are queued (no concurrency cap, D-317), so
+// a long mission never holds up the pipeline's worker. A session runs until it is done: only no progress for
+// SESSION_IDLE_MS (30 min) reaps it as hung (D-317).
 //
 // The pin (plan M2, L5–L7; D-305): a re-entry of a `running` mission whose session never started (a paused mission
 // agent, a crash before the run row) picks again, keeping the pinned lane while it has room (`prefer`), and re-pins
@@ -54,6 +55,7 @@ import type { JsonObject } from '../core/hash.js';
 import { isClaudeLane, type Lane } from '../core/lanes.js';
 import { MissionBrief, MissionReport, MissionReview, XReviewAnswer } from '../core/protocol.js';
 import { l0Directives } from '../gate/claims.js';
+import { SESSION_IDLE_MS } from '../harness/driver.js';
 import { isHalted } from '../gate/gateway.js';
 import { DeferJobError, enqueue, PermanentJobError } from './jobs.js';
 import { missionEventWriter } from './missionevents.js';
@@ -68,10 +70,6 @@ import { activationState, deferUntilRoom, haltedActivation, noRoomText, runStep,
 export const MISSION_AGENT = 'mission';
 /** The models.yaml route a mission's engine is picked on (plan L6: the Claude plans, then codex); serve checks it at start. */
 export const MISSION_ROUTE = MISSION_ROUTE_NAME;
-/** A mission's session wall time [ASSUMPTION: 60 min; the full profiles (code, deepcode, ultracode) are step 9]. */
-export const MISSION_TIMEOUT_MS = 60 * 60_000;
-/** The owning agent's review of the report [ASSUMPTION: 10 min]. */
-export const MISSION_REPORT_TIMEOUT_MS = 10 * 60_000;
 /** Attempts of a `mission.run` job (D-281 (6)): a re-run after a crash only sees the attempt and ends the mission. */
 export const MISSION_RUN_ATTEMPTS = 3;
 /** Attempts of a `mission.report` job: a re-run after a crash only sees the attempt and moves on. */
@@ -80,8 +78,6 @@ export const MISSION_REPORT_ATTEMPTS = 3;
 export const REVIEWER_AGENT = 'reviewer';
 /** The route the review's engine is picked on (rule other_vendor: a codex rung and a Claude rung, D-309). */
 export const REVIEW_ROUTE = REVIEW_ROUTE_NAME;
-/** The cross-vendor review's wall time [ASSUMPTION: 20 min: it reads the diff and may run the tests]. */
-export const XREVIEW_TIMEOUT_MS = 20 * 60_000;
 /** Attempts of a `mission.xreview` job: a re-run after a crash only sees the attempt and records the review failed. */
 export const MISSION_XREVIEW_ATTEMPTS = 3;
 /** The Claude reviewer's answer schema (`--json-schema`, D-309). */
@@ -312,7 +308,7 @@ async function missionRunPinned(deps: OrchDeps, port: AgentRunPort, m0: MissionR
   try {
     out = Output.parse(await runStep(deps, { agent: MISSION_AGENT, runtime: 'agent', triggerKind: 'mission', triggerRef: m.id,
       treeId: m.id, caseId: null, domain, originChannel: 'event',
-      priority: 'event', ttlSeconds: MISSION_TIMEOUT_MS / 1000 + 600, crashAt: null,
+      priority: 'event', crashAt: null,
       manifest: { mission: m.id, owner: m.owner_agent, workspace: ws.kind, ...(pin ? { engine: pin.harness } : {}) },
       ...(pin ? { pinned: { lane: pin.lane, target: pin.target } } : {}) },
     async (auth) => {
@@ -322,7 +318,7 @@ async function missionRunPinned(deps: OrchDeps, port: AgentRunPort, m0: MissionR
       let r: Awaited<ReturnType<AgentRunPort['run']>>;
       try {
         r = await port.run({ agentId: MISSION_AGENT, purpose: 'mission', sessionToken: auth.sessionToken, cwd: ws.dir,
-          prompt: missionPrompt(mission, brief, ws), directives, timeoutMs: MISSION_TIMEOUT_MS, ...(signal ? { signal } : {}),
+          prompt: missionPrompt(mission, brief, ws), directives, idleMs: SESSION_IDLE_MS, ...(signal ? { signal } : {}),
           ...(pin?.harness === 'codex' ? { codex: { account: pin.account } } : isClaudeLane(pin?.lane) ? { lane: pin.lane } : {}),
           ...(pin?.target.effort ? { model: { model: pin.target.model, effort: pin.target.effort } } : {}),
           ...(events ? { onEvent: (e) => events.push(e) } : {}) });
@@ -452,14 +448,14 @@ export async function missionReportStage(deps: OrchDeps, missionId: string, sign
     try {
       await runStep(deps, { agent: owner, runtime: 'agent', triggerKind: 'mission_report', triggerRef: m.id, treeId: m.id, caseId: null,
         domain, originChannel: 'event', priority: 'event',
-        ttlSeconds: MISSION_REPORT_TIMEOUT_MS / 1000 + 600, crashAt: null, manifest: { mission: m.id, status: report.data.status },
+        crashAt: null, manifest: { mission: m.id, status: report.data.status },
         // A background session on route lead (the plans, then the Console key, D-316): with every lane refused by
         // its vendor the job waits, unattempted.
         pick: { route: 'lead' } },
       async (auth) => {
         const r = await port.run({ agentId: owner, purpose: 'mission_report', sessionToken: auth.sessionToken, cwd: where?.dir ?? null,
           prompt: missionReportPrompt(m, titleOf(m), brief.success ? brief.data : null, report.data, reviewOf(m)), directives,
-          timeoutMs: MISSION_REPORT_TIMEOUT_MS, ...(signal ? { signal } : {}), ...(isClaudeLane(auth.lane) ? { lane: auth.lane } : {}) });
+          idleMs: SESSION_IDLE_MS, ...(signal ? { signal } : {}), ...(isClaudeLane(auth.lane) ? { lane: auth.lane } : {}) });
         if (r.usage) auth.onUsage?.(r.usage);
         return { text: r.text.slice(0, SUMMARY_MAX), engine_session_id: r.engineSessionId };
       }, parseOutput);
@@ -614,7 +610,7 @@ async function xreviewPinned(deps: OrchDeps, m: MissionRow, report: MissionRepor
     // The reviewer's activation is (reviewer, mission, <id>): its own, and forget's wipe of a mission's runs covers it.
     out = ReviewOutput.parse(await runStep(deps, { agent: REVIEWER_AGENT, runtime: 'agent', triggerKind: 'mission', triggerRef: m.id,
       treeId: m.id, caseId: null, domain, originChannel: 'event', priority: 'event',
-      ttlSeconds: XREVIEW_TIMEOUT_MS / 1000 + 600, crashAt: null,
+      crashAt: null,
       manifest: { mission: m.id, author, reviewer, ...(pin ? { engine: pin.harness } : {}) },
       ...(pin ? { pinned: { lane: pin.lane, target: pin.target } } : {}) },
     async (auth) => {
@@ -623,7 +619,7 @@ async function xreviewPinned(deps: OrchDeps, m: MissionRow, report: MissionRepor
       let r: Awaited<ReturnType<AgentRunPort['run']>>;
       try {
         r = await port.run({ agentId: REVIEWER_AGENT, purpose: 'xreview', sessionToken: auth.sessionToken, cwd: report.workspace.dir,
-          prompt, directives, timeoutMs: XREVIEW_TIMEOUT_MS, ...(signal ? { signal } : {}),
+          prompt, directives, idleMs: SESSION_IDLE_MS, ...(signal ? { signal } : {}),
           ...(pin?.harness === 'codex' ? { codex: { account: pin.account } } : isClaudeLane(pin?.lane) ? { lane: pin.lane } : {}),
           ...(pin?.target.effort ? { model: { model: pin.target.model, effort: pin.target.effort } } : {}),
           review: { baseBranch: range.base }, ...(reviewer === 'claude' ? { outputSchema: XREVIEW_SCHEMA } : {}),

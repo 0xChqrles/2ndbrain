@@ -275,7 +275,7 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
       INSERT INTO events (source_id, domain, direction, object_key, object_version, occurred_at, thread_key, author_id, text, content_hash, origin)
       VALUES ('sim', 'synthetic', 'in', ${`sim:zed:${m}`}, 1, now(), 'sim:zed:1', ${p?.id ?? null}, ${`hello from ${m}`}, '\\x00', 'external') RETURNING id`;
     const s = await openSession(db.sql, deps,
-      { agentId: 'pl:runtime', domain: 'synthetic', originChannel: 'cli', ttlSeconds: 600 });
+      { agentId: 'pl:runtime', domain: 'synthetic', originChannel: 'cli' });
     const about = await proposeClaim(db.sql, deps, { sessionId: s.id, draft: { kind: 'fact', text: `Zed ${m} owns the cache` } });
     if (!about.ok) throw new Error(about.error);
     await db.sql`INSERT INTO commitments (side, counterparty_id, text, dated, domain, counterparty_text) VALUES ('them', ${p?.id ?? null}, ${`${m} sends the logs`}, false, 'synthetic', ${`Zed ${m}`})`;

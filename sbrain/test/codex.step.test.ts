@@ -133,7 +133,7 @@ describe('the codex step engine (plan W3, fake app-server)', () => {
   it('a turn past the step timeout is interrupted and the step is `timeout`; the app-server is gone', async () => {
     const pidFile = join(scratch, 'hang.pid');
     const f = fake({ hang: true, pidFile });
-    const e = await stepError(engine(f.bin, { timeoutMs: 300 }).run(SPEC, AUTH));
+    const e = await stepError(engine(f.bin, { idleMs: 300 }).run(SPEC, AUTH));
     expect(e.code).toBe('timeout');
     expect(sent(f.received(), 'turn/interrupt')).toHaveLength(1);
     expect(alive(Number(readFileSync(pidFile, 'utf8')))).toBe(false);
@@ -187,13 +187,6 @@ describe('the codex step engine (plan W3, fake app-server)', () => {
     } finally {
       rmSync(sentinel);
     }
-  });
-
-  it('a prompt or system prompt over `maxPromptBytes` is `input_too_large` before any process', async () => {
-    const f = fake({ reply: JSON.stringify({ v: 1, label: 'x' }) });
-    expect((await stepError(engine(f.bin, { maxPromptBytes: 10 }).run(SPEC, AUTH))).code).toBe('input_too_large');
-    expect((await stepError(engine(f.bin, { maxPromptBytes: 1_000 }).run({ ...SPEC, system: 'x'.repeat(1_001) }, AUTH))).code).toBe('input_too_large');
-    expect(existsSync(f.argv)).toBe(false);
   });
 
   it('refuses what it does not run, before any process: another lane, a non-OpenAI target, a model sbrain does not run, an unknown account', async () => {

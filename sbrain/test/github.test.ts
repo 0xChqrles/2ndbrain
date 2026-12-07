@@ -225,7 +225,7 @@ describe.skipIf(!TEST_DB_URL)('github.issue.create through the gateway (live dat
   });
 
   async function approvedIssue(domain = 'personal', title = 'Scheduler strategy X') {
-    const s = await openSession(db.sql, deps, { agentId: 'cos', domain, originChannel: 'event', ttlSeconds: 600 });
+    const s = await openSession(db.sql, deps, { agentId: 'cos', domain, originChannel: 'event' });
     const p = await propose(db.sql, deps, { ask: true, sessionId: s.id, caseId: null, what: 'Track the follow-up', why: 'Owner asked', recommend: 'Open an issue',
       actions: [{ type: 'github.issue.create', params: { repo: REPO, title, body: 'Body text.' } }] });
     if (!p.ok) return p;

@@ -256,8 +256,7 @@ describe.skipIf(!TEST_DB_URL)('the lane pick in the activations (live database)'
         reply: { answer: 'Booked.', verdict: 'feasible', confidence: 0.9, risks: [], citations: [] } } });
     const ask = async (mode: 'quick' | 'thorough', lane?: Lane) => {
       const r = ref();
-      const from = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', treeId: r,
-        ttlSeconds: 600 });
+      const from = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', treeId: r });
       const req = await consultRequest(db.sql, gate, { fromSessionId: from.id, toAgent: 'lead:perso', caseId: null,
         request: { v: 1, question: 'Is the dentist booked?', why: 'test', want: 'feasibility', mode, context_refs: [] },
         ...(lane ? { lane } : {}) });

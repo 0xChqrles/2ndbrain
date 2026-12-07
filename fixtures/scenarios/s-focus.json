@@ -1,6 +1,6 @@
 {
   "v": 1,
-  "about": "S-focus (ROADMAP.md §15.1; INTERFACE §11.3; D-184, D-186): the owner has asked for a card before every action (the `ask_actions` setting, D-258), then sends /focus 2h. During the block a decision card (made without the Lead, then withdrawn and remade when the Lead answers late), the late-answer line and a mission-style system alert are all held; a second ask, due at 13:00, breaks through at its respond_by − 1 h (10:31) because that falls inside the block. When the block ends at 12:02 the held items arrive as one stack: a header line, then each item.",
+  "about": "S-focus (ROADMAP.md §15.1; INTERFACE §11.3; D-184, D-186): the owner has asked for a card before every action (the `ask_actions` setting, D-258), then sends /focus 2h. During the block a decision card (made with the Lead's answer: orch waits for it, D-317) and a mission-style system alert are held; a second ask, due at 13:00, breaks through at its respond_by − 1 h (10:31) because that falls inside the block. When the block ends at 12:02 the held items arrive as one stack: a header line, then each item.",
   "refs": [
     "ROADMAP.md §15.1 S-focus",
     "§15.6 M3",
@@ -14,8 +14,6 @@
   "lead": {
     "reply_file": "scenarios/leads/runtime-priority.json"
   },
-  "lead_delay_ms": 8000,
-  "consult_timeout_ms": 3000,
   "steps": [
     {
       "setting": {
@@ -70,13 +68,13 @@
         "name": "everything held during the block",
         "cards": 0,
         "notified": {
-          "held": 4
+          "held": 3
         },
         "case": [
           {
             "of": "main",
             "state": "proposed",
-            "revision": 1,
+            "revision": 0,
             "consult_status": "answered"
           },
           {
@@ -95,7 +93,7 @@
         "name": "respond_by − 1 h breaks through",
         "cards": 1,
         "notified": {
-          "held": 3,
+          "held": 2,
           "delivered": [
             "proposal"
           ]
@@ -114,13 +112,12 @@
           "delivered": [
             "proposal",
             "stack",
-            "consult_late",
             "proposal",
             "system"
           ]
         },
         "messages_match": [
-          "3 items held during focus",
+          "2 items held during focus",
           "Mission m-12 is blocked"
         ],
         "audit_valid": true

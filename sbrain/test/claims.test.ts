@@ -48,8 +48,7 @@ describe.skipIf(!TEST_DB_URL)('claims (live database)', () => {
     return e.id;
   }
   async function leadSession(opts: { agent?: string; origin?: 'cli' | 'consult' } = {}) {
-    return openSession(db.sql, deps, { agentId: opts.agent ?? 'pl:runtime', domain: 'synthetic', originChannel: opts.origin ?? 'cli',
-      ttlSeconds: 3600 });
+    return openSession(db.sql, deps, { agentId: opts.agent ?? 'pl:runtime', domain: 'synthetic', originChannel: opts.origin ?? 'cli' });
   }
   async function insert(actor: string, p: Record<string, unknown>): Promise<string> {
     const [r] = await db.sql<{ id: string }[]>`SELECT claim_insert(${actor}, ${db.sql.json(p as never)}) AS id`;
@@ -231,8 +230,7 @@ describe.skipIf(!TEST_DB_URL)('claims (live database)', () => {
   describe('agent proposals through the gate', () => {
     it('any live session may propose (no capability set, D-256); refuses invalid drafts; supersedes only its own agent\'s open proposals', async () => {
       const s = await leadSession();
-      const consultee = await openSession(db.sql, deps, { agentId: 'pl:runtime', domain: 'synthetic', originChannel: 'consult',
-        ttlSeconds: 600 });
+      const consultee = await openSession(db.sql, deps, { agentId: 'pl:runtime', domain: 'synthetic', originChannel: 'consult' });
       expect(await proposeClaim(db.sql, deps, { sessionId: consultee.id, draft: { kind: 'fact', text: 'x' } }))
         .toMatchObject({ ok: true });
       expect(await proposeClaim(db.sql, deps, { sessionId: s.id, draft: { kind: 'commitment', text: 'x' } })).toMatchObject({ ok: false });
@@ -281,8 +279,7 @@ describe.skipIf(!TEST_DB_URL)('claims (live database)', () => {
       const ext = await event('Could we support the new scheduling strategy by Friday?');
       const [c] = await db.sql<{ id: string }[]>`
         INSERT INTO cases (domain, thread_key, ask_hash, source_event) VALUES ('synthetic', 'sim:runtime:1', '\\x02', ${ext}) RETURNING id`;
-      const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', caseId: c?.id ?? null,
-        ttlSeconds: 600 });
+      const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', caseId: c?.id ?? null });
       const r = await propose(db.sql, deps, { ask: true, sessionId: s.id, caseId: c?.id ?? null, what: 'Alex asks', why: 'Direct ask', recommend: 'Reply',
         actions: [
           { type: 'chat.send', params: { channel: 'runtime', thread_key: 'sim:runtime:1', text: 'Yes, by Friday.' } },

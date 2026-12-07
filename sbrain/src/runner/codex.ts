@@ -26,7 +26,7 @@ import type { Logger } from '../core/log.js';
 import { CODEX_MODELS, codexDriver, type CodexEngine } from '../harness/codex/driver.js';
 import type { DriverTurnResult } from '../harness/driver.js';
 import {
-  outputJsonSchema, renderPrompt, StepError, validated, ZERO_STEP_USAGE,
+  outputJsonSchema, renderPrompt, STEP_IDLE_MS, StepError, validated, ZERO_STEP_USAGE,
   type RawAttempt, type StepAuth, type StepEngine, type StepResult, type StepSpec, type StepTarget, type StepUsage,
 } from './engine.js';
 import { defaultRoutes, type RouteTarget } from './routes.js';
@@ -39,10 +39,8 @@ export interface CodexStepOptions {
   accounts: readonly CodexLaneConfig[];
   /** The Codex CLI (core/lanes.ts CodexRuntime.bin). Default `codex`. */
   codexBin?: string;
-  /** Per attempt (the whole turn). Default 120 s, as the claude step engine. */
-  timeoutMs?: number;
-  /** The prompt and the system prompt each go in one frame; same cap as the claude engine's argv. Default 120 000 bytes. */
-  maxPromptBytes?: number;
+  /** No notification from the turn for this long: it is reaped as hung (D-317). Default STEP_IDLE_MS (10 min). */
+  idleMs?: number;
   /** The halt sentinel: no app-server is started while it exists (as the codex poller, C5). */
   haltSentinel?: string;
   /** Routes for a step with no pick (an eval's `--model` override): the route's target must be an OpenAI model. */
@@ -90,8 +88,7 @@ export function parseCodexTurn(r: DriverTurnResult, model: string, halted: boole
 }
 
 export function createCodexStepEngine(o: CodexStepOptions): StepEngine {
-  const timeoutMs = o.timeoutMs ?? 120_000;
-  const maxPrompt = o.maxPromptBytes ?? 120_000;
+  const idleMs = o.idleMs ?? STEP_IDLE_MS;
   const halted = (): boolean => o.haltSentinel !== undefined && existsSync(o.haltSentinel);
   return {
     name: 'codex',
@@ -103,9 +100,6 @@ export function createCodexStepEngine(o: CodexStepOptions): StepEngine {
       const schema = outputJsonSchema(spec.output);
       return validated(spec, async (note) => {
         const prompt = renderPrompt(spec.input, note);
-        if (Buffer.byteLength(prompt) > maxPrompt || Buffer.byteLength(spec.system) > maxPrompt) {
-          throw new StepError('input_too_large', `${spec.agent}: prompt over ${maxPrompt} bytes`);
-        }
         if (halted()) throw new StepError('halted', 'codex: halted');
         const dir = mkdtempSync(join(tmpdir(), 'sbrain-codex-step-'));
         try {
@@ -126,7 +120,7 @@ export function createCodexStepEngine(o: CodexStepOptions): StepEngine {
           }
           let r: DriverTurnResult;
           try {
-            r = await session.turn(prompt, { timeoutMs });
+            r = await session.turn(prompt, { idleMs });
           } finally {
             await session.close();
           }

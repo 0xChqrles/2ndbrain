@@ -3,7 +3,7 @@
 // injects the API key and meters the call; the runner never holds the key. Plain `fetch`, no SDK.
 
 import {
-  outputJsonSchema, PROXY_HALTED, PROXY_SHED_TYPES, renderPrompt, StepError, validated, ZERO_STEP_USAGE,
+  outputJsonSchema, PROXY_HALTED, PROXY_SHED_TYPES, renderPrompt, STEP_IDLE_MS, StepError, validated, ZERO_STEP_USAGE,
   type RawAttempt, type StepAuth, type StepEngine, type StepResult, type StepSpec, type StepUsage,
 } from './engine.js';
 import { routeTarget, defaultRoutes, type RouteTarget } from './routes.js';
@@ -11,8 +11,11 @@ import { routeTarget, defaultRoutes, type RouteTarget } from './routes.js';
 export interface GeminiOptions {
   /** The metering proxy's base URL, e.g. http://127.0.0.1:8790. */
   proxyUrl: string;
-  /** Per HTTP call. Default 45 s (a successful 3.5-flash draft took 31 s at the default thinking level). */
-  timeoutMs?: number;
+  /**
+   * A call with no answer for this long is aborted as hung (D-317): generateContent is not streamed, so the answer is
+   * its only progress. Default STEP_IDLE_MS (10 min).
+   */
+  idleMs?: number;
   routes?: Readonly<Record<string, RouteTarget>>;
   /**
    * Gemini 3 thinking level over the route's `thinking` (system/models.yaml). Default `low`: at the model default a
@@ -67,7 +70,7 @@ export function parseGeminiResponse(body: unknown, model: string, durationMs: nu
 
 export function createGeminiEngine(opts: GeminiOptions): StepEngine {
   const doFetch = opts.fetch ?? fetch;
-  const timeoutMs = opts.timeoutMs ?? 45_000;
+  const idleMs = opts.idleMs ?? STEP_IDLE_MS;
   const base = opts.proxyUrl.replace(/\/$/, '');
   return {
     name: 'gemini',
@@ -89,7 +92,7 @@ export function createGeminiEngine(opts: GeminiOptions): StepEngine {
             method: 'POST',
             headers: { 'content-type': 'application/json', 'x-sbrain-session': auth.sessionToken },
             body: JSON.stringify(geminiRequest(spec.system, renderPrompt(spec.input, note), schema, opts.thinkingLevel ?? target.thinking ?? 'low')),
-            signal: AbortSignal.timeout(timeoutMs),
+            signal: AbortSignal.timeout(idleMs),
           });
         } catch (e) {
           if (e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError')) throw new StepError('timeout', 'gemini: timed out');

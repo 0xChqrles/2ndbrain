@@ -144,7 +144,6 @@ export interface OpenSessionInput {
   treeId?: string;
   parentId?: string | null;
   runId?: string | null;
-  ttlSeconds: number;
   /** Shedding class at the metering proxy (D-104): owner-triggered work outlives event-driven work. */
   priority?: 'owner' | 'event';
   /** The lane the session was picked onto (sessions.lane, plan L8): the proxy admits and sheds its calls there. */
@@ -168,7 +167,6 @@ export async function openSession(sql: Sql, deps: GateDeps, input: OpenSessionIn
 /** openSession inside the caller's transaction (the consult handler mints the callee session with its request). */
 export async function openSessionTx(tx: Tx, deps: GateDeps, input: OpenSessionInput): Promise<OpenedSession> {
   const now = clock(deps);
-  if (!(input.ttlSeconds > 0 && input.ttlSeconds <= 24 * 3600)) throw new Error('ttlSeconds out of range');
   {
     const [agent] = await tx<{ status: string }[]>`SELECT status FROM agents WHERE id = ${input.agentId}`;
     if (!agent) throw new Error('unknown agent');
@@ -183,13 +181,12 @@ export async function openSessionTx(tx: Tx, deps: GateDeps, input: OpenSessionIn
       treeId = parent.tree_id;
     }
     const token = randomBytes(32).toString('base64url');
-    const expiresAt = new Date(now.getTime() + input.ttlSeconds * 1000);
     const [row] = await tx<{ id: string; tree_id: string }[]>`
       INSERT INTO sessions (tree_id, parent_id, run_id, agent_id, domain, depth, case_id, origin_channel,
-                            token_hash, budget_tokens, priority, expires_at, created_at, lane)
+                            token_hash, budget_tokens, priority, created_at, lane)
       VALUES (coalesce(${treeId}::uuid, uuidv7()), ${input.parentId ?? null}, ${input.runId ?? null}, ${input.agentId},
               ${input.domain}, ${depth}, ${input.caseId ?? null}, ${input.originChannel},
-              ${sha256(token)}, 0, ${input.priority ?? 'event'}, ${expiresAt}, ${now}, ${input.lane ?? null})
+              ${sha256(token)}, 0, ${input.priority ?? 'event'}, ${now}, ${input.lane ?? null})
       RETURNING id, tree_id`;
     if (!row) throw new Error('session insert failed');
     await audit(tx, { actor: 'gate', event: 'session.open', ref: row.id, sessionId: row.id,
@@ -199,11 +196,11 @@ export async function openSessionTx(tx: Tx, deps: GateDeps, input: OpenSessionIn
 }
 
 /** Resolves a presented session token (MCP tools, consult replies) to its session id, or null. */
-export async function sessionByToken(sql: Sql, deps: GateDeps, token: string): Promise<string | null> {
+export async function sessionByToken(sql: Sql, _deps: GateDeps, token: string): Promise<string | null> {
   if (!/^[A-Za-z0-9_-]{43}$/.test(token)) return null;
   const [row] = await sql<{ id: string }[]>`
     SELECT id FROM sessions WHERE token_hash = ${sha256(token)}
-      AND revoked_at IS NULL AND closed_at IS NULL AND expires_at > ${clock(deps)}`;
+      AND revoked_at IS NULL AND closed_at IS NULL`;
   return row?.id ?? null;
 }
 
@@ -286,7 +283,6 @@ interface SessionRow {
   id: string;
   agent_id: string;
   domain: string;
-  expires_at: Date;
   closed_at: Date | null;
   revoked_at: Date | null;
 }
@@ -1154,12 +1150,12 @@ function clock(deps: GateDeps): Date {
 
 async function loadSession(tx: Tx, id: string): Promise<SessionRow | undefined> {
   const [s] = await tx<SessionRow[]>`
-    SELECT id, agent_id, domain, expires_at, closed_at, revoked_at FROM sessions WHERE id = ${id}`;
+    SELECT id, agent_id, domain, closed_at, revoked_at FROM sessions WHERE id = ${id}`;
   return s;
 }
 
 function evalSession(s: SessionRow): EvalSession {
-  return { id: s.id, expiresAt: s.expires_at, closedAt: s.closed_at, revokedAt: s.revoked_at };
+  return { id: s.id, closedAt: s.closed_at, revokedAt: s.revoked_at };
 }
 
 /**

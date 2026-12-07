@@ -118,7 +118,7 @@ describe('the codex child env (C4, D-243: zero tolerance)', () => {
 
   it('the spawned app-server gets exactly that env, with argv `app-server` in the session cwd', async () => {
     const f = fake();
-    const r = await runOneTurn(codexDriver(engine(f.bin)), OPEN, 'hello', { timeoutMs: 10_000 });
+    const r = await runOneTurn(codexDriver(engine(f.bin)), OPEN, 'hello', { idleMs: 10_000 });
     expect(r.ok).toBe(true);
     const env = envOf(f.env);
     for (const k of ['PWD', 'SHLVL', '_', 'OLDPWD']) delete env[k]; // the stand-in's own shell adds these
@@ -137,12 +137,12 @@ describe('sessions and turns', () => {
     expect(s.engine).toBe('codex');
     expect(s.engineSessionId).toMatch(/^thread-/);
     const events: DriverEvent[] = [];
-    const r = await s.turn('do the thing', { timeoutMs: 10_000, onEvent: (e) => events.push(e) });
+    const r = await s.turn('do the thing', { idleMs: 10_000, onEvent: (e) => events.push(e) });
     expect(r).toMatchObject({ ok: true, text: 'all done', toolCalls: ['mcp__sbrain__memory_search', 'mcp__docs__lookup'],
       usage: { model: 'gpt-6.2-sol', inputTokens: 400, cacheReadTokens: 800, outputTokens: 90, cacheWriteTokens: 0 } });
     expect(events).toEqual([{ kind: 'started', model: 'gpt-6.2-sol' }, { kind: 'tool_call', name: 'mcp__sbrain__memory_search', item: 'mcpToolCall' },
       { kind: 'tool_call', name: 'mcp__docs__lookup', item: 'mcpToolCall' }, { kind: 'finished', isError: false, status: 'completed' }]);
-    const r2 = await s.turn('again', { timeoutMs: 10_000 });
+    const r2 = await s.turn('again', { idleMs: 10_000 });
     expect(r2).toMatchObject({ ok: true, usage: { inputTokens: 400, cacheReadTokens: 800, outputTokens: 90 } }); // the delta, not the thread total
     expect(s.usage()).toEqual({ model: 'gpt-6.2-sol', inputTokens: 800, cacheReadTokens: 1600, outputTokens: 180, cacheWriteTokens: 0 });
     await s.close();
@@ -165,14 +165,14 @@ describe('sessions and turns', () => {
     expect(liveCount()).toBe(before + 1);
     await s.close();
     await until(() => liveCount() === before);
-    expect(await s.turn('after close', { timeoutMs: 1_000 })).toMatchObject({ ok: false, reason: 'failed', toolCalls: [] });
+    expect(await s.turn('after close', { idleMs: 1_000 })).toMatchObject({ ok: false, reason: 'failed', toolCalls: [] });
   }, 30_000);
 
   it('closing during a running turn interrupts it, then ends the app-server', async () => {
     const f = fake({ hang: true });
     const before = liveCount();
     const s = await codexDriver(engine(f.bin)).open(OPEN);
-    const p = s.turn('long', { timeoutMs: 60_000 });
+    const p = s.turn('long', { idleMs: 60_000 });
     await until(() => sent(f.received(), 'turn/start').length === 1);
     await new Promise((r) => setTimeout(r, 100));
     const t0 = Date.now();
@@ -186,11 +186,11 @@ describe('sessions and turns', () => {
   it('a failed turn reports its final error, not a retried one; a turn with no agent message is no_reply', async () => {
     const failed = fake({ errors: [{ message: 'stream disconnected; retrying', willRetry: true }], failWith: 'usage limit reached' });
     const events: DriverEvent[] = [];
-    const r = await runOneTurn(codexDriver(engine(failed.bin)), OPEN, 'go', { timeoutMs: 10_000, onEvent: (e) => events.push(e) });
+    const r = await runOneTurn(codexDriver(engine(failed.bin)), OPEN, 'go', { idleMs: 10_000, onEvent: (e) => events.push(e) });
     expect(r).toMatchObject({ ok: false, reason: 'failed', detail: 'turn failed: usage limit reached' });
     expect(events).toContainEqual({ kind: 'finished', isError: true, status: 'failed' });
     const silent = fake({ noReply: true, tools: ['memory_search'] });
-    expect(await runOneTurn(codexDriver(engine(silent.bin)), OPEN, 'go', { timeoutMs: 10_000 }))
+    expect(await runOneTurn(codexDriver(engine(silent.bin)), OPEN, 'go', { idleMs: 10_000 }))
       .toMatchObject({ ok: false, reason: 'no_reply', detail: 'the turn completed with no agent message', toolCalls: ['mcp__sbrain__memory_search'] });
   }, 30_000);
 
@@ -198,7 +198,7 @@ describe('sessions and turns', () => {
     const f = fake({ review: '[P1] strategy.ts: the guard is inverted.', tools: ['sbrain/memory_search'], usage: { input: 500, output: 40 }, reply: 'not this' });
     const events: DriverEvent[] = [];
     const r = await runOneTurn(codexDriver(engine(f.bin, { effort: 'high' })), { ...OPEN, systemAppend: 'review instructions' }, 'the prompt',
-      { timeoutMs: 10_000, onEvent: (e) => events.push(e) }, { baseBranch: 'abc123def456' });
+      { idleMs: 10_000, onEvent: (e) => events.push(e) }, { baseBranch: 'abc123def456' });
     expect(r).toMatchObject({ ok: true, text: '[P1] strategy.ts: the guard is inverted.', toolCalls: ['mcp__sbrain__memory_search'],
       usage: { inputTokens: 500, outputTokens: 40 } });
     expect(events.at(-1)).toEqual({ kind: 'finished', isError: false, status: 'completed' });
@@ -212,10 +212,10 @@ describe('sessions and turns', () => {
     expect(JSON.stringify(frames)).not.toContain('the prompt');
     // a refused review/start is a failed turn with nothing re-sent; a review that fails reports it
     const failed = fake({ failWith: 'usage limit reached' });
-    expect(await runOneTurn(codexDriver(engine(failed.bin)), OPEN, 'p', { timeoutMs: 10_000 }, { baseBranch: 'abc' }))
+    expect(await runOneTurn(codexDriver(engine(failed.bin)), OPEN, 'p', { idleMs: 10_000 }, { baseBranch: 'abc' }))
       .toMatchObject({ ok: false, reason: 'failed', detail: 'turn failed: usage limit reached' });
     const lost = fake({ dropReply: ['review/start'] });
-    const l = await runOneTurn(codexDriver(engine(lost.bin, { timeouts: { requestMs: 2_000 } })), OPEN, 'p', { timeoutMs: 10_000 }, { baseBranch: 'abc' });
+    const l = await runOneTurn(codexDriver(engine(lost.bin, { timeouts: { requestMs: 2_000 } })), OPEN, 'p', { idleMs: 10_000 }, { baseBranch: 'abc' });
     expect(l).toMatchObject({ ok: true, text: 'no issues found' }); // the answer lost, the turn read back and followed (D-302)
     expect(sent(lost.received(), 'review/start')).toHaveLength(1);
   }, 30_000);
@@ -224,8 +224,8 @@ describe('sessions and turns', () => {
     const f = fake();
     const s = await codexDriver(engine(f.bin)).open({ ...OPEN, start: { kind: 'once' } });
     expect(s.engineSessionId).toBeNull();
-    expect((await s.turn('one', { timeoutMs: 10_000 })).ok).toBe(true);
-    await expect(s.turn('two', { timeoutMs: 10_000 })).rejects.toThrow('a one-off session takes one turn');
+    expect((await s.turn('one', { idleMs: 10_000 })).ok).toBe(true);
+    await expect(s.turn('two', { idleMs: 10_000 })).rejects.toThrow('a one-off session takes one turn');
     await s.close();
     expect(params(sent(f.received(), 'thread/start')[0])['ephemeral']).toBe(true);
   }, 30_000);
@@ -237,7 +237,7 @@ describe('sessions and turns', () => {
       { method: 'item/tool/requestUserInput', params: {} },
       { method: 'item/tool/call', params: {} },
     ] });
-    const r = await runOneTurn(codexDriver(engine(f.bin)), OPEN, 'go', { timeoutMs: 10_000 });
+    const r = await runOneTurn(codexDriver(engine(f.bin)), OPEN, 'go', { idleMs: 10_000 });
     expect(r.ok).toBe(true);
     const answers = JSON.parse((r.ok ? r.text : '').replace(/^done /, '')) as unknown[];
     expect(answers).toEqual([{ result: { decision: 'acceptForSession' } }, { result: { action: 'decline', content: null, _meta: null } },
@@ -252,7 +252,7 @@ describe('sessions and turns', () => {
     await expect(codexDriver(engine(f.bin)).open(OPEN)).rejects.toThrow(/gpt-6\.2-sol is not in the account's model\/list \(gpt-6\.2-astra\)/);
     await until(() => liveCount() === before);
     expect(methods(f.received())).not.toContain('thread/start');
-    const astra = await runOneTurn(codexDriver(engine(f.bin, { model: 'gpt-6.2-astra', effort: 'high' })), OPEN, 'go', { timeoutMs: 10_000 });
+    const astra = await runOneTurn(codexDriver(engine(f.bin, { model: 'gpt-6.2-astra', effort: 'high' })), OPEN, 'go', { idleMs: 10_000 });
     expect(astra).toMatchObject({ ok: true, usage: { model: 'gpt-6.2-astra' } });
     expect(CODEX_MODELS).toEqual(['gpt-6.2-sol', 'gpt-6.2-astra']);
   }, 30_000);
@@ -274,14 +274,14 @@ describe('resume', () => {
     const f = fake({ knownThreads: ['thread-kept'] });
     const s = await codexDriver(engine(f.bin)).open({ ...OPEN, start: { kind: 'resume', id: 'thread-kept' } });
     expect(s.engineSessionId).toBe('thread-kept');
-    expect(await s.turn('next message', { timeoutMs: 10_000 })).toMatchObject({ ok: true });
+    expect(await s.turn('next message', { idleMs: 10_000 })).toMatchObject({ ok: true });
     await s.close();
     const frames = f.received();
     expect(methods(frames)).toEqual(['initialize', 'initialized', 'model/list', 'thread/resume', 'thread/turns/list', 'turn/start']);
     expect(params(sent(frames, 'thread/resume')[0])).toMatchObject({ threadId: 'thread-kept', excludeTurns: true, approvalPolicy: 'never',
       sandbox: 'danger-full-access', developerInstructions: 'the charter' });
 
-    const gone = await runOneTurn(codexDriver(engine(f.bin)), { ...OPEN, start: { kind: 'resume', id: 'thread-gone' } }, 'hi', { timeoutMs: 10_000 });
+    const gone = await runOneTurn(codexDriver(engine(f.bin)), { ...OPEN, start: { kind: 'resume', id: 'thread-gone' } }, 'hi', { idleMs: 10_000 });
     expect(gone).toMatchObject({ ok: false, reason: 'failed', toolCalls: [], engineSessionId: 'thread-gone' });
     expect(!gone.ok && gone.detail).toMatch(/^thread\/resume refused: .*no rollout found/);
   }, 30_000);
@@ -289,7 +289,7 @@ describe('resume', () => {
   it('a resumed thread\'s earlier turn is never taken for a lost turn/start (the open seeds it)', async () => {
     const f = fake({ history: { 'thread-old': { replies: ['old answer'] } }, ignore: ['turn/start'] });
     const r = await runOneTurn(codexDriver(engine(f.bin, { timeouts: { requestMs: 500 } })),
-      { ...OPEN, start: { kind: 'resume', id: 'thread-old' } }, 'go', { timeoutMs: 10_000 });
+      { ...OPEN, start: { kind: 'resume', id: 'thread-old' } }, 'go', { idleMs: 10_000 });
     expect(r).toMatchObject({ ok: false, reason: 'failed', toolCalls: [] });
     expect(!r.ok && r.detail).toMatch(/shows no new turn: whether the turn started is unknown/);
     expect(JSON.stringify(r)).not.toContain('old answer');
@@ -300,10 +300,10 @@ describe('resume', () => {
     const f = fake({ history: { 'thread-big': { replies: ['earlier'], total: { input: 1_900_000, output: 100_000 } } },
       usage: { input: 100, output: 10 } });
     const s = await codexDriver(engine(f.bin)).open({ ...OPEN, start: { kind: 'resume', id: 'thread-big' } });
-    const r = await s.turn('next', { timeoutMs: 10_000 });
+    const r = await s.turn('next', { idleMs: 10_000 });
     expect(r).toMatchObject({ ok: true, usage: { inputTokens: 100, outputTokens: 10 } });
     expect(s.usage()).toMatchObject({ inputTokens: 100, outputTokens: 10 });
-    const r2 = await s.turn('again', { timeoutMs: 10_000 });
+    const r2 = await s.turn('again', { idleMs: 10_000 });
     expect(r2).toMatchObject({ ok: true, usage: { inputTokens: 100, outputTokens: 10 } });
     expect(s.usage()).toMatchObject({ inputTokens: 200, outputTokens: 20 });
     await s.close();
@@ -314,7 +314,7 @@ describe('stopping a turn (C5, C8): turn/interrupt, never a second turn/start', 
   it('a timeout interrupts the turn; the session takes another turn', async () => {
     const f = fake({ hang: true });
     const s = await codexDriver(engine(f.bin)).open(OPEN);
-    const r = await s.turn('long', { timeoutMs: 300 });
+    const r = await s.turn('long', { idleMs: 300 });
     expect(r).toMatchObject({ ok: false, reason: 'timeout' });
     await s.close();
     expect(sent(f.received(), 'turn/start')).toHaveLength(1);
@@ -324,13 +324,13 @@ describe('stopping a turn (C5, C8): turn/interrupt, never a second turn/start', 
   it('interrupt() and the caller\'s signal stop the turn as failed', async () => {
     const f = fake({ hang: true, tools: ['shell'] });
     const s = await codexDriver(engine(f.bin)).open(OPEN);
-    const p = s.turn('long', { timeoutMs: 30_000 });
+    const p = s.turn('long', { idleMs: 30_000 });
     await until(() => sent(f.received(), 'turn/start').length === 1);
     await new Promise((r) => setTimeout(r, 100));
     s.interrupt();
     expect(await p).toMatchObject({ ok: false, reason: 'failed', detail: 'interrupted', toolCalls: ['mcp__sbrain__shell'] });
     const ctl = new AbortController();
-    const q = s.turn('again', { timeoutMs: 30_000, signal: ctl.signal });
+    const q = s.turn('again', { idleMs: 30_000, signal: ctl.signal });
     await until(() => sent(f.received(), 'turn/start').length === 2);
     ctl.abort();
     expect(await q).toMatchObject({ ok: false, reason: 'failed', detail: 'interrupted' });
@@ -349,7 +349,7 @@ describe('stopping a turn (C5, C8): turn/interrupt, never a second turn/start', 
     let tool = 0;
     try {
       const t0 = Date.now();
-      const p = s.turn('long', { timeoutMs: 1_000 });
+      const p = s.turn('long', { idleMs: 1_000 });
       await until(hasPid(childPidFile));
       server = pidIn(pidFile);
       tool = pidIn(childPidFile);
@@ -357,7 +357,7 @@ describe('stopping a turn (C5, C8): turn/interrupt, never a second turn/start', 
       expect(await p).toMatchObject({ ok: false, reason: 'timeout' });
       expect(Date.now() - t0).toBeLessThan(3_000);
       await until(() => !alive(server) && !alive(tool), 1_000); // killed by the driver, before close()
-      expect(await s.turn('next', { timeoutMs: 1_000 })).toMatchObject({ ok: false, reason: 'failed' });
+      expect(await s.turn('next', { idleMs: 1_000 })).toMatchObject({ ok: false, reason: 'failed' });
       await s.close();
       expect(sent(f.received(), 'turn/start')).toHaveLength(1);
     } finally {
@@ -368,8 +368,8 @@ describe('stopping a turn (C5, C8): turn/interrupt, never a second turn/start', 
   it('tokens are metered, never capped (D-315): turns past any former budget complete, and the next one starts', async () => {
     const f = fake({ usageEarly: true, usage: { input: 900_000, output: 100_000 } });
     const s = await codexDriver(engine(f.bin)).open({ ...OPEN });
-    expect(await s.turn('one', { timeoutMs: 10_000 })).toMatchObject({ ok: true, usage: { inputTokens: 900_000, outputTokens: 100_000 } });
-    expect(await s.turn('two', { timeoutMs: 10_000 })).toMatchObject({ ok: true });
+    expect(await s.turn('one', { idleMs: 10_000 })).toMatchObject({ ok: true, usage: { inputTokens: 900_000, outputTokens: 100_000 } });
+    expect(await s.turn('two', { idleMs: 10_000 })).toMatchObject({ ok: true });
     await s.close();
     expect(sent(f.received(), 'turn/start')).toHaveLength(2);
     expect(sent(f.received(), 'turn/interrupt')).toHaveLength(0);
@@ -378,7 +378,7 @@ describe('stopping a turn (C5, C8): turn/interrupt, never a second turn/start', 
   it('a lost turn/start answer is read back with thread/turns/list and the started turn followed, not re-sent', async () => {
     const f = fake({ dropReply: ['turn/start'], reply: 'finished anyway' });
     const log = memLog();
-    const r = await runOneTurn(codexDriver(engine(f.bin, { log, timeouts: { requestMs: 500 } })), OPEN, 'go', { timeoutMs: 10_000 });
+    const r = await runOneTurn(codexDriver(engine(f.bin, { log, timeouts: { requestMs: 500 } })), OPEN, 'go', { idleMs: 10_000 });
     expect(r).toMatchObject({ ok: true, text: 'finished anyway' });
     const frames = f.received();
     expect(sent(frames, 'turn/start')).toHaveLength(1);
@@ -392,11 +392,11 @@ describe('stopping a turn (C5, C8): turn/interrupt, never a second turn/start', 
     const s = await codexDriver(engine(f.bin, { timeouts: { requestMs: 500 } })).open(OPEN);
     const server = pidIn(pidFile);
     try {
-      const r = await s.turn('go', { timeoutMs: 10_000 });
+      const r = await s.turn('go', { idleMs: 10_000 });
       expect(r).toMatchObject({ ok: false, reason: 'failed', toolCalls: [] });
       expect(!r.ok && r.detail).toMatch(/^turn\/start went unanswered \(.*\) and thread\/turns\/list shows no new turn: whether the turn started is unknown; app-server killed; not re-sent$/);
       await until(() => !alive(server), 1_000); // a turn the read missed cannot run unseen
-      expect(await s.turn('again', { timeoutMs: 1_000 })).toMatchObject({ ok: false, reason: 'failed' });
+      expect(await s.turn('again', { idleMs: 1_000 })).toMatchObject({ ok: false, reason: 'failed' });
       await s.close();
       expect(sent(f.received(), 'turn/start')).toHaveLength(1);
     } finally {
@@ -406,7 +406,7 @@ describe('stopping a turn (C5, C8): turn/interrupt, never a second turn/start', 
 
   it('the turn timeout while turn/start is unanswered: reported as a timeout, the state unknown', async () => {
     const f = fake({ ignore: ['turn/start'] });
-    const r = await runOneTurn(codexDriver(engine(f.bin, { timeouts: { requestMs: 500 } })), OPEN, 'go', { timeoutMs: 100 });
+    const r = await runOneTurn(codexDriver(engine(f.bin, { timeouts: { requestMs: 500 } })), OPEN, 'go', { idleMs: 100 });
     expect(r).toMatchObject({ ok: false, reason: 'timeout', toolCalls: [] });
     expect(!r.ok && r.detail).toMatch(/^timeout: turn\/start went unanswered .*whether the turn started is unknown; app-server killed; not re-sent$/);
     expect(sent(f.received(), 'turn/start')).toHaveLength(1);
@@ -415,7 +415,7 @@ describe('stopping a turn (C5, C8): turn/interrupt, never a second turn/start', 
   it('a stop while turn/start is still being taken waits for its answer, then interrupts the turn it names', async () => {
     const f = fake({ hang: true, slowTurnStart: 400 }); // the turn is listed and answered only 400 ms after turn/start
     const s = await codexDriver(engine(f.bin)).open(OPEN);
-    const p = s.turn('go', { timeoutMs: 30_000 });
+    const p = s.turn('go', { idleMs: 30_000 });
     await until(() => sent(f.received(), 'turn/start').length === 1);
     s.interrupt();
     expect(await p).toMatchObject({ ok: false, reason: 'failed', detail: 'interrupted' });
@@ -424,7 +424,7 @@ describe('stopping a turn (C5, C8): turn/interrupt, never a second turn/start', 
     expect(params(sent(frames, 'turn/interrupt')[0])['turnId']).toMatch(/^turn-/);
     expect(sent(frames, 'thread/turns/list')).toHaveLength(0);
     const ctl = new AbortController();
-    const q = s.turn('again', { timeoutMs: 30_000, signal: ctl.signal }); // the session is still up
+    const q = s.turn('again', { idleMs: 30_000, signal: ctl.signal }); // the session is still up
     await until(() => sent(f.received(), 'turn/start').length === 2);
     ctl.abort();
     expect(await q).toMatchObject({ ok: false, reason: 'failed', detail: 'interrupted' });
@@ -436,10 +436,10 @@ describe('stopping a turn (C5, C8): turn/interrupt, never a second turn/start', 
   it('the app-server dying during turn/start: the turn\'s state is unknown, nothing re-sent, the session has ended', async () => {
     const f = fake({ exitOn: { method: 'turn/start', code: 3 } });
     const s = await codexDriver(engine(f.bin)).open(OPEN);
-    const r = await s.turn('go', { timeoutMs: 10_000 });
+    const r = await s.turn('go', { idleMs: 10_000 });
     expect(r).toMatchObject({ ok: false, reason: 'failed' });
     expect(!r.ok && r.detail).toMatch(/app-server exited \(code 3\).*unknown; not re-sent/);
-    expect(await s.turn('again', { timeoutMs: 1_000 })).toMatchObject({ ok: false, reason: 'failed' });
+    expect(await s.turn('again', { idleMs: 1_000 })).toMatchObject({ ok: false, reason: 'failed' });
     await s.close();
     expect(sent(f.received(), 'turn/start')).toHaveLength(1);
   }, 30_000);
@@ -450,7 +450,7 @@ describe('floor events (C6)', () => {
     const f = fake({ reroute: { from: 'gpt-6.2-sol', to: 'gpt-6.2-sol-safe' } });
     const log = memLog();
     const events: DriverEvent[] = [];
-    const r = await runOneTurn(codexDriver(engine(f.bin, { log })), OPEN, 'go', { timeoutMs: 10_000, onEvent: (e) => events.push(e) });
+    const r = await runOneTurn(codexDriver(engine(f.bin, { log })), OPEN, 'go', { idleMs: 10_000, onEvent: (e) => events.push(e) });
     expect(r).toMatchObject({ ok: true, usage: { model: 'gpt-6.2-sol-safe' } });
     expect(events).toContainEqual({ kind: 'rerouted', from: 'gpt-6.2-sol', to: 'gpt-6.2-sol-safe', reason: 'highRiskCyberActivity' });
     expect(log.lines.find((l) => l.msg === 'codex_model_rerouted')).toMatchObject({ level: 'warn',
@@ -463,7 +463,7 @@ describe('floor events (C6)', () => {
     const f = fake({ rateLimits: { ordinaryUsageAllowed: true, rateLimitsByLimitId: null, rateLimitResetCredits: null, accountId: null,
       rateLimitUpsell: null, rateLimits } });
     const seen: unknown[] = [];
-    await runOneTurn(codexDriver(engine(f.bin, { onRateLimits: (a, r) => seen.push([a, r.primary?.usedPercent]) })), OPEN, 'go', { timeoutMs: 10_000 });
+    await runOneTurn(codexDriver(engine(f.bin, { onRateLimits: (a, r) => seen.push([a, r.primary?.usedPercent]) })), OPEN, 'go', { idleMs: 10_000 });
     expect(seen).toEqual([['main', 30]]);
   }, 30_000);
 });
@@ -473,7 +473,7 @@ describe('halt (C5): the app-server and its setsid grandchild die within a secon
     const pidFile = join(scratch, 'grandchild.pid');
     const f = fake({ hang: true, toolChild: { code: 'setInterval(() => {}, 1 << 30)', pidFile } });
     const s = await codexDriver(engine(f.bin)).open(OPEN);
-    const p = s.turn('long', { timeoutMs: 60_000 });
+    const p = s.turn('long', { idleMs: 60_000 });
     await until(() => existsSync(pidFile) && readFileSync(pidFile, 'utf8') !== '');
     const grandchild = Number(readFileSync(pidFile, 'utf8'));
     expect(alive(grandchild)).toBe(true);

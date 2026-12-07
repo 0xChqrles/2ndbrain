@@ -30,7 +30,7 @@ import { SLACK_SEND_TYPES, slackEscape, slackReplyTarget } from '../gate/slack.j
 import { TELEGRAM_SEND_TYPES, telegramTopicOf } from '../gate/telegram.js';
 import { checkSinkText, formatFlags } from '../core/containment.js';
 import { StepError } from '../runner/engine.js';
-import { cardLine, DEFAULT_CONSULT_TIMEOUT_MS, getStage, loadOwnerSettings, normalizeForQuote, runOutput,
+import { cardLine, getStage, loadOwnerSettings, normalizeForQuote, runOutput,
   runStep, threadMessages, transitionCase, type CaseState, type NextJob, type OrchDeps } from './support.js';
 
 export interface CaseRow {
@@ -178,7 +178,6 @@ export async function consultStage(deps: OrchDeps, caseId: string, revision: num
     const request = ConsultRequest.parse({ v: 1, question: `${ask.text}\n\nQuoted from the thread: "${ask.quote}"`.slice(0, 2000),
       why: 'The owner needs to know if this is feasible before replying.', want: 'feasibility', mode: 'quick',
       context_refs: c.source_event === null ? [] : [{ kind: 'event', id: c.source_event }] });
-    const deadline = new Date(deps.now().getTime() + (deps.consultTimeoutMs ?? DEFAULT_CONSULT_TIMEOUT_MS));
     const out = await runStep(deps, { agent: lead, sessionAgent: 'cos', runtime: 'agent', triggerKind: consultKind(revision),
       crashAt: 'orch.step.consult.after_model_call',
       triggerRef: caseId, treeId: c.tree_id, caseId, domain: c.domain,
@@ -186,7 +185,7 @@ export async function consultStage(deps: OrchDeps, caseId: string, revision: num
       // The Lead's lane (plan L7): the lead ladder, the other plan then the API lane; the callee session carries it.
       pick: { route: request.mode === 'thorough' ? 'lead_thorough' : 'lead', harness: 'claude' } },
     (auth) => deps.steps.consulter.consult({ caseId, treeId: c.tree_id, domain: c.domain, leadAgent: lead, projectId,
-      fromSessionId: auth.sessionId, request, deadline, signal, ...(isClaudeLane(auth.lane) ? { lane: auth.lane } : {}),
+      fromSessionId: auth.sessionId, request, signal, ...(isClaudeLane(auth.lane) ? { lane: auth.lane } : {}),
       ...(auth.onUsage ? { onUsage: auth.onUsage } : {}) }),
     (o) => ConsultOutcomeSchema.parse(o) as unknown as JsonObject);
     outcome = ConsultOutcomeSchema.parse(out) as ConsultOutcome;
@@ -576,7 +575,7 @@ export async function proposeStage(deps: OrchDeps, caseId: string, revision: num
 /** The CoS session a proposal is made under; it calls no model. */
 async function openCosSession(deps: OrchDeps, c: CaseRow): Promise<string> {
   const s = await openSession(deps.sql, deps.gate, { agentId: 'cos', domain: c.domain, originChannel: 'event', caseId: c.id,
-    treeId: c.tree_id, ttlSeconds: 600 });
+    treeId: c.tree_id });
   return s.id;
 }
 

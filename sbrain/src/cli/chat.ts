@@ -14,6 +14,7 @@ import type { Sql } from '../core/db.js';
 import { isClaudeLane, type ClaudeLane, type Lane } from '../core/lanes.js';
 import { DEFAULT_MODE, isMode, loadModeCard, redoInstruction, validateReply, type ModeCard } from '../core/modes.js';
 import { l0Directives } from '../gate/claims.js';
+import { SESSION_IDLE_MS } from '../harness/driver.js';
 import { exhaustedText } from '../llmproxy/picker.js';
 import { StepError } from '../runner/engine.js';
 import type { RunUsage } from '../orch/ports.js';
@@ -160,7 +161,7 @@ export function chatActivation(deps: StepDeps, o: { agentId: string; domain: str
     try {
       out = await runStep(deps, { agent: o.agentId, runtime: 'agent', triggerKind: 'message', triggerRef: t.messageId,
         treeId: t.messageId, caseId: null, domain: o.domain, originChannel: 'cli', priority: 'owner',
-        ttlSeconds: TURN_TTL_SECONDS, crashAt: null, manifest: { thread: t.threadId, message: t.messageId, mode: t.mode },
+        crashAt: null, manifest: { thread: t.threadId, message: t.messageId, mode: t.mode },
         // The owner's terminal sessions run on Claude (the plans, then the Console key; D-316): with every lane refused
         // by Anthropic the turn says so.
         pick: { route: o.route?.(t.mode) ?? 'lead', harness: 'claude', prefer: o.prefer?.() ?? null,
@@ -200,10 +201,6 @@ export function chatPrompt(i: Pick<ChatTurnInput, 'history' | 'message' | 'redo'
 
 export const CHAT_USAGE = 'usage: sbrain chat <pl:<project> | cos | lead:pro | lead:perso> [--mode <quick|discuss|explore|review|brainstorm|socratic|decide|plan>] [--thorough]';
 
-/** Per turn: a quick turn answers in a few tool calls; a thorough one may read more [ASSUMPTION]. */
-const TURN_TIMEOUT_MS = 5 * 60_000;
-/** The turn's gate session: its two tries (first and redo) and a margin [ASSUMPTION: as the web turn, 30 min]. */
-const TURN_TTL_SECONDS = 30 * 60;
 
 /** `sbrain chat …` from the command line (needs `sbrain serve`: its metering proxy, gate MCP endpoint and orch). */
 export async function runChatCommand(argv: readonly string[], log: import('../core/log.js').Logger): Promise<number> {
@@ -360,7 +357,7 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
             const cwd = plainDir ?? '.';
             const resume = lane === undefined || engineLane === lane ? engineSessionId : null;
             const t = await runAgentTurn(claudeDriver(laneEngine), { sessionToken: session.token, mcpUrl: addr.mcpUrl, cwd, mode: turnMode,
-              timeoutMs: TURN_TIMEOUT_MS, engineSessionId: resume, halted: () => watcher.halted(),
+              idleMs: SESSION_IDLE_MS, engineSessionId: resume, halted: () => watcher.halted(),
               systemAppend: agentSessionSystemAppend({ agentId, charter, workdir: cwd, modeCard: { id: i.mode.id, body: i.mode.prompt },
                 directives: i.directives }),
               prompts: { resume: chatPrompt({ history: [], message: i.message, redo: i.redo }), fresh: chatPrompt(i) } });
@@ -378,7 +375,7 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
           }
           const t = await runLeadTurn(laneEngine, { sessionToken: session.token, mcpUrl: addr.mcpUrl, cwd: repo.dir,
             mode: turnMode,
-            timeoutMs: TURN_TIMEOUT_MS,
+            idleMs: SESSION_IDLE_MS,
             systemAppend: leadOwnerSystemAppend({ agentId, charter, repoCommit: repo.commit, branch: repo.branch, leadBranch: repo.leadBranch,
               modeCard: { id: i.mode.id, body: i.mode.prompt }, directives: i.directives }),
             prompt: chatPrompt(i) }).finally(() => repo.release());

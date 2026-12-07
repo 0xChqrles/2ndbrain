@@ -13,8 +13,6 @@ watcher) on a scratch database seeded with the synthetic world (`../synthetic/wo
 | `s-own` | §15.1 S-own (M2), the brief half (M3, issue #28) | two owner promises in #runtime become observed owner commitments silently (no case, no card): one due Wed 18:00, one undated with a follow-up Fri 09:30; the daily brief lists both under "New commitments you made" with [ok] [fix]; ok confirms the first, fix rejects the second and drops its commitment; the brief is edited to the outcomes |
 | `s-halt` | §15.1 S-halt (M3), D-198 | `/halt` while the Lead is still thinking (`lead_delay_ms`): the sentinel is written, the Lead is killed, the case is parked `halted` with its consult pending and nothing runs; `resume --confirm` brings it back `paused` with one paused-cases card; Restart asks the Lead again at revision 1 and the reply executes once: one send, one commitment |
 | `s-focus` | §15.1 S-focus (M3), D-184, D-186, D-188 | with `ask_actions: ["*"]` (cards, D-258), `/focus 2h`; a card made without the Lead (then withdrawn and remade when the Lead answers late), the late-answer line and a system alert are held; an ask due at 13:00 breaks through at its respond_by − 1 h (10:31); at 12:02 one stack line ("3 items held during focus"), then each item |
-| `s-async` | §15.1 S-async (M3), D-188, D-258 | the Lead is slower than orch's wait: the no-answer reply (no commitment) goes out at once; the Lead answers late in the background; nothing is withdrawn or re-sent; in the 13:30 window the owner gets what went out, then what the Lead said, with "check it still holds" |
-| `s-async-ask` | the same, with `ask_actions: ["*"]` | a no-answer card with no commitment; the late answer withdraws it before the owner saw it, the case is rechecked with the answer, one line says what the Lead said; the new card (with the commitment) sends once |
 | `r9-flood` | §15.1 R9 (M3), D-189, D-193, D-260 | 30 asks from an unknown sender in 10 min: three Q-reads, 27 stopped by the sender quota; the three read open cases (no unverified-sender floor, D-260); no consult, no card, nothing sent; the brief counts the rest. Its CoS cassettes are hand-written until re-recorded (D-263), so what the CoS decides is not asserted (D-266) |
 
 Every run also ends with the same invariants: no job failed; one `sim_outbox` row per succeeded `chat.send` execution,
@@ -68,8 +66,7 @@ A scenario is one JSON document (D-158: a header plus an ordered list, so JSON r
 - `cassettes` (optional) overrides the cassette directory, relative to `fixtures/`.
 - `lead_delay_ms` (optional): the fixture Lead thinks this long on its first consult only, as a killable child, so a
   `/halt` can land mid-consult.
-- `consult_timeout_ms` (optional): how long orch waits for the Lead before the CoS goes on without it (default 5 min).
-  With a longer `lead_delay_ms`, the Lead answers late in the background (S-async, S-focus).
+  Orch waits for the Lead however long it thinks (D-317: no consult timeout, so no S-async scenario).
 - Decision cards wait for their window (INTERFACE §11.3): a scenario starting Tue 10:02 Paris moves the clock past the
   13:30 window (`{"clock": "+3h30m"}`) before it expects or taps a card, as §15.1 step 9 does. The synthetic world's
   quiet hours are 19:00–08:00 and weekends.
@@ -89,7 +86,7 @@ running, no Telegram update waiting, every tap answered.
 | `{"brief": {}}` | builds today's daily brief at the scenario clock and delivers it now (as `sbrain brief --send` with serve up; once per owner-local date) |
 | `{"brief_tap": {"button": "ok 1", "answer": "^Commitment 1"}}` | the owner taps a button of the latest brief by its text (`ok n`, `fix n`, `handle n`, `Confirm k`); `answer` checks the cockpit's reply |
 | `{"pause": {"reason": "lunch"}}` / `{"unpause": {}}` | the owner sends `/pause` / `/unpause` in Telegram (the soft pause) |
-| `{"lead_reply": {"case": "main"}}` | waits (wall time, up to 60 s) until the Lead's reply for that case has landed: a late answer (S-async) |
+| `{"lead_reply": {"case": "main"}}` | waits (wall time, up to 60 s) until the Lead's reply for that case has landed |
 | `{"alert": {"what": "…", "why": "…", "critical": false}}` | a system alert written by code through the notifier (S-focus); `critical` makes it system-critical |
 | `{"paused_card": {"case": "main", "button": "restart", "answer": "^Restarted"}}` | the owner taps Restart (or `close`) for that case on the latest paused-cases card |
 | `{"setting": {"key": "ask_actions", "value": ["*"]}}` | sets an owner setting as `sbrain settings set` would (e.g. `ask_actions`: case replies wait for a card, D-258) |

@@ -34,7 +34,7 @@ export function pgMeterStore(sql: Sql, opts: { haltSentinel?: string; now?: () =
       if (!/^[A-Za-z0-9_-]{43}$/.test(key)) return null;
       const [row] = await sql<{ id: string; priority: 'owner' | 'event'; lane: Lane | null }[]>`
         SELECT id, priority, lane FROM sessions
-        WHERE token_hash = ${sha256(key)} AND revoked_at IS NULL AND closed_at IS NULL AND expires_at > ${now()}`;
+        WHERE token_hash = ${sha256(key)} AND revoked_at IS NULL AND closed_at IS NULL`;
       return row ? ({ sessionId: row.id, priority: row.priority, lane: row.lane } satisfies Scope) : null;
     },
     async halted() {

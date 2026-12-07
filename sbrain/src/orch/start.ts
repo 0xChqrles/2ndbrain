@@ -1,14 +1,14 @@
 // Orch as a module of `sbrain serve` (docs/m0-runtime.md): the job worker running the pipeline handlers, a second
-// worker for missions (at most `missionConcurrency` at once, §10.6, so a long mission never holds a pipeline slot), a
-// third for the other background sessions (heartbeat wakes, mission reviews: up to 10 min each, D-282), a fourth for
-// the owner's turns and the Lead consults (minutes each, D-284), plus
+// worker for missions, a third for the other background sessions (heartbeat wakes, mission reviews, D-282), a fourth
+// for the owner's turns and the Lead consults (D-284). Each worker runs every job it claims at once: no concurrency
+// cap (D-317); the separation only keeps each kind's claim loop apart. Plus
 // the timers: the gate's outbox every second, the expiry and reconciliation sweeps every minute, and, when the
 // entrypoint turns it on, the CoS heartbeat (plan A8, D-281). Each pass ends with syncCases, so a case follows its card
 // (approved, executed, invalidated, expired) within a tick.
 
 import { z } from 'zod';
 import { closeAndNotify } from './threads.js';
-import { closeIdleTopicThreads, leadTurnStage, TelegramTarget, telegramReplyStage } from './ownerturn.js';
+import { closeIdleTopicThreads, leadTurnStage, TelegramTarget, telegramReplyStage, threadCloseReady } from './ownerturn.js';
 import type { OffsetClock } from '../core/clock.js';
 import { expireConsults } from '../gate/consult.js';
 import { expireApprovals, expirePending, reconcileStuck, runOutbox } from '../gate/gateway.js';
@@ -61,7 +61,11 @@ export function pipelineHandlers(deps: OrchDeps): Handlers {
     },
     notify: async (j) => { await notifyStage(deps, payload(z.object({ proposal_id: Uuid }), j).proposal_id); },
     // An owner conversation with a Lead ended (sbrain chat, attach, a Remote Control session): captures → recap cards.
-    'thread.close': async (j) => { await closeAndNotify(deps, payload(z.object({ thread_id: Uuid }), j).thread_id); },
+    'thread.close': async (j) => {
+      const threadId = payload(z.object({ thread_id: Uuid }), j).thread_id;
+      await threadCloseReady(deps.sql, threadId); // a `/done` during a turn closes after it (D-317)
+      await closeAndNotify(deps, threadId);
+    },
     // The owner's message in a cockpit conversation (web, M3 #44) or a Telegram topic (`telegram`: where to answer, D-279).
     'lead.turn': async (j) => {
       const p = payload(z.object({ thread_id: Uuid, message_id: Uuid, telegram: TelegramTarget.optional() }), j);
@@ -85,26 +89,12 @@ export function pipelineHandlers(deps: OrchDeps): Handlers {
   };
 }
 
-/** Tasks the missions' worker runs, and only it. */
+/** Tasks the missions' worker runs, and only it (every mission at once, D-317). */
 export const MISSION_TASKS: readonly TaskName[] = ['mission.run'];
-/** Missions at once (§10.6) [ASSUMPTION: 2, the spec's default]. */
-export const DEFAULT_MISSION_CONCURRENCY = 2;
-/**
- * Background agent sessions of up to 10 minutes (a heartbeat wake, a mission's review), or 20 for the cross-vendor
- * review (D-309): a worker of their own, so the pipeline's slots only run short jobs and the owner's replies are never
- * held behind them (D-282).
- */
+/** Background agent sessions (a heartbeat wake, a mission's review and report): a worker of their own (D-282). */
 export const BACKGROUND_TASKS: readonly TaskName[] = ['cos.heartbeat', 'mission.xreview', 'mission.report'];
-/** Background sessions at once [ASSUMPTION: 2: a heartbeat and a review side by side]. */
-export const DEFAULT_BACKGROUND_CONCURRENCY = 2;
-/**
- * Owner turns (up to 5 min per Claude Code call, twice with a mode-card redo) and Lead consults (they wait for the
- * Lead's answer, up to its deadline): a worker of their own, so two of them never hold both pipeline slots while
- * Q-reads, cards and the owner's Telegram replies wait (D-284 (13)).
- */
+/** Owner turns and Lead consults (each as long as the agent works, D-317): a worker of their own (D-284 (13)). */
 export const SESSION_TASKS: readonly TaskName[] = ['lead.turn', 'consult'];
-/** Owner turns and consults at once [ASSUMPTION: 3: the CoS, a Lead and a consult side by side]. */
-export const DEFAULT_SESSION_CONCURRENCY = 3;
 
 /** One outbox pass, then the cases follow their cards, then the notifications whose time came are delivered. */
 export async function outboxTick(deps: OrchDeps): Promise<void> {
@@ -134,7 +124,6 @@ export async function sweepTick(deps: OrchDeps): Promise<void> {
 export interface StartOrchOptions extends OrchDeps {
   /** Run only these tasks (default: all). `sbrain orch` alone runs the model-free ones until `serve` wires the steps. */
   tasks?: readonly TaskName[];
-  concurrency?: number;
   pollMs?: number;
   outboxMs?: number;
   sweepMs?: number;
@@ -145,12 +134,6 @@ export interface StartOrchOptions extends OrchDeps {
    * unscripted CoS); `sbrain serve` turns it on at 60 s. The interval between heartbeats is the owner's setting.
    */
   heartbeatMs?: number | null;
-  /** Missions running at once (§10.6). Default 2. */
-  missionConcurrency?: number;
-  /** Background sessions (heartbeat wakes, mission reviews) running at once. Default 2. */
-  backgroundConcurrency?: number;
-  /** Owner turns and Lead consults running at once. Default 3. */
-  sessionConcurrency?: number;
 }
 
 /** Starts the worker and the timers. `stop()` waits for in-flight passes and jobs to finish. */
@@ -161,12 +144,12 @@ export function startOrch(deps: StartOrchOptions): Stoppable {
   const own = new Set<TaskName>([...MISSION_TASKS, ...BACKGROUND_TASKS, ...SESSION_TASKS]);
   const pick = (f: (t: TaskName) => boolean): Handlers => Object.fromEntries(Object.entries(chosen).filter(([t]) => f(t as TaskName)));
   const common = { taskFilter: claimableTasks(deps), pollMs: deps.pollMs ?? 250, ...(deps.log ? { log: deps.log } : {}) };
-  const worker = startWorker(deps.sql, { handlers: pick((t) => !own.has(t)), concurrency: deps.concurrency ?? 2, ...common });
-  const side = (handlers: Handlers, concurrency: number): Stoppable | null => Object.keys(handlers).length === 0 ? null
-    : startWorker(deps.sql, { handlers, concurrency, ...common });
-  const missionWorker = side(pick((t) => MISSION_TASKS.includes(t)), deps.missionConcurrency ?? DEFAULT_MISSION_CONCURRENCY);
-  const backgroundWorker = side(pick((t) => BACKGROUND_TASKS.includes(t)), deps.backgroundConcurrency ?? DEFAULT_BACKGROUND_CONCURRENCY);
-  const sessionWorker = side(pick((t) => SESSION_TASKS.includes(t)), deps.sessionConcurrency ?? DEFAULT_SESSION_CONCURRENCY);
+  const worker = startWorker(deps.sql, { handlers: pick((t) => !own.has(t)), ...common });
+  const side = (handlers: Handlers): Stoppable | null => Object.keys(handlers).length === 0 ? null
+    : startWorker(deps.sql, { handlers, ...common });
+  const missionWorker = side(pick((t) => MISSION_TASKS.includes(t)));
+  const backgroundWorker = side(pick((t) => BACKGROUND_TASKS.includes(t)));
+  const sessionWorker = side(pick((t) => SESSION_TASKS.includes(t)));
   const inFlight = new Set<Promise<void>>();
   const every = (ms: number, name: string, fn: () => Promise<void>): NodeJS.Timeout => {
     let busy = false;

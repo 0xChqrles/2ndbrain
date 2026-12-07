@@ -102,7 +102,7 @@ describe('spawned Claude sessions: argv, stdin and env unchanged (plan M1)', () 
     const port = createAgentRunPort({ sql: {} as Sql, engine, mcpUrl: common.mcpUrl, mirrorsDir: join(scratch, 'mirrors'),
       worktreesDir: join(scratch, 'worktrees'), knowledgeDir: join(scratch, 'knowledge'), dataDir: scratch, systemDir: DEFAULT_SYSTEM_DIR });
     const bg = await port.run({ agentId: 'cos', purpose: 'heartbeat', sessionToken: TOKEN, cwd, prompt: 'the digest', directives: ['be brief'],
-      timeoutMs: 10_000, lane: 'claude-api' });
+      idleMs: 10_000, lane: 'claude-api' });
     expect(bg).toEqual({ text: 'the answer', engineSessionId: expect.stringMatching(UUID_G) as unknown, engine: 'claude',
       usage: { model: 'claude-opus-5-5', inputTokens: 5, outputTokens: 7, cacheReadTokens: 11, cacheWriteTokens: 13 } });
 
@@ -151,11 +151,11 @@ describe('the Claude driver (plan M1)', () => {
     expect(s.engineSessionId).toMatch(UUID_G);
     expect(s.usage()).toBeNull();
     const events: DriverEvent[] = [];
-    const one = await s.turn('first', { timeoutMs: 10_000, onEvent: (e) => events.push(e) });
+    const one = await s.turn('first', { idleMs: 10_000, onEvent: (e) => events.push(e) });
     expect(one).toMatchObject({ ok: true, text: 'the answer', toolCalls: ['Bash'], usage: { inputTokens: 5, outputTokens: 7 } });
     expect(events).toEqual([{ kind: 'started', model: 'claude-opus-5-5' }, { kind: 'tool_call', name: 'Bash', item: 'tool_use' },
       { kind: 'finished', isError: false, status: 'success' }]);
-    expect(await s.turn('second', { timeoutMs: 10_000 })).toMatchObject({ ok: true, usage: { inputTokens: 5 } });
+    expect(await s.turn('second', { idleMs: 10_000 })).toMatchObject({ ok: true, usage: { inputTokens: 5 } });
     expect(s.usage()).toEqual({ model: 'claude-opus-5-5', inputTokens: 10, outputTokens: 14, cacheReadTokens: 22, cacheWriteTokens: 26 });
     await s.close();
     const starts = r.starts();
@@ -181,9 +181,9 @@ describe('the Claude driver (plan M1)', () => {
     writeFileSync(bin, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(js)} "$@"\n`);
     chmodSync(bin, 0o755);
     const s = await claudeDriver({ ...ENGINE, claudeBin: bin }).open({ ...OPEN, cwd: scratch, start: { kind: 'fresh' } });
-    expect(await s.turn('one', { timeoutMs: 10_000 })).toMatchObject({ ok: false, reason: 'failed' });
-    expect(await s.turn('two', { timeoutMs: 10_000 })).toMatchObject({ ok: true, text: 'the answer' });
-    expect(await s.turn('three', { timeoutMs: 10_000 })).toMatchObject({ ok: true });
+    expect(await s.turn('one', { idleMs: 10_000 })).toMatchObject({ ok: false, reason: 'failed' });
+    expect(await s.turn('two', { idleMs: 10_000 })).toMatchObject({ ok: true, text: 'the answer' });
+    expect(await s.turn('three', { idleMs: 10_000 })).toMatchObject({ ok: true });
     await s.close();
     const argvs = readFileSync(log, 'utf8').trim().split('\n').map((l) => (JSON.parse(l) as { argv: string[] }).argv);
     expect(argvs.map(continuity)).toEqual([['--session-id', s.engineSessionId], ['--session-id', s.engineSessionId], ['--resume', s.engineSessionId]]);
@@ -191,9 +191,9 @@ describe('the Claude driver (plan M1)', () => {
     // A spawn error (the binary not there yet) resolves the turn as failed without a process: the next turn, once the
     // binary exists, still names the session with --session-id.
     const gone = await claudeDriver({ ...ENGINE, claudeBin: join(scratch, 'claude-late') }).open({ ...OPEN, cwd: scratch, start: { kind: 'fresh' } });
-    expect(await gone.turn('one', { timeoutMs: 10_000 })).toMatchObject({ ok: false, reason: 'failed', detail: 'exit null' });
+    expect(await gone.turn('one', { idleMs: 10_000 })).toMatchObject({ ok: false, reason: 'failed', detail: 'exit null' });
     const late = recorder('claude-late', lines);
-    expect(await gone.turn('two', { timeoutMs: 10_000 })).toMatchObject({ ok: true });
+    expect(await gone.turn('two', { idleMs: 10_000 })).toMatchObject({ ok: true });
     await gone.close();
     expect(late.starts().map((x) => continuity(x.argv))).toEqual([['--session-id', gone.engineSessionId]]);
   });
@@ -203,11 +203,11 @@ describe('the Claude driver (plan M1)', () => {
     const d = claudeDriver({ ...ENGINE, claudeBin: r.bin });
     const resumed = await d.open({ ...OPEN, cwd: scratch, start: { kind: 'resume', id: SID } });
     expect(resumed.engineSessionId).toBe(SID);
-    await resumed.turn('again', { timeoutMs: 10_000 });
+    await resumed.turn('again', { idleMs: 10_000 });
     const once = await d.open({ ...OPEN, cwd: scratch, start: { kind: 'once' }, systemAppend: () => 'built at open' });
     expect(once.engineSessionId).toBeNull();
-    await once.turn('only', { timeoutMs: 10_000 });
-    await expect(once.turn('twice', { timeoutMs: 10_000 })).rejects.toThrow(/one turn/);
+    await once.turn('only', { idleMs: 10_000 });
+    await expect(once.turn('twice', { idleMs: 10_000 })).rejects.toThrow(/one turn/);
     const starts = r.starts();
     expect(starts.map((x) => continuity(x.argv))).toEqual([['--resume', SID], []]);
     expect(starts[1]?.argv[(starts[1]?.argv.indexOf('--append-system-prompt') ?? 0) + 1]).toBe('built at open');
@@ -220,12 +220,12 @@ describe('the Claude driver (plan M1)', () => {
     const s = await claudeDriver({ ...ENGINE, claudeBin: r.bin }).open({ ...OPEN, cwd: scratch, start: { kind: 'once' }, outputSchema: schema });
     expect(s.review).toBeUndefined(); // a review on Claude is an ordinary turn with the prompt (runOneTurn)
     // the result line's structured_output, not its prose, is the turn's text (parseXreviewAnswer reads it)
-    expect(await s.turn('review it', { timeoutMs: 10_000 })).toMatchObject({ ok: true, text: JSON.stringify(answer) });
+    expect(await s.turn('review it', { idleMs: 10_000 })).toMatchObject({ ok: true, text: JSON.stringify(answer) });
     const argv = r.starts()[0]?.argv ?? [];
     expect(argv[argv.indexOf('--json-schema') + 1]).toBe(JSON.stringify(schema));
     expect(argv.indexOf('--json-schema')).toBeLessThan(argv.indexOf('--append-system-prompt'));
     const plain = recorder('claude-no-schema');
-    await (await claudeDriver({ ...ENGINE, claudeBin: plain.bin }).open({ ...OPEN, cwd: scratch, start: { kind: 'once' } })).turn('x', { timeoutMs: 10_000 });
+    await (await claudeDriver({ ...ENGINE, claudeBin: plain.bin }).open({ ...OPEN, cwd: scratch, start: { kind: 'once' } })).turn('x', { idleMs: 10_000 });
     expect(plain.starts()[0]?.argv).not.toContain('--json-schema');
   });
 
@@ -251,7 +251,7 @@ describe('the Claude driver (plan M1)', () => {
     chmodSync(bin, 0o755);
     const before = liveCount();
     const s = await claudeDriver({ ...ENGINE, claudeBin: bin }).open({ ...OPEN, cwd: scratch, start: { kind: 'fresh' } });
-    const run = s.turn('hang', { timeoutMs: 60_000 });
+    const run = s.turn('hang', { idleMs: 60_000 });
     const deadline = Date.now() + 10_000;
     while (!existsSync(pidFile) && Date.now() < deadline) await new Promise((res) => setTimeout(res, 20));
     const child = Number(readFileSync(pidFile, 'utf8'));
@@ -276,7 +276,7 @@ describe('the fixture driver and driverFor (plan M1)', () => {
     const s = await d.open({ ...OPEN, cwd: '/w', start: { kind: 'fresh' }, who: { agentId: 'mission', purpose: 'mission' },
       systemAppend: () => { throw new Error('the fixture reads no charter'); } });
     const events: DriverEvent[] = [];
-    expect(await s.turn('do it', { timeoutMs: 1000, onEvent: (e) => events.push(e) })).toMatchObject({ ok: true, text: 'mission/mission//w/do it', toolCalls: [] });
+    expect(await s.turn('do it', { idleMs: 1000, onEvent: (e) => events.push(e) })).toMatchObject({ ok: true, text: 'mission/mission//w/do it', toolCalls: [] });
     expect(events).toEqual([{ kind: 'finished', isError: false }]);
     expect([s.engineSessionId, s.usage()]).toEqual([null, null]);
     await s.close();
@@ -291,7 +291,7 @@ describe('the fixture driver and driverFor (plan M1)', () => {
     const d = driverFor({ ...ENGINE, claudeBin: r.bin }, 'claude-b');
     expect(d.engine).toBe('claude');
     const s = await d.open({ ...OPEN, cwd: scratch, start: { kind: 'once' } });
-    await s.turn('x', { timeoutMs: 10_000 });
+    await s.turn('x', { idleMs: 10_000 });
     expect(r.starts()[0]?.env['CLAUDE_CODE_OAUTH_TOKEN']).toBe(B);
   });
 });

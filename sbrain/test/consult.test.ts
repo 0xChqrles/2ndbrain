@@ -7,7 +7,7 @@ import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { m0Registry } from '../src/gate/actions.js';
 import { awaitConsultReply, CONSULT_BOUNDS, consultRequest, expireConsults, type ConsultRequestInput } from '../src/gate/consult.js';
-import { openSession, type GateDeps } from '../src/gate/gateway.js';
+import { closeSession, openSession, type GateDeps } from '../src/gate/gateway.js';
 import { createMcpServer, MCP_TOOLS, type ConsultReplied } from '../src/gate/mcp.js';
 import type { ConsultRequest } from '../src/core/protocol.js';
 import { sha256 } from '../src/core/hash.js';
@@ -69,7 +69,7 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
   });
 
   const cos = () =>
-    openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 3600 });
+    openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
   const consult = async (q: string, extra: Partial<ConsultRequestInput> = {}) => {
     const s = await cos();
     const r = await consultRequest(db.sql, deps, { fromSessionId: s.id, toAgent: 'pl:runtime', request: ask(q), ...extra });
@@ -93,7 +93,7 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
     expect(await awaitConsultReply(db.sql, deps, { messageId: c.messageId })).toMatchObject({ status: 'pending' });
 
     const lead = await runLead({ agentId: 'pl:runtime', charter: 'charter', sessionToken: c.callee.token, mcpUrl, cwd: '/nonexistent',
-      question: 'Could we support a new scheduling strategy by Friday?', timeoutMs: 10_000,
+      question: 'Could we support a new scheduling strategy by Friday?', idleMs: 10_000,
       engine: { kind: 'fixture', reply: goodReply } });
     expect(lead.status).toBe('replied');
     expect(lead.replyMessageId).toMatch(/^[0-9a-f-]{36}$/);
@@ -153,7 +153,7 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
 
     it('an owner Lead session proposes claims with memory_propose and finds them with memory_search (M2)', async () => {
       const owner = await openSession(db.sql, deps, { agentId: 'pl:runtime', domain: 'synthetic', originChannel: 'cli',
-        ttlSeconds: 600, priority: 'owner' });
+        priority: 'owner' });
       const tools = await rpc(owner.token, 'tools/list');
       expect((tools.body?.['result']?.tools as { name: string }[]).map((t) => t.name).sort())
         .toEqual([...MCP_TOOLS].sort());
@@ -201,16 +201,18 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
       expect(bad.status).toBe(400);
     });
 
-    it('a closed or expired session is unauthorized', async () => {
+    it('a session never expires; a closed one is unauthorized (D-317)', async () => {
       const c = await consult('Expiry?');
-      now = new Date(T0.getTime() + 2 * 3_600_000); // past the callee session's TTL (deadline + margin)
+      now = new Date(T0.getTime() + 48 * 3_600_000); // two days on: still authorized
+      expect((await rpc(c.callee.token, 'tools/list')).status).toBe(200);
+      await closeSession(db.sql, c.callee.sessionId);
       expect((await rpc(c.callee.token, 'tools/list')).status).toBe(401);
     });
   });
 
   describe('bounds (§6.3)', () => {
     it('any role may consult any agent session (D-256, D-277); an unknown target or a step is refused', async () => {
-      const q = await openSession(db.sql, deps, { agentId: 'qreader', domain: 'synthetic', originChannel: 'event', ttlSeconds: 60 });
+      const q = await openSession(db.sql, deps, { agentId: 'qreader', domain: 'synthetic', originChannel: 'event' });
       expect(await consultRequest(db.sql, deps, { fromSessionId: q.id, toAgent: 'pl:runtime', request: ask('x') }))
         .toMatchObject({ ok: true });
       const s = await cos();
@@ -221,7 +223,7 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
     });
 
     it('a consult callee is a child session of its caller, one level deeper', async () => {
-      const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600 });
+      const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
       const c = await consultRequest(db.sql, deps, { fromSessionId: s.id, toAgent: 'pl:runtime', request: ask('caps?') });
       if (!c.ok) throw new Error(c.reason);
       const [row] = await db.sql<{ depth: number; parent_id: string; origin_channel: string }[]>`
@@ -230,7 +232,7 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
     });
 
     it('depth, cycles and duplicates', async () => {
-      const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600 });
+      const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
       const a = await consultRequest(db.sql, deps, { fromSessionId: s.id, toAgent: 'pl:runtime', request: ask('depth') });
       if (!a.ok) throw new Error(a.reason);
       expect(await consultRequest(db.sql, deps, { fromSessionId: s.id, toAgent: 'pl:runtime', request: ask('depth') }))
@@ -343,15 +345,21 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
     });
   });
 
-  it('deadline: an unanswered consult times out; a late reply is still stored, flagged late', async () => {
+  it('no deadline (D-317): past it a consult stays pending and its answer is flagged late; it times out only when its callee is gone', async () => {
     const c = await consult('Slow one?');
-    now = new Date(T0.getTime() + CONSULT_BOUNDS.quickDeadlineMs + 1000);
-    expect(await awaitConsultReply(db.sql, deps, { messageId: c.messageId })).toEqual({ status: 'timed_out' });
-    expect(await expireConsults(db.sql, deps, c.messageId)).toEqual([]); // idempotent
+    now = new Date(T0.getTime() + CONSULT_BOUNDS.thoroughDeadlineMs * 10);
+    expect(await awaitConsultReply(db.sql, deps, { messageId: c.messageId })).toMatchObject({ status: 'pending' });
+    expect(await expireConsults(db.sql, deps, c.messageId)).toEqual([]);
     const r = await toolCall(c.callee.token, 'consult_reply', goodReply);
     expect(r.payload).toMatchObject({ ok: true, late: true });
     expect(replied.at(-1)).toMatchObject({ requestId: c.messageId, late: true });
     expect(await awaitConsultReply(db.sql, deps, { messageId: c.messageId })).toMatchObject({ status: 'answered', late: true });
+
+    // A callee whose run ended without answering (its session closed): nobody can answer any more.
+    const gone = await consult('Gone?');
+    await closeSession(db.sql, gone.callee.sessionId);
+    expect(await awaitConsultReply(db.sql, deps, { messageId: gone.messageId })).toEqual({ status: 'timed_out' });
+    expect(await expireConsults(db.sql, deps, gone.messageId)).toEqual([]); // idempotent
   });
 
   it('the caller hold is capped and returns pending', async () => {
@@ -384,7 +392,7 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
       if (!e) throw new Error('event insert failed');
       real[domain] = e.id;
     }
-    const personal = await openSession(db.sql, deps, { agentId: 'cos', domain: 'personal', originChannel: 'event', ttlSeconds: 60 });
+    const personal = await openSession(db.sql, deps, { agentId: 'cos', domain: 'personal', originChannel: 'event' });
     const seen = (await toolCall(personal.token, 'memory_search', { query: 'scheduler' })).payload?.['hits'] as { id: string }[];
     expect(seen.map((h) => h.id).sort()).toEqual([real['work'], real['personal']].sort());
     expect((await toolCall(personal.token, 'memory_get', { id: real['work'] })).payload).toMatchObject({ ok: true });
@@ -397,7 +405,7 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
 
     // Claims split the same way: a synthetic claim is invisible to a real session.
     const owner = await openSession(db.sql, deps, { agentId: 'pl:runtime', domain: 'synthetic', originChannel: 'cli',
-      ttlSeconds: 600, priority: 'owner' });
+      priority: 'owner' });
     const p = await toolCall(owner.token, 'memory_propose', { kind: 'decision', text: 'The scheduler keeps a synthetic quota' });
     const claimId = p.payload?.['claim_id'] as string;
     expect((await toolCall(owner.token, 'memory_get', { id: claimId })).payload).toMatchObject({ ok: true });

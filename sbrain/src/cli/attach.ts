@@ -14,7 +14,7 @@ import type { Sql } from '../core/db.js';
 import type { Logger } from '../core/log.js';
 import { gateRegistry } from '../gate/actions.js';
 import { closeSession, isHalted, openSession, type GateDeps } from '../gate/gateway.js';
-import { ATTACH_TTL_SECONDS, attach, remoteControlName, type AttachExitHook, type AttachResult,
+import { attach, remoteControlName, type AttachExitHook, type AttachResult,
 } from '../harness/attach.js';
 import type { ClaudeCliEngine } from '../harness/claude.js';
 import { fetchMirror, leadWorkspace, leaseLeadWorktree, mirrorDir } from '../harness/repo.js';
@@ -183,7 +183,7 @@ export async function runAttach(args: AttachArgs, d: AttachCommandDeps): Promise
     },
     async openSession() {
       const s = await openSession(sql, gate, { agentId, domain: project.domain, originChannel: 'cli', priority: 'owner',
-        ttlSeconds: ATTACH_TTL_SECONDS, lane: lane ?? null });
+        lane: lane ?? null });
       return { sessionId: s.id, token: s.token };
     },
     closeSession: (id) => closeSession(sql, id),

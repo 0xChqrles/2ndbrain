@@ -91,8 +91,19 @@ export type DriverTurnResult =
       /** The engine's error class when it gave one (Codex `codexErrorInfo`, e.g. `usageLimitExceeded`; D-312). */
       errorInfo?: string };
 
+/**
+ * How long an agent session (a mission, an owner turn, a consult, a heartbeat wake, a review) may show no progress
+ * before it is reaped as hung (D-317): no output line, no engine event for this long. Never a limit on total work: a
+ * session that keeps producing output runs until it is done.
+ */
+export const SESSION_IDLE_MS = 30 * 60_000;
+
 export interface DriverTurnOptions {
-  timeoutMs: number;
+  /**
+   * Reaps the turn as hung (result `timeout`) after this long with no progress from the engine (an output line, an
+   * event); every sign of progress restarts the clock. Absent: no timer at all (D-317).
+   */
+  idleMs?: number | undefined;
   /** Aborted: the turn is stopped as by interrupt() (a job's lost lease, a caller's abort). */
   signal?: AbortSignal | undefined;
   onEvent?: (e: DriverEvent) => void;

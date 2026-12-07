@@ -75,9 +75,11 @@ interface RpcReply {
 }
 
 export async function runFixture(engine: FixtureEngine,
-  i: LeadPromptInput & { sessionToken: string; mcpUrl: string; cwd: string; timeoutMs: number; signal?: AbortSignal })
+  i: LeadPromptInput & { sessionToken: string; mcpUrl: string; cwd: string; idleMs?: number | undefined; signal?: AbortSignal })
   : Promise<FixtureOutcome> {
-  const signal = i.signal ? AbortSignal.any([i.signal, AbortSignal.timeout(i.timeoutMs)]) : AbortSignal.timeout(i.timeoutMs);
+  // A scripted fixture makes no progress between its calls: the idle limit bounds the whole run (tests only).
+  const limits = [...(i.signal ? [i.signal] : []), ...(i.idleMs !== undefined ? [AbortSignal.timeout(i.idleMs)] : [])];
+  const signal = AbortSignal.any(limits);
   let nextId = 1;
   let protocolVersion: string | null = null;
   const post = async (method: string, params?: unknown, notify = false): Promise<RpcReply | null> => {

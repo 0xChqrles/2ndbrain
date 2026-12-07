@@ -47,8 +47,6 @@ export interface OrchDeps {
   mutedConversations?: readonly string[];
   /** Events older than this when Q-read would run are stored and searchable, not triaged (backfills). Default 72 h. */
   triageMaxAgeMs?: number;
-  /** How long a forced consult may take before the CoS proposes without it. Default 5 min. */
-  consultTimeoutMs?: number;
   /**
    * The engine pool's lane picker (llmproxy/picker.ts, D-293): runStep opens each session on the lane it picks, or
    * defers the job when the route's whole ladder is out of room. Absent (tests, the replay and crash harnesses): no
@@ -59,7 +57,6 @@ export interface OrchDeps {
 }
 
 export const DEFAULT_TRIAGE_MAX_AGE_MS = 72 * 3_600_000;
-export const DEFAULT_CONSULT_TIMEOUT_MS = 5 * 60_000;
 
 // ─────────────────────────────── owner settings (read side) ───────────────────────────────
 
@@ -170,8 +167,6 @@ export interface StepRunSpec {
   /** The session's origin and shedding class (default `event`): an owner turn runs as `web`/`cli` with `owner`. */
   originChannel?: 'telegram' | 'cli' | 'web' | 'event' | 'consult';
   priority?: 'owner' | 'event';
-  /** The session's TTL (default 1 h). */
-  ttlSeconds?: number;
   /**
    * The crash point between the model's answer and the run's `ok` (default: the step's own, STEP_CRASH; none for an
    * agent run that names none). Every point listed in core/crash.ts must be reached by the crash flow.
@@ -311,7 +306,7 @@ export async function runStep<T extends JsonValue>(deps: StepDeps,
   let account: string | undefined = spec.pinned ? undefined : first?.account; // a codex step's account (plan W3)
   let target: StepTarget | undefined = spec.pinned?.target ?? (first ? targetOf(first) : undefined);
   const session = await openSession(sql, deps.gate, { agentId: spec.sessionAgent ?? spec.agent, domain: spec.domain,
-    originChannel: spec.originChannel ?? 'event', caseId: spec.caseId, treeId: spec.treeId, ttlSeconds: spec.ttlSeconds ?? 3600,
+    originChannel: spec.originChannel ?? 'event', caseId: spec.caseId, treeId: spec.treeId,
     ...(spec.priority ? { priority: spec.priority } : {}), lane: lane ?? null });
   const [run] = await sql<{ id: string }[]>`
     INSERT INTO runs (session_id, agent_id, runtime, trigger_kind, trigger_ref, tree_id, prompt_bundle_sha,

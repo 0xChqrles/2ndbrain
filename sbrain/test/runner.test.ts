@@ -110,20 +110,20 @@ describe('fake engine: validation and the single retry', () => {
 
 describe('claude-cli engine', () => {
   const record = join(tmp, 'claude-record.jsonl');
-  const run = (mode: string, extra: Record<string, string> = {}, timeoutMs = 10_000) => {
+  const run = (mode: string, extra: Record<string, string> = {}, idleMs = 10_000) => {
     const state = join(tmp, `state-${Math.random().toString(36).slice(2)}`);
     const engine = createClaudeCliEngine({
       proxyUrl: 'http://127.0.0.1:9', credentials: planACredentials('sk-ant-oat01-test'), command: [process.execPath, FAKE_CLAUDE],
-      timeoutMs, extraEnv: { FAKE_CLAUDE_MODE: mode, FAKE_CLAUDE_STATE: state, FAKE_CLAUDE_RECORD: record, ...extra },
+      idleMs, extraEnv: { FAKE_CLAUDE_MODE: mode, FAKE_CLAUDE_STATE: state, FAKE_CLAUDE_RECORD: record, ...extra },
     });
     return engine.run(spec(), AUTH);
   };
-  const lastRecord = (): { argv: string[]; env: Record<string, string>; cwd: string; cwdEntries: string[]; stdinBytes: number } => {
+  const lastRecord = (): { argv: string[]; env: Record<string, string>; cwd: string; cwdEntries: string[]; stdinBytes: number; stdin: string } => {
     const lines = readFileSync(record, 'utf8').trim().split('\n');
     return JSON.parse(lines[lines.length - 1] ?? '{}');
   };
 
-  it('runs tool-less with the D-99 env, an empty cwd, stdin closed and no API key', async () => {
+  it('runs tool-less with the D-99 env, an empty cwd, the prompt on stdin and no API key', async () => {
     process.env['ANTHROPIC_API_KEY'] = 'sk-ant-api-must-not-leak';
     try {
       const r = await run('ok');
@@ -134,11 +134,12 @@ describe('claude-cli engine', () => {
       delete process.env['ANTHROPIC_API_KEY'];
     }
     const rec = lastRecord();
-    expect(rec.argv.slice(2)).toEqual(['--tools', '', '--json-schema', JSON.stringify(outputJsonSchema(TextOut)), '--output-format', 'json',
+    expect(rec.argv.slice(1)).toEqual(['--tools', '', '--json-schema', JSON.stringify(outputJsonSchema(TextOut)), '--output-format', 'json',
       '--setting-sources', '', '--strict-mcp-config', '--no-session-persistence', '--model', 'claude-opus-5-5', '--effort', 'medium',
       '--system-prompt', 'Be brief.']);
     expect(rec.argv[0]).toBe('-p');
-    expect(rec.argv[1]).toContain('"x": 1');
+    expect(rec.argv[1]).toBe('--tools'); // the prompt is not an argument: it is on stdin (D-317)
+    expect(rec.stdin).toContain('"x": 1');
     expect(rec.env['ANTHROPIC_BASE_URL']).toBe('http://127.0.0.1:9');
     expect(rec.env['ANTHROPIC_CUSTOM_HEADERS']).toBe(`x-sbrain-session: ${AUTH.sessionToken}`);
     expect(rec.env['CLAUDE_CODE_OAUTH_TOKEN']).toBe('sk-ant-oat01-test');
@@ -149,7 +150,6 @@ describe('claude-cli engine', () => {
     expect(rec.cwdEntries).toEqual([]);
     expect(rec.cwd).not.toBe(process.cwd());
     expect(rec.env['HOME']).not.toBe(process.env['HOME']);
-    expect(rec.stdinBytes).toBe(0);
     expect(existsSync(rec.cwd)).toBe(false); // the temp dir is removed afterwards
     expect(liveCount()).toBe(0);
   });
@@ -162,7 +162,7 @@ describe('claude-cli engine', () => {
     await engine.run(spec(), AUTH);
     const argv = lastRecord().argv;
     expect(argv.slice(argv.indexOf('--model'), argv.indexOf('--model') + 4)).toEqual(['--model', 'claude-sonnet-5-5', '--effort', 'high']);
-    expect(claudeArgs('m', 's', {}, 'p')).not.toContain('--effort'); // a route without an effort (tests only) passes none
+    expect(claudeArgs('m', 's', {})).not.toContain('--effort'); // a route without an effort (tests only) passes none
   });
 
   it('runs the pick\'s lane and ladder step (D-293): its credential and its model, never another vendor\'s lane', async () => {
@@ -183,7 +183,7 @@ describe('claude-cli engine', () => {
     const r = await run('invalid-then-ok');
     expect(r.output.text).toBe('hello');
     expect(r.usage?.attempts).toBe(2);
-    expect(lastRecord().argv[1]).toMatch(/previous answer was rejected: text: /);
+    expect(lastRecord().stdin).toMatch(/previous answer was rejected: text: /);
     await expect(run('invalid')).rejects.toMatchObject({ code: 'invalid_output' });
   });
 
@@ -204,9 +204,11 @@ describe('claude-cli engine', () => {
     expect(liveCount()).toBe(0);
   });
 
-  it('refuses prompts that would not fit in one argv entry', async () => {
-    const e = createClaudeCliEngine({ proxyUrl: 'http://x', command: [process.execPath, FAKE_CLAUDE], maxPromptBytes: 100 });
-    await expect(e.run(spec({ input: { big: 'x'.repeat(200) } }), AUTH)).rejects.toMatchObject({ code: 'input_too_large' });
+  it('runs a prompt larger than one argv entry (128 KiB): it goes on stdin, uncapped (D-317)', async () => {
+    const e = createClaudeCliEngine({ proxyUrl: 'http://x', command: [process.execPath, FAKE_CLAUDE],
+      extraEnv: { FAKE_CLAUDE_MODE: 'ok', FAKE_CLAUDE_RECORD: record } });
+    await expect(e.run(spec({ input: { big: 'x'.repeat(300_000) } }), AUTH)).resolves.toMatchObject({ output: { text: 'hello' } });
+    expect(lastRecord().stdinBytes).toBeGreaterThan(300_000);
   });
 
   it('parses the result shape observed live (2.1.332)', () => {
@@ -217,7 +219,7 @@ describe('claude-cli engine', () => {
       modelUsage: { 'claude-haiku-5-5': { inputTokens: 2 } } };
     const a = parseClaudeResult({ stdout: JSON.stringify(observed), stderr: '', code: 0, signal: null, timedOut: false }, 'm');
     expect(a).toMatchObject({ ok: true, value: { kind: 'request' }, usage: { model: 'claude-haiku-5-5', durationMs: 1007 } });
-    expect(claudeArgs('m', 's', {}, 'p')).not.toContain('--tools=');
+    expect(claudeArgs('m', 's', {})).not.toContain('--tools=');
   });
 
   it('a refused lane is `shed` (D-293): the proxy\'s refused-window answer, a 429, a usage limit; any other 402 is not (no spend cap, D-316)', () => {
@@ -333,13 +335,13 @@ describe('gemini engine', () => {
   });
   it('times out once with no retry model (the Writer, D-311), and retries a timeout on the retry model when there is one', async () => {
     // The Writer's route: a timeout is not retried (no 2 s pause, no second 45 s wait); runStep falls over to Opus.
-    const e = createGeminiEngine({ proxyUrl: base, timeoutMs: 50, transientRetryMs: 60_000 });
+    const e = createGeminiEngine({ proxyUrl: base, idleMs: 50, transientRetryMs: 60_000 });
     seen.length = 0;
     answers = [HANG, answer('{"text":"never asked"}')];
     await expect(e.run(spec({ route: 'writer' }), AUTH)).rejects.toMatchObject({ code: 'timeout', message: 'gemini: timed out' });
     expect(seen.map((s) => s.url)).toEqual(['/google/v1beta/models/gemini-4-hydrogen:generateContent']);
     // A route with a retry model: the timeout is retried on it, with no pause, and its answer is returned.
-    const withRetry = createGeminiEngine({ proxyUrl: base, timeoutMs: 50, transientRetryMs: 60_000,
+    const withRetry = createGeminiEngine({ proxyUrl: base, idleMs: 50, transientRetryMs: 60_000,
       routes: { writer: { provider: 'google', model: 'gemini-x', retry: 'gemini-y' } } });
     seen.length = 0;
     answers = [HANG, answer('{"text":"from the retry"}')];

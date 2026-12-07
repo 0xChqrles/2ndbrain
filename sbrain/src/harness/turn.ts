@@ -18,7 +18,8 @@ export interface LeadTurnInput {
   prompt: string;
   /** quick → Opus, thorough → Fable at high effort (§4.2, D-237). */
   mode: LeadMode;
-  timeoutMs: number;
+  /** No progress for this long: the turn is reaped as hung (D-317); absent: no timer. */
+  idleMs?: number | undefined;
   signal?: AbortSignal;
 }
 
@@ -27,6 +28,6 @@ export type LeadTurnResult = DriverTurnResult;
 
 export async function runLeadTurn(engine: ClaudeCliEngine, i: LeadTurnInput): Promise<LeadTurnResult> {
   const { engineSessionId: _none, ...r } = await runOneTurn(claudeDriver(engine), { start: { kind: 'once' }, sessionToken: i.sessionToken,
-    mcpUrl: i.mcpUrl, cwd: i.cwd, mode: i.mode, systemAppend: i.systemAppend }, i.prompt, { timeoutMs: i.timeoutMs, signal: i.signal });
+    mcpUrl: i.mcpUrl, cwd: i.cwd, mode: i.mode, systemAppend: i.systemAppend }, i.prompt, { idleMs: i.idleMs, signal: i.signal });
   return r;
 }

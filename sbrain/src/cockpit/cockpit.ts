@@ -561,12 +561,12 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
       ...(where.topicId === null ? {} : { message_thread_id: where.topicId }) }).catch(() => undefined);
   }
 
-  /** /done: ends the conversation with this topic's agent; its recap card follows (§5.5). Not while it answers. */
+  /** /done: ends the conversation with this topic's agent; its recap card follows (§5.5). While it answers, after its reply. */
   async function onDone(m: TgMessage, where: Where): Promise<void> {
     const agentId = await agentOf(m, where);
     const r = await endTopicThread(deps.sql, agentId);
     return reply(where, r === 'ended' ? `Conversation with ${agentId} ended; its recap follows.`
-      : r === 'busy' ? `${agentId} is still answering: send /done again once it has replied.`
+      : r === 'after_turn' ? `Conversation with ${agentId} ends once it has replied; its recap follows.`
         : `No open conversation with ${agentId}.`);
   }
 
@@ -726,7 +726,6 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
 
 /** What the owner is told when their text could not go to the agent. */
 const TEXT_REFUSED: Readonly<Record<string, (agent: string) => string>> = {
-  turn_in_progress: (a) => `${a} is still answering your last message: send this again once it has replied.`,
   halted: () => 'sbrain is halted: no agent runs until sbrain resume --confirm (CLI).',
   no_agent: (a) => `${a} is not running (paused, or not loaded yet).`,
   no_repo: (a) => `${a}'s project has no repo (sbrain project add … --repo).`,

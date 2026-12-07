@@ -39,17 +39,32 @@ export async function openThread(sql: Db, input: { agentId: string; surface: Sur
  * Appends one turn; `seq` is the next number in the thread. `then` runs in the same transaction (a Telegram turn's
  * reply job commits with its reply, D-280).
  */
+/**
+ * Appends a message to an open thread. `afterSeq`: the message goes right after that one, and the later messages (the
+ * owner's, queued while the agent answered, D-317) move down one, so a reply always follows the message it answers.
+ */
 export async function appendMessage(sql: Sql, threadId: string, m: { author: 'owner' | 'agent'; text: string;
-  mode?: string | null; at?: Date | null; runId?: string | null },
+  mode?: string | null; at?: Date | null; runId?: string | null; afterSeq?: number },
   then?: (tx: TxSql, row: { id: string; seq: number }) => Promise<void>): Promise<{ id: string; seq: number }> {
   return sql.begin(async (tx) => {
     const [t] = await tx<{ closed: boolean }[]>`SELECT closed_at IS NOT NULL AS closed FROM threads WHERE id = ${threadId} FOR UPDATE`;
     if (!t) throw new Error('thread not found');
     if (t.closed) throw new Error('thread closed');
     if (m.mode) await tx`UPDATE threads SET mode = ${m.mode} WHERE id = ${threadId}`;
+    let seq: number | null = null;
+    if (m.afterSeq !== undefined) {
+      const [mx] = await tx<{ max: number }[]>`SELECT coalesce(max(seq), 0) AS max FROM messages WHERE thread_id = ${threadId}`;
+      const max = mx?.max ?? 0;
+      if (max > m.afterSeq) {
+        // Two steps, so (thread_id, seq) stays unique on every row: above the current max, then back down to seq + 1.
+        await tx`UPDATE messages SET seq = seq + ${max} WHERE thread_id = ${threadId} AND seq > ${m.afterSeq}`;
+        await tx`UPDATE messages SET seq = seq - ${max} + 1 WHERE thread_id = ${threadId} AND seq > ${max}`;
+        seq = m.afterSeq + 1;
+      }
+    }
     const [r] = await tx<{ id: string; seq: number }[]>`
       INSERT INTO messages (thread_id, seq, author, text, run_id, mode, at)
-      VALUES (${threadId}, (SELECT coalesce(max(seq), 0) + 1 FROM messages WHERE thread_id = ${threadId}), ${m.author},
+      VALUES (${threadId}, coalesce(${seq}::int, (SELECT coalesce(max(seq), 0) + 1 FROM messages WHERE thread_id = ${threadId})), ${m.author},
               ${m.text.slice(0, 100_000)}, ${m.runId ?? null}, ${m.mode ?? null}, coalesce(${m.at ?? null}::timestamptz, now()))
       RETURNING id, seq`;
     if (!r) throw new Error('message insert failed');

@@ -372,12 +372,13 @@ export const STDIO_DRAIN_MS = 2_000;
 
 /**
  * Runs one headless session: the prompt on stdin, stream-json read from stdout. The child leads its own process group
- * and is registered for halt; a halt, the timeout or the signal kills its whole tree (core/proctree.ts). When the root
+ * and is registered for halt; a halt, the idle timer (no output for `idleMs`, D-317) or the signal kills its whole tree
+ * (core/proctree.ts). When the root
  * exits, whatever is left in its group (a `cmd &` from the Bash tool) is killed too: a session's processes end with
  * it, so no later halt has to find them (D-274). The run resolves on the root's exit plus at most STDIO_DRAIN_MS, even
  * if a process outside the group still holds the pipes.
  */
-export async function runHeadless(lp: LeadProcess, o: { prompt: string; timeoutMs: number; signal?: AbortSignal | undefined;
+export async function runHeadless(lp: LeadProcess, o: { prompt: string; idleMs?: number | undefined; signal?: AbortSignal | undefined;
   secrets: readonly string[]; onLine?: (line: string) => void; onEvent?: ((e: DriverEvent) => void) | undefined }): Promise<HeadlessOutcome> {
   const proc = spawn(lp.command, lp.argv, { env: lp.env, cwd: lp.cwd, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
   const pid = proc.pid;
@@ -397,17 +398,24 @@ export async function runHeadless(lp: LeadProcess, o: { prompt: string; timeoutM
   const state = new StreamState(o.onLine, o.onEvent);
   let timedOut = false;
   let stderr = '';
+  // The idle timer (D-317): restarted by every byte the session writes; it fires only on a session silent for idleMs.
+  let timer: NodeJS.Timeout | undefined;
+  const arm = (): void => {
+    if (o.idleMs === undefined) return;
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      if (exited()) return;
+      timedOut = true;
+      stop();
+    }, o.idleMs);
+  };
   proc.stdout?.setEncoding('utf8');
-  proc.stdout?.on('data', (c: string) => state.feed(c));
+  proc.stdout?.on('data', (c: string) => { arm(); state.feed(c); });
   proc.stderr?.setEncoding('utf8');
-  proc.stderr?.on('data', (c: string) => { stderr = (stderr + c).slice(-4000); });
+  proc.stderr?.on('data', (c: string) => { arm(); stderr = (stderr + c).slice(-4000); });
   proc.stdin?.on('error', () => {}); // a child that exits before reading its prompt
   proc.stdin?.end(o.prompt);
-  const timer = setTimeout(() => {
-    if (exited()) return;
-    timedOut = true;
-    stop();
-  }, o.timeoutMs);
+  arm();
   const onAbort = (): void => stop();
   o.signal?.addEventListener('abort', onAbort, { once: true });
   let drain: NodeJS.Timeout | undefined;
@@ -435,7 +443,8 @@ export interface ClaudeRunInput extends LeadPromptInput {
   mcpUrl: string;
   /** The Lead's worktree (./repo.ts ensureWorktree). */
   cwd: string;
-  timeoutMs: number;
+  /** No output for this long: the session is reaped as hung (D-317); absent: no timer. */
+  idleMs?: number | undefined;
   signal?: AbortSignal;
   /** Every raw stream-json line on stdout. */
   onLine?: (line: string) => void;
@@ -444,7 +453,7 @@ export interface ClaudeRunInput extends LeadPromptInput {
 /** One consult: the Lead answers with consult_reply (the reply id is read from the tool result). */
 export async function runClaudeCli(engine: ClaudeCliEngine, i: ClaudeRunInput): Promise<HeadlessOutcome> {
   const lp = leadProcess(engine, { mcpUrl: i.mcpUrl, mode: i.mode, systemAppend: leadSystemAppend(i), sessionToken: i.sessionToken, cwd: i.cwd });
-  return runHeadless(lp, { prompt: leadUserPrompt(i), timeoutMs: i.timeoutMs, signal: i.signal,
+  return runHeadless(lp, { prompt: leadUserPrompt(i), idleMs: i.idleMs, signal: i.signal,
     secrets: [...claudeSecrets(engine.credentials), i.sessionToken], ...(i.onLine ? { onLine: i.onLine } : {}) });
 }
 

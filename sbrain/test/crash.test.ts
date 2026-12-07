@@ -561,8 +561,7 @@ describe.skipIf(SKIP).concurrent('S-crash: kill -9 at every crash point → exac
         // A card waits for its decision window (INTERFACE.md §11.3): fast-forward the child's clock to it, as the main
         // flow's step 9 does (orch reads the offset every outbox tick). Only while the child is quiet: a jump in the
         // middle of the CoS → draft → propose chain (each stage enqueues the next before its own job completes, so a
-        // job is pending throughout) would expire the proposal's 600 s session and the gate would deny every action
-        // (`session_invalid`), a harness artifact that timed out one scenario under full-suite database load.
+        // job is pending throughout) would move the clock under a stage that is still running.
         await db.sql`
           UPDATE sim_clock SET offset_ms = 1000 + (SELECT ceil(extract(epoch FROM min(deliver_at) - now()) * 1000)::bigint
             FROM notifications WHERE delivery = 'window' AND delivered_at IS NULL)

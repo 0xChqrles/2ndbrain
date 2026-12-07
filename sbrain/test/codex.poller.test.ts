@@ -155,9 +155,9 @@ describe('codex driver metering and cap (plan C8, C9)', () => {
     const d = codexDriver(engine(f.bin, { onTurnUsage: async (u) => { await new Promise((r) => setTimeout(r, 20)); seen.push(u); } }));
     const s = await d.open(OPEN);
     try {
-      expect((await s.turn('one', { timeoutMs: 5_000 })).ok).toBe(true);
+      expect((await s.turn('one', { idleMs: 5_000 })).ok).toBe(true);
       expect(seen).toHaveLength(1); // awaited before the turn returned
-      expect((await s.turn('two', { timeoutMs: 5_000 })).ok).toBe(true);
+      expect((await s.turn('two', { idleMs: 5_000 })).ok).toBe(true);
     } finally {
       await s.close();
     }
@@ -173,11 +173,11 @@ describe('codex driver metering and cap (plan C8, C9)', () => {
   it('an interrupted turn is metered as not completed; a hook that throws is logged, never the turn\'s failure', async () => {
     const seen: CodexTurnUsage[] = [];
     const f = fakeBin({ hang: true, usageEarly: true });
-    const r = await runOneTurn(codexDriver(engine(f.bin, { onTurnUsage: (u) => { seen.push(u); } })), OPEN, 'p', { timeoutMs: 300 });
+    const r = await runOneTurn(codexDriver(engine(f.bin, { onTurnUsage: (u) => { seen.push(u); } })), OPEN, 'p', { idleMs: 300 });
     expect(r).toMatchObject({ ok: false, reason: 'timeout' });
     expect(seen.map((u) => u.completed)).toEqual([false]);
     const log = recorder();
-    const ok = await runOneTurn(codexDriver(engine(fakeBin({}).bin, { log, onTurnUsage: () => { throw new Error('db down'); } })), OPEN, 'p', { timeoutMs: 5_000 });
+    const ok = await runOneTurn(codexDriver(engine(fakeBin({}).bin, { log, onTurnUsage: () => { throw new Error('db down'); } })), OPEN, 'p', { idleMs: 5_000 });
     expect(ok.ok).toBe(true);
     expect(log.events.find(([m]) => m === 'codex_turn_usage_not_recorded')?.[1]).toMatchObject({ error: 'db down' });
   });
@@ -502,7 +502,7 @@ describe.skipIf(!TEST_DB_URL)('codex poller and ledger rows (live database; plan
   it('through a codex session: its rate-limit updates reach plan_windows and each turn writes one ledger row on its session', async () => {
     const a = account('main');
     const s = await openSession(db.sql, { registry: m0Registry(), timeZone: 'UTC' },
-      { agentId: 'pl:runtime', domain: 'personal', originChannel: 'telegram', ttlSeconds: 600, priority: 'event' });
+      { agentId: 'pl:runtime', domain: 'personal', originChannel: 'telegram', priority: 'event' });
     const f = fakeBin({ usage: { input: 900, cachedInput: 300, output: 60 }, rateLimits: read({ primary: win(5, 300, R5) }),
       rateLimitsUpdate: snapshot({ limitId: 'codex', secondary: win(33, 10_080, R7), planType: null }) });
     const p = startCodexPoller({ sql: db.sql, accounts: [a], codexBin: f.bin, haltSentinel: sentinel, everyMs: null, log: QUIET });
@@ -510,8 +510,8 @@ describe.skipIf(!TEST_DB_URL)('codex poller and ledger rows (live database; plan
     const d = codexDriver(engine(f.bin, { account: 'main', home: a.home, onRateLimits: (acc, r) => p.onRateLimits(acc, r), onTurnUsage: (u) => p.onTurnUsage(u) }));
     const sess = await d.open({ ...OPEN, sessionToken: s.token });
     try {
-      expect((await sess.turn('one', { timeoutMs: 5_000 })).ok).toBe(true);
-      expect((await sess.turn('two', { timeoutMs: 5_000 })).ok).toBe(true);
+      expect((await sess.turn('one', { idleMs: 5_000 })).ok).toBe(true);
+      expect((await sess.turn('two', { idleMs: 5_000 })).ok).toBe(true);
     } finally {
       await sess.close();
     }

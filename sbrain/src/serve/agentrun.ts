@@ -89,7 +89,7 @@ export function createAgentRunPort(o: { sql: Sql; engine: LeadEngine; mcpUrl: st
         ...(i.outputSchema ? { outputSchema: i.outputSchema } : {}),
         systemAppend: () => backgroundSystemAppend({ agentId: i.agentId, charter: sessionCharter(i.agentId, o.systemDir), workdir: where.dir,
           purpose: i.purpose, directives: i.directives }) + (native ? `\n\n${i.prompt}` : '') },
-      i.prompt, { timeoutMs: i.timeoutMs, signal: i.signal, ...(i.onEvent ? { onEvent: i.onEvent } : {}) },
+      i.prompt, { idleMs: i.idleMs, signal: i.signal, ...(i.onEvent ? { onEvent: i.onEvent } : {}) },
       native ? i.review : undefined).finally(() => where.release());
       if (t.usage) i.onEvent?.({ kind: 'usage', usage: t.usage }); // the session's tokens, whatever the outcome (D-308)
       if (!t.ok) throw new Error(`${t.reason}: ${t.detail}`.slice(0, 300));

@@ -1,10 +1,12 @@
 // `claude-cli` step engine: one tool-less `claude -p` per attempt (D-103), on the owner's subscription through the
 // metering proxy (D-101, D-122). Launch hygiene (D-99, spike S02):
 //   - no tools (`--tools ""`), no settings, no MCP, no session files, our system prompt only;
-//   - an empty temp directory as cwd and HOME, stdin closed, a fresh env built from scratch: the base URL, the
+//   - an empty temp directory as cwd and HOME, the prompt on stdin (no argv size limit, D-317), a fresh env built
+//     from scratch: the base URL, the
 //     session header, the lane's one credential passed through (D-113, D-288: CLAUDE_CODE_OAUTH_TOKEN on a plan,
 //     ANTHROPIC_API_KEY on claude-api, never both), the non-essential-traffic switches, PATH;
-//   - the child is registered with src/core/children.ts so halt can kill it, and killed on timeout.
+//   - the child is registered with src/core/children.ts so halt can kill it, and killed when it shows no progress for
+//     STEP_IDLE_MS (a hang, D-317).
 //
 // Observed result shape (2.1.332, `--output-format json --json-schema`): one JSON object on stdout with
 // `type: "result"`, `subtype: "success"`, `is_error`, `api_error_status`, `structured_output` (the parsed object;
@@ -18,7 +20,7 @@ import { join } from 'node:path';
 import { register } from '../core/children.js';
 import { CLAUDE_AUTH_ENV, claudeAuthEnv, isClaudeLane, resolveClaudeAuth, type ClaudeCredentials } from '../core/lanes.js';
 import {
-  outputJsonSchema, PROXY_HALTED, PROXY_SHED_TYPES, renderPrompt, StepError, validated, ZERO_STEP_USAGE,
+  outputJsonSchema, PROXY_HALTED, PROXY_SHED_TYPES, renderPrompt, STEP_IDLE_MS, StepError, validated, ZERO_STEP_USAGE,
   type RawAttempt, type StepAuth, type StepEngine, type StepResult, type StepSpec, type StepUsage,
 } from './engine.js';
 import { routeTarget, defaultRoutes, type RouteTarget } from './routes.js';
@@ -30,10 +32,8 @@ export interface ClaudeCliOptions {
   credentials?: ClaudeCredentials;
   /** The binary, or a command with leading arguments (tests run a node script). Default `claude`. */
   command?: string | readonly string[];
-  /** Per attempt. Default 120 s. */
-  timeoutMs?: number;
-  /** Prompts go on argv; Linux caps one argument at 128 KiB. Default 120 000 bytes. */
-  maxPromptBytes?: number;
+  /** No output from the child for this long: the attempt is reaped as hung (D-317). Default STEP_IDLE_MS. */
+  idleMs?: number;
   routes?: Readonly<Record<string, RouteTarget>>;
   /** PATH for the child. Default: the parent's PATH. */
   path?: string;
@@ -41,10 +41,13 @@ export interface ClaudeCliOptions {
   extraEnv?: Readonly<Record<string, string>>;
 }
 
-/** `effort`: the route's (D-247: every Opus step at medium, passed explicitly); not part of the cassette key. */
-export function claudeArgs(model: string, system: string, schema: Record<string, unknown>, prompt: string, effort?: string): string[] {
+/**
+ * `effort`: the route's (D-247: every Opus step at medium, passed explicitly); not part of the cassette key. The prompt
+ * is not an argument: it goes on the child's stdin (`claude -p` reads it there), so no argv limit caps it (D-317).
+ */
+export function claudeArgs(model: string, system: string, schema: Record<string, unknown>, effort?: string): string[] {
   return [
-    '-p', prompt,
+    '-p',
     '--tools', '',
     '--json-schema', JSON.stringify(schema),
     '--output-format', 'json',
@@ -95,22 +98,32 @@ export interface ChildOutcome {
   timedOut: boolean;
 }
 
-function runChild(cmd: readonly string[], args: string[], env: Record<string, string>, cwd: string, timeoutMs: number): Promise<ChildOutcome> {
+function runChild(cmd: readonly string[], args: string[], input: string, env: Record<string, string>, cwd: string, idleMs: number)
+  : Promise<ChildOutcome> {
   return new Promise((resolve, reject) => {
     const [bin, ...lead] = cmd;
     if (bin === undefined) return reject(new StepError('engine', 'empty command'));
-    const child = spawn(bin, [...lead, ...args], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(bin, [...lead, ...args], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
     register(child);
     const out: Buffer[] = [];
     const err: Buffer[] = [];
     let errBytes = 0;
     let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill('SIGKILL');
-    }, timeoutMs);
-    child.stdout.on('data', (c: Buffer) => out.push(c));
+    // The idle timer (D-317): any output restarts it; only a child silent for idleMs is killed as hung.
+    let timer: NodeJS.Timeout | undefined;
+    const arm = (): void => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        timedOut = true;
+        child.kill('SIGKILL');
+      }, idleMs);
+    };
+    arm();
+    child.stdin.on('error', () => {}); // a child that exits before reading its prompt
+    child.stdin.end(input);
+    child.stdout.on('data', (c: Buffer) => { arm(); out.push(c); });
     child.stderr.on('data', (c: Buffer) => {
+      arm();
       if (errBytes < 16_384) err.push(c);
       errBytes += c.length;
     });
@@ -190,8 +203,7 @@ export function parseClaudeResult(o: ChildOutcome, model: string): RawAttempt {
 
 export function createClaudeCliEngine(opts: ClaudeCliOptions): StepEngine {
   const command = typeof opts.command === 'string' ? [opts.command] : (opts.command ?? ['claude']);
-  const timeoutMs = opts.timeoutMs ?? 120_000;
-  const maxPrompt = opts.maxPromptBytes ?? 120_000;
+  const idleMs = opts.idleMs ?? STEP_IDLE_MS;
   return {
     name: 'claude-cli',
     async run<O>(spec: StepSpec<O>, auth: StepAuth): Promise<StepResult<O>> {
@@ -201,16 +213,14 @@ export function createClaudeCliEngine(opts: ClaudeCliOptions): StepEngine {
       const schema = outputJsonSchema(spec.output);
       return validated(spec, async (note) => {
         const prompt = renderPrompt(spec.input, note);
-        if (Buffer.byteLength(prompt) > maxPrompt || Buffer.byteLength(spec.system) > maxPrompt) {
-          throw new StepError('input_too_large', `${spec.agent}: prompt over ${maxPrompt} bytes`);
-        }
         const dir = mkdtempSync(join(tmpdir(), 'sbrain-step-'));
         try {
           const cwd = join(dir, 'cwd');
           const home = join(dir, 'home');
           mkdirSync(cwd);
           mkdirSync(home);
-          const outcome = await runChild(command, claudeArgs(target.model, spec.system, schema, prompt, target.effort), claudeEnv(opts, auth, home), cwd, timeoutMs);
+          const outcome = await runChild(command, claudeArgs(target.model, spec.system, schema, target.effort), prompt,
+            claudeEnv(opts, auth, home), cwd, idleMs);
           return parseClaudeResult(outcome, target.model);
         } finally {
           rmSync(dir, { recursive: true, force: true });

@@ -6,7 +6,7 @@
 //     → bounds (§6.3) → callee session minted → `consult.request` row
 //   submitConsultReply (callee: the Lead, through the MCP tool `consult_reply`)
 //     → schema → `consult.reply` row → request `open → answered` (guarded, so a re-run is a no-op)
-//   awaitConsultReply (caller: hold ≤ 90 s, then `pending`; past the deadline → `timed_out`, §6.4)
+//   awaitConsultReply (caller: hold ≤ 90 s, then `pending`; the callee gone without answering → `timed_out`, §6.4)
 //
 // Both writes are evaluated internal actions (`consult.request`, `consult.reply`): the policy evaluator checks the
 // session, halt, registry and schema (no capability set since D-256), and each allowed call leaves an `actions` row,
@@ -34,7 +34,10 @@ export interface ConsultBounds {
   openPerCase: number;
   /** Consults per tree (the §6.3 "≤ 12 runs per tree": each consult is one callee run). */
   perTree: number;
-  /** Answer deadlines (§6.3): thorough 15 min; quick [ASSUMPTION] 5 min (the 90 s is the caller's hold, not this). */
+  /**
+   * When the answer is expected (§6.3): thorough 15 min, quick 5 min. A label only (a reply after it is flagged `late`):
+   * nothing times out on it and the callee works until it answers (D-317).
+   */
   quickDeadlineMs: number;
   thoroughDeadlineMs: number;
   /** The caller's longest hold in awaitConsultReply (§6.4: ≤ 90 s). */
@@ -50,8 +53,6 @@ export const CONSULT_BOUNDS: Readonly<ConsultBounds> = {
   thoroughDeadlineMs: 15 * 60_000,
   maxHoldMs: 90_000,
 };
-
-export const SESSION_MARGIN_MS = 5 * 60_000; // the callee session outlives the deadline so a late reply can still land
 
 // ─────────────────────────────── the two internal actions ───────────────────────────────
 
@@ -127,7 +128,6 @@ interface SenderRow {
   domain: string;
   depth: number;
   priority: 'owner' | 'event';
-  expires_at: Date;
   closed_at: Date | null;
   revoked_at: Date | null;
 }
@@ -144,7 +144,7 @@ export async function consultRequest(sql: Sql, deps: GateDeps, input: ConsultReq
   return sql.begin(async (tx): Promise<ConsultRequestResult> => {
     // The sender row lock serializes this session's consults, so the fan-out counts below hold.
     const [sender] = await tx<SenderRow[]>`
-      SELECT id, tree_id, agent_id, domain, depth, priority, expires_at, closed_at, revoked_at
+      SELECT id, tree_id, agent_id, domain, depth, priority, closed_at, revoked_at
       FROM sessions WHERE id = ${input.fromSessionId} FOR UPDATE`;
     if (!sender) return { ok: false, reason: 'session_invalid' };
     const refuse = async (reason: string, evaluated?: Evaluated): Promise<ConsultRequestResult> => {
@@ -193,7 +193,6 @@ export async function consultRequest(sql: Sql, deps: GateDeps, input: ConsultReq
     const deadline = new Date(now.getTime() + (request.mode === 'thorough' ? bounds.thoroughDeadlineMs : bounds.quickDeadlineMs));
     const calleeSession = await openSessionTx(tx, deps, {
       agentId: input.toAgent, domain: sender.domain, originChannel: 'consult', caseId, parentId: sender.id,
-      ttlSeconds: Math.ceil((deadline.getTime() - now.getTime() + SESSION_MARGIN_MS) / 1000),
       priority: sender.priority, lane: input.lane ?? null,
     });
 
@@ -260,7 +259,7 @@ export async function submitConsultReply(sql: Sql, deps: GateDeps, input: { sess
 
   return sql.begin(async (tx): Promise<ConsultReplyResult> => {
     const [session] = await tx<SenderRow[]>`
-      SELECT id, tree_id, agent_id, domain, depth, priority, expires_at, closed_at, revoked_at
+      SELECT id, tree_id, agent_id, domain, depth, priority, closed_at, revoked_at
       FROM sessions WHERE id = ${input.sessionId}`;
     if (!session) return { ok: false, reason: 'session_invalid' };
     const [req] = await tx<RequestRow[]>`
@@ -316,8 +315,9 @@ export type ConsultAwaitResult =
 
 /**
  * The caller's long-poll (`consult_await`, §6.3/§6.4): holds up to `holdMs` (capped at 90 s) for the reply, then
- * answers `pending`. Past the deadline an open consult becomes `timed_out` (guarded, idempotent). A harness caller
- * passes `holdMs: 0` (it never holds).
+ * answers `pending`. An open consult whose callee session ended (closed or revoked) without answering becomes
+ * `timed_out` (guarded, idempotent): nobody can answer it any more. The deadline never times it out (D-317). A harness
+ * caller passes `holdMs: 0` (it never holds).
  */
 export async function awaitConsultReply(sql: Sql, deps: GateDeps, input: { messageId: string; holdMs?: number; pollMs?: number },
   bounds: Readonly<ConsultBounds> = CONSULT_BOUNDS): Promise<ConsultAwaitResult> {
@@ -325,10 +325,13 @@ export async function awaitConsultReply(sql: Sql, deps: GateDeps, input: { messa
   const pollMs = Math.max(50, input.pollMs ?? 250);
   const until = Date.now() + holdMs;
   for (;;) {
-    const [row] = await sql<{ status: string; deadline: Date; reply_id: string | null; reply: unknown; reply_at: Date | null }[]>`
-      SELECT q.status, q.deadline, r.id AS reply_id, r.body AS reply, r.created_at AS reply_at
+    const [row] = await sql<{ status: string; deadline: Date; reply_id: string | null; reply: unknown; reply_at: Date | null;
+      callee_gone: boolean }[]>`
+      SELECT q.status, q.deadline, r.id AS reply_id, r.body AS reply, r.created_at AS reply_at,
+             coalesce(s.closed_at IS NOT NULL OR s.revoked_at IS NOT NULL, false) AS callee_gone
       FROM agent_messages q
       LEFT JOIN agent_messages r ON r.parent_id = q.id AND r.kind = 'consult.reply'
+      LEFT JOIN sessions s ON s.id = (q.body->'gate'->>'callee_session')::uuid
       WHERE q.id = ${input.messageId} AND q.kind = 'consult.request'
       ORDER BY r.created_at LIMIT 1`;
     if (!row) return { status: 'not_found' };
@@ -337,7 +340,7 @@ export async function awaitConsultReply(sql: Sql, deps: GateDeps, input: { messa
         late: row.reply_at !== null && row.reply_at > row.deadline };
     }
     if (row.status === 'cancelled' || row.status === 'rejected' || row.status === 'timed_out') return { status: row.status };
-    if (row.deadline <= clock(deps)) {
+    if (row.callee_gone) {
       if ((await expireConsults(sql, deps, input.messageId)).length > 0) return { status: 'timed_out' };
       continue; // lost a race with the reply or another sweep: re-read
     }
@@ -346,15 +349,20 @@ export async function awaitConsultReply(sql: Sql, deps: GateDeps, input: { messa
   }
 }
 
-/** Marks open consults past their deadline `timed_out` (orch's timer, or one message). Returns the ids changed. */
-export async function expireConsults(sql: Sql, deps: GateDeps, messageId?: string): Promise<string[]> {
-  const now = clock(deps);
+/**
+ * Marks `timed_out` the open consults whose callee session ended (closed when its run ended, or revoked by the owner)
+ * without answering: no reply can come any more (orch's timer, or one message). Never on the clock (D-317). Returns the
+ * ids changed.
+ */
+export async function expireConsults(sql: Sql, _deps: GateDeps, messageId?: string): Promise<string[]> {
   return sql.begin(async (tx) => {
     const rows = await tx<{ id: string; case_id: string | null }[]>`
-      UPDATE agent_messages SET status = 'timed_out'
-      WHERE kind = 'consult.request' AND status = 'open' AND deadline <= ${now}
-        AND (${messageId ?? null}::uuid IS NULL OR id = ${messageId ?? null})
-      RETURNING id, case_id`;
+      UPDATE agent_messages q SET status = 'timed_out'
+      FROM sessions s
+      WHERE q.kind = 'consult.request' AND q.status = 'open' AND s.id = (q.body->'gate'->>'callee_session')::uuid
+        AND (s.closed_at IS NOT NULL OR s.revoked_at IS NOT NULL)
+        AND (${messageId ?? null}::uuid IS NULL OR q.id = ${messageId ?? null})
+      RETURNING q.id, q.case_id`;
     for (const r of rows) await audit(tx, { actor: 'gate', event: 'consult.timeout', ref: r.id });
     return rows.map((r) => r.id);
   });
@@ -367,7 +375,7 @@ function clock(deps: GateDeps): Date {
 }
 
 function evalSession(s: SenderRow): EvalSession {
-  return { id: s.id, expiresAt: s.expires_at, closedAt: s.closed_at, revokedAt: s.revoked_at };
+  return { id: s.id, closedAt: s.closed_at, revokedAt: s.revoked_at };
 }
 
 /** The trail of an allowed internal action: an `actions` row and a `builtin` execution, both already succeeded. */

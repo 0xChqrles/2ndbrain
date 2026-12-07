@@ -21,8 +21,6 @@ import { watchSentinel } from '../halt/watch.js';
 import { leadProcess, type ClaudeCliEngine, type LeadProcess } from './claude.js';
 import { leadOwnerSystemAppend, type LeadMode } from './prompt.js';
 
-/** An owner session lives for hours (a deep architecture session); the gate caps any session at 24 h. */
-export const ATTACH_TTL_SECONDS = 8 * 3600;
 /** The default Remote Control name (`--remote-control "<name>"`). */
 export const remoteControlName = (project: string): string => `Lead: ${project}`;
 
@@ -134,7 +132,7 @@ export interface AttachPorts {
    * called when it ends (a side worktree when another session holds it, D-274). Never removed.
    */
   worktree(): Promise<{ dir: string; branch: string; commit: string; leadBranch?: string; release?: () => Promise<void> }>;
-  /** Mints the owner's gate session for the Lead (origin `cli`, priority `owner`, ATTACH_TTL_SECONDS). */
+  /** Mints the owner's gate session for the Lead (origin `cli`, priority `owner`; no expiry, D-317). */
   openSession(): Promise<{ sessionId: string; token: string }>;
   closeSession(sessionId: string): Promise<void>;
 }

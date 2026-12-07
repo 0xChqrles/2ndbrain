@@ -118,13 +118,16 @@ changes:
 | Depth | 3 hops per tree | stops loops |
 | Cycles | reject a consult to an agent already in the hop path, or a duplicate question in the same tree | stops loops |
 | Fan-out | ≤ 3 consults per turn, ≤ 5 open per case | cost |
-| Concurrency | §10.6 | the owner's slot stays free |
+| Concurrency | none (§10.6, D-317) | every claimed job runs at once |
 
 *As built (step 2, D-277, D-278):* depth 3, three consults per calling session (one session is one owner turn, in the
 cockpit or `sbrain chat`, or one consult; an `attach` session is one for its whole length),
 five open per case, and cycle and duplicate checks as before. Any active agent session (`runtime = 'agent'`: the CoS,
 Lead Pro, Lead Perso, any project Lead) may be consulted through `consult_request`; a step may not. The caller holds
-up to 90 s (`wait_s`), then gets `pending` and reads the answer by asking again.
+up to 90 s (`wait_s`), then gets `pending` and reads the answer by asking again. A consult has no deadline that ends it
+(D-317): the 5 min (quick) and 15 min (thorough) `deadline` is a label only (a reply after it is flagged `late`); the
+callee works until it answers, and a consult becomes `timed_out` only when its callee session ended (closed or revoked)
+without answering.
 
 Who may start a mission: any agent and the owner (D-240, D-241).
 
@@ -132,6 +135,9 @@ Who may start a mission: any agent and the owner (D-240, D-241).
 
 As built (M0–M1, D-137, D-138, D-188): the caller waits up to 90 s for a reply; otherwise the case goes to
 `awaiting_consult` and the reply wakes it later. Late replies are applied to the case's current revision.
+*Since D-317:* a case's forced consult waits for the Lead's answer however long the Lead works (no 5 min wait, no
+"Lead: no answer" on the clock); the CoS proposes without it only when the Lead's run ended with no answer (a hang
+reaped after 30 min without progress, a failure). The S-async scenarios are deleted.
 
 ---
 

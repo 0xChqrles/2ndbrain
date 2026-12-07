@@ -17,7 +17,7 @@
 //     `model/rerouted` is logged as a floor event and reported as a `rerouted` driver event.
 //   • Turn: `turn/start`, then the notifications until `turn/completed`: the final agent message, the tool calls
 //     (`mcp__<server>__<tool>`, `shell`, `apply_patch`, …), the turn's usage from `thread/tokenUsage/updated` deltas.
-//     A timeout, the caller's signal or interrupt() sends `turn/interrupt`; an interrupt that does not land within
+//     The idle timer (no notification for idleMs, D-317), the caller's signal or interrupt() sends `turn/interrupt`; an interrupt that does not land within
 //     INTERRUPT_GRACE_MS kills the tree. The tokens are metered, never capped (D-315). `turn/start` is never re-sent
 //     (C5): a stop while it is pending waits for its answer (the turn it names is then interrupted); an answer lost
 //     for REQUEST_TIMEOUT_MS is read back with `thread/turns/list`, and the turn the server started is followed; when
@@ -269,6 +269,8 @@ class TurnRun {
   #resolveDone!: () => void;
   #resolveStopped!: () => void;
   readonly onEvent: ((e: DriverEvent) => void) | undefined;
+  /** Called on every notification of the turn: restarts the idle timer (D-317). */
+  progress: (() => void) | null = null;
 
   constructor(onEvent: ((e: DriverEvent) => void) | undefined) {
     this.onEvent = onEvent;
@@ -463,7 +465,16 @@ class CodexSession implements DriverSession {
     if (this.#resumeError !== null) return fail('failed', this.#resumeError);
     if (this.#dead !== null || this.#threadId === null) return fail('failed', `the codex session has ended: ${this.#dead ?? 'no thread'}`);
     const threadId = this.#threadId;
-    const timer = setTimeout(() => run.requestStop('timeout'), t.timeoutMs);
+    // The idle timer (D-317): any notification of the turn restarts it; it fires only on a turn silent for idleMs.
+    let timer: NodeJS.Timeout | undefined;
+    const idleMs = t.idleMs;
+    if (idleMs !== undefined) {
+      run.progress = () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => run.requestStop('timeout'), idleMs);
+      };
+      run.progress();
+    }
     const onAbort = (): void => run.requestStop('interrupted');
     if (t.signal?.aborted === true) run.requestStop('interrupted');
     t.signal?.addEventListener('abort', onAbort, { once: true });
@@ -577,6 +588,7 @@ class CodexSession implements DriverSession {
     }
     const run = this.#run;
     if (run === null) return;
+    run.progress?.();
     if (run.turnId === null) {
       run.early.push(n);
       return;

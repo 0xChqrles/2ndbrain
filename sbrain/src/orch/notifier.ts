@@ -276,14 +276,22 @@ export async function loadAttention(sql: Db, defaultTimeZone: string): Promise<A
 }
 
 /**
+ * How long an open owner session holds the owner's notifications (the implicit `deep`). Sessions have no expiry
+ * (D-317), so a `sbrain chat` that died without closing its session must not hold them for ever: this bounds the
+ * hold only (an owner-attention setting, kept), never the session or the agent's work.
+ */
+export const OWNER_PRESENCE_HOLD_MS = 8 * 3_600_000;
+
+/**
  * An owner conversation in progress (`sbrain chat`, `sbrain attach`, a cockpit thread): an open owner session from
- * the CLI or the app. It sets an implicit `deep` for everything else until it ends (§11.3).
+ * the CLI or the app, opened less than OWNER_PRESENCE_HOLD_MS ago. It sets an implicit `deep` for everything else
+ * until it ends (§11.3).
  */
 async function ownerConversationActive(sql: Db, now: Date): Promise<boolean> {
   const [r] = await sql<{ n: number }[]>`
     SELECT count(*)::int AS n FROM sessions
     WHERE priority = 'owner' AND origin_channel IN ('cli', 'web') AND closed_at IS NULL AND revoked_at IS NULL
-      AND expires_at > ${now}`;
+      AND created_at > ${new Date(now.getTime() - OWNER_PRESENCE_HOLD_MS)}`;
   return (r?.n ?? 0) > 0;
 }
 

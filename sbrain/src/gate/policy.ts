@@ -22,7 +22,6 @@ export interface TraceStep {
 
 export interface EvalSession {
   id: string;
-  expiresAt: Date;
   closedAt: Date | null;
   revokedAt: Date | null;
 }
@@ -57,9 +56,9 @@ export function evaluate(registry: Registry, s: EvalSession, a: { type: string; 
   };
 
   try {
-    // 0. session: revoked (the owner's kill switch), or closed / expired when proposing
+    // 0. session: revoked (the owner's kill switch), or closed when proposing. A session has no expiry (D-317).
     if (s.revokedAt !== null) return deny('session', 'session_revoked');
-    if (ctx.phase === 'propose' && (s.closedAt !== null || s.expiresAt <= ctx.now)) return deny('session', 'session_invalid');
+    if (ctx.phase === 'propose' && s.closedAt !== null) return deny('session', 'session_invalid');
     pass('session');
 
     // 1. halt

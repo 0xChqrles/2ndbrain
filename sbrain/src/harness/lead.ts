@@ -42,7 +42,8 @@ export interface RunLeadInput {
   leadBranch?: string;
   question: string;
   engine: LeadEngine;
-  timeoutMs: number;
+  /** No progress for this long: the run is reaped as hung (D-317); absent: no timer. */
+  idleMs?: number | undefined;
   /** quick → Opus, thorough → Fable at high effort (§4.2, D-237). Default quick. */
   mode?: LeadMode;
   want?: string;
@@ -86,7 +87,7 @@ export async function runLead(input: RunLeadInput): Promise<LeadResult> {
     ...(input.directives && input.directives.length > 0 ? { directives: input.directives } : {}),
   };
   const common = { ...prompt, sessionToken: input.sessionToken, mcpUrl: input.mcpUrl, cwd: input.cwd,
-    timeoutMs: input.timeoutMs, ...(input.signal ? { signal: input.signal } : {}) };
+    idleMs: input.idleMs, ...(input.signal ? { signal: input.signal } : {}) };
 
   if (input.engine.kind === 'fixture') {
     try {

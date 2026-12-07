@@ -75,7 +75,7 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
   }
 
   async function newCard(text: string, channel = 'general', what = 'Alex asks if the fix shipped') {
-    const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600 });
+    const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
     const p = await propose(db.sql, gate, { ask: true, sessionId: s.id, caseId: null, what, why: 'Direct question', recommend: 'Reply yes',
       actions: [{ type: 'chat.send', params: { channel, thread_key: null, text } }] });
     if (!p.ok) throw new Error(`propose failed: ${p.reason}`);
@@ -261,9 +261,10 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
       .toBe(`/thread/${threadId}?n=empty`);
     const sent = await call('POST', `/thread/${threadId}/reply`, { form: { text: 'Can we plug a new strategy in?', mode: 'quick', _csrf: csrf } });
     expect(sent.headers['location']).toBe(`/thread/${threadId}?n=sent`);
-    // A second message while the turn is pending (another tab or device) is refused, not left unanswered.
+    // A second message while the turn is pending (another tab or device) is queued, never refused (D-317): the newer
+    // message's turn answers both.
     expect((await call('POST', `/thread/${threadId}/reply`, { form: { text: 'And the weighted one?', _csrf: csrf } })).headers['location'])
-      .toBe(`/thread/${threadId}?n=turn_in_progress`);
+      .toBe(`/thread/${threadId}?n=sent`);
     const waiting = await call('GET', `/thread/${threadId}`);
     expect(waiting.body).toMatch(/pl:runtime is answering/);
     expect(waiting.body).toMatch(/<meta http-equiv="refresh" content="4">/);
@@ -271,9 +272,10 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
     const handlers = { 'lead.turn': async (j: { payload: Record<string, unknown> }) => {
       await leadTurnStage({ sql: db.sql, gate, ownerTurn: port }, String(j.payload['thread_id']), String(j.payload['message_id']));
     } };
-    expect(await drainJobs(db.sql, { handlers })).toBe(1);
+    expect(await drainJobs(db.sql, { handlers })).toBe(2);
     expect(calls).toHaveLength(2);
-    expect(calls[0]).toMatchObject({ agentId: 'pl:runtime', domain: 'synthetic', message: 'Can we plug a new strategy in?', history: [], redo: null });
+    expect(calls[0]).toMatchObject({ agentId: 'pl:runtime', domain: 'synthetic', message: 'And the weighted one?',
+      history: [{ author: 'owner', text: 'Can we plug a new strategy in?' }], redo: null });
     expect(calls[1]?.redo).toMatch(/quick mode: 200 words; the limit is 120/);
     expect(calls[0]?.sessionToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(replied).toEqual([threadId]);
@@ -289,7 +291,8 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
     const [m] = await db.sql<{ id: string }[]>`SELECT id FROM messages WHERE thread_id = ${threadId} AND author = 'owner'`;
     await leadTurnStage({ sql: db.sql, gate, ownerTurn: port }, threadId, m!.id);
     expect(calls).toHaveLength(2);
-    expect(await db.sql`SELECT author FROM messages WHERE thread_id = ${threadId} ORDER BY seq`).toEqual([{ author: 'owner' }, { author: 'agent' }]);
+    expect(await db.sql`SELECT author FROM messages WHERE thread_id = ${threadId} ORDER BY seq`)
+      .toEqual([{ author: 'owner' }, { author: 'owner' }, { author: 'agent' }]);
 
     expect((await call('POST', `/thread/${threadId}/end`, { form: { _csrf: csrf } })).headers['location']).toBe(`/thread/${threadId}?n=ended`);
     expect(await db.sql`SELECT task FROM jobs WHERE job_key = ${`thread:${threadId}:close`}`).toEqual([{ task: 'thread.close' }]);

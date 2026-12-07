@@ -272,7 +272,7 @@ describe.skipIf(!TEST_DB_URL)('Slack sends through the gateway (live database)',
 
   /** A queued reply (D-241: executes by default), unique per call so its idem key is too. */
   async function queued(params: JsonObject = {}, d: GateDeps = deps) {
-    const s = await openSession(db.sql, d, { agentId: 'cos', domain: 'work', originChannel: 'event', ttlSeconds: 600 });
+    const s = await openSession(db.sql, d, { agentId: 'cos', domain: 'work', originChannel: 'event' });
     n++;
     const p = await propose(db.sql, d, { sessionId: s.id, caseId: null, what: 'Answer Alex', why: 'He asked', recommend: 'Reply',
       idem: `slack-${n}`, actions: [{ type: 'slack.message.reply', params: { conversation: CONV, thread_ts: THREAD, text: `Reply ${n}.`, ...params } }] });
@@ -340,7 +340,7 @@ describe.skipIf(!TEST_DB_URL)('Slack sends through the gateway (live database)',
     const bare: GateDeps = { ...deps, registry: gateRegistry() };
     const id2 = await queued({}, bare);
     expect(await runOutbox(db.sql, bare)).toEqual([{ actionId: id2, status: 'failed', reason: 'not_sent' }]);
-    const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600 });
+    const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
     expect(await propose(db.sql, deps, { sessionId: s.id, caseId: null, what: 'w', why: 'y', recommend: 'r',
       actions: [{ type: 'slack.message.send', params: { conversation: CONV, text: 'hi' } }] }))
       .toMatchObject({ ok: false, denied: [{ seq: 0, reason: 'no_executor_for_domain' }] });
@@ -437,7 +437,7 @@ describe.skipIf(!TEST_DB_URL)('Slack sends through the gateway (live database)',
   });
 
   it('containment flags on a Slack reply are a warning in the audit, never a refusal (ACTIONS §9.3)', async () => {
-    const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'work', originChannel: 'event', ttlSeconds: 600 });
+    const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'work', originChannel: 'event' });
     const spec = { v: 1 as const, recipient: 'alex', lang: 'en' as const, register: 'pro' as const, facts: ['shipped'], commitments: [],
       plain_draft: 'It shipped.' };
     const p = await propose(db.sql, { ...deps, containment: 'require' }, { sessionId: s.id, caseId: null, what: 'Answer Alex', why: 'y',

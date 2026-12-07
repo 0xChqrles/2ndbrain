@@ -117,7 +117,7 @@ describe.skipIf(!TEST_DB_URL)('halt with the gate and the proxy (live database)'
 
   const sent = async () => Number((await db.sql`SELECT count(*)::int AS n FROM sim_outbox`)[0]?.['n']);
   async function approvedCard(text: string): Promise<string> {
-    const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600 });
+    const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
     const p = await propose(db.sql, gate, { ask: true, sessionId: s.id, caseId: null, what: 'w', why: 'y', recommend: 'r',
       actions: [{ type: 'chat.send', params: { channel: 'general', thread_key: null, text } }] });
     if (!p.ok) throw new Error('propose failed');
@@ -154,7 +154,7 @@ describe.skipIf(!TEST_DB_URL)('halt with the gate and the proxy (live database)'
     writeSentinel(sentinel, { by: 'test' });
     expect(await runOutbox(db.sql, gate)).toEqual([{ actionId: expect.any(String), status: 'skipped', reason: 'halted' }]);
     expect(await sent()).toBe(before);
-    const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600 });
+    const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
     const p = await propose(db.sql, gate, { ask: true, sessionId: s.id, caseId: null, what: 'w', why: 'y', recommend: 'r',
       actions: [{ type: 'chat.send', params: { channel: 'general', thread_key: null, text: 'during halt' } }] });
     expect(p).toMatchObject({ ok: false, denied: [{ seq: 0, reason: 'halted' }] });
@@ -244,7 +244,7 @@ describe.skipIf(!TEST_DB_URL)('halt with the gate and the proxy (live database)'
       upstream: new URL(`http://127.0.0.1:${(upstream.address() as AddressInfo).port}`) });
     await new Promise<void>((r) => proxy.listen(0, '127.0.0.1', r));
     const port = (proxy.address() as AddressInfo).port;
-    const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600 });
+    const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
     try {
       const { done: ended } = await new Promise<{ done: Promise<number> }>((resolve, reject) => {
         const req = request({ host: '127.0.0.1', port, path: '/v1/messages', method: 'POST',
@@ -284,7 +284,7 @@ describe.skipIf(!TEST_DB_URL)('halt with the gate and the proxy (live database)'
     const proxy = createMeteringProxy({ store, upstream: new URL(`http://127.0.0.1:${(upstream.address() as AddressInfo).port}`) });
     await new Promise<void>((r) => proxy.listen(0, '127.0.0.1', r));
     const port = (proxy.address() as AddressInfo).port;
-    const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600 });
+    const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
     const post = () => new Promise<number>((resolve, reject) => {
       const req = request({ host: '127.0.0.1', port, path: '/v1/messages', method: 'POST',
         headers: { 'content-type': 'application/json', 'x-sbrain-session': s.token } }, (res) => {

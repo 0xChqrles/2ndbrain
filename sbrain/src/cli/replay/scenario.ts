@@ -198,8 +198,6 @@ export const Scenario = z.strictObject({
   lead: z.union([z.strictObject({ reply: z.record(z.string(), z.unknown()) }), z.strictObject({ reply_file: z.string().min(1) })]).nullable(),
   /** The fixture Lead's thinking time on its first consult only (a halt can then land mid-consult, S-halt). */
   lead_delay_ms: z.number().int().min(0).max(120_000).optional(),
-  /** How long orch waits for a Lead before the CoS goes on without it (S-async; default 5 min). */
-  consult_timeout_ms: z.number().int().min(1_000).max(600_000).optional(),
   /** Where the step cassettes live, relative to fixtures/. Default `scenarios/cassettes/<name>`. */
   cassettes: z.string().min(1).optional(),
   steps: z.array(Step).min(1),

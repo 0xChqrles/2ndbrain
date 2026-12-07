@@ -17,7 +17,8 @@ export interface AgentTurnInput {
   cwd: string;
   systemAppend: string;
   mode: LeadMode;
-  timeoutMs: number;
+  /** No progress for this long: the turn is reaped as hung (D-317); absent: no timer. */
+  idleMs?: number | undefined;
   /** The engine session to resume, or null for the conversation's first turn. */
   engineSessionId: string | null;
   /** `resume`: the new message alone (the session holds the rest); `fresh`: the conversation so far, then the message. */
@@ -31,7 +32,7 @@ export type AgentTurnResult = DriverTurnResult & { engineSessionId: string | nul
 
 export async function runAgentTurn(driver: CodingAgentDriver, i: AgentTurnInput): Promise<AgentTurnResult> {
   const open = { sessionToken: i.sessionToken, mcpUrl: i.mcpUrl, cwd: i.cwd, systemAppend: i.systemAppend, mode: i.mode };
-  const turn = { timeoutMs: i.timeoutMs, signal: i.signal };
+  const turn = { idleMs: i.idleMs, signal: i.signal };
   if (i.engineSessionId !== null) {
     const r = await runOneTurn(driver, { ...open, start: { kind: 'resume', id: i.engineSessionId } }, i.prompts.resume, turn);
     // Only a resume that did nothing is a lost transcript; a timeout, an abort, a halt or a run that acted gets no second run.

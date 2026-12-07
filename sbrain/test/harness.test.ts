@@ -173,7 +173,7 @@ describe('claude-cli engine on the host, against a stand-in claude', () => {
     process.env['ANTHROPIC_API_KEY'] = 'sk-ant-api-must-not-leak';
     try {
       const r = await runLead({ agentId: 'pl:runtime', charter: sessionCharter('pl:runtime', DEFAULT_SYSTEM_DIR), sessionToken: TOKEN, mcpUrl: 'http://127.0.0.1:8791/mcp', cwd, branch: 'lead/runtime',
-        question: 'q?', timeoutMs: 10_000, engine: { ...ENGINE, claudeBin: bin } });
+        question: 'q?', idleMs: 10_000, engine: { ...ENGINE, claudeBin: bin } });
       expect(r.status).toBe('replied');
       expect(r.replyMessageId).toBe('0190e7a0-0000-7000-8000-000000000001');
       expect(r.inits).toHaveLength(1);
@@ -222,7 +222,7 @@ describe('claude-cli engine on the host, against a stand-in claude', () => {
     const watcher = startHaltWatcher({ sentinel });
     try {
       const run = runLead({ agentId: 'pl:runtime', charter: 'charter', sessionToken: TOKEN, mcpUrl: 'http://127.0.0.1:1/mcp', cwd: scratch,
-        question: 'q?', timeoutMs: 60_000, engine: { ...ENGINE, claudeBin: bin } });
+        question: 'q?', idleMs: 60_000, engine: { ...ENGINE, claudeBin: bin } });
       const deadline = Date.now() + 15_000;
       while (sockets.length < 4 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
       expect(sockets).toHaveLength(4);
@@ -270,7 +270,7 @@ describe('agent session turns: resume, and the fresh fallback (harness/session.t
     return { bin, starts: () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []) };
   };
   const turn = (bin: string, extra: { halted?: () => boolean } = {}) => runAgentTurn(claudeDriver({ ...ENGINE, claudeBin: bin }), {
-    sessionToken: TOKEN, mcpUrl: 'http://127.0.0.1:8791/mcp', cwd: scratch, systemAppend: 'x', mode: 'quick', timeoutMs: 10_000,
+    sessionToken: TOKEN, mcpUrl: 'http://127.0.0.1:8791/mcp', cwd: scratch, systemAppend: 'x', mode: 'quick', idleMs: 10_000,
     engineSessionId: '0190e7a0-0000-7000-8000-000000000009', prompts: { resume: 'new message', fresh: 'whole conversation' }, ...extra });
 
   it('a resume that failed before doing anything (a lost transcript) falls back to a fresh, seeded session', async () => {

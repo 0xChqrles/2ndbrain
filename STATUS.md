@@ -68,7 +68,7 @@ on the real accounts. Then step 4, the engine pool.
 | | |
 |---|---|
 | Test suite | typecheck clean; 63 test files, **984 tests passed**, 5 skipped (need `pg_dump`/restic or a TTY for `attach`), 3 todo |
-| Replay scenarios | **9** on cassettes: main-flow, s-stale, s-audit, s-own, s-halt, s-focus, s-async, s-async-ask, r9-flood (was 12; R2, R3, R4, R8 deleted, s-async-ask added). s-audit and r9-flood run on hand-written CoS/Writer cassettes until re-recorded (D-263) |
+| Replay scenarios | **7** on cassettes: main-flow, s-stale, s-audit, s-own, s-halt, s-focus, r9-flood (was 12; R2, R3, R4, R8 deleted; s-async and s-async-ask deleted by D-317: orch waits for the Lead, their recordings stay in the containment corpus). s-audit and r9-flood run on hand-written CoS/Writer cassettes until re-recorded (D-263), and S-focus's revision-0 CoS cassette is hand-written (D-317) |
 | Crash points | **33** points (`core/crash.ts`), **77** crash scenarios over three flows (auto reply, asked card, S-stale follow-up) plus 3 checks; every point is reached |
 | Halt drill | DB stopped: everything stops within 1 s of the sentinel; serve SIGSTOPped: the CLI returns at once and everything stops within 1 s of SIGCONT; nothing queued runs, then or after the resume |
 | Evals | triage **32** items (tier accuracy 0.969, 31/32, false-P0 0, on the recorded cassettes); extraction **60** items (P/R 1.0, no hallucinated quote, D-238) |
@@ -205,7 +205,8 @@ commit (plan B3); added by commits 7 to 16 [UNVERIFIED]:
 - *Writer on Gemini 4 Hydrogen* (D-311), with the paid (billing-enabled) key as `gemini-api-key`: a case's draft runs on
   `gemini-4-hydrogen` (`sbrain trace` on the writer run: `engine=gemini-api model=gemini-4-hydrogen`; the ledger row
   priced at Hydrogen's rate), so Hydrogen accepts `thinkingLevel: low` and `responseJsonSchema` and reports
-  `modelVersion` `gemini-4-hydrogen` (else the cassette guard's model needs the reported id), within the 45 s timeout.
+  `modelVersion` `gemini-4-hydrogen` (else the cassette guard's model needs the reported id); no total timeout since D-317 (a call with no answer for 10
+  min is aborted as hung).
   Re-record the scenarios (`sbrain replay all --llm record`) so the Writer cassettes are Hydrogen's, re-run the
   containment corpus on them (`test/containment.test.ts`: counts and refusals in D-266's terms), then drop the guard's
   old-route allowance in `test/models.test.ts`. The fallover: with the Gemini key revoked or the `gemini-api` day cap at
@@ -221,7 +222,12 @@ commit (plan B3); added by commits 7 to 16 [UNVERIFIED]:
   with both plans refused (their `plan_windows` rows `rejected`), a triage runs on codex (`sbrain trace`: `engine=codex model=gpt-6.2-sol`,
   a ledger row on its session). At the account's usage limit, a step is `shed` and its job waits about 5 min
   (`CODEX_RETRY_MS`, D-313), then queues on the account's own reset once its rate-limit reading shows it (note the
-  `codexErrorInfo` Codex reports there); a step within the 120 s timeout.
+  `codexErrorInfo` Codex reports there); no step timeout since D-317 (a turn silent for 10 min is reaped as hung).
+- *No time limits* (D-317) [UNVERIFIED live]: a step's prompt reaches `claude -p` on stdin (Claude Code 2.1.332 reads
+  the prompt there when `-p` is given none; a recorded triage still passes); a mission that works past an hour is not
+  killed; a consult whose Lead takes 20 minutes is answered, not "Lead: no answer"; a second Telegram message while
+  the agent answers gets its reply after the first one's, each in order; `/done` while it answers closes the thread
+  once it has replied, with both in the recap.
 
 ### Done
 

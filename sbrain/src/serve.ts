@@ -129,7 +129,7 @@ export interface ServeOptions {
   /** Owner time zone; default the `time_zone` owner setting, else UTC. */
   timeZone?: string;
   /** Orch tuning (tests). */
-  orch?: Pick<StartOrchOptions, 'pollMs' | 'outboxMs' | 'sweepMs' | 'concurrency' | 'consultTimeoutMs' | 'missionConcurrency'>;
+  orch?: Pick<StartOrchOptions, 'pollMs' | 'outboxMs' | 'sweepMs'>;
   /**
    * The CoS heartbeat timer's period (plan A8, D-281). Off when absent (tests, the replay and crash runs: no unscripted
    * CoS run); `sbrain serve` turns it on at 60 s. The interval between heartbeats is the owner's `heartbeat_minutes`.

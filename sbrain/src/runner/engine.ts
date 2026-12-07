@@ -76,8 +76,15 @@ export type StepErrorCode =
   | 'shed' // the lane refused before answering: the proxy's plan or spend refusal, or the provider's usage limit (D-293)
   | 'exhausted' // no lane of the route's ladder has room now; `until`: the earliest reopening, when known (D-293)
   | 'cassette_miss' // replay has no recording for this exact step (D-74: fail closed)
-  | 'input_too_large'
   | 'engine'; // anything else (the binary is missing, unparsable output)
+
+/**
+ * How long a tool-less step attempt may show no progress before it is reaped as hung (D-317): no output from the
+ * `claude -p` child, no codex notification, no answer from Gemini. Never a cap on a step that is still working where the
+ * engine reports progress. `claude -p --output-format json` and Gemini's generateContent report nothing until they
+ * answer, so for them it is a 10-minute hang watchdog on the attempt.
+ */
+export const STEP_IDLE_MS = 10 * 60_000;
 
 export class StepError extends Error {
   override readonly name = 'StepError';

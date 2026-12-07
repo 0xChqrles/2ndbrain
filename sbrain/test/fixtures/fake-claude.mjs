@@ -14,15 +14,18 @@ if (state) {
 }
 
 let stdinBytes = -1;
+let stdin = '';
 try {
-  stdinBytes = readFileSync(0).length; // stdin is closed (/dev/null): 0 bytes, immediately
+  const buf = readFileSync(0); // the prompt (D-317), read to its end
+  stdinBytes = buf.length;
+  stdin = buf.toString('utf8');
 } catch {
   stdinBytes = -2;
 }
 
 if (process.env.FAKE_CLAUDE_RECORD) {
   appendFileSync(process.env.FAKE_CLAUDE_RECORD, `${JSON.stringify({
-    argv: process.argv.slice(2), env: process.env, cwd: process.cwd(), cwdEntries: readdirSync(process.cwd()), stdinBytes,
+    argv: process.argv.slice(2), env: process.env, cwd: process.cwd(), cwdEntries: readdirSync(process.cwd()), stdinBytes, stdin,
   })}\n`);
 }
 

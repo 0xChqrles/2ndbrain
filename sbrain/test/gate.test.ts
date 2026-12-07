@@ -65,7 +65,7 @@ const commit = { type: 'commitment.record', params: { side: 'me', text: 'Review 
 describe('policy evaluator: halt and schema deny', () => {
   const reg = m0Registry();
   const HALT_CONTROL = ['system.halt', 'system.pause', 'system.resume'];
-  const session: EvalSession = { id: 's', expiresAt: new Date(T0.getTime() + H), closedAt: null, revokedAt: null };
+  const session: EvalSession = { id: 's', closedAt: null, revokedAt: null };
   const ctx = (halted: boolean, phase: 'propose' | 'execute'): EvalCtx => ({ now: T0, halted, phase, domain: 'synthetic' });
   const arbAction = fc.oneof(
     fc.record({
@@ -127,7 +127,7 @@ describe.skipIf(!TEST_DB_URL)('gate (live database)', () => {
     await db.sql`UPDATE executions SET status = 'failed', error = 'test_reset' WHERE status IN ('queued', 'executing')`;
   });
 
-  const cos = () => openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600 });
+  const cos = () => openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
   const card = (actions: { type: string; params: unknown }[], caseId: string | null = null) =>
     cos().then((s) => propose(db.sql, deps, { ask: true, sessionId: s.id, caseId, what: 'Alex asks if the fix shipped', why: 'Direct question, due today', recommend: 'Reply yes', actions }));
   const prefix = async (proposalId: string) => (await getCard(db.sql, deps, proposalId))?.renderedHash.slice(0, 8) ?? '';
@@ -246,7 +246,7 @@ describe.skipIf(!TEST_DB_URL)('gate (live database)', () => {
   });
 
   it('any role may propose (no capability set); unknown actions, bad params and an unavailable executor are denied', async () => {
-    const q = await openSession(db.sql, deps, { agentId: 'qreader', domain: 'synthetic', originChannel: 'event', ttlSeconds: 60 });
+    const q = await openSession(db.sql, deps, { agentId: 'qreader', domain: 'synthetic', originChannel: 'event' });
     const base = { sessionId: q.id, caseId: null, what: 'w', why: 'y', recommend: 'r' };
     expect(await propose(db.sql, deps, { ...base, actions: [send('from the qreader')] }))
       .toMatchObject({ ok: true, decision: 'allow', status: 'approved' });
@@ -258,11 +258,16 @@ describe.skipIf(!TEST_DB_URL)('gate (live database)', () => {
       .toMatchObject({ ok: false, denied: [{ reason: 'unknown_action' }] });
     expect(await propose(db.sql, deps, { ...cbase, actions: [{ type: 'chat.send', params: { channel: 'general', text: 'x', extra: 1 } }] }))
       .toMatchObject({ ok: false, denied: [{ reason: 'schema' }] });
-    const other = await openSession(db.sql, deps, { agentId: 'cos', domain: 'personal', originChannel: 'event', ttlSeconds: 60 });
+    const other = await openSession(db.sql, deps, { agentId: 'cos', domain: 'personal', originChannel: 'event' });
     expect(await propose(db.sql, deps, { ...base, sessionId: other.id, actions: [send()] }))
       .toMatchObject({ ok: false, denied: [{ reason: 'no_executor_for_domain' }] });
-    now = new Date(T0.getTime() + H);
-    expect(await propose(db.sql, deps, { ...cbase, actions: [send()] })).toMatchObject({ ok: false, denied: [{ reason: 'session_invalid' }] });
+    // No expiry (D-317): a day later the session still proposes; only its close makes it invalid.
+    now = new Date(T0.getTime() + 25 * H);
+    expect(await propose(db.sql, deps, { ...cbase, actions: [send()] })).not.toMatchObject({ denied: [{ reason: 'session_invalid' }] });
+    const closed = await cos();
+    await db.sql`UPDATE sessions SET closed_at = now() WHERE id = ${closed.id}`;
+    expect(await propose(db.sql, deps, { ...base, sessionId: closed.id, actions: [send()] }))
+      .toMatchObject({ ok: false, denied: [{ reason: 'session_invalid' }] });
   });
 
   it('a crash re-run of the same case revision returns the same pending card', async () => {

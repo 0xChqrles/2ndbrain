@@ -56,7 +56,7 @@ describe.skipIf(!TEST_DB_URL)('agent session tools (live database)', () => {
       runConsult: (c: ConsultToRun) => {
         ran.push(c);
         void runLead({ agentId: c.callee.agentId, charter: 'charter', sessionToken: c.callee.token, mcpUrl, cwd: '/nonexistent',
-          question: c.request.question, timeoutMs: 10_000, engine: { kind: 'fixture', reply: goodReply } });
+          question: c.request.question, idleMs: 10_000, engine: { kind: 'fixture', reply: goodReply } });
       },
     } satisfies AgentTools);
   });
@@ -78,7 +78,7 @@ describe.skipIf(!TEST_DB_URL)('agent session tools (live database)', () => {
   /** A session minted for a run of `agent` on (`kind`, `ref`), the way runStep mints one per attempt. */
   const runSession = async (agent: string, ref: string, kind = 'message') => {
     const s = await openSession(db.sql, gate, { agentId: agent, domain: 'synthetic', originChannel: 'web', priority: 'owner',
-      treeId: ref, ttlSeconds: 600 });
+      treeId: ref });
     await db.sql`UPDATE runs SET status = 'failed', ended_at = now()
                  WHERE agent_id = ${agent} AND trigger_kind = ${kind} AND trigger_ref = ${ref} AND status = 'running'`;
     await db.sql`INSERT INTO runs (session_id, agent_id, runtime, trigger_kind, trigger_ref, tree_id, prompt_bundle_sha, context_manifest, status)
@@ -93,7 +93,7 @@ describe.skipIf(!TEST_DB_URL)('agent session tools (live database)', () => {
     const b = await runSession('cos', ref);
     expect(await activationOf(db.sql, a.id)).toBe(`run:cos:message:${ref}`);
     expect(await activationOf(db.sql, b.id)).toBe(await activationOf(db.sql, a.id));
-    const chat = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'cli', ttlSeconds: 60 });
+    const chat = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'cli' });
     expect(await activationOf(db.sql, chat.id)).toBe(`session:${chat.id}`);
     expect(effectKey('cos', 'x', 'notify_owner', 'a')).not.toBe(effectKey('cos', 'x', 'notify_owner', 'b'));
     expect(effectKey('cos', 'x', 'notify_owner', 'a')).toMatch(/^k:[0-9a-f]{64}$/);

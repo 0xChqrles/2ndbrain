@@ -67,7 +67,7 @@ class ClaudeSession implements DriverSession {
     const signal = t.signal ? AbortSignal.any([t.signal, ctl.signal]) : ctl.signal;
     let o: Awaited<ReturnType<typeof runHeadless>>;
     try {
-      o = await runHeadless(lp, { prompt, timeoutMs: t.timeoutMs, signal,
+      o = await runHeadless(lp, { prompt, idleMs: t.idleMs, signal,
         secrets: [...claudeSecrets(this.#engine.credentials), this.#o.sessionToken], onEvent: t.onEvent });
     } finally {
       this.#running = null;

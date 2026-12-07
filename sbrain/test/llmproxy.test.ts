@@ -522,7 +522,7 @@ describe.skipIf(!TEST_DB_URL)('metering store (live database)', () => {
 
   it('resolves a session token and its lane, accumulates spend and keeps the latest plan window per lane', async () => {
     const s = await openSession(db.sql, { registry: m0Registry(), timeZone: 'UTC' },
-      { agentId: 'pl:runtime', domain: 'personal', originChannel: 'telegram', ttlSeconds: 600, priority: 'owner' });
+      { agentId: 'pl:runtime', domain: 'personal', originChannel: 'telegram', priority: 'owner' });
     const store = pgMeterStore(db.sql);
     expect(await store.resolve(s.token)).toEqual({ sessionId: s.id, priority: 'owner', lane: null });
     await db.sql`UPDATE sessions SET lane = 'claude-b' WHERE id = ${s.id}`; // the gate writes it from the pick (commit 6)

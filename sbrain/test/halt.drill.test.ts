@@ -347,7 +347,7 @@ async function tearDown(d: Drill): Promise<void> {
 
 /** A card approved through the test's own connection: its chat.send waits in the outbox for serve. */
 async function approvedCard(sql: Sql, gate: GateDeps, text: string): Promise<string> {
-  const s = await openSession(sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600 });
+  const s = await openSession(sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
   const p = await propose(sql, gate, { ask: true, sessionId: s.id, caseId: null, what: 'w', why: 'y', recommend: 'r',
     actions: [{ type: 'chat.send', params: { channel: 'general', thread_key: null, text } }] });
   if (!p.ok) throw new Error(`propose failed: ${JSON.stringify(p)}`);
@@ -359,7 +359,7 @@ async function approvedCard(sql: Sql, gate: GateDeps, text: string): Promise<str
 
 /** A reply queued without a card (the default, D-241, D-258): its chat.send waits in the outbox for serve. */
 async function queuedAuto(sql: Sql, gate: GateDeps, text: string): Promise<string> {
-  const s = await openSession(sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600 });
+  const s = await openSession(sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
   const p = await propose(sql, gate, { sessionId: s.id, caseId: null, what: 'w', why: 'y', recommend: 'r',
     actions: [{ type: 'chat.send', params: { channel: 'general', thread_key: null, text } }] });
   if (!p.ok || p.status !== 'approved') throw new Error(`propose failed: ${JSON.stringify(p)}`);
@@ -367,7 +367,7 @@ async function queuedAuto(sql: Sql, gate: GateDeps, text: string): Promise<strin
 }
 
 async function streamSession(d: Drill): Promise<string> {
-  const s = await openSession(d.db.sql, d.gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600 });
+  const s = await openSession(d.db.sql, d.gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
   return s.token;
 }
 

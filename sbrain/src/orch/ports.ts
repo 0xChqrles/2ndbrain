@@ -89,8 +89,7 @@ export interface ConsultInput {
   /** The CoS session the consult is made on behalf of (agent_messages.from_session). */
   fromSessionId: string;
   request: ConsultRequest;
-  /** Orch stops waiting at this instant (the S-async hold). */
-  deadline: Date;
+  /** Orch waits for the Lead's answer however long it works (D-317); aborted (lease loss, halt), the Lead is killed. */
   signal: AbortSignal;
   /** The Claude lane the Lead runs on (the pick's; the callee session carries it); absent: the default plan. */
   lane?: ClaudeLane;
@@ -279,7 +278,8 @@ export interface AgentRunInput {
   prompt: string;
   /** L0: the owner's confirmed directives. */
   directives: string[];
-  timeoutMs: number;
+  /** No progress for this long: the session is reaped as hung (SESSION_IDLE_MS, D-317); absent: no timer. */
+  idleMs?: number | undefined;
   /** The job's lease-lost signal: aborted, the session is killed (another attempt may now own the activation). */
   signal?: AbortSignal;
   /** The Claude lane the session runs on (the pick's, D-293); absent: the default plan. */

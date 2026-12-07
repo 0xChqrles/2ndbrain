@@ -197,8 +197,7 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
       telegram: { api: telegramBotApi({ token: MOCK_TOKEN, baseUrl: tg.baseUrl }), ownerId: REPLAY_OWNER_ID,
         ownerChatId: REPLAY_OWNER_ID, pollTimeoutSec: 1 },
       // The harness runs the outbox and the sweep itself (below), so a scenario can hold the outbox.
-      orch: { pollMs: 25, outboxMs: 3_600_000, sweepMs: 3_600_000,
-        ...(s.consult_timeout_ms ? { consultTimeoutMs: s.consult_timeout_ms } : {}) },
+      orch: { pollMs: 25, outboxMs: 3_600_000, sweepMs: 3_600_000 },
     });
     if (o.live) {
       const proxyUrl = served.proxyUrl;

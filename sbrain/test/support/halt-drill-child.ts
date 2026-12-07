@@ -57,12 +57,12 @@ writeFileSync(claudeBin, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${
 chmodSync(claudeBin, 0o755);
 void runClaudeCli({ kind: 'claude-cli', proxyUrl: served.proxyUrl, credentials: planACredentials('sk-ant-oat01-drill-placeholder'), claudeBin }, {
   agentId: 'pl:runtime', charter: 'charter', question: 'stand-in', mode: 'quick', sessionToken: 'drill-session-token', mcpUrl: served.mcpUrl, cwd: dataDir,
-  timeoutMs: 600_000 });
+  idleMs: 600_000 });
 const codex = writeFakeCodexBin(dataDir, 'codex', { hang: true, toolChild: { code: holder('codex'), pidFile: codexPidFile } });
 const codexSession = await codexDriver({ kind: 'codex', account: 'drill', home: join(dataDir, 'codex', 'drill'), codexBin: codex.bin,
   model: 'gpt-6.2-sol', effort: 'medium' }).open({ start: { kind: 'fresh' }, sessionToken: 'drill-codex-session-token', mcpUrl: served.mcpUrl,
   cwd: dataDir, mode: 'quick', systemAppend: 'stand-in' });
-void codexSession.turn('stand-in', { timeoutMs: 600_000 });
+void codexSession.turn('stand-in', { idleMs: 600_000 });
 const written = (f: string): boolean => existsSync(f) && readFileSync(f, 'utf8') !== '';
 while (!written(pidFile) || !written(codexPidFile)) await new Promise((r) => setTimeout(r, 20));
 process.stdout.write(`ready ${served.proxyUrl} ${readFileSync(pidFile, 'utf8').trim()} ${readFileSync(codexPidFile, 'utf8').trim()}\n`);

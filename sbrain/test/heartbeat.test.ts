@@ -171,7 +171,7 @@ describe.skipIf(!TEST_DB_URL)('heartbeat (live database)', () => {
     await db.sql`INSERT INTO cases (domain, thread_key, ask_hash, state) VALUES
       ('synthetic', 'sim:hb:paused', ${sha256('p')}, 'paused'), ('synthetic', 'sim:hb:drafting', ${sha256('d')}, 'drafting'),
       ('synthetic', 'sim:hb:consult', ${sha256('c')}, 'awaiting_consult')`;
-    const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600 });
+    const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
     const p = await propose(db.sql, gate, { ask: true, sessionId: s.id, caseId: null, what: 'Post the release note', why: 'Asked', recommend: 'Approve',
       actions: [{ type: 'chat.send', params: { channel: 'general', thread_key: 'sim:general:42', text: 'Release is out.' } }] });
     expect(p.ok).toBe(true);

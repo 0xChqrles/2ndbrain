@@ -20,8 +20,8 @@ import { m0Registry } from '../src/gate/actions.js';
 import { getOwnerSetting } from '../src/gate/settings.js';
 import { openSession, propose, type GateDeps } from '../src/gate/gateway.js';
 import { claimableTasks } from '../src/orch/control.js';
-import { drainJobs } from '../src/orch/jobs.js';
-import { closeIdleTopicThreads, leadTurnStage, postTopicMessage, TELEGRAM_REPLY_ATTEMPTS, telegramReplyStage,
+import { DeferJobError, drainJobs } from '../src/orch/jobs.js';
+import { closeIdleTopicThreads, leadTurnStage, postTopicMessage, TELEGRAM_REPLY_ATTEMPTS, telegramReplyStage, threadCloseReady,
   type TelegramTarget } from '../src/orch/ownerturn.js';
 import { appendMessage, openThread } from '../src/orch/threads.js';
 import type { OwnerTurnInput, OwnerTurnPort } from '../src/orch/ports.js';
@@ -85,8 +85,9 @@ describe.skipIf(!TEST_DB_URL)('cockpit forum topics (mock Telegram, live databas
       chat: { id: chat, type: chat === OWNER ? 'private' : 'supergroup' }, from: { id: where.from ?? OWNER }, text,
       ...(where.topic ? { message_thread_id: where.topic, is_topic_message: true } : {}), ...where.extra } };
   };
-  const turns = async () => db.sql<{ agent_id: string; surface: string; scope: string | null; text: string; telegram: TelegramTarget }[]>`
-    SELECT t.agent_id, t.surface, t.scope, m.text, j.payload->'telegram' AS telegram
+  const turns = async () => db.sql<{ agent_id: string; surface: string; scope: string | null; text: string; telegram: TelegramTarget;
+    thread_id: string }[]>`
+    SELECT t.agent_id, t.surface, t.scope, m.text, j.payload->'telegram' AS telegram, t.id::text AS thread_id
     FROM jobs j JOIN threads t ON t.id = (j.payload->>'thread_id')::uuid JOIN messages m ON m.id = (j.payload->>'message_id')::uuid
     WHERE j.task = 'lead.turn' AND j.status = 'queued' ORDER BY j.id`;
   const texts = () => tg.sent('sendMessage').map((p) => String(p['text']));
@@ -143,10 +144,13 @@ describe.skipIf(!TEST_DB_URL)('cockpit forum topics (mock Telegram, live databas
     expect(tg.sent('sendChatAction')).toHaveLength(3);
     expect(texts()).toEqual([]);
 
-    // One turn at a time per agent; System is the CoS too; the private chat stays a way to reach the CoS.
+    // A message while the agent answers is queued in its thread, never refused (D-317); System is the CoS too; the
+    // private chat stays a way to reach the CoS.
     await cockpit.handleUpdate(say('and tomorrow?', { topic: topics['system'] }));
-    expect(texts()).toEqual([expect.stringMatching(/^cos is still answering/)]);
-    expect(tg.sent('sendMessage')[0]).toMatchObject({ chat_id: FORUM, message_thread_id: topics['system'] });
+    expect(texts()).toEqual([]);
+    const queued = (await turns()).filter((t) => t.agent_id === 'cos');
+    expect(queued.map((t) => t.text)).toEqual(['What is on today?', 'and tomorrow?']);
+    expect(new Set(queued.map((t) => t.thread_id)).size).toBe(1);
     await db.sql`UPDATE jobs SET status = 'done' WHERE status = 'queued'`;
     tg.clear();
     await cockpit.handleUpdate(say('From the private chat', { chat: OWNER }));
@@ -201,7 +205,7 @@ describe.skipIf(!TEST_DB_URL)('cockpit forum topics (mock Telegram, live databas
 
     // A card goes to the CoS topic, and its buttons work from the forum.
     tg.clear();
-    const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600 });
+    const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
     const p = await propose(db.sql, gate, { ask: true, sessionId: s.id, caseId: null, what: 'Reply to Alex', why: 'Asked', recommend: 'Send',
       actions: [{ type: 'chat.send', params: { channel: 'general', thread_key: null, text: 'Yes, shipped.' } }] });
     if (!p.ok) throw new Error(p.reason);
@@ -434,15 +438,66 @@ describe.skipIf(!TEST_DB_URL)('cockpit forum topics (mock Telegram, live databas
 
     const c = await postTopicMessage(db.sql, gate, { agentId: 'lead:perso', text: 'third', now, telegram: target });
     if (!c.ok) throw new Error(c.reason);
-    // Not while the agent answers: its reply would find the thread closed and be lost.
+    // While the agent answers, /done is never refused (D-317): the close is queued and waits for the turn, so its
+    // reply lands and the recap has it; a new message meanwhile opens a new thread.
     tg.clear();
     await createCockpit(deps).handleUpdate(say('/done', { topic: topics['lead:perso'] }));
-    expect(texts()).toEqual(['lead:perso is still answering: send /done again once it has replied.']);
+    expect(texts()).toEqual(['Conversation with lead:perso ends once it has replied; its recap follows.']);
     expect(await db.sql`SELECT closed_at IS NOT NULL AS closed FROM threads WHERE id = ${c.threadId}`).toEqual([{ closed: false }]);
+    await expect(threadCloseReady(db.sql, c.threadId)).rejects.toBeInstanceOf(DeferJobError);
+    const d = await postTopicMessage(db.sql, gate, { agentId: 'lead:perso', text: 'fourth', now, telegram: target });
+    if (!d.ok) throw new Error(d.reason);
+    expect(d.threadId).not.toBe(c.threadId);
+    await db.sql`UPDATE jobs SET status = 'done' WHERE task = 'lead.turn' AND status = 'queued'`;
+    await expect(threadCloseReady(db.sql, c.threadId)).resolves.toBeUndefined();
     await db.sql`UPDATE jobs SET status = 'done' WHERE status = 'queued'`;
+    await db.sql`UPDATE threads SET closed_at = now() WHERE closed_at IS NULL AND id <> ${c.threadId}`;
+    await db.sql`UPDATE threads SET closed_at = NULL WHERE id = ${c.threadId}`;
     tg.clear();
     await createCockpit(deps).handleUpdate(say('/done', { topic: topics['lead:perso'] }));
     expect(texts()).toEqual(['Conversation with lead:perso ended; its recap follows.']);
     expect(await db.sql`SELECT closed_at IS NOT NULL AS closed FROM threads WHERE id = ${c.threadId}`).toEqual([{ closed: true }]);
+  });
+
+  it('a message while the agent answers is queued (D-317): its turn waits for the running one, each reply follows its message', async () => {
+    const calls: OwnerTurnInput[] = [];
+    const target = { chat_id: FORUM, topic_id: topics['lead:pro'] ?? null, message_id: 901 };
+    const second = { ...target, message_id: 902 };
+    let b: { threadId: string; messageId: string } | null = null;
+    let deferred: unknown = null;
+    const port: OwnerTurnPort = {
+      loadMode: (m) => loadModeCard(m, SYSTEM_DIR),
+      async turn(i) {
+        calls.push(i);
+        if (i.message === 'first') {
+          // While the first turn runs, the owner writes again: accepted, and its turn waits for this one.
+          const r = await postTopicMessage(db.sql, gate, { agentId: 'lead:pro', text: 'second', now, telegram: second });
+          if (!r.ok) throw new Error(r.reason);
+          b = r;
+          deferred = await leadTurnStage(odeps, r.threadId, r.messageId, second).catch((e: unknown) => e);
+        }
+        return { text: `Re: ${i.message}` };
+      },
+    };
+    const odeps = { sql: db.sql, gate, ownerTurn: port };
+    await db.sql`UPDATE threads SET closed_at = now() WHERE closed_at IS NULL`;
+    await db.sql`UPDATE jobs SET status = 'done', lease_until = NULL WHERE status IN ('queued', 'running')`;
+    const a = await postTopicMessage(db.sql, gate, { agentId: 'lead:pro', text: 'first', now, telegram: target });
+    if (!a.ok) throw new Error(a.reason);
+    // The first turn's job is running (a worker claimed it).
+    await db.sql`UPDATE jobs SET status = 'running', attempts = 1, lease_until = now() + interval '1 minute'
+                WHERE task = 'lead.turn' AND payload->>'message_id' = ${a.messageId}`;
+    await leadTurnStage(odeps, a.threadId, a.messageId, target);
+    expect(deferred).toBeInstanceOf(DeferJobError);
+    const queued = b as { threadId: string; messageId: string } | null;
+    if (queued === null) throw new Error('second message not posted');
+    expect(queued.threadId).toBe(a.threadId);
+    await db.sql`UPDATE jobs SET status = 'done', lease_until = NULL WHERE task = 'lead.turn' AND payload->>'message_id' = ${a.messageId}`;
+    await leadTurnStage(odeps, queued.threadId, queued.messageId, second);
+    expect(calls.map((c) => [c.message, c.history.map((h) => h.text)])).toEqual([['first', []], ['second', ['first', 'Re: first']]]);
+    // Each reply right after the message it answers, so the Telegram push of each finds its own.
+    expect(await db.sql`SELECT author, text FROM messages WHERE thread_id = ${a.threadId} ORDER BY seq`).toEqual([
+      { author: 'owner', text: 'first' }, { author: 'agent', text: 'Re: first' },
+      { author: 'owner', text: 'second' }, { author: 'agent', text: 'Re: second' }]);
   });
 });

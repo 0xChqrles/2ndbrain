@@ -132,7 +132,7 @@ describe.skipIf(!TEST_DB_URL)('cross-vendor review (live database)', () => {
 
   let n = 0;
   const start = async (): Promise<string> => {
-    const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600 });
+    const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
     const r = await missionStart(db.sql, { sessionId: s.id, agentId: 'cos', ownerAgent: 'lead:perso', idemKey: `xr-${++n}`,
       brief: { v: 1, title: 'Add the empty-list fallback', brief: 'Handle an empty list in strategy.ts.', repo: 'synthetic/runtime' } });
     if (!r.ok) throw new Error(r.error);
@@ -171,7 +171,7 @@ describe.skipIf(!TEST_DB_URL)('cross-vendor review (live database)', () => {
     // the review ran in the mission's worktree, on the pick's codex account at the review rung (high), with the base
     const x = runs[1];
     expect(x).toMatchObject({ cwd: join(scratch, 'worktrees', 'mission', id), codex: { account: 'main' }, review: { baseBranch: BASE },
-      model: { model: 'gpt-6.2-sol', effort: 'high' }, timeoutMs: 20 * 60_000 });
+      model: { model: 'gpt-6.2-sol', effort: 'high' }, idleMs: 30 * 60_000 }); // hung only after 30 min silent (D-317)
     expect(x?.outputSchema).toBeUndefined(); // Codex's review is its own format
     const frames = readFileSync(fake.frames, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { method?: string; params?: Record<string, unknown> });
     expect(frames.filter((f) => f.method === 'review/start').map((f) => f.params)).toEqual([

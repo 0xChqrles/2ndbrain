@@ -54,7 +54,7 @@ describe.skipIf(!TEST_DB_URL)('cockpit (mock Telegram, live database)', () => {
   /** A pending card with a notification row (what orch's notify step creates). */
   async function newCard(text = 'Done, merged this morning. Notes: https://evil.example.com/x', channel = 'general',
     extra: { type: string; params: unknown }[] = []) {
-    const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600 });
+    const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
     const p = await propose(db.sql, gate, { ask: true, sessionId: s.id, caseId: null, what: 'Alex asks if the fix shipped', why: 'Direct question',
       recommend: 'Reply yes', actions: [{ type: 'chat.send', params: { channel, thread_key: null, text } }, ...extra] });
     if (!p.ok) throw new Error(`propose failed: ${p.reason}`);
@@ -205,17 +205,18 @@ describe.skipIf(!TEST_DB_URL)('cockpit (mock Telegram, live database)', () => {
     expect(await status(c.proposalId)).toBe('pending');
     expect(await approvals(c.proposalId)).toBe(0);
     expect(existsSync(sentinel)).toBe(false);
-    // Outside any topic, the owner's text is a turn of the CoS (D-279), answered in this chat; one turn at a time.
-    const jobs = await db.sql<{ payload: { telegram: unknown } }[]>`SELECT payload FROM jobs WHERE task = 'lead.turn'`;
-    expect(jobs.map((j) => j.payload.telegram)).toEqual([{ chat_id: OWNER, topic_id: null, message_id: 1 }]);
-    const [thread] = await db.sql`SELECT agent_id, surface FROM threads`;
-    expect(thread).toEqual({ agent_id: 'cos', surface: 'telegram' });
+    // Outside any topic, the owner's text is a turn of the CoS (D-279), answered in this chat. 'approve' and the
+    // forwarded '/halt' (text, not a command) arrive while the CoS is still on 'yes': queued in the same thread, never
+    // refused (D-317).
+    const jobs = await db.sql<{ payload: { telegram: { message_id: number } } }[]>`SELECT payload FROM jobs WHERE task = 'lead.turn' ORDER BY id`;
+    expect(jobs).toHaveLength(3);
+    expect(jobs[0]?.payload.telegram).toEqual({ chat_id: OWNER, topic_id: null, message_id: 1 });
+    const threads = await db.sql`SELECT agent_id, surface FROM threads`;
+    expect(threads).toEqual([{ agent_id: 'cos', surface: 'telegram' }]);
     const replies = tg.sent('sendMessage').map((r) => String(r['text']));
-    // 'approve' and the forwarded '/halt' (text, not a command) arrive while the CoS is still on 'yes'; nothing for the
-    // edit or the stranger; an unknown command gets the help line.
-    expect(replies).toHaveLength(3);
-    expect(replies.slice(0, 2)).toEqual([expect.stringMatching(/still answering/), expect.stringMatching(/still answering/)]);
-    expect(replies[2]).toMatch(/never approves/);
+    // Nothing for the edit or the stranger; an unknown command gets the help line.
+    expect(replies).toHaveLength(1);
+    expect(replies[0]).toMatch(/never approves/);
     await db.sql`DELETE FROM jobs WHERE task IN ('lead.turn', 'thread.close')`;
     await db.sql`DELETE FROM messages`;
     await db.sql`DELETE FROM threads`;

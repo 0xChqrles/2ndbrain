@@ -16,12 +16,14 @@
 //                      chat, the topic, the owner's message); no presence session, so the notifier holds nothing
 //   telegramReplyStage the `telegram.reply` job, committed with the reply: pushes it where the owner wrote, retried on
 //                      its own (many attempts, capped backoff) until Telegram takes it (D-280)
-//   endTopicThread     `/done`: closes the agent's Telegram thread, refused while a turn is queued or running
+//   endTopicThread     `/done`: closes the agent's Telegram thread; with a turn queued or running, once it has replied
 //   closeIdleTopicThreads  the sweep: a `telegram` thread idle 45 min closes → `thread.close` (the recap card)
 //
 // Idempotent: the turn is a run (runStep), so a re-run after the reply was produced reuses it, and the agent's
 // effecting tools are keyed on that run's trigger (gate/mcp.ts, D-277); a re-run finds the reply stored and stops; a
-// turn for an older message stops when a newer owner message is there (that message's job answers both).
+// turn for an older message stops when a newer owner message is there (that message's job answers both). Messages are
+// never refused while the agent answers (D-317): a newer message's turn waits for the running one (its job is deferred),
+// and each reply is placed right after the message it answers, so replies never cross.
 // A Telegram thread's times all come from the injected clock (gate.now): the owner's message, the agent's reply, the
 // thread's opening and the idle checks (the dev sim clock and the replay harness move it).
 
@@ -34,16 +36,13 @@ import { l0Directives } from '../gate/claims.js';
 import { closeSession, isHalted, openSession, type GateDeps } from '../gate/gateway.js';
 import { exhaustedText, type LanePicker } from '../llmproxy/picker.js';
 import { StepError } from '../runner/engine.js';
-import { enqueue, PermanentJobError, type TaskName } from './jobs.js';
+import { DeferJobError, enqueue, PermanentJobError, type TaskName } from './jobs.js';
 import type { OwnerTurnPort } from './ports.js';
 import { haltedActivation, runStep } from './support.js';
 import { appendMessage, enqueueThreadClose, openThread } from './threads.js';
 
 /** Turns given to each activation (`sbrain chat`'s CHAT_HISTORY_TURNS) [ASSUMPTION: 20]. */
 export const OWNER_TURN_HISTORY = 20;
-/** How long a cockpit conversation may stay open (the presence session's TTL, like `sbrain chat`). */
-export const APP_THREAD_TTL_SECONDS = 8 * 3600;
-const TURN_TTL_SECONDS = 30 * 60;
 export const MAX_OWNER_MESSAGE = 8000;
 
 export interface OwnerTurnDeps {
@@ -89,8 +88,7 @@ export async function openAppThread(sql: Sql, gate: GateDeps, input: { projectNa
     if (agent?.status !== 'active' || agent.runtime !== 'agent') return { ok: false, reason: 'no_agent' };
     if (await isHalted(sql, gate)) return { ok: false, reason: 'halted' };
     const domain = await agentConversationDomain(sql, agentId);
-    const presence = await openSession(sql, gate, { agentId, domain, originChannel: 'web', priority: 'owner',
-      ttlSeconds: APP_THREAD_TTL_SECONDS });
+    const presence = await openSession(sql, gate, { agentId, domain, originChannel: 'web', priority: 'owner' });
     const threadId = await openThread(sql, { agentId, surface: 'app', mode, domain, projectId: null });
     await sql`UPDATE threads SET session_id = ${presence.id} WHERE id = ${threadId}`;
     return { ok: true, threadId };
@@ -107,8 +105,7 @@ export async function openAppThread(sql: Sql, gate: GateDeps, input: { projectNa
   if (agent?.status !== 'active') return { ok: false, reason: 'no_lead' };
   if (await isHalted(sql, gate)) return { ok: false, reason: 'halted' };
   const domain = p.domain ?? 'synthetic';
-  const presence = await openSession(sql, gate, { agentId, domain, originChannel: 'web', priority: 'owner',
-    ttlSeconds: APP_THREAD_TTL_SECONDS });
+  const presence = await openSession(sql, gate, { agentId, domain, originChannel: 'web', priority: 'owner' });
   const threadId = await openThread(sql, { agentId, surface: 'app', mode, domain, projectId: p.id });
   await sql`UPDATE threads SET session_id = ${presence.id} WHERE id = ${threadId}`;
   return { ok: true, threadId };
@@ -127,14 +124,14 @@ export interface AppThreadState {
   engine_session_id: string | null;
   /** The lane that session lives on (plan L9): it is resumed only there; null before the pool (plan A's). */
   engine_lane: Lane | null;
-  /** The presence session is still live (an app thread whose session expired is ended on the next read). */
+  /** The presence session is still live (one closed or revoked ends the thread on the next read; no expiry, D-317). */
   live: boolean;
 }
 
-export async function appThread(sql: Sql, threadId: string, now: Date): Promise<AppThreadState | null> {
+export async function appThread(sql: Sql, threadId: string, _now?: Date): Promise<AppThreadState | null> {
   const [t] = await sql<AppThreadState[]>`
     SELECT t.id, t.agent_id, t.surface, t.mode, t.domain, t.project_id, t.closed_at, t.session_id, t.engine_session_id, t.engine_lane,
-           coalesce(s.closed_at IS NULL AND s.revoked_at IS NULL AND s.expires_at > ${now}, false) AS live
+           coalesce(s.closed_at IS NULL AND s.revoked_at IS NULL, false) AS live
     FROM threads t LEFT JOIN sessions s ON s.id = t.session_id WHERE t.id = ${threadId}`;
   return t ?? null;
 }
@@ -150,18 +147,14 @@ export async function postOwnerMessage(sql: Sql, threadId: string, input: { text
   if (t.closed_at !== null) return { ok: false, reason: 'closed' };
   if (!t.live) {
     await endAppThread(sql, threadId);
-    return { ok: false, reason: 'expired' };
+    return { ok: false, reason: 'closed' };
   }
   const mode = input.mode && isMode(input.mode) ? input.mode : t.mode;
-  // One turn at a time (a second tab or device could post while a turn runs): the reply to the earlier message would
-  // land after the newer one, and the newer one's job would then find it "answered". Checked and written under the
-  // thread's row lock, with the job, in one transaction.
+  // Never refused while the agent answers (D-317): the message and its job are written under the thread's row lock in
+  // one transaction; its turn waits for the running one (leadTurnStage).
   return sql.begin(async (tx) => {
     const [row] = await tx<{ closed: boolean }[]>`SELECT closed_at IS NOT NULL AS closed FROM threads WHERE id = ${threadId} FOR UPDATE`;
     if (!row || row.closed) return { ok: false as const, reason: 'closed' };
-    const [busy] = await tx`SELECT 1 FROM jobs WHERE task = 'lead.turn' AND payload->>'thread_id' = ${threadId}
-                            AND status IN ('queued', 'running') LIMIT 1`;
-    if (busy) return { ok: false as const, reason: 'turn_in_progress' };
     await tx`UPDATE threads SET mode = ${mode} WHERE id = ${threadId}`;
     const [m] = await tx<{ id: string }[]>`
       INSERT INTO messages (thread_id, seq, author, text, mode, at)
@@ -191,8 +184,8 @@ export type TelegramTarget = z.infer<typeof TelegramTarget>;
 
 /**
  * The owner's message to an agent in Telegram (its topic; the CoS outside any topic). One open `telegram` thread per
- * agent: reused while it is active, closed (recap) and replaced once idle for 45 min. One turn at a time, as in the
- * web cockpit: a message while the agent is still answering is refused (`turn_in_progress`), so replies never cross.
+ * agent: reused while it is active, closed (recap) and replaced once idle for 45 min, or once `/done` asked to close it
+ * after its running turn. A message while the agent is still answering is queued, never refused (D-317).
  */
 export async function postTopicMessage(sql: Sql, gate: GateDeps, input: { agentId: string; text: string; now: Date;
   telegram: TelegramTarget }): Promise<{ ok: true; threadId: string; messageId: string } | { ok: false; reason: string }> {
@@ -220,15 +213,14 @@ export async function postTopicMessage(sql: Sql, gate: GateDeps, input: { agentI
   return sql.begin(async (tx) => {
     // One open thread per agent: two messages at once must not open two.
     await tx`SELECT pg_advisory_xact_lock(hashtext(${`telegram-thread:${agentId}`}))`;
+    // A thread `/done` is closing (its close job waits for its turns) takes no new message: a new thread does.
     const [open] = await tx<{ id: string; last: Date }[]>`
       SELECT t.id, greatest(t.opened_at, coalesce((SELECT max(m.at) FROM messages m WHERE m.thread_id = t.id), t.opened_at)) AS last
       FROM threads t WHERE t.agent_id = ${agentId} AND t.surface = 'telegram' AND t.closed_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.job_key = 'thread:' || t.id::text || ':close' AND j.status IN ('queued', 'running'))
       ORDER BY t.opened_at DESC LIMIT 1 FOR UPDATE OF t`;
     let threadId = open?.id ?? null;
     if (open && threadId !== null) {
-      const [busy] = await tx`SELECT 1 FROM jobs WHERE task = 'lead.turn' AND payload->>'thread_id' = ${threadId}
-                              AND status IN ('queued', 'running') LIMIT 1`;
-      if (busy) return { ok: false as const, reason: 'turn_in_progress' };
       if (input.now.getTime() - open.last.getTime() >= TOPIC_THREAD_IDLE_MS) {
         await enqueueThreadClose(tx, threadId);
         threadId = null;
@@ -250,11 +242,12 @@ export async function postTopicMessage(sql: Sql, gate: GateDeps, input: { agentI
 }
 
 /**
- * Closes the agent's open Telegram conversation (`/done` in its topic): `none` when none is open, `busy` while a turn is
- * queued or running (its reply would find the thread closed and be lost, and the recap would miss it). Under the same
- * lock as postTopicMessage, so no turn starts between the check and the close.
+ * Closes the agent's open Telegram conversation (`/done` in its topic): `none` when none is open. With a turn queued or
+ * running it is never refused (D-317): `after_turn`, the close job is queued now and waits for the turns
+ * (threadCloseReady), so their replies land and the recap has them; a new message meanwhile opens a new thread. Under
+ * the same lock as postTopicMessage.
  */
-export async function endTopicThread(sql: Sql, agentId: string): Promise<'ended' | 'none' | 'busy'> {
+export async function endTopicThread(sql: Sql, agentId: string): Promise<'ended' | 'none' | 'after_turn'> {
   return sql.begin(async (tx) => {
     await tx`SELECT pg_advisory_xact_lock(hashtext(${`telegram-thread:${agentId}`}))`;
     const rows = await tx<{ id: string; busy: boolean }[]>`
@@ -262,10 +255,24 @@ export async function endTopicThread(sql: Sql, agentId: string): Promise<'ended'
                            AND j.status IN ('queued', 'running')) AS busy
       FROM threads t WHERE t.agent_id = ${agentId} AND t.surface = 'telegram' AND t.closed_at IS NULL FOR UPDATE OF t`;
     if (rows.length === 0) return 'none' as const;
-    if (rows.some((r) => r.busy)) return 'busy' as const;
-    for (const r of rows) await enqueueThreadClose(tx, r.id);
-    return 'ended' as const;
+    for (const r of rows) {
+      if (r.busy) await enqueue(tx, 'thread.close', { thread_id: r.id }, { jobKey: `thread:${r.id}:close` });
+      else await enqueueThreadClose(tx, r.id);
+    }
+    return rows.some((r) => r.busy) ? 'after_turn' as const : 'ended' as const;
   });
+}
+
+/**
+ * The `thread.close` job's guard (D-317): a thread whose owner turns are still queued or running is closed after them,
+ * so a `/done` sent while the agent answers keeps the reply. Throws DeferJobError until then.
+ */
+export async function threadCloseReady(sql: Db, threadId: string): Promise<void> {
+  const [busy] = await sql`
+    SELECT 1 FROM jobs j JOIN threads t ON t.id = ${threadId}
+    WHERE j.task = 'lead.turn' AND j.payload->>'thread_id' = ${threadId} AND j.status IN ('queued', 'running')
+      AND t.closed_at IS NULL LIMIT 1`;
+  if (busy) throw new DeferJobError('the thread still has an owner turn to answer', 2_000);
 }
 
 /** The sweep: Telegram conversations idle for 45 min (and no turn running) close, which makes their recap. */
@@ -327,11 +334,17 @@ export async function leadTurnStage(deps: OwnerTurnDeps, threadId: string, messa
   }
   if (t.closed_at !== null) return; // the owner ended the conversation first
   if (await isHalted(sql, deps.gate)) throw new PermanentJobError('halted');
+  // A turn for an earlier message of this thread is running: this one waits for its reply (queued, D-317), then runs
+  // with it in its history. The earlier turn never waits for this one (it stops at once: a newer message is there).
+  const [earlier] = await sql`
+    SELECT 1 FROM jobs j JOIN messages m ON m.id = (j.payload->>'message_id')::uuid
+    WHERE j.task = 'lead.turn' AND j.payload->>'thread_id' = ${threadId} AND j.status = 'running' AND m.seq < ${msg.seq} LIMIT 1`;
+  if (earlier) throw new DeferJobError('an earlier owner turn of this thread is still running', 2_000);
 
   const card = port.loadMode(msg.mode ?? t.mode);
   /** A reply written by sbrain itself (nothing ran), stored and pushed where the owner wrote. */
   const plainReply = async (text: string): Promise<void> => {
-    await appendMessage(sql, threadId, { author: 'agent', text, mode: card.id, at: deps.gate.now?.() ?? new Date() },
+    await appendMessage(sql, threadId, { author: 'agent', text, mode: card.id, at: deps.gate.now?.() ?? new Date(), afterSeq: msg.seq },
       telegram === null ? undefined : async (tx) => { await enqueueReply(tx, threadId, messageId, telegram); });
     if (telegram === null) {
       await port.replied?.({ threadId, agentId: t.agent_id, text, telegram: null })
@@ -355,7 +368,7 @@ export async function leadTurnStage(deps: OwnerTurnDeps, threadId: string, messa
     out = TurnOutput.parse(await runStep(deps, { agent: t.agent_id, runtime: 'agent', triggerKind: 'message', triggerRef: messageId,
       treeId: messageId, caseId: null, domain: t.domain,
       originChannel: t.surface === 'telegram' ? 'telegram' : 'web', priority: 'owner',
-      ttlSeconds: TURN_TTL_SECONDS, crashAt: null, manifest: { thread: threadId, message: messageId, mode: card.id, history: history.length },
+      crashAt: null, manifest: { thread: threadId, message: messageId, mode: card.id, history: history.length },
       pick: { route: 'lead', harness: 'claude', prefer: t.engine_lane, onExhausted: 'throw' } },
     async (auth) => {
       const lane = isClaudeLane(auth.lane) ? auth.lane : undefined;
@@ -392,7 +405,8 @@ export async function leadTurnStage(deps: OwnerTurnDeps, threadId: string, messa
   }
   const text = out.text;
   // Stamped on the injected clock, like the owner's message, so the idle checks compare one clock (not the DB's).
-  await appendMessage(sql, threadId, { author: 'agent', text, mode: card.id, at: deps.gate.now?.() ?? new Date() },
+  // Right after the owner's message, before any message queued while the agent answered (D-317).
+  await appendMessage(sql, threadId, { author: 'agent', text, mode: card.id, at: deps.gate.now?.() ?? new Date(), afterSeq: msg.seq },
     telegram === null ? undefined : async (tx) => { await enqueueReply(tx, threadId, messageId, telegram); });
   if (telegram !== null) return; // the telegram.reply job pushes it
   try {

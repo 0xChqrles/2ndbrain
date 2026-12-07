@@ -48,7 +48,7 @@ describe('main flow steps through the orch ports (cassettes)', () => {
     db = await freshDb();
     await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('cos', 'cos', 'step', '{}', ${'0'.repeat(64)})`;
     const s = await openSession(db.sql, { registry: m0Registry(), timeZone: 'UTC' },
-      { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 900, priority: 'event' });
+      { agentId: 'cos', domain: 'synthetic', originChannel: 'event', priority: 'event' });
     auth = { sessionId: s.id, sessionToken: s.token };
     const key = process.env['GEMINI_API_KEY'];
     const proxy = createMeteringProxy({ store: pgMeterStore(db.sql), ...(key ? { google: { apiKey: key } } : {}) });

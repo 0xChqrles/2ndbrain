@@ -26,6 +26,7 @@ import type { Db } from '../core/db.js';
 import { canonicalJson, sha256, type JsonObject, type JsonValue } from '../core/hash.js';
 import { isClaudeLane } from '../core/lanes.js';
 import { l0Directives } from '../gate/claims.js';
+import { SESSION_IDLE_MS } from '../harness/driver.js';
 import { controlLevel } from '../gate/halt.js';
 import { enqueue, PermanentJobError } from './jobs.js';
 import { effectiveMode, loadAttention } from './notifier.js';
@@ -38,8 +39,6 @@ export const HEARTBEAT_MINUTES = { min: 30, max: 60, default: 45 } as const;
 export const DUE_SOON_MS = 2 * 3_600_000;
 /** Items listed per section; the totals count them all. */
 export const DIGEST_LIMIT = 20;
-/** One heartbeat session's wall time [ASSUMPTION: 10 min]. */
-export const HEARTBEAT_TIMEOUT_MS = 10 * 60_000;
 /** Attempts of a `cos.heartbeat` job: a re-run after a crash only sees the attempt and stops (cosHeartbeatStage). */
 export const HEARTBEAT_ATTEMPTS = 3;
 /** The CoS's heartbeat session: a background session on route lead, any of its lanes (D-293 (5), D-316). */
@@ -245,13 +244,13 @@ export async function cosHeartbeatStage(deps: OrchDeps, heartbeatId: string, sig
   try {
     await runStep(deps, { agent: 'cos', runtime: 'agent', triggerKind: 'heartbeat', triggerRef: heartbeatId, treeId: heartbeatId,
       caseId: null, domain, originChannel: 'event', priority: 'event',
-      ttlSeconds: HEARTBEAT_TIMEOUT_MS / 1000 + 600, crashAt: null, manifest: { heartbeat: heartbeatId, items: h.items },
+      crashAt: null, manifest: { heartbeat: heartbeatId, items: h.items },
       // With no room the job is deferred until the first reopening, unattempted (the default `defer`): this digest's
       // events are seen then, and the tick writes no new wake meanwhile (D-293 (2)).
       pick: HEARTBEAT_PICK },
     async (auth) => {
       const r = await port.run({ agentId: 'cos', purpose: 'heartbeat', sessionToken: auth.sessionToken, cwd: where?.dir ?? null,
-        prompt: heartbeatPrompt(h.digest, timeZone), directives, timeoutMs: HEARTBEAT_TIMEOUT_MS, ...(signal ? { signal } : {}),
+        prompt: heartbeatPrompt(h.digest, timeZone), directives, idleMs: SESSION_IDLE_MS, ...(signal ? { signal } : {}),
         ...(isClaudeLane(auth.lane) ? { lane: auth.lane } : {}) });
       if (r.usage) auth.onUsage?.(r.usage);
       return { text: r.text.slice(0, 8000), engine_session_id: r.engineSessionId };

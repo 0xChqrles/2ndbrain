@@ -122,7 +122,8 @@ type ConsultOutcome = { status: 'answered'; reply: JsonObject; messageId: string
 - **CosStep**: `CosCaseInput` (case, project, sender, ask, resolved deadline, `respondBy`, thread, consult reply or why
   there was none, `recheck`, `githubRepo`) → `CosCaseOutput` (`decision: propose|no_action`, the three card lines,
   a `ContentSpec` with `commitments[{what, due_text, use_ask_deadline}]` and `plain_draft`, optional `issue`).
-- **WriterStep**: `{ caseId, revision, spec, thread }` → `{ v: 1, text }`. Two failures → the CoS's `plain_draft`.
+- **WriterStep**: `{ caseId, revision, spec, thread }` → `{ v: 1, text }`. Two failures → the CoS's `plain_draft`
+  (since D-311 a Gemini failure first falls over to Opus 5.5 on a plan in the same run; a `draft_rejected` does not).
 - **Notifier**: `{ id, proposalId, caseId, kind: 'proposal', tier }`, `id` being the `notifications` row orch wrote; the
   cockpit records `delivered_at` / `telegram_msg_id` on it. Called again while `delivered_at` is null.
 
@@ -145,9 +146,9 @@ As built (D-146 to -3), imported from `src/runner/index.ts`:
   is the live engine; `createCassetteEngine({ dir, mode: 'replay' | 'record' | 'update', inner? })` wraps it.
   Routes, exact model ids and efforts are data in `system/models.yaml`, read by `src/runner/models.ts` (D-285;
   M0: `qreader` Haiku 5.5, `cos` Sonnet 5.5; since D-237 Opus 5.5 on every Anthropic route, at an explicit
-  `--effort medium` since D-285; `writer` `gemini-3.5-flash-lite` with `gemini-3.5-flash` as the transient retry,
-  D-161). `serve` reads `<systemDir>/models.yaml` and stops (exit 78) on a file that does not load or lacks a route
-  the code runs (D-286).
+  `--effort medium` since D-285; `writer` `gemini-4-hydrogen` at thinking low on the paid key, no retry model,
+  then Opus 5.5 medium on a plan when Gemini refuses or fails, D-311). `serve` reads `<systemDir>/models.yaml` and
+  stops (exit 78) on a file that does not load or lacks a route the code runs (D-286).
 - **Orch's ports:** `createStepPorts(engine, { systemDir?, style? }) → { qreader: QReader, cos: CosStep, writer:
   WriterStep }` (`src/runner/ports.ts`) is what `serve` passes as orch's `steps`. The Writer adapter runs the draft
   check (commitment lexicon, weekday names) with one retry and throws `draft_rejected` when the second draft is

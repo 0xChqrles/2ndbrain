@@ -250,13 +250,15 @@ describe('gemini engine', () => {
       req.on('end', () => {
         seen.push({ url: req.url ?? '', headers: { ...req.headers }, body: JSON.parse(Buffer.concat(chunks).toString()) });
         const a = answers.shift() ?? { status: 500, body: {} };
+        if (a.status === 0) return; // a hang: never answer, so the engine's timeout fires
         res.writeHead(a.status, { 'content-type': 'application/json' }).end(JSON.stringify(a.body));
       });
     });
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   });
-  afterAll(async () => new Promise((r) => server.close(r)));
+  afterAll(async () => new Promise((r) => { server.closeAllConnections(); server.close(r); }));
+  const HANG = { status: 0, body: null };
 
   const answer = (text: string, finishReason = 'STOP') => ({ status: 200, body: {
     candidates: [{ content: { role: 'model', parts: [{ text: 'thinking…', thought: true }, { text }] }, finishReason }],
@@ -303,7 +305,7 @@ describe('gemini engine', () => {
     // The Writer's route has no retry model (D-311): the same model again, after the pause.
     expect(seen.map((s) => s.url)).toEqual(['/google/v1beta/models/gemini-4-hydrogen:generateContent',
       '/google/v1beta/models/gemini-4-hydrogen:generateContent']);
-    // A route with a retry model retries on it (no pause), a timeout included.
+    // A route with a retry model retries on it (no pause).
     const withRetry = createGeminiEngine({ proxyUrl: base, transientRetryMs: 60_000,
       routes: { writer: { provider: 'google', model: 'gemini-x', retry: 'gemini-y' } } });
     seen.length = 0;
@@ -328,6 +330,27 @@ describe('gemini engine', () => {
     expect(seen).toHaveLength(1); // a halt is not retried
     expect(isStop(new StepError('halted', 'x'))).toBe(true);
     expect(isStop(new StepError('upstream', 'x', 503))).toBe(false);
+  });
+  it('times out once with no retry model (the Writer, D-311), and retries a timeout on the retry model when there is one', async () => {
+    // The Writer's route: a timeout is not retried (no 2 s pause, no second 45 s wait); runStep falls over to Opus.
+    const e = createGeminiEngine({ proxyUrl: base, timeoutMs: 50, transientRetryMs: 60_000 });
+    seen.length = 0;
+    answers = [HANG, answer('{"text":"never asked"}')];
+    await expect(e.run(spec({ route: 'writer' }), AUTH)).rejects.toMatchObject({ code: 'timeout', message: 'gemini: timed out' });
+    expect(seen.map((s) => s.url)).toEqual(['/google/v1beta/models/gemini-4-hydrogen:generateContent']);
+    // A route with a retry model: the timeout is retried on it, with no pause, and its answer is returned.
+    const withRetry = createGeminiEngine({ proxyUrl: base, timeoutMs: 50, transientRetryMs: 60_000,
+      routes: { writer: { provider: 'google', model: 'gemini-x', retry: 'gemini-y' } } });
+    seen.length = 0;
+    answers = [HANG, answer('{"text":"from the retry"}')];
+    expect((await withRetry.run(spec({ route: 'writer' }), AUTH)).output.text).toBe('from the retry');
+    expect(seen.map((s) => s.url)).toEqual(['/google/v1beta/models/gemini-x:generateContent', '/google/v1beta/models/gemini-y:generateContent']);
+    // Both timing out is a timeout, after exactly two requests.
+    seen.length = 0;
+    answers = [HANG, HANG];
+    await expect(withRetry.run(spec({ route: 'writer' }), AUTH)).rejects.toMatchObject({ code: 'timeout' });
+    expect(seen).toHaveLength(2);
+    answers = [];
   });
 });
 

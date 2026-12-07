@@ -25,6 +25,7 @@ import type { Thread } from '../../src/harness/codex/protocol/v2/Thread.js';
 import type { ThreadItem } from '../../src/harness/codex/protocol/v2/ThreadItem.js';
 import type { TokenUsageBreakdown } from '../../src/harness/codex/protocol/v2/TokenUsageBreakdown.js';
 import type { Turn } from '../../src/harness/codex/protocol/v2/Turn.js';
+import type { TurnError } from '../../src/harness/codex/protocol/v2/TurnError.js';
 
 export interface FakeScript {
   framing?: 'line' | 'split' | 'batch';
@@ -46,6 +47,23 @@ export interface FakeScript {
   toolChild?: { code: string; pidFile: string };
   /** The turn never completes on its own: only `turn/interrupt` ends it (status `interrupted`). */
   hang?: boolean;
+  /** As `hang`, from this turn of the process on (1-based): earlier turns complete. */
+  hangFromTurn?: number;
+  /** `turn/start` is taken this many ms after it arrives: the turn is only then listed, answered and played. */
+  slowTurnStart?: number;
+  /** Threads that exist before the process starts (a resumed session's history): completed turns with these final
+   * replies, oldest first, and the thread's cumulative tokens. */
+  history?: Record<string, { replies?: string[]; total?: { input: number; output: number } }>;
+  /** `error` notifications each turn sends (a retried one has `willRetry`). */
+  errors?: Array<{ message: string; willRetry: boolean }>;
+  /** Each turn ends `failed` with this as the turn's `error`, with no reply (a final `error` notification, if any, is in `errors`). */
+  failWith?: string;
+  /** Each turn completes with no agent message. */
+  noReply?: boolean;
+  /** As a child: write the process's pid to this file at start. */
+  pidFile?: string;
+  /** As a child: a wedged server, it stays up when its stdin ends (only a kill ends it). */
+  wedged?: boolean;
   /** A `model/rerouted` notification on each turn. */
   reroute?: { from: string; to: string };
   /** Requests the fake never answers (a server stuck on a call). */
@@ -74,8 +92,9 @@ export function fakeThread(id: string, cwd: string, model: string, turns: Turn[]
   };
 }
 
-function fakeTurn(id: string, status: Turn['status'], items: ThreadItem[] = []): Turn {
-  return { id, rootTurnId: id, items, itemsView: 'full', status, error: null, startedAt: nowS(),
+function fakeTurn(id: string, status: Turn['status'], items: ThreadItem[] = [], error: string | null = null): Turn {
+  return { id, rootTurnId: id, items, itemsView: 'full', status,
+    error: error === null ? null : { message: error, codexErrorInfo: null, additionalDetails: null, misalignment: null }, startedAt: nowS(),
     completedAt: status === 'inProgress' ? null : nowS(), durationMs: status === 'inProgress' ? null : 1 };
 }
 
@@ -127,10 +146,18 @@ export function serveFakeAppServer(input: Readable, output: Writable, script: Fa
   const threads = new Map<string, { cwd: string; model: string; turns: Turn[]; total: TokenUsageBreakdown }>();
   const zero = (): TokenUsageBreakdown => ({ totalTokens: 0, inputTokens: 0, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 0,
     reasoningOutputTokens: 0 });
+  for (const [threadId, h] of Object.entries(script.history ?? {})) {
+    const turns = (h.replies ?? []).map((text, i) => fakeTurn(`turn-old-${i + 1}`, 'completed', [messageItem(`item-old-${i + 1}`, text)]));
+    const u = h.total ?? { input: 0, output: 0 };
+    threads.set(threadId, { cwd: '/', model: 'gpt-6.2-sol', turns,
+      total: { ...zero(), totalTokens: u.input + u.output, inputTokens: u.input, outputTokens: u.output } });
+  }
   const running = new Map<string, () => void>(); // turn id → interrupt
+  let turnsPlayed = 0;
 
   async function playTurn(threadId: string, turn: Turn): Promise<void> {
     const t = threads.get(threadId)!;
+    const nth = ++turnsPlayed;
     notify('turn/started', { threadId, turn });
     if (script.toolChild !== undefined) {
       const c = spawn(process.execPath, ['-e', script.toolChild.code], { stdio: 'ignore', detached: true });
@@ -166,9 +193,11 @@ export function serveFakeAppServer(input: Readable, output: Writable, script: Fa
       const a = await ask(r.method, r.params);
       answered.push('error' in a ? { error: a['error'] } : { result: a['result'] });
     }
+    const turnError = (message: string): TurnError => ({ message, codexErrorInfo: null, additionalDetails: null, misalignment: null });
+    for (const e of script.errors ?? []) notify('error', { error: turnError(e.message), willRetry: e.willRetry, threadId, turnId: turn.id });
     let interrupted = false;
-    if (script.hang === true) await new Promise<void>((resolve) => running.set(turn.id, () => { interrupted = true; resolve(); }));
-    if (!interrupted) {
+    if (script.hang === true || (script.hangFromTurn !== undefined && nth >= script.hangFromTurn)) await new Promise<void>((resolve) => running.set(turn.id, () => { interrupted = true; resolve(); }));
+    if (!interrupted && script.failWith === undefined && script.noReply !== true) {
       const text = answered.length === 0 ? (script.reply ?? 'done') : `${script.reply ?? 'done'} ${JSON.stringify(answered)}`;
       const id = `item-${++seq}`;
       notify('item/started', { item: messageItem(id, ''), threadId, turnId: turn.id, startedAtMs: Date.now() });
@@ -178,7 +207,8 @@ export function serveFakeAppServer(input: Readable, output: Writable, script: Fa
     }
     running.delete(turn.id);
     reportUsage(script.usageEarly !== true);
-    const finished = fakeTurn(turn.id, interrupted ? 'interrupted' : 'completed', items);
+    const failed = script.failWith !== undefined && !interrupted;
+    const finished = fakeTurn(turn.id, interrupted ? 'interrupted' : failed ? 'failed' : 'completed', items, failed ? script.failWith! : null);
     const i = t.turns.findIndex((x) => x.id === turn.id);
     t.turns[i] = finished;
     notify('turn/completed', { threadId, turn: finished });
@@ -220,10 +250,14 @@ export function serveFakeAppServer(input: Readable, output: Writable, script: Fa
         const threadId = String(params['threadId']);
         const t = threads.get(threadId);
         if (t === undefined) return fail(id, -32600, `thread not found: ${threadId}`);
-        const turn = fakeTurn(`turn-${++seq}`, 'inProgress');
-        t.turns.push(turn);
-        respond(id, 'turn/start', { turn } satisfies TurnStartResponse);
-        void playTurn(threadId, turn);
+        const take = (): void => {
+          const turn = fakeTurn(`turn-${++seq}`, 'inProgress');
+          t.turns.push(turn);
+          respond(id, 'turn/start', { turn } satisfies TurnStartResponse);
+          void playTurn(threadId, turn);
+        };
+        if (script.slowTurnStart === undefined) take();
+        else setTimeout(take, script.slowTurnStart);
         return;
       }
       case 'turn/interrupt': {
@@ -318,9 +352,11 @@ export function writeFakeCodexBin(dir: string, name: string, script: FakeScript)
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const script = JSON.parse(process.env['FAKE_CODEX_SCRIPT'] ?? '{}') as FakeScript;
   const logFile = process.env['FAKE_CODEX_LOG'];
+  if (script.pidFile !== undefined) writeFileSync(script.pidFile, String(process.pid));
   serveFakeAppServer(process.stdin, process.stdout, script, {
     exit: (code) => process.exit(code),
     ...(logFile === undefined ? {} : { log: (f: Frame) => appendFileSync(logFile, `${JSON.stringify(f)}\n`) }),
   });
-  process.stdin.on('end', () => process.exit(0)); // the client closed stdin: the session is over, as with the real server
+  if (script.wedged === true) setInterval(() => undefined, 1 << 30); // stays up after stdin ends: only a kill ends it
+  else process.stdin.on('end', () => process.exit(0)); // the client closed stdin: the session is over, as with the real server
 }

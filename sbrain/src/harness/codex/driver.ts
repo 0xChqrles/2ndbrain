@@ -18,9 +18,12 @@
 //   • Turn: `turn/start`, then the notifications until `turn/completed`: the final agent message, the tool calls
 //     (`mcp__<server>__<tool>`, `shell`, `apply_patch`, …), the turn's usage from `thread/tokenUsage/updated` deltas.
 //     A timeout, the caller's signal, interrupt() or the session budget (C8, a soft cap) sends `turn/interrupt`; an
-//     interrupt that does not land within INTERRUPT_GRACE_MS kills the tree. `turn/start` is never re-sent: when its
-//     answer is lost (a local timeout or abort), the driver reads `thread/turns/list` and follows the turn the server
-//     did start, or reports that none started; a lost connection ends the session, the turn's state unknown (C5).
+//     interrupt that does not land within INTERRUPT_GRACE_MS kills the tree. A session already at its budget starts
+//     no turn. `turn/start` is never re-sent (C5): a stop while it is pending waits for its answer (the turn it names
+//     is then interrupted); an answer lost for REQUEST_TIMEOUT_MS is read back with `thread/turns/list`, and the turn
+//     the server started is followed; when the read shows no new turn or fails, the app-server is killed, so a turn the
+//     read missed cannot run unseen, and the turn's state is reported unknown (D-302). A lost connection ends the
+//     session, the turn's state unknown.
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import { register } from '../../core/children.js';
@@ -166,7 +169,6 @@ class TurnRun {
   readonly stopped: Promise<void>;
   #resolveDone!: () => void;
   #resolveStopped!: () => void;
-  onStop: (() => void) | null = null;
   readonly onEvent: ((e: DriverEvent) => void) | undefined;
 
   constructor(onEvent: ((e: DriverEvent) => void) | undefined) {
@@ -179,7 +181,6 @@ class TurnRun {
     if (this.stop !== null || this.completed !== null) return;
     this.stop = why;
     this.#resolveStopped();
-    this.onStop?.();
   }
 
   item(item: ThreadItem, phase: 'started' | 'completed'): void {
@@ -351,6 +352,11 @@ class CodexSession implements DriverSession {
       ({ ok: false, reason, detail, durationMs: Date.now() - started, toolCalls: [...run.toolCalls], ...this.#turnUsage(run) });
     if (this.#resumeError !== null) return fail('failed', this.#resumeError);
     if (this.#dead !== null || this.#threadId === null) return fail('failed', `the codex session has ended: ${this.#dead ?? 'no thread'}`);
+    const budget = this.#o.budgetTokens;
+    if (budget !== undefined && this.#used.total >= budget) {
+      // Over the soft cap already (an earlier turn crossed it): no new model response (C8).
+      return fail('failed', `session budget reached (${this.#used.total} of ${budget} tokens): turn not started`);
+    }
     const threadId = this.#threadId;
     const timer = setTimeout(() => run.requestStop('timeout'), t.timeoutMs);
     const onAbort = (): void => run.requestStop('interrupted');
@@ -358,12 +364,11 @@ class CodexSession implements DriverSession {
     t.signal?.addEventListener('abort', onAbort, { once: true });
     try {
       if (run.stop !== null) return fail('failed', 'interrupted before the turn started');
-      // turn/start, at most once. A stop while it is pending cancels the wait, not the request.
-      const pending = new AbortController();
-      run.onStop = () => pending.abort();
+      // turn/start, at most once. A stop while it is pending does not cancel the wait: the server may be starting the
+      // turn, so its answer (the turn id to interrupt) is awaited for the full request timeout (D-302).
       try {
         const r = await this.#rpc.request('turn/start', { threadId, input: [{ type: 'text', text: prompt, text_elements: [] }],
-          model: this.#engine.model, effort: this.#engine.effort }, { timeoutMs: this.#requestMs, signal: pending.signal });
+          model: this.#engine.model, effort: this.#engine.effort }, { timeoutMs: this.#requestMs });
         this.#adopt(run, r.turn.id);
       } catch (e) {
         if (e instanceof RpcError) return fail('failed', `turn/start refused: ${e.message}`); // the server did not take it
@@ -372,20 +377,28 @@ class CodexSession implements DriverSession {
             + `whether the turn started is unknown; not re-sent${this.#stderrTail()}`);
         }
         // The answer is lost, not the request: read what the server did instead of sending it again (C5).
+        const unknown = (why: string): DriverTurnResult => {
+          // The read can miss a turn the server is still registering [UNVERIFIED: when Codex lists a new turn]: kill the
+          // app-server so no turn runs unseen, and say the state is unknown rather than that none started.
+          this.#kill(`turn/start went unanswered: ${why}; app-server killed`);
+          const detail = `turn/start went unanswered (${message(e)}) and ${why}: whether the turn started is unknown; `
+            + 'app-server killed; not re-sent';
+          return fail(run.stop === 'timeout' ? 'timeout' : 'failed', run.stop === null ? detail : `${run.stop}: ${detail}`);
+        };
         let newest: Turn | null;
         try {
           const l = await this.#rpc.request('thread/turns/list', { threadId, limit: 1, sortDirection: 'desc', itemsView: 'full' },
             { timeoutMs: this.#requestMs });
           newest = l.data.find((x) => !this.#knownTurns.has(x.id)) ?? null;
         } catch (re) {
-          return fail('failed', `turn/start went unanswered (${message(e)}) and thread/turns/list failed (${message(re)}): the turn's state is unknown; not re-sent`);
+          if (this.#rpc.closed) {
+            return fail('failed', `turn/start went unanswered (${message(e)}) and the connection ended (${this.#dead ?? message(re)}): `
+              + "the turn's state is unknown; not re-sent");
+          }
+          return unknown(`thread/turns/list failed (${message(re)})`);
         }
         this.#engine.log?.info('codex_turn_start_reconciled', { account: this.#engine.account, found: newest !== null, status: newest?.status ?? null });
-        if (newest === null) {
-          if (run.stop === 'timeout') return fail('timeout', 'timeout: turn/start went unanswered and no turn started');
-          if (run.stop !== null) return fail('failed', `${run.stop}: turn/start went unanswered and no turn started`);
-          return fail('failed', `turn/start went unanswered (${message(e)}) and thread/turns/list shows no new turn; not re-sent`);
-        }
+        if (newest === null) return unknown('thread/turns/list shows no new turn');
         this.#adopt(run, newest.id);
         if (newest.status !== 'inProgress') run.complete(newest);
       }
@@ -413,7 +426,6 @@ class CodexSession implements DriverSession {
     } finally {
       clearTimeout(timer);
       t.signal?.removeEventListener('abort', onAbort);
-      run.onStop = null;
     }
   }
 

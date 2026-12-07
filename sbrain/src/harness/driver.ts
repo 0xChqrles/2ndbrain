@@ -43,7 +43,7 @@ export interface DriverOpen {
   /**
    * The session's token budget (sessions.budget_tokens). Claude's calls are held to it by the metering proxy; Codex
    * talks to OpenAI directly, so the codex driver interrupts the running turn once the session's reported tokens reach
-   * it (a soft cap, plan C8). Absent: no cap in the driver.
+   * it (a soft cap, plan C8) and starts no turn once they have (D-302). Absent: no cap in the driver.
    */
   budgetTokens?: number;
 }

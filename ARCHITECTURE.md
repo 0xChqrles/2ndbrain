@@ -538,8 +538,10 @@ interrupt and resume.
 > thread config `mcp_servers.sbrain` with `bearer_token_env_var = SBRAIN_SESSION_TOKEN` [UNVERIFIED live]. The model
 > is the route's codex rung (gpt-6.2-sol, medium for missions, high for the review), checked against `model/list` at
 > open; `model/rerouted` is a floor event. A timeout, an abort, `interrupt()` or the session budget (a soft cap on
-> the tokens Codex reports) sends `turn/interrupt`; `turn/start` is never re-sent: a lost answer is read back with
-> `thread/turns/list`. Routing missions and the review to it is plan commits 12 and 14; nothing writes
+> the tokens Codex reports; a session that reached it starts no turn, D-302) sends `turn/interrupt`; `turn/start` is
+> never re-sent: a stop while it is pending waits for its answer, a lost answer is read back with
+> `thread/turns/list`, and when that read shows no new turn the app-server is killed and the turn's state reported
+> unknown (D-302). Routing missions and the review to it is plan commits 12 and 14; nothing writes
 > `mission_events` yet (plan M3).
 
 ### 10.4 Isolation — D-27

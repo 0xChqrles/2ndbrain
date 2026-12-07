@@ -1,5 +1,9 @@
 # Plan: ROADMAP §16 step 4, "Engine pool"
 
+> **Done (2026-12-07).** All 18 commits are built (D-285 to D-314). Many of this plan's reserves, caps and budgets
+> (L5, L11, C8, C9's session cap, W3's "off until an eval") were then removed by the owner's no-limits directive
+> (D-315 to D-323): the spec and `STATUS.md` describe the code as it is now; this plan is history.
+
 > Working plan for the implementation of step 4 (branch `engine-pool`, on top of step 2's `unblock`). Built from a code
 > map by six readers and a completeness critic on 2026-12-05 (raw maps are local, not in the repo). Each commit below
 > must typecheck and pass the whole suite on its own. Decisions taken while implementing get a `D-xx` row in

@@ -527,8 +527,20 @@ interrupt and resume.
 > (plan C5). Server requests get plan C3's auto-answers (`harness/codex/answers.ts`). The protocol types are a
 > vendored, trimmed closure of `codex app-server generate-ts` from the pinned CLI (`harness/codex/protocol/`,
 > `VERSION`), regenerated at each bump by `scripts/vendor-codex-protocol.ts`;
-> `test/support/codex-app-server-fake.ts` speaks the same framing in tests. The driver that spawns the app-server
-> and uses them comes with plan commit 10.
+> `test/support/codex-app-server-fake.ts` speaks the same framing in tests.
+>
+> **As built (D-301, step 4, plan C1, C3–C6, C8):** the `codex` driver (`sbrain/src/harness/codex/driver.ts`) spawns
+> one `codex app-server` stdio child per session, in its own process group and registered for halt (its whole tree
+> dies within a second, without the DB). Its env is an allowlist (PATH, HOME, SHELL, the locale, what git needs,
+> CODEX_HOME, SBRAIN_SESSION_TOKEN): no Claude, Anthropic, Gemini or Google variable and no OpenAI or Codex API key
+> (D-243). A session is a Codex thread (`thread/start`, ephemeral for a one-off, or `thread/resume`) with approvals
+> `never`, sandbox `danger-full-access`, the system addition as `developerInstructions` and the sbrain MCP server as
+> thread config `mcp_servers.sbrain` with `bearer_token_env_var = SBRAIN_SESSION_TOKEN` [UNVERIFIED live]. The model
+> is the route's codex rung (gpt-6.2-sol, medium for missions, high for the review), checked against `model/list` at
+> open; `model/rerouted` is a floor event. A timeout, an abort, `interrupt()` or the session budget (a soft cap on
+> the tokens Codex reports) sends `turn/interrupt`; `turn/start` is never re-sent: a lost answer is read back with
+> `thread/turns/list`. Routing missions and the review to it is plan commits 12 and 14; nothing writes
+> `mission_events` yet (plan M3).
 
 ### 10.4 Isolation — D-27
 

@@ -136,9 +136,9 @@ rules and the full heartbeat digest (step 7).
 
 Built so far: the route table, migration 0022, the lane configuration, the proxy per lane, the picker and its wiring,
 the brief's `Lanes:` line with alert 3 on an exhausted ladder, the `CodingAgentDriver` seam with the Claude driver
-extracted, the Codex app-server JSON-RPC client with its vendored protocol types and a fake app-server (D-285 to
-D-300). The full owner live-check list is gathered by the step's docs commit (plan B3); added by commits 7 to 9
-[UNVERIFIED]:
+extracted, the Codex app-server JSON-RPC client with its vendored protocol types and a fake app-server, the Codex
+driver (D-285 to D-301). The full owner live-check list is gathered by the step's docs commit (plan B3); added by
+commits 7 to 10 [UNVERIFIED]:
 
 - *Lanes line and alert 3* (D-295): the brief's `Lanes:` line, `sbrain status` and `/status` on live plan headers
   (plan A and B), a codex account and a paid Gemini key; alert 3 paging once when both plans are at their reserve with
@@ -150,6 +150,12 @@ D-300). The full owner live-check list is gathered by the step's docs commit (pl
 - *Codex wire* (D-299): the handshake and the error framing were checked against the pinned 0.173.0 with no account;
   a signed-in turn is not (the notification sequence, server requests as Codex sends them, the notification opt-out,
   token usage). Checked with the codex driver's live run (commit 10), on the VPS after `codex login`.
+- *Codex driver* (D-301), on the VPS after `codex login --device-auth`: one session through `codexDriver` (a mission
+  once routing lands, commit 12): `model/list` offers gpt-6.2-sol; the sbrain MCP tools reach the gate through thread
+  config `mcp_servers.sbrain` with the bearer from `SBRAIN_SESSION_TOKEN`; the env the app-server sees (`cat
+  /proc/<pid>/environ`) holds no Claude, Anthropic, Gemini, Google or API-key variable; token usage per turn matches
+  the account's usage page roughly; a turn interrupted at a small session budget; `sbrain halt` with a Codex turn
+  running a shell command kills the app-server and its children within a second.
 
 ### Done
 

@@ -220,7 +220,9 @@ As built (M0, M4, D-136, D-196, D-198, D-209, D-216, D-219), unchanged in substa
   what it leaves behind after it exits is not reached. `attach` and `chat` run their own sentinel watchers, and `chat`
   kills its running turn on SIGHUP, SIGTERM and SIGINT. Not reached: a process that left both the tree and the group
   (a `setsid` daemon), containers, systemd units and cron jobs an agent created (§14). The halt drill measures a
-  session's grandchild in a group of its own dying 8–19 ms after the sentinel.
+  session's grandchild in a group of its own dying 8–19 ms after the sentinel. A Codex session's `codex app-server`
+  child is registered the same way (D-301), and the drill also runs one mid-turn whose tool child is in a session of
+  its own (`setsid`): reached through the tree while its parent lives, dead about 60 ms after the sentinel.
 
 With root agents and a payment card, halt is the main remaining control, so its drill stays in the weekly selftest.
 

@@ -6,20 +6,24 @@
 // Two ways to run it:
 //   • in process: serveFakeAppServer(input, output, script) over two streams (test/codex.rpc.test.ts);
 //   • as a child, the way the driver spawns codex: `node --import tsx codex-app-server-fake.ts`, with the script as
-//     JSON in FAKE_CODEX_SCRIPT and, when FAKE_CODEX_LOG names a file, every frame it receives appended to it (JSONL).
+//     JSON in FAKE_CODEX_SCRIPT and, when FAKE_CODEX_LOG names a file, every frame it receives appended to it (JSONL);
+//     writeFakeCodexBin makes a stand-in `codex` that runs it under the codex driver's allowlisted env (D-301).
 // `framing` picks how frames are written: `line` (one write each), `split` (every frame cut into 3-byte writes, so a
 // multi-byte character can straddle two) or `batch` (the frames of one tick in a single write), so the client's line
 // splitting is tested on real pipes too.
 
-import { appendFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { appendFileSync, chmodSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import type {
   ClientRequestMap, GetAccountRateLimitsResponse, InitializeResponse, ModelListResponse, RequestId, ServerNotificationMap,
   ServerRequestMap, ThreadReadResponse, ThreadStartResponse, ThreadTurnsListResponse, TurnStartResponse,
 } from '../../src/harness/codex/protocol/index.js';
 import type { Thread } from '../../src/harness/codex/protocol/v2/Thread.js';
 import type { ThreadItem } from '../../src/harness/codex/protocol/v2/ThreadItem.js';
+import type { TokenUsageBreakdown } from '../../src/harness/codex/protocol/v2/TokenUsageBreakdown.js';
 import type { Turn } from '../../src/harness/codex/protocol/v2/Turn.js';
 
 export interface FakeScript {
@@ -30,8 +34,16 @@ export interface FakeScript {
   tools?: string[];
   /** Server requests each turn sends, one after the other, before it replies; their answers are appended to the reply. */
   serverRequests?: Array<{ method: string; params: unknown }>;
-  /** Tokens each turn reports in `thread/tokenUsage/updated`. */
+  /** Tokens each turn reports in `thread/tokenUsage/updated` (`last`; `total` is the thread's running sum, as Codex's). */
   usage?: { input: number; cachedInput?: number; output: number };
+  /** The turn's usage is reported right after `turn/started` (then repeated, unchanged, at its end): a budget can trip mid-turn. */
+  usageEarly?: boolean;
+  /** Requests the fake acts on but never answers (a lost answer: the turn starts, its `turn/start` reply never comes). */
+  dropReply?: string[];
+  /** When set, `thread/resume` of any other id fails as for a thread that is gone. */
+  knownThreads?: string[];
+  /** Each turn starts this Node program in a session of its own (`setsid`, as a tool's daemon would) and writes its pid. */
+  toolChild?: { code: string; pidFile: string };
   /** The turn never completes on its own: only `turn/interrupt` ends it (status `interrupted`). */
   hang?: boolean;
   /** A `model/rerouted` notification on each turn. */
@@ -96,7 +108,9 @@ export function serveFakeAppServer(input: Readable, output: Writable, script: Fa
       batch.push(line);
     }
   };
-  const respond = <K extends keyof ClientRequestMap>(id: RequestId, _m: K, result: ClientRequestMap[K]['result']): void => write({ id, result });
+  const respond = <K extends keyof ClientRequestMap>(id: RequestId, m: K, result: ClientRequestMap[K]['result']): void => {
+    if (script.dropReply?.includes(m) !== true) write({ id, result });
+  };
   const fail = (id: RequestId, code: number, message: string): void => write({ id, error: { code, message } });
   const notify = <K extends keyof ServerNotificationMap>(method: K, params: ServerNotificationMap[K]): void =>
     write({ method, params, emittedAtMs: Date.now() });
@@ -110,12 +124,31 @@ export function serveFakeAppServer(input: Readable, output: Writable, script: Fa
     answers.set(id, resolve);
     write({ id, method, params });
   });
-  const threads = new Map<string, { cwd: string; model: string; turns: Turn[] }>();
+  const threads = new Map<string, { cwd: string; model: string; turns: Turn[]; total: TokenUsageBreakdown }>();
+  const zero = (): TokenUsageBreakdown => ({ totalTokens: 0, inputTokens: 0, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 0,
+    reasoningOutputTokens: 0 });
   const running = new Map<string, () => void>(); // turn id → interrupt
 
   async function playTurn(threadId: string, turn: Turn): Promise<void> {
     const t = threads.get(threadId)!;
     notify('turn/started', { threadId, turn });
+    if (script.toolChild !== undefined) {
+      const c = spawn(process.execPath, ['-e', script.toolChild.code], { stdio: 'ignore', detached: true });
+      c.unref();
+      writeFileSync(script.toolChild.pidFile, String(c.pid));
+    }
+    const u = script.usage ?? { input: 100, output: 10 };
+    const last = { totalTokens: u.input + u.output, inputTokens: u.input, cachedInputTokens: u.cachedInput ?? 0,
+      cacheWriteInputTokens: 0, outputTokens: u.output, reasoningOutputTokens: 0 };
+    const reportUsage = (add: boolean): void => {
+      if (add) {
+        t.total = { totalTokens: t.total.totalTokens + last.totalTokens, inputTokens: t.total.inputTokens + last.inputTokens,
+          cachedInputTokens: t.total.cachedInputTokens + last.cachedInputTokens, cacheWriteInputTokens: 0,
+          outputTokens: t.total.outputTokens + last.outputTokens, reasoningOutputTokens: 0 };
+      }
+      notify('thread/tokenUsage/updated', { threadId, turnId: turn.id, tokenUsage: { total: { ...t.total }, last, modelContextWindow: 400_000 } });
+    };
+    if (script.usageEarly === true) reportUsage(true);
     if (script.reroute !== undefined) {
       notify('model/rerouted', { threadId, turnId: turn.id, fromModel: script.reroute.from, toModel: script.reroute.to, reason: 'highRiskCyberActivity' });
     }
@@ -144,10 +177,7 @@ export function serveFakeAppServer(input: Readable, output: Writable, script: Fa
       notify('item/completed', { item: msg, threadId, turnId: turn.id, completedAtMs: Date.now() });
     }
     running.delete(turn.id);
-    const u = script.usage ?? { input: 100, output: 10 };
-    const last = { totalTokens: u.input + u.output, inputTokens: u.input, cachedInputTokens: u.cachedInput ?? 0,
-      cacheWriteInputTokens: 0, outputTokens: u.output, reasoningOutputTokens: 0 };
-    notify('thread/tokenUsage/updated', { threadId, turnId: turn.id, tokenUsage: { total: last, last, modelContextWindow: 400_000 } });
+    reportUsage(script.usageEarly !== true);
     const finished = fakeTurn(turn.id, interrupted ? 'interrupted' : 'completed', items);
     const i = t.turns.findIndex((x) => x.id === turn.id);
     t.turns[i] = finished;
@@ -167,9 +197,12 @@ export function serveFakeAppServer(input: Readable, output: Writable, script: Fa
       case 'thread/start':
       case 'thread/resume': {
         const threadId = method === 'thread/resume' ? String(params['threadId']) : `thread-${++seq}`;
+        if (method === 'thread/resume' && script.knownThreads !== undefined && !script.knownThreads.includes(threadId)) {
+          return fail(id, -32600, `no rollout found for thread id ${threadId}`);
+        }
         const model = typeof params['model'] === 'string' ? params['model'] : 'gpt-6.2-sol';
         const cwd = typeof params['cwd'] === 'string' ? params['cwd'] : '/';
-        const t = threads.get(threadId) ?? { cwd, model, turns: [] };
+        const t = threads.get(threadId) ?? { cwd, model, turns: [], total: zero() };
         threads.set(threadId, t);
         const r: ThreadStartResponse = { thread: fakeThread(threadId, t.cwd, t.model), model: t.model, modelProvider: 'openai', serviceTier: null,
           disabledPluginIds: [], cwd: t.cwd, instructionSources: [], approvalPolicy: 'never', approvalsReviewer: 'user',
@@ -206,7 +239,9 @@ export function serveFakeAppServer(input: Readable, output: Writable, script: Fa
       case 'thread/turns/list': {
         const t = threads.get(String(params['threadId']));
         if (t === undefined) return fail(id, -32600, 'thread not found');
-        return respond(id, 'thread/turns/list', { data: [...t.turns].reverse(), nextCursor: null, backwardsCursor: null } satisfies ThreadTurnsListResponse);
+        const limit = typeof params['limit'] === 'number' ? params['limit'] : t.turns.length;
+        const data = (params['sortDirection'] === 'asc' ? [...t.turns] : [...t.turns].reverse()).slice(0, limit);
+        return respond(id, 'thread/turns/list', { data, nextCursor: null, backwardsCursor: null } satisfies ThreadTurnsListResponse);
       }
       case 'account/rateLimits/read': {
         const empty: GetAccountRateLimitsResponse = { ordinaryUsageAllowed: true, rateLimitsByLimitId: null, rateLimitResetCredits: null,
@@ -257,6 +292,27 @@ export function serveFakeAppServer(input: Readable, output: Writable, script: Fa
       }
     }
   });
+}
+
+const SELF = fileURLToPath(import.meta.url);
+const SBRAIN_DIR = join(SELF, '..', '..', '..');
+
+/**
+ * A stand-in `codex` at `<dir>/<name>`: a shell script that records how it was started (its cwd, then each argument, one
+ * per line in `<name>.argv`, its env in `<name>.env`, one `K=V` per line), then runs this fake with `script`, logging received
+ * frames to `<name>.frames.jsonl`. The fake's own variables are set by the script, after the env was recorded, so the
+ * record is exactly what the driver passed (its allowlist, D-301).
+ */
+export function writeFakeCodexBin(dir: string, name: string, script: FakeScript): { bin: string; argv: string; env: string; frames: string } {
+  const bin = join(dir, name);
+  const files = { argv: `${bin}.argv`, env: `${bin}.env`, frames: `${bin}.frames.jsonl`, script: `${bin}.script.json` };
+  writeFileSync(files.script, JSON.stringify(script));
+  const q = (s: string): string => `'${s.replaceAll("'", `'\\''`)}'`;
+  writeFileSync(bin, ['#!/bin/sh', `pwd > ${q(files.argv)}`, `for a in "$@"; do printf '%s\\n' "$a" >> ${q(files.argv)}; done`,
+    `/usr/bin/env > ${q(files.env)}`, `cd ${q(SBRAIN_DIR)} || exit 70`,
+    `FAKE_CODEX_SCRIPT="$(cat ${q(files.script)})" FAKE_CODEX_LOG=${q(files.frames)} exec ${q(process.execPath)} --import tsx ${q(SELF)}`, ''].join('\n'));
+  chmodSync(bin, 0o755);
+  return { bin, argv: files.argv, env: files.env, frames: files.frames };
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {

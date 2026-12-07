@@ -5,7 +5,8 @@
 //     transcript id (`--session-id` on the first turn, `--resume` after); the launch is ./claude.ts leadProcess,
 //     unchanged by the extraction (test/driver.test.ts pins argv, stdin and env);
 //   • `fixture` (./fixture.ts fixtureDriver): no model, the engine's scripted background reply (CI, replay);
-//   • `codex` comes with plan commits 9–10 (one `codex app-server` stdio child per session, plan C1).
+//   • `codex` (./codex/driver.ts): one `codex app-server` stdio child per session, a Codex thread per session, a turn
+//     per `turn/start` (plan C1, C3–C6, D-301); ChatGPT login under the account's CODEX_HOME, never an API key.
 // A session is opened (`start`: a one-off the engine names, a new session sbrain keeps, or a resume of a kept one),
 // takes turns, can be interrupted, reports events and usage, and is closed. A driver never re-sends a turn on its own:
 // a turn that failed, timed out or was interrupted is the caller's to judge (a resume that did nothing may be seeded
@@ -16,7 +17,7 @@
 
 import type { LeadMode } from './prompt.js';
 
-export type DriverEngine = 'claude' | 'fixture';
+export type DriverEngine = 'claude' | 'codex' | 'fixture';
 
 /**
  * How a session starts. `once`: a one-off the engine names and sbrain never resumes (a Lead's owner turn seeded with
@@ -39,12 +40,20 @@ export interface DriverOpen {
   systemAppend: string | (() => string);
   /** Who runs and why (a background run's agent and purpose): the fixture driver's scripted reply reads them. */
   who?: { agentId: string; purpose: string };
+  /**
+   * The session's token budget (sessions.budget_tokens). Claude's calls are held to it by the metering proxy; Codex
+   * talks to OpenAI directly, so the codex driver interrupts the running turn once the session's reported tokens reach
+   * it (a soft cap, plan C8). Absent: no cap in the driver.
+   */
+  budgetTokens?: number;
 }
 
 /** What a turn reports while it runs: metadata only (plan M3's mission_events will store these, never content). */
 export type DriverEvent =
   | { kind: 'started'; model: string }
   | { kind: 'tool_call'; name: string }
+  /** The engine served the turn with another model than asked (Codex `model/rerouted`): a floor event (plan C6). */
+  | { kind: 'rerouted'; from: string; to: string; reason: string }
   | { kind: 'finished'; isError: boolean };
 
 /** A session's usage as the engine reported it (orch's RunUsage: runs.tokens and runs.model, plan L12, D-293). */

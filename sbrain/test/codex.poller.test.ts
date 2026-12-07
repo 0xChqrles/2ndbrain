@@ -3,7 +3,8 @@
 // 10080 min → 7d, `rejected` when ordinary usage is not allowed or a limit was reached), rolling updates merged, the
 // poller writing plan_windows through llmproxy/ (never while the halt sentinel exists, nothing without an account, its
 // child killed by halt and by stop), one ledger row per codex turn, the per-account session cap, the codex runtime
-// config, `sbrain codex login|status`, serve's wiring and the deploy pin. DB cases run only with SBRAIN_TEST_DATABASE_URL.
+// config, `sbrain codex login|status` (a failed login leaves no home, D-304), serve's wiring and the deploy pin. DB cases
+// run only with SBRAIN_TEST_DATABASE_URL.
 
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -12,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { runCodexCli } from '../src/cli/codex.js';
 import { killAll } from '../src/core/children.js';
-import { codexHome, codexRuntime, type CodexLaneConfig } from '../src/core/lanes.js';
+import { codexAccounts, codexHome, codexRuntime, type CodexLaneConfig } from '../src/core/lanes.js';
 import type { Logger, LogFields } from '../src/core/log.js';
 import { m0Registry } from '../src/gate/actions.js';
 import { openSession } from '../src/gate/gateway.js';
@@ -204,11 +205,15 @@ describe('codex driver metering and cap (plan C8, C9)', () => {
 
 // ─────────────────────────────── `sbrain codex login|status` ───────────────────────────────
 
-/** A stand-in `codex` for the CLI: records argv and CODEX_HOME, exits with the code in `<home>/.exit` (default 0). */
+/** A stand-in `codex` for the CLI: records argv and CODEX_HOME; with `<bin>.wait` it waits for `<bin>.go`; with
+ * `<bin>.int` it dies of SIGINT; it exits with the code in `<bin>.exit`, else in `<home>/.exit` (default 0). */
 function cliBin(): { bin: string; calls: () => Array<{ args: string[]; home: string; claude: string }> } {
   const bin = join(scratch, `codex-cli-${++nBin}`);
   const log = `${bin}.log`;
   writeFileSync(bin, ['#!/bin/sh', `printf '%s|%s|%s\\n' "$*" "$CODEX_HOME" "\${CLAUDE_CODE_OAUTH_TOKEN:-none}" >> '${log}'`,
+    `if [ -f '${bin}.wait' ]; then while [ ! -f '${bin}.go' ]; do sleep 0.05; done; fi`,
+    `if [ -f '${bin}.int' ]; then kill -INT $$; fi`,
+    `if [ -f '${bin}.exit' ]; then exit "$(cat '${bin}.exit')"; fi`,
     'if [ -f "$CODEX_HOME/.exit" ]; then exit "$(cat "$CODEX_HOME/.exit")"; fi', 'exit 0', ''].join('\n'));
   chmodSync(bin, 0o755);
   return { bin, calls: () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map((l) => {
@@ -231,13 +236,58 @@ describe('sbrain codex login | status (cli/codex.ts, plan C9)', () => {
     chmodSync(home, 0o755);
     writeFileSync(join(home, '.exit'), '3');
     expect(await runCodexCli(['login', 'main'], deps, io)).toBe(3);
-    expect(statSync(home).mode & 0o777).toBe(0o700);
-    expect(out.at(-1)).toMatch(/codex login exited 3/);
+    expect(statSync(home).mode & 0o777).toBe(0o700); // a re-login that fails keeps the home it found
+    expect(out.at(-1)).toBe('ERR codex login exited 3: the account is not signed in');
     expect(await runCodexCli(['login', 'me@example.com'], deps, io)).toBe(64);
     expect(await runCodexCli(['login'], deps, io)).toBe(64);
     expect(existsSync(join(dataDir, 'codex', 'me@example.com'))).toBe(false);
     expect(await runCodexCli(['login', 'x'], { ...deps, codexBin: join(scratch, 'no-such-codex') }, io)).toBe(1);
     expect(out.at(-1)).toMatch(/codex not found/);
+    expect(existsSync(join(dataDir, 'codex', 'x'))).toBe(false);
+    expect(codexAccounts(dataDir).map((a) => a.account)).toEqual(['main']);
+  });
+
+  it('a login that fails removes the home it made (serve would take it for an account); Ctrl-C reaches codex, not sbrain', async () => {
+    const dataDir = mkdtempSync(join(scratch, 'data-'));
+    const c = cliBin();
+    const out: string[] = [];
+    const io = { out: (l: string) => out.push(l), err: (l: string) => out.push(`ERR ${l}`) };
+    const deps = { dataDir, codexBin: c.bin, parentEnv: { PATH: process.env['PATH'] ?? '/bin' } };
+    const home = join(dataDir, 'codex', 'work');
+    // the device code expired: exit 1
+    writeFileSync(`${c.bin}.exit`, '1');
+    expect(await runCodexCli(['login', 'work'], deps, io)).toBe(1);
+    expect(existsSync(home)).toBe(false);
+    expect(out.at(-1)).toBe(`ERR codex login exited 1: the account is not signed in (${home} removed)`);
+    expect(codexAccounts(dataDir)).toEqual([]);
+    rmSync(`${c.bin}.exit`);
+    // Ctrl-C: codex dies of SIGINT
+    writeFileSync(`${c.bin}.int`, '');
+    expect(await runCodexCli(['login', 'work'], deps, io)).toBe(128);
+    expect(existsSync(home)).toBe(false);
+    rmSync(`${c.bin}.int`);
+    // while codex runs, SIGINT and SIGHUP are kept from ending sbrain and a SIGTERM is passed on to codex; then released
+    const before = (['SIGINT', 'SIGHUP', 'SIGTERM'] as const).map((sig) => process.listenerCount(sig));
+    const waitFor = async (n: number): Promise<void> => {
+      const end = Date.now() + 10_000;
+      while (c.calls().length < n && Date.now() < end) await new Promise((r) => setTimeout(r, 20));
+    };
+    writeFileSync(`${c.bin}.wait`, '');
+    const terminated = runCodexCli(['login', 'work'], deps, io);
+    await waitFor(3);
+    expect((['SIGINT', 'SIGHUP', 'SIGTERM'] as const).map((sig) => process.listenerCount(sig))).toEqual(before.map((n) => n + 1));
+    const passOn = process.listeners('SIGTERM').at(-1) as () => void;
+    passOn(); // what a SIGTERM to sbrain runs (not sent for real: the test runner has its own handlers)
+    expect(await terminated).toBe(128);
+    expect(existsSync(home)).toBe(false);
+    expect((['SIGINT', 'SIGHUP', 'SIGTERM'] as const).map((sig) => process.listenerCount(sig))).toEqual(before);
+    // a login that succeeds keeps it
+    const signedIn = runCodexCli(['login', 'work'], deps, io);
+    await waitFor(4);
+    writeFileSync(`${c.bin}.go`, '');
+    expect(await signedIn).toBe(0);
+    expect(statSync(home).mode & 0o777).toBe(0o700);
+    expect(codexAccounts(dataDir).map((a) => a.account)).toEqual(['work']);
   });
 
   it('status: each account signed in or not (codex login status), its mode and its windows; exit 1 when one is signed out', async () => {
@@ -325,24 +375,51 @@ describe.skipIf(!TEST_DB_URL)('codex poller and ledger rows (live database; plan
       ['main', '7d', 'rejected', 0.55], ['work', '7d', 'rejected', 0.55]]);
   });
 
+  /** A stand-in `codex` that runs the fake bin named for the account (the basename of its CODEX_HOME), else `other`. */
+  const perAccountBin = (byAccount: Record<string, string>, other: string): string => {
+    const bin = join(dir, `codex-per-account-${++nBin}`);
+    writeFileSync(bin, ['#!/bin/sh', 'case "$(basename "$CODEX_HOME")" in',
+      ...Object.entries(byAccount).map(([a, b]) => `  ${a}) exec '${b}' "$@" ;;`), `  *) exec '${other}' "$@" ;;`, 'esac', ''].join('\n'));
+    chmodSync(bin, 0o755);
+    return bin;
+  };
+
   it('a signed-out account, or one whose app-server dies, is logged and writes nothing; the others still poll', async () => {
-    const a = account('main');
+    const accounts = [account('main'), account('work'), account('spare')];
     await codexMeter(db.sql).observe('main', [{ window: '5h', status: 'allowed', utilization: 0.3, resetsAt: new Date(R5 * 1000), representative: true }]);
     const log = recorder();
-    const p = startCodexPoller({ sql: db.sql, accounts: [a], codexBin: fakeBin({ signedOut: true }).bin, haltSentinel: sentinel, everyMs: null, log });
+    const healthy = fakeBin({ rateLimits: read({ primary: win(64, 300, R5) }) });
+    const bin = perAccountBin({ main: fakeBin({ signedOut: true }).bin, work: fakeBin({ exitOn: { method: 'account/rateLimits/read', code: 3 } }).bin },
+      healthy.bin);
+    // one poller, the failing accounts first: each failure is its own, the pass goes on to the next account
+    const p = startCodexPoller({ sql: db.sql, accounts, codexBin: bin, haltSentinel: sentinel, everyMs: null, log });
     await p.pollNow();
     await p.stop();
-    expect(log.events.find(([m]) => m === 'codex_poll_failed')?.[1]).toMatchObject({ account: 'main',
-      error: expect.stringMatching(/authentication required to read rate limits/) });
-    expect((await rows()).map((r) => r.utilization)).toEqual([0.3]); // kept until its reset
-    const b = account('work');
-    const log2 = recorder();
-    const dead = fakeBin({ exitOn: { method: 'account/rateLimits/read', code: 3 } });
-    const q = startCodexPoller({ sql: db.sql, accounts: [b], codexBin: dead.bin, haltSentinel: sentinel, everyMs: null, log: log2 });
-    await q.pollNow();
-    await q.stop();
-    expect(log2.events.find(([m]) => m === 'codex_poll_failed')?.[1]).toMatchObject({ error: expect.stringMatching(/exited \(code 3\)/) });
-    expect((await rows()).map((r) => r.account)).toEqual(['main']);
+    expect(log.events.filter(([m]) => m === 'codex_poll_failed').map(([, f]) => f)).toEqual([
+      { account: 'main', error: expect.stringMatching(/authentication required to read rate limits/) },
+      { account: 'work', error: expect.stringMatching(/exited \(code 3\)/) }]);
+    expect((await rows()).map((r) => [r.account, r.window_name, r.utilization])).toEqual([
+      ['main', '5h', 0.3], // kept until its reset
+      ['spare', '5h', 0.64]]);
+    expect(readFileSync(healthy.env, 'utf8')).toContain(`CODEX_HOME=${accounts[2]?.home}\n`);
+  });
+
+  it('an observation older than the account\'s rows writes nothing: no value overwritten, no window deleted or brought back', async () => {
+    const meter = codexMeter(db.sql);
+    const t2 = new Date();
+    const t1 = new Date(t2.getTime() - 60_000);
+    const w = (window: string, utilization: number, representative = false) =>
+      ({ window, status: 'allowed' as const, utilization, resetsAt: new Date(R5 * 1000), representative });
+    await meter.observe('main', [w('5h', 0.8, true), w('7d', 0.4)], t2);
+    const kept = [['main', '5h', 0.8, true], ['main', '7d', 0.4, false]];
+    const now = async (): Promise<unknown[]> => (await rows()).map((r) => [r.account, r.window_name, r.utilization, r.representative]);
+    await meter.observe('main', [w('5h', 0.1, true)], t1); // would lower 5h and delete 7d
+    expect(await now()).toEqual(kept);
+    await meter.observe('main', [w('5h', 0.2), w('7d', 0.3), w('overall', 0.9, true)], t1); // would bring back a window
+    expect(await now()).toEqual(kept);
+    // a newer one still replaces the set
+    await meter.observe('main', [w('7d', 0.5, true)], new Date(t2.getTime() + 1_000));
+    expect(await now()).toEqual([['main', '7d', 0.5, true]]);
   });
 
   it('never spawns while the halt sentinel exists, and spawns nothing without an account', async () => {
@@ -448,27 +525,37 @@ describe.skipIf(!TEST_DB_URL)('codex poller and ledger rows (live database; plan
     expect(orphan).toEqual({ session_id: null, incomplete: true });
   });
 
-  it('serve starts the poller for the configured accounts and stops it with itself; without an account nothing is spawned', async () => {
+  it('serve starts the poller for the configured accounts, polls again every interval and stops it with itself; without an account nothing is spawned', async () => {
     const { startServe } = await import('../src/serve.js');
     const a = account('main');
     const f = fakeBin({ rateLimits: read({ primary: win(21, 300, R5) }) });
     const base = { sql: db.sql, env: 'dev' as const, log: QUIET, haltSentinel: sentinel, dataDir: dir, mirrorsDir: join(dir, 'mirrors'),
       knowledgeDir: join(dir, 'knowledge'), stepEngine: { name: 'none', run: () => Promise.reject(new Error('no model in this test')) },
       leadEngine: { kind: 'fixture', reply: null } as never, proxy: { host: '127.0.0.1', port: 0 }, mcp: { host: '127.0.0.1', port: 0 } };
-    const served = await startServe({ ...base, codex: { accounts: [a], bin: f.bin } });
+    // each poll's app-server sends one `initialize`
+    const polls = (): number => (existsSync(f.frames) ? readFileSync(f.frames, 'utf8').split('\n').filter((l) => l.includes('"initialize"')).length : 0);
+    const served = await startServe({ ...base, codex: { accounts: [a], bin: f.bin, pollMs: 100 } });
+    let stopped = false;
     try {
-      const end = Date.now() + 10_000;
+      const end = Date.now() + 15_000;
       while ((await rows()).length === 0 && Date.now() < end) await new Promise((r) => setTimeout(r, 30));
       expect((await rows()).map((r) => [r.account, r.window_name, r.utilization])).toEqual([['main', '5h', 0.21]]);
-    } finally {
+      while (polls() < 2 && Date.now() < end) await new Promise((r) => setTimeout(r, 30));
+      expect(polls()).toBeGreaterThanOrEqual(2); // the timer polls again
       await served.stop();
+      stopped = true;
+      const atStop = polls();
+      await new Promise((r) => setTimeout(r, 600)); // several intervals
+      expect(polls()).toBe(atStop); // stopped with serve: no app-server spawned after stop
+    } finally {
+      if (!stopped) await served.stop();
     }
     const none = fakeBin({});
     const s2 = await startServe({ ...base, codex: { accounts: [], bin: none.bin } });
     await new Promise((r) => setTimeout(r, 200));
     await s2.stop();
     expect(existsSync(none.argv)).toBe(false);
-  });
+  }, 30_000);
 });
 
 function alive(pid: number): boolean {

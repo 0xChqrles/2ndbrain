@@ -12,8 +12,9 @@
 //                              allowed, on the windows at 100% when a limit was reached (every window when none is),
 //                              an `overall` row when there is no window to carry it; else `allowed`
 //   codexMeter(sql)            observe(account, limits): the account's rows replaced as a set (a window Codex no longer
-//                              reports goes); recordTurn(u): one `ledger` row per codex turn (lane `codex`, provider
-//                              `openai`, tokens = the turn's total tokens, no dollars: the ChatGPT plan bills it)
+//                              reports goes), never over a newer observation (an older one is dropped whole);
+//                              recordTurn(u): one `ledger` row per codex turn (lane `codex`, provider `openai`, tokens =
+//                              the turn's total tokens, no dollars: the ChatGPT plan bills it)
 
 import type { Sql } from '../core/db.js';
 import { sha256 } from '../core/hash.js';
@@ -104,7 +105,7 @@ export function codexPlanWindows(l: CodexLimits): { windows: PlanWindow[]; unmap
 }
 
 export interface CodexMeter {
-  /** Replaces the account's plan_windows rows with these (unless a newer observation is already there). */
+  /** Replaces the account's plan_windows rows with these, unless a newer observation is already there (then nothing is written). */
   observe(account: string, windows: readonly PlanWindow[], observedAt?: Date): Promise<void>;
   /** One ledger row for a codex turn (plan C8). */
   recordTurn(u: CodexTurnUsage): Promise<void>;
@@ -116,6 +117,11 @@ export function codexMeter(sql: Sql, o: { now?: () => Date } = {}): CodexMeter {
     async observe(account, windows, observedAt = now()) {
       const names = windows.map((w) => w.window);
       await sql.begin(async (tx) => {
+        // An observation older than the account's rows is dropped whole: it would bring back a window the newer one no
+        // longer carries. The per-row guards below cover a newer write that commits while this one runs.
+        const [newer] = await tx<{ n: number }[]>`
+          SELECT 1 AS n FROM plan_windows WHERE lane = 'codex' AND account = ${account} AND observed_at > ${observedAt} LIMIT 1`;
+        if (newer !== undefined) return;
         for (const w of windows) {
           await tx`
             INSERT INTO plan_windows (lane, account, provider, window_name, status, utilization, resets_at, representative, observed_at)

@@ -2,14 +2,17 @@
 // accounts on this host.
 //   login   makes <dataDir>/codex/<account> (mode 0700, tightened when it exists: the ChatGPT tokens live there) and runs
 //           `codex login --device-auth` with it as CODEX_HOME, in the terminal (a URL and a one-time code to open
-//           elsewhere). On the VPS itself: a home copied from another machine shares its refresh token, and the two
-//           copies break each other. The home is not in the restic backup (ops/backup.ts DATA_PATHS): after a restore,
+//           elsewhere). A login that fails (a code that expired, Ctrl-C, no binary) removes a home this call made, since
+//           serve takes every home as a configured account; a re-login's existing home stays. While the login runs,
+//           Ctrl-C and a hangup reach codex (the terminal's group) and not this process, and a SIGTERM is passed on to
+//           codex, so the cleanup runs after it exits. On the VPS itself: a home copied from another machine shares its
+//           refresh token, and the two copies break each other. The home is not in the restic backup (ops/backup.ts DATA_PATHS): after a restore,
 //           sign in again. A running serve sees a new account at its next restart (core/lanes.ts reads the homes).
 //   status  each account: its home and mode, whether it is signed in (`codex login status`, which only reads the home),
 //           and its last plan_windows rows (the poller's, D-303); every codex child gets the allowlisted env (D-243).
 
 import { spawn } from 'node:child_process';
-import { chmodSync, mkdirSync, statSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import { codexAccounts, codexHome, CODEX_ACCOUNT_RE } from '../core/lanes.js';
 import { codexHomeEnv } from '../harness/codex/driver.js';
 
@@ -42,10 +45,12 @@ export interface CodexCliDeps {
 interface Io { out: (l: string) => void; err: (l: string) => void }
 
 /** Runs `<bin> <args>` with CODEX_HOME = home; `inherit`: in the terminal. Resolves with the exit code (127: no binary). */
-function runCodex(deps: CodexCliDeps, home: string, args: readonly string[], inherit: boolean): Promise<{ code: number; out: string }> {
+function runCodex(deps: CodexCliDeps, home: string, args: readonly string[], inherit: boolean,
+  onChild?: (child: ReturnType<typeof spawn>) => void): Promise<{ code: number; out: string }> {
   return new Promise((resolve) => {
     const child = spawn(deps.codexBin, args, { env: codexHomeEnv({ parentEnv: deps.parentEnv ?? process.env, home }), cwd: home,
       stdio: inherit ? 'inherit' : ['ignore', 'pipe', 'pipe'] });
+    onChild?.(child);
     let out = '';
     child.stdout?.setEncoding('utf8');
     child.stdout?.on('data', (c: string) => { out += c; });
@@ -74,16 +79,33 @@ export async function runCodexCli(argv: readonly string[], deps: CodexCliDeps, i
       io.err(e instanceof Error ? e.message : String(e));
       return 64;
     }
+    const made = !existsSync(home);
     mkdirSync(home, { recursive: true, mode: 0o700 });
     chmodSync(home, 0o700);
     io.out(`codex account ${account}: CODEX_HOME=${home} (mode 0700). Signing in with a device code…`);
-    const r = await runCodex(deps, home, ['login', '--device-auth'], true);
+    // Ctrl-C and a hangup go to the terminal's whole group, codex included: this process outlives them to clean up.
+    let child: ReturnType<typeof spawn> | null = null;
+    const keep = (): void => undefined;
+    const pass = (): void => { child?.kill('SIGTERM'); };
+    process.on('SIGINT', keep);
+    process.on('SIGHUP', keep);
+    process.on('SIGTERM', pass);
+    let r: { code: number; out: string };
+    try {
+      r = await runCodex(deps, home, ['login', '--device-auth'], true, (c) => { child = c; });
+    } finally {
+      process.off('SIGINT', keep);
+      process.off('SIGHUP', keep);
+      process.off('SIGTERM', pass);
+    }
+    // A home made for a login that failed is no account: serve would poll it and the pool would list it (core/lanes.ts).
+    if (r.code !== 0 && made) rmSync(home, { recursive: true, force: true });
     if (r.code === 127) {
       io.err(`codex not found (${deps.codexBin}): set SBRAIN_CODEX_BIN, or run deploy.sh to install the pinned CLI (deploy/codex)`);
       return 1;
     }
     if (r.code !== 0) {
-      io.err(`codex login exited ${r.code}: the account is not signed in`);
+      io.err(`codex login exited ${r.code}: the account is not signed in${made ? ` (${home} removed)` : ''}`);
       return r.code;
     }
     io.out(`signed in. Restart serve (sudo systemctl restart sbrain) so it polls and uses codex account ${account}.`);

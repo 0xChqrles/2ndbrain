@@ -7,7 +7,7 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import type { ClaudeLane, Lane } from '../src/core/lanes.js';
-import { pickLane, priorityLimit, type Harness, type PickInput, type PickPriority, type PoolLanes, type PoolWindow } from '../src/llmproxy/pool.js';
+import { CODEX_FRESH_MS, freshness, pickLane, priorityLimit, type Harness, type PickInput, type PickPriority, type PoolLanes, type PoolWindow } from '../src/llmproxy/pool.js';
 import { resolveLaneBudgets } from '../src/llmproxy/prices.js';
 import { windowApplies } from '../src/llmproxy/usage.js';
 import { defaultModels, modelRoute, type LadderStep } from '../src/runner/models.js';
@@ -97,6 +97,28 @@ describe('pickLane: the rules', () => {
     expect(laneOf(pick('mission', 'mission', [A(1), B(1)]))).toBe('codex/main'); // neither observed: config order
     // the weekly reset decides even when a 5 h window resets sooner
     expect(laneOf(pick('mission', 'mission', [...ws, w('codex', 'main', '5h', 0.1, { resetsAt: at(H) })]))).toBe('codex/alt');
+  });
+
+  it('with codexFreshMs, a codex account needs a fresh reading; a busy account is passed over (D-305)', () => {
+    const spent = [A(0.99), B(0.99)];
+    const fresh = { observedAt: at(-5 * 60_000) };
+    const o = { codexFreshMs: CODEX_FRESH_MS };
+    // never read (signed out since serve started), or read before the last 15 min (the sign-in lapsed): not eligible
+    expect(pick('mission', 'mission', spent, o)).toEqual({ kind: 'queue', until: at(48 * H), reasons: ['claude-a/a: 7d_99pct',
+      'claude-b/b: 7d_99pct', 'codex/main: no_fresh_observation', 'codex/alt: no_fresh_observation'] });
+    expect(laneOf(pick('mission', 'mission', [...spent, w('codex', 'main', '7d', 0.3, { observedAt: at(-CODEX_FRESH_MS - 1) }),
+      w('codex', 'alt', '7d', 0.8, fresh)], o))).toBe('codex/alt');
+    expect(laneOf(pick('mission', 'mission', [...spent, w('codex', 'main', '7d', 0.3, { observedAt: at(-CODEX_FRESH_MS) })], o))).toBe('codex/main');
+    // a row without an observation time is never fresh; without the option the D-291 rule holds (never read: at 0)
+    expect(laneOf(pick('mission', 'mission', [...spent, w('codex', 'main', '7d', 0.3)], o))).toBe('queue');
+    expect(laneOf(pick('mission', 'mission', spent))).toBe('codex/main');
+    // the account at its session cap in this process
+    const both = [...spent, w('codex', 'main', '7d', 0.3, fresh), w('codex', 'alt', '7d', 0.3, { ...fresh, resetsAt: at(96 * H) })];
+    expect(laneOf(pick('mission', 'mission', both, { ...o, codexBusy: ['main'] }))).toBe('codex/alt');
+    expect(pick('mission', 'mission', both, { ...o, codexBusy: ['main', 'alt'] })).toMatchObject({ kind: 'queue', until: at(48 * H),
+      reasons: expect.arrayContaining(['codex/main: sessions_full', 'codex/alt: sessions_full']) });
+    expect(freshness('codex', 'main', both, NOW, CODEX_FRESH_MS)).toBe('fresh');
+    expect(freshness('codex', 'gone', both, NOW, CODEX_FRESH_MS)).toBe('none');
   });
 
   it('never picks a Claude plan for another harness, nor a plan for a non-Anthropic model', () => {
@@ -201,6 +223,19 @@ describe('pickLane: properties', () => {
     fc.assert(fc.property(inputArb, fc.infiniteStream(fc.nat()), (i, rnd) => {
       const shuffled = [...i.windows].map((x) => [rnd.next().value, x] as const).sort((p, q) => p[0] - q[0]).map(([, x]) => x);
       expect(pickLane({ ...i, windows: shuffled })).toEqual(pickLane(i));
+    }), RUNS);
+  });
+
+  it('with codexFreshMs and codexBusy: a codex pick is fresh with a free slot, else as if the other accounts were not there (D-305)', () => {
+    const ages = fc.array(fc.option(fc.integer({ min: 0, max: 40 }), { nil: null }), { minLength: 14, maxLength: 14 });
+    fc.assert(fc.property(inputArb, ages, fc.subarray(['main', 'alt']), (i, age, busy) => {
+      const windows = i.windows.map((x, k) => ({ ...x, observedAt: age[k] == null ? null : at(-(age[k] as number) * 60_000) }));
+      const p = pickLane({ ...i, windows, codexFreshMs: CODEX_FRESH_MS, codexBusy: busy });
+      const ok = (a: string): boolean => !busy.includes(a) && freshness('codex', a, windows, NOW, CODEX_FRESH_MS) === 'fresh';
+      if (p.kind === 'lane' && p.lane === 'codex') expect(ok(p.account)).toBe(true);
+      const plain = pickLane({ ...i, windows, lanes: { ...i.lanes, codex: i.lanes.codex.filter((c) => ok(c.account)) } });
+      expect(laneOf(p)).toBe(laneOf(plain));
+      if (p.kind === 'queue' && plain.kind === 'queue') expect(p.until).toEqual(plain.until);
     }), RUNS);
   });
 

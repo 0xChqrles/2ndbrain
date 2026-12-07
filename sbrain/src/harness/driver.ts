@@ -15,6 +15,7 @@
 // Consults (./lead.ts runLead) and the owner's TUI (./attach.ts) stay on Claude's own launch: they read the consult
 // reply from the stream and run interactively, and their threads resume Claude transcripts (plan L7).
 
+import type { Effort } from '../runner/models.js';
 import type { LeadMode } from './prompt.js';
 
 export type DriverEngine = 'claude' | 'codex' | 'fixture';
@@ -36,6 +37,11 @@ export interface DriverOpen {
   cwd: string;
   /** The model choice for the session's route (quick → `lead`, thorough → `lead_thorough`; system/models.yaml). */
   mode: LeadMode;
+  /**
+   * The pick's model and effort, over `mode`'s (a mission's ladder rung, D-305). Claude passes them as `--model` and
+   * `--effort`; the codex driver runs its engine's model and ignores this. Absent: `mode`'s route.
+   */
+  model?: { model: string; effort: Effort };
   /** The system prompt's addition (charter, run card, directives); a function is called once, when the session opens. */
   systemAppend: string | (() => string);
   /** Who runs and why (a background run's agent and purpose): the fixture driver's scripted reply reads them. */

@@ -9,6 +9,7 @@ import type { ConsultRequest, CosCaseOutput, ContentSpec, QReadOutput, WriterOut
 import type { JsonObject } from '../core/hash.js';
 import type { ClaudeLane, Lane } from '../core/lanes.js';
 import type { StepTarget } from '../runner/engine.js';
+import type { Effort } from '../runner/models.js';
 
 /** The session a step runs under: minted by the gate for this one activation; the token meters it at the proxy. */
 export interface StepAuth {
@@ -279,7 +280,19 @@ export interface AgentRunInput {
   signal?: AbortSignal;
   /** The Claude lane the session runs on (the pick's, D-293); absent: the default plan. */
   lane?: ClaudeLane;
+  /**
+   * A codex account to run the session on instead of Claude (a mission pinned to codex, D-305): the codex driver in
+   * that account's CODEX_HOME, at `model`. With it `lane` is unset.
+   */
+  codex?: { account: string };
+  /** The pick's model and effort (its ladder rung); absent: the engine's quick-mode default (route `lead`). */
+  model?: { model: string; effort: Effort };
+  /** The session's token budget (sessions.budget_tokens): the codex driver's soft cap (plan C8; Claude's is the proxy's). */
+  budgetTokens?: number;
 }
+
+/** Which driver ran a background session (harness/driver.ts DriverEngine): a mission's report says it (D-305). */
+export type AgentRunEngine = 'claude' | 'codex' | 'fixture';
 
 export interface MissionWorkspace {
   kind: 'worktree' | 'scratch';
@@ -295,7 +308,7 @@ export interface MissionWorkspace {
  * runs one activation twice (orch/missions.ts, orch/heartbeat.ts).
  */
 export interface AgentRunPort {
-  run(input: AgentRunInput): Promise<{ text: string; engineSessionId: string | null; usage?: RunUsage | null }>;
+  run(input: AgentRunInput): Promise<{ text: string; engineSessionId: string | null; usage?: RunUsage | null; engine?: AgentRunEngine }>;
   /**
    * A mission's per-run workspace (ARCHITECTURE §10.4): a worktree of `repo`'s local base on `mission/<id>` when the
    * repository has one, else a scratch directory. Idempotent (a re-run gets the same one); never deleted by sbrain.

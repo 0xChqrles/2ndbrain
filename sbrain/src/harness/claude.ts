@@ -72,6 +72,8 @@ export interface LeadLaunchOptions {
   mcpUrl: string;
   /** Model choice (§4.2, models.yaml): quick → route `lead` (Opus, medium), thorough → `lead_thorough` (Fable, high). */
   mode: LeadMode;
+  /** A pick's model and effort over `mode`'s route (a mission's ladder rung, D-305). */
+  model?: ModelChoice;
   systemAppend: string;
   /** Headless continuity (§5.5): start a session under this id, or resume it. Absent: a new session the CLI names. */
   session?: { id: string; resume?: boolean };
@@ -91,7 +93,7 @@ export interface LeadLaunchOptions {
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export function claudeArgs(o: LeadLaunchOptions, models?: Models): string[] {
-  const { model, effort } = modelFor(o.mode, models);
+  const { model, effort } = o.model ?? modelFor(o.mode, models);
   const common = [
     '--model', model, '--effort', effort,
     '--permission-mode', 'bypassPermissions',

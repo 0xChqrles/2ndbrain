@@ -49,8 +49,8 @@ class ClaudeSession implements DriverSession {
 
   #launch(): ReturnType<typeof leadProcess> {
     const o = this.#o;
-    return leadProcess(this.#engine, { mcpUrl: o.mcpUrl, mode: o.mode, systemAppend: o.systemAppend, sessionToken: o.sessionToken,
-      cwd: o.cwd, ...(this.#id === null ? {} : { session: { id: this.#id, resume: this.#begun } }) });
+    return leadProcess(this.#engine, { mcpUrl: o.mcpUrl, mode: o.mode, ...(o.model ? { model: o.model } : {}), systemAppend: o.systemAppend,
+      sessionToken: o.sessionToken, cwd: o.cwd, ...(this.#id === null ? {} : { session: { id: this.#id, resume: this.#begun } }) });
   }
 
   async turn(prompt: string, t: DriverTurnOptions): Promise<DriverTurnResult> {

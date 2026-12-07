@@ -493,6 +493,16 @@ or failed. A session that started and never succeeded (a crash, a halt, a timeou
 reviews on a third, and owner turns and Lead consults on a fourth, so the pipeline's slots only run short jobs (D-282,
 D-284). Modes, budgets and engines per mission, `awaiting_owner` and cancellation are step 9.
 
+*As built (step 4, D-305, D-306):* the engine is picked before anything is written: route `mission` at priority
+`mission` (0.90), the Claude plan in use, the other plan, then a codex account with a poller reading from the last 15
+minutes and a free session slot. With no room on the whole ladder the `mission.run` job is deferred until the first
+reopening with no workspace, no session and no run (not an attempt; the mission stays `queued`). The queued → running
+update pins `missions.engine`, `lane` and `model`; a re-entry before the session started picks again, keeping the pin
+while it has room. A codex pin runs the codex driver (§10.3) in the account's `CODEX_HOME` at gpt-6.2-sol medium,
+metered by the poller's hooks; a Claude pin runs the Claude driver on its plan at the rung's model and effort. The
+`MissionReport` names the engine (driver, lane, account, model that served); the topic's start line and the owning
+agent's prompt say where it ran.
+
 Progress goes to the mission's Telegram topic only on state changes, `blocked`, or when asked. A `MissionReport` goes
 back to the Lead that owns the mission, which tells the owner what matters.
 
@@ -541,8 +551,8 @@ interrupt and resume.
 > the tokens Codex reports; a session that reached it starts no turn, D-302) sends `turn/interrupt`; `turn/start` is
 > never re-sent: a stop while it is pending waits for its answer, a lost answer is read back with
 > `thread/turns/list`, and when that read shows no new turn the app-server is killed and the turn's state reported
-> unknown (D-302). Routing missions and the review to it is plan commits 12 and 14; nothing writes
-> `mission_events` yet (plan M3).
+> unknown (D-302). Missions are routed to it when both Claude plans are at the mission limit (D-305, §10.1); the
+> review is plan commit 14; nothing writes `mission_events` yet (plan M3).
 
 ### 10.4 Isolation — D-27
 
@@ -658,8 +668,10 @@ sent to a non-Anthropic base URL.
 > mission's review `lead` on the plans only, attach and chat the plans only (attach exits 75 when both are at their
 > reserve). A conversation is **pinned** to the lane its engine session lives on (`threads.engine_lane`), kept while
 > that lane has room and is a plan (a paid API lane is never kept, D-294); on another lane the turn seeds a fresh session,
-> never a resume across lanes (L9). Missions are
-> routed in commit 12. Tests, the replay and the crash harnesses run without a picker (no lane, as before the pool).
+> never a resume across lanes (L9). Missions pick their engine before their workspace and pin it in the queued →
+> running update (D-305; runStep's `pinned`); a codex account is eligible only with a poller reading from the last 15
+> minutes and a free session slot, for the picker and alert 3 alike (D-306). Tests, the replay and the crash harnesses
+> run without a picker (no lane, as before the pool).
 >
 > **As built (D-295, step 4):** `sbrain/src/llmproxy/headroom.ts` is the pool's read model: the picker's inputs
 > (`readPoolInputs`) judged by the picker's code (`metered` at the `event` limit, the spend caps). It gives the daily
@@ -697,8 +709,9 @@ the Writer (D-248); the deterministic prefilter keeps noise away from it.
 > --llm live --model` measures a candidate, and a test ties the eval cassettes' recorded model to the `qreader`
 > primary. **Sessions (D-286):** every agent session (the CoS's session and heartbeat, Leads, missions, owner turns)
 > runs on `lead` (quick) or `lead_thorough` (thorough) for now; `cos` is the CoS case step's route, and neither the
-> `mission` row nor an agent definition's `model_route` drives a session yet. Mission routing (plan commit 12) reads
-> `mission`; the heartbeat CoS session's codex rung (L7) comes with the session pick, as a route of its own.
+> `mission` row nor an agent definition's `model_route` drives a session yet. Mission routing reads `mission`
+> (D-305): its rung's model and effort run the mission's session on Claude or Codex. The heartbeat CoS session's codex
+> rung (L7) comes with a route of its own; until then it stays on the plans (D-294).
 
 ---
 

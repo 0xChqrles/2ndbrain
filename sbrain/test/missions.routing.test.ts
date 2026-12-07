@@ -1,0 +1,229 @@
+// Mission routing (ROADMAP §16 step 4, plan commit 12, M2, L5–L7; D-305), against a live database with plan_windows
+// rows written as the proxy and the codex poller write them: the pre-flight pick runs before anything is written (no
+// room on the whole ladder defers the job with no run row, no session and no workspace: not an attempt), the engine,
+// lane and model are pinned in the queued → running update, a re-entry before the session re-pins, a session that
+// already succeeded is never re-picked, the report names the engine; and plan M2's acceptance case: both Claude plans
+// at the reserve, codex at 0.30 → the mission runs on the fake codex app-server, metered through the poller's hooks.
+// Runs only with SBRAIN_TEST_DATABASE_URL; never a real codex account.
+
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import type { JsonObject } from '../src/core/hash.js';
+import type { Lane } from '../src/core/lanes.js';
+import { MissionReport } from '../src/core/protocol.js';
+import { m0Registry } from '../src/gate/actions.js';
+import { openSession, type GateDeps } from '../src/gate/gateway.js';
+import type { GetAccountRateLimitsResponse } from '../src/harness/codex/protocol/index.js';
+import { startCodexPoller } from '../src/llmproxy/codex-poller.js';
+import { createLanePicker } from '../src/llmproxy/picker.js';
+import type { PoolLanes } from '../src/llmproxy/pool.js';
+import { missionStart } from '../src/orch/agenttools.js';
+import { claimableTasks } from '../src/orch/control.js';
+import { DeferJobError, drainJobs } from '../src/orch/jobs.js';
+import { missionRunStage } from '../src/orch/missions.js';
+import type { AgentRunInput, AgentRunPort } from '../src/orch/ports.js';
+import { pipelineHandlers } from '../src/orch/start.js';
+import type { OrchDeps } from '../src/orch/support.js';
+import { defaultModels } from '../src/runner/models.js';
+import { createAgentRunPort } from '../src/serve/agentrun.js';
+import { writeFakeCodexBin } from './support/codex-app-server-fake.js';
+import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
+
+const SYSTEM_DIR = fileURLToPath(new URL('../../system/', import.meta.url));
+const H = 3_600_000;
+const POOL: PoolLanes = { claude: [{ lane: 'claude-a', account: 'a' }, { lane: 'claude-b', account: 'b' }], codex: [{ account: 'main' }],
+  gemini: null };
+
+describe.skipIf(!TEST_DB_URL)('mission routing (live database)', () => {
+  let db: FreshDb;
+  const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'sbrain-mission-routing-')));
+  const home = join(scratch, 'codex', 'main');
+  const sentinel = join(scratch, 'halt');
+  const gate: GateDeps = { registry: m0Registry(), timeZone: 'UTC' };
+  const runs: AgentRunInput[] = [];
+  const nowS = (): number => Math.floor(Date.now() / 1000);
+  const R5 = nowS() + 3 * 3600;
+  const R7 = nowS() + 4 * 86_400;
+  /** The account's rate limits as the fake app-server reports them: 30% on both windows. */
+  const limits: GetAccountRateLimitsResponse = { ordinaryUsageAllowed: true, rateLimitsByLimitId: null, rateLimitResetCredits: null, accountId: null,
+    rateLimitUpsell: null, rateLimits: { limitId: 'codex', limitName: null, normalModelSlug: null, credits: null, individualLimit: null,
+      spendControlReached: null, planType: 'plus', rateLimitReachedType: null,
+      primary: { usedPercent: 30, windowDurationMins: 300, resetsAt: R5 }, secondary: { usedPercent: 30, windowDurationMins: 10_080, resetsAt: R7 } } };
+  const fake = writeFakeCodexBin(scratch, 'codex-fake', { reply: 'Compared three shops: the one on rue Lepic is cheapest.', tools: ['sbrain/memory_search'],
+    usage: { input: 1200, cachedInput: 200, output: 300 }, rateLimits: limits });
+  const poller = () => startCodexPoller({ sql: db.sql, accounts: [{ lane: 'codex', account: 'main', home }], codexBin: fake.bin,
+    haltSentinel: sentinel, everyMs: null });
+  let codexHooks: ReturnType<typeof poller> | null = null;
+  let deps: OrchDeps;
+
+  /** A Claude plan's window as the proxy files it from the response headers. */
+  const planAt = async (lane: Lane, account: string, utilization: number, resetsInMs = 2 * H): Promise<void> => {
+    await db.sql`
+      INSERT INTO plan_windows (lane, account, provider, window_name, status, utilization, resets_at)
+      VALUES (${lane}, ${account}, 'anthropic', '5h', 'allowed', ${utilization}, ${new Date(Date.now() + resetsInMs)})
+      ON CONFLICT (lane, account, window_name) DO UPDATE SET utilization = EXCLUDED.utilization, resets_at = EXCLUDED.resets_at`;
+  };
+  /** A codex account's weekly window as the poller writes it (observed `agoMs` ago). */
+  const codexAt = async (utilization: number, agoMs = 60_000): Promise<void> => {
+    await db.sql`
+      INSERT INTO plan_windows (lane, account, provider, window_name, status, utilization, resets_at, observed_at)
+      VALUES ('codex', 'main', 'openai', '7d', 'allowed', ${utilization}, ${new Date(R7 * 1000)}, ${new Date(Date.now() - agoMs)})
+      ON CONFLICT (lane, account, window_name) DO UPDATE SET utilization = EXCLUDED.utilization, observed_at = EXCLUDED.observed_at`;
+  };
+
+  beforeAll(async () => {
+    db = await freshDb();
+    mkdirSync(home, { recursive: true, mode: 0o700 });
+    await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES
+      ('cos', 'cos', 'agent', '{"workdir": "knowledge"}', ${'0'.repeat(64)}),
+      ('lead:perso', 'lead', 'agent', '{"workdir": "knowledge/perso"}', ${'0'.repeat(64)}),
+      ('mission', 'mission', 'agent', '{}', ${'0'.repeat(64)})`;
+    codexHooks = poller();
+    // serve's port: the fixture for Claude runs (it ignores the lane: the recorded input says which was asked), the codex
+    // driver in the account's home for a codex pin, metered by the poller's hooks (serve.ts wires the same)
+    const real = createAgentRunPort({ sql: db.sql, engine: { kind: 'fixture', reply: {}, agentRunReply: (c) => `${c.purpose} done on claude` },
+      mcpUrl: 'http://127.0.0.1:1/mcp', mirrorsDir: join(scratch, 'mirrors'), worktreesDir: join(scratch, 'worktrees'),
+      knowledgeDir: join(scratch, 'knowledge'), dataDir: scratch, systemDir: SYSTEM_DIR,
+      codex: { accounts: [{ lane: 'codex', account: 'main', home }], bin: fake.bin, maxSessions: 2,
+        onRateLimits: (a, r) => codexHooks?.onRateLimits(a, r), onTurnUsage: (u) => codexHooks?.onTurnUsage(u) ?? undefined } });
+    const port: AgentRunPort = { ...real, run: async (i) => { runs.push(i); return real.run(i); } };
+    deps = { sql: db.sql, gate, now: () => new Date(), picker: createLanePicker({ sql: db.sql, lanes: POOL, models: defaultModels() }),
+      steps: { notifier: { deliver: async () => ({ status: 'sent' as const }) }, agentRun: port } as never };
+  });
+  afterAll(async () => {
+    await codexHooks?.stop();
+    rmSync(scratch, { recursive: true, force: true });
+    await db.drop();
+  });
+  beforeEach(async () => {
+    runs.length = 0;
+    await db.sql`DELETE FROM plan_windows`;
+    await db.sql`UPDATE jobs SET status = 'done' WHERE status IN ('queued', 'running')`;
+    await db.sql`UPDATE agents SET status = 'active'`;
+  });
+
+  let n = 0;
+  const start = async (): Promise<string> => {
+    const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1000 });
+    const r = await missionStart(db.sql, { sessionId: s.id, agentId: 'cos', ownerAgent: 'lead:perso', idemKey: `route-${++n}`,
+      brief: { v: 1, title: 'Compare passport photo shops', brief: 'Compare three shops near home.', repo: null } });
+    if (!r.ok) throw new Error(r.error);
+    return r.mission_id;
+  };
+  const mission = async (id: string) => (await db.sql<{ status: string; engine: string | null; lane: string | null; model: string | null;
+    workspace: JsonObject | null; report: JsonObject | null }[]>`
+    SELECT status, engine, lane, model, workspace, report FROM missions WHERE id = ${id}`)[0];
+  const runRows = async (id: string) => db.sql<{ status: string; engine: string | null; model: string | null; lane: string | null;
+    tokens: Record<string, number> | null; session_id: string }[]>`
+    SELECT r.status, r.engine, r.model, s.lane, r.tokens, r.session_id::text FROM runs r JOIN sessions s ON s.id = r.session_id
+    WHERE r.trigger_ref = ${id} AND r.agent_id = 'mission' ORDER BY r.started_at`;
+
+  it('both Claude plans at the reserve, codex at 0.30: the mission runs on the fake codex app-server (plan M2\'s acceptance)', async () => {
+    await planAt('claude-a', 'a', 0.95);
+    await planAt('claude-b', 'b', 0.97);
+    await codexHooks?.pollNow(); // the poller reads the account: 30% on its 5 h and weekly windows
+    expect(await db.sql`SELECT window_name, utilization FROM plan_windows WHERE lane = 'codex' ORDER BY window_name`)
+      .toEqual([{ window_name: '5h', utilization: 0.3 }, { window_name: '7d', utilization: 0.3 }]);
+    const [polled] = await db.sql<{ at: Date }[]>`SELECT max(observed_at) AS at FROM plan_windows WHERE lane = 'codex'`;
+    const id = await start();
+    await missionRunStage(deps, id);
+
+    const m = await mission(id);
+    expect(m).toMatchObject({ status: 'reviewing', engine: 'codex', lane: 'codex', model: 'gpt-6.2-sol' }); // pinned when it started
+    const report = MissionReport.parse(m?.report);
+    expect(report).toMatchObject({ status: 'done', summary: 'Compared three shops: the one on rue Lepic is cheapest.',
+      engine: { kind: 'codex', lane: 'codex', account: 'main', model: 'gpt-6.2-sol' } });
+    expect(runs.map((r) => [r.purpose, r.codex, r.lane, r.model, r.budgetTokens])).toEqual([
+      ['mission', { account: 'main' }, undefined, { model: 'gpt-6.2-sol', effort: 'medium' }, 5_000_000]]);
+    const [run] = await runRows(id);
+    expect(run).toMatchObject({ status: 'ok', engine: 'codex', model: 'gpt-6.2-sol', lane: 'codex' });
+    expect(run?.tokens).toMatchObject({ input: 1000, output: 300, cache_read: 200 });
+
+    // the app-server ran in the mission's workspace, in the account's home, at the rung's model and effort
+    const frames = readFileSync(fake.frames, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { method?: string; params?: Record<string, unknown> });
+    const ws = m?.workspace as { dir: string };
+    expect(frames.find((f) => f.method === 'thread/start')?.params).toMatchObject({ model: 'gpt-6.2-sol', cwd: ws.dir, approvalPolicy: 'never' });
+    expect(frames.find((f) => f.method === 'turn/start')?.params).toMatchObject({ model: 'gpt-6.2-sol', effort: 'medium' });
+    expect(readFileSync(fake.env, 'utf8')).toContain(`CODEX_HOME=${home}\n`);
+    // metered: one ledger row for the turn on the run's session; the rolling rate limits merged into plan_windows
+    expect(await db.sql`SELECT lane, account, provider, tokens::int AS tokens FROM ledger WHERE session_id = ${run?.session_id ?? ''}`)
+      .toEqual([{ lane: 'codex', account: 'main', provider: 'openai', tokens: 1500 }]);
+    await codexHooks?.stop(); // its writes settled (and serve stops it the same way)
+    codexHooks = poller();
+    const [merged] = await db.sql<{ at: Date }[]>`SELECT max(observed_at) AS at FROM plan_windows WHERE lane = 'codex'`;
+    expect(merged?.at.getTime()).toBeGreaterThan(polled?.at.getTime() ?? Infinity);
+
+    // the owner's review runs on the plans only (waiting beats paying): both at the reserve, its job waits, unattempted
+    await drainJobs(db.sql, { handlers: pipelineHandlers(deps), taskFilter: claimableTasks(deps), backoffMs: () => 0 });
+    expect(await db.sql`SELECT status, attempts, last_error LIKE 'deferred: lead:perso: no lane has room on route lead%' AS deferred
+                        FROM jobs WHERE job_key = ${`mission:${id}:report`}`).toEqual([{ status: 'queued', attempts: 0, deferred: true }]);
+  });
+
+  it('a Claude plan with room below 0.90 takes it, at the mission route\'s model; the topic line and report say where', async () => {
+    await planAt('claude-a', 'a', 0.92); // over the mission pre-flight limit (0.90), under the proxy's 0.95
+    await planAt('claude-b', 'b', 0.4);
+    await codexAt(0.1);
+    const id = await start();
+    await missionRunStage(deps, id);
+    expect(runs.map((r) => [r.lane, r.codex, r.model])).toEqual([['claude-b', undefined, { model: 'claude-opus-5-5', effort: 'medium' }]]);
+    const m = await mission(id);
+    expect(m).toMatchObject({ status: 'reviewing', engine: 'claude', lane: 'claude-b', model: 'claude-opus-5-5' });
+    expect(MissionReport.parse(m?.report).engine).toEqual({ kind: 'fixture', lane: 'claude-b', account: 'b', model: 'claude-opus-5-5' });
+    expect((await runRows(id))[0]).toMatchObject({ status: 'ok', engine: 'claude-b', model: 'claude-opus-5-5', lane: 'claude-b' });
+    const [line] = await db.sql<{ text: string }[]>`SELECT body->>'text' AS text FROM notifications WHERE dedup_key = ${`mission:${id}:started`}`;
+    expect(line?.text).toContain('On claude-b (claude-opus-5-5).');
+  });
+
+  it('no room on the whole ladder: deferred until the first reopening, with no workspace, no session and no run (not an attempt)', async () => {
+    await planAt('claude-a', 'a', 0.95, 3 * H);
+    await planAt('claude-b', 'b', 0.91, 1 * H); // over the mission limit: a long mission does not start at 91%
+    await codexAt(0.3, 20 * 60_000); // the poller has not read it for 20 min (a lapsed sign-in): not eligible (D-305)
+    const id = await start();
+    const err = await missionRunStage(deps, id).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(DeferJobError);
+    expect((err as DeferJobError).message).toMatch(/codex\/main: no_fresh_observation/);
+    expect((err as DeferJobError).delayMs).toBeGreaterThan(H - 60_000);
+    expect((err as DeferJobError).delayMs).toBeLessThanOrEqual(H);
+    expect(await mission(id)).toMatchObject({ status: 'queued', engine: null, lane: null, model: null, workspace: null });
+    expect(runs).toHaveLength(0);
+    expect(await db.sql`SELECT 1 FROM runs WHERE trigger_ref = ${id}`).toHaveLength(0);
+    // through the queue: deferred, the attempt given back; the sweep never touches it (its job is pending)
+    await drainJobs(db.sql, { handlers: pipelineHandlers(deps), taskFilter: claimableTasks(deps), backoffMs: () => 0 });
+    expect(await db.sql`SELECT status, attempts FROM jobs WHERE job_key = ${`mission:${id}`}`).toEqual([{ status: 'queued', attempts: 0 }]);
+    // a fresh reading of the account: it runs there
+    await codexAt(0.3);
+    await missionRunStage(deps, id);
+    expect(await mission(id)).toMatchObject({ status: 'reviewing', engine: 'codex', lane: 'codex' });
+  });
+
+  it('a re-entry before the session re-pins when the pinned lane lost its room; a session that succeeded is never re-picked', async () => {
+    await planAt('claude-a', 'a', 0.5);
+    await planAt('claude-b', 'b', 0.2);
+    await db.sql`UPDATE agents SET status = 'paused' WHERE id = 'mission'`;
+    const id = await start();
+    await expect(missionRunStage(deps, id)).rejects.toThrow(/paused/); // pinned, then runStep waits for the agent
+    expect(await mission(id)).toMatchObject({ status: 'running', engine: 'claude', lane: 'claude-a' });
+    await db.sql`UPDATE agents SET status = 'active' WHERE id = 'mission'`;
+    await planAt('claude-a', 'a', 0.93); // plan A filled meanwhile; no run used the pin
+    await missionRunStage(deps, id);
+    expect(runs.map((r) => r.lane)).toEqual(['claude-b']);
+    expect(await mission(id)).toMatchObject({ status: 'reviewing', engine: 'claude', lane: 'claude-b' });
+
+    // A crash after the session's run was `ok` and before the finish: the re-run reuses its output, with no pick, even
+    // with every lane full (a deferral would hold a mission whose work is done).
+    runs.length = 0;
+    const done = await start();
+    await missionRunStage(deps, done);
+    await db.sql`UPDATE missions SET status = 'running', report = NULL WHERE id = ${done}`;
+    await planAt('claude-a', 'a', 1);
+    await planAt('claude-b', 'b', 1);
+    await missionRunStage(deps, done);
+    expect(runs).toHaveLength(1);
+    const m = await mission(done);
+    expect(m?.status).toBe('reviewing');
+    expect(MissionReport.parse(m?.report).engine).toEqual({ kind: 'fixture', lane: 'claude-b', account: null, model: 'claude-opus-5-5' });
+  });
+});

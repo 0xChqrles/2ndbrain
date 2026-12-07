@@ -30,7 +30,7 @@ const NOW = new Date('2030-01-07T12:00:00Z'); // a Monday; pure cases only take 
 const H = 3_600_000;
 const at = (ms: number, from = NOW): Date => new Date(from.getTime() + ms);
 const w = (lane: Lane, account: string, window: string, utilization: number | null, o: Partial<PoolWindow> = {}): PoolWindow =>
-  ({ lane, account, window, status: 'allowed', utilization, resetsAt: at(26 * H), ...o });
+  ({ lane, account, window, status: 'allowed', utilization, resetsAt: at(26 * H), observedAt: at(-60_000), ...o });
 const inputs = (windows: PoolWindow[], o: Partial<PoolInputs> = {}): PoolInputs => ({ windows, budgets: resolveLaneBudgets(null), ...o });
 
 const PLANS: PoolLanes = { claude: [{ lane: 'claude-a', account: 'a' }, { lane: 'claude-b', account: 'b' }], codex: [], gemini: null };
@@ -58,6 +58,12 @@ describe('headroom (pure)', () => {
     expect(text(headroomOf(inputs(refused), { lanes: PLANS }, NOW))).toBe('claude-a no data yet · claude-b 5h rejected (refused until Mon 15:00)');
     // A lane whose windows all reset since they were seen has its headroom back.
     expect(laneText(headroomOf(inputs([w('claude-a', 'a', '5h', 0.99, { resetsAt: at(-H) })]), {}, NOW)[0]!, 'UTC')).toBe('claude-a windows reset');
+    // A codex account with no reading in the last 15 min (a lapsed sign-in: the poller writes nothing) says so; a plan
+    // never ages out (it gets no header while the pick keeps work off it) (D-305).
+    const stale = [w('codex', 'main', '7d', 0.3, { observedAt: at(-16 * 60_000) }), w('claude-a', 'a', '5h', 0.4, { observedAt: at(-24 * H) })];
+    expect(text(headroomOf(inputs(stale), { lanes: { ...PLANS, codex: [{ account: 'main' }] } }, NOW)))
+      .toBe('claude-a 5h 40% (resets Tue 14:00) · claude-b no data yet · codex/main no fresh reading (last Mon 11:44)');
+    expect(text(headroomOf(inputs([w('codex', 'main', '7d', 0.3, { observedAt: at(-14 * 60_000) })]), {}, NOW))).toBe('codex/main 7d 30% (resets Tue 14:00)');
   });
 
   it('without the configuration: the observed lanes, and an API lane only once it spent this month', () => {
@@ -82,12 +88,18 @@ describe('headroom (pure)', () => {
     expect(plans.map((x) => x.ladder)).toEqual(['claude-plans']);
     expect(plans[0]?.routes).toEqual(Object.keys(models.routes));
     expect(plans[0]?.until).toEqual(at(2 * H));
-    // with the Console key, gemini and a codex account: the lead routes overflow to claude-api, the Writer to Gemini,
-    // missions and the review to codex; the step routes still wait (their codex rung is off, plan W3)
-    const many = exhaustedOf(inputs(both), models, { lanes: ALL }, NOW);
+    // with the Console key, gemini and a codex account read by the poller: the lead routes overflow to claude-api, the
+    // Writer to Gemini, missions and the review to codex; the step routes still wait (their codex rung is off, plan W3)
+    const polled = [...both, w('codex', 'main', '7d', 0.1)];
+    const many = exhaustedOf(inputs(polled), models, { lanes: ALL }, NOW);
     expect(many.map((x) => [x.ladder, x.routes])).toEqual([['claude-plans', ['qreader', 'cos', 'recap', 'bulk', 'checker']]]);
+    // a codex account with no fresh reading cannot take them (D-305): missions and the review wait too, as the picker says
+    for (const codex of [[], [w('codex', 'main', '7d', 0.1, { observedAt: at(-H) })]]) {
+      expect(exhaustedOf(inputs([...both, ...codex]), models, { lanes: ALL }, NOW).map((x) => [x.ladder, x.routes]))
+        .toEqual([['claude-plans', ['qreader', 'cos', 'recap', 'bulk', 'checker']], ['claude-plans+codex', ['mission', 'review']]]);
+    }
     // the Console key at its cap: the lead routes join, as their own condition
-    const capped = exhaustedOf(inputs(both, { budgets: resolveLaneBudgets({ 'claude-api': { month: 1 } }),
+    const capped = exhaustedOf(inputs(polled, { budgets: resolveLaneBudgets({ 'claude-api': { month: 1 } }),
       spend: { 'claude-api': { dayMicros: 0, monthMicros: 1_000_000 }, 'gemini-api': { dayMicros: 0, monthMicros: 0 } } }), models, { lanes: ALL }, NOW);
     expect(capped.map((x) => [x.ladder, x.routes])).toEqual([['claude-plans', ['qreader', 'cos', 'recap', 'bulk', 'checker']],
       ['claude-plans+claude-api', ['lead', 'lead_thorough']]]);

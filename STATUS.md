@@ -137,9 +137,9 @@ rules and the full heartbeat digest (step 7).
 Built so far: the route table, migration 0022, the lane configuration, the proxy per lane, the picker and its wiring,
 the brief's `Lanes:` line with alert 3 on an exhausted ladder, the `CodingAgentDriver` seam with the Claude driver
 extracted, the Codex app-server JSON-RPC client with its vendored protocol types and a fake app-server, the Codex
-driver, the codex poller with ledger rows for codex turns, `sbrain codex login|status` and the codex deploy pin
-(D-285 to D-304). The full owner live-check list is gathered by the step's docs commit (plan B3); added by commits 7
-to 11 [UNVERIFIED]:
+driver, the codex poller with ledger rows for codex turns, `sbrain codex login|status` and the codex deploy pin,
+mission routing with the codex fallover (D-285 to D-306). The full owner live-check list is gathered by the step's docs
+commit (plan B3); added by commits 7 to 12 [UNVERIFIED]:
 
 - *Lanes line and alert 3* (D-295): the brief's `Lanes:` line, `sbrain status` and `/status` on live plan headers
   (plan A and B), a codex account and a paid Gemini key; alert 3 paging once when both plans are at their reserve with
@@ -168,6 +168,16 @@ to 11 [UNVERIFIED]:
   `account/rateLimits/updated`; each codex turn adds one ledger row with its session and a token total near the usage
   page's; `sudo sbrain halt` during a poll leaves no `codex app-server` running; after a restore test, the account
   signs in again.
+- *Mission routing* (D-305, D-306), on the VPS with both plans and `codex/main` signed in: a mission started while
+  plan A's binding window is at or above 90% runs on plan B (`missions.lane`, the topic's `On claude-b (…)` line, `sbrain
+  trace` on the run). The failover drill: with both plans at their reserve (or, to force it, `SBRAIN_PLAN_SHED`
+  `mission=0.01` once both plans have a header), a mission runs on codex: `missions.engine = codex`, a `codex
+  app-server` in the mission's worktree, the work committed on `mission/<id>`, the run on lane `codex` with
+  gpt-6.2-sol, one ledger row per turn, the report's "It ran on codex/main", the owner's review waiting for a plan;
+  `sudo sbrain halt` during that mission kills the app-server and its shell children within a second. With the account's
+  sign-in lapsed (its `account/rateLimits/read` failing), the Lanes line says `codex/main no fresh reading` within 15
+  minutes and missions wait instead of failing (whether a lapsed ChatGPT sign-in fails the read rather than answering
+  stale values is itself unverified).
 
 ### Done
 

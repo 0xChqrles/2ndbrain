@@ -16,15 +16,17 @@
 //
 // Lanes: with the configuration (serve, the status and brief CLIs) the configured lanes, in config order, even before
 // any observation; without it (tests, replay, a shell that cannot see a Claude plan's credential) the lanes seen in
-// `plan_windows` and the API lanes that spent this month. A window whose reset has passed is ignored, as by the picker; observations are not aged out,
-// because a lane at its reserve gets no calls (the pick defers them) and so no fresh header until it resets.
+// `plan_windows` and the API lanes that spent this month. A window whose reset has passed is ignored, as by the picker; a
+// plan's observations are not aged out, because a plan at its reserve gets no calls (the pick defers them) and so no
+// fresh header until it resets. A codex account's are (D-305): the poller reads it every 5 min whatever its use, so a
+// reading older than CODEX_FRESH_MS (a lapsed sign-in) closes it for the picker and alert 3, and its line says so.
 
 import { systemDirPath, type InstanceConfig } from '../core/config.js';
 import type { Db } from '../core/db.js';
 import { CLAUDE_PLAN_LANES, defaultPlanLane, loadLanes, poolLanes, type ClaudeLane, type Lane } from '../core/lanes.js';
 import { defaultModels, LANE_REFS, loadModels, type LaneRef, type Models } from '../runner/models.js';
 import { readPoolInputs, type PoolInputs } from './picker.js';
-import { metered, pickLane, priorityLimit, refuses, type PoolLanes, type PoolWindow } from './pool.js';
+import { CODEX_FRESH_MS, freshness, metered, pickLane, priorityLimit, refuses, type PoolLanes, type PoolWindow } from './pool.js';
 import { spendCapReason, type ApiLane, type LaneBudget, type LaneSpend } from './prices.js';
 import { parseShedPolicy, type ShedPolicy } from './usage.js';
 
@@ -61,7 +63,9 @@ export type LaneHeadroom =
        * that closes it to the others (a refusing one first, else the fullest); null otherwise.
        */
       closedFor: PoolWindow | null;
-      reopensAt: Date | null }
+      reopensAt: Date | null;
+      /** A codex account observed, but not within CODEX_FRESH_MS: its latest reading (the picker passes it over, D-305). */
+      staleSince?: Date | null }
   | { kind: 'api'; lane: ApiLane; account: string; spend: LaneSpend; budget: LaneBudget; capped: string | null };
 
 /**
@@ -137,7 +141,11 @@ export function headroomOf(inputs: PoolInputs, config: HeadroomConfig, now: Date
     const binding = windows.reduce((b, x) => Math.max(b, x.utilization ?? 0), 0);
     const window = windows.find((x) => (x.utilization ?? 0) === binding) ?? null;
     const reopens = ms.map((m) => m.reopensAt).filter((r): r is Date => r !== null);
+    const stale = lane === 'codex' && freshness(lane, account, inputs.windows, now, CODEX_FRESH_MS) === 'stale';
+    const latest = inputs.windows.filter((w) => w.lane === lane && w.account === account && w.observedAt != null)
+      .reduce<Date | null>((m, w) => (m === null || (w.observedAt as Date) > m ? (w.observedAt as Date) : m), null);
     out.push({ kind: 'metered', lane, account, observed: inputs.windows.some((w) => w.lane === lane && w.account === account),
+      ...(stale ? { staleSince: latest } : {}),
       live: Math.max(...ms.map((m) => m.live)), window, full,
       refused: full ? ms.flatMap((m) => m.blocking).sort(byName).find(refuses) ?? null : null,
       closedFor: full ? null : closing(ms.filter((m) => !m.ok).flatMap((m) => m.blocking).sort(byName)),
@@ -184,6 +192,7 @@ export function laneText(h: LaneHeadroom, tz: string): string {
   }
   const name = h.lane === 'codex' ? `codex/${h.account}` : h.lane;
   if (!h.observed) return `${name} no data yet`;
+  if (h.staleSince !== undefined) return `${name} no fresh reading${h.staleSince ? ` (last ${when(h.staleSince, tz)})` : ''}`;
   if (h.window === null) return `${name} windows reset`;
   const until = h.reopensAt ? ` until ${when(h.reopensAt, tz)}` : '';
   if (h.refused) return `${name} ${h.refused.window} ${h.refused.status ?? ''} (refused${until})`;
@@ -228,7 +237,7 @@ export function exhaustedOf(inputs: PoolInputs, models: Models, config: Headroom
   for (const route of Object.values(models.routes)) {
     const ladder = route.ladder.filter((s) => s.enabled && configured[s.lane]);
     if (ladder.length === 0) continue;
-    const p = pickLane({ ladder, priority: 'event', windows: inputs.windows, lanes, now, budgets: inputs.budgets,
+    const p = pickLane({ ladder, priority: 'event', windows: inputs.windows, lanes, now, budgets: inputs.budgets, codexFreshMs: CODEX_FRESH_MS,
       ...(config.policy ? { policy: config.policy } : {}), ...(inputs.spend ? { spend: inputs.spend } : {}) });
     if (p.kind !== 'queue') continue;
     const key = LANE_REFS.filter((r) => ladder.some((s) => s.lane === r)).join('+');

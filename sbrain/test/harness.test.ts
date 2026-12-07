@@ -53,6 +53,9 @@ describe('claude-cli launch (D-242)', () => {
     expect(thorough[thorough.indexOf('--effort') + 1]).toBe('high');
     expect(modelFor('quick')).toEqual({ model: 'claude-opus-5-5', effort: 'medium' });
     expect(modelFor('thorough')).toEqual({ model: 'claude-fable-5-2', effort: 'high' });
+    // a pick's ladder rung over the mode's route (a mission's pin, D-305)
+    const picked = claudeArgs({ mcpUrl: 'http://x/mcp', mode: 'quick', model: { model: 'claude-fable-5-2', effort: 'xhigh' }, systemAppend: '' });
+    expect([picked[picked.indexOf('--model') + 1], picked[picked.indexOf('--effort') + 1]]).toEqual(['claude-fable-5-2', 'xhigh']);
   });
 
   it('headless continuity: --session-id for a new session, --resume for an existing one (§5.5)', () => {

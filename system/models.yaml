@@ -39,8 +39,8 @@ routes:
   # step 7). Free tier, -lite first (D-161) until the paid key and its model id are confirmed (plan W1).
   writer:   {primary: google/gemini-3.5-flash-lite, retry: google/gemini-3.5-flash, thinking: low,
              ladder: [gemini-api, {lane: claude-plans, model: anthropic/claude-opus-5-5, effort: medium}]}
-  # Missions, read by mission routing (plan commit 12; until then missions run on `lead`, D-286); the §10.2
-  # profiles (code, deepcode, ultracode) add mission_<profile> rows when they are built.
+  # Missions: picked before the mission starts, at the 0.90 pre-flight limit, and pinned (D-305); the rung's model
+  # and effort run its session. The §10.2 profiles (code, deepcode, ultracode) add mission_<profile> rows when built.
   mission:  {primary: anthropic/claude-opus-5-5, effort: medium,
              ladder: [claude-plans, {lane: codex, model: openai/gpt-6.2-sol, effort: medium}]}
   review:   {rule: other_vendor,

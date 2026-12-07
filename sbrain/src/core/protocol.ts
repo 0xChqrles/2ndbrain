@@ -238,5 +238,15 @@ export const MissionReport = z.object({
     base: z.string().max(64).nullable(),
     head: z.string().max(64).nullable(),
   }),
+  /**
+   * Which engine ran the mission's session (D-305): the driver, the lane and account the pick pinned, and the model
+   * that served (after a Codex reroute, the new one). Absent: no session ran, or a report from before the pool.
+   */
+  engine: z.object({
+    kind: z.enum(['claude', 'codex', 'fixture']),
+    lane: z.string().max(20).nullable(),
+    account: z.string().max(64).nullable(),
+    model: z.string().max(100).nullable(),
+  }).optional(),
 });
 export type MissionReport = z.infer<typeof MissionReport>;

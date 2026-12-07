@@ -102,7 +102,7 @@ describe('spawned Claude sessions: argv, stdin and env unchanged (plan M1)', () 
       worktreesDir: join(scratch, 'worktrees'), knowledgeDir: join(scratch, 'knowledge'), dataDir: scratch, systemDir: DEFAULT_SYSTEM_DIR });
     const bg = await port.run({ agentId: 'cos', purpose: 'heartbeat', sessionToken: TOKEN, cwd, prompt: 'the digest', directives: ['be brief'],
       timeoutMs: 10_000, lane: 'claude-api' });
-    expect(bg).toEqual({ text: 'the answer', engineSessionId: expect.stringMatching(UUID_G) as unknown,
+    expect(bg).toEqual({ text: 'the answer', engineSessionId: expect.stringMatching(UUID_G) as unknown, engine: 'claude',
       usage: { model: 'claude-opus-5-5', inputTokens: 5, outputTokens: 7, cacheReadTokens: 11, cacheWriteTokens: 13 } });
 
     const starts = r.starts();

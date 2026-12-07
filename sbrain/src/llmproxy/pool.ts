@@ -1,20 +1,24 @@
 // The engine pool's lane picker (ARCHITECTURE.md §12.2; ROADMAP §16 step 4, plan L4–L7, L10; D-291). Pure: no I/O, no
 // clock, the same answer for the same input whatever the order of the window rows. The callers (picker.ts, wired into
-// steps, owner turns, consults and the CLIs by D-293; missions in plan commit 12) read `plan_windows`, the lane
+// steps, owner turns, consults and the CLIs by D-293; missions by D-305) read `plan_windows`, the lane
 // configuration and the API spend, call `pickLane`, open the session on the lane it names (`sessions.lane`), or defer the job until `until`.
 //
 // Rules, per ladder step in order (the route's ladder from system/models.yaml; a step with `enabled: false` is skipped):
 //   claude-plans  among the configured plans (a, b) eligible for the priority, the plan in use: the one with the
 //                 highest utilization on its binding window, ties to config order (a, then b). Stateless: it switches
 //                 only when that plan reaches the reserve or resets (D-247 over §12.2's "soonest reset", plan L4).
-//   codex         among the eligible accounts, the one whose weekly window resets soonest ("use it or lose it").
+//   codex         among the eligible accounts, the one whose weekly window resets soonest ("use it or lose it"). With
+//                 `codexFreshMs` (the picker and alert 3 pass CODEX_FRESH_MS) an account is eligible only when one of
+//                 its rows was observed within it: the poller reads every account every 5 min, so no fresh reading
+//                 means a lapsed sign-in or a broken home, never "unused" (D-305). `codexBusy` accounts (at their
+//                 per-process session cap, D-303) are passed over too.
 //   claude-api,   eligible while under the owner's `lane_budgets` caps (prices.ts).
 //   gemini-api
 // Eligible (plans and codex): every live window that limits the step's model has an `allowed` / `allowed_warning`
 // status (or none) and a utilization below the priority's limit: owner 0.95, event 0.95 (D-207, the proxy's own hard
 // stop), mission 0.90 capped at the event limit (pre-flight, plan L5: a long mission does not start at 94% and get shed
-// mid-run). A lane never
-// observed is eligible at utilization 0. A window whose `resets_at` has passed has reset and is ignored.
+// mid-run). A plan never observed is eligible at utilization 0 (our code never probes a plan, D-101); a codex account
+// too, unless `codexFreshMs` is given (above). A window whose `resets_at` has passed has reset and is ignored.
 // When no step has an eligible lane: queue until the earliest moment a blocked lane reopens (each blocked lane reopens
 // when all its blocking windows have reset); null when no blocking window says when (plan L10: waiting beats paying).
 // A Claude plan (an OAuth subscription token) is only ever picked for the `claude` harness (D-243).
@@ -37,6 +41,21 @@ export interface PoolWindow {
   status: string | null;
   utilization: number | null;
   resetsAt: Date | null;
+  /** When it was written (plan_windows.observed_at); absent or null: unknown, never fresh for a codex account (D-305). */
+  observedAt?: Date | null;
+}
+
+/**
+ * How recent a codex account's latest reading must be for a pick (D-305): three of the poller's 5-minute reads
+ * (llmproxy/codex-poller.ts CODEX_POLL_MS), so one or two failed reads do not close the account [ASSUMPTION].
+ */
+export const CODEX_FRESH_MS = 15 * 60_000;
+
+/** Whether an account's rows were observed within `freshMs` of `now`: `none` without a row (D-305). */
+export function freshness(lane: Lane, account: string, windows: readonly PoolWindow[], now: Date, freshMs: number): 'fresh' | 'stale' | 'none' {
+  const mine = windows.filter((w) => w.lane === lane && w.account === account);
+  if (mine.length === 0) return 'none';
+  return mine.some((w) => w.observedAt != null && now.getTime() - w.observedAt.getTime() <= freshMs) ? 'fresh' : 'stale';
 }
 
 /** The configured lanes, in config order (core/lanes.ts `Lanes` fits). */
@@ -61,6 +80,13 @@ export interface PickInput {
   spend?: Partial<Record<ApiLane, LaneSpend>>;
   /** The owner's caps (absent: the defaults, prices.ts). */
   budgets?: LaneBudgets;
+  /**
+   * A codex account is eligible only with a row observed within this many ms (D-305; the picker and alert 3 pass
+   * CODEX_FRESH_MS). Absent: judged by its windows alone, a never-observed account at utilization 0 (D-291).
+   */
+  codexFreshMs?: number;
+  /** Codex accounts at their session cap in this process (D-303): passed over, with no reopening time. */
+  codexBusy?: readonly string[];
 }
 
 export type Pick =
@@ -175,7 +201,14 @@ export function pickLane(input: PickInput): Pick {
       if (best) return chosen(best.lane, best.account, best.binding);
     } else if (step.lane === 'codex') {
       if (input.lanes.codex.length === 0) reasons.push(`${where}: no account configured`);
-      const states = input.lanes.codex.map((c) => metered('codex', c.account, input.windows, step.model, input.now, limit));
+      const states: Metered[] = [];
+      for (const c of input.lanes.codex) {
+        // passed over with no reopening time: the queue then waits its default delay (the caller's)
+        if (input.codexBusy?.includes(c.account)) reasons.push(`codex/${c.account}: sessions_full`);
+        else if (input.codexFreshMs !== undefined && freshness('codex', c.account, input.windows, input.now, input.codexFreshMs) !== 'fresh') {
+          reasons.push(`codex/${c.account}: no_fresh_observation`);
+        } else states.push(metered('codex', c.account, input.windows, step.model, input.now, limit));
+      }
       let best: Metered | null = null;
       for (const s of states) {
         if (!s.ok) blocked(s);

@@ -59,7 +59,10 @@ describe('serve: a mission\'s workspace and the fixture engine', () => {
   it('the fixture engine answers a background run with its scripted reply, or refuses', async () => {
     const input: AgentRunInput = { agentId: 'mission', purpose: 'mission', sessionToken: 't', cwd: '/w', prompt: 'p', directives: [], timeoutMs: 1000 };
     expect(await port({ kind: 'fixture', reply: {}, agentRunReply: (c) => `${c.agentId}:${c.purpose}:${c.cwd}` }).run(input))
-      .toEqual({ text: 'mission:mission:/w', engineSessionId: null, usage: null }); // through fixtureDriver (plan M1)
+      .toEqual({ text: 'mission:mission:/w', engineSessionId: null, usage: null, engine: 'fixture' }); // through fixtureDriver (plan M1)
+    // a codex pin with no codex account configured: refused before any process (D-305)
+    await expect(port({ kind: 'fixture', reply: {} }).run({ ...input, codex: { account: 'main' }, model: { model: 'gpt-6.2-sol', effort: 'medium' } }))
+      .rejects.toThrow(/codex account main is not configured/);
     await expect(port({ kind: 'fixture', reply: {} }).run(input)).rejects.toThrow(/claude-cli/);
   });
 });

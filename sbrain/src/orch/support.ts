@@ -191,6 +191,11 @@ export interface StepRunSpec {
   crashAt?: CrashPoint | null;
   /** The lane pick (with `deps.picker`; D-293): the route whose ladder is walked, and how. Absent: no pick. */
   pick?: StepPick;
+  /**
+   * A lane the caller already picked and pinned (a mission's, in its queued → running update, D-305): no pick here;
+   * the session and the run are opened on it (`sessions.lane`, `runs.engine`, `runs.model`). Wins over `pick`.
+   */
+  pinned?: { lane: Lane; target: StepTarget };
 }
 
 /** How runStep picks a run's lane (llmproxy/picker.ts LanePickRequest, plus what to do when nothing has room). */
@@ -214,15 +219,25 @@ export interface StepPick {
 /** How long a job waits when no lane says when it reopens [ASSUMPTION: 15 min]; at least 30 s otherwise. */
 export const EXHAUSTED_RETRY_MS = 15 * 60_000;
 
-/** The error for a ladder with no room: a deferral of the job until `until`, or StepError `exhausted`. */
-function noRoom(spec: StepRunSpec, pick: Extract<LanePick, { kind: 'queue' }>): Error {
-  const why = `${spec.agent}: no lane has room on route ${spec.pick?.route ?? '?'} (${pick.reasons.join('; ').slice(0, 300)})`;
-  if (spec.pick?.onExhausted === 'throw') return new StepError('exhausted', why, null, pick.until);
-  const delay = pick.until === null ? EXHAUSTED_RETRY_MS : Math.max(30_000, pick.until.getTime() - Date.now());
-  return new DeferJobError(why, delay);
+/** Why a ladder had no room, for a log line or a job's last error. */
+export function noRoomText(agent: string, route: string, pick: Extract<LanePick, { kind: 'queue' }>): string {
+  return `${agent}: no lane has room on route ${route} (${pick.reasons.join('; ').slice(0, 300)})`;
 }
 
-function targetOf(pick: Extract<LanePick, { kind: 'lane' }>): StepTarget {
+/** A job's deferral until the ladder's first reopening (at least 30 s; EXHAUSTED_RETRY_MS when no window says). */
+export function deferUntilRoom(why: string, until: Date | null): DeferJobError {
+  return new DeferJobError(why, until === null ? EXHAUSTED_RETRY_MS : Math.max(30_000, until.getTime() - Date.now()));
+}
+
+/** The error for a ladder with no room: a deferral of the job until `until`, or StepError `exhausted`. */
+function noRoom(spec: StepRunSpec, pick: Extract<LanePick, { kind: 'queue' }>): Error {
+  const why = noRoomText(spec.agent, spec.pick?.route ?? '?', pick);
+  if (spec.pick?.onExhausted === 'throw') return new StepError('exhausted', why, null, pick.until);
+  return deferUntilRoom(why, pick.until);
+}
+
+/** The model a pick runs on its lane (the ladder step's), as the engines take it. */
+export function targetOf(pick: Extract<LanePick, { kind: 'lane' }>): StepTarget {
   return { ...pick.model, ...(pick.effort ? { effort: pick.effort } : {}), ...(pick.thinking ? { thinking: pick.thinking } : {}) };
 }
 
@@ -263,14 +278,15 @@ export async function runStep<T extends JsonValue>(deps: StepDeps,
   if (agent.status !== 'active' || holder?.status !== 'active') throw new DeferJobError(`agent paused: ${spec.agent}`, 30_000);
   // The lane (D-293): read-only, before the session; a ladder with no room defers the job (or throws) with no session
   // and no run row, so it is not an attempt. The lane rides on the session's and the run's own inserts: no new write.
-  const picker = spec.pick ? deps.picker ?? null : null;
+  // A pinned lane (a mission's, D-305) was picked by the caller before its own preparation: no second pick.
+  const picker = spec.pick && !spec.pinned ? deps.picker ?? null : null;
   const request: LanePickRequest | null = picker && spec.pick ? { route: spec.pick.route,
     priority: spec.pick.priority ?? spec.priority ?? 'event', ...(spec.pick.only ? { only: spec.pick.only } : {}),
     ...(spec.pick.harness ? { harness: spec.pick.harness } : {}), prefer: spec.pick.prefer ?? null } : null;
   const first = picker && request ? await picker.pick(request) : null;
   if (first?.kind === 'queue') throw noRoom(spec, first);
-  let lane: Lane | undefined = first?.lane;
-  let target: StepTarget | undefined = first ? targetOf(first) : undefined;
+  let lane: Lane | undefined = spec.pinned?.lane ?? first?.lane;
+  let target: StepTarget | undefined = spec.pinned?.target ?? (first ? targetOf(first) : undefined);
   const session = await openSession(sql, deps.gate, { agentId: spec.sessionAgent ?? spec.agent, domain: spec.domain,
     originChannel: spec.originChannel ?? 'event', caseId: spec.caseId, treeId: spec.treeId, ttlSeconds: spec.ttlSeconds ?? 3600,
     budgetTokens: spec.budgetTokens, ...(spec.priority ? { priority: spec.priority } : {}), lane: lane ?? null });

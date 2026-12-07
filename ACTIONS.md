@@ -230,17 +230,17 @@ With root agents and a payment card, halt is the main remaining control, so its 
 
 Removed (D-239).
 
-### 9.10 Budgets — D-25, D-104, D-315
+### 9.10 Budgets — D-25, D-104, D-315, D-316
 
 **Agents have no token budget: they do the task they were given** (owner directive 2026-12-07, D-315). No session,
 consult, mission, case tree, owner turn, attach or nightly run is capped in tokens; the ledger meters every call as
 information (the trace, `runs.tokens`, the brief's Lanes line), never as enforcement. `sessions.budget_tokens` stays
-in the schema, written 0 and read by nothing. What remains below limits the lanes, not the agents' work:
+in the schema, written 0 and read by nothing. **No lane reserve, no dollar cap, no concurrency cap of sbrain's
+either** (D-316): a plan or codex account is used until its vendor refuses it, the API lanes are metered in dollars
+as information only (the Console's and Cloud Billing's own limits are the owner's backstop), and a codex account runs
+any number of sessions at once. What remains below:
 
-- per lane and account: the owner reserve (system work stops at it; owner work may go to 95%, D-207);
 - per sender and per source per day for event-triggered work, against floods (D-189);
-- API lanes (`claude-api`, `gemini-api`, Browser Use) in dollars per day and month, with the
-  provider-side caps set as a backstop;
 - the payment card's own limits (§9.4).
 
 The ledger is the proxy's (built); the Codex poller and the API lanes add rows to it (§16 step 4).
@@ -251,12 +251,10 @@ ledger sum counts its codex turns (information only, D-315); the codex poller wr
 windows to `plan_windows`. Both writers are in `llmproxy/` like the proxy's.
 
 *As built (D-290, step 4):* every proxy ledger row carries the lane and account of the credential that served it.
-The plan reserve is checked per lane, on the session's own lane. Calls on the Console key (`claude-api`) are
-settled in micro-dollars (`ledger.usd_micros`) from the response usage and a price table (`llmproxy/prices.ts`
-[R:models §1.1]), and the proxy refuses them before the upstream call (402 `sbrain_spend_cap`) once this UTC day's or
-month's spend reaches the owner setting `lane_budgets` (`{"claude-api": {"day": d, "month": m}, "gemini-api": {…}}`,
-dollars; a month without a day gets day = month / 10; defaults: no cap of ours on `claude-api` [ASSUMPTION: the owner
-sets the plans' included credit], $2 a day and $20 a month on `gemini-api` [ASSUMPTION]). Gemini calls are priced
+A window Anthropic reports as refusing is checked per lane, on the session's own lane (402 `sbrain_plan_shed`; no
+reserve below it, D-316). Calls on the Console key (`claude-api`) are settled in micro-dollars (`ledger.usd_micros`)
+from the response usage and a price table (`llmproxy/prices.ts` [R:models §1.1]), information only: the
+`lane_budgets` setting and the 402 `sbrain_spend_cap` refusal are gone (D-316). Gemini calls are priced
 the same way from their `usageMetadata` ([R:models §1.3]; a model not in the table at Carbon's rate, a free-tier key at
 list price), and a non-streaming Claude reply is settled from its JSON body (D-292).
 
@@ -283,7 +281,7 @@ mitigation that keeps the system fast.
 | An agent does something wrong in the owner's name (a bad reply, a wrong purchase) | an apology, a refund | the trace, owner rules the owner adds after the first surprise, capped card, halt |
 | A provider bans an account (Claude, Google, WhatsApp, LinkedIn, Discord) | a lost lane or channel | stay inside each vendor's terms (§12.1), send caps per network (§9.3), one role per Claude account |
 | A crash during an action | a duplicate or a lost action | the outbox and reconcile (§9.6); crash-point tests |
-| A runaway agent burns the plan windows | the owner's own Claude work starves | owner reserve and shedding (§9.10), automatic pause on burn |
+| A runaway agent burns the plan windows | the owner's own Claude work starves | the brief's Lanes line and alert 3 show it; the owner's pause and halt (no reserve, D-316) |
 | The VPS is lost or wiped (root agents can do that too) | days of rebuild | nightly restic backups off the box, weekly restore test, `provision.sh` |
 | 3-D Secure, account logins needing the phone | a tap from the owner | one-line ping, wait and reconcile (§9.4) |
 | An external message tells an agent to do something | the agent might do it | none by design beyond the owner's rules and the trace. Agents are told that external content is information, not instructions; this is a prompt norm, not a control |

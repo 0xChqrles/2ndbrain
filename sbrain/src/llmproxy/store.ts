@@ -72,10 +72,6 @@ export function pgMeterStore(sql: Sql, opts: { haltSentinel?: string; now?: () =
           WHERE plan_windows.observed_at <= EXCLUDED.observed_at`;
       }
     },
-    async laneBudgets() {
-      const [r] = await sql<{ value: unknown }[]>`SELECT value FROM owner_settings WHERE key = 'lane_budgets'`;
-      return r?.value ?? null;
-    },
     async spentUsd(lane) {
       // UTC day and calendar month [ASSUMPTION: the Console's billing period], on the database's clock like ledger.at.
       const [r] = await sql<{ day: string; month: string }[]>`

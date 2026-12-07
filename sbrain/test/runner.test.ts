@@ -220,13 +220,13 @@ describe('claude-cli engine', () => {
     expect(claudeArgs('m', 's', {}, 'p')).not.toContain('--tools=');
   });
 
-  it('a lane with no room is `shed` (D-293): the proxy\'s plan or spend refusal, a 429, a usage limit; any other 402 is not', () => {
+  it('a refused lane is `shed` (D-293): the proxy\'s refused-window answer, a 429, a usage limit; any other 402 is not (no spend cap, D-316)', () => {
     const out = (o: Record<string, unknown>) => ({ stdout: JSON.stringify({ type: 'result', is_error: true, subtype: 'success', ...o }),
       stderr: '', code: 1, signal: null, timedOut: false });
     const shedText = 'API Error: 402 {"type":"error","error":{"type":"sbrain_plan_shed","message":"sbrain: 5h at 96%"}}';
     expect(() => parseClaudeResult(out({ api_error_status: 402, result: shedText }), 'm')).toThrow(expect.objectContaining({ code: 'shed', status: 402 }));
     expect(() => parseClaudeResult(out({ api_error_status: 402, result: 'API Error: 402 {"error":{"type":"sbrain_spend_cap"}}' }), 'm'))
-      .toThrow(expect.objectContaining({ code: 'shed' }));
+      .toThrow(expect.objectContaining({ code: 'upstream' })); // the proxy no longer sends it
     expect(() => parseClaudeResult(out({ api_error_status: 429, result: 'API Error: 429 rate_limit_error' }), 'm')).toThrow(expect.objectContaining({ code: 'shed' }));
     expect(() => parseClaudeResult(out({ api_error_status: null, result: 'Claude AI usage limit reached|1765000000' }), 'm'))
       .toThrow(expect.objectContaining({ code: 'shed' }));
@@ -287,13 +287,13 @@ describe('gemini engine', () => {
     await expect(createGeminiEngine({ proxyUrl: base }).run(spec({ route: 'qreader' }), AUTH)).rejects.toMatchObject({ code: 'engine' });
   });
 
-  it('runs the pick\'s model (auth.target) and calls the proxy\'s spend cap `shed` (D-293)', async () => {
+  it('runs the pick\'s model (auth.target) and calls the proxy\'s refusal `shed` (D-293)', async () => {
     seen.length = 0;
     answers = [answer('{"text":"ok"}')];
     await createGeminiEngine({ proxyUrl: base }).run(spec({ route: 'writer' }), { ...AUTH, lane: 'gemini-api',
       target: { provider: 'google', model: 'gemini-4-carbon', thinking: 'low' } });
     expect(seen[0]?.url).toBe('/google/v1beta/models/gemini-4-carbon:generateContent');
-    answers = [{ status: 402, body: { type: 'error', error: { type: 'sbrain_spend_cap', message: 'sbrain: gemini-api day cap' } } }];
+    answers = [{ status: 402, body: { type: 'error', error: { type: 'sbrain_plan_shed', message: 'sbrain: refused' } } }];
     await expect(createGeminiEngine({ proxyUrl: base }).run(spec({ route: 'writer' }), AUTH)).rejects.toMatchObject({ code: 'shed', status: 402 });
   });
 

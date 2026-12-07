@@ -1,8 +1,6 @@
 // `codex` step engine (ROADMAP §16 step 4, plan W3, D-312): a tool-less step (D-103) on a codex rung of a step ladder
-// (§12.3: `qreader`, `cos`, `recap`, `bulk`: the Claude plan in use, the other plan, then codex). Every such rung is
-// `enabled: false` in system/models.yaml until a lane-quality eval on recorded cases passes for that route (§13.3), so
-// until then the picker never names codex for a step and a step whose plans are full waits for their reset (L6:
-// waiting beats paying). Per attempt, through the codex driver (harness/codex/driver.ts), one short-lived stdio
+// (§12.3: `qreader`, `cos`, `recap`, `bulk`: the Claude plan in use, the other plan, then codex, then the Console key).
+// The rungs are enabled (D-316): the picker names codex for a step when Anthropic refuses both plans. Per attempt, through the codex driver (harness/codex/driver.ts), one short-lived stdio
 // `codex app-server` under the picked account's CODEX_HOME (its ChatGPT login, never an API key; the allowlisted env,
 // D-243), registered for halt like every codex child (C5):
 //   • `thread/start` ephemeral (`once`: nothing kept, nothing resumed), sandbox `read-only`, approvals never, no sbrain
@@ -10,8 +8,7 @@
 //   • one `turn/start` with the step's prompt (./engine.ts renderPrompt, the same as Claude's and Gemini's) and its
 //     JSON Schema as `outputSchema`, at the rung's model and effort; the final agent message is the JSON answer, checked
 //     by the step's zod schema with the engines' one retry (./engine.ts validated). The driver never re-sends a turn.
-//   • Errors: Codex's own usage or rate limit (`usageLimitExceeded`, `rateLimitExceeded`) and an account with no free
-//     session slot in this process are `shed` (the lane refused: runStep moves to the next rung, and at the bottom of the
+//   • Errors: Codex's own usage or rate limit (`usageLimitExceeded`, `rateLimitExceeded`) is `shed` (the lane refused: runStep moves to the next rung, and at the bottom of the
 //     ladder the job waits, D-293); a timeout is `timeout`; the halt sentinel present before the spawn is `halted`, a
 //     turn that ended under it `killed`; anything else Codex reports is `upstream` (status null), a failure to start
 //     the app-server `engine`.
@@ -26,7 +23,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { CodexLaneConfig } from '../core/lanes.js';
 import type { Logger } from '../core/log.js';
-import { CODEX_MAX_SESSIONS, CODEX_MODELS, codexDriver, takeCodexSlot, type CodexEngine } from '../harness/codex/driver.js';
+import { CODEX_MODELS, codexDriver, type CodexEngine } from '../harness/codex/driver.js';
 import type { DriverTurnResult } from '../harness/driver.js';
 import {
   outputJsonSchema, renderPrompt, StepError, validated, ZERO_STEP_USAGE,
@@ -42,8 +39,6 @@ export interface CodexStepOptions {
   accounts: readonly CodexLaneConfig[];
   /** The Codex CLI (core/lanes.ts CodexRuntime.bin). Default `codex`. */
   codexBin?: string;
-  /** Concurrent codex sessions per account in this process, shared with missions (core/lanes.ts, D-303). */
-  maxSessions?: number;
   /** Per attempt (the whole turn). Default 120 s, as the claude step engine. */
   timeoutMs?: number;
   /** The prompt and the system prompt each go in one frame; same cap as the claude engine's argv. Default 120 000 bytes. */
@@ -97,7 +92,6 @@ export function parseCodexTurn(r: DriverTurnResult, model: string, halted: boole
 export function createCodexStepEngine(o: CodexStepOptions): StepEngine {
   const timeoutMs = o.timeoutMs ?? 120_000;
   const maxPrompt = o.maxPromptBytes ?? 120_000;
-  const max = o.maxSessions ?? CODEX_MAX_SESSIONS;
   const halted = (): boolean => o.haltSentinel !== undefined && existsSync(o.haltSentinel);
   return {
     name: 'codex',
@@ -113,15 +107,12 @@ export function createCodexStepEngine(o: CodexStepOptions): StepEngine {
           throw new StepError('input_too_large', `${spec.agent}: prompt over ${maxPrompt} bytes`);
         }
         if (halted()) throw new StepError('halted', 'codex: halted');
-        // The account's session cap is shared with missions (D-303): no free slot is the lane having no room now.
-        const slot = takeCodexSlot(account.account, max);
-        if (slot === null) throw new StepError('shed', `codex: account ${account.account} has no free session slot`);
         const dir = mkdtempSync(join(tmpdir(), 'sbrain-codex-step-'));
         try {
           const cwd = join(dir, 'cwd');
           mkdirSync(cwd);
           const driver = codexDriver({ kind: 'codex', account: account.account, home: account.home, codexBin: o.codexBin ?? 'codex',
-            model: target.model, effort: target.effort ?? 'medium', sandbox: 'read-only', mcp: false, slot, maxSessions: max,
+            model: target.model, effort: target.effort ?? 'medium', sandbox: 'read-only', mcp: false,
             ...(o.log ? { log: o.log } : {}), ...(o.onRateLimits ? { onRateLimits: o.onRateLimits } : {}),
             ...(o.onTurnUsage ? { onTurnUsage: o.onTurnUsage } : {}), ...(o.parentEnv ? { parentEnv: o.parentEnv } : {}),
             ...(o.timeouts ? { timeouts: o.timeouts } : {}) });
@@ -130,7 +121,6 @@ export function createCodexStepEngine(o: CodexStepOptions): StepEngine {
             session = await driver.open({ start: { kind: 'once' }, sessionToken: auth.sessionToken, mcpUrl: '', cwd, mode: 'quick',
               systemAppend: spec.system, outputSchema: schema });
           } catch (e) {
-            slot.release(); // a failed open closes its session, which releases the slot; a release is idempotent
             if (halted()) throw new StepError('killed', 'codex: the app-server ended under a halt');
             throw new StepError('engine', `codex: ${e instanceof Error ? e.message.slice(0, 300) : String(e)}`);
           }
@@ -142,7 +132,6 @@ export function createCodexStepEngine(o: CodexStepOptions): StepEngine {
           }
           return parseCodexTurn(r, target.model, halted());
         } finally {
-          slot.release();
           rmSync(dir, { recursive: true, force: true });
         }
       });

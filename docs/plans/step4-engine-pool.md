@@ -5,6 +5,12 @@
 > must typecheck and pass the whole suite on its own. Decisions taken while implementing get a `D-xx` row in
 > `DECISIONS.md` in the same commit, numbered sequentially from **D-285**.
 
+> **Superseded in part (D-316, 2026-12-07):** the reserves (L5: owner 0.95, event 0.95, mission 0.90,
+> `SBRAIN_PLAN_SHED`), "waiting beats paying" (L6, L7, L10: plans-only routes, the step engine without the Console
+> key), the API-lane dollar caps (L11: `lane_budgets`, `sbrain_spend_cap`), the per-account codex session cap (C9:
+> `SBRAIN_CODEX_MAX_SESSIONS`), the disabled codex step rungs (W3) and the proxy's endpoint allowlist are removed by
+> the owner's directive. A lane is now skipped only when its vendor refuses it; the text below is the original plan.
+
 **Done when** (ROADMAP row 4): the daily brief shows each lane's headroom; a mission falls over to Codex when Claude is
 at its reserve.
 

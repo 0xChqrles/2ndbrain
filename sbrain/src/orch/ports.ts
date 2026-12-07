@@ -286,10 +286,9 @@ export interface AgentRunInput {
   lane?: ClaudeLane;
   /**
    * A codex account to run the session on instead of Claude (a mission pinned to codex, D-305): the codex driver in
-   * that account's CODEX_HOME, at `model`. With it `lane` is unset. `slot`: one of the account's session slots taken at
-   * the pick (D-307), which the session opens on (harness/codex/driver.ts CodexSlot fits).
+   * that account's CODEX_HOME, at `model`. With it `lane` is unset.
    */
-  codex?: { account: string; slot?: CodexSlotHandle };
+  codex?: { account: string };
   /** The pick's model and effort (its ladder rung); absent: the engine's quick-mode default (route `lead`). */
   model?: { model: string; effort: Effort };
   /**
@@ -318,13 +317,6 @@ export type AgentRunEvent =
   | { kind: 'rerouted'; from: string; to: string; reason: string }
   | { kind: 'finished'; isError: boolean; status?: string }
   | { kind: 'usage'; usage: RunUsage };
-
-/** A codex session slot held for a run (harness/codex/driver.ts CodexSlot; D-307): counted against the account's cap. */
-export interface CodexSlotHandle {
-  readonly account: string;
-  readonly held: boolean;
-  release(): void;
-}
 
 /** Which driver ran a background session (harness/driver.ts DriverEngine): a mission's report says it (D-305). */
 export type AgentRunEngine = 'claude' | 'codex' | 'fixture';

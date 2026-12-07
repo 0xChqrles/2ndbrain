@@ -1,38 +1,35 @@
 // The engine pool's lane picker (ARCHITECTURE.md §12.2; ROADMAP §16 step 4, plan L4–L7, L10; D-291). Pure: no I/O, no
 // clock, the same answer for the same input whatever the order of the window rows. The callers (picker.ts, wired into
 // steps, owner turns, consults and the CLIs by D-293; missions by D-305) read `plan_windows`, the lane
-// configuration and the API spend, call `pickLane`, open the session on the lane it names (`sessions.lane`), or defer the job until `until`.
+// configuration, call `pickLane`, open the session on the lane it names (`sessions.lane`), or defer the job until `until`.
 //
 // Rules, per ladder step in order (the route's ladder from system/models.yaml; a step with `enabled: false` is skipped):
-//   claude-plans  among the configured plans (a, b) eligible for the priority, the plan in use: the one with the
-//                 highest utilization on its binding window, ties to config order (a, then b). Stateless: it switches
-//                 only when that plan reaches the reserve or resets (D-247 over §12.2's "soonest reset", plan L4).
+//   claude-plans  among the eligible configured plans (a, b), the plan in use: the one with the highest utilization on
+//                 its binding window, ties to config order (a, then b). Stateless: it switches only when Anthropic
+//                 refuses that plan or it resets (D-247 over §12.2's "soonest reset", plan L4; D-316: no reserve).
 //   codex         among the eligible accounts, the one whose weekly window resets soonest ("use it or lose it"). With
 //                 `codexFreshMs` (the picker and alert 3 pass CODEX_FRESH_MS) an account is eligible only when one of
 //                 its rows was observed within it: the poller reads every account every 5 min, so no fresh reading
 //                 means a lapsed sign-in, a broken home or a halt the poller sat out, never "unused" (D-306, D-307).
-//                 `codexBusy` accounts (at their per-process session cap, D-303) are passed over too. Either is
-//                 transient (a slot frees, the poller reads again within minutes): with `codexRetryMs` (the picker
-//                 passes CODEX_RETRY_MS) the queue time is capped at now + it, never a plan's reset days away (D-307).
-//   claude-api,   eligible while under the owner's `lane_budgets` caps (prices.ts).
-//   gemini-api
+//                 A stale account is transient (the poller reads again within minutes): with `codexRetryMs` (the
+//                 picker passes CODEX_RETRY_MS) the queue time is capped at now + it, never a plan's reset days away
+//                 (D-307). No per-account session cap (D-316).
+//   claude-api,   always eligible when configured: no dollar cap of sbrain's (D-316); the vendor's own billing limits
+//   gemini-api    are the only stop.
 // Eligible (plans and codex): every live window that limits the step's model has an `allowed` / `allowed_warning`
-// status (or none) and a utilization below the priority's limit: owner 0.95, event 0.95 (D-207, the proxy's own hard
-// stop), mission 0.90 capped at the event limit (pre-flight, plan L5: a long mission does not start at 94% and get shed
-// mid-run). A plan never observed is eligible at utilization 0 (our code never probes a plan, D-101); a codex account
-// too, unless `codexFreshMs` is given (above). A window whose `resets_at` has passed has reset and is ignored.
-// When no step has an eligible lane: queue until the earliest moment a blocked lane reopens (each blocked lane reopens
-// when all its blocking windows have reset), capped at now + `codexRetryMs` when a codex account was passed over as
-// busy or stale (D-307); null when nothing says when (plan L10: waiting beats paying).
+// status (or none). There is no reserve below the vendor's limit (D-316): utilization only orders the plans. A plan
+// never observed is eligible at utilization 0 (our code never probes a plan, D-101); a codex account too, unless
+// `codexFreshMs` is given (above). A window whose `resets_at` has passed has reset and is ignored.
+// When no step has an eligible lane (every one refused by its vendor, or not configured): queue until the earliest
+// moment a blocked lane reopens (each blocked lane reopens when all its blocking windows have reset), capped at now +
+// `codexRetryMs` when a codex account was passed over as stale (D-307); null when nothing says when.
 // A Claude plan (an OAuth subscription token) is only ever picked for the `claude` harness (D-243).
 
 import { CLAUDE_PLAN_LANES, type ClaudeLane, type Lane } from '../core/lanes.js';
 import type { Effort, LadderStep, LaneRef, ModelRef, Thinking } from '../runner/models.js';
-import { resolveLaneBudgets, spendCapReason, type ApiLane, type LaneBudgets, type LaneSpend } from './prices.js';
-import { DEFAULT_SHED, windowApplies, type ShedPolicy } from './usage.js';
+import type { ApiLane } from './prices.js';
+import { windowApplies } from './usage.js';
 
-/** Who the work is for: the owner's own turn, event-driven system work, or a mission's pre-flight pick. */
-export type PickPriority = 'owner' | 'event' | 'mission';
 /** What runs the step: the unmodified claude binary, a codex app-server, or the proxy's Gemini route. */
 export type Harness = 'claude' | 'codex' | 'gemini';
 
@@ -55,9 +52,8 @@ export interface PoolWindow {
 export const CODEX_FRESH_MS = 15 * 60_000;
 
 /**
- * The longest a pick waits when a codex account was passed over as busy or stale (D-307): the poller's interval
- * (CODEX_POLL_MS), so the next pick sees its next reading, or a slot freed meanwhile, instead of waiting for a plan's
- * reset.
+ * The longest a pick waits when a codex account was passed over as stale (D-307): the poller's interval
+ * (CODEX_POLL_MS), so the next pick sees its next reading instead of waiting for a plan's reset.
  */
 export const CODEX_RETRY_MS = 5 * 60_000;
 
@@ -78,27 +74,18 @@ export interface PoolLanes {
 export interface PickInput {
   /** The route's ladder, in order (runner/models.ts). */
   ladder: readonly LadderStep[];
-  priority: PickPriority;
   windows: readonly PoolWindow[];
   lanes: PoolLanes;
   now: Date;
-  /** Default `DEFAULT_SHED` (owner 0.95, event 0.95, mission 0.90); `SBRAIN_PLAN_SHED` overrides it. */
-  policy?: ShedPolicy;
   /** Only steps this harness runs (e.g. a codex-only caller); default any. */
   harness?: Harness;
-  /** The API lanes' spend this UTC day and month (absent: nothing spent). */
-  spend?: Partial<Record<ApiLane, LaneSpend>>;
-  /** The owner's caps (absent: the defaults, prices.ts). */
-  budgets?: LaneBudgets;
   /**
    * A codex account is eligible only with a row observed within this many ms (D-306; the picker and alert 3 pass
    * CODEX_FRESH_MS). Absent: judged by its windows alone, a never-observed account at utilization 0 (D-291).
    */
   codexFreshMs?: number;
-  /** Codex accounts at their session cap in this process (D-303, D-306): passed over, with no reopening time of their own. */
-  codexBusy?: readonly string[];
   /**
-   * With a codex account passed over as busy or stale, the queue time is at most `now` + this (D-307; the picker passes
+   * With a codex account passed over as stale, the queue time is at most `now` + this (D-307; the picker passes
    * CODEX_RETRY_MS). Absent (alert 3, the pure tests): the blocked lanes' first reopening alone.
    */
   codexRetryMs?: number;
@@ -117,17 +104,7 @@ const OK_STATUS = new Set(['allowed', 'allowed_warning']);
 /** A window whose status refuses calls (`rejected`, or anything but `allowed` / `allowed_warning`). */
 export const refuses = (w: { status: string | null }): boolean => w.status !== null && !OK_STATUS.has(w.status);
 
-/**
- * The utilization at which a priority stops on a plan or codex account. A mission's pre-flight limit never exceeds the
- * event limit: a running mission is `event` work at the proxy, so a lower `SBRAIN_PLAN_SHED` event value would shed it
- * at once on a plan the pick let it start on (D-292).
- */
-export function priorityLimit(priority: PickPriority, policy: ShedPolicy = DEFAULT_SHED): number {
-  if (priority === 'mission') return Math.min(policy.mission ?? DEFAULT_SHED.mission ?? 0.9, policy.event);
-  return priority === 'owner' ? policy.owner : policy.event;
-}
-
-/** A plan's or codex account's state for one model and one priority limit (the picker's; headroom.ts reads it too). */
+/** A plan's or codex account's state for one model (the picker's; headroom.ts reads it too). */
 export interface Metered {
   lane: Lane;
   account: string;
@@ -136,7 +113,7 @@ export interface Metered {
   binding: number;
   /** The live window that sets `binding` (ties to the window name), null when it has no live window. */
   bindingWindow: PoolWindow | null;
-  /** Its live windows at or above the limit or with a refusing status, by window name. */
+  /** Its live windows with a refusing status, by window name. */
   blocking: readonly PoolWindow[];
   /** How many of its rows are live (their reset not passed). */
   live: number;
@@ -148,13 +125,13 @@ export interface Metered {
 }
 
 /**
- * A plan's or codex account's state for a model and a priority limit, from its own rows only. `model` null: every
+ * A plan's or codex account's state for a model, from its own rows only. `model` null: every
  * window applies (headroom.ts, for a lane no route runs a model on).
  */
-export function metered(lane: Lane, account: string, windows: readonly PoolWindow[], model: string | null, now: Date, limit: number): Metered {
+export function metered(lane: Lane, account: string, windows: readonly PoolWindow[], model: string | null, now: Date): Metered {
   const live = windows.filter((w) => w.lane === lane && w.account === account && (w.resetsAt === null || w.resetsAt.getTime() > now.getTime())
     && windowApplies(w.window, model));
-  const blocking = live.filter((w) => refuses(w) || (w.utilization !== null && w.utilization >= limit));
+  const blocking = live.filter(refuses);
   const binding = live.reduce((m, w) => Math.max(m, w.utilization ?? 0), 0);
   const byName = (x: PoolWindow, y: PoolWindow): number => (x.window < y.window ? -1 : x.window > y.window ? 1 : 0);
   const bindingWindow = [...live].sort(byName).find((w) => (w.utilization ?? 0) === binding) ?? null;
@@ -166,20 +143,16 @@ export function metered(lane: Lane, account: string, windows: readonly PoolWindo
   const resetKey = weekly ? weekly.getTime() : soonest;
   // the reason names the windows in a fixed order, so the answer does not depend on the order of the rows
   const sortedBlocking = [...blocking].sort(byName);
-  const reason = sortedBlocking
-    .map((w) => (refuses(w) ? `${w.window}_${w.status}` : `${w.window}_${Math.round((w.utilization ?? 0) * 100)}pct`))
-    .join(',');
+  const reason = sortedBlocking.map((w) => `${w.window}_${w.status ?? ''}`).join(',');
   return { lane, account, ok: blocking.length === 0, binding, bindingWindow, blocking: sortedBlocking, live: live.length, reopensAt, resetKey,
     reason };
 }
 
 /** Picks the lane for one piece of work, or says until when to queue it. */
 export function pickLane(input: PickInput): Pick {
-  const limit = priorityLimit(input.priority, input.policy);
-  const budgets = input.budgets ?? resolveLaneBudgets(null);
   const reasons: string[] = [];
   const q: { until: number | null } = { until: null };
-  let passedOver = false; // a codex account skipped as busy or stale: transient, so the queue time is capped (D-307)
+  let passedOver = false; // a codex account skipped as stale: transient, so the queue time is capped (D-307)
   const blocked = (m: Metered): void => {
     reasons.push(`${m.lane}/${m.account}: ${m.reason}`);
     if (m.reopensAt !== null) q.until = q.until === null ? m.reopensAt.getTime() : Math.min(q.until, m.reopensAt.getTime());
@@ -208,7 +181,7 @@ export function pickLane(input: PickInput): Pick {
       }
       const plans = input.lanes.claude.filter((c) => CLAUDE_PLAN_LANES.includes(c.lane));
       if (plans.length === 0) reasons.push(`${where}: no plan configured`);
-      const states = plans.map((c) => metered(c.lane, c.account, input.windows, step.model, input.now, limit));
+      const states = plans.map((c) => metered(c.lane, c.account, input.windows, step.model, input.now));
       let best: Metered | null = null;
       for (const s of states) {
         if (!s.ok) blocked(s);
@@ -220,13 +193,10 @@ export function pickLane(input: PickInput): Pick {
       const states: Metered[] = [];
       for (const c of input.lanes.codex) {
         // passed over with no reopening time of its own: the queue time is capped at codexRetryMs (D-307)
-        if (input.codexBusy?.includes(c.account)) {
-          reasons.push(`codex/${c.account}: sessions_full`);
-          passedOver = true;
-        } else if (input.codexFreshMs !== undefined && freshness('codex', c.account, input.windows, input.now, input.codexFreshMs) !== 'fresh') {
+        if (input.codexFreshMs !== undefined && freshness('codex', c.account, input.windows, input.now, input.codexFreshMs) !== 'fresh') {
           reasons.push(`codex/${c.account}: no_fresh_observation`);
           passedOver = true;
-        } else states.push(metered('codex', c.account, input.windows, step.model, input.now, limit));
+        } else states.push(metered('codex', c.account, input.windows, step.model, input.now));
       }
       let best: Metered | null = null;
       for (const s of states) {
@@ -241,11 +211,6 @@ export function pickLane(input: PickInput): Pick {
         : input.lanes.gemini?.account;
       if (configured === undefined) {
         reasons.push(`${where}: not configured`);
-        continue;
-      }
-      const capped = spendCapReason(budgets[lane], input.spend?.[lane] ?? { dayMicros: 0, monthMicros: 0 });
-      if (capped !== null) {
-        reasons.push(`${lane}/${configured}: ${capped}`);
         continue;
       }
       return chosen(lane, configured, null);

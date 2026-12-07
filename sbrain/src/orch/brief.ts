@@ -14,8 +14,8 @@
 //
 // What it covers: everything not listed by an earlier brief (claims, asks), the open commitments due within a week
 // or overdue (both sides), the pending decisions, and counts since the previous brief. Then the `Lanes:` line (step 4,
-// plan B1, D-295): each Claude plan and codex account (binding window, utilization, reset or reserve) and the API lanes'
-// spend this month against the cap (llmproxy/headroom.ts, the picker's own inputs and thresholds); omitted when nothing
+// plan B1, D-295): each Claude plan and codex account (binding window, utilization, reset or refusal) and the API lanes'
+// spend this month, information only (llmproxy/headroom.ts, the picker's own inputs); omitted when nothing
 // was observed, so replay and selftest output stay byte-stable. It replaces the health line's `plan <window> <n>%`.
 
 import { createHash } from 'node:crypto';
@@ -53,7 +53,7 @@ export interface BriefDeps {
   now: Now;
   notifier: Notifier;
   log?: Logger;
-  /** The configured lanes and shed policy for the Lanes line (serve: the lane picker's); absent: the observed lanes. */
+  /** The configured lanes for the Lanes line (serve: the lane picker's); absent: the observed lanes. */
   lanes?: HeadroomConfig | null;
 }
 

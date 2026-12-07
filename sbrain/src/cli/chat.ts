@@ -152,7 +152,7 @@ export async function runChatLoop(o: ChatOptions): Promise<ChatResult> {
 export function chatActivation(deps: StepDeps, o: { agentId: string; domain: string;
   /** The turn's session route by its mode card (lead, or lead_thorough for design conversations); default lead. */
   route?: (mode: string) => string;
-  /** The plan the conversation's engine session lives on (kept while it has room, plan L9). */
+  /** The lane the conversation's engine session lives on (kept while it is eligible, plan L9). */
   prefer?: () => Lane | null;
   timeZone?: string }): ChatActivate {
   return async (t, answer) => {
@@ -161,8 +161,9 @@ export function chatActivation(deps: StepDeps, o: { agentId: string; domain: str
       out = await runStep(deps, { agent: o.agentId, runtime: 'agent', triggerKind: 'message', triggerRef: t.messageId,
         treeId: t.messageId, caseId: null, domain: o.domain, originChannel: 'cli', priority: 'owner',
         ttlSeconds: TURN_TTL_SECONDS, crashAt: null, manifest: { thread: t.threadId, message: t.messageId, mode: t.mode },
-        // The owner's terminal sessions run on the plans only (plan L7): with no room the turn says so, nothing runs.
-        pick: { route: o.route?.(t.mode) ?? 'lead', only: ['claude-plans'], harness: 'claude', prefer: o.prefer?.() ?? null,
+        // The owner's terminal sessions run on Claude (the plans, then the Console key; D-316): with every lane refused
+        // by Anthropic the turn says so.
+        pick: { route: o.route?.(t.mode) ?? 'lead', harness: 'claude', prefer: o.prefer?.() ?? null,
           onExhausted: 'throw' } },
       async (auth) => ({ text: (await answer({ sessionId: auth.sessionId, sessionToken: auth.sessionToken,
         ...(isClaudeLane(auth.lane) ? { lane: auth.lane } : {}), ...(auth.onUsage ? { onUsage: auth.onUsage } : {}) })).text }),
@@ -173,7 +174,7 @@ export function chatActivation(deps: StepDeps, o: { agentId: string; domain: str
       });
     } catch (err) {
       if (err instanceof StepError && err.code === 'exhausted') {
-        throw new Error(`both Claude plans are at their reserve (${exhaustedText(err.until, o.timeZone)}); nothing ran`);
+        throw new Error(`every Claude lane is refused by Anthropic (${exhaustedText(err.until, o.timeZone)}); nothing ran`);
       }
       throw err;
     }
@@ -245,22 +246,17 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
     process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
     return 78;
   }
-  // The owner's sessions run on the plans only (plan L7), on the plan the picker names turn by turn (D-293).
-  const { claudeCredentials, loadLanes, NO_CLAUDE_PLAN, poolLanes, CLAUDE_PLAN_LANES } = await import('../core/lanes.js');
+  // The owner's sessions run on Claude (the plans, then the Console key; D-316), on the lane the picker names turn by
+  // turn (D-293).
+  const { claudeCredentials, loadLanes, NO_CLAUDE_LANE, poolLanes } = await import('../core/lanes.js');
   const lanes = await loadLanes(cfg, env);
-  const credentials = claudeCredentials(lanes, { plansOnly: true });
+  const credentials = claudeCredentials(lanes);
   if (Object.keys(credentials).length === 0) {
-    process.stderr.write(`${NO_CLAUDE_PLAN}\n`);
-    return 78;
-  }
-  const { parseShedPolicy } = await import('../llmproxy/usage.js');
-  const shed = parseShedPolicy(env['SBRAIN_PLAN_SHED']);
-  if (shed === null) {
-    process.stderr.write('SBRAIN_PLAN_SHED must look like event=0.95,owner=0.95,mission=0.90\n');
+    process.stderr.write(`${NO_CLAUDE_LANE}\n`);
     return 78;
   }
   const pool = poolLanes(lanes);
-  const planLanes = { ...pool, claude: pool.claude.filter((c) => CLAUDE_PLAN_LANES.includes(c.lane)), codex: [], gemini: null };
+  const claudeLanes = { ...pool, codex: [], gemini: null };
   const addr = serviceAddresses(env);
   for (const url of [addr.proxyUrl, addr.mcpUrl]) {
     const up = await fetch(url, { method: 'POST', signal: AbortSignal.timeout(3_000) }).then(() => true, () => false);
@@ -305,13 +301,13 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
     let engineSessionId: string | null = null;
     let engineLane: ClaudeLane | null = null;
     const { createLanePicker } = await import('../llmproxy/picker.js');
-    const picker = createLanePicker({ sql, lanes: planLanes, models, policy: shed });
+    const picker = createLanePicker({ sql, lanes: claudeLanes, models });
     const thorough = (modeId: string): boolean => argv.includes('--thorough') || modeId === 'plan' || modeId === 'decide';
     const route = (modeId: string): string => (thorough(modeId) ? 'lead_thorough' : 'lead');
     const activate = chatActivation({ sql, gate, picker, log }, { agentId, domain, route, prefer: () => engineLane, timeZone: gate.timeZone });
     {
-      const now = await picker.pick({ route: route(mode ?? DEFAULT_MODE), priority: 'owner', only: ['claude-plans'], harness: 'claude' });
-      if (now.kind === 'queue') process.stderr.write(`note: both Claude plans are at their reserve (${exhaustedText(now.until, gate.timeZone)}); turns are refused until then\n`);
+      const now = await picker.pick({ route: route(mode ?? DEFAULT_MODE), harness: 'claude' });
+      if (now.kind === 'queue') process.stderr.write(`note: every Claude lane is refused by Anthropic (${exhaustedText(now.until, gate.timeZone)})\n`);
     }
     const engine = { kind: 'claude-cli' as const, proxyUrl: addr.proxyUrl, credentials, claudeBin: env['SBRAIN_CLAUDE_BIN'] ?? 'claude', models };
     // A halt kills the running turn's whole process tree within the watcher's poll, and any turn started while halted.

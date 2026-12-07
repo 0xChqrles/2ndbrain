@@ -3,7 +3,8 @@
 // queues `mission.xreview` (not `mission.report`) in its finish's transaction; the other vendor reviews it (a Claude
 // mission: Codex's `review/start` against the mission's base on the fake app-server; a Codex mission: a Claude session
 // with the answer schema on a plan) and the review goes into missions.review, the topic and the owner's report prompt,
-// with the report queued in the same transaction; no headroom (or no picker) skips it with the reason; an attempted
+// with the report queued in the same transaction; with every lane of the other vendor refused it waits (the job is
+// deferred, D-316), with no picker it is skipped with the reason; an attempted
 // review is recorded failed and never run again; a failed session is a failed review; a mission with no commit, or one
 // the halt stopped, is reported directly (one that failed otherwise is reviewed); the sweep records a review whose job
 // ended and queues the report; a long schema answer is parsed whole; a halt mid-review and a crash after the review's
@@ -20,7 +21,6 @@ import type { Lane } from '../src/core/lanes.js';
 import { MissionReview } from '../src/core/protocol.js';
 import { m0Registry } from '../src/gate/actions.js';
 import { openSession, type GateDeps } from '../src/gate/gateway.js';
-import { codexSessionsOpen, takeCodexSlot } from '../src/harness/codex/driver.js';
 import { createLanePicker } from '../src/llmproxy/picker.js';
 import type { PoolLanes } from '../src/llmproxy/pool.js';
 import { agentTools, missionStart } from '../src/orch/agenttools.js';
@@ -71,11 +71,17 @@ describe.skipIf(!TEST_DB_URL)('cross-vendor review (live database)', () => {
   let deps: OrchDeps;
   let noPicker: OrchDeps;
 
-  const planAt = async (lane: Lane, account: string, utilization: number): Promise<void> => {
+  const planAt = async (lane: Lane, account: string, utilization: number, status = 'allowed'): Promise<void> => {
     await db.sql`
       INSERT INTO plan_windows (lane, account, provider, window_name, status, utilization, resets_at)
-      VALUES (${lane}, ${account}, 'anthropic', '5h', 'allowed', ${utilization}, ${new Date(Date.now() + 2 * H)})
-      ON CONFLICT (lane, account, window_name) DO UPDATE SET utilization = EXCLUDED.utilization, resets_at = EXCLUDED.resets_at`;
+      VALUES (${lane}, ${account}, 'anthropic', '5h', ${status}, ${utilization}, ${new Date(Date.now() + 2 * H)})
+      ON CONFLICT (lane, account, window_name) DO UPDATE SET utilization = EXCLUDED.utilization, resets_at = EXCLUDED.resets_at,
+        status = EXCLUDED.status`;
+  };
+  /** Both Claude plans refused by Anthropic: a mission runs on codex. */
+  const plansRefused = async (): Promise<void> => {
+    await planAt('claude-a', 'a', 1, 'rejected');
+    await planAt('claude-b', 'b', 1, 'rejected');
   };
   const codexAt = async (utilization: number, agoMs = 60_000): Promise<void> => {
     await db.sql`
@@ -97,7 +103,7 @@ describe.skipIf(!TEST_DB_URL)('cross-vendor review (live database)', () => {
     const real = createAgentRunPort({ sql: db.sql, engine: { kind: 'fixture', reply: {}, agentRunReply: (c) => claudeReply(c.purpose) },
       mcpUrl: 'http://127.0.0.1:1/mcp', mirrorsDir: join(scratch, 'mirrors'), worktreesDir: join(scratch, 'worktrees'),
       knowledgeDir: join(scratch, 'knowledge'), dataDir: scratch, systemDir: SYSTEM_DIR,
-      codex: { accounts: [{ lane: 'codex', account: 'main', home }], bin: fake.bin, maxSessions: 2 } });
+      codex: { accounts: [{ lane: 'codex', account: 'main', home }], bin: fake.bin } });
     const port: AgentRunPort = {
       run: async (i) => { runs.push(i); return real.run(i); },
       missionWorkspace: async (id) => {
@@ -108,8 +114,7 @@ describe.skipIf(!TEST_DB_URL)('cross-vendor review (live database)', () => {
       head: async () => (committed ? HEAD : BASE),
     };
     const steps = { notifier: { deliver: async () => ({ status: 'sent' as const }) }, agentRun: port } as never;
-    deps = { sql: db.sql, gate, now: () => new Date(), picker: createLanePicker({ sql: db.sql, lanes: POOL, models: defaultModels() }),
-      codexSlot: (account) => takeCodexSlot(account, 2), steps };
+    deps = { sql: db.sql, gate, now: () => new Date(), picker: createLanePicker({ sql: db.sql, lanes: POOL, models: defaultModels() }), steps };
     noPicker = { sql: db.sql, gate, now: () => new Date(), steps };
   });
   afterAll(async () => {
@@ -168,8 +173,6 @@ describe.skipIf(!TEST_DB_URL)('cross-vendor review (live database)', () => {
     expect(x).toMatchObject({ cwd: join(scratch, 'worktrees', 'mission', id), codex: { account: 'main' }, review: { baseBranch: BASE },
       model: { model: 'gpt-6.2-sol', effort: 'high' }, timeoutMs: 20 * 60_000 });
     expect(x?.outputSchema).toBeUndefined(); // Codex's review is its own format
-    expect(x?.codex?.slot).toMatchObject({ held: false });
-    expect(codexSessionsOpen('main')).toBe(0);
     const frames = readFileSync(fake.frames, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { method?: string; params?: Record<string, unknown> });
     expect(frames.filter((f) => f.method === 'review/start').map((f) => f.params)).toEqual([
       { threadId: expect.any(String), target: { type: 'baseBranch', branch: BASE }, delivery: 'inline' }]);
@@ -194,11 +197,10 @@ describe.skipIf(!TEST_DB_URL)('cross-vendor review (live database)', () => {
   }, 60_000);
 
   it('a Codex mission: a Claude plan reviews it with the answer schema; verdict and findings are stored', async () => {
-    await planAt('claude-a', 'a', 0.95);
-    await planAt('claude-b', 'b', 0.97);
+    await plansRefused();
     await codexAt(0.3);
     const id = await start();
-    await missionRunStage(deps, id); // both plans at the reserve: the mission runs on codex
+    await missionRunStage(deps, id); // both plans refused: the mission runs on codex
     expect(runs[0]).toMatchObject({ codex: { account: 'main' } });
     await planAt('claude-b', 'b', 0.4); // plan B reset meanwhile
     claudeReply = (purpose) => (purpose === 'xreview' ? `My review:\n${JSON.stringify(ANSWER)}` : `${purpose} done on claude`);
@@ -219,8 +221,7 @@ describe.skipIf(!TEST_DB_URL)('cross-vendor review (live database)', () => {
   }, 60_000);
 
   it('an answer outside the schema keeps its text as the notes, with the reason', async () => {
-    await planAt('claude-a', 'a', 0.95);
-    await planAt('claude-b', 'b', 0.97);
+    await plansRefused();
     await codexAt(0.3);
     const id = await start();
     await missionRunStage(deps, id);
@@ -231,27 +232,27 @@ describe.skipIf(!TEST_DB_URL)('cross-vendor review (live database)', () => {
       summary: 'Looks right; one nit in the README.', reason: 'the answer did not follow the schema: its text is kept' });
   }, 60_000);
 
-  it('no headroom on the other vendor skips the review with the reason; the report still goes out, saying so', async () => {
+  it('every lane of the other vendor refused or stale defers the review (it waits, never skipped, D-316); it runs once one serves', async () => {
     await codexAt(0.3, 20 * 60_000); // codex's last reading is 20 min old: not fresh (D-306)
     const id = await start();
     await missionRunStage(deps, id);
-    await drain();
-    const review = MissionReview.parse((await mission(id))?.review);
-    expect(review).toMatchObject({ status: 'skipped', author: 'claude', reviewer: 'codex', engine: null, summary: '' });
-    expect(review.reason).toMatch(/^no headroom: reviewer: no lane has room on route review \(.*codex\/main: no_fresh_observation/);
-    expect(runs.map((r) => r.purpose)).toEqual(['mission', 'mission_report']); // no review session, nothing waited
+    const err = await missionXreviewStage(deps, id).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(DeferJobError);
+    expect((err as Error).message).toMatch(/codex\/main: no_fresh_observation/);
+    expect((await mission(id))?.review).toBeNull();
     expect(await reviewRuns(id)).toEqual([]);
-    expect(runs[1]?.prompt).toContain('Its commits (aaaaaaaaaaaa..bbbbbbbbbbbb) were not reviewed by the other vendor (codex): no headroom:');
-    expect((await line(id))[0]?.what).toBe('Cross-vendor review skipped: Add the empty-list fallback');
-    // the Claude reviewer of a Codex mission waits for no plan: both at the mission limit, skipped
-    await planAt('claude-a', 'a', 0.95);
-    await planAt('claude-b', 'b', 0.97);
-    await codexAt(0.3);
+    expect(runs.map((r) => r.purpose)).toEqual(['mission']); // no review session, no report yet
+    await codexAt(0.3); // a fresh reading: the review runs
+    await missionXreviewStage(deps, id);
+    expect(MissionReview.parse((await mission(id))?.review)).toMatchObject({ status: 'reviewed', reviewer: 'codex' });
+    // the Claude reviewer of a Codex mission waits the same way while Anthropic refuses both plans
+    await plansRefused();
     const cx = await start();
     await missionRunStage(deps, cx);
-    await missionXreviewStage(deps, cx);
-    expect(MissionReview.parse((await mission(cx))?.review)).toMatchObject({ status: 'skipped', reviewer: 'claude',
-      reason: expect.stringMatching(/claude-a\/a: 5h_95pct.*claude-b\/b: 5h_97pct/) });
+    const wait = await missionXreviewStage(deps, cx).catch((e: unknown) => e);
+    expect(wait).toBeInstanceOf(DeferJobError);
+    expect((wait as Error).message).toMatch(/claude-a\/a: 5h_rejected.*claude-b\/b: 5h_rejected/);
+    expect((await mission(cx))?.review).toBeNull();
   }, 60_000);
 
   it('without a picker (tests, replay, the crash harness) the review is skipped with the reason', async () => {
@@ -300,7 +301,6 @@ describe.skipIf(!TEST_DB_URL)('cross-vendor review (live database)', () => {
     expect(MissionReview.parse((await mission(other))?.review)).toMatchObject({ status: 'failed',
       reason: 'the review session failed (codex app-server (main): turn failed: usage limit reached)' });
     expect(await reviewRuns(other)).toEqual([{ status: 'failed', engine: 'codex', model: 'gpt-6.2-sol', trigger_kind: 'mission' }]);
-    expect(codexSessionsOpen('main')).toBe(0); // the slot taken at the pick is given back
     expect((await line(other))[0]?.what).toBe('Cross-vendor review failed: Add the empty-list fallback');
   }, 60_000);
 
@@ -320,8 +320,7 @@ describe.skipIf(!TEST_DB_URL)('cross-vendor review (live database)', () => {
   });
 
   it('a schema answer longer than the stored text is parsed whole: verdict and every finding kept (D-310 (1))', async () => {
-    await planAt('claude-a', 'a', 0.95);
-    await planAt('claude-b', 'b', 0.97);
+    await plansRefused();
     await codexAt(0.3);
     const id = await start();
     await missionRunStage(deps, id);
@@ -357,7 +356,6 @@ describe.skipIf(!TEST_DB_URL)('cross-vendor review (live database)', () => {
     expect(calls).toBe(1);
     expect((await mission(id))?.review).toBeNull();
     expect((await jobs(id)).map((j) => j.task)).toEqual(['mission.run', 'mission.xreview']); // no report queued during the halt
-    expect(codexSessionsOpen('main')).toBe(0);
     await db.sql`UPDATE system_flags SET value = '{"level": "none"}' WHERE key = 'halt'`;
     await missionXreviewStage(halting, id);
     expect(calls).toBe(1);
@@ -374,23 +372,17 @@ describe.skipIf(!TEST_DB_URL)('cross-vendor review (live database)', () => {
     const output = { text: '[P1] src/strategy.ts: off by one.', engine_session_id: null, engine: 'codex', lane: 'codex', account: 'main' };
     await db.sql`INSERT INTO runs (agent_id, runtime, trigger_kind, trigger_ref, tree_id, prompt_bundle_sha, context_manifest, status, output)
                  VALUES ('reviewer', 'agent', 'mission', ${id}, ${id}, 'x', '{}', 'ok', ${db.sql.json(output)})`;
-    // every codex slot taken: a pick would skip it, so a review recorded proves none was made
-    const noSlot: OrchDeps = { ...deps, codexSlot: () => null };
-    await missionXreviewStage(noSlot, id);
+    // a picker that throws: a review recorded proves no pick was made
+    const noPick: OrchDeps = { ...deps, picker: { pool: deps.picker!.pool, pick: async () => { throw new Error('no pick expected'); } } };
+    await missionXreviewStage(noPick, id);
     expect(runs).toHaveLength(before);
     expect(MissionReview.parse((await mission(id))?.review)).toMatchObject({ status: 'reviewed', reason: null,
       engine: { kind: 'codex', lane: 'codex', account: 'main', model: null }, summary: output.text });
     expect(await db.sql`SELECT status FROM jobs WHERE job_key = ${`mission:${id}:report`}`).toEqual([{ status: 'queued' }]);
   }, 60_000);
 
-  it('the pick\'s other skips: the codex account\'s last slot taken, a lane of the wrong harness', async () => {
+  it('the pick\'s other skip: a lane of the wrong harness (no session cap, D-316)', async () => {
     await codexAt(0.3);
-    const full = await start();
-    await missionRunStage(deps, full);
-    await missionXreviewStage({ ...deps, codexSlot: () => null }, full);
-    expect(MissionReview.parse((await mission(full))?.review)).toMatchObject({ status: 'skipped', reviewer: 'codex',
-      reason: 'no headroom: codex/main: sessions_full' });
-    expect(await reviewRuns(full)).toEqual([]);
     const wrong = await start();
     await missionRunStage(deps, wrong);
     const claudePick: OrchDeps = { ...deps, picker: { pool: deps.picker!.pool, pick: async () => ({ kind: 'lane', lane: 'claude-a', account: 'a',
@@ -399,7 +391,7 @@ describe.skipIf(!TEST_DB_URL)('cross-vendor review (live database)', () => {
     expect(MissionReview.parse((await mission(wrong))?.review)).toMatchObject({ status: 'skipped', reviewer: 'codex',
       reason: 'route review picked claude-a, not a codex lane' });
     expect(await reviewRuns(wrong)).toEqual([]);
-    expect(runs.map((r) => r.purpose)).toEqual(['mission', 'mission']);
+    expect(runs.map((r) => r.purpose)).toEqual(['mission']);
   }, 60_000);
 
   it('a mission that failed (not halted) after committing is reviewed; the sweep takes a failed one whose review job ended', async () => {

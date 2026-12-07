@@ -5,13 +5,13 @@ import { createServer, request, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { validSetting } from '../src/cli/settings.js';
+import { OWNER_SETTING_KEYS } from '../src/gate/settings.js';
 import { credentialFingerprint } from '../src/core/lanes.js';
 import type { Logger } from '../src/core/log.js';
 import { anthropicUpstream, createMeteringProxy, type LaneAccount, type MeterStore, type Scope, type Settlement } from '../src/llmproxy/proxy.js';
-import { claudeUsdMicros, geminiUsdMicros, laneBudgetsProblem, resolveLaneBudgets, spendCapReason, type ApiLane, type LaneSpend } from '../src/llmproxy/prices.js';
+import { claudeUsdMicros, geminiUsdMicros, type ApiLane, type LaneSpend } from '../src/llmproxy/prices.js';
 import { pgMeterStore } from '../src/llmproxy/store.js';
-import { googleWeightedTokens, mergeUsage, parsePlanHeaders, readGoogleUsage, readUsage, parseShedPolicy, shedReason, SseUsageParser, weightedTokens, windowApplies, type PlanWindow } from '../src/llmproxy/usage.js';
+import { googleWeightedTokens, mergeUsage, parsePlanHeaders, readGoogleUsage, readUsage, shedReason, SseUsageParser, weightedTokens, windowApplies, type PlanWindow } from '../src/llmproxy/usage.js';
 import { m0Registry } from '../src/gate/actions.js';
 import { openSession } from '../src/gate/gateway.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
@@ -57,25 +57,16 @@ describe('usage helpers', () => {
       cache_creation: { ephemeral_1h_input_tokens: 100 } }))).toBe(2 + 10 + 100 + 200);
   });
 
-  it('reads the unified plan headers and sheds by priority', () => {
+  it('reads the unified plan headers and sheds only on a status Anthropic refuses (no reserve, D-316)', () => {
     const w = parsePlanHeaders(PLAN_HEADERS);
     expect(w).toEqual([
       { window: '7d', status: 'allowed', utilization: 0.14, resetsAt: new Date(4102444800_000), representative: true },
       { window: 'overall', status: 'allowed', utilization: null, resetsAt: new Date(4102444800_000), representative: false },
     ]);
     const at = (u: number): PlanWindow[] => [{ window: '5h', status: 'allowed', utilization: u, resetsAt: null, representative: true }];
-    expect(shedReason('event', at(0.94))).toBeNull(); // D-207: no separate 80% limit for event-driven work
-    expect(shedReason('event', at(0.95))).toBe('plan_5h_95pct');
-    expect(shedReason('event', at(0.79), { event: 0.8, owner: 0.95 })).toBeNull();
-    expect(shedReason('event', at(0.8), { event: 0.8, owner: 0.95 })).toBe('plan_5h_80pct');
-    expect(shedReason('owner', at(0.9))).toBeNull();
-    expect(parseShedPolicy('event=0.8')).toEqual({ event: 0.8, owner: 0.95, mission: 0.9 });
-    expect(parseShedPolicy('owner=1,event=0.5')).toEqual({ event: 0.5, owner: 1, mission: 0.9 });
-    expect(parseShedPolicy('mission=0.85')).toEqual({ event: 0.95, owner: 0.95, mission: 0.85 });
-    expect(parseShedPolicy('event=80%')).toBeNull();
-    expect(parseShedPolicy('missions=0.8')).toBeNull();
-    expect(parseShedPolicy(undefined)).toEqual({ event: 0.95, owner: 0.95, mission: 0.9 });
-    expect(shedReason('owner', [{ window: 'overall', status: 'rejected', utilization: null, resetsAt: null, representative: false }])).toBe('plan_overall_rejected');
+    for (const u of [0.5, 0.95, 0.99, 1]) expect(shedReason(at(u))).toBeNull();
+    expect(shedReason([{ window: '5h', status: 'allowed_warning', utilization: 0.99, resetsAt: null, representative: true }])).toBeNull();
+    expect(shedReason([{ window: 'overall', status: 'rejected', utilization: null, resetsAt: null, representative: false }])).toBe('plan_overall_rejected');
   });
 
   it('reads model-scoped windows (widened names), skips the overage keys, and sheds a model only on its own window', () => {
@@ -90,12 +81,12 @@ describe('usage helpers', () => {
     expect(windowApplies('7d_fable', 'claude-fable-5-2')).toBe(true);
     expect(windowApplies('7d_fable', null)).toBe(true); // model unknown: every window applies
     expect(windowApplies('7d', 'claude-opus-5-5')).toBe(true);
-    expect(shedReason('owner', w, undefined, 'claude-opus-5-5')).toBeNull();
-    expect(shedReason('owner', w, undefined, 'claude-fable-5-2')).toBe('plan_7d_fable_rejected');
+    expect(shedReason(w, 'claude-opus-5-5')).toBeNull();
+    expect(shedReason(w, 'claude-fable-5-2')).toBe('plan_7d_fable_rejected');
   });
 });
 
-describe('API lane prices and caps', () => {
+describe('API lane prices (information only, no cap: D-316)', () => {
   const u = (o: Record<string, unknown>) => readUsage(o);
   it('prices a call from its usage and the table, unknown models at the dearest rate', () => {
     // Opus 5.5: $4 in, $20 out, $0.20 cache read, cache writes 1.25x (5 min) and 2x (1 h) of input [R:models §1.1]
@@ -120,26 +111,13 @@ describe('API lane prices and caps', () => {
       thoughtsTokenCount: 50 }))).toEqual({ micros: Math.ceil(200 * 0.3 + 1000 * 0.03 + 80 * 2.5), known: true });
     expect(geminiUsdMicros('gemini-4-hydrogen-001', g({ promptTokenCount: 10, candidatesTokenCount: 10 }))).toEqual({ micros: 90, known: true });
     expect(geminiUsdMicros('gemini-4-carbon', g({ promptTokenCount: 1, candidatesTokenCount: 1 }))).toEqual({ micros: 24, known: true });
-    // 3.5 Flash (not Flash-Lite) is not in the table: Carbon's price, so the cap can only trip early
+    // 3.5 Flash (not Flash-Lite) is not in the table: Carbon's price, so the spend shown is never low
     expect(geminiUsdMicros('gemini-3.5-flash', g({ promptTokenCount: 1, candidatesTokenCount: 1 }))).toEqual({ micros: 24, known: false });
     expect(geminiUsdMicros('gemini-3.5-flash', g({ promptTokenCount: 10, cachedContentTokenCount: 50 }))).toEqual({ micros: 2, known: false }); // cached capped at prompt
   });
 
-  it('resolves the owner caps over the defaults and refuses at the cap', () => {
-    expect(resolveLaneBudgets(null)).toEqual({ 'claude-api': { dayUsd: null, monthUsd: null }, 'gemini-api': { dayUsd: 2, monthUsd: 20 } });
-    expect(resolveLaneBudgets({ 'claude-api': { month: 100 } })['claude-api']).toEqual({ dayUsd: 10, monthUsd: 100 }); // day = month / 10
-    expect(resolveLaneBudgets({ 'claude-api': { month: 100, day: 30 } })['claude-api']).toEqual({ dayUsd: 30, monthUsd: 100 });
-    expect(resolveLaneBudgets({ 'gemini-api': { day: null } })['gemini-api']).toEqual({ dayUsd: null, monthUsd: 20 });
-    expect(resolveLaneBudgets({ 'claude-api': { month: -1 } })['claude-api']).toEqual({ dayUsd: null, monthUsd: null }); // malformed: defaults
-    expect(laneBudgetsProblem({ 'claude-api': { day: 5, month: null } })).toBeNull();
-    expect(laneBudgetsProblem({ 'claude-b': { day: 5 } })).not.toBeNull();
-    expect(laneBudgetsProblem({ 'claude-api': { week: 5 } })).not.toBeNull();
-    expect(laneBudgetsProblem([1])).not.toBeNull();
-    expect(validSetting('lane_budgets', { 'claude-api': { month: 100 }, 'gemini-api': { day: 2, month: 20 } })).toBeNull(); // `sbrain settings set`
-    expect(validSetting('lane_budgets', { 'claude-api': { month: '100' } })).toMatch(/^an object like/);
-    expect(spendCapReason({ dayUsd: 10, monthUsd: 100 }, { dayMicros: 9_999_999, monthMicros: 50_000_000 })).toBeNull();
-    expect(spendCapReason({ dayUsd: 10, monthUsd: 100 }, { dayMicros: 10_000_000, monthMicros: 50_000_000 })).toBe('spend_cap_day_10usd');
-    expect(spendCapReason({ dayUsd: null, monthUsd: 100 }, { dayMicros: 1e9, monthMicros: 100_000_000 })).toBe('spend_cap_month_100usd');
+  it('has no lane_budgets setting any more', () => {
+    expect((OWNER_SETTING_KEYS as readonly string[]).includes('lane_budgets')).toBe(false);
   });
 
   it('accepts only an Anthropic host or a loopback test mock as the upstream', () => {
@@ -164,7 +142,6 @@ class MemStore implements MeterStore {
   plan: PlanWindow[] = [];
   /** Other lanes' windows, by `<lane>/<account>`. */
   lanes = new Map<string, PlanWindow[]>();
-  budgets: unknown = null;
   usd: Partial<Record<ApiLane, LaneSpend>> = {};
   isHalted = false;
   async resolve(k: string) { return this.scopes.get(k) ?? null; }
@@ -175,15 +152,15 @@ class MemStore implements MeterStore {
     if (at.lane === 'claude-a') this.plan = [...w];
     else this.lanes.set(`${at.lane}/${at.account}`, [...w]);
   }
-  async laneBudgets() { return this.budgets; }
   async spentUsd(lane: ApiLane) { return this.usd[lane] ?? { dayMicros: 0, monthMicros: 0 }; }
 }
 
-interface Seen { path: string; headers: Record<string, unknown>; body: string }
+interface Seen { path: string; method?: string; headers: Record<string, unknown>; body: string }
 
-function post(port: number, path: string, headers: Record<string, string>, body = '{"model":"claude-haiku-5-5","stream":true}') {
+function post(port: number, path: string, headers: Record<string, string>, body = '{"model":"claude-haiku-5-5","stream":true}',
+  method = 'POST') {
   return new Promise<{ status: number; body: Buffer; headers: Record<string, unknown> }>((resolve, reject) => {
-    const r = request({ host: '127.0.0.1', port, method: 'POST', path, headers: { 'content-type': 'application/json', ...headers } }, (res) => {
+    const r = request({ host: '127.0.0.1', port, method, path, headers: { 'content-type': 'application/json', ...headers } }, (res) => {
       const chunks: Buffer[] = [];
       res.on('data', (c: Buffer) => chunks.push(c));
       res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks), headers: res.headers }));
@@ -205,7 +182,7 @@ describe('metering proxy', () => {
       const chunks: Buffer[] = [];
       req.on('data', (c: Buffer) => chunks.push(c));
       req.on('end', () => {
-        seen.push({ path: req.url ?? '', headers: { ...req.headers }, body: Buffer.concat(chunks).toString() });
+        seen.push({ path: req.url ?? '', method: req.method ?? '', headers: { ...req.headers }, body: Buffer.concat(chunks).toString() });
         res.writeHead(200, { 'content-type': 'text/event-stream', 'content-encoding': 'gzip', ...PLAN_HEADERS });
         res.end(gzipSync(SSE));
       });
@@ -242,10 +219,15 @@ describe('metering proxy', () => {
     expect(store.plan.map((w) => w.window)).toEqual(['7d', 'overall']);
   });
 
-  it('refuses unknown endpoints, unknown sessions, halt and shed priorities without calling upstream; no session budget', async () => {
+  it('forwards any method and path to Anthropic; refuses unknown sessions, halt and a refused window; no reserve, no budget', async () => {
     const auth = { authorization: 'Bearer t' };
-    expect((await post(port, '/v1/models', { ...auth, 'x-sbrain-session': 'k-event' })).status).toBe(404);
-    expect((await post(port, '/v1/messages?beta=true&x=1', { ...auth, 'x-sbrain-session': 'k-event' })).status).toBe(404);
+    // no endpoint allowlist (D-316): every path and method goes to the Anthropic upstream, with the same checks
+    expect((await post(port, '/v1/models', { ...auth, 'x-sbrain-session': 'k-event' }, '', 'GET')).status).toBe(200);
+    expect((await post(port, '/v1/messages?beta=true&x=1', { ...auth, 'x-sbrain-session': 'k-event' })).status).toBe(200);
+    expect(seen.map((s) => [s.method, s.path])).toEqual([['GET', '/v1/models'], ['POST', '/v1/messages?beta=true&x=1']]);
+    expect((await post(port, '/v1/models', auth, '', 'GET')).status).toBe(401);
+    seen.length = 0;
+    store.ledger = [];
     expect((await post(port, '/v1/messages', auth)).status).toBe(401);
     expect((await post(port, '/v1/messages', { ...auth, 'x-sbrain-session': 'nope' })).status).toBe(401);
     store.isHalted = true;
@@ -255,15 +237,14 @@ describe('metering proxy', () => {
       lane: 'claude-a', account: 'a', usdMicros: null });
     const spent = await post(port, '/v1/messages', { ...auth, 'x-sbrain-session': 'k-event' });
     expect(spent.status).toBe(200); // a session's spend is metered, never capped (D-315)
-    store.plan = [{ window: '5h', status: 'allowed', utilization: 0.85, resetsAt: null, representative: true }];
-    const shed = await post(port, '/v1/messages', { ...auth, 'x-sbrain-session': 'k-owner' });
-    expect(shed.status).toBe(200); // owner-triggered work continues at 85%
     store.scopes.set('k-event2', { sessionId: 's-event2', priority: 'event', lane: null });
-    store.plan = [{ window: '5h', status: 'allowed', utilization: 0.96, resetsAt: null, representative: true }];
+    store.plan = [{ window: '5h', status: 'allowed', utilization: 0.99, resetsAt: null, representative: true }];
+    expect((await post(port, '/v1/messages', { ...auth, 'x-sbrain-session': 'k-event2' })).status).toBe(200); // no reserve at 99%
+    store.plan = [{ window: '5h', status: 'rejected', utilization: 1, resetsAt: null, representative: true }];
     const shedEvent = await post(port, '/v1/messages', { ...auth, 'x-sbrain-session': 'k-event2' });
-    expect(shedEvent.status).toBe(402);
+    expect(shedEvent.status).toBe(402); // Anthropic refuses this plan: answered here, no call
     expect(JSON.parse(shedEvent.body.toString()).error.type).toBe('sbrain_plan_shed');
-    expect(seen).toHaveLength(2); // the spent session's and the owner's requests reached upstream
+    expect(seen).toHaveLength(2); // the spent session's and the 99% one reached upstream
   });
 });
 
@@ -320,7 +301,6 @@ describe('metering proxy: lanes', () => {
     store.ledger = [];
     store.plan = [];
     store.lanes.clear();
-    store.budgets = null;
     store.usd = {};
     for (const lane of [null, 'claude-a', 'claude-b', 'claude-api'] as const) {
       for (const priority of ['event', 'owner'] as const) {
@@ -358,18 +338,18 @@ describe('metering proxy: lanes', () => {
     expect(store.ledger.at(-1)).toMatchObject({ lane: 'claude-a', account: 'a', usdMicros: null });
   });
 
-  it('sheds a session on its own lane\'s windows only', async () => {
-    store.plan = at(0.99); // plan A spent
-    store.lanes.set('claude-b/b', at(0.3));
+  it('sheds a session on its own lane\'s refused windows only', async () => {
+    store.plan = at(1, 'rejected'); // plan A refused by Anthropic
+    store.lanes.set('claude-b/b', at(0.99)); // full, not refused: served (no reserve)
     const auth = (t: string) => ({ authorization: `Bearer ${t}` });
     expect((await post(port, '/v1/messages', { ...auth(TB), 'x-sbrain-session': 'k-event-claude-b' })).status).toBe(200);
     const shedA = await post(port, '/v1/messages', { ...auth(TA), 'x-sbrain-session': 'k-event-claude-a' });
     expect(shedA.status).toBe(402);
-    expect(JSON.parse(shedA.body.toString()).error).toMatchObject({ type: 'sbrain_plan_shed', message: 'sbrain: plan_7d_99pct' });
+    expect(JSON.parse(shedA.body.toString()).error).toMatchObject({ type: 'sbrain_plan_shed', message: 'sbrain: plan_7d_rejected' });
     // no session lane: the credential's lane decides (plan B here, plan A's windows do not matter)
     expect((await post(port, '/v1/messages', { ...auth(TB), 'x-sbrain-session': 'k-event-none' })).status).toBe(200);
     expect((await post(port, '/v1/messages', { ...auth(TA), 'x-sbrain-session': 'k-owner-none' })).status).toBe(402);
-    store.lanes.set('claude-b/b', at(0.96));
+    store.lanes.set('claude-b/b', at(1, 'rejected'));
     expect((await post(port, '/v1/messages', { ...auth(TB), 'x-sbrain-session': 'k-event-claude-b' })).status).toBe(402);
     expect(seen).toHaveLength(2);
   });
@@ -383,26 +363,20 @@ describe('metering proxy: lanes', () => {
     expect((await post(port, '/v1/messages', h, body('claude-opus-5-5'))).status).toBe(200);
   });
 
-  it('settles Console-key calls in micro-dollars and refuses them at the owner\'s cap before the upstream call', async () => {
+  it('settles Console-key calls in micro-dollars and never caps them (D-316)', async () => {
     const h = { 'x-api-key': KEY, 'x-sbrain-session': 'k-owner-claude-api' };
     expect((await post(port, '/v1/messages', h)).status).toBe(200);
     expect(seen[0]?.headers['x-api-key']).toBe(KEY); // passed through to Anthropic untouched
     // the mock's usage on Haiku 5.5: 2 in × 0.10 + 10 out × 0.50 + 1000 cache reads × 0.01 + 100 1-h writes × 0.20
     expect(store.ledger).toEqual([expect.objectContaining({ lane: 'claude-api', account: 'default', usdMicros: 36, model: 'claude-haiku-5-5' })]);
-    store.budgets = { 'claude-api': { month: 100 } }; // day = $10
-    store.usd = { 'claude-api': { dayMicros: 9_999_999, monthMicros: 9_999_999 } };
+    store.usd = { 'claude-api': { dayMicros: 1e12, monthMicros: 1e12 } }; // a million dollars spent: still served
     expect((await post(port, '/v1/messages', h)).status).toBe(200);
-    store.usd = { 'claude-api': { dayMicros: 10_000_000, monthMicros: 10_000_000 } };
-    const capped = await post(port, '/v1/messages', h);
-    expect(capped.status).toBe(402);
-    expect(JSON.parse(capped.body.toString()).error).toMatchObject({ type: 'sbrain_spend_cap', message: 'sbrain: spend_cap_day_10usd' });
-    // an unknown x-api-key is still billed in dollars: filed (and capped) as claude-api
-    const other = await post(port, '/v1/messages', { 'x-api-key': 'sk-ant-api03-other', 'x-sbrain-session': 'k-owner-none' });
-    expect(other.status).toBe(402);
-    // the plans are never capped in dollars
+    // an unknown x-api-key is still billed in dollars: filed as claude-api
+    expect((await post(port, '/v1/messages', { 'x-api-key': 'sk-ant-api03-other', 'x-sbrain-session': 'k-owner-none' })).status).toBe(200);
+    expect(store.ledger.at(-1)).toMatchObject({ lane: 'claude-api', usdMicros: 36 });
     expect((await post(port, '/v1/messages', { authorization: `Bearer ${TA}`, 'x-sbrain-session': 'k-owner-claude-a' })).status).toBe(200);
-    expect(seen).toHaveLength(3);
-    expect(store.ledger.map((l) => l.usdMicros)).toEqual([36, 36, null]);
+    expect(seen).toHaveLength(4);
+    expect(store.ledger.map((l) => l.usdMicros)).toEqual([36, 36, 36, null]);
   });
 
   it('settles a non-streaming JSON reply from its body: tokens, model and dollars', async () => {
@@ -428,7 +402,7 @@ describe('metering proxy: Google route', () => {
   let barePort = 0;
   const seen: Seen[] = [];
   const store = new MemStore();
-  let reply: { status: number; body: unknown } = { status: 200, body: {} };
+  let reply: { status: number; body: unknown; sse?: string } = { status: 200, body: {} };
   const GEN = {
     candidates: [{ content: { role: 'model', parts: [{ text: '{"text":"hi"}' }] }, finishReason: 'STOP' }],
     usageMetadata: { promptTokenCount: 1200, cachedContentTokenCount: 1000, candidatesTokenCount: 30, thoughtsTokenCount: 50, totalTokenCount: 1280 },
@@ -441,7 +415,11 @@ describe('metering proxy: Google route', () => {
       const chunks: Buffer[] = [];
       req.on('data', (c: Buffer) => chunks.push(c));
       req.on('end', () => {
-        seen.push({ path: req.url ?? '', headers: { ...req.headers }, body: Buffer.concat(chunks).toString() });
+        seen.push({ path: req.url ?? '', method: req.method ?? '', headers: { ...req.headers }, body: Buffer.concat(chunks).toString() });
+        if (reply.sse !== undefined) {
+          res.writeHead(reply.status, { 'content-type': 'text/event-stream' }).end(reply.sse);
+          return;
+        }
         res.writeHead(reply.status, { 'content-type': 'application/json', 'x-upstream-secret-header': 'x' }).end(JSON.stringify(reply.body));
       });
     });
@@ -474,7 +452,6 @@ describe('metering proxy: Google route', () => {
     const r = await post(port, PATH, { 'x-sbrain-session': 'k-event', 'x-goog-api-key': 'client-key', authorization: 'Bearer client' }, body);
     expect(r.status).toBe(200);
     expect(JSON.parse(r.body.toString())).toEqual(GEN);
-    expect(r.headers['x-upstream-secret-header']).toBeUndefined();
     expect(seen).toHaveLength(1);
     expect(seen[0]?.path).toBe('/v1beta/models/gemini-3.5-flash:generateContent');
     expect(seen[0]?.headers['x-goog-api-key']).toBe('AIza-test-key');
@@ -487,12 +464,16 @@ describe('metering proxy: Google route', () => {
       lane: 'gemini-api', account: 'default', usdMicros: 200 * 4 + 1000 * 0.2 + 80 * 20 })]); // 3.5 Flash is unpriced: Carbon's rate
   });
 
-  it('refuses query strings, other models and methods, unknown sessions and halt without calling Google; no session budget', async () => {
+  it('forwards any Google path, method and query (minus a client key); refuses unknown sessions and halt; no budget, no cap', async () => {
     const s = { 'x-sbrain-session': 'k-event' };
-    expect((await post(port, `${PATH}?key=abc`, s)).status).toBe(404);
-    expect((await post(port, '/google/v1beta/models/gemini-3.5-flash:streamGenerateContent', s)).status).toBe(404);
-    expect((await post(port, '/google/v1beta/models/imagen-4:generateContent', s)).status).toBe(404);
-    expect((await post(port, '/google/v1beta/files', s)).status).toBe(404);
+    // no allowlist (D-316): the path and query go through, a client `key` is dropped (the key is the proxy's)
+    expect((await post(port, `${PATH}?key=abc&x=1`, s)).status).toBe(200);
+    expect(seen.at(-1)?.path).toBe('/v1beta/models/gemini-3.5-flash:generateContent?x=1');
+    expect((await post(port, '/google/v1beta/models/imagen-4:generateContent', s)).status).toBe(200);
+    expect((await post(port, '/google/v1beta/models', s, '', 'GET')).status).toBe(200);
+    expect(seen.at(-1)).toMatchObject({ method: 'GET', path: '/v1beta/models' });
+    expect(seen.every((x) => x.headers['x-goog-api-key'] === 'AIza-test-key')).toBe(true);
+    seen.length = 0;
     expect((await post(port, PATH, {})).status).toBe(401);
     expect((await post(barePort, PATH, s)).status).toBe(404); // no key configured: the route doesn't exist
     store.isHalted = true;
@@ -501,14 +482,23 @@ describe('metering proxy: Google route', () => {
     store.ledger.push({ sessionId: 's-event', provider: 'google', model: null, tokens: 10_000, usage: readGoogleUsage({}), incomplete: false, status: 200,
       lane: 'gemini-api', account: 'default', usdMicros: null });
     expect((await post(port, PATH, s)).status).toBe(200); // metered, never capped (D-315)
-    seen.length = 0;
-    // gemini-api's default cap ($2 a day, plan L11) is checked before the call
-    store.ledger = [];
-    store.usd = { 'gemini-api': { dayMicros: 2_000_000, monthMicros: 2_000_000 } };
-    const capped = await post(port, PATH, s);
-    expect(capped.status).toBe(402);
-    expect(JSON.parse(capped.body.toString()).error.type).toBe('sbrain_spend_cap');
-    expect(seen).toHaveLength(0);
+    // no dollar cap (D-316): any spend is served
+    store.usd = { 'gemini-api': { dayMicros: 1e12, monthMicros: 1e12 } };
+    expect((await post(port, PATH, s)).status).toBe(200);
+    expect(seen).toHaveLength(2);
+  });
+
+  it('relays a streamed reply as it comes and settles the last usageMetadata of its SSE chunks', async () => {
+    const chunk = (n: number) => JSON.stringify({ candidates: [{ content: { parts: [{ text: 'x' }] } }],
+      usageMetadata: { promptTokenCount: 100, candidatesTokenCount: n, totalTokenCount: 100 + n }, modelVersion: 'gemini-4-hydrogen' });
+    reply = { status: 200, body: null, sse: `data: ${chunk(5)}\r\n\r\ndata: ${chunk(20)}\r\n\r\n` };
+    const r = await post(port, '/google/v1beta/models/gemini-4-hydrogen:streamGenerateContent?alt=sse', { 'x-sbrain-session': 'k-event' });
+    expect(r.status).toBe(200);
+    expect(r.body.toString()).toBe(reply.sse);
+    expect(seen.at(-1)?.path).toBe('/v1beta/models/gemini-4-hydrogen:streamGenerateContent?alt=sse');
+    // Hydrogen: $1.50 in, $7.50 out
+    expect(store.ledger).toEqual([expect.objectContaining({ provider: 'google', model: 'gemini-4-hydrogen', tokens: 120, incomplete: false,
+      usdMicros: 100 * 1.5 + 20 * 7.5 })]);
   });
 
   it('is not shed by Anthropic plan windows, and relays upstream errors with their status', async () => {
@@ -570,9 +560,6 @@ describe.skipIf(!TEST_DB_URL)('metering store (live database)', () => {
       { provider: 'anthropic', lane: 'claude-a', account: 'a', usd_micros: null },
       { provider: 'anthropic', lane: 'claude-b', account: 'b', usd_micros: null },
       { provider: 'google', lane: 'gemini-api', account: 'default', usd_micros: null }]);
-    expect(await store.laneBudgets()).toBeNull();
-    await db.sql`INSERT INTO owner_settings (key, value) VALUES ('lane_budgets', ${db.sql.json({ 'claude-api': { month: 100 } })})`;
-    expect(await store.laneBudgets()).toEqual({ 'claude-api': { month: 100 } });
     // Lane names are a closed set (the lane_name domain).
     await expect(db.sql`INSERT INTO plan_windows (lane, account, provider, window_name) VALUES ('claude_a', 'a', 'anthropic', '5h')`)
       .rejects.toMatchObject({ code: '23514' });

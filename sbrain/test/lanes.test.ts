@@ -54,15 +54,15 @@ describe('loadLanes', () => {
     expect(defaultPlanLane(lanes)).toEqual({ lane: 'claude-a', account: 'a' });
   });
 
-  it('plan B and a Console key: plan B is the default lane; a Console key alone gives none', async () => {
+  it('plan B and a Console key: plan B is the default lane; a Console key alone is the default (D-316)', async () => {
     const base = { SBRAIN_ENV: 'prod', SBRAIN_DATA_DIR: join(tmp, 'nowhere') };
     const bApi = { ...base, CREDENTIALS_DIRECTORY: credsDir({ 'claude-oauth-token-b': B, 'anthropic-api-key': KEY }) };
     expect(defaultPlanLane(await loadLanes(loadInstanceConfig(bApi), bApi))).toEqual({ lane: 'claude-b', account: 'b' });
     const api = { ...base, CREDENTIALS_DIRECTORY: credsDir({ 'anthropic-api-key': KEY }) };
     const lanes = await loadLanes(loadInstanceConfig(api), api);
     expect(lanes.claude.map((l) => l.lane)).toEqual(['claude-api']);
-    expect(defaultPlanLane(lanes)).toBeNull();
-    expect(claudeCredentials(lanes, { plansOnly: true })).toEqual({});
+    expect(defaultPlanLane(lanes)).toEqual({ lane: 'claude-api', account: 'default' });
+    expect(claudeCredentials(lanes, { plansOnly: true })).toEqual({}); // the eval and replay recordings stay on the plans
   });
 
   it('only plan A configured: one lane, as before; no codex directory: no codex account', async () => {
@@ -110,14 +110,14 @@ describe('loadLanes', () => {
 });
 
 describe('lane selection and env', () => {
-  it('defaults to the first configured plan, never claude-api; a named lane wins; an unconfigured one resolves to null', () => {
+  it('defaults to the first configured plan, else the Console key; a named lane wins; an unconfigured one resolves to null', () => {
     expect(defaultClaudeLane(ALL)).toBe('claude-a');
     expect(defaultClaudeLane({ 'claude-api': { kind: 'apikey', key: KEY }, 'claude-b': { kind: 'oauth', token: B } })).toBe('claude-b');
     expect(defaultClaudeLane({})).toBeNull();
-    // A Console key alone: no default lane (plan L6, D-289), so nothing runs on API billing unless a pick names it.
+    // A Console key alone is the default lane (D-316, superseding D-289's "waiting beats paying").
     const apiOnly: ClaudeCredentials = { 'claude-api': { kind: 'apikey', key: KEY } };
-    expect(defaultClaudeLane(apiOnly)).toBeNull();
-    expect(resolveClaudeAuth(apiOnly)).toBeNull();
+    expect(defaultClaudeLane(apiOnly)).toBe('claude-api');
+    expect(resolveClaudeAuth(apiOnly)).toEqual({ lane: 'claude-api', auth: { kind: 'apikey', key: KEY } });
     expect(resolveClaudeAuth(apiOnly, 'claude-api')?.lane).toBe('claude-api');
     expect(resolveClaudeAuth(ALL, 'claude-api')).toEqual({ lane: 'claude-api', auth: { kind: 'apikey', key: KEY } });
     expect(resolveClaudeAuth(planACredentials(A), 'claude-b')).toBeNull();
@@ -140,9 +140,10 @@ describe('lane selection and env', () => {
     expect(api).not.toHaveProperty('CLAUDE_CODE_OAUTH_TOKEN');
     expect(api['ANTHROPIC_BASE_URL']).toBe('http://127.0.0.1:8790'); // every lane goes through the metering proxy (D-243)
     expect(() => claudeEnv({ ...opts, credentials: planACredentials(A) }, { sessionToken: 't', lane: 'claude-api' }, '/tmp/h')).toThrow(StepError);
-    // A Console key alone and no named lane: no credential at all, never the API key (plan L6, D-289).
+    // A Console key alone and no named lane: the Console key (D-316).
     const apiOnly = claudeEnv({ ...opts, credentials: { 'claude-api': ALL['claude-api']! } }, { sessionToken: 't' }, '/tmp/h');
-    expect(Object.keys(apiOnly).filter((k) => /TOKEN|KEY/.test(k))).toEqual([]);
+    expect(apiOnly['ANTHROPIC_API_KEY']).toBe(KEY);
+    expect(apiOnly).not.toHaveProperty('CLAUDE_CODE_OAUTH_TOKEN');
     // No lane at all (a test engine): no credential, as before.
     const bare = claudeEnv({ proxyUrl: 'http://x', path: '/bin' }, { sessionToken: 't' }, '/tmp/h');
     expect(Object.keys(bare).filter((k) => /TOKEN|KEY/.test(k))).toEqual([]);

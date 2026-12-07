@@ -9,12 +9,12 @@ import { CLAUDE_LANES, type Lane } from '../core/lanes.js';
 import type { Logger } from '../core/log.js';
 import { closeSession, isHalted, openSession, setSessionLane, type GateDeps } from '../gate/gateway.js';
 import type { LanePicker, LanePickRequest } from '../llmproxy/picker.js';
-import { CODEX_RETRY_MS, type Harness, type Pick as LanePick, type PickPriority } from '../llmproxy/pool.js';
+import { CODEX_RETRY_MS, type Harness, type Pick as LanePick } from '../llmproxy/pool.js';
 import { StepError, type StepTarget } from '../runner/engine.js';
 import type { LaneRef } from '../runner/models.js';
 import { DEFAULT_DECISION_WINDOWS } from './deadline.js';
 import { DeferJobError, enqueue, type TaskName } from './jobs.js';
-import type { AgentRunPort, CodexSlotHandle, CosStep, LeadConsulter, Notifier, OwnerTurnPort, QReader, RecapStep, RunUsage, StepAuth,
+import type { AgentRunPort, CosStep, LeadConsulter, Notifier, OwnerTurnPort, QReader, RecapStep, RunUsage, StepAuth,
   ThreadMessage, WriterStep } from './ports.js';
 
 export interface OrchSteps {
@@ -55,12 +55,6 @@ export interface OrchDeps {
    * pick, every session runs on the default plan, as before the pool.
    */
   picker?: LanePicker | null;
-  /**
-   * Takes one of a codex account's session slots in this process now, or null when all are taken (serve:
-   * harness/codex/driver.ts takeCodexSlot at SBRAIN_CODEX_MAX_SESSIONS). A mission pinned to codex takes it at its
-   * pick, so a pick and another mission's open never race for the last slot (D-307). Absent: the driver takes it.
-   */
-  codexSlot?: ((account: string) => CodexSlotHandle | null) | null;
   log?: Logger;
 }
 
@@ -196,11 +190,9 @@ export interface StepRunSpec {
 export interface StepPick {
   /** The models.yaml route: its ladder (plan L6). */
   route: string;
-  /** Default: the session's priority (`event` when unset). A mission's pre-flight pick is `mission` (L5). */
-  priority?: PickPriority;
   only?: readonly LaneRef[];
   harness?: Harness;
-  /** A conversation's pinned lane (threads.engine_lane, L9), kept while it has room. */
+  /** A conversation's pinned lane (threads.engine_lane, L9), kept while it is eligible. */
   prefer?: Lane | null;
   /**
    * When the whole ladder is out of room: `defer` (default) the job until the first lane reopens, without a run row (a
@@ -255,7 +247,7 @@ function noRoom(spec: StepRunSpec, pick: Extract<LanePick, { kind: 'queue' }>): 
 /**
  * The queue answer after a codex rung shed a step (a full account, or Codex's own usage or rate limit): the re-pick
  * excludes codex, so its `until` is the Claude plans' reopening alone, possibly days away, while codex's refusal is
- * often transient (a slot frees, a 5 h window resets). As a pick that passed over a busy or stale account (D-307), the
+ * often transient (a 5 h window resets). As a pick that passed over a stale account (D-307), the
  * wait is capped at CODEX_RETRY_MS: the next pick sees the account's new reading (the turn's rate-limit update or the
  * poller's next read) and then queues on its real reopening, if it has one (plan L10: the first reopening of the
  * whole ladder).
@@ -311,7 +303,7 @@ export async function runStep<T extends JsonValue>(deps: StepDeps,
   // A pinned lane (a mission's, D-305) was picked by the caller before its own preparation: no second pick.
   const picker = spec.pick && !spec.pinned ? deps.picker ?? null : null;
   const request: LanePickRequest | null = picker && spec.pick ? { route: spec.pick.route,
-    priority: spec.pick.priority ?? spec.priority ?? 'event', ...(spec.pick.only ? { only: spec.pick.only } : {}),
+    ...(spec.pick.only ? { only: spec.pick.only } : {}),
     ...(spec.pick.harness ? { harness: spec.pick.harness } : {}), prefer: spec.pick.prefer ?? null } : null;
   const first = picker && request ? await picker.pick(request) : null;
   if (first?.kind === 'queue') throw noRoom(spec, first);

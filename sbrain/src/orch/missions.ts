@@ -3,11 +3,10 @@
 // workspace, that reports to the agent that owns it. `mission_start` (gate/mcp.ts → orch/agenttools.ts) queues the
 // row and its `mission.run` job; this module runs them:
 //
-//   missionRunStage     the engine pick (with a picker, D-305: route `mission`, priority `mission` at 0.90, the Claude
-//                       plan in use, then the other, then a codex account; no room on the whole ladder defers the job
-//                       until the first reopening, before any run row, so a deferral is not an attempt; a codex account
-//                       passed over as busy or stale retries within CODEX_RETRY_MS, and a codex pin takes its session
-//                       slot at the pick, D-307), then queued →
+//   missionRunStage     the engine pick (with a picker, D-305: route `mission`, the Claude plan in use, then the
+//                       other, then a codex account, then the Console key; no reserve, D-316; every lane refused by its
+//                       vendor defers the job until the first reopening, before any run row, so a deferral is not an
+//                       attempt; a codex account passed over as stale retries within CODEX_RETRY_MS, D-307), then queued →
 //                       running with the workspace (a worktree of the brief's repository on `mission/<id>`, else a
 //                       scratch directory; never deleted by sbrain) and the pin (missions.engine, lane, model) in the
 //                       same guarded UPDATE, a line in the mission's Telegram topic, then one agent session (runStep:
@@ -18,9 +17,9 @@
 //                       committed code in its worktree (and was not halted), else `mission.report`; a line in the topic
 //   missionXreviewStage the cross-vendor review (§10.7, plan M4, D-309): the other vendor than the author's (Codex's
 //                       `review/start` on the mission's base for a Claude mission; a Claude session answering a JSON
-//                       schema for a Codex one) reviews the commits, picked on route `review` at the mission limit, on
-//                       the plans only for Claude; no headroom skips it with the reason (never waits, never pays). The
-//                       review (reviewed, skipped or failed) is stored in missions.review and `mission.report` queued in
+//                       schema for a Codex one) reviews the commits, picked on route `review` on any lane of that
+//                       vendor; every such lane refused by its vendor defers the job until the first reopening (D-316:
+//                       the review waits, it is never dropped). The review (reviewed, skipped or failed) is stored in missions.review and `mission.report` queued in
 //                       one transaction; a line in the topic. Like every background session, never run twice
 //   missionReportStage  the owning agent (a Lead, or the CoS) gets one background session with the report, tells the
 //                       owner what matters (notify_owner) and follows up; reviewing → done, or `unreviewed` when that
@@ -56,14 +55,13 @@ import { isClaudeLane, type Lane } from '../core/lanes.js';
 import { MissionBrief, MissionReport, MissionReview, XReviewAnswer } from '../core/protocol.js';
 import { l0Directives } from '../gate/claims.js';
 import { isHalted } from '../gate/gateway.js';
-import { CODEX_RETRY_MS } from '../llmproxy/pool.js';
 import { DeferJobError, enqueue, PermanentJobError } from './jobs.js';
 import { missionEventWriter } from './missionevents.js';
 import { notifierDeps, notify } from './notifier.js';
 import { agentConversationDomain } from './ownerturn.js';
 import { outputJsonSchema, type StepTarget } from '../runner/engine.js';
 import { MISSION_ROUTE_NAME, REVIEW_ROUTE_NAME } from '../runner/models.js';
-import type { AgentRunEngine, AgentRunPort, CodexSlotHandle, MissionWorkspace } from './ports.js';
+import type { AgentRunEngine, AgentRunPort, MissionWorkspace } from './ports.js';
 import { activationState, deferUntilRoom, haltedActivation, noRoomText, runStep, targetOf, type OrchDeps } from './support.js';
 
 /** The agent id every mission's session runs as (system/agents/mission.md); the mission's id is its run's trigger. */
@@ -122,37 +120,24 @@ interface MissionPin {
   lane: Lane;
   account: string;
   target: StepTarget;
-  /** A codex pin's session slot, taken at the pick (D-307); released when the stage ends, or by the session's close. */
-  slot?: CodexSlotHandle;
 }
 
 /**
- * The mission's pre-flight pick (plan M2, L5, L6): route `mission` at priority `mission` (0.90, so a long mission does
- * not start at 94% and get shed mid-run), the Claude plan in use, the other plan, then a codex account. A ladder with
- * no room defers the job until its first reopening (at most CODEX_RETRY_MS when a codex account was passed over as
- * busy or stale, D-307); nothing is written, so it is not an attempt. `m.lane` (a pin from an earlier entry whose
- * session never started) is kept while it has room. A codex pick takes one of the account's session slots at once
- * (`deps.codexSlot`): another mission that took the last one since the pick defers this one CODEX_RETRY_MS, before
- * anything is written, instead of the driver refusing after its run row (D-307). Null without a picker.
+ * The mission's pre-flight pick (plan M2, L6): route `mission`, the Claude plan in use, the other plan, a codex
+ * account, then the Console key (no reserve, D-316). A ladder whose every lane its vendor refuses defers the job until
+ * its first reopening (at most CODEX_RETRY_MS when a codex account was passed over as stale, D-307); nothing is
+ * written, so it is not an attempt. `m.lane` (a pin from an earlier entry whose session never started) is kept while
+ * it is eligible. Null without a picker.
  */
 async function missionPick(deps: OrchDeps, m: MissionRow): Promise<MissionPin | null> {
   if (!deps.picker) return null;
   // A session runs on the claude binary or a codex app-server: never a Gemini lane, whatever models.yaml lists.
-  const p = await deps.picker.pick({ route: MISSION_ROUTE, priority: 'mission', prefer: m.lane, exclude: ['gemini-api'] });
+  const p = await deps.picker.pick({ route: MISSION_ROUTE, prefer: m.lane, exclude: ['gemini-api'] });
   if (p.kind === 'queue') {
     deps.log?.info('mission waits for a lane with room', { mission: m.id, until: p.until?.toISOString() ?? null });
     throw deferUntilRoom(noRoomText(MISSION_AGENT, MISSION_ROUTE, p), p.until);
   }
   const harness = p.harness === 'codex' ? 'codex' : 'claude';
-  if (harness === 'codex' && deps.codexSlot) {
-    const slot = deps.codexSlot(p.account);
-    if (slot === null) {
-      deps.log?.info('mission waits for a codex session slot', { mission: m.id, account: p.account });
-      throw deferUntilRoom(`${MISSION_AGENT}: codex/${p.account}: sessions_full (its last slot was taken after the pick)`,
-        new Date(Date.now() + CODEX_RETRY_MS));
-    }
-    return { harness, lane: p.lane, account: p.account, target: targetOf(p), slot };
-  }
   return { harness, lane: p.lane, account: p.account, target: targetOf(p) };
 }
 
@@ -291,11 +276,7 @@ export async function missionRunStage(deps: OrchDeps, missionId: string, signal?
   // The engine (D-305): picked before anything is written, so no room defers the job with nothing to undo. A session
   // that already succeeded (a crash before the finish) needs no pick: runStep reuses its output.
   const pin = state === 'none' ? await missionPick(deps, m) : null;
-  try {
-    await missionRunPinned(deps, port, m, brief.data, pin, signal);
-  } finally {
-    pin?.slot?.release(); // the session's close released it already when one opened on it; idempotent
-  }
+  await missionRunPinned(deps, port, m, brief.data, pin, signal);
 }
 
 /** missionRunStage after the pick: the start, the session on the pin, the finish. */
@@ -342,7 +323,7 @@ async function missionRunPinned(deps: OrchDeps, port: AgentRunPort, m0: MissionR
       try {
         r = await port.run({ agentId: MISSION_AGENT, purpose: 'mission', sessionToken: auth.sessionToken, cwd: ws.dir,
           prompt: missionPrompt(mission, brief, ws), directives, timeoutMs: MISSION_TIMEOUT_MS, ...(signal ? { signal } : {}),
-          ...(pin?.harness === 'codex' ? { codex: { account: pin.account, ...(pin.slot ? { slot: pin.slot } : {}) } } : isClaudeLane(pin?.lane) ? { lane: pin.lane } : {}),
+          ...(pin?.harness === 'codex' ? { codex: { account: pin.account } } : isClaudeLane(pin?.lane) ? { lane: pin.lane } : {}),
           ...(pin?.target.effort ? { model: { model: pin.target.model, effort: pin.target.effort } } : {}),
           ...(events ? { onEvent: (e) => events.push(e) } : {}) });
       } finally {
@@ -472,8 +453,9 @@ export async function missionReportStage(deps: OrchDeps, missionId: string, sign
       await runStep(deps, { agent: owner, runtime: 'agent', triggerKind: 'mission_report', triggerRef: m.id, treeId: m.id, caseId: null,
         domain, originChannel: 'event', priority: 'event',
         ttlSeconds: MISSION_REPORT_TIMEOUT_MS / 1000 + 600, crashAt: null, manifest: { mission: m.id, status: report.data.status },
-        // A background session on the plans only (waiting beats paying): with no room the job waits, unattempted.
-        pick: { route: 'lead', only: ['claude-plans'] } },
+        // A background session on route lead (the plans, then the Console key, D-316): with every lane refused by
+        // its vendor the job waits, unattempted.
+        pick: { route: 'lead' } },
       async (auth) => {
         const r = await port.run({ agentId: owner, purpose: 'mission_report', sessionToken: auth.sessionToken, cwd: where?.dir ?? null,
           prompt: missionReportPrompt(m, titleOf(m), brief.success ? brief.data : null, report.data, reviewOf(m)), directives,
@@ -557,21 +539,19 @@ export function parseXreviewAnswer(text: string): XReviewAnswer | null {
 type ReviewPick = { kind: 'pin'; pin: MissionPin } | { kind: 'skip'; reason: string };
 
 /**
- * The review's engine (D-309): the other vendor's rung of route `review`, at the mission limit (0.90: a review is never
- * run twice either, so it starts with margin), Claude on the plans only (waiting beats paying, but a review does not
- * wait: no room skips it). A codex pick takes its session slot at once, as a mission's does (D-307).
+ * The review's engine (D-309): the other vendor's rung of route `review` (any of its lanes: the plans, then the Console
+ * key, for Claude). Every such lane refused by its vendor defers the job until the first reopening (D-316: the review
+ * waits; it is never skipped for want of room).
  */
 async function reviewPick(deps: OrchDeps, reviewer: 'claude' | 'codex'): Promise<ReviewPick> {
   if (!deps.picker) return { kind: 'skip', reason: 'no lane picker in this process (the review needs the engine pool)' };
-  const p = await deps.picker.pick({ route: REVIEW_ROUTE, priority: 'mission', only: reviewer === 'codex' ? ['codex'] : ['claude-plans'] });
-  if (p.kind === 'queue') return { kind: 'skip', reason: `no headroom: ${noRoomText(REVIEWER_AGENT, REVIEW_ROUTE, p)}`.slice(0, 400) };
+  const p = await deps.picker.pick({ route: REVIEW_ROUTE, harness: reviewer });
+  if (p.kind === 'queue') {
+    deps.log?.info('mission review waits for a lane', { reviewer, until: p.until?.toISOString() ?? null });
+    throw deferUntilRoom(noRoomText(REVIEWER_AGENT, REVIEW_ROUTE, p), p.until);
+  }
   const harness = p.harness === 'codex' ? 'codex' : 'claude';
   if (harness !== reviewer) return { kind: 'skip', reason: `route ${REVIEW_ROUTE} picked ${p.lane}, not a ${reviewer} lane` };
-  if (harness === 'codex' && deps.codexSlot) {
-    const slot = deps.codexSlot(p.account);
-    if (slot === null) return { kind: 'skip', reason: `no headroom: codex/${p.account}: sessions_full` };
-    return { kind: 'pin', pin: { harness, lane: p.lane, account: p.account, target: targetOf(p), slot } };
-  }
   return { kind: 'pin', pin: { harness, lane: p.lane, account: p.account, target: targetOf(p) } };
 }
 
@@ -603,7 +583,7 @@ export async function missionXreviewStage(deps: OrchDeps, missionId: string, sig
     await recordReview(deps, m, { ...none, status: 'failed', reason: `the review session was ${why}` });
     return;
   }
-  // The engine: picked before anything is written; no headroom skips the review with the reason (plan M4).
+  // The engine: picked before anything is written; every lane refused defers the job (D-316).
   let pin: MissionPin | null = null;
   if (state === 'none') {
     const p = await reviewPick(deps, reviewer);
@@ -614,11 +594,7 @@ export async function missionXreviewStage(deps: OrchDeps, missionId: string, sig
     }
     pin = p.pin;
   }
-  try {
-    await xreviewPinned(deps, m, report.data, range, author, pin, signal);
-  } finally {
-    pin?.slot?.release(); // the session's close released it already when one opened on it; idempotent
-  }
+  await xreviewPinned(deps, m, report.data, range, author, pin, signal);
 }
 
 /** missionXreviewStage after the pick: the review session on the pin, then the review recorded. */
@@ -648,7 +624,7 @@ async function xreviewPinned(deps: OrchDeps, m: MissionRow, report: MissionRepor
       try {
         r = await port.run({ agentId: REVIEWER_AGENT, purpose: 'xreview', sessionToken: auth.sessionToken, cwd: report.workspace.dir,
           prompt, directives, timeoutMs: XREVIEW_TIMEOUT_MS, ...(signal ? { signal } : {}),
-          ...(pin?.harness === 'codex' ? { codex: { account: pin.account, ...(pin.slot ? { slot: pin.slot } : {}) } } : isClaudeLane(pin?.lane) ? { lane: pin.lane } : {}),
+          ...(pin?.harness === 'codex' ? { codex: { account: pin.account } } : isClaudeLane(pin?.lane) ? { lane: pin.lane } : {}),
           ...(pin?.target.effort ? { model: { model: pin.target.model, effort: pin.target.effort } } : {}),
           review: { baseBranch: range.base }, ...(reviewer === 'claude' ? { outputSchema: XREVIEW_SCHEMA } : {}),
           ...(events ? { onEvent: (e) => events.push(e) } : {}) });

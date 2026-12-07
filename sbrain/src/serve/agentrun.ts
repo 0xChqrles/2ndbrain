@@ -33,12 +33,11 @@ import type { AgentRunInput, AgentRunPort, MissionWorkspace } from '../orch/port
 
 /**
  * The codex accounts a session may be pinned to (serve: core/lanes.ts) and how their engines are built: the binary,
- * the per-account session cap, the metering hooks (the poller's, D-303). Absent: a codex pin fails the run.
+ * the metering hooks (the poller's, D-303). Absent: a codex pin fails the run.
  */
 export interface AgentRunCodex {
   accounts: readonly CodexLaneConfig[];
   bin: string;
-  maxSessions?: number;
   onRateLimits?: CodexEngine['onRateLimits'];
   onTurnUsage?: CodexEngine['onTurnUsage'];
 }
@@ -53,9 +52,8 @@ export function createAgentRunPort(o: { sql: Sql; engine: LeadEngine; mcpUrl: st
     if (!i.model) throw new Error('a codex session needs the pick\'s model');
     const c = o.codex;
     return codexDriver({ kind: 'codex', account: account.account, home: account.home, codexBin: c.bin, model: i.model.model,
-      effort: i.model.effort, ...(o.log ? { log: o.log } : {}), ...(c.maxSessions !== undefined ? { maxSessions: c.maxSessions } : {}),
-      ...(c.onRateLimits ? { onRateLimits: c.onRateLimits } : {}), ...(c.onTurnUsage ? { onTurnUsage: c.onTurnUsage } : {}),
-      ...(i.codex.slot ? { slot: i.codex.slot } : {}) });
+      effort: i.model.effort, ...(o.log ? { log: o.log } : {}),
+      ...(c.onRateLimits ? { onRateLimits: c.onRateLimits } : {}), ...(c.onTurnUsage ? { onTurnUsage: c.onTurnUsage } : {}) });
   }
 
   /** The agent's own directory, or a Project Lead's worktree held for the run. */

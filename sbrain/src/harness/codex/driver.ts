@@ -30,10 +30,8 @@
 //     that review mode honours it].
 //   • Metering (plan C7, C8, C9, D-303): each turn that reported tokens goes to `engine.onTurnUsage` (serve: one
 //     `ledger` row, lane `codex`, written by llmproxy/codex.ts), each `account/rateLimits/updated` to
-//     `engine.onRateLimits` (the poller merges it into plan_windows). At most `maxSessions` (default 2) sessions per
-//     account are open in this process: one more is refused before any process starts. A caller that must not lose
-//     the race for the last slot (a mission, between its pick and its open) takes it first with `takeCodexSlot` and
-//     hands it in as `engine.slot`; the session then owns it and close() releases it (D-307).
+//     `engine.onRateLimits` (the poller merges it into plan_windows). No per-account session cap (D-316): OpenAI's own
+//     limits (`usageLimitExceeded`, rate limits) are the only stop.
 //   • Step mode (plan W3, D-312): the codex step engine (runner/codex.ts) opens a `once` session with `sandbox:
 //     'read-only'`, no sbrain MCP server (`mcp: false`) and the step's JSON Schema as turn/start's `outputSchema`; a
 //     failed turn reports Codex's error class (`codexErrorInfo`, e.g. `usageLimitExceeded`) as `errorInfo`.
@@ -66,8 +64,6 @@ export const INTERRUPT_GRACE_MS = 5_000;
 export const CLOSE_GRACE_MS = 2_000;
 const sleep = (ms: number): Promise<void> => new Promise((r) => { setTimeout(r, ms).unref(); });
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
-/** Concurrent sessions per codex account in one process (plan C9; core/lanes.ts SBRAIN_CODEX_MAX_SESSIONS). */
-export const CODEX_MAX_SESSIONS = 2;
 
 /** One turn's tokens, for the ledger (plan C8): the change in the thread's cumulative totals over the turn. */
 export interface CodexTurnUsage {
@@ -110,13 +106,6 @@ export interface CodexEngine {
    * returns; a failure is logged, never the turn's.
    */
   onTurnUsage?: (u: CodexTurnUsage) => Promise<void> | void;
-  /** Concurrent sessions on this account in this process; default CODEX_MAX_SESSIONS. */
-  maxSessions?: number;
-  /**
-   * A slot already taken on this account (`takeCodexSlot`, D-307): the session opens on it with no cap check of its
-   * own, and releases it on close. Ignored when it is released, already used, or for another account.
-   */
-  slot?: CodexSlot;
   /** Test hooks: shorter waits than the defaults above. */
   timeouts?: { requestMs?: number; interruptGraceMs?: number; closeGraceMs?: number };
   /** The thread's sandbox: `danger-full-access` (default, D-239) for sessions; the codex step engine's is `read-only` (plan W3). */
@@ -203,44 +192,6 @@ export async function endAppServer(child: ChildProcess, rpc: CodexRpc, graceMs: 
     await Promise.race([new Promise<void>((r) => child.once('exit', () => r())), sleep(graceMs)]);
   }
   if (child.pid !== undefined) killTree(child.pid, { group: true, exited: exited() }); // what is left in its group (D-274)
-}
-
-/** Sessions open per codex account in this process (the per-account cap, plan C9). */
-const openSessions = new Map<string, number>();
-
-/** How many session slots are taken on a codex account in this process (the picker's and the tests' view of the cap). */
-export function codexSessionsOpen(account: string): number {
-  return openSessions.get(account) ?? 0;
-}
-
-/** One of a codex account's session slots in this process (D-307). release() is idempotent. */
-export interface CodexSlot {
-  readonly account: string;
-  readonly held: boolean;
-  release(): void;
-}
-
-/** Slots a session has opened on (each is used once). */
-const usedSlots = new WeakSet<CodexSlot>();
-
-/**
- * Takes one of the account's `max` session slots now, or null when all are taken. Synchronous: two callers never both
- * get the last slot. Counted by codexSessionsOpen (so the picker's busy rule sees it) until released.
- */
-export function takeCodexSlot(account: string, max: number): CodexSlot | null {
-  const open = codexSessionsOpen(account);
-  if (open >= max) return null;
-  openSessions.set(account, open + 1);
-  let held = true;
-  return {
-    account,
-    get held() { return held; },
-    release() {
-      if (!held) return;
-      held = false;
-      openSessions.set(account, Math.max(0, codexSessionsOpen(account) - 1));
-    },
-  };
 }
 
 /** The thread config that adds the sbrain MCP server (plan C3): the URL and the env variable holding the bearer. */
@@ -370,7 +321,6 @@ export function codexDriver(engine: CodexEngine): CodingAgentDriver {
 class CodexSession implements DriverSession {
   readonly engine = 'codex' as const;
   readonly #engine: CodexEngine;
-  readonly #slot: CodexSlot;
   readonly #o: DriverOpen;
   readonly #child: ChildProcess;
   readonly #rpc: CodexRpc;
@@ -393,9 +343,8 @@ class CodexSession implements DriverSession {
   #dead: string | null = null;
   #closed = false;
 
-  private constructor(engine: CodexEngine, slot: CodexSlot, o: DriverOpen, child: ChildProcess) {
+  private constructor(engine: CodexEngine, o: DriverOpen, child: ChildProcess) {
     this.#engine = engine;
-    this.#slot = slot;
     this.#o = o;
     this.#child = child;
     this.#model = engine.model;
@@ -410,29 +359,10 @@ class CodexSession implements DriverSession {
 
   static async open(engine: CodexEngine, o: DriverOpen): Promise<CodexSession> {
     if (!CODEX_MODELS.includes(engine.model)) throw new Error(`codex model ${engine.model} is not one sbrain runs (${CODEX_MODELS.join(', ')})`);
-    const max = engine.maxSessions ?? CODEX_MAX_SESSIONS;
-    const given = engine.slot;
-    let slot: CodexSlot;
-    if (given !== undefined && given.account === engine.account && given.held && !usedSlots.has(given)) slot = given;
-    else {
-      const taken = takeCodexSlot(engine.account, max);
-      if (taken === null) {
-        throw new Error(`codex account ${engine.account} has ${codexSessionsOpen(engine.account)} sessions open, its cap (${max}): no session started`);
-      }
-      slot = taken;
-    }
-    usedSlots.add(slot); // released once, by close()
-    let child: ChildProcess;
-    let systemAppend: string;
-    try {
-      systemAppend = typeof o.systemAppend === 'function' ? o.systemAppend() : o.systemAppend;
-      const env = codexEnv({ parentEnv: engine.parentEnv ?? process.env, home: engine.home, sessionToken: o.sessionToken, extraEnv: engine.extraEnv });
-      child = spawnAppServer(engine.codexBin ?? 'codex', env, o.cwd);
-    } catch (e) {
-      slot.release();
-      throw e;
-    }
-    const s = new CodexSession(engine, slot, { ...o, systemAppend }, child);
+    const systemAppend = typeof o.systemAppend === 'function' ? o.systemAppend() : o.systemAppend;
+    const env = codexEnv({ parentEnv: engine.parentEnv ?? process.env, home: engine.home, sessionToken: o.sessionToken, extraEnv: engine.extraEnv });
+    const child = spawnAppServer(engine.codexBin ?? 'codex', env, o.cwd);
+    const s = new CodexSession(engine, { ...o, systemAppend }, child);
     try {
       await s.#start(systemAppend);
     } catch (e) {
@@ -721,13 +651,9 @@ class CodexSession implements DriverSession {
   async close(): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;
-    try {
-      this.interrupt();
-      if (this.#running !== null) await this.#running.catch(() => undefined);
-      // ends the server's stdin (it exits 0), then kills what is left in its group
-      await endAppServer(this.#child, this.#rpc, this.#engine.timeouts?.closeGraceMs ?? CLOSE_GRACE_MS, 'session closed by sbrain');
-    } finally {
-      this.#slot.release();
-    }
+    this.interrupt();
+    if (this.#running !== null) await this.#running.catch(() => undefined);
+    // ends the server's stdin (it exits 0), then kills what is left in its group
+    await endAppServer(this.#child, this.#rpc, this.#engine.timeouts?.closeGraceMs ?? CLOSE_GRACE_MS, 'session closed by sbrain');
   }
 }

@@ -17,7 +17,7 @@ import { codexAccounts, codexHome, codexRuntime, type CodexLaneConfig } from '..
 import type { Logger, LogFields } from '../src/core/log.js';
 import { m0Registry } from '../src/gate/actions.js';
 import { openSession } from '../src/gate/gateway.js';
-import { codexDriver, codexHomeEnv, codexSessionsOpen, takeCodexSlot, type CodexEngine, type CodexSlot, type CodexTurnUsage } from '../src/harness/codex/driver.js';
+import { codexDriver, codexHomeEnv, type CodexEngine, type CodexTurnUsage } from '../src/harness/codex/driver.js';
 import type { GetAccountRateLimitsResponse } from '../src/harness/codex/protocol/index.js';
 import type { RateLimitSnapshot } from '../src/harness/codex/protocol/v2/RateLimitSnapshot.js';
 import { runOneTurn, type DriverOpen } from '../src/harness/driver.js';
@@ -115,11 +115,10 @@ describe('codex windows (llmproxy/codex.ts, plan L2, C7)', () => {
 });
 
 describe('codex runtime config (core/lanes.ts codexRuntime, codexHome; plan C9, L3)', () => {
-  it('SBRAIN_CODEX_BIN and SBRAIN_CODEX_MAX_SESSIONS, defaults codex and 2; a malformed cap throws', () => {
-    expect(codexRuntime({})).toEqual({ bin: 'codex', maxSessions: 2 });
-    expect(codexRuntime({ SBRAIN_CODEX_BIN: '/opt/sbrain/codex/bin/codex', SBRAIN_CODEX_MAX_SESSIONS: '3' }))
-      .toEqual({ bin: '/opt/sbrain/codex/bin/codex', maxSessions: 3 });
-    for (const bad of ['0', '-1', '1.5', 'two', '65']) expect(() => codexRuntime({ SBRAIN_CODEX_MAX_SESSIONS: bad })).toThrow(/SBRAIN_CODEX_MAX_SESSIONS/);
+  it('SBRAIN_CODEX_BIN, default codex; no session cap (SBRAIN_CODEX_MAX_SESSIONS is gone, D-316)', () => {
+    expect(codexRuntime({})).toEqual({ bin: 'codex' });
+    expect(codexRuntime({ SBRAIN_CODEX_BIN: '/opt/sbrain/codex/bin/codex', SBRAIN_CODEX_MAX_SESSIONS: '0' }))
+      .toEqual({ bin: '/opt/sbrain/codex/bin/codex' });
   });
 
   it('a codex home is <dataDir>/codex/<label>; a name that is not a label is refused', () => {
@@ -183,69 +182,12 @@ describe('codex driver metering and cap (plan C8, C9)', () => {
     expect(log.events.find(([m]) => m === 'codex_turn_usage_not_recorded')?.[1]).toMatchObject({ error: 'db down' });
   });
 
-  it('at most maxSessions sessions per account: one more is refused before any process starts; close frees the slot', async () => {
+  it('no session cap per account (D-316): many sessions open at once on one account', async () => {
     const f = fakeBin({});
-    const e = engine(f.bin, { account: 'capped', maxSessions: 2 });
-    const a = await codexDriver(e).open(OPEN);
-    const b = await codexDriver(e).open(OPEN);
-    expect(codexSessionsOpen('capped')).toBe(2);
-    const spawnsBefore = readFileSync(f.argv, 'utf8');
-    rmSync(f.argv);
-    await expect(codexDriver(e).open(OPEN)).rejects.toThrow(/codex account capped has 2 sessions open, its cap \(2\): no session started/);
-    expect(existsSync(f.argv)).toBe(false); // nothing was spawned
-    expect(spawnsBefore).toContain('app-server');
-    // another account is not affected
-    const other = await codexDriver(engine(f.bin, { account: 'other', maxSessions: 2 })).open(OPEN);
-    await other.close();
-    await a.close();
-    await a.close(); // idempotent: releases once
-    expect(codexSessionsOpen('capped')).toBe(1);
-    const c = await codexDriver(e).open(OPEN);
-    await Promise.all([b.close(), c.close()]);
-    expect(codexSessionsOpen('capped')).toBe(0);
-    // a session whose open failed releases its slot too
-    await expect(codexDriver(engine(fakeBin({ models: ['other-model'] }).bin, { account: 'capped', maxSessions: 1 })).open(OPEN)).rejects.toThrow(/model\/list/);
-    expect(codexSessionsOpen('capped')).toBe(0);
-  });
-
-  it('a slot taken ahead (a mission\'s pick, D-307) counts against the cap; the session opens on it, once, and close releases it', async () => {
-    const f = fakeBin({});
-    const e = engine(f.bin, { account: 'slotted', maxSessions: 1 });
-    const take = (account: string): CodexSlot => {
-      const s = takeCodexSlot(account, 1);
-      if (s === null) throw new Error(`no free slot on ${account}`);
-      return s;
-    };
-    const slot = take('slotted');
-    expect(slot.held).toBe(true);
-    expect(codexSessionsOpen('slotted')).toBe(1);
-    expect(takeCodexSlot('slotted', 1)).toBeNull(); // the last slot: a second taker loses at once
-    await expect(codexDriver(e).open(OPEN)).rejects.toThrow(/has 1 sessions open, its cap \(1\)/); // nor can an open without it
-    const s = await codexDriver({ ...e, slot }).open(OPEN);
-    expect(codexSessionsOpen('slotted')).toBe(1); // the session took the slot over: not counted twice
-    await expect(codexDriver({ ...e, slot }).open(OPEN)).rejects.toThrow(/its cap \(1\)/); // a slot opens one session
-    await s.close();
-    expect(slot.held).toBe(false);
-    expect(codexSessionsOpen('slotted')).toBe(0);
-    slot.release(); // the holder's own release after the session's: a no-op
-    expect(codexSessionsOpen('slotted')).toBe(0);
-    // a slot released before any session (a deferral after the pick) frees it; one failed open releases its slot
-    const unused = take('slotted');
-    unused.release();
-    unused.release();
-    expect(codexSessionsOpen('slotted')).toBe(0);
-    const doomed = take('slotted');
-    await expect(codexDriver(engine(fakeBin({ models: ['other-model'] }).bin, { account: 'slotted', maxSessions: 1, slot: doomed })).open(OPEN))
-      .rejects.toThrow(/model\/list/);
-    expect(doomed.held).toBe(false);
-    expect(codexSessionsOpen('slotted')).toBe(0);
-    // a slot of another account is ignored: the session takes its own
-    const elsewhere = take('elsewhere');
-    const t = await codexDriver({ ...e, slot: elsewhere }).open(OPEN);
-    expect([codexSessionsOpen('slotted'), codexSessionsOpen('elsewhere')]).toEqual([1, 1]);
-    await t.close();
-    elsewhere.release();
-    expect([codexSessionsOpen('slotted'), codexSessionsOpen('elsewhere')]).toEqual([0, 0]);
+    const e = engine(f.bin, { account: 'busy' });
+    const sessions = await Promise.all([1, 2, 3, 4].map(() => codexDriver(e).open(OPEN)));
+    expect(sessions).toHaveLength(4);
+    await Promise.all(sessions.map((s) => s.close()));
   });
 });
 

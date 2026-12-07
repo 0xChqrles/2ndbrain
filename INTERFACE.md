@@ -28,11 +28,11 @@
 >   *Amended by D-259:* a bundle that went out only in part (a later member failed, or a halt or a newer message stopped
 >   it after the reply) gets its `done` notification too: what went out first, then what did not and why. It says
 >   "Nothing went out" only when no member succeeded.
-> - **When no lane has room** (step 4, D-293): an owner turn (web, a topic, `sbrain chat`) is answered at once with
->   "No Claude lane has room for this right now: both plans are at their reserve and the API lane is capped or not
->   configured (the first one reopens <day> <time> <zone>). Nothing ran; send it again then." (`sbrain chat` prints its
->   own line); `sbrain attach` says both plans are at their reserve and exits 75. Background work waits silently;
->   alert 3 tells the owner once when a route's whole ladder has no room (D-295).
+> - **When every lane is refused** (step 4, D-293, D-316): an owner turn (web, a topic, `sbrain chat`) is answered at
+>   once with "Anthropic refuses every configured Claude lane right now (both plans, and the Console key if there is
+>   one; the first one reopens <day> <time> <zone>). Nothing ran; send it again then." (`sbrain chat` prints its own
+>   line); `sbrain attach` says so and exits 75. Only a vendor's refusal gets there: sbrain has no reserve and no spend
+>   cap. Background work waits silently; alert 3 tells the owner once when a route's whole ladder is refused (D-295).
 > - **No rendering hygiene:** links, previews and formatting are normal (D-55 withdrawn).
 > - **Attention settings are just settings:** no tighten/loosen split, no confirm card for loosening (§11.4).
 > - The tiering, the interrupt cap, decision windows, focus, quiet hours, the brief and visible silence are unchanged:
@@ -183,9 +183,7 @@ Owner-tunable settings are deliberately **not** in signed git policy. The owner-
   ACTIONS §9.5, until `owner_rules` exists).
 - *As built (D-281):* `heartbeat_minutes`, the interval between CoS heartbeats, an integer from 30 to 60 (default 45).
   The heartbeat skips quiet hours and mode `off`, and wakes the CoS only when its digest has something new.
-- *As built (D-290):* `lane_budgets`, the API lanes' dollar caps, e.g. `{"claude-api": {"day": 10, "month": 100},
-  "gemini-api": {"day": 2, "month": 20}}` (`null` = no cap); the metering proxy refuses an API-lane call at the cap
-  (ACTIONS §9.10).
+- *Removed (D-316):* `lane_budgets`, the API lanes' dollar caps (D-290). No spend cap; a stored row is read by nothing.
 
 ### 11.5 Briefs and visible silence
 
@@ -214,14 +212,14 @@ Owner-tunable settings are deliberately **not** in signed git policy. The owner-
   Not yet: possibly forgotten, dossier edits, memory review, "Handled silently" with sampled spot-checks (all P1), and the weekly report.
 
   **As built for step 4 (D-295):** a `Lanes:` line before the health line: each Claude plan and codex account (its
-  binding window's utilization and reset, "at reserve until …" or "refused until …" when system work skips it, "no
-  data yet" when configured but never observed), then `claude-api` and `gemini-api` with their spend this month
-  against the cap when one is set (`llmproxy/headroom.ts`, the picker's own inputs and thresholds). Omitted while no
+  binding window's utilization and reset, "refused until …" when its vendor refuses it, "no
+  data yet" when configured but never observed), then `claude-api` and `gemini-api` with their spend this month,
+  information only (`llmproxy/headroom.ts`, the picker's own inputs and rule; no reserve, no cap, D-316). Omitted while no
   lane was observed, so replay and selftest output stay byte-stable; it replaces the health line's plan percentage.
   `sbrain status` and `/status` print the same text. A lane is judged for the models the routes run on it (D-296): a
-  full window scoped to a family no route runs there is not shown, and a lane closed for some of its models only reads
-  `claude-a 7d 30% (resets Mon 14:00; 7d_opus 97% at reserve)`. Alert 3 fires when a route's whole ladder is
-  exhausted; reaching one lane's reserve is silent. The lane-headroom history (§13.5) waits for the weekly report.
+  refused window scoped to a family no route runs there is not shown, and a lane closed for some of its models only reads
+  `claude-a 7d 30% (resets Mon 14:00; 7d_opus rejected)`. Alert 3 fires when every lane of a route's ladder is
+  refused; one lane refused is silent. The lane-headroom history (§13.5) waits for the weekly report.
 - **Weekly system report** (Sunday) [graft:pragmatist §11.1]:
   1. cost per agent (plus mission CI-minute estimates from P2);
   2. approvals: count, median time-to-decide, % unmodified, edit distance of approved drafts;

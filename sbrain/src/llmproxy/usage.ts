@@ -42,7 +42,7 @@ export function mergeUsage(a: AnthropicUsage, b: AnthropicUsage): AnthropicUsage
 /**
  * Weighted plan units. How Anthropic counts plan usage isn't published; we weight like API pricing ratios
  * (cache reads at 0.1, cache writes at 1.25 for 5 min and 2 for 1 h) so that a cached prefix doesn't dominate
- * attribution [ASSUMPTION, D-122]. The utilization headers stay the authority for shedding.
+ * attribution [ASSUMPTION, D-122]. Information only (D-316).
  */
 export function weightedTokens(u: AnthropicUsage): number {
   const write5m = u.cache_creation_5m;
@@ -203,47 +203,15 @@ export function windowFamily(window: string): string | null {
   return MODEL_FAMILIES.find((f) => window.endsWith(`_${f}`)) ?? null;
 }
 
-export interface ShedPolicy {
-  /** Event-driven sessions stop when any window's utilization reaches this. */
-  event: number;
-  /** Owner-triggered sessions stop here, leaving the rest for the owner's own Claude Code use. */
-  owner: number;
-  /**
-   * A mission's pre-flight pick (llmproxy/pool.ts, plan L5): a plan above this does not start a mission, so a long
-   * one does not start at 94% and get shed mid-run. The proxy never reads it: a running mission is `event` work, so
-   * the picker caps it at `event` (D-292).
-   */
-  mission?: number;
-}
-
 /**
- * D-122 as amended by D-207 (owner, 2026-12-02: two subscriptions, "get rid of this 80% limit"): event-driven and
- * owner-triggered work both stop at 95% of a window, and at any window whose status is not `allowed`; a mission's
- * pre-flight pick stops at 90% (D-291). Override with SBRAIN_PLAN_SHED=event=<0..1>,owner=<0..1>,mission=<0..1>
- * (`parseShedPolicy`). Applied per lane (D-290): a session is shed on its own lane's windows only.
+ * Why a call on these windows is refused, or null: only a window whose status Anthropic reports as refusing (anything
+ * but `allowed` / `allowed_warning`). sbrain sets no reserve of its own below the vendor's limit (D-316, superseding
+ * D-122/D-207's thresholds). `model`: the call's, for model-scoped windows.
  */
-export const DEFAULT_SHED: ShedPolicy = { event: 0.95, owner: 0.95, mission: 0.9 };
-
-/** `event=0.9,owner=0.95,mission=0.9` → a policy (keys may be omitted); null when malformed. */
-export function parseShedPolicy(spec: string | undefined, base: ShedPolicy = DEFAULT_SHED): ShedPolicy | null {
-  if (spec === undefined || spec.trim() === '') return base;
-  const out = { ...base };
-  for (const part of spec.split(',')) {
-    const m = /^\s*(event|owner|mission)\s*=\s*(0(?:\.\d+)?|1(?:\.0+)?)\s*$/.exec(part);
-    if (!m) return null;
-    out[m[1] as 'event' | 'owner' | 'mission'] = Number(m[2]);
-  }
-  return out;
-}
-
-/** Why a call by `priority` on these windows is refused, or null. `model`: the call's, for model-scoped windows. */
-export function shedReason(priority: 'owner' | 'event', windows: readonly PlanWindow[], policy: ShedPolicy = DEFAULT_SHED,
-  model?: string | null): string | null {
+export function shedReason(windows: readonly PlanWindow[], model?: string | null): string | null {
   for (const w of windows) {
     if (!windowApplies(w.window, model)) continue;
     if (w.status !== null && w.status !== 'allowed' && w.status !== 'allowed_warning') return `plan_${w.window}_${w.status}`;
-    const limit = priority === 'owner' ? policy.owner : policy.event;
-    if (w.utilization !== null && w.utilization >= limit) return `plan_${w.window}_${Math.round(w.utilization * 100)}pct`;
   }
   return null;
 }

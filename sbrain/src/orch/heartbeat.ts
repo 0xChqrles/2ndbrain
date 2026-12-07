@@ -6,8 +6,6 @@
 //                      row, outside quiet hours (or mode `off`) and with no halt or pause, it computes the digest and
 //                      writes one `heartbeats` row: empty → no wake; no new event and the same standing items as the
 //                      last wake the CoS handled (or will) → no wake; otherwise the row and its `cos.heartbeat` job, in one transaction.
-//                      With a lane picker (serve) and no plan with room for the wake, no row at all (`no_room`): the
-//                      next tick's window still starts at the last row, so no event is dropped (D-293 (2))
 //   heartbeatDigest    the digest over the data step 2 has: events triaged since the last row that opened no case (and
 //                      had no ask triaged into one) and are not noise or the owner's own; commitments overdue or due within 2 h; cases waiting on the
 //                      owner or a Lead (proposed, paused, awaiting_consult); proposals pending the owner. The full
@@ -17,8 +15,9 @@
 //                      (notify_owner). Run at most once: an attempt that started and did not finish is not run again
 //                      (its shell and web effects would repeat); its sbrain tools are keyed on the trigger (D-277). The
 //                      directives and the CoS's directory are prepared before the run's row (a failure retries), and the
-//                      job's lease-lost signal kills the session (D-282). On the plans only; with no room (the tick saw
-//                      some, a plan filled since) the job is deferred until the first reopening, unattempted (D-293 (2))
+//                      job's lease-lost signal kills the session (D-282). On route lead (the plans, then the Console
+//                      key; D-316); with every lane refused by its vendor the job is deferred until the first
+//                      reopening, unattempted (D-293 (2)): the wake is written, never dropped
 //
 // No crash point: the row and its job commit together, and the session's run is never repeated (D-281).
 
@@ -43,8 +42,8 @@ export const DIGEST_LIMIT = 20;
 export const HEARTBEAT_TIMEOUT_MS = 10 * 60_000;
 /** Attempts of a `cos.heartbeat` job: a re-run after a crash only sees the attempt and stops (cosHeartbeatStage). */
 export const HEARTBEAT_ATTEMPTS = 3;
-/** The CoS's heartbeat session: a background session on the plans only (waiting beats paying, plan L6; D-293 (5)). */
-export const HEARTBEAT_PICK = { route: 'lead', only: ['claude-plans'], priority: 'event' } as const satisfies StepPick;
+/** The CoS's heartbeat session: a background session on route lead, any of its lanes (D-293 (5), D-316). */
+export const HEARTBEAT_PICK = { route: 'lead' } as const satisfies StepPick;
 
 const HEARTBEAT_LOCK = 0x73686274; // 'shbt': one tick at a time (one serve per database; tests may call it concurrently)
 /** Cases waiting on someone: the owner (a card, a paused case) or a Lead. In-flight pipeline states are not listed. */
@@ -152,8 +151,6 @@ export function heartbeatMinutes(v: unknown): number {
 
 export type HeartbeatTickResult =
   | { status: 'not_due' | 'halted' | 'quiet' }
-  /** A wake was due but no plan has room: no row, so the next tick's window still covers these events. */
-  | { status: 'no_room'; until: Date | null; items: number }
   | { status: 'empty' | 'unchanged' | 'woke'; id: string; items: number };
 
 /** One tick of the heartbeat timer (see the header). Never calls a model; at most one row per due tick. */
@@ -191,13 +188,6 @@ export async function heartbeatTick(deps: Pick<OrchDeps, 'sql' | 'gate' | 'now' 
                                                        AND r.trigger_ref = h.id AND r.status NOT IN ('ok', 'running'))))
       ORDER BY h.created_at DESC, h.id DESC LIMIT 1`;
     const reason = items === 0 ? 'empty' : digest.events_total === 0 && lastWake?.digest_sha.equals(sha) === true ? 'unchanged' : 'woke';
-    // A wake no plan has room for writes no row: a woke row would move the next window past these events while its
-    // session waited, and every later tick would add another waiting wake. The next tick (a minute later: no row, so
-    // it is due) tries again over the same window (D-293 (2)).
-    if (reason === 'woke' && deps.picker) {
-      const room = await deps.picker.pick(HEARTBEAT_PICK);
-      if (room.kind === 'queue') return { status: 'no_room', until: room.until, items };
-    }
     const [row] = await tx<{ id: string }[]>`
       INSERT INTO heartbeats (slot, since, digest, digest_sha, items, woke, reason)
       VALUES (${now}, ${since}::timestamptz, ${tx.json(digest)}, ${sha}, ${items}, ${reason === 'woke'}, ${reason})
@@ -207,7 +197,6 @@ export async function heartbeatTick(deps: Pick<OrchDeps, 'sql' | 'gate' | 'now' 
     return { status: reason, id: row.id, items };
   });
   if (r.status === 'woke') deps.log?.info('heartbeat: waking the CoS', { heartbeat: r.id, items: r.items });
-  if (r.status === 'no_room') deps.log?.debug('heartbeat: no plan has room, waiting', { items: r.items, until: r.until?.toISOString() ?? null });
   return r;
 }
 

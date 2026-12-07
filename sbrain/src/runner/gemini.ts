@@ -104,7 +104,7 @@ export function createGeminiEngine(opts: GeminiOptions): StepEngine {
         if (!res.ok) {
           const err = ((body ?? {}) as Record<string, unknown>)['error'] as Record<string, unknown> | undefined;
           if (err?.['message'] === PROXY_HALTED) throw new StepError('halted', 'gemini: halted', res.status);
-          // The lane has no room (D-293): the proxy's spend cap on gemini-api (402, by its error type).
+          // The lane is refused (D-293): a proxy refusal by its error type (the proxy caps no spend, D-316).
           if (typeof err?.['type'] === 'string' && PROXY_SHED_TYPES.includes(err['type'])) {
             throw new StepError('shed', `gemini: lane refused (HTTP ${res.status})`, res.status);
           }

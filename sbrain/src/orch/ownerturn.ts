@@ -293,10 +293,10 @@ export function resumableOn(threadLane: Lane | null, lane: ClaudeLane | undefine
   return lane === undefined || (threadLane ?? 'claude-a') === lane;
 }
 
-/** The owner's reply when no lane has room for their turn (plan L7): nothing ran, and when it can. */
+/** The owner's reply when Anthropic refuses every Claude lane for their turn (plan L7, D-316): nothing ran, and when it can. */
 export function noLaneReply(until: Date | null, timeZone: string): string {
-  return 'No Claude lane has room for this right now: both plans are at their reserve and the API lane is capped or '
-    + `not configured (${exhaustedText(until, timeZone)}). Nothing ran; send it again then.`;
+  return 'Anthropic refuses every configured Claude lane right now (both plans, and the Console key if there is one; '
+    + `${exhaustedText(until, timeZone)}). Nothing ran; send it again then.`;
 }
 
 /**
@@ -349,7 +349,7 @@ export async function leadTurnStage(deps: OwnerTurnDeps, threadId: string, messa
   // One run per owner message (agent, `message`, its id): its output is reused by a re-run, and its trigger keys the
   // agent's effecting tools (D-277). The session is the run's: origin `web` (`telegram` for a topic turn), priority
   // `owner`, closed after the turn. Its lane (plan L7, L9; D-293): the lead ladder (a plan, then the API lane), the
-  // thread's own lane kept while it has room; with no room anywhere the owner is told and nothing runs.
+  // thread's own lane kept while it is eligible; with every lane refused by Anthropic the owner is told and nothing runs.
   let out: z.infer<typeof TurnOutput>;
   try {
     out = TurnOutput.parse(await runStep(deps, { agent: t.agent_id, runtime: 'agent', triggerKind: 'message', triggerRef: messageId,

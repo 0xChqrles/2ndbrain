@@ -164,7 +164,7 @@ export function parseClaudeResult(o: ChildOutcome, model: string): RawAttempt {
     const status = typeof result['api_error_status'] === 'number' ? result['api_error_status'] : null;
     const text = typeof result['result'] === 'string' ? result['result'] : '';
     if (text.includes(PROXY_HALTED)) throw new StepError('halted', 'claude: halted', status);
-    // The lane has no room (D-293): the proxy's plan or spend refusal (402, by its error type), or the provider's own
+    // The lane is refused (D-293): the proxy's refused-window answer (402, by its error type), or the provider's own
     // usage limit (429, or Claude Code's "usage limit" result). The caller may run the step on the next lane.
     if (PROXY_SHED_TYPES.some((t) => text.includes(t)) || status === 429 || (status === null && /usage limit/i.test(text))) {
       throw new StepError('shed', `claude: lane refused${status !== null ? ` (HTTP ${status})` : ''}`, status);

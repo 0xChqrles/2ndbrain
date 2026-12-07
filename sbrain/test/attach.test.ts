@@ -383,26 +383,26 @@ describe.skipIf(!TEST_DB_URL)('sbrain attach, CLI path (live database, stand-in 
       expect(readFileSync(argvFile, 'utf8')).toContain('--remote-control');
       await db.sql`DELETE FROM jobs`;
 
-      // The owner's TUI runs on the plan the picker names (D-293), and stops, saying so, when both are at their reserve.
+      // The owner's TUI runs on the lane the picker names (D-293), and stops, saying so, when Anthropic refuses every one.
       const picker = createLanePicker({ sql: db.sql, models: defaultModels(),
         lanes: { claude: [{ lane: 'claude-a', account: 'a' }, { lane: 'claude-b', account: 'b' }], codex: [], gemini: null } });
-      const plan = async (lane: string, account: string, u: number): Promise<void> => {
+      const plan = async (lane: string, account: string, u: number, status = 'allowed'): Promise<void> => {
         await db.sql`INSERT INTO plan_windows (lane, account, provider, window_name, status, utilization, resets_at)
-          VALUES (${lane}, ${account}, 'anthropic', '5h', 'allowed', ${u}, ${new Date(Date.now() + 3_600_000)})
-          ON CONFLICT (lane, account, window_name) DO UPDATE SET utilization = EXCLUDED.utilization`;
+          VALUES (${lane}, ${account}, 'anthropic', '5h', ${status}, ${u}, ${new Date(Date.now() + 3_600_000)})
+          ON CONFLICT (lane, account, window_name) DO UPDATE SET utilization = EXCLUDED.utilization, status = EXCLUDED.status`;
       };
       await plan('claude-a', 'a', 0.3);
-      await plan('claude-b', 'b', 0.96);
+      await plan('claude-b', 'b', 1, 'rejected');
       const picked = await runAttach(args, { ...common, picker, onExit: async (_t, ctx) => {
         const [s] = await db.sql<{ lane: string | null }[]>`SELECT lane FROM sessions WHERE id = ${ctx.gateSessionId}`;
         rcLines.push(`lane=${s?.lane ?? 'none'}`);
       } });
       expect(picked.code).toBe(0);
       expect(rcLines).toContain('lane=claude-a');
-      await plan('claude-a', 'a', 0.99);
+      await plan('claude-a', 'a', 1, 'rejected');
       const full = await runAttach(args, { ...common, picker });
       expect(full.code).toBe(75);
-      expect(rcLines.at(-1)).toMatch(/^both Claude plans are at their reserve \(the first one reopens .*\): the proxy would refuse this session$/);
+      expect(rcLines.at(-1)).toMatch(/^every Claude lane is refused by Anthropic \(the first one reopens .*\): the session would get no answer$/);
       await db.sql`DELETE FROM plan_windows`;
       await db.sql`DELETE FROM jobs`;
 

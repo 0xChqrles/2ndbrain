@@ -12,11 +12,11 @@
 #   rule      other_vendor: no primary; the ladder lists every candidate (the cross-vendor review)
 #   ladder    the lanes in order (§12.2, plan L6), the primary's own lane first. `claude-plans` = the Claude plan in use,
 #             then the other (D-247); `claude-api`, `codex`, `gemini-api` are single lanes. A bare lane runs the
-#             primary; a map {lane, model, effort | thinking} runs that model there. `enabled: false`: listed, not
-#             used yet: the codex step engine (runner/codex.ts, D-312) is built but each step route's codex rung stays
-#             off until that route's lane-quality eval passes (plan W3, §13.3: `sbrain eval <suite> --llm live --model
-#             qreader=openai/gpt-6.2-sol@medium`); serve refuses an enabled one on a model codex does not run. Waiting
-#             beats paying: at the bottom of a ladder the work waits for the next reset.
+#             primary; a map {lane, model, effort | thinking} runs that model there. `enabled: false` lists a rung
+#             without using it (an owner knob; none is off, D-316); serve refuses an enabled codex rung on a model codex
+#             does not run. No reserve, spend cap or session cap (D-316): a lane is skipped only when its vendor
+#             refuses it, and the paid Console key (claude-api) is the last rung of every Anthropic ladder, so work runs
+#             rather than waits. Only when every lane is refused does the work wait for the first reopening.
 #
 # Lanes run one vendor each: claude-plans and claude-api Anthropic (the unmodified claude binary), codex OpenAI (its
 # own ChatGPT login), gemini-api Google (D-243). Exact ids from the live checks (Claude 2026-11-30, codex model/list
@@ -26,13 +26,13 @@
 routes:
   # Steps: the Q-reader, the CoS case step (runner/steps/cos.ts; the CoS's session runs on `lead`), captures, bulk.
   qreader:  {primary: anthropic/claude-opus-5-5, effort: medium,
-             ladder: [claude-plans, {lane: codex, model: openai/gpt-6.2-sol, effort: medium, enabled: false}]}
+             ladder: [claude-plans, {lane: codex, model: openai/gpt-6.2-sol, effort: medium}, claude-api]}
   cos:      {primary: anthropic/claude-opus-5-5, effort: medium,
-             ladder: [claude-plans, {lane: codex, model: openai/gpt-6.2-sol, effort: medium, enabled: false}]}
+             ladder: [claude-plans, {lane: codex, model: openai/gpt-6.2-sol, effort: medium}, claude-api]}
   recap:    {primary: anthropic/claude-opus-5-5, effort: medium,
-             ladder: [claude-plans, {lane: codex, model: openai/gpt-6.2-sol, effort: medium, enabled: false}]}
+             ladder: [claude-plans, {lane: codex, model: openai/gpt-6.2-sol, effort: medium}, claude-api]}
   bulk:     {primary: anthropic/claude-opus-5-5, effort: medium,
-             ladder: [claude-plans, {lane: codex, model: openai/gpt-6.2-sol, effort: medium, enabled: false}]}
+             ladder: [claude-plans, {lane: codex, model: openai/gpt-6.2-sol, effort: medium}, claude-api]}
   # Every agent session (Leads, the CoS, the heartbeat, missions) in quick mode, and thorough work: `--thorough`,
   # attach, thorough consults, chat in the plan and decide modes (D-286: an agent definition's model_route does not
   # pick a session's route yet). Owner turns resume Claude transcripts: no codex.
@@ -43,15 +43,17 @@ routes:
   # the draft falls over to Opus on a plan, as on a refusal (orch fallOverOnFailure); at the bottom of the ladder the
   # card carries the CoS's plain draft (§15.1 step 7).
   writer:   {primary: google/gemini-4-hydrogen, thinking: low,
-             ladder: [gemini-api, {lane: claude-plans, model: anthropic/claude-opus-5-5, effort: medium}]}
-  # Missions: picked before the mission starts, at the 0.90 pre-flight limit, and pinned (D-305); the rung's model
+             ladder: [gemini-api, {lane: claude-plans, model: anthropic/claude-opus-5-5, effort: medium},
+                      {lane: claude-api, model: anthropic/claude-opus-5-5, effort: medium}]}
+  # Missions: picked before the mission starts and pinned (D-305); the rung's model
   # and effort run its session. The §10.2 profiles (code, deepcode, ultracode) add mission_<profile> rows when built.
   mission:  {primary: anthropic/claude-opus-5-5, effort: medium,
-             ladder: [claude-plans, {lane: codex, model: openai/gpt-6.2-sol, effort: medium}]}
+             ladder: [claude-plans, {lane: codex, model: openai/gpt-6.2-sol, effort: medium}, claude-api]}
   # The cross-vendor review of a mission that committed code (D-309): the other vendor's rung only (codex reviews Claude's
-  # missions, a Claude plan Codex's), at the mission limit; no room skips the review, it never waits or pays.
+  # missions, Claude Codex's: a plan, then the Console key); with every such lane refused the review waits (D-316).
   review:   {rule: other_vendor,
-             ladder: [{lane: codex, model: openai/gpt-6.2-sol, effort: high}, {lane: claude-plans, model: anthropic/claude-opus-5-5, effort: high}]}
+             ladder: [{lane: codex, model: openai/gpt-6.2-sol, effort: high}, {lane: claude-plans, model: anthropic/claude-opus-5-5, effort: high},
+                      {lane: claude-api, model: anthropic/claude-opus-5-5, effort: high}]}
   # Not built: no step runs it yet (system/agents/checker.md). Another vendor than the Writer's draft.
-  checker:  {primary: anthropic/claude-opus-5-5, effort: medium, ladder: [claude-plans]}
+  checker:  {primary: anthropic/claude-opus-5-5, effort: medium, ladder: [claude-plans, claude-api]}
   # Later: extract_hi, embed (when the eval asks), second_opinion, critic, transcribe, judge (evals).

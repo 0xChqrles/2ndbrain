@@ -100,13 +100,13 @@ describe.skipIf(!TEST_DB_URL)('the four alerts', () => {
       ('slack-x', '_alive', 'running', ${new Date(now.getTime() - 5 * 60_000)}), ('tg-x', '_alive', 'running', ${now})`;
     await setHalt(db.sql, { actor: 'owner:cli', reason: null });
     await db.sql`INSERT INTO plan_windows (lane, account, provider, window_name, status, utilization, resets_at, observed_at)
-      VALUES ('claude-a', 'a', 'anthropic', '5h', 'allowed_warning', 0.97, ${new Date(now.getTime() + H)}, ${now}),
+      VALUES ('claude-a', 'a', 'anthropic', '5h', 'rejected', 1, ${new Date(now.getTime() + H)}, ${now}),
              ('claude-a', 'a', 'anthropic', '7d', 'allowed', 0.4, ${new Date(now.getTime() + 24 * H)}, ${now})`;
-    // Without the lane configuration the observed lanes are the pool: plan A alone at its reserve leaves no lane (D-295).
+    // Without the lane configuration the observed lanes are the pool: plan A alone, refused, leaves no lane (D-295).
     const c3 = await evaluateAlerts(db.sql, now);
     let keys = c3.map((c) => `${c.alert}:${c.key}`);
     expect(keys).toEqual(['2:source:slack-x', '3:ladder:claude-plans']); // the owner's own halt is not an alert
-    // With plan B configured and unobserved, plan A at its reserve is silent: the ladder moves on (INTERFACE §11).
+    // With plan B configured and unobserved, plan A refused is silent: the ladder moves on (INTERFACE §11).
     const plans = { lanes: { claude: [{ lane: 'claude-a' as const, account: 'a' }, { lane: 'claude-b' as const, account: 'b' }], codex: [], gemini: null } };
     expect((await evaluateAlerts(db.sql, now, plans)).filter((c) => c.alert === 3)).toEqual([]);
     // Plan B refusing too: one condition for the whole ladder, not one per window.

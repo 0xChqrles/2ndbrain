@@ -22,7 +22,7 @@ export type Thinking = (typeof THINKING)[number];
 
 /**
  * Ladder entries name lanes (§12.1, plan L1, L6). `claude-plans` is the Claude plan in use, then the other one (D-247:
- * one plan until it reaches the reserve; which one is the picker's choice); the others are single lanes.
+ * one plan until Anthropic refuses it; which one is the picker's choice); the others are single lanes.
  */
 export const LANE_REFS = ['claude-plans', 'claude-api', 'codex', 'gemini-api'] as const;
 export type LaneRef = (typeof LANE_REFS)[number];
@@ -40,7 +40,7 @@ export interface LadderStep extends ModelRef {
   lane: LaneRef;
   effort?: Effort;
   thinking?: Thinking;
-  /** false: listed but not used yet (the codex step engine stays off until a lane-quality eval, plan W3). */
+  /** false: listed but not used (an owner knob in models.yaml; none is off in the repo's file, D-316). */
   enabled: boolean;
 }
 
@@ -172,8 +172,8 @@ export const SESSION_ROUTES = ['lead', 'lead_thorough'] as const;
 /** The routes the built steps run by name (runner/steps/*: the Q-reader, the CoS case step, the recap, the Writer). */
 export const STEP_ROUTES = ['qreader', 'cos', 'recap', 'writer'] as const;
 /**
- * The step routes whose ladder ends on a codex rung (§12.3, plan L6, W3): `enabled: false` until a lane-quality eval on
- * recorded cases passes for the route (§13.3, D-312); test/codex.step.test.ts holds the repo's file to that.
+ * The step routes whose ladder has a codex rung (§12.3, plan L6, W3): enabled (D-316: no quality gate keeps a lane
+ * unused); test/codex.step.test.ts holds the repo's file to that.
  */
 export const CODEX_STEP_ROUTES = ['qreader', 'cos', 'recap', 'bulk'] as const;
 /** The route missions are picked on by name (orch/missions.ts MISSION_ROUTE, D-305). */

@@ -78,16 +78,16 @@ describe.skipIf(!TEST_DB_URL)('sbrain chat (scripted Lead, live database)', () =
     expect(agent.map((m) => m.run_id)).toEqual(runs.map((x) => x.id));
   });
 
-  it('each turn runs on the plan the picker names (D-293); with both plans at their reserve the turn says so and nothing runs', async () => {
+  it('each turn runs on the lane the picker names (D-293); with every lane refused the turn says so and nothing runs', async () => {
     const gate = { registry: m0Registry(), timeZone: 'UTC' };
     const picker = createLanePicker({ sql: db.sql, models: defaultModels(),
       lanes: { claude: [{ lane: 'claude-a', account: 'a' }, { lane: 'claude-b', account: 'b' }], codex: [], gemini: null } });
-    const plan = async (lane: string, account: string, u: number): Promise<void> => {
+    const plan = async (lane: string, account: string, u: number, status = 'allowed'): Promise<void> => {
       await db.sql`INSERT INTO plan_windows (lane, account, provider, window_name, status, utilization, resets_at)
-        VALUES (${lane}, ${account}, 'anthropic', '5h', 'allowed', ${u}, ${new Date(Date.now() + 3_600_000)})
-        ON CONFLICT (lane, account, window_name) DO UPDATE SET utilization = EXCLUDED.utilization`;
+        VALUES (${lane}, ${account}, 'anthropic', '5h', ${status}, ${u}, ${new Date(Date.now() + 3_600_000)})
+        ON CONFLICT (lane, account, window_name) DO UPDATE SET utilization = EXCLUDED.utilization, status = EXCLUDED.status`;
     };
-    await plan('claude-a', 'a', 0.97);
+    await plan('claude-a', 'a', 1, 'rejected');
     await plan('claude-b', 'b', 0.4);
     const lines = ['First question.', 'Second question.', '/done'];
     const out: string[] = [];
@@ -96,7 +96,7 @@ describe.skipIf(!TEST_DB_URL)('sbrain chat (scripted Lead, live database)', () =
       activate: chatActivation({ sql: db.sql, gate, picker }, { agentId: 'pl:runtime', domain: 'synthetic' }),
       io: { read: async () => {
         const l = lines.shift() ?? null;
-        if (l === 'Second question.') await plan('claude-b', 'b', 0.99);
+        if (l === 'Second question.') await plan('claude-b', 'b', 1, 'rejected');
         return l;
       }, write: (t) => void out.push(t) },
       turn: async (i) => {
@@ -104,7 +104,7 @@ describe.skipIf(!TEST_DB_URL)('sbrain chat (scripted Lead, live database)', () =
         return { text: 'Fine.' };
       } });
     expect(lanes).toEqual(['claude-b']);
-    expect(out.some((l) => /^\(the Lead did not answer: both Claude plans are at their reserve \(the first one reopens .*\); nothing ran\)$/.test(l)))
+    expect(out.some((l) => /^\(the Lead did not answer: every Claude lane is refused by Anthropic \(the first one reopens .*\); nothing ran\)$/.test(l)))
       .toBe(true);
     await db.sql`DELETE FROM plan_windows`;
   });

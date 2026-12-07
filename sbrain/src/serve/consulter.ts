@@ -35,6 +35,9 @@ import { fetchMirror, leadWorkspace, leaseLeadWorktree, mirrorDir } from '../har
 import type { ConsultInput, ConsultOutcome, LeadConsulter } from '../orch/ports.js';
 import { DEFAULT_SYSTEM_DIR } from '../runner/charters.js';
 
+/** How often a consult callee whose every lane Anthropic refuses picks again while it waits (D-316). */
+const CALLEE_REPICK_MS = 60_000;
+
 export interface LeadConsulterDeps {
   sql: Sql;
   gate: GateDeps;
@@ -61,6 +64,8 @@ export interface LeadConsulterDeps {
    * lead ladder, the callee session moved onto the lane before the run. Orch's consults are picked by runStep.
    */
   picker?: LanePicker | null;
+  /** How often a waiting consult callee picks again (every Claude lane refused). Default CALLEE_REPICK_MS (tests: less). */
+  calleeRepickMs?: number;
 }
 
 export interface AgentConsulter extends LeadConsulter {
@@ -202,14 +207,21 @@ export function createLeadConsulter(deps: LeadConsulterDeps): AgentConsulter {
         try {
           const [m] = await sql<{ from_agent: string }[]>`SELECT from_agent FROM agent_messages WHERE id = ${c.messageId}`;
           const charter = sessionCharter(c.callee.agentId, systemDir);
-          // The callee's lane (plan L7, D-293): the lead ladder at the caller's priority; with no room it does not run
-          // and the consult times out at its deadline, as when the callee cannot start.
+          // The callee's lane (plan L7, D-293): the lead ladder (the plans, then the Console key; D-316). With every
+          // lane refused by Anthropic it waits for the first reopening (re-picking at least every minute) up to the
+          // consult's deadline, and only then does the consult time out, as when the callee cannot start.
           let lane: ClaudeLane | undefined;
           if (deps.picker) {
-            const [s] = await sql<{ priority: 'owner' | 'event' }[]>`SELECT priority FROM sessions WHERE id = ${c.callee.sessionId}`;
-            const pick = await deps.picker.pick({ route: c.request.mode === 'thorough' ? 'lead_thorough' : 'lead',
-              priority: s?.priority ?? 'event', harness: 'claude' });
-            if (pick.kind === 'queue') throw new Error(`no lane has room (${pick.reasons.join('; ').slice(0, 150)})`);
+            const route = c.request.mode === 'thorough' ? 'lead_thorough' : 'lead';
+            let pick = await deps.picker.pick({ route, harness: 'claude' });
+            while (pick.kind === 'queue') {
+              const left = c.deadline.getTime() - deps.now().getTime();
+              if (left <= 0) throw new Error(`every Claude lane is refused (${pick.reasons.join('; ').slice(0, 150)})`);
+              const every = deps.calleeRepickMs ?? CALLEE_REPICK_MS;
+              const reopen = pick.until === null ? every : Math.max(1_000, pick.until.getTime() - Date.now());
+              await new Promise<void>((res) => { setTimeout(res, Math.min(left, reopen, every)).unref(); });
+              pick = await deps.picker.pick({ route, harness: 'claude' });
+            }
             if (isClaudeLane(pick.lane)) {
               lane = pick.lane;
               await setSessionLane(sql, c.callee.sessionId, lane);

@@ -11,7 +11,7 @@
 //                           (`codex login --device-auth` under it, plan C9); never copied from another machine
 //
 // The codex runtime (D-303): SBRAIN_CODEX_BIN (default `codex`; on the VPS the pinned /opt/sbrain/codex/bin/codex,
-// deploy/codex/) and SBRAIN_CODEX_MAX_SESSIONS (concurrent sessions per account, default 2, plan C9).
+// deploy/codex/). No per-account session cap (D-316).
 // Dev (SBRAIN_ENV=dev): `SBRAIN_CRED_<NAME>` (core/config.ts readCredential), e.g. SBRAIN_CRED_CLAUDE_OAUTH_TOKEN_B
 // in ~/.config/2ndbrain/dev.env; the older names CLAUDE_CODE_OAUTH_TOKEN (plan A) and GEMINI_API_KEY are still read.
 // There is no dev ANTHROPIC_API_KEY variable: one in a shell would reach every Claude Code the owner runs.
@@ -61,10 +61,9 @@ export interface CodexLaneConfig {
   home: string;
 }
 
-/** How sbrain runs codex for every account: the binary and the per-account session cap (plan C9, C10; D-303). */
+/** How sbrain runs codex for every account: the binary (plan C10; D-303). */
 export interface CodexRuntime {
   bin: string;
-  maxSessions: number;
 }
 
 export interface Lanes {
@@ -76,14 +75,9 @@ export interface Lanes {
   codexRuntime: CodexRuntime;
 }
 
-/** The codex runtime from the env (SBRAIN_CODEX_BIN, SBRAIN_CODEX_MAX_SESSIONS); a malformed cap throws. */
+/** The codex runtime from the env (SBRAIN_CODEX_BIN). */
 export function codexRuntime(env: NodeJS.ProcessEnv = process.env): CodexRuntime {
-  const raw = env['SBRAIN_CODEX_MAX_SESSIONS']?.trim();
-  const maxSessions = raw === undefined || raw === '' ? 2 : Number(raw);
-  if (!Number.isSafeInteger(maxSessions) || maxSessions < 1 || maxSessions > 64) {
-    throw new Error('SBRAIN_CODEX_MAX_SESSIONS must be a whole number from 1 to 64');
-  }
-  return { bin: env['SBRAIN_CODEX_BIN']?.trim() || 'codex', maxSessions };
+  return { bin: env['SBRAIN_CODEX_BIN']?.trim() || 'codex' };
 }
 
 /** A codex account's CODEX_HOME: `<dataDir>/codex/<account>` (plan C9). Throws on a name that is not a label. */
@@ -166,7 +160,10 @@ export async function loadLanes(cfg: InstanceConfig, env: NodeJS.ProcessEnv = pr
   };
 }
 
-/** The Claude lanes' credentials, as the spawners take them; `plansOnly`: the subscription plans only. */
+/**
+ * The Claude lanes' credentials, as the spawners take them; `plansOnly`: the subscription plans only (the eval and
+ * replay test tools, so a recording never bills the Console key).
+ */
 export function claudeCredentials(lanes: Lanes, o: { plansOnly?: boolean } = {}): ClaudeCredentials {
   const out: Partial<Record<ClaudeLane, ClaudeAuth>> = {};
   for (const l of lanes.claude) if (!o.plansOnly || CLAUDE_PLAN_LANES.includes(l.lane)) out[l.lane] = l.auth;
@@ -179,12 +176,12 @@ export function planACredentials(token: string): ClaudeCredentials {
 }
 
 /**
- * The lane a spawn runs on when no pick names one: the first configured subscription plan (a, then b). Never
- * `claude-api`: the API lane is reached only when a pick names it (lead, owner turns, consults; plan L6, L7), because
- * waiting beats paying (ARCHITECTURE §12.2, D-289).
+ * The lane a spawn runs on when no pick names one: the first configured subscription plan (a, then b), else the
+ * Console key (`claude-api`): an instance with only a Console key runs (D-316, superseding D-289's "waiting beats
+ * paying").
  */
 export function defaultClaudeLane(creds: ClaudeCredentials): ClaudeLane | null {
-  return CLAUDE_PLAN_LANES.find((l) => creds[l] !== undefined) ?? null;
+  return CLAUDE_PLAN_LANES.find((l) => creds[l] !== undefined) ?? (creds['claude-api'] !== undefined ? 'claude-api' : null);
 }
 
 /** The default lane's config (lane and account): what the proxy files a Claude call under when neither its credential
@@ -238,9 +235,13 @@ export function laneSummary(lanes: Lanes): { claude: string; gemini: boolean; co
   return { claude: lanes.claude.map((l) => l.lane).join(','), gemini: lanes.gemini !== null, codex: lanes.codex.map((c) => c.account).join(',') };
 }
 
+/** The operator's hint when serve, chat or attach finds no Claude credential at all (a plan token or the Console key). */
+export const NO_CLAUDE_LANE = 'no Claude credential (credential claude-oauth-token, claude-oauth-token-b or anthropic-api-key; '
+  + 'in dev CLAUDE_CODE_OAUTH_TOKEN or SBRAIN_CRED_CLAUDE_OAUTH_TOKEN_B)';
+
 /**
- * The operator's hint when a command needs a Claude plan and neither is configured: serve, the live CLIs, attach and
- * chat. A Console key alone is not enough (the default lane is a plan, D-289).
+ * The operator's hint when a test tool (eval, replay) needs a Claude plan and neither is configured: a recording runs
+ * on the plans only.
  */
 export const NO_CLAUDE_PLAN = 'no Claude subscription token (credential claude-oauth-token or claude-oauth-token-b; '
   + 'in dev CLAUDE_CODE_OAUTH_TOKEN or SBRAIN_CRED_CLAUDE_OAUTH_TOKEN_B)';

@@ -17,7 +17,7 @@ import { killAll } from '../src/core/children.js';
 import type { CodexLaneConfig } from '../src/core/lanes.js';
 import { m0Registry } from '../src/gate/actions.js';
 import type { GateDeps } from '../src/gate/gateway.js';
-import { CODEX_MODELS, codexSessionsOpen, takeCodexSlot, type CodexTurnUsage } from '../src/harness/codex/driver.js';
+import { CODEX_MODELS, type CodexTurnUsage } from '../src/harness/codex/driver.js';
 import { codexMeter } from '../src/llmproxy/codex.js';
 import { createLanePicker } from '../src/llmproxy/picker.js';
 import { CODEX_RETRY_MS, pickLane, type PoolLanes, type PoolWindow } from '../src/llmproxy/pool.js';
@@ -95,7 +95,6 @@ describe('the codex step engine (plan W3, fake app-server)', () => {
     const env = readFileSync(f.env, 'utf8').trim().split('\n').map((l) => l.slice(0, l.indexOf('=')));
     expect(env.filter((k) => FORBIDDEN.test(k))).toEqual([]);
     expect(readFileSync(f.env, 'utf8')).toContain(`CODEX_HOME=${ACCOUNT.home}`);
-    expect(codexSessionsOpen('main')).toBe(0);
   });
 
   it('an invalid answer is retried once with the note, on a new ephemeral thread; invalid twice is `invalid_output`', async () => {
@@ -138,19 +137,6 @@ describe('the codex step engine (plan W3, fake app-server)', () => {
     expect(e.code).toBe('timeout');
     expect(sent(f.received(), 'turn/interrupt')).toHaveLength(1);
     expect(alive(Number(readFileSync(pidFile, 'utf8')))).toBe(false);
-    expect(codexSessionsOpen('main')).toBe(0);
-  });
-
-  it('an account with no free session slot is `shed` before any process starts (the cap missions share, D-303)', async () => {
-    const f = fake({ reply: JSON.stringify({ v: 1, label: 'x' }) });
-    const held = takeCodexSlot('main', 1);
-    try {
-      const e = await stepError(engine(f.bin, { maxSessions: 1 }).run(SPEC, AUTH));
-      expect(e.code).toBe('shed');
-      expect(existsSync(f.argv)).toBe(false);
-    } finally {
-      held?.release();
-    }
   });
 
   it('the halt: nothing starts while the sentinel exists (`halted`); a turn killed by the halt is `killed`', async () => {
@@ -181,7 +167,7 @@ describe('the codex step engine (plan W3, fake app-server)', () => {
     }
   });
 
-  it('a halt while the app-server opens (before `thread/start` is answered) is `killed`, within a second, with the slot free', async () => {
+  it('a halt while the app-server opens (before `thread/start` is answered) is `killed`, within a second', async () => {
     const sentinel = join(scratch, 'HALT-open');
     const pidFile = join(scratch, 'open.pid');
     const h = fake({ ignore: ['thread/start'], pidFile });
@@ -198,7 +184,6 @@ describe('the codex step engine (plan W3, fake app-server)', () => {
       expect(Date.now() - killedAt).toBeLessThan(1_000);
       expect(alive(Number(readFileSync(pidFile, 'utf8')))).toBe(false);
       expect(sent(h.received(), 'turn/start')).toHaveLength(0);
-      expect(codexSessionsOpen('main')).toBe(0);
     } finally {
       rmSync(sentinel);
     }
@@ -209,7 +194,6 @@ describe('the codex step engine (plan W3, fake app-server)', () => {
     expect((await stepError(engine(f.bin, { maxPromptBytes: 10 }).run(SPEC, AUTH))).code).toBe('input_too_large');
     expect((await stepError(engine(f.bin, { maxPromptBytes: 1_000 }).run({ ...SPEC, system: 'x'.repeat(1_001) }, AUTH))).code).toBe('input_too_large');
     expect(existsSync(f.argv)).toBe(false);
-    expect(codexSessionsOpen('main')).toBe(0);
   });
 
   it('refuses what it does not run, before any process: another lane, a non-OpenAI target, a model sbrain does not run, an unknown account', async () => {
@@ -239,11 +223,12 @@ describe('the codex step engine (plan W3, fake app-server)', () => {
 describe('the codex step engine is off by default (plan W3, §13.3)', () => {
   const sol = (name: string) => modelRoute(defaultModels(), name).ladder.filter((s) => s.lane === 'codex');
 
-  it('every step ladder of the repo\'s models.yaml ends on a codex rung that is `enabled: false`', () => {
+  it('every step ladder of the repo\'s models.yaml has one codex rung, enabled (D-316), then the Console key', () => {
     for (const name of CODEX_STEP_ROUTES) {
       const rungs = sol(name);
       expect(rungs, name).toHaveLength(1);
-      expect(rungs[0], name).toMatchObject({ provider: 'openai', enabled: false });
+      expect(rungs[0], name).toMatchObject({ provider: 'openai', enabled: true });
+      expect(modelRoute(defaultModels(), name).ladder.map((s) => s.lane), name).toEqual(['claude-plans', 'codex', 'claude-api']);
       expect(CODEX_MODELS, name).toContain(rungs[0]?.model);
     }
     expect(routeProblems(defaultModels(), { stepCodexModels: CODEX_MODELS })).toEqual([]);
@@ -251,21 +236,21 @@ describe('the codex step engine is off by default (plan W3, §13.3)', () => {
 
   it('serve\'s check refuses an enabled step codex rung on a model the codex step engine does not run', () => {
     const text = readFileSync(new URL('../../system/models.yaml', import.meta.url), 'utf8');
-    const m = parseModels(text.replace(/model: openai\/gpt-6\.2-sol, effort: medium, enabled: false/g, 'model: openai/gpt-6.1-mini, effort: medium'));
+    const m = parseModels(text.replace(/model: openai\/gpt-6\.2-sol, effort: medium\}/g, 'model: openai/gpt-6.1-mini, effort: medium}'));
     expect(routeProblems(m, { stepCodexModels: CODEX_MODELS }).join('; ')).toMatch(/route qreader: the codex step engine does not run gpt-6\.1-mini/);
   });
 
-  it('the picker never names codex for a step while its rung is off: plans full and codex at 0.10 queue; enabled, codex runs', () => {
+  it('the picker never names codex for a step whose rung the owner turned off: plans refused and codex at 0.10 queue; on, codex runs', () => {
     const now = new Date();
     const lanes: PoolLanes = { claude: [{ lane: 'claude-a', account: 'a' }, { lane: 'claude-b', account: 'b' }], codex: [{ account: 'main' }],
       gemini: null };
-    const at = (lane: PoolWindow['lane'], account: string, u: number): PoolWindow => ({ lane, account, window: '5h', status: 'allowed',
+    const at = (lane: PoolWindow['lane'], account: string, u: number, status = 'rejected'): PoolWindow => ({ lane, account, window: '5h', status,
       utilization: u, resetsAt: new Date(now.getTime() + 3_600_000), observedAt: now });
-    const windows = [at('claude-a', 'a', 0.97), at('claude-b', 'b', 0.99), at('codex', 'main', 0.1)];
+    const windows = [at('claude-a', 'a', 0.97), at('claude-b', 'b', 0.99), at('codex', 'main', 0.1, 'allowed')];
     for (const name of CODEX_STEP_ROUTES) {
-      const off = pickLane({ ladder: modelRoute(defaultModels(), name).ladder, priority: 'event', windows, lanes, now, codexFreshMs: 15 * 60_000 });
+      const off = pickLane({ ladder: modelRoute(disabled(), name).ladder, windows, lanes, now, codexFreshMs: 15 * 60_000 });
       expect(off.kind, name).toBe('queue');
-      const on = pickLane({ ladder: modelRoute(enabled(), name).ladder, priority: 'event', windows, lanes, now, codexFreshMs: 15 * 60_000 });
+      const on = pickLane({ ladder: modelRoute(defaultModels(), name).ladder, windows, lanes, now, codexFreshMs: 15 * 60_000 });
       expect(on, name).toMatchObject({ kind: 'lane', lane: 'codex', account: 'main', harness: 'codex', model: { provider: 'openai', model: 'gpt-6.2-sol' } });
     }
   });
@@ -290,10 +275,16 @@ describe('the codex step engine is off by default (plan W3, §13.3)', () => {
   });
 });
 
-/** The repo's models.yaml with every codex rung of the step ladders enabled (what a passing lane-quality eval would do). */
+/** The repo's models.yaml: every codex rung of the step ladders is enabled (D-316). */
 function enabled(): Models {
+  return defaultModels();
+}
+
+/** The repo's models.yaml with the step ladders' codex rungs turned off (an owner's `enabled: false`). */
+function disabled(): Models {
   const text = readFileSync(new URL('../../system/models.yaml', import.meta.url), 'utf8');
-  return parseModels(text.replace(/, enabled: false/g, ''));
+  return parseModels(text.replace(/\{lane: codex, model: openai\/gpt-6\.2-sol, effort: medium\}, claude-api\]/g,
+    '{lane: codex, model: openai/gpt-6.2-sol, effort: medium, enabled: false}, claude-api]'));
 }
 
 describe.skipIf(!TEST_DB_URL)('a step on the codex rung, through runStep (live database)', () => {
@@ -304,10 +295,11 @@ describe.skipIf(!TEST_DB_URL)('a step on the codex rung, through runStep (live d
     gemini: null };
   const ref = (): string => `00000000-0000-7000-8000-${String(++k).padStart(12, '0')}`;
   const DAY = 24 * 3_600_000;
+  /** A 5h window; at 0.97 or above it is refused (`rejected`), as Anthropic or Codex would report a full one. */
   const window = async (lane: string, account: string, provider: string, u: number, resetsInMs = 2 * 3_600_000): Promise<void> => {
     await db.sql`
       INSERT INTO plan_windows (lane, account, provider, window_name, status, utilization, resets_at, observed_at)
-      VALUES (${lane}, ${account}, ${provider}, '5h', 'allowed', ${u}, ${new Date(Date.now() + resetsInMs)}, now())`;
+      VALUES (${lane}, ${account}, ${provider}, '5h', ${u >= 0.97 ? 'rejected' : 'allowed'}, ${u}, ${new Date(Date.now() + resetsInMs)}, now())`;
   };
   const recap = (): StepRunSpec => {
     const r = ref();
@@ -332,7 +324,7 @@ describe.skipIf(!TEST_DB_URL)('a step on the codex rung, through runStep (live d
   afterAll(async () => {
     await db?.drop();
   });
-  /** Both plans at the reserve until `ms` from now (a 7d window, say), codex/main at 0.30. */
+  /** Both plans refused until `ms` from now (a 7d window, say), codex/main at 0.30. */
   const plansFullFor = async (ms: number): Promise<void> => {
     await db.sql`DELETE FROM plan_windows`;
     await window('claude-a', 'a', 'anthropic', 0.97, ms);
@@ -343,11 +335,11 @@ describe.skipIf(!TEST_DB_URL)('a step on the codex rung, through runStep (live d
     await plansFullFor(2 * 3_600_000);
   });
 
-  it('off (the repo\'s file): both plans at the reserve and codex at 0.30, the step waits for the plans; no session, no run, no process', async () => {
+  it('off (an owner\'s `enabled: false`): both plans refused and codex at 0.30, the step waits for the plans; no session, no run, no process', async () => {
     await plansFullFor(3 * DAY);
     const f = fake({ reply: JSON.stringify({ v: 1, captures: [] }) });
     const spec = recap();
-    const picker = createLanePicker({ sql: db.sql, lanes: LANES, models: defaultModels() });
+    const picker = createLanePicker({ sql: db.sql, lanes: LANES, models: disabled() });
     const err = await runStep({ sql: db.sql, gate, picker }, spec, (a) => ports(f.bin).recap.capture(input, a), (o) => o as never)
       .catch((e: unknown) => e);
     expect(err).toBeInstanceOf(DeferJobError);
@@ -394,24 +386,6 @@ describe.skipIf(!TEST_DB_URL)('a step on the codex rung, through runStep (live d
     expect(await db.sql`SELECT status FROM runs WHERE trigger_ref = ${spec.triggerRef}`).toEqual([{ status: 'failed' }]);
   });
 
-  it('enabled, the account\'s last slot taken after the pick (a mission): `shed` before any process, the job waits CODEX_RETRY_MS', async () => {
-    await plansFullFor(3 * DAY);
-    const f = fake({ reply: JSON.stringify({ v: 1, captures: [] }) });
-    const spec = recap();
-    const picker = createLanePicker({ sql: db.sql, lanes: LANES, models: enabled() });
-    const held = takeCodexSlot('main', 1);
-    try {
-      const err = await runStep({ sql: db.sql, gate, picker }, spec, (a) => ports(f.bin, { maxSessions: 1 }).recap.capture(input, a),
-        (o) => o as never).catch((e: unknown) => e);
-      expect(err).toBeInstanceOf(DeferJobError);
-      expect((err as DeferJobError).delayMs).toBeLessThanOrEqual(CODEX_RETRY_MS);
-      expect((err as DeferJobError).delayMs).toBeGreaterThan(CODEX_RETRY_MS - 60_000);
-      expect(existsSync(f.argv)).toBe(false);
-    } finally {
-      held?.release();
-    }
-  });
-
   it('two codex accounts, the first full: the step runs under the picked second account\'s CODEX_HOME and its ledger row is the second\'s', async () => {
     await db.sql`DELETE FROM plan_windows WHERE lane = 'codex'`;
     await window('codex', 'first', 'openai', 0.99);
@@ -443,7 +417,7 @@ describe.skipIf(!TEST_DB_URL)('a step on the codex rung, through runStep (live d
     const claude: StepAuth[] = [];
     const shedding: StepEngine = { name: 'claude', run: (_s, a) => {
       claude.push(a);
-      return Promise.reject(new StepError('shed', 'plan a: 5h window at the reserve'));
+      return Promise.reject(new StepError('shed', 'plan a: refused by Anthropic'));
     } };
     const picker = createLanePicker({ sql: db.sql, lanes: TWO, models: enabled() });
     const out = await runStep({ sql: db.sql, gate, picker }, spec, (a) => {

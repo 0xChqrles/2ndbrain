@@ -98,8 +98,8 @@ export interface AttachCommandDeps {
   /** The session's parent env (default process.env). */
   parentEnv?: NodeJS.ProcessEnv;
   /**
-   * The lane picker over the plans (D-293): the session runs on the plan it names, and attach says so and stops when
-   * both are at their reserve (plan L7). Absent (tests): the default plan.
+   * The lane picker over the Claude lanes (D-293): the session runs on the lane it names (the plans, then the Console
+   * key; D-316), and attach says so and stops when Anthropic refuses every one. Absent (tests): the default lane.
    */
   picker?: LanePicker | null;
 }
@@ -154,13 +154,14 @@ export async function runAttach(args: AttachArgs, d: AttachCommandDeps): Promise
     d.err(err instanceof Error ? err.message : String(err));
     return { code: 1, result: null };
   }
-  // The plan (plan L7, D-293): the owner's TUI runs on the plans only, the one the picker names for its model's route. A
-  // direct (Remote Control) session runs on the owner's own login, outside the plans and the proxy: no pick.
+  // The lane (D-293, D-316): the owner's TUI runs on the Claude lane the picker names for its model's route. A direct
+  // (Remote Control) session runs on the owner's own claude.ai login (vendor-forced), outside the lanes and the proxy:
+  // no pick.
   let lane: ClaudeLane | undefined;
   if (d.picker && direct === null) {
-    const pick = await d.picker.pick({ route: args.quick ? 'lead' : 'lead_thorough', priority: 'owner', only: ['claude-plans'], harness: 'claude' });
+    const pick = await d.picker.pick({ route: args.quick ? 'lead' : 'lead_thorough', harness: 'claude' });
     if (pick.kind === 'queue') {
-      d.err(`both Claude plans are at their reserve (${exhaustedText(pick.until)}): the proxy would refuse this session`);
+      d.err(`every Claude lane is refused by Anthropic (${exhaustedText(pick.until)}): the session would get no answer`);
       return { code: 75, result: null }; // EX_TEMPFAIL
     }
     if (isClaudeLane(pick.lane)) lane = pick.lane;
@@ -301,18 +302,12 @@ export async function runAttachCommand(argv: readonly string[], log: Logger): Pr
     process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
     return 78;
   }
-  // The owner's sessions run on the plans only (plan L7), on the plan the picker names (D-293).
-  const { claudeCredentials, loadLanes, NO_CLAUDE_PLAN, poolLanes, CLAUDE_PLAN_LANES } = await import('../core/lanes.js');
+  // The owner's sessions run on Claude (the plans, then the Console key; D-316), on the lane the picker names (D-293).
+  const { claudeCredentials, loadLanes, NO_CLAUDE_LANE, poolLanes } = await import('../core/lanes.js');
   const lanes = await loadLanes(cfg, env);
-  const credentials = claudeCredentials(lanes, { plansOnly: true });
+  const credentials = claudeCredentials(lanes);
   if (Object.keys(credentials).length === 0) {
-    process.stderr.write(`${NO_CLAUDE_PLAN}\n`);
-    return 78;
-  }
-  const { parseShedPolicy } = await import('../llmproxy/usage.js');
-  const shed = parseShedPolicy(env['SBRAIN_PLAN_SHED']);
-  if (shed === null) {
-    process.stderr.write('SBRAIN_PLAN_SHED must look like event=0.95,owner=0.95,mission=0.90\n');
+    process.stderr.write(`${NO_CLAUDE_LANE}\n`);
     return 78;
   }
   const pool = poolLanes(lanes);
@@ -328,8 +323,7 @@ export async function runAttachCommand(argv: readonly string[], log: Logger): Pr
   const sql = createPool({ url: await readCredential('db-url', cfg, env), role: 'sbrain_deploy', max: 2 });
   try {
     const { createLanePicker } = await import('../llmproxy/picker.js');
-    const picker = createLanePicker({ sql, models, policy: shed,
-      lanes: { claude: pool.claude.filter((c) => CLAUDE_PLAN_LANES.includes(c.lane)), codex: [], gemini: null } });
+    const picker = createLanePicker({ sql, models, lanes: { claude: pool.claude, codex: [], gemini: null } });
     const { code } = await runAttach(args, {
       sql, cfg, systemDir: systemDirPath(cfg), mcpUrl: addr.mcpUrl, haltSentinel: haltSentinelPath(env), log, picker,
       engine: { kind: 'claude-cli', proxyUrl: addr.proxyUrl, credentials, claudeBin: env['SBRAIN_CLAUDE_BIN'] ?? 'claude', models },

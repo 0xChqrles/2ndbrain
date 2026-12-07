@@ -37,14 +37,14 @@ describe('system/models.yaml', () => {
     expect(models.routes['review']).toMatchObject({ primary: null, rule: 'other_vendor' });
   });
 
-  it('ladders (plan L6): steps → codex (off until its eval), lead → claude-api, mission → codex, writer → Opus', () => {
+  it('ladders (plan L6, D-316): steps and missions → codex → claude-api, lead → claude-api, writer → Opus on a plan then the key', () => {
     const lanes = (r: string) => models.routes[r]?.ladder.map((s) => `${s.lane}${s.enabled ? '' : ' (off)'}`);
-    for (const r of ['qreader', 'cos', 'recap', 'bulk']) expect(lanes(r), r).toEqual(['claude-plans', 'codex (off)']);
+    for (const r of ['qreader', 'cos', 'recap', 'bulk', 'mission']) expect(lanes(r), r).toEqual(['claude-plans', 'codex', 'claude-api']);
     expect(lanes('lead')).toEqual(['claude-plans', 'claude-api']);
-    expect(lanes('mission')).toEqual(['claude-plans', 'codex']);
-    expect(lanes('writer')).toEqual(['gemini-api', 'claude-plans']);
+    expect(lanes('checker')).toEqual(['claude-plans', 'claude-api']);
+    expect(lanes('writer')).toEqual(['gemini-api', 'claude-plans', 'claude-api']);
     expect(models.routes['writer']?.ladder[1]).toMatchObject({ provider: 'anthropic', model: 'claude-opus-5-5', effort: 'medium' });
-    expect(models.routes['review']?.ladder.map((s) => s.provider)).toEqual(['openai', 'anthropic']);
+    expect(models.routes['review']?.ladder.map((s) => s.provider)).toEqual(['openai', 'anthropic', 'anthropic']);
   });
 
   it('every lane runs only its vendor\'s models, and every Claude step has an explicit effort of at least medium (D-243, D-247)', () => {

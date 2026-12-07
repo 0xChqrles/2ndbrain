@@ -4,8 +4,8 @@
 //   1  a dead-lettered job (once per failed job, grouped by task), or a dead-man miss (cron_expectations overdue)
 //   2  a connector stale for more than 2× its heartbeat interval (the connector's `_alive` cursor, src/conn/main.ts)
 //   3  a budget halt or freeze: the halt flag set by anything but the owner, or a whole lane ladder exhausted (step 4,
-//      plan B1, D-295: no lane of a route's ladder has room for system work; one lane reaching its reserve is silent,
-//      the ladder moves on, INTERFACE §11)
+//      plan B1, D-295: every lane of a route's ladder refused by its vendor; one lane refused is silent, the ladder
+//      moves on, INTERFACE §11)
 //   4  the latest backup, restore test, selftest, nightly live run or audit-chain verification failed
 //
 // A condition opens one `alerts` row (one open row per key) and one notification through the notifier (kind
@@ -39,8 +39,7 @@ export interface AlertCondition {
 }
 
 /**
- * What alert 3 reads the ladders against: the configured lanes, the route table and SBRAIN_PLAN_SHED (serve: the lane
- * picker's). Absent (tests, an older caller): the lanes observed in `plan_windows` and the repo's route table.
+ * What alert 3 reads the ladders against: the configured lanes and the route table (serve: the lane picker's). Absent (tests, an older caller): the lanes observed in `plan_windows` and the repo's route table.
  */
 export type AlertPool = HeadroomConfig;
 const CHECKS_ALERTED = ['backup', 'restore_test', 'selftest', 'nightly_live', 'audit_verify'] as const;
@@ -93,17 +92,17 @@ export async function evaluateAlerts(sql: Sql, now: Date, pool: AlertPool = {}):
     out.push({ alert: 3, key: 'halt:system', what: `Halted by ${halt.by.slice(0, 40)}`, why: 'no action or model call runs',
       recommend: 'sbrain status; sbrain resume --confirm when safe' });
   }
-  // The picker's own decision (llmproxy/headroom.ts → pool.ts pickLane at the `event` limit), one condition per set of
-  // rungs that could serve, keyed by it: `ladder:claude-plans` is the step routes, the heartbeat and (with no codex
-  // account) missions waiting on both plans. It stays open while the ladder has no room (the pick defers the work, so
+  // The picker's own decision (llmproxy/headroom.ts → pool.ts pickLane), one condition per set of
+  // rungs that could serve, keyed by it: `ladder:claude-plans+claude-api` is the session routes and (with no codex
+  // account) every Anthropic route, all refused. It stays open while the ladder is refused (the pick defers the work, so
   // no call refreshes the windows until they reset) and resolves when one lane reopens. While halted the codex poller
   // reads nothing, so a codex account is judged by its last reading, not paged as stale (D-307).
   const halted = halt !== undefined && halt.level !== 'none';
   for (const x of await exhaustedLadders(sql, pool.models ?? defaultModels(), pool, now, { codexFresh: !halted })) {
     const rungs = x.ladder.split('+').join(', ');
-    out.push({ alert: 3, key: `ladder:${x.ladder}`, what: clip90(`No lane has room for ${x.routes.join(', ')}`),
-      why: clip90(`${rungs}: all full; ${exhaustedText(x.until)}`),
-      recommend: 'the work waits; sbrain status shows each lane; lane_budgets caps the API lanes' });
+    out.push({ alert: 3, key: `ladder:${x.ladder}`, what: clip90(`No lane serves ${x.routes.join(', ')}`),
+      why: clip90(`${rungs}: all refused; ${exhaustedText(x.until)}`),
+      recommend: 'the work waits; sbrain status shows each lane' });
   }
 
   // 4: the latest run of each checked job failed.

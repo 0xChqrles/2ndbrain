@@ -1,24 +1,24 @@
 // Lane headroom, the read model of the engine pool (ROADMAP §16 step 4, plan B1; INTERFACE.md §11.5; D-295). Read-only:
-// the same inputs as the lane pick (picker.ts `readPoolInputs`) and the same thresholds (pool.ts `metered` at the
-// `event` limit, `spendCapReason` on the owner's `lane_budgets`), so the brief, `sbrain status`, the cockpit's `/status`
-// and alert 3 say what the picker does. A plan or codex account is judged for the models the route table runs on it
+// the same inputs as the lane pick (picker.ts `readPoolInputs`) and the same rule (pool.ts `metered`: a lane is closed
+// only by a vendor-refusing window, D-316), so the brief, `sbrain status`, the cockpit's `/status` and alert 3 say what
+// the picker does. A plan or codex account is judged for the models the route table runs on it
 // (the enabled rungs of its ladder entry, D-296): a window scoped to another model family (`7d_sonnet` when every plan
 // rung is Opus) neither closes the lane nor names its binding window, as it never stops a pick.
 //
 //   readHeadroom(sql, o)      one entry per lane: each Claude plan and codex account (its binding window, utilization,
-//                             reset, and whether it is at the reserve or refused), then claude-api and gemini-api (spend
-//                             this UTC day and month, the caps in force)
+//                             reset, and whether its vendor refuses it), then claude-api and gemini-api (spend this
+//                             UTC day and month, information only)
 //   lanesText(h, tz)          the brief's `Lanes:` text, the same in status and /status; null when nothing was observed
 //                             (no `plan_windows` row, no API spend this month), so replay and selftest output stay
 //                             byte-stable
-//   exhaustedLadders(sql, o)  the routes whose whole ladder has no lane with room for system work (`event`): alert 3.
-//                             Reaching one lane's reserve is silent (INTERFACE §11): the ladder moves on
+//   exhaustedLadders(sql, o)  the routes whose whole ladder has no lane its vendor serves: alert 3. One lane refused is
+//                             silent (INTERFACE §11): the ladder moves on
 //
 // Lanes: with the configuration (serve, the status and brief CLIs) the configured lanes, in config order, even before
 // any observation; without it (tests, replay, a shell that cannot see a Claude plan's credential) the lanes seen in
 // `plan_windows` and the API lanes that spent this month. A window whose reset has passed is ignored, as by the picker; a
-// plan's observations are not aged out, because a plan at its reserve gets no calls (the pick defers them) and so no
-// fresh header until it resets. A codex account's are (D-306): the poller reads it every 5 min whatever its use, so a
+// plan's observations are not aged out, because a refused plan gets no calls (the pick defers them) and so no fresh
+// header until it resets. A codex account's are (D-306): the poller reads it every 5 min whatever its use, so a
 // reading older than CODEX_FRESH_MS (a lapsed sign-in) closes it for the picker and alert 3, and its line says so.
 // While sbrain is halted the poller reads nothing, so alert 3 then judges codex accounts by their last reading
 // (`codexFresh: false`, D-307).
@@ -28,18 +28,16 @@ import type { Db } from '../core/db.js';
 import { CLAUDE_PLAN_LANES, defaultPlanLane, loadLanes, poolLanes, type ClaudeLane, type Lane } from '../core/lanes.js';
 import { defaultModels, LANE_REFS, loadModels, type LaneRef, type Models } from '../runner/models.js';
 import { readPoolInputs, type PoolInputs } from './picker.js';
-import { CODEX_FRESH_MS, freshness, metered, pickLane, priorityLimit, refuses, type PoolLanes, type PoolWindow } from './pool.js';
-import { spendCapReason, type ApiLane, type LaneBudget, type LaneSpend } from './prices.js';
-import { parseShedPolicy, type ShedPolicy } from './usage.js';
+import { CODEX_FRESH_MS, freshness, metered, pickLane, refuses, type PoolLanes, type PoolWindow } from './pool.js';
+import type { ApiLane, LaneSpend } from './prices.js';
 
 /**
- * What the headroom is read against: the configured lanes (absent: the observed ones), the route table (absent: the
- * repo's system/models.yaml) and SBRAIN_PLAN_SHED.
+ * What the headroom is read against: the configured lanes (absent: the observed ones) and the route table (absent: the
+ * repo's system/models.yaml).
  */
 export interface HeadroomConfig {
   lanes?: PoolLanes | null;
   models?: Models | undefined;
-  policy?: ShedPolicy | undefined;
 }
 
 export type LaneHeadroom =
@@ -54,31 +52,29 @@ export type LaneHeadroom =
        */
       window: PoolWindow | null;
       /**
-       * At the `event` limit or refused for every model the routes run on it: system work skips it (D-207); reopens
-       * when, for one of those models, all its blocking windows reset.
+       * Refused by its vendor for every model the routes run on it: the picker skips it; reopens when, for one of those
+       * models, all its blocking windows reset.
        */
       full: boolean;
       /** A blocking window with a refusing status (`rejected`), else null. */
       refused: PoolWindow | null;
       /**
-       * Open for some of the lane's models only (a full `7d_opus` while the Fable rung still runs there): the window
-       * that closes it to the others (a refusing one first, else the fullest); null otherwise.
+       * Open for some of the lane's models only (a refused `7d_opus` while the Fable rung still runs there): the window
+       * that closes it to the others; null otherwise.
        */
       closedFor: PoolWindow | null;
       reopensAt: Date | null;
       /** A codex account observed, but not within CODEX_FRESH_MS: its latest reading (the picker passes it over, D-306). */
       staleSince?: Date | null }
-  | { kind: 'api'; lane: ApiLane; account: string; spend: LaneSpend; budget: LaneBudget; capped: string | null };
+  | { kind: 'api'; lane: ApiLane; account: string; spend: LaneSpend };
 
 /**
- * The instance's configuration for a CLI (`sbrain status`, `sbrain brief`): its lanes (names only), its route table and
- * SBRAIN_PLAN_SHED (malformed: the default, as serve would refuse to start on it anyway). Lanes that do not describe a
+ * The instance's configuration for a CLI (`sbrain status`, `sbrain brief`): its lanes (names only) and its route table. Lanes that do not describe a
  * running instance leave the observed lanes: a credential this shell cannot read, or no Claude plan among the ones it
  * can (serve refuses to start without one, NO_CLAUDE_PLAN, so this shell just does not see the instance's
  * credentials). A route table that does not load leaves the repo's.
  */
 export async function instanceHeadroomConfig(cfg: InstanceConfig, env: NodeJS.ProcessEnv = process.env): Promise<HeadroomConfig> {
-  const policy = parseShedPolicy(env['SBRAIN_PLAN_SHED']) ?? undefined;
   const lanes = await loadLanes(cfg, env).then((l) => (defaultPlanLane(l) === null ? null : poolLanes(l)), () => null);
   let models: Models | undefined;
   try {
@@ -86,7 +82,7 @@ export async function instanceHeadroomConfig(cfg: InstanceConfig, env: NodeJS.Pr
   } catch {
     models = undefined;
   }
-  return { lanes, models, policy };
+  return { lanes, models };
 }
 
 /**
@@ -118,15 +114,13 @@ export function reportedLanes(config: HeadroomConfig, windows: readonly PoolWind
   };
 }
 
-/** Among blocking windows (sorted by name), a refusing one first, else the fullest; null when there is none. */
+/** The first blocking window (sorted by name); null when there is none. */
 function closing(blocking: readonly PoolWindow[]): PoolWindow | null {
-  const top = blocking.reduce((b, x) => Math.max(b, x.utilization ?? 0), 0);
-  return blocking.find(refuses) ?? blocking.find((x) => (x.utilization ?? 0) === top) ?? null;
+  return blocking[0] ?? null;
 }
 
 /** The headroom of every reported lane from inputs already read. Pure. */
 export function headroomOf(inputs: PoolInputs, config: HeadroomConfig, now: Date): LaneHeadroom[] {
-  const limit = priorityLimit('event', config.policy);
   const lanes = reportedLanes(config, inputs.windows);
   const routes = config.models ?? defaultModels();
   const modelsOn = { 'claude-plans': laneModels(routes, 'claude-plans'), codex: laneModels(routes, 'codex') };
@@ -134,7 +128,7 @@ export function headroomOf(inputs: PoolInputs, config: HeadroomConfig, now: Date
   const meter = (lane: Lane, account: string, ref: 'claude-plans' | 'codex'): void => {
     // the picker's verdict for each model the routes run here (no route uses it: every window applies)
     const forModels: (string | null)[] = modelsOn[ref].length > 0 ? modelsOn[ref] : [null];
-    const ms = forModels.map((model) => metered(lane, account, inputs.windows, model, now, limit));
+    const ms = forModels.map((model) => metered(lane, account, inputs.windows, model, now));
     const open = ms.filter((m) => m.ok);
     const full = open.length === 0;
     const judged = full ? ms : open;
@@ -163,8 +157,7 @@ export function headroomOf(inputs: PoolInputs, config: HeadroomConfig, now: Date
     if (a.account === undefined) continue;
     const spend = inputs.spend?.[a.lane] ?? { dayMicros: 0, monthMicros: 0 };
     if (!config.lanes && spend.monthMicros <= 0) continue; // not configured as far as we know, and nothing spent
-    const budget = inputs.budgets[a.lane];
-    out.push({ kind: 'api', lane: a.lane, account: a.account, spend, budget, capped: spendCapReason(budget, spend) });
+    out.push({ kind: 'api', lane: a.lane, account: a.account, spend });
   }
   return out;
 }
@@ -176,21 +169,18 @@ export async function readHeadroom(sql: Db, config: HeadroomConfig = {}, now: Da
 
 const pct = (u: number | null): string => (u === null ? '?' : `${Math.round(u * 100)}%`);
 const usd = (micros: number): string => `$${(micros / 1_000_000).toFixed(2)}`;
-const cap = (dollars: number): string => (Number.isInteger(dollars) ? `$${dollars}` : `$${dollars.toFixed(2)}`);
 function when(at: Date, tz: string): string {
   return new Intl.DateTimeFormat('en-GB', { timeZone: tz, weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
     .format(at).replace(',', '');
 }
 
 /**
- * One lane in words: `claude-a 5h 62% (resets Mon 14:00)`, `claude-a 7d 30% (resets Mon 14:00; 7d_opus 97% at
- * reserve)`, `claude-b 7d 96% (at reserve until Tue 09:00)`, `gemini-api $0.40/$20 this month`.
+ * One lane in words: `claude-a 5h 62% (resets Mon 14:00)`, `claude-a 7d 30% (resets Mon 14:00; 7d_opus rejected)`,
+ * `claude-b 7d rejected (refused until Tue 09:00)`, `gemini-api $0.40 this month`.
  */
 export function laneText(h: LaneHeadroom, tz: string): string {
   if (h.kind === 'api') {
-    const month = h.budget.monthUsd === null ? usd(h.spend.monthMicros) : `${usd(h.spend.monthMicros)}/${cap(h.budget.monthUsd)}`;
-    const capped = h.capped === null ? '' : h.capped.startsWith('spend_cap_day') ? ' (day cap reached)' : ' (cap reached)';
-    return `${h.lane} ${month} this month${capped}`;
+    return `${h.lane} ${usd(h.spend.monthMicros)} this month`;
   }
   const name = h.lane === 'codex' ? `codex/${h.account}` : h.lane;
   if (!h.observed) return `${name} no data yet`;
@@ -199,9 +189,8 @@ export function laneText(h: LaneHeadroom, tz: string): string {
   const until = h.reopensAt ? ` until ${when(h.reopensAt, tz)}` : '';
   if (h.refused) return `${name} ${h.refused.window} ${h.refused.status ?? ''} (refused${until})`;
   if (h.lane === 'codex' && h.window.utilization === null) return `${name} no window reported`; // a read with no 5h or 7d window (D-307)
-  if (h.full) return `${name} ${h.window.window} ${pct(h.window.utilization)} (at reserve${until})`;
   const notes = [...(h.window.resetsAt ? [`resets ${when(h.window.resetsAt, tz)}`] : []),
-    ...(h.closedFor ? [`${h.closedFor.window} ${refuses(h.closedFor) ? h.closedFor.status ?? '' : `${pct(h.closedFor.utilization)} at reserve`}`] : [])];
+    ...(h.closedFor ? [`${h.closedFor.window} ${h.closedFor.status ?? ''}`] : [])];
   return `${name} ${h.window.window} ${pct(h.window.utilization)}${notes.length > 0 ? ` (${notes.join('; ')})` : ''}`;
 }
 
@@ -232,7 +221,7 @@ export interface ExhaustedOptions {
 }
 
 /**
- * The routes whose whole ladder has no lane with room for system work, grouped by the rungs that could have served
+ * The routes whose whole ladder has no lane its vendor serves, grouped by the rungs that could have served
  * them (so the four step routes on the plans are one condition, not four). A route with no configured rung is a
  * configuration gap, not an exhaustion, and is left out. Pure.
  */
@@ -249,9 +238,8 @@ export function exhaustedOf(inputs: PoolInputs, models: Models, config: Headroom
   for (const route of Object.values(models.routes)) {
     const ladder = route.ladder.filter((s) => s.enabled && configured[s.lane]);
     if (ladder.length === 0) continue;
-    const p = pickLane({ ladder, priority: 'event', windows: inputs.windows, lanes, now, budgets: inputs.budgets,
-      ...(o.codexFresh === false ? {} : { codexFreshMs: CODEX_FRESH_MS }),
-      ...(config.policy ? { policy: config.policy } : {}), ...(inputs.spend ? { spend: inputs.spend } : {}) });
+    const p = pickLane({ ladder, windows: inputs.windows, lanes, now,
+      ...(o.codexFresh === false ? {} : { codexFreshMs: CODEX_FRESH_MS }) });
     if (p.kind !== 'queue') continue;
     const key = LANE_REFS.filter((r) => ladder.some((s) => s.lane === r)).join('+');
     const g = groups.get(key);
@@ -266,5 +254,5 @@ export function exhaustedOf(inputs: PoolInputs, models: Models, config: Headroom
 
 export async function exhaustedLadders(sql: Db, models: Models, config: HeadroomConfig = {}, now: Date = new Date(),
   o: ExhaustedOptions = {}): Promise<ExhaustedLadder[]> {
-  return exhaustedOf(await readPoolInputs(sql, { api: true }), models, config, now, o);
+  return exhaustedOf(await readPoolInputs(sql, { api: false }), models, config, now, o);
 }

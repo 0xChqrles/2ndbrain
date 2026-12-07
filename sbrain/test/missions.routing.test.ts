@@ -1,11 +1,11 @@
 // Mission routing (ROADMAP §16 step 4, plan commit 12, M2, L5–L7; D-305, D-306, D-307), against a live database with
 // plan_windows rows written as the proxy and the codex poller write them: the pre-flight pick runs before anything is
-// written (no room on the whole ladder defers the job with no run row, no session and no workspace: not an attempt;
-// a codex account passed over as stale or busy retries within CODEX_RETRY_MS, not at a plan's reset), a codex pin
-// takes its session slot at the pick, the engine, lane and model are pinned in the queued → running update, a re-entry
-// before the session re-pins, a session that already succeeded is never re-picked, an attempted one ends `interrupted`
-// before any pick, the report names the engine (failed and swept missions too); and plan M2's acceptance case: both
-// Claude plans at the reserve, codex at 0.30 → the mission runs on the fake codex app-server, metered through the
+// written (every lane of the ladder refused by its vendor defers the job with no run row, no session and no workspace:
+// not an attempt; a codex account passed over as stale retries within CODEX_RETRY_MS, not at a plan's reset), no
+// reserve and no codex session cap (D-316), the engine, lane and model are pinned in the queued → running update, a
+// re-entry before the session re-pins, a session that already succeeded is never re-picked, an attempted one ends
+// `interrupted` before any pick, the report names the engine (failed and swept missions too); and plan M2's acceptance
+// case: both Claude plans refused, codex at 0.30 → the mission runs on the fake codex app-server, metered through the
 // poller's hooks.
 // Runs only with SBRAIN_TEST_DATABASE_URL; never a real codex account.
 
@@ -19,7 +19,6 @@ import type { Lane } from '../src/core/lanes.js';
 import { MissionReport } from '../src/core/protocol.js';
 import { m0Registry } from '../src/gate/actions.js';
 import { openSession, type GateDeps } from '../src/gate/gateway.js';
-import { codexSessionsOpen, takeCodexSlot } from '../src/harness/codex/driver.js';
 import type { GetAccountRateLimitsResponse } from '../src/harness/codex/protocol/index.js';
 import { startCodexPoller } from '../src/llmproxy/codex-poller.js';
 import { createLanePicker } from '../src/llmproxy/picker.js';
@@ -65,18 +64,22 @@ describe.skipIf(!TEST_DB_URL)('mission routing (live database)', () => {
   let deps: OrchDeps;
 
   /** A Claude plan's window as the proxy files it from the response headers. */
-  const planAt = async (lane: Lane, account: string, utilization: number, resetsInMs = 2 * H): Promise<void> => {
+  const planAt = async (lane: Lane, account: string, utilization: number, resetsInMs = 2 * H, status = 'allowed'): Promise<void> => {
     await db.sql`
       INSERT INTO plan_windows (lane, account, provider, window_name, status, utilization, resets_at)
-      VALUES (${lane}, ${account}, 'anthropic', '5h', 'allowed', ${utilization}, ${new Date(Date.now() + resetsInMs)})
-      ON CONFLICT (lane, account, window_name) DO UPDATE SET utilization = EXCLUDED.utilization, resets_at = EXCLUDED.resets_at`;
+      VALUES (${lane}, ${account}, 'anthropic', '5h', ${status}, ${utilization}, ${new Date(Date.now() + resetsInMs)})
+      ON CONFLICT (lane, account, window_name) DO UPDATE SET utilization = EXCLUDED.utilization, resets_at = EXCLUDED.resets_at,
+        status = EXCLUDED.status`;
   };
+  /** A plan Anthropic refuses (its window `rejected`) until `resetsInMs` from now. */
+  const refused = (lane: Lane, account: string, resetsInMs = 2 * H): Promise<void> => planAt(lane, account, 1, resetsInMs, 'rejected');
   /** A codex account's weekly window as the poller writes it (observed `agoMs` ago). */
-  const codexAt = async (utilization: number, agoMs = 60_000): Promise<void> => {
+  const codexAt = async (utilization: number, agoMs = 60_000, status = 'allowed'): Promise<void> => {
     await db.sql`
       INSERT INTO plan_windows (lane, account, provider, window_name, status, utilization, resets_at, observed_at)
-      VALUES ('codex', 'main', 'openai', '7d', 'allowed', ${utilization}, ${new Date(R7 * 1000)}, ${new Date(Date.now() - agoMs)})
-      ON CONFLICT (lane, account, window_name) DO UPDATE SET utilization = EXCLUDED.utilization, observed_at = EXCLUDED.observed_at`;
+      VALUES ('codex', 'main', 'openai', '7d', ${status}, ${utilization}, ${new Date(R7 * 1000)}, ${new Date(Date.now() - agoMs)})
+      ON CONFLICT (lane, account, window_name) DO UPDATE SET utilization = EXCLUDED.utilization, observed_at = EXCLUDED.observed_at,
+        status = EXCLUDED.status`;
   };
 
   beforeAll(async () => {
@@ -92,12 +95,10 @@ describe.skipIf(!TEST_DB_URL)('mission routing (live database)', () => {
     const real = createAgentRunPort({ sql: db.sql, engine: { kind: 'fixture', reply: {}, agentRunReply: (c) => `${c.purpose} done on claude` },
       mcpUrl: 'http://127.0.0.1:1/mcp', mirrorsDir: join(scratch, 'mirrors'), worktreesDir: join(scratch, 'worktrees'),
       knowledgeDir: join(scratch, 'knowledge'), dataDir: scratch, systemDir: SYSTEM_DIR,
-      codex: { accounts: [{ lane: 'codex', account: 'main', home }], bin: fake.bin, maxSessions: 2,
+      codex: { accounts: [{ lane: 'codex', account: 'main', home }], bin: fake.bin,
         onRateLimits: (a, r) => codexHooks?.onRateLimits(a, r), onTurnUsage: (u) => codexHooks?.onTurnUsage(u) ?? undefined } });
     const port: AgentRunPort = { ...real, run: async (i) => { runs.push(i); return real.run(i); } };
-    // serve's slot rule (D-307): a codex pin takes one of the account's slots at the pick (cap 2, as the port's)
     deps = { sql: db.sql, gate, now: () => new Date(), picker: createLanePicker({ sql: db.sql, lanes: POOL, models: defaultModels() }),
-      codexSlot: (account) => takeCodexSlot(account, 2),
       steps: { notifier: { deliver: async () => ({ status: 'sent' as const }) }, agentRun: port } as never };
   });
   afterAll(async () => {
@@ -128,9 +129,9 @@ describe.skipIf(!TEST_DB_URL)('mission routing (live database)', () => {
     SELECT r.status, r.engine, r.model, s.lane, r.tokens, r.session_id::text FROM runs r JOIN sessions s ON s.id = r.session_id
     WHERE r.trigger_ref = ${id} AND r.agent_id = 'mission' ORDER BY r.started_at`;
 
-  it('both Claude plans at the reserve, codex at 0.30: the mission runs on the fake codex app-server (plan M2\'s acceptance)', async () => {
-    await planAt('claude-a', 'a', 0.95);
-    await planAt('claude-b', 'b', 0.97);
+  it('both Claude plans refused, codex at 0.30: the mission runs on the fake codex app-server (plan M2\'s acceptance)', async () => {
+    await refused('claude-a', 'a');
+    await refused('claude-b', 'b');
     await codexHooks?.pollNow(); // the poller reads the account: 30% on its 5 h and weekly windows
     expect(await db.sql`SELECT window_name, utilization FROM plan_windows WHERE lane = 'codex' ORDER BY window_name`)
       .toEqual([{ window_name: '5h', utilization: 0.3 }, { window_name: '7d', utilization: 0.3 }]);
@@ -145,9 +146,6 @@ describe.skipIf(!TEST_DB_URL)('mission routing (live database)', () => {
       engine: { kind: 'codex', lane: 'codex', account: 'main', model: 'gpt-6.2-sol' } });
     expect(runs.map((r) => [r.purpose, r.codex?.account, r.lane, r.model])).toEqual([
       ['mission', 'main', undefined, { model: 'gpt-6.2-sol', effort: 'medium' }]]);
-    // the session ran on the slot the pick took, and released it when it closed
-    expect(runs[0]?.codex?.slot).toMatchObject({ account: 'main', held: false });
-    expect(codexSessionsOpen('main')).toBe(0);
     const [run] = await runRows(id);
     expect(run).toMatchObject({ status: 'ok', engine: 'codex', model: 'gpt-6.2-sol', lane: 'codex' });
     expect(run?.tokens).toMatchObject({ input: 1000, output: 300, cache_read: 200 });
@@ -176,15 +174,16 @@ describe.skipIf(!TEST_DB_URL)('mission routing (live database)', () => {
     const [merged] = await db.sql<{ at: Date }[]>`SELECT max(observed_at) AS at FROM plan_windows WHERE lane = 'codex'`;
     expect(merged?.at.getTime()).toBeGreaterThan(polled?.at.getTime() ?? Infinity);
 
-    // the owner's review runs on the plans only (waiting beats paying): both at the reserve, its job waits, unattempted
+    // the owner's review runs on route lead (the plans, then the Console key, which this pool has not): both plans
+    // refused, its job waits, unattempted
     await drainJobs(db.sql, { handlers: pipelineHandlers(deps), taskFilter: claimableTasks(deps), backoffMs: () => 0 });
     expect(await db.sql`SELECT status, attempts, last_error LIKE 'deferred: lead:perso: no lane has room on route lead%' AS deferred
                         FROM jobs WHERE job_key = ${`mission:${id}:report`}`).toEqual([{ status: 'queued', attempts: 0, deferred: true }]);
   });
 
-  it('a Claude plan with room below 0.90 takes it, at the mission route\'s model; the topic line and report say where', async () => {
-    await planAt('claude-a', 'a', 0.92); // over the mission pre-flight limit (0.90), under the proxy's 0.95
-    await planAt('claude-b', 'b', 0.4);
+  it('no reserve (D-316): a plan at 0.92 (the plan in use) takes the mission, at the route\'s model; the topic line and report say where', async () => {
+    await planAt('claude-a', 'a', 0.4);
+    await planAt('claude-b', 'b', 0.92); // above the old 0.90 pre-flight limit: no longer a reason to skip it
     await codexAt(0.1);
     const id = await start();
     await missionRunStage(deps, id);
@@ -210,13 +209,13 @@ describe.skipIf(!TEST_DB_URL)('mission routing (live database)', () => {
     return err as DeferJobError;
   };
 
-  it('no room on the whole ladder: deferred until the first reopening, with no workspace, no session and no run (not an attempt)', async () => {
-    await planAt('claude-a', 'a', 0.95, 3 * H);
-    await planAt('claude-b', 'b', 0.91, 1 * H); // over the mission limit: a long mission does not start at 91%
-    await codexAt(0.95); // read a minute ago, at its reserve until its weekly reset
+  it('every lane refused: deferred until the first reopening, with no workspace, no session and no run (not an attempt)', async () => {
+    await refused('claude-a', 'a', 3 * H);
+    await refused('claude-b', 'b', 1 * H);
+    await codexAt(1, 60_000, 'rejected'); // read a minute ago, refused until its weekly reset
     const first = await start();
     const full = await deferral(missionRunStage(deps, first));
-    expect(full.message).toMatch(/codex\/main: 7d_95pct/);
+    expect(full.message).toMatch(/codex\/main: 7d_rejected/);
     expect(full.delayMs).toBeGreaterThan(H - 60_000); // plan B's reopening, the first one
     expect(full.delayMs).toBeLessThanOrEqual(H);
     await untouched(first);
@@ -240,48 +239,9 @@ describe.skipIf(!TEST_DB_URL)('mission routing (live database)', () => {
     expect(await mission(id)).toMatchObject({ status: 'reviewing', engine: 'codex', lane: 'codex' });
   });
 
-  it('a codex account with every slot taken is passed over (sessions_full): deferred within CODEX_RETRY_MS, nothing written', async () => {
-    await planAt('claude-a', 'a', 0.95, 3 * H);
-    await planAt('claude-b', 'b', 0.97, 3 * H);
-    await codexAt(0.3);
-    // serve's picker: the busy rule reads the driver's slots (D-305 (5), D-306 (4))
-    const busy = { ...deps, picker: createLanePicker({ sql: db.sql, lanes: POOL, models: defaultModels(), codexBusy: () => true }) };
-    const id = await start();
-    const err = await deferral(missionRunStage(busy, id));
-    expect(err.message).toMatch(/codex\/main: sessions_full/);
-    expect(err.delayMs).toBeGreaterThan(CODEX_RETRY_MS - 60_000);
-    expect(err.delayMs).toBeLessThanOrEqual(CODEX_RETRY_MS);
-    await untouched(id);
-  });
-
-  it('a pick that loses the last codex slot to another mission after it read the pool defers, before the run row (D-307)', async () => {
-    await planAt('claude-a', 'a', 0.95, 3 * H);
-    await planAt('claude-b', 'b', 0.97, 3 * H);
-    await codexAt(0.3);
-    // SBRAIN_CODEX_MAX_SESSIONS=1 with two missions picked together: both read one free slot; the other one took it
-    const capped = { ...deps, codexSlot: (account: string) => takeCodexSlot(account, 1) };
-    const other = takeCodexSlot('main', 1);
-    expect(other).not.toBeNull();
-    try {
-      const id = await start();
-      const err = await deferral(missionRunStage(capped, id));
-      expect(err.message).toMatch(/codex\/main: sessions_full \(its last slot was taken after the pick\)/);
-      expect(err.delayMs).toBeGreaterThan(CODEX_RETRY_MS - 60_000);
-      expect(err.delayMs).toBeLessThanOrEqual(CODEX_RETRY_MS);
-      await untouched(id);
-      // the other mission's session ends: this one runs on the freed slot, and gives it back
-      other?.release();
-      await missionRunStage(capped, id);
-      expect(await mission(id)).toMatchObject({ status: 'reviewing', engine: 'codex', lane: 'codex' });
-      expect(codexSessionsOpen('main')).toBe(0);
-    } finally {
-      other?.release();
-    }
-  });
-
   it('a pinned session that fails reports its engine; re-entered, an attempted session ends interrupted before any pick; so does the sweep', async () => {
-    await planAt('claude-a', 'a', 0.95, 3 * H);
-    await planAt('claude-b', 'b', 0.97, 3 * H);
+    await refused('claude-a', 'a', 3 * H);
+    await refused('claude-b', 'b', 3 * H);
     await codexAt(0.3);
     const engine = { kind: 'codex', lane: 'codex', account: 'main', model: 'gpt-6.2-sol' };
     writeFileSync(`${fake.bin}.script.json`, JSON.stringify({ ...script, failWith: 'usage limit reached' }));
@@ -295,20 +255,19 @@ describe.skipIf(!TEST_DB_URL)('mission routing (live database)', () => {
     expect(m).toMatchObject({ status: 'failed', engine: 'codex', lane: 'codex', model: 'gpt-6.2-sol' });
     expect(MissionReport.parse(m?.report)).toMatchObject({ status: 'failed', engine });
     expect(MissionReport.parse(m?.report).reason).toMatch(/usage limit reached/);
-    expect(codexSessionsOpen('main')).toBe(0); // the slot went back with the failed session
     // the failed session's events are kept too, with its usage (the port reports it whatever the outcome, D-308)
     expect(await db.sql`SELECT kind, status, is_error, output_tokens::int AS o FROM mission_events WHERE mission_id = ${id}
                         AND kind IN ('finished', 'usage') ORDER BY seq`).toEqual([
       { kind: 'finished', status: 'failed', is_error: true, o: null }, { kind: 'usage', status: null, is_error: null, o: 300 }]);
 
-    // a crash while that session ran (the run row says it was attempted), and now every lane is full and codex is
+    // a crash while that session ran (the run row says it was attempted), and now every lane is refused and codex is
     // stale: the re-entry ends the mission `interrupted` with the pinned engine, never a deferral that would hold it
     await db.sql`UPDATE missions SET status = 'running', report = NULL WHERE id = ${id}`;
-    await planAt('claude-b', 'b', 1, 3 * H);
+    await refused('claude-b', 'b', 3 * H);
     await codexHooks?.stop(); // the session's rolling rate limits written (serve stops the poller the same way)
     codexHooks = poller();
     await db.sql`UPDATE plan_windows SET observed_at = now() - interval '30 minutes' WHERE lane = 'codex'`;
-    expect(await deps.picker?.pick({ route: 'mission', priority: 'mission' })).toMatchObject({ kind: 'queue' }); // every lane full
+    expect(await deps.picker?.pick({ route: 'mission' })).toMatchObject({ kind: 'queue' }); // every lane refused
     runs.length = 0;
     await missionRunStage(deps, id);
     m = await mission(id);
@@ -326,7 +285,7 @@ describe.skipIf(!TEST_DB_URL)('mission routing (live database)', () => {
     expect(MissionReport.parse(m?.report).engine).toEqual({ ...engine, account: null });
   });
 
-  it('a re-entry before the session re-pins when the pinned lane lost its room; a session that succeeded is never re-picked', async () => {
+  it('a re-entry before the session re-pins when the pinned lane was refused since; a session that succeeded is never re-picked', async () => {
     await planAt('claude-a', 'a', 0.5);
     await planAt('claude-b', 'b', 0.2);
     await db.sql`UPDATE agents SET status = 'paused' WHERE id = 'mission'`;
@@ -334,19 +293,19 @@ describe.skipIf(!TEST_DB_URL)('mission routing (live database)', () => {
     await expect(missionRunStage(deps, id)).rejects.toThrow(/paused/); // pinned, then runStep waits for the agent
     expect(await mission(id)).toMatchObject({ status: 'running', engine: 'claude', lane: 'claude-a' });
     await db.sql`UPDATE agents SET status = 'active' WHERE id = 'mission'`;
-    await planAt('claude-a', 'a', 0.93); // plan A filled meanwhile; no run used the pin
+    await refused('claude-a', 'a'); // Anthropic refuses plan A meanwhile; no run used the pin
     await missionRunStage(deps, id);
     expect(runs.map((r) => r.lane)).toEqual(['claude-b']);
     expect(await mission(id)).toMatchObject({ status: 'reviewing', engine: 'claude', lane: 'claude-b' });
 
     // A crash after the session's run was `ok` and before the finish: the re-run reuses its output, with no pick, even
-    // with every lane full (a deferral would hold a mission whose work is done).
+    // with every lane refused (a deferral would hold a mission whose work is done).
     runs.length = 0;
     const done = await start();
     await missionRunStage(deps, done);
     await db.sql`UPDATE missions SET status = 'running', report = NULL WHERE id = ${done}`;
-    await planAt('claude-a', 'a', 1);
-    await planAt('claude-b', 'b', 1);
+    await refused('claude-a', 'a');
+    await refused('claude-b', 'b');
     await missionRunStage(deps, done);
     expect(runs).toHaveLength(1);
     const m = await mission(done);

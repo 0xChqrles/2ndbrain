@@ -93,8 +93,8 @@ export class StepError extends Error {
   }
 }
 
-/** The proxy's refusals that mean "this lane has no room" (llmproxy/proxy.ts). */
-export const PROXY_SHED_TYPES: readonly string[] = ['sbrain_plan_shed', 'sbrain_spend_cap'];
+/** The proxy's refusal that means "the vendor refuses this lane now" (llmproxy/proxy.ts; no cap of sbrain's, D-316). */
+export const PROXY_SHED_TYPES: readonly string[] = ['sbrain_plan_shed'];
 
 /** The metering proxy's halt refusal message (src/llmproxy/proxy.ts), as opposed to a provider's own 503. */
 export const PROXY_HALTED = 'sbrain: halted';

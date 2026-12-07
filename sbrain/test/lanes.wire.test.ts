@@ -1,11 +1,12 @@
 // The lane pick wired into the activations (ROADMAP §16 step 4, plan commit 6, L7, L9, L10, L12; D-293), against a live
 // database with `plan_windows` rows written as the proxy would: runStep opens the session on the picked lane and
-// records the run's lane, model and tokens; a ladder with no room defers the job with no session and no run (or throws
+// records the run's lane, model and tokens; a ladder whose every lane is refused defers the job with no session and no run (or throws
 // `exhausted` for the callers that say so); a tool-less step the lane refused falls over to the next lane inside its
 // activation, an agent session never does; the Writer also falls over to Opus when Gemini failed to answer (plan W1);
-// an owner turn keeps its thread's lane while it has room, never resumes an engine session across lanes, and tells the
-// owner when no lane has room; a paid API lane is never sticky; consult callees run on the pick; a replay cassette miss
-// never falls over. Runs only with SBRAIN_TEST_DATABASE_URL.
+// an owner turn keeps its thread's lane while it is eligible, never resumes an engine session across lanes, and tells the
+// owner when every lane is refused; a paid API lane is never sticky; consult callees run on the pick and wait while every
+// lane is refused; a replay cassette miss never falls over; no reserve and no spend cap (D-316). Runs only with
+// SBRAIN_TEST_DATABASE_URL.
 
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -44,12 +45,15 @@ describe.skipIf(!TEST_DB_URL)('the lane pick in the activations (live database)'
   const ref = (): string => `00000000-0000-7000-8000-${String(++n).padStart(12, '0')}`;
   const picker = (lanes: PoolLanes = PLANS): LanePicker => createLanePicker({ sql: db.sql, lanes, models: defaultModels() });
   /** A plan's 5h window, as the proxy files it from the response headers. */
-  const window = async (lane: Lane, account: string, utilization: number, resetsInMs = 2 * HOUR): Promise<void> => {
+  const window = async (lane: Lane, account: string, utilization: number, resetsInMs = 2 * HOUR, status = 'allowed'): Promise<void> => {
     await db.sql`
       INSERT INTO plan_windows (lane, account, provider, window_name, status, utilization, resets_at)
-      VALUES (${lane}, ${account}, 'anthropic', '5h', 'allowed', ${utilization}, ${new Date(Date.now() + resetsInMs)})
-      ON CONFLICT (lane, account, window_name) DO UPDATE SET utilization = EXCLUDED.utilization, resets_at = EXCLUDED.resets_at`;
+      VALUES (${lane}, ${account}, 'anthropic', '5h', ${status}, ${utilization}, ${new Date(Date.now() + resetsInMs)})
+      ON CONFLICT (lane, account, window_name) DO UPDATE SET utilization = EXCLUDED.utilization, resets_at = EXCLUDED.resets_at,
+        status = EXCLUDED.status`;
   };
+  /** A plan Anthropic refuses (its window `rejected`) until `resetsInMs` from now. */
+  const refuse = (lane: Lane, account: string, resetsInMs = 2 * HOUR): Promise<void> => window(lane, account, 1, resetsInMs, 'rejected');
   const step = (o: Partial<StepRunSpec> = {}): StepRunSpec => {
     const r = ref();
     return { agent: 'qreader', runtime: 'step', triggerKind: 'event', triggerRef: r, treeId: r, caseId: null, domain: 'synthetic', manifest: {}, pick: { route: 'qreader' }, ...o };
@@ -74,7 +78,6 @@ describe.skipIf(!TEST_DB_URL)('the lane pick in the activations (live database)'
   });
   beforeEach(async () => {
     await db.sql`DELETE FROM plan_windows`;
-    await db.sql`DELETE FROM owner_settings WHERE key = 'lane_budgets'`;
     await db.sql`UPDATE jobs SET status = 'done' WHERE status IN ('queued', 'running')`;
   });
 
@@ -95,17 +98,22 @@ describe.skipIf(!TEST_DB_URL)('the lane pick in the activations (live database)'
       tokens: { input: 101, output: 21, cache_read: 10, cache_write: 0, thinking: 3 } }]);
   });
 
-  it('a plan at its reserve hands event work to the other plan', async () => {
-    await window('claude-a', 'a', 0.96);
+  it('no reserve: a plan at 0.99 keeps event work; one Anthropic refuses hands it to the other plan (D-316)', async () => {
+    await window('claude-a', 'a', 0.99);
+    await window('claude-b', 'b', 0.2);
+    const full = step();
+    await runStep({ sql: db.sql, gate, picker: picker() }, full, async () => ({}), (o) => o as JsonObject);
+    expect((await runOf(full))[0]).toMatchObject({ engine: 'claude-a', lane: 'claude-a' });
+    await refuse('claude-a', 'a');
     await window('claude-b', 'b', 0.2);
     const spec = step();
     await runStep({ sql: db.sql, gate, picker: picker() }, spec, async () => ({}), (o) => o as JsonObject);
     expect((await runOf(spec))[0]).toMatchObject({ engine: 'claude-b', lane: 'claude-b' });
   });
 
-  it('a ladder with no room defers the job until the first reopening, with no session and no run (not an attempt, L10)', async () => {
-    await window('claude-a', 'a', 0.97, 3 * HOUR);
-    await window('claude-b', 'b', 0.99, 1 * HOUR);
+  it('a ladder whose every lane is refused defers the job until the first reopening, with no session and no run (not an attempt, L10)', async () => {
+    await refuse('claude-a', 'a', 3 * HOUR);
+    await refuse('claude-b', 'b', 1 * HOUR);
     const spec = step();
     let called = false;
     const err = await runStep({ sql: db.sql, gate, picker: picker() }, spec, async () => { called = true; return {}; }, (o) => o as JsonObject)
@@ -149,16 +157,15 @@ describe.skipIf(!TEST_DB_URL)('the lane pick in the activations (live database)'
     expect(calls).toBe(1);
   });
 
-  it('the Writer\'s ladder: Gemini while under its cap, then Opus on a plan (L6)', async () => {
+  it('the Writer\'s ladder: Gemini (no spend cap, D-316), then Opus on a plan without a Gemini key (L6)', async () => {
     await window('claude-a', 'a', 0.1);
     const w = step({ agent: 'writer', pick: { route: 'writer', onExhausted: 'throw' } });
     const seen: StepAuth[] = [];
+    await db.sql`INSERT INTO ledger (provider, kind, tokens, lane, account, usd_micros) VALUES ('google', 'settle', 1, 'gemini-api', 'default', 1000000000)`;
     await runStep({ sql: db.sql, gate, picker: picker(ALL) }, w, async (a) => { seen.push(a); return {}; }, (o) => o as JsonObject);
-    expect(seen[0]).toMatchObject({ lane: 'gemini-api', target: { provider: 'google', model: 'gemini-4-hydrogen' } });
-    await db.sql`INSERT INTO owner_settings (key, value) VALUES ('lane_budgets', ${db.sql.json({ 'gemini-api': { day: 0 } })})
-                 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
+    expect(seen[0]).toMatchObject({ lane: 'gemini-api', target: { provider: 'google', model: 'gemini-4-hydrogen' } }); // $1000 spent today
     const w2 = step({ agent: 'writer', pick: { route: 'writer', onExhausted: 'throw' } });
-    await runStep({ sql: db.sql, gate, picker: picker(ALL) }, w2, async (a) => { seen.push(a); return {}; }, (o) => o as JsonObject);
+    await runStep({ sql: db.sql, gate, picker: picker({ ...ALL, gemini: null }) }, w2, async (a) => { seen.push(a); return {}; }, (o) => o as JsonObject);
     expect(seen[1]).toMatchObject({ lane: 'claude-a', target: { provider: 'anthropic', model: 'claude-opus-5-5', effort: 'medium' } });
   });
 
@@ -236,8 +243,8 @@ describe.skipIf(!TEST_DB_URL)('the lane pick in the activations (live database)'
     expect(await runOf(spec)).toEqual([expect.objectContaining({ status: 'failed', engine: 'claude-a' })]);
   });
 
-  it('an agent\'s consult_request callee runs on the lead ladder\'s pick, its session moved there; with no room it does not run', async () => {
-    await window('claude-a', 'a', 0.97);
+  it('an agent\'s consult_request callee runs on the lead ladder\'s pick, its session moved there; with every lane refused it waits', async () => {
+    await refuse('claude-a', 'a');
     await window('claude-b', 'b', 0.2);
     const ran: string[] = [];
     const consulter = createLeadConsulter({ sql: db.sql, gate, now: () => new Date(), mcpUrl: 'http://127.0.0.1:9/mcp',
@@ -269,27 +276,33 @@ describe.skipIf(!TEST_DB_URL)('the lane pick in the activations (live database)'
     // The orch path names the lane on the callee session itself (consultRequest's `lane`).
     const named = await ask('quick', 'claude-b');
     expect((await db.sql`SELECT lane FROM sessions WHERE id = ${named.callee.sessionId}`)[0]).toEqual({ lane: 'claude-b' });
-    // An agent's own consult: the consulter picks (plan A at its reserve: plan B) and moves the session before the run.
+    // An agent's own consult: the consulter picks (plan A refused: plan B) and moves the session before the run.
     const quick = await ask('quick');
     consulter.runCallee({ messageId: quick.messageId, caseId: null, request: { v: 1, question: 'Is the dentist booked?', why: 'test',
       want: 'feasibility', mode: 'quick', context_refs: [] }, deadline: quick.deadline, callee: quick.callee });
     expect(await settled(quick.callee.sessionId)).toBe('claude-b');
     expect(ran).toHaveLength(1);
-    // A thorough consult walks lead_thorough; both plans at the reserve: the API lane takes it.
-    await window('claude-b', 'b', 0.99);
+    // A thorough consult walks lead_thorough; both plans refused: the API lane takes it.
+    await refuse('claude-b', 'b');
     const thorough = await ask('thorough');
     consulter.runCallee({ messageId: thorough.messageId, caseId: null, request: { v: 1, question: 'Plan the move?', why: 'test',
       want: 'feasibility', mode: 'thorough', context_refs: [] }, deadline: thorough.deadline, callee: thorough.callee });
     expect(await settled(thorough.callee.sessionId)).toBe('claude-api');
     expect(ran).toHaveLength(2);
-    // No room anywhere (the API lane capped at 0): the callee does not run; its session is closed with no lane.
-    await db.sql`INSERT INTO owner_settings (key, value) VALUES ('lane_budgets', ${db.sql.json({ 'claude-api': { day: 0 } })})
-                 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
-    const none = await ask('quick');
-    consulter.runCallee({ messageId: none.messageId, caseId: null, request: { v: 1, question: 'Anything?', why: 'test',
-      want: 'feasibility', mode: 'quick', context_refs: [] }, deadline: none.deadline, callee: none.callee });
-    expect(await settled(none.callee.sessionId)).toBeNull();
-    expect(ran).toHaveLength(2);
+    // Every lane refused (plans only, both refused): the callee waits, picking again, and runs once plan B serves again.
+    const plansOnly = createLeadConsulter({ sql: db.sql, gate, now: () => new Date(), mcpUrl: 'http://127.0.0.1:9/mcp',
+      mirrorsDir: join(scratch, 'mirrors'), worktreesDir: join(scratch, 'worktrees'), knowledgeDir: join(scratch, 'knowledge'),
+      dataDir: join(scratch, 'data'), systemDir: SYSTEM_DIR, picker: picker(PLANS), calleeRepickMs: 30,
+      engine: { kind: 'fixture', delayMs: () => { ran.push('run'); return 0; },
+        reply: { answer: 'Booked.', verdict: 'feasible', confidence: 0.9, risks: [], citations: [] } } });
+    const waits = await ask('quick');
+    plansOnly.runCallee({ messageId: waits.messageId, caseId: null, request: { v: 1, question: 'Anything?', why: 'test',
+      want: 'feasibility', mode: 'quick', context_refs: [] }, deadline: waits.deadline, callee: waits.callee });
+    await new Promise((res) => setTimeout(res, 200));
+    expect(ran).toHaveLength(2); // still waiting
+    await window('claude-b', 'b', 0.3);
+    expect(await settled(waits.callee.sessionId)).toBe('claude-b');
+    expect(ran).toHaveLength(3);
   });
 
   it('without a picker nothing is picked: the session names no lane, as before the pool', async () => {
@@ -333,8 +346,8 @@ describe.skipIf(!TEST_DB_URL)('the lane pick in the activations (live database)'
       expect(await db.sql`SELECT engine, model, tokens FROM runs WHERE trigger_ref = ${first.messageId}`)
         .toEqual([{ engine: 'claude-a', model: 'claude-opus-5-5', tokens: { input: 7, output: 3, cache_read: 0, cache_write: 0, thinking: 0 } }]);
 
-      // Plan A at the owner's reserve: plan B, and a fresh session seeded with the conversation (never a resume there).
-      await window('claude-a', 'a', 0.97);
+      // Plan A refused by Anthropic: plan B, and a fresh session seeded with the conversation (never a resume there).
+      await refuse('claude-a', 'a');
       const second = await say('And the vet');
       expect(second.threadId).toBe(first.threadId);
       expect(calls.at(-1)).toMatchObject({ lane: 'claude-b', engineSessionId: null });
@@ -342,21 +355,21 @@ describe.skipIf(!TEST_DB_URL)('the lane pick in the activations (live database)'
       expect(s2).not.toBe(s1);
       expect((await thread(first.threadId))?.engine_lane).toBe('claude-b');
 
-      // Plan A back with room and the plan in use by utilization, but the thread keeps plan B while B has room.
+      // Plan A served again and the plan in use by utilization, but the thread keeps plan B while B is eligible.
       await window('claude-a', 'a', 0.6);
       await window('claude-b', 'b', 0.3);
       await say('Thanks');
       expect(calls.at(-1)).toMatchObject({ lane: 'claude-b', engineSessionId: s2 });
     });
 
-    it('with no lane anywhere the owner is told, and nothing runs; with the API lane configured it takes the turn', async () => {
-      await window('claude-a', 'a', 0.97);
-      await window('claude-b', 'b', 0.98);
+    it('with every lane refused the owner is told, and nothing runs; with the API lane configured it takes the turn', async () => {
+      await refuse('claude-a', 'a');
+      await refuse('claude-b', 'b');
       const before = calls.length;
       const m = await say('Plan my week');
       expect(calls.length).toBe(before);
       const [reply] = await db.sql<{ text: string }[]>`SELECT text FROM messages WHERE thread_id = ${m.threadId} ORDER BY seq DESC LIMIT 1`;
-      expect(reply?.text).toMatch(/^No Claude lane has room for this right now: .* Nothing ran; send it again then\.$/);
+      expect(reply?.text).toMatch(/^Anthropic refuses every configured Claude lane right now .* Nothing ran; send it again then\.$/);
       expect(await db.sql`SELECT 1 FROM runs WHERE trigger_ref = ${m.messageId}`).toHaveLength(0);
       expect(await db.sql`SELECT 1 FROM jobs WHERE task = 'telegram.reply' AND payload->>'message_id' = ${m.messageId}`).toHaveLength(1);
 
@@ -364,7 +377,7 @@ describe.skipIf(!TEST_DB_URL)('the lane pick in the activations (live database)'
       expect(calls.at(-1)).toMatchObject({ lane: 'claude-api', engineSessionId: null });
       expect((await thread(m.threadId))?.engine_lane).toBe('claude-api');
 
-      // The plans have room again: the paid lane is not sticky (overflow only, L6, L7), the next turn goes back to a
+      // The plans are served again: the paid lane is not sticky (overflow only, L6, L7), the next turn goes back to a
       // plan on a fresh session seeded with the conversation, and the thread moves there.
       await window('claude-a', 'a', 0.5);
       await window('claude-b', 'b', 0.2);

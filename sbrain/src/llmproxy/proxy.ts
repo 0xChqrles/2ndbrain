@@ -2,25 +2,28 @@
 // Claude Code sessions set ANTHROPIC_BASE_URL to this server and send `x-sbrain-session: <session token>`
 // (ANTHROPIC_CUSTOM_HEADERS). Auth (the owner's subscription token) passes through unchanged.
 //
-// Per request: endpoint allowlist → halt sentinel (403) → session → halt flag (403) →
-// plan-window shedding on the session's lane (402 sbrain_plan_shed) → the API lane's dollar cap (402 sbrain_spend_cap)
-// → forward, relaying bytes as they arrive → read usage from a decompressed copy → settle the ledger and record the
+// Per request (any method and path, D-316): halt sentinel (403) → session → halt flag (403) → a plan window Anthropic
+// reports as refusing on the session's lane (402 sbrain_plan_shed; no reserve of sbrain's below that, D-316) → forward
+// to Anthropic, relaying bytes as they arrive → read usage from a decompressed copy → settle the ledger and record the
 // plan-window headers. No content is logged or stored.
 //
 // Lanes (ROADMAP §16 step 4, plan L8, L11; D-290). `sessions.lane` (set when the session is opened, from the pick)
-// says which lane's windows admit and shed the call. The credential the call carries (sha256 of its bearer token or
+// says which lane's windows admit the call. The credential the call carries (sha256 of its bearer token or
 // `x-api-key`, matched against the configured lanes) says which lane and account actually served it: the ledger row
 // and the plan headers are filed there, and a mismatch with the session's lane is logged (information, not a
-// control). A credential that is no configured lane is filed by fallback, and its plan headers are dropped (D-292). A call on the Console key (`claude-api`) is settled in micro-dollars (prices.ts) and refused at admission
-// once the owner's `lane_budgets` cap for the day or the month is reached. The upstream is api.anthropic.com: an
+// control). A credential that is no configured lane is filed by fallback, and its plan headers are dropped (D-292). A
+// call on the Console key (`claude-api`) is settled in micro-dollars (prices.ts), information only: no spend cap
+// (D-316). The upstream is api.anthropic.com: an
 // override that is neither an Anthropic host nor a loopback test mock is logged and ignored (D-243: a Claude credential
 // only ever reaches Anthropic).
 //
-// Google route (D-118, Writer on Gemini): `POST /google/v1beta/models/<gemini model>:generateContent`, no query
-// string. Same session and halt checks (no plan shedding: the plan windows are Anthropic's). The proxy
-// injects the API key (`x-goog-api-key`); nothing the client sends reaches Google except the body. The response is
-// non-streaming JSON: it is buffered, `usageMetadata` is settled into the ledger (provider `google`, priced in
-// micro-dollars for the `gemini-api` cap, D-292), then relayed.
+// Google route (D-118, Writer on Gemini): any method and path under `/google/` (e.g. `/google/v1beta/models/<model>:
+// generateContent` or `:streamGenerateContent?alt=sse`), forwarded to generativelanguage.googleapis.com with the path
+// and query (minus any `key`). Same session and halt checks (the plan windows are Anthropic's). The proxy injects the
+// API key (`x-goog-api-key`); nothing the client sends reaches Google except the method, path, query, content type and
+// body. The reply is relayed as it arrives; its `usageMetadata` (a JSON object, a JSON array of chunks, or SSE `data:`
+// lines: the last one counts) is settled into the ledger (provider `google`, priced in micro-dollars, information only)
+// before the client's response ends.
 
 import { createServer, request as httpRequest, type IncomingHttpHeaders, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { request as httpsRequest } from 'node:https';
@@ -30,10 +33,10 @@ import { claudeLaneAccount, credentialFingerprint, isClaudeLane, type ClaudeLane
 import type { Logger } from '../core/log.js';
 import { sentinelPresent } from '../halt/sentinel.js';
 import { watchSentinel } from '../halt/watch.js';
-import { claudeUsdMicros, geminiUsdMicros, resolveLaneBudgets, spendCapReason, type ApiLane, type LaneSpend } from './prices.js';
+import { claudeUsdMicros, geminiUsdMicros, type ApiLane, type LaneSpend } from './prices.js';
 import {
   googleWeightedTokens, parsePlanHeaders, readGoogleUsage, shedReason, SseUsageParser, weightedTokens, windowFamily,
-  type AnthropicUsage, type GoogleUsage, type PlanWindow, type ShedPolicy,
+  type AnthropicUsage, type GoogleUsage, type PlanWindow,
 } from './usage.js';
 
 export interface Scope {
@@ -85,9 +88,7 @@ export interface MeterStore {
   planWindows(at: LaneAccount): Promise<PlanWindow[]>;
   settle(s: Settlement): Promise<void>;
   observePlan(at: LaneAccount, windows: readonly PlanWindow[]): Promise<void>;
-  /** The owner setting `lane_budgets` as stored (null when unset); prices.ts resolves it. */
-  laneBudgets(): Promise<unknown>;
-  /** An API lane's spend this UTC day and month. */
+  /** An API lane's spend this UTC day and month (display only: headroom.ts). */
   spentUsd(lane: ApiLane): Promise<LaneSpend>;
 }
 
@@ -103,7 +104,6 @@ export interface ProxyOptions {
   store: MeterStore;
   /** Default https://api.anthropic.com; only an Anthropic host or a loopback test mock is accepted (`anthropicUpstream`). */
   upstream?: URL;
-  shed?: ShedPolicy;
   log?: Logger;
   maxBodyBytes?: number;
   /**
@@ -154,8 +154,9 @@ function bodyModel(body: Buffer): string | null {
   }
 }
 
-const ENDPOINT_RE = /^\/v1\/messages(\/count_tokens)?(\?beta=true)?$/;
-const GOOGLE_RE = /^\/google\/v1beta\/models\/(gemini-[a-z0-9][a-z0-9.-]{0,62}):generateContent$/;
+const GOOGLE_PREFIX = '/google/';
+/** The model a Google path names (`.../models/<model>:<method>`), null when it names none. */
+const GOOGLE_MODEL_RE = /\/models\/([^/:?]{1,128})/;
 const SESSION_HEADER = 'x-sbrain-session';
 /** Never forwarded upstream: hop-by-hop, framing (regenerated) and our own. */
 const DROP_REQ = new Set(['host', 'connection', 'keep-alive', 'proxy-authorization', 'proxy-connection', 'te', 'trailer',
@@ -211,24 +212,19 @@ export function createMeteringProxy(opts: ProxyOptions): Server {
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = req.url ?? '';
-    const google = opts.google ? GOOGLE_RE.exec(url) : null;
-    if (req.method !== 'POST' || (!ENDPOINT_RE.test(url) && !google)) {
-      log?.warn('endpoint_refused', { method: req.method ?? '', path: url.split('?')[0]?.slice(0, 80) ?? '' });
+    const google = url.startsWith(GOOGLE_PREFIX);
+    if (google && !opts.google) {
       req.resume();
-      return apiError(res, 404, 'not_found_error', 'endpoint not allowed');
+      return apiError(res, 404, 'not_found_error', 'no Gemini key configured');
     }
     const scope = await admit(req, res);
     if (!scope) return;
     const body = await readBody(req, maxBody);
     if (body === null) return apiError(res, 413, 'request_too_large', 'body too large');
-    if (google && opts.google) {
-      if (await spendCapped(res, scope, GEMINI.lane)) return;
-      return forwardGoogle(res, scope, google[1] ?? '', body, opts.google);
-    }
+    if (google && opts.google) return forwardGoogle(req, res, scope, url.slice(GOOGLE_PREFIX.length - 1), body, opts.google);
     const filing = attribute(req.headers, scope);
     const model = await planShed(res, scope, filing, body);
     if (model === false) return;
-    if (filing.lane === 'claude-api' && (await spendCapped(res, scope, 'claude-api'))) return;
     await forward(req, res, scope, body, filing, model);
   }
 
@@ -257,32 +253,22 @@ export function createMeteringProxy(opts: ProxyOptions): Server {
   }
 
   /**
-   * Plan shedding over the session's own lane (its credential's lane when the session names none): refuses with 402
-   * and returns false, or returns the request's model when a model-scoped window needed it (else null).
+   * A window Anthropic reports as refusing on the session's own lane (its credential's lane when the session names
+   * none): refuses with 402 and returns false, or returns the request's model when a model-scoped window needed it
+   * (else null). No reserve below the vendor's limit (D-316).
    */
   async function planShed(res: ServerResponse, scope: Scope, filing: LaneAccount, body: Buffer): Promise<string | null | false> {
     const at = isClaudeLane(scope.lane) ? { lane: scope.lane, account: claudeLaneAccount(scope.lane) } : { lane: filing.lane, account: filing.account };
     const windows = await opts.store.planWindows(at);
     const model = windows.some((w) => windowFamily(w.window) !== null) || filing.lane === 'claude-api' ? bodyModel(body) : null;
-    const shed = shedReason(scope.priority, windows, opts.shed, model);
+    const shed = shedReason(windows, model);
     if (shed === null) return model;
     log?.info('plan_shed', { session: scope.sessionId, lane: at.lane, reason: shed });
     apiError(res, 402, 'sbrain_plan_shed', shed);
     return false;
   }
 
-  /** An API lane's dollar cap (owner setting `lane_budgets`), checked before the upstream call: refuses with 402. */
-  async function spendCapped(res: ServerResponse, scope: Scope, lane: ApiLane): Promise<boolean> {
-    const budget = resolveLaneBudgets(await opts.store.laneBudgets())[lane];
-    if (budget.dayUsd === null && budget.monthUsd === null) return false;
-    const capped = spendCapReason(budget, await opts.store.spentUsd(lane));
-    if (capped === null) return false;
-    log?.info('spend_cap', { session: scope.sessionId, lane, reason: capped });
-    apiError(res, 402, 'sbrain_spend_cap', capped);
-    return true;
-  }
-
-  /** Session → halt. Answers the refusal itself and returns null. Shedding and caps follow, once the body is read. */
+  /** Session → halt. Answers the refusal itself and returns null. The refused-window check follows, once the body is read. */
   async function admit(req: IncomingMessage, res: ServerResponse): Promise<Scope | null> {
     const refuse = (status: number, type: string, message: string): null => {
       req.resume();
@@ -302,55 +288,81 @@ export function createMeteringProxy(opts: ProxyOptions): Server {
     return scope;
   }
 
-  /** Google route: key injected here, response buffered, usage settled before the client sees the answer. */
-  async function forwardGoogle(res: ServerResponse, scope: Scope, model: string, body: Buffer, g: GoogleRouteOptions): Promise<void> {
+  /**
+   * Google route: key injected here, the reply relayed as it arrives, usage settled before the client's response ends.
+   * `path` starts with `/` (the part after `/google`).
+   */
+  function forwardGoogle(req: IncomingMessage, res: ServerResponse, scope: Scope, path: string, body: Buffer,
+    g: GoogleRouteOptions): Promise<void> {
     const up = g.upstream ?? new URL('https://generativelanguage.googleapis.com');
     const basePath = up.pathname.replace(/\/$/, '');
     const send = up.protocol === 'https:' ? httpsRequest : httpRequest;
-    let haltedMidway = false;
-    const result = await new Promise<{ status: number; body: Buffer } | null>((resolve) => {
-      const r = send({ protocol: up.protocol, hostname: up.hostname, port: up.port || undefined, method: 'POST',
-        path: `${basePath}/v1beta/models/${model}:generateContent`, timeout: g.timeoutMs ?? 120_000,
-        headers: { host: up.host, 'content-type': 'application/json', 'content-length': String(body.length),
-          'accept-encoding': 'identity', 'x-goog-api-key': g.apiKey } }, (ur) => {
-        const chunks: Buffer[] = [];
-        ur.on('data', (c: Buffer) => chunks.push(c));
-        ur.on('end', () => resolve({ status: ur.statusCode ?? 502, body: Buffer.concat(chunks) }));
-        ur.on('error', () => resolve(null));
+    const target = new URL(path, 'http://x');
+    target.searchParams.delete('key'); // the key is ours to inject
+    const model = GOOGLE_MODEL_RE.exec(target.pathname)?.[1] ?? null;
+    const headers: Record<string, string> = { host: up.host, 'accept-encoding': 'identity', 'x-goog-api-key': g.apiKey };
+    if (typeof req.headers['content-type'] === 'string') headers['content-type'] = req.headers['content-type'];
+    if (body.length > 0 || (req.method !== 'GET' && req.method !== 'HEAD')) headers['content-length'] = String(body.length);
+    return new Promise<void>((resolve) => {
+      const chunks: string[] = [];
+      let bytes = 0;
+      let status = 0;
+      let settling: Promise<void> | null = null;
+      const settle = (incomplete: boolean, haltedMidway = false): Promise<void> => {
+        settling ??= (async () => {
+          const usageRaw = incomplete ? undefined : lastGoogleUsage(chunks.join(''));
+          const usage = readGoogleUsage(usageRaw?.usage);
+          const served = usageRaw?.model ?? model;
+          const cost = geminiUsdMicros(served, usage);
+          if (usageRaw && !cost.known) noteOnce(`price:${served ?? ''}`, () => log?.warn('model_not_priced', { model: served ?? '' }));
+          await settleQuietly({ sessionId: scope.sessionId, provider: 'google', model: served, tokens: googleWeightedTokens(usage), usage,
+            incomplete: incomplete || (usageRaw === undefined && status === 200), status: haltedMidway ? 403 : status || 502, ...GEMINI,
+            usdMicros: incomplete ? 0 : cost.micros });
+          resolve();
+        })();
+        return settling;
+      };
+      const r = send({ protocol: up.protocol, hostname: up.hostname, port: up.port || undefined, method: req.method ?? 'POST',
+        path: `${basePath}${target.pathname}${target.search}`, timeout: g.timeoutMs ?? 120_000, headers }, (ur) => {
+        status = ur.statusCode ?? 502;
+        const out: Record<string, string | string[]> = {};
+        for (const [k, v] of Object.entries(ur.headers)) if (v !== undefined && !DROP_RES.has(k)) out[k] = v;
+        res.writeHead(status, out);
+        res.flushHeaders();
+        ur.setEncoding('utf8');
+        ur.on('data', (t: string) => {
+          res.write(t);
+          bytes += t.length;
+          if (bytes <= maxBody) chunks.push(t);
+        });
+        ur.on('end', () => void settle(false).then(() => res.end()));
+        ur.on('error', () => {
+          res.destroy();
+          void settle(true);
+        });
       });
       r.on('timeout', () => r.destroy());
-      r.on('error', () => resolve(null));
+      r.on('error', () => {
+        if (!res.headersSent) apiError(res, 502, 'api_error', 'upstream unreachable');
+        else if (!res.writableEnded) res.destroy();
+        void settle(true);
+      });
       const abort = (): void => { // halt: drop the call now
-        haltedMidway = true;
         r.destroy();
-        resolve(null);
+        if (!res.headersSent) apiError(res, 403, 'permission_error', 'halted');
+        else res.destroy();
+        void settle(true, true);
       };
       inFlight.add(abort);
       res.on('close', () => {
         inFlight.delete(abort);
-        if (!res.writableFinished) r.destroy();
+        if (!res.writableFinished) {
+          r.destroy();
+          void settle(true);
+        }
       });
       r.end(body);
     });
-    if (result === null) {
-      await settleQuietly({ sessionId: scope.sessionId, provider: 'google', model, tokens: 0, usage: readGoogleUsage({}), incomplete: true,
-        status: haltedMidway ? 403 : 502, ...GEMINI, usdMicros: 0 });
-      if (res.headersSent || res.destroyed) return;
-      return haltedMidway ? apiError(res, 403, 'permission_error', 'halted') : apiError(res, 502, 'api_error', 'upstream unreachable');
-    }
-    let parsed: Record<string, unknown> = {};
-    try {
-      parsed = JSON.parse(result.body.toString('utf8')) as Record<string, unknown>;
-    } catch {
-      // settled as incomplete below
-    }
-    const usage = readGoogleUsage(parsed['usageMetadata']);
-    const served = typeof parsed['modelVersion'] === 'string' ? parsed['modelVersion'] : model;
-    const cost = geminiUsdMicros(served, usage);
-    if (!cost.known) noteOnce(`price:${served}`, () => log?.warn('model_not_priced', { model: served }));
-    await settleQuietly({ sessionId: scope.sessionId, provider: 'google', model: served, tokens: googleWeightedTokens(usage), usage,
-      incomplete: parsed['usageMetadata'] === undefined && result.status === 200, status: result.status, ...GEMINI, usdMicros: cost.micros });
-    if (!res.destroyed) res.writeHead(result.status, { 'content-type': 'application/json', 'content-length': result.body.length }).end(result.body);
   }
 
   async function settleQuietly(s: Settlement): Promise<void> {
@@ -366,7 +378,7 @@ export function createMeteringProxy(opts: ProxyOptions): Server {
     const headers: Record<string, string | string[]> = {};
     for (const [k, v] of Object.entries(req.headers)) if (v !== undefined && !DROP_REQ.has(k)) headers[k] = v;
     headers['host'] = upstream.host;
-    headers['content-length'] = String(body.length);
+    if (body.length > 0 || (req.method !== 'GET' && req.method !== 'HEAD')) headers['content-length'] = String(body.length);
     const basePath = upstream.pathname.replace(/\/$/, '');
     const send = upstream.protocol === 'https:' ? httpsRequest : httpRequest;
 
@@ -403,7 +415,7 @@ export function createMeteringProxy(opts: ProxyOptions): Server {
       };
 
       const up = send({ protocol: upstream.protocol, hostname: upstream.hostname, port: upstream.port || undefined,
-        method: 'POST', path: basePath + (req.url ?? ''), headers }, (ur) => {
+        method: req.method ?? 'POST', path: basePath + (req.url ?? ''), headers }, (ur) => {
         status = ur.statusCode ?? 502;
         const plan = parsePlanHeaders(ur.headers as IncomingHttpHeaders);
         if (plan.length > 0 && filing.planHeaders) {
@@ -459,6 +471,38 @@ export function createMeteringProxy(opts: ProxyOptions): Server {
       up.end(body);
     });
   }
+}
+
+/**
+ * The usage of a Google reply: its `usageMetadata` and `modelVersion`, from a JSON object, a JSON array of stream chunks
+ * or SSE `data:` lines (the last chunk carrying usage counts: Gemini's counts are cumulative). Undefined when none.
+ */
+function lastGoogleUsage(text: string): { usage: unknown; model: string | null } | undefined {
+  const objs: unknown[] = [];
+  try {
+    const v = JSON.parse(text) as unknown;
+    if (Array.isArray(v)) objs.push(...(v as unknown[]));
+    else objs.push(v);
+  } catch {
+    for (const line of text.split('\n')) {
+      const m = /^data:\s*(.+?)\s*$/.exec(line);
+      if (!m?.[1]) continue;
+      try {
+        objs.push(JSON.parse(m[1]));
+      } catch {
+        // not JSON: skipped
+      }
+    }
+  }
+  let out: { usage: unknown; model: string | null } | undefined;
+  for (const o of objs) {
+    if (o === null || typeof o !== 'object') continue;
+    const rec = o as Record<string, unknown>;
+    if (rec['usageMetadata'] !== undefined) {
+      out = { usage: rec['usageMetadata'], model: typeof rec['modelVersion'] === 'string' ? rec['modelVersion'] : (out?.model ?? null) };
+    }
+  }
+  return out;
 }
 
 function readBody(req: IncomingMessage, limit: number): Promise<Buffer | null> {

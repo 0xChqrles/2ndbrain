@@ -144,7 +144,7 @@ for the step ladders, built and off (D-285 to D-313). The full owner live-check 
 commit (plan B3); added by commits 7 to 16 [UNVERIFIED]:
 
 - *Lanes line and alert 3* (D-295): the brief's `Lanes:` line, `sbrain status` and `/status` on live plan headers
-  (plan A and B), a codex account and a paid Gemini key; alert 3 paging once when both plans are at their reserve with
+  (plan A and B), a codex account and a paid Gemini key; alert 3 paging once when Anthropic refuses both plans with
   no overflow lane, and resolving at the reset; `sbrain status` run as the deploy user reading the lane names (a
   credential it cannot read, or no Claude plan among the ones it can, falls back to the observed lanes, D-296).
 - *Claude driver* (D-297): a mission, its report, a heartbeat and a CoS owner turn (resumed, then after a cleared
@@ -170,17 +170,18 @@ commit (plan B3); added by commits 7 to 16 [UNVERIFIED]:
   `account/rateLimits/updated`; each codex turn adds one ledger row with its session and a token total near the usage
   page's; `sudo sbrain halt` during a poll leaves no `codex app-server` running; after a restore test, the account
   signs in again.
-- *Mission routing* (D-305, D-306), on the VPS with both plans and `codex/main` signed in: a mission started while
-  plan A's binding window is at or above 90% runs on plan B (`missions.lane`, the topic's `On claude-b (…)` line, `sbrain
-  trace` on the run). The failover drill: with both plans at their reserve (or, to force it, `SBRAIN_PLAN_SHED`
-  `mission=0.01` once both plans have a header), a mission runs on codex: `missions.engine = codex`, a `codex
+- *Mission routing* (D-305, D-306, D-316), on the VPS with both plans and `codex/main` signed in: a mission started
+  while plan A is refused by Anthropic runs on plan B (`missions.lane`, the topic's `On claude-b (…)` line, `sbrain
+  trace` on the run). The failover drill: with both plans refused (to force it, set both plans' `plan_windows` rows to
+  `status = 'rejected'` with a future `resets_at`; `SBRAIN_PLAN_SHED` is gone, D-316), a mission runs on codex: `missions.engine = codex`, a `codex
   app-server` in the mission's worktree, the work committed on `mission/<id>`, the run on lane `codex` with
-  gpt-6.2-sol, one ledger row per turn, the report's "It ran on codex/main", the owner's review waiting for a plan;
+  gpt-6.2-sol, one ledger row per turn, the report's "It ran on codex/main", the owner's review on the Console key if
+  one is configured (else waiting for a plan);
   `sudo sbrain halt` during that mission kills the app-server and its shell children within a second. With the account's
   sign-in lapsed (its `account/rateLimits/read` failing), the Lanes line says `codex/main no fresh reading` within 15
   minutes and missions wait instead of failing (whether a lapsed ChatGPT sign-in fails the read rather than answering
-  stale values is itself unverified). After a `sudo sbrain halt` of more than 15 minutes with both plans at their
-  reserve, alert 3 does not page `claude-plans+codex`; on `sbrain resume` the journal shows `codex_poll_after_halt`
+  stale values is itself unverified). After a `sudo sbrain halt` of more than 15 minutes with both plans refused,
+  alert 3 does not page `claude-plans+codex`; on `sbrain resume` the journal shows `codex_poll_after_halt`
   within seconds and a queued mission runs on codex within 5 minutes (D-307). `sbrain codex status` on the signed-in
   account shows its 5 h and weekly windows, not only an `overall` row (an `overall` row alone means the account answered
   with no window sbrain maps).
@@ -216,8 +217,8 @@ commit (plan B3); added by commits 7 to 16 [UNVERIFIED]:
   the bare JSON object; each item's `codex app-server` exits and leaves no rollout under `data/codex/main` (ephemeral)
   and no file written in its temp cwd (`read-only`); the stored `eval_runs` row says engine `codex`, model
   `gpt-6.2-sol`. If the gates pass (every item ran, tier accuracy ≥ 0.85, false-P0 = 0, no hallucinated quotes),
-  record it in a D-row and remove `enabled: false` from `qreader`'s codex rung; then, with both plans held at the
-  reserve (`SBRAIN_PLAN_SHED=event=0.01`), a triage runs on codex (`sbrain trace`: `engine=codex model=gpt-6.2-sol`,
+  record it in a D-row (the rung is on already, D-316; a failing eval is the owner's reason to set `enabled: false`);
+  with both plans refused (their `plan_windows` rows `rejected`), a triage runs on codex (`sbrain trace`: `engine=codex model=gpt-6.2-sol`,
   a ledger row on its session). At the account's usage limit, a step is `shed` and its job waits about 5 min
   (`CODEX_RETRY_MS`, D-313), then queues on the account's own reset once its rate-limit reading shows it (note the
   `codexErrorInfo` Codex reports there); a step within the 120 s timeout.

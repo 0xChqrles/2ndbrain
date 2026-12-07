@@ -5,7 +5,7 @@
 //   missionStart   a `missions` row (queued) and its `mission.run` job in one transaction, once per idempotency key;
 //                  orch/missions.ts runs it (D-281). A mission (or its reviewer) that starts another one gives it the
 //                  reviewed mission's owner
-//   notifyOwner    a notifier item of kind `agent` (the policy decides the tier; text never buys an interrupt), once per key,
+//   notifyOwner    a notifier item of kind `agent` (urgent: an interrupt, the agent's call, D-322), once per key,
 //                  posted in the calling agent's Telegram topic (a mission's or its reviewer's: the mission's, `mission:<id>`)
 //   caseGet        a case as an agent reads it
 //   caseUpdate     close silently (before any live proposal), guarded on the revision; the close and the gate's propose
@@ -49,7 +49,7 @@ export function agentTools(deps: OrchDeps): Required<Omit<AgentTools, 'runConsul
       // In the agent's own topic (D-279); a mission's, or its reviewer's, goes to the mission's topic (D-281, D-310 (3)).
       const mission = PER_MISSION_AGENTS.has(i.agentId) ? await missionOfSession(deps.sql, i.sessionId, i.agentId) : null;
       const who = mission ? `${i.agentId === MISSION_AGENT ? '' : `${i.agentId} of `}mission ${mission.id.slice(0, 8)}` : i.agentId;
-      const r = await notify(notifierDeps(deps), { kind: 'agent', tier: i.when === 'brief' ? 'brief' : 'decide', dedupKey: i.dedupKey,
+      const r = await notify(notifierDeps(deps), { kind: 'agent', tier: i.when === 'brief' ? 'brief' : i.urgent ? 'interrupt' : 'decide', dedupKey: i.dedupKey,
         body: { what: `${who}: ${firstLine}`, text: i.text },
         topic: mission ? missionTopic(mission.id) : i.agentId });
       if (!r) return { ok: false, error: 'not_written' };

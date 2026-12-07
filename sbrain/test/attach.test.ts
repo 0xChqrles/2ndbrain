@@ -260,7 +260,7 @@ describe('attach flow (stand-in claude)', () => {
     expect(argv[argv.indexOf('--permission-mode') + 1]).toBe('bypassPermissions');
     expect(argv[argv.indexOf('--append-system-prompt') + 1]).toBe('# Project Lead: runtime'); // the charter first (argv is split by lines here)
     const whole = readFileSync(argvFile, 'utf8');
-    expect(whole).toMatch(/without asking the owner first[\s\S]*## This session \(pl:runtime\)/);
+    expect(whole).toMatch(/# Project Lead: runtime[\s\S]*## This session \(pl:runtime\)/);
     expect(argv.join('\n')).toContain('Interaction mode: socratic.\nOne question per turn.'); // the prompt spans lines
     expect(argv.join('\n')).toContain('(branch lead/runtime, commit ');
     expect(readFileSync(envFile, 'utf8')).toContain(`ANTHROPIC_CUSTOM_HEADERS=x-sbrain-session: ${TOKEN}`);
@@ -353,24 +353,21 @@ describe.skipIf(!TEST_DB_URL)('sbrain attach, CLI path (live database, stand-in 
       expect(readFileSync(argvFile, 'utf8')).toContain('Interaction mode: socratic.');
       expect(existsSync(join(cfg.dataDir, 'worktrees', 'lead', 'runtime', 'README.md'))).toBe(true);
       expect(lines.join('\n')).toMatch(/3 owner turns, 4 Lead turns; gate session .* closed; transcript in /);
-      // Remote Control (D-179, Q16): without the owner's opt-in the flag is passed with a warning (proxy path); opted
-      // in without a login, attach refuses before minting a session; opted in with one, it runs on the login's dir.
+      // Remote Control (D-179, Q16, D-322): no env opt-in. Without the owner's login attach refuses before minting a
+      // session (the vendor needs it); with one, it runs on the login's dir.
       const rc = parseAttachArgs(['pl:runtime', '--remote-control']);
       if (typeof rc === 'string') throw new Error(rc);
       const rcLines: string[] = [];
       const common = { sql: db.sql, cfg, systemDir: join(REPO_ROOT, 'system'), mcpUrl: 'http://127.0.0.1:8791/mcp', engine: engine(bin),
         log: createLogger('attach-test'), out: () => {}, err: (l: string) => void rcLines.push(l), stdio: 'ignore' as const, parentEnv: PARENT_ENV,
         onExit: null };
-      expect((await runAttach(rc, { ...common, env: {} })).code).toBe(0);
-      expect(rcLines.join('\n')).toMatch(/needs SBRAIN_LEAD_REMOTE_CONTROL=direct/);
-      expect(readFileSync(envFile, 'utf8')).toContain('ANTHROPIC_BASE_URL=http://127.0.0.1:8790');
       const before = (await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM sessions`)[0]?.n;
-      expect((await runAttach(rc, { ...common, env: { SBRAIN_LEAD_REMOTE_CONTROL: 'direct' } })).code).toBe(1);
+      expect((await runAttach(rc, common)).code).toBe(1);
       expect(rcLines.join('\n')).toMatch(/sbrain lead login/);
       expect((await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM sessions`)[0]?.n).toBe(before);
       mkdirSync(join(cfg.dataDir, 'lead-login'), { recursive: true });
       writeFileSync(join(cfg.dataDir, 'lead-login', '.credentials.json'), '{}');
-      expect((await runAttach(rc, { ...common, env: { SBRAIN_LEAD_REMOTE_CONTROL: 'direct' } })).code).toBe(0);
+      expect((await runAttach(rc, common)).code).toBe(0);
       const directEnv = readFileSync(envFile, 'utf8');
       expect(directEnv).toContain(`CLAUDE_CONFIG_DIR=${join(cfg.dataDir, 'lead-login')}`);
       expect(directEnv).not.toContain('ANTHROPIC_BASE_URL');
@@ -409,7 +406,7 @@ describe.skipIf(!TEST_DB_URL)('sbrain attach, CLI path (live database, stand-in 
         log: createLogger('attach-test'), out: () => {}, err: () => {}, stdio: 'ignore' });
       expect(halted.code).toBe(1);
       const [n] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM sessions WHERE agent_id = 'pl:runtime'`;
-      expect(n?.n).toBe(4); // the first attach, the two Remote Control runs that launched and the picked one
+      expect(n?.n).toBe(3); // the first attach, the Remote Control run that launched and the picked one
     } finally {
       await db.drop();
     }

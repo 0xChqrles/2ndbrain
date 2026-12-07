@@ -179,9 +179,9 @@ As built (M0, M4, D-136, D-196, D-198, D-209, D-216, D-219), unchanged in substa
 - **`/pause`** starts no new activations; in-flight ones finish. The owner's own conversations still run (D-196).
   *As built (D-280):* under a halt the worker still claims the deterministic tasks (normalize, route, notify) and
   `telegram.reply`, which pushes a reply an agent already wrote to the owner's message (no model, no third party).
-- **Resume** with `sbrain resume --confirm` (or `/resume` from Telegram; the CLI-signature requirement is dropped):
-  halted cases come back `paused`, and the owner restarts or closes each. *As built (step 2):* `/resume` in Telegram
-  still answers that a halt resumes from the CLI only; allowing it is a small later change (D-283). Only the owner
+- **Resume** with `sbrain resume --confirm`, `/resume` in Telegram or the web cockpit's Resume button (D-322; all three
+  call the same `resumeAll`: the DB flag first, the sentinel last): halted cases come back `paused`, and the owner
+  restarts or closes each. Only the owner
   restarts what a halt stopped (D-284 (3), (4)): an agent's `case_update` cannot restart or close a `halted` or
   `paused` case, a mission the halt stopped gets no review session (which would invite its owner to start it again),
   and an owner turn a halt killed is not run again after the resume: the owner gets a reply saying so where they

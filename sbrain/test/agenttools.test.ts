@@ -135,6 +135,11 @@ describe.skipIf(!TEST_DB_URL)('agent session tools (live database)', () => {
     // An explicit idem asks for a second effect in the same turn; another trigger (the next owner message) is another.
     expect((await toolCall(again.token, 'notify_owner', { text: 'I moved your deploy window to 15:00.\nNothing else changed.', idem: 'twice' }))
       .payload).toMatchObject({ ok: true, deduped: false });
+    // urgent: true is the agent's call to interrupt the owner (D-322).
+    const urgent = await toolCall(again.token, 'notify_owner', { text: 'The deploy is failing right now.', urgent: true });
+    expect(urgent.payload).toMatchObject({ ok: true, deduped: false });
+    expect((await db.sql`SELECT tier, reason FROM notifications WHERE id = ${String(urgent.payload['notification_id'])}`)[0])
+      .toMatchObject({ tier: 'interrupt' });
     const next = await runSession('cos', await uuid());
     expect((await toolCall(next.token, 'action_submit', { type: 'chat.send', params })).payload).toMatchObject({ ok: true, deduped: false });
     expect((await toolCall(next.token, 'mission_start', { brief: 'x', owner_agent: 'qreader' })).payload)

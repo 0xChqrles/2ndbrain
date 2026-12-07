@@ -71,7 +71,7 @@ export interface AgentTools {
   runConsult?: (c: ConsultToRun) => void;
   missionStart?: (i: { sessionId: string; agentId: string; ownerAgent: string; brief: JsonObject; idemKey: string })
     => Promise<ToolResult<{ mission_id: string; status: string; deduped: boolean }>>;
-  notifyOwner?: (i: { sessionId: string; agentId: string; text: string; when: 'now' | 'brief'; dedupKey: string })
+  notifyOwner?: (i: { sessionId: string; agentId: string; text: string; when: 'now' | 'brief'; urgent: boolean; dedupKey: string })
     => Promise<ToolResult<{ notification_id: string; delivery: string; deduped: boolean }>>;
   caseGet?: (caseId: string) => Promise<ToolResult<{ case: JsonObject }>>;
   caseUpdate?: (i: { agentId: string; caseId: string; op: 'close'; revision: number | null })
@@ -160,6 +160,8 @@ const NotifyOwnerArgs = z.strictObject({
   text: z.string().min(1),
   /** `now` (default): as soon as the owner's attention rules allow; `brief`: in the next daily brief. */
   when: z.enum(['now', 'brief']).optional(),
+  /** true: interrupt the owner now (held only by their `off` mode and quiet hours; D-322). Ignored with when: brief. */
+  urgent: z.boolean().optional(),
   idem: Idem.optional(),
 });
 const CaseGetArgs = z.strictObject({ case_id: z.uuid() });
@@ -254,8 +256,9 @@ const TOOL_DEFS: readonly ToolDef[] = [
     name: 'notify_owner',
     description: [
       'Tell the owner something: what you did, what you found, what needs them. Delivered by sbrain\'s notifier, which',
-      'follows the owner\'s focus and quiet hours; when: "brief" puts it in the next daily brief instead. The same text',
-      'twice in this turn is sent once. Do not use it to answer the owner in a conversation they are having with you.',
+      'follows the owner\'s focus and quiet hours; urgent: true interrupts them now (a push, even in focus; only their',
+      'off hours hold it), so use it when it cannot wait; when: "brief" puts it in the next daily brief instead. The',
+      'same text twice in this turn is sent once. Do not use it to answer the owner in a conversation they are having with you.',
     ].join(' '),
     inputSchema: jsonSchema(NotifyOwnerArgs),
   },
@@ -562,6 +565,7 @@ export function createMcpServer(deps: McpDeps): Server {
       if (!a.success) return { ok: false, error: 'invalid_arguments' };
       if (!tools.notifyOwner) return { ok: false, error: 'unavailable' };
       return tools.notifyOwner({ sessionId: session.id, agentId: session.agentId, text: a.data.text, when: a.data.when ?? 'now',
+        urgent: a.data.urgent === true,
         dedupKey: await key('notify_owner', args) });
     }
     if (name === 'case_get') {

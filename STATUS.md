@@ -53,7 +53,7 @@ on the real accounts. Then step 4, the engine pool.
 - **Telegram topics:** one forum with a topic per agent and System (`sbrain topics setup`); the owner's text in a
   topic is a turn of that agent, answered in place; `/halt` comes before any topic lookup; the forum is muted for
   triage; `<instance>/knowledge` is a git repository with `pro/` and `perso/` (D-279, D-280).
-- **Heartbeat and missions:** the CoS heartbeat (serve only, every 45 min outside quiet hours) wakes the CoS when its
+- **Heartbeat and missions:** the CoS heartbeat (serve only, every 45 min by default, at any hour, D-322) wakes the CoS when its
   SQL digest has something new; `mission_start` runs one session in its own worktree or scratch directory, in its own
   topic, reporting to the owning agent, which reviews it (D-281, D-282).
 - **Final review fixes** (D-284): only the owner restarts what a halt stopped (owner turns, paused cases, missions);
@@ -329,16 +329,16 @@ end state, 7 bugs fixed (#73). Slack live delivery confirmed for DMs; the Telegr
 - **Scenarios:** S-own and R4 run as replay scenarios (7/7 green). S-chat is covered by `test/chat.test.ts`,
   `test/recap.test.ts` and the live run; R5 by the contract test and the checkout's `.env` exclusion.
 - **Remote Control (#43): verified from the phone on 2026-12-01.** Run `sbrain lead login` once, then
-  `SBRAIN_LEAD_REMOTE_CONTROL=direct sbrain attach pl:<p> --remote-control`. These sessions run direct on the owner's
+  `sbrain attach pl:<p> --remote-control` (no env opt-in since D-322). These sessions run direct on the owner's
   login, not through the metering proxy (Q16, D-179).
 
 **Done (M3, attention & mobile cockpit; D-184 to D-209):**
 - **Notifier** (#27). Every bot message is a notifications row that a pure, property-tested policy decided:
-  - cards wait for a decision window unless their respond_by needs them sooner, and past 7 cards a window collapses the rest into one line;
+  - cards wait for a decision window unless their respond_by needs them sooner (no per-window cap since D-322);
   - `/focus`, quiet hours and an owner conversation hold items, which arrive as one stack when the hold ends; a respond_by − 1 h inside a focus block breaks through;
-  - an interrupt needs a rule on structured facts, at most 3 a day;
+  - an interrupt needs a rule on structured facts or an agent's own `notify_owner` `urgent: true`, with no daily cap (D-322);
   - feedback taps on every card;
-  - `/focus`, `/quiet`, `/windows`, `/vip remove` in Telegram, and `sbrain settings` (loosening is CLI-only).
+  - `/focus`, `/quiet`, `/windows`, `/vip add|remove`, `/resume` in Telegram, and `sbrain settings` (D-322).
 - **Daily brief** (#28) at 08:30 owner-local, worded by a template rather than a model:
   - decisions, commitments both ways, silent owner commitments with [ok] [fix], implicit and unverified asks with [handle], [Confirm k];
   - counts, and the health line;
@@ -441,7 +441,7 @@ Defaults apply until answered. **Moot after D-239:** Q2, Q5, Q6, Q9, Q12, Q13 (a
 | Q12 | Approve missions and amends from Telegram up to the mode's default cap (ultracode $80), egress `none`/`registries`, inside a $200/7-day allowance | Yes (CLI above that) |
 | **Q13** | **Brief §3.4 departure:** subagents get per-mission (not per-subagent) budgets and permissions, mitigated by two read-only reviewer presets | Accept (needs your explicit sign-off; the brief wins on conflict) |
 | Q14 | Ultracode workflow agents: Sonnet (conserves plan limits) or Opus | Sonnet by default |
-| ~~Q16~~ | ~~Remote Control for Leads~~ **Answered → D-179 (yes).** Was: allow owner-attended Lead sessions to skip the metering proxy and use a full-scope `claude auth login` (the only way Claude Code 2.1.332 enables it; D-179) | Built, off: `sbrain lead login`, then `SBRAIN_LEAD_REMOTE_CONTROL=direct sbrain attach pl:<p> --remote-control` |
+| ~~Q16~~ | ~~Remote Control for Leads~~ **Answered → D-179 (yes).** Was: allow owner-attended Lead sessions to skip the metering proxy and use a full-scope `claude auth login` (the only way Claude Code 2.1.332 enables it; D-179) | Built: `sbrain lead login`, then `sbrain attach pl:<p> --remote-control` (no env opt-in, D-322) |
 | ~~Q17~~ | ~~Claude plans: Max or Ultra; account B dedicated to background work (D-243)~~ **Answered → D-247.** | see D-247 |
 | ~~Q18~~ | ~~Channels and mailboxes used daily; employer OK for work mail (D-244)~~ **Answered → D-247.** | see D-247 |
 | ~~Q19~~ | ~~Antigravity CLI on the VPS despite a suspension risk (D-243)~~ **Answered → D-247.** | see D-247 |

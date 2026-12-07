@@ -1,5 +1,5 @@
 // `sbrain settings …` (M3; INTERFACE.md §11.4, D-30, D-187): the owner's attention settings from the CLI. Telegram
-// has commands for some keys (/focus, /quiet, /windows, /vip remove); every key is set here. No tighten/loosen split
+// has commands for some keys (/focus, /quiet, /windows, /vip add|remove); every key is set here. No tighten/loosen split
 // (INTERFACE v2, D-256). Every write goes through the gate's setOwnerSetting (known keys, audit).
 //
 //   sbrain settings show                  every attention setting and the effective mode now
@@ -19,7 +19,6 @@ const HANDLE = /^[a-z][a-z0-9_-]{0,39}$/;
 /** A connector's conversation key: `sim:runtime`, `slack:T0…:C0…`, `telegram:-100…`. */
 export const CONVERSATION_KEY = /^[a-z][a-z0-9_]*:[A-Za-z0-9:_.-]{1,190}$/;
 const handles = (v: JsonValue): boolean => Array.isArray(v) && v.every((h) => typeof h === 'string' && HANDLE.test(h));
-const cap = (v: JsonValue): boolean => typeof v === 'number' && Number.isInteger(v) && v >= 0; // no upper bound (D-319)
 
 /** Shape checks per key: a malformed value is refused here rather than ignored by the reader later. */
 export function validSetting(key: OwnerSettingKey, v: JsonValue): string | null {
@@ -53,15 +52,12 @@ export function validSetting(key: OwnerSettingKey, v: JsonValue): string | null 
       if ('weekends' in o && typeof o['weekends'] !== 'boolean') return want;
       return parseQuietHours(v) !== null ? null : want;
     }
-    case 'interrupt_cap':
-    case 'window_card_cap':
-      return cap(v) ? null : 'an integer, 0 or more';
     case 'brief_time':
       return typeof v === 'string' && HM.test(v) ? null : '"HH:MM"';
     case 'undated_followup':
       return null;
     case 'heartbeat_minutes':
-      return typeof v === 'number' && Number.isInteger(v) && v >= 30 && v <= 60 ? null : 'an integer from 30 to 60 (minutes)';
+      return typeof v === 'number' && Number.isInteger(v) && v >= 1 ? null : 'a whole number of minutes, 1 or more';
     case 'muted_conversations':
       return Array.isArray(v) && v.every((k) => typeof k === 'string' && CONVERSATION_KEY.test(k)) ? null
         : 'a list of conversation keys (e.g. ["telegram:-1001234567890", "slack:T0123:C0456"])';

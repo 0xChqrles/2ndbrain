@@ -431,7 +431,7 @@ describe.skipIf(!TEST_DB_URL)('cross-vendor review (live database)', () => {
         const [s] = await db.sql<{ session_id: string }[]>`
           SELECT session_id::text FROM runs WHERE agent_id = 'reviewer' AND trigger_ref = ${id} AND status = 'running'`;
         const sessionId = s?.session_id ?? '';
-        expect(await tools.notifyOwner({ sessionId, agentId: 'reviewer', text: 'blocking: the migration drops a column', when: 'now',
+        expect(await tools.notifyOwner({ sessionId, agentId: 'reviewer', text: 'blocking: the migration drops a column', when: 'now', urgent: false,
           dedupKey: `rv-${id}` })).toMatchObject({ ok: true });
         expect(await tools.missionStart({ sessionId, agentId: 'reviewer', ownerAgent: 'reviewer', idemKey: `rv-child-${id}`,
           brief: { v: 1, title: null, brief: 'Restore the column', repo: null } })).toMatchObject({ ok: true, status: 'queued' });

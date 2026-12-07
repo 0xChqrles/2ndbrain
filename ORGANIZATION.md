@@ -74,8 +74,9 @@ halted runs and cases → paused (on resume) → restarted or closed by the owne
 ```
 
 *As built (step 2, D-281):* the CoS heartbeat wakes a fresh CoS session only when its SQL digest has something new (new
-triaged events, commitments overdue or due within 2 h, cases waiting on someone, pending cards); the interval is the
-owner's `heartbeat_minutes` (30–60, default 45), quiet hours and halts skip it. A mission is a run of the one `mission`
+triaged events, every open dated commitment, cases waiting on someone, pending cards, each listed in full); the interval
+is the owner's `heartbeat_minutes` (any positive number of minutes, default 45); a halt or pause skips it, quiet hours
+do not (they hold what the CoS sends, D-322). A mission is a run of the one `mission`
 agent: queued → running → reviewing → done, or failed; `awaiting_owner` and `cancelled` are not reached yet (step 9). A
 mission's session, like a heartbeat's and a review's, is never run twice: one that started and did not succeed ends
 the mission `failed` with a report saying why.

@@ -9,7 +9,7 @@
 //   4  the latest backup, restore test, selftest, nightly live run or audit-chain verification failed
 //
 // A condition opens one `alerts` row (one open row per key) and one notification through the notifier (kind
-// `system`): alerts 3 and 4 are system-critical (an interrupt, subject to the daily cap and `off` mode), 1 and 2 go
+// `system`): alerts 3 and 4 are system-critical (an interrupt, held by nothing; D-322), 1 and 2 go
 // to the daily brief. The row resolves when the condition clears; a later recurrence opens a new row and notifies
 // again. Event-like conditions (a dead-lettered job) open and resolve at once: they are told once.
 // The monitor also verifies the audit chain once a day and records it as the `audit_verify` check.

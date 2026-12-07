@@ -1,6 +1,6 @@
 // M3 attention on a live database (issue #27; INTERFACE.md §11.3): the notifier's rows and its due tick (focus stacks,
-// respond_by break-through, the per-window cap's collapse line, the daily interrupt cap, an owner conversation's
-// implicit deep, quiet hours), S-async's late consult reply (the card made without it is withdrawn, the case rechecked
+// respond_by break-through, no per-window or daily interrupt cap (D-322), an agent's interrupt, an owner
+// conversation's implicit deep, quiet hours), S-async's late consult reply (the card made without it is withdrawn, the case rechecked
 // with the answer, the owner told) and R9's sender quota (a flood is stored but not read). Fakes for the steps; the
 // real gate and orch.
 
@@ -106,33 +106,32 @@ describe.skipIf(!TEST_DB_URL)('attention (live database)', () => {
     expect(await deliverDue(nd)).toBe(1);
   });
 
-  it('the per-window cap: past 7 cards in a window the rest collapse into one line when the window comes', async () => {
+  it('no per-window cap (D-322): every card waits for its window and arrives then; a row collapsed before is released', async () => {
     for (let i = 0; i < 9; i++) await plain(`win-${i}`, { senderId: await person(i % 2 === 0 ? 'alex' : 'bob') });
+    // A row the old per-window cap collapsed, left from before D-322.
+    await plain('win-old');
+    await db.sql`UPDATE notifications SET delivery = 'collapsed' WHERE dedup_key = 'win-old'`;
     const rows = await db.sql<{ delivery: string; n: number }[]>`
       SELECT delivery, count(*)::int AS n FROM notifications WHERE dedup_key LIKE 'win-%' GROUP BY delivery ORDER BY delivery`;
-    expect(rows).toEqual([{ delivery: 'collapsed', n: 2 }, { delivery: 'window', n: 7 }]);
+    expect(rows).toEqual([{ delivery: 'collapsed', n: 1 }, { delivery: 'window', n: 9 }]);
     now = new Date('2026-12-01T12:30:05Z');
-    expect(await deliverDue(nd)).toBe(8);
-    const [line] = await db.sql<{ body: { what: string } }[]>`SELECT body FROM notifications WHERE kind = 'collapse'`;
-    expect(line?.body.what).toBe('2 more decision cards this window, from Alex (1), Bob (1)');
-    expect(await db.sql`SELECT 1 FROM notifications WHERE delivery = 'collapsed' AND collapsed_into IS NULL`).toHaveLength(0);
+    expect(await deliverDue(nd)).toBe(10);
+    expect(await db.sql`SELECT 1 FROM notifications WHERE kind = 'collapse'`).toHaveLength(0);
+    expect(await db.sql`SELECT 1 FROM notifications WHERE dedup_key LIKE 'win-%' AND delivered_at IS NULL`).toHaveLength(0);
   });
 
-  it('interrupts: only an interrupt sender with a deadline under 4 h, at most 3 a day, then decide with a badge', async () => {
+  it('interrupts: an interrupt sender with a deadline under 4 h, and an agent\'s own call; no daily cap (D-322)', async () => {
     const alex = await person('alex');
     expect(await plain('int-0', { tier: 'interrupt', senderId: alex, deadline: new Date(T0.getTime() + H) })).toMatchObject({ tier: 'decide' });
     await setting('interrupt_senders', ['alex']);
-    for (let i = 1; i <= 3; i++) {
+    for (let i = 1; i <= 5; i++) {
       expect(await plain(`int-${i}`, { tier: 'interrupt', senderId: alex, deadline: new Date(T0.getTime() + H) }))
         .toMatchObject({ tier: 'interrupt', delivery: 'now', delivered: true });
     }
-    expect(await plain('int-4', { tier: 'interrupt', senderId: alex, deadline: new Date(T0.getTime() + H) }))
-      .toMatchObject({ tier: 'decide', delivery: 'window' });
-    const [b] = await db.sql<{ badges: string[] }[]>`SELECT badges FROM notifications WHERE dedup_key = 'int-4'`;
-    expect(b?.badges).toEqual(['interrupt cap hit']);
-    // the next owner-local day starts a new count
-    now = new Date('2026-12-02T09:00:00Z');
-    expect(await plain('int-5', { tier: 'interrupt', senderId: alex, deadline: new Date(now.getTime() + H) })).toMatchObject({ tier: 'interrupt' });
+    const [b] = await db.sql<{ badges: string[] }[]>`SELECT badges FROM notifications WHERE dedup_key = 'int-5'`;
+    expect(b?.badges).toEqual([]);
+    expect(await notify(nd, { kind: 'agent', tier: 'interrupt', dedupKey: 'int-agent', body: { what: 'cos: the deploy is down', text: 'the deploy is down' } }))
+      .toMatchObject({ tier: 'interrupt', delivery: 'now', delivered: true });
   });
 
   it('an owner conversation (an open owner session from the CLI) is an implicit deep for everything else', async () => {

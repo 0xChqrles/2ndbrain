@@ -163,8 +163,8 @@ export type Tier = 'interrupt' | 'decide' | 'brief' | 'silent';
 /**
  * `proposal` (an action card), `recap` (a thread's recap card), `claim` (one capture that needs its own tap), and the
  * plain kinds written by code (src/orch/notifier.ts): `system` (an alert), `consult_late` (a Lead answered after the
- * CoS went on without it), `stack` (the header of items a hold released), `collapse` (the per-window cap's summary
- * line), `brief` (the daily brief), `paused_cases` (cases a halt left paused, to restart) and `done` (what an
+ * CoS went on without it), `stack` (the header of items a hold released), `collapse` (the old per-window cap's summary
+ * line, before D-322), `brief` (the daily brief), `paused_cases` (cases a halt left paused, to restart) and `done` (what an
  * auto-executed proposal did, D-258; it carries its proposal id but is a plain line, not a card), and `agent` (an
  * agent's own message to the owner, from the `notify_owner` MCP tool, D-277).
  */

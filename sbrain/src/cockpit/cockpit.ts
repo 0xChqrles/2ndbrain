@@ -19,7 +19,7 @@ import type { Logger } from '../core/log.js';
 import { isHalted, type GateDeps } from '../gate/gateway.js';
 import { decideClaim, decideRecap, getClaimCard, getRecapCard } from '../gate/claims.js';
 import { haltFlag } from '../gate/halt.js';
-import { haltAll } from '../halt/halt.js';
+import { haltAll, resumeAll } from '../halt/halt.js';
 import { lanesText, readHeadroom, type HeadroomConfig } from '../llmproxy/headroom.js';
 import { sentinelPresent } from '../halt/sentinel.js';
 import type { JsonObject } from '../core/hash.js';
@@ -93,12 +93,15 @@ export function notifierResult(r: DeliverResult): NotifierResult {
 /** Renderers for kinds this module owns (the paused-cases card, D-198); `deps.renderers` adds or overrides. */
 const BUILTIN_RENDERERS: Readonly<Record<string, KindRenderer>> = { paused_cases: (tx) => pausedCasesRenderer(tx) };
 
-/** A message older than this is backlog (the cockpit was down): not acted on (D-135). */
+/**
+ * A /halt or /resume older than this is backlog (the cockpit was down) and is not acted on: replayed late, it would
+ * undo a halt or resume made meanwhile elsewhere. Every other message is processed however old (D-322).
+ */
 export const STALE_MESSAGE_MS = 10 * 60_000;
 
 const HELP = 'sbrain cockpit. Write to an agent in its topic (outside any topic: the CoS); /done ends that conversation. '
   + 'Commands: /status, /focus 2h | until 15:30 | off, /quiet 19:00-08:00 [weekends] | off, '
-  + '/windows 09:30,13:30,17:30, /vip remove <handle>, /pause [reason], /unpause, /halt [reason].';
+  + '/windows 09:30,13:30,17:30, /vip add|remove <handle>, /pause [reason], /unpause, /halt [reason], /resume [reason].';
 
 // ─────────────────────────────── deliver ───────────────────────────────
 
@@ -305,7 +308,7 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
     const r = cc.action === 'restart' ? await restartCase(cdeps, cc.caseId, 'owner:telegram') : await closeCase(cdeps, cc.caseId, 'owner:telegram');
     log?.info('case control tap', { case: cc.caseId, action: cc.action, ok: r.ok, reason: r.ok ? null : r.reason });
     if (!r.ok) {
-      await answer(q, r.reason === 'halted' ? 'sbrain is halted: resume from the CLI first.' : `Nothing changed (${r.reason.replace('state:', 'the case is ')}).`, true);
+      await answer(q, r.reason === 'halted' ? 'sbrain is halted: /resume first.' : `Nothing changed (${r.reason.replace('state:', 'the case is ')}).`, true);
       return;
     }
     await answer(q, cc.action === 'restart' ? 'Restarted: the case picks up where it stopped.' : 'Closed.');
@@ -372,19 +375,16 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
     }
     const where = whereOf(m);
     const text = (m.text ?? '').trim();
-    // A command must be typed: forwarded and quoted messages carry someone else's (or an old) text.
-    const cmd = m.forward_origin === undefined ? /^\/([a-z_]+)(?:@\w+)?(?:\s+([\s\S]*))?$/i.exec(text) : null;
+    // Any owner message is parsed, forwarded ones included (D-322).
+    const cmd = /^\/([a-z_]+)(?:@\w+)?(?:\s+([\s\S]*))?$/i.exec(text);
     const name = cmd?.[1]?.toLowerCase();
     const age = (deps.now ?? (() => new Date()))().getTime() - m.date * 1000;
-    if (age > STALE_MESSAGE_MS) {
-      // Backlog from while the cockpit was down: a late /halt could undo a resume made meanwhile, and old chatter
-      // needs no answer. Say so for /halt only.
-      log?.info('stale message ignored', { ageSec: Math.round(age / 1000), command: name ?? null });
-      if (name === 'halt') {
-        await reply(where, `Ignored a /halt sent ${Math.round(age / 60_000)} min ago (the cockpit was not running). `
-          + 'Send /halt again if you still mean it.');
-      }
-      return;
+    if ((name === 'halt' || name === 'resume') && age > STALE_MESSAGE_MS) {
+      // Backlog from while the cockpit was down: a late /halt or /resume could undo one made meanwhile elsewhere.
+      // Everything else in the backlog is processed (D-322).
+      log?.info('stale halt or resume ignored', { ageSec: Math.round(age / 1000), command: name });
+      return reply(where, `Ignored a /${name} sent ${Math.round(age / 60_000)} min ago (the cockpit was not running). `
+        + `Send /${name} again if you still mean it.`);
     }
     const arg = cmd?.[2] ?? '';
     // Commands first, in any chat or topic: /halt needs no topic lookup (and no DB) before it acts.
@@ -406,7 +406,7 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
       case 'unpause':
         return onUnpause(where);
       case 'resume':
-        return reply(where, 'A halt resumes from the CLI only: sbrain resume --confirm. /unpause ends a pause.');
+        return onResume(where, cmd?.[2] ?? null);
       case 'done':
         return onDone(m, where);
       case 'help':
@@ -496,11 +496,15 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
 
   async function onVip(chatId: Where, arg: string): Promise<void> {
     const m = /^(add|remove)\s+([a-z][a-z0-9_-]{0,39})$/i.exec(arg.trim());
-    if (!m) return reply(chatId, 'Use /vip remove <handle>. Adding a sender who may interrupt you is done from the CLI.');
-    if (m[1]?.toLowerCase() === 'add') return reply(chatId, 'That widens what can interrupt you: change it from the CLI (sbrain settings).');
+    if (!m) return reply(chatId, 'Use /vip add <handle> or /vip remove <handle>.');
     const handle = (m[2] ?? '').toLowerCase();
     const cur = await getOwnerSetting(deps.sql, 'interrupt_senders');
     const list = Array.isArray(cur) ? cur.filter((x): x is string => typeof x === 'string') : [];
+    if (m[1]?.toLowerCase() === 'add') {
+      if (list.includes(handle)) return reply(chatId, `${handle} is already an interrupt sender.`);
+      const r = await set('interrupt_senders', [...list, handle]);
+      return reply(chatId, r.ok ? `${handle} may now interrupt you (a deadline under 4 h).` : refused(r));
+    }
     if (!list.includes(handle)) return reply(chatId, `${handle} is not an interrupt sender.`);
     const r = await set('interrupt_senders', list.filter((h) => h !== handle));
     return reply(chatId, r.ok ? `${handle} no longer interrupts you.` : refused(r));
@@ -514,13 +518,11 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
       : r.reason === 'already_paused' ? 'Already paused. /unpause ends it.' : 'sbrain is halted, which is stronger than a pause.');
   }
 
-  /**
-   * Ends a pause from Telegram (D-196): a pause stops autonomous drafting, not actions. A hard halt stays CLI-only.
-   */
+  /** Ends a pause from Telegram (D-196): a pause stops autonomous drafting, not actions. */
   async function onUnpause(chatId: Where): Promise<void> {
     const r = await clearPause(deps.sql, { actor: 'owner:telegram' });
     return reply(chatId, r.ok ? 'Unpaused: new work starts again.' : r.reason === 'not_paused' ? 'Not paused.'
-      : 'sbrain is halted: resume from the CLI only (sbrain resume --confirm).');
+      : 'sbrain is halted: /resume ends it.');
   }
 
   async function onHalt(chatId: Where, reason: string | null): Promise<void> {
@@ -531,8 +533,19 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
       ? ['Halted.']
       : [`⚠ HALT SENTINEL NOT WRITTEN (${r.errors.join(', ')}). Run sbrain halt on the server.`];
     lines.push(`Sentinel: ${r.sentinel}. DB flag: ${r.flag}. Approved actions stopped: ${r.revokedApprovals}. Child processes killed: ${r.killed}.`);
-    lines.push('Resume from the CLI only: sbrain resume --confirm');
+    lines.push('/resume ends it (or sbrain resume --confirm).');
     await reply(chatId, lines.join('\n'));
+  }
+
+  /** Ends a halt from Telegram (D-322): the same path as `sbrain resume --confirm`. */
+  async function onResume(chatId: Where, reason: string | null): Promise<void> {
+    const r = await resumeAll({ sentinel: deps.haltSentinel, sql: deps.sql }, { actor: 'owner:telegram', reason });
+    log?.warn('resume from telegram', { flag: r.flag, sentinel: r.sentinel, errors: r.errors.join(',') });
+    await reply(chatId, r.flag === 'cleared' && r.sentinel === 'cleared'
+      ? `Resumed: sbrain runs again.${r.revokedApprovals > 0 ? ` Approved actions the halt could not reach, stopped: ${r.revokedApprovals}.` : ''} `
+        + 'Cases the halt paused wait for you on their card.'
+      : `The resume did not complete (DB flag: ${r.flag}, sentinel: ${r.sentinel}${r.errors.length > 0 ? `; ${r.errors.join(', ')}` : ''}). `
+        + 'sbrain is still halted: try again, or sbrain resume --confirm on the server.');
   }
 
   async function onStatus(chatId: Where): Promise<void> {
@@ -548,7 +561,7 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
       `Mode: ${mode.mode}${mode.modeEnds ? ` until ${shortLocal(mode.modeEnds, a.timeZone)}` : ''}${mode.source === 'none' ? '' : ` (${mode.source.replace('_', ' ')})`}. `
         + `Held: ${h?.held ?? 0}. Waiting for a window: ${h?.waiting ?? 0}.`,
       halted
-        ? `HALTED (sentinel: ${sentinelPresent(deps.haltSentinel) ? 'present' : 'absent'}, DB flag: ${flag?.level ?? 'unreadable'}). Resume: sbrain resume --confirm (CLI).`
+        ? `HALTED (sentinel: ${sentinelPresent(deps.haltSentinel) ? 'present' : 'absent'}, DB flag: ${flag?.level ?? 'unreadable'}). /resume ends it.`
         : flag?.level === 'soft' ? 'PAUSED: no new work starts; what is queued still runs. /unpause ends it.'
           : 'Running (not halted).',
     ];
@@ -604,7 +617,7 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
 
 /** What the owner is told when their text could not go to the agent. */
 const TEXT_REFUSED: Readonly<Record<string, (agent: string) => string>> = {
-  halted: () => 'sbrain is halted: no agent runs until sbrain resume --confirm (CLI).',
+  halted: () => 'sbrain is halted: no agent runs until /resume.',
   no_agent: (a) => `${a} is not running (paused, or not loaded yet).`,
   no_repo: (a) => `${a}'s project has no repo (sbrain project add … --repo).`,
   no_project: (a) => `${a}'s project is not active.`,

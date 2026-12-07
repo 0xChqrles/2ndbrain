@@ -91,8 +91,6 @@ export interface AttachCommandDeps {
    * (surface `attach`, or `remote` with Remote Control) and queue `thread.close`, so serve makes the recap card.
    */
   onExit?: AttachExitHook | null;
-  /** The environment the opt-ins are read from (default process.env). */
-  env?: NodeJS.ProcessEnv;
   /** Tests: no terminal, a stand-in claude. */
   stdio?: 'inherit' | 'ignore';
   /** The session's parent env (default process.env). */
@@ -131,14 +129,11 @@ export async function runAttach(args: AttachArgs, d: AttachCommandDeps): Promise
     modeCard = { id: args.mode, body: modeCardBody(text) };
   }
   // Remote Control (D-179, Q16): Claude Code 2.1.332 enables it only on a full-scope login talking to
-  // api.anthropic.com, so it means skipping the metering proxy. That is the owner's call: SBRAIN_LEAD_REMOTE_CONTROL=direct
-  // plus a login made with `sbrain lead login`. Otherwise the flag is passed and the CLI ignores it.
+  // api.anthropic.com (vendor-forced), so the session skips the metering proxy and runs on the login made with
+  // `sbrain lead login`. --remote-control alone turns it on; no env opt-in (D-322).
   let direct: { configDir: string } | null = null;
   if (args.remoteControl !== null) {
-    if ((d.env ?? process.env)['SBRAIN_LEAD_REMOTE_CONTROL'] !== 'direct') {
-      d.err('note: Remote Control needs SBRAIN_LEAD_REMOTE_CONTROL=direct (Q16): without it Claude Code ignores --remote-control '
-        + 'while the Lead goes through the metering proxy');
-    } else if (!(await leadLoggedIn(d.cfg.dataDir))) {
+    if (!(await leadLoggedIn(d.cfg.dataDir))) {
       d.err('Remote Control needs the owner\'s login: run `sbrain lead login` first');
       return { code: 1, result: null };
     } else {
@@ -273,8 +268,7 @@ export async function runLeadLogin(argv: readonly string[]): Promise<number> {
   }
   const credentials = leadLoginCredentials(cfg.dataDir);
   if (existsSync(credentials)) await chmod(credentials, 0o600);
-  process.stdout.write(`logged in (config directory ${dir}). Enable with SBRAIN_LEAD_REMOTE_CONTROL=direct, then `
-    + '`sbrain attach pl:<project> --remote-control`.\n');
+  process.stdout.write(`logged in (config directory ${dir}). Use it with \`sbrain attach pl:<project> --remote-control\`.\n`);
   return 0;
 }
 

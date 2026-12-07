@@ -31,7 +31,7 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             from the GramJS login keeps working (converted at each start); no new login is needed
            halt [reason]    stop everything now (ACTIONS §9.8): writes the halt sentinel (SBRAIN_HALT_SENTINEL,
                             default /run/sbrain/halt/HALT) first, then the DB flag; exit 1 only if the sentinel failed
-           resume --confirm [reason]   clear the DB flag, then the sentinel (CLI only); cases the halt parked come
+           resume --confirm [reason]   clear the DB flag, then the sentinel (also /resume, web Resume); cases the halt parked come
                             back paused: sbrain case list | restart <id> | close <id>
            pause [reason] | unpause   the soft pause: no new activation starts; queued actions still run
            revoke session|tree|source <id>   revocation (ACTIONS §9.5): audited, effective at the next check
@@ -45,8 +45,8 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             score it (exit 1 when a blocking gate fails) and store the report in eval_runs (cassettes
                             by default; record rewrites them from the live Q-reader and spends plan tokens)
            lead login       log in to Claude once (full scope) for Remote Control Lead sessions (D-179, Q16): kept in
-                            <data dir>/lead-login, mounted only into "attach --remote-control" when
-                            SBRAIN_LEAD_REMOTE_CONTROL=direct; those sessions skip the metering proxy
+                            <data dir>/lead-login, mounted only into "attach --remote-control"; those sessions
+                            talk to Anthropic directly (vendor-forced, D-179, D-322)
            chat pl:<project> [--mode <m>] [--thorough]   talk with a Project Lead in the terminal (M2 S-chat): one
                             fresh Lead activation per turn with the conversation so far, the mode card (reply validated,
                             redone once) and your L0 directives; /mode <m> switches, /done ends it and serve sends the

@@ -99,7 +99,7 @@ safe.
 |---|---|
 | `sudo sbrain status` | one screen: serve, halt, cards, failed jobs, open alerts, last ops checks, connectors, plan windows |
 | `sudo sbrain halt [reason]` | stop everything now; works with the database or serve down (65–85 ms on the test VM) |
-| `sudo sbrain resume --confirm` | clear the halt (CLI only) |
+| `sudo sbrain resume --confirm` | clear the halt (also `/resume` in Telegram or Resume in the web cockpit, D-322) |
 | `journalctl -u sbrain` | logs (ids, hashes and counts only, never content) |
 
 **The four alerts** (ARCHITECTURE.md §13.1) are raised by serve's monitor every minute and sent through the notifier:

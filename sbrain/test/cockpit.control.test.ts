@@ -1,7 +1,7 @@
 // The cockpit's side of the owner controls (M3, issue #31; ACTIONS.md §9.5, §9.8; D-196 to D-198), against a mock Bot
 // API and a live database: /pause and /unpause, and the paused-cases card's Restart / Close buttons, bound to the card message they were delivered on.
 
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -56,18 +56,41 @@ describe.skipIf(!TEST_DB_URL)('cockpit controls (mock Telegram, live database)',
   const replies = () => tg.sent('sendMessage').map((p) => String(p['text'] ?? ''));
   const answers = () => tg.sent('answerCallbackQuery').map((p) => String(p['text'] ?? ''));
 
-  it('/pause and /unpause set and clear the soft pause; /status says so; /resume points at the CLI', async () => {
+  it('/pause and /unpause set and clear the soft pause; /status says so', async () => {
     await cockpit.handleUpdate(text('/pause lunch'));
     expect(await controlLevel(db.sql)).toBe('soft');
     await cockpit.handleUpdate(text('/status'));
-    await cockpit.handleUpdate(text('/resume'));
     await cockpit.handleUpdate(text('/unpause'));
     expect(await controlLevel(db.sql)).toBe('none');
     const r = replies();
     expect(r[0]).toMatch(/^Paused: no new work starts/);
     expect(r[1]).toMatch(/PAUSED: no new work starts; what is queued still runs/);
-    expect(r[2]).toMatch(/A halt resumes from the CLI only/);
-    expect(r[3]).toBe('Unpaused: new work starts again.');
+    expect(r[2]).toBe('Unpaused: new work starts again.');
+  });
+
+  it('/halt then /resume from Telegram: the same path as sbrain resume --confirm (D-322)', async () => {
+    await cockpit.handleUpdate(text('/halt drill'));
+    expect(existsSync(sentinel)).toBe(true);
+    expect(await controlLevel(db.sql, sentinel)).toBe('hard');
+    await cockpit.handleUpdate(text('/resume drill over'));
+    expect(existsSync(sentinel)).toBe(false);
+    expect(await controlLevel(db.sql, sentinel)).toBe('none');
+    expect(replies()[1]).toMatch(/^Resumed: sbrain runs again\./);
+    const [a] = await db.sql<{ actor: string }[]>`SELECT actor FROM audit_log WHERE event = 'system.resume' ORDER BY seq DESC LIMIT 1`;
+    expect(a?.actor).toBe('owner:telegram');
+  });
+
+  it('/vip add and /vip remove change the interrupt senders (D-322)', async () => {
+    await db.sql`DELETE FROM owner_settings WHERE key = 'interrupt_senders'`;
+    await cockpit.handleUpdate(text('/vip add alex'));
+    await cockpit.handleUpdate(text('/vip add alex'));
+    const [s1] = await db.sql<{ value: unknown }[]>`SELECT value FROM owner_settings WHERE key = 'interrupt_senders'`;
+    expect(s1?.value).toEqual(['alex']);
+    await cockpit.handleUpdate(text('/vip remove alex'));
+    const [s2] = await db.sql<{ value: unknown }[]>`SELECT value FROM owner_settings WHERE key = 'interrupt_senders'`;
+    expect(s2?.value).toEqual([]);
+    expect(replies()).toEqual(['alex may now interrupt you (a deadline under 4 h).', 'alex is already an interrupt sender.',
+      'alex no longer interrupts you.']);
   });
 
   it('the paused-cases card: Restart and Close per case, from the delivered card only', async () => {

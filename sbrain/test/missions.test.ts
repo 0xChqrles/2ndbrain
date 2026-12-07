@@ -304,7 +304,7 @@ describe.skipIf(!TEST_DB_URL)('missions (live database)', () => {
       if (i.purpose !== 'mission') return 'ok';
       const [s] = await db.sql<{ session_id: string }[]>`SELECT session_id::text FROM runs WHERE trigger_ref = ${id} AND agent_id = 'mission'`;
       seen = { sessionId: s?.session_id ?? '' };
-      const note = await tools.notifyOwner({ sessionId: seen.sessionId, agentId: 'mission', text: 'Need your passport number', when: 'now', dedupKey: `n-${id}` });
+      const note = await tools.notifyOwner({ sessionId: seen.sessionId, agentId: 'mission', text: 'Need your passport number', when: 'now', urgent: false, dedupKey: `n-${id}` });
       expect(note.ok).toBe(true);
       const child = await tools.missionStart({ sessionId: seen.sessionId, agentId: 'mission', ownerAgent: 'mission',
         brief: { v: 1, title: null, brief: 'Book the cheapest one', repo: null }, idemKey: `child-${id}` });

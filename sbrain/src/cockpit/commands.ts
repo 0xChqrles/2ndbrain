@@ -4,10 +4,10 @@
 //   /focus 2h | 90m | until 15:30 | off     a deep-focus block (held items arrive as one stack when it ends)
 //   /quiet 19:00-08:00 [weekends] | off     the static off schedule (only interrupts from after-hours senders)
 //   /windows 09:30,13:30,17:30              the decision windows
-//   /vip remove <handle>                    stop interrupts from a sender
+//   /vip add|remove <handle>                let a sender interrupt you, or stop it (D-322)
 //
-// Other keys (adding an interrupt or after-hours sender, the caps) are set with `sbrain settings`; there is no
-// tighten/loosen split any more (INTERFACE v2, D-256), only no Telegram command for them yet.
+// Other keys (an after-hours sender, the heartbeat interval) are set with `sbrain settings`; there is no
+// tighten/loosen split (INTERFACE v2, D-256), only no Telegram command for them yet.
 
 import { addDays, localParts, zonedTime } from '../orch/deadline.js';
 

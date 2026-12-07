@@ -6,7 +6,7 @@
 //   /card/<id>        one proposal's card text and status, read-only (no approval cards, D-318)
 //   /threads          owner conversations (chat, attach, Remote Control, the cockpit's own); start one with a Lead
 //   /thread/<id>      a conversation, readable; reply (a `lead.turn` job in serve), end (→ the recap card)
-//   /controls         status, focus, halt, push on this device, paired devices
+//   /controls         status, focus, halt and resume (D-322), push on this device, paired devices
 //   /pair             one-time pairing (sbrain cockpit pair)
 //
 // Every page but /pair and the static assets needs a paired device's cookie; every POST also needs the device's form
@@ -18,7 +18,7 @@ import type { Logger } from '../../core/log.js';
 import { MODES } from '../../core/modes.js';
 import { getCard, isHalted, type GateDeps } from '../../gate/gateway.js';
 import { setOwnerSetting } from '../../gate/settings.js';
-import { haltAll } from '../../halt/halt.js';
+import { haltAll, resumeAll } from '../../halt/halt.js';
 import { effectiveMode, loadAttention } from '../../orch/notifier.js';
 import { appThread, endAppThread, openAppThread, postOwnerMessage } from '../../orch/ownerturn.js';
 import { listProjects } from '../../orch/projects.js';
@@ -58,12 +58,14 @@ const MAX_BODY = 32 * 1024 * 1024;
 
 /** Outcome notices, chosen by code (`?n=<code>`): never text from the request. */
 const NOTICES: Readonly<Record<string, { text: string; kind: 'ok' | 'error' }>> = {
-  halted: { text: 'sbrain is halted: nothing runs until sbrain resume --confirm (CLI).', kind: 'error' },
+  halted: { text: 'sbrain is halted: nothing runs until you resume it (Controls).', kind: 'error' },
   unknown: { text: 'Unknown card. Nothing changed.', kind: 'error' },
   focus_on: { text: 'Focus on: decisions are held and arrive as one stack at the end.', kind: 'ok' },
   focus_off: { text: 'Focus ended.', kind: 'ok' },
   focus_bad: { text: 'Pick a focus length.', kind: 'error' },
-  halt_done: { text: 'Halted. Resume from the CLI only: sbrain resume --confirm.', kind: 'ok' },
+  halt_done: { text: 'Halted. Resume from Controls, /resume in Telegram or sbrain resume --confirm.', kind: 'ok' },
+  resumed: { text: 'Resumed: sbrain runs again. Cases the halt paused wait for you (restart or close each).', kind: 'ok' },
+  resume_failed: { text: 'The resume did not complete: sbrain is still halted. Run sbrain resume --confirm on the server.', kind: 'error' },
   halt_failed: { text: 'THE HALT SENTINEL WAS NOT WRITTEN. Run sbrain halt on the server.', kind: 'error' },
   sent: { text: 'Sent. The Lead is answering.', kind: 'ok' },
   ended: { text: 'Conversation ended. The recap card follows.', kind: 'ok' },
@@ -269,6 +271,12 @@ export function createWebServer(deps: WebDeps): Server {
       log?.warn('halt from the web cockpit', { device: device.id, sentinel: r.sentinel, flag: r.flag, revoked: r.revokedApprovals });
       return redirect(res, withNotice('/controls', r.sentinel === 'written' ? 'halt_done' : 'halt_failed'));
     }
+    if (path === '/controls/resume') {
+      // The same path as `sbrain resume --confirm` (D-322): the DB flag first, the sentinel last.
+      const r = await resumeAll({ sentinel: deps.haltSentinel, sql: deps.sql }, { actor: 'owner:web', reason: null });
+      log?.warn('resume from the web cockpit', { device: device.id, flag: r.flag, sentinel: r.sentinel, errors: r.errors.join(',') });
+      return redirect(res, withNotice('/controls', r.flag === 'cleared' && r.sentinel === 'cleared' ? 'resumed' : 'resume_failed'));
+    }
     throw new HttpError(404, 'not found');
   }
 
@@ -289,15 +297,15 @@ export function createWebServer(deps: WebDeps): Server {
     const tz = (await loadAttention(deps.sql, deps.gate.timeZone)).timeZone;
     const waiting = await deps.sql<{ kind: string; delivery: string; deliver_at: Date | null; what: string | null }[]>`
       SELECT kind, delivery, deliver_at, body->>'what' AS what FROM notifications
-      WHERE delivered_at IS NULL AND proposal_id IS NULL AND delivery IN ('held', 'window', 'collapsed') ORDER BY deliver_at`;
+      WHERE delivered_at IS NULL AND proposal_id IS NULL AND delivery IN ('held', 'window') ORDER BY deliver_at`;
     const recent = await deps.sql<{ id: string; what: string; status: string; decided_at: Date | null }[]>`
       SELECT id, what, status, decided_at FROM proposals ORDER BY coalesce(decided_at, created_at) DESC LIMIT 10`;
     const halted = await isHalted(deps.sql, deps.gate);
-    return page('Inbox', `${halted ? '<p class="notice error">HALTED: nothing runs until sbrain resume --confirm (CLI).</p>' : ''}
+    return page('Inbox', `${halted ? '<p class="notice error">HALTED: nothing runs until you resume it (Controls).</p>' : ''}
 <h1>Inbox</h1>
 ${waiting.length === 0 && recent.length === 0 ? '<p class="meta">Nothing new.</p>' : ''}
 ${waiting.length > 0 ? `<h2>Held and waiting</h2>${waiting.map((w) => `<div class="item"><div class="meta">${esc(w.kind)} · ${esc(
-    w.delivery === 'window' ? `at the ${when(w.deliver_at, tz)} window` : w.delivery === 'held' ? `held until ${when(w.deliver_at, tz)}` : 'over the cap')}</div>${
+    w.delivery === 'window' ? `at the ${when(w.deliver_at, tz)} window` : `held until ${when(w.deliver_at, tz)}`)}</div>${
     w.what ? plain(w.what) : ''}</div>`).join('')}` : ''}
 ${recent.length > 0 ? `<h2>Recent actions</h2>${recent.map((r) => `<div class="item"><a href="/card/${r.id}">${esc(r.what)}</a>
 <div class="meta">${esc(r.status)}${r.decided_at ? ` · ${esc(when(r.decided_at, tz))}` : ''}</div></div>`).join('')}` : ''}`,
@@ -388,7 +396,9 @@ ${state}${reply}`;
       .map((d) => `<option${d === '2h' ? ' selected' : ''}>${d}</option>`).join('')}</select>
 <button type="submit">Focus</button></div>`) + (mode.mode === 'deep' && mode.source === 'setting'
       ? form('/controls/focus', device.csrf, '<input type="hidden" name="focus" value="off"><button type="submit">End focus</button>') : '');
-    const halt = halted ? '<p class="notice error">HALTED. Resume from the CLI: sbrain resume --confirm.</p>'
+    const halt = halted ? `<p class="notice error">HALTED.</p>
+<form method="post" action="/controls/resume" data-confirm="Resume sbrain? Work starts again.">
+<input type="hidden" name="_csrf" value="${esc(device.csrf)}"><div class="buttons"><button class="primary" type="submit">Resume</button></div></form>`
       : `<form method="post" action="/controls/halt" data-confirm="Halt sbrain now? Queued actions not yet executed are cancelled.">
 <input type="hidden" name="_csrf" value="${esc(device.csrf)}"><input type="text" name="reason" maxlength="200" placeholder="reason (optional)">
 <div class="buttons"><button class="danger" type="submit">Halt</button></div></form>`;

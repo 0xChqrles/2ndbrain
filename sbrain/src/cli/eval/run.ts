@@ -127,7 +127,7 @@ async function runItem(deps: OrchDeps, item: EvalItem, setNow: (t: Date) => void
     for (const a of caseAsks) {
       const deadline = a.deadline === null ? null : new Date(a.deadline);
       const tier = proposalTier(deadline, kept?.claimed_urgency === 'urgent', notifyAt, norm?.badges.includes('forwarded') === true);
-      const d = decide({ tier, systemCritical: false, ownerInitiated: false, senderId: route.author_id, deadline,
+      const d = decide({ tier, byAgent: false, systemCritical: false, ownerInitiated: false, senderId: route.author_id, deadline,
         respondBy: deadline === null ? null : respondBy(deadline, at, attention.windows, attention.timeZone), due: false }, state, notifyAt);
       cards.push({ tier: d.tier, reason: d.reason });
     }

@@ -35,8 +35,8 @@
 >   cap. Background work waits silently; alert 3 tells the owner once when a route's whole ladder is refused (D-295).
 > - **No rendering hygiene:** links, previews and formatting are normal (D-55 withdrawn).
 > - **Attention settings are just settings:** no tighten/loosen split, no confirm card for loosening (§11.4).
-> - The tiering, the interrupt cap, decision windows, focus, quiet hours, the brief and visible silence are unchanged:
->   they are the product.
+> - The tiering, decision windows, focus, quiet hours, the brief and visible silence are unchanged: they are the
+>   product. The interrupt cap and the per-window card cap are gone, and an agent may interrupt (D-322).
 > - Text below that describes step-up, passkeys, pointer-only work content, the Telegram lock or defanging is v1.1
 >   history.
 
@@ -114,12 +114,12 @@ function deliver(n: Notification, st: OwnerState, now: Date): Delivery {   // ru
   if (n.tier === 'silent') return LOG;                                   // counted in brief; inspectable
   if (n.tier === 'interrupt' && qualifiesInterrupt(n, st)) {             // RULE match required:
     // system-critical (halt, budget halt, auth failure, backup failure, audit verify failure) OR
+    // an agent's own call (notify_owner urgent: true, D-322) OR
     // an owner-authored interrupt_rules match on structured attributes (P1) OR
     // (sender ∈ interrupt_senders AND deadline.ts-resolved deadline < 4h, and the message is not a forward,
-    //  D-224) — untrusted text can't qualify
+    //  D-224) — a proposal card's text-derived suggestion needs this rule
     if (st.mode === 'off' && !afterHoursOk(n)) return HOLD_UNTIL(st.modeEnds);
-    if (st.interruptsToday >= 3) { n.tier = 'decide'; n.badges.push('interrupt cap hit'); }  // → decide path below
-    else return PUSH_NOW;
+    return PUSH_NOW;                                                     // no daily cap (D-322)
   }
   if (n.tier === 'interrupt') n.tier = 'decide';                         // LLM-suggested P0 without rule → decide
   if (n.tier === 'decide' && n.respond_by && st.mode in {deep: 1, meeting: 1}
@@ -128,7 +128,6 @@ function deliver(n: Notification, st: OwnerState, now: Date): Delivery {   // ru
                                                                                  // broken in off
   if (n.tier === 'decide') {
     const w = nextWindow(st.windows, now);                               // default 09:30, 13:30, 17:30
-    if (windowCount(w) >= 7) return BATCH(w).collapse('N more from <sender>', ['Mute sender']);  // SEC-08
     return n.respond_by && n.respond_by < w + 30min ? PUSH_NOW : BATCH(w);   // early only if needed
   }
   return BRIEFING;                                                       // daily 08:30 (+ post-focus digest)
@@ -144,15 +143,14 @@ An active `sbrain attach` or `sbrain chat` session sets an implicit `deep` for a
 | `meeting` | automatic from calendar (P1) | same as `deep` |
 | `off` | static weekly schedule in the MVP (evenings, weekends) | only interrupts from `after_hours_ok` senders or system-critical ones |
 
-- **Interrupt budget:** 3 a day. Beyond that, the item is downgraded to the decision queue with an `interrupt cap hit` badge, and the brief counts these [graft:security §9.3, intelligence §9].
+- **Interrupt budget:** *removed (D-322).* There is no daily interrupt cap and no per-window card cap: the owner's modes, quiet hours and windows decide when an item arrives, never whether. Rows collapsed by the old per-window cap are released at their window.
 - **Feedback is one tap on every card:** 👍/👎, `Not needed`, `should have been: [later] [not at all] [sooner]`. It feeds `feedback`, then precedents (P1), then the triage eval.
 **As built for M3 (D-184 to D-189; `sbrain/src/orch/notifier.ts`, migration 0007).**
 - `decide(item, ownerState, now)` is the pure policy above, property-tested (`sbrain/test/notifier.property.test.ts`). Every bot message is a `notifications` row that carries:
-  - the suggested and final tier, a `delivery` (`now`, `window`, `held`, `collapsed`, `brief`, `log`), `deliver_at`, the reason and the badges;
+  - the suggested and final tier, a `delivery` (`now`, `window`, `held`, `brief`, `log`; `collapsed` only on rows from before D-322), `deliver_at`, the reason and the badges;
   - one row per proposal, recap, claim or dedup key, so a re-run never sends twice.
 - **Due tick.** Every outbox pass (1 s), rows whose time came are decided again (a focus extended keeps holding; a respond_by can now break through) and handed to the cockpit:
   - two or more released from one hold arrive behind one stack line ("4 items held during focus");
-  - the per-window cap's overflow becomes one line ("2 more decision cards this window, from Alex (1), Bob (1)");
   - a row whose card died first becomes `log`.
 - **Modes.** The effective mode is chosen in this order:
   1. an explicit `off`, or the static off schedule (`quiet_hours`, `{start, end, weekends}`; the synthetic world uses 19:00–08:00 plus weekends);
@@ -161,9 +159,9 @@ An active `sbrain attach` or `sbrain chat` session sets an implicit `deep` for a
   4. `normal`.
 
   `meeting` waits for Calendar (P1).
-- **Interrupts.** The suggested tier is `interrupt` when the resolved deadline is under 4 h away or the Q-reader read the ask as urgent. The rule alone grants it, on structured facts only. The cap counts interrupts pushed in the owner-local day.
-- **Owner-initiated items skip windows and holds** (D-185): the recap and own-tap cards of a conversation the owner just ended, and the stack and collapse lines.
-- **Telegram commands** (D-187): `/focus 2h | 90m | until 15:30 | off`, `/quiet 19:00-08:00 [weekends] | off`, `/windows 09:30,13:30,17:30`, `/vip remove <handle>`, and `/status` showing the mode and the held and waiting counts. Each one goes through the gate's `setOwnerSetting`, which checks the allowlist and audits the old and new values. Adding an interrupt or after-hours sender, or raising a cap, is a loosening and is CLI-only in M3 (`sbrain settings`).
+- **Interrupts.** A proposal card's suggested tier is `interrupt` when the resolved deadline is under 4 h away or the Q-reader read the ask as urgent; the rule grants it, on structured facts. An agent's `notify_owner` with `urgent: true` is an interrupt by the agent's own call (D-322); `off` and quiet hours still hold it. No daily cap (D-322).
+- **Owner-initiated items skip windows and holds** (D-185): the recap and own-tap cards of a conversation the owner just ended, and the stack line (and the collapse lines of the old per-window cap).
+- **Telegram commands** (D-187): `/focus 2h | 90m | until 15:30 | off`, `/quiet 19:00-08:00 [weekends] | off`, `/windows 09:30,13:30,17:30`, `/vip add|remove <handle>` (D-322), and `/status` showing the mode and the held and waiting counts. Each one goes through the gate's `setOwnerSetting`, which checks the key and audits the old and new values. An after-hours sender is set with `sbrain settings` (no Telegram command yet). Any owner message is parsed, forwarded ones included, and a backlog from while the cockpit was down is processed; only a `/halt` or `/resume` older than 10 minutes is not acted on, since replayed late it would undo one made meanwhile (D-322).
 - **Feedback** is a second row of callback buttons on every action card and alert (👍 👎 Later · Not at all · Sooner; plain alerts also get Not needed). Each tap records a `notification_feedback` row and decides nothing.
 
 - **Learned rules (P1).** When a precedent pattern is stable (for example "dependabot PRs → always silent"), the CoS proposes a `notify_rules` row. The owner confirms it in its own explicit card, not in a batch, and from then on the rule runs deterministically with no LLM [graft:intelligence §4.8].
@@ -174,14 +172,17 @@ Owner-tunable settings are deliberately **not** in signed git policy. The owner-
 
 - **v2:** every setting below applies at once, from any surface, in plain language to any agent or as a command;
   there is no tighten/loosen split and no confirm card. The list:
-- **Tightening** (`owner_settings.tighten`, applied at once): `/vip remove alex`, `/mute #channel 7d`, `/focus`, `/windows 10:00,15:00`, `/quiet 19:00-08:00`.
-- **Loosening that adds interrupt paths** (R2, `owner_settings.loosen`: `/vip add alex`, `after_hours_ok add`, a new `interrupt_rules` row) shows a confirm card and is then applied. It is restricted to the attention-key allowlist in code. A Telegram takeover could use this to cause attention DoS, but not data loss or wider autonomy (D-60).
+- `/vip add|remove alex`, `/mute #channel 7d`, `/focus`, `/windows 10:00,15:00`, `/quiet 19:00-08:00`, `after_hours_ok`,
+  `heartbeat_minutes`. *(v1.1 split these into tightening and loosening with a confirm card; removed by D-256, and
+  `/vip add` from Telegram by D-322.)*
 - **Security-relevant settings are not here:** `telegram_allowed_domains` and the Telegram content ceiling live in `system/policy/floors.yaml` (git, deploy-owned); `work` can never be added to the Telegram domains. *(v1.1; `system/policy/` was deleted and the split removed in step 2, D-256: `setOwnerSetting` takes any attention key from any owner channel, audited as `owner_settings.set`.)*
 - Every change is an owner-authenticated gate action, and it is audited.
 - *Removed (D-318):* `ask_actions` (D-258, D-259), the setting that made a listed action type wait for the owner's
   card. There are no approval cards; a stored row is read by nothing, and `sbrain settings set ask_actions` is refused.
-- *As built (D-281):* `heartbeat_minutes`, the interval between CoS heartbeats, an integer from 30 to 60 (default 45).
-  The heartbeat skips quiet hours and mode `off`, and wakes the CoS only when its digest has something new.
+- *As built (D-281, D-322):* `heartbeat_minutes`, the interval between CoS heartbeats, any positive whole number of
+  minutes (default 45). The heartbeat runs at any hour (quiet hours and mode `off` only hold what the CoS sends), and
+  wakes the CoS only when its digest has something new.
+- *Removed (D-322):* `interrupt_cap` and `window_card_cap`. A stored row is read by nothing.
 - *Removed (D-316):* `lane_budgets`, the API lanes' dollar caps (D-290). No spend cap; a stored row is read by nothing.
 
 ### 11.5 Briefs and visible silence

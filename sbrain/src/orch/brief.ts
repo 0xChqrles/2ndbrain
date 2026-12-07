@@ -86,7 +86,6 @@ export interface BriefContent {
     briefed: number;
     briefedWhat: string[];
     silent: number;
-    capHit: number;
     events: number;
     failures: number;
     tokens: number;
@@ -196,7 +195,7 @@ export async function selectBrief(sql: Db, m: Marks): Promise<BriefContent> {
       AND NOT EXISTS (SELECT 1 FROM brief_items i WHERE i.claim_id = c.id)
     ORDER BY c.created_at, c.id`).filter(bulkConfirmable);
 
-  const [c] = await sql<{ unrouted: number; briefed: number; silent: number; cap_hit: number; events: number; failures: number;
+  const [c] = await sql<{ unrouted: number; briefed: number; silent: number; events: number; failures: number;
     tokens: string; last_needed: Date | null }[]>`
     SELECT
       (SELECT count(*)::int FROM events e JOIN event_stages r ON r.event_id = e.id AND r.stage = 'route'
@@ -205,7 +204,6 @@ export async function selectBrief(sql: Db, m: Marks): Promise<BriefContent> {
       (SELECT count(*)::int FROM notifications WHERE delivery = 'brief' AND briefed_at IS NULL) AS briefed,
       (SELECT count(*)::int FROM notifications WHERE delivery = 'log' AND created_at >= ${m.sinceDb}
         AND coalesce(reason, '') NOT LIKE 'skipped:%') AS silent,
-      (SELECT count(*)::int FROM notifications WHERE badges @> ARRAY['interrupt cap hit'] AND created_at >= ${m.sinceDb}) AS cap_hit,
       (SELECT count(*)::int FROM events WHERE occurred_at >= ${m.since} AND occurred_at <= ${now}) AS events,
       (SELECT count(*)::int FROM jobs WHERE status = 'failed' AND updated_at >= ${m.sinceDb}) AS failures,
       (SELECT coalesce(sum(tokens), 0)::text FROM ledger WHERE kind = 'settle' AND at >= ${m.sinceDb}) AS tokens,
@@ -230,7 +228,7 @@ export async function selectBrief(sql: Db, m: Marks): Promise<BriefContent> {
     confirmable: confirmable.slice(0, MAX_CONFIRMABLE).map((x) => ({ claimId: x.id, kind: x.kind, text: x.text })),
     more: { newCommitments: Math.max(0, newCommitments.length - MAX_NEW_COMMITMENTS), asks: Math.max(0, asks.length - MAX_ASKS),
       confirmable: Math.max(0, confirmable.length - MAX_CONFIRMABLE) },
-    counts: { unrouted: c?.unrouted ?? 0, briefed: c?.briefed ?? 0, briefedWhat, silent: c?.silent ?? 0, capHit: c?.cap_hit ?? 0,
+    counts: { unrouted: c?.unrouted ?? 0, briefed: c?.briefed ?? 0, briefedWhat, silent: c?.silent ?? 0,
       events: c?.events ?? 0, failures: c?.failures ?? 0, tokens: Number(c?.tokens ?? 0),
       lastNeeded: c?.last_needed ?? null },
     lanes,
@@ -324,7 +322,6 @@ export function renderBrief(b: BriefContent): RenderedBrief {
   const c = b.counts;
   const also = [
     c.briefed > 0 ? `${c.briefed} held for the brief${c.briefedWhat.length > 0 ? ` (${c.briefedWhat.join('; ')}${c.briefed > c.briefedWhat.length ? '; …' : ''})` : ''}` : null,
-    c.capHit > 0 ? `${c.capHit} over the interrupt cap` : null,
     c.silent > 0 ? `${c.silent} handled silently` : null,
     c.unrouted > 0 ? `${c.unrouted} unrouted` : null,
   ].filter((x): x is string => x !== null);

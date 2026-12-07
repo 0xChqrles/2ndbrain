@@ -18,8 +18,9 @@ happens exactly once, and one command stops everything.
 
 > **Status: pre-alpha.** The MVP (M0–M4) is built; spec v2 (efficiency first) followed, and its first build step,
 > "Unblock" (`ROADMAP.md` §16 step 2), triages real Slack and Telegram messages, sends from the owner's accounts, and
-> runs the CoS, Lead Pro, Lead Perso and the Project Leads as Claude Code sessions with full tools. Next: the real VPS.
-> See [`STATUS.md`](STATUS.md).
+> runs the CoS, Lead Pro, Lead Perso and the Project Leads as Claude Code sessions with full tools. Step 4, the engine
+> pool, runs work across two Claude plans, a Console key, Codex and a paid Gemini key. Next: fresh sessions built from
+> shared memory (issue #83), while the real VPS is set up. See [`STATUS.md`](STATUS.md).
 
 ## Why another personal agent?
 

@@ -106,8 +106,8 @@ changes:
 - `ConsultRequest.want` adds `errand` (ask Lead Perso or Lead Pro to take something over) and `status` (ask for the
   state of a domain). *As built (D-277).*
 - `Proposal` loses `suggested_tier` as an agent field (the notifier decides) and gains nothing else: it is now what an
-  agent submits only when an owner rule says `ask` (§9.5).
-- `MissionBrief`: `budget_usd` becomes a plan-token budget, `egress_profile` is removed, `repo` and `base_ref` are
+  agent submits, and it runs at once: there are no approval cards (D-318).
+- `MissionBrief`: `budget_usd` and `egress_profile` are removed (no budget, D-315), `repo` and `base_ref` are
   optional (non-code missions), `owner` names the Lead the report goes to.
 - `MissionReport`: `checks` and the cost stay filled by trusted code (the runner reruns acceptance commands; the
   ledger gives the cost), because a report must be right, not because the agent is distrusted.

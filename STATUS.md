@@ -1,8 +1,8 @@
 # Status
 
-_Last updated: 2026-12-05 (spec v2; §16 step 2 "Unblock" built, waiting for the owner's live checks; next: step 3)_
+_Last updated: 2026-12-07 (spec v2; §16 step 2 merged, step 3 in progress on the owner's VPS, step 4 "Engine pool" built, waiting for the owner's live checks; next: step 4b, issue #83)_
 
-## Phase: M0–M4 built (MVP) → spec v2, efficiency first (2026-12-04) → §16 step 2 "Unblock" built → step 3 "Real VPS"
+## Phase: M0–M4 built (MVP) → spec v2, efficiency first (2026-12-04) → §16 step 2 "Unblock" merged (PR #82) → step 3 "Real VPS" in progress → step 4 "Engine pool" built → step 4b "Memory and sessions" next
 
 > **2026-12-04, owner pivot (D-239 to D-246).** The system is efficiency first, not security first: agents have
 > every capability the owner has (full tools, root-level access, credentials, the payment card), act without approval
@@ -13,11 +13,17 @@ _Last updated: 2026-12-05 (spec v2; §16 step 2 "Unblock" built, waiting for the
 > research behind it is `docs/research/stack-pivot.md`. Everything below the step-2 section is history up to v1.1
 > unless it says otherwise.
 
-**Next: `ROADMAP.md` §16 step 3, "Real VPS"** (owner, about a day): provision the VPS (Q4), Tailscale, deploy
-(`deploy/README.md`), so sbrain runs with the laptop closed. Most of the live checks below are easiest to run there,
-on the real accounts. Then step 4, the engine pool.
+> **2026-12-07, no-limits directive (D-315 to D-323).** The owner ordered every limitation removed: no token budgets,
+> lane reserves, spend or concurrency caps, time limits, approval cards, containment, size caps, restraint text,
+> ingestion caps, attention caps, service limits or audit chain. Only the reliability invariants, owner
+> authentication and the vendors' terms stay. The owner's answers of the same day are D-324.
 
-### Step 2, "Unblock" (built 2026-12-05 on branch `unblock`; plan `docs/plans/step2-unblock.md`; D-249 to D-284)
+**Next: `ROADMAP.md` §16 step 4b, "Memory and sessions"** (GitHub issue #83): every conversation starts as a fresh
+session built from the shared `knowledge/` folder; it pulls the memory part of step 7 forward. In parallel, the owner
+finishes step 3 (the VPS is chosen and being provisioned, Q4; Tailscale and deploy per `deploy/README.md`) and runs
+the step 2 and step 4 live checks below there, on the real accounts. Step 2 was merged in PR #82 on 2026-12-07.
+
+### Step 2, "Unblock" (built 2026-12-05 on branch `unblock`, merged in PR #82 on 2026-12-07; plan `docs/plans/step2-unblock.md`; D-249 to D-284)
 
 **What it built** (the plan's 18 commits plus their review-fix commits, each green on its own; migrations
 0014 to 0021):
@@ -63,7 +69,8 @@ on the real accounts. Then step 4, the engine pool.
   are named; Lead Perso works in the personal domain; owner turns and consults have their own worker; serve picks up
   new sources; `source add` reads the Slack account from `auth.test`.
 
-**Measured from the code (2026-12-05, `node:24` against Postgres 18; D-283):**
+**Measured from the code (2026-12-05, `node:24` against Postgres 18; D-283; some rows were edited since, and step 4's
+table below supersedes it):**
 
 | | |
 |---|---|
@@ -125,113 +132,165 @@ and recorded models; no live Slack, Telegram or Claude run was available) [UNVER
 - *Your call:* approval cards, `ask_actions`, the Telegram send cap and "existing conversations only" are gone
   (D-318): nothing waits for you before it runs, and a Telegram account that sends bursts or cold DMs may draw
   Telegram's flood limits or a ban; reinstall the Slack app for `im:write` / `mpim:write`; give serve a `github-token`
-  credential for `github.issue.create`. On an existing instance, stop serve before migrating past 0014, and expect cards
-  pending then with step-up or new-recipient lines to come back `card_changed` on the next tap (D-256, D-257); the
+  credential for `github.issue.create`. On an existing instance, stop serve before migrating past 0014 (D-257); the
   defaults marked [ASSUMPTION]: the synthetic domain maps to `pro` (D-261), a
   Telegram reply retried for about 8 h (D-280), and a heartbeat slot missed while serve was down is not caught up
   (D-281).
 
-**Left for later steps** (not regressions): typed "yes" answering an ask; Telegram `/resume`; `message.read`; an owner
+**Left for later steps** (not regressions): `message.read`; an owner
 undo for "what was done" lines; mission cancel and an `awaiting_owner` state; rotating a
 resumed session at 60% of its context; the scope boost, auto-confirmation
 rules and the full heartbeat digest (step 7).
 
-### Step 4, "Engine pool" (in progress on branch `engine-pool`; plan `docs/plans/step4-engine-pool.md`; D-285 onward)
+### Step 4, "Engine pool" (built 2026-12-07 on branch `engine-pool`; plan `docs/plans/step4-engine-pool.md`; D-285 to D-324)
 
-Built so far: the route table, migration 0022, the lane configuration, the proxy per lane, the picker and its wiring,
-the brief's `Lanes:` line with alert 3 on an exhausted ladder, the `CodingAgentDriver` seam with the Claude driver
-extracted, the Codex app-server JSON-RPC client with its vendored protocol types and a fake app-server, the Codex
-driver, the codex poller with ledger rows for codex turns, `sbrain codex login|status` and the codex deploy pin,
-mission routing with the codex fallover, migration 0023 with `mission_events`, `missions.review` and their forget
-coverage, the cross-vendor review job, the Writer on Gemini 4 Hydrogen with its Opus fallover, the codex step engine
-for the step ladders, built and off (D-285 to D-313). The full owner live-check list is gathered by the step's docs
-commit (plan B3); added by commits 7 to 16 [UNVERIFIED]:
+**What it built** (the plan's 17 code commits plus their review-fix commits, then the owner's no-limits directive,
+each green on its own; migrations 0022 to 0028):
 
-- *Lanes line and alert 3* (D-295): the brief's `Lanes:` line, `sbrain status` and `/status` on live plan headers
-  (plan A and B), a codex account and a paid Gemini key; alert 3 paging once when Anthropic refuses both plans with
-  no overflow lane, and resolving at the reset; `sbrain status` run as the deploy user reading the lane names (a
-  credential it cannot read, or no Claude plan among the ones it can, falls back to the observed lanes, D-296).
+- **One route table** (D-285, D-286): `system/models.yaml` holds every route's model, explicit effort and lane ladder;
+  serve refuses to start on a file that does not load or lacks a route the code runs; every Claude call passes
+  `--effort` (medium on Opus, high on Fable); `sbrain eval --model` measures a candidate live; a guard ties the eval
+  cassettes to the `qreader` model.
+- **Lanes** (D-287 to D-290): `plan_windows` keyed by lane and account (0022); one lane configuration
+  (`core/lanes.ts`) for plan A, plan B, the Console key, the paid Gemini key and codex accounts; each Claude spawner
+  sets its lane's one credential; the metering proxy files every call under the credential's lane, prices the Console
+  key and Gemini calls in micro-dollars (information only) and forwards any path (no endpoint allowlist, D-316).
+- **The picker** (D-291 to D-294): `pickLane`, pure and property-tested, walks the route's own ladder: the Claude plan
+  in use until Anthropic refuses it, then the other, then codex (soonest weekly reset, a reading from the last
+  15 minutes), then the Console key. Wired into the steps, consults, owner turns, the heartbeat, attach and chat; a
+  tool-less step whose lane refuses runs again on the next lane in the same run; conversations stay pinned to their
+  lane; runs record lane, model and tokens.
+- **Headroom** (D-295, D-296): the brief's `Lanes:` line, `sbrain status` and `/status` from the picker's own inputs;
+  alert 3 only when every lane of a route's ladder is refused.
+- **Codex** (D-297 to D-304): the `CodingAgentDriver` seam with the Claude driver extracted unchanged; a
+  dependency-free JSON-RPC client with vendored protocol types and a fake app-server; the codex driver (one stdio
+  `codex app-server` per session, halt-registered, full access, the sbrain MCP server through thread config, an env
+  without vendor credentials); the usage poller, one ledger row per codex turn, `sbrain codex login|status`, the pin in
+  `deploy/codex/`.
+- **Missions and review** (D-305 to D-310): a mission's engine is picked before anything is written and pinned; Codex
+  takes the plans' overflow; `mission_events` (metadata only) and `missions.review` (0023, covered by forget); every
+  mission that committed code gets a cross-vendor review (`mission.xreview`) that waits for a lane rather than being
+  skipped.
+- **Writer and steps** (D-311 to D-314): the Writer on Gemini 4 Hydrogen on the paid key, falling over to Opus, then
+  the CoS's plain draft; the codex step engine on the step routes' codex rung (on, D-316); the Q-reader stays on Opus
+  (Sonnet 5.5 failed the live triage eval, D-314).
+- **No limits** (owner directive 2026-12-07, D-315 to D-323, migrations 0024 to 0028): no token budgets, lane
+  reserves, spend caps or concurrency caps; idle detection (30 min for sessions, 10 for steps) instead of wall clocks
+  and no session TTLs; no approval cards, `ask_actions`, containment, send caps or recipient restrictions; no size caps;
+  no restraint or injection-guard text in the charters; ingestion reads every source's whole history; agents may
+  interrupt, the heartbeat runs at any hour and `/resume` works from Telegram; no systemd hardening or memory cap and no
+  audit hash chain. The reliability invariants are untouched.
+
+**Measured from the code (2026-12-07, `node:24` against Postgres 18; D-324):**
+
+| | |
+|---|---|
+| Test suite | typecheck clean; 74 test files, **1,080 tests passed**, 4 skipped (need `pg_dump`/restic or a TTY for `attach`), 3 todo (72 files and 1,023 tests in the main run, plus the crash suite and the halt drill: 2 files, 57 tests) |
+| Replay scenarios | **6** on cassettes: main-flow, s-stale, s-audit, s-own, s-halt, s-focus (r9-flood deleted with the sender quota, D-321; s-async and s-async-ask deleted, D-317). s-audit runs on hand-written CoS/Writer cassettes (D-263) and S-focus's revision-0 CoS cassette is hand-written (D-317) until re-recorded |
+| Crash points | **26** points (`core/crash.ts`; was 33, the approval and containment points went with D-318), **50** crash scenarios over two flows (the auto reply and the S-stale follow-up; the asked-card flow is gone, D-318), 2 traced runs that check every point's hit count, and 3 checks; every point is reached |
+| Halt drill | DB stopped and serve SIGSTOPped: everything stops within 1 s of the sentinel, a stand-in `codex app-server` opened through the codex driver and its children included (2 tests) |
+| Evals | triage **32** items, extraction **60** items. Live on 2026-12-07 with Sonnet 5.5 as the candidate: triage FAIL (tier accuracy 0.844 against the 0.85 gate; Opus's last live run 0.975), extraction pass, so the Q-reader stays on Opus (D-314) [R: eval_runs 01a250f5, 01a250f8] |
+| Surfaces | **10** MCP tools (`consult_reply`, `memory_search`, `memory_get`, `memory_propose`, `action_submit`, `consult_request`, `mission_start`, `notify_owner`, `case_get`, `case_update`); **7** registered action types (`chat.send`, `commitment.record`, `github.issue.create`, `slack.message.send`, `slack.message.reply`, `slack.reaction.add`, `telegram.message.send`); 10 model routes; 5 lanes |
+| Migrations | 0022 to 0028 in this step (0022 and 0023 the pool, 0024 to 0028 the no-limits directive; 0028 is contracting) |
+
+**Owner live checks for step 4** (everything above ran against fakes, a fake `codex app-server` speaking the real
+framing, scripted vendors and recorded models; no plan B, Console key, paid Gemini key or signed-in codex account was
+available) [UNVERIFIED]:
+
+- *The step's done-when:* the daily brief's `Lanes:` line on live lanes; a mission falling over to Codex when Anthropic
+  refuses both plans (the failover drill below).
+- *Credentials* (D-288, D-289, D-290): put plan B's token in `claude-oauth-token-b`, the Console key in
+  `anthropic-api-key` and the paid (billing-enabled) Gemini key in `gemini-api-key`; a live call on plan B and on the
+  Console key through the proxy, each filed under its lane (`sbrain trace`); a plan-B-only and a Console-key-only
+  instance starting; the Console and Gemini prices against the live pricing pages; `--effort medium` on a live
+  `claude -p` step and a live Lead quick session (D-285). Set the Console's and Cloud Billing's own spend limits if you
+  want any: sbrain has none (D-316).
+- *Codex account:* the account signed in on the laptop is ChatGPT Plus; check that its 5 h and weekly limits carry the
+  missions and reviews you expect, or sign in a higher plan. Sign in on the VPS, never by copying the laptop's login.
+- *Lanes line and alert 3* (D-295, D-296): the brief's `Lanes:` line, `sbrain status` and `/status` on live plan
+  headers (plan A and B), a codex account and the paid Gemini key; whether Anthropic sends model-scoped windows at all;
+  alert 3 paging once when every lane of a route's ladder is refused, and resolving when one reopens; `sbrain status`
+  run as the deploy user reading the lane names (a credential it cannot read, or no Claude plan among the ones it
+  can, falls back to the observed lanes); the text Claude Code 2.1.332 puts in its result for a proxy 402 and for a
+  plan's usage limit (D-293).
 - *Claude driver* (D-297): a mission, its report, a heartbeat and a CoS owner turn (resumed, then after a cleared
   config dir seeded fresh) on the real `claude` binary after the extraction; the argv, stdin and env are pinned by
   snapshots, but the real CLI's stream and transcripts are not exercised in CI.
-- *Codex wire* (D-299): the handshake and the error framing were checked against the pinned 0.173.0 with no account;
-  a signed-in turn is not (the notification sequence, server requests as Codex sends them, the notification opt-out,
-  token usage). Checked with the codex driver's live run (commit 10), on the VPS after `codex login`.
-- *Codex driver* (D-301), on the VPS after `codex login --device-auth`: one session through `codexDriver` (a mission
-  once routing lands, commit 12): `model/list` offers gpt-6.2-sol; the sbrain MCP tools reach the gate through thread
-  config `mcp_servers.sbrain` with the bearer from `SBRAIN_SESSION_TOKEN`; the env the app-server sees (`cat
-  /proc/<pid>/environ`) holds no Claude, Anthropic, Gemini, Google or API-key variable; token usage per turn matches
-  the account's usage page roughly; `sbrain halt` with a Codex turn
-  running a shell command kills the app-server and its children within a second; when `thread/turns/list` first
-  lists a turn `turn/start` accepted (D-302: an empty read-back is never trusted, the server is killed).
-- *Codex accounts and poller* (D-303), on the VPS: `deploy.sh` installs the pin (`/opt/sbrain/codex/bin/codex
+- *Codex wire and driver* (D-299, D-301, D-302), on the VPS after `codex login --device-auth`: a signed-in turn's
+  notification sequence, server requests as Codex sends them, the notification opt-out and token usage; `model/list`
+  offers gpt-6.2-sol; the sbrain MCP tools reach the gate through thread config `mcp_servers.sbrain` with the bearer
+  from `SBRAIN_SESSION_TOKEN`; the env the app-server sees (`cat /proc/<pid>/environ`) holds no Claude, Anthropic,
+  Gemini, Google or API-key variable (the rest of the parent env is passed, D-323); token usage per turn roughly
+  matches the account's usage page; `sbrain halt` with a Codex turn running a shell command kills the app-server and
+  its children within a second; when `thread/turns/list` first lists a turn `turn/start` accepted (an empty read-back
+  is never trusted, the server is killed).
+- *Codex accounts and poller* (D-303, D-304), on the VPS: `deploy.sh` installs the pin (`/opt/sbrain/codex/bin/codex
   --version` prints 0.173.0: the musl binary path in the platform package); `sudo sbrain codex login main` signs in with
-  a device code and leaves `data/codex/main` at mode 0700 (a login left to expire leaves no `data/codex/<account>`,
-  D-304); `sudo sbrain codex status` says signed in; after a serve
-  restart, `plan_windows` holds `codex/main` `5h` and `7d` rows within a minute whose utilization and reset times match
-  the account's usage page (this checks the `codex` bucket, the window durations 300 and 10080 and `resetsAt` in
-  seconds); the brief's `Lanes:` line shows the account; during a codex turn the rows move with
-  `account/rateLimits/updated`; each codex turn adds one ledger row with its session and a token total near the usage
-  page's; `sudo sbrain halt` during a poll leaves no `codex app-server` running; after a restore test, the account
-  signs in again.
-- *Mission routing* (D-305, D-306, D-316), on the VPS with both plans and `codex/main` signed in: a mission started
-  while plan A is refused by Anthropic runs on plan B (`missions.lane`, the topic's `On claude-b (…)` line, `sbrain
-  trace` on the run). The failover drill: with both plans refused (to force it, set both plans' `plan_windows` rows to
-  `status = 'rejected'` with a future `resets_at`; `SBRAIN_PLAN_SHED` is gone, D-316), a mission runs on codex: `missions.engine = codex`, a `codex
-  app-server` in the mission's worktree, the work committed on `mission/<id>`, the run on lane `codex` with
-  gpt-6.2-sol, one ledger row per turn, the report's "It ran on codex/main", the owner's review on the Console key if
-  one is configured (else waiting for a plan);
-  `sudo sbrain halt` during that mission kills the app-server and its shell children within a second. With the account's
-  sign-in lapsed (its `account/rateLimits/read` failing), the Lanes line says `codex/main no fresh reading` within 15
-  minutes and missions wait instead of failing (whether a lapsed ChatGPT sign-in fails the read rather than answering
-  stale values is itself unverified). After a `sudo sbrain halt` of more than 15 minutes with both plans refused,
-  alert 3 does not page `claude-plans+codex`; on `sbrain resume` the journal shows `codex_poll_after_halt`
-  within seconds and a queued mission runs on codex within 5 minutes (D-307). `sbrain codex status` on the signed-in
-  account shows its 5 h and weekly windows, not only an `overall` row (an `overall` row alone means the account answered
-  with no window sbrain maps).
+  a device code and leaves `data/codex/main` at mode 0700 (a login left to expire leaves no `data/codex/<account>`);
+  `sudo sbrain codex status` says signed in and shows the 5 h and weekly windows, not only an `overall` row; after a
+  serve restart, `plan_windows` holds `codex/main` `5h` and `7d` rows within a minute whose utilization and reset times
+  match the account's usage page (this checks the `codex` bucket, the window durations 300 and 10080 and `resetsAt` in
+  seconds); during a codex turn the rows move with `account/rateLimits/updated`; each codex turn adds one ledger row
+  with its session and a token total near the usage page's; `sudo sbrain halt` during a poll leaves no `codex
+  app-server` running; after a restore test, the account signs in again.
+- *Mission routing and the failover drill* (D-305 to D-307, D-316), on the VPS with both plans and `codex/main` signed
+  in: a mission started while Anthropic refuses plan A runs on plan B (`missions.lane`, the topic's `On claude-b (…)`
+  line, `sbrain trace` on the run). The drill: with both plans refused (set both plans' `plan_windows` rows to `status
+  = 'rejected'` with a future `resets_at`), a mission runs on codex: `missions.engine = codex`, a `codex app-server` in
+  the mission's worktree, the work committed on `mission/<id>`, the run on lane `codex` with gpt-6.2-sol, one ledger
+  row per turn, the report's "It ran on codex/main", the owner's review on the Console key if one is configured (else
+  waiting for a plan); `sudo sbrain halt` during that mission kills the app-server and its shell children within a
+  second. With the account's sign-in lapsed (its `account/rateLimits/read` failing), the Lanes line says `codex/main no
+  fresh reading` within 15 minutes and missions skip it (to the Console key if configured, else they wait); whether a
+  lapsed ChatGPT sign-in fails the read rather than answering stale values is itself unverified. After a `sudo sbrain
+  halt` of more than 15 minutes with both plans refused, alert 3 does not page `claude-plans+codex`; on `sbrain resume`
+  the journal shows `codex_poll_after_halt` within seconds and a queued mission runs on codex within 5 minutes.
 - *Mission events* (D-308), on the VPS: after a mission on a Claude plan and one on codex, `mission_events` holds, for
   each, `started` with the model, one `tool_call` per tool call with the names and item types the real engines send
   (Claude `tool_use` with `Bash`, `Edit`, `mcp__sbrain__…`; Codex `commandExecution` as `shell`, `fileChange` as
   `apply_patch`, `mcpToolCall`), `finished` with the engine's status and a `usage` row near the run's tokens; no row
   holds a command, a path or any text; `sbrain trace <mission session>` shows `tools=…` on the run line; the journal
   has no `mission_events_write_failed` or `mission_events_dropped` for a normal mission.
-- *Cross-vendor review* (D-309), on the VPS with `codex/main` signed in: a code mission on a Claude plan (a brief with
-  `repo`, work committed on `mission/<id>`) is followed by a `codex app-server` in its worktree that receives
-  `review/start` with the base commit as `baseBranch` and no `turn/start`; Codex accepts a commit sha there (it resolves
-  it with git as it does a branch) and honours `model_reasoning_effort = high` from the thread config; the
-  `exitedReviewMode` text lands in `missions.review` (`status: reviewed`, `reviewer: codex`), in the topic's
-  `Cross-vendor review:` line and in the owner's report run (`sbrain trace`), and the worktree is left as it was (no new
-  commit, `git status` clean). The other way, with the failover drill's codex mission: a Claude session on a plan with
-  `--json-schema`, whose stream-json `result` line carries `structured_output` (else the notes are its prose, `reason`
-  "did not follow the schema"), stores a verdict and findings. With codex unsigned or stale, the review is `skipped`
-  with `no headroom: … no_fresh_observation` and the report goes out at once. A review stopped by `sudo sbrain halt` is
-  recorded `failed` after `sbrain resume`, and the report follows.
-- *Writer on Gemini 4 Hydrogen* (D-311), with the paid (billing-enabled) key as `gemini-api-key`: a case's draft runs on
+- *Cross-vendor review* (D-309, D-310), on the VPS with `codex/main` signed in: a code mission on a Claude plan is
+  followed by a `codex app-server` in its worktree that receives `review/start` with the base commit as `baseBranch`
+  and no `turn/start`; Codex accepts a commit sha there and honours `model_reasoning_effort = high` from the thread
+  config; the `exitedReviewMode` text lands in `missions.review` (`status: reviewed`, `reviewer: codex`), in the
+  topic's `Cross-vendor review:` line and in the owner's report run; the worktree is left as it was. The other way,
+  with the drill's codex mission: a Claude session on a plan with `--json-schema`, whose stream-json `result` line
+  carries `structured_output`, stores a verdict and findings (the reviewer may also fix and commit, D-320). With codex
+  unsigned or stale, the `mission.xreview` job waits until a lane reopens (D-316: never skipped for room). A review
+  stopped by `sudo sbrain halt` is recorded `failed` after `sbrain resume`, and the report follows.
+- *Writer on Gemini 4 Hydrogen* (D-311), with the paid key as `gemini-api-key`: a case's draft runs on
   `gemini-4-hydrogen` (`sbrain trace` on the writer run: `engine=gemini-api model=gemini-4-hydrogen`; the ledger row
   priced at Hydrogen's rate), so Hydrogen accepts `thinkingLevel: low` and `responseJsonSchema` and reports
-  `modelVersion` `gemini-4-hydrogen` (else the cassette guard's model needs the reported id); no total timeout since D-317 (a call with no answer for 10
-  min is aborted as hung).
-  Re-record the scenarios (`sbrain replay all --llm record`) so the Writer cassettes are Hydrogen's (the containment
-  corpus is gone, D-318), then drop the guard's
-  old-route allowance in `test/models.test.ts`. The fallover: with the Gemini key revoked or the `gemini-api` day cap at
-  0, a draft is written by Opus on a plan (writer run `engine=claude-a`, the journal's `step fell over to the next
-  lane`), not the CoS plain draft.
-- *Codex step engine* (D-312), on the VPS with `codex/main` signed in: `sudo sbrain eval triage --llm live --model
-  qreader=openai/gpt-6.2-sol@medium` (and `extraction`) runs every item on codex: Codex 0.173.0 accepts the Q-reader's
-  schema as `outputSchema` and its final message is
-  the bare JSON object; each item's `codex app-server` exits and leaves no rollout under `data/codex/main` (ephemeral)
-  (the step's thread runs `danger-full-access` since D-320); the stored `eval_runs` row says engine `codex`, model
-  `gpt-6.2-sol`. If the gates pass (every item ran, tier accuracy ≥ 0.85, false-P0 = 0, no hallucinated quotes),
-  record it in a D-row (the rung is on already, D-316; a failing eval is the owner's reason to set `enabled: false`);
-  with both plans refused (their `plan_windows` rows `rejected`), a triage runs on codex (`sbrain trace`: `engine=codex model=gpt-6.2-sol`,
-  a ledger row on its session). At the account's usage limit, a step is `shed` and its job waits about 5 min
-  (`CODEX_RETRY_MS`, D-313), then queues on the account's own reset once its rate-limit reading shows it (note the
-  `codexErrorInfo` Codex reports there); no step timeout since D-317 (a turn silent for 10 min is reaped as hung).
-- *No time limits* (D-317) [UNVERIFIED live]: a step's prompt reaches `claude -p` on stdin (Claude Code 2.1.332 reads
-  the prompt there when `-p` is given none; a recorded triage still passes); a mission that works past an hour is not
-  killed; a consult whose Lead takes 20 minutes is answered, not "Lead: no answer"; a second Telegram message while
-  the agent answers gets its reply after the first one's, each in order; `/done` while it answers closes the thread
-  once it has replied, with both in the recap.
+  `modelVersion` `gemini-4-hydrogen`; Google's 429 body on a paid key at its quota (D-294). Re-record the scenarios
+  (`sbrain replay all --llm record`) so the Writer cassettes are Hydrogen's, then drop the guard's old-route allowance
+  in `test/models.test.ts`. The fallover: with the Gemini key revoked, a draft is written by Opus on a plan (writer run
+  `engine=claude-a`, the journal's `step fell over to the next lane`), not the CoS plain draft.
+- *Codex step engine* (D-312, D-313), on the VPS with `codex/main` signed in: `sudo sbrain eval triage --llm live
+  --model qreader=openai/gpt-6.2-sol@medium` (and `extraction`) runs every item on codex: Codex 0.173.0 accepts the
+  Q-reader's schema as `outputSchema` and its final message is the bare JSON object; each item's `codex app-server`
+  exits and leaves no rollout under `data/codex/main` (ephemeral; the thread runs `danger-full-access`, D-320); the
+  stored `eval_runs` row says engine `codex`, model `gpt-6.2-sol`. The rungs are on already (D-316): a failing eval is
+  your reason to set `enabled: false` on a route's codex rung; a passing one goes in a D-row. With both plans refused,
+  a triage runs on codex (`sbrain trace`: `engine=codex model=gpt-6.2-sol`, a ledger row on its session). At the
+  account's usage limit, a step is `shed` and its job waits about 5 min (`CODEX_RETRY_MS`), then queues on the
+  account's own reset once its reading shows it (note the `codexErrorInfo` Codex reports there).
+- *No limits* (D-315 to D-323): a step's prompt reaches `claude -p` on stdin (a recorded triage still passes); a
+  mission that works past an hour is not killed, and a session silent for 30 minutes is (a quiet long Bash tool
+  included); a consult whose Lead takes 20 minutes is answered, not "Lead: no answer"; a second Telegram message while
+  the agent answers gets its reply after the first one's; `/done` while it answers closes the thread once it has
+  replied; `/resume` from Telegram and the web cockpit's Resume button; an agent's `notify_owner` `urgent: true`
+  arriving as an interrupt outside quiet hours; migration 0028 on the real database (the audit chain dropped) and the
+  systemd units without hardening on the VPS; Slack's and Telegram's first sweep of a new source reading the whole
+  history; the cos, writer, qreader and recap cassettes re-recorded live on the new charters (`sbrain runner record`)
+  and a live eval run (D-320).
+- *Your call* (owner flags of D-316 to D-321): the Console and Gemini keys spend real dollars with no sbrain stop;
+  codex runs the step routes unevaluated; a hung session holds its job up to 30 minutes of silence; unbounded
+  parallelism can exhaust the machine's memory or the database's connections under a burst; a message sender can
+  steer the Q-reader, CoS and Writer into replies or purchases, and the Writer can send facts or promises the spec
+  doesn't hold; whole long threads grow every step's input; on a source's first start an old ask can open a case whose
+  reply goes out as you.
 
 ### Done
 
@@ -298,8 +357,8 @@ risk R18, and the trigger is written down. R32 tracks the subscription-terms ris
 
 ## Next (no owner input needed)
 
-> **Superseded 2026-12-04:** the next steps are `ROADMAP.md` §16 (step 2 built, step 3 next; see the top of this
-> page). The list below is the M0–M4 build log.
+> **Superseded 2026-12-04:** the next steps are `ROADMAP.md` §16 (steps 2 and 4 built, step 3 in progress, step 4b
+> next; see the top of this page). The list below is the M0–M4 build log.
 
 **Done (M0, walking skeleton):** schema, gate and metering proxy (#51); Telegram cockpit and kill switch (#64);
 Lead runtime, gate MCP endpoint and live consult spike S05 (#65); orch core, `sbrain sim` and the synthetic world (#69);
@@ -423,37 +482,38 @@ started by one tap (scenario S-audit), and there are no disclosure controls on c
 ## Blocked on / waiting for the owner
 
 Full framing for each question (decision, recommendation, trade-off, why it matters) is in `DECISIONS.md` §19.
-Defaults apply until answered. **Moot after D-239:** Q2, Q5, Q6, Q9, Q12, Q13 (and Q10, Q14, Q15 are now plain engineering choices).
+Defaults apply until answered. **Moot after D-239:** Q2, Q5, Q6, Q9, Q12, Q13 (and Q10, Q14, Q15 are now plain engineering choices). **2026-12-07 (D-324):** Q4 and Q7 answered; Q12, Q13, Q15 moot and Q14 answered under the no-limits directive (D-315 to D-323); Q20's triage eval done (D-314).
 
 | # | Question | Default |
 |---|---|---|
 | ~~Q1~~ | ~~Company policy~~ | **Answered → D-106** (supportive; mostly open source) |
 | ~~Q2~~ | ~~Telegram for personal content~~ | **Moot after D-113**: Telegram may carry everything; PWA cockpit from M3 |
 | ~~Q3~~ | ~~Plan-limit share for system-initiated work~~ | **Answered → D-207**: two subscriptions; system work may use a window up to 95%, like owner work |
-| Q4 | VPS provider/region | EU, Hetzner-class, 8 vCPU / 16 GB for MVP–P1, resized to 32 GB for P2. **M4 is ready for it:** `sudo sh provision.sh`, then the five steps in `deploy/README.md` (secrets, settings, timers, first backup and `ops arm`), Tailscale and the firewall, and one live card approved from the phone there |
+| ~~Q4~~ | ~~VPS provider/region~~ | **Answered 2026-12-07 → D-324**: a VPS was chosen and provisioning has started (step 3; not named here, the repo is public). Then `sudo sh provision.sh`, the five steps in `deploy/README.md` (secrets, settings, timers, first backup and `ops arm`), Tailscale and the firewall |
 | ~~Q5~~ | ~~P1 sources~~ | **Answered → D-114/D-117**: Slack (internal app, owner installs), Google Meet transcripts (owner enables transcription), Calendar, GitHub |
 | ~~Q6~~ | ~~Vertex for Gemini~~ | **Moot after D-113**: the plain Gemini API is fine |
-| Q7 | First real project for a Project Lead | Your most-discussed personal repo |
+| ~~Q7~~ | ~~First real project for a Project Lead~~ | **Answered 2026-12-07 → D-324**: three real projects were chosen (not named here) |
 | ~~Q8~~ | ~~Early Lead on a real repo~~ | **Default now** (M2) after D-113 |
 | ~~Q9~~ | ~~FIDO2 key~~ | **Moot after D-113** |
 | Q10 | Accept that in-mission multi-agent work is Claude Code only (lock-in) | Yes; other engines fall back to deepcode plus N handles |
 | Q11 | Consent to calibrate usage from your local Claude Code transcripts (paid API spikes are moot after D-101) | No transcript reading until you say yes |
-| Q12 | Approve missions and amends from Telegram up to the mode's default cap (ultracode $80), egress `none`/`registries`, inside a $200/7-day allowance | Yes (CLI above that) |
-| **Q13** | **Brief §3.4 departure:** subagents get per-mission (not per-subagent) budgets and permissions, mitigated by two read-only reviewer presets | Accept (needs your explicit sign-off; the brief wins on conflict) |
-| Q14 | Ultracode workflow agents: Sonnet (conserves plan limits) or Opus | Sonnet by default |
+| ~~Q12~~ | ~~Approve missions and amends from Telegram up to the mode's default cap~~ | **Moot** (D-239, D-315, D-318): missions need no approval and have no cap or allowance |
+| ~~Q13~~ | ~~Brief §3.4 departure: per-mission, not per-subagent, budgets and permissions~~ | **Moot → D-315, D-324**: agents have no budget at all ("ils font la tâche demandée c'est tout") and no narrower permissions (D-239) |
+| ~~Q14~~ | ~~Ultracode workflow agents: Sonnet or Opus~~ | **Answered under D-237, D-315, D-316 (D-324)**: no caps; Opus always, no Sonnet or Haiku [ASSUMPTION: applies to workflow agents once the §10.2 profiles exist, step 9] |
 | ~~Q16~~ | ~~Remote Control for Leads~~ **Answered → D-179 (yes).** Was: allow owner-attended Lead sessions to skip the metering proxy and use a full-scope `claude auth login` (the only way Claude Code 2.1.332 enables it; D-179) | Built: `sbrain lead login`, then `sbrain attach pl:<p> --remote-control` (no env opt-in, D-322) |
 | ~~Q17~~ | ~~Claude plans: Max or Ultra; account B dedicated to background work (D-243)~~ **Answered → D-247.** | see D-247 |
 | ~~Q18~~ | ~~Channels and mailboxes used daily; employer OK for work mail (D-244)~~ **Answered → D-247.** | see D-247 |
 | ~~Q19~~ | ~~Antigravity CLI on the VPS despite a suspension risk (D-243)~~ **Answered → D-247.** | see D-247 |
-| ~~Q20~~ | ~~Keep Opus for triage of every inbound message once every channel is on (D-237)~~ **Answered → D-247.** | see D-247 |
+| ~~Q20~~ | ~~Keep Opus for triage of every inbound message once every channel is on (D-237)~~ **Answered → D-247; closed by D-314.** | triage stays on Opus 5.5 medium: Sonnet 5.5 failed the live triage eval (0.844 against the 0.85 gate) |
 | ~~Q21~~ | ~~Writer on Gemini or on Fable 5.2~~ **Answered → D-247.** | see D-247 |
 | ~~Q22~~ | ~~Any default owner rule ("ask above X €", drafts before sending) (D-241)~~ **Answered → D-247.** | see D-247 |
 | ~~Q23~~ | ~~Beeper account or self-hosted bridges (D-244)~~ **Answered → D-248.** | see D-248 |
 | ~~Q24~~ | ~~The Mac as an always-on node (D-244)~~ **Answered → D-248.** | see D-248 |
-| Q15 | Build `lead_deep` (owner-triggered read-only research workflows for Leads, own $20/day and $100/month scope) in P2? It goes beyond your stated model | Yes, behind a flag |
+| ~~Q15~~ | ~~Build `lead_deep` (read-only research workflows for Leads with their own budget scope)~~ | **Moot** (D-239, D-315): no budget scope or read-only profile; a thorough Lead session already has full tools; engine profiles are step 9 |
 
 ## Environment notes
 
 - Dev machine: macOS, Node 22 (spec targets Node 24 LTS), pnpm, Docker, Postgres client, gh (authenticated).
   No Tailscale installed yet.
-- No VPS provisioned. No API keys configured in this repo, and none should be.
+- A VPS was chosen and is being provisioned by the owner (step 3; not named here). No API keys configured in this repo,
+  and none should be.

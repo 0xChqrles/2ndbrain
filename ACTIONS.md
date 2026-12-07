@@ -241,7 +241,8 @@ gate folds newlines to spaces); a commitment's text has no length cap; `memory_p
 claim no evidence count cap; the MCP tools' arguments (`question`, `why`, `brief`, `type`, `text`, a search `query`)
 have no length caps, and the endpoint takes bodies up to 32 MiB and batches of any size.
 
-The ledger is the proxy's (built); the Codex poller and the API lanes add rows to it (§16 step 4).
+The ledger is the proxy's; since §16 step 4 every row names its lane and account, and codex turns and the API lanes
+add rows to it (below).
 
 *As built (D-303, step 4):* each codex turn adds one ledger row on its session (lane `codex`, provider `openai`,
 `tokens` = the turn's total tokens as Codex reports them, no dollars: the ChatGPT plan bills it), so a session's

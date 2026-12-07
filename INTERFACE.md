@@ -113,7 +113,7 @@ Proposal: 1) send reply below  2) open tracking issue (body below)  3) record co
 function deliver(n: Notification, st: OwnerState, now: Date): Delivery {   // runs in orch; result → notifications row
   if (n.tier === 'silent') return LOG;                                   // counted in brief; inspectable
   if (n.tier === 'interrupt' && qualifiesInterrupt(n, st)) {             // RULE match required:
-    // system-critical (halt, budget halt, auth failure, backup failure) OR
+    // system-critical (halt, auth failure, backup failure; no budget halt, D-315) OR
     // an agent's own call (notify_owner urgent: true, D-322) OR
     // an owner-authored interrupt_rules match on structured attributes (P1) OR
     // (sender ∈ interrupt_senders AND deadline.ts-resolved deadline < 4h, and the message is not a forward,
@@ -198,7 +198,7 @@ Owner-tunable settings are deliberately **not** in signed git policy. The owner-
   - memory review (≤ 5 one-tap items, P1);
   - **"Handled silently: 14"** with **2 randomly sampled items** to spot-check (P1; sampling stops once the miss rate is confidently < 2%) [graft:intelligence §8.5];
   - one **health line**: "Nothing needed you since 14:00 · 23 events, 0 failures, $1.12" [graft:contrarian §9];
-  - `[Confirm]` bulk-confirms the listed proposed claims **except** corrections, directives, `procedure` and `learning` claims and untrusted-origin claims, which are listed with their own buttons (§5.7).
+  - `[Confirm]` bulk-confirms every listed proposed, inferred or observed claim (no own-tap exceptions since D-318).
 
   **As built for M3 (D-190 to D-194).** The brief lists:
   - pending decisions, without buttons;
@@ -222,7 +222,8 @@ Owner-tunable settings are deliberately **not** in signed git policy. The owner-
   refused; one lane refused is silent. The lane-headroom history (§13.5) waits for the weekly report.
 - **Weekly system report** (Sunday) [graft:pragmatist §11.1]:
   1. cost per agent (plus mission CI-minute estimates from P2);
-  2. approvals: count, median time-to-decide, % unmodified, edit distance of approved drafts;
+  2. actions run in the owner's name: count, outcomes (`done`, `not_sent`, `unknown` reconciled) and the owner's
+     corrections after the fact (there are no approvals since D-318);
   3. interrupts and the `Not needed` rate;
   4. failures, the forgotten count (§13.5), and (P3) grant suggestions or demotions;
   5. **supervision time** vs the 1 h target;

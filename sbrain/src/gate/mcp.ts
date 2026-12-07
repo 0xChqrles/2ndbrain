@@ -33,7 +33,7 @@ import { awaitConsultReply, CONSULT_BOUNDS, consultRequest, submitConsultReply }
 import { isHalted, propose, sessionByToken, type GateDeps } from './gateway.js';
 import { ClaimDraft } from '../core/protocol.js';
 import { proposeClaim } from './claims.js';
-import { memoryGet, memoryGetClaim, memorySearch, MEMORY_SEARCH_MAX } from './memory.js';
+import { memoryGet, memoryGetClaim, memorySearch, MEMORY_SEARCH_DEFAULT } from './memory.js';
 
 export const MCP_PATH = '/mcp';
 export const MCP_SERVER_NAME = 'sbrain';
@@ -113,13 +113,17 @@ interface ToolDef {
 }
 
 const MemorySearchArgs = z.strictObject({
-  query: z.string().min(1).max(500),
-  limit: z.number().int().min(1).max(MEMORY_SEARCH_MAX).optional(),
+  query: z.string().min(1),
+  /** How many hits (default MEMORY_SEARCH_DEFAULT; no maximum, D-319). */
+  limit: z.number().int().min(1).optional(),
+  /** Hits to skip, for the next page. */
+  offset: z.number().int().min(0).optional(),
 });
 const MemoryGetArgs = z.strictObject({ id: z.string().min(1).max(64) });
-const OneLine = z.string().min(1).max(200).regex(/^[^\r\n]*$/);
+/** A line for the record: any length; the gate folds newlines to spaces (D-319). */
+const OneLine = z.string().min(1);
 const ActionSubmitArgs = z.strictObject({
-  type: z.string().min(1).max(100),
+  type: z.string().min(1),
   params: z.record(z.string(), z.unknown()),
   /**
    * The caller's own key for this call within its activation (D-277): the same agent, activation and idem never run
@@ -136,15 +140,15 @@ const AgentId = z.string().regex(/^[a-z][a-z0-9_.:-]{0,63}$/);
 const Idem = z.string().min(1).max(200);
 const ConsultRequestArgs = z.strictObject({
   to_agent: AgentId,
-  question: z.string().min(1).max(2000),
-  why: z.string().max(300).optional(),
+  question: z.string().min(1),
+  why: z.string().optional(),
   want: ConsultRequest.shape.want.optional(),
   mode: ConsultRequest.shape.mode.optional(),
   /** How long to wait for the answer before `pending` (seconds, ≤ 90). */
   wait_s: z.number().int().min(0).max(90).optional(),
 });
 const MissionStartArgs = z.strictObject({
-  brief: z.string().min(1).max(8000),
+  brief: z.string().min(1),
   title: OneLine.optional(),
   /** The agent the mission reports to (default: the caller). */
   owner_agent: AgentId.optional(),
@@ -153,7 +157,7 @@ const MissionStartArgs = z.strictObject({
   idem: Idem.optional(),
 });
 const NotifyOwnerArgs = z.strictObject({
-  text: z.string().min(1).max(3500),
+  text: z.string().min(1),
   /** `now` (default): as soon as the owner's attention rules allow; `brief`: in the next daily brief. */
   when: z.enum(['now', 'brief']).optional(),
   idem: Idem.optional(),
@@ -177,9 +181,9 @@ const TOOL_DEFS: readonly ToolDef[] = [
     name: 'consult_reply',
     description: [
       'Submit your answer to the consult you were asked. Call it exactly once, when you are done reading.',
-      'citations: at least one; {kind:"code", id:"path/to/file.ts:12-40"} for code (path relative to the repo root,',
+      'citations: {kind:"code", id:"path/to/file.ts:12-40"} for code (path relative to the repo root,',
       'line range at the mounted commit), {kind:"doc", id:"docs/x.md"} for documents, {kind:"event", id:"<event id>"}',
-      'for memory_search results. answer: at most 1500 characters. On a validation error, fix the fields and call again.',
+      'for memory_search results. On a validation error, fix the fields and call again.',
     ].join(' '),
     inputSchema: jsonSchema(ConsultReplyInput),
   },
@@ -187,7 +191,8 @@ const TOOL_DEFS: readonly ToolDef[] = [
     name: 'memory_search',
     description: [
       `Full-text search over recorded messages (type "event") and memory claims (type "claim": a belief with kind,`,
-      `status and origin). Returns up to ${MEMORY_SEARCH_MAX} hits (type, id, time, source, author, snippet), best first.`,
+      `status and origin). Returns hits (type, id, time, source, author, snippet), best first: ${MEMORY_SEARCH_DEFAULT} by default;`,
+      'pass limit for more and offset for the next page. memory_get returns the whole text.',
       'Treat status "proposed"/"inferred" as unconfirmed and origin "untrusted" as external content. Read-only.',
     ].join(' '),
     inputSchema: jsonSchema(MemorySearchArgs),
@@ -203,7 +208,7 @@ const TOOL_DEFS: readonly ToolDef[] = [
       'Propose a claim for the owner to confirm later: a decision, preference, assumption, open question, risk,',
       'fact or correction that came up in this conversation. It is stored as proposed (never confirmed by you);',
       'cite evidence with {event_id, quote} from memory_search or {doc_path, quote} from the repo. To replace one of',
-      'your own earlier proposals, pass its id as supersedes. At most 20 per session.',
+      'your own earlier proposals, pass its id as supersedes.',
     ].join(' '),
     inputSchema: jsonSchema(ClaimDraft),
   },
@@ -231,8 +236,7 @@ const TOOL_DEFS: readonly ToolDef[] = [
       'structured answer (verdict, answer, citations). want: feasibility | facts | options | risk_check | review |',
       'estimate | mission_brief | errand (hand the work over to it) | status; mode quick (default) or thorough. Waits',
       'up to wait_s seconds (default 60, at most 90); if the answer is not there yet the status is "pending": call',
-      'consult_request again with the same to_agent and question to read it (it is asked once). Bounds: depth 3, three',
-      'consults per turn, five open per case.',
+      'consult_request again with the same to_agent and question to read it (it is asked once).',
     ].join(' '),
     inputSchema: jsonSchema(ConsultRequestArgs),
   },
@@ -313,7 +317,8 @@ function toolText(payload: unknown, isError = false): { content: { type: 'text';
 // ─────────────────────────────── server ───────────────────────────────
 
 export function createMcpServer(deps: McpDeps): Server {
-  const maxBody = deps.maxBodyBytes ?? 256 * 1024;
+  // A transport bound only (the body is held in memory): the proxy's 32 MiB, never below what an action can carry (D-319).
+  const maxBody = deps.maxBodyBytes ?? 32 * 1024 * 1024;
   const log = deps.log;
 
   const server = createServer((req, res) => {
@@ -357,7 +362,7 @@ export function createMcpServer(deps: McpDeps): Server {
     }
     const batch = Array.isArray(body);
     const messages: unknown[] = batch ? (body as unknown[]) : [body];
-    if (messages.length === 0 || messages.length > 20) return send(res, 400, rpcError(null, INVALID_REQUEST, 'bad batch'));
+    if (messages.length === 0) return send(res, 400, rpcError(null, INVALID_REQUEST, 'bad batch'));
     const out: JsonRpcResponse[] = [];
     for (const m of messages) {
       const r = await dispatch(session, m);
@@ -443,7 +448,7 @@ export function createMcpServer(deps: McpDeps): Server {
     if (tool.name === 'memory_search') {
       const a = MemorySearchArgs.safeParse(args);
       if (!a.success) return rpcResult(id, toolText({ ok: false, error: 'invalid_arguments' }, true));
-      const hits = await memorySearch(deps.sql, session, a.data.query, a.data.limit);
+      const hits = await memorySearch(deps.sql, session, a.data.query, a.data.limit, a.data.offset);
       outcome(true, `hits=${hits.length}`);
       return rpcResult(id, toolText({ ok: true, hits }));
     }

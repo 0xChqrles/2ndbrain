@@ -234,13 +234,18 @@ interface SessionRow {
   revoked_at: Date | null;
 }
 
+const oneLine = (s: string): string => s.replace(/\s*[\r\n]+\s*/g, ' ').trim();
+
 export async function propose(sql: Sql, deps: GateDeps, input: ProposeInput): Promise<ProposeResult> {
   const now = clock(deps);
-  if (input.actions.length === 0 || input.actions.length > 10) {
+  // A bundle has at least one action; its seq is a smallint (the bound is the column's, not a cap, D-319).
+  if (input.actions.length === 0 || input.actions.length > 32_767) {
     return { ok: false, reason: 'bundle_size', denied: [] };
   }
+  // The record's three lines: any length, newlines folded to spaces (D-319); only an empty line is refused.
+  input = { ...input, what: oneLine(input.what), why: oneLine(input.why), recommend: oneLine(input.recommend) };
   for (const line of [input.what, input.why, input.recommend]) {
-    if (line.length < 1 || line.length > 200 || /[\r\n]/.test(line)) return { ok: false, reason: 'card_lines', denied: [] };
+    if (line.length < 1) return { ok: false, reason: 'card_lines', denied: [] };
   }
   const idem = input.idem ?? null;
   if (idem !== null && (idem.length < 1 || idem.length > 200)) return { ok: false, reason: 'idem', denied: [] };

@@ -28,9 +28,6 @@ export type ClaimOrigin = 'owner' | 'owner_confirmed' | 'system' | 'agent' | 'un
 /** Kinds an agent may propose. Commitments come only from the gate (bound) or orch (observed owner commitments). */
 export { AGENT_CLAIM_KINDS, ClaimDraft, ClaimEvidenceInput } from '../core/protocol.js';
 
-/** Per-session ceiling on proposed claims (§9.10 per-session limits) [ASSUMPTION: 20]. */
-export const MAX_PROPOSALS_PER_SESSION = 20;
-
 /**
  * Bulk confirms (recap `Confirm all`, the brief) take every claim still waiting for the owner (proposed, inferred or
  * observed), whatever its kind or origin (D-318: no per-kind or per-origin restriction on the owner's own button).
@@ -84,9 +81,7 @@ export async function proposeClaimTx(tx: TxSql, input: { sessionId: string; draf
   {
     const s = await liveSession(tx, input.sessionId);
     if (!s) return { ok: false, error: 'session_invalid' };
-    const [{ n } = { n: 0 }] = await tx<{ n: number }[]>`
-      SELECT count(*)::int AS n FROM claims WHERE created_session = ${s.id}`;
-    if (n >= MAX_PROPOSALS_PER_SESSION) return { ok: false, error: 'too_many_claims' };
+    // No per-session count (D-319): an agent records what its work turns up.
     const projectId = await agentProject(tx, s.agent_id);
     // Scope (plan T4): the case's when the session works one, else the Lead's project (claim_insert's fallback).
     const [cs] = s.case_id === null ? [] : await tx<{ scope: string }[]>`SELECT scope FROM cases WHERE id = ${s.case_id}`;

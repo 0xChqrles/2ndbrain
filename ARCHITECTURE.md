@@ -282,6 +282,12 @@ The pack is layered, stable layers first for prompt caching:
 | L3 Thread | rolling summary + last N turns | 4k / 14k |
 | L4 Input | the trigger | — |
 
+*As built (D-319):* no window on the thread an agent is given: the Q-reader, the CoS case step, the Writer and
+`case_get` get the whole thread, and an owner turn or `sbrain chat` the whole conversation so far (the 10- and
+20-message windows are gone). An agent's own outputs are never cut: a mission's report, a review, a heartbeat's text
+and a forced consult's question are stored whole, and the owner's message to an agent has no length cap (Telegram's
+own 4096 applies to what Telegram carries; the cockpit splits a long notification into as many messages as it takes).
+
 Every item carries its ID and its epistemic status (`[decision · confirmed · 2026-10-14]`, `[assumption ·
 proposed]`), and citations must name an item the agent actually read: that is about answers being right, not about
 trust. The v1.1 fencing of untrusted text and the session labels (§5.4) are removed; quoting external content in a

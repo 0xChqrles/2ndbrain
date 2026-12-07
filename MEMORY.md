@@ -240,6 +240,8 @@ strong raw-history retrieval [R:stack-pivot]. The retrieval eval (§8.9) decides
 - **As built (M2, D-178):** `memory_search` ranks events and current claims (`observed`, `inferred`, `proposed`,
   `confirmed`) together by `ts_rank × status boost × recency decay`, with events boosted like `observed` (0.9)
   [ASSUMPTION]; claim hits carry `kind`, `status` and `origin`. No `pg_trgm` entity match and no relevance threshold yet.
+  *Read caps gone (D-319):* 10 hits by default, any `limit` the agent asks for and an `offset` for the next page; a
+  query of any length; a hit's snippet is a 280-character pointer, and `memory_get` returns the whole text.
 - (v1.1) All agent retrieval ran under an RLS role keyed on the session's grants. Removed (D-245).
 
 ### 8.7 Scope ranking (replaces ACL enforcement)

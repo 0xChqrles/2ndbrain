@@ -2,7 +2,7 @@
   "v": 1,
   "agent": "writer",
   "route": "writer",
-  "key": "d76b0d4321181a0f21f96103232ca6a1ae109252401213a212f7541d05ca6d7f",
+  "key": "a0a584094f19b92dc0db4cd9b571c186c9c81c537a1840035ef415672c493b22",
   "output": {
     "v": 1,
     "text": "Hi Alex, we can support the priority strategy from the roadmap by Friday. Highest priority jobs will run first, with ties kept FIFO. It will take about a day of work including tests, though we don't have a performance benchmark yet so its cost isn't measured."

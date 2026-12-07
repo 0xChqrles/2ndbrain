@@ -424,7 +424,7 @@ export async function runOutput(sql: Db, agent: string, triggerKind: string, tri
 
 // ─────────────────────────────── threads ───────────────────────────────
 
-/** The thread's messages, oldest first: the last `limit` before `before` (inclusive) or all. */
+/** The thread's messages, oldest first: all of them before `before` (inclusive), or the last `limit` when a caller asks. */
 export async function threadMessages(sql: Db, threadKey: string, opts: { before?: Date; excludeEvent?: string; limit?: number } = {})
   : Promise<ThreadMessage[]> {
   // The author's name comes from the route stage's author_id, else from the sender identity the normalize stage
@@ -443,7 +443,7 @@ export async function threadMessages(sql: Db, threadKey: string, opts: { before?
     WHERE e.thread_key = ${threadKey} AND e.text IS NOT NULL AND e.erased_at IS NULL
       AND (${opts.before ?? null}::timestamptz IS NULL OR e.occurred_at <= ${opts.before ?? null}::timestamptz)
       AND (${opts.excludeEvent ?? null}::uuid IS NULL OR e.id <> ${opts.excludeEvent ?? null}::uuid)
-    ORDER BY e.occurred_at DESC, e.id DESC LIMIT ${opts.limit ?? 20}`;
+    ORDER BY e.occurred_at DESC, e.id DESC LIMIT ${opts.limit ?? null}`; // no limit: the whole thread (D-319)
   return rows.reverse().map((r) => ({ eventId: r.id, author: r.name, direction: r.direction,
     occurredAt: r.occurred_at.toISOString(), text: r.text, ...(r.edited ? { edited: true as const } : {}) }));
 }

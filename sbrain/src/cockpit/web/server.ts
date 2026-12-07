@@ -53,7 +53,8 @@ const SECURITY_HEADERS: Readonly<Record<string, string>> = {
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const MAX_BODY = 64 * 1024;
+/** A transport bound only (the process holds the body in memory), far above any message the owner types (D-319). */
+const MAX_BODY = 32 * 1024 * 1024;
 
 /** Outcome notices, chosen by code (`?n=<code>`): never text from the request. */
 const NOTICES: Readonly<Record<string, { text: string; kind: 'ok' | 'error' }>> = {
@@ -67,7 +68,6 @@ const NOTICES: Readonly<Record<string, { text: string; kind: 'ok' | 'error' }>> 
   sent: { text: 'Sent. The Lead is answering.', kind: 'ok' },
   ended: { text: 'Conversation ended. The recap card follows.', kind: 'ok' },
   empty: { text: 'Type a message first.', kind: 'error' },
-  too_long: { text: 'That message is too long.', kind: 'error' },
   closed: { text: 'This conversation is closed.', kind: 'error' },
   no_project: { text: 'No such project.', kind: 'error' },
   no_repo: { text: 'That project has no repo to read.', kind: 'error' },
@@ -364,7 +364,7 @@ ${form(`/thread/${id}/retry`, device.csrf, '<button type="submit">Ask again</but
       }
     }
     const open = t.surface === 'app' && t.closed_at === null;
-    const reply = open ? `${form(`/thread/${id}/reply`, device.csrf, `<textarea name="text" maxlength="8000" required></textarea>
+    const reply = open ? `${form(`/thread/${id}/reply`, device.csrf, `<textarea name="text" required></textarea>
 <div class="buttons"><select name="mode">${MODES.map((m) => `<option${m === t.mode ? ' selected' : ''}>${m}</option>`).join('')}</select>
 <button class="primary" type="submit">Send</button></div>`)}
 ${form(`/thread/${id}/end`, device.csrf, '<button type="submit">End the conversation</button>', '')}` : '';

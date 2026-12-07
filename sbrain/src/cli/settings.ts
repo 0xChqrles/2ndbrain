@@ -19,7 +19,7 @@ const HANDLE = /^[a-z][a-z0-9_-]{0,39}$/;
 /** A connector's conversation key: `sim:runtime`, `slack:T0…:C0…`, `telegram:-100…`. */
 export const CONVERSATION_KEY = /^[a-z][a-z0-9_]*:[A-Za-z0-9:_.-]{1,190}$/;
 const handles = (v: JsonValue): boolean => Array.isArray(v) && v.every((h) => typeof h === 'string' && HANDLE.test(h));
-const cap = (v: JsonValue): boolean => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 100;
+const cap = (v: JsonValue): boolean => typeof v === 'number' && Number.isInteger(v) && v >= 0; // no upper bound (D-319)
 
 /** Shape checks per key: a malformed value is refused here rather than ignored by the reader later. */
 export function validSetting(key: OwnerSettingKey, v: JsonValue): string | null {
@@ -33,8 +33,8 @@ export function validSetting(key: OwnerSettingKey, v: JsonValue): string | null 
         return 'an IANA time zone, e.g. Europe/Paris';
       }
     case 'decision_windows':
-      return Array.isArray(v) && v.length >= 1 && v.length <= 8 && v.every((w) => typeof w === 'string' && HM.test(w)) ? null
-        : 'one to eight "HH:MM" times';
+      return Array.isArray(v) && v.length >= 1 && v.every((w) => typeof w === 'string' && HM.test(w)) ? null
+        : 'one or more "HH:MM" times';
     case 'interrupt_senders':
     case 'after_hours_ok':
       return handles(v) ? null : 'a list of person handles';
@@ -55,7 +55,7 @@ export function validSetting(key: OwnerSettingKey, v: JsonValue): string | null 
     }
     case 'interrupt_cap':
     case 'window_card_cap':
-      return cap(v) ? null : 'an integer from 0 to 100';
+      return cap(v) ? null : 'an integer, 0 or more';
     case 'brief_time':
       return typeof v === 'string' && HM.test(v) ? null : '"HH:MM"';
     case 'sender_quota':
@@ -67,7 +67,7 @@ export function validSetting(key: OwnerSettingKey, v: JsonValue): string | null 
     case 'heartbeat_minutes':
       return typeof v === 'number' && Number.isInteger(v) && v >= 30 && v <= 60 ? null : 'an integer from 30 to 60 (minutes)';
     case 'muted_conversations':
-      return Array.isArray(v) && v.length <= 500 && v.every((k) => typeof k === 'string' && CONVERSATION_KEY.test(k)) ? null
+      return Array.isArray(v) && v.every((k) => typeof k === 'string' && CONVERSATION_KEY.test(k)) ? null
         : 'a list of conversation keys (e.g. ["telegram:-1001234567890", "slack:T0123:C0456"])';
   }
 }

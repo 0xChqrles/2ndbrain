@@ -474,7 +474,7 @@ async function classify(deps: OrchDeps, eventId: string): Promise<QReadStage> {
     author: { personId: route.author_id, name: author?.name ?? null, status: author?.status ?? null },
     direction: e.direction === 'out' ? 'out' : 'in', text, mentionsOwner: norm.mentions_owner, badges: norm.badges,
     forwarded: norm.forwarded, attachments: norm.attachments,
-    thread: e.thread_key === null ? [] : await threadMessages(sql, e.thread_key, { before: e.occurred_at, excludeEvent: eventId, limit: 10 }),
+    thread: e.thread_key === null ? [] : await threadMessages(sql, e.thread_key, { before: e.occurred_at, excludeEvent: eventId }),
   };
 
   const output = await runStep(deps, { agent: 'qreader', runtime: 'step', triggerKind: 'event', triggerRef: eventId,

@@ -119,16 +119,23 @@ export function feedbackRow(notificationId: string, withNotNeeded: boolean): TgB
     b('Sooner', 's')];
 }
 
-/** A plain notification written by code (an alert, a late consult reply, a stack header, a collapse line). */
+/**
+ * A plain notification (an alert, a late consult reply, a stack header, a collapse line, an agent's own message): as
+ * many messages as it takes, cut at line boundaries, nothing dropped (D-319); the feedback row on the last one.
+ */
 export function renderPlainNotification(body: { what?: unknown; why?: unknown; recommend?: unknown; text?: unknown }, opts: {
-  label?: string | null; badges?: readonly string[]; feedbackFor?: string | null; prefix?: string | null } = {}): TelegramOutgoing {
+  label?: string | null; badges?: readonly string[]; feedbackFor?: string | null; prefix?: string | null } = {}): TelegramOutgoing[] {
   const lines = [opts.label ?? null, opts.prefix ?? null, typeof body.what === 'string' ? body.what : null,
     typeof body.why === 'string' ? body.why : null, typeof body.recommend === 'string' ? `→ ${body.recommend}` : null,
     typeof body.text === 'string' ? `\n${body.text}` : null,
     opts.badges && opts.badges.length > 0 ? opts.badges.map((b) => `[${b}]`).join(' ') : null].filter((l): l is string => l !== null && l !== '');
-  const msg = plainMessage(lines.join('\n'));
-  if (opts.feedbackFor) msg.reply_markup = { inline_keyboard: [feedbackRow(opts.feedbackFor, true)] };
-  return msg;
+  const text = lines.join('\n');
+  const parts = chunkRanges(text, TELEGRAM_TEXT_LIMIT).map(([a, z]): TelegramOutgoing => ({ text: text.slice(a, z) }))
+    .filter((m) => m.text.trim() !== '');
+  if (parts.length === 0) parts.push({ text: text.slice(0, TELEGRAM_TEXT_LIMIT) });
+  const last = parts[parts.length - 1] as TelegramOutgoing;
+  if (opts.feedbackFor) last.reply_markup = { inline_keyboard: [feedbackRow(opts.feedbackFor, true)] };
+  return parts;
 }
 
 /** An agent's reply in Telegram (D-279): as many messages as it takes, cut at line boundaries, nothing dropped. */

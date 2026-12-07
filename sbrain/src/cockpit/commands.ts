@@ -16,16 +16,13 @@ export type QuietCommand = { kind: 'quiet'; value: { start?: string; end?: strin
 export type WindowsCommand = { kind: 'windows'; value: string[] };
 export type ParseError = { kind: 'error'; message: string };
 
-/** Longest focus block one command sets [ASSUMPTION: 12 h; a day off is the `off` schedule's job]. */
-export const MAX_FOCUS_MS = 12 * 3_600_000;
-
 const HM = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
 export function parseFocus(arg: string, now: Date, timeZone: string): FocusCommand | ParseError {
   const a = arg.trim().toLowerCase();
   if (a === 'off' || a === 'end' || a === 'stop') return { kind: 'focus_off' };
   let ms: number | null = null;
-  const d = /^(?:(\d{1,2})h)?(?:(\d{1,3})m(?:in)?)?$/.exec(a === '' ? '2h' : a);
+  const d = /^(?:(\d+)h)?(?:(\d+)m(?:in)?)?$/.exec(a === '' ? '2h' : a);
   if (d && (d[1] !== undefined || d[2] !== undefined)) ms = (Number(d[1] ?? 0) * 60 + Number(d[2] ?? 0)) * 60_000;
   const u = /^until\s+(\d{1,2}):(\d{2})$/.exec(a);
   if (u) {
@@ -38,7 +35,6 @@ export function parseFocus(arg: string, now: Date, timeZone: string): FocusComma
     ms = t.getTime() - now.getTime();
   }
   if (ms === null || ms <= 0) return { kind: 'error', message: 'Use /focus 2h, /focus 90m, /focus until 15:30 or /focus off.' };
-  if (ms > MAX_FOCUS_MS) return { kind: 'error', message: 'A focus block is at most 12 h; the off schedule (/quiet) covers longer.' };
   return { kind: 'focus', until: new Date(now.getTime() + ms) };
 }
 
@@ -65,8 +61,8 @@ export function parseQuiet(arg: string): QuietCommand | ParseError {
 
 export function parseWindows(arg: string): WindowsCommand | ParseError {
   const ws = arg.split(/[\s,]+/).filter(Boolean);
-  if (ws.length === 0 || ws.length > 8 || !ws.every((w) => HM.test(w))) {
-    return { kind: 'error', message: 'Use /windows 09:30,13:30,17:30 (one to eight times, 24 h).' };
+  if (ws.length === 0 || !ws.every((w) => HM.test(w))) {
+    return { kind: 'error', message: 'Use /windows 09:30,13:30,17:30 (one or more times, 24 h).' };
   }
   return { kind: 'windows', value: [...new Set(ws)].sort() };
 }

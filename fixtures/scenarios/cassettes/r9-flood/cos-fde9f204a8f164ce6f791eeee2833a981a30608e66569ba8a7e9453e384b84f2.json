@@ -2,7 +2,7 @@
   "v": 1,
   "agent": "cos",
   "route": "cos",
-  "key": "676fd7d14cac0c3e64694ef8c129d723c0443e6da48232a9113a8b6fe207e6a9",
+  "key": "fde9f204a8f164ce6f791eeee2833a981a30608e66569ba8a7e9453e384b84f2",
   "note": "Hand-written fixture, not a model recording (D-263): the triage change of D-260/D-263 made this scenario reach this step and no live lane was available. Re-record with --llm record [UNVERIFIED].",
   "output": {
     "v": 1,

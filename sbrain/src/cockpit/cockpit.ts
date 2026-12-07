@@ -133,10 +133,12 @@ export async function deliver(deps: DeliverDeps, notificationId: string): Promis
     if (n.body !== null && (n.proposal_id === null || n.kind === 'done')) {
       const feedback = n.kind === 'system' || n.kind === 'consult_late' || n.kind === 'done';
       const label = n.kind === 'done' && n.proposal_id !== null ? await domainLabel(tx, n.proposal_id) : null;
-      const sent = await send(deps.api, where, renderPlainNotification(n.body, { badges: n.badges,
-        feedbackFor: feedback ? n.id : null, label }));
-      await tx`UPDATE notifications SET telegram_msg_id = ${sent.message_id}, delivered_at = ${now()} WHERE id = ${n.id}`;
-      return { status: 'sent', messageIds: [sent.message_id] };
+      const ids: number[] = [];
+      for (const part of renderPlainNotification(n.body, { badges: n.badges, feedbackFor: feedback ? n.id : null, label })) {
+        ids.push((await send(deps.api, where, part)).message_id);
+      }
+      await tx`UPDATE notifications SET telegram_msg_id = ${ids.at(-1) ?? null}, delivered_at = ${now()} WHERE id = ${n.id}`;
+      return { status: 'sent', messageIds: ids };
     }
     // Memory cards (M2): a thread's recap, or one capture that needs its own tap.
     if (n.proposal_id === null) return deliverMemory(deps, tx, n.id, now, n.topic);
@@ -606,7 +608,6 @@ const TEXT_REFUSED: Readonly<Record<string, (agent: string) => string>> = {
   no_agent: (a) => `${a} is not running (paused, or not loaded yet).`,
   no_repo: (a) => `${a}'s project has no repo (sbrain project add … --repo).`,
   no_project: (a) => `${a}'s project is not active.`,
-  too_long: () => 'Too long for one message: send it in parts.',
 };
 
 // ─────────────────────────────── cursor ───────────────────────────────

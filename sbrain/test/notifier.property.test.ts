@@ -188,14 +188,15 @@ describe('quiet hours and windows (owner-local, DST-safe)', () => {
 });
 
 describe('attention commands', () => {
-  it('/focus takes a duration, an end time or off, capped at 12 h', () => {
+  it('/focus takes a duration, an end time or off, with no upper bound (D-319)', () => {
     expect(parseFocus('2h', NOW, TZ)).toEqual({ kind: 'focus', until: at(2 * H) });
     expect(parseFocus('', NOW, TZ)).toEqual({ kind: 'focus', until: at(2 * H) });
     expect(parseFocus('1h30m', NOW, TZ)).toEqual({ kind: 'focus', until: at(1.5 * H) });
     expect(parseFocus('until 15:30', NOW, TZ)).toEqual({ kind: 'focus', until: new Date('2026-12-01T14:30:00Z') });
-    expect(parseFocus('until 09:00', NOW, TZ)).toMatchObject({ kind: 'error' }); // tomorrow 09:00 is over 12 h away
+    expect(parseFocus('until 09:00', NOW, TZ)).toEqual({ kind: 'focus', until: new Date('2026-12-02T08:00:00Z') }); // tomorrow
     expect(parseFocus('off', NOW, TZ)).toEqual({ kind: 'focus_off' });
-    expect(parseFocus('13h', NOW, TZ)).toMatchObject({ kind: 'error' });
+    expect(parseFocus('13h', NOW, TZ)).toEqual({ kind: 'focus', until: at(13 * H) });
+    expect(parseFocus('48h', NOW, TZ)).toEqual({ kind: 'focus', until: at(48 * H) });
     expect(parseFocus('soon', NOW, TZ)).toMatchObject({ kind: 'error' });
   });
   it('/quiet and /windows', () => {

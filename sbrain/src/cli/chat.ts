@@ -21,11 +21,8 @@ import type { RunUsage } from '../orch/ports.js';
 import { runStep, type StepDeps } from '../orch/support.js';
 import { appendMessage, enqueueThreadClose, openThread } from '../orch/threads.js';
 
-/** Turns of the conversation given to each activation (§5.5 "the last N turns verbatim") [ASSUMPTION: 20]. */
-export const CHAT_HISTORY_TURNS = 20;
-
 export interface ChatTurnInput {
-  /** Earlier turns, oldest first (at most CHAT_HISTORY_TURNS), then the owner's new message. */
+  /** Earlier turns, oldest first (all of them, D-319), then the owner's new message. */
   history: { author: 'owner' | 'agent'; text: string }[];
   message: string;
   mode: ModeCard;
@@ -111,7 +108,7 @@ export async function runChatLoop(o: ChatOptions): Promise<ChatResult> {
 
       const owner = await appendMessage(o.sql, threadId, { author: 'owner', text, mode: card.id });
       const directives = (await l0Directives(o.sql, { domain: o.domain, projectId: o.projectId })).map((d) => d.text);
-      const base = { history: history.slice(-CHAT_HISTORY_TURNS), message: text, mode: card, directives };
+      const base = { history: [...history], message: text, mode: card, directives };
       const turnCard = card;
       const answer = async (auth: ChatTurnAuth | null): Promise<{ text: string; runId: string | null }> => {
         let r = await o.turn({ ...base, redo: null, auth });

@@ -17,7 +17,7 @@ const ThreadKey = z.string().min(1).max(200);
 export const ChatSendParams = z.strictObject({
   channel: ChannelName,
   thread_key: ThreadKey.nullable(),
-  text: z.string().min(1).max(4000),
+  text: z.string().min(1),
 });
 export type ChatSendParams = z.infer<typeof ChatSendParams>;
 
@@ -60,7 +60,7 @@ export const chatSend: ActionSpec<ChatSendParams> = {
 
 export const CommitmentRecordParams = z.strictObject({
   side: z.enum(['me', 'them']),
-  text: z.string().min(1).max(500),
+  text: z.string().min(1),
   due_at: z.iso.datetime({ offset: true }).nullable(), // resolved by deadline.ts, never by a model
   thread_key: ThreadKey.nullable(),
 });

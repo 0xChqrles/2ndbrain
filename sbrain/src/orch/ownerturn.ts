@@ -41,9 +41,6 @@ import type { OwnerTurnPort } from './ports.js';
 import { haltedActivation, runStep } from './support.js';
 import { appendMessage, enqueueThreadClose, openThread } from './threads.js';
 
-/** Turns given to each activation (`sbrain chat`'s CHAT_HISTORY_TURNS) [ASSUMPTION: 20]. */
-export const OWNER_TURN_HISTORY = 20;
-export const MAX_OWNER_MESSAGE = 8000;
 
 export interface OwnerTurnDeps {
   sql: Sql;
@@ -141,7 +138,6 @@ export async function postOwnerMessage(sql: Sql, threadId: string, input: { text
   : Promise<{ ok: true; messageId: string } | { ok: false; reason: string }> {
   const text = input.text.trim();
   if (text === '') return { ok: false, reason: 'empty' };
-  if (text.length > MAX_OWNER_MESSAGE) return { ok: false, reason: 'too_long' };
   const t = await appThread(sql, threadId, input.now);
   if (!t || t.surface !== 'app') return { ok: false, reason: 'not_found' };
   if (t.closed_at !== null) return { ok: false, reason: 'closed' };
@@ -191,7 +187,6 @@ export async function postTopicMessage(sql: Sql, gate: GateDeps, input: { agentI
   telegram: TelegramTarget }): Promise<{ ok: true; threadId: string; messageId: string } | { ok: false; reason: string }> {
   const text = input.text.trim();
   if (text === '') return { ok: false, reason: 'empty' };
-  if (text.length > MAX_OWNER_MESSAGE) return { ok: false, reason: 'too_long' };
   const agentId = input.agentId;
   const [agent] = await sql<{ status: string; runtime: string; mode: string | null; scope: string | null }[]>`
     SELECT status, runtime, def->>'default_mode' AS mode, def->>'scope' AS scope FROM agents WHERE id = ${agentId}`;
@@ -358,7 +353,8 @@ export async function leadTurnStage(deps: OwnerTurnDeps, threadId: string, messa
     return;
   }
   const directives = (await l0Directives(sql, { domain: t.domain, projectId: t.project_id })).map((d) => d.text);
-  const history = msgs.slice(0, at).slice(-OWNER_TURN_HISTORY).map((m) => ({ author: m.author, text: m.text }));
+  // The whole conversation so far (D-319).
+  const history = msgs.slice(0, at).map((m) => ({ author: m.author, text: m.text }));
   // One run per owner message (agent, `message`, its id): its output is reused by a re-run, and its trigger keys the
   // agent's effecting tools (D-277). The session is the run's: origin `web` (`telegram` for a topic turn), priority
   // `owner`, closed after the turn. Its lane (plan L7, L9; D-293): the lead ladder (a plan, then the API lane), the

@@ -253,7 +253,7 @@ export async function cosHeartbeatStage(deps: OrchDeps, heartbeatId: string, sig
         prompt: heartbeatPrompt(h.digest, timeZone), directives, idleMs: SESSION_IDLE_MS, ...(signal ? { signal } : {}),
         ...(isClaudeLane(auth.lane) ? { lane: auth.lane } : {}) });
       if (r.usage) auth.onUsage?.(r.usage);
-      return { text: r.text.slice(0, 8000), engine_session_id: r.engineSessionId };
+      return { text: r.text, engine_session_id: r.engineSessionId };
     }, (o) => Output.parse(o) as unknown as JsonObject);
   } finally {
     await where?.release();

@@ -41,7 +41,9 @@ describe('Slack action params and the idem mapping', () => {
     expect(SlackMessageReplyParams.safeParse({ conversation: 'slack:T0SYNTH01:U0ALEX001', thread_ts: null, text: 'hi' }).success).toBe(false);
     expect(SlackMessageSendParams.safeParse({ conversation: 'C0RUNTIME1', text: 'hi' }).success).toBe(false);
     expect(SlackMessageSendParams.safeParse({ conversation: CONV, text: '  \n ' }).success).toBe(false);
-    expect(SlackMessageSendParams.safeParse({ conversation: CONV, text: 'x'.repeat(4001) }).success).toBe(false);
+    // Slack's own limit (40 000), nothing below it (D-319)
+    expect(SlackMessageSendParams.safeParse({ conversation: CONV, text: 'x'.repeat(40_000) }).success).toBe(true);
+    expect(SlackMessageSendParams.safeParse({ conversation: CONV, text: 'x'.repeat(40_001) }).success).toBe(false);
     expect(SlackMessageSendParams.safeParse({ conversation: CONV, text: 'hi', extra: 1 }).success).toBe(false);
     expect(SlackReactionAddParams.safeParse({ conversation: CONV, message_ts: THREAD, emoji: 'thumbsup::skin-tone-3' }).success).toBe(true);
     expect(SlackReactionAddParams.safeParse({ conversation: CONV, message_ts: THREAD, emoji: ':thumbsup:' }).success).toBe(false);

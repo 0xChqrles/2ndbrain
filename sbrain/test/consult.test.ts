@@ -127,7 +127,7 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
 
   it('an invalid reply comes back as a tool error naming the fields, and a corrected one lands', async () => {
     const c = await consult('Invalid then valid?');
-    const bad = await toolCall(c.callee.token, 'consult_reply', { ...goodReply, verdict: 'maybe', citations: [] });
+    const bad = await toolCall(c.callee.token, 'consult_reply', { ...goodReply, verdict: 'maybe', citations: 'none' });
     expect(bad.isError).toBe(true);
     expect(bad.payload?.['error']).toBe('schema');
     expect((bad.payload?.['issues'] as string[]).join(' ')).toMatch(/verdict.*citations|citations.*verdict/s);
@@ -244,34 +244,38 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
       if (!b.ok) throw new Error(b.reason);
       const [m] = await db.sql<{ depth: number; hop_path: string[] }[]>`SELECT depth, hop_path FROM agent_messages WHERE id = ${b.messageId}`;
       expect(m).toEqual({ depth: 2, hop_path: ['cos', 'pl:runtime', 'pl:other'] });
-      // Depth 3 is the ceiling (ORGANIZATION §6.3, D-277): a third hop is allowed, a fourth refused.
-      await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('pl:third', 'project_lead', 'agent', '{}', ${'0'.repeat(64)}),
-                   ('pl:fourth', 'project_lead', 'agent', '{}', ${'0'.repeat(64)}) ON CONFLICT DO NOTHING`;
-      const c3 = await consultRequest(db.sql, deps, { fromSessionId: b.callee.sessionId, toAgent: 'pl:third', request: ask('deep') });
-      if (!c3.ok) throw new Error(c3.reason);
-      expect(await consultRequest(db.sql, deps, { fromSessionId: c3.callee.sessionId, toAgent: 'pl:fourth', request: ask('deeper') }))
-        .toEqual({ ok: false, reason: 'depth' });
+      // No depth ceiling (D-319): a chain of distinct agents goes as deep as it needs; only a cycle is refused.
+      const deep = Array.from({ length: 10 }, (_, i) => `pl:deep${i}`);
+      for (const id of deep) {
+        await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES (${id}, 'project_lead', 'agent', '{}', ${'0'.repeat(64)})
+                     ON CONFLICT DO NOTHING`;
+      }
+      let from = b.callee.sessionId;
+      for (const id of deep) {
+        const c = await consultRequest(db.sql, deps, { fromSessionId: from, toAgent: id, request: ask(`deep ${id}`) });
+        if (!c.ok) throw new Error(c.reason);
+        from = c.callee.sessionId;
+      }
+      const [last] = await db.sql<{ depth: number }[]>`SELECT depth FROM sessions WHERE id = ${from}`;
+      expect(last?.depth).toBe(12);
+      expect(await consultRequest(db.sql, deps, { fromSessionId: from, toAgent: 'pl:deep0', request: ask('back') }))
+        .toEqual({ ok: false, reason: 'cycle' });
     });
 
-    it('fan-out per session and per case; no token budget (D-315)', async () => {
+    it('no fan-out bound per session, case or tree; no token budget (D-315, D-319)', async () => {
       const s = await cos();
-      const one = await consultRequest(db.sql, deps, { fromSessionId: s.id, toAgent: 'pl:runtime', request: ask('f1') });
-      const two = await consultRequest(db.sql, deps, { fromSessionId: s.id, toAgent: 'pl:other', request: ask('f2') });
-      const three = await consultRequest(db.sql, deps, { fromSessionId: s.id, toAgent: 'pl:runtime', request: ask('f3') });
-      expect([one.ok, two.ok, three.ok]).toEqual([true, true, true]);
-      expect(await consultRequest(db.sql, deps, { fromSessionId: s.id, toAgent: 'pl:runtime', request: ask('f4') }))
-        .toEqual({ ok: false, reason: 'fanout_session' }); // three per turn (§6.3)
-
+      for (const i of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]) {
+        const r = await consultRequest(db.sql, deps, { fromSessionId: s.id, toAgent: i % 2 ? 'pl:runtime' : 'pl:other', request: ask(`f${i}`) });
+        expect(r.ok).toBe(true);
+      }
 
       const [kase] = await db.sql<{ id: string }[]>`
         INSERT INTO cases (domain, thread_key, ask_hash) VALUES ('synthetic', 'sim:runtime:9', ${sha256('ask')}) RETURNING id`;
       const caseId = kase?.id ?? null;
-      for (const i of [1, 2, 3, 4, 5]) {
+      for (const i of [1, 2, 3, 4, 5, 6, 7]) {
         const r = await consultRequest(db.sql, deps, { fromSessionId: (await cos()).id, toAgent: 'pl:runtime', caseId, request: ask(`case ${i}`) });
         expect(r.ok).toBe(true);
       }
-      expect(await consultRequest(db.sql, deps, { fromSessionId: (await cos()).id, toAgent: 'pl:runtime', caseId, request: ask('case 6') }))
-        .toEqual({ ok: false, reason: 'fanout_case' }); // five open per case (§6.3)
     });
 
     it('action_submit queues an action at once; there is no ask (D-318); idem dedups; errors queue nothing (D-258)', async () => {

@@ -126,6 +126,8 @@ function errorCode(err: unknown): string {
 
 // ─────────────────────────────── action ───────────────────────────────
 
+/** What bodyWithMarker appends: a blank line and `<!-- sbrain:idem:<64 hex> -->`. */
+const MARKER_CHARS = '\n\n<!-- sbrain:idem: -->'.length + 64;
 const Owner = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 const Name = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}$/;
 
@@ -135,8 +137,9 @@ export const GithubIssueCreateParams = z.strictObject({
     return rest.length === 0 && o !== undefined && n !== undefined && Owner.test(o) && Name.test(n);
   }, 'owner/name'),
   title: z.string().min(1).max(256).regex(/^[^\r\n]*$/),
-  body: z.string().max(60_000),
-  labels: z.array(z.string().min(1).max(50).regex(/^[^\r\n,]*$/)).max(10).default([]),
+  /** GitHub's own body limit (65 536) less the idempotency marker bodyWithMarker appends (D-319). */
+  body: z.string().max(65_536 - MARKER_CHARS),
+  labels: z.array(z.string().min(1).max(50).regex(/^[^\r\n,]*$/)).default([]),
 });
 export type GithubIssueCreateParams = z.infer<typeof GithubIssueCreateParams>;
 

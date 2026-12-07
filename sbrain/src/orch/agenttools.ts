@@ -133,7 +133,7 @@ async function caseGet(deps: OrchDeps, caseId: string): Promise<{ ok: true; case
   const q = c.source_event === null ? null : await getStage<QReadStage>(sql, c.source_event, 'qread');
   const out = q?.output ? QReadOutput.safeParse(q.output) : null;
   const ask = out?.success ? out.data.asks.find((a) => askHash(a.quote).equals(c.ask_hash)) ?? null : null;
-  const thread = await threadMessages(sql, c.thread_key, { limit: 10 });
+  const thread = await threadMessages(sql, c.thread_key);
   const consults = await sql<{ id: string; to_agent: string; status: string; answer: string | null; verdict: string | null }[]>`
     SELECT q.id, q.to_agent, q.status, r.body->>'answer' AS answer, r.body->>'verdict' AS verdict
     FROM agent_messages q LEFT JOIN agent_messages r ON r.parent_id = q.id AND r.kind = 'consult.reply'

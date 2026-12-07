@@ -115,14 +115,15 @@ changes:
 
 | Bound | Default | Why |
 |---|---|---|
-| Depth | 3 hops per tree | stops loops |
+| Depth | none (D-319): recorded as data | an agent consults as deep as its work needs |
 | Cycles | reject a consult to an agent already in the hop path, or a duplicate question in the same tree | stops loops |
-| Fan-out | ≤ 3 consults per turn, ≤ 5 open per case | cost |
+| Fan-out | none (D-319) | an agent consults as wide as its work needs |
 | Concurrency | none (§10.6, D-317) | every claimed job runs at once |
 
-*As built (step 2, D-277, D-278):* depth 3, three consults per calling session (one session is one owner turn, in the
-cockpit or `sbrain chat`, or one consult; an `attach` session is one for its whole length),
-five open per case, and cycle and duplicate checks as before. Any active agent session (`runtime = 'agent'`: the CoS,
+*As built (step 2, D-277, D-278; D-319):* no depth or fan-out bound (the depth, three-per-session, five-per-case and
+twelve-per-tree limits are gone, D-319); only the cycle and duplicate checks stop loops. A consult's question, why,
+answer, lists, citations and proposed claims have no size or count caps, and a reply needs no citation (D-319): the
+fields' types are the contract. Any active agent session (`runtime = 'agent'`: the CoS,
 Lead Pro, Lead Perso, any project Lead) may be consulted through `consult_request`; a step may not. The caller holds
 up to 90 s (`wait_s`), then gets `pending` and reads the answer by asking again. A consult has no deadline that ends it
 (D-317): the 5 min (quick) and 15 min (thorough) `deadline` is a label only (a reply after it is flagged `late`); the

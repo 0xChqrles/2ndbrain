@@ -173,7 +173,7 @@ export async function consultStage(deps: OrchDeps, caseId: string, revision: num
   } else {
     const lead = d.lead;
     const projectId = c.project_id;
-    const request = ConsultRequest.parse({ v: 1, question: `${ask.text}\n\nQuoted from the thread: "${ask.quote}"`.slice(0, 2000),
+    const request = ConsultRequest.parse({ v: 1, question: `${ask.text}\n\nQuoted from the thread: "${ask.quote}"`,
       why: 'The owner needs to know if this is feasible before replying.', want: 'feasibility', mode: 'quick',
       context_refs: c.source_event === null ? [] : [{ kind: 'event', id: c.source_event }] });
     const out = await runStep(deps, { agent: lead, sessionAgent: 'cos', runtime: 'agent', triggerKind: consultKind(revision),
@@ -271,9 +271,6 @@ export async function lateConsultTick(deps: OrchDeps): Promise<number> {
   return n;
 }
 
-/** How many of the thread's latest messages the CoS sees. */
-const THREAD_WINDOW = 20;
-
 /**
  * The thread the CoS decided this revision on (its run's manifest, D-259): the gate refuses to run a reply when a
  * newer inbound message it never saw is on the thread. Null for a run recorded before the manifest carried it.
@@ -315,7 +312,7 @@ export async function cosCaseStage(deps: OrchDeps, caseId: string, revision: num
     deadline: c.deadline?.toISOString() ?? null,
     deadlineUnparsed: c.deadline === null ? c.deadline_text : null,
     respondBy: c.respond_by?.toISOString() ?? null,
-    thread: await threadMessages(sql, c.thread_key, { limit: THREAD_WINDOW }),
+    thread: await threadMessages(sql, c.thread_key), // the whole thread (D-319)
     consult: reply !== null ? { status: 'answered', reply }
       : c.consult_status === 'timed_out' ? { status: 'timed_out' } : { status: 'none', skippedReason: decision.skippedReason },
     recheck: prev && revision > 0 ? { previousProposal: prev.id, reason: prev.status } : null,
@@ -327,7 +324,7 @@ export async function cosCaseStage(deps: OrchDeps, caseId: string, revision: num
     // thread_seen / thread_since: what the CoS decided on, for the gate's staleness check at propose (S-stale, D-259).
     manifest: { case: caseId, revision, thread: input.thread.length, consult: input.consult.status,
       thread_seen: input.thread.map((m) => m.eventId),
-      thread_since: input.thread.length >= THREAD_WINDOW ? (input.thread[0]?.occurredAt ?? null) : null } },
+      thread_since: null } }, // the whole thread: nothing before it went unseen (D-319)
   (auth) => deps.steps.cos.caseStep(input, auth),
   (o) => CosCaseOutput.parse(o) as unknown as JsonObject));
   if (out.decision === 'no_action') {
@@ -347,7 +344,7 @@ export async function draftStage(deps: OrchDeps, caseId: string, revision: numbe
   const c = await loadCase(deps, caseId);
   if (c.state !== 'drafting' || c.revision !== revision) return;
   const cos = await cosOutput(deps, caseId, revision);
-  const thread = await threadMessages(sql, c.thread_key, { limit: THREAD_WINDOW });
+  const thread = await threadMessages(sql, c.thread_key);
   const [to] = c.sender_id === null ? [] : await sql<{ name: string }[]>`SELECT name FROM entities WHERE id = ${c.sender_id}`;
   let fallback = true;
   for (let i = 0; i < WRITER_TRIES && fallback; i++) {
@@ -476,7 +473,7 @@ export async function proposeStage(deps: OrchDeps, caseId: string, revision: num
   const session = await openCosSession(deps, c);
   try {
     // The spec and the thread go with the proposal as trace (content_specs); the text goes out as written (D-318).
-    const thread = await threadMessages(sql, c.thread_key, { limit: THREAD_WINDOW });
+    const thread = await threadMessages(sql, c.thread_key);
     const [to] = c.sender_id === null ? [] : await sql<{ name: string }[]>`SELECT name FROM entities WHERE id = ${c.sender_id}`;
     const content = { spec: cos.content_spec, thread: thread.map((m) => ({ text: m.text, author: m.author })),
       recipient: to?.name ?? null };

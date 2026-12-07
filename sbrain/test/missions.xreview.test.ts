@@ -333,10 +333,10 @@ describe.skipIf(!TEST_DB_URL)('cross-vendor review (live database)', () => {
     const review = MissionReview.parse((await mission(id))?.review);
     expect(review).toMatchObject({ status: 'reviewed', reason: null, verdict: 'blocking', summary: big.summary });
     expect(review.findings).toEqual(big.findings);
-    // the run keeps the parsed answer beside the cut text, so a re-entry after a crash reads it back whole
+    // the run keeps the whole text (no cut, D-319) and the parsed answer, so a re-entry after a crash reads it back whole
     const [run] = await db.sql<{ output: { text: string; answer: unknown } }[]>`
       SELECT output FROM runs WHERE agent_id = 'reviewer' AND trigger_ref = ${id} AND status = 'ok'`;
-    expect(run?.output.text.length).toBe(8000);
+    expect(run?.output.text).toBe(JSON.stringify(big));
     expect(run?.output.answer).toEqual(big);
   }, 60_000);
 

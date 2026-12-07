@@ -2,7 +2,7 @@
   "v": 1,
   "agent": "writer",
   "route": "writer",
-  "key": "9580e73b93e6b9d21a69fec33eb3f7b234b6c4c8315c2956581d1ffda5ca529a",
+  "key": "a16b806e39b08c3ba81c7b3e5848b34c8cf9e26376e30013f147654996f9ceea",
   "output": {
     "v": 1,
     "text": "Hi Alex, yes, this is feasible by Friday and I'll support the new priority scheduling strategy by then. Under this strategy, the highest priority job runs first, and jobs with equal priority run in submission order. It should take about a day of work including tests with no changes to the scheduler core, though note that there is no performance benchmark yet so its performance cost hasn't been measured."

@@ -41,8 +41,8 @@ export const SlackConversationKey = z.string().regex(/^slack:[TE][A-Z0-9]{2,20}:
  * one to eight user ids, comma-separated).
  */
 export const SlackSendTarget = z.string().regex(/^slack:[TE][A-Z0-9]{2,20}:(?:[CDG][A-Z0-9]{2,20}|[UW][A-Z0-9]{2,20}(?:,[UW][A-Z0-9]{2,20}){0,7})$/);
-/** Slack mrkdwn as posted (escape `&`, `<`, `>` in plain text: `slackEscape`). Slack's own limit is 40 000. */
-const SlackText = z.string().min(1).max(4000).refine((t) => t.trim().length > 0, 'blank');
+/** Slack mrkdwn as posted (escape `&`, `<`, `>` in plain text: `slackEscape`), up to Slack's own limit (40 000, D-319). */
+const SlackText = z.string().min(1).max(40_000).refine((t) => t.trim().length > 0, 'blank');
 const Emoji = z.string().regex(/^[a-z0-9_+'-]{1,80}(::skin-tone-[2-6])?$/);
 
 export const SlackMessageSendParams = z.strictObject({

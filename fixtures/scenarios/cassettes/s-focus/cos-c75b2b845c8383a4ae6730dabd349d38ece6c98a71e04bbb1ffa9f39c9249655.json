@@ -2,7 +2,7 @@
   "v": 1,
   "agent": "cos",
   "route": "cos",
-  "key": "492306188855ed67421ac27dfd84910ed6638145144b3e097163e63517a75d84",
+  "key": "c75b2b845c8383a4ae6730dabd349d38ece6c98a71e04bbb1ffa9f39c9249655",
   "note": "Hand-written fixture, not a model recording (D-263, D-317): orch now waits for the Lead, so the revision-0 CoS sees the Lead's answer; this output is the revision-1 recording made with that answer. Re-record with --llm record [UNVERIFIED].",
   "output": {
     "v": 1,

@@ -3,7 +3,7 @@
 //
 //   consultRequest (caller: orch on the CoS session's behalf for a case's forced consult, D-52; any agent session
 //                   through the MCP tool `consult_request`, D-277)
-//     → bounds (§6.3) → callee session minted → `consult.request` row
+//     → loop guards (§6.3) → callee session minted → `consult.request` row
 //   submitConsultReply (callee: the Lead, through the MCP tool `consult_reply`)
 //     → schema → `consult.reply` row → request `open → answered` (guarded, so a re-run is a no-op)
 //   awaitConsultReply (caller: hold ≤ 90 s, then `pending`; the callee gone without answering → `timed_out`, §6.4)
@@ -25,15 +25,9 @@ import { NotSentError, Registry, type ActionSpec } from './registry.js';
 
 // ─────────────────────────────── bounds (§6.3) ───────────────────────────────
 
+// No depth or fan-out bound (D-319): an agent consults as deep and as wide as its work needs. Only the loop guards stay
+// (no consult to an agent already on the hop path, the same question asked once per tree).
 export interface ConsultBounds {
-  /** Global depth ceiling: event → CoS (0) → Lead (1) → other Lead (2) → a third (3) (ORGANIZATION §6.3). */
-  maxDepth: number;
-  /** Consults one session may send ("fan-out ≤ 3 per turn": a session is one turn). */
-  perSession: number;
-  /** Open consults per case. */
-  openPerCase: number;
-  /** Consults per tree (the §6.3 "≤ 12 runs per tree": each consult is one callee run). */
-  perTree: number;
   /**
    * When the answer is expected (§6.3): thorough 15 min, quick 5 min. A label only (a reply after it is flagged `late`):
    * nothing times out on it and the callee works until it answers (D-317).
@@ -45,10 +39,6 @@ export interface ConsultBounds {
 }
 
 export const CONSULT_BOUNDS: Readonly<ConsultBounds> = {
-  maxDepth: 3,
-  perSession: 3,
-  openPerCase: 5,
-  perTree: 12,
   quickDeadlineMs: 5 * 60_000,
   thoroughDeadlineMs: 15 * 60_000,
   maxHoldMs: 90_000,
@@ -164,31 +154,24 @@ export async function consultRequest(sql: Sql, deps: GateDeps, input: ConsultReq
     if (!callee || callee.status !== 'active') return refuse('unknown_or_inactive_target');
     if (callee.runtime !== 'agent') return refuse('target_not_allowed');
 
-    // Depth and cycles: the hop path is the chain of agents from the tree root down to the sender.
+    // Cycles: the hop path is the chain of agents from the tree root down to the sender (depth is data, D-319).
     const depth = sender.depth + 1;
-    if (depth > bounds.maxDepth) return refuse('depth');
     const chain = await tx<{ agent_id: string }[]>`
       WITH RECURSIVE up AS (
         SELECT id, parent_id, agent_id, 0 AS n FROM sessions WHERE id = ${sender.id}
         UNION ALL
-        SELECT s.id, s.parent_id, s.agent_id, up.n + 1 FROM sessions s JOIN up ON s.id = up.parent_id WHERE up.n < 8)
+        SELECT s.id, s.parent_id, s.agent_id, up.n + 1 FROM sessions s JOIN up ON s.id = up.parent_id)
       SELECT agent_id FROM up ORDER BY n DESC`;
     const hops = chain.map((c) => c.agent_id);
     if (hops.includes(input.toAgent)) return refuse('cycle');
     // The same question to the same agent in this tree is asked once; a request cancelled because its callee died
     // (boot recovery, #17) doesn't count, so the consult's re-run can ask again.
-    const [counts] = await tx<{ dup: string | null; mine: number; tree: number; open_case: number }[]>`
-      SELECT
-        (array_agg(id::text ORDER BY created_at DESC) FILTER (WHERE tree_id = ${sender.tree_id} AND to_agent = ${input.toAgent}
-                           AND body->'gate'->>'question_sha' = ${questionSha} AND status <> 'cancelled'))[1] AS dup,
-        count(*) FILTER (WHERE from_session = ${sender.id})::int AS mine,
-        count(*) FILTER (WHERE tree_id = ${sender.tree_id})::int AS tree,
-        count(*) FILTER (WHERE ${caseId}::uuid IS NOT NULL AND case_id = ${caseId} AND status = 'open')::int AS open_case
-      FROM agent_messages WHERE kind = 'consult.request'`;
-    if (counts?.dup) return { ...(await refuse('duplicate')), existing: counts.dup } as ConsultRequestResult;
-    if ((counts?.mine ?? 0) >= bounds.perSession) return refuse('fanout_session');
-    if ((counts?.open_case ?? 0) >= bounds.openPerCase) return refuse('fanout_case');
-    if ((counts?.tree ?? 0) >= bounds.perTree) return refuse('fanout_tree');
+    const [dup] = await tx<{ id: string }[]>`
+      SELECT id::text FROM agent_messages
+      WHERE kind = 'consult.request' AND tree_id = ${sender.tree_id} AND to_agent = ${input.toAgent}
+        AND body->'gate'->>'question_sha' = ${questionSha} AND status <> 'cancelled'
+      ORDER BY created_at DESC LIMIT 1`;
+    if (dup) return { ...(await refuse('duplicate')), existing: dup.id } as ConsultRequestResult;
 
     const deadline = new Date(now.getTime() + (request.mode === 'thorough' ? bounds.thoroughDeadlineMs : bounds.quickDeadlineMs));
     const calleeSession = await openSessionTx(tx, deps, {

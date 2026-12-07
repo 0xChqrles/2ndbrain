@@ -130,10 +130,10 @@ describe('codex runtime config (core/lanes.ts codexRuntime, codexHome; plan C9, 
     expect(DATA_PATHS as readonly string[]).not.toContain('codex');
   });
 
-  it('every codex child env is the allowlist with CODEX_HOME, no other vendor credential and no session token (D-243)', () => {
-    const env = codexHomeEnv({ parentEnv: { PATH: '/bin', HOME: '/h', CLAUDE_CODE_OAUTH_TOKEN: 'x', ANTHROPIC_API_KEY: 'x', OPENAI_API_KEY: 'x',
+  it('every codex child env is the parent env with CODEX_HOME, no other vendor credential and no session token (D-243)', () => {
+    const env = codexHomeEnv({ parentEnv: { PATH: '/bin', HOME: '/h', OWNER_VAR: 'v', CLAUDE_CODE_OAUTH_TOKEN: 'x', ANTHROPIC_API_KEY: 'x', OPENAI_API_KEY: 'x',
       CODEX_API_KEY: 'x', GEMINI_API_KEY: 'x', SBRAIN_CRED_CLAUDE_OAUTH_TOKEN_B: 'x', SBRAIN_SESSION_TOKEN: 'x', CODEX_HOME: '/elsewhere' }, home: '/d/codex/main' });
-    expect(env).toEqual({ PATH: '/bin', HOME: '/h', SHELL: '/bin/bash', CODEX_HOME: '/d/codex/main' });
+    expect(env).toEqual({ PATH: '/bin', HOME: '/h', OWNER_VAR: 'v', SHELL: '/bin/bash', CODEX_HOME: '/d/codex/main' });
   });
 });
 

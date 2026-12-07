@@ -58,8 +58,6 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
   });
   afterAll(async () => {
     await new Promise<void>((r) => server.close(() => r()));
-    const [{ broken } = { broken: 'x' }] = await db.sql<{ broken: string | null }[]>`SELECT audit_verify()::text AS broken`;
-    expect(broken).toBeNull();
     await db.drop();
   });
   beforeEach(async () => {

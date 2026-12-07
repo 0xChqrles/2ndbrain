@@ -7,8 +7,8 @@
 //                memory_forget (migrations/0011_memory_ops.sql; 0021 wraps it for the step-2 tables, 0023 adds
 //                missions.review and mission_events) deletes and wipes, and the audit row is appended
 //
-// This module is the only caller of memory_forget (test/writers.test.ts). The hash-chained audit log holds ids and
-// hashes only, so nothing in it is rewritten and `sbrain audit verify` still passes.
+// This module is the only caller of memory_forget (test/writers.test.ts). The audit log holds ids and hashes only, so
+// nothing in it is rewritten.
 
 import type { Sql } from '../core/db.js';
 import { audit, invalidateProposal, type GateDeps } from './gateway.js';

@@ -124,24 +124,6 @@ describe.skipIf(!TEST_DB_URL)('the four alerts', () => {
     expect(keys).not.toContain('3:halt:system');
     await clearHalt(db.sql, { actor: 'owner:cli', reason: null });
   });
-
-  it('the monitor verifies the audit chain once a day and alerts when it breaks', async () => {
-    await setHalt(db.sql, { actor: 'owner:cli', reason: 'audit rows' });
-    await clearHalt(db.sql, { actor: 'owner:cli', reason: null });
-    const now = new Date();
-    const sent: string[] = [];
-    await monitorTick(db.sql, deps(db, now, sent), now);
-    const [c] = await db.sql<{ ok: boolean; n: number }[]>`SELECT bool_and(ok) AS ok, count(*)::int AS n FROM system_checks WHERE kind = 'audit_verify'`;
-    expect(c).toEqual({ ok: true, n: 1 });
-    await monitorTick(db.sql, deps(db, now, sent), new Date(now.getTime() + H)); // not due again within a day
-    // Tamper with a row (a superuser bypassing the triggers), then the next day's verification fails: alert 4.
-    await db.sql.unsafe(`ALTER TABLE audit_log DISABLE TRIGGER USER`);
-    await db.sql`UPDATE audit_log SET actor = 'mallory' WHERE seq = (SELECT min(seq) FROM audit_log)`;
-    await db.sql.unsafe(`ALTER TABLE audit_log ENABLE TRIGGER USER`);
-    const r = await monitorTick(db.sql, deps(db, now, sent), new Date(now.getTime() + 25 * H));
-    expect(r.opened).toEqual(['check:audit_verify']);
-    expect(sent).toHaveLength(1);
-  });
 });
 
 describe.skipIf(!TEST_DB_URL)('heartbeat and status', () => {
@@ -225,7 +207,6 @@ describe.skipIf(!TEST_DB_URL || !TOOLS)('backup and the restore test', () => {
     const b = await backup(c, db.sql);
     expect(b.error).toBeNull();
     expect(b.ok).toBe(true);
-    expect(b.manifest?.audit_head?.seq).toBeGreaterThan(0);
     expect(b.manifest?.counts['entities']).toBeGreaterThan(0);
     // More writes after the backup don't matter: the restore test checks the snapshot, not the live database.
     await setHalt(db.sql, { actor: 'owner:cli', reason: 'after' });
@@ -233,7 +214,6 @@ describe.skipIf(!TEST_DB_URL || !TOOLS)('backup and the restore test', () => {
     expect(r.error).toBeNull();
     expect(r.checks.filter((x) => !x.ok)).toEqual([]);
     expect(r.ok).toBe(true);
-    expect(r.checks.map((x) => x.check)).toContain('audit chain verifies (anchored at the manifest head)');
     const checks = await db.sql<{ kind: string; ok: boolean }[]>`SELECT kind, ok FROM system_checks ORDER BY id`;
     expect(checks).toEqual([{ kind: 'backup', ok: true }, { kind: 'restore_test', ok: true }]);
     // The snapshot holds the spool, the attachments and the agents' work: the base clones and the Lead worktrees
@@ -245,19 +225,6 @@ describe.skipIf(!TEST_DB_URL || !TOOLS)('backup and the restore test', () => {
     expect(ls).toContain('/mirrors');
     expect(ls).toContain('notes.md');
     await clearHalt(db.sql, { actor: 'owner:cli', reason: null });
-  }, 120_000);
-
-  it('the restore test fails, and records it, when the backed-up audit chain was tampered with', async () => {
-    await db.sql.unsafe(`ALTER TABLE audit_log DISABLE TRIGGER USER`);
-    await db.sql`UPDATE audit_log SET actor = 'mallory' WHERE seq = (SELECT min(seq) FROM audit_log)`;
-    await db.sql.unsafe(`ALTER TABLE audit_log ENABLE TRIGGER USER`);
-    const c = config();
-    expect((await backup(c, db.sql)).ok).toBe(true);
-    const r = await restoreTest(c, db.sql);
-    expect(r.ok).toBe(false);
-    expect(r.checks.find((x) => x.check.startsWith('audit chain'))?.ok).toBe(false);
-    const [k] = await db.sql<{ ok: boolean }[]>`SELECT ok FROM system_checks WHERE kind = 'restore_test'`;
-    expect(k?.ok).toBe(false);
   }, 120_000);
 
   it('a backup to an unreachable repository fails and records an error name, not the tool output', async () => {
@@ -279,7 +246,7 @@ describe.skipIf(!TEST_DB_URL)('selftest', () => {
     const dir = join(tmp, 'selftest');
     const r = await selftest({ sql: db.sql, serverUrl: db.url, dataDir: join(dir, 'data'), haltSentinel: join(dir, 'halt', 'HALT'), log: QUIET });
     expect(r.checks.filter((c) => !c.ok)).toEqual([]);
-    expect(r.checks.map((c) => c.check)).toEqual(['database reachable, no pending migration', 'audit chain verifies', 'not halted',
+    expect(r.checks.map((c) => c.check)).toEqual(['database reachable, no pending migration', 'not halted',
       'data dir writable', 'halt directory writable', 'scenario main-flow on cassettes']);
     const [k] = await db.sql<{ ok: boolean }[]>`SELECT ok FROM system_checks WHERE kind = 'selftest'`;
     expect(k?.ok).toBe(true);

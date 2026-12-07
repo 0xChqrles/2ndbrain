@@ -32,8 +32,6 @@ describe.skipIf(!TEST_DB_URL)('claims (live database)', () => {
     await db.sql`INSERT INTO entities (kind, name) VALUES ('project', 'runtime')`;
   });
   afterAll(async () => {
-    const [r] = await db.sql<{ broken: string | null }[]>`SELECT audit_verify()::text AS broken`;
-    expect(r?.broken).toBeNull();
     await db.drop();
   });
 

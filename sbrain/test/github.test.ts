@@ -215,8 +215,6 @@ describe.skipIf(!TEST_DB_URL)('github.issue.create through the gateway (live dat
     await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('cos', 'cos', 'step', '{}', ${'0'.repeat(64)})`;
   });
   afterAll(async () => {
-    const [r] = await db.sql<{ broken: string | null }[]>`SELECT audit_verify()::text AS broken`;
-    expect(r?.broken).toBeNull();
     await db.drop();
   });
   beforeEach(() => {

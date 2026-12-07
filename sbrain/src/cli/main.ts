@@ -1,4 +1,4 @@
-// `sbrain <command>`: the owner/ops CLI (ARCHITECTURE.md §13.1, §13.4). So far: `migrate`, `audit`, `trace`,
+// `sbrain <command>`: the owner/ops CLI (ARCHITECTURE.md §13.1, §13.4). So far: `migrate`, `trace`,
 // `telegram login`, `halt`, `resume`, `sim` (the synthetic-world driver, src/cli/sim.ts), `replay` (the scenario
 // harness, src/cli/replay.ts), `eval` (the eval suites, src/cli/eval.ts), `attach` (the owner's Lead session,
 // src/cli/attach.ts), `project` (real repos, src/cli/project.ts), `export` / `import` / `forget` (memory operations,
@@ -18,8 +18,6 @@ units:     serve [--connectors]   every module in one process (D-113): proxy, ga
                             or revoke paired devices (M3; served by sbrain serve on 127.0.0.1:8792, SBRAIN_WEB=off
                             turns it off; expose it with tailscale serve)
 commands:  migrate     apply pending SQL migrations (credential: db-url)
-           audit verify [--anchor <seq>:<hash>]   check the audit hash chain; exit 1 if broken
-           audit head [--as-of <time>]            print the chain head {seq, hash, at} to anchor off-box
            trace <id> [--json] [--full]   one chronological timeline of everything linked to a case, event,
                             proposal, raw_inbound or session id (or a unique prefix, ≥ 8 hex digits): deliveries,
                             stages, jobs, case transitions, sessions, runs, ledger, consults, proposals with their
@@ -96,7 +94,7 @@ ops (M4):  status           one screen: serve running, halt/pause, pending cards
            backup           pg_dump + one restic snapshot off-box (SBRAIN_BACKUP_REPO, credential backup-password,
                             optional backup-env); nightly from sbrain-backup.timer
            restore-test [--keep]   restore the latest snapshot into a scratch database: dump hash, migration
-                            version, row counts, audit chain anchored at the backup's head, data invariants; weekly
+                            version, row counts, data invariants; weekly
            nightly          the main-flow scenario with live models (its token count is reported, never capped)
            heartbeat        ping SBRAIN_HEARTBEAT_URL when serve is running (the external dead-man; every 5 min)
            ops arm | check <kind> ok|fail   arm the dead-man table (provision.sh), or record a check by hand
@@ -107,8 +105,6 @@ export const main: EntryMain = async (argv) => {
   switch (command) {
     case 'migrate':
       return runMigrate();
-    case 'audit':
-      return runAuditCommand(argv.slice(1));
     case 'trace':
       return runTraceCommand(argv.slice(1));
     case 'halt':
@@ -206,19 +202,6 @@ async function runMigrate(): Promise<number> {
     const applied = await migrate(sql);
     log.info('migrations applied', { count: applied.length, last: applied.at(-1) ?? null });
     return 0;
-  } finally {
-    await sql.end();
-  }
-}
-
-async function runAuditCommand(argv: readonly string[]): Promise<number> {
-  const { loadInstanceConfig, readCredential } = await import('../core/config.js');
-  const { createPool } = await import('../core/db.js');
-  const { runAudit } = await import('./audit.js');
-  const cfg = loadInstanceConfig();
-  const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_deploy', max: 1 });
-  try {
-    return await runAudit(argv, sql, (line) => process.stdout.write(`${line}\n`));
   } finally {
     await sql.end();
   }

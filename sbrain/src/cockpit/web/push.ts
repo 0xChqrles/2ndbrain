@@ -119,19 +119,11 @@ export function vapidAuthorization(keys: VapidKeys, endpoint: string, subject: s
 
 // ─────────────────────────────── sending (RFC 8030) ───────────────────────────────
 
-/**
- * Push services the cockpit posts to. A subscription for any other host is refused when it is stored, so a paired
- * device can't make the server POST to an arbitrary URL.
- */
-const PUSH_HOSTS: readonly RegExp[] = [
-  /^fcm\.googleapis\.com$/, /^updates\.push\.services\.mozilla\.com$/, /^web\.push\.apple\.com$/, /(^|\.)push\.apple\.com$/,
-  /(^|\.)notify\.windows\.com$/,
-];
-
-export function allowedEndpoint(endpoint: string): boolean {
+/** An endpoint the sender can POST to: any http(s) URL (no host allowlist, D-323). */
+export function pushEndpoint(endpoint: string): boolean {
   try {
     const u = new URL(endpoint);
-    return u.protocol === 'https:' && u.port === '' && PUSH_HOSTS.some((r) => r.test(u.hostname));
+    return u.protocol === 'https:' || u.protocol === 'http:';
   } catch {
     return false;
   }
@@ -162,7 +154,7 @@ export function createPushSender(o: { keys: VapidKeys; subject: string; fetch?: 
   const doFetch = o.fetch ?? fetch;
   return {
     async send(sub, msg, opts = {}) {
-      if (!allowedEndpoint(sub.endpoint)) return 'gone';
+      if (!pushEndpoint(sub.endpoint)) return 'gone';
       const payload = Buffer.from(JSON.stringify({ title: msg.title.slice(0, 120), body: msg.body.slice(0, 300),
         url: msg.url.startsWith('/') ? msg.url : '/', ...(msg.tag ? { tag: msg.tag.slice(0, 64) } : {}) }));
       const body = encryptPayload({ plaintext: payload, uaPublic: unb64u(sub.p256dh), authSecret: unb64u(sub.auth) });

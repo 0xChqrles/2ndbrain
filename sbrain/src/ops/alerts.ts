@@ -6,23 +6,21 @@
 //   3  a budget halt or freeze: the halt flag set by anything but the owner, or a whole lane ladder exhausted (step 4,
 //      plan B1, D-295: every lane of a route's ladder refused by its vendor; one lane refused is silent, the ladder
 //      moves on, INTERFACE §11)
-//   4  the latest backup, restore test, selftest, nightly live run or audit-chain verification failed
+//   4  the latest backup, restore test, selftest or nightly live run failed
 //
 // A condition opens one `alerts` row (one open row per key) and one notification through the notifier (kind
 // `system`): alerts 3 and 4 are system-critical (an interrupt, held by nothing; D-322), 1 and 2 go
 // to the daily brief. The row resolves when the condition clears; a later recurrence opens a new row and notifies
 // again. Event-like conditions (a dead-lettered job) open and resolve at once: they are told once.
-// The monitor also verifies the audit chain once a day and records it as the `audit_verify` check.
 
 import { CONNECTOR_HEARTBEAT_MS } from '../conn/main.js';
 import type { Sql } from '../core/db.js';
 import type { Logger } from '../core/log.js';
-import { verifyAuditChain } from '../gate/audit.js';
 import { exhaustedLadders, type HeadroomConfig } from '../llmproxy/headroom.js';
 import { exhaustedText } from '../llmproxy/picker.js';
 import { defaultModels } from '../runner/models.js';
 import { notify, type NotifierDeps } from '../orch/notifier.js';
-import { EXPECTATIONS, lastChecks, overdueJobs, recordCheck } from './checks.js';
+import { EXPECTATIONS, lastChecks, overdueJobs } from './checks.js';
 
 export type AlertNo = 1 | 2 | 3 | 4;
 
@@ -42,11 +40,10 @@ export interface AlertCondition {
  * What alert 3 reads the ladders against: the configured lanes and the route table (serve: the lane picker's). Absent (tests, an older caller): the lanes observed in `plan_windows` and the repo's route table.
  */
 export type AlertPool = HeadroomConfig;
-const CHECKS_ALERTED = ['backup', 'restore_test', 'selftest', 'nightly_live', 'audit_verify'] as const;
+const CHECKS_ALERTED = ['backup', 'restore_test', 'selftest', 'nightly_live'] as const;
 
 const LABEL: Record<string, string> = {
   backup: 'backup', restore_test: 'restore test', selftest: 'selftest', nightly_live: 'nightly live run',
-  audit_verify: 'audit-chain verification',
 };
 
 function hoursSince(since: Date, now: Date): number {
@@ -110,7 +107,7 @@ export async function evaluateAlerts(sql: Sql, now: Date, pool: AlertPool = {}):
     if (!(CHECKS_ALERTED as readonly string[]).includes(c.kind) || c.ok) continue;
     const err = typeof c.detail['error'] === 'string' ? `: ${String(c.detail['error']).slice(0, 40)}` : '';
     out.push({ alert: 4, key: `check:${c.kind}`, what: `${capitalize(LABEL[c.kind] ?? c.kind)} failed${err}`,
-      why: c.kind === 'audit_verify' ? 'the audit chain does not verify' : 'recovery or a deploy check is not proven',
+      why: 'recovery or a deploy check is not proven',
       recommend: `journalctl -u sbrain-${c.kind.replaceAll('_', '-')}` });
   }
   return out;
@@ -150,21 +147,9 @@ export async function applyAlerts(sql: Sql, deps: NotifierDeps, conditions: read
   return { opened, resolved };
 }
 
-/** Verifies the audit chain when the last verification is older than a day; records it as `audit_verify`. */
-export async function auditVerifyIfDue(sql: Sql, now: Date): Promise<boolean> {
-  const [last] = await sql<{ at: Date }[]>`SELECT max(at) AS at FROM system_checks WHERE kind = 'audit_verify'`;
-  if (last?.at && now.getTime() - last.at.getTime() < EXPECTATIONS.audit_verify.everyMs) return false;
-  const started = Date.now();
-  const r = await verifyAuditChain(sql);
-  await recordCheck(sql, { kind: 'audit_verify', ok: r.ok, at: now, detail: { rows: r.rows, head_seq: r.head?.seq ?? null,
-    head_hash: r.head?.hash ?? null, ms: Date.now() - started, ...(r.broken ? { error: `broken at ${r.broken.seq} (${r.broken.reason})` } : {}) } });
-  return true;
-}
-
-/** One monitor pass: the daily audit verification, then the alerts. */
+/** One monitor pass: evaluate the alerts and apply them. */
 // Ops time is the wall clock, not the dev sim clock: the stamps it compares (checks, heartbeats, plan windows) are.
 export async function monitorTick(sql: Sql, deps: NotifierDeps, now: Date = new Date(), pool: AlertPool = {}): Promise<MonitorResult> {
-  await auditVerifyIfDue(sql, now);
   return applyAlerts(sql, deps, await evaluateAlerts(sql, now, pool), now);
 }
 

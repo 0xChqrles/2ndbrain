@@ -58,7 +58,7 @@ As built (M0–M1, migrations 0002 and 0003), simplified when the code is (§16 
 - `owner_rules(id, text, match jsonb, effect, created_at, active)`, effect `act | ask | block`.
 
 Dropped: sessions with capabilities, grants, policy revisions, labels, step-up records, the hash chain. *As built
-(step 2):* the first five are gone (migration 0014, D-256); the hash chain stays for now (plan G8, §9.12).
+(step 2):* the first five are gone (migration 0014, D-256); the hash chain went with migration 0028 (D-323, §9.12).
 
 *As built (migrations 0014–0015, D-256, D-258):* the M0–M1 tables stay. A proposal executes by default: the gate
 stores it `approved` and its actions `allow` / `approved`, and queues one `executions` row per action with
@@ -202,7 +202,6 @@ As built (M0, M4, D-136, D-196, D-198, D-209, D-216, D-219), unchanged in substa
   saw; when the thread already holds a newer inbound message the CoS never saw, the gate stores the proposal and
   invalidates it at once (`newer_inbound`), nothing runs, and the case goes back to the CoS. A per-thread lock shared
   with the invalidation on ingest means the message is caught by one check or the other.
-- **Automatic pause of event-triggered work** on a spend burn above 3× the trailing hourly p95 (cost, not security).
 - *As built (step 2, D-273, D-274):* agent sessions are host processes with full tools, so "registered children are
   killed" means each session's whole process tree. A headless session leads its own process group; on halt
   `killTrees` (`core/proctree.ts`) SIGSTOPs every session's root and group, takes one `ps` snapshot for all of them
@@ -231,10 +230,9 @@ information (the trace, `runs.tokens`, the brief's Lanes line), never as enforce
 in the schema, written 0 and read by nothing. **No lane reserve, no dollar cap, no concurrency cap of sbrain's
 either** (D-316): a plan or codex account is used until its vendor refuses it, the API lanes are metered in dollars
 as information only (the Console's and Cloud Billing's own limits are the owner's backstop), and a codex account runs
-any number of sessions at once. What remains below:
-
-- per sender and per source per day for event-triggered work, against floods (D-189);
-- the payment card's own limits (§9.4).
+any number of sessions at once. Nothing else limits work either (D-323): no per-mode (code, deepcode, ultracode),
+case-tree, consult, sender or source cap, no automatic pause on a spend burn. What this section keeps is metering:
+the ledger, the lanes, `plan_windows` and `ledger.usd_micros`, all information.
 
 **No size caps on what agents do, write or read** (D-319): an action's params are bounded only by the vendor's own
 limits (Slack text 40 000, a GitHub body 65 536 less the idempotency marker, a title 256), never below them; a bundle
@@ -264,10 +262,11 @@ Removed (D-239).
 
 ### 9.12 Audit
 
-`audit_log` stays append-only and records every action, execution, approval, rule change, halt and resume, with ids
-and short summaries. The hash chain, `sbrain audit verify` and the off-box anchor are dropped (D-239); the trace
-(§13.1) is the way to answer "what did the agents do yesterday". *As built (step 2, plan G8, D-283):* the chain,
-`sbrain audit verify|head` and the monitor's daily verification are kept until a later cleanup removes them.
+`audit_log` records every action, execution, approval, rule change, halt and resume, with ids and short summaries.
+It has no hash chain and is not append-only (D-239, D-323): migration 0028 dropped the chain's columns and triggers and
+the append-only trigger, and `sbrain audit verify|head`, the monitor's daily verification, the backup manifest's
+audit head and the restore test's and selftest's chain checks are gone. The trace (§13.1) is the way to answer "what
+did the agents do yesterday".
 
 ---
 
@@ -289,7 +288,7 @@ mitigation that keeps the system fast.
 | Recording people without consent | legal | meeting capture keeps the consent requirement of the brief (A4) |
 | An agent session starts something halt does not reach (a `setsid` daemon, a container, a systemd unit, a cron job, a leftover of an `attach` TUI that already exited) | work keeps running after a halt | halt kills each session's process tree and group, sudo children included, and a headless session's leftovers die with it (§9.8, D-273, D-274); stopping `sbrain.service` kills its whole cgroup; the owner cleans up the rest |
 | An agent acts on the outside world directly (its Bash tool, `gh`, `curl`, a token it read) instead of through `action_submit` | no idem key, no exactly-once, no trace entry for that act | prompts tell agents to use `action_submit` for messages and actions (D-273); the outbox guarantees hold only for what goes through it |
-| An agent writes sbrain's DB or files directly (it can read the DB URL) | corrupted state that the invariants no longer cover | none by design (D-241); backups, the restore test and the audit chain notice it |
+| An agent writes sbrain's DB or files directly (it can read the DB URL) | corrupted state that the invariants no longer cover | none by design (D-241); backups and the restore test's data invariants notice some of it |
 
 ---
 

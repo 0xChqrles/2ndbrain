@@ -133,7 +133,7 @@ and recorded models; no live Slack, Telegram or Claude run was available) [UNVER
 
 **Left for later steps** (not regressions): typed "yes" answering an ask; Telegram `/resume`; `message.read`; an owner
 undo for "what was done" lines; mission cancel and an `awaiting_owner` state; rotating a
-resumed session at 60% of its context; the audit hash chain's removal (plan G8); the scope boost, auto-confirmation
+resumed session at 60% of its context; the scope boost, auto-confirmation
 rules and the full heartbeat digest (step 7).
 
 ### Step 4, "Engine pool" (in progress on branch `engine-pool`; plan `docs/plans/step4-engine-pool.md`; D-285 onward)
@@ -307,7 +307,7 @@ step runner on Claude Code and the Gemini Writer (#67); `sbrain trace` (#70); `s
 **live main flow approved from the owner's phone** on the laptop (#71, `docs/m0-demo.md`; the VPS rerun moved to M4,
 D-157). Still open in M0: spike S03 (#4), Remote Control sessions on the phone, which needs the owner.
 
-**Done (M1, correct under failure):** approval lifecycle, `github.issue.create`, `sbrain audit verify|head`, read-only
+**Done (M1, correct under failure):** approval lifecycle, `github.issue.create`, `sbrain audit verify|head` (removed by D-323), read-only
 Slack connector (#53); read-only Telegram account connector and attachments (#60, #62); replay harness with the
 main-flow, S-stale, R2, R3 and S-audit scenarios (#72, #74); crash-point injector: 29 points, 39 runs, exactly-once
 end state, 7 bugs fixed (#73). Slack live delivery confirmed for DMs; the Telegram reader ran live on the owner's account.
@@ -366,8 +366,8 @@ end state, 7 bugs fixed (#73). Slack live delivery confirmed for DMs; the Telegr
   - secrets as root:sbrain files;
   - `deploy/provision.sh` (idempotent; PGDG Postgres 18, Docker, pinned Node and restic, database role, units, the `sudo sbrain` wrapper) and `deploy/deploy.sh` (build, CLI and agent-image pins, migrate, restart, selftest; since step 2 the CLI pin is `deploy/claude` and there is no agent image, D-273);
   - `sbrain status`, `selftest`, `heartbeat` and `ops arm`.
-- **Alerts** (#36): the four alerts from serve's monitor, each opened once and resolved when it clears. 3 and 4 interrupt; 1 and 2 go to the brief. Also a daily audit-chain verification and the dead-man table.
-- **Backups** (#35): `sbrain backup` runs `pg_dump` plus one restic snapshot off-box. `sbrain restore-test` restores into a scratch database and checks the hash, the migration, the counts, the chain anchored at the backup's head, the exactly-once invariants and the forward migration. Real pg_dump, restic and pg_restore run in CI.
+- **Alerts** (#36): the four alerts from serve's monitor, each opened once and resolved when it clears. 3 and 4 interrupt; 1 and 2 go to the brief. Also the dead-man table (the daily audit-chain verification was removed by D-323).
+- **Backups** (#35): `sbrain backup` runs `pg_dump` plus one restic snapshot off-box. `sbrain restore-test` restores into a scratch database and checks the hash, the migration, the counts, the exactly-once invariants and the forward migration. Real pg_dump, restic and pg_restore run in CI.
 - **Memory** (#34):
   - `sbrain export --jsonl` / `import`, with a byte-identical round trip in CI;
   - `sbrain memory correct`;

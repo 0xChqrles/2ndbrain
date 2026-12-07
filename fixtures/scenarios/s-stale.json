@@ -34,8 +34,7 @@
       "outbox": { "count": 1 },
       "commitments": { "count": 1, "due": ["2026-12-04T17:00:00Z"] },
       "ledger_rows": 0,
-      "open_sessions": 0,
-      "audit_valid": true
+      "open_sessions": 0
     } }
   ]
 }

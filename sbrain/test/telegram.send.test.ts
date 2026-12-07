@@ -290,8 +290,6 @@ describe.skipIf(!TEST_DB_URL)('Telegram sends through the gateway (live database
     await inbound(`telegram:${GROUP}:t7`, 2, `telegram:${GROUP}:2`);
   });
   afterAll(async () => {
-    const [r] = await db.sql<{ broken: string | null }[]>`SELECT audit_verify()::text AS broken`;
-    expect(r?.broken).toBeNull();
     rmSync(dir, { recursive: true, force: true });
     await db.drop();
   });
@@ -549,8 +547,6 @@ describe.skipIf(!TEST_DB_URL)('a Telegram send executes at most once (property, 
       VALUES ('tg', 'personal', 'in', ${`${CONV}:1`}, 1, now(), ${CONV}, 'can you look?', ${Buffer.alloc(32)}, 'external')`;
   });
   afterAll(async () => {
-    const [r] = await db.sql<{ broken: string | null }[]>`SELECT audit_verify()::text AS broken`;
-    expect(r?.broken).toBeNull();
     await db.drop();
   });
 

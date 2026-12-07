@@ -115,8 +115,6 @@ const Expect = z.strictObject({
   ledger_rows: z.number().int().nonnegative().optional(),
   /** Sessions still open (closed_at null). */
   open_sessions: z.number().int().nonnegative().optional(),
-  /** audit_verify() finds no break. */
-  audit_valid: z.boolean().optional(),
   /** Cards delivered to Telegram (sendMessage calls that carry buttons). */
   cards: z.number().int().nonnegative().optional(),
   /** Patterns the bot's plain replies to the owner (no buttons) must contain, in any of them. */

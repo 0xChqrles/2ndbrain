@@ -1,8 +1,8 @@
 // `sbrain selftest` and `sbrain nightly` (M4, issues #36, #37; ARCHITECTURE.md §13.2 "sbrain selftest on every deploy",
 // "one nightly live main-flow run"; §13.4 deploy step 5; as built: D-231, D-232).
 //
-//   selftest   checks the instance (database reachable, no pending migration, audit chain verifies, data dir and halt
-//              directory writable, halt not set), then runs the main-flow scenario (or every scenario with --all) on
+//   selftest   checks the instance (database reachable, no pending migration, data dir and halt directory
+//              writable, halt not set), then runs the main-flow scenario (or every scenario with --all) on
 //              its cassettes and the fixture Lead against a scratch database: the real pipeline, no model call, nothing
 //              sent. deploy.sh runs it after every restart; the weekly restore-test unit runs it too. Check `selftest`.
 //   nightly    the main-flow scenario with LIVE models through the metering proxy (tokens counted, never
@@ -19,7 +19,6 @@ import { createPool, type Sql } from '../core/db.js';
 import type { JsonObject } from '../core/hash.js';
 import type { Logger } from '../core/log.js';
 import { migrate, MIGRATIONS_DIR } from '../core/migrate.js';
-import { verifyAuditChain } from '../gate/audit.js';
 import type { ClaudeCredentials } from '../core/lanes.js';
 import { sentinelPresent } from '../halt/sentinel.js';
 import { planLaneLabel } from '../llmproxy/store.js';
@@ -107,8 +106,6 @@ export async function selftest(o: { sql: Sql; serverUrl: string; dataDir: string
     const [v] = await o.sql<{ v: number | null }[]>`SELECT max(version) AS v FROM schema_migrations`;
     const files = readdirSync(MIGRATIONS_DIR).filter((f) => /^\d{4}_[a-z0-9_]+\.sql$/.test(f)).length;
     add('database reachable, no pending migration', (v?.v ?? 0) === files, `schema ${v?.v ?? 0}, code ${files}`);
-    const chain = await verifyAuditChain(o.sql);
-    add('audit chain verifies', chain.ok, chain.ok ? `${chain.rows} rows` : `broken at ${chain.broken?.seq} (${chain.broken?.reason})`);
     const [h] = await o.sql<{ level: string }[]>`SELECT coalesce(value->>'level', 'none') AS level FROM system_flags WHERE key = 'halt'`;
     const sentinel = sentinelPresent(o.haltSentinel);
     add('not halted', (h?.level ?? 'none') === 'none' && !sentinel, `flag ${h?.level ?? 'none'}, sentinel ${sentinel ? 'present' : 'absent'}`);

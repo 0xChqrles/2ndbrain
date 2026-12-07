@@ -263,8 +263,6 @@ describe.skipIf(!TEST_DB_URL)('Slack sends through the gateway (live database)',
     await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('cos', 'cos', 'step', '{}', ${'0'.repeat(64)})`;
   });
   afterAll(async () => {
-    const [r] = await db.sql<{ broken: string | null }[]>`SELECT audit_verify()::text AS broken`;
-    expect(r?.broken).toBeNull();
     rmSync(dir, { recursive: true, force: true });
     await db.drop();
   });

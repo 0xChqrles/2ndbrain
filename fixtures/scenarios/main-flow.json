@@ -25,8 +25,7 @@
       "notified": { "delivered": ["done"] },
       "messages_match": ["Replied to Alex in #runtime: \"Hi Alex, yes, this is feasible by Friday", "→ Recorded the commitment"],
       "ledger_rows": 0,
-      "open_sessions": 0,
-      "audit_valid": true
+      "open_sessions": 0
     } },
     { "clock": "+18h59m" },
     { "brief": {} },

@@ -42,7 +42,7 @@ export interface PolicyItem {
   tier: Tier;
   /** The item is an agent's own message (kind `agent`): its tier is the agent's call (D-322). */
   byAgent: boolean;
-  /** Set by code only: halt, budget halt, auth failure, backup or audit-verify failure. */
+  /** Set by code only: halt, budget halt, auth failure, backup failure. */
   systemCritical: boolean;
   /** An item the owner's own action produced just now (the recap of a conversation they ended). */
   ownerInitiated: boolean;

@@ -57,7 +57,7 @@ The brief and UX-5 call for no dashboard until chat and the CLI demonstrably fai
 - **Conversations.** A Lead conversation runs in serve as `lead.turn` jobs (D-203).
 - **Not yet.** Step-up stays CLI-only until the passkey (P3). Memory review, Spend, Audit, diff review and the knowledge browser stay P3.
 
-CLI as built through M3: `serve, migrate, audit, trace, halt, resume, pause, unpause, revoke approval|session|tree|source, agent pause|resume, telegram login (`lock|unlock` removed in step 2, D-253), case list|restart|close, settings, brief, cockpit pair|devices|revoke, memory, chat, attach, project, sim, replay, dev`. Added in M4: `export, import, forget, memory correct` (D-210 to D-212), `eval` (D-221), and the ops commands `status, selftest, backup, restore-test, nightly, heartbeat, ops arm|check` (D-227 to D-233). Added in step 2: `source add|list` and `route set|clear|mute|unmute|list` (D-260 to D-262), `topics setup|list` (D-279), `chat cos|lead:pro|lead:perso` (D-277). On the VPS they run through `sudo sbrain …`, the wrapper that re-enters as the service user (D-226).
+CLI as built through M3: `serve, migrate, trace, halt, resume, pause, unpause, revoke approval|session|tree|source, agent pause|resume, telegram login (`lock|unlock` removed in step 2, D-253), case list|restart|close, settings, brief, cockpit pair|devices|revoke, memory, chat, attach, project, sim, replay, dev`. Added in M4: `export, import, forget, memory correct` (D-210 to D-212), `eval` (D-221), and the ops commands `status, selftest, backup, restore-test, nightly, heartbeat, ops arm|check` (D-227 to D-233). Added in step 2: `source add|list` and `route set|clear|mute|unmute|list` (D-260 to D-262), `topics setup|list` (D-279), `chat cos|lead:pro|lead:perso` (D-277). On the VPS they run through `sudo sbrain …`, the wrapper that re-enters as the service user (D-226).
 
 ### 11.2 Notification object (typed; the renderer enforces the format)
 
@@ -80,7 +80,7 @@ Over-length fields are rejected. The runner retries once, then falls back to a d
 above): items 1 and 3 were removed in step 2 (D-252); the list is kept as v1.1 history.* Agent-authored and untrusted text can otherwise exfiltrate through link previews the moment a card is posted, before any tap:
 1. every message is sent with `link_preview_options.is_disabled=true`;
 2. no `parse_mode` for agent or untrusted text: formatting entities are built only by code, and buttons are callback buttons only, never URL buttons. Exception (D-205): the cockpit's own `Open` URL button, built by code from `SBRAIN_COCKPIT_URL` and the card's id;
-3. every URL, email address and @mention in agent-authored or untrusted fields (`what/why/recommend`, `details_md`, brief lines, recap text, Q-reader `gist` and `asks[].text`) is defanged (`hxxps://example[.]com/…`, domain highlighted); only URLs that a registered action's `render()` emits from canonical params are shown as highlighted domains;
+3. every URL, email address and @mention in agent-authored or untrusted fields (`what/why/recommend`, `details_md`, brief lines, recap text, Q-reader `gist` and `asks[].text`) is defanged (`hxxps://example[.]com/…`, domain highlighted); only URLs that a registered action's `render()` emits from canonical params are shown as highlighted domains. *Withdrawn (D-252); never to be rebuilt (D-323);*
 4. `Details` is sent as a `.txt` document, never as HTML;
 5. before posting content, the cockpit checks `getChatMemberCount == 2` and that the chat is still the owner's forum.
 
@@ -113,7 +113,7 @@ Proposal: 1) send reply below  2) open tracking issue (body below)  3) record co
 function deliver(n: Notification, st: OwnerState, now: Date): Delivery {   // runs in orch; result → notifications row
   if (n.tier === 'silent') return LOG;                                   // counted in brief; inspectable
   if (n.tier === 'interrupt' && qualifiesInterrupt(n, st)) {             // RULE match required:
-    // system-critical (halt, budget halt, auth failure, backup failure, audit verify failure) OR
+    // system-critical (halt, budget halt, auth failure, backup failure) OR
     // an agent's own call (notify_owner urgent: true, D-322) OR
     // an owner-authored interrupt_rules match on structured attributes (P1) OR
     // (sender ∈ interrupt_senders AND deadline.ts-resolved deadline < 4h, and the message is not a forward,
@@ -206,7 +206,7 @@ Owner-tunable settings are deliberately **not** in signed git policy. The owner-
   - owner commitments recorded silently since the last brief, with [ok n] [fix n];
   - asks the triage sent to the brief (implicit, probably for the owner, to the group), with [handle n], whatever their age (D-321; until D-260 also asks from an unverified sender);
   - bulk-confirmable claims, with one [Confirm k];
-  - counts of brief-tier notifications, silent ones, interrupts over the cap, unrouted events and messages over a sender's quota;
+  - counts of brief-tier notifications, silent ones and unrouted events (no interrupt cap or sender quota to count, D-321, D-322);
   - the health line.
 
   Not yet: possibly forgotten, dossier edits, memory review, "Handled silently" with sampled spot-checks (all P1), and the weekly report.

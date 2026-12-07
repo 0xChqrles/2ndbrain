@@ -2,7 +2,7 @@
 // "erased resurrection" eval, scoped to the database): a marker planted in a message, carried by the real pipeline
 // into every store it reaches (Q-read, the case, the Lead's consult, the CoS card, the Writer's draft, the content
 // spec, the send, the bound commitment and its claim, the brief), is found in NO text, jsonb, array or tsvector
-// column of ANY table once the message is forgotten. Also: queued, unexecuted replies die instead of executing, the audit chain still verifies, and forget claim / person / source each leave no
+// column of ANY table once the message is forgotten. Also: queued, unexecuted replies die instead of executing, and forget claim / person / source each leave no
 // trace of their target.
 // Runs only with SBRAIN_TEST_DATABASE_URL.
 
@@ -12,7 +12,6 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { formatResult, runScenario } from '../src/cli/replay/run.js';
 import { Scenario, type Step } from '../src/cli/replay/scenario.js';
-import { runAudit } from '../src/cli/audit.js';
 import { runForget } from '../src/cli/memory-ops.js';
 import type { Sql } from '../src/core/db.js';
 import { filePath } from '../src/core/attachments.js';
@@ -83,11 +82,6 @@ async function scan(sql: Sql, needle: string): Promise<string[]> {
     if ((r?.n ?? 0) > 0) hits.push(`${t}.${c} (${r?.n})`);
   }
   return hits;
-}
-
-async function auditOk(sql: Sql): Promise<void> {
-  const lines: string[] = [];
-  expect(await runAudit(['verify'], sql, (l) => void lines.push(l))).toBe(0);
 }
 
 describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
@@ -165,7 +159,7 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
     expect(st.map((s) => s.state)).toEqual(['closed_silent', 'closed_silent']);
   });
 
-  it('forgetting the executed message leaves the marker in no column of any table; the audit chain verifies', async () => {
+  it('forgetting the executed message leaves the marker in no column of any table', async () => {
     const main = cases['main'] ?? '';
     const ev = await sourceEvent(main);
     // The step-2 tables that copy memory text (D-284 (5)): a heartbeat digest (the overdue bound commitment) and a
@@ -214,7 +208,6 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
     expect(r.counts.claims_retracted).toBeGreaterThanOrEqual(1); // the bound commitment's lineage
     expect(r.counts.telegram_residue).toBeGreaterThanOrEqual(1); // the delivered card, recorded not deleted
     expect(await scan(db.sql, MARK)).toEqual([]);
-    await auditOk(db.sql);
     // What stays is ids, hashes and statuses: the executed send, the done case, a retracted claim lineage.
     const [ap] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM executions x JOIN actions a ON a.id = x.action_id
       JOIN proposals p ON p.id = a.proposal_id WHERE p.case_id = ${main} AND a.type = 'chat.send' AND x.status = 'succeeded'`;
@@ -254,7 +247,6 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
     const [h] = await db.sql<{ status: string; corrections: number }[]>`
       SELECT c.status, l.corrections FROM claims c JOIN claim_lineage_corrections l USING (lineage_id) WHERE c.id = ${k.claimId}`;
     expect(h).toEqual({ status: 'retracted', corrections: 1 });
-    await auditOk(db.sql);
   });
 
   it('forget person: their messages, the claims about them, what they are owed, their name and aliases', async () => {
@@ -284,7 +276,6 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
     const [ent] = await db.sql<{ name: string; status: string; aliases: number }[]>`
       SELECT name, status, (SELECT count(*)::int FROM entity_aliases WHERE entity_id = e.id) AS aliases FROM entities e WHERE id = ${p?.id ?? ''}`;
     expect(ent).toEqual({ name: '[forgotten]', status: 'archived', aliases: 0 });
-    await auditOk(db.sql);
   });
 
   it('forget source: every raw row (read or not), its events, its files; the source is revoked', async () => {
@@ -316,7 +307,6 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
     // The normalize jobs the raw rows enqueued are gone too.
     const [j] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM jobs WHERE payload->>'raw_id' IN (${raw1?.id ?? ''}, ${raw2?.id ?? ''})`;
     expect(j?.n).toBe(0);
-    await auditOk(db.sql);
   });
 
   it('refuses agents\' and other actors\' calls, and unknown targets', async () => {

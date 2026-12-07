@@ -18,8 +18,7 @@
       "claims": { "count": 2, "by": { "commitment/observed/owner/clean": 2 } },
       "l0": 0,
       "outbox": { "count": 0 },
-      "ledger_rows": 0,
-      "audit_valid": true
+      "ledger_rows": 0
     } },
     { "brief": {} },
     { "expect": {
@@ -35,8 +34,7 @@
       "claims": { "by": { "commitment/confirmed/owner/clean": 1, "commitment/rejected/owner/clean": 1, "commitment/observed/owner/clean": 0 } },
       "commitments": { "count": 2, "side": "me" },
       "outbox": { "count": 0 },
-      "ledger_rows": 0,
-      "audit_valid": true
+      "ledger_rows": 0
     } }
   ]
 }

@@ -18,7 +18,7 @@ import fc from 'fast-check';
 import { killAll, liveCount } from '../src/core/children.js';
 import type { Logger, LogFields } from '../src/core/log.js';
 import {
-  CODEX_ENV_ALLOW, CODEX_MODELS, codexDriver, codexEnv, codexRung, forbiddenInCodexEnv, mcpThreadConfig, type CodexEngine,
+  CODEX_MODELS, codexDriver, codexEnv, codexRung, forbiddenInCodexEnv, mcpThreadConfig, type CodexEngine,
 } from '../src/harness/codex/driver.js';
 import type { DriverEvent, DriverOpen } from '../src/harness/driver.js';
 import { runOneTurn } from '../src/harness/driver.js';
@@ -37,11 +37,12 @@ const POISON: Record<string, string> = {
   CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-poison', CLAUDE_CONFIG_DIR: '/poison/claude', CLAUDECODE: 'claudecode-poison', ANTHROPIC_API_KEY: 'sk-ant-api03-poison',
   ANTHROPIC_BASE_URL: 'http://poison', GEMINI_API_KEY: 'gemini-poison', GOOGLE_API_KEY: 'google-poison',
   GOOGLE_APPLICATION_CREDENTIALS: '/poison/gcp.json', OPENAI_API_KEY: 'sk-openai-poison', CODEX_API_KEY: 'codex-poison',
-  SBRAIN_CRED_CLAUDE_OAUTH_TOKEN_B: 'sk-ant-oat01-poison-b', SBRAIN_DATABASE_URL: 'postgres://poison', NODE_OPTIONS: '--poison',
-  AWS_SECRET_ACCESS_KEY: 'aws-poison', SBRAIN_SESSION_TOKEN: 'parent-session-poison', CODEX_HOME: '/poison/codex',
+  SBRAIN_CRED_CLAUDE_OAUTH_TOKEN_B: 'sk-ant-oat01-poison-b', SBRAIN_SESSION_TOKEN: 'parent-session-poison', CODEX_HOME: '/poison/codex',
 };
+/** Everything else the parent holds reaches the child (no allowlist, D-323). */
+const OTHER: Record<string, string> = { SBRAIN_DATABASE_URL: 'postgres://db', AWS_SECRET_ACCESS_KEY: 'aws-key', OWNER_VAR: 'x' };
 const PARENT: NodeJS.ProcessEnv = { PATH: process.env['PATH'] ?? '/usr/bin:/bin', HOME: '/home/o', LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8',
-  GIT_AUTHOR_NAME: 'sbrain', GH_TOKEN: 'gh-token', ...POISON };
+  GIT_AUTHOR_NAME: 'sbrain', GH_TOKEN: 'gh-token', ...OTHER, ...POISON };
 const FORBIDDEN_NAME = /^(CLAUDE|ANTHROPIC|GEMINI|GOOGLE)_|^CLAUDECODE$|^OPENAI_API_KEY$|^CODEX_API_KEY$/;
 
 function engine(bin: string, o: Partial<CodexEngine> = {}): CodexEngine {
@@ -94,11 +95,11 @@ function memLog(): Logger & { lines: { level: string; msg: string; fields: LogFi
 }
 
 describe('the codex child env (C4, D-243: zero tolerance)', () => {
-  it('carries the allowlist, CODEX_HOME and the session token, and nothing of another vendor', () => {
+  it('carries the parent env, CODEX_HOME and the session token, and nothing of another vendor', () => {
     const env = codexEnv({ parentEnv: PARENT, home: HOME, sessionToken: TOKEN,
       extraEnv: { GIT_SSH_COMMAND: 'ssh -i key', ANTHROPIC_AUTH_TOKEN: 'extra-poison', GEMINI_MODEL: 'x', OPENAI_API_KEY: 'extra-poison' } });
     expect(env).toEqual({ PATH: PARENT['PATH'], HOME: '/home/o', LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8', GIT_AUTHOR_NAME: 'sbrain', GH_TOKEN: 'gh-token',
-      GIT_SSH_COMMAND: 'ssh -i key', SHELL: '/bin/bash', CODEX_HOME: HOME, SBRAIN_SESSION_TOKEN: TOKEN });
+      ...OTHER, GIT_SSH_COMMAND: 'ssh -i key', SHELL: '/bin/bash', CODEX_HOME: HOME, SBRAIN_SESSION_TOKEN: TOKEN });
     for (const [k, v] of Object.entries(env)) {
       expect(k).not.toMatch(FORBIDDEN_NAME);
       expect(Object.values(POISON).some((p) => v.includes(p)), k).toBe(false);
@@ -108,7 +109,7 @@ describe('the codex child env (C4, D-243: zero tolerance)', () => {
   it('no forbidden name gets through, whatever the parent or the extras hold (property)', () => {
     const forbidden = fc.oneof(fc.constantFrom('CLAUDE_', 'ANTHROPIC_', 'GEMINI_', 'GOOGLE_', 'SBRAIN_CRED_').chain((p) =>
       fc.stringMatching(/^[A-Z0-9_]{0,12}$/).map((s) => p + s)), fc.constantFrom('OPENAI_API_KEY', 'CODEX_API_KEY', 'CLAUDECODE'));
-    const any = fc.oneof(forbidden, fc.constantFrom(...CODEX_ENV_ALLOW), fc.stringMatching(/^(LC|GIT)_[A-Z]{1,8}$/), fc.stringMatching(/^[A-Z][A-Z0-9_]{0,15}$/));
+    const any = fc.oneof(forbidden, fc.constantFrom('PATH', 'HOME', 'GH_TOKEN'), fc.stringMatching(/^(LC|GIT)_[A-Z]{1,8}$/), fc.stringMatching(/^[A-Z][A-Z0-9_]{0,15}$/));
     fc.assert(fc.property(fc.dictionary(any, fc.string()), fc.dictionary(any, fc.string()), (parent, extra) => {
       const env = codexEnv({ parentEnv: parent, home: HOME, sessionToken: TOKEN, extraEnv: extra });
       return Object.keys(env).every((k) => !FORBIDDEN_NAME.test(k) && !k.startsWith('SBRAIN_CRED_') && !forbiddenInCodexEnv(k))

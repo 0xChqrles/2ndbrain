@@ -106,8 +106,6 @@ describe.skipIf(!TEST_DB_URL)('halt with the gate and the proxy (live database)'
     await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('cos', 'cos', 'step', '{}', ${'0'.repeat(64)})`;
   });
   afterAll(async () => {
-    const [row] = await db.sql<{ broken: string | null }[]>`SELECT audit_verify()::text AS broken`;
-    expect(row?.broken ?? null).toBeNull();
     await db.drop();
   });
   afterEach(async () => {

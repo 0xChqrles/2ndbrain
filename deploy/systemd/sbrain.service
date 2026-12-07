@@ -24,11 +24,8 @@ RestartSec=5
 # what is left in the cgroup (KillMode=control-group, the default), sudo children included.
 TimeoutStopSec=40
 
-# No sandboxing: the agent sessions need the whole host, sudo included (D-239, D-242; the v1.1 hardening block is
-# withdrawn, D-273). The memory cap is for reliability: a runaway session is OOM-killed inside this unit, not
-# PostgreSQL. Raise it with a drop-in on a bigger host.
-UMask=0027
-MemoryMax=12G
+# No sandboxing, no memory cap, no umask: the agent sessions need the whole host, sudo included (D-239, D-242,
+# D-273, D-323).
 
 [Install]
 WantedBy=multi-user.target

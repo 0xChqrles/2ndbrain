@@ -16,7 +16,7 @@
 //      stopped the bundle before any effect: the CoS re-proposes) with one owner notification for each that ran
 //      (what was done), no approval at all, one
 //      `sim_outbox` row and one commitment equal to the last bundle, no failed or pending job, no notification still
-//      due, no open session, at most one `ok` run per activation, the Lead's reply used, and a valid audit chain.
+//      due, no open session, at most one `ok` run per activation, the Lead's reply used.
 //
 // Randomized nth variants (M4, issue #37; D-218): HITS records how many times each point is reached in the first
 // process of each flow (main, S-stale follow-up). Two traced runs without a crash
@@ -363,8 +363,6 @@ async function assertExactlyOnce(expect: Expect, sql: Sql, tg: TelegramBotMock, 
   expect(await sql`SELECT agent_id FROM runs WHERE status IN ('queued', 'running')`).toEqual([]);
   expect(await sql`SELECT agent_id, trigger_kind FROM runs WHERE status = 'ok'
                    GROUP BY agent_id, trigger_kind, trigger_ref HAVING count(*) > 1`).toEqual([]);
-  const [audit] = await sql<{ v: string | null }[]>`SELECT audit_verify()::text AS v`;
-  expect(audit?.v).toBeNull();
 }
 
 // ─────────────────────────────── the scenarios ───────────────────────────────

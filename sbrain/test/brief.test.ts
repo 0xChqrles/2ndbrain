@@ -133,8 +133,6 @@ describe.skipIf(!TEST_DB_URL)('daily brief (live database, mock Telegram)', () =
   });
   afterAll(async () => {
     await tg.stop();
-    const [r] = await db.sql<{ broken: string | null }[]>`SELECT audit_verify()::text AS broken`;
-    expect(r?.broken ?? null).toBeNull();
     await db.drop();
     rmSync(dataDir, { recursive: true, force: true });
   });

@@ -27,7 +27,7 @@ import { parseFocus } from '../commands.js';
 import { APP_CSS, APP_JS, iconPng, MANIFEST, SW_JS } from './assets.js';
 import { authenticate, csrfOk, listDevices, pairingCodeLive, readCookie, redeemPairingCode, sessionCookie, type Device } from './auth.js';
 import { esc, form, links, md, page, plain, when } from './html.js';
-import { allowedEndpoint } from './push.js';
+import { pushEndpoint } from './push.js';
 
 export interface WebDeps {
   sql: Sql;
@@ -224,8 +224,9 @@ export function createWebServer(deps: WebDeps): Server {
     if (path !== '/push/subscribe') throw new HttpError(404, 'not found');
     const p256dh = typeof sub.keys?.p256dh === 'string' ? sub.keys.p256dh : '';
     const auth = typeof sub.keys?.auth === 'string' ? sub.keys.auth : '';
-    if (!allowedEndpoint(endpoint) || !/^[A-Za-z0-9_-]{80,100}$/.test(p256dh) || !/^[A-Za-z0-9_-]{16,30}$/.test(auth)) {
-      throw new HttpError(400, 'not a push subscription this server posts to');
+    // Keys must be base64url (encryption decodes them); the endpoint any http(s) URL (no host allowlist, D-323).
+    if (!pushEndpoint(endpoint) || !/^[A-Za-z0-9_-]+=*$/.test(p256dh) || !/^[A-Za-z0-9_-]+=*$/.test(auth)) {
+      throw new HttpError(400, 'not a push subscription');
     }
     await deps.sql`
       INSERT INTO web_push_subscriptions (device_id, endpoint, p256dh, auth) VALUES (${device.id}, ${endpoint}, ${p256dh}, ${auth})

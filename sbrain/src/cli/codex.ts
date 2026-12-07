@@ -9,7 +9,7 @@
 //           refresh token, and the two copies break each other. The home is not in the restic backup (ops/backup.ts DATA_PATHS): after a restore,
 //           sign in again. A running serve sees a new account at its next restart (core/lanes.ts reads the homes).
 //   status  each account: its home and mode, whether it is signed in (`codex login status`, which only reads the home),
-//           and its last plan_windows rows (the poller's, D-303); every codex child gets the allowlisted env (D-243).
+//           and its last plan_windows rows (the poller's, D-303); every codex child gets the parent's env minus vendor credentials (D-243, D-323).
 
 import { spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
@@ -35,7 +35,7 @@ export interface CodexWindowRow {
 export interface CodexCliDeps {
   dataDir: string;
   codexBin: string;
-  /** The env the allowlist reads from; default process.env. */
+  /** The env the child inherits (minus vendor credentials); default process.env. */
   parentEnv?: NodeJS.ProcessEnv;
   /** The codex rows of plan_windows; null when there is no database to read. */
   windows?: () => Promise<readonly CodexWindowRow[] | null>;

@@ -7,7 +7,7 @@ watcher) on a scratch database seeded with the synthetic world (`../synthetic/wo
 
 | Scenario | Covers | What it asserts |
 |---|---|---|
-| `main-flow` | §15.1 main flow, with the commitment path | duplicate delivery dropped; Q-read → case (`group_ask_on_owner_project`, deadline Fri 4 Dec 18:00 Paris, respond by Wed 17:30); forced consult answered; bundle `chat.send` + `commitment.record`, approved by the gate and executed at once (D-258: no card, no approval); the draft speaks to Alex, not about him; case `done`, one `sim_outbox` row, one commitment due at the ask's deadline; the owner gets one `done` notification (tier `decide`, the 13:30 window) saying what went out; no open session, audit chain valid; the next morning (Wed 08:30) the daily brief lists "Due from you: … (Alex) · Fri 4 Dec" and the health line (step 13, M3) |
+| `main-flow` | §15.1 main flow, with the commitment path | duplicate delivery dropped; Q-read → case (`group_ask_on_owner_project`, deadline Fri 4 Dec 18:00 Paris, respond by Wed 17:30); forced consult answered; bundle `chat.send` + `commitment.record`, approved by the gate and executed at once (D-258: no card, no approval); the draft speaks to Alex, not about him; case `done`, one `sim_outbox` row, one commitment due at the ask's deadline; the owner gets one `done` notification (tier `decide`, the 13:30 window) saying what went out; no open session; the next morning (Wed 08:30) the daily brief lists "Due from you: … (Alex) · Fri 4 Dec" and the health line (step 13, M3) |
 | `s-stale` | §15.1 S-stale (M1) | the reply is queued while the outbox is held; Alex writes again in the thread → the queued bundle is `invalidated`, the case goes to revision 1 and the CoS rechecks (no new case for the follow-up); when the outbox resumes the dead bundle never executes and only the rechecked reply sends, once, with one commitment |
 | `s-audit` | D-129 S-audit, synthetic analog (M0 part), D-263 | an intro in a group chat, then Bob forwards the audit file and asks: one case (the intro opens none), the event carries `forwarded` and `attachment` badges and one stored file; the forced Lead consult is answered (any sender's technical ask on a project consults its Lead, D-263); the reply asks which revision was audited, goes out at once and the owner is told. Its CoS and Writer cassettes are hand-written until re-recorded (D-263) |
 | `s-own` | §15.1 S-own (M2), the brief half (M3, issue #28) | two owner promises in #runtime become observed owner commitments silently (no case, no card): one due Wed 18:00, one undated with a follow-up Fri 09:30; the daily brief lists both under "New commitments you made" with [ok] [fix]; ok confirms the first, fix rejects the second and drops its commitment; the brief is edited to the outcomes |
@@ -16,7 +16,7 @@ watcher) on a scratch database seeded with the synthetic world (`../synthetic/wo
 
 Every run also ends with the same invariants: no job failed; one `sim_outbox` row per succeeded `chat.send` execution,
 no approval used twice, every executed asked action consumed an approval (exactly once; an auto action has none, D-258); every Telegram card carries
-the synthetic label and the three D-121 buttons, bound to one proposal; the audit chain verifies; and, with cassettes,
+the synthetic label and the three D-121 buttons, bound to one proposal; and, with cassettes,
 every cassette of the scenario was used.
 
 ## Running
@@ -104,7 +104,7 @@ Expectations (every key optional; `of` names the message whose case or event is 
 | `commitments` | `{count, due, side}` |
 | `approvals`, `open_sessions`, `cards` | counts (cards = Telegram messages that carried buttons) |
 | `ledger_rows` | ledger rows, checked with cassettes only (0 = no model was called live) |
-| `audit_valid`, `halted` | booleans |
+| `halted` | boolean |
 | `bot_replies_match`, `card_edits_match` | patterns over the bot's plain replies and the edited cards |
 | `messages_match` | patterns over every message the bot sent (cards and paused-cases cards included) |
 | `owner_setting` | `{key: value}` |

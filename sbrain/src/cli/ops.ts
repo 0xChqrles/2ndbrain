@@ -66,7 +66,7 @@ export async function runOps(command: string, argv: readonly string[], io: Io): 
         const { backup, restoreTest } = await import('../ops/backup.js');
         if (command === 'backup') {
           const r = await backup(c, sql);
-          io.out(r.ok ? `backup ok: snapshot ${r.snapshot}, dump ${r.manifest?.dump_bytes} bytes, audit seq ${r.manifest?.audit_head?.seq ?? '-'}`
+          io.out(r.ok ? `backup ok: snapshot ${r.snapshot}, dump ${r.manifest?.dump_bytes} bytes`
             : `backup FAILED: ${r.error}`);
           return r.ok ? 0 : 1;
         }

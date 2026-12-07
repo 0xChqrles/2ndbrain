@@ -5,9 +5,9 @@
 //     leading its own process group and registered in core/children.ts: a halt SIGKILLs its whole tree within a second,
 //     without the DB (core/proctree.ts), its Bash children and their setsid grandchildren included (C5). Closing the
 //     session ends its stdin (the server exits 0), then kills what is left in its group, as runHeadless does (D-274).
-//   • Env: an allowlist (codexEnv: PATH, HOME, SHELL, LANG, … what git in a worktree needs, CODEX_HOME,
-//     SBRAIN_SESSION_TOKEN), never the parent's env: no Claude, Anthropic, Gemini or Google variable and no OpenAI or
-//     Codex API key reaches the child (D-243; the account bills its ChatGPT plan, C4). Zero-tolerance test.
+//   • Env: the parent's whole env (codexEnv; no allowlist, D-323) plus CODEX_HOME and SBRAIN_SESSION_TOKEN, minus the
+//     vendor credentials: no Claude, Anthropic, Gemini or Google variable and no OpenAI or Codex API key reaches the
+//     child (D-243; the account bills its ChatGPT plan, C4). Zero-tolerance test.
 //   • Thread: `thread/start` (`fresh`; `once` is ephemeral) or `thread/resume <id>`, with `approvalPolicy: 'never'`,
 //     sandbox `danger-full-access` (D-239), the system addition as `developerInstructions`, and the sbrain MCP server
 //     as thread config `mcp_servers.sbrain` (streamable HTTP, `bearer_token_env_var = SBRAIN_SESSION_TOKEN`: the token
@@ -94,9 +94,9 @@ export interface CodexEngine {
   /** The rung's model and reasoning effort (codexRung). */
   model: string;
   effort: Effort;
-  /** What a worktree needs beyond the allowlist (codexEnv; filtered by the same D-243 rule). */
+  /** What a worktree needs beyond the parent's env (codexEnv; filtered by the same D-243 rule). */
   extraEnv?: Readonly<Record<string, string>>;
-  /** The env the allowlist reads from; default process.env. */
+  /** The env the child inherits (minus vendor credentials); default process.env. */
   parentEnv?: NodeJS.ProcessEnv;
   log?: Logger;
   /** Each `account/rateLimits/updated` during a turn (the poller merges them into plan_windows, plan C7). */
@@ -123,12 +123,6 @@ export function codexRung(models: Models, route: string): { model: string; effor
 
 // ─────────────────────────────── env ───────────────────────────────
 
-/** Variables copied from the parent when set: the shell, the locale, and what git and gh need in a worktree. */
-export const CODEX_ENV_ALLOW: readonly string[] = ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LANGUAGE', 'TERM', 'TMPDIR',
-  'TZ', 'SSH_AUTH_SOCK', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME', 'XDG_RUNTIME_DIR', 'GH_TOKEN', 'GITHUB_TOKEN'];
-/** Prefixes copied from the parent: the locale categories and git's own variables. */
-export const CODEX_ENV_ALLOW_PREFIXES: readonly string[] = ['LC_', 'GIT_'];
-
 /**
  * Names that never reach a codex child (D-243): another vendor's credential or endpoint in a third-party harness, or
  * an OpenAI/Codex API key that would bill the API instead of the account's ChatGPT plan (C4); sbrain's own dev
@@ -141,14 +135,14 @@ export function forbiddenInCodexEnv(name: string): boolean {
 
 /**
  * The env of any codex child sbrain starts (a session's app-server, the poller's, `sbrain codex login|status`): the
- * allowlist from the parent, the extras, then CODEX_HOME. Same D-243 rule for every one.
+ * parent's whole env (no allowlist, D-323) and the extras, each minus the D-243 vendor credentials, then CODEX_HOME.
+ * A parent's SBRAIN_SESSION_TOKEN is not inherited: it is per session, set by codexEnv.
  */
 export function codexHomeEnv(o: { parentEnv: NodeJS.ProcessEnv; home: string; extraEnv?: Readonly<Record<string, string>> | undefined })
   : Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(o.parentEnv)) {
-    if (v === undefined || forbiddenInCodexEnv(k)) continue;
-    if (CODEX_ENV_ALLOW.includes(k) || CODEX_ENV_ALLOW_PREFIXES.some((p) => k.startsWith(p))) env[k] = v;
+    if (v !== undefined && !forbiddenInCodexEnv(k) && k !== SESSION_TOKEN_ENV) env[k] = v;
   }
   for (const [k, v] of Object.entries(o.extraEnv ?? {})) if (!forbiddenInCodexEnv(k)) env[k] = v;
   env['SHELL'] ??= '/bin/bash'; // the shell tool needs one; systemd units set none
@@ -156,7 +150,7 @@ export function codexHomeEnv(o: { parentEnv: NodeJS.ProcessEnv; home: string; ex
   return { ...env, CODEX_HOME: o.home };
 }
 
-/** The codex child's env: the allowlist from the parent, the engine's extras, then CODEX_HOME and the session token. */
+/** The codex child's env: the parent's, the engine's extras, then CODEX_HOME and the session token (D-243 filtered). */
 export function codexEnv(o: { parentEnv: NodeJS.ProcessEnv; home: string; sessionToken: string;
   extraEnv?: Readonly<Record<string, string>> | undefined }): Record<string, string> {
   return { ...codexHomeEnv(o), [SESSION_TOKEN_ENV]: o.sessionToken };

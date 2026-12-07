@@ -52,8 +52,6 @@ describe.skipIf(!TEST_DB_URL)('recap cards (S-chat memory, mock Telegram, live d
   });
   afterAll(async () => {
     await tg.stop();
-    const [row] = await db.sql<{ broken: string | null }[]>`SELECT audit_verify()::text AS broken`;
-    expect(row?.broken ?? null).toBeNull();
     await db.drop();
     rmSync(tmp, { recursive: true, force: true });
   });

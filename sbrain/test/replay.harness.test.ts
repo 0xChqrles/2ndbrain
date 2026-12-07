@@ -81,7 +81,7 @@ describe.skipIf(!TEST_DB_URL)('replay harness', () => {
       { clock: '+3h' },
       { expect: { name: 'done once', case: { of: 'main', state: 'done' }, proposal: { of: 'main', statuses: ['invalidated', 'approved'] },
         outbox: { count: 1, match: ['by Friday'] }, commitments: { count: 1, due: ['2026-12-04T17:00:00Z'], side: 'me' },
-        approvals: 0, open_sessions: 0, audit_valid: true, ledger_rows: 0 } },
+        approvals: 0, open_sessions: 0, ledger_rows: 0 } },
     ]);
     const r = await runScenario({ scenario: s, sql: db.sql, mode: 'cassette', workDir, engine: fakeSteps() });
     expect(r.ok, formatResult(r, true).join('\n')).toBe(true);
@@ -111,7 +111,7 @@ describe.skipIf(!TEST_DB_URL)('replay harness', () => {
       { clock: '+1m' },
       { expect: { name: 'restarted: sent once', case: { of: 'main', state: 'done', revision: 1 },
         proposal: { of: 'main', statuses: ['invalidated', 'approved'] }, approvals: 0, outbox: { count: 1 },
-        commitments: { count: 1 }, open_sessions: 0, audit_valid: true } },
+        commitments: { count: 1 }, open_sessions: 0 } },
     ]);
     const r = await runScenario({ scenario: s, sql: db.sql, mode: 'cassette', workDir, engine: fakeSteps() });
     expect(r.ok, formatResult(r, true).join('\n')).toBe(true);

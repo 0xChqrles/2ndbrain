@@ -2,8 +2,8 @@
 // in plan_windows (lane `codex`), so the picker, the brief's Lanes line, `sbrain status` and `/status` see it as they see
 // the Claude plans.
 //   • Every CODEX_POLL_MS (5 min, the first at start) each account in turn gets a short-lived stdio `codex app-server`
-//     under its CODEX_HOME (the allowlisted env of every codex child, D-243): `initialize`, `account/rateLimits/read`
-//     (no reset-credit details), then its stdin is closed and what is left of it killed. Never the managed daemon (C1).
+//     under its CODEX_HOME (every codex child's env: the parent's minus vendor credentials, D-243): `initialize`,
+//     `account/rateLimits/read` (no reset-credit details), then its stdin is closed and what is left of it killed. Never the managed daemon (C1).
 //   • Halt (C5): each child is registered in core/children.ts (a halt kills its tree within a second, without the DB),
 //     and none is spawned while the halt sentinel exists. stop() kills a poll in flight. A poll that skipped an account
 //     for the sentinel is run again as soon as the sentinel is gone (checked every CODEX_RESUME_CHECK_MS, a file test,
@@ -43,7 +43,7 @@ export interface CodexPollerOptions {
   everyMs?: number | null;
   /** Default CODEX_RESUME_CHECK_MS (only with a timer). */
   resumeCheckMs?: number;
-  /** The env the allowlist reads from; default process.env. */
+  /** The env the child inherits (minus vendor credentials); default process.env. */
   parentEnv?: NodeJS.ProcessEnv;
   requestMs?: number;
   /** The writer (tests); default codexMeter(sql). */

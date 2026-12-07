@@ -178,8 +178,8 @@ event or owner message ─▶ orch: case step due / message for agent X
 ### 3.4 Hardware and sizing
 
 8 vCPU, 32 GB RAM, 300 GB NVMe from the first real use [ASSUMPTION]. A Claude Code session holds about 200 MiB
-steady (measured in S01). Concurrency: 2 missions plus the CoS and Lead sessions, with one slot always reserved for
-the owner's interactive work. Region: EU (Q4).
+steady (measured in S01). Concurrency is not capped and no slot is reserved (D-317, D-323): the machine is sized
+for the work it runs. Region: EU (Q4).
 
 ### 3.5 Nodes
 
@@ -562,9 +562,9 @@ interrupt and resume.
 >
 > **As built (D-301, step 4, plan C1, C3–C6, C8):** the `codex` driver (`sbrain/src/harness/codex/driver.ts`) spawns
 > one `codex app-server` stdio child per session, in its own process group and registered for halt (its whole tree
-> dies within a second, without the DB). Its env is an allowlist (PATH, HOME, SHELL, the locale, what git needs,
-> CODEX_HOME, SBRAIN_SESSION_TOKEN): no Claude, Anthropic, Gemini or Google variable and no OpenAI or Codex API key
-> (D-243). A session is a Codex thread (`thread/start`, ephemeral for a one-off, or `thread/resume`) with approvals
+> dies within a second, without the DB). Its env is the parent's whole env plus CODEX_HOME and SBRAIN_SESSION_TOKEN
+> (no allowlist, D-323), minus the vendor credentials: no Claude, Anthropic, Gemini or Google variable and no OpenAI or
+> Codex API key (D-243). A session is a Codex thread (`thread/start`, ephemeral for a one-off, or `thread/resume`) with approvals
 > `never`, sandbox `danger-full-access`, the system addition as `developerInstructions` and the sbrain MCP server as
 > thread config `mcp_servers.sbrain` with `bearer_token_env_var = SBRAIN_SESSION_TOKEN` [UNVERIFIED live]. The model
 > is the route's codex rung (gpt-6.2-sol, medium for missions, high for the review), checked against `model/list` at
@@ -800,9 +800,8 @@ the Writer (D-248); the deterministic prefilter keeps noise away from it.
 ### 13.1 Observability — D-34
 
 Our tables are the trace: `runs`, `actions`, `executions`, `ledger`, `notifications`, `case_transitions`,
-`mission_events`. `sbrain trace <id>` walks any of them (as built, M0). The audit log stays append-only; its hash
-chain is dropped (D-239). *As built (step 2, plan G8, D-283):* the chain, `sbrain audit verify` and the monitor's daily
-check are still there; dropping them is a later cleanup, not a step-2 item.
+`mission_events`. `sbrain trace <id>` walks any of them (as built, M0). The audit log has no hash chain and is not
+append-only (D-239, D-323; migration 0028): no `sbrain audit verify`, no daily check.
 *As built (step 4, plan L12, D-293):* each run records the lane that served it (`runs.engine`), the model the engine
 reported (`runs.model`, else the pick's) and its token usage as the engine saw it (`runs.tokens`: input, output, cache
 read and write, thinking; the proxy ledger stays the metering authority); `sbrain trace` prints them on the run line,

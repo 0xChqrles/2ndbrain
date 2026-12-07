@@ -109,8 +109,7 @@
         "messages_match": [
           "3 items held during focus",
           "Mission m-12 is blocked"
-        ],
-        "audit_valid": true
+        ]
       }
     }
   ]

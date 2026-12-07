@@ -2,7 +2,7 @@
 // D-113; as built: D-229, D-230).
 //
 //   backup()        pg_dump -Fc of the instance database into <data dir>/backup/ with a manifest (migration version,
-//                   audit head, row counts, the dump's SHA-256), then one restic snapshot of that spool plus the data
+//                   row counts, the dump's SHA-256), then one restic snapshot of that spool plus the data
 //                   files worth keeping (attachments, the web cockpit's VAPID key, the cockpit cursor). restic encrypts
 //                   and deduplicates; the repository is off-box (rest-server --append-only, S3 with object lock, sftp…).
 //                   The agents' work is kept too (D-273): `worktrees/` (a Lead's uncommitted files) and `mirrors/`
@@ -13,9 +13,8 @@
 //                   6 monthly). Not backed up: secrets (/etc/sbrain/creds, the Telegram session, the Lead login),
 //                   and the code (git).
 //   restoreTest()   restores the latest snapshot's spool into a temporary directory, checks the dump's SHA-256,
-//                   pg_restore's it into a scratch database, and checks there: the migration version, the row counts
-//                   and the audit-chain head against the manifest, the chain itself, and the exactly-once data
-//                   invariants; then migrates the copy forward to this code's schema. `sbrain selftest` runs after it
+//                   pg_restore's it into a scratch database, and checks there: the migration version and the row
+//                   counts against the manifest, and the exactly-once data invariants; then migrates the copy forward to this code's schema. `sbrain selftest` runs after it
 //                   in the same unit (deploy/systemd/sbrain-restore-test.service).
 //
 // Both record their run as a check (`backup`, `restore_test`); a failure is alert 4. Error details recorded or logged
@@ -37,7 +36,6 @@ import { createPool, type Sql } from '../core/db.js';
 import type { JsonObject } from '../core/hash.js';
 import type { Logger } from '../core/log.js';
 import { migrate } from '../core/migrate.js';
-import { auditHead, verifyAuditChain } from '../gate/audit.js';
 import { recordCheck } from './checks.js';
 
 /** Tables whose row counts the manifest records and the restore test compares (the durable state that matters). */
@@ -80,7 +78,6 @@ export interface Manifest {
   instance: string;
   at: string;
   migration: number;
-  audit_head: { seq: number; hash: string } | null;
   counts: Record<string, number>;
   dump_sha256: string;
   dump_bytes: number;
@@ -134,13 +131,12 @@ function sha256File(path: string): Promise<string> {
 
 export async function readManifestState(sql: Sql): Promise<Omit<Manifest, 'format' | 'instance' | 'at' | 'dump_sha256' | 'dump_bytes'>> {
   const [m] = await sql<{ v: number | null }[]>`SELECT max(version) AS v FROM schema_migrations`;
-  const head = await auditHead(sql);
   const counts: Record<string, number> = {};
   for (const t of COUNTED_TABLES) {
     const [r] = await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM ${sql(t)}`;
     counts[t] = r?.n ?? 0;
   }
-  return { migration: m?.v ?? 0, audit_head: head ? { seq: head.seq, hash: head.hash } : null, counts };
+  return { migration: m?.v ?? 0, counts };
 }
 
 async function ensureRepo(c: BackupConfig): Promise<void> {
@@ -166,7 +162,7 @@ export async function backup(c: BackupConfig, sql: Sql): Promise<BackupResult> {
   try {
     mkdirSync(spool, { recursive: true, mode: 0o700 });
     // The manifest's state is read before the dump starts, so every count is ≤ the dump's (rows only get added between);
-    // the restore test compares counts as "at least", and the audit head as "present and verifying".
+    // the restore test compares counts as "at least".
     const state = await readManifestState(sql);
     const tmpDump = join(spool, 'sbrain.dump.tmp');
     await runTool(c.pgDump ?? 'pg_dump', ['--format=custom', '--no-owner', '--no-acl', `--dbname=${c.dbUrl}`],
@@ -189,7 +185,7 @@ export async function backup(c: BackupConfig, sql: Sql): Promise<BackupResult> {
         '--keep-monthly', '6', '--prune'], 'restic forget');
     }
     const detail: JsonObject = { snapshot, dump_bytes: manifest.dump_bytes, dump_sha256: manifest.dump_sha256,
-      migration: manifest.migration, audit_seq: manifest.audit_head?.seq ?? null, ms: Date.now() - started,
+      migration: manifest.migration, ms: Date.now() - started,
       pruned: !c.appendOnly };
     await recordCheck(sql, { kind: 'backup', ok: true, detail });
     c.log.info('backup done', { snapshot, bytes: manifest.dump_bytes, ms: Date.now() - started });
@@ -267,10 +263,6 @@ export async function restoreTest(c: BackupConfig, sql: Sql, o: { keep?: boolean
       const short = Object.entries(manifest.counts).filter(([t, n]) => (state.counts[t] ?? -1) < n);
       add('row counts at least the manifest\'s', short.length === 0,
         short.length === 0 ? `${Object.keys(manifest.counts).length} tables` : short.map(([t, n]) => `${t} ${state.counts[t]}<${n}`).join(', '));
-      const chain = manifest.audit_head
-        ? await verifyAuditChain(copy, { anchor: manifest.audit_head }) : await verifyAuditChain(copy);
-      add('audit chain verifies (anchored at the manifest head)', chain.ok,
-        chain.ok ? `${chain.rows} rows` : `broken at ${chain.broken?.seq} (${chain.broken?.reason})`);
       for (const inv of await dataInvariants(copy)) checks.push(inv);
       const applied = await migrate(copy);
       add('migrates forward to this code', true, applied.length === 0 ? 'already current' : `applied ${applied.join(', ')}`);

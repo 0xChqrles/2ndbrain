@@ -55,8 +55,6 @@ describe.skipIf(!TEST_DB_URL)('attention (live database)', () => {
       } } };
   });
   afterAll(async () => {
-    const [r] = await db.sql<{ broken: string | null }[]>`SELECT audit_verify()::text AS broken`;
-    expect(r?.broken).toBeNull();
     await db.drop();
   });
   beforeEach(async () => {
@@ -250,8 +248,6 @@ describe.skipIf(!TEST_DB_URL)('S-async and R9 (live database, step fakes)', () =
     };
   });
   afterAll(async () => {
-    const [r] = await db.sql<{ broken: string | null }[]>`SELECT audit_verify()::text AS broken`;
-    expect(r?.broken).toBeNull();
     rmSync(dataDir, { recursive: true, force: true });
     await db.drop();
   });

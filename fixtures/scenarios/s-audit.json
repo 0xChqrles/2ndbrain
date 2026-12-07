@@ -30,8 +30,7 @@
       "outbox": { "count": 1 },
       "notified": { "delivered": ["done"] },
       "messages_match": ["Replied to Bob in #runtime-audit-intro"],
-      "ledger_rows": 0,
-      "audit_valid": true
+      "ledger_rows": 0
     } }
   ],
   "pending": [

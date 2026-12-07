@@ -104,8 +104,6 @@ describe.skipIf(!TEST_DB_URL)('gate (live database)', () => {
     }
   });
   afterAll(async () => {
-    const [{ broken } = { broken: 'x' }] = await db.sql<{ broken: string | null }[]>`SELECT audit_verify()::text AS broken`;
-    expect(broken).toBeNull(); // the audit chain stays intact through every test
     await db.drop();
   });
   beforeEach(async () => {
@@ -293,14 +291,10 @@ describe.skipIf(!TEST_DB_URL)('gate (live database)', () => {
     expect(await runOutbox(db.sql, deps)).toEqual([{ actionId: expect.any(String), status: 'failed', reason: 'not_sent' }]);
   });
 
-  it('the audit log is append-only and its chain holds under 20 concurrent writers', async () => {
-    await db.sql`INSERT INTO audit_log (actor, event) VALUES ('t', 'probe')`;
-    await expect(db.sql`UPDATE audit_log SET actor = 'x'`).rejects.toThrow(/append-only/);
-    await expect(db.sql`DELETE FROM audit_log`).rejects.toThrow(/append-only/);
+  it('the audit log takes 20 concurrent writers, each row with its own seq and time (no chain, D-323)', async () => {
     await Promise.all(Array.from({ length: 20 }, (_, i) => db.sql`INSERT INTO audit_log (actor, event) VALUES ('t', ${`c${i}`})`));
-    const [r] = await db.sql<{ broken: string | null; gaps: number }[]>`
-      SELECT audit_verify()::text AS broken,
-             (SELECT count(*)::int FROM (SELECT seq - lag(seq) OVER (ORDER BY seq) AS d FROM audit_log) x WHERE d <> 1) AS gaps`;
-    expect(r).toEqual({ broken: null, gaps: 0 });
+    const [r] = await db.sql<{ n: number; seqs: number; timed: number }[]>`
+      SELECT count(*)::int AS n, count(DISTINCT seq)::int AS seqs, count(at)::int AS timed FROM audit_log WHERE actor = 't'`;
+    expect(r).toEqual({ n: 20, seqs: 20, timed: 20 });
   });
 });

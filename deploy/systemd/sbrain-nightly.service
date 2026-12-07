@@ -15,12 +15,3 @@ EnvironmentFile=/etc/sbrain/sbrain.env
 Environment=CREDENTIALS_DIRECTORY=/etc/sbrain/creds NODE_ENV=production OTEL_SDK_DISABLED=true
 ExecStart=/opt/sbrain/node/bin/node /srv/sbrain/app/sbrain/dist/main.js nightly
 TimeoutStartSec=infinity
-NoNewPrivileges=yes
-ProtectSystem=strict
-ReadWritePaths=/srv/sbrain/home
-ProtectHome=yes
-PrivateTmp=yes
-PrivateDevices=yes
-CapabilityBoundingSet=
-SystemCallFilter=@system-service
-UMask=0077

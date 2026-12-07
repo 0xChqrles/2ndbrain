@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { webOptionsFromEnv } from '../src/cockpit/web/index.js';
-import { allowedEndpoint, b64u, createPushSender, encryptPayload, loadOrCreateVapid, unb64u, vapidAuthorization } from '../src/cockpit/web/push.js';
+import { b64u, pushEndpoint, createPushSender, encryptPayload, loadOrCreateVapid, unb64u, vapidAuthorization } from '../src/cockpit/web/push.js';
 
 // RFC 8291 Appendix A.
 const A = {
@@ -99,12 +99,11 @@ describe('web push crypto', () => {
     }
   });
 
-  it('posts only to known push services; 404/410 mean gone, errors are failures', async () => {
-    expect(allowedEndpoint('https://fcm.googleapis.com/fcm/send/x')).toBe(true);
-    expect(allowedEndpoint('https://web.push.apple.com/QGx')).toBe(true);
-    expect(allowedEndpoint('https://attacker.example/push')).toBe(false);
-    expect(allowedEndpoint('http://fcm.googleapis.com/x')).toBe(false);
-    expect(allowedEndpoint('https://fcm.googleapis.com:8443/x')).toBe(false);
+  it('posts to any http(s) push endpoint; 404/410 mean gone, errors are failures', async () => {
+    expect(pushEndpoint('https://fcm.googleapis.com/fcm/send/x')).toBe(true);
+    expect(pushEndpoint('https://push.example:8443/x')).toBe(true);
+    expect(pushEndpoint('http://push.example/x')).toBe(true);
+    expect(pushEndpoint('not a url')).toBe(false);
     const dir = mkdtempSync(join(tmpdir(), 'sbrain-vapid-'));
     const ua = createECDH('prime256v1');
     ua.generateKeys();
@@ -127,8 +126,10 @@ describe('web push crypto', () => {
       expect(await s.send(sub, msg)).toBe('failed');
       status = 0;
       expect(await s.send(sub, msg)).toBe('failed');
-      expect(await s.send({ ...sub, endpoint: 'https://attacker.example/x' }, msg)).toBe('gone');
-      expect(seen).toHaveLength(4);
+      status = 201;
+      expect(await s.send({ ...sub, endpoint: 'https://push.example/x' }, msg)).toBe('sent');
+      expect(seen).toHaveLength(5);
+      expect(seen[4]?.url).toBe('https://push.example/x');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -1,5 +1,5 @@
 // The checks behind a scenario's `expect` steps, and the invariants every replay ends with (exactly-once sends,
-// the audit chain, no failed job, no action card). Read-only: SELECTs only.
+// no failed job, no action card). Read-only: SELECTs only.
 
 import type { Sql } from '../../core/db.js';
 import type { JsonValue } from '../../core/hash.js';
@@ -214,10 +214,6 @@ export async function checkExpectation(ctx: CheckContext, e: Expectation): Promi
     const [r] = await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM sessions WHERE closed_at IS NULL`;
     cmp('open sessions', r?.n, e.open_sessions);
   }
-  if (e.audit_valid !== undefined) {
-    const [r] = await sql<{ v: string | null }[]>`SELECT audit_verify()::text AS v`;
-    cmp('audit chain valid', r?.v === null || r?.v === undefined, e.audit_valid);
-  }
   if (e.cards !== undefined) cmp('cards delivered to Telegram', cardCalls(ctx.tg).length, e.cards);
   if (e.bot_replies_match) {
     const replies = botReplies(ctx.tg).join('\n---\n');
@@ -274,8 +270,7 @@ export function latestBrief(tg: TelegramBotMock): { text: string; buttons: strin
 
 /**
  * What every replay must end with, whatever the scenario: no job failed; each sim send is one succeeded `chat.send`
- * execution (exactly-once), no idempotency key on two executions; no action card in Telegram (D-318); the audit chain
- * verifies.
+ * execution (exactly-once), no idempotency key on two executions; no action card in Telegram (D-318).
  */
 export async function closingInvariants(ctx: CheckContext): Promise<CheckResult[]> {
   const { sql } = ctx;
@@ -293,7 +288,5 @@ export async function closingInvariants(ctx: CheckContext): Promise<CheckResult[
   add('exactly once: one sim send per succeeded chat.send', x?.outbox === x?.sends, `sim_outbox ${x?.outbox}, chat.send executions ${x?.sends}`);
   add('no idempotency key on two executions', x?.dup_idem === 0, `${x?.dup_idem}`);
   add('no action card delivered (no approval cards, D-318)', cardCalls(ctx.tg).length === 0, `${cardCalls(ctx.tg).length} card(s)`);
-  const [v] = await sql<{ v: string | null }[]>`SELECT audit_verify()::text AS v`;
-  add('audit chain valid', v?.v === null, v?.v ?? 'clean');
   return out;
 }

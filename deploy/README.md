@@ -107,7 +107,7 @@ safe.
 2. a connector silent for over 2 minutes;
 3. a halt set by anything but you, or a route whose every lane its vendor refuses (one refused lane is silent: the
    next lane takes the work; sbrain has no reserve and no spend cap, D-316);
-4. a failed backup, restore test, selftest, nightly live run or daily audit-chain check.
+4. a failed backup, restore test, selftest or nightly live run.
 
 Alerts 3 and 4 are interrupts. Alerts 1 and 2 go into the daily brief. **The heartbeat** pings `SBRAIN_HEARTBEAT_URL`
 every 5 minutes while serve runs. Use any push monitor (healthchecks.io, Uptime Kuma, Better Stack): when the pings
@@ -121,7 +121,6 @@ stop, it alerts you. That covers "the box is down" without any code on the box.
 - the dump's hash;
 - the migration version;
 - the row counts;
-- the audit chain, anchored at the backup's head;
 - the exactly-once invariants;
 - the forward migration.
 

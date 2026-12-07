@@ -97,8 +97,6 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
   });
   afterAll(async () => {
     await new Promise<void>((r) => server.close(() => r()));
-    const [row] = await db.sql<{ broken: string | null }[]>`SELECT audit_verify()::text AS broken`;
-    expect(row?.broken ?? null).toBeNull();
     await db.drop();
     rmSync(tmp, { recursive: true, force: true });
   });
@@ -274,10 +272,11 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
     expect((await call('GET', '/threads')).body).toContain(`/thread/${threadId}`);
   });
 
-  it('push enrolment: a known push service only, with the device token; revoking the device drops it', async () => {
+  it('push enrolment: any push endpoint, with the device token; revoking the device drops it', async () => {
     const sub = { endpoint: 'https://fcm.googleapis.com/fcm/send/abc', keys: { p256dh: `B${'A'.repeat(86)}`, auth: 'A'.repeat(22) } };
     expect((await call('POST', '/push/subscribe', { json: sub })).status).toBe(403);
-    expect((await call('POST', '/push/subscribe', { json: { ...sub, endpoint: 'https://evil.example/x' }, headers: { 'X-CSRF': csrf } })).status).toBe(400);
+    expect((await call('POST', '/push/subscribe', { json: { ...sub, endpoint: 'not a url' }, headers: { 'X-CSRF': csrf } })).status).toBe(400);
+    expect((await call('POST', '/push/subscribe', { json: { ...sub, keys: { ...sub.keys, auth: 'no spaces!' } }, headers: { 'X-CSRF': csrf } })).status).toBe(400);
     expect((await call('POST', '/push/subscribe', { json: sub, headers: { 'X-CSRF': csrf } })).status).toBe(204);
     expect((await call('POST', '/push/subscribe', { json: sub, headers: { 'X-CSRF': csrf } })).status).toBe(204); // idempotent
     expect(await db.sql`SELECT device_id FROM web_push_subscriptions`).toEqual([{ device_id: deviceId }]);

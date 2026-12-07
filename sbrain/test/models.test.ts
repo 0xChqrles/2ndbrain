@@ -156,7 +156,10 @@ describe('eval route override (sbrain eval --model)', () => {
     expect(overrideRoute(defaultRoutes(), 'qreader=anthropic/claude-sonnet-5-5@high')['qreader']).toMatchObject({ model: 'claude-sonnet-5-5', effort: 'high' });
     expect(overrideRoute(defaultRoutes(), 'writer=gemini-3.6-flash')['writer']).toEqual({ provider: 'google', model: 'gemini-3.6-flash', thinking: 'low' });
     expect(defaultRoutes()['qreader']?.model).toBe('claude-opus-5-5'); // not mutated
-    expect(() => overrideRoute(defaultRoutes(), 'qreader=openai/gpt-6.2-sol')).toThrow(/runs anthropic/);
+    // a step route's codex rung, measured by the lane-quality eval (plan W3, D-312); no other provider change
+    expect(overrideRoute(defaultRoutes(), 'qreader=openai/gpt-6.2-sol')['qreader']).toEqual({ provider: 'openai', model: 'gpt-6.2-sol', effort: 'medium' });
+    expect(() => overrideRoute(defaultRoutes(), 'qreader=google/gemini-4-hydrogen')).toThrow(/runs anthropic/);
+    expect(() => overrideRoute(defaultRoutes(), 'writer=openai/gpt-6.2-sol@medium')).toThrow(/runs google/);
     expect(() => overrideRoute(defaultRoutes(), 'nope=claude-sonnet-5-5')).toThrow(/unknown route/);
     expect(() => overrideRoute(defaultRoutes(), 'qreader=claude-sonnet-5-5@huge')).toThrow(/bad effort/);
     expect(() => overrideRoute(defaultRoutes(), 'writer=gemini-x@high')).toThrow(/bad effort/);

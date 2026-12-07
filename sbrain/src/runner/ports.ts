@@ -39,7 +39,7 @@ export function createStepPorts(engine: StepEngine, opts: StepPortsOptions = {})
   const charter = (agent: 'qreader' | 'cos' | 'writer' | 'recap'): string => (opts.systemDir ? loadCharter(agent, opts.systemDir) : loadCharter(agent));
   // The pick's lane and model (orch's runStep, D-293) go to the engine; each model call's usage goes back to the run.
   const auth = (a: OrchStepAuth): StepAuth => ({ sessionToken: a.sessionToken, ...(a.lane ? { lane: a.lane } : {}),
-    ...(a.target ? { target: a.target } : {}) });
+    ...(a.account !== undefined ? { account: a.account } : {}), ...(a.target ? { target: a.target } : {}) });
   const metered = (a: OrchStepAuth): StepEngine => (a.onUsage === undefined ? engine : {
     name: engine.name,
     async run(spec, au) {

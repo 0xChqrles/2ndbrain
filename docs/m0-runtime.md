@@ -148,7 +148,10 @@ As built (D-146 to -3), imported from `src/runner/index.ts`:
   M0: `qreader` Haiku 5.5, `cos` Sonnet 5.5; since D-237 Opus 5.5 on every Anthropic route, at an explicit
   `--effort medium` since D-285; `writer` `gemini-4-hydrogen` at thinking low on the paid key, no retry model,
   then Opus 5.5 medium on a plan when Gemini refuses or fails, D-311). `serve` reads `<systemDir>/models.yaml` and
-  stops (exit 78) on a file that does not load or lacks a route the code runs (D-286).
+  stops (exit 78) on a file that does not load or lacks a route the code runs (D-286). With a codex account, serve
+  adds `openai: createCodexStepEngine(...)` (`src/runner/codex.ts`, D-312): a step on a codex rung runs one ephemeral,
+  read-only Codex thread per attempt with the step schema as `outputSchema`; every step route's codex rung is
+  `enabled: false` until its lane-quality eval, so none runs yet.
 - **Orch's ports:** `createStepPorts(engine, { systemDir?, style? }) → { qreader: QReader, cos: CosStep, writer:
   WriterStep }` (`src/runner/ports.ts`) is what `serve` passes as orch's `steps`. The Writer adapter runs the draft
   check (commitment lexicon, weekday names) with one retry and throws `draft_rejected` when the second draft is

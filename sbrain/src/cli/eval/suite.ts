@@ -21,7 +21,8 @@ import { loadCharter } from '../../runner/charters.js';
 import { createClaudeCliEngine } from '../../runner/claude-cli.js';
 import { addUsage, outputJsonSchema, StepError, type StepEngine, type StepSpec, type StepUsage } from '../../runner/engine.js';
 import { createRoutedEngine, defaultRoutes, routeTarget, type RouteTarget } from '../../runner/routes.js';
-import type { ClaudeCredentials } from '../../core/lanes.js';
+import type { ClaudeCredentials, CodexLaneConfig } from '../../core/lanes.js';
+import { createCodexStepEngine } from '../../runner/codex.js';
 import { EVALS_DIR, loadDataset, type EvalItem, type Suite } from './dataset.js';
 import { EVAL_INTERRUPT_SENDERS, NOTIFY_DELAY_MS, runItems } from './run.js';
 import { score, type SuiteReport } from './score.js';
@@ -33,8 +34,11 @@ export interface EvalOptions {
   mode: EvalLlmMode;
   /** A migrated, empty scratch database: the pipeline runs here (and, live, the metering proxy meters here). */
   sql: Sql;
-  /** Live modes: the subscription token for the `claude` children (never logged) and the binary. */
-  live?: { credentials: ClaudeCredentials; claudeBin?: string };
+  /**
+   * Live modes: the subscription token for the `claude` children (never logged) and the binary; `codex`: the account a
+   * route measured on `openai/<model>` runs on (the codex step engine, plan W3, D-312).
+   */
+  live?: { credentials: ClaudeCredentials; claudeBin?: string; codex?: { account: CodexLaneConfig; bin: string } };
   /**
    * The route table the live Q-reader runs with (default defaultRoutes(): the repo's system/models.yaml); `sbrain eval --model`
    * passes an override to measure a candidate model. Cassette mode replays what was recorded, whatever it says.
@@ -96,8 +100,11 @@ export async function runEvalSuite(o: EvalOptions): Promise<EvalResult> {
     stopProxy = () => new Promise((r) => proxy.close(() => r()));
     const proxyUrl = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`;
     const routes = o.routes ?? defaultRoutes();
+    const codex = o.live.codex;
     live = createRoutedEngine({ anthropic: createClaudeCliEngine({ proxyUrl, credentials: o.live.credentials,
-      command: o.live.claudeBin ?? 'claude', routes }) }, routes);
+      command: o.live.claudeBin ?? 'claude', routes }),
+    ...(codex ? { openai: createCodexStepEngine({ accounts: [codex.account], codexBin: codex.bin, routes, ...(o.log ? { log: o.log } : {}) }) } : {}) },
+    routes);
   }
   const base: StepEngine = o.engine ?? (o.mode === 'cassette' ? createCassetteEngine({ dir, mode: 'replay', stableIds: true })
     : o.mode === 'live' ? (live as StepEngine)
@@ -164,7 +171,7 @@ export async function storeEvalRun(sql: Sql, r: EvalResult): Promise<string> {
   } as unknown as JsonObject;
   const [row] = await sql<{ id: string }[]>`
     INSERT INTO eval_runs (suite, engine, route, prompt_bundle_sha, results, cost_usd)
-    VALUES (${r.report.suite}, ${r.mode === 'cassette' ? 'cassette' : 'claude-cli'}, ${'qreader'}, ${r.promptBundleSha},
+    VALUES (${r.report.suite}, ${r.mode === 'cassette' ? 'cassette' : r.route.provider === 'openai' ? 'codex' : 'claude-cli'}, ${'qreader'}, ${r.promptBundleSha},
             ${sql.json(results)}, ${null})
     RETURNING id`;
   if (!row) throw new Error('eval_runs insert failed');

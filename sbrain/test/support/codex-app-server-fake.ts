@@ -26,6 +26,7 @@ import type { Thread } from '../../src/harness/codex/protocol/v2/Thread.js';
 import type { ThreadItem } from '../../src/harness/codex/protocol/v2/ThreadItem.js';
 import type { TokenUsageBreakdown } from '../../src/harness/codex/protocol/v2/TokenUsageBreakdown.js';
 import type { Turn } from '../../src/harness/codex/protocol/v2/Turn.js';
+import type { CodexErrorInfo } from '../../src/harness/codex/protocol/v2/CodexErrorInfo.js';
 import type { TurnError } from '../../src/harness/codex/protocol/v2/TurnError.js';
 
 export interface FakeScript {
@@ -59,6 +60,10 @@ export interface FakeScript {
   errors?: Array<{ message: string; willRetry: boolean }>;
   /** Each turn ends `failed` with this as the turn's `error`, with no reply (a final `error` notification, if any, is in `errors`). */
   failWith?: string;
+  /** The `codexErrorInfo` of `failWith`'s turn error (e.g. `usageLimitExceeded`, D-312). */
+  failInfo?: CodexErrorInfo;
+  /** The reply of a turn whose prompt carries the step engines' retry note ("Your previous answer was rejected", D-312). */
+  retryReply?: string;
   /** Each turn completes with no agent message. */
   noReply?: boolean;
   /** As a child: write the process's pid to this file at start. */
@@ -103,9 +108,9 @@ export function fakeThread(id: string, cwd: string, model: string, turns: Turn[]
   };
 }
 
-function fakeTurn(id: string, status: Turn['status'], items: ThreadItem[] = [], error: string | null = null): Turn {
+function fakeTurn(id: string, status: Turn['status'], items: ThreadItem[] = [], error: string | null = null, info: CodexErrorInfo | null = null): Turn {
   return { id, rootTurnId: id, items, itemsView: 'full', status,
-    error: error === null ? null : { message: error, codexErrorInfo: null, additionalDetails: null, misalignment: null }, startedAt: nowS(),
+    error: error === null ? null : { message: error, codexErrorInfo: info, additionalDetails: null, misalignment: null }, startedAt: nowS(),
     completedAt: status === 'inProgress' ? null : nowS(), durationMs: status === 'inProgress' ? null : 1 };
 }
 
@@ -166,7 +171,7 @@ export function serveFakeAppServer(input: Readable, output: Writable, script: Fa
   const running = new Map<string, () => void>(); // turn id → interrupt
   let turnsPlayed = 0;
 
-  async function playTurn(threadId: string, turn: Turn, review: string | null = null): Promise<void> {
+  async function playTurn(threadId: string, turn: Turn, review: string | null = null, retry = false): Promise<void> {
     const t = threads.get(threadId)!;
     const nth = ++turnsPlayed;
     notify('turn/started', { threadId, turn });
@@ -219,7 +224,8 @@ export function serveFakeAppServer(input: Readable, output: Writable, script: Fa
       items.push(exited);
       notify('item/completed', { item: exited, threadId, turnId: turn.id, completedAtMs: Date.now() });
     } else if (!interrupted && script.failWith === undefined && script.noReply !== true) {
-      const text = answered.length === 0 ? (script.reply ?? 'done') : `${script.reply ?? 'done'} ${JSON.stringify(answered)}`;
+      const reply = retry && script.retryReply !== undefined ? script.retryReply : (script.reply ?? 'done');
+      const text = answered.length === 0 ? reply : `${reply} ${JSON.stringify(answered)}`;
       const id = `item-${++seq}`;
       notify('item/started', { item: messageItem(id, ''), threadId, turnId: turn.id, startedAtMs: Date.now() });
       const msg = messageItem(id, text);
@@ -229,7 +235,8 @@ export function serveFakeAppServer(input: Readable, output: Writable, script: Fa
     running.delete(turn.id);
     reportUsage(script.usageEarly !== true);
     const failed = script.failWith !== undefined && !interrupted;
-    const finished = fakeTurn(turn.id, interrupted ? 'interrupted' : failed ? 'failed' : 'completed', items, failed ? script.failWith! : null);
+    const finished = fakeTurn(turn.id, interrupted ? 'interrupted' : failed ? 'failed' : 'completed', items, failed ? script.failWith! : null,
+      failed ? script.failInfo ?? null : null);
     const i = t.turns.findIndex((x) => x.id === turn.id);
     t.turns[i] = finished;
     notify('turn/completed', { threadId, turn: finished });
@@ -275,7 +282,8 @@ export function serveFakeAppServer(input: Readable, output: Writable, script: Fa
           const turn = fakeTurn(`turn-${++seq}`, 'inProgress');
           t.turns.push(turn);
           respond(id, 'turn/start', { turn } satisfies TurnStartResponse);
-          void playTurn(threadId, turn);
+          const input = JSON.stringify(params['input'] ?? []);
+          void playTurn(threadId, turn, null, input.includes('Your previous answer was rejected'));
         };
         if (script.slowTurnStart === undefined) take();
         else setTimeout(take, script.slowTurnStart);

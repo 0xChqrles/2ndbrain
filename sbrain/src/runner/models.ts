@@ -171,6 +171,11 @@ export function claudeRoute(models: Models, name: string): { model: string; effo
 export const SESSION_ROUTES = ['lead', 'lead_thorough'] as const;
 /** The routes the built steps run by name (runner/steps/*: the Q-reader, the CoS case step, the recap, the Writer). */
 export const STEP_ROUTES = ['qreader', 'cos', 'recap', 'writer'] as const;
+/**
+ * The step routes whose ladder ends on a codex rung (§12.3, plan L6, W3): `enabled: false` until a lane-quality eval on
+ * recorded cases passes for the route (§13.3, D-312); test/codex.step.test.ts holds the repo's file to that.
+ */
+export const CODEX_STEP_ROUTES = ['qreader', 'cos', 'recap', 'bulk'] as const;
 /** The route missions are picked on by name (orch/missions.ts MISSION_ROUTE, D-305). */
 export const MISSION_ROUTE_NAME = 'mission';
 /** The cross-vendor review's route (orch/missions.ts REVIEW_ROUTE, D-309): rule other_vendor, a codex and a Claude rung. */
@@ -181,6 +186,12 @@ export interface RouteNeeds {
   sessions?: boolean;
   /** The providers that have a step engine (serve: anthropic and google); each step route's primary needs one. */
   stepEngines?: readonly Provider[];
+  /**
+   * The models the codex step engine runs (serve: CODEX_MODELS): an enabled codex rung on a step route (`qreader`, `cos`,
+   * `recap`, `bulk`; plan W3, D-312) must name one and give an effort, so a rung turned on in the file cannot fail every
+   * step it is picked for.
+   */
+  stepCodexModels?: readonly string[];
   /**
    * Missions run (serve): route `mission` must be an Anthropic route with an effort (its claude-plans rung runs the
    * claude binary), and each enabled codex rung must name a model the codex driver runs (D-307). Route `review` (the
@@ -214,6 +225,15 @@ export function routeProblems(models: Models, need: RouteNeeds): string[] {
       if (!r) out.push(`no route ${name}`);
       else if (!r.primary) out.push(`route ${name} runs a step: it needs a primary, not a rule`);
       else if (!need.stepEngines.includes(r.primary.provider)) out.push(`route ${name}: no step engine runs ${r.primary.provider} models`);
+    }
+  }
+  if (need.stepCodexModels) {
+    for (const name of CODEX_STEP_ROUTES) {
+      for (const s of models.routes[name]?.ladder ?? []) {
+        if (s.enabled && s.lane === 'codex' && !need.stepCodexModels.includes(s.model)) {
+          out.push(`route ${name}: the codex step engine does not run ${s.model} (${need.stepCodexModels.join(', ')})`);
+        }
+      }
     }
   }
   if (need.missions) {

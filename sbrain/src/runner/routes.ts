@@ -47,8 +47,9 @@ export function routeTarget(route: string, routes: Readonly<Record<string, Route
 
 /**
  * A measurement override (`sbrain eval --model qreader=claude-sonnet-5-5`): `<route>=[<provider>/]<model>[@<effort>]`.
- * The provider stays the route's (the eval runs one engine per provider); the effort stays the route's unless given.
- * The retry model is dropped: it belongs to the replaced model.
+ * The provider stays the route's (the eval runs one engine per provider), except an Anthropic step route measured on
+ * `openai/<model>`: its codex rung on the codex step engine, the lane-quality eval that may enable it (plan W3, D-312).
+ * The effort stays the route's unless given. The retry model is dropped: it belongs to the replaced model.
  */
 export function overrideRoute(routes: Readonly<Record<string, RouteTarget>>, spec: string): Record<string, RouteTarget> {
   const m = /^([a-z][a-z0-9_]*)=([a-z0-9/.-]+?)(?:@([a-z]+))?$/.exec(spec);
@@ -57,13 +58,19 @@ export function overrideRoute(routes: Readonly<Record<string, RouteTarget>>, spe
   const base = routes[name];
   if (!base) throw new Error(`unknown route ${name}`);
   const ref = modelText.includes('/') ? parseModelRef(modelText) : parseModelRef(`${base.provider}/${modelText}`);
-  if (ref.provider !== base.provider) throw new Error(`route ${name} runs ${base.provider} models`);
+  if (ref.provider !== base.provider && !(base.provider === 'anthropic' && ref.provider === 'openai')) {
+    throw new Error(`route ${name} runs ${base.provider} models`);
+  }
   if (effort !== undefined && (base.provider === 'google' || !(EFFORTS as readonly string[]).includes(effort))) throw new Error(`bad effort ${effort} for route ${name}`);
   const { retry: _retry, ...rest } = base;
-  return { ...routes, [name]: { ...rest, model: ref.model, ...(effort ? { effort: effort as Effort } : {}) } };
+  return { ...routes, [name]: { ...rest, provider: ref.provider, model: ref.model, ...(effort ? { effort: effort as Effort } : {}) } };
 }
 
-/** Dispatches each step to the engine for its route's provider (`claude-cli` for Anthropic, `gemini` for Google). */
+/**
+ * Dispatches each step to the engine for its provider: the pick's ladder step's, else the route's (`claude-cli` for
+ * Anthropic, `gemini` for Google, `codex` for OpenAI where one is given: serve with a codex account, an eval measuring
+ * a codex rung; plan W3).
+ */
 export function createRoutedEngine(engines: Partial<Record<Provider, StepEngine>>, routes?: Readonly<Record<string, RouteTarget>>): StepEngine {
   return {
     name: 'routed',

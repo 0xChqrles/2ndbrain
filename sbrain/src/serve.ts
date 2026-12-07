@@ -16,7 +16,8 @@
 //   connectors      `--connectors`: one per active slack / telegram_user source, in this process
 //   codex poller    with a codex account configured: each account's rate limits into plan_windows every 5 min, through
 //                   a short-lived stdio `codex app-server` registered for halt (llmproxy/codex-poller.ts, D-303); its
-//                   hooks meter the codex sessions missions are pinned to (D-305)
+//                   hooks meter the codex sessions missions are pinned to (D-305) and the codex step engine's turns
+//                   (runner/codex.ts: a step on a codex rung, each `enabled: false` until its eval, plan W3, D-312)
 //
 // One serve per database (D-113): it holds an advisory lock for its life, and at boot recovers what a dead
 // predecessor left in flight (jobs, runs, sessions, consults, executions; #17, ARCHITECTURE.md §13.2 "Crash points"),
@@ -58,6 +59,7 @@ import { pruneWorktrees } from './harness/repo.js';
 import { createMeteringProxy, type ProxyLanes } from './llmproxy/proxy.js';
 import { startCodexPoller, type CodexPoller } from './llmproxy/codex-poller.js';
 import { CODEX_MAX_SESSIONS, CODEX_MODELS, codexSessionsOpen, takeCodexSlot } from './harness/codex/driver.js';
+import { createCodexStepEngine } from './runner/codex.js';
 import type { CodexLaneConfig } from './core/lanes.js';
 import type { HeadroomConfig } from './llmproxy/headroom.js';
 import { createLanePicker } from './llmproxy/picker.js';
@@ -92,8 +94,12 @@ export interface ServeOptions {
    * creates it when missing: a git repository with `pro/` and `perso/` (harness/knowledge.ts, D-279).
    */
   knowledgeDir?: string;
-  /** The step engine for Q-reader, CoS and Writer (live: routed claude-cli + gemini; CI: cassettes). */
-  stepEngine: StepEngine;
+  /**
+   * The step engine for Q-reader, CoS and Writer (live: routed claude-cli + gemini; CI: cassettes). A function is called
+   * once at start with the codex step engine serve builds when a codex account is configured (on the poller's metering
+   * hooks; runner/codex.ts, plan W3, D-312), so it can route OpenAI steps there inside its cassette layer.
+   */
+  stepEngine: StepEngine | ((extra: { openai?: StepEngine }) => StepEngine);
   /** The Lead engine (live: claude-cli on the host; CI: fixture). */
   leadEngine: LeadEngine;
   /**
@@ -354,7 +360,13 @@ export async function startServe(o: ServeOptions): Promise<Served> {
       dataDir: o.dataDir, systemDir, log,
       codex: codex && poller ? { accounts: codex.accounts, bin: codex.bin, ...(codex.maxSessions !== undefined ? { maxSessions: codex.maxSessions } : {}),
         onRateLimits: (account, r) => poller.onRateLimits(account, r), onTurnUsage: (u) => poller.onTurnUsage(u) } : null });
-    const steps = createStepPorts(o.stepEngine, { systemDir }); // the step charters from the same system dir as the agents
+    // The codex step engine (plan W3, D-312): a step picked onto a codex rung (each is `enabled: false` until its
+    // lane-quality eval) runs there, metered by the poller's hooks; with no account there is none and none is picked.
+    const codexSteps = codex && poller ? createCodexStepEngine({ accounts: codex.accounts, codexBin: codex.bin, haltSentinel: o.haltSentinel, log,
+      ...(codex.maxSessions !== undefined ? { maxSessions: codex.maxSessions } : {}),
+      onRateLimits: (account, r) => poller.onRateLimits(account, r), onTurnUsage: (u) => poller.onTurnUsage(u) }) : null;
+    const stepEngine = typeof o.stepEngine === 'function' ? o.stepEngine(codexSteps ? { openai: codexSteps } : {}) : o.stepEngine;
+    const steps = createStepPorts(stepEngine, { systemDir }); // the step charters from the same system dir as the agents
     // Plan windows are read on the wall clock, like the proxy's own reads (they reset on real time). A codex account
     // with every session slot of this process taken is passed over (D-303, D-305), so a mission waits instead of failing;
     // a mission pinned to codex takes its slot at the pick (codexSlot), so two picks never share the last one (D-307).
@@ -434,7 +446,8 @@ export const main: EntryMain = async (argv) => {
   // the missions' route with its codex rung on a model the driver runs: D-307), stops serve here.
   let models: ReturnType<typeof loadCheckedModels>;
   try {
-    models = loadCheckedModels(systemDirPath(cfg), { sessions: true, stepEngines: ['anthropic', 'google'], missions: { codexModels: CODEX_MODELS } });
+    models = loadCheckedModels(systemDirPath(cfg), { sessions: true, stepEngines: ['anthropic', 'google'], stepCodexModels: CODEX_MODELS,
+      missions: { codexModels: CODEX_MODELS } });
   } catch (err) {
     log.error(err instanceof Error ? err.message : String(err));
     return 78;
@@ -481,9 +494,12 @@ export const main: EntryMain = async (argv) => {
   const proxyUrl = addr.proxyUrl;
 
   const routes = stepRoutes(models);
-  const live = createRoutedEngine({
+  // The codex step engine (OpenAI steps, plan W3) is serve's to build, on the poller's hooks: it joins the routed
+  // engine here, inside the cassette layer, so a replay never reaches codex (D-74, D-312).
+  const live = (extra: { openai?: StepEngine }): StepEngine => createRoutedEngine({
     anthropic: createClaudeCliEngine({ proxyUrl, credentials: planCredentials, command: env['SBRAIN_CLAUDE_BIN'] ?? 'claude', routes }),
     google: createGeminiEngine({ proxyUrl, routes }),
+    ...(extra.openai ? { openai: extra.openai } : {}),
   }, routes);
   const cassettes = env['SBRAIN_STEP_CASSETTES'];
   const mode = env['SBRAIN_STEP_CASSETTE_MODE'] ?? 'record';
@@ -491,9 +507,9 @@ export const main: EntryMain = async (argv) => {
     log.error('SBRAIN_STEP_CASSETTE_MODE must be record, update or replay');
     return 78;
   }
-  const stepEngine = cassettes
-    ? createCassetteEngine({ dir: cassettes, mode: mode as 'record' | 'update' | 'replay', inner: live, stableIds: true })
-    : live;
+  const stepEngine = (extra: { openai?: StepEngine }): StepEngine => cassettes
+    ? createCassetteEngine({ dir: cassettes, mode: mode as 'record' | 'update' | 'replay', inner: live(extra), stableIds: true })
+    : live(extra);
 
   let telegram: ServeOptions['telegram'] = null;
   const botToken = await botTokenFromEnv(env).catch(() => null);

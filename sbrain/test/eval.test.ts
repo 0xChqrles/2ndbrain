@@ -215,7 +215,7 @@ describe.skipIf(!TEST_DB_URL)('eval pipeline (live database)', () => {
       expect(errs.join('\n')).toMatch(/--model needs --llm live/);
     }
     errs.length = 0;
-    expect(await runEval(['triage', '--llm', 'live', '--model', 'qreader=openai/gpt-6.2-sol'], { ...io, env: {} })).toBe(64);
+    expect(await runEval(['triage', '--llm', 'live', '--model', 'qreader=google/gemini-4-hydrogen'], { ...io, env: {} })).toBe(64);
     expect(errs.join('\n')).toMatch(/runs anthropic models/);
   });
 

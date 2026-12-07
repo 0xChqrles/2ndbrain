@@ -597,11 +597,17 @@ describe.skipIf(!TEST_DB_URL)('codex poller and ledger rows (live database; plan
   });
 
   it('serve starts the poller for the configured accounts, polls again every interval and stops it with itself; without an account nothing is spawned', async () => {
+    // and hands its step-engine builder the codex step engine only with an account (D-312, plan W3)
+    const built: string[][] = [];
+    const stepEngine = (extra: { openai?: { name: string } }) => {
+      built.push(Object.entries(extra).map(([k, e]) => `${k}:${e.name}`));
+      return { name: 'none', run: () => Promise.reject(new Error('no model in this test')) };
+    };
     const { startServe } = await import('../src/serve.js');
     const a = account('main');
     const f = fakeBin({ rateLimits: read({ primary: win(21, 300, R5) }) });
     const base = { sql: db.sql, env: 'dev' as const, log: QUIET, haltSentinel: sentinel, dataDir: dir, mirrorsDir: join(dir, 'mirrors'),
-      knowledgeDir: join(dir, 'knowledge'), stepEngine: { name: 'none', run: () => Promise.reject(new Error('no model in this test')) },
+      knowledgeDir: join(dir, 'knowledge'), stepEngine,
       leadEngine: { kind: 'fixture', reply: null } as never, proxy: { host: '127.0.0.1', port: 0 }, mcp: { host: '127.0.0.1', port: 0 } };
     // each poll's app-server sends one `initialize`
     const polls = (): number => (existsSync(f.frames) ? readFileSync(f.frames, 'utf8').split('\n').filter((l) => l.includes('"initialize"')).length : 0);
@@ -626,6 +632,7 @@ describe.skipIf(!TEST_DB_URL)('codex poller and ledger rows (live database; plan
     await new Promise((r) => setTimeout(r, 200));
     await s2.stop();
     expect(existsSync(none.argv)).toBe(false);
+    expect(built).toEqual([['openai:codex'], []]);
   }, 30_000);
 });
 

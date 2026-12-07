@@ -139,8 +139,9 @@ the brief's `Lanes:` line with alert 3 on an exhausted ladder, the `CodingAgentD
 extracted, the Codex app-server JSON-RPC client with its vendored protocol types and a fake app-server, the Codex
 driver, the codex poller with ledger rows for codex turns, `sbrain codex login|status` and the codex deploy pin,
 mission routing with the codex fallover, migration 0023 with `mission_events`, `missions.review` and their forget
-coverage, the cross-vendor review job, the Writer on Gemini 4 Hydrogen with its Opus fallover (D-285 to D-311). The
-full owner live-check list is gathered by the step's docs commit (plan B3); added by commits 7 to 15 [UNVERIFIED]:
+coverage, the cross-vendor review job, the Writer on Gemini 4 Hydrogen with its Opus fallover, the codex step engine
+for the step ladders, built and off (D-285 to D-312). The full owner live-check list is gathered by the step's docs
+commit (plan B3); added by commits 7 to 16 [UNVERIFIED]:
 
 - *Lanes line and alert 3* (D-295): the brief's `Lanes:` line, `sbrain status` and `/status` on live plan headers
   (plan A and B), a codex account and a paid Gemini key; alert 3 paging once when both plans are at their reserve with
@@ -209,6 +210,16 @@ full owner live-check list is gathered by the step's docs commit (plan B3); adde
   old-route allowance in `test/models.test.ts`. The fallover: with the Gemini key revoked or the `gemini-api` day cap at
   0, a draft is written by Opus on a plan (writer run `engine=claude-a`, the journal's `step fell over to the next
   lane`), not the CoS plain draft.
+- *Codex step engine* (D-312), on the VPS with `codex/main` signed in: `sudo sbrain eval triage --llm live --model
+  qreader=openai/gpt-6.2-sol@medium` (and `extraction`) runs every item on codex: Codex 0.173.0 accepts the Q-reader's
+  schema as `outputSchema` (no 400 on `maxLength`/`maxItems` under strict structured outputs) and its final message is
+  the bare JSON object; each item's `codex app-server` exits and leaves no rollout under `data/codex/main` (ephemeral)
+  and no file written in its temp cwd (`read-only`); the stored `eval_runs` row says engine `codex`, model
+  `gpt-6.2-sol`. If the gates pass (every item ran, tier accuracy ≥ 0.85, false-P0 = 0, no hallucinated quotes),
+  record it in a D-row and remove `enabled: false` from `qreader`'s codex rung; then, with both plans held at the
+  reserve (`SBRAIN_PLAN_SHED=event=0.01`), a triage runs on codex (`sbrain trace`: `engine=codex model=gpt-6.2-sol`,
+  a ledger row on its session). At the account's usage limit, a step is `shed` and its job waits (note the
+  `codexErrorInfo` Codex reports there); a step within the 120 s timeout.
 
 ### Done
 

@@ -760,7 +760,15 @@ the Writer (D-248); the deterministic prefilter keeps noise away from it.
 > `gemini-4-hydrogen` (Gemini 4 Hydrogen, the tier below Neon by price; the id read from the API's model list on
 > 2026-12-07) at thinking `low` on the paid key, no retry model, then Opus 5.5 medium on a plan, then the CoS's plain
 > draft; a test ties every recorded Writer draft to the route's model (drafts recorded on 3.5 Flash-Lite before the
-> move stay until the scenarios are re-recorded) [UNVERIFIED: a live Hydrogen draft].
+> move stay until the scenarios are re-recorded) [UNVERIFIED: a live Hydrogen draft]. **Codex step engine (D-312,
+> plan W3):** `sbrain/src/runner/codex.ts` runs a step on a codex rung through the codex driver: one ephemeral,
+> `read-only` thread per attempt on the picked account, no sbrain MCP server, the step's JSON Schema as turn/start's
+> `outputSchema`, the engines' one retry; Codex's usage or rate limit and a full account are `shed` (at the bottom of
+> the ladder the job waits); each turn is a ledger row on the step's session. serve builds it only with a codex account,
+> inside the cassette layer; the replay and crash harnesses never spawn codex. The codex rungs of `qreader`, `cos`,
+> `recap` and `bulk` stay `enabled: false` until that route's lane-quality eval passes (§13.3): `sbrain eval <suite>
+> --llm live --model qreader=openai/gpt-6.2-sol@medium` runs it [UNVERIFIED: a live codex step, its `outputSchema`
+> under OpenAI's strict structured outputs].
 
 ---
 
@@ -800,6 +808,12 @@ the policy property tests, the injection red-team corpus.
 As in v1.1 §13.3 (`evals/*.jsonl`, `sbrain eval <suite>`, results in `eval_runs`), minus the injection items. New: a
 **lane-quality** comparison per route when the pool changes a primary (the triage eval decides Q20), and a
 **purchase pilot** (§16).
+
+> **As built (D-312, step 4, plan W3):** the lane-quality eval of a step route's codex rung is `sbrain eval <suite>
+> --llm live --model qreader=openai/gpt-6.2-sol@medium`: the suite's recorded cases run live on the codex step engine
+> and the first codex account, scored by the same absolute gates, the `eval_runs` row's engine `codex`. A pass is what
+> turns the rung on (`enabled: false` removed in `system/models.yaml`); the CoS case step and the recap have no suite
+> yet, so their rungs stay off.
 
 ### 13.4 Operations — D-36
 

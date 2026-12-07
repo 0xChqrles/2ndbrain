@@ -35,6 +35,9 @@
 //     account are open in this process: one more is refused before any process starts. A caller that must not lose
 //     the race for the last slot (a mission, between its pick and its open) takes it first with `takeCodexSlot` and
 //     hands it in as `engine.slot`; the session then owns it and close() releases it (D-307).
+//   • Step mode (plan W3, D-312): the codex step engine (runner/codex.ts) opens a `once` session with `sandbox:
+//     'read-only'`, no sbrain MCP server (`mcp: false`) and the step's JSON Schema as turn/start's `outputSchema`; a
+//     failed turn reports Codex's error class (`codexErrorInfo`, e.g. `usageLimitExceeded`) as `errorInfo`.
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import { register } from '../../core/children.js';
@@ -46,6 +49,8 @@ import type { CodingAgentDriver, DriverEvent, DriverOpen, DriverReviewTarget, Dr
   SessionUsage } from '../driver.js';
 import { autoAnswers } from './answers.js';
 import type { ModelListResponse } from './protocol/index.js';
+import type { JsonValue } from './protocol/serde_json/JsonValue.js';
+import type { CodexErrorInfo } from './protocol/v2/CodexErrorInfo.js';
 import type { RateLimitSnapshot } from './protocol/v2/RateLimitSnapshot.js';
 import type { ThreadItem } from './protocol/v2/ThreadItem.js';
 import type { TokenUsageBreakdown } from './protocol/v2/TokenUsageBreakdown.js';
@@ -115,6 +120,10 @@ export interface CodexEngine {
   slot?: CodexSlot;
   /** Test hooks: shorter waits than the defaults above. */
   timeouts?: { requestMs?: number; interruptGraceMs?: number; closeGraceMs?: number };
+  /** The thread's sandbox: `danger-full-access` (default, D-239) for sessions; the codex step engine's is `read-only` (plan W3). */
+  sandbox?: 'read-only' | 'danger-full-access';
+  /** false: no sbrain MCP server in the thread config (the codex step engine: a step has no sbrain tools, plan W3). Default true. */
+  mcp?: boolean;
 }
 
 /** A route's codex rung in models.yaml (plan C6): `{lane: codex, model: openai/<id>, effort}`. Throws when it has none. */
@@ -275,6 +284,13 @@ export function toolName(item: ThreadItem): string | null {
 
 type StopWhy = 'timeout' | 'interrupted' | 'budget';
 
+/** Codex's error class (`codexErrorInfo`: a name, or a one-key object such as `{httpConnectionFailed: …}`), null when none. */
+export function codexErrorKind(info: CodexErrorInfo | null | undefined): string | null {
+  if (info === null || info === undefined) return null;
+  if (typeof info === 'string') return info;
+  return Object.keys(info)[0] ?? null;
+}
+
 /** How a turn is started: `turn/start` with a prompt, or `review/start` (D-309); either answers with the turn. */
 interface TurnStarter {
   method: 'turn/start' | 'review/start';
@@ -293,6 +309,8 @@ class TurnRun {
   /** A review turn's result: the `exitedReviewMode` item's text (D-309). */
   reviewText: string | null = null;
   error: string | null = null;
+  /** The failure's Codex error class (codexErrorKind), from the turn's error or a final `error` notification. */
+  errorInfo: string | null = null;
   completed: Turn | null = null;
   readonly usage = noTokens();
   stop: StopWhy | null = null;
@@ -331,7 +349,10 @@ class TurnRun {
   complete(turn: Turn): void {
     if (this.completed !== null) return;
     for (const it of turn.items) this.item(it, 'completed'); // a turn read from thread/turns/list, or items never notified
-    if (turn.error !== null) this.error ??= turn.error.message;
+    if (turn.error !== null) {
+      this.error ??= turn.error.message;
+      this.errorInfo ??= codexErrorKind(turn.error.codexErrorInfo);
+    }
     this.completed = turn;
     this.onEvent?.({ kind: 'finished', isError: turn.status !== 'completed', status: turn.status });
     this.#resolveDone();
@@ -441,8 +462,10 @@ class CodexSession implements DriverSession {
     if (!offered.includes(this.#engine.model)) {
       throw new Error(`model ${this.#engine.model} is not in the account's model/list (${[...new Set(offered)].join(', ') || 'none'})`);
     }
-    const common = { model: this.#engine.model, cwd: this.#o.cwd, approvalPolicy: 'never' as const, sandbox: 'danger-full-access' as const,
-      config: { ...mcpThreadConfig(this.#o.mcpUrl), model_reasoning_effort: this.#engine.effort }, developerInstructions };
+    const common = { model: this.#engine.model, cwd: this.#o.cwd, approvalPolicy: 'never' as const,
+      sandbox: this.#engine.sandbox ?? 'danger-full-access',
+      config: { ...(this.#engine.mcp === false ? {} : mcpThreadConfig(this.#o.mcpUrl)), model_reasoning_effort: this.#engine.effort },
+      developerInstructions };
     const start = this.#o.start;
     if (start.kind !== 'resume') {
       const r = await rpc.request('thread/start', { ...common, ephemeral: start.kind === 'once' }, t);
@@ -473,7 +496,9 @@ class CodexSession implements DriverSession {
 
   async turn(prompt: string, t: DriverTurnOptions): Promise<DriverTurnResult> {
     return this.#take({ method: 'turn/start', send: (threadId) => this.#rpc.request('turn/start', { threadId,
-      input: [{ type: 'text', text: prompt, text_elements: [] }], model: this.#engine.model, effort: this.#engine.effort },
+      input: [{ type: 'text', text: prompt, text_elements: [] }], model: this.#engine.model, effort: this.#engine.effort,
+      // the step's JSON Schema constrains the final message (the codex step engine, plan W3)
+      ...(this.#o.outputSchema !== undefined ? { outputSchema: this.#o.outputSchema as JsonValue } : {}) },
     { timeoutMs: this.#requestMs }) }, t);
   }
 
@@ -504,7 +529,8 @@ class CodexSession implements DriverSession {
     const sent = starter.method;
     const started = Date.now();
     const fail = (reason: 'timeout' | 'no_reply' | 'failed', detail: string): DriverTurnResult =>
-      ({ ok: false, reason, detail, durationMs: Date.now() - started, toolCalls: [...run.toolCalls], ...this.#turnUsage(run) });
+      ({ ok: false, reason, detail, durationMs: Date.now() - started, toolCalls: [...run.toolCalls], ...this.#turnUsage(run),
+        ...(run.errorInfo !== null ? { errorInfo: run.errorInfo } : {}) });
     if (this.#resumeError !== null) return fail('failed', this.#resumeError);
     if (this.#dead !== null || this.#threadId === null) return fail('failed', `the codex session has ended: ${this.#dead ?? 'no thread'}`);
     const budget = this.#o.budgetTokens;
@@ -645,7 +671,10 @@ class CodexSession implements DriverSession {
         if (n.params.turnId === run.turnId) run.item(n.params.item, n.method === 'item/started' ? 'started' : 'completed');
         return;
       case 'error':
-        if (n.params.turnId === run.turnId && !n.params.willRetry) run.error = n.params.error.message;
+        if (n.params.turnId === run.turnId && !n.params.willRetry) {
+          run.error = n.params.error.message;
+          run.errorInfo = codexErrorKind(n.params.error.codexErrorInfo) ?? run.errorInfo;
+        }
         return;
       case 'turn/completed':
         if (n.params.turn.id === run.turnId) run.complete(n.params.turn);

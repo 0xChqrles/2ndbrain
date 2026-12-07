@@ -53,8 +53,9 @@ export interface DriverOpen {
    */
   budgetTokens?: number;
   /**
-   * A JSON Schema the session's final message must follow (the Claude reviewer of a Codex mission, D-309): Claude passes
-   * it as `--json-schema` and its final message is then the JSON object. The codex and fixture drivers ignore it.
+   * A JSON Schema the session's final message must follow: Claude passes it as `--json-schema` (the Claude reviewer of
+   * a Codex mission, D-309) and its final message is then the JSON object; Codex as turn/start's `outputSchema` (the
+   * codex step engine, plan W3, D-312). The fixture driver ignores it.
    */
   outputSchema?: Record<string, unknown>;
 }
@@ -92,7 +93,9 @@ export interface SessionUsage {
 export type DriverTurnResult =
   | { ok: true; text: string; toolCalls: string[]; durationMs: number; usage?: SessionUsage }
   /** `toolCalls`: what the turn did before it failed (a resume that failed after acting is not re-run, ./session.ts). */
-  | { ok: false; reason: 'timeout' | 'no_reply' | 'failed'; detail: string; durationMs: number; toolCalls: string[]; usage?: SessionUsage };
+  | { ok: false; reason: 'timeout' | 'no_reply' | 'failed'; detail: string; durationMs: number; toolCalls: string[]; usage?: SessionUsage;
+      /** The engine's error class when it gave one (Codex `codexErrorInfo`, e.g. `usageLimitExceeded`; D-312). */
+      errorInfo?: string };
 
 export interface DriverTurnOptions {
   timeoutMs: number;

@@ -19,6 +19,8 @@ export interface StepAuth {
   runId?: string;
   /** The lane the run was picked onto (sessions.lane; orch's runStep, D-293); absent: no pick (tests, replay). */
   lane?: Lane;
+  /** The pick's account on that lane (a codex step runs in that account's CODEX_HOME, plan W3, D-312). */
+  account?: string;
   /** The pick's model on that lane (its ladder step); absent: the route's primary. */
   target?: StepTarget;
   /** Reports a model call's usage, summed into the run's `tokens` and `model` (D-293). */

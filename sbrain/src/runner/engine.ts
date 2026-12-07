@@ -2,7 +2,8 @@
 // tool-less model call with a JSON-schema output: system prompt + JSON input in, zod-validated object out, with
 // one retry when the output doesn't validate. The runner holds no credentials of its own: Anthropic calls run
 // through the unmodified `claude` binary against the metering proxy, Gemini calls through the proxy's Google route,
-// which holds the key.
+// which holds the key, and OpenAI calls (a codex rung of a step ladder, off until its eval, plan W3) through a codex
+// account's own `codex app-server` and ChatGPT login (./codex.ts).
 
 import { z } from 'zod';
 import type { Lane } from '../core/lanes.js';
@@ -28,6 +29,8 @@ export interface StepAuth {
    * plan for a Claude route (core/lanes.ts, D-289).
    */
   lane?: Lane;
+  /** The pick's account on that lane: the codex account whose CODEX_HOME runs a codex step (plan W3, D-312). */
+  account?: string;
   /** The pick's model on that lane (its ladder step, system/models.yaml); absent: the route's primary (D-293). */
   target?: StepTarget;
 }
@@ -42,7 +45,7 @@ export interface StepTarget {
 
 /** Usage summed over the attempts of one step. Token counts as the provider reports them. */
 export interface StepUsage {
-  provider: 'anthropic' | 'google' | 'fake';
+  provider: 'anthropic' | 'google' | 'openai' | 'fake';
   model: string | null;
   attempts: number;
   inputTokens: number;

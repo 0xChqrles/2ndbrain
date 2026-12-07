@@ -13,8 +13,10 @@
 #   ladder    the lanes in order (§12.2, plan L6), the primary's own lane first. `claude-plans` = the Claude plan in use,
 #             then the other (D-247); `claude-api`, `codex`, `gemini-api` are single lanes. A bare lane runs the
 #             primary; a map {lane, model, effort | thinking} runs that model there. `enabled: false`: listed, not
-#             used yet (the codex step engine stays off until a lane-quality eval, plan W3). Waiting beats paying:
-#             at the bottom of a ladder the work waits for the next reset.
+#             used yet: the codex step engine (runner/codex.ts, D-312) is built but each step route's codex rung stays
+#             off until that route's lane-quality eval passes (plan W3, §13.3: `sbrain eval <suite> --llm live --model
+#             qreader=openai/gpt-6.2-sol@medium`); serve refuses an enabled one on a model codex does not run. Waiting
+#             beats paying: at the bottom of a ladder the work waits for the next reset.
 #
 # Lanes run one vendor each: claude-plans and claude-api Anthropic (the unmodified claude binary), codex OpenAI (its
 # own ChatGPT login), gemini-api Google (D-243). Exact ids from the live checks (Claude 2026-11-30, codex model/list

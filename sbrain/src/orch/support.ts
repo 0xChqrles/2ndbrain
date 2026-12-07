@@ -317,6 +317,7 @@ export async function runStep<T extends JsonValue>(deps: StepDeps,
   const first = picker && request ? await picker.pick(request) : null;
   if (first?.kind === 'queue') throw noRoom(spec, first);
   let lane: Lane | undefined = spec.pinned?.lane ?? first?.lane;
+  let account: string | undefined = spec.pinned ? undefined : first?.account; // a codex step's account (plan W3)
   let target: StepTarget | undefined = spec.pinned?.target ?? (first ? targetOf(first) : undefined);
   const session = await openSession(sql, deps.gate, { agentId: spec.sessionAgent ?? spec.agent, domain: spec.domain,
     originChannel: spec.originChannel ?? 'event', caseId: spec.caseId, treeId: spec.treeId, ttlSeconds: spec.ttlSeconds ?? 3600,
@@ -343,8 +344,8 @@ export async function runStep<T extends JsonValue>(deps: StepDeps,
     let raw: unknown;
     for (;;) {
       try {
-        raw = await fn({ sessionId: session.id, sessionToken: session.token, runId: run.id, ...(lane ? { lane } : {}), ...(target ? { target } : {}),
-          onUsage });
+        raw = await fn({ sessionId: session.id, sessionToken: session.token, runId: run.id, ...(lane ? { lane } : {}),
+          ...(account !== undefined ? { account } : {}), ...(target ? { target } : {}), onUsage });
         break;
       } catch (err) {
         // A tool-less step the lane refused before it answered runs again on the next lane of its ladder, in this
@@ -360,6 +361,7 @@ export async function runStep<T extends JsonValue>(deps: StepDeps,
         deps.log?.info('step fell over to the next lane', { agent: spec.agent, from: lane, to: next.lane,
           reason: err instanceof StepError ? err.code : null });
         lane = next.lane;
+        account = next.account;
         target = targetOf(next);
         await setSessionLane(sql, session.id, next.lane);
       }

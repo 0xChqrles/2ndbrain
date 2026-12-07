@@ -8,7 +8,9 @@
 // credential), migrated and dropped afterwards; nothing of a run but its `eval_runs` row is kept. Live modes read
 // the Claude lanes (core/lanes.ts; dev: ~/.config/2ndbrain/dev.env, loaded into this process only and never printed). The
 // Q-reader runs the instance's system/models.yaml route; `--model` overrides it to measure a candidate (D-285), and
-// the stored row names the model that answered (as recorded, in cassette mode).
+// the stored row names the model that answered (as recorded, in cassette mode). `--model qreader=openai/<model>` runs
+// the route's codex rung on the codex step engine and the first codex account: the lane-quality eval that may enable
+// that rung (plan W3, D-312).
 
 import { randomBytes } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
@@ -26,8 +28,10 @@ export const EVAL_USAGE = `usage: sbrain eval <triage|extraction|all> [--llm cas
                record: live, and the suite's cassettes are rewritten (spends plan tokens);
                update: replay what exists and record only the misses
   --model      with --llm live only: run a route on another model to measure it, e.g.
-               qreader=claude-sonnet-5-5@medium (the route's provider; its effort unless given). Not with record or
-               update: they replay the recorded model's answers and would write the candidate's into evals/cassettes
+               qreader=claude-sonnet-5-5@medium (the route's provider; its effort unless given), or
+               qreader=openai/gpt-6.2-sol@medium (its codex rung, on the first codex account: the lane-quality eval).
+               Not with record or update: they replay the recorded model's answers and would write the candidate's
+               into evals/cassettes
   --no-store   don't write the eval_runs row (the instance database is then not needed)
   --json       also write the full results (every item) to <file>
   --verbose    list every item, not only the misses`;
@@ -87,7 +91,7 @@ export async function runEval(argv: readonly string[], io: EvalIo): Promise<numb
   } catch (err) {
     return usage(io, err instanceof Error ? err.message : String(err));
   }
-  let live: { credentials: import('../core/lanes.js').ClaudeCredentials; claudeBin?: string } | undefined;
+  let live: import('./eval/suite.js').EvalOptions['live'];
   if (mode !== 'cassette') {
     if (cfg.env === 'dev') {
       const { loadDevSecrets } = await import('./dev.js');
@@ -101,7 +105,15 @@ export async function runEval(argv: readonly string[], io: EvalIo): Promise<numb
       io.err(`--llm live/record/update needs a Claude plan: ${NO_CLAUDE_PLAN}`);
       return 78;
     }
-    live = { credentials, ...(env['SBRAIN_CLAUDE_BIN'] ? { claudeBin: env['SBRAIN_CLAUDE_BIN'] } : {}) };
+    // A route measured on `openai/<model>` (its codex rung, plan W3) runs on the first codex account's ChatGPT login.
+    const onCodex = Object.values(routes).some((r) => r.provider === 'openai');
+    const account = lanes.codex[0];
+    if (onCodex && account === undefined) {
+      io.err('--model <route>=openai/<model> needs a codex account (sbrain codex login <account>)');
+      return 78;
+    }
+    live = { credentials, ...(env['SBRAIN_CLAUDE_BIN'] ? { claudeBin: env['SBRAIN_CLAUDE_BIN'] } : {}),
+      ...(onCodex && account !== undefined ? { codex: { account, bin: lanes.codexRuntime.bin } } : {}) };
   }
 
   const instanceUrl = store ? await readCredential('db-url', cfg, env) : null;

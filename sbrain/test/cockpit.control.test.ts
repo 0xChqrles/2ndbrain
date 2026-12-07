@@ -1,6 +1,5 @@
 // The cockpit's side of the owner controls (M3, issue #31; ACTIONS.md §9.5, §9.8; D-196 to D-198), against a mock Bot
-// API and a live database: /pause and /unpause, the Telegram lock (approve-nothing, pointer-only, unpause refused),
-// and the paused-cases card's Restart / Close buttons, bound to the card message they were delivered on.
+// API and a live database: /pause and /unpause, and the paused-cases card's Restart / Close buttons, bound to the card message they were delivered on.
 
 import { mkdtempSync, rmSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
@@ -11,8 +10,7 @@ import { createCockpit, deliver, type Cockpit, type CockpitDeps } from '../src/c
 import { caseCallbackData } from '../src/cockpit/control.js';
 import { telegramBotApi, type TgUpdate } from '../src/cockpit/telegram.js';
 import { m0Registry } from '../src/gate/actions.js';
-import { clearTelegramLock, setTelegramLock } from '../src/gate/control.js';
-import { getCard, openSession, propose, reject, type GateDeps } from '../src/gate/gateway.js';
+import type { GateDeps } from '../src/gate/gateway.js';
 import { controlLevel } from '../src/gate/halt.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 import { MOCK_TOKEN, TelegramBotMock } from './support/telegram-bot-mock.js';
@@ -32,7 +30,6 @@ describe.skipIf(!TEST_DB_URL)('cockpit controls (mock Telegram, live database)',
   beforeAll(async () => {
     db = await freshDb();
     await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('cos', 'cos', 'step', '{}', ${'0'.repeat(64)})`;
-    await db.sql`INSERT INTO known_recipients (recipient, via) VALUES ('chat:general', 'seed')`;
     tg = new TelegramBotMock(OWNER);
     await tg.start();
     deps = { sql: db.sql, gate, api: telegramBotApi({ token: MOCK_TOKEN, baseUrl: tg.baseUrl }), ownerId: OWNER, ownerChatId: OWNER,
@@ -49,7 +46,6 @@ describe.skipIf(!TEST_DB_URL)('cockpit controls (mock Telegram, live database)',
   beforeEach(async () => {
     tg.clear();
     await db.sql`UPDATE system_flags SET value = '{"level": "none"}' WHERE key = 'halt'`;
-    await clearTelegramLock(db.sql, { actor: 'test' });
   });
 
   const text = (t: string): TgUpdate => ({ update_id: updateId++,
@@ -59,16 +55,6 @@ describe.skipIf(!TEST_DB_URL)('cockpit controls (mock Telegram, live database)',
       message: { message_id: messageId, date: 1, chat: { id: OWNER, type: 'private' } } } });
   const replies = () => tg.sent('sendMessage').map((p) => String(p['text'] ?? ''));
   const answers = () => tg.sent('answerCallbackQuery').map((p) => String(p['text'] ?? ''));
-
-  async function newCard() {
-    const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1 });
-    const p = await propose(db.sql, gate, { sessionId: s.id, caseId: null, what: 'Alex asks', why: 'Direct question', recommend: 'Reply',
-      actions: [{ type: 'chat.send', params: { channel: 'general', thread_key: null, text: 'yes' } }] });
-    if (!p.ok) throw new Error(p.reason);
-    const [n] = await db.sql<{ id: string }[]>`
-      INSERT INTO notifications (proposal_id, kind, tier, delivery) VALUES (${p.proposalId}, 'proposal', 'decide', 'now') RETURNING id`;
-    return { proposalId: p.proposalId, notificationId: n!.id };
-  }
 
   it('/pause and /unpause set and clear the soft pause; /status says so; /resume points at the CLI', async () => {
     await cockpit.handleUpdate(text('/pause lunch'));
@@ -82,38 +68,6 @@ describe.skipIf(!TEST_DB_URL)('cockpit controls (mock Telegram, live database)',
     expect(r[1]).toMatch(/PAUSED: no new work starts; pending cards can still be decided/);
     expect(r[2]).toMatch(/A halt resumes from the CLI only/);
     expect(r[3]).toBe('Unpaused: new work starts again.');
-  });
-
-  it('the Telegram lock: a card goes out as a pointer without content or buttons; taps and /unpause are refused', async () => {
-    const before = await newCard();
-    await deliver(deps, before.notificationId);
-    const tapData = (tg.sent('sendMessage').at(-1) as { reply_markup: { inline_keyboard: { callback_data: string }[][] } })
-      .reply_markup.inline_keyboard[0]?.[0]?.callback_data ?? '';
-    const [n] = await db.sql<{ telegram_msg_id: string }[]>`SELECT telegram_msg_id FROM notifications WHERE id = ${before.notificationId}`;
-    await setTelegramLock(db.sql, { actor: 'owner:cli' });
-    tg.clear();
-    const c = await newCard();
-    await deliver(deps, c.notificationId);
-    const [msg] = tg.sent('sendMessage');
-    expect(String(msg?.['text'])).toMatch(/a proposal is waiting\. Telegram is locked/);
-    expect(String(msg?.['text'])).not.toMatch(/Alex/);
-    expect(msg).not.toHaveProperty('reply_markup');
-    await cockpit.handleUpdate(tap(tapData, Number(n?.telegram_msg_id)));
-    expect(answers()).toEqual([expect.stringMatching(/^Telegram is locked/)]);
-    const [p] = await db.sql<{ status: string }[]>`SELECT status FROM proposals WHERE id = ${before.proposalId}`;
-    expect(p?.status).toBe('pending');
-    expect(await getCard(db.sql, gate, before.proposalId)).not.toBeNull();
-    await cockpit.handleUpdate(text('/pause'));
-    await cockpit.handleUpdate(text('/unpause'));
-    expect(await controlLevel(db.sql)).toBe('soft'); // pausing is allowed (it tightens), unpausing is not
-    await cockpit.handleUpdate(text('/status'));
-    expect(replies().at(-1)).toMatch(/Telegram is LOCKED/);
-    // A card decided elsewhere before it was due gets no pointer: there is nothing left to decide.
-    const dead = await newCard();
-    expect(await reject(db.sql, gate, { proposalId: dead.proposalId, channel: 'cli' })).toBe(true);
-    tg.clear();
-    expect(await deliver(deps, dead.notificationId)).toEqual({ status: 'skipped', reason: 'proposal_rejected' });
-    expect(tg.sent('sendMessage')).toHaveLength(0);
   });
 
   it('the paused-cases card: Restart and Close per case, from the delivered card only', async () => {
@@ -138,7 +92,7 @@ describe.skipIf(!TEST_DB_URL)('cockpit controls (mock Telegram, live database)',
     await cockpit.handleUpdate(tap(caseCallbackData('r', a), msgId));
     await cockpit.handleUpdate(tap(caseCallbackData('r', a), msgId)); // twice: the case is no longer paused
     await cockpit.handleUpdate(tap(caseCallbackData('c', b), msgId));
-    expect(answers().slice(1)).toEqual(['Restarted: a new card will follow.', expect.stringMatching(/^Nothing changed \(the case is drafting\)/),
+    expect(answers().slice(1)).toEqual(['Restarted: the case picks up where it stopped.', expect.stringMatching(/^Nothing changed \(the case is drafting\)/),
       'Closed.']);
     const states = await db.sql<{ id: string; state: string; revision: number }[]>`SELECT id, state, revision FROM cases WHERE id IN (${a}, ${b})`;
     expect(Object.fromEntries(states.map((s) => [s.id, `${s.state}/${s.revision}`]))).toEqual({ [a]: 'drafting/1', [b]: 'closed_silent/0' });

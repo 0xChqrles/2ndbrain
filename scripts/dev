@@ -1,12 +1,13 @@
 #!/bin/sh
 # Development wrapper for `sbrain dev` (README "Development"; issue #14).
 #
-#   scripts/dev up                       Postgres in Docker, migrate, seed the synthetic world, build the agent image,
+#   scripts/dev up                       Postgres in Docker, migrate, seed the synthetic world,
 #                                        then `sbrain serve` with ~/.config/2ndbrain/dev.env loaded (never printed)
 #   scripts/dev run sim say --as alex --channel runtime "…"   any sbrain CLI command against the dev database
 #   scripts/dev env                      the dev environment (no secrets) as export lines
 #
-# It needs Docker (OrbStack or Docker Desktop on macOS) and a `claude` binary on PATH (the step runner spawns it).
+# It needs Docker (OrbStack or Docker Desktop on macOS) and a `claude` binary on PATH (the step runner and the agent
+# sessions spawn it on the host, D-273).
 # Node 24 is required (engine-strict); when the node on PATH is older, a pinned Node 24 is downloaded once into
 # ~/.cache/sbrain/ and checked against its SHA-256 below (nodejs.org/dist/v24.22.3/SHASUMS256.txt).
 set -eu

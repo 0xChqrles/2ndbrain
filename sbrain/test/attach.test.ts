@@ -1,26 +1,29 @@
-// `sbrain attach pl:<p>` (ARCHITECTURE.md §5.6; ROADMAP §15.6 M2): the interactive launch generated from the same
-// option object as the headless consult, the owner session's tool set, what the container may hold (D-113), the
-// first-run config, the transcript harvest (on a trimmed real 2.1.332 transcript, test/fixtures/attach/), and the
-// attach flow with a stand-in docker. With SBRAIN_TEST_DATABASE_URL: the CLI path end to end (the gate session it
-// mints and closes). With SBRAIN_TEST_ATTACH_TTY=1 as well (needs Docker, the sbrain-agent:dev image and `expect`):
-// the real TUI in the container, driven in a pseudo-terminal against the mock Anthropic API.
+// `sbrain attach pl:<p>` (ARCHITECTURE.md §5.6; ROADMAP §15.6 M2; D-242, D-273): the interactive launch generated from
+// the same option object as the headless one, on the host in the Lead's worktree with the inherited env, the transcript
+// lookup in the config dir, the transcript harvest (on a trimmed real 2.1.332 transcript, test/fixtures/attach/), the
+// attach flow with a stand-in claude, and the halt watcher killing the session's process tree. With
+// SBRAIN_TEST_DATABASE_URL: the CLI path end to end (the gate session it mints and closes). With
+// SBRAIN_TEST_ATTACH_TTY=1 as well (needs a real Claude Code CLI as SBRAIN_CLAUDE_BIN and `expect`): the real TUI,
+// driven in a pseudo-terminal against the mock Anthropic API.
 
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, type AddressInfo, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { modeCardBody, parseAttachArgs, runAttach } from '../src/cli/attach.js';
 import { DEFAULT_WORLD_DIR } from '../src/cli/sim.js';
+import { sessionCharter } from '../src/core/agents.js';
+import { DEFAULT_SYSTEM_DIR } from '../src/runner/charters.js';
 import { loadInstanceConfig, REPO_ROOT } from '../src/core/config.js';
 import { createLogger } from '../src/core/log.js';
-import { MCP_TOOLS } from '../src/gate/mcp.js';
 import {
-  ATTACH_BUDGET_TOKENS, ATTACH_TTL_SECONDS, attach, createSessionDir, findTranscript, firstRunConfig, parseTranscript,
+  ATTACH_BUDGET_TOKENS, ATTACH_TTL_SECONDS, attach, findTranscript, parseTranscript, projectSlug,
   type AttachExitContext, type AttachPorts, type AttachTranscript,
 } from '../src/harness/attach.js';
-import { claudeArgs, expectedTools, leadProcess, leadTools, SECRET_ENV, StreamState, type ClaudeCliEngine } from '../src/harness/claude.js';
-import { buildSyntheticRepo, mirrorDir, prepareRepo, type PreparedRepo } from '../src/harness/repo.js';
+import { claudeArgs, leadProcess, type ClaudeCliEngine } from '../src/harness/claude.js';
+import { buildSyntheticRepo, ensureWorktree, leadWorkspace, mirrorDir } from '../src/harness/repo.js';
 import { loadWorld, seedWorld } from '../src/orch/world.js';
 import { freshDb, TEST_DB_URL } from './support/db.js';
 
@@ -28,109 +31,82 @@ const TOKEN = 'S'.repeat(43);
 const OAUTH = 'sk-ant-oat01-fake-test-token';
 const SID = '9a75a279-97ec-49c1-89d1-119f4a02ba2a';
 const FIXTURE = new URL('./fixtures/attach/transcript-2.1.332.jsonl', import.meta.url).pathname;
-const scratch = mkdtempSync(join(tmpdir(), 'sbrain-attach-test-'));
+const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'sbrain-attach-test-')));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+/** The config dir the sessions in this file run on (the owner's ~/.claude in real use). */
+const CONFIG = join(scratch, 'claude-config');
+const PARENT_ENV = { ...process.env, CLAUDE_CONFIG_DIR: CONFIG };
 
-const engine = (docker?: string): ClaudeCliEngine => ({ kind: 'claude-cli', proxyUrl: 'http://127.0.0.1:8790', oauthToken: OAUTH,
-  isolation: { kind: 'docker', image: 'sbrain-agent:dev', ...(docker ? { docker } : {}) } });
-
-describe('owner session tools', () => {
-  it('leadTools is a function of the session kind; the owner never holds consult_reply', () => {
-    expect(leadTools('consult')).toEqual(['consult_reply', 'memory_search', 'memory_get']);
-    expect(leadTools('owner')).toEqual(['memory_search', 'memory_get', 'memory_propose']);
-    for (const t of [...leadTools('consult'), ...leadTools('owner')]) expect(MCP_TOOLS as readonly string[]).toContain(t);
-    expect(expectedTools('owner')).toEqual(['Glob', 'Grep', 'Read', 'mcp__sbrain__memory_get', 'mcp__sbrain__memory_propose',
-      'mcp__sbrain__memory_search']);
-    expect(expectedTools()).toEqual(expectedTools('consult'));
-  });
-
-  it('the contract check follows the kind', () => {
-    const init = (tools: string[]) => JSON.stringify({ type: 'system', subtype: 'init', tools, mcp_servers: [{ name: 'sbrain', status: 'connected' }],
-      permissionMode: 'dontAsk' });
-    const owner = new StreamState();
-    owner.feed(`${init(expectedTools('owner'))}\n`);
-    expect(owner.contractViolation('owner')).toBeNull();
-    expect(owner.contractViolation('consult')).toMatch(/^tools:/);
-    const consult = new StreamState();
-    consult.feed(`${init(expectedTools('consult'))}\n`);
-    expect(consult.contractViolation('owner')).toMatch(/consult_reply/);
-  });
-});
+const engine = (claudeBin?: string): ClaudeCliEngine => ({ kind: 'claude-cli', proxyUrl: 'http://127.0.0.1:8790', oauthToken: OAUTH,
+  ...(claudeBin ? { claudeBin } : {}) });
 
 describe('interactive launch (one option object for both paths)', () => {
   const base = { mcpUrl: 'http://127.0.0.1:8791/mcp', mode: 'thorough' as const, systemAppend: 'charter' };
-  const interactive = claudeArgs({ ...base, kind: 'owner', interactive: { sessionId: SID, remoteControl: 'Lead: runtime' } });
-  const headless = claudeArgs({ ...base, kind: 'owner' });
+  const interactive = claudeArgs({ ...base, interactive: { sessionId: SID, remoteControl: 'Lead: runtime' } });
+  const headless = claudeArgs(base);
   const flag = (args: string[], f: string) => args[args.indexOf(f) + 1];
 
-  it('no -p, no stream-json, no --no-session-persistence; a fixed --session-id; Remote Control by name', () => {
+  it('no -p, no stream-json; a fixed --session-id; Remote Control by name', () => {
     expect(interactive).not.toContain('-p');
     expect(interactive).not.toContain('--output-format');
-    expect(interactive).not.toContain('--no-session-persistence');
     expect(flag(interactive, '--session-id')).toBe(SID);
     expect(flag(interactive, '--remote-control')).toBe('Lead: runtime');
     expect(claudeArgs({ ...base, interactive: { sessionId: SID } })).not.toContain('--remote-control');
     expect(() => claudeArgs({ ...base, interactive: { sessionId: 'not-a-uuid' } })).toThrow(/UUID/);
     expect(headless).toContain('-p');
-    expect(headless).toContain('--no-session-persistence');
     expect(headless).not.toContain('--session-id');
   });
 
-  it('the same hardening flags, values and order as the headless launch', () => {
-    const hardening = ['--model', '--effort', '--tools', '--allowedTools', '--disallowedTools', '--permission-mode', '--setting-sources',
-      '--settings', '--strict-mcp-config', '--mcp-config', '--append-system-prompt'];
-    const pick = (args: string[]) => hardening.map((f) => [f, args.includes(f) ? (flag(args, f) ?? null) : 'absent']);
+  it('the same flags, values and order as the headless launch: full tools, the owner\'s settings, the sbrain MCP server', () => {
+    const shared = ['--model', '--effort', '--permission-mode', '--setting-sources', '--mcp-config', '--append-system-prompt'];
+    const pick = (args: string[]) => shared.map((f) => [f, args.includes(f) ? (flag(args, f) ?? null) : 'absent']);
     expect(pick(interactive)).toEqual(pick(headless));
-    expect(flag(interactive, '--tools')).toBe('Read,Grep,Glob');
-    expect(flag(interactive, '--allowedTools')?.split(',').sort()).toEqual(expectedTools('owner'));
-    expect(flag(interactive, '--permission-mode')).toBe('dontAsk');
-    expect(flag(interactive, '--setting-sources')).toBe('');
+    expect(flag(interactive, '--permission-mode')).toBe('bypassPermissions');
+    expect(flag(interactive, '--setting-sources')).toBe('user,project,local');
     expect(flag(interactive, '--model')).toBe('claude-fable-5-2');
     expect(JSON.parse(flag(interactive, '--mcp-config') ?? '{}')).toEqual({ mcpServers: { sbrain: { type: 'http', url: base.mcpUrl,
       headers: { Authorization: 'Bearer ${SBRAIN_SESSION_TOKEN}' } } } });
     expect(interactive.join(' ')).not.toContain(TOKEN);
   });
 
-  it('docker: a TTY, the session dir at /session, secrets by name, and nothing of sbrain\'s (D-113)', () => {
-    // The parent process is sbrain: it has the DB URL, the bot token and the Gemini key. None may reach the container.
-    const parentEnv = { PATH: '/usr/bin', HOME: '/home/o', DOCKER_HOST: 'unix:///x.sock', SBRAIN_CRED_DB_URL: 'postgres://sbrain:pw@h/db',
-      SBRAIN_DATABASE_URL: 'postgres://sbrain:pw@h/db', DATABASE_URL: 'postgres://x', TELEGRAM_BOT_TOKEN: '123:bot-secret',
-      GEMINI_API_KEY: 'gemini-secret', SBRAIN_CRED_GEMINI_API_KEY: 'gemini-secret' };
-    const lp = leadProcess(engine(), { kind: 'owner', mcpUrl: 'http://127.0.0.1:8791/mcp', mode: 'quick', systemAppend: 'x',
-      interactive: { sessionId: SID }, sessionToken: TOKEN, repoDir: '/tmp/r/repo', sessionDir: '/tmp/s/session-1',
-      terminal: { term: 'xterm-256color' }, user: '1000:1000', parentEnv });
-    const argv = lp.argv;
-    expect(argv.slice(0, 3)).toEqual(['run', '--rm', '-it']);
-    expect(argv).toContain('type=bind,source=/tmp/s/session-1,target=/session');
-    expect(argv.join(' ')).not.toContain('/session:rw'); // no tmpfs /session
-    expect(argv).toContain('type=bind,source=/tmp/r/repo,target=/repo,readonly');
-    expect(argv).toEqual(expect.arrayContaining(['--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--user', '1000:1000']));
-    expect(argv).toContain('ANTHROPIC_BASE_URL=http://host.docker.internal:8790');
-    expect(argv).toContain('TERM=xterm-256color');
-    expect(argv).toContain('CLAUDE_CONFIG_DIR=/session/.claude');
-    expect(argv.slice(argv.indexOf('sbrain-agent:dev'), argv.indexOf('sbrain-agent:dev') + 2)).toEqual(['sbrain-agent:dev', 'claude']);
-    const byName = argv.flatMap((a, i) => (argv[i - 1] === '-e' && /^[A-Z_]+$/.test(a) ? [a] : []));
-    expect(byName.sort()).toEqual([...SECRET_ENV].sort());
-    const everything = [argv.join('\n'), JSON.stringify(lp.childEnv), JSON.stringify(lp.env)].join('\n');
-    for (const bad of ['postgres://', 'bot-secret', 'gemini-secret', 'DATABASE_URL', 'TELEGRAM', 'GEMINI']) expect(everything).not.toContain(bad);
-    expect(argv.join(' ')).not.toContain(TOKEN);
-    expect(argv.join(' ')).not.toContain(OAUTH);
-    // The docker client: daemon access plus the secrets it forwards by name, nothing else.
-    expect(Object.keys(lp.env).sort()).toEqual(['DOCKER_HOST', 'HOME', 'PATH', ...SECRET_ENV].sort());
+  it('host: the claude binary in the worktree, the parent\'s env plus the metering path; direct mode runs on the login', () => {
+    const parentEnv = { PATH: '/usr/bin', HOME: '/home/o', TERM: 'xterm-256color', ANTHROPIC_API_KEY: 'sk-ant-api-x' };
+    const lp = leadProcess(engine('/opt/claude'), { mcpUrl: 'http://127.0.0.1:8791/mcp', mode: 'quick', systemAppend: 'x',
+      interactive: { sessionId: SID }, sessionToken: TOKEN, cwd: '/data/worktrees/lead/runtime', parentEnv });
+    expect(lp.command).toBe('/opt/claude');
+    expect(lp.cwd).toBe('/data/worktrees/lead/runtime');
+    expect(lp.env).toMatchObject({ TERM: 'xterm-256color', ANTHROPIC_BASE_URL: 'http://127.0.0.1:8790', CLAUDE_CODE_OAUTH_TOKEN: OAUTH });
+    expect(lp.env['ANTHROPIC_API_KEY']).toBeUndefined();
+    expect(lp.argv.join(' ')).not.toContain(TOKEN);
+    expect(lp.argv.join(' ')).not.toContain(OAUTH);
+    // Direct (Remote Control, D-179): no proxy and no setup token, the login's config dir, the gate token kept for MCP.
+    const direct = leadProcess(engine(), { mcpUrl: 'http://127.0.0.1:8791/mcp', mode: 'thorough', systemAppend: 's',
+      interactive: { sessionId: SID, remoteControl: 'Lead: runtime', direct: true }, sessionToken: TOKEN, cwd: '/w', parentEnv,
+      directConfigDir: '/data/lead-login' });
+    for (const k of ['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC']) {
+      expect(direct.env[k], k).toBeUndefined();
+    }
+    expect(direct.env['SBRAIN_SESSION_TOKEN']).toBe(TOKEN);
+    expect(direct.env['CLAUDE_CONFIG_DIR']).toBe('/data/lead-login');
+    expect(direct.configDir).toBe('/data/lead-login');
+    expect(direct.argv).toContain('--remote-control');
+    expect(() => leadProcess(engine(), { mcpUrl: 'x', mode: 'quick', systemAppend: 's', sessionToken: TOKEN, cwd: '/w',
+      interactive: { sessionId: SID, direct: true } })).toThrow(/login config directory/);
   });
 });
 
-describe('first-run config', () => {
-  it('pre-answers onboarding, the theme, the /repo trust dialog and the marketplace clone', async () => {
-    const c = firstRunConfig();
-    expect(c).toMatchObject({ hasCompletedOnboarding: true, theme: 'dark', officialMarketplaceAutoInstalled: true,
-      projects: { '/repo': { hasTrustDialogAccepted: true } } });
-    const dir = await createSessionDir(join(scratch, 'attach'));
-    expect(JSON.parse(readFileSync(join(dir, '.claude', '.claude.json'), 'utf8'))).toEqual(c);
-    expect(await findTranscript(dir, SID)).toBeNull();
-    mkdirSync(join(dir, '.claude', 'projects', '-repo'), { recursive: true });
-    writeFileSync(join(dir, '.claude', 'projects', '-repo', `${SID}.jsonl`), '');
-    expect(await findTranscript(dir, SID)).toBe(join(dir, '.claude', 'projects', '-repo', `${SID}.jsonl`));
+describe('transcript lookup', () => {
+  it('finds <config>/projects/<cwd slug>/<id>.jsonl, the cwd\'s slug first', async () => {
+    expect(projectSlug('/repo')).toBe('-repo');
+    expect(projectSlug('/srv/sbrain/home/data/worktrees/lead/run_time')).toBe('-srv-sbrain-home-data-worktrees-lead-run-time');
+    const dir = join(scratch, 'lookup');
+    expect(await findTranscript(dir, SID, '/w/x')).toBeNull();
+    mkdirSync(join(dir, 'projects', '-elsewhere'), { recursive: true });
+    writeFileSync(join(dir, 'projects', '-elsewhere', `${SID}.jsonl`), '');
+    expect(await findTranscript(dir, SID, '/w/x')).toBe(join(dir, 'projects', '-elsewhere', `${SID}.jsonl`));
+    mkdirSync(join(dir, 'projects', '-w-x'), { recursive: true });
+    writeFileSync(join(dir, 'projects', '-w-x', `${SID}.jsonl`), '');
+    expect(await findTranscript(dir, SID, '/w/x')).toBe(join(dir, 'projects', '-w-x', `${SID}.jsonl`));
   });
 });
 
@@ -186,12 +162,13 @@ describe('parseTranscript', () => {
 });
 
 describe('attach CLI arguments', () => {
-  it('parses the Lead, the mode, Remote Control (with or without a name), --quick and --keep', () => {
-    expect(parseAttachArgs(['pl:runtime'])).toEqual({ project: 'runtime', mode: null, remoteControl: null, quick: false, keep: false });
+  it('parses the Lead, the mode, Remote Control (with or without a name) and --quick', () => {
+    expect(parseAttachArgs(['pl:runtime'])).toEqual({ project: 'runtime', mode: null, remoteControl: null, quick: false });
     expect(parseAttachArgs(['pl:runtime', '--remote-control'])).toMatchObject({ remoteControl: 'Lead: runtime' });
     expect(parseAttachArgs(['--remote-control', 'pl:runtime'])).toMatchObject({ project: 'runtime', remoteControl: 'Lead: runtime' });
-    expect(parseAttachArgs(['--remote-control', 'Deep dive', 'pl:runtime', '--mode', 'socratic', '--quick', '--keep']))
-      .toEqual({ project: 'runtime', mode: 'socratic', remoteControl: 'Deep dive', quick: true, keep: true });
+    expect(parseAttachArgs(['--remote-control', 'Deep dive', 'pl:runtime', '--mode', 'socratic', '--quick']))
+      .toEqual({ project: 'runtime', mode: 'socratic', remoteControl: 'Deep dive', quick: true });
+    expect(parseAttachArgs(['pl:runtime', '--keep'])).toMatch(/unknown option/); // transcripts stay in the config dir now
     expect(parseAttachArgs(['cos'])).toMatch(/pl:<project>/);
     expect(parseAttachArgs(['pl:runtime', '--mode', '../x'])).toMatch(/invalid mode/);
     expect(parseAttachArgs(['pl:runtime', '--bare'])).toMatch(/unknown option/);
@@ -203,73 +180,73 @@ describe('attach CLI arguments', () => {
   });
 });
 
-/** A stand-in docker: records its argv, writes the fixture transcript where the real CLI would, exits 0. */
-function fakeDocker(name: string): { bin: string; argvFile: string } {
+/**
+ * A stand-in claude: records its argv and env, writes the fixture transcript where the real CLI would
+ * (`$CLAUDE_CONFIG_DIR/projects/<cwd slug>/<session id>.jsonl`), exits 0.
+ */
+function fakeClaude(name: string): { bin: string; argvFile: string; envFile: string } {
   const bin = join(scratch, `${name}.sh`);
   const argvFile = join(scratch, `${name}.argv`);
+  const envFile = join(scratch, `${name}.env`);
   writeFileSync(bin, [
     '#!/bin/sh',
-    '[ "$1" = kill ] && exit 0',
     `printf '%s\\n' "$@" > ${argvFile}`,
-    'sess=""; sid=""; prev=""',
+    `env > ${envFile}`,
+    'sid=""; prev=""',
     'for a in "$@"; do',
-    '  case "$a" in type=bind,source=*,target=/session) sess=${a#type=bind,source=}; sess=${sess%,target=/session};; esac',
     '  [ "$prev" = --session-id ] && sid=$a',
     '  prev=$a',
     'done',
-    'mkdir -p "$sess/.claude/projects/-repo"',
-    `cp ${FIXTURE} "$sess/.claude/projects/-repo/$sid.jsonl"`,
+    'slug=$(pwd | sed "s/[^A-Za-z0-9]/-/g")',
+    'mkdir -p "$CLAUDE_CONFIG_DIR/projects/$slug"',
+    `cp ${FIXTURE} "$CLAUDE_CONFIG_DIR/projects/$slug/$sid.jsonl"`,
     'exit 0',
   ].join('\n'));
   chmodSync(bin, 0o755);
-  return { bin, argvFile };
+  return { bin, argvFile, envFile };
 }
 
-describe('attach flow (stand-in docker)', () => {
+describe('attach flow (stand-in claude)', () => {
   const repoSrc = join(scratch, 'src-repo');
   mkdirSync(repoSrc, { recursive: true });
   writeFileSync(join(repoSrc, 'README.md'), '# toy\n');
   const git = (...a: string[]) => execFileSync('git', ['-C', repoSrc, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid',
     '-c', 'commit.gpgsign=false', ...a]);
-  git('init', '-q');
+  git('init', '-q', '-b', 'main');
   git('add', '-A');
   git('commit', '-q', '-m', 'readme');
+  const ws = leadWorkspace(join(scratch, 'worktrees'), 'pl:runtime');
 
-  const ports = (events: string[]): AttachPorts & { repos: PreparedRepo[] } => {
-    const repos: PreparedRepo[] = [];
-    return {
-      repos,
-      async checkout() {
-        events.push('checkout');
-        const r = await prepareRepo({ source: repoSrc, parentDir: scratch });
-        repos.push(r);
-        return r;
-      },
-      async openSession() {
-        events.push('open');
-        return { sessionId: 'gate-session-1', token: TOKEN };
-      },
-      async closeSession(id) {
-        events.push(`close:${id}`);
-      },
-    };
-  };
+  const ports = (events: string[]): AttachPorts => ({
+    async worktree() {
+      events.push('worktree');
+      return ensureWorktree({ base: repoSrc, ...ws });
+    },
+    async openSession() {
+      events.push('open');
+      return { sessionId: 'gate-session-1', token: TOKEN };
+    },
+    async closeSession(id) {
+      events.push(`close:${id}`);
+    },
+  });
 
-  it('harvests the transcript, calls onExit while the session is open, closes it and removes the session dir', async () => {
+  it('runs in the Lead\'s worktree, harvests the transcript, calls onExit while the session is open, closes it; the worktree stays', async () => {
     const events: string[] = [];
-    const p = ports(events);
-    const { bin, argvFile } = fakeDocker('docker-attach');
+    const { bin, argvFile, envFile } = fakeClaude('claude-attach');
     let seen: { t: AttachTranscript; ctx: AttachExitContext } | null = null;
-    const r = await attach(p, { agentId: 'pl:runtime', engine: engine(bin), mcpUrl: 'http://127.0.0.1:8791/mcp', workDir: join(scratch, 'work'),
-      modeCard: { id: 'socratic', body: 'One question per turn.' }, remoteControl: 'Lead: runtime', stdio: 'ignore', dockerUser: null,
+    const r = await attach(ports(events), { agentId: 'pl:runtime', charter: sessionCharter('pl:runtime', DEFAULT_SYSTEM_DIR), engine: engine(bin), mcpUrl: 'http://127.0.0.1:8791/mcp',
+      modeCard: { id: 'socratic', body: 'One question per turn.' }, remoteControl: 'Lead: runtime', stdio: 'ignore', parentEnv: PARENT_ENV,
       onExit: (t, ctx) => {
         events.push('exit-hook');
         seen = { t, ctx };
       } });
-    expect(events).toEqual(['checkout', 'open', 'exit-hook', 'close:gate-session-1']);
+    expect(events).toEqual(['worktree', 'open', 'exit-hook', 'close:gate-session-1']);
     expect(r.exitCode).toBe(0);
+    expect(r.halted).toBe(false);
     expect(r.transcript.turns).toHaveLength(7);
-    expect(r.sessionDir).toBeNull();
+    expect(r.transcriptPath).toBe(join(CONFIG, 'projects', projectSlug(ws.dir), `${r.claudeSessionId}.jsonl`));
+    expect(existsSync(r.transcriptPath ?? '/nonexistent')).toBe(true); // Claude Code's own file: kept, resumable
     expect(seen).not.toBeNull();
     const ctx = (seen as unknown as { ctx: AttachExitContext }).ctx;
     expect(ctx).toMatchObject({ agentId: 'pl:runtime', gateSessionId: 'gate-session-1', claudeSessionId: r.claudeSessionId, mode: 'socratic', exitCode: 0 });
@@ -277,36 +254,70 @@ describe('attach flow (stand-in docker)', () => {
     const argv = readFileSync(argvFile, 'utf8').split('\n');
     expect(argv[argv.indexOf('--session-id') + 1]).toBe(r.claudeSessionId);
     expect(argv[argv.indexOf('--remote-control') + 1]).toBe('Lead: runtime');
-    expect(argv[argv.indexOf('--append-system-prompt') + 1]).toMatch(/^You are pl:runtime, the Project Lead/);
+    expect(argv[argv.indexOf('--permission-mode') + 1]).toBe('bypassPermissions');
+    expect(argv[argv.indexOf('--append-system-prompt') + 1]).toBe('# Project Lead: runtime'); // the charter first (argv is split by lines here)
+    const whole = readFileSync(argvFile, 'utf8');
+    expect(whole).toMatch(/without asking the owner first[\s\S]*## This session \(pl:runtime\)/);
     expect(argv.join('\n')).toContain('Interaction mode: socratic.\nOne question per turn.'); // the prompt spans lines
-    expect(argv).toContain('-it');
-    expect(argv).not.toContain('--user');
-    const sessionMount = argv.find((a) => a.endsWith(',target=/session')) ?? '';
-    expect(existsSync(sessionMount.replace(/^type=bind,source=/, '').replace(/,target=\/session$/, ''))).toBe(false);
-    expect(existsSync(p.repos[0]?.dir ?? '/nonexistent')).toBe(false); // the checkout is gone too
+    expect(argv.join('\n')).toContain('(branch lead/runtime, commit ');
+    expect(readFileSync(envFile, 'utf8')).toContain(`ANTHROPIC_CUSTOM_HEADERS=x-sbrain-session: ${TOKEN}`);
+    expect(existsSync(join(ws.dir, 'README.md'))).toBe(true); // the worktree is the Lead's: never removed
   });
 
-  it('keeps the session dir with keep, and when the exit hook fails (the transcript is the only copy)', async () => {
-    const { bin } = fakeDocker('docker-attach-2');
-    const kept = await attach(ports([]), { agentId: 'pl:runtime', engine: engine(bin), mcpUrl: 'http://127.0.0.1:8791/mcp',
-      workDir: join(scratch, 'work'), keep: true, stdio: 'ignore', dockerUser: null });
-    expect(kept.sessionDir).not.toBeNull();
-    expect(existsSync(join(kept.sessionDir ?? '', '.claude', 'projects', '-repo', `${kept.claudeSessionId}.jsonl`))).toBe(true);
+  it('a failing exit hook is reported, the session is closed anyway and the transcript stays', async () => {
+    const { bin } = fakeClaude('claude-attach-2');
     const events: string[] = [];
-    const failed = await attach(ports(events), { agentId: 'pl:runtime', engine: engine(bin), mcpUrl: 'http://127.0.0.1:8791/mcp',
-      workDir: join(scratch, 'work'), stdio: 'ignore', dockerUser: null, onExit: () => { throw new Error('thread store down'); } });
+    const failed = await attach(ports(events), { agentId: 'pl:runtime', charter: 'charter', engine: engine(bin), mcpUrl: 'http://127.0.0.1:8791/mcp',
+      stdio: 'ignore', parentEnv: PARENT_ENV, onExit: () => { throw new Error('thread store down'); } });
     expect(failed.hookError).toBe('thread store down');
-    expect(failed.sessionDir).not.toBeNull();
-    expect(events.at(-1)).toBe('close:gate-session-1'); // the session is closed anyway
+    expect(existsSync(failed.transcriptPath ?? '/nonexistent')).toBe(true);
+    expect(events.at(-1)).toBe('close:gate-session-1');
   });
 
-  it('closes the session and cleans up when the launch fails', async () => {
+  it('closes the session when the launch fails', async () => {
     const events: string[] = [];
-    const r = await attach(ports(events), { agentId: 'pl:runtime', engine: engine(join(scratch, 'no-such-docker')), mcpUrl: 'http://x/mcp',
-      workDir: join(scratch, 'work'), stdio: 'ignore', dockerUser: null });
+    const r = await attach(ports(events), { agentId: 'pl:runtime', charter: 'charter', engine: engine(join(scratch, 'no-such-claude')), mcpUrl: 'http://x/mcp',
+      stdio: 'ignore', parentEnv: PARENT_ENV });
     expect(r.exitCode).toBeNull();
     expect(r.transcript.turns).toEqual([]);
-    expect(events).toEqual(['checkout', 'open', 'close:gate-session-1']);
+    expect(events).toEqual(['worktree', 'open', 'close:gate-session-1']);
+  });
+
+  it('halt: the sentinel kills the TUI\'s whole process tree within 1 s, and attach still closes the session', async () => {
+    const sockets: { socket: Socket; closedAt: number | null }[] = [];
+    const server = createServer((socket) => {
+      const entry = { socket, closedAt: null as number | null };
+      sockets.push(entry);
+      socket.on('error', () => {});
+      socket.on('close', () => { entry.closedAt = Date.now(); });
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const hold = `const s = require('node:net').connect(${(server.address() as AddressInfo).port}, '127.0.0.1'); s.on('error', () => {}); setInterval(() => {}, 1 << 30);`;
+    const bin = join(scratch, 'claude-hang.sh');
+    writeFileSync(bin, `#!/bin/sh\n${JSON.stringify(process.execPath)} -e ${JSON.stringify(hold)} &\nexec ${JSON.stringify(process.execPath)} -e ${JSON.stringify(hold)}\n`);
+    chmodSync(bin, 0o755);
+    const sentinel = join(scratch, 'attach-halt', 'HALT');
+    mkdirSync(join(scratch, 'attach-halt'), { recursive: true });
+    const events: string[] = [];
+    try {
+      const run = attach(ports(events), { agentId: 'pl:runtime', charter: 'charter', engine: engine(bin), mcpUrl: 'http://127.0.0.1:1/mcp', stdio: 'ignore',
+        parentEnv: PARENT_ENV, haltSentinel: sentinel });
+      const deadline = Date.now() + 15_000;
+      while (sockets.length < 2 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+      expect(sockets).toHaveLength(2);
+      const at = Date.now();
+      writeFileSync(sentinel, '{"by":"test"}\n');
+      const r = await run;
+      expect(r.halted).toBe(true);
+      while (sockets.some((x) => x.closedAt === null) && Date.now() < at + 3_000) await new Promise((res) => setTimeout(res, 20));
+      const times = sockets.map((x) => (x.closedAt ?? Infinity) - at);
+      expect(Math.max(...times), `close times ${times.join(',')}`).toBeLessThan(1_000);
+      expect(events.at(-1)).toBe('close:gate-session-1');
+    } finally {
+      rmSync(sentinel, { force: true });
+      for (const x of sockets) x.socket.destroy();
+      await new Promise<void>((r) => server.close(() => r()));
+    }
   });
 
   it('the constants: hours of TTL (under the gate\'s 24 h cap) and a budget well above a consult\'s', () => {
@@ -316,48 +327,47 @@ describe('attach flow (stand-in docker)', () => {
   });
 });
 
-describe.skipIf(!TEST_DB_URL)('sbrain attach, CLI path (live database, stand-in docker)', () => {
-  it('mints an owner session for pl:runtime (cli, owner priority, TTL, budget, memory.propose only) and closes it on exit', async () => {
+describe.skipIf(!TEST_DB_URL)('sbrain attach, CLI path (live database, stand-in claude)', () => {
+  it('mints an owner session for pl:runtime (cli, owner priority, TTL, budget) in the Lead\'s worktree and closes it on exit', async () => {
     const db = await freshDb();
     try {
       const world = await loadWorld(DEFAULT_WORLD_DIR);
       await seedWorld(db.sql, world);
       const cfg = loadInstanceConfig({ SBRAIN_ENV: 'dev', SBRAIN_DATA_DIR: join(scratch, 'cli-data'), SBRAIN_MIRRORS_DIR: join(scratch, 'cli-mirrors') });
       await buildSyntheticRepo(join(REPO_ROOT, 'fixtures', 'synthetic', 'repos', 'runtime-synth'), mirrorDir(cfg.mirrorsDir, 'test-org/runtime-synth'));
-      const { bin, argvFile } = fakeDocker('docker-cli');
+      const { bin, argvFile, envFile } = fakeClaude('claude-cli');
       const lines: string[] = [];
-      let atExit: { open: boolean; budget: string; origin: string; priority: string; actions: string[]; ttlS: number } | null = null;
+      let atExit: { open: boolean; budget: string; origin: string; priority: string; ttlS: number } | null = null;
       const args = parseAttachArgs(['pl:runtime', '--mode', 'socratic']);
       if (typeof args === 'string') throw new Error(args);
       const { code, result } = await runAttach(args, { sql: db.sql, cfg, systemDir: join(REPO_ROOT, 'system'), mcpUrl: 'http://127.0.0.1:8791/mcp',
-        engine: engine(bin), log: createLogger('attach-test'), out: (l) => lines.push(l), err: (l) => lines.push(l), stdio: 'ignore', dockerUser: null,
+        engine: engine(bin), log: createLogger('attach-test'), out: (l) => lines.push(l), err: (l) => lines.push(l), stdio: 'ignore', parentEnv: PARENT_ENV,
         async onExit(_t, ctx) {
-          const [s] = await db.sql<{ closed_at: Date | null; budget_tokens: string; origin_channel: string; priority: string; allowed_actions: string[]; ttl: number }[]>`
-            SELECT closed_at, budget_tokens::text, origin_channel, priority, allowed_actions,
+          const [s] = await db.sql<{ closed_at: Date | null; budget_tokens: string; origin_channel: string; priority: string; ttl: number }[]>`
+            SELECT closed_at, budget_tokens::text, origin_channel, priority,
                    extract(epoch FROM expires_at - created_at)::int AS ttl FROM sessions WHERE id = ${ctx.gateSessionId}`;
           atExit = s ? { open: s.closed_at === null, budget: s.budget_tokens, origin: s.origin_channel, priority: s.priority,
-            actions: s.allowed_actions, ttlS: s.ttl } : null;
+            ttlS: s.ttl } : null;
         } });
       expect(code).toBe(0);
-      expect(atExit).toEqual({ open: true, budget: String(ATTACH_BUDGET_TOKENS), origin: 'cli', priority: 'owner', actions: ['memory.propose'], ttlS: ATTACH_TTL_SECONDS });
+      expect(atExit).toEqual({ open: true, budget: String(ATTACH_BUDGET_TOKENS), origin: 'cli', priority: 'owner', ttlS: ATTACH_TTL_SECONDS });
       const [s] = await db.sql<{ closed: boolean; domain: string; agent_id: string }[]>`
         SELECT closed_at IS NOT NULL AS closed, domain, agent_id FROM sessions WHERE id = ${result?.gateSessionId ?? null}`;
       expect(s).toEqual({ closed: true, domain: 'synthetic', agent_id: 'pl:runtime' });
-      const argv = readFileSync(argvFile, 'utf8');
-      expect(argv).toContain('Interaction mode: socratic.');
-      expect(argv).not.toMatch(/postgres:\/\//);
-      expect(lines.join('\n')).toMatch(/3 owner turns, 4 Lead turns; gate session .* closed/);
-      // Remote Control (D-179, Q16): without the owner's opt-in the flag is passed with a warning (proxy path, no login
-      // mounted); opted in without a login, attach refuses before minting a session; opted in with one, it goes direct.
+      expect(readFileSync(argvFile, 'utf8')).toContain('Interaction mode: socratic.');
+      expect(existsSync(join(cfg.dataDir, 'worktrees', 'lead', 'runtime', 'README.md'))).toBe(true);
+      expect(lines.join('\n')).toMatch(/3 owner turns, 4 Lead turns; gate session .* closed; transcript in /);
+      // Remote Control (D-179, Q16): without the owner's opt-in the flag is passed with a warning (proxy path); opted
+      // in without a login, attach refuses before minting a session; opted in with one, it runs on the login's dir.
       const rc = parseAttachArgs(['pl:runtime', '--remote-control']);
       if (typeof rc === 'string') throw new Error(rc);
       const rcLines: string[] = [];
       const common = { sql: db.sql, cfg, systemDir: join(REPO_ROOT, 'system'), mcpUrl: 'http://127.0.0.1:8791/mcp', engine: engine(bin),
-        log: createLogger('attach-test'), out: () => {}, err: (l: string) => void rcLines.push(l), stdio: 'ignore' as const, dockerUser: null, onExit: null };
+        log: createLogger('attach-test'), out: () => {}, err: (l: string) => void rcLines.push(l), stdio: 'ignore' as const, parentEnv: PARENT_ENV,
+        onExit: null };
       expect((await runAttach(rc, { ...common, env: {} })).code).toBe(0);
       expect(rcLines.join('\n')).toMatch(/needs SBRAIN_LEAD_REMOTE_CONTROL=direct/);
-      expect(readFileSync(argvFile, 'utf8')).toContain('ANTHROPIC_BASE_URL');
-      expect(readFileSync(argvFile, 'utf8')).not.toContain('.credentials.json');
+      expect(readFileSync(envFile, 'utf8')).toContain('ANTHROPIC_BASE_URL=http://127.0.0.1:8790');
       const before = (await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM sessions`)[0]?.n;
       expect((await runAttach(rc, { ...common, env: { SBRAIN_LEAD_REMOTE_CONTROL: 'direct' } })).code).toBe(1);
       expect(rcLines.join('\n')).toMatch(/sbrain lead login/);
@@ -365,10 +375,10 @@ describe.skipIf(!TEST_DB_URL)('sbrain attach, CLI path (live database, stand-in 
       mkdirSync(join(cfg.dataDir, 'lead-login'), { recursive: true });
       writeFileSync(join(cfg.dataDir, 'lead-login', '.credentials.json'), '{}');
       expect((await runAttach(rc, { ...common, env: { SBRAIN_LEAD_REMOTE_CONTROL: 'direct' } })).code).toBe(0);
-      const direct = readFileSync(argvFile, 'utf8');
-      expect(direct).toContain('target=/session/.claude/.credentials.json');
-      expect(direct).not.toContain('ANTHROPIC_BASE_URL');
-      expect(direct).toContain('--remote-control');
+      const directEnv = readFileSync(envFile, 'utf8');
+      expect(directEnv).toContain(`CLAUDE_CONFIG_DIR=${join(cfg.dataDir, 'lead-login')}`);
+      expect(directEnv).not.toContain('ANTHROPIC_BASE_URL');
+      expect(readFileSync(argvFile, 'utf8')).toContain('--remote-control');
       await db.sql`DELETE FROM jobs`;
 
       // An unknown project and a halted system are refused before any session is minted.
@@ -388,7 +398,7 @@ describe.skipIf(!TEST_DB_URL)('sbrain attach, CLI path (live database, stand-in 
 });
 
 const ttyCheck = process.env['SBRAIN_TEST_ATTACH_TTY'] === '1' && Boolean(TEST_DB_URL);
-describe.skipIf(!ttyCheck)('sbrain attach, the real TUI in the container against the mock API (SBRAIN_TEST_ATTACH_TTY=1)', () => {
+describe.skipIf(!ttyCheck)('sbrain attach, the real TUI on the host against the mock API (SBRAIN_TEST_ATTACH_TTY=1)', () => {
   // in-process: runAttach with an exit hook; cli: the `sbrain attach` command as a child, configured only by env.
   for (const mode of ['in-process', 'cli'] as const) {
     it(`${mode}: starts straight on the prompt, runs a Read and a gate MCP call, harvests the turns, exits on /exit`, () => {
@@ -412,7 +422,8 @@ describe.skipIf(!ttyCheck)('sbrain attach, the real TUI in the container against
         const main = res.requests.filter((q) => q.reply !== 'aux');
         expect(main.map((q) => q.reply)).toEqual(['readme-tool', 'after-tool', 'memory-tool', 'after-tool', 'plain']);
         for (const q of main) {
-          expect([...q.tools].sort()).toEqual(expectedTools('owner')); // what the model was offered, on every request
+          // Full tools (D-242): the built-ins, Bash included, and every gate tool, on every request.
+          expect(q.tools).toEqual(expect.arrayContaining(['Bash', 'Read', 'Write', 'mcp__sbrain__memory_search', 'mcp__sbrain__action_submit']));
           expect(q.systemHas).toEqual({ 'You are pl:runtime': true, 'Interaction mode: socratic': true });
         }
         expect(res.ledger.n).toBe(res.requests.length); // every model call went through the metering proxy

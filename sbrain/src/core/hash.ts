@@ -118,7 +118,7 @@ export interface ActionHashInput {
 /**
  * action_hash = sha256(JCS({type, type_version, params, recipients, domain})).
  * The spec writes the member as `derived.recipients`; it is hashed under the key `recipients`.
- * policy_rev is deliberately not hashed (D-80).
+ * No policy revision is hashed (D-80; there is none since D-256).
  */
 export function actionHash(a: ActionHashInput): Buffer {
   if (a.type.length === 0) throw new CanonicalizationError('action type is empty');
@@ -173,6 +173,23 @@ export function renderedHash(cardText: string): Buffer {
 /** idem_key = sha256(action_hash || authorization_id), the id as 16 raw bytes (ACTIONS.md §9.2 `executions`). */
 export function idemKey(actionHashValue: Uint8Array, authorizationId: string): Buffer {
   return sha256(Buffer.concat([hashBytes(actionHashValue), uuidBytes(authorizationId)]));
+}
+
+const AUTO_TAG = Buffer.from('auto', 'utf8');
+
+/**
+ * The idempotency key of an action that runs without an approval (`authorization_kind = 'auto'`, D-241, D-258):
+ * sha256(action_hash || anchor || seq || "auto"), with the 32-byte action hash, the 32-byte anchor (the proposal's
+ * dedup key: its case revision, or the caller's idem) and the member's seq as two big-endian bytes. Every field but
+ * the constant tag has a fixed width, so the encoding is unambiguous; the tag keeps it apart from `idemKey`, whose
+ * input is 48 bytes. A crash re-run of the same proposal computes the same keys, so the provider (and
+ * executions.idem_key UNIQUE) sees one action, never two.
+ */
+export function autoIdemKey(actionHashValue: Uint8Array, anchor: Uint8Array, seq: number): Buffer {
+  if (!Number.isInteger(seq) || seq < 0 || seq > 0xffff) throw new CanonicalizationError('seq must be an integer in 0..65535');
+  const s = Buffer.alloc(2);
+  s.writeUInt16BE(seq);
+  return sha256(Buffer.concat([hashBytes(actionHashValue), hashBytes(anchor), s, AUTO_TAG]));
 }
 
 function uuidBytes(id: string): Buffer {

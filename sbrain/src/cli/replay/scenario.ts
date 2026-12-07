@@ -180,6 +180,8 @@ export const Step = z.union([
   z.strictObject({ unpause: z.strictObject({}) }),
   /** The owner taps Restart or Close for the case a named message opened, on the paused-cases card (D-198). */
   z.strictObject({ paused_card: z.strictObject({ case: Name, button: z.enum(['restart', 'close']), answer: Pattern.optional() }) }),
+  /** `sbrain settings set <key> <value>` (e.g. `ask_actions`, D-258: which case proposals wait for a card). */
+  z.strictObject({ setting: z.strictObject({ key: z.string().min(1).max(40), value: z.unknown() }) }),
   z.strictObject({ expect: Expect }),
 ]);
 export type Step = z.infer<typeof Step>;

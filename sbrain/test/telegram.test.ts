@@ -1,7 +1,6 @@
-// The read-only Telegram account connector (issue #54; D-127, D-132): the pinned allowlist, normalization, dedup keys,
-// scope, raw ingestion with attachments, the two sweeps and their cursors, and the connector loop. Synthetic fixtures
-// (test/fixtures/telegram) and a scripted TelegramApi; gramjs is not loaded here (see telegram.gramjs.test.ts) and
-// Telegram is never called.
+// The Telegram account connector (issue #54; D-127, D-269): normalization, dedup keys, scope, raw ingestion with
+// attachments, the two sweeps and their cursors, and the connector loop. Synthetic fixtures (test/fixtures/telegram)
+// and a scripted TelegramApi; mtcute is not loaded here (see telegram.mtcute.test.ts) and Telegram is never called.
 
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -12,8 +11,6 @@ import { attachmentExcerpt, attachmentPath } from '../src/core/attachments.js';
 import type { Logger } from '../src/core/log.js';
 import type { TelegramApi, TelegramLiveHandlers, TgDialog, TgItem, TgState } from '../src/conn/telegram/api.js';
 import { runTelegramConnector } from '../src/conn/telegram/connector.js';
-import { checkPlainRequest, checkRequest, KEY_EXCHANGE, LOGIN_METHODS, READ_METHODS, SERVICE_MESSAGES, TelegramMethodBlocked,
-  WRAPPERS } from '../src/conn/telegram/guard.js';
 import { historyCursorKey, inScope, loadTelegramSource, PTS_CURSOR, storeItems, sweepDifference, sweepHistory, TelegramScope,
   type TelegramSource } from '../src/conn/telegram/ingest.js';
 import { normalizeTelegram } from '../src/conn/telegram/normalize.js';
@@ -29,68 +26,6 @@ const rawOf = (name: string, via: RawTelegram['via'] = 'live'): RawTelegram => {
   return RawTelegram.parse({ v: 1, via, owner_id: OWNER, chat: f.chat, message: f.message });
 };
 const silent: Logger = { debug() {}, info() {}, warn() {}, error() {} };
-
-describe('the read allowlist (pinned: a change here is a security review, D-127/D-132)', () => {
-  it('is exactly these methods', () => {
-    expect([...READ_METHODS]).toEqual([
-      'help.GetConfig', 'updates.GetState', 'updates.GetDifference', 'messages.GetDialogs', 'messages.GetHistory',
-      'users.GetUsers', 'messages.GetChats', 'channels.GetChannels', 'upload.GetFile',
-      'auth.ExportAuthorization', 'auth.ImportAuthorization',
-    ]);
-    expect([...SERVICE_MESSAGES]).toEqual(['MsgsAck', 'MsgsStateInfo', 'PingDelayDisconnect']);
-    expect([...WRAPPERS]).toEqual(['InvokeWithLayer', 'InitConnection']);
-    expect([...LOGIN_METHODS]).toEqual(['auth.SendCode', 'auth.SignIn', 'account.GetPassword', 'auth.CheckPassword']);
-    expect([...KEY_EXCHANGE]).toEqual(['ReqPqMulti', 'ReqDHParams', 'SetClientDHParams']);
-  });
-
-  const req = (className: string, query?: unknown) => ({ className, ...(query === undefined ? {} : { query }) });
-
-  it('refuses sends, read receipts, presence and typing in both modes', () => {
-    for (const mode of ['read', 'login'] as const) {
-      for (const m of ['messages.SendMessage', 'messages.ReadHistory', 'channels.ReadHistory', 'account.UpdateStatus',
-        'messages.SetTyping', 'messages.SendReaction', 'messages.ForwardMessages', 'messages.DeleteMessages', 'auth.LogOut',
-        'auth.SignUp', 'account.UpdatePasswordSettings', 'messages.GetMessages', 'contacts.ResolveUsername']) {
-        expect(() => checkRequest(mode, req(m)), `${mode} ${m}`).toThrow(TelegramMethodBlocked);
-      }
-    }
-  });
-
-  it('login methods only in login mode; nothing at all before a mode is set', () => {
-    for (const m of LOGIN_METHODS) {
-      expect(() => checkRequest('read', req(m))).toThrow(TelegramMethodBlocked);
-      expect(() => checkRequest('login', req(m))).not.toThrow();
-    }
-    for (const m of [...READ_METHODS, ...SERVICE_MESSAGES]) {
-      expect(() => checkRequest('read', req(m))).not.toThrow();
-      expect(() => checkRequest(null, req(m))).toThrow(TelegramMethodBlocked);
-    }
-  });
-
-  it('wrappers pass only around an allowed query; unnamed objects are refused', () => {
-    const wrapped = (inner: string) => req('InvokeWithLayer', req('InitConnection', req(inner)));
-    expect(() => checkRequest('read', wrapped('help.GetConfig'))).not.toThrow();
-    expect(() => checkRequest('read', wrapped('messages.SendMessage'))).toThrow(/messages\.SendMessage/);
-    expect(() => checkRequest('read', req('InvokeWithLayer'))).toThrow(TelegramMethodBlocked);
-    expect(() => checkRequest('read', req('InvokeWithoutUpdates', req('updates.GetState')))).toThrow(TelegramMethodBlocked);
-    expect(() => checkRequest('read', {})).toThrow(TelegramMethodBlocked);
-    expect(() => checkRequest('read', null)).toThrow(TelegramMethodBlocked);
-    const deep = req('InvokeWithLayer', req('InvokeWithLayer', req('InvokeWithLayer', req('InvokeWithLayer', req('help.GetConfig')))));
-    expect(() => checkRequest('read', deep)).toThrow(TelegramMethodBlocked);
-  });
-
-  it('the plain sender only does the key exchange', () => {
-    for (const m of KEY_EXCHANGE) expect(() => checkPlainRequest('read', req(m))).not.toThrow();
-    expect(() => checkPlainRequest('read', req('updates.GetState'))).toThrow(TelegramMethodBlocked);
-    expect(() => checkPlainRequest(null, req('ReqPqMulti'))).toThrow(TelegramMethodBlocked);
-  });
-
-  it('only src/conn/telegram/mtproto.ts installs gramjs; it wraps the packer and the plain sender at import', () => {
-    const src = readFileSync(fileURLToPath(new URL('../src/conn/telegram/mtproto.ts', import.meta.url)), 'utf8');
-    expect(src).toMatch(/MessagePacker\.prototype\.append = function/);
-    expect(src).toMatch(/MTProtoPlainSender\.prototype\.send = function/);
-    expect(src.match(/new TelegramClient\(/g)).toHaveLength(1);
-  });
-});
 
 describe('normalizeTelegram', () => {
   it('an inbound private message: one thread per chat, no permalink', () => {
@@ -111,6 +46,14 @@ describe('normalizeTelegram', () => {
       attachments: [],
       badges: [],
     });
+  });
+
+  it('a bot sender (sender_bot, D-265) is a telegram_bot author; the owner never is', () => {
+    expect(normalizeTelegram({ ...rawOf('private-in'), sender_bot: true })).toMatchObject({ direction: 'in',
+      author: { kind: 'telegram_bot', id: '5000000002' } });
+    expect(normalizeTelegram({ ...rawOf('private-out'), sender_bot: true })).toMatchObject({ direction: 'out',
+      author: { kind: 'telegram_user', id: OWNER } });
+    expect(() => normalizeTelegram({ ...rawOf('private-in'), sender_bot: false })).toThrow();
   });
 
   it("the owner's own messages are outbound; an edit is a new version of the same object", () => {
@@ -277,7 +220,7 @@ describe.skipIf(!TEST_DB_URL)('Telegram ingestion (live database)', () => {
   const cursor = async (key: string) => (await db.sql<{ value: string }[]>`
     SELECT value FROM source_cursors WHERE source_id = 'tg-test' AND cursor_key = ${key}`)[0]?.value ?? null;
 
-  it('refuses to start without an active, inbound telegram_user source for this account', async () => {
+  it('refuses to start without an active telegram_user source for this account', async () => {
     await expect(loadTelegramSource(db.sql, 'nope', OWNER, null)).rejects.toThrow(/not found/);
     await expect(loadTelegramSource(db.sql, 'tg-slack', OWNER, null)).rejects.toThrow(/not a telegram_user source/);
     await expect(loadTelegramSource(db.sql, 'tg-paused', OWNER, null)).rejects.toThrow(/paused/);
@@ -295,6 +238,13 @@ describe.skipIf(!TEST_DB_URL)('Telegram ingestion (live database)', () => {
     expect(normalizeTelegram(row?.payload)).toMatchObject({ kind: 'edit', direction: 'out' });
     expect(await storeItems(db.sql, SRC, [item('private-in')], 'history')).toEqual({ stored: 0, duplicates: 1, skipped: 0 });
     expect(await rawCount()).toBe(5);
+  });
+
+  it("stores a bot sender's flag with the message (D-265)", async () => {
+    await storeItems(db.sql, SRC, [{ ...item('private-in'), senderBot: true }, item('group-mention')], 'live');
+    const rows = await db.sql<{ payload: { sender_bot?: boolean } }[]>`
+      SELECT payload FROM raw_inbound WHERE source_id = 'tg-test' ORDER BY external_id`;
+    expect(rows.map((r) => r.payload.sender_bot ?? false).sort()).toEqual([false, true]);
   });
 
   it('downloads files under the cap, records oversize and failed ones, and reuses a file it already has', async () => {

@@ -1,17 +1,17 @@
-// gramjs objects → the JSON the Telegram connector stores, and the few reads both the connector and the normalizer
-// need from it (D-127, issue #54). Pure; no gramjs import: it works on anything shaped like a gramjs TL object
-// (`className` plus fields), so the tests feed it hand-written objects and recorded-shape JSON.
+// mtcute TL objects → the JSON the Telegram connector stores, and the few reads both the connector and the normalizer
+// need from it (D-127, D-269; issue #54). Pure; no mtcute import: it works on anything shaped like a TL object (`_`
+// plus fields), so the tests feed it hand-written objects and recorded-shape JSON.
 //
-// The stored JSON is gramjs's object as received, with `_` = the TL class name, 64-bit ids as decimal strings, and
-// raw bytes (file references, thumbnails) and gramjs's own `_`-prefixed helper fields left out.
+// The stored JSON is the TL object as received, in the shape the first (gramjs) connector stored, so RawTelegram v1
+// rows, the fixtures and the replay harness stay valid across the library change: `_` is the gramjs-style class name
+// (mtcute's `message` / `peerUser` / `messages.messages` → `Message` / `PeerUser` / `messages.Messages`), 64-bit
+// numbers (`Long`) and the ids of peers are decimal strings, raw bytes (file references, thumbnails) are left out.
 
 import { z } from 'zod';
 
 export type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
 
-const TL_META = new Set(['CONSTRUCTOR_ID', 'SUBCLASS_OF_ID', 'className', 'classType', 'originalArgs']);
-
-/** A gramjs TL object (or anything nested in one) as plain JSON. */
+/** A TL object (or anything nested in one) as plain JSON. */
 export function tlToJson(v: unknown, depth = 0): Json | undefined {
   if (depth > 16) return undefined;
   if (v === null) return null;
@@ -31,20 +31,28 @@ export function tlToJson(v: unknown, depth = 0): Json | undefined {
   if (v instanceof Uint8Array) return undefined; // file references, stripped thumbnails, …
   if (Array.isArray(v)) return v.map((x) => tlToJson(x, depth + 1) ?? null);
   const o = v as Record<string, unknown>;
-  if (isBigInteger(o)) return String(o);
+  if (o['__isLong__'] === true) return String(o); // mtcute's int64 (the `long` package), signed decimal
   const out: Record<string, Json> = {};
-  if (typeof o['className'] === 'string') out['_'] = o['className'];
+  const name = typeof o['_'] === 'string' ? className(o['_']) : null;
+  if (name !== null) out['_'] = name;
+  const isPeer = name === 'PeerUser' || name === 'PeerChat' || name === 'PeerChannel';
   for (const [k, x] of Object.entries(o)) {
-    if (k.startsWith('_') || TL_META.has(k)) continue;
+    if (k.startsWith('_')) continue;
+    // mtcute reads peer ids as JS numbers (int53); gramjs, and so every stored row, had them as strings.
+    if (isPeer && typeof x === 'number' && Number.isSafeInteger(x)) {
+      out[k] = String(x);
+      continue;
+    }
     const j = tlToJson(x, depth + 1);
     if (j !== undefined) out[k] = j;
   }
   return out;
 }
 
-/** big-integer (gramjs's `long`): an object with `isZero`/`toJSON` and a decimal `toString`. */
-function isBigInteger(o: Record<string, unknown>): boolean {
-  return typeof o['isZero'] === 'function' && typeof o['toJSON'] === 'function' && typeof o['className'] !== 'string';
+/** mtcute's TL name → the gramjs class name: the first letter of the last dot segment upper-cased. */
+export function className(tl: string): string {
+  const dot = tl.lastIndexOf('.') + 1;
+  return tl.slice(0, dot) + tl.charAt(dot).toUpperCase() + tl.slice(dot + 1);
 }
 
 const Id = z.union([z.string().regex(/^\d+$/), z.number().int().nonnegative()]).transform(String);
@@ -81,7 +89,7 @@ export const TgChat = z.strictObject({
 });
 export type TgChat = z.infer<typeof TgChat>;
 
-/** A chat from its gramjs entity (User, Chat, Channel, or their Forbidden forms); null for anything else. */
+/** A chat from its TL entity (User, Chat, Channel, or their Forbidden forms); null for anything else. */
 export function chatOf(entity: unknown): TgChat | null {
   const e = (tlToJson(entity) ?? null) as Record<string, Json> | null;
   if (e === null || typeof e !== 'object' || Array.isArray(e)) return null;

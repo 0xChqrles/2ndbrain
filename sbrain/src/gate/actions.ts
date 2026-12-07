@@ -1,11 +1,14 @@
-// The action types: `chat.send` with the sim executor and `commitment.record` (M0, issue #6), and
-// `github.issue.create` (M1, issue #19, in github.ts).
-// Real channels (Slack, Telegram) register their own executors in later milestones.
+// The action types: `chat.send` with the sim executor and `commitment.record` (M0, issue #6),
+// `github.issue.create` (M1, issue #19, in github.ts), and the Slack hands `slack.message.send`,
+// `slack.message.reply` and `slack.reaction.add` (step 2, plan commit 10, in slack.ts), and the Telegram account's
+// `telegram.message.send` (plan commit 12, in telegram.ts). One cross-channel `message.send` comes in step 5 (plan H1).
 
 import { z } from 'zod';
 import { confirmBound } from './claims.js';
 import { crashPoint } from '../core/crash.js';
 import { githubIssueCreate, type GitHubExecutorConfig } from './github.js';
+import { slackActions, type SlackExecutorConfig } from './slack.js';
+import { telegramMessageSend, type TelegramExecutorConfig } from './telegram.js';
 import { extractMentions, extractUrls, NotSentError, Registry, type ActionSpec } from './registry.js';
 
 const ChannelName = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,79}$/);
@@ -21,14 +24,10 @@ export type ChatSendParams = z.infer<typeof ChatSendParams>;
 export const chatSend: ActionSpec<ChatSendParams> = {
   type: 'chat.send',
   version: 1,
-  tier: 'R2',
   schema: ChatSendParams,
-  determining: { channel: 'determined', thread_key: 'determined', text: 'free_text' },
-  derive(p, ctx) {
-    const recipient = `chat:${p.channel}`;
+  derive(p) {
     return {
-      recipients: [recipient],
-      newRecipient: !ctx.knownRecipients.has(recipient),
+      recipients: [`chat:${p.channel}`],
       urls: extractUrls(p.text),
       mentions: extractMentions(p.text),
     };
@@ -36,8 +35,8 @@ export const chatSend: ActionSpec<ChatSendParams> = {
   render(p) {
     return [`Send to #${p.channel}${p.thread_key === null ? '' : ' (in thread)'}:`, quoteBlock(p.text)];
   },
-  hardDeny(_p, _d, ctx) {
-    // M0 has only the sim executor: a real-domain send has nowhere to go and must not be approvable.
+  unavailable(_p, _d, ctx) {
+    // Only the sim executor: a real-domain send has nowhere to go and must not be approvable.
     return ctx.domain === 'synthetic' ? null : 'no_executor_for_domain';
   },
   // Not `transactional`, although the sim writes a local row: it stands in for a real channel send, so it runs the
@@ -70,11 +69,9 @@ export type CommitmentRecordParams = z.infer<typeof CommitmentRecordParams>;
 export const commitmentRecord: ActionSpec<CommitmentRecordParams> = {
   type: 'commitment.record',
   version: 1,
-  tier: 'R0',
   schema: CommitmentRecordParams,
-  determining: { side: 'determined', text: 'free_text', due_at: 'determined', thread_key: 'determined' },
   derive() {
-    return { recipients: [], newRecipient: false, urls: [], mentions: [] };
+    return { recipients: [], urls: [], mentions: [] };
   },
   render(p, _d, ctx) {
     const who = p.side === 'me' ? 'you owe' : 'owed to you';
@@ -88,9 +85,9 @@ export const commitmentRecord: ActionSpec<CommitmentRecordParams> = {
     const claimId = actionId === undefined ? null : await confirmBound(sql, actionId);
     const [row] = await sql<{ id: string }[]>`
       WITH ins AS (
-        INSERT INTO commitments (side, text, due_at, dated, thread_key, domain, idem_key, claim_id, project_id)
+        INSERT INTO commitments (side, text, due_at, dated, thread_key, domain, idem_key, claim_id, project_id, scope)
         VALUES (${p.side}, ${p.text}, ${p.due_at}, ${p.due_at !== null}, ${p.thread_key}, ${domain}, ${idemKey}, ${claimId},
-                (SELECT project_id FROM claims WHERE id = ${claimId}))
+                (SELECT project_id FROM claims WHERE id = ${claimId}), (SELECT scope FROM claims WHERE id = ${claimId}))
         ON CONFLICT (idem_key) DO NOTHING RETURNING id)
       SELECT id FROM ins UNION ALL SELECT id FROM commitments WHERE idem_key = ${idemKey} LIMIT 1`;
     if (!row) throw new Error('commitments insert returned nothing');
@@ -103,9 +100,25 @@ export function m0Registry(): Registry {
   return new Registry().register(chatSend).register(commitmentRecord);
 }
 
-/** The M1 registry: M0 plus `github.issue.create`, denied in every domain its config does not cover (D-124). */
-export function gateRegistry(opts: { github?: GitHubExecutorConfig | null } = {}): Registry {
-  return m0Registry().register(githubIssueCreate(opts.github ?? null));
+export interface GateExecutors {
+  github?: GitHubExecutorConfig | null;
+  /** The owner's Slack user token client. Without it the Slack types are still registered (every process's registry
+   * agrees on the types and on evaluation), and a send fails cleanly at execution (`slack_not_configured`). */
+  slack?: SlackExecutorConfig | null;
+  /** The owner's Telegram account (the process's shared mtcute client, serve only). Without it the type is still
+   * registered, and a send fails cleanly at execution (`telegram_not_configured`); reconcile reads the capture stream. */
+  telegram?: TelegramExecutorConfig | null;
+}
+
+/**
+ * The gate's registry: M0 plus `github.issue.create` (denied in every domain its config does not cover, D-124) and the
+ * Slack hands (D-267) and the Telegram account's send (D-271). Every process builds it; the ones that run the outbox
+ * (serve, `sbrain orch`) pass the executors they read from their credentials (`loadGateExecutors`).
+ */
+export function gateRegistry(opts: GateExecutors = {}): Registry {
+  const [send, reply, react] = slackActions(opts.slack ?? null);
+  return m0Registry().register(githubIssueCreate(opts.github ?? null)).register(send).register(reply).register(react)
+    .register(telegramMessageSend(opts.telegram ?? null));
 }
 
 /** Free text is shown in full, every line prefixed, so it can't pass for card structure. */

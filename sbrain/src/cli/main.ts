@@ -2,7 +2,8 @@
 // `telegram login`, `halt`, `resume`, `sim` (the synthetic-world driver, src/cli/sim.ts), `replay` (the scenario
 // harness, src/cli/replay.ts), `eval` (the eval suites, src/cli/eval.ts), `attach` (the owner's Lead session,
 // src/cli/attach.ts), `project` (real repos, src/cli/project.ts), `export` / `import` / `forget` (memory operations,
-// src/cli/memory-ops.ts) and the ops commands (src/cli/ops.ts).
+// src/cli/memory-ops.ts), `source` / `route` (real sources and conversation rules, src/cli/source.ts), `topics` (the
+// cockpit's forum topics, src/cli/topics.ts) and the ops commands (src/cli/ops.ts).
 
 import { createLogger } from '../core/log.js';
 import type { EntryMain } from '../core/entry.js';
@@ -24,17 +25,17 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             stages, jobs, case transitions, sessions, runs, ledger, consults, proposals with their
                             policy traces, notifications, approvals, executions, commitments, audit rows; then totals.
                             Read-only. --full: untruncated text (default 120 characters); --json: machine-readable
-           telegram login   log in to your Telegram account once, for a telegram_user source (D-127). Reads
-                            TELEGRAM_API_ID / TELEGRAM_API_HASH (my.telegram.org), asks for the phone, the code and
-                            the 2FA password, and writes SBRAIN_TELEGRAM_SESSION_FILE (mode 0600)
-           halt [reason]    stop everything now (SECURITY §9.8): writes the halt sentinel (SBRAIN_HALT_SENTINEL,
+           telegram login   log in to your Telegram account once, for a telegram_user source (D-127, D-269: mtcute).
+                            Reads TELEGRAM_API_ID / TELEGRAM_API_HASH (my.telegram.org), asks for the phone, the code
+                            and the 2FA password, and writes SBRAIN_TELEGRAM_SESSION_FILE (mode 0600). A session file
+                            from the GramJS login keeps working (converted at each start); no new login is needed
+           halt [reason]    stop everything now (ACTIONS §9.8): writes the halt sentinel (SBRAIN_HALT_SENTINEL,
                             default /run/sbrain/halt/HALT) first, then the DB flag; exit 1 only if the sentinel failed
            resume --confirm [reason]   clear the DB flag, then the sentinel (CLI only); cases the halt parked come
                             back paused: sbrain case list | restart <id> | close <id>
            pause [reason] | unpause   the soft pause: no new activation starts; pending cards can still be decided
-           revoke approval|session|tree|source <id>   revocation (SECURITY §9.5): audited, effective at the next check
+           revoke approval|session|tree|source <id>   revocation (ACTIONS §9.5): audited, effective at the next check
            agent pause|resume <id>    stop or restart one agent (DB override, no deploy)
-           telegram lock [reason] | unlock   approve-nothing, pointer-only Telegram; unlock from here only
            sim say|tail|clock|seed   drive the synthetic world (sbrain sim help)
            replay <scenario|all> [--llm cassette|live|record|update] [--keep] [--verbose]   run a scenario from
                             fixtures/scenarios/ through serve on a scratch database (cassettes by default; record
@@ -66,16 +67,24 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             also revokes it. Without --confirm it prints what it would erase. The audit log keeps ids
                             and hashes only; delivered Telegram messages are not deleted (shown as residue)
            settings show | set <key> <json>   the owner's attention settings (M3, D-187): windows, quiet hours,
-                            interrupt and after-hours senders, caps, sender quota; loosening is made here, not in Telegram
+                            interrupt and after-hours senders, caps, sender quota
            brief [--send]   today's daily brief (M3): prints it (or a preview when none is built yet); --send builds
                             it (once per day) and a running serve delivers it to Telegram
            dev up|run|env   the local dev loop: Postgres in Docker, migrate, seed, serve (sbrain dev help)
-           attach pl:<project> [--mode <m>] [--remote-control [name]] [--quick] [--keep]   an interactive Claude
-                            Code session with the project's Lead in its container (read-only checkout, the gate's
-                            memory tools); needs a running serve and a terminal
+           attach pl:<project> [--mode <m>] [--remote-control [name]] [--quick]   an interactive Claude Code
+                            session with the project's Lead on this host (full tools, its own worktree lead/<project>,
+                            the gate's MCP tools); needs a running serve and a terminal
            project add <name> --repo <owner>/<repo> [--domain personal|work] [--url <git url>]   mirror a real
                             repo and register the project and its Lead pl:<name>
            project sync [<name>]   fetch the projects' mirrors
+           source add <id> --connector slack|telegram_user --account <ref> --domain work|personal [--scope <s>]
+                            register a real source (D-260): its events are triaged; scope pro|perso|project:<name>
+                            (default: work → pro, personal → perso). source list: every source
+           route set <conversation> pro|perso|project:<name> | clear | mute | unmute <conversation> | list
+                            route one real conversation (D-261) or stop triaging it (D-262)
+           topics setup | list [--chat <id>]   the cockpit's forum (D-279): one topic per agent (CoS, Pro, Perso, each
+                            Project Lead) and System; the owner talks to an agent in its topic. The forum is
+                            SBRAIN_TELEGRAM_FORUM_CHAT_ID; setup also mutes it for triage (sbrain topics help)
 ops (M4):  status           one screen: serve running, halt/pause, pending cards, failed jobs, open alerts, the last run
                             of each ops check, connector heartbeats, plan windows
            selftest [--all]   instance checks, then the main-flow scenario (every scenario with --all) on cassettes
@@ -143,6 +152,11 @@ export const main: EntryMain = async (argv) => {
     }
     case 'project':
       return runProjectCommand(argv.slice(1));
+    case 'source':
+    case 'route':
+      return runSourceCommand(command, argv.slice(1));
+    case 'topics':
+      return runTopicsCommand(argv.slice(1));
     case 'status':
     case 'selftest':
     case 'backup':
@@ -162,7 +176,6 @@ export const main: EntryMain = async (argv) => {
       return runControlCommand(argv);
     case 'telegram':
       if (argv[1] === 'login' && argv.length === 2) return runTelegramLogin();
-      if (argv[1] === 'lock' || argv[1] === 'unlock') return runControlCommand(argv);
       process.stderr.write(`${USAGE}\n`);
       return 64;
     case undefined:
@@ -327,6 +340,53 @@ async function runProjectCommand(argv: readonly string[]): Promise<number> {
   }
 }
 
+async function runTopicsCommand(argv: readonly string[]): Promise<number> {
+  const { runTopics, TOPICS_USAGE } = await import('./topics.js');
+  if (argv.length === 0 || argv[0] === 'help') {
+    process.stdout.write(`${TOPICS_USAGE}\n`);
+    return argv.length === 0 ? 64 : 0;
+  }
+  const { loadInstanceConfig, readCredential } = await import('../core/config.js');
+  const { createPool } = await import('../core/db.js');
+  const { botTokenFromEnv, forumChatIdFromEnv, ownerIdsFromEnv } = await import('../cockpit/main.js');
+  const { telegramBotApi } = await import('../cockpit/telegram.js');
+  const cfg = loadInstanceConfig();
+  const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_deploy', max: 2 });
+  const io = { out: (l: string) => process.stdout.write(`${l}\n`), err: (l: string) => process.stderr.write(`${l}\n`) };
+  try {
+    return await runTopics(argv, { sql, api: async () => telegramBotApi({ token: await botTokenFromEnv() }),
+      ownerId: () => ownerIdsFromEnv().ownerId, forumChatId: forumChatIdFromEnv() }, io);
+  } catch (err) {
+    io.err(`topics: ${err instanceof Error ? err.message.slice(0, 200) : 'failed'}`);
+    return 1;
+  } finally {
+    await sql.end();
+  }
+}
+
+async function runSourceCommand(command: 'source' | 'route', argv: readonly string[]): Promise<number> {
+  const { runRoute, runSource, ROUTE_USAGE, SOURCE_USAGE } = await import('./source.js');
+  if (argv.length === 0 || argv[0] === 'help') {
+    process.stdout.write(`${command === 'source' ? SOURCE_USAGE : ROUTE_USAGE}\n`);
+    return argv.length === 0 ? 64 : 0;
+  }
+  const { loadInstanceConfig, readCredential } = await import('../core/config.js');
+  const { createPool } = await import('../core/db.js');
+  const cfg = loadInstanceConfig();
+  const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_deploy', max: 2 });
+  const io = { out: (l: string) => process.stdout.write(`${l}\n`), err: (l: string) => process.stderr.write(`${l}\n`) };
+  try {
+    // A Slack source's account is checked against (or filled from) auth.test with the instance's user token (D-284).
+    const slackAuth = async (): Promise<{ teamId: string; userId: string }> => {
+      const { fetchSlackWebApi } = await import('../conn/slack/web.js');
+      return fetchSlackWebApi({ userToken: await readCredential('slack-user-token', cfg), maxRetries: 1 }).authTest();
+    };
+    return await (command === 'source' ? runSource(argv, sql, io, { slackAuth }) : runRoute(argv, sql, io));
+  } finally {
+    await sql.end();
+  }
+}
+
 async function runControlCommand(argv: readonly string[]): Promise<number> {
   const { loadInstanceConfig, readCredential } = await import('../core/config.js');
   const { createPool } = await import('../core/db.js');
@@ -384,7 +444,8 @@ async function runTelegramLogin(): Promise<number> {
       },
     });
     process.stdout.write(`Logged in. Session written to ${cfg.telegramSessionFile} (mode 0600).\n`
-      + `Authorize the source with account_ref '${userId}' (connector 'telegram_user', directions {in}), then run sbrain conn <source>.\n`);
+      + `Register the source: sbrain source add <id> --connector telegram_user --account ${userId} --domain personal,\n`
+      + 'and a running serve --connectors starts it within 30 s (sbrain conn <id> only when serve is not running).\n');
     return 0;
   } finally {
     rl.close();
@@ -409,7 +470,7 @@ async function runHalt(argv: readonly string[]): Promise<number> {
   const sql = await optionalPool().catch(() => null);
   try {
     const r = await haltAll({ sentinel, sql }, { actor: 'owner:cli', reason });
-    process.stdout.write(`sentinel ${r.sentinel} (${sentinel}); DB flag ${r.flag}; approvals revoked ${r.revokedApprovals}\n`);
+    process.stdout.write(`sentinel ${r.sentinel} (${sentinel}); DB flag ${r.flag}; approved actions stopped ${r.revokedApprovals}\n`);
     if (r.errors.length > 0) process.stderr.write(`errors: ${r.errors.join(', ')}\n`);
     return r.sentinel === 'written' ? 0 : 1;
   } finally {
@@ -433,7 +494,7 @@ async function runResume(argv: readonly string[]): Promise<number> {
   try {
     const r = await resumeAll({ sentinel, sql }, { actor: 'owner:cli', reason: argv.slice(1).join(' ').trim() || null });
     process.stdout.write(`DB flag ${r.flag}; sentinel ${r.sentinel} (${sentinel})`
-      + `${r.revokedApprovals > 0 ? `; approvals the halt could not reach revoked ${r.revokedApprovals}` : ''}\n`);
+      + `${r.revokedApprovals > 0 ? `; approved actions the halt could not reach stopped ${r.revokedApprovals}` : ''}\n`);
     if (r.errors.length > 0) process.stderr.write(`errors: ${r.errors.join(', ')}\n`);
     return r.flag === 'cleared' && r.sentinel === 'cleared' ? 0 : 1;
   } finally {

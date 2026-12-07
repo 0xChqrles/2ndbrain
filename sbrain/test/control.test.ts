@@ -1,8 +1,8 @@
 // Owner controls (M3, issue #31; ACTIONS.md §9.5 "Revocation", §9.8; D-71, D-195 to D-198): the soft pause, the
-// halt → paused → restart path of cases, the agent pause, session / tree / source revocation, the Telegram lock, the
-// CLI, and the property "after any revoke (approval, session, tree, halt, Telegram lock) nothing authorized through
-// the revoked object executes", with the pause as a control that must NOT kill anything.
-// Zero-tolerance security invariants (AGENTS.md). Runs only with SBRAIN_TEST_DATABASE_URL.
+// halt → paused → restart path of cases, the agent pause, session / tree / source revocation, the CLI, and the
+// property "after any revoke (approval, session, tree, halt) nothing authorized through the revoked object executes",
+// with the pause as a control that must NOT kill anything. Halt is a zero-tolerance reliability invariant (AGENTS.md).
+// Runs only with SBRAIN_TEST_DATABASE_URL.
 
 import { mkdtempSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
@@ -13,7 +13,7 @@ import { z } from 'zod';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { runControl } from '../src/cli/control.js';
 import { m0Registry } from '../src/gate/actions.js';
-import { cancelCaseConsults, clearTelegramLock, revokeSession, revokeSource, setTelegramLock, telegramLocked } from '../src/gate/control.js';
+import { cancelCaseConsults, revokeSession, revokeSource } from '../src/gate/control.js';
 import { approve, getCard, isHalted, openSession, propose, revokeApproval, revokeTree, runOutbox, sessionByToken,
   type GateDeps } from '../src/gate/gateway.js';
 import { clearHalt, clearPause, controlLevel, setHalt, setPause } from '../src/gate/halt.js';
@@ -31,13 +31,12 @@ let now = T0;
 
 const Note = z.strictObject({ n: z.number().int() });
 const note: ActionSpec<z.infer<typeof Note>> = {
-  type: 'test.note', version: 1, tier: 'R1', schema: Note, determining: { n: 'determined' },
-  derive: () => ({ recipients: [], newRecipient: false, urls: [], mentions: [] }),
+  type: 'test.note', version: 1, schema: Note,
+  derive: () => ({ recipients: [], urls: [], mentions: [] }),
   render: (p) => [`note ${p.n}`],
   async execute(p) { return { externalRef: `note:${p.n}`, result: null }; },
 };
-const deps: GateDeps = { registry: m0Registry().register(note), timeZone: 'Europe/Paris', now: () => now,
-  roleActions: { cos: ['chat.send', 'commitment.record', 'test.note'] } };
+const deps: GateDeps = { registry: m0Registry().register(note), timeZone: 'Europe/Paris', now: () => now };
 const send = (text: string) => ({ type: 'chat.send', params: { channel: 'general', thread_key: 'sim:general:1', text } });
 const noteA = (n: number) => ({ type: 'test.note', params: { n } });
 
@@ -50,7 +49,6 @@ describe.skipIf(!TEST_DB_URL)('owner controls (live database)', () => {
     db = await freshDb();
     await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('cos', 'cos', 'step', '{}', ${'0'.repeat(64)}),
                    ('qreader', 'qreader', 'step', '{}', ${'0'.repeat(64)})`;
-    await db.sql`INSERT INTO known_recipients (recipient, via) VALUES ('chat:general', 'seed')`;
     orch = { sql: db.sql, gate: deps, now: () => now, steps: { notifier: { deliver: async (n: NotificationToDeliver) => { notified.push(n.kind); return { status: 'sent' as const }; } } } as never };
   });
   afterAll(async () => {
@@ -63,7 +61,6 @@ describe.skipIf(!TEST_DB_URL)('owner controls (live database)', () => {
   async function reset(): Promise<void> {
     now = T0;
     await db.sql`UPDATE system_flags SET value = '{"level": "none"}' WHERE key = 'halt'`;
-    await db.sql`UPDATE system_flags SET value = '{"locked": false}' WHERE key = 'telegram_lock'`;
     await db.sql`UPDATE agents SET status = 'active'`;
     await db.sql`UPDATE executions SET status = 'failed', error = 'test_reset' WHERE status IN ('queued', 'executing')`;
     await db.sql`UPDATE actions SET status = 'cancelled' WHERE status IN ('awaiting_approval', 'approved')`;
@@ -73,7 +70,7 @@ describe.skipIf(!TEST_DB_URL)('owner controls (live database)', () => {
 
   async function card(actions: { type: string; params: unknown }[]) {
     const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 3600, budgetTokens: 1 });
-    const r = await propose(db.sql, deps, { sessionId: s.id, caseId: null, what: 'Alex asks', why: 'Direct ask', recommend: 'Reply', actions });
+    const r = await propose(db.sql, deps, { ask: true, sessionId: s.id, caseId: null, what: 'Alex asks', why: 'Direct ask', recommend: 'Reply', actions });
     if (!r.ok) throw new Error(`propose failed: ${r.reason}`);
     return { proposalId: r.proposalId, session: s };
   }
@@ -105,13 +102,13 @@ describe.skipIf(!TEST_DB_URL)('owner controls (live database)', () => {
       expect(await started(p.proposalId)).toBe(1);
     });
 
-    it('claims no activation while paused or halted; normalize, route and notify keep running', async () => {
+    it('claims no activation while paused or halted; normalize, route, notify and telegram.reply keep running', async () => {
       const filter = claimableTasks(orch);
       expect(await filter(TASKS)).toEqual(TASKS);
       await setPause(db.sql, { actor: 'owner:cli' });
-      expect(await filter(TASKS)).toEqual(['normalize', 'route', 'notify', 'thread.close', 'lead.turn']);
+      expect(await filter(TASKS)).toEqual(['normalize', 'route', 'notify', 'thread.close', 'lead.turn', 'telegram.reply']);
       await setHalt(db.sql, { actor: 'owner:cli' });
-      expect(await filter(TASKS)).toEqual(['normalize', 'route', 'notify']);
+      expect(await filter(TASKS)).toEqual(['normalize', 'route', 'notify', 'telegram.reply']);
       // a queued propose waits: the worker never claims it
       await enqueue(db.sql, 'propose', { case_id: '00000000-0000-0000-0000-000000000000', revision: 0, writer_fallback: false });
       let ran = 0;
@@ -233,27 +230,11 @@ describe.skipIf(!TEST_DB_URL)('owner controls (live database)', () => {
       expect(await revokeSource(db.sql, 'nope', 'owner:cli')).toEqual({ ok: false, reason: 'not_found' });
     });
 
-    it('the Telegram lock: Telegram approvals not yet started are revoked, new ones refused; the CLI still works', async () => {
-      const viaTg = await card([send('approved from telegram')]);
-      const viaCli = await card([send('approved from the cli')]);
-      expect(await approveVia(viaTg.proposalId, 'telegram')).toMatchObject({ ok: true });
-      expect(await approveVia(viaCli.proposalId, 'cli')).toMatchObject({ ok: true });
-      const pending = await card([send('pending at the lock')]);
-      expect(await setTelegramLock(db.sql, { actor: 'owner:cli' })).toEqual({ revoked: [viaTg.proposalId] });
-      expect(await telegramLocked(db.sql)).toBe(true);
-      expect(await approveVia(pending.proposalId, 'telegram')).toEqual({ ok: false, reason: 'telegram_locked' });
-      await runOutbox(db.sql, deps);
-      expect(await started(viaTg.proposalId)).toBe(0);
-      expect(await started(viaCli.proposalId)).toBe(1);
-      expect(await approveVia(pending.proposalId, 'cli')).toMatchObject({ ok: true });
-      await clearTelegramLock(db.sql, { actor: 'owner:cli' });
-      expect(await telegramLocked(db.sql)).toBe(false);
-    });
   });
 
   // ─────────────── the CLI ───────────────
 
-  describe('sbrain revoke | agent | pause | case | telegram', () => {
+  describe('sbrain revoke | agent | pause | case', () => {
     it('runs each command through its audited function, and refuses bad input', async () => {
       const out: string[] = [];
       const io = { out: (l: string) => out.push(l), err: (l: string) => out.push(`ERR ${l}`) };
@@ -266,9 +247,7 @@ describe.skipIf(!TEST_DB_URL)('owner controls (live database)', () => {
         expect(await runControl(['unpause'], db.sql, io, o)).toBe(0);
         expect(await runControl(['agent', 'pause', 'cos'], db.sql, io, o)).toBe(0);
         expect(await runControl(['agent', 'resume', 'cos'], db.sql, io, o)).toBe(0);
-        expect(await runControl(['telegram', 'lock', 'phone', 'lost'], db.sql, io, o)).toBe(0);
-        expect(await telegramLocked(db.sql)).toBe(true);
-        expect(await runControl(['telegram', 'unlock'], db.sql, io, o)).toBe(0);
+        expect(await runControl(['telegram', 'lock'], db.sql, io, o)).toBe(64); // the Telegram lock is gone (D-253)
         await db.sql`INSERT INTO sources (id, connector, account_ref, domain, directions, status, authorized_by)
                      VALUES ('tg-cli', 'telegram_user', '2', 'personal', ARRAY['in'], 'active', 'owner')`;
         expect(await runControl(['revoke', 'source', 'tg-cli'], db.sql, io, o)).toBe(0);
@@ -284,11 +263,9 @@ describe.skipIf(!TEST_DB_URL)('owner controls (live database)', () => {
         expect(await runControl(['case', 'restart'], db.sql, io, o)).toBe(64);
         expect(await runControl(['revoke', 'everything', 'x'], db.sql, io, o)).toBe(64);
         expect(out.join('\n')).toMatch(/paused: no new activation starts/);
-        expect(out.join('\n')).toMatch(/Telegram locked/);
         expect(out.join('\n')).toMatch(/deleted the Telegram session file/);
         const events = (await db.sql<{ event: string }[]>`SELECT event FROM audit_log ORDER BY seq`).map((e) => e.event);
-        for (const e of ['system.pause', 'system.unpause', 'agent.pause', 'agent.resume', 'telegram.lock', 'telegram.unlock',
-          'source.revoke', 'approval.revoke', 'session.revoke_tree']) expect(events).toContain(e);
+        for (const e of ['system.pause', 'system.unpause', 'agent.pause', 'agent.resume', 'source.revoke', 'approval.revoke', 'session.revoke_tree']) expect(events).toContain(e);
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
@@ -303,16 +280,15 @@ describe.skipIf(!TEST_DB_URL)('owner controls (live database)', () => {
     | { op: 'revokeSession' }
     | { op: 'revokeTree' }
     | { op: 'halt' }
-    | { op: 'telegramLock' }
     | { op: 'pause' };
 
   const arbOp: fc.Arbitrary<Op> = fc.oneof(
     { weight: 4, arbitrary: fc.integer({ min: 1, max: 3 }).map((limit) => ({ op: 'run' as const, limit })) },
-    ...(['revokeApproval', 'revokeSession', 'revokeTree', 'halt', 'telegramLock', 'pause'] as const)
+    ...(['revokeApproval', 'revokeSession', 'revokeTree', 'halt', 'pause'] as const)
       .map((op) => ({ weight: 1, arbitrary: fc.constant({ op }) })),
   );
 
-  it('property: after any revoke (approval, session, tree, halt, Telegram lock) nothing authorized through it executes; a pause kills nothing', async () => {
+  it('property: after any revoke (approval, session, tree, halt) nothing authorized through it executes; a pause kills nothing', async () => {
     await fc.assert(
       fc.asyncProperty(fc.integer({ min: 1, max: 3 }), fc.constantFrom('telegram' as const, 'cli' as const),
         fc.array(arbOp, { minLength: 1, maxLength: 8 }), async (size, channel, ops) => {
@@ -345,10 +321,6 @@ describe.skipIf(!TEST_DB_URL)('owner controls (live database)', () => {
                 if (before < size) killedAt ??= before;
                 await runOutbox(db.sql, deps);
                 await clearHalt(db.sql, { actor: 'owner:cli' });
-                break;
-              case 'telegramLock':
-                await setTelegramLock(db.sql, { actor: 'owner:cli' });
-                if (channel === 'telegram' && before < size) killedAt ??= before;
                 break;
               case 'pause':
                 if (paused) await clearPause(db.sql, { actor: 'owner:cli' });

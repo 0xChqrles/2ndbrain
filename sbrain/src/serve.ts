@@ -1,17 +1,24 @@
 // `sbrain serve`: every M0 module in one process with one Postgres pool (D-113; docs/m0-runtime.md "Process model").
 //
 //   metering proxy  HTTP on SBRAIN_LLMPROXY_HOST:PORT (127.0.0.1:8790); the step runner's `claude` children and the
-//                   Lead containers (via host.docker.internal) meter through it; the Google route holds the Gemini key
-//   gate MCP        HTTP on SBRAIN_GATE_MCP_HOST:PORT (127.0.0.1:8791) /mcp; the Leads' consult_reply and memory tools
+//                   agent sessions (Claude Code on the host, D-273) meter through it; the Google route holds the Gemini key
+//   gate MCP        HTTP on SBRAIN_GATE_MCP_HOST:PORT (127.0.0.1:8791) /mcp; every agent session's tools (consults,
+//                   memory, actions, missions, notify_owner, cases; D-277), with orch's hooks and the consult callee runner
 //   orch            the job worker with the real ports: steps = createStepPorts(routed claude-cli + gemini engine),
-//                   consulter = gate + Lead harness (src/serve/consulter.ts), notifier = the cockpit's deliver()
-//   cockpit         Telegram long polling and card delivery (optional: without a bot token, cards stay undelivered)
-//   halt watcher    one per process: kills every registered child (claude steps, Lead containers) on the sentinel;
+//                   consulter = gate + Lead harness (src/serve/consulter.ts), notifier = the cockpit's deliver(),
+//                   background agent sessions (src/serve/agentrun.ts: the CoS heartbeat, missions and their reviews,
+//                   D-281); the missions' own worker; the heartbeat timer when the entrypoint turns it on
+//   cockpit         Telegram long polling and card delivery (optional: without a bot token, cards stay undelivered); with
+//                   a forum, one topic per agent: the owner's message in a topic is a turn of that agent (D-279)
+//   halt watcher    one per process: kills every registered child (claude steps, agent sessions with their whole
+//                   process trees) on the sentinel;
 //                   its reconciler writes a halt whose DB step failed to the DB once it answers (D-216)
 //   connectors      `--connectors`: one per active slack / telegram_user source, in this process
 //
 // One serve per database (D-113): it holds an advisory lock for its life, and at boot recovers what a dead
-// predecessor left in flight (jobs, runs, sessions, consults, executions; #17, ARCHITECTURE.md §13.2 "Crash points").
+// predecessor left in flight (jobs, runs, sessions, consults, executions; #17, ARCHITECTURE.md §13.2 "Crash points"),
+// then loads the agent definitions (system/agents/*.md) into `agents` (orch/agents.ts, plan A5) and makes sure the
+// knowledge repository exists (a git repo with pro/ and perso/, harness/knowledge.ts, plan A6).
 //
 // One GateDeps object (registry, owner time zone, halt sentinel, clock) is shared by orch, the cockpit and the MCP
 // endpoint: the card the cockpit re-renders must hash like the one the proposer stored. SIGTERM/SIGINT stop it:
@@ -20,7 +27,7 @@
 // Config (dev: SBRAIN_ENV=dev and plain env vars; prod: systemd credentials): credential db-url; CLAUDE_CODE_OAUTH_TOKEN
 // (credential claude-oauth-token); gemini-api-key (GEMINI_API_KEY); telegram-bot-token (TELEGRAM_BOT_TOKEN) with
 // SBRAIN_TELEGRAM_OWNER_ID / TELEGRAM_OWNER_ID; SBRAIN_HALT_SENTINEL; SBRAIN_DATA_DIR; SBRAIN_MIRRORS_DIR;
-// SBRAIN_CLAUDE_BIN (default `claude`); SBRAIN_AGENT_IMAGE (default sbrain-agent:dev); SBRAIN_STEP_CASSETTES=<dir>
+// SBRAIN_CLAUDE_BIN (default `claude`, the step runner's and the agent sessions'); SBRAIN_STEP_CASSETTES=<dir>
 // with SBRAIN_STEP_CASSETTE_MODE=record|update|replay to record or replay the step traffic (stable ids).
 
 import type { Server } from 'node:http';
@@ -35,27 +42,31 @@ import { crashArmed } from './core/crash.js';
 import type { ReservedSql, Sql } from './core/db.js';
 import type { EntryMain } from './core/entry.js';
 import { createLogger, type Logger } from './core/log.js';
-import { gateRegistry } from './gate/actions.js';
+import { gateRegistry, type GateExecutors } from './gate/actions.js';
 import { recoverAtBoot, type GateDeps } from './gate/gateway.js';
-import { createMcpServer, MCP_PATH } from './gate/mcp.js';
+import { createMcpServer, MCP_PATH, type AgentTools } from './gate/mcp.js';
+import { agentTools } from './orch/agenttools.js';
 import { startHaltReconciler } from './halt/reconcile.js';
 import { startHaltWatcher } from './halt/watch.js';
 import type { LeadEngine, LeadResult } from './harness/lead.js';
-import { removeCheckouts } from './harness/repo.js';
+import { pruneWorktrees } from './harness/repo.js';
 import { createMeteringProxy } from './llmproxy/proxy.js';
 import { pgMeterStore } from './llmproxy/store.js';
 import { parseShedPolicy, type ShedPolicy } from './llmproxy/usage.js';
-import type { Notifier } from './orch/ports.js';
+import type { Notifier, OwnerTurnPort } from './orch/ports.js';
+import { ensureKnowledgeRepo } from './harness/knowledge.js';
 import { requeueOrphanedJobs } from './orch/jobs.js';
 import { startOrch, type StartOrchOptions } from './orch/start.js';
 import { abandonOrphanedRuns } from './orch/support.js';
+import { loadAgents } from './orch/agents.js';
 import type { StepEngine } from './runner/engine.js';
 import { createStepPorts } from './runner/ports.js';
 import { createLeadConsulter } from './serve/consulter.js';
 import { createOwnerTurnPort } from './serve/ownerturn.js';
+import { createAgentRunPort } from './serve/agentrun.js';
 import { startWeb, webOptionsFromEnv, type WebHandle, type WebOptions } from './cockpit/web/index.js';
 import { startMonitor } from './ops/alerts.js';
-import { loadInstanceConfig, systemDirPath } from './core/config.js';
+import { defaultKnowledgeDir, loadInstanceConfig, systemDirPath } from './core/config.js';
 
 export interface ServeOptions {
   sql: Sql;
@@ -64,18 +75,35 @@ export interface ServeOptions {
   haltSentinel: string;
   dataDir: string;
   mirrorsDir: string;
+  /**
+   * The knowledge repository (plan A6); default `<dataDir>/../knowledge`. Given explicitly (`sbrain serve` does), boot
+   * creates it when missing: a git repository with `pro/` and `perso/` (harness/knowledge.ts, D-279).
+   */
+  knowledgeDir?: string;
   /** The step engine for Q-reader, CoS and Writer (live: routed claude-cli + gemini; CI: cassettes). */
   stepEngine: StepEngine;
-  /** The Lead engine (live: claude-cli in docker; CI: fixture). */
+  /** The Lead engine (live: claude-cli on the host; CI: fixture). */
   leadEngine: LeadEngine;
   proxy: { host: string; port: number; googleApiKey?: string | null; upstream?: URL; shed?: ShedPolicy };
   mcp: { host: string; port: number };
-  /** Without it no card is delivered (they stay pending; `sbrain trace` shows them). */
-  telegram?: { api: TelegramApi; ownerId: number; ownerChatId: number; pollTimeoutSec?: number } | null;
+  /**
+   * Without it no card is delivered (they stay pending; `sbrain trace` shows them). `botId` (the bot token's numeric
+   * prefix): the bot's private chat is muted for triage, with the cockpit chat when it is a group (D-262).
+   */
+  telegram?: { api: TelegramApi; ownerId: number; ownerChatId: number; botId?: number; pollTimeoutSec?: number;
+    /** The cockpit's forum supergroup (D-279): its topics are the agents' conversations; muted for triage too. */
+    forumChatId?: number | null;
+    /** The forum setting could not be read: the cockpit runs on the private chat and says why there (D-280). */
+    forumError?: string | null } | null;
   /** Owner time zone; default the `time_zone` owner setting, else UTC. */
   timeZone?: string;
   /** Orch tuning (tests). */
-  orch?: Pick<StartOrchOptions, 'pollMs' | 'outboxMs' | 'sweepMs' | 'concurrency' | 'consultTimeoutMs'>;
+  orch?: Pick<StartOrchOptions, 'pollMs' | 'outboxMs' | 'sweepMs' | 'concurrency' | 'consultTimeoutMs' | 'missionConcurrency'>;
+  /**
+   * The CoS heartbeat timer's period (plan A8, D-281). Off when absent (tests, the replay and crash runs: no unscripted
+   * CoS run); `sbrain serve` turns it on at 60 s. The interval between heartbeats is the owner's `heartbeat_minutes`.
+   */
+  heartbeatMs?: number | null;
   onLeadResult?: (caseId: string, r: LeadResult) => void;
   /** The clock shared by orch, the gate and the cockpit (tests). Default: the wall clock plus the dev sim offset. */
   clock?: OffsetClock;
@@ -85,7 +113,7 @@ export interface ServeOptions {
   lockWaitMs?: number;
   /** The web cockpit (M3 #44, D-200): off when absent (tests); `sbrain serve` turns it on at 127.0.0.1:8792. */
   web?: WebOptions | null;
-  /** Mode cards for cockpit conversations (`system/` in the repo by default). */
+  /** Agent definitions (loaded at boot), charters and mode cards (`system/` in the repo by default). */
   systemDir?: string;
   /** The ops monitor's period (alerts, daily audit verification). Off when absent (tests, replay); `sbrain serve`: 60 s. */
   monitorMs?: number | null;
@@ -93,6 +121,8 @@ export interface ServeOptions {
   onLockLost?: () => void;
   /** How often the lock is checked. Default 5 s. */
   lockCheckMs?: number;
+  /** The executors' clients (the Slack user token, D-267; the Telegram account, D-271); `sbrain serve` reads them. */
+  executors?: GateExecutors;
 }
 
 /** The advisory lock one `sbrain serve` holds on its database for its whole life (D-113): boot recovery needs it. */
@@ -119,17 +149,17 @@ async function acquireServeLock(sql: Sql, waitMs: number): Promise<ReservedSql> 
 /**
  * Boot recovery (#17; ARCHITECTURE.md §13.2): with the lock held, whatever is still in flight was left by a process
  * that died. Its jobs are queued again now (not after their 60 s lease), its runs marked abandoned, its sessions
- * closed, its open consults cancelled, its `executing` executions reconciled (a lookup, never a re-run) and its
- * Lead checkouts removed.
+ * closed, its open consults cancelled and its `executing` executions reconciled (a lookup, never a re-run). The agents'
+ * worktrees are kept (they hold uncommitted work, D-273): only the bases forget worktrees whose directory is gone.
  */
-async function recoverOrphans(sql: Sql, gate: GateDeps, log: Logger, checkoutDir: string): Promise<void> {
+async function recoverOrphans(sql: Sql, gate: GateDeps, log: Logger, mirrorsDir: string): Promise<void> {
   const jobs = await requeueOrphanedJobs(sql);
   const runs = await abandonOrphanedRuns(sql);
   const g = await recoverAtBoot(sql, gate);
-  const checkouts = await removeCheckouts(checkoutDir); // a Lead's read-only checkout whose cleanup never ran
-  if (jobs + runs + g.sessions + g.consults + g.reconciled.length + checkouts > 0) {
+  await pruneWorktrees(mirrorsDir);
+  if (jobs + runs + g.sessions + g.consults + g.reconciled.length > 0) {
     log.warn('boot recovery: work left by a dead process', { jobs, runs, sessions: g.sessions, consults: g.consults,
-      reconciled: g.reconciled.map((r) => r.status).join(','), checkouts });
+      reconciled: g.reconciled.map((r) => r.status).join(',') });
   }
 }
 
@@ -169,7 +199,7 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     const [row] = await sql<{ offset_ms: string }[]>`SELECT offset_ms::text FROM sim_clock WHERE id`;
     clock.setOffset(Number(row?.offset_ms ?? 0));
   }
-  const gate: GateDeps = { registry: gateRegistry(), containment: 'require', timeZone: o.timeZone ?? tzRow?.tz ?? 'UTC', haltSentinel: o.haltSentinel,
+  const gate: GateDeps = { registry: gateRegistry(o.executors ?? {}), containment: 'require', timeZone: o.timeZone ?? tzRow?.tz ?? 'UTC', haltSentinel: o.haltSentinel,
     now: clock.now };
   const lock = await acquireServeLock(sql, o.lockWaitMs ?? 15_000);
   const [{ pid: lockPid } = { pid: 0 }] = await lock<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
@@ -194,8 +224,17 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     await lock`SELECT pg_advisory_unlock(${SERVE_LOCK_KEY})`.catch(() => undefined);
     lock.release();
   };
+  const systemDir = o.systemDir ?? systemDirPath(loadInstanceConfig({}));
   try {
-    await recoverOrphans(sql, gate, log, join(o.dataDir, 'checkouts'));
+    await recoverOrphans(sql, gate, log, o.mirrorsDir);
+    // The agent definitions (system/agents/*.md) become their rows, so an edit applies after a restart (plan A5).
+    const agents = await loadAgents(sql, systemDir);
+    for (const e of agents.errors) log.error('agent definition skipped', { error: e.slice(0, 300) });
+    log.info('agents loaded', { agents: agents.loaded.join(',') });
+    if (o.knowledgeDir !== undefined) {
+      const k = ensureKnowledgeRepo(o.knowledgeDir);
+      if (k.created.length > 0 || k.error !== null) log.info('knowledge repository', { created: k.created.join(','), error: k.error });
+    }
   } catch (err) {
     await unlock();
     throw err;
@@ -213,6 +252,7 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     await Promise.all(servers.map(close));
     watcher.stop();
     reconciler.stop();
+    await o.executors?.telegram?.close?.().catch(() => undefined); // the gate's lease on the shared Telegram client
     await unlock();
   };
   try {
@@ -221,7 +261,9 @@ export async function startServe(o: ServeOptions): Promise<Served> {
       ...(o.proxy.googleApiKey ? { google: { apiKey: o.proxy.googleApiKey } } : {}) });
     servers.push(proxy);
     const proxyPort = await listen(proxy, o.proxy.host, o.proxy.port);
-    const mcp = createMcpServer({ sql, gate, log });
+    // The agent session tools' hooks (consult callees, orch's missions, notifications and cases), filled below.
+    const tools: AgentTools = {};
+    const mcp = createMcpServer({ sql, gate, log, tools });
     servers.push(mcp);
     const mcpPort = await listen(mcp, o.mcp.host, o.mcp.port);
     const loopback = (h: string): string => (h === '0.0.0.0' || h === '::' ? '127.0.0.1' : h);
@@ -230,6 +272,7 @@ export async function startServe(o: ServeOptions): Promise<Served> {
 
     if (o.telegram) {
       cockpit = startCockpit({ sql, gate, api: o.telegram.api, ownerId: o.telegram.ownerId, ownerChatId: o.telegram.ownerChatId,
+        forumChatId: o.telegram.forumChatId ?? null, forumError: o.telegram.forumError ?? null,
         renderers: { brief: renderBriefNotification },
         cursorFile: join(o.dataDir, 'cockpit', 'telegram.offset'), haltSentinel: o.haltSentinel, log, now: clock.now,
         cockpitUrl: o.web?.publicUrl ?? null,
@@ -251,15 +294,38 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     }
     // Every delivery is also pushed to the paired devices; without Telegram the push is the delivery (D-204).
     const notifier: Notifier = web ? web.wrap(live ? telegramNotifier : null) : telegramNotifier;
-    const ownerTurn = createOwnerTurnPort({ sql, engine: o.leadEngine, mcpUrl, mirrorsDir: o.mirrorsDir,
-      workDir: join(o.dataDir, 'checkouts'), systemDir: o.systemDir ?? systemDirPath(loadInstanceConfig({})), log,
-      ...(web ? { replied: web.replied } : {}) });
+    const worktreesDir = join(o.dataDir, 'worktrees');
+    const knowledgeDir = o.knowledgeDir ?? defaultKnowledgeDir(o.dataDir);
+    // A Telegram turn is answered in Telegram, where the owner wrote; a web turn is pushed to the paired devices.
+    const webReplied = web?.replied;
+    const replied: OwnerTurnPort['replied'] = async (r) => {
+      if (r.telegram !== null) {
+        if (!live) throw new Error('no Telegram cockpit to answer in');
+        await live.reply(r.telegram, r.text);
+        return;
+      }
+      await webReplied?.(r);
+    };
+    const ownerTurn = createOwnerTurnPort({ sql, engine: o.leadEngine, mcpUrl, mirrorsDir: o.mirrorsDir, worktreesDir,
+      knowledgeDir, dataDir: o.dataDir, systemDir, log, halted: () => watcher.halted(), replied });
+    const agentRun = createAgentRunPort({ sql, engine: o.leadEngine, mcpUrl, mirrorsDir: o.mirrorsDir, worktreesDir, knowledgeDir,
+      dataDir: o.dataDir, systemDir, log });
     const steps = createStepPorts(o.stepEngine);
     const consulter = createLeadConsulter({ sql, gate, now: clock.now, engine: o.leadEngine, mcpUrl, mirrorsDir: o.mirrorsDir,
-      checkoutDir: join(o.dataDir, 'checkouts'), log, ...(o.onLeadResult ? { onLeadResult: o.onLeadResult } : {}) });
-    const orch = startOrch({ sql, gate, now: clock.now, log, github: null,
-      steps: { qreader: steps.qreader, cos: steps.cos, writer: steps.writer, recap: steps.recap, consulter, notifier, ownerTurn },
-      ...(o.env === 'dev' ? { simClock: clock } : {}), ...o.orch });
+      worktreesDir, knowledgeDir, dataDir: o.dataDir, systemDir, log, ...(o.onLeadResult ? { onLeadResult: o.onLeadResult } : {}) });
+    // The owner's Telegram account reads the chat with the cockpit bot and the cockpit's forum: never triage those, or
+    // sbrain would read its own notifications and the owner's turns to its agents (plan T8, D-262, D-279).
+    const forumChatId = o.telegram?.forumChatId ?? null;
+    const mutedConversations = o.telegram ? [
+      ...(o.telegram.botId === undefined ? [] : [`telegram:${o.telegram.botId}`]),
+      ...(o.telegram.ownerChatId !== o.telegram.ownerId ? [`telegram:${o.telegram.ownerChatId}`] : []),
+      ...(forumChatId === null ? [] : [`telegram:${forumChatId}`]),
+    ] : [];
+    const orchDeps: StartOrchOptions = { sql, gate, now: clock.now, log, github: null, mutedConversations,
+      steps: { qreader: steps.qreader, cos: steps.cos, writer: steps.writer, recap: steps.recap, consulter, notifier, ownerTurn, agentRun },
+      ...(o.env === 'dev' ? { simClock: clock } : {}), heartbeatMs: o.heartbeatMs ?? null, ...o.orch };
+    Object.assign(tools, agentTools(orchDeps), { runConsult: (c) => consulter.runCallee(c) } satisfies AgentTools);
+    const orch = startOrch(orchDeps);
     // The four alerts and the daily audit verification (M4, src/ops/alerts.ts); the entrypoint turns it on.
     const monitor = o.monitorMs === undefined || o.monitorMs === null ? null
       : startMonitor({ sql, log, deps: { sql, now: clock.now, notifier, timeZone: gate.timeZone, log }, everyMs: o.monitorMs });
@@ -301,6 +367,7 @@ export const main: EntryMain = async (argv) => {
   }
   const { mkdirSync } = await import('node:fs');
   const { loadInstanceConfig, readCredential, serviceAddresses } = await import('./core/config.js');
+  const { loadGateExecutors } = await import('./gate/executors.js');
   const { createPool } = await import('./core/db.js');
   const { haltSentinelPath } = await import('./halt/sentinel.js');
   const { geminiKey } = await import('./llmproxy/main.js');
@@ -345,8 +412,10 @@ export const main: EntryMain = async (argv) => {
   let telegram: ServeOptions['telegram'] = null;
   const botToken = await botTokenFromEnv(env).catch(() => null);
   if (botToken) {
-    const { ownerId, ownerChatId } = ownerIdsFromEnv(env);
-    telegram = { api: telegramBotApi({ token: botToken }), ownerId, ownerChatId };
+    const { ownerId, ownerChatId, forumChatId, forumError } = ownerIdsFromEnv(env);
+    const botId = Number(botToken.split(':')[0]);
+    telegram = { api: telegramBotApi({ token: botToken }), ownerId, ownerChatId, forumChatId, forumError,
+      ...(Number.isSafeInteger(botId) && botId > 0 ? { botId } : {}) };
   }
 
   const shed = parseShedPolicy(env['SBRAIN_PLAN_SHED']);
@@ -361,17 +430,17 @@ export const main: EntryMain = async (argv) => {
   const lockLost = new AbortController();
   try {
     served = await startServe({
-      sql, env: cfg.env, log, haltSentinel, dataDir: cfg.dataDir, mirrorsDir: cfg.mirrorsDir, stepEngine,
-      leadEngine: { kind: 'claude-cli', proxyUrl, oauthToken,
-        isolation: { kind: 'docker', image: env['SBRAIN_AGENT_IMAGE'] ?? 'sbrain-agent:dev',
-          ...(env['SBRAIN_DOCKER_HOST_GATEWAY'] === '1' ? { addHostGateway: true } : {}) } },
+      sql, env: cfg.env, log, haltSentinel, dataDir: cfg.dataDir, mirrorsDir: cfg.mirrorsDir, knowledgeDir: cfg.knowledgeDir, stepEngine,
+      leadEngine: { kind: 'claude-cli', proxyUrl, oauthToken, claudeBin: env['SBRAIN_CLAUDE_BIN'] ?? 'claude' },
       proxy: { ...addr.proxy, googleApiKey: await geminiKey(env), shed },
       mcp: addr.mcp,
       telegram,
       web: webOptionsFromEnv(env),
       systemDir: systemDirPath(cfg),
       monitorMs: 60_000,
+      heartbeatMs: 60_000,
       onLockLost: () => lockLost.abort(),
+      executors: await loadGateExecutors(cfg, env, { telegram: true }),
     });
   } catch (err) {
     log.error('serve failed to start', { error: err instanceof Error ? err.message.slice(0, 200) : 'unknown' });
@@ -381,18 +450,42 @@ export const main: EntryMain = async (argv) => {
 
   const stopConnectors = new AbortController();
   const running: Promise<number>[] = [];
+  let sourcePoll: NodeJS.Timeout | null = null;
   if (connectors) {
     const { runConnector } = await import('./conn/main.js');
-    const sources = await sql<{ id: string }[]>`
-      SELECT id FROM sources WHERE status = 'active' AND connector IN ('slack', 'telegram_user') ORDER BY id`;
-    for (const s of sources) {
-      const clog = createLogger(`conn:${s.id}`);
-      running.push(runConnector({ sql, cfg, source: s.id, signal: stopConnectors.signal, log: clog }).catch((err: unknown) => {
-        clog.error('connector stopped', { error: err instanceof Error ? err.name : 'Error' });
-        return 1;
-      }));
-    }
-    log.info('connectors started', { count: sources.length });
+    // Every active source gets a connector, including one added or re-activated while serve runs (`sbrain source add`
+    // needs no restart): the sources are re-read every 30 s. A connector that stops (an error, a revoke) is started
+    // again while its source is active, after a backoff that doubles up to 15 min (D-284 (14)). The error's message
+    // is logged (an id or a reason, never content), so a wrong `--account` says why.
+    const live = new Map<string, { running: boolean; failures: number; retryAt: number }>();
+    const startDue = async (): Promise<void> => {
+      const sources = await sql<{ id: string }[]>`
+        SELECT id FROM sources WHERE status = 'active' AND connector IN ('slack', 'telegram_user') ORDER BY id`;
+      let started = 0;
+      for (const s of sources) {
+        const st = live.get(s.id) ?? { running: false, failures: 0, retryAt: 0 };
+        if (st.running || Date.now() < st.retryAt || stopConnectors.signal.aborted) continue;
+        st.running = true;
+        live.set(s.id, st);
+        started++;
+        const clog = createLogger(`conn:${s.id}`);
+        running.push(runConnector({ sql, cfg, source: s.id, signal: stopConnectors.signal, log: clog }).catch((err: unknown) => {
+          clog.error('connector stopped', { error: err instanceof Error ? err.message.slice(0, 200) : 'Error' });
+          return 1;
+        }).then((code) => {
+          st.running = false;
+          st.failures = code === 0 ? 0 : st.failures + 1;
+          st.retryAt = Date.now() + (code === 0 ? 30_000 : Math.min(15 * 60_000, 30_000 * 2 ** Math.min(st.failures - 1, 5)));
+          return code;
+        }));
+      }
+      if (started > 0) log.info('connectors started', { count: started });
+    };
+    await startDue();
+    sourcePoll = setInterval(() => {
+      startDue().catch((err: unknown) => log.warn('source poll failed', { error: err instanceof Error ? err.name : 'Error' }));
+    }, 30_000);
+    sourcePoll.unref();
   }
 
   await new Promise<void>((resolve) => {
@@ -400,6 +493,7 @@ export const main: EntryMain = async (argv) => {
     lockLost.signal.addEventListener('abort', () => resolve(), { once: true });
   });
   log.info('stopping', { reason: lockLost.signal.aborted ? 'lock_lost' : 'signal' });
+  if (sourcePoll) clearInterval(sourcePoll);
   stopConnectors.abort();
   await served.stop();
   await Promise.all(running);

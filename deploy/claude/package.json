@@ -1,0 +1,8 @@
+{
+  "name": "sbrain-agent-claude",
+  "private": true,
+  "description": "Pins the host Claude Code CLI (/opt/sbrain/claude, installed by deploy/deploy.sh) for the step runner and the agent sessions: the Agent SDK's platform package carries the native `claude` binary (SDK 0.3.332 = CLI 2.1.332, the version S01/S02 inventoried). Never installed by the pnpm workspace (D-273).",
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.332"
+  }
+}

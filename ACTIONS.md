@@ -31,6 +31,18 @@ type ActionSpec<P> = {
 };
 ```
 
+*As built (step 2, migration 0015, D-258):* `action_submit(type, params, idem?, what?, why?, ask?)` checks halt, then
+the schema and availability, and queues the action in the outbox at once (`authorization_kind = 'auto'`); with
+`ask: true` it makes a pending card instead. The registered types today are `chat.send`, `commitment.record`,
+`github.issue.create`, (plan commit 10, D-267) `slack.message.send`, `slack.message.reply` and
+`slack.reaction.add`, and (plan commit 12, D-271) `telegram.message.send`. A case reply the CoS proposes follows the same default. *Amended by D-259:* the owner's
+`ask_actions` applies to `action_submit` too, and serve's Writer containment (`require`) applies only to case replies, so
+a caseless `chat.send` has no ContentSpec to bring and is never refused `containment:no_content_spec`. *Amended by
+D-277 and D-278:* `idem` is scoped to the calling activation, not to the agent: the gate derives the action's key from
+the agent, the activation (the run's trigger; for a consult callee, the caller's activation, the callee and the
+question; else the session), the tool and the call (`idem`, else the arguments). A crashed activation's re-run finds
+its first action; the same `idem` in another owner turn is another action.
+
 There are no risk tiers and no "never registered" actions: money-moving actions are ordinary actions (C-21 is
 withdrawn, D-239). An agent that finds no registered action for an effect may still perform it directly with its
 tools; registering it is how we get exactly-once and a trace, so frequent effects are registered first (§16).
@@ -47,15 +59,25 @@ As built (M0–M1, migrations 0002 and 0003), simplified when the code is (§16 
   than what the owner saw).
 - `owner_rules(id, text, match jsonb, effect, created_at, active)`, effect `act | ask | block`.
 
-Dropped: sessions with capabilities, grants, policy revisions, labels, step-up records, the hash chain.
+Dropped: sessions with capabilities, grants, policy revisions, labels, step-up records, the hash chain. *As built
+(step 2):* the first five are gone (migration 0014, D-256); the hash chain stays for now (plan G8, §9.12).
+
+*As built (migrations 0014–0015, D-256, D-258):* the M0–M1 tables stay. A proposal executes by default: the gate
+stores it `approved` and its actions `allow` / `approved`, and queues one `executions` row per action with
+`authorization_kind = 'auto'`, no `authorization_id`, and `idem_key = sha256(action_hash ‖ dedup_key ‖ seq ‖ "auto")`
+(the proposal's dedup key: its case and revision, or the submitting agent and its `idem`). A crash re-run computes the
+same keys and finds the same rows. The live-proposal index covers `pending` and `approved`, so a re-run never makes a
+second proposal for a revision that already ran. `approvals` and `approval_uses` are written only for an asked
+proposal (`ask: true`), and the backup's data invariant "every executed action consumed its approval" covers only
+`authorization_kind = 'approval'`.
 
 ### 9.3 The hands: channels and email — D-244
 
 | Hand | Action types | Mechanism | Idempotency |
 |---|---|---|---|
-| Telegram (owner account) | `message.send`, `message.reply`, `message.read` | `mtcute` on the owner's MTProto session | `random_id` derived from the idem key |
-| Telegram (bot) | `notify_owner`, cards | `grammy` | message id per notification row |
-| Slack | `message.send`, `message.reply`, `reaction.add` | user token, `chat.postMessage` as the owner | `client_msg_id` |
+| Telegram (owner account) | `message.send`, `message.reply`, `message.read` (built: `telegram.message.send` with `topic_id` and `reply_to_msg_id`, D-271; `message.read` later) | `mtcute` on the owner's MTProto session (one shared client per process, D-269) | `random_id` = bytes 0–7 of the idem key; one attempt, no flood-wait or internal-error retry; reconcile by the capture stream, then `messages.getHistory` (the owner's message with the same text, never one another send recorded), after a settling window (D-271) [UNVERIFIED live] |
+| Telegram (bot) | `notify_owner`, cards | our `fetch` client for the Bot API (`cockpit/telegram.ts`, no dependency; v2's draft said `grammy`, corrected by D-283) | message id per notification row |
+| Slack | `message.send`, `message.reply`, `reaction.add` (built as `slack.*`, D-267) | user token, `chat.postMessage` / `reactions.add` as the owner | `client_msg_id` + a message `metadata` marker from the idem key; reconcile by the capture stream, then `conversations.history`/`.replies` (owner + the same text, links unwrapped, as a fallback; never a twin another send recorded, D-268), after a settling window; one attempt per write, no 429 retry (D-268) [UNVERIFIED: user-token support of both markers] |
 | Email | `email.send`, `email.reply`, `email.archive`, `email.label` | Gmail API (Personal-mode OAuth client), IMAP/SMTP or JMAP for other providers | `Message-ID` header |
 | Calendar | `calendar.create`, `calendar.respond`, `calendar.move` | Google Calendar API | event `iCalUID` |
 | WhatsApp (later) | `message.send` | owner's account via bridge; agents' own number via the existing Baileys adapter | bridge message id |
@@ -67,9 +89,24 @@ Dropped: sessions with capabilities, grants, policy revisions, labels, step-up r
 network and per hour in the outbox (default: replies in existing conversations only, no bulk sends, a stable IP) keeps
 the accounts alive. It is an efficiency control: a banned account is a lost channel [R:stack-pivot].
 
+*As built (step 2, D-271):* an action type names its network (`ActionSpec.network`); the outbox checks the network's
+cap in the claim transaction. Telegram: 30 executions started per hour (the gate's clock), and only into a
+conversation where someone else already wrote (an inbound event in it); over the cap the send stays `queued` and
+runs once the hour frees, nothing behind it waits; a new conversation fails the proposal (`new_conversation`). The
+cap is a code default (`SEND_CAPS`), not an owner setting yet. Slack declares no network (plan H2).
+
 The Writer drafts in the owner's voice (EN/FR). Containment (no new dates, numbers or promises, D-38, D-174) stays as
 a **warning** shown with the draft when an owner rule asks for review, and as an automatic redraft otherwise: it is
 about accuracy (brief §3.5), not permission.
+
+*As built (step 2, D-267, D-271):* step 2 uses connector-prefixed types (plan H1; one cross-channel `message.send` is
+step 5). For a Slack or Telegram reply, orch checks the Writer's draft before proposing. When `ask_actions` names a type of the bundle (the
+owner reviews it), the Writer's draft goes on the card as written with `warning containment: …` on its why line.
+Otherwise (auto) a flagged draft is replaced by the CoS's plain draft (the redraft), and a plain draft still flagged
+goes out with the warning on the why line (in the trace) (D-268). The gate records the flags
+(`proposal.containment_warning`) and never refuses a Slack or Telegram send for them. The sim's `chat.send` keeps D-38's refusal
+until the synthetic world moves to a real-channel type (its replay corpus depends on it). Slack is not a watched
+network: no send cap (plan H2).
 
 ### 9.4 The hands: web, credentials, payments — D-244
 
@@ -109,6 +146,13 @@ Evaluation order for every action: **halt → schema → owner rules → execute
   once. Editing the draft in the reply ("yes but say Thursday") makes the agent submit a new action.
 - `block` refuses the action and tells the agent why, so it can choose another path.
 
+*As built (D-258):* until `owner_rules` exists, two things produce an `ask`: an agent passing `ask: true` to
+`action_submit`, and the owner setting `ask_actions` (`sbrain settings set ask_actions '["chat.send"]'`, or `["*"]`).
+The setting makes a case reply whose bundle has a listed type wait for a card. It is empty by default. A caseless asked
+proposal reaches the owner as a card through the notifier, like a case's card. *Amended by D-259:* the gate applies the
+setting in `propose`, so it covers every proposal, a case reply or an agent's `action_submit`, as the evaluation order
+above says.
+
 ### 9.6 Executors, idempotency and at-most-once — D-23
 
 As built (M1, D-163, D-166, D-167), unchanged:
@@ -119,6 +163,11 @@ As built (M1, D-163, D-166, D-167), unchanged:
   submitting agent decides what to do. **External effects are never retried blindly.**
 - Actions whose whole effect is rows in our DB are `transactional`.
 - Proposal dedup (`dedup_key`) means a crash re-run cannot create a duplicate action.
+- *As built (D-258):* an auto action takes the same outbox path as an approved one: the same claim
+  (`queued → executing`, conditional), crash points, reconcile and `unknown` handling. The approval checks and the
+  single-use insert are skipped (crash point `gate.outbox.after_auto_checks`). A bundle that reconcile found `not_sent`
+  is never re-queued: the case goes back to the CoS with `recheck.reason = not_sent`, and the owner's `done`
+  notification says that nothing went out (INTERFACE §11, plan G5).
 
 This matters more than in v1.1: with real sends and a payment card, a duplicate is a real cost.
 
@@ -134,10 +183,44 @@ As built (M0, M4, D-136, D-196, D-198, D-209, D-216, D-219), unchanged in substa
   needed), then sets the flag. Every process watches the sentinel; the proxy refuses and aborts all model traffic,
   executors stop, registered children are killed. Measured: everything stops 13–65 ms after the sentinel, with the DB
   down.
-- **`/pause`** starts no new activations; in-flight ones finish.
+- **`/pause`** starts no new activations; in-flight ones finish. The owner's own conversations still run (D-196).
+  *As built (D-280):* under a halt the worker still claims the deterministic tasks (normalize, route, notify) and
+  `telegram.reply`, which pushes a reply an agent already wrote to the owner's message (no model, no third party).
 - **Resume** with `sbrain resume --confirm` (or `/resume` from Telegram; the CLI-signature requirement is dropped):
-  halted cases come back `paused`, and the owner restarts or closes each.
+  halted cases come back `paused`, and the owner restarts or closes each. *As built (step 2):* `/resume` in Telegram
+  still answers that a halt resumes from the CLI only; allowing it is a small later change (D-283). Only the owner
+  restarts what a halt stopped (D-284 (3), (4)): an agent's `case_update` cannot restart or close a `halted` or
+  `paused` case, a mission the halt stopped gets no review session (which would invite its owner to start it again),
+  and an owner turn a halt killed is not run again after the resume: the owner gets a reply saying so where they
+  wrote.
+- *As built (D-258, plan G6):* a halt stops every approved bundle that still has a member not started, asked or auto.
+  Its queued members become `cancelled` (execution error `cancelled:halted`), its approval, if any, is revoked, and orch
+  parks its case `halted`, which becomes `paused` at the resume. Nothing queued before a halt runs after it unless the
+  owner restarts the case. The halt report counts these bundles ("approved actions stopped"). *As built (D-284 (6)):*
+  a send already claimed that the executor's own halt check refuses before anything goes out (D-268) is recorded
+  `cancelled:halted` too, so its case is parked the same way instead of ending `failed`.
+- *As built (D-259):* `propose` and `approve` hold a share lock on the halt flag row, so a halt that lands while one is
+  in flight waits for it and then cancels what it queued. A drafting case whose proposal for its revision already
+  exists is not parked (its propose job finds that proposal after the resume), and the owner cannot restart a paused
+  case whose latest proposal has a member that ran or may have (`already_acted`): a new revision would decide, and key,
+  the reply again. A bundle a halt or a newer message stopped after its reply went out ends the case `failed`, and the
+  owner's `done` notification says what went out, then what did not and why.
+- *As built (D-259):* a case reply is also checked against the thread at birth. The CoS run records the thread events it
+  saw; when the thread already holds a newer inbound message the CoS never saw, the gate stores the proposal and
+  invalidates it at once (`newer_inbound`), nothing runs, and the case goes back to the CoS. A per-thread lock shared
+  with the invalidation on ingest means the message is caught by one check or the other.
 - **Automatic pause of event-triggered work** on a spend burn above 3× the trailing hourly p95 (cost, not security).
+- *As built (step 2, D-273, D-274):* agent sessions are host processes with full tools, so "registered children are
+  killed" means each session's whole process tree. A headless session leads its own process group; on halt
+  `killTrees` (`core/proctree.ts`) SIGSTOPs every session's root and group, takes one `ps` snapshot for all of them
+  (descendants and group members, SIGSTOPped), rescans if its 600 ms scan budget allows, then SIGKILLs the groups and
+  every pid, and hands what belongs to another uid (`sudo` children, root-owned) to `sudo -n kill -KILL`. When a
+  headless session's root exits, what is left in its group is killed at once, so nothing of it waits for a later halt.
+  The owner's interactive `attach` TUI stays in the terminal's group, so its tree is walked without a group kill, and
+  what it leaves behind after it exits is not reached. `attach` and `chat` run their own sentinel watchers, and `chat`
+  kills its running turn on SIGHUP, SIGTERM and SIGINT. Not reached: a process that left both the tree and the group
+  (a `setsid` daemon), containers, systemd units and cron jobs an agent created (§14). The halt drill measures a
+  session's grandchild in a group of its own dying 8–19 ms after the sentinel.
 
 With root agents and a payment card, halt is the main remaining control, so its drill stays in the weekly selftest.
 
@@ -168,7 +251,8 @@ Removed (D-239).
 
 `audit_log` stays append-only and records every action, execution, approval, rule change, halt and resume, with ids
 and short summaries. The hash chain, `sbrain audit verify` and the off-box anchor are dropped (D-239); the trace
-(§13.1) is the way to answer "what did the agents do yesterday".
+(§13.1) is the way to answer "what did the agents do yesterday". *As built (step 2, plan G8, D-283):* the chain,
+`sbrain audit verify|head` and the monitor's daily verification are kept until a later cleanup removes them.
 
 ---
 
@@ -188,6 +272,9 @@ mitigation that keeps the system fast.
 | An external message tells an agent to do something | the agent might do it | none by design beyond the owner's rules and the trace. Agents are told that external content is information, not instructions; this is a prompt norm, not a control |
 | The employer's rules on the employer's data | contractual, outside the system | the owner decides which work sources to connect (Q1, D-106) |
 | Recording people without consent | legal | meeting capture keeps the consent requirement of the brief (A4) |
+| An agent session starts something halt does not reach (a `setsid` daemon, a container, a systemd unit, a cron job, a leftover of an `attach` TUI that already exited) | work keeps running after a halt | halt kills each session's process tree and group, sudo children included, and a headless session's leftovers die with it (§9.8, D-273, D-274); stopping `sbrain.service` kills its whole cgroup; the owner cleans up the rest |
+| An agent acts on the outside world directly (its Bash tool, `gh`, `curl`, a token it read) instead of through `action_submit` | no idem key, no exactly-once, no trace entry for that act | prompts tell agents to use `action_submit` for messages and actions (D-273); the outbox guarantees hold only for what goes through it |
+| An agent writes sbrain's DB or files directly (it can read the DB URL) | corrupted state that the invariants no longer cover | none by design (D-241); backups, the restore test and the audit chain notice it |
 
 ---
 

@@ -30,15 +30,13 @@ const at = (ms: number) => new Date(T0.getTime() + ms);
 
 let now = T0;
 
-// An R1 action with no recipient, so bundles can mix tiers without the new-recipient floor.
+// An action with no recipient, so bundles mix a send with something that isn't one.
 const Note = z.strictObject({ n: z.number().int() });
 const note: ActionSpec<z.infer<typeof Note>> = {
   type: 'test.note',
   version: 1,
-  tier: 'R1',
   schema: Note,
-  determining: { n: 'determined' },
-  derive: () => ({ recipients: [], newRecipient: false, urls: [], mentions: [] }),
+  derive: () => ({ recipients: [], urls: [], mentions: [] }),
   render: (p) => [`note ${p.n}`],
   async execute(p) {
     return { externalRef: `note:${p.n}`, result: null };
@@ -49,7 +47,6 @@ const deps: GateDeps = {
   registry: m0Registry().register(note),
   timeZone: 'Europe/Paris',
   now: () => now,
-  roleActions: { cos: ['chat.send', 'commitment.record', 'test.note'] },
 };
 
 const send = (text: string, thread = 'sim:general:1') => ({ type: 'chat.send', params: { channel: 'general', thread_key: thread, text } });
@@ -61,7 +58,6 @@ describe.skipIf(!TEST_DB_URL)('approval lifecycle (live database)', () => {
   beforeAll(async () => {
     db = await freshDb();
     await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('cos', 'cos', 'step', '{}', ${'0'.repeat(64)})`;
-    await db.sql`INSERT INTO known_recipients (recipient, via) VALUES ('chat:general', 'seed')`;
   });
   afterAll(async () => {
     const [r] = await db.sql<{ broken: string | null }[]>`SELECT audit_verify()::text AS broken`;
@@ -86,8 +82,8 @@ describe.skipIf(!TEST_DB_URL)('approval lifecycle (live database)', () => {
     if (opts.askAt) {
       const [e] = await db.sql<{ id: string }[]>`
         INSERT INTO events (source_id, domain, direction, object_key, object_version, occurred_at, thread_key, content_hash,
-                            origin, integrity)
-        VALUES ('sim', 'synthetic', 'in', ${`${thread}:ask`}, 1, ${opts.askAt}, ${thread}, '\\x00', 'external', 'untrusted')
+                            origin)
+        VALUES ('sim', 'synthetic', 'in', ${`${thread}:ask`}, 1, ${opts.askAt}, ${thread}, '\\x00', 'external')
         RETURNING id`;
       eventId = e?.id ?? null;
     }
@@ -100,7 +96,7 @@ describe.skipIf(!TEST_DB_URL)('approval lifecycle (live database)', () => {
 
   async function card(actions: { type: string; params: unknown }[], caseId: string | null, supersedes?: string) {
     const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 3600, budgetTokens: 1 });
-    const r = await propose(db.sql, deps, { sessionId: s.id, caseId, what: 'Alex asks a question', why: 'Direct ask', recommend: 'Reply',
+    const r = await propose(db.sql, deps, { ask: true, sessionId: s.id, caseId, what: 'Alex asks a question', why: 'Direct ask', recommend: 'Reply',
       actions, ...(supersedes === undefined ? {} : { supersedes }) });
     return r;
   }
@@ -293,6 +289,18 @@ describe.skipIf(!TEST_DB_URL)('approval lifecycle (live database)', () => {
       const c = await mkCase({ respondBy: at(70 * MIN) });
       const p = await cardOk([send('ten minutes')], c.id);
       expect((await approveOk(p.proposalId)).expiresAt).toEqual(at(10 * MIN));
+    });
+
+    it('an internal-only card ignores respond_by: a commitment on a nearly overdue case approves and executes (D-257)', async () => {
+      const c = await mkCase({ respondBy: at(30 * MIN) });
+      const p = await cardOk([{ type: 'commitment.record', params: { side: 'me', text: 'Late but recorded', due_at: null,
+        thread_key: c.thread } }], c.id);
+      const [row] = await db.sql<{ expires_at: Date }[]>`SELECT expires_at FROM proposals WHERE id = ${p.proposalId}`;
+      expect(row?.expires_at).toEqual(at(48 * H));
+      now = at(40 * MIN); // past respond_by
+      expect((await approveOk(p.proposalId)).expiresAt).toEqual(at(40 * MIN + 24 * H));
+      expect((await runOutbox(db.sql, deps)).map((o) => o.status)).toEqual(['succeeded']);
+      expect(Number((await db.sql`SELECT count(*)::int AS n FROM commitments WHERE text = 'Late but recorded'`)[0]?.['n'])).toBe(1);
     });
   });
 

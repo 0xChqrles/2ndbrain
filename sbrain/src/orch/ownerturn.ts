@@ -1,23 +1,39 @@
-// Conversations the owner holds with a Project Lead from the web cockpit (M3, issue #44; D-203). Same model as
-// `sbrain chat` (§5.5): our tables are canonical, every turn is a `messages` row, and each Lead turn is a fresh
-// activation seeded with the conversation so far, the mode card and the L0 directives; a reply that breaks the mode
-// card's machine parts is redone once. The difference is where the turn runs: in serve, as the `lead.turn` job.
+// Conversations the owner holds with an agent from the web cockpit (M3, issue #44; D-203): a Project Lead, or an
+// agent without a repository, the CoS first (plan A7, D-277). Same model as `sbrain chat` (§5.5): our tables are
+// canonical, every turn is a `messages` row, and the mode card and the L0 directives go with every turn; a reply that
+// breaks the mode card's machine parts is redone once. A Project Lead's turn is a fresh activation seeded with the
+// conversation so far; the CoS resumes the thread's engine session (threads.engine_session_id). The turn runs in
+// serve, as the `lead.turn` job.
 //
 //   openAppThread      a thread (surface `app`) plus its presence session (origin `web`, priority `owner`, no budget):
 //                      while it is open the notifier holds everything else (implicit `deep`, §11.3)
 //   postOwnerMessage   the owner's turn → `lead.turn {thread_id, message_id}`
-//   leadTurnStage      one Lead activation under a session of its own; the reply is appended; the owner is told
+//   leadTurnStage      one agent activation, a run (agent, `message`, the owner's message id) under a session of its
+//                      own; the reply is appended; the owner is told
 //   endAppThread       closes the presence session and the thread → `thread.close` (the recap card)
+//   postTopicMessage   the owner's message in a Telegram topic (plan A10, D-279): the agent's open `telegram` thread (a
+//                      new one after 45 min idle, §5.5) gets the turn, and `lead.turn` carries where to answer (the
+//                      chat, the topic, the owner's message); no presence session, so the notifier holds nothing
+//   telegramReplyStage the `telegram.reply` job, committed with the reply: pushes it where the owner wrote, retried on
+//                      its own (many attempts, capped backoff) until Telegram takes it (D-280)
+//   endTopicThread     `/done`: closes the agent's Telegram thread, refused while a turn is queued or running
+//   closeIdleTopicThreads  the sweep: a `telegram` thread idle 45 min closes → `thread.close` (the recap card)
 //
-// Idempotent: a re-run finds the reply stored and stops; a turn for an older message stops when a newer owner
-// message is there (that message's job answers both).
+// Idempotent: the turn is a run (runStep), so a re-run after the reply was produced reuses it, and the agent's
+// effecting tools are keyed on that run's trigger (gate/mcp.ts, D-277); a re-run finds the reply stored and stops; a
+// turn for an older message stops when a newer owner message is there (that message's job answers both).
+// A Telegram thread's times all come from the injected clock (gate.now): the owner's message, the agent's reply, the
+// thread's opening and the idle checks (the dev sim clock and the replay harness move it).
 
-import type { Sql } from '../core/db.js';
+import { z } from 'zod';
+import type { Db, Sql } from '../core/db.js';
+import type { JsonObject } from '../core/hash.js';
 import { DEFAULT_MODE, isMode, redoInstruction, validateReply } from '../core/modes.js';
 import { l0Directives } from '../gate/claims.js';
 import { closeSession, isHalted, openSession, type GateDeps } from '../gate/gateway.js';
-import { enqueue, PermanentJobError } from './jobs.js';
+import { enqueue, PermanentJobError, type TaskName } from './jobs.js';
 import type { OwnerTurnPort } from './ports.js';
+import { haltedActivation, runStep } from './support.js';
 import { appendMessage, enqueueThreadClose, openThread } from './threads.js';
 
 /** Turns given to each activation (`sbrain chat`'s CHAT_HISTORY_TURNS) [ASSUMPTION: 20]. */
@@ -35,16 +51,54 @@ export interface OwnerTurnDeps {
   log?: import('../core/log.js').Logger | undefined;
 }
 
-export async function openAppThread(sql: Sql, gate: GateDeps, input: { projectName: string; mode?: string })
+/**
+ * The domain of the owner's conversations with an agent that has no project: a real one when the instance ingests a
+ * real source (memory_search then reads all real memory, D-240), else the synthetic world (dev, tests). The agent's
+ * scope picks it when it can (D-284 (11)): Lead Perso (`perso`) works in `personal`, Lead Pro (`pro`) in `work`, when
+ * such a source is active, so their L0 directives and recap claims carry their own domain; the CoS (no scope) takes
+ * the first active real domain.
+ */
+export async function ownerConversationDomain(sql: Db, scope: string | null = null): Promise<string> {
+  const want = scope === 'perso' ? 'personal' : scope === 'pro' ? 'work' : null;
+  const [r] = await sql<{ domain: string }[]>`
+    SELECT domain FROM sources WHERE status = 'active' AND domain <> 'synthetic'
+    ORDER BY (domain = ${want}) DESC NULLS LAST, domain DESC LIMIT 1`;
+  return r?.domain ?? 'synthetic';
+}
+
+/** ownerConversationDomain for an agent, by the scope its definition declares. */
+export async function agentConversationDomain(sql: Db, agentId: string): Promise<string> {
+  const [a] = await sql<{ scope: string | null }[]>`SELECT def->>'scope' AS scope FROM agents WHERE id = ${agentId}`;
+  return ownerConversationDomain(sql, a?.scope ?? null);
+}
+
+/**
+ * Opens a cockpit conversation with a project's Lead (`projectName`) or with an agent session that has no repository
+ * (`agentId`, e.g. `cos`).
+ */
+export async function openAppThread(sql: Sql, gate: GateDeps, input: { projectName?: string; agentId?: string; mode?: string })
   : Promise<{ ok: true; threadId: string } | { ok: false; reason: string }> {
   const mode = input.mode && isMode(input.mode) ? input.mode : DEFAULT_MODE;
+  if (input.agentId !== undefined && !input.agentId.startsWith('pl:')) {
+    const agentId = input.agentId;
+    const [agent] = await sql<{ status: string; runtime: string }[]>`SELECT status, runtime FROM agents WHERE id = ${agentId}`;
+    if (agent?.status !== 'active' || agent.runtime !== 'agent') return { ok: false, reason: 'no_agent' };
+    if (await isHalted(sql, gate)) return { ok: false, reason: 'halted' };
+    const domain = await agentConversationDomain(sql, agentId);
+    const presence = await openSession(sql, gate, { agentId, domain, originChannel: 'web', priority: 'owner',
+      ttlSeconds: APP_THREAD_TTL_SECONDS, budgetTokens: 0 });
+    const threadId = await openThread(sql, { agentId, surface: 'app', mode, domain, projectId: null });
+    await sql`UPDATE threads SET session_id = ${presence.id} WHERE id = ${threadId}`;
+    return { ok: true, threadId };
+  }
+  const projectName = input.projectName ?? input.agentId?.slice('pl:'.length) ?? '';
   const [p] = await sql<{ id: string; domain: string | null; repo: string | null }[]>`
     SELECT e.id, e.attrs->>'domain' AS domain, e.attrs->>'repo' AS repo
     FROM entity_aliases a JOIN entities e ON e.id = a.entity_id
-    WHERE a.alias_kind = 'project' AND a.value = ${input.projectName} AND e.kind = 'project' AND e.status = 'active'`;
+    WHERE a.alias_kind = 'project' AND a.value = ${projectName} AND e.kind = 'project' AND e.status = 'active'`;
   if (!p) return { ok: false, reason: 'no_project' };
   if (!p.repo) return { ok: false, reason: 'no_repo' };
-  const agentId = `pl:${input.projectName}`;
+  const agentId = `pl:${projectName}`;
   const [agent] = await sql<{ status: string }[]>`SELECT status FROM agents WHERE id = ${agentId}`;
   if (agent?.status !== 'active') return { ok: false, reason: 'no_lead' };
   if (await isHalted(sql, gate)) return { ok: false, reason: 'halted' };
@@ -65,13 +119,15 @@ export interface AppThreadState {
   project_id: string | null;
   closed_at: Date | null;
   session_id: string | null;
+  /** The conversation's resumable engine session (§5.5), or null. */
+  engine_session_id: string | null;
   /** The presence session is still live (an app thread whose session expired is ended on the next read). */
   live: boolean;
 }
 
 export async function appThread(sql: Sql, threadId: string, now: Date): Promise<AppThreadState | null> {
   const [t] = await sql<AppThreadState[]>`
-    SELECT t.id, t.agent_id, t.surface, t.mode, t.domain, t.project_id, t.closed_at, t.session_id,
+    SELECT t.id, t.agent_id, t.surface, t.mode, t.domain, t.project_id, t.closed_at, t.session_id, t.engine_session_id,
            coalesce(s.closed_at IS NULL AND s.revoked_at IS NULL AND s.expires_at > ${now}, false) AS live
     FROM threads t LEFT JOIN sessions s ON s.id = t.session_id WHERE t.id = ${threadId}`;
   return t ?? null;
@@ -119,47 +175,234 @@ export async function endAppThread(sql: Sql, threadId: string): Promise<void> {
   await enqueueThreadClose(sql, threadId);
 }
 
-/** The `lead.turn` job. */
-export async function leadTurnStage(deps: OwnerTurnDeps, threadId: string, messageId: string): Promise<void> {
+/** A Telegram conversation closes after this long without a message (§5.5). */
+export const TOPIC_THREAD_IDLE_MS = 45 * 60_000;
+
+/** Where a Telegram turn is answered: the chat, the forum topic (null: General or a private chat), the owner's message. */
+export const TelegramTarget = z.strictObject({ chat_id: z.number().int(), topic_id: z.number().int().positive().nullable(),
+  message_id: z.number().int().positive() });
+export type TelegramTarget = z.infer<typeof TelegramTarget>;
+
+/**
+ * The owner's message to an agent in Telegram (its topic; the CoS outside any topic). One open `telegram` thread per
+ * agent: reused while it is active, closed (recap) and replaced once idle for 45 min. One turn at a time, as in the
+ * web cockpit: a message while the agent is still answering is refused (`turn_in_progress`), so replies never cross.
+ */
+export async function postTopicMessage(sql: Sql, gate: GateDeps, input: { agentId: string; text: string; now: Date;
+  telegram: TelegramTarget }): Promise<{ ok: true; threadId: string; messageId: string } | { ok: false; reason: string }> {
+  const text = input.text.trim();
+  if (text === '') return { ok: false, reason: 'empty' };
+  if (text.length > MAX_OWNER_MESSAGE) return { ok: false, reason: 'too_long' };
+  const agentId = input.agentId;
+  const [agent] = await sql<{ status: string; runtime: string; mode: string | null; scope: string | null }[]>`
+    SELECT status, runtime, def->>'default_mode' AS mode, def->>'scope' AS scope FROM agents WHERE id = ${agentId}`;
+  if (agent?.status !== 'active' || agent.runtime !== 'agent') return { ok: false, reason: 'no_agent' };
+  const projectName = agentId.startsWith('pl:') ? agentId.slice('pl:'.length) : null;
+  let project: { id: string; domain: string } | null = null;
+  if (projectName !== null) {
+    const [p] = await sql<{ id: string; domain: string | null; repo: string | null }[]>`
+      SELECT e.id, e.attrs->>'domain' AS domain, e.attrs->>'repo' AS repo
+      FROM entity_aliases a JOIN entities e ON e.id = a.entity_id
+      WHERE a.alias_kind = 'project' AND a.value = ${projectName} AND e.kind = 'project' AND e.status = 'active'`;
+    if (!p) return { ok: false, reason: 'no_project' };
+    if (!p.repo) return { ok: false, reason: 'no_repo' };
+    project = { id: p.id, domain: p.domain ?? 'synthetic' };
+  }
+  if (await isHalted(sql, gate)) return { ok: false, reason: 'halted' };
+  const domain = project?.domain ?? await ownerConversationDomain(sql, agent.scope);
+  const mode = agent.mode && isMode(agent.mode) ? agent.mode : DEFAULT_MODE;
+  return sql.begin(async (tx) => {
+    // One open thread per agent: two messages at once must not open two.
+    await tx`SELECT pg_advisory_xact_lock(hashtext(${`telegram-thread:${agentId}`}))`;
+    const [open] = await tx<{ id: string; last: Date }[]>`
+      SELECT t.id, greatest(t.opened_at, coalesce((SELECT max(m.at) FROM messages m WHERE m.thread_id = t.id), t.opened_at)) AS last
+      FROM threads t WHERE t.agent_id = ${agentId} AND t.surface = 'telegram' AND t.closed_at IS NULL
+      ORDER BY t.opened_at DESC LIMIT 1 FOR UPDATE OF t`;
+    let threadId = open?.id ?? null;
+    if (open && threadId !== null) {
+      const [busy] = await tx`SELECT 1 FROM jobs WHERE task = 'lead.turn' AND payload->>'thread_id' = ${threadId}
+                              AND status IN ('queued', 'running') LIMIT 1`;
+      if (busy) return { ok: false as const, reason: 'turn_in_progress' };
+      if (input.now.getTime() - open.last.getTime() >= TOPIC_THREAD_IDLE_MS) {
+        await enqueueThreadClose(tx, threadId);
+        threadId = null;
+      }
+    }
+    if (threadId === null) {
+      threadId = await openThread(tx, { agentId, surface: 'telegram', mode, domain, projectId: project?.id ?? null,
+        scope: project === null ? agent.scope : null, openedAt: input.now });
+    }
+    const [m] = await tx<{ id: string }[]>`
+      INSERT INTO messages (thread_id, seq, author, text, mode, at)
+      VALUES (${threadId}, (SELECT coalesce(max(seq), 0) + 1 FROM messages WHERE thread_id = ${threadId}), 'owner', ${text},
+              ${mode}, ${input.now}) RETURNING id`;
+    if (!m) throw new Error('message insert failed');
+    await enqueue(tx, 'lead.turn', { thread_id: threadId, message_id: m.id, telegram: input.telegram },
+      { jobKey: `thread:${threadId}:turn:${m.id}`, maxAttempts: 2 });
+    return { ok: true as const, threadId, messageId: m.id };
+  });
+}
+
+/**
+ * Closes the agent's open Telegram conversation (`/done` in its topic): `none` when none is open, `busy` while a turn is
+ * queued or running (its reply would find the thread closed and be lost, and the recap would miss it). Under the same
+ * lock as postTopicMessage, so no turn starts between the check and the close.
+ */
+export async function endTopicThread(sql: Sql, agentId: string): Promise<'ended' | 'none' | 'busy'> {
+  return sql.begin(async (tx) => {
+    await tx`SELECT pg_advisory_xact_lock(hashtext(${`telegram-thread:${agentId}`}))`;
+    const rows = await tx<{ id: string; busy: boolean }[]>`
+      SELECT t.id, EXISTS (SELECT 1 FROM jobs j WHERE j.task = 'lead.turn' AND j.payload->>'thread_id' = t.id::text
+                           AND j.status IN ('queued', 'running')) AS busy
+      FROM threads t WHERE t.agent_id = ${agentId} AND t.surface = 'telegram' AND t.closed_at IS NULL FOR UPDATE OF t`;
+    if (rows.length === 0) return 'none' as const;
+    if (rows.some((r) => r.busy)) return 'busy' as const;
+    for (const r of rows) await enqueueThreadClose(tx, r.id);
+    return 'ended' as const;
+  });
+}
+
+/** The sweep: Telegram conversations idle for 45 min (and no turn running) close, which makes their recap. */
+export async function closeIdleTopicThreads(sql: Sql, now: Date): Promise<number> {
+  const idle = await sql<{ id: string }[]>`
+    SELECT t.id FROM threads t
+    WHERE t.surface = 'telegram' AND t.closed_at IS NULL
+      AND greatest(t.opened_at, coalesce((SELECT max(m.at) FROM messages m WHERE m.thread_id = t.id), t.opened_at))
+          <= ${new Date(now.getTime() - TOPIC_THREAD_IDLE_MS)}
+      AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.task = 'lead.turn' AND j.payload->>'thread_id' = t.id::text
+                      AND j.status IN ('queued', 'running'))`;
+  for (const t of idle) await enqueueThreadClose(sql, t.id);
+  return idle.length;
+}
+
+const TurnOutput = z.object({ text: z.string(), engine_session_id: z.uuid().nullable() });
+
+/**
+ * The `lead.turn` job: the model run only. `telegram`: where to answer a Telegram turn; the reply is stored with its
+ * `telegram.reply` job in one transaction, and that job pushes it (at least once, retried on its own; D-280).
+ */
+export async function leadTurnStage(deps: OwnerTurnDeps, threadId: string, messageId: string, telegram: TelegramTarget | null = null)
+  : Promise<void> {
   const { sql } = deps;
   const port = deps.ownerTurn;
   if (!port) throw new PermanentJobError('no owner-turn runner in this process');
   const now = deps.gate.now?.() ?? new Date();
   const t = await appThread(sql, threadId, now);
-  if (!t || t.surface !== 'app') throw new PermanentJobError('thread not found');
-  if (t.closed_at !== null) return; // the owner ended the conversation first
+  if (!t || (t.surface !== 'app' && t.surface !== 'telegram')) throw new PermanentJobError('thread not found');
   const msgs = await sql<{ id: string; seq: number; author: 'owner' | 'agent'; text: string; mode: string | null }[]>`
     SELECT id, seq, author, text, mode FROM messages WHERE thread_id = ${threadId} ORDER BY seq`;
   const at = msgs.findIndex((m) => m.id === messageId);
   const msg = msgs[at];
   if (!msg || msg.author !== 'owner') throw new PermanentJobError('message not found');
-  if (msgs.slice(at + 1).length > 0) return; // answered already, or a newer owner message's job answers both
+  const after = msgs.slice(at + 1);
+  if (after.length > 0) {
+    // Answered already (or a newer owner message's job answers both). A Telegram reply stored without its push job (a
+    // reply written before D-280) gets one.
+    if (telegram !== null && after[0]?.author === 'agent' && !(await jobKeyUsed(sql, replyJobKey(threadId, messageId)))) {
+      await enqueueReply(sql, threadId, messageId, telegram);
+    }
+    return;
+  }
+  if (t.closed_at !== null) return; // the owner ended the conversation first
   if (await isHalted(sql, deps.gate)) throw new PermanentJobError('halted');
 
   const card = port.loadMode(msg.mode ?? t.mode);
+  // A turn a halt killed is not run again after the resume: its session had full tools, and its shell, git and web
+  // effects would repeat (ACTIONS §9.8; D-284 (3)). The owner gets a reply saying so, where they wrote.
+  if (await haltedActivation(sql, t.agent_id, 'message', messageId)) {
+    const stopped = 'Stopped by the halt before I finished; nothing restarts on its own. Send it again if you still want it.';
+    await appendMessage(sql, threadId, { author: 'agent', text: stopped, mode: card.id, at: deps.gate.now?.() ?? new Date() },
+      telegram === null ? undefined : async (tx) => { await enqueueReply(tx, threadId, messageId, telegram); });
+    if (telegram === null) {
+      await port.replied?.({ threadId, agentId: t.agent_id, text: stopped, telegram: null })
+        .catch((err: unknown) => deps.log?.warn('reply push failed', { thread: threadId, error: err instanceof Error ? err.name : 'Error' }));
+    }
+    return;
+  }
   const directives = (await l0Directives(sql, { domain: t.domain, projectId: t.project_id })).map((d) => d.text);
   const history = msgs.slice(0, at).slice(-OWNER_TURN_HISTORY).map((m) => ({ author: m.author, text: m.text }));
-  const session = await openSession(sql, deps.gate, { agentId: t.agent_id, domain: t.domain, originChannel: 'web',
-    priority: 'owner', ttlSeconds: TURN_TTL_SECONDS, budgetTokens: TURN_BUDGET_TOKENS });
-  let text: string;
-  try {
-    const base = { threadId, agentId: t.agent_id, projectId: t.project_id, domain: t.domain, sessionToken: session.token,
+  // One run per owner message (agent, `message`, its id): its output is reused by a re-run, and its trigger keys the
+  // agent's effecting tools (D-277). The session is the run's: origin `web` (`telegram` for a topic turn), priority
+  // `owner`, closed after the turn.
+  const out = TurnOutput.parse(await runStep(deps, { agent: t.agent_id, runtime: 'agent', triggerKind: 'message', triggerRef: messageId,
+    treeId: messageId, caseId: null, domain: t.domain, budgetTokens: TURN_BUDGET_TOKENS,
+    originChannel: t.surface === 'telegram' ? 'telegram' : 'web', priority: 'owner',
+    ttlSeconds: TURN_TTL_SECONDS, crashAt: null, manifest: { thread: threadId, message: messageId, mode: card.id, history: history.length } },
+  async (auth) => {
+    let engineSessionId = t.engine_session_id;
+    const base = { threadId, agentId: t.agent_id, projectId: t.project_id, domain: t.domain, sessionToken: auth.sessionToken,
       history, message: msg.text, mode: card, directives };
-    text = (await port.turn({ ...base, redo: null })).text;
+    const ask = async (redo: string | null): Promise<string> => {
+      const r = await port.turn({ ...base, redo, engineSessionId });
+      if (r.engineSessionId !== undefined && r.engineSessionId !== null) engineSessionId = r.engineSessionId;
+      return r.text;
+    };
+    let text = await ask(null);
     const problems = validateReply(card, text);
     if (problems.length > 0) {
-      text = (await port.turn({ ...base, redo: redoInstruction(card, problems) })).text;
+      text = await ask(redoInstruction(card, problems));
       const still = validateReply(card, text);
       if (still.length > 0) deps.log?.warn('reply still breaks the mode card', { thread: threadId, mode: card.id, problems: still.length });
     }
-  } finally {
-    await closeSession(sql, session.id);
-  }
+    return { text, engine_session_id: engineSessionId };
+  }, (o) => TurnOutput.parse(o) as unknown as JsonObject));
   // A re-run after a crash here finds the reply and stops above.
-  await appendMessage(sql, threadId, { author: 'agent', text, mode: card.id });
+  if (out.engine_session_id !== null) {
+    await sql`UPDATE threads SET engine_session_id = ${out.engine_session_id} WHERE id = ${threadId}`;
+  }
+  const text = out.text;
+  // Stamped on the injected clock, like the owner's message, so the idle checks compare one clock (not the DB's).
+  await appendMessage(sql, threadId, { author: 'agent', text, mode: card.id, at: deps.gate.now?.() ?? new Date() },
+    telegram === null ? undefined : async (tx) => { await enqueueReply(tx, threadId, messageId, telegram); });
+  if (telegram !== null) return; // the telegram.reply job pushes it
   try {
-    await port.replied?.({ threadId, agentId: t.agent_id, text });
+    await port.replied?.({ threadId, agentId: t.agent_id, text, telegram: null });
   } catch (err) {
     deps.log?.warn('reply push failed', { thread: threadId, error: err instanceof Error ? err.name : 'Error' });
+  }
+}
+
+/**
+ * Attempts of a `telegram.reply` job: with the worker's backoff (doubling, capped at 5 min) about 8 hours of a Telegram
+ * outage [ASSUMPTION: 100].
+ */
+export const TELEGRAM_REPLY_ATTEMPTS = 100;
+const REPLY_TASK: TaskName = 'telegram.reply';
+
+function replyJobKey(threadId: string, messageId: string): string {
+  return `thread:${threadId}:reply:${messageId}`;
+}
+
+async function enqueueReply(sql: Db, threadId: string, messageId: string, telegram: TelegramTarget): Promise<void> {
+  await enqueue(sql, REPLY_TASK, { thread_id: threadId, message_id: messageId, telegram },
+    { jobKey: replyJobKey(threadId, messageId), maxAttempts: TELEGRAM_REPLY_ATTEMPTS });
+}
+
+/** A job with this key exists in any state (job_key is unique only among pending jobs). */
+async function jobKeyUsed(sql: Db, key: string): Promise<boolean> {
+  return (await sql`SELECT 1 FROM jobs WHERE job_key = ${key} LIMIT 1`).length > 0;
+}
+
+/**
+ * The `telegram.reply` job: the reply stored after the owner's message goes where they wrote. A failure throws, so the
+ * job retries; a crash after the send and before the job completes sends it again (the cockpit's resend rule: at least
+ * once, never lost silently). Exempt from the notifier at any age, after a retry or a halt (INTERFACE §11, D-280).
+ */
+export async function telegramReplyStage(deps: OwnerTurnDeps, threadId: string, messageId: string, telegram: TelegramTarget)
+  : Promise<void> {
+  const port = deps.ownerTurn;
+  if (!port?.replied) throw new PermanentJobError('no Telegram cockpit in this process to answer in');
+  const [r] = await deps.sql<{ agent_id: string; author: string | null; text: string | null }[]>`
+    SELECT t.agent_id, a.author, a.text
+    FROM messages m JOIN threads t ON t.id = m.thread_id
+    LEFT JOIN messages a ON a.thread_id = m.thread_id AND a.seq = m.seq + 1
+    WHERE m.id = ${messageId} AND m.thread_id = ${threadId} AND m.author = 'owner'`;
+  if (!r) throw new PermanentJobError('message not found');
+  if (r.author !== 'agent' || r.text === null) throw new PermanentJobError('no reply stored');
+  try {
+    await port.replied({ threadId, agentId: r.agent_id, text: r.text, telegram });
+  } catch (err) {
+    deps.log?.warn('telegram reply failed', { thread: threadId, error: err instanceof Error ? err.name : 'Error' });
+    throw err;
   }
 }

@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { simSay, type SimFile } from '../conn/sim.js';
 import { formatOffset, parseOffset } from '../core/clock.js';
 import type { Db, Sql } from '../core/db.js';
-import { buildSyntheticRepo, mirrorDir } from '../harness/repo.js';
+import { mirrorDir, seedSyntheticRepo } from '../harness/repo.js';
 import { loadWorld, seedWorld } from '../orch/world.js';
 
 export const DEFAULT_WORLD_DIR = fileURLToPath(new URL('../../../fixtures/synthetic/world/', import.meta.url));
@@ -179,16 +179,16 @@ async function seed(argv: readonly string[], sql: Sql, io: SimIo): Promise<numbe
   const world = await loadWorld(dir);
   const r = await seedWorld(sql, world);
   io.out(`seeded ${r.people} people, ${r.projects} projects, ${r.conversations} conversations, ${r.agents} agents;`
-    + ` owner settings set: ${r.ownerSettings.length === 0 ? 'none (already set)' : r.ownerSettings.join(', ')};`
-    + ` known recipients added: ${r.knownRecipients}`);
-  // Each project's synthetic repo (fixtures/synthetic/repos/<name>) becomes its mirror, the Lead's checkout source.
+    + ` owner settings set: ${r.ownerSettings.length === 0 ? 'none (already set)' : r.ownerSettings.join(', ')}`);
+  // Each project's synthetic repo (fixtures/synthetic/repos/<name>) becomes its base clone, which the Lead's worktree
+  // and its lead/<project> commits live in: built when missing, never rebuilt (every `dev up` seeds, D-274).
   if (io.mirrorsDir !== undefined) {
     for (const project of world.world.projects) {
       if (project.repo === null) continue;
       const fixture = join(dir, '..', 'repos', project.repo.split('/')[1] ?? '');
       if (!existsSync(fixture)) continue;
-      const built = await buildSyntheticRepo(fixture, mirrorDir(io.mirrorsDir, project.repo));
-      io.out(`mirror ${project.repo}: ${built.files} files at ${built.commit.slice(0, 12)}`);
+      const built = await seedSyntheticRepo(fixture, mirrorDir(io.mirrorsDir, project.repo));
+      io.out(`mirror ${project.repo}: ${built.files} files at ${built.commit.slice(0, 12)} (${built.status})`);
     }
   }
   return 0;

@@ -5,9 +5,13 @@
 //                   audit head, row counts, the dump's SHA-256), then one restic snapshot of that spool plus the data
 //                   files worth keeping (attachments, the web cockpit's VAPID key, the cockpit cursor). restic encrypts
 //                   and deduplicates; the repository is off-box (rest-server --append-only, S3 with object lock, sftp…).
+//                   The agents' work is kept too (D-273): `worktrees/` (a Lead's uncommitted files) and `mirrors/`
+//                   (the base clones, whose object stores hold the Lead branches' commits, pushed or not), and the
+//                   knowledge repository (the CoS's, Lead Pro's and Lead Perso's files and commits, D-279), and
+//                   `missions/` (missions' scratch directories; their worktrees are under `worktrees/`, D-281).
 //                   Unless the target is append-only, old snapshots are forgotten and pruned (7 daily, 4 weekly,
 //                   6 monthly). Not backed up: secrets (/etc/sbrain/creds, the Telegram session, the Lead login),
-//                   repo mirrors and Lead checkouts (fetched again), and the code (git).
+//                   and the code (git).
 //   restoreTest()   restores the latest snapshot's spool into a temporary directory, checks the dump's SHA-256,
 //                   pg_restore's it into a scratch database, and checks there: the migration version, the row counts
 //                   and the audit-chain head against the manifest, the chain itself, and the exactly-once data
@@ -43,14 +47,22 @@ export const COUNTED_TABLES = [
   'claims', 'claim_evidence', 'claim_transitions', 'entities', 'sources', 'attachments', 'briefs', 'jobs',
 ] as const;
 
-/** Data-dir entries a backup keeps (relative to the data dir). Mirrors, checkouts and the Lead login are left out. */
-export const DATA_PATHS = ['files', 'web', 'cockpit'] as const;
+/**
+ * Data-dir entries a backup keeps (relative to the data dir; the Lead login is left out). `mirrors` (the default
+ * SBRAIN_MIRRORS_DIR) and `worktrees` go together: restored to the same paths, each Lead worktree is again linked to
+ * its base clone with its commits. A worktree whose link is broken (a base clone elsewhere, not restored) is moved
+ * aside on the next run and a fresh one is made (ensureWorktree), so its files are kept either way. `missions`: the
+ * scratch directories of missions without a repository (D-281).
+ */
+export const DATA_PATHS = ['files', 'web', 'cockpit', 'mirrors', 'worktrees', 'missions'] as const;
 
 export interface BackupConfig {
   instance: string;
   /** The instance database (credential db-url). */
   dbUrl: string;
   dataDir: string;
+  /** The knowledge repository (SBRAIN_KNOWLEDGE_DIR, outside the data dir), kept when it exists. */
+  knowledgeDir?: string;
   repo: string;
   password: string;
   /** Extra environment for restic (the target's credentials). */
@@ -165,7 +177,8 @@ export async function backup(c: BackupConfig, sql: Sql): Promise<BackupResult> {
     writeFileSync(join(spool, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
 
     await ensureRepo(c);
-    const paths = [spool, ...DATA_PATHS.map((p) => join(c.dataDir, p)).filter((p) => existsSync(p))];
+    const paths = [spool, ...[...DATA_PATHS.map((p) => join(c.dataDir, p)), ...(c.knowledgeDir ? [c.knowledgeDir] : [])]
+      .filter((p) => existsSync(p))];
     const out = await restic(c, ['backup', '--json', '--tag', 'sbrain', '--host', c.instance, ...paths], 'restic backup');
     const summary = out.split('\n').map((l) => { try { return JSON.parse(l) as Record<string, unknown>; } catch { return null; } })
       .find((o) => o?.['message_type'] === 'summary');
@@ -305,13 +318,14 @@ export async function dataInvariants(sql: Sql): Promise<RestoreCheck[]> {
   const [x] = await sql<{ over_used: number; unapproved: number; double_approved: number }[]>`
     SELECT (SELECT count(*)::int FROM (SELECT action_id FROM approval_uses GROUP BY action_id HAVING count(*) > 1) u) AS over_used,
            (SELECT count(*)::int FROM executions x JOIN actions a ON a.id = x.action_id
-             WHERE a.proposal_id IS NOT NULL AND x.status = 'succeeded'
+             WHERE a.proposal_id IS NOT NULL AND x.status = 'succeeded' AND x.authorization_kind = 'approval'
                AND NOT EXISTS (SELECT 1 FROM approval_uses u WHERE u.action_id = a.id)) AS unapproved,
            (SELECT count(*)::int FROM (SELECT proposal_id FROM approvals WHERE revoked_at IS NULL
               GROUP BY proposal_id HAVING count(*) > 1) p) AS double_approved`;
   return [
     { check: 'no approval used twice for one action', ok: x?.over_used === 0, detail: `${x?.over_used}` },
-    { check: 'every executed proposal action consumed an approval', ok: x?.unapproved === 0, detail: `${x?.unapproved}` },
+    // An asked action (§9.2) runs only on its approval; an `auto` one (D-241) has none to consume (D-258).
+    { check: 'every executed asked action consumed its approval', ok: x?.unapproved === 0, detail: `${x?.unapproved}` },
     { check: 'no proposal approved twice', ok: x?.double_approved === 0, detail: `${x?.double_approved}` },
   ];
 }

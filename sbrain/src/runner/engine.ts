@@ -1,8 +1,8 @@
 // Step engines (docs/m0-runtime.md "Step runner"; ARCHITECTURE.md §5.1 runtime `step`, D-103). A step is one
 // tool-less model call with a JSON-schema output: system prompt + JSON input in, zod-validated object out, with
-// one retry when the output doesn't validate. The runner holds no credentials of its own and imports no DB driver
-// (test/boundaries.test.ts): Anthropic calls run through the unmodified `claude` binary against the metering
-// proxy, Gemini calls through the proxy's Google route, which holds the key.
+// one retry when the output doesn't validate. The runner holds no credentials of its own: Anthropic calls run
+// through the unmodified `claude` binary against the metering proxy, Gemini calls through the proxy's Google route,
+// which holds the key.
 
 import { z } from 'zod';
 

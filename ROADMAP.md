@@ -44,6 +44,11 @@ Ordered steps. Each one is usable on its own and ends with something the owner u
 | 9 | **Missions at full power** | ultracode on; non-code missions for Lead Perso (compare, buy, book, cancel); cross-vendor review on every code mission | Lead Perso completes an errand end to end; a code mission lands a PR reviewed by the other vendor |
 | 10 | **Later** | WhatsApp (owner's existing Baileys number, one group per agent) and other networks through bridges; the Mac as a node (`imsg`, real Chrome) (D-248); voice (Twilio FR number + ElevenLabs or Vapi EU) and meetings (transcript import first); remote workers; spec and decision-log cleanup of v1.1 leftovers | as the owner's use asks |
 
+*Step 2 as built (2026-12-05, D-249 to D-284, `docs/plans/step2-unblock.md`):* everything in its row is in the code and
+tested against mocks and recorded fixtures; there were no RLS policies to drop, and the labels went with migration 0014
+(D-256). Its done-when (a real Slack message answered from the owner's account, the owner talking to Lead Perso in
+its topic) needs the owner's live checks listed in `STATUS.md` [UNVERIFIED].
+
 **Stop condition (kept from v1.1, R18):** if two consecutive weeks of running or supervising the system cost more than
 they return, stop and simplify.
 

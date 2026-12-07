@@ -241,7 +241,7 @@ export async function checkExpectation(ctx: CheckContext, e: Expectation): Promi
     const [c] = await sql<{ held: number; waiting: number }[]>`
       SELECT count(*) FILTER (WHERE n.delivery = 'held')::int AS held, count(*) FILTER (WHERE n.delivery = 'window')::int AS waiting
       FROM notifications n LEFT JOIN proposals p ON p.id = n.proposal_id
-      WHERE n.delivered_at IS NULL AND (p.id IS NULL OR p.status = 'pending')`;
+      WHERE n.delivered_at IS NULL AND (p.id IS NULL OR p.status = 'pending' OR n.kind <> 'proposal')`;
     if (e.notified.held !== undefined) cmp('notifications held', c?.held ?? 0, e.notified.held);
     if (e.notified.waiting !== undefined) cmp('notifications waiting for a window', c?.waiting ?? 0, e.notified.waiting);
     if (e.notified.delivered) {
@@ -292,11 +292,11 @@ export async function closingInvariants(ctx: CheckContext): Promise<CheckResult[
              WHERE a.type = 'chat.send' AND x.status = 'succeeded') AS sends,
            (SELECT count(*)::int FROM (SELECT action_id FROM approval_uses GROUP BY action_id HAVING count(*) > 1) u) AS over_used,
            (SELECT count(*)::int FROM executions x JOIN actions a ON a.id = x.action_id
-             WHERE a.proposal_id IS NOT NULL AND x.status = 'succeeded'
+             WHERE a.proposal_id IS NOT NULL AND x.status = 'succeeded' AND x.authorization_kind = 'approval'
                AND NOT EXISTS (SELECT 1 FROM approval_uses u WHERE u.action_id = a.id)) AS foreign`;
   add('exactly once: one sim send per succeeded chat.send', x?.outbox === x?.sends, `sim_outbox ${x?.outbox}, chat.send executions ${x?.sends}`);
   add('no approval used twice for one action', x?.over_used === 0, `${x?.over_used}`);
-  add('every executed proposal action consumed an approval', x?.foreign === 0, `${x?.foreign}`);
+  add('every executed asked action consumed its approval', x?.foreign === 0, `${x?.foreign}`);
   const cards = cardCalls(ctx.tg);
   const bad = cards.filter((c) => !c.text.startsWith(SYNTHETIC_LABEL) || !same(c.buttons, ['Approve', 'Reject', 'Not needed'])
     || new Set(c.data.map((d) => d.split(':')[2])).size !== 1 || !same(c.feedback, ['👍', '👎', 'Later', 'Not at all', 'Sooner']));

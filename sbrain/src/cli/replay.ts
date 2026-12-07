@@ -21,7 +21,7 @@ import type { Logger } from '../core/log.js';
 import type { LlmMode, ReplayResult } from './replay/run.js';
 
 export const REPLAY_USAGE = `usage: sbrain replay <scenario|all> [--llm cassette|live|record|update] [--keep] [--verbose]
-  <scenario>   a name under fixtures/scenarios/ (main-flow, s-stale, r2-laundering, …) or a path to a .json file
+  <scenario>   a name under fixtures/scenarios/ (main-flow, s-stale, s-halt, …) or a path to a .json file
   --llm        cassette (default, CI): recorded step traffic, a miss fails; live: live models, nothing recorded;
                record: live models, and the scenario's cassettes are rewritten (spends plan tokens);
                update: replay the cassettes there are and record only the missing ones

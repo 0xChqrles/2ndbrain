@@ -42,7 +42,7 @@ export interface OwnerCommitmentResult extends JsonObject {
  * here (the resolve step dropped the others).
  */
 export async function recordOwnerCommitments(sql: Sql, input: { eventId: string; commitments: readonly QReadCommitment[];
-  occurredAt: Date; timeZone: string; domain: string; projectId: string | null; threadKey: string | null;
+  occurredAt: Date; timeZone: string; domain: string; scope: string; projectId: string | null; threadKey: string | null;
   windows?: readonly string[] }): Promise<OwnerCommitmentResult> {
   return sql.begin(async (tx) => {
     const res: OwnerCommitmentResult = { recorded: 0, dated: 0, skipped: 0 };
@@ -59,7 +59,7 @@ export async function recordOwnerCommitments(sql: Sql, input: { eventId: string;
       const [c] = await tx<{ id: string }[]>`
         SELECT claim_insert('orch:dispatch', ${tx.json({
           author: 'owner', kind: 'commitment', status: 'observed', text: k.text, domain: input.domain,
-          project_id: input.projectId,
+          project_id: input.projectId, scope: input.scope,
           attrs: { side: 'me', due_at: dueAt?.toISOString() ?? null, due_text: k.due_text },
           valid_from: input.occurredAt.toISOString(),
           evidence: [{ event_id: input.eventId, quote: k.quote }],
@@ -67,9 +67,9 @@ export async function recordOwnerCommitments(sql: Sql, input: { eventId: string;
       if (!c) throw new Error('claim_insert returned nothing');
       await tx`
         INSERT INTO commitments (side, text, due_at, dated, status, followup_at, thread_key, source_event, domain,
-                                 claim_id, project_id)
+                                 claim_id, project_id, scope)
         VALUES ('me', ${k.text.slice(0, 500)}, ${dueAt}, ${dueAt !== null}, 'open', ${followupAt}, ${input.threadKey},
-                ${input.eventId}, ${input.domain}, ${c.id}, ${input.projectId})`;
+                ${input.eventId}, ${input.domain}, ${c.id}, ${input.projectId}, ${input.scope})`;
       res.recorded++;
       if (dueAt !== null) res.dated++;
     }

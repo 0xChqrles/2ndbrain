@@ -48,7 +48,7 @@ function exportQueries(): Record<LineType, string> {
                       UNION SELECT session_id FROM (${threads}) y WHERE session_id IS NOT NULL)`;
   return {
     source: `SELECT jsonb_build_object('id', s.id, 'connector', s.connector, 'account_ref', s.account_ref, 'domain', s.domain,
-               'directions', s.directions) AS j
+               'directions', s.directions, 'default_scope', s.default_scope) AS j
              FROM sources s WHERE s.id IN (SELECT source_id FROM (${events}) x) ORDER BY s.id`,
     agent: `SELECT jsonb_build_object('id', a.id, 'role', a.role, 'runtime', a.runtime, 'def', a.def, 'def_sha', a.def_sha) AS j
             FROM agents a WHERE a.id IN (SELECT agent_id FROM (${sessions}) x UNION SELECT agent_id FROM (${threads}) y)
@@ -56,10 +56,11 @@ function exportQueries(): Record<LineType, string> {
     entity: `SELECT to_jsonb(e) AS j FROM entities e ORDER BY e.id`,
     entity_alias: `SELECT to_jsonb(a) AS j FROM entity_aliases a ORDER BY a.alias_kind, a.value`,
     session: `SELECT jsonb_build_object('id', s.id, 'tree_id', s.tree_id, 'agent_id', s.agent_id, 'domain', s.domain,
-                'origin_channel', s.origin_channel, 'integrity', s.integrity, 'created_at', s.created_at) AS j
+                'origin_channel', s.origin_channel, 'created_at', s.created_at) AS j
               FROM (${sessions}) s ORDER BY s.id`,
     event: `SELECT to_jsonb(ev) - 'tsv' - 'raw_id' AS j FROM (${events}) ev ORDER BY ev.id`,
-    thread: `SELECT to_jsonb(t) AS j FROM (${threads}) t ORDER BY t.id`,
+    // engine_session_id names a transcript on this host (a cache, §5.5): never exported (D-277).
+    thread: `SELECT to_jsonb(t) - 'engine_session_id' AS j FROM (${threads}) t ORDER BY t.id`,
     message: `SELECT to_jsonb(m) - 'tsv' - 'run_id' AS j FROM (${messages}) m ORDER BY m.id`,
     claim: `SELECT to_jsonb(c) - 'tsv' AS j FROM (${claims}) c ORDER BY c.id`,
     claim_evidence: `SELECT to_jsonb(e) AS j FROM (${evidence}) e ORDER BY e.claim_id, to_jsonb(e)::text`,

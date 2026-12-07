@@ -4,13 +4,14 @@
 // the git side (the bare mirror) is src/harness/repo.ts.
 
 import { z } from 'zod';
-import type { Sql } from '../core/db.js';
+import type { Db, Sql } from '../core/db.js';
 import { canonicalJson, sha256, type JsonObject } from '../core/hash.js';
 
 export const ProjectName = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,31}$/); // `2ndbrain` starts with a digit
 export const RepoName = z.string().regex(/^[A-Za-z0-9-]+\/[A-Za-z0-9_-][A-Za-z0-9._-]*$/);
 export const ProjectDomain = z.enum(['personal', 'work', 'synthetic']);
 
+/** A Project Lead's id (plan A4: `pl:<project>`; the spec's `lead:<project>` was corrected). */
 export const leadAgentId = (project: string): string => `pl:${project}`;
 
 export interface AddProjectInput {
@@ -39,6 +40,22 @@ export function leadDefinition(i: Pick<AddProjectInput, 'name' | 'domain' | 'tem
   return { file: i.template.file, template_sha: i.template.sha, project: i.name, domain: i.domain };
 }
 
+const leadDefSha = (def: JsonObject): string => sha256(canonicalJson(def)).toString('hex');
+
+/**
+ * Upserts a Project Lead's row (role `lead`, runtime `agent`, D-275, D-277), active.
+ * Shared by `project add` and the synthetic world's seed (orch/world.ts).
+ */
+export async function upsertLeadAgent(tx: Db, agentId: string, def: JsonObject): Promise<string> {
+  const defSha = leadDefSha(def);
+  await tx`
+    INSERT INTO agents (id, role, runtime, def, def_sha, status)
+    VALUES (${agentId}, 'lead', 'agent', ${tx.json(def)}, ${defSha}, 'active')
+    ON CONFLICT (id) DO UPDATE SET role = EXCLUDED.role, runtime = EXCLUDED.runtime, def = EXCLUDED.def,
+      def_sha = EXCLUDED.def_sha, status = 'active', updated_at = now()`;
+  return defSha;
+}
+
 /**
  * Creates or updates the project entity (alias `project:<name>`) and the Lead agent `pl:<name>`. Idempotent: a re-run
  * finds the entity by its alias and merges the new attrs over the old ones (description and stakeholders the owner
@@ -50,13 +67,9 @@ export async function addProject(sql: Sql, input: AddProjectInput): Promise<AddP
   const domain = ProjectDomain.parse(input.domain);
   const agentId = leadAgentId(name);
   const def = leadDefinition({ name, domain, template: input.template });
-  const defSha = sha256(canonicalJson(def)).toString('hex');
+  const defSha = leadDefSha(def);
   return sql.begin(async (tx) => {
-    await tx`
-      INSERT INTO agents (id, role, runtime, def, def_sha, status)
-      VALUES (${agentId}, 'project_lead', 'harness', ${tx.json(def)}, ${defSha}, 'active')
-      ON CONFLICT (id) DO UPDATE SET role = EXCLUDED.role, runtime = EXCLUDED.runtime, def = EXCLUDED.def,
-        def_sha = EXCLUDED.def_sha, status = 'active', updated_at = now()`;
+    await upsertLeadAgent(tx, agentId, def);
     const attrs: JsonObject = { handle: name, lead: agentId, repo, default_branch: input.defaultBranch, domain, url: input.url };
     const [hit] = await tx<{ entity_id: string }[]>`
       SELECT entity_id FROM entity_aliases WHERE alias_kind = 'project' AND value = ${name}`;

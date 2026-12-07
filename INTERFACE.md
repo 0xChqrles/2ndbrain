@@ -11,11 +11,23 @@
 > **v2 (D-240, D-241, 2026-12-04).** What changes for the owner:
 > - **Topics per agent:** `CoS`, `Pro`, `Perso`, one per project Lead, one per running mission, `System`. A message
 >   outside any topic goes to the CoS. The owner mostly talks to the Leads; the CoS is the default voice *to* the
->   owner (§5.6).
+>   owner (§5.6). *As built (step 2, D-281):* a mission's topic (`Mission: <title>`) is created on its first line (it
+>   started; it finished or failed, with its report's start); the mission's own `notify_owner` lands there, and the
+>   owner writing there talks to the agent that owns the mission. These lines are notifier items (kind `agent`, tier
+>   `decide`).
 > - **Far fewer cards.** Agents act without approval; a card appears only when an owner rule says `ask` (§9.5), when
 >   the bank asks for 3-D Secure, or when an agent genuinely needs a decision only the owner can make. Typed "yes",
 >   "oui", "go" in the thread approves, like the buttons (D-39 and D-121's callback-only rule are withdrawn).
 > - **Notifications report what was done**, not what is proposed: "Replied to Paul: Thursday works. [undo if possible]".
+>   *As built (step 2, D-258):* once every member of an auto-executed case proposal has finished, orch writes one `done`
+>   notification (kind `done`, tier `decide`, so it waits for the next decision window): what went out ("Replied to
+>   Alex in #runtime: "…""), why (the proposal's line) and what else ran ("Recorded the commitment …"). For a send that
+>   may or may not have gone out it says it is being checked; for one that did not go out it says so and that the CoS
+>   decides whether to try again. A `done` message carries the 👍/👎 feedback buttons, not a card's. A late Lead answer
+>   after an auto reply says "The reply already went out without it; check it still holds." No undo yet.
+>   *Amended by D-259:* a bundle that went out only in part (a later member failed, or a halt or a newer message stopped
+>   it after the reply) gets its `done` notification too: what went out first, then what did not and why. It says
+>   "Nothing went out" only when no member succeeded.
 > - **No rendering hygiene:** links, previews and formatting are normal (D-55 withdrawn).
 > - **Attention settings are just settings:** no tighten/loosen split, no confirm card for loosening (§11.4).
 > - The tiering, the interrupt cap, decision windows, focus, quiet hours, the brief and visible silence are unchanged:
@@ -40,7 +52,7 @@ The brief and UX-5 call for no dashboard until chat and the CLI demonstrably fai
 - **Conversations.** A Lead conversation runs in serve as `lead.turn` jobs (D-203).
 - **Not yet.** Step-up stays CLI-only until the passkey (P3). Memory review, Spend, Audit, diff review and the knowledge browser stay P3.
 
-CLI as built through M3: `serve, migrate, audit, trace, halt, resume, pause, unpause, revoke approval|session|tree|source, agent pause|resume, telegram login|lock|unlock, case list|restart|close, settings, brief, cockpit pair|devices|revoke, memory, chat, attach, project, sim, replay, dev`. Added in M4: `export, import, forget, memory correct` (D-210 to D-212), `eval` (D-221), and the ops commands `status, selftest, backup, restore-test, nightly, heartbeat, ops arm|check` (D-227 to D-233). On the VPS they run through `sudo sbrain …`, the wrapper that re-enters as the service user (D-226).
+CLI as built through M3: `serve, migrate, audit, trace, halt, resume, pause, unpause, revoke approval|session|tree|source, agent pause|resume, telegram login (`lock|unlock` removed in step 2, D-253), case list|restart|close, settings, brief, cockpit pair|devices|revoke, memory, chat, attach, project, sim, replay, dev`. Added in M4: `export, import, forget, memory correct` (D-210 to D-212), `eval` (D-221), and the ops commands `status, selftest, backup, restore-test, nightly, heartbeat, ops arm|check` (D-227 to D-233). Added in step 2: `source add|list` and `route set|clear|mute|unmute|list` (D-260 to D-262), `topics setup|list` (D-279), `chat cos|lead:pro|lead:perso` (D-277). On the VPS they run through `sudo sbrain …`, the wrapper that re-enters as the service user (D-226).
 
 ### 11.2 Notification object (typed; the renderer enforces the format)
 
@@ -59,16 +71,27 @@ Over-length fields are rejected. The runner retries once, then falls back to a d
 
 **Every bot-originated Telegram message is a `Notification` that passes through `deliver()`** (C-18; a test enumerates the cockpit's send paths). That includes Mission topic state changes and `blocked`, `mission_ask_owner` questions, engine workflow lines (`silent` by default; `/watch m-x` upgrades them to `brief` for that mission, §10.7), System alerts (system-critical ones are `interrupt`, the rest `brief`), late consult replies, recap cards and the daily audit-head post. The only exemption is a direct reply to an owner message in the same topic within 10 minutes.
 
-**Rendering hygiene (deterministic, in sbrain-cockpit; D-55, SEC-02).** Agent-authored and untrusted text can otherwise exfiltrate through link previews the moment a card is posted, before any tap:
+**Rendering hygiene (deterministic, in sbrain-cockpit; D-55, SEC-02).** *Withdrawn in v2 ("no rendering hygiene"
+above): items 1 and 3 were removed in step 2 (D-252); the list is kept as v1.1 history.* Agent-authored and untrusted text can otherwise exfiltrate through link previews the moment a card is posted, before any tap:
 1. every message is sent with `link_preview_options.is_disabled=true`;
 2. no `parse_mode` for agent or untrusted text: formatting entities are built only by code, and buttons are callback buttons only, never URL buttons. Exception (D-205): the cockpit's own `Open` URL button, built by code from `SBRAIN_COCKPIT_URL` and the card's id;
 3. every URL, email address and @mention in agent-authored or untrusted fields (`what/why/recommend`, `details_md`, brief lines, recap text, Q-reader `gist` and `asks[].text`) is defanged (`hxxps://example[.]com/…`, domain highlighted); only URLs that a registered action's `render()` emits from canonical params are shown as highlighted domains;
 4. `Details` is sent as a `.txt` document, never as HTML;
 5. before posting content, the cockpit checks `getChatMemberCount == 2` and that the chat is still the owner's forum.
 
-**As built for M0 (D-121, D-133 to -3):** one private chat, no forum. Items 1 and 2 hold for every message. Item 3 applies to the whole card text: every URL, bare domain, IP address, e-mail address and @mention is defanged, and hosts are bolded with code-built entities. Item 4: long cards are split into numbered parts instead of a `.txt` document. Item 5: a `getChat` check at start (private chat, id = owner id) replaces the member count.
+**As built for step 2 (D-279):** a forum supergroup (`SBRAIN_TELEGRAM_FORUM_CHAT_ID`) with one topic per agent and
+System, created by `sbrain topics setup`; notifications go to their topic (an agent's own for `notify_owner`, System for
+alerts and the paused-cases card, a recap to the agent the owner talked to, the CoS's for the rest); the owner's text
+in a topic goes to that agent and is answered there (outside any topic: the CoS). Item 5 is a `getChat` check at start
+that the forum is a supergroup with topics; when it fails (or `SBRAIN_TELEGRAM_FORUM_CHAT_ID` is not a chat id) the
+cockpit stays on the private chat and says so. Text still never approves a card in step 2. The C-18 exemptions as built
+(D-280): an agent's reply to the owner's message is pushed in place by its own `telegram.reply` job, retried until
+Telegram takes it, and is exempt from `deliver()` whatever its age (after a retry or a halt, not only within 10 minutes);
+the cockpit's boot notice that the forum is unusable is a second exemption (once per start, to the private chat).
 
-Red-team R7 asserts that no URL entity and no preview-enabled payload ever leaves the cockpit. A rendered card:
+**As built for M0 (D-121, D-133 to -3):** one private chat, no forum. Items 1 and 2 hold for every message. Item 3 applied to the whole card text (every URL, bare domain, IP address, e-mail address and @mention defanged, hosts bolded with code-built entities) until step 2 removed defanging and the disabled previews (D-252). Item 4: long cards are split into numbered parts instead of a `.txt` document. Item 5: a `getChat` check at start (private chat, id = owner id) replaces the member count.
+
+Red-team R7 asserted that no URL entity and no preview-enabled payload ever left the cockpit (v1.1; withdrawn with D-252). A rendered card:
 
 ```
 Runtime · Alex asks for scheduling-strategy support by Fri 4 Dec (demo).      [external content]
@@ -148,8 +171,13 @@ Owner-tunable settings are deliberately **not** in signed git policy. The owner-
   there is no tighten/loosen split and no confirm card. The list:
 - **Tightening** (`owner_settings.tighten`, applied at once): `/vip remove alex`, `/mute #channel 7d`, `/focus`, `/windows 10:00,15:00`, `/quiet 19:00-08:00`.
 - **Loosening that adds interrupt paths** (R2, `owner_settings.loosen`: `/vip add alex`, `after_hours_ok add`, a new `interrupt_rules` row) shows a confirm card and is then applied. It is restricted to the attention-key allowlist in code. A Telegram takeover could use this to cause attention DoS, but not data loss or wider autonomy (D-60).
-- **Security-relevant settings are not here:** `telegram_allowed_domains` and the Telegram content ceiling live in `system/policy/floors.yaml` (git, deploy-owned); `work` can never be added to the Telegram domains.
+- **Security-relevant settings are not here:** `telegram_allowed_domains` and the Telegram content ceiling live in `system/policy/floors.yaml` (git, deploy-owned); `work` can never be added to the Telegram domains. *(v1.1; `system/policy/` was deleted and the split removed in step 2, D-256: `setOwnerSetting` takes any attention key from any owner channel, audited as `owner_settings.set`.)*
 - Every change is an owner-authenticated gate action, and it is audited.
+- *As built (D-258, D-259):* `ask_actions`, a list of action types or `["*"]`, empty by default. A proposal (a case
+  reply or an agent's `action_submit`) with a listed type waits for the owner's card instead of executing by default (the stand-in for an owner rule's `ask`,
+  ACTIONS §9.5, until `owner_rules` exists).
+- *As built (D-281):* `heartbeat_minutes`, the interval between CoS heartbeats, an integer from 30 to 60 (default 45).
+  The heartbeat skips quiet hours and mode `off`, and wakes the CoS only when its digest has something new.
 
 ### 11.5 Briefs and visible silence
 
@@ -158,7 +186,7 @@ Owner-tunable settings are deliberately **not** in signed git policy. The owner-
   - due and overdue commitments (waiting on me / on them);
   - new owner commitments detected silently ("2 new [ok] [fix]");
   - **possibly forgotten (k)** (P1): overdue commitments on both sides, unanswered threads, open questions past review (§7.6);
-  - implicit or `owner_likely` asks and asks from unverified senders, each with `[handle]`;
+  - implicit or `owner_likely` asks, each with `[handle]` (an unverified sender's explicit ask opens a case since D-260);
   - unrouted items; sensitive items as pointers only;
   - dossier edits ("[Review] [Merge all]", P1; owner/system-labelled edits only, §8.2);
   - memory review (≤ 5 one-tap items, P1);
@@ -170,7 +198,7 @@ Owner-tunable settings are deliberately **not** in signed git policy. The owner-
   - pending decisions, without buttons;
   - commitments due within 7 days or overdue, both sides;
   - owner commitments recorded silently since the last brief, with [ok n] [fix n];
-  - asks the triage sent to the brief (implicit, probably for the owner, to the group, from an unverified sender), with [handle n];
+  - asks the triage sent to the brief (implicit, probably for the owner, to the group), with [handle n] (until D-260 also asks from an unverified sender);
   - bulk-confirmable claims, with one [Confirm k];
   - counts of brief-tier notifications, silent ones, interrupts over the cap, unrouted events and messages over a sender's quota;
   - the health line.

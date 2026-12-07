@@ -42,7 +42,7 @@
 | Claims, evidence, transitions | DB | agents write through `memory_write`; confirmation rules in §8.4 |
 | Operational state | DB | orch and gate |
 | ADRs, RFCs, specs, dossiers, owner card, style cards, procedures | **git** `/srv/sbrain/knowledge` | agents use `doc.propose` (P1), which makes the gate write branch `proposals/<id>` with a sidecar label; the owner approves the merge. Dossier edits whose label is `owner`/`system` integrity and whose compartments do not exceed the target file's are batched into **one brief line**: "Runtime dossier: 3 edits (+41/−7) · [Review] [Merge all]" [graft:contrarian §7.6]. Edits with an untrusted label are **never batchable**: they carry an `external content` badge and need per-hunk review in the CLI (web cockpit from P3); an edit that widens the file's compartments is a declassification (R3). Merged untrusted hunks are recorded in the sidecar and rendered fenced `<untrusted>` in L1 (SEC-03) |
-| Agent definitions, policy, routing, models, mode cards, notify defaults, **security-relevant owner settings** (`telegram_allowed_domains`, Telegram content ceiling) | **git** `/srv/sbrain/system` (`system/policy/floors.yaml`) | owner commits and deploys; no agent write path |
+| Agent definitions, routing, models, mode cards, notify defaults | **git** `/srv/sbrain/system` | owner commits and deploys; no agent write path. *(v1.1 also kept security-relevant owner settings here, `telegram_allowed_domains` and the Telegram content ceiling in `system/policy/floors.yaml`; both the file and the settings were removed in step 2, D-256.)* |
 | Owner-tunable **attention** settings (interrupt senders, interrupt rules, after-hours list, focus schedule, decision windows, learned notify rules) | DB `owner_settings`, `interrupt_rules`, `notify_rules` | gate only, on an owner-authenticated command (§11.4); the key allowlist is attention-only |
 | Style learning (P1, D-78) | style cards keyed by `(lang, register, relationship_class)` in git; exemplar pool = opted-in owner outbound events | exemplars are retrieved deterministically (same recipient, then relationship class, then lang/register; ranked by recency and length similarity). A weekly `style.refresh` step diffs `approved_edited` drafts against the sent text, proposes style-card edits via `doc.propose`, and adds owner-edited finals to the exemplar pool. Metric: edit distance of approved drafts (should fall), next to the monthly blind A/B |
 | Embeddings, `/view` renders, Markdown exports | cache | rebuildable |
@@ -158,7 +158,8 @@ CREATE TABLE decision_journal (claim_id uuid PRIMARY KEY REFERENCES claims, opti
 without `compartments`, `sensitivity` and `embedding` (D-113), plus the kind `correction` (§5.7 captures) and a
 `created_at`; the lineage constraint is an `EXCLUDE USING gist (lineage_id WITH =, recorded WITH &&)`. Each
 `claim_evidence` row stores the origin the function computed for it. `sessions.integrity` (`owner` | `system` |
-`untrusted`, default `untrusted`) is the session's starting integrity; a child is never above its parent. New:
+`untrusted`, default `untrusted`) was the session's starting integrity; a child was never above its parent (dropped
+with `events.integrity` by migration 0014, D-256: an agent claim now starts at `agent` and is lowered by its evidence). New:
 `threads` and `messages` (§5.5, no label columns), `proposal_claims` (bound claims, D-58), `content_specs` (D-174),
 `recaps` (§5.7), `notifications.recap_id` / `claim_id`, and `commitments.claim_id` / `project_id`. `l0_directives` is the
 L0 view. Not built: `memory_grants`, `session_reads`, `doc_chunks`, `claim_anchors`, `review_queue`, `precedents`,
@@ -189,6 +190,9 @@ The 24-hour delay on directives confirmed from Telegram and the `clean_chain` re
 - **Only `sbrain_gate` may set `confirmed`, `rejected` or `retracted`**, and only as the executor of an owner action:
   - `memory.confirm` from a card, a brief tap or a recap tap (subject to the bulk exclusions in §5.7);
   - the post-execution hook of an approved proposal, for its **bound claims**. Bound claims are **computed by the gate**, not listed by the agent: only claims of kind `commitment` whose text the gate derived from the `commitments[]` of this proposal's ContentSpec. Directives, corrections and every other kind are never bound. Each bound claim is rendered as its own line on the card, so `rendered_hash` covers it. **Approving a send confirms its bound commitment** at zero extra cost [graft:contrarian §7.3] (D-58).
+    *As built (step 2, D-258 (7), plan G9):* only an asked, approved send confirms it. An auto-executed
+    `commitment.record` (the default, D-241) links the commitment to its bound claim and leaves the claim `proposed`:
+    the owner never confirmed it. Auto-confirmation rules come in step 7.
 - **Origin is computed by code (D-67).** Ordering, most to least trusted: `owner > owner_confirmed > system > agent > untrusted`. Event origins map as `owner → owner`, `system → system`, `owner_approved → agent` (its text was LLM-drafted, even though the owner approved it), `external → untrusted`. For a new claim, origin is the least-trusted origin among its evidence, lowered to `untrusted` if the creating session's integrity is `untrusted`. A capture is `owner` only when every quote is a substring of an owner-authored turn (D-21), and for `sbrain attach` owner turns are those recorded host-side (§5.6).
 - **Untrusted-origin claims** (including bound commitments, whose evidence includes the external request) are never confirmed in place. Confirmation creates a new claim with `origin=owner_confirmed` that supersedes the old one and keeps its evidence. Because the evidence is untrusted, `clean_chain=false` [graft:pragmatist §7.3]. Such claims are rendered in L2 fenced, as `<untrusted confirmed_by_owner="…">`, not as plain confirmed context (SEC-16).
 - **Core-memory purity:** L0 (owner card, directives) accepts only `status=confirmed AND origin IN ('owner') AND clean_chain`. Other confirmed claims appear in L2 retrieval with their citations, never as standing context [graft:security §7.3]. L1 dossiers keep merged untrusted hunks fenced (§8.2).
@@ -202,7 +206,10 @@ The 24-hour delay on directives confirmed from Telegram and the `clean_chain` re
   `agent`, `untrusted` with the session), `gate:bound` (the commitment claims of a proposal) and `gate:owner` (the only
   actor that confirms, rejects or retracts, always with an action id). A trigger refuses any other write to the three
   tables (usage counters and freshness excepted). L0 is `l0_directives`: confirmed `directive`s with origin `owner` and
-  a clean chain; one confirmed from Telegram enters it 24 h later.
+  a clean chain; one confirmed from Telegram enters it 24 h later. *(Step 2, migration 0014, D-256: `gate:agent` no
+  longer reads a session label, so an agent claim starts at `agent` and clean and is lowered by its evidence; the L0
+  view drops the clean-chain test, which changed nothing since an `owner` claim has no untrusted evidence; the 24-hour
+  Telegram delay stays until the v2 memory rules, step 7.)*
 
 ### 8.5 Temporal model, conflicts, consolidation, anti-rot
 
@@ -245,6 +252,14 @@ preferences), set by routing (§7.5) or by the writing agent. Scope is used for 
 
 No read path filters by scope, domain or sensitivity. The v1.1 RLS policies, grants, compartments and the "ACL leak
 matrix" eval are removed; the migration that drops them ships with the code simplification (§16 step 2).
+
+As built (migration 0016, D-261): `events.scope` and `cases.scope` are NOT NULL; `claims`, `commitments` and
+`threads` carry a nullable `scope` (a claim without case or project, such as a preference or directive, has none).
+Each is set at insert, without a guard: events by trigger and the route stage (§7.5), cases from their source event,
+claims from their case (else their project; a superseding claim keeps its predecessor's scope), commitments from
+their claim or case, threads from their project. `sources.default_scope` overrides the domain's default. Export and
+import carry every scope column. Not built yet: the ranking boost and the routing to Leads; the scope is stored
+metadata until then.
 
 ### 8.8 Correction, deletion, retention, portability
 
@@ -304,6 +319,10 @@ knowledge-repo rewrite are superseded.
      notifications and commitments;
   5. briefs and recap cards, which keep no per-line provenance, lose the lines that show an erased text;
   6. the cases are closed and their sessions revoked.
+  7. *As built (step 2, migration 0021, D-284 (5)):* the step-2 copies of memory text are redacted too: heartbeat
+     digests that name an id in the scope or show one of its texts, missions (brief and report) started by a session
+     in the scope or showing one of its texts, `agent` notifications (`notify_owner`) and the outputs of background
+     sessions (heartbeat, mission, mission review) that show one. Texts are matched by fragment, as briefs are.
 
   *person* also wipes the entity's name and aliases and the claims about them. *source* covers every raw row and
   revokes the source. The audit log is never rewritten (ids and hashes only) and gains one `memory.forget` row.

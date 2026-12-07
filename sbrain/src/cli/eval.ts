@@ -15,7 +15,7 @@ import { SUITES, type Suite } from './eval/dataset.js';
 import type { EvalLlmMode, EvalResult } from './eval/suite.js';
 
 export const EVAL_USAGE = `usage: sbrain eval <triage|extraction|all> [--llm cassette|live|record|update] [--no-store] [--json <file>] [--verbose]
-  triage       40 items: tier accuracy on decide/brief/silent (gate ≥ 0.85) and false-P0 (gate = 0)
+  triage       32 items: tier accuracy on decide/brief/silent (gate ≥ 0.85) and false-P0 (gate = 0)
   extraction   60 items: request/commitment P/R, implicit-ask recall; hallucinated quotes (gate = 0)
   --llm        cassette (default, CI): evals/cassettes/<suite>/, a miss fails; live: live Q-reader, nothing recorded;
                record: live, and the suite's cassettes are rewritten (spends plan tokens);

@@ -1,9 +1,10 @@
 # M0 runtime contract (build plan for M0 + M1)
 
-This note fixes the seams between the M0 modules so they can be built in parallel. The spec (§7, §6, §9, §11,
+This note fixes the seams between the M0 modules so they can be built in parallel. It is kept current where the code
+moved (the step-2 notes below). The spec (§7, §6, §9, §11,
 §15.1, §15.6) stays the contract for behaviour; this file only fixes module boundaries, interfaces and names.
 Decisions taken while building go to `DECISIONS.md` as usual. Threat model: D-113 and D-130 (no
-confidentiality machinery). Synthetic world for tests and the demo; real data may flow from M0 (D-113).
+confidentiality machinery); since spec v2, efficiency first (D-239). Synthetic world for tests and the demo; real data may flow from M0 (D-113).
 
 ## Process model (D-113)
 
@@ -14,19 +15,20 @@ wave; each module exposes a `start(deps): Stoppable` function so `serve` only wi
 As built (D-153, -5): `src/serve.ts` `startServe(opts)` composes the proxy, the gate MCP endpoint, `startOrch`
 with the real ports, the cockpit and one halt watcher around one shared `GateDeps`; the LeadConsulter is
 `src/serve/consulter.ts` (project `repo` → mirror `<SBRAIN_MIRRORS_DIR>/<owner>/<name>` → `consultRequest` →
-`prepareRepo` → `runLead` in docker → `awaitConsultReply` → `closeSession`). `sbrain dev up` (or `scripts/dev up`)
+`prepareRepo` → `runLead` in docker → `awaitConsultReply` → `closeSession`; since step 2: `ensureWorktree` → `runLead`
+on the host, D-273). `sbrain dev up` (or `scripts/dev up`)
 starts Postgres, migrates, seeds the synthetic world and its repo mirror, and runs `serve` on the host. `serve` holds
 a single-instance advisory lock on its database and, at boot, recovers what a dead process left in flight (jobs,
 runs, sessions, open consults, `executing` executions; D-164; ARCHITECTURE.md §13.2 "Crash points").
 
 | Module | Directory | Owns (writes) | Must not |
 |---|---|---|---|
-| Gate | `src/gate/` | sessions, agent_messages, proposals, actions, approvals, approval_uses, executions, audit_log, system_flags, owner_settings, sim_outbox, known_recipients, commitments (via executor), sources (revocation, M3) | call a model |
+| Gate | `src/gate/` | sessions, agent_messages, proposals, actions, approvals, approval_uses, executions, audit_log, system_flags, owner_settings, sim_outbox, commitments (via executor), sources (`sbrain source add`, D-260; revocation, M3) | call a model |
 | Metering proxy | `src/llmproxy/` | ledger, plan_windows | |
-| Orchestrator | `src/orch/` | jobs, events, event_stages, cases, case_transitions, entities, entity_aliases, agents (status, M3), notifications (decision side), briefs, brief_items, runs | write gate tables (use gate functions) |
-| Step runner | `src/runner/` | nothing (no DB import; boundaries test) | import `postgres` |
-| Lead harness | `src/harness/` | nothing directly (the Lead writes through the gate's MCP endpoint) | hold sbrain credentials in the child |
-| Cockpit | `src/cockpit/`, `src/cockpit/web/` | notifications (delivery fields only), notification_feedback, the `web_*` tables (paired devices, pairing codes, push subscriptions) | take message text as approval (D-121) |
+| Orchestrator | `src/orch/` | jobs, events, event_stages, cases, case_transitions, entities, entity_aliases, agents (definitions loaded at boot, D-275; status, M3), notifications (decision side), briefs, brief_items, runs, threads, messages, missions (D-277), heartbeats (D-281) | write gate tables (use gate functions) |
+| Step runner | `src/runner/` | nothing (no DB import) | import `postgres` |
+| Lead harness | `src/harness/` | nothing directly (the Lead writes through the gate's MCP endpoint) | (M0: hold sbrain credentials in the child; withdrawn by D-242: agents may read them) |
+| Cockpit | `src/cockpit/`, `src/cockpit/web/` | notifications (delivery fields only), notification_feedback, the `web_*` tables (paired devices, pairing codes, push subscriptions), telegram_topics (D-279) | take message text as approval (D-121; still true in step 2) |
 | Halt | `src/halt/` | the sentinel file; `system_flags` only through a gate function | |
 | CLI | `src/cli/` | `sim_clock` (dev only) and `raw_inbound` for `sim` (through `conn/`) | |
 
@@ -50,7 +52,9 @@ together (`transitionCase(…, { then })`, D-168).
 1. `normalize {raw_id}`: connector normalizer (`sim`, `slack` = `normalizeSlack`, `telegram_user` =
    `normalizeTelegram`) → `events` row + stage; inbound messages with a thread call `gate.invalidateByInbound`.
 2. `route {event_id}`: routing rules (channel → project, sender → person entity) from the synthetic world
-   (`fixtures/synthetic/world/`) or `system/routing.yaml`.
+   (`fixtures/synthetic/world/`); for real conversations, the conversation entity's `attrs.scope` / `attrs.project_id`
+   set with `sbrain route set` (instance data, D-261). The prefilter drops muted conversations and the owner's own
+   echo (D-262, D-264) and Telegram bots (D-265). (`system/routing.yaml` was never built.)
 3. `qread {event_id}`: step `qreader` (runner) → stage result; `deadline.ts` resolves `due_text`; the triage rule
    opens a case for a request addressed to the owner.
 4. `case.open` → case row, `respond_by`; forced-consult rule (technical topic + project has a Lead) →
@@ -59,20 +63,27 @@ together (`transitionCase(…, { then })`, D-168).
    the Lead answers with the `consult_reply` MCP tool; the reply enqueues `cos.case`.
 6. `cos.case {case_id}`: step `cos` → ContentSpec + action plan → `draft`.
 7. `draft {case_id}`: step `writer` (Gemini) → text.
-8. `propose {case_id}`: `gate.propose` bundle (`chat.send`, optional `github.issue.create` when configured,
-   `commitment.record`) → `notify`.
+8. `propose {case_id}`: `gate.propose` bundle (the reply: `slack.message.reply` for a Slack source, D-267, `telegram.message.send` for the owner's Telegram
+   account, D-271, else the sim's `chat.send`; optional `github.issue.create` when configured; `commitment.record`) → `notify`.
 9. `notify {proposal_id}`: tier rule (interrupt only for `interrupt_senders`; otherwise `decide`; M0 delivers
    immediately, batching windows are M3) → `notifications` row → cockpit `deliver()`.
 10. Owner taps Approve in Telegram or the web cockpit → cockpit → `gate.approve(channel: 'telegram' | 'web')` → outbox loop executes →
     outcome: case `done`, commitment recorded.
 
+    *Since step 2 (D-258):* step 8 approves the bundle at once and queues it (`authorization_kind = 'auto'`), there is
+    no `notify` job and no card, and the outbox runs it on its next pass. Once it has finished, orch's outcome pass
+    writes one `done` notification ("Replied to Alex in #runtime: …") for the next decision window. Steps 9 and 10
+    happen only when the owner's `ask_actions` setting names a type in the bundle.
+
 Timers in orch: `gate.runOutbox` (1 s), `expirePending`, `expireApprovals`, `reconcileStuck` (60 s).
 
 As built (D-143 to -5): case jobs carry the revision they were made for (`consult|cos.case|draft
 {case_id, revision}`, `propose {case_id, revision, writer_fallback}`), and a job for an older revision is a no-op.
-Q-read runs only for `pipelineDomains` (default `synthetic`) and events under 72 h old. After every outbox pass,
+Q-read runs for every source (the `pipelineDomains` gate went with D-260), on events under 72 h old. After every outbox pass,
 sweep and invalidation, `syncCases` moves each case after its latest card; a card that died before anything ran
-(S-stale, an expired approval) sends the case back to `drafting` at the next revision. `sbrain orch` alone runs only
+(S-stale, an expired approval) sends the case back to `drafting` at the next revision. So does a reply decided on
+an older thread: the CoS run records the thread it saw, and the gate invalidates the proposal at birth when a newer
+inbound message it never saw is already on the thread (D-259). `sbrain orch` alone runs only
 `normalize` and `route` plus the timers; `serve` passes the real steps to `startOrch(deps)`.
 
 ## Orch interfaces (`src/orch/ports.ts`; implemented by the other modules)
@@ -105,7 +116,9 @@ type ConsultOutcome = { status: 'answered'; reply: JsonObject; messageId: string
   `McpDeps.onConsultReply` is not needed in M0; a reply that lands after orch gave up is ignored until the S-async
   hold (M3). The parent CoS session carries the D-140 case-tree budget (400k).
 - **Halt:** while halted, `syncCases` does not start rechecks for the bundles the halt revoked (D-136); they start
-  after the resume, and the owner approves the new card on purpose.
+  after the resume, and the owner approves the new card on purpose. *Since D-258 (plan G6):* the halt cancels the
+  bundle's queued members (`cancelled:halted`), whether asked or auto, and the case parks `halted`, then `paused` at the
+  resume; the owner restarts it (D-198).
 - **CosStep**: `CosCaseInput` (case, project, sender, ask, resolved deadline, `respondBy`, thread, consult reply or why
   there was none, `recheck`, `githubRepo`) → `CosCaseOutput` (`decision: propose|no_action`, the three card lines,
   a `ContentSpec` with `commitments[{what, due_text, use_ask_deadline}]` and `plain_draft`, optional `issue`).
@@ -130,8 +143,9 @@ As built (D-146 to -3), imported from `src/runner/index.ts`:
 
 - `createRoutedEngine({ anthropic: createClaudeCliEngine({ proxyUrl, oauthToken }), google: createGeminiEngine({ proxyUrl }) })`
   is the live engine; `createCassetteEngine({ dir, mode: 'replay' | 'record' | 'update', inner? })` wraps it.
-  Routes and exact model ids are in `src/runner/routes.ts` (`qreader` Haiku 5.5, `cos` Sonnet 5.5, `writer`
-  `gemini-3.5-flash-lite` with `gemini-3.5-flash` as the transient fallback, D-161).
+  Routes and exact model ids are in `src/runner/routes.ts` (M0: `qreader` Haiku 5.5, `cos` Sonnet 5.5; since D-237
+  Opus 5.5 on every Anthropic route; `writer` `gemini-3.5-flash-lite` with `gemini-3.5-flash` as the transient
+  fallback, D-161).
 - **Orch's ports:** `createStepPorts(engine, { systemDir?, style? }) → { qreader: QReader, cos: CosStep, writer:
   WriterStep }` (`src/runner/ports.ts`) is what `serve` passes as orch's `steps`. The Writer adapter runs the draft
   check (commitment lexicon, weekday names) with one retry and throws `draft_rejected` when the second draft is
@@ -147,11 +161,14 @@ As built (D-146 to -3), imported from `src/runner/index.ts`:
 
 ## Lead harness (`src/harness/`)
 
-`runLead({ agentId, sessionToken, mcpUrl, repoDir, question, engine, timeoutMs, mode?, want?, why?, repoCommit? })`
-→ `LeadResult { status: replied|no_reply|timeout|contract_violation|failed, replyMessageId, … }`, with engines
-`claude-cli` (Claude Code with `Read`/`Grep`/`Glob` and the sbrain MCP server; on macOS dev in the `agent-image`
-container, on the VPS as the `sbrain-agent` user) and `fixture` (deterministic, CI, D-74: calls `consult_reply`
-through the real MCP endpoint). `prepareRepo({ source, ref })` exports the read-only checkout. The MCP endpoint is
+`runLead({ agentId, charter, sessionToken, mcpUrl, cwd, branch?, question, engine, timeoutMs, mode?, want?, why?, repoCommit? })`
+→ `LeadResult { status: replied|no_reply|timeout|failed, replyMessageId, … }`, with engines `claude-cli` (Claude Code
+on the host with full tools, `--permission-mode bypassPermissions` and the sbrain MCP server; step 2, D-273) and
+`fixture` (deterministic, CI, D-74: calls `consult_reply` through the real MCP endpoint). `ensureWorktree({ base, dir,
+branch })` gives the Lead its persistent writable worktree (`leadWorkspace`: `worktrees/lead/<project>`, branch
+`lead/<project>`). `charter` is the Lead's L0 from its definition (`sessionCharter`, `src/core/agents.ts`:
+`system/agents/pl-template.md` with the project's name; D-275), first in the appended system prompt. *(M0 shipped a read-only checkout and a three-tool allowlist in the `agent-image` container; both
+were removed in step 2.)* The MCP endpoint is
 `src/gate/mcp.ts` (`createMcpServer(deps)`; streamable HTTP, JSON-RPC: `initialize`, `tools/list`, `tools/call`),
 authenticated by the session bearer token; M0 tools: `consult_reply`, `memory_search` (FTS over events,
 read-only), `memory_get`. The consult step in orch: `gate.consultRequest(...)` (bounds, mints the callee session,
@@ -163,7 +180,10 @@ fires; `gate.awaitConsultReply` reads it) → `closeSession(callee)`. Decisions 
 Telegram Bot API over `fetch` (no dependency), long polling. `deliver(notification)` sends the card text from
 `gate.getCard` with inline buttons; `callback_data` = `v1:<a|r|n>:<proposal id hex>:<rendered_hash first 8 hex>`.
 Checks: `from.id` = owner, chat = the private chat; callbacks only (D-121). After a decision the card is edited
-to show the outcome. Commands: `/halt`, `/status`.
+to show the outcome. Commands: `/halt`, `/status`. *Since step 2 (D-279, D-280):* the chat may also be the forum
+supergroup `SBRAIN_TELEGRAM_FORUM_CHAT_ID`, with one topic per agent; `/halt` is parsed before any topic lookup; the
+owner's other text in a topic is a `lead.turn` of that agent (outside any topic: the CoS), answered in place by a
+`telegram.reply` job.
 As built (D-133 to -3):
 
 ```ts
@@ -221,8 +241,20 @@ New decisions are written as `D-TBD-<module>-<n>` and renumbered on merge. `STAT
   replies too. Serve's notifier is the Telegram cockpit wrapped by web push (`web.wrap`).
 - **Outbox tick order:** `runOutbox` → `lateConsultTick` (S-async) → `syncCases` → `syncControl` (halt → `halted`,
   resume → `paused`) → `deliverDue`. The sweep adds `briefTick` (once per owner-local day at `brief_time`).
-- **Tasks:** `lead.turn {thread_id, message_id}` (a cockpit conversation's turn). Claims put owner tasks first
-  (`lead.turn`, `thread.close`); a worker `taskFilter` narrows claims under a pause or a halt; `DeferJobError`
+- **Tasks:** `lead.turn {thread_id, message_id}` (a cockpit conversation's turn; `telegram` for a Telegram turn) and
+  `telegram.reply {thread_id, message_id, telegram}` (that turn's stored reply, pushed until Telegram takes it, D-280),
+  `cos.heartbeat {heartbeat_id}` (a heartbeat whose digest had something new wakes the CoS), `mission.run {mission_id}`
+  (a mission's session, queued by `mission_start`, 3 attempts) and `mission.report {mission_id}` (the owning agent
+  reviews the report) (D-281, D-282).
+- **Workers:** the pipeline's (`concurrency`, default 2) runs every other task; `mission.run` has its own
+  (`missionConcurrency`, default 2) and `cos.heartbeat` and `mission.report` share a third (`backgroundConcurrency`,
+  default 2), so a session of up to an hour or ten minutes never holds a pipeline slot (D-281, D-282); `lead.turn`
+  and `consult` share a fourth (`sessionConcurrency`, default 3, D-284). Background sessions get the job's
+  lease-lost signal, which kills them.
+- **Heartbeat timer:** `sbrain serve` only, every 60 s (`heartbeatMs`); off in tests, the replay, crash runs and `sbrain
+  orch` alone. It writes a `heartbeats` row once `heartbeat_minutes` have passed (D-281). The minute sweep also ends
+  missions whose job ended without ending them (D-282).
+  Claims put owner tasks first (`lead.turn`, `telegram.reply`, `thread.close`); a worker `taskFilter` narrows claims under a pause or a halt; `DeferJobError`
   requeues without spending an attempt (a paused agent, a step a halt stopped).
 - **Consulter:** orch waits until its deadline; the Lead may run on in the background until its session ends (deadline
   plus the gate's margin), so a late reply still lands.

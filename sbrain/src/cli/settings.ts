@@ -1,6 +1,6 @@
-// `sbrain settings …` (M3; INTERFACE.md §11.4, D-30, D-187): the owner's attention settings from the CLI, the strong
-// channel. Telegram can tighten (/focus, /quiet, /windows, /vip remove); a loosening (a new interrupt or after-hours
-// sender, a higher cap) is made here. Every write goes through the gate's setOwnerSetting (allowlist, audit).
+// `sbrain settings …` (M3; INTERFACE.md §11.4, D-30, D-187): the owner's attention settings from the CLI. Telegram
+// has commands for some keys (/focus, /quiet, /windows, /vip remove); every key is set here. No tighten/loosen split
+// (INTERFACE v2, D-256). Every write goes through the gate's setOwnerSetting (known keys, audit).
 //
 //   sbrain settings show                  every attention setting and the effective mode now
 //   sbrain settings set <key> <json>      e.g. set interrupt_senders '["alex"]', set quiet_hours '{"start":"19:00","end":"08:00"}'
@@ -16,6 +16,9 @@ keys: ${OWNER_SETTING_KEYS.join(', ')}`;
 
 const HM = /^([01]\d|2[0-3]):[0-5]\d$/;
 const HANDLE = /^[a-z][a-z0-9_-]{0,39}$/;
+const ACTION_TYPE = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
+/** A connector's conversation key: `sim:runtime`, `slack:T0…:C0…`, `telegram:-100…`. */
+export const CONVERSATION_KEY = /^[a-z][a-z0-9_]*:[A-Za-z0-9:_.-]{1,190}$/;
 const handles = (v: JsonValue): boolean => Array.isArray(v) && v.every((h) => typeof h === 'string' && HANDLE.test(h));
 const cap = (v: JsonValue): boolean => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 100;
 
@@ -62,17 +65,15 @@ export function validSetting(key: OwnerSettingKey, v: JsonValue): string | null 
         : '{"known": n, "unverified": n}';
     case 'undated_followup':
       return null;
+    case 'ask_actions':
+      return Array.isArray(v) && v.length <= 50 && v.every((t) => typeof t === 'string' && (t === '*' || ACTION_TYPE.test(t))) ? null
+        : 'a list of action types (e.g. ["chat.send"]), or ["*"] for every action';
+    case 'heartbeat_minutes':
+      return typeof v === 'number' && Number.isInteger(v) && v >= 30 && v <= 60 ? null : 'an integer from 30 to 60 (minutes)';
+    case 'muted_conversations':
+      return Array.isArray(v) && v.length <= 500 && v.every((k) => typeof k === 'string' && CONVERSATION_KEY.test(k)) ? null
+        : 'a list of conversation keys (e.g. ["telegram:-1001234567890", "slack:T0123:C0456"])';
   }
-}
-
-/** Whether a change adds a way to reach the owner (D-187): such changes are made here, never from Telegram. */
-export function isLoosening(key: OwnerSettingKey, from: JsonValue | null, to: JsonValue): boolean {
-  if (key === 'interrupt_senders' || key === 'after_hours_ok') {
-    const before = new Set(Array.isArray(from) ? from : []);
-    return Array.isArray(to) && to.some((h) => !before.has(h));
-  }
-  if (key === 'interrupt_cap' || key === 'window_card_cap') return typeof to === 'number' && (typeof from !== 'number' || to > from);
-  return false;
 }
 
 export async function runSettings(argv: readonly string[], sql: Sql, defaultTz: string, out: (l: string) => void,
@@ -91,7 +92,7 @@ export async function runSettings(argv: readonly string[], sql: Sql, defaultTz: 
     return 64;
   }
   if (!(OWNER_SETTING_KEYS as readonly string[]).includes(key)) {
-    err(`not an attention setting: ${key} (security settings live in system/policy, D-60)`);
+    err(`not an attention setting: ${key}`);
     return 64;
   }
   let value: JsonValue;
@@ -107,9 +108,7 @@ export async function runSettings(argv: readonly string[], sql: Sql, defaultTz: 
     err(`${k}: expected ${bad}`);
     return 64;
   }
-  const [prev] = await sql<{ value: JsonValue }[]>`SELECT value FROM owner_settings WHERE key = ${k}`;
-  const r = await setOwnerSetting(sql, { key: k, value, actor: 'owner:cli', channel: 'cli',
-    change: isLoosening(k, prev?.value ?? null, value) ? 'loosen' : 'tighten' });
+  const r = await setOwnerSetting(sql, { key: k, value, actor: 'owner:cli', channel: 'cli' });
   if (!r.ok) {
     err(`not changed: ${r.reason}`);
     return 1;

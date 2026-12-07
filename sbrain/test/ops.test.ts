@@ -6,7 +6,7 @@
 // note, when a tool is missing; CI installs both.
 
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -193,6 +193,8 @@ describe.skipIf(!TEST_DB_URL || !TOOLS)('backup and the restore test', () => {
     mkdirSync(join(dataDir, 'files'), { recursive: true });
     writeFileSync(join(dataDir, 'files', 'a'.repeat(64)), 'attachment bytes');
     mkdirSync(join(dataDir, 'mirrors'), { recursive: true });
+    mkdirSync(join(dataDir, 'worktrees', 'pl-runtime'), { recursive: true });
+    writeFileSync(join(dataDir, 'worktrees', 'pl-runtime', 'notes.md'), 'uncommitted Lead work');
     return { instance: 'test', dbUrl: db.url, dataDir, repo: join(dir, 'repo'), password: 'correct horse', log: QUIET,
       restic: RESTIC, pgDump: PG_DUMP, pgRestore: PG_RESTORE };
   }
@@ -213,12 +215,14 @@ describe.skipIf(!TEST_DB_URL || !TOOLS)('backup and the restore test', () => {
     expect(r.checks.map((x) => x.check)).toContain('audit chain verifies (anchored at the manifest head)');
     const checks = await db.sql<{ kind: string; ok: boolean }[]>`SELECT kind, ok FROM system_checks ORDER BY id`;
     expect(checks).toEqual([{ kind: 'backup', ok: true }, { kind: 'restore_test', ok: true }]);
-    // The snapshot holds the spool and the attachments, not the mirrors.
+    // The snapshot holds the spool, the attachments and the agents' work: the base clones and the Lead worktrees
+    // (D-273).
     const ls = execFileSync(RESTIC, ['ls', 'latest', '--json'], { encoding: 'utf8',
       env: { ...process.env, RESTIC_REPOSITORY: c.repo, RESTIC_PASSWORD: c.password } });
     expect(ls).toContain('sbrain.dump');
     expect(ls).toContain('a'.repeat(64));
-    expect(ls).not.toContain('/mirrors');
+    expect(ls).toContain('/mirrors');
+    expect(ls).toContain('notes.md');
     await clearHalt(db.sql, { actor: 'owner:cli', reason: null });
   }, 120_000);
 
@@ -291,8 +295,11 @@ describe.skipIf(!TEST_DB_URL)('serve lock watchdog', () => {
     const served = await startServe({ sql: db.sql, env: 'dev', log: QUIET, haltSentinel: join(dir, 'halt', 'HALT'), dataDir: dir,
       mirrorsDir: join(dir, 'mirrors'), stepEngine: { name: 'none', run: () => Promise.reject(new Error('no model in this test')) },
       leadEngine: { kind: 'fixture', reply: null } as never, proxy: { host: '127.0.0.1', port: 0 }, mcp: { host: '127.0.0.1', port: 0 },
-      telegram: null, lockCheckMs: 50, onLockLost: () => { lost++; } });
+      telegram: null, lockCheckMs: 50, onLockLost: () => { lost++; }, knowledgeDir: join(dir, 'knowledge') });
     try {
+      // Boot made the knowledge repository (plan A6, D-279).
+      expect(existsSync(join(dir, 'knowledge', '.git'))).toBe(true);
+      expect(existsSync(join(dir, 'knowledge', 'perso', 'LEAD.md'))).toBe(true);
       await new Promise((r) => setTimeout(r, 200));
       expect(lost).toBe(0);
       expect(await serveRunning(db.sql)).toBe(true);

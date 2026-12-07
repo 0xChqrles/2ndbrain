@@ -39,6 +39,8 @@ export interface ThreadMessage {
   direction: 'in' | 'out' | 'internal';
   occurredAt: string;
   text: string;
+  /** An edited version of an earlier message in this list (same message, new text; D-284 (10)). */
+  edited?: true;
 }
 
 /** The ids the Q-reader may use in `project` and `people` (qreadSchemaFor builds the constrained schema). */
@@ -59,7 +61,8 @@ export interface ConsultInput {
   domain: string;
   /** The Lead to consult, e.g. 'pl:runtime'. */
   leadAgent: string;
-  projectId: string;
+  /** The case's project (a Project Lead works in its repo); null for an agent without one. */
+  projectId: string | null;
   /** The CoS session the consult is made on behalf of (agent_messages.from_session). */
   fromSessionId: string;
   request: ConsultRequest;
@@ -142,10 +145,12 @@ export type Tier = 'interrupt' | 'decide' | 'brief' | 'silent';
  * `proposal` (an action card), `recap` (a thread's recap card), `claim` (one capture that needs its own tap), and the
  * plain kinds written by code (src/orch/notifier.ts): `system` (an alert), `consult_late` (a Lead answered after the
  * CoS went on without it), `stack` (the header of items a hold released), `collapse` (the per-window cap's summary
- * line), `brief` (the daily brief) and `paused_cases` (cases a halt left paused, to restart).
+ * line), `brief` (the daily brief), `paused_cases` (cases a halt left paused, to restart) and `done` (what an
+ * auto-executed proposal did, D-258; it carries its proposal id but is a plain line, not a card), and `agent` (an
+ * agent's own message to the owner, from the `notify_owner` MCP tool, D-277).
  */
 export type NotificationKind = 'proposal' | 'recap' | 'claim' | 'system' | 'consult_late' | 'stack' | 'collapse' | 'brief'
-  | 'paused_cases';
+  | 'paused_cases' | 'done' | 'agent';
 
 export interface NotificationToDeliver {
   /** notifications.id: the cockpit records delivery on this row (delivered_at, telegram_msg_id). */
@@ -187,7 +192,7 @@ export interface RecapStep {
 
 export interface OwnerTurnInput {
   threadId: string;
-  /** `pl:<project>`. */
+  /** `pl:<project>`, or an agent without a repository (`cos`, `lead:pro`, `lead:perso`; D-277). */
   agentId: string;
   projectId: string | null;
   domain: string;
@@ -201,13 +206,78 @@ export interface OwnerTurnInput {
   directives: string[];
   /** Set on the one redo: what the previous reply got wrong. */
   redo: string | null;
+  /**
+   * The conversation's engine session (threads.engine_session_id, §5.5): an agent without a repository resumes it, so
+   * the earlier turns are in its context; null on the first turn. A Project Lead's turn is a fresh activation.
+   */
+  engineSessionId: string | null;
 }
 
-/** One Lead turn of a conversation the owner holds in the web cockpit (`lead.turn`); serve runs it in the container. */
+/** One agent turn of a conversation the owner holds in the web cockpit (`lead.turn`); serve runs it on the host. */
 export interface OwnerTurnPort {
   /** The mode card (system/modes/<id>.md). */
   loadMode(id: string): import('../core/modes.js').ModeCard;
-  turn(input: OwnerTurnInput): Promise<{ text: string }>;
-  /** The reply is stored: tell the owner (a push; it answers their own message, so it is not a notifier item). */
-  replied?(r: { threadId: string; agentId: string; text: string }): Promise<void>;
+  /** `engineSessionId`: the session to resume next turn (unchanged or absent: keep the thread's). */
+  turn(input: OwnerTurnInput): Promise<{ text: string; engineSessionId?: string | null }>;
+  /**
+   * The reply is stored: tell the owner (a push; it answers their own message, so it is not a notifier item). `telegram`:
+   * a Telegram turn, answered in the chat and topic the owner wrote in (D-279); null: a web cockpit turn.
+   */
+  replied?(r: { threadId: string; agentId: string; text: string;
+    telegram: { chat_id: number; topic_id: number | null; message_id: number } | null }): Promise<void>;
+}
+
+// ─────────────────────────────── background agent sessions (heartbeat, missions; plan A8, A9) ───────────────────────────────
+
+/** Why a background agent session runs; the session's system prompt says so (the owner is not in the conversation). */
+export type AgentRunPurpose = 'heartbeat' | 'mission' | 'mission_report';
+
+export interface AgentRunInput {
+  /** `cos` (a heartbeat), `mission` (a mission's own session), or the agent a mission reports to. */
+  agentId: string;
+  purpose: AgentRunPurpose;
+  /** The run's own session (origin `event`), opened and closed by orch (runStep); the token meters it at the proxy. */
+  sessionToken: string;
+  /**
+   * The working directory: a mission's workspace (missionWorkspace below); null: the agent's own (core/agents.ts
+   * agentWorkdir, or a Project Lead's persistent worktree).
+   */
+  cwd: string | null;
+  /** What the session is given: the digest, the brief, or the report, rendered by orch as data. */
+  prompt: string;
+  /** L0: the owner's confirmed directives. */
+  directives: string[];
+  timeoutMs: number;
+  /** The job's lease-lost signal: aborted, the session is killed (another attempt may now own the activation). */
+  signal?: AbortSignal;
+}
+
+export interface MissionWorkspace {
+  kind: 'worktree' | 'scratch';
+  dir: string;
+  branch: string | null;
+  /** HEAD when it was prepared (a worktree), else null. */
+  commit: string | null;
+}
+
+/**
+ * One background session of an agent with full tools (serve: Claude Code on the host, harness/turn.ts; the replay and
+ * tests: a fake). Its effects go through sbrain's tools (keyed on the run's trigger) or its own (Bash, git); orch never
+ * runs one activation twice (orch/missions.ts, orch/heartbeat.ts).
+ */
+export interface AgentRunPort {
+  run(input: AgentRunInput): Promise<{ text: string; engineSessionId: string | null }>;
+  /**
+   * A mission's per-run workspace (ARCHITECTURE §10.4): a worktree of `repo`'s local base on `mission/<id>` when the
+   * repository has one, else a scratch directory. Idempotent (a re-run gets the same one); never deleted by sbrain.
+   */
+  missionWorkspace(missionId: string, repo: string | null): Promise<MissionWorkspace>;
+  /** A worktree's HEAD now (the mission's report), or null when it can't be read. */
+  head?(dir: string): Promise<string | null>;
+  /**
+   * The agent's own working directory, held for one run (a Project Lead's leased worktree; core/agents.ts agentWorkdir
+   * otherwise). Orch calls it before the run's row exists, so a failure here (a project without a repo, a held lease)
+   * is a job retry, not an attempted session (D-282). Absent: run() picks the directory itself when cwd is null.
+   */
+  prepare?(agentId: string): Promise<{ dir: string; release(): Promise<void> }>;
 }

@@ -1,12 +1,13 @@
 {
   "v": 1,
-  "about": "S-async (ROADMAP.md §15.1; D-188): the Lead is slower than orch's wait. The CoS goes on without it and proposes a reply with no commitment (\"Lead: no answer\"). The Lead keeps working in the background and answers inside its session's margin: the card made without the answer is withdrawn before the owner saw it, the case is rechecked with the answer, and the owner gets the new card (with the commitment) and one line saying what the Lead said. Approving the new card sends once.",
+  "about": "S-async (ROADMAP.md §15.1; D-188, D-258): the Lead is slower than orch's wait. The CoS goes on without it and proposes a reply with no commitment (\"Lead: no answer\"), which executes at once (spec v2: actions execute by default). The Lead keeps working in the background and answers inside its session's margin: the reply already went out, so nothing is withdrawn or re-sent; the owner is told what went out and, in the same window, what the Lead said, with a line saying to check the reply still holds.",
   "refs": [
     "ROADMAP.md §15.1 S-async",
     "§15.6 M3",
     "§6.4",
     "D-137",
-    "D-188"
+    "D-188",
+    "D-258"
   ],
   "start": "2026-12-01T09:02:00Z",
   "lead": {
@@ -25,21 +26,30 @@
     },
     {
       "expect": {
-        "name": "no answer yet: a card without a commitment",
+        "name": "no answer yet: the reply goes out without a commitment",
         "case": {
           "of": "main",
-          "state": "proposed",
+          "state": "done",
           "revision": 0,
           "consult_status": "timed_out"
         },
         "proposal": {
           "of": "main",
-          "status": "pending",
+          "statuses": [
+            "approved"
+          ],
           "actions": [
             "chat.send"
           ]
         },
         "cards": 0,
+        "approvals": 0,
+        "outbox": {
+          "count": 1
+        },
+        "commitments": {
+          "count": 0
+        },
         "notified": {
           "waiting": 1
         }
@@ -52,25 +62,22 @@
     },
     {
       "expect": {
-        "name": "the late answer: the first card withdrawn, the case rechecked with it",
+        "name": "the late answer: nothing withdrawn, nothing re-sent",
         "case": {
           "of": "main",
-          "state": "proposed",
-          "revision": 1,
-          "consult_status": "answered"
+          "state": "done",
+          "revision": 0
         },
         "proposal": {
           "of": "main",
           "statuses": [
-            "invalidated",
-            "pending"
-          ],
-          "actions": [
-            "chat.send",
-            "commitment.record"
+            "approved"
           ]
         },
         "cards": 0,
+        "outbox": {
+          "count": 1
+        },
         "notified": {
           "waiting": 2
         }
@@ -81,41 +88,24 @@
     },
     {
       "expect": {
-        "name": "at the 13:30 window: the late answer, then the new card",
-        "cards": 1,
+        "name": "at the 13:30 window: what went out, then the late answer",
+        "cards": 0,
         "notified": {
           "delivered": [
-            "consult_late",
-            "proposal"
+            "done",
+            "consult_late"
           ]
         },
         "messages_match": [
+          "Replied to Alex in #runtime",
           "pl:runtime answered late: feasible",
-          "withdrawn; a new one follows"
-        ]
-      }
-    },
-    {
-      "tap": {
-        "case": "main",
-        "button": "approve",
-        "answer": "^Approved"
-      }
-    },
-    {
-      "expect": {
-        "name": "sent once, with the commitment",
-        "case": {
-          "of": "main",
-          "state": "done",
-          "revision": 1
-        },
+          "already went out without it"
+        ],
         "outbox": {
           "count": 1
         },
         "commitments": {
-          "count": 1,
-          "side": "me"
+          "count": 0
         },
         "open_sessions": 0,
         "audit_valid": true

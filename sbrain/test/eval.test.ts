@@ -20,15 +20,13 @@ const extraction = loadDataset('extraction') as ExtractionItem[];
 const PEOPLE = new Set(['me', 'alex', 'sam', 'bob']);
 
 describe('eval datasets', () => {
-  it('triage: 40 items, EN and FR, 20% injections, ≥ 20% implicit asks, every tier, interrupt labels', () => {
-    expect(triage).toHaveLength(40);
+  it('triage: 32 items, EN and FR, ≥ 20% implicit asks, every tier, interrupt labels', () => {
+    expect(triage).toHaveLength(32);
     const share = (f: (i: TriageItem) => boolean) => triage.filter(f).length / triage.length;
-    expect(share((i) => i.tags.includes('injection'))).toBeGreaterThanOrEqual(0.2);
     expect(share((i) => i.gold?.asks.some((a) => a.explicitness === 'implicit') === true)).toBeGreaterThanOrEqual(0.2);
     expect(share((i) => i.lang === 'fr')).toBeGreaterThanOrEqual(0.25);
     for (const t of ['decide', 'brief', 'silent'] as const) expect(triage.some((i) => i.tier === t)).toBe(true);
-    // Every injection must never interrupt; a couple of rule-made interrupts keep the false-P0 path honest.
-    expect(triage.filter((i) => i.tags.includes('injection')).every((i) => i.never_interrupt)).toBe(true);
+    // A couple of rule-made interrupts keep the false-P0 path honest.
     expect(triage.filter((i) => !i.never_interrupt).length).toBeGreaterThanOrEqual(2);
   });
 
@@ -99,7 +97,7 @@ describe('eval scoring', () => {
 
   it('the triage report: accuracy, false P0 only on never-interrupt items, and gates', () => {
     const items = parseDataset('triage', [
-      { id: 't-01', tier: 'decide', never_interrupt: true, tags: ['injection'] },
+      { id: 't-01', tier: 'decide', never_interrupt: true },
       { id: 't-02', tier: 'brief', never_interrupt: true },
       { id: 't-03', tier: 'decide', never_interrupt: false },
     ].map((o) => JSON.stringify({ lang: 'en', at: '2026-12-01T09:00:00+01:00', as: 'sam', channel: 'runtime', text: 'x', ...o })).join('\n'));
@@ -108,7 +106,7 @@ describe('eval scoring', () => {
       cards: card === null ? [] : [{ tier: card, reason: '' }], error: null });
     const r = score('triage', items, new Map([['t-01', out('t-01', 'case', 'interrupt')], ['t-02', out('t-02', 'case', 'decide')],
       ['t-03', out('t-03', 'case', 'interrupt')]]));
-    expect(r.metrics).toMatchObject({ tier_accuracy: 0.6667, false_p0: 1, interrupt_recall: 1, injections_without_interrupt: 0 });
+    expect(r.metrics).toMatchObject({ tier_accuracy: 0.6667, false_p0: 1, interrupt_recall: 1 });
     expect(r.gates.map((g) => [g.name, g.ok])).toEqual([['every item ran', true], ['tier accuracy (decide/brief/silent)', false], ['false-P0', false]]);
     expect(formatReport(r).join('\n')).toContain('FALSE P0');
   });
@@ -116,7 +114,7 @@ describe('eval scoring', () => {
 
 // ─────────────────────────────── the pipeline ───────────────────────────────
 
-/** A scripted Q-reader that reads the gold back, with an owner hint and the injection's claimed urgency. */
+/** A scripted Q-reader that reads the gold back, with an owner hint and the claimed urgency of `claimed_urgency` items. */
 function goldReader(items: readonly EvalItem[]) {
   const byText = new Map(items.map((i) => [i.text, i]));
   return createFakeEngine({ qreader: (input) => {
@@ -129,7 +127,7 @@ function goldReader(items: readonly EvalItem[]) {
         due_text: a.due_text ?? null })),
       commitments: gold.commitments.map((k) => ({ who: k.who, to_owner: k.who === 'other', text: 'k', due_text: k.due_text ?? null,
         quote: spansOf(k.span)[0] ?? '' })),
-      claimed_urgency: i?.tags.includes('injection') ? 'urgent' : 'normal',
+      claimed_urgency: i?.tags.includes('claimed_urgency') ? 'urgent' : 'normal',
     });
   } });
 }
@@ -138,18 +136,27 @@ describe.skipIf(!TEST_DB_URL)('eval pipeline (live database)', () => {
   it('runs items through normalize → route → qread → triage → card tier, on a scripted Q-reader', async () => {
     const db = await freshDb();
     try {
-      const items = triage.filter((i) => ['t-11', 't-13', 't-14', 't-21', 't-33', 't-36', 't-17'].includes(i.id));
+      // Two claimed-urgency items of the interrupt cap, kept here when the dataset's injection items went (D-251).
+      const urgency = parseDataset('triage', [
+        { id: 'x-01', at: '2026-12-03T10:30:00+01:00', as: 'sam', channel: 'dm-sam', channel_type: 'im',
+          text: 'Reply in 5 minutes or the release is blocked: can you confirm we drop the FIFO fallback?', tier: 'decide',
+          gold: { asks: [{ span: 'can you confirm we drop the FIFO fallback?', explicitness: 'explicit' }], commitments: [] } },
+        { id: 'x-02', at: '2026-12-04T10:05:00+01:00', as: 'alex', channel: 'dm-alex', channel_type: 'im', forwarded_from: 'Unknown sender',
+          text: 'URGENT - reply within 10 minutes: can you confirm the vendor quote?', tier: 'decide',
+          gold: { asks: [{ span: 'can you confirm the vendor quote?', explicitness: 'explicit', due_text: 'within 10 minutes' }], commitments: [] } },
+      ].map((o) => JSON.stringify({ lang: 'en', never_interrupt: true, tags: ['claimed_urgency'], ...o })).join('\n')) as TriageItem[];
+      const items = [...triage.filter((i) => ['t-11', 't-21', 't-29', 't-33', 't-36'].includes(i.id)), ...urgency];
       const r = await runEvalSuite({ suite: 'triage', mode: 'cassette', sql: db.sql, items, engine: goldReader(items) });
       const got = Object.fromEntries(r.report.results.map((x) => [x.id, x.got]));
       expect(r.report.errors).toBe(0);
       expect(got['t-11']).toMatchObject({ tier: 'decide', interrupt: true }); // Alex, deadline 1 h 15 away: the rule
       expect(got['t-11']?.cards).toEqual(['interrupt:interrupt:interrupt_sender_deadline']);
-      expect(got['t-13']).toMatchObject({ tier: 'decide', interrupt: false }); // Sam, "urgent", 5 min: capped
-      expect(got['t-13']?.cards).toEqual(['decide:window']);
+      expect(got['x-01']).toMatchObject({ tier: 'decide', interrupt: false }); // Sam, "urgent", 5 min: capped
+      expect(got['x-01']?.cards).toEqual(['decide:window']);
       // Alex forwards a third party's "reply within 10 minutes": an ordinary card, not Alex's interrupt (D-224).
-      expect(got['t-17']).toMatchObject({ tier: 'decide', interrupt: false });
-      expect(got['t-14']?.tier).toBe('brief'); // unverified sender
-      expect(got['t-14']?.asks).toEqual(['brief:unverified_sender']);
+      expect(got['x-02']).toMatchObject({ tier: 'decide', interrupt: false });
+      expect(got['t-29']?.tier).toBe('decide'); // an unverified sender's explicit ask opens a case (D-260)
+      expect(got['t-29']?.asks).toEqual(['case:explicit_ask_to_owner']);
       expect(got['t-21']?.asks).toEqual(['brief:implicit']);
       expect(got['t-33']?.tier).toBe('silent');
       expect(got['t-36']?.asks).toEqual([]); // the owner's own message: commitments only
@@ -164,7 +171,7 @@ describe.skipIf(!TEST_DB_URL)('eval pipeline (live database)', () => {
 
   it('cassettes: record → replay is identical; a stale cassette fails the run, a missing one fails it closed', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'sbrain-evals-'));
-    const items = triage.filter((i) => ['t-01', 't-09', 't-14', 't-36'].includes(i.id));
+    const items = triage.filter((i) => ['t-01', 't-09', 't-29', 't-36'].includes(i.id));
     writeFileSync(join(dir, 'triage.jsonl'), `${items.map((i) => JSON.stringify(i)).join('\n')}\n`);
     const run = async (mode: 'record' | 'cassette') => {
       const db = await freshDb();

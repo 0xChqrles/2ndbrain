@@ -12,6 +12,22 @@ export interface TgChat {
   id: number;
   type: 'private' | 'group' | 'supergroup' | 'channel';
   username?: string;
+  title?: string;
+  /** A supergroup with topics enabled (getChat, and the chat of a message in one). */
+  is_forum?: boolean;
+}
+
+/** A forum topic (createForumTopic's result). */
+export interface TgForumTopic {
+  message_thread_id: number;
+  name: string;
+}
+
+/** getChatMember's result, the fields the topics setup reads. */
+export interface TgChatMember {
+  status: 'creator' | 'administrator' | 'member' | 'restricted' | 'left' | 'kicked';
+  user: TgUser;
+  can_manage_topics?: boolean;
 }
 
 export interface TgEntity {
@@ -31,6 +47,10 @@ export interface TgMessage {
   reply_to_message?: TgMessage;
   quote?: unknown;
   edit_date?: number;
+  /** In a forum: the topic's id (its first message's id). Set on replies outside topics too, so read it with is_topic_message. */
+  message_thread_id?: number;
+  /** The message was sent in a forum topic (not in General). */
+  is_topic_message?: boolean;
   reply_markup?: { inline_keyboard: TgButton[][] };
 }
 

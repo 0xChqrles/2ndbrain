@@ -3,7 +3,7 @@
 // only code that calls them with a `gate:*` actor (test/writers.test.ts):
 //
 //   • proposeClaim     an agent session's `memory_propose` (MCP) or a consult reply's proposed_claims: `proposed` or
-//                      `inferred`, origin never above `agent`, `untrusted` when the session is;
+//                      `inferred`, origin never above `agent`, lowered by its evidence;
 //   • bindCommitments  at propose time, one `proposed` commitment claim per commitment.record member, derived by the
 //                      gate from the member's params (never listed by the agent);
 //   • confirmBound     inside commitment.record's execution: the approval that ran it confirms its bound claim;
@@ -48,7 +48,6 @@ interface SessionScope {
   id: string;
   agent_id: string;
   domain: string;
-  allowed_actions: string[];
   case_id: string | null;
 }
 
@@ -56,7 +55,7 @@ interface SessionScope {
  * or a test's fixed clock can't make a session the gate just opened look expired. */
 async function liveSession(tx: Db, sessionId: string, at: Date): Promise<SessionScope | null> {
   const [s] = await tx<SessionScope[]>`
-    SELECT id, agent_id, domain, allowed_actions, case_id FROM sessions
+    SELECT id, agent_id, domain, case_id FROM sessions
     WHERE id = ${sessionId} AND revoked_at IS NULL AND closed_at IS NULL AND expires_at > ${at}`;
   return s ?? null;
 }
@@ -70,8 +69,9 @@ async function agentProject(tx: Db, agentId: string): Promise<string | null> {
 }
 
 /**
- * An agent session proposes a claim (actor `gate:agent`). Requires the session to hold `memory.propose`, or to be
- * a consult callee submitting its reply (`viaConsultReply`). Errors are reasons the agent can act on, never content.
+ * An agent session proposes a claim (actor `gate:agent`): any live session may (no capability set since D-256), and
+ * a consult callee also does it through its reply (`viaConsultReply`). Errors are reasons the agent can act on,
+ * never content.
  */
 export async function proposeClaim(sql: Sql, deps: GateDeps, input: { sessionId: string; draft: unknown;
   viaConsultReply?: string }): Promise<ProposeClaimResult> {
@@ -88,18 +88,19 @@ export async function proposeClaimTx(tx: TxSql, input: { sessionId: string; draf
   {
     const s = await liveSession(tx, input.sessionId, input.at);
     if (!s) return { ok: false, error: 'session_invalid' };
-    if (input.viaConsultReply === undefined && !s.allowed_actions.includes('memory.propose')) return { ok: false, error: 'not_allowed' };
     const [{ n } = { n: 0 }] = await tx<{ n: number }[]>`
       SELECT count(*)::int AS n FROM claims WHERE created_session = ${s.id}`;
     if (n >= MAX_PROPOSALS_PER_SESSION) return { ok: false, error: 'too_many_claims' };
     const projectId = await agentProject(tx, s.agent_id);
+    // Scope (plan T4): the case's when the session works one, else the Lead's project (claim_insert's fallback).
+    const [cs] = s.case_id === null ? [] : await tx<{ scope: string }[]>`SELECT scope FROM cases WHERE id = ${s.case_id}`;
     const attrs: JsonObject = input.viaConsultReply ? { consult_reply: input.viaConsultReply } : {};
     try {
       // Under a savepoint: a refused insert (bad quote, foreign supersession) must leave the transaction usable.
       const [row] = await tx.savepoint((sp: TxSql) => sp<{ id: string }[]>`
         SELECT claim_insert('gate:agent', ${tx.json({
           session_id: s.id, author: s.agent_id, kind: d.kind, status: d.status ?? 'proposed', text: d.text,
-          domain: s.domain, project_id: projectId, attrs, confidence: d.confidence ?? null,
+          domain: s.domain, project_id: projectId, scope: cs?.scope ?? null, attrs, confidence: d.confidence ?? null,
           supersedes: d.supersedes ?? null, evidence: (d.evidence ?? []) as unknown as JsonObject[],
         })}) AS id`) as { id: string }[];
       if (!row) throw new Error('claim_insert returned nothing');
@@ -117,16 +118,17 @@ export async function proposeClaimTx(tx: TxSql, input: { sessionId: string; draf
 
 /**
  * Bound claims (D-58), inside the propose transaction: one `proposed` commitment claim per commitment.record member,
- * text and due date from the member's own params, evidence = the case's source event. Its origin follows the
- * proposing session's integrity and that event (an external ask makes it `untrusted`).
+ * text and due date from the member's own params, evidence = the case's source event. Its origin is computed from
+ * that event (an external ask makes it `untrusted`), never above `agent`.
  */
 export async function bindCommitments(tx: Db, input: { proposalId: string; sessionId: string; caseId: string | null;
   members: readonly { actionId: string; type: string; params: JsonObject }[] }): Promise<string[]> {
   const ids: string[] = [];
   const [s] = await tx<{ agent_id: string; domain: string }[]>`SELECT agent_id, domain FROM sessions WHERE id = ${input.sessionId}`;
   if (!s) throw new Error('bindCommitments: session not found');
-  const [c] = input.caseId === null ? [] : await tx<{ source_event: string | null; project_id: string | null; sender_id: string | null }[]>`
-    SELECT source_event, project_id, sender_id FROM cases WHERE id = ${input.caseId}`;
+  const [c] = input.caseId === null ? [] : await tx<{ source_event: string | null; project_id: string | null; sender_id: string | null;
+    scope: string }[]>`
+    SELECT source_event, project_id, sender_id, scope FROM cases WHERE id = ${input.caseId}`;
   for (const m of input.members) {
     if (m.type !== 'commitment.record') continue;
     const side = m.params['side'] === 'them' ? 'them' : 'me';
@@ -135,7 +137,7 @@ export async function bindCommitments(tx: Db, input: { proposalId: string; sessi
     const [row] = await tx<{ id: string }[]>`
       SELECT claim_insert('gate:bound', ${tx.json({
         session_id: input.sessionId, author: s.agent_id, kind: 'commitment', status: 'proposed',
-        text: String(m.params['text']), domain: s.domain, project_id: c?.project_id ?? null, attrs,
+        text: String(m.params['text']), domain: s.domain, project_id: c?.project_id ?? null, scope: c?.scope ?? null, attrs,
         evidence: c?.source_event ? [{ event_id: c.source_event }] : [],
       })}) AS id`;
     if (!row) throw new Error('claim_insert returned nothing');
@@ -148,19 +150,22 @@ export async function bindCommitments(tx: Db, input: { proposalId: string; sessi
 /**
  * Called by commitment.record's executor inside the outbox claim transaction: the approval that authorized this
  * action confirms its bound claim (zero extra taps, D-58). Returns the confirmed claim id (a new `owner_confirmed`
- * claim when the bound one was untrusted), or null when the action has no bound claim (written before M2).
+ * claim when the bound one was untrusted), or null when the action has no bound claim (written before M2). An action
+ * that ran without an approval (`auto`, D-241) confirms nothing: the owner did not see it, so its bound claim stays
+ * `proposed` (plan G9; auto-confirmation rules are ROADMAP step 7) and is returned as is, so the commitment still
+ * points at it (D-258).
  */
 export async function confirmBound(tx: Db, actionId: string): Promise<string | null> {
   const [b] = await tx<{ claim_id: string; approval_id: string | null }[]>`
     SELECT pc.claim_id, e.authorization_id AS approval_id
     FROM proposal_claims pc JOIN executions e ON e.action_id = pc.action_id
     WHERE pc.action_id = ${actionId}`;
-  if (!b || b.approval_id === null) return null;
+  if (!b) return null;
   const [cur] = await tx<{ id: string; status: string }[]>`
     SELECT id, status FROM claims WHERE lineage_id = (SELECT lineage_id FROM claims WHERE id = ${b.claim_id})
       AND upper_inf(recorded)`;
   if (!cur) return null;
-  if (cur.status === 'confirmed') return cur.id;
+  if (cur.status === 'confirmed' || b.approval_id === null) return cur.id;
   const [row] = await tx<{ id: string }[]>`
     SELECT claim_transition('gate:owner', ${cur.id}, 'confirmed', ${b.approval_id}, 'approved send') AS id`;
   return row?.id ?? null;

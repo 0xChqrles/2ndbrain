@@ -1,7 +1,7 @@
 // normalizeSlack: raw_inbound payload → NormalizedEvent (ARCHITECTURE.md §7.1 normalize, §7.3; D-126).
 //
 // Pure and deterministic: same row, same output; no I/O, no clock, no model. Orch calls it and writes `events`.
-// Like every normalizer (D-65) it returns no origin, integrity or domain: orch derives those from the sources row
+// Like every normalizer (D-65) it returns no origin or domain: orch derives those from the sources row
 // and from provider-authenticated fields. `direction` and `author` come from Slack's `user` field, which Slack sets
 // (it is not message text), compared with the owner id the connector got from `auth.test`.
 

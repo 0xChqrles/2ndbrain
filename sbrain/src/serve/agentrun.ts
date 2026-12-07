@@ -10,8 +10,8 @@
 //   • a mission's workspace: a worktree of the brief's repository's local base on `mission/<id>` (harness/repo.ts
 //     missionWorkspace, ensureWorktree), else a scratch directory `<data>/missions/<id>`. Never deleted here;
 //   • a mission pinned to a codex account (D-305): the codex driver (harness/codex/driver.ts) in that account's
-//     CODEX_HOME at the pick's model and effort, with the session's token budget as its soft cap and serve's metering
-//     hooks (the poller merges `account/rateLimits/updated` into plan_windows; one ledger row per turn, D-303); a
+//     CODEX_HOME at the pick's model and effort, with serve's metering hooks
+//     (the poller merges `account/rateLimits/updated` into plan_windows; one ledger row per turn, D-303); a
 //     Claude pin runs the Claude driver on its lane at the pick's model and effort. The result names the driver;
 //   • the driver's events go to the caller's `onEvent` (a mission's mission_events, D-308), then the session's usage;
 //   • a cross-vendor review (D-309): on codex, `review/start` against the mission's base with the review prompt in the
@@ -88,7 +88,7 @@ export function createAgentRunPort(o: { sql: Sql; engine: LeadEngine; mcpUrl: st
       const native = i.review !== undefined && driver.engine === 'codex';
       const t = await runOneTurn(driver, { start: { kind: 'fresh' }, who: { agentId: i.agentId, purpose: i.purpose },
         sessionToken: i.sessionToken, mcpUrl: o.mcpUrl, cwd: where.dir, mode: 'quick', ...(i.model ? { model: i.model } : {}),
-        ...(i.budgetTokens !== undefined ? { budgetTokens: i.budgetTokens } : {}), ...(i.outputSchema ? { outputSchema: i.outputSchema } : {}),
+        ...(i.outputSchema ? { outputSchema: i.outputSchema } : {}),
         systemAppend: () => backgroundSystemAppend({ agentId: i.agentId, charter: sessionCharter(i.agentId, o.systemDir), workdir: where.dir,
           purpose: i.purpose, directives: i.directives }) + (native ? `\n\n${i.prompt}` : '') },
       i.prompt, { timeoutMs: i.timeoutMs, signal: i.signal, ...(i.onEvent ? { onEvent: i.onEvent } : {}) },

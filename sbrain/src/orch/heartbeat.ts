@@ -31,7 +31,7 @@ import { controlLevel } from '../gate/halt.js';
 import { enqueue, PermanentJobError } from './jobs.js';
 import { effectiveMode, loadAttention } from './notifier.js';
 import { ownerConversationDomain } from './ownerturn.js';
-import { activationState, DEFAULT_BUDGETS, runStep, type OrchDeps, type StepPick } from './support.js';
+import { activationState, runStep, type OrchDeps, type StepPick } from './support.js';
 
 /** The interval between heartbeats (owner setting `heartbeat_minutes`), clamped to D-245's 30–60 minutes. */
 export const HEARTBEAT_MINUTES = { min: 30, max: 60, default: 45 } as const;
@@ -255,7 +255,7 @@ export async function cosHeartbeatStage(deps: OrchDeps, heartbeatId: string, sig
   const where = port.prepare ? await port.prepare('cos') : null;
   try {
     await runStep(deps, { agent: 'cos', runtime: 'agent', triggerKind: 'heartbeat', triggerRef: heartbeatId, treeId: heartbeatId,
-      caseId: null, domain, budgetTokens: deps.budgets?.heartbeat ?? DEFAULT_BUDGETS.heartbeat, originChannel: 'event', priority: 'event',
+      caseId: null, domain, originChannel: 'event', priority: 'event',
       ttlSeconds: HEARTBEAT_TIMEOUT_MS / 1000 + 600, crashAt: null, manifest: { heartbeat: heartbeatId, items: h.items },
       // With no room the job is deferred until the first reopening, unattempted (the default `defer`): this digest's
       // events are seen then, and the tick writes no new wake meanwhile (D-293 (2)).

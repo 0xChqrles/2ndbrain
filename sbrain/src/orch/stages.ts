@@ -17,7 +17,7 @@ import { resolveDeadline } from './deadline.js';
 import { DeferJobError, enqueue, PermanentJobError } from './jobs.js';
 import type { QReadCandidates, QReadEvent } from './ports.js';
 import { isScope, projectScope } from './scope.js';
-import { DEFAULT_BUDGETS, DEFAULT_TRIAGE_MAX_AGE_MS, getStage, loadOwnerSettings, quoteInText, recordStage, runStep,
+import { DEFAULT_TRIAGE_MAX_AGE_MS, getStage, loadOwnerSettings, quoteInText, recordStage, runStep,
   threadMessages, type OrchDeps } from './support.js';
 
 // ─────────────────────────────── 1. normalize ───────────────────────────────
@@ -478,7 +478,7 @@ async function classify(deps: OrchDeps, eventId: string): Promise<QReadStage> {
   };
 
   const output = await runStep(deps, { agent: 'qreader', runtime: 'step', triggerKind: 'event', triggerRef: eventId,
-    treeId: eventId, caseId: null, domain: e.domain, budgetTokens: deps.budgets?.qreader ?? DEFAULT_BUDGETS.qreader,
+    treeId: eventId, caseId: null, domain: e.domain,
     manifest: { event: eventId, candidates: { projects: projects.length, people: people.length } }, pick: { route: 'qreader' } },
   (auth) => deps.steps.qreader.classify(event, candidates, auth),
   (out) => QReadOutput.parse(out) as unknown as JsonObject);

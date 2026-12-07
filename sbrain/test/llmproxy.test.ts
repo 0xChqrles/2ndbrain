@@ -168,7 +168,6 @@ class MemStore implements MeterStore {
   usd: Partial<Record<ApiLane, LaneSpend>> = {};
   isHalted = false;
   async resolve(k: string) { return this.scopes.get(k) ?? null; }
-  async spent(id: string) { return this.ledger.filter((l) => l.sessionId === id).reduce((a, l) => a + l.tokens, 0); }
   async halted() { return this.isHalted; }
   async planWindows(at: LaneAccount) { return at.lane === 'claude-a' ? this.plan : (this.lanes.get(`${at.lane}/${at.account}`) ?? []); }
   async settle(s: Settlement) { this.ledger.push(s); }
@@ -226,8 +225,8 @@ describe('metering proxy', () => {
     store.ledger = [];
     store.plan = [];
     store.isHalted = false;
-    store.scopes.set('k-event', { sessionId: 's-event', priority: 'event', budgetTokens: 10_000, lane: null });
-    store.scopes.set('k-owner', { sessionId: 's-owner', priority: 'owner', budgetTokens: 10_000, lane: null });
+    store.scopes.set('k-event', { sessionId: 's-event', priority: 'event', lane: null });
+    store.scopes.set('k-owner', { sessionId: 's-owner', priority: 'owner', lane: null });
   });
 
   it('passes auth through, strips the session header, relays bytes and settles usage', async () => {
@@ -243,7 +242,7 @@ describe('metering proxy', () => {
     expect(store.plan.map((w) => w.window)).toEqual(['7d', 'overall']);
   });
 
-  it('refuses unknown endpoints, unknown sessions, halt, spent budgets and shed priorities without calling upstream', async () => {
+  it('refuses unknown endpoints, unknown sessions, halt and shed priorities without calling upstream; no session budget', async () => {
     const auth = { authorization: 'Bearer t' };
     expect((await post(port, '/v1/models', { ...auth, 'x-sbrain-session': 'k-event' })).status).toBe(404);
     expect((await post(port, '/v1/messages?beta=true&x=1', { ...auth, 'x-sbrain-session': 'k-event' })).status).toBe(404);
@@ -255,17 +254,16 @@ describe('metering proxy', () => {
     store.ledger.push({ sessionId: 's-event', provider: 'anthropic', model: null, tokens: 10_000, usage: readUsage({}), incomplete: false, status: 200,
       lane: 'claude-a', account: 'a', usdMicros: null });
     const spent = await post(port, '/v1/messages', { ...auth, 'x-sbrain-session': 'k-event' });
-    expect(spent.status).toBe(402);
-    expect(JSON.parse(spent.body.toString()).error.type).toBe('sbrain_budget_exceeded');
+    expect(spent.status).toBe(200); // a session's spend is metered, never capped (D-315)
     store.plan = [{ window: '5h', status: 'allowed', utilization: 0.85, resetsAt: null, representative: true }];
     const shed = await post(port, '/v1/messages', { ...auth, 'x-sbrain-session': 'k-owner' });
     expect(shed.status).toBe(200); // owner-triggered work continues at 85%
-    store.scopes.set('k-event2', { sessionId: 's-event2', priority: 'event', budgetTokens: 10_000, lane: null });
+    store.scopes.set('k-event2', { sessionId: 's-event2', priority: 'event', lane: null });
     store.plan = [{ window: '5h', status: 'allowed', utilization: 0.96, resetsAt: null, representative: true }];
     const shedEvent = await post(port, '/v1/messages', { ...auth, 'x-sbrain-session': 'k-event2' });
     expect(shedEvent.status).toBe(402);
     expect(JSON.parse(shedEvent.body.toString()).error.type).toBe('sbrain_plan_shed');
-    expect(seen).toHaveLength(1); // only the owner request reached upstream
+    expect(seen).toHaveLength(2); // the spent session's and the owner's requests reached upstream
   });
 });
 
@@ -326,7 +324,7 @@ describe('metering proxy: lanes', () => {
     store.usd = {};
     for (const lane of [null, 'claude-a', 'claude-b', 'claude-api'] as const) {
       for (const priority of ['event', 'owner'] as const) {
-        store.scopes.set(`k-${priority}-${lane ?? 'none'}`, { sessionId: `s-${priority}-${lane ?? 'none'}`, priority, budgetTokens: 1e9, lane });
+        store.scopes.set(`k-${priority}-${lane ?? 'none'}`, { sessionId: `s-${priority}-${lane ?? 'none'}`, priority, lane });
       }
     }
   });
@@ -466,7 +464,7 @@ describe('metering proxy: Google route', () => {
     store.ledger = [];
     store.isHalted = false;
     store.plan = [{ window: '7d', status: 'allowed', utilization: 0.9, resetsAt: null, representative: true }]; // Anthropic's, irrelevant here
-    store.scopes.set('k-event', { sessionId: 's-event', priority: 'event', budgetTokens: 10_000, lane: null });
+    store.scopes.set('k-event', { sessionId: 's-event', priority: 'event', lane: null });
     store.usd = {};
     reply = { status: 200, body: GEN };
   });
@@ -489,7 +487,7 @@ describe('metering proxy: Google route', () => {
       lane: 'gemini-api', account: 'default', usdMicros: 200 * 4 + 1000 * 0.2 + 80 * 20 })]); // 3.5 Flash is unpriced: Carbon's rate
   });
 
-  it('refuses query strings, other models and methods, unknown sessions, halt and spent budgets without calling Google', async () => {
+  it('refuses query strings, other models and methods, unknown sessions and halt without calling Google; no session budget', async () => {
     const s = { 'x-sbrain-session': 'k-event' };
     expect((await post(port, `${PATH}?key=abc`, s)).status).toBe(404);
     expect((await post(port, '/google/v1beta/models/gemini-3.5-flash:streamGenerateContent', s)).status).toBe(404);
@@ -502,9 +500,8 @@ describe('metering proxy: Google route', () => {
     store.isHalted = false;
     store.ledger.push({ sessionId: 's-event', provider: 'google', model: null, tokens: 10_000, usage: readGoogleUsage({}), incomplete: false, status: 200,
       lane: 'gemini-api', account: 'default', usdMicros: null });
-    const spent = await post(port, PATH, s);
-    expect(spent.status).toBe(402);
-    expect(JSON.parse(spent.body.toString()).error.type).toBe('sbrain_budget_exceeded');
+    expect((await post(port, PATH, s)).status).toBe(200); // metered, never capped (D-315)
+    seen.length = 0;
     // gemini-api's default cap ($2 a day, plan L11) is checked before the call
     store.ledger = [];
     store.usd = { 'gemini-api': { dayMicros: 2_000_000, monthMicros: 2_000_000 } };
@@ -535,9 +532,9 @@ describe.skipIf(!TEST_DB_URL)('metering store (live database)', () => {
 
   it('resolves a session token and its lane, accumulates spend and keeps the latest plan window per lane', async () => {
     const s = await openSession(db.sql, { registry: m0Registry(), timeZone: 'UTC' },
-      { agentId: 'pl:runtime', domain: 'personal', originChannel: 'telegram', ttlSeconds: 600, budgetTokens: 5000, priority: 'owner' });
+      { agentId: 'pl:runtime', domain: 'personal', originChannel: 'telegram', ttlSeconds: 600, priority: 'owner' });
     const store = pgMeterStore(db.sql);
-    expect(await store.resolve(s.token)).toEqual({ sessionId: s.id, priority: 'owner', budgetTokens: 5000, lane: null });
+    expect(await store.resolve(s.token)).toEqual({ sessionId: s.id, priority: 'owner', lane: null });
     await db.sql`UPDATE sessions SET lane = 'claude-b' WHERE id = ${s.id}`; // the gate writes it from the pick (commit 6)
     expect(await store.resolve(s.token)).toMatchObject({ lane: 'claude-b' });
     expect(await store.resolve('x'.repeat(43))).toBeNull();
@@ -545,7 +542,7 @@ describe.skipIf(!TEST_DB_URL)('metering store (live database)', () => {
     const B = { lane: 'claude-b', account: 'b' } as const;
     await store.settle({ sessionId: s.id, provider: 'anthropic', model: 'm', tokens: 120, usage: readUsage({ output_tokens: 3 }), incomplete: false, status: 200, ...A, usdMicros: null });
     await store.settle({ sessionId: s.id, provider: 'anthropic', model: 'm', tokens: 30, usage: readUsage({}), incomplete: true, status: 200, ...B, usdMicros: null });
-    expect(await store.spent(s.id)).toBe(150);
+    expect((await db.sql<{ t: number }[]>`SELECT sum(tokens)::int AS t FROM ledger WHERE session_id = ${s.id}`)[0]?.t).toBe(150);
     expect(await store.halted()).toBe(false);
     await store.observePlan(A, parsePlanHeaders(PLAN_HEADERS));
     await store.observePlan(A, [{ window: '7d', status: 'allowed', utilization: 0.2, resetsAt: new Date(4102444800_000), representative: true }]);

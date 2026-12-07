@@ -72,10 +72,10 @@ export async function runItems(o: EvalRunOptions): Promise<Map<string, ItemOutco
     let stop = false;
     const out = await runItem(deps, item, (t) => { clock.now = t; }).catch((e: unknown): ItemOutcome => {
       // A cassette miss is a stop (D-74): the run fails closed instead of scoring the rest against a gap. So are a halt
-      // and the metering proxy's own refusals (unknown session, halted, budget or plan ceiling, D-207): every later
+      // and the metering proxy's own refusals (unknown session, halted, plan ceiling, D-207): every later
       // item would be refused the same way. A lane that refused (`shed`: the plan or spend ceiling, a usage limit,
       // D-293) is one too: the eval has no picker, so nothing falls over to another lane.
-      stop = e instanceof StepError && (isStop(e) || e.code === 'shed' || (e.code === 'upstream' && [401, 402, 403].includes(e.status ?? 0)));
+      stop = e instanceof StepError && (isStop(e) || e.code === 'shed' || (e.code === 'upstream' && [401, 403].includes(e.status ?? 0)));
       return { id: item.id, route: 'error', raw: null, asks: [], dropped: { asks: 0, commitments: 0 }, cards: [],
         error: e instanceof StepError ? `${e.code}: ${e.message}` : e instanceof Error ? e.message : String(e) };
     });

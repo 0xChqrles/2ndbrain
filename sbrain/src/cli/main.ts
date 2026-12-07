@@ -97,7 +97,7 @@ ops (M4):  status           one screen: serve running, halt/pause, pending cards
                             optional backup-env); nightly from sbrain-backup.timer
            restore-test [--keep]   restore the latest snapshot into a scratch database: dump hash, migration
                             version, row counts, audit chain anchored at the backup's head, data invariants; weekly
-           nightly          the main-flow scenario with live models (plan tokens; fails above its token ceiling)
+           nightly          the main-flow scenario with live models (its token count is reported, never capped)
            heartbeat        ping SBRAIN_HEARTBEAT_URL when serve is running (the external dead-man; every 5 min)
            ops arm | check <kind> ok|fail   arm the dead-man table (provision.sh), or record a check by hand
            help`;

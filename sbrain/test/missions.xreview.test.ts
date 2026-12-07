@@ -7,7 +7,7 @@
 // review is recorded failed and never run again; a failed session is a failed review; a mission with no commit, or one
 // the halt stopped, is reported directly (one that failed otherwise is reviewed); the sweep records a review whose job
 // ended and queues the report; a long schema answer is parsed whole; a halt mid-review and a crash after the review's
-// run are recorded once; the reviewer's notify_owner and mission_start belong to the reviewed mission (D-310).
+// run are recorded once; the reviewer's notify_owner and mission_start belong to the reviewed mission (D-315).
 // Runs only with SBRAIN_TEST_DATABASE_URL; never a real codex account.
 
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
@@ -127,7 +127,7 @@ describe.skipIf(!TEST_DB_URL)('cross-vendor review (live database)', () => {
 
   let n = 0;
   const start = async (): Promise<string> => {
-    const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1000 });
+    const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600 });
     const r = await missionStart(db.sql, { sessionId: s.id, agentId: 'cos', ownerAgent: 'lead:perso', idemKey: `xr-${++n}`,
       brief: { v: 1, title: 'Add the empty-list fallback', brief: 'Handle an empty list in strategy.ts.', repo: 'synthetic/runtime' } });
     if (!r.ok) throw new Error(r.error);
@@ -166,7 +166,7 @@ describe.skipIf(!TEST_DB_URL)('cross-vendor review (live database)', () => {
     // the review ran in the mission's worktree, on the pick's codex account at the review rung (high), with the base
     const x = runs[1];
     expect(x).toMatchObject({ cwd: join(scratch, 'worktrees', 'mission', id), codex: { account: 'main' }, review: { baseBranch: BASE },
-      model: { model: 'gpt-6.2-sol', effort: 'high' }, budgetTokens: 2_000_000, timeoutMs: 20 * 60_000 });
+      model: { model: 'gpt-6.2-sol', effort: 'high' }, timeoutMs: 20 * 60_000 });
     expect(x?.outputSchema).toBeUndefined(); // Codex's review is its own format
     expect(x?.codex?.slot).toMatchObject({ held: false });
     expect(codexSessionsOpen('main')).toBe(0);

@@ -10,7 +10,7 @@
 //     → runLead(callee token)                Claude Code on the host with full tools, the agent's charter (L0) first in
 //                                            its system prompt; answers with consult_reply
 //     → gate.awaitConsultReply(hold 0)       the stored reply, or nothing
-//     → closeSession(callee)                 always, so the child budget is refunded at close
+//     → closeSession(callee)                 always
 // Past orch's wait the Lead keeps running in the background until its session ends (the consult deadline plus the
 // gate's margin), and orch goes on with "Lead: no answer"; a reply that lands then is a late reply (S-async, D-188).
 // The worktree is never removed: it is the Lead's (plan A2); the lease on it is released when the run ends.

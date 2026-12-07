@@ -138,7 +138,7 @@ describe.skipIf(!TEST_DB_URL)('mission_events (live database)', () => {
 
   let n = 0;
   const start = async (): Promise<string> => {
-    const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1000 });
+    const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600 });
     const r = await missionStart(db.sql, { sessionId: s.id, agentId: 'cos', ownerAgent: 'cos', idemKey: `events-${++n}`,
       brief: { v: 1, title: 'Compare passport photo shops', brief: 'Compare three shops near home.', repo: null } });
     if (!r.ok) throw new Error(r.error);

@@ -87,7 +87,7 @@ These were open or contradictory in the map; the defaults below follow spec v2 (
   `rejected` when `ordinaryUsageAllowed` is false or `rateLimitReachedType` is set. A no-op when no codex account is
   configured: CI, replay and the crash harness never spawn codex.
 - C8. Usage: one ledger row per codex turn (tokens from `thread/tokenUsage/updated`, lane `codex`, no dollars), written
-  by the same `llmproxy/` helper; the driver interrupts the turn at the session budget (soft cap).
+  by the same `llmproxy/` helper. (The session-budget soft cap was removed by D-315: tokens are metered, never capped.)
 - C9. Accounts: `CODEX_HOME = <dataDir>/codex/<account>`, mode 0700, signed in on the VPS with `codex login
   --device-auth` (`sbrain codex login <account>` wraps it); never copied from the laptop (refresh tokens break both
   copies). Not in restic: sign in again after a restore. Concurrent codex sessions per account are capped (default 2).

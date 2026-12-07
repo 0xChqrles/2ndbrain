@@ -202,7 +202,6 @@ exports[`sbrain trace (live database, real pipeline with step fakes) > --json ha
     ],
     "session": [
       "agent",
-      "budget_tokens",
       "case_id",
       "closed_at",
       "depth",

@@ -145,7 +145,6 @@ export interface OpenSessionInput {
   parentId?: string | null;
   runId?: string | null;
   ttlSeconds: number;
-  budgetTokens: number;
   /** Shedding class at the metering proxy (D-104): owner-triggered work outlives event-driven work. */
   priority?: 'owner' | 'event';
   /** The lane the session was picked onto (sessions.lane, plan L8): the proxy admits and sheds its calls there. */
@@ -190,7 +189,7 @@ export async function openSessionTx(tx: Tx, deps: GateDeps, input: OpenSessionIn
                             token_hash, budget_tokens, priority, expires_at, created_at, lane)
       VALUES (coalesce(${treeId}::uuid, uuidv7()), ${input.parentId ?? null}, ${input.runId ?? null}, ${input.agentId},
               ${input.domain}, ${depth}, ${input.caseId ?? null}, ${input.originChannel},
-              ${sha256(token)}, ${input.budgetTokens}, ${input.priority ?? 'event'}, ${expiresAt}, ${now}, ${input.lane ?? null})
+              ${sha256(token)}, 0, ${input.priority ?? 'event'}, ${expiresAt}, ${now}, ${input.lane ?? null})
       RETURNING id, tree_id`;
     if (!row) throw new Error('session insert failed');
     await audit(tx, { actor: 'gate', event: 'session.open', ref: row.id, sessionId: row.id,

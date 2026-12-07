@@ -50,11 +50,6 @@ export interface OrchDeps {
   /** How long a forced consult may take before the CoS proposes without it. Default 5 min. */
   consultTimeoutMs?: number;
   /**
-   * Plan-window token budget per step session (D-104). `consult` is the case-tree budget of the CoS session a
-   * consult is made from (D-140: 400k; the Lead gets at most half of what remains).
-   */
-  budgets?: Partial<Record<'qreader' | 'cos' | 'writer' | 'consult' | 'recap' | 'heartbeat' | 'mission' | 'review', number>>;
-  /**
    * The engine pool's lane picker (llmproxy/picker.ts, D-293): runStep opens each session on the lane it picks, or
    * defers the job when the route's whole ladder is out of room. Absent (tests, the replay and crash harnesses): no
    * pick, every session runs on the default plan, as before the pool.
@@ -69,13 +64,6 @@ export interface OrchDeps {
   log?: Logger;
 }
 
-/**
- * `heartbeat`: one CoS heartbeat session; `mission`: a mission's session, and the owning agent's review of its report
- * (plan A8, A9) [ASSUMPTION: 1M and 5M plan tokens, like an owner turn's 3M]; `review`: the cross-vendor review of a
- * mission's commits (D-309) [ASSUMPTION: 2M].
- */
-export const DEFAULT_BUDGETS = { qreader: 20_000, cos: 120_000, writer: 40_000, consult: 400_000, recap: 120_000, heartbeat: 1_000_000,
-  mission: 5_000_000, review: 2_000_000 } as const;
 export const DEFAULT_TRIAGE_MAX_AGE_MS = 72 * 3_600_000;
 export const DEFAULT_CONSULT_TIMEOUT_MS = 5 * 60_000;
 
@@ -184,7 +172,6 @@ export interface StepRunSpec {
   treeId: string;
   caseId: string | null;
   domain: string;
-  budgetTokens: number;
   manifest: JsonObject;
   /** The session's origin and shedding class (default `event`): an owner turn runs as `web`/`cli` with `owner`. */
   originChannel?: 'telegram' | 'cli' | 'web' | 'event' | 'consult';
@@ -233,13 +220,11 @@ export interface StepPick {
 /**
  * Whether a step's error is its lane failing to answer, which another vendor's model may not (plan W1): an upstream
  * error, a timeout, output still invalid after the engine's retry, or an engine error. Not a refusal (`shed`, its own
- * fallover), a stop (halt, kill, cassette miss), the draft check (`draft_rejected`: the content, not the lane), nor
- * the session's own budget (HTTP 402 `sbrain_budget_exceeded`: the same session on another lane is refused alike).
+ * fallover), a stop (halt, kill, cassette miss), nor the draft check (`draft_rejected`: the content, not the lane).
  */
 export function laneFailed(err: unknown): err is StepError {
   if (!(err instanceof StepError)) return false;
-  if (err.code === 'upstream') return err.status !== 402;
-  return err.code === 'timeout' || err.code === 'invalid_output' || err.code === 'engine';
+  return err.code === 'upstream' || err.code === 'timeout' || err.code === 'invalid_output' || err.code === 'engine';
 }
 
 /** The lanes that run the same vendor's models as `lane` (a failure falls over to another vendor, plan W1). */
@@ -335,7 +320,7 @@ export async function runStep<T extends JsonValue>(deps: StepDeps,
   let target: StepTarget | undefined = spec.pinned?.target ?? (first ? targetOf(first) : undefined);
   const session = await openSession(sql, deps.gate, { agentId: spec.sessionAgent ?? spec.agent, domain: spec.domain,
     originChannel: spec.originChannel ?? 'event', caseId: spec.caseId, treeId: spec.treeId, ttlSeconds: spec.ttlSeconds ?? 3600,
-    budgetTokens: spec.budgetTokens, ...(spec.priority ? { priority: spec.priority } : {}), lane: lane ?? null });
+    ...(spec.priority ? { priority: spec.priority } : {}), lane: lane ?? null });
   const [run] = await sql<{ id: string }[]>`
     INSERT INTO runs (session_id, agent_id, runtime, trigger_kind, trigger_ref, tree_id, prompt_bundle_sha,
                       context_manifest, status, engine, model)

@@ -50,7 +50,7 @@ describe.skipIf(!TEST_DB_URL)('a Slack reply executes at most once (property, li
       const fake = new FakeSlackSend();
       let now = new Date('2026-12-01T09:00:00Z');
       const deps: GateDeps = { registry: gateRegistry({ slack: { client: fake } }), timeZone: 'UTC', now: () => now };
-      const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'work', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1 });
+      const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'work', originChannel: 'event', ttlSeconds: 600 });
       n++;
       const p = await propose(db.sql, deps, { sessionId: s.id, caseId: null, what: 'Answer', why: 'Asked', recommend: 'Reply', idem: `prop-${n}`,
         actions: [{ type: 'slack.message.reply', params: { conversation: CONV, thread_ts: THREAD, text: `Reply ${n}.` } }] });

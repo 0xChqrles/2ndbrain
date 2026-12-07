@@ -115,7 +115,7 @@ describe.skipIf(!TEST_DB_URL)('missions (live database)', () => {
     if (!r.ok) throw new Error(r.error);
     return r.mission_id;
   };
-  const session = () => openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1000 });
+  const session = () => openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600 });
   const drain = () => drainJobs(db.sql, { handlers: pipelineHandlers(deps), taskFilter: claimableTasks(deps), backoffMs: () => 0 });
   /** Missions other tests left open are closed, so a sweep here only sees this test's. */
   const closeOthers = () => db.sql`UPDATE missions SET status = 'done' WHERE status IN ('queued', 'running', 'reviewing')`;

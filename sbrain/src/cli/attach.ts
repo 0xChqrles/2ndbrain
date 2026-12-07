@@ -14,7 +14,7 @@ import type { Sql } from '../core/db.js';
 import type { Logger } from '../core/log.js';
 import { gateRegistry } from '../gate/actions.js';
 import { closeSession, isHalted, openSession, type GateDeps } from '../gate/gateway.js';
-import { ATTACH_BUDGET_TOKENS, ATTACH_TTL_SECONDS, attach, remoteControlName, type AttachExitHook, type AttachResult,
+import { ATTACH_TTL_SECONDS, attach, remoteControlName, type AttachExitHook, type AttachResult,
 } from '../harness/attach.js';
 import type { ClaudeCliEngine } from '../harness/claude.js';
 import { fetchMirror, leadWorkspace, leaseLeadWorktree, mirrorDir } from '../harness/repo.js';
@@ -144,7 +144,7 @@ export async function runAttach(args: AttachArgs, d: AttachCommandDeps): Promise
     } else {
       // The session runs on the login's config directory, which holds its credentials and account record (D-179).
       direct = { configDir: leadLoginDir(d.cfg.dataDir) };
-      d.err('Remote Control: this session talks to Anthropic directly on your login (no per-session budget or ledger rows)');
+      d.err('Remote Control: this session talks to Anthropic directly on your login (no ledger rows)');
     }
   }
   let charter: string;
@@ -182,7 +182,7 @@ export async function runAttach(args: AttachArgs, d: AttachCommandDeps): Promise
     },
     async openSession() {
       const s = await openSession(sql, gate, { agentId, domain: project.domain, originChannel: 'cli', priority: 'owner',
-        ttlSeconds: ATTACH_TTL_SECONDS, budgetTokens: ATTACH_BUDGET_TOKENS, lane: lane ?? null });
+        ttlSeconds: ATTACH_TTL_SECONDS, lane: lane ?? null });
       return { sessionId: s.id, token: s.token };
     },
     closeSession: (id) => closeSession(sql, id),

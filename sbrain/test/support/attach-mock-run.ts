@@ -113,9 +113,9 @@ try {
     code = r.code;
     transcript = r.result?.transcript ?? null;
   }
-  const sessions = await db.sql<{ id: string; agent_id: string; origin_channel: string; priority: string; budget_tokens: string;
+  const sessions = await db.sql<{ id: string; agent_id: string; origin_channel: string; priority: string;
     closed: boolean }[]>`
-    SELECT id, agent_id, origin_channel, priority, budget_tokens::text, closed_at IS NOT NULL AS closed FROM sessions`;
+    SELECT id, agent_id, origin_channel, priority, closed_at IS NOT NULL AS closed FROM sessions`;
   const session = sessions[0] ?? null;
   if (transcript === null) {
     // --cli: the transcript is where Claude Code wrote it, in the config dir.

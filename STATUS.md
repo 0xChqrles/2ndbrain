@@ -157,7 +157,7 @@ commit (plan B3); added by commits 7 to 16 [UNVERIFIED]:
   once routing lands, commit 12): `model/list` offers gpt-6.2-sol; the sbrain MCP tools reach the gate through thread
   config `mcp_servers.sbrain` with the bearer from `SBRAIN_SESSION_TOKEN`; the env the app-server sees (`cat
   /proc/<pid>/environ`) holds no Claude, Anthropic, Gemini, Google or API-key variable; token usage per turn matches
-  the account's usage page roughly; a turn interrupted at a small session budget; `sbrain halt` with a Codex turn
+  the account's usage page roughly; `sbrain halt` with a Codex turn
   running a shell command kills the app-server and its children within a second; when `thread/turns/list` first
   lists a turn `turn/start` accepted (D-302: an empty read-back is never trusted, the server is killed).
 - *Codex accounts and poller* (D-303), on the VPS: `deploy.sh` installs the pin (`/opt/sbrain/codex/bin/codex
@@ -364,7 +364,7 @@ end state, 7 bugs fixed (#73). Slack live delivery confirmed for DMs; the Telegr
 - **Halt drill, crash points, nightly** (#37):
   - the S-halt drill runs with the DB stopped and with serve SIGSTOPped. It found two holes, both fixed: approvals from a halt issued with the DB down could run after resume (D-216), and the proxy read the DB before checking the halt (D-217);
   - 56 crash scenarios (32 points, seeded sample, `SBRAIN_CRASH_SEED`), 62/62 green;
-  - `sbrain nightly` runs main-flow on live models under a 150k-token ceiling.
+  - `sbrain nightly` runs main-flow on live models (no token ceiling since D-315).
 - **Evals** (§15.4 item 7): `sbrain eval triage|extraction` (40 + 60 items) on the real Q-reader and tier path. It found a forwarded "URGENT" that could interrupt (D-224, fixed).
 - **On a stand-in VPS** (D-236): an OrbStack Debian 13 arm64 machine with systemd ran:
   - provisioning, twice;

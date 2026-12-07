@@ -54,7 +54,7 @@ describe.skipIf(!TEST_DB_URL)('cockpit (mock Telegram, live database)', () => {
   /** A pending card with a notification row (what orch's notify step creates). */
   async function newCard(text = 'Done, merged this morning. Notes: https://evil.example.com/x', channel = 'general',
     extra: { type: string; params: unknown }[] = []) {
-    const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1000 });
+    const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600 });
     const p = await propose(db.sql, gate, { ask: true, sessionId: s.id, caseId: null, what: 'Alex asks if the fix shipped', why: 'Direct question',
       recommend: 'Reply yes', actions: [{ type: 'chat.send', params: { channel, thread_key: null, text } }, ...extra] });
     if (!p.ok) throw new Error(`propose failed: ${p.reason}`);

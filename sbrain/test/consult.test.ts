@@ -68,8 +68,8 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
     await db.sql`UPDATE system_flags SET value = '{"level": "none"}' WHERE key = 'halt'`;
   });
 
-  const cos = (budgetTokens = 1_000_000) =>
-    openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 3600, budgetTokens });
+  const cos = () =>
+    openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 3600 });
   const consult = async (q: string, extra: Partial<ConsultRequestInput> = {}) => {
     const s = await cos();
     const r = await consultRequest(db.sql, deps, { fromSessionId: s.id, toAgent: 'pl:runtime', request: ask(q), ...extra });
@@ -90,7 +90,6 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
   it('main path: consult → fixture Lead over HTTP → consult.reply row → the caller sees it', async () => {
     const c = await consult('Could we support a new scheduling strategy by Friday?');
     expect(c.callee.agentId).toBe('pl:runtime');
-    expect(c.callee.budgetTokens).toBe(500_000); // 0.5 × the CoS session's remaining budget
     expect(await awaitConsultReply(db.sql, deps, { messageId: c.messageId })).toMatchObject({ status: 'pending' });
 
     const lead = await runLead({ agentId: 'pl:runtime', charter: 'charter', sessionToken: c.callee.token, mcpUrl, cwd: '/nonexistent',
@@ -154,7 +153,7 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
 
     it('an owner Lead session proposes claims with memory_propose and finds them with memory_search (M2)', async () => {
       const owner = await openSession(db.sql, deps, { agentId: 'pl:runtime', domain: 'synthetic', originChannel: 'cli',
-        ttlSeconds: 600, budgetTokens: 1, priority: 'owner' });
+        ttlSeconds: 600, priority: 'owner' });
       const tools = await rpc(owner.token, 'tools/list');
       expect((tools.body?.['result']?.tools as { name: string }[]).map((t) => t.name).sort())
         .toEqual([...MCP_TOOLS].sort());
@@ -211,7 +210,7 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
 
   describe('bounds (§6.3)', () => {
     it('any role may consult any agent session (D-256, D-277); an unknown target or a step is refused', async () => {
-      const q = await openSession(db.sql, deps, { agentId: 'qreader', domain: 'synthetic', originChannel: 'event', ttlSeconds: 60, budgetTokens: 1000 });
+      const q = await openSession(db.sql, deps, { agentId: 'qreader', domain: 'synthetic', originChannel: 'event', ttlSeconds: 60 });
       expect(await consultRequest(db.sql, deps, { fromSessionId: q.id, toAgent: 'pl:runtime', request: ask('x') }))
         .toMatchObject({ ok: true });
       const s = await cos();
@@ -222,7 +221,7 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
     });
 
     it('a consult callee is a child session of its caller, one level deeper', async () => {
-      const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1000 });
+      const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600 });
       const c = await consultRequest(db.sql, deps, { fromSessionId: s.id, toAgent: 'pl:runtime', request: ask('caps?') });
       if (!c.ok) throw new Error(c.reason);
       const [row] = await db.sql<{ depth: number; parent_id: string; origin_channel: string }[]>`
@@ -231,7 +230,7 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
     });
 
     it('depth, cycles and duplicates', async () => {
-      const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1_000_000 });
+      const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600 });
       const a = await consultRequest(db.sql, deps, { fromSessionId: s.id, toAgent: 'pl:runtime', request: ask('depth') });
       if (!a.ok) throw new Error(a.reason);
       expect(await consultRequest(db.sql, deps, { fromSessionId: s.id, toAgent: 'pl:runtime', request: ask('depth') }))
@@ -252,23 +251,15 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
         .toEqual({ ok: false, reason: 'depth' });
     });
 
-    it('fan-out per session and per case, and the child budget halves what remains', async () => {
-      const s = await cos(1000);
+    it('fan-out per session and per case; no token budget (D-315)', async () => {
+      const s = await cos();
       const one = await consultRequest(db.sql, deps, { fromSessionId: s.id, toAgent: 'pl:runtime', request: ask('f1') });
       const two = await consultRequest(db.sql, deps, { fromSessionId: s.id, toAgent: 'pl:other', request: ask('f2') });
-      expect(one.ok && one.callee.budgetTokens).toBe(500);
-      expect(two.ok && two.callee.budgetTokens).toBe(250); // the first child's reservation counts until it closes
       const three = await consultRequest(db.sql, deps, { fromSessionId: s.id, toAgent: 'pl:runtime', request: ask('f3') });
-      expect(three.ok && three.callee.budgetTokens).toBe(125);
+      expect([one.ok, two.ok, three.ok]).toEqual([true, true, true]);
       expect(await consultRequest(db.sql, deps, { fromSessionId: s.id, toAgent: 'pl:runtime', request: ask('f4') }))
         .toEqual({ ok: false, reason: 'fanout_session' }); // three per turn (§6.3)
 
-      const tiny = await cos(1);
-      expect(await consultRequest(db.sql, deps, { fromSessionId: tiny.id, toAgent: 'pl:runtime', request: ask('broke') }))
-        .toEqual({ ok: false, reason: 'budget' });
-      const capped = await cos(1000);
-      const c = await consultRequest(db.sql, deps, { fromSessionId: capped.id, toAgent: 'pl:runtime', request: ask('cap'), requestedBudgetTokens: 100 });
-      expect(c.ok && c.callee.budgetTokens).toBe(100);
 
       const [kase] = await db.sql<{ id: string }[]>`
         INSERT INTO cases (domain, thread_key, ask_hash) VALUES ('synthetic', 'sim:runtime:9', ${sha256('ask')}) RETURNING id`;
@@ -393,7 +384,7 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
       if (!e) throw new Error('event insert failed');
       real[domain] = e.id;
     }
-    const personal = await openSession(db.sql, deps, { agentId: 'cos', domain: 'personal', originChannel: 'event', ttlSeconds: 60, budgetTokens: 1 });
+    const personal = await openSession(db.sql, deps, { agentId: 'cos', domain: 'personal', originChannel: 'event', ttlSeconds: 60 });
     const seen = (await toolCall(personal.token, 'memory_search', { query: 'scheduler' })).payload?.['hits'] as { id: string }[];
     expect(seen.map((h) => h.id).sort()).toEqual([real['work'], real['personal']].sort());
     expect((await toolCall(personal.token, 'memory_get', { id: real['work'] })).payload).toMatchObject({ ok: true });
@@ -406,7 +397,7 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
 
     // Claims split the same way: a synthetic claim is invisible to a real session.
     const owner = await openSession(db.sql, deps, { agentId: 'pl:runtime', domain: 'synthetic', originChannel: 'cli',
-      ttlSeconds: 600, budgetTokens: 1, priority: 'owner' });
+      ttlSeconds: 600, priority: 'owner' });
     const p = await toolCall(owner.token, 'memory_propose', { kind: 'decision', text: 'The scheduler keeps a synthetic quota' });
     const claimId = p.payload?.['claim_id'] as string;
     expect((await toolCall(owner.token, 'memory_get', { id: claimId })).payload).toMatchObject({ ok: true });

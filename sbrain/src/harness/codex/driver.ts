@@ -17,16 +17,15 @@
 //     `model/rerouted` is logged as a floor event and reported as a `rerouted` driver event.
 //   • Turn: `turn/start`, then the notifications until `turn/completed`: the final agent message, the tool calls
 //     (`mcp__<server>__<tool>`, `shell`, `apply_patch`, …), the turn's usage from `thread/tokenUsage/updated` deltas.
-//     A timeout, the caller's signal, interrupt() or the session budget (C8, a soft cap) sends `turn/interrupt`; an
-//     interrupt that does not land within INTERRUPT_GRACE_MS kills the tree. A session already at its budget starts
-//     no turn. `turn/start` is never re-sent (C5): a stop while it is pending waits for its answer (the turn it names
-//     is then interrupted); an answer lost for REQUEST_TIMEOUT_MS is read back with `thread/turns/list`, and the turn
-//     the server started is followed; when the read shows no new turn or fails, the app-server is killed, so a turn the
-//     read missed cannot run unseen, and the turn's state is reported unknown (D-302). A lost connection ends the
+//     A timeout, the caller's signal or interrupt() sends `turn/interrupt`; an interrupt that does not land within
+//     INTERRUPT_GRACE_MS kills the tree. The tokens are metered, never capped (D-315). `turn/start` is never re-sent
+//     (C5): a stop while it is pending waits for its answer (the turn it names is then interrupted); an answer lost
+//     for REQUEST_TIMEOUT_MS is read back with `thread/turns/list`, and the turn the server started is followed; when
+//     the read shows no new turn or fails, the app-server is killed, so a turn the read missed cannot run unseen, and the turn's state is reported unknown (D-302). A lost connection ends the
 //     session, the turn's state unknown.
 //   • Review (plan M4, D-309): review() sends `review/start` (target `baseBranch`, delivery inline) on the session's
-//     thread instead of `turn/start`, under the same rules (never re-sent, read back when its answer is lost, the
-//     budget, interrupt); the reply is the `exitedReviewMode` item's review text. The thread config sets
+//     thread instead of `turn/start`, under the same rules (never re-sent, read back when its answer is lost,
+//     interrupt); the reply is the `exitedReviewMode` item's review text. The thread config sets
 //     `model_reasoning_effort` to the rung's effort, since `review/start` takes no effort of its own [UNVERIFIED live:
 //     that review mode honours it].
 //   • Metering (plan C7, C8, C9, D-303): each turn that reported tokens goes to `engine.onTurnUsage` (serve: one
@@ -282,7 +281,7 @@ export function toolName(item: ThreadItem): string | null {
   }
 }
 
-type StopWhy = 'timeout' | 'interrupted' | 'budget';
+type StopWhy = 'timeout' | 'interrupted';
 
 /** Codex's error class (`codexErrorInfo`: a name, or a one-key object such as `{httpConnectionFailed: …}`), null when none. */
 export function codexErrorKind(info: CodexErrorInfo | null | undefined): string | null {
@@ -533,11 +532,6 @@ class CodexSession implements DriverSession {
         ...(run.errorInfo !== null ? { errorInfo: run.errorInfo } : {}) });
     if (this.#resumeError !== null) return fail('failed', this.#resumeError);
     if (this.#dead !== null || this.#threadId === null) return fail('failed', `the codex session has ended: ${this.#dead ?? 'no thread'}`);
-    const budget = this.#o.budgetTokens;
-    if (budget !== undefined && this.#used.total >= budget) {
-      // Over the soft cap already (an earlier turn crossed it): no new model response (C8).
-      return fail('failed', `session budget reached (${this.#used.total} of ${budget} tokens): turn not started`);
-    }
     const threadId = this.#threadId;
     const timer = setTimeout(() => run.requestStop('timeout'), t.timeoutMs);
     const onAbort = (): void => run.requestStop('interrupted');
@@ -598,7 +592,6 @@ class CodexSession implements DriverSession {
         return { ok: true, text, toolCalls: [...run.toolCalls], durationMs: Date.now() - started, ...this.#turnUsage(run) };
       }
       if (run.stop === 'timeout') return fail('timeout', 'timeout');
-      if (run.stop === 'budget') return fail('failed', `session budget reached (${this.#used.total} of ${this.#o.budgetTokens} tokens): turn interrupted`);
       if (run.stop === 'interrupted') return fail('failed', 'interrupted');
       if (c === null) return fail('failed', `the app-server connection ended during the turn (${this.#dead ?? 'closed'})${this.#stderrTail()}`);
       if (c.status === 'completed') return fail('no_reply', 'the turn completed with no agent message');
@@ -687,7 +680,7 @@ class CodexSession implements DriverSession {
   /**
    * One `thread/tokenUsage/updated`: the change in the thread's cumulative total since the last one (a repeat adds
    * nothing); on a resumed thread the first one counts its `last` (the total holds earlier sessions) [ASSUMPTION: one
-   * update per model response, `last` that response]. Over the session budget, the running turn is interrupted (C8).
+   * update per model response, `last` that response]. Information only: nothing is capped (D-315).
    */
   #onUsage(total: TokenUsageBreakdown, last: TokenUsageBreakdown): void {
     const prev = this.#lastTotal;
@@ -703,11 +696,6 @@ class CodexSession implements DriverSession {
     addTokens(this.#used, delta);
     const run = this.#run;
     if (run !== null) addTokens(run.usage, delta);
-    const budget = this.#o.budgetTokens;
-    if (run !== null && budget !== undefined && this.#used.total >= budget) {
-      this.#engine.log?.info('codex_session_budget_reached', { account: this.#engine.account, used: this.#used.total, budget });
-      run.requestStop('budget');
-    }
   }
 
   #stderrTail(): string {

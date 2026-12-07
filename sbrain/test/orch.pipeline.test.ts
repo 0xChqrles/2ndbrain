@@ -484,7 +484,7 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
   });
 
   it('a caseless action an agent asks about (action_submit, ask: true) reaches the owner as a card, once (D-258)', async () => {
-    const sess = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1 });
+    const sess = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600 });
     const r = await propose(db.sql, gate, { sessionId: sess.id, caseId: null, what: 'Post the release note', why: 'v0.9 is tagged',
       recommend: 'Approve to run it', ask: true, actions: [{ type: 'chat.send', params: { channel: 'general', thread_key: null,
         text: 'v0.9 is out.' } }] });
@@ -928,7 +928,7 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
   it('own echo: an outbound message sbrain sent is not the owner\'s; the route waits, bounded, while a send runs (T8)', async () => {
     await realSources();
     fakes.script = () => fyi();
-    const sess = await openSession(db.sql, gate, { agentId: 'cos', domain: 'personal', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1 });
+    const sess = await openSession(db.sql, gate, { agentId: 'cos', domain: 'personal', originChannel: 'event', ttlSeconds: 600 });
     const send = async (o: { status: 'executing' | 'succeeded' | 'unknown'; ref: string | null; startedAgoMs: number;
       text?: string; finishedAgoMs?: number }) => {
       const params = o.text === undefined ? {} : { chat: '5000000002', text: o.text };

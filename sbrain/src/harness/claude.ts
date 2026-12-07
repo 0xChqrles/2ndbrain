@@ -37,8 +37,6 @@ export interface ClaudeCliEngine {
   claudeBin?: string;
   /** The lane's env (§12, step 4), e.g. its CLAUDE_CONFIG_DIR: over the parent's env, under the metering variables. */
   laneEnv?: Readonly<Record<string, string>>;
-  /** CLAUDE_CODE_MAX_OUTPUT_TOKENS; unset: the CLI's default. */
-  maxOutputTokens?: number;
   /** The route table (`<systemDir>/models.yaml`, D-285); unset: the repo's. */
   models?: Models;
 }
@@ -133,7 +131,7 @@ export const STRIPPED_ENV: readonly string[] = ['ANTHROPIC_API_KEY', 'ANTHROPIC_
  * parent's and laneEnv's copies of either are dropped.
  */
 export function sessionEnv(o: { parentEnv: NodeJS.ProcessEnv; laneEnv?: Readonly<Record<string, string>> | undefined;
-  proxyUrl: string; auth: ClaudeAuth; sessionToken: string; maxOutputTokens?: number | undefined }): Record<string, string> {
+  proxyUrl: string; auth: ClaudeAuth; sessionToken: string }): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(o.parentEnv)) if (v !== undefined && !STRIPPED_ENV.includes(k)) env[k] = v;
   for (const [k, v] of Object.entries(o.laneEnv ?? {})) if (!STRIPPED_ENV.includes(k)) env[k] = v;
@@ -148,7 +146,6 @@ export function sessionEnv(o: { parentEnv: NodeJS.ProcessEnv; laneEnv?: Readonly
     // to other Anthropic endpoints. The CLI stays at its pinned version.
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
     DISABLE_AUTOUPDATER: '1',
-    ...(o.maxOutputTokens ? { CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(o.maxOutputTokens) } : {}),
   };
 }
 
@@ -175,7 +172,7 @@ export function leadProcess(engine: ClaudeCliEngine, o: LeadLaunchOptions & {
   const lane = resolveClaudeAuth(engine.credentials, engine.lane);
   if (lane === null) throw new Error(engine.lane ? `lane ${engine.lane} is not configured` : 'no Claude lane configured');
   const env = sessionEnv({ parentEnv: o.parentEnv ?? process.env, laneEnv: engine.laneEnv, proxyUrl: engine.proxyUrl,
-    auth: lane.auth, sessionToken: o.sessionToken, maxOutputTokens: engine.maxOutputTokens });
+    auth: lane.auth, sessionToken: o.sessionToken });
   if (o.interactive?.direct === true) {
     // Remote Control runs only on a full-scope login talking to api.anthropic.com (D-179): no proxy, no setup token,
     // and it needs Claude Code's feature-flag evaluation. The gate session token stays: MCP tools go through the gate.

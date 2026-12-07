@@ -4,7 +4,7 @@
 // danger-full-access, developerInstructions, the sbrain MCP server through thread config with the token left in the
 // env), the allowlisted env (zero tolerance for another vendor's credential, D-243), the model check against
 // model/list, turns (reply, tool calls, events, usage deltas), server requests answered, resume and a gone thread,
-// timeouts, interrupts and the session budget ending in `turn/interrupt` (and refusing a turn once reached),
+// timeouts and interrupts ending in `turn/interrupt`, tokens metered and never capped (D-315),
 // `turn/start` never re-sent (a stop while it is pending waits for its answer; a lost answer is read back with
 // thread/turns/list, a resumed thread's earlier turns never taken for it, and the app-server killed when the read shows
 // no new turn, D-302), failed and reply-less turns, a lost connection, `model/rerouted`, close (also mid-turn), and
@@ -132,7 +132,7 @@ describe('sessions and turns', () => {
   it('a fresh session: thread shape, a turn with tool calls, events and usage; a second turn sums usage', async () => {
     const f = fake({ tools: ['sbrain/memory_search', 'docs/lookup'], reply: 'all done', usage: { input: 1200, cachedInput: 800, output: 90 } });
     const log = memLog();
-    const s = await codexDriver(engine(f.bin, { log })).open({ ...OPEN, systemAppend: () => 'charter from a function', budgetTokens: 1_000_000 });
+    const s = await codexDriver(engine(f.bin, { log })).open({ ...OPEN, systemAppend: () => 'charter from a function' });
     expect(liveCount()).toBeGreaterThan(0);
     expect(s.engine).toBe('codex');
     expect(s.engineSessionId).toMatch(/^thread-/);
@@ -299,7 +299,7 @@ describe('resume', () => {
   it('a resumed thread counts only this session\'s tokens, not the total it carries', async () => {
     const f = fake({ history: { 'thread-big': { replies: ['earlier'], total: { input: 1_900_000, output: 100_000 } } },
       usage: { input: 100, output: 10 } });
-    const s = await codexDriver(engine(f.bin)).open({ ...OPEN, start: { kind: 'resume', id: 'thread-big' }, budgetTokens: 1_000_000 });
+    const s = await codexDriver(engine(f.bin)).open({ ...OPEN, start: { kind: 'resume', id: 'thread-big' } });
     const r = await s.turn('next', { timeoutMs: 10_000 });
     expect(r).toMatchObject({ ok: true, usage: { inputTokens: 100, outputTokens: 10 } });
     expect(s.usage()).toMatchObject({ inputTokens: 100, outputTokens: 10 });
@@ -365,37 +365,14 @@ describe('stopping a turn (C5, C8): turn/interrupt, never a second turn/start', 
     }
   }, 30_000);
 
-  it('the session budget interrupts the turn once the reported tokens reach it (soft cap)', async () => {
-    const f = fake({ hang: true, usageEarly: true, usage: { input: 900, output: 100 } });
-    const log = memLog();
-    const r = await runOneTurn(codexDriver(engine(f.bin, { log })), { ...OPEN, budgetTokens: 500 }, 'big', { timeoutMs: 10_000 });
-    expect(r).toMatchObject({ ok: false, reason: 'failed', detail: 'session budget reached (1000 of 500 tokens): turn interrupted',
-      usage: { inputTokens: 900, outputTokens: 100 } });
-    expect(sent(f.received(), 'turn/interrupt')).toHaveLength(1);
-    expect(log.lines.some((l) => l.msg === 'codex_session_budget_reached')).toBe(true);
-  }, 30_000);
-
-  it('the budget is the session\'s: a later turn that crosses it is interrupted; once reached, no turn starts', async () => {
-    const f = fake({ hangFromTurn: 2, usageEarly: true, usage: { input: 270, output: 30 } });
-    const s = await codexDriver(engine(f.bin)).open({ ...OPEN, budgetTokens: 500 });
-    expect(await s.turn('one', { timeoutMs: 10_000 })).toMatchObject({ ok: true, usage: { inputTokens: 270, outputTokens: 30 } });
-    expect(await s.turn('two', { timeoutMs: 10_000 })).toMatchObject({ ok: false, reason: 'failed',
-      detail: 'session budget reached (600 of 500 tokens): turn interrupted', usage: { inputTokens: 270, outputTokens: 30 } });
-    expect(await s.turn('three', { timeoutMs: 10_000 })).toMatchObject({ ok: false, reason: 'failed', toolCalls: [],
-      detail: 'session budget reached (600 of 500 tokens): turn not started' });
+  it('tokens are metered, never capped (D-315): turns past any former budget complete, and the next one starts', async () => {
+    const f = fake({ usageEarly: true, usage: { input: 900_000, output: 100_000 } });
+    const s = await codexDriver(engine(f.bin)).open({ ...OPEN });
+    expect(await s.turn('one', { timeoutMs: 10_000 })).toMatchObject({ ok: true, usage: { inputTokens: 900_000, outputTokens: 100_000 } });
+    expect(await s.turn('two', { timeoutMs: 10_000 })).toMatchObject({ ok: true });
     await s.close();
     expect(sent(f.received(), 'turn/start')).toHaveLength(2);
-    expect(sent(f.received(), 'turn/interrupt')).toHaveLength(1);
-  }, 30_000);
-
-  it('a turn that completes over the budget succeeds; the next one does not start', async () => {
-    const f = fake({ usage: { input: 900, output: 100 } }); // reported at the turn's end, with its reply
-    const s = await codexDriver(engine(f.bin)).open({ ...OPEN, budgetTokens: 500 });
-    expect(await s.turn('one', { timeoutMs: 10_000 })).toMatchObject({ ok: true });
-    expect(await s.turn('two', { timeoutMs: 10_000 })).toMatchObject({ ok: false, reason: 'failed',
-      detail: 'session budget reached (1000 of 500 tokens): turn not started' });
-    await s.close();
-    expect(sent(f.received(), 'turn/start')).toHaveLength(1);
+    expect(sent(f.received(), 'turn/interrupt')).toHaveLength(0);
   }, 30_000);
 
   it('a lost turn/start answer is read back with thread/turns/list and the started turn followed, not re-sent', async () => {

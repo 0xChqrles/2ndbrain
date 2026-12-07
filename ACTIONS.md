@@ -230,14 +230,14 @@ With root agents and a payment card, halt is the main remaining control, so its 
 
 Removed (D-239).
 
-### 9.10 Budgets — D-25, D-104
+### 9.10 Budgets — D-25, D-104, D-315
 
-Budgets limit **plan-window usage and API spend**, so that background work never starves the owner and the pool
-never burns a lane (§12):
+**Agents have no token budget: they do the task they were given** (owner directive 2026-12-07, D-315). No session,
+consult, mission, case tree, owner turn, attach or nightly run is capped in tokens; the ledger meters every call as
+information (the trace, `runs.tokens`, the brief's Lanes line), never as enforcement. `sessions.budget_tokens` stays
+in the schema, written 0 and read by nothing. What remains below limits the lanes, not the agents' work:
 
 - per lane and account: the owner reserve (system work stops at it; owner work may go to 95%, D-207);
-- per mission: a plan-token cap by mode (code, deepcode, ultracode), converted from the v1.1 dollar caps;
-- per case tree and per consult (as measured in S05: a case tree on the subscription is 400k weighted tokens);
 - per sender and per source per day for event-triggered work, against floods (D-189);
 - API lanes (`claude-api`, `gemini-api`, Browser Use) in dollars per day and month, with the
   provider-side caps set as a backstop;
@@ -247,7 +247,7 @@ The ledger is the proxy's (built); the Codex poller and the API lanes add rows t
 
 *As built (D-303, step 4):* each codex turn adds one ledger row on its session (lane `codex`, provider `openai`,
 `tokens` = the turn's total tokens as Codex reports them, no dollars: the ChatGPT plan bills it), so a session's
-ledger sum, which the proxy and the consult budget read, counts its codex turns; the codex poller writes each account's
+ledger sum counts its codex turns (information only, D-315); the codex poller writes each account's
 windows to `plan_windows`. Both writers are in `llmproxy/` like the proxy's.
 
 *As built (D-290, step 4):* every proxy ledger row carries the lane and account of the credential that served it.

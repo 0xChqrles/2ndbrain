@@ -16,7 +16,7 @@ import { CaptureOutput, type Capture } from '../core/protocol.js';
 import { bulkConfirmable } from '../gate/claims.js';
 import { enqueue } from './jobs.js';
 import { deliverRow, notifierDeps } from './notifier.js';
-import { DEFAULT_BUDGETS, quoteInText, runStep, type OrchDeps } from './support.js';
+import { quoteInText, runStep, type OrchDeps } from './support.js';
 
 export type Surface = 'chat' | 'attach' | 'remote' | 'app' | 'telegram';
 
@@ -101,7 +101,7 @@ export async function closeThread(deps: OrchDeps, threadId: string): Promise<Rec
   const recap = deps.steps.recap;
 
   const out = await runStep(deps, { agent: 'recap', runtime: 'step', triggerKind: 'thread', triggerRef: threadId,
-    treeId: threadId, caseId: null, domain: t.domain, budgetTokens: deps.budgets?.recap ?? DEFAULT_BUDGETS.recap,
+    treeId: threadId, caseId: null, domain: t.domain,
     manifest: { thread: threadId, turns: turns.length }, pick: { route: 'recap' } },
   (auth) => recap.capture({ thread: { agent: t.agent_id, project: t.project, mode: t.mode },
     turns: turns.map((m) => ({ seq: m.seq, author: m.author, text: m.text })) }, auth),

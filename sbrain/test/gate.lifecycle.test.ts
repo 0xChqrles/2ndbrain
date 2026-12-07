@@ -95,7 +95,7 @@ describe.skipIf(!TEST_DB_URL)('approval lifecycle (live database)', () => {
   }
 
   async function card(actions: { type: string; params: unknown }[], caseId: string | null, supersedes?: string) {
-    const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 3600, budgetTokens: 1 });
+    const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 3600 });
     const r = await propose(db.sql, deps, { ask: true, sessionId: s.id, caseId, what: 'Alex asks a question', why: 'Direct ask', recommend: 'Reply',
       actions, ...(supersedes === undefined ? {} : { supersedes }) });
     return r;

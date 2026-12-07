@@ -159,7 +159,7 @@ export function chatActivation(deps: StepDeps, o: { agentId: string; domain: str
     let out: { text: string };
     try {
       out = await runStep(deps, { agent: o.agentId, runtime: 'agent', triggerKind: 'message', triggerRef: t.messageId,
-        treeId: t.messageId, caseId: null, domain: o.domain, budgetTokens: TURN_BUDGET_TOKENS, originChannel: 'cli', priority: 'owner',
+        treeId: t.messageId, caseId: null, domain: o.domain, originChannel: 'cli', priority: 'owner',
         ttlSeconds: TURN_TTL_SECONDS, crashAt: null, manifest: { thread: t.threadId, message: t.messageId, mode: t.mode },
         // The owner's terminal sessions run on the plans only (plan L7): with no room the turn says so, nothing runs.
         pick: { route: o.route?.(t.mode) ?? 'lead', only: ['claude-plans'], harness: 'claude', prefer: o.prefer?.() ?? null,
@@ -203,7 +203,6 @@ export const CHAT_USAGE = 'usage: sbrain chat <pl:<project> | cos | lead:pro | l
 const TURN_TIMEOUT_MS = 5 * 60_000;
 /** The turn's gate session: its two tries (first and redo) and a margin [ASSUMPTION: as the web turn, 30 min]. */
 const TURN_TTL_SECONDS = 30 * 60;
-const TURN_BUDGET_TOKENS = 3_000_000;
 
 /** `sbrain chat …` from the command line (needs `sbrain serve`: its metering proxy, gate MCP endpoint and orch). */
 export async function runChatCommand(argv: readonly string[], log: import('../core/log.js').Logger): Promise<number> {

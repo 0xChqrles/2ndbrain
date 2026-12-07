@@ -124,7 +124,7 @@ stop, it alerts you. That covers "the box is down" without any code on the box.
 
 Then it runs the selftest.
 
-**The nightly live run** (04:30) plays the main flow with live models (plan tokens, under 150k weighted), the fixture
+**The nightly live run** (04:30) plays the main flow with live models (its tokens counted, never capped, D-315), the fixture
 Lead and a mock Telegram, on a scratch database. It sends nothing to anyone.
 
 ## Network

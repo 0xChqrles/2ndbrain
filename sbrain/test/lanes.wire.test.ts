@@ -52,8 +52,7 @@ describe.skipIf(!TEST_DB_URL)('the lane pick in the activations (live database)'
   };
   const step = (o: Partial<StepRunSpec> = {}): StepRunSpec => {
     const r = ref();
-    return { agent: 'qreader', runtime: 'step', triggerKind: 'event', triggerRef: r, treeId: r, caseId: null, domain: 'synthetic',
-      budgetTokens: 1000, manifest: {}, pick: { route: 'qreader' }, ...o };
+    return { agent: 'qreader', runtime: 'step', triggerKind: 'event', triggerRef: r, treeId: r, caseId: null, domain: 'synthetic', manifest: {}, pick: { route: 'qreader' }, ...o };
   };
   const usage = { model: 'claude-opus-5-5', inputTokens: 100, outputTokens: 20, cacheReadTokens: 5, cacheWriteTokens: 0, thinkingTokens: 3 };
   const runOf = async (spec: StepRunSpec) => (await db.sql<{ status: string; engine: string | null; model: string | null;
@@ -206,9 +205,8 @@ describe.skipIf(!TEST_DB_URL)('the lane pick in the activations (live database)'
     }, (o) => o as JsonObject)).rejects.toMatchObject({ code: 'engine', message: 'claude: exit 1, no JSON result' });
     expect(lanes).toEqual(['gemini-api', 'claude-a']);
     expect(await runOf(both)).toEqual([expect.objectContaining({ status: 'failed', engine: 'claude-a' })]);
-    // Not a lane failure: the draft check's refusal, the session's own budget (402), a halt. One call, no fallover.
-    for (const stop of [new StepError('draft_rejected', 'writer: draft check failed twice'),
-      new StepError('upstream', 'gemini: HTTP 402 sbrain_budget_exceeded', 402), new StepError('halted', 'gemini: halted', 403)]) {
+    // Not a lane failure: the draft check's refusal, a halt. One call, no fallover.
+    for (const stop of [new StepError('draft_rejected', 'writer: draft check failed twice'), new StepError('halted', 'gemini: halted', 403)]) {
       const w = writer();
       let calls = 0;
       await expect(runStep({ sql: db.sql, gate, picker: picker(ALL) }, w, async () => { calls++; throw stop; }, (o) => o as JsonObject))
@@ -252,7 +250,7 @@ describe.skipIf(!TEST_DB_URL)('the lane pick in the activations (live database)'
     const ask = async (mode: 'quick' | 'thorough', lane?: Lane) => {
       const r = ref();
       const from = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', treeId: r,
-        ttlSeconds: 600, budgetTokens: 1_000_000 });
+        ttlSeconds: 600 });
       const req = await consultRequest(db.sql, gate, { fromSessionId: from.id, toAgent: 'lead:perso', caseId: null,
         request: { v: 1, question: 'Is the dentist booked?', why: 'test', want: 'feasibility', mode, context_refs: [] },
         ...(lane ? { lane } : {}) });

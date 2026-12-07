@@ -57,7 +57,7 @@ export interface ConsultToRun {
   request: ConsultRequest;
   deadline: Date;
   /** The callee session: its token is shown once, here; the runner closes the session when the callee ends. */
-  callee: { agentId: string; sessionId: string; token: string; budgetTokens: number };
+  callee: { agentId: string; sessionId: string; token: string };
 }
 
 export type ToolResult<T extends object> = ({ ok: true } & T) | { ok: false; error: string };

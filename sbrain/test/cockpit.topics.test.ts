@@ -201,7 +201,7 @@ describe.skipIf(!TEST_DB_URL)('cockpit forum topics (mock Telegram, live databas
 
     // A card goes to the CoS topic, and its buttons work from the forum.
     tg.clear();
-    const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1000 });
+    const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600 });
     const p = await propose(db.sql, gate, { ask: true, sessionId: s.id, caseId: null, what: 'Reply to Alex', why: 'Asked', recommend: 'Send',
       actions: [{ type: 'chat.send', params: { channel: 'general', thread_key: null, text: 'Yes, shipped.' } }] });
     if (!p.ok) throw new Error(p.reason);

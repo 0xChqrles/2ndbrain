@@ -39,7 +39,7 @@ export interface FakeScript {
   serverRequests?: Array<{ method: string; params: unknown }>;
   /** Tokens each turn reports in `thread/tokenUsage/updated` (`last`; `total` is the thread's running sum, as Codex's). */
   usage?: { input: number; cachedInput?: number; output: number };
-  /** The turn's usage is reported right after `turn/started` (then repeated, unchanged, at its end): a budget can trip mid-turn. */
+  /** The turn's usage is reported right after `turn/started` (then repeated, unchanged, at its end). */
   usageEarly?: boolean;
   /** Requests the fake acts on but never answers (a lost answer: the turn starts, its `turn/start` reply never comes). */
   dropReply?: string[];

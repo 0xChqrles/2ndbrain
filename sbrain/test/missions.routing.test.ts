@@ -114,7 +114,7 @@ describe.skipIf(!TEST_DB_URL)('mission routing (live database)', () => {
 
   let n = 0;
   const start = async (): Promise<string> => {
-    const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1000 });
+    const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600 });
     const r = await missionStart(db.sql, { sessionId: s.id, agentId: 'cos', ownerAgent: 'lead:perso', idemKey: `route-${++n}`,
       brief: { v: 1, title: 'Compare passport photo shops', brief: 'Compare three shops near home.', repo: null } });
     if (!r.ok) throw new Error(r.error);
@@ -143,8 +143,8 @@ describe.skipIf(!TEST_DB_URL)('mission routing (live database)', () => {
     const report = MissionReport.parse(m?.report);
     expect(report).toMatchObject({ status: 'done', summary: 'Compared three shops: the one on rue Lepic is cheapest.',
       engine: { kind: 'codex', lane: 'codex', account: 'main', model: 'gpt-6.2-sol' } });
-    expect(runs.map((r) => [r.purpose, r.codex?.account, r.lane, r.model, r.budgetTokens])).toEqual([
-      ['mission', 'main', undefined, { model: 'gpt-6.2-sol', effort: 'medium' }, 5_000_000]]);
+    expect(runs.map((r) => [r.purpose, r.codex?.account, r.lane, r.model])).toEqual([
+      ['mission', 'main', undefined, { model: 'gpt-6.2-sol', effort: 'medium' }]]);
     // the session ran on the slot the pick took, and released it when it closed
     expect(runs[0]?.codex?.slot).toMatchObject({ account: 'main', held: false });
     expect(codexSessionsOpen('main')).toBe(0);

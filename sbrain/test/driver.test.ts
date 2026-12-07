@@ -45,7 +45,7 @@ describe('Claude launch snapshots (no behaviour change, plan M1)', () => {
       fresh: launch(ENGINE, { session: { id: SID } }),
       resume: launch(ENGINE, { session: { id: SID, resume: true } }),
       thorough: launch(ENGINE, { mode: 'thorough', session: { id: SID } }),
-      planB: launch({ ...ENGINE, lane: 'claude-b', laneEnv: { CLAUDE_CONFIG_DIR: '/lanes/claude' }, maxOutputTokens: 32000 }),
+      planB: launch({ ...ENGINE, lane: 'claude-b', laneEnv: { CLAUDE_CONFIG_DIR: '/lanes/claude' } }),
       api: launch({ ...ENGINE, lane: 'claude-api', claudeBin: '/opt/sbrain/claude/bin/claude' }),
       interactive: launch(ENGINE, { interactive: { sessionId: SID, remoteControl: 'lead-runtime' } }),
       direct: launch(ENGINE, { interactive: { sessionId: SID, direct: true }, directConfigDir: '/home/o/.sbrain-lead-login' }),

@@ -30,7 +30,7 @@ import { SLACK_SEND_TYPES, slackEscape, slackReplyTarget } from '../gate/slack.j
 import { TELEGRAM_SEND_TYPES, telegramTopicOf } from '../gate/telegram.js';
 import { checkSinkText, formatFlags } from '../core/containment.js';
 import { StepError } from '../runner/engine.js';
-import { cardLine, DEFAULT_BUDGETS, DEFAULT_CONSULT_TIMEOUT_MS, getStage, loadOwnerSettings, normalizeForQuote, runOutput,
+import { cardLine, DEFAULT_CONSULT_TIMEOUT_MS, getStage, loadOwnerSettings, normalizeForQuote, runOutput,
   runStep, threadMessages, transitionCase, type CaseState, type NextJob, type OrchDeps } from './support.js';
 
 export interface CaseRow {
@@ -182,7 +182,7 @@ export async function consultStage(deps: OrchDeps, caseId: string, revision: num
     const out = await runStep(deps, { agent: lead, sessionAgent: 'cos', runtime: 'agent', triggerKind: consultKind(revision),
       crashAt: 'orch.step.consult.after_model_call',
       triggerRef: caseId, treeId: c.tree_id, caseId, domain: c.domain,
-      budgetTokens: deps.budgets?.consult ?? DEFAULT_BUDGETS.consult, manifest: { case: caseId, want: 'feasibility' },
+      manifest: { case: caseId, want: 'feasibility' },
       // The Lead's lane (plan L7): the lead ladder, the other plan then the API lane; the callee session carries it.
       pick: { route: request.mode === 'thorough' ? 'lead_thorough' : 'lead', harness: 'claude' } },
     (auth) => deps.steps.consulter.consult({ caseId, treeId: c.tree_id, domain: c.domain, leadAgent: lead, projectId,
@@ -333,7 +333,7 @@ export async function cosCaseStage(deps: OrchDeps, caseId: string, revision: num
     githubRepo: deps.github?.repo ?? null,
   };
   const out = CosCaseOutput.parse(await runStep(deps, { agent: 'cos', runtime: 'step', triggerKind: caseKind(revision),
-    triggerRef: caseId, treeId: c.tree_id, caseId, domain: c.domain, budgetTokens: deps.budgets?.cos ?? DEFAULT_BUDGETS.cos,
+    triggerRef: caseId, treeId: c.tree_id, caseId, domain: c.domain,
     pick: { route: 'cos' },
     // thread_seen / thread_since: what the CoS decided on, for the gate's staleness check at propose (S-stale, D-259).
     manifest: { case: caseId, revision, thread: input.thread.length, consult: input.consult.status,
@@ -365,7 +365,7 @@ export async function draftStage(deps: OrchDeps, caseId: string, revision: numbe
   for (let i = 0; i < WRITER_TRIES && fallback; i++) {
     try {
       await runStep(deps, { agent: 'writer', runtime: 'step', triggerKind: caseKind(revision), triggerRef: caseId,
-        treeId: c.tree_id, caseId, domain: c.domain, budgetTokens: deps.budgets?.writer ?? DEFAULT_BUDGETS.writer,
+        treeId: c.tree_id, caseId, domain: c.domain,
         manifest: { case: caseId, revision, lang: cos.content_spec.lang },
         // Gemini, then Opus on a plan (plan L6, W1), when Gemini refused (`shed`) or failed to answer (an error, a
         // timeout, invalid output: fallOverOnFailure); with no room on either, or both failing, the card carries the
@@ -573,10 +573,10 @@ export async function proposeStage(deps: OrchDeps, caseId: string, revision: num
   }
 }
 
-/** The CoS session a proposal is made under; it calls no model, so it gets no token budget. */
+/** The CoS session a proposal is made under; it calls no model. */
 async function openCosSession(deps: OrchDeps, c: CaseRow): Promise<string> {
   const s = await openSession(deps.sql, deps.gate, { agentId: 'cos', domain: c.domain, originChannel: 'event', caseId: c.id,
-    treeId: c.tree_id, ttlSeconds: 600, budgetTokens: 0 });
+    treeId: c.tree_id, ttlSeconds: 600 });
   return s.id;
 }
 

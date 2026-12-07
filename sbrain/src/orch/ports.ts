@@ -292,8 +292,6 @@ export interface AgentRunInput {
   codex?: { account: string; slot?: CodexSlotHandle };
   /** The pick's model and effort (its ladder rung); absent: the engine's quick-mode default (route `lead`). */
   model?: { model: string; effort: Effort };
-  /** The session's token budget (sessions.budget_tokens): the codex driver's soft cap (plan C8; Claude's is the proxy's). */
-  budgetTokens?: number;
   /**
    * The session's events as they happen (a mission's, stored in mission_events, D-308): the driver's (harness/driver.ts
    * DriverEvent) and, once after the turn whatever its outcome, the session's `usage` when the engine reported any.

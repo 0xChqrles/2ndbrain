@@ -75,7 +75,7 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
   }
 
   async function newCard(text: string, channel = 'general', what = 'Alex asks if the fix shipped') {
-    const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1000 });
+    const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600 });
     const p = await propose(db.sql, gate, { ask: true, sessionId: s.id, caseId: null, what, why: 'Direct question', recommend: 'Reply yes',
       actions: [{ type: 'chat.send', params: { channel, thread_key: null, text } }] });
     if (!p.ok) throw new Error(`propose failed: ${p.reason}`);
@@ -278,9 +278,9 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
     expect(calls[0]?.sessionToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(replied).toEqual([threadId]);
     // The turn's own session is closed; the presence session stays open while the thread is.
-    expect(await db.sql`SELECT origin_channel, priority, budget_tokens::int AS b, closed_at IS NULL AS open FROM sessions
+    expect(await db.sql`SELECT origin_channel, priority, closed_at IS NULL AS open FROM sessions
                        WHERE origin_channel = 'web' ORDER BY created_at, id`).toEqual([
-      { origin_channel: 'web', priority: 'owner', b: 0, open: true }, { origin_channel: 'web', priority: 'owner', b: 3_000_000, open: false }]);
+      { origin_channel: 'web', priority: 'owner', open: true }, { origin_channel: 'web', priority: 'owner', open: false }]);
     const view = (await call('GET', `/thread/${threadId}`)).body;
     expect(view).toContain('<code>scheduler/strategy.ts</code>');
     expect(view).toContain('&lt;img src=x onerror=alert(1)&gt;');

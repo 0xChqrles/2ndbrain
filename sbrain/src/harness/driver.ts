@@ -47,12 +47,6 @@ export interface DriverOpen {
   /** Who runs and why (a background run's agent and purpose): the fixture driver's scripted reply reads them. */
   who?: { agentId: string; purpose: string };
   /**
-   * The session's token budget (sessions.budget_tokens). Claude's calls are held to it by the metering proxy; Codex
-   * talks to OpenAI directly, so the codex driver interrupts the running turn once the session's reported tokens reach
-   * it (a soft cap, plan C8) and starts no turn once they have (D-302). Absent: no cap in the driver.
-   */
-  budgetTokens?: number;
-  /**
    * A JSON Schema the session's final message must follow: Claude passes it as `--json-schema` (the Claude reviewer of
    * a Codex mission, D-309) and its final message is then the JSON object; Codex as turn/start's `outputSchema` (the
    * codex step engine, plan W3, D-312). The fixture driver ignores it.

@@ -220,7 +220,7 @@ describe('claude-cli engine', () => {
     expect(claudeArgs('m', 's', {}, 'p')).not.toContain('--tools=');
   });
 
-  it('a lane with no room is `shed` (D-293): the proxy\'s plan or spend refusal, a 429, a usage limit; a session budget is not', () => {
+  it('a lane with no room is `shed` (D-293): the proxy\'s plan or spend refusal, a 429, a usage limit; any other 402 is not', () => {
     const out = (o: Record<string, unknown>) => ({ stdout: JSON.stringify({ type: 'result', is_error: true, subtype: 'success', ...o }),
       stderr: '', code: 1, signal: null, timedOut: false });
     const shedText = 'API Error: 402 {"type":"error","error":{"type":"sbrain_plan_shed","message":"sbrain: 5h at 96%"}}';
@@ -230,7 +230,7 @@ describe('claude-cli engine', () => {
     expect(() => parseClaudeResult(out({ api_error_status: 429, result: 'API Error: 429 rate_limit_error' }), 'm')).toThrow(expect.objectContaining({ code: 'shed' }));
     expect(() => parseClaudeResult(out({ api_error_status: null, result: 'Claude AI usage limit reached|1765000000' }), 'm'))
       .toThrow(expect.objectContaining({ code: 'shed' }));
-    expect(() => parseClaudeResult(out({ api_error_status: 402, result: 'API Error: 402 {"error":{"type":"sbrain_budget_exceeded"}}' }), 'm'))
+    expect(() => parseClaudeResult(out({ api_error_status: 402, result: 'API Error: 402 {"error":{"type":"billing_error"}}' }), 'm'))
       .toThrow(expect.objectContaining({ code: 'upstream', status: 402 }));
     expect(() => parseClaudeResult(out({ api_error_status: 403, result: 'sbrain: halted' }), 'm')).toThrow(expect.objectContaining({ code: 'halted' }));
     expect(isStop(new StepError('shed', 'x'))).toBe(false);
@@ -281,9 +281,9 @@ describe('gemini engine', () => {
     answers = [answer('{"text":"cut', 'MAX_TOKENS'), answer('{"text":"ok"}')];
     const r = await createGeminiEngine({ proxyUrl: base }).run(spec({ route: 'writer' }), AUTH);
     expect(r.usage?.attempts).toBe(2);
-    answers = [{ status: 402, body: { type: 'error', error: { type: 'sbrain_budget_exceeded' } } }];
+    answers = [{ status: 402, body: { type: 'error', error: { type: 'billing_error' } } }];
     await expect(createGeminiEngine({ proxyUrl: base }).run(spec({ route: 'writer' }), AUTH))
-      .rejects.toMatchObject({ code: 'upstream', status: 402, message: expect.stringContaining('sbrain_budget_exceeded') });
+      .rejects.toMatchObject({ code: 'upstream', status: 402, message: expect.stringContaining('billing_error') });
     await expect(createGeminiEngine({ proxyUrl: base }).run(spec({ route: 'qreader' }), AUTH)).rejects.toMatchObject({ code: 'engine' });
   });
 

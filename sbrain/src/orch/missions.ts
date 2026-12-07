@@ -64,7 +64,7 @@ import { agentConversationDomain } from './ownerturn.js';
 import { outputJsonSchema, type StepTarget } from '../runner/engine.js';
 import { MISSION_ROUTE_NAME, REVIEW_ROUTE_NAME } from '../runner/models.js';
 import type { AgentRunEngine, AgentRunPort, CodexSlotHandle, MissionWorkspace } from './ports.js';
-import { activationState, DEFAULT_BUDGETS, deferUntilRoom, haltedActivation, noRoomText, runStep, targetOf, type OrchDeps } from './support.js';
+import { activationState, deferUntilRoom, haltedActivation, noRoomText, runStep, targetOf, type OrchDeps } from './support.js';
 
 /** The agent id every mission's session runs as (system/agents/mission.md); the mission's id is its run's trigger. */
 export const MISSION_AGENT = 'mission';
@@ -327,11 +327,10 @@ async function missionRunPinned(deps: OrchDeps, port: AgentRunPort, m0: MissionR
   const domain = await missionDomain(sql, m);
   const directives = (await l0Directives(sql, { domain, projectId: await ownerProjectId(sql, m.owner_agent) })).map((d) => d.text);
   const mission = m;
-  const budgetTokens = deps.budgets?.mission ?? DEFAULT_BUDGETS.mission;
   let out: z.infer<typeof Output>;
   try {
     out = Output.parse(await runStep(deps, { agent: MISSION_AGENT, runtime: 'agent', triggerKind: 'mission', triggerRef: m.id,
-      treeId: m.id, caseId: null, domain, budgetTokens, originChannel: 'event',
+      treeId: m.id, caseId: null, domain, originChannel: 'event',
       priority: 'event', ttlSeconds: MISSION_TIMEOUT_MS / 1000 + 600, crashAt: null,
       manifest: { mission: m.id, owner: m.owner_agent, workspace: ws.kind, ...(pin ? { engine: pin.harness } : {}) },
       ...(pin ? { pinned: { lane: pin.lane, target: pin.target } } : {}) },
@@ -342,7 +341,7 @@ async function missionRunPinned(deps: OrchDeps, port: AgentRunPort, m0: MissionR
       let r: Awaited<ReturnType<AgentRunPort['run']>>;
       try {
         r = await port.run({ agentId: MISSION_AGENT, purpose: 'mission', sessionToken: auth.sessionToken, cwd: ws.dir,
-          prompt: missionPrompt(mission, brief, ws), directives, timeoutMs: MISSION_TIMEOUT_MS, budgetTokens, ...(signal ? { signal } : {}),
+          prompt: missionPrompt(mission, brief, ws), directives, timeoutMs: MISSION_TIMEOUT_MS, ...(signal ? { signal } : {}),
           ...(pin?.harness === 'codex' ? { codex: { account: pin.account, ...(pin.slot ? { slot: pin.slot } : {}) } } : isClaudeLane(pin?.lane) ? { lane: pin.lane } : {}),
           ...(pin?.target.effort ? { model: { model: pin.target.model, effort: pin.target.effort } } : {}),
           ...(events ? { onEvent: (e) => events.push(e) } : {}) });
@@ -471,7 +470,7 @@ export async function missionReportStage(deps: OrchDeps, missionId: string, sign
     const where = port.prepare ? await port.prepare(owner) : null;
     try {
       await runStep(deps, { agent: owner, runtime: 'agent', triggerKind: 'mission_report', triggerRef: m.id, treeId: m.id, caseId: null,
-        domain, budgetTokens: deps.budgets?.mission ?? DEFAULT_BUDGETS.mission, originChannel: 'event', priority: 'event',
+        domain, originChannel: 'event', priority: 'event',
         ttlSeconds: MISSION_REPORT_TIMEOUT_MS / 1000 + 600, crashAt: null, manifest: { mission: m.id, status: report.data.status },
         // A background session on the plans only (waiting beats paying): with no room the job waits, unattempted.
         pick: { route: 'lead', only: ['claude-plans'] } },
@@ -633,13 +632,12 @@ async function xreviewPinned(deps: OrchDeps, m: MissionRow, report: MissionRepor
   const brief = MissionBrief.safeParse(m.brief);
   const domain = await missionDomain(sql, m);
   const directives = (await l0Directives(sql, { domain, projectId: await ownerProjectId(sql, m.owner_agent) })).map((d) => d.text);
-  const budgetTokens = deps.budgets?.review ?? DEFAULT_BUDGETS.review;
   const prompt = xreviewPrompt(m, titleOf(m), brief.success ? brief.data : null, report, range, author);
   let out: z.infer<typeof ReviewOutput>;
   try {
     // The reviewer's activation is (reviewer, mission, <id>): its own, and forget's wipe of a mission's runs covers it.
     out = ReviewOutput.parse(await runStep(deps, { agent: REVIEWER_AGENT, runtime: 'agent', triggerKind: 'mission', triggerRef: m.id,
-      treeId: m.id, caseId: null, domain, budgetTokens, originChannel: 'event', priority: 'event',
+      treeId: m.id, caseId: null, domain, originChannel: 'event', priority: 'event',
       ttlSeconds: XREVIEW_TIMEOUT_MS / 1000 + 600, crashAt: null,
       manifest: { mission: m.id, author, reviewer, ...(pin ? { engine: pin.harness } : {}) },
       ...(pin ? { pinned: { lane: pin.lane, target: pin.target } } : {}) },
@@ -649,7 +647,7 @@ async function xreviewPinned(deps: OrchDeps, m: MissionRow, report: MissionRepor
       let r: Awaited<ReturnType<AgentRunPort['run']>>;
       try {
         r = await port.run({ agentId: REVIEWER_AGENT, purpose: 'xreview', sessionToken: auth.sessionToken, cwd: report.workspace.dir,
-          prompt, directives, timeoutMs: XREVIEW_TIMEOUT_MS, budgetTokens, ...(signal ? { signal } : {}),
+          prompt, directives, timeoutMs: XREVIEW_TIMEOUT_MS, ...(signal ? { signal } : {}),
           ...(pin?.harness === 'codex' ? { codex: { account: pin.account, ...(pin.slot ? { slot: pin.slot } : {}) } } : isClaudeLane(pin?.lane) ? { lane: pin.lane } : {}),
           ...(pin?.target.effort ? { model: { model: pin.target.model, effort: pin.target.effort } } : {}),
           review: { baseBranch: range.base }, ...(reviewer === 'claude' ? { outputSchema: XREVIEW_SCHEMA } : {}),

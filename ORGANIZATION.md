@@ -47,7 +47,7 @@ wake: {owner_msg: true, consult: true, routed_events: digest, heartbeat: false, 
 | **Lead Pro** (`lead:pro`) | The owner's working life outside specific projects: role and responsibilities, manager and colleagues, recurring meetings and their prep, hiring, reviews, career, company-wide topics, status reports across projects (consulting project Leads for content). Long-lived dossier in `knowledge/pro/` | owner message in the `Pro` topic, consult, events scoped `pro`, its own scheduled wake-ups | agent session, route `lead` |
 | **Lead Perso** (`lead:perso`) | Personal life: admin and paperwork, purchases and errands, family logistics, health appointments, travel, finances and subscriptions, home. Runs long errands as missions (compare, buy, book, cancel). Dossier in `knowledge/perso/` | owner message in the `Perso` topic, consult, events scoped `perso`, its own scheduled wake-ups | agent session, route `lead` |
 | **Project Lead** (`pl:<project>`) | Thinking partner and long-term memory of one project: architecture, specs, ADRs, RFCs, docs, feasibility, related work, consistency between decisions, docs and code, mission briefs and review of mission output. Works on a writable worktree of the real repo | owner message in its topic, `sbrain attach`, consult, project events (daily digest), mission reports | agent session, route `lead` (Opus 5.5), `lead_thorough` (Fable 5.2) for design and decide/plan (D-285) |
-| **Mission** (`mission:<id>`) | One piece of work with a brief, a mode and a budget: code, research, an errand. Started by the CoS, any Lead or the owner, without approval (D-241) | `mission_start`; retired at the end | agent session in its own worktree (§10), profile `code` / `deepcode` / `ultracode`. *As built (D-281, D-282):* one `mission` agent row runs every mission; a mission is a run whose trigger is the mission's id, in a `mission/<id>` worktree of the brief's repo or a scratch directory `<data>/missions/<id>`; profiles are step 9. Its engine is picked on route `mission` before it starts (a Claude plan below 0.90, else a codex account) and pinned when it starts running; with no room it waits for the first reset (D-305, D-306) |
+| **Mission** (`mission:<id>`) | One piece of work with a brief and a mode: code, research, an errand. Started by the CoS, any Lead or the owner, without approval (D-241) | `mission_start`; retired at the end | agent session in its own worktree (§10), profile `code` / `deepcode` / `ultracode`. *As built (D-281, D-282):* one `mission` agent row runs every mission; a mission is a run whose trigger is the mission's id, in a `mission/<id>` worktree of the brief's repo or a scratch directory `<data>/missions/<id>`; profiles are step 9. Its engine is picked on route `mission` before it starts (a Claude plan below 0.90, else a codex account) and pinned when it starts running; with no room it waits for the first reset (D-305, D-306) |
 | **Reviewer** (`reviewer`) | The cross-vendor review of a mission that committed code (§10.7): the other vendor than the mission's author reads its commits and writes notes for the agent that owns it | a mission's end with commits (`mission.xreview`) | agent session in the mission's worktree, route `review` (the other vendor: Codex `review/start`, or Claude with a JSON schema). *As built (D-309):* one `reviewer` row runs every review; no headroom on that vendor skips it with the reason |
 | **Q-reader** (`qreader`) | Reads one inbound item: kind, asks, commitments, decisions, deadline text, people, project, with verbatim quotes | every routed event the rules didn't settle | step, route `qreader` |
 | **Writer** (`writer`) | Turns what the CoS or a Lead wants to say into the owner's voice (EN/FR) without adding facts | called through `draft_message` | step, route `writer` |
@@ -56,7 +56,7 @@ wake: {owner_msg: true, consult: true, routed_events: digest, heartbeat: false, 
 | **Meeting** (later) | Pre-meeting briefs (T-30 min), post-meeting extraction from transcripts | calendar, transcript import | agent session |
 
 Engine-native subagents and workflow agents (Claude Code's Agent and Workflow tools) are not our agents: they live
-inside a session and are bounded by its budget.
+inside a session; nothing caps their tokens (D-315).
 
 **Which agent gets a message from the owner.** The topic decides. Outside any topic, the CoS answers or hands the
 thread to the right Lead, which continues in its own topic. The owner never has to know the routing.
@@ -69,7 +69,7 @@ its own topic when the owner is talking to it, or when a mission it owns needs t
 ```
 agent:    active ⇄ paused (owner: /pause <agent> or `sbrain agent pause <id>`) → retired
 mission:  queued → running ⇄ awaiting_owner → reviewing → done | failed | cancelled
-run:      queued → running → ok | failed | timeout | budget_exceeded | cancelled | halted
+run:      queued → running → ok | failed | timeout | cancelled | halted
 halted runs and cases → paused (on resume) → restarted or closed by the owner
 ```
 
@@ -88,7 +88,7 @@ the mission `failed` with a report saying why.
 
 Agents talk through `agent_messages` rows written by sbrain's MCP tools (`consult_request`, `consult_reply`,
 `mission_report`, `note`). A new row wakes the recipient. Delivery is idempotent from domain state. Rows keep
-`tree_id`, `depth` and budget for loop and cost control; the v1.1 label columns are dropped.
+`tree_id` and `depth` for loop control; the v1.1 label columns are dropped.
 
 Every agent can also read every thread and every memory item directly (§8), so a consult is for asking another
 agent to **think**, not for getting access.
@@ -118,7 +118,6 @@ changes:
 | Depth | 3 hops per tree | stops loops |
 | Cycles | reject a consult to an agent already in the hop path, or a duplicate question in the same tree | stops loops |
 | Fan-out | ≤ 3 consults per turn, ≤ 5 open per case | cost |
-| Budgets | per case tree, per consult, per mission (§9.10) | protects the plan windows |
 | Concurrency | §10.6 | the owner's slot stays free |
 
 *As built (step 2, D-277, D-278):* depth 3, three consults per calling session (one session is one owner turn, in the

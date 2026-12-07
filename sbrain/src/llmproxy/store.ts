@@ -32,14 +32,10 @@ export function pgMeterStore(sql: Sql, opts: { haltSentinel?: string; now?: () =
   return {
     async resolve(key) {
       if (!/^[A-Za-z0-9_-]{43}$/.test(key)) return null;
-      const [row] = await sql<{ id: string; priority: 'owner' | 'event'; budget_tokens: string; lane: Lane | null }[]>`
-        SELECT id, priority, budget_tokens, lane FROM sessions
+      const [row] = await sql<{ id: string; priority: 'owner' | 'event'; lane: Lane | null }[]>`
+        SELECT id, priority, lane FROM sessions
         WHERE token_hash = ${sha256(key)} AND revoked_at IS NULL AND closed_at IS NULL AND expires_at > ${now()}`;
-      return row ? ({ sessionId: row.id, priority: row.priority, budgetTokens: Number(row.budget_tokens), lane: row.lane } satisfies Scope) : null;
-    },
-    async spent(sessionId) {
-      const [row] = await sql<{ t: string }[]>`SELECT coalesce(sum(tokens), 0)::text AS t FROM ledger WHERE session_id = ${sessionId}`;
-      return Number(row?.t ?? 0);
+      return row ? ({ sessionId: row.id, priority: row.priority, lane: row.lane } satisfies Scope) : null;
     },
     async halted() {
       if (opts.haltSentinel !== undefined && existsSync(opts.haltSentinel)) return true;

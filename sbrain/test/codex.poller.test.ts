@@ -560,7 +560,7 @@ describe.skipIf(!TEST_DB_URL)('codex poller and ledger rows (live database; plan
   it('through a codex session: its rate-limit updates reach plan_windows and each turn writes one ledger row on its session', async () => {
     const a = account('main');
     const s = await openSession(db.sql, { registry: m0Registry(), timeZone: 'UTC' },
-      { agentId: 'pl:runtime', domain: 'personal', originChannel: 'telegram', ttlSeconds: 600, budgetTokens: 50_000, priority: 'event' });
+      { agentId: 'pl:runtime', domain: 'personal', originChannel: 'telegram', ttlSeconds: 600, priority: 'event' });
     const f = fakeBin({ usage: { input: 900, cachedInput: 300, output: 60 }, rateLimits: read({ primary: win(5, 300, R5) }),
       rateLimitsUpdate: snapshot({ limitId: 'codex', secondary: win(33, 10_080, R7), planType: null }) });
     const p = startCodexPoller({ sql: db.sql, accounts: [a], codexBin: f.bin, haltSentinel: sentinel, everyMs: null, log: QUIET });
@@ -584,7 +584,7 @@ describe.skipIf(!TEST_DB_URL)('codex poller and ledger rows (live database; plan
       expect(r.usage).toMatchObject({ input_tokens: 900, cached_input_tokens: 300, output_tokens: 60, total_tokens: 960 });
     }
     expect(new Set(ledger.map((r) => r.usage['turn_id'])).size).toBe(2);
-    // the proxy's session spend now counts them (the session budget is one sum over the ledger)
+    // the session's spend is one sum over the ledger (information only, D-315)
     const [spent] = await db.sql<{ t: string }[]>`SELECT sum(tokens)::text AS t FROM ledger WHERE session_id = ${s.id}`;
     expect(spent?.t).toBe('1920');
     expect((await rows()).map((r) => [r.window_name, r.utilization])).toEqual([['5h', 0.05], ['7d', 0.33]]);

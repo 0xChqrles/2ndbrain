@@ -5,8 +5,8 @@
 //              directory writable, halt not set), then runs the main-flow scenario (or every scenario with --all) on
 //              its cassettes and the fixture Lead against a scratch database: the real pipeline, no model call, nothing
 //              sent. deploy.sh runs it after every restart; the weekly restore-test unit runs it too. Check `selftest`.
-//   nightly    the main-flow scenario with LIVE models through the metering proxy (plan tokens, ≤ $0.50 by
-//              §13.2; NIGHTLY_MAX_TOKENS), the fixture Lead and the mock Telegram, against a scratch database. It
+//   nightly    the main-flow scenario with LIVE models through the metering proxy (tokens counted, never
+//              capped, D-315), the fixture Lead and the mock Telegram, against a scratch database. It
 //              proves the subscription token, the routes, the charters and the Writer still work end to end. Check
 //              `nightly_live`, with the run's weighted plan tokens from the scratch ledger.
 
@@ -135,16 +135,9 @@ export async function selftest(o: { sql: Sql; serverUrl: string; dataDir: string
   return { ok, checks };
 }
 
-/**
- * The nightly live run's ceiling in weighted plan tokens. §13.2 says ≤ $0.50; on the subscription budgets are plan
- * tokens (D-104), and the case tree's $1.50 became 400k (D-140), so a third of it [ASSUMPTION]. The fixture Lead
- * spends nothing; Q-read, the CoS and the Writer do. Above it the run fails even when every check passed.
- */
-export const NIGHTLY_MAX_TOKENS = 150_000;
-
-/** sbrain nightly: main-flow with live models. Records `nightly_live`. */
+/** sbrain nightly: main-flow with live models. Records `nightly_live`, with its token count as information (D-315). */
 export async function nightly(o: { sql: Sql; serverUrl: string; live: { credentials: ClaudeCredentials; geminiKey: string | null; claudeBin?: string };
-  log: Logger; scenario?: string }): Promise<ScenarioRun & { overBudget: boolean }> {
+  log: Logger; scenario?: string }): Promise<ScenarioRun> {
   let r: ScenarioRun;
   try {
     r = await runScratchScenario({ serverUrl: o.serverUrl, name: o.scenario ?? 'main-flow', mode: 'live', live: o.live, log: o.log });
@@ -152,11 +145,10 @@ export async function nightly(o: { sql: Sql; serverUrl: string; live: { credenti
     r = { ok: false, scenario: o.scenario ?? 'main-flow', failures: [err instanceof Error ? err.message.slice(0, 160) : 'unknown'],
       ledger: { calls: 0, tokens: 0 }, plan: [], ms: 0 };
   }
-  const overBudget = r.ledger.tokens > NIGHTLY_MAX_TOKENS;
-  const ok = r.ok && !overBudget;
+  const ok = r.ok;
   await recordCheck(o.sql, { kind: 'nightly_live', ok, detail: { scenario: r.scenario, calls: r.ledger.calls,
     tokens: r.ledger.tokens, ms: r.ms, plan: r.plan.join(', '), failed: r.failures.join('; ').slice(0, 300),
-    ...(ok ? {} : { error: overBudget ? `over budget (${r.ledger.tokens} tokens)` : `${r.failures.length} failure(s)` }) } })
+    ...(ok ? {} : { error: `${r.failures.length} failure(s)` }) } })
     .catch(() => undefined);
-  return { ...r, overBudget };
+  return r;
 }

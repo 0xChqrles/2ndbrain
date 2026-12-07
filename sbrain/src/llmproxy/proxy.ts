@@ -2,7 +2,7 @@
 // Claude Code sessions set ANTHROPIC_BASE_URL to this server and send `x-sbrain-session: <session token>`
 // (ANTHROPIC_CUSTOM_HEADERS). Auth (the owner's subscription token) passes through unchanged.
 //
-// Per request: endpoint allowlist → halt sentinel (403) → session → halt flag (403) → session budget (402) →
+// Per request: endpoint allowlist → halt sentinel (403) → session → halt flag (403) →
 // plan-window shedding on the session's lane (402 sbrain_plan_shed) → the API lane's dollar cap (402 sbrain_spend_cap)
 // → forward, relaying bytes as they arrive → read usage from a decompressed copy → settle the ledger and record the
 // plan-window headers. No content is logged or stored.
@@ -17,7 +17,7 @@
 // only ever reaches Anthropic).
 //
 // Google route (D-118, Writer on Gemini): `POST /google/v1beta/models/<gemini model>:generateContent`, no query
-// string. Same session, halt and budget checks (no plan shedding: the plan windows are Anthropic's). The proxy
+// string. Same session and halt checks (no plan shedding: the plan windows are Anthropic's). The proxy
 // injects the API key (`x-goog-api-key`); nothing the client sends reaches Google except the body. The response is
 // non-streaming JSON: it is buffered, `usageMetadata` is settled into the ledger (provider `google`, priced in
 // micro-dollars for the `gemini-api` cap, D-292), then relayed.
@@ -39,7 +39,6 @@ import {
 export interface Scope {
   sessionId: string;
   priority: 'owner' | 'event';
-  budgetTokens: number;
   /** `sessions.lane`: the lane picked when the session was opened; null before the pool or when nothing picked. */
   lane: Lane | null;
 }
@@ -81,7 +80,6 @@ export interface GoogleRouteOptions {
 
 export interface MeterStore {
   resolve(sessionKey: string): Promise<Scope | null>;
-  spent(sessionId: string): Promise<number>;
   halted(): Promise<boolean>;
   /** The lane's live windows (not yet reset). */
   planWindows(at: LaneAccount): Promise<PlanWindow[]>;
@@ -284,7 +282,7 @@ export function createMeteringProxy(opts: ProxyOptions): Server {
     return true;
   }
 
-  /** Session → halt → budget. Answers the refusal itself and returns null. Shedding and caps follow, once the body is read. */
+  /** Session → halt. Answers the refusal itself and returns null. Shedding and caps follow, once the body is read. */
   async function admit(req: IncomingMessage, res: ServerResponse): Promise<Scope | null> {
     const refuse = (status: number, type: string, message: string): null => {
       req.resume();
@@ -301,10 +299,6 @@ export function createMeteringProxy(opts: ProxyOptions): Server {
     // in the 2026-11-30 probe), so a 503 would keep every step started during a halt alive until its timeout.
     // A 403 ends the run at once (D-148).
     if (await opts.store.halted()) return refuse(403, 'permission_error', 'halted');
-    if ((await opts.store.spent(scope.sessionId)) >= scope.budgetTokens) {
-      log?.info('budget_exhausted', { session: scope.sessionId });
-      return refuse(402, 'sbrain_budget_exceeded', 'session budget exhausted');
-    }
     return scope;
   }
 

@@ -469,11 +469,10 @@ sender be a project stakeholder is gone; any sender's technical ask on a project
 
 ### 10.1 Missions
 
-A mission is **one agent session on one worktree, with a brief, a mode and a plan-token budget**. The table and
+A mission is **one agent session on one worktree, with a brief and a mode** (no token budget, D-315). The table and
 lifecycle are those of v1.1 (`docs/design-history/spec-v1.1/ARCHITECTURE.md` §10.1), with three changes:
 
-- **No approval.** The CoS, any Lead or the owner calls `mission_start(brief)`; it is queued immediately. An owner
-  rule may say `ask` for missions above a budget.
+- **No approval.** The CoS, any Lead or the owner calls `mission_start(brief)`; it is queued immediately.
 - **Any engine.** `engine` is picked by the pool (§12): Claude Code by default, Codex for cross-vendor work and
   on overflow.
 - **Any work.** Missions are not only code: "plan the March trip", "compare energy contracts and switch", "clean up
@@ -550,8 +549,8 @@ interrupt and resume.
 > `never`, sandbox `danger-full-access`, the system addition as `developerInstructions` and the sbrain MCP server as
 > thread config `mcp_servers.sbrain` with `bearer_token_env_var = SBRAIN_SESSION_TOKEN` [UNVERIFIED live]. The model
 > is the route's codex rung (gpt-6.2-sol, medium for missions, high for the review), checked against `model/list` at
-> open; `model/rerouted` is a floor event. A timeout, an abort, `interrupt()` or the session budget (a soft cap on
-> the tokens Codex reports; a session that reached it starts no turn, D-302) sends `turn/interrupt`; `turn/start` is
+> open; `model/rerouted` is a floor event. A timeout, an abort or `interrupt()` sends `turn/interrupt` (the tokens Codex
+> reports are metered, never capped: the soft cap of D-302 is gone, D-315); `turn/start` is
 > never re-sent: a stop while it is pending waits for its answer, a lost answer is read back with
 > `thread/turns/list`, and when that read shows no new turn the app-server is killed and the turn's state reported
 > unknown (D-302). Missions are routed to it when both Claude plans are at the mission limit (D-305, §10.1); it
@@ -587,7 +586,7 @@ owner's interactive sessions.
 ### 10.7 Review
 
 Every code mission ends with a review pass by a **different vendor** from the author (Codex reviews Claude's diffs
-and the reverse) [R:stack-pivot]. Engine-native subagents are governed by the mission's budget only.
+and the reverse) [R:stack-pivot]. Engine-native subagents have no budget either (D-315).
 
 > **As built (D-308, migration 0023):** `missions.review` (jsonb, null until reviewed) holds the review's notes. Forget
 > redacts it like the brief and the report.
@@ -703,7 +702,7 @@ sent to a non-Anthropic base URL.
 > next tick covers the same events (D-294). A tool-less step whose lane refuses
 > before answering (StepError `shed`: the proxy's `sbrain_plan_shed` / `sbrain_spend_cap`, a 429, a usage limit) runs
 > again on the next lane in the same run, its session moved there; an agent session never does (D-281, D-282). The
-> Writer also falls over when its lane fails to answer (an upstream error other than the session's own budget, a
+> Writer also falls over when its lane fails to answer (an upstream error, a
 > timeout, invalid output twice, an engine error): the next rung of another vendor, so Gemini → Opus on a plan → the
 > CoS's plain draft (D-311, plan W1); a draft the check refused twice does not fall over. Routes:
 > the steps their own, consults and owner turns `lead` (plan → other plan → `claude-api`, L7), the heartbeat and a

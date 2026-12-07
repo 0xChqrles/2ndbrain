@@ -20,7 +20,7 @@ import { DEFAULT_SYSTEM_DIR } from '../src/runner/charters.js';
 import { loadInstanceConfig, REPO_ROOT } from '../src/core/config.js';
 import { createLogger } from '../src/core/log.js';
 import {
-  ATTACH_BUDGET_TOKENS, ATTACH_TTL_SECONDS, attach, findTranscript, parseTranscript, projectSlug,
+  ATTACH_TTL_SECONDS, attach, findTranscript, parseTranscript, projectSlug,
   type AttachExitContext, type AttachPorts, type AttachTranscript,
 } from '../src/harness/attach.js';
 import { claudeArgs, leadProcess, type ClaudeCliEngine } from '../src/harness/claude.js';
@@ -323,15 +323,14 @@ describe('attach flow (stand-in claude)', () => {
     }
   });
 
-  it('the constants: hours of TTL (under the gate\'s 24 h cap) and a budget well above a consult\'s', () => {
+  it('the constants: hours of TTL (under the gate\'s 24 h cap)', () => {
     expect(ATTACH_TTL_SECONDS).toBeGreaterThanOrEqual(4 * 3600);
     expect(ATTACH_TTL_SECONDS).toBeLessThanOrEqual(24 * 3600);
-    expect(ATTACH_BUDGET_TOKENS).toBeGreaterThan(400_000);
   });
 });
 
 describe.skipIf(!TEST_DB_URL)('sbrain attach, CLI path (live database, stand-in claude)', () => {
-  it('mints an owner session for pl:runtime (cli, owner priority, TTL, budget) in the Lead\'s worktree and closes it on exit', async () => {
+  it('mints an owner session for pl:runtime (cli, owner priority, TTL) in the Lead\'s worktree and closes it on exit', async () => {
     const db = await freshDb();
     try {
       const world = await loadWorld(DEFAULT_WORLD_DIR);
@@ -340,20 +339,20 @@ describe.skipIf(!TEST_DB_URL)('sbrain attach, CLI path (live database, stand-in 
       await buildSyntheticRepo(join(REPO_ROOT, 'fixtures', 'synthetic', 'repos', 'runtime-synth'), mirrorDir(cfg.mirrorsDir, 'test-org/runtime-synth'));
       const { bin, argvFile, envFile } = fakeClaude('claude-cli');
       const lines: string[] = [];
-      let atExit: { open: boolean; budget: string; origin: string; priority: string; ttlS: number } | null = null;
+      let atExit: { open: boolean; origin: string; priority: string; ttlS: number } | null = null;
       const args = parseAttachArgs(['pl:runtime', '--mode', 'socratic']);
       if (typeof args === 'string') throw new Error(args);
       const { code, result } = await runAttach(args, { sql: db.sql, cfg, systemDir: join(REPO_ROOT, 'system'), mcpUrl: 'http://127.0.0.1:8791/mcp',
         engine: engine(bin), log: createLogger('attach-test'), out: (l) => lines.push(l), err: (l) => lines.push(l), stdio: 'ignore', parentEnv: PARENT_ENV,
         async onExit(_t, ctx) {
-          const [s] = await db.sql<{ closed_at: Date | null; budget_tokens: string; origin_channel: string; priority: string; ttl: number }[]>`
-            SELECT closed_at, budget_tokens::text, origin_channel, priority,
+          const [s] = await db.sql<{ closed_at: Date | null; origin_channel: string; priority: string; ttl: number }[]>`
+            SELECT closed_at, origin_channel, priority,
                    extract(epoch FROM expires_at - created_at)::int AS ttl FROM sessions WHERE id = ${ctx.gateSessionId}`;
-          atExit = s ? { open: s.closed_at === null, budget: s.budget_tokens, origin: s.origin_channel, priority: s.priority,
+          atExit = s ? { open: s.closed_at === null, origin: s.origin_channel, priority: s.priority,
             ttlS: s.ttl } : null;
         } });
       expect(code).toBe(0);
-      expect(atExit).toEqual({ open: true, budget: String(ATTACH_BUDGET_TOKENS), origin: 'cli', priority: 'owner', ttlS: ATTACH_TTL_SECONDS });
+      expect(atExit).toEqual({ open: true, origin: 'cli', priority: 'owner', ttlS: ATTACH_TTL_SECONDS });
       const [s] = await db.sql<{ closed: boolean; domain: string; agent_id: string }[]>`
         SELECT closed_at IS NOT NULL AS closed, domain, agent_id FROM sessions WHERE id = ${result?.gateSessionId ?? null}`;
       expect(s).toEqual({ closed: true, domain: 'synthetic', agent_id: 'pl:runtime' });

@@ -205,7 +205,6 @@ exports[`Claude launch snapshots (no behaviour change, plan M1) > argv, env, cwd
       "ANTHROPIC_BASE_URL": "http://127.0.0.1:8790",
       "ANTHROPIC_CUSTOM_HEADERS": "x-sbrain-session: SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS",
       "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
-      "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "32000",
       "CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-fake-plan-b",
       "CLAUDE_CONFIG_DIR": "/lanes/claude",
       "DISABLE_AUTOUPDATER": "1",

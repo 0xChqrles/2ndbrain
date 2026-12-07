@@ -77,22 +77,21 @@ export async function runOps(command: string, argv: readonly string[], io: Io): 
       }
       case 'nightly': {
         if (argv.length > 0) return usage(io);
-        const { claudeCredentials, loadLanes, NO_CLAUDE_PLAN } = await import('../core/lanes.js');
+        const { claudeCredentials, loadLanes } = await import('../core/lanes.js');
         const lanes = await loadLanes(cfg, env);
-        // the step routes run on the plans only (plan L6, D-289): a Console key alone is not enough
-        const credentials = claudeCredentials(lanes, { plansOnly: true });
+        const credentials = claudeCredentials(lanes); // every configured Claude lane (D-315)
         if (Object.keys(credentials).length === 0) {
-          io.err(`nightly needs a Claude plan: ${NO_CLAUDE_PLAN}`);
+          io.err('nightly needs a Claude credential (claude-oauth-token, claude-oauth-token-b or anthropic-api-key)');
           return 78;
         }
-        const { nightly, NIGHTLY_MAX_TOKENS } = await import('../ops/selftest.js');
+        const { nightly } = await import('../ops/selftest.js');
         const r = await nightly({ sql, serverUrl: env['SBRAIN_REPLAY_DATABASE_URL'] ?? dbUrl, log: quiet(io.log),
           live: { credentials, geminiKey: lanes.gemini?.key ?? null, ...(env['SBRAIN_CLAUDE_BIN'] ? { claudeBin: env['SBRAIN_CLAUDE_BIN'] } : {}) } });
         for (const f of r.failures) io.out(`FAIL ${f}`);
-        io.out(`nightly ${r.scenario}: ${r.ok && !r.overBudget ? 'passed' : 'FAILED'}; ${r.ledger.calls} model calls, `
-          + `${r.ledger.tokens} weighted tokens (ceiling ${NIGHTLY_MAX_TOKENS}), ${Math.round(r.ms / 1000)} s`
+        io.out(`nightly ${r.scenario}: ${r.ok ? 'passed' : 'FAILED'}; ${r.ledger.calls} model calls, `
+          + `${r.ledger.tokens} weighted tokens, ${Math.round(r.ms / 1000)} s`
           + `${r.plan.length > 0 ? `; plan windows: ${r.plan.join(', ')}` : ''}`);
-        return r.ok && !r.overBudget ? 0 : 1;
+        return r.ok ? 0 : 1;
       }
       case 'heartbeat': {
         if (argv.length > 0) return usage(io);

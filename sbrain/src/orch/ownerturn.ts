@@ -5,7 +5,7 @@
 // conversation so far; the CoS resumes the thread's engine session (threads.engine_session_id). The turn runs in
 // serve, as the `lead.turn` job.
 //
-//   openAppThread      a thread (surface `app`) plus its presence session (origin `web`, priority `owner`, no budget):
+//   openAppThread      a thread (surface `app`) plus its presence session (origin `web`, priority `owner`):
 //                      while it is open the notifier holds everything else (implicit `deep`, §11.3)
 //   postOwnerMessage   the owner's turn → `lead.turn {thread_id, message_id}`
 //   leadTurnStage      one agent activation, a run (agent, `message`, the owner's message id) under a session of its
@@ -44,7 +44,6 @@ export const OWNER_TURN_HISTORY = 20;
 /** How long a cockpit conversation may stay open (the presence session's TTL, like `sbrain chat`). */
 export const APP_THREAD_TTL_SECONDS = 8 * 3600;
 const TURN_TTL_SECONDS = 30 * 60;
-const TURN_BUDGET_TOKENS = 3_000_000;
 export const MAX_OWNER_MESSAGE = 8000;
 
 export interface OwnerTurnDeps {
@@ -91,7 +90,7 @@ export async function openAppThread(sql: Sql, gate: GateDeps, input: { projectNa
     if (await isHalted(sql, gate)) return { ok: false, reason: 'halted' };
     const domain = await agentConversationDomain(sql, agentId);
     const presence = await openSession(sql, gate, { agentId, domain, originChannel: 'web', priority: 'owner',
-      ttlSeconds: APP_THREAD_TTL_SECONDS, budgetTokens: 0 });
+      ttlSeconds: APP_THREAD_TTL_SECONDS });
     const threadId = await openThread(sql, { agentId, surface: 'app', mode, domain, projectId: null });
     await sql`UPDATE threads SET session_id = ${presence.id} WHERE id = ${threadId}`;
     return { ok: true, threadId };
@@ -109,7 +108,7 @@ export async function openAppThread(sql: Sql, gate: GateDeps, input: { projectNa
   if (await isHalted(sql, gate)) return { ok: false, reason: 'halted' };
   const domain = p.domain ?? 'synthetic';
   const presence = await openSession(sql, gate, { agentId, domain, originChannel: 'web', priority: 'owner',
-    ttlSeconds: APP_THREAD_TTL_SECONDS, budgetTokens: 0 });
+    ttlSeconds: APP_THREAD_TTL_SECONDS });
   const threadId = await openThread(sql, { agentId, surface: 'app', mode, domain, projectId: p.id });
   await sql`UPDATE threads SET session_id = ${presence.id} WHERE id = ${threadId}`;
   return { ok: true, threadId };
@@ -354,7 +353,7 @@ export async function leadTurnStage(deps: OwnerTurnDeps, threadId: string, messa
   let out: z.infer<typeof TurnOutput>;
   try {
     out = TurnOutput.parse(await runStep(deps, { agent: t.agent_id, runtime: 'agent', triggerKind: 'message', triggerRef: messageId,
-      treeId: messageId, caseId: null, domain: t.domain, budgetTokens: TURN_BUDGET_TOKENS,
+      treeId: messageId, caseId: null, domain: t.domain,
       originChannel: t.surface === 'telegram' ? 'telegram' : 'web', priority: 'owner',
       ttlSeconds: TURN_TTL_SECONDS, crashAt: null, manifest: { thread: threadId, message: messageId, mode: card.id, history: history.length },
       pick: { route: 'lead', harness: 'claude', prefer: t.engine_lane, onExhausted: 'throw' } },

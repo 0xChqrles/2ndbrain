@@ -137,7 +137,7 @@ describe.skipIf(!TEST_DB_URL)('attention (live database)', () => {
 
   it('an owner conversation (an open owner session from the CLI) is an implicit deep for everything else', async () => {
     const s = await openSession(db.sql, gate, { agentId: 'pl:runtime', domain: 'synthetic', originChannel: 'cli', priority: 'owner',
-      ttlSeconds: 3600, budgetTokens: 0 });
+      ttlSeconds: 3600 });
     const r = await plain('conv-a');
     expect(r).toMatchObject({ delivery: 'held' });
     const [row] = await db.sql<{ reason: string }[]>`SELECT reason FROM notifications WHERE dedup_key = 'conv-a'`;

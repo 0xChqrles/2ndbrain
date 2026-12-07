@@ -69,7 +69,7 @@ describe.skipIf(!TEST_DB_URL)('owner controls (live database)', () => {
   }
 
   async function card(actions: { type: string; params: unknown }[]) {
-    const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 3600, budgetTokens: 1 });
+    const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 3600 });
     const r = await propose(db.sql, deps, { ask: true, sessionId: s.id, caseId: null, what: 'Alex asks', why: 'Direct ask', recommend: 'Reply', actions });
     if (!r.ok) throw new Error(`propose failed: ${r.reason}`);
     return { proposalId: r.proposalId, session: s };
@@ -175,7 +175,7 @@ describe.skipIf(!TEST_DB_URL)('owner controls (live database)', () => {
 
     it('cancels a halted case\'s unanswered consult so the restart can ask again', async () => {
       const c = await mkCase('awaiting_consult', 'pending');
-      const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1 });
+      const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600 });
       await db.sql`
         INSERT INTO agent_messages (tree_id, corr_id, kind, from_session, from_agent, to_agent, case_id, domain, hop_path, depth,
                                     deadline, body, status)
@@ -191,11 +191,10 @@ describe.skipIf(!TEST_DB_URL)('owner controls (live database)', () => {
   describe('agent pause', () => {
     it('no session opens for a paused agent, and its step defers instead of failing', async () => {
       expect(await setAgentStatus(db.sql, 'qreader', 'paused', 'owner:cli')).toBe(true);
-      await expect(openSession(db.sql, deps, { agentId: 'qreader', domain: 'synthetic', originChannel: 'event', ttlSeconds: 60,
-        budgetTokens: 1 })).rejects.toThrow(/agent not active/);
+      await expect(openSession(db.sql, deps, { agentId: 'qreader', domain: 'synthetic', originChannel: 'event', ttlSeconds: 60 })).rejects.toThrow(/agent not active/);
       let called = false;
       await expect(runStep(orch, { agent: 'qreader', runtime: 'step', triggerKind: 'event', triggerRef: '00000000-0000-0000-0000-000000000001',
-        treeId: '00000000-0000-0000-0000-000000000001', caseId: null, domain: 'synthetic', budgetTokens: 1, manifest: {} },
+        treeId: '00000000-0000-0000-0000-000000000001', caseId: null, domain: 'synthetic', manifest: {} },
       async () => { called = true; return {}; }, (o) => o as never)).rejects.toBeInstanceOf(DeferJobError);
       expect(called).toBe(false);
       expect(await setAgentStatus(db.sql, 'qreader', 'active', 'owner:cli')).toBe(true);
@@ -212,7 +211,7 @@ describe.skipIf(!TEST_DB_URL)('owner controls (live database)', () => {
       const p = await card([send('under a session about to be revoked')]);
       expect(await approveVia(p.proposalId, 'cli')).toMatchObject({ ok: true });
       const child = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'consult', parentId: p.session.id,
-        ttlSeconds: 600, budgetTokens: 1 });
+        ttlSeconds: 600 });
       expect(await revokeSession(db.sql, p.session.id, 'owner:cli')).toBe(2); // the session and its callee
       expect(await sessionByToken(db.sql, deps, p.session.token)).toBeNull();
       expect(await sessionByToken(db.sql, deps, child.token)).toBeNull();

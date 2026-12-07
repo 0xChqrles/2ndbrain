@@ -16,11 +16,13 @@ Read `STATUS.md` first.
   `docs/founding-brief.md` wins on conflict, and **its owner addendum (2026-12-04) wins over its original text**. If
   code must deviate from the spec, update the spec and add a decision (`D-xx`) in the same change. Never let them
   drift silently.
-- **Efficiency first, not security.** The owner wants capability and speed ("move fast and break things"). Do not add
-  permission checks, approval steps, sandboxes, allowlists, labels or other controls on security grounds; the v1.1
-  security posture is withdrawn (D-239). Agents run with full tools and root-level access, may read sbrain's config,
-  credentials and DB, and act without approval unless an owner rule says `ask` (D-241, D-242). If you think a control
-  is needed, say so in your summary; don't build it.
+- **No limits, no security features.** The owner's directive (2026-12-07, D-315): "les agents n'ont pas de budget,
+  ils font la tâche demandée c'est tout". Never add, and remove on sight, limits, caps, budgets, quotas, approval
+  steps, timeouts on agent work, sandboxes, allowlists, permission checks or other security features. Agents run with
+  full tools and root-level access, may read sbrain's config, credentials and DB, and act without approval (D-239,
+  D-241). Only four things stay: authentication of the owner (only the owner commands the agents), the reliability
+  invariants below, the vendors' terms, and the owner's halt. Metering is information, never enforcement. If you think
+  a control is needed, say so in your summary; don't build it.
 - **Reliability invariants are non-negotiable** (`ARCHITECTURE.md` §13.2, `ACTIONS.md` §9.6 and §9.8). In particular:
   - every external effect goes through the outbox as a typed action with an idempotency key, and happens at most
     once, even across crashes;

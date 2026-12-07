@@ -277,7 +277,7 @@ export async function collectTrace(db: Db, root: { kind: TraceRootKind; id: stri
   }
   const sessionRows = await db<SessionRow[]>`
     SELECT id::text, tree_id::text, parent_id::text, agent_id, domain, depth, case_id::text, origin_channel,
-           budget_tokens::text, priority, lane, expires_at, closed_at, revoked_at,
+           priority, lane, expires_at, closed_at, revoked_at,
            (floor(extract(epoch FROM closed_at) * 1000000))::int8::text AS closed_us, (floor(extract(epoch FROM revoked_at) * 1000000))::int8::text AS revoked_us
     FROM sessions
     WHERE id = ANY(${[...sessions]}::uuid[]) OR case_id = ANY(${[...cases]}::uuid[]) OR tree_id = ANY(${[...trees]}::uuid[])`;
@@ -441,11 +441,11 @@ export async function collectTrace(db: Db, root: { kind: TraceRootKind; id: stri
     const end = s.revoked_us !== null ? `revoked after ${fmtDuration((num(s.revoked_us) - at(s.id, null)) / 1e6)}`
       : s.closed_us !== null ? `closed after ${fmtDuration((num(s.closed_us) - at(s.id, null)) / 1e6)}` : 'open';
     push(at(s.id, null), 'session', s.id,
-      `${s.id} ${s.agent_id} via ${s.origin_channel} priority=${s.priority}${s.lane ? ` lane=${s.lane}` : ''} budget=${fmtInt(Number(s.budget_tokens))}`
+      `${s.id} ${s.agent_id} via ${s.origin_channel} priority=${s.priority}${s.lane ? ` lane=${s.lane}` : ''}`
         + `${s.depth > 0 ? ` depth=${s.depth}` : ''}${s.parent_id ? ` parent=${short(s.parent_id)} (${agentOf.get(s.parent_id) ?? '?'})` : ''}`
         + ` ${end}${caseTag(s.case_id)}`,
       { agent: s.agent_id, tree_id: s.tree_id, parent_id: s.parent_id, domain: s.domain, depth: s.depth, case_id: s.case_id,
-        origin_channel: s.origin_channel, budget_tokens: Number(s.budget_tokens),
+        origin_channel: s.origin_channel,
         priority: s.priority, lane: s.lane, expires_at: iso(s.expires_at), closed_at: iso(s.closed_at), revoked_at: iso(s.revoked_at) });
   }
   for (const r of runRows) {
@@ -691,9 +691,7 @@ function messageSummary(m: MessageRow, h: { clip: (s: string) => string; q: (s: 
   if (m.kind === 'consult.request') {
     const req = obj(b['request']);
     const gate = obj(b['gate']);
-    const budget = gate?.['budget_tokens'];
     return `want=${str(req?.['want']) ?? '?'} mode=${str(req?.['mode']) ?? '?'}`
-      + `${typeof budget === 'number' ? ` budget=${fmtInt(budget)}` : ''}`
       + `${str(gate?.['callee_session']) ? ` callee=${short(str(gate?.['callee_session']) ?? '')}` : ''}`
       + ` deadline ${iso(m.deadline)} question ${h.q(str(req?.['question']) ?? '')}`;
   }
@@ -822,7 +820,7 @@ interface JobRow {
 }
 interface SessionRow {
   id: string; tree_id: string; parent_id: string | null; agent_id: string; domain: string; depth: number;
-  case_id: string | null; origin_channel: string; budget_tokens: string; priority: string; lane: string | null;
+  case_id: string | null; origin_channel: string; priority: string; lane: string | null;
   expires_at: Date; closed_at: Date | null; revoked_at: Date | null; closed_us: string | null; revoked_us: string | null;
 }
 interface RunRow {

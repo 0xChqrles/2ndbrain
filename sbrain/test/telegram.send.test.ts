@@ -314,7 +314,7 @@ describe.skipIf(!TEST_DB_URL)('Telegram sends through the gateway (live database
 
   /** A queued send (D-241: executes by default), unique per call so its idem key is too. */
   async function queued(over: Partial<TelegramMessageSendParams> = {}, d: GateDeps = deps) {
-    const s = await openSession(db.sql, d, { agentId: 'cos', domain: 'personal', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1 });
+    const s = await openSession(db.sql, d, { agentId: 'cos', domain: 'personal', originChannel: 'event', ttlSeconds: 600 });
     n++;
     const p = await propose(db.sql, d, { sessionId: s.id, caseId: null, what: 'Answer Alex', why: 'He asked', recommend: 'Reply',
       idem: `tg-${n}`, actions: [{ type: 'telegram.message.send', params: { ...params({ text: `Reply ${n}.` }), ...over } as JsonObject }] });
@@ -425,7 +425,7 @@ describe.skipIf(!TEST_DB_URL)('Telegram sends through the gateway (live database
     const bare: GateDeps = { ...deps, registry: gateRegistry() };
     const id2 = await queued({}, bare);
     expect(await runOutbox(db.sql, bare)).toEqual([{ actionId: id2, status: 'failed', reason: 'not_sent' }]);
-    const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1 });
+    const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600 });
     expect(await propose(db.sql, deps, { sessionId: s.id, caseId: null, what: 'w', why: 'y', recommend: 'r',
       actions: [{ type: 'telegram.message.send', params: params() as JsonObject }] }))
       .toMatchObject({ ok: false, denied: [{ seq: 0, reason: 'no_executor_for_domain' }] });
@@ -510,7 +510,7 @@ describe.skipIf(!TEST_DB_URL)('Telegram sends through the gateway (live database
     const capped: GateDeps = { ...deps, sendCaps: { telegram: { perHour: 2, existingConversationsOnly: true } } };
     const ids = [await queued({}, capped), await queued({}, capped), await queued({}, capped)];
     // A non-Telegram action queued behind them is not held up by the capped one.
-    const s = await openSession(db.sql, capped, { agentId: 'cos', domain: 'personal', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1 });
+    const s = await openSession(db.sql, capped, { agentId: 'cos', domain: 'personal', originChannel: 'event', ttlSeconds: 600 });
     const other = await propose(db.sql, capped, { sessionId: s.id, caseId: null, what: 'w', why: 'y', recommend: 'r', idem: `rec-${n}`,
       actions: [{ type: 'commitment.record', params: { side: 'me', text: 'send the deck', due_at: null, thread_key: null } }] });
     if (!other.ok) throw new Error(other.reason);
@@ -585,7 +585,7 @@ describe.skipIf(!TEST_DB_URL)('a Telegram send executes at most once (property, 
       let now = new Date('2026-12-01T09:00:00Z');
       const deps: GateDeps = { registry: gateRegistry({ telegram: { account: async () => fake } }), timeZone: 'UTC', now: () => now,
         sendCaps: {} };
-      const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'personal', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1 });
+      const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'personal', originChannel: 'event', ttlSeconds: 600 });
       n++;
       const text = `Reply ${n}.`;
       const p = await propose(db.sql, deps, { sessionId: s.id, caseId: null, what: 'Answer', why: 'Asked', recommend: 'Reply', idem: `prop-${n}`,

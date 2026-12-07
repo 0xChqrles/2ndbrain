@@ -40,7 +40,11 @@ exits 1 when a blocking gate fails (D-221). It creates a scratch database `sbrai
 
 `--llm live --model qreader=claude-sonnet-5-5[@medium]` runs the Q-reader on a candidate model, on the route's
 provider and at its effort unless one is given, to measure it before `system/models.yaml` changes (D-285), without
-touching the cassettes. `--model` is refused in the other modes: `update` would replay the recorded model's answers,
+touching the cassettes. The one provider change allowed is an Anthropic step route measured on `openai/<model>`
+(`--model qreader=openai/gpt-6.2-sol@medium`): its codex rung, run on the codex step engine under the first codex
+account (`<data>/codex/<account>`, signed in with `sbrain codex login <account>`; without one the command exits 78),
+and the stored `eval_runs` row's engine is `codex`. This is the §13.3 lane-quality eval whose pass is what may enable
+that rung in `system/models.yaml` (D-312). `--model` is refused in the other modes: `update` would replay the recorded model's answers,
 and `record` and `update` would write the candidate's into `evals/cassettes/`, which the model guard rejects. The
 stored `eval_runs` row names the model that answered (`results.model`, `results.models`), taken from each step's
 usage: a cassette run names the recorded model.

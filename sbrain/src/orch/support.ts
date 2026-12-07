@@ -9,7 +9,7 @@ import { CLAUDE_LANES, type Lane } from '../core/lanes.js';
 import type { Logger } from '../core/log.js';
 import { closeSession, isHalted, openSession, setSessionLane, type GateDeps } from '../gate/gateway.js';
 import type { LanePicker, LanePickRequest } from '../llmproxy/picker.js';
-import type { Harness, Pick as LanePick, PickPriority } from '../llmproxy/pool.js';
+import { CODEX_RETRY_MS, type Harness, type Pick as LanePick, type PickPriority } from '../llmproxy/pool.js';
 import { StepError, type StepTarget } from '../runner/engine.js';
 import type { LaneRef } from '../runner/models.js';
 import { DEFAULT_DECISION_WINDOWS } from './deadline.js';
@@ -267,6 +267,20 @@ function noRoom(spec: StepRunSpec, pick: Extract<LanePick, { kind: 'queue' }>): 
   return deferUntilRoom(why, pick.until);
 }
 
+/**
+ * The queue answer after a codex rung shed a step (a full account, or Codex's own usage or rate limit): the re-pick
+ * excludes codex, so its `until` is the Claude plans' reopening alone, possibly days away, while codex's refusal is
+ * often transient (a slot frees, a 5 h window resets). As a pick that passed over a busy or stale account (D-307), the
+ * wait is capped at CODEX_RETRY_MS: the next pick sees the account's new reading (the turn's rate-limit update or the
+ * poller's next read) and then queues on its real reopening, if it has one (plan L10: the first reopening of the
+ * whole ladder).
+ */
+function codexShedQueue(q: Extract<LanePick, { kind: 'queue' }>): Extract<LanePick, { kind: 'queue' }> {
+  const soon = Date.now() + CODEX_RETRY_MS;
+  return { ...q, until: new Date(q.until === null ? soon : Math.min(q.until.getTime(), soon)),
+    reasons: ['codex: refused this step (shed), asked again within CODEX_RETRY_MS', ...q.reasons] };
+}
+
 /** The model a pick runs on its lane (the ladder step's), as the engines take it. */
 export function targetOf(pick: Extract<LanePick, { kind: 'lane' }>): StepTarget {
   return { ...pick.model, ...(pick.effort ? { effort: pick.effort } : {}), ...(pick.thinking ? { thinking: pick.thinking } : {}) };
@@ -357,7 +371,7 @@ export async function runStep<T extends JsonValue>(deps: StepDeps,
         if (!shed && !(spec.pick?.fallOverOnFailure === true && laneFailed(err))) throw err;
         tried.push(...(shed ? [lane] : vendorLanes(lane)));
         const next = await picker.pick({ ...request, exclude: tried, prefer: null });
-        if (next.kind === 'queue') throw shed ? noRoom(spec, next) : err;
+        if (next.kind === 'queue') throw shed ? noRoom(spec, tried.includes('codex') ? codexShedQueue(next) : next) : err;
         deps.log?.info('step fell over to the next lane', { agent: spec.agent, from: lane, to: next.lane,
           reason: err instanceof StepError ? err.code : null });
         lane = next.lane;

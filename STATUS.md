@@ -140,7 +140,7 @@ extracted, the Codex app-server JSON-RPC client with its vendored protocol types
 driver, the codex poller with ledger rows for codex turns, `sbrain codex login|status` and the codex deploy pin,
 mission routing with the codex fallover, migration 0023 with `mission_events`, `missions.review` and their forget
 coverage, the cross-vendor review job, the Writer on Gemini 4 Hydrogen with its Opus fallover, the codex step engine
-for the step ladders, built and off (D-285 to D-312). The full owner live-check list is gathered by the step's docs
+for the step ladders, built and off (D-285 to D-313). The full owner live-check list is gathered by the step's docs
 commit (plan B3); added by commits 7 to 16 [UNVERIFIED]:
 
 - *Lanes line and alert 3* (D-295): the brief's `Lanes:` line, `sbrain status` and `/status` on live plan headers
@@ -218,7 +218,8 @@ commit (plan B3); added by commits 7 to 16 [UNVERIFIED]:
   `gpt-6.2-sol`. If the gates pass (every item ran, tier accuracy ≥ 0.85, false-P0 = 0, no hallucinated quotes),
   record it in a D-row and remove `enabled: false` from `qreader`'s codex rung; then, with both plans held at the
   reserve (`SBRAIN_PLAN_SHED=event=0.01`), a triage runs on codex (`sbrain trace`: `engine=codex model=gpt-6.2-sol`,
-  a ledger row on its session). At the account's usage limit, a step is `shed` and its job waits (note the
+  a ledger row on its session). At the account's usage limit, a step is `shed` and its job waits about 5 min
+  (`CODEX_RETRY_MS`, D-313), then queues on the account's own reset once its rate-limit reading shows it (note the
   `codexErrorInfo` Codex reports there); a step within the 120 s timeout.
 
 ### Done

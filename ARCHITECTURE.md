@@ -764,7 +764,7 @@ the Writer (D-248); the deterministic prefilter keeps noise away from it.
 > plan W3):** `sbrain/src/runner/codex.ts` runs a step on a codex rung through the codex driver: one ephemeral,
 > `read-only` thread per attempt on the picked account, no sbrain MCP server, the step's JSON Schema as turn/start's
 > `outputSchema`, the engines' one retry; Codex's usage or rate limit and a full account are `shed` (at the bottom of
-> the ladder the job waits); each turn is a ledger row on the step's session. serve builds it only with a codex account,
+> the ladder the job waits, at most CODEX_RETRY_MS before the next pick, D-313); each turn is a ledger row on the step's session. serve builds it only with a codex account,
 > inside the cassette layer; the replay and crash harnesses never spawn codex. The codex rungs of `qreader`, `cos`,
 > `recap` and `bulk` stay `enabled: false` until that route's lane-quality eval passes (§13.3): `sbrain eval <suite>
 > --llm live --model qreader=openai/gpt-6.2-sol@medium` runs it [UNVERIFIED: a live codex step, its `outputSchema`

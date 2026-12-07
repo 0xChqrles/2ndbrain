@@ -136,8 +136,9 @@ rules and the full heartbeat digest (step 7).
 
 Built so far: the route table, migration 0022, the lane configuration, the proxy per lane, the picker and its wiring,
 the brief's `Lanes:` line with alert 3 on an exhausted ladder, the `CodingAgentDriver` seam with the Claude driver
-extracted (D-285 to D-298). The full owner live-check list is gathered by the step's docs commit (plan B3); added by
-commits 7 and 8 [UNVERIFIED]:
+extracted, the Codex app-server JSON-RPC client with its vendored protocol types and a fake app-server (D-285 to
+D-299). The full owner live-check list is gathered by the step's docs commit (plan B3); added by commits 7 to 9
+[UNVERIFIED]:
 
 - *Lanes line and alert 3* (D-295): the brief's `Lanes:` line, `sbrain status` and `/status` on live plan headers
   (plan A and B), a codex account and a paid Gemini key; alert 3 paging once when both plans are at their reserve with
@@ -146,6 +147,9 @@ commits 7 and 8 [UNVERIFIED]:
 - *Claude driver* (D-297): a mission, its report, a heartbeat and a CoS owner turn (resumed, then after a cleared
   config dir seeded fresh) on the real `claude` binary after the extraction; the argv, stdin and env are pinned by
   snapshots, but the real CLI's stream and transcripts are not exercised in CI.
+- *Codex wire* (D-299): the handshake and the error framing were checked against the pinned 0.173.0 with no account;
+  a signed-in turn is not (the notification sequence, server requests as Codex sends them, the notification opt-out,
+  token usage). Checked with the codex driver's live run (commit 10), on the VPS after `codex login`.
 
 ### Done
 

@@ -1,0 +1,270 @@
+// A fake `codex app-server` for tests (plan step 4 C2, D-299): it speaks the real framing (one JSON object per line on
+// stdio, no `jsonrpc` member, `emittedAtMs` on every notification, -32600 for a method it does not know or a request
+// before `initialize`) and plays a scripted session: threads, turns with tool calls, server requests, token usage,
+// rate limits and models. Payloads are typed against the vendored protocol (src/harness/codex/protocol/), so a Codex
+// bump that changes a shape breaks the typecheck here too.
+// Two ways to run it:
+//   • in process: serveFakeAppServer(input, output, script) over two streams (test/codex.rpc.test.ts);
+//   • as a child, the way the driver spawns codex: `node --import tsx codex-app-server-fake.ts`, with the script as
+//     JSON in FAKE_CODEX_SCRIPT and, when FAKE_CODEX_LOG names a file, every frame it receives appended to it (JSONL).
+// `framing` picks how frames are written: `line` (one write each), `split` (every frame cut into 3-byte writes, so a
+// multi-byte character can straddle two) or `batch` (the frames of one tick in a single write), so the client's line
+// splitting is tested on real pipes too.
+
+import { appendFileSync } from 'node:fs';
+import type { Readable, Writable } from 'node:stream';
+import { pathToFileURL } from 'node:url';
+import type {
+  ClientRequestMap, GetAccountRateLimitsResponse, InitializeResponse, ModelListResponse, RequestId, ServerNotificationMap,
+  ServerRequestMap, ThreadReadResponse, ThreadStartResponse, ThreadTurnsListResponse, TurnStartResponse,
+} from '../../src/harness/codex/protocol/index.js';
+import type { Thread } from '../../src/harness/codex/protocol/v2/Thread.js';
+import type { ThreadItem } from '../../src/harness/codex/protocol/v2/ThreadItem.js';
+import type { Turn } from '../../src/harness/codex/protocol/v2/Turn.js';
+
+export interface FakeScript {
+  framing?: 'line' | 'split' | 'batch';
+  /** The agent's final message on every turn (default `done`). */
+  reply?: string;
+  /** MCP tool calls each turn makes before it replies (`server/tool` or a bare tool name). */
+  tools?: string[];
+  /** Server requests each turn sends, one after the other, before it replies; their answers are appended to the reply. */
+  serverRequests?: Array<{ method: string; params: unknown }>;
+  /** Tokens each turn reports in `thread/tokenUsage/updated`. */
+  usage?: { input: number; cachedInput?: number; output: number };
+  /** The turn never completes on its own: only `turn/interrupt` ends it (status `interrupted`). */
+  hang?: boolean;
+  /** A `model/rerouted` notification on each turn. */
+  reroute?: { from: string; to: string };
+  /** Requests the fake never answers (a server stuck on a call). */
+  ignore?: string[];
+  /** Exit with `code`, without answering, when this method arrives. */
+  exitOn?: { method: string; code: number };
+  /** The `account/rateLimits/read` result; an `account/rateLimits/updated` is sent with each turn when set. */
+  rateLimits?: GetAccountRateLimitsResponse;
+  /** The `model/list` ids (default `gpt-6.2-sol`, `gpt-6.2-astra`). */
+  models?: string[];
+  /** Frames written right after `initialized`: notifications sbrain does not read, unknown fields, garbage lines. */
+  greet?: string[];
+}
+
+type Frame = Record<string, unknown>;
+export const FAKE_CODEX_HOME = '/fake/codex-home';
+const nowS = (): number => Math.floor(Date.now() / 1000);
+
+/** A Thread with every field the protocol requires, as `thread/start` returns it. */
+export function fakeThread(id: string, cwd: string, model: string, turns: Turn[] = []): Thread {
+  return {
+    id, sessionId: id, forkedFromId: null, parentThreadId: null, preview: '', ephemeral: false, section: null, sectionEnteredAt: null,
+    projectId: null, historyMode: 'paginated', modelProvider: 'openai', model, reasoningEffort: 'medium', createdAt: nowS(),
+    updatedAt: nowS(), recencyAt: null, status: { type: 'idle' }, path: null, cwd, cliVersion: '0.173.0', originator: 'codex_fake',
+    source: 'appServer', threadSource: null, agentNickname: null, agentRole: null, gitInfo: null, name: null, turns,
+  };
+}
+
+function fakeTurn(id: string, status: Turn['status'], items: ThreadItem[] = []): Turn {
+  return { id, rootTurnId: id, items, itemsView: 'full', status, error: null, startedAt: nowS(),
+    completedAt: status === 'inProgress' ? null : nowS(), durationMs: status === 'inProgress' ? null : 1 };
+}
+
+const toolItem = (id: string, name: string, status: 'inProgress' | 'completed'): ThreadItem => {
+  const [server, tool] = name.includes('/') ? name.split('/', 2) as [string, string] : ['sbrain', name];
+  return { type: 'mcpToolCall', id, server, environmentId: null, tool, status, arguments: {}, appContext: null, mcpAppUi: null,
+    pluginId: null, readOnlyHint: null, result: null, error: null, durationMs: status === 'completed' ? 1 : null };
+};
+
+const messageItem = (id: string, text: string): ThreadItem =>
+  ({ type: 'agentMessage', id, text, moderation: null, phase: 'final_answer', memoryCitation: null, delivery: null, questions: null });
+
+/**
+ * Serves one connection: reads frames from `input` (the client's writes), writes to `output`. `exit` is called for
+ * `exitOn` (a child exits with the code; in process the test closes the streams).
+ */
+export function serveFakeAppServer(input: Readable, output: Writable, script: FakeScript = {},
+  o: { exit?: (code: number) => void; log?: (frame: Frame) => void } = {}): void {
+  const framing = script.framing ?? 'line';
+  let batch: string[] = [];
+  const write = (frame: Frame): void => {
+    const line = `${JSON.stringify(frame)}\n`;
+    if (framing === 'line') output.write(line);
+    else if (framing === 'split') {
+      const bytes = Buffer.from(line); // byte cuts: a multi-byte character can straddle two writes
+      for (let i = 0; i < bytes.length; i += 3) output.write(bytes.subarray(i, i + 3));
+    }
+    else {
+      if (batch.length === 0) setImmediate(() => { output.write(batch.join('')); batch = []; });
+      batch.push(line);
+    }
+  };
+  const respond = <K extends keyof ClientRequestMap>(id: RequestId, _m: K, result: ClientRequestMap[K]['result']): void => write({ id, result });
+  const fail = (id: RequestId, code: number, message: string): void => write({ id, error: { code, message } });
+  const notify = <K extends keyof ServerNotificationMap>(method: K, params: ServerNotificationMap[K]): void =>
+    write({ method, params, emittedAtMs: Date.now() });
+
+  let initialized = false;
+  let nextServerId = 0;
+  let seq = 0;
+  const answers = new Map<string, (f: Frame) => void>();
+  const ask = (method: keyof ServerRequestMap | string, params: unknown): Promise<Frame> => new Promise((resolve) => {
+    const id = `srv-${nextServerId++}`;
+    answers.set(id, resolve);
+    write({ id, method, params });
+  });
+  const threads = new Map<string, { cwd: string; model: string; turns: Turn[] }>();
+  const running = new Map<string, () => void>(); // turn id → interrupt
+
+  async function playTurn(threadId: string, turn: Turn): Promise<void> {
+    const t = threads.get(threadId)!;
+    notify('turn/started', { threadId, turn });
+    if (script.reroute !== undefined) {
+      notify('model/rerouted', { threadId, turnId: turn.id, fromModel: script.reroute.from, toModel: script.reroute.to, reason: 'highRiskCyberActivity' });
+    }
+    if (script.rateLimits !== undefined) notify('account/rateLimits/updated', { rateLimits: script.rateLimits.rateLimits });
+    const items: ThreadItem[] = [];
+    for (const name of script.tools ?? []) {
+      const id = `item-${++seq}`;
+      notify('item/started', { item: toolItem(id, name, 'inProgress'), threadId, turnId: turn.id, startedAtMs: Date.now() });
+      const done = toolItem(id, name, 'completed');
+      items.push(done);
+      notify('item/completed', { item: done, threadId, turnId: turn.id, completedAtMs: Date.now() });
+    }
+    const answered: unknown[] = [];
+    for (const r of script.serverRequests ?? []) {
+      const a = await ask(r.method, r.params);
+      answered.push('error' in a ? { error: a['error'] } : { result: a['result'] });
+    }
+    let interrupted = false;
+    if (script.hang === true) await new Promise<void>((resolve) => running.set(turn.id, () => { interrupted = true; resolve(); }));
+    if (!interrupted) {
+      const text = answered.length === 0 ? (script.reply ?? 'done') : `${script.reply ?? 'done'} ${JSON.stringify(answered)}`;
+      const id = `item-${++seq}`;
+      notify('item/started', { item: messageItem(id, ''), threadId, turnId: turn.id, startedAtMs: Date.now() });
+      const msg = messageItem(id, text);
+      items.push(msg);
+      notify('item/completed', { item: msg, threadId, turnId: turn.id, completedAtMs: Date.now() });
+    }
+    running.delete(turn.id);
+    const u = script.usage ?? { input: 100, output: 10 };
+    const last = { totalTokens: u.input + u.output, inputTokens: u.input, cachedInputTokens: u.cachedInput ?? 0,
+      cacheWriteInputTokens: 0, outputTokens: u.output, reasoningOutputTokens: 0 };
+    notify('thread/tokenUsage/updated', { threadId, turnId: turn.id, tokenUsage: { total: last, last, modelContextWindow: 400_000 } });
+    const finished = fakeTurn(turn.id, interrupted ? 'interrupted' : 'completed', items);
+    const i = t.turns.findIndex((x) => x.id === turn.id);
+    t.turns[i] = finished;
+    notify('turn/completed', { threadId, turn: finished });
+  }
+
+  function onRequest(id: RequestId, method: string, params: Frame): void {
+    if (script.exitOn?.method === method) return o.exit?.(script.exitOn.code);
+    if (script.ignore?.includes(method) === true) return;
+    if (method === 'initialize') {
+      initialized = true;
+      return respond(id, 'initialize', { userAgent: 'codex_fake/0.173.0', codexHome: FAKE_CODEX_HOME, platformFamily: 'unix',
+        platformOs: process.platform === 'darwin' ? 'macos' : 'linux' } satisfies InitializeResponse);
+    }
+    if (!initialized) return fail(id, -32600, 'Not initialized');
+    switch (method) {
+      case 'thread/start':
+      case 'thread/resume': {
+        const threadId = method === 'thread/resume' ? String(params['threadId']) : `thread-${++seq}`;
+        const model = typeof params['model'] === 'string' ? params['model'] : 'gpt-6.2-sol';
+        const cwd = typeof params['cwd'] === 'string' ? params['cwd'] : '/';
+        const t = threads.get(threadId) ?? { cwd, model, turns: [] };
+        threads.set(threadId, t);
+        const r: ThreadStartResponse = { thread: fakeThread(threadId, t.cwd, t.model), model: t.model, modelProvider: 'openai', serviceTier: null,
+          disabledPluginIds: [], cwd: t.cwd, instructionSources: [], approvalPolicy: 'never', approvalsReviewer: 'user',
+          sandbox: { type: 'dangerFullAccess' }, reasoningEffort: 'medium' };
+        if (method === 'thread/resume') {
+          respond(id, 'thread/resume', { ...r, thread: fakeThread(threadId, t.cwd, t.model, t.turns), collaborationMode: null,
+            turnsBackwardsCursor: null, itemsBackwardsCursor: null });
+        } else {
+          respond(id, 'thread/start', r);
+          notify('thread/started', { thread: r.thread });
+        }
+        return;
+      }
+      case 'turn/start': {
+        const threadId = String(params['threadId']);
+        const t = threads.get(threadId);
+        if (t === undefined) return fail(id, -32600, `thread not found: ${threadId}`);
+        const turn = fakeTurn(`turn-${++seq}`, 'inProgress');
+        t.turns.push(turn);
+        respond(id, 'turn/start', { turn } satisfies TurnStartResponse);
+        void playTurn(threadId, turn);
+        return;
+      }
+      case 'turn/interrupt': {
+        running.get(String(params['turnId']))?.();
+        return respond(id, 'turn/interrupt', {});
+      }
+      case 'thread/read': {
+        const threadId = String(params['threadId']);
+        const t = threads.get(threadId);
+        if (t === undefined) return fail(id, -32600, `thread not found: ${threadId}`);
+        return respond(id, 'thread/read', { thread: fakeThread(threadId, t.cwd, t.model, params['includeTurns'] === true ? t.turns : []) } satisfies ThreadReadResponse);
+      }
+      case 'thread/turns/list': {
+        const t = threads.get(String(params['threadId']));
+        if (t === undefined) return fail(id, -32600, 'thread not found');
+        return respond(id, 'thread/turns/list', { data: [...t.turns].reverse(), nextCursor: null, backwardsCursor: null } satisfies ThreadTurnsListResponse);
+      }
+      case 'account/rateLimits/read': {
+        const empty: GetAccountRateLimitsResponse = { ordinaryUsageAllowed: true, rateLimitsByLimitId: null, rateLimitResetCredits: null,
+          accountId: null, rateLimitUpsell: null, rateLimits: { limitId: 'codex', limitName: null, normalModelSlug: null, primary: null,
+            secondary: null, credits: null, individualLimit: null, spendControlReached: null, planType: 'plus', rateLimitReachedType: null } };
+        return respond(id, 'account/rateLimits/read', script.rateLimits ?? empty);
+      }
+      case 'model/list': {
+        const data = (script.models ?? ['gpt-6.2-sol', 'gpt-6.2-astra']).map((m, i) => ({ id: m, model: m, upgrade: null, upgradeInfo: null,
+          availabilityNux: null, displayName: m, description: '', modelSpecialty: null, hidden: false,
+          supportedReasoningEfforts: [{ reasoningEffort: 'medium', description: '' }, { reasoningEffort: 'high', description: '' }],
+          defaultReasoningEffort: 'medium', inputModalities: ['text' as const], supportsPersonality: false, multiAgentVersion: null,
+          additionalSpeedTiers: [], serviceTiers: [], defaultServiceTier: null, availableAccessPrograms: null, isDefault: i === 0 }));
+        return respond(id, 'model/list', { data, nextCursor: null } satisfies ModelListResponse);
+      }
+      case 'account/read':
+        return respond(id, 'account/read', { account: { type: 'chatgpt', email: null, planType: 'plus', workspaceName: null }, userId: null,
+          requiresOpenaiAuth: true });
+      default:
+        // What the real server answers when a request does not deserialize into its ClientRequest enum.
+        return fail(id, -32600, `Invalid request: unknown variant \`${method}\``);
+    }
+  }
+
+  let buf = '';
+  input.setEncoding('utf8');
+  input.on('data', (chunk: string) => {
+    buf += chunk;
+    let nl: number;
+    while ((nl = buf.indexOf('\n')) !== -1) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (line === '') continue;
+      let f: Frame;
+      try {
+        f = JSON.parse(line) as Frame;
+      } catch {
+        continue;
+      }
+      o.log?.(f);
+      const id = f['id'] as RequestId | undefined;
+      if (typeof f['method'] === 'string' && id !== undefined) onRequest(id, f['method'], (f['params'] ?? {}) as Frame);
+      else if (f['method'] === 'initialized') for (const g of script.greet ?? []) output.write(g.endsWith('\n') ? g : `${g}\n`);
+      else if (id !== undefined && answers.has(String(id))) {
+        const resolve = answers.get(String(id))!;
+        answers.delete(String(id));
+        resolve(f);
+      }
+    }
+  });
+}
+
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const script = JSON.parse(process.env['FAKE_CODEX_SCRIPT'] ?? '{}') as FakeScript;
+  const logFile = process.env['FAKE_CODEX_LOG'];
+  serveFakeAppServer(process.stdin, process.stdout, script, {
+    exit: (code) => process.exit(code),
+    ...(logFile === undefined ? {} : { log: (f: Frame) => appendFileSync(logFile, `${JSON.stringify(f)}\n`) }),
+  });
+  process.stdin.on('end', () => process.exit(0)); // the client closed stdin: the session is over, as with the real server
+}

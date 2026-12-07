@@ -54,13 +54,17 @@ export interface DriverOpen {
   budgetTokens?: number;
 }
 
-/** What a turn reports while it runs: metadata only (plan M3's mission_events will store these, never content). */
+/**
+ * What a turn reports while it runs: metadata only, never content (a mission's are stored in mission_events, plan M3,
+ * D-308). `item`: the engine's item type for the call (Claude `tool_use`; Codex `commandExecution`, `mcpToolCall`,
+ * `fileChange`, …). `status`: how the turn ended in the engine's words (Codex's turn status, Claude's result subtype).
+ */
 export type DriverEvent =
   | { kind: 'started'; model: string }
-  | { kind: 'tool_call'; name: string }
+  | { kind: 'tool_call'; name: string; item?: string }
   /** The engine served the turn with another model than asked (Codex `model/rerouted`): a floor event (plan C6). */
   | { kind: 'rerouted'; from: string; to: string; reason: string }
-  | { kind: 'finished'; isError: boolean };
+  | { kind: 'finished'; isError: boolean; status?: string };
 
 /** A session's usage as the engine reported it (orch's RunUsage: runs.tokens and runs.model, plan L12, D-293). */
 export interface SessionUsage {

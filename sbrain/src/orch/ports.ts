@@ -15,6 +15,8 @@ import type { Effort } from '../runner/models.js';
 export interface StepAuth {
   sessionId: string;
   sessionToken: string;
+  /** The run's row (runs.id; orch's runStep): a mission's events are keyed on it (mission_events, D-308). */
+  runId?: string;
   /** The lane the run was picked onto (sessions.lane; orch's runStep, D-293); absent: no pick (tests, replay). */
   lane?: Lane;
   /** The pick's model on that lane (its ladder step); absent: the route's primary. */
@@ -290,7 +292,24 @@ export interface AgentRunInput {
   model?: { model: string; effort: Effort };
   /** The session's token budget (sessions.budget_tokens): the codex driver's soft cap (plan C8; Claude's is the proxy's). */
   budgetTokens?: number;
+  /**
+   * The session's events as they happen (a mission's, stored in mission_events, D-308): the driver's (harness/driver.ts
+   * DriverEvent) and, once after the turn whatever its outcome, the session's `usage` when the engine reported any.
+   * Metadata only. A listener that throws is the caller's bug; the port does not guard it.
+   */
+  onEvent?: (e: AgentRunEvent) => void;
 }
+
+/**
+ * A background session's event (harness/driver.ts DriverEvent, the same shapes, plus the session's usage): metadata
+ * only, never content (plan M3).
+ */
+export type AgentRunEvent =
+  | { kind: 'started'; model: string }
+  | { kind: 'tool_call'; name: string; item?: string }
+  | { kind: 'rerouted'; from: string; to: string; reason: string }
+  | { kind: 'finished'; isError: boolean; status?: string }
+  | { kind: 'usage'; usage: RunUsage };
 
 /** A codex session slot held for a run (harness/codex/driver.ts CodexSlot; D-307): counted against the account's cap. */
 export interface CodexSlotHandle {

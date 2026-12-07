@@ -318,7 +318,7 @@ export async function runStep<T extends JsonValue>(deps: StepDeps,
     let raw: unknown;
     for (;;) {
       try {
-        raw = await fn({ sessionId: session.id, sessionToken: session.token, ...(lane ? { lane } : {}), ...(target ? { target } : {}),
+        raw = await fn({ sessionId: session.id, sessionToken: session.token, runId: run.id, ...(lane ? { lane } : {}), ...(target ? { target } : {}),
           onUsage });
         break;
       } catch (err) {

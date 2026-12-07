@@ -179,6 +179,31 @@ describe.skipIf(!TEST_DB_URL)('migrate (live database)', { timeout: 30_000 }, ()
     }
   });
 
+  it('0023 (mission_events, D-308): an existing mission gets no review; the event table starts empty; forget reports it', async () => {
+    const old = await freshDb({ migrate: false });
+    const dir = mkdtempSync(join(tmpdir(), 'sbrain-migrations-0022-'));
+    try {
+      for (const f of all.filter((f) => f < '0023')) cpSync(join(MIGRATIONS_DIR, f), join(dir, f));
+      await migrate(old.sql, dir);
+      const sql = old.sql;
+      await sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('cos', 'cos', 'agent', '{}', ${'0'.repeat(64)})`;
+      await sql`INSERT INTO missions (owner_agent, created_by_agent, brief, idem_key) VALUES ('cos', 'cos', '{"v":1}', 'k')`;
+
+      expect(await migrate(sql)).toEqual(all.filter((f) => f >= '0023'));
+      expect(await sql`SELECT review FROM missions`).toEqual([{ review: null }]);
+      expect(await sql`SELECT count(*)::int AS n FROM mission_events`).toEqual([{ n: 0 }]);
+      // memory_forget keeps its name and signature (older code calls it unchanged) and returns the new count
+      const [f] = await sql<{ args: string }[]>`
+        SELECT pg_get_function_identity_arguments(p.oid) AS args FROM pg_proc p WHERE p.proname = 'memory_forget'`;
+      expect(f?.args).toBe('p_actor text, p_kind text, p_target text, p_action uuid');
+      const [out] = await sql<{ o: Record<string, number> }[]>`SELECT memory_forget('gate:owner', 'source', 'sim', uuidv7()) AS o`;
+      expect(out?.o).toMatchObject({ events: 0, missions: 0, mission_events: 0, background_runs: 0 });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      await old.drop();
+    }
+  });
+
   it('refuses an applied migration whose text changed', async () => {
     cpSync(MIGRATIONS_DIR, tmp, { recursive: true });
     appendFileSync(join(tmp, '0001_extensions.sql'), '\n-- edited\n');

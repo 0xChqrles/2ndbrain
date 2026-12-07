@@ -315,6 +315,13 @@ export async function collectTrace(db: Db, root: { kind: TraceRootKind; id: stri
            attempt, error, tokens, context_manifest, (floor(extract(epoch FROM started_at) * 1000000))::int8::text AS us, (floor(extract(epoch FROM ended_at) * 1000000))::int8::text AS ended_us
     FROM runs
     WHERE session_id = ANY(${sessionIds}::uuid[]) OR trigger_ref = ANY(${[...caseIds, ...eventIds]}::uuid[])`;
+  // A mission session's tool calls (mission_events, metadata only, D-308), counted per tool on its run's line.
+  const toolRows = await db<{ run_id: string; tool: string; n: number }[]>`
+    SELECT run_id::text, tool, count(*)::int AS n FROM mission_events
+    WHERE run_id = ANY(${runRows.map((r) => r.id)}::uuid[]) AND kind = 'tool_call' AND tool IS NOT NULL
+    GROUP BY run_id, tool ORDER BY run_id, n DESC, tool`;
+  const toolsOf = new Map<string, Record<string, number>>();
+  for (const t of toolRows) toolsOf.set(t.run_id, { ...toolsOf.get(t.run_id), [t.tool]: t.n });
   const ledgerRows = await db<LedgerRow[]>`
     SELECT id::text, session_id::text, run_id::text, provider, model, kind, tokens::text, incomplete, status, lane, account,
            (floor(extract(epoch FROM at) * 1000000))::int8::text AS us
@@ -443,14 +450,16 @@ export async function collectTrace(db: Db, root: { kind: TraceRootKind; id: stri
   }
   for (const r of runRows) {
     const took = r.ended_us === null ? null : (num(r.ended_us) - num(r.us)) / 1e6;
+    const tools = toolsOf.get(r.id);
     push(num(r.us), 'run', r.id,
       `${r.agent_id} ${r.runtime} ${r.trigger_kind} ${r.status}${took === null ? '' : ` in ${fmtDuration(took)}`}`
         + `${r.attempt > 0 ? ` attempt ${r.attempt}` : ''}${r.model ? ` model=${r.model}` : ''}${r.engine ? ` engine=${r.engine}` : ''}`
         + `${r.tokens ? ` tokens=${runTokens(r.tokens)}` : ''}`
+        + `${tools ? ` tools=${Object.entries(tools).map(([t, n]) => `${t}×${n}`).join(',')}` : ''}`
         + `${r.error ? ` error=${q(r.error)}` : ''} session=${r.session_id ? short(r.session_id) : '-'}`,
       { agent: r.agent_id, session_id: r.session_id, runtime: r.runtime, engine: r.engine, trigger_kind: r.trigger_kind,
         trigger_ref: r.trigger_ref, mode: r.mode, model: r.model, status: r.status, attempt: r.attempt, error: r.error, tokens: r.tokens,
-        manifest: r.context_manifest, ended_at: r.ended_us === null ? null : isoMicros(num(r.ended_us)) });
+        manifest: r.context_manifest, ended_at: r.ended_us === null ? null : isoMicros(num(r.ended_us)), ...(tools ? { tools } : {}) });
   }
   const totals: TraceTotalsAcc = { tokens: 0, rows: 0, incomplete: 0, models: new Set(), byAgent: new Map() };
   for (const l of ledgerRows) {

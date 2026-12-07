@@ -152,7 +152,8 @@ describe('the Claude driver (plan M1)', () => {
     const events: DriverEvent[] = [];
     const one = await s.turn('first', { timeoutMs: 10_000, onEvent: (e) => events.push(e) });
     expect(one).toMatchObject({ ok: true, text: 'the answer', toolCalls: ['Bash'], usage: { inputTokens: 5, outputTokens: 7 } });
-    expect(events).toEqual([{ kind: 'started', model: 'claude-opus-5-5' }, { kind: 'tool_call', name: 'Bash' }, { kind: 'finished', isError: false }]);
+    expect(events).toEqual([{ kind: 'started', model: 'claude-opus-5-5' }, { kind: 'tool_call', name: 'Bash', item: 'tool_use' },
+      { kind: 'finished', isError: false, status: 'success' }]);
     expect(await s.turn('second', { timeoutMs: 10_000 })).toMatchObject({ ok: true, usage: { inputTokens: 5 } });
     expect(s.usage()).toEqual({ model: 'claude-opus-5-5', inputTokens: 10, outputTokens: 14, cacheReadTokens: 22, cacheWriteTokens: 26 });
     await s.close();

@@ -151,6 +151,16 @@ describe.skipIf(!TEST_DB_URL)('mission routing (live database)', () => {
     const [run] = await runRows(id);
     expect(run).toMatchObject({ status: 'ok', engine: 'codex', model: 'gpt-6.2-sol', lane: 'codex' });
     expect(run?.tokens).toMatchObject({ input: 1000, output: 300, cache_read: 200 });
+    // the session's driver events, metadata only, in order, on its run (mission_events, D-308)
+    expect(await db.sql`SELECT e.seq, e.kind, e.item_type, e.tool, e.status, e.is_error, e.model, e.input_tokens::int AS i,
+                               e.output_tokens::int AS o, e.cache_read_tokens::int AS cr
+                        FROM mission_events e JOIN runs r ON r.id = e.run_id WHERE e.mission_id = ${id} AND r.session_id = ${run?.session_id ?? ''}
+                        ORDER BY seq`).toEqual([
+      { seq: 1, kind: 'started', item_type: null, tool: null, status: null, is_error: null, model: 'gpt-6.2-sol', i: null, o: null, cr: null },
+      { seq: 2, kind: 'tool_call', item_type: 'mcpToolCall', tool: 'mcp__sbrain__memory_search', status: null, is_error: null, model: null,
+        i: null, o: null, cr: null },
+      { seq: 3, kind: 'finished', item_type: null, tool: null, status: 'completed', is_error: false, model: null, i: null, o: null, cr: null },
+      { seq: 4, kind: 'usage', item_type: null, tool: null, status: null, is_error: null, model: 'gpt-6.2-sol', i: 1000, o: 300, cr: 200 }]);
 
     // the app-server ran in the mission's workspace, in the account's home, at the rung's model and effort
     const frames = readFileSync(fake.frames, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { method?: string; params?: Record<string, unknown> });
@@ -286,6 +296,10 @@ describe.skipIf(!TEST_DB_URL)('mission routing (live database)', () => {
     expect(MissionReport.parse(m?.report)).toMatchObject({ status: 'failed', engine });
     expect(MissionReport.parse(m?.report).reason).toMatch(/usage limit reached/);
     expect(codexSessionsOpen('main')).toBe(0); // the slot went back with the failed session
+    // the failed session's events are kept too, with its usage (the port reports it whatever the outcome, D-308)
+    expect(await db.sql`SELECT kind, status, is_error, output_tokens::int AS o FROM mission_events WHERE mission_id = ${id}
+                        AND kind IN ('finished', 'usage') ORDER BY seq`).toEqual([
+      { kind: 'finished', status: 'failed', is_error: true, o: null }, { kind: 'usage', status: null, is_error: null, o: 300 }]);
 
     // a crash while that session ran (the run row says it was attempted), and now every lane is full and codex is
     // stale: the re-entry ends the mission `interrupted` with the pinned engine, never a deferral that would hold it

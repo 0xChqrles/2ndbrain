@@ -11,7 +11,8 @@
 //                       running with the workspace (a worktree of the brief's repository on `mission/<id>`, else a
 //                       scratch directory; never deleted by sbrain) and the pin (missions.engine, lane, model) in the
 //                       same guarded UPDATE, a line in the mission's Telegram topic, then one agent session (runStep:
-//                       agent `mission`, trigger `mission`, the mission's id, on the pinned lane) with the brief.
+//                       agent `mission`, trigger `mission`, the mission's id, on the pinned lane) with the brief;
+//                       its driver events and usage go to mission_events, metadata only, best-effort (D-308).
 //                       running → reviewing (the session answered: its last message is the report) or failed, the
 //                       report stored and the `mission.report` job queued in one transaction; a line in the topic
 //   missionReportStage  the owning agent (a Lead, or the CoS) gets one background session with the report, tells the
@@ -49,6 +50,7 @@ import { l0Directives } from '../gate/claims.js';
 import { isHalted } from '../gate/gateway.js';
 import { CODEX_RETRY_MS } from '../llmproxy/pool.js';
 import { DeferJobError, enqueue, PermanentJobError } from './jobs.js';
+import { missionEventWriter } from './missionevents.js';
 import { notifierDeps, notify } from './notifier.js';
 import { agentConversationDomain } from './ownerturn.js';
 import type { StepTarget } from '../runner/engine.js';
@@ -299,10 +301,19 @@ async function missionRunPinned(deps: OrchDeps, port: AgentRunPort, m0: MissionR
       manifest: { mission: m.id, owner: m.owner_agent, workspace: ws.kind, ...(pin ? { engine: pin.harness } : {}) },
       ...(pin ? { pinned: { lane: pin.lane, target: pin.target } } : {}) },
     async (auth) => {
-      const r = await port.run({ agentId: MISSION_AGENT, purpose: 'mission', sessionToken: auth.sessionToken, cwd: ws.dir,
-        prompt: missionPrompt(mission, brief, ws), directives, timeoutMs: MISSION_TIMEOUT_MS, budgetTokens, ...(signal ? { signal } : {}),
-        ...(pin?.harness === 'codex' ? { codex: { account: pin.account, ...(pin.slot ? { slot: pin.slot } : {}) } } : isClaudeLane(pin?.lane) ? { lane: pin.lane } : {}),
-        ...(pin?.target.effort ? { model: { model: pin.target.model, effort: pin.target.effort } } : {}) });
+      // The session's events, best-effort, keyed on its run (mission_events, D-308): written before the run is marked.
+      const events = auth.runId !== undefined
+        ? missionEventWriter({ sql, missionId: mission.id, runId: auth.runId, now: deps.now, log: deps.log }) : null;
+      let r: Awaited<ReturnType<AgentRunPort['run']>>;
+      try {
+        r = await port.run({ agentId: MISSION_AGENT, purpose: 'mission', sessionToken: auth.sessionToken, cwd: ws.dir,
+          prompt: missionPrompt(mission, brief, ws), directives, timeoutMs: MISSION_TIMEOUT_MS, budgetTokens, ...(signal ? { signal } : {}),
+          ...(pin?.harness === 'codex' ? { codex: { account: pin.account, ...(pin.slot ? { slot: pin.slot } : {}) } } : isClaudeLane(pin?.lane) ? { lane: pin.lane } : {}),
+          ...(pin?.target.effort ? { model: { model: pin.target.model, effort: pin.target.effort } } : {}),
+          ...(events ? { onEvent: (e) => events.push(e) } : {}) });
+      } finally {
+        await events?.close();
+      }
       if (r.usage) auth.onUsage?.(r.usage); // runs.tokens (L12, D-293 (7))
       return { text: r.text.slice(0, SUMMARY_MAX), engine_session_id: r.engineSessionId,
         ...(r.engine ? { engine: r.engine } : {}), ...(r.usage?.model ? { model: r.usage.model } : {}) };

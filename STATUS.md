@@ -138,8 +138,9 @@ Built so far: the route table, migration 0022, the lane configuration, the proxy
 the brief's `Lanes:` line with alert 3 on an exhausted ladder, the `CodingAgentDriver` seam with the Claude driver
 extracted, the Codex app-server JSON-RPC client with its vendored protocol types and a fake app-server, the Codex
 driver, the codex poller with ledger rows for codex turns, `sbrain codex login|status` and the codex deploy pin,
-mission routing with the codex fallover (D-285 to D-307). The full owner live-check list is gathered by the step's docs
-commit (plan B3); added by commits 7 to 12 [UNVERIFIED]:
+mission routing with the codex fallover, migration 0023 with `mission_events`, `missions.review` and their forget
+coverage (D-285 to D-308). The full owner live-check list is gathered by the step's docs commit (plan B3); added by
+commits 7 to 13 [UNVERIFIED]:
 
 - *Lanes line and alert 3* (D-295): the brief's `Lanes:` line, `sbrain status` and `/status` on live plan headers
   (plan A and B), a codex account and a paid Gemini key; alert 3 paging once when both plans are at their reserve with
@@ -182,6 +183,12 @@ commit (plan B3); added by commits 7 to 12 [UNVERIFIED]:
   within seconds and a queued mission runs on codex within 5 minutes (D-307). `sbrain codex status` on the signed-in
   account shows its 5 h and weekly windows, not only an `overall` row (an `overall` row alone means the account answered
   with no window sbrain maps).
+- *Mission events* (D-308), on the VPS: after a mission on a Claude plan and one on codex, `mission_events` holds, for
+  each, `started` with the model, one `tool_call` per tool call with the names and item types the real engines send
+  (Claude `tool_use` with `Bash`, `Edit`, `mcp__sbrain__…`; Codex `commandExecution` as `shell`, `fileChange` as
+  `apply_patch`, `mcpToolCall`), `finished` with the engine's status and a `usage` row near the run's tokens; no row
+  holds a command, a path or any text; `sbrain trace <mission session>` shows `tools=…` on the run line; the journal
+  has no `mission_events_write_failed` or `mission_events_dropped` for a normal mission.
 
 ### Done
 

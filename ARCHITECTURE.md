@@ -531,7 +531,7 @@ interrupt and resume.
 > `driverFor(engine, lane)`, which also gives
 > the `fixture` driver (the scripted `agentRunReply`) in CI and replay; CoS owner turns resume through the same
 > interface (`harness/session.ts`). Consults and `sbrain attach` keep Claude's own launch (plan L7). `codex` comes with
-> plan commits 9–10; nothing writes `mission_events` yet (plan M3).
+> plan commits 9–10; `mission_events` with commit 13 (D-308, below).
 >
 > **As built (D-299, D-300, step 4, plan C2):** the codex driver's wire is `sbrain/src/harness/codex/rpc.ts`
 > `CodexRpc`, a dependency-free JSON-RPC client over the app-server's stdio (one JSON object per line, no `jsonrpc`
@@ -555,7 +555,19 @@ interrupt and resume.
 > never re-sent: a stop while it is pending waits for its answer, a lost answer is read back with
 > `thread/turns/list`, and when that read shows no new turn the app-server is killed and the turn's state reported
 > unknown (D-302). Missions are routed to it when both Claude plans are at the mission limit (D-305, §10.1); the
-> review is plan commit 14; nothing writes `mission_events` yet (plan M3).
+> review is plan commit 14.
+>
+> **As built (D-308, step 4, plan M3, migration 0023):** a mission's session streams its driver events into
+> `mission_events`, one row per event keyed `(run_id, seq)`: `started` (the model), `tool_call` (the tool's name and the
+> engine's item type: Claude `tool_use`, Codex `commandExecution`, `mcpToolCall`, `fileChange`, …), `rerouted` (from,
+> to, the reason), `finished` (the engine's status, error or not) and, once after the turn whatever its outcome, `usage`
+> (the session's tokens as the engine reported them; the ledger stays the metering authority). Metadata only: every
+> value is a bounded typed column, never a prompt, an argument, a command or an output. The writer
+> (`orch/missionevents.ts`) is best-effort and buffered: 50 events or 1 s per INSERT, one write in flight, at most 2,000
+> waiting; a failed write or an overflow is logged and dropped, never an error to the mission (seq keeps counting, so a
+> gap shows). The table is operational state: not exported, not in `COUNTED_TABLES`, deleted by forget with its
+> mission (MEMORY §8.8). `sbrain trace` counts a run's tool calls on its line (`tools=shell×5,apply_patch×2`). The
+> mission's own session only: its owner's review and the heartbeat write none.
 
 ### 10.4 Isolation — D-27
 
@@ -576,6 +588,9 @@ owner's interactive sessions.
 
 Every code mission ends with a review pass by a **different vendor** from the author (Codex reviews Claude's diffs
 and the reverse) [R:stack-pivot]. Engine-native subagents are governed by the mission's budget only.
+
+> **As built (D-308, migration 0023):** `missions.review` (jsonb, null until reviewed) holds the review's notes; the
+> `mission.xreview` job that writes it is plan commit 14. Forget redacts it like the brief and the report.
 
 ---
 
@@ -737,6 +752,8 @@ the session's lane on the session line and the lane and account on each ledger l
 *As built (step 4, D-295, D-296):* alert 3 (the four alerts, D-228) no longer fires on one plan window at its reserve;
 it fires once per set of lanes (`ladder:claude-plans+codex`, a fixed order) when a route's whole ladder has no room
 for system work, and resolves when a lane reopens.
+*As built (step 4, plan M3, D-308):* `mission_events` holds a mission session's driver events (metadata only, §10.3);
+`sbrain trace` on the mission's session shows the run's tool calls counted per tool.
 
 ### 13.2 Testing — D-35
 

@@ -323,6 +323,10 @@ knowledge-repo rewrite are superseded.
      digests that name an id in the scope or show one of its texts, missions (brief and report) started by a session
      in the scope or showing one of its texts, `agent` notifications (`notify_owner`) and the outputs of background
      sessions (heartbeat, mission, mission review) that show one. Texts are matched by fragment, as briefs are.
+     *As built (step 4, migration 0023, D-308):* a mission's cross-vendor review (`missions.review`) is matched and
+     redacted with its brief and report; the `mission_events` rows of a redacted mission are deleted (and any row whose
+     values show a fragment); the runs of a redacted mission (its session's and its review's) lose their output even
+     when it shows no fragment.
 
   *person* also wipes the entity's name and aliases and the claims about them. *source* covers every raw row and
   revokes the source. The audit log is never rewritten (ids and hashes only) and gains one `memory.forget` row.

@@ -140,8 +140,8 @@ describe('sessions and turns', () => {
     const r = await s.turn('do the thing', { timeoutMs: 10_000, onEvent: (e) => events.push(e) });
     expect(r).toMatchObject({ ok: true, text: 'all done', toolCalls: ['mcp__sbrain__memory_search', 'mcp__docs__lookup'],
       usage: { model: 'gpt-6.2-sol', inputTokens: 400, cacheReadTokens: 800, outputTokens: 90, cacheWriteTokens: 0 } });
-    expect(events).toEqual([{ kind: 'started', model: 'gpt-6.2-sol' }, { kind: 'tool_call', name: 'mcp__sbrain__memory_search' },
-      { kind: 'tool_call', name: 'mcp__docs__lookup' }, { kind: 'finished', isError: false }]);
+    expect(events).toEqual([{ kind: 'started', model: 'gpt-6.2-sol' }, { kind: 'tool_call', name: 'mcp__sbrain__memory_search', item: 'mcpToolCall' },
+      { kind: 'tool_call', name: 'mcp__docs__lookup', item: 'mcpToolCall' }, { kind: 'finished', isError: false, status: 'completed' }]);
     const r2 = await s.turn('again', { timeoutMs: 10_000 });
     expect(r2).toMatchObject({ ok: true, usage: { inputTokens: 400, cacheReadTokens: 800, outputTokens: 90 } }); // the delta, not the thread total
     expect(s.usage()).toEqual({ model: 'gpt-6.2-sol', inputTokens: 800, cacheReadTokens: 1600, outputTokens: 180, cacheWriteTokens: 0 });
@@ -188,7 +188,7 @@ describe('sessions and turns', () => {
     const events: DriverEvent[] = [];
     const r = await runOneTurn(codexDriver(engine(failed.bin)), OPEN, 'go', { timeoutMs: 10_000, onEvent: (e) => events.push(e) });
     expect(r).toMatchObject({ ok: false, reason: 'failed', detail: 'turn failed: usage limit reached' });
-    expect(events).toContainEqual({ kind: 'finished', isError: true });
+    expect(events).toContainEqual({ kind: 'finished', isError: true, status: 'failed' });
     const silent = fake({ noReply: true, tools: ['memory_search'] });
     expect(await runOneTurn(codexDriver(engine(silent.bin)), OPEN, 'go', { timeoutMs: 10_000 }))
       .toMatchObject({ ok: false, reason: 'no_reply', detail: 'the turn completed with no agent message', toolCalls: ['mcp__sbrain__memory_search'] });

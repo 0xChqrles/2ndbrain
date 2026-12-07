@@ -305,7 +305,7 @@ class TurnRun {
     if (name !== null && !this.#seenItems.has(item.id)) {
       this.#seenItems.add(item.id);
       this.toolCalls.push(name);
-      this.onEvent?.({ kind: 'tool_call', name });
+      this.onEvent?.({ kind: 'tool_call', name, item: item.type });
     }
     if (phase === 'completed' && item.type === 'agentMessage' && item.text.trim() !== '') {
       this.text = item.text;
@@ -318,7 +318,7 @@ class TurnRun {
     for (const it of turn.items) this.item(it, 'completed'); // a turn read from thread/turns/list, or items never notified
     if (turn.error !== null) this.error ??= turn.error.message;
     this.completed = turn;
-    this.onEvent?.({ kind: 'finished', isError: turn.status !== 'completed' });
+    this.onEvent?.({ kind: 'finished', isError: turn.status !== 'completed', status: turn.status });
     this.#resolveDone();
   }
 

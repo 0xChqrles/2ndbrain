@@ -294,7 +294,7 @@ export class StreamState {
         if (b['type'] !== 'tool_use') continue;
         const name = String(b['name']);
         this.toolCalls.push(name);
-        this.#onEvent?.({ kind: 'tool_call', name });
+        this.#onEvent?.({ kind: 'tool_call', name, item: 'tool_use' });
         if (name === `mcp__${MCP_SERVER}__consult_reply`) this.#replyToolIds.add(String(b['id']));
       }
     } else if (type === 'user') {
@@ -316,7 +316,7 @@ export class StreamState {
         usage: (m['usage'] as Record<string, unknown> | undefined) ?? null,
         modelUsage: (m['modelUsage'] as Record<string, unknown> | undefined) ?? null,
       };
-      this.#onEvent?.({ kind: 'finished', isError: this.result.isError });
+      this.#onEvent?.({ kind: 'finished', isError: this.result.isError, ...(this.result.subtype ? { status: this.result.subtype } : {}) });
     }
   }
 

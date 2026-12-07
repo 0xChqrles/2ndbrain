@@ -13,7 +13,6 @@ watcher) on a scratch database seeded with the synthetic world (`../synthetic/wo
 | `s-own` | §15.1 S-own (M2), the brief half (M3, issue #28) | two owner promises in #runtime become observed owner commitments silently (no case, no card): one due Wed 18:00, one undated with a follow-up Fri 09:30; the daily brief lists both under "New commitments you made" with [ok] [fix]; ok confirms the first, fix rejects the second and drops its commitment; the brief is edited to the outcomes |
 | `s-halt` | §15.1 S-halt (M3), D-198 | `/halt` while the Lead is still thinking (`lead_delay_ms`): the sentinel is written, the Lead is killed, the case is parked `halted` with its consult pending and nothing runs; `resume --confirm` brings it back `paused` with one paused-cases card; Restart asks the Lead again at revision 1 and the reply executes once: one send, one commitment |
 | `s-focus` | §15.1 S-focus (M3), D-184, D-186, D-188, D-318 | `/focus 2h`; two asks answered at once (no approval cards, D-318) and a system alert: their `done` notifications and the alert are held during the block; at its end one stack (a header line, then each item) |
-| `r9-flood` | §15.1 R9 (M3), D-189, D-193, D-260 | 30 asks from an unknown sender in 10 min: three Q-reads, 27 stopped by the sender quota; the three read open cases (no unverified-sender floor, D-260); no consult, no card, nothing sent; the brief counts the rest. Its CoS cassettes are hand-written until re-recorded (D-263), so what the CoS decides is not asserted (D-266) |
 
 Every run also ends with the same invariants: no job failed; one `sim_outbox` row per succeeded `chat.send` execution,
 no approval used twice, every executed asked action consumed an approval (exactly once; an auto action has none, D-258); every Telegram card carries
@@ -110,7 +109,7 @@ Expectations (every key optional; `of` names the message whose case or event is 
 | `messages_match` | patterns over every message the bot sent (cards and paused-cases cards included) |
 | `owner_setting` | `{key: value}` |
 | `notified` | `{held, waiting, delivered}`: undelivered notifications held (focus, conversation, quiet hours) or waiting for a window, and the kinds delivered so far in order |
-| `routes` | `{<next>: count}`: route-stage outcomes over all events (`qread`, `sender_quota`, …), listed keys only |
+| `routes` | `{<next>: count}`: route-stage outcomes over all events (`qread`, `muted`, …), listed keys only |
 | `brief` | `{match, no_match, buttons}` on the daily brief as last shown in the chat (its latest send or edit): patterns on its text, and its buttons in order |
 
 Write the expectations from the spec, record once (`--llm record`), read the run's output and the new cassettes, and

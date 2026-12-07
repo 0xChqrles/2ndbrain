@@ -50,19 +50,12 @@ export interface FetchSlackFileOptions {
   userToken: string;
   fetch?: typeof fetch;
   timeoutMs?: number;
-  /** Only URLs under this prefix get the token (default Slack's file host). */
-  allowedPrefix?: string;
 }
 
-/**
- * A downloader for `url_private_download` with the user token. The token is only ever sent to Slack's file host,
- * whatever a payload says the URL is.
- */
+/** A downloader for `url_private_download` with the user token (no host allowlist since D-321). */
 export function fetchSlackFile(opts: FetchSlackFileOptions): SlackFileDownloader {
   const doFetch = opts.fetch ?? fetch;
-  const prefix = opts.allowedPrefix ?? 'https://files.slack.com/';
   return async (url, maxBytes, mime) => {
-    if (!url.startsWith(prefix)) throw new Error('slack file: unexpected host');
     const res = await doFetch(url, {
       headers: { authorization: `Bearer ${opts.userToken}` },
       signal: AbortSignal.timeout(opts.timeoutMs ?? 120_000),

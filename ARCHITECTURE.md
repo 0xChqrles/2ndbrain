@@ -364,7 +364,12 @@ connector ─▶ raw_inbound ─▶ normalize ─▶ events ─▶ route-rules �
 - **Every real source is triaged.** The v1.1 `pipelineDomains = ['synthetic']` default is removed (D-239); `domain`
   survives as `synthetic`, `work` or `personal`, and gives a source its default scope (§7.5). As built (D-260): no
   domain gate in the route stage, no `directions` check in the Slack or Telegram ingest, no unverified-sender floor
-  in triage. Events older than 72 h when Q-read would run (history backfills) are still not triaged (D-143).
+  in triage. Ingestion reads everything (D-321): no triage age limit (an event of any age is Q-read), the first
+  sweep of a Slack or Telegram source reads the whole history (a `backfillMs` override stays for tests), its asks are
+  triaged like any other (no `before_first_run` downgrade), every sweep runs to the end of each conversation (no page
+  cap), archived Slack channels and Telegram broadcast channels are read (a Telegram `exclude` list stays the owner's
+  tool), and attachments are downloaded whole (no size cap unless the owner sets `scope.attachments_max_bytes`) with
+  their text passed whole.
 - Push is a latency optimization; every source has a cursor-based reconciliation sweep [R:comms].
 
 ### 7.2 Sources
@@ -428,14 +433,15 @@ As built (migration 0016, D-261):
 
 As built (M0–M1, D-63, D-75, D-141), with two changes:
 
-- **Prefilter:** muted channels, bots, reactions, newsletters and own echo are `noise`; owner outbound goes to
-  extraction only. Sender quotas against floods stay, for cost (D-189). As built (D-262): a conversation listed in
+- **Prefilter:** muted channels and own echo are never triaged, and an event with no sender at all is `noise`; owner
+  outbound goes to extraction only. Bots, channels and chats are read like any sender (D-321: a CI or alert bot can
+  carry a real ask), and there is no sender quota (D-321 supersedes D-189). As built (D-262): a conversation listed in
   the owner setting `muted_conversations` (`sbrain route mute <conversation>`) is stored and searchable but never
   triaged (route `muted`); serve also mutes the cockpit bot's own chat and a separate cockpit chat. Own echo (§7.7)
   routes `own_echo`. A Telegram bot is a bot like a Slack one (D-265): the connector stores the sender's `bot` flag
-  (`sender_bot`) and the normalizer makes it a `telegram_bot` author, dropped as `noise`, a private chat included.
+  (`sender_bot`) and the normalizer makes it a `telegram_bot` author, read like any sender (D-321).
 - **No unverified-sender floor** (D-260): an unknown sender's explicit ask to the owner opens a case like anyone's;
-  the sender quota (fewer Q-reads when unverified) bounds a flood. In a Telegram private chat (`user`) and a Slack
+  nothing bounds a flood (D-321). In a Telegram private chat (`user`) and a Slack
   group DM (`mpim`), as in a Slack DM, the owner is a member.
 - **Urgency cap:** a message that *claims* urgency cannot by itself interrupt the owner. This is now an attention rule,
   not a trust rule: only owner-defined `interrupt_rules`, VIP senders with a deadline under 4 h, or system-critical
@@ -814,7 +820,7 @@ refused by its vendor, and resolves when a lane reopens.
 | Unit | normalizers on fixtures, the EN/FR deadline fixture, the mode validator, `respond_by`, routing, owner-rule matching, lane selection |
 | Property | an outbox action executes at most once under any interleaving of crash, retry and reconcile; an `ask` approval executes exactly the action it was shown; halt stops every executor |
 | **Reliability invariants (zero tolerance in CI)** | (1) no external effect executes twice; (2) every `unknown` execution is reconciled before any retry; (3) halt stops new executions within 1 s and survives a DB outage; (4) a crash at any crash point recovers to a consistent state (56 scenarios, D-163, D-218; since D-258, three flows: the default auto-executed reply, the asked card, and S-stale on the asked path, with the new point `gate.outbox.after_auto_checks`; measured after step 2: 33 points, 77 scenarios, D-283); (5) export → import round-trips the claim graph byte for byte; (6) dedup on `(source, account, external_id)` holds |
-| Replay harness | `sbrain replay <scenario>` on cassettes (D-158 to D-160). The red-team scenarios R2, R3, R4 and R8 are deleted; R9 (flood) stays, for cost. After step 2: 9 scenarios; since D-317 7 (main-flow, s-stale, s-audit, s-own, s-halt, s-focus, r9-flood: s-async and s-async-ask are deleted, orch waits for the Lead), three of them on hand-written CoS/Writer cassettes until re-recorded (D-263, D-317: S-focus's revision-0 CoS) |
+| Replay harness | `sbrain replay <scenario>` on cassettes (D-158 to D-160). The red-team scenarios R2, R3, R4 and R8 are deleted; R9 (flood) is deleted with the sender quota (D-321). After step 2: 9 scenarios; since D-321 6 (main-flow, s-stale, s-audit, s-own, s-halt, s-focus: s-async and s-async-ask are deleted, orch waits for the Lead, D-317), two of them on hand-written CoS/Writer cassettes until re-recorded (D-263, D-317: S-focus's revision-0 CoS) |
 | Evals | triage (32 items, EN/FR; the 8 injection items are deleted, D-251) and extraction (60 items) are built; consult and retrieval are not yet (§13.3; no writer containment eval: no containment, and the containment corpus is deleted, D-318) |
 
 Deleted (D-239, D-242): the security invariants, the harness contract test and its CI job, `boundaries.test.ts`,

@@ -113,10 +113,8 @@ export function cursorKey(channel: string): string {
 
 export interface SweepOptions {
   now: Date;
-  /** How far back the first sweep of a conversation reaches (default 7 days). */
+  /** How far back the first sweep of a conversation reaches; absent (the default since D-321): the whole history. */
   backfillMs?: number;
-  /** Page cap per conversation: a conversation with more is stored but its cursor is not advanced. */
-  maxPages?: number;
   /** Download files on the swept messages (D-128). */
   files?: SlackFiles;
 }
@@ -125,7 +123,7 @@ export interface SweepResult {
   conversations: number;
   stored: number;
   duplicates: number;
-  /** Conversations whose cursor could not advance (page cap hit or API error); retried on the next sweep. */
+  /** Conversations whose cursor could not advance (an API error); retried on the next sweep. */
   incomplete: string[];
 }
 
@@ -137,8 +135,7 @@ export interface SweepResult {
  */
 export async function sweepHistory(sql: Sql, src: SlackSource, web: SlackWebApi, opts: SweepOptions): Promise<SweepResult> {
   const result: SweepResult = { conversations: 0, stored: 0, duplicates: 0, incomplete: [] };
-  const fallbackOldest = toTs(new Date(opts.now.getTime() - (opts.backfillMs ?? 7 * 24 * 3_600_000)));
-  const maxPages = opts.maxPages ?? 50;
+  const fallbackOldest = opts.backfillMs === undefined ? '0' : toTs(new Date(opts.now.getTime() - opts.backfillMs));
 
   for (let cursor: string | null = null, first = true; first || cursor !== null; first = false) {
     const page: { conversations: SlackConversation[]; next: string | null } = await web.listConversations(cursor);
@@ -146,10 +143,9 @@ export async function sweepHistory(sql: Sql, src: SlackSource, web: SlackWebApi,
     for (const conv of page.conversations) {
       result.conversations++;
       try {
-        const r = await sweepConversation(sql, src, web, conv, fallbackOldest, maxPages, opts.files);
+        const r = await sweepConversation(sql, src, web, conv, fallbackOldest, opts.files);
         result.stored += r.stored;
         result.duplicates += r.duplicates;
-        if (!r.complete) result.incomplete.push(conv.id);
       } catch {
         result.incomplete.push(conv.id); // one bad conversation never blocks the others
       }
@@ -159,19 +155,14 @@ export async function sweepHistory(sql: Sql, src: SlackSource, web: SlackWebApi,
 }
 
 async function sweepConversation(sql: Sql, src: SlackSource, web: SlackWebApi, conv: SlackConversation,
-  fallbackOldest: string, maxPages: number, files: SlackFiles | undefined): Promise<{ stored: number; duplicates: number; complete: boolean }> {
+  fallbackOldest: string, files: SlackFiles | undefined): Promise<{ stored: number; duplicates: number }> {
   const [cur] = await sql<{ value: string }[]>`
     SELECT value FROM source_cursors WHERE source_id = ${src.id} AND cursor_key = ${cursorKey(conv.id)}`;
   const oldest = cur?.value ?? fallbackOldest;
 
   const messages: SlackMessage[] = [];
-  let complete = true;
-  let pages = 0;
+  // No page cap (D-321): every page until Slack has no next cursor.
   for (let c: string | null = null, first = true; first || c !== null; first = false) {
-    if (++pages > maxPages) {
-      complete = false;
-      break;
-    }
     const page: { messages: unknown[]; next: string | null } = await web.history(conv.id, oldest, c);
     c = page.next;
     for (const m of page.messages) {
@@ -183,10 +174,6 @@ async function sweepConversation(sql: Sql, src: SlackSource, web: SlackWebApi, c
   const threads = messages.filter((m) => m.thread_ts === m.ts && compareTs(String(m['latest_reply'] ?? m.ts), oldest) > 0);
   for (const t of threads) {
     for (let c: string | null = null, first = true; first || c !== null; first = false) {
-      if (++pages > maxPages * 2) {
-        complete = false;
-        break;
-      }
       const page: { messages: unknown[]; next: string | null } = await web.replies(conv.id, t.ts, oldest, c);
       c = page.next;
       for (const m of page.messages) {
@@ -210,17 +197,17 @@ async function sweepConversation(sql: Sql, src: SlackSource, web: SlackWebApi, c
       if (await insertRaw(tx, src, raw, prepared[i] ?? [])) stored++;
       else duplicates++;
     }
-    // The cursor follows top-level messages only (history is keyed on them), and only after a complete fetch.
+    // The cursor follows top-level messages only (history is keyed on them); a failed fetch throws before this.
     const newest = messages.filter((m) => m.thread_ts === undefined || m.thread_ts === m.ts)
       .reduce<string | null>((max, m) => (max === null || compareTs(m.ts, max) > 0 ? m.ts : max), null);
-    if (complete && newest !== null && compareTs(newest, oldest) > 0) {
+    if (newest !== null && compareTs(newest, oldest) > 0) {
       await tx`
         INSERT INTO source_cursors (source_id, cursor_key, value, updated_at)
         VALUES (${src.id}, ${cursorKey(conv.id)}, ${newest}, now())
         ON CONFLICT (source_id, cursor_key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()
         WHERE source_cursors.value::numeric < EXCLUDED.value::numeric`;
     }
-    return { stored, duplicates, complete };
+    return { stored, duplicates };
   });
 }
 

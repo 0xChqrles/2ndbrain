@@ -129,7 +129,7 @@ export function mtcuteTelegramApi(client: TelegramClient, opts: { release?: () =
       fetch: () => client.downloadAsBuffer(file), // upload.getFile, on the file's data centre
     }];
     // The sender (fromId; in a private chat Telegram omits it and the peer is the sender of an incoming message): a
-    // bot's User entity carries `bot` (D-265), so orch can drop it as noise like any bot.
+    // bot's User entity carries `bot` (D-265), which normalize keeps as a `telegram_bot` author.
     const from = Peer.safeParse(json['fromId']);
     const sender = from.success ? from.data : json['out'] !== true ? peer.data : null;
     const senderEnt = sender?._ === 'PeerUser' ? ents.get(sender.userId) ?? known.get(sender.userId) : undefined;

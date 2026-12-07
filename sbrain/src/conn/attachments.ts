@@ -2,11 +2,11 @@
 // into an AttachmentRef, downloads it here *before* opening the transaction that inserts the raw row, then inserts
 // the raw row and its attachment rows together, so a raw row never exists without its attachment rows.
 //
-// Outcomes: `stored` (bytes under <data dir>/files/<sha256>), `skipped_too_large` (declared or actual size over the
-// source's cap, with a link to the original), `failed` (no download URL, a download error, a refused method).
+// Outcomes: `stored` (bytes under <data dir>/files/<sha256>), `skipped_too_large` (only when the owner set a per-source
+// cap, `scope.attachments_max_bytes`; no cap by default since D-321), `failed` (no download URL, a download error).
 
 import { z } from 'zod';
-import { DEFAULT_ATTACHMENT_MAX_BYTES, exists, filePath, putFile } from '../core/attachments.js';
+import { exists, filePath, putFile } from '../core/attachments.js';
 import type { Db } from '../core/db.js';
 
 export interface AttachmentRef {
@@ -16,9 +16,9 @@ export interface AttachmentRef {
   mime: string | null;
   /** The size the provider declares, if any: over the cap means no download at all. */
   size: number | null;
-  /** A link to the original (the message permalink or the provider's file page); https only. */
+  /** A link to the original (the message permalink or the provider's file page), stored as given. */
   link: string | null;
-  /** Downloads at most `maxBytes` (throws AttachmentTooLarge beyond); null when the provider gives no way to. */
+  /** Downloads the file (at most `maxBytes`, Infinity unless the owner set a cap); null when the provider gives no way to. */
   fetch: ((maxBytes: number) => Promise<Uint8Array>) | null;
 }
 
@@ -43,10 +43,10 @@ export interface AttachmentOptions {
   maxBytes: number;
 }
 
-/** `sources.scope.attachments_max_bytes` (a non-negative integer), else the D-128 default of 20 MB. */
+/** `sources.scope.attachments_max_bytes` (a non-negative integer) when the owner set one, else no cap (D-321). */
 export function maxBytesFromScope(scope: unknown): number {
   const r = z.looseObject({ attachments_max_bytes: z.number().int().nonnegative().optional() }).safeParse(scope);
-  return (r.success ? r.data.attachments_max_bytes : undefined) ?? DEFAULT_ATTACHMENT_MAX_BYTES;
+  return (r.success ? r.data.attachments_max_bytes : undefined) ?? Number.POSITIVE_INFINITY;
 }
 
 /**
@@ -57,7 +57,7 @@ export async function prepareAttachments(sql: Db, sourceId: string, refs: readon
   : Promise<PreparedAttachment[]> {
   const out: PreparedAttachment[] = [];
   for (const ref of refs) {
-    const base = { fileKey: ref.fileKey, name: ref.name, mime: ref.mime, size: ref.size, link: safeLink(ref.link) };
+    const base = { fileKey: ref.fileKey, name: ref.name, mime: ref.mime, size: ref.size, link: ref.link };
     const [seen] = await sql<{ sha256: string; size: string | null }[]>`
       SELECT sha256, size::text AS size FROM attachments
       WHERE source_id = ${sourceId} AND file_key = ${ref.fileKey} AND status = 'stored'
@@ -93,7 +93,7 @@ export async function insertAttachments(tx: Db, rawId: string, sourceId: string,
   }
 }
 
-/** Reads a response body, failing as soon as it passes `maxBytes` (a declared size can be absent or wrong). */
+/** Reads a response body, failing as soon as it passes `maxBytes` (an owner-set cap; Infinity by default). */
 export async function readCapped(body: ReadableStream<Uint8Array> | null, maxBytes: number): Promise<Uint8Array> {
   if (body === null) return new Uint8Array(0);
   const chunks: Uint8Array[] = [];
@@ -111,8 +111,4 @@ export async function readCapped(body: ReadableStream<Uint8Array> | null, maxByt
     await reader.cancel().catch(() => {});
   }
   return Buffer.concat(chunks, total);
-}
-
-function safeLink(link: string | null): string | null {
-  return link !== null && /^https:\/\/\S+$/.test(link) ? link : null;
 }

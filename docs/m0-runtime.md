@@ -264,4 +264,4 @@ New decisions are written as `D-TBD-<module>-<n>` and renumbered on merge. `STAT
   requeues without spending an attempt (a paused agent, a step a halt stopped).
 - **Consulter:** orch waits until its deadline; the Lead may run on in the background until its session ends (deadline
   plus the gate's margin), so a late reply still lands.
-- **Route:** a per-sender Q-read quota per 10 minutes of message time (`next: sender_quota`).
+- **Route:** no per-sender Q-read quota since D-321 (old rows may still read `next: sender_quota`).

@@ -1,4 +1,4 @@
-// Attachments (issue #55; D-128): the content-addressed store, the excerpt and path helpers for the Lead handoff,
+// Attachments (issue #55; D-128): the content-addressed store, the text and path helpers for the Lead handoff,
 // Slack file refs and the token-carrying downloader (against a local server), and Slack ingestion with files.
 // Synthetic data only; Slack is never called.
 
@@ -8,7 +8,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { attachmentExcerpt, attachmentPath, DEFAULT_ATTACHMENT_MAX_BYTES, EXCERPT_BYTES, filePath, isTextLike, putFile }
+import { attachmentPath, attachmentText, filePath, isTextLike, putFile }
   from '../src/core/attachments.js';
 import { AttachmentTooLarge, maxBytesFromScope, readCapped } from '../src/conn/attachments.js';
 import { fetchSlackFile, slackAttachmentRefs } from '../src/conn/slack/files.js';
@@ -54,17 +54,17 @@ describe('the file store', () => {
     expect(isTextLike(null, null)).toBe(false);
   });
 
-  it('caps the per-file size from the source scope (20 MB by default)', () => {
-    expect(maxBytesFromScope({})).toBe(DEFAULT_ATTACHMENT_MAX_BYTES);
-    expect(DEFAULT_ATTACHMENT_MAX_BYTES).toBe(20 * 1024 * 1024);
+  it('has no per-file size cap unless the source scope sets one (D-321)', () => {
+    expect(maxBytesFromScope({})).toBe(Number.POSITIVE_INFINITY);
     expect(maxBytesFromScope({ attachments_max_bytes: 5 })).toBe(5);
-    expect(maxBytesFromScope({ attachments_max_bytes: -1 })).toBe(DEFAULT_ATTACHMENT_MAX_BYTES);
+    expect(maxBytesFromScope({ attachments_max_bytes: -1 })).toBe(Number.POSITIVE_INFINITY);
   });
 
   it('reads a body up to the cap and no further', async () => {
     const body = () => new Response(Buffer.alloc(100, 1)).body;
     expect((await readCapped(body(), 100)).byteLength).toBe(100);
     await expect(readCapped(body(), 99)).rejects.toThrow(AttachmentTooLarge);
+    expect((await readCapped(body(), Number.POSITIVE_INFINITY)).byteLength).toBe(100);
   });
 });
 
@@ -108,18 +108,15 @@ describe('Slack files', () => {
     afterAll(async () => {
       await new Promise<void>((r) => server.close(() => r()));
     });
-    const dl = () => fetchSlackFile({ userToken: 'xoxp-synthetic', allowedPrefix: base });
+    const dl = () => fetchSlackFile({ userToken: 'xoxp-synthetic' });
 
-    it('downloads with the user token, and only from the file host', async () => {
-      expect(Buffer.from(await dl()(`${base}files-pri/F1/download/a.md`, 1000, 'text/markdown')).toString()).toBe('# audit');
+    it('downloads with the user token from the URL Slack gave (no host allowlist, D-321)', async () => {
+      expect(Buffer.from(await dl()(`${base}files-pri/F1/download/a.md`, Number.POSITIVE_INFINITY, 'text/markdown')).toString())
+        .toBe('# audit');
       expect(seen.at(-1)).toEqual({ url: '/files-pri/F1/download/a.md', auth: 'Bearer xoxp-synthetic' });
-      const n = seen.length;
-      await expect(dl()('https://attacker.example/x', 1000, null)).rejects.toThrow(/unexpected host/);
-      await expect(fetchSlackFile({ userToken: 'xoxp-synthetic' })(`${base}x`, 1000, null)).rejects.toThrow(/unexpected host/);
-      expect(seen.length).toBe(n);
     });
 
-    it("treats Slack's sign-in page (no files:read) and errors as failures, and a big file as too large", async () => {
+    it("treats Slack's sign-in page (no files:read) and errors as failures, and a file over an owner-set cap as too large", async () => {
       reply = { status: 200, type: 'text/html; charset=utf-8', body: Buffer.from('<html>sign in</html>') };
       await expect(dl()(`${base}f`, 1000, 'text/markdown')).rejects.toThrow(/HTML page/);
       expect(Buffer.from(await dl()(`${base}f`, 1000, 'text/html')).toString()).toContain('sign in');
@@ -164,8 +161,8 @@ describe.skipIf(!TEST_DB_URL)('attachments (live database)', () => {
       JOIN raw_inbound r ON r.id = a.raw_id WHERE r.external_id = 'C0RUNTIME1:1796115600.000100' ORDER BY a.ordinal`;
     expect(rows.map((r) => [r.ordinal, r.file_key, r.status])).toEqual([[0, 'F0LOG0001', 'stored'], [1, 'F0BIG0001', 'skipped_too_large']]);
     expect(rows[1]?.original_link).toBe('https://synthetic-example.slack.com/files/U0ALEX001/F0BIG0001');
-    expect(await attachmentExcerpt(db.sql, dataDir, rows[0]?.id ?? '')).toBe('log line from https://files.slack.com/F0LOG0001\n');
-    expect(await attachmentExcerpt(db.sql, dataDir, rows[1]?.id ?? '')).toBeNull();
+    expect(await attachmentText(db.sql, dataDir, rows[0]?.id ?? '')).toBe('log line from https://files.slack.com/F0LOG0001\n');
+    expect(await attachmentText(db.sql, dataDir, rows[1]?.id ?? '')).toBeNull();
     // Without the files option (the old behaviour), no attachment rows are written.
     expect(await ingestEvent(db.sql, SRC, shareEvent('1796115601.000100', [f('F0LOG0002', 40)]))).toBe('stored');
     expect(await db.sql`SELECT 1 FROM attachments WHERE file_key = 'F0LOG0002'`).toHaveLength(0);
@@ -190,15 +187,15 @@ describe.skipIf(!TEST_DB_URL)('attachments (live database)', () => {
     expect(await db.sql`SELECT status FROM attachments WHERE file_key = 'F0SWEPT01'`).toEqual([{ status: 'stored' }]);
   });
 
-  it('the excerpt is the first 8 KB of text, cut on a character boundary; binary is never excerpted', async () => {
-    const text = `${'a'.repeat(EXCERPT_BYTES - 1)}é and more`;
-    const files = { dataDir, maxBytes: 1 << 20, download: async (url: string) =>
+  it('the text of a text-like file is whole, however long (no excerpt cut, D-321); binary has none', async () => {
+    const text = `${'a'.repeat(64 * 1024)}é and more`;
+    const files = { dataDir, maxBytes: Number.POSITIVE_INFINITY, download: async (url: string) =>
       (url.endsWith('BIN') ? Buffer.from([0x41, 0x00, 0x42]) : Buffer.from(text)) };
     await ingestEvent(db.sql, SRC, shareEvent('1796115800.000100', [{ ...f('F0TEXT', 9000) }, { ...f('F0BIN', 3),
       url_private_download: 'https://files.slack.com/F0BIN' }]), files);
     const [t, b] = await db.sql<{ id: string }[]>`SELECT id FROM attachments WHERE file_key IN ('F0TEXT', 'F0BIN') ORDER BY ordinal`;
-    expect(await attachmentExcerpt(db.sql, dataDir, t?.id ?? '')).toBe('a'.repeat(EXCERPT_BYTES - 1));
-    expect(await attachmentExcerpt(db.sql, dataDir, b?.id ?? '')).toBeNull();
+    expect(await attachmentText(db.sql, dataDir, t?.id ?? '')).toBe(text);
+    expect(await attachmentText(db.sql, dataDir, b?.id ?? '')).toBeNull();
     expect(await attachmentPath(db.sql, dataDir, b?.id ?? '')).toMatch(/files\/[0-9a-f]{64}$/);
     expect(await attachmentPath(db.sql, dataDir, '00000000-0000-7000-8000-000000000000')).toBeNull();
   });

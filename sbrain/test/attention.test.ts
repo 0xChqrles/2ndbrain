@@ -41,7 +41,7 @@ describe.skipIf(!TEST_DB_URL)('attention (live database)', () => {
     const [r] = await db.sql<{ entity_id: string }[]>`SELECT entity_id FROM entity_aliases WHERE alias_kind = 'person' AND value = ${handle}`;
     return r?.entity_id ?? '';
   };
-  const setting = (key: 'mode' | 'interrupt_senders' | 'quiet_hours' | 'sender_quota', value: Parameters<typeof setOwnerSetting>[1]['value']) =>
+  const setting = (key: 'mode' | 'interrupt_senders' | 'quiet_hours', value: Parameters<typeof setOwnerSetting>[1]['value']) =>
     setOwnerSetting(db.sql, { key, value, actor: 'owner:test', channel: 'cli' });
 
   beforeAll(async () => {
@@ -279,28 +279,5 @@ describe.skipIf(!TEST_DB_URL)('S-async and R9 (live database, step fakes)', () =
     const [c] = await db.sql<{ state: string; revision: number }[]>`SELECT state, revision FROM cases WHERE thread_key = ${said.threadKey}`;
     expect(c).toEqual({ state: 'done', revision: 0 });
     expect(await db.sql`SELECT 1 FROM sim_outbox WHERE thread_key = ${said.threadKey}`).toHaveLength(1);
-  });
-
-  it('R9 flood: an unknown sender past the quota is stored but not read; its three read asks open cases; a known sender is unaffected', async () => {
-    script = (t) => (t.startsWith('flood') ? request(t, 'today') : fyi());
-    qreads.length = 0;
-    const base = new Date(T0.getTime() + H);
-    for (let i = 0; i < 30; i++) {
-      await simSay(db.sql, { as: 'mallory', channel: 'runtime', text: `flood ${i}: please answer`, at: new Date(base.getTime() + i * 20_000),
-        thread: null, dup: false, channelType: 'channel', files: [], forwardedFrom: null }, { dataDir });
-    }
-    await drain();
-    expect(qreads).toHaveLength(3); // the unverified sender's quota
-    const stops = await db.sql<{ next: string; n: number }[]>`
-      SELECT s.result->>'next' AS next, count(*)::int AS n FROM event_stages s JOIN events e ON e.id = s.event_id
-      WHERE s.stage = 'route' AND e.text LIKE 'flood%' GROUP BY 1 ORDER BY 1`;
-    expect(stops).toEqual([{ next: 'qread', n: 3 }, { next: 'sender_quota', n: 27 }]);
-    // the asks it read open cases like any sender's (no unverified-sender floor since D-260); the quota bounds them
-    expect(await db.sql`SELECT 1 FROM cases c JOIN events e ON e.id = c.source_event WHERE e.text LIKE 'flood%'`).toHaveLength(3);
-    // Alex, at the same time, is read as usual
-    await simSay(db.sql, { as: 'alex', channel: 'runtime', text: 'flood-proof: are we on for Friday?', at: new Date(base.getTime() + 60_000),
-      thread: null, dup: false, channelType: 'channel', files: [], forwardedFrom: null }, { dataDir });
-    await drain();
-    expect(qreads.at(-1)).toBe('flood-proof: are we on for Friday?');
   });
 });

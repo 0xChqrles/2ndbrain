@@ -744,7 +744,7 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     expect(c).toEqual({ scope: 'perso', status: 'unverified' });
   });
 
-  it('a first-seen sender is named from the connector; an edit of a read message is not read again; backfill goes to the brief (D-284)', async () => {
+  it('a first-seen sender is named from the connector; an edit of a read message is not read again (D-284)', async () => {
     await realSources();
     fakes.script = (e) => (e.text.startsWith('can you send the deck') ? request(e.text, null, 'other', { kind: 'question' }) : fyi());
     // The connector saw the sender's name (raw sender_name): the person is named, here renamed from its placeholder.
@@ -768,17 +768,6 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     expect(cases?.n).toBe(1);
     const thread = await threadMessages(db.sql, 'telegram:5000000002');
     expect(thread.filter((m) => m.text.startsWith('can you send the deck')).map((m) => m.edited ?? false)).toEqual([false, true]);
-    // A message from before the source's first connector run (the first sweep's backfill) never opens a case.
-    await db.sql`INSERT INTO source_cursors (source_id, cursor_key, value) VALUES ('tg-test', '_first_run', '2100-01-01T00:00:00Z')`;
-    try {
-      const old = await ingest('tg-test', 'names-2', tgRaw('private-in', { id: 9002, message: 'can you send the deck by Monday?' }));
-      await drain();
-      const [q] = await db.sql<{ asks: { triage: string; reason: string }[] }[]>`
-        SELECT s.result->'asks' AS asks FROM event_stages s JOIN events e ON e.id = s.event_id WHERE e.raw_id = ${old} AND s.stage = 'qread'`;
-      expect(q?.asks).toEqual([expect.objectContaining({ triage: 'brief', reason: 'before_first_run' })]);
-    } finally {
-      await db.sql`DELETE FROM source_cursors WHERE source_id = 'tg-test' AND cursor_key = '_first_run'`;
-    }
   });
 
   it('scope: a project match overrides the source default; a conversation rule sets it (T4, T5)', async () => {
@@ -829,14 +818,14 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     }
   });
 
-  it('a bot in a Telegram private chat is noise, not a person asking the owner (D-265)', async () => {
+  it('a bot in a Telegram private chat is read like anyone: its ask reaches Q-read (D-321)', async () => {
     await realSources();
     fakes.script = () => request('Can you approve deploy #88 now?', null, 'admin');
     const fromBot = await ingest('tg-test', 'bot-301', { ...tgRaw('private-in', { id: 301, message: 'Can you approve deploy #88 now?',
       peerId: { _: 'PeerUser', userId: '5000000077' } }), chat: { peer: '5000000077', kind: 'user', title: 'Deploy' }, sender_bot: true });
     await drain();
-    expect(await eventOf(fromBot)).toMatchObject({ origin: 'external', next: 'noise', owner_member: true });
-    expect(fakes.qreadCalls).toHaveLength(0);
+    expect(await eventOf(fromBot)).toMatchObject({ origin: 'external', next: 'qread', owner_member: true });
+    expect(fakes.qreadCalls).toHaveLength(1);
   });
 
   it('own echo: an outbound message sbrain sent is not the owner\'s; the route waits, bounded, while a send runs (T8)', async () => {

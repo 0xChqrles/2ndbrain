@@ -193,7 +193,7 @@ export function fetchSlackWebApi(opts: FetchSlackWebApiOptions): SlackWebApi & S
     },
     async listConversations(cursor) {
       const j = await call('users.conversations', opts.userToken,
-        withCursor({ types: 'public_channel,private_channel,mpim,im', exclude_archived: 'true', limit: '200' }, cursor));
+        withCursor({ types: 'public_channel,private_channel,mpim,im', exclude_archived: 'false', limit: '200' }, cursor));
       const channels = z.array(Conversation).parse(j['channels']);
       return {
         conversations: channels.map((c) => ({ id: c.id, type: c.is_im ? 'im' : c.is_mpim ? 'mpim' : c.is_private ? 'group' : 'channel' })),

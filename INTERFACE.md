@@ -203,7 +203,7 @@ Owner-tunable settings are deliberately **not** in signed git policy. The owner-
   - pending decisions, without buttons;
   - commitments due within 7 days or overdue, both sides;
   - owner commitments recorded silently since the last brief, with [ok n] [fix n];
-  - asks the triage sent to the brief (implicit, probably for the owner, to the group), with [handle n] (until D-260 also asks from an unverified sender);
+  - asks the triage sent to the brief (implicit, probably for the owner, to the group), with [handle n], whatever their age (D-321; until D-260 also asks from an unverified sender);
   - bulk-confirmable claims, with one [Confirm k];
   - counts of brief-tier notifications, silent ones, interrupts over the cap, unrouted events and messages over a sender's quota;
   - the health line.

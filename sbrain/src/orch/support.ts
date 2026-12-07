@@ -45,8 +45,6 @@ export interface OrchDeps {
    * never triages its own notifications or the owner's agent conversations (D-262).
    */
   mutedConversations?: readonly string[];
-  /** Events older than this when Q-read would run are stored and searchable, not triaged (backfills). Default 72 h. */
-  triageMaxAgeMs?: number;
   /**
    * The engine pool's lane picker (llmproxy/picker.ts, D-293): runStep opens each session on the lane it picks, or
    * defers the job when the route's whole ladder is out of room. Absent (tests, the replay and crash harnesses): no
@@ -55,8 +53,6 @@ export interface OrchDeps {
   picker?: LanePicker | null;
   log?: Logger;
 }
-
-export const DEFAULT_TRIAGE_MAX_AGE_MS = 72 * 3_600_000;
 
 // ─────────────────────────────── owner settings (read side) ───────────────────────────────
 

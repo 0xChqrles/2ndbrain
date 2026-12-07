@@ -33,7 +33,7 @@ const content = (over: Partial<BriefContent> = {}): BriefContent => ({
   date: '2026-12-02', timeZone: TZ, now: new Date('2026-12-02T07:30:00Z'), since: new Date('2026-12-01T07:30:00Z'), synthetic: false,
   decisions: [], dueMe: [], dueThem: [], newCommitments: [], asks: [], confirmable: [],
   more: { newCommitments: 0, asks: 0, confirmable: 0 },
-  counts: { unrouted: 0, quota: 0, briefed: 0, briefedWhat: [], silent: 0, capHit: 0, events: 0, failures: 0, tokens: 0, lastNeeded: null },
+  counts: { unrouted: 0, briefed: 0, briefedWhat: [], silent: 0, capHit: 0, events: 0, failures: 0, tokens: 0, lastNeeded: null },
   lanes: [],
   ...over,
 });

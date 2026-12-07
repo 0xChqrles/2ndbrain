@@ -17,7 +17,7 @@ import { resolveDeadline } from './deadline.js';
 import { DeferJobError, enqueue, PermanentJobError } from './jobs.js';
 import type { QReadCandidates, QReadEvent } from './ports.js';
 import { isScope, projectScope } from './scope.js';
-import { DEFAULT_TRIAGE_MAX_AGE_MS, getStage, loadOwnerSettings, quoteInText, recordStage, runStep,
+import { getStage, loadOwnerSettings, quoteInText, recordStage, runStep,
   threadMessages, type OrchDeps } from './support.js';
 
 // ─────────────────────────────── 1. normalize ───────────────────────────────
@@ -264,11 +264,6 @@ async function resolveAuthor(sql: Db, author: { kind: string; id: string }, dire
 /** Conversation types the owner is always a member of (plan T2): Slack `im` and `mpim`, a Telegram private chat. */
 const OWNER_MEMBER_TYPES: ReadonlySet<string> = new Set(['im', 'mpim', 'user']);
 
-/** The sender-quota window (R9: "30 asks from an unknown sender in 10 min"). */
-export const QUOTA_WINDOW_MS = 10 * 60_000;
-/** Q-reads per sender per window [ASSUMPTION]: an unverified sender gets 3, a known one 20 (owner setting `sender_quota`). */
-export const DEFAULT_SENDER_QUOTA = { unverified: 3, known: 20 } as const;
-
 /**
  * How long the route stage waits for an outbound message that may be sbrain's own echo (plan T8): while a send to the
  * same conversation is `executing` and started less than this ago, the echo can arrive before the execution records
@@ -297,13 +292,6 @@ async function mutedConversations(sql: Db, deps: Pick<OrchDeps, 'mutedConversati
   const [r] = await sql<{ value: unknown }[]>`SELECT value FROM owner_settings WHERE key = 'muted_conversations'`;
   const listed = Array.isArray(r?.value) ? r.value.filter((k): k is string => typeof k === 'string') : [];
   return new Set([...listed, ...(deps.mutedConversations ?? [])]);
-}
-
-async function senderQuota(sql: Db, status: string): Promise<number> {
-  const [r] = await sql<{ value: JsonObject }[]>`SELECT value FROM owner_settings WHERE key = 'sender_quota'`;
-  const key = status === 'active' ? 'known' : 'unverified';
-  const v = r?.value?.[key];
-  return typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : DEFAULT_SENDER_QUOTA[key];
 }
 
 export async function routeStage(deps: OrchDeps, eventId: string): Promise<RouteStage> {
@@ -372,7 +360,9 @@ export async function routeStage(deps: OrchDeps, eventId: string): Promise<Route
     // and anything with forwarded content are not the owner's own text, so they aren't.
     : e.direction !== 'in' ? (origin === 'owner_approved' ? 'own_echo'
       : origin === 'owner' && (e.text ?? '').trim() !== '' ? 'qread' : 'owner_outbound')
-    : norm.author === null || /bot|channel|chat$/.test(norm.author.kind) ? 'noise'
+    // Bots, channels and chats are read like anyone (D-321): a CI or alert bot can carry a real ask. Only an event with
+    // no sender at all has no one to answer.
+    : norm.author === null ? 'noise'
     : (e.text ?? '').trim() === '' ? 'empty'
     : 'qread';
   // An edit of a message already read (§7.7: an edit is a new version of the same object) is stored and shown in its
@@ -383,20 +373,8 @@ export async function routeStage(deps: OrchDeps, eventId: string): Promise<Route
     const [read] = await sql`
       SELECT 1 FROM events o JOIN event_stages s ON s.event_id = o.id AND s.stage = 'route'
       WHERE o.source_id = ${e.source_id} AND o.object_key = ${e.object_key} AND o.id <> ${eventId}
-        AND s.result->>'next' IN ('qread', 'edited', 'sender_quota') LIMIT 1`;
+        AND s.result->>'next' IN ('qread', 'edited', 'sender_quota') LIMIT 1`; // sender_quota: rows from before D-321
     if (read) next = 'edited';
-  }
-  // Sender quota (R9, SEC-08; D-189): an inbound sender gets at most N Q-reads per 10 minutes of message time, fewer
-  // when unverified. Past it the message is stored, searchable and counted in the brief, but no model reads it, so
-  // a flood can neither spend the plan nor open cases. Message time, not the clock: a replay or a backfill counts
-  // the same way.
-  if (next === 'qread' && e.direction === 'in' && author !== null) {
-    const quota = await senderQuota(sql, author.status);
-    const [q] = await sql<{ n: number }[]>`
-      SELECT count(*)::int AS n FROM events x JOIN event_stages s ON s.event_id = x.id AND s.stage = 'route'
-      WHERE x.author_id = ${author.id} AND x.id <> ${eventId} AND s.result->>'next' = 'qread'
-        AND x.occurred_at > ${new Date(e.occurred_at.getTime() - QUOTA_WINDOW_MS)} AND x.occurred_at <= ${e.occurred_at}`;
-    if ((q?.n ?? 0) >= quota) next = 'sender_quota';
   }
   const result = await recordStage<RouteStage>(sql, eventId, 'route', {
     author_id: author?.id ?? null, author_status: author?.status ?? null, conversation_id: conv?.id ?? null,
@@ -457,8 +435,6 @@ async function classify(deps: OrchDeps, eventId: string): Promise<QReadStage> {
   const norm = await getStage<NormalizeStage>(sql, eventId, 'normalize');
   const route = await getStage<RouteStage>(sql, eventId, 'route');
   if (!norm || !route) throw new PermanentJobError('event not routed');
-  const skip = (why: string): QReadStage => ({ skipped: why, output: null, unquoted: { asks: 0, commitments: 0 }, asks: [] });
-  if (deps.now().getTime() - e.occurred_at.getTime() > (deps.triageMaxAgeMs ?? DEFAULT_TRIAGE_MAX_AGE_MS)) return skip('too_old');
   const text = e.text ?? '';
 
   const [author] = route.author_id === null ? [] : await sql<{ name: string; status: 'active' | 'unverified' | 'archived' }[]>`
@@ -497,22 +473,12 @@ async function classify(deps: OrchDeps, eventId: string): Promise<QReadStage> {
     people: q.people.filter((p) => personIds.has(p)) };
   const { timeZone } = await loadOwnerSettings(sql, deps);
   const ownerMessage = e.direction === 'out' && e.origin === 'owner';
-  // The connector's first sweep backfills days of history: an ask older than the source's first connector run goes to
-  // the brief, never to a case whose reply would go out on its own, as the owner, days late (D-284 (9)).
-  const [first] = await sql<{ at: Date }[]>`
-    SELECT value::timestamptz AS at FROM source_cursors WHERE source_id = ${e.source_id} AND cursor_key = '_first_run'`;
-  const backfill = first !== undefined && e.occurred_at < first.at;
   const results = asks.map((a, index) => (ownerMessage
     ? { index, addressee: 'other' as const, deadline: null, deadline_unparsed: null, triage: 'none' as const, reason: 'owner_message' }
-    : backfilled(triage(a, index, kept, route, e.occurred_at, timeZone, norm.mentions_owner), backfill)));
+    : triage(a, index, kept, route, e.occurred_at, timeZone, norm.mentions_owner)));
   deps.log?.info('qread', { event: eventId, kind: q.kind, asks: asks.length, unquoted: unquoted.asks });
   return { skipped: null, ...(ownerMessage ? { owner_message: true } : {}), output: kept as unknown as JsonObject,
     unquoted, asks: results };
-}
-
-/** An ask from before the source's first connector run: a case becomes a brief item (D-284 (9)). */
-function backfilled(r: QReadAskResult, backfill: boolean): QReadAskResult {
-  return backfill && r.triage === 'case' ? { ...r, triage: 'brief', reason: 'before_first_run' } : r;
 }
 
 /**

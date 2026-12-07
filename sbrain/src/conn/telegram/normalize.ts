@@ -19,7 +19,7 @@ export interface NormalizedTelegramEvent {
   direction: 'in' | 'out';
   threadKey: string;
   conversation: { key: string; type: ChatKind; title: string | null };
-  /** `telegram_bot` for a user the connector saw flagged as a bot (raw `sender_bot`, D-265): orch drops it as noise. */
+  /** `telegram_bot` for a user the connector saw flagged as a bot (raw `sender_bot`, D-265): orch reads it like any sender (D-321). */
   author: { kind: 'telegram_user' | 'telegram_bot' | 'telegram_chat' | 'telegram_channel'; id: string } | null;
   text: string;
   contentHash: string; // sha256 hex of the text

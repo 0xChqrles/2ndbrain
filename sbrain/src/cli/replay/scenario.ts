@@ -134,7 +134,7 @@ const Expect = z.strictObject({
    */
   notified: z.strictObject({ held: z.number().int().nonnegative().optional(), waiting: z.number().int().nonnegative().optional(),
     delivered: z.array(z.string()).optional() }).optional(),
-  /** Route-stage outcomes over all events, by `next` (`qread`, `sender_quota`, …): listed keys only. */
+  /** Route-stage outcomes over all events, by `next` (`qread`, `muted`, …): listed keys only. */
   routes: z.record(z.string(), z.number().int().nonnegative()).optional(),
   /**
    * The daily brief as the owner last saw it (its latest send or edit in the chat): patterns on its text, and its

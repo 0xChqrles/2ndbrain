@@ -12,10 +12,10 @@ import { audit } from './gateway.js';
  * row left stored is read by nothing. Plus `muted_conversations` (D-262): the
  * conversation keys orch stores but never triages (`sbrain route mute`). Plus `heartbeat_minutes` (D-281): the interval
  * between CoS heartbeats, 30 to 60 (default 45). `lane_budgets` (D-290) is gone (D-316: no spend cap); a row left
- * stored is read by nothing.
+ * stored is read by nothing. `sender_quota` (D-189) is gone (D-321: no Q-read quota); migration 0027 deletes its row.
  */
 export const OWNER_SETTING_KEYS = ['time_zone', 'decision_windows', 'interrupt_senders', 'after_hours_ok', 'mode',
-  'undated_followup', 'quiet_hours', 'interrupt_cap', 'window_card_cap', 'brief_time', 'sender_quota',
+  'undated_followup', 'quiet_hours', 'interrupt_cap', 'window_card_cap', 'brief_time',
   'muted_conversations', 'heartbeat_minutes'] as const;
 export type OwnerSettingKey = (typeof OWNER_SETTING_KEYS)[number];
 

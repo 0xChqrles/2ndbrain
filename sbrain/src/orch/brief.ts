@@ -36,8 +36,6 @@ export const DEFAULT_BRIEF_TIME = '08:30';
 export const BRIEF_MAX_LINES = 12;
 /** Commitments due within this many days are listed [ASSUMPTION: a week, so Wed's brief shows Fri's]. */
 export const DUE_HORIZON_DAYS = 7;
-/** Asks older than this are no longer offered (an old implicit ask is not worth a [handle]) [ASSUMPTION]. */
-export const ASK_MAX_AGE_DAYS = 7;
 /** Items named per line before "+k more". */
 const PER_LINE = 3;
 /** Items with their own buttons per brief; the rest wait for the next one. */
@@ -84,8 +82,6 @@ export interface BriefContent {
   more: { newCommitments: number; asks: number; confirmable: number };
   counts: {
     unrouted: number;
-    /** Inbound messages stored but not read: their sender was over the Q-read quota (R9, D-189). */
-    quota: number;
     /** Notifications the notifier routed to the brief (`delivery = 'brief'`), and what the first two were. */
     briefed: number;
     briefedWhat: string[];
@@ -184,13 +180,12 @@ export async function selectBrief(sql: Db, m: Marks): Promise<BriefContent> {
   const dueMe = listed.filter((k) => k.side === 'me').map(line).sort(byOverdue);
   const dueThem = listed.filter((k) => k.side === 'them').map(line).sort(byOverdue);
 
-  const askAge = new Date(now.getTime() - ASK_MAX_AGE_DAYS * 86_400_000);
   const asks = await sql<{ event_id: string; ask_index: number; who: string | null; text: string | null; reason: string; domain: string }[]>`
     SELECT s.event_id, (a->>'index')::int AS ask_index, au.name AS who,
            s.result #>> ARRAY['output', 'asks', a->>'index', 'text'] AS text, a->>'reason' AS reason, e.domain
     FROM event_stages s JOIN events e ON e.id = s.event_id LEFT JOIN entities au ON au.id = e.author_id
     CROSS JOIN LATERAL jsonb_array_elements(coalesce(s.result->'asks', '[]'::jsonb)) a
-    WHERE s.stage = 'qread' AND a->>'triage' = 'brief' AND e.occurred_at >= ${askAge}
+    WHERE s.stage = 'qread' AND a->>'triage' = 'brief'
       AND NOT EXISTS (SELECT 1 FROM brief_items i WHERE i.event_id = s.event_id AND i.ask_index = (a->>'index')::int)
     ORDER BY e.occurred_at, s.event_id, (a->>'index')::int`;
 
@@ -201,14 +196,12 @@ export async function selectBrief(sql: Db, m: Marks): Promise<BriefContent> {
       AND NOT EXISTS (SELECT 1 FROM brief_items i WHERE i.claim_id = c.id)
     ORDER BY c.created_at, c.id`).filter(bulkConfirmable);
 
-  const [c] = await sql<{ unrouted: number; quota: number; briefed: number; silent: number; cap_hit: number; events: number; failures: number;
+  const [c] = await sql<{ unrouted: number; briefed: number; silent: number; cap_hit: number; events: number; failures: number;
     tokens: string; last_needed: Date | null }[]>`
     SELECT
       (SELECT count(*)::int FROM events e JOIN event_stages r ON r.event_id = e.id AND r.stage = 'route'
         WHERE e.direction = 'in' AND e.occurred_at >= ${m.since} AND r.result->>'next' = 'qread'
           AND r.result->>'project_id' IS NULL) AS unrouted,
-      (SELECT count(*)::int FROM events e JOIN event_stages r ON r.event_id = e.id AND r.stage = 'route'
-        WHERE e.occurred_at >= ${m.since} AND r.result->>'next' = 'sender_quota') AS quota,
       (SELECT count(*)::int FROM notifications WHERE delivery = 'brief' AND briefed_at IS NULL) AS briefed,
       (SELECT count(*)::int FROM notifications WHERE delivery = 'log' AND created_at >= ${m.sinceDb}
         AND coalesce(reason, '') NOT LIKE 'skipped:%') AS silent,
@@ -237,7 +230,7 @@ export async function selectBrief(sql: Db, m: Marks): Promise<BriefContent> {
     confirmable: confirmable.slice(0, MAX_CONFIRMABLE).map((x) => ({ claimId: x.id, kind: x.kind, text: x.text })),
     more: { newCommitments: Math.max(0, newCommitments.length - MAX_NEW_COMMITMENTS), asks: Math.max(0, asks.length - MAX_ASKS),
       confirmable: Math.max(0, confirmable.length - MAX_CONFIRMABLE) },
-    counts: { unrouted: c?.unrouted ?? 0, quota: c?.quota ?? 0, briefed: c?.briefed ?? 0, briefedWhat, silent: c?.silent ?? 0, capHit: c?.cap_hit ?? 0,
+    counts: { unrouted: c?.unrouted ?? 0, briefed: c?.briefed ?? 0, briefedWhat, silent: c?.silent ?? 0, capHit: c?.cap_hit ?? 0,
       events: c?.events ?? 0, failures: c?.failures ?? 0, tokens: Number(c?.tokens ?? 0),
       lastNeeded: c?.last_needed ?? null },
     lanes,
@@ -334,7 +327,6 @@ export function renderBrief(b: BriefContent): RenderedBrief {
     c.capHit > 0 ? `${c.capHit} over the interrupt cap` : null,
     c.silent > 0 ? `${c.silent} handled silently` : null,
     c.unrouted > 0 ? `${c.unrouted} unrouted` : null,
-    c.quota > 0 ? `${c.quota} not read (sender over quota)` : null,
   ].filter((x): x is string => x !== null);
   if (also.length > 0) lines.push(`Also: ${also.join(' · ')}`);
   const lanes = lanesText(b.lanes, tz);

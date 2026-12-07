@@ -41,8 +41,9 @@ Then, as the script prints:
    <user id> --domain personal` (D-260; every message of an active source is triaged). A running serve starts the
    connector of a source added later within 30 s; never run `sbrain conn` for a Telegram source beside serve (two
    clients on one session). Replies are sent as you without a card (D-241; no approval cards at all, D-318); the
-   first sweep reads 7 days back, and asks older than the connector's first run go to the brief, never to an
-   auto-executed case (D-284). For a careful first run, mute conversations (`sbrain route mute`) or keep the pause on.
+   first sweep reads the whole history of every conversation (archived Slack channels and Telegram broadcast channels
+   included), and its asks are triaged like new ones, so an old ask can get a real reply as you (D-321). For a careful
+   first run, mute conversations (`sbrain route mute`) or keep the pause on.
    `sudo sbrain route set
    <conversation> pro|perso|project:<name>` routes a conversation and `sudo sbrain route mute <conversation>` stops
    triaging it (D-261, D-262); these rules are instance data, never in the repo.

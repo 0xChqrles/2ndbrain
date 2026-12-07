@@ -68,8 +68,8 @@ on the real accounts. Then step 4, the engine pool.
 | | |
 |---|---|
 | Test suite | typecheck clean; 63 test files, **984 tests passed**, 5 skipped (need `pg_dump`/restic or a TTY for `attach`), 3 todo |
-| Replay scenarios | **7** on cassettes: main-flow, s-stale, s-audit, s-own, s-halt, s-focus, r9-flood (was 12; R2, R3, R4, R8 deleted; s-async and s-async-ask deleted by D-317: orch waits for the Lead; the containment corpus that kept their recordings is gone, D-318; s-focus
-re-cut on done notifications, D-318). s-audit and r9-flood run on hand-written CoS/Writer cassettes until re-recorded (D-263), and S-focus's revision-0 CoS cassette is hand-written (D-317) |
+| Replay scenarios | **6** on cassettes: main-flow, s-stale, s-audit, s-own, s-halt, s-focus (was 12; r9-flood deleted with the sender quota, D-321; R2, R3, R4, R8 deleted; s-async and s-async-ask deleted by D-317: orch waits for the Lead; the containment corpus that kept their recordings is gone, D-318; s-focus
+re-cut on done notifications, D-318). s-audit runs on hand-written CoS/Writer cassettes until re-recorded (D-263), and S-focus's revision-0 CoS cassette is hand-written (D-317) |
 | Crash points | **33** points (`core/crash.ts`), **77** crash scenarios over three flows (auto reply, asked card, S-stale follow-up) plus 3 checks; every point is reached |
 | Halt drill | DB stopped: everything stops within 1 s of the sentinel; serve SIGSTOPped: the CLI returns at once and everything stops within 1 s of SIGCONT; nothing queued runs, then or after the resume |
 | Evals | triage **32** items (tier accuracy 0.969, 31/32, false-P0 0, on the recorded cassettes); extraction **60** items (P/R 1.0, no hallucinated quote, D-238) |
@@ -90,7 +90,7 @@ and recorded models; no live Slack, Telegram or Claude run was available) [UNVER
   (`AUTH_KEY_DUPLICATED` kills the session and needs a new `sbrain telegram login`) (D-269); read parity on it (a DM,
   a group, a forum topic, a file download), a short update for an uncached peer held until the difference arrives, a
   channel gap (`updateChannelTooLong`) starting a sweep, and a bot's DM right after a start stored with `sender_bot`
-  and dropped as noise (D-265, D-270); private chats triaged end to end (D-260); a real `telegram.message.send` as a
+  and read like any sender (D-265, D-270, D-321); private chats triaged end to end (D-260); a real `telegram.message.send` as a
   DM, a group reply quoting the ask and a forum-topic post, its echo routed `own_echo` (D-271); Telegram dropping a
   resend with the same `random_id`, the `messages.sendMessage` answer shapes and reconcile on the live account, and
   mtcute's 400 TIMEOUT on a slow send taken as maybe sent (D-271, D-272); the dialogs warm-up resolving a chat when
@@ -117,7 +117,7 @@ and recorded models; no live Slack, Telegram or Claude run was available) [UNVER
   call, a 90 s `consult_request` hold in the CLI's MCP client, and the CoS using its tools (D-277, D-278); a live
   heartbeat wake and a live mission on the `claude-cli` engine, and a lost job lease killing a live session (D-281,
   D-282).
-- *Recordings:* re-record s-audit and r9-flood live (`--llm record`; their CoS/Writer cassettes are hand-written,
+- *Recordings:* re-record s-audit live (`--llm record`; its CoS/Writer cassettes are hand-written,
   D-263); re-record the cos and writer cassettes on v2 charters (`system/agents/cos.md`'s body still says the owner
   approves proposals and code checks the text, `writer.md`'s rules 1 and 2 still say code rejects extra promises:
   D-275, D-318); the triage score

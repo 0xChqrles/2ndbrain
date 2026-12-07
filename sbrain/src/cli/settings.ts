@@ -58,10 +58,6 @@ export function validSetting(key: OwnerSettingKey, v: JsonValue): string | null 
       return cap(v) ? null : 'an integer, 0 or more';
     case 'brief_time':
       return typeof v === 'string' && HM.test(v) ? null : '"HH:MM"';
-    case 'sender_quota':
-      return v !== null && typeof v === 'object' && !Array.isArray(v)
-        && Object.entries(v).every(([k, n]) => (k === 'known' || k === 'unverified') && cap(n as JsonValue)) ? null
-        : '{"known": n, "unverified": n}';
     case 'undated_followup':
       return null;
     case 'heartbeat_minutes':

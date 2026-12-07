@@ -122,7 +122,9 @@ export class CodexRpc {
   readonly #o: RpcOptions;
   readonly #pending = new Map<string, Pending>();
   readonly #decoder = new StringDecoder('utf8');
-  #buf = '';
+  /** The pieces of the line not yet ended by `\n`, joined only once its newline comes (a frame in N chunks is O(N)). */
+  #partial: string[] = [];
+  #partialChars = 0;
   #nextId = 1;
   #closed: string | null = null;
   #resolveDone!: (reason: string) => void;
@@ -143,8 +145,8 @@ export class CodexRpc {
     this.done = new Promise((resolve) => { this.#resolveDone = resolve; });
     input.on('data', this.#onData);
     input.once('end', () => {
-      const rest = this.#closed === null ? this.#buf + this.#decoder.end() : '';
-      this.#buf = '';
+      const rest = this.#closed === null ? this.#partial.join('') + this.#decoder.end() : '';
+      this.#clearPartial();
       if (rest.trim() !== '') this.#onLine(rest); // a last frame with no newline
       if (endGraceMs <= 0) return this.close('app-server closed its stdout');
       const t = setTimeout(() => this.close('app-server closed its stdout'), endGraceMs);
@@ -247,17 +249,34 @@ export class CodexRpc {
     this.#output.write(`${JSON.stringify(msg)}\n`);
   }
 
+  // Only the incoming chunk is scanned for `\n`; the pieces before it are joined once, when their line ends. Scanning
+  // a growing buffer from 0 on every chunk was quadratic in the frame size (a 40 MB `thread/read` cost ~1.8 s, D-300).
   readonly #onData = (chunk: Buffer | string): void => {
     if (this.#closed !== null) return;
-    this.#buf += typeof chunk === 'string' ? chunk : this.#decoder.write(chunk);
+    const s = typeof chunk === 'string' ? chunk : this.#decoder.write(chunk);
+    let from = 0;
     let nl: number;
-    while (this.#closed === null && (nl = this.#buf.indexOf('\n')) !== -1) {
-      const line = this.#buf.slice(0, nl);
-      this.#buf = this.#buf.slice(nl + 1);
+    while (this.#closed === null && (nl = s.indexOf('\n', from)) !== -1) {
+      const head = s.slice(from, nl);
+      from = nl + 1;
+      const line = this.#partial.length === 0 ? head : this.#partial.join('') + head;
+      this.#clearPartial();
       this.#onLine(line);
     }
-    if (this.#buf.length > MAX_LINE_CHARS) this.close(`app-server sent a line over ${MAX_LINE_CHARS} characters`);
+    if (this.#closed !== null || from === s.length) return;
+    const rest = from === 0 ? s : s.slice(from);
+    this.#partial.push(rest);
+    this.#partialChars += rest.length;
+    if (this.#partialChars > MAX_LINE_CHARS) {
+      this.#clearPartial();
+      this.close(`app-server sent a line over ${MAX_LINE_CHARS} characters`);
+    }
   };
+
+  #clearPartial(): void {
+    this.#partial = [];
+    this.#partialChars = 0;
+  }
 
   #onLine(line: string): void {
     const text = line.trim();

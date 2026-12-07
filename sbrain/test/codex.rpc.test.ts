@@ -1,9 +1,11 @@
 // The Codex app-server JSON-RPC client (plan step 4 C2, D-299): framing (a frame split over chunks, several frames in
 // one chunk, a multi-byte character cut between chunks, garbage lines, a last frame with no newline), request/response
 // correlation, server errors, timeouts and aborts, notifications (known, unknown, extra fields, `emittedAtMs`), server
-// requests (plan C3's auto-answers, a refused unknown method, a throwing handler), the handshake, close, and a spawned
-// app-server whose exit or kill rejects every pending call. The fake app-server (test/support/codex-app-server-fake.ts)
-// speaks the real framing, in process over streams and as a child over real pipes. Nothing here runs codex.
+// requests (plan C3's auto-answers, a refused unknown method, a throwing handler), the handshake, close, a spawned
+// app-server whose exit or kill rejects every pending call, a child whose grandchild holds stdout past its exit (the
+// STDIO_DRAIN_MS timer), a write to a closed stdin (EPIPE), the end-of-stdout grace, and linear framing of a big frame.
+// The fake app-server (test/support/codex-app-server-fake.ts) speaks the real framing, in process over streams and as a
+// child over real pipes. Nothing here runs codex.
 
 import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -14,7 +16,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { autoAnswers } from '../src/harness/codex/answers.js';
 import { CODEX_PROTOCOL_VERSION, SERVER_NOTIFICATION_METHODS, type GetAccountRateLimitsResponse } from '../src/harness/codex/protocol/index.js';
 import {
-  CodexRpc, NOISY_NOTIFICATIONS, RPC_INTERNAL_ERROR, RPC_INVALID_REQUEST, RpcCancelledError, RpcClosedError, RpcError,
+  CodexRpc, NOISY_NOTIFICATIONS, RPC_INTERNAL_ERROR, RPC_INVALID_REQUEST, RpcCancelledError, RpcClosedError, RpcError, STDIO_DRAIN_MS,
   type CodexNotification, type RpcOptions,
 } from '../src/harness/codex/rpc.js';
 import { FAKE_CODEX_HOME, serveFakeAppServer, type FakeScript } from './support/codex-app-server-fake.js';
@@ -113,6 +115,35 @@ describe('framing', () => {
     expect(await rpc.done).toBe('app-server closed its stdout');
     expect(notes).toHaveLength(1);
   });
+
+  it('frames a 40 MB reply cut in 64 KiB chunks in linear time, a newline at a chunk edge, and caps an endless line', async () => {
+    const { rpc, server } = raw();
+    const big = 'x'.repeat(40 * 1024 * 1024);
+    const frame = `${JSON.stringify({ id: 1, result: { big } })}\n${JSON.stringify({ id: 2, result: { small: true } })}\n`;
+    const a = rpc.request('thread/read', { threadId: 't', includeTurns: true });
+    const b = rpc.request('thread/read', { threadId: 't' });
+    const t0 = performance.now();
+    for (let i = 0; i < frame.length; i += 64 * 1024) server.write(frame.slice(i, i + 64 * 1024));
+    const ra = await a as unknown as { big: string };
+    const ms = performance.now() - t0;
+    expect(ra.big.length).toBe(big.length);
+    expect(await b).toEqual({ small: true });
+    // Rescanning the whole pending line on every chunk took ~1.8 s here (quadratic); one scan per chunk takes tens of ms.
+    expect(ms).toBeLessThan(1_000);
+
+    const c = rpc.request('model/list', {});
+    server.write('{"id":3,'); // a frame whose newline is the next chunk's first character
+    server.write('"result":{"c":1}}');
+    server.write('\n');
+    expect(await c).toEqual({ c: 1 });
+    expect(rpc.stats.dropped).toBe(0);
+
+    const chunk = 'y'.repeat(8 * 1024 * 1024);
+    const d = rpc.request('model/list', {}).catch((e: unknown) => e);
+    for (let i = 0; i < 9 && !rpc.closed; i += 1) server.write(chunk); // 72 Mi characters with no newline
+    expect(await rpc.done).toBe('app-server sent a line over 67108864 characters');
+    expect(await d).toBeInstanceOf(RpcClosedError);
+  }, 30_000);
 });
 
 describe('requests', () => {
@@ -390,4 +421,68 @@ describe('a spawned app-server', () => {
     expect(await r2.done).toMatch(/^app-server: spawn .*ENOENT/);
     expect(await p2.catch((x: unknown) => x)).toBeInstanceOf(RpcClosedError);
   }, 30_000);
+
+  /** A shell child in its own process group, killed whole afterwards (its background grandchild included). */
+  const spawnSh = (script: string): ReturnType<typeof spawn> =>
+    spawn('/bin/sh', ['-c', script], { stdio: ['pipe', 'pipe', 'inherit'], detached: true });
+  const killGroup = (child: ReturnType<typeof spawn>): void => {
+    try {
+      process.kill(-child.pid!, 'SIGKILL');
+    } catch {
+      // already gone
+    }
+  };
+
+  it('a child that exits while a grandchild holds its stdout ends the connection STDIO_DRAIN_MS later, with its exit code', async () => {
+    const child = spawnSh('sleep 30 & exit 3'); // the background sleep inherits stdout, so the pipes never close
+    try {
+      const at = Date.now();
+      const rpc = CodexRpc.overChild(child);
+      const e = await rpc.request('thread/read', { threadId: 't' }).catch((x: unknown) => x);
+      const ms = Date.now() - at;
+      expect(e).toBeInstanceOf(RpcClosedError);
+      expect((e as Error).message).toBe('app-server exited (code 3)');
+      expect(await rpc.done).toBe('app-server exited (code 3)');
+      expect(ms).toBeGreaterThanOrEqual(STDIO_DRAIN_MS - 100);
+      expect(ms).toBeLessThan(STDIO_DRAIN_MS + 1_000);
+    } finally {
+      killGroup(child);
+    }
+  }, 30_000);
+
+  it('a write to a child that closed its stdin (EPIPE) ends the connection cleanly instead of crashing sbrain', async () => {
+    const child = spawnSh('exec 0<&-; echo ready; sleep 30');
+    try {
+      const rpc = CodexRpc.overChild(child);
+      await until(() => rpc.stats.dropped === 1); // 'ready' (not a frame): stdin is closed now
+      const pending = rpc.request('turn/interrupt', { threadId: 't', turnId: 'u' }).catch((x: unknown) => x);
+      expect(await rpc.done).toMatch(/^app-server stdin: /);
+      expect(await pending).toBeInstanceOf(RpcClosedError);
+      expect(child.exitCode).toBeNull(); // the child still runs: the write error alone ended it
+    } finally {
+      killGroup(child);
+    }
+  }, 30_000);
+});
+
+describe('the end of stdout with a grace period', () => {
+  it('waits endGraceMs so that a better reason can come first, else ends with "closed its stdout"', async () => {
+    const server = new PassThrough();
+    const rpc = new CodexRpc(server, new PassThrough(), {}, 300);
+    const pending = rpc.request('model/list', {}).catch((x: unknown) => x);
+    const at = Date.now();
+    server.end();
+    await tick(100);
+    expect(rpc.closed).toBe(false); // inside the grace
+    expect(await rpc.done).toBe('app-server closed its stdout');
+    expect(Date.now() - at).toBeGreaterThanOrEqual(290);
+    expect(await pending).toBeInstanceOf(RpcClosedError);
+
+    const s2 = new PassThrough();
+    const r2 = new CodexRpc(s2, new PassThrough(), {}, 10_000);
+    s2.end();
+    await tick(50);
+    r2.close('app-server exited (code 7)'); // e.g. overChild's exit reason, inside the grace
+    expect(await r2.done).toBe('app-server exited (code 7)');
+  });
 });

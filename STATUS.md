@@ -137,7 +137,7 @@ rules and the full heartbeat digest (step 7).
 Built so far: the route table, migration 0022, the lane configuration, the proxy per lane, the picker and its wiring,
 the brief's `Lanes:` line with alert 3 on an exhausted ladder, the `CodingAgentDriver` seam with the Claude driver
 extracted, the Codex app-server JSON-RPC client with its vendored protocol types and a fake app-server (D-285 to
-D-299). The full owner live-check list is gathered by the step's docs commit (plan B3); added by commits 7 to 9
+D-300). The full owner live-check list is gathered by the step's docs commit (plan B3); added by commits 7 to 9
 [UNVERIFIED]:
 
 - *Lanes line and alert 3* (D-295): the brief's `Lanes:` line, `sbrain status` and `/status` on live plan headers

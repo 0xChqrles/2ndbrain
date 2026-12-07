@@ -520,14 +520,15 @@ interrupt and resume.
 > interface (`harness/session.ts`). Consults and `sbrain attach` keep Claude's own launch (plan L7). `codex` comes with
 > plan commits 9–10; nothing writes `mission_events` yet (plan M3).
 >
-> **As built (D-299, step 4, plan C2):** the codex driver's wire is `sbrain/src/harness/codex/rpc.ts` `CodexRpc`, a
-> dependency-free JSON-RPC client over the app-server's stdio (one JSON object per line, no `jsonrpc` member,
-> `emittedAtMs` on notifications, -32600 for a method nobody handles, in both directions). A local timeout, an abort
-> or the child's exit rejects the pending calls without re-sending anything; the caller reads `thread/read` (plan
-> C5). Server requests get plan C3's auto-answers (`harness/codex/answers.ts`). The protocol types are a vendored,
-> trimmed closure of `codex app-server generate-ts` from the pinned CLI (`harness/codex/protocol/`, `VERSION`),
-> regenerated at each bump by `scripts/vendor-codex-protocol.ts`; `test/support/codex-app-server-fake.ts` speaks the
-> same framing in tests. The driver that spawns the app-server and uses them comes with plan commit 10.
+> **As built (D-299, D-300, step 4, plan C2):** the codex driver's wire is `sbrain/src/harness/codex/rpc.ts`
+> `CodexRpc`, a dependency-free JSON-RPC client over the app-server's stdio (one JSON object per line, no `jsonrpc`
+> member, `emittedAtMs` on notifications, -32600 for a method nobody handles, in both directions). A local timeout,
+> an abort or the child's exit rejects the pending calls without re-sending anything; the caller reads `thread/read`
+> (plan C5). Server requests get plan C3's auto-answers (`harness/codex/answers.ts`). The protocol types are a
+> vendored, trimmed closure of `codex app-server generate-ts` from the pinned CLI (`harness/codex/protocol/`,
+> `VERSION`), regenerated at each bump by `scripts/vendor-codex-protocol.ts`;
+> `test/support/codex-app-server-fake.ts` speaks the same framing in tests. The driver that spawns the app-server
+> and uses them comes with plan commit 10.
 
 ### 10.4 Isolation — D-27
 

@@ -78,7 +78,7 @@ running, no Telegram update waiting, every button tap answered.
 | `{"say": {"name": "main", "as": "alex", "channel": "runtime", "text": "…", "dup": true}}` | `sim say`. Optional: `thread` (the name of an earlier message: reply in its thread), `type` (`channel` / `group` / `im`), `forwarded_from`, `files` (paths under `fixtures/`), `dup` (a second delivery the raw key must drop; checked), `until` (`"consult"`: go on once the case's Lead consult is running instead of waiting for idle) |
 | `{"clock": "+2m"}` | moves the clock, then runs one expiry sweep |
 | `{"outbox": "pause"}` / `{"outbox": "resume"}` | holds or releases the outbox: queued actions don't execute while it is held |
-| `{"owner": {"text": "yes"}}` | the owner types in the private chat; a command is handled by the cockpit, other text is a turn of the CoS, which the fixture answers `Noted (fixture cos).` (D-279) |
+| `{"owner": {"text": "yes"}}` | the owner types in the private chat; a command is handled by the cockpit, other text is a turn of the main agent, which the fixture answers `Noted (fixture main).` (D-279, D-325) |
 | `{"halt": {"reason": "drill"}}` | the owner sends `/halt` in Telegram |
 | `{"resume": {}}` | `sbrain resume --confirm` |
 | `{"brief": {}}` | builds today's daily brief at the scenario clock and delivers it now (as `sbrain brief --send` with serve up; once per owner-local date) |

@@ -326,7 +326,7 @@ export interface NotifyInput {
   dedupKey?: string | null;
   /**
    * The Telegram forum topic it goes to (`notifications.topic`: an agent id, D-279); null: the cockpit decides (System
-   * for system alerts, else the CoS).
+   * for system alerts, else the main agent's).
    */
   topic?: string | null;
 }

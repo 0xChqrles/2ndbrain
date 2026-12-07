@@ -27,7 +27,7 @@ export interface OrchSteps {
   recap?: RecapStep;
   /** Owner turns of cockpit conversations (`lead.turn`, M3 #44); without it those jobs fail. */
   ownerTurn?: OwnerTurnPort;
-  /** Background agent sessions: the CoS heartbeat, missions and their reports (plan A8, A9); without it those jobs fail. */
+  /** Background agent sessions: the heartbeat, missions and their reports (plan A8, A9); without it those jobs fail. */
   agentRun?: AgentRunPort;
 }
 

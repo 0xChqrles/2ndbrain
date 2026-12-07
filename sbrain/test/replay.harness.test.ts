@@ -66,8 +66,8 @@ describe.skipIf(!TEST_DB_URL)('replay harness', () => {
       { expect: { name: 'queued', case: { of: 'main', state: 'approved', consult_status: 'answered', deadline: '2026-12-04T17:00:00Z' },
         proposal: { of: 'main', status: 'approved', actions: ['chat.send', 'commitment.record'] }, cards: 0, outbox: { count: 0 } } },
       { owner: { text: 'yes' } },
-      // Text is a turn of the CoS (outside any topic, D-279), answered in the chat.
-      { expect: { name: 'text is a turn', approvals: 0, bot_replies_match: ['^Noted \\(fixture cos\\)\\.$'] } },
+      // Text is a turn of the main agent (outside any topic, D-279, D-325), answered in the chat.
+      { expect: { name: 'text is a turn', approvals: 0, bot_replies_match: ['^Noted \\(fixture main\\)\\.$'] } },
       { halt: { reason: 'drill' } },
       { outbox: 'resume' },
       { expect: { name: 'halted: stopped, nothing ran', halted: true, outbox: { count: 0 }, commitments: { count: 0 },
@@ -87,11 +87,11 @@ describe.skipIf(!TEST_DB_URL)('replay harness', () => {
     expect(r.ok, formatResult(r, true).join('\n')).toBe(true);
     expect(r.checks.find((c) => c.check.startsWith('the duplicate delivery'))?.ok).toBe(true);
     expect(Object.keys(r.cases)).toEqual(['main']);
-    // The owner's text was a CoS turn on the scenario's clock: its conversation closed 45 min idle (held by the halt,
+    // The owner's text was a main agent turn on the scenario's clock: its conversation closed 45 min idle (held by the halt,
     // closed after the resume) and its recap ran.
     expect(await db.sql`SELECT t.agent_id, t.closed_at IS NOT NULL AS closed, j.status FROM threads t
       JOIN jobs j ON j.task = 'thread.close' AND j.payload->>'thread_id' = t.id::text WHERE t.surface = 'telegram'`)
-      .toEqual([{ agent_id: 'cos', closed: true, status: 'done' }]);
+      .toEqual([{ agent_id: 'main', closed: true, status: 'done' }]);
   }, 90_000);
 
   it('G6: a halt cancels an auto-queued reply; it never runs after the resume, only the owner\'s restart sends (D-258)', async () => {

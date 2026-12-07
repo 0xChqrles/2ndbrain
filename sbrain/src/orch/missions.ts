@@ -21,7 +21,7 @@
 //                       vendor; every such lane refused by its vendor defers the job until the first reopening (D-316:
 //                       the review waits, it is never dropped). The review (reviewed, skipped or failed) is stored in missions.review and `mission.report` queued in
 //                       one transaction; a line in the topic. Like every background session, never run twice
-//   missionReportStage  the owning agent (a Lead, or the CoS) gets one background session with the report, tells the
+//   missionReportStage  the owning agent (a Lead, or the main agent) gets one background session with the report, tells the
 //                       owner what matters (notify_owner) and follows up; reviewing → done, or `unreviewed` when that
 //                       session failed or was interrupted (a line in the topic says so; D-282)
 //   missionSweep        the minute sweep: a mission still queued or running whose `mission.run` job ended (out of
@@ -60,7 +60,7 @@ import { isHalted } from '../gate/gateway.js';
 import { DeferJobError, enqueue, PermanentJobError } from './jobs.js';
 import { missionEventWriter } from './missionevents.js';
 import { notifierDeps, notify } from './notifier.js';
-import { agentConversationDomain } from './ownerturn.js';
+import { ownerConversationDomain } from './ownerturn.js';
 import { outputJsonSchema, type StepTarget } from '../runner/engine.js';
 import { MISSION_ROUTE_NAME, REVIEW_ROUTE_NAME } from '../runner/models.js';
 import type { AgentRunEngine, AgentRunPort, MissionWorkspace } from './ports.js';
@@ -161,12 +161,12 @@ async function missionDomain(sql: Db, m: MissionRow): Promise<string> {
     const [s] = await sql<{ domain: string }[]>`SELECT domain FROM sessions WHERE id = ${m.created_by_session}`;
     if (s) return s.domain;
   }
-  return agentConversationDomain(sql, m.owner_agent);
+  return ownerConversationDomain(sql);
 }
 
 /**
  * The project whose directives a mission's sessions get: its owner's when that is a Project Lead (`pl:<project>`, the
- * project entity by its alias, as serve/agentrun.ts finds its repo), else none (the CoS, Lead Pro, Lead Perso).
+ * project entity by its alias, as serve/agentrun.ts finds its repo), else none (the main agent).
  */
 export async function ownerProjectId(sql: Db, ownerAgent: string): Promise<string | null> {
   const slug = projectOfLead(ownerAgent);

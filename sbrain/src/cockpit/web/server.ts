@@ -336,9 +336,9 @@ ${recent.length > 0 ? `<h2>Recent actions</h2>${recent.map((r) => `<div class="i
              (SELECT left(m.text, 160) FROM messages m WHERE m.thread_id = t.id ORDER BY m.seq DESC LIMIT 1) AS last
       FROM threads t ORDER BY (t.closed_at IS NULL) DESC, t.opened_at DESC LIMIT 50`;
     const projects = (await listProjects(deps.sql)).filter((p) => p.repo !== null);
-    // The CoS (and any other agent without a repository) first, then each project's Lead (D-277).
+    // The main agent (and any other agent without a repository) first, then each project's Lead (D-277).
     const agents = await deps.sql<{ id: string }[]>`
-      SELECT id FROM agents WHERE status = 'active' AND runtime = 'agent' AND id NOT LIKE 'pl:%' ORDER BY id <> 'cos', id`;
+      SELECT id FROM agents WHERE status = 'active' AND runtime = 'agent' AND id NOT LIKE 'pl:%' ORDER BY id <> 'main', id`;
     const choices = [...agents.map((a) => a.id), ...projects.map((p) => `pl:${p.name}`)];
     const start = choices.length === 0 ? '<p class="meta">No agent to talk to yet (sbrain project add).</p>'
       : form('/threads', device.csrf, `<div class="buttons"><select name="agent">${choices.map((id) =>

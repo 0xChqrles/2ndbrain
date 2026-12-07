@@ -1,4 +1,4 @@
-// One turn of an agent session that resumes its engine session (ARCHITECTURE §5.5; plan A7, D-277): the CoS (and any
+// One turn of an agent session that resumes its engine session (ARCHITECTURE §5.5; plan A7, D-277): the main agent (and any
 // agent without a repository) in an owner conversation, through a CodingAgentDriver (./driver.ts, plan M1). Claude Code
 // keeps the transcript under its config directory, keyed by the session id and the working directory; the thread
 // stores the id (threads.engine_session_id), and each activation resumes it with only the owner's new message. Without

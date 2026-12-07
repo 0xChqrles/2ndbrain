@@ -14,8 +14,8 @@ export const TOPICS_USAGE = `usage: sbrain topics setup [--chat <forum chat id>]
        sbrain topics list [--chat <forum chat id>]
   Before setup: create a Telegram group with you and the bot, turn on Topics (it becomes a forum supergroup), make the
   bot an administrator with "Manage topics". The forum's chat id (-100…) is SBRAIN_TELEGRAM_FORUM_CHAT_ID unless
-  --chat names it; set that variable for sbrain serve and restart it. setup creates one topic per agent (CoS, Pro,
-  Perso, one per Project Lead) and System, and stops triaging the forum and the bot's chat (muted_conversations).
+  --chat names it; set that variable for sbrain serve and restart it. setup creates one topic per agent (Main, one
+  per Project Lead) and System, and stops triaging the forum and the bot's chat (muted_conversations).
   Run it again after sbrain project add to get the new Lead's topic.`;
 
 interface Io {

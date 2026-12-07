@@ -1,8 +1,8 @@
 // Conversations the owner holds with an agent from the web cockpit (M3, issue #44; D-203): a Project Lead, or an
-// agent without a repository, the CoS first (plan A7, D-277). Same model as `sbrain chat` (§5.5): our tables are
+// agent without a repository, the main agent (plan A7, D-277, D-325). Same model as `sbrain chat` (§5.5): our tables are
 // canonical, every turn is a `messages` row, and the mode card and the L0 directives go with every turn; a reply that
 // breaks the mode card's machine parts is redone once. A Project Lead's turn is a fresh activation seeded with the
-// conversation so far; the CoS resumes the thread's engine session (threads.engine_session_id). The turn runs in
+// conversation so far; the main agent resumes the thread's engine session (threads.engine_session_id). The turn runs in
 // serve, as the `lead.turn` job.
 //
 //   openAppThread      a thread (surface `app`) plus its presence session (origin `web`, priority `owner`):
@@ -52,29 +52,19 @@ export interface OwnerTurnDeps {
 }
 
 /**
- * The domain of the owner's conversations with an agent that has no project: a real one when the instance ingests a
- * real source (memory_search then reads all real memory, D-240), else the synthetic world (dev, tests). The agent's
- * scope picks it when it can (D-284 (11)): Lead Perso (`perso`) works in `personal`, Lead Pro (`pro`) in `work`, when
- * such a source is active, so their L0 directives and recap claims carry their own domain; the CoS (no scope) takes
- * the first active real domain.
+ * The domain of the owner's conversations with an agent that has no project (the main agent, D-325): a real one when
+ * the instance ingests a real source (memory_search then reads all real memory, D-240), the first active one, else the
+ * synthetic world (dev, tests).
  */
-export async function ownerConversationDomain(sql: Db, scope: string | null = null): Promise<string> {
-  const want = scope === 'perso' ? 'personal' : scope === 'pro' ? 'work' : null;
+export async function ownerConversationDomain(sql: Db): Promise<string> {
   const [r] = await sql<{ domain: string }[]>`
-    SELECT domain FROM sources WHERE status = 'active' AND domain <> 'synthetic'
-    ORDER BY (domain = ${want}) DESC NULLS LAST, domain DESC LIMIT 1`;
+    SELECT domain FROM sources WHERE status = 'active' AND domain <> 'synthetic' ORDER BY domain DESC LIMIT 1`;
   return r?.domain ?? 'synthetic';
-}
-
-/** ownerConversationDomain for an agent, by the scope its definition declares. */
-export async function agentConversationDomain(sql: Db, agentId: string): Promise<string> {
-  const [a] = await sql<{ scope: string | null }[]>`SELECT def->>'scope' AS scope FROM agents WHERE id = ${agentId}`;
-  return ownerConversationDomain(sql, a?.scope ?? null);
 }
 
 /**
  * Opens a cockpit conversation with a project's Lead (`projectName`) or with an agent session that has no repository
- * (`agentId`, e.g. `cos`).
+ * (`agentId`, `main`).
  */
 export async function openAppThread(sql: Sql, gate: GateDeps, input: { projectName?: string; agentId?: string; mode?: string })
   : Promise<{ ok: true; threadId: string } | { ok: false; reason: string }> {
@@ -84,7 +74,7 @@ export async function openAppThread(sql: Sql, gate: GateDeps, input: { projectNa
     const [agent] = await sql<{ status: string; runtime: string }[]>`SELECT status, runtime FROM agents WHERE id = ${agentId}`;
     if (agent?.status !== 'active' || agent.runtime !== 'agent') return { ok: false, reason: 'no_agent' };
     if (await isHalted(sql, gate)) return { ok: false, reason: 'halted' };
-    const domain = await agentConversationDomain(sql, agentId);
+    const domain = await ownerConversationDomain(sql);
     const presence = await openSession(sql, gate, { agentId, domain, originChannel: 'web', priority: 'owner' });
     const threadId = await openThread(sql, { agentId, surface: 'app', mode, domain, projectId: null });
     await sql`UPDATE threads SET session_id = ${presence.id} WHERE id = ${threadId}`;
@@ -179,7 +169,7 @@ export const TelegramTarget = z.strictObject({ chat_id: z.number().int(), topic_
 export type TelegramTarget = z.infer<typeof TelegramTarget>;
 
 /**
- * The owner's message to an agent in Telegram (its topic; the CoS outside any topic). One open `telegram` thread per
+ * The owner's message to an agent in Telegram (its topic; the main agent outside any topic). One open `telegram` thread per
  * agent: reused while it is active, closed (recap) and replaced once idle for 45 min, or once `/done` asked to close it
  * after its running turn. A message while the agent is still answering is queued, never refused (D-317).
  */
@@ -203,7 +193,7 @@ export async function postTopicMessage(sql: Sql, gate: GateDeps, input: { agentI
     project = { id: p.id, domain: p.domain ?? 'synthetic' };
   }
   if (await isHalted(sql, gate)) return { ok: false, reason: 'halted' };
-  const domain = project?.domain ?? await ownerConversationDomain(sql, agent.scope);
+  const domain = project?.domain ?? await ownerConversationDomain(sql);
   const mode = agent.mode && isMode(agent.mode) ? agent.mode : DEFAULT_MODE;
   return sql.begin(async (tx) => {
     // One open thread per agent: two messages at once must not open two.

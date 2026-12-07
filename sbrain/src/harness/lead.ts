@@ -32,7 +32,7 @@ export interface RunLeadInput {
   mcpUrl: string;
   /** The Lead's writable worktree (ensureWorktree), or the agent's working directory; the session's cwd. */
   cwd: string;
-  /** Set for an agent without a repository (Lead Pro, Lead Perso, the CoS): the prompt names `cwd` as its directory. */
+  /** Set for an agent without a repository (the main agent): the prompt names `cwd` as its directory. */
   workdir?: string;
   /** The consult's sender (default the CoS). */
   from?: string;

@@ -234,7 +234,7 @@ const TOOL_DEFS: readonly ToolDef[] = [
   {
     name: 'consult_request',
     description: [
-      'Ask another agent (to_agent: a project Lead pl:<project>, lead:pro, lead:perso, cos) a question and get its',
+      'Ask another agent (to_agent: a project Lead pl:<project>, or main) a question and get its',
       'structured answer (verdict, answer, citations). want: feasibility | facts | options | risk_check | review |',
       'estimate | mission_brief | errand (hand the work over to it) | status; mode quick (default) or thorough. Waits',
       'up to wait_s seconds (default 60, at most 90); if the answer is not there yet the status is "pending": call',

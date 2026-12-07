@@ -1,17 +1,16 @@
 ---
-# Shape: ORGANIZATION.md §4.1; catalogue row §4.2 "Chief of Staff". Loaded into `agents` at serve boot (orch/agents.ts).
-# This file's body is the charter of the case step (`cos.case`, A7): it keys the cos cassettes (runner/charters.ts),
-# so a change to it re-keys them. The CoS agent session (owner conversations, heartbeat) has its own charter.
+# Shape: ORGANIZATION.md §4.1; catalogue row §4.2 "CoS case step". Loaded into `agents` at serve boot (orch/agents.ts).
+# The case step (`cos.case`, A7): its body keys the cos cassettes (runner/charters.ts), so a change to it re-keys them.
+# A step since D-325: the agent session it named is the main agent's (main.md). It goes with the case pipeline.
 id: cos
-role: cos
+role: step
 scope: null                   # everything (D-240)
-runtime: agent                # the case step is a tool-less step run of this agent (claude-cli, D-103)
-runtime_engine: claude
+runtime: step                 # a tool-less step (claude-cli, D-103)
+runtime_engine: claude-cli
 model_route: cos
-workdir: knowledge            # the root of the knowledge repo (plan A6)
-default_mode: discuss
-wake: {owner_msg: true, consult: true, routed_events: all, heartbeat: true, schedule: [brief]}
-session_charter: cos-session.md
+workdir: null
+default_mode: null
+wake: {owner_msg: false, consult: false, routed_events: none, heartbeat: false, schedule: []}   # every case, by the case pipeline
 ---
 
 # Chief of Staff

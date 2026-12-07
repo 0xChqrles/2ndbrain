@@ -20,49 +20,48 @@ owner sees the diff in the weekly report (D-239 withdraws D-08).
 *As built (step 2, D-275):* `sbrain serve` loads every definition at boot (`orch/agents.ts`), so an edit applies after a
 restart; a definition that does not parse is skipped and logged. The file name is the id with `:` as `-`. Project
 Leads share one template, `system/agents/pl-template.md` (id `pl:<project>`), from which `sbrain project add` makes the
-row `pl:<name>`. A definition whose body is a step's charter names its agent session's charter in `session_charter`
-(the CoS: `cos.md` keys the case step's cassettes, `cos-session.md` is the session's). Since migration 0017
-(D-277), `agents.runtime` stores `step` or `agent`; an older export's `harness` or `loop` is imported as `agent`.
-Lead Pro and Lead Perso work in `<knowledge dir>/pro` and `<knowledge dir>/perso` (`SBRAIN_KNOWLEDGE_DIR`, default
-`<data dir>/../knowledge`), the CoS in the knowledge directory itself (`workdir: knowledge`).
+row `pl:<name>`. A definition's body is its charter: an agent session's or a step's (since D-325 no definition names a
+separate session charter). Since migration 0017 (D-277), `agents.runtime` stores `step` or `agent`; an older export's
+`harness` or `loop` is imported as `agent`. The main agent works in the knowledge directory itself (`workdir:
+knowledge`; `SBRAIN_KNOWLEDGE_DIR`, default `<data dir>/../knowledge`).
 
 ```yaml
-# system/agents/lead-perso.md (frontmatter)
-id: lead:perso
-role: lead                    # cos | lead | mission | step
-scope: perso                  # perso | pro | project:<slug>  — ranks memory and routes events (§7.5)
+# system/agents/main.md (frontmatter)
+id: main
+role: main                    # main | lead | mission | step
+scope: null                   # null (everything) | project:<slug>  — ranks memory and routes events (§7.5)
 runtime: agent                # agent | step
 runtime_engine: claude        # claude | codex  (the pool may override, §12)
 model_route: lead
-workdir: knowledge/perso      # a project Lead's is the repo worktree
+workdir: knowledge            # a project Lead's is the repo worktree
 default_mode: discuss
-wake: {owner_msg: true, consult: true, routed_events: digest, heartbeat: false, schedule: []}
+wake: {owner_msg: true, consult: true, routed_events: all, heartbeat: true, schedule: [brief]}
 ```
 
 ### 4.2 Catalogue
 
 | Agent | Owns | Wakes on | Runtime and route |
 |---|---|---|---|
-| **Chief of Staff** (`cos`) | Everything that comes in. Triage, commitments both ways, possibly-forgotten items, the daily brief, the attention budget, routing work to the right Lead, cross-cutting asks ("what's on this week", "free Thursday afternoon"). Acts on its own initiative: answers, schedules, delegates, starts missions, closes cases silently | every case step, owner message in the `CoS` topic or outside any topic, heartbeat (every 30–60 min in waking hours when the SQL digest is non-empty, D-245), brief cron, consult replies, mission reports | agent session (Claude Code, full tools), route `cos`. *As built (D-286):* the session runs on `lead`; `cos` is the route of the CoS case step |
-| **Lead Pro** (`lead:pro`) | The owner's working life outside specific projects: role and responsibilities, manager and colleagues, recurring meetings and their prep, hiring, reviews, career, company-wide topics, status reports across projects (consulting project Leads for content). Long-lived dossier in `knowledge/pro/` | owner message in the `Pro` topic, consult, events scoped `pro`, its own scheduled wake-ups | agent session, route `lead` |
-| **Lead Perso** (`lead:perso`) | Personal life: admin and paperwork, purchases and errands, family logistics, health appointments, travel, finances and subscriptions, home. Runs long errands as missions (compare, buy, book, cancel). Dossier in `knowledge/perso/` | owner message in the `Perso` topic, consult, events scoped `perso`, its own scheduled wake-ups | agent session, route `lead` |
-| **Project Lead** (`pl:<project>`) | Thinking partner and long-term memory of one project: architecture, specs, ADRs, RFCs, docs, feasibility, related work, consistency between decisions, docs and code, mission briefs and review of mission output. Works on a writable worktree of the real repo | owner message in its topic, `sbrain attach`, consult, project events (daily digest), mission reports | agent session, route `lead` (Opus 5.5), `lead_thorough` (Fable 5.2) for design and decide/plan (D-285) |
-| **Mission** (`mission:<id>`) | One piece of work with a brief and a mode: code, research, an errand. Started by the CoS, any Lead or the owner, without approval (D-241) | `mission_start`; retired at the end | agent session in its own worktree (§10), profile `code` / `deepcode` / `ultracode`. *As built (D-281, D-282):* one `mission` agent row runs every mission; a mission is a run whose trigger is the mission's id, in a `mission/<id>` worktree of the brief's repo or a scratch directory `<data>/missions/<id>`; profiles are step 9. Its engine is picked on route `mission` before it starts (a Claude plan below 0.90, else a codex account) and pinned when it starts running; with no room it waits for the first reset (D-305, D-306) |
+| **Main agent** (`main`) | The only agent the owner talks to, on every surface (D-325). Everything that comes in, and the owner's whole life, work and personal: commitments both ways, possibly-forgotten items, the daily brief, the attention budget, cross-cutting asks ("what's on this week", "free Thursday afternoon"), errands. Acts on its own initiative: answers, schedules, delegates to a Project Lead, starts missions, closes what needs nothing silently. Replaces the Chief of Staff's agent session, Lead Pro and Lead Perso (issue #83) | owner message in the `Main` topic, outside any topic, in the web cockpit or `sbrain chat`; heartbeat (every `heartbeat_minutes` when the SQL digest has something new, D-245, D-281); brief cron; consult replies; mission reports | agent session (Claude Code, full tools), route `lead`; its charter is `system/agents/main.md` |
+| **CoS case step** (`cos`) | Until the case pipeline goes (plan commit 4): decides the reply to one case (§7.8) | every case | step, route `cos`. *As built (D-325):* a step only; its agent session is the main agent's |
+| **Project Lead** (`pl:<project>`) | Thinking partner and long-term memory of one project: architecture, specs, ADRs, RFCs, docs, feasibility, related work, consistency between decisions, docs and code, mission briefs and review of mission output. Works on a writable worktree of the real repo. The main agent hands a project's work to it or starts a mission on its repo | owner message in its topic, `sbrain attach`, consult, project events (daily digest), mission reports | agent session, route `lead` (Opus 5.5), `lead_thorough` (Fable 5.2) for design and decide/plan (D-285) |
+| **Mission** (`mission:<id>`) | One piece of work with a brief and a mode: code, research, an errand. Started by the main agent, any Lead or the owner, without approval (D-241) | `mission_start`; retired at the end | agent session in its own worktree (§10), profile `code` / `deepcode` / `ultracode`. *As built (D-281, D-282):* one `mission` agent row runs every mission; a mission is a run whose trigger is the mission's id, in a `mission/<id>` worktree of the brief's repo or a scratch directory `<data>/missions/<id>`; profiles are step 9. Its engine is picked on route `mission` before it starts (a Claude plan below 0.90, else a codex account) and pinned when it starts running; with no room it waits for the first reset (D-305, D-306) |
 | **Reviewer** (`reviewer`) | The cross-vendor review of a mission that committed code (§10.7): the other vendor than the mission's author reads its commits and writes notes for the agent that owns it | a mission's end with commits (`mission.xreview`) | agent session in the mission's worktree, route `review` (the other vendor: Codex `review/start`, or Claude with a JSON schema). *As built (D-309):* one `reviewer` row runs every review; no headroom on that vendor skips it with the reason |
-| **Q-reader** (`qreader`) | Reads one inbound item: kind, asks, commitments, decisions, deadline text, people, project, with verbatim quotes | every routed event the rules didn't settle | step, route `qreader` |
-| **Writer** (`writer`) | Turns what the CoS or a Lead wants to say into the owner's voice (EN/FR) without adding facts | called through `draft_message` | step, route `writer` |
+| **Q-reader** (`qreader`) | Reads one inbound item: kind, asks, commitments, decisions, deadline text, people, project, with verbatim quotes; the fast first pass on inbound (noise, FYI, needs action) | every routed event the rules didn't settle | step, route `qreader` |
+| **Writer** (`writer`) | Turns what the main agent or a Lead wants to say to a person into the owner's voice (EN/FR) without adding facts | called through `draft_message` | step, route `writer` |
 | **Checker** (`checker`) | Compares a draft with its spec (dates, numbers, promises); its result is a warning or a redraft (§9.3) | after each draft | step, other vendor than the Writer |
-| **Recap** (`recap`) | Extracts captures from a closed thread | thread close | step, route `recap` |
+| **Recap** (`recap`) | Extracts captures from a closed thread (the main agent's or a Lead's) | thread close | step, route `recap` |
 | **Meeting** (later) | Pre-meeting briefs (T-30 min), post-meeting extraction from transcripts | calendar, transcript import | agent session |
 
 Engine-native subagents and workflow agents (Claude Code's Agent and Workflow tools) are not our agents: they live
 inside a session; nothing caps their tokens (D-315).
 
-**Which agent gets a message from the owner.** The topic decides. Outside any topic, the CoS answers or hands the
-thread to the right Lead, which continues in its own topic. The owner never has to know the routing.
+**Which agent gets a message from the owner.** The main agent, always, except in a Project Lead's own topic (D-325).
+The main agent hands a project's work to its Lead, which continues in its own topic. The owner never has to know the
+routing.
 
-**Who talks to the owner.** The CoS, by default: brief, interrupts, decisions to make. A Lead talks to the owner in
-its own topic when the owner is talking to it, or when a mission it owns needs the owner.
+**Who talks to the owner.** The main agent, by default: brief, interrupts, decisions to make. A Lead talks to the
+owner in its own topic when the owner is talking to it, or when a mission it owns needs the owner.
 
 ### 4.3 Lifecycle states
 
@@ -73,10 +72,10 @@ run:      queued → running → ok | failed | timeout | cancelled | halted
 halted runs and cases → paused (on resume) → restarted or closed by the owner
 ```
 
-*As built (step 2, D-281):* the CoS heartbeat wakes a fresh CoS session only when its SQL digest has something new (new
+*As built (step 2, D-281; the main agent's since D-325):* the heartbeat wakes a fresh main agent session only when its SQL digest has something new (new
 triaged events, every open dated commitment, cases waiting on someone, pending cards, each listed in full); the interval
 is the owner's `heartbeat_minutes` (any positive number of minutes, default 45); a halt or pause skips it, quiet hours
-do not (they hold what the CoS sends, D-322). A mission is a run of the one `mission`
+do not (they hold what the main agent sends, D-322). A mission is a run of the one `mission`
 agent: queued → running → reviewing → done, or failed; `awaiting_owner` and `cancelled` are not reached yet (step 9). A
 mission's session, like a heartbeat's and a review's, is never run twice: one that started and did not succeed ends
 the mission `failed` with a report saying why.

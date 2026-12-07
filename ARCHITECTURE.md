@@ -317,23 +317,24 @@ Removed (D-239). The section number is kept for references.
 
 | Surface | Use |
 |---|---|
-| **Telegram forum** (owner + bot) | Default. One topic per agent: `CoS`, `Pro`, `Perso`, one per project, one per running mission, plus `System`. A message in a topic goes to that agent; a message outside any topic goes to the CoS, which answers or hands over. Typed "yes", "go", "oui" answers a pending ask (D-241) |
+| **Telegram forum** (owner + bot) | Default. One topic per agent: `Main`, one per project, one per running mission, plus `System`. A message in a topic goes to that agent; a message outside any topic goes to the main agent, which answers or hands over (D-325). Typed "yes", "go", "oui" answers a pending ask (D-241) |
 | **PWA cockpit** (M3) | inbox, threads, decisions on the phone |
-| **`sbrain chat <agent>`, `sbrain attach <agent>`** | long sessions from the laptop; `attach` opens the interactive Claude Code TUI on the agent's thread |
+| **`sbrain chat [main \| pl:<project>]`, `sbrain attach <agent>`** | long sessions from the laptop; `attach` opens the interactive Claude Code TUI on the agent's thread |
 | **Remote Control** | an agent's session from the Claude app (account A, D-179) |
 | **WhatsApp groups** (later) | one group per agent on the owner's existing bot number (D-244) |
 
-The CoS is the default voice *to* the owner (alerts, brief, decisions). The owner mostly talks *to* the Leads, and to
-the CoS for cross-cutting asks ("what's on this week", "free Thursday afternoon").
+The main agent is the owner's one voice, both ways (alerts, brief, decisions; every ask, D-325). The owner talks to a
+Project Lead directly only in its topic, or when the main agent hands a project's work to it.
 
-*As built (step 2, D-279):* the forum is `SBRAIN_TELEGRAM_FORUM_CHAT_ID`; `sbrain topics setup` creates the topics CoS,
-Pro, Perso, one per active Project Lead and System (table `telegram_topics`) and mutes the forum and the bot's chat for
+*As built (step 2, D-279):* the forum is `SBRAIN_TELEGRAM_FORUM_CHAT_ID`; `sbrain topics setup` creates the topics Main
+(the CoS topic before D-325, renamed by migration 0029; the Pro and Perso topics are forgotten), one per active Project
+Lead and System (table `telegram_topics`) and mutes the forum and the bot's chat for
 triage. An owner message in a topic is a `lead.turn` of that agent's open `telegram` thread (General, System and the
-private chat: the CoS), answered in the same topic as a reply to the message by its own `telegram.reply` job, retried
+private chat: the main agent), answered in the same topic as a reply to the message by its own `telegram.reply` job, retried
 until Telegram takes it (D-280). A message while the agent is still answering is queued, never refused: its turn waits
 for the running one and each reply is placed right after the message it answers (D-317). The thread closes after 45 min
 idle (on the injected clock) or `/done` (while the agent answers: once it has replied, D-317). Commands, `/halt` first, are parsed before any topic lookup. Notifications go to a
-topic (an agent's own for `notify_owner`, System for alerts, the CoS's otherwise). Without a usable forum the private
+topic (an agent's own for `notify_owner`, System for alerts, Main otherwise). Without a usable forum the private
 chat does everything. A running mission gets its own topic on its first line, and the owner writing there talks to the
 agent that owns it (D-281). Typed "yes" comes later [UNVERIFIED: built against a Bot API mock].
 

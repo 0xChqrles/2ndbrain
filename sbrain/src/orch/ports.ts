@@ -211,7 +211,7 @@ export interface RecapStep {
 
 export interface OwnerTurnInput {
   threadId: string;
-  /** `pl:<project>`, or an agent without a repository (`cos`, `lead:pro`, `lead:perso`; D-277). */
+  /** `pl:<project>`, or an agent without a repository (`main`; D-277, D-325). */
   agentId: string;
   projectId: string | null;
   domain: string;

@@ -247,7 +247,7 @@ export async function correctClaim(sql: Sql, deps: GateDeps, input: { claimId: s
 
 /**
  * L0 (§5.3, §8.4): the owner's confirmed, clean directives in this domain. With `projectId` (a Lead): the global ones
- * and that project's; without it (the CoS): all of them.
+ * and that project's; without it (the main agent): all of them.
  */
 export async function l0Directives(sql: Db, scope: { domain: string; projectId?: string | null }): Promise<{ id: string; text: string }[]> {
   const all = scope.projectId === undefined;

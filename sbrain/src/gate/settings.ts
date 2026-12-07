@@ -11,7 +11,7 @@ import { audit } from './gateway.js';
  * The attention keys (§11.4): what the notifier reads. `ask_actions` (D-258) is gone (D-318: no approval cards); a
  * row left stored is read by nothing. Plus `muted_conversations` (D-262): the
  * conversation keys orch stores but never triages (`sbrain route mute`). Plus `heartbeat_minutes` (D-281): the interval
- * between CoS heartbeats, any positive number of minutes (default 45; D-322). `interrupt_cap` and `window_card_cap`
+ * between heartbeats, any positive number of minutes (default 45; D-322). `interrupt_cap` and `window_card_cap`
  * are gone (D-322: no interrupt or per-window card cap); a row left stored is read by nothing. `lane_budgets` (D-290) is gone (D-316: no spend cap); a row left
  * stored is read by nothing. `sender_quota` (D-189) is gone (D-321: no Q-read quota); migration 0027 deletes its row.
  */

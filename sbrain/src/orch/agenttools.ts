@@ -40,7 +40,7 @@ export function agentTools(deps: OrchDeps): Required<Omit<AgentTools, 'runConsul
       // A mission's (or its reviewer's) own mission_start: the new one reports to the same owner as the mission it runs
       // in (neither owns anything).
       const parent = PER_MISSION_AGENTS.has(i.agentId) ? await missionOfSession(deps.sql, i.sessionId, i.agentId) : null;
-      const ownerAgent = PER_MISSION_AGENTS.has(i.ownerAgent) ? parent?.owner_agent ?? 'cos' : i.ownerAgent;
+      const ownerAgent = PER_MISSION_AGENTS.has(i.ownerAgent) ? parent?.owner_agent ?? 'main' : i.ownerAgent;
       return missionStart(deps.sql, { ...i, ownerAgent });
     },
     async notifyOwner(i) {

@@ -3,7 +3,7 @@
 // for the owner's turns and the Lead consults (D-284). Each worker runs every job it claims at once: no concurrency
 // cap (D-317); the separation only keeps each kind's claim loop apart. Plus
 // the timers: the gate's outbox every second, the expiry and reconciliation sweeps every minute, and, when the
-// entrypoint turns it on, the CoS heartbeat (plan A8, D-281). Each pass ends with syncCases, so a case follows its card
+// entrypoint turns it on, the heartbeat (plan A8, D-281). Each pass ends with syncCases, so a case follows its card
 // (approved, executed, invalidated, expired) within a tick.
 
 import { z } from 'zod';
@@ -18,7 +18,7 @@ import { briefDeps, briefTick } from './brief.js';
 import { claimableTasks, syncControl } from './control.js';
 import { deliverDue, notifierDeps } from './notifier.js';
 import { outcomeTick } from './outcomes.js';
-import { cosHeartbeatStage, heartbeatTick } from './heartbeat.js';
+import { heartbeatStage, heartbeatTick } from './heartbeat.js';
 import { missionReportStage, missionRunStage, missionSweep, missionXreviewStage } from './missions.js';
 import { normalizeStage, qreadStage, routeStage } from './stages.js';
 import type { OrchDeps } from './support.js';
@@ -78,9 +78,9 @@ export function pipelineHandlers(deps: OrchDeps): Handlers {
       await telegramReplyStage({ sql: deps.sql, gate: deps.gate, ownerTurn: deps.steps.ownerTurn, log: deps.log }, p.thread_id,
         p.message_id, p.telegram);
     },
-    // A heartbeat whose digest had something new: one CoS session (plan A8, D-281).
+    // A heartbeat whose digest had something new: one main agent session (plan A8, D-281).
     // Background sessions get the job's lease-lost signal: it kills a session another attempt may now own (D-282).
-    'cos.heartbeat': async (j) => { await cosHeartbeatStage(deps, payload(z.object({ heartbeat_id: Uuid }), j).heartbeat_id, j.signal); },
+    heartbeat: async (j) => { await heartbeatStage(deps, payload(z.object({ heartbeat_id: Uuid }), j).heartbeat_id, j.signal); },
     // A mission's session in its workspace, then its report to the agent that owns it (plan A9, D-281).
     'mission.run': async (j) => { await missionRunStage(deps, payload(z.object({ mission_id: Uuid }), j).mission_id, j.signal); },
     // A mission that committed code is first reviewed by the other vendor (§10.7, D-309), then reported.
@@ -92,7 +92,7 @@ export function pipelineHandlers(deps: OrchDeps): Handlers {
 /** Tasks the missions' worker runs, and only it (every mission at once, D-317). */
 export const MISSION_TASKS: readonly TaskName[] = ['mission.run'];
 /** Background agent sessions (a heartbeat wake, a mission's review and report): a worker of their own (D-282). */
-export const BACKGROUND_TASKS: readonly TaskName[] = ['cos.heartbeat', 'mission.xreview', 'mission.report'];
+export const BACKGROUND_TASKS: readonly TaskName[] = ['heartbeat', 'mission.xreview', 'mission.report'];
 /** Owner turns and Lead consults (each as long as the agent works, D-317): a worker of their own (D-284 (13)). */
 export const SESSION_TASKS: readonly TaskName[] = ['lead.turn', 'consult'];
 
@@ -129,7 +129,7 @@ export interface StartOrchOptions extends OrchDeps {
   simClock?: OffsetClock;
   /**
    * The heartbeat timer's period (plan A8): off when absent or null (tests, the replay and crash runs never wake an
-   * unscripted CoS); `sbrain serve` turns it on at 60 s. The interval between heartbeats is the owner's setting.
+   * unscripted main agent); `sbrain serve` turns it on at 60 s. The interval between heartbeats is the owner's setting.
    */
   heartbeatMs?: number | null;
 }
@@ -172,7 +172,7 @@ export function startOrch(deps: StartOrchOptions): Stoppable {
     // The daily brief (issue #28): once per owner-local day, at brief_time or when a hold over it ends. Not in
     // `sbrain orch` alone (a task subset, no cockpit).
     ...(deps.tasks === undefined ? [every(deps.sweepMs ?? 60_000, 'brief', async () => { await briefTick(briefDeps(deps)); })] : []),
-    // The CoS heartbeat (plan A8): only when the entrypoint turns it on, and not in `sbrain orch` alone.
+    // The heartbeat (plan A8): only when the entrypoint turns it on, and not in `sbrain orch` alone.
     ...(deps.tasks === undefined && typeof deps.heartbeatMs === 'number' && deps.heartbeatMs > 0
       ? [every(deps.heartbeatMs, 'heartbeat', async () => { await heartbeatTick(deps); })] : []),
   ];

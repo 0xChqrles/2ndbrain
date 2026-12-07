@@ -6,7 +6,7 @@
 //                   memory, actions, missions, notify_owner, cases; D-277), with orch's hooks and the consult callee runner
 //   orch            the job worker with the real ports: steps = createStepPorts(routed claude-cli + gemini engine),
 //                   consulter = gate + Lead harness (src/serve/consulter.ts), notifier = the cockpit's deliver(),
-//                   background agent sessions (src/serve/agentrun.ts: the CoS heartbeat, missions and their reviews,
+//                   background agent sessions (src/serve/agentrun.ts: the heartbeat, missions and their reviews,
 //                   D-281); the missions' own worker; the heartbeat timer when the entrypoint turns it on
 //   cockpit         Telegram long polling and card delivery (optional: without a bot token, cards stay undelivered); with
 //                   a forum, one topic per agent: the owner's message in a topic is a turn of that agent (D-279)
@@ -131,8 +131,8 @@ export interface ServeOptions {
   /** Orch tuning (tests). */
   orch?: Pick<StartOrchOptions, 'pollMs' | 'outboxMs' | 'sweepMs'>;
   /**
-   * The CoS heartbeat timer's period (plan A8, D-281). Off when absent (tests, the replay and crash runs: no unscripted
-   * CoS run); `sbrain serve` turns it on at 60 s. The interval between heartbeats is the owner's `heartbeat_minutes`.
+   * The heartbeat timer's period (plan A8, D-281). Off when absent (tests, the replay and crash runs: no unscripted
+   * main agent run); `sbrain serve` turns it on at 60 s. The interval between heartbeats is the owner's `heartbeat_minutes`.
    */
   heartbeatMs?: number | null;
   onLeadResult?: (caseId: string, r: LeadResult) => void;

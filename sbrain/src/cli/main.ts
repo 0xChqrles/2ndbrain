@@ -45,9 +45,9 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
            lead login       log in to Claude once (full scope) for Remote Control Lead sessions (D-179, Q16): kept in
                             <data dir>/lead-login, mounted only into "attach --remote-control"; those sessions
                             talk to Anthropic directly (vendor-forced, D-179, D-322)
-           chat pl:<project> [--mode <m>] [--thorough]   talk with a Project Lead in the terminal (M2 S-chat): one
-                            fresh Lead activation per turn with the conversation so far, the mode card (reply validated,
-                            redone once) and your L0 directives; /mode <m> switches, /done ends it and serve sends the
+           chat [main | pl:<project>] [--mode <m>] [--thorough]   talk with the main agent (default) or a Project
+                            Lead in the terminal (M2 S-chat, D-325): one activation per turn with the conversation so
+                            far, the mode card (reply validated, redone once) and your L0 directives; /mode <m> switches, /done ends it and serve sends the
                             recap card to Telegram. Needs sbrain serve (scripts/dev up)
            memory list|show|search|confirm|reject|l0|correct   the claim memory (M2): list current claims, show one
                             with its evidence, history and correction count, search like an agent, confirm or reject as
@@ -84,8 +84,8 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             <data dir>/codex/<account> (mode 0700) and runs \`codex login --device-auth\` there, on the
                             VPS (never copy a signed-in home: the refresh token breaks both copies; not backed up, sign
                             in again after a restore); status: each account signed in or not, and its rate-limit windows
-           topics setup | list [--chat <id>]   the cockpit's forum (D-279): one topic per agent (CoS, Pro, Perso, each
-                            Project Lead) and System; the owner talks to an agent in its topic. The forum is
+           topics setup | list [--chat <id>]   the cockpit's forum (D-279): one topic per agent (Main, each Project
+                            Lead) and System; the owner talks to an agent in its topic. The forum is
                             SBRAIN_TELEGRAM_FORUM_CHAT_ID; setup also mutes it for triage (sbrain topics help)
 ops (M4):  status           one screen: serve running, halt/pause, pending cards, failed jobs, open alerts, the last run
                             of each ops check, connector heartbeats, plan windows

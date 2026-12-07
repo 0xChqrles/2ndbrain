@@ -5,8 +5,8 @@
 //     → workspace                            a Project Lead: fetchMirror (real repos only: git fetch --prune origin,
 //                                            short timeout; on failure the base as it is, #32), then its persistent
 //                                            writable worktree on lead/<project>, fast-forwarded and held for the run
-//                                            (D-273; a busy one: a side worktree, D-274). Any other agent (Lead Pro,
-//                                            Lead Perso, the CoS): its working directory (core/agents.ts agentWorkdir)
+//                                            (D-273; a busy one: a side worktree, D-274). Any other agent (the main
+//                                            agent): its working directory (core/agents.ts agentWorkdir)
 //     → runLead(callee token)                Claude Code on the host with full tools, the agent's charter (L0) first in
 //                                            its system prompt; answers with consult_reply
 //     → gate.awaitConsultReply(hold 0)       the stored reply, or nothing

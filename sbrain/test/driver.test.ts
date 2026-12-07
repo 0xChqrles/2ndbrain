@@ -101,7 +101,7 @@ describe('spawned Claude sessions: argv, stdin and env unchanged (plan M1)', () 
     expect(fresh.engineSessionId).toMatch(UUID_G);
     const port = createAgentRunPort({ sql: {} as Sql, engine, mcpUrl: common.mcpUrl, mirrorsDir: join(scratch, 'mirrors'),
       worktreesDir: join(scratch, 'worktrees'), knowledgeDir: join(scratch, 'knowledge'), dataDir: scratch, systemDir: DEFAULT_SYSTEM_DIR });
-    const bg = await port.run({ agentId: 'cos', purpose: 'heartbeat', sessionToken: TOKEN, cwd, prompt: 'the digest', directives: ['be brief'],
+    const bg = await port.run({ agentId: 'main', purpose: 'heartbeat', sessionToken: TOKEN, cwd, prompt: 'the digest', directives: ['be brief'],
       idleMs: 10_000, lane: 'claude-api' });
     expect(bg).toEqual({ text: 'the answer', engineSessionId: expect.stringMatching(UUID_G) as unknown, engine: 'claude',
       usage: { model: 'claude-opus-5-5', inputTokens: 5, outputTokens: 7, cacheReadTokens: 11, cacheWriteTokens: 13 } });
@@ -111,7 +111,7 @@ describe('spawned Claude sessions: argv, stdin and env unchanged (plan M1)', () 
     // The background run's system prompt is the charter's (it changes with system/): checked by value, then masked.
     const bgArgv = starts[4]?.argv ?? [];
     const sys = bgArgv.indexOf('--append-system-prompt') + 1;
-    expect(bgArgv[sys]).toBe(backgroundSystemAppend({ agentId: 'cos', charter: sessionCharter('cos', DEFAULT_SYSTEM_DIR), workdir: cwd,
+    expect(bgArgv[sys]).toBe(backgroundSystemAppend({ agentId: 'main', charter: sessionCharter('main', DEFAULT_SYSTEM_DIR), workdir: cwd,
       purpose: 'heartbeat', directives: ['be brief'] }));
     bgArgv[sys] = '<background system append>';
     const consultArgv = starts[0]?.argv ?? [];
@@ -280,7 +280,7 @@ describe('the fixture driver and driverFor (plan M1)', () => {
     expect(events).toEqual([{ kind: 'finished', isError: false }]);
     expect([s.engineSessionId, s.usage()]).toEqual([null, null]);
     await s.close();
-    await expect(fixtureDriver({ kind: 'fixture', reply: {} }).open({ ...OPEN, cwd: '/w', start: { kind: 'fresh' }, who: { agentId: 'cos', purpose: 'heartbeat' } }))
+    await expect(fixtureDriver({ kind: 'fixture', reply: {} }).open({ ...OPEN, cwd: '/w', start: { kind: 'fresh' }, who: { agentId: 'main', purpose: 'heartbeat' } }))
       .rejects.toThrow(/claude-cli/);
     await expect(d.open({ ...OPEN, cwd: '/w', start: { kind: 'once' } })).rejects.toThrow(/claude-cli/);
   });

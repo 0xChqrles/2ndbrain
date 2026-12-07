@@ -131,8 +131,9 @@ describe.skipIf(!TEST_DB_URL)('migrate (live database)', { timeout: 30_000 }, ()
       await sql`INSERT INTO threads (agent_id, surface, domain) VALUES ('cos', 'app', 'synthetic')`;
 
       expect(await migrate(sql)).toEqual(all.filter((f) => f >= '0017'));
-      expect(await sql`SELECT id, runtime FROM agents ORDER BY id`).toEqual([
-        { id: 'cos', runtime: 'agent' }, { id: 'pl:x', runtime: 'agent' }, { id: 'qreader', runtime: 'step' }]);
+      // 0029 (D-325) then makes `cos` the case step's row and adds the main agent's
+      expect(await sql`SELECT id, runtime FROM agents ORDER BY id`).toEqual([{ id: 'cos', runtime: 'step' },
+        { id: 'main', runtime: 'agent' }, { id: 'pl:x', runtime: 'agent' }, { id: 'qreader', runtime: 'step' }]);
       await expect(sql`UPDATE agents SET runtime = 'harness' WHERE id = 'cos'`).rejects.toMatchObject({ code: '23514' });
       expect(await sql`SELECT engine_session_id FROM threads`).toEqual([{ engine_session_id: null }]);
       await sql`INSERT INTO threads (agent_id, surface, domain) VALUES ('cos', 'telegram', 'synthetic')`;
@@ -198,6 +199,51 @@ describe.skipIf(!TEST_DB_URL)('migrate (live database)', { timeout: 30_000 }, ()
       expect(f?.args).toBe('p_actor text, p_kind text, p_target text, p_action uuid');
       const [out] = await sql<{ o: Record<string, number> }[]>`SELECT memory_forget('gate:owner', 'source', 'sim', uuidv7()) AS o`;
       expect(out?.o).toMatchObject({ events: 0, missions: 0, mission_events: 0, background_runs: 0 });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      await old.drop();
+    }
+  });
+
+  it('0029 (main agent, D-325): CoS, Lead Pro and Lead Perso threads, missions, topics, notifications and heartbeat jobs move to main', async () => {
+    const old = await freshDb({ migrate: false });
+    const dir = mkdtempSync(join(tmpdir(), 'sbrain-migrations-0028-'));
+    try {
+      for (const f of all.filter((f) => f < '0029')) cpSync(join(MIGRATIONS_DIR, f), join(dir, f));
+      await migrate(old.sql, dir);
+      const sql = old.sql;
+      const sha = '0'.repeat(64);
+      await sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('cos', 'cos', 'agent', '{}', ${sha}),
+                ('lead:pro', 'lead', 'agent', '{}', ${sha}), ('lead:perso', 'lead', 'agent', '{}', ${sha}),
+                ('pl:x', 'lead', 'agent', '{}', ${sha})`;
+      const eng = '01900000-0000-7000-8000-000000000001';
+      await sql`INSERT INTO threads (agent_id, surface, domain, engine_session_id, engine_lane) VALUES
+                ('cos', 'telegram', 'synthetic', ${eng}, 'claude-a'), ('lead:perso', 'app', 'synthetic', NULL, NULL),
+                ('lead:pro', 'telegram', 'synthetic', NULL, NULL), ('pl:x', 'app', 'synthetic', ${eng}, 'claude-a')`;
+      await sql`INSERT INTO missions (owner_agent, created_by_agent, brief, idem_key) VALUES
+                ('lead:perso', 'cos', '{"v":1}', 'm1'), ('pl:x', 'pl:x', '{"v":1}', 'm2')`;
+      await sql`INSERT INTO telegram_topics (chat_id, key, thread_id, title) VALUES (-1001, 'cos', 2, 'CoS'),
+                (-1001, 'lead:pro', 3, 'Pro'), (-1001, 'lead:perso', 4, 'Perso'), (-1001, 'pl:x', 5, 'x'), (-1001, 'system', 6, 'System')`;
+      await sql`INSERT INTO notifications (kind, tier, delivery, topic, delivered_at) VALUES
+                ('agent', 'decide', 'now', 'lead:perso', NULL), ('agent', 'decide', 'now', 'lead:pro', now()),
+                ('agent', 'decide', 'now', 'pl:x', NULL)`;
+      await sql`INSERT INTO jobs (task, payload, job_key) VALUES ('cos.heartbeat', '{"heartbeat_id": "x"}', 'heartbeat:x')`;
+
+      expect(await migrate(sql)).toEqual(all.filter((f) => f >= '0029'));
+      expect(await sql`SELECT id, role, runtime, status FROM agents ORDER BY id`).toEqual([
+        { id: 'cos', role: 'step', runtime: 'step', status: 'active' }, { id: 'lead:perso', role: 'lead', runtime: 'agent', status: 'retired' },
+        { id: 'lead:pro', role: 'lead', runtime: 'agent', status: 'retired' }, { id: 'main', role: 'main', runtime: 'agent', status: 'active' },
+        { id: 'pl:x', role: 'lead', runtime: 'agent', status: 'active' }]);
+      expect(await sql`SELECT agent_id, engine_session_id, engine_lane FROM threads ORDER BY agent_id, surface`).toEqual([
+        { agent_id: 'main', engine_session_id: null, engine_lane: null }, { agent_id: 'main', engine_session_id: null, engine_lane: null },
+        { agent_id: 'main', engine_session_id: null, engine_lane: null }, { agent_id: 'pl:x', engine_session_id: eng, engine_lane: 'claude-a' }]);
+      expect(await sql`SELECT owner_agent, created_by_agent FROM missions ORDER BY idem_key`).toEqual([
+        { owner_agent: 'main', created_by_agent: 'cos' }, { owner_agent: 'pl:x', created_by_agent: 'pl:x' }]);
+      expect(await sql`SELECT key, thread_id FROM telegram_topics ORDER BY thread_id`).toEqual([
+        { key: 'main', thread_id: 2 }, { key: 'pl:x', thread_id: 5 }, { key: 'system', thread_id: 6 }]);
+      expect(await sql`SELECT topic, delivered_at IS NULL AS pending FROM notifications ORDER BY id`).toEqual([
+        { topic: 'main', pending: true }, { topic: 'lead:pro', pending: false }, { topic: 'pl:x', pending: true }]);
+      expect(await sql`SELECT task, job_key, status FROM jobs`).toEqual([{ task: 'heartbeat', job_key: 'heartbeat:x', status: 'queued' }]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
       await old.drop();

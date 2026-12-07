@@ -3,7 +3,7 @@
 // full tools, the agent's charter, the mode card and the L0 directives.
 //   • A Project Lead: fetch the project's base (real repos only), the Lead's persistent worktree held for the turn
 //     (D-273, D-274), a fresh activation seeded with the conversation so far.
-//   • An agent without a repository (the CoS, Lead Pro, Lead Perso; plan A7): its working directory (agentWorkdir),
+//   • An agent without a repository (the main agent; plan A7, D-325): its working directory (agentWorkdir),
 //     and the thread's engine session resumed through the Claude driver (harness/session.ts, plan M1), so only the new
 //     message is sent.
 // Orch opens and closes the turn's session and validates the reply against the mode card.

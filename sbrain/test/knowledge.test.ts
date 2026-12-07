@@ -43,12 +43,12 @@ describe('knowledge repository', () => {
     expect(git(dir, 'rev-list', '--count', 'HEAD')).toBe('1');
   });
 
-  it('Lead Pro and Lead Perso work in knowledge/pro and knowledge/perso, the CoS at its root', () => {
+  it('the main agent works at the knowledge root; a workdir under knowledge/ resolves there', () => {
     const defs = readAgentDefinitions(SYSTEM_DIR).agents;
     const dirs = { knowledgeDir: '/srv/sbrain/home/knowledge', dataDir: '/srv/sbrain/home/data' };
     const workdir = (id: string): string => agentWorkdir(id, defs.find((d) => d.def.id === id)?.def.workdir, dirs);
-    expect(workdir('lead:pro')).toBe('/srv/sbrain/home/knowledge/pro');
-    expect(workdir('lead:perso')).toBe('/srv/sbrain/home/knowledge/perso');
-    expect(workdir('cos')).toBe('/srv/sbrain/home/knowledge');
+    expect(workdir('main')).toBe('/srv/sbrain/home/knowledge');
+    expect(agentWorkdir('x', 'knowledge/pro', dirs)).toBe('/srv/sbrain/home/knowledge/pro');
+    expect(agentWorkdir('x', null, dirs)).toBe('/srv/sbrain/home/data/agents/x');
   });
 });

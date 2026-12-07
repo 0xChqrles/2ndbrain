@@ -1,5 +1,5 @@
-// The CoS heartbeat (plan A8, commit 17; D-245, D-281): the deterministic digest and its wake gate, and the
-// `cos.heartbeat` session run at most once. The digest's hash is a pure function of what it lists (property test).
+// The main agent heartbeat (plan A8, commit 17; D-245, D-281): the deterministic digest and its wake gate, and the
+// `heartbeat` session run at most once. The digest's hash is a pure function of what it lists (property test).
 // The database part runs only with SBRAIN_TEST_DATABASE_URL.
 
 import fc from 'fast-check';
@@ -7,7 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { sha256 } from '../src/core/hash.js';
 import { m0Registry } from '../src/gate/actions.js';
 import { openSession, propose, type GateDeps } from '../src/gate/gateway.js';
-import { cosHeartbeatStage, digestItems, digestSha, heartbeatMinutes, heartbeatPrompt, heartbeatTick,
+import { heartbeatStage, digestItems, digestSha, heartbeatMinutes, heartbeatPrompt, heartbeatTick,
   type HeartbeatDigest } from '../src/orch/heartbeat.js';
 import { drainJobs } from '../src/orch/jobs.js';
 import type { AgentRunInput, AgentRunPort, NotificationToDeliver } from '../src/orch/ports.js';
@@ -70,7 +70,7 @@ describe.skipIf(!TEST_DB_URL)('heartbeat (live database)', () => {
   beforeAll(async () => {
     db = await freshDb();
     await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES
-      ('cos', 'cos', 'agent', '{"workdir": "knowledge"}', ${'0'.repeat(64)})`;
+      ('main', 'main', 'agent', '{"workdir": "knowledge"}', ${'0'.repeat(64)})`;
     deps = { sql: db.sql, gate, now: () => now, steps: {
       notifier: { deliver: async (_n: NotificationToDeliver) => ({ status: 'sent' as const }) },
       agentRun: {
@@ -110,9 +110,9 @@ describe.skipIf(!TEST_DB_URL)('heartbeat (live database)', () => {
       ${db.sql.json({ skipped: opts.skipped ?? null, owner_message: opts.owner === true, output: opts.skipped ? null : output, dropped: { asks: 0, commitments: 0 }, asks: [] })})`;
     return e.id;
   };
-  const jobs = () => db.sql<{ task: string; status: string }[]>`SELECT task, status FROM jobs WHERE task = 'cos.heartbeat' ORDER BY created_at`;
+  const jobs = () => db.sql<{ task: string; status: string }[]>`SELECT task, status FROM jobs WHERE task = 'heartbeat' ORDER BY created_at`;
 
-  it('wakes the CoS only when the digest is new: empty and unchanged digests write a row and call no model', async () => {
+  it('wakes the main agent only when the digest is new: empty and unchanged digests write a row and call no model', async () => {
     // Nothing yet: an empty digest, no job.
     expect(await tick('2026-12-01T09:00:00Z')).toMatchObject({ status: 'empty', items: 0 });
     expect(await tick('2026-12-01T09:20:00Z')).toEqual({ status: 'not_due' }); // the interval (45 min by default)
@@ -130,21 +130,21 @@ describe.skipIf(!TEST_DB_URL)('heartbeat (live database)', () => {
     expect(row?.digest.events.map((e) => e.id)).toEqual([fyi]);
     // Every open dated commitment, soonest first (no 2 h window, D-322).
     expect(row?.digest.commitments.map((c) => c.text)).toEqual(['Send the perf numbers', 'Renew the domain']);
-    expect(await jobs()).toEqual([{ task: 'cos.heartbeat', status: 'queued' }]);
+    expect(await jobs()).toEqual([{ task: 'heartbeat', status: 'queued' }]);
     // The same standing items 45 min later and no new event: unchanged, no second wake.
     expect(await tick('2026-12-01T10:30:00Z')).toMatchObject({ status: 'unchanged', items: 2 });
     expect(await jobs()).toHaveLength(1);
-    // The CoS runs once, given the digest.
+    // The main agent runs once, given the digest.
     await drain();
     expect(runs).toHaveLength(1);
-    expect(runs[0]).toMatchObject({ agentId: 'cos', purpose: 'heartbeat', cwd: null });
+    expect(runs[0]).toMatchObject({ agentId: 'main', purpose: 'heartbeat', cwd: null });
     expect(runs[0]?.prompt).toContain('Send the perf numbers');
     const [run] = await db.sql<{ trigger_kind: string; status: string; agent_id: string }[]>`
       SELECT agent_id, trigger_kind, status FROM runs WHERE trigger_kind = 'heartbeat'`;
-    expect(run).toEqual({ agent_id: 'cos', trigger_kind: 'heartbeat', status: 'ok' });
+    expect(run).toEqual({ agent_id: 'main', trigger_kind: 'heartbeat', status: 'ok' });
     // A re-enqueued job (or a re-run) reuses the run: no second model call.
     const [h] = await db.sql<{ id: string }[]>`SELECT id::text FROM heartbeats WHERE reason = 'woke'`;
-    await cosHeartbeatStage(deps, h?.id ?? '');
+    await heartbeatStage(deps, h?.id ?? '');
     expect(runs).toHaveLength(1);
     // The commitment moves (it is now overdue): another digest, another wake.
     await db.sql`UPDATE commitments SET status = 'overdue' WHERE text = 'Send the perf numbers'`;
@@ -173,7 +173,7 @@ describe.skipIf(!TEST_DB_URL)('heartbeat (live database)', () => {
     await db.sql`INSERT INTO cases (domain, thread_key, ask_hash, state) VALUES
       ('synthetic', 'sim:hb:paused', ${sha256('p')}, 'paused'), ('synthetic', 'sim:hb:drafting', ${sha256('d')}, 'drafting'),
       ('synthetic', 'sim:hb:consult', ${sha256('c')}, 'awaiting_consult')`;
-    const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
+    const s = await openSession(db.sql, gate, { agentId: 'main', domain: 'synthetic', originChannel: 'event' });
     const p = await propose(db.sql, gate, { sessionId: s.id, caseId: null, what: 'Post the release note', why: 'Asked', recommend: 'Approve',
       actions: [{ type: 'chat.send', params: { channel: 'general', thread_key: 'sim:general:42', text: 'Release is out.' } }] });
     expect(p.ok).toBe(true);
@@ -198,12 +198,12 @@ describe.skipIf(!TEST_DB_URL)('heartbeat (live database)', () => {
       return { dir: `/knowledge/${agent}`, release: async () => { released.push(agent); } };
     };
     try {
-      await expect(cosHeartbeatStage(deps, id)).rejects.toThrow(/blinked/);
+      await expect(heartbeatStage(deps, id)).rejects.toThrow(/blinked/);
       expect(await db.sql`SELECT 1 FROM runs WHERE trigger_kind = 'heartbeat' AND trigger_ref = ${id}`).toHaveLength(0);
       await drain();
-      expect(runs.map((x) => x.cwd)).toEqual(['/knowledge/cos']);
+      expect(runs.map((x) => x.cwd)).toEqual(['/knowledge/main']);
       expect(runs[0]?.signal).toBeInstanceOf(AbortSignal);
-      expect(released).toEqual(['cos']);
+      expect(released).toEqual(['main']);
     } finally {
       delete port.prepare;
     }
@@ -226,17 +226,17 @@ describe.skipIf(!TEST_DB_URL)('heartbeat (live database)', () => {
     const id = first.status === 'woke' ? first.id : '';
     const [row] = await db.sql<{ digest: HeartbeatDigest }[]>`SELECT digest FROM heartbeats WHERE id = ${id}`;
     expect(row?.digest.events.map((x) => x.id)).not.toContain(e?.id); // the case pipeline's, even before case.open runs
-    // The owner halts while the CoS works: the session is killed and never run again (D-281 (6)).
+    // The owner halts while the main agent works: the session is killed and never run again (D-281 (6)).
     reply = async () => { await db.sql`UPDATE system_flags SET value = '{"level": "hard"}' WHERE key = 'halt'`; throw new Error('killed'); };
-    await expect(cosHeartbeatStage(deps, id)).rejects.toThrow();
+    await expect(heartbeatStage(deps, id)).rejects.toThrow();
     await db.sql`UPDATE system_flags SET value = '{"level": "none"}' WHERE key = 'halt'`;
-    await cosHeartbeatStage(deps, id); // after the resume: seen as attempted, not run again
+    await heartbeatStage(deps, id); // after the resume: seen as attempted, not run again
     expect(runs).toHaveLength(1);
-    // The same standing items 45 min later: the CoS never saw them, so it is woken again rather than `unchanged`.
+    // The same standing items 45 min later: the main agent never saw them, so it is woken again rather than `unchanged`.
     reply = async () => 'noted';
     const again = await tick('2026-12-06T09:45:00Z');
     expect(again.status).toBe('woke');
-    await cosHeartbeatStage(deps, again.status === 'woke' ? again.id : '');
+    await heartbeatStage(deps, again.status === 'woke' ? again.id : '');
     expect(runs).toHaveLength(2);
     // Handled now: the next tick with the same items is `unchanged`.
     expect((await tick('2026-12-06T10:30:00Z')).status).toBe('unchanged');
@@ -248,20 +248,20 @@ describe.skipIf(!TEST_DB_URL)('heartbeat (live database)', () => {
     expect(r.status).toBe('woke');
     const id = r.status === 'woke' ? r.id : '';
     reply = async () => { throw new Error('timeout: the session ran out of time'); };
-    await expect(cosHeartbeatStage(deps, id)).rejects.toThrow(/timeout/);
+    await expect(heartbeatStage(deps, id)).rejects.toThrow(/timeout/);
     expect(runs).toHaveLength(1);
     reply = async () => 'second try';
-    await cosHeartbeatStage(deps, id); // the job's retry: the attempt is seen, nothing runs
+    await heartbeatStage(deps, id); // the job's retry: the attempt is seen, nothing runs
     expect(runs).toHaveLength(1);
     // A run a crash left `running` is an attempt too.
     await triaged('request');
     const r2 = await tick('2026-12-05T09:45:00Z');
     const id2 = r2.status === 'woke' ? r2.id : '';
     await db.sql`INSERT INTO runs (agent_id, runtime, trigger_kind, trigger_ref, tree_id, prompt_bundle_sha, context_manifest, status)
-                 VALUES ('cos', 'agent', 'heartbeat', ${id2}, ${id2}, ${'0'.repeat(64)}, '{}', 'running')`;
-    await cosHeartbeatStage(deps, id2);
+                 VALUES ('main', 'agent', 'heartbeat', ${id2}, ${id2}, ${'0'.repeat(64)}, '{}', 'running')`;
+    await heartbeatStage(deps, id2);
     expect(runs).toHaveLength(1);
-    // Under a halt the job is not claimed at all (cos.heartbeat is an activation, D-196).
+    // Under a halt the job is not claimed at all (heartbeat is an activation, D-196).
     await triaged('fyi');
     const r3 = await tick('2026-12-05T10:30:00Z');
     expect(r3.status).toBe('woke');

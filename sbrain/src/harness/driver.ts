@@ -1,5 +1,5 @@
 // The coding-agent driver seam (plan step 4 M1, D-297; ARCHITECTURE §5.2, §10.2): what an agent session needs from an
-// engine, so the callers that run sessions (serve's AgentRunPort: missions, their reports, the CoS heartbeat; owner
+// engine, so the callers that run sessions (serve's AgentRunPort: missions, their reports, the heartbeat; owner
 // turns resumed through harness/session.ts) do not know which engine runs them. One driver per engine:
 //   • `claude` (./claude-driver.ts): the Claude Code CLI on the host, one `claude -p` process per turn, continuity by
 //     transcript id (`--session-id` on the first turn, `--resume` after); the launch is ./claude.ts leadProcess,

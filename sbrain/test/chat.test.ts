@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { threadExitHook } from '../src/cli/attach.js';
-import { chatActivation, chatPrompt, runChatLoop, type ChatTurnInput } from '../src/cli/chat.js';
+import { chatActivation, chatPrompt, runChatCommand, runChatLoop, type ChatTurnInput } from '../src/cli/chat.js';
+import { createLogger } from '../src/core/log.js';
 import { m0Registry } from '../src/gate/actions.js';
 import { activationOf } from '../src/gate/mcp.js';
 import { parseTranscript } from '../src/harness/attach.js';
@@ -15,6 +16,21 @@ import { defaultModels } from '../src/runner/models.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 
 const SYSTEM = fileURLToPath(new URL('../../system/', import.meta.url));
+
+describe('sbrain chat arguments (D-325)', () => {
+  it('talks with main or a Project Lead; the retired agents are a usage error', async () => {
+    const write = process.stderr.write.bind(process.stderr);
+    const err: string[] = [];
+    process.stderr.write = ((chunk: string | Uint8Array) => { err.push(String(chunk)); return true; }) as typeof process.stderr.write;
+    try {
+      for (const target of ['cos', 'lead:pro', 'lead:perso']) expect(await runChatCommand([target], createLogger('chat')), target).toBe(64);
+      expect(await runChatCommand(['--mode', 'nope'], createLogger('chat'))).toBe(64);
+    } finally {
+      process.stderr.write = write;
+    }
+    expect(err.every((l) => l.startsWith('usage: sbrain chat [main | pl:<project>]'))).toBe(true);
+  });
+});
 
 describe.skipIf(!TEST_DB_URL)('sbrain chat (scripted Lead, live database)', () => {
   let db: FreshDb;

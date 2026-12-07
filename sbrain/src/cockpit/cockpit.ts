@@ -1,12 +1,12 @@
 // The Telegram cockpit (issue #11; D-121; ACTIONS.md §9.3, §9.5; ARCHITECTURE.md §11.2). No LLM.
 //
 //   deliver(notificationId)  notification row → its renderer → sendMessage → delivery fields; with a forum (D-279)
-//                            in the notification's topic (an agent's; System for alerts; else CoS)
+//                            in the notification's topic (an agent's; System for alerts; else Main)
 //   long polling             getUpdates with a stored update_id cursor → handleUpdate
 //   callback (button tap)    owner + owner-chat checks → memory cards, the brief, the paused-cases card, feedback.
 //                            There are no approval cards (D-318): actions run without the owner.
 //   message                  owner only, in the private chat or the forum: commands first (/halt never waits for a
-//                            topic lookup or the DB); other text goes to the topic's agent (outside any topic: the CoS)
+//                            topic lookup or the DB); other text goes to the topic's agent (outside any topic: the main agent)
 //                            as a `lead.turn`, answered in place by reply().
 //
 // The cockpit writes only the delivery fields of `notifications` (docs/m0-runtime.md). Everything else goes
@@ -35,7 +35,7 @@ import { endTopicThread, postTopicMessage, type TelegramTarget } from '../orch/o
 import { FEEDBACK_VERDICT, parseFeedbackData, parseMemoryCallbackData, plainMessage, renderMemoryCard,
   renderPlainNotification, textParts, type ParsedMemoryCallback, type TelegramOutgoing } from './render.js';
 import { TelegramError, type TelegramApi, type TgCallbackQuery, type TgChat, type TgMessage, type TgUpdate, type TgUser } from './telegram.js';
-import { ensureMissionTopic, isForumChatId, missionOfTopic, SYSTEM_TOPIC, topicKeyOf, topicThreadOf } from './topics.js';
+import { ensureMissionTopic, isForumChatId, MAIN_TOPIC, missionOfTopic, SYSTEM_TOPIC, topicKeyOf, topicThreadOf } from './topics.js';
 
 /** Renders a notification kind that has its own card (the brief, the paused-cases card); null: nothing to send. */
 export type KindRenderer = (tx: Db, notificationId: string) => Promise<TelegramOutgoing[] | null>;
@@ -99,7 +99,7 @@ const BUILTIN_RENDERERS: Readonly<Record<string, KindRenderer>> = { paused_cases
  */
 export const STALE_MESSAGE_MS = 10 * 60_000;
 
-const HELP = 'sbrain cockpit. Write to an agent in its topic (outside any topic: the CoS); /done ends that conversation. '
+const HELP = 'sbrain cockpit. Write to an agent in its topic (outside any topic: the main agent); /done ends that conversation. '
   + 'Commands: /status, /focus 2h | until 15:30 | off, /quiet 19:00-08:00 [weekends] | off, '
   + '/windows 09:30,13:30,17:30, /vip add|remove <handle>, /pause [reason], /unpause, /halt [reason], /resume [reason].';
 
@@ -120,7 +120,7 @@ export async function deliver(deps: DeliverDeps, notificationId: string): Promis
     if (n.delivered_at !== null) {
       return { status: 'already_delivered', messageId: n.telegram_msg_id === null ? null : Number(n.telegram_msg_id) };
     }
-    const where = await deliveryTarget(tx, deps, n.topic ?? (SYSTEM_KINDS.includes(n.kind) ? SYSTEM_TOPIC : 'cos'));
+    const where = await deliveryTarget(tx, deps, n.topic ?? (SYSTEM_KINDS.includes(n.kind) ? SYSTEM_TOPIC : MAIN_TOPIC));
     // Kinds with their own renderer (the daily brief, the paused-cases card).
     const special = deps.renderers?.[n.kind] ?? BUILTIN_RENDERERS[n.kind];
     if (special) {
@@ -169,7 +169,7 @@ async function deliverMemory(deps: DeliverDeps, tx: Db, notificationId: string, 
   }
   const ids: number[] = [];
   // A conversation's recap and its own-tap captures go to the topic of the agent the owner talked to.
-  const where = await deliveryTarget(tx, deps, topic ?? n.agent_id ?? 'cos');
+  const where = await deliveryTarget(tx, deps, topic ?? n.agent_id ?? MAIN_TOPIC);
   for (const part of renderMemoryCard(card, target, id, { label: n.domain === 'synthetic' ? SYNTHETIC_LABEL : null })) {
     ids.push((await send(deps.api, where, part)).message_id);
   }
@@ -198,8 +198,8 @@ export interface Where {
 const SYSTEM_KINDS: readonly string[] = ['system', 'paused_cases'];
 
 /**
- * The private chat, or with a forum the topic of `key` (an agent id or `system`; else the CoS topic, else General). A
- * mission's topic is created on its first line (D-281); when that fails the line goes to the CoS topic.
+ * The private chat, or with a forum the topic of `key` (an agent id or `system`; else the Main topic, else General). A
+ * mission's topic is created on its first line (D-281); when that fails the line goes to the Main topic.
  */
 async function deliveryTarget(sql: Db, deps: DeliverDeps, key: string): Promise<Where> {
   const forum = deps.forumChatId ?? null;
@@ -421,16 +421,16 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
 
   /**
    * The agent a message in this chat and topic goes to: the topic's agent; in a mission's topic the agent that owns the
-   * mission (D-281); outside any topic (or System) the CoS.
+   * mission (D-281); outside any topic (or System) the main agent.
    */
   async function agentOf(m: TgMessage, where: Where): Promise<string> {
-    if (forum === null || m.chat.id !== forum || where.topicId === null) return 'cos';
+    if (forum === null || m.chat.id !== forum || where.topicId === null) return MAIN_TOPIC;
     const key = await topicKeyOf(deps.sql, forum, where.topicId);
-    if (key === null || key === SYSTEM_TOPIC) return 'cos';
+    if (key === null || key === SYSTEM_TOPIC) return MAIN_TOPIC;
     const mission = missionOfTopic(key);
     if (mission === null) return key;
     const [owner] = await deps.sql<{ owner_agent: string }[]>`SELECT owner_agent FROM missions WHERE id = ${mission}`;
-    return owner?.owner_agent ?? 'cos';
+    return owner?.owner_agent ?? MAIN_TOPIC;
   }
 
   /** The owner's text to an agent (§5.6): one turn of its Telegram conversation, answered in place (reply()). */
@@ -513,7 +513,7 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
   async function onPause(chatId: Where, reason: string | null): Promise<void> {
     const r = await setPause(deps.sql, { actor: 'owner:telegram', reason });
     log?.warn('pause from telegram', { ok: r.ok, reason: r.ok ? null : r.reason });
-    return reply(chatId, r.ok ? 'Paused: no new work starts (no Q-read, Lead, CoS or Writer run); what is running finishes '
+    return reply(chatId, r.ok ? 'Paused: no new work starts (no Q-read, Lead, main agent or Writer run); what is running finishes '
       + 'and what is queued still runs. Your own messages to agents are still answered. /unpause ends it.'
       : r.reason === 'already_paused' ? 'Already paused. /unpause ends it.' : 'sbrain is halted, which is stronger than a pause.');
   }

@@ -1,4 +1,4 @@
-// `sbrain chat <pl:<project> | cos | lead:pro | lead:perso> [--mode <m>]` (M2 S-chat; ARCHITECTURE.md §5.5–5.7, D-12,
+// `sbrain chat [main | pl:<project>] [--mode <m>]` (M2 S-chat; ARCHITECTURE.md §5.5–5.7, D-12,
 // D-13, D-277): a line-based conversation with a Project Lead, or with an agent without a repository (its engine
 // session resumed from turn to turn), in the terminal. Our tables are canonical: every turn is a `messages` row as it
 // happens, so owner turns are exactly what the owner typed (§5.6). Each owner turn is one activation, a run on the
@@ -196,14 +196,15 @@ export function chatPrompt(i: Pick<ChatTurnInput, 'history' | 'message' | 'redo'
 
 // ─────────────────────────────── the live command ───────────────────────────────
 
-export const CHAT_USAGE = 'usage: sbrain chat <pl:<project> | cos | lead:pro | lead:perso> [--mode <quick|discuss|explore|review|brainstorm|socratic|decide|plan>] [--thorough]';
+export const CHAT_USAGE = 'usage: sbrain chat [main | pl:<project>] [--mode <quick|discuss|explore|review|brainstorm|socratic|decide|plan>] [--thorough]';
 
 
 /** `sbrain chat …` from the command line (needs `sbrain serve`: its metering proxy, gate MCP endpoint and orch). */
 export async function runChatCommand(argv: readonly string[], log: import('../core/log.js').Logger): Promise<number> {
-  const m = /^pl:([a-z0-9][a-z0-9_-]{0,31})$/.exec(argv[0] ?? '');
-  // An agent without a repository (the CoS, Lead Pro, Lead Perso; D-277): its working directory, its engine session resumed.
-  const plainAgent = m === null && /^[a-z][a-z0-9_.:-]{0,63}$/.test(argv[0] ?? '') && !(argv[0] ?? '').startsWith('pl:') ? argv[0] ?? null : null;
+  // The main agent by default (D-325): its working directory, its engine session resumed (D-277).
+  const target = argv[0] === undefined || argv[0].startsWith('--') ? 'main' : argv[0];
+  const m = /^pl:([a-z0-9][a-z0-9_-]{0,31})$/.exec(target);
+  const plainAgent = target === 'main' ? target : null;
   const modeAt = argv.indexOf('--mode');
   const mode = modeAt >= 0 ? argv[modeAt + 1] : undefined;
   if ((!m?.[1] && plainAgent === null) || (modeAt >= 0 && (!mode || !isMode(mode)))) {
@@ -228,7 +229,7 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
   const { runAgentTurn } = await import('../harness/session.js');
   const { claudeDriver } = await import('../harness/claude-driver.js');
   const { listProjects } = await import('../orch/projects.js');
-  const { agentConversationDomain } = await import('../orch/ownerturn.js');
+  const { ownerConversationDomain } = await import('../orch/ownerturn.js');
   const { mkdirSync } = await import('node:fs');
   const env = process.env;
   const cfg = loadInstanceConfig(env);
@@ -289,7 +290,7 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
     const workspace = mirror === null ? null : leadWorkspace(join(cfg.dataDir, 'worktrees'), agentId);
     const plainDir = plainAgent === null ? null : agentWorkdir(plainAgent, plainRow?.workdir, cfg);
     if (plainDir !== null) mkdirSync(plainDir, { recursive: true });
-    const domain = project?.domain ?? await agentConversationDomain(sql, agentId);
+    const domain = project?.domain ?? await ownerConversationDomain(sql);
     // The agent's engine session, resumed turn after turn (§5.5): only the new message is sent, and only on the plan it
     // lives on; a turn picked onto the other plan seeds a fresh one with the conversation so far (plan L9).
     let engineSessionId: string | null = null;

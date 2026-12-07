@@ -69,7 +69,7 @@ describe.skipIf(!TEST_DB_URL)('the lane pick in the activations (live database)'
     const def = db.sql.json({ default_mode: 'quick', scope: 'perso' });
     await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES
       ('qreader', 'step', 'step', '{}', ${'0'.repeat(64)}), ('writer', 'step', 'step', '{}', ${'0'.repeat(64)}),
-      ('mission', 'mission', 'agent', '{}', ${'0'.repeat(64)}), ('lead:perso', 'lead', 'agent', ${def}, ${'0'.repeat(64)}),
+      ('mission', 'mission', 'agent', '{}', ${'0'.repeat(64)}), ('main', 'main', 'agent', ${def}, ${'0'.repeat(64)}),
       ('cos', 'cos', 'agent', '{}', ${'0'.repeat(64)})`;
   });
   afterAll(async () => {
@@ -257,7 +257,7 @@ describe.skipIf(!TEST_DB_URL)('the lane pick in the activations (live database)'
     const ask = async (mode: 'quick' | 'thorough', lane?: Lane) => {
       const r = ref();
       const from = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', treeId: r });
-      const req = await consultRequest(db.sql, gate, { fromSessionId: from.id, toAgent: 'lead:perso', caseId: null,
+      const req = await consultRequest(db.sql, gate, { fromSessionId: from.id, toAgent: 'main', caseId: null,
         request: { v: 1, question: 'Is the dentist booked?', why: 'test', want: 'feasibility', mode, context_refs: [] },
         ...(lane ? { lane } : {}) });
       if (!req.ok) throw new Error(req.reason);
@@ -327,7 +327,7 @@ describe.skipIf(!TEST_DB_URL)('the lane pick in the activations (live database)'
     const target = { chat_id: -100, topic_id: null, message_id: 1 };
     const say = async (text: string, lanes: PoolLanes = PLANS): Promise<{ threadId: string; messageId: string }> => {
       await db.sql`UPDATE jobs SET status = 'done' WHERE status IN ('queued', 'running')`;
-      const m = await postTopicMessage(db.sql, gate, { agentId: 'lead:perso', text, now: new Date(), telegram: target });
+      const m = await postTopicMessage(db.sql, gate, { agentId: 'main', text, now: new Date(), telegram: target });
       if (!m.ok) throw new Error(m.reason);
       await leadTurnStage({ sql: db.sql, gate, ownerTurn: port, picker: picker(lanes) }, m.threadId, m.messageId, target);
       return m;

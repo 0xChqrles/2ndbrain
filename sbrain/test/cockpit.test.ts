@@ -28,7 +28,8 @@ describe.skipIf(!TEST_DB_URL)('cockpit (mock Telegram, live database)', () => {
 
   beforeAll(async () => {
     db = await freshDb();
-    await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('cos', 'cos', 'agent', '{}', ${'0'.repeat(64)})`;
+    await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('cos', 'step', 'step', '{}', ${'0'.repeat(64)}),
+      ('main', 'main', 'agent', '{}', ${'0'.repeat(64)})`;
     tg = new TelegramBotMock(OWNER);
     await tg.start();
     deps = {
@@ -96,7 +97,7 @@ describe.skipIf(!TEST_DB_URL)('cockpit (mock Telegram, live database)', () => {
     expect(tg.sent('editMessageText')).toEqual([]);
   });
 
-  it('owner text goes to the CoS as a turn; an edit and a stranger do nothing; a forwarded command is a command (D-322)', async () => {
+  it('owner text goes to the main agent as a turn; an edit and a stranger do nothing; a forwarded command is a command (D-322)', async () => {
     const c = await newCard();
     await cockpit.handleUpdate(text('yes'));
     await cockpit.handleUpdate(text('approve', { reply_to_message: { message_id: 42, date: 1, chat: { id: OWNER, type: 'private' } } }));
@@ -106,13 +107,13 @@ describe.skipIf(!TEST_DB_URL)('cockpit (mock Telegram, live database)', () => {
     await cockpit.handleUpdate(text('/nope'));
     expect(await approvals(c.proposalId)).toBe(0);
     expect(existsSync(sentinel)).toBe(false);
-    // Outside any topic, the owner's text is a turn of the CoS (D-279), answered in this chat. 'approve' arrives while
-    // the CoS is still on 'yes': queued in the same thread, never refused (D-317).
+    // Outside any topic, the owner's text is a turn of the main agent (D-279, D-325), answered in this chat. 'approve' arrives while
+    // the main agent is still on 'yes': queued in the same thread, never refused (D-317).
     const jobs = await db.sql<{ payload: { telegram: { message_id: number } } }[]>`SELECT payload FROM jobs WHERE task = 'lead.turn' ORDER BY id`;
     expect(jobs).toHaveLength(2);
     expect(jobs[0]?.payload.telegram).toEqual({ chat_id: OWNER, topic_id: null, message_id: 1 });
     const threads = await db.sql`SELECT agent_id, surface FROM threads`;
-    expect(threads).toEqual([{ agent_id: 'cos', surface: 'telegram' }]);
+    expect(threads).toEqual([{ agent_id: 'main', surface: 'telegram' }]);
     const replies = tg.sent('sendMessage').map((r) => String(r['text']));
     // The forwarded /status is answered; nothing for the edit or the stranger; an unknown command gets the help line.
     expect(replies).toHaveLength(2);
@@ -133,7 +134,7 @@ describe.skipIf(!TEST_DB_URL)('cockpit (mock Telegram, live database)', () => {
     expect(replies).toHaveLength(2);
     expect(replies[0]).toMatch(/^Ignored a \/halt sent 11 min ago/);
     expect(replies[1]).toMatch(/^Mode: /);
-    expect(await db.sql`SELECT 1 FROM jobs WHERE task = 'lead.turn'`).toHaveLength(1); // 'hello' went to the CoS
+    expect(await db.sql`SELECT 1 FROM jobs WHERE task = 'lead.turn'`).toHaveLength(1); // 'hello' went to the main agent
     await db.sql`DELETE FROM jobs WHERE task IN ('lead.turn', 'thread.close')`;
     await db.sql`DELETE FROM messages`;
     await db.sql`DELETE FROM threads`;

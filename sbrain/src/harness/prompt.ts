@@ -21,7 +21,7 @@ export interface LeadPromptInput {
   branch?: string;
   /** The Lead's own branch, when this run works in a side worktree on `branch` (another session holds it, D-274). */
   leadBranch?: string;
-  /** An agent without a repository (Lead Pro, Lead Perso, the CoS): its working directory (core/agents.ts agentWorkdir). */
+  /** An agent without a repository (the main agent): its working directory (core/agents.ts agentWorkdir). */
   workdir?: string;
   /** Who asks (the consult's sender agent); default the Chief of Staff. */
   from?: string;
@@ -117,7 +117,7 @@ export function leadOwnerSystemAppend(i: { agentId: string; charter: string; rep
 }
 
 /**
- * An owner conversation with an agent session that has no repository (the CoS, Lead Pro, Lead Perso; plan A7, D-277):
+ * An owner conversation with an agent session that has no repository (the main agent; plan A7, D-277, D-325):
  * appended to Claude Code's system prompt. The engine session is resumed from turn to turn (§5.5), so the earlier
  * turns are in its context. A mode card body (§5.7), when the owner picked one, follows verbatim.
  */
@@ -163,7 +163,7 @@ const BACKGROUND_PURPOSE: Readonly<Record<BackgroundPurpose, string[]>> = {
 };
 
 /**
- * A background session of an agent (the CoS heartbeat, a mission, a Lead reading a mission's report; plan A8, A9):
+ * A background session of an agent (the main agent's heartbeat, a mission, a Lead reading a mission's report; plan A8, A9):
  * appended to Claude Code's system prompt. Nobody reads the conversation: the owner hears only what the agent sends
  * with notify_owner (or an action). `workdir` is the session's directory: the agent's own, or a mission's workspace.
  */

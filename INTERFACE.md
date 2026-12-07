@@ -9,9 +9,8 @@
 ## 11. Cockpit, UX and notification policy
 
 > **v2 (D-240, D-241, 2026-12-04).** What changes for the owner:
-> - **Topics per agent:** `CoS`, `Pro`, `Perso`, one per project Lead, one per running mission, `System`. A message
->   outside any topic goes to the CoS. The owner mostly talks to the Leads; the CoS is the default voice *to* the
->   owner (§5.6). *As built (step 2, D-281):* a mission's topic (`Mission: <title>`) is created on its first line (it
+> - **Topics per agent:** `Main`, one per project Lead, one per running mission, `System` (`CoS`, `Pro` and `Perso`
+>   until D-325). A message outside any topic goes to the main agent, the owner's one voice both ways (§5.6). *As built (step 2, D-281):* a mission's topic (`Mission: <title>`) is created on its first line (it
 >   started; it finished or failed, with its report's start); the mission's own `notify_owner` lands there (and its
 >   cross-vendor reviewer's, D-310), and the owner writing there talks to the agent that owns the mission. These lines
 >   are notifier items (kind `agent`, tier `decide`).
@@ -86,8 +85,8 @@ above): items 1 and 3 were removed in step 2 (D-252); the list is kept as v1.1 h
 
 **As built for step 2 (D-279):** a forum supergroup (`SBRAIN_TELEGRAM_FORUM_CHAT_ID`) with one topic per agent and
 System, created by `sbrain topics setup`; notifications go to their topic (an agent's own for `notify_owner`, System for
-alerts and the paused-cases card, a recap to the agent the owner talked to, the CoS's for the rest); the owner's text
-in a topic goes to that agent and is answered there (outside any topic: the CoS). Item 5 is a `getChat` check at start
+alerts and the paused-cases card, a recap to the agent the owner talked to, Main for the rest); the owner's text
+in a topic goes to that agent and is answered there (outside any topic: the main agent, D-325). Item 5 is a `getChat` check at start
 that the forum is a supergroup with topics; when it fails (or `SBRAIN_TELEGRAM_FORUM_CHAT_ID` is not a chat id) the
 cockpit stays on the private chat and says so. Text still never approves a card in step 2. The C-18 exemptions as built
 (D-280): an agent's reply to the owner's message is pushed in place by its own `telegram.reply` job, retried until
@@ -179,9 +178,9 @@ Owner-tunable settings are deliberately **not** in signed git policy. The owner-
 - Every change is an owner-authenticated gate action, and it is audited.
 - *Removed (D-318):* `ask_actions` (D-258, D-259), the setting that made a listed action type wait for the owner's
   card. There are no approval cards; a stored row is read by nothing, and `sbrain settings set ask_actions` is refused.
-- *As built (D-281, D-322):* `heartbeat_minutes`, the interval between CoS heartbeats, any positive whole number of
-  minutes (default 45). The heartbeat runs at any hour (quiet hours and mode `off` only hold what the CoS sends), and
-  wakes the CoS only when its digest has something new.
+- *As built (D-281, D-322):* `heartbeat_minutes`, the interval between heartbeats, any positive whole number of
+  minutes (default 45). The heartbeat runs at any hour (quiet hours and mode `off` only hold what the main agent sends),
+  and wakes the main agent (D-325) only when its digest has something new.
 - *Removed (D-322):* `interrupt_cap` and `window_card_cap`. A stored row is read by nothing.
 - *Removed (D-316):* `lane_budgets`, the API lanes' dollar caps (D-290). No spend cap; a stored row is read by nothing.
 

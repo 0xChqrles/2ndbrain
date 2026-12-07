@@ -82,6 +82,10 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             (default: work → pro, personal → perso). source list: every source
            route set <conversation> pro|perso|project:<name> | clear | mute | unmute <conversation> | list
                             route one real conversation (D-261) or stop triaging it (D-262)
+           codex login <account> | status   the codex lane's ChatGPT accounts (plan C9, D-303): login makes
+                            <data dir>/codex/<account> (mode 0700) and runs \`codex login --device-auth\` there, on the
+                            VPS (never copy a signed-in home: the refresh token breaks both copies; not backed up, sign
+                            in again after a restore); status: each account signed in or not, and its rate-limit windows
            topics setup | list [--chat <id>]   the cockpit's forum (D-279): one topic per agent (CoS, Pro, Perso, each
                             Project Lead) and System; the owner talks to an agent in its topic. The forum is
                             SBRAIN_TELEGRAM_FORUM_CHAT_ID; setup also mutes it for triage (sbrain topics help)
@@ -157,6 +161,8 @@ export const main: EntryMain = async (argv) => {
       return runSourceCommand(command, argv.slice(1));
     case 'topics':
       return runTopicsCommand(argv.slice(1));
+    case 'codex':
+      return runCodexCommand(argv.slice(1));
     case 'status':
     case 'selftest':
     case 'backup':
@@ -367,6 +373,37 @@ async function runTopicsCommand(argv: readonly string[]): Promise<number> {
     return 1;
   } finally {
     await sql.end();
+  }
+}
+
+async function runCodexCommand(argv: readonly string[]): Promise<number> {
+  const { runCodexCli } = await import('./codex.js');
+  const { loadInstanceConfig, readCredential } = await import('../core/config.js');
+  const { codexRuntime } = await import('../core/lanes.js');
+  const io = { out: (l: string) => process.stdout.write(`${l}\n`), err: (l: string) => process.stderr.write(`${l}\n`) };
+  const cfg = loadInstanceConfig();
+  let bin: string;
+  try {
+    bin = codexRuntime(process.env).bin;
+  } catch (err) {
+    io.err(err instanceof Error ? err.message : String(err));
+    return 78;
+  }
+  const { createPool } = await import('../core/db.js');
+  let sql: ReturnType<typeof createPool> | null = null;
+  try {
+    return await runCodexCli(argv, { dataDir: cfg.dataDir, codexBin: bin, windows: async () => {
+      // status only: the poller's rows, when the database answers (login needs none)
+      const url = await readCredential('db-url', cfg).catch(() => null);
+      if (url === null) return null;
+      sql = createPool({ url, role: 'sbrain_deploy', max: 1 });
+      return sql<{ account: string; window_name: string; status: string | null; utilization: number | null; resets_at: Date | null;
+        observed_at: Date }[]>`
+        SELECT account, window_name, status, utilization, resets_at, observed_at FROM plan_windows
+        WHERE lane = 'codex' ORDER BY account, window_name`;
+    } }, io);
+  } finally {
+    await (sql as ReturnType<typeof createPool> | null)?.end({ timeout: 1 });
   }
 }
 

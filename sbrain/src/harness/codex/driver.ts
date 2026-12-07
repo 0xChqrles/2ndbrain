@@ -24,6 +24,10 @@
 //     the server started is followed; when the read shows no new turn or fails, the app-server is killed, so a turn the
 //     read missed cannot run unseen, and the turn's state is reported unknown (D-302). A lost connection ends the
 //     session, the turn's state unknown.
+//   • Metering (plan C7, C8, C9, D-303): each turn that reported tokens goes to `engine.onTurnUsage` (serve: one
+//     `ledger` row, lane `codex`, written by llmproxy/codex.ts), each `account/rateLimits/updated` to
+//     `engine.onRateLimits` (the poller merges it into plan_windows). At most `maxSessions` (default 2) sessions per
+//     account are open in this process: one more is refused before any process starts.
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import { register } from '../../core/children.js';
@@ -48,6 +52,28 @@ export const REQUEST_TIMEOUT_MS = 30_000;
 export const INTERRUPT_GRACE_MS = 5_000;
 /** After the session's stdin is ended, how long the app-server may take to exit before its tree is killed. */
 export const CLOSE_GRACE_MS = 2_000;
+const sleep = (ms: number): Promise<void> => new Promise((r) => { setTimeout(r, ms).unref(); });
+const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+/** Concurrent sessions per codex account in one process (plan C9; core/lanes.ts SBRAIN_CODEX_MAX_SESSIONS). */
+export const CODEX_MAX_SESSIONS = 2;
+
+/** One turn's tokens, for the ledger (plan C8): the change in the thread's cumulative totals over the turn. */
+export interface CodexTurnUsage {
+  account: string;
+  /** The session's gate token: the ledger row's session is the one it hashes to. Never logged. */
+  sessionToken: string;
+  threadId: string | null;
+  turnId: string | null;
+  /** The model that served (after a `model/rerouted`, the new one). */
+  model: string;
+  inputTokens: number;
+  cachedInputTokens: number;
+  cacheWriteInputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  /** false when the turn did not complete (interrupted, failed, killed, its state unknown). */
+  completed: boolean;
+}
 
 export interface CodexEngine {
   kind: 'codex';
@@ -67,6 +93,13 @@ export interface CodexEngine {
   log?: Logger;
   /** Each `account/rateLimits/updated` during a turn (the poller merges them into plan_windows, plan C7). */
   onRateLimits?: (account: string, r: RateLimitSnapshot) => void;
+  /**
+   * Each turn that reported tokens, once it has ended (serve: one ledger row, plan C8). Awaited before the turn
+   * returns; a failure is logged, never the turn's.
+   */
+  onTurnUsage?: (u: CodexTurnUsage) => Promise<void> | void;
+  /** Concurrent sessions on this account in this process; default CODEX_MAX_SESSIONS. */
+  maxSessions?: number;
   /** Test hooks: shorter waits than the defaults above. */
   timeouts?: { requestMs?: number; interruptGraceMs?: number; closeGraceMs?: number };
 }
@@ -98,9 +131,12 @@ export function forbiddenInCodexEnv(name: string): boolean {
     || name === 'CODEX_API_KEY' || name.startsWith('SBRAIN_CRED_');
 }
 
-/** The codex child's env: the allowlist from the parent, the engine's extras, then CODEX_HOME and the session token. */
-export function codexEnv(o: { parentEnv: NodeJS.ProcessEnv; home: string; sessionToken: string;
-  extraEnv?: Readonly<Record<string, string>> | undefined }): Record<string, string> {
+/**
+ * The env of any codex child sbrain starts (a session's app-server, the poller's, `sbrain codex login|status`): the
+ * allowlist from the parent, the extras, then CODEX_HOME. Same D-243 rule for every one.
+ */
+export function codexHomeEnv(o: { parentEnv: NodeJS.ProcessEnv; home: string; extraEnv?: Readonly<Record<string, string>> | undefined })
+  : Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(o.parentEnv)) {
     if (v === undefined || forbiddenInCodexEnv(k)) continue;
@@ -109,7 +145,51 @@ export function codexEnv(o: { parentEnv: NodeJS.ProcessEnv; home: string; sessio
   for (const [k, v] of Object.entries(o.extraEnv ?? {})) if (!forbiddenInCodexEnv(k)) env[k] = v;
   env['SHELL'] ??= '/bin/bash'; // the shell tool needs one; systemd units set none
   env['PATH'] ??= '/usr/local/bin:/usr/bin:/bin';
-  return { ...env, CODEX_HOME: o.home, [SESSION_TOKEN_ENV]: o.sessionToken };
+  return { ...env, CODEX_HOME: o.home };
+}
+
+/** The codex child's env: the allowlist from the parent, the engine's extras, then CODEX_HOME and the session token. */
+export function codexEnv(o: { parentEnv: NodeJS.ProcessEnv; home: string; sessionToken: string;
+  extraEnv?: Readonly<Record<string, string>> | undefined }): Record<string, string> {
+  return { ...codexHomeEnv(o), [SESSION_TOKEN_ENV]: o.sessionToken };
+}
+
+/**
+ * Spawns `<bin> app-server` on stdio, leading its own process group, registered in core/children.ts with its tree: a
+ * halt SIGKILLs it and everything under it within a second, without the DB (C5). The session and the poller use it.
+ */
+export function spawnAppServer(bin: string, env: Record<string, string>, cwd: string): ChildProcess {
+  const child = spawn(bin, ['app-server'], { env, cwd, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+  const pid = child.pid;
+  if (pid !== undefined) {
+    const exited = (): boolean => child.exitCode !== null || child.signalCode !== null;
+    register({
+      get exitCode() { return child.exitCode; },
+      get signalCode() { return child.signalCode; },
+      get tree() { return { pid, group: true, exited: exited() }; },
+      kill: () => { killTree(pid, { group: true, exited: exited() }); return true; },
+      once: (e, l) => child.once(e, l),
+    });
+  }
+  return child;
+}
+
+/** Ends an app-server: its stdin closed (it exits 0), up to `graceMs` for it to exit, then what is left in its group. */
+export async function endAppServer(child: ChildProcess, rpc: CodexRpc, graceMs: number, reason: string): Promise<void> {
+  rpc.close(reason);
+  const exited = (): boolean => child.exitCode !== null || child.signalCode !== null;
+  if (child.pid !== undefined && !exited()) {
+    await Promise.race([new Promise<void>((r) => child.once('exit', () => r())), sleep(graceMs)]);
+  }
+  if (child.pid !== undefined) killTree(child.pid, { group: true, exited: exited() }); // what is left in its group (D-274)
+}
+
+/** Sessions open per codex account in this process (the per-account cap, plan C9). */
+const openSessions = new Map<string, number>();
+
+/** How many sessions are open on a codex account in this process (the picker's and the tests' view of the cap). */
+export function codexSessionsOpen(account: string): number {
+  return openSessions.get(account) ?? 0;
 }
 
 /** The thread config that adds the sbrain MCP server (plan C3): the URL and the env variable holding the bearer. */
@@ -210,8 +290,6 @@ class TurnRun {
   }
 }
 
-const sleep = (ms: number): Promise<void> => new Promise((r) => { setTimeout(r, ms).unref(); });
-const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 export function codexDriver(engine: CodexEngine): CodingAgentDriver {
   return { engine: 'codex', open: (o) => CodexSession.open(engine, o) };
@@ -258,19 +336,18 @@ class CodexSession implements DriverSession {
 
   static async open(engine: CodexEngine, o: DriverOpen): Promise<CodexSession> {
     if (!CODEX_MODELS.includes(engine.model)) throw new Error(`codex model ${engine.model} is not one sbrain runs (${CODEX_MODELS.join(', ')})`);
+    const max = engine.maxSessions ?? CODEX_MAX_SESSIONS;
+    const open = codexSessionsOpen(engine.account);
+    if (open >= max) throw new Error(`codex account ${engine.account} has ${open} sessions open, its cap (${max}): no session started`);
     const systemAppend = typeof o.systemAppend === 'function' ? o.systemAppend() : o.systemAppend;
     const env = codexEnv({ parentEnv: engine.parentEnv ?? process.env, home: engine.home, sessionToken: o.sessionToken, extraEnv: engine.extraEnv });
-    const child = spawn(engine.codexBin ?? 'codex', ['app-server'], { env, cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
-    const pid = child.pid;
-    if (pid !== undefined) {
-      const exited = (): boolean => child.exitCode !== null || child.signalCode !== null;
-      register({
-        get exitCode() { return child.exitCode; },
-        get signalCode() { return child.signalCode; },
-        get tree() { return { pid, group: true, exited: exited() }; },
-        kill: () => { killTree(pid, { group: true, exited: exited() }); return true; },
-        once: (e, l) => child.once(e, l),
-      });
+    openSessions.set(engine.account, open + 1); // released once, by close()
+    let child: ChildProcess;
+    try {
+      child = spawnAppServer(engine.codexBin ?? 'codex', env, o.cwd);
+    } catch (e) {
+      openSessions.set(engine.account, Math.max(0, codexSessionsOpen(engine.account) - 1));
+      throw e;
     }
     const s = new CodexSession(engine, { ...o, systemAppend }, child);
     try {
@@ -339,7 +416,9 @@ class CodexSession implements DriverSession {
     this.#run = run;
     this.#running = this.#drive(run, prompt, t);
     try {
-      return await this.#running;
+      const r = await this.#running;
+      await this.#meter(run);
+      return r;
     } finally {
       this.#run = null;
       this.#running = null;
@@ -433,6 +512,20 @@ class CodexSession implements DriverSession {
     run.turnId = turnId;
     this.#knownTurns.add(turnId);
     for (const n of run.early.splice(0)) this.#onTurnNotification(run, n);
+  }
+
+  /** The turn's tokens to `onTurnUsage` (one ledger row per turn, plan C8); nothing when the turn reported none. */
+  async #meter(run: TurnRun): Promise<void> {
+    const u = run.usage;
+    const hook = this.#engine.onTurnUsage;
+    if (hook === undefined || (u.total === 0 && u.input === 0 && u.output === 0)) return;
+    try {
+      await hook({ account: this.#engine.account, sessionToken: this.#o.sessionToken, threadId: this.#threadId, turnId: run.turnId,
+        model: this.#model, inputTokens: u.input, cachedInputTokens: u.cached, cacheWriteInputTokens: u.cacheWrite, outputTokens: u.output,
+        totalTokens: u.total, completed: run.completed?.status === 'completed' });
+    } catch (e) {
+      this.#engine.log?.warn('codex_turn_usage_not_recorded', { account: this.#engine.account, error: message(e).slice(0, 200) });
+    }
   }
 
   #turnUsage(run: TurnRun): { usage?: SessionUsage } {
@@ -536,14 +629,13 @@ class CodexSession implements DriverSession {
   async close(): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;
-    this.interrupt();
-    if (this.#running !== null) await this.#running.catch(() => undefined);
-    this.#rpc.close('session closed by sbrain'); // ends the server's stdin: it exits 0
-    const child = this.#child;
-    const exited = (): boolean => child.exitCode !== null || child.signalCode !== null;
-    if (child.pid !== undefined && !exited()) {
-      await Promise.race([new Promise<void>((r) => child.once('exit', () => r())), sleep(this.#engine.timeouts?.closeGraceMs ?? CLOSE_GRACE_MS)]);
+    try {
+      this.interrupt();
+      if (this.#running !== null) await this.#running.catch(() => undefined);
+      // ends the server's stdin (it exits 0), then kills what is left in its group
+      await endAppServer(this.#child, this.#rpc, this.#engine.timeouts?.closeGraceMs ?? CLOSE_GRACE_MS, 'session closed by sbrain');
+    } finally {
+      openSessions.set(this.#engine.account, Math.max(0, codexSessionsOpen(this.#engine.account) - 1));
     }
-    if (child.pid !== undefined) killTree(child.pid, { group: true, exited: exited() }); // what is left in its group (D-274)
   }
 }

@@ -596,6 +596,18 @@ and the reverse) [R:stack-pivot]. Engine-native subagents are governed by the mi
 > a plan, and the step engine never gets the Console key (D-289). The metering proxy files each Claude call and its
 > plan headers under the lane of the credential it carries (sha256 fingerprint of the bearer token or `x-api-key`),
 > and admits and sheds it on the windows of its session's lane (`sessions.lane`); a mismatch is logged (D-290).
+>
+> **As built (D-303, step 4, plan C7–C10):** a codex account is signed in on the VPS with `sbrain codex login
+> <account>` (`<dataDir>/codex/<account>`, mode 0700, as CODEX_HOME, then `codex login --device-auth`; not in the
+> backup: sign in again after a restore); `sbrain codex status` shows each one. The codex CLI is pinned by
+> `deploy/codex/` (`@openai/codex@0.173.0`, integrity in a committed lockfile) and installed by deploy.sh into
+> /opt/sbrain/codex (`SBRAIN_CODEX_BIN`); at most `SBRAIN_CODEX_MAX_SESSIONS` (default 2) sessions per account run at
+> once. The usage signal is a poller, not a daemon: at serve's start and every 5 minutes, each account gets a
+> short-lived stdio `codex app-server` (registered for halt, never spawned while the sentinel exists) and one
+> `account/rateLimits/read`; `sbrain/src/llmproxy/codex.ts` writes its windows to `plan_windows` (300 min → `5h`, 10080
+> min → `7d`, `usedPercent` / 100; `rejected` when ordinary usage is not allowed or a limit was reached), merged with
+> the sessions' `account/rateLimits/updated` in between. Each codex turn adds one `ledger` row (lane `codex`, provider
+> `openai`, the turn's total tokens, no dollars) on its session. No account configured: no codex process at all.
 
 Antigravity is not integrated (Q19, D-247): Google's terms forbid third-party use of its consumer login and
 suspensions have hit the official CLI too [R:stack-pivot]; the owner runs `agy` by hand.

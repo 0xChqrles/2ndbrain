@@ -5,7 +5,8 @@
 #   sudo sh /srv/sbrain/app/deploy/deploy.sh [--no-pull] [--no-restart] [--ref <branch>]
 #
 # In order: git pull --ff-only (unless --no-pull); pnpm install --frozen-lockfile --ignore-scripts and build; the
-# pinned Claude Code CLI for the step runner and the agent sessions (reinstalled only when its pin changes); stop sbrain;
+# pinned Claude Code CLI for the step runner and the agent sessions and the pinned Codex CLI for the codex lane (each
+# reinstalled only when its pin changes); stop sbrain;
 # sbrain migrate (forward-only); start sbrain and wait until it holds its lock (unless --no-restart, which leaves it
 # stopped); sbrain selftest. Every step stops the deploy on failure. serve is stopped before migrating because a
 # migration may contract the schema (0014 drops columns the previous code writes, D-256, D-257; 0017 narrows
@@ -63,6 +64,29 @@ if [ "$(cat /opt/sbrain/claude/.pin 2>/dev/null || true)" != "$PIN" ]; then
   mv /opt/sbrain/claude.new /opt/sbrain/claude
 fi
 /opt/sbrain/claude/bin/claude --version
+
+say "Codex CLI for the codex lane's sessions and rate-limit poller (pinned by deploy/codex)"
+# One stdio `codex app-server` per session and per poll, never the self-updating managed daemon (plan C1, C10; D-303).
+# bin/codex is the native binary of the platform package, so halt's group kill reaches it directly. The accounts'
+# CODEX_HOMEs (<data dir>/codex/<account>, `sbrain codex login`) are untouched by a reinstall.
+PIN=$(sha256sum deploy/codex/package-lock.json | cut -d' ' -f1)
+if [ "$(cat /opt/sbrain/codex/.pin 2>/dev/null || true)" != "$PIN" ]; then
+  rm -rf /opt/sbrain/codex.new
+  install -d /opt/sbrain/codex.new
+  cp deploy/codex/package.json deploy/codex/package-lock.json deploy/codex/.npmrc /opt/sbrain/codex.new/
+  (cd /opt/sbrain/codex.new && npm ci --omit=dev --ignore-scripts --no-audit --no-fund --silent)
+  case "$(uname -m)" in
+    x86_64|amd64) carch=x64; triple=x86_64-unknown-linux-musl ;;
+    aarch64|arm64) carch=arm64; triple=aarch64-unknown-linux-musl ;;
+    *) echo "unsupported CPU $(uname -m)" >&2; exit 1 ;;
+  esac
+  install -d /opt/sbrain/codex.new/bin
+  ln -sfn "/opt/sbrain/codex/node_modules/@openai/codex-linux-$carch/vendor/$triple/bin/codex" /opt/sbrain/codex.new/bin/codex
+  echo "$PIN" > /opt/sbrain/codex.new/.pin
+  rm -rf /opt/sbrain/codex
+  mv /opt/sbrain/codex.new /opt/sbrain/codex
+fi
+/opt/sbrain/codex/bin/codex --version
 
 say "stop sbrain, migrate"
 # A contracting migration must not run under the old serve (D-257); stopping an inactive unit is a no-op. Stopping it

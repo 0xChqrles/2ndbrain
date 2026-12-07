@@ -48,7 +48,8 @@ export const COUNTED_TABLES = [
 ] as const;
 
 /**
- * Data-dir entries a backup keeps (relative to the data dir; the Lead login is left out). `mirrors` (the default
+ * Data-dir entries a backup keeps (relative to the data dir; the Lead login and the codex homes, `codex/<account>`, are
+ * left out: a restored ChatGPT refresh token may already be rotated, so a codex account signs in again, plan C9, D-303). `mirrors` (the default
  * SBRAIN_MIRRORS_DIR) and `worktrees` go together: restored to the same paths, each Lead worktree is again linked to
  * its base clone with its commits. A worktree whose link is broken (a base clone elsewhere, not restored) is moved
  * aside on the next run and a fresh one is made (ensureWorktree), so its files are kept either way. `missions`: the

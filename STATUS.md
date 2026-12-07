@@ -137,8 +137,9 @@ rules and the full heartbeat digest (step 7).
 Built so far: the route table, migration 0022, the lane configuration, the proxy per lane, the picker and its wiring,
 the brief's `Lanes:` line with alert 3 on an exhausted ladder, the `CodingAgentDriver` seam with the Claude driver
 extracted, the Codex app-server JSON-RPC client with its vendored protocol types and a fake app-server, the Codex
-driver (D-285 to D-302). The full owner live-check list is gathered by the step's docs commit (plan B3); added by
-commits 7 to 10 [UNVERIFIED]:
+driver, the codex poller with ledger rows for codex turns, `sbrain codex login|status` and the codex deploy pin
+(D-285 to D-303). The full owner live-check list is gathered by the step's docs commit (plan B3); added by commits 7
+to 11 [UNVERIFIED]:
 
 - *Lanes line and alert 3* (D-295): the brief's `Lanes:` line, `sbrain status` and `/status` on live plan headers
   (plan A and B), a codex account and a paid Gemini key; alert 3 paging once when both plans are at their reserve with
@@ -157,6 +158,15 @@ commits 7 to 10 [UNVERIFIED]:
   the account's usage page roughly; a turn interrupted at a small session budget; `sbrain halt` with a Codex turn
   running a shell command kills the app-server and its children within a second; when `thread/turns/list` first
   lists a turn `turn/start` accepted (D-302: an empty read-back is never trusted, the server is killed).
+- *Codex accounts and poller* (D-303), on the VPS: `deploy.sh` installs the pin (`/opt/sbrain/codex/bin/codex
+  --version` prints 0.173.0: the musl binary path in the platform package); `sudo sbrain codex login main` signs in with
+  a device code and leaves `data/codex/main` at mode 0700; `sudo sbrain codex status` says signed in; after a serve
+  restart, `plan_windows` holds `codex/main` `5h` and `7d` rows within a minute whose utilization and reset times match
+  the account's usage page (this checks the `codex` bucket, the window durations 300 and 10080 and `resetsAt` in
+  seconds); the brief's `Lanes:` line shows the account; during a codex turn the rows move with
+  `account/rateLimits/updated`; each codex turn adds one ledger row with its session and a token total near the usage
+  page's; `sudo sbrain halt` during a poll leaves no `codex app-server` running; after a restore test, the account
+  signs in again.
 
 ### Done
 

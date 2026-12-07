@@ -15,8 +15,8 @@ Group=sbrain
 WorkingDirectory=/srv/sbrain/app
 EnvironmentFile=/etc/sbrain/sbrain.env
 Environment=CREDENTIALS_DIRECTORY=/etc/sbrain/creds NODE_ENV=production OTEL_SDK_DISABLED=true
-# The agents' Bash tool finds the pinned node and claude first, then the system's tools.
-Environment=PATH=/opt/sbrain/claude/bin:/opt/sbrain/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# The agents' Bash tool finds the pinned node, claude and codex first, then the system's tools.
+Environment=PATH=/opt/sbrain/claude/bin:/opt/sbrain/codex/bin:/opt/sbrain/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 ExecStart=/opt/sbrain/node/bin/node /srv/sbrain/app/sbrain/dist/main.js serve --connectors
 Restart=always
 RestartSec=5

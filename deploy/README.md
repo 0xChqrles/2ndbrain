@@ -8,7 +8,7 @@ the same script.
 | Path | What |
 |---|---|
 | `deploy/provision.sh` | fresh host → instance (packages, pinned Node 24 and restic, users, database, units, first deploy) |
-| `deploy/deploy.sh` | every later deploy: pull, install, build, the Claude CLI pin (`deploy/claude`), migrate, restart, selftest |
+| `deploy/deploy.sh` | every later deploy: pull, install, build, the Claude CLI pin (`deploy/claude`), the Codex CLI pin (`deploy/codex`), migrate, restart, selftest |
 | `deploy/systemd/sbrain.service` | the service: `sbrain serve --connectors` as user `sbrain` |
 | `deploy/systemd/sbrain-{backup,restore-test,heartbeat,nightly}.{service,timer}` | the ops timers |
 | `deploy/tmpfiles.d/sbrain.conf` | `/run/sbrain/halt` (the halt sentinel's directory) |
@@ -51,6 +51,12 @@ Then, as the script prints:
 3. `sudo systemctl enable --now sbrain sbrain-backup.timer sbrain-restore-test.timer sbrain-heartbeat.timer sbrain-nightly.timer`
 4. `sudo sbrain backup && sudo sbrain restore-test && sudo sbrain ops arm` (arms the dead-man table)
 5. `sudo sbrain status`
+6. Optional, the codex lane (a ChatGPT plan, D-303): `sudo sbrain codex login <account>` (a short label such as `main`)
+   makes `data/codex/<account>` (mode 0700, its `CODEX_HOME`) and runs `codex login --device-auth` there: open the URL
+   it prints and enter the code. Sign in on this host, never by copying a `~/.codex` from another machine (the two
+   copies share a refresh token and break each other). Then `sudo systemctl restart sbrain`: serve polls each account's
+   rate limits every 5 minutes; `sudo sbrain codex status` shows them. The codex homes are not backed up: after a
+   restore, sign in again.
 
 Secrets are plain files readable by the `sbrain` group only (D-226): the service, the CLI and the agent sessions (which
 run as `sbrain`, D-241) read them. They are not in any backup: keep your own copy.
@@ -104,7 +110,7 @@ Alerts 3 and 4 are interrupts. Alerts 1 and 2 go into the daily brief. **The hea
 every 5 minutes while serve runs. Use any push monitor (healthchecks.io, Uptime Kuma, Better Stack): when the pings
 stop, it alerts you. That covers "the box is down" without any code on the box.
 
-**Backups** (nightly 03:30): `pg_dump -Fc`, plus attachments, the cockpit keys, the Lead worktrees and the repo base clones (with the Leads' commits), in one restic snapshot to
+**Backups** (nightly 03:30): `pg_dump -Fc`, plus attachments, the cockpit keys, the Lead worktrees and the repo base clones (with the Leads' commits; not the codex homes), in one restic snapshot to
 `SBRAIN_BACKUP_REPO`. Use an off-box target: `rest:` (ideally rest-server `--append-only`, with
 `SBRAIN_BACKUP_APPEND_ONLY=1`; then pruning runs from elsewhere), `s3:` with object lock, or `sftp:`. Retention is
 7 daily, 4 weekly, 6 monthly.

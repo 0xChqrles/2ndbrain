@@ -21,6 +21,7 @@ import type {
   ClientRequestMap, GetAccountRateLimitsResponse, InitializeResponse, ModelListResponse, RequestId, ServerNotificationMap,
   ServerRequestMap, ThreadReadResponse, ThreadStartResponse, ThreadTurnsListResponse, TurnStartResponse,
 } from '../../src/harness/codex/protocol/index.js';
+import type { RateLimitSnapshot } from '../../src/harness/codex/protocol/v2/RateLimitSnapshot.js';
 import type { Thread } from '../../src/harness/codex/protocol/v2/Thread.js';
 import type { ThreadItem } from '../../src/harness/codex/protocol/v2/ThreadItem.js';
 import type { TokenUsageBreakdown } from '../../src/harness/codex/protocol/v2/TokenUsageBreakdown.js';
@@ -72,6 +73,10 @@ export interface FakeScript {
   exitOn?: { method: string; code: number };
   /** The `account/rateLimits/read` result; an `account/rateLimits/updated` is sent with each turn when set. */
   rateLimits?: GetAccountRateLimitsResponse;
+  /** The `account/rateLimits/updated` sent with each turn instead of `rateLimits.rateLimits` (a sparse rolling update). */
+  rateLimitsUpdate?: RateLimitSnapshot;
+  /** No account signed in: `account/rateLimits/read` gets the real server's -32600 (probed on 0.173.0, D-303). */
+  signedOut?: boolean;
   /** The `model/list` ids (default `gpt-6.2-sol`, `gpt-6.2-astra`). */
   models?: string[];
   /** Frames written right after `initialized`: notifications sbrain does not read, unknown fields, garbage lines. */
@@ -179,7 +184,8 @@ export function serveFakeAppServer(input: Readable, output: Writable, script: Fa
     if (script.reroute !== undefined) {
       notify('model/rerouted', { threadId, turnId: turn.id, fromModel: script.reroute.from, toModel: script.reroute.to, reason: 'highRiskCyberActivity' });
     }
-    if (script.rateLimits !== undefined) notify('account/rateLimits/updated', { rateLimits: script.rateLimits.rateLimits });
+    const update = script.rateLimitsUpdate ?? script.rateLimits?.rateLimits;
+    if (update !== undefined) notify('account/rateLimits/updated', { rateLimits: update });
     const items: ThreadItem[] = [];
     for (const name of script.tools ?? []) {
       const id = `item-${++seq}`;
@@ -278,6 +284,7 @@ export function serveFakeAppServer(input: Readable, output: Writable, script: Fa
         return respond(id, 'thread/turns/list', { data, nextCursor: null, backwardsCursor: null } satisfies ThreadTurnsListResponse);
       }
       case 'account/rateLimits/read': {
+        if (script.signedOut === true) return fail(id, -32600, 'codex account authentication required to read rate limits');
         const empty: GetAccountRateLimitsResponse = { ordinaryUsageAllowed: true, rateLimitsByLimitId: null, rateLimitResetCredits: null,
           accountId: null, rateLimitUpsell: null, rateLimits: { limitId: 'codex', limitName: null, normalModelSlug: null, primary: null,
             secondary: null, credits: null, individualLimit: null, spendControlReached: null, planType: 'plus', rateLimitReachedType: null } };

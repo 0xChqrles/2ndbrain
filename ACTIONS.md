@@ -245,6 +245,11 @@ never burns a lane (§12):
 
 The ledger is the proxy's (built); the Codex poller and the API lanes add rows to it (§16 step 4).
 
+*As built (D-303, step 4):* each codex turn adds one ledger row on its session (lane `codex`, provider `openai`,
+`tokens` = the turn's total tokens as Codex reports them, no dollars: the ChatGPT plan bills it), so a session's
+ledger sum, which the proxy and the consult budget read, counts its codex turns; the codex poller writes each account's
+windows to `plan_windows`. Both writers are in `llmproxy/` like the proxy's.
+
 *As built (D-290, step 4):* every proxy ledger row carries the lane and account of the credential that served it.
 The plan reserve is checked per lane, on the session's own lane. Calls on the Console key (`claude-api`) are
 settled in micro-dollars (`ledger.usd_micros`) from the response usage and a price table (`llmproxy/prices.ts`

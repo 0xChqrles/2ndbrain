@@ -14,6 +14,8 @@
 //                   process trees) on the sentinel;
 //                   its reconciler writes a halt whose DB step failed to the DB once it answers (D-216)
 //   connectors      `--connectors`: one per active slack / telegram_user source, in this process
+//   codex poller    with a codex account configured: each account's rate limits into plan_windows every 5 min, through
+//                   a short-lived stdio `codex app-server` registered for halt (llmproxy/codex-poller.ts, D-303)
 //
 // One serve per database (D-113): it holds an advisory lock for its life, and at boot recovers what a dead
 // predecessor left in flight (jobs, runs, sessions, consults, executions; #17, ARCHITECTURE.md §13.2 "Crash points"),
@@ -28,7 +30,8 @@
 // (core/lanes.ts: claude-oauth-token, claude-oauth-token-b, anthropic-api-key, gemini-api-key, <data>/codex/<account>;
 // in dev SBRAIN_CRED_<NAME>, or CLAUDE_CODE_OAUTH_TOKEN and GEMINI_API_KEY); telegram-bot-token (TELEGRAM_BOT_TOKEN) with
 // SBRAIN_TELEGRAM_OWNER_ID / TELEGRAM_OWNER_ID; SBRAIN_HALT_SENTINEL; SBRAIN_DATA_DIR; SBRAIN_MIRRORS_DIR;
-// SBRAIN_CLAUDE_BIN (default `claude`, the step runner's and the agent sessions'); SBRAIN_STEP_CASSETTES=<dir>
+// SBRAIN_CLAUDE_BIN (default `claude`, the step runner's and the agent sessions'); SBRAIN_CODEX_BIN (default `codex`)
+// and SBRAIN_CODEX_MAX_SESSIONS (core/lanes.ts codexRuntime); SBRAIN_STEP_CASSETTES=<dir>
 // with SBRAIN_STEP_CASSETTE_MODE=record|update|replay to record or replay the step traffic (stable ids).
 
 import type { Server } from 'node:http';
@@ -52,6 +55,8 @@ import { startHaltWatcher } from './halt/watch.js';
 import type { LeadEngine, LeadResult } from './harness/lead.js';
 import { pruneWorktrees } from './harness/repo.js';
 import { createMeteringProxy, type ProxyLanes } from './llmproxy/proxy.js';
+import { startCodexPoller, type CodexPoller } from './llmproxy/codex-poller.js';
+import type { CodexLaneConfig } from './core/lanes.js';
 import type { HeadroomConfig } from './llmproxy/headroom.js';
 import { createLanePicker } from './llmproxy/picker.js';
 import type { PoolLanes } from './llmproxy/pool.js';
@@ -99,6 +104,11 @@ export interface ServeOptions {
    * the proxy's shed policy). Absent (tests, the replay and crash harnesses): no pick, every session on the default plan.
    */
   pool?: { lanes: PoolLanes; models: Models } | null;
+  /**
+   * The codex accounts and binary (core/lanes.ts): the poller writes each account's windows (D-303). Absent or with no
+   * account (tests, the replay and crash harnesses): no codex process is ever started. `pollMs`: tests.
+   */
+  codex?: { accounts: readonly CodexLaneConfig[]; bin: string; pollMs?: number | null } | null;
   mcp: { host: string; port: number };
   /**
    * Without it no card is delivered (they stay pending; `sbrain trace` shows them). `botId` (the bot token's numeric
@@ -260,7 +270,9 @@ export async function startServe(o: ServeOptions): Promise<Served> {
   const servers: Server[] = [];
   let cockpit: CockpitHandle | null = null;
   let web: WebHandle | null = null;
+  let codexPoller: CodexPoller | null = null;
   const teardown = async (): Promise<void> => {
+    await codexPoller?.stop();
     await web?.stop();
     await cockpit?.stop();
     await Promise.all(servers.map(close));
@@ -351,7 +363,14 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     const monitor = o.monitorMs === undefined || o.monitorMs === null ? null
       : startMonitor({ sql, log, deps: { sql, now: clock.now, notifier, timeZone: gate.timeZone, log }, everyMs: o.monitorMs,
         pool: headroom });
-    log.info('serve started', { proxy: proxyUrl, mcp: mcpUrl, cockpit: live !== null, time_zone: gate.timeZone, env: o.env });
+    // The codex accounts' windows (plan C7): polled every 5 min, never while halted; nothing at all without an account.
+    // Its onRateLimits / onTurnUsage are the codex engine's metering hooks once missions route to codex (plan commit 12).
+    if (o.codex && o.codex.accounts.length > 0) {
+      codexPoller = startCodexPoller({ sql, accounts: o.codex.accounts, codexBin: o.codex.bin, haltSentinel: o.haltSentinel, log,
+        ...(o.codex.pollMs !== undefined ? { everyMs: o.codex.pollMs } : {}) });
+    }
+    log.info('serve started', { proxy: proxyUrl, mcp: mcpUrl, cockpit: live !== null, time_zone: gate.timeZone, env: o.env,
+      codex_accounts: o.codex?.accounts.length ?? 0 });
 
     return {
       proxyUrl, mcpUrl, gate, notifier,
@@ -489,6 +508,7 @@ export const main: EntryMain = async (argv) => {
       leadEngine: { kind: 'claude-cli', proxyUrl, credentials, claudeBin: env['SBRAIN_CLAUDE_BIN'] ?? 'claude', models },
       proxy: { ...addr.proxy, googleApiKey: lanes.gemini?.key ?? null, shed, lanes: { fingerprints: laneFingerprints(lanes), default: claudeLane } },
       pool: { lanes: poolLanes(lanes), models },
+      codex: { accounts: lanes.codex, bin: lanes.codexRuntime.bin },
       mcp: addr.mcp,
       telegram,
       web: webOptionsFromEnv(env),

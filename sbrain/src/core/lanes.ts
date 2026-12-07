@@ -7,8 +7,11 @@
 //   claude-b     b          claude-oauth-token-b   (plan B)           CLAUDE_CODE_OAUTH_TOKEN
 //   claude-api   default    anthropic-api-key      (Console key)      ANTHROPIC_API_KEY
 //   gemini-api   default    gemini-api-key         (billing-enabled)  none: the proxy injects it (D-118)
-//   codex        <name>     <dataDir>/codex/<name>, a CODEX_HOME signed in with `codex login --device-auth`
+//   codex        <name>     <dataDir>/codex/<name>, a CODEX_HOME (mode 0700) signed in with `sbrain codex login <name>`
+//                           (`codex login --device-auth` under it, plan C9); never copied from another machine
 //
+// The codex runtime (D-303): SBRAIN_CODEX_BIN (default `codex`; on the VPS the pinned /opt/sbrain/codex/bin/codex,
+// deploy/codex/) and SBRAIN_CODEX_MAX_SESSIONS (concurrent sessions per account, default 2, plan C9).
 // Dev (SBRAIN_ENV=dev): `SBRAIN_CRED_<NAME>` (core/config.ts readCredential), e.g. SBRAIN_CRED_CLAUDE_OAUTH_TOKEN_B
 // in ~/.config/2ndbrain/dev.env; the older names CLAUDE_CODE_OAUTH_TOKEN (plan A) and GEMINI_API_KEY are still read.
 // There is no dev ANTHROPIC_API_KEY variable: one in a shell would reach every Claude Code the owner runs.
@@ -58,12 +61,35 @@ export interface CodexLaneConfig {
   home: string;
 }
 
+/** How sbrain runs codex for every account: the binary and the per-account session cap (plan C9, C10; D-303). */
+export interface CodexRuntime {
+  bin: string;
+  maxSessions: number;
+}
+
 export interface Lanes {
   /** Configured Claude lanes, in config order. */
   claude: readonly ClaudeLaneConfig[];
   gemini: GeminiLaneConfig | null;
   /** Codex accounts (existing `<dataDir>/codex/<account>` directories), by name. */
   codex: readonly CodexLaneConfig[];
+  codexRuntime: CodexRuntime;
+}
+
+/** The codex runtime from the env (SBRAIN_CODEX_BIN, SBRAIN_CODEX_MAX_SESSIONS); a malformed cap throws. */
+export function codexRuntime(env: NodeJS.ProcessEnv = process.env): CodexRuntime {
+  const raw = env['SBRAIN_CODEX_MAX_SESSIONS']?.trim();
+  const maxSessions = raw === undefined || raw === '' ? 2 : Number(raw);
+  if (!Number.isSafeInteger(maxSessions) || maxSessions < 1 || maxSessions > 64) {
+    throw new Error('SBRAIN_CODEX_MAX_SESSIONS must be a whole number from 1 to 64');
+  }
+  return { bin: env['SBRAIN_CODEX_BIN']?.trim() || 'codex', maxSessions };
+}
+
+/** A codex account's CODEX_HOME: `<dataDir>/codex/<account>` (plan C9). Throws on a name that is not a label. */
+export function codexHome(dataDir: string, account: string): string {
+  if (!CODEX_ACCOUNT_RE.test(account)) throw new Error(`codex account names are short labels (${CODEX_ACCOUNT_RE.source}), not ${JSON.stringify(account)}`);
+  return join(dataDir, 'codex', account);
 }
 
 const CLAUDE_SPECS: readonly { lane: ClaudeLane; account: string; credential: string; kind: ClaudeAuth['kind']; devAlias?: string }[] = [
@@ -136,6 +162,7 @@ export async function loadLanes(cfg: InstanceConfig, env: NodeJS.ProcessEnv = pr
     claude,
     gemini: g === null ? null : { lane: 'gemini-api', account: 'default', credential: 'gemini-api-key', key: g },
     codex: codexAccounts(cfg.dataDir),
+    codexRuntime: codexRuntime(env),
   };
 }
 

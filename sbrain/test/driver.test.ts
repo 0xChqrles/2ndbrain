@@ -161,6 +161,41 @@ describe('the Claude driver (plan M1)', () => {
     expect(starts.map((x) => x.input)).toEqual(['first', 'second']);
   });
 
+  it('a fresh session whose turn never reached Claude Code keeps --session-id; a missing binary does too (D-298)', async () => {
+    // A stand-in that dies at startup on its first start (no stream line, so no transcript), then answers.
+    const log = join(scratch, 'claude-dies.jsonl');
+    const js = join(scratch, 'claude-dies.cjs');
+    writeFileSync(js, `
+      const fs = require('node:fs');
+      const first = !fs.existsSync(${JSON.stringify(log)});
+      fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ argv: process.argv.slice(2) }) + '\\n');
+      if (first) process.exit(1);
+      process.stdin.resume();
+      process.stdin.on('end', () => {
+        for (const l of ${JSON.stringify(lines)}) process.stdout.write(l + '\\n');
+        process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'the answer' }) + '\\n');
+      });`);
+    const bin = join(scratch, 'claude-dies');
+    writeFileSync(bin, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(js)} "$@"\n`);
+    chmodSync(bin, 0o755);
+    const s = await claudeDriver({ ...ENGINE, claudeBin: bin }).open({ ...OPEN, cwd: scratch, start: { kind: 'fresh' } });
+    expect(await s.turn('one', { timeoutMs: 10_000 })).toMatchObject({ ok: false, reason: 'failed' });
+    expect(await s.turn('two', { timeoutMs: 10_000 })).toMatchObject({ ok: true, text: 'the answer' });
+    expect(await s.turn('three', { timeoutMs: 10_000 })).toMatchObject({ ok: true });
+    await s.close();
+    const argvs = readFileSync(log, 'utf8').trim().split('\n').map((l) => (JSON.parse(l) as { argv: string[] }).argv);
+    expect(argvs.map(continuity)).toEqual([['--session-id', s.engineSessionId], ['--session-id', s.engineSessionId], ['--resume', s.engineSessionId]]);
+
+    // A spawn error (the binary not there yet) resolves the turn as failed without a process: the next turn, once the
+    // binary exists, still names the session with --session-id.
+    const gone = await claudeDriver({ ...ENGINE, claudeBin: join(scratch, 'claude-late') }).open({ ...OPEN, cwd: scratch, start: { kind: 'fresh' } });
+    expect(await gone.turn('one', { timeoutMs: 10_000 })).toMatchObject({ ok: false, reason: 'failed', detail: 'exit null' });
+    const late = recorder('claude-late', lines);
+    expect(await gone.turn('two', { timeoutMs: 10_000 })).toMatchObject({ ok: true });
+    await gone.close();
+    expect(late.starts().map((x) => continuity(x.argv))).toEqual([['--session-id', gone.engineSessionId]]);
+  });
+
   it('a resume passes --resume from the first turn; a one-off passes neither and takes one turn', async () => {
     const r = recorder('claude-resume');
     const d = claudeDriver({ ...ENGINE, claudeBin: r.bin });

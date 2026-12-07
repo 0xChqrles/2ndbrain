@@ -3,9 +3,9 @@
 //   • A turn is one headless `claude -p` process on the session's lane (the engine's `lane`, the pick's, D-293): the
 //     prompt on stdin, the final assistant text from the stream-json `result` line, killed with its whole tree by a
 //     halt, the timeout, the caller's signal or interrupt() (core/proctree.ts; D-274).
-//   • Continuity is Claude Code's transcript (§5.5): `fresh` names the session with a new UUID (`--session-id` on the
-//     first turn, `--resume` on later ones), `resume` passes `--resume <id>` from the first turn, `once` passes neither
-//     (the CLI names a session nobody resumes) and takes a single turn.
+//   • Continuity is Claude Code's transcript (§5.5): `fresh` names the session with a new UUID (`--session-id` until a
+//     turn reached Claude Code, `--resume` after; D-298), `resume` passes `--resume <id>` from the first turn, `once`
+//     passes neither (the CLI names a session nobody resumes) and takes a single turn.
 //   • Usage is the CLI's per-response count, summed per turn and over the session (the proxy ledger meters, D-104).
 
 import { randomUUID } from 'node:crypto';
@@ -25,7 +25,11 @@ class ClaudeSession implements DriverSession {
   readonly #engine: ClaudeCliEngine;
   readonly #o: Omit<DriverOpen, 'systemAppend'> & { systemAppend: string };
   readonly #id: string | null;
-  /** Whether the transcript exists (a resume, or a turn ran): the next turn passes `--resume`. */
+  /**
+   * Whether the transcript exists (a resume, or a turn whose stream showed Claude Code ran the session): the next turn
+   * passes `--resume`. A turn that never got that far (a spawn error, a process dead at startup or killed before its
+   * init line) leaves it as it was, so a fresh session keeps `--session-id` (D-298).
+   */
   #begun: boolean;
   #turnsTaken = 0;
   #turns: TurnUsage[] = [];
@@ -64,8 +68,8 @@ class ClaudeSession implements DriverSession {
         secrets: [...claudeSecrets(this.#engine.credentials), this.#o.sessionToken], onEvent: t.onEvent });
     } finally {
       this.#running = null;
-      if (this.#id !== null) this.#begun = true;
     }
+    if (this.#id !== null && (o.state.inits.length > 0 || o.state.turns.length > 0 || o.state.result !== null)) this.#begun = true;
     const durationMs = Date.now() - started;
     this.#turns.push(...o.state.turns);
     const u = turnsUsage(o.state.turns);

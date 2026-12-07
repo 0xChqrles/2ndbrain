@@ -512,9 +512,10 @@ interrupt and resume.
 > one-off the engine names; `fresh`, a new session whose id it returns; `resume <id>`), runs one turn at a time (the
 > final message, the tool calls, the turn's usage), takes `interrupt()`, reports `started` / `tool_call` / `finished`
 > events (metadata only) and the session's summed usage, and is closed; it never re-sends a turn. The `claude` driver
-> (`harness/claude-driver.ts`) is the existing launch behind it, one `claude -p` per turn (`--session-id` first, then
-> `--resume`), with argv, stdin and env pinned by `test/driver.test.ts` snapshots taken before the extraction. Serve's
-> background runs (missions, mission reports, the CoS heartbeat) go through `driverFor(engine, lane)`, which also gives
+> (`harness/claude-driver.ts`) is the existing launch behind it, one `claude -p` per turn (`--session-id` until a turn
+> reached Claude Code, then `--resume`; D-298), with argv, stdin and env pinned by `test/driver.test.ts` snapshots taken
+> before the extraction. Serve's background runs (missions, mission reports, the CoS heartbeat) go through
+> `driverFor(engine, lane)`, which also gives
 > the `fixture` driver (the scripted `agentRunReply`) in CI and replay; CoS owner turns resume through the same
 > interface (`harness/session.ts`). Consults and `sbrain attach` keep Claude's own launch (plan L7). `codex` comes with
 > plan commits 9–10; nothing writes `mission_events` yet (plan M3).

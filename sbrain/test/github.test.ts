@@ -5,7 +5,7 @@ import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { gateRegistry } from '../src/gate/actions.js';
-import { approve, getCard, openSession, propose, reconcileStuck, runOutbox, type GateDeps } from '../src/gate/gateway.js';
+import { openSession, propose, reconcileStuck, runOutbox, type GateDeps } from '../src/gate/gateway.js';
 import {
   bodyWithMarker,
   fetchGitHubClient,
@@ -78,13 +78,15 @@ describe('github.issue.create spec', () => {
     ]);
   });
 
-  it('is unavailable wherever no executor is configured; a real domain reaches any repo, synthetic only listed ones', () => {
+  it('every real domain is served (D-318); synthetic only on its listed test repos; no token fails cleanly at execution', async () => {
     const p = params();
     const d = spec.derive(p, derive);
     const deny = (s: typeof spec, domain: string, pp = p) => s.unavailable?.(pp, d, { domain }) ?? null;
-    expect(deny(githubIssueCreate(null), 'personal')).toBe('no_executor_for_domain');
+    expect(deny(githubIssueCreate(null), 'personal')).toBeNull();
     expect(deny(githubIssueCreate(null), 'synthetic')).toBe('no_executor_for_domain');
-    expect(deny(spec, 'work')).toBe('no_executor_for_domain');
+    expect(deny(spec, 'work')).toBeNull();
+    await expect(githubIssueCreate(null).execute(p, { sql: (async () => []) as never, idemKey: IDEM, domain: 'work' }))
+      .rejects.toThrow(new NotSentError('github_not_configured'));
     expect(deny(spec, 'personal')).toBeNull();
     expect(deny(spec, 'synthetic')).toBeNull();
     expect(deny(spec, 'synthetic', params({ repo: 'example-org/real' }))).toBe('repo_not_allowed_for_domain');
@@ -224,15 +226,11 @@ describe.skipIf(!TEST_DB_URL)('github.issue.create through the gateway (live dat
     now = new Date('2026-12-01T09:00:00Z');
   });
 
+  /** An issue queued at once (no approval cards, D-318). */
   async function approvedIssue(domain = 'personal', title = 'Scheduler strategy X') {
     const s = await openSession(db.sql, deps, { agentId: 'cos', domain, originChannel: 'event' });
-    const p = await propose(db.sql, deps, { ask: true, sessionId: s.id, caseId: null, what: 'Track the follow-up', why: 'Owner asked', recommend: 'Open an issue',
+    return propose(db.sql, deps, { sessionId: s.id, caseId: null, what: 'Track the follow-up', why: 'Owner asked', recommend: 'Open an issue',
       actions: [{ type: 'github.issue.create', params: { repo: REPO, title, body: 'Body text.' } }] });
-    if (!p.ok) return p;
-    const card = await getCard(db.sql, deps, p.proposalId);
-    const a = await approve(db.sql, deps, { proposalId: p.proposalId, renderedHash: card?.renderedHash.slice(0, 8) ?? '', channel: 'telegram' });
-    if (!a.ok) throw new Error(a.reason);
-    return p;
   }
   const execRow = async (proposalId: string) => (await db.sql<{ status: string; external_ref: string | null; idem_key: Buffer; error: string | null }[]>`
     SELECT e.status, e.external_ref, e.idem_key, e.error FROM executions e JOIN actions a ON a.id = e.action_id

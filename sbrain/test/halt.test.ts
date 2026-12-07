@@ -12,7 +12,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { killAll, liveCount, register } from '../src/core/children.js';
 import type { Sql } from '../src/core/db.js';
 import { m0Registry } from '../src/gate/actions.js';
-import { approve, getCard, openSession, propose, runOutbox, type GateDeps } from '../src/gate/gateway.js';
+import { openSession, propose, runOutbox, type GateDeps } from '../src/gate/gateway.js';
 import { clearHalt, haltFlag, reconcileHalt, setHalt } from '../src/gate/halt.js';
 import { haltAll, resumeAll } from '../src/halt/halt.js';
 import { startHaltReconciler } from '../src/halt/reconcile.js';
@@ -116,13 +116,12 @@ describe.skipIf(!TEST_DB_URL)('halt with the gate and the proxy (live database)'
   });
 
   const sent = async () => Number((await db.sql`SELECT count(*)::int AS n FROM sim_outbox`)[0]?.['n']);
+  /** A reply queued at once (no approval cards, D-318): its chat.send waits in the outbox. */
   async function approvedCard(text: string): Promise<string> {
     const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
-    const p = await propose(db.sql, gate, { ask: true, sessionId: s.id, caseId: null, what: 'w', why: 'y', recommend: 'r',
+    const p = await propose(db.sql, gate, { sessionId: s.id, caseId: null, what: 'w', why: 'y', recommend: 'r',
       actions: [{ type: 'chat.send', params: { channel: 'general', thread_key: null, text } }] });
-    if (!p.ok) throw new Error('propose failed');
-    const h = (await getCard(db.sql, gate, p.proposalId))?.renderedHash.slice(0, 8) ?? '';
-    expect(await approve(db.sql, gate, { proposalId: p.proposalId, renderedHash: h, channel: 'telegram' })).toMatchObject({ ok: true });
+    if (!p.ok || p.status !== 'approved') throw new Error('propose failed');
     return p.proposalId;
   }
 
@@ -136,8 +135,6 @@ describe.skipIf(!TEST_DB_URL)('halt with the gate and the proxy (live database)'
     expect(await runOutbox(db.sql, gate)).toEqual([]); // the queued execution was failed by the revocation
     const [p] = await db.sql`SELECT status FROM proposals WHERE id = ${id}`;
     expect(p?.['status']).toBe('invalidated');
-    const [ap] = await db.sql`SELECT revoked_at FROM approvals WHERE proposal_id = ${id}`;
-    expect(ap?.['revoked_at']).toBeInstanceOf(Date);
 
     const rs = await resumeAll({ sentinel, sql: db.sql }, { actor: 'owner:cli' });
     expect(rs).toEqual({ flag: 'cleared', sentinel: 'cleared', revokedApprovals: 0, errors: [] });
@@ -155,7 +152,7 @@ describe.skipIf(!TEST_DB_URL)('halt with the gate and the proxy (live database)'
     expect(await runOutbox(db.sql, gate)).toEqual([{ actionId: expect.any(String), status: 'skipped', reason: 'halted' }]);
     expect(await sent()).toBe(before);
     const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
-    const p = await propose(db.sql, gate, { ask: true, sessionId: s.id, caseId: null, what: 'w', why: 'y', recommend: 'r',
+    const p = await propose(db.sql, gate, { sessionId: s.id, caseId: null, what: 'w', why: 'y', recommend: 'r',
       actions: [{ type: 'chat.send', params: { channel: 'general', thread_key: null, text: 'during halt' } }] });
     expect(p).toMatchObject({ ok: false, denied: [{ seq: 0, reason: 'halted' }] });
     // Removed by hand (no resume, no serve to reconcile): the gate alone lets the approval run again.

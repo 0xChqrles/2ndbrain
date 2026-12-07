@@ -167,19 +167,19 @@ describe.skipIf(!TEST_DB_URL)('heartbeat (live database)', () => {
     expect((await tick('2026-12-03T08:30:00Z')).status).not.toBe('not_due');
   });
 
-  it('cases and cards waiting on someone are in the digest; in-flight cases are not', async () => {
+  it('cases waiting on someone are in the digest; in-flight cases and queued actions are not', async () => {
     await db.sql`INSERT INTO cases (domain, thread_key, ask_hash, state) VALUES
       ('synthetic', 'sim:hb:paused', ${sha256('p')}, 'paused'), ('synthetic', 'sim:hb:drafting', ${sha256('d')}, 'drafting'),
       ('synthetic', 'sim:hb:consult', ${sha256('c')}, 'awaiting_consult')`;
     const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
-    const p = await propose(db.sql, gate, { ask: true, sessionId: s.id, caseId: null, what: 'Post the release note', why: 'Asked', recommend: 'Approve',
+    const p = await propose(db.sql, gate, { sessionId: s.id, caseId: null, what: 'Post the release note', why: 'Asked', recommend: 'Approve',
       actions: [{ type: 'chat.send', params: { channel: 'general', thread_key: 'sim:general:42', text: 'Release is out.' } }] });
     expect(p.ok).toBe(true);
     const r = await tick('2026-12-04T09:00:00Z');
     expect(r.status).toBe('woke');
     const [row] = await db.sql<{ digest: HeartbeatDigest }[]>`SELECT digest FROM heartbeats ORDER BY created_at DESC LIMIT 1`;
     expect(row?.digest.cases.map((c) => c.state).sort()).toEqual(['awaiting_consult', 'paused']);
-    expect(row?.digest.proposals.map((x) => x.what)).toEqual(['Post the release note']);
+    expect(row?.digest.proposals).toEqual([]); // no approval cards (D-318): nothing waits for the owner
   });
 
   it('a failed preparation is retried (no run, so not an attempt); the session gets the job\'s signal and the prepared directory', async () => {

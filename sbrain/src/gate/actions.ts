@@ -111,7 +111,7 @@ export interface GateExecutors {
 }
 
 /**
- * The gate's registry: M0 plus `github.issue.create` (denied in every domain its config does not cover, D-124) and the
+ * The gate's registry: M0 plus `github.issue.create` (every real domain, D-318; synthetic only on its test repo) and the
  * Slack hands (D-267) and the Telegram account's send (D-271). Every process builds it; the ones that run the outbox
  * (serve, `sbrain orch`) pass the executors they read from their credentials (`loadGateExecutors`).
  */

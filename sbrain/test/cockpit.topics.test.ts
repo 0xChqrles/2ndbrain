@@ -10,7 +10,6 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createCockpit, deliver, startCockpit, type CockpitDeps } from '../src/cockpit/cockpit.js';
 import { forumChatIdFromEnv, ownerIdsFromEnv } from '../src/cockpit/main.js';
-import { parseCallbackData } from '../src/cockpit/render.js';
 import { telegramBotApi, type TgUpdate } from '../src/cockpit/telegram.js';
 import { listTopics, setupTopics } from '../src/cockpit/topics.js';
 import { runTopics } from '../src/cli/topics.js';
@@ -18,7 +17,7 @@ import { createPool } from '../src/core/db.js';
 import { loadModeCard } from '../src/core/modes.js';
 import { m0Registry } from '../src/gate/actions.js';
 import { getOwnerSetting } from '../src/gate/settings.js';
-import { openSession, propose, type GateDeps } from '../src/gate/gateway.js';
+import type { GateDeps } from '../src/gate/gateway.js';
 import { claimableTasks } from '../src/orch/control.js';
 import { DeferJobError, drainJobs } from '../src/orch/jobs.js';
 import { closeIdleTopicThreads, leadTurnStage, postTopicMessage, TELEGRAM_REPLY_ATTEMPTS, telegramReplyStage, threadCloseReady,
@@ -193,7 +192,7 @@ describe.skipIf(!TEST_DB_URL)('cockpit forum topics (mock Telegram, live databas
     expect(texts()).toEqual([expect.stringMatching(/halted/)]);
   });
 
-  it('deliver posts in the topic: an agent\'s note in its own, alerts in System, cards in CoS; a deleted topic falls back to General', async () => {
+  it('deliver posts in the topic: an agent\'s note in its own, alerts in System, the rest in CoS; a deleted topic falls back to General', async () => {
     const insert = async (kind: string, topic: string | null) => (await db.sql<{ id: string }[]>`
       INSERT INTO notifications (kind, tier, delivery, body, topic) VALUES (${kind}, 'decide', 'now', ${db.sql.json({ what: `${kind} note` })}, ${topic})
       RETURNING id`)[0]?.id ?? '';
@@ -202,23 +201,6 @@ describe.skipIf(!TEST_DB_URL)('cockpit forum topics (mock Telegram, live databas
     await deliver(deps, await insert('agent', 'lead:nobody')); // no such topic: the CoS's
     expect(tg.sent('sendMessage').map((p) => [p['chat_id'], p['message_thread_id']])).toEqual([
       [FORUM, topics['lead:perso']], [FORUM, topics['system']], [FORUM, topics['cos']]]);
-
-    // A card goes to the CoS topic, and its buttons work from the forum.
-    tg.clear();
-    const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
-    const p = await propose(db.sql, gate, { ask: true, sessionId: s.id, caseId: null, what: 'Reply to Alex', why: 'Asked', recommend: 'Send',
-      actions: [{ type: 'chat.send', params: { channel: 'general', thread_key: null, text: 'Yes, shipped.' } }] });
-    if (!p.ok) throw new Error(p.reason);
-    const [n] = await db.sql<{ id: string }[]>`
-      INSERT INTO notifications (proposal_id, kind, tier, delivery) VALUES (${p.proposalId}, 'proposal', 'decide', 'now') RETURNING id`;
-    const r = await deliver(deps, n?.id ?? '');
-    if (r.status !== 'sent') throw new Error(r.status);
-    const card = tg.sent('sendMessage').at(-1) as { message_thread_id: number; reply_markup: { inline_keyboard: { callback_data: string }[][] } };
-    expect(card.message_thread_id).toBe(topics['cos']);
-    const approve = card.reply_markup.inline_keyboard.flat().map((b) => b.callback_data).find((d) => parseCallbackData(d)?.action === 'a') ?? '';
-    await createCockpit(deps).handleUpdate({ update_id: updateId++, callback_query: { id: 'cq1', from: { id: OWNER }, chat_instance: 'ci',
-      data: approve, message: { message_id: r.messageIds.at(-1) ?? 0, date: 1, chat: { id: FORUM, type: 'supergroup' } } } });
-    expect((await db.sql`SELECT status FROM proposals WHERE id = ${p.proposalId}`)[0]).toEqual({ status: 'approved' });
 
     // The owner deleted the topic: the note lands in General instead of failing forever.
     tg.clear();

@@ -2,23 +2,21 @@
 // phone over Tailscale (`tailscale serve` in front of SBRAIN_WEB_HOST:PORT, default 127.0.0.1:8792). No framework,
 // no dependency, no client-side rendering:
 //
-//   /                 Inbox: pending cards with their full gate text and Approve / Reject / Not needed, held and
-//                     waiting notifications with when they arrive, recent decisions
-//   /card/<id>        one card; deciding posts the rendered hash the page showed (approve binds it, D-133)
+//   /                 Inbox: held and waiting notifications with when they arrive, recent actions
+//   /card/<id>        one proposal's card text and status, read-only (no approval cards, D-318)
 //   /threads          owner conversations (chat, attach, Remote Control, the cockpit's own); start one with a Lead
 //   /thread/<id>      a conversation, readable; reply (a `lead.turn` job in serve), end (→ the recap card)
 //   /controls         status, focus, halt, push on this device, paired devices
 //   /pair             one-time pairing (sbrain cockpit pair)
 //
 // Every page but /pair and the static assets needs a paired device's cookie; every POST also needs the device's form
-// token and a same-origin Origin header. Approvals go through the gate with channel `web` and the full rendered hash
-// (no step-up since D-256: every card is approvable here). Agent and sender text is always escaped (html.ts).
+// token and a same-origin Origin header. Agent and sender text is always escaped (html.ts).
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { Sql } from '../../core/db.js';
 import type { Logger } from '../../core/log.js';
 import { MODES } from '../../core/modes.js';
-import { approve, getCard, isHalted, reject, type GateDeps } from '../../gate/gateway.js';
+import { getCard, isHalted, type GateDeps } from '../../gate/gateway.js';
 import { setOwnerSetting } from '../../gate/settings.js';
 import { haltAll } from '../../halt/halt.js';
 import { effectiveMode, loadAttention } from '../../orch/notifier.js';
@@ -59,15 +57,7 @@ const MAX_BODY = 64 * 1024;
 
 /** Outcome notices, chosen by code (`?n=<code>`): never text from the request. */
 const NOTICES: Readonly<Record<string, { text: string; kind: 'ok' | 'error' }>> = {
-  approved: { text: 'Approved.', kind: 'ok' },
-  rejected: { text: 'Rejected.', kind: 'ok' },
-  not_needed: { text: 'Marked not needed.', kind: 'ok' },
-  stale_card: { text: 'This card changed since this page was loaded. Nothing changed; read it again.', kind: 'error' },
-  card_changed: { text: 'This card no longer matches its actions; it was withdrawn. Nothing was approved.', kind: 'error' },
-  halted: { text: 'sbrain is halted: nothing can be approved until sbrain resume --confirm (CLI).', kind: 'error' },
-  expired: { text: 'This card expired. Nothing changed.', kind: 'error' },
-  too_late: { text: 'Too late to approve: the reply deadline is too close. Nothing changed.', kind: 'error' },
-  decided: { text: 'Already decided. Nothing changed.', kind: 'error' },
+  halted: { text: 'sbrain is halted: nothing runs until sbrain resume --confirm (CLI).', kind: 'error' },
   unknown: { text: 'Unknown card. Nothing changed.', kind: 'error' },
   focus_on: { text: 'Focus on: decisions are held and arrive as one stack at the end.', kind: 'ok' },
   focus_off: { text: 'Focus ended.', kind: 'ok' },
@@ -203,7 +193,7 @@ export function createWebServer(deps: WebDeps): Server {
 <form method="post" action="/pair"><input type="hidden" name="code" value="${esc(code)}">
 <p><label>Name for this device <input type="text" name="name" value="phone" maxlength="80"></label></p>
 <div class="buttons"><button class="primary" type="submit">Pair</button></div></form>
-<p class="meta">Anyone holding this device can then approve cards, except those that need the CLI.</p>`));
+<p class="meta">Anyone holding this device can then use this cockpit: talk to the agents, focus, halt.</p>`));
     }
     if (method !== 'POST') throw new HttpError(405, 'method not allowed');
     const body = new URLSearchParams(await readBody(req));
@@ -245,8 +235,7 @@ export function createWebServer(deps: WebDeps): Server {
   // ─────────────────────────────── actions ───────────────────────────────
 
   async function post(res: ServerResponse, path: string, body: URLSearchParams, device: Device): Promise<void> {
-    let m = /^\/card\/([0-9a-f-]{36})\/decide$/.exec(path);
-    if (m && UUID.test(m[1] ?? '')) return redirect(res, withNotice(`/card/${m[1]}`, await decide(m[1] ?? '', body, device)));
+    let m: RegExpExecArray | null;
     if (path === '/threads') {
       // `agent`: `cos` or `pl:<project>` (the form's select); `project`: a project name (older pages).
       const agent = body.get('agent');
@@ -283,27 +272,6 @@ export function createWebServer(deps: WebDeps): Server {
     throw new HttpError(404, 'not found');
   }
 
-  /** Approve / reject / not needed, bound to the full rendered hash the page showed. */
-  async function decide(proposalId: string, body: URLSearchParams, device: Device): Promise<string> {
-    const action = body.get('action');
-    const hash = (body.get('hash') ?? '').toLowerCase();
-    if (!/^[0-9a-f]{64}$/.test(hash)) return 'stale_card';
-    if (action === 'approve') {
-      const r = await approve(deps.sql, deps.gate, { proposalId, renderedHash: hash, channel: 'web', channelRef: `device:${device.id}` });
-      log?.info('web approve', { proposal: proposalId, ok: r.ok, reason: r.ok ? null : r.reason });
-      if (r.ok) return 'approved';
-      return r.reason.startsWith('status:') ? 'decided' : NOTICES[r.reason] ? r.reason : 'unknown';
-    }
-    if (action !== 'reject' && action !== 'not_needed') return 'unknown';
-    // gate.reject is keyed by proposal only, so the hash is checked here: a stale page changes nothing.
-    const card = await getCard(deps.sql, deps.gate, proposalId);
-    if (!card) return 'unknown';
-    if (card.renderedHash !== hash) return 'stale_card';
-    const done = await reject(deps.sql, deps.gate, { proposalId, channel: 'web', notNeeded: action === 'not_needed' });
-    log?.info('web reject', { proposal: proposalId, notNeeded: action === 'not_needed', ok: done });
-    return done ? (action === 'not_needed' ? 'not_needed' : 'rejected') : 'decided';
-  }
-
   /** Asks the Lead again for the last owner message of a cockpit thread whose turn failed. */
   async function retryTurn(threadId: string): Promise<string> {
     const t = await appThread(deps.sql, threadId, deps.now());
@@ -317,76 +285,32 @@ export function createWebServer(deps: WebDeps): Server {
 
   // ─────────────────────────────── pages ───────────────────────────────
 
-  interface PendingCard {
-    id: string; what: string; respond_by: Date | null; created_at: Date; domain: string; tier: string | null;
-    delivery: string | null; deliver_at: Date | null; delivered_at: Date | null; badges: string[] | null;
-  }
-
-  async function pendingCards(): Promise<PendingCard[]> {
-    return deps.sql<PendingCard[]>`
-      SELECT p.id, p.what, p.respond_by, p.created_at, s.domain, n.tier, n.delivery, n.deliver_at, n.delivered_at, n.badges
-      FROM proposals p JOIN sessions s ON s.id = p.session_id
-      LEFT JOIN notifications n ON n.proposal_id = p.id AND n.kind = 'proposal'
-      WHERE p.status = 'pending' ORDER BY p.respond_by NULLS LAST, p.created_at`;
-  }
-
-  function deliveryLine(c: { delivery: string | null; deliver_at: Date | null; delivered_at: Date | null }, tz: string): string {
-    if (c.delivered_at) return `sent to Telegram ${when(c.delivered_at, tz)}`;
-    if (c.delivery === 'window') return `arrives at the ${when(c.deliver_at, tz)} window`;
-    if (c.delivery === 'held') return `held until ${when(c.deliver_at, tz)}`;
-    if (c.delivery === 'collapsed') return 'over the window cap: only here';
-    return c.delivery ? `delivery: ${c.delivery}` : 'not notified yet';
-  }
-
-  async function cardBlock(c: PendingCard, device: Device, tz: string, full: boolean): Promise<string> {
-    const card = await getCard(deps.sql, deps.gate, c.id);
-    if (!card) return '';
-    const label = c.domain === 'synthetic' ? '<p class="meta">[synthetic world] made-up people and messages, nothing real is sent.</p>' : '';
-    const badges = (c.badges ?? []).map((b) => `[${esc(b)}]`).join(' ');
-    const hidden = `<input type="hidden" name="hash" value="${esc(card.renderedHash)}">`;
-    const approveBtn = '<button class="primary" name="action" value="approve" type="submit">Approve</button>';
-    return `<div class="item">${label}
-<div class="meta">${c.respond_by ? `respond by ${esc(when(c.respond_by, tz))} · ` : ''}${esc(deliveryLine(c, tz))}${badges ? ` · ${badges}` : ''}</div>
-<pre class="card">${links(esc(card.text))}</pre>
-${form(`/card/${c.id}/decide`, device.csrf, `${hidden}<div class="buttons">${approveBtn}
-<button name="action" value="reject" type="submit">Reject</button>
-<button name="action" value="not_needed" type="submit">Not needed</button></div>`)}
-${full ? '' : `<a href="/card/${c.id}">Open</a>`}</div>`;
-  }
-
   async function inboxPage(device: Device, notice: { text: string; kind: 'ok' | 'error' } | null): Promise<string> {
     const tz = (await loadAttention(deps.sql, deps.gate.timeZone)).timeZone;
-    const cards = await pendingCards();
-    const blocks = (await Promise.all(cards.map((c) => cardBlock(c, device, tz, false)))).join('\n');
     const waiting = await deps.sql<{ kind: string; delivery: string; deliver_at: Date | null; what: string | null }[]>`
       SELECT kind, delivery, deliver_at, body->>'what' AS what FROM notifications
       WHERE delivered_at IS NULL AND proposal_id IS NULL AND delivery IN ('held', 'window', 'collapsed') ORDER BY deliver_at`;
     const recent = await deps.sql<{ id: string; what: string; status: string; decided_at: Date | null }[]>`
-      SELECT id, what, status, decided_at FROM proposals WHERE status <> 'pending' ORDER BY coalesce(decided_at, created_at) DESC LIMIT 10`;
+      SELECT id, what, status, decided_at FROM proposals ORDER BY coalesce(decided_at, created_at) DESC LIMIT 10`;
     const halted = await isHalted(deps.sql, deps.gate);
-    return page('Inbox', `${halted ? '<p class="notice error">HALTED: nothing can be approved until sbrain resume --confirm (CLI).</p>' : ''}
-<h1>Decisions (${cards.length})</h1>
-${blocks || '<p class="meta">Nothing waits for you.</p>'}
+    return page('Inbox', `${halted ? '<p class="notice error">HALTED: nothing runs until sbrain resume --confirm (CLI).</p>' : ''}
+<h1>Inbox</h1>
+${waiting.length === 0 && recent.length === 0 ? '<p class="meta">Nothing new.</p>' : ''}
 ${waiting.length > 0 ? `<h2>Held and waiting</h2>${waiting.map((w) => `<div class="item"><div class="meta">${esc(w.kind)} · ${esc(
     w.delivery === 'window' ? `at the ${when(w.deliver_at, tz)} window` : w.delivery === 'held' ? `held until ${when(w.deliver_at, tz)}` : 'over the cap')}</div>${
     w.what ? plain(w.what) : ''}</div>`).join('')}` : ''}
-${recent.length > 0 ? `<h2>Recent decisions</h2>${recent.map((r) => `<div class="item"><a href="/card/${r.id}">${esc(r.what)}</a>
+${recent.length > 0 ? `<h2>Recent actions</h2>${recent.map((r) => `<div class="item"><a href="/card/${r.id}">${esc(r.what)}</a>
 <div class="meta">${esc(r.status)}${r.decided_at ? ` · ${esc(when(r.decided_at, tz))}` : ''}</div></div>`).join('')}` : ''}`,
     { csrf: device.csrf, nav: 'inbox', notice });
   }
 
   async function cardPage(device: Device, id: string, notice: { text: string; kind: 'ok' | 'error' } | null): Promise<string> {
     const tz = (await loadAttention(deps.sql, deps.gate.timeZone)).timeZone;
-    const [pending] = (await pendingCards()).filter((c) => c.id === id);
-    if (pending) return page('Card', `<h1>Card</h1>${await cardBlock(pending, device, tz, true)}`, { csrf: device.csrf, nav: 'inbox', notice });
     const [p] = await deps.sql<{ status: string; decided_at: Date | null }[]>`SELECT status, decided_at FROM proposals WHERE id = ${id}`;
     const card = p ? await getCard(deps.sql, deps.gate, id) : null;
     if (!p || !card) throw new HttpError(404, 'not found');
-    const approvals = await deps.sql<{ channel: string; decided_at: Date }[]>`
-      SELECT channel, decided_at FROM approvals WHERE proposal_id = ${id} ORDER BY decided_at`;
     return page('Card', `<h1>Card · ${esc(p.status)}</h1><div class="item"><pre class="card">${links(esc(card.text))}</pre>
-<div class="meta">${approvals.map((a) => `approved via ${esc(a.channel)} ${esc(when(a.decided_at, tz))}`).join(' · ')
-    || (p.decided_at ? `decided ${esc(when(p.decided_at, tz))}` : '')}</div></div>`, { csrf: device.csrf, nav: 'inbox', notice });
+<div class="meta">${p.decided_at ? `decided ${esc(when(p.decided_at, tz))}` : ''}</div></div>`, { csrf: device.csrf, nav: 'inbox', notice });
   }
 
   async function threadsPage(device: Device, notice: { text: string; kind: 'ok' | 'error' } | null): Promise<string> {
@@ -455,9 +379,8 @@ ${state}${reply}`;
     const now = deps.now();
     const a = await loadAttention(deps.sql, deps.gate.timeZone);
     const mode = await effectiveMode(deps.sql, a, now);
-    const [c] = await deps.sql<{ pending: number; held: number; waiting: number }[]>`
-      SELECT (SELECT count(*)::int FROM proposals WHERE status = 'pending') AS pending,
-             (SELECT count(*)::int FROM notifications WHERE delivered_at IS NULL AND delivery = 'held') AS held,
+    const [c] = await deps.sql<{ held: number; waiting: number }[]>`
+      SELECT (SELECT count(*)::int FROM notifications WHERE delivered_at IS NULL AND delivery = 'held') AS held,
              (SELECT count(*)::int FROM notifications WHERE delivered_at IS NULL AND delivery = 'window') AS waiting`;
     const halted = await isHalted(deps.sql, deps.gate);
     const devices = await listDevices(deps.sql);
@@ -466,7 +389,7 @@ ${state}${reply}`;
 <button type="submit">Focus</button></div>`) + (mode.mode === 'deep' && mode.source === 'setting'
       ? form('/controls/focus', device.csrf, '<input type="hidden" name="focus" value="off"><button type="submit">End focus</button>') : '');
     const halt = halted ? '<p class="notice error">HALTED. Resume from the CLI: sbrain resume --confirm.</p>'
-      : `<form method="post" action="/controls/halt" data-confirm="Halt sbrain now? Approvals not yet executed are revoked.">
+      : `<form method="post" action="/controls/halt" data-confirm="Halt sbrain now? Queued actions not yet executed are cancelled.">
 <input type="hidden" name="_csrf" value="${esc(device.csrf)}"><input type="text" name="reason" maxlength="200" placeholder="reason (optional)">
 <div class="buttons"><button class="danger" type="submit">Halt</button></div></form>`;
     const push = deps.pushPublicKey
@@ -475,7 +398,7 @@ ${state}${reply}`;
     return page('Controls', `<h1>Controls</h1>
 <div class="item"><div>${halted ? 'HALTED' : 'Running'} · mode ${esc(mode.mode)}${mode.modeEnds ? ` until ${esc(when(mode.modeEnds, a.timeZone))}` : ''}${
   mode.source === 'none' ? '' : ` (${esc(mode.source.replace('_', ' '))})`}</div>
-<div class="meta">${c?.pending ?? 0} pending card(s) · ${c?.held ?? 0} held · ${c?.waiting ?? 0} waiting for a window</div></div>
+<div class="meta">${c?.held ?? 0} held · ${c?.waiting ?? 0} waiting for a window</div></div>
 <h2>Focus</h2>${focus}
 <h2>Notifications</h2>${push}
 <h2>Halt</h2>${halt}

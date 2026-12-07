@@ -5,9 +5,8 @@
 // new-recipient floor. What is left: the session is still live (revocation is the owner's kill switch for a runaway
 // tree: plan G7, D-256), halt, the registry and schema, and the action's own availability check (an executor that is not
 // configured for this domain can't run: that is reliability, not permission). There are no owner rules yet (D-247),
-// so an action that passes is allowed and a proposal executes at once (D-241, D-258); a proposal submitted with
-// `ask: true` (the caller chose to ask, or the owner's `ask_actions` setting names one of its types) waits for the
-// owner's approval instead (bundleDecision).
+// so an action that passes is allowed and a proposal executes at once (D-241, D-258). There are no approval cards
+// (D-318): nothing waits for the owner.
 
 import type { JsonObject } from '../core/hash.js';
 import type { ActionSpec, DeriveCtx, Derived, Registry } from './registry.js';
@@ -88,11 +87,8 @@ export function evaluate(registry: Registry, s: EvalSession, a: { type: string; 
   }
 }
 
-/**
- * Decision for a whole bundle: any deny denies all; otherwise it is allowed (it executes without an approval, D-241),
- * or it waits for the owner's approval when the proposal asks (`ask: true`, D-258).
- */
-export function bundleDecision(kinds: readonly DecisionKind[], ask = false): DecisionKind {
+/** Decision for a whole bundle: any deny denies all; otherwise it is allowed and executes at once (D-241, D-318). */
+export function bundleDecision(kinds: readonly DecisionKind[]): DecisionKind {
   if (kinds.length === 0 || kinds.includes('deny')) return 'deny';
-  return ask ? 'needs_approval' : 'allow';
+  return 'allow';
 }

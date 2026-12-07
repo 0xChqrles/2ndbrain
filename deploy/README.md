@@ -31,17 +31,19 @@ Then, as the script prints:
    Console key, the `claude-api` lane; it never replaces a plan: serve needs `claude-oauth-token` or
    `claude-oauth-token-b`, D-289). `db-url` is written by the script.
    `slack-user-token` reads and also sends as you (the Slack send executors, D-267): install the app from
-   `deploy/slack/manifest.yaml`, and reinstall it if it predates the `chat:write` scope. The Telegram session file (`sbrain telegram login`)
-   also sends as you (`telegram.message.send`, D-271; at most 30 sends an hour, into existing conversations only).
+   `deploy/slack/manifest.yaml`, and reinstall it if it predates the `chat:write` scope or the `im:write` / `mpim:write`
+   scopes (D-318: `slack.message.send` may open a DM). The Telegram session file (`sbrain telegram login`)
+   also sends as you (`telegram.message.send`, D-271; to any chat the account resolves, no send cap, D-318). An optional
+   `github-token` credential lets serve create GitHub issues in every real domain (D-318).
    Register each account as a source, or serve ingests nothing from it: `sudo sbrain source add <id> --connector slack
    --domain work` (the account `<team id>/<user id>` is read from `auth.test` with the `slack-user-token` credential, and
    checked against `--account` when you give one) and `sudo sbrain source add <id> --connector telegram_user --account
    <user id> --domain personal` (D-260; every message of an active source is triaged). A running serve starts the
    connector of a source added later within 30 s; never run `sbrain conn` for a Telegram source beside serve (two
-   clients on one session). Replies are sent as you without a card unless `ask_actions` says otherwise (D-241); the
+   clients on one session). Replies are sent as you without a card (D-241; no approval cards at all, D-318); the
    first sweep reads 7 days back, and asks older than the connector's first run go to the brief, never to an
-   auto-executed case (D-284). For a supervised first run, `sudo sbrain settings set ask_actions '["*"]'` makes every
-   reply a card. `sudo sbrain route set
+   auto-executed case (D-284). For a careful first run, mute conversations (`sbrain route mute`) or keep the pause on.
+   `sudo sbrain route set
    <conversation> pro|perso|project:<name>` routes a conversation and `sudo sbrain route mute <conversation>` stops
    triaging it (D-261, D-262); these rules are instance data, never in the repo.
 2. `/etc/sbrain/sbrain.env`: `SBRAIN_TELEGRAM_OWNER_ID`, `SBRAIN_BACKUP_REPO`, `SBRAIN_HEARTBEAT_URL`, `SBRAIN_COCKPIT_URL`,

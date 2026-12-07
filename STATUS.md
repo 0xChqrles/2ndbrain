@@ -27,8 +27,8 @@ on the real accounts. Then step 4, the engine pool.
   Telegram lock and the money ban (D-249 to D-255). The gate evaluates halt → schema → execute: no session
   capabilities, tiers, `policy_rev`, step-up, known recipients or integrity labels (D-256, D-257).
 - **Actions run by default:** a proposal or an agent's `action_submit` is queued in the outbox at once
-  (`authorization_kind = 'auto'`, a stable idem key); `ask: true` or the owner's `ask_actions` setting brings back a
-  card. Each auto reply sends a "what was done" line; a reconcile `not_sent` goes back to the CoS; a halt cancels
+  (`authorization_kind = 'auto'`, a stable idem key); no approval cards at all since D-318 (no `ask`, no
+  `ask_actions`, no containment check of the text). Each auto reply sends a "what was done" line; a reconcile `not_sent` goes back to the CoS; a halt cancels
   queued actions and nothing queued before it runs after a resume (D-258, D-259).
 - **Every real source is triaged** (no `pipelineDomains` default, no `directions` check, no unverified-sender floor),
   with a `scope` (`pro`, `perso`, `project:<slug>`) on events, cases, claims, commitments and threads; muted
@@ -40,7 +40,7 @@ on the real accounts. Then step 4, the engine pool.
   case answered in the ask's thread (D-267, D-268).
 - **The Telegram account on mtcute** (GramJS removed, the read-only guard gone, the GramJS session converted in
   memory, the stored payload unchanged) and **sends as the owner:** `telegram.message.send` with `random_id` from the
-  idem key, reconcile by lookup, at most 30 sends an hour into existing conversations (D-269 to D-272).
+  idem key, reconcile by lookup, to any chat the account resolves, no send cap (D-269 to D-272, D-318).
 - **Agent sessions with full tools:** Lead consults, `chat`, cockpit conversations, `attach`, the CoS, missions and
   heartbeat wakes run Claude Code on the host (`bypassPermissions`, the owner's settings, sbrain's MCP server), each
   project Lead in a persistent worktree on `lead/<project>`; the agent container is gone; the `sbrain` user is a
@@ -68,7 +68,8 @@ on the real accounts. Then step 4, the engine pool.
 | | |
 |---|---|
 | Test suite | typecheck clean; 63 test files, **984 tests passed**, 5 skipped (need `pg_dump`/restic or a TTY for `attach`), 3 todo |
-| Replay scenarios | **7** on cassettes: main-flow, s-stale, s-audit, s-own, s-halt, s-focus, r9-flood (was 12; R2, R3, R4, R8 deleted; s-async and s-async-ask deleted by D-317: orch waits for the Lead, their recordings stay in the containment corpus). s-audit and r9-flood run on hand-written CoS/Writer cassettes until re-recorded (D-263), and S-focus's revision-0 CoS cassette is hand-written (D-317) |
+| Replay scenarios | **7** on cassettes: main-flow, s-stale, s-audit, s-own, s-halt, s-focus, r9-flood (was 12; R2, R3, R4, R8 deleted; s-async and s-async-ask deleted by D-317: orch waits for the Lead; the containment corpus that kept their recordings is gone, D-318; s-focus
+re-cut on done notifications, D-318). s-audit and r9-flood run on hand-written CoS/Writer cassettes until re-recorded (D-263), and S-focus's revision-0 CoS cassette is hand-written (D-317) |
 | Crash points | **33** points (`core/crash.ts`), **77** crash scenarios over three flows (auto reply, asked card, S-stale follow-up) plus 3 checks; every point is reached |
 | Halt drill | DB stopped: everything stops within 1 s of the sentinel; serve SIGSTOPped: the CLI returns at once and everything stops within 1 s of SIGCONT; nothing queued runs, then or after the resume |
 | Evals | triage **32** items (tier accuracy 0.969, 31/32, false-P0 0, on the recorded cassettes); extraction **60** items (P/R 1.0, no hallucinated quote, D-238) |
@@ -117,18 +118,21 @@ and recorded models; no live Slack, Telegram or Claude run was available) [UNVER
   heartbeat wake and a live mission on the `claude-cli` engine, and a lost job lease killing a live session (D-281,
   D-282).
 - *Recordings:* re-record s-audit and r9-flood live (`--llm record`; their CoS/Writer cassettes are hand-written,
-  D-263), after which `fixtures/containment/recorded/s-audit` can go (D-266); re-record the cos cassettes on a v2
-  case-step charter (`system/agents/cos.md`'s body still says the owner approves proposals, D-275); the triage score
+  D-263); re-record the cos and writer cassettes on v2 charters (`system/agents/cos.md`'s body still says the owner
+  approves proposals and code checks the text, `writer.md`'s rules 1 and 2 still say code rejects extra promises:
+  D-275, D-318); the triage score
   0.969 replays the earlier Opus cassettes, it is not a fresh live run (D-251, D-266).
-- *Your call:* confirm that `ask_actions` (empty by default) is the stand-in you want for an owner rule's `ask` until
-  `owner_rules` exists (D-258); on an existing instance, stop serve before migrating past 0014, and expect cards
+- *Your call:* approval cards, `ask_actions`, the Telegram send cap and "existing conversations only" are gone
+  (D-318): nothing waits for you before it runs, and a Telegram account that sends bursts or cold DMs may draw
+  Telegram's flood limits or a ban; reinstall the Slack app for `im:write` / `mpim:write`; give serve a `github-token`
+  credential for `github.issue.create`. On an existing instance, stop serve before migrating past 0014, and expect cards
   pending then with step-up or new-recipient lines to come back `card_changed` on the next tap (D-256, D-257); the
-  defaults marked [ASSUMPTION]: the synthetic domain maps to `pro` (D-261), 30 Telegram sends an hour (D-271), a
+  defaults marked [ASSUMPTION]: the synthetic domain maps to `pro` (D-261), a
   Telegram reply retried for about 8 h (D-280), and a heartbeat slot missed while serve was down is not caught up
   (D-281).
 
 **Left for later steps** (not regressions): typed "yes" answering an ask; Telegram `/resume`; `message.read`; an owner
-setting for send caps; undo for "what was done" lines; mission cancel and an `awaiting_owner` state; rotating a
+undo for "what was done" lines; mission cancel and an `awaiting_owner` state; rotating a
 resumed session at 60% of its context; the audit hash chain's removal (plan G8); the scope boost, auto-confirmation
 rules and the full heartbeat digest (step 7).
 
@@ -207,8 +211,8 @@ commit (plan B3); added by commits 7 to 16 [UNVERIFIED]:
   priced at Hydrogen's rate), so Hydrogen accepts `thinkingLevel: low` and `responseJsonSchema` and reports
   `modelVersion` `gemini-4-hydrogen` (else the cassette guard's model needs the reported id); no total timeout since D-317 (a call with no answer for 10
   min is aborted as hung).
-  Re-record the scenarios (`sbrain replay all --llm record`) so the Writer cassettes are Hydrogen's, re-run the
-  containment corpus on them (`test/containment.test.ts`: counts and refusals in D-266's terms), then drop the guard's
+  Re-record the scenarios (`sbrain replay all --llm record`) so the Writer cassettes are Hydrogen's (the containment
+  corpus is gone, D-318), then drop the guard's
   old-route allowance in `test/models.test.ts`. The fallover: with the Gemini key revoked or the `gemini-api` day cap at
   0, a draft is written by Opus on a plan (writer run `engine=claude-a`, the journal's `step fell over to the next
   lane`), not the CoS plain draft.

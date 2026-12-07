@@ -230,7 +230,7 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     const [row] = await sql<{ offset_ms: string }[]>`SELECT offset_ms::text FROM sim_clock WHERE id`;
     clock.setOffset(Number(row?.offset_ms ?? 0));
   }
-  const gate: GateDeps = { registry: gateRegistry(o.executors ?? {}), containment: 'require', timeZone: o.timeZone ?? tzRow?.tz ?? 'UTC', haltSentinel: o.haltSentinel,
+  const gate: GateDeps = { registry: gateRegistry(o.executors ?? {}), timeZone: o.timeZone ?? tzRow?.tz ?? 'UTC', haltSentinel: o.haltSentinel,
     now: clock.now };
   const lock = await acquireServeLock(sql, o.lockWaitMs ?? 15_000);
   const [{ pid: lockPid } = { pid: 0 }] = await lock<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
@@ -311,7 +311,6 @@ export async function startServe(o: ServeOptions): Promise<Served> {
         forumChatId: o.telegram.forumChatId ?? null, forumError: o.telegram.forumError ?? null,
         renderers: { brief: renderBriefNotification },
         cursorFile: join(o.dataDir, 'cockpit', 'telegram.offset'), haltSentinel: o.haltSentinel, log, now: clock.now,
-        cockpitUrl: o.web?.publicUrl ?? null,
         lanes: headroom,
         ...(o.telegram.pollTimeoutSec === undefined ? {} : { pollTimeoutSec: o.telegram.pollTimeoutSec }) });
       await cockpit.ready;

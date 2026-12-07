@@ -18,6 +18,6 @@ export { createStepPorts, type StepPorts, type StepPortsOptions } from './ports.
 export { qreaderStep, qreadSchema } from './steps/qreader.js';
 export { cosCaseStep } from './steps/cos.js';
 export {
-  checkDraft, draftMessage, writeChecked, writerStep,
-  type CheckedDraft, type DraftRequest, type DraftResult, type StyleHints, type WriterStepInput,
+  draftMessage, writeDraft, writerStep,
+  type DraftRequest, type DraftResult, type StyleHints, type WriterStepInput,
 } from './steps/writer.js';

@@ -9,7 +9,7 @@ import { randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { m0Registry } from '../src/gate/actions.js';
 import { confirmClaims, correctClaim, l0Directives, proposeClaim, rejectClaims } from '../src/gate/claims.js';
-import { approve, getCard, openSession, propose, runOutbox, type GateDeps } from '../src/gate/gateway.js';
+import { openSession, propose, runOutbox, type GateDeps } from '../src/gate/gateway.js';
 import { exportMemory, importMemory, parseExport } from '../src/gate/portability.js';
 import { runMemory } from '../src/cli/memory.js';
 import type { Sql } from '../src/core/db.js';
@@ -207,20 +207,21 @@ describe.skipIf(!TEST_DB_URL)('memory operations (live database)', () => {
       const corr = await correctClaim(sql, deps, { claimId: tabs, text: 'Use spaces, two of them', channel: 'cli' });
       if (!corr.ok) throw new Error(corr.error);
       await sql`SELECT claim_transition('gate:owner', ${demo}, 'retracted', uuidv7(), 'memory.retract via cli')`;
-      // a bound commitment: approving the send confirms it (an external ask → owner_confirmed, unclean)
+      // a bound commitment: the send runs at once (D-318), then the owner confirms its claim (an external ask →
+      // owner_confirmed, unclean)
       const ask = await event(sql, 'Could we support the new scheduling strategy by Friday?', 'external', base.alex);
       const [c] = await sql<{ id: string }[]>`
         INSERT INTO cases (domain, thread_key, ask_hash, source_event, sender_id) VALUES ('synthetic', 'sim:runtime:1', '\\x02', ${ask}, ${base.alex}) RETURNING id`;
       const cos = await openSession(sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', caseId: c?.id ?? null });
-      const pr = await propose(sql, deps, { ask: true, sessionId: cos.id, caseId: c?.id ?? null, what: 'Alex asks', why: 'Direct ask', recommend: 'Reply',
+      const pr = await propose(sql, deps, { sessionId: cos.id, caseId: c?.id ?? null, what: 'Alex asks', why: 'Direct ask', recommend: 'Reply',
         actions: [
           { type: 'chat.send', params: { channel: 'runtime', thread_key: 'sim:runtime:1', text: 'Yes, by Friday.' } },
           { type: 'commitment.record', params: { side: 'me', text: 'support scheduling strategy X', due_at: '2026-12-04T17:00:00Z', thread_key: 'sim:runtime:1' } },
         ] });
       if (!pr.ok) throw new Error(pr.reason);
-      const card = await getCard(sql, deps, pr.proposalId);
-      expect((await approve(sql, deps, { proposalId: pr.proposalId, renderedHash: card?.renderedHash.slice(0, 8) ?? '', channel: 'telegram' })).ok).toBe(true);
       await runOutbox(sql, deps);
+      const [bound] = await sql<{ claim_id: string }[]>`SELECT claim_id FROM proposal_claims WHERE proposal_id = ${pr.proposalId}`;
+      await confirmClaims(sql, deps, { claimIds: [bound?.claim_id ?? ''], bulk: false, channel: 'telegram' });
       const counts = await sql<{ status: string; origin: string; clean_chain: boolean; n: number }[]>`
         SELECT status, origin, clean_chain, count(*)::int AS n FROM claims GROUP BY 1, 2, 3 ORDER BY 1, 2, 3`;
       const has = (status: string, origin: string, clean: boolean) => counts.some((r) => r.status === status && r.origin === origin && r.clean_chain === clean);

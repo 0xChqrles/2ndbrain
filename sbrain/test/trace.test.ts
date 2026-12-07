@@ -1,8 +1,7 @@
 // `sbrain trace` (ARCHITECTURE.md §13.1; issue #14) against a fresh database, driving the real pipeline: sim say (with
 // a duplicate delivery) → normalize → route → qread → case → consult through the real gate (agent_messages, callee
-// session) → cos.case → draft → propose → notify through the real cockpit deliver (a local Bot API mock) → approve
-// (telegram, the owner's `ask_actions` setting asks for the card, D-258) → outbox → case done; then an auto-executed
-// case (the default, D-241) with its `done` notification. The step fakes meter their sessions through the llmproxy's store, as the proxy
+// session) → cos.case → draft → propose (queued at once: no approval cards, D-318) → outbox → case done → the `done`
+// notification through the real cockpit deliver (a local Bot API mock); then a second auto-executed case. The step fakes meter their sessions through the llmproxy's store, as the proxy
 // would. Asserts the timeline order, key lines, totals, prefixes and every root kind, redeliveries, read-only-ness,
 // and snapshots the `--json` shape. Runs only with SBRAIN_TEST_DATABASE_URL.
 
@@ -21,7 +20,7 @@ import type { JsonObject } from '../src/core/hash.js';
 import { ConsultReply, type CosCaseOutput, type QReadOutput } from '../src/core/protocol.js';
 import { gateRegistry } from '../src/gate/actions.js';
 import { consultRequest, submitConsultReply } from '../src/gate/consult.js';
-import { approve, closeSession, getCard, type GateDeps } from '../src/gate/gateway.js';
+import { closeSession, type GateDeps } from '../src/gate/gateway.js';
 import { createLanePicker } from '../src/llmproxy/picker.js';
 import { pgMeterStore } from '../src/llmproxy/store.js';
 import { ZERO_USAGE } from '../src/llmproxy/usage.js';
@@ -130,8 +129,7 @@ describe.skipIf(!TEST_DB_URL)('sbrain trace (live database, real pipeline with s
       },
     };
 
-    // The main flow (ROADMAP §15.1) on the asked path, so the trace shows the approval and its single uses.
-    await db.sql`INSERT INTO owner_settings (key, value) VALUES ('ask_actions', '["*"]')`;
+    // The main flow (ROADMAP §15.1): the reply runs at once (D-241, D-318).
     script = (text) => (text === MAIN_TEXT ? request(ASK, 'by Friday') : fyi());
     const said = await simSay(db.sql, { as: 'alex', channel: 'runtime', text: MAIN_TEXT, at: now, thread: null, dup: true,
       channelType: 'channel', files: [], forwardedFrom: null }, { dataDir });
@@ -141,14 +139,10 @@ describe.skipIf(!TEST_DB_URL)('sbrain trace (live database, real pipeline with s
       SELECT id, source_event, state FROM cases WHERE thread_key = ${said.threadKey}`;
     expect(c?.state).toBe('proposed');
     const [p] = await db.sql<{ id: string }[]>`SELECT id FROM proposals WHERE case_id = ${c!.id}`;
-    now = new Date('2026-12-01T12:30:05Z'); // the 13:30 Paris window: the card is delivered then (§15.1 step 9)
-    await deliverDue(notifierDeps(deps));
-    const card = await getCard(db.sql, gate, p!.id);
-    expect(await approve(db.sql, gate, { proposalId: p!.id, renderedHash: card!.renderedHash.slice(0, 8), channel: 'telegram',
-      channelRef: '1000' })).toMatchObject({ ok: true });
     await outboxTick(deps);
     expect((await db.sql<{ state: string }[]>`SELECT state FROM cases WHERE id = ${c!.id}`)[0]?.state).toBe('done');
-    await db.sql`DELETE FROM owner_settings WHERE key = 'ask_actions'`;
+    now = new Date('2026-12-01T12:30:05Z'); // the 13:30 Paris window: the done notification is delivered then (§15.1 step 9)
+    await deliverDue(notifierDeps(deps));
     const [s] = await db.sql<{ id: string }[]>`SELECT id FROM sessions WHERE agent_id = 'qreader' AND tree_id = ${c!.source_event}`;
     main.caseId = c!.id;
     main.eventId = c!.source_event;
@@ -204,18 +198,13 @@ describe.skipIf(!TEST_DB_URL)('sbrain trace (live database, real pipeline with s
       / run +writer step case\.r0 ok in \S+ model=claude-opus-5-5 engine=claude-a session=/,
       / ledger +writer google\/gemini-2\.5-flash settle 800 tokens/,
       / proposal +\S+ approved by cos: "Reply to Alex: support the new scheduling strategy by Fri 4 Dec" · why /,
-      / action +#0 chat\.send v1 needs_approval \(now succeeded\) policy\[.*available✓ decision✓\(allow\)\] text="Hi Alex, yes/,
-      / action +#1 commitment\.record v1 needs_approval \(now succeeded\)/,
+      / action +#0 chat\.send v1 allow \(now succeeded\) policy\[.*available✓ decision✓\(allow\)\] text="Hi Alex, yes/,
+      / action +#1 commitment\.record v1 allow \(now succeeded\)/,
       / audit +#\d+ proposal\.create by gate ref=…\w{8}/,
       / case\.transition +drafting → proposed by orch:propose/,
-      / notification +proposal tier=decide delivery=now \(window_reached; was window\) delivered 2026-12-01T12:30:05\.000Z \(telegram message 1000\)/,
-      / approval +telegram ref=1000 approved 2 action\(s\)/,
-      / audit +#\d+ approval\.create by owner:telegram/,
-      / approval\.use +approval …\w{8} consumed by #0 chat\.send \(single use\)/,
-      / execution +#0 chat\.send succeeded \(approval\) → sim:/,
-      / approval\.use +approval …\w{8} consumed by #1 commitment\.record/,
+      / execution +#0 chat\.send succeeded \(auto\) → sim:/,
       / commitment +owner owes: "Support the new scheduling strategy" due 2026-12-04T17:00:00\.000Z \(open\)/,
-      / execution +#1 commitment\.record succeeded \(approval\) → commitment:/,
+      / execution +#1 commitment\.record succeeded \(auto\) → commitment:/,
       / case\.transition +executing → done by orch:outcome/,
     ];
     let at = 0;
@@ -228,7 +217,9 @@ describe.skipIf(!TEST_DB_URL)('sbrain trace (live database, real pipeline with s
     expect(lines.filter((l) => / raw(\.redelivery)? /.test(l))).toHaveLength(1);
     // Every job of this case is shown, and all are done.
     expect(lines.filter((l) => / job +#/.test(l)).every((l) => / done after /.test(l))).toBe(true);
-    for (const task of ['normalize', 'route', 'qread', 'case.open', 'consult', 'cos.case', 'draft', 'propose', 'notify']) {
+    expect(text).toMatch(/ notification +done tier=decide/);
+    expect(text).not.toMatch(/ approval(\.use)? /);
+    for (const task of ['normalize', 'route', 'qread', 'case.open', 'consult', 'cos.case', 'draft', 'propose']) {
       expect(text).toMatch(new RegExp(` job +#\\d+ ${task.replace('.', '\\.')} `));
     }
     // Totals: weighted tokens of every settle row in scope, by agent, and the models.

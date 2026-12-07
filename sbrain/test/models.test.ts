@@ -184,7 +184,7 @@ describe('cassette-model guard (plan W2)', () => {
 
 describe('Writer cassette-model guard (plan W1)', () => {
   // As for the Q-reader: the cassette key has no model (D-161), so only this ties the recorded Writer drafts (replay
-  // scenarios, synthetic steps, the containment corpus, any eval) to the `writer` route's model. A recording carries
+  // scenarios, synthetic steps, any eval) to the `writer` route's model. A recording carries
   // the model Google reported (`modelVersion`), which is what is compared.
   const route = defaultRoutes()['writer'];
   const allowed = [route?.model, route?.retry].filter((m): m is string => m !== undefined);
@@ -193,7 +193,7 @@ describe('Writer cassette-model guard (plan W1)', () => {
   // until the scenarios are re-recorded (STATUS, owner live checks). Anything recorded since must be on the route.
   const MOVED = Date.parse('2026-12-07T00:00:00Z');
   const OLD_ROUTE = ['gemini-3.5-flash-lite', 'gemini-3.6-flash'];
-  const ROOTS = [join(FIXTURES_DIR, 'scenarios/cassettes'), join(FIXTURES_DIR, 'synthetic/cassettes'), join(FIXTURES_DIR, 'containment/recorded'),
+  const ROOTS = [join(FIXTURES_DIR, 'scenarios/cassettes'), join(FIXTURES_DIR, 'synthetic/cassettes'),
     fileURLToPath(new URL('../../evals/cassettes/', import.meta.url))];
   const files = (dir: string): string[] => readdirSync(dir).flatMap((f) => {
     const p = join(dir, f);

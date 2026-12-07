@@ -21,7 +21,8 @@
 // `slack:<team>:<channel>:<ts>`; `params.text` is the text posted (Slack mrkdwn, verbatim).
 //
 // Params name the conversation by that key, so an action carries everything needed to send it and to recognise its
-// echo. Step 2 sends to existing conversations only (no conversations.open, plan H2). One Slack user token per
+// echo. `slack.message.send` may also name people instead (`slack:<team>:<U…>[,<U…>…]`): the executor opens (or
+// reuses) the DM or group DM with conversations.open, then posts there (D-318; im:write, mpim:write). One Slack user token per
 // instance (credential `slack-user-token`); the workspace in the key must be the token's (a correctness check: the
 // wrong token can't reach that conversation, so the send fails cleanly instead of going `unknown`).
 
@@ -35,12 +36,17 @@ import { extractMentions, extractUrls, HaltedNotSentError, NotSentError, type Ac
 
 /** The connector's conversation key (conn/slack/normalize.ts): `slack:<team>:<channel>`, an existing conversation. */
 export const SlackConversationKey = z.string().regex(/^slack:[TE][A-Z0-9]{2,20}:[CDG][A-Z0-9]{2,20}$/);
+/**
+ * Where `slack.message.send` may post: a conversation key, or the people of a DM / group DM to open (`slack:<team>:` then
+ * one to eight user ids, comma-separated).
+ */
+export const SlackSendTarget = z.string().regex(/^slack:[TE][A-Z0-9]{2,20}:(?:[CDG][A-Z0-9]{2,20}|[UW][A-Z0-9]{2,20}(?:,[UW][A-Z0-9]{2,20}){0,7})$/);
 /** Slack mrkdwn as posted (escape `&`, `<`, `>` in plain text: `slackEscape`). Slack's own limit is 40 000. */
 const SlackText = z.string().min(1).max(4000).refine((t) => t.trim().length > 0, 'blank');
 const Emoji = z.string().regex(/^[a-z0-9_+'-]{1,80}(::skin-tone-[2-6])?$/);
 
 export const SlackMessageSendParams = z.strictObject({
-  conversation: SlackConversationKey,
+  conversation: SlackSendTarget,
   text: SlackText,
 });
 export type SlackMessageSendParams = z.infer<typeof SlackMessageSendParams>;
@@ -67,7 +73,7 @@ export function slackEscape(text: string): string {
   return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 }
 
-/** The inverse of slackEscape, for checking what the reader will see (containment). */
+/** The inverse of slackEscape: what the reader sees (the owner's done notification). */
 export function slackUnescape(text: string): string {
   return text.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
 }
@@ -75,6 +81,12 @@ export function slackUnescape(text: string): string {
 export function parseConversationKey(key: string): { team: string; channel: string } {
   const [, team = '', channel = ''] = key.split(':');
   return { team, channel };
+}
+
+/** The user ids a send target names (a DM or group DM to open), or null for a conversation key. */
+export function targetUsers(key: string): string[] | null {
+  const { channel } = parseConversationKey(key);
+  return /^[UW]/.test(channel) ? channel.split(',') : null;
 }
 
 /**
@@ -189,14 +201,19 @@ interface MessageLookup {
 
 async function reconcileMessage(cfg: SlackExecutorConfig, owner: () => Promise<{ teamId: string; userId: string }>,
   p: MessageLookup, ctx: { sql: Db; idemKey: Buffer; startedAt: Date | null; now: Date }): Promise<ReconcileVerdict> {
-  const { team, channel } = parseConversationKey(p.conversation);
+  const { team } = parseConversationKey(p.conversation);
+  const users = targetUsers(p.conversation);
   const idemHex = ctx.idemKey.toString('hex');
   const msgId = clientMsgId(ctx.idemKey);
-  const seen = await captured(ctx.sql, p.conversation, idemHex, msgId);
+  // The capture stream first (no Slack call); a send to people looks in the whole workspace (the marker is unique).
+  const seen = await captured(ctx.sql, users === null ? p.conversation : `slack:${team}`, idemHex, msgId);
   if (seen !== null) return { status: 'sent', externalRef: seen };
 
   const me = await owner();
   if (me.teamId !== team) return { status: 'unknown' }; // another workspace's token now: nothing to learn here
+  // A DM named by its people: the channel conversations.open gives (the same one the send posted in; it posts nothing).
+  const channel = users === null ? parseConversationKey(p.conversation).channel : await cfg.client.openConversation(users);
+
   // From before the attempt (clock skew), and never later than the wall clock allows (a dev clock ahead of it).
   const startMs = ctx.startedAt?.getTime() ?? ctx.now.getTime() - 24 * H;
   const oldest = tsOf(Math.min(startMs, Date.now()) - LOOKBACK_MS);
@@ -244,7 +261,14 @@ async function checkWorkspace(cfg: SlackExecutorConfig | null, owner: (() => Pro
     throw new NotSentError('slack_auth_failed'); // nothing was posted: the send was never attempted
   }
   if (me.teamId !== team) throw new NotSentError('slack_wrong_workspace');
-  return { team, channel, cfg };
+  const users = targetUsers(conversation);
+  if (users === null) return { team, channel, cfg };
+  try {
+    return { team, channel: await cfg.client.openConversation(users), cfg };
+  } catch (err) {
+    // conversations.open posts nothing: whatever happened, no message went out.
+    throw new NotSentError(`slack: conversations.open ${err instanceof SlackApiError ? err.error : 'failed'}`);
+  }
 }
 
 /** A Slack write's failure: provably not sent → NotSentError (failed); maybe sent → a plain error (unknown). */

@@ -15,7 +15,9 @@ wake: {owner_msg: false, consult: false, routed_events: none, heartbeat: false, 
 
 <!-- Turns a ContentSpec into the owner's EN/FR voice without adding facts. Input: the spec, the style card for
      (lang, register, relationship class), 5–10 deterministically retrieved exemplars, a thread excerpt.
-     The deterministic draft check runs after it (§9.3). -->
+     No code checks the draft any more: it goes out as written (D-318). Rules 1 and 2 below still say "code compares /
+     flags", which is no longer true; their text stays as recorded until the writer cassettes are re-recorded (plan
+     A11; a charter edit changes every writer cassette key). -->
 
 You are the Writer. You turn a ContentSpec, the content of a message the owner will send, into the words the
 owner would use. You decide how it is said, never what is said.

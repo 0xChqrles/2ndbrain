@@ -5,19 +5,17 @@
 //                                       google: createGeminiEngine({ proxyUrl }) });
 //   orch.start({ ..., steps: createStepPorts(engine) });
 //
-// The Writer adapter runs the draft check with its one retry (steps/writer.ts). When the second draft is still
-// flagged it throws `draft_rejected` and remembers the case revision, so orch's own second try (WRITER_TRIES in
-// src/orch/cases.ts) fails at once and the card falls back to the CoS's plain draft without two more model calls.
-// Engine errors (Google down, timeout) are not remembered: orch's retry is a real retry for them.
+// The Writer adapter returns the Writer's text as written (no draft check, D-318). Engine errors (Google down) throw:
+// orch retries, then falls back to the CoS's plain draft.
 
 import type { CaptureOutput, ContentSpec, CosCaseOutput, QReadOutput, WriterOutput } from '../core/protocol.js';
 import type { CosStep, QReader, RecapStep, StepAuth as OrchStepAuth, WriterStep } from '../orch/ports.js';
 import { loadCharter } from './charters.js';
-import { StepError, type StepAuth, type StepEngine } from './engine.js';
+import type { StepAuth, StepEngine } from './engine.js';
 import { cosCaseStep } from './steps/cos.js';
 import { qreaderStep } from './steps/qreader.js';
 import { recapStep } from './steps/recap.js';
-import { writeChecked, type StyleHints } from './steps/writer.js';
+import { writeDraft, type StyleHints } from './steps/writer.js';
 
 export interface StepPortsOptions {
   /** Charters directory (the deploy-owned system dir); default the repo's `system/`. */
@@ -33,8 +31,6 @@ export interface StepPorts {
   recap: RecapStep;
 }
 
-const REJECTED_MAX = 1000;
-
 export function createStepPorts(engine: StepEngine, opts: StepPortsOptions = {}): StepPorts {
   const charter = (agent: 'qreader' | 'cos' | 'writer' | 'recap'): string => (opts.systemDir ? loadCharter(agent, opts.systemDir) : loadCharter(agent));
   // The pick's lane and model (orch's runStep, D-293) go to the engine; each model call's usage goes back to the run.
@@ -48,7 +44,6 @@ export function createStepPorts(engine: StepEngine, opts: StepPortsOptions = {})
       return r;
     },
   });
-  const rejected = new Set<string>();
 
   return {
     qreader: {
@@ -68,18 +63,9 @@ export function createStepPorts(engine: StepEngine, opts: StepPortsOptions = {})
     },
     writer: {
       async draft(input, a): Promise<WriterOutput> {
-        const key = `${input.caseId}:${input.revision}`;
-        if (rejected.has(key)) throw new StepError('draft_rejected', 'writer: this revision already failed the draft check');
-        const r = await writeChecked(metered(a), { spec: input.spec, thread: input.thread, system: charter('writer'),
-          recipient: input.recipient ?? null,
-          ...(input.people !== undefined ? { people: input.people } : {}),
-          ...(input.dates !== undefined ? { dates: input.dates } : {}),
-          ...(opts.style ? { style: opts.style(input.spec) } : {}) }, auth(a));
-        if (r.ok) return { v: 1, text: r.text };
-        if (rejected.size >= REJECTED_MAX) rejected.clear();
-        rejected.add(key);
-        const scopes = r.writerFlags.flat().map((f) => f.scope ?? `${f.kind}: ${f.value}`).slice(0, 3);
-        throw new StepError('draft_rejected', `writer: draft check failed twice (${scopes.join('; ')})`);
+        const r = await writeDraft(metered(a), { spec: input.spec, thread: input.thread, system: charter('writer'),
+          recipient: input.recipient ?? null, ...(opts.style ? { style: opts.style(input.spec) } : {}) }, auth(a));
+        return { v: 1, text: r.text };
       },
     },
   };

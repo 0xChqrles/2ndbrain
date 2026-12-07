@@ -51,7 +51,7 @@
 The brief and UX-5 call for no dashboard until chat and the CLI demonstrably fail. The web cockpit therefore arrives in P3, for three concrete reasons: passkey step-up, diff review for dossiers and PRs, and long-form Lead reading. The judges rejected the security proposal's MVP web cockpit on owner-value grounds.
 
 **As built for M3 (D-200 to D-206; amends the row above and D-28).** The web cockpit's first slice arrives in M3 (D-113): a PWA served by `sbrain serve` (`sbrain/src/cockpit/web/`, 127.0.0.1:8792, published with `tailscale serve`):
-- **Pages.** Inbox: pending cards with Approve / Reject / Not needed, the held and waiting notifications, and recent decisions. A card page; Threads, with reply and end; Controls: status, focus, halt, push, devices.
+- **Pages.** Inbox: the held and waiting notifications, and recent actions (*amended by D-318:* no pending cards, no Approve / Reject / Not needed). A read-only card page; Threads, with reply and end; Controls: status, focus, halt, push, devices.
 - **Rendering.** Server-rendered with no framework and no dependency (CSP `default-src 'self'`, no inline script; D-202). A paired device (`sbrain cockpit pair`) carries a cookie and a per-device form token (D-201).
 - **Push.** Web push to the home-screen app (RFC 8291/8292 with `node:crypto`, D-204).
 - **Conversations.** A Lead conversation runs in serve as `lead.turn` jobs (D-203).
@@ -178,9 +178,8 @@ Owner-tunable settings are deliberately **not** in signed git policy. The owner-
 - **Loosening that adds interrupt paths** (R2, `owner_settings.loosen`: `/vip add alex`, `after_hours_ok add`, a new `interrupt_rules` row) shows a confirm card and is then applied. It is restricted to the attention-key allowlist in code. A Telegram takeover could use this to cause attention DoS, but not data loss or wider autonomy (D-60).
 - **Security-relevant settings are not here:** `telegram_allowed_domains` and the Telegram content ceiling live in `system/policy/floors.yaml` (git, deploy-owned); `work` can never be added to the Telegram domains. *(v1.1; `system/policy/` was deleted and the split removed in step 2, D-256: `setOwnerSetting` takes any attention key from any owner channel, audited as `owner_settings.set`.)*
 - Every change is an owner-authenticated gate action, and it is audited.
-- *As built (D-258, D-259):* `ask_actions`, a list of action types or `["*"]`, empty by default. A proposal (a case
-  reply or an agent's `action_submit`) with a listed type waits for the owner's card instead of executing by default (the stand-in for an owner rule's `ask`,
-  ACTIONS §9.5, until `owner_rules` exists).
+- *Removed (D-318):* `ask_actions` (D-258, D-259), the setting that made a listed action type wait for the owner's
+  card. There are no approval cards; a stored row is read by nothing, and `sbrain settings set ask_actions` is refused.
 - *As built (D-281):* `heartbeat_minutes`, the interval between CoS heartbeats, an integer from 30 to 60 (default 45).
   The heartbeat skips quiet hours and mode `off`, and wakes the CoS only when its digest has something new.
 - *Removed (D-316):* `lane_budgets`, the API lanes' dollar caps (D-290). No spend cap; a stored row is read by nothing.

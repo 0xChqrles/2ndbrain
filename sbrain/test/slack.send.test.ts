@@ -33,10 +33,12 @@ const ctx = (over: Partial<ReconcileCtx> = {}): ReconcileCtx => ({ sql: noRows, 
   startedAt: new Date(Date.now() - 10 * 60_000), now: new Date(), ...over });
 
 describe('Slack action params and the idem mapping', () => {
-  it('names an existing conversation by the connector key; blank text and bad ids are refused', () => {
+  it('names a conversation by the connector key, or (send only) people to open a DM with; blank text and bad ids are refused', () => {
     expect(SlackMessageReplyParams.safeParse({ conversation: CONV, thread_ts: THREAD, text: 'ok' }).success).toBe(true);
     expect(SlackMessageReplyParams.safeParse({ conversation: DM, thread_ts: null, text: 'ok' }).success).toBe(true);
-    expect(SlackMessageSendParams.safeParse({ conversation: 'slack:T0SYNTH01:U0ALEX001', text: 'hi' }).success).toBe(false); // no DM opening
+    expect(SlackMessageSendParams.safeParse({ conversation: 'slack:T0SYNTH01:U0ALEX001', text: 'hi' }).success).toBe(true); // a DM (D-318)
+    expect(SlackMessageSendParams.safeParse({ conversation: 'slack:T0SYNTH01:U0ALEX001,W0SAM0001', text: 'hi' }).success).toBe(true);
+    expect(SlackMessageReplyParams.safeParse({ conversation: 'slack:T0SYNTH01:U0ALEX001', thread_ts: null, text: 'hi' }).success).toBe(false);
     expect(SlackMessageSendParams.safeParse({ conversation: 'C0RUNTIME1', text: 'hi' }).success).toBe(false);
     expect(SlackMessageSendParams.safeParse({ conversation: CONV, text: '  \n ' }).success).toBe(false);
     expect(SlackMessageSendParams.safeParse({ conversation: CONV, text: 'x'.repeat(4001) }).success).toBe(false);
@@ -436,18 +438,27 @@ describe.skipIf(!TEST_DB_URL)('Slack sends through the gateway (live database)',
     expect(fake.posts).toBe(1);
   });
 
-  it('containment flags on a Slack reply are a warning in the audit, never a refusal (ACTIONS §9.3)', async () => {
+  it('a send to people opens (or reuses) their DM and posts there once; reconcile finds it by the same DM (D-318)', async () => {
     const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'work', originChannel: 'event' });
-    const spec = { v: 1 as const, recipient: 'alex', lang: 'en' as const, register: 'pro' as const, facts: ['shipped'], commitments: [],
-      plain_draft: 'It shipped.' };
-    const p = await propose(db.sql, { ...deps, containment: 'require' }, { sessionId: s.id, caseId: null, what: 'Answer Alex', why: 'y',
-      recommend: 'r', idem: 'contained', content: { spec, thread: [{ text: 'did it ship?' }] },
-      actions: [{ type: 'slack.message.reply', params: { conversation: CONV, thread_ts: THREAD, text: 'It shipped on 14 March with 3 fixes.' } }] });
-    expect(p).toMatchObject({ ok: true, status: 'approved' });
-    const [w] = await db.sql<{ payload: { warnings: string[] } }[]>`
-      SELECT payload FROM audit_log WHERE event = 'proposal.containment_warning' AND ref = ${p.ok ? p.proposalId : ''}`;
-    expect(w?.payload.warnings[0]).toMatch(/^0:containment: .*number=/);
-    await runOutbox(db.sql, deps);
-    expect(fake.posts).toBe(1);
+    const to = `slack:${TEAM}:U0ALEX001`;
+    const p = await propose(db.sql, deps, { sessionId: s.id, caseId: null, what: 'Write to Alex', why: 'y', recommend: 'r', idem: 'dm-alex',
+      actions: [{ type: 'slack.message.send', params: { conversation: to, text: 'Hi Alex, a quick one.' } }] });
+    if (!p.ok) throw new Error(p.reason);
+    const [out] = await runOutbox(db.sql, deps);
+    const dm = fake.dms.get('U0ALEX001') ?? '';
+    expect(dm).toMatch(/^D/);
+    expect(out).toEqual({ actionId: p.actionIds[0], status: 'succeeded', externalRef: `slack:${TEAM}:${dm}:${fake.messages.at(-1)?.ts}` });
+    expect(fake.messages.at(-1)).toMatchObject({ channel: dm, text: 'Hi Alex, a quick one.' });
+    // Reconcile of a send to people looks in the DM conversations.open returns (it posts nothing).
+    const v = await specs(fake).send.reconcile!({ conversation: to, text: 'Hi Alex, a quick one.' },
+      ctx({ sql: db.sql, idemKey: (await exec(p.actionIds[0] ?? ''))?.idem_key ?? IDEM }));
+    expect(v).toEqual({ status: 'sent', externalRef: `slack:${TEAM}:${dm}:${fake.messages.at(-1)?.ts}` });
+    // conversations.open refused (no such user): nothing was posted, a clean failure.
+    fake.openFails = true;
+    const posts = fake.posts;
+    await expect(specs(fake).send.execute({ conversation: `slack:${TEAM}:U0NOBODY1`, text: 'hi' }, { sql: noRows, idemKey: IDEM, domain: 'work' }))
+      .rejects.toBeInstanceOf(NotSentError);
+    expect(fake.posts).toBe(posts);
+    fake.openFails = false;
   });
 });

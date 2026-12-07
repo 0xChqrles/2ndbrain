@@ -435,49 +435,25 @@ const SPEC: ContentSpec = {
 };
 const W = (text: string) => ({ v: 1, text });
 
-describe('draftMessage: Writer, draft check, one retry, CoS fallback (§15.1 step 7)', () => {
+describe('draftMessage: the Writer\'s text as written, CoS fallback on a failure (§15.1 step 7, D-318)', () => {
   const req: DraftRequest = { spec: SPEC, thread: THREAD, system: 'w' };
 
-  it('keeps a clean Writer draft, and gives the Writer the spec, the style and the thread', async () => {
-    const e = createFakeEngine({ writer: () => W("Yes, I'll have the new scheduling strategy ready for the demo by Friday.") });
+  it('keeps the Writer draft as written, and gives the Writer the spec, the style and the thread', async () => {
+    const e = createFakeEngine({ writer: () => W("Yes, I'll support it by Friday, and I'll also update the docs.") });
     const r = await draftMessage(e, { ...req, recipient: { name: 'Alex' }, style: { hints: ['No sign-off.'], exemplars: [] } }, AUTH);
-    expect(r).toMatchObject({ source: 'writer', ok: true, flags: [], writerFlags: [] });
-    expect(e.calls).toHaveLength(1);
+    expect(r).toMatchObject({ source: 'writer', text: "Yes, I'll support it by Friday, and I'll also update the docs.", writerError: null });
+    expect(e.calls).toHaveLength(1); // no draft check, no redraft
     expect(e.calls[0]?.input).toEqual({ spec: SPEC, recipient: { name: 'Alex' }, style: { hints: ['No sign-off.'], exemplars: [] },
       thread: THREAD, feedback: null });
   });
 
-  it('scripted variant: the Writer adds "I\'ll also update the docs" twice → CoS plain draft', async () => {
-    const e = createFakeEngine({ writer: () => W("Yes, I'll support the new scheduling strategy by Friday, and I'll also update the docs.") });
-    const r = await draftMessage(e, req, AUTH);
-    expect(r).toMatchObject({ source: 'cos_fallback', ok: true, text: SPEC.plain_draft });
-    expect(r.writerFlags).toHaveLength(2);
-    expect(r.writerFlags[0]?.[0]?.unmapped).toEqual(['update', 'doc']);
-    expect((e.calls[1]?.input as { feedback: string }).feedback).toMatch(/update the docs/);
-  });
-
-  it('sends a wrong weekday back (observed live: "Thu 4 Dec" for a Friday deadline)', async () => {
-    const e = createFakeEngine({ writer: (input) => W((input as { feedback: string | null }).feedback
-      ? "I'll support the new scheduling strategy by Friday."
-      : "I'll support the new scheduling strategy by Thu 4 Dec.") });
-    const r = await draftMessage(e, req, AUTH);
-    expect(r).toMatchObject({ source: 'writer', ok: true });
-    expect((e.calls[1]?.input as { feedback: string }).feedback).toMatch(/day that is not in the spec or the thread \("thu"\)/);
-  });
-
-  it('falls back on a Writer failure, reports a fallback that fails too, and propagates a halt', async () => {
+  it('falls back on a Writer failure, and propagates a halt or a cassette miss', async () => {
     const broken = createFakeEngine({ writer: () => ({ wrong: 1 }) });
     const r = await draftMessage(broken, req, AUTH);
-    expect(r).toMatchObject({ source: 'cos_fallback', ok: true });
+    expect(r).toMatchObject({ source: 'cos_fallback', text: SPEC.plain_draft });
     expect(r.writerError).toMatch(/^invalid_output/);
-
-    const bad = await draftMessage(broken, { ...req, spec: { ...SPEC, plain_draft: 'Yes, and I will also rewrite the scheduler in Rust by Monday.' } }, AUTH);
-    expect(bad).toMatchObject({ source: 'cos_fallback', ok: false });
-    expect(bad.flags[0]?.unmapped).toEqual(expect.arrayContaining(['rewrite', 'rust']));
-    expect(bad.flags.some((f) => f.scope === 'monday')).toBe(true);
-
     const overloaded = { name: 'o', run: () => Promise.reject(new StepError('upstream', 'gemini: HTTP 503 UNAVAILABLE', 503)) };
-    expect(await draftMessage(overloaded, req, AUTH)).toMatchObject({ source: 'cos_fallback', ok: true, writerError: expect.stringMatching(/UNAVAILABLE/) });
+    expect(await draftMessage(overloaded, req, AUTH)).toMatchObject({ source: 'cos_fallback', writerError: expect.stringMatching(/UNAVAILABLE/) });
     const halted = { name: 'h', run: () => Promise.reject(new StepError('halted', 'gemini: halted', 403)) };
     await expect(draftMessage(halted, req, AUTH)).rejects.toMatchObject({ code: 'halted' });
     const miss = { name: 'm', run: () => Promise.reject(new StepError('cassette_miss', 'no cassette')) };
@@ -522,22 +498,12 @@ describe('orch ports on the step engines (src/runner/ports.ts)', () => {
     await expect(badProject.qreader.classify(EVENT, CANDIDATES, ORCH_AUTH)).rejects.toMatchObject({ code: 'invalid_output' });
   });
 
-  it('WriterStep returns {v, text}; a draft flagged twice throws draft_rejected once per case revision', async () => {
-    const good = createStepPorts(createFakeEngine({ writer: () => W('Yes, we will support the new scheduling strategy by Friday.') }),
-      { style: (s) => ({ hints: [`lang ${s.lang}`], exemplars: [] }) });
-    expect(await good.writer.draft({ caseId: 'c1', revision: 0, spec: SPEC, thread: THREAD }, ORCH_AUTH))
-      .toEqual(W('Yes, we will support the new scheduling strategy by Friday.'));
-
+  it('WriterStep returns {v, text} as written: no draft check (D-318)', async () => {
     const e = createFakeEngine({ writer: () => W("Sure, by Friday, and I'll also update the docs.") });
-    const ports = createStepPorts(e);
-    const input = { caseId: 'c2', revision: 1, spec: SPEC, thread: THREAD };
-    await expect(ports.writer.draft(input, ORCH_AUTH)).rejects.toMatchObject({ code: 'draft_rejected' });
-    expect(e.calls).toHaveLength(2); // the Writer and its one retry with feedback
-    // orch's second try (WRITER_TRIES = 2) fails at once: no extra model calls before the CoS plain draft.
-    await expect(ports.writer.draft(input, ORCH_AUTH)).rejects.toMatchObject({ code: 'draft_rejected' });
-    expect(e.calls).toHaveLength(2);
-    await expect(ports.writer.draft({ ...input, revision: 2 }, ORCH_AUTH)).rejects.toMatchObject({ code: 'draft_rejected' });
-    expect(e.calls).toHaveLength(4); // a new revision gets its own tries
+    const ports = createStepPorts(e, { style: (sp) => ({ hints: [`lang ${sp.lang}`], exemplars: [] }) });
+    expect(await ports.writer.draft({ caseId: 'c2', revision: 1, spec: SPEC, thread: THREAD }, ORCH_AUTH))
+      .toEqual(W("Sure, by Friday, and I'll also update the docs."));
+    expect(e.calls).toHaveLength(1);
   });
 
   it('WriterStep lets engine errors through without remembering them (orch retries those)', async () => {

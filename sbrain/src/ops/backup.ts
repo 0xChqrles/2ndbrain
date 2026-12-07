@@ -316,18 +316,14 @@ export function filterRestoreList(toc: string): { list: string; extensions: stri
 
 /** The exactly-once invariants that hold on any instance database (the replay harness's, minus the sim-only ones). */
 export async function dataInvariants(sql: Sql): Promise<RestoreCheck[]> {
-  const [x] = await sql<{ over_used: number; unapproved: number; double_approved: number }[]>`
-    SELECT (SELECT count(*)::int FROM (SELECT action_id FROM approval_uses GROUP BY action_id HAVING count(*) > 1) u) AS over_used,
-           (SELECT count(*)::int FROM executions x JOIN actions a ON a.id = x.action_id
-             WHERE a.proposal_id IS NOT NULL AND x.status = 'succeeded' AND x.authorization_kind = 'approval'
-               AND NOT EXISTS (SELECT 1 FROM approval_uses u WHERE u.action_id = a.id)) AS unapproved,
-           (SELECT count(*)::int FROM (SELECT proposal_id FROM approvals WHERE revoked_at IS NULL
-              GROUP BY proposal_id HAVING count(*) > 1) p) AS double_approved`;
+  // No approvals since D-318: at-most-once is one executions row per action under a stable idempotency key.
+  const [x] = await sql<{ dup_idem: number; live_twice: number }[]>`
+    SELECT (SELECT count(*)::int FROM (SELECT idem_key FROM executions GROUP BY idem_key HAVING count(*) > 1) d) AS dup_idem,
+           (SELECT count(*)::int FROM (SELECT dedup_key FROM proposals WHERE status IN ('pending', 'approved')
+              GROUP BY dedup_key HAVING count(*) > 1) p) AS live_twice`;
   return [
-    { check: 'no approval used twice for one action', ok: x?.over_used === 0, detail: `${x?.over_used}` },
-    // An asked action (§9.2) runs only on its approval; an `auto` one (D-241) has none to consume (D-258).
-    { check: 'every executed asked action consumed its approval', ok: x?.unapproved === 0, detail: `${x?.unapproved}` },
-    { check: 'no proposal approved twice', ok: x?.double_approved === 0, detail: `${x?.double_approved}` },
+    { check: 'no idempotency key on two executions', ok: x?.dup_idem === 0, detail: `${x?.dup_idem}` },
+    { check: 'no two live proposals for one dedup key', ok: x?.live_twice === 0, detail: `${x?.live_twice}` },
   ];
 }
 

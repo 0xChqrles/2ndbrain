@@ -58,34 +58,30 @@ describe.skipIf(!TEST_DB_URL)('replay harness', () => {
     rmSync(workDir, { recursive: true, force: true });
   });
 
-  it('R6 freeze drill: /halt between the approval and the execution; nothing runs until the owner restarts and re-approves', async () => {
+  it('R6 freeze drill: /halt between the queueing and the execution; nothing runs until the owner restarts', async () => {
     const s = scenario([
-      { setting: { key: 'ask_actions', value: ['*'] } }, // the asked path: a card, then an approval (D-258)
+      { outbox: 'pause' }, // the reply is queued at once (D-318); the outbox is held so the halt lands before it runs
       { say: { name: 'main', as: 'alex', channel: 'runtime', text: ASK, dup: true } },
-      { clock: '+3h30m' }, // the 13:30 Paris window (§15.1 step 9)
-      { expect: { name: 'card', case: { of: 'main', state: 'proposed', consult_status: 'answered', deadline: '2026-12-04T17:00:00Z' },
-        proposal: { of: 'main', status: 'pending', actions: ['chat.send', 'commitment.record'] }, tiers: ['decide'], cards: 1 } },
-      { owner: { text: 'yes', reply_to_case: 'main' } },
-      // Text is a turn of the CoS (outside any topic, D-279), answered in the chat; it approves nothing.
-      { expect: { name: 'text approves nothing', approvals: 0, bot_replies_match: ['^Noted \\(fixture cos\\)\\.$'] } },
-      { outbox: 'pause' },
-      { tap: { case: 'main', button: 'approve', answer: '^Approved' } },
+      { clock: '+3h30m' },
+      { expect: { name: 'queued', case: { of: 'main', state: 'approved', consult_status: 'answered', deadline: '2026-12-04T17:00:00Z' },
+        proposal: { of: 'main', status: 'approved', actions: ['chat.send', 'commitment.record'] }, cards: 0, outbox: { count: 0 } } },
+      { owner: { text: 'yes' } },
+      // Text is a turn of the CoS (outside any topic, D-279), answered in the chat.
+      { expect: { name: 'text is a turn', approvals: 0, bot_replies_match: ['^Noted \\(fixture cos\\)\\.$'] } },
       { halt: { reason: 'drill' } },
       { outbox: 'resume' },
       { expect: { name: 'halted: stopped, nothing ran', halted: true, outbox: { count: 0 }, commitments: { count: 0 },
         proposal: { of: 'main', statuses: ['invalidated'] }, bot_replies_match: ['Halted\\.', 'Approved actions stopped: 1'] } },
       { clock: '+1h' },
-      { expect: { name: 'still nothing while halted', case: { of: 'main', state: 'halted', revision: 0 }, cards: 1, outbox: { count: 0 } } },
+      { expect: { name: 'still nothing while halted', case: { of: 'main', state: 'halted', revision: 0 }, cards: 0, outbox: { count: 0 } } },
       { resume: {} },
       { expect: { name: 'resumed: the case waits, paused (G6, D-198)', halted: false, case: { of: 'main', state: 'paused', revision: 0 },
         messages_match: ['1 case paused by the halt'], outbox: { count: 0 } } },
       { paused_card: { case: 'main', button: 'restart', answer: '^Restarted' } },
-      { clock: '+3h' }, // the restarted card waits for the 17:30 window
-      { expect: { name: 'restarted: a fresh card', case: { of: 'main', state: 'proposed', revision: 1 }, cards: 2 } },
-      { tap: { case: 'main', button: 'approve', answer: '^Approved' } },
+      { clock: '+3h' },
       { expect: { name: 'done once', case: { of: 'main', state: 'done' }, proposal: { of: 'main', statuses: ['invalidated', 'approved'] },
         outbox: { count: 1, match: ['by Friday'] }, commitments: { count: 1, due: ['2026-12-04T17:00:00Z'], side: 'me' },
-        card_edits_match: ['Approved in Telegram'], open_sessions: 0, audit_valid: true, ledger_rows: 0 } },
+        approvals: 0, open_sessions: 0, audit_valid: true, ledger_rows: 0 } },
     ]);
     const r = await runScenario({ scenario: s, sql: db.sql, mode: 'cassette', workDir, engine: fakeSteps() });
     expect(r.ok, formatResult(r, true).join('\n')).toBe(true);
@@ -163,10 +159,10 @@ describe.skipIf(!TEST_DB_URL)('replay harness', () => {
   }, 60_000);
 
   it('refuses a scenario that names a message before saying it', () => {
-    expect(() => scenario([{ tap: { case: 'main', button: 'approve' } }])).not.toThrow(); // schema-valid…
+    expect(() => scenario([{ paused_card: { case: 'main', button: 'restart' } }])).not.toThrow(); // schema-valid…
     const bad = join(workDir, 'bad.json');
     writeFileSync(bad, JSON.stringify({ v: 1, about: 'x', start: '2026-12-01T09:02:00Z', lead: null,
-      steps: [{ tap: { case: 'main', button: 'approve' } }] }));
+      steps: [{ paused_card: { case: 'main', button: 'restart' } }] }));
     expect(() => loadScenario(bad)).toThrow(/refers to "main" before a say names it/); // …but not a valid scenario
   });
 });

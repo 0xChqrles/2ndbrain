@@ -13,7 +13,7 @@ import { simSay } from '../src/conn/sim.js';
 import type { CosCaseOutput, QReadOutput } from '../src/core/protocol.js';
 import { gateRegistry } from '../src/gate/actions.js';
 import { consultRequest, submitConsultReply } from '../src/gate/consult.js';
-import { approve, closeSession, getCard, openSession, type GateDeps } from '../src/gate/gateway.js';
+import { closeSession, openSession, type GateDeps } from '../src/gate/gateway.js';
 import { setOwnerSetting } from '../src/gate/settings.js';
 import { runSettings } from '../src/cli/settings.js';
 import { drainJobs } from '../src/orch/jobs.js';
@@ -178,14 +178,8 @@ describe.skipIf(!TEST_DB_URL)('attention (live database)', () => {
       .toEqual({ ok: true, previous: ['alex', 'sam'] });
     expect(await run('show')).toBe(0);
     expect(out.at(-1)).toMatch(/^effective mode now: /);
-    // ask_actions (D-258): action types, or "*", whose case replies wait for a card
-    for (const bad of ['"chat.send"', '["chat"]', '["Chat.Send"]', '[1]', JSON.stringify(Array(51).fill('chat.send'))]) {
-      expect(await run('set', 'ask_actions', bad), bad).toBe(64);
-    }
-    expect(await run('set', 'ask_actions', '["chat.send", "github.issue.create"]')).toBe(0);
-    expect(await run('set', 'ask_actions', '["*"]')).toBe(0);
-    expect(await run('set', 'ask_actions', '[]')).toBe(0);
-    expect(out.at(-1)).toBe('ask_actions: ["*"] → []');
+    // ask_actions (D-258) is gone with the approval cards (D-318)
+    expect(await run('set', 'ask_actions', '["*"]')).toBe(64);
   });
 
   it('notify is idempotent per key: a re-run returns the row and sends nothing twice', async () => {
@@ -261,70 +255,6 @@ describe.skipIf(!TEST_DB_URL)('S-async and R9 (live database, step fakes)', () =
     expect(r?.broken).toBeNull();
     rmSync(dataDir, { recursive: true, force: true });
     await db.drop();
-  });
-
-  /** The owner's `ask_actions` setting (D-258): case replies wait for a card, as before spec v2. */
-  const ask = async (on: boolean) => on
-    ? db.sql`INSERT INTO owner_settings (key, value) VALUES ('ask_actions', '["*"]') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`
-    : db.sql`DELETE FROM owner_settings WHERE key = 'ask_actions'`;
-
-  it('S-async (asked card): the CoS goes on without the Lead; its late answer withdraws that card and the case is rechecked with it', async () => {
-    await ask(true);
-    const text = 'Could we support the weighted strategy by Friday?';
-    script = (t) => (t === text ? request(text, 'by Friday') : fyi());
-    const said = await simSay(db.sql, { as: 'alex', channel: 'runtime', text, at: now, thread: null, dup: false, channelType: 'channel',
-      files: [], forwardedFrom: null }, { dataDir });
-    await drain();
-    const [c] = await db.sql<{ id: string; state: string; consult_status: string; revision: number }[]>`
-      SELECT id, state, consult_status, revision FROM cases WHERE thread_key = ${said.threadKey}`;
-    expect(c).toMatchObject({ state: 'proposed', consult_status: 'timed_out', revision: 0 });
-    expect(cosCalls.at(-1)?.consult).toEqual({ status: 'timed_out' });
-    // nothing happens while the reply is missing
-    await outboxTick(deps);
-    expect((await db.sql`SELECT status FROM proposals WHERE case_id = ${c!.id}`).map((p) => p['status'])).toEqual(['pending']);
-
-    // the Lead answers late (past the 5-minute quick deadline, inside its session's margin), through the gate
-    now = new Date(T0.getTime() + 7 * 60_000);
-    const rep = await submitConsultReply(db.sql, gate, { sessionId: calleeSession!, reply: LEAD_REPLY });
-    expect(rep, JSON.stringify(rep)).toMatchObject({ ok: true, late: true });
-    await outboxTick(deps); // late reply → the pending card is withdrawn → syncCases rechecks
-    await drain();
-    const [after] = await db.sql<{ state: string; consult_status: string; revision: number }[]>`
-      SELECT state, consult_status, revision FROM cases WHERE id = ${c!.id}`;
-    expect(after).toEqual({ state: 'proposed', consult_status: 'answered', revision: 1 });
-    expect((await db.sql`SELECT status FROM proposals WHERE case_id = ${c!.id} ORDER BY created_at`).map((p) => p['status']))
-      .toEqual(['invalidated', 'pending']);
-    expect(cosCalls.at(-1)).toMatchObject({ revision: 1, consult: { status: 'answered', reply: { verdict: 'feasible' } } });
-    const [late] = await db.sql<{ tier: string; body: { what: string; recommend: string } }[]>`
-      SELECT tier, body FROM notifications WHERE kind = 'consult_late'`;
-    expect(late).toEqual({ tier: 'decide', body: { what: 'pl:runtime answered late: feasible (80%)', why: 'Feasible: the plug-in point exists.',
-      recommend: 'The card made without it is withdrawn; a new one follows.' } });
-    // handled once
-    await outboxTick(deps);
-    expect(await db.sql`SELECT 1 FROM notifications WHERE kind = 'consult_late'`).toHaveLength(1);
-    await ask(false);
-  });
-
-  it('S-async: a late answer after the owner approved the card says so, at decide tier, and withdraws nothing', async () => {
-    await ask(true);
-    const text = 'Could we support the fair-share strategy by Friday?';
-    script = (t) => (t === text ? request(text, 'by Friday') : fyi());
-    now = new Date(T0.getTime() + 2 * H);
-    const said = await simSay(db.sql, { as: 'alex', channel: 'runtime', text, at: now, thread: null, dup: false, channelType: 'channel',
-      files: [], forwardedFrom: null }, { dataDir });
-    await drain();
-    const [p] = await db.sql<{ id: string }[]>`
-      SELECT p.id FROM proposals p JOIN cases c ON c.id = p.case_id WHERE c.thread_key = ${said.threadKey} AND p.status = 'pending'`;
-    const card = await getCard(db.sql, gate, p!.id);
-    expect(await approve(db.sql, gate, { proposalId: p!.id, renderedHash: card!.renderedHash.slice(0, 8), channel: 'cli' })).toMatchObject({ ok: true });
-    now = new Date(now.getTime() + 7 * 60_000);
-    expect(await submitConsultReply(db.sql, gate, { sessionId: calleeSession!, reply: LEAD_REPLY })).toMatchObject({ ok: true });
-    await outboxTick(deps); // the late reply is handled before syncCases moves the case to approved
-    const [late] = await db.sql<{ tier: string; recommend: string }[]>`
-      SELECT tier, body->>'recommend' AS recommend FROM notifications WHERE kind = 'consult_late' ORDER BY created_at DESC LIMIT 1`;
-    expect(late).toEqual({ tier: 'decide', recommend: 'You already decided without it; check it still holds.' });
-    expect((await db.sql`SELECT status FROM proposals WHERE id = ${p!.id}`)[0]?.['status']).not.toBe('invalidated');
-    await ask(false);
   });
 
   it('S-async (default): the reply went out without the Lead; its late answer says so and withdraws nothing (D-258)', async () => {

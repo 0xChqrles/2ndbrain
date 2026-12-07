@@ -65,7 +65,7 @@ describe.skipIf(!TEST_DB_URL)('cockpit controls (mock Telegram, live database)',
     expect(await controlLevel(db.sql)).toBe('none');
     const r = replies();
     expect(r[0]).toMatch(/^Paused: no new work starts/);
-    expect(r[1]).toMatch(/PAUSED: no new work starts; pending cards can still be decided/);
+    expect(r[1]).toMatch(/PAUSED: no new work starts; what is queued still runs/);
     expect(r[2]).toMatch(/A halt resumes from the CLI only/);
     expect(r[3]).toBe('Unpaused: new work starts again.');
   });

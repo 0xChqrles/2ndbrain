@@ -2,11 +2,10 @@
 //
 //   case.open ─▶ new ─┬─ forced consult ─▶ investigating ─▶ awaiting_consult ─(reply | timeout)─┐
 //                     └──────────────────────────────────────────────────────────▶ drafting ◀─┘
-//   drafting: cos.case ─▶ draft ─▶ propose (gate) ─▶ proposed ─┬─ (default, D-241) the gate already approved it
-//                                                              └─ (ask_actions names a member) notify: the owner's card
-//   then the outcome follows the proposal (syncCases): approved ─▶ executing ─▶ done | failed; rejected; expired;
-//   an invalidated bundle (a newer message, S-stale) or an expired approval sends the case back to drafting at a new
-//   revision: the CoS rechecks and proposes again; a bundle a halt stopped parks the case for the owner (D-198, G6).
+//   drafting: cos.case ─▶ draft ─▶ propose (gate) ─▶ proposed: the gate approved it at once (D-241; no cards, D-318)
+//   then the outcome follows the proposal (syncCases): approved ─▶ executing ─▶ done | failed;
+//   an invalidated bundle (a newer message, S-stale) sends the case back to drafting at a new revision: the CoS
+//   rechecks and proposes again; a bundle a halt stopped parks the case for the owner (D-198, G6).
 //   Once an auto bundle has finished, the owner is told what was done (outcomes.ts, INTERFACE §11 v2).
 //
 // Every transition is guarded (`UPDATE … WHERE state = … AND revision = …`) and goes through the transition trigger
@@ -19,16 +18,15 @@ import { isClaudeLane } from '../core/lanes.js';
 import { ConsultRequest, CosCaseOutput, QReadOutput, WriterOutput, type ContentSpec } from '../core/protocol.js';
 import { sha256, type JsonObject, type JsonValue } from '../core/hash.js';
 import { cancelCaseConsults } from '../gate/control.js';
-import { closeSession, invalidatePending, isHalted, openSession, ownerAskTypes, propose } from '../gate/gateway.js';
-import { localIsoMinute, resolveDeadline, respondBy } from './deadline.js';
+import { closeSession, isHalted, openSession, propose } from '../gate/gateway.js';
+import { resolveDeadline, respondBy } from './deadline.js';
 import { enqueue, PermanentJobError } from './jobs.js';
 import { askHandledFromBrief } from './brief.js';
 import { notifierDeps, notify } from './notifier.js';
 import type { ConsultOutcome, CosCaseInput } from './ports.js';
 import type { NormalizeStage, QReadStage, RouteStage } from './stages.js';
-import { SLACK_SEND_TYPES, slackEscape, slackReplyTarget } from '../gate/slack.js';
-import { TELEGRAM_SEND_TYPES, telegramTopicOf } from '../gate/telegram.js';
-import { checkSinkText, formatFlags } from '../core/containment.js';
+import { slackEscape, slackReplyTarget } from '../gate/slack.js';
+import { telegramTopicOf } from '../gate/telegram.js';
 import { StepError } from '../runner/engine.js';
 import { cardLine, getStage, loadOwnerSettings, normalizeForQuote, runOutput,
   runStep, threadMessages, transitionCase, type CaseState, type NextJob, type OrchDeps } from './support.js';
@@ -237,9 +235,8 @@ async function latestConsultReply(deps: OrchDeps, c: CaseRow): Promise<JsonObjec
 
 /**
  * A Lead reply that landed after orch went on without it (the consult timed out; ROADMAP §15.1 S-async; D-188).
- * Once the case has its card: a card still pending is withdrawn and the case rechecked with the answer (the CoS
- * proposes again, the owner decides on the new card); in every case the owner is told, through the notifier, what
- * the Lead said. Cases still drafting are left alone until they propose. Each late reply is handled once (the case's
+ * Once the case has proposed, the owner is told, through the notifier, what the Lead said (the reply already ran
+ * without it: no cards, D-318). Cases still drafting are left alone until they propose. Each late reply is handled once (the case's
  * consult_status moves from `timed_out` to `answered` under a guard). Returns the number handled.
  */
 export async function lateConsultTick(deps: OrchDeps): Promise<number> {
@@ -257,25 +254,18 @@ export async function lateConsultTick(deps: OrchDeps): Promise<number> {
   for (const r of rows) {
     const claimed = await sql`UPDATE cases SET consult_status = 'answered' WHERE id = ${r.case_id} AND consult_status = 'timed_out'`;
     if (claimed.count !== 1) continue;
-    const withdrawn = r.p_id !== null && r.p_status === 'pending' && await invalidatePending(sql, r.p_id, 'consult_late');
     const verdict = typeof r.body['verdict'] === 'string' ? r.body['verdict'] : 'answered';
     const conf = typeof r.body['confidence'] === 'number' ? ` (${Math.round(r.body['confidence'] * 100)}%)` : '';
     const answer = typeof r.body['answer'] === 'string' ? r.body['answer'] : '';
     // The card's own status, not only the case's: syncCases runs after this tick, so a card approved a moment ago
     // still has its case `proposed`.
     const after = r.p_status === 'approved' || r.state === 'approved' || r.state === 'executing' || r.state === 'done';
-    // An auto proposal (D-241) went out without the owner: say so rather than "you decided".
-    const [auto] = !after || r.p_id === null ? [] : await sql`
-      SELECT 1 FROM executions x JOIN actions a ON a.id = x.action_id WHERE a.proposal_id = ${r.p_id} AND x.authorization_kind = 'auto'
-      LIMIT 1`;
     const parked = r.state === 'halted' || r.state === 'paused';
-    await notify(notifierDeps(deps), { kind: 'consult_late', tier: withdrawn || after ? 'decide' : 'brief', dedupKey: r.reply_id,
+    await notify(notifierDeps(deps), { kind: 'consult_late', tier: after ? 'decide' : 'brief', dedupKey: r.reply_id,
       body: { what: `${r.lead} answered late: ${verdict}${conf}`, why: answer.replace(/\s+/g, ' ').trim() || 'No answer text.',
-        recommend: withdrawn ? 'The card made without it is withdrawn; a new one follows.'
-          : after && auto ? 'The reply already went out without it; check it still holds.'
-            : after ? 'You already decided without it; check it still holds.'
+        recommend: after ? 'The reply already went out without it; check it still holds.'
             : parked ? 'The case is paused; restarting it uses this answer.' : 'Nothing to decide: the case is closed.' } });
-    deps.log?.info('late consult reply', { case: r.case_id, state: r.state, withdrawn });
+    deps.log?.info('late consult reply', { case: r.case_id, state: r.state });
     n++;
   }
   return n;
@@ -359,7 +349,6 @@ export async function draftStage(deps: OrchDeps, caseId: string, revision: numbe
   const cos = await cosOutput(deps, caseId, revision);
   const thread = await threadMessages(sql, c.thread_key, { limit: THREAD_WINDOW });
   const [to] = c.sender_id === null ? [] : await sql<{ name: string }[]>`SELECT name FROM entities WHERE id = ${c.sender_id}`;
-  const check = await draftCheckAllowance(deps, c, cos.content_spec);
   let fallback = true;
   for (let i = 0; i < WRITER_TRIES && fallback; i++) {
     try {
@@ -368,10 +357,10 @@ export async function draftStage(deps: OrchDeps, caseId: string, revision: numbe
         manifest: { case: caseId, revision, lang: cos.content_spec.lang },
         // Gemini, then Opus on a plan (plan L6, W1), when Gemini refused (`shed`) or failed to answer (an error, a
         // timeout, invalid output: fallOverOnFailure); with no room on either, or both failing, the card carries the
-        // CoS's plain draft. A draft the check refused twice does not fall over (draft_rejected, steps/writer.ts).
+        // CoS's plain draft. The Writer's text goes out as written (no draft check, D-318).
         pick: { route: 'writer', onExhausted: 'throw', fallOverOnFailure: true } },
       (auth) => deps.steps.writer.draft({ caseId, revision, spec: cos.content_spec, thread,
-        recipient: { name: to?.name ?? null }, ...check }, auth),
+        recipient: { name: to?.name ?? null } }, auth),
       (o) => WriterOutput.parse(o) as unknown as JsonObject);
       fallback = false;
     } catch (err) {
@@ -381,26 +370,6 @@ export async function draftStage(deps: OrchDeps, caseId: string, revision: numbe
   }
   // Twice failed: the card carries the CoS's plain draft and says so (§15.1 step 7).
   await enqueue(sql, 'propose', { case_id: caseId, revision, writer_fallback: fallback }, { jobKey: `case:${caseId}:propose:${revision}` });
-}
-
-/**
- * What the Writer's draft check (core/containment.ts) allows beyond spec ∪ thread: the names of known people (the
- * owner's own left out) and the case's resolved dates in owner-local time, the ask's deadline and each commitment's
- * due date (the same ones `buildBundle` records). Never shown to the Writer: the step input, and so the cassette
- * key, stays as it was.
- */
-async function draftCheckAllowance(deps: OrchDeps, c: CaseRow, spec: ContentSpec)
-  : Promise<{ people: string[]; dates: string[] }> {
-  const people = (await deps.sql<{ name: string }[]>`
-    SELECT DISTINCT name FROM entities
-    WHERE kind = 'person' AND merged_into IS NULL AND coalesce(attrs->>'owner', '') <> 'true'
-    ORDER BY name`).map((r) => r.name);
-  const { timeZone } = await loadOwnerSettings(deps.sql, deps);
-  const [src] = c.source_event === null ? [] : await deps.sql<{ occurred_at: Date }[]>`
-    SELECT occurred_at FROM events WHERE id = ${c.source_event}`;
-  const at = [c.deadline?.toISOString() ?? null, ...spec.commitments.map((k) => commitmentDue(k, c, src?.occurred_at ?? null, timeZone))];
-  const dates = [...new Set(at.flatMap((iso) => (iso === null ? [] : [localIsoMinute(new Date(iso), timeZone)])))];
-  return { people, dates };
 }
 
 async function cosOutput(deps: OrchDeps, caseId: string, revision: number): Promise<CosCaseOutput> {
@@ -506,67 +475,29 @@ export async function proposeStage(deps: OrchDeps, caseId: string, revision: num
 
   const session = await openCosSession(deps, c);
   try {
-    // The gate checks the text against the spec ∪ thread (D-38 b). A Writer draft it refuses falls back to the CoS's
-    // plain draft once, and the card says so; a refused plain draft fails the proposal (§15.1 step 7).
+    // The spec and the thread go with the proposal as trace (content_specs); the text goes out as written (D-318).
     const thread = await threadMessages(sql, c.thread_key, { limit: THREAD_WINDOW });
     const [to] = c.sender_id === null ? [] : await sql<{ name: string }[]>`SELECT name FROM entities WHERE id = ${c.sender_id}`;
     const content = { spec: cos.content_spec, thread: thread.map((m) => ({ text: m.text, author: m.author })),
-      recipient: to?.name ?? null, ...(await draftCheckAllowance(deps, c, cos.content_spec)) };
-    // The gate applies the owner's `ask_actions` (D-258) and refuses to run a reply decided on an older thread (D-259).
+      recipient: to?.name ?? null };
+    // The gate refuses to run a reply decided on an older thread (D-259).
     const seen = await cosSeen(deps, caseId, revision);
-    const attempt = async (body: string, why: string) => {
-      const actions = await buildBundle(deps, c, cos, body);
-      return propose(sql, deps.gate, { sessionId: session, caseId, what: cardLine(cos.what), why, recommend: cardLine(cos.recommend),
-        actions, content, seen });
-    };
-    const afterPropose = async (res: Awaited<ReturnType<typeof attempt>>): Promise<void> => {
-      if (!res.ok) {
-        deps.log?.warn('proposal refused', { case: caseId, revision, reason: res.reason, denied: res.denied.length,
-          reasons: res.denied.map((d) => `${d.seq}:${d.reason}`).join(',') });
-        await transitionCase(sql, caseId, ['drafting'], 'failed', 'orch:propose', { revision });
-        return;
-      }
-      // restart: the re-run proposes again and the gate returns this proposal (dedup_key: case, revision, agent)
-      crashPoint('orch.propose.after_gate_propose');
-      // The case and its notify job commit together (#17): a re-run finds the case proposed and returns, so a crash
-      // between the two used to leave a card that was never notified. An auto proposal has no card: syncCases follows
-      // its execution and outcomes.ts reports what was done.
-      await transitionCase(sql, caseId, ['drafting'], 'proposed', 'orch:propose', { revision,
-        then: res.status === 'pending'
-          ? { task: 'notify', payload: { proposal_id: res.proposalId }, jobKey: `proposal:${res.proposalId}:notify` } : null });
-      crashPoint('orch.propose.after_transition'); // restart: notify runs; boot recovery closes this CoS session
-      // Stale at birth (a newer message landed while the case was drafting, D-259): back to the CoS now.
-      if (res.status === 'invalidated') await syncCases(deps);
-    };
-    // A real channel's reply is never refused for containment (ACTIONS §9.3, D-267, D-268). When the owner reviews it
-    // (`ask_actions` names a type of the bundle), the Writer's draft goes on the card as written, with the warning on the
-    // why line. Otherwise (auto) a flagged Writer draft is redrafted here, before anything is queued (the CoS's plain
-    // draft, as for chat.send), and a plain draft still flagged goes out with the warning (in the trace).
-    const bundle = await buildBundle(deps, c, cos, text);
-    const replyType = bundle[0]?.type ?? '';
-    if (SLACK_SEND_TYPES.has(replyType) || TELEGRAM_SEND_TYPES.has(replyType)) {
-      const flags = (t: string) => checkSinkText(t, content);
-      const asks = await ownerAskTypes(sql); // the gate reads it again at propose; a change in between only moves a redraft
-      const reviewed = asks.has('*') || bundle.some((a) => asks.has(a.type));
-      let body = text;
-      let notesNow = notes;
-      if (written !== null && !reviewed && flags(text).length > 0) {
-        deps.log?.warn('writer draft flagged by containment: redrafted', { case: caseId, revision });
-        body = cos.content_spec.plain_draft;
-        notesNow = [...notes, 'Writer draft flagged: CoS draft'];
-      }
-      const left = flags(body);
-      if (left.length > 0) notesNow = [...notesNow, `warning ${formatFlags(left)}`];
-      const res = await attempt(body, cardLine(notesNow.length === 0 ? cos.why : `${cos.why} (${notesNow.join('; ')})`));
-      await afterPropose(res);
+    const actions = await buildBundle(deps, c, cos, text);
+    const res = await propose(sql, deps.gate, { sessionId: session, caseId, what: cardLine(cos.what), why,
+      recommend: cardLine(cos.recommend), actions, content, seen });
+    if (!res.ok) {
+      deps.log?.warn('proposal refused', { case: caseId, revision, reason: res.reason, denied: res.denied.length,
+        reasons: res.denied.map((d) => `${d.seq}:${d.reason}`).join(',') });
+      await transitionCase(sql, caseId, ['drafting'], 'failed', 'orch:propose', { revision });
       return;
     }
-    let res = await attempt(text, why);
-    if (!res.ok && written !== null && res.reason === 'containment:text') {
-      deps.log?.warn('writer draft refused at the sink', { case: caseId, revision });
-      res = await attempt(cos.content_spec.plain_draft, cardLine(`${cos.why} (${[...notes, 'Writer draft refused: CoS draft'].join('; ')})`));
-    }
-    await afterPropose(res);
+    // restart: the re-run proposes again and the gate returns this proposal (dedup_key: case, revision, agent)
+    crashPoint('orch.propose.after_gate_propose');
+    // No card (D-318): syncCases follows the execution and outcomes.ts reports what was done.
+    await transitionCase(sql, caseId, ['drafting'], 'proposed', 'orch:propose', { revision });
+    crashPoint('orch.propose.after_transition'); // restart: boot recovery closes this CoS session
+    // Stale at birth (a newer message landed while the case was drafting, D-259): back to the CoS now.
+    if (res.status === 'invalidated') await syncCases(deps);
   } finally {
     await closeSession(sql, session); // execution ignores a closed proposing session; only revocation counts
   }
@@ -605,29 +536,12 @@ export function proposalTier(deadline: Date | null, urgent: boolean, now: Date, 
 }
 
 /**
- * Hands the card to the notifier (src/orch/notifier.ts, INTERFACE.md §11.3) with the tier `proposalTier` suggests,
- * so untrusted text never buys an interrupt (R3). Otherwise the card waits for the next decision window, or a focus
- * block's end, unless its respond_by needs it sooner.
+ * The `notify` job of an approval card. No card is made any more (D-318): a job left from before finds its proposal
+ * no longer pending and does nothing. Kept so such a job completes instead of failing.
  */
 export async function notifyStage(deps: OrchDeps, proposalId: string): Promise<void> {
-  const { sql } = deps;
-  const [p] = await sql<{ status: string; case_id: string | null; respond_by: Date | null }[]>`
-    SELECT status, case_id, respond_by FROM proposals WHERE id = ${proposalId}`;
+  const [p] = await deps.sql<{ status: string }[]>`SELECT status FROM proposals WHERE id = ${proposalId}`;
   if (!p) throw new PermanentJobError('proposal not found');
-  if (p.status !== 'pending') return; // dead before it reached the owner (a newer message, a supersession)
-  const [c] = p.case_id === null ? [] : await sql<{ sender_id: string | null; deadline: Date | null; respond_by: Date | null;
-    urgent: boolean; forwarded: boolean }[]>`
-    SELECT c.sender_id, c.deadline, c.respond_by,
-           coalesce((SELECT s.result #>> '{output,claimed_urgency}' FROM event_stages s
-                     WHERE s.event_id = c.source_event AND s.stage = 'qread') = 'urgent', false) AS urgent,
-           coalesce((SELECT s.result->'badges' @> '["forwarded"]'::jsonb FROM event_stages s
-                     WHERE s.event_id = c.source_event AND s.stage = 'normalize'), false) AS forwarded
-    FROM cases c WHERE c.id = ${p.case_id}`;
-  crashPoint('orch.notify.after_insert'); // restart: notify finds the row (once per proposal) and delivers it if due
-  await notify(notifierDeps(deps), { kind: 'proposal', proposalId,
-    tier: proposalTier(c?.deadline ?? null, c?.urgent === true, deps.now(), c?.forwarded === true),
-    senderId: c?.sender_id ?? null, deadline: c?.deadline ?? null, respondBy: p.respond_by ?? c?.respond_by ?? null });
-  crashPoint('orch.notify.after_deliver'); // restart: the re-run finds the row delivered and sends nothing
 }
 
 // ─────────────────────────────── 10. outcome ───────────────────────────────

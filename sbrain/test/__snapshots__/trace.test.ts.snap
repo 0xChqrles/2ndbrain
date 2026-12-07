@@ -16,21 +16,6 @@ exports[`sbrain trace (live database, real pipeline with step fakes) > --json ha
       "type",
       "type_version",
     ],
-    "approval": [
-      "approved_action_ids",
-      "channel",
-      "channel_ref",
-      "decided_at",
-      "expires_at",
-      "proposal_id",
-      "rendered_hash",
-      "revoked_at",
-    ],
-    "approval.use": [
-      "action_id",
-      "approval_id",
-      "consumed_at",
-    ],
     "audit": [
       "actor",
       "event",

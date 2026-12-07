@@ -14,6 +14,6 @@ wake: {owner_msg: false, consult: false, routed_events: none, heartbeat: false, 
 
 # Checker
 
-<!-- LLM claim-diff of draft vs ContentSpec: its result is a warning or a redraft, never a refusal (§9.3). -->
+<!-- Unused: no draft check of any kind since D-318 (the Writer's text goes out as written). -->
 
 TODO: charter text.

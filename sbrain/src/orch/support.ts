@@ -207,7 +207,7 @@ export interface StepPick {
 /**
  * Whether a step's error is its lane failing to answer, which another vendor's model may not (plan W1): an upstream
  * error, a timeout, output still invalid after the engine's retry, or an engine error. Not a refusal (`shed`, its own
- * fallover), a stop (halt, kill, cassette miss), nor the draft check (`draft_rejected`: the content, not the lane).
+ * fallover), nor a stop (halt, kill, cassette miss).
  */
 export function laneFailed(err: unknown): err is StepError {
   if (!(err instanceof StepError)) return false;

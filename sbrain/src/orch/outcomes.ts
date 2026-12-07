@@ -6,8 +6,6 @@
 //                        (also when a halt or a newer message stopped the bundle after its reply went out, D-259).
 //                        Written once per proposal (the notifications_one_per_proposal index), so a crash or a
 //                        re-run never tells the owner twice.
-//   caseless asks        a proposal an agent submitted outside a case with `ask: true` (`action_submit`) is a pending
-//                        card nobody else would deliver: it goes to the owner through the notifier like a case's card.
 
 import type { JsonObject } from '../core/hash.js';
 import { slackUnescape } from '../gate/slack.js';
@@ -112,15 +110,6 @@ export async function outcomeTick(deps: OrchDeps, limit = 20): Promise<number> {
       SELECT a.type, a.params, a.status, x.error FROM actions a LEFT JOIN executions x ON x.action_id = a.id
       WHERE a.proposal_id = ${p.id} ORDER BY a.seq`;
     const r = await notify(nd, { kind: 'done', tier: 'decide', proposalId: p.id, body: doneBody(p, members) });
-    if (r) n++;
-  }
-  const asks = await sql<{ id: string }[]>`
-    SELECT p.id FROM proposals p
-    WHERE p.status = 'pending' AND p.case_id IS NULL AND p.created_at > ${since(2)}
-      AND NOT EXISTS (SELECT 1 FROM notifications nn WHERE nn.proposal_id = p.id AND nn.kind = 'proposal')
-    ORDER BY p.created_at, p.id LIMIT ${limit}`;
-  for (const a of asks) {
-    const r = await notify(nd, { kind: 'proposal', tier: 'decide', proposalId: a.id });
     if (r) n++;
   }
   return n;

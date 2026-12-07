@@ -68,7 +68,6 @@ export interface StepEngine {
 
 export type StepErrorCode =
   | 'invalid_output' // still invalid after the retry
-  | 'draft_rejected' // the Writer's draft failed the draft check twice (the card uses the CoS's plain draft)
   | 'timeout'
   | 'killed' // the child died from a signal (halt's killAll, OOM)
   | 'halted' // the metering proxy refused because the system is halted (its own refusal, not a provider's)

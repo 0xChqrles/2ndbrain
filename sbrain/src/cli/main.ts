@@ -33,8 +33,8 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             default /run/sbrain/halt/HALT) first, then the DB flag; exit 1 only if the sentinel failed
            resume --confirm [reason]   clear the DB flag, then the sentinel (CLI only); cases the halt parked come
                             back paused: sbrain case list | restart <id> | close <id>
-           pause [reason] | unpause   the soft pause: no new activation starts; pending cards can still be decided
-           revoke approval|session|tree|source <id>   revocation (ACTIONS §9.5): audited, effective at the next check
+           pause [reason] | unpause   the soft pause: no new activation starts; queued actions still run
+           revoke session|tree|source <id>   revocation (ACTIONS §9.5): audited, effective at the next check
            agent pause|resume <id>    stop or restart one agent (DB override, no deploy)
            sim say|tail|clock|seed   drive the synthetic world (sbrain sim help)
            replay <scenario|all> [--llm cassette|live|record|update] [--keep] [--verbose]   run a scenario from

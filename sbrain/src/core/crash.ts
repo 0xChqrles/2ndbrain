@@ -1,6 +1,6 @@
 // Crash points (issue #17; ARCHITECTURE.md §13.2 "Crash points"): named places in the pipeline where a `kill -9` is
 // most dangerous: between a model call and its record, between a state change and the next job, around the
-// Telegram send, the approval, the outbox claim and the executor. They are no-ops unless the process was started
+// Telegram send, the outbox claim and the executor. They are no-ops unless the process was started
 // with `SBRAIN_CRASH_AT=<name>[:<nth>]`; then the nth time the named point is reached (default the first) the
 // process SIGKILLs itself there, with no cleanup, exactly as `kill -9` would. test/crash.test.ts runs `sbrain serve`
 // as a child process for every point, lets it die, restarts it and asserts the exactly-once end state.
@@ -37,8 +37,6 @@ export const CRASH_POINTS = [
   'orch.cos.before_enqueue_draft',
   'orch.propose.after_gate_propose',
   'orch.propose.after_transition',
-  'orch.notify.after_insert',
-  'orch.notify.after_deliver',
   'orch.outcome.after_transition',
   'orch.recheck.after_transition',
   // orch: the notifier (M3): a notification row written, not yet delivered; a held or windowed row released, not yet sent
@@ -47,16 +45,10 @@ export const CRASH_POINTS = [
   // gate
   'gate.consult_reply.after_store',
   'gate.propose.after_bind_claims',
-  'gate.approve.before_commit',
-  'gate.outbox.after_use_insert',
   'gate.outbox.after_auto_checks',
   'gate.outbox.after_claim',
   'gate.outbox.after_execute',
   'gate.commitment.after_insert',
-  // cockpit
-  'cockpit.deliver.after_send',
-  'cockpit.approve.before_gate',
-  'cockpit.approve.after_gate',
 ] as const;
 export type CrashPoint = (typeof CRASH_POINTS)[number];
 

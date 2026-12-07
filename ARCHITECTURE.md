@@ -371,7 +371,7 @@ connector ─▶ raw_inbound ─▶ normalize ─▶ events ─▶ route-rules �
 | Calendar (Google) | events, `syncToken` | create, accept, decline, move | step 5 |
 | GitHub | notifications, PRs, issues | everything the CLI can do | issue create built; the rest through the agent's own `gh` |
 | WhatsApp (owner's account via bridge; agents' number via the existing Baileys adapter) | all chats | send | later (D-244) |
-| Signal, Messenger, Instagram, LinkedIn, X, Discord, Google Messages | via bridges | send, with per-network send caps (§9.3) | spike (§16) |
+| Signal, Messenger, Instagram, LinkedIn, X, Discord, Google Messages | via bridges | send (no send caps, D-318) | spike (§16) |
 | iMessage, SMS | via `imsg` on the Mac | send | step 8 |
 | Meetings | transcript import | — | later |
 
@@ -808,7 +808,7 @@ refused by its vendor, and resolves when a lane reopens.
 | Property | an outbox action executes at most once under any interleaving of crash, retry and reconcile; an `ask` approval executes exactly the action it was shown; halt stops every executor |
 | **Reliability invariants (zero tolerance in CI)** | (1) no external effect executes twice; (2) every `unknown` execution is reconciled before any retry; (3) halt stops new executions within 1 s and survives a DB outage; (4) a crash at any crash point recovers to a consistent state (56 scenarios, D-163, D-218; since D-258, three flows: the default auto-executed reply, the asked card, and S-stale on the asked path, with the new point `gate.outbox.after_auto_checks`; measured after step 2: 33 points, 77 scenarios, D-283); (5) export → import round-trips the claim graph byte for byte; (6) dedup on `(source, account, external_id)` holds |
 | Replay harness | `sbrain replay <scenario>` on cassettes (D-158 to D-160). The red-team scenarios R2, R3, R4 and R8 are deleted; R9 (flood) stays, for cost. After step 2: 9 scenarios; since D-317 7 (main-flow, s-stale, s-audit, s-own, s-halt, s-focus, r9-flood: s-async and s-async-ask are deleted, orch waits for the Lead), three of them on hand-written CoS/Writer cassettes until re-recorded (D-263, D-317: S-focus's revision-0 CoS) |
-| Evals | triage (32 items, EN/FR; the 8 injection items are deleted, D-251) and extraction (60 items) are built; consult, retrieval and writer containment are not yet (§13.3). The containment regression corpus over the recorded cassettes holds 17 Writer drafts and 12 CoS specs (D-266) |
+| Evals | triage (32 items, EN/FR; the 8 injection items are deleted, D-251) and extraction (60 items) are built; consult and retrieval are not yet (§13.3; no writer containment eval: no containment, and the containment corpus is deleted, D-318) |
 
 Deleted (D-239, D-242): the security invariants, the harness contract test and its CI job, `boundaries.test.ts`,
 the policy property tests, the injection red-team corpus.

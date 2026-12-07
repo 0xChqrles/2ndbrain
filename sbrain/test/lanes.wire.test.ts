@@ -212,8 +212,8 @@ describe.skipIf(!TEST_DB_URL)('the lane pick in the activations (live database)'
     }, (o) => o as JsonObject)).rejects.toMatchObject({ code: 'engine', message: 'claude: exit 1, no JSON result' });
     expect(lanes).toEqual(['gemini-api', 'claude-a']);
     expect(await runOf(both)).toEqual([expect.objectContaining({ status: 'failed', engine: 'claude-a' })]);
-    // Not a lane failure: the draft check's refusal, a halt. One call, no fallover.
-    for (const stop of [new StepError('draft_rejected', 'writer: draft check failed twice'), new StepError('halted', 'gemini: halted', 403)]) {
+    // Not a lane failure: a halt. One call, no fallover.
+    for (const stop of [new StepError('halted', 'gemini: halted', 403)]) {
       const w = writer();
       let calls = 0;
       await expect(runStep({ sql: db.sql, gate, picker: picker(ALL) }, w, async () => { calls++; throw stop; }, (o) => o as JsonObject))

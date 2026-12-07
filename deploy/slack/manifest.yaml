@@ -12,8 +12,8 @@
 #
 # No bot user: everything sbrain reads or sends is as you, with the user token. Write scopes added 2026-12-05
 # (`chat:write`, `reactions:write`, `reactions:read`): an app installed before then must be reinstalled
-# (Install App → Reinstall) for the token to carry them. Step 2 sends only to conversations that already exist (no
-# `im:write` / `mpim:write` to open new DMs).
+# (Install App → Reinstall) for the token to carry them. `im:write` and `mpim:write` were added 2026-12-07 (D-318):
+# `slack.message.send` may open a DM or group DM with anyone; reinstall the app for the token to carry them.
 #
 # Live check (2026-11-30, owner's workspace): a user-token `message.im` event arrived over Socket Mode within
 # seconds. Channel events (`message.channels`/`message.groups`) were not observed yet [UNVERIFIED]; the
@@ -41,6 +41,8 @@ oauth_config:
       - chat:write         # post and reply as you (chat.postMessage; the send executors, D-267)
       - reactions:write    # react as you (reactions.add)
       - reactions:read     # check a reaction went on (reactions.get, when a send's outcome is unknown)
+      - im:write           # open a DM with anyone (conversations.open, D-318)
+      - mpim:write         # open a group DM (conversations.open, D-318)
 
 settings:
   event_subscriptions:

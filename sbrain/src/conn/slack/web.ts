@@ -56,6 +56,11 @@ export interface SlackSendApi extends SlackLookupApi {
     : Promise<{ channel: string; ts: string }>;
   /** reactions.add; `already_reacted` is success (the reaction is there). Same error contract as postMessage. */
   addReaction(channel: string, ts: string, name: string): Promise<void>;
+  /**
+   * conversations.open (im:write, mpim:write): the DM or group DM with these users, opened if needed (Slack returns the
+   * existing one, so it is idempotent and posts nothing). Returns its channel id.
+   */
+  openConversation(users: readonly string[]): Promise<string>;
 }
 
 export class SlackApiError extends Error {
@@ -244,6 +249,12 @@ export function fetchSlackWebApi(opts: FetchSlackWebApiOptions): SlackWebApi & S
     },
     async addReaction(channel, ts, name) {
       await write('reactions.add', { channel, timestamp: ts, name }, new Set(['already_reacted']));
+    },
+    async openConversation(users) {
+      const j = await call('conversations.open', opts.userToken, { users: users.join(',') }, true);
+      const opened = z.looseObject({ channel: z.looseObject({ id: z.string() }) }).safeParse(j);
+      if (!opened.success) throw new SlackApiError('conversations.open', 'bad_response');
+      return opened.data.channel.id;
     },
   };
 }

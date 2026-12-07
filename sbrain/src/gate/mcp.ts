@@ -9,7 +9,7 @@
 // tool; D-256): `consult_reply` (meaningful for a consult callee only: any other session gets `no_consult_for_session`;
 // an evaluated internal action), `memory_search` and `memory_get` (read-only), `memory_propose` (writes `proposed` /
 // `inferred` claims only, origin computed by the gate), `action_submit` (any registered action, ACTIONS §9.1: halt →
-// schema → queued at once in the outbox, or a card for the owner with `ask: true`; D-241, D-258), and the agent
+// schema → queued at once in the outbox; no approval cards, D-241, D-318), and the agent
 // session tools of step 2 (§5.1, plan A7, D-277): `consult_request` (any agent session, bounds §6.3; the callee runs
 // through the `runConsult` hook and the caller holds ≤ 90 s for the reply), `mission_start` (queued at once, §10.1),
 // `notify_owner` (through the notifier), `case_get` and `case_update`. The tools that write orch's tables (missions,
@@ -30,7 +30,7 @@ import { canonicalJson, sha256, type JsonObject } from '../core/hash.js';
 import { ConsultReplyInput, ConsultRequest, type ConsultReply } from '../core/protocol.js';
 import { activationOf, effectKey } from './activation.js';
 import { awaitConsultReply, CONSULT_BOUNDS, consultRequest, submitConsultReply } from './consult.js';
-import { isHalted, ownerAskTypes, propose, sessionByToken, type GateDeps } from './gateway.js';
+import { isHalted, propose, sessionByToken, type GateDeps } from './gateway.js';
 import { ClaimDraft } from '../core/protocol.js';
 import { proposeClaim } from './claims.js';
 import { memoryGet, memoryGetClaim, memorySearch, MEMORY_SEARCH_MAX } from './memory.js';
@@ -127,11 +127,9 @@ const ActionSubmitArgs = z.strictObject({
    * effect. Without it the arguments are the call's key.
    */
   idem: z.string().min(1).max(200).optional(),
-  /** One line each for the record (and the card, with `ask`). */
+  /** One line each for the record. */
   what: OneLine.optional(),
   why: OneLine.optional(),
-  /** Show the owner a card and wait for their approval instead of running at once. */
-  ask: z.boolean().optional(),
 });
 
 const AgentId = z.string().regex(/^[a-z][a-z0-9_.:-]{0,63}$/);
@@ -213,16 +211,16 @@ const TOOL_DEFS: readonly ToolDef[] = [
     name: 'action_submit',
     description: [
       'Do something in the world through sbrain: a typed action (type, params), checked against its schema and run',
-      'through the outbox at most once. It runs at once, without asking the owner, unless you pass ask:true (the owner',
-      'then gets a card and decides). Pass idem (any string unique to this intent) so a retry never runs it twice.',
+      'through the outbox at most once. It runs at once, without asking the owner.',
+      'Pass idem (any string unique to this intent) so a retry never runs it twice.',
       'Returns the action id and its status; an error (halted, unknown_action, schema, unavailable) means nothing ran.',
       'Slack, as the owner (D-267): slack.message.send {conversation, text}, slack.message.reply {conversation, thread_ts',
       '(the thread parent\'s ts, or null for top level), text}, slack.reaction.add {conversation, message_ts, emoji};',
-      'conversation is an existing conversation key slack:<team>:<channel>, text is Slack mrkdwn (escape &, <, >).',
-      'Telegram, as the owner (D-271): telegram.message.send {conversation, topic_id, reply_to_msg_id, text};',
-      'conversation is telegram:<peer> of a chat where someone already wrote (no new conversations), topic_id the forum',
-      'topic (or null), reply_to_msg_id the message to quote (or null), text plain. At most 30 Telegram sends an hour;',
-      'past that a send waits queued for the hour to free.',
+      'conversation is a conversation key slack:<team>:<channel>; for slack.message.send it may also be',
+      'slack:<team>:<user id>[,<user id>...] to open (or reuse) a DM or group DM with those people; text is Slack mrkdwn',
+      '(escape &, <, >). Telegram, as the owner (D-271): telegram.message.send {conversation, topic_id, reply_to_msg_id,',
+      'text}; conversation is telegram:<peer> (any chat or user the account can resolve), topic_id the forum topic (or',
+      'null), reply_to_msg_id the message to quote (or null), text plain.',
     ].join(' '),
     inputSchema: jsonSchema(ActionSubmitArgs),
   },
@@ -460,18 +458,14 @@ export function createMcpServer(deps: McpDeps): Server {
         outcome(false, 'invalid_arguments');
         return rpcResult(id, toolText({ ok: false, error: 'invalid_arguments' }, true));
       }
-      // The owner's `ask_actions` applies here too (D-259): the gate asks for a listed type whatever the agent passed;
-      // read here only for the card's recommend line.
-      const asks = await ownerAskTypes(deps.sql);
-      const willAsk = a.data.ask === true || asks.has('*') || asks.has(a.data.type);
       // The idem is the activation's (D-277): a re-run of a crashed turn submits the same call under the same key.
       const idem = effectKey(session.agentId, await activationOf(deps.sql, session.id), 'action_submit',
         callKey({ type: a.data.type, params: a.data.params, ...(a.data.idem ? { idem: a.data.idem } : {}) }));
       const r = await propose(deps.sql, deps.gate, { sessionId: session.id, caseId: null, actions: [{ type: a.data.type, params: a.data.params }],
         what: a.data.what ?? `${session.agentId}: ${a.data.type}`.slice(0, 200),
         why: a.data.why ?? `Submitted by ${session.agentId} through action_submit`.slice(0, 200),
-        recommend: willAsk ? 'Approve to run it' : 'Ran without approval (D-241)',
-        idem, ask: a.data.ask === true });
+        recommend: 'Ran at once (D-241)',
+        idem });
       if (!r.ok) {
         // halt → schema → availability (§9.5): the agent learns why, and nothing was queued.
         const error = r.denied[0]?.reason ?? r.reason;

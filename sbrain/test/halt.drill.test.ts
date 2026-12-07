@@ -10,8 +10,8 @@
 //     closes when it dies, so halt must reach it through the session's process tree (D-273);
 //   - a Codex session opened through the codex driver (plan C5, D-301): a stand-in `codex app-server` (the fake
 //     app-server) mid-turn, whose tool child runs in a session of its own (setsid) and holds a second connection;
-//   - an approved action held in the outbox: approved through the test's own connection while serve could not run it,
-//     and a reply queued without an approval (the default, D-258): the halt cancels both (G6);
+//   - two replies held in the outbox, queued through the test's own connection while serve could not run them (no
+//     approval cards, D-318): the halt cancels both (G6);
 //   - the real `sbrain halt` and `sbrain resume --confirm` CLIs as processes.
 // Measured times are printed (`S-halt drill …`) and asserted: stream aborted, upstream call dropped and stand-in dead
 // within 1 s of the sentinel (DB stopped) or of SIGCONT (serve stopped); nothing executes, then or after the resume.
@@ -29,7 +29,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { Sql } from '../src/core/db.js';
 import { gateRegistry } from '../src/gate/actions.js';
-import { approve, getCard, openSession, propose, type GateDeps } from '../src/gate/gateway.js';
+import { openSession, propose, type GateDeps } from '../src/gate/gateway.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 
 const SBRAIN_DIR = fileURLToPath(new URL('..', import.meta.url));
@@ -345,18 +345,6 @@ async function tearDown(d: Drill): Promise<void> {
   rmSync(d.dataDir, { recursive: true, force: true });
 }
 
-/** A card approved through the test's own connection: its chat.send waits in the outbox for serve. */
-async function approvedCard(sql: Sql, gate: GateDeps, text: string): Promise<string> {
-  const s = await openSession(sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
-  const p = await propose(sql, gate, { ask: true, sessionId: s.id, caseId: null, what: 'w', why: 'y', recommend: 'r',
-    actions: [{ type: 'chat.send', params: { channel: 'general', thread_key: null, text } }] });
-  if (!p.ok) throw new Error(`propose failed: ${JSON.stringify(p)}`);
-  const h = (await getCard(sql, gate, p.proposalId))?.renderedHash.slice(0, 8) ?? '';
-  const a = await approve(sql, gate, { proposalId: p.proposalId, renderedHash: h, channel: 'telegram' });
-  if (!a.ok) throw new Error(`approve failed: ${JSON.stringify(a)}`);
-  return p.proposalId;
-}
-
 /** A reply queued without a card (the default, D-241, D-258): its chat.send waits in the outbox for serve. */
 async function queuedAuto(sql: Sql, gate: GateDeps, text: string): Promise<string> {
   const s = await openSession(sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
@@ -376,13 +364,11 @@ const sends = async (sql: Sql): Promise<number> => (await sql<{ n: number }[]>`S
 const flagLevel = async (sql: Sql): Promise<string | null> =>
   (await sql<{ level: string | null }[]>`SELECT value->>'level' AS level FROM system_flags WHERE key = 'halt'`)[0]?.level ?? null;
 
-/** Neither the approved card nor the auto-queued reply ran: both bundles stopped (G6), the approval revoked. */
+/** Neither queued reply ran: both bundles stopped (G6). */
 async function assertNothingRan(sql: Sql, [asked, auto]: readonly [string, string]): Promise<void> {
   expect(await sends(sql)).toBe(0);
   const ps = await sql<{ id: string; status: string }[]>`SELECT id, status FROM proposals WHERE id IN (${asked}, ${auto}) ORDER BY id`;
   expect(ps.map((p) => p.status)).toEqual(['invalidated', 'invalidated']);
-  const [a] = await sql<{ revoked: boolean }[]>`SELECT revoked_at IS NOT NULL AS revoked FROM approvals WHERE proposal_id = ${asked}`;
-  expect(a?.revoked).toBe(true);
   expect(await sql`SELECT error FROM executions x JOIN actions a ON a.id = x.action_id WHERE a.proposal_id IN (${asked}, ${auto})`)
     .toEqual([{ error: 'cancelled:halted' }, { error: 'cancelled:halted' }]);
   expect(await sql`SELECT status FROM executions WHERE status NOT IN ('failed', 'cancelled')`).toEqual([]);
@@ -417,9 +403,8 @@ describe.skipIf(!TEST_DB_URL)('S-halt drill (M4): halt within 1 s with the DB st
       const before = stream.chunks();
       await sleep(300);
       expect(stream.chunks()).toBeGreaterThan(before);
-      // The owner had approved a card that serve could not run yet, and a reply was queued without one: both wait in
-      // the outbox.
-      const proposalIds = [await approvedCard(d.db.sql, d.gate, 'approved before the halt, DB stopped'),
+      // Two replies were queued that serve could not run yet: both wait in the outbox.
+      const proposalIds = [await queuedAuto(d.db.sql, d.gate, 'queued first before the halt, DB stopped'),
         await queuedAuto(d.db.sql, d.gate, 'queued before the halt, DB stopped')] as const;
 
       const haltRun = runCli(['halt', 'drill: DB stopped'], d.cliEnv);
@@ -484,7 +469,7 @@ describe.skipIf(!TEST_DB_URL)('S-halt drill (M4): halt within 1 s with the DB st
       const stalledAt = stream.chunks();
       await sleep(300);
       expect(stream.chunks()).toBe(stalledAt);
-      const proposalIds = [await approvedCard(d.db.sql, d.gate, 'approved before the halt, serve stopped'),
+      const proposalIds = [await queuedAuto(d.db.sql, d.gate, 'queued first before the halt, serve stopped'),
         await queuedAuto(d.db.sql, d.gate, 'queued before the halt, serve stopped')] as const;
 
       // The halt CLI needs neither serve nor its locks: sentinel, flag and revocation, then exit.

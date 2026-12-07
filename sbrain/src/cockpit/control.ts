@@ -1,7 +1,7 @@
 // The paused-cases card (M3, issue #31; ACTIONS.md §9.8 "Resume is hard … the owner picks what restarts"; D-198).
 // After `sbrain resume --confirm`, every case the halt parked is `paused`, and one card lists them with a Restart and a
-// Close button each. A restart only lets the pipeline make a new card, which still needs its own approval, so the
-// buttons bind to the case and to the card message they were delivered on, not to a rendered hash.
+// Close button each. A restart lets the pipeline decide the case again (its reply runs at once, D-318); the buttons
+// bind to the case and to the card message they were delivered on, not to a rendered hash.
 //
 //   callback_data = v5:<r|c>:<case hex>        (r = restart, c = close)
 
@@ -37,7 +37,7 @@ export async function renderPausedCases(sql: Db): Promise<TelegramOutgoing | nul
   const lines = [`${cases.length} case${cases.length === 1 ? '' : 's'} paused by the halt. Nothing restarts on its own:`,
     ...shown.map((c, i) => `${i + 1}. ${c.line}`),
     ...(cases.length > shown.length ? [`… and ${cases.length - shown.length} more: sbrain case list`] : []),
-    'Restart continues where it stopped (a new card still needs your approval); Close drops it.'];
+    'Restart continues where it stopped (the new reply runs at once); Close drops it.'];
   const msg = plainMessage(lines.join('\n'));
   msg.reply_markup = { inline_keyboard: shown.map((c, i): TgButton[] => [
     { text: `Restart ${i + 1}`, callback_data: caseCallbackData('r', c.id) },

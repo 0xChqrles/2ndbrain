@@ -1,8 +1,8 @@
 // S-chat's memory half (ROADMAP.md §15.1 S-chat, §15.6 M2; ARCHITECTURE.md §5.7; D-21, D-58): a closed owner
 // conversation with a Lead → captures with verbatim quotes → proposed claims with computed origin → one recap card
-// (Confirm all / Discard) plus one card per capture that needs its own tap → Telegram taps, bound to each card's
-// hash. Zero-tolerance: Confirm all never confirms a correction, a directive or anything not in the owner's own
-// words; a Telegram-confirmed directive is not in L0 for 24 h. Mock Bot API, fake capture step, live database.
+// (Confirm all / Discard) for every capture (D-318: no own-tap cards, no 24 h hold for a Telegram-confirmed directive)
+// → Telegram taps, bound to the card's hash. Origin and the clean chain still decide what enters L0. Mock Bot API,
+// fake capture step, live database.
 
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -92,7 +92,7 @@ describe.skipIf(!TEST_DB_URL)('recap cards (S-chat memory, mock Telegram, live d
     return t;
   }
 
-  it('recap: Confirm all takes the owner\'s decisions, preferences and questions; the rest get their own cards', async () => {
+  it('recap: one card for every capture; Confirm all takes them all (D-318)', async () => {
     const t = await chat([
       ['owner', 'Review this: we make EDF non-preemptive in v1, and we never add deps to the sched crate.'],
       ['agent', 'Objections:\n1. Starvation.\n2. No benchmark.\n3. API leak.\nAlso, Redis was dropped in September.'],
@@ -117,45 +117,30 @@ describe.skipIf(!TEST_DB_URL)('recap cards (S-chat memory, mock Telegram, live d
     expect(claims.map((c) => `${c.kind}/${c.origin}/${c.status}`)).toEqual(['decision/owner/proposed', 'preference/owner/proposed',
       'question/owner/proposed', 'correction/owner/proposed', 'directive/owner/proposed', 'decision/agent/proposed']);
 
-    // One recap card plus three own-tap cards (correction, directive, the agent-worded decision).
+    // One recap card for every capture (D-318: no own-tap cards next to it).
     const sent = cards();
-    expect(sent).toHaveLength(4);
+    expect(sent).toHaveLength(1);
     const recap = sent[0];
     expect(recap?.text).toContain('Runtime · session recap: 2 decisions, 1 preference, 1 open question, 1 correction, 1 directive.');
-    expect(recap?.text).toMatch(/⚠ Correction: Redis was dropped in October, not September \(confirm separately\)/);
-    expect(recap?.text).toMatch(/⚠ D: Run the benchmark nightly \(not in your own words: confirm separately\)/);
+    expect(recap?.text).toMatch(/\nCorrection: Redis was dropped in October, not September\n/);
+    expect(recap?.text).toMatch(/\nD: Run the benchmark nightly\n/);
+    expect(recap?.text).not.toContain('⚠');
     expect(recap?.data.map((d) => parseMemoryCallbackData(d)?.action)).toEqual(['c', 'd']);
-    expect(sent.slice(1).map((c) => c.data.map((d) => parseMemoryCallbackData(d)?.action))).toEqual([['y', 'x'], ['y', 'x'], ['y', 'x']]);
-    expect(sent[2]?.text).toContain('Origin: your own words');
 
-    // A tap from a copy that isn't the delivered message changes nothing; Confirm all confirms exactly three.
+    // A tap from a copy that isn't the delivered message changes nothing; Confirm all confirms all six.
     await cockpit.handleUpdate(tap(recap?.data[0] ?? '', 999));
     expect((await db.sql`SELECT 1 FROM claims WHERE attrs->>'thread_id' = ${t} AND status = 'confirmed'`).length).toBe(0);
     await cockpit.handleUpdate(tap(recap?.data[0] ?? '', recap?.messageId ?? 0));
     const after = await db.sql<{ kind: string; origin: string; status: string }[]>`
       SELECT kind, origin, status FROM claims WHERE attrs->>'thread_id' = ${t} AND upper_inf(recorded) ORDER BY created_at`;
-    expect(after.filter((c) => c.status === 'confirmed').map((c) => c.kind).sort()).toEqual(['decision', 'preference', 'question']);
-    expect(after.filter((c) => c.status === 'proposed').map((c) => c.kind).sort()).toEqual(['correction', 'decision', 'directive']);
-    expect(tg.calls.some((c) => c.method === 'editMessageText' && String((c.params as { text: string }).text).includes('Confirmed 3'))).toBe(true);
+    expect(after.filter((c) => c.status === 'confirmed').map((c) => c.kind).sort())
+      .toEqual(['correction', 'decision', 'decision', 'directive', 'preference', 'question']);
+    expect(tg.calls.some((c) => c.method === 'editMessageText' && String((c.params as { text: string }).text).includes('Confirmed 6'))).toBe(true);
     // A second tap on the same card changes nothing.
     await cockpit.handleUpdate(tap(recap?.data[0] ?? '', recap?.messageId ?? 0));
-    expect((await db.sql`SELECT 1 FROM claims WHERE attrs->>'thread_id' = ${t} AND status = 'confirmed'`).length).toBe(3);
-
-    // The directive's own card: confirmed from Telegram, it waits 24 h before entering L0 (SEC-11).
-    const directive = sent.slice(1).find((c) => c.text.includes('Directive: Never merge on Fridays'));
-    await cockpit.handleUpdate(tap(directive?.data[0] ?? '', directive?.messageId ?? 0));
-    expect((await db.sql`SELECT 1 FROM claims WHERE text = 'Never merge on Fridays' AND status = 'confirmed'`).length).toBe(1);
-    expect(await l0Directives(db.sql, { domain: 'synthetic' })).toEqual([]);
-    await db.sql.begin(async (tx) => { // test only: age the confirmation past the 24 h hold (the guard trigger is off)
-      await tx`SET LOCAL session_replication_role = replica`;
-      await tx`UPDATE claim_transitions SET at = now() - interval '25 hours' WHERE reason LIKE '% via telegram' AND to_status = 'confirmed'`;
-    });
+    expect((await db.sql`SELECT 1 FROM claims WHERE attrs->>'thread_id' = ${t} AND status = 'confirmed' AND upper_inf(recorded)`).length).toBe(6);
+    // The owner's own directive, confirmed from Telegram, is in L0 at once (no 24 h hold, D-318).
     expect((await l0Directives(db.sql, { domain: 'synthetic' })).map((d) => d.text)).toEqual(['Never merge on Fridays']);
-
-    // The correction: rejected on its own card.
-    const correction = sent.slice(1).find((c) => c.text.includes('Correction: Redis'));
-    await cockpit.handleUpdate(tap(correction?.data[1] ?? '', correction?.messageId ?? 0));
-    expect((await db.sql<{ status: string }[]>`SELECT status FROM claims WHERE kind = 'correction' AND attrs->>'thread_id' = ${t}`)[0]?.status).toBe('rejected');
 
     // Idempotent: closing again returns the same recap and sends nothing new.
     const n = tg.calls.length;

@@ -32,14 +32,11 @@ export { AGENT_CLAIM_KINDS, ClaimDraft, ClaimEvidenceInput } from '../core/proto
 export const MAX_PROPOSALS_PER_SESSION = 20;
 
 /**
- * Bulk confirms (recap `Confirm all`, the brief) take only decisions, preferences and questions whose origin is the
- * owner (§5.7, D-58). Corrections, directives, procedures, learnings and anything else need their own tap, and an
- * untrusted claim always does.
+ * Bulk confirms (recap `Confirm all`, the brief) take every claim still waiting for the owner (proposed, inferred or
+ * observed), whatever its kind or origin (D-318: no per-kind or per-origin restriction on the owner's own button).
  */
-export const BULK_CONFIRMABLE_KINDS: ReadonlySet<ClaimKind> = new Set(['decision', 'preference', 'question']);
 export function bulkConfirmable(c: { kind: string; origin: string; status: string }): boolean {
-  return BULK_CONFIRMABLE_KINDS.has(c.kind as ClaimKind) && c.origin === 'owner'
-    && (c.status === 'proposed' || c.status === 'inferred' || c.status === 'observed');
+  return c.status === 'proposed' || c.status === 'inferred' || c.status === 'observed';
 }
 
 export type ProposeClaimResult = { ok: true; claimId: string } | { ok: false; error: string };
@@ -191,7 +188,6 @@ export async function confirmClaims(sql: Sql, deps: GateDeps, input: { claimIds:
       if (!c || !c.current) { out.skipped.push({ id, reason: 'not_current' }); continue; }
       if (c.status === 'confirmed') { out.confirmed[id] = id; continue; }
       if (!['observed', 'inferred', 'proposed'].includes(c.status)) { out.skipped.push({ id, reason: c.status }); continue; }
-      if (input.bulk && !bulkConfirmable(c)) { out.skipped.push({ id, reason: 'needs_own_tap' }); continue; }
       const [row] = await tx<{ id: string }[]>`
         SELECT claim_transition('gate:owner', ${id}, 'confirmed', ${actionId}, ${`memory.confirm via ${input.channel}`}) AS id`;
       if (row) out.confirmed[id] = row.id;
@@ -304,7 +300,6 @@ export async function getClaimCard(sql: Db, claimId: string): Promise<(MemoryCar
     const who = e.author === 'owner' ? 'you' : e.author === 'agent' ? 'the Lead' : 'source';
     lines.push(`Quote (${who}${e.seq !== null ? `, turn ${e.seq}` : ''}): "${e.quote.replace(/[\r\n]+/g, ' ')}"`);
   }
-  if (c.kind === 'directive') lines.push('Confirmed here, a directive takes effect in 24 h (from the CLI: at once).');
   const text = lines.join('\n');
   return { text, renderedHash: renderedHashHex(text), status: c.status, current: c.current };
 }
@@ -316,8 +311,8 @@ function renderedHashHex(text: string): string {
 export type MemoryTapResult = { ok: true; confirmed: number; rejected: number; skipped: number } | { ok: false; reason: string };
 
 /**
- * A tap on a recap card: `confirm` confirms its bulk-confirmable claims (owner-origin decisions, preferences and
- * questions), `discard` rejects them. Claims that need their own tap are left to their own cards either way.
+ * A tap on a recap card: `confirm` confirms every claim on it still waiting for the owner, `discard` rejects them
+ * (D-318: no claim is held back for its own tap).
  */
 export async function decideRecap(sql: Sql, deps: GateDeps, input: { recapId: string; hash8: string;
   action: 'confirm' | 'discard'; channel: 'telegram' | 'cli' }): Promise<MemoryTapResult> {

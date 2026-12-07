@@ -1,8 +1,8 @@
-// Telegram rendering of a gate card (ACTIONS.md §9.5; D-121, D-252). The gate owns the card text and its
-// rendered_hash (`getCard`); this module shows it as is and adds the buttons. Deterministic, no parse_mode:
+// Telegram rendering of the cockpit's cards (memory cards, feedback rows, plain notifications; D-121, D-252).
+// Deterministic, no parse_mode:
 //   • links, previews and mentions are Telegram's normal ones (rendering hygiene is withdrawn, INTERFACE §11 v2);
-//   • the card's buttons are callback buttons with `callback_data = v1:<a|r|n>:<proposal hex>:<hash8>`;
-//   • a card longer than one message is split on line boundaries; the buttons go on the last part (D-134).
+//   • a text longer than one message is split on line boundaries (D-134).
+// The action cards' Approve / Reject / Not needed buttons (`v1:` callback data) are gone: no approval cards (D-318).
 
 import type { TgButton } from './telegram.js';
 
@@ -10,35 +10,8 @@ import type { TgButton } from './telegram.js';
 export const TELEGRAM_TEXT_LIMIT = 4096;
 const CHUNK_BODY = 3900;
 
-export type CallbackAction = 'a' | 'r' | 'n';
-
-export interface ParsedCallback {
-  action: CallbackAction;
-  proposalId: string; // uuid, dashed
-  hash8: string;
-}
-
-const CALLBACK_RE = /^v1:([arn]):([0-9a-f]{32}):([0-9a-f]{8})$/;
-
-/** `v1:<a|r|n>:<proposal id, 32 hex>:<rendered_hash first 8 hex>`: 46 bytes, under Telegram's 64-byte limit. */
-export function callbackData(action: CallbackAction, proposalId: string, renderedHash: string): string {
-  const hex = proposalId.replaceAll('-', '').toLowerCase();
-  const h8 = renderedHash.slice(0, 8).toLowerCase();
-  const data = `v1:${action}:${hex}:${h8}`;
-  if (!CALLBACK_RE.test(data)) throw new Error('bad proposal id or rendered hash for callback data');
-  return data;
-}
-
-export function parseCallbackData(data: string | undefined): ParsedCallback | null {
-  const m = CALLBACK_RE.exec(data ?? '');
-  if (!m) return null;
-  const hex = m[2] ?? '';
-  const proposalId = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-  return { action: m[1] as CallbackAction, proposalId, hash8: m[3] ?? '' };
-}
-
 // Memory cards (M2, §5.7): `v2:<c|d>:<recap hex>:<h8>` (Confirm all / Discard) and `v3:<y|x>:<claim hex>:<h8>`
-// (Confirm / Reject one claim). Same shape and size as the action cards' data, bound to the memory card's hash.
+// (Confirm / Reject one claim). Same shape and size as the withdrawn action cards' data, bound to the memory card's hash.
 export type MemoryCallbackAction = 'c' | 'd' | 'y' | 'x';
 export interface ParsedMemoryCallback {
   target: 'recap' | 'claim';
@@ -74,11 +47,17 @@ export function renderMemoryCard(card: { text: string; renderedHash: string }, t
       { text: 'Discard', callback_data: memoryCallbackData('d', id, card.renderedHash) }]
     : [{ text: 'Confirm', callback_data: memoryCallbackData('y', id, card.renderedHash) },
       { text: 'Reject', callback_data: memoryCallbackData('x', id, card.renderedHash) }];
-  const parts = renderTelegramCard(card, '00000000-0000-0000-0000-000000000000', { ...(opts.label ? { label: opts.label } : {}),
-    ...(opts.outcome ? { outcome: opts.outcome } : {}) });
-  const last = parts.at(-1);
-  if (last && !opts.outcome) last.reply_markup = { inline_keyboard: [buttons] };
-  return parts;
+  const ranges = chunkRanges(card.text, CHUNK_BODY);
+  const n = ranges.length;
+  const label = opts.label ? `${opts.label}\n\n` : '';
+  return ranges.map(([s, e], i): TelegramOutgoing => {
+    const msg: TelegramOutgoing = { text: (i === 0 ? label : '') + (n > 1 ? `(${i + 1}/${n})\n` : '') + card.text.slice(s, e) };
+    if (i === n - 1) {
+      if (opts.outcome) msg.text += `\n\n${opts.outcome}`;
+      msg.reply_markup = { inline_keyboard: opts.outcome ? [] : [buttons] };
+    }
+    return msg;
+  });
 }
 
 // ─────────────────────────────── card ───────────────────────────────
@@ -86,22 +65,6 @@ export function renderMemoryCard(card: { text: string; renderedHash: string }, t
 export interface TelegramOutgoing {
   text: string;
   reply_markup?: { inline_keyboard: TgButton[][] };
-}
-
-export interface RenderCardOptions {
-  /** After a decision: the outcome line, and no buttons. */
-  outcome?: string | null;
-  /**
-   * A display line above the card (first part only), e.g. the synthetic-world label. Like the `(k/n)` header it is
-   * not part of the gate's text, so `rendered_hash` is unchanged (D-133).
-   */
-  label?: string | null;
-  /** Test hook: the per-part body size. */
-  chunkChars?: number;
-  /** The notification row the card was delivered as: adds the one-tap feedback row (§11.3) under the buttons. */
-  feedbackFor?: string | null;
-  /** The web cockpit's page for this card (`<SBRAIN_COCKPIT_URL>/card/<id>`, built by code): an "Open" row (D-205). */
-  openUrl?: string | null;
 }
 
 /** Splits [0, text.length) into ranges of at most `max` units, preferring line boundaries. */
@@ -124,37 +87,6 @@ function chunkRanges(text: string, max: number): [number, number][] {
   }
   out.push([start, text.length]);
   return out;
-}
-
-/**
- * The Telegram messages for a gate card: one or more parts, buttons (or the outcome line) on the last one.
- * `card` is `gate.getCard()`'s result; `proposalId` its proposal.
- */
-export function renderTelegramCard(card: { text: string; renderedHash: string }, proposalId: string,
-  opts: RenderCardOptions = {}): TelegramOutgoing[] {
-  const ranges = chunkRanges(card.text, opts.chunkChars ?? CHUNK_BODY);
-  const n = ranges.length;
-  const label = opts.label ? `${opts.label}\n\n` : '';
-  return ranges.map(([s, e], i): TelegramOutgoing => {
-    const header = (i === 0 ? label : '') + (n > 1 ? `(${i + 1}/${n})\n` : '');
-    const msg: TelegramOutgoing = { text: header + card.text.slice(s, e) };
-    if (i === n - 1) {
-      if (opts.outcome) {
-        msg.text += `\n\n${opts.outcome}`;
-        msg.reply_markup = { inline_keyboard: [] };
-      } else {
-        msg.reply_markup = {
-          inline_keyboard: [[
-            { text: 'Approve', callback_data: callbackData('a', proposalId, card.renderedHash) },
-            { text: 'Reject', callback_data: callbackData('r', proposalId, card.renderedHash) },
-            { text: 'Not needed', callback_data: callbackData('n', proposalId, card.renderedHash) },
-          ], ...(opts.feedbackFor ? [feedbackRow(opts.feedbackFor, false)] : []),
-          ...(opts.openUrl ? [[{ text: 'Open', url: opts.openUrl }]] : [])],
-        };
-      }
-    }
-    return msg;
-  });
 }
 
 // ─────────────────────────────── feedback (INTERFACE.md §11.3) ───────────────────────────────

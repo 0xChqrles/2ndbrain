@@ -274,31 +274,8 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
         .toEqual({ ok: false, reason: 'fanout_case' }); // five open per case (§6.3)
     });
 
-    it('action_submit queues an action at once; ask:true waits for the owner; idem dedups; errors queue nothing (D-258)', async () => {
-      // As serve runs the gate (containment `require`): a caseless chat.send has no Writer draft to check (D-259).
-      deps.containment = 'require';
-      try {
-        await actionSubmitFlow();
-      } finally {
-        delete deps.containment;
-      }
-    });
-
-    it('the owner\'s ask_actions applies to action_submit too: a listed type waits for a card (D-259)', async () => {
-      const s = await cos();
-      await db.sql`INSERT INTO owner_settings (key, value) VALUES ('ask_actions', '["chat.send"]')
-                   ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
-      try {
-        const r = await toolCall(s.token, 'action_submit', { type: 'chat.send',
-          params: { channel: 'general', thread_key: null, text: 'Freeze starts Monday.' } });
-        expect(r.payload).toMatchObject({ ok: true, status: 'awaiting_approval', deduped: false });
-        const [p] = await db.sql<{ status: string; recommend: string }[]>`
-          SELECT status, recommend FROM proposals WHERE id = ${r.payload?.['proposal_id']}`;
-        expect(p).toEqual({ status: 'pending', recommend: 'Approve to run it' });
-        expect(await db.sql`SELECT 1 FROM executions WHERE action_id = ${r.payload?.['action_id']}`).toHaveLength(0);
-      } finally {
-        await db.sql`DELETE FROM owner_settings WHERE key = 'ask_actions'`;
-      }
+    it('action_submit queues an action at once; there is no ask (D-318); idem dedups; errors queue nothing (D-258)', async () => {
+      await actionSubmitFlow();
     });
 
     async function actionSubmitFlow(): Promise<void> {
@@ -316,13 +293,12 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
       expect(again.payload).toMatchObject({ ok: true, deduped: true, proposal_id: r.payload?.['proposal_id'], action_id: r.payload?.['action_id'] });
       expect(await db.sql`SELECT 1 FROM executions x JOIN actions a ON a.id = x.action_id WHERE a.params->>'text' = ${params.text}`)
         .toHaveLength(1);
-      // ask: true makes a pending card for the owner, nothing queued
-      const asked = await send({ type: 'chat.send', params: { ...params, text: 'Should we move the deploy window?' }, ask: true,
-        why: 'The CI queue is long this afternoon' });
-      expect(asked.payload).toMatchObject({ ok: true, status: 'awaiting_approval', deduped: false });
-      const [p] = await db.sql<{ status: string; why: string }[]>`SELECT status, why FROM proposals WHERE id = ${asked.payload?.['proposal_id']}`;
-      expect(p).toEqual({ status: 'pending', why: 'The CI queue is long this afternoon' });
-      expect(await db.sql`SELECT 1 FROM executions WHERE action_id = ${asked.payload?.['action_id']}`).toHaveLength(0);
+      // `ask` is gone with the approval cards (D-318): an unknown argument, nothing queued
+      expect((await send({ type: 'chat.send', params: { ...params, text: 'Should we move the deploy window?' }, ask: true })).payload)
+        .toEqual({ ok: false, error: 'invalid_arguments' });
+      const why = await send({ type: 'chat.send', params: { ...params, text: 'Moving the deploy window.' }, why: 'The CI queue is long this afternoon' });
+      const [p] = await db.sql<{ status: string; why: string }[]>`SELECT status, why FROM proposals WHERE id = ${why.payload?.['proposal_id']}`;
+      expect(p).toEqual({ status: 'approved', why: 'The CI queue is long this afternoon' });
       // refusals name why, and queue nothing
       expect((await send({ type: 'repo.merge', params: {} })).payload).toEqual({ ok: false, error: 'unknown_action' });
       expect((await send({ type: 'chat.send', params: { channel: 'general' } })).payload).toEqual({ ok: false, error: 'schema' });

@@ -150,13 +150,6 @@ export interface WriterInput {
   thread: readonly ThreadMessage[];
   /** Who the message goes to (the case's sender), so the Writer speaks to them rather than about them. */
   recipient?: { name: string | null } | null;
-  /**
-   * For the draft check only (core/containment.ts), never part of what the Writer is shown: the names of known
-   * people (a name the draft uses must come from spec ∪ thread or be the recipient's)…
-   */
-  people?: readonly string[];
-  /** …and the dates orch resolved for the case (`YYYY-MM-DD`, optionally `THH:MM` owner-local wall time). */
-  dates?: readonly string[];
 }
 
 export interface WriterStep {

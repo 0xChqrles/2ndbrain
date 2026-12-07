@@ -1,9 +1,8 @@
 // `sbrain forget` (M4, issue #34; MEMORY.md §8.8 "As built (M4)"; D-212, D-213). Zero-tolerance (AGENTS.md: the §8.9
 // "erased resurrection" eval, scoped to the database): a marker planted in a message, carried by the real pipeline
 // into every store it reaches (Q-read, the case, the Lead's consult, the CoS card, the Writer's draft, the content
-// spec, the approval and the send, the bound commitment and its claim, the brief), is found in NO text, jsonb, array
-// or tsvector column of ANY table once the message is forgotten. Also: a pending card and an approved-but-unexecuted
-// one die instead of executing, the audit chain still verifies, and forget claim / person / source each leave no
+// spec, the send, the bound commitment and its claim, the brief), is found in NO text, jsonb, array or tsvector
+// column of ANY table once the message is forgotten. Also: queued, unexecuted replies die instead of executing, the audit chain still verifies, and forget claim / person / source each leave no
 // trace of their target.
 // Runs only with SBRAIN_TEST_DATABASE_URL.
 
@@ -21,7 +20,7 @@ import type { CosCaseOutput, QReadOutput } from '../src/core/protocol.js';
 import { gateRegistry, m0Registry } from '../src/gate/actions.js';
 import { confirmClaims, correctClaim, l0Directives, proposeClaim } from '../src/gate/claims.js';
 import { forget } from '../src/gate/forget.js';
-import { approve, getCard, openSession, runOutbox, type GateDeps } from '../src/gate/gateway.js';
+import { openSession, runOutbox, type GateDeps } from '../src/gate/gateway.js';
 import { heartbeatTick } from '../src/orch/heartbeat.js';
 import { createFakeEngine } from '../src/runner/fake.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
@@ -100,19 +99,19 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
     db = await freshDb();
     workDir = mkdtempSync(join(tmpdir(), 'sbrain-forget-'));
     const r = await runScenario({ scenario: scenario([
-      // every case reply asks for a card (D-258), so the forget can meet a pending and an approved, unexecuted one
-      { setting: { key: 'ask_actions', value: ['*'] } },
+      // every case reply runs at once (D-318); the outbox is held for the last two, so the forget meets queued,
+      // unexecuted replies
       { say: { name: 'main', as: 'alex', channel: 'runtime', text: ASK } },
       { clock: '+3h30m' },
-      { expect: { name: 'card', case: { of: 'main', state: 'proposed' }, proposal: { of: 'main', status: 'pending' } } },
-      { tap: { case: 'main', button: 'approve', answer: '^Approved' } },
       { expect: { name: 'sent', case: { of: 'main', state: 'done' }, outbox: { count: 1, match: [MARK] }, commitments: { count: 1 } } },
       { clock: '+18h59m' },
       { brief: {} },
       { expect: { name: 'brief', brief: { match: [`Due from you \\(1\\): .*${MARK}`] } } },
+      { outbox: 'pause' },
       { say: { name: 'pending', as: 'alex', channel: 'runtime', text: ASK2 } },
       { say: { name: 'approved', as: 'alex', channel: 'runtime', text: ASK3 } },
-      { expect: { name: 'two more cards', proposal: [{ of: 'pending', status: 'pending' }, { of: 'approved', status: 'pending' }] } },
+      { expect: { name: 'two queued replies', proposal: [{ of: 'pending', status: 'approved' }, { of: 'approved', status: 'approved' }],
+        outbox: { count: 1 } } },
     ]), sql: db.sql, mode: 'cassette', workDir, engine: fakeSteps() });
     expect(r.ok, formatResult(r, true).join('\n')).toBe(true);
     cases = r.cases;
@@ -139,14 +138,9 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
     expect(hits.some((h) => h.startsWith('audit_log.'))).toBe(false); // the audit log never held content
   });
 
-  it('a pending card and an approved, unexecuted one die when their message is forgotten; nothing executes', async () => {
+  it('queued, unexecuted replies die when their message is forgotten; nothing executes', async () => {
     const pendingCase = cases['pending'] ?? '';
     const approvedCase = cases['approved'] ?? '';
-    const [ap] = await db.sql<{ id: string }[]>`SELECT id FROM proposals WHERE case_id = ${approvedCase} AND status = 'pending'`;
-    const card = await getCard(db.sql, deps, ap?.id ?? '');
-    const a = await approve(db.sql, { ...deps, now: () => new Date('2026-12-02T09:00:00Z') },
-      { proposalId: ap?.id ?? '', renderedHash: card?.renderedHash.slice(0, 8) ?? '', channel: 'cli' });
-    expect(a.ok).toBe(true);
     const [before] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM sim_outbox`;
 
     for (const c of [pendingCase, approvedCase]) {
@@ -164,16 +158,11 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
     const props = await db.sql<{ case_id: string; status: string }[]>`
       SELECT case_id, status FROM proposals WHERE case_id IN (${pendingCase}, ${approvedCase})`;
     expect(props.map((p) => p.status)).toEqual(['invalidated', 'invalidated']);
-    const [rev] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM approvals WHERE proposal_id = ${ap?.id ?? ''} AND revoked_at IS NULL`;
-    expect(rev?.n).toBe(0);
     await runOutbox(db.sql, deps);
     const [after] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM sim_outbox`;
     expect(after?.n).toBe(before?.n);
     const st = await db.sql<{ state: string }[]>`SELECT state FROM cases WHERE id IN (${pendingCase}, ${approvedCase})`;
     expect(st.map((s) => s.state)).toEqual(['closed_silent', 'closed_silent']);
-    // A late tap on the dead card changes nothing.
-    const [pp] = await db.sql<{ id: string }[]>`SELECT id FROM proposals WHERE case_id = ${pendingCase}`;
-    expect((await approve(db.sql, deps, { proposalId: pp?.id ?? '', renderedHash: '00000000', channel: 'cli' })).ok).toBe(false);
   });
 
   it('forgetting the executed message leaves the marker in no column of any table; the audit chain verifies', async () => {
@@ -226,8 +215,9 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
     expect(r.counts.telegram_residue).toBeGreaterThanOrEqual(1); // the delivered card, recorded not deleted
     expect(await scan(db.sql, MARK)).toEqual([]);
     await auditOk(db.sql);
-    // What stays is ids, hashes and statuses: the executed approval, the done case, a retracted claim lineage.
-    const [ap] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM approvals a JOIN proposals p ON p.id = a.proposal_id WHERE p.case_id = ${main}`;
+    // What stays is ids, hashes and statuses: the executed send, the done case, a retracted claim lineage.
+    const [ap] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM executions x JOIN actions a ON a.id = x.action_id
+      JOIN proposals p ON p.id = a.proposal_id WHERE p.case_id = ${main} AND a.type = 'chat.send' AND x.status = 'succeeded'`;
     expect(ap?.n).toBe(1);
     const [cs] = await db.sql<{ state: string; source_event: string | null }[]>`SELECT state, source_event FROM cases WHERE id = ${main}`;
     expect(cs).toEqual({ state: 'done', source_event: null });

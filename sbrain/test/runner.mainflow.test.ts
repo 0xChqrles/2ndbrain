@@ -23,7 +23,7 @@ import { createCassetteEngine } from '../src/runner/cassette.js';
 import type { StepEngine } from '../src/runner/engine.js';
 import { liveEngine } from '../src/runner/main.js';
 import { createStepPorts } from '../src/runner/ports.js';
-import { checkDraft, type StyleHints } from '../src/runner/steps/writer.js';
+import type { StyleHints } from '../src/runner/steps/writer.js';
 import { freshDb, type FreshDb } from './support/db.js';
 
 const FIXTURES = new URL('../../fixtures/synthetic/', import.meta.url);
@@ -81,13 +81,11 @@ describe('main flow steps through the orch ports (cassettes)', () => {
     expect(spec.commitments).toHaveLength(1);
     expect(spec.commitments[0]?.use_ask_deadline).toBe(true);
     expect(cos.issue).not.toBeNull();
-    expect(checkDraft(spec.plain_draft, spec, INPUTS.cos.thread)).toEqual([]);
 
     const draft = await steps.writer.draft({ caseId: INPUTS.cos.caseId, revision: 0, spec, thread: INPUTS.cos.thread,
       recipient: { name: INPUTS.cos.sender.name } }, auth);
     expect(draft.text).not.toMatch(/\b(needs?|asks?|wants?|tell|let) Alex\b|\bAlex (needs|should|wants|has|is|asked|to confirm)\b/i);
     expect(draft.v).toBe(1);
-    expect(checkDraft(draft.text, spec, INPUTS.cos.thread)).toEqual([]);
 
     if (RECORD && db) {
       const ledger = await db.sql`SELECT provider, model, tokens, usage, incomplete, status FROM ledger ORDER BY id`;

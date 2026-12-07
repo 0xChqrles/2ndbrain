@@ -63,14 +63,14 @@ ones below are about capability, capacity and reliability.
 |---|---|---|---|---|---|
 | R1 | Claude Code / Codex churn breaks a session option, a flag or the stream format | H | M | pinned versions; replay suite on every bump; monthly upgrade window | every bump |
 | R7 | Notification fatigue or bad triage destroys trust | M | H | deterministic tiers, interrupt cap, windows, one-tap labels, the `Not needed` rate | weekly |
-| R8 | The Writer adds promises or sounds generic | M | M | containment as warning or redraft; style cards and exemplars; the Writer on Gemini below Neon, Opus 5.5 as fallback (D-247) | monthly A/B |
+| R8 | The Writer adds promises or sounds generic | M | M | style cards and exemplars (no containment check since D-318: the owner reads the `done` line); the Writer on Gemini below Neon, Opus 5.5 as fallback (D-247) | monthly A/B |
 | R9 | Memory rot: agents write wrong claims now that they write directly | M | H | status always rendered; raw history always searchable; corrections become regression cases; the review queue | memory-health line |
 | R13 | A vendor changes subscription terms or pricing again (Anthropic changed it twice in 2026) | H | M | stay inside each vendor's line (§12.1); the pool moves load to other lanes; `claude-api` as fallback | monthly |
 | R14 | Gmail OAuth refresh tokens expire (7 days in Testing mode) | M | M | Personal-mode client; the connector-stale alert | step 5 |
 | R18 | Running the system becomes a job | M | H | one service, four alerts, a five-line weekly report, supervision time measured; the stop condition | weekly |
 | R21 | A runaway agent burns the plan windows or the API budgets | M | M | provider-side caps, the brief's Lanes line, the owner's pause and halt (no reserve or per-lane cap of sbrain's, D-316) | — |
 | R32 | Anthropic restricts always-on use of a subscription ("ordinary, individual usage"), or treats two accounts in rotation as abuse | M | H | one role per account instead of rotation; `claude-api` and Codex absorb load; plan-window shedding | D-243 |
-| R33 | A lost account (WhatsApp, LinkedIn, Discord, Google) through automation detection | M | M | official APIs where they exist; bridges over unofficial clients; per-network send caps; replies in existing threads only | step 8 |
+| R33 | A lost account (WhatsApp, LinkedIn, Discord, Google) through automation detection | M | M | official APIs where they exist; bridges over unofficial clients (no send caps or recipient restrictions, D-318: the owner accepts the risk) | step 8 |
 | R34 | An agent acts wrongly in the owner's name (bad reply, wrong purchase, deleted data) | M | M | trace, owner rules added after the first surprise, capped card, backups, halt | first month |
 | R35 | Bot protection blocks the agent on key sites (Amazon, banks, administrations) | H | M | Browser Use Cloud with residential proxies and persistent profiles; a Mac node later if that is not enough (D-248) | step 6(a) |
 | R36 | 3-D Secure friction makes purchases slower than doing them by hand | M | L | small amounts pass often without a challenge; one-tap ping; measured in the purchase pilot | step 6(b) |

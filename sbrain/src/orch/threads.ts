@@ -4,8 +4,8 @@
 //     → step `recap` (captures with verbatim quotes from numbered turns)
 //     → claim_insert('orch:capture') per capture: the SQL function checks every quote against its turn and computes
 //       the origin (owner only when every quote is in an owner turn)
-//     → one recap card (Confirm all / Discard) for the bulk-confirmable ones, and one card per capture that needs its
-//       own tap (corrections, directives, anything not in the owner's own words), delivered to Telegram.
+//     → one recap card (Confirm all / Discard) for every capture, delivered to Telegram (D-318: no capture is held
+//       back for its own card).
 //
 // Our tables are canonical (§5.5): `sbrain chat` writes turns as they happen; attach and Remote Control sessions are
 // harvested from the Claude Code transcript when they end.

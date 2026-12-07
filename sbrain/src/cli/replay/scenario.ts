@@ -48,19 +48,9 @@ const Say = z.strictObject({
   until: z.enum(['consult']).optional(),
 });
 
-const Tap = z.strictObject({
-  /** The case opened by this named message; the tap goes to its latest delivered card. */
-  case: Name,
-  button: z.enum(['approve', 'reject', 'not_needed']),
-  /** The cockpit's answer to the tap (answerCallbackQuery text) must match. */
-  answer: Pattern.optional(),
-});
-
 const OwnerMessage = z.strictObject({
   /** What the owner types in the private chat with the bot. */
   text: z.string().min(1).max(4000),
-  /** Sent as a Telegram reply to the latest card of this case. */
-  reply_to_case: Name.optional(),
 });
 
 const CaseCheck = z.strictObject({
@@ -160,7 +150,6 @@ export const Step = z.union([
   z.strictObject({ clock: Offset }),
   /** `pause` holds the outbox (approved actions don't execute); `resume` lets it run again. */
   z.strictObject({ outbox: z.enum(['pause', 'resume']) }),
-  z.strictObject({ tap: Tap }),
   z.strictObject({ owner: OwnerMessage }),
   /** `/halt` from the owner's Telegram chat (sentinel, flag, revoked approvals). */
   z.strictObject({ halt: z.strictObject({ reason: z.string().max(200).optional() }) }),
@@ -180,7 +169,7 @@ export const Step = z.union([
   z.strictObject({ unpause: z.strictObject({}) }),
   /** The owner taps Restart or Close for the case a named message opened, on the paused-cases card (D-198). */
   z.strictObject({ paused_card: z.strictObject({ case: Name, button: z.enum(['restart', 'close']), answer: Pattern.optional() }) }),
-  /** `sbrain settings set <key> <value>` (e.g. `ask_actions`, D-258: which case proposals wait for a card). */
+  /** `sbrain settings set <key> <value>` (e.g. `mode`). */
   z.strictObject({ setting: z.strictObject({ key: z.string().min(1).max(40), value: z.unknown() }) }),
   z.strictObject({ expect: Expect }),
 ]);
@@ -237,9 +226,7 @@ function checkNames(s: Scenario): void {
         if (known.has(step.say.name)) throw new Error(`${s.name}: the name "${step.say.name}" is used twice`);
         known.add(step.say.name);
       }
-    } else if ('tap' in step) need(step.tap.case, i);
-    else if ('paused_card' in step) need(step.paused_card.case, i);
-    else if ('owner' in step) need(step.owner.reply_to_case, i);
+    } else if ('paused_card' in step) need(step.paused_card.case, i);
     else if ('expect' in step) {
       const e = step.expect;
       for (const c of [e.case ?? [], e.proposal ?? []].flat()) need(c.of, i);

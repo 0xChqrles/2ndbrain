@@ -11,7 +11,7 @@ import { closeAndNotify } from './threads.js';
 import { closeIdleTopicThreads, leadTurnStage, TelegramTarget, telegramReplyStage, threadCloseReady } from './ownerturn.js';
 import type { OffsetClock } from '../core/clock.js';
 import { expireConsults } from '../gate/consult.js';
-import { expireApprovals, expirePending, reconcileStuck, runOutbox } from '../gate/gateway.js';
+import { reconcileStuck, runOutbox } from '../gate/gateway.js';
 import { caseOpenStage, consultStage, cosCaseStage, draftStage, lateConsultTick, notifyStage, proposeStage, syncCases } from './cases.js';
 import { PermanentJobError, startWorker, type Handlers, type JobContext, type Stoppable, type TaskName } from './jobs.js';
 import { briefDeps, briefTick } from './brief.js';
@@ -102,17 +102,15 @@ export async function outboxTick(deps: OrchDeps): Promise<void> {
   await lateConsultTick(deps);
   await syncCases(deps);
   await syncControl(deps); // a halt parks cases before their card; a resume pauses them for the owner (D-198)
-  await outcomeTick(deps); // what auto actions did (D-258), and caseless asks' cards
+  await outcomeTick(deps); // what auto actions did (D-258)
   await deliverDue(notifierDeps(deps));
 }
 
 /**
- * The minute sweep: pending, approval and consult expiry, reconciliation of stuck executions, then the cases, then idle
+ * The minute sweep: consult expiry, reconciliation of stuck executions, then the cases, then idle
  * Telegram conversations, then missions whose job ended without ending them.
  */
 export async function sweepTick(deps: OrchDeps): Promise<void> {
-  await expirePending(deps.sql, deps.gate);
-  await expireApprovals(deps.sql, deps.gate);
   await expireConsults(deps.sql, deps.gate);
   await reconcileStuck(deps.sql, deps.gate);
   await syncCases(deps);

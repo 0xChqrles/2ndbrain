@@ -6,6 +6,7 @@
 //   CRASH_CHILD_DATA_DIR   data dir (the repo mirror is built under <dir>/mirrors; the cockpit cursor lives here)
 //   CRASH_CHILD_TG_URL     the mock Telegram Bot API base URL
 //   CRASH_CHILD_LOCK_WAIT_MS  optional: how long to wait for the single-instance lock
+//   CRASH_CHILD_HOLD_WRITER   optional (`1`, the follow-up flow): the Writer waits until the follow-up message is stored
 //
 // Prints `ready` on stdout once serving; SIGTERM stops it cleanly (exit 0).
 
@@ -28,7 +29,13 @@ const log = createLogger('serve');
 const sql = createPool({ url: need('CRASH_CHILD_DB_URL'), role: 'sbrain_serve', max: 10 });
 const served = await startServe({
   sql, env: 'dev', log, haltSentinel: join(dataDir, 'halt', 'HALT'), dataDir, mirrorsDir: join(dataDir, 'mirrors'),
-  stepEngine: crashStepEngine(), leadEngine: { kind: 'fixture', reply: LEAD_REPLY },
+  stepEngine: crashStepEngine(env['CRASH_CHILD_HOLD_WRITER'] === '1' ? { holdWriter: async () => {
+    for (;;) {
+      const [r] = await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM events`;
+      if ((r?.n ?? 0) >= 2) return;
+      await new Promise((res) => setTimeout(res, 25));
+    }
+  } } : {}), leadEngine: { kind: 'fixture', reply: LEAD_REPLY },
   proxy: { host: '127.0.0.1', port: 0, googleApiKey: null }, mcp: { host: '127.0.0.1', port: 0 },
   telegram: { api: telegramBotApi({ token: MOCK_TOKEN, baseUrl: need('CRASH_CHILD_TG_URL') }), ownerId: OWNER, ownerChatId: OWNER },
   orch: { pollMs: 25, outboxMs: 100, sweepMs: 3_600_000 },

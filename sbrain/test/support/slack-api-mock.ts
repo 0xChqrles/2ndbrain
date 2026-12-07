@@ -69,6 +69,21 @@ export class FakeSlackSend implements SlackSendApi {
     return msg;
   }
 
+  /** DMs opened with conversations.open (D-318): the users key → its D channel, stable like Slack's. */
+  dms = new Map<string, string>();
+  openFails = false;
+
+  async openConversation(users: readonly string[]): Promise<string> {
+    if (this.openFails) throw new SlackApiError('conversations.open', 'user_not_found');
+    const key = [...users].sort().join(',');
+    let ch = this.dms.get(key);
+    if (ch === undefined) {
+      ch = `D0DM${String(this.dms.size + 1).padStart(5, '0')}`;
+      this.dms.set(key, ch);
+    }
+    return ch;
+  }
+
   async postMessage(input: { channel: string; text: string; threadTs: string | null; clientMsgId: string; metadata: SlackMetadata }) {
     this.writes++;
     if (this.hold) await this.hold;

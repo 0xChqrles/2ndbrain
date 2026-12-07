@@ -163,9 +163,9 @@ describe('the Slack app manifest', () => {
   const manifest = readFileSync(fileURLToPath(new URL('../../deploy/slack/manifest.yaml', import.meta.url)), 'utf8');
   const scopes = [...manifest.matchAll(/^\s+- ([a-z_.]+:[a-z_.]+)/gm)].map((m) => m[1]);
 
-  it('asks for the read scopes plus chat:write and reactions (send as the owner, D-267), as a user token, over Socket Mode', () => {
+  it('asks for the read scopes plus chat:write, im:write, mpim:write and reactions (send as the owner, D-267; open DMs, D-318), as a user token, over Socket Mode', () => {
     expect(scopes.sort()).toEqual(['channels:history', 'channels:read', 'chat:write', 'files:read', 'groups:history', 'groups:read',
-      'im:history', 'im:read', 'mpim:history', 'mpim:read', 'reactions:read', 'reactions:write', 'users:read']);
+      'im:history', 'im:read', 'im:write', 'mpim:history', 'mpim:read', 'mpim:write', 'reactions:read', 'reactions:write', 'users:read']);
     expect(manifest).not.toMatch(/^\s*bot:/m);
     expect(manifest).not.toMatch(/^\s*bot_user:/m);
     expect(manifest).toMatch(/^\s*socket_mode_enabled: true\s*(#.*)?$/m);

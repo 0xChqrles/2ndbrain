@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "3bd61742d7e7075ff448c1e990abbc9b11872388ba6826ec0edd1f64669d7bd0",
+  "output": {
+    "v": 1,
+    "kind": "request",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.8,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Sam est toujours bloqué sur la validation du schéma de config et a besoin d'aide pour la débloquer",
+        "quote": "Toujours bloqué sur la validation du schéma de config.",
+        "explicitness": "implicit",
+        "addressee_hint": "group",
+        "due_text": null
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "normal",
+    "gist": "Sam dit dans #runtime qu'il est toujours bloqué sur la validation du schéma de config."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 441,
+    "cacheReadTokens": 2887,
+    "cacheWriteTokens": 1305,
+    "thinkingTokens": 0,
+    "durationMs": 3803,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:23:09.280Z"
+}

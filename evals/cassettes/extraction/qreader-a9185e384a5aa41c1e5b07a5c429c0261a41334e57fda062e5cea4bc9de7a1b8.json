@@ -1,0 +1,32 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "a9185e384a5aa41c1e5b07a5c429c0261a41334e57fda062e5cea4bc9de7a1b8",
+  "output": {
+    "v": 1,
+    "kind": "social",
+    "topic": "social",
+    "project": "uuid:3",
+    "project_confidence": 0.5,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [],
+    "commitments": [],
+    "claimed_urgency": "none",
+    "gist": "Alex congratulates the whole team on the 0.4 release."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 329,
+    "cacheReadTokens": 2887,
+    "cacheWriteTokens": 1300,
+    "thinkingTokens": 0,
+    "durationMs": 2919,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:26:09.251Z"
+}

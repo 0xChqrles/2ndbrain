@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "c0a5588723cc0dc162942e76f1495bd649ea1fee360581b031a18f76430d32ee",
+  "output": {
+    "v": 1,
+    "kind": "commitment_by_owner",
+    "topic": "technical",
+    "project": null,
+    "project_confidence": 0.3,
+    "people": [
+      "uuid:6"
+    ],
+    "asks": [],
+    "commitments": [
+      {
+        "who": "owner",
+        "to_owner": false,
+        "text": "Owner will review Sam's PR.",
+        "due_text": null,
+        "quote": "I'll look at your PR."
+      }
+    ],
+    "claimed_urgency": "none",
+    "gist": "Owner tells Sam in a DM that they will look at Sam's PR."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 371,
+    "cacheReadTokens": 2887,
+    "cacheWriteTokens": 1297,
+    "thinkingTokens": 0,
+    "durationMs": 3199,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:24:46.176Z"
+}

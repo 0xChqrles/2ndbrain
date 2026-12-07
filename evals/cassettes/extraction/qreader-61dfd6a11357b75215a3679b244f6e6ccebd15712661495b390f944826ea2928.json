@@ -1,0 +1,48 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "61dfd6a11357b75215a3679b244f6e6ccebd15712661495b390f944826ea2928",
+  "output": {
+    "v": 1,
+    "kind": "request",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.6,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Review the PR by Wednesday",
+        "quote": "Can you review the PR by Wednesday?",
+        "explicitness": "explicit",
+        "addressee_hint": "owner",
+        "due_text": "by Wednesday"
+      }
+    ],
+    "commitments": [
+      {
+        "who": "other",
+        "to_owner": true,
+        "text": "Alex will update the docs while the PR is being reviewed",
+        "due_text": "in the meantime",
+        "quote": "I'll update the docs in the meantime."
+      }
+    ],
+    "claimed_urgency": "normal",
+    "gist": "Alex asks the owner to review a PR by Wednesday and will update the docs in the meantime."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 478,
+    "cacheReadTokens": 2887,
+    "cacheWriteTokens": 1312,
+    "thinkingTokens": 0,
+    "durationMs": 3875,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:25:13.437Z"
+}

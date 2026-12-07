@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "b6e09e9fb203e6e4561fea95170fcf7630d568c5b9520c4738d48bfa9e9d1325",
+  "output": {
+    "v": 1,
+    "kind": "commitment_by_owner",
+    "topic": "other",
+    "project": "uuid:3",
+    "project_confidence": 0.55,
+    "people": [
+      "uuid:4"
+    ],
+    "asks": [],
+    "commitments": [
+      {
+        "who": "owner",
+        "to_owner": false,
+        "text": "Owner will prepare the demo.",
+        "due_text": null,
+        "quote": "Sure, I'll prepare the demo."
+      }
+    ],
+    "claimed_urgency": "none",
+    "gist": "In a DM, the owner agrees to prepare the demo for Alex."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 477,
+    "cacheReadTokens": 2887,
+    "cacheWriteTokens": 1302,
+    "thinkingTokens": 80,
+    "durationMs": 4092,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:25:05.864Z"
+}

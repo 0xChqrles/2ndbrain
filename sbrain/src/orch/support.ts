@@ -466,8 +466,7 @@ export function quoteInText(quote: string, text: string): boolean {
   return q.length > 0 && normalizeForQuote(text).includes(q);
 }
 
-/** A card line: one line, at most 200 characters. */
+/** A card line: one line, newlines folded to spaces, any length (D-320). */
 export function cardLine(s: string): string {
-  const one = s.replace(/[\r\n]+/g, ' ').trim();
-  return one.length <= 200 ? one : `${one.slice(0, 199)}…`;
+  return s.replace(/[\r\n]+/g, ' ').trim();
 }

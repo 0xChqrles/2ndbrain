@@ -1,0 +1,32 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "50587d4426c5057eff29f13bb43b997d581221cb0afd99edb4ce8186898c9c3b",
+  "output": {
+    "v": 1,
+    "kind": "fyi",
+    "topic": "technical",
+    "project": "uuid:4",
+    "project_confidence": 0.9,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [],
+    "commitments": [],
+    "claimed_urgency": "none",
+    "gist": "Alex clarifies that his earlier request for a \"new scheduling strategy\" means the priority strategy from the roadmap."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 581,
+    "cacheReadTokens": 2890,
+    "cacheWriteTokens": 1426,
+    "thinkingTokens": 225,
+    "durationMs": 4934,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:30:30.585Z"
+}

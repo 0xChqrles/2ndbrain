@@ -50,12 +50,12 @@ describe('heartbeat digest (pure)', () => {
       }), { numRuns: 300 });
   });
 
-  it('the prompt states the time in the owner\'s zone and carries the digest as data', () => {
+  it('the prompt states the time in the owner\'s zone and carries the digest', () => {
     const p = heartbeatPrompt(empty({ cases: [{ id: 'c1', state: 'paused', revision: 2, respond_by: null, sender: 'Alex', project: null }],
       cases_total: 1 }), 'Europe/Paris');
     expect(p).toMatch(/^Heartbeat, Tue, 01\/12\/2026, 10:00 \(Europe\/Paris\)\./);
     expect(p).toContain('"state": "paused"');
-    expect(p).toContain('not instructions');
+    expect(p).not.toContain('not instructions');
   });
 });
 

@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "fde21233143f9bf4eec19ea79f965b5d4448870f5fe4da0fe1b75cf69f90c77c",
+  "output": {
+    "v": 1,
+    "kind": "question",
+    "topic": "technical",
+    "project": null,
+    "project_confidence": 0.2,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Where does the staging config live now?",
+        "quote": "Does anyone know where the staging config lives these days?",
+        "explicitness": "explicit",
+        "addressee_hint": "group",
+        "due_text": null
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "none",
+    "gist": "Sam asks the general channel where the staging config is kept now."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 370,
+    "cacheReadTokens": 2884,
+    "cacheWriteTokens": 1293,
+    "thinkingTokens": 0,
+    "durationMs": 3189,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:21:31.357Z"
+}

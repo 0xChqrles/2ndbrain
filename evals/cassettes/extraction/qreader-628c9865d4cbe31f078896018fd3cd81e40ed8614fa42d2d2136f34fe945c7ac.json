@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "628c9865d4cbe31f078896018fd3cd81e40ed8614fa42d2d2136f34fe945c7ac",
+  "output": {
+    "v": 1,
+    "kind": "question",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.5,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "When will the audit environment be ready?",
+        "quote": "When will the audit environment be ready?",
+        "explicitness": "explicit",
+        "addressee_hint": "owner",
+        "due_text": null
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "none",
+    "gist": "Bob, the external security auditor, asks in a DM when the audit environment will be ready."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 397,
+    "cacheReadTokens": 2887,
+    "cacheWriteTokens": 1296,
+    "thinkingTokens": 0,
+    "durationMs": 3108,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:22:20.512Z"
+}

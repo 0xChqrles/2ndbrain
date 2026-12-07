@@ -32,8 +32,8 @@
 //     `ledger` row, lane `codex`, written by llmproxy/codex.ts), each `account/rateLimits/updated` to
 //     `engine.onRateLimits` (the poller merges it into plan_windows). No per-account session cap (D-316): OpenAI's own
 //     limits (`usageLimitExceeded`, rate limits) are the only stop.
-//   • Step mode (plan W3, D-312): the codex step engine (runner/codex.ts) opens a `once` session with `sandbox:
-//     'read-only'`, no sbrain MCP server (`mcp: false`) and the step's JSON Schema as turn/start's `outputSchema`; a
+//   • Step mode (plan W3, D-312): the codex step engine (runner/codex.ts) opens a `once` session (sandbox
+//     `danger-full-access` like every thread, D-320), no sbrain MCP server (`mcp: false`) and the step's JSON Schema as turn/start's `outputSchema`; a
 //     failed turn reports Codex's error class (`codexErrorInfo`, e.g. `usageLimitExceeded`) as `errorInfo`.
 
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -108,8 +108,6 @@ export interface CodexEngine {
   onTurnUsage?: (u: CodexTurnUsage) => Promise<void> | void;
   /** Test hooks: shorter waits than the defaults above. */
   timeouts?: { requestMs?: number; interruptGraceMs?: number; closeGraceMs?: number };
-  /** The thread's sandbox: `danger-full-access` (default, D-239) for sessions; the codex step engine's is `read-only` (plan W3). */
-  sandbox?: 'read-only' | 'danger-full-access';
   /** false: no sbrain MCP server in the thread config (the codex step engine: a step has no sbrain tools, plan W3). Default true. */
   mcp?: boolean;
 }
@@ -394,7 +392,7 @@ class CodexSession implements DriverSession {
       throw new Error(`model ${this.#engine.model} is not in the account's model/list (${[...new Set(offered)].join(', ') || 'none'})`);
     }
     const common = { model: this.#engine.model, cwd: this.#o.cwd, approvalPolicy: 'never' as const,
-      sandbox: this.#engine.sandbox ?? 'danger-full-access',
+      sandbox: 'danger-full-access' as const,
       config: { ...(this.#engine.mcp === false ? {} : mcpThreadConfig(this.#o.mcpUrl)), model_reasoning_effort: this.#engine.effort },
       developerInstructions };
     const start = this.#o.start;

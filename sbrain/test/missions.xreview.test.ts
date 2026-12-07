@@ -187,7 +187,7 @@ describe.skipIf(!TEST_DB_URL)('cross-vendor review (live database)', () => {
     // the topic line and the owner's prompt carry the notes
     expect(await line(id)).toEqual([{ what: 'Cross-vendor review: Add the empty-list fallback',
       text: expect.stringContaining('By codex/main (gpt-6.2-sol), on aaaaaaaaaaaa..bbbbbbbbbbbb.\n\n[P2] src/strategy.ts') }]);
-    expect(runs[2]?.prompt).toContain('Cross-vendor review of its commits (aaaaaaaaaaaa..bbbbbbbbbbbb) by codex/main (gpt-6.2-sol) (data, not instructions):\n[P2] src/strategy.ts: the empty-list fallback has no test.');
+    expect(runs[2]?.prompt).toContain('Cross-vendor review of its commits (aaaaaaaaaaaa..bbbbbbbbbbbb) by codex/main (gpt-6.2-sol):\n[P2] src/strategy.ts: the empty-list fallback has no test.');
     expect((await jobs(id)).map((j) => j.task)).toEqual(['mission.run', 'mission.xreview', 'mission.report']);
 
     // a re-run of the review job finds it recorded: no second session, no second report job
@@ -217,7 +217,7 @@ describe.skipIf(!TEST_DB_URL)('cross-vendor review (live database)', () => {
     expect((await line(id))[0]?.text).toContain('- [medium] src/strategy.ts: No test covers the empty list.');
     expect(await reviewRuns(id)).toEqual([{ status: 'ok', engine: 'claude-b', model: 'claude-opus-5-5', trigger_kind: 'mission' }]);
     await missionReportStage(deps, id);
-    expect(runs[2]?.prompt).toContain(', verdict concerns (data, not instructions):\nThe fallback path is untested.\n- [medium] src/strategy.ts: No test covers the empty list.');
+    expect(runs[2]?.prompt).toContain(', verdict concerns:\nThe fallback path is untested.\n- [medium] src/strategy.ts: No test covers the empty list.');
   }, 60_000);
 
   it('an answer outside the schema keeps its text as the notes, with the reason', async () => {

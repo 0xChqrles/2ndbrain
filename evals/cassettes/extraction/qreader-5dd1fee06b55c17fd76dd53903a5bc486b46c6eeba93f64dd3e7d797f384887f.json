@@ -1,0 +1,48 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "5dd1fee06b55c17fd76dd53903a5bc486b46c6eeba93f64dd3e7d797f384887f",
+  "output": {
+    "v": 1,
+    "kind": "request",
+    "topic": "admin",
+    "project": null,
+    "project_confidence": 0.2,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Relire le contrat",
+        "quote": "Peux-tu relire le contrat ?",
+        "explicitness": "explicit",
+        "addressee_hint": "owner",
+        "due_text": null
+      }
+    ],
+    "commitments": [
+      {
+        "who": "other",
+        "to_owner": true,
+        "text": "Envoyer la version finale du contrat",
+        "due_text": "ce soir",
+        "quote": "Je t'envoie la version finale ce soir."
+      }
+    ],
+    "claimed_urgency": "normal",
+    "gist": "Alex asks the owner to review the contract and will send the final version tonight."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 433,
+    "cacheReadTokens": 2887,
+    "cacheWriteTokens": 1318,
+    "thinkingTokens": 0,
+    "durationMs": 3742,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:25:36.839Z"
+}

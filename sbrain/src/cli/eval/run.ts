@@ -76,7 +76,7 @@ export async function runItems(o: EvalRunOptions): Promise<Map<string, ItemOutco
       // item would be refused the same way. A lane that refused (`shed`: the plan or spend ceiling, a usage limit,
       // D-293) is one too: the eval has no picker, so nothing falls over to another lane.
       stop = e instanceof StepError && (isStop(e) || e.code === 'shed' || (e.code === 'upstream' && [401, 403].includes(e.status ?? 0)));
-      return { id: item.id, route: 'error', raw: null, asks: [], dropped: { asks: 0, commitments: 0 }, cards: [],
+      return { id: item.id, route: 'error', raw: null, asks: [], unquoted: { asks: 0, commitments: 0 }, cards: [],
         error: e instanceof StepError ? `${e.code}: ${e.message}` : e instanceof Error ? e.message : String(e) };
     });
     outcomes.set(item.id, out);
@@ -107,7 +107,7 @@ async function runItem(deps: OrchDeps, item: EvalItem, setNow: (t: Date) => void
   if (eventId === null) throw new Error('normalize stored nothing');
   const route: RouteStage = await routeStage(deps, eventId);
   const norm = await getStage<NormalizeStage>(sql, eventId, 'normalize');
-  const base: ItemOutcome = { id: item.id, route: route.next, raw: null, asks: [], dropped: { asks: 0, commitments: 0 }, cards: [], error: null };
+  const base: ItemOutcome = { id: item.id, route: route.next, raw: null, asks: [], unquoted: { asks: 0, commitments: 0 }, cards: [], error: null };
   if (route.next !== 'qread') return base;
 
   const stage = await qreadStage(deps, eventId);
@@ -132,6 +132,6 @@ async function runItem(deps: OrchDeps, item: EvalItem, setNow: (t: Date) => void
       cards.push({ tier: d.tier, reason: d.reason });
     }
   }
-  return { ...base, raw, dropped: stage.dropped,
+  return { ...base, raw, unquoted: stage.unquoted,
     asks: stage.asks.map((a) => ({ triage: a.triage, reason: a.reason, deadline: a.deadline })), cards };
 }

@@ -1,5 +1,5 @@
 // The codex step engine (ROADMAP §16 step 4, plan commit 16, W3; D-312), against the fake app-server only (never a real
-// account): a step on a codex rung runs one ephemeral, read-only thread per attempt with no sbrain MCP server and the
+// account): a step on a codex rung runs one ephemeral, full-access thread per attempt with no sbrain MCP server and the
 // step's JSON Schema as turn/start's `outputSchema`; the answer is validated with the engines' one retry; Codex's usage
 // or rate limit and a full account are `shed`, a timeout `timeout`, the halt `halted` / `killed`; a turn is metered on
 // the step's session. Off by default: every codex rung of the repo's step ladders is `enabled: false`, so the picker
@@ -71,7 +71,7 @@ const alive = (pid: number): boolean => {
 };
 
 describe('the codex step engine (plan W3, fake app-server)', () => {
-  it('runs a step on an ephemeral read-only thread with no sbrain MCP server and the step schema as outputSchema', async () => {
+  it('runs a step on an ephemeral full-access thread with no sbrain MCP server and the step schema as outputSchema', async () => {
     const f = fake({ reply: JSON.stringify({ v: 1, label: 'ok' }), usage: { input: 900, cachedInput: 100, output: 40 } });
     const turns: CodexTurnUsage[] = [];
     const r = await engine(f.bin, { onTurnUsage: (u) => { turns.push(u); } }).run(SPEC, AUTH);
@@ -79,7 +79,7 @@ describe('the codex step engine (plan W3, fake app-server)', () => {
     expect(r.usage).toMatchObject({ provider: 'openai', model: 'gpt-6.2-sol', attempts: 1, inputTokens: 800, cacheReadTokens: 100, outputTokens: 40 });
     const frames = f.received();
     const start = params(sent(frames, 'thread/start')[0]);
-    expect(start).toMatchObject({ ephemeral: true, sandbox: 'read-only', approvalPolicy: 'never', model: 'gpt-6.2-sol',
+    expect(start).toMatchObject({ ephemeral: true, sandbox: 'danger-full-access', approvalPolicy: 'never', model: 'gpt-6.2-sol',
       developerInstructions: 'the qreader charter' });
     expect(start['config']).toEqual({ model_reasoning_effort: 'medium' }); // no mcp_servers.sbrain: a step has no tools of ours
     const turn = params(sent(frames, 'turn/start')[0]);
@@ -360,7 +360,7 @@ describe.skipIf(!TEST_DB_URL)('a step on the codex rung, through runStep (live d
     const ledger = await db.sql<{ lane: string; account: string; provider: string; tokens: number }[]>`
       SELECT lane, account, provider, tokens::int AS tokens FROM ledger WHERE session_id = ${run?.session_id ?? null}`;
     expect(ledger).toEqual([{ lane: 'codex', account: 'main', provider: 'openai', tokens: 525 }]);
-    expect(params(sent(f.received(), 'thread/start')[0])).toMatchObject({ sandbox: 'read-only', ephemeral: true });
+    expect(params(sent(f.received(), 'thread/start')[0])).toMatchObject({ sandbox: 'danger-full-access', ephemeral: true });
   });
 
   it('enabled, Codex at its usage limit: `shed` at the bottom of the ladder defers the job, within CODEX_RETRY_MS, not to the plans\' reset', async () => {

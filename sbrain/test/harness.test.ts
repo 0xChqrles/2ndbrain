@@ -188,7 +188,8 @@ describe('claude-cli engine on the host, against a stand-in claude', () => {
     const system = seen.argv[seen.argv.indexOf('--append-system-prompt') + 1] ?? '';
     expect(system).toContain('your own git worktree of the repository (branch lead/runtime)');
     expect(system).toContain('action_submit');
-    expect(system).toMatch(/^# Project Lead: runtime\n[\s\S]*without asking the owner first[\s\S]*## This run \(pl:runtime\)/);
+    expect(system).toMatch(/^# Project Lead: runtime\n[\s\S]*## This run \(pl:runtime\)/);
+    expect(system).not.toContain('without asking the owner first');
     expect(seen.input).toContain('Question: q?');
     expect(seen.env['ANTHROPIC_BASE_URL']).toBe('http://127.0.0.1:8790');
     expect(seen.env['ANTHROPIC_CUSTOM_HEADERS']).toBe(`x-sbrain-session: ${TOKEN}`);

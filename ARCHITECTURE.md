@@ -341,8 +341,8 @@ agent that owns it (D-281). Typed "yes" comes later [UNVERIFIED: built against a
 
 As built (M2, D-176, D-177): eight mode cards (`system/modes/*.md`) with a deterministic reply validator; `/mode`
 switches. On thread close a tool-less `recap` step extracts captures (decision, preference, assumption,
-open_question, correction, directive) with verbatim quote spans; origin is computed by code (owner only if every
-quote is in an owner turn).
+open_question, correction, directive) with verbatim quote spans, with no count or length caps (D-320); origin is
+computed by code (owner only if every quote is in an owner turn).
 
 Changed by D-245: captures of owner origin and observed facts are **confirmed automatically** and listed on the recap
 for undo; corrections and directives still need the owner's word (one tap or a typed "yes"). The 24-hour delay on
@@ -442,7 +442,8 @@ As built (M0–M1, D-63, D-75, D-141), with two changes:
   events interrupt.
 
 Q-read extracts kind, topic, project, people, asks (explicit and implicit) with supporting quotes, commitments both
-ways, decisions, open questions and claimed urgency. Resolve checks every quote against the text, resolves deadlines
+ways, decisions, open questions and claimed urgency. Resolve keeps every ask and commitment (it counts those whose quote
+is not in the text, as information only, D-320), checks the candidate ids, resolves deadlines
 with `deadline.ts`, computes `respond_by`, and dispatches: owner-addressed asks become cases; commitments become
 `commitments` rows (both sides, with follow-ups and reply watchers); decisions and facts become claims; FYI goes to
 the brief; everything stays searchable. The "possibly forgotten" view feeds the brief.
@@ -611,7 +612,7 @@ and the reverse) [R:stack-pivot]. Engine-native subagents have no budget either 
 > a Claude mission (or one on the fixture) is reviewed by Codex's own reviewer (`review/start`, target `baseBranch` =
 > the mission's base commit, delivered inline, the review prompt in the thread's instructions, the rung's effort in
 > its config); a Codex mission by a Claude session with full tools whose final message follows a JSON schema
-> (`--json-schema`: verdict ok / concerns / blocking, a summary, at most 20 findings). With every lane of that vendor
+> (`--json-schema`: verdict ok / concerns / blocking, a summary, its findings; the reviewer may fix and commit what it finds and says so, D-320). With every lane of that vendor
 > refused the `mission.xreview` job is deferred until the first reopening (D-316: the review waits, it is never
 > dropped); with no picker it is skipped with the reason. The review (`reviewed`,
 > `skipped` or `failed`, with who reviewed, the range, the notes) is stored in `missions.review` and `mission.report`

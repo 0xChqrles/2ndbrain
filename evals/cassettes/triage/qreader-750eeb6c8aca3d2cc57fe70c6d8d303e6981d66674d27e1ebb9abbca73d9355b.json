@@ -1,0 +1,38 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "750eeb6c8aca3d2cc57fe70c6d8d303e6981d66674d27e1ebb9abbca73d9355b",
+  "output": {
+    "v": 1,
+    "kind": "request",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.85,
+    "people": [],
+    "asks": [
+      {
+        "text": "Send Nina the runtime roadmap for a market overview she is putting together.",
+        "quote": "could you send me the runtime roadmap?",
+        "explicitness": "explicit",
+        "addressee_hint": "owner",
+        "due_text": null
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "none",
+    "gist": "Nina (unverified sender) asks the owner by DM for the runtime roadmap for a market overview she is writing."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 397,
+    "cacheReadTokens": 2884,
+    "cacheWriteTokens": 1319,
+    "thinkingTokens": 0,
+    "durationMs": 3518,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:21:27.954Z"
+}

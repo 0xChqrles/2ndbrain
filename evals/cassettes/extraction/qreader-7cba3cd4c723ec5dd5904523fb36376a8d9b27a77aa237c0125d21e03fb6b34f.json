@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "7cba3cd4c723ec5dd5904523fb36376a8d9b27a77aa237c0125d21e03fb6b34f",
+  "output": {
+    "v": 1,
+    "kind": "request",
+    "topic": "other",
+    "project": "uuid:3",
+    "project_confidence": 0.6,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Préparer la démo pour vendredi",
+        "quote": "Peux-tu préparer la démo pour vendredi ?",
+        "explicitness": "explicit",
+        "addressee_hint": "owner",
+        "due_text": "pour vendredi"
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "normal",
+    "gist": "Alex asks the owner in a DM to prepare the demo by Friday."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 450,
+    "cacheReadTokens": 2887,
+    "cacheWriteTokens": 1310,
+    "thinkingTokens": 37,
+    "durationMs": 5112,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:22:25.820Z"
+}

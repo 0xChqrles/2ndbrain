@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "0df936acc61680cf146f9cc118809c7c16b860a457523cb35a96fd465571d25f",
+  "output": {
+    "v": 1,
+    "kind": "request",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.85,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Review Sam's PR for the FIFO fix",
+        "quote": "Could you review my PR for the FIFO fix?",
+        "explicitness": "explicit",
+        "addressee_hint": "group",
+        "due_text": null
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "none",
+    "gist": "Sam asks in the runtime channel for a review of his PR fixing FIFO scheduling."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 501,
+    "cacheReadTokens": 2887,
+    "cacheWriteTokens": 1297,
+    "thinkingTokens": 86,
+    "durationMs": 4605,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:22:17.203Z"
+}

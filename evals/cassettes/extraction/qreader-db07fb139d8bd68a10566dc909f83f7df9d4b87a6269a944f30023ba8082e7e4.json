@@ -1,0 +1,48 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "db07fb139d8bd68a10566dc909f83f7df9d4b87a6269a944f30023ba8082e7e4",
+  "output": {
+    "v": 1,
+    "kind": "request",
+    "topic": "admin",
+    "project": null,
+    "project_confidence": 0.2,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Confirm who attends the kickoff",
+        "quote": "Could you confirm who attends the kickoff?",
+        "explicitness": "explicit",
+        "addressee_hint": "owner",
+        "due_text": null
+      }
+    ],
+    "commitments": [
+      {
+        "who": "other",
+        "to_owner": true,
+        "text": "Bob will send the scope document",
+        "due_text": "on Monday",
+        "quote": "I'll send the scope document on Monday."
+      }
+    ],
+    "claimed_urgency": "normal",
+    "gist": "Bob will send the scope document Monday and asks the owner to confirm who is attending the kickoff."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 440,
+    "cacheReadTokens": 2887,
+    "cacheWriteTokens": 1317,
+    "thinkingTokens": 0,
+    "durationMs": 3756,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:25:27.874Z"
+}

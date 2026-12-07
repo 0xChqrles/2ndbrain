@@ -82,31 +82,31 @@ export type ConsultReplyInput = z.input<typeof ConsultReplyInput>;
 
 // ─────────────────────────────── Q-reader (step `qreader`, §7.6) ───────────────────────────────
 // The model reads one item and returns what it says, with verbatim quotes. It never produces a date (due_text is
-// resolved by orch's deadline.ts) and never decides who the ask is for (orch computes the addressee). Orch drops
-// every item whose quote is not a substring of the item's text.
+// resolved by orch's deadline.ts) and never decides who the ask is for (orch computes the addressee). No count or
+// length caps, and orch keeps every item, quoted or not (D-320).
 
 export const QReadKind = z.enum(['request', 'question', 'fyi', 'decision', 'commitment_by_owner', 'commitment_to_owner',
   'scheduling', 'social', 'noise', 'unknown']);
 export const QReadTopic = z.enum(['technical', 'scheduling', 'admin', 'social', 'other']);
 
-const Quote = z.string().min(1).max(1000);
+const Quote = z.string().min(1);
 
 export const QReadAsk = z.object({
-  text: z.string().min(1).max(200),
+  text: z.string().min(1),
   /** A verbatim span of the item: the ask itself, or for an implicit ask the sentence that supports it. */
   quote: Quote,
   explicitness: z.enum(['explicit', 'implicit']),
   addressee_hint: z.enum(['owner', 'group', 'other']),
   /** The deadline as written ("by Friday", "d'ici demain"), or null. */
-  due_text: z.string().min(1).max(100).nullable(),
+  due_text: z.string().min(1).nullable(),
 });
 export type QReadAsk = z.infer<typeof QReadAsk>;
 
 export const QReadCommitment = z.object({
   who: z.enum(['owner', 'other']),
   to_owner: z.boolean(),
-  text: z.string().min(1).max(200),
-  due_text: z.string().min(1).max(100).nullable(),
+  text: z.string().min(1),
+  due_text: z.string().min(1).nullable(),
   quote: Quote,
 });
 export type QReadCommitment = z.infer<typeof QReadCommitment>;
@@ -116,15 +116,15 @@ export const QReadOutput = z.object({
   kind: QReadKind,
   topic: QReadTopic, // drives the forced-consult rule
   /** One of the candidate project ids, or null. */
-  project: z.string().max(100).nullable(),
+  project: z.string().nullable(),
   project_confidence: z.number().min(0).max(1),
   /** Candidate person ids the item is about. */
-  people: z.array(z.string().max(100)).max(20),
-  asks: z.array(QReadAsk).max(10),
-  commitments: z.array(QReadCommitment).max(10),
+  people: z.array(z.string()),
+  asks: z.array(QReadAsk),
+  commitments: z.array(QReadCommitment),
   claimed_urgency: z.enum(['none', 'normal', 'soon', 'urgent']),
   /** Untrusted free text: displayed, never branched on. */
-  gist: z.string().max(160),
+  gist: z.string(),
 });
 export type QReadOutput = z.infer<typeof QReadOutput>;
 
@@ -133,7 +133,7 @@ export function qreadSchemaFor(candidates: { projects: readonly string[]; people
   const ids = (xs: readonly string[]) => (xs.length > 0 ? z.enum(xs as [string, ...string[]]) : z.never());
   return QReadOutput.extend({
     project: ids(candidates.projects).nullable(),
-    people: z.array(ids(candidates.people)).max(20),
+    people: z.array(ids(candidates.people)),
   });
 }
 
@@ -145,7 +145,7 @@ export const CardLine = z.string().min(1);
 export const ContentSpec = z.object({
   v: z.literal(1),
   /** Who the reply is for (a person id from the input), for the Writer's register only. */
-  recipient: z.string().max(100),
+  recipient: z.string(),
   lang: z.enum(['en', 'fr']),
   register: z.enum(['pro', 'casual']),
   /** What the reply says: facts from the thread and the consult reply, nothing else (the Writer adds none). */
@@ -154,7 +154,7 @@ export const ContentSpec = z.object({
   commitments: z.array(z.object({
     what: z.string().min(1),
     /** The deadline as written in the thread ("by Friday"), resolved by orch; null = undated unless below. */
-    due_text: z.string().min(1).max(100).nullable(),
+    due_text: z.string().min(1).nullable(),
     /** True: the commitment takes the ask's own resolved deadline (orch reads it from the case). */
     use_ask_deadline: z.boolean(),
   })),
@@ -194,15 +194,15 @@ export const CAPTURE_KINDS = ['decision', 'preference', 'assumption', 'question'
 export const Capture = z.object({
   kind: z.enum(CAPTURE_KINDS),
   /** A short standalone statement of it, in the conversation's language. */
-  text: z.string().min(1).max(300),
-  /** Verbatim spans of the numbered turns that support it. */
-  quotes: z.array(z.object({ seq: z.number().int().min(1), quote: z.string().min(1).max(500) })).min(1).max(5),
+  text: z.string().min(1),
+  /** Verbatim spans of the numbered turns that support it (at least one: a claim needs evidence; no upper bound, D-320). */
+  quotes: z.array(z.object({ seq: z.number().int().min(1), quote: z.string().min(1) })).min(1),
 });
 export type Capture = z.infer<typeof Capture>;
 
 export const CaptureOutput = z.object({
   v: z.literal(1),
-  captures: z.array(Capture).max(20),
+  captures: z.array(Capture),
 });
 export type CaptureOutput = z.infer<typeof CaptureOutput>;
 

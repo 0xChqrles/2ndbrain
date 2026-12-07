@@ -423,7 +423,8 @@ export interface QReadStage extends JsonObject {
   /** The event is the owner's own message: its commitments are recorded, its asks never open a case. */
   owner_message?: boolean;
   output: JsonObject | null;
-  dropped: { asks: number; commitments: number };
+  /** Asks and commitments whose quote is not in the text, kept all the same (information only, D-320). */
+  unquoted: { asks: number; commitments: number };
   asks: QReadAskResult[];
 }
 
@@ -456,7 +457,7 @@ async function classify(deps: OrchDeps, eventId: string): Promise<QReadStage> {
   const norm = await getStage<NormalizeStage>(sql, eventId, 'normalize');
   const route = await getStage<RouteStage>(sql, eventId, 'route');
   if (!norm || !route) throw new PermanentJobError('event not routed');
-  const skip = (why: string): QReadStage => ({ skipped: why, output: null, dropped: { asks: 0, commitments: 0 }, asks: [] });
+  const skip = (why: string): QReadStage => ({ skipped: why, output: null, unquoted: { asks: 0, commitments: 0 }, asks: [] });
   if (deps.now().getTime() - e.occurred_at.getTime() > (deps.triageMaxAgeMs ?? DEFAULT_TRIAGE_MAX_AGE_MS)) return skip('too_old');
   const text = e.text ?? '';
 
@@ -484,9 +485,11 @@ async function classify(deps: OrchDeps, eventId: string): Promise<QReadStage> {
   (out) => QReadOutput.parse(out) as unknown as JsonObject);
   const q = QReadOutput.parse(output);
 
-  // Resolve (§7.6): every quote must be in the text; ids must be candidates; deadlines come from deadline.ts.
-  const asks = q.asks.filter((a) => quoteInText(a.quote, text));
-  const commitments = q.commitments.filter((c) => quoteInText(c.quote, text));
+  // Resolve (§7.6): every ask and commitment is kept, quoted or not (D-320: no quote filter; the count of unquoted ones is
+  // information only); ids must be candidates (unknown ids would break the FK writes); deadlines come from deadline.ts.
+  const { asks, commitments } = q;
+  const unquoted = { asks: asks.filter((a) => !quoteInText(a.quote, text)).length,
+    commitments: commitments.filter((c) => !quoteInText(c.quote, text)).length };
   const projectIds = new Set(projects.map((p) => p.id));
   const personIds = new Set(people.map((p) => p.id));
   const kept: QReadOutput = { ...q, asks, commitments,
@@ -502,9 +505,9 @@ async function classify(deps: OrchDeps, eventId: string): Promise<QReadStage> {
   const results = asks.map((a, index) => (ownerMessage
     ? { index, addressee: 'other' as const, deadline: null, deadline_unparsed: null, triage: 'none' as const, reason: 'owner_message' }
     : backfilled(triage(a, index, kept, route, e.occurred_at, timeZone, norm.mentions_owner), backfill)));
-  deps.log?.info('qread', { event: eventId, kind: q.kind, asks: asks.length, dropped: q.asks.length - asks.length });
+  deps.log?.info('qread', { event: eventId, kind: q.kind, asks: asks.length, unquoted: unquoted.asks });
   return { skipped: null, ...(ownerMessage ? { owner_message: true } : {}), output: kept as unknown as JsonObject,
-    dropped: { asks: q.asks.length - asks.length, commitments: q.commitments.length - commitments.length }, asks: results };
+    unquoted, asks: results };
 }
 
 /** An ask from before the source's first connector run: a case becomes a brief item (D-284 (9)). */

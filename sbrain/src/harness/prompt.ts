@@ -1,7 +1,7 @@
 // A Lead session's system prompt (L0, ARCHITECTURE.md §5.3; ORGANIZATION.md §4.2 Project Lead, §6.2 ConsultReply):
 // the agent's charter from its definition (sessionCharter, core/agents.ts: system/agents/pl-template.md for a Project
 // Lead), then what code knows about this run: the worktree, the consult's reply format or the mode card, and the
-// owner's directives. Who the agent is, how it works and the purchase rule (D-247) live in the charter only.
+// owner's directives. Who the agent is and how it works live in the charter only.
 
 export type LeadMode = 'quick' | 'thorough';
 
@@ -143,7 +143,7 @@ export function leadUserPrompt(i: LeadPromptInput): string {
   const lines = [`Consult (${i.mode}${i.want ? `, want: ${i.want}` : ''}).`, '', `Question: ${i.question}`];
   if (i.why) lines.push(`Why it matters: ${i.why}`);
   lines.push('', i.mode === 'quick'
-    ? 'This is a quick consult: read what you need to be confident, then answer. Do not survey the whole repository.'
+    ? 'This is a quick consult: read what you need to be confident, then answer.'
     : 'This is a thorough consult: check the relevant code paths and tests before answering.');
   return lines.join('\n');
 }
@@ -179,7 +179,7 @@ export function backgroundSystemAppend(i: { agentId: string; charter: string; wo
     i.purpose === 'mission'
       ? `The current directory, ${i.workdir}, is this mission's own workspace: it is writable and kept after the run.`
       : i.purpose === 'xreview'
-        ? `The current directory, ${i.workdir}, is the reviewed mission's workspace: read it and run what you need; leave its files and commits as they are.`
+        ? `The current directory, ${i.workdir}, is the reviewed mission's workspace: read it, run what you need, and commit a fix when you make one (say so in your answer).`
         : dirLines(i.workdir)[0] ?? '',
     'You have every tool (shell, file edits, the web, subagents) and passwordless sudo.',
     ...TOOL_LINES,

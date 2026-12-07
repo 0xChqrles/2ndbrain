@@ -45,8 +45,8 @@ on the real accounts. Then step 4, the engine pool.
   heartbeat wakes run Claude Code on the host (`bypassPermissions`, the owner's settings, sbrain's MCP server), each
   project Lead in a persistent worktree on `lead/<project>`; the agent container is gone; the `sbrain` user is a
   sudoer; halt kills each session's process tree, sudo children included (D-273, D-274).
-- **Agents as data:** definitions load from `system/agents/*.md` at serve boot; v2 charters; tool-holding agents ask
-  the owner before any purchase with the card (D-275, D-276).
+- **Agents as data:** definitions load from `system/agents/*.md` at serve boot; v2 charters; no purchase ask, no
+  injection guard (D-275, D-276, D-320).
 - **The CoS, Lead Pro and Lead Perso hold resumable conversations** (cockpit and `sbrain chat cos|lead:pro|lead:perso`);
   every agent session gets `consult_request` (any Lead), `mission_start`, `notify_owner`, `action_submit`,
   `case_get`, `case_update` and the memory tools; effecting tools run once per activation (D-277, D-278).
@@ -218,9 +218,9 @@ commit (plan B3); added by commits 7 to 16 [UNVERIFIED]:
   lane`), not the CoS plain draft.
 - *Codex step engine* (D-312), on the VPS with `codex/main` signed in: `sudo sbrain eval triage --llm live --model
   qreader=openai/gpt-6.2-sol@medium` (and `extraction`) runs every item on codex: Codex 0.173.0 accepts the Q-reader's
-  schema as `outputSchema` (no 400 on `maxLength`/`maxItems` under strict structured outputs) and its final message is
+  schema as `outputSchema` and its final message is
   the bare JSON object; each item's `codex app-server` exits and leaves no rollout under `data/codex/main` (ephemeral)
-  and no file written in its temp cwd (`read-only`); the stored `eval_runs` row says engine `codex`, model
+  (the step's thread runs `danger-full-access` since D-320); the stored `eval_runs` row says engine `codex`, model
   `gpt-6.2-sol`. If the gates pass (every item ran, tier accuracy ≥ 0.85, false-P0 = 0, no hallucinated quotes),
   record it in a D-row (the rung is on already, D-316; a failing eval is the owner's reason to set `enabled: false`);
   with both plans refused (their `plan_windows` rows `rejected`), a triage runs on codex (`sbrain trace`: `engine=codex model=gpt-6.2-sol`,

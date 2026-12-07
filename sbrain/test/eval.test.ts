@@ -106,7 +106,7 @@ describe('eval scoring', () => {
       { id: 't-03', tier: 'decide', never_interrupt: false },
     ].map((o) => JSON.stringify({ lang: 'en', at: '2026-12-01T09:00:00+01:00', as: 'sam', channel: 'runtime', text: 'x', ...o })).join('\n'));
     const out = (id: string, triageTo: 'case' | 'brief', card: 'interrupt' | 'decide' | null): ItemOutcome => ({ id, route: 'qread', raw: null,
-      asks: [{ triage: triageTo, reason: '', deadline: null }], dropped: { asks: 0, commitments: 0 },
+      asks: [{ triage: triageTo, reason: '', deadline: null }], unquoted: { asks: 0, commitments: 0 },
       cards: card === null ? [] : [{ tier: card, reason: '' }], error: null });
     const r = score('triage', items, new Map([['t-01', out('t-01', 'case', 'interrupt')], ['t-02', out('t-02', 'case', 'decide')],
       ['t-03', out('t-03', 'case', 'interrupt')]]));

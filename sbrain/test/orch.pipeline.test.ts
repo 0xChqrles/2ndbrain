@@ -511,16 +511,15 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     expect(addresseeOf('other', r(true, 'p', 'channel'), true)).toBe('other');
   });
 
-  it('the quote check drops an ask whose quote is not in the text; no case opens', async () => {
+  it('an ask whose quote is not in the text is kept and counted as unquoted (D-320: no quote filter)', async () => {
     const text = 'FYI the benchmark job is green again.';
     fakes.script = () => request('Please deploy to production now', 'today');
     const said = await say('sam', 'runtime', text);
     await drain();
-    const [stage] = await db.sql<{ result: { dropped: { asks: number }; asks: unknown[] } }[]>`
+    const [stage] = await db.sql<{ result: { unquoted: { asks: number }; asks: unknown[] } }[]>`
       SELECT s.result FROM event_stages s JOIN events e ON e.id = s.event_id WHERE e.thread_key = ${said.threadKey} AND s.stage = 'qread'`;
-    expect(stage?.result.dropped.asks).toBe(1);
-    expect(stage?.result.asks).toEqual([]);
-    expect(await caseOf(said.threadKey)).toBeUndefined();
+    expect(stage?.result.unquoted.asks).toBe(1);
+    expect(stage?.result.asks).toHaveLength(1);
   });
 
   it('an unknown sender becomes an unverified person, and their explicit ask opens a case (T1, D-260)', async () => {

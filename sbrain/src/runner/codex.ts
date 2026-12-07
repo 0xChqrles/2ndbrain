@@ -3,7 +3,7 @@
 // The rungs are enabled (D-316): the picker names codex for a step when Anthropic refuses both plans. Per attempt, through the codex driver (harness/codex/driver.ts), one short-lived stdio
 // `codex app-server` under the picked account's CODEX_HOME (its ChatGPT login, never an API key; the allowlisted env,
 // D-243), registered for halt like every codex child (C5):
-//   • `thread/start` ephemeral (`once`: nothing kept, nothing resumed), sandbox `read-only`, approvals never, no sbrain
+//   • `thread/start` ephemeral (`once`: nothing kept, nothing resumed), sandbox `danger-full-access` like every session (D-320), approvals never, no sbrain
 //     MCP server, the step's system prompt as `developerInstructions`, cwd an empty temp directory;
 //   • one `turn/start` with the step's prompt (./engine.ts renderPrompt, the same as Claude's and Gemini's) and its
 //     JSON Schema as `outputSchema`, at the rung's model and effort; the final agent message is the JSON answer, checked
@@ -106,7 +106,7 @@ export function createCodexStepEngine(o: CodexStepOptions): StepEngine {
           const cwd = join(dir, 'cwd');
           mkdirSync(cwd);
           const driver = codexDriver({ kind: 'codex', account: account.account, home: account.home, codexBin: o.codexBin ?? 'codex',
-            model: target.model, effort: target.effort ?? 'medium', sandbox: 'read-only', mcp: false,
+            model: target.model, effort: target.effort ?? 'medium', mcp: false,
             ...(o.log ? { log: o.log } : {}), ...(o.onRateLimits ? { onRateLimits: o.onRateLimits } : {}),
             ...(o.onTurnUsage ? { onTurnUsage: o.onTurnUsage } : {}), ...(o.parentEnv ? { parentEnv: o.parentEnv } : {}),
             ...(o.timeouts ? { timeouts: o.timeouts } : {}) });

@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "72ba1e4c4a1cef06a2d4a04ffc00160a2c285e579a12dca5984b3acadf1f232a",
+  "output": {
+    "v": 1,
+    "kind": "request",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.8,
+    "people": [
+      "uuid:6"
+    ],
+    "asks": [
+      {
+        "text": "Sam to send the owner the logs from last night",
+        "quote": "@sam can you send me the logs from last night?",
+        "explicitness": "explicit",
+        "addressee_hint": "other",
+        "due_text": null
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "none",
+    "gist": "In the runtime channel, the owner asks Sam to send the logs from last night."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 404,
+    "cacheReadTokens": 2887,
+    "cacheWriteTokens": 1299,
+    "thinkingTokens": 0,
+    "durationMs": 3249,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:25:09.339Z"
+}

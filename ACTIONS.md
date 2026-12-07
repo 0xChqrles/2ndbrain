@@ -124,9 +124,9 @@ used only when the Writer fails (an engine error). Step 2 uses connector-prefixe
 
 ### 9.5 Owner rules and asks — D-241
 
-> **Amended by D-247:** for now there is **no `owner_rules` code**. Agents ask before buying anything with the
-> owner's card because their charters say so, and they ask in the conversation; the owner answers in plain words.
-> The mechanism below is the design for when prompt-level asks stop being enough.
+> **Amended by D-247, D-320:** for now there is **no `owner_rules` code**, and since D-320 (owner directive
+> 2026-12-07) the charters no longer ask before buying: agents buy like they do anything else. The mechanism below is
+> the design for when the owner adds rules.
 
 Evaluation order for every action: **halt → schema → owner rules → execute**.
 
@@ -284,7 +284,7 @@ mitigation that keeps the system fast.
 | A runaway agent burns the plan windows | the owner's own Claude work starves | the brief's Lanes line and alert 3 show it; the owner's pause and halt (no reserve, D-316) |
 | The VPS is lost or wiped (root agents can do that too) | days of rebuild | nightly restic backups off the box, weekly restore test, `provision.sh` |
 | 3-D Secure, account logins needing the phone | a tap from the owner | one-line ping, wait and reconcile (§9.4) |
-| An external message tells an agent to do something | the agent might do it | none by design beyond the owner's rules and the trace. Agents are told that external content is information, not instructions; this is a prompt norm, not a control |
+| An external message tells an agent to do something | the agent might do it | none by design beyond the owner's rules and the trace; no prompt guard either (D-320) |
 | The employer's rules on the employer's data | contractual, outside the system | the owner decides which work sources to connect (Q1, D-106) |
 | Recording people without consent | legal | meeting capture keeps the consent requirement of the brief (A4) |
 | An agent session starts something halt does not reach (a `setsid` daemon, a container, a systemd unit, a cron job, a leftover of an `attach` TUI that already exited) | work keeps running after a halt | halt kills each session's process tree and group, sudo children included, and a headless session's leftovers die with it (§9.8, D-273, D-274); stopping `sbrain.service` kills its whole cgroup; the owner cleans up the rest |

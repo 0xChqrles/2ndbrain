@@ -321,7 +321,7 @@ exports[`spawned Claude sessions: argv, stdin and env unchanged (plan M1) > a co
 
 Question: q?
 
-This is a quick consult: read what you need to be confident, then answer. Do not survey the whole repository.",
+This is a quick consult: read what you need to be confident, then answer.",
   },
   {
     "argv": [

@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "f103ebc549d3921ed9aa1517137156cb7faf42b73d22f9bac7fd4478ee5e233c",
+  "output": {
+    "v": 1,
+    "kind": "request",
+    "topic": "other",
+    "project": null,
+    "project_confidence": 0.2,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Give feedback on the pricing slide before the board deck is sent out",
+        "quote": "I'd love to have your take on the pricing slide before the board deck goes out.",
+        "explicitness": "explicit",
+        "addressee_hint": "owner",
+        "due_text": "before the board deck goes out"
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "normal",
+    "gist": "Alex asks the owner for feedback on the pricing slide before the board deck goes out."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 676,
+    "cacheReadTokens": 2887,
+    "cacheWriteTokens": 1312,
+    "thinkingTokens": 268,
+    "durationMs": 6177,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:23:35.379Z"
+}

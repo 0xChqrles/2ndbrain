@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "b0cd16be51f322dadeddd99944ce4a965ac5eaa619131733f1bace450d27e221",
+  "output": {
+    "v": 1,
+    "kind": "request",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.6,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Approve the hotfix PR because customers are blocked on it",
+        "quote": "Can you approve the hotfix PR before 11:00?",
+        "explicitness": "explicit",
+        "addressee_hint": "owner",
+        "due_text": "before 11:00"
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "urgent",
+    "gist": "Alex asks the owner to approve the hotfix PR before 11:00 because customers are blocked."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 469,
+    "cacheReadTokens": 2884,
+    "cacheWriteTokens": 1312,
+    "thinkingTokens": 43,
+    "durationMs": 4178,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:20:08.929Z"
+}

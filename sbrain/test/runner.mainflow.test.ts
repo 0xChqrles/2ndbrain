@@ -23,7 +23,7 @@ import { createCassetteEngine } from '../src/runner/cassette.js';
 import type { StepEngine } from '../src/runner/engine.js';
 import { liveEngine } from '../src/runner/main.js';
 import { createStepPorts } from '../src/runner/ports.js';
-import { checkDraft, type StyleHints } from '../src/runner/steps/writer.js';
+import type { StyleHints } from '../src/runner/steps/writer.js';
 import { freshDb, type FreshDb } from './support/db.js';
 
 const FIXTURES = new URL('../../fixtures/synthetic/', import.meta.url);
@@ -48,7 +48,7 @@ describe('main flow steps through the orch ports (cassettes)', () => {
     db = await freshDb();
     await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('cos', 'cos', 'step', '{}', ${'0'.repeat(64)})`;
     const s = await openSession(db.sql, { registry: m0Registry(), timeZone: 'UTC' },
-      { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 900, budgetTokens: 2_000_000, priority: 'event' });
+      { agentId: 'cos', domain: 'synthetic', originChannel: 'event', priority: 'event' });
     auth = { sessionId: s.id, sessionToken: s.token };
     const key = process.env['GEMINI_API_KEY'];
     const proxy = createMeteringProxy({ store: pgMeterStore(db.sql), ...(key ? { google: { apiKey: key } } : {}) });
@@ -56,7 +56,7 @@ describe('main flow steps through the orch ports (cassettes)', () => {
     stop = () => new Promise((r) => proxy.close(() => r()));
     const proxyUrl = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`;
     engine = createCassetteEngine({ dir: CASSETTES, mode: RECORD_MODE === 'update' ? 'update' : 'record',
-      inner: liveEngine({ ...process.env, SBRAIN_LLMPROXY_URL: proxyUrl }) });
+      inner: await liveEngine({ ...process.env, SBRAIN_LLMPROXY_URL: proxyUrl }) });
   }, 30_000);
 
   afterAll(async () => {
@@ -81,13 +81,11 @@ describe('main flow steps through the orch ports (cassettes)', () => {
     expect(spec.commitments).toHaveLength(1);
     expect(spec.commitments[0]?.use_ask_deadline).toBe(true);
     expect(cos.issue).not.toBeNull();
-    expect(checkDraft(spec.plain_draft, spec, INPUTS.cos.thread)).toEqual([]);
 
     const draft = await steps.writer.draft({ caseId: INPUTS.cos.caseId, revision: 0, spec, thread: INPUTS.cos.thread,
       recipient: { name: INPUTS.cos.sender.name } }, auth);
     expect(draft.text).not.toMatch(/\b(needs?|asks?|wants?|tell|let) Alex\b|\bAlex (needs|should|wants|has|is|asked|to confirm)\b/i);
     expect(draft.v).toBe(1);
-    expect(checkDraft(draft.text, spec, INPUTS.cos.thread)).toEqual([]);
 
     if (RECORD && db) {
       const ledger = await db.sql`SELECT provider, model, tokens, usage, incomplete, status FROM ledger ORDER BY id`;

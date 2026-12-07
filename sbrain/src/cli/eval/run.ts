@@ -72,10 +72,11 @@ export async function runItems(o: EvalRunOptions): Promise<Map<string, ItemOutco
     let stop = false;
     const out = await runItem(deps, item, (t) => { clock.now = t; }).catch((e: unknown): ItemOutcome => {
       // A cassette miss is a stop (D-74): the run fails closed instead of scoring the rest against a gap. So are a halt
-      // and the metering proxy's own refusals (unknown session, halted, budget or plan ceiling, D-207): every later
-      // item would be refused the same way.
-      stop = e instanceof StepError && (isStop(e) || (e.code === 'upstream' && [401, 402, 403].includes(e.status ?? 0)));
-      return { id: item.id, route: 'error', raw: null, asks: [], dropped: { asks: 0, commitments: 0 }, cards: [],
+      // and the metering proxy's own refusals (unknown session, halted, plan ceiling, D-207): every later
+      // item would be refused the same way. A lane that refused (`shed`: the plan or spend ceiling, a usage limit,
+      // D-293) is one too: the eval has no picker, so nothing falls over to another lane.
+      stop = e instanceof StepError && (isStop(e) || e.code === 'shed' || (e.code === 'upstream' && [401, 403].includes(e.status ?? 0)));
+      return { id: item.id, route: 'error', raw: null, asks: [], unquoted: { asks: 0, commitments: 0 }, cards: [],
         error: e instanceof StepError ? `${e.code}: ${e.message}` : e instanceof Error ? e.message : String(e) };
     });
     outcomes.set(item.id, out);
@@ -106,7 +107,7 @@ async function runItem(deps: OrchDeps, item: EvalItem, setNow: (t: Date) => void
   if (eventId === null) throw new Error('normalize stored nothing');
   const route: RouteStage = await routeStage(deps, eventId);
   const norm = await getStage<NormalizeStage>(sql, eventId, 'normalize');
-  const base: ItemOutcome = { id: item.id, route: route.next, raw: null, asks: [], dropped: { asks: 0, commitments: 0 }, cards: [], error: null };
+  const base: ItemOutcome = { id: item.id, route: route.next, raw: null, asks: [], unquoted: { asks: 0, commitments: 0 }, cards: [], error: null };
   if (route.next !== 'qread') return base;
 
   const stage = await qreadStage(deps, eventId);
@@ -126,11 +127,11 @@ async function runItem(deps: OrchDeps, item: EvalItem, setNow: (t: Date) => void
     for (const a of caseAsks) {
       const deadline = a.deadline === null ? null : new Date(a.deadline);
       const tier = proposalTier(deadline, kept?.claimed_urgency === 'urgent', notifyAt, norm?.badges.includes('forwarded') === true);
-      const d = decide({ tier, systemCritical: false, ownerInitiated: false, senderId: route.author_id, deadline,
+      const d = decide({ tier, byAgent: false, systemCritical: false, ownerInitiated: false, senderId: route.author_id, deadline,
         respondBy: deadline === null ? null : respondBy(deadline, at, attention.windows, attention.timeZone), due: false }, state, notifyAt);
       cards.push({ tier: d.tier, reason: d.reason });
     }
   }
-  return { ...base, raw, dropped: stage.dropped,
+  return { ...base, raw, unquoted: stage.unquoted,
     asks: stage.asks.map((a) => ({ triage: a.triage, reason: a.reason, deadline: a.deadline })), cards };
 }

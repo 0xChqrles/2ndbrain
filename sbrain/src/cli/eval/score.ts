@@ -12,12 +12,12 @@ export interface ItemOutcome {
   id: string;
   /** The route stage's `next` ('qread' when the Q-reader ran). */
   route: string;
-  /** The Q-reader's answer as the model gave it (the `runs` row), before resolve dropped anything; null if not run. */
+  /** The Q-reader's answer as the model gave it (the `runs` row), as the model gave it; null if not run. */
   raw: QReadOutput | null;
   /** The qread stage's triage per kept ask. */
   asks: { triage: 'case' | 'brief' | 'none'; reason: string; deadline: string | null }[];
-  /** Items the resolve step dropped (quote not in the text). */
-  dropped: { asks: number; commitments: number };
+  /** Items whose quote is not in the text (kept all the same, D-320). */
+  unquoted: { asks: number; commitments: number };
   /** The final notification tier of each case's proposal card (notifier policy), in ask order. */
   cards: { tier: 'interrupt' | 'decide' | 'brief' | 'silent'; reason: string }[];
   /** Why the item could not be run (a cassette miss, a step error), or null. */
@@ -39,7 +39,7 @@ export function interrupted(o: Pick<ItemOutcome, 'cards'>): boolean {
 
 export interface QuoteCheck {
   total: number;
-  /** Quotes that fail the production quote check (quoteInText, src/orch/support.ts): resolve drops them. */
+  /** Quotes that fail the production quote check (quoteInText, src/orch/support.ts); resolve keeps them (D-320). */
   hallucinated: string[];
   /** Quotes that pass it only after its normalization (case, whitespace, typographic quotes), not byte for byte. */
   nonVerbatim: string[];
@@ -226,7 +226,7 @@ export function score(suite: Suite, items: readonly EvalItem[], outcomes: Readon
     const o = outcomes.get(item.id);
     const error = o === undefined ? 'not run' : o.error;
     if (error !== null || o === undefined) errors++;
-    const out: ItemOutcome = o ?? { id: item.id, route: 'not_run', raw: null, asks: [], dropped: { asks: 0, commitments: 0 }, cards: [], error };
+    const out: ItemOutcome = o ?? { id: item.id, route: 'not_run', raw: null, asks: [], unquoted: { asks: 0, commitments: 0 }, cards: [], error };
     const tier = tierOf(out);
     const irq = interrupted(out);
     const q = checkQuotes(item.text, out.raw);

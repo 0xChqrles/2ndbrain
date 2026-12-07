@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "4fa3e9af981dbce32481674f700464eb999196cdde3eac73498800ee31ddc3be",
+  "output": {
+    "v": 1,
+    "kind": "request",
+    "topic": "admin",
+    "project": "uuid:3",
+    "project_confidence": 0.6,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Send Bob the credentials for the audit sandbox, which he hasn't received yet.",
+        "quote": "I haven't received the credentials for the audit sandbox yet.",
+        "explicitness": "implicit",
+        "addressee_hint": "group",
+        "due_text": null
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "normal",
+    "gist": "Bob, the external auditor, says he still hasn't received the audit sandbox credentials."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 424,
+    "cacheReadTokens": 2887,
+    "cacheWriteTokens": 1312,
+    "thinkingTokens": 0,
+    "durationMs": 3591,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:23:16.578Z"
+}

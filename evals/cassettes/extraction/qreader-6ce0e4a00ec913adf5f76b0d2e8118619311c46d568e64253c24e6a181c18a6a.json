@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "6ce0e4a00ec913adf5f76b0d2e8118619311c46d568e64253c24e6a181c18a6a",
+  "output": {
+    "v": 1,
+    "kind": "commitment_to_owner",
+    "topic": "technical",
+    "project": null,
+    "project_confidence": 0.3,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [],
+    "commitments": [
+      {
+        "who": "other",
+        "to_owner": true,
+        "text": "Bob will send the owner the audit report",
+        "due_text": "next week",
+        "quote": "I will send you the audit report next week."
+      }
+    ],
+    "claimed_urgency": "none",
+    "gist": "Bob, the external security auditor, says he will send the owner the audit report next week."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 376,
+    "cacheReadTokens": 2887,
+    "cacheWriteTokens": 1296,
+    "thinkingTokens": 0,
+    "durationMs": 3080,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:23:57.585Z"
+}

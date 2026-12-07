@@ -140,7 +140,7 @@ terms, D-243); Mem0, Zep, Letta, Cognee (no recall gain over raw history, D-245)
 │        │ spawns                                                     │ SQL                                      │
 │        ▼                                                            ▼                                          │
 │  Claude Code sessions (CoS, Leads, missions; full tools)      PostgreSQL 18 (+ pgvector, pg_textsearch)        │
-│  codex app-server daemon (one per ChatGPT account)            files/ (attachments) · knowledge repo · worktrees │
+│  codex app-server (one stdio child per Codex session)        files/ (attachments) · knowledge repo · worktrees │
 │  sidecars: bridges (later), embeddings (when needed)          halt sentinel (/run/sbrain/halt)                 │
 │                                                                                                                │
 └──────────────┬──────────────────────────────────┬──────────────────────────────────────────────────────────────┘
@@ -156,7 +156,7 @@ terms, D-243); Mem0, Zep, Letta, Cognee (no recall gain over raw history, D-245)
 |---|---|---|
 | `postgresql@18-main` | data | |
 | `sbrain.service` | `sbrain serve --connectors`: connectors, orch, outbox, MCP endpoint, proxy, cockpit | One process, one advisory lock (D-164, D-235). As built (D-226) |
-| Engine processes | Claude Code sessions spawned by serve; one `codex app-server daemon` per ChatGPT account | Run as the `sbrain` user, which has passwordless sudo (D-242) |
+| Engine processes | Claude Code sessions spawned by serve; one stdio `codex app-server` per Codex session, plus a short-lived one per account for the usage poller (D-301, D-303) | Run as the `sbrain` user, which has passwordless sudo (D-242) |
 | Mission workspaces | one git worktree per mission, optionally one container | Isolation for concurrency only (§10.4) |
 | Sidecars (later) | Beeper Server or mautrix bridges; embedding model | Behind HTTP contracts |
 | Timers | backup 03:30, restore test + selftest weekly, heartbeat to a dead-man URL every 5 min, nightly live run | As built (M4) |
@@ -178,8 +178,8 @@ event or owner message ─▶ orch: case step due / message for agent X
 ### 3.4 Hardware and sizing
 
 8 vCPU, 32 GB RAM, 300 GB NVMe from the first real use [ASSUMPTION]. A Claude Code session holds about 200 MiB
-steady (measured in S01). Concurrency: 2 missions plus the CoS and Lead sessions, with one slot always reserved for
-the owner's interactive work. Region: EU (Q4).
+steady (measured in S01). Concurrency is not capped and no slot is reserved (D-317, D-323): the machine is sized
+for the work it runs. Region: EU (Q4).
 
 ### 3.5 Nodes
 
@@ -238,7 +238,12 @@ const options = {
 - **Workspaces:** Leads work on writable worktrees of the real repos. Lead Pro and Lead Perso work in
   `knowledge/pro/` and `knowledge/perso/` plus whatever they need on the machine.
 - **Run token:** the bearer on the MCP endpoint identifies the run, for the trace and the ledger. It is not a
-  capability: every agent may call every tool.
+  capability: every agent may call every tool. A session has no expiry: it ends when its run ends (`closed_at`, boot
+  recovery) or when the owner revokes it (`revoked_at`); `sessions.expires_at` is written NULL (D-317).
+- **No time limit on agent work (D-317):** a session runs until it is done. Only a session that shows no progress (no
+  output line, no engine event) for 30 minutes (`SESSION_IDLE_MS`) is reaped as hung; a tool-less step attempt after
+  10 minutes (`STEP_IDLE_MS`; `claude -p --output-format json` and Gemini report nothing before they answer, so for
+  them it is a 10-minute hang watchdog). Halt, the owner's interrupt and a lost job lease still kill at once.
 - **Remote Control** stays available on account A for owner-attended sessions (D-179).
 - **Seam:** `runtime_engine` selects `claude` | `codex`. Identity, transcript and
   memory are ours whichever engine runs.
@@ -276,6 +281,12 @@ The pack is layered, stable layers first for prompt caching:
 | L2 Working set | claims about the entities in play, open questions, top-k hybrid retrieval ranked by the agent's scope (§8.6) | 6k / 10k |
 | L3 Thread | rolling summary + last N turns | 4k / 14k |
 | L4 Input | the trigger | — |
+
+*As built (D-319):* no window on the thread an agent is given: the Q-reader, the CoS case step, the Writer and
+`case_get` get the whole thread, and an owner turn or `sbrain chat` the whole conversation so far (the 10- and
+20-message windows are gone). An agent's own outputs are never cut: a mission's report, a review, a heartbeat's text
+and a forced consult's question are stored whole, and the owner's message to an agent has no length cap (Telegram's
+own 4096 applies to what Telegram carries; the cockpit splits a long notification into as many messages as it takes).
 
 Every item carries its ID and its epistemic status (`[decision · confirmed · 2026-10-14]`, `[assumption ·
 proposed]`), and citations must name an item the agent actually read: that is about answers being right, not about
@@ -319,8 +330,9 @@ the CoS for cross-cutting asks ("what's on this week", "free Thursday afternoon"
 Pro, Perso, one per active Project Lead and System (table `telegram_topics`) and mutes the forum and the bot's chat for
 triage. An owner message in a topic is a `lead.turn` of that agent's open `telegram` thread (General, System and the
 private chat: the CoS), answered in the same topic as a reply to the message by its own `telegram.reply` job, retried
-until Telegram takes it (D-280); one turn at a time per agent; the thread closes after 45 min idle (on the injected
-clock) or `/done` (refused while the agent is still answering). Commands, `/halt` first, are parsed before any topic lookup. Notifications go to a
+until Telegram takes it (D-280). A message while the agent is still answering is queued, never refused: its turn waits
+for the running one and each reply is placed right after the message it answers (D-317). The thread closes after 45 min
+idle (on the injected clock) or `/done` (while the agent answers: once it has replied, D-317). Commands, `/halt` first, are parsed before any topic lookup. Notifications go to a
 topic (an agent's own for `notify_owner`, System for alerts, the CoS's otherwise). Without a usable forum the private
 chat does everything. A running mission gets its own topic on its first line, and the owner writing there talks to the
 agent that owns it (D-281). Typed "yes" comes later [UNVERIFIED: built against a Bot API mock].
@@ -329,8 +341,8 @@ agent that owns it (D-281). Typed "yes" comes later [UNVERIFIED: built against a
 
 As built (M2, D-176, D-177): eight mode cards (`system/modes/*.md`) with a deterministic reply validator; `/mode`
 switches. On thread close a tool-less `recap` step extracts captures (decision, preference, assumption,
-open_question, correction, directive) with verbatim quote spans; origin is computed by code (owner only if every
-quote is in an owner turn).
+open_question, correction, directive) with verbatim quote spans, with no count or length caps (D-320); origin is
+computed by code (owner only if every quote is in an owner turn).
 
 Changed by D-245: captures of owner origin and observed facts are **confirmed automatically** and listed on the recap
 for undo; corrections and directives still need the owner's word (one tap or a typed "yes"). The 24-hour delay on
@@ -352,7 +364,12 @@ connector ─▶ raw_inbound ─▶ normalize ─▶ events ─▶ route-rules �
 - **Every real source is triaged.** The v1.1 `pipelineDomains = ['synthetic']` default is removed (D-239); `domain`
   survives as `synthetic`, `work` or `personal`, and gives a source its default scope (§7.5). As built (D-260): no
   domain gate in the route stage, no `directions` check in the Slack or Telegram ingest, no unverified-sender floor
-  in triage. Events older than 72 h when Q-read would run (history backfills) are still not triaged (D-143).
+  in triage. Ingestion reads everything (D-321): no triage age limit (an event of any age is Q-read), the first
+  sweep of a Slack or Telegram source reads the whole history (a `backfillMs` override stays for tests), its asks are
+  triaged like any other (no `before_first_run` downgrade), every sweep runs to the end of each conversation (no page
+  cap), archived Slack channels and Telegram broadcast channels are read (a Telegram `exclude` list stays the owner's
+  tool), and attachments are downloaded whole (no size cap unless the owner sets `scope.attachments_max_bytes`) with
+  their text passed whole.
 - Push is a latency optimization; every source has a cursor-based reconciliation sweep [R:comms].
 
 ### 7.2 Sources
@@ -365,7 +382,7 @@ connector ─▶ raw_inbound ─▶ normalize ─▶ events ─▶ route-rules �
 | Calendar (Google) | events, `syncToken` | create, accept, decline, move | step 5 |
 | GitHub | notifications, PRs, issues | everything the CLI can do | issue create built; the rest through the agent's own `gh` |
 | WhatsApp (owner's account via bridge; agents' number via the existing Baileys adapter) | all chats | send | later (D-244) |
-| Signal, Messenger, Instagram, LinkedIn, X, Discord, Google Messages | via bridges | send, with per-network send caps (§9.3) | spike (§16) |
+| Signal, Messenger, Instagram, LinkedIn, X, Discord, Google Messages | via bridges | send (no send caps, D-318) | spike (§16) |
 | iMessage, SMS | via `imsg` on the Mac | send | step 8 |
 | Meetings | transcript import | — | later |
 
@@ -416,21 +433,23 @@ As built (migration 0016, D-261):
 
 As built (M0–M1, D-63, D-75, D-141), with two changes:
 
-- **Prefilter:** muted channels, bots, reactions, newsletters and own echo are `noise`; owner outbound goes to
-  extraction only. Sender quotas against floods stay, for cost (D-189). As built (D-262): a conversation listed in
+- **Prefilter:** muted channels and own echo are never triaged, and an event with no sender at all is `noise`; owner
+  outbound goes to extraction only. Bots, channels and chats are read like any sender (D-321: a CI or alert bot can
+  carry a real ask), and there is no sender quota (D-321 supersedes D-189). As built (D-262): a conversation listed in
   the owner setting `muted_conversations` (`sbrain route mute <conversation>`) is stored and searchable but never
   triaged (route `muted`); serve also mutes the cockpit bot's own chat and a separate cockpit chat. Own echo (§7.7)
   routes `own_echo`. A Telegram bot is a bot like a Slack one (D-265): the connector stores the sender's `bot` flag
-  (`sender_bot`) and the normalizer makes it a `telegram_bot` author, dropped as `noise`, a private chat included.
+  (`sender_bot`) and the normalizer makes it a `telegram_bot` author, read like any sender (D-321).
 - **No unverified-sender floor** (D-260): an unknown sender's explicit ask to the owner opens a case like anyone's;
-  the sender quota (fewer Q-reads when unverified) bounds a flood. In a Telegram private chat (`user`) and a Slack
+  nothing bounds a flood (D-321). In a Telegram private chat (`user`) and a Slack
   group DM (`mpim`), as in a Slack DM, the owner is a member.
 - **Urgency cap:** a message that *claims* urgency cannot by itself interrupt the owner. This is now an attention rule,
   not a trust rule: only owner-defined `interrupt_rules`, VIP senders with a deadline under 4 h, or system-critical
   events interrupt.
 
 Q-read extracts kind, topic, project, people, asks (explicit and implicit) with supporting quotes, commitments both
-ways, decisions, open questions and claimed urgency. Resolve checks every quote against the text, resolves deadlines
+ways, decisions, open questions and claimed urgency. Resolve keeps every ask and commitment (it counts those whose quote
+is not in the text, as information only, D-320), checks the candidate ids, resolves deadlines
 with `deadline.ts`, computes `respond_by`, and dispatches: owner-addressed asks become cases; commitments become
 `commitments` rows (both sides, with follow-ups and reply watchers); decisions and facts become claims; FYI goes to
 the brief; everything stays searchable. The "possibly forgotten" view feeds the brief.
@@ -469,11 +488,10 @@ sender be a project stakeholder is gone; any sender's technical ask on a project
 
 ### 10.1 Missions
 
-A mission is **one agent session on one worktree, with a brief, a mode and a plan-token budget**. The table and
+A mission is **one agent session on one worktree, with a brief and a mode** (no token budget, D-315). The table and
 lifecycle are those of v1.1 (`docs/design-history/spec-v1.1/ARCHITECTURE.md` §10.1), with three changes:
 
-- **No approval.** The CoS, any Lead or the owner calls `mission_start(brief)`; it is queued immediately. An owner
-  rule may say `ask` for missions above a budget.
+- **No approval.** The CoS, any Lead or the owner calls `mission_start(brief)`; it is queued immediately.
 - **Any engine.** `engine` is picked by the pool (§12): Claude Code by default, Codex for cross-vendor work and
   on overflow.
 - **Any work.** Missions are not only code: "plan the March trip", "compare energy contracts and switch", "clean up
@@ -489,9 +507,23 @@ States: queued → running → reviewing → done (or `unreviewed` when the owni
 or failed. A session that started and never succeeded (a crash, a halt, a timeout) is not run again: the mission ends
 `failed` and reports why; the minute sweep fails, and reports, a mission whose `mission.run` job ended without ending it
 (out of attempts, or its last attempt's lease ran out or its worker died), and marks `unreviewed` one whose
-`mission.report` job did (D-282). Missions run on their own worker, at most 2 at once (§10.6); heartbeat wakes and
-reviews on a third, and owner turns and Lead consults on a fourth, so the pipeline's slots only run short jobs (D-282,
-D-284). Modes, budgets and engines per mission, `awaiting_owner` and cancellation are step 9.
+`mission.report` job did (D-282). Missions run on their own worker, every queued one at once (§10.6); heartbeat wakes
+and reviews on a third, and owner turns and Lead consults on a fourth, so the pipeline's claim loop is never held
+behind them (D-282, D-284, D-317). A mission's session has no wall time: only 30 minutes without progress reaps it as
+hung (D-317). Modes per mission (the §10.2 profiles), `awaiting_owner` and cancellation are step 9; the engine is
+picked per mission since step 4 (below), and missions have no budget (D-315).
+
+*As built (step 4, D-305, D-306, D-307; amended by D-316):* the engine is picked before anything is written: route
+`mission`, the Claude plan in use, the other plan, a codex account with a poller reading from the last 15 minutes, then
+the Console key (`claude-api`); no reserve and no per-account session cap. With every lane of the ladder refused by its
+vendor the `mission.run` job is deferred until the first reopening with no workspace, no session and no run (not an
+attempt; the mission stays `queued`); when a codex account was passed over as stale, the deferral is at most 5 minutes
+(the poller's interval), never a plan's reset days away. The queued → running
+update pins `missions.engine`, `lane` and `model`; a re-entry before the session started picks again, keeping the pin
+while it has room. A codex pin runs the codex driver (§10.3) in the account's `CODEX_HOME` at gpt-6.2-sol medium,
+metered by the poller's hooks; a Claude pin runs the Claude driver on its plan at the rung's model and effort. The
+`MissionReport` names the engine (driver, lane, account, model that served); the topic's start line and the owning
+agent's prompt say where it ran.
 
 Progress goes to the mission's Telegram topic only on state changes, `blocked`, or when asked. A `MissionReport` goes
 back to the Lead that owns the mission, which tells the owner what matters.
@@ -499,14 +531,70 @@ back to the Lead that owns the mission, which tells the owner what matters.
 ### 10.2 Modes as engine profiles — D-88
 
 `code`, `deepcode` and `ultracode` stay as configuration profiles of the engine (model, effort, workflows on or off,
-subagent model, concurrency). The ultracode flag is on (D-239 removes the reason it was gated). Profiles live in
-`system/modes/`.
+subagent model). The ultracode flag is on (D-239 removes the reason it was gated). Profiles will be
+`mission_<profile>` rows of `system/models.yaml` (§12.3).
+
+> **As built (step 4, D-285, D-305):** no profile is built yet. Missions are one `mission` route (Opus 5.5 medium on
+> the Claude plans, then codex gpt-6.2-sol medium, then the Console key), picked and pinned per mission (§10.1); the
+> profiles are step 9. `system/modes/` holds the owner's eight conversation mode cards (§5.7), not
+> engine profiles. No profile carries a budget or a concurrency cap (D-315, D-317).
 
 ### 10.3 Drivers — D-26
 
-`CodingAgentDriver` implementations: `claude` (Agent SDK / CLI, built), `codex` (`codex app-server` JSON-RPC: thread
-start, turn, interrupt, `account/rateLimits/read`; §16 step 4). Both stream events into `mission_events` and support
-interrupt and resume.
+`CodingAgentDriver` implementations, both built in step 4: `claude` (the unmodified `claude` CLI, D-297) and `codex`
+(one stdio `codex app-server` child per session over JSON-RPC: thread start or resume, turn, interrupt; never the
+self-updating `codex app-server daemon`, D-301; the account's usage comes from a separate poller's
+`account/rateLimits/read`, §12.1). Both support interrupt and resume. A mission's own session and its cross-vendor
+review stream their events into `mission_events` (D-308); other sessions write none.
+
+> **As built (D-297, step 4, plan M1):** `sbrain/src/harness/driver.ts` is the seam: a driver opens a session (`once`, a
+> one-off the engine names; `fresh`, a new session whose id it returns; `resume <id>`), runs one turn at a time (the
+> final message, the tool calls, the turn's usage), takes `interrupt()`, reports `started` / `tool_call` / `finished`
+> events (metadata only) and the session's summed usage, and is closed; it never re-sends a turn. The `claude` driver
+> (`harness/claude-driver.ts`) is the existing launch behind it, one `claude -p` per turn (`--session-id` until a turn
+> reached Claude Code, then `--resume`; D-298), with argv, stdin and env pinned by `test/driver.test.ts` snapshots taken
+> before the extraction. Serve's background runs (missions, mission reports, the CoS heartbeat) go through
+> `driverFor(engine, lane)`, which also gives
+> the `fixture` driver (the scripted `agentRunReply`) in CI and replay; CoS owner turns resume through the same
+> interface (`harness/session.ts`). Consults and `sbrain attach` keep Claude's own launch (plan L7). The `codex` driver
+> and `mission_events` are below (D-301, D-308).
+>
+> **As built (D-299, D-300, step 4, plan C2):** the codex driver's wire is `sbrain/src/harness/codex/rpc.ts`
+> `CodexRpc`, a dependency-free JSON-RPC client over the app-server's stdio (one JSON object per line, no `jsonrpc`
+> member, `emittedAtMs` on notifications, -32600 for a method nobody handles, in both directions). A local timeout,
+> an abort or the child's exit rejects the pending calls without re-sending anything; the caller reads `thread/read`
+> (plan C5). Server requests get plan C3's auto-answers (`harness/codex/answers.ts`). The protocol types are a
+> vendored, trimmed closure of `codex app-server generate-ts` from the pinned CLI (`harness/codex/protocol/`,
+> `VERSION`), regenerated at each bump by `scripts/vendor-codex-protocol.ts`;
+> `test/support/codex-app-server-fake.ts` speaks the same framing in tests.
+>
+> **As built (D-301, step 4, plan C1, C3–C6, C8):** the `codex` driver (`sbrain/src/harness/codex/driver.ts`) spawns
+> one `codex app-server` stdio child per session, in its own process group and registered for halt (its whole tree
+> dies within a second, without the DB). Its env is the parent's whole env plus CODEX_HOME and SBRAIN_SESSION_TOKEN
+> (no allowlist, D-323), minus the vendor credentials: no Claude, Anthropic, Gemini or Google variable and no OpenAI or
+> Codex API key (D-243). A session is a Codex thread (`thread/start`, ephemeral for a one-off, or `thread/resume`) with approvals
+> `never`, sandbox `danger-full-access`, the system addition as `developerInstructions` and the sbrain MCP server as
+> thread config `mcp_servers.sbrain` with `bearer_token_env_var = SBRAIN_SESSION_TOKEN` [UNVERIFIED live]. The model
+> is the route's codex rung (gpt-6.2-sol, medium for missions, high for the review), checked against `model/list` at
+> open; `model/rerouted` is a floor event. An idle timeout (a turn silent that long, D-317), an abort or `interrupt()`
+> sends `turn/interrupt` (the tokens Codex
+> reports are metered, never capped: the soft cap of D-302 is gone, D-315); `turn/start` is
+> never re-sent: a stop while it is pending waits for its answer, a lost answer is read back with
+> `thread/turns/list`, and when that read shows no new turn the app-server is killed and the turn's state reported
+> unknown (D-302). Missions are routed to it when Anthropic refuses both Claude plans (D-305, D-316, §10.1); it
+> reviews Claude's missions with `review/start` (D-309, §10.7).
+>
+> **As built (D-308, step 4, plan M3, migration 0023):** a mission's session streams its driver events into
+> `mission_events`, one row per event keyed `(run_id, seq)`: `started` (the model), `tool_call` (the tool's name and the
+> engine's item type: Claude `tool_use`, Codex `commandExecution`, `mcpToolCall`, `fileChange`, …), `rerouted` (from,
+> to, the reason), `finished` (the engine's status, error or not) and, once after the turn whatever its outcome, `usage`
+> (the session's tokens as the engine reported them; the ledger stays the metering authority). Metadata only: every
+> value is a bounded typed column, never a prompt, an argument, a command or an output. The writer
+> (`orch/missionevents.ts`) is best-effort and buffered: 50 events or 1 s per INSERT, one write in flight, at most 2,000
+> waiting; a failed write or an overflow is logged and dropped, never an error to the mission (seq keeps counting, so a
+> gap shows). The table is operational state: not exported, not in `COUNTED_TABLES`, deleted by forget with its
+> mission (MEMORY §8.8). `sbrain trace` counts a run's tool calls on its line (`tools=shell×5,apply_patch×2`). The
+> mission's own session only, and its cross-vendor review's (D-309): its owner's review and the heartbeat write none.
 
 ### 10.4 Isolation — D-27
 
@@ -520,13 +608,37 @@ Removed (D-239).
 
 ### 10.6 Concurrency
 
-At most 2 missions at once by default (configurable), at most 1 in ultracode; one slot is always kept for the
-owner's interactive sessions.
+No concurrency cap (D-317): every queued mission runs at once, as does every other job a worker claims (the
+pipeline, background sessions, owner turns and consults). The job lease and the attempt fence keep each job to one
+run; the machine and the vendors' own limits are the only bounds.
 
 ### 10.7 Review
 
 Every code mission ends with a review pass by a **different vendor** from the author (Codex reviews Claude's diffs
-and the reverse) [R:stack-pivot]. Engine-native subagents are governed by the mission's budget only.
+and the reverse) [R:stack-pivot]. Engine-native subagents have no budget either (D-315).
+
+> **As built (D-308, migration 0023):** `missions.review` (jsonb, null until reviewed) holds the review's notes. Forget
+> redacts it like the brief and the report.
+>
+> **As built (D-309, step 4, plan M4):** a mission whose worktree has commits at its end (head ≠ base, not stopped by
+> the halt) queues `mission.xreview` instead of `mission.report`, in the same transaction. The job runs as the
+> `reviewer` agent (system/agents/reviewer.md; activation `reviewer`, `mission`, the mission's id) in the mission's
+> worktree, on the other vendor's rungs of route `review` (Claude: a plan, then the Console key; D-316):
+> a Claude mission (or one on the fixture) is reviewed by Codex's own reviewer (`review/start`, target `baseBranch` =
+> the mission's base commit, delivered inline, the review prompt in the thread's instructions, the rung's effort in
+> its config); a Codex mission by a Claude session with full tools whose final message follows a JSON schema
+> (`--json-schema`: verdict ok / concerns / blocking, a summary, its findings; the reviewer may fix and commit what it finds and says so, D-320). With every lane of that vendor
+> refused the `mission.xreview` job is deferred until the first reopening (D-316: the review waits, it is never
+> dropped); with no picker it is skipped with the reason. The review (`reviewed`,
+> `skipped` or `failed`, with who reviewed, the range, the notes) is stored in `missions.review` and `mission.report`
+> queued in one transaction; the topic gets one line, and the owner's report prompt carries the notes as data. Like
+> every background session it is never run twice: an attempted review is recorded `failed`, and the sweep records one
+> whose job ended. Posting it on the pull request is a step-9 outbox action [UNVERIFIED live: Codex's review on a
+> real account, §STATUS]. *Review fixes (D-310):* the Claude reviewer's answer is parsed from its whole final message
+> and kept on the review's run beside the text (which is stored whole, D-319), so a long answer inside the
+> schema keeps its verdict and findings, also on a re-entry after a crash; like the mission's own session, the
+> reviewer's `notify_owner` lands in the mission's topic and a mission it starts reports to the reviewed mission's
+> owner.
 
 ---
 
@@ -534,18 +646,53 @@ and the reverse) [R:stack-pivot]. Engine-native subagents are governed by the mi
 
 ### 12.1 Lanes — D-243
 
-> **Amended by D-247 (owner, 2026-12-04):** the floor is **Opus 5.5 at medium effort**; nothing runs below it except
-> the Writer (Gemini, the tier below Neon) and triage (Sonnet 5.5 medium, D-248). So Kimi, DeepSeek and Antigravity are **not lanes** (the owner uses
-> `agy` by hand on the VPS), and `codex` runs only its top GPT-6.2 models. `claude-a` and `claude-b` have **no role
-> split**: the system uses one plan until it has no usage left, then the other.
+> **Amended by D-247 (owner, 2026-12-04), D-314 and D-316 (2026-12-07):** the floor is **Opus 5.5 at medium
+> effort**; nothing runs below it except the Writer (Gemini, the tier below Neon). Triage stays on Opus 5.5: Sonnet
+> 5.5 failed the live triage eval (D-314, closing D-248's exception). So Kimi, DeepSeek and Antigravity are **not
+> lanes** (the owner uses `agy` by hand on the VPS), and `codex` runs only its top GPT-6.2 models. `claude-a` and
+> `claude-b` have **no role split** and share one `CLAUDE_CONFIG_DIR`: the system uses one plan until Anthropic
+> refuses it, then the other (no reserve, D-316).
 
 | Lane | Harness | Account | Used for | Usage signal |
 |---|---|---|---|---|
 | `claude-a` | unmodified `claude` binary, OAuth token | Claude plan A | everything, one plan at a time; Remote Control | `anthropic-ratelimit-unified-*` headers through the proxy (D-122) |
-| `claude-b` | same | Claude plan B | everything, when plan A has no usage left | same |
-| `claude-api` | any harness, Console key | the plans' included API credits | overflow; any non-Claude harness that needs Claude | spend |
-| `codex` | `codex app-server daemon` per account ("Sign in with ChatGPT") | ChatGPT plan | cross-vendor review, code, web errands | `account/rateLimits/read` (5 h and weekly `usedPercent`) |
-| `gemini-api` | Gemini API, paid key | Google | the Writer only | spend |
+| `claude-b` | same | Claude plan B | everything, when Anthropic refuses plan A | same |
+| `claude-api` | unmodified `claude` binary, Console key (D-288) | the plans' included API credits, then paid usage | the last rung of every Anthropic route: work runs rather than waits (D-316) | spend, information only |
+| `codex` | one stdio `codex app-server` per session, signed in with ChatGPT (`sbrain codex login`; never the self-updating daemon, D-301) | ChatGPT plan, one `CODEX_HOME` per account | missions on the plans' overflow, the cross-vendor review, the step routes' codex rung (D-305, D-309, D-312, D-316) | a poller's `account/rateLimits/read` every 5 min plus `account/rateLimits/updated` during turns (5 h and weekly `usedPercent`, D-303) |
+| `gemini-api` | Gemini API, paid (billing-enabled) key | Google | the Writer only (Gemini 4 Hydrogen, D-311) | spend, information only |
+
+> **As built (D-288, step 4):** `sbrain/src/core/lanes.ts` `loadLanes()` is the one lane configuration, read by serve
+> and every CLI that runs a model. Credentials (files in `/etc/sbrain/creds`; dev: `SBRAIN_CRED_<NAME>`):
+> `claude-oauth-token` → `claude-a` (account `a`), `claude-oauth-token-b` → `claude-b` (`b`), `anthropic-api-key` →
+> `claude-api` (`default`), `gemini-api-key` → `gemini-api` (`default`); a codex account is an existing
+> `<dataDir>/codex/<account>` directory (its `CODEX_HOME`). A lane whose credential is absent is not configured (one
+> that exists but cannot be read stops the load); with only plan A, nothing changes. Both Claude spawners (the `claude -p` step engine and the agent sessions) drop every
+> inherited Anthropic credential and set the lane's one: `CLAUDE_CODE_OAUTH_TOKEN` on a plan, `ANTHROPIC_API_KEY` on
+> `claude-api`, never both, always with `ANTHROPIC_BASE_URL` = the metering proxy. `claude-api` runs the same
+> unmodified `claude` binary. Until the picker, a call runs on the first configured plan (a, then b), else on
+> `claude-api`: serve, `attach` and `chat` need one Claude credential, a Console key alone is enough, and the step
+> engine gets every Claude lane (D-316, superseding D-289; `sbrain eval` and `replay` recordings stay on the plans).
+> The metering proxy files each Claude call and its
+> plan headers under the lane of the credential it carries (sha256 fingerprint of the bearer token or `x-api-key`),
+> and refuses it only on a window of its session's lane (`sessions.lane`) that Anthropic reports as refusing; a mismatch
+> is logged (D-290, D-316). The proxy forwards any method and path to Anthropic (and any `/google/…` path to Google
+> with the paid key): no endpoint allowlist (D-316).
+>
+> **As built (D-303, step 4, plan C7–C10):** a codex account is signed in on the VPS with `sbrain codex login
+> <account>` (`<dataDir>/codex/<account>`, mode 0700, as CODEX_HOME, then `codex login --device-auth`; a failed login
+> removes a home it made, D-304; not in the backup: sign in again after a restore); `sbrain codex status` shows each one. The codex CLI is pinned by
+> `deploy/codex/` (`@openai/codex@0.173.0`, integrity in a committed lockfile) and installed by deploy.sh into
+> /opt/sbrain/codex (`SBRAIN_CODEX_BIN`); any number of sessions per account run at once (no cap of sbrain's, D-316;
+> OpenAI's own limits are the stop). The usage signal is a poller, not a daemon: at serve's start and every 5 minutes, each account gets a
+> short-lived stdio `codex app-server` (registered for halt, never spawned while the sentinel exists) and one
+> `account/rateLimits/read`; `sbrain/src/llmproxy/codex.ts` writes its windows to `plan_windows` (300 min → `5h`, 10080
+> min → `7d`, `usedPercent` / 100; `rejected` when ordinary usage is not allowed or a limit was reached; an
+> observation older than the account's rows writes nothing, D-304; a read with no 5h or 7d window writes an `overall`
+> row, `allowed` with no utilization, so a signed-in account still has a fresh reading, D-307; a poll that skipped an
+> account for the halt sentinel runs again within 2 seconds of its removal, D-307), merged with the sessions'
+> `account/rateLimits/updated` in between. Each codex turn adds one `ledger` row (lane `codex`, provider
+> `openai`, the turn's total tokens, no dollars) on its session. No account configured: no codex process at all.
+
 Antigravity is not integrated (Q19, D-247): Google's terms forbid third-party use of its consumer login and
 suspensions have hit the official CLI too [R:stack-pivot]; the owner runs `agy` by hand.
 
@@ -555,32 +702,120 @@ sent to a non-Anthropic base URL.
 
 ### 12.2 Routing rules
 
-- **Windows:** `plan_windows(lane, account, window, used_pct, resets_at, observed_at)`, filled from headers and
-  pollers.
-- **Owner first:** owner-interactive work may use a window up to 95%; system work stops at the owner's reserve and
-  moves down the ladder (D-207).
-- **Use it or lose it:** among lanes with headroom, prefer the window that resets soonest.
+- **Windows:** `plan_windows(lane, account, window_name, provider, status, utilization, resets_at, representative,
+  observed_at)`, key `(lane, account, window_name)`, utilization 0..1, windows `5h` and `7d` for both vendors (plus
+  Claude's `overall`), filled from headers and pollers. A cache: not exported, rebuilt by migration 0022 (D-287). Lane
+  names are a closed set (the `lane_name` domain); `account` is a config label, never an email or an id.
+- **No reserve, no spend cap (D-316, superseding D-207's reserve):** a lane is used until its vendor refuses it. The
+  proxy answers 402 `sbrain_plan_shed` only on a window of the session's own lane (the credential's lane when the
+  session names none) whose status Anthropic reports as refusing; a window scoped to a model family (`7d_fable`
+  [UNVERIFIED name]) refuses only that family's calls. Calls on `claude-api` and `gemini-api` are settled in
+  micro-dollars (`ledger.usd_micros`, `llmproxy/prices.ts`), information only: the Console's and Cloud Billing's own
+  limits are the owner's backstop.
+- **One plan at a time, then use it or lose it:** the Claude plans follow D-247: the plan in use (the fullest one
+  Anthropic still serves) until Anthropic refuses it, then the other. Among codex accounts, the one whose weekly
+  window resets soonest.
 - **Pin per conversation:** a thread keeps its model and lane for its whole session (caches and thinking blocks are
   model-bound); rotation happens only between activations.
-- **Ladder when a lane is exhausted (D-247):** the other Claude plan → `claude-api` → `codex` (top models) → queue
-  until the next reset. Waiting beats paying when the deadline allows.
+- **Ladders are per route (D-247, D-316; §12.3, `system/models.yaml`):** a route walks only its own rungs, in order,
+  skipping a lane its vendor refuses. The step routes and missions: the Claude plans → `codex` (gpt-6.2-sol) →
+  `claude-api`; the Leads and every other agent session: the Claude plans → `claude-api` (they resume Claude
+  transcripts); the Writer: `gemini-api` → Opus 5.5 on a plan → `claude-api` → the CoS's plain draft; the review: the
+  other vendor's rungs. Work runs rather than waits: the paid Console key is the last rung of every Anthropic route,
+  and work queues until the first reopening only when every rung of its route is refused.
+
+> **As built (D-291, step 4; amended by D-316):** `sbrain/src/llmproxy/pool.ts` `pickLane` is the one pure decision
+> (no I/O, no clock): it walks the route's own ladder from `system/models.yaml` (§12.3, so not every route has every
+> rung) and returns a lane and account, or a time to queue until. Among the eligible Claude plans (no window its vendor
+> refuses) it takes the **plan in use**, the one with the highest utilization on its binding window, ties to plan A
+> (D-247 over "use it or lose it" for the plans: one plan until Anthropic refuses it, with no stored state); "use it or
+> lose it" orders the codex accounts (soonest weekly reset). No priority limits (the 0.95/0.95/0.90 reserves and
+> `SBRAIN_PLAN_SHED` are gone, D-316); a configured API lane is always eligible. A Claude plan is picked only for the
+> `claude` harness. With nothing eligible it queues until the earliest moment a refused lane reopens.
+>
+> **As built (D-293, step 4; amended by D-316):** `sbrain/src/llmproxy/picker.ts` reads `plan_windows` (read-only)
+> and calls `pickLane`. Orch's `runStep` picks before the session: the lane rides on the session's insert
+> (`sessions.lane`) and the run's (`runs.engine` = the lane, `runs.model`), so a pick adds no write, and with no room
+> the job is deferred until the first reopening with no session and no run (not an attempt) — or, for a caller with a
+> fallback, StepError `exhausted`: the Writer's card takes the CoS's plain draft, an owner turn (web, Telegram, `sbrain
+> chat`) is answered "Anthropic refuses every configured Claude lane… nothing ran". The heartbeat tick writes its wake
+> whatever the lanes say; its job waits (D-316, superseding D-294's `no_room`), and a consult callee waits for a lane
+> however long (D-317) instead of not running. A tool-less step whose lane refuses
+> before answering (StepError `shed`: the proxy's `sbrain_plan_shed`, a 429, a usage limit) runs
+> again on the next lane in the same run, its session moved there; an agent session never does (D-281, D-282). The
+> Writer also falls over when its lane fails to answer (an upstream error, a
+> timeout, invalid output twice, an engine error): the next rung of another vendor, so Gemini → Opus on a plan → the
+> CoS's plain draft (D-311, plan W1; there is no draft check since D-318). Routes:
+> the steps their own, consults, owner turns, the heartbeat, a mission's report, attach and chat `lead` (plan → other
+> plan → `claude-api`, L7; no plans-only restriction, D-316; attach exits 75 only when Anthropic refuses every lane). A
+> conversation is **pinned** to the lane its engine session lives on (`threads.engine_lane`), kept while
+> that lane is eligible and is a plan (a paid API lane is never kept, D-294); on another lane the turn seeds a fresh session,
+> never a resume across lanes (L9). Missions pick their engine before their workspace and pin it in the queued →
+> running update (D-305; runStep's `pinned`); a codex account is eligible only with a poller reading from the last 15
+> minutes, for the picker and alert 3 alike (D-306; no session slot, D-316); one passed over caps the
+> picker's queue time at 5 minutes, and alert 3 drops the freshness rule while sbrain is halted, since the poller reads
+> nothing then (D-307). Tests, the replay and the crash harnesses run without a picker (no lane, as before the pool).
+>
+> **As built (D-295, step 4):** `sbrain/src/llmproxy/headroom.ts` is the pool's read model: the picker's inputs
+> (`readPoolInputs`) judged by the picker's code (`metered`: refused windows only, D-316). It gives the daily
+> brief's `Lanes:` line (INTERFACE §11.5), the same text in `sbrain status` and the Telegram `/status`, and alert 3,
+> which fires only when every lane of a route's ladder is refused (one condition per set of rungs that could serve);
+> one lane refused is silent. A plan or codex account is judged for the models the route table runs on it, so a window
+> scoped to another model family never marks it refused (D-296).
 
 ### 12.3 Routes
 
 | Route | Role | Primary | Ladder |
 |---|---|---|---|
-| `qreader` | triage of every inbound event | Sonnet 5.5, medium effort (D-248) | other Claude plan → `codex` |
-| `cos` | the CoS session | Opus 5.5 on the Claude plan in use | other Claude plan → `codex` |
-| `lead` | Leads: owner chat, consults, attach | Fable 5.2 for design and decide/plan, Opus 5.5 otherwise, on the Claude plan in use (D-237) | other Claude plan → `claude-api` |
-| `recap` | captures | Opus 5.5 | `codex` |
-| `writer` | outgoing drafts in the owner's voice | Gemini, the tier below Neon, on `gemini-api` (D-247) | Opus 5.5 |
-| `mission_*` | missions by mode | Claude Code profiles (§10.2) on the Claude plan in use | other Claude plan → `codex` |
-| `review` | cross-vendor review | the other vendor | — |
-| `bulk` | summaries, backfills, classification at volume | Opus 5.5, medium effort (D-247) | other Claude plan → `codex` |
+As built (step 4, `system/models.yaml`; "the Claude plans" is the `claude-plans` rung: the plan in use, then the
+other; every codex rung runs gpt-6.2-sol):
+
+| Route | Role | Primary | Ladder |
+|---|---|---|---|
+| `qreader` | triage of every inbound event | Opus 5.5 medium (Sonnet 5.5 failed the triage eval, D-314) | the Claude plans → `codex` medium → `claude-api` |
+| `cos` | the CoS case step (the CoS's session runs on `lead`) | Opus 5.5 medium | the Claude plans → `codex` medium → `claude-api` |
+| `lead` | every agent session in quick mode: Leads, the CoS, the heartbeat, owner turns, consults, a mission's report | Opus 5.5 medium (D-237) | the Claude plans → `claude-api` |
+| `lead_thorough` | thorough work: `--thorough`, attach, thorough consults, chat in the plan and decide modes | Fable 5.2 high (D-237) | the Claude plans → `claude-api` |
+| `recap` | captures | Opus 5.5 medium | the Claude plans → `codex` medium → `claude-api` |
+| `writer` | outgoing drafts in the owner's voice | Gemini 4 Hydrogen (the tier below Neon), thinking low, on `gemini-api` (D-311) | Opus 5.5 medium on the Claude plans → `claude-api` → the CoS's plain draft |
+| `mission` | missions (one row until the §10.2 profiles add `mission_<profile>`) | Opus 5.5 medium | the Claude plans → `codex` medium → `claude-api` |
+| `review` | cross-vendor review (rule `other_vendor`, D-309) | Codex high for Claude's missions; Opus 5.5 high for Codex's | Codex's: the Claude plans → `claude-api`; every such lane refused: waits (D-316) |
+| `bulk` | summaries, backfills, classification at volume | Opus 5.5 medium (D-247) | the Claude plans → `codex` medium → `claude-api` |
+| `checker` | not run by any step yet | Opus 5.5 medium | the Claude plans → `claude-api` |
 | `embed` (when the eval asks) | embeddings | local model | — |
 
-Routes are data in `system/models.yaml`. Triage runs on Sonnet 5.5 medium, the only route below the Opus floor besides
-the Writer (D-248); the deterministic prefilter keeps noise away from it.
+Routes are data in `system/models.yaml`. The Writer is the only route below the Opus floor: triage stays on Opus 5.5
+medium (D-314); the deterministic prefilter keeps noise away from it.
+
+> **As built (D-285, D-286, step 4):** `sbrain/src/runner/models.ts` loads and validates the file (one source of
+> truth; serve reads `<systemDir>/models.yaml` first and exits 78 on a file that does not load or lacks a route the
+> code runs: `lead` and `lead_thorough` Anthropic, `qreader`, `cos`, `recap`, `writer` on a provider with a step
+> engine, `mission` Anthropic with its codex rung on a model the codex driver runs (D-307), `review` with an enabled
+> codex rung on such a model and an enabled claude-plans rung (D-309); `chat` and `attach` check
+> the two Lead routes). Each route has a primary, an explicit effort (Gemini: a
+> thinking level) and its ladder; a ladder entry names a lane, and a lane runs only its vendor's models (D-243).
+> Every Claude call passes `--effort` (Opus steps and Lead quick medium, Lead thorough high). The Lead is two rows,
+> `lead` (Opus 5.5) and `lead_thorough` (Fable 5.2), both with the `lead` ladder; missions are one `mission` row
+> until the §10.2 profiles exist. The codex entries of the step ladders are enabled (D-316: no quality gate keeps a
+> lane unused; their output quality is not yet evaluated [UNVERIFIED]). Triage stays on Opus 5.5 medium: Sonnet 5.5
+> failed the live triage eval, 0.844 against the 0.85 gate (D-314); `sbrain eval
+> --llm live --model` measures a candidate, and a test ties the eval cassettes' recorded model to the `qreader`
+> primary. **Sessions (D-286):** every agent session (the CoS's session and heartbeat, Leads, missions, owner turns)
+> runs on `lead` (quick) or `lead_thorough` (thorough) for now; `cos` is the CoS case step's route, and neither the
+> `mission` row nor an agent definition's `model_route` drives a session yet. Mission routing reads `mission`
+> (D-305): its rung's model and effort run the mission's session on Claude or Codex. The heartbeat CoS session's codex
+> rung (L7) comes with a route of its own; until then it runs on `lead` (plans, then the Console key; D-316). **Writer (D-311, plan W1):**
+> `gemini-4-hydrogen` (Gemini 4 Hydrogen, the tier below Neon by price; the id read from the API's model list on
+> 2026-12-07) at thinking `low` on the paid key, no retry model, then Opus 5.5 medium on a plan, then the CoS's plain
+> draft; a test ties every recorded Writer draft to the route's model (drafts recorded on 3.5 Flash-Lite before the
+> move stay until the scenarios are re-recorded) [UNVERIFIED: a live Hydrogen draft]. **Codex step engine (D-312,
+> plan W3):** `sbrain/src/runner/codex.ts` runs a step on a codex rung through the codex driver: one ephemeral,
+> `danger-full-access` thread per attempt on the picked account (D-320), no sbrain MCP server, the step's JSON Schema as turn/start's
+> `outputSchema`, the engines' one retry; Codex's usage or rate limit is `shed` (at the bottom of
+> the ladder the job waits, at most CODEX_RETRY_MS before the next pick, D-313); each turn is a ledger row on the step's session. serve builds it only with a codex account,
+> inside the cassette layer; the replay and crash harnesses never spawn codex. The codex rungs of `qreader`, `cos`,
+> `recap` and `bulk` are on (D-316); `sbrain eval <suite> --llm live --model qreader=openai/gpt-6.2-sol@medium`
+> measures one [UNVERIFIED: a live codex step, its `outputSchema` under OpenAI's strict structured outputs].
 
 ---
 
@@ -589,19 +824,27 @@ the Writer (D-248); the deterministic prefilter keeps noise away from it.
 ### 13.1 Observability — D-34
 
 Our tables are the trace: `runs`, `actions`, `executions`, `ledger`, `notifications`, `case_transitions`,
-`mission_events`. `sbrain trace <id>` walks any of them (as built, M0). The audit log stays append-only; its hash
-chain is dropped (D-239). *As built (step 2, plan G8, D-283):* the chain, `sbrain audit verify` and the monitor's daily
-check are still there; dropping them is a later cleanup, not a step-2 item.
+`mission_events`. `sbrain trace <id>` walks any of them (as built, M0). The audit log has no hash chain and is not
+append-only (D-239, D-323; migration 0028): no `sbrain audit verify`, no daily check.
+*As built (step 4, plan L12, D-293):* each run records the lane that served it (`runs.engine`), the model the engine
+reported (`runs.model`, else the pick's) and its token usage as the engine saw it (`runs.tokens`: input, output, cache
+read and write, thinking; the proxy ledger stays the metering authority); `sbrain trace` prints them on the run line,
+the session's lane on the session line and the lane and account on each ledger line.
+*As built (step 4, D-295, D-296, D-316):* alert 3 (the four alerts, D-228) no longer fires on one refused plan window;
+it fires once per set of lanes (`ladder:claude-plans+codex`, a fixed order) when every lane of a route's ladder is
+refused by its vendor, and resolves when a lane reopens.
+*As built (step 4, plan M3, D-308):* `mission_events` holds a mission session's driver events (metadata only, §10.3);
+`sbrain trace` on the mission's session shows the run's tool calls counted per tool.
 
 ### 13.2 Testing — D-35
 
 | Layer | What |
 |---|---|
 | Unit | normalizers on fixtures, the EN/FR deadline fixture, the mode validator, `respond_by`, routing, owner-rule matching, lane selection |
-| Property | an outbox action executes at most once under any interleaving of crash, retry and reconcile; an `ask` approval executes exactly the action it was shown; halt stops every executor |
-| **Reliability invariants (zero tolerance in CI)** | (1) no external effect executes twice; (2) every `unknown` execution is reconciled before any retry; (3) halt stops new executions within 1 s and survives a DB outage; (4) a crash at any crash point recovers to a consistent state (56 scenarios, D-163, D-218; since D-258, three flows: the default auto-executed reply, the asked card, and S-stale on the asked path, with the new point `gate.outbox.after_auto_checks`; measured after step 2: 33 points, 77 scenarios, D-283); (5) export → import round-trips the claim graph byte for byte; (6) dedup on `(source, account, external_id)` holds |
-| Replay harness | `sbrain replay <scenario>` on cassettes (D-158 to D-160). The red-team scenarios R2, R3, R4 and R8 are deleted; R9 (flood) stays, for cost. After step 2: 9 scenarios (main-flow, s-stale, s-audit, s-own, s-halt, s-focus, s-async, s-async-ask, r9-flood), two of them on hand-written CoS/Writer cassettes until re-recorded (D-263) |
-| Evals | triage (32 items, EN/FR; the 8 injection items are deleted, D-251) and extraction (60 items) are built; consult, retrieval and writer containment are not yet (§13.3). The containment regression corpus over the recorded cassettes holds 17 Writer drafts and 12 CoS specs (D-266) |
+| Property | an outbox action executes at most once under any interleaving of crash, retry and reconcile; halt stops every executor; the lane picker (`pickLane`, D-291) is deterministic and never picks a refused lane or a plan for another harness (no approval property since D-318) |
+| **Reliability invariants (zero tolerance in CI)** | (1) no external effect executes twice; (2) every `unknown` execution is reconciled before any retry; (3) halt stops new executions within 1 s and survives a DB outage; (4) a crash at any crash point recovers to a consistent state (56 scenarios, D-163, D-218; since D-258, three flows: the default auto-executed reply, the asked card, and S-stale on the asked path, with the new point `gate.outbox.after_auto_checks`; measured after step 2: 33 points, 77 scenarios, D-283; after step 4: 26 points, 50 crash scenarios over two flows, the auto reply and the S-stale follow-up, the asked flow gone with the cards, D-318); (5) export → import round-trips the claim graph byte for byte; (6) dedup on `(source, account, external_id)` holds |
+| Replay harness | `sbrain replay <scenario>` on cassettes (D-158 to D-160). The red-team scenarios R2, R3, R4 and R8 are deleted; R9 (flood) is deleted with the sender quota (D-321). After step 2: 9 scenarios; since D-321 6 (main-flow, s-stale, s-audit, s-own, s-halt, s-focus: s-async and s-async-ask are deleted, orch waits for the Lead, D-317), two of them on hand-written CoS/Writer cassettes until re-recorded (D-263, D-317: S-focus's revision-0 CoS) |
+| Evals | triage (32 items, EN/FR; the 8 injection items are deleted, D-251) and extraction (60 items) are built; consult and retrieval are not yet (§13.3; no writer containment eval: no containment, and the containment corpus is deleted, D-318) |
 
 Deleted (D-239, D-242): the security invariants, the harness contract test and its CI job, `boundaries.test.ts`,
 the policy property tests, the injection red-team corpus.
@@ -609,8 +852,13 @@ the policy property tests, the injection red-team corpus.
 ### 13.3 Evals
 
 As in v1.1 §13.3 (`evals/*.jsonl`, `sbrain eval <suite>`, results in `eval_runs`), minus the injection items. New: a
-**lane-quality** comparison per route when the pool changes a primary (the triage eval decides Q20), and a
+**lane-quality** comparison per route when the pool changes a primary (the triage eval kept triage on Opus, D-314), and a
 **purchase pilot** (§16).
+
+> **As built (D-312, step 4, plan W3):** the lane-quality eval of a step route's codex rung is `sbrain eval <suite>
+> --llm live --model qreader=openai/gpt-6.2-sol@medium`: the suite's recorded cases run live on the codex step engine
+> and the first codex account, scored by the same absolute gates, the `eval_runs` row's engine `codex`. The rungs are
+> on without it (D-316); a failing eval is a reason for the owner to set `enabled: false` on that rung.
 
 ### 13.4 Operations — D-36
 
@@ -624,12 +872,15 @@ As built (M4, D-226, D-229 to D-236, `deploy/README.md`): `provision.sh` and `de
 - Migrations: forward-only, expand/contract where possible. `deploy.sh` stops serve before `sbrain migrate`, because
   a migration may contract the schema (0014 and 0017 do). Rolling code back past a contracting migration needs a DB restore
   (D-257).
-- The real VPS (Q4) is the first step of §16.
+- The real VPS (Q4, answered: D-324) is §16 step 3, in progress on the owner's host.
 
 ### 13.5 Success metrics — D-78
 
 As in v1.1 §13.5, with two changes: "approval burden" becomes **owner interventions per day** (asks answered,
-corrections, undos), and a new line tracks **lane headroom** (share of hours where every lane was above 80%).
+corrections, undos), and a new line tracks **lane headroom** (share of hours where every lane of a route's ladder was refused, D-316; it
+waits for the weekly report, D-295).
+*Deferred (step 4, plan B2, D-295):* the lane-headroom history needs samples over time that nothing stores yet; it
+joins the weekly report when that is built. Until then the brief's `Lanes:` line shows each lane's headroom once a day.
 
 ---
 

@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "2ab8ebd084c053dd77205045640045c9f2ffbddd9e9aaac580437a732b9958bc",
+  "output": {
+    "v": 1,
+    "kind": "request",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.85,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Relire la PR du round-robin",
+        "quote": "Tu peux relire la PR du round-robin d'ici demain ?",
+        "explicitness": "explicit",
+        "addressee_hint": "owner",
+        "due_text": "d'ici demain"
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "soon",
+    "gist": "Alex asks the owner to review the round-robin PR by tomorrow."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 418,
+    "cacheReadTokens": 2884,
+    "cacheWriteTokens": 1307,
+    "thinkingTokens": 0,
+    "durationMs": 3484,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:19:47.543Z"
+}

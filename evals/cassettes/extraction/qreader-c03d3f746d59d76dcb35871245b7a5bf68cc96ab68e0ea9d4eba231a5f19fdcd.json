@@ -1,0 +1,32 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "c03d3f746d59d76dcb35871245b7a5bf68cc96ab68e0ea9d4eba231a5f19fdcd",
+  "output": {
+    "v": 1,
+    "kind": "fyi",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.9,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [],
+    "commitments": [],
+    "claimed_urgency": "none",
+    "gist": "Sam reports the FIFO fix is merged and CI is passing."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 334,
+    "cacheReadTokens": 2887,
+    "cacheWriteTokens": 1297,
+    "thinkingTokens": 0,
+    "durationMs": 3007,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:25:49.194Z"
+}

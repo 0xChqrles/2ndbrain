@@ -15,7 +15,7 @@ import { TelegramSendError } from '../src/conn/telegram/api.js';
 import { mtcuteTelegramSend, TELEGRAM_READ_CALL, TELEGRAM_SEND_TIMEOUT_MS } from '../src/conn/telegram/mtproto.js';
 import { normalizeTelegram } from '../src/conn/telegram/normalize.js';
 import { gateRegistry } from '../src/gate/actions.js';
-import { openSession, propose, recoverAtBoot, reconcileStuck, runOutbox, SEND_CAPS, type GateDeps } from '../src/gate/gateway.js';
+import { openSession, propose, recoverAtBoot, reconcileStuck, runOutbox, type GateDeps } from '../src/gate/gateway.js';
 import { NotSentError, type ReconcileCtx } from '../src/gate/registry.js';
 import { TELEGRAM_SETTLE_MS, TelegramMessageSendParams, telegramMessageSend, telegramObjectKey, telegramRandomId,
   telegramTopicOf } from '../src/gate/telegram.js';
@@ -114,7 +114,6 @@ describe('Telegram execute', () => {
       .toEqual({ recipients: [CONV], urls: ['https://example.com'], mentions: [] });
     expect(s.render(params({ conversation: `telegram:${GROUP}`, topic_id: 7, reply_to_msg_id: 42 }), { recipients: [], urls: [], mentions: [] },
       { timeZone: 'UTC' })).toEqual([`Send on Telegram to telegram:${GROUP} (topic 7, replying to message 42):`, '> On it.']);
-    expect(s.network).toBe('telegram');
   });
 });
 
@@ -291,8 +290,6 @@ describe.skipIf(!TEST_DB_URL)('Telegram sends through the gateway (live database
     await inbound(`telegram:${GROUP}:t7`, 2, `telegram:${GROUP}:2`);
   });
   afterAll(async () => {
-    const [r] = await db.sql<{ broken: string | null }[]>`SELECT audit_verify()::text AS broken`;
-    expect(r?.broken).toBeNull();
     rmSync(dir, { recursive: true, force: true });
     await db.drop();
   });
@@ -314,7 +311,7 @@ describe.skipIf(!TEST_DB_URL)('Telegram sends through the gateway (live database
 
   /** A queued send (D-241: executes by default), unique per call so its idem key is too. */
   async function queued(over: Partial<TelegramMessageSendParams> = {}, d: GateDeps = deps) {
-    const s = await openSession(db.sql, d, { agentId: 'cos', domain: 'personal', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1 });
+    const s = await openSession(db.sql, d, { agentId: 'cos', domain: 'personal', originChannel: 'event' });
     n++;
     const p = await propose(db.sql, d, { sessionId: s.id, caseId: null, what: 'Answer Alex', why: 'He asked', recommend: 'Reply',
       idem: `tg-${n}`, actions: [{ type: 'telegram.message.send', params: { ...params({ text: `Reply ${n}.` }), ...over } as JsonObject }] });
@@ -425,7 +422,7 @@ describe.skipIf(!TEST_DB_URL)('Telegram sends through the gateway (live database
     const bare: GateDeps = { ...deps, registry: gateRegistry() };
     const id2 = await queued({}, bare);
     expect(await runOutbox(db.sql, bare)).toEqual([{ actionId: id2, status: 'failed', reason: 'not_sent' }]);
-    const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1 });
+    const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
     expect(await propose(db.sql, deps, { sessionId: s.id, caseId: null, what: 'w', why: 'y', recommend: 'r',
       actions: [{ type: 'telegram.message.send', params: params() as JsonObject }] }))
       .toMatchObject({ ok: false, denied: [{ seq: 0, reason: 'no_executor_for_domain' }] });
@@ -506,35 +503,13 @@ describe.skipIf(!TEST_DB_URL)('Telegram sends through the gateway (live database
     expect(fake.posts).toBe(1);
   });
 
-  it('the send cap: past N sends in the hour the rest wait queued, hold up nothing else, and run once the hour frees', async () => {
-    const capped: GateDeps = { ...deps, sendCaps: { telegram: { perHour: 2, existingConversationsOnly: true } } };
-    const ids = [await queued({}, capped), await queued({}, capped), await queued({}, capped)];
-    // A non-Telegram action queued behind them is not held up by the capped one.
-    const s = await openSession(db.sql, capped, { agentId: 'cos', domain: 'personal', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1 });
-    const other = await propose(db.sql, capped, { sessionId: s.id, caseId: null, what: 'w', why: 'y', recommend: 'r', idem: `rec-${n}`,
-      actions: [{ type: 'commitment.record', params: { side: 'me', text: 'send the deck', due_at: null, thread_key: null } }] });
-    if (!other.ok) throw new Error(other.reason);
-    const out = await runOutbox(db.sql, capped);
-    expect(out.map((o) => o.status)).toEqual(['succeeded', 'succeeded', 'skipped', 'succeeded']);
-    expect(out[2]).toEqual({ actionId: ids[2], status: 'skipped', reason: 'send_cap:telegram' });
-    expect((await exec(ids[2]!))?.status).toBe('queued');
-    expect(fake.posts).toBe(2);
-    now = new Date(now.getTime() + 30 * 60_000);
-    expect(await runOutbox(db.sql, capped)).toEqual([{ actionId: ids[2], status: 'skipped', reason: 'send_cap:telegram' }]);
-    now = new Date(now.getTime() + 31 * 60_000);
-    expect((await runOutbox(db.sql, capped)).map((o) => o.status)).toEqual(['succeeded']);
-    expect(fake.posts).toBe(3);
-    expect(SEND_CAPS['telegram']).toEqual({ perHour: 30, existingConversationsOnly: true });
-    expect(deps.registry.get('slack.message.reply')?.network).toBeUndefined(); // Slack is not a watched network
-  });
-
-  it('existing conversations only: a chat nobody wrote in fails the send, nothing sent; a forum topic counts its chat', async () => {
-    const id = await queued({ conversation: 'telegram:5000000077' });
-    expect(await runOutbox(db.sql, deps)).toEqual([{ actionId: id, status: 'failed', reason: 'new_conversation' }]);
-    expect((await exec(id))?.error).toBe('invalidated:new_conversation');
+  it('no send cap and no recipient restriction (D-318): every queued send runs, a chat nobody wrote in included', async () => {
+    const ids = [await queued(), await queued(), await queued(), await queued({ conversation: 'telegram:5000000077' })];
+    const out = await runOutbox(db.sql, deps);
+    expect(out.map((o) => [o.actionId, o.status])).toEqual(ids.map((id) => [id, 'succeeded']));
+    expect(fake.posts).toBe(4);
     const id2 = await queued({ conversation: `telegram:${GROUP}`, topic_id: 7, reply_to_msg_id: 2 });
     expect((await runOutbox(db.sql, deps)).map((o) => [o.actionId, o.status])).toEqual([[id2, 'succeeded']]);
-    expect(fake.posts).toBe(1);
   });
 });
 
@@ -572,8 +547,6 @@ describe.skipIf(!TEST_DB_URL)('a Telegram send executes at most once (property, 
       VALUES ('tg', 'personal', 'in', ${`${CONV}:1`}, 1, now(), ${CONV}, 'can you look?', ${Buffer.alloc(32)}, 'external')`;
   });
   afterAll(async () => {
-    const [r] = await db.sql<{ broken: string | null }[]>`SELECT audit_verify()::text AS broken`;
-    expect(r?.broken).toBeNull();
     await db.drop();
   });
 
@@ -583,9 +556,8 @@ describe.skipIf(!TEST_DB_URL)('a Telegram send executes at most once (property, 
       // No random_id dedup (its window is undocumented, D-271): a blind resend would post twice and fail the property.
       fake.dedup = false;
       let now = new Date('2026-12-01T09:00:00Z');
-      const deps: GateDeps = { registry: gateRegistry({ telegram: { account: async () => fake } }), timeZone: 'UTC', now: () => now,
-        sendCaps: {} };
-      const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'personal', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1 });
+      const deps: GateDeps = { registry: gateRegistry({ telegram: { account: async () => fake } }), timeZone: 'UTC', now: () => now };
+      const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'personal', originChannel: 'event' });
       n++;
       const text = `Reply ${n}.`;
       const p = await propose(db.sql, deps, { sessionId: s.id, caseId: null, what: 'Answer', why: 'Asked', recommend: 'Reply', idem: `prop-${n}`,

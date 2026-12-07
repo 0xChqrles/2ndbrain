@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "e418d38c32134a4c7408d6e427a94a406c75fbab6ba7af8a4879148348de56e9",
+  "output": {
+    "v": 1,
+    "kind": "request",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.6,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Donner son avis sur l'ADR-002",
+        "quote": "Ce serait bien d'avoir ton avis sur l'ADR-002 avant jeudi.",
+        "explicitness": "implicit",
+        "addressee_hint": "owner",
+        "due_text": "avant jeudi"
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "normal",
+    "gist": "Alex aimerait avoir l'avis du owner sur l'ADR-002 avant jeudi."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 506,
+    "cacheReadTokens": 2884,
+    "cacheWriteTokens": 1318,
+    "thinkingTokens": 67,
+    "durationMs": 4144,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:21:10.442Z"
+}

@@ -1,13 +1,12 @@
 // Consults between agents (ORGANIZATION.md §6.1–§6.4; issue #10). Agents never talk directly: every message is an
-// `agent_messages` row written here, by the gate, which stamps tree, hop path, depth, deadline and the callee's
-// budget from session rows the agents cannot edit. Nothing here calls a model.
+// `agent_messages` row written here, by the gate, which stamps tree, hop path, depth and deadline from session rows the agents cannot edit. Nothing here calls a model.
 //
 //   consultRequest (caller: orch on the CoS session's behalf for a case's forced consult, D-52; any agent session
 //                   through the MCP tool `consult_request`, D-277)
-//     → bounds (§6.3) → callee session minted (child budget) → `consult.request` row
+//     → loop guards (§6.3) → callee session minted → `consult.request` row
 //   submitConsultReply (callee: the Lead, through the MCP tool `consult_reply`)
 //     → schema → `consult.reply` row → request `open → answered` (guarded, so a re-run is a no-op)
-//   awaitConsultReply (caller: hold ≤ 90 s, then `pending`; past the deadline → `timed_out`, §6.4)
+//   awaitConsultReply (caller: hold ≤ 90 s, then `pending`; the callee gone without answering → `timed_out`, §6.4)
 //
 // Both writes are evaluated internal actions (`consult.request`, `consult.reply`): the policy evaluator checks the
 // session, halt, registry and schema (no capability set since D-256), and each allowed call leaves an `actions` row,
@@ -15,6 +14,7 @@
 
 import { z } from 'zod';
 import type { Db, Sql } from '../core/db.js';
+import type { Lane } from '../core/lanes.js';
 import { actionHash, idemKey, sha256, type JsonObject, type JsonValue } from '../core/hash.js';
 import { ConsultReply, ConsultReplyInput, ConsultRequest } from '../core/protocol.js';
 import { activationOf, consultActivation } from './activation.js';
@@ -25,18 +25,13 @@ import { NotSentError, Registry, type ActionSpec } from './registry.js';
 
 // ─────────────────────────────── bounds (§6.3) ───────────────────────────────
 
+// No depth or fan-out bound (D-319): an agent consults as deep and as wide as its work needs. Only the loop guards stay
+// (no consult to an agent already on the hop path, the same question asked once per tree).
 export interface ConsultBounds {
-  /** Global depth ceiling: event → CoS (0) → Lead (1) → other Lead (2) → a third (3) (ORGANIZATION §6.3). */
-  maxDepth: number;
-  /** Consults one session may send ("fan-out ≤ 3 per turn": a session is one turn). */
-  perSession: number;
-  /** Open consults per case. */
-  openPerCase: number;
-  /** Consults per tree (the §6.3 "≤ 12 runs per tree": each consult is one callee run). */
-  perTree: number;
-  /** Child budget = min(requested, share × sender remaining). */
-  childShare: number;
-  /** Answer deadlines (§6.3): thorough 15 min; quick [ASSUMPTION] 5 min (the 90 s is the caller's hold, not this). */
+  /**
+   * When the answer is expected (§6.3): thorough 15 min, quick 5 min. A label only (a reply after it is flagged `late`):
+   * nothing times out on it and the callee works until it answers (D-317).
+   */
   quickDeadlineMs: number;
   thoroughDeadlineMs: number;
   /** The caller's longest hold in awaitConsultReply (§6.4: ≤ 90 s). */
@@ -44,17 +39,10 @@ export interface ConsultBounds {
 }
 
 export const CONSULT_BOUNDS: Readonly<ConsultBounds> = {
-  maxDepth: 3,
-  perSession: 3,
-  openPerCase: 5,
-  perTree: 12,
-  childShare: 0.5,
   quickDeadlineMs: 5 * 60_000,
   thoroughDeadlineMs: 15 * 60_000,
   maxHoldMs: 90_000,
 };
-
-export const SESSION_MARGIN_MS = 5 * 60_000; // the callee session outlives the deadline so a late reply can still land
 
 // ─────────────────────────────── the two internal actions ───────────────────────────────
 
@@ -107,8 +95,8 @@ export interface ConsultRequestInput {
   toAgent: string;
   caseId?: string | null;
   request: ConsultRequest;
-  /** Weighted tokens the caller asks for; the callee gets min(this, share × the caller's remaining budget). */
-  requestedBudgetTokens?: number;
+  /** The lane the callee was picked onto (its session's `lane`, D-293); absent: none named. */
+  lane?: Lane | null;
 }
 
 export type ConsultRequestResult =
@@ -118,7 +106,7 @@ export type ConsultRequestResult =
       treeId: string;
       deadline: Date;
       /** The callee session: hand `token` to the harness (runLead); it is shown once and stored only as a hash. */
-      callee: { agentId: string; sessionId: string; token: string; budgetTokens: number };
+      callee: { agentId: string; sessionId: string; token: string };
     }
   /** `existing`: on `duplicate`, the request already asked (a crashed consult's re-run reads its reply). */
   | { ok: false; reason: string; existing?: string };
@@ -129,9 +117,7 @@ interface SenderRow {
   agent_id: string;
   domain: string;
   depth: number;
-  budget_tokens: string;
   priority: 'owner' | 'event';
-  expires_at: Date;
   closed_at: Date | null;
   revoked_at: Date | null;
 }
@@ -146,9 +132,9 @@ export async function consultRequest(sql: Sql, deps: GateDeps, input: ConsultReq
   const caseId = input.caseId ?? null;
 
   return sql.begin(async (tx): Promise<ConsultRequestResult> => {
-    // The sender row lock serializes this session's consults, so the fan-out and budget counts below hold.
+    // The sender row lock serializes this session's consults, so the fan-out counts below hold.
     const [sender] = await tx<SenderRow[]>`
-      SELECT id, tree_id, agent_id, domain, depth, budget_tokens, priority, expires_at, closed_at, revoked_at
+      SELECT id, tree_id, agent_id, domain, depth, priority, closed_at, revoked_at
       FROM sessions WHERE id = ${input.fromSessionId} FOR UPDATE`;
     if (!sender) return { ok: false, reason: 'session_invalid' };
     const refuse = async (reason: string, evaluated?: Evaluated): Promise<ConsultRequestResult> => {
@@ -168,52 +154,29 @@ export async function consultRequest(sql: Sql, deps: GateDeps, input: ConsultReq
     if (!callee || callee.status !== 'active') return refuse('unknown_or_inactive_target');
     if (callee.runtime !== 'agent') return refuse('target_not_allowed');
 
-    // Depth and cycles: the hop path is the chain of agents from the tree root down to the sender.
+    // Cycles: the hop path is the chain of agents from the tree root down to the sender (depth is data, D-319).
     const depth = sender.depth + 1;
-    if (depth > bounds.maxDepth) return refuse('depth');
     const chain = await tx<{ agent_id: string }[]>`
       WITH RECURSIVE up AS (
         SELECT id, parent_id, agent_id, 0 AS n FROM sessions WHERE id = ${sender.id}
         UNION ALL
-        SELECT s.id, s.parent_id, s.agent_id, up.n + 1 FROM sessions s JOIN up ON s.id = up.parent_id WHERE up.n < 8)
+        SELECT s.id, s.parent_id, s.agent_id, up.n + 1 FROM sessions s JOIN up ON s.id = up.parent_id)
       SELECT agent_id FROM up ORDER BY n DESC`;
     const hops = chain.map((c) => c.agent_id);
     if (hops.includes(input.toAgent)) return refuse('cycle');
     // The same question to the same agent in this tree is asked once; a request cancelled because its callee died
     // (boot recovery, #17) doesn't count, so the consult's re-run can ask again.
-    const [counts] = await tx<{ dup: string | null; mine: number; tree: number; open_case: number }[]>`
-      SELECT
-        (array_agg(id::text ORDER BY created_at DESC) FILTER (WHERE tree_id = ${sender.tree_id} AND to_agent = ${input.toAgent}
-                           AND body->'gate'->>'question_sha' = ${questionSha} AND status <> 'cancelled'))[1] AS dup,
-        count(*) FILTER (WHERE from_session = ${sender.id})::int AS mine,
-        count(*) FILTER (WHERE tree_id = ${sender.tree_id})::int AS tree,
-        count(*) FILTER (WHERE ${caseId}::uuid IS NOT NULL AND case_id = ${caseId} AND status = 'open')::int AS open_case
-      FROM agent_messages WHERE kind = 'consult.request'`;
-    if (counts?.dup) return { ...(await refuse('duplicate')), existing: counts.dup } as ConsultRequestResult;
-    if ((counts?.mine ?? 0) >= bounds.perSession) return refuse('fanout_session');
-    if ((counts?.open_case ?? 0) >= bounds.openPerCase) return refuse('fanout_case');
-    if ((counts?.tree ?? 0) >= bounds.perTree) return refuse('fanout_tree');
-
-    // Child budget (§6.3): min(requested, share × remaining). Remaining counts the sender's own spend and every
-    // child it opened: a live child holds its whole budget; a closed one holds only what it spent (the rest is
-    // refunded at close).
-    const [budget] = await tx<{ spent: string; children: string }[]>`
-      SELECT
-        (SELECT coalesce(sum(tokens), 0) FROM ledger WHERE session_id = ${sender.id})::text AS spent,
-        (SELECT coalesce(sum(CASE
-            WHEN c.closed_at IS NULL AND c.revoked_at IS NULL AND c.expires_at > ${now} THEN c.budget_tokens
-            ELSE least(c.budget_tokens, (SELECT coalesce(sum(l.tokens), 0) FROM ledger l WHERE l.session_id = c.id))
-          END), 0) FROM sessions c WHERE c.parent_id = ${sender.id})::text AS children`;
-    const remaining = Number(sender.budget_tokens) - Number(budget?.spent ?? 0) - Number(budget?.children ?? 0);
-    const cap = Math.floor(bounds.childShare * Math.max(0, remaining));
-    const childBudget = Math.min(input.requestedBudgetTokens ?? cap, cap);
-    if (!(childBudget > 0)) return refuse('budget');
+    const [dup] = await tx<{ id: string }[]>`
+      SELECT id::text FROM agent_messages
+      WHERE kind = 'consult.request' AND tree_id = ${sender.tree_id} AND to_agent = ${input.toAgent}
+        AND body->'gate'->>'question_sha' = ${questionSha} AND status <> 'cancelled'
+      ORDER BY created_at DESC LIMIT 1`;
+    if (dup) return { ...(await refuse('duplicate')), existing: dup.id } as ConsultRequestResult;
 
     const deadline = new Date(now.getTime() + (request.mode === 'thorough' ? bounds.thoroughDeadlineMs : bounds.quickDeadlineMs));
     const calleeSession = await openSessionTx(tx, deps, {
       agentId: input.toAgent, domain: sender.domain, originChannel: 'consult', caseId, parentId: sender.id,
-      ttlSeconds: Math.ceil((deadline.getTime() - now.getTime() + SESSION_MARGIN_MS) / 1000),
-      budgetTokens: childBudget, priority: sender.priority,
+      priority: sender.priority, lane: input.lane ?? null,
     });
 
     const [{ id: messageId } = { id: '' }] = await tx<{ id: string }[]>`SELECT uuidv7()::text AS id`;
@@ -223,7 +186,7 @@ export async function consultRequest(sql: Sql, deps: GateDeps, input: ConsultReq
     const activation = consultActivation(await activationOf(tx, sender.id), input.toAgent, questionSha);
     const body: JsonObject = {
       request: request as unknown as JsonValue,
-      gate: { callee_session: calleeSession.id, budget_tokens: childBudget, question_sha: questionSha, activation },
+      gate: { callee_session: calleeSession.id, question_sha: questionSha, activation },
     };
     await tx`
       INSERT INTO agent_messages (id, tree_id, corr_id, parent_id, kind, from_session, from_agent, to_agent, case_id,
@@ -233,11 +196,11 @@ export async function consultRequest(sql: Sql, deps: GateDeps, input: ConsultReq
               ${tx.json(body)}, 'open', ${now})`;
     await recordInternal(tx, sender, ev, messageId, now);
     await audit(tx, { actor: 'gate', event: 'consult.request', sessionId: sender.id, ref: messageId,
-      payload: { to: input.toAgent, callee_session: calleeSession.id, depth, budget_tokens: childBudget,
+      payload: { to: input.toAgent, callee_session: calleeSession.id, depth,
         mode: request.mode, want: request.want } });
     return {
       ok: true, messageId, treeId: sender.tree_id, deadline,
-      callee: { agentId: input.toAgent, sessionId: calleeSession.id, token: calleeSession.token, budgetTokens: childBudget },
+      callee: { agentId: input.toAgent, sessionId: calleeSession.id, token: calleeSession.token },
     };
   });
 }
@@ -279,7 +242,7 @@ export async function submitConsultReply(sql: Sql, deps: GateDeps, input: { sess
 
   return sql.begin(async (tx): Promise<ConsultReplyResult> => {
     const [session] = await tx<SenderRow[]>`
-      SELECT id, tree_id, agent_id, domain, depth, budget_tokens, priority, expires_at, closed_at, revoked_at
+      SELECT id, tree_id, agent_id, domain, depth, priority, closed_at, revoked_at
       FROM sessions WHERE id = ${input.sessionId}`;
     if (!session) return { ok: false, reason: 'session_invalid' };
     const [req] = await tx<RequestRow[]>`
@@ -335,8 +298,9 @@ export type ConsultAwaitResult =
 
 /**
  * The caller's long-poll (`consult_await`, §6.3/§6.4): holds up to `holdMs` (capped at 90 s) for the reply, then
- * answers `pending`. Past the deadline an open consult becomes `timed_out` (guarded, idempotent). A harness caller
- * passes `holdMs: 0` (it never holds).
+ * answers `pending`. An open consult whose callee session ended (closed or revoked) without answering becomes
+ * `timed_out` (guarded, idempotent): nobody can answer it any more. The deadline never times it out (D-317). A harness
+ * caller passes `holdMs: 0` (it never holds).
  */
 export async function awaitConsultReply(sql: Sql, deps: GateDeps, input: { messageId: string; holdMs?: number; pollMs?: number },
   bounds: Readonly<ConsultBounds> = CONSULT_BOUNDS): Promise<ConsultAwaitResult> {
@@ -344,10 +308,13 @@ export async function awaitConsultReply(sql: Sql, deps: GateDeps, input: { messa
   const pollMs = Math.max(50, input.pollMs ?? 250);
   const until = Date.now() + holdMs;
   for (;;) {
-    const [row] = await sql<{ status: string; deadline: Date; reply_id: string | null; reply: unknown; reply_at: Date | null }[]>`
-      SELECT q.status, q.deadline, r.id AS reply_id, r.body AS reply, r.created_at AS reply_at
+    const [row] = await sql<{ status: string; deadline: Date; reply_id: string | null; reply: unknown; reply_at: Date | null;
+      callee_gone: boolean }[]>`
+      SELECT q.status, q.deadline, r.id AS reply_id, r.body AS reply, r.created_at AS reply_at,
+             coalesce(s.closed_at IS NOT NULL OR s.revoked_at IS NOT NULL, false) AS callee_gone
       FROM agent_messages q
       LEFT JOIN agent_messages r ON r.parent_id = q.id AND r.kind = 'consult.reply'
+      LEFT JOIN sessions s ON s.id = (q.body->'gate'->>'callee_session')::uuid
       WHERE q.id = ${input.messageId} AND q.kind = 'consult.request'
       ORDER BY r.created_at LIMIT 1`;
     if (!row) return { status: 'not_found' };
@@ -356,7 +323,7 @@ export async function awaitConsultReply(sql: Sql, deps: GateDeps, input: { messa
         late: row.reply_at !== null && row.reply_at > row.deadline };
     }
     if (row.status === 'cancelled' || row.status === 'rejected' || row.status === 'timed_out') return { status: row.status };
-    if (row.deadline <= clock(deps)) {
+    if (row.callee_gone) {
       if ((await expireConsults(sql, deps, input.messageId)).length > 0) return { status: 'timed_out' };
       continue; // lost a race with the reply or another sweep: re-read
     }
@@ -365,15 +332,20 @@ export async function awaitConsultReply(sql: Sql, deps: GateDeps, input: { messa
   }
 }
 
-/** Marks open consults past their deadline `timed_out` (orch's timer, or one message). Returns the ids changed. */
-export async function expireConsults(sql: Sql, deps: GateDeps, messageId?: string): Promise<string[]> {
-  const now = clock(deps);
+/**
+ * Marks `timed_out` the open consults whose callee session ended (closed when its run ended, or revoked by the owner)
+ * without answering: no reply can come any more (orch's timer, or one message). Never on the clock (D-317). Returns the
+ * ids changed.
+ */
+export async function expireConsults(sql: Sql, _deps: GateDeps, messageId?: string): Promise<string[]> {
   return sql.begin(async (tx) => {
     const rows = await tx<{ id: string; case_id: string | null }[]>`
-      UPDATE agent_messages SET status = 'timed_out'
-      WHERE kind = 'consult.request' AND status = 'open' AND deadline <= ${now}
-        AND (${messageId ?? null}::uuid IS NULL OR id = ${messageId ?? null})
-      RETURNING id, case_id`;
+      UPDATE agent_messages q SET status = 'timed_out'
+      FROM sessions s
+      WHERE q.kind = 'consult.request' AND q.status = 'open' AND s.id = (q.body->'gate'->>'callee_session')::uuid
+        AND (s.closed_at IS NOT NULL OR s.revoked_at IS NOT NULL)
+        AND (${messageId ?? null}::uuid IS NULL OR q.id = ${messageId ?? null})
+      RETURNING q.id, q.case_id`;
     for (const r of rows) await audit(tx, { actor: 'gate', event: 'consult.timeout', ref: r.id });
     return rows.map((r) => r.id);
   });
@@ -386,7 +358,7 @@ function clock(deps: GateDeps): Date {
 }
 
 function evalSession(s: SenderRow): EvalSession {
-  return { id: s.id, expiresAt: s.expires_at, closedAt: s.closed_at, revokedAt: s.revoked_at };
+  return { id: s.id, closedAt: s.closed_at, revokedAt: s.revoked_at };
 }
 
 /** The trail of an allowed internal action: an `actions` row and a `builtin` execution, both already succeeded. */

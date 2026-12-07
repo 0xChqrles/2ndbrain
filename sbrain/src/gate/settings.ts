@@ -8,14 +8,15 @@ import type { JsonValue } from '../core/hash.js';
 import { audit } from './gateway.js';
 
 /**
- * The attention keys (§11.4): what the notifier reads. Plus `ask_actions` (D-258): the action types (or `"*"`) whose
- * case proposals the owner wants to see as a card before they run, the one `ask` the owner can set until owner rules
- * exist (D-241, D-247). Absent or empty: every proposal executes at once. Plus `muted_conversations` (D-262): the
+ * The attention keys (§11.4): what the notifier reads. `ask_actions` (D-258) is gone (D-318: no approval cards); a
+ * row left stored is read by nothing. Plus `muted_conversations` (D-262): the
  * conversation keys orch stores but never triages (`sbrain route mute`). Plus `heartbeat_minutes` (D-281): the interval
- * between CoS heartbeats, 30 to 60 (default 45).
+ * between CoS heartbeats, any positive number of minutes (default 45; D-322). `interrupt_cap` and `window_card_cap`
+ * are gone (D-322: no interrupt or per-window card cap); a row left stored is read by nothing. `lane_budgets` (D-290) is gone (D-316: no spend cap); a row left
+ * stored is read by nothing. `sender_quota` (D-189) is gone (D-321: no Q-read quota); migration 0027 deletes its row.
  */
 export const OWNER_SETTING_KEYS = ['time_zone', 'decision_windows', 'interrupt_senders', 'after_hours_ok', 'mode',
-  'undated_followup', 'quiet_hours', 'interrupt_cap', 'window_card_cap', 'brief_time', 'sender_quota', 'ask_actions',
+  'undated_followup', 'quiet_hours', 'brief_time',
   'muted_conversations', 'heartbeat_minutes'] as const;
 export type OwnerSettingKey = (typeof OWNER_SETTING_KEYS)[number];
 

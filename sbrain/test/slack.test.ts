@@ -163,9 +163,9 @@ describe('the Slack app manifest', () => {
   const manifest = readFileSync(fileURLToPath(new URL('../../deploy/slack/manifest.yaml', import.meta.url)), 'utf8');
   const scopes = [...manifest.matchAll(/^\s+- ([a-z_.]+:[a-z_.]+)/gm)].map((m) => m[1]);
 
-  it('asks for the read scopes plus chat:write and reactions (send as the owner, D-267), as a user token, over Socket Mode', () => {
+  it('asks for the read scopes plus chat:write, im:write, mpim:write and reactions (send as the owner, D-267; open DMs, D-318), as a user token, over Socket Mode', () => {
     expect(scopes.sort()).toEqual(['channels:history', 'channels:read', 'chat:write', 'files:read', 'groups:history', 'groups:read',
-      'im:history', 'im:read', 'mpim:history', 'mpim:read', 'reactions:read', 'reactions:write', 'users:read']);
+      'im:history', 'im:read', 'im:write', 'mpim:history', 'mpim:read', 'mpim:write', 'reactions:read', 'reactions:write', 'users:read']);
     expect(manifest).not.toMatch(/^\s*bot:/m);
     expect(manifest).not.toMatch(/^\s*bot_user:/m);
     expect(manifest).toMatch(/^\s*socket_mode_enabled: true\s*(#.*)?$/m);
@@ -226,6 +226,8 @@ describe('fetchSlackWebApi (local mock server)', () => {
       { id: 'G2', is_mpim: true, is_private: true }], response_metadata: { next_cursor: '' } } });
     expect(await api().listConversations(null)).toEqual({ conversations: [{ id: 'C1', type: 'channel' }, { id: 'G1', type: 'group' },
       { id: 'D1', type: 'im' }, { id: 'G2', type: 'mpim' }], next: null });
+    // Archived conversations are swept too (D-321).
+    expect(new URL(seen.at(-1)?.url ?? '', base).searchParams.get('exclude_archived')).toBe('false');
   });
 
   it('waits out a 429 per Retry-After, and surfaces Slack errors', async () => {
@@ -416,9 +418,9 @@ describe.skipIf(!TEST_DB_URL)('Slack ingestion (live database)', () => {
     expect(await rawCount()).toBe(5);
   });
 
-  it('sweeps history after the cursor, with thread replies, and advances the cursor only when complete', async () => {
+  it('sweeps the whole history on the first run, then after the cursor, with thread replies (D-321)', async () => {
     const f = new FakeSlack();
-    const old = '1795000000.000100'; // older than the 7-day backfill
+    const old = '1795000000.000100'; // weeks old: the first sweep reads it too (no lookback window)
     f.convs = [
       { conv: { id: 'C0RUNTIME1', type: 'channel' }, messages: [
         msg(old, 'U0ALEX001', 'ancient'),
@@ -436,12 +438,12 @@ describe.skipIf(!TEST_DB_URL)('Slack ingestion (live database)', () => {
     expect(await ingestEvent(db.sql, SRC, envelope('channel-message').payload)).toBe('stored');
 
     const r = await sweepHistory(db.sql, SRC, f, { now: NOW });
-    expect(r).toEqual({ conversations: 3, stored: 4, duplicates: 1, incomplete: [] });
-    expect(await rawCount()).toBe(5);
+    expect(r).toEqual({ conversations: 3, stored: 5, duplicates: 1, incomplete: [] });
+    expect(await rawCount()).toBe(6);
     expect(await cursor('C0RUNTIME1')).toBe('1796115800.000400');
     expect(await cursor('D0ALEX0001')).toBe('1796115750.000500');
     expect(await cursor('G0GROUP001')).toBeNull();
-    expect(f.historyCalls[0]).toEqual({ channel: 'C0RUNTIME1', oldest: toTs(new Date(NOW.getTime() - 7 * 24 * 3_600_000)) });
+    expect(f.historyCalls[0]).toEqual({ channel: 'C0RUNTIME1', oldest: '0' });
 
     // The owner's thread reply came only from the sweep, and is outbound.
     const [reply] = await db.sql<{ payload: unknown }[]>`SELECT payload FROM raw_inbound WHERE external_id = 'C0RUNTIME1:1796115660.000200'`;
@@ -456,19 +458,20 @@ describe.skipIf(!TEST_DB_URL)('Slack ingestion (live database)', () => {
     expect(await cursor('C0RUNTIME1')).toBe('1796115900.000600');
   });
 
-  it('a capped or failing conversation keeps its cursor, and does not block the others', async () => {
+  it('a busy conversation is read to its end (no page cap); a failing one keeps its cursor and blocks no other', async () => {
     const f = new FakeSlack();
     f.convs = [
       { conv: { id: 'C0BUSY0001', type: 'channel' }, messages: Array.from({ length: 5 }, (_, i) => msg(`17961156${i}0.000000`, 'U0ALEX001', `m${i}`)) },
       { conv: { id: 'D0ALEX0001', type: 'im' }, messages: [msg('1796115750.000500', 'U0ALEX001', 'thanks!')] },
     ];
-    const r = await sweepHistory(db.sql, SRC, f, { now: NOW, maxPages: 2 }); // 2 pages × 2 messages < 5
-    expect(r).toMatchObject({ stored: 5, incomplete: ['C0BUSY0001'] });
-    expect(await cursor('C0BUSY0001')).toBeNull();
+    const r = await sweepHistory(db.sql, SRC, f, { now: NOW }); // 3 pages of 2 messages
+    expect(r).toMatchObject({ stored: 6, incomplete: [] });
+    expect(await cursor('C0BUSY0001')).toBe('1796115640.000000');
     expect(await cursor('D0ALEX0001')).toBe('1796115750.000500');
     f.failHistory = true;
     expect(await sweepHistory(db.sql, SRC, f, { now: NOW })).toMatchObject({ stored: 0, incomplete: ['C0BUSY0001', 'D0ALEX0001'] });
     expect(await cursor('D0ALEX0001')).toBe('1796115750.000500');
+    expect(await cursor('C0BUSY0001')).toBe('1796115640.000000');
   });
 
   it('the connector loop: sweep on hello, store then ack, reconnect on disconnect, stop on abort', async () => {

@@ -126,6 +126,8 @@ function errorCode(err: unknown): string {
 
 // ─────────────────────────────── action ───────────────────────────────
 
+/** What bodyWithMarker appends: a blank line and `<!-- sbrain:idem:<64 hex> -->`. */
+const MARKER_CHARS = '\n\n<!-- sbrain:idem: -->'.length + 64;
 const Owner = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 const Name = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}$/;
 
@@ -135,20 +137,20 @@ export const GithubIssueCreateParams = z.strictObject({
     return rest.length === 0 && o !== undefined && n !== undefined && Owner.test(o) && Name.test(n);
   }, 'owner/name'),
   title: z.string().min(1).max(256).regex(/^[^\r\n]*$/),
-  body: z.string().max(60_000),
-  labels: z.array(z.string().min(1).max(50).regex(/^[^\r\n,]*$/)).max(10).default([]),
+  /** GitHub's own body limit (65 536) less the idempotency marker bodyWithMarker appends (D-319). */
+  body: z.string().max(65_536 - MARKER_CHARS),
+  labels: z.array(z.string().min(1).max(50).regex(/^[^\r\n,]*$/)).default([]),
 });
 export type GithubIssueCreateParams = z.infer<typeof GithubIssueCreateParams>;
 
 /**
- * The domains the executor serves (D-124). A domain absent here has no executor (`no_executor_for_domain`). A real
- * domain reaches any repo the token can (the per-domain repo allowlist is gone, D-256); `repos` binds only the
- * synthetic domain, as test hygiene: synthetic content only ever goes to a test repo named in config, never to
- * whatever repo a draft names.
+ * The executor (D-124, D-318): every real domain reaches any repo the token can; nothing to configure per domain.
+ * `domains.synthetic.repos` binds only the synthetic domain, as test hygiene: synthetic content only ever goes to a
+ * test repo named in config, never to whatever repo a draft names; without it the synthetic domain has no executor.
  */
 export interface GitHubExecutorConfig {
   client: GitHubClient;
-  domains: Readonly<Partial<Record<string, { repos?: readonly string[] | 'any' }>>>;
+  domains?: Readonly<Partial<Record<string, { repos?: readonly string[] | 'any' }>>>;
   /** How far reconcile pages through recent issues before giving up with `unknown`. */
   reconcilePages?: number;
 }
@@ -168,9 +170,10 @@ export function repoRef(repo: string): RepoRef {
 }
 
 function unavailableReason(cfg: GitHubExecutorConfig | null, domain: string, repo: string): string | null {
-  const d = cfg?.domains[domain];
-  if (!cfg || !d) return 'no_executor_for_domain';
+  // Every real domain (D-318): without a token the send fails cleanly at execution (`github_not_configured`).
   if (domain !== 'synthetic') return null;
+  const d = cfg?.domains?.[domain];
+  if (!cfg || !d) return 'no_executor_for_domain';
   if (d.repos === undefined || d.repos === 'any') return 'synthetic_needs_repo_allowlist';
   const want = repo.toLowerCase();
   return d.repos.some((r) => r.toLowerCase() === want) ? null : 'repo_not_allowed_for_domain';
@@ -200,7 +203,8 @@ export function githubIssueCreate(cfg: GitHubExecutorConfig | null): ActionSpec<
     },
     async execute(p, { idemKey, domain }) {
       const deny = unavailableReason(cfg, domain, p.repo);
-      if (deny !== null || !cfg) throw new NotSentError(deny ?? 'no_executor_for_domain');
+      if (deny !== null) throw new NotSentError(deny);
+      if (!cfg) throw new NotSentError('github_not_configured');
       const repo = repoRef(p.repo);
       const issue = await cfg.client.createIssue(repo, { title: p.title, body: bodyWithMarker(p.body, idemKey), labels: p.labels });
       return { externalRef: `github:${repo.owner}/${repo.name}#${issue.number}`, result: { number: issue.number, url: issue.htmlUrl } };

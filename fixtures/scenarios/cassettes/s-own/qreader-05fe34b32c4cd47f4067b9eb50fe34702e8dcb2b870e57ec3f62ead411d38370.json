@@ -1,0 +1,38 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "05fe34b32c4cd47f4067b9eb50fe34702e8dcb2b870e57ec3f62ead411d38370",
+  "output": {
+    "v": 1,
+    "kind": "commitment_by_owner",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.85,
+    "people": [],
+    "asks": [],
+    "commitments": [
+      {
+        "who": "owner",
+        "to_owner": false,
+        "text": "Owner will look into the flaky test",
+        "due_text": null,
+        "quote": "I'll look into the flaky test"
+      }
+    ],
+    "claimed_urgency": "none",
+    "gist": "Owner says in the runtime channel that they'll look into the flaky test."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 449,
+    "cacheReadTokens": 2881,
+    "cacheWriteTokens": 1285,
+    "thinkingTokens": 79,
+    "durationMs": 4203,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:30:07.908Z"
+}

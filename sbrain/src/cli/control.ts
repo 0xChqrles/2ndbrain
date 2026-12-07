@@ -1,23 +1,22 @@
 // The owner's control commands (M3, issue #31; ACTIONS.md §9.5 "Revocation", §9.8; D-71; as built: D-195 to D-198).
 // Each one goes through a gate or orch function that audits it.
 //
-//   revoke approval <id>          nothing it authorized and not yet started executes
 //   revoke session <id>           the session and its consult callees: tokens refused at once, its proposals never execute
 //   revoke tree <id>              every session of a case tree
 //   revoke source <id>            ingestion stops; the stored credential the CLI knows is deleted (provider side: manual)
 //   agent pause|resume <id>       a DB override: no session opens for it, its jobs wait, the consult rule skips it
-//   pause [reason] | unpause      the soft pause: no new activation starts; pending cards can still be decided
+//   pause [reason] | unpause      the soft pause: no new activation starts; queued actions still run
 //   case list | restart <id> | close <id>   the cases a halt left paused
 
 import { existsSync, rmSync } from 'node:fs';
 import type { Sql } from '../core/db.js';
 import { revokeSession, revokeSource } from '../gate/control.js';
-import { revokeApproval, revokeTree, type GateDeps } from '../gate/gateway.js';
+import { revokeTree, type GateDeps } from '../gate/gateway.js';
 import { clearPause, setPause } from '../gate/halt.js';
 import { closeCase, pausedCases, restartCase, setAgentStatus } from '../orch/control.js';
 
 export const CONTROL_USAGE = `usage:
-  sbrain revoke approval|session|tree|source <id>
+  sbrain revoke session|tree|source <id>
   sbrain agent pause|resume <agent id>
   sbrain pause [reason] | sbrain unpause
   sbrain case list | restart <case id> | close <case id>`;
@@ -64,12 +63,7 @@ export async function runControl(argv: readonly string[], sql: Sql, io: ControlI
         return 0;
       }
       const uid = needId();
-      if (!uid || (sub !== 'approval' && sub !== 'session' && sub !== 'tree')) return usage();
-      if (sub === 'approval') {
-        const ok = await revokeApproval(sql, uid, ACTOR);
-        io.out(ok ? `approval ${uid} revoked: nothing it authorized and not yet started will execute` : `approval ${uid}: not found or already revoked`);
-        return ok ? 0 : 1;
-      }
+      if (!uid || (sub !== 'session' && sub !== 'tree')) return usage();
       const n = sub === 'session' ? await revokeSession(sql, uid, ACTOR) : await revokeTree(sql, uid, ACTOR);
       io.out(`${n} session(s) revoked: their tokens are refused at the metering proxy and the gate, and nothing they `
         + 'proposed executes');
@@ -87,7 +81,7 @@ export async function runControl(argv: readonly string[], sql: Sql, io: ControlI
     case 'pause': {
       const r = await setPause(sql, { actor: ACTOR, reason: [sub, id, ...rest].filter(Boolean).join(' ') || null });
       if (!r.ok) { io.err(r.reason === 'halted' ? 'sbrain is halted, which is stronger than a pause' : 'already paused'); return 1; }
-      io.out('paused: no new activation starts; pending cards can still be decided (sbrain unpause ends it)');
+      io.out('paused: no new activation starts; queued actions still run (sbrain unpause ends it)');
       return 0;
     }
     case 'unpause': {

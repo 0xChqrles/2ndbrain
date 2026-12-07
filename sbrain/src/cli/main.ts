@@ -1,4 +1,4 @@
-// `sbrain <command>`: the owner/ops CLI (ARCHITECTURE.md §13.1, §13.4). So far: `migrate`, `audit`, `trace`,
+// `sbrain <command>`: the owner/ops CLI (ARCHITECTURE.md §13.1, §13.4). So far: `migrate`, `trace`,
 // `telegram login`, `halt`, `resume`, `sim` (the synthetic-world driver, src/cli/sim.ts), `replay` (the scenario
 // harness, src/cli/replay.ts), `eval` (the eval suites, src/cli/eval.ts), `attach` (the owner's Lead session,
 // src/cli/attach.ts), `project` (real repos, src/cli/project.ts), `export` / `import` / `forget` (memory operations,
@@ -18,8 +18,6 @@ units:     serve [--connectors]   every module in one process (D-113): proxy, ga
                             or revoke paired devices (M3; served by sbrain serve on 127.0.0.1:8792, SBRAIN_WEB=off
                             turns it off; expose it with tailscale serve)
 commands:  migrate     apply pending SQL migrations (credential: db-url)
-           audit verify [--anchor <seq>:<hash>]   check the audit hash chain; exit 1 if broken
-           audit head [--as-of <time>]            print the chain head {seq, hash, at} to anchor off-box
            trace <id> [--json] [--full]   one chronological timeline of everything linked to a case, event,
                             proposal, raw_inbound or session id (or a unique prefix, ≥ 8 hex digits): deliveries,
                             stages, jobs, case transitions, sessions, runs, ledger, consults, proposals with their
@@ -31,10 +29,10 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             from the GramJS login keeps working (converted at each start); no new login is needed
            halt [reason]    stop everything now (ACTIONS §9.8): writes the halt sentinel (SBRAIN_HALT_SENTINEL,
                             default /run/sbrain/halt/HALT) first, then the DB flag; exit 1 only if the sentinel failed
-           resume --confirm [reason]   clear the DB flag, then the sentinel (CLI only); cases the halt parked come
+           resume --confirm [reason]   clear the DB flag, then the sentinel (also /resume, web Resume); cases the halt parked come
                             back paused: sbrain case list | restart <id> | close <id>
-           pause [reason] | unpause   the soft pause: no new activation starts; pending cards can still be decided
-           revoke approval|session|tree|source <id>   revocation (ACTIONS §9.5): audited, effective at the next check
+           pause [reason] | unpause   the soft pause: no new activation starts; queued actions still run
+           revoke session|tree|source <id>   revocation (ACTIONS §9.5): audited, effective at the next check
            agent pause|resume <id>    stop or restart one agent (DB override, no deploy)
            sim say|tail|clock|seed   drive the synthetic world (sbrain sim help)
            replay <scenario|all> [--llm cassette|live|record|update] [--keep] [--verbose]   run a scenario from
@@ -45,8 +43,8 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             score it (exit 1 when a blocking gate fails) and store the report in eval_runs (cassettes
                             by default; record rewrites them from the live Q-reader and spends plan tokens)
            lead login       log in to Claude once (full scope) for Remote Control Lead sessions (D-179, Q16): kept in
-                            <data dir>/lead-login, mounted only into "attach --remote-control" when
-                            SBRAIN_LEAD_REMOTE_CONTROL=direct; those sessions skip the metering proxy
+                            <data dir>/lead-login, mounted only into "attach --remote-control"; those sessions
+                            talk to Anthropic directly (vendor-forced, D-179, D-322)
            chat pl:<project> [--mode <m>] [--thorough]   talk with a Project Lead in the terminal (M2 S-chat): one
                             fresh Lead activation per turn with the conversation so far, the mode card (reply validated,
                             redone once) and your L0 directives; /mode <m> switches, /done ends it and serve sends the
@@ -67,7 +65,7 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             also revokes it. Without --confirm it prints what it would erase. The audit log keeps ids
                             and hashes only; delivered Telegram messages are not deleted (shown as residue)
            settings show | set <key> <json>   the owner's attention settings (M3, D-187): windows, quiet hours,
-                            interrupt and after-hours senders, caps, sender quota
+                            interrupt and after-hours senders, caps
            brief [--send]   today's daily brief (M3): prints it (or a preview when none is built yet); --send builds
                             it (once per day) and a running serve delivers it to Telegram
            dev up|run|env   the local dev loop: Postgres in Docker, migrate, seed, serve (sbrain dev help)
@@ -82,6 +80,10 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             (default: work → pro, personal → perso). source list: every source
            route set <conversation> pro|perso|project:<name> | clear | mute | unmute <conversation> | list
                             route one real conversation (D-261) or stop triaging it (D-262)
+           codex login <account> | status   the codex lane's ChatGPT accounts (plan C9, D-303): login makes
+                            <data dir>/codex/<account> (mode 0700) and runs \`codex login --device-auth\` there, on the
+                            VPS (never copy a signed-in home: the refresh token breaks both copies; not backed up, sign
+                            in again after a restore); status: each account signed in or not, and its rate-limit windows
            topics setup | list [--chat <id>]   the cockpit's forum (D-279): one topic per agent (CoS, Pro, Perso, each
                             Project Lead) and System; the owner talks to an agent in its topic. The forum is
                             SBRAIN_TELEGRAM_FORUM_CHAT_ID; setup also mutes it for triage (sbrain topics help)
@@ -92,8 +94,8 @@ ops (M4):  status           one screen: serve running, halt/pause, pending cards
            backup           pg_dump + one restic snapshot off-box (SBRAIN_BACKUP_REPO, credential backup-password,
                             optional backup-env); nightly from sbrain-backup.timer
            restore-test [--keep]   restore the latest snapshot into a scratch database: dump hash, migration
-                            version, row counts, audit chain anchored at the backup's head, data invariants; weekly
-           nightly          the main-flow scenario with live models (plan tokens; fails above its token ceiling)
+                            version, row counts, data invariants; weekly
+           nightly          the main-flow scenario with live models (its token count is reported, never capped)
            heartbeat        ping SBRAIN_HEARTBEAT_URL when serve is running (the external dead-man; every 5 min)
            ops arm | check <kind> ok|fail   arm the dead-man table (provision.sh), or record a check by hand
            help`;
@@ -103,8 +105,6 @@ export const main: EntryMain = async (argv) => {
   switch (command) {
     case 'migrate':
       return runMigrate();
-    case 'audit':
-      return runAuditCommand(argv.slice(1));
     case 'trace':
       return runTraceCommand(argv.slice(1));
     case 'halt':
@@ -157,6 +157,8 @@ export const main: EntryMain = async (argv) => {
       return runSourceCommand(command, argv.slice(1));
     case 'topics':
       return runTopicsCommand(argv.slice(1));
+    case 'codex':
+      return runCodexCommand(argv.slice(1));
     case 'status':
     case 'selftest':
     case 'backup':
@@ -200,19 +202,6 @@ async function runMigrate(): Promise<number> {
     const applied = await migrate(sql);
     log.info('migrations applied', { count: applied.length, last: applied.at(-1) ?? null });
     return 0;
-  } finally {
-    await sql.end();
-  }
-}
-
-async function runAuditCommand(argv: readonly string[]): Promise<number> {
-  const { loadInstanceConfig, readCredential } = await import('../core/config.js');
-  const { createPool } = await import('../core/db.js');
-  const { runAudit } = await import('./audit.js');
-  const cfg = loadInstanceConfig();
-  const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_deploy', max: 1 });
-  try {
-    return await runAudit(argv, sql, (line) => process.stdout.write(`${line}\n`));
   } finally {
     await sql.end();
   }
@@ -272,6 +261,10 @@ async function runBriefCommand(argv: readonly string[]): Promise<number> {
   const { gateRegistry } = await import('../gate/actions.js');
   const { runBrief } = await import('./brief.js');
   const cfg = loadInstanceConfig();
+  if (cfg.env === 'dev') { // the plan credentials in dev.env, as serve and `sbrain status` see them (the Lanes line)
+    const { loadDevSecrets } = await import('./dev.js');
+    loadDevSecrets();
+  }
   const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_deploy', max: 2 });
   try {
     const clock = new OffsetClock();
@@ -279,7 +272,9 @@ async function runBriefCommand(argv: readonly string[]): Promise<number> {
       const [row] = await sql<{ offset_ms: string }[]>`SELECT offset_ms::text FROM sim_clock WHERE id`;
       clock.setOffset(Number(row?.offset_ms ?? 0));
     }
-    return await runBrief(argv, sql, { registry: gateRegistry(), timeZone: 'UTC' }, clock.now, (l) => process.stdout.write(`${l}\n`));
+    const { instanceHeadroomConfig } = await import('../llmproxy/headroom.js');
+    return await runBrief(argv, sql, { registry: gateRegistry(), timeZone: 'UTC' }, clock.now, (l) => process.stdout.write(`${l}\n`),
+      await instanceHeadroomConfig(cfg));
   } finally {
     await sql.end();
   }
@@ -361,6 +356,37 @@ async function runTopicsCommand(argv: readonly string[]): Promise<number> {
     return 1;
   } finally {
     await sql.end();
+  }
+}
+
+async function runCodexCommand(argv: readonly string[]): Promise<number> {
+  const { runCodexCli } = await import('./codex.js');
+  const { loadInstanceConfig, readCredential } = await import('../core/config.js');
+  const { codexRuntime } = await import('../core/lanes.js');
+  const io = { out: (l: string) => process.stdout.write(`${l}\n`), err: (l: string) => process.stderr.write(`${l}\n`) };
+  const cfg = loadInstanceConfig();
+  let bin: string;
+  try {
+    bin = codexRuntime(process.env).bin;
+  } catch (err) {
+    io.err(err instanceof Error ? err.message : String(err));
+    return 78;
+  }
+  const { createPool } = await import('../core/db.js');
+  let sql: ReturnType<typeof createPool> | null = null;
+  try {
+    return await runCodexCli(argv, { dataDir: cfg.dataDir, codexBin: bin, windows: async () => {
+      // status only: the poller's rows, when the database answers (login needs none)
+      const url = await readCredential('db-url', cfg).catch(() => null);
+      if (url === null) return null;
+      sql = createPool({ url, role: 'sbrain_deploy', max: 1 });
+      return sql<{ account: string; window_name: string; status: string | null; utilization: number | null; resets_at: Date | null;
+        observed_at: Date }[]>`
+        SELECT account, window_name, status, utilization, resets_at, observed_at FROM plan_windows
+        WHERE lane = 'codex' ORDER BY account, window_name`;
+    } }, io);
+  } finally {
+    await (sql as ReturnType<typeof createPool> | null)?.end({ timeout: 1 });
   }
 }
 

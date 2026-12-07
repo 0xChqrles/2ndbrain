@@ -1,6 +1,6 @@
 // The ops commands (M4; ARCHITECTURE.md §13.1, §13.4; deploy/systemd runs them from timers):
 //
-//   sbrain status                       one screen: serve, halt, cards, jobs, alerts, checks, connectors, plan windows
+//   sbrain status                       one screen: serve, halt, cards, jobs, alerts, checks, connectors, lanes, plan windows
 //   sbrain selftest [--all]             instance checks + the main-flow scenario (or all) on cassettes; exit 1 on failure
 //   sbrain backup                       pg_dump + restic snapshot off-box (SBRAIN_BACKUP_REPO, credential backup-password)
 //   sbrain restore-test [--keep]        restore the latest snapshot into a scratch database and check it
@@ -41,7 +41,8 @@ export async function runOps(command: string, argv: readonly string[], io: Io): 
     switch (command) {
       case 'status': {
         const { statusLines } = await import('../ops/status.js');
-        for (const l of await statusLines(sql)) io.out(l);
+        const { instanceHeadroomConfig } = await import('../llmproxy/headroom.js');
+        for (const l of await statusLines(sql, new Date(), await instanceHeadroomConfig(cfg, env))) io.out(l);
         return 0;
       }
       case 'selftest': {
@@ -65,7 +66,7 @@ export async function runOps(command: string, argv: readonly string[], io: Io): 
         const { backup, restoreTest } = await import('../ops/backup.js');
         if (command === 'backup') {
           const r = await backup(c, sql);
-          io.out(r.ok ? `backup ok: snapshot ${r.snapshot}, dump ${r.manifest?.dump_bytes} bytes, audit seq ${r.manifest?.audit_head?.seq ?? '-'}`
+          io.out(r.ok ? `backup ok: snapshot ${r.snapshot}, dump ${r.manifest?.dump_bytes} bytes`
             : `backup FAILED: ${r.error}`);
           return r.ok ? 0 : 1;
         }
@@ -76,20 +77,21 @@ export async function runOps(command: string, argv: readonly string[], io: Io): 
       }
       case 'nightly': {
         if (argv.length > 0) return usage(io);
-        const oauth = await readCredential('claude-oauth-token', cfg, env).catch(() => (cfg.env === 'dev' ? env['CLAUDE_CODE_OAUTH_TOKEN'] : undefined));
-        if (!oauth) {
-          io.err('nightly needs the Claude subscription token (credential claude-oauth-token; CLAUDE_CODE_OAUTH_TOKEN in dev)');
+        const { claudeCredentials, loadLanes } = await import('../core/lanes.js');
+        const lanes = await loadLanes(cfg, env);
+        const credentials = claudeCredentials(lanes); // every configured Claude lane (D-315)
+        if (Object.keys(credentials).length === 0) {
+          io.err('nightly needs a Claude credential (claude-oauth-token, claude-oauth-token-b or anthropic-api-key)');
           return 78;
         }
-        const { geminiKey } = await import('../llmproxy/main.js');
-        const { nightly, NIGHTLY_MAX_TOKENS } = await import('../ops/selftest.js');
+        const { nightly } = await import('../ops/selftest.js');
         const r = await nightly({ sql, serverUrl: env['SBRAIN_REPLAY_DATABASE_URL'] ?? dbUrl, log: quiet(io.log),
-          live: { oauthToken: oauth, geminiKey: await geminiKey(env), ...(env['SBRAIN_CLAUDE_BIN'] ? { claudeBin: env['SBRAIN_CLAUDE_BIN'] } : {}) } });
+          live: { credentials, geminiKey: lanes.gemini?.key ?? null, ...(env['SBRAIN_CLAUDE_BIN'] ? { claudeBin: env['SBRAIN_CLAUDE_BIN'] } : {}) } });
         for (const f of r.failures) io.out(`FAIL ${f}`);
-        io.out(`nightly ${r.scenario}: ${r.ok && !r.overBudget ? 'passed' : 'FAILED'}; ${r.ledger.calls} model calls, `
-          + `${r.ledger.tokens} weighted tokens (ceiling ${NIGHTLY_MAX_TOKENS}), ${Math.round(r.ms / 1000)} s`
+        io.out(`nightly ${r.scenario}: ${r.ok ? 'passed' : 'FAILED'}; ${r.ledger.calls} model calls, `
+          + `${r.ledger.tokens} weighted tokens, ${Math.round(r.ms / 1000)} s`
           + `${r.plan.length > 0 ? `; plan windows: ${r.plan.join(', ')}` : ''}`);
-        return r.ok && !r.overBudget ? 0 : 1;
+        return r.ok ? 0 : 1;
       }
       case 'heartbeat': {
         if (argv.length > 0) return usage(io);

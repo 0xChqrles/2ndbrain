@@ -10,7 +10,7 @@ set -a
 . /etc/sbrain/sbrain.env
 set +a
 export CREDENTIALS_DIRECTORY=/etc/sbrain/creds NODE_ENV=production OTEL_SDK_DISABLED=true
-# As in sbrain.service: `sudo sbrain attach` and `chat` sessions find the pinned node and claude first.
-export PATH="/opt/sbrain/claude/bin:/opt/sbrain/node/bin:$PATH"
+# As in sbrain.service: `sudo sbrain attach`, `chat` and `codex login` find the pinned node, claude and codex first.
+export PATH="/opt/sbrain/claude/bin:/opt/sbrain/codex/bin:/opt/sbrain/node/bin:$PATH"
 cd /srv/sbrain/app
 exec /opt/sbrain/node/bin/node /srv/sbrain/app/sbrain/dist/main.js "$@"

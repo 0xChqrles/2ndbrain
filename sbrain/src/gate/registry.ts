@@ -88,12 +88,6 @@ export interface ActionSpec<P extends JsonObject = JsonObject> {
    * after the claim commits, and an ambiguous end is `unknown` + reconcile (§9.6).
    */
   transactional?: boolean;
-  /**
-   * The network the action posts on as the owner, when that network watches automated accounts (ACTIONS §9.3): the
-   * outbox applies the network's send cap (gateway.ts SEND_CAPS) before it claims the execution. An efficiency
-   * control (a banned account is a lost channel), not a permission (D-271).
-   */
-  network?: string;
   execute(p: P, ctx: ExecuteCtx): Promise<ExecuteResult>;
   /** Looks the send up at the provider by its idempotency key; must never send anything itself. */
   reconcile?(p: P, ctx: ReconcileCtx): Promise<ReconcileVerdict>;
@@ -119,6 +113,18 @@ export class Registry {
   }
 }
 
-// The URL / email / @mention extractors live in core/containment.ts so the runner's draft check and the gate's
-// derive() and sink check use the same ones.
-export { extractMentions, extractUrls } from '../core/containment.js';
+// The URL / email / @mention extractors behind derive() (chat.send, slack.*, github.*): what the card lists.
+
+const URL_RE = /\bhttps?:\/\/[^\s<>"')\]]+/gi;
+const EMAIL_RE = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi;
+const MENTION_RE = /(?<![\w@])@[A-Za-z0-9][A-Za-z0-9._-]{0,63}/g;
+
+export function extractUrls(text: string): string[] {
+  return [...new Set(text.match(URL_RE) ?? [])];
+}
+
+export function extractMentions(text: string): string[] {
+  const emails = new Set(text.match(EMAIL_RE) ?? []);
+  const mentions = (text.match(MENTION_RE) ?? []).filter((m) => ![...emails].some((e) => e.includes(m)));
+  return [...new Set([...emails, ...mentions])];
+}

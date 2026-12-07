@@ -57,9 +57,12 @@ describe('serve: a mission\'s workspace and the fixture engine', () => {
   });
 
   it('the fixture engine answers a background run with its scripted reply, or refuses', async () => {
-    const input: AgentRunInput = { agentId: 'mission', purpose: 'mission', sessionToken: 't', cwd: '/w', prompt: 'p', directives: [], timeoutMs: 1000 };
+    const input: AgentRunInput = { agentId: 'mission', purpose: 'mission', sessionToken: 't', cwd: '/w', prompt: 'p', directives: [], idleMs: 1000 };
     expect(await port({ kind: 'fixture', reply: {}, agentRunReply: (c) => `${c.agentId}:${c.purpose}:${c.cwd}` }).run(input))
-      .toEqual({ text: 'mission:mission:/w', engineSessionId: null });
+      .toEqual({ text: 'mission:mission:/w', engineSessionId: null, usage: null, engine: 'fixture' }); // through fixtureDriver (plan M1)
+    // a codex pin with no codex account configured: refused before any process (D-305)
+    await expect(port({ kind: 'fixture', reply: {} }).run({ ...input, codex: { account: 'main' }, model: { model: 'gpt-6.2-sol', effort: 'medium' } }))
+      .rejects.toThrow(/codex account main is not configured/);
     await expect(port({ kind: 'fixture', reply: {} }).run(input)).rejects.toThrow(/claude-cli/);
   });
 });
@@ -112,7 +115,7 @@ describe.skipIf(!TEST_DB_URL)('missions (live database)', () => {
     if (!r.ok) throw new Error(r.error);
     return r.mission_id;
   };
-  const session = () => openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1000 });
+  const session = () => openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
   const drain = () => drainJobs(db.sql, { handlers: pipelineHandlers(deps), taskFilter: claimableTasks(deps), backoffMs: () => 0 });
   /** Missions other tests left open are closed, so a sweep here only sees this test's. */
   const closeOthers = () => db.sql`UPDATE missions SET status = 'done' WHERE status IN ('queued', 'running', 'reviewing')`;
@@ -301,7 +304,7 @@ describe.skipIf(!TEST_DB_URL)('missions (live database)', () => {
       if (i.purpose !== 'mission') return 'ok';
       const [s] = await db.sql<{ session_id: string }[]>`SELECT session_id::text FROM runs WHERE trigger_ref = ${id} AND agent_id = 'mission'`;
       seen = { sessionId: s?.session_id ?? '' };
-      const note = await tools.notifyOwner({ sessionId: seen.sessionId, agentId: 'mission', text: 'Need your passport number', when: 'now', dedupKey: `n-${id}` });
+      const note = await tools.notifyOwner({ sessionId: seen.sessionId, agentId: 'mission', text: 'Need your passport number', when: 'now', urgent: false, dedupKey: `n-${id}` });
       expect(note.ok).toBe(true);
       const child = await tools.missionStart({ sessionId: seen.sessionId, agentId: 'mission', ownerAgent: 'mission',
         brief: { v: 1, title: null, brief: 'Book the cheapest one', repo: null }, idemKey: `child-${id}` });
@@ -316,7 +319,7 @@ describe.skipIf(!TEST_DB_URL)('missions (live database)', () => {
       .toEqual([{ owner_agent: 'lead:perso', created_by_agent: 'mission' }]);
   });
 
-  it('missions run on their own worker: at most missionConcurrency at once, never on the pipeline\'s slots', async () => {
+  it('missions run on their own worker, every queued one at once (no cap, D-317), never on the pipeline\'s worker', async () => {
     await db.sql`UPDATE jobs SET status = 'done' WHERE status IN ('queued', 'running')`;
     const release: (() => void)[] = [];
     let running = 0;
@@ -330,12 +333,12 @@ describe.skipIf(!TEST_DB_URL)('missions (live database)', () => {
       return 'done';
     };
     const ids = [await start(), await start(), await start()];
-    const orch = startOrch({ ...deps, pollMs: 20, outboxMs: 60_000, sweepMs: 60_000, concurrency: 1, missionConcurrency: 2 });
+    const orch = startOrch({ ...deps, pollMs: 20, outboxMs: 60_000, sweepMs: 60_000 });
     try {
       const until = async (f: () => boolean) => { for (let i = 0; i < 200 && !f(); i++) await new Promise((r) => setTimeout(r, 25)); };
-      await until(() => running === 2);
-      expect(running).toBe(2);
-      // The pipeline's single slot is free: a job of its own runs while two missions hold the missions' worker.
+      await until(() => running === 3);
+      expect(running).toBe(3);
+      // The pipeline's worker is free: a job of its own runs while the three missions run.
       await db.sql`INSERT INTO jobs (task, payload) VALUES ('notify', ${db.sql.json({ proposal_id: '00000000-0000-7000-8000-000000000000' })})`;
       await new Promise((r) => setTimeout(r, 200));
       expect(await db.sql`SELECT status FROM jobs WHERE payload->>'proposal_id' = '00000000-0000-7000-8000-000000000000'`).toEqual([{ status: 'failed' }]);
@@ -346,7 +349,7 @@ describe.skipIf(!TEST_DB_URL)('missions (live database)', () => {
     } finally {
       await orch.stop();
     }
-    expect(peak).toBe(2);
+    expect(peak).toBe(3);
     expect(runs.filter((r) => r.purpose === 'mission')).toHaveLength(3);
   });
 
@@ -360,7 +363,7 @@ describe.skipIf(!TEST_DB_URL)('missions (live database)', () => {
       return 'reviewed';
     };
     const id = await start();
-    const orch = startOrch({ ...deps, pollMs: 20, outboxMs: 60_000, sweepMs: 60_000, concurrency: 1, backgroundConcurrency: 1 });
+    const orch = startOrch({ ...deps, pollMs: 20, outboxMs: 60_000, sweepMs: 60_000 });
     try {
       const until = async (f: () => boolean) => { for (let i = 0; i < 200 && !f(); i++) await new Promise((r) => setTimeout(r, 25)); };
       await until(() => release !== null);

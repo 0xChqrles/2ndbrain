@@ -1,0 +1,22 @@
+{
+  "v": 1,
+  "agent": "writer",
+  "route": "writer",
+  "key": "43300cbc4a8213f67717a8934a8b4d479a140372c3b870f6592bb7b7a81fa504",
+  "output": {
+    "v": 1,
+    "text": "Thanks Alex, got your request and I'll get back to you on the release notes before 1pm today."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 1003,
+    "outputTokens": 32,
+    "cacheReadTokens": 0,
+    "cacheWriteTokens": 0,
+    "thinkingTokens": 0,
+    "durationMs": 1052,
+    "provider": "google",
+    "model": "gemini-3.5-flash-lite"
+  },
+  "recorded_at": "2026-12-04T15:29:39.893Z"
+}

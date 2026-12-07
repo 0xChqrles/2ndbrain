@@ -1,0 +1,32 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "d48a5e0cf7afaa94c381d2de87133f4c11d447689f638e8eed4045286ed1de18",
+  "output": {
+    "v": 1,
+    "kind": "social",
+    "topic": "social",
+    "project": null,
+    "project_confidence": 0.3,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [],
+    "commitments": [],
+    "claimed_urgency": "none",
+    "gist": "Alex thanks everyone in #general for today's great demo."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 304,
+    "cacheReadTokens": 2884,
+    "cacheWriteTokens": 1295,
+    "thinkingTokens": 0,
+    "durationMs": 2721,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:21:44.854Z"
+}

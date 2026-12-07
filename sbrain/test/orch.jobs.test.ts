@@ -175,7 +175,7 @@ describe.skipIf(!TEST_DB_URL)('jobs (live database)', () => {
 
   it('startWorker runs jobs in the background and stops cleanly', async () => {
     const seen: number[] = [];
-    const w = startWorker(db.sql, { concurrency: 3, pollMs: 20, handlers: { route: async (j) => { seen.push(Number(j.payload['i'])); } } });
+    const w = startWorker(db.sql, { pollMs: 20, handlers: { route: async (j) => { seen.push(Number(j.payload['i'])); } } });
     for (let i = 0; i < 10; i++) await enqueue(db.sql, 'route', { i });
     for (let t = 0; t < 100 && seen.length < 10; t++) await sleep(20);
     await w.stop();

@@ -192,9 +192,9 @@ describe.skipIf(!TEST_DB_URL)('sbrain project (live database)', () => {
         INSERT INTO cases (domain, project_id, thread_key, ask_hash) VALUES ('personal', ${proj?.id ?? null}, 'sim:test:1', ${sha256('ask')})
         RETURNING id, tree_id`;
       const cos = await openSession(db.sql, deps, { agentId: 'cos', domain: 'personal', originChannel: 'event', treeId: c?.tree_id ?? '',
-        caseId: c?.id ?? null, ttlSeconds: 600, budgetTokens: 1_000_000 });
+        caseId: c?.id ?? null });
       const out = await consulter.consult({ caseId: c?.id ?? '', treeId: c?.tree_id ?? '', domain: 'personal', leadAgent: 'pl:2ndbrain',
-        projectId: proj?.id ?? '', fromSessionId: cos.id, deadline: new Date(Date.now() + 60_000), signal: new AbortController().signal,
+        projectId: proj?.id ?? '', fromSessionId: cos.id, signal: new AbortController().signal,
         request: { v: 1, question: 'Is the new file there?', why: 'test', want: 'feasibility', mode: 'quick', context_refs: [] } });
       expect(out).toEqual({ status: 'answered', reply: expect.objectContaining({ verdict: 'feasible' }), messageId: expect.any(String) });
       expect(seen).toEqual([{ files: true, commit: head, cwd: join(scratch, 'worktrees', 'lead', '2ndbrain') }]);

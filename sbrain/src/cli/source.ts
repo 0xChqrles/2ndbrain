@@ -23,7 +23,10 @@ export const SOURCE_USAGE = `usage: sbrain source add <id> --connector ${SOURCE_
   --account: slack <team id>/<user id> (optional: filled from auth.test with the slack-user-token credential, and
   checked against it when given); telegram_user the Telegram user id \`sbrain telegram login\` printed.
   --scope: the default scope of its events (else work → pro, personal → perso). Re-adding a source updates it and
-  makes it active again.`;
+  makes it active again.
+  --read-scope: optional connector settings; telegram_user {"exclude": [<chat id>, …]} chats never read (every other
+  chat is, broadcast channels included); any connector {"attachments_max_bytes": n} a per-file download cap (none
+  by default).`;
 
 export const ROUTE_USAGE = `usage: sbrain route set <conversation> pro|perso|project:<name>
        sbrain route clear <conversation>
@@ -89,7 +92,7 @@ export async function runSource(argv: readonly string[], sql: Sql, io: Io,
       if (j === null || typeof j !== 'object' || Array.isArray(j)) throw new Error('not an object');
       readScope = j as Record<string, unknown>;
     } catch {
-      io.err('--read-scope must be a JSON object, e.g. \'{"channels": ["-1001234567890"]}\'');
+      io.err('--read-scope must be a JSON object, e.g. \'{"exclude": ["-1001234567890"]}\'');
       return 64;
     }
   }

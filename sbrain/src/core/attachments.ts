@@ -5,15 +5,10 @@
 // exists is always complete. No encryption, labels or disclosure rules (D-113, D-130).
 
 import { randomBytes } from 'node:crypto';
-import { mkdir, open, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Db } from './db.js';
 import { sha256 } from './hash.js';
-
-/** Default per-file cap (D-128); a source overrides it with `scope.attachments_max_bytes`. */
-export const DEFAULT_ATTACHMENT_MAX_BYTES = 20 * 1024 * 1024;
-/** How much of a text-like file Q-read sees (D-128: "the first ~8 KB"). */
-export const EXCERPT_BYTES = 8 * 1024;
 
 const SHA_RE = /^[0-9a-f]{64}$/;
 
@@ -67,23 +62,15 @@ export async function attachmentPath(sql: Db, dataDir: string, id: string): Prom
 }
 
 /**
- * The first ~8 KB of a text-like attachment, as Q-read sees it (D-128). Null for binary files, files that were not
- * stored, and files whose first bytes contain a NUL (binary whatever the MIME type says). A multi-byte character
- * cut by the limit is dropped.
+ * The whole text of a text-like attachment (D-128, no excerpt cut since D-321). Null for binary files, files that were
+ * not stored, and files that contain a NUL (binary whatever the MIME type says): those are read by path (D-129).
  */
-export async function attachmentExcerpt(sql: Db, dataDir: string, id: string): Promise<string | null> {
+export async function attachmentText(sql: Db, dataDir: string, id: string): Promise<string | null> {
   const row = await stored(sql, dataDir, id);
   if (!row || !isTextLike(row.mime, row.name)) return null;
-  const fh = await open(row.path, 'r');
-  try {
-    const buf = Buffer.alloc(EXCERPT_BYTES);
-    const { bytesRead } = await fh.read(buf, 0, EXCERPT_BYTES, 0);
-    const bytes = buf.subarray(0, bytesRead);
-    if (bytes.includes(0)) return null;
-    return new TextDecoder('utf-8').decode(bytes.subarray(0, utf8Boundary(bytes)));
-  } finally {
-    await fh.close();
-  }
+  const bytes = await readFile(row.path);
+  if (bytes.includes(0)) return null;
+  return new TextDecoder('utf-8').decode(bytes);
 }
 
 const TEXT_MIME = /^(text\/|application\/(json|xml|yaml|x-yaml|toml|javascript|x-sh|x-shellscript|sql|x-ndjson|ld\+json|csv|x-diff|x-patch)\b)|\+(json|xml)$/i;
@@ -98,16 +85,4 @@ export function isTextLike(mime: string | null, name: string | null): boolean {
   if (mime && mime !== 'application/octet-stream') return false;
   const ext = name?.match(/\.([A-Za-z0-9]+)$/)?.[1]?.toLowerCase();
   return ext !== undefined && TEXT_EXT.has(ext);
-}
-
-/** The length of the longest prefix of `b` that does not end inside a UTF-8 sequence. */
-function utf8Boundary(b: Uint8Array): number {
-  let i = b.length;
-  // Walk back over continuation bytes (10xxxxxx) to the lead byte of the last sequence.
-  let back = 0;
-  while (i - back - 1 >= 0 && back < 3 && ((b[i - back - 1] ?? 0) & 0xc0) === 0x80) back++;
-  const lead = b[i - back - 1];
-  if (lead === undefined || lead < 0xc0) return i; // ASCII or a stray continuation: keep everything
-  const need = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : 2;
-  return back + 1 >= need ? i : i - back - 1;
 }

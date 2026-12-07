@@ -15,7 +15,7 @@ const names = listScenarios();
 
 describe('scenario files', () => {
   it('the core set is there and every file is a valid scenario', () => {
-    expect(names).toEqual(expect.arrayContaining(['main-flow', 's-stale', 's-audit', 's-halt', 'r9-flood']));
+    expect(names).toEqual(expect.arrayContaining(['main-flow', 's-stale', 's-audit', 's-halt']));
     for (const n of names) expect(loadScenario(n).name).toBe(n);
   });
 });

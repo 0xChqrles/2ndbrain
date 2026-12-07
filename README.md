@@ -18,8 +18,9 @@ happens exactly once, and one command stops everything.
 
 > **Status: pre-alpha.** The MVP (M0–M4) is built; spec v2 (efficiency first) followed, and its first build step,
 > "Unblock" (`ROADMAP.md` §16 step 2), triages real Slack and Telegram messages, sends from the owner's accounts, and
-> runs the CoS, Lead Pro, Lead Perso and the Project Leads as Claude Code sessions with full tools. Next: the real VPS.
-> See [`STATUS.md`](STATUS.md).
+> runs the CoS, Lead Pro, Lead Perso and the Project Leads as Claude Code sessions with full tools. Step 4, the engine
+> pool, runs work across two Claude plans, a Console key, Codex and a paid Gemini key. Next: fresh sessions built from
+> shared memory (issue #83), while the real VPS is set up. See [`STATUS.md`](STATUS.md).
 
 ## Why another personal agent?
 
@@ -101,7 +102,9 @@ shared Docker network); otherwise it is skipped.
 
 The whole system on one machine (macOS with OrbStack or Docker Desktop, or Linux), on the synthetic world. You need
 Docker, a `claude` binary on `PATH` (the step runner and the agent sessions spawn it) and `~/.config/2ndbrain/dev.env` with at least
-`CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token`) and `GEMINI_API_KEY`; add `TELEGRAM_BOT_TOKEN` and
+`CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token`) and `GEMINI_API_KEY`, and for the other lanes
+`SBRAIN_CRED_CLAUDE_OAUTH_TOKEN_B` and `SBRAIN_CRED_ANTHROPIC_API_KEY` (any credential `<name>` is `SBRAIN_CRED_<NAME>`
+in dev; D-288); add `TELEGRAM_BOT_TOKEN` and
 `TELEGRAM_OWNER_ID` to get cards in Telegram. The file is read into the process env only and never printed.
 
 ```sh

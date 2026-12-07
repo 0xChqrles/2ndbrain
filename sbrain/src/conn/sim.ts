@@ -138,7 +138,7 @@ export async function simSay(sql: Sql, input: SimSayInput, opts: { dataDir?: str
   });
   const prepared = files.length === 0 || opts.dataDir === undefined ? [] : await prepareAttachments(sql, SIM_SOURCE,
     files.map((f) => ({ fileKey: `sim:${sha256(f.bytes).toString('hex').slice(0, 32)}`, name: f.name, mime: f.mime,
-      size: f.bytes.byteLength, link: null, fetch: async () => f.bytes })), { dataDir: opts.dataDir, maxBytes: 20 * 1024 * 1024 });
+      size: f.bytes.byteLength, link: null, fetch: async () => f.bytes })), { dataDir: opts.dataDir, maxBytes: Number.POSITIVE_INFINITY });
   const deliveries: (string | null)[] = [];
   for (let i = 0; i < (input.dup === true ? 2 : 1); i++) {
     deliveries.push(await sql.begin(async (tx) => {

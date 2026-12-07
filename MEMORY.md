@@ -196,7 +196,7 @@ The 24-hour delay on directives confirmed from Telegram and the `clean_chain` re
 - **Origin is computed by code (D-67).** Ordering, most to least trusted: `owner > owner_confirmed > system > agent > untrusted`. Event origins map as `owner → owner`, `system → system`, `owner_approved → agent` (its text was LLM-drafted, even though the owner approved it), `external → untrusted`. For a new claim, origin is the least-trusted origin among its evidence, lowered to `untrusted` if the creating session's integrity is `untrusted`. A capture is `owner` only when every quote is a substring of an owner-authored turn (D-21), and for `sbrain attach` owner turns are those recorded host-side (§5.6).
 - **Untrusted-origin claims** (including bound commitments, whose evidence includes the external request) are never confirmed in place. Confirmation creates a new claim with `origin=owner_confirmed` that supersedes the old one and keeps its evidence. Because the evidence is untrusted, `clean_chain=false` [graft:pragmatist §7.3]. Such claims are rendered in L2 fenced, as `<untrusted confirmed_by_owner="…">`, not as plain confirmed context (SEC-16).
 - **Core-memory purity:** L0 (owner card, directives) accepts only `status=confirmed AND origin IN ('owner') AND clean_chain`. Other confirmed claims appear in L2 retrieval with their citations, never as standing context [graft:security §7.3]. L1 dossiers keep merged untrusted hunks fenced (§8.2).
-- **Directives and notify rules proposed by an agent** need an explicit, **non-batched** owner confirmation, in their own card [graft:security judge]; from Telegram, an L0 write takes effect after 24 h (§5.7).
+- **Directives and notify rules proposed by an agent** need an explicit, **non-batched** owner confirmation, in their own card [graft:security judge]; from Telegram, an L0 write takes effect after 24 h (§5.7). *Amended by D-318:* the owner's bulk confirm (recap `Confirm all`, the brief) takes every waiting claim, whatever its kind or origin (no `needs_own_tap`, no per-capture card), and a directive confirmed from Telegram enters L0 at once (migration 0025). Origin and the clean chain still decide what enters L0.
 - **Memory never feeds policy.** No gate code path reads claims to make an authorization decision. Policy reads only git policy, `owner_settings` and grants.
 - **As built (M2, D-172).** One service owns the database (D-119), so the actor is a checked argument of
   `claim_insert(actor, p)` / `claim_transition(actor, …)` instead of `current_user`, and `test/writers.test.ts` fails CI
@@ -206,7 +206,7 @@ The 24-hour delay on directives confirmed from Telegram and the `clean_chain` re
   `agent`, `untrusted` with the session), `gate:bound` (the commitment claims of a proposal) and `gate:owner` (the only
   actor that confirms, rejects or retracts, always with an action id). A trigger refuses any other write to the three
   tables (usage counters and freshness excepted). L0 is `l0_directives`: confirmed `directive`s with origin `owner` and
-  a clean chain; one confirmed from Telegram enters it 24 h later. *(Step 2, migration 0014, D-256: `gate:agent` no
+  a clean chain; one confirmed from Telegram enters it at once (migration 0025, D-318; it waited 24 h before). *(Step 2, migration 0014, D-256: `gate:agent` no
   longer reads a session label, so an agent claim starts at `agent` and clean and is lowered by its evidence; the L0
   view drops the clean-chain test, which changed nothing since an `owner` claim has no untrusted evidence; the 24-hour
   Telegram delay stays until the v2 memory rules, step 7.)*
@@ -216,7 +216,7 @@ The 24-hour delay on directives confirmed from Telegram and the `clean_chain` re
 - **Time:** `valid` (world time) plus `recorded` (belief time), with `WITHOUT OVERLAPS` per lineage [R:memory]. "As of T" is `recorded @> T`. Supersession closes `recorded` and never overwrites.
 - **Conflicts (P1):** a nightly SQL job looks for the same `(subject, predicate)` single-valued slot with overlapping `valid` periods and different objects. Hits go to the brief and the review queue, never to interrupts. An LLM is used only for semantic near-duplicate *suggestions* [R:memory].
 - **Code anchors (P1):** claims about code must carry anchors. On every mirror sync, a deterministic job recomputes span hashes. On a mismatch the claim becomes `stale_suspect` and is rendered with a warning, and a cheap re-verify Lead step refreshes it or proposes a supersession [graft:intelligence §7.4].
-- **Review horizons (P1):** `review_after` is set per kind (status-fact 21 d, fact 120 d, preference 180 d, assumption 30 d, decision only on contradiction or anchor change, commitment at `due_at`). The review queue is **capped at 5 items a day**, ranked by `salience × use_count × uncertainty`. Unreviewed items stay `proposed` and are rendered as such. They block nothing [graft:intelligence §7.4].
+- **Review horizons (P1):** `review_after` is set per kind (status-fact 21 d, fact 120 d, preference 180 d, assumption 30 d, decision only on contradiction or anchor change, commitment at `due_at`). The review queue has no daily cap (D-323): every due item is listed, ranked by `salience × use_count × uncertainty`. Unreviewed items stay `proposed` and are rendered as such. They block nothing [graft:intelligence §7.4].
 - **Consolidation (P3):** a weekly job per project drafts one dossier-refresh diff ("4 changes [Approve] [Diff]"). It proposes and never promotes.
 
 ### 8.6 Retrieval
@@ -240,6 +240,8 @@ strong raw-history retrieval [R:stack-pivot]. The retrieval eval (§8.9) decides
 - **As built (M2, D-178):** `memory_search` ranks events and current claims (`observed`, `inferred`, `proposed`,
   `confirmed`) together by `ts_rank × status boost × recency decay`, with events boosted like `observed` (0.9)
   [ASSUMPTION]; claim hits carry `kind`, `status` and `origin`. No `pg_trgm` entity match and no relevance threshold yet.
+  *Read caps gone (D-319):* 10 hits by default, any `limit` the agent asks for and an `offset` for the next page; a
+  query of any length; a hit's snippet is a 280-character pointer, and `memory_get` returns the whole text.
 - (v1.1) All agent retrieval ran under an RLS role keyed on the session's grants. Removed (D-245).
 
 ### 8.7 Scope ranking (replaces ACL enforcement)
@@ -323,6 +325,11 @@ knowledge-repo rewrite are superseded.
      digests that name an id in the scope or show one of its texts, missions (brief and report) started by a session
      in the scope or showing one of its texts, `agent` notifications (`notify_owner`) and the outputs of background
      sessions (heartbeat, mission, mission review) that show one. Texts are matched by fragment, as briefs are.
+     *As built (step 4, migration 0023, D-308):* a mission's cross-vendor review (`missions.review`) is matched and
+     redacted with its brief and report; the `mission_events` rows of a redacted mission are deleted (and any row whose
+     values show a fragment); the runs of a redacted mission (its session's and its review's) lose their output even
+     when it shows no fragment. *As built (D-309):* the cross-vendor reviewer's run is the activation (`reviewer`,
+     `mission`, the mission's id), so that wipe covers its output too.
 
   *person* also wipes the entity's name and aliases and the claims about them. *source* covers every raw row and
   revokes the source. The audit log is never rewritten (ids and hashes only) and gains one `memory.forget` row.

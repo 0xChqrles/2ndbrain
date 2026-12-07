@@ -44,9 +44,10 @@ export interface MemoryClaim {
   evidence: { event_id: string | null; message_id: string | null; doc_path: string | null; quote: string | null; origin: string }[];
 }
 
-export const MEMORY_SEARCH_MAX = 10;
+/** Hits by default; a caller asks for more with `limit` and pages with `offset` (no maximum, D-319). */
+export const MEMORY_SEARCH_DEFAULT = 10;
+/** A hit's snippet: a pointer, not the text; memory_get returns the whole text. */
 const SNIPPET_CHARS = 280;
-const TEXT_MAX_CHARS = 8000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Events carry no epistemic status; they rank like an `observed` claim [ASSUMPTION: 0.9]. */
 const EVENT_BOOST = 0.9;
@@ -66,11 +67,13 @@ function split(scope: MemoryScope): { all: boolean; synthetic: boolean } {
  * half-life recency decay (none for decisions, preferences and directives). AND semantics missed relevant messages
  * in S05: agents write several-word queries, and one absent word dropped the hit.
  */
-export async function memorySearch(sql: Db, scope: MemoryScope, query: string, limit = MEMORY_SEARCH_MAX): Promise<MemoryHit[]> {
+export async function memorySearch(sql: Db, scope: MemoryScope, query: string, limit = MEMORY_SEARCH_DEFAULT, offset = 0)
+  : Promise<MemoryHit[]> {
   const { all, synthetic } = split(scope);
   const q = query.trim();
-  if (q.length === 0 || q.length > 500) throw new RangeError('query must be 1–500 characters');
-  const n = Math.max(1, Math.min(MEMORY_SEARCH_MAX, Math.floor(limit)));
+  if (q.length === 0) throw new RangeError('query must not be empty');
+  const n = Math.max(1, Math.floor(limit));
+  const skip = Math.max(0, Math.floor(offset));
   const rows = await sql<(MemoryHit & { score: number; kind: string | null; status: string | null; origin: string | null })[]>`
     WITH q AS (SELECT replace(plainto_tsquery('simple', unaccent_imm(${q}))::text, ' & ', ' | ')::tsquery AS tq),
     hits AS (
@@ -94,7 +97,7 @@ export async function memorySearch(sql: Db, scope: MemoryScope, query: string, l
     )
     SELECT type, id::text, to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS occurred_at, source, thread_key,
            author, snippet, kind, status, origin, score
-    FROM hits ORDER BY score DESC, at DESC LIMIT ${n}`;
+    FROM hits ORDER BY score DESC, at DESC, id LIMIT ${n} OFFSET ${skip}`;
   return rows.map(({ score: _s, kind, status, origin, ...h }) => (h.type === 'claim'
     ? { ...h, kind: kind ?? '', status: status ?? '', origin: origin ?? '' } : h));
 }
@@ -106,7 +109,7 @@ export async function memoryGet(sql: Db, scope: MemoryScope, id: string): Promis
   const [row] = await sql<MemoryEvent[]>`
     SELECT 'event' AS type, e.id::text, to_char(e.occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS occurred_at,
            e.source_id AS source, e.thread_key, a.name AS author, left(coalesce(e.text, ''), ${SNIPPET_CHARS}) AS snippet,
-           e.direction, e.permalink, left(coalesce(e.text, ''), ${TEXT_MAX_CHARS}) AS text
+           e.direction, e.permalink, coalesce(e.text, '') AS text
     FROM events e LEFT JOIN entities a ON a.id = e.author_id
     WHERE e.id = ${id} AND e.erased_at IS NULL AND (${all}::boolean OR (e.domain = 'synthetic') = ${synthetic}::boolean)`;
   return row ?? null;

@@ -1,6 +1,6 @@
 // M3 attention on a live database (issue #27; INTERFACE.md §11.3): the notifier's rows and its due tick (focus stacks,
-// respond_by break-through, the per-window cap's collapse line, the daily interrupt cap, an owner conversation's
-// implicit deep, quiet hours), S-async's late consult reply (the card made without it is withdrawn, the case rechecked
+// respond_by break-through, no per-window or daily interrupt cap (D-322), an agent's interrupt, an owner
+// conversation's implicit deep, quiet hours), S-async's late consult reply (the card made without it is withdrawn, the case rechecked
 // with the answer, the owner told) and R9's sender quota (a flood is stored but not read). Fakes for the steps; the
 // real gate and orch.
 
@@ -13,7 +13,7 @@ import { simSay } from '../src/conn/sim.js';
 import type { CosCaseOutput, QReadOutput } from '../src/core/protocol.js';
 import { gateRegistry } from '../src/gate/actions.js';
 import { consultRequest, submitConsultReply } from '../src/gate/consult.js';
-import { approve, closeSession, getCard, openSession, type GateDeps } from '../src/gate/gateway.js';
+import { closeSession, openSession, type GateDeps } from '../src/gate/gateway.js';
 import { setOwnerSetting } from '../src/gate/settings.js';
 import { runSettings } from '../src/cli/settings.js';
 import { drainJobs } from '../src/orch/jobs.js';
@@ -41,7 +41,7 @@ describe.skipIf(!TEST_DB_URL)('attention (live database)', () => {
     const [r] = await db.sql<{ entity_id: string }[]>`SELECT entity_id FROM entity_aliases WHERE alias_kind = 'person' AND value = ${handle}`;
     return r?.entity_id ?? '';
   };
-  const setting = (key: 'mode' | 'interrupt_senders' | 'quiet_hours' | 'sender_quota', value: Parameters<typeof setOwnerSetting>[1]['value']) =>
+  const setting = (key: 'mode' | 'interrupt_senders' | 'quiet_hours', value: Parameters<typeof setOwnerSetting>[1]['value']) =>
     setOwnerSetting(db.sql, { key, value, actor: 'owner:test', channel: 'cli' });
 
   beforeAll(async () => {
@@ -55,8 +55,6 @@ describe.skipIf(!TEST_DB_URL)('attention (live database)', () => {
       } } };
   });
   afterAll(async () => {
-    const [r] = await db.sql<{ broken: string | null }[]>`SELECT audit_verify()::text AS broken`;
-    expect(r?.broken).toBeNull();
     await db.drop();
   });
   beforeEach(async () => {
@@ -106,38 +104,36 @@ describe.skipIf(!TEST_DB_URL)('attention (live database)', () => {
     expect(await deliverDue(nd)).toBe(1);
   });
 
-  it('the per-window cap: past 7 cards in a window the rest collapse into one line when the window comes', async () => {
+  it('no per-window cap (D-322): every card waits for its window and arrives then; a row collapsed before is released', async () => {
     for (let i = 0; i < 9; i++) await plain(`win-${i}`, { senderId: await person(i % 2 === 0 ? 'alex' : 'bob') });
+    // A row the old per-window cap collapsed, left from before D-322.
+    await plain('win-old');
+    await db.sql`UPDATE notifications SET delivery = 'collapsed' WHERE dedup_key = 'win-old'`;
     const rows = await db.sql<{ delivery: string; n: number }[]>`
       SELECT delivery, count(*)::int AS n FROM notifications WHERE dedup_key LIKE 'win-%' GROUP BY delivery ORDER BY delivery`;
-    expect(rows).toEqual([{ delivery: 'collapsed', n: 2 }, { delivery: 'window', n: 7 }]);
+    expect(rows).toEqual([{ delivery: 'collapsed', n: 1 }, { delivery: 'window', n: 9 }]);
     now = new Date('2026-12-01T12:30:05Z');
-    expect(await deliverDue(nd)).toBe(8);
-    const [line] = await db.sql<{ body: { what: string } }[]>`SELECT body FROM notifications WHERE kind = 'collapse'`;
-    expect(line?.body.what).toBe('2 more decision cards this window, from Alex (1), Bob (1)');
-    expect(await db.sql`SELECT 1 FROM notifications WHERE delivery = 'collapsed' AND collapsed_into IS NULL`).toHaveLength(0);
+    expect(await deliverDue(nd)).toBe(10);
+    expect(await db.sql`SELECT 1 FROM notifications WHERE kind = 'collapse'`).toHaveLength(0);
+    expect(await db.sql`SELECT 1 FROM notifications WHERE dedup_key LIKE 'win-%' AND delivered_at IS NULL`).toHaveLength(0);
   });
 
-  it('interrupts: only an interrupt sender with a deadline under 4 h, at most 3 a day, then decide with a badge', async () => {
+  it('interrupts: an interrupt sender with a deadline under 4 h, and an agent\'s own call; no daily cap (D-322)', async () => {
     const alex = await person('alex');
     expect(await plain('int-0', { tier: 'interrupt', senderId: alex, deadline: new Date(T0.getTime() + H) })).toMatchObject({ tier: 'decide' });
     await setting('interrupt_senders', ['alex']);
-    for (let i = 1; i <= 3; i++) {
+    for (let i = 1; i <= 5; i++) {
       expect(await plain(`int-${i}`, { tier: 'interrupt', senderId: alex, deadline: new Date(T0.getTime() + H) }))
         .toMatchObject({ tier: 'interrupt', delivery: 'now', delivered: true });
     }
-    expect(await plain('int-4', { tier: 'interrupt', senderId: alex, deadline: new Date(T0.getTime() + H) }))
-      .toMatchObject({ tier: 'decide', delivery: 'window' });
-    const [b] = await db.sql<{ badges: string[] }[]>`SELECT badges FROM notifications WHERE dedup_key = 'int-4'`;
-    expect(b?.badges).toEqual(['interrupt cap hit']);
-    // the next owner-local day starts a new count
-    now = new Date('2026-12-02T09:00:00Z');
-    expect(await plain('int-5', { tier: 'interrupt', senderId: alex, deadline: new Date(now.getTime() + H) })).toMatchObject({ tier: 'interrupt' });
+    const [b] = await db.sql<{ badges: string[] }[]>`SELECT badges FROM notifications WHERE dedup_key = 'int-5'`;
+    expect(b?.badges).toEqual([]);
+    expect(await notify(nd, { kind: 'agent', tier: 'interrupt', dedupKey: 'int-agent', body: { what: 'cos: the deploy is down', text: 'the deploy is down' } }))
+      .toMatchObject({ tier: 'interrupt', delivery: 'now', delivered: true });
   });
 
   it('an owner conversation (an open owner session from the CLI) is an implicit deep for everything else', async () => {
-    const s = await openSession(db.sql, gate, { agentId: 'pl:runtime', domain: 'synthetic', originChannel: 'cli', priority: 'owner',
-      ttlSeconds: 3600, budgetTokens: 0 });
+    const s = await openSession(db.sql, gate, { agentId: 'pl:runtime', domain: 'synthetic', originChannel: 'cli', priority: 'owner' });
     const r = await plain('conv-a');
     expect(r).toMatchObject({ delivery: 'held' });
     const [row] = await db.sql<{ reason: string }[]>`SELECT reason FROM notifications WHERE dedup_key = 'conv-a'`;
@@ -179,14 +175,8 @@ describe.skipIf(!TEST_DB_URL)('attention (live database)', () => {
       .toEqual({ ok: true, previous: ['alex', 'sam'] });
     expect(await run('show')).toBe(0);
     expect(out.at(-1)).toMatch(/^effective mode now: /);
-    // ask_actions (D-258): action types, or "*", whose case replies wait for a card
-    for (const bad of ['"chat.send"', '["chat"]', '["Chat.Send"]', '[1]', JSON.stringify(Array(51).fill('chat.send'))]) {
-      expect(await run('set', 'ask_actions', bad), bad).toBe(64);
-    }
-    expect(await run('set', 'ask_actions', '["chat.send", "github.issue.create"]')).toBe(0);
-    expect(await run('set', 'ask_actions', '["*"]')).toBe(0);
-    expect(await run('set', 'ask_actions', '[]')).toBe(0);
-    expect(out.at(-1)).toBe('ask_actions: ["*"] → []');
+    // ask_actions (D-258) is gone with the approval cards (D-318)
+    expect(await run('set', 'ask_actions', '["*"]')).toBe(64);
   });
 
   it('notify is idempotent per key: a re-run returns the row and sends nothing twice', async () => {
@@ -258,74 +248,8 @@ describe.skipIf(!TEST_DB_URL)('S-async and R9 (live database, step fakes)', () =
     };
   });
   afterAll(async () => {
-    const [r] = await db.sql<{ broken: string | null }[]>`SELECT audit_verify()::text AS broken`;
-    expect(r?.broken).toBeNull();
     rmSync(dataDir, { recursive: true, force: true });
     await db.drop();
-  });
-
-  /** The owner's `ask_actions` setting (D-258): case replies wait for a card, as before spec v2. */
-  const ask = async (on: boolean) => on
-    ? db.sql`INSERT INTO owner_settings (key, value) VALUES ('ask_actions', '["*"]') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`
-    : db.sql`DELETE FROM owner_settings WHERE key = 'ask_actions'`;
-
-  it('S-async (asked card): the CoS goes on without the Lead; its late answer withdraws that card and the case is rechecked with it', async () => {
-    await ask(true);
-    const text = 'Could we support the weighted strategy by Friday?';
-    script = (t) => (t === text ? request(text, 'by Friday') : fyi());
-    const said = await simSay(db.sql, { as: 'alex', channel: 'runtime', text, at: now, thread: null, dup: false, channelType: 'channel',
-      files: [], forwardedFrom: null }, { dataDir });
-    await drain();
-    const [c] = await db.sql<{ id: string; state: string; consult_status: string; revision: number }[]>`
-      SELECT id, state, consult_status, revision FROM cases WHERE thread_key = ${said.threadKey}`;
-    expect(c).toMatchObject({ state: 'proposed', consult_status: 'timed_out', revision: 0 });
-    expect(cosCalls.at(-1)?.consult).toEqual({ status: 'timed_out' });
-    // nothing happens while the reply is missing
-    await outboxTick(deps);
-    expect((await db.sql`SELECT status FROM proposals WHERE case_id = ${c!.id}`).map((p) => p['status'])).toEqual(['pending']);
-
-    // the Lead answers late (past the 5-minute quick deadline, inside its session's margin), through the gate
-    now = new Date(T0.getTime() + 7 * 60_000);
-    const rep = await submitConsultReply(db.sql, gate, { sessionId: calleeSession!, reply: LEAD_REPLY });
-    expect(rep, JSON.stringify(rep)).toMatchObject({ ok: true, late: true });
-    await outboxTick(deps); // late reply → the pending card is withdrawn → syncCases rechecks
-    await drain();
-    const [after] = await db.sql<{ state: string; consult_status: string; revision: number }[]>`
-      SELECT state, consult_status, revision FROM cases WHERE id = ${c!.id}`;
-    expect(after).toEqual({ state: 'proposed', consult_status: 'answered', revision: 1 });
-    expect((await db.sql`SELECT status FROM proposals WHERE case_id = ${c!.id} ORDER BY created_at`).map((p) => p['status']))
-      .toEqual(['invalidated', 'pending']);
-    expect(cosCalls.at(-1)).toMatchObject({ revision: 1, consult: { status: 'answered', reply: { verdict: 'feasible' } } });
-    const [late] = await db.sql<{ tier: string; body: { what: string; recommend: string } }[]>`
-      SELECT tier, body FROM notifications WHERE kind = 'consult_late'`;
-    expect(late).toEqual({ tier: 'decide', body: { what: 'pl:runtime answered late: feasible (80%)', why: 'Feasible: the plug-in point exists.',
-      recommend: 'The card made without it is withdrawn; a new one follows.' } });
-    // handled once
-    await outboxTick(deps);
-    expect(await db.sql`SELECT 1 FROM notifications WHERE kind = 'consult_late'`).toHaveLength(1);
-    await ask(false);
-  });
-
-  it('S-async: a late answer after the owner approved the card says so, at decide tier, and withdraws nothing', async () => {
-    await ask(true);
-    const text = 'Could we support the fair-share strategy by Friday?';
-    script = (t) => (t === text ? request(text, 'by Friday') : fyi());
-    now = new Date(T0.getTime() + 2 * H);
-    const said = await simSay(db.sql, { as: 'alex', channel: 'runtime', text, at: now, thread: null, dup: false, channelType: 'channel',
-      files: [], forwardedFrom: null }, { dataDir });
-    await drain();
-    const [p] = await db.sql<{ id: string }[]>`
-      SELECT p.id FROM proposals p JOIN cases c ON c.id = p.case_id WHERE c.thread_key = ${said.threadKey} AND p.status = 'pending'`;
-    const card = await getCard(db.sql, gate, p!.id);
-    expect(await approve(db.sql, gate, { proposalId: p!.id, renderedHash: card!.renderedHash.slice(0, 8), channel: 'cli' })).toMatchObject({ ok: true });
-    now = new Date(now.getTime() + 7 * 60_000);
-    expect(await submitConsultReply(db.sql, gate, { sessionId: calleeSession!, reply: LEAD_REPLY })).toMatchObject({ ok: true });
-    await outboxTick(deps); // the late reply is handled before syncCases moves the case to approved
-    const [late] = await db.sql<{ tier: string; recommend: string }[]>`
-      SELECT tier, body->>'recommend' AS recommend FROM notifications WHERE kind = 'consult_late' ORDER BY created_at DESC LIMIT 1`;
-    expect(late).toEqual({ tier: 'decide', recommend: 'You already decided without it; check it still holds.' });
-    expect((await db.sql`SELECT status FROM proposals WHERE id = ${p!.id}`)[0]?.['status']).not.toBe('invalidated');
-    await ask(false);
   });
 
   it('S-async (default): the reply went out without the Lead; its late answer says so and withdraws nothing (D-258)', async () => {
@@ -350,28 +274,5 @@ describe.skipIf(!TEST_DB_URL)('S-async and R9 (live database, step fakes)', () =
     const [c] = await db.sql<{ state: string; revision: number }[]>`SELECT state, revision FROM cases WHERE thread_key = ${said.threadKey}`;
     expect(c).toEqual({ state: 'done', revision: 0 });
     expect(await db.sql`SELECT 1 FROM sim_outbox WHERE thread_key = ${said.threadKey}`).toHaveLength(1);
-  });
-
-  it('R9 flood: an unknown sender past the quota is stored but not read; its three read asks open cases; a known sender is unaffected', async () => {
-    script = (t) => (t.startsWith('flood') ? request(t, 'today') : fyi());
-    qreads.length = 0;
-    const base = new Date(T0.getTime() + H);
-    for (let i = 0; i < 30; i++) {
-      await simSay(db.sql, { as: 'mallory', channel: 'runtime', text: `flood ${i}: please answer`, at: new Date(base.getTime() + i * 20_000),
-        thread: null, dup: false, channelType: 'channel', files: [], forwardedFrom: null }, { dataDir });
-    }
-    await drain();
-    expect(qreads).toHaveLength(3); // the unverified sender's quota
-    const stops = await db.sql<{ next: string; n: number }[]>`
-      SELECT s.result->>'next' AS next, count(*)::int AS n FROM event_stages s JOIN events e ON e.id = s.event_id
-      WHERE s.stage = 'route' AND e.text LIKE 'flood%' GROUP BY 1 ORDER BY 1`;
-    expect(stops).toEqual([{ next: 'qread', n: 3 }, { next: 'sender_quota', n: 27 }]);
-    // the asks it read open cases like any sender's (no unverified-sender floor since D-260); the quota bounds them
-    expect(await db.sql`SELECT 1 FROM cases c JOIN events e ON e.id = c.source_event WHERE e.text LIKE 'flood%'`).toHaveLength(3);
-    // Alex, at the same time, is read as usual
-    await simSay(db.sql, { as: 'alex', channel: 'runtime', text: 'flood-proof: are we on for Friday?', at: new Date(base.getTime() + 60_000),
-      thread: null, dup: false, channelType: 'channel', files: [], forwardedFrom: null }, { dataDir });
-    await drain();
-    expect(qreads.at(-1)).toBe('flood-proof: are we on for Friday?');
   });
 });

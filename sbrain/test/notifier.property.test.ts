@@ -1,11 +1,11 @@
 // The notifier's policy (INTERFACE.md §11.3, D-29; src/orch/notifier.ts decide()): table cases for each rule, and
-// properties for the guarantees M3 must hold (ROADMAP §15.6): untrusted text can't interrupt; at most the cap of
-// interrupts a day; `off` is never broken except by system-critical items and after-hours senders; a focus block
+// properties: inbound text needs a rule to interrupt while an agent's own call is honoured (D-322); no cap on
+// interrupts or cards; `off` is never broken except by system-critical items and after-hours senders; a focus block
 // holds decisions unless their respond_by needs them inside it.
 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { CAP_BADGE, decide, inQuietHours, nextWindow, qualifiesInterrupt, quietUntil, type OwnerState, type PolicyItem }
+import { decide, inQuietHours, nextWindow, qualifiesInterrupt, quietUntil, type OwnerState, type PolicyItem }
   from '../src/orch/notifier.js';
 import { parseFocus, parseQuiet, parseWindows } from '../src/cockpit/commands.js';
 
@@ -14,11 +14,10 @@ const H = 3_600_000;
 const TZ = 'Europe/Paris';
 const at = (ms: number): Date => new Date(NOW.getTime() + ms);
 
-const item = (o: Partial<PolicyItem> = {}): PolicyItem => ({ tier: 'decide', systemCritical: false, ownerInitiated: false,
+const item = (o: Partial<PolicyItem> = {}): PolicyItem => ({ tier: 'decide', byAgent: false, systemCritical: false, ownerInitiated: false,
   senderId: 'alex', deadline: null, respondBy: null, due: false, ...o });
 const state = (o: Partial<OwnerState> = {}): OwnerState => ({ mode: 'normal', modeEnds: null, interruptSenders: new Set(),
-  afterHoursOk: new Set(), interruptsToday: 0, interruptCap: 3, nextWindow: new Date('2026-12-01T12:30:00Z'), windowCount: 0,
-  windowCap: 7, ...o });
+  afterHoursOk: new Set(), nextWindow: new Date('2026-12-01T12:30:00Z'), ...o });
 
 describe('decide(): the rules', () => {
   it('silent is logged; owner-initiated goes at once, even in off', () => {
@@ -32,12 +31,17 @@ describe('decide(): the rules', () => {
     expect(d).toMatchObject({ tier: 'decide', delivery: 'window', at: new Date('2026-12-01T12:30:00Z') });
   });
 
-  it('an interrupt sender with a deadline under 4 h interrupts; past the daily cap it becomes a decision with a badge', () => {
+  it('an interrupt sender with a deadline under 4 h interrupts, however many came today', () => {
     const vip = state({ interruptSenders: new Set(['alex']) });
-    expect(decide(item({ tier: 'interrupt', deadline: at(2 * H) }), vip, NOW)).toMatchObject({ tier: 'interrupt', delivery: 'now' });
+    expect(decide(item({ tier: 'interrupt', deadline: at(2 * H) }), vip, NOW)).toMatchObject({ tier: 'interrupt', delivery: 'now', badges: [] });
     expect(decide(item({ tier: 'interrupt', deadline: at(5 * H) }), vip, NOW)).toMatchObject({ tier: 'decide', delivery: 'window' });
-    const capped = decide(item({ tier: 'interrupt', deadline: at(2 * H) }), { ...vip, interruptsToday: 3 }, NOW);
-    expect(capped).toMatchObject({ tier: 'decide', delivery: 'window', badges: [CAP_BADGE] });
+  });
+
+  it('an agent may interrupt (D-322): its own call, held only by off', () => {
+    const agent = item({ tier: 'interrupt', byAgent: true, senderId: null });
+    expect(decide(agent, state(), NOW)).toMatchObject({ tier: 'interrupt', delivery: 'now', reason: 'interrupt:agent' });
+    expect(decide(agent, state({ mode: 'off', modeEnds: at(3 * H) }), NOW)).toMatchObject({ tier: 'interrupt', delivery: 'held', at: at(3 * H) });
+    expect(decide({ ...agent, tier: 'decide' }, state(), NOW)).toMatchObject({ tier: 'decide', delivery: 'window' });
   });
 
   it('off holds interrupts until it ends, except system-critical items and after-hours senders', () => {
@@ -62,9 +66,9 @@ describe('decide(): the rules', () => {
     expect(decide(item(), state({ mode: 'deep', modeEnds: null }), NOW)).toMatchObject({ delivery: 'held', at: at(60_000) });
   });
 
-  it('normal: the next window, early when respond_by needs it, collapsed past the window cap, at once when due', () => {
+  it('normal: the next window, early when respond_by needs it, at once when due', () => {
     expect(decide(item({ respondBy: new Date('2026-12-01T12:50:00Z') }), state(), NOW)).toMatchObject({ delivery: 'now', reason: 'respond_by_before_window' });
-    expect(decide(item(), state({ windowCount: 7 }), NOW)).toMatchObject({ delivery: 'collapsed', at: new Date('2026-12-01T12:30:00Z') });
+    expect(decide(item(), state(), NOW)).toMatchObject({ delivery: 'window', at: new Date('2026-12-01T12:30:00Z') });
     expect(decide(item({ due: true }), state(), NOW)).toMatchObject({ delivery: 'now', reason: 'window_reached' });
     expect(decide(item(), state({ nextWindow: null }), NOW)).toMatchObject({ delivery: 'now', reason: 'no_windows' });
     expect(decide(item({ tier: 'brief' }), state(), NOW)).toMatchObject({ delivery: 'brief' });
@@ -76,6 +80,7 @@ describe('decide(): the rules', () => {
 const people = ['alex', 'sam', 'bob', 'carol'];
 const arbItem = fc.record({
   tier: fc.constantFrom('interrupt' as const, 'decide' as const, 'brief' as const, 'silent' as const),
+  byAgent: fc.boolean(),
   systemCritical: fc.boolean(),
   ownerInitiated: fc.boolean(),
   senderId: fc.option(fc.constantFrom(...people), { nil: null }),
@@ -88,29 +93,20 @@ const arbState = fc.record({
   modeEnds: fc.option(fc.integer({ min: 60, max: 48 * 3600 }).map((s) => at(s * 1000)), { nil: null }),
   interruptSenders: fc.subarray(people).map((a) => new Set(a)),
   afterHoursOk: fc.subarray(people).map((a) => new Set(a)),
-  interruptsToday: fc.integer({ min: 0, max: 6 }),
-  interruptCap: fc.integer({ min: 0, max: 5 }),
   nextWindow: fc.option(fc.integer({ min: 0, max: 24 * 3600 }).map((s) => at(s * 1000)), { nil: null }),
-  windowCount: fc.integer({ min: 0, max: 10 }),
-  windowCap: fc.integer({ min: 1, max: 8 }),
 }) satisfies fc.Arbitrary<OwnerState>;
 
 describe('decide(): properties', () => {
-  it('untrusted text can\'t interrupt: an interrupt needs a rule on structured facts, under the day\'s cap', () => {
+  it('an interrupt is suggested and has a rule (structured facts, or an agent\'s own call); a qualifying one outside off goes now', () => {
     fc.assert(fc.property(arbItem, arbState, (i, s) => {
       const d = decide(i, s, NOW);
       if (d.tier === 'interrupt') {
         expect(i.tier).toBe('interrupt');
         expect(qualifiesInterrupt(i, s, NOW)).not.toBeNull();
-        expect(s.interruptsToday < s.interruptCap || d.delivery !== 'now').toBe(true);
       }
-    }), { numRuns: 2000 });
-  });
-
-  it('at most the cap: once it is reached, nothing is pushed as an interrupt', () => {
-    fc.assert(fc.property(arbItem, arbState, (i, s) => {
-      const d = decide(i, { ...s, interruptsToday: s.interruptCap }, NOW);
-      expect(d.tier === 'interrupt' && d.delivery === 'now').toBe(false);
+      if (i.tier === 'interrupt' && !i.ownerInitiated && s.mode !== 'off' && qualifiesInterrupt(i, s, NOW) !== null) {
+        expect(d).toMatchObject({ tier: 'interrupt', delivery: 'now' });
+      }
     }), { numRuns: 2000 });
   });
 
@@ -139,7 +135,8 @@ describe('decide(): properties', () => {
   it('timed deliveries are in the future; immediate ones are now; brief and silent are never pushed', () => {
     fc.assert(fc.property(arbItem, arbState, (i, s) => {
       const d = decide(i, s, NOW);
-      if (d.delivery === 'window' || d.delivery === 'held' || d.delivery === 'collapsed') expect(d.at.getTime()).toBeGreaterThan(NOW.getTime() - 1);
+      expect(d.delivery).not.toBe('collapsed');
+      if (d.delivery === 'window' || d.delivery === 'held') expect(d.at.getTime()).toBeGreaterThan(NOW.getTime() - 1);
       if (d.delivery === 'now') expect(d.at).toEqual(NOW);
       if (i.tier === 'silent') expect(d.delivery).toBe('log');
       if (i.tier === 'brief' && !i.ownerInitiated) expect(d.delivery).toBe('brief');
@@ -188,14 +185,15 @@ describe('quiet hours and windows (owner-local, DST-safe)', () => {
 });
 
 describe('attention commands', () => {
-  it('/focus takes a duration, an end time or off, capped at 12 h', () => {
+  it('/focus takes a duration, an end time or off, with no upper bound (D-319)', () => {
     expect(parseFocus('2h', NOW, TZ)).toEqual({ kind: 'focus', until: at(2 * H) });
     expect(parseFocus('', NOW, TZ)).toEqual({ kind: 'focus', until: at(2 * H) });
     expect(parseFocus('1h30m', NOW, TZ)).toEqual({ kind: 'focus', until: at(1.5 * H) });
     expect(parseFocus('until 15:30', NOW, TZ)).toEqual({ kind: 'focus', until: new Date('2026-12-01T14:30:00Z') });
-    expect(parseFocus('until 09:00', NOW, TZ)).toMatchObject({ kind: 'error' }); // tomorrow 09:00 is over 12 h away
+    expect(parseFocus('until 09:00', NOW, TZ)).toEqual({ kind: 'focus', until: new Date('2026-12-02T08:00:00Z') }); // tomorrow
     expect(parseFocus('off', NOW, TZ)).toEqual({ kind: 'focus_off' });
-    expect(parseFocus('13h', NOW, TZ)).toMatchObject({ kind: 'error' });
+    expect(parseFocus('13h', NOW, TZ)).toEqual({ kind: 'focus', until: at(13 * H) });
+    expect(parseFocus('48h', NOW, TZ)).toEqual({ kind: 'focus', until: at(48 * H) });
     expect(parseFocus('soon', NOW, TZ)).toMatchObject({ kind: 'error' });
   });
   it('/quiet and /windows', () => {

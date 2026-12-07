@@ -8,7 +8,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MIGRATIONS_DIR, migrate } from '../src/core/migrate.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 
-describe.skipIf(!TEST_DB_URL)('migrate (live database)', () => {
+// Each test migrates a fresh database from 0001: under the full suite's parallel load that can pass vitest's 5 s default.
+describe.skipIf(!TEST_DB_URL)('migrate (live database)', { timeout: 30_000 }, () => {
   let db: FreshDb;
   const tmp = mkdtempSync(join(tmpdir(), 'sbrain-migrations-'));
   const all = readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith('.sql')).sort();
@@ -141,6 +142,62 @@ describe.skipIf(!TEST_DB_URL)('migrate (live database)', () => {
         .rejects.toMatchObject({ code: '23505' });
       expect(m?.id).toBeDefined();
       await sql`INSERT INTO notifications (kind, tier, delivery, dedup_key) VALUES ('agent', 'decide', 'now', 'x')`;
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      await old.drop();
+    }
+  });
+
+  it('0022 (engine pool, D-287): plan_windows is rebuilt per lane and account; the new lane columns start empty', async () => {
+    const old = await freshDb({ migrate: false });
+    const dir = mkdtempSync(join(tmpdir(), 'sbrain-migrations-0021-'));
+    try {
+      for (const f of all.filter((f) => f < '0022')) cpSync(join(MIGRATIONS_DIR, f), join(dir, f));
+      await migrate(old.sql, dir);
+      const sql = old.sql;
+      await sql`INSERT INTO plan_windows (provider, window_name, status, utilization) VALUES ('anthropic', '7d', 'allowed', 0.5)`;
+      await sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('cos', 'cos', 'agent', '{}', ${'0'.repeat(64)})`;
+      await sql`INSERT INTO threads (agent_id, surface, domain) VALUES ('cos', 'app', 'synthetic')`;
+      await sql`INSERT INTO ledger (provider, kind, tokens) VALUES ('anthropic', 'settle', 10)`;
+      await sql`INSERT INTO missions (owner_agent, created_by_agent, brief, idem_key) VALUES ('cos', 'cos', '{"v":1}', 'k')`;
+
+      expect(await migrate(sql)).toEqual(all.filter((f) => f >= '0022'));
+      expect(await sql`SELECT * FROM plan_windows`).toEqual([]); // a cache: refilled by the next response or poll
+      const pk = await sql<{ c: string }[]>`
+        SELECT a.attname AS c FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
+        WHERE i.indrelid = 'plan_windows'::regclass AND i.indisprimary ORDER BY array_position(i.indkey::int2[], a.attnum)`;
+      expect(pk.map((r) => r.c)).toEqual(['lane', 'account', 'window_name']);
+      expect(await sql`SELECT engine_lane FROM threads`).toEqual([{ engine_lane: null }]);
+      expect(await sql`SELECT lane, account, usd_micros FROM ledger`).toEqual([{ lane: null, account: null, usd_micros: null }]);
+      expect(await sql`SELECT engine, lane, model FROM missions`).toEqual([{ engine: null, lane: null, model: null }]);
+      await sql`UPDATE missions SET engine = 'codex', lane = 'codex', model = 'gpt-6.2-sol'`;
+      await expect(sql`UPDATE missions SET engine = 'gemini'`).rejects.toMatchObject({ code: '23514' });
+      await expect(sql`UPDATE threads SET engine_lane = 'claude-c'`).rejects.toMatchObject({ code: '23514' });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      await old.drop();
+    }
+  });
+
+  it('0023 (mission_events, D-308): an existing mission gets no review; the event table starts empty; forget reports it', async () => {
+    const old = await freshDb({ migrate: false });
+    const dir = mkdtempSync(join(tmpdir(), 'sbrain-migrations-0022-'));
+    try {
+      for (const f of all.filter((f) => f < '0023')) cpSync(join(MIGRATIONS_DIR, f), join(dir, f));
+      await migrate(old.sql, dir);
+      const sql = old.sql;
+      await sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('cos', 'cos', 'agent', '{}', ${'0'.repeat(64)})`;
+      await sql`INSERT INTO missions (owner_agent, created_by_agent, brief, idem_key) VALUES ('cos', 'cos', '{"v":1}', 'k')`;
+
+      expect(await migrate(sql)).toEqual(all.filter((f) => f >= '0023'));
+      expect(await sql`SELECT review FROM missions`).toEqual([{ review: null }]);
+      expect(await sql`SELECT count(*)::int AS n FROM mission_events`).toEqual([{ n: 0 }]);
+      // memory_forget keeps its name and signature (older code calls it unchanged) and returns the new count
+      const [f] = await sql<{ args: string }[]>`
+        SELECT pg_get_function_identity_arguments(p.oid) AS args FROM pg_proc p WHERE p.proname = 'memory_forget'`;
+      expect(f?.args).toBe('p_actor text, p_kind text, p_target text, p_action uuid');
+      const [out] = await sql<{ o: Record<string, number> }[]>`SELECT memory_forget('gate:owner', 'source', 'sim', uuidv7()) AS o`;
+      expect(out?.o).toMatchObject({ events: 0, missions: 0, mission_events: 0, background_runs: 0 });
     } finally {
       rmSync(dir, { recursive: true, force: true });
       await old.drop();

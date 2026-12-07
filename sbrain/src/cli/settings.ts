@@ -1,5 +1,5 @@
 // `sbrain settings …` (M3; INTERFACE.md §11.4, D-30, D-187): the owner's attention settings from the CLI. Telegram
-// has commands for some keys (/focus, /quiet, /windows, /vip remove); every key is set here. No tighten/loosen split
+// has commands for some keys (/focus, /quiet, /windows, /vip add|remove); every key is set here. No tighten/loosen split
 // (INTERFACE v2, D-256). Every write goes through the gate's setOwnerSetting (known keys, audit).
 //
 //   sbrain settings show                  every attention setting and the effective mode now
@@ -16,11 +16,9 @@ keys: ${OWNER_SETTING_KEYS.join(', ')}`;
 
 const HM = /^([01]\d|2[0-3]):[0-5]\d$/;
 const HANDLE = /^[a-z][a-z0-9_-]{0,39}$/;
-const ACTION_TYPE = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
 /** A connector's conversation key: `sim:runtime`, `slack:T0…:C0…`, `telegram:-100…`. */
 export const CONVERSATION_KEY = /^[a-z][a-z0-9_]*:[A-Za-z0-9:_.-]{1,190}$/;
 const handles = (v: JsonValue): boolean => Array.isArray(v) && v.every((h) => typeof h === 'string' && HANDLE.test(h));
-const cap = (v: JsonValue): boolean => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 100;
 
 /** Shape checks per key: a malformed value is refused here rather than ignored by the reader later. */
 export function validSetting(key: OwnerSettingKey, v: JsonValue): string | null {
@@ -34,8 +32,8 @@ export function validSetting(key: OwnerSettingKey, v: JsonValue): string | null 
         return 'an IANA time zone, e.g. Europe/Paris';
       }
     case 'decision_windows':
-      return Array.isArray(v) && v.length >= 1 && v.length <= 8 && v.every((w) => typeof w === 'string' && HM.test(w)) ? null
-        : 'one to eight "HH:MM" times';
+      return Array.isArray(v) && v.length >= 1 && v.every((w) => typeof w === 'string' && HM.test(w)) ? null
+        : 'one or more "HH:MM" times';
     case 'interrupt_senders':
     case 'after_hours_ok':
       return handles(v) ? null : 'a list of person handles';
@@ -54,24 +52,14 @@ export function validSetting(key: OwnerSettingKey, v: JsonValue): string | null 
       if ('weekends' in o && typeof o['weekends'] !== 'boolean') return want;
       return parseQuietHours(v) !== null ? null : want;
     }
-    case 'interrupt_cap':
-    case 'window_card_cap':
-      return cap(v) ? null : 'an integer from 0 to 100';
     case 'brief_time':
       return typeof v === 'string' && HM.test(v) ? null : '"HH:MM"';
-    case 'sender_quota':
-      return v !== null && typeof v === 'object' && !Array.isArray(v)
-        && Object.entries(v).every(([k, n]) => (k === 'known' || k === 'unverified') && cap(n as JsonValue)) ? null
-        : '{"known": n, "unverified": n}';
     case 'undated_followup':
       return null;
-    case 'ask_actions':
-      return Array.isArray(v) && v.length <= 50 && v.every((t) => typeof t === 'string' && (t === '*' || ACTION_TYPE.test(t))) ? null
-        : 'a list of action types (e.g. ["chat.send"]), or ["*"] for every action';
     case 'heartbeat_minutes':
-      return typeof v === 'number' && Number.isInteger(v) && v >= 30 && v <= 60 ? null : 'an integer from 30 to 60 (minutes)';
+      return typeof v === 'number' && Number.isInteger(v) && v >= 1 ? null : 'a whole number of minutes, 1 or more';
     case 'muted_conversations':
-      return Array.isArray(v) && v.length <= 500 && v.every((k) => typeof k === 'string' && CONVERSATION_KEY.test(k)) ? null
+      return Array.isArray(v) && v.every((k) => typeof k === 'string' && CONVERSATION_KEY.test(k)) ? null
         : 'a list of conversation keys (e.g. ["telegram:-1001234567890", "slack:T0123:C0456"])';
   }
 }

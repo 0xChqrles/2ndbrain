@@ -21,14 +21,6 @@ import { watchSentinel } from '../halt/watch.js';
 import { leadProcess, type ClaudeCliEngine, type LeadProcess } from './claude.js';
 import { leadOwnerSystemAppend, type LeadMode } from './prompt.js';
 
-/** An owner session lives for hours (a deep architecture session); the gate caps any session at 24 h. */
-export const ATTACH_TTL_SECONDS = 8 * 3600;
-/**
- * Weighted tokens (the metering proxy's unit, D-104) one attach may spend: generous, so a long session isn't cut off,
- * and still a ceiling. [ASSUMPTION] about 12× a consult's 400k; a 2-hour Opus session with a warm cache spends roughly
- * 1–3M (each turn re-reads the cached context at 0.1×).
- */
-export const ATTACH_BUDGET_TOKENS = 5_000_000;
 /** The default Remote Control name (`--remote-control "<name>"`). */
 export const remoteControlName = (project: string): string => `Lead: ${project}`;
 
@@ -140,7 +132,7 @@ export interface AttachPorts {
    * called when it ends (a side worktree when another session holds it, D-274). Never removed.
    */
   worktree(): Promise<{ dir: string; branch: string; commit: string; leadBranch?: string; release?: () => Promise<void> }>;
-  /** Mints the owner's gate session for the Lead (origin `cli`, priority `owner`, ATTACH_TTL_SECONDS, ATTACH_BUDGET_TOKENS). */
+  /** Mints the owner's gate session for the Lead (origin `cli`, priority `owner`; no expiry, D-317). */
   openSession(): Promise<{ sessionId: string; token: string }>;
   closeSession(sessionId: string): Promise<void>;
 }

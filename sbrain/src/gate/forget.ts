@@ -4,11 +4,11 @@
 //   forgetPlan   what the target reaches (forget_scope, read-only): shown before --confirm
 //   forget       invalidates every live card in the scope through the gate's own invalidateProposal (a pending or
 //                approved-but-unstarted bundle never executes; an executed one keeps its approval and hashes), then
-//                memory_forget (migrations/0011_memory_ops.sql; 0021 wraps it for the step-2 tables) deletes and
-//                wipes, and the audit row is appended
+//                memory_forget (migrations/0011_memory_ops.sql; 0021 wraps it for the step-2 tables, 0023 adds
+//                missions.review and mission_events) deletes and wipes, and the audit row is appended
 //
-// This module is the only caller of memory_forget (test/writers.test.ts). The hash-chained audit log holds ids and
-// hashes only, so nothing in it is rewritten and `sbrain audit verify` still passes.
+// This module is the only caller of memory_forget (test/writers.test.ts). The audit log holds ids and hashes only, so
+// nothing in it is rewritten.
 
 import type { Sql } from '../core/db.js';
 import { audit, invalidateProposal, type GateDeps } from './gateway.js';
@@ -71,7 +71,10 @@ export interface ForgetCounts {
   telegram_residue: number;
   /** Step-2 copies redacted (migration 0021, D-284): heartbeat digests, missions, `agent` notifications, session outputs. */
   heartbeats: number;
+  /** Missions whose brief, report and review were redacted (0023 adds the review, D-308). */
   missions: number;
+  /** Rows of mission_events deleted: the redacted missions' and any showing a fragment (migration 0023, D-308). */
+  mission_events: number;
   agent_notifications: number;
   background_runs: number;
 }

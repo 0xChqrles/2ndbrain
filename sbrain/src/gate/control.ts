@@ -2,10 +2,9 @@
 // built: D-195, D-197). Every function is audited and takes effect at the next check of the object it revokes:
 //
 //   revokeSession(id)     the session and every session below it (its consult callees): their tokens stop working at
-//                         the metering proxy and the gate's MCP endpoint at once, and an approved action proposed
+//                         the metering proxy and the gate's MCP endpoint at once, and a queued action proposed
 //                         under one of them never executes (the outbox re-evaluates the proposing session, §9.6)
 //   revokeTree(id)        the same for a whole case tree (gateway.ts)
-//   revokeApproval(id)    gateway.ts: nothing that approval authorized and not yet started executes
 //   revokeSource(id)      the source stops being ingested: normalize drops its raw rows, the connector stops
 //
 // The Telegram lock (D-197) is gone (D-253).

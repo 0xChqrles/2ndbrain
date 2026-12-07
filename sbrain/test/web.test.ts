@@ -75,8 +75,8 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
   }
 
   async function newCard(text: string, channel = 'general', what = 'Alex asks if the fix shipped') {
-    const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1000 });
-    const p = await propose(db.sql, gate, { ask: true, sessionId: s.id, caseId: null, what, why: 'Direct question', recommend: 'Reply yes',
+    const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
+    const p = await propose(db.sql, gate, { sessionId: s.id, caseId: null, what, why: 'Direct question', recommend: 'Reply yes',
       actions: [{ type: 'chat.send', params: { channel, thread_key: null, text } }] });
     if (!p.ok) throw new Error(`propose failed: ${p.reason}`);
     return p.proposalId;
@@ -97,8 +97,6 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
   });
   afterAll(async () => {
     await new Promise<void>((r) => server.close(() => r()));
-    const [row] = await db.sql<{ broken: string | null }[]>`SELECT audit_verify()::text AS broken`;
-    expect(row?.broken ?? null).toBeNull();
     await db.drop();
     rmSync(tmp, { recursive: true, force: true });
   });
@@ -172,56 +170,28 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
     expect((await call('POST', '/controls/focus', { cookie: other.cookie, form: { focus: '2h', _csrf: o?.csrf_token ?? '' } })).status).toBe(403);
   });
 
-  it('approve binds the exact rendered hash the page showed, once; a stale page changes nothing', async () => {
+  it('a card page is read-only: its text and status, no buttons and no decide route (no approval cards, D-318)', async () => {
     const id = await newCard('Yes, merged this morning.');
     const card = await getCard(db.sql, gate, id);
-    const page = await call('GET', '/');
-    expect(page.body).toContain(`name="hash" value="${card!.renderedHash}"`);
-    expect(page.body).toContain('Yes, merged this morning.');
-    const stale = 'f'.repeat(64);
-    let r = await call('POST', `/card/${id}/decide`, { form: { action: 'approve', hash: stale, _csrf: csrf } });
-    expect(r.headers['location']).toBe(`/card/${id}?n=stale_card`);
-    r = await call('POST', `/card/${id}/decide`, { form: { action: 'approve', hash: card!.renderedHash.slice(0, 8), _csrf: csrf } });
-    expect(r.headers['location']).toBe(`/card/${id}?n=stale_card`); // only the full hash from the page
-    expect(await status(id)).toBe('pending');
-    r = await call('POST', `/card/${id}/decide`, { form: { action: 'approve', hash: card!.renderedHash, _csrf: csrf } });
-    expect(r.headers['location']).toBe(`/card/${id}?n=approved`);
-    r = await call('POST', `/card/${id}/decide`, { form: { action: 'approve', hash: card!.renderedHash, _csrf: csrf } });
-    expect(r.headers['location']).toBe(`/card/${id}?n=decided`);
-    expect(await db.sql`SELECT channel, channel_ref FROM approvals WHERE proposal_id = ${id}`)
-      .toEqual([{ channel: 'web', channel_ref: `device:${deviceId}` }]);
-    expect((await call('GET', `/card/${id}?n=approved`)).body).toMatch(/Approved\.[\s\S]*approved via web/);
-  });
-
-  it('reject and not needed check the hash too; a card to a new recipient is approvable here like any other (D-256)', async () => {
-    const id = await newCard('Sure.');
-    const card = await getCard(db.sql, gate, id);
-    expect((await call('POST', `/card/${id}/decide`, { form: { action: 'reject', hash: 'a'.repeat(64), _csrf: csrf } })).headers['location'])
-      .toBe(`/card/${id}?n=stale_card`);
-    expect(await status(id)).toBe('pending');
-    expect((await call('POST', `/card/${id}/decide`, { form: { action: 'not_needed', hash: card!.renderedHash, _csrf: csrf } })).headers['location'])
-      .toBe(`/card/${id}?n=not_needed`);
-    expect(await status(id)).toBe('rejected');
-
-    const fresh = await newCard('hello there', 'random', 'Write to a new channel'); // a recipient never addressed before
-    const fc = await getCard(db.sql, gate, fresh);
-    const html = (await call('GET', `/card/${fresh}`)).body;
-    expect(html).not.toMatch(/needs the CLI/);
-    expect(html).toMatch(/value="approve"/);
-    const r = await call('POST', `/card/${fresh}/decide`, { form: { action: 'approve', hash: fc!.renderedHash, _csrf: csrf } });
-    expect(r.headers['location']).toBe(`/card/${fresh}?n=approved`);
-    expect(await status(fresh)).toBe('approved');
-    expect(await db.sql`SELECT channel FROM approvals WHERE proposal_id = ${fresh}`).toEqual([{ channel: 'web' }]);
+    const html = (await call('GET', `/card/${id}`)).body;
+    expect(html).toContain('Yes, merged this morning.');
+    expect(html).toContain('Card · approved');
+    expect(html).not.toMatch(/value="approve"|name="hash"/);
+    expect((await call('GET', '/')).body).toContain(`/card/${id}`);
+    const r = await call('POST', `/card/${id}/decide`, { form: { action: 'approve', hash: card!.renderedHash, _csrf: csrf } });
+    expect(r.status).toBe(404);
+    expect(await status(id)).toBe('approved');
   });
 
   it('card and thread text is escaped so it shows as written; Lead markdown keeps its subset; links are links', async () => {
     const id = await newCard('<script>alert(1)</script> <img src=x onerror=alert(2)> "quoted" & done', 'general',
       'What <b>bold</b> & co');
-    const inbox = (await call('GET', '/')).body;
-    expect(inbox).toContain('&lt;script&gt;alert(1)&lt;/script&gt; &lt;img src=x onerror=alert(2)&gt; &quot;quoted&quot; &amp; done');
-    expect(inbox).not.toContain('<script>alert');
-    expect(inbox).not.toContain('<img src=x');
-    expect((await call('GET', `/card/${id}`)).body).not.toContain('<b>bold</b>');
+    const page = (await call('GET', `/card/${id}`)).body;
+    expect(page).toContain('&lt;script&gt;alert(1)&lt;/script&gt; &lt;img src=x onerror=alert(2)&gt; &quot;quoted&quot; &amp; done');
+    expect(page).not.toContain('<script>alert');
+    expect(page).not.toContain('<img src=x');
+    expect(page).not.toContain('<b>bold</b>');
+    expect((await call('GET', '/')).body).not.toContain('<b>bold</b>');
 
     const out = md('# Plan\n\n**Do** this, *carefully*:\n\n- [docs](https://evil.example/x) <img src=x onerror=alert(1)>\n- `a<b>`\n\n```\n<script>x</script>\n```');
     expect(out).toContain('<strong>Plan</strong>');
@@ -261,9 +231,10 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
       .toBe(`/thread/${threadId}?n=empty`);
     const sent = await call('POST', `/thread/${threadId}/reply`, { form: { text: 'Can we plug a new strategy in?', mode: 'quick', _csrf: csrf } });
     expect(sent.headers['location']).toBe(`/thread/${threadId}?n=sent`);
-    // A second message while the turn is pending (another tab or device) is refused, not left unanswered.
+    // A second message while the turn is pending (another tab or device) is queued, never refused (D-317): the newer
+    // message's turn answers both.
     expect((await call('POST', `/thread/${threadId}/reply`, { form: { text: 'And the weighted one?', _csrf: csrf } })).headers['location'])
-      .toBe(`/thread/${threadId}?n=turn_in_progress`);
+      .toBe(`/thread/${threadId}?n=sent`);
     const waiting = await call('GET', `/thread/${threadId}`);
     expect(waiting.body).toMatch(/pl:runtime is answering/);
     expect(waiting.body).toMatch(/<meta http-equiv="refresh" content="4">/);
@@ -271,16 +242,17 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
     const handlers = { 'lead.turn': async (j: { payload: Record<string, unknown> }) => {
       await leadTurnStage({ sql: db.sql, gate, ownerTurn: port }, String(j.payload['thread_id']), String(j.payload['message_id']));
     } };
-    expect(await drainJobs(db.sql, { handlers })).toBe(1);
+    expect(await drainJobs(db.sql, { handlers })).toBe(2);
     expect(calls).toHaveLength(2);
-    expect(calls[0]).toMatchObject({ agentId: 'pl:runtime', domain: 'synthetic', message: 'Can we plug a new strategy in?', history: [], redo: null });
+    expect(calls[0]).toMatchObject({ agentId: 'pl:runtime', domain: 'synthetic', message: 'And the weighted one?',
+      history: [{ author: 'owner', text: 'Can we plug a new strategy in?' }], redo: null });
     expect(calls[1]?.redo).toMatch(/quick mode: 200 words; the limit is 120/);
     expect(calls[0]?.sessionToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(replied).toEqual([threadId]);
     // The turn's own session is closed; the presence session stays open while the thread is.
-    expect(await db.sql`SELECT origin_channel, priority, budget_tokens::int AS b, closed_at IS NULL AS open FROM sessions
+    expect(await db.sql`SELECT origin_channel, priority, closed_at IS NULL AS open FROM sessions
                        WHERE origin_channel = 'web' ORDER BY created_at, id`).toEqual([
-      { origin_channel: 'web', priority: 'owner', b: 0, open: true }, { origin_channel: 'web', priority: 'owner', b: 3_000_000, open: false }]);
+      { origin_channel: 'web', priority: 'owner', open: true }, { origin_channel: 'web', priority: 'owner', open: false }]);
     const view = (await call('GET', `/thread/${threadId}`)).body;
     expect(view).toContain('<code>scheduler/strategy.ts</code>');
     expect(view).toContain('&lt;img src=x onerror=alert(1)&gt;');
@@ -289,7 +261,8 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
     const [m] = await db.sql<{ id: string }[]>`SELECT id FROM messages WHERE thread_id = ${threadId} AND author = 'owner'`;
     await leadTurnStage({ sql: db.sql, gate, ownerTurn: port }, threadId, m!.id);
     expect(calls).toHaveLength(2);
-    expect(await db.sql`SELECT author FROM messages WHERE thread_id = ${threadId} ORDER BY seq`).toEqual([{ author: 'owner' }, { author: 'agent' }]);
+    expect(await db.sql`SELECT author FROM messages WHERE thread_id = ${threadId} ORDER BY seq`)
+      .toEqual([{ author: 'owner' }, { author: 'owner' }, { author: 'agent' }]);
 
     expect((await call('POST', `/thread/${threadId}/end`, { form: { _csrf: csrf } })).headers['location']).toBe(`/thread/${threadId}?n=ended`);
     expect(await db.sql`SELECT task FROM jobs WHERE job_key = ${`thread:${threadId}:close`}`).toEqual([{ task: 'thread.close' }]);
@@ -299,10 +272,11 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
     expect((await call('GET', '/threads')).body).toContain(`/thread/${threadId}`);
   });
 
-  it('push enrolment: a known push service only, with the device token; revoking the device drops it', async () => {
+  it('push enrolment: any push endpoint, with the device token; revoking the device drops it', async () => {
     const sub = { endpoint: 'https://fcm.googleapis.com/fcm/send/abc', keys: { p256dh: `B${'A'.repeat(86)}`, auth: 'A'.repeat(22) } };
     expect((await call('POST', '/push/subscribe', { json: sub })).status).toBe(403);
-    expect((await call('POST', '/push/subscribe', { json: { ...sub, endpoint: 'https://evil.example/x' }, headers: { 'X-CSRF': csrf } })).status).toBe(400);
+    expect((await call('POST', '/push/subscribe', { json: { ...sub, endpoint: 'not a url' }, headers: { 'X-CSRF': csrf } })).status).toBe(400);
+    expect((await call('POST', '/push/subscribe', { json: { ...sub, keys: { ...sub.keys, auth: 'no spaces!' } }, headers: { 'X-CSRF': csrf } })).status).toBe(400);
     expect((await call('POST', '/push/subscribe', { json: sub, headers: { 'X-CSRF': csrf } })).status).toBe(204);
     expect((await call('POST', '/push/subscribe', { json: sub, headers: { 'X-CSRF': csrf } })).status).toBe(204); // idempotent
     expect(await db.sql`SELECT device_id FROM web_push_subscriptions`).toEqual([{ device_id: deviceId }]);

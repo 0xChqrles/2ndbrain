@@ -23,10 +23,9 @@
       "outbox": { "count": 1, "match": ["friday"] },
       "commitments": { "count": 1, "due": ["2026-12-04T17:00:00Z"], "side": "me" },
       "notified": { "delivered": ["done"] },
-      "messages_match": ["Replied to Alex in #runtime: \"Yes, this is feasible by Friday", "→ Recorded the commitment"],
+      "messages_match": ["Replied to Alex in #runtime: \"Hi Alex, yes, this is feasible by Friday", "→ Recorded the commitment"],
       "ledger_rows": 0,
-      "open_sessions": 0,
-      "audit_valid": true
+      "open_sessions": 0
     } },
     { "clock": "+18h59m" },
     { "brief": {} },

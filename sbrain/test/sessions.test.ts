@@ -10,6 +10,7 @@ import { createServer, type AddressInfo, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
+import { planACredentials } from '../src/core/lanes.js';
 import { killAll } from '../src/core/children.js';
 import { killTrees } from '../src/core/proctree.js';
 import { leadProcess, runHeadless, STDIO_DRAIN_MS } from '../src/harness/claude.js';
@@ -20,7 +21,7 @@ const SBRAIN_DIR = new URL('..', import.meta.url).pathname;
 const FIXTURE = new URL('../../fixtures/synthetic/repos/runtime-synth/', import.meta.url).pathname;
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'sbrain-sessions-test-')));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
-const ENGINE = { kind: 'claude-cli' as const, proxyUrl: 'http://127.0.0.1:1', oauthToken: 'sk-ant-oat01-fake-test-token' };
+const ENGINE = { kind: 'claude-cli' as const, proxyUrl: 'http://127.0.0.1:1', credentials: planACredentials('sk-ant-oat01-fake-test-token') };
 
 function standIn(name: string, script: string): string {
   const js = join(scratch, `${name}.cjs`);
@@ -60,6 +61,29 @@ const until = async (cond: () => boolean, ms: number): Promise<void> => {
 const session = (bin: string) => leadProcess({ ...ENGINE, claudeBin: bin }, { mcpUrl: 'http://127.0.0.1:1/mcp', mode: 'quick',
   systemAppend: '', sessionToken: 'S'.repeat(43), cwd: scratch });
 
+describe('idle detection, not a wall clock (D-317)', () => {
+  it('a session that keeps writing outlives its idle limit many times over; a silent one is reaped as hung', async () => {
+    // One output line every 100 ms for 1.5 s, against a 400 ms idle limit: never reaped.
+    const busy = standIn('claude-busy', `
+      const t = setInterval(() => process.stdout.write(JSON.stringify({ type: 'system', subtype: 'progress' }) + '\\n'), 100);
+      setTimeout(() => { clearInterval(t); process.exit(0); }, 1_500);`);
+    const a = await runHeadless(session(busy), { prompt: '', idleMs: 400, secrets: [] });
+    expect(a).toMatchObject({ exitCode: 0, timedOut: false });
+    // Silent for longer than the limit: reaped.
+    const silent = standIn('claude-silent', 'setInterval(() => {}, 1 << 30);');
+    const at = Date.now();
+    const b = await runHeadless(session(silent), { prompt: '', idleMs: 400, secrets: [] });
+    expect(b.timedOut).toBe(true);
+    expect(Date.now() - at).toBeLessThan(5_000);
+    // No idle limit: no timer at all (the caller's signal, a halt or interrupt still stop it).
+    const ctl = new AbortController();
+    const c = runHeadless(session(silent), { prompt: '', secrets: [], signal: ctl.signal });
+    await new Promise((r) => setTimeout(r, 600));
+    ctl.abort();
+    expect((await c).timedOut).toBe(false);
+  });
+});
+
 describe('a headless session ends with its root (D-274)', () => {
   it('a backgrounded tool command left in the session\'s group dies when the root exits', async () => {
     const h = await holders();
@@ -67,7 +91,7 @@ describe('a headless session ends with its root (D-274)', () => {
       const bin = standIn('claude-leftover', `
         require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(h.hold)}], { stdio: 'ignore' }).unref();
         setTimeout(() => process.exit(0), 300);`);
-      const run = runHeadless(session(bin), { prompt: '', timeoutMs: 30_000, secrets: [] });
+      const run = runHeadless(session(bin), { prompt: '', idleMs: 30_000, secrets: [] });
       await until(() => h.sockets.length === 1, 10_000);
       expect(h.sockets).toHaveLength(1);
       const r = await run;
@@ -89,7 +113,7 @@ describe('a headless session ends with its root (D-274)', () => {
         require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(h.hold)}], { stdio: ['ignore', 'inherit', 'inherit'] }).unref();
         setTimeout(() => process.exit(0), 300);`);
       let at = Date.now();
-      const a = await runHeadless(session(inGroup), { prompt: '', timeoutMs: 1_000, secrets: [] });
+      const a = await runHeadless(session(inGroup), { prompt: '', idleMs: 1_000, secrets: [] });
       expect(Date.now() - at).toBeLessThan(STDIO_DRAIN_MS);
       expect(a).toMatchObject({ exitCode: 0, timedOut: false });
 
@@ -99,7 +123,7 @@ describe('a headless session ends with its root (D-274)', () => {
         c.unref(); require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(c.pid));
         setTimeout(() => process.exit(0), 300);`);
       at = Date.now();
-      const b = await runHeadless(session(outside), { prompt: '', timeoutMs: 1_000, secrets: [] });
+      const b = await runHeadless(session(outside), { prompt: '', idleMs: 1_000, secrets: [] });
       expect(Date.now() - at).toBeLessThan(STDIO_DRAIN_MS + 1_500);
       expect(b).toMatchObject({ exitCode: 0, timedOut: false });
     } finally {
@@ -114,7 +138,7 @@ describe('a headless session ends with its root (D-274)', () => {
       const bin = standIn('claude-pair', `
         require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(h.hold)}], { stdio: 'ignore', detached: true }).unref();
         ${h.hold}`);
-      const runs = [0, 1, 2].map(() => runHeadless(session(bin), { prompt: '', timeoutMs: 60_000, secrets: [] }));
+      const runs = [0, 1, 2].map(() => runHeadless(session(bin), { prompt: '', idleMs: 60_000, secrets: [] }));
       await until(() => h.sockets.length === 6, 15_000);
       expect(h.sockets).toHaveLength(6);
       const at = Date.now();

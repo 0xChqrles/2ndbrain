@@ -12,12 +12,12 @@ export type Ref = z.infer<typeof Ref>;
 
 export const ConsultRequest = z.object({
   v: z.literal(1),
-  question: z.string().max(2000),
-  why: z.string().max(300), // what decision it unblocks
+  question: z.string(),
+  why: z.string(), // what decision it unblocks
   // `errand` hands a piece of work over to the callee, `status` asks where something stands (ORGANIZATION §6.2, D-277).
   want: z.enum(['feasibility', 'facts', 'options', 'risk_check', 'review', 'estimate', 'mission_brief', 'errand', 'status']),
   mode: z.enum(['quick', 'thorough']),
-  context_refs: z.array(Ref).max(20), // refs only; the callee re-reads under ITS grants
+  context_refs: z.array(Ref), // refs only; the callee re-reads under ITS grants
 });
 export type ConsultRequest = z.infer<typeof ConsultRequest>;
 
@@ -27,21 +27,22 @@ export type ConsultRequest = z.infer<typeof ConsultRequest>;
  * `mission_brief_id` waits for P2;
  * `blockers`, `assumptions` and `touched_components` default to empty so a quick consult can omit them.
  * `related_work` is FILLED BY THE GATE (P1, deterministic search); whatever the agent sends there is discarded.
+ * No size caps and no must-cite rule (D-319): the fields' types are the contract.
  */
 export const ConsultReply = z.object({
   v: z.literal(1),
-  answer: z.string().min(1).max(1500),
+  answer: z.string().min(1),
   verdict: z.enum(['feasible', 'feasible_with_risks', 'infeasible', 'unclear', 'needs_owner', 'out_of_scope']),
   confidence: z.number().min(0).max(1),
   est_effort: z.enum(['hours', '1d', '2-3d', '1w+', 'unknown']).optional(),
-  blockers: z.array(z.string().max(200)).max(10).default([]),
-  risks: z.array(z.string().max(200)).max(10),
-  assumptions: z.array(z.string().max(200)).max(10).default([]),
-  touched_components: z.array(z.string().max(200)).max(10).default([]),
-  // Citation rule (§5.3): `code` = `path:start-end` at the mounted commit, `doc` = a path, `event` = an event id.
-  citations: z.array(Ref).min(1).max(20),
-  related_work: z.array(Ref).max(10).default([]),
-  needs_owner: z.string().max(300).nullable().default(null),
+  blockers: z.array(z.string()).default([]),
+  risks: z.array(z.string()),
+  assumptions: z.array(z.string()).default([]),
+  touched_components: z.array(z.string()).default([]),
+  // Citation form (§5.3): `code` = `path:start-end` at the mounted commit, `doc` = a path, `event` = an event id.
+  citations: z.array(Ref),
+  related_work: z.array(Ref).default([]),
+  needs_owner: z.string().nullable().default(null),
 });
 export type ConsultReply = z.infer<typeof ConsultReply>;
 
@@ -63,7 +64,7 @@ export const ClaimDraft = z.strictObject({
   kind: z.enum(AGENT_CLAIM_KINDS),
   text: z.string().min(1).max(1000),
   status: z.enum(['proposed', 'inferred']).optional(),
-  evidence: z.array(ClaimEvidenceInput).max(10).optional(),
+  evidence: z.array(ClaimEvidenceInput).optional(),
   confidence: z.number().min(0).max(1).optional(),
   /** One of this agent's own open proposals that the new claim replaces. */
   supersedes: z.uuid().optional(),
@@ -71,41 +72,41 @@ export const ClaimDraft = z.strictObject({
 export type ClaimDraft = z.infer<typeof ClaimDraft>;
 
 /**
- * What a Lead sends to the `consult_reply` MCP tool: the reply without the fields the gate stamps, plus up to 5
- * `proposed_claims` (M2, D-170). The gate stores the claims as `proposed` (never in the reply body, so the CoS's
+ * What a Lead sends to the `consult_reply` MCP tool: the reply without the fields the gate stamps, plus any
+ * `proposed_claims` (M2, D-170; no count cap, D-319). The gate stores the claims as `proposed` (never in the reply body, so the CoS's
  * input stays the reply alone).
  */
 export const ConsultReplyInput = ConsultReply.omit({ v: true, related_work: true })
-  .extend({ proposed_claims: z.array(ClaimDraft).max(5).optional() });
+  .extend({ proposed_claims: z.array(ClaimDraft).optional() });
 export type ConsultReplyInput = z.input<typeof ConsultReplyInput>;
 
 // ─────────────────────────────── Q-reader (step `qreader`, §7.6) ───────────────────────────────
 // The model reads one item and returns what it says, with verbatim quotes. It never produces a date (due_text is
-// resolved by orch's deadline.ts) and never decides who the ask is for (orch computes the addressee). Orch drops
-// every item whose quote is not a substring of the item's text.
+// resolved by orch's deadline.ts) and never decides who the ask is for (orch computes the addressee). No count or
+// length caps, and orch keeps every item, quoted or not (D-320).
 
 export const QReadKind = z.enum(['request', 'question', 'fyi', 'decision', 'commitment_by_owner', 'commitment_to_owner',
   'scheduling', 'social', 'noise', 'unknown']);
 export const QReadTopic = z.enum(['technical', 'scheduling', 'admin', 'social', 'other']);
 
-const Quote = z.string().min(1).max(1000);
+const Quote = z.string().min(1);
 
 export const QReadAsk = z.object({
-  text: z.string().min(1).max(200),
+  text: z.string().min(1),
   /** A verbatim span of the item: the ask itself, or for an implicit ask the sentence that supports it. */
   quote: Quote,
   explicitness: z.enum(['explicit', 'implicit']),
   addressee_hint: z.enum(['owner', 'group', 'other']),
   /** The deadline as written ("by Friday", "d'ici demain"), or null. */
-  due_text: z.string().min(1).max(100).nullable(),
+  due_text: z.string().min(1).nullable(),
 });
 export type QReadAsk = z.infer<typeof QReadAsk>;
 
 export const QReadCommitment = z.object({
   who: z.enum(['owner', 'other']),
   to_owner: z.boolean(),
-  text: z.string().min(1).max(200),
-  due_text: z.string().min(1).max(100).nullable(),
+  text: z.string().min(1),
+  due_text: z.string().min(1).nullable(),
   quote: Quote,
 });
 export type QReadCommitment = z.infer<typeof QReadCommitment>;
@@ -115,15 +116,15 @@ export const QReadOutput = z.object({
   kind: QReadKind,
   topic: QReadTopic, // drives the forced-consult rule
   /** One of the candidate project ids, or null. */
-  project: z.string().max(100).nullable(),
+  project: z.string().nullable(),
   project_confidence: z.number().min(0).max(1),
   /** Candidate person ids the item is about. */
-  people: z.array(z.string().max(100)).max(20),
-  asks: z.array(QReadAsk).max(10),
-  commitments: z.array(QReadCommitment).max(10),
+  people: z.array(z.string()),
+  asks: z.array(QReadAsk),
+  commitments: z.array(QReadCommitment),
   claimed_urgency: z.enum(['none', 'normal', 'soon', 'urgent']),
   /** Untrusted free text: displayed, never branched on. */
-  gist: z.string().max(160),
+  gist: z.string(),
 });
 export type QReadOutput = z.infer<typeof QReadOutput>;
 
@@ -132,33 +133,33 @@ export function qreadSchemaFor(candidates: { projects: readonly string[]; people
   const ids = (xs: readonly string[]) => (xs.length > 0 ? z.enum(xs as [string, ...string[]]) : z.never());
   return QReadOutput.extend({
     project: ids(candidates.projects).nullable(),
-    people: z.array(ids(candidates.people)).max(20),
+    people: z.array(ids(candidates.people)),
   });
 }
 
 // ─────────────────────────────── CoS case step (`cos.case`, D-52) ───────────────────────────────
 
-/** One line of the 3-line card: no newline, at most 200 characters (the gate checks the same). */
-export const CardLine = z.string().min(1).max(200).regex(/^[^\r\n]*$/);
+/** One line of the 3-line record: not empty, any length; the gate folds newlines to spaces (D-319). */
+export const CardLine = z.string().min(1);
 
 export const ContentSpec = z.object({
   v: z.literal(1),
   /** Who the reply is for (a person id from the input), for the Writer's register only. */
-  recipient: z.string().max(100),
+  recipient: z.string(),
   lang: z.enum(['en', 'fr']),
   register: z.enum(['pro', 'casual']),
   /** What the reply says: facts from the thread and the consult reply, nothing else (the Writer adds none). */
-  facts: z.array(z.string().min(1).max(300)).max(20),
+  facts: z.array(z.string().min(1)),
   /** What the owner commits to in the reply. Each one becomes a `commitment.record` on the card. */
   commitments: z.array(z.object({
-    what: z.string().min(1).max(300),
+    what: z.string().min(1),
     /** The deadline as written in the thread ("by Friday"), resolved by orch; null = undated unless below. */
-    due_text: z.string().min(1).max(100).nullable(),
+    due_text: z.string().min(1).nullable(),
     /** True: the commitment takes the ask's own resolved deadline (orch reads it from the case). */
     use_ask_deadline: z.boolean(),
-  })).max(5),
+  })),
   /** The CoS's own plain reply, used when the Writer fails. */
-  plain_draft: z.string().min(1).max(4000),
+  plain_draft: z.string().min(1),
 });
 export type ContentSpec = z.infer<typeof ContentSpec>;
 
@@ -171,7 +172,7 @@ export const CosCaseOutput = z.object({
   recommend: CardLine,
   content_spec: ContentSpec,
   /** A GitHub issue to file with the reply; used only when orch has a GitHub executor configured. */
-  issue: z.object({ title: z.string().min(1).max(256).regex(/^[^\r\n]*$/), body: z.string().max(8000) }).nullable(),
+  issue: z.object({ title: z.string().min(1).max(256).regex(/^[^\r\n]*$/), body: z.string() }).nullable(),
 });
 export type CosCaseOutput = z.infer<typeof CosCaseOutput>;
 
@@ -179,7 +180,7 @@ export type CosCaseOutput = z.infer<typeof CosCaseOutput>;
 
 export const WriterOutput = z.object({
   v: z.literal(1),
-  text: z.string().min(1).max(4000),
+  text: z.string().min(1),
 });
 export type WriterOutput = z.infer<typeof WriterOutput>;
 
@@ -193,15 +194,15 @@ export const CAPTURE_KINDS = ['decision', 'preference', 'assumption', 'question'
 export const Capture = z.object({
   kind: z.enum(CAPTURE_KINDS),
   /** A short standalone statement of it, in the conversation's language. */
-  text: z.string().min(1).max(300),
-  /** Verbatim spans of the numbered turns that support it. */
-  quotes: z.array(z.object({ seq: z.number().int().min(1), quote: z.string().min(1).max(500) })).min(1).max(5),
+  text: z.string().min(1),
+  /** Verbatim spans of the numbered turns that support it (at least one: a claim needs evidence; no upper bound, D-320). */
+  quotes: z.array(z.object({ seq: z.number().int().min(1), quote: z.string().min(1) })).min(1),
 });
 export type Capture = z.infer<typeof Capture>;
 
 export const CaptureOutput = z.object({
   v: z.literal(1),
-  captures: z.array(Capture).max(20),
+  captures: z.array(Capture),
 });
 export type CaptureOutput = z.infer<typeof CaptureOutput>;
 
@@ -214,8 +215,8 @@ export type CaptureOutput = z.infer<typeof CaptureOutput>;
  */
 export const MissionBrief = z.object({
   v: z.literal(1),
-  title: z.string().max(200).nullable(),
-  brief: z.string().min(1).max(8000),
+  title: z.string().nullable(),
+  brief: z.string().min(1),
   repo: z.string().max(201).nullable(),
 });
 export type MissionBrief = z.infer<typeof MissionBrief>;
@@ -228,7 +229,7 @@ export const MissionReport = z.object({
   v: z.literal(1),
   status: z.enum(['done', 'failed']),
   /** done: the mission's final message; failed: why (`interrupted`, `halted`, `timeout`, an error name). */
-  summary: z.string().max(8000),
+  summary: z.string(),
   reason: z.string().max(200).nullable(),
   workspace: z.object({
     kind: z.enum(['worktree', 'scratch']),
@@ -238,5 +239,65 @@ export const MissionReport = z.object({
     base: z.string().max(64).nullable(),
     head: z.string().max(64).nullable(),
   }),
+  /**
+   * Which engine ran the mission's session (D-305): the driver, the lane and account the pick pinned, and the model
+   * that served (after a Codex reroute, the new one). Absent: no session ran, or a report from before the pool.
+   */
+  engine: z.object({
+    kind: z.enum(['claude', 'codex', 'fixture']),
+    lane: z.string().max(20).nullable(),
+    account: z.string().max(64).nullable(),
+    model: z.string().max(100).nullable(),
+  }).optional(),
 });
 export type MissionReport = z.infer<typeof MissionReport>;
+
+/** One finding of a cross-vendor review: how much it matters, where, and what (D-309). */
+export const XReviewFinding = z.object({
+  severity: z.enum(['high', 'medium', 'low']),
+  /** The file it is about, relative to the repository's root; null: the change as a whole. */
+  file: z.string().nullable(),
+  note: z.string(),
+});
+
+/**
+ * The Claude reviewer's answer (`claude -p --json-schema`, D-309): a verdict on the mission's commits, a summary and
+ * its findings (no size caps, D-319). `ok`: nothing that should block merging; `concerns`: things to fix or check first; `blocking`:
+ * wrong, broken or unsafe to merge as it is.
+ */
+export const XReviewAnswer = z.object({
+  verdict: z.enum(['ok', 'concerns', 'blocking']),
+  summary: z.string(),
+  findings: z.array(XReviewFinding),
+});
+export type XReviewAnswer = z.infer<typeof XReviewAnswer>;
+
+/**
+ * The cross-vendor review of a mission that committed code (missions.review, §10.7, plan M4, D-309), filled by orch:
+ * `reviewed` (the other vendor's notes: Codex's `review/start` text, or the Claude reviewer's verdict, summary and
+ * findings), `skipped` (the other vendor had no headroom, or nothing can pick a lane here; `reason` says which) or
+ * `failed` (the review session failed or was interrupted; never run again). `reviewer` is the vendor that reviewed or
+ * would have (the other one than the author's); `engine` what ran it (null when skipped). `base`..`head` is what was
+ * reviewed.
+ */
+export const MissionReview = z.object({
+  v: z.literal(1),
+  status: z.enum(['reviewed', 'skipped', 'failed']),
+  author: z.enum(['claude', 'codex']),
+  reviewer: z.enum(['claude', 'codex']),
+  reason: z.string().nullable(),
+  engine: z.object({
+    kind: z.enum(['claude', 'codex', 'fixture']),
+    lane: z.string().max(20).nullable(),
+    account: z.string().max(64).nullable(),
+    model: z.string().max(100).nullable(),
+  }).nullable(),
+  /** The Claude reviewer's; null for Codex (its review is prose) and when not reviewed. */
+  verdict: z.enum(['ok', 'concerns', 'blocking']).nullable(),
+  /** The review's notes (Codex's review text, or the Claude reviewer's summary); empty when not reviewed. */
+  summary: z.string(),
+  findings: z.array(XReviewFinding),
+  base: z.string().max(64),
+  head: z.string().max(64),
+});
+export type MissionReview = z.infer<typeof MissionReview>;

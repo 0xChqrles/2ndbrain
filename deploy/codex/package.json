@@ -1,0 +1,8 @@
+{
+  "name": "sbrain-agent-codex",
+  "private": true,
+  "description": "Pins the host Codex CLI (/opt/sbrain/codex, installed by deploy/deploy.sh) for the codex lane's app-server sessions and rate-limit poller (plan step 4 C1, C10): one stdio `codex app-server` per session, never the self-updating managed daemon. The platform package carries the native binary. A bump is a deploy, with the vendored protocol types regenerated (sbrain/scripts/vendor-codex-protocol.ts). Never installed by the pnpm workspace.",
+  "dependencies": {
+    "@openai/codex": "0.173.0"
+  }
+}

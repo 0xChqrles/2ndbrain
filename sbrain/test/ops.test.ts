@@ -91,7 +91,7 @@ describe.skipIf(!TEST_DB_URL)('the four alerts', () => {
     expect(await evaluateAlerts(db.sql, now)).toEqual([]); // the mark moved past them
   });
 
-  it('a stale connector is alert 2; a halt not set by the owner and a refusing plan window are alert 3', async () => {
+  it('a stale connector is alert 2; a halt not set by the owner and an exhausted ladder are alert 3', async () => {
     const now = new Date();
     await db.sql`INSERT INTO sources (id, connector, account_ref, domain, directions, status, authorized_by)
       VALUES ('slack-x', 'slack', 'T1', 'personal', ARRAY['in'], 'active', 'owner'),
@@ -99,11 +99,22 @@ describe.skipIf(!TEST_DB_URL)('the four alerts', () => {
     await db.sql`INSERT INTO source_cursors (source_id, cursor_key, value, updated_at) VALUES
       ('slack-x', '_alive', 'running', ${new Date(now.getTime() - 5 * 60_000)}), ('tg-x', '_alive', 'running', ${now})`;
     await setHalt(db.sql, { actor: 'owner:cli', reason: null });
-    await db.sql`INSERT INTO plan_windows (provider, window_name, status, utilization, resets_at, observed_at)
-      VALUES ('anthropic', '5h', 'allowed_warning', 0.97, ${new Date(now.getTime() + H)}, ${now}),
-             ('anthropic', '7d', 'allowed', 0.4, ${new Date(now.getTime() + 24 * H)}, ${now})`;
-    let keys = (await evaluateAlerts(db.sql, now)).map((c) => `${c.alert}:${c.key}`);
-    expect(keys).toEqual(['2:source:slack-x', '3:plan:anthropic:5h']); // the owner's own halt is not an alert
+    await db.sql`INSERT INTO plan_windows (lane, account, provider, window_name, status, utilization, resets_at, observed_at)
+      VALUES ('claude-a', 'a', 'anthropic', '5h', 'rejected', 1, ${new Date(now.getTime() + H)}, ${now}),
+             ('claude-a', 'a', 'anthropic', '7d', 'allowed', 0.4, ${new Date(now.getTime() + 24 * H)}, ${now})`;
+    // Without the lane configuration the observed lanes are the pool: plan A alone, refused, leaves no lane (D-295).
+    const c3 = await evaluateAlerts(db.sql, now);
+    let keys = c3.map((c) => `${c.alert}:${c.key}`);
+    expect(keys).toEqual(['2:source:slack-x', '3:ladder:claude-plans']); // the owner's own halt is not an alert
+    // With plan B configured and unobserved, plan A refused is silent: the ladder moves on (INTERFACE §11).
+    const plans = { lanes: { claude: [{ lane: 'claude-a' as const, account: 'a' }, { lane: 'claude-b' as const, account: 'b' }], codex: [], gemini: null } };
+    expect((await evaluateAlerts(db.sql, now, plans)).filter((c) => c.alert === 3)).toEqual([]);
+    // Plan B refusing too: one condition for the whole ladder, not one per window.
+    await db.sql`INSERT INTO plan_windows (lane, account, provider, window_name, status, utilization, resets_at, observed_at)
+      VALUES ('claude-b', 'b', 'anthropic', '5h', 'rejected', 1, ${new Date(now.getTime() + H)}, ${now})`;
+    const both = (await evaluateAlerts(db.sql, now, plans)).filter((c) => c.alert === 3);
+    expect(both.map((c) => c.key)).toEqual(['ladder:claude-plans']);
+    await db.sql`DELETE FROM plan_windows WHERE lane = 'claude-b'`;
     await db.sql`UPDATE system_flags SET updated_by = 'budget' WHERE key = 'halt'`;
     keys = (await evaluateAlerts(db.sql, now)).map((c) => `${c.alert}:${c.key}`);
     expect(keys).toContain('3:halt:system');
@@ -112,24 +123,6 @@ describe.skipIf(!TEST_DB_URL)('the four alerts', () => {
     keys = (await evaluateAlerts(db.sql, now)).map((c) => `${c.alert}:${c.key}`);
     expect(keys).not.toContain('3:halt:system');
     await clearHalt(db.sql, { actor: 'owner:cli', reason: null });
-  });
-
-  it('the monitor verifies the audit chain once a day and alerts when it breaks', async () => {
-    await setHalt(db.sql, { actor: 'owner:cli', reason: 'audit rows' });
-    await clearHalt(db.sql, { actor: 'owner:cli', reason: null });
-    const now = new Date();
-    const sent: string[] = [];
-    await monitorTick(db.sql, deps(db, now, sent), now);
-    const [c] = await db.sql<{ ok: boolean; n: number }[]>`SELECT bool_and(ok) AS ok, count(*)::int AS n FROM system_checks WHERE kind = 'audit_verify'`;
-    expect(c).toEqual({ ok: true, n: 1 });
-    await monitorTick(db.sql, deps(db, now, sent), new Date(now.getTime() + H)); // not due again within a day
-    // Tamper with a row (a superuser bypassing the triggers), then the next day's verification fails: alert 4.
-    await db.sql.unsafe(`ALTER TABLE audit_log DISABLE TRIGGER USER`);
-    await db.sql`UPDATE audit_log SET actor = 'mallory' WHERE seq = (SELECT min(seq) FROM audit_log)`;
-    await db.sql.unsafe(`ALTER TABLE audit_log ENABLE TRIGGER USER`);
-    const r = await monitorTick(db.sql, deps(db, now, sent), new Date(now.getTime() + 25 * H));
-    expect(r.opened).toEqual(['check:audit_verify']);
-    expect(sent).toHaveLength(1);
   });
 });
 
@@ -152,6 +145,16 @@ describe.skipIf(!TEST_DB_URL)('heartbeat and status', () => {
       const lines = await statusLines(db.sql);
       expect(lines[0]).toBe('serve      running');
       expect(lines.some((l) => l.startsWith('checks     none armed'))).toBe(true);
+      // Plan windows: plan A's lines read as before the pool; another lane's are named (D-287).
+      await db.sql`DELETE FROM plan_windows`;
+      await db.sql`INSERT INTO plan_windows (lane, account, provider, window_name, status, utilization, representative) VALUES
+        ('claude-a', 'a', 'anthropic', '7d', 'allowed', 0.42, true), ('codex', 'main', 'openai', '5h', 'allowed', 0.3, false)`;
+      expect((await statusLines(db.sql)).filter((l) => l.startsWith('plan '))).toEqual([
+        'plan       7d: 42% allowed', 'plan       codex/main 5h: 30% allowed']);
+      // The brief's Lanes line, the same words (D-295); none before any observation.
+      expect((await statusLines(db.sql)).filter((l) => l.startsWith('lanes '))).toEqual(['lanes      claude-a 7d 42% · codex/main 5h 30%']);
+      expect(lines.some((l) => l.startsWith('lanes '))).toBe(false);
+      await db.sql`DELETE FROM plan_windows`;
       await conn`SELECT pg_advisory_unlock(${SERVE_LOCK_KEY})`;
     } finally {
       conn.release();
@@ -204,7 +207,6 @@ describe.skipIf(!TEST_DB_URL || !TOOLS)('backup and the restore test', () => {
     const b = await backup(c, db.sql);
     expect(b.error).toBeNull();
     expect(b.ok).toBe(true);
-    expect(b.manifest?.audit_head?.seq).toBeGreaterThan(0);
     expect(b.manifest?.counts['entities']).toBeGreaterThan(0);
     // More writes after the backup don't matter: the restore test checks the snapshot, not the live database.
     await setHalt(db.sql, { actor: 'owner:cli', reason: 'after' });
@@ -212,7 +214,6 @@ describe.skipIf(!TEST_DB_URL || !TOOLS)('backup and the restore test', () => {
     expect(r.error).toBeNull();
     expect(r.checks.filter((x) => !x.ok)).toEqual([]);
     expect(r.ok).toBe(true);
-    expect(r.checks.map((x) => x.check)).toContain('audit chain verifies (anchored at the manifest head)');
     const checks = await db.sql<{ kind: string; ok: boolean }[]>`SELECT kind, ok FROM system_checks ORDER BY id`;
     expect(checks).toEqual([{ kind: 'backup', ok: true }, { kind: 'restore_test', ok: true }]);
     // The snapshot holds the spool, the attachments and the agents' work: the base clones and the Lead worktrees
@@ -224,19 +225,6 @@ describe.skipIf(!TEST_DB_URL || !TOOLS)('backup and the restore test', () => {
     expect(ls).toContain('/mirrors');
     expect(ls).toContain('notes.md');
     await clearHalt(db.sql, { actor: 'owner:cli', reason: null });
-  }, 120_000);
-
-  it('the restore test fails, and records it, when the backed-up audit chain was tampered with', async () => {
-    await db.sql.unsafe(`ALTER TABLE audit_log DISABLE TRIGGER USER`);
-    await db.sql`UPDATE audit_log SET actor = 'mallory' WHERE seq = (SELECT min(seq) FROM audit_log)`;
-    await db.sql.unsafe(`ALTER TABLE audit_log ENABLE TRIGGER USER`);
-    const c = config();
-    expect((await backup(c, db.sql)).ok).toBe(true);
-    const r = await restoreTest(c, db.sql);
-    expect(r.ok).toBe(false);
-    expect(r.checks.find((x) => x.check.startsWith('audit chain'))?.ok).toBe(false);
-    const [k] = await db.sql<{ ok: boolean }[]>`SELECT ok FROM system_checks WHERE kind = 'restore_test'`;
-    expect(k?.ok).toBe(false);
   }, 120_000);
 
   it('a backup to an unreachable repository fails and records an error name, not the tool output', async () => {
@@ -258,7 +246,7 @@ describe.skipIf(!TEST_DB_URL)('selftest', () => {
     const dir = join(tmp, 'selftest');
     const r = await selftest({ sql: db.sql, serverUrl: db.url, dataDir: join(dir, 'data'), haltSentinel: join(dir, 'halt', 'HALT'), log: QUIET });
     expect(r.checks.filter((c) => !c.ok)).toEqual([]);
-    expect(r.checks.map((c) => c.check)).toEqual(['database reachable, no pending migration', 'audit chain verifies', 'not halted',
+    expect(r.checks.map((c) => c.check)).toEqual(['database reachable, no pending migration', 'not halted',
       'data dir writable', 'halt directory writable', 'scenario main-flow on cassettes']);
     const [k] = await db.sql<{ ok: boolean }[]>`SELECT ok FROM system_checks WHERE kind = 'selftest'`;
     expect(k?.ok).toBe(true);

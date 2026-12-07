@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "f4a31406bc7c3311546a64a66af349db990de3f9f4ade4024665d6b9e08a18e4",
+  "output": {
+    "v": 1,
+    "kind": "commitment_to_owner",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.85,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [],
+    "commitments": [
+      {
+        "who": "other",
+        "to_owner": false,
+        "text": "Sam will send the benchmark results",
+        "due_text": "by Thursday",
+        "quote": "I'll send the benchmark results by Thursday."
+      }
+    ],
+    "claimed_urgency": "normal",
+    "gist": "In the runtime channel, Sam says he will send the benchmark results by Thursday."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 737,
+    "cacheReadTokens": 2884,
+    "cacheWriteTokens": 1297,
+    "thinkingTokens": 327,
+    "durationMs": 6733,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:21:51.804Z"
+}

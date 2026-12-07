@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "07e474f26a9e2a9710e18f803144d8879a541292f139db785fe7f7e33125e5f5",
+  "output": {
+    "v": 1,
+    "kind": "request",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.5,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Donner un retour sur le plan de migration",
+        "quote": "Ce serait top d'avoir ton retour sur le plan de migration.",
+        "explicitness": "implicit",
+        "addressee_hint": "owner",
+        "due_text": null
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "none",
+    "gist": "Alex would like the owner's feedback on the migration plan."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 405,
+    "cacheReadTokens": 2887,
+    "cacheWriteTokens": 1308,
+    "thinkingTokens": 0,
+    "durationMs": 3287,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:23:12.772Z"
+}

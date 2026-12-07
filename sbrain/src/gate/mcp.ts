@@ -9,7 +9,7 @@
 // tool; D-256): `consult_reply` (meaningful for a consult callee only: any other session gets `no_consult_for_session`;
 // an evaluated internal action), `memory_search` and `memory_get` (read-only), `memory_propose` (writes `proposed` /
 // `inferred` claims only, origin computed by the gate), `action_submit` (any registered action, ACTIONS §9.1: halt →
-// schema → queued at once in the outbox, or a card for the owner with `ask: true`; D-241, D-258), and the agent
+// schema → queued at once in the outbox; no approval cards, D-241, D-318), and the agent
 // session tools of step 2 (§5.1, plan A7, D-277): `consult_request` (any agent session, bounds §6.3; the callee runs
 // through the `runConsult` hook and the caller holds ≤ 90 s for the reply), `mission_start` (queued at once, §10.1),
 // `notify_owner` (through the notifier), `case_get` and `case_update`. The tools that write orch's tables (missions,
@@ -30,10 +30,10 @@ import { canonicalJson, sha256, type JsonObject } from '../core/hash.js';
 import { ConsultReplyInput, ConsultRequest, type ConsultReply } from '../core/protocol.js';
 import { activationOf, effectKey } from './activation.js';
 import { awaitConsultReply, CONSULT_BOUNDS, consultRequest, submitConsultReply } from './consult.js';
-import { isHalted, ownerAskTypes, propose, sessionByToken, type GateDeps } from './gateway.js';
+import { isHalted, propose, sessionByToken, type GateDeps } from './gateway.js';
 import { ClaimDraft } from '../core/protocol.js';
 import { proposeClaim } from './claims.js';
-import { memoryGet, memoryGetClaim, memorySearch, MEMORY_SEARCH_MAX } from './memory.js';
+import { memoryGet, memoryGetClaim, memorySearch, MEMORY_SEARCH_DEFAULT } from './memory.js';
 
 export const MCP_PATH = '/mcp';
 export const MCP_SERVER_NAME = 'sbrain';
@@ -57,7 +57,7 @@ export interface ConsultToRun {
   request: ConsultRequest;
   deadline: Date;
   /** The callee session: its token is shown once, here; the runner closes the session when the callee ends. */
-  callee: { agentId: string; sessionId: string; token: string; budgetTokens: number };
+  callee: { agentId: string; sessionId: string; token: string };
 }
 
 export type ToolResult<T extends object> = ({ ok: true } & T) | { ok: false; error: string };
@@ -71,7 +71,7 @@ export interface AgentTools {
   runConsult?: (c: ConsultToRun) => void;
   missionStart?: (i: { sessionId: string; agentId: string; ownerAgent: string; brief: JsonObject; idemKey: string })
     => Promise<ToolResult<{ mission_id: string; status: string; deduped: boolean }>>;
-  notifyOwner?: (i: { sessionId: string; agentId: string; text: string; when: 'now' | 'brief'; dedupKey: string })
+  notifyOwner?: (i: { sessionId: string; agentId: string; text: string; when: 'now' | 'brief'; urgent: boolean; dedupKey: string })
     => Promise<ToolResult<{ notification_id: string; delivery: string; deduped: boolean }>>;
   caseGet?: (caseId: string) => Promise<ToolResult<{ case: JsonObject }>>;
   caseUpdate?: (i: { agentId: string; caseId: string; op: 'close'; revision: number | null })
@@ -113,13 +113,17 @@ interface ToolDef {
 }
 
 const MemorySearchArgs = z.strictObject({
-  query: z.string().min(1).max(500),
-  limit: z.number().int().min(1).max(MEMORY_SEARCH_MAX).optional(),
+  query: z.string().min(1),
+  /** How many hits (default MEMORY_SEARCH_DEFAULT; no maximum, D-319). */
+  limit: z.number().int().min(1).optional(),
+  /** Hits to skip, for the next page. */
+  offset: z.number().int().min(0).optional(),
 });
 const MemoryGetArgs = z.strictObject({ id: z.string().min(1).max(64) });
-const OneLine = z.string().min(1).max(200).regex(/^[^\r\n]*$/);
+/** A line for the record: any length; the gate folds newlines to spaces (D-319). */
+const OneLine = z.string().min(1);
 const ActionSubmitArgs = z.strictObject({
-  type: z.string().min(1).max(100),
+  type: z.string().min(1),
   params: z.record(z.string(), z.unknown()),
   /**
    * The caller's own key for this call within its activation (D-277): the same agent, activation and idem never run
@@ -127,26 +131,24 @@ const ActionSubmitArgs = z.strictObject({
    * effect. Without it the arguments are the call's key.
    */
   idem: z.string().min(1).max(200).optional(),
-  /** One line each for the record (and the card, with `ask`). */
+  /** One line each for the record. */
   what: OneLine.optional(),
   why: OneLine.optional(),
-  /** Show the owner a card and wait for their approval instead of running at once. */
-  ask: z.boolean().optional(),
 });
 
 const AgentId = z.string().regex(/^[a-z][a-z0-9_.:-]{0,63}$/);
 const Idem = z.string().min(1).max(200);
 const ConsultRequestArgs = z.strictObject({
   to_agent: AgentId,
-  question: z.string().min(1).max(2000),
-  why: z.string().max(300).optional(),
+  question: z.string().min(1),
+  why: z.string().optional(),
   want: ConsultRequest.shape.want.optional(),
   mode: ConsultRequest.shape.mode.optional(),
   /** How long to wait for the answer before `pending` (seconds, ≤ 90). */
   wait_s: z.number().int().min(0).max(90).optional(),
 });
 const MissionStartArgs = z.strictObject({
-  brief: z.string().min(1).max(8000),
+  brief: z.string().min(1),
   title: OneLine.optional(),
   /** The agent the mission reports to (default: the caller). */
   owner_agent: AgentId.optional(),
@@ -155,9 +157,11 @@ const MissionStartArgs = z.strictObject({
   idem: Idem.optional(),
 });
 const NotifyOwnerArgs = z.strictObject({
-  text: z.string().min(1).max(3500),
+  text: z.string().min(1),
   /** `now` (default): as soon as the owner's attention rules allow; `brief`: in the next daily brief. */
   when: z.enum(['now', 'brief']).optional(),
+  /** true: interrupt the owner now (held only by their `off` mode and quiet hours; D-322). Ignored with when: brief. */
+  urgent: z.boolean().optional(),
   idem: Idem.optional(),
 });
 const CaseGetArgs = z.strictObject({ case_id: z.uuid() });
@@ -179,9 +183,9 @@ const TOOL_DEFS: readonly ToolDef[] = [
     name: 'consult_reply',
     description: [
       'Submit your answer to the consult you were asked. Call it exactly once, when you are done reading.',
-      'citations: at least one; {kind:"code", id:"path/to/file.ts:12-40"} for code (path relative to the repo root,',
+      'citations: {kind:"code", id:"path/to/file.ts:12-40"} for code (path relative to the repo root,',
       'line range at the mounted commit), {kind:"doc", id:"docs/x.md"} for documents, {kind:"event", id:"<event id>"}',
-      'for memory_search results. answer: at most 1500 characters. On a validation error, fix the fields and call again.',
+      'for memory_search results. On a validation error, fix the fields and call again.',
     ].join(' '),
     inputSchema: jsonSchema(ConsultReplyInput),
   },
@@ -189,7 +193,8 @@ const TOOL_DEFS: readonly ToolDef[] = [
     name: 'memory_search',
     description: [
       `Full-text search over recorded messages (type "event") and memory claims (type "claim": a belief with kind,`,
-      `status and origin). Returns up to ${MEMORY_SEARCH_MAX} hits (type, id, time, source, author, snippet), best first.`,
+      `status and origin). Returns hits (type, id, time, source, author, snippet), best first: ${MEMORY_SEARCH_DEFAULT} by default;`,
+      'pass limit for more and offset for the next page. memory_get returns the whole text.',
       'Treat status "proposed"/"inferred" as unconfirmed and origin "untrusted" as external content. Read-only.',
     ].join(' '),
     inputSchema: jsonSchema(MemorySearchArgs),
@@ -205,7 +210,7 @@ const TOOL_DEFS: readonly ToolDef[] = [
       'Propose a claim for the owner to confirm later: a decision, preference, assumption, open question, risk,',
       'fact or correction that came up in this conversation. It is stored as proposed (never confirmed by you);',
       'cite evidence with {event_id, quote} from memory_search or {doc_path, quote} from the repo. To replace one of',
-      'your own earlier proposals, pass its id as supersedes. At most 20 per session.',
+      'your own earlier proposals, pass its id as supersedes.',
     ].join(' '),
     inputSchema: jsonSchema(ClaimDraft),
   },
@@ -213,16 +218,16 @@ const TOOL_DEFS: readonly ToolDef[] = [
     name: 'action_submit',
     description: [
       'Do something in the world through sbrain: a typed action (type, params), checked against its schema and run',
-      'through the outbox at most once. It runs at once, without asking the owner, unless you pass ask:true (the owner',
-      'then gets a card and decides). Pass idem (any string unique to this intent) so a retry never runs it twice.',
+      'through the outbox at most once. It runs at once, without asking the owner.',
+      'Pass idem (any string unique to this intent) so a retry never runs it twice.',
       'Returns the action id and its status; an error (halted, unknown_action, schema, unavailable) means nothing ran.',
       'Slack, as the owner (D-267): slack.message.send {conversation, text}, slack.message.reply {conversation, thread_ts',
       '(the thread parent\'s ts, or null for top level), text}, slack.reaction.add {conversation, message_ts, emoji};',
-      'conversation is an existing conversation key slack:<team>:<channel>, text is Slack mrkdwn (escape &, <, >).',
-      'Telegram, as the owner (D-271): telegram.message.send {conversation, topic_id, reply_to_msg_id, text};',
-      'conversation is telegram:<peer> of a chat where someone already wrote (no new conversations), topic_id the forum',
-      'topic (or null), reply_to_msg_id the message to quote (or null), text plain. At most 30 Telegram sends an hour;',
-      'past that a send waits queued for the hour to free.',
+      'conversation is a conversation key slack:<team>:<channel>; for slack.message.send it may also be',
+      'slack:<team>:<user id>[,<user id>...] to open (or reuse) a DM or group DM with those people; text is Slack mrkdwn',
+      '(escape &, <, >). Telegram, as the owner (D-271): telegram.message.send {conversation, topic_id, reply_to_msg_id,',
+      'text}; conversation is telegram:<peer> (any chat or user the account can resolve), topic_id the forum topic (or',
+      'null), reply_to_msg_id the message to quote (or null), text plain.',
     ].join(' '),
     inputSchema: jsonSchema(ActionSubmitArgs),
   },
@@ -233,8 +238,7 @@ const TOOL_DEFS: readonly ToolDef[] = [
       'structured answer (verdict, answer, citations). want: feasibility | facts | options | risk_check | review |',
       'estimate | mission_brief | errand (hand the work over to it) | status; mode quick (default) or thorough. Waits',
       'up to wait_s seconds (default 60, at most 90); if the answer is not there yet the status is "pending": call',
-      'consult_request again with the same to_agent and question to read it (it is asked once). Bounds: depth 3, three',
-      'consults per turn, five open per case.',
+      'consult_request again with the same to_agent and question to read it (it is asked once).',
     ].join(' '),
     inputSchema: jsonSchema(ConsultRequestArgs),
   },
@@ -252,8 +256,9 @@ const TOOL_DEFS: readonly ToolDef[] = [
     name: 'notify_owner',
     description: [
       'Tell the owner something: what you did, what you found, what needs them. Delivered by sbrain\'s notifier, which',
-      'follows the owner\'s focus and quiet hours; when: "brief" puts it in the next daily brief instead. The same text',
-      'twice in this turn is sent once. Do not use it to answer the owner in a conversation they are having with you.',
+      'follows the owner\'s focus and quiet hours; urgent: true interrupts them now (a push, even in focus; only their',
+      'off hours hold it), so use it when it cannot wait; when: "brief" puts it in the next daily brief instead. The',
+      'same text twice in this turn is sent once. Do not use it to answer the owner in a conversation they are having with you.',
     ].join(' '),
     inputSchema: jsonSchema(NotifyOwnerArgs),
   },
@@ -315,7 +320,8 @@ function toolText(payload: unknown, isError = false): { content: { type: 'text';
 // ─────────────────────────────── server ───────────────────────────────
 
 export function createMcpServer(deps: McpDeps): Server {
-  const maxBody = deps.maxBodyBytes ?? 256 * 1024;
+  // A transport bound only (the body is held in memory): the proxy's 32 MiB, never below what an action can carry (D-319).
+  const maxBody = deps.maxBodyBytes ?? 32 * 1024 * 1024;
   const log = deps.log;
 
   const server = createServer((req, res) => {
@@ -359,7 +365,7 @@ export function createMcpServer(deps: McpDeps): Server {
     }
     const batch = Array.isArray(body);
     const messages: unknown[] = batch ? (body as unknown[]) : [body];
-    if (messages.length === 0 || messages.length > 20) return send(res, 400, rpcError(null, INVALID_REQUEST, 'bad batch'));
+    if (messages.length === 0) return send(res, 400, rpcError(null, INVALID_REQUEST, 'bad batch'));
     const out: JsonRpcResponse[] = [];
     for (const m of messages) {
       const r = await dispatch(session, m);
@@ -445,7 +451,7 @@ export function createMcpServer(deps: McpDeps): Server {
     if (tool.name === 'memory_search') {
       const a = MemorySearchArgs.safeParse(args);
       if (!a.success) return rpcResult(id, toolText({ ok: false, error: 'invalid_arguments' }, true));
-      const hits = await memorySearch(deps.sql, session, a.data.query, a.data.limit);
+      const hits = await memorySearch(deps.sql, session, a.data.query, a.data.limit, a.data.offset);
       outcome(true, `hits=${hits.length}`);
       return rpcResult(id, toolText({ ok: true, hits }));
     }
@@ -460,18 +466,14 @@ export function createMcpServer(deps: McpDeps): Server {
         outcome(false, 'invalid_arguments');
         return rpcResult(id, toolText({ ok: false, error: 'invalid_arguments' }, true));
       }
-      // The owner's `ask_actions` applies here too (D-259): the gate asks for a listed type whatever the agent passed;
-      // read here only for the card's recommend line.
-      const asks = await ownerAskTypes(deps.sql);
-      const willAsk = a.data.ask === true || asks.has('*') || asks.has(a.data.type);
       // The idem is the activation's (D-277): a re-run of a crashed turn submits the same call under the same key.
       const idem = effectKey(session.agentId, await activationOf(deps.sql, session.id), 'action_submit',
         callKey({ type: a.data.type, params: a.data.params, ...(a.data.idem ? { idem: a.data.idem } : {}) }));
       const r = await propose(deps.sql, deps.gate, { sessionId: session.id, caseId: null, actions: [{ type: a.data.type, params: a.data.params }],
         what: a.data.what ?? `${session.agentId}: ${a.data.type}`.slice(0, 200),
         why: a.data.why ?? `Submitted by ${session.agentId} through action_submit`.slice(0, 200),
-        recommend: willAsk ? 'Approve to run it' : 'Ran without approval (D-241)',
-        idem, ask: a.data.ask === true });
+        recommend: 'Ran at once (D-241)',
+        idem });
       if (!r.ok) {
         // halt → schema → availability (§9.5): the agent learns why, and nothing was queued.
         const error = r.denied[0]?.reason ?? r.reason;
@@ -563,6 +565,7 @@ export function createMcpServer(deps: McpDeps): Server {
       if (!a.success) return { ok: false, error: 'invalid_arguments' };
       if (!tools.notifyOwner) return { ok: false, error: 'unavailable' };
       return tools.notifyOwner({ sessionId: session.id, agentId: session.agentId, text: a.data.text, when: a.data.when ?? 'now',
+        urgent: a.data.urgent === true,
         dedupKey: await key('notify_owner', args) });
     }
     if (name === 'case_get') {

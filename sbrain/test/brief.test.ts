@@ -33,7 +33,8 @@ const content = (over: Partial<BriefContent> = {}): BriefContent => ({
   date: '2026-12-02', timeZone: TZ, now: new Date('2026-12-02T07:30:00Z'), since: new Date('2026-12-01T07:30:00Z'), synthetic: false,
   decisions: [], dueMe: [], dueThem: [], newCommitments: [], asks: [], confirmable: [],
   more: { newCommitments: 0, asks: 0, confirmable: 0 },
-  counts: { unrouted: 0, quota: 0, briefed: 0, briefedWhat: [], silent: 0, capHit: 0, events: 0, failures: 0, tokens: 0, plan: null, lastNeeded: null },
+  counts: { unrouted: 0, briefed: 0, briefedWhat: [], silent: 0, events: 0, failures: 0, tokens: 0, lastNeeded: null },
+  lanes: [],
   ...over,
 });
 
@@ -55,8 +56,9 @@ describe('brief wording (pure)', () => {
       asks: [{ eventId: 'e1', askIndex: 0, who: 'Bob', text: 'can someone check the release?', reason: 'unverified_sender' }],
       confirmable: [{ claimId: 'c2', kind: 'decision', text: 'Ship round-robin first' }],
       more: { newCommitments: 0, asks: 2, confirmable: 0 },
-      counts: { ...content().counts, briefed: 3, briefedWhat: ['A', 'B'], silent: 14, capHit: 1, unrouted: 2,
-        plan: { window: '5h', utilization: 0.42 } },
+      counts: { ...content().counts, briefed: 3, briefedWhat: ['A', 'B'], silent: 14, unrouted: 2 },
+      lanes: [{ kind: 'metered', lane: 'claude-a', account: 'a', observed: true, live: 2, full: false, refused: null, closedFor: null, reopensAt: null,
+        window: { lane: 'claude-a', account: 'a', window: '5h', status: 'allowed', utilization: 0.42, resetsAt: new Date('2026-12-02T12:00:00Z') } }],
     }));
     const lines = r.text.split('\n');
     expect(lines.length).toBeLessThanOrEqual(BRIEF_MAX_LINES);
@@ -68,8 +70,9 @@ describe('brief wording (pure)', () => {
       'New commitments you made (1): [4] look into the flaky test · undated',
       'Asks that may be for you (3): [5] Bob: "can someone check the release?" (unverified sender); +2 more next time',
       'To confirm (1): decision: Ship round-robin first',
-      'Also: 3 held for the brief (A; B; …) · 1 over the interrupt cap · 14 handled silently · 2 unrouted',
-      '9 decisions waiting · 0 events, 0 failures, 0 plan tokens, plan 5h 42%',
+      'Also: 3 held for the brief (A; B; …) · 14 handled silently · 2 unrouted',
+      'Lanes: claude-a 5h 42% (resets Wed 13:00)',
+      '9 decisions waiting · 0 events, 0 failures, 0 plan tokens',
     ]);
     // Only the three decisions the text shows are items, so a large backlog never overflows brief_items.n (1–99).
     expect(r.items.map((i) => `${i.n}:${i.kind}`)).toEqual(['1:decision', '2:decision', '3:decision', '4:new_commitment', '5:ask',
@@ -130,8 +133,6 @@ describe.skipIf(!TEST_DB_URL)('daily brief (live database, mock Telegram)', () =
   });
   afterAll(async () => {
     await tg.stop();
-    const [r] = await db.sql<{ broken: string | null }[]>`SELECT audit_verify()::text AS broken`;
-    expect(r?.broken ?? null).toBeNull();
     await db.drop();
     rmSync(dataDir, { recursive: true, force: true });
   });

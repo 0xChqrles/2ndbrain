@@ -8,7 +8,7 @@ the same script.
 | Path | What |
 |---|---|
 | `deploy/provision.sh` | fresh host → instance (packages, pinned Node 24 and restic, users, database, units, first deploy) |
-| `deploy/deploy.sh` | every later deploy: pull, install, build, the Claude CLI pin (`deploy/claude`), migrate, restart, selftest |
+| `deploy/deploy.sh` | every later deploy: pull, install, build, the Claude CLI pin (`deploy/claude`), the Codex CLI pin (`deploy/codex`), migrate, restart, selftest |
 | `deploy/systemd/sbrain.service` | the service: `sbrain serve --connectors` as user `sbrain` |
 | `deploy/systemd/sbrain-{backup,restore-test,heartbeat,nightly}.{service,timer}` | the ops timers |
 | `deploy/tmpfiles.d/sbrain.conf` | `/run/sbrain/halt` (the halt sentinel's directory) |
@@ -26,19 +26,25 @@ Then, as the script prints:
 
 1. Secrets, one file each in `/etc/sbrain/creds/` (`chgrp sbrain <file>; chmod 0640 <file>`): `claude-oauth-token`
    (`claude setup-token`), `telegram-bot-token`, `gemini-api-key`, `backup-password`, and optionally `backup-env`
-   (dotenv lines for the backup target), `slack-user-token`, `slack-app-token`. `db-url` is written by the script.
+   (dotenv lines for the backup target), `slack-user-token`, `slack-app-token`, and the engine pool's other lanes
+   (D-288): `claude-oauth-token-b` (plan B: `claude setup-token` signed in to account B) and `anthropic-api-key` (a
+   Console key, the `claude-api` lane; it never replaces a plan: serve needs `claude-oauth-token` or
+   `claude-oauth-token-b`, D-289). `db-url` is written by the script.
    `slack-user-token` reads and also sends as you (the Slack send executors, D-267): install the app from
-   `deploy/slack/manifest.yaml`, and reinstall it if it predates the `chat:write` scope. The Telegram session file (`sbrain telegram login`)
-   also sends as you (`telegram.message.send`, D-271; at most 30 sends an hour, into existing conversations only).
+   `deploy/slack/manifest.yaml`, and reinstall it if it predates the `chat:write` scope or the `im:write` / `mpim:write`
+   scopes (D-318: `slack.message.send` may open a DM). The Telegram session file (`sbrain telegram login`)
+   also sends as you (`telegram.message.send`, D-271; to any chat the account resolves, no send cap, D-318). An optional
+   `github-token` credential lets serve create GitHub issues in every real domain (D-318).
    Register each account as a source, or serve ingests nothing from it: `sudo sbrain source add <id> --connector slack
    --domain work` (the account `<team id>/<user id>` is read from `auth.test` with the `slack-user-token` credential, and
    checked against `--account` when you give one) and `sudo sbrain source add <id> --connector telegram_user --account
    <user id> --domain personal` (D-260; every message of an active source is triaged). A running serve starts the
    connector of a source added later within 30 s; never run `sbrain conn` for a Telegram source beside serve (two
-   clients on one session). Replies are sent as you without a card unless `ask_actions` says otherwise (D-241); the
-   first sweep reads 7 days back, and asks older than the connector's first run go to the brief, never to an
-   auto-executed case (D-284). For a supervised first run, `sudo sbrain settings set ask_actions '["*"]'` makes every
-   reply a card. `sudo sbrain route set
+   clients on one session). Replies are sent as you without a card (D-241; no approval cards at all, D-318); the
+   first sweep reads the whole history of every conversation (archived Slack channels and Telegram broadcast channels
+   included), and its asks are triaged like new ones, so an old ask can get a real reply as you (D-321). For a careful
+   first run, mute conversations (`sbrain route mute`) or keep the pause on.
+   `sudo sbrain route set
    <conversation> pro|perso|project:<name>` routes a conversation and `sudo sbrain route mute <conversation>` stops
    triaging it (D-261, D-262); these rules are instance data, never in the repo.
 2. `/etc/sbrain/sbrain.env`: `SBRAIN_TELEGRAM_OWNER_ID`, `SBRAIN_BACKUP_REPO`, `SBRAIN_HEARTBEAT_URL`, `SBRAIN_COCKPIT_URL`,
@@ -48,6 +54,12 @@ Then, as the script prints:
 3. `sudo systemctl enable --now sbrain sbrain-backup.timer sbrain-restore-test.timer sbrain-heartbeat.timer sbrain-nightly.timer`
 4. `sudo sbrain backup && sudo sbrain restore-test && sudo sbrain ops arm` (arms the dead-man table)
 5. `sudo sbrain status`
+6. Optional, the codex lane (a ChatGPT plan, D-303): `sudo sbrain codex login <account>` (a short label such as `main`)
+   makes `data/codex/<account>` (mode 0700, its `CODEX_HOME`) and runs `codex login --device-auth` there: open the URL
+   it prints and enter the code. Sign in on this host, never by copying a `~/.codex` from another machine (the two
+   copies share a refresh token and break each other). Then `sudo systemctl restart sbrain`: serve polls each account's
+   rate limits every 5 minutes; `sudo sbrain codex status` shows them. The codex homes are not backed up: after a
+   restore, sign in again.
 
 Secrets are plain files readable by the `sbrain` group only (D-226): the service, the CLI and the agent sessions (which
 run as `sbrain`, D-241) read them. They are not in any backup: keep your own copy.
@@ -73,8 +85,10 @@ columns and a table the code before it writes (D-256), so rolling back past 0014
 (`pg_restore` of the dump in the last restic snapshot). 0017 contracts too: it narrows `agents.runtime` to `step` and
 `agent`, and the code before it writes `harness` (D-278). Run `sudo sbrain backup` before deploying a contracting
 migration. 0015 and 0016 are expanding: the code before them runs on their schema (new columns get their value
-from a default or a trigger); 0018 to 0021 are expanding too. Pending approvals survive a deploy, except, across 0014,
-a card that needed step-up (R3 or a new recipient, a first reply to someone): 0014 drops the step-up footer and the
+from a default or a trigger); 0018 to 0021 are expanding too. 0022 contracts: it drops and recreates `plan_windows`
+with the key (lane, account, window_name), which the code before it cannot write (D-287); the table is a cache, so
+nothing is lost, but a rollback past 0022 needs a database restore like 0014 and 0017. Pending approvals survive a
+deploy, except, across 0014, a card that needed step-up (R3 or a new recipient, a first reply to someone): 0014 drops the step-up footer and the
 "new recipient" line, so the card no longer matches its hash and the next tap invalidates it (`card_changed`): nothing
 executes from it, and its case goes back to the CoS (D-284 (16)). Stages are idempotent (D-72), so a stop mid-flow is
 safe.
@@ -85,20 +99,21 @@ safe.
 |---|---|
 | `sudo sbrain status` | one screen: serve, halt, cards, failed jobs, open alerts, last ops checks, connectors, plan windows |
 | `sudo sbrain halt [reason]` | stop everything now; works with the database or serve down (65–85 ms on the test VM) |
-| `sudo sbrain resume --confirm` | clear the halt (CLI only) |
+| `sudo sbrain resume --confirm` | clear the halt (also `/resume` in Telegram or Resume in the web cockpit, D-322) |
 | `journalctl -u sbrain` | logs (ids, hashes and counts only, never content) |
 
 **The four alerts** (ARCHITECTURE.md §13.1) are raised by serve's monitor every minute and sent through the notifier:
 1. a dead-lettered job, or a scheduled job that has not succeeded within its window (the dead-man table);
 2. a connector silent for over 2 minutes;
-3. a halt set by anything but you, or a plan window refusing system work;
-4. a failed backup, restore test, selftest, nightly live run or daily audit-chain check.
+3. a halt set by anything but you, or a route whose every lane its vendor refuses (one refused lane is silent: the
+   next lane takes the work; sbrain has no reserve and no spend cap, D-316);
+4. a failed backup, restore test, selftest or nightly live run.
 
 Alerts 3 and 4 are interrupts. Alerts 1 and 2 go into the daily brief. **The heartbeat** pings `SBRAIN_HEARTBEAT_URL`
 every 5 minutes while serve runs. Use any push monitor (healthchecks.io, Uptime Kuma, Better Stack): when the pings
 stop, it alerts you. That covers "the box is down" without any code on the box.
 
-**Backups** (nightly 03:30): `pg_dump -Fc`, plus attachments, the cockpit keys, the Lead worktrees and the repo base clones (with the Leads' commits), in one restic snapshot to
+**Backups** (nightly 03:30): `pg_dump -Fc`, plus attachments, the cockpit keys, the Lead worktrees and the repo base clones (with the Leads' commits; not the codex homes), in one restic snapshot to
 `SBRAIN_BACKUP_REPO`. Use an off-box target: `rest:` (ideally rest-server `--append-only`, with
 `SBRAIN_BACKUP_APPEND_ONLY=1`; then pruning runs from elsewhere), `s3:` with object lock, or `sftp:`. Retention is
 7 daily, 4 weekly, 6 monthly.
@@ -106,13 +121,12 @@ stop, it alerts you. That covers "the box is down" without any code on the box.
 - the dump's hash;
 - the migration version;
 - the row counts;
-- the audit chain, anchored at the backup's head;
 - the exactly-once invariants;
 - the forward migration.
 
 Then it runs the selftest.
 
-**The nightly live run** (04:30) plays the main flow with live models (plan tokens, under 150k weighted), the fixture
+**The nightly live run** (04:30) plays the main flow with live models (its tokens counted, never capped, D-315), the fixture
 Lead and a mock Telegram, on a scratch database. It sends nothing to anyone.
 
 ## Network

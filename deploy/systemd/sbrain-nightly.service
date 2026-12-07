@@ -1,5 +1,5 @@
 # The nightly live run (ARCHITECTURE.md §13.2): the main-flow scenario with live models through the metering proxy, the
-# fixture Lead and a mock Telegram, on a scratch database. Spends plan tokens (ceiling NIGHTLY_MAX_TOKENS); nothing is
+# fixture Lead and a mock Telegram, on a scratch database. Its tokens are counted, never capped (D-315); nothing is
 # sent to anyone. A failure is recorded as the `nightly_live` check (alert 4); a missed night is alert 1.
 [Unit]
 Description=sbrain nightly live main-flow run
@@ -14,13 +14,4 @@ WorkingDirectory=/srv/sbrain/app
 EnvironmentFile=/etc/sbrain/sbrain.env
 Environment=CREDENTIALS_DIRECTORY=/etc/sbrain/creds NODE_ENV=production OTEL_SDK_DISABLED=true
 ExecStart=/opt/sbrain/node/bin/node /srv/sbrain/app/sbrain/dist/main.js nightly
-TimeoutStartSec=30min
-NoNewPrivileges=yes
-ProtectSystem=strict
-ReadWritePaths=/srv/sbrain/home
-ProtectHome=yes
-PrivateTmp=yes
-PrivateDevices=yes
-CapabilityBoundingSet=
-SystemCallFilter=@system-service
-UMask=0077
+TimeoutStartSec=infinity

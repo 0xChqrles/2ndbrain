@@ -1,7 +1,6 @@
 // The checks behind a scenario's `expect` steps, and the invariants every replay ends with (exactly-once sends,
-// the audit chain, no failed job, every card labelled and bound to its buttons). Read-only: SELECTs only.
+// no failed job, no action card). Read-only: SELECTs only.
 
-import { SYNTHETIC_LABEL } from '../../cockpit/cockpit.js';
 import type { Sql } from '../../core/db.js';
 import type { JsonValue } from '../../core/hash.js';
 import { isHalted, type GateDeps } from '../../gate/gateway.js';
@@ -215,10 +214,6 @@ export async function checkExpectation(ctx: CheckContext, e: Expectation): Promi
     const [r] = await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM sessions WHERE closed_at IS NULL`;
     cmp('open sessions', r?.n, e.open_sessions);
   }
-  if (e.audit_valid !== undefined) {
-    const [r] = await sql<{ v: string | null }[]>`SELECT audit_verify()::text AS v`;
-    cmp('audit chain valid', r?.v === null || r?.v === undefined, e.audit_valid);
-  }
   if (e.cards !== undefined) cmp('cards delivered to Telegram', cardCalls(ctx.tg).length, e.cards);
   if (e.bot_replies_match) {
     const replies = botReplies(ctx.tg).join('\n---\n');
@@ -275,8 +270,7 @@ export function latestBrief(tg: TelegramBotMock): { text: string; buttons: strin
 
 /**
  * What every replay must end with, whatever the scenario: no job failed; each sim send is one succeeded `chat.send`
- * execution whose approval was used once (exactly-once); every card in Telegram is labelled synthetic and carries the
- * three D-121 buttons, bound to one proposal; the audit chain verifies.
+ * execution (exactly-once), no idempotency key on two executions; no action card in Telegram (D-318).
  */
 export async function closingInvariants(ctx: CheckContext): Promise<CheckResult[]> {
   const { sql } = ctx;
@@ -286,23 +280,13 @@ export async function closingInvariants(ctx: CheckContext): Promise<CheckResult[
   };
   const failed = await sql<{ task: string; last_error: string | null }[]>`SELECT task, last_error FROM jobs WHERE status = 'failed'`;
   add('no job failed', failed.length === 0, failed.length === 0 ? 'none' : failed.map((f) => `${f.task}: ${f.last_error ?? '?'}`).join('; '));
-  const [x] = await sql<{ outbox: number; sends: number; over_used: number; foreign: number }[]>`
+  const [x] = await sql<{ outbox: number; sends: number; dup_idem: number }[]>`
     SELECT (SELECT count(*)::int FROM sim_outbox) AS outbox,
            (SELECT count(*)::int FROM executions x JOIN actions a ON a.id = x.action_id
              WHERE a.type = 'chat.send' AND x.status = 'succeeded') AS sends,
-           (SELECT count(*)::int FROM (SELECT action_id FROM approval_uses GROUP BY action_id HAVING count(*) > 1) u) AS over_used,
-           (SELECT count(*)::int FROM executions x JOIN actions a ON a.id = x.action_id
-             WHERE a.proposal_id IS NOT NULL AND x.status = 'succeeded' AND x.authorization_kind = 'approval'
-               AND NOT EXISTS (SELECT 1 FROM approval_uses u WHERE u.action_id = a.id)) AS foreign`;
+           (SELECT count(*)::int FROM (SELECT idem_key FROM executions GROUP BY idem_key HAVING count(*) > 1) d) AS dup_idem`;
   add('exactly once: one sim send per succeeded chat.send', x?.outbox === x?.sends, `sim_outbox ${x?.outbox}, chat.send executions ${x?.sends}`);
-  add('no approval used twice for one action', x?.over_used === 0, `${x?.over_used}`);
-  add('every executed asked action consumed its approval', x?.foreign === 0, `${x?.foreign}`);
-  const cards = cardCalls(ctx.tg);
-  const bad = cards.filter((c) => !c.text.startsWith(SYNTHETIC_LABEL) || !same(c.buttons, ['Approve', 'Reject', 'Not needed'])
-    || new Set(c.data.map((d) => d.split(':')[2])).size !== 1 || !same(c.feedback, ['👍', '👎', 'Later', 'Not at all', 'Sooner']));
-  add('every card: synthetic label, Approve/Reject/Not needed bound to one proposal, the feedback row', bad.length === 0,
-    `${cards.length} card(s)${bad.length ? `, ${bad.length} wrong` : ''}`);
-  const [v] = await sql<{ v: string | null }[]>`SELECT audit_verify()::text AS v`;
-  add('audit chain valid', v?.v === null, v?.v ?? 'clean');
+  add('no idempotency key on two executions', x?.dup_idem === 0, `${x?.dup_idem}`);
+  add('no action card delivered (no approval cards, D-318)', cardCalls(ctx.tg).length === 0, `${cardCalls(ctx.tg).length} card(s)`);
   return out;
 }

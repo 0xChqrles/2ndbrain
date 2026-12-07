@@ -28,18 +28,12 @@ export type ClaimOrigin = 'owner' | 'owner_confirmed' | 'system' | 'agent' | 'un
 /** Kinds an agent may propose. Commitments come only from the gate (bound) or orch (observed owner commitments). */
 export { AGENT_CLAIM_KINDS, ClaimDraft, ClaimEvidenceInput } from '../core/protocol.js';
 
-/** Per-session ceiling on proposed claims (§9.10 per-session limits) [ASSUMPTION: 20]. */
-export const MAX_PROPOSALS_PER_SESSION = 20;
-
 /**
- * Bulk confirms (recap `Confirm all`, the brief) take only decisions, preferences and questions whose origin is the
- * owner (§5.7, D-58). Corrections, directives, procedures, learnings and anything else need their own tap, and an
- * untrusted claim always does.
+ * Bulk confirms (recap `Confirm all`, the brief) take every claim still waiting for the owner (proposed, inferred or
+ * observed), whatever its kind or origin (D-318: no per-kind or per-origin restriction on the owner's own button).
  */
-export const BULK_CONFIRMABLE_KINDS: ReadonlySet<ClaimKind> = new Set(['decision', 'preference', 'question']);
 export function bulkConfirmable(c: { kind: string; origin: string; status: string }): boolean {
-  return BULK_CONFIRMABLE_KINDS.has(c.kind as ClaimKind) && c.origin === 'owner'
-    && (c.status === 'proposed' || c.status === 'inferred' || c.status === 'observed');
+  return c.status === 'proposed' || c.status === 'inferred' || c.status === 'observed';
 }
 
 export type ProposeClaimResult = { ok: true; claimId: string } | { ok: false; error: string };
@@ -51,12 +45,11 @@ interface SessionScope {
   case_id: string | null;
 }
 
-/** Expiry is judged on the gate's clock (as `gateway.authenticate` does), not the database's, so a dev sim offset
- * or a test's fixed clock can't make a session the gate just opened look expired. */
-async function liveSession(tx: Db, sessionId: string, at: Date): Promise<SessionScope | null> {
+/** A session neither closed nor revoked (sessions have no expiry, D-317). */
+async function liveSession(tx: Db, sessionId: string): Promise<SessionScope | null> {
   const [s] = await tx<SessionScope[]>`
     SELECT id, agent_id, domain, case_id FROM sessions
-    WHERE id = ${sessionId} AND revoked_at IS NULL AND closed_at IS NULL AND expires_at > ${at}`;
+    WHERE id = ${sessionId} AND revoked_at IS NULL AND closed_at IS NULL`;
   return s ?? null;
 }
 
@@ -86,11 +79,9 @@ export async function proposeClaimTx(tx: TxSql, input: { sessionId: string; draf
   if (!parsed.success) return { ok: false, error: `invalid claim: ${parsed.error.issues[0]?.message ?? 'schema'}` };
   const d = parsed.data;
   {
-    const s = await liveSession(tx, input.sessionId, input.at);
+    const s = await liveSession(tx, input.sessionId);
     if (!s) return { ok: false, error: 'session_invalid' };
-    const [{ n } = { n: 0 }] = await tx<{ n: number }[]>`
-      SELECT count(*)::int AS n FROM claims WHERE created_session = ${s.id}`;
-    if (n >= MAX_PROPOSALS_PER_SESSION) return { ok: false, error: 'too_many_claims' };
+    // No per-session count (D-319): an agent records what its work turns up.
     const projectId = await agentProject(tx, s.agent_id);
     // Scope (plan T4): the case's when the session works one, else the Lead's project (claim_insert's fallback).
     const [cs] = s.case_id === null ? [] : await tx<{ scope: string }[]>`SELECT scope FROM cases WHERE id = ${s.case_id}`;
@@ -192,7 +183,6 @@ export async function confirmClaims(sql: Sql, deps: GateDeps, input: { claimIds:
       if (!c || !c.current) { out.skipped.push({ id, reason: 'not_current' }); continue; }
       if (c.status === 'confirmed') { out.confirmed[id] = id; continue; }
       if (!['observed', 'inferred', 'proposed'].includes(c.status)) { out.skipped.push({ id, reason: c.status }); continue; }
-      if (input.bulk && !bulkConfirmable(c)) { out.skipped.push({ id, reason: 'needs_own_tap' }); continue; }
       const [row] = await tx<{ id: string }[]>`
         SELECT claim_transition('gate:owner', ${id}, 'confirmed', ${actionId}, ${`memory.confirm via ${input.channel}`}) AS id`;
       if (row) out.confirmed[id] = row.id;
@@ -305,7 +295,6 @@ export async function getClaimCard(sql: Db, claimId: string): Promise<(MemoryCar
     const who = e.author === 'owner' ? 'you' : e.author === 'agent' ? 'the Lead' : 'source';
     lines.push(`Quote (${who}${e.seq !== null ? `, turn ${e.seq}` : ''}): "${e.quote.replace(/[\r\n]+/g, ' ')}"`);
   }
-  if (c.kind === 'directive') lines.push('Confirmed here, a directive takes effect in 24 h (from the CLI: at once).');
   const text = lines.join('\n');
   return { text, renderedHash: renderedHashHex(text), status: c.status, current: c.current };
 }
@@ -317,8 +306,8 @@ function renderedHashHex(text: string): string {
 export type MemoryTapResult = { ok: true; confirmed: number; rejected: number; skipped: number } | { ok: false; reason: string };
 
 /**
- * A tap on a recap card: `confirm` confirms its bulk-confirmable claims (owner-origin decisions, preferences and
- * questions), `discard` rejects them. Claims that need their own tap are left to their own cards either way.
+ * A tap on a recap card: `confirm` confirms every claim on it still waiting for the owner, `discard` rejects them
+ * (D-318: no claim is held back for its own tap).
  */
 export async function decideRecap(sql: Sql, deps: GateDeps, input: { recapId: string; hash8: string;
   action: 'confirm' | 'discard'; channel: 'telegram' | 'cli' }): Promise<MemoryTapResult> {

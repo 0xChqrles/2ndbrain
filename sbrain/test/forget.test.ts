@@ -1,9 +1,8 @@
 // `sbrain forget` (M4, issue #34; MEMORY.md §8.8 "As built (M4)"; D-212, D-213). Zero-tolerance (AGENTS.md: the §8.9
 // "erased resurrection" eval, scoped to the database): a marker planted in a message, carried by the real pipeline
 // into every store it reaches (Q-read, the case, the Lead's consult, the CoS card, the Writer's draft, the content
-// spec, the approval and the send, the bound commitment and its claim, the brief), is found in NO text, jsonb, array
-// or tsvector column of ANY table once the message is forgotten. Also: a pending card and an approved-but-unexecuted
-// one die instead of executing, the audit chain still verifies, and forget claim / person / source each leave no
+// spec, the send, the bound commitment and its claim, the brief), is found in NO text, jsonb, array or tsvector
+// column of ANY table once the message is forgotten. Also: queued, unexecuted replies die instead of executing, and forget claim / person / source each leave no
 // trace of their target.
 // Runs only with SBRAIN_TEST_DATABASE_URL.
 
@@ -13,7 +12,6 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { formatResult, runScenario } from '../src/cli/replay/run.js';
 import { Scenario, type Step } from '../src/cli/replay/scenario.js';
-import { runAudit } from '../src/cli/audit.js';
 import { runForget } from '../src/cli/memory-ops.js';
 import type { Sql } from '../src/core/db.js';
 import { filePath } from '../src/core/attachments.js';
@@ -21,7 +19,7 @@ import type { CosCaseOutput, QReadOutput } from '../src/core/protocol.js';
 import { gateRegistry, m0Registry } from '../src/gate/actions.js';
 import { confirmClaims, correctClaim, l0Directives, proposeClaim } from '../src/gate/claims.js';
 import { forget } from '../src/gate/forget.js';
-import { approve, getCard, openSession, runOutbox, type GateDeps } from '../src/gate/gateway.js';
+import { openSession, runOutbox, type GateDeps } from '../src/gate/gateway.js';
 import { heartbeatTick } from '../src/orch/heartbeat.js';
 import { createFakeEngine } from '../src/runner/fake.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
@@ -86,11 +84,6 @@ async function scan(sql: Sql, needle: string): Promise<string[]> {
   return hits;
 }
 
-async function auditOk(sql: Sql): Promise<void> {
-  const lines: string[] = [];
-  expect(await runAudit(['verify'], sql, (l) => void lines.push(l))).toBe(0);
-}
-
 describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
   let db: FreshDb;
   let workDir: string;
@@ -100,19 +93,19 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
     db = await freshDb();
     workDir = mkdtempSync(join(tmpdir(), 'sbrain-forget-'));
     const r = await runScenario({ scenario: scenario([
-      // every case reply asks for a card (D-258), so the forget can meet a pending and an approved, unexecuted one
-      { setting: { key: 'ask_actions', value: ['*'] } },
+      // every case reply runs at once (D-318); the outbox is held for the last two, so the forget meets queued,
+      // unexecuted replies
       { say: { name: 'main', as: 'alex', channel: 'runtime', text: ASK } },
       { clock: '+3h30m' },
-      { expect: { name: 'card', case: { of: 'main', state: 'proposed' }, proposal: { of: 'main', status: 'pending' } } },
-      { tap: { case: 'main', button: 'approve', answer: '^Approved' } },
       { expect: { name: 'sent', case: { of: 'main', state: 'done' }, outbox: { count: 1, match: [MARK] }, commitments: { count: 1 } } },
       { clock: '+18h59m' },
       { brief: {} },
       { expect: { name: 'brief', brief: { match: [`Due from you \\(1\\): .*${MARK}`] } } },
+      { outbox: 'pause' },
       { say: { name: 'pending', as: 'alex', channel: 'runtime', text: ASK2 } },
       { say: { name: 'approved', as: 'alex', channel: 'runtime', text: ASK3 } },
-      { expect: { name: 'two more cards', proposal: [{ of: 'pending', status: 'pending' }, { of: 'approved', status: 'pending' }] } },
+      { expect: { name: 'two queued replies', proposal: [{ of: 'pending', status: 'approved' }, { of: 'approved', status: 'approved' }],
+        outbox: { count: 1 } } },
     ]), sql: db.sql, mode: 'cassette', workDir, engine: fakeSteps() });
     expect(r.ok, formatResult(r, true).join('\n')).toBe(true);
     cases = r.cases;
@@ -139,14 +132,9 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
     expect(hits.some((h) => h.startsWith('audit_log.'))).toBe(false); // the audit log never held content
   });
 
-  it('a pending card and an approved, unexecuted one die when their message is forgotten; nothing executes', async () => {
+  it('queued, unexecuted replies die when their message is forgotten; nothing executes', async () => {
     const pendingCase = cases['pending'] ?? '';
     const approvedCase = cases['approved'] ?? '';
-    const [ap] = await db.sql<{ id: string }[]>`SELECT id FROM proposals WHERE case_id = ${approvedCase} AND status = 'pending'`;
-    const card = await getCard(db.sql, deps, ap?.id ?? '');
-    const a = await approve(db.sql, { ...deps, now: () => new Date('2026-12-02T09:00:00Z') },
-      { proposalId: ap?.id ?? '', renderedHash: card?.renderedHash.slice(0, 8) ?? '', channel: 'cli' });
-    expect(a.ok).toBe(true);
     const [before] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM sim_outbox`;
 
     for (const c of [pendingCase, approvedCase]) {
@@ -164,39 +152,65 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
     const props = await db.sql<{ case_id: string; status: string }[]>`
       SELECT case_id, status FROM proposals WHERE case_id IN (${pendingCase}, ${approvedCase})`;
     expect(props.map((p) => p.status)).toEqual(['invalidated', 'invalidated']);
-    const [rev] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM approvals WHERE proposal_id = ${ap?.id ?? ''} AND revoked_at IS NULL`;
-    expect(rev?.n).toBe(0);
     await runOutbox(db.sql, deps);
     const [after] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM sim_outbox`;
     expect(after?.n).toBe(before?.n);
     const st = await db.sql<{ state: string }[]>`SELECT state FROM cases WHERE id IN (${pendingCase}, ${approvedCase})`;
     expect(st.map((s) => s.state)).toEqual(['closed_silent', 'closed_silent']);
-    // A late tap on the dead card changes nothing.
-    const [pp] = await db.sql<{ id: string }[]>`SELECT id FROM proposals WHERE case_id = ${pendingCase}`;
-    expect((await approve(db.sql, deps, { proposalId: pp?.id ?? '', renderedHash: '00000000', channel: 'cli' })).ok).toBe(false);
   });
 
-  it('forgetting the executed message leaves the marker in no column of any table; the audit chain verifies', async () => {
+  it('forgetting the executed message leaves the marker in no column of any table', async () => {
     const main = cases['main'] ?? '';
     const ev = await sourceEvent(main);
     // The step-2 tables that copy memory text (D-284 (5)): a heartbeat digest (the overdue bound commitment) and a
     // mission whose brief quotes it.
     const tick = await heartbeatTick({ sql: db.sql, gate: deps, now: () => new Date('2026-12-07T10:00:00Z') });
     expect(tick.status).toBe('woke');
-    await db.sql`INSERT INTO missions (owner_agent, created_by_agent, brief, idem_key)
-                 VALUES ('cos', 'cos', ${db.sql.json({ v: 1, brief: `Follow up: deliver the ${MARK} work`, repo: null, title: null })}, 'forget-test')`;
+    // Its cross-vendor review quotes it too (missions.review, plan M4), and its session left events and a run whose
+    // output shows no fragment (migration 0023, D-308); another mission's events stay unless one shows a fragment.
+    const [ms] = await db.sql<{ id: string }[]>`INSERT INTO missions (owner_agent, created_by_agent, brief, idem_key, review)
+                 VALUES ('cos', 'cos', ${db.sql.json({ v: 1, brief: `Follow up: deliver the ${MARK} work`, repo: null, title: null })}, 'forget-test',
+                         ${db.sql.json({ v: 1, verdict: 'changes', notes: `The ${MARK} change lacks a test.` })}) RETURNING id::text`;
+    const [other] = await db.sql<{ id: string }[]>`INSERT INTO missions (owner_agent, created_by_agent, brief, idem_key)
+                 VALUES ('cos', 'cos', ${db.sql.json({ v: 1, brief: 'Tidy the README.', repo: null, title: null })}, 'forget-test-other') RETURNING id::text`;
+    const missionRun = async (missionId: string, output: string, agent = 'cos'): Promise<string> => {
+      const [r] = await db.sql<{ id: string }[]>`
+        INSERT INTO runs (agent_id, runtime, trigger_kind, trigger_ref, tree_id, prompt_bundle_sha, context_manifest, status, output)
+        VALUES (${agent}, 'agent', 'mission', ${missionId}, ${missionId}, 'x', '{}', 'ok', ${db.sql.json({ text: output, engine_session_id: null })})
+        RETURNING id::text`;
+      await db.sql`INSERT INTO mission_events (run_id, seq, mission_id, kind, item_type, tool, at) VALUES
+        (${r?.id ?? ''}, 1, ${missionId}, 'tool_call', 'tool_use', 'Bash', now()), (${r?.id ?? ''}, 2, ${missionId}, 'finished', NULL, NULL, now())`;
+      return r?.id ?? '';
+    };
+    const ourRun = await missionRun(ms?.id ?? '', 'Shipped it; the branch is mission/x.');
+    // the cross-vendor reviewer's run is (reviewer, mission, <id>) (D-309): wiped with its mission's, its events too
+    const reviewRun = await missionRun(ms?.id ?? '', 'The guard in strategy.ts is inverted.', 'reviewer');
+    const otherRun = await missionRun(other?.id ?? '', 'README tidied.');
+    // An event of the other mission whose tool name holds a forgotten text, in mixed case: it alone goes (the fragment
+    // match, lower-cased over the metadata columns), the mission and its other events stay.
+    await db.sql`INSERT INTO mission_events (run_id, seq, mission_id, kind, item_type, tool, at)
+      VALUES (${otherRun}, 3, ${other?.id ?? ''}, 'tool_call', 'mcpToolCall', ${`mcp__Deliver the ${MARK.toUpperCase()} work__x`}, now())`;
     const before = (await scan(db.sql, MARK)).map((h) => h.replace(/ \(\d+\)$/, ''));
-    expect(before).toEqual(expect.arrayContaining(['heartbeats.digest', 'missions.brief']));
+    expect(before).toEqual(expect.arrayContaining(['heartbeats.digest', 'missions.brief', 'missions.review']));
     const r = await forget(db.sql, deps, { kind: 'event', target: ev, channel: 'cli' });
     if (!r.ok) throw new Error(r.error);
     expect(r.invalidated).toBe(0); // executed: its approval and hashes stay
-    expect(r.counts).toMatchObject({ events: 1, raw: 1, cases: 1, proposals: 1, commitments: 1, heartbeats: 1, missions: 1 });
+    expect(r.counts).toMatchObject({ events: 1, raw: 1, cases: 1, proposals: 1, commitments: 1, heartbeats: 1, missions: 1,
+      mission_events: 5 });
+    // The redacted mission's events are gone and its run's output wiped; the other mission keeps its two clean ones.
+    expect(await db.sql`SELECT mission_id::text, count(*)::int AS n FROM mission_events GROUP BY 1`).toEqual([{ mission_id: other?.id, n: 2 }]);
+    expect((await db.sql`SELECT seq FROM mission_events WHERE run_id = ${otherRun} ORDER BY seq`).map((e) => e['seq'])).toEqual([1, 2]);
+    expect(await db.sql`SELECT id::text, output IS NULL AS wiped FROM runs WHERE id IN (${ourRun}, ${reviewRun}, ${otherRun}) ORDER BY id`)
+      .toEqual([{ id: ourRun, wiped: true }, { id: reviewRun, wiped: true }, { id: otherRun, wiped: false }]
+        .sort((x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0)));
+    const [red] = await db.sql<{ review: Record<string, unknown> }[]>`SELECT review FROM missions WHERE id = ${ms?.id ?? ''}`;
+    expect(red?.review).toMatchObject({ v: 1, verdict: 'changes' }); // jsonb_forget keeps the verdict, wipes the notes
     expect(r.counts.claims_retracted).toBeGreaterThanOrEqual(1); // the bound commitment's lineage
     expect(r.counts.telegram_residue).toBeGreaterThanOrEqual(1); // the delivered card, recorded not deleted
     expect(await scan(db.sql, MARK)).toEqual([]);
-    await auditOk(db.sql);
-    // What stays is ids, hashes and statuses: the executed approval, the done case, a retracted claim lineage.
-    const [ap] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM approvals a JOIN proposals p ON p.id = a.proposal_id WHERE p.case_id = ${main}`;
+    // What stays is ids, hashes and statuses: the executed send, the done case, a retracted claim lineage.
+    const [ap] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM executions x JOIN actions a ON a.id = x.action_id
+      JOIN proposals p ON p.id = a.proposal_id WHERE p.case_id = ${main} AND a.type = 'chat.send' AND x.status = 'succeeded'`;
     expect(ap?.n).toBe(1);
     const [cs] = await db.sql<{ state: string; source_event: string | null }[]>`SELECT state, source_event FROM cases WHERE id = ${main}`;
     expect(cs).toEqual({ state: 'done', source_event: null });
@@ -233,7 +247,6 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
     const [h] = await db.sql<{ status: string; corrections: number }[]>`
       SELECT c.status, l.corrections FROM claims c JOIN claim_lineage_corrections l USING (lineage_id) WHERE c.id = ${k.claimId}`;
     expect(h).toEqual({ status: 'retracted', corrections: 1 });
-    await auditOk(db.sql);
   });
 
   it('forget person: their messages, the claims about them, what they are owed, their name and aliases', async () => {
@@ -244,7 +257,7 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
       INSERT INTO events (source_id, domain, direction, object_key, object_version, occurred_at, thread_key, author_id, text, content_hash, origin)
       VALUES ('sim', 'synthetic', 'in', ${`sim:zed:${m}`}, 1, now(), 'sim:zed:1', ${p?.id ?? null}, ${`hello from ${m}`}, '\\x00', 'external') RETURNING id`;
     const s = await openSession(db.sql, deps,
-      { agentId: 'pl:runtime', domain: 'synthetic', originChannel: 'cli', ttlSeconds: 600, budgetTokens: 1 });
+      { agentId: 'pl:runtime', domain: 'synthetic', originChannel: 'cli' });
     const about = await proposeClaim(db.sql, deps, { sessionId: s.id, draft: { kind: 'fact', text: `Zed ${m} owns the cache` } });
     if (!about.ok) throw new Error(about.error);
     await db.sql`INSERT INTO commitments (side, counterparty_id, text, dated, domain, counterparty_text) VALUES ('them', ${p?.id ?? null}, ${`${m} sends the logs`}, false, 'synthetic', ${`Zed ${m}`})`;
@@ -263,7 +276,6 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
     const [ent] = await db.sql<{ name: string; status: string; aliases: number }[]>`
       SELECT name, status, (SELECT count(*)::int FROM entity_aliases WHERE entity_id = e.id) AS aliases FROM entities e WHERE id = ${p?.id ?? ''}`;
     expect(ent).toEqual({ name: '[forgotten]', status: 'archived', aliases: 0 });
-    await auditOk(db.sql);
   });
 
   it('forget source: every raw row (read or not), its events, its files; the source is revoked', async () => {
@@ -295,7 +307,6 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
     // The normalize jobs the raw rows enqueued are gone too.
     const [j] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM jobs WHERE payload->>'raw_id' IN (${raw1?.id ?? ''}, ${raw2?.id ?? ''})`;
     expect(j?.n).toBe(0);
-    await auditOk(db.sql);
   });
 
   it('refuses agents\' and other actors\' calls, and unknown targets', async () => {

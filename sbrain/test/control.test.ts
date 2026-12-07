@@ -14,7 +14,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { runControl } from '../src/cli/control.js';
 import { m0Registry } from '../src/gate/actions.js';
 import { cancelCaseConsults, revokeSession, revokeSource } from '../src/gate/control.js';
-import { approve, getCard, isHalted, openSession, propose, revokeApproval, revokeTree, runOutbox, sessionByToken,
+import { isHalted, openSession, propose, revokeTree, runOutbox, sessionByToken,
   type GateDeps } from '../src/gate/gateway.js';
 import { clearHalt, clearPause, controlLevel, setHalt, setPause } from '../src/gate/halt.js';
 import type { ActionSpec } from '../src/gate/registry.js';
@@ -52,8 +52,6 @@ describe.skipIf(!TEST_DB_URL)('owner controls (live database)', () => {
     orch = { sql: db.sql, gate: deps, now: () => now, steps: { notifier: { deliver: async (n: NotificationToDeliver) => { notified.push(n.kind); return { status: 'sent' as const }; } } } as never };
   });
   afterAll(async () => {
-    const [r] = await db.sql<{ broken: string | null }[]>`SELECT audit_verify()::text AS broken`;
-    expect(r?.broken).toBeNull();
     await db.drop();
   });
   beforeEach(reset);
@@ -69,13 +67,11 @@ describe.skipIf(!TEST_DB_URL)('owner controls (live database)', () => {
   }
 
   async function card(actions: { type: string; params: unknown }[]) {
-    const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 3600, budgetTokens: 1 });
-    const r = await propose(db.sql, deps, { ask: true, sessionId: s.id, caseId: null, what: 'Alex asks', why: 'Direct ask', recommend: 'Reply', actions });
+    const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
+    const r = await propose(db.sql, deps, { sessionId: s.id, caseId: null, what: 'Alex asks', why: 'Direct ask', recommend: 'Reply', actions });
     if (!r.ok) throw new Error(`propose failed: ${r.reason}`);
     return { proposalId: r.proposalId, session: s };
   }
-  const hash8 = async (id: string) => (await getCard(db.sql, deps, id))?.renderedHash.slice(0, 8) ?? '';
-  const approveVia = async (id: string, channel: 'telegram' | 'cli') => approve(db.sql, deps, { proposalId: id, renderedHash: await hash8(id), channel });
   const started = async (id: string) => Number((await db.sql`
     SELECT count(*)::int AS n FROM actions WHERE proposal_id = ${id} AND status IN ('executing', 'succeeded')`)[0]?.['n']);
 
@@ -91,13 +87,12 @@ describe.skipIf(!TEST_DB_URL)('owner controls (live database)', () => {
   // ─────────────── the soft pause ───────────────
 
   describe('/pause (soft)', () => {
-    it('is not a halt for the gate: a pending card is approved and executed while paused', async () => {
+    it('is not a halt for the gate: a queued action executes while paused', async () => {
       expect(await setPause(db.sql, { actor: 'owner:cli', reason: 'test' })).toEqual({ ok: true });
       expect(await controlLevel(db.sql)).toBe('soft');
       expect(await isHalted(db.sql, deps)).toBe(false);
       expect(await pgMeterStore(db.sql).halted()).toBe(false); // in-flight activations and owner sessions keep working
       const p = await card([send('during the pause')]);
-      expect(await approveVia(p.proposalId, 'telegram')).toMatchObject({ ok: true });
       await runOutbox(db.sql, deps);
       expect(await started(p.proposalId)).toBe(1);
     });
@@ -175,7 +170,7 @@ describe.skipIf(!TEST_DB_URL)('owner controls (live database)', () => {
 
     it('cancels a halted case\'s unanswered consult so the restart can ask again', async () => {
       const c = await mkCase('awaiting_consult', 'pending');
-      const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1 });
+      const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
       await db.sql`
         INSERT INTO agent_messages (tree_id, corr_id, kind, from_session, from_agent, to_agent, case_id, domain, hop_path, depth,
                                     deadline, body, status)
@@ -191,11 +186,10 @@ describe.skipIf(!TEST_DB_URL)('owner controls (live database)', () => {
   describe('agent pause', () => {
     it('no session opens for a paused agent, and its step defers instead of failing', async () => {
       expect(await setAgentStatus(db.sql, 'qreader', 'paused', 'owner:cli')).toBe(true);
-      await expect(openSession(db.sql, deps, { agentId: 'qreader', domain: 'synthetic', originChannel: 'event', ttlSeconds: 60,
-        budgetTokens: 1 })).rejects.toThrow(/agent not active/);
+      await expect(openSession(db.sql, deps, { agentId: 'qreader', domain: 'synthetic', originChannel: 'event' })).rejects.toThrow(/agent not active/);
       let called = false;
       await expect(runStep(orch, { agent: 'qreader', runtime: 'step', triggerKind: 'event', triggerRef: '00000000-0000-0000-0000-000000000001',
-        treeId: '00000000-0000-0000-0000-000000000001', caseId: null, domain: 'synthetic', budgetTokens: 1, manifest: {} },
+        treeId: '00000000-0000-0000-0000-000000000001', caseId: null, domain: 'synthetic', manifest: {} },
       async () => { called = true; return {}; }, (o) => o as never)).rejects.toBeInstanceOf(DeferJobError);
       expect(called).toBe(false);
       expect(await setAgentStatus(db.sql, 'qreader', 'active', 'owner:cli')).toBe(true);
@@ -210,9 +204,7 @@ describe.skipIf(!TEST_DB_URL)('owner controls (live database)', () => {
   describe('revocation', () => {
     it('a revoked session: its token is refused by the gate and the metering proxy, and its proposal never executes', async () => {
       const p = await card([send('under a session about to be revoked')]);
-      expect(await approveVia(p.proposalId, 'cli')).toMatchObject({ ok: true });
-      const child = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'consult', parentId: p.session.id,
-        ttlSeconds: 600, budgetTokens: 1 });
+      const child = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'consult', parentId: p.session.id });
       expect(await revokeSession(db.sql, p.session.id, 'owner:cli')).toBe(2); // the session and its callee
       expect(await sessionByToken(db.sql, deps, p.session.token)).toBeNull();
       expect(await sessionByToken(db.sql, deps, child.token)).toBeNull();
@@ -253,19 +245,16 @@ describe.skipIf(!TEST_DB_URL)('owner controls (live database)', () => {
         expect(await runControl(['revoke', 'source', 'tg-cli'], db.sql, io, o)).toBe(0);
         expect(existsSync(session)).toBe(false); // the credential the CLI knows is destroyed
         const p = await card([noteA(1)]);
-        const a = await approveVia(p.proposalId, 'cli');
-        if (!a.ok) throw new Error(a.reason);
-        expect(await runControl(['revoke', 'approval', a.approvalId], db.sql, io, o)).toBe(0);
-        expect(await runControl(['revoke', 'approval', a.approvalId], db.sql, io, o)).toBe(1);
+        expect(await runControl(['revoke', 'approval', p.proposalId], db.sql, io, o)).toBe(64); // no approvals (D-318)
         expect(await runControl(['revoke', 'tree', p.session.treeId], db.sql, io, o)).toBe(0);
         expect(await runControl(['case', 'list'], db.sql, io, o)).toBe(0);
-        expect(await runControl(['revoke', 'approval', 'not-a-uuid'], db.sql, io, o)).toBe(64);
+        expect(await runControl(['revoke', 'session', 'not-a-uuid'], db.sql, io, o)).toBe(64);
         expect(await runControl(['case', 'restart'], db.sql, io, o)).toBe(64);
         expect(await runControl(['revoke', 'everything', 'x'], db.sql, io, o)).toBe(64);
         expect(out.join('\n')).toMatch(/paused: no new activation starts/);
         expect(out.join('\n')).toMatch(/deleted the Telegram session file/);
         const events = (await db.sql<{ event: string }[]>`SELECT event FROM audit_log ORDER BY seq`).map((e) => e.event);
-        for (const e of ['system.pause', 'system.unpause', 'agent.pause', 'agent.resume', 'source.revoke', 'approval.revoke', 'session.revoke_tree']) expect(events).toContain(e);
+        for (const e of ['system.pause', 'system.unpause', 'agent.pause', 'agent.resume', 'source.revoke', 'session.revoke_tree']) expect(events).toContain(e);
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
@@ -276,7 +265,6 @@ describe.skipIf(!TEST_DB_URL)('owner controls (live database)', () => {
 
   type Op =
     | { op: 'run'; limit: number }
-    | { op: 'revokeApproval' }
     | { op: 'revokeSession' }
     | { op: 'revokeTree' }
     | { op: 'halt' }
@@ -284,19 +272,17 @@ describe.skipIf(!TEST_DB_URL)('owner controls (live database)', () => {
 
   const arbOp: fc.Arbitrary<Op> = fc.oneof(
     { weight: 4, arbitrary: fc.integer({ min: 1, max: 3 }).map((limit) => ({ op: 'run' as const, limit })) },
-    ...(['revokeApproval', 'revokeSession', 'revokeTree', 'halt', 'pause'] as const)
+    ...(['revokeSession', 'revokeTree', 'halt', 'pause'] as const)
       .map((op) => ({ weight: 1, arbitrary: fc.constant({ op }) })),
   );
 
-  it('property: after any revoke (approval, session, tree, halt) nothing authorized through it executes; a pause kills nothing', async () => {
+  it('property: after any revoke (session, tree, halt) nothing queued under it executes; a pause kills nothing', async () => {
     await fc.assert(
-      fc.asyncProperty(fc.integer({ min: 1, max: 3 }), fc.constantFrom('telegram' as const, 'cli' as const),
-        fc.array(arbOp, { minLength: 1, maxLength: 8 }), async (size, channel, ops) => {
+      fc.asyncProperty(fc.integer({ min: 1, max: 3 }),
+        fc.array(arbOp, { minLength: 1, maxLength: 8 }), async (size, ops) => {
           await reset();
           const tag = randomBytes(4).toString('hex');
           const p = await card(Array.from({ length: size }, (_, i) => (i === size - 1 ? send(`prop ${tag}`) : noteA(i))));
-          const a = await approveVia(p.proposalId, channel);
-          if (!a.ok) throw new Error(a.reason);
           let killedAt: number | null = null;
           let paused = false;
           for (const o of ops) {
@@ -304,9 +290,6 @@ describe.skipIf(!TEST_DB_URL)('owner controls (live database)', () => {
             switch (o.op) {
               case 'run':
                 await runOutbox(db.sql, deps, o.limit);
-                break;
-              case 'revokeApproval':
-                if (await revokeApproval(db.sql, a.approvalId, 'owner:cli')) killedAt ??= before;
                 break;
               case 'revokeSession':
                 await revokeSession(db.sql, p.session.id, 'owner:cli');
@@ -335,7 +318,8 @@ describe.skipIf(!TEST_DB_URL)('owner controls (live database)', () => {
           // nothing killed it: a pause (soft) never stops an approved bundle
           else expect(await started(p.proposalId)).toBe(size);
           const ran = await db.sql<{ n: number }[]>`
-            SELECT count(*)::int AS n FROM approval_uses u JOIN actions x ON x.id = u.action_id WHERE x.proposal_id = ${p.proposalId}`;
+            SELECT count(*)::int AS n FROM executions e JOIN actions x ON x.id = e.action_id
+            WHERE x.proposal_id = ${p.proposalId} AND e.started_at IS NOT NULL`;
           expect(ran[0]?.n).toBe(await started(p.proposalId));
         }),
       { numRuns: 40 },

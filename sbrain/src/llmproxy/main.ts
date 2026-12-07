@@ -2,10 +2,11 @@
 // Writer's Gemini calls (D-118). No AI SDK.
 // Until `sbrain serve` hosts every module in one process (D-113), it also runs standalone:
 //   SBRAIN_DATABASE_URL=postgres://… sbrain llmproxy [--port 8790]   (bind address: SBRAIN_LLMPROXY_HOST, default 127.0.0.1)
-// The Gemini key comes from the credential `gemini-api-key` (systemd credentials; SBRAIN_CRED_GEMINI_API_KEY in
-// dev), or GEMINI_API_KEY in dev. Without one, the Google route is off (404).
+// The Gemini key is the gemini-api lane's (core/lanes.ts: credential `gemini-api-key`; SBRAIN_CRED_GEMINI_API_KEY or
+// GEMINI_API_KEY in dev). Without one, the Google route is off (404).
 
-import { loadInstanceConfig, readCredential } from '../core/config.js';
+import { loadInstanceConfig } from '../core/config.js';
+import { defaultPlanLane, laneFingerprints, loadLanes } from '../core/lanes.js';
 import { createPool } from '../core/db.js';
 import { createLogger } from '../core/log.js';
 import type { EntryMain } from '../core/entry.js';
@@ -15,16 +16,6 @@ import { pgMeterStore } from './store.js';
 
 const log = createLogger('llmproxy');
 
-/** The Gemini API key, or null when none is configured. */
-export async function geminiKey(env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
-  const cfg = loadInstanceConfig(env);
-  try {
-    return await readCredential('gemini-api-key', cfg, env);
-  } catch {
-    const dev = env['GEMINI_API_KEY'];
-    return cfg.env === 'dev' && dev ? dev : null;
-  }
-}
 
 export const main: EntryMain = async (argv) => {
   const url = process.env['SBRAIN_DATABASE_URL'];
@@ -37,9 +28,14 @@ export const main: EntryMain = async (argv) => {
   const host = process.env['SBRAIN_LLMPROXY_HOST'] ?? '127.0.0.1';
   const sql = createPool({ url, role: 'sbrain_llm' });
   const haltSentinel = haltSentinelPath(); // the path `sbrain halt` and `/halt` write
+  // A Claude call is filed under its credential's lane, else its session's, else the default plan (plan A when none
+  // loads; D-290).
+  const lanes = await loadLanes(loadInstanceConfig(process.env), process.env);
+  const claudeLane = defaultPlanLane(lanes);
   const store = pgMeterStore(sql, { haltSentinel });
-  const apiKey = await geminiKey();
-  const server = createMeteringProxy({ store, log, haltSentinel, ...(apiKey ? { google: { apiKey } } : {}) });
+  const apiKey = lanes.gemini?.key ?? null;
+  const server = createMeteringProxy({ store, log, haltSentinel, ...(apiKey ? { google: { apiKey } } : {}),
+    lanes: { fingerprints: laneFingerprints(lanes), ...(claudeLane ? { default: claudeLane } : {}) } });
   await new Promise<void>((resolve) => server.listen(port, host, resolve));
   log.info('listening', { port, google: apiKey !== null });
   await new Promise<void>((resolve) => {

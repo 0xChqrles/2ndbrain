@@ -39,6 +39,8 @@ const OWNER: Readonly<Record<string, string | readonly string[]>> = {
   // written by orch's hooks (orch/agenttools.ts), so the rows above keep their single writer (plan G10, updated on
   // purpose with commit 15).
   missions: 'orch/',
+  // A mission session's driver events, metadata only (D-308): the best-effort writer orch/missionevents.ts.
+  mission_events: 'orch/',
   // The CoS heartbeat's rows (D-281): written by the tick, with its job (orch/heartbeat.ts).
   heartbeats: 'orch/',
   // The cockpit's forum topics (D-279): created and recorded by `sbrain topics setup` (cockpit/topics.ts), a mission's on

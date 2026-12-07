@@ -1,29 +1,61 @@
 // The live AgentRunPort (plan A8, A9; D-281): one background session of an agent, run by serve's `cos.heartbeat`,
-// `mission.run` and `mission.report` jobs, with Claude Code on the host with full tools (harness/turn.ts), the agent's
-// charter and a system prompt that says the owner is not in the conversation (harness/prompt.ts backgroundSystemAppend).
+// `mission.run` and `mission.report` jobs through the engine's CodingAgentDriver (harness/driver.ts, plan M1: Claude
+// Code on the host with full tools, or the fixture's scripted reply), the agent's charter and a system prompt that says
+// the owner is not in the conversation (harness/prompt.ts backgroundSystemAppend).
 //   • the working directory: a mission's workspace (given), a Project Lead's persistent worktree (fetched base, leased
 //     for the run, D-273, D-274), or the agent's own directory (core/agents.ts agentWorkdir); orch takes the last two
 //     with prepare() before the run's row exists, so a failure there is retried (D-282);
 //   • the job's lease-lost signal kills the session (another attempt may own the activation now);
 //   • a fresh engine session under a new id (returned, so a later step can resume it);
 //   • a mission's workspace: a worktree of the brief's repository's local base on `mission/<id>` (harness/repo.ts
-//     missionWorkspace, ensureWorktree), else a scratch directory `<data>/missions/<id>`. Never deleted here.
+//     missionWorkspace, ensureWorktree), else a scratch directory `<data>/missions/<id>`. Never deleted here;
+//   • a mission pinned to a codex account (D-305): the codex driver (harness/codex/driver.ts) in that account's
+//     CODEX_HOME at the pick's model and effort, with serve's metering hooks
+//     (the poller merges `account/rateLimits/updated` into plan_windows; one ledger row per turn, D-303); a
+//     Claude pin runs the Claude driver on its lane at the pick's model and effort. The result names the driver;
+//   • the driver's events go to the caller's `onEvent` (a mission's mission_events, D-308), then the session's usage;
+//   • a cross-vendor review (D-309): on codex, `review/start` against the mission's base with the review prompt in the
+//     thread's instructions; on Claude, a turn with the prompt and `--json-schema` (the reviewer's answer schema).
 // Orch opens and closes the run's session, and never runs one activation twice (orch/missions.ts, orch/heartbeat.ts).
 
-import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { agentWorkdir, projectOfLead, sessionCharter } from '../core/agents.js';
 import type { Sql } from '../core/db.js';
 import type { Logger } from '../core/log.js';
-import type { LeadEngine } from '../harness/lead.js';
+import type { CodexLaneConfig } from '../core/lanes.js';
+import { codexDriver, type CodexEngine } from '../harness/codex/driver.js';
+import { runOneTurn, type CodingAgentDriver } from '../harness/driver.js';
+import { driverFor, type LeadEngine } from '../harness/lead.js';
 import { backgroundSystemAppend } from '../harness/prompt.js';
 import { ensureWorktree, fetchMirror, leadWorkspace, leaseLeadWorktree, missionWorkspace, mirrorDir, worktreeHead } from '../harness/repo.js';
-import { runLeadTurn } from '../harness/turn.js';
-import type { AgentRunPort, MissionWorkspace } from '../orch/ports.js';
+import type { AgentRunInput, AgentRunPort, MissionWorkspace } from '../orch/ports.js';
+
+/**
+ * The codex accounts a session may be pinned to (serve: core/lanes.ts) and how their engines are built: the binary,
+ * the metering hooks (the poller's, D-303). Absent: a codex pin fails the run.
+ */
+export interface AgentRunCodex {
+  accounts: readonly CodexLaneConfig[];
+  bin: string;
+  onRateLimits?: CodexEngine['onRateLimits'];
+  onTurnUsage?: CodexEngine['onTurnUsage'];
+}
 
 export function createAgentRunPort(o: { sql: Sql; engine: LeadEngine; mcpUrl: string; mirrorsDir: string; worktreesDir: string;
-  knowledgeDir: string; dataDir: string; systemDir: string; log?: Logger }): AgentRunPort {
+  knowledgeDir: string; dataDir: string; systemDir: string; log?: Logger; codex?: AgentRunCodex | null }): AgentRunPort {
+  /** The driver of a run: the codex account it is pinned to, else serve's engine on the pick's Claude lane (D-305). */
+  function driverOf(i: AgentRunInput): CodingAgentDriver {
+    if (!i.codex) return driverFor(o.engine, i.lane);
+    const account = o.codex?.accounts.find((a) => a.account === i.codex?.account);
+    if (!account || !o.codex) throw new Error(`codex account ${i.codex.account} is not configured`);
+    if (!i.model) throw new Error('a codex session needs the pick\'s model');
+    const c = o.codex;
+    return codexDriver({ kind: 'codex', account: account.account, home: account.home, codexBin: c.bin, model: i.model.model,
+      effort: i.model.effort, ...(o.log ? { log: o.log } : {}),
+      ...(c.onRateLimits ? { onRateLimits: c.onRateLimits } : {}), ...(c.onTurnUsage ? { onTurnUsage: c.onTurnUsage } : {}) });
+  }
+
   /** The agent's own directory, or a Project Lead's worktree held for the run. */
   async function ownDir(agentId: string): Promise<{ dir: string; release: () => Promise<void> }> {
     const project = projectOfLead(agentId);
@@ -46,23 +78,22 @@ export function createAgentRunPort(o: { sql: Sql; engine: LeadEngine; mcpUrl: st
 
   return {
     async run(i) {
-      if (o.engine.kind === 'fixture') {
-        const r = o.engine.agentRunReply;
-        if (r === undefined) throw new Error('background agent runs need the claude-cli engine');
-        const cwd = i.cwd ?? '';
-        return { text: typeof r === 'function' ? await r({ agentId: i.agentId, purpose: i.purpose, prompt: i.prompt, cwd }) : r,
-          engineSessionId: null };
-      }
-      const engine = o.engine;
-      const charter = sessionCharter(i.agentId, o.systemDir);
+      // The session's lane (orch's pick, D-293) or codex account (a mission's pin, D-305); the charter is read when the
+      // session opens (the fixture reads none).
+      const driver = driverOf(i);
       const where = i.cwd !== null ? { dir: i.cwd, release: async () => undefined } : await ownDir(i.agentId);
-      const id = randomUUID();
-      const t = await runLeadTurn(engine, { sessionToken: i.sessionToken, mcpUrl: o.mcpUrl, cwd: where.dir, mode: 'quick',
-        timeoutMs: i.timeoutMs, session: { id, resume: false }, prompt: i.prompt, ...(i.signal ? { signal: i.signal } : {}),
-        systemAppend: backgroundSystemAppend({ agentId: i.agentId, charter, workdir: where.dir, purpose: i.purpose, directives: i.directives }) })
-        .finally(() => where.release());
+      // A native review takes no prompt: what to look for goes into the session's instructions (D-309).
+      const native = i.review !== undefined && driver.engine === 'codex';
+      const t = await runOneTurn(driver, { start: { kind: 'fresh' }, who: { agentId: i.agentId, purpose: i.purpose },
+        sessionToken: i.sessionToken, mcpUrl: o.mcpUrl, cwd: where.dir, mode: 'quick', ...(i.model ? { model: i.model } : {}),
+        ...(i.outputSchema ? { outputSchema: i.outputSchema } : {}),
+        systemAppend: () => backgroundSystemAppend({ agentId: i.agentId, charter: sessionCharter(i.agentId, o.systemDir), workdir: where.dir,
+          purpose: i.purpose, directives: i.directives }) + (native ? `\n\n${i.prompt}` : '') },
+      i.prompt, { idleMs: i.idleMs, signal: i.signal, ...(i.onEvent ? { onEvent: i.onEvent } : {}) },
+      native ? i.review : undefined).finally(() => where.release());
+      if (t.usage) i.onEvent?.({ kind: 'usage', usage: t.usage }); // the session's tokens, whatever the outcome (D-308)
       if (!t.ok) throw new Error(`${t.reason}: ${t.detail}`.slice(0, 300));
-      return { text: t.text, engineSessionId: id };
+      return { text: t.text, engineSessionId: t.engineSessionId, usage: t.usage ?? null, engine: driver.engine };
     },
 
     async missionWorkspace(missionId, repo): Promise<MissionWorkspace> {

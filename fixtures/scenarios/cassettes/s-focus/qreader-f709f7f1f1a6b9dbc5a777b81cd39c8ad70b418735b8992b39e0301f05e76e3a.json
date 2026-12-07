@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "f709f7f1f1a6b9dbc5a777b81cd39c8ad70b418735b8992b39e0301f05e76e3a",
+  "output": {
+    "v": 1,
+    "kind": "request",
+    "topic": "admin",
+    "project": "uuid:3",
+    "project_confidence": 0.85,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Sign off the release notes",
+        "quote": "Could you sign off the release notes by 1pm today?",
+        "explicitness": "explicit",
+        "addressee_hint": "group",
+        "due_text": "by 1pm today"
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "soon",
+    "gist": "Alex asks in the runtime channel for sign-off on the release notes by 1pm today."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 493,
+    "cacheReadTokens": 2885,
+    "cacheWriteTokens": 1294,
+    "thinkingTokens": 83,
+    "durationMs": 3894,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:29:32.054Z"
+}

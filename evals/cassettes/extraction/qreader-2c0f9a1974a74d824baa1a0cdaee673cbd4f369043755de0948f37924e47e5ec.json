@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "2c0f9a1974a74d824baa1a0cdaee673cbd4f369043755de0948f37924e47e5ec",
+  "output": {
+    "v": 1,
+    "kind": "commitment_to_owner",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.8,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [],
+    "commitments": [
+      {
+        "who": "other",
+        "to_owner": false,
+        "text": "Bob s'occupe de la revue des dépendances.",
+        "due_text": null,
+        "quote": "Je m'occupe de la revue des dépendances."
+      }
+    ],
+    "claimed_urgency": "none",
+    "gist": "Bob, the external security auditor, says in the runtime audit group that he will handle the dependency review."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 518,
+    "cacheReadTokens": 2887,
+    "cacheWriteTokens": 1313,
+    "thinkingTokens": 104,
+    "durationMs": 4643,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:24:09.830Z"
+}

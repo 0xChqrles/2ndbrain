@@ -4,6 +4,7 @@
 
 import { readCredential, type InstanceConfig } from '../core/config.js';
 import { fetchSlackWebApi } from '../conn/slack/web.js';
+import { fetchGitHubClient } from './github.js';
 import type { TelegramSendApi } from '../conn/telegram/api.js';
 import type { GateExecutors } from './actions.js';
 import type { TelegramExecutorConfig } from './telegram.js';
@@ -21,15 +22,18 @@ export interface LoadExecutorsOptions {
  * `slack-user-token` (the owner's xoxp- token, with `chat:write`, `reactions:write` and `reactions:read`; one per
  * instance, plan H2): when absent, Slack sends fail cleanly (`slack_not_configured`) and their reconcile stays unknown.
  * The Telegram session file (`sbrain telegram login`): read on the first send; when absent or refused, that send fails
- * cleanly (`telegram_session_unavailable`).
+ * cleanly (`telegram_session_unavailable`). `github-token` (D-318): `github.issue.create` in every real domain, on any
+ * repo the token reaches; when absent, it fails cleanly (`github_not_configured`).
  */
 export async function loadGateExecutors(cfg: InstanceConfig, env: NodeJS.ProcessEnv = process.env,
   opts: LoadExecutorsOptions = {}): Promise<GateExecutors> {
   const userToken = await readCredential('slack-user-token', cfg, env).catch(() => null);
+  const githubToken = await readCredential('github-token', cfg, env).catch(() => null);
   // No 429 retries (maxRetries 0): an execute's auth.test and post are each one bounded attempt, so an execution is
   // never still in flight when the 5-minute stuck sweep reconciles it, nor waiting out a backoff across a halt (D-268).
   // A rate-limited reconcile read is `unknown`, looked up again on the next sweep.
   return {
+    github: githubToken ? { client: fetchGitHubClient({ token: githubToken }) } : null,
     slack: userToken ? { client: fetchSlackWebApi({ userToken, maxRetries: 0, timeoutMs: 10_000 }) } : null,
     telegram: opts.telegram === true ? telegramAccount(cfg.telegramSessionFile) : null,
   };

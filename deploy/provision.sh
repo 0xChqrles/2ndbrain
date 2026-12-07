@@ -6,7 +6,8 @@
 #   sudo sh provision.sh [--repo <git url>] [--ref <branch>] [--from <local checkout>] [--no-start]
 #
 # It installs: PostgreSQL 18 + pgvector (PGDG), Docker (a tool for the agents; sbrain itself no longer uses it), git, a
-# pinned Node 24 and restic (SHA-256 checked), the pinned Claude Code CLI (deploy/claude); creates the `sbrain` user
+# pinned Node 24 and restic (SHA-256 checked), the pinned Claude Code CLI (deploy/claude) and Codex CLI (deploy/codex,
+# both through deploy.sh); creates the `sbrain` user
 # (a bash shell and passwordless sudo: agent sessions run as this user with full tools, D-242, D-273), /srv/sbrain, the
 # database role (LOGIN CREATEDB, a random password) and database; writes /etc/sbrain/creds/db-url; installs the units,
 # tmpfiles and the /usr/local/bin/sbrain wrapper; then runs deploy/deploy.sh (build, migrate, restart, selftest).
@@ -162,8 +163,9 @@ mv /etc/sudoers.d/sbrain-agent.new /etc/sudoers.d/sbrain-agent
 systemctl daemon-reload
 
 say "build, migrate, restart, selftest (deploy.sh)"
-# serve refuses to start without the Claude token: restart it only once that secret is in place.
-if [ "$START" = 1 ] && [ -s /etc/sbrain/creds/claude-oauth-token ]; then
+# serve refuses to start without a Claude plan (D-288, D-289; a Console key alone is not enough): restart it only
+# once a plan token is in place.
+if [ "$START" = 1 ] && { [ -s /etc/sbrain/creds/claude-oauth-token ] || [ -s /etc/sbrain/creds/claude-oauth-token-b ]; }; then
   sh /srv/sbrain/app/deploy/deploy.sh --no-pull
 else
   sh /srv/sbrain/app/deploy/deploy.sh --no-pull --no-restart
@@ -174,8 +176,11 @@ cat <<'EOF'
 == provisioned. Next, as the owner:
   1. secrets, one file each in /etc/sbrain/creds (then: chgrp sbrain <file>; chmod 0640 <file>):
        claude-oauth-token (claude setup-token), telegram-bot-token, gemini-api-key, backup-password [, backup-env]
+       [, claude-oauth-token-b (plan B), anthropic-api-key (Console key)]
   2. /etc/sbrain/sbrain.env: SBRAIN_TELEGRAM_OWNER_ID, SBRAIN_BACKUP_REPO, SBRAIN_HEARTBEAT_URL, SBRAIN_COCKPIT_URL
   3. systemctl enable --now sbrain sbrain-backup.timer sbrain-restore-test.timer sbrain-heartbeat.timer sbrain-nightly.timer
   4. sudo sbrain backup && sudo sbrain restore-test && sudo sbrain ops arm
   5. sudo sbrain status
+  6. optional, the codex lane (a ChatGPT plan): sudo sbrain codex login <account>, then systemctl restart sbrain
+     (on this host, never a copied ~/.codex; not backed up: sign in again after a restore)
 EOF

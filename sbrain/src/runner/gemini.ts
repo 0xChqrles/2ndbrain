@@ -3,20 +3,23 @@
 // injects the API key and meters the call; the runner never holds the key. Plain `fetch`, no SDK.
 
 import {
-  outputJsonSchema, PROXY_HALTED, renderPrompt, StepError, validated, ZERO_STEP_USAGE,
+  outputJsonSchema, PROXY_HALTED, PROXY_SHED_TYPES, renderPrompt, STEP_IDLE_MS, StepError, validated, ZERO_STEP_USAGE,
   type RawAttempt, type StepAuth, type StepEngine, type StepResult, type StepSpec, type StepUsage,
 } from './engine.js';
-import { routeTarget, ROUTES, type RouteTarget } from './routes.js';
+import { routeTarget, defaultRoutes, type RouteTarget } from './routes.js';
 
 export interface GeminiOptions {
   /** The metering proxy's base URL, e.g. http://127.0.0.1:8790. */
   proxyUrl: string;
-  /** Per HTTP call. Default 45 s (a successful 3.5-flash draft took 31 s at the default thinking level). */
-  timeoutMs?: number;
+  /**
+   * A call with no answer for this long is aborted as hung (D-317): generateContent is not streamed, so the answer is
+   * its only progress. Default STEP_IDLE_MS (10 min).
+   */
+  idleMs?: number;
   routes?: Readonly<Record<string, RouteTarget>>;
   /**
-   * Gemini 3 thinking level. Default `low`: at the model default a three-sentence draft took 30 s and ~1200
-   * thinking tokens in the 2026-11-30 live check.
+   * Gemini 3 thinking level over the route's `thinking` (system/models.yaml). Default `low`: at the model default a
+   * three-sentence draft took 30 s and ~1200 thinking tokens in the 2026-11-30 live check.
    */
   thinkingLevel?: 'minimal' | 'low' | 'medium' | 'high';
   /** Pause before the single retry of a transient provider error (429/500/503). Default 2 s. */
@@ -67,14 +70,17 @@ export function parseGeminiResponse(body: unknown, model: string, durationMs: nu
 
 export function createGeminiEngine(opts: GeminiOptions): StepEngine {
   const doFetch = opts.fetch ?? fetch;
-  const timeoutMs = opts.timeoutMs ?? 45_000;
+  const idleMs = opts.idleMs ?? STEP_IDLE_MS;
   const base = opts.proxyUrl.replace(/\/$/, '');
   return {
     name: 'gemini',
     async run<O>(spec: StepSpec<O>, auth: StepAuth): Promise<StepResult<O>> {
-      const target = routeTarget(spec.route, opts.routes ?? ROUTES);
+      const route = routeTarget(spec.route, opts.routes ?? defaultRoutes());
+      // The pick's ladder step (auth.target) over the route's primary (D-293); the retry model is the primary's only.
+      const target = auth.target === undefined ? route
+        : { ...auth.target, ...(auth.target.model === route.model && route.retry ? { retry: route.retry } : {}) };
       if (target.provider !== 'google') throw new StepError('engine', `route ${spec.route} is not a Google route`);
-      for (const m of [target.model, target.fallback ?? target.model]) {
+      for (const m of [target.model, target.retry ?? target.model]) {
         if (!/^[a-z0-9][a-z0-9.-]*$/.test(m)) throw new StepError('engine', 'invalid model id');
       }
       const schema = outputJsonSchema(spec.output);
@@ -85,8 +91,8 @@ export function createGeminiEngine(opts: GeminiOptions): StepEngine {
           res = await doFetch(`${base}/google/v1beta/models/${model}:generateContent`, {
             method: 'POST',
             headers: { 'content-type': 'application/json', 'x-sbrain-session': auth.sessionToken },
-            body: JSON.stringify(geminiRequest(spec.system, renderPrompt(spec.input, note), schema, opts.thinkingLevel ?? 'low')),
-            signal: AbortSignal.timeout(timeoutMs),
+            body: JSON.stringify(geminiRequest(spec.system, renderPrompt(spec.input, note), schema, opts.thinkingLevel ?? target.thinking ?? 'low')),
+            signal: AbortSignal.timeout(idleMs),
           });
         } catch (e) {
           if (e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError')) throw new StepError('timeout', 'gemini: timed out');
@@ -101,6 +107,10 @@ export function createGeminiEngine(opts: GeminiOptions): StepEngine {
         if (!res.ok) {
           const err = ((body ?? {}) as Record<string, unknown>)['error'] as Record<string, unknown> | undefined;
           if (err?.['message'] === PROXY_HALTED) throw new StepError('halted', 'gemini: halted', res.status);
+          // The lane is refused (D-293): a proxy refusal by its error type (the proxy caps no spend, D-316).
+          if (typeof err?.['type'] === 'string' && PROXY_SHED_TYPES.includes(err['type'])) {
+            throw new StepError('shed', `gemini: lane refused (HTTP ${res.status})`, res.status);
+          }
           const kind = typeof err?.['status'] === 'string' ? err['status'] : typeof err?.['type'] === 'string' ? err['type'] : 'error';
           throw new StepError('upstream', `gemini: HTTP ${res.status} ${kind}`, res.status);
         }
@@ -111,13 +121,22 @@ export function createGeminiEngine(opts: GeminiOptions): StepEngine {
           return await once(target.model, note);
         } catch (e) {
           // Google's own 500/503 ("high demand") and 429 (free-tier rate) are often transient: one retry, on the
-          // route's fallback model when it has one (no pause), else on the same model after a pause. A timeout is
-          // retried only when there is a fallback model.
+          // route's retry model when it has one (no pause), else on the same model after a pause. A timeout is
+          // retried only when there is a retry model.
           const transient = e instanceof StepError && ((e.code === 'upstream' && (e.status === 429 || e.status === 500 || e.status === 503))
-            || (e.code === 'timeout' && target.fallback !== undefined));
+            || (e.code === 'timeout' && target.retry !== undefined));
           if (!transient) throw e;
-          if (target.fallback === undefined) await new Promise((r) => setTimeout(r, opts.transientRetryMs ?? 2_000));
-          return once(target.fallback ?? target.model, note);
+          if (target.retry === undefined) await new Promise((r) => setTimeout(r, opts.transientRetryMs ?? 2_000));
+          try {
+            return await once(target.retry ?? target.model, note);
+          } catch (again) {
+            // A second 429 (RESOURCE_EXHAUSTED: Google's rate or quota) is the lane refusing, not a failure (D-293 (3)):
+            // `shed`, so a picked Writer falls over to Opus on a plan (L6) instead of keeping the plain draft.
+            if (again instanceof StepError && again.code === 'upstream' && again.status === 429) {
+              throw new StepError('shed', `gemini: lane refused (HTTP 429, ${again.message.replace(/^gemini: HTTP 429 /, '')})`, 429);
+            }
+            throw again;
+          }
         }
       });
     },

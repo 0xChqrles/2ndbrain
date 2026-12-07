@@ -8,8 +8,10 @@
 //   - an agent session started the way the Lead harness starts one (a host process leading its own group) whose
 //     stand-in `claude` put a tool child in a process group of its own; that grandchild's TCP connection to the test
 //     closes when it dies, so halt must reach it through the session's process tree (D-273);
-//   - an approved action held in the outbox: approved through the test's own connection while serve could not run it,
-//     and a reply queued without an approval (the default, D-258): the halt cancels both (G6);
+//   - a Codex session opened through the codex driver (plan C5, D-301): a stand-in `codex app-server` (the fake
+//     app-server) mid-turn, whose tool child runs in a session of its own (setsid) and holds a second connection;
+//   - two replies held in the outbox, queued through the test's own connection while serve could not run them (no
+//     approval cards, D-318): the halt cancels both (G6);
 //   - the real `sbrain halt` and `sbrain resume --confirm` CLIs as processes.
 // Measured times are printed (`S-halt drill …`) and asserted: stream aborted, upstream call dropped and stand-in dead
 // within 1 s of the sentinel (DB stopped) or of SIGCONT (serve stopped); nothing executes, then or after the resume.
@@ -27,7 +29,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { Sql } from '../src/core/db.js';
 import { gateRegistry } from '../src/gate/actions.js';
-import { approve, getCard, openSession, propose, type GateDeps } from '../src/gate/gateway.js';
+import { openSession, propose, type GateDeps } from '../src/gate/gateway.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 
 const SBRAIN_DIR = fileURLToPath(new URL('..', import.meta.url));
@@ -145,6 +147,7 @@ interface Serve {
   proc: ChildProcess;
   proxyUrl: string;
   standInPid: number;
+  codexStandInPid: number;
   stderr: () => string;
   exited: Promise<unknown>;
 }
@@ -165,8 +168,8 @@ async function startServeChild(env: Record<string, string>): Promise<Serve> {
     });
     void exited.then(() => reject(new Error(`serve exited before ready:\n${err.slice(-3000)}`)));
   });
-  const [, proxyUrl = '', pid = '0'] = line.split(' ');
-  return { proc, proxyUrl, standInPid: Number(pid), stderr: () => err, exited };
+  const [, proxyUrl = '', pid = '0', codexPid = '0'] = line.split(' ');
+  return { proc, proxyUrl, standInPid: Number(pid), codexStandInPid: Number(codexPid), stderr: () => err, exited };
 }
 
 interface CliRun {
@@ -189,18 +192,38 @@ function runCli(args: string[], env: Record<string, string>): Promise<CliRun> {
   return new Promise((resolve) => proc.once('exit', (code) => resolve({ code, stdout, stderr, startedAt, endedAt: Date.now() })));
 }
 
-/** The test's end of the stand-in's TCP connection: resolves with the time it closed (the stand-in died). */
-async function heartbeat(): Promise<{ port: number; died: Promise<number>; close(): Promise<void> }> {
-  let resolveDied: (t: number) => void = () => {};
-  const died = new Promise<number>((r) => { resolveDied = r; });
+const HOLDERS = ['claude', 'codex'] as const;
+
+/**
+ * The test's end of the stand-ins' TCP connections, told apart by the tag each writes first: `died.<tag>` resolves with
+ * the time that connection closed (its holder died); `connected()` says whether both are up.
+ */
+async function heartbeat(): Promise<{ port: number; died: Record<(typeof HOLDERS)[number], Promise<number>>; connected(): boolean;
+  close(): Promise<void> }> {
+  const resolvers = new Map<string, (t: number) => void>();
+  const up = new Set<string>();
+  const died = Object.fromEntries(HOLDERS.map((h) => [h, new Promise<number>((r) => { resolvers.set(h, r); })])) as
+    Record<(typeof HOLDERS)[number], Promise<number>>;
   const server = createServer((s) => {
+    let tag = '';
+    let buf = '';
+    s.setEncoding('utf8');
+    s.on('data', (c: string) => {
+      if (tag !== '') return;
+      buf += c;
+      if (buf.includes('\n')) {
+        tag = buf.slice(0, buf.indexOf('\n'));
+        up.add(tag);
+      }
+    });
     s.on('error', () => {});
-    s.on('close', () => resolveDied(Date.now()));
+    s.on('close', () => resolvers.get(tag)?.(Date.now()));
   });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   return {
     port: (server.address() as AddressInfo).port,
     died,
+    connected: () => HOLDERS.every((h) => up.has(h)),
     close: () => new Promise<void>((r) => server.close(() => r())),
   };
 }
@@ -294,6 +317,7 @@ async function setUp(): Promise<Drill> {
   mkdirSync(join(dataDir, 'halt'), { recursive: true }); // as tmpfiles.d makes it on the VPS
   const serve = await startServeChild({ DRILL_DB_URL: linkUrl.toString(), DRILL_DATA_DIR: dataDir, DRILL_UPSTREAM: upstream.url,
     DRILL_HEARTBEAT_PORT: String(hb.port) });
+  await waitFor('both stand-ins connected', async () => hb.connected(), 10_000);
   return { db, link, linkUrl: linkUrl.toString(), upstream, hb, serve, dataDir, sentinel,
     gate: { registry: gateRegistry(), timeZone: 'UTC', haltSentinel: sentinel },
     cliEnv: { SBRAIN_DATABASE_URL: linkUrl.toString(), SBRAIN_HALT_SENTINEL: sentinel, SBRAIN_DATA_DIR: dataDir } };
@@ -306,10 +330,12 @@ async function tearDown(d: Drill): Promise<void> {
     p.kill('SIGKILL');
   }
   await d.serve.exited;
-  try {
-    process.kill(d.serve.standInPid, 'SIGKILL'); // only if a failed drill left it running
-  } catch {
-    // gone, as it should be
+  for (const pid of [d.serve.standInPid, d.serve.codexStandInPid]) {
+    try {
+      process.kill(pid, 'SIGKILL'); // only if a failed drill left it running
+    } catch {
+      // gone, as it should be
+    }
   }
   d.link.restore();
   await d.hb.close();
@@ -319,21 +345,9 @@ async function tearDown(d: Drill): Promise<void> {
   rmSync(d.dataDir, { recursive: true, force: true });
 }
 
-/** A card approved through the test's own connection: its chat.send waits in the outbox for serve. */
-async function approvedCard(sql: Sql, gate: GateDeps, text: string): Promise<string> {
-  const s = await openSession(sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1000 });
-  const p = await propose(sql, gate, { ask: true, sessionId: s.id, caseId: null, what: 'w', why: 'y', recommend: 'r',
-    actions: [{ type: 'chat.send', params: { channel: 'general', thread_key: null, text } }] });
-  if (!p.ok) throw new Error(`propose failed: ${JSON.stringify(p)}`);
-  const h = (await getCard(sql, gate, p.proposalId))?.renderedHash.slice(0, 8) ?? '';
-  const a = await approve(sql, gate, { proposalId: p.proposalId, renderedHash: h, channel: 'telegram' });
-  if (!a.ok) throw new Error(`approve failed: ${JSON.stringify(a)}`);
-  return p.proposalId;
-}
-
 /** A reply queued without a card (the default, D-241, D-258): its chat.send waits in the outbox for serve. */
 async function queuedAuto(sql: Sql, gate: GateDeps, text: string): Promise<string> {
-  const s = await openSession(sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1000 });
+  const s = await openSession(sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
   const p = await propose(sql, gate, { sessionId: s.id, caseId: null, what: 'w', why: 'y', recommend: 'r',
     actions: [{ type: 'chat.send', params: { channel: 'general', thread_key: null, text } }] });
   if (!p.ok || p.status !== 'approved') throw new Error(`propose failed: ${JSON.stringify(p)}`);
@@ -341,8 +355,7 @@ async function queuedAuto(sql: Sql, gate: GateDeps, text: string): Promise<strin
 }
 
 async function streamSession(d: Drill): Promise<string> {
-  const s = await openSession(d.db.sql, d.gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600,
-    budgetTokens: 10_000_000 });
+  const s = await openSession(d.db.sql, d.gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
   return s.token;
 }
 
@@ -351,13 +364,11 @@ const sends = async (sql: Sql): Promise<number> => (await sql<{ n: number }[]>`S
 const flagLevel = async (sql: Sql): Promise<string | null> =>
   (await sql<{ level: string | null }[]>`SELECT value->>'level' AS level FROM system_flags WHERE key = 'halt'`)[0]?.level ?? null;
 
-/** Neither the approved card nor the auto-queued reply ran: both bundles stopped (G6), the approval revoked. */
+/** Neither queued reply ran: both bundles stopped (G6). */
 async function assertNothingRan(sql: Sql, [asked, auto]: readonly [string, string]): Promise<void> {
   expect(await sends(sql)).toBe(0);
   const ps = await sql<{ id: string; status: string }[]>`SELECT id, status FROM proposals WHERE id IN (${asked}, ${auto}) ORDER BY id`;
   expect(ps.map((p) => p.status)).toEqual(['invalidated', 'invalidated']);
-  const [a] = await sql<{ revoked: boolean }[]>`SELECT revoked_at IS NOT NULL AS revoked FROM approvals WHERE proposal_id = ${asked}`;
-  expect(a?.revoked).toBe(true);
   expect(await sql`SELECT error FROM executions x JOIN actions a ON a.id = x.action_id WHERE a.proposal_id IN (${asked}, ${auto})`)
     .toEqual([{ error: 'cancelled:halted' }, { error: 'cancelled:halted' }]);
   expect(await sql`SELECT status FROM executions WHERE status NOT IN ('failed', 'cancelled')`).toEqual([]);
@@ -392,28 +403,30 @@ describe.skipIf(!TEST_DB_URL)('S-halt drill (M4): halt within 1 s with the DB st
       const before = stream.chunks();
       await sleep(300);
       expect(stream.chunks()).toBeGreaterThan(before);
-      // The owner had approved a card that serve could not run yet, and a reply was queued without one: both wait in
-      // the outbox.
-      const proposalIds = [await approvedCard(d.db.sql, d.gate, 'approved before the halt, DB stopped'),
+      // Two replies were queued that serve could not run yet: both wait in the outbox.
+      const proposalIds = [await queuedAuto(d.db.sql, d.gate, 'queued first before the halt, DB stopped'),
         await queuedAuto(d.db.sql, d.gate, 'queued before the halt, DB stopped')] as const;
 
       const haltRun = runCli(['halt', 'drill: DB stopped'], d.cliEnv);
       const t = await waitFor('the sentinel', async () => { try { return sentinelAt(d.sentinel) > 0; } catch { return false; } }, 15_000);
       const at = sentinelAt(d.sentinel);
       const end = await stream.ended;
-      const died = await d.hb.died;
+      const died = await d.hb.died.claude;
+      const codexDied = await d.hb.died.codex;
       const upstreamClosed = await waitFor('the upstream call dropped', async () => d.upstream.calls[0]?.closedAt != null, 2_000);
       const refused = await postOnce(d.serve.proxyUrl, token); // the DB is still stopped
       const halt = await haltRun;
 
       const times = { cliStartToSentinel: at - halt.startedAt, sentinelSeenByTest: t - at, streamAborted: end.at - at,
-        upstreamDropped: (d.upstream.calls[0]?.closedAt ?? upstreamClosed) - at, standInDead: died - at, newCallRefusedMs: refused.ms,
+        upstreamDropped: (d.upstream.calls[0]?.closedAt ?? upstreamClosed) - at, standInDead: died - at, codexStandInDead: codexDied - at,
+        newCallRefusedMs: refused.ms,
         cliTotal: halt.endedAt - halt.startedAt };
       console.log('S-halt drill, DB stopped (ms):', JSON.stringify(times));
       expect(end.complete).toBe(false);
       expect(times.streamAborted).toBeLessThan(1_000);
       expect(times.upstreamDropped).toBeLessThan(1_000);
       expect(times.standInDead).toBeLessThan(1_000);
+      expect(times.codexStandInDead).toBeLessThan(1_000);
       expect(refused.status).toBe(403);
       expect(refused.ms).toBeLessThan(500);
       expect(d.upstream.calls).toHaveLength(1); // nothing new reached upstream
@@ -456,7 +469,7 @@ describe.skipIf(!TEST_DB_URL)('S-halt drill (M4): halt within 1 s with the DB st
       const stalledAt = stream.chunks();
       await sleep(300);
       expect(stream.chunks()).toBe(stalledAt);
-      const proposalIds = [await approvedCard(d.db.sql, d.gate, 'approved before the halt, serve stopped'),
+      const proposalIds = [await queuedAuto(d.db.sql, d.gate, 'queued first before the halt, serve stopped'),
         await queuedAuto(d.db.sql, d.gate, 'queued before the halt, serve stopped')] as const;
 
       // The halt CLI needs neither serve nor its locks: sentinel, flag and revocation, then exit.
@@ -471,19 +484,21 @@ describe.skipIf(!TEST_DB_URL)('S-halt drill (M4): halt within 1 s with the DB st
       const cont = Date.now();
       d.serve.proc.kill('SIGCONT');
       const end = await stream.ended;
-      const died = await d.hb.died;
+      const died = await d.hb.died.claude;
+      const codexDied = await d.hb.died.codex;
       await waitFor('the upstream call dropped', async () => d.upstream.calls[0]?.closedAt != null, 2_000);
       const refused = await postOnce(d.serve.proxyUrl, token);
 
       const times = { cliTotal: halt.endedAt - halt.startedAt, cliStartToSentinel: at - halt.startedAt,
         streamAborted: end.at - cont, upstreamDropped: (d.upstream.calls[0]?.closedAt ?? 0) - cont, standInDead: died - cont,
-        newCallRefusedMs: refused.ms };
+        codexStandInDead: codexDied - cont, newCallRefusedMs: refused.ms };
       console.log('S-halt drill, serve SIGSTOPped (ms after SIGCONT):', JSON.stringify(times));
       expect(times.cliTotal).toBeLessThan(5_000); // under setHalt's 5 s timeout: no step waited for serve
       expect(end.complete).toBe(false);
       expect(times.streamAborted).toBeLessThan(1_000);
       expect(times.upstreamDropped).toBeLessThan(1_000);
       expect(times.standInDead).toBeLessThan(1_000);
+      expect(times.codexStandInDead).toBeLessThan(1_000);
       expect(refused.status).toBe(403);
       expect(d.upstream.calls).toHaveLength(1);
 

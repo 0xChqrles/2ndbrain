@@ -56,9 +56,8 @@ export async function runConnector(o: { sql: Sql; cfg: InstanceConfig; source: s
 }
 
 /**
- * The first time a connector ran for this source (`_first_run`, written once, database time). The first sweep
- * backfills days of history; orch never opens an auto-executing case for a message older than this (orch/stages.ts
- * triage, D-284 (9)): those asks go to the brief.
+ * The first time a connector ran for this source (`_first_run`, written once, database time). Information only since
+ * D-321: the first sweep reads the whole history and its asks are triaged like any other (no `before_first_run`).
  */
 export const FIRST_RUN_CURSOR = '_first_run';
 

@@ -9,8 +9,8 @@
 //
 // The scratch database `sbrain_replay_<hex>` is created on the server of the db-url credential (in dev: `scripts/dev run
 // replay …`), migrated, seeded with the synthetic world, and dropped afterwards. The Lead is always the fixture engine
-// and Telegram is a local mock: a replay sends nothing to anyone. Live modes read CLAUDE_CODE_OAUTH_TOKEN and
-// GEMINI_API_KEY (dev: ~/.config/2ndbrain/dev.env, loaded into this process only and never printed).
+// and Telegram is a local mock: a replay sends nothing to anyone. Live modes read the lanes (core/lanes.ts: the Claude
+// credentials and gemini-api-key; dev: ~/.config/2ndbrain/dev.env, loaded into this process only and never printed).
 
 import { randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -60,19 +60,21 @@ export async function runReplay(argv: readonly string[], io: ReplayIo): Promise<
 
   const { loadInstanceConfig, readCredential } = await import('../core/config.js');
   const cfg = loadInstanceConfig(env);
-  let live: { oauthToken: string; geminiKey: string | null; claudeBin?: string } | undefined;
+  let live: { credentials: import('../core/lanes.js').ClaudeCredentials; geminiKey: string | null; claudeBin?: string } | undefined;
   if (mode !== 'cassette') {
     if (cfg.env === 'dev') {
       const { loadDevSecrets } = await import('./dev.js');
       loadDevSecrets(env);
     }
-    const oauth = await readCredential('claude-oauth-token', cfg, env).catch(() => (cfg.env === 'dev' ? env['CLAUDE_CODE_OAUTH_TOKEN'] : undefined));
-    if (!oauth) {
-      io.err('--llm live/record needs the Claude subscription token (credential claude-oauth-token; CLAUDE_CODE_OAUTH_TOKEN in dev)');
+    const { claudeCredentials, loadLanes, NO_CLAUDE_PLAN } = await import('../core/lanes.js');
+    const lanes = await loadLanes(cfg, env);
+    // the step routes run on the plans only (plan L6, D-289): a Console key alone is not enough
+    const credentials = claudeCredentials(lanes, { plansOnly: true });
+    if (Object.keys(credentials).length === 0) {
+      io.err(`--llm live/record needs a Claude plan: ${NO_CLAUDE_PLAN}`);
       return 78;
     }
-    const { geminiKey } = await import('../llmproxy/main.js');
-    live = { oauthToken: oauth, geminiKey: await geminiKey(env), ...(env['SBRAIN_CLAUDE_BIN'] ? { claudeBin: env['SBRAIN_CLAUDE_BIN'] } : {}) };
+    live = { credentials, geminiKey: lanes.gemini?.key ?? null, ...(env['SBRAIN_CLAUDE_BIN'] ? { claudeBin: env['SBRAIN_CLAUDE_BIN'] } : {}) };
     if (live.geminiKey === null) io.err('warning: no Gemini key (credential gemini-api-key; GEMINI_API_KEY in dev): Writer calls will fail');
   }
 

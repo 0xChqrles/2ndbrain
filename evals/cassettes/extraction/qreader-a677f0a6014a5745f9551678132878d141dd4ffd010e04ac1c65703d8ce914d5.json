@@ -1,0 +1,32 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "a677f0a6014a5745f9551678132878d141dd4ffd010e04ac1c65703d8ce914d5",
+  "output": {
+    "v": 1,
+    "kind": "social",
+    "topic": "social",
+    "project": "uuid:3",
+    "project_confidence": 0.5,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [],
+    "commitments": [],
+    "claimed_urgency": "none",
+    "gist": "Sam thanks the channel for the review in #runtime."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 327,
+    "cacheReadTokens": 2887,
+    "cacheWriteTokens": 1294,
+    "thinkingTokens": 0,
+    "durationMs": 2694,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:25:56.472Z"
+}

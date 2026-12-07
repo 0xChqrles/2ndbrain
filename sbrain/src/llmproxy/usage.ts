@@ -42,7 +42,7 @@ export function mergeUsage(a: AnthropicUsage, b: AnthropicUsage): AnthropicUsage
 /**
  * Weighted plan units. How Anthropic counts plan usage isn't published; we weight like API pricing ratios
  * (cache reads at 0.1, cache writes at 1.25 for 5 min and 2 for 1 h) so that a cached prefix doesn't dominate
- * attribution [ASSUMPTION, D-122]. The utilization headers stay the authority for shedding.
+ * attribution [ASSUMPTION, D-122]. Information only (D-316).
  */
 export function weightedTokens(u: AnthropicUsage): number {
   const write5m = u.cache_creation_5m;
@@ -67,6 +67,23 @@ export class SseUsageParser {
       this.#buf = this.#buf.slice(i + 1);
       if (line.startsWith('data:')) this.#event(line.slice(5).trim());
     }
+  }
+
+  /**
+   * A non-streaming reply's whole JSON body (a `message` object: Claude Code's fallback after a failed stream): its
+   * model and usage, counted as complete when it carries a usage. Anything else (an error, `count_tokens`) adds nothing.
+   */
+  feedMessage(body: string): void {
+    let m: Record<string, unknown>;
+    try {
+      m = JSON.parse(body) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    if (m === null || typeof m !== 'object' || m['type'] !== 'message' || typeof m['usage'] !== 'object' || m['usage'] === null) return;
+    if (typeof m['model'] === 'string') this.model = m['model'];
+    this.usage = mergeUsage(this.usage, readUsage(m['usage']));
+    this.sawMessageDelta = true;
   }
 
   #event(data: string): void {
@@ -116,11 +133,25 @@ export function googleWeightedTokens(u: GoogleUsage): number {
 }
 
 export interface PlanWindow {
-  window: string; // '5h' | '7d' | 'overall' | ...
+  window: string; // '5h' | '7d' | 'overall' | a model-scoped window such as '7d_opus' [UNVERIFIED name]
   status: string | null;
   utilization: number | null;
   resetsAt: Date | null;
   representative: boolean;
+}
+
+/**
+ * `unified-<name>-…` keys that are not windows (S02: `unified-overage-status`, `unified-fallback-percentage`): the
+ * widened window pattern would otherwise read them as one.
+ */
+const NOT_WINDOWS = new Set(['overage', 'fallback']);
+/** A window name as it appears in the headers: `5h`, `7d`, and (widened, D-290) a model-scoped one like `7d_opus`. */
+const WINDOW_KEY = /^anthropic-ratelimit-unified-([a-z0-9_]{1,32})-(status|utilization|reset)$/;
+
+/** The representative claim's name in window terms: `seven_day` → `7d`, `five_hour` → `5h`, `seven_day_opus` → `7d_opus`. */
+function claimWindow(claim: string | null): string | null {
+  if (claim === null) return null;
+  return claim.replace(/^seven_day(?=$|_)/, '7d').replace(/^five_hour(?=$|_)/, '5h');
 }
 
 /** Reads `anthropic-ratelimit-unified-*` response headers (S02) into one entry per window. */
@@ -132,11 +163,10 @@ export function parsePlanHeaders(headers: Readonly<Record<string, string | strin
   const prefix = 'anthropic-ratelimit-unified-';
   const names = new Set<string>();
   for (const k of Object.keys(headers)) {
-    const m = new RegExp(`^${prefix}([0-9]+[a-z])-(status|utilization|reset)$`).exec(k.toLowerCase());
-    if (m?.[1]) names.add(m[1]);
+    const m = WINDOW_KEY.exec(k.toLowerCase());
+    if (m?.[1] && !NOT_WINDOWS.has(m[1])) names.add(m[1]);
   }
-  const rep = get(`${prefix}representative-claim`);
-  const repWindow = rep === 'seven_day' ? '7d' : rep === 'five_hour' ? '5h' : rep;
+  const repWindow = claimWindow(get(`${prefix}representative-claim`));
   const num = (v: string | null): number | null => (v !== null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
   const date = (v: string | null): Date | null => (num(v) === null ? null : new Date((num(v) ?? 0) * 1000));
   const out: PlanWindow[] = [...names].sort().map((w) => ({
@@ -153,37 +183,35 @@ export function parsePlanHeaders(headers: Readonly<Record<string, string | strin
   return out;
 }
 
-export interface ShedPolicy {
-  /** Event-driven sessions stop when any window's utilization reaches this. */
-  event: number;
-  /** Owner-triggered sessions stop here, leaving the rest for the owner's own Claude Code use. */
-  owner: number;
+/** Model families a window name may be scoped to (the part after `_`). */
+const MODEL_FAMILIES = ['fable', 'opus', 'sonnet', 'haiku'] as const;
+
+/**
+ * Whether a window limits calls to `model`. `5h`, `7d`, `overall` and any name we cannot read limit every model; a
+ * window scoped to a model family (`7d_fable`) limits only that family's models, so a full Fable window never sheds an
+ * Opus call [UNVERIFIED: whether Anthropic sends such a window, and its name]. Without a model (unknown), every window
+ * applies.
+ */
+export function windowApplies(window: string, model: string | null | undefined): boolean {
+  const family = windowFamily(window);
+  if (family === null || model === null || model === undefined) return true;
+  return model.includes(family);
+}
+
+/** The model family a window is scoped to (`7d_opus` → `opus`), null for a window that limits every model. */
+export function windowFamily(window: string): string | null {
+  return MODEL_FAMILIES.find((f) => window.endsWith(`_${f}`)) ?? null;
 }
 
 /**
- * D-122 as amended by D-207 (owner, 2026-12-02: two subscriptions, "get rid of this 80% limit"): event-driven and
- * owner-triggered work both stop at 95% of a window, and at any window whose status is not `allowed`. Override with
- * SBRAIN_PLAN_SHED=event=<0..1>,owner=<0..1> (`parseShedPolicy`).
+ * Why a call on these windows is refused, or null: only a window whose status Anthropic reports as refusing (anything
+ * but `allowed` / `allowed_warning`). sbrain sets no reserve of its own below the vendor's limit (D-316, superseding
+ * D-122/D-207's thresholds). `model`: the call's, for model-scoped windows.
  */
-export const DEFAULT_SHED: ShedPolicy = { event: 0.95, owner: 0.95 };
-
-/** `event=0.9,owner=0.95` → a policy (keys may be omitted); null when malformed. */
-export function parseShedPolicy(spec: string | undefined, base: ShedPolicy = DEFAULT_SHED): ShedPolicy | null {
-  if (spec === undefined || spec.trim() === '') return base;
-  const out = { ...base };
-  for (const part of spec.split(',')) {
-    const m = /^\s*(event|owner)\s*=\s*(0(?:\.\d+)?|1(?:\.0+)?)\s*$/.exec(part);
-    if (!m) return null;
-    out[m[1] as 'event' | 'owner'] = Number(m[2]);
-  }
-  return out;
-}
-
-export function shedReason(priority: 'owner' | 'event', windows: readonly PlanWindow[], policy: ShedPolicy = DEFAULT_SHED): string | null {
+export function shedReason(windows: readonly PlanWindow[], model?: string | null): string | null {
   for (const w of windows) {
+    if (!windowApplies(w.window, model)) continue;
     if (w.status !== null && w.status !== 'allowed' && w.status !== 'allowed_warning') return `plan_${w.window}_${w.status}`;
-    const limit = priority === 'owner' ? policy.owner : policy.event;
-    if (w.utilization !== null && w.utilization >= limit) return `plan_${w.window}_${Math.round(w.utilization * 100)}pct`;
   }
   return null;
 }

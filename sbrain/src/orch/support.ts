@@ -5,11 +5,17 @@ import type { Db, Sql } from '../core/db.js';
 import type { Now } from '../core/clock.js';
 import { crashPoint, type CrashPoint } from '../core/crash.js';
 import type { JsonObject, JsonValue } from '../core/hash.js';
+import { CLAUDE_LANES, type Lane } from '../core/lanes.js';
 import type { Logger } from '../core/log.js';
-import { closeSession, isHalted, openSession, type GateDeps } from '../gate/gateway.js';
+import { closeSession, isHalted, openSession, setSessionLane, type GateDeps } from '../gate/gateway.js';
+import type { LanePicker, LanePickRequest } from '../llmproxy/picker.js';
+import { CODEX_RETRY_MS, type Harness, type Pick as LanePick } from '../llmproxy/pool.js';
+import { StepError, type StepTarget } from '../runner/engine.js';
+import type { LaneRef } from '../runner/models.js';
 import { DEFAULT_DECISION_WINDOWS } from './deadline.js';
 import { DeferJobError, enqueue, type TaskName } from './jobs.js';
-import type { AgentRunPort, CosStep, LeadConsulter, Notifier, OwnerTurnPort, QReader, RecapStep, StepAuth, ThreadMessage, WriterStep } from './ports.js';
+import type { AgentRunPort, CosStep, LeadConsulter, Notifier, OwnerTurnPort, QReader, RecapStep, RunUsage, StepAuth,
+  ThreadMessage, WriterStep } from './ports.js';
 
 export interface OrchSteps {
   qreader: QReader;
@@ -39,26 +45,14 @@ export interface OrchDeps {
    * never triages its own notifications or the owner's agent conversations (D-262).
    */
   mutedConversations?: readonly string[];
-  /** Events older than this when Q-read would run are stored and searchable, not triaged (backfills). Default 72 h. */
-  triageMaxAgeMs?: number;
-  /** How long a forced consult may take before the CoS proposes without it. Default 5 min. */
-  consultTimeoutMs?: number;
   /**
-   * Plan-window token budget per step session (D-104). `consult` is the case-tree budget of the CoS session a
-   * consult is made from (D-140: 400k; the Lead gets at most half of what remains).
+   * The engine pool's lane picker (llmproxy/picker.ts, D-293): runStep opens each session on the lane it picks, or
+   * defers the job when the route's whole ladder is out of room. Absent (tests, the replay and crash harnesses): no
+   * pick, every session runs on the default plan, as before the pool.
    */
-  budgets?: Partial<Record<'qreader' | 'cos' | 'writer' | 'consult' | 'recap' | 'heartbeat' | 'mission', number>>;
+  picker?: LanePicker | null;
   log?: Logger;
 }
-
-/**
- * `heartbeat`: one CoS heartbeat session; `mission`: a mission's session, and the owning agent's review of its report
- * (plan A8, A9) [ASSUMPTION: 1M and 5M plan tokens, like an owner turn's 3M].
- */
-export const DEFAULT_BUDGETS = { qreader: 20_000, cos: 120_000, writer: 40_000, consult: 400_000, recap: 120_000, heartbeat: 1_000_000,
-  mission: 5_000_000 } as const;
-export const DEFAULT_TRIAGE_MAX_AGE_MS = 72 * 3_600_000;
-export const DEFAULT_CONSULT_TIMEOUT_MS = 5 * 60_000;
 
 // ─────────────────────────────── owner settings (read side) ───────────────────────────────
 
@@ -165,18 +159,108 @@ export interface StepRunSpec {
   treeId: string;
   caseId: string | null;
   domain: string;
-  budgetTokens: number;
   manifest: JsonObject;
   /** The session's origin and shedding class (default `event`): an owner turn runs as `web`/`cli` with `owner`. */
   originChannel?: 'telegram' | 'cli' | 'web' | 'event' | 'consult';
   priority?: 'owner' | 'event';
-  /** The session's TTL (default 1 h). */
-  ttlSeconds?: number;
   /**
    * The crash point between the model's answer and the run's `ok` (default: the step's own, STEP_CRASH; none for an
    * agent run that names none). Every point listed in core/crash.ts must be reached by the crash flow.
    */
   crashAt?: CrashPoint | null;
+  /** The lane pick (with `deps.picker`; D-293): the route whose ladder is walked, and how. Absent: no pick. */
+  pick?: StepPick;
+  /**
+   * A lane the caller already picked and pinned (a mission's, in its queued → running update, D-305): no pick here;
+   * the session and the run are opened on it (`sessions.lane`, `runs.engine`, `runs.model`). Wins over `pick`.
+   */
+  pinned?: { lane: Lane; target: StepTarget };
+}
+
+/** How runStep picks a run's lane (llmproxy/picker.ts LanePickRequest, plus what to do when nothing has room). */
+export interface StepPick {
+  /** The models.yaml route: its ladder (plan L6). */
+  route: string;
+  only?: readonly LaneRef[];
+  harness?: Harness;
+  /** A conversation's pinned lane (threads.engine_lane, L9), kept while it is eligible. */
+  prefer?: Lane | null;
+  /**
+   * When the whole ladder is out of room: `defer` (default) the job until the first lane reopens, without a run row (a
+   * deferral is not an attempt); `throw` StepError `exhausted` for a caller that says so or has a fallback (an owner
+   * turn tells the owner, the Writer's card carries the CoS's plain draft).
+   */
+  onExhausted?: 'defer' | 'throw';
+  /**
+   * A tool-less step whose lane failed to answer (`laneFailed`: the provider erred, timed out, or answered invalid
+   * output twice) also runs again in this activation, on the next rung of another vendor (the lanes of the failed one's
+   * vendor are excluded); with none left the failure itself is thrown. Default false: a step only falls over when its
+   * lane refused (`shed`). Set by the Writer: Gemini → Opus on a plan → the CoS's plain draft (plan W1, L6).
+   */
+  fallOverOnFailure?: boolean;
+}
+
+/**
+ * Whether a step's error is its lane failing to answer, which another vendor's model may not (plan W1): an upstream
+ * error, a timeout, output still invalid after the engine's retry, or an engine error. Not a refusal (`shed`, its own
+ * fallover), nor a stop (halt, kill, cassette miss).
+ */
+export function laneFailed(err: unknown): err is StepError {
+  if (!(err instanceof StepError)) return false;
+  return err.code === 'upstream' || err.code === 'timeout' || err.code === 'invalid_output' || err.code === 'engine';
+}
+
+/** The lanes that run the same vendor's models as `lane` (a failure falls over to another vendor, plan W1). */
+function vendorLanes(lane: Lane): readonly Lane[] {
+  return (CLAUDE_LANES as readonly Lane[]).includes(lane) ? CLAUDE_LANES : [lane];
+}
+
+/** How long a job waits when no lane says when it reopens [ASSUMPTION: 15 min]; at least 30 s otherwise. */
+export const EXHAUSTED_RETRY_MS = 15 * 60_000;
+
+/** Why a ladder had no room, for a log line or a job's last error. */
+export function noRoomText(agent: string, route: string, pick: Extract<LanePick, { kind: 'queue' }>): string {
+  return `${agent}: no lane has room on route ${route} (${pick.reasons.join('; ').slice(0, 300)})`;
+}
+
+/** A job's deferral until the ladder's first reopening (at least 30 s; EXHAUSTED_RETRY_MS when no window says). */
+export function deferUntilRoom(why: string, until: Date | null): DeferJobError {
+  return new DeferJobError(why, until === null ? EXHAUSTED_RETRY_MS : Math.max(30_000, until.getTime() - Date.now()));
+}
+
+/** The error for a ladder with no room: a deferral of the job until `until`, or StepError `exhausted`. */
+function noRoom(spec: StepRunSpec, pick: Extract<LanePick, { kind: 'queue' }>): Error {
+  const why = noRoomText(spec.agent, spec.pick?.route ?? '?', pick);
+  if (spec.pick?.onExhausted === 'throw') return new StepError('exhausted', why, null, pick.until);
+  return deferUntilRoom(why, pick.until);
+}
+
+/**
+ * The queue answer after a codex rung shed a step (a full account, or Codex's own usage or rate limit): the re-pick
+ * excludes codex, so its `until` is the Claude plans' reopening alone, possibly days away, while codex's refusal is
+ * often transient (a 5 h window resets). As a pick that passed over a stale account (D-307), the
+ * wait is capped at CODEX_RETRY_MS: the next pick sees the account's new reading (the turn's rate-limit update or the
+ * poller's next read) and then queues on its real reopening, if it has one (plan L10: the first reopening of the
+ * whole ladder).
+ */
+function codexShedQueue(q: Extract<LanePick, { kind: 'queue' }>): Extract<LanePick, { kind: 'queue' }> {
+  const soon = Date.now() + CODEX_RETRY_MS;
+  return { ...q, until: new Date(q.until === null ? soon : Math.min(q.until.getTime(), soon)),
+    reasons: ['codex: refused this step (shed), asked again within CODEX_RETRY_MS', ...q.reasons] };
+}
+
+/** The model a pick runs on its lane (the ladder step's), as the engines take it. */
+export function targetOf(pick: Extract<LanePick, { kind: 'lane' }>): StepTarget {
+  return { ...pick.model, ...(pick.effort ? { effort: pick.effort } : {}), ...(pick.thinking ? { thinking: pick.thinking } : {}) };
+}
+
+/** runs.tokens: the usage the engine reported over the run's model calls (§13.1, plan L12). */
+interface RunTokens {
+  input: number;
+  output: number;
+  cache_read: number;
+  cache_write: number;
+  thinking: number;
 }
 
 /**
@@ -184,8 +268,10 @@ export interface StepRunSpec {
  * costs no second call). A run left `running` by a dead attempt is marked failed first (the job lease means no other
  * worker runs this activation now). The session lives for this activation only.
  */
-export async function runStep<T extends JsonValue>(deps: Pick<OrchDeps, 'sql' | 'gate'>, spec: StepRunSpec, fn: (auth: StepAuth) => Promise<unknown>,
-  parse: (out: unknown) => T): Promise<T> {
+export type StepDeps = Pick<OrchDeps, 'sql' | 'gate'> & { picker?: LanePicker | null | undefined; log?: Logger | undefined };
+
+export async function runStep<T extends JsonValue>(deps: StepDeps,
+  spec: StepRunSpec, fn: (auth: StepAuth) => Promise<unknown>, parse: (out: unknown) => T): Promise<T> {
   const { sql } = deps;
   const [done] = await sql<{ output: JsonValue }[]>`
     SELECT output FROM runs WHERE agent_id = ${spec.agent} AND trigger_kind = ${spec.triggerKind}
@@ -203,28 +289,80 @@ export async function runStep<T extends JsonValue>(deps: Pick<OrchDeps, 'sql' | 
   const [holder] = spec.sessionAgent && spec.sessionAgent !== spec.agent
     ? await sql<{ status: string }[]>`SELECT status FROM agents WHERE id = ${spec.sessionAgent}` : [agent];
   if (agent.status !== 'active' || holder?.status !== 'active') throw new DeferJobError(`agent paused: ${spec.agent}`, 30_000);
+  // The lane (D-293): read-only, before the session; a ladder with no room defers the job (or throws) with no session
+  // and no run row, so it is not an attempt. The lane rides on the session's and the run's own inserts: no new write.
+  // A pinned lane (a mission's, D-305) was picked by the caller before its own preparation: no second pick.
+  const picker = spec.pick && !spec.pinned ? deps.picker ?? null : null;
+  const request: LanePickRequest | null = picker && spec.pick ? { route: spec.pick.route,
+    ...(spec.pick.only ? { only: spec.pick.only } : {}),
+    ...(spec.pick.harness ? { harness: spec.pick.harness } : {}), prefer: spec.pick.prefer ?? null } : null;
+  const first = picker && request ? await picker.pick(request) : null;
+  if (first?.kind === 'queue') throw noRoom(spec, first);
+  let lane: Lane | undefined = spec.pinned?.lane ?? first?.lane;
+  let account: string | undefined = spec.pinned ? undefined : first?.account; // a codex step's account (plan W3)
+  let target: StepTarget | undefined = spec.pinned?.target ?? (first ? targetOf(first) : undefined);
   const session = await openSession(sql, deps.gate, { agentId: spec.sessionAgent ?? spec.agent, domain: spec.domain,
-    originChannel: spec.originChannel ?? 'event', caseId: spec.caseId, treeId: spec.treeId, ttlSeconds: spec.ttlSeconds ?? 3600,
-    budgetTokens: spec.budgetTokens, ...(spec.priority ? { priority: spec.priority } : {}) });
+    originChannel: spec.originChannel ?? 'event', caseId: spec.caseId, treeId: spec.treeId,
+    ...(spec.priority ? { priority: spec.priority } : {}), lane: lane ?? null });
   const [run] = await sql<{ id: string }[]>`
     INSERT INTO runs (session_id, agent_id, runtime, trigger_kind, trigger_ref, tree_id, prompt_bundle_sha,
-                      context_manifest, status)
+                      context_manifest, status, engine, model)
     VALUES (${session.id}, ${spec.agent}, ${spec.runtime}, ${spec.triggerKind}, ${spec.triggerRef}, ${spec.treeId},
-            ${agent.def_sha}, ${sql.json(spec.manifest)}, 'running')
+            ${agent.def_sha}, ${sql.json(spec.manifest)}, 'running', ${lane ?? null}, ${target?.model ?? null})
     RETURNING id`;
   if (!run) throw new Error('run insert failed');
+  let tokens: RunTokens | null = null;
+  let model: string | null = null;
+  const onUsage = (u: RunUsage): void => {
+    const t = tokens ?? { input: 0, output: 0, cache_read: 0, cache_write: 0, thinking: 0 };
+    tokens = { input: t.input + u.inputTokens, output: t.output + u.outputTokens, cache_read: t.cache_read + u.cacheReadTokens,
+      cache_write: t.cache_write + u.cacheWriteTokens, thinking: t.thinking + (u.thinkingTokens ?? 0) };
+    model = u.model ?? model;
+  };
+  const ended = (): { engine: string | null; model: string | null; tokens: JsonObject | null } => ({ engine: lane ?? null,
+    model: model ?? target?.model ?? null, tokens: tokens as JsonObject | null });
   try {
-    const output = parse(await fn({ sessionId: session.id, sessionToken: session.token }));
+    const tried: Lane[] = [];
+    let raw: unknown;
+    for (;;) {
+      try {
+        raw = await fn({ sessionId: session.id, sessionToken: session.token, runId: run.id, ...(lane ? { lane } : {}),
+          ...(account !== undefined ? { account } : {}), ...(target ? { target } : {}), onUsage });
+        break;
+      } catch (err) {
+        // A tool-less step the lane refused before it answered runs again on the next lane of its ladder, in this
+        // activation (plan L10): it has no effect to repeat, and runStep keeps one `ok` output. An agent session
+        // never does: it moves lanes at its next activation (D-281, D-282). A step whose pick says so also falls
+        // over when its lane failed to answer, to another vendor's rung; with none left, the failure stands (plan W1).
+        if (!(picker && request && lane !== undefined && spec.runtime === 'step')) throw err;
+        const shed = err instanceof StepError && err.code === 'shed';
+        if (!shed && !(spec.pick?.fallOverOnFailure === true && laneFailed(err))) throw err;
+        tried.push(...(shed ? [lane] : vendorLanes(lane)));
+        const next = await picker.pick({ ...request, exclude: tried, prefer: null });
+        if (next.kind === 'queue') throw shed ? noRoom(spec, tried.includes('codex') ? codexShedQueue(next) : next) : err;
+        deps.log?.info('step fell over to the next lane', { agent: spec.agent, from: lane, to: next.lane,
+          reason: err instanceof StepError ? err.code : null });
+        lane = next.lane;
+        account = next.account;
+        target = targetOf(next);
+        await setSessionLane(sql, session.id, next.lane);
+      }
+    }
+    const output = parse(raw);
     const point = spec.crashAt !== undefined ? spec.crashAt : spec.runtime === 'step' ? STEP_CRASH[spec.agent] : undefined;
     if (point) crashPoint(point); // restart: the run is abandoned and the step called again with the same input
-    await sql`UPDATE runs SET status = 'ok', output = ${sql.json(output)}, ended_at = now() WHERE id = ${run.id}`;
+    const e = ended();
+    await sql`UPDATE runs SET status = 'ok', output = ${sql.json(output)}, ended_at = now(), engine = ${e.engine}, model = ${e.model},
+                tokens = ${e.tokens === null ? null : sql.json(e.tokens)} WHERE id = ${run.id}`;
     return output;
   } catch (err) {
     // A run that ends while sbrain is halted is recorded `halted` (the halt killed it): an activation with direct
     // effects (an owner turn with full tools) is not run again after the resume (D-284 (3)).
     const halted = await isHalted(sql, deps.gate);
     const name = halted ? HALTED_RUN : err instanceof Error ? err.name : 'Error';
-    await sql`UPDATE runs SET status = 'failed', error = ${name}, ended_at = now() WHERE id = ${run.id}`;
+    const e = ended();
+    await sql`UPDATE runs SET status = 'failed', error = ${name}, ended_at = now(), engine = ${e.engine}, model = ${e.model},
+                tokens = ${e.tokens === null ? null : sql.json(e.tokens)} WHERE id = ${run.id}`;
     // A step a halt killed is not a failure of the job: it waits for the resume (D-198) without spending an attempt.
     if (halted) throw new DeferJobError('halted');
     throw err;
@@ -282,7 +420,7 @@ export async function runOutput(sql: Db, agent: string, triggerKind: string, tri
 
 // ─────────────────────────────── threads ───────────────────────────────
 
-/** The thread's messages, oldest first: the last `limit` before `before` (inclusive) or all. */
+/** The thread's messages, oldest first: all of them before `before` (inclusive), or the last `limit` when a caller asks. */
 export async function threadMessages(sql: Db, threadKey: string, opts: { before?: Date; excludeEvent?: string; limit?: number } = {})
   : Promise<ThreadMessage[]> {
   // The author's name comes from the route stage's author_id, else from the sender identity the normalize stage
@@ -301,7 +439,7 @@ export async function threadMessages(sql: Db, threadKey: string, opts: { before?
     WHERE e.thread_key = ${threadKey} AND e.text IS NOT NULL AND e.erased_at IS NULL
       AND (${opts.before ?? null}::timestamptz IS NULL OR e.occurred_at <= ${opts.before ?? null}::timestamptz)
       AND (${opts.excludeEvent ?? null}::uuid IS NULL OR e.id <> ${opts.excludeEvent ?? null}::uuid)
-    ORDER BY e.occurred_at DESC, e.id DESC LIMIT ${opts.limit ?? 20}`;
+    ORDER BY e.occurred_at DESC, e.id DESC LIMIT ${opts.limit ?? null}`; // no limit: the whole thread (D-319)
   return rows.reverse().map((r) => ({ eventId: r.id, author: r.name, direction: r.direction,
     occurredAt: r.occurred_at.toISOString(), text: r.text, ...(r.edited ? { edited: true as const } : {}) }));
 }
@@ -324,8 +462,7 @@ export function quoteInText(quote: string, text: string): boolean {
   return q.length > 0 && normalizeForQuote(text).includes(q);
 }
 
-/** A card line: one line, at most 200 characters. */
+/** A card line: one line, newlines folded to spaces, any length (D-320). */
 export function cardLine(s: string): string {
-  const one = s.replace(/[\r\n]+/g, ' ').trim();
-  return one.length <= 200 ? one : `${one.slice(0, 199)}…`;
+  return s.replace(/[\r\n]+/g, ' ').trim();
 }

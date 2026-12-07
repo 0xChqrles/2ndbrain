@@ -24,7 +24,7 @@ scripts/dev run eval extraction --json /tmp/x.json    # the full per-item result
 Until a suite's cassettes are recorded (`scripts/dev run eval all --llm record`, D-225), its CI run is a vitest
 `todo` and `sbrain eval` in cassette mode fails closed on it.
 
-`sbrain eval <triage|extraction|all> [--llm cassette|live|record|update] [--no-store] [--json <file>] [--verbose]`
+`sbrain eval <triage|extraction|all> [--llm cassette|live|record|update] [--model <route>=<model>[@<effort>]] [--no-store] [--json <file>] [--verbose]`
 exits 1 when a blocking gate fails (D-221). It creates a scratch database `sbrain_eval_<hex>` on the server of
 `SBRAIN_EVAL_DATABASE_URL` (default: the `db-url` credential), runs the suite there and drops it; only the
 `eval_runs` row goes to the instance database (`--no-store` skips it). `--llm` picks the Q-reader traffic:
@@ -38,8 +38,21 @@ exits 1 when a blocking gate fails (D-221). It creates a scratch database `sbrai
 - `update`: replays what exists and records only the misses, then prunes the unused (after a dataset edit).
 - `live`: the live Q-reader, nothing recorded.
 
-Changing the Q-reader charter (`system/agents/qreader.md`), its route or its output schema changes every cassette
-key: re-record the suites **and** the replay scenarios' cassettes in the same change.
+`--llm live --model qreader=claude-sonnet-5-5[@medium]` runs the Q-reader on a candidate model, on the route's
+provider and at its effort unless one is given, to measure it before `system/models.yaml` changes (D-285), without
+touching the cassettes. The one provider change allowed is an Anthropic step route measured on `openai/<model>`
+(`--model qreader=openai/gpt-6.2-sol@medium`): its codex rung, run on the codex step engine under the first codex
+account (`<data>/codex/<account>`, signed in with `sbrain codex login <account>`; without one the command exits 78),
+and the stored `eval_runs` row's engine is `codex`. This is the §13.3 lane-quality eval whose pass is what may enable
+that rung in `system/models.yaml` (D-312). `--model` is refused in the other modes: `update` would replay the recorded model's answers,
+and `record` and `update` would write the candidate's into `evals/cassettes/`, which the model guard rejects. The
+stored `eval_runs` row names the model that answered (`results.model`, `results.models`), taken from each step's
+usage: a cassette run names the recorded model.
+
+Changing the Q-reader charter (`system/agents/qreader.md`), its route name or its output schema changes every
+cassette key: re-record the suites **and** the replay scenarios' cassettes in the same change. The route's model and
+effort are not in the key (D-161), so a model change alone re-keys nothing: `test/models.test.ts` checks that every
+eval cassette's `usage.model` is the `qreader` primary, so moving the route without `--llm record` fails CI.
 
 ## What runs (D-222)
 

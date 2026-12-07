@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "0d8115fed63a870550327afe632bf67493de4db4c52c4dc1827d96918890741e",
+  "output": {
+    "v": 1,
+    "kind": "question",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.3,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Sam demande si le propriétaire a eu le temps de lire son mail sur les quotas",
+        "quote": "Est-ce que tu as eu le temps de lire mon mail sur les quotas ?",
+        "explicitness": "explicit",
+        "addressee_hint": "owner",
+        "due_text": null
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "none",
+    "gist": "Sam asks in a DM whether the owner has had time to read his email about quotas."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 433,
+    "cacheReadTokens": 2887,
+    "cacheWriteTokens": 1318,
+    "thinkingTokens": 0,
+    "durationMs": 3523,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:22:51.088Z"
+}

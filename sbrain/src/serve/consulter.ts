@@ -10,9 +10,9 @@
 //     → runLead(callee token)                Claude Code on the host with full tools, the agent's charter (L0) first in
 //                                            its system prompt; answers with consult_reply
 //     → gate.awaitConsultReply(hold 0)       the stored reply, or nothing
-//     → closeSession(callee)                 always, so the child budget is refunded at close
-// Past orch's wait the Lead keeps running in the background until its session ends (the consult deadline plus the
-// gate's margin), and orch goes on with "Lead: no answer"; a reply that lands then is a late reply (S-async, D-188).
+//     → closeSession(callee)                 always
+// Orch waits for the Lead however long it works (D-317): no deadline kills it and no wait gives up on it. Only no
+// progress for SESSION_IDLE_MS (a hung session), a halt or the job's lost lease ends the run without its answer.
 // The worktree is never removed: it is the Lead's (plan A2); the lease on it is released when the run ends.
 
 import { mkdirSync } from 'node:fs';
@@ -24,13 +24,20 @@ import type { JsonObject } from '../core/hash.js';
 import type { Logger } from '../core/log.js';
 import type { ConsultRequest } from '../core/protocol.js';
 import { l0Directives } from '../gate/claims.js';
-import { awaitConsultReply, consultRequest, SESSION_MARGIN_MS } from '../gate/consult.js';
-import { closeSession, type GateDeps } from '../gate/gateway.js';
+import { awaitConsultReply, consultRequest } from '../gate/consult.js';
+import { closeSession, isHalted, setSessionLane, type GateDeps } from '../gate/gateway.js';
+import { SESSION_IDLE_MS } from '../harness/driver.js';
 import type { ConsultToRun } from '../gate/mcp.js';
+import { turnsUsage } from '../harness/claude.js';
 import { runLead, type LeadEngine, type LeadResult } from '../harness/lead.js';
+import type { LanePicker } from '../llmproxy/picker.js';
+import { isClaudeLane, type ClaudeLane } from '../core/lanes.js';
 import { fetchMirror, leadWorkspace, leaseLeadWorktree, mirrorDir } from '../harness/repo.js';
 import type { ConsultInput, ConsultOutcome, LeadConsulter } from '../orch/ports.js';
 import { DEFAULT_SYSTEM_DIR } from '../runner/charters.js';
+
+/** How often a consult callee whose every lane Anthropic refuses picks again while it waits (D-316). */
+const CALLEE_REPICK_MS = 60_000;
 
 export interface LeadConsulterDeps {
   sql: Sql;
@@ -53,6 +60,13 @@ export interface LeadConsulterDeps {
   log?: Logger;
   /** Observability hook (the demo record and tests): every Lead run's result, without content. */
   onLeadResult?: (caseId: string, r: LeadResult) => void;
+  /**
+   * The lane picker (D-293) for the callee of an agent's own consult_request, whose session the MCP tool opened: the
+   * lead ladder, the callee session moved onto the lane before the run. Orch's consults are picked by runStep.
+   */
+  picker?: LanePicker | null;
+  /** How often a waiting consult callee picks again (every Claude lane refused). Default CALLEE_REPICK_MS (tests: less). */
+  calleeRepickMs?: number;
 }
 
 export interface AgentConsulter extends LeadConsulter {
@@ -105,16 +119,18 @@ export function createLeadConsulter(deps: LeadConsulterDeps): AgentConsulter {
   }
 
   /** One callee run in its workspace: the charter, the L0 directives of its domain (and project), the question. */
-  async function startCallee(c: { agentId: string; token: string; sessionId: string; request: ConsultRequest; deadline: Date;
-    from: string; charter: string; ws: Workspace; signal?: AbortSignal; caseId: string | null }): Promise<LeadResult> {
-    const timeoutMs = Math.max(5_000, c.deadline.getTime() + SESSION_MARGIN_MS - deps.now().getTime());
+  async function startCallee(c: { agentId: string; token: string; sessionId: string; request: ConsultRequest;
+    from: string; charter: string; ws: Workspace; signal?: AbortSignal; caseId: string | null; lane?: ClaudeLane | undefined })
+    : Promise<LeadResult> {
     const [p] = await sql<{ domain: string }[]>`SELECT domain FROM sessions WHERE id = ${c.sessionId}`;
     const directives = (await l0Directives(sql, { domain: p?.domain ?? 'synthetic', projectId: c.ws.projectId })).map((d) => d.text);
     log?.info('lead starting', { case: c.caseId, lead: c.agentId, commit: c.ws.repo?.commit.slice(0, 12) ?? null,
-      side: c.ws.repo?.side ?? false, mode: c.request.mode, want: c.request.want, timeout_ms: timeoutMs });
+      side: c.ws.repo?.side ?? false, mode: c.request.mode, want: c.request.want, lane: c.lane ?? null });
+    // The callee's lane (the pick's, plan L7): its session carries the same one, so the proxy sheds it there.
+    const engine: LeadEngine = c.lane && deps.engine.kind === 'claude-cli' ? { ...deps.engine, lane: c.lane } : deps.engine;
     const r = await runLead({ agentId: c.agentId, charter: c.charter, sessionToken: c.token, mcpUrl: deps.mcpUrl, cwd: c.ws.cwd,
       ...(c.ws.repo ? { branch: c.ws.repo.branch, leadBranch: c.ws.repo.leadBranch, repoCommit: c.ws.repo.commit } : { workdir: c.ws.cwd }),
-      question: c.request.question, engine: deps.engine, timeoutMs, mode: c.request.mode, want: c.request.want, why: c.request.why,
+      question: c.request.question, engine, idleMs: SESSION_IDLE_MS, mode: c.request.mode, want: c.request.want, why: c.request.why,
       from: c.from, directives, ...(c.signal ? { signal: c.signal } : {}) });
     log?.info('lead finished', { case: c.caseId, lead: c.agentId, status: r.status, duration_ms: r.durationMs,
       tool_calls: r.toolCalls.length, reply_errors: r.replyErrors.length, error: r.error?.slice(0, 120) ?? null });
@@ -132,7 +148,7 @@ export function createLeadConsulter(deps: LeadConsulterDeps): AgentConsulter {
         return { status: 'failed', reason: `no charter: ${err instanceof Error ? err.message : String(err)}`.slice(0, 300) };
       }
       const req = await consultRequest(sql, gate, { fromSessionId: input.fromSessionId, toAgent: input.leadAgent,
-        caseId: input.caseId, request: input.request });
+        caseId: input.caseId, request: input.request, lane: input.lane ?? null });
       if (!req.ok) {
         // A crashed attempt asked already (#17): its stored reply is the answer, without a second Lead run.
         if (req.reason === 'duplicate' && req.existing) {
@@ -143,42 +159,23 @@ export function createLeadConsulter(deps: LeadConsulterDeps): AgentConsulter {
       }
       // restart: boot recovery cancels this open request and closes its callee session; the re-run asks again
       crashPoint('orch.consult.after_request');
-      let background = false;
       let ws: Workspace | null = null;
-      const finish = async (): Promise<void> => {
-        await ws?.release();
-        await closeSession(sql, req.callee.sessionId);
-      };
       try {
         ws = await workspace(input.leadAgent, project, input.caseId);
-        // Orch waits until its own deadline (or the consult's, if sooner); the Lead may keep working until its session
-        // ends (the consult deadline plus the gate's margin), so a late answer still lands (S-async, D-188).
-        const until = Math.min(input.deadline.getTime(), req.deadline.getTime());
-        const waitMs = Math.max(1_000, until - deps.now().getTime());
-        const run = startCallee({ agentId: input.leadAgent, token: req.callee.token, sessionId: req.callee.sessionId,
-          request: input.request, deadline: req.deadline, from: 'cos', charter, ws, signal: input.signal, caseId: input.caseId })
-          .then((r) => {
-            deps.onLeadResult?.(input.caseId, r);
-            return r;
-          });
-        let timer: NodeJS.Timeout | undefined;
-        const waited = await Promise.race([run, new Promise<'waited'>((resolve) => { timer = setTimeout(() => resolve('waited'), waitMs); })]);
-        clearTimeout(timer);
-        if (waited === 'waited') {
-          // Orch goes on without the answer ("Lead: no answer"); the Lead runs on in the background and its session
-          // is closed when it ends.
-          background = true;
-          log?.info('lead still running past the consult wait: going on without it', { case: input.caseId, wait_ms: waitMs });
-          void run.catch(() => undefined).finally(() => finish().catch((err: unknown) =>
-            log?.warn('late lead cleanup failed', { case: input.caseId, error: err instanceof Error ? err.name : 'Error' })));
-          return { status: 'timed_out' };
-        }
+        // Orch waits for the Lead's run to end, however long it works (D-317).
+        const r = await startCallee({ agentId: input.leadAgent, token: req.callee.token, sessionId: req.callee.sessionId,
+          request: input.request, from: 'cos', charter, ws, signal: input.signal, caseId: input.caseId, lane: input.lane });
+        deps.onLeadResult?.(input.caseId, r);
+        const u = r.turns ? turnsUsage(r.turns) : null;
+        if (u) input.onUsage?.(u);
         const got = await awaitConsultReply(sql, gate, { messageId: req.messageId, holdMs: 0 });
         if (got.status === 'answered') return { status: 'answered', reply: got.reply as unknown as JsonObject, messageId: got.replyId };
-        if (got.status === 'timed_out' || waited.status === 'timeout') return { status: 'timed_out' };
-        return { status: 'failed', reason: `lead ${waited.status}` };
+        // A run reaped as hung (no progress for SESSION_IDLE_MS) ends with no answer, as "Lead: no answer".
+        if (got.status === 'timed_out' || r.status === 'timeout') return { status: 'timed_out' };
+        return { status: 'failed', reason: `lead ${r.status}` };
       } finally {
-        if (!background) await finish();
+        await ws?.release();
+        await closeSession(sql, req.callee.sessionId);
       }
     },
 
@@ -188,11 +185,35 @@ export function createLeadConsulter(deps: LeadConsulterDeps): AgentConsulter {
         try {
           const [m] = await sql<{ from_agent: string }[]>`SELECT from_agent FROM agent_messages WHERE id = ${c.messageId}`;
           const charter = sessionCharter(c.callee.agentId, systemDir);
+          // The callee's lane (plan L7, D-293): the lead ladder (the plans, then the Console key; D-316). With every
+          // lane refused by Anthropic it waits for the first reopening (re-picking at least every minute), however
+          // long (D-317); a halt or the callee session's revocation or close ends the wait, and the consult then reads
+          // `timed_out` (its callee is gone).
+          let lane: ClaudeLane | undefined;
+          if (deps.picker) {
+            const route = c.request.mode === 'thorough' ? 'lead_thorough' : 'lead';
+            let pick = await deps.picker.pick({ route, harness: 'claude' });
+            while (pick.kind === 'queue') {
+              const [s] = await sql<{ live: boolean }[]>`
+                SELECT closed_at IS NULL AND revoked_at IS NULL AS live FROM sessions WHERE id = ${c.callee.sessionId}`;
+              if (s?.live !== true || await isHalted(sql, gate)) {
+                throw new Error(`every Claude lane is refused (${pick.reasons.join('; ').slice(0, 150)}) and the wait ended`);
+              }
+              const every = deps.calleeRepickMs ?? CALLEE_REPICK_MS;
+              const reopen = pick.until === null ? every : Math.max(1_000, pick.until.getTime() - Date.now());
+              await new Promise<void>((res) => { setTimeout(res, Math.min(reopen, every)).unref(); });
+              pick = await deps.picker.pick({ route, harness: 'claude' });
+            }
+            if (isClaudeLane(pick.lane)) {
+              lane = pick.lane;
+              await setSessionLane(sql, c.callee.sessionId, lane);
+            }
+          }
           ws = await workspace(c.callee.agentId, await projectRepo(c.callee.agentId, null), c.caseId);
           await startCallee({ agentId: c.callee.agentId, token: c.callee.token, sessionId: c.callee.sessionId, request: c.request,
-            deadline: c.deadline, from: m?.from_agent ?? 'cos', charter, ws, caseId: c.caseId });
+            from: m?.from_agent ?? 'cos', charter, ws, caseId: c.caseId, lane });
         } catch (err) {
-          // Nothing ran (no charter, no repo): the consult times out at its deadline and the caller reads `timed_out`.
+          // Nothing ran (no charter, no repo): the callee session closes below and the caller reads `timed_out`.
           log?.warn('consult callee did not run', { consult: c.messageId, lead: c.callee.agentId,
             error: err instanceof Error ? err.message.slice(0, 200) : 'Error' });
         } finally {

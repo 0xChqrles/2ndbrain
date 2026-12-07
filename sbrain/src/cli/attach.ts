@@ -14,11 +14,13 @@ import type { Sql } from '../core/db.js';
 import type { Logger } from '../core/log.js';
 import { gateRegistry } from '../gate/actions.js';
 import { closeSession, isHalted, openSession, type GateDeps } from '../gate/gateway.js';
-import { ATTACH_BUDGET_TOKENS, ATTACH_TTL_SECONDS, attach, remoteControlName, type AttachExitHook, type AttachResult,
+import { attach, remoteControlName, type AttachExitHook, type AttachResult,
 } from '../harness/attach.js';
 import type { ClaudeCliEngine } from '../harness/claude.js';
 import { fetchMirror, leadWorkspace, leaseLeadWorktree, mirrorDir } from '../harness/repo.js';
 import { l0Directives } from '../gate/claims.js';
+import { isClaudeLane, type ClaudeLane } from '../core/lanes.js';
+import { exhaustedText, type LanePicker } from '../llmproxy/picker.js';
 import { listProjects } from '../orch/projects.js';
 import { appendMessage, enqueueThreadClose, openThread } from '../orch/threads.js';
 
@@ -89,12 +91,15 @@ export interface AttachCommandDeps {
    * (surface `attach`, or `remote` with Remote Control) and queue `thread.close`, so serve makes the recap card.
    */
   onExit?: AttachExitHook | null;
-  /** The environment the opt-ins are read from (default process.env). */
-  env?: NodeJS.ProcessEnv;
   /** Tests: no terminal, a stand-in claude. */
   stdio?: 'inherit' | 'ignore';
   /** The session's parent env (default process.env). */
   parentEnv?: NodeJS.ProcessEnv;
+  /**
+   * The lane picker over the Claude lanes (D-293): the session runs on the lane it names (the plans, then the Console
+   * key; D-316), and attach says so and stops when Anthropic refuses every one. Absent (tests): the default lane.
+   */
+  picker?: LanePicker | null;
 }
 
 export async function runAttach(args: AttachArgs, d: AttachCommandDeps): Promise<{ code: number; result: AttachResult | null }> {
@@ -124,20 +129,17 @@ export async function runAttach(args: AttachArgs, d: AttachCommandDeps): Promise
     modeCard = { id: args.mode, body: modeCardBody(text) };
   }
   // Remote Control (D-179, Q16): Claude Code 2.1.332 enables it only on a full-scope login talking to
-  // api.anthropic.com, so it means skipping the metering proxy. That is the owner's call: SBRAIN_LEAD_REMOTE_CONTROL=direct
-  // plus a login made with `sbrain lead login`. Otherwise the flag is passed and the CLI ignores it.
+  // api.anthropic.com (vendor-forced), so the session skips the metering proxy and runs on the login made with
+  // `sbrain lead login`. --remote-control alone turns it on; no env opt-in (D-322).
   let direct: { configDir: string } | null = null;
   if (args.remoteControl !== null) {
-    if ((d.env ?? process.env)['SBRAIN_LEAD_REMOTE_CONTROL'] !== 'direct') {
-      d.err('note: Remote Control needs SBRAIN_LEAD_REMOTE_CONTROL=direct (Q16): without it Claude Code ignores --remote-control '
-        + 'while the Lead goes through the metering proxy');
-    } else if (!(await leadLoggedIn(d.cfg.dataDir))) {
+    if (!(await leadLoggedIn(d.cfg.dataDir))) {
       d.err('Remote Control needs the owner\'s login: run `sbrain lead login` first');
       return { code: 1, result: null };
     } else {
       // The session runs on the login's config directory, which holds its credentials and account record (D-179).
       direct = { configDir: leadLoginDir(d.cfg.dataDir) };
-      d.err('Remote Control: this session talks to Anthropic directly on your login (no per-session budget or ledger rows)');
+      d.err('Remote Control: this session talks to Anthropic directly on your login (no ledger rows)');
     }
   }
   let charter: string;
@@ -147,6 +149,19 @@ export async function runAttach(args: AttachArgs, d: AttachCommandDeps): Promise
     d.err(err instanceof Error ? err.message : String(err));
     return { code: 1, result: null };
   }
+  // The lane (D-293, D-316): the owner's TUI runs on the Claude lane the picker names for its model's route. A direct
+  // (Remote Control) session runs on the owner's own claude.ai login (vendor-forced), outside the lanes and the proxy:
+  // no pick.
+  let lane: ClaudeLane | undefined;
+  if (d.picker && direct === null) {
+    const pick = await d.picker.pick({ route: args.quick ? 'lead' : 'lead_thorough', harness: 'claude' });
+    if (pick.kind === 'queue') {
+      d.err(`every Claude lane is refused by Anthropic (${exhaustedText(pick.until)}): the session would get no answer`);
+      return { code: 75, result: null }; // EX_TEMPFAIL
+    }
+    if (isClaudeLane(pick.lane)) lane = pick.lane;
+  }
+  const engine: ClaudeCliEngine = lane ? { ...d.engine, lane } : d.engine;
   const directives = (await l0Directives(sql, { domain: project.domain, projectId: project.id })).map((x) => x.text);
   const onExit = d.onExit === undefined ? threadExitHook(sql, { domain: project.domain, projectId: project.id,
     surface: args.remoteControl !== null ? 'remote' : 'attach' }) : d.onExit;
@@ -163,12 +178,12 @@ export async function runAttach(args: AttachArgs, d: AttachCommandDeps): Promise
     },
     async openSession() {
       const s = await openSession(sql, gate, { agentId, domain: project.domain, originChannel: 'cli', priority: 'owner',
-        ttlSeconds: ATTACH_TTL_SECONDS, budgetTokens: ATTACH_BUDGET_TOKENS });
+        lane: lane ?? null });
       return { sessionId: s.id, token: s.token };
     },
     closeSession: (id) => closeSession(sql, id),
   }, {
-    agentId, charter, engine: d.engine, mcpUrl: d.mcpUrl, model: args.quick ? 'quick' : 'thorough', modeCard,
+    agentId, charter, engine, mcpUrl: d.mcpUrl, model: args.quick ? 'quick' : 'thorough', modeCard,
     remoteControl: args.remoteControl, direct, log, directives, ...(onExit ? { onExit } : {}),
     ...(d.haltSentinel ? { haltSentinel: d.haltSentinel } : {}),
     ...(d.stdio ? { stdio: d.stdio } : {}), ...(d.parentEnv ? { parentEnv: d.parentEnv } : {}),
@@ -253,8 +268,7 @@ export async function runLeadLogin(argv: readonly string[]): Promise<number> {
   }
   const credentials = leadLoginCredentials(cfg.dataDir);
   if (existsSync(credentials)) await chmod(credentials, 0o600);
-  process.stdout.write(`logged in (config directory ${dir}). Enable with SBRAIN_LEAD_REMOTE_CONTROL=direct, then `
-    + '`sbrain attach pl:<project> --remote-control`.\n');
+  process.stdout.write(`logged in (config directory ${dir}). Use it with \`sbrain attach pl:<project> --remote-control\`.\n`);
   return 0;
 }
 
@@ -274,12 +288,23 @@ export async function runAttachCommand(argv: readonly string[], log: Logger): Pr
   const { haltSentinelPath } = await import('../halt/sentinel.js');
   const env = process.env;
   const cfg = loadInstanceConfig(env);
-  let oauthToken: string | null = await readCredential('claude-oauth-token', cfg, env).catch(() => null);
-  if (!oauthToken && cfg.env === 'dev') oauthToken = env['CLAUDE_CODE_OAUTH_TOKEN'] ?? null;
-  if (!oauthToken) {
-    process.stderr.write('no Claude subscription token (credential claude-oauth-token; CLAUDE_CODE_OAUTH_TOKEN in dev)\n');
+  // The Lead's two session routes of this instance's models.yaml (D-286): a bad file stops here.
+  let models: import('../runner/models.js').Models;
+  try {
+    models = (await import('../runner/models.js')).loadCheckedModels(systemDirPath(cfg), { sessions: true });
+  } catch (err) {
+    process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
     return 78;
   }
+  // The owner's sessions run on Claude (the plans, then the Console key; D-316), on the lane the picker names (D-293).
+  const { claudeCredentials, loadLanes, NO_CLAUDE_LANE, poolLanes } = await import('../core/lanes.js');
+  const lanes = await loadLanes(cfg, env);
+  const credentials = claudeCredentials(lanes);
+  if (Object.keys(credentials).length === 0) {
+    process.stderr.write(`${NO_CLAUDE_LANE}\n`);
+    return 78;
+  }
+  const pool = poolLanes(lanes);
   const addr = serviceAddresses(env);
   for (const url of [addr.proxyUrl, addr.mcpUrl]) {
     // Any HTTP answer will do (the MCP endpoint says 401 without a token); a refused connection means no serve.
@@ -291,9 +316,11 @@ export async function runAttachCommand(argv: readonly string[], log: Logger): Pr
   }
   const sql = createPool({ url: await readCredential('db-url', cfg, env), role: 'sbrain_deploy', max: 2 });
   try {
+    const { createLanePicker } = await import('../llmproxy/picker.js');
+    const picker = createLanePicker({ sql, models, lanes: { claude: pool.claude, codex: [], gemini: null } });
     const { code } = await runAttach(args, {
-      sql, cfg, systemDir: systemDirPath(cfg), mcpUrl: addr.mcpUrl, haltSentinel: haltSentinelPath(env), log,
-      engine: { kind: 'claude-cli', proxyUrl: addr.proxyUrl, oauthToken, claudeBin: env['SBRAIN_CLAUDE_BIN'] ?? 'claude' },
+      sql, cfg, systemDir: systemDirPath(cfg), mcpUrl: addr.mcpUrl, haltSentinel: haltSentinelPath(env), log, picker,
+      engine: { kind: 'claude-cli', proxyUrl: addr.proxyUrl, credentials, claudeBin: env['SBRAIN_CLAUDE_BIN'] ?? 'claude', models },
       out: (l) => process.stdout.write(`${l}\n`), err: (l) => process.stderr.write(`${l}\n`),
     });
     return code;

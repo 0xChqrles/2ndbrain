@@ -277,7 +277,7 @@ export async function collectTrace(db: Db, root: { kind: TraceRootKind; id: stri
   }
   const sessionRows = await db<SessionRow[]>`
     SELECT id::text, tree_id::text, parent_id::text, agent_id, domain, depth, case_id::text, origin_channel,
-           budget_tokens::text, priority, expires_at, closed_at, revoked_at,
+           priority, lane, expires_at, closed_at, revoked_at,
            (floor(extract(epoch FROM closed_at) * 1000000))::int8::text AS closed_us, (floor(extract(epoch FROM revoked_at) * 1000000))::int8::text AS revoked_us
     FROM sessions
     WHERE id = ANY(${[...sessions]}::uuid[]) OR case_id = ANY(${[...cases]}::uuid[]) OR tree_id = ANY(${[...trees]}::uuid[])`;
@@ -312,11 +312,18 @@ export async function collectTrace(db: Db, root: { kind: TraceRootKind; id: stri
     FROM case_transitions WHERE case_id = ANY(${caseIds}::uuid[]) ORDER BY id`;
   const runRows = await db<RunRow[]>`
     SELECT id::text, session_id::text, agent_id, runtime, engine, trigger_kind, trigger_ref::text, mode, model, status,
-           attempt, error, context_manifest, (floor(extract(epoch FROM started_at) * 1000000))::int8::text AS us, (floor(extract(epoch FROM ended_at) * 1000000))::int8::text AS ended_us
+           attempt, error, tokens, context_manifest, (floor(extract(epoch FROM started_at) * 1000000))::int8::text AS us, (floor(extract(epoch FROM ended_at) * 1000000))::int8::text AS ended_us
     FROM runs
     WHERE session_id = ANY(${sessionIds}::uuid[]) OR trigger_ref = ANY(${[...caseIds, ...eventIds]}::uuid[])`;
+  // A mission session's tool calls (mission_events, metadata only, D-308), counted per tool on its run's line.
+  const toolRows = await db<{ run_id: string; tool: string; n: number }[]>`
+    SELECT run_id::text, tool, count(*)::int AS n FROM mission_events
+    WHERE run_id = ANY(${runRows.map((r) => r.id)}::uuid[]) AND kind = 'tool_call' AND tool IS NOT NULL
+    GROUP BY run_id, tool ORDER BY run_id, n DESC, tool`;
+  const toolsOf = new Map<string, Record<string, number>>();
+  for (const t of toolRows) toolsOf.set(t.run_id, { ...toolsOf.get(t.run_id), [t.tool]: t.n });
   const ledgerRows = await db<LedgerRow[]>`
-    SELECT id::text, session_id::text, run_id::text, provider, model, kind, tokens::text, incomplete, status,
+    SELECT id::text, session_id::text, run_id::text, provider, model, kind, tokens::text, incomplete, status, lane, account,
            (floor(extract(epoch FROM at) * 1000000))::int8::text AS us
     FROM ledger WHERE session_id = ANY(${sessionIds}::uuid[]) OR run_id = ANY(${runRows.map((r) => r.id)}::uuid[])`;
   const messageRows = await db<MessageRow[]>`
@@ -434,22 +441,25 @@ export async function collectTrace(db: Db, root: { kind: TraceRootKind; id: stri
     const end = s.revoked_us !== null ? `revoked after ${fmtDuration((num(s.revoked_us) - at(s.id, null)) / 1e6)}`
       : s.closed_us !== null ? `closed after ${fmtDuration((num(s.closed_us) - at(s.id, null)) / 1e6)}` : 'open';
     push(at(s.id, null), 'session', s.id,
-      `${s.id} ${s.agent_id} via ${s.origin_channel} priority=${s.priority} budget=${fmtInt(Number(s.budget_tokens))}`
+      `${s.id} ${s.agent_id} via ${s.origin_channel} priority=${s.priority}${s.lane ? ` lane=${s.lane}` : ''}`
         + `${s.depth > 0 ? ` depth=${s.depth}` : ''}${s.parent_id ? ` parent=${short(s.parent_id)} (${agentOf.get(s.parent_id) ?? '?'})` : ''}`
         + ` ${end}${caseTag(s.case_id)}`,
       { agent: s.agent_id, tree_id: s.tree_id, parent_id: s.parent_id, domain: s.domain, depth: s.depth, case_id: s.case_id,
-        origin_channel: s.origin_channel, budget_tokens: Number(s.budget_tokens),
-        priority: s.priority, expires_at: iso(s.expires_at), closed_at: iso(s.closed_at), revoked_at: iso(s.revoked_at) });
+        origin_channel: s.origin_channel,
+        priority: s.priority, lane: s.lane, expires_at: iso(s.expires_at), closed_at: iso(s.closed_at), revoked_at: iso(s.revoked_at) });
   }
   for (const r of runRows) {
     const took = r.ended_us === null ? null : (num(r.ended_us) - num(r.us)) / 1e6;
+    const tools = toolsOf.get(r.id);
     push(num(r.us), 'run', r.id,
       `${r.agent_id} ${r.runtime} ${r.trigger_kind} ${r.status}${took === null ? '' : ` in ${fmtDuration(took)}`}`
         + `${r.attempt > 0 ? ` attempt ${r.attempt}` : ''}${r.model ? ` model=${r.model}` : ''}${r.engine ? ` engine=${r.engine}` : ''}`
+        + `${r.tokens ? ` tokens=${runTokens(r.tokens)}` : ''}`
+        + `${tools ? ` tools=${Object.entries(tools).map(([t, n]) => `${t}×${n}`).join(',')}` : ''}`
         + `${r.error ? ` error=${q(r.error)}` : ''} session=${r.session_id ? short(r.session_id) : '-'}`,
       { agent: r.agent_id, session_id: r.session_id, runtime: r.runtime, engine: r.engine, trigger_kind: r.trigger_kind,
-        trigger_ref: r.trigger_ref, mode: r.mode, model: r.model, status: r.status, attempt: r.attempt, error: r.error,
-        manifest: r.context_manifest, ended_at: r.ended_us === null ? null : isoMicros(num(r.ended_us)) });
+        trigger_ref: r.trigger_ref, mode: r.mode, model: r.model, status: r.status, attempt: r.attempt, error: r.error, tokens: r.tokens,
+        manifest: r.context_manifest, ended_at: r.ended_us === null ? null : isoMicros(num(r.ended_us)), ...(tools ? { tools } : {}) });
   }
   const totals: TraceTotalsAcc = { tokens: 0, rows: 0, incomplete: 0, models: new Set(), byAgent: new Map() };
   for (const l of ledgerRows) {
@@ -464,8 +474,8 @@ export async function collectTrace(db: Db, root: { kind: TraceRootKind; id: stri
     if (l.model) totals.models.add(l.model);
     push(num(l.us), 'ledger', l.id,
       `${agent} ${l.provider}/${l.model ?? '?'} ${l.kind} ${fmtInt(tokens)} tokens${l.incomplete ? ' INCOMPLETE (no final usage)' : ''}`
-        + `${l.status !== null ? ` http ${l.status}` : ''} session=${l.session_id ? short(l.session_id) : '-'}`,
-      { agent, session_id: l.session_id, run_id: l.run_id, provider: l.provider, model: l.model, kind: l.kind, tokens,
+        + `${l.status !== null ? ` http ${l.status}` : ''}${l.lane ? ` lane=${l.lane}/${l.account ?? '?'}` : ''} session=${l.session_id ? short(l.session_id) : '-'}`,
+      { agent, session_id: l.session_id, run_id: l.run_id, provider: l.provider, model: l.model, kind: l.kind, tokens, lane: l.lane, account: l.account,
         incomplete: l.incomplete, status: l.status });
   }
   for (const m of messageRows) {
@@ -681,9 +691,7 @@ function messageSummary(m: MessageRow, h: { clip: (s: string) => string; q: (s: 
   if (m.kind === 'consult.request') {
     const req = obj(b['request']);
     const gate = obj(b['gate']);
-    const budget = gate?.['budget_tokens'];
     return `want=${str(req?.['want']) ?? '?'} mode=${str(req?.['mode']) ?? '?'}`
-      + `${typeof budget === 'number' ? ` budget=${fmtInt(budget)}` : ''}`
       + `${str(gate?.['callee_session']) ? ` callee=${short(str(gate?.['callee_session']) ?? '')}` : ''}`
       + ` deadline ${iso(m.deadline)} question ${h.q(str(req?.['question']) ?? '')}`;
   }
@@ -738,6 +746,15 @@ function clipDeep(v: JsonValue): JsonValue {
 
 const num = (s: string | null): number => (s === null ? 0 : Number(s));
 const fmtInt = (n: number): string => n.toLocaleString('en-US');
+/** runs.tokens (orch/support.ts runStep) on one line: `1,200 in 340 out` plus cache and thinking when there are any. */
+function runTokens(t: JsonObject): string {
+  const n = (k: string): number => (typeof t[k] === 'number' ? t[k] : 0);
+  const parts = [`${fmtInt(n('input'))} in`, `${fmtInt(n('output'))} out`];
+  if (n('cache_read') > 0) parts.push(`${fmtInt(n('cache_read'))} cache-read`);
+  if (n('cache_write') > 0) parts.push(`${fmtInt(n('cache_write'))} cache-write`);
+  if (n('thinking') > 0) parts.push(`${fmtInt(n('thinking'))} thinking`);
+  return parts.join(' ');
+}
 
 /** 0.042s · 12.345s · 4m05.120s · 3h02m05s · 2d03h04m */
 export function fmtDuration(seconds: number): string {
@@ -803,17 +820,17 @@ interface JobRow {
 }
 interface SessionRow {
   id: string; tree_id: string; parent_id: string | null; agent_id: string; domain: string; depth: number;
-  case_id: string | null; origin_channel: string; budget_tokens: string; priority: string;
+  case_id: string | null; origin_channel: string; priority: string; lane: string | null;
   expires_at: Date; closed_at: Date | null; revoked_at: Date | null; closed_us: string | null; revoked_us: string | null;
 }
 interface RunRow {
   id: string; session_id: string | null; agent_id: string; runtime: string; engine: string | null; trigger_kind: string;
   trigger_ref: string; mode: string | null; model: string | null; status: string; attempt: number; error: string | null;
-  context_manifest: JsonObject; us: string; ended_us: string | null;
+  tokens: JsonObject | null; context_manifest: JsonObject; us: string; ended_us: string | null;
 }
 interface LedgerRow {
   id: string; session_id: string | null; run_id: string | null; provider: string; model: string | null; kind: string;
-  tokens: string; incomplete: boolean; status: number | null; us: string;
+  tokens: string; incomplete: boolean; status: number | null; lane: string | null; account: string | null; us: string;
 }
 interface MessageRow {
   id: string; tree_id: string; corr_id: string; parent_id: string | null; kind: string; from_session: string;

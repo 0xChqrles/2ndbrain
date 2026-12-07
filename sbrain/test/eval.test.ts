@@ -3,16 +3,20 @@
 // Q-reader, and both suites pass their blocking gates on the recorded Q-reader traffic in evals/cassettes/ (a miss
 // fails closed). Same thing as `sbrain eval all`. Recording: `scripts/dev run eval <suite> --llm record` (plan tokens).
 
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { QReadOutput } from '../src/core/protocol.js';
 import { loadDataset, parseDataset, spansOf, type EvalItem, type ExtractionItem, type TriageItem } from '../src/cli/eval/dataset.js';
 import { checkQuotes, formatReport, matchGold, score, tierOf, type ItemOutcome } from '../src/cli/eval/score.js';
-import { cassetteDirOf, runEvalSuite } from '../src/cli/eval/suite.js';
+import { cassetteDirOf, runEvalSuite, storeEvalRun } from '../src/cli/eval/suite.js';
+import { planACredentials } from '../src/core/lanes.js';
 import { createFakeEngine } from '../src/runner/fake.js';
+import { overrideRoute, defaultRoutes } from '../src/runner/routes.js';
+import { runEval } from '../src/cli/eval.js';
 import type { QReadEvent } from '../src/orch/ports.js';
+import { writeFakeCodexBin } from './support/codex-app-server-fake.js';
 import { freshDb, TEST_DB_URL } from './support/db.js';
 
 const triage = loadDataset('triage') as TriageItem[];
@@ -102,7 +106,7 @@ describe('eval scoring', () => {
       { id: 't-03', tier: 'decide', never_interrupt: false },
     ].map((o) => JSON.stringify({ lang: 'en', at: '2026-12-01T09:00:00+01:00', as: 'sam', channel: 'runtime', text: 'x', ...o })).join('\n'));
     const out = (id: string, triageTo: 'case' | 'brief', card: 'interrupt' | 'decide' | null): ItemOutcome => ({ id, route: 'qread', raw: null,
-      asks: [{ triage: triageTo, reason: '', deadline: null }], dropped: { asks: 0, commitments: 0 },
+      asks: [{ triage: triageTo, reason: '', deadline: null }], unquoted: { asks: 0, commitments: 0 },
       cards: card === null ? [] : [{ tier: card, reason: '' }], error: null });
     const r = score('triage', items, new Map([['t-01', out('t-01', 'case', 'interrupt')], ['t-02', out('t-02', 'case', 'decide')],
       ['t-03', out('t-03', 'case', 'interrupt')]]));
@@ -204,6 +208,62 @@ describe.skipIf(!TEST_DB_URL)('eval pipeline (live database)', () => {
     }
   }, 120_000);
 
+  it('sbrain eval --model: refused outside --llm live and on a bad override, before any credential or database', async () => {
+    const errs: string[] = [];
+    const io = { out: () => {}, err: (l: string) => errs.push(l), log: { debug() {}, info() {}, warn() {}, error() {} } };
+    for (const llm of [[], ['--llm', 'cassette'], ['--llm', 'record'], ['--llm', 'update']]) {
+      errs.length = 0;
+      expect(await runEval(['triage', ...llm, '--model', 'qreader=claude-sonnet-5-5'], { ...io, env: {} }), llm.join(' ')).toBe(64);
+      expect(errs.join('\n')).toMatch(/--model needs --llm live/);
+    }
+    errs.length = 0;
+    expect(await runEval(['triage', '--llm', 'live', '--model', 'qreader=google/gemini-4-hydrogen'], { ...io, env: {} })).toBe(64);
+    expect(errs.join('\n')).toMatch(/runs anthropic models/);
+  });
+
+  it('sbrain eval --model qreader=openai/<model> with no codex account: exit 78, before any database', async () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'sbrain-eval-codex-')));
+    try {
+      const creds = join(dir, 'credentials');
+      mkdirSync(creds);
+      writeFileSync(join(creds, 'claude-oauth-token'), 'sk-ant-oat01-test-only');
+      const env = { SBRAIN_ENV: 'prod', CREDENTIALS_DIRECTORY: creds, SBRAIN_DATA_DIR: join(dir, 'data') }; // no <data>/codex/<account>
+      const errs: string[] = [];
+      const io = { out: () => {}, err: (l: string) => errs.push(l), log: { debug() {}, info() {}, warn() {}, error() {} }, env };
+      expect(await runEval(['triage', '--llm', 'live', '--model', 'qreader=openai/gpt-6.2-sol@medium'], io)).toBe(78);
+      expect(errs.join('\n')).toMatch(/needs a codex account/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('the lane-quality eval on a codex rung: the live suite runs the Q-reader on the codex step engine, and eval_runs says `codex`', async () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'sbrain-eval-codex-')));
+    const db = await freshDb();
+    try {
+      const fake = writeFakeCodexBin(dir, 'codex', { reply: JSON.stringify(q({ kind: 'fyi', gist: 'from the fake codex' })) });
+      const items = triage.filter((i) => ['t-29', 't-33'].includes(i.id));
+      const routes = overrideRoute(defaultRoutes(), 'qreader=openai/gpt-6.2-sol@medium');
+      const r = await runEvalSuite({ suite: 'triage', mode: 'live', sql: db.sql, items, routes,
+        live: { credentials: planACredentials('sk-ant-oat01-never-used'), claudeBin: join(dir, 'no-claude-here'),
+          codex: { account: { lane: 'codex', account: 'main', home: join(dir, 'codex', 'main') }, bin: fake.bin } } });
+      expect(r.report.errors).toBe(0);
+      expect(r.models).toEqual(['gpt-6.2-sol']);
+      expect(r.route).toMatchObject({ provider: 'openai', model: 'gpt-6.2-sol', effort: 'medium' });
+      const turns = readFileSync(fake.frames, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { method?: string; params?: Record<string, unknown> })
+        .filter((f) => f.method === 'turn/start');
+      expect(turns.length).toBeGreaterThanOrEqual(1);
+      for (const t of turns) expect(t.params).toMatchObject({ model: 'gpt-6.2-sol', effort: 'medium' });
+      await storeEvalRun(db.sql, r);
+      const rows = await db.sql<{ engine: string; results: { model: string; route_target: unknown } }[]>`SELECT engine, results FROM eval_runs`;
+      expect(rows).toEqual([expect.objectContaining({ engine: 'codex', results: expect.objectContaining({ model: 'gpt-6.2-sol',
+        route_target: { provider: 'openai', model: 'gpt-6.2-sol', effort: 'medium' } }) })]);
+    } finally {
+      await db.drop();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
   for (const suite of ['triage', 'extraction'] as const) {
     // Until a suite's cassettes are recorded (D-225: the first live pass was refused by the plan ceiling) its run is a
     // todo here; `sbrain eval` in cassette mode still fails closed on it. Once recorded, the gates are enforced.
@@ -224,10 +284,21 @@ describe.skipIf(!TEST_DB_URL)('eval pipeline (live database)', () => {
         expect(r.ok).toBe(true);
         const { storeEvalRun } = await import('../src/cli/eval/suite.js');
         await storeEvalRun(db.sql, r);
-        const [row] = await db.sql<{ suite: string; engine: string; sha: string }[]>`
-          SELECT suite, engine, prompt_bundle_sha AS sha FROM eval_runs`;
-        expect(row).toMatchObject({ suite, engine: 'cassette' });
-        expect(row?.sha).toMatch(/^[0-9a-f]{64}$/);
+        // The stored model is the one that answered (as recorded), even when the route table says otherwise: a cassette
+        // run with a candidate model on the route still replays, and is labelled with, the recorded model (D-285).
+        const relabelled = await runEvalSuite({ suite, mode: 'cassette', sql: db.sql, routes: overrideRoute(defaultRoutes(), 'qreader=claude-sonnet-5-5') });
+        expect(relabelled.ok).toBe(true);
+        expect(relabelled.route.model).toBe('claude-sonnet-5-5');
+        expect(relabelled.promptBundleSha).not.toBe(r.promptBundleSha);
+        await storeEvalRun(db.sql, relabelled);
+        const rows = await db.sql<{ suite: string; engine: string; sha: string; results: { model: string; models: string[]; route_target: unknown } }[]>`
+          SELECT suite, engine, prompt_bundle_sha AS sha, results FROM eval_runs ORDER BY at, id`;
+        expect(rows).toHaveLength(2);
+        for (const row of rows) {
+          expect(row).toMatchObject({ suite, engine: 'cassette' });
+          expect(row.sha).toMatch(/^[0-9a-f]{64}$/);
+          expect(row.results).toMatchObject({ model: defaultRoutes()['qreader']?.model, models: [defaultRoutes()['qreader']?.model], route_target: null });
+        }
       } finally {
         await db.drop();
       }

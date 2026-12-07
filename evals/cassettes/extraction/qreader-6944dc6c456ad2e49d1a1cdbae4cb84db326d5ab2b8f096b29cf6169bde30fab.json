@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "6944dc6c456ad2e49d1a1cdbae4cb84db326d5ab2b8f096b29cf6169bde30fab",
+  "output": {
+    "v": 1,
+    "kind": "commitment_to_owner",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.4,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [],
+    "commitments": [
+      {
+        "who": "other",
+        "to_owner": true,
+        "text": "Sam va préparer un résumé des incidents pour le propriétaire",
+        "due_text": "d'ici demain",
+        "quote": "Je te prépare un résumé des incidents d'ici demain."
+      }
+    ],
+    "claimed_urgency": "normal",
+    "gist": "Sam promises to prepare a summary of the incidents for the owner by tomorrow."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 426,
+    "cacheReadTokens": 2887,
+    "cacheWriteTokens": 1312,
+    "thinkingTokens": 0,
+    "durationMs": 3724,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:24:01.503Z"
+}

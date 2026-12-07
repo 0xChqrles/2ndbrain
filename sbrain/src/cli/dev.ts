@@ -13,7 +13,11 @@
 // runs in Docker.
 //
 // Secrets: `~/.config/2ndbrain/dev.env` (or SBRAIN_DEV_ENV) is read into this process's env only, never printed.
-// Variables already set in the environment win.
+// Variables already set in the environment win. A credential `<name>` is `SBRAIN_CRED_<NAME>` there (upper-cased, '-'
+// → '_'; core/config.ts readCredential), e.g. the lanes (core/lanes.ts, D-288): SBRAIN_CRED_CLAUDE_OAUTH_TOKEN (plan A;
+// the older CLAUDE_CODE_OAUTH_TOKEN is still read), SBRAIN_CRED_CLAUDE_OAUTH_TOKEN_B (plan B),
+// SBRAIN_CRED_ANTHROPIC_API_KEY (claude-api: never a bare ANTHROPIC_API_KEY, which every Claude Code in the shell
+// would pick up), SBRAIN_CRED_GEMINI_API_KEY (or GEMINI_API_KEY). Codex accounts are `<data dir>/codex/<account>`.
 
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
@@ -155,7 +159,7 @@ export async function runDev(argv: readonly string[], log: Logger): Promise<numb
     return main(rest.filter((a) => a === '--connectors'));
   }
   if (cmd === 'run' && rest.length > 0) {
-    // `dev run attach pl:<p>` needs the subscription token (CLAUDE_CODE_OAUTH_TOKEN) like serve does.
+    // `dev run attach pl:<p>` needs a plan's token (core/lanes.ts) like serve does.
     loadDevSecrets();
     Object.assign(process.env, devEnv(await ensurePostgres(log)));
     const { main } = await import('./main.js');

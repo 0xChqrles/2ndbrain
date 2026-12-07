@@ -1,0 +1,48 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "4d17dffe284c9e2a1b48c7402d534fc97f557c722b8c1a386bdab70d6ce3f200",
+  "output": {
+    "v": 1,
+    "kind": "fyi",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.85,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Sam is still blocked waiting on a review; someone needs to do the review",
+        "quote": "Still blocked on the review.",
+        "explicitness": "implicit",
+        "addressee_hint": "group",
+        "due_text": null
+      }
+    ],
+    "commitments": [
+      {
+        "who": "other",
+        "to_owner": false,
+        "text": "Sam will keep working on the tests while waiting for the review",
+        "due_text": null,
+        "quote": "I'll keep working on the tests meanwhile."
+      }
+    ],
+    "claimed_urgency": "none",
+    "gist": "Sam says in #runtime that he's still blocked waiting on a review and will keep working on tests in the meantime."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 482,
+    "cacheReadTokens": 2887,
+    "cacheWriteTokens": 1311,
+    "thinkingTokens": 0,
+    "durationMs": 4441,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:25:41.497Z"
+}

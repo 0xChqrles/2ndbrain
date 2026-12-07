@@ -17,7 +17,7 @@ const ThreadKey = z.string().min(1).max(200);
 export const ChatSendParams = z.strictObject({
   channel: ChannelName,
   thread_key: ThreadKey.nullable(),
-  text: z.string().min(1).max(4000),
+  text: z.string().min(1),
 });
 export type ChatSendParams = z.infer<typeof ChatSendParams>;
 
@@ -60,7 +60,7 @@ export const chatSend: ActionSpec<ChatSendParams> = {
 
 export const CommitmentRecordParams = z.strictObject({
   side: z.enum(['me', 'them']),
-  text: z.string().min(1).max(500),
+  text: z.string().min(1),
   due_at: z.iso.datetime({ offset: true }).nullable(), // resolved by deadline.ts, never by a model
   thread_key: ThreadKey.nullable(),
 });
@@ -111,7 +111,7 @@ export interface GateExecutors {
 }
 
 /**
- * The gate's registry: M0 plus `github.issue.create` (denied in every domain its config does not cover, D-124) and the
+ * The gate's registry: M0 plus `github.issue.create` (every real domain, D-318; synthetic only on its test repo) and the
  * Slack hands (D-267) and the Telegram account's send (D-271). Every process builds it; the ones that run the outbox
  * (serve, `sbrain orch`) pass the executors they read from their credentials (`loadGateExecutors`).
  */

@@ -14,6 +14,10 @@
 //                   process trees) on the sentinel;
 //                   its reconciler writes a halt whose DB step failed to the DB once it answers (D-216)
 //   connectors      `--connectors`: one per active slack / telegram_user source, in this process
+//   codex poller    with a codex account configured: each account's rate limits into plan_windows every 5 min, through
+//                   a short-lived stdio `codex app-server` registered for halt (llmproxy/codex-poller.ts, D-303); its
+//                   hooks meter the codex sessions missions are pinned to (D-305) and the codex step engine's turns
+//                   (runner/codex.ts: a step on a codex rung, plan W3, D-312, D-316)
 //
 // One serve per database (D-113): it holds an advisory lock for its life, and at boot recovers what a dead
 // predecessor left in flight (jobs, runs, sessions, consults, executions; #17, ARCHITECTURE.md §13.2 "Crash points"),
@@ -24,10 +28,12 @@
 // endpoint: the card the cockpit re-renders must hash like the one the proposer stored. SIGTERM/SIGINT stop it:
 // new work stops at once, running jobs get a grace period, then model children are killed.
 //
-// Config (dev: SBRAIN_ENV=dev and plain env vars; prod: systemd credentials): credential db-url; CLAUDE_CODE_OAUTH_TOKEN
-// (credential claude-oauth-token); gemini-api-key (GEMINI_API_KEY); telegram-bot-token (TELEGRAM_BOT_TOKEN) with
+// Config (dev: SBRAIN_ENV=dev and plain env vars; prod: systemd credentials): credential db-url; the lanes
+// (core/lanes.ts: claude-oauth-token, claude-oauth-token-b, anthropic-api-key, gemini-api-key, <data>/codex/<account>;
+// in dev SBRAIN_CRED_<NAME>, or CLAUDE_CODE_OAUTH_TOKEN and GEMINI_API_KEY); telegram-bot-token (TELEGRAM_BOT_TOKEN) with
 // SBRAIN_TELEGRAM_OWNER_ID / TELEGRAM_OWNER_ID; SBRAIN_HALT_SENTINEL; SBRAIN_DATA_DIR; SBRAIN_MIRRORS_DIR;
-// SBRAIN_CLAUDE_BIN (default `claude`, the step runner's and the agent sessions'); SBRAIN_STEP_CASSETTES=<dir>
+// SBRAIN_CLAUDE_BIN (default `claude`, the step runner's and the agent sessions'); SBRAIN_CODEX_BIN (default `codex`,
+// core/lanes.ts codexRuntime); SBRAIN_STEP_CASSETTES=<dir>
 // with SBRAIN_STEP_CASSETTE_MODE=record|update|replay to record or replay the step traffic (stable ids).
 
 import type { Server } from 'node:http';
@@ -50,9 +56,16 @@ import { startHaltReconciler } from './halt/reconcile.js';
 import { startHaltWatcher } from './halt/watch.js';
 import type { LeadEngine, LeadResult } from './harness/lead.js';
 import { pruneWorktrees } from './harness/repo.js';
-import { createMeteringProxy } from './llmproxy/proxy.js';
+import { createMeteringProxy, type ProxyLanes } from './llmproxy/proxy.js';
+import { startCodexPoller, type CodexPoller } from './llmproxy/codex-poller.js';
+import { CODEX_MODELS } from './harness/codex/driver.js';
+import { createCodexStepEngine } from './runner/codex.js';
+import type { CodexLaneConfig } from './core/lanes.js';
+import type { HeadroomConfig } from './llmproxy/headroom.js';
+import { createLanePicker } from './llmproxy/picker.js';
+import type { PoolLanes } from './llmproxy/pool.js';
+import type { Models } from './runner/models.js';
 import { pgMeterStore } from './llmproxy/store.js';
-import { parseShedPolicy, type ShedPolicy } from './llmproxy/usage.js';
 import type { Notifier, OwnerTurnPort } from './orch/ports.js';
 import { ensureKnowledgeRepo } from './harness/knowledge.js';
 import { requeueOrphanedJobs } from './orch/jobs.js';
@@ -80,11 +93,29 @@ export interface ServeOptions {
    * creates it when missing: a git repository with `pro/` and `perso/` (harness/knowledge.ts, D-279).
    */
   knowledgeDir?: string;
-  /** The step engine for Q-reader, CoS and Writer (live: routed claude-cli + gemini; CI: cassettes). */
-  stepEngine: StepEngine;
+  /**
+   * The step engine for Q-reader, CoS and Writer (live: routed claude-cli + gemini; CI: cassettes). A function is called
+   * once at start with the codex step engine serve builds when a codex account is configured (on the poller's metering
+   * hooks; runner/codex.ts, plan W3, D-312), so it can route OpenAI steps there inside its cassette layer.
+   */
+  stepEngine: StepEngine | ((extra: { openai?: StepEngine }) => StepEngine);
   /** The Lead engine (live: claude-cli on the host; CI: fixture). */
   leadEngine: LeadEngine;
-  proxy: { host: string; port: number; googleApiKey?: string | null; upstream?: URL; shed?: ShedPolicy };
+  /**
+   * `lanes`: the configured Claude lanes' fingerprints and the default plan lane, for the proxy's attribution (D-290).
+   * `upstream`: tests' mock Anthropic (only an Anthropic host or a loopback address is accepted).
+   */
+  proxy: { host: string; port: number; googleApiKey?: string | null; upstream?: URL; lanes?: ProxyLanes };
+  /**
+   * The engine pool (D-293): the configured lanes and the route table the lane picker walks (llmproxy/picker.ts).
+   * Absent (tests, the replay and crash harnesses): no pick, every session on the default plan.
+   */
+  pool?: { lanes: PoolLanes; models: Models } | null;
+  /**
+   * The codex accounts and binary (core/lanes.ts): the poller writes each account's windows (D-303). Absent or with no
+   * account (tests, the replay and crash harnesses): no codex process is ever started. `pollMs`: tests.
+   */
+  codex?: { accounts: readonly CodexLaneConfig[]; bin: string; pollMs?: number | null } | null;
   mcp: { host: string; port: number };
   /**
    * Without it no card is delivered (they stay pending; `sbrain trace` shows them). `botId` (the bot token's numeric
@@ -98,7 +129,7 @@ export interface ServeOptions {
   /** Owner time zone; default the `time_zone` owner setting, else UTC. */
   timeZone?: string;
   /** Orch tuning (tests). */
-  orch?: Pick<StartOrchOptions, 'pollMs' | 'outboxMs' | 'sweepMs' | 'concurrency' | 'consultTimeoutMs' | 'missionConcurrency'>;
+  orch?: Pick<StartOrchOptions, 'pollMs' | 'outboxMs' | 'sweepMs'>;
   /**
    * The CoS heartbeat timer's period (plan A8, D-281). Off when absent (tests, the replay and crash runs: no unscripted
    * CoS run); `sbrain serve` turns it on at 60 s. The interval between heartbeats is the owner's `heartbeat_minutes`.
@@ -199,7 +230,7 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     const [row] = await sql<{ offset_ms: string }[]>`SELECT offset_ms::text FROM sim_clock WHERE id`;
     clock.setOffset(Number(row?.offset_ms ?? 0));
   }
-  const gate: GateDeps = { registry: gateRegistry(o.executors ?? {}), containment: 'require', timeZone: o.timeZone ?? tzRow?.tz ?? 'UTC', haltSentinel: o.haltSentinel,
+  const gate: GateDeps = { registry: gateRegistry(o.executors ?? {}), timeZone: o.timeZone ?? tzRow?.tz ?? 'UTC', haltSentinel: o.haltSentinel,
     now: clock.now };
   const lock = await acquireServeLock(sql, o.lockWaitMs ?? 15_000);
   const [{ pid: lockPid } = { pid: 0 }] = await lock<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
@@ -246,7 +277,9 @@ export async function startServe(o: ServeOptions): Promise<Served> {
   const servers: Server[] = [];
   let cockpit: CockpitHandle | null = null;
   let web: WebHandle | null = null;
+  let codexPoller: CodexPoller | null = null;
   const teardown = async (): Promise<void> => {
+    await codexPoller?.stop();
     await web?.stop();
     await cockpit?.stop();
     await Promise.all(servers.map(close));
@@ -257,7 +290,8 @@ export async function startServe(o: ServeOptions): Promise<Served> {
   };
   try {
     const proxy = createMeteringProxy({ store: pgMeterStore(sql, { haltSentinel: o.haltSentinel, now: clock.now }), log, haltSentinel: o.haltSentinel,
-      ...(o.proxy.upstream ? { upstream: o.proxy.upstream } : {}), ...(o.proxy.shed ? { shed: o.proxy.shed } : {}),
+      ...(o.proxy.upstream ? { upstream: o.proxy.upstream } : {}),
+      ...(o.proxy.lanes ? { lanes: o.proxy.lanes } : {}),
       ...(o.proxy.googleApiKey ? { google: { apiKey: o.proxy.googleApiKey } } : {}) });
     servers.push(proxy);
     const proxyPort = await listen(proxy, o.proxy.host, o.proxy.port);
@@ -270,12 +304,14 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     const proxyUrl = `http://${loopback(o.proxy.host)}:${proxyPort}`;
     const mcpUrl = `http://${loopback(o.mcp.host)}:${mcpPort}${MCP_PATH}`;
 
+    // What /status's Lanes line and alert 3 read (D-295, D-296): the lanes and route table the picker uses.
+    const headroom: HeadroomConfig | null = o.pool ? { lanes: o.pool.lanes, models: o.pool.models } : null;
     if (o.telegram) {
       cockpit = startCockpit({ sql, gate, api: o.telegram.api, ownerId: o.telegram.ownerId, ownerChatId: o.telegram.ownerChatId,
         forumChatId: o.telegram.forumChatId ?? null, forumError: o.telegram.forumError ?? null,
         renderers: { brief: renderBriefNotification },
         cursorFile: join(o.dataDir, 'cockpit', 'telegram.offset'), haltSentinel: o.haltSentinel, log, now: clock.now,
-        cockpitUrl: o.web?.publicUrl ?? null,
+        lanes: headroom,
         ...(o.telegram.pollTimeoutSec === undefined ? {} : { pollTimeoutSec: o.telegram.pollTimeoutSec }) });
       await cockpit.ready;
     } else {
@@ -308,11 +344,30 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     };
     const ownerTurn = createOwnerTurnPort({ sql, engine: o.leadEngine, mcpUrl, mirrorsDir: o.mirrorsDir, worktreesDir,
       knowledgeDir, dataDir: o.dataDir, systemDir, log, halted: () => watcher.halted(), replied });
+    // The codex accounts' windows (plan C7): polled every 5 min, never while halted; nothing at all without an account.
+    // Its hooks meter the codex sessions missions are pinned to (D-305): each `account/rateLimits/updated` merged into
+    // plan_windows, one ledger row per turn (D-303).
+    const codex = o.codex && o.codex.accounts.length > 0 ? o.codex : null;
+    if (codex) {
+      codexPoller = startCodexPoller({ sql, accounts: codex.accounts, codexBin: codex.bin, haltSentinel: o.haltSentinel, log,
+        ...(codex.pollMs !== undefined ? { everyMs: codex.pollMs } : {}) });
+    }
+    const poller = codexPoller;
     const agentRun = createAgentRunPort({ sql, engine: o.leadEngine, mcpUrl, mirrorsDir: o.mirrorsDir, worktreesDir, knowledgeDir,
-      dataDir: o.dataDir, systemDir, log });
-    const steps = createStepPorts(o.stepEngine);
+      dataDir: o.dataDir, systemDir, log,
+      codex: codex && poller ? { accounts: codex.accounts, bin: codex.bin,
+        onRateLimits: (account, r) => poller.onRateLimits(account, r), onTurnUsage: (u) => poller.onTurnUsage(u) } : null });
+    // The codex step engine (plan W3, D-312): a step picked onto a codex rung runs there, metered by the poller's hooks;
+    // with no account there is none and none is picked.
+    const codexSteps = codex && poller ? createCodexStepEngine({ accounts: codex.accounts, codexBin: codex.bin, haltSentinel: o.haltSentinel, log,
+      onRateLimits: (account, r) => poller.onRateLimits(account, r), onTurnUsage: (u) => poller.onTurnUsage(u) }) : null;
+    const stepEngine = typeof o.stepEngine === 'function' ? o.stepEngine(codexSteps ? { openai: codexSteps } : {}) : o.stepEngine;
+    const steps = createStepPorts(stepEngine, { systemDir }); // the step charters from the same system dir as the agents
+    // Plan windows are read on the wall clock, like the proxy's own reads (they reset on real time). No session cap on
+    // a codex account (D-316).
+    const picker = o.pool ? createLanePicker({ sql, lanes: o.pool.lanes, models: o.pool.models }) : null;
     const consulter = createLeadConsulter({ sql, gate, now: clock.now, engine: o.leadEngine, mcpUrl, mirrorsDir: o.mirrorsDir,
-      worktreesDir, knowledgeDir, dataDir: o.dataDir, systemDir, log, ...(o.onLeadResult ? { onLeadResult: o.onLeadResult } : {}) });
+      worktreesDir, knowledgeDir, dataDir: o.dataDir, systemDir, log, picker, ...(o.onLeadResult ? { onLeadResult: o.onLeadResult } : {}) });
     // The owner's Telegram account reads the chat with the cockpit bot and the cockpit's forum: never triage those, or
     // sbrain would read its own notifications and the owner's turns to its agents (plan T8, D-262, D-279).
     const forumChatId = o.telegram?.forumChatId ?? null;
@@ -321,15 +376,17 @@ export async function startServe(o: ServeOptions): Promise<Served> {
       ...(o.telegram.ownerChatId !== o.telegram.ownerId ? [`telegram:${o.telegram.ownerChatId}`] : []),
       ...(forumChatId === null ? [] : [`telegram:${forumChatId}`]),
     ] : [];
-    const orchDeps: StartOrchOptions = { sql, gate, now: clock.now, log, github: null, mutedConversations,
+    const orchDeps: StartOrchOptions = { sql, gate, now: clock.now, log, github: null, mutedConversations, picker,
       steps: { qreader: steps.qreader, cos: steps.cos, writer: steps.writer, recap: steps.recap, consulter, notifier, ownerTurn, agentRun },
       ...(o.env === 'dev' ? { simClock: clock } : {}), heartbeatMs: o.heartbeatMs ?? null, ...o.orch };
     Object.assign(tools, agentTools(orchDeps), { runConsult: (c) => consulter.runCallee(c) } satisfies AgentTools);
     const orch = startOrch(orchDeps);
     // The four alerts and the daily audit verification (M4, src/ops/alerts.ts); the entrypoint turns it on.
     const monitor = o.monitorMs === undefined || o.monitorMs === null ? null
-      : startMonitor({ sql, log, deps: { sql, now: clock.now, notifier, timeZone: gate.timeZone, log }, everyMs: o.monitorMs });
-    log.info('serve started', { proxy: proxyUrl, mcp: mcpUrl, cockpit: live !== null, time_zone: gate.timeZone, env: o.env });
+      : startMonitor({ sql, log, deps: { sql, now: clock.now, notifier, timeZone: gate.timeZone, log }, everyMs: o.monitorMs,
+        pool: headroom });
+    log.info('serve started', { proxy: proxyUrl, mcp: mcpUrl, cockpit: live !== null, time_zone: gate.timeZone, env: o.env,
+      codex_accounts: o.codex?.accounts.length ?? 0 });
 
     return {
       proxyUrl, mcpUrl, gate, notifier,
@@ -370,44 +427,80 @@ export const main: EntryMain = async (argv) => {
   const { loadGateExecutors } = await import('./gate/executors.js');
   const { createPool } = await import('./core/db.js');
   const { haltSentinelPath } = await import('./halt/sentinel.js');
-  const { geminiKey } = await import('./llmproxy/main.js');
+  const { claudeCredentials, defaultPlanLane, laneFingerprints, laneSummary, loadLanes, NO_CLAUDE_LANE, poolLanes } = await import('./core/lanes.js');
   const { botTokenFromEnv, ownerIdsFromEnv } = await import('./cockpit/main.js');
   const { telegramBotApi } = await import('./cockpit/telegram.js');
-  const { createRoutedEngine } = await import('./runner/routes.js');
+  const { loadCheckedModels } = await import('./runner/models.js');
+  const env = process.env;
+  const cfg = loadInstanceConfig(env);
+  // The route table of this instance's system dir (D-285, D-286), before anything else reads a route: a file that
+  // does not load, or lacks a route the code runs (the Lead's two, the four step routes on a provider with an engine,
+  // the missions' route with its codex rung on a model the driver runs: D-307), stops serve here.
+  let models: ReturnType<typeof loadCheckedModels>;
+  try {
+    models = loadCheckedModels(systemDirPath(cfg), { sessions: true, stepEngines: ['anthropic', 'google'], stepCodexModels: CODEX_MODELS,
+      missions: { codexModels: CODEX_MODELS } });
+  } catch (err) {
+    log.error(err instanceof Error ? err.message : String(err));
+    return 78;
+  }
+  {
+    // An agent definition's model_route is not read for sessions yet (they run lead / lead_thorough, D-286): one that
+    // names no route is a warning, like any other bad definition edit (§4.1), never a reason to stop.
+    const { readAgentDefinitions } = await import('./core/agents.js');
+    const defs = (() => {
+      try {
+        return readAgentDefinitions(systemDirPath(cfg));
+      } catch {
+        return null; // no agents dir: loading the agents reports it
+      }
+    })();
+    for (const { def } of defs ? [...defs.agents, ...(defs.template ? [defs.template] : [])] : []) {
+      if (!models.routes[def.model_route]) log.warn('agent definition names a route models.yaml does not have', { agent: def.id, route: def.model_route });
+    }
+  }
+  const { createRoutedEngine, stepRoutes } = await import('./runner/routes.js');
   const { createClaudeCliEngine } = await import('./runner/claude-cli.js');
   const { createGeminiEngine } = await import('./runner/gemini.js');
   const { createCassetteEngine } = await import('./runner/cassette.js');
-  const env = process.env;
-  const cfg = loadInstanceConfig(env);
-  const secret = async (name: string, devVar: string): Promise<string | null> => {
-    try {
-      return await readCredential(name, cfg, env);
-    } catch {
-      const v = env[devVar];
-      return cfg.env === 'dev' && v ? v : null;
-    }
-  };
-  const oauthToken = await secret('claude-oauth-token', 'CLAUDE_CODE_OAUTH_TOKEN');
-  if (!oauthToken) {
-    log.error('no Claude subscription token (credential claude-oauth-token; CLAUDE_CODE_OAUTH_TOKEN in dev)');
+  // The lanes this instance runs on (D-288). The lane picker (D-293) names each session's lane; without a pick (no
+  // pool) a Claude call runs on the first configured plan, else the Console key: serve needs one Claude credential,
+  // and a Console key alone is enough (D-316, superseding D-289). The step engine and the Lead engine both get every
+  // Claude lane, so a pick may name claude-api for any work (no "waiting beats paying").
+  let lanes: Awaited<ReturnType<typeof loadLanes>>;
+  try {
+    lanes = await loadLanes(cfg, env);
+  } catch (err) {
+    log.error(err instanceof Error ? err.message : String(err));
     return 78;
   }
+  const credentials = claudeCredentials(lanes);
+  const claudeLane = defaultPlanLane(lanes);
+  if (claudeLane === null) {
+    log.error(NO_CLAUDE_LANE);
+    return 78;
+  }
+  log.info('lanes', laneSummary(lanes));
   const addr = serviceAddresses(env); // the same addresses `sbrain attach` connects to
   const proxyUrl = addr.proxyUrl;
 
-  const live = createRoutedEngine({
-    anthropic: createClaudeCliEngine({ proxyUrl, oauthToken, command: env['SBRAIN_CLAUDE_BIN'] ?? 'claude' }),
-    google: createGeminiEngine({ proxyUrl }),
-  });
+  const routes = stepRoutes(models);
+  // The codex step engine (OpenAI steps, plan W3) is serve's to build, on the poller's hooks: it joins the routed
+  // engine here, inside the cassette layer, so a replay never reaches codex (D-74, D-312).
+  const live = (extra: { openai?: StepEngine }): StepEngine => createRoutedEngine({
+    anthropic: createClaudeCliEngine({ proxyUrl, credentials, command: env['SBRAIN_CLAUDE_BIN'] ?? 'claude', routes }),
+    google: createGeminiEngine({ proxyUrl, routes }),
+    ...(extra.openai ? { openai: extra.openai } : {}),
+  }, routes);
   const cassettes = env['SBRAIN_STEP_CASSETTES'];
   const mode = env['SBRAIN_STEP_CASSETTE_MODE'] ?? 'record';
   if (cassettes && mode !== 'record' && mode !== 'update' && mode !== 'replay') {
     log.error('SBRAIN_STEP_CASSETTE_MODE must be record, update or replay');
     return 78;
   }
-  const stepEngine = cassettes
-    ? createCassetteEngine({ dir: cassettes, mode: mode as 'record' | 'update' | 'replay', inner: live, stableIds: true })
-    : live;
+  const stepEngine = (extra: { openai?: StepEngine }): StepEngine => cassettes
+    ? createCassetteEngine({ dir: cassettes, mode: mode as 'record' | 'update' | 'replay', inner: live(extra), stableIds: true })
+    : live(extra);
 
   let telegram: ServeOptions['telegram'] = null;
   const botToken = await botTokenFromEnv(env).catch(() => null);
@@ -418,11 +511,6 @@ export const main: EntryMain = async (argv) => {
       ...(Number.isSafeInteger(botId) && botId > 0 ? { botId } : {}) };
   }
 
-  const shed = parseShedPolicy(env['SBRAIN_PLAN_SHED']);
-  if (shed === null) {
-    log.error('SBRAIN_PLAN_SHED must look like event=0.95,owner=0.95');
-    return 78;
-  }
   const haltSentinel = haltSentinelPath(env);
   mkdirSync(cfg.dataDir, { recursive: true });
   const sql = createPool({ url: await readCredential('db-url', cfg, env), role: 'sbrain_serve', max: 10 });
@@ -431,8 +519,10 @@ export const main: EntryMain = async (argv) => {
   try {
     served = await startServe({
       sql, env: cfg.env, log, haltSentinel, dataDir: cfg.dataDir, mirrorsDir: cfg.mirrorsDir, knowledgeDir: cfg.knowledgeDir, stepEngine,
-      leadEngine: { kind: 'claude-cli', proxyUrl, oauthToken, claudeBin: env['SBRAIN_CLAUDE_BIN'] ?? 'claude' },
-      proxy: { ...addr.proxy, googleApiKey: await geminiKey(env), shed },
+      leadEngine: { kind: 'claude-cli', proxyUrl, credentials, claudeBin: env['SBRAIN_CLAUDE_BIN'] ?? 'claude', models },
+      proxy: { ...addr.proxy, googleApiKey: lanes.gemini?.key ?? null, lanes: { fingerprints: laneFingerprints(lanes), default: claudeLane } },
+      pool: { lanes: poolLanes(lanes), models },
+      codex: { accounts: lanes.codex, bin: lanes.codexRuntime.bin },
       mcp: addr.mcp,
       telegram,
       web: webOptionsFromEnv(env),

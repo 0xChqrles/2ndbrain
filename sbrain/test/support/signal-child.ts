@@ -8,6 +8,6 @@ import { runHeadless } from '../../src/harness/claude.js';
 const [bin = '', cwd = process.cwd()] = process.argv.slice(2);
 killChildrenOnSignals((sig) => process.exit(sig === 'SIGHUP' ? 129 : 143));
 void runHeadless({ command: bin, argv: [], env: { ...process.env } as Record<string, string>, cwd, configDir: cwd },
-  { prompt: '', timeoutMs: 600_000, secrets: [] });
+  { prompt: '', idleMs: 600_000, secrets: [] });
 process.stdout.write('started\n');
 setInterval(() => {}, 1 << 30);

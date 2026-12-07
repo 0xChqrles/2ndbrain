@@ -20,8 +20,8 @@
 // The own-echo contract (ARCHITECTURE §7.7, D-262, D-264): recipients name the normalizer's conversation key
 // `telegram:<peer>`; external_ref is its object key `telegram:<peer>:<message id>`; `params.text` is the text posted.
 //
-// Send cap (ACTIONS §9.3): Telegram watches automated accounts, so the spec declares `network: 'telegram'` and the
-// outbox applies the network's cap (gateway.ts SEND_CAPS: 30 sends an hour, existing conversations only).
+// No send cap and no recipient restriction (D-318): any chat or user the account can resolve. Telegram's own limits
+// (FLOOD_WAIT, PEER_FLOOD) come back as a clean not_sent.
 
 import { z } from 'zod';
 import type { Db } from '../core/db.js';
@@ -202,7 +202,6 @@ export function telegramMessageSend(cfg: TelegramExecutorConfig | null): ActionS
     type: 'telegram.message.send',
     version: 1,
     schema: TelegramMessageSendParams,
-    network: 'telegram',
     derive(p) {
       return { recipients: [p.conversation], urls: extractUrls(p.text), mentions: extractMentions(p.text) };
     },

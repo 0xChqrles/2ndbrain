@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "e52fe1bfbbe32fc22452b68f33cdbde47962945955b69ab2b63a6dfea2181194",
+  "output": {
+    "v": 1,
+    "kind": "request",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.85,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Merge the hotfix branch before 5pm.",
+        "quote": "Please merge the hotfix branch before 5pm.",
+        "explicitness": "explicit",
+        "addressee_hint": "group",
+        "due_text": "before 5pm"
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "soon",
+    "gist": "Sam asks the runtime channel to merge the hotfix branch before 5pm."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 414,
+    "cacheReadTokens": 2887,
+    "cacheWriteTokens": 1301,
+    "thinkingTokens": 0,
+    "durationMs": 3260,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:22:57.898Z"
+}

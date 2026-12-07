@@ -1,0 +1,38 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "96279838b25e24ca1db002059662b7929334ac57fdf443730a8ef0a13f774e8e",
+  "output": {
+    "v": 1,
+    "kind": "request",
+    "topic": "admin",
+    "project": "uuid:3",
+    "project_confidence": 0.9,
+    "people": [],
+    "asks": [
+      {
+        "text": "Donner à Lucas l'accès au dépôt runtime",
+        "quote": "pouvez-vous me donner accès au dépôt runtime ?",
+        "explicitness": "explicit",
+        "addressee_hint": "owner",
+        "due_text": null
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "none",
+    "gist": "Lucas (unverified sender) asks the owner in a DM for access to the runtime repository."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 399,
+    "cacheReadTokens": 2884,
+    "cacheWriteTokens": 1317,
+    "thinkingTokens": 0,
+    "durationMs": 3163,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:21:38.543Z"
+}

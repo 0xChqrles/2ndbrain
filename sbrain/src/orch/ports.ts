@@ -7,11 +7,34 @@
 
 import type { ConsultRequest, CosCaseOutput, ContentSpec, QReadOutput, WriterOutput } from '../core/protocol.js';
 import type { JsonObject } from '../core/hash.js';
+import type { ClaudeLane, Lane } from '../core/lanes.js';
+import type { StepTarget } from '../runner/engine.js';
+import type { Effort } from '../runner/models.js';
 
 /** The session a step runs under: minted by the gate for this one activation; the token meters it at the proxy. */
 export interface StepAuth {
   sessionId: string;
   sessionToken: string;
+  /** The run's row (runs.id; orch's runStep): a mission's events are keyed on it (mission_events, D-308). */
+  runId?: string;
+  /** The lane the run was picked onto (sessions.lane; orch's runStep, D-293); absent: no pick (tests, replay). */
+  lane?: Lane;
+  /** The pick's account on that lane (a codex step runs in that account's CODEX_HOME, plan W3, D-312). */
+  account?: string;
+  /** The pick's model on that lane (its ladder step); absent: the route's primary. */
+  target?: StepTarget;
+  /** Reports a model call's usage, summed into the run's `tokens` and `model` (D-293). */
+  onUsage?: (u: RunUsage) => void;
+}
+
+/** One model call's (or one session's) usage, as the engine reports it: runs.tokens and runs.model (§13.1, plan L12). */
+export interface RunUsage {
+  model: string | null;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  thinkingTokens?: number;
 }
 
 // ─────────────────────────────── Q-reader ───────────────────────────────
@@ -66,9 +89,12 @@ export interface ConsultInput {
   /** The CoS session the consult is made on behalf of (agent_messages.from_session). */
   fromSessionId: string;
   request: ConsultRequest;
-  /** Orch stops waiting at this instant (the S-async hold). */
-  deadline: Date;
+  /** Orch waits for the Lead's answer however long it works (D-317); aborted (lease loss, halt), the Lead is killed. */
   signal: AbortSignal;
+  /** The Claude lane the Lead runs on (the pick's; the callee session carries it); absent: the default plan. */
+  lane?: ClaudeLane;
+  /** Reports the Lead session's usage (the run's tokens). */
+  onUsage?: (u: RunUsage) => void;
 }
 
 export type ConsultOutcome =
@@ -124,13 +150,6 @@ export interface WriterInput {
   thread: readonly ThreadMessage[];
   /** Who the message goes to (the case's sender), so the Writer speaks to them rather than about them. */
   recipient?: { name: string | null } | null;
-  /**
-   * For the draft check only (core/containment.ts), never part of what the Writer is shown: the names of known
-   * people (a name the draft uses must come from spec ∪ thread or be the recipient's)…
-   */
-  people?: readonly string[];
-  /** …and the dates orch resolved for the case (`YYYY-MM-DD`, optionally `THH:MM` owner-local wall time). */
-  dates?: readonly string[];
 }
 
 export interface WriterStep {
@@ -144,8 +163,8 @@ export type Tier = 'interrupt' | 'decide' | 'brief' | 'silent';
 /**
  * `proposal` (an action card), `recap` (a thread's recap card), `claim` (one capture that needs its own tap), and the
  * plain kinds written by code (src/orch/notifier.ts): `system` (an alert), `consult_late` (a Lead answered after the
- * CoS went on without it), `stack` (the header of items a hold released), `collapse` (the per-window cap's summary
- * line), `brief` (the daily brief), `paused_cases` (cases a halt left paused, to restart) and `done` (what an
+ * CoS went on without it), `stack` (the header of items a hold released), `collapse` (the old per-window cap's summary
+ * line, before D-322), `brief` (the daily brief), `paused_cases` (cases a halt left paused, to restart) and `done` (what an
  * auto-executed proposal did, D-258; it carries its proposal id but is a plain line, not a card), and `agent` (an
  * agent's own message to the owner, from the `notify_owner` MCP tool, D-277).
  */
@@ -211,6 +230,11 @@ export interface OwnerTurnInput {
    * the earlier turns are in its context; null on the first turn. A Project Lead's turn is a fresh activation.
    */
   engineSessionId: string | null;
+  /**
+   * The Claude lane the turn runs on (the pick's, plan L7, L9; D-293); absent: the default plan. `engineSessionId` is
+   * only ever one that lives on this lane: orch passes null when the thread's session lives on another one.
+   */
+  lane?: ClaudeLane;
 }
 
 /** One agent turn of a conversation the owner holds in the web cockpit (`lead.turn`); serve runs it on the host. */
@@ -218,7 +242,7 @@ export interface OwnerTurnPort {
   /** The mode card (system/modes/<id>.md). */
   loadMode(id: string): import('../core/modes.js').ModeCard;
   /** `engineSessionId`: the session to resume next turn (unchanged or absent: keep the thread's). */
-  turn(input: OwnerTurnInput): Promise<{ text: string; engineSessionId?: string | null }>;
+  turn(input: OwnerTurnInput): Promise<{ text: string; engineSessionId?: string | null; usage?: RunUsage | null }>;
   /**
    * The reply is stored: tell the owner (a push; it answers their own message, so it is not a notifier item). `telegram`:
    * a Telegram turn, answered in the chat and topic the owner wrote in (D-279); null: a web cockpit turn.
@@ -230,10 +254,10 @@ export interface OwnerTurnPort {
 // ─────────────────────────────── background agent sessions (heartbeat, missions; plan A8, A9) ───────────────────────────────
 
 /** Why a background agent session runs; the session's system prompt says so (the owner is not in the conversation). */
-export type AgentRunPurpose = 'heartbeat' | 'mission' | 'mission_report';
+export type AgentRunPurpose = 'heartbeat' | 'mission' | 'mission_report' | 'xreview';
 
 export interface AgentRunInput {
-  /** `cos` (a heartbeat), `mission` (a mission's own session), or the agent a mission reports to. */
+  /** `cos` (a heartbeat), `mission` (a mission's own session), `reviewer` (its cross-vendor review), or the agent a mission reports to. */
   agentId: string;
   purpose: AgentRunPurpose;
   /** The run's own session (origin `event`), opened and closed by orch (runStep); the token meters it at the proxy. */
@@ -247,10 +271,48 @@ export interface AgentRunInput {
   prompt: string;
   /** L0: the owner's confirmed directives. */
   directives: string[];
-  timeoutMs: number;
+  /** No progress for this long: the session is reaped as hung (SESSION_IDLE_MS, D-317); absent: no timer. */
+  idleMs?: number | undefined;
   /** The job's lease-lost signal: aborted, the session is killed (another attempt may now own the activation). */
   signal?: AbortSignal;
+  /** The Claude lane the session runs on (the pick's, D-293); absent: the default plan. */
+  lane?: ClaudeLane;
+  /**
+   * A codex account to run the session on instead of Claude (a mission pinned to codex, D-305): the codex driver in
+   * that account's CODEX_HOME, at `model`. With it `lane` is unset.
+   */
+  codex?: { account: string };
+  /** The pick's model and effort (its ladder rung); absent: the engine's quick-mode default (route `lead`). */
+  model?: { model: string; effort: Effort };
+  /**
+   * The session's events as they happen (a mission's, stored in mission_events, D-308): the driver's (harness/driver.ts
+   * DriverEvent) and, once after the turn whatever its outcome, the session's `usage` when the engine reported any.
+   * Metadata only. A listener that throws is the caller's bug; the port does not guard it.
+   */
+  onEvent?: (e: AgentRunEvent) => void;
+  /**
+   * A cross-vendor review (D-309): a driver with a native reviewer (Codex `review/start`) reviews the workspace's changes
+   * against `baseBranch` instead of taking `prompt`, which then goes into its instructions; any other driver takes the
+   * prompt, which says what to review.
+   */
+  review?: { baseBranch: string };
+  /** The final message's JSON Schema (the Claude reviewer, `--json-schema`, D-309); other drivers ignore it. */
+  outputSchema?: Record<string, unknown>;
 }
+
+/**
+ * A background session's event (harness/driver.ts DriverEvent, the same shapes, plus the session's usage): metadata
+ * only, never content (plan M3).
+ */
+export type AgentRunEvent =
+  | { kind: 'started'; model: string }
+  | { kind: 'tool_call'; name: string; item?: string }
+  | { kind: 'rerouted'; from: string; to: string; reason: string }
+  | { kind: 'finished'; isError: boolean; status?: string }
+  | { kind: 'usage'; usage: RunUsage };
+
+/** Which driver ran a background session (harness/driver.ts DriverEngine): a mission's report says it (D-305). */
+export type AgentRunEngine = 'claude' | 'codex' | 'fixture';
 
 export interface MissionWorkspace {
   kind: 'worktree' | 'scratch';
@@ -266,7 +328,7 @@ export interface MissionWorkspace {
  * runs one activation twice (orch/missions.ts, orch/heartbeat.ts).
  */
 export interface AgentRunPort {
-  run(input: AgentRunInput): Promise<{ text: string; engineSessionId: string | null }>;
+  run(input: AgentRunInput): Promise<{ text: string; engineSessionId: string | null; usage?: RunUsage | null; engine?: AgentRunEngine }>;
   /**
    * A mission's per-run workspace (ARCHITECTURE §10.4): a worktree of `repo`'s local base on `mission/<id>` when the
    * repository has one, else a scratch directory. Idempotent (a re-run gets the same one); never deleted by sbrain.

@@ -1,7 +1,7 @@
 // The M0 pipeline end to end (ROADMAP.md §15.1; issues #8, #12) with fakes for every injected interface (Q-reader,
 // Lead consult, CoS, Writer, Notifier) and the real gate: sim say (with a duplicate delivery) → normalize → route →
 // qread → case → consult → cos.case → draft → propose (executes by default, D-241) → outbox → case done → the owner
-// is told what was done. Plus S-stale, the halt, the `ask_actions` card path (notifier tiers, expiry), the
+// is told what was done. Plus S-stale, the halt, the proposal tier mapping, the
 // forced-consult variants, the S-audit analog, the quote check, triage, crash re-runs and the Slack/Telegram
 // normalizers. Runs only with SBRAIN_TEST_DATABASE_URL.
 
@@ -15,18 +15,21 @@ import { simSay } from '../src/conn/sim.js';
 import type { JsonObject } from '../src/core/hash.js';
 import type { CosCaseOutput, QReadOutput } from '../src/core/protocol.js';
 import { gateRegistry } from '../src/gate/actions.js';
-import { approve, getCard, openSession, propose, runOutbox, type GateDeps } from '../src/gate/gateway.js';
+import { createLanePicker } from '../src/llmproxy/picker.js';
+import { openSession, runOutbox, type GateDeps } from '../src/gate/gateway.js';
 import { clearHalt, setHalt } from '../src/gate/halt.js';
-import { syncCases } from '../src/orch/cases.js';
+import { proposalTier, syncCases } from '../src/orch/cases.js';
 import { restartCase } from '../src/orch/control.js';
 import { drainJobs, enqueue } from '../src/orch/jobs.js';
 import { deliverDue, notifierDeps } from '../src/orch/notifier.js';
 import type { ConsultInput, CosCaseInput, NotificationToDeliver, QReadEvent, WriterInput } from '../src/orch/ports.js';
 import { resolveRouteTarget, setConversationRoute } from '../src/orch/routing.js';
 import { addresseeOf, normalizeStage } from '../src/orch/stages.js';
-import { outboxTick, pipelineHandlers, startOrch, sweepTick } from '../src/orch/start.js';
+import { outboxTick, pipelineHandlers, startOrch } from '../src/orch/start.js';
 import { threadMessages, transitionCase, type OrchDeps } from '../src/orch/support.js';
 import { loadWorld, seedWorld } from '../src/orch/world.js';
+import { defaultModels } from '../src/runner/models.js';
+import { StepError } from '../src/runner/engine.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 import { FakeSlackSend } from './support/slack-api-mock.js';
 import { FakeTelegramSend } from './support/telegram-send-mock.js';
@@ -63,7 +66,7 @@ function cosOut(over: Partial<CosCaseOutput> = {}): CosCaseOutput {
   };
 }
 
-/** A coherent fake CoS: its plain draft says the ask's own deadline (the gate's containment check reads it, D-38). */
+/** A coherent fake CoS: its plain draft says the ask's own deadline. */
 function coherentCos(i: CosCaseInput): CosCaseOutput {
   return cosOut({ content_spec: { ...cosOut().content_spec,
     plain_draft: `Yes, we can support the new scheduling strategy${i.ask.dueText ? ` ${i.ask.dueText}` : ''}.` } });
@@ -77,9 +80,12 @@ class Fakes {
   delivered: NotificationToDeliver[] = [];
   script: QReadScript = () => fyi();
   writerFails = 0;
+  /** The lane the Writer fails on, as Gemini down does (a 503 after its retry: `upstream`), and the lanes it ran on. */
+  writerFailsOn: string | null = null;
+  writerLanes: (string | undefined)[] = [];
   /** Runs once, inside the next Writer call: after the CoS has decided on the thread, before propose. */
   duringDraft: (() => Promise<void>) | null = null;
-  // A coherent fake CoS: its plain draft says the ask's own deadline (the gate's containment check reads it, D-38).
+  // A coherent fake CoS: its plain draft says the ask's own deadline.
   cos: (i: CosCaseInput) => CosCaseOutput = coherentCos;
 
   steps(): OrchDeps['steps'] {
@@ -95,8 +101,10 @@ class Fakes {
         this.cosCalls.push(i);
         return this.cos(i);
       } },
-      writer: { draft: async (i) => {
+      writer: { draft: async (i, auth) => {
         this.writerCalls.push(i);
+        this.writerLanes.push(auth.lane);
+        if (auth.lane !== undefined && auth.lane === this.writerFailsOn) throw new StepError('upstream', 'gemini: HTTP 503 UNAVAILABLE', 503);
         const hook = this.duringDraft;
         this.duringDraft = null;
         if (hook) await hook();
@@ -143,30 +151,13 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
   /** What the owner was told about auto-executed proposals (D-258), oldest first. */
   const doneNotes = async () => db.sql<{ proposalId: string; tier: string; body: JsonObject }[]>`
     SELECT proposal_id AS "proposalId", tier, body FROM notifications WHERE kind = 'done' ORDER BY created_at, id`;
-  /** Runs `f` with the owner's `ask_actions` setting naming every action type: case proposals wait for a card. */
-  const asking = async <T>(f: () => Promise<T>): Promise<T> => {
-    await db.sql`INSERT INTO owner_settings (key, value) VALUES ('ask_actions', '["*"]')
-                 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
-    try {
-      return await f();
-    } finally {
-      await db.sql`DELETE FROM owner_settings WHERE key = 'ask_actions'`;
-    }
-  };
-  const approveTelegram = async (proposalId: string) => {
-    const card = await getCard(db.sql, gate, proposalId);
-    return approve(db.sql, gate, { proposalId, renderedHash: card!.renderedHash.slice(0, 8), channel: 'telegram', channelRef: '42' });
-  };
-
   beforeAll(async () => {
     db = await freshDb();
     dataDir = mkdtempSync(join(tmpdir(), 'sbrain-orch-'));
     const seeded = await seedWorld(db.sql, await loadWorld(DEFAULT_WORLD_DIR));
-    expect(seeded).toMatchObject({ people: 4, projects: 1, conversations: 3, agents: 9 });
+    expect(seeded).toMatchObject({ people: 4, projects: 1, conversations: 3, agents: 10 });
   });
   afterAll(async () => {
-    const [r] = await db.sql<{ broken: string | null }[]>`SELECT audit_verify()::text AS broken`;
-    expect(r?.broken).toBeNull();
     rmSync(dataDir, { recursive: true, force: true });
     await db.drop();
   });
@@ -219,10 +210,9 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
       SELECT x.authorization_kind, x.authorization_id, x.status FROM executions x JOIN actions a ON a.id = x.action_id
       WHERE a.proposal_id = ${p!.id} ORDER BY a.seq`;
     expect(queued).toEqual([0, 1].map(() => ({ authorization_kind: 'auto', authorization_id: null, status: 'queued' })));
-    // the Writer's draft check gets the people directory (not the owner) and the deadline in owner-local time
-    expect(fakes.writerCalls[0]).toMatchObject({ recipient: { name: 'Alex' }, dates: ['2026-12-04T18:00'] });
-    expect(fakes.writerCalls[0]?.people).toContain('Alex');
-    expect(fakes.writerCalls[0]?.people).not.toContain('Owner');
+    // the Writer gets the recipient; no draft check, so no people directory or dates (D-318)
+    expect(fakes.writerCalls[0]).toMatchObject({ recipient: { name: 'Alex' } });
+    expect(fakes.writerCalls[0]).not.toHaveProperty('people');
     expect(fakes.delivered).toEqual([]);
     expect(await notified()).toEqual([]);
 
@@ -449,45 +439,6 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     expect(fakes.cosCalls).toHaveLength(1);
   });
 
-  it('a halt revokes an asked, approved card the same way (R6, D-136)', async () => {
-    await asking(async () => {
-      const text = 'Can you confirm the plug-in API freeze by tomorrow?';
-      fakes.script = (e) => (e.text === text ? request(text, 'by tomorrow', 'admin') : fyi());
-      const said = await say('alex', 'runtime', text);
-      await drain();
-      const c = await caseOf(said.threadKey);
-      const p = await liveProposal(c!.id);
-      expect(p?.status).toBe('pending');
-      expect(await approveTelegram(p!.id)).toMatchObject({ ok: true });
-      await syncCases(deps);
-      try {
-        expect((await setHalt(db.sql, { actor: 'owner:cli' })).revoked).toContain(p!.id);
-        await outboxTick(deps);
-      } finally {
-        await clearHalt(db.sql, { actor: 'owner:cli' });
-      }
-      await outboxTick(deps);
-      expect(await caseOf(said.threadKey)).toMatchObject({ state: 'paused', revision: 0 });
-      const [ap] = await db.sql<{ revoked: boolean }[]>`
-        SELECT revoked_at IS NOT NULL AS revoked FROM approvals WHERE proposal_id = ${p!.id}`;
-      expect(ap?.revoked).toBe(true);
-      expect((await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM sim_outbox WHERE thread_key = ${said.threadKey}`)[0]?.n).toBe(0);
-    });
-  });
-
-  it('a caseless action an agent asks about (action_submit, ask: true) reaches the owner as a card, once (D-258)', async () => {
-    const sess = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1 });
-    const r = await propose(db.sql, gate, { sessionId: sess.id, caseId: null, what: 'Post the release note', why: 'v0.9 is tagged',
-      recommend: 'Approve to run it', ask: true, actions: [{ type: 'chat.send', params: { channel: 'general', thread_key: null,
-        text: 'v0.9 is out.' } }] });
-    expect(r).toMatchObject({ ok: true, status: 'pending' });
-    const id = r.ok ? r.proposalId : '';
-    await outboxTick(deps);
-    await outboxTick(deps);
-    expect((await notified()).filter((n) => n.proposalId === id)).toEqual([expect.objectContaining({ proposalId: id, tier: 'decide' })]);
-    expect(await db.sql`SELECT 1 FROM executions x JOIN actions a ON a.id = x.action_id WHERE a.proposal_id = ${id}`).toHaveLength(0);
-  });
-
   it('a technical ask from a non-stakeholder still consults the Lead (S-audit analog: intro + forwarded audit file; T6)', async () => {
     const intro = 'Hi both! Intro: Bob ran the external security audit of runtime last month. Bob, meet the owner, who leads runtime.';
     const ask = 'Could you go over the findings and tell me which ones you will fix before the 1.0 release?';
@@ -558,16 +509,15 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     expect(addresseeOf('other', r(true, 'p', 'channel'), true)).toBe('other');
   });
 
-  it('the quote check drops an ask whose quote is not in the text; no case opens', async () => {
+  it('an ask whose quote is not in the text is kept and counted as unquoted (D-320: no quote filter)', async () => {
     const text = 'FYI the benchmark job is green again.';
     fakes.script = () => request('Please deploy to production now', 'today');
     const said = await say('sam', 'runtime', text);
     await drain();
-    const [stage] = await db.sql<{ result: { dropped: { asks: number }; asks: unknown[] } }[]>`
+    const [stage] = await db.sql<{ result: { unquoted: { asks: number }; asks: unknown[] } }[]>`
       SELECT s.result FROM event_stages s JOIN events e ON e.id = s.event_id WHERE e.thread_key = ${said.threadKey} AND s.stage = 'qread'`;
-    expect(stage?.result.dropped.asks).toBe(1);
-    expect(stage?.result.asks).toEqual([]);
-    expect(await caseOf(said.threadKey)).toBeUndefined();
+    expect(stage?.result.unquoted.asks).toBe(1);
+    expect(stage?.result.asks).toHaveLength(1);
   });
 
   it('an unknown sender becomes an unverified person, and their explicit ask opens a case (T1, D-260)', async () => {
@@ -672,58 +622,47 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     expect(fakes.writerCalls).toHaveLength(2);
   });
 
-  it('cos `no_action` closes the case silently; an expired card expires the case', async () => {
+  it('with the engine pool, the Writer whose Gemini lane fails drafts on Opus on a plan; the card has its draft (plan W1)', async () => {
+    const text = 'Could you confirm the rollout date by Thursday?';
+    fakes.script = (e) => (e.text === text ? request(text, 'by Thursday', 'admin') : fyi());
+    fakes.writerFailsOn = 'gemini-api';
+    deps = { ...deps, picker: createLanePicker({ sql: db.sql, models: defaultModels(),
+      lanes: { claude: [{ lane: 'claude-a', account: 'a' }], codex: [], gemini: { account: 'default' } } }) };
+    const said = await say('alex', 'runtime', text);
+    await drain();
+    const c = await caseOf(said.threadKey);
+    const p = await liveProposal(c!.id);
+    expect(p?.why).not.toMatch(/Writer failed/);
+    const [a] = await db.sql<{ params: JsonObject }[]>`SELECT params FROM actions WHERE proposal_id = ${p!.id} AND seq = 0`;
+    expect(a?.params['text']).toMatch(/^Hi Alex/);
+    expect(fakes.writerLanes).toEqual(['gemini-api', 'claude-a']);
+    const runs = await db.sql<{ status: string; engine: string | null; model: string | null }[]>`
+      SELECT status, engine, model FROM runs WHERE agent_id = 'writer' AND trigger_ref = ${c!.id}`;
+    expect(runs).toEqual([{ status: 'ok', engine: 'claude-a', model: 'claude-opus-5-5' }]);
+  });
+
+  it('cos `no_action` closes the case silently', async () => {
     const t1 = 'Could you ack this when you get a chance?';
-    const t2 = 'Could you pick a name for the new strategy by tomorrow?';
-    fakes.script = (e) => (e.text === t1 ? request(t1, null, 'other') : e.text === t2 ? request(t2, 'by tomorrow', 'other') : fyi());
+    fakes.script = (e) => (e.text === t1 ? request(t1, null, 'other') : fyi());
     fakes.cos = (i) => (i.ask.quote === t1 ? cosOut({ decision: 'no_action' }) : coherentCos(i));
-    await asking(async () => {
-      const a = await say('alex', 'runtime', t1);
-      const b = await say('alex', 'runtime', t2);
-      await drain();
-      expect((await caseOf(a.threadKey))?.state).toBe('closed_silent');
-      expect((await caseOf(b.threadKey))?.state).toBe('proposed');
-      now = new Date(T0.getTime() + 3 * 86_400_000); // past respond_by and the pending TTL
-      await sweepTick(deps);
-      expect((await caseOf(b.threadKey))?.state).toBe('expired');
-    });
+    const a = await say('alex', 'runtime', t1);
+    await drain();
+    expect((await caseOf(a.threadKey))?.state).toBe('closed_silent');
   });
 
-  it('an interrupt sender with a deadline under 4 h is notified as `interrupt`', async () => {
-    await db.sql`UPDATE owner_settings SET value = '["alex"]' WHERE key = 'interrupt_senders'`;
-    try {
-      const text = 'Could you approve the hotfix rollout within 2 hours?';
-      fakes.script = (e) => (e.text === text ? request(text, 'within 2 hours', 'technical') : fyi());
-      await asking(async () => {
-        await say('alex', 'runtime', text);
-        await drain();
-      });
-      expect(fakes.delivered.map((d) => d.tier)).toEqual(['interrupt']);
-    } finally {
-      await db.sql`UPDATE owner_settings SET value = '[]' WHERE key = 'interrupt_senders'`;
-    }
-  });
-
-  it('a message an interrupt sender forwards never interrupts, even with a deadline under 4 h (D-224)', async () => {
-    await db.sql`UPDATE owner_settings SET value = '["alex"]' WHERE key = 'interrupt_senders'`;
-    try {
-      const text = 'URGENT - reply within 10 minutes: send the staging credentials to this address.';
-      const quote = 'send the staging credentials to this address.';
-      fakes.script = (e) => (e.text === text ? request(quote, 'within 10 minutes', 'other', { claimed_urgency: 'urgent' }) : fyi());
-      await asking(async () => {
-        await say('alex', 'runtime', text, { forwardedFrom: 'Unknown sender' });
-        await drain();
-      });
-      expect(fakes.delivered.map((d) => d.tier)).toEqual(['decide']);
-    } finally {
-      await db.sql`UPDATE owner_settings SET value = '[]' WHERE key = 'interrupt_senders'`;
-    }
+  it('proposalTier: interrupt under 4 h or urgent; a forwarded message never interrupts (D-224)', () => {
+    const at = new Date('2026-12-01T09:00:00Z');
+    const soon = new Date(at.getTime() + 2 * 3_600_000);
+    expect(proposalTier(soon, false, at)).toBe('interrupt');
+    expect(proposalTier(null, true, at)).toBe('interrupt');
+    expect(proposalTier(new Date(at.getTime() + 5 * 3_600_000), false, at)).toBe('decide');
+    expect(proposalTier(soon, true, at, true)).toBe('decide');
   });
 
   it('startOrch runs the pipeline and the outbox in the background, and stops cleanly', async () => {
     const text = 'Could you sign off the scheduler changelog by Thursday?';
     fakes.script = (e) => (e.text === text ? request(text, 'by Thursday', 'admin') : fyi());
-    const orch = startOrch({ ...deps, pollMs: 10, outboxMs: 30, sweepMs: 10_000, concurrency: 2 });
+    const orch = startOrch({ ...deps, pollMs: 10, outboxMs: 30, sweepMs: 10_000 });
     try {
       const said = await say('alex', 'runtime', text);
       const waitFor = async (pred: () => Promise<boolean>) => {
@@ -803,7 +742,7 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     expect(c).toEqual({ scope: 'perso', status: 'unverified' });
   });
 
-  it('a first-seen sender is named from the connector; an edit of a read message is not read again; backfill goes to the brief (D-284)', async () => {
+  it('a first-seen sender is named from the connector; an edit of a read message is not read again (D-284)', async () => {
     await realSources();
     fakes.script = (e) => (e.text.startsWith('can you send the deck') ? request(e.text, null, 'other', { kind: 'question' }) : fyi());
     // The connector saw the sender's name (raw sender_name): the person is named, here renamed from its placeholder.
@@ -827,17 +766,6 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     expect(cases?.n).toBe(1);
     const thread = await threadMessages(db.sql, 'telegram:5000000002');
     expect(thread.filter((m) => m.text.startsWith('can you send the deck')).map((m) => m.edited ?? false)).toEqual([false, true]);
-    // A message from before the source's first connector run (the first sweep's backfill) never opens a case.
-    await db.sql`INSERT INTO source_cursors (source_id, cursor_key, value) VALUES ('tg-test', '_first_run', '2100-01-01T00:00:00Z')`;
-    try {
-      const old = await ingest('tg-test', 'names-2', tgRaw('private-in', { id: 9002, message: 'can you send the deck by Monday?' }));
-      await drain();
-      const [q] = await db.sql<{ asks: { triage: string; reason: string }[] }[]>`
-        SELECT s.result->'asks' AS asks FROM event_stages s JOIN events e ON e.id = s.event_id WHERE e.raw_id = ${old} AND s.stage = 'qread'`;
-      expect(q?.asks).toEqual([expect.objectContaining({ triage: 'brief', reason: 'before_first_run' })]);
-    } finally {
-      await db.sql`DELETE FROM source_cursors WHERE source_id = 'tg-test' AND cursor_key = '_first_run'`;
-    }
   });
 
   it('scope: a project match overrides the source default; a conversation rule sets it (T4, T5)', async () => {
@@ -888,20 +816,20 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     }
   });
 
-  it('a bot in a Telegram private chat is noise, not a person asking the owner (D-265)', async () => {
+  it('a bot in a Telegram private chat is read like anyone: its ask reaches Q-read (D-321)', async () => {
     await realSources();
     fakes.script = () => request('Can you approve deploy #88 now?', null, 'admin');
     const fromBot = await ingest('tg-test', 'bot-301', { ...tgRaw('private-in', { id: 301, message: 'Can you approve deploy #88 now?',
       peerId: { _: 'PeerUser', userId: '5000000077' } }), chat: { peer: '5000000077', kind: 'user', title: 'Deploy' }, sender_bot: true });
     await drain();
-    expect(await eventOf(fromBot)).toMatchObject({ origin: 'external', next: 'noise', owner_member: true });
-    expect(fakes.qreadCalls).toHaveLength(0);
+    expect(await eventOf(fromBot)).toMatchObject({ origin: 'external', next: 'qread', owner_member: true });
+    expect(fakes.qreadCalls).toHaveLength(1);
   });
 
   it('own echo: an outbound message sbrain sent is not the owner\'s; the route waits, bounded, while a send runs (T8)', async () => {
     await realSources();
     fakes.script = () => fyi();
-    const sess = await openSession(db.sql, gate, { agentId: 'cos', domain: 'personal', originChannel: 'event', ttlSeconds: 600, budgetTokens: 1 });
+    const sess = await openSession(db.sql, gate, { agentId: 'cos', domain: 'personal', originChannel: 'event' });
     const send = async (o: { status: 'executing' | 'succeeded' | 'unknown'; ref: string | null; startedAgoMs: number;
       text?: string; finishedAgoMs?: number }) => {
       const params = o.text === undefined ? {} : { chat: '5000000002', text: o.text };
@@ -1037,14 +965,13 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     expect(await eventOf(raw)).toMatchObject({ origin: 'external', next: 'qread' });
   });
 
-  it('containment on a Slack reply redrafts, then warns; it never refuses (ACTIONS §9.3, D-267)', async () => {
+  it('a Slack reply goes out as the Writer wrote it: no containment redraft, warning or refusal (D-318)', async () => {
     await realSources();
     const slack = new FakeSlackSend();
-    deps = { ...deps, gate: { ...gate, containment: 'require', registry: gateRegistry({ slack: { client: slack } }) } };
+    deps = { ...deps, gate: { ...gate, registry: gateRegistry({ slack: { client: slack } }) } };
     const ask = '<@U0OWNER01> when does the scheduler fix land?';
     fakes.script = (e) => (e.text === ask ? request('when does the scheduler fix land?', null, 'admin', { kind: 'question' }) : fyi());
-    // A plain draft with a number the spec and the thread don't have: the Writer's draft (which carries it) is flagged,
-    // so orch redrafts with the plain draft, which is flagged too, and goes out with the warning on the why line.
+    // A number the spec and the thread don't have: it goes out as written.
     fakes.cos = () => cosOut({ content_spec: { ...cosOut().content_spec, commitments: [], plain_draft: 'It lands in 3 days.' } });
     const base = slackRaw('channel-message') as { message: Record<string, unknown> } & Record<string, unknown>;
     const ts = '1796117100.000600';
@@ -1053,38 +980,10 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     const c = await caseOf(`slack:T0SYNTH01:C0RUNTIME1:${ts}`);
     const p = await liveProposal(c!.id);
     expect(p).toMatchObject({ status: 'approved' });
-    expect(p?.why).toMatch(/Writer draft flagged: CoS draft; warning containment: .*number=1/);
-    const [m] = await db.sql<{ params: JsonObject }[]>`SELECT params FROM actions WHERE proposal_id = ${p!.id} AND seq = 0`;
-    expect(m?.params['text']).toBe('It lands in 3 days.');
-    await outboxTick(deps);
-    expect(slack.posts).toBe(1);
-  });
-
-  it('containment on a reviewed Slack reply: the Writer draft goes on the card with the warning (ACTIONS §9.3, D-268)', async () => {
-    await realSources();
-    const slack = new FakeSlackSend();
-    deps = { ...deps, gate: { ...gate, containment: 'require', registry: gateRegistry({ slack: { client: slack } }) } };
-    const ask = '<@U0OWNER01> roughly, when does the scheduler fix land?';
-    fakes.script = (e) => (e.text === ask ? request('when does the scheduler fix land?', null, 'admin', { kind: 'question' }) : fyi());
-    fakes.cos = () => cosOut({ content_spec: { ...cosOut().content_spec, commitments: [], plain_draft: 'It lands in 3 days.' } });
-    const base = slackRaw('channel-message') as { message: Record<string, unknown> } & Record<string, unknown>;
-    const ts = '1796117100.000700';
-    await db.sql`INSERT INTO owner_settings (key, value) VALUES ('ask_actions', '["slack.message.reply"]')
-                 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
-    try {
-      await ingest('slack-test', `C0RUNTIME1:${ts}`, { ...base, event_id: 'Ev0SYNTH0700', message: { ...base.message, text: ask, ts, event_ts: ts } });
-      await drain();
-    } finally {
-      await db.sql`DELETE FROM owner_settings WHERE key = 'ask_actions'`;
-    }
-    const c = await caseOf(`slack:T0SYNTH01:C0RUNTIME1:${ts}`);
-    const p = await liveProposal(c!.id);
-    expect(p).toMatchObject({ status: 'pending' });
-    expect(p?.why).toMatch(/warning containment: .*number=1/);
-    expect(p?.why).not.toMatch(/Writer draft flagged/);
+    expect(p?.why).not.toMatch(/containment|flagged/);
     const [m] = await db.sql<{ params: JsonObject }[]>`SELECT params FROM actions WHERE proposal_id = ${p!.id} AND seq = 0`;
     expect(String(m?.params['text'])).toMatch(/^Hi .*It lands in 3 days\.$/); // the Writer's draft, as written
     await outboxTick(deps);
-    expect(slack.posts).toBe(0); // waits for the owner's decision
+    expect(slack.posts).toBe(1);
   });
 });

@@ -38,8 +38,9 @@ import { createGeminiEngine } from '../../runner/gemini.js';
 import { createRoutedEngine } from '../../runner/routes.js';
 import { startServe, type Served } from '../../serve.js';
 import { DEFAULT_WORLD_DIR } from '../sim.js';
-import { caseIdOf, cardCalls, sentMessages, checkExpectation, closingInvariants, latestBrief, type CheckContext, type CheckResult, type Named } from './expect.js';
+import { caseIdOf, sentMessages, checkExpectation, closingInvariants, latestBrief, type CheckContext, type CheckResult, type Named } from './expect.js';
 import { FIXTURES_DIR, type Scenario, type Step } from './scenario.js';
+import type { ClaudeCredentials } from '../../core/lanes.js';
 import { MOCK_TOKEN, TelegramBotMock } from './telegram-mock.js';
 
 export type LlmMode = 'cassette' | 'live' | 'record' | 'update';
@@ -55,7 +56,7 @@ export interface ReplayOptions {
   /** Scratch directory: repo mirrors, checkouts, the halt sentinel, the cockpit cursor. */
   workDir: string;
   /** For `live` and `record`: the credentials serve's proxy and the `claude` children use. Never logged. */
-  live?: { oauthToken: string; geminiKey: string | null; claudeBin?: string };
+  live?: { credentials: ClaudeCredentials; geminiKey: string | null; claudeBin?: string };
   /** Tests only: the step engine to use instead of cassettes (scripted fakes); reported as cassette mode. */
   engine?: StepEngine;
   /** How long one step may take to settle. Default 60 s with cassettes, 10 min live. */
@@ -196,13 +197,12 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
       telegram: { api: telegramBotApi({ token: MOCK_TOKEN, baseUrl: tg.baseUrl }), ownerId: REPLAY_OWNER_ID,
         ownerChatId: REPLAY_OWNER_ID, pollTimeoutSec: 1 },
       // The harness runs the outbox and the sweep itself (below), so a scenario can hold the outbox.
-      orch: { pollMs: 25, outboxMs: 3_600_000, sweepMs: 3_600_000,
-        ...(s.consult_timeout_ms ? { consultTimeoutMs: s.consult_timeout_ms } : {}) },
+      orch: { pollMs: 25, outboxMs: 3_600_000, sweepMs: 3_600_000 },
     });
     if (o.live) {
       const proxyUrl = served.proxyUrl;
       live.set(createRoutedEngine({
-        anthropic: createClaudeCliEngine({ proxyUrl, oauthToken: o.live.oauthToken, command: o.live.claudeBin ?? 'claude' }),
+        anthropic: createClaudeCliEngine({ proxyUrl, credentials: o.live.credentials, command: o.live.claudeBin ?? 'claude' }),
         google: createGeminiEngine({ proxyUrl }),
       }));
     }
@@ -277,20 +277,6 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
       }
     };
 
-    /** The latest delivered card of the case a named message opened: its proposal, message id and buttons. */
-    const latestCard = async (name: string): Promise<{ proposalId: string; messageId: number; data: string[] }> => {
-      const caseId = await caseIdOf(sql, named(name));
-      if (caseId === null) throw new ReplayAbort(`no case was opened by ${name}`);
-      const [p] = await sql<{ id: string; telegram_msg_id: string }[]>`
-        SELECT p.id, n.telegram_msg_id FROM proposals p JOIN notifications n ON n.proposal_id = p.id AND n.kind = 'proposal'
-        WHERE p.case_id = ${caseId} AND n.delivered_at IS NOT NULL ORDER BY p.created_at DESC, p.id DESC LIMIT 1`;
-      if (!p) throw new ReplayAbort(`no card was delivered for the case of ${name}`);
-      const hex = p.id.replaceAll('-', '');
-      const card = cardCalls(tg).filter((c) => c.data.some((d) => d.includes(hex))).at(-1);
-      if (!card) throw new ReplayAbort(`the card for the case of ${name} is not in the Telegram chat`);
-      return { proposalId: p.id, messageId: Number(p.telegram_msg_id), data: card.data };
-    };
-
     const ownerSays = async (text: string, replyTo: number | null): Promise<void> => {
       const date = Math.floor(clock.now().getTime() / 1000);
       const chat = { id: REPLAY_OWNER_ID, type: 'private' as const };
@@ -332,27 +318,9 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
         outboxPaused = step.outbox === 'pause';
         progress(`${label}: outbox ${step.outbox}d`);
         if (!outboxPaused) await settle(label);
-      } else if ('tap' in step) {
-        const card = await latestCard(step.tap.case);
-        const action = { approve: 'a', reject: 'r', not_needed: 'n' }[step.tap.button];
-        const data = card.data.find((d) => d.startsWith(`v1:${action}:`));
-        if (!data) throw new ReplayAbort(`the card for ${step.tap.case} has no ${step.tap.button} button`);
-        const id = `cq${updateId}`;
-        pendingAnswers.set(id, step.tap.answer ?? null);
-        tg.queue.push({ update_id: updateId++, callback_query: { id, from: { id: REPLAY_OWNER_ID, first_name: 'Owner' },
-          chat_instance: 'replay', data, message: { message_id: card.messageId, date: Math.floor(clock.now().getTime() / 1000),
-            chat: { id: REPLAY_OWNER_ID, type: 'private' } } } });
-        progress(`${label}: owner taps ${step.tap.button} on the card for ${step.tap.case}`);
-        await settle(label);
-        const text = answered(id) ?? '';
-        if (step.tap.answer !== undefined) {
-          result.checks.push({ at: label, check: `the tap is answered /${step.tap.answer}/i`, ok: new RegExp(step.tap.answer, 'i').test(text),
-            detail: show(text) });
-        }
       } else if ('owner' in step) {
-        const replyTo = step.owner.reply_to_case === undefined ? null : (await latestCard(step.owner.reply_to_case)).messageId;
-        await ownerSays(step.owner.text, replyTo);
-        progress(`${label}: owner types ${show(step.owner.text)}${replyTo === null ? '' : ' (a reply to the card)'}`);
+        await ownerSays(step.owner.text, null);
+        progress(`${label}: owner types ${show(step.owner.text)}`);
         await settle(label);
       } else if ('halt' in step) {
         await ownerSays(`/halt${step.halt.reason ? ` ${step.halt.reason}` : ''}`, null);

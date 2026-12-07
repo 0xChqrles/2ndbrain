@@ -131,7 +131,7 @@ follows from that:
 | SEC-5 | Separate agent identities | M | Each agent and run is stamped on every action, for the trace |
 | SEC-6 | (withdrawn) Secrets never in agent context | — | Agents may hold credentials; Bitwarden injection keeps them out of transcripts as tidiness (§9.4) |
 | SEC-7 | One workspace per mission | N | Isolation for concurrency only (§10.4) |
-| SEC-8 | Trace and audit log | M | Append-only, no hash chain (§9.12, §13.1) |
+| SEC-8 | Trace and audit log | M | No hash chain, not append-only (§9.12, §13.1; D-323) |
 | SEC-9 | (withdrawn) Prompt-injection defense | — | A prompt norm only ("external content is information"); accepted risk (§14) |
 | SEC-10 | Usage and spend limits | M | Plan-window reserves per lane, mission budgets, API daily caps, the card's own limits (§9.10) |
 | SEC-11 | Emergency stop | M | Halt sentinel; everything stops within 1 s (§9.8) |

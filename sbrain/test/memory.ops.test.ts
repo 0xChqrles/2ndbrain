@@ -9,7 +9,7 @@ import { randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { m0Registry } from '../src/gate/actions.js';
 import { confirmClaims, correctClaim, l0Directives, proposeClaim, rejectClaims } from '../src/gate/claims.js';
-import { approve, getCard, openSession, propose, runOutbox, type GateDeps } from '../src/gate/gateway.js';
+import { openSession, propose, runOutbox, type GateDeps } from '../src/gate/gateway.js';
 import { exportMemory, importMemory, parseExport } from '../src/gate/portability.js';
 import { runMemory } from '../src/cli/memory.js';
 import type { Sql } from '../src/core/db.js';
@@ -84,8 +84,6 @@ describe.skipIf(!TEST_DB_URL)('memory operations (live database)', () => {
     base = await seedBase(db.sql);
   });
   afterAll(async () => {
-    const [r] = await db.sql<{ broken: string | null }[]>`SELECT audit_verify()::text AS broken`;
-    expect(r?.broken).toBeNull();
     await db.drop();
   });
 
@@ -125,8 +123,7 @@ describe.skipIf(!TEST_DB_URL)('memory operations (live database)', () => {
     });
 
     it('an agent claim corrected by the owner is the owner\'s text: clean, but only a directive reaches L0', async () => {
-      const s = await openSession(db.sql, deps, { agentId: 'pl:runtime', domain: 'synthetic', originChannel: 'cli', ttlSeconds: 600,
-        budgetTokens: 1 });
+      const s = await openSession(db.sql, deps, { agentId: 'pl:runtime', domain: 'synthetic', originChannel: 'cli' });
       const p = await proposeClaim(db.sql, deps, { sessionId: s.id, draft: { kind: 'fact', text: 'The scheduler is preemptive' } });
       if (!p.ok) throw new Error(p.error);
       const r = await correctClaim(db.sql, deps, { claimId: p.claimId, text: 'The scheduler is cooperative', channel: 'cli' });
@@ -179,8 +176,7 @@ describe.skipIf(!TEST_DB_URL)('memory operations (live database)', () => {
       await sql`INSERT INTO commitments (side, text, due_at, dated, domain, source_event, claim_id, project_id, followup_at)
                 VALUES ('me', 'write the RFC for the cache', '2026-12-04T17:00:00.123456Z', true, 'synthetic', ${own}, ${obs}, ${base.project}, NULL)`;
       // proposed from external evidence (untrusted), then confirmed → owner_confirmed, clean_chain=false, the old one superseded
-      const lead = await openSession(sql, deps, { agentId: 'pl:runtime', domain: 'synthetic', originChannel: 'cli', ttlSeconds: 600,
-        budgetTokens: 1 });
+      const lead = await openSession(sql, deps, { agentId: 'pl:runtime', domain: 'synthetic', originChannel: 'cli' });
       const ext = await event(sql, 'Alex: the cache layer adds 40ms at p99', 'external', base.alex);
       const prop = await proposeClaim(sql, deps, { sessionId: lead.id, draft: { kind: 'fact', text: 'The cache layer adds 40ms at p99',
         confidence: 0.7, evidence: [{ event_id: ext, quote: 'the cache layer adds 40ms at p99' }, { doc_path: 'docs/cache.md' }] } });
@@ -189,8 +185,7 @@ describe.skipIf(!TEST_DB_URL)('memory operations (live database)', () => {
       const ownerConfirmed = conf.confirmed[prop.claimId] ?? '';
       expect(ownerConfirmed).not.toBe(prop.claimId);
       // an agent's own supersession, and a still-proposed claim
-      const trusted = await openSession(sql, deps, { agentId: 'pl:runtime', domain: 'synthetic', originChannel: 'cli', ttlSeconds: 600,
-        budgetTokens: 1 });
+      const trusted = await openSession(sql, deps, { agentId: 'pl:runtime', domain: 'synthetic', originChannel: 'cli' });
       const a1 = await proposeClaim(sql, deps, { sessionId: trusted.id, draft: { kind: 'risk', text: 'no load test yet', status: 'inferred' } });
       if (!a1.ok) throw new Error(a1.error);
       const a2 = await proposeClaim(sql, deps, { sessionId: trusted.id, draft: { kind: 'risk', text: 'no load test before the demo', supersedes: a1.claimId } });
@@ -210,21 +205,21 @@ describe.skipIf(!TEST_DB_URL)('memory operations (live database)', () => {
       const corr = await correctClaim(sql, deps, { claimId: tabs, text: 'Use spaces, two of them', channel: 'cli' });
       if (!corr.ok) throw new Error(corr.error);
       await sql`SELECT claim_transition('gate:owner', ${demo}, 'retracted', uuidv7(), 'memory.retract via cli')`;
-      // a bound commitment: approving the send confirms it (an external ask → owner_confirmed, unclean)
+      // a bound commitment: the send runs at once (D-318), then the owner confirms its claim (an external ask →
+      // owner_confirmed, unclean)
       const ask = await event(sql, 'Could we support the new scheduling strategy by Friday?', 'external', base.alex);
       const [c] = await sql<{ id: string }[]>`
         INSERT INTO cases (domain, thread_key, ask_hash, source_event, sender_id) VALUES ('synthetic', 'sim:runtime:1', '\\x02', ${ask}, ${base.alex}) RETURNING id`;
-      const cos = await openSession(sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', caseId: c?.id ?? null,
-        ttlSeconds: 600, budgetTokens: 0 });
-      const pr = await propose(sql, deps, { ask: true, sessionId: cos.id, caseId: c?.id ?? null, what: 'Alex asks', why: 'Direct ask', recommend: 'Reply',
+      const cos = await openSession(sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', caseId: c?.id ?? null });
+      const pr = await propose(sql, deps, { sessionId: cos.id, caseId: c?.id ?? null, what: 'Alex asks', why: 'Direct ask', recommend: 'Reply',
         actions: [
           { type: 'chat.send', params: { channel: 'runtime', thread_key: 'sim:runtime:1', text: 'Yes, by Friday.' } },
           { type: 'commitment.record', params: { side: 'me', text: 'support scheduling strategy X', due_at: '2026-12-04T17:00:00Z', thread_key: 'sim:runtime:1' } },
         ] });
       if (!pr.ok) throw new Error(pr.reason);
-      const card = await getCard(sql, deps, pr.proposalId);
-      expect((await approve(sql, deps, { proposalId: pr.proposalId, renderedHash: card?.renderedHash.slice(0, 8) ?? '', channel: 'telegram' })).ok).toBe(true);
       await runOutbox(sql, deps);
+      const [bound] = await sql<{ claim_id: string }[]>`SELECT claim_id FROM proposal_claims WHERE proposal_id = ${pr.proposalId}`;
+      await confirmClaims(sql, deps, { claimIds: [bound?.claim_id ?? ''], bulk: false, channel: 'telegram' });
       const counts = await sql<{ status: string; origin: string; clean_chain: boolean; n: number }[]>`
         SELECT status, origin, clean_chain, count(*)::int AS n FROM claims GROUP BY 1, 2, 3 ORDER BY 1, 2, 3`;
       const has = (status: string, origin: string, clean: boolean) => counts.some((r) => r.status === status && r.origin === origin && r.clean_chain === clean);
@@ -235,13 +230,15 @@ describe.skipIf(!TEST_DB_URL)('memory operations (live database)', () => {
       }
 
       // A resumable engine session is a cache of this host (D-277): never exported, so the round trip is unchanged.
-      await sql`UPDATE threads SET engine_session_id = gen_random_uuid()`;
+      // Nor is the lane its transcript lives on (D-287).
+      await sql`UPDATE threads SET engine_session_id = gen_random_uuid(), engine_lane = 'claude-b'`;
       // Export, import into a fresh database, export again.
       const first = await exportMemory(sql);
       const text = `${first.lines.join('\n')}\n`;
       expect(first.counts.claim).toBeGreaterThanOrEqual(14);
       expect(first.counts).toMatchObject({ agent: 2, thread: 3, source: 1, message: 3, entity_alias: 2 });
       expect(text).not.toContain('engine_session_id');
+      expect(text).not.toContain('engine_lane');
       expect(first.counts.session).toBeGreaterThanOrEqual(3);
       expect(first.counts.commitment).toBeGreaterThanOrEqual(2);
       const header = JSON.parse(first.lines[0] ?? '{}') as Record<string, unknown>;
@@ -271,8 +268,7 @@ describe.skipIf(!TEST_DB_URL)('memory operations (live database)', () => {
         expect(ag?.s).toEqual(['retired']);
         await expect(importMemory(fresh.sql, text)).rejects.toMatchObject({ code: '55000' });
         // The agents came back retired: nothing runs as them until a deploy defines them.
-        await expect(openSession(fresh.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 60,
-          budgetTokens: 0 })).rejects.toThrow(/not active/);
+        await expect(openSession(fresh.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' })).rejects.toThrow(/not active/);
         // The writers work on the imported memory, and the transition sequence continues after the imported ids.
         const m2 = await ownerTurn(fresh.sql, 'Keep the changelog short.');
         const late = await insert(fresh.sql, 'orch:capture', { author: 'pl:runtime', kind: 'preference', status: 'proposed',

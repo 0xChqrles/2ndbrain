@@ -27,7 +27,7 @@ export const LEAD_REPLY = (() => {
   return (doc['leadReply'] ?? doc) as Record<string, unknown>;
 })();
 export const OWNER = 4242;
-/** S-stale: Alex writes again while the first card waits. */
+/** S-stale: Alex writes again while the first reply is drafted (the Writer holds for it in the follow-up flow). */
 export const FOLLOW_UP = 'Actually, could it also cover the weighted strategy?';
 
 const script = createFakeEngine({
@@ -51,11 +51,17 @@ function unrecorded(agent: string, input: unknown): boolean {
   return false;
 }
 
-export function crashStepEngine(): StepEngine {
+/**
+ * `holdWriter` (the S-stale follow-up flow): the Writer of the first draft waits for it, so the follow-up message is
+ * stored after the CoS decided and before the reply is proposed: the proposal is stale at birth and the case rechecks
+ * (D-259), deterministically, whatever the outbox's pace (no approval cards to wait on, D-318).
+ */
+export function crashStepEngine(opts: { holdWriter?: () => Promise<void> } = {}): StepEngine {
   const replay = createCassetteEngine({ dir: cassetteDirOf(SCENARIO), mode: 'replay', stableIds: true });
   return {
     name: 'crash-flow',
     async run(spec, auth) {
+      if (spec.agent === 'writer' && opts.holdWriter) await opts.holdWriter();
       try {
         return await replay.run(spec, auth);
       } catch (err) {

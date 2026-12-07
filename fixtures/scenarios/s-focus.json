@@ -1,6 +1,6 @@
 {
   "v": 1,
-  "about": "S-focus (ROADMAP.md §15.1; INTERFACE §11.3; D-184, D-186): the owner has asked for a card before every action (the `ask_actions` setting, D-258), then sends /focus 2h. During the block a decision card (made without the Lead, then withdrawn and remade when the Lead answers late), the late-answer line and a mission-style system alert are all held; a second ask, due at 13:00, breaks through at its respond_by − 1 h (10:31) because that falls inside the block. When the block ends at 12:02 the held items arrive as one stack: a header line, then each item.",
+  "about": "S-focus (ROADMAP.md §15.1; INTERFACE §11.3; D-184, D-186, D-318): the owner sends /focus 2h. During the block two asks are answered at once (no approval cards, D-318; the first with the Lead's answer: orch waits for it, D-317) and a mission-style system alert arrives; what the owner is told about them (the done notifications and the alert) is held. When the block ends at 12:02 the held items arrive as one stack: a header line, then each item.",
   "refs": [
     "ROADMAP.md §15.1 S-focus",
     "§15.6 M3",
@@ -8,23 +8,13 @@
     "D-184",
     "D-186",
     "D-188",
-    "D-258"
+    "D-318"
   ],
   "start": "2026-12-01T09:02:00Z",
   "lead": {
     "reply_file": "scenarios/leads/runtime-priority.json"
   },
-  "lead_delay_ms": 8000,
-  "consult_timeout_ms": 3000,
   "steps": [
-    {
-      "setting": {
-        "key": "ask_actions",
-        "value": [
-          "*"
-        ]
-      }
-    },
     {
       "owner": {
         "text": "/focus 2h"
@@ -70,18 +60,18 @@
         "name": "everything held during the block",
         "cards": 0,
         "notified": {
-          "held": 4
+          "held": 3
         },
         "case": [
           {
             "of": "main",
-            "state": "proposed",
-            "revision": 1,
+            "state": "done",
+            "revision": 0,
             "consult_status": "answered"
           },
           {
             "of": "notes",
-            "state": "proposed",
+            "state": "done",
             "respond_by": "2026-12-01T10:31:00.000Z"
           }
         ]
@@ -92,13 +82,11 @@
     },
     {
       "expect": {
-        "name": "respond_by − 1 h breaks through",
-        "cards": 1,
+        "name": "nothing breaks through: a done notification has no reply due",
+        "cards": 0,
         "notified": {
           "held": 3,
-          "delivered": [
-            "proposal"
-          ]
+          "delivered": []
         }
       }
     },
@@ -108,22 +96,20 @@
     {
       "expect": {
         "name": "the block ends: one stack",
-        "cards": 2,
+        "cards": 0,
         "notified": {
           "held": 0,
           "delivered": [
-            "proposal",
             "stack",
-            "consult_late",
-            "proposal",
-            "system"
+            "done",
+            "system",
+            "done"
           ]
         },
         "messages_match": [
           "3 items held during focus",
           "Mission m-12 is blocked"
-        ],
-        "audit_valid": true
+        ]
       }
     }
   ]

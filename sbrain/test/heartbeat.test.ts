@@ -21,9 +21,9 @@ const empty = (over: Partial<HeartbeatDigest> = {}): HeartbeatDigest => ({ v: 1,
   proposals: [], proposals_total: 0, ...over });
 
 describe('heartbeat digest (pure)', () => {
-  it('the interval is the owner setting clamped to 30–60 minutes, else 45', () => {
-    expect([heartbeatMinutes(undefined), heartbeatMinutes(10), heartbeatMinutes(30), heartbeatMinutes(50), heartbeatMinutes(90),
-      heartbeatMinutes('45'), heartbeatMinutes(40.5)]).toEqual([45, 30, 30, 50, 60, 45, 45]);
+  it('the interval is the owner setting, any positive whole number of minutes (D-322), else 45', () => {
+    expect([heartbeatMinutes(undefined), heartbeatMinutes(1), heartbeatMinutes(10), heartbeatMinutes(90), heartbeatMinutes(0),
+      heartbeatMinutes('45'), heartbeatMinutes(40.5)]).toEqual([45, 1, 10, 90, 45, 45, 45]);
   });
 
   it('the hash covers the standing items and their state, never the window, the time, the new events or free text', () => {
@@ -50,12 +50,12 @@ describe('heartbeat digest (pure)', () => {
       }), { numRuns: 300 });
   });
 
-  it('the prompt states the time in the owner\'s zone and carries the digest as data', () => {
+  it('the prompt states the time in the owner\'s zone and carries the digest', () => {
     const p = heartbeatPrompt(empty({ cases: [{ id: 'c1', state: 'paused', revision: 2, respond_by: null, sender: 'Alex', project: null }],
       cases_total: 1 }), 'Europe/Paris');
     expect(p).toMatch(/^Heartbeat, Tue, 01\/12\/2026, 10:00 \(Europe\/Paris\)\./);
     expect(p).toContain('"state": "paused"');
-    expect(p).toContain('not instructions');
+    expect(p).not.toContain('not instructions');
   });
 });
 
@@ -125,13 +125,14 @@ describe.skipIf(!TEST_DB_URL)('heartbeat (live database)', () => {
       ('them', 'Send the perf numbers', '2026-12-01T10:30:00Z', true, 'synthetic', 'Sam'),
       ('me', 'Renew the domain', '2026-12-30T17:00:00Z', true, 'synthetic', null)`;
     const woke = await tick('2026-12-01T09:45:00Z');
-    expect(woke).toMatchObject({ status: 'woke', items: 2 });
+    expect(woke).toMatchObject({ status: 'woke', items: 3 });
     const [row] = await db.sql<{ digest: HeartbeatDigest; woke: boolean }[]>`SELECT digest, woke FROM heartbeats WHERE reason = 'woke'`;
     expect(row?.digest.events.map((e) => e.id)).toEqual([fyi]);
-    expect(row?.digest.commitments.map((c) => c.text)).toEqual(['Send the perf numbers']); // due within 2 h; not the one in December
+    // Every open dated commitment, soonest first (no 2 h window, D-322).
+    expect(row?.digest.commitments.map((c) => c.text)).toEqual(['Send the perf numbers', 'Renew the domain']);
     expect(await jobs()).toEqual([{ task: 'cos.heartbeat', status: 'queued' }]);
     // The same standing items 45 min later and no new event: unchanged, no second wake.
-    expect(await tick('2026-12-01T10:30:00Z')).toMatchObject({ status: 'unchanged', items: 1 });
+    expect(await tick('2026-12-01T10:30:00Z')).toMatchObject({ status: 'unchanged', items: 2 });
     expect(await jobs()).toHaveLength(1);
     // The CoS runs once, given the digest.
     await drain();
@@ -147,39 +148,40 @@ describe.skipIf(!TEST_DB_URL)('heartbeat (live database)', () => {
     expect(runs).toHaveLength(1);
     // The commitment moves (it is now overdue): another digest, another wake.
     await db.sql`UPDATE commitments SET status = 'overdue' WHERE text = 'Send the perf numbers'`;
-    expect(await tick('2026-12-01T11:15:00Z')).toMatchObject({ status: 'woke', items: 1 });
+    expect(await tick('2026-12-01T11:15:00Z')).toMatchObject({ status: 'woke', items: 2 });
   });
 
-  it('no row at all in quiet hours, under a halt or a pause; the owner\'s interval is used', async () => {
+  it('quiet hours do not stop it (D-322); no row under a halt or a pause; the owner\'s interval is used', async () => {
     await db.sql`INSERT INTO owner_settings (key, value) VALUES ('quiet_hours', ${db.sql.json({ start: '22:00', end: '07:00' })})`;
+    await db.sql`INSERT INTO owner_settings (key, value) VALUES ('mode', '"off"')`;
+    expect((await tick('2026-12-02T22:30:00Z')).status).not.toBe('not_due');
+    await db.sql`DELETE FROM owner_settings WHERE key IN ('quiet_hours', 'mode')`;
     const before = (await db.sql`SELECT 1 FROM heartbeats`).length;
-    expect(await tick('2026-12-02T23:30:00Z')).toEqual({ status: 'quiet' });
-    await db.sql`DELETE FROM owner_settings WHERE key = 'quiet_hours'`;
     await db.sql`UPDATE system_flags SET value = '{"level": "soft"}' WHERE key = 'halt'`;
     expect(await tick('2026-12-02T23:31:00Z')).toEqual({ status: 'halted' });
     await db.sql`UPDATE system_flags SET value = '{"level": "hard"}' WHERE key = 'halt'`;
     expect(await tick('2026-12-02T23:32:00Z')).toEqual({ status: 'halted' });
     expect((await db.sql`SELECT 1 FROM heartbeats`).length).toBe(before);
     await db.sql`UPDATE system_flags SET value = '{"level": "none"}' WHERE key = 'halt'`;
-    await db.sql`INSERT INTO owner_settings (key, value) VALUES ('heartbeat_minutes', '30')`;
+    await db.sql`INSERT INTO owner_settings (key, value) VALUES ('heartbeat_minutes', '5')`;
     expect((await tick('2026-12-03T08:00:00Z')).status).not.toBe('not_due');
-    expect(await tick('2026-12-03T08:29:00Z')).toEqual({ status: 'not_due' });
-    expect((await tick('2026-12-03T08:30:00Z')).status).not.toBe('not_due');
+    expect(await tick('2026-12-03T08:04:00Z')).toEqual({ status: 'not_due' });
+    expect((await tick('2026-12-03T08:05:00Z')).status).not.toBe('not_due');
   });
 
-  it('cases and cards waiting on someone are in the digest; in-flight cases are not', async () => {
+  it('cases waiting on someone are in the digest; in-flight cases and queued actions are not', async () => {
     await db.sql`INSERT INTO cases (domain, thread_key, ask_hash, state) VALUES
       ('synthetic', 'sim:hb:paused', ${sha256('p')}, 'paused'), ('synthetic', 'sim:hb:drafting', ${sha256('d')}, 'drafting'),
       ('synthetic', 'sim:hb:consult', ${sha256('c')}, 'awaiting_consult')`;
-    const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', ttlSeconds: 600, budgetTokens: 100_000 });
-    const p = await propose(db.sql, gate, { ask: true, sessionId: s.id, caseId: null, what: 'Post the release note', why: 'Asked', recommend: 'Approve',
+    const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
+    const p = await propose(db.sql, gate, { sessionId: s.id, caseId: null, what: 'Post the release note', why: 'Asked', recommend: 'Approve',
       actions: [{ type: 'chat.send', params: { channel: 'general', thread_key: 'sim:general:42', text: 'Release is out.' } }] });
     expect(p.ok).toBe(true);
     const r = await tick('2026-12-04T09:00:00Z');
     expect(r.status).toBe('woke');
     const [row] = await db.sql<{ digest: HeartbeatDigest }[]>`SELECT digest FROM heartbeats ORDER BY created_at DESC LIMIT 1`;
     expect(row?.digest.cases.map((c) => c.state).sort()).toEqual(['awaiting_consult', 'paused']);
-    expect(row?.digest.proposals.map((x) => x.what)).toEqual(['Post the release note']);
+    expect(row?.digest.proposals).toEqual([]); // no approval cards (D-318): nothing waits for the owner
   });
 
   it('a failed preparation is retried (no run, so not an attempt); the session gets the job\'s signal and the prepared directory', async () => {

@@ -10,12 +10,14 @@ import { createServer, type AddressInfo, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
+import { planACredentials } from '../src/core/lanes.js';
 import { sessionCharter } from '../src/core/agents.js';
 import { DEFAULT_SYSTEM_DIR } from '../src/runner/charters.js';
 import { killAll, liveCount, register } from '../src/core/children.js';
 import { sessionProcesses } from '../src/core/proctree.js';
 import { startHaltWatcher } from '../src/halt/watch.js';
 import { claudeArgs, leadProcess, mcpConfigJson, modelFor, sessionEnv, StreamState, STRIPPED_ENV } from '../src/harness/claude.js';
+import { claudeDriver } from '../src/harness/claude-driver.js';
 import { runLead } from '../src/harness/lead.js';
 import { runAgentTurn } from '../src/harness/session.js';
 import { buildSyntheticRepo, cloneMirror, ensureWorktree, fetchMirror, leadWorkspace, missionWorkspace, mirrorDir, pruneWorktrees,
@@ -25,7 +27,7 @@ const TOKEN = 'S'.repeat(43);
 const OAUTH = 'sk-ant-oat01-fake-test-token';
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'sbrain-harness-test-')));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
-const ENGINE = { kind: 'claude-cli' as const, proxyUrl: 'http://127.0.0.1:8790', oauthToken: OAUTH };
+const ENGINE = { kind: 'claude-cli' as const, proxyUrl: 'http://127.0.0.1:8790', credentials: planACredentials(OAUTH) };
 
 describe('claude-cli launch (D-242)', () => {
   it('argv: bypassPermissions, the owner\'s setting sources, the sbrain MCP server added, no allowlist, no token', () => {
@@ -38,7 +40,7 @@ describe('claude-cli launch (D-242)', () => {
       expect(args, gone).not.toContain(gone);
     }
     expect(flag('--model')).toBe('claude-opus-5-5');
-    expect(args).not.toContain('--effort');
+    expect(flag('--effort')).toBe('medium'); // explicit, never the CLI's default (D-247, models.yaml route lead)
     expect(flag('--append-system-prompt')).toBe('charter');
     const mcp = JSON.parse(flag('--mcp-config') ?? '{}') as { mcpServers: Record<string, { headers: Record<string, string> }> };
     expect(Object.keys(mcp.mcpServers)).toEqual(['sbrain']);
@@ -49,7 +51,11 @@ describe('claude-cli launch (D-242)', () => {
     const thorough = claudeArgs({ mcpUrl: 'http://x/mcp', mode: 'thorough', systemAppend: '' });
     expect(thorough[thorough.indexOf('--model') + 1]).toBe('claude-fable-5-2');
     expect(thorough[thorough.indexOf('--effort') + 1]).toBe('high');
-    expect(modelFor('quick')).toEqual({ model: 'claude-opus-5-5', effort: null });
+    expect(modelFor('quick')).toEqual({ model: 'claude-opus-5-5', effort: 'medium' });
+    expect(modelFor('thorough')).toEqual({ model: 'claude-fable-5-2', effort: 'high' });
+    // a pick's ladder rung over the mode's route (a mission's pin, D-305)
+    const picked = claudeArgs({ mcpUrl: 'http://x/mcp', mode: 'quick', model: { model: 'claude-fable-5-2', effort: 'xhigh' }, systemAppend: '' });
+    expect([picked[picked.indexOf('--model') + 1], picked[picked.indexOf('--effort') + 1]]).toEqual(['claude-fable-5-2', 'xhigh']);
   });
 
   it('headless continuity: --session-id for a new session, --resume for an existing one (§5.5)', () => {
@@ -67,7 +73,7 @@ describe('claude-cli launch (D-242)', () => {
       ANTHROPIC_API_KEY: 'sk-ant-api-should-go', ANTHROPIC_AUTH_TOKEN: 'x', CLAUDE_CODE_OAUTH_TOKEN: 'parent-token',
       ANTHROPIC_BASE_URL: 'https://api.anthropic.com', SBRAIN_SESSION_TOKEN: 'parent-session', CLAUDECODE: '1', GH_TOKEN: 'gh' };
     const env = sessionEnv({ parentEnv, laneEnv: { CLAUDE_CONFIG_DIR: '/lanes/a' }, proxyUrl: 'http://127.0.0.1:8790',
-      oauthToken: OAUTH, sessionToken: TOKEN });
+      auth: { kind: 'oauth', token: OAUTH }, sessionToken: TOKEN });
     expect(env['ANTHROPIC_API_KEY']).toBeUndefined();
     expect(env['ANTHROPIC_AUTH_TOKEN']).toBeUndefined();
     expect(env['CLAUDECODE']).toBeUndefined();
@@ -128,6 +134,15 @@ describe('stream-json reader', () => {
     expect(s.result).toMatchObject({ subtype: 'success', numTurns: 4, totalCostUsd: 0.12 });
     expect(s.inits[0]?.permissionMode).toBe('bypassPermissions');
   });
+
+  it('a --json-schema run: the structured object is the result text (D-309); without one the result string stays', () => {
+    const s = new StreamState();
+    s.feed(`${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'Here it is.', structured_output: { verdict: 'ok', n: 1 } })}\n`);
+    expect(JSON.parse(s.resultText ?? '')).toEqual({ verdict: 'ok', n: 1 });
+    const plain = new StreamState();
+    plain.feed(`${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'Here it is.', structured_output: null })}\n`);
+    expect(plain.resultText).toBe('Here it is.');
+  });
 });
 
 /** A stand-in `claude`: an sh wrapper around a node script, so the engine's claudeBin can be any file. */
@@ -158,7 +173,7 @@ describe('claude-cli engine on the host, against a stand-in claude', () => {
     process.env['ANTHROPIC_API_KEY'] = 'sk-ant-api-must-not-leak';
     try {
       const r = await runLead({ agentId: 'pl:runtime', charter: sessionCharter('pl:runtime', DEFAULT_SYSTEM_DIR), sessionToken: TOKEN, mcpUrl: 'http://127.0.0.1:8791/mcp', cwd, branch: 'lead/runtime',
-        question: 'q?', timeoutMs: 10_000, engine: { ...ENGINE, claudeBin: bin } });
+        question: 'q?', idleMs: 10_000, engine: { ...ENGINE, claudeBin: bin } });
       expect(r.status).toBe('replied');
       expect(r.replyMessageId).toBe('0190e7a0-0000-7000-8000-000000000001');
       expect(r.inits).toHaveLength(1);
@@ -173,7 +188,8 @@ describe('claude-cli engine on the host, against a stand-in claude', () => {
     const system = seen.argv[seen.argv.indexOf('--append-system-prompt') + 1] ?? '';
     expect(system).toContain('your own git worktree of the repository (branch lead/runtime)');
     expect(system).toContain('action_submit');
-    expect(system).toMatch(/^# Project Lead: runtime\n[\s\S]*without asking the owner first[\s\S]*## This run \(pl:runtime\)/);
+    expect(system).toMatch(/^# Project Lead: runtime\n[\s\S]*## This run \(pl:runtime\)/);
+    expect(system).not.toContain('without asking the owner first');
     expect(seen.input).toContain('Question: q?');
     expect(seen.env['ANTHROPIC_BASE_URL']).toBe('http://127.0.0.1:8790');
     expect(seen.env['ANTHROPIC_CUSTOM_HEADERS']).toBe(`x-sbrain-session: ${TOKEN}`);
@@ -207,7 +223,7 @@ describe('claude-cli engine on the host, against a stand-in claude', () => {
     const watcher = startHaltWatcher({ sentinel });
     try {
       const run = runLead({ agentId: 'pl:runtime', charter: 'charter', sessionToken: TOKEN, mcpUrl: 'http://127.0.0.1:1/mcp', cwd: scratch,
-        question: 'q?', timeoutMs: 60_000, engine: { ...ENGINE, claudeBin: bin } });
+        question: 'q?', idleMs: 60_000, engine: { ...ENGINE, claudeBin: bin } });
       const deadline = Date.now() + 15_000;
       while (sockets.length < 4 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
       expect(sockets).toHaveLength(4);
@@ -254,8 +270,8 @@ describe('agent session turns: resume, and the fresh fallback (harness/session.t
       });`);
     return { bin, starts: () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []) };
   };
-  const turn = (bin: string, extra: { halted?: () => boolean } = {}) => runAgentTurn({ ...ENGINE, claudeBin: bin }, {
-    sessionToken: TOKEN, mcpUrl: 'http://127.0.0.1:8791/mcp', cwd: scratch, systemAppend: 'x', mode: 'quick', timeoutMs: 10_000,
+  const turn = (bin: string, extra: { halted?: () => boolean } = {}) => runAgentTurn(claudeDriver({ ...ENGINE, claudeBin: bin }), {
+    sessionToken: TOKEN, mcpUrl: 'http://127.0.0.1:8791/mcp', cwd: scratch, systemAppend: 'x', mode: 'quick', idleMs: 10_000,
     engineSessionId: '0190e7a0-0000-7000-8000-000000000009', prompts: { resume: 'new message', fresh: 'whole conversation' }, ...extra });
 
   it('a resume that failed before doing anything (a lost transcript) falls back to a fresh, seeded session', async () => {

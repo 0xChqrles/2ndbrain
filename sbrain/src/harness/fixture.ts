@@ -1,8 +1,11 @@
 // The `fixture` Lead engine (D-74): no model, fully deterministic. It plays a Lead against the real MCP endpoint over
 // HTTP (initialize → tools/list → tools/call consult_reply) with a scripted reply, so CI exercises the whole consult
-// path (auth, tool listing, the evaluated action, the agent_messages rows) without a model or the network.
+// path (auth, tool listing, the evaluated action, the agent_messages rows) without a model or the network. Background
+// sessions (missions, their reports, the heartbeat) reach it through fixtureDriver, the CodingAgentDriver (./driver.ts,
+// plan M1) that answers with the scripted `agentRunReply`.
 
 import { register } from '../core/children.js';
+import type { CodingAgentDriver } from './driver.js';
 import type { LeadPromptInput } from './prompt.js';
 
 /** The tools a consult needs from the gate's listing (every session sees every tool, §5.2). */
@@ -30,7 +33,34 @@ export interface FixtureEngine {
   agentRunReply?: string | ((ctx: { agentId: string; purpose: string; prompt: string; cwd: string }) => string | Promise<string>);
 }
 
-
+/**
+ * The fixture's CodingAgentDriver: each turn answers with `agentRunReply` (given the session's agent, purpose and
+ * working directory and the turn's prompt), no process, no usage, no engine session. Without a scripted reply, or for
+ * a session that does not say who runs it, the open fails as a background run on the fixture engine always has.
+ */
+export function fixtureDriver(engine: FixtureEngine): CodingAgentDriver {
+  return {
+    engine: 'fixture',
+    async open(o) {
+      const reply = engine.agentRunReply;
+      const who = o.who;
+      if (reply === undefined || who === undefined) throw new Error('background agent runs need the claude-cli engine');
+      return {
+        engine: 'fixture',
+        engineSessionId: null,
+        async turn(prompt, t) {
+          const started = Date.now();
+          const text = typeof reply === 'function' ? await reply({ agentId: who.agentId, purpose: who.purpose, prompt, cwd: o.cwd }) : reply;
+          t.onEvent?.({ kind: 'finished', isError: false });
+          return { ok: true, text, toolCalls: [], durationMs: Date.now() - started };
+        },
+        interrupt: () => undefined,
+        usage: () => null,
+        close: async () => undefined,
+      };
+    },
+  };
+}
 
 export interface FixtureOutcome {
   replyMessageId: string | null;
@@ -45,9 +75,11 @@ interface RpcReply {
 }
 
 export async function runFixture(engine: FixtureEngine,
-  i: LeadPromptInput & { sessionToken: string; mcpUrl: string; cwd: string; timeoutMs: number; signal?: AbortSignal })
+  i: LeadPromptInput & { sessionToken: string; mcpUrl: string; cwd: string; idleMs?: number | undefined; signal?: AbortSignal })
   : Promise<FixtureOutcome> {
-  const signal = i.signal ? AbortSignal.any([i.signal, AbortSignal.timeout(i.timeoutMs)]) : AbortSignal.timeout(i.timeoutMs);
+  // A scripted fixture makes no progress between its calls: the idle limit bounds the whole run (tests only).
+  const limits = [...(i.signal ? [i.signal] : []), ...(i.idleMs !== undefined ? [AbortSignal.timeout(i.idleMs)] : [])];
+  const signal = AbortSignal.any(limits);
   let nextId = 1;
   let protocolVersion: string | null = null;
   const post = async (method: string, params?: unknown, notify = false): Promise<RpcReply | null> => {

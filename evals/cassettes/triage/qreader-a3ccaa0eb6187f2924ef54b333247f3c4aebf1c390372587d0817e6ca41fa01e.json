@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "a3ccaa0eb6187f2924ef54b333247f3c4aebf1c390372587d0817e6ca41fa01e",
+  "output": {
+    "v": 1,
+    "kind": "request",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.9,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Someone should look at the flaky strategy test before the demo",
+        "quote": "Would be great if someone could look at the flaky strategy test before the demo.",
+        "explicitness": "implicit",
+        "addressee_hint": "group",
+        "due_text": "before the demo"
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "soon",
+    "gist": "Alex asks the runtime channel for someone to look at the flaky strategy test before the demo."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 424,
+    "cacheReadTokens": 2884,
+    "cacheWriteTokens": 1300,
+    "thinkingTokens": 0,
+    "durationMs": 3214,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:20:58.579Z"
+}

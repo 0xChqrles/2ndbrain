@@ -5,9 +5,10 @@
 // else on the machine (D-239).
 
 import { describe, expect, it } from 'vitest';
+import { planACredentials } from '../src/core/lanes.js';
 import { claudeArgs, leadProcess, type ClaudeCliEngine } from '../src/harness/claude.js';
 
-const engine: ClaudeCliEngine = { kind: 'claude-cli', proxyUrl: 'http://127.0.0.1:8790', oauthToken: 'sk-ant-oat01-x'.padEnd(40, 'x') };
+const engine: ClaudeCliEngine = { kind: 'claude-cli', proxyUrl: 'http://127.0.0.1:8790', credentials: planACredentials('sk-ant-oat01-x'.padEnd(40, 'x')) };
 const SESSION_TOKEN = 'T'.repeat(43);
 const SID = '00000000-0000-4000-8000-000000000000';
 

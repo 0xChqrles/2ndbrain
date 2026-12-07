@@ -22,11 +22,12 @@ import type { Logger } from '../core/log.js';
  * Every task orch runs (the allowlist). `lead.turn` is one turn of an owner conversation with any agent session (a
  * project Lead, the CoS, D-277); `telegram.reply` pushes a Telegram turn's stored reply to where the owner wrote, retried
  * on its own until it is delivered (D-280); `cos.heartbeat` wakes the CoS on a non-empty heartbeat digest; `mission.run`
- * (queued by the `mission_start` tool) runs a mission on the missions' own worker, and `mission.report` hands its report
- * to the agent that owns it (plan A8, A9; D-281).
+ * (queued by the `mission_start` tool) runs a mission on the missions' own worker, `mission.xreview` has the other vendor
+ * review a mission that committed code (§10.7, D-309), and `mission.report` hands its report to the agent that owns it
+ * (plan A8, A9; D-281).
  */
 export const TASKS = ['normalize', 'route', 'qread', 'case.open', 'consult', 'cos.case', 'draft', 'propose', 'notify',
-  'thread.close', 'lead.turn', 'telegram.reply', 'cos.heartbeat', 'mission.run', 'mission.report'] as const;
+  'thread.close', 'lead.turn', 'telegram.reply', 'cos.heartbeat', 'mission.run', 'mission.xreview', 'mission.report'] as const;
 export type TaskName = (typeof TASKS)[number];
 
 /**
@@ -184,14 +185,25 @@ export async function requeueOrphanedJobs(sql: Db): Promise<number> {
 
 export type RunOutcome = 'none' | 'done' | 'retry' | 'failed' | 'lost';
 
-/** Claims and runs one job. Never throws for a handler error (it is recorded on the job). */
-export async function runOneJob(sql: Sql, opts: WorkerOptions): Promise<RunOutcome> {
+type ClaimedJob = NonNullable<Awaited<ReturnType<typeof claimNext>>>;
+
+/** Claims the next runnable job of the worker's tasks, or null. */
+async function claimOne(sql: Sql, opts: WorkerOptions): Promise<ClaimedJob | null> {
   const all = Object.keys(opts.handlers).filter(isTask);
   const tasks = opts.taskFilter ? await opts.taskFilter(all) : all;
-  if (tasks.length === 0) return 'none';
+  if (tasks.length === 0) return null;
+  return (await claimNext(sql, tasks, opts.leaseMs ?? DEFAULT_LEASE_MS)) ?? null;
+}
+
+/** Claims and runs one job. Never throws for a handler error (it is recorded on the job). */
+export async function runOneJob(sql: Sql, opts: WorkerOptions): Promise<RunOutcome> {
+  const job = await claimOne(sql, opts);
+  return job === null ? 'none' : runClaimed(sql, opts, job);
+}
+
+/** Runs a claimed job: its handler under a renewed lease, then done, retry, failed or lost. */
+async function runClaimed(sql: Sql, opts: WorkerOptions, job: ClaimedJob): Promise<RunOutcome> {
   const leaseMs = opts.leaseMs ?? DEFAULT_LEASE_MS;
-  const job = await claimNext(sql, tasks, leaseMs);
-  if (!job) return 'none';
   const handler = opts.handlers[job.task];
   const ref = { id: job.id, attempt: job.attempts, maxAttempts: job.max_attempts };
   if (!handler) return failJob(sql, ref, 'no_handler', { permanent: true });
@@ -245,33 +257,44 @@ export interface Stoppable {
   stop(): Promise<void>;
 }
 
-/** `concurrency` loops that each claim and run jobs, sleeping `pollMs` when the queue is empty. */
-export function startWorker(sql: Sql, opts: WorkerOptions & { concurrency?: number; pollMs?: number }): Stoppable {
+/**
+ * Claims jobs as they become runnable and runs each one at once, without waiting for the others: no concurrency cap
+ * (D-317), every claimed job runs in parallel. Sleeps `pollMs` when nothing is claimable. Claiming is the same
+ * leased, fenced claim (FOR UPDATE SKIP LOCKED), so running more at once never runs a job twice.
+ */
+export function startWorker(sql: Sql, opts: WorkerOptions & { pollMs?: number }): Stoppable {
   let stopping = false;
-  const sleepers = new Set<() => void>();
+  let wake: (() => void) | null = null;
+  const running = new Set<Promise<void>>();
   const loop = async (): Promise<void> => {
     while (!stopping) {
-      let outcome: RunOutcome = 'none';
+      let job: ClaimedJob | null = null;
       try {
-        outcome = await runOneJob(sql, opts);
+        job = await claimOne(sql, opts);
       } catch (err) {
         opts.log?.error('job loop error', { error: err instanceof Error ? err.name : 'unknown' });
       }
-      if (outcome === 'none' && !stopping) {
-        await new Promise<void>((resolve) => {
-          const wake = (): void => { clearTimeout(t); sleepers.delete(wake); resolve(); };
-          const t = setTimeout(wake, opts.pollMs ?? 250);
-          sleepers.add(wake);
-        });
+      if (job !== null) {
+        const p: Promise<void> = runClaimed(sql, opts, job)
+          .then(() => undefined, (err: unknown) => opts.log?.error('job loop error', { error: err instanceof Error ? err.name : 'unknown' }))
+          .finally(() => { running.delete(p); });
+        running.add(p);
+        continue;
       }
+      if (stopping) break;
+      await new Promise<void>((resolve) => {
+        const t = setTimeout(() => { wake = null; resolve(); }, opts.pollMs ?? 250);
+        wake = () => { clearTimeout(t); wake = null; resolve(); };
+      });
     }
   };
-  const loops = Array.from({ length: Math.max(1, opts.concurrency ?? 2) }, loop);
+  const main = loop();
   return {
     async stop() {
       stopping = true;
-      for (const wake of [...sleepers]) wake();
-      await Promise.all(loops);
+      wake?.();
+      await main;
+      await Promise.all([...running]);
     },
   };
 }

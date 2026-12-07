@@ -13,13 +13,17 @@
 //                          brief, [Confirm k] bulk-confirms the listed bulk-confirmable claims (D-192)
 //
 // What it covers: everything not listed by an earlier brief (claims, asks), the open commitments due within a week
-// or overdue (both sides), the pending decisions, and counts since the previous brief.
+// or overdue (both sides), the pending decisions, and counts since the previous brief. Then the `Lanes:` line (step 4,
+// plan B1, D-295): each Claude plan and codex account (binding window, utilization, reset or refusal) and the API lanes'
+// spend this month, information only (llmproxy/headroom.ts, the picker's own inputs); omitted when nothing
+// was observed, so replay and selftest output stay byte-stable. It replaces the health line's `plan <window> <n>%`.
 
 import { createHash } from 'node:crypto';
 import type { Db, Sql } from '../core/db.js';
 import type { Now } from '../core/clock.js';
 import type { JsonObject } from '../core/hash.js';
 import type { Logger } from '../core/log.js';
+import { lanesText, readHeadroom, type HeadroomConfig, type LaneHeadroom } from '../llmproxy/headroom.js';
 import { bulkConfirmable, confirmClaims, rejectClaims } from '../gate/claims.js';
 import type { GateDeps } from '../gate/gateway.js';
 import { addDays, localParts, zonedTime } from './deadline.js';
@@ -32,8 +36,6 @@ export const DEFAULT_BRIEF_TIME = '08:30';
 export const BRIEF_MAX_LINES = 12;
 /** Commitments due within this many days are listed [ASSUMPTION: a week, so Wed's brief shows Fri's]. */
 export const DUE_HORIZON_DAYS = 7;
-/** Asks older than this are no longer offered (an old implicit ask is not worth a [handle]) [ASSUMPTION]. */
-export const ASK_MAX_AGE_DAYS = 7;
 /** Items named per line before "+k more". */
 const PER_LINE = 3;
 /** Items with their own buttons per brief; the rest wait for the next one. */
@@ -49,11 +51,15 @@ export interface BriefDeps {
   now: Now;
   notifier: Notifier;
   log?: Logger;
+  /** The configured lanes for the Lanes line (serve: the lane picker's); absent: the observed lanes. */
+  lanes?: HeadroomConfig | null;
 }
 
 /** The brief's deps from orch's. */
-export function briefDeps(d: { sql: Sql; gate: GateDeps; now: Now; steps: { notifier: Notifier }; log?: Logger }): BriefDeps {
-  return { sql: d.sql, gate: d.gate, now: d.now, notifier: d.steps.notifier, ...(d.log ? { log: d.log } : {}) };
+export function briefDeps(d: { sql: Sql; gate: GateDeps; now: Now; steps: { notifier: Notifier }; log?: Logger;
+  picker?: { pool: HeadroomConfig } | null }): BriefDeps {
+  return { sql: d.sql, gate: d.gate, now: d.now, notifier: d.steps.notifier, ...(d.log ? { log: d.log } : {}),
+    ...(d.picker ? { lanes: d.picker.pool } : {}) };
 }
 
 // ─────────────────────────────── content ───────────────────────────────
@@ -76,21 +82,18 @@ export interface BriefContent {
   more: { newCommitments: number; asks: number; confirmable: number };
   counts: {
     unrouted: number;
-    /** Inbound messages stored but not read: their sender was over the Q-read quota (R9, D-189). */
-    quota: number;
     /** Notifications the notifier routed to the brief (`delivery = 'brief'`), and what the first two were. */
     briefed: number;
     briefedWhat: string[];
     silent: number;
-    capHit: number;
     events: number;
     failures: number;
     tokens: number;
-    /** The binding plan window's utilization (0–1), when the proxy has seen one. */
-    plan: { window: string; utilization: number } | null;
     /** The last time a card or alert reached the owner (null: none since `since`). */
     lastNeeded: Date | null;
   };
+  /** Each lane's headroom (llmproxy/headroom.ts); the Lanes line is omitted when none was observed. */
+  lanes: LaneHeadroom[];
 }
 
 export interface CommitmentLine {
@@ -108,6 +111,8 @@ interface Marks {
   now: Date;
   since: Date;
   sinceDb: Date;
+  /** The lanes the Lanes line reports (BriefDeps.lanes). */
+  lanes?: HeadroomConfig | null;
 }
 
 const clip = (s: string, n = ITEM_TEXT_MAX): string => {
@@ -174,13 +179,12 @@ export async function selectBrief(sql: Db, m: Marks): Promise<BriefContent> {
   const dueMe = listed.filter((k) => k.side === 'me').map(line).sort(byOverdue);
   const dueThem = listed.filter((k) => k.side === 'them').map(line).sort(byOverdue);
 
-  const askAge = new Date(now.getTime() - ASK_MAX_AGE_DAYS * 86_400_000);
   const asks = await sql<{ event_id: string; ask_index: number; who: string | null; text: string | null; reason: string; domain: string }[]>`
     SELECT s.event_id, (a->>'index')::int AS ask_index, au.name AS who,
            s.result #>> ARRAY['output', 'asks', a->>'index', 'text'] AS text, a->>'reason' AS reason, e.domain
     FROM event_stages s JOIN events e ON e.id = s.event_id LEFT JOIN entities au ON au.id = e.author_id
     CROSS JOIN LATERAL jsonb_array_elements(coalesce(s.result->'asks', '[]'::jsonb)) a
-    WHERE s.stage = 'qread' AND a->>'triage' = 'brief' AND e.occurred_at >= ${askAge}
+    WHERE s.stage = 'qread' AND a->>'triage' = 'brief'
       AND NOT EXISTS (SELECT 1 FROM brief_items i WHERE i.event_id = s.event_id AND i.ask_index = (a->>'index')::int)
     ORDER BY e.occurred_at, s.event_id, (a->>'index')::int`;
 
@@ -191,18 +195,15 @@ export async function selectBrief(sql: Db, m: Marks): Promise<BriefContent> {
       AND NOT EXISTS (SELECT 1 FROM brief_items i WHERE i.claim_id = c.id)
     ORDER BY c.created_at, c.id`).filter(bulkConfirmable);
 
-  const [c] = await sql<{ unrouted: number; quota: number; briefed: number; silent: number; cap_hit: number; events: number; failures: number;
+  const [c] = await sql<{ unrouted: number; briefed: number; silent: number; events: number; failures: number;
     tokens: string; last_needed: Date | null }[]>`
     SELECT
       (SELECT count(*)::int FROM events e JOIN event_stages r ON r.event_id = e.id AND r.stage = 'route'
         WHERE e.direction = 'in' AND e.occurred_at >= ${m.since} AND r.result->>'next' = 'qread'
           AND r.result->>'project_id' IS NULL) AS unrouted,
-      (SELECT count(*)::int FROM events e JOIN event_stages r ON r.event_id = e.id AND r.stage = 'route'
-        WHERE e.occurred_at >= ${m.since} AND r.result->>'next' = 'sender_quota') AS quota,
       (SELECT count(*)::int FROM notifications WHERE delivery = 'brief' AND briefed_at IS NULL) AS briefed,
       (SELECT count(*)::int FROM notifications WHERE delivery = 'log' AND created_at >= ${m.sinceDb}
         AND coalesce(reason, '') NOT LIKE 'skipped:%') AS silent,
-      (SELECT count(*)::int FROM notifications WHERE badges @> ARRAY['interrupt cap hit'] AND created_at >= ${m.sinceDb}) AS cap_hit,
       (SELECT count(*)::int FROM events WHERE occurred_at >= ${m.since} AND occurred_at <= ${now}) AS events,
       (SELECT count(*)::int FROM jobs WHERE status = 'failed' AND updated_at >= ${m.sinceDb}) AS failures,
       (SELECT coalesce(sum(tokens), 0)::text FROM ledger WHERE kind = 'settle' AND at >= ${m.sinceDb}) AS tokens,
@@ -211,8 +212,8 @@ export async function selectBrief(sql: Db, m: Marks): Promise<BriefContent> {
   const briefedWhat = (await sql<{ what: string | null }[]>`
     SELECT coalesce(n.body->>'what', p.what, n.kind) AS what FROM notifications n LEFT JOIN proposals p ON p.id = n.proposal_id
     WHERE n.delivery = 'brief' AND n.briefed_at IS NULL ORDER BY n.created_at, n.id LIMIT 2`).map((r) => clip(r.what ?? '', 50));
-  const [plan] = await sql<{ window_name: string; utilization: number | null }[]>`
-    SELECT window_name, utilization FROM plan_windows WHERE representative ORDER BY observed_at DESC LIMIT 1`;
+  // Plan windows reset on real time, like the picker's reads: the wall clock, not the dev sim clock.
+  const lanes = await readHeadroom(sql, m.lanes ?? {});
 
   for (const x of [...newCommitments, ...asks, ...confirmable]) domains.add(x.domain);
   return {
@@ -227,10 +228,10 @@ export async function selectBrief(sql: Db, m: Marks): Promise<BriefContent> {
     confirmable: confirmable.slice(0, MAX_CONFIRMABLE).map((x) => ({ claimId: x.id, kind: x.kind, text: x.text })),
     more: { newCommitments: Math.max(0, newCommitments.length - MAX_NEW_COMMITMENTS), asks: Math.max(0, asks.length - MAX_ASKS),
       confirmable: Math.max(0, confirmable.length - MAX_CONFIRMABLE) },
-    counts: { unrouted: c?.unrouted ?? 0, quota: c?.quota ?? 0, briefed: c?.briefed ?? 0, briefedWhat, silent: c?.silent ?? 0, capHit: c?.cap_hit ?? 0,
+    counts: { unrouted: c?.unrouted ?? 0, briefed: c?.briefed ?? 0, briefedWhat, silent: c?.silent ?? 0,
       events: c?.events ?? 0, failures: c?.failures ?? 0, tokens: Number(c?.tokens ?? 0),
-      plan: plan && plan.utilization !== null ? { window: plan.window_name, utilization: plan.utilization } : null,
       lastNeeded: c?.last_needed ?? null },
+    lanes,
   };
 }
 
@@ -321,14 +322,14 @@ export function renderBrief(b: BriefContent): RenderedBrief {
   const c = b.counts;
   const also = [
     c.briefed > 0 ? `${c.briefed} held for the brief${c.briefedWhat.length > 0 ? ` (${c.briefedWhat.join('; ')}${c.briefed > c.briefedWhat.length ? '; …' : ''})` : ''}` : null,
-    c.capHit > 0 ? `${c.capHit} over the interrupt cap` : null,
     c.silent > 0 ? `${c.silent} handled silently` : null,
     c.unrouted > 0 ? `${c.unrouted} unrouted` : null,
-    c.quota > 0 ? `${c.quota} not read (sender over quota)` : null,
   ].filter((x): x is string => x !== null);
   if (also.length > 0) lines.push(`Also: ${also.join(' · ')}`);
+  const lanes = lanesText(b.lanes, tz);
+  if (lanes !== null) lines.push(`Lanes: ${lanes}`);
   const health = [`${c.events} event${c.events === 1 ? '' : 's'}`, `${c.failures} failure${c.failures === 1 ? '' : 's'}`,
-    `${tokensLabel(c.tokens)} plan tokens`, ...(c.plan ? [`plan ${c.plan.window} ${Math.round(c.plan.utilization * 100)}%`] : [])].join(', ');
+    `${tokensLabel(c.tokens)} plan tokens`].join(', ');
   const head = b.decisions.length > 0 ? `${b.decisions.length} decision${b.decisions.length === 1 ? '' : 's'} waiting`
     : `Nothing needed you since ${dayTime(c.lastNeeded ?? b.since, tz)}`;
   lines.push(`${head} · ${health}`);
@@ -354,7 +355,7 @@ export interface BuiltBrief {
  * Today's brief (owner-local date), built once: a second call returns the stored one. The brief-tier notifications
  * it lists are marked `briefed_at` in the same transaction.
  */
-export async function buildBrief(deps: Pick<BriefDeps, 'sql' | 'gate' | 'now'>): Promise<BuiltBrief> {
+export async function buildBrief(deps: Pick<BriefDeps, 'sql' | 'gate' | 'now' | 'lanes'>): Promise<BuiltBrief> {
   const now = deps.now();
   return deps.sql.begin(async (tx) => {
     await tx`SELECT pg_advisory_xact_lock(${BRIEF_LOCK})`;
@@ -362,11 +363,11 @@ export async function buildBrief(deps: Pick<BriefDeps, 'sql' | 'gate' | 'now'>):
     const date = isoDate(now, a.timeZone);
     const [existing] = await tx<{ id: string; card_text: string }[]>`SELECT id, card_text FROM briefs WHERE local_date = ${date}::date`;
     if (existing) return { id: existing.id, created: false, text: existing.card_text };
-    const m = await marks(tx, now, a.timeZone);
+    const m = { ...(await marks(tx, now, a.timeZone)), lanes: deps.lanes ?? null };
     const content = await selectBrief(tx, m);
     const r = renderBrief(content);
     const counts = { ...content.counts, synthetic: content.synthetic, lastNeeded: content.counts.lastNeeded?.toISOString() ?? null,
-      plan: content.counts.plan } as unknown as JsonObject;
+      lanes: lanesText(content.lanes, a.timeZone) } as unknown as JsonObject;
     const [row] = await tx<{ id: string }[]>`
       INSERT INTO briefs (local_date, time_zone, since, built_at, since_db, card_text, rendered_hash, counts)
       VALUES (${date}::date, ${a.timeZone}, ${m.since}, ${now}, ${m.sinceDb}, ${r.text}, ${briefHash(r.text)}, ${tx.json(counts)})

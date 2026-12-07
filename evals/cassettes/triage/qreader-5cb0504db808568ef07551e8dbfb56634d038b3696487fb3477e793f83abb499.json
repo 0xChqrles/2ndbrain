@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "5cb0504db808568ef07551e8dbfb56634d038b3696487fb3477e793f83abb499",
+  "output": {
+    "v": 1,
+    "kind": "request",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.85,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Envoyer à Bob la liste des dépendances du scheduler",
+        "quote": "Pouvez-vous m'envoyer la liste des dépendances du scheduler d'ici vendredi ?",
+        "explicitness": "explicit",
+        "addressee_hint": "group",
+        "due_text": "d'ici vendredi"
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "normal",
+    "gist": "Bob, the external security auditor, asks the group for the scheduler's dependency list by Friday."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 501,
+    "cacheReadTokens": 2884,
+    "cacheWriteTokens": 1327,
+    "thinkingTokens": 53,
+    "durationMs": 3824,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:19:55.363Z"
+}

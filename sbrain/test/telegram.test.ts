@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { attachmentExcerpt, attachmentPath } from '../src/core/attachments.js';
+import { attachmentText, attachmentPath } from '../src/core/attachments.js';
 import type { Logger } from '../src/core/log.js';
 import type { TelegramApi, TelegramLiveHandlers, TgDialog, TgItem, TgState } from '../src/conn/telegram/api.js';
 import { runTelegramConnector } from '../src/conn/telegram/connector.js';
@@ -120,13 +120,12 @@ describe('dedup keys, peers and scope', () => {
     expect(peerKey({ _: 'PeerChannel', channelId: '7' })).toBe('-1007');
   });
 
-  it('reads private chats and groups by default, channels only when listed, never excluded chats', () => {
-    const scope = TelegramScope.parse({ channels: ['-1001700000002'], exclude: ['-4000000001'] });
+  it('reads every chat by default, broadcast channels included (D-321), never excluded chats', () => {
+    const scope = TelegramScope.parse({ exclude: ['-4000000001'] });
     const chat = (peer: string, kind: TgChat['kind']): TgChat => ({ peer, kind, title: null });
     expect(inScope(TelegramScope.parse({}), chat('5000000002', 'user'))).toBe(true);
     expect(inScope(TelegramScope.parse({}), chat('-1001700000001', 'supergroup'))).toBe(true);
-    expect(inScope(TelegramScope.parse({}), chat('-1001700000002', 'channel'))).toBe(false);
-    expect(inScope(scope, chat('-1001700000002', 'channel'))).toBe(true);
+    expect(inScope(TelegramScope.parse({}), chat('-1001700000002', 'channel'))).toBe(true);
     expect(inScope(scope, chat('-4000000001', 'group'))).toBe(false);
   });
 
@@ -225,19 +224,19 @@ describe.skipIf(!TEST_DB_URL)('Telegram ingestion (live database)', () => {
     await expect(loadTelegramSource(db.sql, 'tg-slack', OWNER, null)).rejects.toThrow(/not a telegram_user source/);
     await expect(loadTelegramSource(db.sql, 'tg-paused', OWNER, null)).rejects.toThrow(/paused/);
     await expect(loadTelegramSource(db.sql, 'tg-other', OWNER, null)).rejects.toThrow(/another account/);
-    expect(SRC).toMatchObject({ account: OWNER, files: { dataDir, maxBytes: 1024 }, scope: { channels: [], exclude: [] } });
+    expect(SRC).toMatchObject({ account: OWNER, files: { dataDir, maxBytes: 1024 }, scope: { exclude: [] } });
   });
 
-  it('stores each message version once, skips out-of-scope chats and anything that is not a message', async () => {
+  it('stores each message version once, channel posts included (D-321); skips anything that is not a message', async () => {
     const r = await storeItems(db.sql, SRC, [item('private-in'), item('private-in'), item('private-out'), item('private-edited'),
       item('group-mention'), item('service-join'), item('channel-post-photo'), { chat: ALEX, message: { _: 'MessageEmpty', id: 9 }, attachments: [] }], 'live');
-    expect(r).toEqual({ stored: 5, duplicates: 1, skipped: 2 });
+    expect(r).toEqual({ stored: 6, duplicates: 1, skipped: 1 });
     const [row] = await db.sql<{ account: string; payload: unknown }[]>`
       SELECT account, payload FROM raw_inbound WHERE external_id = '5000000002:102:e1796115720'`;
     expect(row?.account).toBe(OWNER);
     expect(normalizeTelegram(row?.payload)).toMatchObject({ kind: 'edit', direction: 'out' });
     expect(await storeItems(db.sql, SRC, [item('private-in')], 'history')).toEqual({ stored: 0, duplicates: 1, skipped: 0 });
-    expect(await rawCount()).toBe(5);
+    expect(await rawCount()).toBe(6);
   });
 
   it("stores a bot sender's flag with the message (D-265)", async () => {
@@ -267,7 +266,7 @@ describe.skipIf(!TEST_DB_URL)('Telegram ingestion (live database)', () => {
     const stored = rows.find((r) => r.status === 'stored');
     expect(stored?.original_link).toBe('https://t.me/c/1700000001/4242');
     expect(await attachmentPath(db.sql, dataDir, stored?.id ?? '')).toBe(join(dataDir, 'files', stored?.sha256 ?? ''));
-    expect(await attachmentExcerpt(db.sql, dataDir, stored?.id ?? '')).toBe(text);
+    expect(await attachmentText(db.sql, dataDir, stored?.id ?? '')).toBe(text);
     expect(await attachmentPath(db.sql, dataDir, rows[0]?.id ?? '')).toBeNull();
     expect(downloads).toBe(1);
 
@@ -293,7 +292,7 @@ describe.skipIf(!TEST_DB_URL)('Telegram ingestion (live database)', () => {
     expect(JSON.parse((await cursor(PTS_CURSOR)) ?? 'null')).toEqual({ pts: 120, qts: 0, date: 1796115700 });
   });
 
-  it('history: backfills a window on the first sweep, then only what is past the cursor; channels only when listed', async () => {
+  it('history: the first sweep reads the whole history of every chat, channels included, then only what is past the cursor (D-321)', async () => {
     const f = new FakeTelegram();
     const old = Math.floor(NOW.getTime() / 1000) - 30 * 86_400;
     const recent = Math.floor(NOW.getTime() / 1000) - 3_600;
@@ -303,11 +302,11 @@ describe.skipIf(!TEST_DB_URL)('Telegram ingestion (live database)', () => {
       { chat: NEWS, messages: [msgItem(NEWS, 7, recent)] },
     ];
     const r = await sweepHistory(db.sql, SRC, f, { now: NOW, pageSize: 2 });
-    expect(r).toMatchObject({ chats: 2, stored: 7, incomplete: [] });
+    expect(r).toMatchObject({ chats: 3, stored: 9, incomplete: [] });
     expect(await cursor(historyCursorKey(ALEX.peer))).toBe('3');
     expect(await cursor(historyCursorKey(PARTNERS.peer))).toBe('14');
-    expect(await cursor(historyCursorKey(NEWS.peer))).toBeNull();
-    expect(await db.sql`SELECT 1 FROM raw_inbound WHERE external_id = '5000000002:1'`).toHaveLength(0);
+    expect(await cursor(historyCursorKey(NEWS.peer))).toBe('7');
+    expect(await db.sql`SELECT 1 FROM raw_inbound WHERE external_id = '5000000002:1'`).toHaveLength(1);
 
     // Nothing new: no history call at all. Something new: fetched from the cursor.
     f.historyCalls.length = 0;
@@ -319,20 +318,20 @@ describe.skipIf(!TEST_DB_URL)('Telegram ingestion (live database)', () => {
     expect(await cursor(historyCursorKey(ALEX.peer))).toBe('4');
   });
 
-  it('history: a capped or failing chat keeps its cursor and does not block the others', async () => {
+  it('history: a busy chat is read to its end (no page cap); a failing one keeps its cursor and blocks no other', async () => {
     const f = new FakeTelegram();
     const recent = Math.floor(NOW.getTime() / 1000) - 3_600;
     f.chats = [
       { chat: PARTNERS, messages: Array.from({ length: 5 }, (_, i) => msgItem(PARTNERS, 10 + i, recent + i)) },
       { chat: ALEX, messages: [msgItem(ALEX, 2, recent)] },
     ];
-    const r = await sweepHistory(db.sql, SRC, f, { now: NOW, pageSize: 2, maxPages: 2 });
-    expect(r).toMatchObject({ stored: 5, incomplete: [PARTNERS.peer] });
-    expect(await cursor(historyCursorKey(PARTNERS.peer))).toBeNull();
+    const r = await sweepHistory(db.sql, SRC, f, { now: NOW, pageSize: 2 }); // 3 pages of 2
+    expect(r).toMatchObject({ stored: 6, incomplete: [] });
+    expect(await cursor(historyCursorKey(PARTNERS.peer))).toBe('14');
     expect(await cursor(historyCursorKey(ALEX.peer))).toBe('2');
     f.history = async () => { throw new Error('FLOOD_WAIT'); };
     f.chats[1]?.messages.push(msgItem(ALEX, 3, recent));
-    expect(await sweepHistory(db.sql, SRC, f, { now: NOW })).toMatchObject({ incomplete: [PARTNERS.peer, ALEX.peer] });
+    expect(await sweepHistory(db.sql, SRC, f, { now: NOW })).toMatchObject({ incomplete: [ALEX.peer] });
     expect(await cursor(historyCursorKey(ALEX.peer))).toBe('2');
   });
 

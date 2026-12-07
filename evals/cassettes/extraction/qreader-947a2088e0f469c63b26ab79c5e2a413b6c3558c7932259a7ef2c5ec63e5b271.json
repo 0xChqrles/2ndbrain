@@ -1,0 +1,32 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "947a2088e0f469c63b26ab79c5e2a413b6c3558c7932259a7ef2c5ec63e5b271",
+  "output": {
+    "v": 1,
+    "kind": "decision",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.85,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [],
+    "commitments": [],
+    "claimed_urgency": "none",
+    "gist": "Bob records a decision that the runtime audit will cover only the scheduler module."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 335,
+    "cacheReadTokens": 2887,
+    "cacheWriteTokens": 1310,
+    "thinkingTokens": 0,
+    "durationMs": 3071,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:25:59.753Z"
+}

@@ -3,16 +3,16 @@
 //   notify(input)        a new bot message: the policy decides its final tier, how it is delivered and when; the
 //                        row is written (once per proposal / recap / claim / dedup key) and, when due now, delivered
 //   deliverDue()         the tick (every outbox pass): rows whose time came are decided again and delivered; items a
-//                        hold released together arrive as one stack (a header line, then each card); the per-window
-//                        card cap's overflow becomes one summary line
+//                        hold released together arrive as one stack (a header line, then each card)
 //   decide(item, state)  the pure policy (below), property-tested in test/notifier.property.test.ts
 //
 // Every bot-originated Telegram message goes through here (C-18): proposal cards, recap and claim cards, system
-// alerts, late consult replies, what auto actions did, the held-items stack, the collapse line, the daily brief and
-// the paused-cases card.
-// The only exemption is the cockpit's direct answer to an owner command or tap. Untrusted text can never buy an
-// interrupt: the interrupt rules look at structured facts only (who the sender is, the resolved deadline, a
-// system-critical flag set by code).
+// alerts, late consult replies, what auto actions did, an agent's own message, the held-items stack, the daily brief
+// and the paused-cases card.
+// The only exemption is the cockpit's direct answer to an owner command or tap. An interrupt is granted by a
+// structured rule (who the sender is, the resolved deadline, a system-critical flag set by code) or by an agent's own
+// call (notify_owner urgent, D-322). No daily interrupt cap and no per-window card cap (D-322): the owner's modes,
+// quiet hours and windows decide when, never whether.
 
 import type { Db, Sql } from '../core/db.js';
 import type { JsonObject } from '../core/hash.js';
@@ -23,24 +23,26 @@ import { addDays, DEFAULT_DECISION_WINDOWS, localParts, weekday, zonedTime } fro
 import type { NotificationKind, Notifier, Tier } from './ports.js';
 
 export type Mode = 'normal' | 'deep' | 'meeting' | 'off';
+/** `collapsed` is only on rows from before D-322 (the per-window card cap); deliverDue releases them. */
 export type Delivery = 'now' | 'window' | 'held' | 'collapsed' | 'brief' | 'log';
 
 const MIN = 60_000;
 const H = 3_600_000;
 
-/** Interrupts pushed per owner-local day before the rest are downgraded to decide (§11.3) [ASSUMPTION: 3]. */
-export const DEFAULT_INTERRUPT_CAP = 3;
-/** Decision cards per window before the rest collapse into one line (SEC-08) [ASSUMPTION: 7]. */
-export const DEFAULT_WINDOW_CARD_CAP = 7;
 /** A held row whose hold has no known end (an owner conversation) is decided again this often. */
 export const RECHECK_MS = MIN;
 
 // ─────────────────────────────── the pure policy ───────────────────────────────
 
 export interface PolicyItem {
-  /** What the producer suggests; the policy decides (an LLM-suggested interrupt without a rule is a decision). */
+  /**
+   * What the producer suggests; the policy decides. An interrupt suggested by an agent (`byAgent`) is honoured; one
+   * derived from inbound text (a proposal card's deadline or claimed urgency) needs a rule.
+   */
   tier: Tier;
-  /** Set by code only: halt, budget halt, auth failure, backup or audit-verify failure. */
+  /** The item is an agent's own message (kind `agent`): its tier is the agent's call (D-322). */
+  byAgent: boolean;
+  /** Set by code only: halt, budget halt, auth failure, backup failure. */
   systemCritical: boolean;
   /** An item the owner's own action produced just now (the recap of a conversation they ended). */
   ownerInitiated: boolean;
@@ -59,29 +61,23 @@ export interface OwnerState {
   modeEnds: Date | null;
   interruptSenders: ReadonlySet<string>;
   afterHoursOk: ReadonlySet<string>;
-  interruptsToday: number;
-  interruptCap: number;
   /** The next decision window at or after now; null when no window is configured (decisions then go at once). */
   nextWindow: Date | null;
-  /** Decision cards already batched to `nextWindow`. */
-  windowCount: number;
-  windowCap: number;
 }
 
 export interface Decision {
   tier: Tier;
   delivery: Delivery;
-  /** When to deliver (`now`/`window`/`held`/`collapsed`); for `brief` and `log`, the decision time. */
+  /** When to deliver (`now`/`window`/`held`); for `brief` and `log`, the decision time. */
   at: Date;
   badges: string[];
   reason: string;
 }
 
-export const CAP_BADGE = 'interrupt cap hit';
-
-/** The interrupt rule (§11.3): structured facts only. */
+/** The interrupt rule (§11.3): structured facts, or an agent's own call. */
 export function qualifiesInterrupt(item: PolicyItem, st: OwnerState, now: Date): string | null {
   if (item.systemCritical) return 'system_critical';
+  if (item.byAgent) return 'agent';
   if (item.senderId !== null && st.interruptSenders.has(item.senderId) && item.deadline !== null
     && item.deadline.getTime() - now.getTime() < 4 * H) return 'interrupt_sender_deadline';
   return null;
@@ -90,11 +86,11 @@ export function qualifiesInterrupt(item: PolicyItem, st: OwnerState, now: Date):
 /**
  * INTERFACE.md §11.3 `deliver()`, as a pure function of the item, the owner's state and the time:
  *   • silent → logged; owner-initiated → now;
- *   • interrupt with a rule → now, unless `off` (held, except system-critical and after-hours-ok senders) or the
- *     day's cap is reached (downgraded to decide with a badge); without a rule → decide;
+ *   • interrupt with a rule (or from an agent) → now, unless `off` (held, except system-critical and after-hours-ok
+ *     senders); without a rule → decide;
  *   • decide in deep/meeting whose respond_by − 1 h falls inside the block → pushed then (breaks through);
  *   • deep/meeting/off → held until the mode ends (never broken in `off`);
- *   • decide → the next window, early only if respond_by needs it; over the window's cap → collapsed;
+ *   • decide → the next window, early only if respond_by needs it;
  *   • brief → the next daily brief.
  */
 export function decide(item: PolicyItem, st: OwnerState, now: Date): Decision {
@@ -117,8 +113,7 @@ export function decide(item: PolicyItem, st: OwnerState, now: Date): Decision {
     if (rule !== null) {
       const afterHours = item.systemCritical || (item.senderId !== null && st.afterHoursOk.has(item.senderId));
       if (st.mode === 'off' && !afterHours) return out('interrupt', 'held', holdUntil, 'held:off');
-      if (st.interruptsToday >= st.interruptCap) badges.push(CAP_BADGE);
-      else return out('interrupt', 'now', now, `interrupt:${rule}`);
+      return out('interrupt', 'now', now, `interrupt:${rule}`);
     }
     tier = 'decide';
   }
@@ -131,7 +126,6 @@ export function decide(item: PolicyItem, st: OwnerState, now: Date): Decision {
     if (item.due || st.nextWindow === null) return out('decide', 'now', now, item.due ? 'window_reached' : 'no_windows');
     const w = st.nextWindow;
     if (item.respondBy !== null && item.respondBy.getTime() < w.getTime() + 30 * MIN) return out('decide', 'now', now, 'respond_by_before_window');
-    if (st.windowCount >= st.windowCap) return { tier: 'decide', delivery: 'collapsed', at: w, badges, reason: 'window_cap' };
     return out('decide', 'window', w, 'window');
   }
   return out('brief', 'brief', now, 'brief');
@@ -200,12 +194,6 @@ export function nextWindow(at: Date, windows: readonly string[], tz: string): Da
   return best;
 }
 
-/** The start of the owner-local day `at` is in. */
-export function localDayStart(at: Date, tz: string): Date {
-  const l = localParts(at, tz);
-  return zonedTime({ y: l.y, m: l.m, d: l.d }, 0, 0, tz);
-}
-
 export interface AttentionSettings {
   timeZone: string;
   windows: readonly string[];
@@ -214,8 +202,6 @@ export interface AttentionSettings {
   /** The `mode` setting: `normal`, or a mode with an end set by `/focus` (or `off` with no end). */
   mode: { mode: Mode; until: Date | null };
   quiet: QuietHours | null;
-  interruptCap: number;
-  windowCap: number;
 }
 
 async function handlesToIds(sql: Db, v: unknown): Promise<Set<string>> {
@@ -247,12 +233,10 @@ export function parseQuietHours(v: unknown): QuietHours | null {
   return (q.start && q.end) || q.weekends ? q : null;
 }
 
-const posInt = (v: unknown, d: number): number => (typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 100 ? v : d);
-
 export async function loadAttention(sql: Db, defaultTimeZone: string): Promise<AttentionSettings> {
   const rows = await sql<{ key: string; value: unknown }[]>`
     SELECT key, value FROM owner_settings WHERE key IN ('time_zone', 'decision_windows', 'interrupt_senders',
-      'after_hours_ok', 'mode', 'quiet_hours', 'interrupt_cap', 'window_card_cap')`;
+      'after_hours_ok', 'mode', 'quiet_hours')`;
   const get = (k: string): unknown => rows.find((r) => r.key === k)?.value;
   const tz = get('time_zone');
   const windows = get('decision_windows');
@@ -270,20 +254,26 @@ export async function loadAttention(sql: Db, defaultTimeZone: string): Promise<A
     afterHoursOk: await handlesToIds(sql, get('after_hours_ok')),
     mode: parseModeSetting(get('mode')),
     quiet: parseQuietHours(get('quiet_hours')),
-    interruptCap: posInt(get('interrupt_cap'), DEFAULT_INTERRUPT_CAP),
-    windowCap: posInt(get('window_card_cap'), DEFAULT_WINDOW_CARD_CAP),
   };
 }
 
 /**
+ * How long an open owner session holds the owner's notifications (the implicit `deep`). Sessions have no expiry
+ * (D-317), so a `sbrain chat` that died without closing its session must not hold them for ever: this bounds the
+ * hold only (an owner-attention setting, kept), never the session or the agent's work.
+ */
+export const OWNER_PRESENCE_HOLD_MS = 8 * 3_600_000;
+
+/**
  * An owner conversation in progress (`sbrain chat`, `sbrain attach`, a cockpit thread): an open owner session from
- * the CLI or the app. It sets an implicit `deep` for everything else until it ends (§11.3).
+ * the CLI or the app, opened less than OWNER_PRESENCE_HOLD_MS ago. It sets an implicit `deep` for everything else
+ * until it ends (§11.3).
  */
 async function ownerConversationActive(sql: Db, now: Date): Promise<boolean> {
   const [r] = await sql<{ n: number }[]>`
     SELECT count(*)::int AS n FROM sessions
     WHERE priority = 'owner' AND origin_channel IN ('cli', 'web') AND closed_at IS NULL AND revoked_at IS NULL
-      AND expires_at > ${now}`;
+      AND created_at > ${new Date(now.getTime() - OWNER_PRESENCE_HOLD_MS)}`;
   return (r?.n ?? 0) > 0;
 }
 
@@ -301,16 +291,8 @@ export async function effectiveMode(sql: Db, a: AttentionSettings, now: Date): P
 
 export async function loadOwnerState(sql: Db, a: AttentionSettings, now: Date): Promise<OwnerState & { source: string }> {
   const m = await effectiveMode(sql, a, now);
-  const w = nextWindow(now, a.windows, a.timeZone);
-  const dayStart = localDayStart(now, a.timeZone);
-  const [c] = await sql<{ interrupts: number; in_window: number }[]>`
-    SELECT (SELECT count(*)::int FROM notifications WHERE tier = 'interrupt' AND delivery = 'now'
-              AND deliver_at >= ${dayStart} AND deliver_at <= ${now}) AS interrupts,
-           (SELECT count(*)::int FROM notifications WHERE tier = 'decide' AND delivery = 'window'
-              AND deliver_at = ${w}) AS in_window`;
   return { mode: m.mode, modeEnds: m.modeEnds, source: m.source, interruptSenders: a.interruptSenders, afterHoursOk: a.afterHoursOk,
-    interruptsToday: c?.interrupts ?? 0, interruptCap: a.interruptCap, nextWindow: w, windowCount: w === null ? 0 : c?.in_window ?? 0,
-    windowCap: a.windowCap };
+    nextWindow: nextWindow(now, a.windows, a.timeZone) };
 }
 
 // ─────────────────────────────── notify / deliverDue ───────────────────────────────
@@ -337,7 +319,7 @@ export interface NotifyInput {
   ownerInitiated?: boolean;
   /**
    * Plain notifications: what happened, why it matters, what to do (≤ 90 chars each, §11.2); `text`, an agent's own
-   * message (kind `agent`), is kept whole up to TEXT_MAX.
+   * message (kind `agent`), is kept whole (the cockpit splits it into as many Telegram messages as it takes, D-319).
    */
   body?: { what: string; why?: string; recommend?: string; text?: string } | null;
   /** Rows without a proposal, recap or claim are written once per (kind, dedupKey). */
@@ -368,12 +350,10 @@ interface Row {
   reason: string | null;
 }
 
-/** The notifier serializes its decisions: the window and interrupt counts are read and written under one lock. */
+/** The notifier serializes its decisions (one row per key, the stack line written once) under one lock. */
 const NOTIFIER_LOCK = 0x736e6f74; // 'snot'
 
 const FIELD_MAX = 90;
-/** An agent's message to the owner (`notify_owner`): a Telegram message's worth, with room for the header lines. */
-export const TEXT_MAX = 3500;
 const clip = (s: string | undefined): string | undefined => (s === undefined ? undefined : s.length > FIELD_MAX ? `${s.slice(0, FIELD_MAX - 1)}…` : s);
 
 /**
@@ -389,11 +369,12 @@ export async function notify(deps: NotifierDeps, input: NotifyInput): Promise<{ 
     if (existing) return existing;
     const a = await loadAttention(tx, deps.timeZone);
     const st = await loadOwnerState(tx, a, now);
-    const d = decide({ tier: input.tier, systemCritical: input.systemCritical === true, ownerInitiated: input.ownerInitiated === true,
+    const d = decide({ tier: input.tier, byAgent: input.kind === 'agent', systemCritical: input.systemCritical === true,
+      ownerInitiated: input.ownerInitiated === true,
       senderId: input.senderId ?? null, deadline: input.deadline ?? null, respondBy: input.respondBy ?? null, due: false }, st, now);
     const body = input.body ? { what: clip(input.body.what), ...(input.body.why ? { why: clip(input.body.why) } : {}),
       ...(input.body.recommend ? { recommend: clip(input.body.recommend) } : {}),
-      ...(input.body.text ? { text: input.body.text.slice(0, TEXT_MAX) } : {}) } as JsonObject : null;
+      ...(input.body.text ? { text: input.body.text } : {}) } as JsonObject : null;
     const [r] = await tx<{ id: string }[]>`
       INSERT INTO notifications (proposal_id, recap_id, claim_id, kind, tier, suggested_tier, delivery, deliver_at, badges,
                                  reason, respond_by, sender_id, body, owner_initiated, system_critical, dedup_key, topic)
@@ -450,7 +431,7 @@ async function send(deps: NotifierDeps, id: string): Promise<boolean> {
 /**
  * The due-delivery tick. Rows whose window came or whose hold ended are decided again (the mode may have changed,
  * the respond_by may now break through) and delivered; two or more released from a hold at once are introduced
- * by one stack line. The per-window cap's overflow, once its window comes, becomes one summary line. Returns the
+ * by one stack line. Rows collapsed by the per-window card cap before D-322 are released like a window's. Returns the
  * number of rows delivered.
  */
 export async function deliverDue(deps: NotifierDeps, limit = 50): Promise<number> {
@@ -468,7 +449,7 @@ export async function deliverDue(deps: NotifierDeps, limit = 50): Promise<number
       SELECT n.id, n.kind, n.tier, n.suggested_tier, n.delivery, n.deliver_at, n.delivered_at, n.proposal_id, n.recap_id,
              n.claim_id, n.sender_id, n.respond_by, n.owner_initiated, n.system_critical, n.reason, c.deadline
       FROM notifications n LEFT JOIN proposals p ON p.id = n.proposal_id LEFT JOIN cases c ON c.id = p.case_id
-      WHERE n.delivered_at IS NULL AND n.delivery IN ('now', 'window', 'held') AND n.deliver_at <= ${now}
+      WHERE n.delivered_at IS NULL AND n.delivery IN ('now', 'window', 'held', 'collapsed') AND n.deliver_at <= ${now}
       ORDER BY n.deliver_at, n.id LIMIT ${limit}`;
     if (rows.length === 0) return { deliver: [] as string[], released: [] as string[], heldMode: null as string | null };
     const a = await loadAttention(tx, deps.timeZone);
@@ -477,10 +458,10 @@ export async function deliverDue(deps: NotifierDeps, limit = 50): Promise<number
     const released: string[] = [];
     for (const r of rows) {
       if (r.delivery === 'now') { deliver.push(r.id); continue; }
-      const d = decide({ tier: r.suggested_tier ?? r.tier, systemCritical: r.system_critical, ownerInitiated: r.owner_initiated,
+      const d = decide({ tier: r.suggested_tier ?? r.tier, byAgent: r.kind === 'agent', systemCritical: r.system_critical,
+        ownerInitiated: r.owner_initiated,
         senderId: r.sender_id, deadline: r.deadline, respondBy: r.respond_by, due: true }, st, now);
       if (d.delivery === 'now') {
-        if (d.tier === 'interrupt') st.interruptsToday++;
         await tx`UPDATE notifications SET tier = ${d.tier}, delivery = 'now', deliver_at = ${now},
                    badges = coalesce((SELECT array_agg(DISTINCT b) FROM unnest(badges || ${d.badges}::text[]) b), '{}'),
                    reason = left(${`${d.reason}; was ${r.reason ?? r.delivery}`}, 120) WHERE id = ${r.id}`;
@@ -513,29 +494,5 @@ export async function deliverDue(deps: NotifierDeps, limit = 50): Promise<number
       deps.log?.warn('delivery failed', { notification: id, error: err instanceof Error ? err.name : 'Error' });
     }
   }
-  delivered += await summarizeCollapsed(deps, now);
   return delivered;
-}
-
-/** The per-window cap's overflow (SEC-08): once its window comes, one line says how many more and from whom. */
-async function summarizeCollapsed(deps: NotifierDeps, now: Date): Promise<number> {
-  const groups = await deps.sql<{ at: Date; ids: string[]; senders: string[] }[]>`
-    SELECT n.deliver_at AS at, array_agg(n.id ORDER BY n.id)::text[] AS ids,
-           array_agg(coalesce(e.name, 'unknown sender') ORDER BY n.id)::text[] AS senders
-    FROM notifications n LEFT JOIN entities e ON e.id = n.sender_id
-    WHERE n.delivery = 'collapsed' AND n.collapsed_into IS NULL AND n.deliver_at <= ${now}
-    GROUP BY n.deliver_at ORDER BY n.deliver_at`;
-  let n = 0;
-  for (const g of groups) {
-    const counts = new Map<string, number>();
-    for (const s of g.senders) counts.set(s, (counts.get(s) ?? 0) + 1);
-    const from = [...counts].sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0])).map(([s, k]) => `${s} (${k})`).join(', ');
-    const line = await notify(deps, { kind: 'collapse', tier: 'decide', ownerInitiated: true, dedupKey: `collapse:${g.at.toISOString()}`,
-      body: { what: `${g.ids.length} more decision card${g.ids.length === 1 ? '' : 's'} this window, from ${from}`,
-        why: 'Over the per-window card cap.', recommend: 'Open them in the cockpit or with sbrain status.' } });
-    if (!line) continue;
-    await deps.sql`UPDATE notifications SET collapsed_into = ${line.id} WHERE id = ANY(${g.ids}::uuid[])`;
-    if (line.delivered) n++;
-  }
-  return n;
 }

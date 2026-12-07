@@ -11,16 +11,18 @@
 // `runChatCommand` below for the live wiring (with a halt watcher, D-273) and test/chat.test.ts for a scripted one.
 
 import type { Sql } from '../core/db.js';
+import { isClaudeLane, type ClaudeLane, type Lane } from '../core/lanes.js';
 import { DEFAULT_MODE, isMode, loadModeCard, redoInstruction, validateReply, type ModeCard } from '../core/modes.js';
 import { l0Directives } from '../gate/claims.js';
-import { runStep, type OrchDeps } from '../orch/support.js';
+import { SESSION_IDLE_MS } from '../harness/driver.js';
+import { exhaustedText } from '../llmproxy/picker.js';
+import { StepError } from '../runner/engine.js';
+import type { RunUsage } from '../orch/ports.js';
+import { runStep, type StepDeps } from '../orch/support.js';
 import { appendMessage, enqueueThreadClose, openThread } from '../orch/threads.js';
 
-/** Turns of the conversation given to each activation (§5.5 "the last N turns verbatim") [ASSUMPTION: 20]. */
-export const CHAT_HISTORY_TURNS = 20;
-
 export interface ChatTurnInput {
-  /** Earlier turns, oldest first (at most CHAT_HISTORY_TURNS), then the owner's new message. */
+  /** Earlier turns, oldest first (all of them, D-319), then the owner's new message. */
   history: { author: 'owner' | 'agent'; text: string }[];
   message: string;
   mode: ModeCard;
@@ -35,6 +37,10 @@ export interface ChatTurnInput {
 export interface ChatTurnAuth {
   sessionId: string;
   sessionToken: string;
+  /** The plan the turn was picked onto (D-293); absent: no picker, the default plan. */
+  lane?: ClaudeLane;
+  /** Reports the session's usage as Claude Code gave it: the run's tokens and model (L12, D-293 (7)). */
+  onUsage?: (u: RunUsage) => void;
 }
 
 export type ChatTurn = (input: ChatTurnInput) => Promise<{ text: string; runId?: string | null }>;
@@ -102,7 +108,7 @@ export async function runChatLoop(o: ChatOptions): Promise<ChatResult> {
 
       const owner = await appendMessage(o.sql, threadId, { author: 'owner', text, mode: card.id });
       const directives = (await l0Directives(o.sql, { domain: o.domain, projectId: o.projectId })).map((d) => d.text);
-      const base = { history: history.slice(-CHAT_HISTORY_TURNS), message: text, mode: card, directives };
+      const base = { history: [...history], message: text, mode: card, directives };
       const turnCard = card;
       const answer = async (auth: ChatTurnAuth | null): Promise<{ text: string; runId: string | null }> => {
         let r = await o.turn({ ...base, redo: null, auth });
@@ -141,17 +147,35 @@ export async function runChatLoop(o: ChatOptions): Promise<ChatResult> {
  * session (origin `cli`, priority `owner`, closed after the turn), so the consult bounds (ORGANIZATION §6.3) and the
  * effect keys (D-277) are the turn's.
  */
-export function chatActivation(deps: Pick<OrchDeps, 'sql' | 'gate'>, o: { agentId: string; domain: string }): ChatActivate {
+export function chatActivation(deps: StepDeps, o: { agentId: string; domain: string;
+  /** The turn's session route by its mode card (lead, or lead_thorough for design conversations); default lead. */
+  route?: (mode: string) => string;
+  /** The lane the conversation's engine session lives on (kept while it is eligible, plan L9). */
+  prefer?: () => Lane | null;
+  timeZone?: string }): ChatActivate {
   return async (t, answer) => {
-    const out = await runStep(deps, { agent: o.agentId, runtime: 'agent', triggerKind: 'message', triggerRef: t.messageId,
-      treeId: t.messageId, caseId: null, domain: o.domain, budgetTokens: TURN_BUDGET_TOKENS, originChannel: 'cli', priority: 'owner',
-      ttlSeconds: TURN_TTL_SECONDS, crashAt: null, manifest: { thread: t.threadId, message: t.messageId, mode: t.mode } },
-    async (auth) => ({ text: (await answer(auth)).text }),
-    (x) => {
-      const text = (x as { text?: unknown } | null)?.text;
-      if (typeof text !== 'string') throw new Error('turn output without text');
-      return { text };
-    });
+    let out: { text: string };
+    try {
+      out = await runStep(deps, { agent: o.agentId, runtime: 'agent', triggerKind: 'message', triggerRef: t.messageId,
+        treeId: t.messageId, caseId: null, domain: o.domain, originChannel: 'cli', priority: 'owner',
+        crashAt: null, manifest: { thread: t.threadId, message: t.messageId, mode: t.mode },
+        // The owner's terminal sessions run on Claude (the plans, then the Console key; D-316): with every lane refused
+        // by Anthropic the turn says so.
+        pick: { route: o.route?.(t.mode) ?? 'lead', harness: 'claude', prefer: o.prefer?.() ?? null,
+          onExhausted: 'throw' } },
+      async (auth) => ({ text: (await answer({ sessionId: auth.sessionId, sessionToken: auth.sessionToken,
+        ...(isClaudeLane(auth.lane) ? { lane: auth.lane } : {}), ...(auth.onUsage ? { onUsage: auth.onUsage } : {}) })).text }),
+      (x) => {
+        const text = (x as { text?: unknown } | null)?.text;
+        if (typeof text !== 'string') throw new Error('turn output without text');
+        return { text };
+      });
+    } catch (err) {
+      if (err instanceof StepError && err.code === 'exhausted') {
+        throw new Error(`every Claude lane is refused by Anthropic (${exhaustedText(err.until, o.timeZone)}); nothing ran`);
+      }
+      throw err;
+    }
     const [run] = await deps.sql<{ id: string }[]>`
       SELECT id FROM runs WHERE agent_id = ${o.agentId} AND trigger_kind = 'message' AND trigger_ref = ${t.messageId} AND status = 'ok'`;
     return { text: out.text, runId: run?.id ?? null };
@@ -174,11 +198,6 @@ export function chatPrompt(i: Pick<ChatTurnInput, 'history' | 'message' | 'redo'
 
 export const CHAT_USAGE = 'usage: sbrain chat <pl:<project> | cos | lead:pro | lead:perso> [--mode <quick|discuss|explore|review|brainstorm|socratic|decide|plan>] [--thorough]';
 
-/** Per turn: a quick turn answers in a few tool calls; a thorough one may read more [ASSUMPTION]. */
-const TURN_TIMEOUT_MS = 5 * 60_000;
-/** The turn's gate session: its two tries (first and redo) and a margin [ASSUMPTION: as the web turn, 30 min]. */
-const TURN_TTL_SECONDS = 30 * 60;
-const TURN_BUDGET_TOKENS = 3_000_000;
 
 /** `sbrain chat …` from the command line (needs `sbrain serve`: its metering proxy, gate MCP endpoint and orch). */
 export async function runChatCommand(argv: readonly string[], log: import('../core/log.js').Logger): Promise<number> {
@@ -207,17 +226,31 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
   const { fetchMirror, leadWorkspace, leaseLeadWorktree, mirrorDir } = await import('../harness/repo.js');
   const { runLeadTurn } = await import('../harness/turn.js');
   const { runAgentTurn } = await import('../harness/session.js');
+  const { claudeDriver } = await import('../harness/claude-driver.js');
   const { listProjects } = await import('../orch/projects.js');
   const { agentConversationDomain } = await import('../orch/ownerturn.js');
   const { mkdirSync } = await import('node:fs');
   const env = process.env;
   const cfg = loadInstanceConfig(env);
-  let oauthToken: string | null = await readCredential('claude-oauth-token', cfg, env).catch(() => null);
-  if (!oauthToken && cfg.env === 'dev') oauthToken = env['CLAUDE_CODE_OAUTH_TOKEN'] ?? null;
-  if (!oauthToken) {
-    process.stderr.write('no Claude subscription token (credential claude-oauth-token; CLAUDE_CODE_OAUTH_TOKEN in dev)\n');
+  // The Lead's two session routes of this instance's models.yaml (D-286): a bad file stops here, not mid-turn.
+  let models: import('../runner/models.js').Models;
+  try {
+    models = (await import('../runner/models.js')).loadCheckedModels(systemDirPath(cfg), { sessions: true });
+  } catch (err) {
+    process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
     return 78;
   }
+  // The owner's sessions run on Claude (the plans, then the Console key; D-316), on the lane the picker names turn by
+  // turn (D-293).
+  const { claudeCredentials, loadLanes, NO_CLAUDE_LANE, poolLanes } = await import('../core/lanes.js');
+  const lanes = await loadLanes(cfg, env);
+  const credentials = claudeCredentials(lanes);
+  if (Object.keys(credentials).length === 0) {
+    process.stderr.write(`${NO_CLAUDE_LANE}\n`);
+    return 78;
+  }
+  const pool = poolLanes(lanes);
+  const claudeLanes = { ...pool, codex: [], gemini: null };
   const addr = serviceAddresses(env);
   for (const url of [addr.proxyUrl, addr.mcpUrl]) {
     const up = await fetch(url, { method: 'POST', signal: AbortSignal.timeout(3_000) }).then(() => true, () => false);
@@ -257,10 +290,20 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
     const plainDir = plainAgent === null ? null : agentWorkdir(plainAgent, plainRow?.workdir, cfg);
     if (plainDir !== null) mkdirSync(plainDir, { recursive: true });
     const domain = project?.domain ?? await agentConversationDomain(sql, agentId);
-    // The agent's engine session, resumed turn after turn (§5.5): only the new message is sent.
+    // The agent's engine session, resumed turn after turn (§5.5): only the new message is sent, and only on the plan it
+    // lives on; a turn picked onto the other plan seeds a fresh one with the conversation so far (plan L9).
     let engineSessionId: string | null = null;
-    const activate = chatActivation({ sql, gate }, { agentId, domain });
-    const engine = { kind: 'claude-cli' as const, proxyUrl: addr.proxyUrl, oauthToken, claudeBin: env['SBRAIN_CLAUDE_BIN'] ?? 'claude' };
+    let engineLane: ClaudeLane | null = null;
+    const { createLanePicker } = await import('../llmproxy/picker.js');
+    const picker = createLanePicker({ sql, lanes: claudeLanes, models });
+    const thorough = (modeId: string): boolean => argv.includes('--thorough') || modeId === 'plan' || modeId === 'decide';
+    const route = (modeId: string): string => (thorough(modeId) ? 'lead_thorough' : 'lead');
+    const activate = chatActivation({ sql, gate, picker, log }, { agentId, domain, route, prefer: () => engineLane, timeZone: gate.timeZone });
+    {
+      const now = await picker.pick({ route: route(mode ?? DEFAULT_MODE), harness: 'claude' });
+      if (now.kind === 'queue') process.stderr.write(`note: every Claude lane is refused by Anthropic (${exhaustedText(now.until, gate.timeZone)})\n`);
+    }
+    const engine = { kind: 'claude-cli' as const, proxyUrl: addr.proxyUrl, credentials, claudeBin: env['SBRAIN_CLAUDE_BIN'] ?? 'claude', models };
     // A halt kills the running turn's whole process tree within the watcher's poll, and any turn started while halted.
     const watcher = startHaltWatcher({ sentinel: gate.haltSentinel, log });
     // The turn's session leads its own process group, so it would outlive this process: a SIGHUP (the ssh session
@@ -304,15 +347,20 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
           const session = { token: i.auth.sessionToken };
           if (stop.closing) throw new Error('sbrain chat is stopping');
           // Design conversations (`plan`, `decide`) think on the thorough model, like --thorough (D-237).
-          const turnMode = argv.includes('--thorough') || i.mode.id === 'plan' || i.mode.id === 'decide' ? 'thorough' : 'quick';
+          const turnMode = thorough(i.mode.id) ? 'thorough' : 'quick';
+          const lane = i.auth.lane;
+          const laneEngine = lane ? { ...engine, lane } : engine;
           if (plainDir !== null || mirror === null || workspace === null) {
             const cwd = plainDir ?? '.';
-            const t = await runAgentTurn(engine, { sessionToken: session.token, mcpUrl: addr.mcpUrl, cwd, mode: turnMode,
-              timeoutMs: TURN_TIMEOUT_MS, engineSessionId, halted: () => watcher.halted(),
+            const resume = lane === undefined || engineLane === lane ? engineSessionId : null;
+            const t = await runAgentTurn(claudeDriver(laneEngine), { sessionToken: session.token, mcpUrl: addr.mcpUrl, cwd, mode: turnMode,
+              idleMs: SESSION_IDLE_MS, engineSessionId: resume, halted: () => watcher.halted(),
               systemAppend: agentSessionSystemAppend({ agentId, charter, workdir: cwd, modeCard: { id: i.mode.id, body: i.mode.prompt },
                 directives: i.directives }),
               prompts: { resume: chatPrompt({ history: [], message: i.message, redo: i.redo }), fresh: chatPrompt(i) } });
+            if (t.usage) i.auth.onUsage?.(t.usage);
             if (!t.ok) throw new Error(`${t.reason}: ${t.detail}`);
+            engineLane = lane ?? engineLane; // the session the next turn resumes lives on this plan
             engineSessionId = t.engineSessionId;
             return { text: t.text };
           }
@@ -322,12 +370,13 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
             await repo.release();
             throw new Error(stop.closing ? 'sbrain chat is stopping' : 'sbrain is halted (sbrain resume --confirm)');
           }
-          const t = await runLeadTurn(engine, { sessionToken: session.token, mcpUrl: addr.mcpUrl, cwd: repo.dir,
+          const t = await runLeadTurn(laneEngine, { sessionToken: session.token, mcpUrl: addr.mcpUrl, cwd: repo.dir,
             mode: turnMode,
-            timeoutMs: TURN_TIMEOUT_MS,
+            idleMs: SESSION_IDLE_MS,
             systemAppend: leadOwnerSystemAppend({ agentId, charter, repoCommit: repo.commit, branch: repo.branch, leadBranch: repo.leadBranch,
               modeCard: { id: i.mode.id, body: i.mode.prompt }, directives: i.directives }),
             prompt: chatPrompt(i) }).finally(() => repo.release());
+          if (t.usage) i.auth.onUsage?.(t.usage);
           if (!t.ok) throw new Error(`${t.reason}: ${t.detail}`);
           return { text: t.text };
         } });

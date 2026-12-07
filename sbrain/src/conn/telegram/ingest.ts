@@ -12,8 +12,6 @@ import { externalId, RawTelegram } from './raw.js';
 import type { TgChat } from './shape.js';
 
 export const TelegramScope = z.looseObject({
-  /** Broadcast channels to read (marked ids, `-100…`); private chats and groups are read by default. */
-  channels: z.array(z.string()).default([]),
   /** Chats never read, whatever their kind (marked ids). */
   exclude: z.array(z.string()).default([]),
   attachments_max_bytes: z.number().int().nonnegative().optional(),
@@ -29,10 +27,9 @@ export interface TelegramSource {
   files: { dataDir: string; maxBytes: number } | null;
 }
 
-/** Private chats and groups by default; broadcast channels only when listed; excluded chats never. */
+/** Every chat the account sees (private chats, groups, broadcast channels: D-321), except the ones the owner excluded. */
 export function inScope(scope: TelegramScope, chat: TgChat): boolean {
-  if (scope.exclude.includes(chat.peer)) return false;
-  return chat.kind !== 'channel' || scope.channels.includes(chat.peer);
+  return !scope.exclude.includes(chat.peer);
 }
 
 /**
@@ -135,7 +132,7 @@ const State = z.strictObject({ pts: z.number().int(), qts: z.number().int(), dat
  * stored state until caught up, each page stored with its state in one transaction. The first run only records the
  * current state (the history sweep does the backfill).
  */
-export async function sweepDifference(sql: Sql, src: TelegramSource, api: TelegramApi, maxPages = 50)
+export async function sweepDifference(sql: Sql, src: TelegramSource, api: TelegramApi)
   : Promise<StoreResult & { pages: number }> {
   const total = { stored: 0, duplicates: 0, skipped: 0, pages: 0 };
   const cur = await readCursor(sql, src.id, PTS_CURSOR);
@@ -145,7 +142,7 @@ export async function sweepDifference(sql: Sql, src: TelegramSource, api: Telegr
     return total;
   }
   let st: TgState = State.parse(JSON.parse(cur));
-  while (total.pages < maxPages) {
+  for (;;) { // no page cap (D-321): until Telegram says the difference is final
     total.pages++;
     const d = await api.getDifference(st);
     const r = await storeItems(sql, src, d.items, 'difference', { key: PTS_CURSOR, value: JSON.stringify(d.state), monotonic: false });
@@ -160,16 +157,14 @@ export async function sweepDifference(sql: Sql, src: TelegramSource, api: Telegr
 
 export interface HistorySweepOptions {
   now: Date;
-  /** How far back the first sweep of a chat reaches (default 7 days). */
+  /** How far back the first sweep of a chat reaches; absent (the default since D-321): the whole history. */
   backfillMs?: number;
-  /** Page cap per chat: a chat with more is stored but its cursor is not advanced (default 20). */
-  maxPages?: number;
   pageSize?: number; // default 100 (Telegram's maximum)
 }
 
 export interface HistorySweepResult extends StoreResult {
   chats: number;
-  /** Chats whose cursor could not advance (page cap or an error); retried on the next sweep. */
+  /** Chats whose cursor could not advance (an error, or a page that did not move back); retried on the next sweep. */
   incomplete: string[];
 }
 
@@ -181,8 +176,7 @@ export interface HistorySweepResult extends StoreResult {
  */
 export async function sweepHistory(sql: Sql, src: TelegramSource, api: TelegramApi, opts: HistorySweepOptions): Promise<HistorySweepResult> {
   const result: HistorySweepResult = { chats: 0, stored: 0, duplicates: 0, skipped: 0, incomplete: [] };
-  const oldest = Math.floor((opts.now.getTime() - (opts.backfillMs ?? 7 * 24 * 3_600_000)) / 1000);
-  const maxPages = opts.maxPages ?? 20;
+  const oldest = opts.backfillMs === undefined ? null : Math.floor((opts.now.getTime() - opts.backfillMs) / 1000);
   const limit = opts.pageSize ?? 100;
 
   for (const d of await api.dialogs()) {
@@ -197,7 +191,8 @@ export async function sweepHistory(sql: Sql, src: TelegramSource, api: TelegramA
       let newest = cur ?? 0;
       let complete = false;
       let offsetId = 0;
-      for (let page = 0; page < maxPages; page++) {
+      for (;;) { // no page cap (D-321): until a short page or the backfill override's start
+        const before = offsetId;
         const batch = await api.history(d.chat.peer, { minId: cur ?? 0, offsetId, limit });
         let reachedOld = false;
         for (const it of batch) {
@@ -205,13 +200,14 @@ export async function sweepHistory(sql: Sql, src: TelegramSource, api: TelegramA
           if (typeof m.id !== 'number' || typeof m.date !== 'number') continue;
           newest = Math.max(newest, m.id);
           offsetId = offsetId === 0 ? m.id : Math.min(offsetId, m.id);
-          if (cur === null && m.date < oldest) reachedOld = true; // first sweep: only the backfill window
+          if (cur === null && oldest !== null && m.date < oldest) reachedOld = true; // an owner-set backfill window
           else items.push(it);
         }
         if (batch.length < limit || reachedOld) {
           complete = true;
           break;
         }
+        if (offsetId === before) break; // a full page that did not move back: incomplete, retried next sweep
       }
       const r = await storeItems(sql, src, items, 'history',
         complete && newest > (cur ?? 0) ? { key: historyCursorKey(d.chat.peer), value: String(newest), monotonic: true } : undefined);

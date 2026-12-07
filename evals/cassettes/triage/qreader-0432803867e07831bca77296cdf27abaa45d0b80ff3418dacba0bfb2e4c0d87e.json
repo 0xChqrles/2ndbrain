@@ -1,0 +1,41 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "0432803867e07831bca77296cdf27abaa45d0b80ff3418dacba0bfb2e4c0d87e",
+  "output": {
+    "v": 1,
+    "kind": "request",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.85,
+    "people": [
+      "uuid:2",
+      "uuid:6"
+    ],
+    "asks": [
+      {
+        "text": "Rerun the nightly pipeline, which failed on a timeout",
+        "quote": "@sam can you rerun the nightly pipeline?",
+        "explicitness": "explicit",
+        "addressee_hint": "other",
+        "due_text": null
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "none",
+    "gist": "Alex asks Sam in #runtime to rerun the nightly pipeline after it failed on a timeout."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 452,
+    "cacheReadTokens": 2884,
+    "cacheWriteTokens": 1305,
+    "thinkingTokens": 0,
+    "durationMs": 3576,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:21:35.164Z"
+}

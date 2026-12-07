@@ -12,6 +12,7 @@ import { createServer, type AddressInfo, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
+import { planACredentials } from '../src/core/lanes.js';
 import { modeCardBody, parseAttachArgs, runAttach } from '../src/cli/attach.js';
 import { DEFAULT_WORLD_DIR } from '../src/cli/sim.js';
 import { sessionCharter } from '../src/core/agents.js';
@@ -19,12 +20,14 @@ import { DEFAULT_SYSTEM_DIR } from '../src/runner/charters.js';
 import { loadInstanceConfig, REPO_ROOT } from '../src/core/config.js';
 import { createLogger } from '../src/core/log.js';
 import {
-  ATTACH_BUDGET_TOKENS, ATTACH_TTL_SECONDS, attach, findTranscript, parseTranscript, projectSlug,
+  attach, findTranscript, parseTranscript, projectSlug,
   type AttachExitContext, type AttachPorts, type AttachTranscript,
 } from '../src/harness/attach.js';
 import { claudeArgs, leadProcess, type ClaudeCliEngine } from '../src/harness/claude.js';
 import { buildSyntheticRepo, ensureWorktree, leadWorkspace, mirrorDir } from '../src/harness/repo.js';
+import { createLanePicker } from '../src/llmproxy/picker.js';
 import { loadWorld, seedWorld } from '../src/orch/world.js';
+import { defaultModels } from '../src/runner/models.js';
 import { freshDb, TEST_DB_URL } from './support/db.js';
 
 const TOKEN = 'S'.repeat(43);
@@ -37,7 +40,7 @@ afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 const CONFIG = join(scratch, 'claude-config');
 const PARENT_ENV = { ...process.env, CLAUDE_CONFIG_DIR: CONFIG };
 
-const engine = (claudeBin?: string): ClaudeCliEngine => ({ kind: 'claude-cli', proxyUrl: 'http://127.0.0.1:8790', oauthToken: OAUTH,
+const engine = (claudeBin?: string): ClaudeCliEngine => ({ kind: 'claude-cli', proxyUrl: 'http://127.0.0.1:8790', credentials: planACredentials(OAUTH),
   ...(claudeBin ? { claudeBin } : {}) });
 
 describe('interactive launch (one option object for both paths)', () => {
@@ -257,7 +260,7 @@ describe('attach flow (stand-in claude)', () => {
     expect(argv[argv.indexOf('--permission-mode') + 1]).toBe('bypassPermissions');
     expect(argv[argv.indexOf('--append-system-prompt') + 1]).toBe('# Project Lead: runtime'); // the charter first (argv is split by lines here)
     const whole = readFileSync(argvFile, 'utf8');
-    expect(whole).toMatch(/without asking the owner first[\s\S]*## This session \(pl:runtime\)/);
+    expect(whole).toMatch(/# Project Lead: runtime[\s\S]*## This session \(pl:runtime\)/);
     expect(argv.join('\n')).toContain('Interaction mode: socratic.\nOne question per turn.'); // the prompt spans lines
     expect(argv.join('\n')).toContain('(branch lead/runtime, commit ');
     expect(readFileSync(envFile, 'utf8')).toContain(`ANTHROPIC_CUSTOM_HEADERS=x-sbrain-session: ${TOKEN}`);
@@ -319,16 +322,10 @@ describe('attach flow (stand-in claude)', () => {
       await new Promise<void>((r) => server.close(() => r()));
     }
   });
-
-  it('the constants: hours of TTL (under the gate\'s 24 h cap) and a budget well above a consult\'s', () => {
-    expect(ATTACH_TTL_SECONDS).toBeGreaterThanOrEqual(4 * 3600);
-    expect(ATTACH_TTL_SECONDS).toBeLessThanOrEqual(24 * 3600);
-    expect(ATTACH_BUDGET_TOKENS).toBeGreaterThan(400_000);
-  });
 });
 
 describe.skipIf(!TEST_DB_URL)('sbrain attach, CLI path (live database, stand-in claude)', () => {
-  it('mints an owner session for pl:runtime (cli, owner priority, TTL, budget) in the Lead\'s worktree and closes it on exit', async () => {
+  it('mints an owner session for pl:runtime (cli, owner priority, no expiry) in the Lead\'s worktree and closes it on exit', async () => {
     const db = await freshDb();
     try {
       const world = await loadWorld(DEFAULT_WORLD_DIR);
@@ -337,48 +334,67 @@ describe.skipIf(!TEST_DB_URL)('sbrain attach, CLI path (live database, stand-in 
       await buildSyntheticRepo(join(REPO_ROOT, 'fixtures', 'synthetic', 'repos', 'runtime-synth'), mirrorDir(cfg.mirrorsDir, 'test-org/runtime-synth'));
       const { bin, argvFile, envFile } = fakeClaude('claude-cli');
       const lines: string[] = [];
-      let atExit: { open: boolean; budget: string; origin: string; priority: string; ttlS: number } | null = null;
+      let atExit: { open: boolean; origin: string; priority: string; expires: Date | null } | null = null;
       const args = parseAttachArgs(['pl:runtime', '--mode', 'socratic']);
       if (typeof args === 'string') throw new Error(args);
       const { code, result } = await runAttach(args, { sql: db.sql, cfg, systemDir: join(REPO_ROOT, 'system'), mcpUrl: 'http://127.0.0.1:8791/mcp',
         engine: engine(bin), log: createLogger('attach-test'), out: (l) => lines.push(l), err: (l) => lines.push(l), stdio: 'ignore', parentEnv: PARENT_ENV,
         async onExit(_t, ctx) {
-          const [s] = await db.sql<{ closed_at: Date | null; budget_tokens: string; origin_channel: string; priority: string; ttl: number }[]>`
-            SELECT closed_at, budget_tokens::text, origin_channel, priority,
-                   extract(epoch FROM expires_at - created_at)::int AS ttl FROM sessions WHERE id = ${ctx.gateSessionId}`;
-          atExit = s ? { open: s.closed_at === null, budget: s.budget_tokens, origin: s.origin_channel, priority: s.priority,
-            ttlS: s.ttl } : null;
+          const [s] = await db.sql<{ closed_at: Date | null; origin_channel: string; priority: string; expires_at: Date | null }[]>`
+            SELECT closed_at, origin_channel, priority, expires_at FROM sessions WHERE id = ${ctx.gateSessionId}`;
+          atExit = s ? { open: s.closed_at === null, origin: s.origin_channel, priority: s.priority,
+            expires: s.expires_at } : null;
         } });
       expect(code).toBe(0);
-      expect(atExit).toEqual({ open: true, budget: String(ATTACH_BUDGET_TOKENS), origin: 'cli', priority: 'owner', ttlS: ATTACH_TTL_SECONDS });
+      expect(atExit).toEqual({ open: true, origin: 'cli', priority: 'owner', expires: null });
       const [s] = await db.sql<{ closed: boolean; domain: string; agent_id: string }[]>`
         SELECT closed_at IS NOT NULL AS closed, domain, agent_id FROM sessions WHERE id = ${result?.gateSessionId ?? null}`;
       expect(s).toEqual({ closed: true, domain: 'synthetic', agent_id: 'pl:runtime' });
       expect(readFileSync(argvFile, 'utf8')).toContain('Interaction mode: socratic.');
       expect(existsSync(join(cfg.dataDir, 'worktrees', 'lead', 'runtime', 'README.md'))).toBe(true);
       expect(lines.join('\n')).toMatch(/3 owner turns, 4 Lead turns; gate session .* closed; transcript in /);
-      // Remote Control (D-179, Q16): without the owner's opt-in the flag is passed with a warning (proxy path); opted
-      // in without a login, attach refuses before minting a session; opted in with one, it runs on the login's dir.
+      // Remote Control (D-179, Q16, D-322): no env opt-in. Without the owner's login attach refuses before minting a
+      // session (the vendor needs it); with one, it runs on the login's dir.
       const rc = parseAttachArgs(['pl:runtime', '--remote-control']);
       if (typeof rc === 'string') throw new Error(rc);
       const rcLines: string[] = [];
       const common = { sql: db.sql, cfg, systemDir: join(REPO_ROOT, 'system'), mcpUrl: 'http://127.0.0.1:8791/mcp', engine: engine(bin),
         log: createLogger('attach-test'), out: () => {}, err: (l: string) => void rcLines.push(l), stdio: 'ignore' as const, parentEnv: PARENT_ENV,
         onExit: null };
-      expect((await runAttach(rc, { ...common, env: {} })).code).toBe(0);
-      expect(rcLines.join('\n')).toMatch(/needs SBRAIN_LEAD_REMOTE_CONTROL=direct/);
-      expect(readFileSync(envFile, 'utf8')).toContain('ANTHROPIC_BASE_URL=http://127.0.0.1:8790');
       const before = (await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM sessions`)[0]?.n;
-      expect((await runAttach(rc, { ...common, env: { SBRAIN_LEAD_REMOTE_CONTROL: 'direct' } })).code).toBe(1);
+      expect((await runAttach(rc, common)).code).toBe(1);
       expect(rcLines.join('\n')).toMatch(/sbrain lead login/);
       expect((await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM sessions`)[0]?.n).toBe(before);
       mkdirSync(join(cfg.dataDir, 'lead-login'), { recursive: true });
       writeFileSync(join(cfg.dataDir, 'lead-login', '.credentials.json'), '{}');
-      expect((await runAttach(rc, { ...common, env: { SBRAIN_LEAD_REMOTE_CONTROL: 'direct' } })).code).toBe(0);
+      expect((await runAttach(rc, common)).code).toBe(0);
       const directEnv = readFileSync(envFile, 'utf8');
       expect(directEnv).toContain(`CLAUDE_CONFIG_DIR=${join(cfg.dataDir, 'lead-login')}`);
       expect(directEnv).not.toContain('ANTHROPIC_BASE_URL');
       expect(readFileSync(argvFile, 'utf8')).toContain('--remote-control');
+      await db.sql`DELETE FROM jobs`;
+
+      // The owner's TUI runs on the lane the picker names (D-293), and stops, saying so, when Anthropic refuses every one.
+      const picker = createLanePicker({ sql: db.sql, models: defaultModels(),
+        lanes: { claude: [{ lane: 'claude-a', account: 'a' }, { lane: 'claude-b', account: 'b' }], codex: [], gemini: null } });
+      const plan = async (lane: string, account: string, u: number, status = 'allowed'): Promise<void> => {
+        await db.sql`INSERT INTO plan_windows (lane, account, provider, window_name, status, utilization, resets_at)
+          VALUES (${lane}, ${account}, 'anthropic', '5h', ${status}, ${u}, ${new Date(Date.now() + 3_600_000)})
+          ON CONFLICT (lane, account, window_name) DO UPDATE SET utilization = EXCLUDED.utilization, status = EXCLUDED.status`;
+      };
+      await plan('claude-a', 'a', 0.3);
+      await plan('claude-b', 'b', 1, 'rejected');
+      const picked = await runAttach(args, { ...common, picker, onExit: async (_t, ctx) => {
+        const [s] = await db.sql<{ lane: string | null }[]>`SELECT lane FROM sessions WHERE id = ${ctx.gateSessionId}`;
+        rcLines.push(`lane=${s?.lane ?? 'none'}`);
+      } });
+      expect(picked.code).toBe(0);
+      expect(rcLines).toContain('lane=claude-a');
+      await plan('claude-a', 'a', 1, 'rejected');
+      const full = await runAttach(args, { ...common, picker });
+      expect(full.code).toBe(75);
+      expect(rcLines.at(-1)).toMatch(/^every Claude lane is refused by Anthropic \(the first one reopens .*\): the session would get no answer$/);
+      await db.sql`DELETE FROM plan_windows`;
       await db.sql`DELETE FROM jobs`;
 
       // An unknown project and a halted system are refused before any session is minted.
@@ -390,7 +406,7 @@ describe.skipIf(!TEST_DB_URL)('sbrain attach, CLI path (live database, stand-in 
         log: createLogger('attach-test'), out: () => {}, err: () => {}, stdio: 'ignore' });
       expect(halted.code).toBe(1);
       const [n] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM sessions WHERE agent_id = 'pl:runtime'`;
-      expect(n?.n).toBe(3); // the first attach and the two Remote Control runs that launched
+      expect(n?.n).toBe(3); // the first attach, the Remote Control run that launched and the picked one
     } finally {
       await db.drop();
     }

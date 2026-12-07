@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "d2716df60729ba510185c1a006db456701ed94f36bb1755a3eba1aa6f17b9859",
+  "output": {
+    "v": 1,
+    "kind": "request",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.9,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Someone should look into the flaky round-robin test.",
+        "quote": "It would be great if someone could take a look at the flaky round-robin test.",
+        "explicitness": "implicit",
+        "addressee_hint": "group",
+        "due_text": null
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "none",
+    "gist": "Alex asks the runtime channel for someone to look into the flaky round-robin test."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 412,
+    "cacheReadTokens": 2887,
+    "cacheWriteTokens": 1306,
+    "thinkingTokens": 0,
+    "durationMs": 3381,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-04T15:23:05.272Z"
+}

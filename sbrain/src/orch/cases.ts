@@ -29,6 +29,7 @@ import type { NormalizeStage, QReadStage, RouteStage } from './stages.js';
 import { SLACK_SEND_TYPES, slackEscape, slackReplyTarget } from '../gate/slack.js';
 import { TELEGRAM_SEND_TYPES, telegramTopicOf } from '../gate/telegram.js';
 import { checkSinkText, formatFlags } from '../core/containment.js';
+import { StepError } from '../runner/engine.js';
 import { cardLine, DEFAULT_BUDGETS, DEFAULT_CONSULT_TIMEOUT_MS, getStage, loadOwnerSettings, normalizeForQuote, runOutput,
   runStep, threadMessages, transitionCase, type CaseState, type NextJob, type OrchDeps } from './support.js';
 
@@ -373,7 +374,8 @@ export async function draftStage(deps: OrchDeps, caseId: string, revision: numbe
       (o) => WriterOutput.parse(o) as unknown as JsonObject);
       fallback = false;
     } catch (err) {
-      deps.log?.warn('writer failed', { case: caseId, revision, attempt: i + 1, error: err instanceof Error ? err.name : 'Error' });
+      deps.log?.warn('writer failed', { case: caseId, revision, attempt: i + 1, error: err instanceof Error ? err.name : 'Error',
+        code: err instanceof StepError ? err.code : null });
     }
   }
   // Twice failed: the card carries the CoS's plain draft and says so (§15.1 step 7).
@@ -518,7 +520,8 @@ export async function proposeStage(deps: OrchDeps, caseId: string, revision: num
     };
     const afterPropose = async (res: Awaited<ReturnType<typeof attempt>>): Promise<void> => {
       if (!res.ok) {
-        deps.log?.warn('proposal refused', { case: caseId, revision, reason: res.reason, denied: res.denied.length });
+        deps.log?.warn('proposal refused', { case: caseId, revision, reason: res.reason, denied: res.denied.length,
+          reasons: res.denied.map((d) => `${d.seq}:${d.reason}`).join(',') });
         await transitionCase(sql, caseId, ['drafting'], 'failed', 'orch:propose', { revision });
         return;
       }

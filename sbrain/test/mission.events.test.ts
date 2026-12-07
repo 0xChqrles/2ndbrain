@@ -1,19 +1,21 @@
 // mission_events (plan M3, D-308; migration 0023): a mission session's driver events and usage, metadata only, written
-// best-effort by a buffered writer (orch/missionevents.ts): in order, on the mission's run; batched; a failed write or
-// a full buffer drops rows and never fails the mission; not exported, not a counted table; `sbrain trace` counts the
-// tool calls on the run's line. The codex end-to-end (the fake app-server's events and usage through serve's port) is
-// in test/missions.routing.test.ts. The database parts run only with SBRAIN_TEST_DATABASE_URL.
+// best-effort by a buffered writer (orch/missionevents.ts): in order, on the mission's run; batched, one write in flight,
+// the cap counting rows in flight; a failed write or a full buffer drops rows and never fails the mission; not
+// exported, not a counted table; `sbrain trace` counts the tool calls on the run's line. The codex end-to-end (the fake
+// app-server's events and usage through serve's port) is in test/missions.routing.test.ts. The database parts run only
+// with SBRAIN_TEST_DATABASE_URL.
 
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { collectTrace, renderTrace } from '../src/cli/trace.js';
+import type { Sql } from '../src/core/db.js';
 import type { LogFields, Logger } from '../src/core/log.js';
 import { m0Registry } from '../src/gate/actions.js';
 import { openSession, type GateDeps } from '../src/gate/gateway.js';
 import { TYPE_ORDER } from '../src/gate/portability.js';
 import { COUNTED_TABLES } from '../src/ops/backup.js';
 import { missionStart } from '../src/orch/agenttools.js';
-import { eventColumns, missionEventWriter } from '../src/orch/missionevents.js';
+import { eventColumns, missionEventWriter, type MissionEventRow } from '../src/orch/missionevents.js';
 import { missionRunStage } from '../src/orch/missions.js';
 import type { AgentRunEvent, AgentRunPort } from '../src/orch/ports.js';
 import type { OrchDeps } from '../src/orch/support.js';
@@ -52,6 +54,47 @@ describe('mission_events: columns and scope', () => {
     expect([long.tool?.length, long.item_type]).toEqual([200, null]);
     expect(eventColumns({ kind: 'usage', usage: { model: null, inputTokens: -5, outputTokens: 2.7, cacheReadTokens: Number.NaN, cacheWriteTokens: 0 } }))
       .toMatchObject({ model: null, input_tokens: 0, output_tokens: 2, cache_read_tokens: 0, cache_write_tokens: 0 });
+  });
+
+  it('writes a full batch at once, one INSERT in flight in seq order; the cap counts rows in flight (a held sql stub)', async () => {
+    // A stand-in for postgres: `sql(rows)` returns the rows, the tagged INSERT stays open until released.
+    const inserts: { seqs: number[]; release: () => void }[] = [];
+    let open = 0;
+    let maxOpen = 0;
+    const sql = ((first: unknown, ...rest: unknown[]) => {
+      if (!(Array.isArray(first) && 'raw' in first)) return { rows: first as MissionEventRow[] };
+      const rows = (rest[0] as { rows: MissionEventRow[] }).rows;
+      open++;
+      maxOpen = Math.max(maxOpen, open);
+      return new Promise<void>((resolve) => void inserts.push({ seqs: rows.map((r) => r.seq), release: () => { open--; resolve(); } }));
+    }) as unknown as Sql;
+    const tick = (): Promise<void> => new Promise((r) => setImmediate(r));
+    const w = missionEventWriter({ sql, missionId: randomUUID(), runId: randomUUID(), now: () => new Date(), batch: 2, flushMs: 60_000,
+      maxPending: 4 });
+    const push = (i: number): void => w.push({ kind: 'tool_call', name: `t${i}`, item: 'tool_use' });
+    push(1);
+    push(2);
+    await tick();
+    expect(inserts.map((i) => i.seqs)).toEqual([[1, 2]]); // the batch threshold flushed, no timer, no close
+    push(3);
+    push(4);
+    await tick();
+    expect(inserts.map((i) => i.seqs)).toEqual([[1, 2]]); // the second batch waits for the first
+    push(5); // buffer empty, four rows in flight or queued: over the cap, dropped
+    expect(w.stats).toEqual({ written: 0, dropped: 1 });
+    inserts[0]?.release();
+    await tick();
+    expect(inserts.map((i) => i.seqs)).toEqual([[1, 2], [3, 4]]);
+    expect(w.stats).toEqual({ written: 2, dropped: 1 });
+    push(6); // two in flight, room again
+    const closing = w.close();
+    inserts[1]?.release();
+    await tick();
+    inserts[2]?.release();
+    await closing;
+    expect(inserts.map((i) => i.seqs)).toEqual([[1, 2], [3, 4], [6]]);
+    expect(maxOpen).toBe(1);
+    expect(w.stats).toEqual({ written: 5, dropped: 1 });
   });
 
   it('is operational state: not exported, not a counted table (plan M3)', () => {
@@ -159,10 +202,15 @@ describe.skipIf(!TEST_DB_URL)('mission_events (live database)', () => {
     return { missionId, runId: run.id };
   };
 
-  it('batches: a full batch is written at once, in seq order, one write in flight; close writes the rest', async () => {
+  it('batches: a full batch is written before close, in seq order; close writes the rest', async () => {
     const { missionId, runId } = await missionRun();
     const w = missionEventWriter({ sql: db.sql, missionId, runId, now: () => new Date(), batch: 2, flushMs: 60_000 });
-    for (let i = 0; i < 5; i++) w.push({ kind: 'tool_call', name: `t${i}`, item: 'tool_use' });
+    w.push({ kind: 'tool_call', name: 't0', item: 'tool_use' });
+    w.push({ kind: 'tool_call', name: 't1', item: 'tool_use' });
+    const deadline = Date.now() + 5_000; // the threshold flush, well before the 60 s timer and without close
+    while ((await eventsOf(missionId)).length < 2 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
+    expect((await eventsOf(missionId)).map((r) => r.tool)).toEqual(['t0', 't1']);
+    for (let i = 2; i < 5; i++) w.push({ kind: 'tool_call', name: `t${i}`, item: 'tool_use' });
     await w.close();
     expect(w.stats).toEqual({ written: 5, dropped: 0 });
     expect((await eventsOf(missionId)).map((r) => [r.seq, r.tool])).toEqual([[1, 't0'], [2, 't1'], [3, 't2'], [4, 't3'], [5, 't4']]);

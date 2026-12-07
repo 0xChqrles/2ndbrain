@@ -77,6 +77,11 @@ export interface LeadLaunchOptions {
   systemAppend: string;
   /** Headless continuity (§5.5): start a session under this id, or resume it. Absent: a new session the CLI names. */
   session?: { id: string; resume?: boolean };
+  /**
+   * Headless only: `--json-schema`, the final message's JSON Schema (the Claude reviewer of a Codex mission, D-309); the
+   * stream's `result` then carries the object (`structured_output`). Absent: not passed (the argv is unchanged).
+   */
+  jsonSchema?: Record<string, unknown>;
   interactive?: {
     /** `--session-id`: fixes the transcript file name (`<config>/projects/<cwd slug>/<id>.jsonl`). */
     sessionId: string;
@@ -103,7 +108,8 @@ export function claudeArgs(o: LeadLaunchOptions, models?: Models): string[] {
   if (!o.interactive) {
     if (o.session && !UUID_RE.test(o.session.id)) throw new Error('session id must be a lowercase UUID');
     const continuity = o.session ? [o.session.resume ? '--resume' : '--session-id', o.session.id] : [];
-    return ['-p', '--output-format', 'stream-json', '--verbose', ...common, ...continuity, '--append-system-prompt', o.systemAppend];
+    const schema = o.jsonSchema ? ['--json-schema', JSON.stringify(o.jsonSchema)] : [];
+    return ['-p', '--output-format', 'stream-json', '--verbose', ...common, ...continuity, ...schema, '--append-system-prompt', o.systemAppend];
   }
   const { sessionId, remoteControl } = o.interactive;
   if (!UUID_RE.test(sessionId)) throw new Error('session id must be a lowercase UUID');
@@ -308,6 +314,10 @@ export class StreamState {
       }
     } else if (type === 'result') {
       if (typeof m['result'] === 'string') this.resultText = m['result'];
+      // a run with --json-schema (D-309): the object the CLI validated, as the final message [UNVERIFIED live: that the
+      // stream-json result line carries it as `--output-format json` does, claude-cli.ts]
+      const structured = m['structured_output'];
+      if (structured !== null && typeof structured === 'object') this.resultText = JSON.stringify(structured);
       const num = (k: string): number => (typeof m[k] === 'number' ? (m[k] as number) : 0);
       this.result = {
         subtype: String(m['subtype'] ?? ''), isError: m['is_error'] === true, numTurns: num('num_turns'),

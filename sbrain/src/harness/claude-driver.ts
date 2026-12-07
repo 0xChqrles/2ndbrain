@@ -7,6 +7,8 @@
 //     turn reached Claude Code, `--resume` after; D-298), `resume` passes `--resume <id>` from the first turn, `once`
 //     passes neither (the CLI names a session nobody resumes) and takes a single turn.
 //   • Usage is the CLI's per-response count, summed per turn and over the session (the proxy ledger meters, D-104).
+//   • `outputSchema` (the Claude reviewer of a Codex mission, D-309) adds `--json-schema`: the turn's text is then the
+//     structured object. Claude has no native reviewer (no review()): a review is a turn with the prompt.
 
 import { randomUUID } from 'node:crypto';
 import { claudeSecrets } from '../core/lanes.js';
@@ -50,7 +52,8 @@ class ClaudeSession implements DriverSession {
   #launch(): ReturnType<typeof leadProcess> {
     const o = this.#o;
     return leadProcess(this.#engine, { mcpUrl: o.mcpUrl, mode: o.mode, ...(o.model ? { model: o.model } : {}), systemAppend: o.systemAppend,
-      sessionToken: o.sessionToken, cwd: o.cwd, ...(this.#id === null ? {} : { session: { id: this.#id, resume: this.#begun } }) });
+      sessionToken: o.sessionToken, cwd: o.cwd, ...(this.#id === null ? {} : { session: { id: this.#id, resume: this.#begun } }),
+      ...(o.outputSchema ? { jsonSchema: o.outputSchema } : {}) });
   }
 
   async turn(prompt: string, t: DriverTurnOptions): Promise<DriverTurnResult> {

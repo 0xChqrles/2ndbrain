@@ -212,6 +212,22 @@ describe('the Claude driver (plan M1)', () => {
     expect(starts[1]?.argv[(starts[1]?.argv.indexOf('--append-system-prompt') ?? 0) + 1]).toBe('built at open');
   });
 
+  it('an output schema is passed as --json-schema; the structured result is the turn\'s text; no review of its own (D-309)', async () => {
+    const answer = { verdict: 'concerns', summary: 'One edge case.', findings: [] };
+    const r = recorder('claude-schema', [JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'prose', structured_output: answer })]);
+    const schema = { type: 'object', properties: { verdict: { type: 'string' } } };
+    const s = await claudeDriver({ ...ENGINE, claudeBin: r.bin }).open({ ...OPEN, cwd: scratch, start: { kind: 'once' }, outputSchema: schema });
+    expect(s.review).toBeUndefined(); // a review on Claude is an ordinary turn with the prompt (runOneTurn)
+    // the recorder's own final result line comes last; the structured one is read when it is the result
+    expect(await s.turn('review it', { timeoutMs: 10_000 })).toMatchObject({ ok: true });
+    const argv = r.starts()[0]?.argv ?? [];
+    expect(argv[argv.indexOf('--json-schema') + 1]).toBe(JSON.stringify(schema));
+    expect(argv.indexOf('--json-schema')).toBeLessThan(argv.indexOf('--append-system-prompt'));
+    const plain = recorder('claude-no-schema');
+    await (await claudeDriver({ ...ENGINE, claudeBin: plain.bin }).open({ ...OPEN, cwd: scratch, start: { kind: 'once' } })).turn('x', { timeoutMs: 10_000 });
+    expect(plain.starts()[0]?.argv).not.toContain('--json-schema');
+  });
+
   it('open fails on a lane that is not configured, before any process starts', async () => {
     const r = recorder('claude-nolane');
     const d = claudeDriver({ ...ENGINE, credentials: { 'claude-a': { kind: 'oauth', token: A } }, lane: 'claude-b', claudeBin: r.bin });

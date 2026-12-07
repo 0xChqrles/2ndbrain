@@ -22,11 +22,12 @@ import type { Logger } from '../core/log.js';
  * Every task orch runs (the allowlist). `lead.turn` is one turn of an owner conversation with any agent session (a
  * project Lead, the CoS, D-277); `telegram.reply` pushes a Telegram turn's stored reply to where the owner wrote, retried
  * on its own until it is delivered (D-280); `cos.heartbeat` wakes the CoS on a non-empty heartbeat digest; `mission.run`
- * (queued by the `mission_start` tool) runs a mission on the missions' own worker, and `mission.report` hands its report
- * to the agent that owns it (plan A8, A9; D-281).
+ * (queued by the `mission_start` tool) runs a mission on the missions' own worker, `mission.xreview` has the other vendor
+ * review a mission that committed code (§10.7, D-309), and `mission.report` hands its report to the agent that owns it
+ * (plan A8, A9; D-281).
  */
 export const TASKS = ['normalize', 'route', 'qread', 'case.open', 'consult', 'cos.case', 'draft', 'propose', 'notify',
-  'thread.close', 'lead.turn', 'telegram.reply', 'cos.heartbeat', 'mission.run', 'mission.report'] as const;
+  'thread.close', 'lead.turn', 'telegram.reply', 'cos.heartbeat', 'mission.run', 'mission.xreview', 'mission.report'] as const;
 export type TaskName = (typeof TASKS)[number];
 
 /**

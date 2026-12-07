@@ -13,7 +13,9 @@
 //     CODEX_HOME at the pick's model and effort, with the session's token budget as its soft cap and serve's metering
 //     hooks (the poller merges `account/rateLimits/updated` into plan_windows; one ledger row per turn, D-303); a
 //     Claude pin runs the Claude driver on its lane at the pick's model and effort. The result names the driver;
-//   • the driver's events go to the caller's `onEvent` (a mission's mission_events, D-308), then the session's usage.
+//   • the driver's events go to the caller's `onEvent` (a mission's mission_events, D-308), then the session's usage;
+//   • a cross-vendor review (D-309): on codex, `review/start` against the mission's base with the review prompt in the
+//     thread's instructions; on Claude, a turn with the prompt and `--json-schema` (the reviewer's answer schema).
 // Orch opens and closes the run's session, and never runs one activation twice (orch/missions.ts, orch/heartbeat.ts).
 
 import { existsSync, mkdirSync } from 'node:fs';
@@ -82,12 +84,15 @@ export function createAgentRunPort(o: { sql: Sql; engine: LeadEngine; mcpUrl: st
       // session opens (the fixture reads none).
       const driver = driverOf(i);
       const where = i.cwd !== null ? { dir: i.cwd, release: async () => undefined } : await ownDir(i.agentId);
+      // A native review takes no prompt: what to look for goes into the session's instructions (D-309).
+      const native = i.review !== undefined && driver.engine === 'codex';
       const t = await runOneTurn(driver, { start: { kind: 'fresh' }, who: { agentId: i.agentId, purpose: i.purpose },
         sessionToken: i.sessionToken, mcpUrl: o.mcpUrl, cwd: where.dir, mode: 'quick', ...(i.model ? { model: i.model } : {}),
-        ...(i.budgetTokens !== undefined ? { budgetTokens: i.budgetTokens } : {}),
+        ...(i.budgetTokens !== undefined ? { budgetTokens: i.budgetTokens } : {}), ...(i.outputSchema ? { outputSchema: i.outputSchema } : {}),
         systemAppend: () => backgroundSystemAppend({ agentId: i.agentId, charter: sessionCharter(i.agentId, o.systemDir), workdir: where.dir,
-          purpose: i.purpose, directives: i.directives }) },
-      i.prompt, { timeoutMs: i.timeoutMs, signal: i.signal, ...(i.onEvent ? { onEvent: i.onEvent } : {}) }).finally(() => where.release());
+          purpose: i.purpose, directives: i.directives }) + (native ? `\n\n${i.prompt}` : '') },
+      i.prompt, { timeoutMs: i.timeoutMs, signal: i.signal, ...(i.onEvent ? { onEvent: i.onEvent } : {}) },
+      native ? i.review : undefined).finally(() => where.release());
       if (t.usage) i.onEvent?.({ kind: 'usage', usage: t.usage }); // the session's tokens, whatever the outcome (D-308)
       if (!t.ok) throw new Error(`${t.reason}: ${t.detail}`.slice(0, 300));
       return { text: t.text, engineSessionId: t.engineSessionId, usage: t.usage ?? null, engine: driver.engine };

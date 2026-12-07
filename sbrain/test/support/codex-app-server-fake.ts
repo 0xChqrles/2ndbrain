@@ -18,7 +18,7 @@ import { join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type {
-  ClientRequestMap, GetAccountRateLimitsResponse, InitializeResponse, ModelListResponse, RequestId, ServerNotificationMap,
+  ClientRequestMap, GetAccountRateLimitsResponse, InitializeResponse, ModelListResponse, RequestId, ReviewStartResponse, ServerNotificationMap,
   ServerRequestMap, ThreadReadResponse, ThreadStartResponse, ThreadTurnsListResponse, TurnStartResponse,
 } from '../../src/harness/codex/protocol/index.js';
 import type { RateLimitSnapshot } from '../../src/harness/codex/protocol/v2/RateLimitSnapshot.js';
@@ -81,6 +81,12 @@ export interface FakeScript {
   models?: string[];
   /** Frames written right after `initialized`: notifications sbrain does not read, unknown fields, garbage lines. */
   greet?: string[];
+  /**
+   * `review/start` (D-309): the review turn's `exitedReviewMode` text (default `no issues found`). A review turn plays
+   * like a turn (tools, usage, failWith, hang), opens with `enteredReviewMode` and ends with `exitedReviewMode` instead
+   * of an agent message.
+   */
+  review?: string;
 }
 
 type Frame = Record<string, unknown>;
@@ -160,10 +166,16 @@ export function serveFakeAppServer(input: Readable, output: Writable, script: Fa
   const running = new Map<string, () => void>(); // turn id → interrupt
   let turnsPlayed = 0;
 
-  async function playTurn(threadId: string, turn: Turn): Promise<void> {
+  async function playTurn(threadId: string, turn: Turn, review: string | null = null): Promise<void> {
     const t = threads.get(threadId)!;
     const nth = ++turnsPlayed;
     notify('turn/started', { threadId, turn });
+    const items: ThreadItem[] = [];
+    if (review !== null) {
+      const entered: ThreadItem = { type: 'enteredReviewMode', id: `item-${++seq}`, review };
+      items.push(entered);
+      notify('item/completed', { item: entered, threadId, turnId: turn.id, completedAtMs: Date.now() });
+    }
     if (script.toolChild !== undefined) {
       const c = spawn(process.execPath, ['-e', script.toolChild.code], { stdio: 'ignore', detached: true });
       c.unref();
@@ -186,7 +198,6 @@ export function serveFakeAppServer(input: Readable, output: Writable, script: Fa
     }
     const update = script.rateLimitsUpdate ?? script.rateLimits?.rateLimits;
     if (update !== undefined) notify('account/rateLimits/updated', { rateLimits: update });
-    const items: ThreadItem[] = [];
     for (const name of script.tools ?? []) {
       const id = `item-${++seq}`;
       notify('item/started', { item: toolItem(id, name, 'inProgress'), threadId, turnId: turn.id, startedAtMs: Date.now() });
@@ -203,7 +214,11 @@ export function serveFakeAppServer(input: Readable, output: Writable, script: Fa
     for (const e of script.errors ?? []) notify('error', { error: turnError(e.message), willRetry: e.willRetry, threadId, turnId: turn.id });
     let interrupted = false;
     if (script.hang === true || (script.hangFromTurn !== undefined && nth >= script.hangFromTurn)) await new Promise<void>((resolve) => running.set(turn.id, () => { interrupted = true; resolve(); }));
-    if (!interrupted && script.failWith === undefined && script.noReply !== true) {
+    if (!interrupted && script.failWith === undefined && script.noReply !== true && review !== null) {
+      const exited: ThreadItem = { type: 'exitedReviewMode', id: `item-${++seq}`, review: script.review ?? 'no issues found' };
+      items.push(exited);
+      notify('item/completed', { item: exited, threadId, turnId: turn.id, completedAtMs: Date.now() });
+    } else if (!interrupted && script.failWith === undefined && script.noReply !== true) {
       const text = answered.length === 0 ? (script.reply ?? 'done') : `${script.reply ?? 'done'} ${JSON.stringify(answered)}`;
       const id = `item-${++seq}`;
       notify('item/started', { item: messageItem(id, ''), threadId, turnId: turn.id, startedAtMs: Date.now() });
@@ -264,6 +279,18 @@ export function serveFakeAppServer(input: Readable, output: Writable, script: Fa
         };
         if (script.slowTurnStart === undefined) take();
         else setTimeout(take, script.slowTurnStart);
+        return;
+      }
+      case 'review/start': {
+        const threadId = String(params['threadId']);
+        const t = threads.get(threadId);
+        if (t === undefined) return fail(id, -32600, `thread not found: ${threadId}`);
+        const target = params['target'] as { type?: string; branch?: string } | undefined;
+        if (target?.type !== 'baseBranch' || typeof target.branch !== 'string') return fail(id, -32600, 'Invalid request: target');
+        const turn = fakeTurn(`turn-${++seq}`, 'inProgress');
+        t.turns.push(turn);
+        respond(id, 'review/start', { turn, reviewThreadId: threadId } satisfies ReviewStartResponse);
+        void playTurn(threadId, turn, `changes against ${target.branch}`);
         return;
       }
       case 'turn/interrupt': {

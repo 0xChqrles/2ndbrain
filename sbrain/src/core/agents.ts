@@ -36,7 +36,7 @@ export const AgentDef = z.strictObject({
   /** Ranks memory and routes events (§7.5): null for every scope (the CoS, steps). */
   scope: z.string().regex(/^(?:pro|perso|project:(?:<project>|[a-z0-9][a-z0-9_-]{0,31}))$/).nullable(),
   runtime: z.enum(['agent', 'step']),
-  /** `claude` | `codex` for agent sessions; the step engine (`claude-cli`, `gemini`) for steps. */
+  /** `claude` | `codex` for agent sessions (`other-vendor`: the cross-vendor reviewer, D-309); the step engine (`claude-cli`, `gemini`) for steps. */
   runtime_engine: z.string().regex(/^[a-z][a-z0-9:-]{0,31}$/),
   model_route: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/),
   /** Relative to the instance's directories (`knowledge/pro`); null: none (steps) or set by code (a Lead's worktree). */

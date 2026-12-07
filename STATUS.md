@@ -139,8 +139,8 @@ the brief's `Lanes:` line with alert 3 on an exhausted ladder, the `CodingAgentD
 extracted, the Codex app-server JSON-RPC client with its vendored protocol types and a fake app-server, the Codex
 driver, the codex poller with ledger rows for codex turns, `sbrain codex login|status` and the codex deploy pin,
 mission routing with the codex fallover, migration 0023 with `mission_events`, `missions.review` and their forget
-coverage (D-285 to D-308). The full owner live-check list is gathered by the step's docs commit (plan B3); added by
-commits 7 to 13 [UNVERIFIED]:
+coverage, the cross-vendor review job (D-285 to D-309). The full owner live-check list is gathered by the step's docs
+commit (plan B3); added by commits 7 to 14 [UNVERIFIED]:
 
 - *Lanes line and alert 3* (D-295): the brief's `Lanes:` line, `sbrain status` and `/status` on live plan headers
   (plan A and B), a codex account and a paid Gemini key; alert 3 paging once when both plans are at their reserve with
@@ -189,6 +189,17 @@ commits 7 to 13 [UNVERIFIED]:
   `apply_patch`, `mcpToolCall`), `finished` with the engine's status and a `usage` row near the run's tokens; no row
   holds a command, a path or any text; `sbrain trace <mission session>` shows `tools=…` on the run line; the journal
   has no `mission_events_write_failed` or `mission_events_dropped` for a normal mission.
+- *Cross-vendor review* (D-309), on the VPS with `codex/main` signed in: a code mission on a Claude plan (a brief with
+  `repo`, work committed on `mission/<id>`) is followed by a `codex app-server` in its worktree that receives
+  `review/start` with the base commit as `baseBranch` and no `turn/start`; Codex accepts a commit sha there (it resolves
+  it with git as it does a branch) and honours `model_reasoning_effort = high` from the thread config; the
+  `exitedReviewMode` text lands in `missions.review` (`status: reviewed`, `reviewer: codex`), in the topic's
+  `Cross-vendor review:` line and in the owner's report run (`sbrain trace`), and the worktree is left as it was (no new
+  commit, `git status` clean). The other way, with the failover drill's codex mission: a Claude session on a plan with
+  `--json-schema`, whose stream-json `result` line carries `structured_output` (else the notes are its prose, `reason`
+  "did not follow the schema"), stores a verdict and findings. With codex unsigned or stale, the review is `skipped`
+  with `no headroom: … no_fresh_observation` and the report goes out at once. A review stopped by `sudo sbrain halt` is
+  recorded `failed` after `sbrain resume`, and the report follows.
 
 ### Done
 

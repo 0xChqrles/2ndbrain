@@ -19,7 +19,7 @@ import { claimableTasks, syncControl } from './control.js';
 import { deliverDue, notifierDeps } from './notifier.js';
 import { outcomeTick } from './outcomes.js';
 import { cosHeartbeatStage, heartbeatTick } from './heartbeat.js';
-import { missionReportStage, missionRunStage, missionSweep } from './missions.js';
+import { missionReportStage, missionRunStage, missionSweep, missionXreviewStage } from './missions.js';
 import { normalizeStage, qreadStage, routeStage } from './stages.js';
 import type { OrchDeps } from './support.js';
 
@@ -79,6 +79,8 @@ export function pipelineHandlers(deps: OrchDeps): Handlers {
     'cos.heartbeat': async (j) => { await cosHeartbeatStage(deps, payload(z.object({ heartbeat_id: Uuid }), j).heartbeat_id, j.signal); },
     // A mission's session in its workspace, then its report to the agent that owns it (plan A9, D-281).
     'mission.run': async (j) => { await missionRunStage(deps, payload(z.object({ mission_id: Uuid }), j).mission_id, j.signal); },
+    // A mission that committed code is first reviewed by the other vendor (§10.7, D-309), then reported.
+    'mission.xreview': async (j) => { await missionXreviewStage(deps, payload(z.object({ mission_id: Uuid }), j).mission_id, j.signal); },
     'mission.report': async (j) => { await missionReportStage(deps, payload(z.object({ mission_id: Uuid }), j).mission_id, j.signal); },
   };
 }
@@ -88,10 +90,11 @@ export const MISSION_TASKS: readonly TaskName[] = ['mission.run'];
 /** Missions at once (§10.6) [ASSUMPTION: 2, the spec's default]. */
 export const DEFAULT_MISSION_CONCURRENCY = 2;
 /**
- * Background agent sessions of up to 10 minutes (a heartbeat wake, a mission's review): a worker of their own, so the
- * pipeline's slots only run short jobs and the owner's replies are never held behind them (D-282).
+ * Background agent sessions of up to 10 minutes (a heartbeat wake, a mission's review), or 20 for the cross-vendor
+ * review (D-309): a worker of their own, so the pipeline's slots only run short jobs and the owner's replies are never
+ * held behind them (D-282).
  */
-export const BACKGROUND_TASKS: readonly TaskName[] = ['cos.heartbeat', 'mission.report'];
+export const BACKGROUND_TASKS: readonly TaskName[] = ['cos.heartbeat', 'mission.xreview', 'mission.report'];
 /** Background sessions at once [ASSUMPTION: 2: a heartbeat and a review side by side]. */
 export const DEFAULT_BACKGROUND_CONCURRENCY = 2;
 /**

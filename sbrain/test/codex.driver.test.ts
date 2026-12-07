@@ -151,7 +151,7 @@ describe('sessions and turns', () => {
     expect(params(frames[0])).toMatchObject({ clientInfo: { name: 'sbrain' }, capabilities: { experimentalApi: false } });
     expect(params(sent(frames, 'thread/start')[0])).toEqual({ model: 'gpt-6.2-sol', cwd: scratch, approvalPolicy: 'never',
       sandbox: 'danger-full-access', developerInstructions: 'charter from a function', ephemeral: false,
-      config: { 'mcp_servers.sbrain': { url: MCP, bearer_token_env_var: 'SBRAIN_SESSION_TOKEN' } } });
+      config: { 'mcp_servers.sbrain': { url: MCP, bearer_token_env_var: 'SBRAIN_SESSION_TOKEN' }, model_reasoning_effort: 'medium' } });
     expect(params(sent(frames, 'turn/start')[0])).toEqual({ threadId: s.engineSessionId, model: 'gpt-6.2-sol', effort: 'medium',
       input: [{ type: 'text', text: 'do the thing', text_elements: [] }] });
     expect(JSON.stringify(frames)).not.toContain(TOKEN); // the bearer stays in the env
@@ -192,6 +192,32 @@ describe('sessions and turns', () => {
     const silent = fake({ noReply: true, tools: ['memory_search'] });
     expect(await runOneTurn(codexDriver(engine(silent.bin)), OPEN, 'go', { timeoutMs: 10_000 }))
       .toMatchObject({ ok: false, reason: 'no_reply', detail: 'the turn completed with no agent message', toolCalls: ['mcp__sbrain__memory_search'] });
+  }, 30_000);
+
+  it('a review (D-309): review/start inline against the base, never turn/start; the reply is the exitedReviewMode text', async () => {
+    const f = fake({ review: '[P1] strategy.ts: the guard is inverted.', tools: ['sbrain/memory_search'], usage: { input: 500, output: 40 }, reply: 'not this' });
+    const events: DriverEvent[] = [];
+    const r = await runOneTurn(codexDriver(engine(f.bin, { effort: 'high' })), { ...OPEN, systemAppend: 'review instructions' }, 'the prompt',
+      { timeoutMs: 10_000, onEvent: (e) => events.push(e) }, { baseBranch: 'abc123def456' });
+    expect(r).toMatchObject({ ok: true, text: '[P1] strategy.ts: the guard is inverted.', toolCalls: ['mcp__sbrain__memory_search'],
+      usage: { inputTokens: 500, outputTokens: 40 } });
+    expect(events.at(-1)).toEqual({ kind: 'finished', isError: false, status: 'completed' });
+    const frames = f.received();
+    expect(methods(frames)).toEqual(['initialize', 'initialized', 'model/list', 'thread/start', 'review/start']);
+    expect(params(sent(frames, 'review/start')[0])).toEqual({ threadId: expect.any(String), target: { type: 'baseBranch', branch: 'abc123def456' },
+      delivery: 'inline' });
+    // review/start takes no effort: the thread's config carries the rung's (here the review's high)
+    expect(params(sent(frames, 'thread/start')[0])).toMatchObject({ developerInstructions: 'review instructions',
+      config: { model_reasoning_effort: 'high' } });
+    expect(JSON.stringify(frames)).not.toContain('the prompt');
+    // a refused review/start is a failed turn with nothing re-sent; a review that fails reports it
+    const failed = fake({ failWith: 'usage limit reached' });
+    expect(await runOneTurn(codexDriver(engine(failed.bin)), OPEN, 'p', { timeoutMs: 10_000 }, { baseBranch: 'abc' }))
+      .toMatchObject({ ok: false, reason: 'failed', detail: 'turn failed: usage limit reached' });
+    const lost = fake({ dropReply: ['review/start'] });
+    const l = await runOneTurn(codexDriver(engine(lost.bin, { timeouts: { requestMs: 2_000 } })), OPEN, 'p', { timeoutMs: 10_000 }, { baseBranch: 'abc' });
+    expect(l).toMatchObject({ ok: true, text: 'no issues found' }); // the answer lost, the turn read back and followed (D-302)
+    expect(sent(lost.received(), 'review/start')).toHaveLength(1);
   }, 30_000);
 
   it('a one-off session is ephemeral, names no session and takes one turn', async () => {

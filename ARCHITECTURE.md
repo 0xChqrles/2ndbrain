@@ -554,8 +554,8 @@ interrupt and resume.
 > the tokens Codex reports; a session that reached it starts no turn, D-302) sends `turn/interrupt`; `turn/start` is
 > never re-sent: a stop while it is pending waits for its answer, a lost answer is read back with
 > `thread/turns/list`, and when that read shows no new turn the app-server is killed and the turn's state reported
-> unknown (D-302). Missions are routed to it when both Claude plans are at the mission limit (D-305, §10.1); the
-> review is plan commit 14.
+> unknown (D-302). Missions are routed to it when both Claude plans are at the mission limit (D-305, §10.1); it
+> reviews Claude's missions with `review/start` (D-309, §10.7).
 >
 > **As built (D-308, step 4, plan M3, migration 0023):** a mission's session streams its driver events into
 > `mission_events`, one row per event keyed `(run_id, seq)`: `started` (the model), `tool_call` (the tool's name and the
@@ -567,7 +567,7 @@ interrupt and resume.
 > waiting; a failed write or an overflow is logged and dropped, never an error to the mission (seq keeps counting, so a
 > gap shows). The table is operational state: not exported, not in `COUNTED_TABLES`, deleted by forget with its
 > mission (MEMORY §8.8). `sbrain trace` counts a run's tool calls on its line (`tools=shell×5,apply_patch×2`). The
-> mission's own session only: its owner's review and the heartbeat write none.
+> mission's own session only, and its cross-vendor review's (D-309): its owner's review and the heartbeat write none.
 
 ### 10.4 Isolation — D-27
 
@@ -589,8 +589,23 @@ owner's interactive sessions.
 Every code mission ends with a review pass by a **different vendor** from the author (Codex reviews Claude's diffs
 and the reverse) [R:stack-pivot]. Engine-native subagents are governed by the mission's budget only.
 
-> **As built (D-308, migration 0023):** `missions.review` (jsonb, null until reviewed) holds the review's notes; the
-> `mission.xreview` job that writes it is plan commit 14. Forget redacts it like the brief and the report.
+> **As built (D-308, migration 0023):** `missions.review` (jsonb, null until reviewed) holds the review's notes. Forget
+> redacts it like the brief and the report.
+>
+> **As built (D-309, step 4, plan M4):** a mission whose worktree has commits at its end (head ≠ base, not stopped by
+> the halt) queues `mission.xreview` instead of `mission.report`, in the same transaction. The job runs as the
+> `reviewer` agent (system/agents/reviewer.md; activation `reviewer`, `mission`, the mission's id) in the mission's
+> worktree, on the other vendor's rung of route `review`, picked at the mission limit (0.90), Claude on the plans only:
+> a Claude mission (or one on the fixture) is reviewed by Codex's own reviewer (`review/start`, target `baseBranch` =
+> the mission's base commit, delivered inline, the review prompt in the thread's instructions, the rung's effort in
+> its config); a Codex mission by a Claude session with full tools whose final message follows a JSON schema
+> (`--json-schema`: verdict ok / concerns / blocking, a summary, at most 20 findings). With no headroom on that vendor
+> (or no picker), the review is skipped with the reason; it never waits and never pays. The review (`reviewed`,
+> `skipped` or `failed`, with who reviewed, the range, the notes) is stored in `missions.review` and `mission.report`
+> queued in one transaction; the topic gets one line, and the owner's report prompt carries the notes as data. Like
+> every background session it is never run twice: an attempted review is recorded `failed`, and the sweep records one
+> whose job ended. Posting it on the pull request is a step-9 outbox action [UNVERIFIED live: Codex's review on a
+> real account, §STATUS].
 
 ---
 
@@ -711,7 +726,7 @@ sent to a non-Anthropic base URL.
 | `recap` | captures | Opus 5.5 | `codex` |
 | `writer` | outgoing drafts in the owner's voice | Gemini, the tier below Neon, on `gemini-api` (D-247) | Opus 5.5 |
 | `mission_*` | missions by mode | Claude Code profiles (§10.2) on the Claude plan in use | other Claude plan → `codex` |
-| `review` | cross-vendor review | the other vendor | — |
+| `review` | cross-vendor review | the other vendor (D-309: codex gpt-6.2-sol high, or Opus 5.5 high on the Claude plans) | — (no headroom: skipped) |
 | `bulk` | summaries, backfills, classification at volume | Opus 5.5, medium effort (D-247) | other Claude plan → `codex` |
 | `embed` (when the eval asks) | embeddings | local model | — |
 
@@ -721,7 +736,8 @@ the Writer (D-248); the deterministic prefilter keeps noise away from it.
 > **As built (D-285, D-286, step 4):** `sbrain/src/runner/models.ts` loads and validates the file (one source of
 > truth; serve reads `<systemDir>/models.yaml` first and exits 78 on a file that does not load or lacks a route the
 > code runs: `lead` and `lead_thorough` Anthropic, `qreader`, `cos`, `recap`, `writer` on a provider with a step
-> engine, `mission` Anthropic with its codex rung on a model the codex driver runs (D-307); `chat` and `attach` check
+> engine, `mission` Anthropic with its codex rung on a model the codex driver runs (D-307), `review` with an enabled
+> codex rung on such a model and an enabled claude-plans rung (D-309); `chat` and `attach` check
 > the two Lead routes). Each route has a primary, an explicit effort (Gemini: a
 > thinking level) and its ladder; a ladder entry names a lane, and a lane runs only its vendor's models (D-243).
 > Every Claude call passes `--effort` (Opus steps and Lead quick medium, Lead thorough high). The Lead is two rows,

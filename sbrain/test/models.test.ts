@@ -105,7 +105,15 @@ describe('system/models.yaml', () => {
     // rung on a model the codex driver runs (D-307)
     const missions = { ...full, missions: { codexModels: ['gpt-6.2-sol', 'gpt-6.2-astra'] } };
     expect(routeProblems(models, missions)).toEqual([]);
-    expect(routeProblems(parseModels(file(rows)), missions)).toEqual(['no route mission']);
+    expect(routeProblems(parseModels(file(rows)), missions)).toEqual(['no route mission', 'no route review']);
+    // and the cross-vendor review's route (D-309): a codex rung on a model the driver runs, and a claude-plans rung
+    const review = 'rule: other_vendor, ladder: [{lane: codex, model: openai/gpt-6.2-sol, effort: high}, {lane: claude-plans, model: anthropic/claude-opus-5-5, effort: high}]';
+    rows['review'] = review;
+    expect(routeProblems(parseModels(file({ ...rows, review: 'rule: other_vendor, ladder: [{lane: codex, model: openai/gpt-7, effort: high}]' })), missions))
+      .toEqual(['no route mission', 'route review: the codex driver does not run gpt-7 (gpt-6.2-sol, gpt-6.2-astra)',
+        'route review: no enabled claude-plans rung (it reviews Codex\'s missions)']);
+    expect(routeProblems(parseModels(file({ ...rows, review: 'rule: other_vendor, ladder: [{lane: codex, model: openai/gpt-6.2-sol, effort: high, enabled: false}, {lane: claude-plans, model: anthropic/claude-opus-5-5, effort: high}]' })), missions))
+      .toEqual(['no route mission', 'route review: no enabled codex rung (it reviews Claude\'s missions)']);
     const mission = (ladder: string): Record<string, string> => ({ ...rows, mission: `primary: anthropic/claude-opus-5-5, effort: medium, ladder: ${ladder}` });
     expect(routeProblems(parseModels(file(mission('[claude-plans, {lane: codex, model: openai/gpt-6.2-sol, effort: medium}]'))), missions)).toEqual([]);
     expect(routeProblems(parseModels(file(mission('[claude-plans, {lane: codex, model: openai/gpt-7, effort: medium}]'))), missions))

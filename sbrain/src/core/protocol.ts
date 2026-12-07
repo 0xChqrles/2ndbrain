@@ -250,3 +250,53 @@ export const MissionReport = z.object({
   }).optional(),
 });
 export type MissionReport = z.infer<typeof MissionReport>;
+
+/** One finding of a cross-vendor review: how much it matters, where, and what (D-309). */
+export const XReviewFinding = z.object({
+  severity: z.enum(['high', 'medium', 'low']),
+  /** The file it is about, relative to the repository's root; null: the change as a whole. */
+  file: z.string().max(300).nullable(),
+  note: z.string().max(1000),
+});
+
+/**
+ * The Claude reviewer's answer (`claude -p --json-schema`, D-309): a verdict on the mission's commits, a summary and
+ * at most 20 findings. `ok`: nothing that should block merging; `concerns`: things to fix or check first; `blocking`:
+ * wrong, broken or unsafe to merge as it is.
+ */
+export const XReviewAnswer = z.object({
+  verdict: z.enum(['ok', 'concerns', 'blocking']),
+  summary: z.string().max(4000),
+  findings: z.array(XReviewFinding).max(20),
+});
+export type XReviewAnswer = z.infer<typeof XReviewAnswer>;
+
+/**
+ * The cross-vendor review of a mission that committed code (missions.review, §10.7, plan M4, D-309), filled by orch:
+ * `reviewed` (the other vendor's notes: Codex's `review/start` text, or the Claude reviewer's verdict, summary and
+ * findings), `skipped` (the other vendor had no headroom, or nothing can pick a lane here; `reason` says which) or
+ * `failed` (the review session failed or was interrupted; never run again). `reviewer` is the vendor that reviewed or
+ * would have (the other one than the author's); `engine` what ran it (null when skipped). `base`..`head` is what was
+ * reviewed.
+ */
+export const MissionReview = z.object({
+  v: z.literal(1),
+  status: z.enum(['reviewed', 'skipped', 'failed']),
+  author: z.enum(['claude', 'codex']),
+  reviewer: z.enum(['claude', 'codex']),
+  reason: z.string().max(400).nullable(),
+  engine: z.object({
+    kind: z.enum(['claude', 'codex', 'fixture']),
+    lane: z.string().max(20).nullable(),
+    account: z.string().max(64).nullable(),
+    model: z.string().max(100).nullable(),
+  }).nullable(),
+  /** The Claude reviewer's; null for Codex (its review is prose) and when not reviewed. */
+  verdict: z.enum(['ok', 'concerns', 'blocking']).nullable(),
+  /** The review's notes (Codex's review text, or the Claude reviewer's summary); empty when not reviewed. */
+  summary: z.string().max(8000),
+  findings: z.array(XReviewFinding).max(20),
+  base: z.string().max(64),
+  head: z.string().max(64),
+});
+export type MissionReview = z.infer<typeof MissionReview>;

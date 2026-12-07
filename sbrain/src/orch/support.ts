@@ -53,7 +53,7 @@ export interface OrchDeps {
    * Plan-window token budget per step session (D-104). `consult` is the case-tree budget of the CoS session a
    * consult is made from (D-140: 400k; the Lead gets at most half of what remains).
    */
-  budgets?: Partial<Record<'qreader' | 'cos' | 'writer' | 'consult' | 'recap' | 'heartbeat' | 'mission', number>>;
+  budgets?: Partial<Record<'qreader' | 'cos' | 'writer' | 'consult' | 'recap' | 'heartbeat' | 'mission' | 'review', number>>;
   /**
    * The engine pool's lane picker (llmproxy/picker.ts, D-293): runStep opens each session on the lane it picks, or
    * defers the job when the route's whole ladder is out of room. Absent (tests, the replay and crash harnesses): no
@@ -71,10 +71,11 @@ export interface OrchDeps {
 
 /**
  * `heartbeat`: one CoS heartbeat session; `mission`: a mission's session, and the owning agent's review of its report
- * (plan A8, A9) [ASSUMPTION: 1M and 5M plan tokens, like an owner turn's 3M].
+ * (plan A8, A9) [ASSUMPTION: 1M and 5M plan tokens, like an owner turn's 3M]; `review`: the cross-vendor review of a
+ * mission's commits (D-309) [ASSUMPTION: 2M].
  */
 export const DEFAULT_BUDGETS = { qreader: 20_000, cos: 120_000, writer: 40_000, consult: 400_000, recap: 120_000, heartbeat: 1_000_000,
-  mission: 5_000_000 } as const;
+  mission: 5_000_000, review: 2_000_000 } as const;
 export const DEFAULT_TRIAGE_MAX_AGE_MS = 72 * 3_600_000;
 export const DEFAULT_CONSULT_TIMEOUT_MS = 5 * 60_000;
 

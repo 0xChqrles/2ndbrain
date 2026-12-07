@@ -173,6 +173,8 @@ export const SESSION_ROUTES = ['lead', 'lead_thorough'] as const;
 export const STEP_ROUTES = ['qreader', 'cos', 'recap', 'writer'] as const;
 /** The route missions are picked on by name (orch/missions.ts MISSION_ROUTE, D-305). */
 export const MISSION_ROUTE_NAME = 'mission';
+/** The cross-vendor review's route (orch/missions.ts REVIEW_ROUTE, D-309): rule other_vendor, a codex and a Claude rung. */
+export const REVIEW_ROUTE_NAME = 'review';
 
 export interface RouteNeeds {
   /** The session routes must be Anthropic routes with an effort (they run the claude binary). */
@@ -181,7 +183,8 @@ export interface RouteNeeds {
   stepEngines?: readonly Provider[];
   /**
    * Missions run (serve): route `mission` must be an Anthropic route with an effort (its claude-plans rung runs the
-   * claude binary), and each enabled codex rung must name a model the codex driver runs (D-307).
+   * claude binary), and each enabled codex rung must name a model the codex driver runs (D-307). Route `review` (the
+   * cross-vendor review, D-309) needs an enabled codex rung on such a model and an enabled claude-plans rung.
    */
   missions?: { codexModels: readonly string[] };
 }
@@ -227,6 +230,20 @@ export function routeProblems(models: Models, need: RouteNeeds): string[] {
         if (s.enabled && s.lane === 'codex' && !need.missions.codexModels.includes(s.model)) {
           out.push(`route ${name}: the codex driver does not run ${s.model} (${need.missions.codexModels.join(', ')})`);
         }
+      }
+    }
+    const review = models.routes[REVIEW_ROUTE_NAME];
+    if (!review) out.push(`no route ${REVIEW_ROUTE_NAME}`);
+    else {
+      const codex = review.ladder.filter((s) => s.enabled && s.lane === 'codex');
+      if (codex.length === 0) out.push(`route ${REVIEW_ROUTE_NAME}: no enabled codex rung (it reviews Claude's missions)`);
+      for (const s of codex) {
+        if (!need.missions.codexModels.includes(s.model)) {
+          out.push(`route ${REVIEW_ROUTE_NAME}: the codex driver does not run ${s.model} (${need.missions.codexModels.join(', ')})`);
+        }
+      }
+      if (!review.ladder.some((s) => s.enabled && s.lane === 'claude-plans')) {
+        out.push(`route ${REVIEW_ROUTE_NAME}: no enabled claude-plans rung (it reviews Codex's missions)`);
       }
     }
   }

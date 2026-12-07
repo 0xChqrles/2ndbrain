@@ -24,6 +24,11 @@
 //     the server started is followed; when the read shows no new turn or fails, the app-server is killed, so a turn the
 //     read missed cannot run unseen, and the turn's state is reported unknown (D-302). A lost connection ends the
 //     session, the turn's state unknown.
+//   • Review (plan M4, D-309): review() sends `review/start` (target `baseBranch`, delivery inline) on the session's
+//     thread instead of `turn/start`, under the same rules (never re-sent, read back when its answer is lost, the
+//     budget, interrupt); the reply is the `exitedReviewMode` item's review text. The thread config sets
+//     `model_reasoning_effort` to the rung's effort, since `review/start` takes no effort of its own [UNVERIFIED live:
+//     that review mode honours it].
 //   • Metering (plan C7, C8, C9, D-303): each turn that reported tokens goes to `engine.onTurnUsage` (serve: one
 //     `ledger` row, lane `codex`, written by llmproxy/codex.ts), each `account/rateLimits/updated` to
 //     `engine.onRateLimits` (the poller merges it into plan_windows). At most `maxSessions` (default 2) sessions per
@@ -37,7 +42,8 @@ import type { Logger } from '../../core/log.js';
 import { killTree } from '../../core/proctree.js';
 import { modelRoute, type Effort, type Models } from '../../runner/models.js';
 import { MCP_SERVER, redact, SESSION_TOKEN_ENV } from '../claude.js';
-import type { CodingAgentDriver, DriverEvent, DriverOpen, DriverSession, DriverTurnOptions, DriverTurnResult, SessionUsage } from '../driver.js';
+import type { CodingAgentDriver, DriverEvent, DriverOpen, DriverReviewTarget, DriverSession, DriverTurnOptions, DriverTurnResult,
+  SessionUsage } from '../driver.js';
 import { autoAnswers } from './answers.js';
 import type { ModelListResponse } from './protocol/index.js';
 import type { RateLimitSnapshot } from './protocol/v2/RateLimitSnapshot.js';
@@ -269,6 +275,12 @@ export function toolName(item: ThreadItem): string | null {
 
 type StopWhy = 'timeout' | 'interrupted' | 'budget';
 
+/** How a turn is started: `turn/start` with a prompt, or `review/start` (D-309); either answers with the turn. */
+interface TurnStarter {
+  method: 'turn/start' | 'review/start';
+  send(threadId: string): Promise<{ turn: Turn }>;
+}
+
 /** One running turn: what its notifications said so far. */
 class TurnRun {
   turnId: string | null = null;
@@ -278,6 +290,8 @@ class TurnRun {
   readonly #seenItems = new Set<string>();
   text: string | null = null;
   finalText: string | null = null;
+  /** A review turn's result: the `exitedReviewMode` item's text (D-309). */
+  reviewText: string | null = null;
   error: string | null = null;
   completed: Turn | null = null;
   readonly usage = noTokens();
@@ -307,6 +321,7 @@ class TurnRun {
       this.toolCalls.push(name);
       this.onEvent?.({ kind: 'tool_call', name, item: item.type });
     }
+    if (phase === 'completed' && item.type === 'exitedReviewMode' && item.review.trim() !== '') this.reviewText = item.review;
     if (phase === 'completed' && item.type === 'agentMessage' && item.text.trim() !== '') {
       this.text = item.text;
       if (item.phase === 'final_answer') this.finalText = item.text;
@@ -323,7 +338,7 @@ class TurnRun {
   }
 
   reply(): string {
-    return (this.finalText ?? this.text ?? '').trim();
+    return (this.reviewText ?? this.finalText ?? this.text ?? '').trim();
   }
 }
 
@@ -427,7 +442,7 @@ class CodexSession implements DriverSession {
       throw new Error(`model ${this.#engine.model} is not in the account's model/list (${[...new Set(offered)].join(', ') || 'none'})`);
     }
     const common = { model: this.#engine.model, cwd: this.#o.cwd, approvalPolicy: 'never' as const, sandbox: 'danger-full-access' as const,
-      config: mcpThreadConfig(this.#o.mcpUrl), developerInstructions };
+      config: { ...mcpThreadConfig(this.#o.mcpUrl), model_reasoning_effort: this.#engine.effort }, developerInstructions };
     const start = this.#o.start;
     if (start.kind !== 'resume') {
       const r = await rpc.request('thread/start', { ...common, ephemeral: start.kind === 'once' }, t);
@@ -457,12 +472,24 @@ class CodexSession implements DriverSession {
   }
 
   async turn(prompt: string, t: DriverTurnOptions): Promise<DriverTurnResult> {
+    return this.#take({ method: 'turn/start', send: (threadId) => this.#rpc.request('turn/start', { threadId,
+      input: [{ type: 'text', text: prompt, text_elements: [] }], model: this.#engine.model, effort: this.#engine.effort },
+    { timeoutMs: this.#requestMs }) }, t);
+  }
+
+  /** A review turn (D-309): `review/start` on this thread, the changes against `baseBranch`, delivered inline. */
+  async review(target: DriverReviewTarget, t: DriverTurnOptions): Promise<DriverTurnResult> {
+    return this.#take({ method: 'review/start', send: (threadId) => this.#rpc.request('review/start', { threadId,
+      target: { type: 'baseBranch', branch: target.baseBranch }, delivery: 'inline' }, { timeoutMs: this.#requestMs }) }, t);
+  }
+
+  async #take(starter: TurnStarter, t: DriverTurnOptions): Promise<DriverTurnResult> {
     if (this.#running !== null) throw new Error('a turn is already running in this session');
     if (this.#o.start.kind === 'once' && this.#turnsTaken > 0) throw new Error('a one-off session takes one turn');
     this.#turnsTaken += 1;
     const run = new TurnRun(t.onEvent);
     this.#run = run;
-    this.#running = this.#drive(run, prompt, t);
+    this.#running = this.#drive(run, starter, t);
     try {
       const r = await this.#running;
       await this.#meter(run);
@@ -473,7 +500,8 @@ class CodexSession implements DriverSession {
     }
   }
 
-  async #drive(run: TurnRun, prompt: string, t: DriverTurnOptions): Promise<DriverTurnResult> {
+  async #drive(run: TurnRun, starter: TurnStarter, t: DriverTurnOptions): Promise<DriverTurnResult> {
+    const sent = starter.method;
     const started = Date.now();
     const fail = (reason: 'timeout' | 'no_reply' | 'failed', detail: string): DriverTurnResult =>
       ({ ok: false, reason, detail, durationMs: Date.now() - started, toolCalls: [...run.toolCalls], ...this.#turnUsage(run) });
@@ -491,24 +519,23 @@ class CodexSession implements DriverSession {
     t.signal?.addEventListener('abort', onAbort, { once: true });
     try {
       if (run.stop !== null) return fail('failed', 'interrupted before the turn started');
-      // turn/start, at most once. A stop while it is pending does not cancel the wait: the server may be starting the
-      // turn, so its answer (the turn id to interrupt) is awaited for the full request timeout (D-302).
+      // turn/start (or review/start), at most once. A stop while it is pending does not cancel the wait: the server may
+      // be starting the turn, so its answer (the turn id to interrupt) is awaited for the full request timeout (D-302).
       try {
-        const r = await this.#rpc.request('turn/start', { threadId, input: [{ type: 'text', text: prompt, text_elements: [] }],
-          model: this.#engine.model, effort: this.#engine.effort }, { timeoutMs: this.#requestMs });
+        const r = await starter.send(threadId);
         this.#adopt(run, r.turn.id);
       } catch (e) {
-        if (e instanceof RpcError) return fail('failed', `turn/start refused: ${e.message}`); // the server did not take it
+        if (e instanceof RpcError) return fail('failed', `${sent} refused: ${e.message}`); // the server did not take it
         if (this.#rpc.closed) {
-          return fail('failed', `the app-server connection ended before turn/start was answered (${this.#dead ?? message(e)}); `
+          return fail('failed', `the app-server connection ended before ${sent} was answered (${this.#dead ?? message(e)}); `
             + `whether the turn started is unknown; not re-sent${this.#stderrTail()}`);
         }
         // The answer is lost, not the request: read what the server did instead of sending it again (C5).
         const unknown = (why: string): DriverTurnResult => {
           // The read can miss a turn the server is still registering [UNVERIFIED: when Codex lists a new turn]: kill the
           // app-server so no turn runs unseen, and say the state is unknown rather than that none started.
-          this.#kill(`turn/start went unanswered: ${why}; app-server killed`);
-          const detail = `turn/start went unanswered (${message(e)}) and ${why}: whether the turn started is unknown; `
+          this.#kill(`${sent} went unanswered: ${why}; app-server killed`);
+          const detail = `${sent} went unanswered (${message(e)}) and ${why}: whether the turn started is unknown; `
             + 'app-server killed; not re-sent';
           return fail(run.stop === 'timeout' ? 'timeout' : 'failed', run.stop === null ? detail : `${run.stop}: ${detail}`);
         };
@@ -519,7 +546,7 @@ class CodexSession implements DriverSession {
           newest = l.data.find((x) => !this.#knownTurns.has(x.id)) ?? null;
         } catch (re) {
           if (this.#rpc.closed) {
-            return fail('failed', `turn/start went unanswered (${message(e)}) and the connection ended (${this.#dead ?? message(re)}): `
+            return fail('failed', `${sent} went unanswered (${message(e)}) and the connection ended (${this.#dead ?? message(re)}): `
               + "the turn's state is unknown; not re-sent");
           }
           return unknown(`thread/turns/list failed (${message(re)})`);

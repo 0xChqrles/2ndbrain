@@ -1,7 +1,7 @@
 # Model routes (ARCHITECTURE.md §12.3). Data, not code: sbrain/src/runner/models.ts reads this file (D-285); serve
 # reads <systemDir>/models.yaml at start and refuses to start (exit 78) on a file that does not load or lacks a route
 # the code runs (D-286: lead, lead_thorough, qreader, cos, recap, writer; D-307: mission, its codex rung on a model the
-# codex driver runs). One `name: {…}` line per route under
+# codex driver runs; D-309: review, an enabled codex rung on such a model and a claude-plans rung). One `name: {…}` line per route under
 # `routes:`; a flow map whose brackets are still open continues on the next lines.
 #
 #   primary   <provider>/<exact model id>; provider anthropic, google or openai
@@ -44,6 +44,8 @@ routes:
   # and effort run its session. The §10.2 profiles (code, deepcode, ultracode) add mission_<profile> rows when built.
   mission:  {primary: anthropic/claude-opus-5-5, effort: medium,
              ladder: [claude-plans, {lane: codex, model: openai/gpt-6.2-sol, effort: medium}]}
+  # The cross-vendor review of a mission that committed code (D-309): the other vendor's rung only (codex reviews Claude's
+  # missions, a Claude plan Codex's), at the mission limit; no room skips the review, it never waits or pays.
   review:   {rule: other_vendor,
              ladder: [{lane: codex, model: openai/gpt-6.2-sol, effort: high}, {lane: claude-plans, model: anthropic/claude-opus-5-5, effort: high}]}
   # Not built: no step runs it yet (system/agents/checker.md). Another vendor than the Writer's draft.

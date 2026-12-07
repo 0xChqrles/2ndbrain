@@ -134,6 +134,15 @@ describe('stream-json reader', () => {
     expect(s.result).toMatchObject({ subtype: 'success', numTurns: 4, totalCostUsd: 0.12 });
     expect(s.inits[0]?.permissionMode).toBe('bypassPermissions');
   });
+
+  it('a --json-schema run: the structured object is the result text (D-309); without one the result string stays', () => {
+    const s = new StreamState();
+    s.feed(`${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'Here it is.', structured_output: { verdict: 'ok', n: 1 } })}\n`);
+    expect(JSON.parse(s.resultText ?? '')).toEqual({ verdict: 'ok', n: 1 });
+    const plain = new StreamState();
+    plain.feed(`${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'Here it is.', structured_output: null })}\n`);
+    expect(plain.resultText).toBe('Here it is.');
+  });
 });
 
 /** A stand-in `claude`: an sh wrapper around a node script, so the engine's claudeBin can be any file. */

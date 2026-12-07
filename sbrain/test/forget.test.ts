@@ -190,16 +190,18 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
                          ${db.sql.json({ v: 1, verdict: 'changes', notes: `The ${MARK} change lacks a test.` })}) RETURNING id::text`;
     const [other] = await db.sql<{ id: string }[]>`INSERT INTO missions (owner_agent, created_by_agent, brief, idem_key)
                  VALUES ('cos', 'cos', ${db.sql.json({ v: 1, brief: 'Tidy the README.', repo: null, title: null })}, 'forget-test-other') RETURNING id::text`;
-    const missionRun = async (missionId: string, output: string): Promise<string> => {
+    const missionRun = async (missionId: string, output: string, agent = 'cos'): Promise<string> => {
       const [r] = await db.sql<{ id: string }[]>`
         INSERT INTO runs (agent_id, runtime, trigger_kind, trigger_ref, tree_id, prompt_bundle_sha, context_manifest, status, output)
-        VALUES ('cos', 'agent', 'mission', ${missionId}, ${missionId}, 'x', '{}', 'ok', ${db.sql.json({ text: output, engine_session_id: null })})
+        VALUES (${agent}, 'agent', 'mission', ${missionId}, ${missionId}, 'x', '{}', 'ok', ${db.sql.json({ text: output, engine_session_id: null })})
         RETURNING id::text`;
       await db.sql`INSERT INTO mission_events (run_id, seq, mission_id, kind, item_type, tool, at) VALUES
         (${r?.id ?? ''}, 1, ${missionId}, 'tool_call', 'tool_use', 'Bash', now()), (${r?.id ?? ''}, 2, ${missionId}, 'finished', NULL, NULL, now())`;
       return r?.id ?? '';
     };
     const ourRun = await missionRun(ms?.id ?? '', 'Shipped it; the branch is mission/x.');
+    // the cross-vendor reviewer's run is (reviewer, mission, <id>) (D-309): wiped with its mission's, its events too
+    const reviewRun = await missionRun(ms?.id ?? '', 'The guard in strategy.ts is inverted.', 'reviewer');
     const otherRun = await missionRun(other?.id ?? '', 'README tidied.');
     // An event of the other mission whose tool name holds a forgotten text, in mixed case: it alone goes (the fragment
     // match, lower-cased over the metadata columns), the mission and its other events stay.
@@ -211,12 +213,13 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
     if (!r.ok) throw new Error(r.error);
     expect(r.invalidated).toBe(0); // executed: its approval and hashes stay
     expect(r.counts).toMatchObject({ events: 1, raw: 1, cases: 1, proposals: 1, commitments: 1, heartbeats: 1, missions: 1,
-      mission_events: 3 });
+      mission_events: 5 });
     // The redacted mission's events are gone and its run's output wiped; the other mission keeps its two clean ones.
     expect(await db.sql`SELECT mission_id::text, count(*)::int AS n FROM mission_events GROUP BY 1`).toEqual([{ mission_id: other?.id, n: 2 }]);
     expect((await db.sql`SELECT seq FROM mission_events WHERE run_id = ${otherRun} ORDER BY seq`).map((e) => e['seq'])).toEqual([1, 2]);
-    expect(await db.sql`SELECT id::text, output IS NULL AS wiped FROM runs WHERE id IN (${ourRun}, ${otherRun}) ORDER BY id`)
-      .toEqual([{ id: ourRun, wiped: true }, { id: otherRun, wiped: false }]);
+    expect(await db.sql`SELECT id::text, output IS NULL AS wiped FROM runs WHERE id IN (${ourRun}, ${reviewRun}, ${otherRun}) ORDER BY id`)
+      .toEqual([{ id: ourRun, wiped: true }, { id: reviewRun, wiped: true }, { id: otherRun, wiped: false }]
+        .sort((x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0)));
     const [red] = await db.sql<{ review: Record<string, unknown> }[]>`SELECT review FROM missions WHERE id = ${ms?.id ?? ''}`;
     expect(red?.review).toMatchObject({ v: 1, verdict: 'changes' }); // jsonb_forget keeps the verdict, wipes the notes
     expect(r.counts.claims_retracted).toBeGreaterThanOrEqual(1); // the bound commitment's lineage

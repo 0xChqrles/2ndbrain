@@ -162,7 +162,7 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     db = await freshDb();
     dataDir = mkdtempSync(join(tmpdir(), 'sbrain-orch-'));
     const seeded = await seedWorld(db.sql, await loadWorld(DEFAULT_WORLD_DIR));
-    expect(seeded).toMatchObject({ people: 4, projects: 1, conversations: 3, agents: 9 });
+    expect(seeded).toMatchObject({ people: 4, projects: 1, conversations: 3, agents: 10 });
   });
   afterAll(async () => {
     const [r] = await db.sql<{ broken: string | null }[]>`SELECT audit_verify()::text AS broken`;

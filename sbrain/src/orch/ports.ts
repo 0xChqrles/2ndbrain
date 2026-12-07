@@ -260,10 +260,10 @@ export interface OwnerTurnPort {
 // ─────────────────────────────── background agent sessions (heartbeat, missions; plan A8, A9) ───────────────────────────────
 
 /** Why a background agent session runs; the session's system prompt says so (the owner is not in the conversation). */
-export type AgentRunPurpose = 'heartbeat' | 'mission' | 'mission_report';
+export type AgentRunPurpose = 'heartbeat' | 'mission' | 'mission_report' | 'xreview';
 
 export interface AgentRunInput {
-  /** `cos` (a heartbeat), `mission` (a mission's own session), or the agent a mission reports to. */
+  /** `cos` (a heartbeat), `mission` (a mission's own session), `reviewer` (its cross-vendor review), or the agent a mission reports to. */
   agentId: string;
   purpose: AgentRunPurpose;
   /** The run's own session (origin `event`), opened and closed by orch (runStep); the token meters it at the proxy. */
@@ -298,6 +298,14 @@ export interface AgentRunInput {
    * Metadata only. A listener that throws is the caller's bug; the port does not guard it.
    */
   onEvent?: (e: AgentRunEvent) => void;
+  /**
+   * A cross-vendor review (D-309): a driver with a native reviewer (Codex `review/start`) reviews the workspace's changes
+   * against `baseBranch` instead of taking `prompt`, which then goes into its instructions; any other driver takes the
+   * prompt, which says what to review.
+   */
+  review?: { baseBranch: string };
+  /** The final message's JSON Schema (the Claude reviewer, `--json-schema`, D-309); other drivers ignore it. */
+  outputSchema?: Record<string, unknown>;
 }
 
 /**

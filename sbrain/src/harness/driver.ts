@@ -52,6 +52,19 @@ export interface DriverOpen {
    * it (a soft cap, plan C8) and starts no turn once they have (D-302). Absent: no cap in the driver.
    */
   budgetTokens?: number;
+  /**
+   * A JSON Schema the session's final message must follow (the Claude reviewer of a Codex mission, D-309): Claude passes
+   * it as `--json-schema` and its final message is then the JSON object. The codex and fixture drivers ignore it.
+   */
+  outputSchema?: Record<string, unknown>;
+}
+
+/**
+ * What a native review reviews (Codex `review/start`, D-309): the changes of the session's working directory against
+ * `baseBranch` (a branch name or a commit; Codex diffs from their merge base with HEAD).
+ */
+export interface DriverReviewTarget {
+  baseBranch: string;
 }
 
 /**
@@ -94,6 +107,11 @@ export interface DriverSession {
   readonly engineSessionId: string | null;
   /** One turn: the prompt in, the engine's final message out. One at a time; never re-sent by the driver. */
   turn(prompt: string, o: DriverTurnOptions): Promise<DriverTurnResult>;
+  /**
+   * One review turn with the engine's own reviewer (Codex `review/start` inline, D-309), in place of a prompt: the
+   * final text is the review. Same rules as turn(). Absent: the engine has none (a review is then an ordinary turn).
+   */
+  review?(target: DriverReviewTarget, o: DriverTurnOptions): Promise<DriverTurnResult>;
   /** Stops the running turn (Claude: kills its process tree); the turn then resolves as failed. A no-op when idle. */
   interrupt(): void;
   /** What the session's turns used so far; null when the engine reported nothing. */
@@ -108,12 +126,17 @@ export interface CodingAgentDriver {
   open(o: DriverOpen): Promise<DriverSession>;
 }
 
-/** One turn in a session opened for it, then closed: a one-shot activation (a background run, a Lead's owner turn). */
-export async function runOneTurn(driver: CodingAgentDriver, open: DriverOpen, prompt: string, o: DriverTurnOptions)
-  : Promise<DriverTurnResult & { engineSessionId: string | null }> {
+/**
+ * One turn in a session opened for it, then closed: a one-shot activation (a background run, a Lead's owner turn).
+ * With `review`, a session whose engine has a native reviewer runs that instead of the prompt (D-309); any other
+ * session takes the prompt, which then carries the review's instructions itself.
+ */
+export async function runOneTurn(driver: CodingAgentDriver, open: DriverOpen, prompt: string, o: DriverTurnOptions,
+  review?: DriverReviewTarget): Promise<DriverTurnResult & { engineSessionId: string | null }> {
   const s = await driver.open(open);
   try {
-    return { ...(await s.turn(prompt, o)), engineSessionId: s.engineSessionId };
+    const r = review !== undefined && s.review !== undefined ? await s.review(review, o) : await s.turn(prompt, o);
+    return { ...r, engineSessionId: s.engineSessionId };
   } finally {
     await s.close();
   }

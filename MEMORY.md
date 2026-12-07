@@ -326,7 +326,8 @@ knowledge-repo rewrite are superseded.
      *As built (step 4, migration 0023, D-308):* a mission's cross-vendor review (`missions.review`) is matched and
      redacted with its brief and report; the `mission_events` rows of a redacted mission are deleted (and any row whose
      values show a fragment); the runs of a redacted mission (its session's and its review's) lose their output even
-     when it shows no fragment.
+     when it shows no fragment. *As built (D-309):* the cross-vendor reviewer's run is the activation (`reviewer`,
+     `mission`, the mission's id), so that wipe covers its output too.
 
   *person* also wipes the entity's name and aliases and the claims about them. *source* covers every raw row and
   revokes the source. The audit log is never rewritten (ids and hashes only) and gains one `memory.forget` row.

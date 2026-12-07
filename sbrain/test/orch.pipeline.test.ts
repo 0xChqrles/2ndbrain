@@ -714,17 +714,17 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     await drain();
     const rows = await db.sql<{ source_id: string; permalink: string | null; origin: string; author_id: string | null; scope: string }[]>`
       SELECT source_id, permalink, origin, author_id, scope FROM events WHERE source_id IN ('slack-test', 'tg-test') ORDER BY source_id`;
-    // Scope from the source's domain (T4): work → pro, personal → perso.
+    // Scope from the source's domain (T4): main for every domain (D-326).
     expect(rows).toEqual([
       { source_id: 'slack-test', permalink: 'https://synthetic-example.slack.com/archives/C0RUNTIME1/p1796115600000100', origin: 'external',
-        author_id: expect.any(String), scope: 'pro' },
+        author_id: expect.any(String), scope: 'main' },
       { source_id: 'tg-test', permalink: expect.stringMatching(/^https:\/\/t\.me\/c\/1700000001\/4242/), origin: 'external',
-        author_id: expect.any(String), scope: 'perso' },
+        author_id: expect.any(String), scope: 'main' },
     ]);
     const stages = await db.sql<{ next: string; scope: string }[]>`
       SELECT s.result->>'next' AS next, s.result->>'scope' AS scope FROM event_stages s JOIN events e ON e.id = s.event_id
       WHERE e.source_id IN ('slack-test', 'tg-test') AND s.stage = 'route' ORDER BY e.source_id`;
-    expect(stages).toEqual([{ next: 'qread', scope: 'pro' }, { next: 'qread', scope: 'perso' }]);
+    expect(stages).toEqual([{ next: 'qread', scope: 'main' }, { next: 'qread', scope: 'main' }]);
     expect(fakes.qreadCalls).toHaveLength(2);
   });
 
@@ -734,12 +734,12 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     const dm = await ingest('tg-test', 'dm-1', tgRaw('private-in'));
     const group = await ingest('slack-test', 'mpim-1', slackRaw('group-dm'));
     await drain();
-    expect(await eventOf(dm)).toMatchObject({ next: 'qread', owner_member: true, scope: 'perso' });
+    expect(await eventOf(dm)).toMatchObject({ next: 'qread', owner_member: true, scope: 'main' });
     expect(await eventOf(group)).toMatchObject({ next: 'qread', owner_member: true });
     // A real sender is created `unverified`, and still opens a case (no unverified-sender floor, D-260).
     const [c] = await db.sql<{ scope: string; status: string }[]>`
       SELECT c.scope, p.status FROM cases c JOIN entities p ON p.id = c.sender_id WHERE c.thread_key = 'telegram:5000000002'`;
-    expect(c).toEqual({ scope: 'perso', status: 'unverified' });
+    expect(c).toEqual({ scope: 'main', status: 'unverified' });
   });
 
   it('a first-seen sender is named from the connector; an edit of a read message is not read again (D-284)', async () => {
@@ -776,13 +776,16 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     const scopeOf = async (threadKey: string) =>
       (await db.sql<{ scope: string }[]>`SELECT scope FROM events WHERE thread_key = ${threadKey}`)[0]?.scope;
     expect(await scopeOf(inRuntime.threadKey)).toBe('project:runtime');
-    expect(await scopeOf(fromNobody.threadKey)).toBe('pro'); // the synthetic world defaults to pro
-    const target = await resolveRouteTarget(db.sql, 'perso');
+    expect(await scopeOf(fromNobody.threadKey)).toBe('main'); // every domain defaults to main (D-326)
+    expect(await resolveRouteTarget(db.sql, 'pro')).toBeNull();
+    expect(await resolveRouteTarget(db.sql, 'perso')).toBeNull();
+    const target = await resolveRouteTarget(db.sql, 'main');
+    expect(target).toEqual({ scope: 'main', projectId: null });
     await setConversationRoute(db.sql, 'sim:general', target);
     try {
       const after = await say('mallory', 'general', 'Hello again.');
       await drain();
-      expect(await scopeOf(after.threadKey)).toBe('perso');
+      expect(await scopeOf(after.threadKey)).toBe('main');
       // A project rule names the project too (method `channel`).
       await setConversationRoute(db.sql, 'sim:general', await resolveRouteTarget(db.sql, 'runtime'));
       const third = await say('mallory', 'general', 'Hello once more.');

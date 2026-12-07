@@ -1,6 +1,6 @@
 // Registering a real source (plan T3; ARCHITECTURE.md §7.2; D-260): `sbrain source add` writes the `sources` row a
 // connector needs to start, so the owner never writes SQL. There is no authorization step (D-239): the row says which
-// connector reads which account, in which domain, and the default scope its events get (else the domain's, D-261).
+// connector reads which account, in which domain, and the default scope its events get (else `main`, D-261, D-326).
 // The gate owns `sources` (test/writers.test.ts); revocation stays in control.ts (`sbrain revoke source`, plan G7).
 
 import { z } from 'zod';
@@ -13,7 +13,7 @@ export const SourceId = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/);
 export const SOURCE_CONNECTORS = ['slack', 'telegram_user'] as const;
 export const SourceConnector = z.enum(SOURCE_CONNECTORS);
 export const SourceDomain = z.enum(['work', 'personal', 'synthetic']);
-const ScopeValue = z.string().regex(/^(pro|perso|project:[a-z0-9][a-z0-9_-]{0,31})$/);
+const ScopeValue = z.string().regex(/^project:[a-z0-9][a-z0-9_-]{0,31}$/);
 
 export const AddSourceInput = z.strictObject({
   id: SourceId,
@@ -21,7 +21,7 @@ export const AddSourceInput = z.strictObject({
   /** Slack: `<team id>/<user id>`; telegram_user: the owner's Telegram user id (what the connector checks). */
   accountRef: z.string().min(1).max(200),
   domain: SourceDomain,
-  /** Null: the domain's default (work → pro, personal → perso, synthetic → pro). */
+  /** Null: the domain's default, `main` for every domain (D-326). */
   defaultScope: ScopeValue.nullable(),
   /** The connector's read scope (sources.scope, e.g. Telegram `channels` / `exclude`); undefined keeps the current one. */
   readScope: z.record(z.string(), z.unknown()).optional(),

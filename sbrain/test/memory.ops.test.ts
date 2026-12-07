@@ -281,16 +281,20 @@ describe.skipIf(!TEST_DB_URL)('memory operations (live database)', () => {
       }
 
       // An export written before 0014 carries `integrity` on its session and event lines (and nothing else that is
-      // gone), and before 0017 the agent sessions' runtime `harness`: it still imports, and re-exports as today's
-      // format (D-256, D-277).
-      const legacy = text.split('\n').map((l) => {
+      // gone), before 0017 the agent sessions' runtime `harness`, and before 0030 the scopes `pro` and `perso`: it
+      // still imports, and re-exports as today's format (D-256, D-277, D-326).
+      expect(text).toContain('"scope":"main"');
+      const legacy = text.split('\n').map((l, i) => {
         if (l === '') return l;
+        l = l.replaceAll('"scope":"main"', i % 2 === 0 ? '"scope":"pro"' : '"scope":"perso"');
         const row = JSON.parse(l) as Record<string, unknown>;
         if (row['type'] === 'agent' && row['runtime'] === 'agent') return JSON.stringify({ ...row, runtime: 'harness' });
         return row['type'] === 'session' || row['type'] === 'event' ? JSON.stringify({ ...row, integrity: 'untrusted' }) : l;
       }).join('\n');
       expect(legacy).toContain('"integrity":"untrusted"');
       expect(legacy).toContain('"runtime":"harness"');
+      expect(legacy).toContain('"scope":"pro"');
+      expect(legacy).not.toContain('"scope":"main"');
       const older = await freshDb();
       try {
         expect((await importMemory(older.sql, legacy)).counts.claim).toBe(first.counts.claim);

@@ -76,10 +76,10 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             repo and register the project and its Lead pl:<name>
            project sync [<name>]   fetch the projects' mirrors
            source add <id> --connector slack|telegram_user --account <ref> --domain work|personal [--scope <s>]
-                            register a real source (D-260): its events are triaged; scope pro|perso|project:<name>
-                            (default: work → pro, personal → perso). source list: every source
-           route set <conversation> pro|perso|project:<name> | clear | mute | unmute <conversation> | list
-                            route one real conversation (D-261) or stop triaging it (D-262)
+                            register a real source (D-260): its events are triaged; scope project:<name>
+                            (default: main). source list: every source
+           route set <conversation> main|project:<name>|mute | clear <conversation> | list
+                            route one real conversation (D-326); mute: stored, never triaged (D-262)
            codex login <account> | status   the codex lane's ChatGPT accounts (plan C9, D-303): login makes
                             <data dir>/codex/<account> (mode 0700) and runs \`codex login --device-auth\` there, on the
                             VPS (never copy a signed-in home: the refresh token breaks both copies; not backed up, sign

@@ -10,7 +10,7 @@
 
 > **v2 (D-245, 2026-12-04).** One memory for every agent. Provenance, epistemic status, the temporal model,
 > correction, deletion and export stay: they keep answers right. What changes:
-> - **Every agent reads everything.** A `scope` tag (`pro`, `perso`, `project:<slug>`) on events, claims, commitments
+> - **Every agent reads everything.** A `scope` tag (`main`, `project:<slug>`; D-326) on events, claims, commitments
 >   and documents ranks results for the agent whose scope matches; it never hides anything (§8.7). Compartments, RLS,
 >   sensitivity and session grants are dropped.
 > - **Agents write claims directly** through `memory_write`. Observed facts and owner-origin captures are confirmed
@@ -246,8 +246,10 @@ strong raw-history retrieval [R:stack-pivot]. The retrieval eval (§8.9) decides
 
 ### 8.7 Scope ranking (replaces ACL enforcement)
 
-Every content row carries `scope` (`pro`, `perso`, `project:<slug>`, or null for owner-wide items such as people and
-preferences), set by routing (§7.5) or by the writing agent. Scope is used for two things only:
+Every content row carries `scope` (`main`, `project:<slug>`, or null for owner-wide items such as people and
+preferences), set by routing (§7.5) or by the writing agent. `main` is the main agent's: everything outside a project,
+work and personal alike (D-326; `pro` and `perso` were merged into it by migration 0030, and an older export's `pro` or
+`perso` imports as `main`). Scope is used for two things only:
 
 - **ranking**: an agent's own scope is boosted in `memory_search` and in L1/L2 of its context pack (§5.3);
 - **routing**: events of a scope wake the Lead that owns it (§4.2).

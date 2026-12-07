@@ -43,10 +43,9 @@ Then, as the script prints:
    clients on one session). Replies are sent as you without a card (D-241; no approval cards at all, D-318); the
    first sweep reads the whole history of every conversation (archived Slack channels and Telegram broadcast channels
    included), and its asks are triaged like new ones, so an old ask can get a real reply as you (D-321). For a careful
-   first run, mute conversations (`sbrain route mute`) or keep the pause on.
-   `sudo sbrain route set
-   <conversation> pro|perso|project:<name>` routes a conversation and `sudo sbrain route mute <conversation>` stops
-   triaging it (D-261, D-262); these rules are instance data, never in the repo.
+   first run, mute conversations (`sbrain route set <conversation> mute`) or keep the pause on.
+   `sudo sbrain route set <conversation> main|project:<name>|mute` routes a conversation to the main agent or a
+   project, or stops triaging it (D-326); these rules are instance data, never in the repo.
 2. `/etc/sbrain/sbrain.env`: `SBRAIN_TELEGRAM_OWNER_ID`, `SBRAIN_BACKUP_REPO`, `SBRAIN_HEARTBEAT_URL`, `SBRAIN_COCKPIT_URL`,
    and for the agents' topics `SBRAIN_TELEGRAM_FORUM_CHAT_ID` (a Telegram group with you and the bot, Topics on, the bot an
    admin with "Manage topics"), then `sudo sbrain topics setup` (one topic per agent, D-279; run it again after

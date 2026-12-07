@@ -395,8 +395,8 @@ scope. `sbrain telegram login` prints the command to run.
 ### 7.3 The InboundEvent envelope
 
 As built (M1): `events(id, source, account, external_id, thread_key, sender, occurred_at, text, attachments, raw_id,
-domain, project_id, scope, …)`. `scope` is `pro`, `perso` or `project:<slug>`, NOT NULL, set at insert (migration
-0016, D-261). The v1.1 integrity fields (`events.integrity`, `sessions.integrity`) were dropped by
+domain, project_id, scope, …)`. `scope` is `main` or `project:<slug>`, NOT NULL, set at insert (migration
+0016, D-261; `pro` and `perso` merged into `main` by migration 0030, D-326). The v1.1 integrity fields (`events.integrity`, `sessions.integrity`) were dropped by
 migration 0014 (D-256).
 
 ### 7.4 Normalize
@@ -409,19 +409,20 @@ Normalizers are pure functions per source (`normalizeSlack`, `normalizeTelegram`
 Conversation rules, then thread continuity, then the sender's single active project, then the Q-reader's project
 field when its confidence is ≥ 0.8. Routing sets:
 
-1. **Scope**: `project:<slug>`, `pro` or `perso`. A work source defaults to `pro`, a personal one to `perso`; a
-   project match overrides both.
+1. **Scope**: `project:<slug>` or `main` (D-326). Every source defaults to `main`, whatever its domain; a project
+   match overrides it. The domain (`work | personal | synthetic`) stays a data label (D-257) and picks nothing.
 2. **People**: `entity_aliases` resolve the sender; unknown senders become `entities(kind=person, status=unknown)`.
 3. **Who looks**: the CoS sees everything; the Lead owning the scope is subscribed through `event_views`.
 
 As built (migration 0016, D-261):
 
-- **Rules are instance data**, never in the public repo (no `system/routing.yaml`): `sbrain route set <conversation>
-  pro|perso|project:<name>` writes `attrs.scope` / `attrs.project_id` on the conversation entity (alias kind
-  `conversation`, the connector key such as `slack:<team>:<channel>` or `telegram:<chat id>`); `sbrain route clear`
-  removes it, `sbrain route list` shows the rules and the muted conversations.
-- **Scope at insert:** a trigger gives every event its scope (its project's, else the source's `default_scope`, else
-  `work` → `pro`, `personal` → `perso`, `synthetic` → `pro` [ASSUMPTION]); the route stage then sets the project's
+- **Rules are instance data**, never in the public repo (no `system/routing.yaml`). A conversation has one route,
+  `main | project:<slug> | mute` (D-326): `sbrain route set <conversation> main|project:<name>|<name>` writes
+  `attrs.scope` / `attrs.project_id` on the conversation entity (alias kind `conversation`, the connector key such as
+  `slack:<team>:<channel>` or `telegram:<chat id>`) and unmutes it; `sbrain route set <conversation> mute` adds it to
+  `muted_conversations` and drops its rule; `sbrain route clear` removes both, `sbrain route list` shows every route.
+- **Scope at insert:** a trigger gives every event its scope (its project's, else the source's `default_scope`, which
+  `sbrain source add --scope` sets to a `project:<name>` only, else `main`); the route stage then sets the project's
   scope, else the conversation rule's, else keeps that default. Cases take their source event's scope; claims their
   case's (else their project's; a correction keeps its predecessor's); commitments their claim's; threads their
   project's. Old rows were backfilled by the migration.
@@ -437,7 +438,7 @@ As built (M0–M1, D-63, D-75, D-141), with two changes:
 - **Prefilter:** muted channels and own echo are never triaged, and an event with no sender at all is `noise`; owner
   outbound goes to extraction only. Bots, channels and chats are read like any sender (D-321: a CI or alert bot can
   carry a real ask), and there is no sender quota (D-321 supersedes D-189). As built (D-262): a conversation listed in
-  the owner setting `muted_conversations` (`sbrain route mute <conversation>`) is stored and searchable but never
+  the owner setting `muted_conversations` (`sbrain route set <conversation> mute`, D-326) is stored and searchable but never
   triaged (route `muted`); serve also mutes the cockpit bot's own chat and a separate cockpit chat. Own echo (§7.7)
   routes `own_echo`. A Telegram bot is a bot like a Slack one (D-265): the connector stores the sender's `bot` flag
   (`sender_bot`) and the normalizer makes it a `telegram_bot` author, read like any sender (D-321).

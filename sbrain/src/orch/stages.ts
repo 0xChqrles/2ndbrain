@@ -16,7 +16,7 @@ import { syncCases } from './cases.js';
 import { resolveDeadline } from './deadline.js';
 import { DeferJobError, enqueue, PermanentJobError } from './jobs.js';
 import type { QReadCandidates, QReadEvent } from './ports.js';
-import { isScope, projectScope } from './scope.js';
+import { isScope, projectScope } from './routing.js';
 import { getStage, loadOwnerSettings, quoteInText, recordStage, runStep,
   threadMessages, type OrchDeps } from './support.js';
 

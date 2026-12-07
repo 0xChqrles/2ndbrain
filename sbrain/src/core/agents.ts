@@ -32,7 +32,7 @@ export const AgentDef = z.strictObject({
   id: z.string().refine((id) => id === LEAD_TEMPLATE_ID || AGENT_ID.test(id), 'not an agent id'),
   role: z.enum(['main', 'lead', 'mission', 'step']),
   /** Ranks memory and routes events (§7.5): null for every scope (the main agent, steps). */
-  scope: z.string().regex(/^(?:pro|perso|project:(?:<project>|[a-z0-9][a-z0-9_-]{0,31}))$/).nullable(),
+  scope: z.string().regex(/^(?:main|project:(?:<project>|[a-z0-9][a-z0-9_-]{0,31}))$/).nullable(),
   runtime: z.enum(['agent', 'step']),
   /** `claude` | `codex` for agent sessions (`other-vendor`: the cross-vendor reviewer, D-309); the step engine (`claude-cli`, `gemini`) for steps. */
   runtime_engine: z.string().regex(/^[a-z][a-z0-9:-]{0,31}$/),

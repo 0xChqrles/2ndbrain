@@ -66,7 +66,7 @@ describe.skipIf(!TEST_DB_URL)('the lane pick in the activations (live database)'
 
   beforeAll(async () => {
     db = await freshDb();
-    const def = db.sql.json({ default_mode: 'quick', scope: 'perso' });
+    const def = db.sql.json({ default_mode: 'quick', scope: 'main' });
     await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES
       ('qreader', 'step', 'step', '{}', ${'0'.repeat(64)}), ('writer', 'step', 'step', '{}', ${'0'.repeat(64)}),
       ('mission', 'mission', 'agent', '{}', ${'0'.repeat(64)}), ('main', 'main', 'agent', ${def}, ${'0'.repeat(64)}),

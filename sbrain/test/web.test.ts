@@ -27,7 +27,7 @@ import { leadTurnStage } from '../src/orch/ownerturn.js';
 import type { OwnerTurnInput, OwnerTurnPort } from '../src/orch/ports.js';
 import { loadWorld, seedWorld } from '../src/orch/world.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
-import { drafting } from './support/drafts.js';
+import { drafting, storeDraft } from './support/drafts.js';
 
 const SYSTEM_DIR = systemDirPath(loadInstanceConfig({}));
 
@@ -270,6 +270,30 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
     expect((await call('POST', `/thread/${threadId}/reply`, { form: { text: 'one more', _csrf: csrf } })).headers['location'])
       .toBe(`/thread/${threadId}?n=closed`);
     expect((await call('GET', '/threads')).body).toContain(`/thread/${threadId}`);
+  });
+
+  it('review cards (D-353): the inbox shows each waiting draft, escaped; Send sends once; the send mode switches', async () => {
+    const s = await openSession(db.sql, gate, { agentId: 'main', domain: 'synthetic', originChannel: 'event' });
+    const text = 'Sure <b>Thursday</b> & "10:00"';
+    const id = await storeDraft(db.sql, s.id, text, { conversation: 'sim:runtime', threadKey: 'sim:runtime' });
+    await db.sql`UPDATE message_drafts SET review = 'waiting' WHERE id = ${id}`;
+    const inbox = (await call('GET', '/')).body;
+    expect(inbox).toContain('Drafts to review');
+    expect(inbox).toContain('Sure &lt;b&gt;Thursday&lt;/b&gt; &amp; &quot;10:00&quot;');
+    expect(inbox).toContain(`action="/draft/${id}/send"`);
+    expect(inbox).toContain(`action="/draft/${id}/edit"`);
+    // A POST without the form token changes nothing; with it, one send, and a second tap nothing more.
+    expect((await call('POST', `/draft/${id}/send`, { form: { _csrf: 'nope' } })).status).toBe(403);
+    const r = await call('POST', `/draft/${id}/send`, { form: { _csrf: csrf } });
+    expect(r).toMatchObject({ status: 303, headers: { location: '/?n=draft_sent' } });
+    expect((await call('POST', `/draft/${id}/send`, { form: { _csrf: csrf } })).headers['location']).toBe('/?n=draft_done');
+    expect(await db.sql`SELECT params->>'text' AS text FROM actions WHERE params->>'draft_id' = ${id}`).toEqual([{ text }]);
+    expect((await call('GET', '/')).body).not.toContain(`/draft/${id}/send`);
+    // The send mode, from Controls.
+    expect((await call('GET', '/controls')).body).toContain('Send mode');
+    expect((await call('POST', '/controls/send', { form: { _csrf: csrf, mode: 'review' } })).headers['location']).toBe('/controls?n=send_review');
+    expect(await db.sql`SELECT value FROM owner_settings WHERE key = 'send_mode'`).toEqual([{ value: 'review' }]);
+    await db.sql`UPDATE owner_settings SET value = '"auto"' WHERE key = 'send_mode'`; // the world's, for the tests below
   });
 
   it('push enrolment: any push endpoint, with the device token; revoking the device drops it', async () => {

@@ -36,6 +36,8 @@ describe.skipIf(!TEST_DB_URL)('message_draft and message_send (live database)', 
 
   beforeAll(async () => {
     db = await freshDb();
+    // These tests are the auto mode's send path (D-334); review mode has its own (test/review.test.ts, D-353).
+    await db.sql`INSERT INTO owner_settings (key, value) VALUES ('send_mode', '"auto"')`;
     await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES
       ('main', 'main', 'agent', '{"workdir": "knowledge"}', ${'0'.repeat(64)}),
       ('writer', 'step', 'step', '{}', ${'0'.repeat(64)})`;

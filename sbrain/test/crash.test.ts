@@ -8,7 +8,9 @@
 //      SBRAIN_CRASH_AT=<point>, talking to a mock Telegram Bot API over HTTP;
 //   2. Alex says the main-flow message (and the same delivery again: the duplicate is dropped). Q-read marks it for
 //      action and one main agent session (D-327) replies (a Writer draft, then message_send, D-334), records the
-//      commitment and tells the owner, through the real MCP endpoint; both actions execute at once (D-241, D-318)
+//      commitment and tells the owner, through the real MCP endpoint. Send mode is review (D-353): the reply is a card the
+//      owner taps Send on twice in Telegram the moment it arrives (the second tap sends nothing); the commitment
+//      executes at once (D-241, D-318)
 //      and the note reaches the owner in its window. In the `followUp` flow Alex then asks again in the thread and the
 //      follow-up's own session answers. The first session also writes a knowledge file, which orch commits (D-342),
 //      and an owner conversation with the main agent closes: its recap runs and its note is committed (D-343); another,
@@ -21,7 +23,7 @@
 //   6. assert the exactly-once end state: one `ok` session per message (a crashed one run once more, never more), one
 //      proposal per action submitted (a re-run's calls return the first ones, D-277), one Writer draft per reply and
 //      the reply carrying it (D-333, D-334), the owner told once per session (and once, by code, of a reply not sent),
-//      no approval, each reply sent at most once (a crash between the outbox claim and the send leaves it reconciled
+//      no approval but the owner's Send on each reply's review card (one card, sent once), each reply sent at most once (a crash between the outbox claim and the send leaves it reconciled
 //      `not_sent`, never re-sent, §9.6) and the commitment recorded once, no failed or pending job, no notification
 //      still due, no open session, at most one `ok` run per activation; the knowledge file, the thread's note and each
 //      inbound session's note (D-344) committed once; the rolling conversation's part stored once and its turn answered
@@ -94,18 +96,20 @@ const HITS: Record<Flow, Partial<Record<CrashPoint, number>>> = {
   main: {
     'gate.commitment.after_insert': 1, 'gate.draft.after_store': 1, 'gate.outbox.after_auto_checks': 2,
     'gate.outbox.after_claim': 2, 'gate.outbox.after_execute': 2, 'gate.propose.after_bind_claims': 2,
+    'gate.review.after_send': 1, 'gate.review.before_send': 2,
     'gate.send.after_propose': 1, 'orch.absorb.after_merge': 1, 'orch.commit.after_git_commit': 3, 'orch.curator.after_merge': 1,
     'orch.curator.before_merge': 1, 'orch.inbound.after_run': 1, 'orch.job.after_claim': 13, 'orch.job.before_complete': 13,
-    'orch.normalize.after_stage_write': 2, 'orch.note.after_commit': 2, 'orch.note.after_write': 2, 'orch.notifier.after_write': 1, 'orch.notifier.release.after_decide': 1,
+    'orch.normalize.after_stage_write': 2, 'orch.note.after_commit': 2, 'orch.note.after_write': 2, 'orch.notifier.after_write': 2, 'orch.notifier.release.after_decide': 1,
     'orch.qread.after_stage_write': 1, 'orch.rollover.after_part': 1, 'orch.route.after_stage_write': 2, 'orch.step.qreader.after_model_call': 1,
     'orch.step.writer.after_model_call': 1,
   },
   followUp: {
     'gate.commitment.after_insert': 1, 'gate.draft.after_store': 2, 'gate.outbox.after_auto_checks': 3,
     'gate.outbox.after_claim': 3, 'gate.outbox.after_execute': 3, 'gate.propose.after_bind_claims': 3,
+    'gate.review.after_send': 2, 'gate.review.before_send': 4,
     'gate.send.after_propose': 2, 'orch.absorb.after_merge': 1, 'orch.commit.after_git_commit': 4, 'orch.curator.after_merge': 1,
     'orch.curator.before_merge': 1, 'orch.inbound.after_run': 2, 'orch.job.after_claim': 18, 'orch.job.before_complete': 18,
-    'orch.normalize.after_stage_write': 3, 'orch.note.after_commit': 3, 'orch.note.after_write': 3, 'orch.notifier.after_write': 2, 'orch.notifier.release.after_decide': 2,
+    'orch.normalize.after_stage_write': 3, 'orch.note.after_commit': 3, 'orch.note.after_write': 3, 'orch.notifier.after_write': 4, 'orch.notifier.release.after_decide': 2,
     'orch.qread.after_stage_write': 2, 'orch.rollover.after_part': 1, 'orch.route.after_stage_write': 3, 'orch.step.qreader.after_model_call': 2,
     'orch.step.writer.after_model_call': 2,
   },
@@ -123,9 +127,13 @@ const FIXED: Scenario[] = [
   { crashAt: 'gate.outbox.after_execute:2' },
   // the follow-up's session crashes after it answered
   { crashAt: 'orch.inbound.after_run:2', flow: 'followUp' },
-  // the follow-up's reply: its draft stored, its send queued (D-333, D-334)
+  // the follow-up's reply: its draft stored, its card made (D-333, D-334, D-353)
   { crashAt: 'gate.draft.after_store:2', flow: 'followUp' },
   { crashAt: 'gate.send.after_propose:2', flow: 'followUp' },
+  // the owner's Send (D-353): the second tap's, before it finds the card sent; the follow-up card's first tap, before and after
+  { crashAt: 'gate.review.before_send:2' },
+  { crashAt: 'gate.review.before_send:3', flow: 'followUp' },
+  { crashAt: 'gate.review.after_send:2', flow: 'followUp' },
   // the follow-up's normalize (event, invalidation, stage and route job in one transaction)
   { crashAt: 'orch.normalize.after_stage_write:2', flow: 'followUp' },
   { crashAt: null, flow: 'followUp', trace: 'followUp' },
@@ -271,6 +279,7 @@ async function finished(sql: Sql, flow: Flow): Promise<boolean> {
        AND NOT EXISTS (SELECT 1 FROM jobs WHERE status IN ('queued', 'running'))
        AND NOT EXISTS (SELECT 1 FROM executions WHERE status IN ('queued', 'executing'))
        AND NOT EXISTS (SELECT 1 FROM notifications WHERE delivered_at IS NULL AND delivery IN ('now', 'window', 'held'))
+       AND NOT EXISTS (SELECT 1 FROM message_drafts WHERE review IN ('waiting', 'redrafting'))
        AND EXISTS (SELECT 1 FROM jobs WHERE task = 'curator' AND status = 'done') AS ok`;
   return r?.ok === true;
 }
@@ -338,7 +347,13 @@ async function assertExactlyOnce(expect: Expect, sql: Sql, tg: TelegramBotMock, 
   expect(notes.filter((n) => n.kind === 'agent')).toEqual(sends.map(() => ({ kind: 'agent', delivered: true })));
   const [unsent] = await sql<{ n: number }[]>`
     SELECT count(*)::int AS n FROM executions e JOIN actions a ON a.id = e.action_id WHERE a.type = 'chat.send' AND e.status = 'failed'`;
-  expect(notes.filter((n) => n.kind !== 'agent')).toEqual(Array.from({ length: unsent?.n ?? 0 }, () => ({ kind: 'system', delivered: true })));
+  expect(notes.filter((n) => n.kind !== 'agent' && n.kind !== 'send'))
+    .toEqual(Array.from({ length: unsent?.n ?? 0 }, () => ({ kind: 'system', delivered: true })));
+  // Send mode review (D-353): one card per reply, delivered once, and each sent once by the owner's tap whatever
+  // crashed (a second tap, or the tap Telegram redelivers after a crash, sends nothing).
+  expect(notes.filter((n) => n.kind === 'send')).toEqual(sends.map(() => ({ kind: 'send', delivered: true })));
+  expect(await sql`SELECT review, send_proposal IS NOT NULL AS sent FROM message_drafts ORDER BY created_at`)
+    .toEqual(sends.map(() => ({ review: 'sent', sent: true })));
 
   // One Writer draft per reply, written by one `ok` Writer run, whatever crashed (a re-run reuses the stored draft or
   // the run's output, D-333); each reply carries its draft and its text is the draft's (D-334).
@@ -468,7 +483,7 @@ describe.skipIf(SKIP).concurrent('S-crash: kill -9 at every crash point → exac
   it('every crash point name parses, and an unknown one is refused', () => {
     for (const p of CRASH_POINTS) globalExpect(parseCrashAt(`${p}:2`)).toEqual({ name: p, nth: 2 });
     globalExpect(() => parseCrashAt('orch.nowhere')).toThrow(/unknown crash point/);
-    globalExpect(CRASH_POINTS.length).toBeGreaterThanOrEqual(20); // 17 with the Writer path (D-334), 18 with commits (D-342), 20 with notes (D-343), 21 with rollover (D-345), 23 with the curator (D-346), 24 with the absorb pass (D-349)
+    globalExpect(CRASH_POINTS.length).toBeGreaterThanOrEqual(20); // 17 with the Writer path (D-334), 18 with commits (D-342), 20 with notes (D-343), 21 with rollover (D-345), 23 with the curator (D-346), 24 with the absorb pass (D-349), 26 with the review cards (D-353)
   });
 
   it(`≥ 40 distinct crash scenarios, the nth variants drawn with seed ${SEED} (SBRAIN_CRASH_SEED)`, () => {
@@ -532,12 +547,31 @@ describe.skipIf(SKIP).concurrent('S-crash: kill -9 at every crash point → exac
       const offset = T.getTime() + 1000 - Date.now();
       await db.sql`INSERT INTO sim_clock (id, offset_ms) VALUES (true, ${offset})
                    ON CONFLICT (id) DO UPDATE SET offset_ms = EXCLUDED.offset_ms`;
+      // Send mode review (D-353): the world seeds auto; this flow reviews every reply.
+      await db.sql`UPDATE owner_settings SET value = '"review"' WHERE key = 'send_mode'`;
+      const tapped = new Set<string>();
+      let nextUpdate = 1;
       let followedUp = flowOf(s) !== 'followUp';
       let firstEvent = '';
       let historySaid = false;
       // History (D-349): what Alex said before the sim source's activation is absorbed, never Q-read.
       await db.sql`UPDATE sources SET activated_at = ${T} WHERE id = 'sim'`;
       const play = async (): Promise<void> => {
+        // The owner taps Send twice on each review card once it is delivered (D-353): the second tap, and a tap Telegram
+        // redelivers after a crash, send nothing more.
+        const cards = await db.sql<{ draft: string; msg: string }[]>`
+          SELECT d.id::text AS draft, n.telegram_msg_id AS msg FROM notifications n
+            JOIN message_drafts d ON n.dedup_key = 'send:' || d.id::text
+          WHERE n.kind = 'send' AND n.telegram_msg_id IS NOT NULL AND d.review = 'waiting'`;
+        for (const c of cards) {
+          if (tapped.has(c.draft)) continue;
+          tapped.add(c.draft);
+          for (let i = 0; i < 2; i++) {
+            const id = nextUpdate++;
+            tg.queue.push({ update_id: id, callback_query: { id: `tap${id}`, from: { id: OWNER, first_name: 'owner' }, chat_instance: 'ci',
+              data: `v5:s:${c.draft.replaceAll('-', '')}`, message: { message_id: Number(c.msg), date: 1, chat: { id: OWNER, type: 'private' } } } });
+          }
+        }
         // A notification waits for its decision window (INTERFACE.md §11.3): fast-forward the child's clock to it, as the main
         // flow's step 9 does (orch reads the offset every outbox tick). Only while the child is quiet, so the clock never
         // moves under a stage that is still running.

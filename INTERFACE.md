@@ -50,7 +50,7 @@
 The brief and UX-5 call for no dashboard until chat and the CLI demonstrably fail. The web cockpit therefore arrives in P3, for three concrete reasons: passkey step-up, diff review for dossiers and PRs, and long-form Lead reading. The judges rejected the security proposal's MVP web cockpit on owner-value grounds.
 
 **As built for M3 (D-200 to D-206; amends the row above and D-28).** The web cockpit's first slice arrives in M3 (D-113): a PWA served by `sbrain serve` (`sbrain/src/cockpit/web/`, 127.0.0.1:8792, published with `tailscale serve`):
-- **Pages.** Inbox: the held and waiting notifications, and recent actions (*amended by D-318:* no pending cards, no Approve / Reject / Not needed). A read-only card page; Threads, with reply and end; Controls: status, focus, halt, push, devices.
+- **Pages.** Inbox: the held and waiting notifications, and recent actions (*amended by D-318:* no pending cards, no Approve / Reject / Not needed; *amended by D-353:* the review cards of send mode review, "Drafts to review", §11.2). A read-only card page; Threads, with reply and end; Controls: status, focus, send mode (D-353), halt, push, devices.
 - **Rendering.** Server-rendered with no framework and no dependency (CSP `default-src 'self'`, no inline script; D-202). A paired device (`sbrain cockpit pair`) carries a cookie and a per-device form token (D-201).
 - **Push.** Web push to the home-screen app (RFC 8291/8292 with `node:crypto`, D-204).
 - **Conversations.** A Lead conversation runs in serve as `lead.turn` jobs (D-203).
@@ -87,7 +87,28 @@ above): items 1 and 3 were removed in step 2 (D-252); the list is kept as v1.1 h
 paused-cases card), `done` (what an auto-executed case reply did) and `consult_late` (a Lead's late consult answer) are
 no longer written: the case pipeline that wrote the last three is deleted, and the cockpit and the web push lose their
 rendering for them. A row of one of them left from before is skipped (`no_card`). The written kinds are `recap`,
-`claim`, `system`, `agent`, `stack`, `collapse` (released only) and `brief`.
+`claim`, `system`, `agent`, `stack`, `collapse` (released only), `brief` and, since D-353, `send`.
+
+**The review card (D-353, owner 2026-12-08).** In send mode `review` (the default; ACTIONS §9.3) every message an agent
+sends to someone else waits on a card for the owner: the one approval card there is, an exception the owner asked for
+to D-318's "no approval cards". Orch's outbox tick posts one notification per card (kind `send`, tier `decide` with
+`respond_by` now: at once, focus included, held only by `off` and quiet hours), in the Main topic (or the private
+chat); the web inbox lists every waiting card whatever the notifier did. The card (`cockpit/review.ts`, no
+parse_mode, cut at line boundaries) shows who it is for and where (the recipient, the conversation's title and key, a
+reply or a new message, the version), the agent that asked, the inbound message it answers if any, and the Writer's
+text between rules; a card that replaced an earlier one says why (your Redo, or a newer message in the conversation).
+Buttons on its last message: **Send**, **Edit**, **Redo**, **Drop** (callback data `v5:<s|e|r|d>:<draft hex>`, bound to
+the draft id: a new version is a new card). Edit and Redo then take the owner's reply to the card (Telegram's reply to
+that message): after Edit, the owner's own text, sent exactly as written; after Redo, what to change. A reply to a
+card before either tap changes nothing and says so. A decided card is edited in place to its outcome line ("✅ Sent
+from Telegram.", "✅ Your text was sent from Telegram.", "↻ Redo asked …: a new card follows.", "✖ Dropped …") with no
+buttons; a tap on a card already decided or replaced answers so and does nothing ("Already sent. Nothing more was
+sent.", "This card was replaced by a newer one"). A tap while halted answers "sbrain is halted: nothing was sent. The
+card stays; tap again after /resume." On the web, the Inbox's "Drafts to review" shows the same card with Send and
+Drop, an edit box prefilled with the Writer's text ("Send my text") and a Redo box; the taps go through the same gate
+path (`orch/review.ts` `ownerTap`), so a tap on both surfaces sends once. No expiry: a card waits until the owner acts.
+`/send` shows the send mode, `/send review|auto` switches it (Telegram; on the web the Controls page's "Send mode",
+or `/send review|auto` typed in a conversation); `sbrain send-mode [review|auto]` on the CLI.
 
 **As built for step 2 (D-279):** a forum supergroup (`SBRAIN_TELEGRAM_FORUM_CHAT_ID`) with one topic per agent and
 System, created by `sbrain topics setup`; notifications go to their topic (an agent's own for `notify_owner`, System for
@@ -189,6 +210,9 @@ Owner-tunable settings are deliberately **not** in signed git policy. The owner-
   and wakes the main agent (D-325) only when its digest has something new.
 - *Removed (D-322):* `interrupt_cap` and `window_card_cap`. A stored row is read by nothing.
 - *Removed (D-316):* `lane_budgets`, the API lanes' dollar caps (D-290). No spend cap; a stored row is read by nothing.
+- *Added (D-353):* `send_mode`, `"review"` (absent: review) or `"auto"`: whether a message to someone else waits on a
+  review card (§11.2) or goes out at once. `/send review|auto`, the web Controls, `sbrain send-mode`, or
+  `sbrain settings set send_mode '"auto"'`. The synthetic world seeds `auto` (its replies only reach the sim outbox).
 
 ### 11.5 Briefs and visible silence
 

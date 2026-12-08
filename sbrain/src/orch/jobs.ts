@@ -29,9 +29,10 @@ import type { Logger } from '../core/log.js';
  * writes and commits a closed thread's note (orch/notes.ts, D-343). `curator` is one night's knowledge curator run on one
  * root of knowledge/ (orch/curator.ts, D-346). `absorb` reads one conversation's history (messages from before its
  * source's activation, D-348) into knowledge/, one slice per activation, or a source's owner messages into STYLE.md
- * (orch/absorb.ts, D-349).
+ * (orch/absorb.ts, D-349). `send.redraft` asks the Writer for a review card's next version: the owner's Redo, or a newer
+ * inbound message on its thread (orch/review.ts, D-353).
  */
-export const TASKS = ['normalize', 'route', 'qread', 'inbound', 'thread.close', 'lead.turn', 'telegram.reply', 'heartbeat', 'mission.run', 'mission.xreview', 'mission.report', 'knowledge.commit', 'note', 'curator', 'absorb'] as const;
+export const TASKS = ['normalize', 'route', 'qread', 'inbound', 'thread.close', 'lead.turn', 'telegram.reply', 'heartbeat', 'mission.run', 'mission.xreview', 'mission.report', 'knowledge.commit', 'note', 'curator', 'absorb', 'send.redraft'] as const;
 export type TaskName = (typeof TASKS)[number];
 
 /**

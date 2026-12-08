@@ -278,6 +278,15 @@ The 24-hour delay on directives confirmed from Telegram and the `clean_chain` re
   "To check". A run that did not finish (crash, halt) is dropped with its worktree and made again from the watermark; a
   run that finished has its edits committed on its branch, which a restart merges once. Boot recovery aborts a merge a
   dead process left half-done. The pack (§8.6) reads "past the watermark" from the same file.
+  *The owner's draft reviews feed `STYLE.md` (D-353).* In send mode review (ACTIONS §9.3) every Edit (the Writer's
+  draft and what the owner sent instead), Redo (the owner's feedback) and Drop is a row of `send_lessons` (kind,
+  recipient, conversation, brief, draft, final text or feedback, time). The root's run gets the last day's rows in its
+  first message, after the owner's own messages, as JSON, with the rule to refine `STYLE.md` (how the owner writes) and
+  the recipient's `people/` file (how they talk to that person) with small edits; the run's manifest counts them
+  (`lessons`). This is how the Writer's voice gets good enough for auto. A Drop also leaves a note
+  (`notes/<date>/send-<draft id>.md`): the main agent's next pack shows it and the curator merges it like any note.
+  [ASSUMPTION: a root with lessons but no note past its watermark gets no run that night; in practice an Edit or a Redo
+  follows an inbound session, which leaves its own note.]
 - **The absorb pass (as built, D-349).** History, the messages a source carried from before its `activated_at`
   (ARCHITECTURE §7.6, D-348), is read into `knowledge/` once, never triaged or answered. One `absorb` job per source and
   conversation runs a memory job like the curator's: a session of agent `curator` (purpose `absorb`, the curator's
@@ -449,6 +458,11 @@ knowledge-repo rewrite are superseded.
   search index from the restored HEAD. A version 1 file still imports (`--jsonl`). CI: export → import into an empty
   instance → export gives the same lines and the same HEAD; only the bundle's sha may differ, git's pack bytes not
   being stable across repositories.
+  *Draft-review lessons (D-353, migration 0044):* `send_lessons` is memory: the export carries it (type `send_lesson`,
+  after `commitment`, filtered by the draft session's domain; an older file has none and imports as none), the import
+  loads it and refuses a database where it has rows. Forget takes a lesson with its event (it answers it, or sits in its
+  thread: a trigger on the event's delete, like the drafts'), its person (the recipient) and any fragment its brief,
+  draft, owner text or feedback shows (`gate/forget.ts`; counted as `send_lessons`).
   *Forget reaches the notes (D-347, migration 0042):* `memory_forget` also deletes the Writer drafts whose brief, text
   or feedback shows a forgotten fragment (the 0035 trigger already deletes those answering the event, in its thread or
   by its sessions), with their Writer run's output, and returns the fragments. `gate/forget.ts` `redactNotes` replaces

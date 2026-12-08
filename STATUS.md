@@ -56,6 +56,14 @@ there, on the real accounts. Step 4b ships as one PR from branch `main-agent-mem
   the last 30 days go to the first brief; `sbrain absorb migrate|status` moves a live instance's queued Q-reads.
 - **Evals** (D-351): agent cassettes (`sbrain replay --agents fixture|live|record`), four scenarios (`s-continuity`,
   `s-voice`, `s-curator`, `s-absorb`) and the `voice` eval.
+- **Two send modes** (D-353, owner 2026-12-08; migration 0044): `send_mode` `review` (the default, on the live
+  instance too) or `auto` (`/send review|auto`, the web Controls, `sbrain send-mode`). In review, `message_send` queues
+  nothing: the draft becomes a card in the Main topic and the web inbox with Send, Edit (your own text, sent as
+  written), Redo (your feedback to the Writer; the new card replaces the old) and Drop (the main agent's note says so);
+  a newer inbound message redrafts a waiting card; a tap while halted sends nothing; Send sends once per draft
+  (crash points `gate.review.before_send`, `gate.review.after_send`). Edits, Redo feedback and Drops are
+  `send_lessons` (exported, forget-aware), fed to the nightly curator for `STYLE.md` and `people/`. The one approval
+  step there is, at the owner's request (an exception to D-315/D-318).
 
 **Measured from the code (2026-12-08; D-352):**
 
@@ -63,11 +71,11 @@ there, on the real accounts. Step 4b ships as one PR from branch `main-agent-mem
 |---|---|
 | Test suite | typecheck clean; 80 test files. Each commit ran typecheck and the test files it touched; the test count of a full run is not recorded here (the full run is the PR's CI) |
 | Replay scenarios | **10** on cassettes: main-flow, s-stale, s-audit, s-own, s-halt, s-focus, s-continuity, s-voice, s-curator, s-absorb. Recorded live on 2026-12-08: s-continuity, s-curator, s-absorb, the Q-reads of s-own, s-halt and s-voice. The Writer cassettes of main-flow, s-stale, s-audit, s-focus and s-voice are hand-written stand-ins (Gemini 4 Hydrogen answered 503/429 all session, D-351) |
-| Crash points | **24** (`core/crash.ts`; was 26: the case and consult points went, the inbound, commit, note, rollover, curator, absorb, draft and send points came); every point is reached (`crash.test.ts` fails on a point its flows never hit: the inbound auto reply and the S-stale follow-up) |
+| Crash points | **26** (`core/crash.ts`; 24 at D-352, plus the review Send's two, D-353); every point is reached (`crash.test.ts` fails on a point its flows never hit: the inbound reply, now a review card the owner taps Send on twice, and the S-stale follow-up) |
 | Halt drill | unchanged: DB stopped and serve SIGSTOPped, everything stops within 1 s (2 tests). The new flows' halts are tested in their own suites (an inbound session, a Writer call, a `git` child, the curator, an absorb session), not in the drill (D-352) |
 | Evals | triage **32** items, extraction **60** items (cassettes unchanged), voice **8** items (no cassettes yet: its CI run is a `todo`) |
 | Surfaces | **9** MCP tools (`memory_search`, `memory_get`, `memory_propose`, `action_submit`, `mission_start`, `notify_owner`, `message_draft`, `message_send`, `handoff`); **7** registered action types (the four sends take a `draft_id` and refuse `action_submit`); 10 model routes (`curator` and `judge` added); 8 agent definitions in `system/agents/` |
-| Migrations | 0029 to 0043 |
+| Migrations | 0029 to 0044 (0044: the review cards, D-353) |
 | `sbrain/src` diff | `git diff --shortstat 329500f HEAD -- sbrain/src` (before this docs commit): 123 files changed, **6,288 insertions, 4,224 deletions**: the step adds about 2,060 lines net. The issue's criterion (remove more than it adds) is **missed**; the owner decides between accepting it and a further deletion pass (D-352) |
 
 **Owner live checks for step 4b** (everything above ran against fakes, scripted vendors and recorded models; agent
@@ -104,6 +112,13 @@ sessions recorded live on the owner's dev credentials on 2026-12-08, the Writer 
   (D-328).
 - *Your call* (D-352): the line criterion is missed (about 2,060 lines added net); the plan's thirteen questions were
   answered for you under "fais pour le mieux" and can be overridden.
+- *The first review card on the VPS* (D-353): after the deploy, `sbrain send-mode` prints `review`. A real ask answered
+  by an inbound session shows a card in the Main topic and the web inbox (recipient, the message answered, the Writer's
+  text); Send it and check it went out once (`sbrain trace` on the draft; its echo routed `own_echo`); on a second card,
+  tap Edit and reply with your own text (it goes out exactly as you wrote it), on a third Redo with feedback (a new card
+  replaces it), on a fourth Drop (nothing goes out; the main agent's next conversation knows). Tap the same card in
+  Telegram and on the web: one send. The next night's curator run lists `lessons` in its manifest and edits `STYLE.md`
+  or a `people/` file from them. When the voice is good enough, `/send auto`.
 
 ### Step 2, "Unblock" (built 2026-12-05 on branch `unblock`, merged in PR #82 on 2026-12-07; plan `docs/plans/step2-unblock.md`; D-249 to D-284)
 

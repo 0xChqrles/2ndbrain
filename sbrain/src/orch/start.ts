@@ -22,6 +22,7 @@ import { knowledgeCommitStage, reindex } from './knowledge.js';
 import { noteStage } from './notes.js';
 import { curatorStage, curatorTick, isCuratorRoot } from './curator.js';
 import { absorbEndStage, absorbStage } from './absorb.js';
+import { postCards, redraftStage } from './review.js';
 import type { OrchDeps } from './support.js';
 
 const Uuid = z.uuid();
@@ -76,7 +77,7 @@ export function pipelineHandlers(deps: OrchDeps): Handlers {
     // A closed thread's, an inbound session's or a mission's note, rendered from what it stored, written and committed
     // once (D-343, D-344).
     note: async (j) => {
-      await noteStage(deps, payload(z.object({ kind: z.enum(['thread', 'inbound', 'mission']), id: Uuid, path: z.string().regex(NOTE_PATH_RE),
+      await noteStage(deps, payload(z.object({ kind: z.enum(['thread', 'inbound', 'mission', 'send']), id: Uuid, path: z.string().regex(NOTE_PATH_RE),
         time_zone: z.string().min(1) }), j));
     },
     // One night's knowledge curator run on one root of knowledge/: notes merged in a worktree, then into HEAD (D-346).
@@ -86,6 +87,8 @@ export function pipelineHandlers(deps: OrchDeps): Handlers {
     },
     // A conversation's history (or a source's STYLE.md pass) read into knowledge/, one slice per activation (D-349); or
     // the end of a live-instance migration's pass, which clears the pause it marked (D-350).
+    // A review card's next version (D-353): the Writer with the owner's feedback, or against a newer inbound message.
+    'send.redraft': async (j) => { await redraftStage(deps, payload(z.object({ draft_id: Uuid }), j).draft_id); },
     absorb: async (j) => {
       const p = payload(z.union([z.object({ source: z.string().min(1), conversation: z.string().min(1) }).strict(),
         z.object({ source: z.string().min(1), style: z.literal(true) }).strict(), z.object({ end: z.string().min(1) }).strict()]), j);
@@ -107,11 +110,15 @@ export const SESSION_TASKS: readonly TaskName[] = ['lead.turn'];
 /** The knowledge commits (D-342) and notes (D-343): a worker of their own, so a commit never waits behind a pipeline stage's claim. */
 export const COMMIT_TASKS: readonly TaskName[] = ['knowledge.commit', 'note'];
 
-/** One outbox pass, then the halt list and the failed sends, then the notifications whose time came are delivered. */
+/**
+ * One outbox pass, then the halt list and the failed sends, then the review cards to post, then the notifications whose
+ * time came are delivered.
+ */
 export async function outboxTick(deps: OrchDeps): Promise<void> {
   await runOutbox(deps.sql, deps.gate);
   await stoppedByHalt(deps); // after a resume: the inbound items a halt stopped, listed once for the owner (D-328)
   await sendOutcomes(deps); // messages to people that failed or may not have gone out, once each (D-335)
+  await postCards(deps); // review cards not posted yet (send mode review, D-353)
   await deliverDue(notifierDeps(deps));
 }
 

@@ -67,7 +67,7 @@ describe('world loader', () => {
     expect(w.world.people.map((p) => p.handle)).toEqual(['alex', 'sam', 'bob']);
     expect(w.world.projects[0]).toMatchObject({ id: 'runtime', lead: 'pl:runtime', stakeholders: ['alex'] });
     expect(w.ownerSettings).toEqual({ time_zone: 'Europe/Paris', decision_windows: ['09:30', '13:30', '17:30'], interrupt_senders: [], mode: 'normal',
-      quiet_hours: { start: '19:00', end: '08:00', weekends: true } });
+      quiet_hours: { start: '19:00', end: '08:00', weekends: true }, send_mode: 'auto' });
     const dir = mkdtempSync(join(tmpdir(), 'sbrain-world-'));
     try {
       cpSync(DEFAULT_WORLD_DIR, dir, { recursive: true });
@@ -90,7 +90,7 @@ describe.skipIf(!TEST_DB_URL)('sbrain sim (live database)', () => {
 
   it('seed loads the world, idempotently, and never overwrites owner settings', async () => {
     expect(await runSim(['seed'], db.sql, io())).toBe(0);
-    expect(out.pop()).toMatch(/^seeded 4 people, 1 projects, 3 conversations, 8 agents; owner settings set: time_zone, decision_windows, interrupt_senders, mode, quiet_hours$/);
+    expect(out.pop()).toMatch(/^seeded 4 people, 1 projects, 3 conversations, 8 agents; owner settings set: time_zone, decision_windows, interrupt_senders, mode, quiet_hours, send_mode$/);
     await db.sql`UPDATE owner_settings SET value = '["09:00"]' WHERE key = 'decision_windows'`;
     expect(await runSim(['seed'], db.sql, io())).toBe(0);
     expect(out.pop()).toMatch(/owner settings set: none \(already set\)$/);

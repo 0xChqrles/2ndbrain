@@ -3,11 +3,13 @@
 //   deliver(notificationId)  notification row → its renderer → sendMessage → delivery fields; with a forum (D-279)
 //                            in the notification's topic (an agent's; System for alerts; else Main)
 //   long polling             getUpdates with a stored update_id cursor → handleUpdate
-//   callback (button tap)    owner + owner-chat checks → memory cards, the brief, feedback.
-//                            There are no approval cards (D-318): actions run without the owner.
+//   callback (button tap)    owner + owner-chat checks → memory cards, the brief, feedback, and the review cards of
+//                            send mode review (D-353): Send, Edit, Redo, Drop on a draft of a message to a person, the one
+//                            approval step the owner asked for. Every other action runs without the owner (D-318).
 //   message                  owner only, in the private chat or the forum: commands first (/halt never waits for a
-//                            topic lookup or the DB); other text goes to the topic's agent (outside any topic: the main agent)
-//                            as a `lead.turn`, answered in place by reply().
+//                            topic lookup or the DB); a reply to a review card after Edit or Redo is the owner's text or
+//                            feedback for it (D-353); other text goes to the topic's agent (outside any topic: the main
+//                            agent) as a `lead.turn`, answered in place by reply().
 //
 // The cockpit writes only the delivery fields of `notifications` (docs/m0-runtime.md). Everything else goes
 // through gate functions; halting goes through src/halt.
@@ -27,6 +29,10 @@ import type { NotifierResult } from '../orch/ports.js';
 import { clearPause, setPause } from '../gate/halt.js';
 import { getOwnerSetting, setOwnerSetting, type OwnerSettingKey, type SetOwnerSettingResult } from '../gate/settings.js';
 import { effectiveMode, loadAttention } from '../orch/notifier.js';
+import { getSendMode, setSendMode, SEND_MODES, type SendMode } from '../gate/settings.js';
+import { cardView, draftOfCardKey } from '../gate/review.js';
+import { ownerTap, type TapAction } from '../orch/review.js';
+import { outcomeText, parseReviewCallback, refusalText, renderReviewCard, renderReviewNotification, type ReviewButton } from './review.js';
 import { onBriefTap, parseBriefCallback } from './brief.js';
 import { parseFocus, parseQuiet, parseWindows, shortLocal } from './commands.js';
 import { endTopicThread, postTopicMessage, type TelegramTarget } from '../orch/ownerturn.js';
@@ -97,7 +103,8 @@ export const STALE_MESSAGE_MS = 10 * 60_000;
 const HELP = 'sbrain cockpit. Write to an agent in its topic (outside any topic: the main agent); /done or /new ends that '
   + 'conversation (your next message starts a new one). '
   + 'Commands: /status, /focus 2h | until 15:30 | off, /quiet 19:00-08:00 [weekends] | off, '
-  + '/windows 09:30,13:30,17:30, /vip add|remove <handle>, /pause [reason], /unpause, /halt [reason], /resume [reason].';
+  + '/windows 09:30,13:30,17:30, /vip add|remove <handle>, /send review|auto, /pause [reason], /unpause, /halt [reason], '
+  + '/resume [reason].';
 
 // ─────────────────────────────── deliver ───────────────────────────────
 
@@ -118,7 +125,7 @@ export async function deliver(deps: DeliverDeps, notificationId: string): Promis
     }
     const where = await deliveryTarget(tx, deps, n.topic ?? (SYSTEM_KINDS.includes(n.kind) ? SYSTEM_TOPIC : MAIN_TOPIC));
     // Kinds with their own renderer (the daily brief).
-    const special = deps.renderers?.[n.kind];
+    const special = deps.renderers?.[n.kind] ?? (n.kind === 'send' ? renderReviewNotification : undefined);
     if (special) {
       const parts = await special(tx, n.id);
       if (parts === null) return { status: 'skipped', reason: `${n.kind}_empty` };
@@ -278,7 +285,66 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
     }
     const mem = parseMemoryCallbackData(q.data);
     if (mem) return onMemory(q, msg, mem);
+    const rv = parseReviewCallback(q.data);
+    if (rv) return onReview(q, msg, rv);
     await answer(q, 'Unknown button. Nothing changed.');
+  }
+
+  /** Edits a review card in place: its outcome line, no buttons (best effort: the decision is already recorded). */
+  async function closeCard(chatId: number, messageId: number, draftId: string, outcome: string): Promise<void> {
+    try {
+      const v = await cardView(deps.sql, draftId);
+      const last = v ? renderReviewCard(v, { outcome }).at(-1) : undefined;
+      if (last) await deps.api.call('editMessageText', { chat_id: chatId, message_id: messageId, ...last });
+    } catch (err) {
+      log?.warn('review card edit failed', { draft: draftId, error: err instanceof TelegramError ? err.code : 'unknown' });
+    }
+  }
+
+  /** A button on a review card (D-353), from the message that card was delivered as. */
+  async function onReview(q: TgCallbackQuery, msg: TgMessage, cb: { action: ReviewButton; draftId: string }): Promise<void> {
+    const [n] = await deps.sql<{ telegram_msg_id: string | null }[]>`
+      SELECT telegram_msg_id FROM notifications WHERE kind = 'send' AND dedup_key = ${`send:${cb.draftId}`} AND delivered_at IS NOT NULL`;
+    if (n?.telegram_msg_id !== String(msg.message_id)) {
+      await answer(q, 'Unknown card. Nothing changed.');
+      return;
+    }
+    const action: TapAction = cb.action === 's' ? 'send' : cb.action === 'd' ? 'drop' : cb.action === 'e' ? 'await_edit' : 'await_redo';
+    const r = await ownerTap({ sql: deps.sql, gate: deps.gate, now: nowFn }, { draftId: cb.draftId, action, via: 'telegram' });
+    log?.info('review tap', { draft: cb.draftId, action, ok: r.ok, reason: r.ok ? null : r.reason });
+    if (!r.ok) {
+      await answer(q, refusalText(r.reason), true);
+      if (r.reason === 'newer_inbound') await closeCard(msg.chat.id, msg.message_id, cb.draftId, '↻ A newer message arrived: not sent. A rewritten card follows.');
+      return;
+    }
+    if (r.outcome === 'await') {
+      await answer(q, action === 'await_edit' ? 'Reply to this card with your own text: it is sent exactly as you write it.'
+        : 'Reply to this card with what to change: the Writer writes a new version.', true);
+      return;
+    }
+    const line = outcomeText(r.outcome, 'Telegram');
+    await answer(q, line.replace(/^\S+ /, ''));
+    await closeCard(msg.chat.id, msg.message_id, cb.draftId, line);
+  }
+
+  /** The owner's reply to a review card: after Edit, their own text (sent as written); after Redo, the Writer's feedback. */
+  async function onCardReply(m: TgMessage, where: Where, draftId: string, cardMessageId: number, text: string): Promise<void> {
+    const v = await cardView(deps.sql, draftId);
+    if (!v) return reply(where, refusalText('unknown'));
+    if (v.review !== 'waiting') return reply(where, refusalText(`state:${v.review ?? 'none'}`));
+    if (v.review_await === null) {
+      return reply(where, 'Tap Edit (your own text) or Redo (what to change) on the card first, then reply to it. Nothing changed.');
+    }
+    const action: TapAction = v.review_await === 'edit' ? 'edit' : 'redo';
+    const r = await ownerTap({ sql: deps.sql, gate: deps.gate, now: nowFn }, { draftId, action, via: 'telegram', text });
+    log?.info('review reply', { draft: draftId, action, ok: r.ok, reason: r.ok ? null : r.reason });
+    if (!r.ok) {
+      if (r.reason === 'newer_inbound') await closeCard(m.chat.id, cardMessageId, draftId, '↻ A newer message arrived: not sent. A rewritten card follows.');
+      return reply(where, refusalText(r.reason));
+    }
+    const line = outcomeText(r.outcome, 'Telegram');
+    await closeCard(m.chat.id, cardMessageId, draftId, line);
+    return reply(where, line);
   }
 
   /** A feedback tap (§11.3): recorded against the notification the card was delivered as; it decides nothing. */
@@ -361,6 +427,8 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
         return onWindows(where, arg);
       case 'vip':
         return onVip(where, arg);
+      case 'send':
+        return onSendMode(where, arg);
       case 'pause':
         return onPause(where, cmd?.[2] ?? null);
       case 'unpause':
@@ -397,6 +465,15 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
   /** The owner's text to an agent (§5.6): one turn of its Telegram conversation, answered in place (reply()). */
   async function onText(m: TgMessage, where: Where, text: string): Promise<void> {
     if (text === '') return reply(where, 'Text only for now: files, photos and voice notes are not read here yet.');
+    // A reply to a review card is for that card (D-353), not for the agent.
+    const replied = m.reply_to_message?.message_id;
+    if (typeof replied === 'number') {
+      const [card] = await deps.sql<{ dedup_key: string | null }[]>`
+        SELECT dedup_key FROM notifications WHERE kind = 'send' AND telegram_msg_id = ${String(replied)} AND delivered_at IS NOT NULL
+        ORDER BY created_at DESC LIMIT 1`;
+      const draftId = draftOfCardKey(card?.dedup_key ?? null);
+      if (draftId !== null) return onCardReply(m, where, draftId, replied, text);
+    }
     const agentId = await agentOf(m, where);
     const r = await postTopicMessage(deps.sql, deps.gate, { agentId, text, now: nowFn(),
       telegram: { chat_id: m.chat.id, topic_id: where.topicId, message_id: m.message_id } });
@@ -472,6 +549,15 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
     if (!list.includes(handle)) return reply(chatId, `${handle} is not an interrupt sender.`);
     const r = await set('interrupt_senders', list.filter((h) => h !== handle));
     return reply(chatId, r.ok ? `${handle} no longer interrupts you.` : refused(r));
+  }
+
+  /** /send [review|auto] (D-353): shows or switches the send mode. */
+  async function onSendMode(chatId: Where, arg: string): Promise<void> {
+    const want = arg.trim().toLowerCase();
+    if (want === '') return reply(chatId, sendModeText(await getSendMode(deps.sql)));
+    if (!(SEND_MODES as readonly string[]).includes(want)) return reply(chatId, 'Use /send review or /send auto (/send alone shows it).');
+    const r = await setSendMode(deps.sql, want as SendMode, 'telegram');
+    return reply(chatId, r.ok ? sendModeText(want as SendMode) : refused(r));
   }
 
   async function onPause(chatId: Where, reason: string | null): Promise<void> {
@@ -577,6 +663,14 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
   }
 
   return { deliver: (id) => deliver(deps, id), handleUpdate, pollOnce, reply: replyTo };
+}
+
+/** The send mode in one line (D-353): `/send`, the web cockpit, `sbrain send-mode`. */
+export function sendModeText(mode: SendMode): string {
+  return mode === 'review'
+    ? 'Send mode: review. Every message to someone else waits on a card for you: Send, Edit, Redo or Drop. /send auto sends at once.'
+    : 'Send mode: auto. Messages to others go out as soon as the agent sends them; cards already waiting stay until you act. '
+      + '/send review puts them on cards again.';
 }
 
 /** What the owner is told when their text could not go to the agent. */

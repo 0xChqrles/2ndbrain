@@ -70,12 +70,14 @@ export class HaltedNotSentError extends NotSentError {
 
 /**
  * A message to a person is bound to its Writer draft (ACTIONS §9.3; plan step 4b W5; D-334): the send executors call
- * this before any effect, with the text as the Writer wrote it (Slack: unescaped). Not the draft's, or no draft (a
- * forget deleted it): nothing is sent.
+ * this before any effect, with the text as the Writer wrote it (Slack: unescaped), or as the owner rewrote it on the
+ * draft's review card (Edit, D-353: `final_hash`). Neither, or no draft (a forget deleted it): nothing is sent.
  */
 export async function assertWriterDraft(sql: Db, draftId: string, text: string): Promise<void> {
-  const [d] = await sql<{ text_hash: Buffer }[]>`SELECT text_hash FROM message_drafts WHERE id = ${draftId}`;
-  if (!d || !d.text_hash.equals(sha256(text))) throw new NotSentError('not_a_writer_draft');
+  const [d] = await sql<{ text_hash: Buffer; final_hash: Buffer | null }[]>`
+    SELECT text_hash, final_hash FROM message_drafts WHERE id = ${draftId}`;
+  const h = sha256(text);
+  if (!d || !(d.text_hash.equals(h) || d.final_hash?.equals(h) === true)) throw new NotSentError('not_a_writer_draft');
 }
 
 export interface ActionSpec<P extends JsonObject = JsonObject> {

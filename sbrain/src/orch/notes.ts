@@ -27,8 +27,11 @@ import { enqueue, PermanentJobError } from './jobs.js';
 import { commitPaths, reindex } from './knowledge.js';
 import { localDate, localTime } from './pack.js';
 
-/** What leaves a note: a closed thread (D-343), an inbound session or a mission (D-344). */
-export type NoteKind = 'thread' | 'inbound' | 'mission';
+/**
+ * What leaves a note: a closed thread (D-343), an inbound session or a mission (D-344), and a draft the owner dropped on
+ * its review card (`send`, D-353): the main agent learns it from its next pack and the curator merges it.
+ */
+export type NoteKind = 'thread' | 'inbound' | 'mission' | 'send';
 
 /**
  * The last message of an inbound session or a mission: its note (core/protocol.ts SessionNote, D-344), as the engine's
@@ -217,6 +220,35 @@ async function missionNoteText(sql: Sql, job: NoteJob): Promise<string> {
     note: sessionNoteOf(r.output, 'mission') });
 }
 
+/** A dropped draft's note (D-353): who it was for, what it answered, the Writer's text, and that nothing was sent. */
+export function renderSendNote(i: { draftId: string; agent: string; conversation: string; recipient: string | null;
+  answering: string | null; brief: string; text: string; at: Date; timeZone: string }): string {
+  return noteDoc([
+    `# Draft dropped by the owner: ${i.recipient === null ? 'message' : `message to ${oneLine(i.recipient)}`}, ${localTime(i.at, i.timeZone)}`,
+    '',
+    `draft: ${i.draftId} · by: ${i.agent} · conversation: ${i.conversation}`,
+  ], (section) => {
+    section('Summary', ['The owner dropped this draft on its review card: nothing was sent. Do not send it again unless the '
+      + 'owner asks.']);
+    section('Answering', i.answering === null ? [] : [`> ${oneLine(i.answering)}`]);
+    section('Brief', [oneLine(i.brief)]);
+    section('Draft', [i.text.trim()]);
+  });
+}
+
+/** A dropped draft's note text, from the draft and its lesson row. */
+async function sendNoteText(sql: Sql, job: NoteJob): Promise<string> {
+  const [d] = await sql<{ agent_id: string; conversation: string; brief: string; text: string; review: string | null;
+    reviewed_at: Date | null; recipient: string | null; answering: string | null }[]>`
+    SELECT d.agent_id, d.conversation, d.brief, d.text, d.review, d.reviewed_at, a.name AS recipient, e.text AS answering
+    FROM message_drafts d LEFT JOIN send_lessons l ON l.draft_id = d.id AND l.kind = 'drop'
+      LEFT JOIN entities a ON a.id = l.recipient_id LEFT JOIN events e ON e.id = d.reply_to
+    WHERE d.id = ${job.id}`;
+  if (!d || d.review !== 'dropped') throw new PermanentJobError('note: no dropped draft');
+  return renderSendNote({ draftId: job.id, agent: d.agent_id, conversation: d.conversation, recipient: d.recipient,
+    answering: d.answering, brief: d.brief, text: d.text, at: d.reviewed_at ?? new Date(0), timeZone: job.time_zone });
+}
+
 /**
  * The `note` job (D-343, D-344): renders the note, writes it, commits only it, then (a thread) marks the thread. A
  * thread whose note is committed is a no-op. Without a knowledge repository (no directory, or not a git repository)
@@ -226,7 +258,8 @@ export async function noteStage(deps: { sql: Sql; knowledgeDir?: string | null |
   const { sql, knowledgeDir: dir } = deps;
   if (!dir || !existsSync(join(dir, '.git'))) return;
   const text = job.kind === 'thread' ? await threadNoteText(sql, job)
-    : job.kind === 'inbound' ? await inboundNoteText(sql, job) : await missionNoteText(sql, job);
+    : job.kind === 'inbound' ? await inboundNoteText(sql, job)
+      : job.kind === 'send' ? await sendNoteText(sql, job) : await missionNoteText(sql, job);
   if (text === null) return;
   // The temp file lives under .git/, so a crash before the rename never leaves a stray file in the working tree.
   const abs = join(dir, job.path);

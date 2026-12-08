@@ -12,6 +12,8 @@ import type { Db } from '../core/db.js';
 import { QReadOutput, type QReadAsk } from '../core/protocol.js';
 import type { JsonObject } from '../core/hash.js';
 import { invalidateByInboundTx } from '../gate/gateway.js';
+import { staleCardsTx } from '../gate/review.js';
+import { reviewHooks } from './review.js';
 import { SLACK_LINK_SQL, slackComparable } from '../gate/slack.js';
 import { resolveDeadline } from './deadline.js';
 import { DeferJobError, enqueue, PermanentJobError } from './jobs.js';
@@ -127,6 +129,9 @@ export async function normalizeStage(deps: OrchDeps, rawId: string): Promise<str
     let killed: string[] = [];
     if (inserted.length > 0 && n.direction === 'in' && n.kind !== 'delete') {
       killed = await invalidateByInboundTx(tx, { threadKey: n.threadKey, occurredAt: new Date(n.occurredAt) });
+      // The review cards it makes stale go back to the Writer, and so do the owner's sends it just stopped (D-353).
+      await staleCardsTx(tx, reviewHooks({ now: deps.now, timeZone: deps.gate.timeZone }),
+        { threadKey: n.threadKey, occurredAt: new Date(n.occurredAt), killed });
     }
     await recordStage<NormalizeStage>(tx, id, 'normalize', {
       kind: n.kind, conversation: n.conversation, author: n.author, ...(n.authorName ? { author_name: n.authorName } : {}),

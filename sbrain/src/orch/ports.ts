@@ -108,7 +108,7 @@ export type Tier = 'interrupt' | 'decide' | 'brief' | 'silent';
  * owner, from the `notify_owner` MCP tool, D-277). `proposal`, `consult_late`, `paused_cases` and `done` are no longer
  * written (D-318, D-330); old rows keep them.
  */
-export type NotificationKind = 'recap' | 'claim' | 'system' | 'stack' | 'collapse' | 'brief' | 'agent';
+export type NotificationKind = 'recap' | 'claim' | 'system' | 'stack' | 'collapse' | 'brief' | 'agent' | 'send';
 
 export interface NotificationToDeliver {
   /** notifications.id: the cockpit records delivery on this row (delivered_at, telegram_msg_id). */

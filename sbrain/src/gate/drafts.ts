@@ -18,14 +18,17 @@
 // given by the agent. It holds the thread's lock (the one a new inbound message takes to stop stale sends) across its
 // check and the proposal: an inbound message on the thread after the draft's `seen_at` refuses it (`newer_inbound`,
 // with the new event ids) and the agent asks for a redo. The executors check the text against the draft's hash
-// (registry.ts assertWriterDraft), and `action_submit` refuses these four types.
+// (registry.ts assertWriterDraft), and `action_submit` refuses these four types. In review mode (D-353; gate/review.ts)
+// message_send queues nothing: the draft becomes a card the owner sends, edits, redoes or drops, and a slot with a card is
+// decided on its card only, whatever the mode is later.
 
 import { z } from 'zod';
 import type { Db, Sql } from '../core/db.js';
 import { crashPoint } from '../core/crash.js';
 import { canonicalJson, sha256, type JsonObject } from '../core/hash.js';
 import { activationOf, effectKey } from './activation.js';
-import { lockHaltFlag, lockThread, proposeTx, type GateDeps } from './gateway.js';
+import { isHalted, lockHaltFlag, lockThread, proposeTx, type GateDeps } from './gateway.js';
+import { getSendMode } from './settings.js';
 import { slackEscape, slackReplyTarget } from './slack.js';
 import { telegramTopicOf } from './telegram.js';
 
@@ -213,6 +216,12 @@ export async function replyTarget(sql: Db, eventId: string): Promise<{ type: str
   return null;
 }
 
+/** Where a draft goes: the place of the message it answers, else its conversation's top level. */
+export async function sendTarget(sql: Db, d: { reply_to: string | null; conversation: string })
+  : Promise<{ type: string; params: JsonObject } | null> {
+  return d.reply_to !== null ? replyTarget(sql, d.reply_to) : newMessageTarget(d.conversation);
+}
+
 /** Where a new message (no reply_to) goes: the conversation's top level. */
 function newMessageTarget(conversation: string): { type: string; params: JsonObject } | null {
   if (conversation.startsWith('slack:')) return { type: 'slack.message.send', params: { conversation } };
@@ -229,14 +238,40 @@ interface SendRow extends DraftRow {
 
 export type SendResult =
   | { ok: true; proposal_id: string; action_id: string | null; type: string; status: string; deduped: boolean }
+  | ReviewedSend
   | { ok: false; error: string; events?: string[] };
+
+/**
+ * Review mode (D-353): the draft is on a card for the owner instead of in the outbox. `status`: `awaiting_owner` (the
+ * card waits), `sent_by_owner` (the owner sent it, as written or in their own words) or `dropped_by_owner`.
+ */
+export interface ReviewedSend {
+  ok: true;
+  status: 'awaiting_owner' | 'sent_by_owner' | 'dropped_by_owner';
+  draft_id: string;
+  message: string;
+  deduped: boolean;
+}
+
+const REVIEW_MESSAGE: Readonly<Record<ReviewedSend['status'], string>> = {
+  awaiting_owner: 'Send mode is review: this draft is on a card for the owner, who sends it, edits it, asks the Writer '
+    + 'for another version or drops it. Nothing was sent yet and there is nothing more to do here.',
+  sent_by_owner: 'The owner already sent this message from its review card.',
+  dropped_by_owner: 'The owner dropped this draft on its review card: nothing was sent.',
+};
+
+function reviewed(draftId: string, review: string, deduped: boolean): ReviewedSend {
+  const status = review === 'sent' || review === 'edited' ? 'sent_by_owner' : review === 'dropped' ? 'dropped_by_owner'
+    : 'awaiting_owner';
+  return { ok: true, status, draft_id: draftId, message: REVIEW_MESSAGE[status], deduped };
+}
 
 /** The `message_send` tool (see the header). Halt is checked by the caller (the MCP endpoint) and again by propose. */
 export async function sendDraft(sql: Sql, deps: GateDeps, session: { id: string; agentId: string }, args: MessageSendArgs)
   : Promise<SendResult> {
   const [d] = await sql.unsafe<SendRow[]>(`SELECT ${COLS}, seen_at FROM message_drafts WHERE id = $1`, [args.draft_id]);
   if (!d) return { ok: false, error: 'unknown_draft' };
-  const target = d.reply_to !== null ? await replyTarget(sql, d.reply_to) : newMessageTarget(d.conversation);
+  const target = await sendTarget(sql, d);
   if (target === null) return { ok: false, error: 'no_reply_target' };
   // The Writer's text as posted: Slack mrkdwn shows `&`, `<` and `>` only escaped (the executor unescapes to check it).
   const text = target.type.startsWith('slack.') ? slackEscape(d.text) : d.text;
@@ -250,12 +285,24 @@ export async function sendDraft(sql: Sql, deps: GateDeps, session: { id: string;
       WHERE a.params ? 'draft_id' AND a.params->>'draft_id' = ${d.id} AND p.dedup_key = ${sha256(`submit|${session.agentId}|${idem}`)}
       ORDER BY p.created_at DESC LIMIT 1`;
     if (done) return { ok: true, proposal_id: done.id, action_id: done.action_id, type: done.type, status: done.status, deduped: true };
+    // A slot with a review card is decided on its card only (D-353), whatever the send mode is now.
+    const [card] = await tx<{ id: string; review: string }[]>`
+      SELECT id::text, review FROM message_drafts
+      WHERE agent_id = ${d.agent_id} AND activation = ${d.activation} AND slot = ${d.slot} AND review IS NOT NULL
+      ORDER BY version DESC LIMIT 1`;
+    if (card) return reviewed(card.id, card.review, true);
     const newer = await tx<{ id: string }[]>`
       SELECT id::text FROM events
       WHERE thread_key = ${d.thread_key} AND direction = 'in' AND erased_at IS NULL
         AND (${d.seen_at}::timestamptz IS NULL OR occurred_at > ${d.seen_at}::timestamptz)
       ORDER BY occurred_at, id`;
     if (newer.length > 0) return { ok: false, error: 'newer_inbound', events: newer.map((e) => e.id) };
+    // Review mode (D-353): the draft becomes a card (orch's outbox tick posts it); the owner's Send queues it.
+    if (await getSendMode(tx) === 'review') {
+      if (await isHalted(tx, deps)) return { ok: false, error: 'halted' };
+      await tx`UPDATE message_drafts SET review = 'waiting' WHERE id = ${d.id} AND review IS NULL`;
+      return reviewed(d.id, 'waiting', false);
+    }
     const p = await proposeTx(tx, deps, { sessionId: session.id, idem,
       actions: [{ type: target.type, params: { ...target.params, text, draft_id: d.id } }],
       what: args.what ?? `${session.agentId}: ${d.reply_to === null ? 'message' : 'reply'} in ${d.conversation}`,
@@ -265,8 +312,10 @@ export async function sendDraft(sql: Sql, deps: GateDeps, session: { id: string;
     return { ok: true, proposal_id: p.proposalId, action_id: p.actionIds[0] ?? null, type: target.type,
       status: p.status, deduped: p.deduped };
   });
-  // restart: the send is queued; the re-run's same call finds its proposal (above) and queues nothing more
+  // restart: the send is queued (or its review card made); the re-run's same call finds its proposal (or its card, above)
+  // and queues nothing more
   if (r.ok && !r.deduped) crashPoint('gate.send.after_propose');
+  if (r.ok && !('proposal_id' in r)) return r;
   if (!r.ok || r.action_id === null) return r;
   const [a] = await sql<{ status: string }[]>`SELECT status FROM actions WHERE id = ${r.action_id}`;
   return { ...r, status: a?.status === 'approved' ? 'queued' : a?.status ?? r.status };

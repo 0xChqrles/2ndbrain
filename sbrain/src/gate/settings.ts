@@ -3,7 +3,7 @@
 // Attention settings are just settings (INTERFACE v2): no tighten/loosen split, any owner channel may set any key
 // (D-256).
 
-import type { Sql } from '../core/db.js';
+import type { Db, Sql } from '../core/db.js';
 import type { JsonValue } from '../core/hash.js';
 import { audit } from './gateway.js';
 
@@ -16,11 +16,12 @@ import { audit } from './gateway.js';
  * stored is read by nothing. `sender_quota` (D-189) is gone (D-321: no Q-read quota); migration 0027 deletes its row.
  * Plus `rollover_ratio` (D-345): how full an owner thread's context may get before its next turn starts a fresh session
  * from a part note (default 0.6): a quality trigger, not a budget. Plus `curator_time` (D-346): when the knowledge curator
- * runs each owner-local night, "HH:MM" (default 03:30).
+ * runs each owner-local night, "HH:MM" (default 03:30). Plus `send_mode` (D-353): `"review"` (absent: review) puts every
+ * message to a person on a card the owner sends, edits, redoes or drops (gate/review.ts); `"auto"` sends at once.
  */
 export const OWNER_SETTING_KEYS = ['time_zone', 'decision_windows', 'interrupt_senders', 'after_hours_ok', 'mode',
   'undated_followup', 'quiet_hours', 'brief_time',
-  'muted_conversations', 'heartbeat_minutes', 'rollover_ratio', 'curator_time'] as const;
+  'muted_conversations', 'heartbeat_minutes', 'rollover_ratio', 'curator_time', 'send_mode'] as const;
 export type OwnerSettingKey = (typeof OWNER_SETTING_KEYS)[number];
 
 /** Inserts the settings that are not set yet; returns the keys it wrote. Unknown keys are refused. */
@@ -75,4 +76,18 @@ export async function setOwnerSetting(sql: Sql, input: SetOwnerSettingInput): Pr
 export async function getOwnerSetting(sql: Sql, key: OwnerSettingKey): Promise<JsonValue | null> {
   const [r] = await sql<{ value: JsonValue }[]>`SELECT value FROM owner_settings WHERE key = ${key}`;
   return r?.value ?? null;
+}
+
+export type SendMode = 'review' | 'auto';
+export const SEND_MODES: readonly SendMode[] = ['review', 'auto'];
+
+/** The owner's send mode (D-353): `auto` only when set so; absent or anything else is `review`. */
+export async function getSendMode(sql: Db): Promise<SendMode> {
+  const [r] = await sql<{ value: JsonValue }[]>`SELECT value FROM owner_settings WHERE key = 'send_mode'`;
+  return r?.value === 'auto' ? 'auto' : 'review';
+}
+
+/** Switches the send mode (`/send`, the web cockpit, `sbrain send-mode`): audited like every owner setting. */
+export async function setSendMode(sql: Sql, mode: SendMode, channel: SetOwnerSettingInput['channel']): Promise<SetOwnerSettingResult> {
+  return setOwnerSetting(sql, { key: 'send_mode', value: mode, actor: `owner:${channel}`, channel });
 }

@@ -49,8 +49,12 @@ export const CRASH_POINTS = [
   'gate.propose.after_bind_claims',
   // gate: a Writer draft stored (message_draft, D-333), the tool's answer not yet returned
   'gate.draft.after_store',
-  // gate: a draft's send queued (message_send, D-334), the tool's answer not yet returned
+  // gate: a draft's send queued (message_send, D-334), or in review mode its card made (D-353), the tool's answer not yet
+  // returned
   'gate.send.after_propose',
+  // gate: the owner tapped Send on a review card (D-353): nothing queued yet; the send queued, the tap not yet answered
+  'gate.review.before_send',
+  'gate.review.after_send',
   'gate.outbox.after_auto_checks',
   'gate.outbox.after_claim',
   'gate.outbox.after_execute',

@@ -1,7 +1,9 @@
 // The knowledge curator (MEMORY.md §8.5; ORGANIZATION §4.2; plan step 4b C1–C4; D-346): each owner-local night, one
 // agent session per root of knowledge/ (the root, each project) that has notes past its watermark merges them into the
 // memory files (MEMORY.md or PROJECT.md, people/, topics/, USER.md, STYLE.md) with small edits, in a git worktree of
-// its own. Code commits, merges and moves the watermark; the session only edits files.
+// its own. Code commits, merges and moves the watermark; the session only edits files. The root's run also gets the
+// owner's own messages of the day and the day's lessons of the owner's draft reviews (send_lessons, D-353: Writer draft
+// vs the owner's text, Redo feedback, Drops) to refine STYLE.md and the people/ files.
 //
 //   curatorTick     orch's timer (serve: every minute): from `curator_time` (default 03:30 owner-local) for
 //                   CURATOR_WINDOW_MS, one `curator` job per root with a note past its watermark, once per night
@@ -150,9 +152,31 @@ async function ownerSent(sql: Db, now: Date): Promise<SentMessage[]> {
     ORDER BY e.occurred_at, e.id`;
 }
 
-/** The session's first message (pure): the notes to merge, the owner's messages of the day for the root, the rules. */
+/** One lesson of the owner's review of a Writer draft (send mode review, D-353): an Edit, a Redo or a Drop. */
+export interface SendLesson {
+  at: Date;
+  kind: 'edit' | 'redo' | 'drop';
+  recipient: string | null;
+  conversation: string;
+  brief: string;
+  draft: string;
+  final: string | null;
+  feedback: string | null;
+}
+
+/** The lessons of the last day (send_lessons), oldest first: what the owner changed in the Writer's drafts, and why. */
+async function sendLessons(sql: Db, now: Date): Promise<SendLesson[]> {
+  return sql<SendLesson[]>`
+    SELECT l.at, l.kind, a.name AS recipient, l.conversation, l.brief, l.draft_text AS draft, l.final_text AS final, l.feedback
+    FROM send_lessons l LEFT JOIN entities a ON a.id = l.recipient_id
+    WHERE l.at > ${new Date(now.getTime() - 86_400_000)} AND l.at <= ${now}
+    ORDER BY l.at, l.id`;
+}
+
+/** The session's first message (pure): the notes to merge, the owner's messages and draft reviews of the day for the root, the rules. */
 export function curatorPrompt(i: { root: string; date: string; timeZone: string; base: string; watermark: string | null;
-  notes: readonly string[]; sent: readonly SentMessage[] }): string {
+  notes: readonly string[]; sent: readonly SentMessage[]; lessons?: readonly SendLesson[] }): string {
+  const lessons = i.lessons ?? [];
   const index = indexOf(i.root);
   const what = i.root === 'root' ? 'the root of knowledge/ (the main agent\'s memory)' : `the project ${i.root.slice('projects/'.length)} (${i.root}/)`;
   return [
@@ -175,6 +199,15 @@ export function curatorPrompt(i: { root: string; date: string; timeZone: string;
         : `The owner's own messages of the last day (${i.sent.length}), for STYLE.md (how they write, per person and per channel):`,
       ...(i.sent.length === 0 ? [] : ['```json', JSON.stringify(i.sent.map((m) => ({ at: localTime(m.at, i.timeZone), channel: m.connector,
         conversation: m.conversation, text: m.text })), null, 2), '```']),
+      ...(lessons.length === 0 ? [] : [
+        '',
+        `The owner's reviews of the Writer's drafts in the last day (${lessons.length}): "edit" is the Writer's draft and what the`,
+        'owner sent instead, "redo" what they asked to change, "drop" a draft they did not send at all. Refine STYLE.md (how the',
+        'owner writes) and the recipient\'s people/ file (how they talk to that person) from them, with small edits.',
+        '```json', JSON.stringify(lessons.map((l) => ({ at: localTime(l.at, i.timeZone), kind: l.kind, to: l.recipient,
+          conversation: l.conversation, brief: l.brief, draft: l.draft, ...(l.final === null ? {} : { owner_sent: l.final }),
+          ...(l.feedback === null ? {} : { feedback: l.feedback }) })), null, 2), '```',
+      ]),
     ] : []),
   ].join('\n');
 }
@@ -330,12 +363,14 @@ async function curatorRun(deps: OrchDeps, port: AgentRunPort, dir: string, c: Ru
   const now = deps.now();
   const timeZone = (await loadOwnerSettings(sql, deps)).timeZone;
   const sent = c.root === 'root' ? await ownerSent(sql, now) : [];
-  const prompt = curatorPrompt({ root: c.root, date: c.date, timeZone, base: c.base, watermark: c.watermark, notes: c.notes, sent });
+  const lessons = c.root === 'root' ? await sendLessons(sql, now) : [];
+  const prompt = curatorPrompt({ root: c.root, date: c.date, timeZone, base: c.base, watermark: c.watermark, notes: c.notes, sent,
+    lessons });
   const domain = await ownerConversationDomain(sql);
   const tools = new Map<string, number>();
   const out = await runStep(deps, { agent: CURATOR_AGENT, runtime: 'agent', triggerKind: 'curator', triggerRef: ref, treeId: randomUUID(),
     domain, originChannel: 'event', priority: 'event', crashAt: null,
-    manifest: { root: c.root, base: c.base, watermark: c.watermark, notes: c.notes, sent: sent.length },
+    manifest: { root: c.root, base: c.base, watermark: c.watermark, notes: c.notes, sent: sent.length, lessons: lessons.length },
     pick: CURATOR_PICK,
     // C4: what the run did, measured, in its manifest (information, never enforcement).
     onOk: async (tx, o) => {

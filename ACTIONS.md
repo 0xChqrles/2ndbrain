@@ -125,6 +125,38 @@ four message types carry `draft_id` next to `text`, and each executor refuses, b
 `text_hash`, or a draft that is gone (a forget). `params.text` stays: the own-echo match and the reconcilers read it.
 Messages to the owner (`notify_owner`, cockpit replies, the brief) and GitHub text never go through the Writer.
 
+*Two send modes (D-353, owner 2026-12-08).* The owner setting `send_mode` is `review` (the default: absent means
+review, on the live instance too) or `auto`; the owner switches it with `/send review|auto` (Telegram, the web
+cockpit) or `sbrain send-mode [review|auto]`. **Auto** is the D-334 path above: `message_send` queues at once.
+**Review** is the one approval step the owner asked for, an explicit exception to D-315 and D-318: `message_send`
+queues nothing and answers `{status: "awaiting_owner", draft_id, message}`; the draft becomes a review card
+(`message_drafts.review = 'waiting'`, `gate/review.ts`) that orch posts to the owner (Telegram Main topic and the web
+inbox, §11.2). A slot with a card is decided on its card only, whatever the mode is later (`message_send` again
+answers `awaiting_owner`, `sent_by_owner` or `dropped_by_owner`). The owner's taps, from either surface, go through
+one gate path under the draft's row lock (lock order: halt flag → thread → draft → proposal):
+
+- **Send:** one proposal of the Writer's text, in a session of the draft's agent opened and closed in the same
+  transaction (its tree: a revoked tree sends nothing), idem `review:<draft id>`; the card becomes `sent`. A second
+  tap, a tap on the other surface, or the tap Telegram redelivers after a crash finds the card no longer `waiting` and
+  queues nothing (crash points `gate.review.before_send` and `gate.review.after_send`).
+- **Edit:** the owner's own text (a reply to the card in Telegram, the edit box on the web) is queued exactly as
+  written (trimmed), skipping the Writer; it is stored as `final_text` with its sha256 `final_hash`, which the
+  executors accept like `text_hash` (`assertWriterDraft`). The card becomes `edited`.
+- **Redo:** the owner's feedback (a reply after tapping Redo, or the web's box) sends the card to the Writer:
+  `redrafting`, and orch's `send.redraft` job runs `message_draft`'s redo on the draft with that feedback, in the draft's
+  own session and slot; `replaceCard` then marks the card `superseded` (its buttons answer "replaced") and the next
+  version's card waits, saying why.
+- **Drop:** nothing is sent; the card becomes `dropped` and orch writes a note (`notes/<date>/send-<draft id>.md`,
+  kind `send`), so the main agent learns it from its next pack and the curator merges it.
+
+A newer inbound message on the thread of a waiting card sends it back to the Writer (`staleCardsTx`, in the normalize
+transaction after `invalidateByInboundTx`, the same rule as at send time); so does a newer message that kills a send
+the owner already queued. A Send that finds a newer inbound message under the thread's lock queues nothing and
+redrafts. A tap while halted sends nothing and leaves the card waiting; it works after resume. There is no expiry.
+Every Edit (the Writer's draft and the owner's text), Redo (the feedback) and Drop is a row of `send_lessons`: memory,
+exported and imported, forgotten with its event, thread, person or fragments; the knowledge curator reads the day's
+rows (§8.5).
+
 ### 9.4 The hands: web, credentials, payments — D-244
 
 - **Browsing.** Agents use Claude Code's WebFetch and WebSearch and a Playwright MCP browser on the VPS. Sites that
@@ -177,7 +209,8 @@ D-330).
 and the new event ids when an inbound message reached the draft's thread after its `seen_at`; nothing is queued, and
 the agent reads the new messages and asks for a redo (`message_draft` with `redo_of`), whose Writer input holds them. A
 send already queued and then killed is picked up by the newer message's own inbound session, whose seed lists it under
-`stopped_sends`.
+`stopped_sends`. In review mode (D-353, §9.3) the same rule redrafts a waiting review card, and a Send tap checks it under
+the thread's lock.
 
 ### 9.6 Executors, idempotency and at-most-once — D-23
 

@@ -67,6 +67,11 @@ export const OwnerSettingsFile = z.strictObject({
   /** The static `off` schedule (§11.3; D-186). */
   quiet_hours: z.strictObject({ start: z.string().regex(/^\d{2}:\d{2}$/).optional(), end: z.string().regex(/^\d{2}:\d{2}$/).optional(),
     weekends: z.boolean().optional() }).optional(),
+  /**
+   * The send mode (D-353): the synthetic world sends at once (`auto`: its replies only reach sim_outbox, and the replay
+   * scenarios and evals expect them sent); absent, the instance's default, review.
+   */
+  send_mode: z.enum(['review', 'auto']).optional(),
 });
 export type OwnerSettingsFile = z.infer<typeof OwnerSettingsFile>;
 
@@ -180,6 +185,7 @@ export async function seedWorld(sql: Sql, w: LoadedWorld, o: { systemDir?: strin
   });
   const s = w.ownerSettings;
   const ownerSettings = await seedOwnerSettings(sql, { time_zone: s.time_zone, decision_windows: s.decision_windows,
-    interrupt_senders: s.interrupt_senders, mode: s.mode, ...(s.quiet_hours ? { quiet_hours: s.quiet_hours as JsonValue } : {}) });
+    interrupt_senders: s.interrupt_senders, mode: s.mode, ...(s.quiet_hours ? { quiet_hours: s.quiet_hours as JsonValue } : {}),
+    ...(s.send_mode ? { send_mode: s.send_mode } : {}) });
   return { ...counts, ownerSettings };
 }

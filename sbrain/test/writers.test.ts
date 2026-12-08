@@ -16,6 +16,8 @@ const OWNER: Readonly<Record<string, string | readonly string[]>> = {
   sim_outbox: 'gate/',
   // Writer drafts (D-333): stored by the `message_draft` tool (gate/drafts.ts); orch only runs the Writer.
   message_drafts: 'gate/',
+  // The owner's draft reviews (D-353): written by the review card's taps (gate/review.ts) and the import.
+  send_lessons: 'gate/',
   // Sources: authorized and revoked through the gate only (§7.2; revocation D-195). The sim row is a migration seed.
   sources: 'gate/',
   ledger: 'llmproxy/', plan_windows: 'llmproxy/',

@@ -69,6 +69,8 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             and hashes only; delivered Telegram messages are not deleted (shown as residue)
            settings show | set <key> <json>   the owner's attention settings (M3, D-187): windows, quiet hours,
                             interrupt and after-hours senders, caps
+           send-mode [review|auto]   how messages to other people go out (D-353): review (default) puts each on a
+                            card for you (Telegram and the web inbox: Send, Edit, Redo, Drop); auto sends at once
            brief [--send]   today's daily brief (M3): prints it (or a preview when none is built yet); --send builds
                             it (once per day) and a running serve delivers it to Telegram
            dev up|run|env   the local dev loop: Postgres in Docker, migrate, seed, serve (sbrain dev help)
@@ -138,6 +140,8 @@ export const main: EntryMain = async (argv) => {
       return runMemoryOpsCommand(argv);
     case 'settings':
       return runSettingsCommand(argv.slice(1));
+    case 'send-mode':
+      return runSendModeCommand(argv.slice(1));
     case 'brief':
       return runBriefCommand(argv.slice(1));
     case 'lead': {
@@ -260,6 +264,19 @@ async function runSettingsCommand(argv: readonly string[]): Promise<number> {
   try {
     return await runSettings(argv, sql, process.env['SBRAIN_TIME_ZONE'] ?? 'UTC', (l) => process.stdout.write(`${l}\n`),
       (l) => process.stderr.write(`${l}\n`));
+  } finally {
+    await sql.end();
+  }
+}
+
+async function runSendModeCommand(argv: readonly string[]): Promise<number> {
+  const { loadInstanceConfig, readCredential } = await import('../core/config.js');
+  const { createPool } = await import('../core/db.js');
+  const { runSendMode } = await import('./settings.js');
+  const cfg = loadInstanceConfig();
+  const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_gate', max: 2 });
+  try {
+    return await runSendMode(argv, sql, (l) => process.stdout.write(`${l}\n`), (l) => process.stderr.write(`${l}\n`));
   } finally {
     await sql.end();
   }

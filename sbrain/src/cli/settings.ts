@@ -7,7 +7,7 @@
 
 import type { Sql } from '../core/db.js';
 import type { JsonValue } from '../core/hash.js';
-import { OWNER_SETTING_KEYS, setOwnerSetting, type OwnerSettingKey } from '../gate/settings.js';
+import { getSendMode, OWNER_SETTING_KEYS, setOwnerSetting, setSendMode, type OwnerSettingKey } from '../gate/settings.js';
 import { effectiveMode, loadAttention, parseModeSetting, parseQuietHours } from '../orch/notifier.js';
 
 export const SETTINGS_USAGE = `usage: sbrain settings show
@@ -57,6 +57,8 @@ export function validSetting(key: OwnerSettingKey, v: JsonValue): string | null 
       return typeof v === 'string' && HM.test(v) ? null : '"HH:MM"';
     case 'undated_followup':
       return null;
+    case 'send_mode':
+      return v === 'review' || v === 'auto' ? null : '"review" or "auto"';
     case 'heartbeat_minutes':
       return typeof v === 'number' && Number.isInteger(v) && v >= 1 ? null : 'a whole number of minutes, 1 or more';
     case 'rollover_ratio':
@@ -105,5 +107,30 @@ export async function runSettings(argv: readonly string[], sql: Sql, defaultTz: 
     return 1;
   }
   out(`${k}: ${JSON.stringify(r.previous)} → ${JSON.stringify(value)}`);
+  return 0;
+}
+
+export const SEND_MODE_USAGE = 'usage: sbrain send-mode [review|auto]   (no argument: print it)';
+
+/**
+ * `sbrain send-mode [review|auto]` (D-353): review puts every message to someone else on a card for the owner (Telegram
+ * and the web inbox); auto sends at once. No argument prints the mode. The same setting as /send in Telegram.
+ */
+export async function runSendMode(argv: readonly string[], sql: Sql, out: (l: string) => void, err: (l: string) => void): Promise<number> {
+  const [mode, extra] = argv;
+  if (mode === undefined) {
+    out(await getSendMode(sql));
+    return 0;
+  }
+  if ((mode !== 'review' && mode !== 'auto') || extra !== undefined) {
+    err(SEND_MODE_USAGE);
+    return 64;
+  }
+  const r = await setSendMode(sql, mode, 'cli');
+  if (!r.ok) {
+    err(`not changed: ${r.reason}`);
+    return 1;
+  }
+  out(`send mode: ${mode}`);
   return 0;
 }

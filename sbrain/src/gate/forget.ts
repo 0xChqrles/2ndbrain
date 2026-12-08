@@ -6,7 +6,8 @@
 //                member never executes; an executed bundle keeps its hashes), then
 //                memory_forget (migrations/0011_memory_ops.sql; 0021 wraps it for the step-2 tables, 0023 adds
 //                missions.review and mission_events, 0031 inbound sessions, 0032 drops cases, 0033 consults, 0034
-//                approvals, 0042 Writer drafts) deletes and wipes,
+//                approvals, 0042 Writer drafts) deletes and wipes, the lessons of the owner's draft reviews about a
+//                forgotten person or copying a fragment go (D-353; 0044 deletes those of a forgotten event's thread),
 //                redactNotes replaces the lines of the knowledge repository's notes that copy a forgotten fragment, and
 //                the commit goes through the commit queue (D-347), in the same transaction, and
 //                the audit row is appended
@@ -83,6 +84,8 @@ export interface ForgetCounts {
   drafts: number;
   /** Note files in the knowledge repository whose lines were redacted (D-347). */
   notes: number;
+  /** Lessons of the owner's draft reviews deleted for a forgotten person or fragment (D-353). */
+  send_lessons: number;
 }
 
 /** What the gate needs to reach the notes (D-347): the repository and the commit queue (orch fills it; the gate calls no git). */
@@ -156,7 +159,7 @@ export async function forget(sql: Sql, deps: GateDeps, input: { kind: ForgetKind
         await invalidateProposal(tx, p.id, 'forgotten');
         invalidated++;
       }
-      const [r] = await tx<{ out: Omit<ForgetCounts, 'notes'> & { files: string[]; fragments: string[] } }[]>`
+      const [r] = await tx<{ out: Omit<ForgetCounts, 'notes' | 'send_lessons'> & { files: string[]; fragments: string[] } }[]>`
         SELECT memory_forget('gate:owner', ${input.kind}, ${input.target}, ${actionId}) AS out`;
       if (!r) throw new Error('memory_forget returned nothing');
       // The fragments are content: they reach the notes and are never stored (not in the audit row, not in a job).
@@ -170,8 +173,16 @@ export async function forget(sql: Sql, deps: GateDeps, input: { kind: ForgetKind
         await tx`DELETE FROM knowledge_files k WHERE EXISTS (SELECT 1 FROM unnest(${fragments}::text[]) f
                  WHERE strpos(lower(regexp_replace(k.text, '\s+', ' ', 'g')), f) > 0)`;
       }
+      // The lessons of the owner's draft reviews (D-353): those about a forgotten person, or copying a fragment (the ones
+      // answering a forgotten event or in its thread went with it: migration 0044's trigger).
+      const lessons = await tx`
+        DELETE FROM send_lessons l
+        WHERE l.recipient_id = ANY(${sc.s.people}::uuid[])
+           OR EXISTS (SELECT 1 FROM unnest(${fragments}::text[]) f
+                      WHERE strpos(lower(regexp_replace(concat_ws(' ', l.brief, l.draft_text, l.final_text, l.feedback), '\s+', ' ', 'g')), f) > 0)
+        RETURNING l.id`;
       if (opts.notes && notes.length > 0) await opts.notes.commit(tx, notes, `forget:${actionId}`);
-      const counts: ForgetCounts = { ...rest, notes: notes.length };
+      const counts: ForgetCounts = { ...rest, notes: notes.length, send_lessons: lessons.length };
       await audit(tx, { actor: `owner:${input.channel}`, event: 'memory.forget', ref: actionId,
         payload: { kind: input.kind, target: input.target, invalidated, ...counts } });
       return { ok: true as const, actionId, invalidated, counts, files };

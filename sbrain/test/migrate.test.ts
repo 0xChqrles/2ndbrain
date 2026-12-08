@@ -359,6 +359,57 @@ describe.skipIf(!TEST_DB_URL)('migrate (live database)', { timeout: 30_000 }, ()
     }
   });
 
+  it('0034 (no approvals, D-332): the approval tables and card columns go; an old approval execution stays and is not live', async () => {
+    const old = await freshDb({ migrate: false });
+    const dir = mkdtempSync(join(tmpdir(), 'sbrain-migrations-0033-'));
+    try {
+      for (const f of all.filter((f) => f < '0034')) cpSync(join(MIGRATIONS_DIR, f), join(dir, f));
+      await migrate(old.sql, dir);
+      const sql = old.sql;
+      await sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('main', 'main', 'agent', '{}', ${'0'.repeat(64)})`;
+      const [s] = await sql<{ id: string }[]>`
+        INSERT INTO sessions (tree_id, agent_id, domain, origin_channel, token_hash, budget_tokens)
+        VALUES (uuidv7(), 'main', 'synthetic', 'event', ${Buffer.alloc(32, 3)}, 0) RETURNING id`;
+      const [p] = await sql<{ id: string }[]>`
+        INSERT INTO proposals (session_id, agent, what, why, recommend, semantics, bundle_hash, card_text, rendered_hash,
+                               status, dedup_key, expires_at, respond_by)
+        VALUES (${s?.id ?? null}, 'main', 'w', 'y', 'r', 'all_or_nothing', ${Buffer.alloc(32, 4)}, 'card', ${Buffer.alloc(32, 5)},
+                'approved', ${Buffer.alloc(32, 6)}, now(), now()) RETURNING id`;
+      const [a] = await sql<{ id: string }[]>`
+        INSERT INTO actions (proposal_id, session_id, type, type_version, params, derived, domain, seq, action_hash, decision,
+                             decision_trace, status)
+        VALUES (${p?.id ?? null}, ${s?.id ?? null}, 'chat.send', 1, '{}', '{}', 'synthetic', 0, ${Buffer.alloc(32, 7)},
+                'needs_approval', '[]', 'succeeded') RETURNING id`;
+      const [ap] = await sql<{ id: string }[]>`
+        INSERT INTO approvals (proposal_id, bundle_hash, approved_action_ids, rendered_hash, channel, expires_at)
+        VALUES (${p?.id ?? null}, ${Buffer.alloc(32, 4)}, ${[a?.id ?? '']}::uuid[], ${Buffer.alloc(32, 5)}, 'telegram',
+                now() + interval '1 hour') RETURNING id`;
+      await sql`INSERT INTO approval_uses (approval_id, action_id) VALUES (${ap?.id ?? null}, ${a?.id ?? null})`;
+      await sql`INSERT INTO executions (action_id, authorization_kind, authorization_id, idem_key, status)
+                VALUES (${a?.id ?? null}, 'approval', ${ap?.id ?? null}, ${Buffer.alloc(32, 8)}, 'succeeded')`;
+
+      expect(await migrate(sql)).toEqual(all.filter((f) => f >= '0034'));
+      for (const t of ['approvals', 'approval_uses']) {
+        expect(await sql`SELECT 1 FROM pg_tables WHERE schemaname = 'public' AND tablename = ${t}`).toEqual([]);
+      }
+      const cols = await sql<{ c: string }[]>`
+        SELECT table_name || '.' || column_name AS c FROM information_schema.columns WHERE table_schema = 'public'
+          AND (table_name, column_name) IN (('executions', 'authorization_id'), ('proposals', 'rendered_hash'),
+            ('proposals', 'respond_by'), ('proposals', 'supersedes'), ('proposals', 'expires_at'), ('proposals', 'decided_at'))`;
+      expect(cols).toEqual([]);
+      expect(await sql`SELECT authorization_kind, status FROM executions`).toEqual([{ authorization_kind: 'approval', status: 'succeeded' }]);
+      expect(await sql`SELECT forget_live_proposal(${p?.id ?? null}) AS live`).toEqual([{ live: false }]);
+      // One live proposal per dedup key still holds.
+      await expect(sql`
+        INSERT INTO proposals (session_id, agent, what, why, recommend, semantics, bundle_hash, card_text, status, dedup_key)
+        VALUES (${s?.id ?? null}, 'main', 'w', 'y', 'r', 'all_or_nothing', ${Buffer.alloc(32, 4)}, 'card', 'approved',
+                ${Buffer.alloc(32, 6)})`).rejects.toMatchObject({ code: '23505' });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      await old.drop();
+    }
+  });
+
   it('refuses an applied migration whose text changed', async () => {
     cpSync(MIGRATIONS_DIR, tmp, { recursive: true });
     appendFileSync(join(tmp, '0001_extensions.sql'), '\n-- edited\n');

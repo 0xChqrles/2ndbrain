@@ -18,10 +18,10 @@ units:     serve [--connectors]   every module in one process (D-113): proxy, ga
                             or revoke paired devices (M3; served by sbrain serve on 127.0.0.1:8792, SBRAIN_WEB=off
                             turns it off; expose it with tailscale serve)
 commands:  migrate     apply pending SQL migrations (credential: db-url)
-           trace <id> [--json] [--full]   one chronological timeline of everything linked to a case, event,
+           trace <id> [--json] [--full]   one chronological timeline of everything linked to an event,
                             proposal, raw_inbound or session id (or a unique prefix, ≥ 8 hex digits): deliveries,
-                            stages, jobs, case transitions, sessions, runs, ledger, proposals with their
-                            policy traces, notifications, approvals, executions, commitments, audit rows; then totals.
+                            stages, jobs, sessions, runs, ledger, proposals with their policy traces,
+                            notifications, executions, commitments, audit rows; then totals.
                             Read-only. --full: untruncated text (default 120 characters); --json: machine-readable
            telegram login   log in to your Telegram account once, for a telegram_user source (D-127, D-269: mtcute).
                             Reads TELEGRAM_API_ID / TELEGRAM_API_HASH (my.telegram.org), asks for the phone, the code

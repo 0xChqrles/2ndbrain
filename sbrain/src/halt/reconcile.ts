@@ -1,10 +1,10 @@
 // Serve's halt reconciler (M4, issue #37; D-216; ACTIONS.md §9.8). `sbrain halt` writes the sentinel first and sets
-// the DB flag second, best effort: with the DB stopped or unreachable the flag step fails, and the approvals it would
-// have revoked stay approved. The sentinel still stops everything (the gate skips every execution while it exists),
-// but once it is removed an approval given before the halt would execute, which R6 forbids.
+// the DB flag second, best effort: with the DB stopped or unreachable the flag step fails, and the actions it would
+// have cancelled stay queued. The sentinel still stops everything (the gate skips every execution while it exists),
+// but once it is removed an action queued before the halt would execute, which R6 forbids.
 //
 // So while the sentinel is present, serve keeps calling reconcileHalt (src/gate/halt.ts) until one call succeeds: it
-// sets the flag `hard` and revokes what setHalt would have, unless the flag is already `hard` or a resume of this
+// sets the flag `hard` and stops what setHalt would have, unless the flag is already `hard` or a resume of this
 // very sentinel is in progress. One attempt at a time: with the DB stalled, the attempt waits with it and lands when
 // the DB answers; a failed attempt is retried after `retryMs`. `sbrain resume --confirm` revokes too when no serve ran.
 

@@ -2,10 +2,11 @@
 // owner action on the CLI: one transaction, one action id, one audit row with counts (never content).
 //
 //   forgetPlan   what the target reaches (forget_scope, read-only): shown before --confirm
-//   forget       invalidates every live card in the scope through the gate's own invalidateProposal (a pending or
-//                approved-but-unstarted bundle never executes; an executed one keeps its approval and hashes), then
+//   forget       invalidates every live bundle in the scope through the gate's own invalidateProposal (an unstarted
+//                member never executes; an executed bundle keeps its hashes), then
 //                memory_forget (migrations/0011_memory_ops.sql; 0021 wraps it for the step-2 tables, 0023 adds
-//                missions.review and mission_events, 0031 inbound sessions, 0032 drops cases, 0033 consults) deletes and wipes, and
+//                missions.review and mission_events, 0031 inbound sessions, 0032 drops cases, 0033 consults, 0034
+//                approvals) deletes and wipes, and
 //                the audit row is appended
 //
 // This module is the only caller of memory_forget (test/writers.test.ts). The audit log holds ids and hashes only, so
@@ -88,7 +89,7 @@ export async function forget(sql: Sql, deps: GateDeps, input: { kind: ForgetKind
       const [{ id: actionId } = { id: '' }] = await tx<{ id: string }[]>`SELECT uuidv7()::text AS id`;
       const [sc] = await tx<{ s: ForgetScope }[]>`SELECT forget_scope(${input.kind}, ${input.target}) AS s`;
       if (!sc) throw new Error('forget_scope returned nothing');
-      // Live cards die first, the gate's way (D-81): approvals revoked, unstarted members never run.
+      // Live bundles die first, the gate's way (D-81): unstarted members never run.
       let invalidated = 0;
       const live = await tx<{ id: string }[]>`
         SELECT id FROM proposals WHERE id = ANY(${sc.s.proposals}::uuid[]) AND forget_live_proposal(id)

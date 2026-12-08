@@ -72,8 +72,6 @@ describe.skipIf(!TEST_DB_URL)('cockpit (mock Telegram, live database)', () => {
     message: { message_id: 1, date: Math.floor(Date.now() / 1000), chat: { id: OWNER, type: 'private' }, from: { id: from }, text: t, ...extra },
   });
   const status = async (id: string) => (await db.sql<{ status: string }[]>`SELECT status FROM proposals WHERE id = ${id}`)[0]?.status;
-  const approvals = async (id: string) =>
-    (await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM approvals WHERE proposal_id = ${id}`)[0]?.n ?? 0;
   const oldButton = (proposalId: string) => `v1:a:${proposalId.replaceAll('-', '')}:00000000`;
   const answers = () => tg.sent('answerCallbackQuery').map((p) => String(p['text'] ?? ''));
 
@@ -85,7 +83,6 @@ describe.skipIf(!TEST_DB_URL)('cockpit (mock Telegram, live database)', () => {
     await cockpit.handleUpdate(tap('a:whatever', 42));
     expect(answers()).toEqual(['Unknown button. Nothing changed.', 'Unknown button. Nothing changed.']);
     expect(await status(c.proposalId)).toBe('approved');
-    expect(await approvals(c.proposalId)).toBe(0);
   });
 
   it('refuses a tap from anyone but the owner, or outside the private chat', async () => {
@@ -105,7 +102,7 @@ describe.skipIf(!TEST_DB_URL)('cockpit (mock Telegram, live database)', () => {
     await cockpit.handleUpdate(text('/status', { forward_origin: { type: 'user', date: 1 } }));
     await cockpit.handleUpdate(text('/status', {}, STRANGER));
     await cockpit.handleUpdate(text('/nope'));
-    expect(await approvals(c.proposalId)).toBe(0);
+    expect(await status(c.proposalId)).toBe('approved');
     expect(existsSync(sentinel)).toBe(false);
     // Outside any topic, the owner's text is a turn of the main agent (D-279, D-325), answered in this chat. 'approve' arrives while
     // the main agent is still on 'yes': queued in the same thread, never refused (D-317).

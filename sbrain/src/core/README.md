@@ -6,7 +6,7 @@ so the dependency-boundary test follows imports through `core/` too: a module th
 
 | Module | What |
 |---|---|
-| `hash.ts` | RFC 8785 canonical JSON + `action_hash`, `bundle_hash`, `rendered_hash`, `idem_key` |
+| `hash.ts` | RFC 8785 canonical JSON + `action_hash`, `bundle_hash`, `idem_key` (`autoIdemKey`) |
 | `config.ts` | instance config and systemd credentials (stub) |
 | `db.ts` | per-role postgres.js pool (stub) |
 | `migrate.ts` | forward-only migration runner |

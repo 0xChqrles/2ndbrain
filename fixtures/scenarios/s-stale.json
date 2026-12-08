@@ -27,7 +27,7 @@
       "text": "Could we support the new scheduling strategy by Friday? Need it for the demo." } },
     { "clock": "+3h30m" },
     { "expect": { "name": "queued, not executed", "inbound": { "of": "main", "runs": ["ok"] },
-      "proposal": { "of": "main", "statuses": ["approved", "approved"] }, "cards": 0, "approvals": 0, "outbox": { "count": 0 } } },
+      "proposal": { "of": "main", "statuses": ["approved", "approved"] }, "cards": 0, "outbox": { "count": 0 } } },
     { "clock": "+2m" },
     { "say": { "name": "followup", "as": "alex", "channel": "runtime", "thread": "main",
       "text": "To be clear, I mean the priority strategy from the roadmap." } },
@@ -38,7 +38,6 @@
         { "of": "followup", "statuses": ["approved", "approved"], "text_match": ["priority strategy"] }],
       "inbound": [{ "of": "main", "runs": ["ok"] }, { "of": "followup", "runs": ["ok"] }],
       "cards": 0,
-      "approvals": 0,
       "outbox": { "count": 0 },
       "commitments": { "count": 0 }
     } },
@@ -46,7 +45,6 @@
     { "expect": {
       "name": "only the follow-up's reply executes, once",
       "proposal": [{ "of": "main", "statuses": ["invalidated", "invalidated"] }, { "of": "followup", "statuses": ["approved", "approved"] }],
-      "approvals": 0,
       "outbox": { "count": 1, "match": ["priority strategy"] },
       "commitments": { "count": 1, "due": ["2026-12-04T17:00:00Z"] },
       "ledger_rows": 0,

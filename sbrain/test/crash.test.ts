@@ -314,7 +314,7 @@ async function assertExactlyOnce(expect: Expect, sql: Sql, tg: TelegramBotMock, 
   expect(proposals.map((p) => p.type).sort()).toEqual([...sends.map(() => 'chat.send'), 'commitment.record'].sort());
   expect(proposals.map((p) => p.status)).toEqual(proposals.map(() => 'approved'));
   for (const p of proposals) expect(cardCopies(tg, p.id)).toEqual([]);
-  expect(await sql`SELECT 1 FROM approvals`).toEqual([]);
+  expect(await sql`SELECT 1 FROM executions WHERE authorization_kind <> 'auto'`).toEqual([]);
   // The owner is told once per session (notify_owner keyed on the activation), and nothing else was written.
   const notes = await sql<{ kind: string; delivered: boolean }[]>`
     SELECT kind, delivered_at IS NOT NULL AS delivered FROM notifications ORDER BY created_at`;

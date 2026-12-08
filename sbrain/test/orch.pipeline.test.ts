@@ -172,7 +172,7 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
 
     // the outbox executes
     await outboxTick(deps);
-    expect(await db.sql`SELECT 1 FROM approvals`).toHaveLength(0);
+    expect(await db.sql`SELECT 1 FROM executions WHERE authorization_kind <> 'auto'`).toHaveLength(0);
     const sent = await db.sql<{ channel: string; thread_key: string; text: string }[]>`SELECT channel, thread_key, text FROM sim_outbox`;
     expect(sent).toEqual([{ channel: 'runtime', thread_key: said.threadKey, text: String(actions[0]?.params['text']) }]);
     const [k] = await db.sql<{ side: string; due_at: Date; dated: boolean }[]>`SELECT side, due_at, dated FROM commitments`;

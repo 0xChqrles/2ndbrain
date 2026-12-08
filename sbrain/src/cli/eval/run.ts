@@ -2,8 +2,8 @@
 // synthetic world, each item is said into the sim source at its own time and taken through orch's own stages:
 // normalize → route → qread (the Q-reader step with the production charter, route and schema, through whatever step
 // engine is given: cassettes in CI) → resolve and triage. For every ask triage marks for action (D-327), the tier is
-// computed the way notifyStage does (`suggestedTier`) and decided by the notifier policy (`decide`) against the owner
-// state read from the database, so a false P0 is measured on the code path that would deliver it, not on the model's
+// computed the way the inbound session does (`suggestedTier`, orch/inbound.ts) and decided by the notifier policy
+// (`decide`) against the owner state read from the database, so a false P0 is measured on the code path that would deliver it, not on the model's
 // `claimed_urgency` alone. Nothing past the triage runs: no inbound session runs.
 
 import { simSay } from '../../conn/sim.js';
@@ -114,7 +114,7 @@ async function runItem(deps: OrchDeps, item: EvalItem, setNow: (t: Date) => void
   const raw = run ? QReadOutput.parse(run.output) : null;
   const kept = stage.output === null ? null : QReadOutput.parse(stage.output);
 
-  // The cards: one per ask triage marks for action, notified NOTIFY_DELAY_MS after the message (notifyStage's mapping
+  // The cards: one per ask triage marks for action, notified NOTIFY_DELAY_MS after the message (`suggestedTier`
   // and the notifier policy, against the owner state in the database).
   const cards: ItemOutcome['cards'] = [];
   const actAsks = stage.asks.filter((a) => a.triage === 'act');

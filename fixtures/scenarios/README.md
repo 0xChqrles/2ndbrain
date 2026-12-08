@@ -100,7 +100,7 @@ Expectations (every key optional; `of` names the message whose event is meant; `
 | `tiers` | the tier of every notification, oldest first |
 | `outbox` | `{count, match, no_match}` on `sim_outbox` |
 | `commitments` | `{count, due, side}` |
-| `approvals`, `open_sessions`, `cards` | counts (cards = Telegram messages that carried buttons) |
+| `open_sessions`, `cards` | counts (cards = Telegram messages that carried buttons) |
 | `ledger_rows` | ledger rows, checked with cassettes only (0 = no model was called live) |
 | `halted` | boolean |
 | `bot_replies_match`, `card_edits_match` | patterns over the bot's plain replies and the edited cards |

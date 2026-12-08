@@ -100,7 +100,6 @@
           "decide"
         ],
         "cards": 0,
-        "approvals": 0,
         "outbox": {
           "count": 1,
           "match": [

@@ -61,7 +61,7 @@ describe.skipIf(!TEST_DB_URL)('owner controls (live database)', () => {
     await db.sql`UPDATE system_flags SET value = '{"level": "none"}' WHERE key = 'halt'`;
     await db.sql`UPDATE agents SET status = 'active'`;
     await db.sql`UPDATE executions SET status = 'failed', error = 'test_reset' WHERE status IN ('queued', 'executing')`;
-    await db.sql`UPDATE actions SET status = 'cancelled' WHERE status IN ('awaiting_approval', 'approved')`;
+    await db.sql`UPDATE actions SET status = 'cancelled' WHERE status = 'approved'`;
     await db.sql`UPDATE proposals SET status = 'rejected' WHERE status IN ('pending', 'approved')`;
     await db.sql`UPDATE jobs SET status = 'done' WHERE status IN ('queued', 'running')`;
   }

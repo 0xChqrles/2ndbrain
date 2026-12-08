@@ -29,7 +29,6 @@
         "text_no_match": ["\\b(needs?|asks?|wants?|tell|let) Alex\\b", "\\bAlex (needs|should|wants|has|is|asked|to confirm)\\b"] },
       "tiers": ["decide"],
       "cards": 0,
-      "approvals": 0,
       "outbox": { "count": 1, "match": ["friday"] },
       "commitments": { "count": 1, "due": ["2026-12-04T17:00:00Z"], "side": "me" },
       "notified": { "delivered": ["agent"] },

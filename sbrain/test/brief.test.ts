@@ -31,7 +31,7 @@ const TZ = 'Europe/Paris';
 
 const content = (over: Partial<BriefContent> = {}): BriefContent => ({
   date: '2026-12-02', timeZone: TZ, now: new Date('2026-12-02T07:30:00Z'), since: new Date('2026-12-01T07:30:00Z'), synthetic: false,
-  decisions: [], dueMe: [], dueThem: [], newCommitments: [], asks: [], confirmable: [],
+  dueMe: [], dueThem: [], newCommitments: [], asks: [], confirmable: [],
   more: { newCommitments: 0, asks: 0, confirmable: 0 },
   counts: { unrouted: 0, briefed: 0, briefedWhat: [], silent: 0, events: 0, failures: 0, tokens: 0, lastNeeded: null },
   lanes: [],
@@ -46,10 +46,7 @@ describe('brief wording (pure)', () => {
   });
 
   it('never more than 12 lines, numbered items for the buttons, "+k more" past three', () => {
-    const many = Array.from({ length: 9 }, (_, i) => ({ proposalId: `00000000-0000-0000-0000-00000000000${i}`, what: `Card ${i}`,
-      respondBy: new Date('2026-12-02T16:30:00Z') }));
     const r = renderBrief(content({
-      decisions: many,
       dueMe: [{ commitmentId: 'k1', text: 'Support the new scheduling strategy', who: 'Alex', dueAt: new Date('2026-12-04T17:00:00Z'), overdue: false, follow: false }],
       dueThem: [{ commitmentId: 'k2', text: 'Send the perf numbers', who: 'Sam', dueAt: new Date('2026-12-01T17:00:00Z'), overdue: true, follow: false }],
       newCommitments: [{ claimId: 'c1', commitmentId: null, text: 'look into the flaky test', dueAt: null }],
@@ -64,19 +61,16 @@ describe('brief wording (pure)', () => {
     expect(lines.length).toBeLessThanOrEqual(BRIEF_MAX_LINES);
     expect(lines).toEqual([
       'Brief · Wed 2 Dec',
-      'Decide (9): Card 0 (by Wed 17:30); Card 1 (by Wed 17:30); Card 2 (by Wed 17:30); +6 more',
       'Due from you (1): Support the new scheduling strategy (Alex) · Fri 4 Dec',
       'Waiting on them (1): OVERDUE Send the perf numbers (Sam) · Tue 1 Dec',
-      'New commitments you made (1): [4] look into the flaky test · undated',
-      'Asks that may be for you (3): [5] Bob: "can someone check the release?" (unverified sender); +2 more next time',
+      'New commitments you made (1): [1] look into the flaky test · undated',
+      'Asks that may be for you (3): [2] Bob: "can someone check the release?" (unverified sender); +2 more next time',
       'To confirm (1): decision: Ship round-robin first',
       'Also: 3 held for the brief (A; B; …) · 14 handled silently · 2 unrouted',
       'Lanes: claude-a 5h 42% (resets Wed 13:00)',
-      '9 decisions waiting · 0 events, 0 failures, 0 plan tokens',
+      'Nothing needed you since Tue 08:30 · 0 events, 0 failures, 0 plan tokens',
     ]);
-    // Only the three decisions the text shows are items, so a large backlog never overflows brief_items.n (1–99).
-    expect(r.items.map((i) => `${i.n}:${i.kind}`)).toEqual(['1:decision', '2:decision', '3:decision', '4:new_commitment', '5:ask',
-      '6:confirmable']);
+    expect(r.items.map((i) => `${i.n}:${i.kind}`)).toEqual(['1:new_commitment', '2:ask', '3:confirmable']);
   });
 
   it('callback data round-trips, stays under 64 bytes, and Confirm is item 0 only', () => {

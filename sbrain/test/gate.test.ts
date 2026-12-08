@@ -206,8 +206,8 @@ describe.skipIf(!TEST_DB_URL)('gate (live database)', () => {
   const auto = (actions: { type: string; params: unknown }[], o: { idem?: string } = {}) =>
     cos().then((s) => propose(db.sql, deps, { sessionId: s.id, what: 'Alex asks if the fix shipped',
       why: 'Direct question', recommend: 'Reply yes', actions, ...(o.idem === undefined ? {} : { idem: o.idem }) }));
-  const execs = (proposalId: string) => db.sql<{ authorization_kind: string; authorization_id: string | null; status: string; error: string | null }[]>`
-    SELECT x.authorization_kind, x.authorization_id, x.status, x.error FROM executions x JOIN actions a ON a.id = x.action_id
+  const execs = (proposalId: string) => db.sql<{ authorization_kind: string; status: string; error: string | null }[]>`
+    SELECT x.authorization_kind, x.status, x.error FROM executions x JOIN actions a ON a.id = x.action_id
     WHERE a.proposal_id = ${proposalId} ORDER BY a.seq`;
 
   it('auto: propose queues every member at once; the outbox runs them once, in order, with no approval', async () => {
@@ -217,9 +217,8 @@ describe.skipIf(!TEST_DB_URL)('gate (live database)', () => {
     expect(p).toMatchObject({ decision: 'allow', status: 'approved', deduped: false });
     expect(p.actionIds).toHaveLength(2);
     expect(await execs(p.proposalId)).toEqual([
-      { authorization_kind: 'auto', authorization_id: null, status: 'queued', error: null },
-      { authorization_kind: 'auto', authorization_id: null, status: 'queued', error: null }]);
-    expect(await db.sql`SELECT 1 FROM approvals WHERE proposal_id = ${p.proposalId}`).toHaveLength(0);
+      { authorization_kind: 'auto', status: 'queued', error: null },
+      { authorization_kind: 'auto', status: 'queued', error: null }]);
     expect((await runOutbox(db.sql, deps)).map((o) => o.status)).toEqual(['succeeded', 'succeeded']);
     expect(await runOutbox(db.sql, deps)).toEqual([]);
     expect(await sentCount()).toBe(before + 1);
@@ -268,8 +267,8 @@ describe.skipIf(!TEST_DB_URL)('gate (live database)', () => {
     expect(revoked).toContain(p.proposalId);
     expect(await runOutbox(db.sql, deps)).toEqual([]);
     expect(await execs(p.proposalId)).toEqual([
-      { authorization_kind: 'auto', authorization_id: null, status: 'failed', error: 'cancelled:halted' },
-      { authorization_kind: 'auto', authorization_id: null, status: 'failed', error: 'cancelled:halted' }]);
+      { authorization_kind: 'auto', status: 'failed', error: 'cancelled:halted' },
+      { authorization_kind: 'auto', status: 'failed', error: 'cancelled:halted' }]);
     expect(await db.sql`SELECT status FROM actions WHERE proposal_id = ${p.proposalId}`).toEqual([{ status: 'cancelled' }, { status: 'cancelled' }]);
     await clearHalt(db.sql, { actor: 'owner:cli' });
     expect(await runOutbox(db.sql, deps)).toEqual([]);

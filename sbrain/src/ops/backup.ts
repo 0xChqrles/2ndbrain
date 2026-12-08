@@ -40,8 +40,7 @@ import { recordCheck } from './checks.js';
 
 /** Tables whose row counts the manifest records and the restore test compares (the durable state that matters). */
 export const COUNTED_TABLES = [
-  'raw_inbound', 'events', 'sessions', 'proposals', 'actions', 'approvals',
-  'approval_uses', 'executions', 'commitments', 'notifications', 'runs', 'ledger', 'audit_log', 'threads', 'messages',
+  'raw_inbound', 'events', 'sessions', 'proposals', 'actions', 'executions', 'commitments', 'notifications', 'runs', 'ledger', 'audit_log', 'threads', 'messages',
   'claims', 'claim_evidence', 'claim_transitions', 'entities', 'sources', 'attachments', 'briefs', 'jobs',
 ] as const;
 
@@ -311,7 +310,7 @@ export async function dataInvariants(sql: Sql): Promise<RestoreCheck[]> {
   // No approvals since D-318: at-most-once is one executions row per action under a stable idempotency key.
   const [x] = await sql<{ dup_idem: number; live_twice: number }[]>`
     SELECT (SELECT count(*)::int FROM (SELECT idem_key FROM executions GROUP BY idem_key HAVING count(*) > 1) d) AS dup_idem,
-           (SELECT count(*)::int FROM (SELECT dedup_key FROM proposals WHERE status IN ('pending', 'approved')
+           (SELECT count(*)::int FROM (SELECT dedup_key FROM proposals WHERE status = 'approved'
               GROUP BY dedup_key HAVING count(*) > 1) p) AS live_twice`;
   return [
     { check: 'no idempotency key on two executions', ok: x?.dup_idem === 0, detail: `${x?.dup_idem}` },

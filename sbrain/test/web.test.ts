@@ -20,7 +20,7 @@ import { startWeb } from '../src/cockpit/web/index.js';
 import { loadInstanceConfig, systemDirPath } from '../src/core/config.js';
 import { loadModeCard } from '../src/core/modes.js';
 import { m0Registry } from '../src/gate/actions.js';
-import { getCard, openSession, propose, type GateDeps } from '../src/gate/gateway.js';
+import { openSession, propose, type GateDeps } from '../src/gate/gateway.js';
 import { drainJobs } from '../src/orch/jobs.js';
 import { effectiveMode, loadAttention } from '../src/orch/notifier.js';
 import { leadTurnStage } from '../src/orch/ownerturn.js';
@@ -172,13 +172,12 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
 
   it('a card page is read-only: its text and status, no buttons and no decide route (no approval cards, D-318)', async () => {
     const id = await newCard('Yes, merged this morning.');
-    const card = await getCard(db.sql, gate, id);
     const html = (await call('GET', `/card/${id}`)).body;
     expect(html).toContain('Yes, merged this morning.');
     expect(html).toContain('Card · approved');
     expect(html).not.toMatch(/value="approve"|name="hash"/);
     expect((await call('GET', '/')).body).toContain(`/card/${id}`);
-    const r = await call('POST', `/card/${id}/decide`, { form: { action: 'approve', hash: card!.renderedHash, _csrf: csrf } });
+    const r = await call('POST', `/card/${id}/decide`, { form: { action: 'approve', hash: 'abababab', _csrf: csrf } });
     expect(r.status).toBe(404);
     expect(await status(id)).toBe('approved');
   });

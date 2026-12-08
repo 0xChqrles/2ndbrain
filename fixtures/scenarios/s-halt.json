@@ -34,7 +34,6 @@
       "inbound": { "of": "main", "runs": ["failed:halted"] },
       "messages_match": ["1 inbound item stopped by the halt", "Alex .*Could we support the new scheduling strategy"],
       "cards": 0,
-      "approvals": 0,
       "outbox": { "count": 0 },
       "commitments": { "count": 0 },
       "ledger_rows": 0,

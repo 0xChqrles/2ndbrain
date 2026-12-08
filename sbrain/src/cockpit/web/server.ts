@@ -16,7 +16,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { Sql } from '../../core/db.js';
 import type { Logger } from '../../core/log.js';
 import { MODES } from '../../core/modes.js';
-import { getCard, isHalted, type GateDeps } from '../../gate/gateway.js';
+import { isHalted, type GateDeps } from '../../gate/gateway.js';
 import { setOwnerSetting } from '../../gate/settings.js';
 import { haltAll, resumeAll } from '../../halt/halt.js';
 import { effectiveMode, loadAttention } from '../../orch/notifier.js';
@@ -299,8 +299,8 @@ export function createWebServer(deps: WebDeps): Server {
     const waiting = await deps.sql<{ kind: string; delivery: string; deliver_at: Date | null; what: string | null }[]>`
       SELECT kind, delivery, deliver_at, body->>'what' AS what FROM notifications
       WHERE delivered_at IS NULL AND proposal_id IS NULL AND delivery IN ('held', 'window') ORDER BY deliver_at`;
-    const recent = await deps.sql<{ id: string; what: string; status: string; decided_at: Date | null }[]>`
-      SELECT id, what, status, decided_at FROM proposals ORDER BY coalesce(decided_at, created_at) DESC LIMIT 10`;
+    const recent = await deps.sql<{ id: string; what: string; status: string; created_at: Date }[]>`
+      SELECT id, what, status, created_at FROM proposals ORDER BY created_at DESC LIMIT 10`;
     const halted = await isHalted(deps.sql, deps.gate);
     return page('Inbox', `${halted ? '<p class="notice error">HALTED: nothing runs until you resume it (Controls).</p>' : ''}
 <h1>Inbox</h1>
@@ -309,17 +309,17 @@ ${waiting.length > 0 ? `<h2>Held and waiting</h2>${waiting.map((w) => `<div clas
     w.delivery === 'window' ? `at the ${when(w.deliver_at, tz)} window` : `held until ${when(w.deliver_at, tz)}`)}</div>${
     w.what ? plain(w.what) : ''}</div>`).join('')}` : ''}
 ${recent.length > 0 ? `<h2>Recent actions</h2>${recent.map((r) => `<div class="item"><a href="/card/${r.id}">${esc(r.what)}</a>
-<div class="meta">${esc(r.status)}${r.decided_at ? ` · ${esc(when(r.decided_at, tz))}` : ''}</div></div>`).join('')}` : ''}`,
+<div class="meta">${esc(r.status)} · ${esc(when(r.created_at, tz))}</div></div>`).join('')}` : ''}`,
     { csrf: device.csrf, nav: 'inbox', notice });
   }
 
   async function cardPage(device: Device, id: string, notice: { text: string; kind: 'ok' | 'error' } | null): Promise<string> {
     const tz = (await loadAttention(deps.sql, deps.gate.timeZone)).timeZone;
-    const [p] = await deps.sql<{ status: string; decided_at: Date | null }[]>`SELECT status, decided_at FROM proposals WHERE id = ${id}`;
-    const card = p ? await getCard(deps.sql, deps.gate, id) : null;
-    if (!p || !card) throw new HttpError(404, 'not found');
-    return page('Card', `<h1>Card · ${esc(p.status)}</h1><div class="item"><pre class="card">${links(esc(card.text))}</pre>
-<div class="meta">${p.decided_at ? `decided ${esc(when(p.decided_at, tz))}` : ''}</div></div>`, { csrf: device.csrf, nav: 'inbox', notice });
+    const [p] = await deps.sql<{ status: string; card_text: string; created_at: Date }[]>`
+      SELECT status, card_text, created_at FROM proposals WHERE id = ${id}`;
+    if (!p) throw new HttpError(404, 'not found');
+    return page('Card', `<h1>Card · ${esc(p.status)}</h1><div class="item"><pre class="card">${links(esc(p.card_text))}</pre>
+<div class="meta">${esc(when(p.created_at, tz))}</div></div>`, { csrf: device.csrf, nav: 'inbox', notice });
   }
 
   async function threadsPage(device: Device, notice: { text: string; kind: 'ok' | 'error' } | null): Promise<string> {

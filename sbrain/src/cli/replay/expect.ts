@@ -189,10 +189,6 @@ export async function checkExpectation(ctx: CheckContext, e: Expectation): Promi
     const [r] = await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM l0_directives`;
     cmp('L0 directives', r?.n, e.l0);
   }
-  if (e.approvals !== undefined) {
-    const [r] = await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM approvals`;
-    cmp('approvals', r?.n, e.approvals);
-  }
   if (e.ledger_rows !== undefined && ctx.mode === 'cassette') {
     const [r] = await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM ledger`;
     cmp('ledger rows (cassette mode)', r?.n, e.ledger_rows);

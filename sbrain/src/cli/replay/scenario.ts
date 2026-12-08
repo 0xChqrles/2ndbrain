@@ -104,7 +104,6 @@ const Expect = z.strictObject({
     by: z.record(z.string(), z.number().int().nonnegative()).optional() }).optional(),
   /** Directives in standing context (L0): confirmed, owner-origin, clean only. */
   l0: z.number().int().nonnegative().optional(),
-  approvals: z.number().int().nonnegative().optional(),
   /** Rows in the ledger. Checked in cassette mode only: 0 there means no model was called live. */
   ledger_rows: z.number().int().nonnegative().optional(),
   /** Sessions still open (closed_at null). */

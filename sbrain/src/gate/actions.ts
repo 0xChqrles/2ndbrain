@@ -4,7 +4,7 @@
 // `telegram.message.send` (plan commit 12, in telegram.ts). One cross-channel `message.send` comes in step 5 (plan H1).
 
 import { z } from 'zod';
-import { confirmBound } from './claims.js';
+import { boundClaim } from './claims.js';
 import { crashPoint } from '../core/crash.js';
 import { githubIssueCreate, type GitHubExecutorConfig } from './github.js';
 import { slackActions, type SlackExecutorConfig } from './slack.js';
@@ -39,7 +39,7 @@ export const chatSend: ActionSpec<ChatSendParams> = {
     return p.thread_key; // the sim thread's key, as its events carry it (D-327)
   },
   unavailable(_p, _d, ctx) {
-    // Only the sim executor: a real-domain send has nowhere to go and must not be approvable.
+    // Only the sim executor: a real-domain send has nowhere to go and must not be queued.
     return ctx.domain === 'synthetic' ? null : 'no_executor_for_domain';
   },
   // Not `transactional`, although the sim writes a local row: it stands in for a real channel send, so it runs the
@@ -87,8 +87,8 @@ export const commitmentRecord: ActionSpec<CommitmentRecordParams> = {
   // An internal record: it commits with the outbox claim, so a crash can't record it without the execution (#17).
   transactional: true,
   async execute(p, { sql, idemKey, domain, actionId }) {
-    // The approval that runs this member confirms its bound claim in the same transaction (D-58).
-    const claimId = actionId === undefined ? null : await confirmBound(sql, actionId);
+    // The bound claim (D-58) stays `proposed`: no approval confirms it (D-318).
+    const claimId = actionId === undefined ? null : await boundClaim(sql, actionId);
     const [row] = await sql<{ id: string }[]>`
       WITH ins AS (
         INSERT INTO commitments (side, text, due_at, dated, thread_key, domain, idem_key, claim_id, project_id, scope)

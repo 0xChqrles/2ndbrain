@@ -13,7 +13,7 @@
 //                          inbound session (D-327), [Confirm k] bulk-confirms the listed bulk-confirmable claims (D-192)
 //
 // What it covers: everything not listed by an earlier brief (claims, asks), the open commitments due within a week
-// or overdue (both sides), the pending decisions, and counts since the previous brief. Then the `Lanes:` line (step 4,
+// or overdue (both sides), and counts since the previous brief. Then the `Lanes:` line (step 4,
 // plan B1, D-295): each Claude plan and codex account (binding window, utilization, reset or refusal) and the API lanes'
 // spend this month, information only (llmproxy/headroom.ts, the picker's own inputs); omitted when nothing
 // was observed, so replay and selftest output stay byte-stable. It replaces the health line's `plan <window> <n>%`.
@@ -71,7 +71,6 @@ export interface BriefContent {
   now: Date;
   since: Date;
   synthetic: boolean;
-  decisions: { proposalId: string; what: string; respondBy: Date | null }[];
   /** Open commitments, overdue first, then by due date; `follow` = an undated one whose follow-up is due. */
   dueMe: CommitmentLine[];
   dueThem: CommitmentLine[];
@@ -146,11 +145,6 @@ export async function selectBrief(sql: Db, m: Marks): Promise<BriefContent> {
   const { now, timeZone: tz } = m;
   const domains = new Set<string>();
 
-  const decisions = await sql<{ id: string; what: string; respond_by: Date | null; domain: string }[]>`
-    SELECT p.id, p.what, p.respond_by, s.domain FROM proposals p JOIN sessions s ON s.id = p.session_id
-    WHERE p.status = 'pending' ORDER BY p.respond_by NULLS LAST, p.created_at`;
-  for (const d of decisions) domains.add(d.domain);
-
   const newCommitments = await sql<{ id: string; commitment_id: string | null; text: string; due_at: Date | null; domain: string }[]>`
     SELECT c.id, k.id AS commitment_id, c.text, k.due_at, c.domain FROM claims c LEFT JOIN commitments k ON k.claim_id = c.id
     WHERE c.kind = 'commitment' AND c.status = 'observed' AND c.origin = 'owner' AND upper_inf(c.recorded)
@@ -211,7 +205,7 @@ export async function selectBrief(sql: Db, m: Marks): Promise<BriefContent> {
       (SELECT max(delivered_at) FROM notifications WHERE delivered_at IS NOT NULL AND delivered_at >= ${m.since}
         AND kind IN ('system', 'agent')) AS last_needed`;
   const briefedWhat = (await sql<{ what: string | null }[]>`
-    SELECT coalesce(n.body->>'what', p.what, n.kind) AS what FROM notifications n LEFT JOIN proposals p ON p.id = n.proposal_id
+    SELECT coalesce(n.body->>'what', n.kind) AS what FROM notifications n
     WHERE n.delivery = 'brief' AND n.briefed_at IS NULL ORDER BY n.created_at, n.id LIMIT 2`).map((r) => clip(r.what ?? '', 50));
   // Plan windows reset on real time, like the picker's reads: the wall clock, not the dev sim clock.
   const lanes = await readHeadroom(sql, m.lanes ?? {});
@@ -220,7 +214,6 @@ export async function selectBrief(sql: Db, m: Marks): Promise<BriefContent> {
   return {
     date: m.date, timeZone: tz, now, since: m.since,
     synthetic: domains.has('synthetic'),
-    decisions: decisions.map((d) => ({ proposalId: d.id, what: d.what, respondBy: d.respond_by })),
     dueMe, dueThem,
     newCommitments: newCommitments.slice(0, MAX_NEW_COMMITMENTS).map((k) => ({ claimId: k.id, commitmentId: k.commitment_id, text: k.text,
       dueAt: k.due_at })),
@@ -240,8 +233,7 @@ export async function selectBrief(sql: Db, m: Marks): Promise<BriefContent> {
 
 export interface BriefItem {
   n: number;
-  kind: 'decision' | 'new_commitment' | 'ask' | 'confirmable';
-  proposalId?: string;
+  kind: 'new_commitment' | 'ask' | 'confirmable';
   claimId?: string;
   commitmentId?: string | null;
   eventId?: string;
@@ -288,12 +280,6 @@ export function renderBrief(b: BriefContent): RenderedBrief {
   let n = 0;
   const lines: string[] = [`Brief · ${dayLabel(b.now, tz)}`];
 
-  if (b.decisions.length > 0) {
-    // Only the decisions the text shows are items (they carry no button); the rest wait on their own cards. Numbering
-    // every pending card would overflow brief_items.n (1–99) with a large backlog.
-    for (const d of b.decisions.slice(0, PER_LINE)) items.push({ n: ++n, kind: 'decision', proposalId: d.proposalId });
-    lines.push(`Decide (${b.decisions.length}): ${listed(b.decisions.map((d) => `${clip(d.what)}${d.respondBy ? ` (by ${dayTime(d.respondBy, tz)})` : ''}`))}`);
-  }
   const cline = (k: CommitmentLine): string => `${k.overdue ? 'OVERDUE ' : ''}${clip(k.text, 60)}${k.who ? ` (${k.who})` : ''}`
     + ` · ${k.follow ? 'follow up' : dayLabel(k.dueAt as Date, tz)}`;
   if (b.dueMe.length > 0) lines.push(`Due from you (${b.dueMe.length}): ${listed(b.dueMe.map(cline))}`);
@@ -331,9 +317,7 @@ export function renderBrief(b: BriefContent): RenderedBrief {
   if (lanes !== null) lines.push(`Lanes: ${lanes}`);
   const health = [`${c.events} event${c.events === 1 ? '' : 's'}`, `${c.failures} failure${c.failures === 1 ? '' : 's'}`,
     `${tokensLabel(c.tokens)} plan tokens`].join(', ');
-  const head = b.decisions.length > 0 ? `${b.decisions.length} decision${b.decisions.length === 1 ? '' : 's'} waiting`
-    : `Nothing needed you since ${dayTime(c.lastNeeded ?? b.since, tz)}`;
-  lines.push(`${head} · ${health}`);
+  lines.push(`Nothing needed you since ${dayTime(c.lastNeeded ?? b.since, tz)} · ${health}`);
   const text = lines.slice(0, BRIEF_MAX_LINES).map((l) => (l.length > LINE_MAX ? `${l.slice(0, LINE_MAX - 1)}…` : l)).join('\n');
   return { text, items };
 }
@@ -376,8 +360,8 @@ export async function buildBrief(deps: Pick<BriefDeps, 'sql' | 'gate' | 'now' | 
     if (!row) throw new Error('brief insert failed');
     for (const i of r.items) {
       await tx`
-        INSERT INTO brief_items (brief_id, n, kind, proposal_id, claim_id, commitment_id, event_id, ask_index)
-        VALUES (${row.id}, ${i.n}, ${i.kind}, ${i.proposalId ?? null}, ${i.claimId ?? null}, ${i.commitmentId ?? null},
+        INSERT INTO brief_items (brief_id, n, kind, claim_id, commitment_id, event_id, ask_index)
+        VALUES (${row.id}, ${i.n}, ${i.kind}, ${i.claimId ?? null}, ${i.commitmentId ?? null},
                 ${i.eventId ?? null}, ${i.askIndex ?? null})`;
     }
     await tx`UPDATE notifications SET briefed_at = ${now} WHERE delivery = 'brief' AND briefed_at IS NULL`;

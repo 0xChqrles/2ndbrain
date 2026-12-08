@@ -7,14 +7,14 @@
 //
 //   raw delivery (and redeliveries that mapped to the same message) → event + its event_stages → jobs → sessions →
 //   runs → ledger → proposals → actions (with the policy decision trace) →
-//   notifications → approvals → approval_uses → executions → commitments → audit_log rows
+//   notifications → executions → commitments → audit_log rows
 //
 // Scope: an event or raw row brings its inbound sessions (runs.trigger_ref, D-327) and what they proposed; a proposal
 // brings its session; a session brings its tree and, for a Q-read or inbound session, its event (the Q-read tree id is
 // the event id; an inbound run's trigger_ref is).
 //
 // Order: every entry is placed at the time the database recorded it (a uuidv7 id, or a column defaulted to now()), to
-// the microsecond. Times the gate takes from the dev sim clock (decided_at, consumed_at, queued_at, …) are shown as
+// the microsecond. Times the gate takes from the dev sim clock (queued_at, started_at, …) are shown as
 // fields, never used for ordering, so a fast-forwarded demo can't scramble the timeline.
 
 import type { Db, Sql } from '../core/db.js';
@@ -35,13 +35,13 @@ export const EXIT_USAGE = 64;
 export type TraceRootKind = 'event' | 'proposal' | 'raw_inbound' | 'session';
 
 export type TraceEntryKind = 'raw' | 'raw.redelivery' | 'event' | 'stage' | 'job' | 'session'
-  | 'run' | 'ledger' | 'proposal' | 'action' | 'notification' | 'approval' | 'approval.use' | 'execution'
+  | 'run' | 'ledger' | 'proposal' | 'action' | 'notification' | 'execution'
   | 'commitment' | 'audit';
 
 /** Tie-break for entries recorded in the same microsecond: the pipeline's causal order. */
 const KIND_RANK: Readonly<Record<TraceEntryKind, number>> = {
   raw: 0, 'raw.redelivery': 1, event: 2, stage: 3, job: 4, session: 7, run: 8, ledger: 9,
-  proposal: 11, action: 12, notification: 13, approval: 14, 'approval.use': 15, execution: 16,
+  proposal: 11, action: 12, notification: 13, execution: 16,
   commitment: 17, audit: 18,
 };
 
@@ -49,7 +49,7 @@ export interface TraceEntry {
   /** When the database recorded the row (ISO 8601, microseconds). */
   at: string;
   kind: TraceEntryKind;
-  /** The row's id (uuid, `jobs.id`, `audit_log.seq`, or `<approval>:<action>` for a use). */
+  /** The row's id (uuid, `jobs.id` or `audit_log.seq`). */
   id: string;
   /** The one-line description the text output prints. */
   summary: string;
@@ -307,8 +307,7 @@ export async function collectTrace(db: Db, root: { kind: TraceRootKind; id: stri
            (floor(extract(epoch FROM at) * 1000000))::int8::text AS us
     FROM ledger WHERE session_id = ANY(${sessionIds}::uuid[]) OR run_id = ANY(${runRows.map((r) => r.id)}::uuid[])`;
   const proposalRows = await db<ProposalRow[]>`
-    SELECT id::text, session_id::text, agent, what, why, recommend, semantics, bundle_hash, rendered_hash,
-           card_text, respond_by, status, supersedes::text, expires_at, decided_at, created_at
+    SELECT id::text, session_id::text, agent, what, why, recommend, semantics, bundle_hash, card_text, status, created_at
     FROM proposals WHERE id = ANY(${proposalIds}::uuid[])`;
   const actionRows = await db<ActionRow[]>`
     SELECT id::text, proposal_id::text, session_id::text, type, type_version, params, derived, seq, action_hash,
@@ -320,15 +319,8 @@ export async function collectTrace(db: Db, root: { kind: TraceRootKind; id: stri
     SELECT id::text, proposal_id::text, kind, tier, suggested_tier, delivery, deliver_at, delivered_at, telegram_msg_id::text,
            topic, reason, badges, (floor(extract(epoch FROM created_at) * 1000000))::int8::text AS us
     FROM notifications WHERE proposal_id = ANY(${proposalIds}::uuid[])`;
-  const approvalRows = await db<ApprovalRow[]>`
-    SELECT id::text, proposal_id::text, approved_action_ids::text[] AS approved_action_ids, rendered_hash, channel,
-           channel_ref, decided_at, expires_at, revoked_at
-    FROM approvals WHERE proposal_id = ANY(${proposalIds}::uuid[])`;
-  const useRows = await db<{ approval_id: string; action_id: string; consumed_at: Date }[]>`
-    SELECT approval_id::text, action_id::text, consumed_at FROM approval_uses
-    WHERE approval_id = ANY(${approvalRows.map((a) => a.id)}::uuid[]) OR action_id = ANY(${actionIds}::uuid[])`;
   const executionRows = await db<ExecutionRow[]>`
-    SELECT action_id::text, authorization_kind, authorization_id::text, status, external_ref, result, error,
+    SELECT action_id::text, authorization_kind, status, external_ref, result, error,
            queued_at, started_at, finished_at, (floor(extract(epoch FROM finished_at) * 1000000))::int8::text AS finished_us
     FROM executions WHERE action_id = ANY(${actionIds}::uuid[])`;
   const commitmentRows = await db<CommitmentRow[]>`
@@ -337,8 +329,7 @@ export async function collectTrace(db: Db, root: { kind: TraceRootKind; id: stri
     FROM commitments
     WHERE source_event = ANY(${eventIds}::uuid[])
        OR idem_key IN (SELECT idem_key FROM executions WHERE action_id = ANY(${actionIds}::uuid[]))`;
-  const refIds = [...new Set([...sessionIds, ...proposalIds, ...actionIds, ...approvalRows.map((a) => a.id),
-    ...treeIds])];
+  const refIds = [...new Set([...sessionIds, ...proposalIds, ...actionIds, ...treeIds])];
   const auditRows = await db<AuditRow[]>`
     SELECT seq::text, actor, session_id::text, event, ref::text, payload, (floor(extract(epoch FROM at) * 1000000))::int8::text AS us
     FROM audit_log WHERE ref = ANY(${refIds}::uuid[]) OR session_id = ANY(${sessionIds}::uuid[]) ORDER BY seq`;
@@ -438,13 +429,10 @@ export async function collectTrace(db: Db, root: { kind: TraceRootKind; id: stri
   }
   for (const p of proposalRows) {
     push(at(p.id, null), 'proposal', p.id,
-      `${p.id} ${p.status} by ${p.agent}: ${q(p.what)} · why ${q(p.why)} · recommend ${q(p.recommend)}`
-        + ` · expires ${iso(p.expires_at)}${p.decided_at ? ` · decided ${iso(p.decided_at)}` : ''}`
-        + `${p.supersedes ? ` · supersedes ${short(p.supersedes)}` : ''} · rendered ${p.rendered_hash.toString('hex').slice(0, 8)}`,
+      `${p.id} ${p.status} by ${p.agent}: ${q(p.what)} · why ${q(p.why)} · recommend ${q(p.recommend)}`,
       { session_id: p.session_id, agent: p.agent, status: p.status, what: p.what, why: p.why,
         recommend: p.recommend, semantics: p.semantics, bundle_hash: p.bundle_hash.toString('hex'),
-        rendered_hash: p.rendered_hash.toString('hex'), card_text: p.card_text, respond_by: iso(p.respond_by),
-        supersedes: p.supersedes, expires_at: iso(p.expires_at), decided_at: iso(p.decided_at), created_at: iso(p.created_at) });
+        card_text: p.card_text, created_at: iso(p.created_at) });
   }
   const actionById = new Map(actionRows.map((a) => [a.id, a]));
   for (const a of actionRows) {
@@ -467,41 +455,24 @@ export async function collectTrace(db: Db, root: { kind: TraceRootKind; id: stri
         deliver_at: iso(nt.deliver_at), reason: nt.reason, badges: nt.badges, delivered_at: iso(nt.delivered_at),
         telegram_msg_id: nt.telegram_msg_id, topic: nt.topic });
   }
-  for (const ap of approvalRows) {
-    push(at(ap.id, null), 'approval', ap.id,
-      `${ap.channel}${ap.channel_ref ? ` ref=${ap.channel_ref}` : ''} approved ${ap.approved_action_ids.length} action(s)`
-        + ` of proposal ${short(ap.proposal_id)} rendered=${ap.rendered_hash.toString('hex').slice(0, 8)} decided ${iso(ap.decided_at)}`
-        + ` expires ${iso(ap.expires_at)}${ap.revoked_at ? ` REVOKED ${iso(ap.revoked_at)}` : ''}`,
-      { proposal_id: ap.proposal_id, approved_action_ids: ap.approved_action_ids, rendered_hash: ap.rendered_hash.toString('hex'),
-        channel: ap.channel, channel_ref: ap.channel_ref, decided_at: iso(ap.decided_at), expires_at: iso(ap.expires_at),
-        revoked_at: iso(ap.revoked_at) });
-  }
-  // A use and an execution have no DB-clock column of their own (consumed_at, queued_at and started_at come from the
-  // gate's clock, and so does finished_at on some paths). A use sits at its `execution.start` audit row; an execution
-  // at its outcome audit row (execution.succeeded|failed|unknown|reuse_refused); an internal (builtin) one with its
-  // action, written in the same transaction; one killed before it ran at finished_at (the database's now()); one
-  // still queued with its approval.
+  // An execution has no DB-clock column of its own (queued_at and started_at come from the gate's clock, and so does
+  // finished_at on some paths). It sits at its outcome audit row (execution.succeeded|failed|unknown|reuse_refused); an
+  // internal (builtin) one with its action, written in the same transaction; one killed before it ran at finished_at
+  // (the database's now()); one still queued at its start audit row, else with its action.
   const auditAt = (ref: string, match: (event: string) => boolean): number | null => {
     const r = auditRows.findLast((x) => x.ref === ref && match(x.event));
     return r ? num(r.us) : null;
   };
-  for (const u of useRows) {
-    const a = actionById.get(u.action_id);
-    push(auditAt(u.action_id, (e) => e === 'execution.start') ?? at(u.approval_id, null), 'approval.use', `${u.approval_id}:${u.action_id}`,
-      `approval ${short(u.approval_id)} consumed by #${a?.seq ?? '?'} ${a?.type ?? short(u.action_id)} (single use) at ${iso(u.consumed_at)}`,
-      { approval_id: u.approval_id, action_id: u.action_id, consumed_at: iso(u.consumed_at) });
-  }
   for (const x of executionRows) {
     const a = actionById.get(x.action_id);
     const when = auditAt(x.action_id, (e) => e.startsWith('execution.') && e !== 'execution.start')
       ?? (x.authorization_kind === 'builtin' ? at(x.action_id, null) : null)
-      ?? (x.status === 'queued' && x.authorization_id ? at(x.authorization_id, null) : null)
       ?? (x.finished_us !== null ? num(x.finished_us) : null)
       ?? auditAt(x.action_id, (e) => e === 'execution.start') ?? at(x.action_id, null);
     push(when, 'execution', x.action_id,
       `#${a?.seq ?? '?'} ${a?.type ?? '?'} ${x.status} (${x.authorization_kind})${x.external_ref ? ` → ${x.external_ref}` : ''}`
         + `${x.error ? ` error=${q(x.error)}` : ''}`,
-      { action_id: x.action_id, type: a?.type ?? null, authorization_kind: x.authorization_kind, authorization_id: x.authorization_id,
+      { action_id: x.action_id, type: a?.type ?? null, authorization_kind: x.authorization_kind,
         status: x.status, external_ref: x.external_ref, result: x.result, error: x.error, queued_at: iso(x.queued_at),
         started_at: iso(x.started_at), finished_at: x.finished_us === null ? null : isoMicros(num(x.finished_us)) });
   }
@@ -762,8 +733,7 @@ interface LedgerRow {
 }
 interface ProposalRow {
   id: string; session_id: string; agent: string; what: string; why: string; recommend: string;
-  semantics: string; bundle_hash: Buffer; rendered_hash: Buffer; card_text: string; respond_by: Date | null; status: string;
-  supersedes: string | null; expires_at: Date; decided_at: Date | null; created_at: Date;
+  semantics: string; bundle_hash: Buffer; card_text: string; status: string; created_at: Date;
 }
 interface ActionRow {
   id: string; proposal_id: string | null; session_id: string; type: string; type_version: number;
@@ -775,12 +745,8 @@ interface NotificationRow {
   deliver_at: Date | null; delivered_at: Date | null; telegram_msg_id: string | null; topic: string | null; reason: string | null;
   badges: string[]; us: string;
 }
-interface ApprovalRow {
-  id: string; proposal_id: string; approved_action_ids: string[]; rendered_hash: Buffer; channel: string;
-  channel_ref: string | null; decided_at: Date; expires_at: Date; revoked_at: Date | null;
-}
 interface ExecutionRow {
-  action_id: string; authorization_kind: string; authorization_id: string | null; status: string; external_ref: string | null;
+  action_id: string; authorization_kind: string; status: string; external_ref: string | null;
   result: JsonValue; error: string | null; queued_at: Date; started_at: Date | null; finished_at: Date | null;
   finished_us: string | null;
 }

@@ -54,7 +54,7 @@ As built (M0–M1, migrations 0002 and 0003), simplified when the code is (§16 
   `queued | asked | approved | executing | succeeded | failed | unknown | cancelled`.
 - `executions(action_id, attempt, started_at, finished_at, result jsonb, provider_ref)`: the outbox.
 - `approvals(id, action_hash, rendered_hash, decided_by, decided_at, used_at)`: *withdrawn by D-318* (no approval
-  cards); the table and `approval_uses` stay in the schema, inert (no code writes them).
+  cards); the table and `approval_uses` are dropped by migration 0034 (D-332).
 - `owner_rules(id, text, match jsonb, effect, created_at, active)`, effect `act | ask | block`.
 
 Dropped: sessions with capabilities, grants, policy revisions, labels, step-up records, the hash chain. *As built
@@ -66,7 +66,10 @@ stores it `approved` and its actions `allow` / `approved`, and queues one `execu
 (the proposal's dedup key: its case and revision, or the submitting agent and its `idem`). A crash re-run computes the
 same keys and finds the same rows. The live-proposal index covers `pending` and `approved`, so a re-run never makes a
 second proposal for a revision that already ran. *Amended by D-318:* `approvals` and `approval_uses` are never written
-(no asked proposals); a leftover `authorization_kind = 'approval'` row never runs. The backup's data invariants are "no
+(no asked proposals); a leftover `authorization_kind = 'approval'` row never runs. *As built (D-332, migration 0034):*
+`approvals`, `approval_uses`, `executions.authorization_id` and the proposal's card-only columns (`rendered_hash`,
+`respond_by`, `supersedes`, `expires_at`, `decided_at`) are dropped; the live-proposal index covers `approved` only, and
+`card_text` stays as the record of what a bundle does (`sbrain trace`, the web cockpit's `/card/<id>`). The backup's data invariants are "no
 idempotency key on two executions" and "no two live proposals for one dedup key". The execution-time recompute of
 `bundle_hash` and `action_hash` (tamper detection for "execute what was approved") is gone; the params are still
 re-parsed and the recipients re-derived for the executor, and a changed schema version still invalidates

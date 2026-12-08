@@ -5,12 +5,12 @@
 //   • proposeClaim     an agent session's `memory_propose` (MCP): `proposed` or `inferred`, origin never above `agent`, lowered by its evidence;
 //   • bindCommitments  at propose time, one `proposed` commitment claim per commitment.record member, derived by the
 //                      gate from the member's params (never listed by the agent);
-//   • confirmBound     inside commitment.record's execution: the approval that ran it confirms its bound claim;
+//   • boundClaim       inside commitment.record's execution: the bound claim's current version, left `proposed`;
 //   • confirmClaims / rejectClaims   owner taps (recap card, single-claim card, CLI), each one an owner action with
 //                      its own id in the audit log;
 //   • correctClaim     `sbrain memory correct` (M4, D-211): an owner-origin, confirmed claim supersedes the old one;
 //   • l0Directives     the only claims allowed into standing context.
-// Memory never feeds policy: nothing in src/gate/policy.ts or the approval path reads claims.
+// Memory never feeds policy: nothing in src/gate/policy.ts or the outbox reads claims.
 
 import { createHash } from 'node:crypto';
 import { ClaimDraft } from '../core/protocol.js';
@@ -139,27 +139,17 @@ export async function bindCommitments(tx: Db, input: { proposalId: string; sessi
 }
 
 /**
- * Called by commitment.record's executor inside the outbox claim transaction: the approval that authorized this
- * action confirms its bound claim (zero extra taps, D-58). Returns the confirmed claim id (a new `owner_confirmed`
- * claim when the bound one was untrusted), or null when the action has no bound claim (written before M2). An action
- * that ran without an approval (`auto`, D-241) confirms nothing: the owner did not see it, so its bound claim stays
- * `proposed` (plan G9; auto-confirmation rules are ROADMAP step 7) and is returned as is, so the commitment still
- * points at it (D-258).
+ * Called by commitment.record's executor inside the outbox claim transaction: the current version of the action's
+ * bound claim, or null when it has none (written before M2). Nothing confirms it here: the owner did not see the
+ * action (no approvals, D-241, D-318), so the claim stays `proposed` until the owner confirms it (plan G9, D-258),
+ * and the commitment points at it.
  */
-export async function confirmBound(tx: Db, actionId: string): Promise<string | null> {
-  const [b] = await tx<{ claim_id: string; approval_id: string | null }[]>`
-    SELECT pc.claim_id, e.authorization_id AS approval_id
-    FROM proposal_claims pc JOIN executions e ON e.action_id = pc.action_id
+export async function boundClaim(tx: Db, actionId: string): Promise<string | null> {
+  const [cur] = await tx<{ id: string }[]>`
+    SELECT c.id FROM proposal_claims pc JOIN claims b ON b.id = pc.claim_id
+      JOIN claims c ON c.lineage_id = b.lineage_id AND upper_inf(c.recorded)
     WHERE pc.action_id = ${actionId}`;
-  if (!b) return null;
-  const [cur] = await tx<{ id: string; status: string }[]>`
-    SELECT id, status FROM claims WHERE lineage_id = (SELECT lineage_id FROM claims WHERE id = ${b.claim_id})
-      AND upper_inf(recorded)`;
-  if (!cur) return null;
-  if (cur.status === 'confirmed' || b.approval_id === null) return cur.id;
-  const [row] = await tx<{ id: string }[]>`
-    SELECT claim_transition('gate:owner', ${cur.id}, 'confirmed', ${b.approval_id}, 'approved send') AS id`;
-  return row?.id ?? null;
+  return cur?.id ?? null;
 }
 
 export interface ConfirmOutcome {

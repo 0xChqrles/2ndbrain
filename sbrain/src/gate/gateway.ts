@@ -21,7 +21,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { crashPoint } from '../core/crash.js';
 import type { Db, Sql, TxSql } from '../core/db.js';
-import { actionHash, autoIdemKey, bundleHash, renderedHash, sha256, type JsonObject, type JsonValue } from '../core/hash.js';
+import { actionHash, autoIdemKey, bundleHash, sha256, type JsonObject, type JsonValue } from '../core/hash.js';
 import type { Lane } from '../core/lanes.js';
 import { bindCommitments } from './claims.js';
 import { bundleDecision, evaluate, type DecisionKind, type EvalSession, type Evaluated } from './policy.js';
@@ -276,16 +276,14 @@ export async function propose(sql: Sql, deps: GateDeps, input: ProposeInput): Pr
     const status = 'approved';
     const inserted = await tx<{ id: string }[]>`
       INSERT INTO proposals (id, session_id, agent, what, why, recommend, semantics, bundle_hash, card_text,
-                             rendered_hash, thread_key, status, supersedes, dedup_key, expires_at, decided_at,
-                             created_at)
+                             thread_key, status, dedup_key, created_at)
       VALUES (${proposalId}, ${session.id}, ${session.agent_id}, ${input.what}, ${input.why},
-              ${input.recommend}, 'all_or_nothing', ${bundle}, ${cardText}, ${renderedHash(cardText)},
-              ${threadKey}, ${status}, NULL, ${dedupKey}, ${now}, ${now}, ${now})
-      ON CONFLICT (dedup_key) WHERE status IN ('pending', 'approved') DO NOTHING
+              ${input.recommend}, 'all_or_nothing', ${bundle}, ${cardText}, ${threadKey}, ${status}, ${dedupKey}, ${now})
+      ON CONFLICT (dedup_key) WHERE status = 'approved' DO NOTHING
       RETURNING id`;
     if (inserted.length === 0) {
       const [existing] = await tx<{ id: string; card_text: string; status: string }[]>`
-        SELECT id, card_text, status FROM proposals WHERE dedup_key = ${dedupKey} AND status IN ('pending', 'approved')`;
+        SELECT id, card_text, status FROM proposals WHERE dedup_key = ${dedupKey} AND status = 'approved'`;
       if (!existing) throw new Error('dedup conflict without a live proposal');
       return deduped(tx, existing);
     }
@@ -303,11 +301,10 @@ export async function propose(sql: Sql, deps: GateDeps, input: ProposeInput): Pr
       insertedMembers.push({ actionId: row.id, type: m.spec.type, params: m.params });
       // Queued at once (D-241, D-318): the outbox claims it; no approval exists.
       await tx`
-        INSERT INTO executions (action_id, authorization_kind, authorization_id, idem_key, status, queued_at)
-        VALUES (${row.id}, 'auto', NULL, ${autoKeys[m.seq] ?? null}, 'queued', ${now})`;
+        INSERT INTO executions (action_id, authorization_kind, idem_key, status, queued_at)
+        VALUES (${row.id}, 'auto', ${autoKeys[m.seq] ?? null}, 'queued', ${now})`;
     }
-    // Bound claims (D-58): computed here from the commitment.record members, never listed by the agent. The card
-    // already renders each of those members as its own line, so rendered_hash covers them.
+    // Bound claims (D-58): computed here from the commitment.record members, never listed by the agent.
     await bindCommitments(tx, { proposalId, sessionId: session.id, members: insertedMembers });
     crashPoint('gate.propose.after_bind_claims'); // inside the propose transaction: no proposal, no bound claim survives
     await audit(tx, { actor: 'gate', event: 'proposal.create', sessionId: session.id, ref: proposalId,
@@ -332,7 +329,10 @@ interface CardHead {
   recommend: string;
 }
 
-/** The card text: what the bundle does, for the owner's notifications and the trace. Deterministic: same rows, same registry, same time zone → same bytes. */
+/**
+ * The card text: the record of what the bundle does, stored as `proposals.card_text` and read by `sbrain trace` and
+ * the web cockpit's read-only `/card/<id>`. Deterministic: same rows, same registry, same time zone → same bytes.
+ */
 export function renderCard(deps: GateDeps, head: CardHead, members: readonly { type: string; params: JsonObject; derived: Derived }[]): string {
   const lines = [head.what, `Why: ${head.why}`, `Recommend: ${head.recommend}`, ''];
   for (const [i, m] of members.entries()) {
@@ -348,14 +348,7 @@ export function renderCard(deps: GateDeps, head: CardHead, members: readonly { t
 interface ProposalRow {
   id: string;
   session_id: string;
-  what: string;
-  why: string;
-  recommend: string;
-  bundle_hash: Buffer;
-  card_text: string;
-  rendered_hash: Buffer;
   status: string;
-  expires_at: Date;
 }
 
 interface ActionRow {
@@ -371,26 +364,12 @@ interface ActionRow {
   status: string;
 }
 
-/** Re-renders a stored proposal from its rows. */
-export function rerender(deps: GateDeps, p: ProposalRow, actions: readonly ActionRow[]): string {
-  return renderCard(deps, { what: p.what, why: p.why, recommend: p.recommend },
-    actions.map((a) => ({ type: a.type, params: a.params, derived: a.derived })));
-}
-
-export async function getCard(sql: Db, deps: GateDeps, proposalId: string): Promise<{ text: string; renderedHash: string } | null> {
-  const [p] = await sql<ProposalRow[]>`SELECT * FROM proposals WHERE id = ${proposalId}`;
-  if (!p) return null;
-  const actions = await sql<ActionRow[]>`SELECT * FROM actions WHERE proposal_id = ${proposalId} ORDER BY seq`;
-  const text = rerender(deps, p, actions);
-  return { text, renderedHash: renderedHash(text).toString('hex') };
-}
-
 /**
  * Invalidates a proposal (a newer inbound on its thread, a halt, a revocation): its unstarted members never execute.
  * Caller holds the proposal row lock.
  */
 export async function invalidateProposal(tx: Tx, proposalId: string, reason: string): Promise<void> {
-  await killProposal(tx, proposalId, 'invalidated', reason);
+  await killProposal(tx, proposalId, reason);
 }
 
 /**
@@ -398,16 +377,13 @@ export async function invalidateProposal(tx: Tx, proposalId: string, reason: str
  * matching action status (or `memberStatus`) and queued executions fail. Members already
  * claimed (executing or finished) are left alone: their effect may have happened. Caller holds the proposal row lock.
  */
-async function killProposal(tx: Tx, proposalId: string, status: 'invalidated' | 'expired' | 'superseded', reason: string,
-  extra: JsonObject = {}, memberStatus?: 'cancelled'): Promise<void> {
-  const actionStatus = memberStatus ?? (status === 'superseded' ? 'cancelled' : status);
-  await tx`UPDATE proposals SET status = ${status} WHERE id = ${proposalId} AND status IN ('pending', 'approved')`;
-  await tx`UPDATE actions SET status = ${actionStatus}
-           WHERE proposal_id = ${proposalId} AND status IN ('awaiting_approval', 'approved')`;
-  await tx`UPDATE executions SET status = 'failed', error = ${`${memberStatus ?? status}:${reason}`}, finished_at = now()
+async function killProposal(tx: Tx, proposalId: string, reason: string, memberStatus: 'invalidated' | 'cancelled' = 'invalidated')
+  : Promise<void> {
+  await tx`UPDATE proposals SET status = 'invalidated' WHERE id = ${proposalId} AND status = 'approved'`;
+  await tx`UPDATE actions SET status = ${memberStatus} WHERE proposal_id = ${proposalId} AND status = 'approved'`;
+  await tx`UPDATE executions SET status = 'failed', error = ${`${memberStatus}:${reason}`}, finished_at = now()
            WHERE status = 'queued' AND action_id IN (SELECT id FROM actions WHERE proposal_id = ${proposalId})`;
-  const event = status === 'invalidated' ? 'proposal.invalidate' : status === 'expired' ? 'proposal.expire' : 'proposal.supersede';
-  await audit(tx, { actor: 'gate', event, ref: proposalId, payload: { reason, ...extra } });
+  await audit(tx, { actor: 'gate', event: 'proposal.invalidate', ref: proposalId, payload: { reason } });
 }
 
 /**
@@ -422,7 +398,7 @@ export async function cancelUnstarted(tx: Tx): Promise<string[]> {
     WHERE p.status = 'approved'
       AND EXISTS (SELECT 1 FROM actions a WHERE a.proposal_id = p.id AND a.status = 'approved')
     ORDER BY p.id FOR UPDATE OF p`;
-  for (const r of rows) await killProposal(tx, r.id, 'invalidated', 'halted', {}, 'cancelled');
+  for (const r of rows) await killProposal(tx, r.id, 'halted', 'cancelled');
   return rows.map((r) => r.id);
 }
 
@@ -448,16 +424,16 @@ export async function invalidateByInboundTx(tx: Tx, input: { threadKey: string; 
     SELECT p.id FROM proposals p
       LEFT JOIN LATERAL (SELECT ie.occurred_at FROM runs r JOIN events ie ON ie.id = r.trigger_ref
                          WHERE r.session_id = p.session_id AND r.trigger_kind = 'inbound' LIMIT 1) i ON true
-    WHERE p.thread_key = ${input.threadKey} AND p.status IN ('pending', 'approved')
+    WHERE p.thread_key = ${input.threadKey} AND p.status = 'approved'
       AND ${input.occurredAt}::timestamptz > coalesce(i.occurred_at, p.created_at)
     ORDER BY p.id
     FOR UPDATE OF p`;
   const out: string[] = [];
   for (const r of rows) {
     const [live] = await tx<{ n: number }[]>`
-      SELECT count(*)::int AS n FROM actions WHERE proposal_id = ${r.id} AND status IN ('awaiting_approval', 'approved')`;
+      SELECT count(*)::int AS n FROM actions WHERE proposal_id = ${r.id} AND status = 'approved'`;
     if (!live || live.n === 0) continue;
-    await killProposal(tx, r.id, 'invalidated', 'newer_inbound');
+    await killProposal(tx, r.id, 'newer_inbound');
     out.push(r.id);
   }
   return out;
@@ -500,7 +476,7 @@ async function abortBrokenBundles(sql: Sql): Promise<ExecOutcome[]> {
     FROM actions a
     WHERE a.id = e.action_id AND e.status = 'queued'
       AND EXISTS (SELECT 1 FROM actions b WHERE b.proposal_id = a.proposal_id AND b.seq < a.seq
-                  AND b.status IN ('failed', 'unknown', 'cancelled', 'invalidated', 'expired'))
+                  AND b.status IN ('failed', 'unknown', 'cancelled', 'invalidated'))
     RETURNING e.action_id`;
   if (rows.length > 0) {
     await sql`UPDATE actions SET status = 'cancelled' WHERE id = ANY(${rows.map((r) => r.action_id)}::uuid[])`;
@@ -509,7 +485,7 @@ async function abortBrokenBundles(sql: Sql): Promise<ExecOutcome[]> {
 }
 
 /** Member states that end an all_or_nothing bundle. */
-const DEAD_MEMBER: ReadonlySet<string> = new Set(['invalidated', 'expired', 'cancelled', 'denied', 'failed', 'unknown']);
+const DEAD_MEMBER: ReadonlySet<string> = new Set(['invalidated', 'cancelled', 'denied', 'failed', 'unknown']);
 
 interface Claimed {
   action: ActionRow;
@@ -529,9 +505,9 @@ async function executeOne(sql: Sql, deps: GateDeps, proposalId: string, actionId
   // Phase 1 (one transaction): every check, then the single-use claim. Lock order: proposal → execution.
   const claim = await sql.begin(async (tx): Promise<Claimed | ExecOutcome> => {
     const skip = (reason: string): ExecOutcome => ({ actionId, status: 'skipped', reason });
-    const [p] = await tx<ProposalRow[]>`SELECT * FROM proposals WHERE id = ${proposalId} FOR UPDATE`;
-    const [e] = await tx<{ authorization_kind: string; authorization_id: string | null; idem_key: Buffer; status: string }[]>`
-      SELECT authorization_kind, authorization_id, idem_key, status FROM executions WHERE action_id = ${actionId} FOR UPDATE SKIP LOCKED`;
+    const [p] = await tx<ProposalRow[]>`SELECT id, session_id, status FROM proposals WHERE id = ${proposalId} FOR UPDATE`;
+    const [e] = await tx<{ authorization_kind: string; idem_key: Buffer; status: string }[]>`
+      SELECT authorization_kind, idem_key, status FROM executions WHERE action_id = ${actionId} FOR UPDATE SKIP LOCKED`;
     if (!p || !e || e.status !== 'queued') return skip('not_queued');
     if (await isHalted(tx, deps)) return skip('halted');
 

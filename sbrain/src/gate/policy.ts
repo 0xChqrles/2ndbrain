@@ -11,7 +11,7 @@
 import type { JsonObject } from '../core/hash.js';
 import type { ActionSpec, DeriveCtx, Derived, Registry } from './registry.js';
 
-export type DecisionKind = 'allow' | 'needs_approval' | 'deny';
+export type DecisionKind = 'allow' | 'deny';
 
 export interface TraceStep {
   step: string;

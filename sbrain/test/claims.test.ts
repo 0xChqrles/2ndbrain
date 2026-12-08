@@ -12,7 +12,7 @@ import fc from 'fast-check';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { m0Registry } from '../src/gate/actions.js';
 import { bulkConfirmable, confirmClaims, l0Directives, proposeClaim, rejectClaims } from '../src/gate/claims.js';
-import { getCard, openSession, propose, runOutbox, type GateDeps } from '../src/gate/gateway.js';
+import { openSession, propose, runOutbox, type GateDeps } from '../src/gate/gateway.js';
 import { runMemory } from '../src/cli/memory.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 
@@ -294,8 +294,7 @@ describe.skipIf(!TEST_DB_URL)('claims (live database)', () => {
       if (!r.ok) throw new Error(r.reason);
       const [bound] = await db.sql<{ claim_id: string }[]>`SELECT claim_id FROM proposal_claims WHERE proposal_id = ${r.proposalId}`;
       expect(await claim(bound?.claim_id ?? '')).toMatchObject({ status: 'proposed', origin: 'untrusted', clean_chain: false });
-      const card = await getCard(db.sql, deps, r.proposalId);
-      expect(card?.text).toContain('support scheduling strategy X');
+      expect(r.cardText).toContain('support scheduling strategy X');
       expect((await runOutbox(db.sql, deps)).map((o) => o.status)).toEqual(['succeeded', 'succeeded']);
       // The owner never saw it (no approval cards, D-318): the bound claim stays proposed (memory truthfulness).
       expect(await claim(bound?.claim_id ?? '')).toMatchObject({ status: 'proposed', current: true });

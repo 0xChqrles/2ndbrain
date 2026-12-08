@@ -2,8 +2,8 @@
 // call haltAll(); `sbrain resume --confirm`, `/resume` (cockpit) and the web Resume button call resumeAll() (D-322).
 // The order is the contract:
 //   1. write the sentinel: needs neither the gate nor the DB, and halts the gate and the proxy on its own;
-//   2. best effort: the `system_flags` halt row through the gate (src/gate/halt.ts), which also revokes approvals
-//      that have not run yet;
+//   2. best effort: the `system_flags` halt row through the gate (src/gate/halt.ts), which also cancels queued
+//      actions that have not run yet;
 //   3. kill every child process this process registered (other processes' watchers kill theirs on the sentinel).
 // When step 2 fails (the DB is stopped or unreachable), serve's reconciler (./reconcile.ts) does it once the DB
 // answers, and the resume does it if no serve did (D-216).

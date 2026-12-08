@@ -11,8 +11,8 @@ const SRC = fileURLToPath(new URL('../src/', import.meta.url));
 
 /** Table → the only src/ directories allowed to INSERT, UPDATE or DELETE it. */
 const OWNER: Readonly<Record<string, string | readonly string[]>> = {
-  sessions: 'gate/', proposals: 'gate/', actions: 'gate/', approvals: 'gate/',
-  approval_uses: 'gate/', executions: 'gate/', audit_log: 'gate/', system_flags: 'gate/', owner_settings: 'gate/',
+  sessions: 'gate/', proposals: 'gate/', actions: 'gate/',
+  executions: 'gate/', audit_log: 'gate/', system_flags: 'gate/', owner_settings: 'gate/',
   sim_outbox: 'gate/',
   // Sources: authorized and revoked through the gate only (§7.2; revocation D-195). The sim row is a migration seed.
   sources: 'gate/',
@@ -61,8 +61,8 @@ function gateTableWrites(source: string): string[] {
 
 describe('writer matrix', () => {
   it('detects writes in any casing and spacing', () => {
-    expect(gateTableWrites('await tx`insert   into approvals (x)`; UPDATE executions SET')).toEqual(['approvals', 'executions']);
-    expect(gateTableWrites('SELECT * FROM approvals')).toEqual([]);
+    expect(gateTableWrites('await tx`insert   into proposals (x)`; UPDATE executions SET')).toEqual(['proposals', 'executions']);
+    expect(gateTableWrites('SELECT * FROM proposals')).toEqual([]);
   });
 
   it('only the owning module writes each guarded table', () => {

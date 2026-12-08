@@ -5,10 +5,9 @@ import {
   MAX_DEPTH,
   actionHash,
   bundleHash,
+  autoIdemKey,
   canonicalJson,
-  idemKey,
   jcsSha256,
-  renderedHash,
   sha256,
   type JsonValue,
 } from '../src/core/hash.js';
@@ -166,7 +165,7 @@ describe('sha256 helpers', () => {
 
   it('rejects strings that would not round-trip through UTF-8', () => {
     expect(() => sha256('\ud800')).toThrow(CanonicalizationError);
-    expect(() => renderedHash('ok \udfff')).toThrow(CanonicalizationError);
+    expect(() => sha256('ok \udfff')).toThrow(CanonicalizationError);
   });
 });
 
@@ -243,20 +242,12 @@ describe('bundle_hash', () => {
   });
 });
 
-describe('rendered_hash and idem_key', () => {
-  it('rendered_hash is sha256 of the exact UTF-8 text, without normalization', () => {
-    const card = 'Runtime · reply to Alex\n1. chat.send → alex: "Feasible by Friday."';
-    expect(hex(renderedHash(card))).toBe(refSha(Buffer.from(card, 'utf8')));
-    // NFC "é" and NFD "é" render alike but are different bytes, so they must hash differently.
-    expect(hex(renderedHash('café'))).not.toBe(hex(renderedHash('café')));
-    expect(hex(renderedHash('a\n'))).not.toBe(hex(renderedHash('a\r\n')));
-  });
-
-  it('idem_key = sha256(action_hash || authorization uuid bytes)', () => {
+describe('idem_key', () => {
+  it('idem_key = sha256(action_hash || anchor || u16 seq || "auto") (autoIdemKey, D-258)', () => {
     const ah = sha256('action');
-    const auth = '0190f2a4-7b3c-7d4e-8f00-000000000001';
-    const preimage = Buffer.concat([ah, Buffer.from(auth.replaceAll('-', ''), 'hex')]);
-    expect(hex(idemKey(ah, auth))).toBe(refSha(preimage));
-    expect(() => idemKey(ah.subarray(1), auth)).toThrow(CanonicalizationError);
+    const anchor = sha256('anchor');
+    const preimage = Buffer.concat([ah, anchor, Buffer.from([0x01, 0x02]), Buffer.from('auto', 'utf8')]);
+    expect(hex(autoIdemKey(ah, anchor, 0x0102))).toBe(refSha(preimage));
+    expect(() => autoIdemKey(ah.subarray(1), anchor, 0)).toThrow(CanonicalizationError);
   });
 });

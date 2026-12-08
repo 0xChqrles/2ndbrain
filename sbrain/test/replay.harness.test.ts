@@ -68,7 +68,7 @@ describe.skipIf(!TEST_DB_URL)('replay harness', () => {
         outbox: { count: 0 } } },
       { owner: { text: 'yes' } },
       // Text is a turn of the main agent (outside any topic, D-279, D-325), answered in the chat.
-      { expect: { name: 'text is a turn', approvals: 0, bot_replies_match: ['^Noted \\(fixture main\\)\\.$'] } },
+      { expect: { name: 'text is a turn', bot_replies_match: ['^Noted \\(fixture main\\)\\.$'] } },
       { halt: { reason: 'drill' } },
       { outbox: 'resume' },
       { expect: { name: 'halted: stopped, nothing ran', halted: true, outbox: { count: 0 }, commitments: { count: 0 },
@@ -78,7 +78,7 @@ describe.skipIf(!TEST_DB_URL)('replay harness', () => {
       { clock: '+3h' },
       { expect: { name: 'resumed: nothing re-sends on its own', halted: false, inbound: { of: 'main', runs: ['ok'] },
         proposal: { of: 'main', statuses: ['invalidated', 'invalidated'] }, outbox: { count: 0 }, commitments: { count: 0 },
-        approvals: 0, open_sessions: 0, ledger_rows: 0 } },
+        open_sessions: 0, ledger_rows: 0 } },
     ]);
     const r = await runScenario({ scenario: s, sql: db.sql, mode: 'cassette', workDir, engine: fakeSteps() });
     expect(r.ok, formatResult(r, true).join('\n')).toBe(true);
@@ -116,12 +116,12 @@ describe.skipIf(!TEST_DB_URL)('replay harness', () => {
   it('reports a wrong expectation with what it found', async () => {
     const s = scenario([
       { say: { name: 'main', as: 'alex', channel: 'runtime', text: ASK } },
-      { expect: { name: 'wrong on purpose', approvals: 2, tiers: ['interrupt'] } },
+      { expect: { name: 'wrong on purpose', open_sessions: 2, tiers: ['interrupt'] } },
     ]);
     const r = await runScenario({ scenario: s, sql: db.sql, mode: 'cassette', workDir, engine: fakeSteps() });
     expect(r.ok).toBe(false);
     expect(r.checks.filter((c) => !c.ok).map((c) => `${c.check}: ${c.detail}`))
-      .toEqual(['notification tiers: got [], want ["interrupt"]', 'approvals: got 0, want 2']);
+      .toEqual(['notification tiers: got [], want ["interrupt"]', 'open sessions: got 0, want 2']);
   }, 60_000);
 
   it('refuses a scenario that names a message before saying it', () => {

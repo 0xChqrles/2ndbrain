@@ -26,16 +26,18 @@ const OWNER: Readonly<Record<string, string | readonly string[]>> = {
   // Orch (docs/m0-runtime.md): its queue, the pipeline's records, the entity directory and step runs.
   jobs: 'orch/', events: 'orch/', event_stages: 'orch/', entities: 'orch/',
   entity_aliases: 'orch/', runs: 'orch/',
-  // Agent definitions: the synthetic world's seed (orch/world.ts) and `sbrain project add` (orch/projects.ts, #32).
-  agents: 'orch/',
+  // Agent definitions: the synthetic world's seed (orch/world.ts) and `sbrain project add` (orch/projects.ts, #32); the
+  // voice eval's `judge` step agent, in its scratch database only (cli/eval/voice.ts, D-351).
+  agents: ['orch/', 'cli/eval/'],
   // The CLI's dev clock (`sbrain sim clock`).
   sim_clock: 'cli/',
   // Memory (M2, §8.4): claims are written only by claim_insert / claim_transition (SQL guard trigger); bound claims
   // and their links by the gate; the owner's observed commitments (S-own) and threads, messages, recaps by orch.
   claims: [], claim_evidence: [], claim_transitions: [], proposal_claims: 'gate/', commitments: ['gate/', 'orch/'],
   threads: 'orch/', messages: 'orch/', recaps: ['orch/', 'gate/'],
-  // The knowledge repository's search index (D-336): a cache orch rebuilds from git (orch/knowledge.ts).
-  knowledge_files: 'orch/', knowledge_index: 'orch/',
+  // The knowledge repository's search index (D-336): a cache orch rebuilds from git (orch/knowledge.ts); forget deletes
+  // the sections that copy a forgotten fragment in its own transaction (gate/forget.ts, D-351 (6)).
+  knowledge_files: ['orch/', 'gate/'], knowledge_index: 'orch/',
   // The daily brief (M3, issue #28): built, and its items decided, by orch.
   briefs: 'orch/', brief_items: 'orch/',
   // Missions (§10.1, D-277): queued by the `mission_start` MCP tool. The agent session tools (gate/mcp.ts) write no

@@ -34,6 +34,8 @@ export const CRASH_POINTS = [
   // orch: a closed thread's note (D-343) written in place, not yet committed; committed, the thread not yet marked
   'orch.note.after_write',
   'orch.note.after_commit',
+  // orch: an owner thread's part note stored and its engine session cleared (D-345), the turn not yet run
+  'orch.rollover.after_part',
   // orch: the notifier (M3): a notification row written, not yet delivered; a held or windowed row released, not yet sent
   'orch.notifier.after_write',
   'orch.notifier.release.after_decide',

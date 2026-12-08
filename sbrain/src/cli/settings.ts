@@ -58,6 +58,8 @@ export function validSetting(key: OwnerSettingKey, v: JsonValue): string | null 
       return null;
     case 'heartbeat_minutes':
       return typeof v === 'number' && Number.isInteger(v) && v >= 1 ? null : 'a whole number of minutes, 1 or more';
+    case 'rollover_ratio':
+      return typeof v === 'number' && v > 0 && v <= 1 ? null : 'a fraction of the context window, above 0 and at most 1 (e.g. 0.6)';
     case 'muted_conversations':
       return Array.isArray(v) && v.every((k) => typeof k === 'string' && CONVERSATION_KEY.test(k)) ? null
         : 'a list of conversation keys (e.g. ["telegram:-1001234567890", "slack:T0123:C0456"])';

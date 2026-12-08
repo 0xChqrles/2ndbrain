@@ -282,6 +282,11 @@ any number of sessions at once. Nothing else limits work either (D-323): no per-
 case-tree, consult, sender or source cap, no automatic pause on a spend burn. What this section keeps is metering:
 the ledger, the lanes, `plan_windows` and `ledger.usd_micros`, all information.
 
+*As built (D-345, step 4b):* the owner setting `rollover_ratio` (default 0.6) reads the ledger to decide when an owner
+thread's next turn starts a fresh session from a part note (ARCHITECTURE §5.5). It is not a budget: nothing is
+refused, cut or delayed, the conversation continues with its earlier parts summarised and its later turns whole; it
+exists because a context filled past the ratio answers worse and ends in the engine's compaction.
+
 **No size caps on what agents do, write or read** (D-319): an action's params are bounded only by the vendor's own
 limits (Slack text 40 000, a GitHub body 65 536 less the idempotency marker, a title 256), never below them; a bundle
 has no action count cap (its `seq` is a smallint); the record's `what`/`why`/`recommend` lines have any length (the

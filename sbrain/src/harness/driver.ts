@@ -97,6 +97,8 @@ export type DriverEvent =
   | { kind: 'tool_call'; name: string; item?: string; paths?: string[] }
   /** The engine served the turn with another model than asked (Codex `model/rerouted`): a floor event (plan C6). */
   | { kind: 'rerouted'; from: string; to: string; reason: string }
+  /** The engine compacted the session's context (Claude's `compact_boundary`, D-345): `trigger` auto or manual. */
+  | { kind: 'compacted'; trigger: string; preTokens?: number }
   | { kind: 'finished'; isError: boolean; status?: string };
 
 /** A session's usage as the engine reported it (orch's RunUsage: runs.tokens and runs.model, plan L12, D-293). */
@@ -114,10 +116,12 @@ export interface SessionUsage {
  * knowledge commit (D-342); absent: none, or an engine that reports none (edits through the shell are not in it).
  */
 export type DriverTurnResult =
-  | { ok: true; text: string; toolCalls: string[]; durationMs: number; usage?: SessionUsage; touched?: string[] }
+  | { ok: true; text: string; toolCalls: string[]; durationMs: number; usage?: SessionUsage; touched?: string[];
+      /** How many times the engine compacted the context during the turn (D-345); absent: none seen. */
+      compactions?: number }
   /** `toolCalls`: what the turn did before it failed (a resume that failed after acting is not re-run, ./session.ts). */
   | { ok: false; reason: 'timeout' | 'no_reply' | 'failed'; detail: string; durationMs: number; toolCalls: string[]; usage?: SessionUsage;
-      touched?: string[];
+      touched?: string[]; compactions?: number;
       /** The engine's error class when it gave one (Codex `codexErrorInfo`, e.g. `usageLimitExceeded`; D-312). */
       errorInfo?: string };
 

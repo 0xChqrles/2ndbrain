@@ -131,6 +131,22 @@ export function renderNote(i: ThreadNoteInput): string {
   });
 }
 
+/**
+ * A part note (D-345): what an open thread said up to a context rollover, from the recap step's output over the turns
+ * since the previous part. Deterministic; no claim ids (the captures become claims only at the close's recap).
+ */
+export function renderPartNote(i: { n: number; fromSeq: number; uptoSeq: number; output: RecapOutput }): string {
+  const o = i.output;
+  return noteDoc([`# Part ${i.n} of this conversation (turns ${i.fromSeq} to ${i.uptoSeq})`], (section) => {
+    section('Summary', summaryLines(o.summary));
+    section('Decisions', o.captures.filter((c) => c.kind === 'decision').map((c) => `- ${oneLine(c.text)}`));
+    section('Open loops', [...o.captures.filter((c) => c.kind === 'question').map((c) => `- Question: ${oneLine(c.text)}`),
+      ...o.follow_ups.map(followUpLine)]);
+    section('Also captured', o.captures.filter((c) => ALSO[c.kind] !== undefined).map((c) => `- ${ALSO[c.kind] ?? c.kind}: ${oneLine(c.text)}`));
+    learned(section, o);
+  });
+}
+
 /** An inbound session's or a mission's note (D-344): a title, one line of facts, then the session's own fields. */
 export interface SessionNoteInput {
   title: string;

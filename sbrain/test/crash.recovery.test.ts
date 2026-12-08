@@ -90,6 +90,19 @@ describe.skipIf(!TEST_DB_URL)('crash recovery: the fixes the injector needed (li
     expect(await db.sql`SELECT 1 FROM sim_outbox`).toEqual([]);
   });
 
+  it('boot closes the session of an owner turn a crash killed, never an open cockpit thread\'s presence (D-345)', async () => {
+    await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('main', 'main', 'agent', '{}', ${'0'.repeat(64)})
+                 ON CONFLICT (id) DO NOTHING`;
+    const turn = await openSession(db.sql, gate, { agentId: 'main', domain: 'synthetic', originChannel: 'telegram', priority: 'owner' });
+    const webTurn = await openSession(db.sql, gate, { agentId: 'main', domain: 'synthetic', originChannel: 'web', priority: 'owner' });
+    const presence = await openSession(db.sql, gate, { agentId: 'main', domain: 'synthetic', originChannel: 'web', priority: 'owner' });
+    await db.sql`INSERT INTO threads (agent_id, surface, mode, domain, session_id) VALUES ('main', 'app', 'quick', 'synthetic', ${presence.id})`;
+    await recoverAtBoot(db.sql, gate);
+    const open = (await db.sql<{ id: string }[]>`SELECT id FROM sessions WHERE id = ANY(${[turn.id, webTurn.id, presence.id]}::uuid[])
+                                                  AND closed_at IS NULL`).map((r) => r.id);
+    expect(open).toEqual([presence.id]);
+  });
+
   it('a reply whose session tree the owner revoked never goes out (D-284 (8))', async () => {
     const { proposalId, treeId } = await sessionWithReply();
     await revokeTree(db.sql, treeId, 'owner:cli');

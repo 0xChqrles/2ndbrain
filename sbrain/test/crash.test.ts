@@ -11,7 +11,8 @@
 //      commitment and tells the owner, through the real MCP endpoint; both actions execute at once (D-241, D-318)
 //      and the note reaches the owner in its window. In the `followUp` flow Alex then asks again in the thread and the
 //      follow-up's own session answers. The first session also writes a knowledge file, which orch commits (D-342),
-//      and an owner conversation with the main agent closes: its recap runs and its note is committed (D-343);
+//      and an owner conversation with the main agent closes: its recap runs and its note is committed (D-343); another,
+//      open, whose last turn filled 70% of the window, takes the owner's next message: it rolls over (D-345);
 //   3. the child must SIGKILL itself at the point (a point the flow never reaches fails the test);
 //   4. restart it without the variable (boot recovery takes over) and drive the flow to its end;
 //   5. re-enqueue every completed job (same task, payload and key) and let them run;
@@ -21,7 +22,8 @@
 //      no approval, each reply sent at most once (a crash between the outbox claim and the send leaves it reconciled
 //      `not_sent`, never re-sent, §9.6) and the commitment recorded once, no failed or pending job, no notification
 //      still due, no open session, at most one `ok` run per activation; the knowledge file, the thread's note and each
-//      inbound session's note (D-344) committed once.
+//      inbound session's note (D-344) committed once; the rolling conversation's part stored once and its turn answered
+//      once (D-345).
 //
 // Randomized nth variants (M4, issue #37; D-218): HITS records how many times each point is reached in the first
 // process of each flow (main, follow-up). Two traced runs without a crash
@@ -46,8 +48,12 @@ import type { Sql } from '../src/core/db.js';
 import { buildSyntheticRepo, mirrorDir } from '../src/harness/repo.js';
 import { loadWorld, seedWorld } from '../src/orch/world.js';
 import { appendMessage, enqueueThreadClose, openThread } from '../src/orch/threads.js';
-import { COMMITMENT, FOLLOW_UP, FOLLOW_UP_REPLY, NOTE_PATH, NOTE_SUMMARY, NOTE_TEXT, OWNER, OWNER_TURNS, REPLY, T, TEXT }
-  from './support/crash-flow.js';
+import { closeSession, openSession } from '../src/gate/gateway.js';
+import { m0Registry } from '../src/gate/actions.js';
+import { enqueue } from '../src/orch/jobs.js';
+import { readParts } from '../src/orch/rollover.js';
+import { COMMITMENT, FOLLOW_UP, FOLLOW_UP_REPLY, NOTE_PATH, NOTE_SUMMARY, NOTE_TEXT, OWNER, OWNER_TURNS, REPLY, ROLLING_ASK,
+  ROLLING_REPLY, ROLLING_TURNS, T, TEXT } from './support/crash-flow.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 import { TelegramBotMock, type MockCall } from './support/telegram-bot-mock.js';
 
@@ -84,19 +90,19 @@ const HITS: Record<Flow, Partial<Record<CrashPoint, number>>> = {
   main: {
     'gate.commitment.after_insert': 1, 'gate.draft.after_store': 1, 'gate.outbox.after_auto_checks': 2,
     'gate.outbox.after_claim': 2, 'gate.outbox.after_execute': 2, 'gate.propose.after_bind_claims': 2,
-    'gate.send.after_propose': 1, 'orch.commit.after_git_commit': 3, 'orch.inbound.after_run': 1, 'orch.job.after_claim': 8,
-    'orch.job.before_complete': 8,
+    'gate.send.after_propose': 1, 'orch.commit.after_git_commit': 3, 'orch.inbound.after_run': 1, 'orch.job.after_claim': 9,
+    'orch.job.before_complete': 9,
     'orch.normalize.after_stage_write': 1, 'orch.note.after_commit': 2, 'orch.note.after_write': 2, 'orch.notifier.after_write': 1, 'orch.notifier.release.after_decide': 1,
-    'orch.qread.after_stage_write': 1, 'orch.route.after_stage_write': 1, 'orch.step.qreader.after_model_call': 1,
+    'orch.qread.after_stage_write': 1, 'orch.rollover.after_part': 1, 'orch.route.after_stage_write': 1, 'orch.step.qreader.after_model_call': 1,
     'orch.step.writer.after_model_call': 1,
   },
   followUp: {
     'gate.commitment.after_insert': 1, 'gate.draft.after_store': 2, 'gate.outbox.after_auto_checks': 3,
     'gate.outbox.after_claim': 3, 'gate.outbox.after_execute': 3, 'gate.propose.after_bind_claims': 3,
-    'gate.send.after_propose': 2, 'orch.commit.after_git_commit': 4, 'orch.inbound.after_run': 2, 'orch.job.after_claim': 13,
-    'orch.job.before_complete': 13,
+    'gate.send.after_propose': 2, 'orch.commit.after_git_commit': 4, 'orch.inbound.after_run': 2, 'orch.job.after_claim': 14,
+    'orch.job.before_complete': 14,
     'orch.normalize.after_stage_write': 2, 'orch.note.after_commit': 3, 'orch.note.after_write': 3, 'orch.notifier.after_write': 2, 'orch.notifier.release.after_decide': 2,
-    'orch.qread.after_stage_write': 2, 'orch.route.after_stage_write': 2, 'orch.step.qreader.after_model_call': 2,
+    'orch.qread.after_stage_write': 2, 'orch.rollover.after_part': 1, 'orch.route.after_stage_write': 2, 'orch.step.qreader.after_model_call': 2,
     'orch.step.writer.after_model_call': 2,
   },
 };
@@ -322,7 +328,6 @@ async function assertExactlyOnce(expect: Expect, sql: Sql, tg: TelegramBotMock, 
   expect(await sql`SELECT 1 FROM executions WHERE authorization_kind <> 'auto'`).toEqual([]);
   // The owner is told once per session (notify_owner keyed on the activation), and, by code, once of a reply that was
   // not sent (a crash between the outbox claim and the send, D-335); nothing else was written.
-  const claimCrash = s.crashAt !== null && parseCrashAt(s.crashAt)?.name === 'gate.outbox.after_claim';
   const notes = await sql<{ kind: string; delivered: boolean }[]>`
     SELECT kind, delivered_at IS NOT NULL AS delivered FROM notifications ORDER BY created_at`;
   expect(notes.filter((n) => n.kind === 'agent')).toEqual(sends.map(() => ({ kind: 'agent', delivered: true })));
@@ -350,9 +355,11 @@ async function assertExactlyOnce(expect: Expect, sql: Sql, tg: TelegramBotMock, 
     WHERE e.authorization_kind <> 'builtin' ORDER BY a.created_at, a.seq`;
   expect([...new Set(execs.map((e) => e.kind))]).toEqual(['auto']);
   expect(execs.filter((e) => ['queued', 'executing', 'unknown'].includes(e.status))).toEqual([]);
+  // A crash at any point can land while the outbox is between its claim and the send (it runs next to the jobs): the
+  // reply is then reconciled `not_sent` the same way; without a crash, every reply is sent.
   const notSent = execs.filter((e) => e.type === 'chat.send' && e.status !== 'succeeded');
-  expect(notSent.map((e) => e.error)).toEqual(claimCrash ? notSent.map(() => 'reconcile:not_sent') : []);
-  expect(notSent.length).toBeLessThanOrEqual(claimCrash ? 1 : 0);
+  expect(notSent.map((e) => e.error)).toEqual(notSent.map(() => 'reconcile:not_sent'));
+  expect(notSent.length).toBeLessThanOrEqual(s.crashAt === null ? 0 : 1);
   const sent = execs.filter((e) => e.type === 'chat.send' && e.status === 'succeeded').map((e) => e.text);
   expect(sent.length + notSent.length).toBe(sends.length);
   expect((await sql<{ text: string }[]>`SELECT channel, thread_key, text FROM sim_outbox ORDER BY id`))
@@ -384,7 +391,7 @@ async function assertExactlyOnce(expect: Expect, sql: Sql, tg: TelegramBotMock, 
   const [thread] = await sql<{ id: string; noted: boolean }[]>`
     SELECT id::text, note_committed_at IS NOT NULL AS noted FROM threads WHERE agent_id = 'main' AND surface = 'chat'`;
   expect(thread?.noted).toBe(true);
-  expect(await count(sql`SELECT count(*)::int AS n FROM runs WHERE agent_id = 'recap' AND status = 'ok'`)).toBe(1);
+  expect(await count(sql`SELECT count(*)::int AS n FROM runs WHERE agent_id = 'recap' AND trigger_kind = 'thread' AND status = 'ok'`)).toBe(1);
   const notePaths = gitOut('ls-files', 'notes/').split('\n').filter((p) => p !== '' && p !== 'notes/.gitkeep');
   const threadNote = notePaths.filter((p) => p.endsWith(`/thread-${thread?.id}.md`));
   expect(threadNote).toEqual([expect.stringMatching(new RegExp(`^notes/\\d{4}-\\d{2}-\\d{2}/thread-${thread?.id}\\.md$`))]);
@@ -402,6 +409,17 @@ async function assertExactlyOnce(expect: Expect, sql: Sql, tg: TelegramBotMock, 
     expect(gitOut('show', `HEAD:${p}`)).toContain('## Summary\n\nInbound: ');
   }
 
+  // The rolling conversation (D-345): one part over its first two turns, whatever crashed (a re-run of the turn finds its
+  // part), one recap run for it, and its turn answered once, on a fresh session.
+  const [rolling] = await sql<{ id: string; parts: unknown }[]>`
+    SELECT id::text, parts FROM threads WHERE agent_id = 'main' AND surface = 'telegram'`;
+  expect(readParts(rolling?.parts)).toEqual([expect.objectContaining({ n: 1, upto_seq: 2, reason: 'context', tokens: 140_000 })]);
+  expect(readParts(rolling?.parts)[0]?.note).toContain(NOTE_SUMMARY);
+  expect(await count(sql`SELECT count(*)::int AS n FROM runs WHERE agent_id = 'recap' AND trigger_kind = 'thread_part' AND status = 'ok'`)).toBe(1);
+  expect(await sql`SELECT author, text FROM messages WHERE thread_id = ${rolling?.id ?? null} ORDER BY seq`)
+    .toEqual([...ROLLING_TURNS, ['owner', ROLLING_ASK], ['agent', ROLLING_REPLY]].map(([author, text]) => ({ author, text })));
+  expect(await sql`SELECT engine_session_id FROM threads WHERE id = ${rolling?.id ?? null}`).toEqual([{ engine_session_id: null }]);
+
   // Nothing failed, nothing left running or open.
   expect(await sql`SELECT task, last_error FROM jobs WHERE status <> 'done'`).toEqual([]);
   expect(await sql`SELECT agent_id FROM sessions WHERE closed_at IS NULL AND revoked_at IS NULL`).toEqual([]);
@@ -416,7 +434,7 @@ describe.skipIf(SKIP).concurrent('S-crash: kill -9 at every crash point → exac
   it('every crash point name parses, and an unknown one is refused', () => {
     for (const p of CRASH_POINTS) globalExpect(parseCrashAt(`${p}:2`)).toEqual({ name: p, nth: 2 });
     globalExpect(() => parseCrashAt('orch.nowhere')).toThrow(/unknown crash point/);
-    globalExpect(CRASH_POINTS.length).toBeGreaterThanOrEqual(20); // 17 with the Writer path (D-334), 18 with commits (D-342), 20 with notes (D-343)
+    globalExpect(CRASH_POINTS.length).toBeGreaterThanOrEqual(20); // 17 with the Writer path (D-334), 18 with commits (D-342), 20 with notes (D-343), 21 with rollover (D-345)
   });
 
   it(`≥ 40 distinct crash scenarios, the nth variants drawn with seed ${SEED} (SBRAIN_CRASH_SEED)`, () => {
@@ -512,6 +530,25 @@ describe.skipIf(SKIP).concurrent('S-crash: kill -9 at every crash point → exac
       const thread = await openThread(db.sql, { agentId: 'main', surface: 'chat', mode: 'discuss', domain: 'synthetic', projectId: null });
       for (const [author, text] of OWNER_TURNS) await appendMessage(db.sql, thread, { author, text });
       await enqueueThreadClose(db.sql, thread);
+      // An open owner conversation whose last turn filled 70% of the window (a ledger row on that turn's session, as the
+      // proxy writes it): the owner's next message rolls it over (D-345). A Telegram one: a web turn's open owner session
+      // would hold the inbound session's note for the owner (the notifier's implicit focus, §11.3) past the harness's wait.
+      const rolling = await openThread(db.sql, { agentId: 'main', surface: 'telegram', mode: 'discuss', domain: 'synthetic', projectId: null });
+      const asked: { id: string }[] = [];
+      for (const [author, text] of ROLLING_TURNS) {
+        const m = await appendMessage(db.sql, rolling, { author, text });
+        if (author === 'owner') asked.push(m);
+      }
+      const earlier = await openSession(db.sql, { registry: m0Registry(), timeZone: 'UTC' }, { agentId: 'main', domain: 'synthetic',
+        originChannel: 'telegram', priority: 'owner' });
+      await closeSession(db.sql, earlier.id);
+      await db.sql`INSERT INTO runs (session_id, agent_id, runtime, trigger_kind, trigger_ref, tree_id, prompt_bundle_sha, context_manifest, status)
+        VALUES (${earlier.id}, 'main', 'agent', 'message', ${asked[0]?.id ?? null}, ${asked[0]?.id ?? null}, ${'0'.repeat(64)}, '{}', 'ok')`;
+      await db.sql`INSERT INTO ledger (session_id, provider, model, kind, tokens, usage)
+        VALUES (${earlier.id}, 'anthropic', 'claude-opus-5-5', 'settle', 1, ${db.sql.json({ input_tokens: 140_000 })})`;
+      await db.sql`UPDATE threads SET engine_session_id = '01890000-0000-7000-8000-00000000e551' WHERE id = ${rolling}`;
+      const ask = await appendMessage(db.sql, rolling, { author: 'owner', text: ROLLING_ASK });
+      await enqueue(db.sql, 'lead.turn', { thread_id: rolling, message_id: ask.id }, { jobKey: `thread:${rolling}:turn:${ask.id}`, maxAttempts: 2 });
       const said = await simSay(db.sql, { as: 'alex', channel: 'runtime', text: TEXT, at: T, dup: true });
       firstEvent = said.id;
       expect(said.deliveries[1]).toBeNull(); // the duplicate delivery is dropped

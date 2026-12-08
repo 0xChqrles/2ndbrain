@@ -3,7 +3,8 @@
 // full tools and the agent's charter. One path for every agent: the thread's engine session is resumed through the
 // Claude driver (harness/session.ts), so only the new message is sent; the system addition holds the thread's frozen
 // pack and is passed from `<data>/packs/<thread id>.md`, byte-identical every turn; the mode card and the directives
-// head the user turn (D-338). Where it runs:
+// head the user turn (D-338). A fresh session (the first turn, a rollover, a lane switch, a lost transcript) is seeded
+// with the thread's part notes and the turns since the last part (D-345). Where it runs:
 //   • the main agent (and any agent without a repository; plan A7, D-325): its working directory (agentWorkdir);
 //   • a Project Lead: its persistent worktree, held for the turn after a fetch of the project's base (D-273, D-274).
 //     A side worktree (the Lead's own is busy) has no transcript to resume, so the turn starts a fresh session seeded
@@ -68,10 +69,11 @@ export function createOwnerTurnPort(o: { sql: Sql; engine: LeadEngine; mcpUrl: s
         idleMs: SESSION_IDLE_MS, engineSessionId: i.engineSessionId, ...(o.halted ? { halted: o.halted } : {}),
         systemAppend, systemAppendFile: join(o.dataDir, 'packs', `${i.threadId}.md`),
         prompts: { resume: withLiveTail(tail, chatPrompt({ history: [], message: i.message, redo: i.redo }), i.recalled),
-          fresh: withLiveTail(tail, chatPrompt({ history: i.history, message: i.message, redo: i.redo }), i.recalled) } })
+          fresh: withLiveTail(tail, chatPrompt({ parts: i.parts, history: i.history, message: i.message, redo: i.redo }), i.recalled) } })
         .finally(release);
       if (!t.ok) throw new Error(`${t.reason}: ${t.detail}`.slice(0, 300));
-      return { text: t.text, engineSessionId: t.engineSessionId, usage: t.usage ?? null, ...(t.touched ? { touched: t.touched } : {}) };
+      return { text: t.text, engineSessionId: t.engineSessionId, usage: t.usage ?? null, ...(t.touched ? { touched: t.touched } : {}),
+        ...(t.compactions !== undefined ? { compactions: t.compactions } : {}) };
     },
     ...(o.replied ? { replied: o.replied } : {}),
   };

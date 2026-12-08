@@ -235,6 +235,12 @@ export class StreamState {
   touched: string[] = [];
   turns: TurnUsage[] = [];
   result: ResultInfo | null = null;
+  /**
+   * How many times Claude Code compacted the session's context in this run (D-345): a `system` line of subtype
+   * `compact_boundary` [UNVERIFIED: the stream-json line of the pinned CLI]. The rollover (orch/rollover.ts) should
+   * make it never happen; each one is logged and counted in the run's manifest.
+   */
+  compactions = 0;
   /** The final assistant text of a print-mode run (the `result` line), for owner chat turns. */
   resultText: string | null = null;
   #turnIndex = new Map<string, number>();
@@ -279,6 +285,11 @@ export class StreamState {
         version: String(m['claude_code_version'] ?? ''),
       });
       this.#onEvent?.({ kind: 'started', model: String(m['model'] ?? '') });
+    } else if (type === 'system' && m['subtype'] === 'compact_boundary') {
+      const meta = (m['compact_metadata'] ?? {}) as { trigger?: unknown; pre_tokens?: unknown };
+      this.compactions += 1;
+      this.#onEvent?.({ kind: 'compacted', trigger: typeof meta.trigger === 'string' ? meta.trigger : 'unknown',
+        ...(typeof meta.pre_tokens === 'number' ? { preTokens: meta.pre_tokens } : {}) });
     } else if (type === 'assistant') {
       const msg = (m['message'] ?? {}) as { id?: unknown; model?: unknown; content?: unknown; usage?: Record<string, unknown> };
       // One API response can arrive as several assistant lines (one per content block): one turn per message id,

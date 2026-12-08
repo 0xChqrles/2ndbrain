@@ -155,8 +155,16 @@ export interface OwnerTurnInput {
   domain: string;
   /** The turn's own owner session (origin `web`, priority `owner`), opened and closed by orch. */
   sessionToken: string;
-  /** Earlier turns, oldest first, then the owner's new message. */
+  /**
+   * Earlier turns, oldest first: those since the thread's last part note (all of them when it has none), for a fresh
+   * session's seed.
+   */
   history: { author: 'owner' | 'agent'; text: string }[];
+  /**
+   * The thread's part notes, oldest first (threads.parts, D-345): a fresh session's seed starts with them, then
+   * `history`. Empty when the thread never rolled over.
+   */
+  parts: string[];
   message: string;
   mode: import('../core/modes.js').ModeCard;
   /** L0: the owner's confirmed directives: the live tail at the head of the turn, with the mode card (D-338). */
@@ -192,8 +200,11 @@ export interface OwnerTurnPort {
   /**
    * `engineSessionId`: the session to resume next turn (unchanged or absent: keep the thread's). `touched`: the absolute
    * paths the turn's file edits named (harness/driver.ts DriverTurnResult), for its knowledge commit (D-342).
+   * `compactions`: the engine compacted the context (D-345), logged and counted in the run's manifest.
    */
-  turn(input: OwnerTurnInput): Promise<{ text: string; engineSessionId?: string | null; usage?: RunUsage | null; touched?: string[] }>;
+  turn(input: OwnerTurnInput): Promise<{ text: string; engineSessionId?: string | null; usage?: RunUsage | null; touched?: string[];
+    /** How many times the engine compacted the session's context during the turn (D-345). */
+    compactions?: number }>;
   /**
    * The reply is stored: tell the owner (a push; it answers their own message, so it is not a notifier item). `telegram`:
    * a Telegram turn, answered in the chat and topic the owner wrote in (D-279); null: a web cockpit turn.
@@ -270,6 +281,7 @@ export type AgentRunEvent =
   | { kind: 'tool_call'; name: string; item?: string; paths?: string[] }
   | { kind: 'rerouted'; from: string; to: string; reason: string }
   | { kind: 'finished'; isError: boolean; status?: string }
+  | { kind: 'compacted'; trigger: string; preTokens?: number }
   | { kind: 'usage'; usage: RunUsage };
 
 /** Which driver ran a background session (harness/driver.ts DriverEngine): a mission's report says it (D-305). */

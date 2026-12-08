@@ -5,7 +5,8 @@
 // commitment (commitment.record, the transactional one) and a note to the owner, through the real MCP endpoint, and a
 // knowledge file written, which orch commits (knowledge.commit, D-342). Next to it, an owner conversation with the main
 // agent closes (thread.close): its recap (a script) has nothing to capture, and its note is written and committed
-// (note, D-343). Each inbound session leaves a note too (D-344). The
+// (note, D-343). Each inbound session leaves a note too (D-344). An open owner conversation whose context is past the
+// rollover ratio takes one more owner turn: it rolls over to a part note and a fresh session (D-345). The
 // Q-read never leaves the cassette: a miss fails closed. The follow-up's Q-read, which the scenario never recorded,
 // falls back to a script, and so does the Writer, which writes the brief as it is (the flow's texts are known).
 
@@ -39,6 +40,18 @@ export const OWNER_TURNS: readonly ['owner' | 'agent', string][] = [
   ['agent', 'Alex asked about the new strategy; nothing else is open.'],
 ];
 export const NOTE_SUMMARY = 'The owner asked what is open on the scheduler this week.';
+
+/**
+ * An open owner conversation with the main agent whose last turn filled 70% of the context window (a ledger row): the
+ * owner's next message rolls it over (D-345): the recap step folds these two turns into a part note, and the turn runs
+ * on a fresh session (the fixture's reply).
+ */
+export const ROLLING_TURNS: readonly ['owner' | 'agent', string][] = [
+  ['owner', 'Walk me through the scheduler backlog.'],
+  ['agent', 'Three items: the new strategy, the weighted one, and the retry bug.'],
+];
+export const ROLLING_ASK = 'Which one first?';
+export const ROLLING_REPLY = 'The new strategy first.';
 
 const script = createFakeEngine({
   writer: (input) => ({ v: 1, text: (input as { brief: string }).brief }),

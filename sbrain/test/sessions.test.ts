@@ -292,7 +292,7 @@ describe('a Lead\'s owner conversation is one engine session (D-339)', () => {
     const threadId = '01890000-0000-7000-8000-000000000011';
     const turn = (engineSessionId: string | null, message: string, history: { author: 'owner' | 'agent'; text: string }[]) =>
       port.turn({ threadId, agentId: 'pl:runtime', projectId: '01890000-0000-7000-8000-000000000012', domain: 'synthetic',
-        sessionToken: 'S'.repeat(43), history, message, mode: loadModeCard('discuss', DEFAULT_SYSTEM_DIR), directives: ['be brief'],
+        sessionToken: 'S'.repeat(43), history, parts: [], message, mode: loadModeCard('discuss', DEFAULT_SYSTEM_DIR), directives: ['be brief'],
         redo: null, pack: { text: '<memory_pack>the lead pack</memory_pack>', hash: '0'.repeat(64) }, recalled: '', engineSessionId });
     const starts = (): { argv: string[]; cwd: string; input: string; system: string | null }[] =>
       readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as never);

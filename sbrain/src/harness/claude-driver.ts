@@ -83,7 +83,8 @@ class ClaudeSession implements DriverSession {
     this.#turns.push(...o.state.turns);
     const u = turnsUsage(o.state.turns);
     const usage = { ...(u === null ? {} : { usage: u }),
-      ...(o.state.touched.length > 0 ? { touched: touchedPaths(this.#o.cwd, o.state.touched) } : {}) };
+      ...(o.state.touched.length > 0 ? { touched: touchedPaths(this.#o.cwd, o.state.touched) } : {}),
+      ...(o.state.compactions > 0 ? { compactions: o.state.compactions } : {}) };
     if (o.timedOut) return { ok: false, reason: 'timeout', detail: 'timeout', durationMs, toolCalls: o.state.toolCalls, ...usage };
     const text = o.state.resultText?.trim() ?? '';
     if (o.exitCode === 0 && text !== '' && o.state.result?.isError !== true) return { ok: true, text, toolCalls: o.state.toolCalls, durationMs, ...usage };

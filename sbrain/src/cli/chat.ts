@@ -204,9 +204,16 @@ export function chatActivation(deps: StepDeps, o: { agentId: string; domain: str
   };
 }
 
-/** The user prompt of one chat activation: the conversation so far, then the new message (and a redo note). */
-export function chatPrompt(i: Pick<ChatTurnInput, 'history' | 'message' | 'redo'>): string {
+/**
+ * The user prompt of one chat activation: the part notes of the conversation's earlier parts when it rolled over
+ * (D-345), the conversation so far (since the last part), then the new message (and a redo note).
+ */
+export function chatPrompt(i: Pick<ChatTurnInput, 'history' | 'message' | 'redo'> & { parts?: readonly string[] }): string {
   const lines: string[] = [];
+  if (i.parts !== undefined && i.parts.length > 0) {
+    lines.push('Notes of the earlier parts of this conversation (oldest first):', '');
+    for (const p of i.parts) lines.push(p.trim(), '');
+  }
   if (i.history.length > 0) {
     lines.push('The conversation so far (oldest first):', '');
     for (const h of i.history) lines.push(`${h.author === 'owner' ? 'OWNER' : 'YOU'}: ${h.text}`, '');

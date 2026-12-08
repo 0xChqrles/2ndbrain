@@ -644,10 +644,14 @@ export interface BootRecovery {
  */
 export async function recoverAtBoot(sql: Sql, deps: GateDeps): Promise<BootRecovery> {
   const sessions = await sql.begin(async (tx) => {
-    // `consult`: a consult callee's session left open before consults went (D-331)
+    // `consult`: a consult callee's session left open before consults went (D-331). `web` and `telegram`: an owner
+    // turn's own session (serve's `lead.turn` job), unless it is an open cockpit thread's presence session (D-345).
     const s = await tx`
       UPDATE sessions SET closed_at = now()
-      WHERE closed_at IS NULL AND revoked_at IS NULL AND origin_channel IN ('event', 'consult') RETURNING id`;
+      WHERE closed_at IS NULL AND revoked_at IS NULL
+        AND (origin_channel IN ('event', 'consult')
+             OR (origin_channel IN ('web', 'telegram') AND NOT EXISTS (SELECT 1 FROM threads t WHERE t.session_id = sessions.id)))
+      RETURNING id`;
     if (s.length > 0) await audit(tx, { actor: 'gate', event: 'boot.recover', payload: { sessions: s.length } });
     return s.length;
   });

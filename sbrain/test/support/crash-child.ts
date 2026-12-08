@@ -15,7 +15,7 @@ import { telegramBotApi } from '../../src/cockpit/telegram.js';
 import { createPool } from '../../src/core/db.js';
 import { createLogger } from '../../src/core/log.js';
 import { startServe } from '../../src/serve.js';
-import { crashAgentScript, crashStepEngine, OWNER } from './crash-flow.js';
+import { crashAgentScript, crashStepEngine, OWNER, ROLLING_REPLY } from './crash-flow.js';
 import { MOCK_TOKEN } from './telegram-bot-mock.js';
 
 const env = process.env;
@@ -30,7 +30,7 @@ const sql = createPool({ url: need('CRASH_CHILD_DB_URL'), role: 'sbrain_serve', 
 const served = await startServe({
   sql, env: 'dev', log, haltSentinel: join(dataDir, 'halt', 'HALT'), dataDir, mirrorsDir: join(dataDir, 'mirrors'),
   knowledgeDir: join(dataDir, 'knowledge'), stepEngine: crashStepEngine(),
-  leadEngine: { kind: 'fixture', agentRunScript: crashAgentScript() },
+  leadEngine: { kind: 'fixture', agentRunScript: crashAgentScript(), turnReply: ROLLING_REPLY },
   proxy: { host: '127.0.0.1', port: 0, googleApiKey: null }, mcp: { host: '127.0.0.1', port: 0 },
   telegram: { api: telegramBotApi({ token: MOCK_TOKEN, baseUrl: need('CRASH_CHILD_TG_URL') }), ownerId: OWNER, ownerChatId: OWNER },
   orch: { pollMs: 25, outboxMs: 100, sweepMs: 3_600_000 },

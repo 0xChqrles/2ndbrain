@@ -338,7 +338,7 @@ Removed (D-239). The section number is kept for references.
 - `threads` and `messages` are canonical; the engine's session is a resumable cache.
 - One thread maps to one engine session and is **resumed** across activations. Context is measured in the proxy;
   above 60% at the start of an activation the session is rotated (a fresh session seeded with the rolling summary,
-  the last turns and L0/L1).
+  the last turns and L0/L1). (Built as the rollover, D-345, below: part notes replace the rolling summary.)
 - A thread closes after 45 minutes idle or on `/done`, and produces a recap (§5.7).
 - *As built (step 2, D-277):* a cockpit conversation with the CoS, Lead Pro or Lead Perso stores Claude Code's session
   id in `threads.engine_session_id`; each turn resumes it (`--resume`) and sends only the new message, and a failed
@@ -347,8 +347,8 @@ Removed (D-239). The section number is kept for references.
   neither exported nor imported. Each owner turn, in the cockpit or in `sbrain chat`, is a run on the owner's message
   (`runs`, trigger `message`) with its own gate session, so its effecting tools key on that message and its consult
   bounds are the turn's (D-278). ~~Project Leads keep a fresh, seeded activation per turn (D-273).~~ (superseded by
-  D-339, below.) The 60%
-  rotation is not built yet [UNVERIFIED: live resume behaviour of the Claude Code CLI].
+  D-339, below.) ~~The 60% rotation is not built yet [UNVERIFIED: live resume behaviour of the Claude Code
+  CLI].~~ (built by D-345, below.)
 - *As built (step 4b, D-338):* a main agent thread's system addition (charter, directory, its frozen pack, §5.3) is
   the same file on every turn and on a fallback to a fresh session, so the resumed session and a re-seeded one see
   the same prefix; the mode card and the directives travel in the user turn. `threads.pack_hash` never changes
@@ -361,6 +361,18 @@ Removed (D-239). The section number is kept for references.
   its thread consumed (D-340) and the project's file tree. A thread closes on `/done` or its alias `/new` on every
   surface (in `sbrain chat` and the web cockpit `/new` also opens the next thread with the same agent), after 45 min
   idle in Telegram, or when the owner ends it in the cockpit.
+- *As built (step 4b, D-345):* **rollover**, the rotation above, built. Before an owner turn resumes the thread's
+  session, code reads how full its context was at the thread's last answered turn: the proxy ledger's last `settle`
+  row of that run's session (input + cache read + cache write tokens), against the model's window
+  (`llmproxy/prices.ts`, 200K [ASSUMPTION]). At or past the owner setting `rollover_ratio` (default 0.6; a quality
+  trigger, not a budget) the recap step folds the turns since the previous part into a **part note**, appended to
+  `threads.parts` (exported with the thread) with `engine_session_id` cleared in one transaction, and the turn starts
+  a fresh session seeded with the part notes and the later turns whole; the frozen pack is the same file
+  (`pack_hash` unchanged). A **lane switch** (the session lives on another lane than the pick's, D-293) starts fresh
+  with the same seed and writes no part. The engine's own compaction, the failure mode this replaces, is detected in
+  the stream (`compact_boundary` [UNVERIFIED on the pinned CLI]), logged and counted in the run's
+  `context_manifest.compactions`. No mid-activation rotation: a turn is never cut. `sbrain chat` keeps its own loop
+  and does not roll over yet.
 
 ### 5.6 How the owner talks to any agent
 

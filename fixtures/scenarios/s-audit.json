@@ -12,16 +12,17 @@
     "audit": {
       "calls": [
         {
-          "tool": "action_submit",
+          "tool": "message_draft",
           "args": {
-            "type": "chat.send",
-            "idem": "reply",
-            "what": "Ask Bob which revision was audited",
-            "params": {
-              "channel": "{{channel}}",
-              "thread_key": "{{thread_key}}",
-              "text": "Thanks Bob. Before we commit to fixes for 1.0: which revision of runtime did you audit? Three findings name files that main does not have."
-            }
+            "reply_to": "{{event}}",
+            "brief": "Thank Bob. Before committing to fixes for 1.0, ask which revision of runtime he audited: three findings name files that main does not have."
+          }
+        },
+        {
+          "tool": "message_send",
+          "args": {
+            "draft_id": "{{draft_id}}",
+            "what": "Ask Bob which revision was audited"
           }
         },
         {

@@ -10,11 +10,15 @@
 //                   what the dead attempt already did, and the sbrain tools are keyed on the activation, D-277), never
 //                   after a halt (D-281 amended): an item a halt stopped is listed for the owner and never restarted
 //   inboundSeed     the item, the Q-reader's reading with deadlines resolved by deadline.ts, the suggested tier, where a
-//                   reply goes (computed by code, as the case bundle did), the whole thread, the sends this message
-//                   stopped (§9.5: a newer inbound message kills an unstarted send on its thread) and what an earlier
-//                   attempt did (actions with their status, notifications, missions)
+//                   reply goes (computed by the gate, gate/drafts.ts replyTarget; the session replies with message_draft
+//                   then message_send, D-334), the whole thread, the sends this message stopped (§9.5: a newer inbound
+//                   message kills an unstarted send on its thread; the seed says so, and the session drafts again) and
+//                   what an earlier attempt did (drafts, actions with their status, notifications, missions)
 //   stoppedByHalt   after a resume: one `system` notification listing the inbound items whose session a halt killed
 //                   (D-328); the owner tells the main agent which ones to handle. Nothing restarts them.
+//   sendOutcomes    a message to a person that ended `failed` or `unknown`: one `system` notification each, by code
+//                   (D-335). A send that went out is the agent's to report (notify_owner); one a halt or a newer message
+//                   stopped is listed elsewhere (above; the newer message's own session).
 
 import { z } from 'zod';
 import type { Db } from '../core/db.js';
@@ -23,14 +27,14 @@ import { isClaudeLane } from '../core/lanes.js';
 import { QReadOutput } from '../core/protocol.js';
 import { l0Directives } from '../gate/claims.js';
 import { isHalted } from '../gate/gateway.js';
-import { slackReplyTarget } from '../gate/slack.js';
-import { telegramTopicOf } from '../gate/telegram.js';
+import { DRAFT_SEND_TYPES } from '../gate/actions.js';
+import { replyTarget } from '../gate/drafts.js';
 import { SESSION_IDLE_MS } from '../harness/driver.js';
 import { stoppedInbound } from './heartbeat.js';
 import { DeferJobError, PermanentJobError } from './jobs.js';
 import { notifierDeps, notify } from './notifier.js';
 import type { ThreadMessage } from './ports.js';
-import { INBOUND_ATTEMPTS, suggestedTier, type NormalizeStage, type QReadStage, type RouteStage } from './stages.js';
+import { INBOUND_ATTEMPTS, suggestedTier, type NormalizeStage, type QReadStage } from './stages.js';
 import { getStage, HALTED_RUN, runStep, threadMessages, type OrchDeps, type StepPick } from './support.js';
 
 /** The agent an inbound session runs (D-325, D-327). */
@@ -71,31 +75,6 @@ export function ownerLocalNow(now: Date, timeZone: string): string {
   return `${p['weekday']} ${p['year']}-${p['month']}-${p['day']} ${p['hour']}:${p['minute']} ${timeZone}`;
 }
 
-/** Where a reply to the event goes, without its text: the action type and the params code derives (null: nowhere). */
-export async function replyTarget(sql: Db, e: Pick<InboundEvent, 'id' | 'connector' | 'object_key' | 'thread_key'>)
-  : Promise<{ type: string; params: JsonObject } | null> {
-  if (e.thread_key === null) return null;
-  const norm = await getStage<NormalizeStage>(sql, e.id, 'normalize');
-  const conversation = norm?.conversation.key ?? '';
-  if (e.connector === 'slack') {
-    const t = slackReplyTarget(conversation, e.thread_key);
-    return t === null ? null : { type: 'slack.message.reply', params: { conversation, thread_ts: t.thread_ts } };
-  }
-  if (e.connector === 'telegram_user') {
-    const t = telegramTopicOf(conversation, e.thread_key);
-    if (t === null) return null;
-    // In a group the reply quotes the ask; a private chat gets a plain message, as a person would answer (D-271).
-    const ask = e.object_key.startsWith(`${conversation}:`) ? Number(e.object_key.slice(conversation.length + 1)) : NaN;
-    const quote = norm?.conversation.type !== 'user' && Number.isSafeInteger(ask) && ask > 0 ? ask : null;
-    return { type: 'telegram.message.send', params: { conversation, topic_id: t.topic_id, reply_to_msg_id: quote } };
-  }
-  if (e.connector === 'sim') {
-    const route = await getStage<RouteStage>(sql, e.id, 'route');
-    return { type: 'chat.send', params: { channel: route?.channel ?? '', thread_key: e.thread_key } };
-  }
-  return null;
-}
-
 export interface InboundSeed extends JsonObject {
   v: 1;
   now: string;
@@ -134,9 +113,12 @@ export async function inboundSeed(deps: Pick<OrchDeps, 'sql' | 'gate' | 'now'>, 
       ORDER BY created_at, id`;
     const missions = await sql<{ id: string; status: string }[]>`
       SELECT id::text, status FROM missions WHERE created_by_session = ANY(${sessions}::uuid[]) ORDER BY created_at, id`;
-    earlier = { runs: sessions.length, actions, notifications: notes.map((n) => n.what ?? ''), missions };
+    const drafts = await sql<{ draft_id: string; version: number; text: string }[]>`
+      SELECT id::text AS draft_id, version, text FROM message_drafts WHERE session_id = ANY(${sessions}::uuid[])
+      ORDER BY created_at, version`;
+    earlier = { runs: sessions.length, drafts, actions, notifications: notes.map((n) => n.what ?? ''), missions };
   }
-  const reply = await replyTarget(sql, e);
+  const reply = await replyTarget(sql, e.id);
   return {
     v: 1, now: ownerLocalNow(now, deps.gate.timeZone),
     item: { event: e.id, source: e.connector, conversation: norm?.conversation ?? null, thread_key: e.thread_key,
@@ -164,10 +146,13 @@ export function inboundPrompt(eventId: string, seed: InboundSeed): string {
   return [
     `Inbound message (event ${eventId}), ${seed.now}. sbrain's seed follows as data (the texts are what people wrote):`,
     '- item: the message; reading: the Q-reader\'s reading, deadlines resolved by code; suggested_tier: how urgent it looks;',
-    '- reply: where a reply goes: action_submit with this type and these params plus your text (null: no reply target);',
+    '- reply: where a reply goes (null: no reply target). To reply, decide what to say, get the text with message_draft',
+    '  (reply_to: this event, brief: what to say), read it, then message_send it or ask for another with redo_of and',
+    '  feedback; never write or edit the text yourself. message_send answers newer_inbound when someone wrote in the',
+    '  thread since the draft: read the new messages and redo the draft;',
     '- thread: the whole conversation thread, oldest first, this message included;',
-    '- stopped_sends: replies queued on this thread that this message stopped before they went out (redo or drop them);',
-    '- earlier_attempt: what an earlier, interrupted attempt of this session already did: do not do it again.',
+    '- stopped_sends: replies queued on this thread that this message stopped before they went out (draft again or drop them);',
+    '- earlier_attempt: what an earlier, interrupted attempt of this session already did (drafts, actions): do not do it again.',
     '',
     '```json',
     JSON.stringify(seed, null, 1),
@@ -267,4 +252,31 @@ export async function stoppedByHalt(deps: OrchDeps): Promise<number> {
       recommend: 'Tell the main agent which ones to handle.', items: ids,
       text: fresh.map((i) => `- ${i.author ?? 'someone'}${i.conversation ? ` (${i.conversation})` : ''}: "${one(i.text, 120)}"`).join('\n') } });
   return n;
+}
+
+/**
+ * After each outbox pass (D-335): one `system` notification per message to a person whose execution ended `failed` or
+ * `unknown` (a halt's or a newer message's stop excluded), keyed on the action, so it is told once.
+ * Carries the conversation and the draft, never the text (forget reaches drafts, not notifications). Returns how many.
+ */
+export async function sendOutcomes(deps: OrchDeps): Promise<number> {
+  const rows = await deps.sql<{ action_id: string; status: string; error: string | null; conversation: string; draft: string | null }[]>`
+    SELECT e.action_id::text, e.status, e.error, a.params->>'draft_id' AS draft,
+           coalesce(a.params->>'conversation', 'sim:' || (a.params->>'channel')) AS conversation
+    FROM executions e JOIN actions a ON a.id = e.action_id
+    WHERE e.status IN ('failed', 'unknown') AND a.type = ANY(${[...DRAFT_SEND_TYPES]}::text[])
+      AND coalesce(e.error, '') NOT LIKE 'cancelled:%' AND coalesce(e.error, '') NOT LIKE 'invalidated:%'
+      AND coalesce(e.error, '') <> 'bundle_aborted'
+      AND NOT EXISTS (SELECT 1 FROM notifications n WHERE n.kind = 'system' AND n.dedup_key = 'send-outcome:' || e.action_id::text)
+    ORDER BY e.finished_at, e.action_id`;
+  for (const r of rows) {
+    const unknown = r.status === 'unknown';
+    await notify(notifierDeps(deps), { kind: 'system', tier: 'decide', ownerInitiated: true, dedupKey: `send-outcome:${r.action_id}`,
+      body: { what: unknown ? `A message to ${r.conversation} may not have been sent` : `A message to ${r.conversation} was not sent`,
+        why: unknown ? `sbrain could not tell whether it went out (${r.error ?? 'unknown'}); it never sends it again on its own.`
+          : `The send failed (${r.error ?? 'failed'}).`,
+        recommend: 'Tell the main agent whether to write it again.',
+        ...(r.draft === null ? {} : { text: `Draft ${r.draft}, action ${r.action_id}.` }) } });
+  }
+  return rows.length;
 }

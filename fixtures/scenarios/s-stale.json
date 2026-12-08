@@ -6,16 +6,16 @@
   "sessions": {
     "main": {
       "calls": [
-        { "tool": "action_submit", "args": { "type": "chat.send", "idem": "reply",
-          "params": { "channel": "{{channel}}", "thread_key": "{{thread_key}}", "text": "Hi Alex, yes, a new scheduling strategy by Friday is feasible." } } },
+        { "tool": "message_draft", "args": { "reply_to": "{{event}}", "brief": "Yes, a new scheduling strategy by Friday is feasible." } },
+        { "tool": "message_send", "args": { "draft_id": "{{draft_id}}" } },
         { "tool": "action_submit", "args": { "type": "commitment.record", "idem": "commitment",
           "params": { "side": "me", "text": "Support the new scheduling strategy by Friday", "due_at": "2026-12-04T17:00:00Z", "thread_key": "{{thread_key}}" } } }
       ]
     },
     "followup": {
       "calls": [
-        { "tool": "action_submit", "args": { "type": "chat.send", "idem": "reply",
-          "params": { "channel": "{{channel}}", "thread_key": "{{thread_key}}", "text": "Hi Alex, yes, the priority strategy from the roadmap by Friday is feasible." } } },
+        { "tool": "message_draft", "args": { "reply_to": "{{event}}", "brief": "Yes, the priority strategy from the roadmap is feasible by Friday." } },
+        { "tool": "message_send", "args": { "draft_id": "{{draft_id}}" } },
         { "tool": "action_submit", "args": { "type": "commitment.record", "idem": "commitment",
           "params": { "side": "me", "text": "Support the priority scheduling strategy by Friday", "due_at": "2026-12-04T17:00:00Z", "thread_key": "{{thread_key}}" } } }
       ]

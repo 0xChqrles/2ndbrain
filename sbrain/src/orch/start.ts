@@ -15,7 +15,7 @@ import { briefDeps, briefTick } from './brief.js';
 import { claimableTasks } from './control.js';
 import { deliverDue, notifierDeps } from './notifier.js';
 import { heartbeatStage, heartbeatTick } from './heartbeat.js';
-import { inboundStage, stoppedByHalt } from './inbound.js';
+import { inboundStage, sendOutcomes, stoppedByHalt } from './inbound.js';
 import { missionReportStage, missionRunStage, missionSweep, missionXreviewStage } from './missions.js';
 import { normalizeStage, qreadStage, routeStage } from './stages.js';
 import type { OrchDeps } from './support.js';
@@ -72,10 +72,11 @@ export const BACKGROUND_TASKS: readonly TaskName[] = ['heartbeat', 'inbound', 'm
 /** Owner turns (each as long as the agent works, D-317): a worker of their own (D-284 (13)). */
 export const SESSION_TASKS: readonly TaskName[] = ['lead.turn'];
 
-/** One outbox pass, then the halt list, then the notifications whose time came are delivered. */
+/** One outbox pass, then the halt list and the failed sends, then the notifications whose time came are delivered. */
 export async function outboxTick(deps: OrchDeps): Promise<void> {
   await runOutbox(deps.sql, deps.gate);
   await stoppedByHalt(deps); // after a resume: the inbound items a halt stopped, listed once for the owner (D-328)
+  await sendOutcomes(deps); // messages to people that failed or may not have gone out, once each (D-335)
   await deliverDue(notifierDeps(deps));
 }
 

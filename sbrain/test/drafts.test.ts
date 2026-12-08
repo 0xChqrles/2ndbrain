@@ -11,7 +11,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { sha256 } from '../src/core/hash.js';
 import { m0Registry } from '../src/gate/actions.js';
 import { forget } from '../src/gate/forget.js';
-import { openSession, type GateDeps } from '../src/gate/gateway.js';
+import { openSession, runOutbox, type GateDeps } from '../src/gate/gateway.js';
 import { createMcpServer, type AgentTools } from '../src/gate/mcp.js';
 import { agentTools } from '../src/orch/agenttools.js';
 import type { WriterInput } from '../src/orch/ports.js';
@@ -22,7 +22,7 @@ import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 const T0 = new Date(Date.now() - 3_600_000);
 const at = (min: number): Date => new Date(T0.getTime() + min * 60_000);
 
-describe.skipIf(!TEST_DB_URL)('message_draft (live database)', () => {
+describe.skipIf(!TEST_DB_URL)('message_draft and message_send (live database)', () => {
   let db: FreshDb;
   let server: Server;
   let mcpUrl: string;
@@ -69,9 +69,9 @@ describe.skipIf(!TEST_DB_URL)('message_draft (live database)', () => {
     await db.sql`UPDATE system_flags SET value = '{"level": "none"}' WHERE key = 'halt'`;
   });
 
-  const toolCall = async (token: string, args: unknown) => {
+  const toolCall = async (token: string, args: unknown, name = 'message_draft') => {
     const res = await fetch(mcpUrl, { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
-      params: { name: 'message_draft', arguments: args } }), headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` } });
+      params: { name, arguments: args } }), headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` } });
     const body = (await res.json()) as { result?: { content: { text: string }[]; isError: boolean } };
     return { payload: JSON.parse(body.result?.content[0]?.text ?? '{}') as Record<string, any>, isError: body.result?.isError === true };
   };
@@ -212,5 +212,55 @@ describe.skipIf(!TEST_DB_URL)('message_draft (live database)', () => {
       .toEqual([{ output: null }]);
     // Drafts by the event's inbound session go too, wherever they were going.
     expect(await db.sql`SELECT 1 FROM message_drafts WHERE id = ${String(r2.payload['draft_id'])}`).toEqual([]);
+  });
+
+  // ── message_send (plan W4–W6; D-334) ──
+
+  it('message_send queues the draft once, where it belongs; a crashed re-run sends it once; the text sent is the draft\'s', async () => {
+    const ask = await message({ thread: 'sim:runtime:7', text: 'Did the backup run?', min: 9, author: alex });
+    const s = await runSession(ask);
+    const d = await toolCall(s.token, { reply_to: ask, brief: 'Yes, at 02:00.' });
+    const sent = await toolCall(s.token, { draft_id: d.payload['draft_id'] }, 'message_send');
+    expect(sent.payload).toMatchObject({ ok: true, type: 'chat.send', status: 'queued', deduped: false });
+    const [a] = await db.sql<{ params: Record<string, unknown> }[]>`SELECT params FROM actions WHERE id = ${String(sent.payload['action_id'])}`;
+    expect(a?.params).toEqual({ channel: 'runtime', thread_key: 'sim:runtime:7', text: d.payload['text'], draft_id: d.payload['draft_id'] });
+    expect((await toolCall(s.token, { draft_id: d.payload['draft_id'] }, 'message_send')).payload)
+      .toMatchObject({ ok: true, deduped: true, action_id: sent.payload['action_id'] });
+    // The session crashed after the send was queued (gate.send.after_propose): its re-run drafts and sends again.
+    const rerun = await runSession(ask);
+    const d2 = await toolCall(rerun.token, { reply_to: ask, brief: 'Yes, the backup ran at 02:00.' });
+    expect(d2.payload).toMatchObject({ deduped: true, draft_id: d.payload['draft_id'] });
+    expect((await toolCall(rerun.token, { draft_id: d2.payload['draft_id'] }, 'message_send')).payload)
+      .toMatchObject({ ok: true, deduped: true, action_id: sent.payload['action_id'] });
+    expect(await runOutbox(db.sql, gate)).toEqual([{ actionId: sent.payload['action_id'], status: 'succeeded', externalRef: expect.any(String) }]);
+    const out = await db.sql<{ text: string }[]>`SELECT text FROM sim_outbox WHERE thread_key = 'sim:runtime:7'`;
+    expect(out).toEqual([{ text: d.payload['text'] }]);
+    const [row] = await db.sql<{ text_hash: Buffer }[]>`SELECT text_hash FROM message_drafts WHERE id = ${String(d.payload['draft_id'])}`;
+    expect(sha256(out[0]?.text ?? '')).toEqual(row?.text_hash);
+    expect(calls).toHaveLength(1);
+    // A new message goes to the conversation's top level; an unknown draft sends nothing.
+    const top = await toolCall(s.token, { conversation: 'sim:runtime', brief: 'The backup report is in the doc.' });
+    const sentTop = await toolCall(s.token, { draft_id: top.payload['draft_id'] }, 'message_send');
+    const [t] = await db.sql<{ params: Record<string, unknown> }[]>`SELECT params FROM actions WHERE id = ${String(sentTop.payload['action_id'])}`;
+    expect(t?.params).toMatchObject({ channel: 'runtime', thread_key: null });
+    expect((await toolCall(s.token, { draft_id: '00000000-0000-4000-8000-000000000001' }, 'message_send')).payload)
+      .toEqual({ ok: false, error: 'unknown_draft' });
+  });
+
+  it('an inbound message after the draft: message_send answers newer_inbound; the redo\'s Writer input holds it', async () => {
+    const ask = await message({ thread: 'sim:runtime:8', text: 'Can we meet Thursday?', min: 10, author: alex });
+    const s = await runSession(ask);
+    const v1 = await toolCall(s.token, { reply_to: ask, brief: 'Yes, Thursday 10:00.' });
+    const later = await message({ thread: 'sim:runtime:8', text: 'Actually Friday works better for me.', min: 11, author: alex });
+    expect(await toolCall(s.token, { draft_id: v1.payload['draft_id'] }, 'message_send'))
+      .toEqual({ isError: true, payload: { ok: false, error: 'newer_inbound', events: [later] } });
+    expect(await db.sql`SELECT 1 FROM actions WHERE params->>'draft_id' = ${String(v1.payload['draft_id'])}`).toEqual([]);
+    const v2 = await toolCall(s.token, { redo_of: v1.payload['draft_id'], feedback: 'Alex now asks for Friday: say Friday 10:00 is fine.' });
+    expect(calls.at(-1)?.conversation.map((m) => m.text)).toEqual(['Can we meet Thursday?', 'Actually Friday works better for me.']);
+    expect((await toolCall(s.token, { draft_id: v2.payload['draft_id'] }, 'message_send')).payload).toMatchObject({ ok: true, deduped: false });
+    // An outbound message (the owner's own) is not a newer inbound one.
+    const v3 = await toolCall(s.token, { reply_to: ask, brief: 'And the room is booked.', idem: 'room' });
+    await message({ thread: 'sim:runtime:8', text: 'Typed by hand.', min: 12, out: true });
+    expect((await toolCall(s.token, { draft_id: v3.payload['draft_id'] }, 'message_send')).payload).toMatchObject({ ok: true });
   });
 });

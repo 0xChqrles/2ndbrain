@@ -11,6 +11,7 @@ import { m0Registry } from '../src/gate/actions.js';
 import { invalidateByInbound, openSession, propose, revokeTree, runOutbox, type GateDeps } from '../src/gate/gateway.js';
 import type { ActionSpec } from '../src/gate/registry.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
+import { drafting } from './support/drafts.js';
 
 const T0 = new Date('2026-12-01T09:00:00Z');
 const MIN = 60_000;
@@ -87,7 +88,7 @@ describe.skipIf(!TEST_DB_URL)('bundle lifecycle (live database)', () => {
                    VALUES (${s.id}, 'cos', 'agent', 'inbound', ${ask.eventId}, ${s.treeId}, ${'0'.repeat(64)}, '{}', 'running')`;
     }
     const r = await propose(db.sql, deps, { sessionId: s.id, what: 'Alex asks a question', why: 'Direct ask', recommend: 'Reply',
-      actions });
+      actions: await drafting(db.sql, s.id, actions) });
     if (!r.ok) throw new Error(`propose failed: ${r.reason}`);
     return { ...r, treeId: s.treeId };
   }

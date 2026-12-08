@@ -9,7 +9,7 @@ import { crashPoint } from '../core/crash.js';
 import { githubIssueCreate, type GitHubExecutorConfig } from './github.js';
 import { slackActions, type SlackExecutorConfig } from './slack.js';
 import { telegramMessageSend, type TelegramExecutorConfig } from './telegram.js';
-import { extractMentions, extractUrls, NotSentError, Registry, type ActionSpec } from './registry.js';
+import { assertWriterDraft, extractMentions, extractUrls, NotSentError, Registry, type ActionSpec } from './registry.js';
 
 const ChannelName = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,79}$/);
 const ThreadKey = z.string().min(1).max(200);
@@ -18,6 +18,8 @@ export const ChatSendParams = z.strictObject({
   channel: ChannelName,
   thread_key: ThreadKey.nullable(),
   text: z.string().min(1),
+  /** The Writer draft the text comes from (message_send, D-334). */
+  draft_id: z.uuid(),
 });
 export type ChatSendParams = z.infer<typeof ChatSendParams>;
 
@@ -46,6 +48,7 @@ export const chatSend: ActionSpec<ChatSendParams> = {
   // two-phase path (claim, send, record; `unknown` + reconcile) that the Slack and Telegram executors will (#17).
   async execute(p, { sql, idemKey, domain }) {
     if (domain !== 'synthetic') throw new NotSentError('no executor for domain');
+    await assertWriterDraft(sql, p.draft_id, p.text); // a message to a person is the Writer's draft (D-334)
     const [row] = await sql<{ id: string }[]>`
       WITH ins AS (
         INSERT INTO sim_outbox (idem_key, channel, thread_key, text)
@@ -101,6 +104,10 @@ export const commitmentRecord: ActionSpec<CommitmentRecordParams> = {
     return { externalRef: `commitment:${row.id}`, result: null };
   },
 };
+
+/** The messages to people: they carry a Writer draft and only `message_send` proposes them (ACTIONS §9.3; D-334). */
+export const DRAFT_SEND_TYPES: ReadonlySet<string> = new Set(['chat.send', 'slack.message.send', 'slack.message.reply',
+  'telegram.message.send']);
 
 export function m0Registry(): Registry {
   return new Registry().register(chatSend).register(commitmentRecord);

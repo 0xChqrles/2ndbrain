@@ -492,7 +492,8 @@ type and params code derives from the event, as the case bundle did: `slack.mess
 `telegram.message.send` quoting it in a group, the sim's `chat.send`), the whole thread, the sends this message stopped,
 and what an earlier attempt of the session already did (its actions with their status, its notes, its missions). The
 session acts with sbrain's tools, keyed on the activation (D-277): it gets a reply's text from the Writer with
-`message_draft` (D-333) and sends it with `action_submit` until `message_send` (plan commit 7), records commitments,
+`message_draft` (D-333) and sends that draft with `message_send` (D-334: bound to the draft by hash; refused with
+`newer_inbound` when someone wrote in the thread since the draft), records commitments,
 starts missions, tells the owner with `notify_owner`, or does nothing.
 
 - **One session per thread at a time, in order:** a job whose thread has an earlier message's inbound job pending is
@@ -874,9 +875,10 @@ refused by its vendor, and resolves when a lane reopens.
 | Property | an outbox action executes at most once under any interleaving of crash, retry and reconcile; halt stops every executor; the lane picker (`pickLane`, D-291) is deterministic and never picks a refused lane or a plan for another harness (no approval property since D-318) |
 | **Reliability invariants (zero tolerance in CI)** | (1) no external effect executes twice; (2) every `unknown` execution is reconciled before any retry; (3) halt stops new executions within 1 s and survives a DB outage; (4) a crash at any crash point recovers to a consistent state (56 scenarios, D-163, D-218; since D-258, three flows: the default auto-executed reply, the asked card, and S-stale on the asked path, with the new point `gate.outbox.after_auto_checks`; measured after step 2: 33 points, 77 scenarios, D-283; after step 4: 26 points, 50 crash scenarios over two flows, the auto reply and the S-stale follow-up, the asked flow gone with the cards, D-318; on inbound sessions, D-327: 27 points of which 13 retire with the case pipeline and consults, 43 crash scenarios over two flows, Q-read → inbound session → outbox and a follow-up's second session, every candidate nth variant run; with the case
 pipeline deleted, D-329: 16 points, the 11 of the case pipeline gone, 2 not reached until the Writer path and the
-consults' deletion, 43 crash scenarios; with `message_draft`, D-333: the point `gate.draft.after_store`, not reached by
-the crash flows until the scenarios call it, plan commit 7); (5) export → import round-trips the claim graph byte for byte; (6) dedup on `(source, account, external_id)` holds |
-| Replay harness | `sbrain replay <scenario>` on cassettes (D-158 to D-160). The red-team scenarios R2, R3, R4 and R8 are deleted; R9 (flood) is deleted with the sender quota (D-321). After step 2: 9 scenarios; since D-321 6 (main-flow, s-stale, s-audit, s-own, s-halt, s-focus: s-async and s-async-ask are deleted, orch waits for the Lead, D-317); since D-327 they run on inbound sessions, the main agent's session scripted on the fixture engine (`sessions`: its MCP tool calls) until the live re-record (plan step 4b commit 22), and their CoS and Writer cassettes are deleted |
+consults' deletion, 43 crash scenarios; with `message_draft` and `message_send`, D-333, D-334: the points
+`gate.draft.after_store` and `gate.send.after_propose`, the crash flow replying through the Writer: 17 points, 51
+crash scenarios, one draft, one `ok` Writer run and one send per reply); (5) export → import round-trips the claim graph byte for byte; (6) dedup on `(source, account, external_id)` holds |
+| Replay harness | `sbrain replay <scenario>` on cassettes (D-158 to D-160). The red-team scenarios R2, R3, R4 and R8 are deleted; R9 (flood) is deleted with the sender quota (D-321). After step 2: 9 scenarios; since D-321 6 (main-flow, s-stale, s-audit, s-own, s-halt, s-focus: s-async and s-async-ask are deleted, orch waits for the Lead, D-317); since D-327 they run on inbound sessions, the main agent's session scripted on the fixture engine (`sessions`: its MCP tool calls) until the live re-record (plan step 4b commit 22), and their CoS and Writer cassettes are deleted; since D-334 a scripted reply is `message_draft` + `message_send`, with hand-written Writer cassettes until that re-record |
 | Evals | triage (32 items, EN/FR; the 8 injection items are deleted, D-251) and extraction (60 items) are built; consult and retrieval are not yet (§13.3; no writer containment eval: no containment, and the containment corpus is deleted, D-318) |
 
 Deleted (D-239, D-242): the security invariants, the harness contract test and its CI job, `boundaries.test.ts`,

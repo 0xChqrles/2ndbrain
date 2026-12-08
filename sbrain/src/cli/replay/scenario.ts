@@ -73,7 +73,7 @@ const InboundCheck = z.strictObject({ of: Name, runs: z.array(z.string()) });
 const Expect = z.strictObject({
   /** Shown in the report. */
   name: z.string().min(1).max(80),
-  /** The proposals of the message's inbound sessions (one per action_submit). */
+  /** The proposals of the message's inbound sessions (one per action_submit or message_send). */
   proposal: z.union([ProposalCheck, z.array(ProposalCheck)]).optional(),
   inbound: z.union([InboundCheck, z.array(InboundCheck)]).optional(),
   /** The Q-read result of a named message. */
@@ -172,7 +172,8 @@ export const Scenario = z.strictObject({
   start: Iso,
   /**
    * The scripted inbound sessions (fixture engine, D-327), by the name of the message they answer: the MCP tool calls
-   * each makes, in order (`{{channel}}` and `{{thread_key}}` in a string stand for the message's), then its last message.
+   * each makes, in order (`{{channel}}`, `{{thread_key}}` and `{{event}}` in a string stand for the message's; `{{draft_id}}`
+   * for the draft the last message_draft returned, D-334), then its last message.
    * A message the Q-reader marks for action without a script here gets a session that does nothing.
    */
   sessions: z.record(Name, z.strictObject({

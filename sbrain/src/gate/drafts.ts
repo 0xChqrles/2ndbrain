@@ -11,19 +11,33 @@
 //             activation across a crash: runStep reuses an `ok` output, and the Writer is not called twice.
 //   target    the conversation key and thread: the replied-to event's (its normalize stage), else the conversation
 //             given, at its top level.
+//
+// `message_send` (ACTIONS §9.3, §9.5; plan W4–W6; D-334) sends a stored draft: one action of the conversation's type
+// (`slack.message.reply` / `.send`, `telegram.message.send`, `chat.send` for the sim) with the draft's text and id, idem
+// `send:<slot>` (one send per slot and activation). Where it goes is computed here from the message replied to, never
+// given by the agent. It holds the thread's lock (the one a new inbound message takes to stop stale sends) across its
+// check and the proposal: an inbound message on the thread after the draft's `seen_at` refuses it (`newer_inbound`,
+// with the new event ids) and the agent asks for a redo. The executors check the text against the draft's hash
+// (registry.ts assertWriterDraft), and `action_submit` refuses these four types.
 
 import { z } from 'zod';
-import type { Sql } from '../core/db.js';
+import type { Db, Sql } from '../core/db.js';
 import { crashPoint } from '../core/crash.js';
-import { canonicalJson, sha256 } from '../core/hash.js';
-import { activationOf } from './activation.js';
+import { canonicalJson, sha256, type JsonObject } from '../core/hash.js';
+import { activationOf, effectKey } from './activation.js';
+import { lockHaltFlag, lockThread, proposeTx, type GateDeps } from './gateway.js';
+import { slackEscape, slackReplyTarget } from './slack.js';
+import { telegramTopicOf } from './telegram.js';
 
 export const MessageDraftArgs = z.strictObject({
   /** What the message must say: the facts, the answer, the commitments, in plain words. The Writer decides how. */
   brief: z.string().min(1).optional(),
   /** The event id of the message being answered (a reply goes where that message is). */
   reply_to: z.uuid().optional(),
-  /** A conversation key (`slack:<team>:<channel>`, `telegram:<peer>`, …) for a new message; implied by reply_to. */
+  /**
+   * A conversation key (`slack:<team>:<channel>`, `telegram:<peer>`, `sim:<channel>`) for a new message, or
+   * `slack:<team>:<user id>[,<user id>…]` to open (or reuse) a DM or group DM with those people; implied by reply_to.
+   */
   conversation: z.string().min(1).optional(),
   /** A draft to write again, with `feedback` saying what to change. */
   redo_of: z.uuid().optional(),
@@ -159,4 +173,101 @@ export async function draftMessage(sql: Sql, writer: WriterHook | undefined,
   const [row] = await sql.unsafe<DraftRow[]>(`SELECT ${COLS} FROM message_drafts WHERE id = $1`, [draftId]);
   if (!row) throw new Error('draft insert failed');
   return { ok: true, ...view(row, row.text !== w.text) };
+}
+
+// ─────────────────────────────── message_send ───────────────────────────────
+
+export const MessageSendArgs = z.strictObject({
+  /** The draft to send, as message_draft returned it. */
+  draft_id: z.uuid(),
+  /** One line each for the record. */
+  what: z.string().min(1).optional(),
+  why: z.string().min(1).optional(),
+});
+export type MessageSendArgs = z.infer<typeof MessageSendArgs>;
+
+/** Where a reply to an event goes, without its text: the action type and the params code derives (null: nowhere). */
+export async function replyTarget(sql: Db, eventId: string): Promise<{ type: string; params: JsonObject } | null> {
+  const [e] = await sql<{ connector: string; object_key: string; thread_key: string | null; conversation: string | null;
+    ctype: string | null; title: string | null }[]>`
+    SELECT s.connector, e.object_key, e.thread_key, ns.result->'conversation'->>'key' AS conversation,
+           ns.result->'conversation'->>'type' AS ctype, ns.result->'conversation'->>'title' AS title
+    FROM events e JOIN sources s ON s.id = e.source_id
+      LEFT JOIN event_stages ns ON ns.event_id = e.id AND ns.stage = 'normalize'
+    WHERE e.id = ${eventId}`;
+  if (!e || e.thread_key === null || e.conversation === null) return null;
+  const conversation = e.conversation;
+  if (e.connector === 'slack') {
+    const t = slackReplyTarget(conversation, e.thread_key);
+    return t === null ? null : { type: 'slack.message.reply', params: { conversation, thread_ts: t.thread_ts } };
+  }
+  if (e.connector === 'telegram_user') {
+    const t = telegramTopicOf(conversation, e.thread_key);
+    if (t === null) return null;
+    // In a group the reply quotes the ask; a private chat gets a plain message, as a person would answer (D-271).
+    const ask = e.object_key.startsWith(`${conversation}:`) ? Number(e.object_key.slice(conversation.length + 1)) : NaN;
+    const quote = e.ctype !== 'user' && Number.isSafeInteger(ask) && ask > 0 ? ask : null;
+    return { type: 'telegram.message.send', params: { conversation, topic_id: t.topic_id, reply_to_msg_id: quote } };
+  }
+  if (e.connector === 'sim') return { type: 'chat.send', params: { channel: e.title ?? '', thread_key: e.thread_key } };
+  return null;
+}
+
+/** Where a new message (no reply_to) goes: the conversation's top level. */
+function newMessageTarget(conversation: string): { type: string; params: JsonObject } | null {
+  if (conversation.startsWith('slack:')) return { type: 'slack.message.send', params: { conversation } };
+  if (conversation.startsWith('telegram:')) {
+    return { type: 'telegram.message.send', params: { conversation, topic_id: null, reply_to_msg_id: null } };
+  }
+  if (conversation.startsWith('sim:')) return { type: 'chat.send', params: { channel: conversation.slice(4), thread_key: null } };
+  return null;
+}
+
+interface SendRow extends DraftRow {
+  seen_at: Date | null;
+}
+
+export type SendResult =
+  | { ok: true; proposal_id: string; action_id: string | null; type: string; status: string; deduped: boolean }
+  | { ok: false; error: string; events?: string[] };
+
+/** The `message_send` tool (see the header). Halt is checked by the caller (the MCP endpoint) and again by propose. */
+export async function sendDraft(sql: Sql, deps: GateDeps, session: { id: string; agentId: string }, args: MessageSendArgs)
+  : Promise<SendResult> {
+  const [d] = await sql.unsafe<SendRow[]>(`SELECT ${COLS}, seen_at FROM message_drafts WHERE id = $1`, [args.draft_id]);
+  if (!d) return { ok: false, error: 'unknown_draft' };
+  const target = d.reply_to !== null ? await replyTarget(sql, d.reply_to) : newMessageTarget(d.conversation);
+  if (target === null) return { ok: false, error: 'no_reply_target' };
+  // The Writer's text as posted: Slack mrkdwn shows `&`, `<` and `>` only escaped (the executor unescapes to check it).
+  const text = target.type.startsWith('slack.') ? slackEscape(d.text) : d.text;
+  const idem = effectKey(d.agent_id, d.activation, 'message_send', d.slot);
+  const r = await sql.begin(async (tx): Promise<SendResult> => {
+    await lockHaltFlag(tx); // lock order: halt flag → thread → proposal
+    await lockThread(tx, d.thread_key);
+    // This draft already went to the outbox (a crashed activation's re-run): its proposal, whatever came since.
+    const [done] = await tx<{ id: string; status: string; action_id: string; type: string }[]>`
+      SELECT p.id::text, p.status, a.id::text AS action_id, a.type FROM proposals p JOIN actions a ON a.proposal_id = p.id
+      WHERE a.params ? 'draft_id' AND a.params->>'draft_id' = ${d.id} AND p.dedup_key = ${sha256(`submit|${session.agentId}|${idem}`)}
+      ORDER BY p.created_at DESC LIMIT 1`;
+    if (done) return { ok: true, proposal_id: done.id, action_id: done.action_id, type: done.type, status: done.status, deduped: true };
+    const newer = await tx<{ id: string }[]>`
+      SELECT id::text FROM events
+      WHERE thread_key = ${d.thread_key} AND direction = 'in' AND erased_at IS NULL
+        AND (${d.seen_at}::timestamptz IS NULL OR occurred_at > ${d.seen_at}::timestamptz)
+      ORDER BY occurred_at, id`;
+    if (newer.length > 0) return { ok: false, error: 'newer_inbound', events: newer.map((e) => e.id) };
+    const p = await proposeTx(tx, deps, { sessionId: session.id, idem,
+      actions: [{ type: target.type, params: { ...target.params, text, draft_id: d.id } }],
+      what: args.what ?? `${session.agentId}: ${d.reply_to === null ? 'message' : 'reply'} in ${d.conversation}`,
+      why: args.why ?? `Writer draft ${d.id} (v${d.version}), sent with message_send`,
+      recommend: 'Ran at once (D-241)' });
+    if (!p.ok) return { ok: false, error: p.denied[0]?.reason ?? p.reason };
+    return { ok: true, proposal_id: p.proposalId, action_id: p.actionIds[0] ?? null, type: target.type,
+      status: p.status, deduped: p.deduped };
+  });
+  // restart: the send is queued; the re-run's same call finds its proposal (above) and queues nothing more
+  if (r.ok && !r.deduped) crashPoint('gate.send.after_propose');
+  if (!r.ok || r.action_id === null) return r;
+  const [a] = await sql<{ status: string }[]>`SELECT status FROM actions WHERE id = ${r.action_id}`;
+  return { ...r, status: a?.status === 'approved' ? 'queued' : a?.status ?? r.status };
 }

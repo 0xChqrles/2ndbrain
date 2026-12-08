@@ -53,8 +53,10 @@ function dirLines(workdir: string): string[] {
 /** sbrain's tools, named for agents whose charter predates them (the code-built part of L0). */
 const TOOL_LINES = [
   "sbrain's tools are on its MCP server (mcp__sbrain__*): memory_search, memory_get and memory_propose; mission_start;",
-  'notify_owner; action_submit (act in the world, at most once). A tool that changes something (action_submit, mission_start, notify_owner) does it',
-  'once per call in this turn, even if this turn is run again: to do the same thing twice, pass a different idem.',
+  'notify_owner; message_draft and message_send (a message to a person: the Writer writes it from your brief, you read',
+  'it and send it, never editing it); action_submit (any other act in the world, at most once). A tool that changes',
+  'something (action_submit, message_draft, message_send, mission_start, notify_owner) does it once per call in this',
+  'turn, even if this turn is run again: to do the same thing twice, pass a different idem.',
 ];
 
 /**
@@ -109,7 +111,7 @@ const BACKGROUND_PURPOSE: Readonly<Record<BackgroundPurpose, string[]>> = {
     'doing and do it (act, delegate, start a mission), tell the owner what matters, and do nothing when nothing does.'],
   inbound: ['This is an inbound session: a message came in that sbrain\'s Q-reader marked for action, and it is yours to',
     'handle (orch/inbound.ts, D-327). Read the item, its thread and what an earlier attempt already did, then do what the',
-    'owner would want: reply with action_submit (the reply target is given), record commitments, start a mission, or',
+    'owner would want: reply (message_draft with reply_to, then message_send), record commitments, start a mission, or',
     'nothing. Tell the owner what you did with notify_owner when it matters.'],
   mission: ['You are a mission: one piece of work with a brief, started for the agent that owns it. Work until the brief is',
     'done or you are blocked; your last message is your report to that agent.'],

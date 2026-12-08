@@ -171,7 +171,8 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
     const script = hit ? s.sessions[hit[0]] : undefined;
     if (!hit || !script) return { calls: [], text: 'Nothing to do (fixture: no script for this message).' };
     const n = hit[1];
-    const fill = (v: unknown): unknown => typeof v === 'string' ? v.replaceAll('{{channel}}', n.channel).replaceAll('{{thread_key}}', n.threadKey)
+    const fill = (v: unknown): unknown => typeof v === 'string'
+      ? v.replaceAll('{{channel}}', n.channel).replaceAll('{{thread_key}}', n.threadKey).replaceAll('{{event}}', eventId ?? '')
       : Array.isArray(v) ? v.map(fill) : v !== null && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fill(x)])) : v;
     return { calls: script.calls.map((x) => ({ name: x.tool, arguments: fill(x.args) as Record<string, unknown> })), text: script.text,
       ...(script.delay_ms ? { delayMs: script.delay_ms } : {}) };

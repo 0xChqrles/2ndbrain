@@ -77,12 +77,12 @@ export async function isHalted(tx: Tx, deps: GateDeps): Promise<boolean> {
  * their rows: nothing queued before a halt survives it. Taken before any proposal lock (lock order: halt flag →
  * thread → proposal → execution).
  */
-async function lockHaltFlag(tx: Tx): Promise<void> {
+export async function lockHaltFlag(tx: Tx): Promise<void> {
   await tx`SELECT 1 FROM system_flags WHERE key = 'halt' FOR SHARE`;
 }
 
-/** Serializes, per thread, the storing of new inbound messages (invalidateByInboundTx). */
-async function lockThread(tx: Tx, threadKey: string): Promise<void> {
+/** Serializes, per thread, the storing of new inbound messages (invalidateByInboundTx) and message_send's check (D-334). */
+export async function lockThread(tx: Tx, threadKey: string): Promise<void> {
   await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`thread:${threadKey}`}, 0))`;
 }
 
@@ -208,6 +208,15 @@ interface SessionRow {
 const oneLine = (s: string): string => s.replace(/\s*[\r\n]+\s*/g, ' ').trim();
 
 export async function propose(sql: Sql, deps: GateDeps, input: ProposeInput): Promise<ProposeResult> {
+  return sql.begin((tx) => proposeTx(tx, deps, input));
+}
+
+/**
+ * propose inside the caller's transaction (message_send holds its thread's lock across the newer-inbound check and the
+ * proposal, D-334). Takes the halt flag's share lock first (lock order: halt flag → thread → proposal → execution);
+ * a caller that locks a thread first takes `lockHaltFlag` before it.
+ */
+export async function proposeTx(tx: Tx, deps: GateDeps, input: ProposeInput): Promise<ProposeResult> {
   const now = clock(deps);
   // A bundle has at least one action; its seq is a smallint (the bound is the column's, not a cap, D-319).
   if (input.actions.length === 0 || input.actions.length > 32_767) {
@@ -220,98 +229,96 @@ export async function propose(sql: Sql, deps: GateDeps, input: ProposeInput): Pr
   }
   const idem = input.idem ?? null;
   if (idem !== null && (idem.length < 1 || idem.length > 200)) return { ok: false, reason: 'idem', denied: [] };
-  return sql.begin(async (tx): Promise<ProposeResult> => {
-    await lockHaltFlag(tx);
-    const session = await loadSession(tx, input.sessionId);
-    if (!session) return { ok: false, reason: 'session_invalid', denied: [] };
-    const halted = await isHalted(tx, deps);
-    const ctx = { now, halted, phase: 'propose' as const, domain: session.domain };
-    const evaluated = input.actions.map((a) => evaluate(deps.registry, evalSession(session), a, ctx));
-    const decision = bundleDecision(evaluated.map((e) => e.kind));
+  await lockHaltFlag(tx);
+  const session = await loadSession(tx, input.sessionId);
+  if (!session) return { ok: false, reason: 'session_invalid', denied: [] };
+  const halted = await isHalted(tx, deps);
+  const ctx = { now, halted, phase: 'propose' as const, domain: session.domain };
+  const evaluated = input.actions.map((a) => evaluate(deps.registry, evalSession(session), a, ctx));
+  const decision = bundleDecision(evaluated.map((e) => e.kind));
 
-    if (decision === 'deny') {
-      const denied = evaluated.flatMap((e, seq) => (e.kind === 'deny' ? [{ seq, reason: e.reason }] : []));
-      for (const [seq, e] of evaluated.entries()) {
-        if (e.kind !== 'deny') continue;
-        const a = input.actions[seq];
-        await tx`
-          INSERT INTO actions (proposal_id, session_id, type, type_version, params, derived, domain, seq,
-                               action_hash, decision, decision_trace, status)
-          VALUES (NULL, ${session.id}, ${a?.type.slice(0, 100) ?? ''}, ${e.spec?.version ?? 1},
-                  ${tx.json({})}, ${tx.json({})}, ${session.domain}, ${seq}, ${sha256(`denied:${seq}`)},
-                  'deny', ${tx.json(e.trace as unknown as JsonValue)}, 'denied')`;
-      }
-      await audit(tx, { actor: 'gate', event: 'proposal.denied', sessionId: session.id,
-        payload: { denied: denied.map((d) => `${d.seq}:${d.reason}`) } });
-      return { ok: false, reason: 'denied', denied };
-    }
-
-    const [{ id: proposalId } = { id: '' }] = await tx<{ id: string }[]>`SELECT uuidv7()::text AS id`;
-    const members = evaluated.map((e, seq) => {
-      const spec = e.spec, params = e.params, derived = e.derived;
-      if (!spec || !params || !derived) throw new Error('evaluated action is missing its spec');
-      const hash = actionHash({ type: spec.type, type_version: spec.version, params, recipients: derived.recipients,
-        domain: session.domain });
-      return { seq, spec, params, derived, hash, evaluated: e };
-    });
-    const bundle = bundleHash({ proposalId, actionHashes: members.map((m) => m.hash), semantics: 'all_or_nothing' });
-    const cardText = renderCard(deps, { what: input.what, why: input.why, recommend: input.recommend },
-      members.map((m) => ({ type: m.spec.type, params: m.params, derived: m.derived })));
-    // The thread the bundle answers on: the first send's own (ActionSpec.threadKey; plan A7, D-327).
-    const threadKey = members.map((m) => m.spec.threadKey?.(m.params) ?? null).find((k) => k !== null) ?? null;
-    // The dedup slot (one live proposal per key) and the members' idempotency anchor: the caller's idem, else this
-    // proposal alone (a caller that gave no idem asked for no dedup).
-    const dedupKey = idem !== null ? sha256(`submit|${session.agent_id}|${idem}`) : sha256(`proposal:${proposalId}`);
-    const autoKeys = members.map((m) => autoIdemKey(m.hash, dedupKey, m.seq));
-    // A crash re-run whose first proposal has since died (halted, invalidated) frees the dedup slot but not its idem
-    // keys: hand back that proposal rather than queue the same effect again (never re-sent blindly, §9.6).
-    for (const key of autoKeys) {
-      const [done] = await tx<{ id: string; card_text: string; status: string }[]>`
-        SELECT p.id, p.card_text, p.status FROM executions x JOIN actions a ON a.id = x.action_id
-          JOIN proposals p ON p.id = a.proposal_id
-        WHERE x.idem_key = ${key}`;
-      if (done) return deduped(tx, done);
-    }
-
-    const status = 'approved';
-    const inserted = await tx<{ id: string }[]>`
-      INSERT INTO proposals (id, session_id, agent, what, why, recommend, semantics, bundle_hash, card_text,
-                             thread_key, status, dedup_key, created_at)
-      VALUES (${proposalId}, ${session.id}, ${session.agent_id}, ${input.what}, ${input.why},
-              ${input.recommend}, 'all_or_nothing', ${bundle}, ${cardText}, ${threadKey}, ${status}, ${dedupKey}, ${now})
-      ON CONFLICT (dedup_key) WHERE status = 'approved' DO NOTHING
-      RETURNING id`;
-    if (inserted.length === 0) {
-      const [existing] = await tx<{ id: string; card_text: string; status: string }[]>`
-        SELECT id, card_text, status FROM proposals WHERE dedup_key = ${dedupKey} AND status = 'approved'`;
-      if (!existing) throw new Error('dedup conflict without a live proposal');
-      return deduped(tx, existing);
-    }
-
-    const insertedMembers: { actionId: string; type: string; params: JsonObject }[] = [];
-    for (const m of members) {
-      const [row] = await tx<{ id: string }[]>`
+  if (decision === 'deny') {
+    const denied = evaluated.flatMap((e, seq) => (e.kind === 'deny' ? [{ seq, reason: e.reason }] : []));
+    for (const [seq, e] of evaluated.entries()) {
+      if (e.kind !== 'deny') continue;
+      const a = input.actions[seq];
+      await tx`
         INSERT INTO actions (proposal_id, session_id, type, type_version, params, derived, domain, seq,
                              action_hash, decision, decision_trace, status)
-        VALUES (${proposalId}, ${session.id}, ${m.spec.type}, ${m.spec.version}, ${tx.json(m.params)},
-                ${tx.json(m.derived as unknown as JsonValue)}, ${session.domain}, ${m.seq}, ${m.hash},
-                ${decision}, ${tx.json(m.evaluated.trace as unknown as JsonValue)}, 'approved')
-        RETURNING id`;
-      if (!row) throw new Error('action insert failed');
-      insertedMembers.push({ actionId: row.id, type: m.spec.type, params: m.params });
-      // Queued at once (D-241, D-318): the outbox claims it; no approval exists.
-      await tx`
-        INSERT INTO executions (action_id, authorization_kind, idem_key, status, queued_at)
-        VALUES (${row.id}, 'auto', ${autoKeys[m.seq] ?? null}, 'queued', ${now})`;
+        VALUES (NULL, ${session.id}, ${a?.type.slice(0, 100) ?? ''}, ${e.spec?.version ?? 1},
+                ${tx.json({})}, ${tx.json({})}, ${session.domain}, ${seq}, ${sha256(`denied:${seq}`)},
+                'deny', ${tx.json(e.trace as unknown as JsonValue)}, 'denied')`;
     }
-    // Bound claims (D-58): computed here from the commitment.record members, never listed by the agent.
-    await bindCommitments(tx, { proposalId, sessionId: session.id, members: insertedMembers });
-    crashPoint('gate.propose.after_bind_claims'); // inside the propose transaction: no proposal, no bound claim survives
-    await audit(tx, { actor: 'gate', event: 'proposal.create', sessionId: session.id, ref: proposalId,
-      payload: { bundle_hash: bundle.toString('hex'), actions: members.length, decision, mode: 'auto' } });
-    return { ok: true, proposalId, deduped: false, decision, cardText, status,
-      actionIds: insertedMembers.map((m) => m.actionId) };
+    await audit(tx, { actor: 'gate', event: 'proposal.denied', sessionId: session.id,
+      payload: { denied: denied.map((d) => `${d.seq}:${d.reason}`) } });
+    return { ok: false, reason: 'denied', denied };
+  }
+
+  const [{ id: proposalId } = { id: '' }] = await tx<{ id: string }[]>`SELECT uuidv7()::text AS id`;
+  const members = evaluated.map((e, seq) => {
+    const spec = e.spec, params = e.params, derived = e.derived;
+    if (!spec || !params || !derived) throw new Error('evaluated action is missing its spec');
+    const hash = actionHash({ type: spec.type, type_version: spec.version, params, recipients: derived.recipients,
+      domain: session.domain });
+    return { seq, spec, params, derived, hash, evaluated: e };
   });
+  const bundle = bundleHash({ proposalId, actionHashes: members.map((m) => m.hash), semantics: 'all_or_nothing' });
+  const cardText = renderCard(deps, { what: input.what, why: input.why, recommend: input.recommend },
+    members.map((m) => ({ type: m.spec.type, params: m.params, derived: m.derived })));
+  // The thread the bundle answers on: the first send's own (ActionSpec.threadKey; plan A7, D-327).
+  const threadKey = members.map((m) => m.spec.threadKey?.(m.params) ?? null).find((k) => k !== null) ?? null;
+  // The dedup slot (one live proposal per key) and the members' idempotency anchor: the caller's idem, else this
+  // proposal alone (a caller that gave no idem asked for no dedup).
+  const dedupKey = idem !== null ? sha256(`submit|${session.agent_id}|${idem}`) : sha256(`proposal:${proposalId}`);
+  const autoKeys = members.map((m) => autoIdemKey(m.hash, dedupKey, m.seq));
+  // A crash re-run whose first proposal has since died (halted, invalidated) frees the dedup slot but not its idem
+  // keys: hand back that proposal rather than queue the same effect again (never re-sent blindly, §9.6).
+  for (const key of autoKeys) {
+    const [done] = await tx<{ id: string; card_text: string; status: string }[]>`
+      SELECT p.id, p.card_text, p.status FROM executions x JOIN actions a ON a.id = x.action_id
+        JOIN proposals p ON p.id = a.proposal_id
+      WHERE x.idem_key = ${key}`;
+    if (done) return deduped(tx, done);
+  }
+
+  const status = 'approved';
+  const inserted = await tx<{ id: string }[]>`
+    INSERT INTO proposals (id, session_id, agent, what, why, recommend, semantics, bundle_hash, card_text,
+                           thread_key, status, dedup_key, created_at)
+    VALUES (${proposalId}, ${session.id}, ${session.agent_id}, ${input.what}, ${input.why},
+            ${input.recommend}, 'all_or_nothing', ${bundle}, ${cardText}, ${threadKey}, ${status}, ${dedupKey}, ${now})
+    ON CONFLICT (dedup_key) WHERE status = 'approved' DO NOTHING
+    RETURNING id`;
+  if (inserted.length === 0) {
+    const [existing] = await tx<{ id: string; card_text: string; status: string }[]>`
+      SELECT id, card_text, status FROM proposals WHERE dedup_key = ${dedupKey} AND status = 'approved'`;
+    if (!existing) throw new Error('dedup conflict without a live proposal');
+    return deduped(tx, existing);
+  }
+
+  const insertedMembers: { actionId: string; type: string; params: JsonObject }[] = [];
+  for (const m of members) {
+    const [row] = await tx<{ id: string }[]>`
+      INSERT INTO actions (proposal_id, session_id, type, type_version, params, derived, domain, seq,
+                           action_hash, decision, decision_trace, status)
+      VALUES (${proposalId}, ${session.id}, ${m.spec.type}, ${m.spec.version}, ${tx.json(m.params)},
+              ${tx.json(m.derived as unknown as JsonValue)}, ${session.domain}, ${m.seq}, ${m.hash},
+              ${decision}, ${tx.json(m.evaluated.trace as unknown as JsonValue)}, 'approved')
+      RETURNING id`;
+    if (!row) throw new Error('action insert failed');
+    insertedMembers.push({ actionId: row.id, type: m.spec.type, params: m.params });
+    // Queued at once (D-241, D-318): the outbox claims it; no approval exists.
+    await tx`
+      INSERT INTO executions (action_id, authorization_kind, idem_key, status, queued_at)
+      VALUES (${row.id}, 'auto', ${autoKeys[m.seq] ?? null}, 'queued', ${now})`;
+  }
+  // Bound claims (D-58): computed here from the commitment.record members, never listed by the agent.
+  await bindCommitments(tx, { proposalId, sessionId: session.id, members: insertedMembers });
+  crashPoint('gate.propose.after_bind_claims'); // inside the propose transaction: no proposal, no bound claim survives
+  await audit(tx, { actor: 'gate', event: 'proposal.create', sessionId: session.id, ref: proposalId,
+    payload: { bundle_hash: bundle.toString('hex'), actions: members.length, decision, mode: 'auto' } });
+  return { ok: true, proposalId, deduped: false, decision, cardText, status,
+    actionIds: insertedMembers.map((m) => m.actionId) };
 }
 
 /** The answer to a re-run that found its proposal already made: the first one, as it stands now. */

@@ -11,14 +11,15 @@ import { DEFAULT_WORLD_DIR } from '../src/cli/sim.js';
 import { simSay } from '../src/conn/sim.js';
 import type { QReadOutput } from '../src/core/protocol.js';
 import { gateRegistry } from '../src/gate/actions.js';
-import { propose, sessionByToken, type GateDeps } from '../src/gate/gateway.js';
-import { inboundStage, stoppedByHalt } from '../src/orch/inbound.js';
+import { propose, runOutbox, sessionByToken, type GateDeps } from '../src/gate/gateway.js';
+import { inboundStage, sendOutcomes, stoppedByHalt } from '../src/orch/inbound.js';
 import { DeferJobError, drainJobs } from '../src/orch/jobs.js';
 import type { AgentRunInput, AgentRunPort, QReadEvent } from '../src/orch/ports.js';
 import { pipelineHandlers } from '../src/orch/start.js';
 import type { OrchDeps } from '../src/orch/support.js';
 import { loadWorld, seedWorld } from '../src/orch/world.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
+import { drafting } from './support/drafts.js';
 
 const T0 = new Date('2026-12-01T09:02:00Z');
 const ask = (text: string): QReadOutput => ({ v: 1, kind: 'request', topic: 'other', project: null, project_confidence: 0, people: [],
@@ -53,12 +54,12 @@ describe.skipIf(!TEST_DB_URL)('inbound sessions (live database)', () => {
     const [e] = await db.sql<{ id: string }[]>`SELECT id FROM events WHERE text = ${text}`;
     return e?.id ?? '';
   };
-  /** The session replies through the gate, as action_submit would (one proposal). */
+  /** The session replies through the gate, as message_send would (one proposal of a drafted text). */
   const reply = async (i: AgentRunInput, text: string): Promise<void> => {
     const sid = await sessionByToken(db.sql, gate, i.sessionToken);
     const seed = seedOf(i.prompt);
     const r = await propose(db.sql, gate, { sessionId: sid ?? '', what: 'Reply', why: 'Asked', recommend: 'Send',
-      idem: `reply:${text}`, actions: [{ type: seed.reply.type, params: { ...seed.reply.params, text } }] });
+      idem: `reply:${text}`, actions: await drafting(db.sql, sid ?? '', [{ type: seed.reply.type, params: { ...seed.reply.params, text } }]) });
     expect(r.ok).toBe(true);
   };
 
@@ -136,7 +137,8 @@ describe.skipIf(!TEST_DB_URL)('inbound sessions (live database)', () => {
     const ev = await eventOf(text);
     expect(runs).toHaveLength(2);
     const seed = seedOf(runs[1]?.prompt ?? '');
-    expect(seed.earlier_attempt).toEqual({ runs: 1, actions: [{ type: 'chat.send', status: 'approved', text: 'Sending it now.' }],
+    expect(seed.earlier_attempt).toEqual({ runs: 1, drafts: [{ draft_id: expect.any(String), version: 1, text: 'Sending it now.' }],
+      actions: [{ type: 'chat.send', status: 'approved', text: 'Sending it now.' }],
       notifications: [], missions: [] });
     expect((await db.sql<{ status: string }[]>`SELECT status FROM runs WHERE trigger_kind = 'inbound' AND trigger_ref = ${ev} ORDER BY started_at`)
       .map((r) => r.status)).toEqual(['failed', 'ok']);
@@ -169,5 +171,28 @@ describe.skipIf(!TEST_DB_URL)('inbound sessions (live database)', () => {
     expect(n?.body.what).toBe('1 inbound item stopped by the halt');
     expect(n?.body.items).toEqual([ev]);
     expect(n?.body.text).toContain(text);
+  });
+
+  it('a message to a person that failed is told to the owner once, by code (D-335)', async () => {
+    const text = `Can you send me the slides ${now.getTime()}?`;
+    // The session queues a send whose text is not its draft's: the executor refuses it (not_sent).
+    act = async (i) => {
+      const sid = (await sessionByToken(db.sql, gate, i.sessionToken)) ?? '';
+      const seed = seedOf(i.prompt);
+      const [a] = await drafting(db.sql, sid, [{ type: seed.reply.type, params: { ...seed.reply.params, text: 'The slides.' } }]);
+      await propose(db.sql, gate, { sessionId: sid, what: 'Reply', why: 'Asked', recommend: 'Send', idem: `bad:${text}`,
+        actions: [{ type: a!.type, params: { ...a!.params, text: 'The slides, edited.' } }] });
+    };
+    await say(text);
+    await drain();
+    const before = await sendOutcomes(deps);
+    await runOutbox(db.sql, gate);
+    expect(before + await sendOutcomes(deps)).toBe(1);
+    expect(await sendOutcomes(deps)).toBe(0);
+    const [n] = await db.sql<{ body: { what: string; why: string; text: string } }[]>`
+      SELECT body FROM notifications WHERE kind = 'system' AND dedup_key LIKE 'send-outcome:%'`;
+    expect(n?.body.what).toBe('A message to sim:general was not sent');
+    expect(n?.body.why).toBe('The send failed (not_sent).');
+    expect(n?.body.text).toMatch(/^Draft [0-9a-f-]{36}, action [0-9a-f-]{36}\.$/);
   });
 });

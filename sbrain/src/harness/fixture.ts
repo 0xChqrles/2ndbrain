@@ -26,7 +26,10 @@ export interface FixtureEngine {
   agentRunScript?: (ctx: { agentId: string; purpose: string; prompt: string; cwd: string }) => AgentScript | null | Promise<AgentScript | null>;
 }
 
-/** A scripted session: its tool calls (`name` without the `mcp__sbrain__` prefix), then its last message. */
+/**
+ * A scripted session: its tool calls (`name` without the `mcp__sbrain__` prefix), then its last message. `{{draft_id}}`
+ * in a call's arguments stands for the draft the last `message_draft` call returned (to `message_send` it).
+ */
 export interface AgentScript {
   calls: readonly { name: string; arguments: Record<string, unknown> }[];
   text: string;
@@ -63,14 +66,17 @@ export function fixtureDriver(engine: FixtureEngine): CodingAgentDriver {
             if ((script.delayMs ?? 0) > 0) await thinking(script.delayMs ?? 0, abort.signal);
             const mcp = mcpClient(o.mcpUrl, o.sessionToken, abort.signal);
             await mcp.init();
+            let draftId = ''; // the last message_draft's, for `{{draft_id}}` in a later call (message_send, D-334)
             for (const c of script.calls) {
               toolCalls.push(`mcp__sbrain__${c.name}`);
               t.onEvent?.({ kind: 'tool_call', name: `mcp__sbrain__${c.name}` });
-              const r = await mcp.post('tools/call', { name: c.name, arguments: c.arguments });
+              const r = await mcp.post('tools/call', { name: c.name, arguments: withDraft(c.arguments, draftId) });
               if (r?.error || r?.result?.isError === true) {
                 const why = r?.error?.message ?? r?.result?.content?.find((x) => x.type === 'text')?.text ?? 'error';
                 throw new Error(`fixture ${c.name}: ${why}`.slice(0, 300));
               }
+              const out = JSON.parse(r?.result?.content?.find((x) => x.type === 'text')?.text ?? '{}') as { draft_id?: unknown };
+              if (c.name === 'message_draft' && typeof out.draft_id === 'string') draftId = out.draft_id;
             }
             text = script.text;
           } else if (reply !== undefined) {
@@ -87,6 +93,13 @@ export function fixtureDriver(engine: FixtureEngine): CodingAgentDriver {
       };
     },
   };
+}
+
+/** The arguments with `{{draft_id}}` in a string replaced by the last draft's id. */
+function withDraft(args: Record<string, unknown>, draftId: string): Record<string, unknown> {
+  const fill = (v: unknown): unknown => typeof v === 'string' ? v.replaceAll('{{draft_id}}', draftId)
+    : Array.isArray(v) ? v.map(fill) : v !== null && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fill(x)])) : v;
+  return fill(args) as Record<string, unknown>;
 }
 
 interface RpcReply {

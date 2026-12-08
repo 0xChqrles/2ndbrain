@@ -49,20 +49,22 @@ function fakeSteps() {
         people: [], asks: [{ text: `Alex asks: ${quote}`, quote, explicitness: 'explicit', addressee_hint: 'group', due_text: 'by Friday' }],
         commitments: [], claimed_urgency: 'soon', gist: `Alex asks about the ${MARK} work by Friday.` } satisfies QReadOutput;
     },
+    writer: (input) => ({ v: 1, text: (input as { brief: string }).brief }), // the Writer writes the brief as it is (D-334)
   });
 }
 
 /** The scripted inbound sessions (fixture engine, D-327): each replies with the marker; the first also commits and tells the owner. */
-const reply = (text: string, what: string) => ({ tool: 'action_submit', args: { type: 'chat.send', idem: 'reply', what,
-  params: { channel: '{{channel}}', thread_key: '{{thread_key}}', text } } });
+const reply = (text: string, what: string) => [
+  { tool: 'message_draft', args: { reply_to: '{{event}}', brief: text } },
+  { tool: 'message_send', args: { draft_id: '{{draft_id}}', what } }];
 const SESSIONS = {
   main: { text: `Replied about the ${MARK} work.`, calls: [
-    reply(`Yes, we can deliver the ${MARK} work by Friday.`, `Reply to Alex about the ${MARK} work`),
+    ...reply(`Yes, we can deliver the ${MARK} work by Friday.`, `Reply to Alex about the ${MARK} work`),
     { tool: 'action_submit', args: { type: 'commitment.record', idem: 'commitment',
       params: { side: 'me', text: `Deliver the ${MARK} work`, due_at: '2026-12-04T17:00:00Z', thread_key: '{{thread_key}}' } } },
     { tool: 'notify_owner', args: { text: `Replied to Alex: the ${MARK} work by Friday.` } }] },
-  pending: { calls: [reply(`I will review the ${MARK}pending plan by Friday.`, `Reply about the ${MARK}pending plan`)] },
-  approved: { calls: [reply(`We can ship the ${MARK}approved patch by Friday.`, `Reply about the ${MARK}approved patch`)] },
+  pending: { calls: reply(`I will review the ${MARK}pending plan by Friday.`, `Reply about the ${MARK}pending plan`) },
+  approved: { calls: reply(`We can ship the ${MARK}approved patch by Friday.`, `Reply about the ${MARK}approved patch`) },
 };
 
 function scenario(steps: Step[]): Scenario {

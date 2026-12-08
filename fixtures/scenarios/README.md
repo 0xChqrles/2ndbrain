@@ -60,8 +60,10 @@ A scenario is one JSON document (D-158: a header plus an ordered list, so JSON r
 - `start` is the first message's time. Messages are stamped with the scenario's time; the system clock runs one second
   ahead of it (plus the wall time the run takes), and a `clock` step moves both.
 - `sessions` (D-327): the scripted inbound sessions, by the name of the message they answer. Each is the MCP tool calls
-  the main agent's session makes, in order (`{"tool": "action_submit", "args": {…}}`; `{{channel}}` and `{{thread_key}}`
-  in a string stand for the message's), an optional `delay_ms` (thinking time, as a killable child, so a `/halt` can
+  the main agent's session makes, in order (`{"tool": "action_submit", "args": {…}}`; `{{channel}}`, `{{thread_key}}` and
+  `{{event}}` in a string stand for the message's, `{{draft_id}}` for the draft the last `message_draft` returned: a
+  reply is `message_draft` with `reply_to: "{{event}}"` and a brief, then `message_send` with that draft, D-334; the
+  Writer's cassettes are hand-written until the live re-record), an optional `delay_ms` (thinking time, as a killable child, so a `/halt` can
   land mid-session) and its last message `text`. They run on the fixture engine through the real MCP endpoint; a call
   the gate refuses fails the session. A message marked for action without a script gets a session that does nothing.
   The live re-record replaces them with the model (plan step 4b commit 22).
@@ -93,7 +95,7 @@ Expectations (every key optional; `of` names the message whose event is meant; `
 
 | Key | Checks |
 |---|---|
-| `proposal` | `{of, statuses, status, actions, text_match, text_no_match, card_match}`: the proposals of the message's inbound sessions (one per `action_submit`): every one's status oldest first, or the latest one's status; the action types over all of them, the latest `chat.send` text and the latest card lines (patterns are case-insensitive regular expressions) |
+| `proposal` | `{of, statuses, status, actions, text_match, text_no_match, card_match}`: the proposals of the message's inbound sessions (one per `action_submit` or `message_send`): every one's status oldest first, or the latest one's status; the action types over all of them, the latest `chat.send` text and the latest card lines (patterns are case-insensitive regular expressions) |
 | `inbound` | `{of, runs}`: the message's inbound session runs, oldest first, each `status` or `status:error` (`["ok"]`, `["failed:halted"]`, `[]` for none) |
 | `qread` | `{of, kind, triage, reason, claimed_urgency}` of a message's Q-read stage |
 | `event` | `{of, badges, attachments}` of a message's normalized event |

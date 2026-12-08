@@ -71,13 +71,13 @@ describe.skipIf(!TEST_DB_URL)('agent session tools (live database)', () => {
   };
   const uuid = async (): Promise<string> => (await db.sql<{ id: string }[]>`SELECT uuidv7()::text AS id`)[0]?.id ?? '';
 
-  it('every session lists the same seven tools; no consult tool (D-331)', async () => {
+  it('every session lists the same eight tools; no consult tool (D-331)', async () => {
     const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'cli' });
     const res = await fetch(mcpUrl, { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
       headers: { 'content-type': 'application/json', authorization: `Bearer ${s.token}` } });
     const body = (await res.json()) as { result: { tools: { name: string }[] } };
     expect(body.result.tools.map((t) => t.name)).toEqual(['memory_search', 'memory_get', 'memory_propose', 'action_submit',
-      'mission_start', 'notify_owner', 'message_draft']);
+      'mission_start', 'notify_owner', 'message_draft', 'message_send']);
     const gone = await fetch(mcpUrl, { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call',
       params: { name: 'consult_request', arguments: { to_agent: 'main', question: 'x' } } }),
       headers: { 'content-type': 'application/json', authorization: `Bearer ${s.token}` } });
@@ -99,8 +99,11 @@ describe.skipIf(!TEST_DB_URL)('agent session tools (live database)', () => {
   it('effecting tools run once across a crashed turn\'s re-run, and again for another trigger', async () => {
     const ref = await uuid();
     const first = await runSession('cos', ref);
-    const params = { channel: 'general', thread_key: null, text: 'The deploy moved to 15:00.' };
-    const act1 = await toolCall(first.token, 'action_submit', { type: 'chat.send', params });
+    // A message to a person goes through message_draft and message_send only (D-334).
+    expect((await toolCall(first.token, 'action_submit', { type: 'chat.send',
+      params: { channel: 'general', thread_key: null, text: 'Hi.' } })).payload).toEqual({ ok: false, error: 'use_message_send' });
+    const params = { side: 'me', text: 'The deploy moved to 15:00.', due_at: null, thread_key: null };
+    const act1 = await toolCall(first.token, 'action_submit', { type: 'commitment.record', params });
     const mis1 = await toolCall(first.token, 'mission_start', { brief: 'Compare three passport photo shops near home.', owner_agent: 'lead:perso' });
     const not1 = await toolCall(first.token, 'notify_owner', { text: 'I moved your deploy window to 15:00.\nNothing else changed.' });
     expect(act1.payload).toMatchObject({ ok: true, status: 'queued', deduped: false });
@@ -111,7 +114,7 @@ describe.skipIf(!TEST_DB_URL)('agent session tools (live database)', () => {
 
     // The turn crashed before its run was recorded: the re-run mints a new session and makes the same calls.
     const again = await runSession('cos', ref);
-    const act2 = await toolCall(again.token, 'action_submit', { type: 'chat.send', params });
+    const act2 = await toolCall(again.token, 'action_submit', { type: 'commitment.record', params });
     const mis2 = await toolCall(again.token, 'mission_start', { brief: 'Compare three passport photo shops near home.', owner_agent: 'lead:perso' });
     const not2 = await toolCall(again.token, 'notify_owner', { text: 'I moved your deploy window to 15:00.\nNothing else changed.' });
     expect(act2.payload).toMatchObject({ ok: true, deduped: true, action_id: act1.payload['action_id'] });
@@ -139,9 +142,11 @@ describe.skipIf(!TEST_DB_URL)('agent session tools (live database)', () => {
     expect((await db.sql`SELECT tier, reason FROM notifications WHERE id = ${String(urgent.payload['notification_id'])}`)[0])
       .toMatchObject({ tier: 'interrupt' });
     const next = await runSession('cos', await uuid());
-    expect((await toolCall(next.token, 'action_submit', { type: 'chat.send', params })).payload).toMatchObject({ ok: true, deduped: false });
+    expect((await toolCall(next.token, 'action_submit', { type: 'commitment.record', params })).payload).toMatchObject({ ok: true, deduped: false });
     expect((await toolCall(next.token, 'mission_start', { brief: 'x', owner_agent: 'qreader' })).payload)
       .toEqual({ ok: false, error: 'unknown_owner_agent' }); // a step runs no mission
+    // Messages to the owner never call the Writer (D-334).
+    expect(await db.sql`SELECT 1 FROM runs WHERE agent_id = 'writer'`).toEqual([]);
   });
 
   it('every new tool refuses under halt, and nothing is written', async () => {
@@ -181,5 +186,7 @@ describe.skipIf(!TEST_DB_URL)('agent session tools (live database)', () => {
                         AND tree_id IN (SELECT id FROM messages WHERE thread_id = ${opened.threadId}) ORDER BY started_at`).toEqual([
       { agent_id: 'cos', runtime: 'agent', trigger_kind: 'message', status: 'ok' },
       { agent_id: 'cos', runtime: 'agent', trigger_kind: 'message', status: 'ok' }]);
+    // A reply to the owner in the cockpit never calls the Writer (D-334).
+    expect(await db.sql`SELECT 1 FROM runs WHERE agent_id = 'writer'`).toEqual([]);
   });
 });

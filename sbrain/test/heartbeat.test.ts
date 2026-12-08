@@ -15,6 +15,7 @@ import { claimableTasks } from '../src/orch/control.js';
 import { pipelineHandlers } from '../src/orch/start.js';
 import type { OrchDeps } from '../src/orch/support.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
+import { drafting } from './support/drafts.js';
 
 const empty = (over: Partial<HeartbeatDigest> = {}): HeartbeatDigest => ({ v: 2, since: '2026-12-01T08:00:00.000Z',
   at: '2026-12-01T09:00:00.000Z', events: [], events_total: 0, commitments: [], commitments_total: 0, stopped: [], stopped_total: 0,
@@ -178,7 +179,7 @@ describe.skipIf(!TEST_DB_URL)('heartbeat (live database)', () => {
       VALUES ('main', 'agent', 'inbound', ${e?.id ?? null}, ${e?.id ?? null}, 'x', '{}', 'failed', 'halted')`;
     const s = await openSession(db.sql, gate, { agentId: 'main', domain: 'synthetic', originChannel: 'event' });
     const p = await propose(db.sql, gate, { sessionId: s.id, what: 'Post the release note', why: 'Asked', recommend: 'Approve',
-      actions: [{ type: 'chat.send', params: { channel: 'general', thread_key: 'sim:general:42', text: 'Release is out.' } }] });
+      actions: await drafting(db.sql, s.id, [{ type: 'chat.send', params: { channel: 'general', thread_key: 'sim:general:42', text: 'Release is out.' } }]) });
     expect(p.ok).toBe(true);
     const r = await tick('2026-12-04T09:00:00Z');
     expect(r.status).toBe('woke');

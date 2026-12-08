@@ -15,6 +15,7 @@ import { bulkConfirmable, confirmClaims, l0Directives, proposeClaim, rejectClaim
 import { openSession, propose, runOutbox, type GateDeps } from '../src/gate/gateway.js';
 import { runMemory } from '../src/cli/memory.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
+import { drafting } from './support/drafts.js';
 
 const deps: GateDeps = {
   registry: m0Registry(),
@@ -287,10 +288,10 @@ describe.skipIf(!TEST_DB_URL)('claims (live database)', () => {
       await db.sql`INSERT INTO runs (session_id, agent_id, runtime, trigger_kind, trigger_ref, tree_id, prompt_bundle_sha, context_manifest, status)
                    VALUES (${s.id}, 'cos', 'agent', 'inbound', ${ext}, ${s.treeId}, ${'0'.repeat(64)}, '{}', 'running')`;
       const r = await propose(db.sql, deps, { sessionId: s.id, what: 'Alex asks', why: 'Direct ask', recommend: 'Reply',
-        actions: [
+        actions: await drafting(db.sql, s.id, [
           { type: 'chat.send', params: { channel: 'runtime', thread_key: 'sim:runtime:1', text: 'Yes, by Friday.' } },
           { type: 'commitment.record', params: { side: 'me', text: 'support scheduling strategy X', due_at: '2026-12-04T17:00:00Z', thread_key: 'sim:runtime:1' } },
-        ] });
+        ]) });
       if (!r.ok) throw new Error(r.reason);
       const [bound] = await db.sql<{ claim_id: string }[]>`SELECT claim_id FROM proposal_claims WHERE proposal_id = ${r.proposalId}`;
       expect(await claim(bound?.claim_id ?? '')).toMatchObject({ status: 'proposed', origin: 'untrusted', clean_chain: false });

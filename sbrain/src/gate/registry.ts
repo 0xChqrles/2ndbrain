@@ -2,7 +2,7 @@
 // reviewed like code. Anything not registered is denied (§9.5 schema step). No risk tiers (D-239, D-256).
 
 import type { z } from 'zod';
-import type { JsonObject, JsonValue } from '../core/hash.js';
+import { sha256, type JsonObject, type JsonValue } from '../core/hash.js';
 import type { Db } from '../core/db.js';
 
 /** Facts code derives from the params, never from agent prose. `recipients` is hashed into action_hash. */
@@ -66,6 +66,16 @@ export class HaltedNotSentError extends NotSentError {
   constructor() {
     super('halted');
   }
+}
+
+/**
+ * A message to a person is bound to its Writer draft (ACTIONS §9.3; plan step 4b W5; D-334): the send executors call
+ * this before any effect, with the text as the Writer wrote it (Slack: unescaped). Not the draft's, or no draft (a
+ * forget deleted it): nothing is sent.
+ */
+export async function assertWriterDraft(sql: Db, draftId: string, text: string): Promise<void> {
+  const [d] = await sql<{ text_hash: Buffer }[]>`SELECT text_hash FROM message_drafts WHERE id = ${draftId}`;
+  if (!d || !d.text_hash.equals(sha256(text))) throw new NotSentError('not_a_writer_draft');
 }
 
 export interface ActionSpec<P extends JsonObject = JsonObject> {

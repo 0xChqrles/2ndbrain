@@ -30,13 +30,14 @@ function fakeSteps() {
         gist: 'Alex asks for the new strategy by Friday.' } satisfies QReadOutput;
     },
     recap: () => ({ v: 1, captures: [] }), // a Telegram conversation's recap (it closes 45 min idle, D-279)
+    writer: (input) => ({ v: 1, text: (input as { brief: string }).brief }), // the Writer writes the brief as it is (D-334)
   });
 }
 
-/** The inbound session of the ask (D-327): the reply and the commitment, through action_submit. */
+/** The inbound session of the ask (D-327): the reply (a Writer draft, then its send, D-334) and the commitment. */
 const SESSIONS = { main: { calls: [
-  { tool: 'action_submit', args: { type: 'chat.send', idem: 'reply',
-    params: { channel: '{{channel}}', thread_key: '{{thread_key}}', text: 'Yes, we can support the new strategy by Friday.' } } },
+  { tool: 'message_draft', args: { reply_to: '{{event}}', brief: 'Yes, we can support the new strategy by Friday.' } },
+  { tool: 'message_send', args: { draft_id: '{{draft_id}}' } },
   { tool: 'action_submit', args: { type: 'commitment.record', idem: 'commitment',
     params: { side: 'me', text: 'Support the new scheduling strategy', due_at: '2026-12-04T17:00:00Z', thread_key: '{{thread_key}}' } } },
 ] } };

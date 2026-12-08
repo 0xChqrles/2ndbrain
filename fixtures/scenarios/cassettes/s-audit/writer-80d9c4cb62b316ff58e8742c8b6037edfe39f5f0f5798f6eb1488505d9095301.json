@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "agent": "writer",
+  "route": "writer",
+  "key": "80d9c4cb62b316ff58e8742c8b6037edfe39f5f0f5798f6eb1488505d9095301",
+  "note": "Hand-written stand-in (D-263, D-334): the scripted session asks the Writer for the reply it used to write itself; no model answered this. Re-recorded live in plan step 4b commit 22.",
+  "output": {
+    "v": 1,
+    "text": "Thanks Bob. Before we commit to fixes for 1.0: which revision of runtime did you audit? Three findings name files that main does not have."
+  },
+  "usage": null,
+  "recorded_at": "2026-12-08T00:00:00.000Z"
+}

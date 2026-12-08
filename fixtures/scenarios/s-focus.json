@@ -15,15 +15,16 @@
     "main": {
       "calls": [
         {
-          "tool": "action_submit",
+          "tool": "message_draft",
           "args": {
-            "type": "chat.send",
-            "idem": "reply",
-            "params": {
-              "channel": "{{channel}}",
-              "thread_key": "{{thread_key}}",
-              "text": "Hi Alex, yes, the new scheduling strategy by Friday is feasible."
-            }
+            "reply_to": "{{event}}",
+            "brief": "Yes, the new scheduling strategy is feasible by Friday."
+          }
+        },
+        {
+          "tool": "message_send",
+          "args": {
+            "draft_id": "{{draft_id}}"
           }
         },
         {
@@ -37,15 +38,16 @@
     "notes": {
       "calls": [
         {
-          "tool": "action_submit",
+          "tool": "message_draft",
           "args": {
-            "type": "chat.send",
-            "idem": "reply",
-            "params": {
-              "channel": "{{channel}}",
-              "thread_key": "{{thread_key}}",
-              "text": "Hi Alex, I will look at the release notes before 1pm."
-            }
+            "reply_to": "{{event}}",
+            "brief": "The owner will look at the release notes before 1pm."
+          }
+        },
+        {
+          "tool": "message_send",
+          "args": {
+            "draft_id": "{{draft_id}}"
           }
         },
         {

@@ -40,7 +40,10 @@ the schema and availability, and queues the action in the outbox at once (`autho
 D-277 and D-278:* `idem` is scoped to the calling activation, not to the agent: the gate derives the action's key from
 the agent, the activation (the run's trigger; for a consult callee, the caller's activation, the callee and the
 question; else the session), the tool and the call (`idem`, else the arguments). A crashed activation's re-run finds
-its first action; the same `idem` in another owner turn is another action.
+its first action; the same `idem` in another owner turn is another action. *Amended by D-334:* a message to a person
+(`chat.send`, `slack.message.send`, `slack.message.reply`, `telegram.message.send`) is never submitted with
+`action_submit`, which refuses those four types (`use_message_send`); the agent asks the Writer for the text
+(`message_draft`) and sends that draft with `message_send` (§9.3). `slack.reaction.add` stays on `action_submit`.
 
 There are no risk tiers and no "never registered" actions: money-moving actions are ordinary actions (C-21 is
 withdrawn, D-239). An agent that finds no registered action for an effect may still perform it directly with its
@@ -109,8 +112,18 @@ another version). The gate stores the draft in `message_drafts` (`gate/drafts.ts
 and its newest inbound message at that time) and orch runs the Writer step on it (`orch/writer.ts`). One draft per
 slot (agent, activation, conversation, message replied to, idem): a crashed activation's re-run gets the stored draft
 and the Writer is not called again. The Writer runs on Gemini only: an error fails the call and nothing else writes
-the text (no plain draft, no Claude rung). Binding a send to its draft by hash and the `message_send` tool are plan
-step 4b commit 7; until then the agent passes the draft's text to `action_submit`.
+the text (no plain draft, no Claude rung).
+
+*As built (D-334):* `message_send({ draft_id, what?, why? })` sends a stored draft. The gate computes where it goes
+from the draft (`gate/drafts.ts`): a reply to an event goes where that event is (`slack.message.reply` in the ask's
+thread or at the top level of an unthreaded DM; `telegram.message.send` in the topic, quoting the ask outside a private
+chat; `chat.send` in the sim thread), a new message to the conversation's top level (`slack.message.send`, which may
+name people, `telegram.message.send`, `chat.send`). One action, idem from the draft's slot (agent, activation, slot):
+the same draft sent twice, or by a crashed activation's re-run, goes once (crash point `gate.send.after_propose`). The
+four message types carry `draft_id` next to `text`, and each executor refuses, before any provider call
+(`NotSentError('not_a_writer_draft')`), a text whose sha256 (Slack: of the unescaped mrkdwn) is not the draft's
+`text_hash`, or a draft that is gone (a forget). `params.text` stays: the own-echo match and the reconcilers read it.
+Messages to the owner (`notify_owner`, cockpit replies, the brief) and GitHub text never go through the Writer.
 
 ### 9.4 The hands: web, credentials, payments — D-244
 
@@ -159,6 +172,13 @@ paused-cards (Restart / Close; gone with the case pipeline, D-329). The proposal
 the bundle does (trace, the web cockpit's read-only `/card/<id>`; the owner's `done` notification is no longer written,
 D-330).
 
+*Newer inbound at send (D-334).* A newer inbound message on a thread still kills an unstarted send on it
+(`invalidateByInboundTx`, with the thread's lock). `message_send` takes the same lock and refuses with `newer_inbound`
+and the new event ids when an inbound message reached the draft's thread after its `seen_at`; nothing is queued, and
+the agent reads the new messages and asks for a redo (`message_draft` with `redo_of`), whose Writer input holds them. A
+send already queued and then killed is picked up by the newer message's own inbound session, whose seed lists it under
+`stopped_sends`.
+
 ### 9.6 Executors, idempotency and at-most-once — D-23
 
 As built (M1, D-163, D-166, D-167), unchanged:
@@ -175,6 +195,10 @@ As built (M1, D-163, D-166, D-167), unchanged:
   notification says that nothing went out (INTERFACE §11, plan G5). *Amended by D-329, D-330:* with the case pipeline
   gone nothing re-proposes it and no `done` notification is written; the inbound session that proposed it is not run
   again. Telling the owner about a send that ended `failed` or `unknown` is the Writer path's (step 4b plan W7).
+  *As built (D-335):* after each outbox pass, code writes one `system` notification per message to a person whose
+  execution ended `failed` or `unknown` (keyed `send-outcome:<action>`, told once; a halt's or a newer message's stop is
+  not reported there), naming the conversation and the draft, never the text. A send that went out is the agent's to
+  report.
 
 This matters more than in v1.1: with real sends and a payment card, a duplicate is a real cost.
 
@@ -312,7 +336,7 @@ mitigation that keeps the system fast.
 | The employer's rules on the employer's data | contractual, outside the system | the owner decides which work sources to connect (Q1, D-106) |
 | Recording people without consent | legal | meeting capture keeps the consent requirement of the brief (A4) |
 | An agent session starts something halt does not reach (a `setsid` daemon, a container, a systemd unit, a cron job, a leftover of an `attach` TUI that already exited) | work keeps running after a halt | halt kills each session's process tree and group, sudo children included, and a headless session's leftovers die with it (§9.8, D-273, D-274); stopping `sbrain.service` kills its whole cgroup; the owner cleans up the rest |
-| An agent acts on the outside world directly (its Bash tool, `gh`, `curl`, a token it read) instead of through `action_submit` | no idem key, no exactly-once, no trace entry for that act | prompts tell agents to use `action_submit` for messages and actions (D-273); the outbox guarantees hold only for what goes through it |
+| An agent acts on the outside world directly (its Bash tool, `gh`, `curl`, a token it read) instead of through `action_submit` | no idem key, no exactly-once, no trace entry for that act | prompts tell agents to use `message_draft` and `message_send` for messages to people and `action_submit` for other actions (D-273, D-334); the outbox guarantees hold only for what goes through it |
 | An agent writes sbrain's DB or files directly (it can read the DB URL) | corrupted state that the invariants no longer cover | none by design (D-241); backups and the restore test's data invariants notice some of it |
 
 ---

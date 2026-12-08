@@ -25,6 +25,7 @@ import type { OrchDeps } from '../src/orch/support.js';
 import { loadWorld, seedWorld } from '../src/orch/world.js';
 import { defaultModels } from '../src/runner/models.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
+import { drafting } from './support/drafts.js';
 
 const T0 = new Date('2026-12-01T09:02:00Z'); // Tue 10:02 Paris
 const MAIN = JSON.parse(readFileSync(join(DEFAULT_WORLD_DIR, 'scenarios/main-flow.json'), 'utf8')) as {
@@ -79,7 +80,7 @@ describe.skipIf(!TEST_DB_URL)('sbrain trace (live database, real pipeline with s
           return script(e.text);
         } },
         // The main agent's inbound session (D-327): it reads the seed's reply target, answers and records the commitment
-        // through the gate, as its action_submit calls would.
+        // through the gate, as its message_send (a drafted text, D-334) and action_submit calls would.
         agentRun: {
           run: async (i) => {
             const sid = await sessionByToken(db.sql, gate, i.sessionToken);
@@ -91,9 +92,10 @@ describe.skipIf(!TEST_DB_URL)('sbrain trace (live database, real pipeline with s
             const r = await propose(db.sql, gate, { sessionId: sid ?? '', what: 'Reply to Alex: support the new scheduling strategy by Fri 4 Dec',
               why: 'Alex needs it for the demo; the Lead says it is feasible in about a day',
               recommend: 'Approve the reply and record the commitment', idem: `reply:${thread}`,
-              actions: [{ type: seed.reply.type, params: { ...seed.reply.params, text: 'Hi Alex, yes: we can support the new scheduling strategy by Friday.' } },
+              actions: await drafting(db.sql, sid ?? '', [{ type: seed.reply.type,
+                params: { ...seed.reply.params, text: 'Hi Alex, yes: we can support the new scheduling strategy by Friday.' } },
                 { type: 'commitment.record', params: { side: 'me', text: 'Support the new scheduling strategy', due_at: '2026-12-04T17:00:00.000Z',
-                  thread_key: thread } }] });
+                  thread_key: thread } }]) });
             if (!r.ok) throw new Error(r.reason);
             return { text: 'Replied to Alex.', engineSessionId: null };
           },

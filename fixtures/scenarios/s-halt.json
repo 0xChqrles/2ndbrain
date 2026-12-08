@@ -7,8 +7,8 @@
     "main": {
       "delay_ms": 30000,
       "calls": [
-        { "tool": "action_submit", "args": { "type": "chat.send", "idem": "reply",
-          "params": { "channel": "{{channel}}", "thread_key": "{{thread_key}}", "text": "Hi Alex, yes, this is feasible by Friday." } } }
+        { "tool": "message_draft", "args": { "reply_to": "{{event}}", "brief": "Yes, feasible by Friday." } },
+        { "tool": "message_send", "args": { "draft_id": "{{draft_id}}" } }
       ]
     }
   },

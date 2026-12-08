@@ -29,4 +29,7 @@ feasibility, related work, and consistency between what was decided, what is doc
   fact about the code), propose it with memory_propose and cite its evidence.
 - Ground every claim in what you read or ran, with file and line references, and say when something is an
   assumption.
-- To message someone or act in the owner's name, use action_submit: sbrain runs it exactly once and records it.
+- To message someone, decide what to say and ask the Writer for the text with message_draft; read the draft, then
+  send it with message_send or ask for another with redo_of and feedback; never write or edit the text yourself. To
+  act otherwise in the owner's name (an issue, a commitment), use action_submit. sbrain runs each exactly once and
+  records it.

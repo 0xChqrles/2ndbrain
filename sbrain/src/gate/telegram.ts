@@ -17,6 +17,9 @@
 //      (a hand-typed twin costs a missed send, never a duplicate); none in a fully listed window → `not_sent` only once
 //      the attempt is older than the settling window, else `unknown` (looked up again on the next sweep).
 //
+// The params carry the Writer draft the text comes from (`draft_id`, ACTIONS §9.3, D-334): proposed only by
+// `message_send` (gate/drafts.ts); execute refuses, before any request, a text that does not hash to the draft's.
+//
 // The own-echo contract (ARCHITECTURE §7.7, D-262, D-264): recipients name the normalizer's conversation key
 // `telegram:<peer>`; external_ref is its object key `telegram:<peer>:<message id>`; `params.text` is the text posted.
 //
@@ -26,7 +29,7 @@
 import { z } from 'zod';
 import type { Db } from '../core/db.js';
 import { TelegramSendError, type TelegramSendApi, type TgOwnMessage } from '../conn/telegram/api.js';
-import { extractMentions, extractUrls, HaltedNotSentError, NotSentError, type ActionSpec, type ReconcileVerdict } from './registry.js';
+import { assertWriterDraft, extractMentions, extractUrls, HaltedNotSentError, NotSentError, type ActionSpec, type ReconcileVerdict } from './registry.js';
 
 // ─────────────────────────────── params ───────────────────────────────
 
@@ -44,10 +47,10 @@ export const TelegramMessageSendParams = z.strictObject({
   reply_to_msg_id: MessageId.nullable(),
   /** Plain text, posted verbatim. */
   text: TelegramText,
+  /** The Writer draft the text comes from (message_send, D-334): execute refuses a text that is not the draft's. */
+  draft_id: z.uuid(),
 });
 export type TelegramMessageSendParams = z.infer<typeof TelegramMessageSendParams>;
-
-export const TELEGRAM_SEND_TYPES: ReadonlySet<string> = new Set(['telegram.message.send']);
 
 // ─────────────────────────────── helpers ───────────────────────────────
 
@@ -218,7 +221,8 @@ export function telegramMessageSend(cfg: TelegramExecutorConfig | null): ActionS
     unavailable(_p, _d, ctx) {
       return ctx.domain === 'synthetic' ? 'no_executor_for_domain' : null;
     },
-    async execute(p, { idemKey, halted }) {
+    async execute(p, { sql, idemKey, halted }) {
+      await assertWriterDraft(sql, p.draft_id, p.text); // the Writer's text, as it wrote it (D-334)
       if (!cfg) throw new NotSentError('telegram_not_configured');
       let api: TelegramSendApi;
       try {

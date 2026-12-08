@@ -36,6 +36,8 @@ export const CRASH_POINTS = [
   'gate.propose.after_bind_claims',
   // gate: a Writer draft stored (message_draft, D-333), the tool's answer not yet returned
   'gate.draft.after_store',
+  // gate: a draft's send queued (message_send, D-334), the tool's answer not yet returned
+  'gate.send.after_propose',
   'gate.outbox.after_auto_checks',
   'gate.outbox.after_claim',
   'gate.outbox.after_execute',

@@ -11,6 +11,7 @@ import { telegramBotApi, type TgUpdate } from '../src/cockpit/telegram.js';
 import { m0Registry } from '../src/gate/actions.js';
 import { openSession, propose, type GateDeps } from '../src/gate/gateway.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
+import { drafting } from './support/drafts.js';
 import { MOCK_TOKEN, TelegramBotMock } from './support/telegram-bot-mock.js';
 
 const OWNER = 777_000_111;
@@ -54,7 +55,7 @@ describe.skipIf(!TEST_DB_URL)('cockpit (mock Telegram, live database)', () => {
     extra: { type: string; params: unknown }[] = []) {
     const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
     const p = await propose(db.sql, gate, { sessionId: s.id, what: 'Alex asks if the fix shipped', why: 'Direct question',
-      recommend: 'Reply yes', actions: [{ type: 'chat.send', params: { channel, thread_key: null, text } }, ...extra] });
+      recommend: 'Reply yes', actions: await drafting(db.sql, s.id, [{ type: 'chat.send', params: { channel, thread_key: null, text } }, ...extra]) });
     if (!p.ok) throw new Error(`propose failed: ${p.reason}`);
     const [n] = await db.sql<{ id: string }[]>`
       INSERT INTO notifications (proposal_id, kind, tier, delivery) VALUES (${p.proposalId}, 'proposal', 'decide', 'now') RETURNING id`;

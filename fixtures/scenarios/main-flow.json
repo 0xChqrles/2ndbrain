@@ -1,14 +1,13 @@
 {
   "v": 1,
-  "about": "The main flow with the commitment path (ROADMAP.md §15.1 steps 1-12), on inbound sessions (D-327). Alex asks in #runtime on Tue 1 Dec 10:02 Paris whether the new scheduling strategy can land by Friday; a duplicate delivery is injected. Q-read marks the ask for action (deadline Fri 18:00), one main agent session handles it: it replies to Alex with action_submit, records the commitment due at the ask's deadline and tells the owner with notify_owner (its script stands in for the model until the live re-record). The gate queues both at once (spec v2), the outbox sends once, and the owner is told in the 13:30 window. Until the Writer path (plan commit 7), the session writes the reply itself.",
+  "about": "The main flow with the commitment path (ROADMAP.md §15.1 steps 1-12), on inbound sessions (D-327). Alex asks in #runtime on Tue 1 Dec 10:02 Paris whether the new scheduling strategy can land by Friday; a duplicate delivery is injected. Q-read marks the ask for action (deadline Fri 18:00), one main agent session handles it: it asks the Writer for the reply with message_draft and sends it with message_send (D-334), records the commitment due at the ask's deadline and tells the owner with notify_owner (its script stands in for the model until the live re-record). The gate queues the reply and the commitment at once (spec v2), the outbox sends once, and the owner is told in the 13:30 window. The Writer's cassette is hand-written until the live re-record (plan step 4b commit 22).",
   "refs": ["ROADMAP.md §15.1 main flow", "§15.6 M0", "D-150", "D-152", "D-241", "D-327"],
   "start": "2026-12-01T09:02:00Z",
   "sessions": {
     "main": {
       "calls": [
-        { "tool": "action_submit", "args": { "type": "chat.send", "idem": "reply", "what": "Reply to Alex: the new scheduling strategy by Friday",
-          "params": { "channel": "{{channel}}", "thread_key": "{{thread_key}}",
-            "text": "Hi Alex, yes, this is feasible by Friday: the priority strategy plugs into the existing strategy registry, about a day of work with tests." } } },
+        { "tool": "message_draft", "args": { "reply_to": "{{event}}", "brief": "Yes, feasible by Friday: the priority strategy plugs into the existing strategy registry; about a day of work with tests." } },
+        { "tool": "message_send", "args": { "draft_id": "{{draft_id}}", "what": "Reply to Alex: the new scheduling strategy by Friday" } },
         { "tool": "action_submit", "args": { "type": "commitment.record", "idem": "commitment",
           "params": { "side": "me", "text": "Support the new scheduling strategy by Friday", "due_at": "2026-12-04T17:00:00Z", "thread_key": "{{thread_key}}" } } },
         { "tool": "notify_owner", "args": { "text": "Replied to Alex in #runtime: \"Hi Alex, yes, this is feasible by Friday\", and recorded the commitment (due Fri 4 Dec 18:00)." } }

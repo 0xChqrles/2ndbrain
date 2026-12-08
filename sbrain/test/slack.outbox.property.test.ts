@@ -10,6 +10,7 @@ import { gateRegistry } from '../src/gate/actions.js';
 import { openSession, propose, recoverAtBoot, reconcileStuck, runOutbox, type GateDeps } from '../src/gate/gateway.js';
 import { clientMsgId, SLACK_SETTLE_MS, slackMetadata } from '../src/gate/slack.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
+import { drafting } from './support/drafts.js';
 import { FakeSlackSend, TEAM, type WriteMode } from './support/slack-api-mock.js';
 
 const CONV = `slack:${TEAM}:C0RUNTIME1`;
@@ -51,7 +52,7 @@ describe.skipIf(!TEST_DB_URL)('a Slack reply executes at most once (property, li
       const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'work', originChannel: 'event' });
       n++;
       const p = await propose(db.sql, deps, { sessionId: s.id, what: 'Answer', why: 'Asked', recommend: 'Reply', idem: `prop-${n}`,
-        actions: [{ type: 'slack.message.reply', params: { conversation: CONV, thread_ts: THREAD, text: `Reply ${n}.` } }] });
+        actions: await drafting(db.sql, s.id, [{ type: 'slack.message.reply', params: { conversation: CONV, thread_ts: THREAD, text: `Reply ${n}.` } }]) });
       if (!p.ok) throw new Error(p.reason);
       const id = p.actionIds[0] ?? '';
       const row = async () => (await db.sql<{ status: string; external_ref: string | null; idem_key: Buffer }[]>`

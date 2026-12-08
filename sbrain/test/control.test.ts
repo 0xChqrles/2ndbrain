@@ -25,6 +25,7 @@ import type { NotificationToDeliver } from '../src/orch/ports.js';
 import type { OrchDeps } from '../src/orch/support.js';
 import { runStep } from '../src/orch/support.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
+import { drafting } from './support/drafts.js';
 
 const T0 = new Date('2026-12-01T09:00:00Z');
 let now = T0;
@@ -68,7 +69,8 @@ describe.skipIf(!TEST_DB_URL)('owner controls (live database)', () => {
 
   async function card(actions: { type: string; params: unknown }[]) {
     const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
-    const r = await propose(db.sql, deps, { sessionId: s.id, what: 'Alex asks', why: 'Direct ask', recommend: 'Reply', actions });
+    const r = await propose(db.sql, deps, { sessionId: s.id, what: 'Alex asks', why: 'Direct ask', recommend: 'Reply',
+      actions: await drafting(db.sql, s.id, actions) });
     if (!r.ok) throw new Error(`propose failed: ${r.reason}`);
     return { proposalId: r.proposalId, session: s };
   }

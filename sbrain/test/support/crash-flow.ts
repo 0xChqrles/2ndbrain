@@ -1,9 +1,10 @@
 // The flow the crash harness (test/crash.test.ts) drives, shared by the test and the `sbrain serve` child it starts
 // (test/support/crash-child.ts): the replay harness's `main-flow` scenario (fixtures/scenarios/main-flow.json). Its
 // message, start time and Q-read cassette (stable ids, D-152), then one inbound session of the main agent (D-327) on
-// the fixture engine: a reply (chat.send, the two-phase executor path), a commitment (commitment.record, the
-// transactional one) and a note to the owner, through the real MCP endpoint. The main flow never leaves the cassette:
-// a miss fails closed. Only the follow-up's Q-read, which the scenario never recorded, falls back to a script.
+// the fixture engine: a reply (message_draft, then message_send: chat.send, the two-phase executor path; D-334), a
+// commitment (commitment.record, the transactional one) and a note to the owner, through the real MCP endpoint. The
+// Q-read never leaves the cassette: a miss fails closed. The follow-up's Q-read, which the scenario never recorded,
+// falls back to a script, and so does the Writer, which writes the brief as it is (the flow's texts are known).
 
 import { cassetteDirOf } from '../../src/cli/replay/run.js';
 import { loadScenario } from '../../src/cli/replay/scenario.js';
@@ -27,6 +28,7 @@ export const FOLLOW_UP_REPLY = 'The weighted strategy is a separate piece of wor
 export const COMMITMENT = 'Support the new scheduling strategy by Friday';
 
 const script = createFakeEngine({
+  writer: (input) => ({ v: 1, text: (input as { brief: string }).brief }),
   qreader: () => ({ v: 1, kind: 'request', topic: 'technical', project: null, project_confidence: 0, people: [],
     asks: [{ text: 'Cover the weighted strategy too', quote: 'could it also cover the weighted strategy?', explicitness: 'explicit',
       addressee_hint: 'group', due_text: null }],
@@ -39,6 +41,7 @@ export function crashStepEngine(): StepEngine {
   return {
     name: 'crash-flow',
     async run(spec, auth) {
+      if (spec.agent === 'writer') return script.run(spec, auth);
       try {
         return await replay.run(spec, auth);
       } catch (err) {
@@ -53,14 +56,15 @@ export function crashStepEngine(): StepEngine {
 }
 
 /** The seed an inbound session's prompt carries (orch/inbound.ts inboundPrompt): its JSON block. */
-function seedOf(prompt: string): { item: { text: string | null; thread_key: string }; reply: { params: { channel: string } } } {
+function seedOf(prompt: string): { item: { event: string; text: string | null; thread_key: string } } {
   const m = /```json\n([\s\S]*?)\n```/.exec(prompt);
   if (!m?.[1]) throw new Error('no seed in the inbound prompt');
   return JSON.parse(m[1]) as ReturnType<typeof seedOf>;
 }
 
 /**
- * The inbound sessions' script. The first message's session replies, records the commitment and tells the owner; the
+ * The inbound sessions' script. The first message's session replies (a Writer draft, then its send), records the
+ * commitment and tells the owner; the
  * follow-up's session answers it and tells the owner. A re-run after a crash makes the same calls: the gate keys them
  * on the activation, so nothing happens twice (D-277).
  */
@@ -69,15 +73,18 @@ export function crashAgentScript(): (ctx: { purpose: string; prompt: string }) =
     if (purpose !== 'inbound') return null;
     const seed = seedOf(prompt);
     const thread = seed.item.thread_key;
-    const channel = seed.reply.params.channel;
+    const reply = (brief: string) => [
+      { name: 'message_draft', arguments: { reply_to: seed.item.event, brief } },
+      { name: 'message_send', arguments: { draft_id: '{{draft_id}}' } },
+    ];
     if (seed.item.text === FOLLOW_UP) {
       return { text: 'Answered the follow-up.', calls: [
-        { name: 'action_submit', arguments: { type: 'chat.send', idem: 'reply', params: { channel, thread_key: thread, text: FOLLOW_UP_REPLY } } },
+        ...reply(FOLLOW_UP_REPLY),
         { name: 'notify_owner', arguments: { text: 'Told Alex the weighted strategy is separate work.' } },
       ] };
     }
     return { text: 'Replied, recorded the commitment, told the owner.', calls: [
-      { name: 'action_submit', arguments: { type: 'chat.send', idem: 'reply', params: { channel, thread_key: thread, text: REPLY } } },
+      ...reply(REPLY),
       { name: 'action_submit', arguments: { type: 'commitment.record', idem: 'commitment',
         params: { side: 'me', text: COMMITMENT, due_at: '2026-12-04T17:00:00Z', thread_key: thread } } },
       { name: 'notify_owner', arguments: { text: `Replied to Alex in #runtime: "${REPLY}"` } },

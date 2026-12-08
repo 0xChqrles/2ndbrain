@@ -27,6 +27,7 @@ import { leadTurnStage } from '../src/orch/ownerturn.js';
 import type { OwnerTurnInput, OwnerTurnPort } from '../src/orch/ports.js';
 import { loadWorld, seedWorld } from '../src/orch/world.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
+import { drafting } from './support/drafts.js';
 
 const SYSTEM_DIR = systemDirPath(loadInstanceConfig({}));
 
@@ -77,7 +78,7 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
   async function newCard(text: string, channel = 'general', what = 'Alex asks if the fix shipped') {
     const s = await openSession(db.sql, gate, { agentId: 'main', domain: 'synthetic', originChannel: 'event' });
     const p = await propose(db.sql, gate, { sessionId: s.id, what, why: 'Direct question', recommend: 'Reply yes',
-      actions: [{ type: 'chat.send', params: { channel, thread_key: null, text } }] });
+      actions: await drafting(db.sql, s.id, [{ type: 'chat.send', params: { channel, thread_key: null, text } }]) });
     if (!p.ok) throw new Error(`propose failed: ${p.reason}`);
     return p.proposalId;
   }

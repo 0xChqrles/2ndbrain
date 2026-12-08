@@ -24,6 +24,7 @@ import { outboxTick, pipelineHandlers, startOrch } from '../src/orch/start.js';
 import { threadMessages, type OrchDeps } from '../src/orch/support.js';
 import { loadWorld, seedWorld } from '../src/orch/world.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
+import { drafting } from './support/drafts.js';
 import { FakeSlackSend } from './support/slack-api-mock.js';
 import { FakeTelegramSend } from './support/telegram-send-mock.js';
 
@@ -61,7 +62,7 @@ class Fakes {
   /** The inbound session's reply text; null: it sends nothing. */
   replyText: (seed: Seed) => string | null = (seed) => `Hi ${seed.item.author ?? 'there'}, yes, we can do it.`;
 
-  /** The main agent's inbound session (D-327): it replies to the seed's target and records the commitment, once. */
+  /** The main agent's inbound session (D-327): it replies to the seed's target (a drafted text, D-334) and records the commitment, once. */
   agentRun(sql: OrchDeps['sql'], gate: GateDeps): AgentRunPort {
     return {
       run: async (i) => {
@@ -74,8 +75,8 @@ class Fakes {
           const due = seed.reading?.asks.find((a) => a.deadline !== null)?.deadline ?? null;
           const thread = String(seed.reply.params['thread_key'] ?? seed.reply.params['conversation'] ?? '');
           const r = await propose(sql, gate, { sessionId: sid ?? '', what: 'Reply', why: 'Asked', recommend: 'Send', idem: `reply:${seed.item.event}`,
-            actions: [{ type: seed.reply.type, params: { ...seed.reply.params, text } },
-              { type: 'commitment.record', params: { side: 'me', text: 'Do what was asked', due_at: due, thread_key: thread } }] });
+            actions: await drafting(sql, sid ?? '', [{ type: seed.reply.type, params: { ...seed.reply.params, text } },
+              { type: 'commitment.record', params: { side: 'me', text: 'Do what was asked', due_at: due, thread_key: thread } }]) });
           expect(r.ok).toBe(true);
         }
         return { text: 'Handled.', engineSessionId: null };
@@ -373,7 +374,7 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
         const seed = JSON.parse(/```json\n([\s\S]*?)\n```/.exec(i.prompt)?.[1] ?? '{}') as
           { reply: { type: string; params: Record<string, unknown> } };
         const r = await propose(db.sql, gate, { sessionId: sid ?? '', what: 'Reply', why: 'Asked', recommend: 'Send',
-          idem: 'reply:startOrch', actions: [{ type: seed.reply.type, params: { ...seed.reply.params, text: 'Signed off.' } }] });
+          idem: 'reply:startOrch', actions: await drafting(db.sql, sid ?? '', [{ type: seed.reply.type, params: { ...seed.reply.params, text: 'Signed off.' } }]) });
         expect(r.ok).toBe(true);
         return { text: 'Replied.', engineSessionId: null };
       },

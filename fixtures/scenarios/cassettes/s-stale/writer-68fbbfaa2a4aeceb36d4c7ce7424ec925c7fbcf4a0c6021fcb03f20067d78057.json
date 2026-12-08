@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "agent": "writer",
+  "route": "writer",
+  "key": "68fbbfaa2a4aeceb36d4c7ce7424ec925c7fbcf4a0c6021fcb03f20067d78057",
+  "note": "Hand-written stand-in (D-263, D-334): the scripted session asks the Writer for the reply it used to write itself; no model answered this. Re-recorded live in plan step 4b commit 22.",
+  "output": {
+    "v": 1,
+    "text": "Hi Alex, yes, a new scheduling strategy by Friday is feasible."
+  },
+  "usage": null,
+  "recorded_at": "2026-12-08T00:00:00.000Z"
+}

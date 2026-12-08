@@ -12,6 +12,7 @@ import { normalizeStage } from '../src/orch/stages.js';
 import type { OrchDeps } from '../src/orch/support.js';
 import { loadWorld, seedWorld } from '../src/orch/world.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
+import { drafting } from './support/drafts.js';
 
 const T0 = new Date('2026-12-01T09:02:00Z');
 
@@ -43,8 +44,8 @@ describe.skipIf(!TEST_DB_URL)('crash recovery: the fixes the injector needed (li
     await db.sql`INSERT INTO runs (session_id, agent_id, runtime, trigger_kind, trigger_ref, tree_id, prompt_bundle_sha, context_manifest, status)
                  VALUES (${s.id}, 'main', 'agent', 'inbound', ${eventId}, ${s.treeId}, ${'0'.repeat(64)}, '{}', 'running')`;
     const p = await propose(db.sql, gate, { sessionId: s.id, what: 'Reply to Alex', why: 'He asked', recommend: 'Approve',
-      actions: [{ type: 'chat.send', params: { channel: 'runtime', thread_key: said.threadKey, text: 'Yes.' } },
-        { type: 'commitment.record', params: { side: 'me', text: 'Look at it', due_at: null, thread_key: said.threadKey } }] });
+      actions: await drafting(db.sql, s.id, [{ type: 'chat.send', params: { channel: 'runtime', thread_key: said.threadKey, text: 'Yes.' } },
+        { type: 'commitment.record', params: { side: 'me', text: 'Look at it', due_at: null, thread_key: said.threadKey } }]) });
     if (!p.ok) throw new Error(p.reason);
     return { said, proposalId: p.proposalId, treeId: s.treeId };
   }

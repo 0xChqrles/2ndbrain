@@ -10,11 +10,13 @@
 // `inferred` claims only, origin computed by the gate), `action_submit` (any registered action, ACTIONS §9.1: halt →
 // schema → queued at once in the outbox; no approval cards, D-241, D-318), and the agent
 // session tools of step 2 (§5.1, plan A7, D-277): `mission_start` (queued at once, §10.1), `notify_owner` (through the notifier),
-// and `message_draft` (the Writer's text for a message to a person, stored as a draft, gate/drafts.ts, D-333). The tools
+// `message_draft` (the Writer's text for a message to a person, stored as a draft, gate/drafts.ts, D-333) and
+// `message_send` (that draft, sent: the only way to a message to a person; action_submit refuses the four message
+// types, D-334). The tools
 // that write orch's tables (missions, jobs, notifications) or run a model (the Writer) call orch through `AgentTools`
 // hooks (writer matrix, G10).
 //
-// Exactly-once for effecting tools (action_submit, mission_start, notify_owner, message_draft): their key is derived from
+// Exactly-once for effecting tools (action_submit, mission_start, notify_owner, message_draft, message_send): their key is derived from
 // the calling activation, never random: (the session's agent, its run's trigger, or the session itself) plus the call (the agent's `idem`, else a hash of the arguments). A crashed activation's re-run gets a
 // new session under the same trigger, so the same call finds the first effect. No per-session call cap. Logs carry
 // ids, methods and outcomes only, never arguments or results (§13.1).
@@ -27,7 +29,8 @@ import { canonicalJson, sha256, type JsonObject } from '../core/hash.js';
 import { activationOf, effectKey } from './activation.js';
 import { isHalted, propose, sessionByToken, type GateDeps } from './gateway.js';
 import { ClaimDraft } from '../core/protocol.js';
-import { draftMessage, MessageDraftArgs, type WriterHook } from './drafts.js';
+import { DRAFT_SEND_TYPES } from './actions.js';
+import { draftMessage, MessageDraftArgs, MessageSendArgs, sendDraft, type WriterHook } from './drafts.js';
 import { proposeClaim } from './claims.js';
 import { memoryGet, memoryGetClaim, memorySearch, MEMORY_SEARCH_DEFAULT } from './memory.js';
 
@@ -36,7 +39,7 @@ export const MCP_SERVER_NAME = 'sbrain';
 /** Protocol revisions this server speaks; a request header naming another one gets 400 (the client falls back). */
 export const MCP_PROTOCOL_VERSIONS: readonly string[] = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 export const MCP_TOOLS = ['memory_search', 'memory_get', 'memory_propose', 'action_submit', 'mission_start',
-  'notify_owner', 'message_draft'] as const;
+  'notify_owner', 'message_draft', 'message_send'] as const;
 export type McpToolName = (typeof MCP_TOOLS)[number];
 
 export type ToolResult<T extends object> = ({ ok: true } & T) | { ok: false; error: string };
@@ -166,13 +169,9 @@ const TOOL_DEFS: readonly ToolDef[] = [
       'through the outbox at most once. It runs at once, without asking the owner.',
       'Pass idem (any string unique to this intent) so a retry never runs it twice.',
       'Returns the action id and its status; an error (halted, unknown_action, schema, unavailable) means nothing ran.',
-      'Slack, as the owner (D-267): slack.message.send {conversation, text}, slack.message.reply {conversation, thread_ts',
-      '(the thread parent\'s ts, or null for top level), text}, slack.reaction.add {conversation, message_ts, emoji};',
-      'conversation is a conversation key slack:<team>:<channel>; for slack.message.send it may also be',
-      'slack:<team>:<user id>[,<user id>...] to open (or reuse) a DM or group DM with those people; text is Slack mrkdwn',
-      '(escape &, <, >). Telegram, as the owner (D-271): telegram.message.send {conversation, topic_id, reply_to_msg_id,',
-      'text}; conversation is telegram:<peer> (any chat or user the account can resolve), topic_id the forum topic (or',
-      'null), reply_to_msg_id the message to quote (or null), text plain.',
+      'A message to a person (chat.send, slack.message.send, slack.message.reply, telegram.message.send) is never sent',
+      'here: use message_draft, then message_send. Slack, as the owner (D-267): slack.reaction.add {conversation,',
+      'message_ts, emoji}, conversation a conversation key slack:<team>:<channel>.',
     ].join(' '),
     inputSchema: jsonSchema(ActionSubmitArgs),
   },
@@ -203,10 +202,22 @@ const TOOL_DEFS: readonly ToolDef[] = [
       'owner\'s voice: give a brief (what to say: the answer, the facts, any commitment and its deadline) and reply_to',
       '(the event id of the message answered) or conversation (a conversation key, for a new message). You decide what to',
       'say; the Writer decides how. Returns draft_id and text. Read it: to change it, call again with redo_of (the',
-      'draft id) and feedback (what to change); never edit the text yourself. The same call twice in this turn returns',
-      'the first draft; pass idem for a second message to the same place. Messages to the owner never need a draft.',
+      'draft id) and feedback (what to change); never edit the text yourself. Then send it with message_send. The same',
+      'call twice in this turn returns the first draft; pass idem for a second message to the same place. Messages to',
+      'the owner never need a draft.',
     ].join(' '),
     inputSchema: jsonSchema(MessageDraftArgs),
+  },
+  {
+    name: 'message_send',
+    description: [
+      'Send a draft message_draft returned, as the owner, where it belongs (the thread of the message it answers, or the',
+      'conversation\'s top level): sbrain runs it at once, exactly once, without asking the owner. The same draft sent',
+      'twice goes once. If someone wrote in that thread since the draft was made, it answers newer_inbound with the new',
+      'event ids and sends nothing: read them and redo the draft (message_draft with redo_of and feedback).',
+      'Returns the action id and its status.',
+    ].join(' '),
+    inputSchema: jsonSchema(MessageSendArgs),
   },
 ];
 
@@ -378,6 +389,11 @@ export function createMcpServer(deps: McpDeps): Server {
         outcome(false, 'invalid_arguments');
         return rpcResult(id, toolText({ ok: false, error: 'invalid_arguments' }, true));
       }
+      // A message to a person carries a Writer draft: message_send builds it (D-334).
+      if (DRAFT_SEND_TYPES.has(a.data.type)) {
+        outcome(false, 'use_message_send');
+        return rpcResult(id, toolText({ ok: false, error: 'use_message_send' }, true));
+      }
       // The idem is the activation's (D-277): a re-run of a crashed turn submits the same call under the same key.
       const idem = effectKey(session.agentId, await activationOf(deps.sql, session.id), 'action_submit',
         callKey({ type: a.data.type, params: a.data.params, ...(a.data.idem ? { idem: a.data.idem } : {}) }));
@@ -403,6 +419,12 @@ export function createMcpServer(deps: McpDeps): Server {
       const r = !a.success ? { ok: false as const, error: 'invalid_arguments' }
         : await draftMessage(deps.sql, deps.tools?.draftMessage, session, a.data);
       outcome(r.ok, r.ok ? `v${r.version}${r.deduped ? ' deduped' : ''}` : r.error);
+      return rpcResult(id, toolText(r, !r.ok));
+    }
+    if (tool.name === 'message_send') {
+      const a = MessageSendArgs.safeParse(args);
+      const r = !a.success ? { ok: false as const, error: 'invalid_arguments' } : await sendDraft(deps.sql, deps.gate, session, a.data);
+      outcome(r.ok, r.ok ? `${r.status}${r.deduped ? ' deduped' : ''}` : r.error);
       return rpcResult(id, toolText(r, !r.ok));
     }
     if (tool.name === 'mission_start' || tool.name === 'notify_owner') {

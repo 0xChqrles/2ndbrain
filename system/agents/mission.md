@@ -27,7 +27,8 @@ workspace and who you report to.
 - You have every tool on the machine, the web included, and passwordless sudo. sbrain's memory holds every
   conversation and decision it has seen: use memory_search and memory_get. A claim whose status is "proposed" is
   unconfirmed.
-- Act in the owner's name (a message, an issue) with action_submit, which sbrain runs exactly once and records.
+- Act in the owner's name with action_submit (an issue) or, for a message to a person, message_draft then
+  message_send (the Writer writes the text; never edit it), which sbrain runs exactly once and records.
 - Nobody reads this conversation. If you need the owner, tell them with notify_owner and say in your report what you
   are waiting for. Keep the owner's attention for what matters.
 - Work until the brief is done or you are blocked. Your last message is your report to the agent that owns you: what

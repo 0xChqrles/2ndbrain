@@ -7,14 +7,16 @@
 //      scenario's Q-read cassette and the fixture engine's scripted inbound sessions, test/support/crash-flow.ts) with
 //      SBRAIN_CRASH_AT=<point>, talking to a mock Telegram Bot API over HTTP;
 //   2. Alex says the main-flow message (and the same delivery again: the duplicate is dropped). Q-read marks it for
-//      action and one main agent session (D-327) replies, records the commitment and tells the owner, through the real
-//      MCP endpoint; both actions execute at once (D-241, D-318) and the note reaches the owner in its window. In the
-//      `followUp` flow Alex then asks again in the thread and the follow-up's own session answers;
+//      action and one main agent session (D-327) replies (a Writer draft, then message_send, D-334), records the
+//      commitment and tells the owner, through the real MCP endpoint; both actions execute at once (D-241, D-318)
+//      and the note reaches the owner in its window. In the `followUp` flow Alex then asks again in the thread and the
+//      follow-up's own session answers;
 //   3. the child must SIGKILL itself at the point (a point the flow never reaches fails the test);
 //   4. restart it without the variable (boot recovery takes over) and drive the flow to its end;
 //   5. re-enqueue every completed job (same task, payload and key) and let them run;
 //   6. assert the exactly-once end state: one `ok` session per message (a crashed one run once more, never more), one
-//      proposal per action submitted (a re-run's calls return the first ones, D-277), the owner told once per session,
+//      proposal per action submitted (a re-run's calls return the first ones, D-277), one Writer draft per reply and
+//      the reply carrying it (D-333, D-334), the owner told once per session (and once, by code, of a reply not sent),
 //      no approval, each reply sent at most once (a crash between the outbox claim and the send leaves it reconciled
 //      `not_sent`, never re-sent, §9.6) and the commitment recorded once, no failed or pending job, no notification
 //      still due, no open session, at most one `ok` run per activation.
@@ -71,39 +73,32 @@ const FLOWS: readonly Flow[] = ['main', 'followUp'];
 const flowOf = (s: Scenario): Flow => s.flow ?? 'main';
 
 /**
- * Points no flow reaches until the scenarios call `message_draft` (plan step 4b commit 7): the Writer step and the
- * stored draft (D-333). Not run, and not required to be reached; drafts.test.ts covers the re-run after a stored draft.
- */
-const RETIRING: ReadonlySet<CrashPoint> = new Set<CrashPoint>([
-  'orch.step.writer.after_model_call', 'gate.draft.after_store',
-]);
-const LIVE_POINTS: readonly CrashPoint[] = CRASH_POINTS.filter((p) => !RETIRING.has(p));
-
-/**
  * How many times each point is reached in the first process, up to the end state, without a crash, per flow. The
  * traced scenarios fail with the observed table when the code changes it.
  */
 const HITS: Record<Flow, Partial<Record<CrashPoint, number>>> = {
   main: {
-    'gate.commitment.after_insert': 1, 'gate.outbox.after_auto_checks': 2, 'gate.outbox.after_claim': 2,
-    'gate.outbox.after_execute': 2, 'gate.propose.after_bind_claims': 2, 'orch.inbound.after_run': 1,
-    'orch.job.after_claim': 4, 'orch.job.before_complete': 4, 'orch.normalize.after_stage_write': 1,
-    'orch.notifier.after_write': 1, 'orch.notifier.release.after_decide': 1, 'orch.qread.after_stage_write': 1,
-    'orch.route.after_stage_write': 1, 'orch.step.qreader.after_model_call': 1,
+    'gate.commitment.after_insert': 1, 'gate.draft.after_store': 1, 'gate.outbox.after_auto_checks': 2,
+    'gate.outbox.after_claim': 2, 'gate.outbox.after_execute': 2, 'gate.propose.after_bind_claims': 2,
+    'gate.send.after_propose': 1, 'orch.inbound.after_run': 1, 'orch.job.after_claim': 4, 'orch.job.before_complete': 4,
+    'orch.normalize.after_stage_write': 1, 'orch.notifier.after_write': 1, 'orch.notifier.release.after_decide': 1,
+    'orch.qread.after_stage_write': 1, 'orch.route.after_stage_write': 1, 'orch.step.qreader.after_model_call': 1,
+    'orch.step.writer.after_model_call': 1,
   },
   followUp: {
-    'gate.commitment.after_insert': 1, 'gate.outbox.after_auto_checks': 3, 'gate.outbox.after_claim': 3,
-    'gate.outbox.after_execute': 3, 'gate.propose.after_bind_claims': 3, 'orch.inbound.after_run': 2,
-    'orch.job.after_claim': 8, 'orch.job.before_complete': 8, 'orch.normalize.after_stage_write': 2,
-    'orch.notifier.after_write': 2, 'orch.notifier.release.after_decide': 2, 'orch.qread.after_stage_write': 2,
-    'orch.route.after_stage_write': 2, 'orch.step.qreader.after_model_call': 2,
+    'gate.commitment.after_insert': 1, 'gate.draft.after_store': 2, 'gate.outbox.after_auto_checks': 3,
+    'gate.outbox.after_claim': 3, 'gate.outbox.after_execute': 3, 'gate.propose.after_bind_claims': 3,
+    'gate.send.after_propose': 2, 'orch.inbound.after_run': 2, 'orch.job.after_claim': 8, 'orch.job.before_complete': 8,
+    'orch.normalize.after_stage_write': 2, 'orch.notifier.after_write': 2, 'orch.notifier.release.after_decide': 2,
+    'orch.qread.after_stage_write': 2, 'orch.route.after_stage_write': 2, 'orch.step.qreader.after_model_call': 2,
+    'orch.step.writer.after_model_call': 2,
   },
 };
 
 const pointScenario = (p: CrashPoint): Scenario => ({ crashAt: p });
 
 const FIXED: Scenario[] = [
-  ...LIVE_POINTS.map((p) => pointScenario(p)),
+  ...CRASH_POINTS.map((p) => pointScenario(p)),
   // nth variants: the inbound job's claim and completion, the commitment (transactional), the outbox's second action
   { crashAt: 'orch.job.after_claim:4' },
   { crashAt: 'orch.job.before_complete:4' },
@@ -112,6 +107,9 @@ const FIXED: Scenario[] = [
   { crashAt: 'gate.outbox.after_execute:2' },
   // the follow-up's session crashes after it answered
   { crashAt: 'orch.inbound.after_run:2', flow: 'followUp' },
+  // the follow-up's reply: its draft stored, its send queued (D-333, D-334)
+  { crashAt: 'gate.draft.after_store:2', flow: 'followUp' },
+  { crashAt: 'gate.send.after_propose:2', flow: 'followUp' },
   // the follow-up's normalize (event, invalidation, stage and route job in one transaction)
   { crashAt: 'orch.normalize.after_stage_write:2', flow: 'followUp' },
   { crashAt: null, flow: 'followUp', trace: 'followUp' },
@@ -156,7 +154,7 @@ function prng(seed: number): () => number {
  */
 function candidates(flow: Flow, fixed: ReadonlySet<string>): Scenario[] {
   const out: Scenario[] = [];
-  for (const p of LIVE_POINTS) {
+  for (const p of CRASH_POINTS) {
     const hits = HITS[flow][p] ?? 0;
     const from = flow === 'followUp' ? (HITS.main[p] ?? 0) + 1 : 2;
     for (let nth = from; nth <= hits; nth++) {
@@ -315,10 +313,27 @@ async function assertExactlyOnce(expect: Expect, sql: Sql, tg: TelegramBotMock, 
   expect(proposals.map((p) => p.status)).toEqual(proposals.map(() => 'approved'));
   for (const p of proposals) expect(cardCopies(tg, p.id)).toEqual([]);
   expect(await sql`SELECT 1 FROM executions WHERE authorization_kind <> 'auto'`).toEqual([]);
-  // The owner is told once per session (notify_owner keyed on the activation), and nothing else was written.
+  // The owner is told once per session (notify_owner keyed on the activation), and, by code, once of a reply that was
+  // not sent (a crash between the outbox claim and the send, D-335); nothing else was written.
+  const claimCrash = s.crashAt !== null && parseCrashAt(s.crashAt)?.name === 'gate.outbox.after_claim';
   const notes = await sql<{ kind: string; delivered: boolean }[]>`
     SELECT kind, delivered_at IS NOT NULL AS delivered FROM notifications ORDER BY created_at`;
-  expect(notes).toEqual(sends.map(() => ({ kind: 'agent', delivered: true })));
+  expect(notes.filter((n) => n.kind === 'agent')).toEqual(sends.map(() => ({ kind: 'agent', delivered: true })));
+  const [unsent] = await sql<{ n: number }[]>`
+    SELECT count(*)::int AS n FROM executions e JOIN actions a ON a.id = e.action_id WHERE a.type = 'chat.send' AND e.status = 'failed'`;
+  expect(notes.filter((n) => n.kind !== 'agent')).toEqual(Array.from({ length: unsent?.n ?? 0 }, () => ({ kind: 'system', delivered: true })));
+
+  // One Writer draft per reply, written by one `ok` Writer run, whatever crashed (a re-run reuses the stored draft or
+  // the run's output, D-333); each reply carries its draft and its text is the draft's (D-334).
+  const drafts = await sql<{ id: string; text: string; ok: number }[]>`
+    SELECT d.id::text, d.text, (SELECT count(*)::int FROM runs r WHERE r.agent_id = 'writer' AND r.trigger_kind = 'draft'
+                                AND r.trigger_ref = d.id AND r.status = 'ok') AS ok
+    FROM message_drafts d ORDER BY d.created_at`;
+  expect(drafts.map((d) => d.text)).toEqual(sends);
+  expect(drafts.map((d) => d.ok)).toEqual(sends.map(() => 1));
+  const replies = await sql<{ draft: string | null; text: string | null }[]>`
+    SELECT params->>'draft_id' AS draft, params->>'text' AS text FROM actions WHERE type = 'chat.send' ORDER BY created_at`;
+  expect(replies).toEqual(drafts.map((d) => ({ draft: d.id, text: d.text })));
 
   // Every execution finished, auto (D-318). A reply runs at most once: sent, or (a crash between the claim and the send)
   // reconciled `not_sent` and never re-sent (§9.6). The commitment is recorded once.
@@ -329,7 +344,6 @@ async function assertExactlyOnce(expect: Expect, sql: Sql, tg: TelegramBotMock, 
   expect([...new Set(execs.map((e) => e.kind))]).toEqual(['auto']);
   expect(execs.filter((e) => ['queued', 'executing', 'unknown'].includes(e.status))).toEqual([]);
   const notSent = execs.filter((e) => e.type === 'chat.send' && e.status !== 'succeeded');
-  const claimCrash = s.crashAt !== null && parseCrashAt(s.crashAt)?.name === 'gate.outbox.after_claim';
   expect(notSent.map((e) => e.error)).toEqual(claimCrash ? notSent.map(() => 'reconcile:not_sent') : []);
   expect(notSent.length).toBeLessThanOrEqual(claimCrash ? 1 : 0);
   const sent = execs.filter((e) => e.type === 'chat.send' && e.status === 'succeeded').map((e) => e.text);
@@ -362,7 +376,7 @@ describe.skipIf(SKIP).concurrent('S-crash: kill -9 at every crash point → exac
   it('every crash point name parses, and an unknown one is refused', () => {
     for (const p of CRASH_POINTS) globalExpect(parseCrashAt(`${p}:2`)).toEqual({ name: p, nth: 2 });
     globalExpect(() => parseCrashAt('orch.nowhere')).toThrow(/unknown crash point/);
-    globalExpect(CRASH_POINTS.length).toBeGreaterThanOrEqual(15); // 16 since the case pipeline went (D-329), 15 since consults (D-331)
+    globalExpect(CRASH_POINTS.length).toBeGreaterThanOrEqual(17); // 15 since consults (D-331), 17 with the Writer path (D-334)
   });
 
   it(`≥ 40 distinct crash scenarios, the nth variants drawn with seed ${SEED} (SBRAIN_CRASH_SEED)`, () => {
@@ -372,9 +386,9 @@ describe.skipIf(SKIP).concurrent('S-crash: kill -9 at every crash point → exac
     const pools = FLOWS.map((f) => candidates(f, new Set(FIXED.flatMap((s) => crashKey(s) ?? []))).length);
     globalExpect(SCENARIOS.filter((s) => s.drawn === true)).toHaveLength(pools.reduce((n, size) => n + Math.min(size, RANDOM_DRAWS), 0));
     // Every point is in the table (the traced runs check the counts); the draw depends on the seed alone.
-    for (const p of LIVE_POINTS) globalExpect(HITS.followUp[p] ?? 0, p).toBeGreaterThanOrEqual(HITS.main[p] ?? 0);
+    for (const p of CRASH_POINTS) globalExpect(HITS.followUp[p] ?? 0, p).toBeGreaterThanOrEqual(HITS.main[p] ?? 0);
     // Every live point is reached by the main flow, and each fixed scenario's flow reaches its point.
-    for (const p of LIVE_POINTS) globalExpect(HITS.main[p] ?? 0, p).toBeGreaterThanOrEqual(1);
+    for (const p of CRASH_POINTS) globalExpect(HITS.main[p] ?? 0, p).toBeGreaterThanOrEqual(1);
     for (const f of FIXED) {
       const spec = f.crashAt === null ? null : parseCrashAt(f.crashAt);
       if (spec) globalExpect(HITS[flowOf(f)][spec.name as CrashPoint] ?? 0, scenarioName(f)).toBeGreaterThanOrEqual(spec.nth);

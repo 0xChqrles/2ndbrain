@@ -14,6 +14,7 @@ import { exportMemory, importMemory, parseExport } from '../src/gate/portability
 import { runMemory } from '../src/cli/memory.js';
 import type { Sql } from '../src/core/db.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
+import { drafting } from './support/drafts.js';
 
 const deps: GateDeps = {
   registry: m0Registry(),
@@ -212,10 +213,10 @@ describe.skipIf(!TEST_DB_URL)('memory operations (live database)', () => {
       await sql`INSERT INTO runs (session_id, agent_id, runtime, trigger_kind, trigger_ref, tree_id, prompt_bundle_sha, context_manifest, status)
                 VALUES (${cos.id}, 'cos', 'agent', 'inbound', ${ask}, ${cos.treeId}, ${'0'.repeat(64)}, '{}', 'running')`;
       const pr = await propose(sql, deps, { sessionId: cos.id, what: 'Alex asks', why: 'Direct ask', recommend: 'Reply',
-        actions: [
+        actions: await drafting(sql, cos.id, [
           { type: 'chat.send', params: { channel: 'runtime', thread_key: 'sim:runtime:1', text: 'Yes, by Friday.' } },
           { type: 'commitment.record', params: { side: 'me', text: 'support scheduling strategy X', due_at: '2026-12-04T17:00:00Z', thread_key: 'sim:runtime:1' } },
-        ] });
+        ]) });
       if (!pr.ok) throw new Error(pr.reason);
       await runOutbox(sql, deps);
       const [bound] = await sql<{ claim_id: string }[]>`SELECT claim_id FROM proposal_claims WHERE proposal_id = ${pr.proposalId}`;

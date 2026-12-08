@@ -14,6 +14,8 @@
 //                   then message_send, D-334), the whole thread, the sends this message stopped (§9.5: a newer inbound
 //                   message kills an unstarted send on its thread; the seed says so, and the session drafts again) and
 //                   what an earlier attempt did (drafts, actions with their status, notifications, missions)
+//   its pack        the main agent's frozen pack plus the sender's people/ file (orch/pack.ts, D-338), built at
+//                   activation (an inbound session has no thread), in the system prompt; its ids in the run's manifest
 //   stoppedByHalt   after a resume: one `system` notification listing the inbound items whose session a halt killed
 //                   (D-328); the owner tells the main agent which ones to handle. Nothing restarts them.
 //   sendOutcomes    a message to a person that ended `failed` or `unknown`: one `system` notification each, by code
@@ -35,7 +37,8 @@ import { DeferJobError, PermanentJobError } from './jobs.js';
 import { notifierDeps, notify } from './notifier.js';
 import type { ThreadMessage } from './ports.js';
 import { INBOUND_ATTEMPTS, suggestedTier, type NormalizeStage, type QReadStage } from './stages.js';
-import { getStage, HALTED_RUN, runStep, threadMessages, type OrchDeps, type StepPick } from './support.js';
+import { buildPack } from './pack.js';
+import { getStage, HALTED_RUN, loadOwnerSettings, runStep, threadMessages, type OrchDeps, type StepPick } from './support.js';
 
 /** The agent an inbound session runs (D-325, D-327). */
 export const INBOUND_AGENT = 'main';
@@ -55,13 +58,14 @@ interface InboundEvent {
   permalink: string | null;
   project_id: string | null;
   author: string | null;
+  author_id: string | null;
   author_status: string | null;
 }
 
 async function loadInbound(sql: Db, eventId: string): Promise<InboundEvent> {
   const [e] = await sql<InboundEvent[]>`
     SELECT e.id::text, s.connector, e.domain, e.object_key, e.occurred_at, e.thread_key, e.text, e.permalink, e.project_id,
-           a.name AS author, a.status AS author_status
+           a.name AS author, e.author_id::text, a.status AS author_status
     FROM events e JOIN sources s ON s.id = e.source_id LEFT JOIN entities a ON a.id = e.author_id
     WHERE e.id = ${eventId}`;
   if (!e) throw new PermanentJobError('event not found');
@@ -201,6 +205,9 @@ export async function inboundStage(deps: OrchDeps, eventId: string, signal?: Abo
   const seed = await inboundSeed(deps, e);
   const prompt = inboundPrompt(eventId, seed);
   const directives = (await l0Directives(sql, { domain: e.domain, projectId: e.project_id })).map((d) => d.text);
+  // The main agent's frozen pack plus the sender's people/ file (D-338), in the system prompt; its ids in the manifest.
+  const pack = await buildPack({ sql, knowledgeDir: deps.knowledgeDir, now: deps.now(), timeZone: (await loadOwnerSettings(sql, deps)).timeZone },
+    { agentId: INBOUND_AGENT, inbound: { authorId: e.author_id } });
   const where = port.prepare ? await port.prepare(INBOUND_AGENT) : null;
   try {
     await runStep(deps, { agent: INBOUND_AGENT, runtime: 'agent', triggerKind: 'inbound', triggerRef: eventId, treeId: eventId,
@@ -208,11 +215,11 @@ export async function inboundStage(deps: OrchDeps, eventId: string, signal?: Abo
       // restart: the run is abandoned; the job's second attempt runs the session again, its seed listing what this one did
       crashAt: 'orch.inbound.after_run',
       manifest: { event: eventId, thread: seed.thread.length, thread_seen: seed.thread.map((m) => m.eventId),
-        stopped_sends: seed.stopped_sends.length, retry: seed.earlier_attempt !== null },
+        stopped_sends: seed.stopped_sends.length, retry: seed.earlier_attempt !== null, pack_hash: pack.hash, pack: pack.items },
       pick: INBOUND_PICK },
     async (auth) => {
       const r = await port.run({ agentId: INBOUND_AGENT, purpose: 'inbound', sessionToken: auth.sessionToken, cwd: where?.dir ?? null,
-        prompt, directives, idleMs: SESSION_IDLE_MS, ...(signal ? { signal } : {}),
+        prompt, directives, pack: { key: `inbound-${eventId}`, text: pack.text }, idleMs: SESSION_IDLE_MS, ...(signal ? { signal } : {}),
         ...(isClaudeLane(auth.lane) ? { lane: auth.lane } : {}) });
       if (r.usage) auth.onUsage?.(r.usage);
       return { text: r.text, engine_session_id: r.engineSessionId };

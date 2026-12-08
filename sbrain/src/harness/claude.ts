@@ -73,6 +73,12 @@ export interface LeadLaunchOptions {
   /** A pick's model and effort over `mode`'s route (a mission's ladder rung, D-305). */
   model?: ModelChoice;
   systemAppend: string;
+  /**
+   * Headless only: the file holding `systemAppend` (written by the caller, harness/claude-driver.ts), passed as
+   * `--append-system-prompt-file` instead of the text on argv (D-338): a frozen pack has no size cap, and Linux refuses
+   * one argument over 128 KiB. Absent: `--append-system-prompt <text>`.
+   */
+  systemAppendFile?: string;
   /** Headless continuity (§5.5): start a session under this id, or resume it. Absent: a new session the CLI names. */
   session?: { id: string; resume?: boolean };
   /**
@@ -107,7 +113,8 @@ export function claudeArgs(o: LeadLaunchOptions, models?: Models): string[] {
     if (o.session && !UUID_RE.test(o.session.id)) throw new Error('session id must be a lowercase UUID');
     const continuity = o.session ? [o.session.resume ? '--resume' : '--session-id', o.session.id] : [];
     const schema = o.jsonSchema ? ['--json-schema', JSON.stringify(o.jsonSchema)] : [];
-    return ['-p', '--output-format', 'stream-json', '--verbose', ...common, ...continuity, ...schema, '--append-system-prompt', o.systemAppend];
+    const system = o.systemAppendFile ? ['--append-system-prompt-file', o.systemAppendFile] : ['--append-system-prompt', o.systemAppend];
+    return ['-p', '--output-format', 'stream-json', '--verbose', ...common, ...continuity, ...schema, ...system];
   }
   const { sessionId, remoteControl } = o.interactive;
   if (!UUID_RE.test(sessionId)) throw new Error('session id must be a lowercase UUID');

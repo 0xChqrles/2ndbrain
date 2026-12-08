@@ -232,7 +232,9 @@ describe.skipIf(!TEST_DB_URL)('memory operations (live database)', () => {
 
       // A resumable engine session is a cache of this host (D-277): never exported, so the round trip is unchanged.
       // Nor is the lane its transcript lives on (D-287).
-      await sql`UPDATE threads SET engine_session_id = gen_random_uuid(), engine_lane = 'claude-b'`;
+      // Nor is a thread's frozen pack (D-338): rebuilt at the imported thread's next turn.
+      await sql`UPDATE threads SET engine_session_id = gen_random_uuid(), engine_lane = 'claude-b', pack = 'a frozen pack',
+                pack_hash = ${'a'.repeat(64)}, pack_commit = ${'b'.repeat(40)}, pack_items = '{SOUL.md}'`;
       // Export, import into a fresh database, export again.
       const first = await exportMemory(sql);
       const text = `${first.lines.join('\n')}\n`;
@@ -240,6 +242,8 @@ describe.skipIf(!TEST_DB_URL)('memory operations (live database)', () => {
       expect(first.counts).toMatchObject({ agent: 2, thread: 3, source: 1, message: 3, entity_alias: 2 });
       expect(text).not.toContain('engine_session_id');
       expect(text).not.toContain('engine_lane');
+      expect(text).not.toContain('pack_hash');
+      expect(text).not.toContain('a frozen pack');
       expect(first.counts.session).toBeGreaterThanOrEqual(3);
       expect(first.counts.commitment).toBeGreaterThanOrEqual(2);
       const header = JSON.parse(first.lines[0] ?? '{}') as Record<string, unknown>;

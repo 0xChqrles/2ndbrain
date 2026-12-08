@@ -46,7 +46,8 @@ export function pipelineHandlers(deps: OrchDeps): Handlers {
     // The owner's message in a cockpit conversation (web, M3 #44) or a Telegram topic (`telegram`: where to answer, D-279).
     'lead.turn': async (j) => {
       const p = payload(z.object({ thread_id: Uuid, message_id: Uuid, telegram: TelegramTarget.optional() }), j);
-      await leadTurnStage({ sql: deps.sql, gate: deps.gate, ownerTurn: deps.steps.ownerTurn, log: deps.log, picker: deps.picker }, p.thread_id, p.message_id,
+      await leadTurnStage({ sql: deps.sql, gate: deps.gate, ownerTurn: deps.steps.ownerTurn, log: deps.log, picker: deps.picker,
+        knowledgeDir: deps.knowledgeDir }, p.thread_id, p.message_id,
         p.telegram ?? null);
     },
     // A Telegram turn's stored reply, pushed where the owner wrote until Telegram takes it (D-280).

@@ -1,7 +1,10 @@
 // An agent session's system prompt (L0, ARCHITECTURE.md §5.3; ORGANIZATION.md §4.2): the agent's charter from its
 // definition (sessionCharter, core/agents.ts: system/agents/pl-template.md for a Project Lead), then what code knows
-// about this run: the worktree or directory, the mode card, and the owner's directives. Who the agent is and how it
-// works live in the charter only.
+// about this run: the worktree or directory, then the frozen pack (orch/pack.ts, D-338). Who the agent is and how it
+// works live in the charter only. For the main agent and background runs the system prompt is frozen: the mode card
+// and the owner's directives are the live tail at the head of each user turn (liveTail), so a `/mode` switch or a new
+// directive reaches a resumed session and the cached prefix stays byte-identical. A Lead's owner session (one-off
+// turns, attach) still carries them in its system prompt (commit 11 moves it).
 
 /** quick → route `lead` (Opus), thorough → `lead_thorough` (Fable at high effort) (§4.2, D-237). */
 export type LeadMode = 'quick' | 'thorough';
@@ -81,12 +84,11 @@ export function leadOwnerSystemAppend(i: { agentId: string; charter: string; rep
 }
 
 /**
- * An owner conversation with an agent session that has no repository (the main agent; plan A7, D-277, D-325):
- * appended to Claude Code's system prompt. The engine session is resumed from turn to turn (§5.5), so the earlier
- * turns are in its context. A mode card body (§5.7), when the owner picked one, follows verbatim.
+ * An owner conversation with an agent session that has no repository (the main agent; plan A7, D-277, D-325, D-338):
+ * Claude Code's system prompt addition, frozen for the thread (the same bytes on every turn). The engine session is
+ * resumed from turn to turn (§5.5), so the earlier turns are in its context. `pack`: the thread's frozen pack.
  */
-export function agentSessionSystemAppend(i: { agentId: string; charter: string; workdir: string;
-  modeCard?: { id: string; body: string } | null; directives?: readonly string[] }): string {
+export function agentSessionSystemAppend(i: { agentId: string; charter: string; workdir: string; pack?: string | null }): string {
   const lines = [
     i.charter.trim(),
     '',
@@ -96,11 +98,30 @@ export function agentSessionSystemAppend(i: { agentId: string; charter: string; 
     ...dirLines(i.workdir),
     ...TOOL_LINES,
     "The owner's own decisions are captured from this conversation when it ends.",
-    ...directivesBlock(i.directives),
+    'Each owner message starts with the live part of your instructions (the interaction mode, the standing directives): follow',
+    'the latest.',
   ];
-  const body = i.modeCard?.body.trim();
-  if (body) lines.push('', `Interaction mode: ${i.modeCard?.id}.`, body);
+  if (i.pack) lines.push('', i.pack);
   return lines.join('\n');
+}
+
+/**
+ * The live tail (P3, D-338): the head of every user turn, rebuilt each time, after the frozen system prompt. The mode
+ * card body (§5.7) when there is one, then the owner's standing directives (L0, never summarized). Empty when there is
+ * neither.
+ */
+export function liveTail(card: { id: string; body: string } | null, directives: readonly string[]): string {
+  const lines: string[] = [];
+  const body = card?.body.trim();
+  if (card && body) lines.push(`Interaction mode: ${card.id}.`, body);
+  const d = directivesBlock(directives);
+  if (d.length > 0) lines.push(...(lines.length === 0 ? d.slice(1) : d));
+  return lines.length === 0 ? '' : ['<live>', ...lines, '</live>'].join('\n');
+}
+
+/** The user turn with the live tail at its head (nothing when the tail is empty). */
+export function withLiveTail(tail: string, prompt: string): string {
+  return tail === '' ? prompt : `${tail}\n\n${prompt}`;
 }
 
 /** Why a background session runs (orch/ports.ts AgentRunPurpose). */
@@ -122,12 +143,14 @@ const BACKGROUND_PURPOSE: Readonly<Record<BackgroundPurpose, string[]>> = {
 };
 
 /**
- * A background session of an agent (the main agent's heartbeat, a mission, a Lead reading a mission's report; plan A8, A9):
- * appended to Claude Code's system prompt. Nobody reads the conversation: the owner hears only what the agent sends
- * with notify_owner (or an action). `workdir` is the session's directory: the agent's own, or a mission's workspace.
+ * A background session of an agent (the main agent's heartbeat or inbound session, a mission, a Lead reading a mission's
+ * report; plan A8, A9): appended to Claude Code's system prompt. Nobody reads the conversation: the owner hears only
+ * what the agent sends with notify_owner (or an action). `workdir` is the session's directory: the agent's own, or a
+ * mission's workspace. `pack`: an inbound session's frozen pack (D-338). The owner's directives are the prompt's live
+ * tail (liveTail).
  */
 export function backgroundSystemAppend(i: { agentId: string; charter: string; workdir: string;
-  purpose: BackgroundPurpose; directives?: readonly string[] }): string {
+  purpose: BackgroundPurpose; pack?: string | null }): string {
   return [
     i.charter.trim(),
     '',
@@ -142,6 +165,6 @@ export function backgroundSystemAppend(i: { agentId: string; charter: string; wo
         : dirLines(i.workdir)[0] ?? '',
     'You have every tool (shell, file edits, the web, subagents) and passwordless sudo.',
     ...TOOL_LINES,
-    ...directivesBlock(i.directives),
+    ...(i.pack ? ['', i.pack] : []),
   ].join('\n');
 }

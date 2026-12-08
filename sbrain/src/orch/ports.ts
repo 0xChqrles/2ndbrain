@@ -159,10 +159,15 @@ export interface OwnerTurnInput {
   history: { author: 'owner' | 'agent'; text: string }[];
   message: string;
   mode: import('../core/modes.js').ModeCard;
-  /** L0: the owner's confirmed directives. */
+  /** L0: the owner's confirmed directives: the live tail at the head of the turn, with the mode card (D-338). */
   directives: string[];
   /** Set on the one redo: what the previous reply got wrong. */
   redo: string | null;
+  /**
+   * The thread's frozen pack (orch/pack.ts, D-338): the same bytes on every turn, in the system prompt addition. Null:
+   * none (a Project Lead's turn, until commit 11).
+   */
+  pack: { text: string; hash: string } | null;
   /**
    * The conversation's engine session (threads.engine_session_id, §5.5): an agent without a repository resumes it, so
    * the earlier turns are in its context; null on the first turn. A Project Lead's turn is a fresh activation.
@@ -207,8 +212,13 @@ export interface AgentRunInput {
   cwd: string | null;
   /** What the session is given: the digest, the brief, or the report, rendered by orch as data. */
   prompt: string;
-  /** L0: the owner's confirmed directives. */
+  /** L0: the owner's confirmed directives: the prompt's live tail (harness/prompt.ts liveTail, D-338). */
   directives: string[];
+  /**
+   * The session's frozen pack (an inbound session's, orch/pack.ts, D-338): in the system prompt addition, written to
+   * `<data>/packs/<key>.md` for the run (removed after it). Absent: none.
+   */
+  pack?: { key: string; text: string };
   /** No progress for this long: the session is reaped as hung (SESSION_IDLE_MS, D-317); absent: no timer. */
   idleMs?: number | undefined;
   /** The job's lease-lost signal: aborted, the session is killed (another attempt may now own the activation). */

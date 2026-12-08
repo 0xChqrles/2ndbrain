@@ -16,6 +16,8 @@ export interface AgentTurnInput {
   /** The agent's working directory (core/agents.ts agentWorkdir); the same on every turn, or resume finds nothing. */
   cwd: string;
   systemAppend: string;
+  /** Where the driver writes `systemAppend` (`<data>/packs/<thread id>.md`, D-338); absent: on argv. */
+  systemAppendFile?: string;
   mode: LeadMode;
   /** No progress for this long: the turn is reaped as hung (D-317); absent: no timer. */
   idleMs?: number | undefined;
@@ -31,7 +33,8 @@ export interface AgentTurnInput {
 export type AgentTurnResult = DriverTurnResult & { engineSessionId: string | null; resumed: boolean };
 
 export async function runAgentTurn(driver: CodingAgentDriver, i: AgentTurnInput): Promise<AgentTurnResult> {
-  const open = { sessionToken: i.sessionToken, mcpUrl: i.mcpUrl, cwd: i.cwd, systemAppend: i.systemAppend, mode: i.mode };
+  const open = { sessionToken: i.sessionToken, mcpUrl: i.mcpUrl, cwd: i.cwd, systemAppend: i.systemAppend, mode: i.mode,
+    ...(i.systemAppendFile !== undefined ? { systemAppendFile: i.systemAppendFile } : {}) };
   const turn = { idleMs: i.idleMs, signal: i.signal };
   if (i.engineSessionId !== null) {
     const r = await runOneTurn(driver, { ...open, start: { kind: 'resume', id: i.engineSessionId } }, i.prompts.resume, turn);

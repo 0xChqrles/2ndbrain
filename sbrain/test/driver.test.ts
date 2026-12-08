@@ -45,6 +45,8 @@ describe('Claude launch snapshots (no behaviour change, plan M1)', () => {
       fresh: launch(ENGINE, { session: { id: SID } }),
       resume: launch(ENGINE, { session: { id: SID, resume: true } }),
       thorough: launch(ENGINE, { mode: 'thorough', session: { id: SID } }),
+      // A thread's frozen pack (D-338): the system addition from a file, never on argv.
+      packFile: launch(ENGINE, { session: { id: SID, resume: true }, systemAppendFile: '/data/packs/thread.md' }),
       planB: launch({ ...ENGINE, lane: 'claude-b', laneEnv: { CLAUDE_CONFIG_DIR: '/lanes/claude' } }),
       api: launch({ ...ENGINE, lane: 'claude-api', claudeBin: '/opt/sbrain/claude/bin/claude' }),
       interactive: launch(ENGINE, { interactive: { sessionId: SID, remoteControl: 'lead-runtime' } }),
@@ -110,7 +112,7 @@ describe('spawned Claude sessions: argv, stdin and env unchanged (plan M1)', () 
     const bgArgv = starts[3]?.argv ?? [];
     const sys = bgArgv.indexOf('--append-system-prompt') + 1;
     expect(bgArgv[sys]).toBe(backgroundSystemAppend({ agentId: 'main', charter: sessionCharter('main', DEFAULT_SYSTEM_DIR), workdir: cwd,
-      purpose: 'heartbeat', directives: ['be brief'] }));
+      purpose: 'heartbeat' }));
     bgArgv[sys] = '<background system append>';
     expect(starts.map((s) => ({ argv: s.argv.map(norm), cwd: norm(s.cwd), input: norm(s.input) }))).toMatchSnapshot();
     // Each process got exactly the env sessionEnv builds for its lane from this process's env.
@@ -156,6 +158,25 @@ describe('the Claude driver (plan M1)', () => {
     const starts = r.starts();
     expect(starts.map((x) => continuity(x.argv))).toEqual([['--session-id', s.engineSessionId], ['--resume', s.engineSessionId]]);
     expect(starts.map((x) => x.input)).toEqual(['first', 'second']);
+  });
+
+  it('a 300 KiB pack launches: the system addition goes through a file written whole, byte-identical every turn (D-338)', async () => {
+    const r = recorder('claude-pack', lines);
+    const file = join(scratch, 'packs', 'thread-1.md');
+    const pack = `<memory_pack>\n${'é memory line\n'.repeat(300 * 1024 / 14)}</memory_pack>`;
+    expect(Buffer.byteLength(pack)).toBeGreaterThan(300 * 1024);
+    for (const resume of [false, true]) {
+      const t = await runAgentTurn(claudeDriver({ ...ENGINE, claudeBin: r.bin }), { sessionToken: TOKEN, mcpUrl: OPEN.mcpUrl, cwd: scratch,
+        mode: 'quick', systemAppend: pack, systemAppendFile: file, engineSessionId: resume ? SID : null, prompts: { resume: 'next', fresh: 'first' } });
+      expect(t).toMatchObject({ ok: true });
+      expect(readFileSync(file, 'utf8')).toBe(pack);
+    }
+    for (const s of r.starts()) {
+      expect(s.argv.slice(s.argv.indexOf('--append-system-prompt-file'), s.argv.indexOf('--append-system-prompt-file') + 2))
+        .toEqual(['--append-system-prompt-file', file]);
+      expect(s.argv).not.toContain('--append-system-prompt');
+      expect(Math.max(...s.argv.map((a) => Buffer.byteLength(a)))).toBeLessThan(4096);
+    }
   });
 
   it('a fresh session whose turn never reached Claude Code keeps --session-id; a missing binary does too (D-298)', async () => {

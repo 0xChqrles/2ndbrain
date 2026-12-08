@@ -58,12 +58,12 @@ export function fileScope(path: string): string {
 }
 
 /** Files that are not memory: anything under a dot directory (`.sbrain/`, `.git*`) or a dotfile. */
-function indexable(path: string): boolean {
+export function indexable(path: string): boolean {
   return path !== '' && !path.includes('\n') && !path.split('/').some((p) => p.startsWith('.'));
 }
 
 /** Runs git in `dir`; the child is registered, so a halt kills it. Resolves with stdout, or null on a non-zero exit. */
-function git(dir: string, args: readonly string[], input?: string): Promise<Buffer | null> {
+export function git(dir: string, args: readonly string[], input?: string): Promise<Buffer | null> {
   return new Promise((resolve) => {
     const child = spawn('git', ['-C', dir, ...args], { stdio: ['pipe', 'pipe', 'ignore'] });
     register(child);
@@ -77,7 +77,7 @@ function git(dir: string, args: readonly string[], input?: string): Promise<Buff
 }
 
 /** The blobs at `rev` for `paths`, by path; a path that is missing there or is not a text blob is absent. */
-async function readBlobs(dir: string, rev: string, paths: readonly string[]): Promise<Map<string, string>> {
+export async function readBlobs(dir: string, rev: string, paths: readonly string[]): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   if (paths.length === 0) return out;
   const buf = await git(dir, ['cat-file', '--batch'], paths.map((p) => `${rev}:${p}\n`).join(''));

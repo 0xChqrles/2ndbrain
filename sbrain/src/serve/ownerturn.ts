@@ -5,17 +5,19 @@
 //     (D-273, D-274), a fresh activation seeded with the conversation so far.
 //   • An agent without a repository (the main agent; plan A7, D-325): its working directory (agentWorkdir),
 //     and the thread's engine session resumed through the Claude driver (harness/session.ts, plan M1), so only the new
-//     message is sent.
+//     message is sent. The system addition holds the thread's frozen pack and is passed from `<data>/packs/<thread
+//     id>.md`, byte-identical every turn; the mode card and the directives head the user turn (D-338).
 // Orch opens and closes the turn's session and validates the reply against the mode card.
 
 import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { chatPrompt } from '../cli/chat.js';
 import { agentWorkdir, projectOfLead, sessionCharter } from '../core/agents.js';
 import type { Sql } from '../core/db.js';
 import type { Logger } from '../core/log.js';
 import { loadModeCard } from '../core/modes.js';
 import type { LeadEngine } from '../harness/driver.js';
-import { agentSessionSystemAppend, leadOwnerSystemAppend } from '../harness/prompt.js';
+import { agentSessionSystemAppend, leadOwnerSystemAppend, liveTail, withLiveTail } from '../harness/prompt.js';
 import { fetchMirror, leadWorkspace, leaseLeadWorktree, mirrorDir } from '../harness/repo.js';
 import { claudeDriver } from '../harness/claude-driver.js';
 import { SESSION_IDLE_MS } from '../harness/driver.js';
@@ -44,11 +46,15 @@ export function createOwnerTurnPort(o: { sql: Sql; engine: LeadEngine; mcpUrl: s
         const [a] = await o.sql<{ workdir: string | null }[]>`SELECT def->>'workdir' AS workdir FROM agents WHERE id = ${i.agentId}`;
         const cwd = agentWorkdir(i.agentId, a?.workdir, { knowledgeDir: o.knowledgeDir, dataDir: o.dataDir });
         mkdirSync(cwd, { recursive: true });
+        // The frozen part (charter, directory, the thread's pack) from a file, the same bytes every turn; the mode card and
+        // the directives head the user turn (D-338).
+        const tail = liveTail(modeCard, i.directives);
         const t = await runAgentTurn(claudeDriver(engine), { sessionToken: i.sessionToken, mcpUrl: o.mcpUrl, cwd, mode: 'quick',
           idleMs: SESSION_IDLE_MS, engineSessionId: i.engineSessionId, ...(o.halted ? { halted: o.halted } : {}),
-          systemAppend: agentSessionSystemAppend({ agentId: i.agentId, charter, workdir: cwd, modeCard, directives: i.directives }),
-          prompts: { resume: chatPrompt({ history: [], message: i.message, redo: i.redo }),
-            fresh: chatPrompt({ history: i.history, message: i.message, redo: i.redo }) } });
+          systemAppend: agentSessionSystemAppend({ agentId: i.agentId, charter, workdir: cwd, pack: i.pack?.text ?? null }),
+          systemAppendFile: join(o.dataDir, 'packs', `${i.threadId}.md`),
+          prompts: { resume: withLiveTail(tail, chatPrompt({ history: [], message: i.message, redo: i.redo })),
+            fresh: withLiveTail(tail, chatPrompt({ history: i.history, message: i.message, redo: i.redo })) } });
         if (!t.ok) throw new Error(`${t.reason}: ${t.detail}`.slice(0, 300));
         return { text: t.text, engineSessionId: t.engineSessionId, usage: t.usage ?? null };
       }

@@ -28,6 +28,10 @@ the step 2 and step 4 live checks below there, on the real accounts. Step 2 was 
 - *No auto-memory directory* (D-337): after a few owner turns and an inbound session on the VPS, no `memory/`
   directory under `<config dir>/projects/*/` of the lanes' config dirs (`CLAUDE_CONFIG_DIR`, else `~/.claude` of the
   sbrain user); then `sbrain knowledge migrate` once, if `pro/LEAD.md` or `perso/LEAD.md` exist.
+- *Frozen pack* (D-338): the pinned CLI accepts `--append-system-prompt-file` in print mode (an owner turn to the
+  main agent answers); a second turn less than 5 min after the first reads at least the pack from cache (the proxy
+  ledger's `cache_read_input_tokens` of that turn ≥ the pack's tokens), and a `/mode` switch keeps
+  `threads.pack_hash`.
 
 ### Step 2, "Unblock" (built 2026-12-05 on branch `unblock`, merged in PR #82 on 2026-12-07; plan `docs/plans/step2-unblock.md`; D-249 to D-284)
 

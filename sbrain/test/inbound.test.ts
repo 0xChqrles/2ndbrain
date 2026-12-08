@@ -96,7 +96,9 @@ describe.skipIf(!TEST_DB_URL)('inbound sessions (live database)', () => {
     expect(seed.thread.map((m) => m.eventId)).toEqual([ev]);
     const [run] = await db.sql<{ status: string; manifest: { thread_seen: string[] } }[]>`
       SELECT status, context_manifest AS manifest FROM runs WHERE trigger_kind = 'inbound' AND trigger_ref = ${ev}`;
-    expect(run).toEqual({ status: 'ok', manifest: expect.objectContaining({ thread_seen: [ev] }) });
+    expect(run).toEqual({ status: 'ok', manifest: expect.objectContaining({ thread_seen: [ev], pack_hash: expect.stringMatching(/^[0-9a-f]{64}$/) }) });
+    // Its frozen pack (D-338): the main agent's, in the system prompt from a file of its own for the run.
+    expect(runs[0]?.pack).toEqual({ key: `inbound-${ev}`, text: expect.stringContaining('<memory_pack') });
     // The proposal carries the thread (A7), so a newer message there would stop it before it runs.
     const [p] = await db.sql<{ thread_key: string | null }[]>`
       SELECT p.thread_key FROM proposals p JOIN runs r ON r.session_id = p.session_id WHERE r.trigger_ref = ${ev}`;

@@ -58,7 +58,7 @@ effort except the Writer (§12, D-247).
 | P4 | **The stop button and the trace always work.** | Halt sentinel outside the DB and the LLM path (§9.8); every run, action and model call is a row (§13.1). |
 | P5 | **Deterministic problems get deterministic code.** | Routing, dedup, dates (`deadline.ts`), tiering, windows, budgets and conflict checks are code or SQL. |
 | P6 | **Memory is ours, portable and honest.** Speculation is never silently promoted to fact. | Claims with provenance, status and time; JSONL export round-trip (§8). |
-| P7 | **Context is assembled, not accumulated.** Owner directives are re-injected every turn. | ContextPack (§5.3). |
+| P7 | **Context is assembled, not accumulated.** Owner directives are re-injected every turn. | A frozen pack per thread, built by code from memory, and a live tail (mode card, directives) at the head of every turn (§5.3, D-338). |
 | P8 | **Own the brain, reuse the hands.** | §2.3. A hand is replaced without touching memory, triage or the outbox. |
 | P9 | **Every lane is used, none is burned.** | Engine pool with live window telemetry; no consumer OAuth token in a third-party harness (§12). |
 | P10 | **Operating it stays under 1 h/week.** If running the organization becomes a job, the system has failed. | Alerts, weekly report, restore test, monthly upgrade window (§13.4); supervision time is measured (§13.5). |
@@ -295,6 +295,18 @@ The pack is layered, stable layers first for prompt caching:
 and a forced consult's question are stored whole, and the owner's message to an agent has no length cap (Telegram's
 own 4096 applies to what Telegram carries; the cockpit splits a long notification into as many messages as it takes).
 
+*As built (step 4b, D-338):* the main agent's context is a **frozen pack** plus a **live tail**. The pack
+(`orch/pack.ts`, code only) is read from `knowledge/` at HEAD (git objects, never the working tree) and the database:
+`SOUL.md`, `USER.md`, `MEMORY.md` whole; each project's `## Now`; the standing state (open commitments, inbound items a
+halt stopped); the root notes past the curator's watermark (`.sbrain/watermarks.json`) plus today's and yesterday's;
+the turns of the main agent's other threads whose note is not committed (open elsewhere, closed since yesterday, the
+last closed); the file tree with first lines. It is built once, at the thread's first turn, stored on the thread
+(`threads.pack`, `pack_hash`, `pack_commit`, `pack_items`; a host-local cache, not exported) and passed byte for byte on
+every turn in the system addition, from `<data>/packs/<thread id>.md` (`--append-system-prompt-file`). An inbound
+session's pack is the same plus the sender's `people/` file, built at activation. The live tail (`<live>`: the mode
+card, the active directives) heads every user turn, so it never invalidates the cached prefix. The pack's item ids go
+into the run's `context_manifest`; there is no `session_reads` table. A Project Lead's pack is commit 11 of the plan.
+
 Every item carries its ID and its epistemic status (`[decision · confirmed · 2026-10-14]`, `[assumption ·
 proposed]`), and citations must name an item the agent actually read: that is about answers being right, not about
 trust. The v1.1 fencing of untrusted text and the session labels (§5.4) are removed; quoting external content in a
@@ -319,6 +331,10 @@ Removed (D-239). The section number is kept for references.
   (`runs`, trigger `message`) with its own gate session, so its effecting tools key on that message and its consult
   bounds are the turn's (D-278). Project Leads keep a fresh, seeded activation per turn (D-273). The 60%
   rotation is not built yet [UNVERIFIED: live resume behaviour of the Claude Code CLI].
+- *As built (step 4b, D-338):* a main agent thread's system addition (charter, directory, its frozen pack, §5.3) is
+  the same file on every turn and on a fallback to a fresh session, so the resumed session and a re-seeded one see
+  the same prefix; the mode card and the directives travel in the user turn. `threads.pack_hash` never changes
+  within a thread.
 
 ### 5.6 How the owner talks to any agent
 

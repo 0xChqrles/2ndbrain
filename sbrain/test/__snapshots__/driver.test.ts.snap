@@ -184,6 +184,45 @@ exports[`Claude launch snapshots (no behaviour change, plan M1) > argv, env, cwd
       "SHELL": "/bin/bash",
     },
   },
+  "packFile": {
+    "argv": [
+      "-p",
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--model",
+      "claude-opus-5-5",
+      "--effort",
+      "medium",
+      "--permission-mode",
+      "bypassPermissions",
+      "--setting-sources",
+      "user,project,local",
+      "--mcp-config",
+      "{"mcpServers":{"sbrain":{"type":"http","url":"http://127.0.0.1:8791/mcp","headers":{"Authorization":"Bearer \${SBRAIN_SESSION_TOKEN}"}}}}",
+      "--resume",
+      "0190e7a0-0000-7000-8000-00000000000a",
+      "--append-system-prompt-file",
+      "/data/packs/thread.md",
+    ],
+    "command": "claude",
+    "configDir": "/home/o/.claude",
+    "cwd": "/data/worktrees/lead/runtime",
+    "env": {
+      "ANTHROPIC_BASE_URL": "http://127.0.0.1:8790",
+      "ANTHROPIC_CUSTOM_HEADERS": "x-sbrain-session: SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS",
+      "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+      "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+      "CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-fake-plan-a",
+      "DISABLE_AUTOUPDATER": "1",
+      "GH_TOKEN": "gh",
+      "HOME": "/home/o",
+      "LANG": "C.UTF-8",
+      "PATH": "/usr/bin",
+      "SBRAIN_SESSION_TOKEN": "SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS",
+      "SHELL": "/bin/bash",
+    },
+  },
   "planB": {
     "argv": [
       "-p",
@@ -397,7 +436,12 @@ exports[`spawned Claude sessions: argv, stdin and env unchanged (plan M1) > a on
       "<background system append>",
     ],
     "cwd": "<scratch>/wt",
-    "input": "the digest",
+    "input": "<live>
+The owner's standing directives (confirmed by the owner; follow them):
+- be brief
+</live>
+
+the digest",
   },
 ]
 `;

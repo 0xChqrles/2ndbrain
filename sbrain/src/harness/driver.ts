@@ -58,8 +58,14 @@ export interface DriverOpen {
    * `--effort`; the codex driver runs its engine's model and ignores this. Absent: `mode`'s route.
    */
   model?: { model: string; effort: Effort };
-  /** The system prompt's addition (charter, run card, directives); a function is called once, when the session opens. */
+  /** The system prompt's addition (charter, run card, frozen pack); a function is called once, when the session opens. */
   systemAppend: string | (() => string);
+  /**
+   * Where the Claude driver writes `systemAppend` and passes it from (`--append-system-prompt-file`, D-338): a thread's
+   * `<data>/packs/<thread id>.md`, rewritten with the same bytes each turn. Codex takes the text as its developer
+   * instructions and the fixture reads neither. Absent: the text goes on argv.
+   */
+  systemAppendFile?: string;
   /** Who runs and why (a background run's agent and purpose): the fixture driver's scripted reply reads them. */
   who?: { agentId: string; purpose: string };
   /**

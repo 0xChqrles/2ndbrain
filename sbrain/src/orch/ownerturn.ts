@@ -1,7 +1,8 @@
 // Conversations the owner holds with an agent from the web cockpit (M3, issue #44; D-203): a Project Lead, or an
 // agent without a repository, the main agent (plan A7, D-277, D-325). Same model as `sbrain chat` (§5.5): our tables are
-// canonical, every turn is a `messages` row, and the mode card and the L0 directives go with every turn; a reply that
-// breaks the mode card's machine parts is redone once. A Project Lead's turn is a fresh activation seeded with the
+// canonical, every turn is a `messages` row, and the mode card and the L0 directives head every turn (the live tail,
+// D-338); a reply that breaks the mode card's machine parts is redone once. The main agent's thread has a frozen pack
+// (orch/pack.ts), built at its first turn and passed byte for byte on every turn. A Project Lead's turn is a fresh activation seeded with the
 // conversation so far; the main agent resumes the thread's engine session (threads.engine_session_id). The turn runs in
 // serve, as the `lead.turn` job.
 //
@@ -38,7 +39,9 @@ import { exhaustedText, type LanePicker } from '../llmproxy/picker.js';
 import { StepError } from '../runner/engine.js';
 import { DeferJobError, enqueue, PermanentJobError, type TaskName } from './jobs.js';
 import type { OwnerTurnPort } from './ports.js';
-import { haltedActivation, runStep } from './support.js';
+import { projectOfLead } from '../core/agents.js';
+import { threadPack } from './pack.js';
+import { haltedActivation, loadOwnerSettings, runStep } from './support.js';
 import { appendMessage, enqueueThreadClose, openThread } from './threads.js';
 
 
@@ -48,6 +51,8 @@ export interface OwnerTurnDeps {
   ownerTurn?: OwnerTurnPort | undefined;
   /** The lane picker (D-293); absent: every turn runs on the default plan. */
   picker?: LanePicker | null | undefined;
+  /** The knowledge repository the main agent's frozen pack is read from (orch/pack.ts); absent: the database part only. */
+  knowledgeDir?: string | null | undefined;
   log?: import('../core/log.js').Logger | undefined;
 }
 
@@ -343,6 +348,10 @@ export async function leadTurnStage(deps: OwnerTurnDeps, threadId: string, messa
     return;
   }
   const directives = (await l0Directives(sql, { domain: t.domain, projectId: t.project_id })).map((d) => d.text);
+  // The thread's frozen pack (D-338): built at its first turn, the stored bytes after (a re-run, a `/mode` switch). Built
+  // here, before the run's row, so a failure is a job retry. A Lead's pack is commit 11's.
+  const pack = projectOfLead(t.agent_id) !== null ? null : await threadPack({ sql, knowledgeDir: deps.knowledgeDir, now,
+    timeZone: (await loadOwnerSettings(sql, deps)).timeZone }, threadId);
   // The whole conversation so far (D-319).
   const history = msgs.slice(0, at).map((m) => ({ author: m.author, text: m.text }));
   // One run per owner message (agent, `message`, its id): its output is reused by a re-run, and its trigger keys the
@@ -354,7 +363,8 @@ export async function leadTurnStage(deps: OwnerTurnDeps, threadId: string, messa
     out = TurnOutput.parse(await runStep(deps, { agent: t.agent_id, runtime: 'agent', triggerKind: 'message', triggerRef: messageId,
       treeId: messageId, domain: t.domain,
       originChannel: t.surface === 'telegram' ? 'telegram' : 'web', priority: 'owner',
-      crashAt: null, manifest: { thread: threadId, message: messageId, mode: card.id, history: history.length },
+      crashAt: null, manifest: { thread: threadId, message: messageId, mode: card.id, history: history.length,
+        pack_hash: pack?.hash ?? null, pack: pack?.items ?? [] },
       pick: { route: 'lead', harness: 'claude', prefer: t.engine_lane, onExhausted: 'throw' } },
     async (auth) => {
       const lane = isClaudeLane(auth.lane) ? auth.lane : undefined;
@@ -362,7 +372,8 @@ export async function leadTurnStage(deps: OwnerTurnDeps, threadId: string, messa
       // conversation so far (harness/session.ts), never a resume across lanes (L9).
       let engineSessionId = resumableOn(t.engine_lane, lane) ? t.engine_session_id : null;
       const base = { threadId, agentId: t.agent_id, projectId: t.project_id, domain: t.domain, sessionToken: auth.sessionToken,
-        history, message: msg.text, mode: card, directives, ...(lane ? { lane } : {}) };
+        history, message: msg.text, mode: card, directives, pack: pack === null ? null : { text: pack.text, hash: pack.hash },
+        ...(lane ? { lane } : {}) };
       const ask = async (redo: string | null): Promise<string> => {
         const r = await port.turn({ ...base, redo, engineSessionId });
         if (r.engineSessionId !== undefined && r.engineSessionId !== null) engineSessionId = r.engineSessionId;

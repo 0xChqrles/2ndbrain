@@ -135,14 +135,14 @@ export interface Notifier {
 // ─────────────────────────────── recap (S-chat, §5.7) ───────────────────────────────
 
 export interface RecapInput {
-  /** The Lead the owner talked to, its project and the conversation's last mode. */
+  /** The agent the owner talked to (the main agent or a Project Lead), its project and the conversation's last mode. */
   thread: { agent: string; project: string | null; mode: string };
   /** Every turn, numbered from 1, oldest first. Quote only from these. */
   turns: { seq: number; author: 'owner' | 'agent'; text: string }[];
 }
 
 export interface RecapStep {
-  capture(input: RecapInput, auth: StepAuth): Promise<import('../core/protocol.js').CaptureOutput>;
+  capture(input: RecapInput, auth: StepAuth): Promise<import('../core/protocol.js').RecapOutput | import('../core/protocol.js').CaptureOutput>;
 }
 
 // ─────────────────────────────── owner turns from the cockpit (M3, #44) ───────────────────────────────

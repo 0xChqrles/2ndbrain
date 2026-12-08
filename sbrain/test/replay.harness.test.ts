@@ -29,7 +29,7 @@ function fakeSteps() {
           explicitness: 'explicit', addressee_hint: 'group', due_text: 'by Friday' }], commitments: [], claimed_urgency: 'soon',
         gist: 'Alex asks for the new strategy by Friday.' } satisfies QReadOutput;
     },
-    recap: () => ({ v: 1, captures: [] }), // a Telegram conversation's recap (it closes 45 min idle, D-279)
+    recap: () => ({ v: 2, captures: [], summary: '', follow_ups: [], learned_about_owner: [], learned_about_people: [] }), // a Telegram conversation's recap (it closes 45 min idle, D-279)
     writer: (input) => ({ v: 1, text: (input as { brief: string }).brief }), // the Writer writes the brief as it is (D-334)
   });
 }

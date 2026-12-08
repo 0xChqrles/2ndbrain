@@ -31,6 +31,9 @@ export const CRASH_POINTS = [
   'orch.inbound.after_run',
   // orch: a turn's knowledge edits committed (D-342), the job not yet complete and the index not yet at HEAD
   'orch.commit.after_git_commit',
+  // orch: a closed thread's note (D-343) written in place, not yet committed; committed, the thread not yet marked
+  'orch.note.after_write',
+  'orch.note.after_commit',
   // orch: the notifier (M3): a notification row written, not yet delivered; a held or windowed row released, not yet sent
   'orch.notifier.after_write',
   'orch.notifier.release.after_decide',

@@ -400,6 +400,19 @@ Changed by D-245: captures of owner origin and observed facts are **confirmed au
 for undo; corrections and directives still need the owner's word (one tap or a typed "yes"). The 24-hour delay on
 directives confirmed from Telegram is removed.
 
+*As built (step 4b, D-343): a closed thread leaves a note.* The recap step reads a conversation with any agent (the
+main agent or a Project Lead) and its output v2 adds `summary`, `follow_ups` (`text`, `due_text`),
+`learned_about_owner` and `learned_about_people` to the captures. The transaction that stores the captures also records
+each follow-up as an open `commitments` row (side `me`, idempotency key `sha256('thread:<id>:followup:<n>')`, dated by
+`resolveDeadline` from the last turn, else followed up three working days later) and enqueues one `note` job (key
+`thread:<id>:note`). The job (`orch/notes.ts`) renders the note by code (`renderNote`, byte-stable: "Summary",
+"Decisions" and "Open loops" from the captures code kept, with their claim ids, and the follow-ups, then what was
+learned), writes it to `notes/<owner-local date>/thread-<id>.md` (a Project Lead's under `projects/<slug>/`) through a
+temp file under `.git/`, commits only that path (`commitPaths`, D-342), reindexes and sets
+`threads.note_committed_at`. A re-run writes the same bytes and commits nothing (crash points `orch.note.after_write`,
+`orch.note.after_commit`). The task runs under a pause, not under a halt, on the commit worker. The next thread's pack
+lists the note and drops that thread's turns (§5.5, D-338). The recap card is unchanged (plan A11).
+
 ---
 
 ## 7. Ingestion and routing pipeline

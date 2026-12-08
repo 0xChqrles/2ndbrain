@@ -11,12 +11,13 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createCockpit, deliver, notifierResult, type Cockpit, type CockpitDeps } from '../src/cockpit/cockpit.js';
 import { parseMemoryCallbackData } from '../src/cockpit/render.js';
 import { telegramBotApi, type TgUpdate } from '../src/cockpit/telegram.js';
-import type { CaptureOutput } from '../src/core/protocol.js';
+import type { CaptureOutput, RecapOutput } from '../src/core/protocol.js';
 import { m0Registry } from '../src/gate/actions.js';
 import { decideClaim, l0Directives } from '../src/gate/claims.js';
 import type { GateDeps } from '../src/gate/gateway.js';
 import type { RecapInput } from '../src/orch/ports.js';
 import type { OrchDeps } from '../src/orch/support.js';
+import { buildBrief } from '../src/orch/brief.js';
 import { drainJobs } from '../src/orch/jobs.js';
 import { pipelineHandlers } from '../src/orch/start.js';
 import { appendMessage, closeAndNotify, closeThread, enqueueThreadClose, openThread, recapCardText } from '../src/orch/threads.js';
@@ -32,7 +33,7 @@ describe.skipIf(!TEST_DB_URL)('recap cards (S-chat memory, mock Telegram, live d
   let cdeps: CockpitDeps;
   let deps: OrchDeps;
   let captured: RecapInput[] = [];
-  let script: (i: RecapInput) => CaptureOutput = () => ({ v: 1, captures: [] });
+  let script: (i: RecapInput) => CaptureOutput | RecapOutput = () => ({ v: 1, captures: [] });
   const tmp = mkdtempSync(join(tmpdir(), 'sbrain-recap-'));
   const gate: GateDeps = { registry: m0Registry(), timeZone: 'Europe/Paris' };
   let updateId = 1;
@@ -172,6 +173,21 @@ describe.skipIf(!TEST_DB_URL)('recap cards (S-chat memory, mock Telegram, live d
     expect(captured).toHaveLength(1);
     expect(cards()).toHaveLength(1);
     await expect(appendMessage(db.sql, t, { author: 'owner', text: 'late' })).rejects.toThrow(/closed/);
+  });
+
+  it('a follow-up becomes one open commitment and is in the next brief; a second close adds nothing (D-343)', async () => {
+    const t = await chat([['owner', 'Send me the scheduler benchmark numbers tomorrow.'], ['agent', 'I will.']]);
+    script = () => ({ v: 2, captures: [], summary: 'The owner asked for the benchmark numbers.',
+      follow_ups: [{ text: 'Send the owner the scheduler benchmark numbers', due_text: 'tomorrow' }],
+      learned_about_owner: [], learned_about_people: [] });
+    expect(await closeAndNotify(deps, t)).toMatchObject({ recapId: null, captures: 0, followUps: 1 });
+    expect(await closeAndNotify(deps, t)).toMatchObject({ followUps: 0 });
+    expect(captured).toHaveLength(1); // the stored output, not a second model call
+    const rows = await db.sql<{ side: string; dated: boolean; status: string; domain: string; project_id: string | null }[]>`
+      SELECT side, dated, status, domain, project_id FROM commitments WHERE text = 'Send the owner the scheduler benchmark numbers'`;
+    expect(rows).toEqual([{ side: 'me', dated: true, status: 'open', domain: 'synthetic', project_id: projectId }]);
+    const brief = await buildBrief({ sql: db.sql, gate, now: () => new Date() });
+    expect(brief.text).toContain('Due from you (1): Send the owner the scheduler benchmark numbers');
   });
 
   it('a single-claim card refuses a stale hash and a decided claim; the card text is deterministic', async () => {

@@ -101,9 +101,10 @@ export const WriterOutput = z.object({
 export type WriterOutput = z.infer<typeof WriterOutput>;
 
 // ─────────────────────────────── captures (step `recap`, ARCHITECTURE.md §5.7) ───────────────────────────────
-// At the end of an owner conversation with a Lead, the step reads the turns and lists what was decided, preferred,
+// At the end of an owner conversation with any agent, the step reads the turns and lists what was decided, preferred,
 // assumed, left open, corrected or instructed, each with verbatim quotes from numbered turns. Code checks every
-// quote against its turn and computes the origin (owner only when every quote is in an owner turn, D-21).
+// quote against its turn and computes the origin (owner only when every quote is in an owner turn, D-21). Since D-343
+// it also writes the thread's note: a summary, follow-ups, and what it learned about the owner and other people.
 
 export const CAPTURE_KINDS = ['decision', 'preference', 'assumption', 'question', 'correction', 'directive'] as const;
 
@@ -116,11 +117,50 @@ export const Capture = z.object({
 });
 export type Capture = z.infer<typeof Capture>;
 
+/** The v1 output (captures only): stored runs of threads closed before D-343 still read through readRecapOutput. */
 export const CaptureOutput = z.object({
   v: z.literal(1),
   captures: z.array(Capture),
 });
 export type CaptureOutput = z.infer<typeof CaptureOutput>;
+
+/**
+ * A follow-up the conversation left: something to do or to check later, by the owner or an agent (D-343). Code stores it
+ * as an open commitment (side `me`), dated by `due_text` (orch/deadline.ts) when it says when.
+ */
+export const FollowUp = z.object({
+  text: z.string().min(1),
+  /** When, in the conversation's words ("Friday", "next week"); null when nobody said. */
+  due_text: z.string().min(1).nullable(),
+});
+export type FollowUp = z.infer<typeof FollowUp>;
+
+/**
+ * The recap's output v2 (D-343): the captures, plus what the thread's note says. Code renders the note from it
+ * (orch/notes.ts renderNote): "Decisions" and "Open loops" from the captures code kept (with their claim ids), the rest
+ * from these fields as written.
+ */
+export const RecapOutput = z.object({
+  v: z.literal(2),
+  captures: z.array(Capture),
+  /** What the conversation was about and where it ended, a few sentences, in the conversation's language. */
+  summary: z.string(),
+  follow_ups: z.array(FollowUp),
+  /** What the conversation taught about the owner (how they work, what they want), one statement each. */
+  learned_about_owner: z.array(z.string().min(1)),
+  /** What it taught about other people: who (as named in the conversation) and what. */
+  learned_about_people: z.array(z.object({ who: z.string().min(1), text: z.string().min(1) })),
+});
+export type RecapOutput = z.infer<typeof RecapOutput>;
+
+/** A recap output as stored: v2 as is, a v1 one (captures only) with nothing else. */
+export function readRecapOutput(o: unknown): RecapOutput {
+  if ((o as { v?: unknown } | null)?.v === 1) {
+    return { v: 2, captures: CaptureOutput.parse(o).captures, summary: '', follow_ups: [], learned_about_owner: [],
+      learned_about_people: [] };
+  }
+  return RecapOutput.parse(o);
+}
 
 // ─────────────────────────────── missions (ORGANIZATION.md §6.2, ARCHITECTURE.md §10.1; plan A9, D-281) ───────────────────────────────
 

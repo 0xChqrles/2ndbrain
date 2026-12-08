@@ -10,7 +10,8 @@
 //      action and one main agent session (D-327) replies (a Writer draft, then message_send, D-334), records the
 //      commitment and tells the owner, through the real MCP endpoint; both actions execute at once (D-241, D-318)
 //      and the note reaches the owner in its window. In the `followUp` flow Alex then asks again in the thread and the
-//      follow-up's own session answers. The first session also writes a knowledge file, which orch commits (D-342);
+//      follow-up's own session answers. The first session also writes a knowledge file, which orch commits (D-342),
+//      and an owner conversation with the main agent closes: its recap runs and its note is committed (D-343);
 //   3. the child must SIGKILL itself at the point (a point the flow never reaches fails the test);
 //   4. restart it without the variable (boot recovery takes over) and drive the flow to its end;
 //   5. re-enqueue every completed job (same task, payload and key) and let them run;
@@ -19,7 +20,8 @@
 //      the reply carrying it (D-333, D-334), the owner told once per session (and once, by code, of a reply not sent),
 //      no approval, each reply sent at most once (a crash between the outbox claim and the send leaves it reconciled
 //      `not_sent`, never re-sent, §9.6) and the commitment recorded once, no failed or pending job, no notification
-//      still due, no open session, at most one `ok` run per activation.
+//      still due, no open session, at most one `ok` run per activation; the knowledge file and the thread's note each
+//      committed once.
 //
 // Randomized nth variants (M4, issue #37; D-218): HITS records how many times each point is reached in the first
 // process of each flow (main, follow-up). Two traced runs without a crash
@@ -43,7 +45,9 @@ import { CRASH_POINTS, parseCrashAt, type CrashPoint } from '../src/core/crash.j
 import type { Sql } from '../src/core/db.js';
 import { buildSyntheticRepo, mirrorDir } from '../src/harness/repo.js';
 import { loadWorld, seedWorld } from '../src/orch/world.js';
-import { COMMITMENT, FOLLOW_UP, FOLLOW_UP_REPLY, NOTE_PATH, NOTE_TEXT, OWNER, REPLY, T, TEXT } from './support/crash-flow.js';
+import { appendMessage, enqueueThreadClose, openThread } from '../src/orch/threads.js';
+import { COMMITMENT, FOLLOW_UP, FOLLOW_UP_REPLY, NOTE_PATH, NOTE_SUMMARY, NOTE_TEXT, OWNER, OWNER_TURNS, REPLY, T, TEXT }
+  from './support/crash-flow.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 import { TelegramBotMock, type MockCall } from './support/telegram-bot-mock.js';
 
@@ -80,18 +84,18 @@ const HITS: Record<Flow, Partial<Record<CrashPoint, number>>> = {
   main: {
     'gate.commitment.after_insert': 1, 'gate.draft.after_store': 1, 'gate.outbox.after_auto_checks': 2,
     'gate.outbox.after_claim': 2, 'gate.outbox.after_execute': 2, 'gate.propose.after_bind_claims': 2,
-    'gate.send.after_propose': 1, 'orch.commit.after_git_commit': 1, 'orch.inbound.after_run': 1, 'orch.job.after_claim': 5,
-    'orch.job.before_complete': 5,
-    'orch.normalize.after_stage_write': 1, 'orch.notifier.after_write': 1, 'orch.notifier.release.after_decide': 1,
+    'gate.send.after_propose': 1, 'orch.commit.after_git_commit': 2, 'orch.inbound.after_run': 1, 'orch.job.after_claim': 7,
+    'orch.job.before_complete': 7,
+    'orch.normalize.after_stage_write': 1, 'orch.note.after_commit': 1, 'orch.note.after_write': 1, 'orch.notifier.after_write': 1, 'orch.notifier.release.after_decide': 1,
     'orch.qread.after_stage_write': 1, 'orch.route.after_stage_write': 1, 'orch.step.qreader.after_model_call': 1,
     'orch.step.writer.after_model_call': 1,
   },
   followUp: {
     'gate.commitment.after_insert': 1, 'gate.draft.after_store': 2, 'gate.outbox.after_auto_checks': 3,
     'gate.outbox.after_claim': 3, 'gate.outbox.after_execute': 3, 'gate.propose.after_bind_claims': 3,
-    'gate.send.after_propose': 2, 'orch.commit.after_git_commit': 1, 'orch.inbound.after_run': 2, 'orch.job.after_claim': 9,
-    'orch.job.before_complete': 9,
-    'orch.normalize.after_stage_write': 2, 'orch.notifier.after_write': 2, 'orch.notifier.release.after_decide': 2,
+    'gate.send.after_propose': 2, 'orch.commit.after_git_commit': 2, 'orch.inbound.after_run': 2, 'orch.job.after_claim': 11,
+    'orch.job.before_complete': 11,
+    'orch.normalize.after_stage_write': 2, 'orch.note.after_commit': 1, 'orch.note.after_write': 1, 'orch.notifier.after_write': 2, 'orch.notifier.release.after_decide': 2,
     'orch.qread.after_stage_write': 2, 'orch.route.after_stage_write': 2, 'orch.step.qreader.after_model_call': 2,
     'orch.step.writer.after_model_call': 2,
   },
@@ -376,6 +380,17 @@ async function assertExactlyOnce(expect: Expect, sql: Sql, tg: TelegramBotMock, 
   expect(gitOut('show', `HEAD:${NOTE_PATH}`)).toBe(NOTE_TEXT.trim());
   expect(await sql`SELECT head FROM knowledge_index`).toEqual([{ head: gitOut('rev-parse', 'HEAD') }]);
 
+  // The owner conversation's note, written and committed once whatever crashed (D-343).
+  const [thread] = await sql<{ id: string; noted: boolean }[]>`
+    SELECT id::text, note_committed_at IS NOT NULL AS noted FROM threads WHERE agent_id = 'main' AND surface = 'chat'`;
+  expect(thread?.noted).toBe(true);
+  expect(await count(sql`SELECT count(*)::int AS n FROM runs WHERE agent_id = 'recap' AND status = 'ok'`)).toBe(1);
+  const notePaths = gitOut('ls-files', 'notes/').split('\n').filter((p) => p !== '' && p !== 'notes/.gitkeep');
+  expect(notePaths).toEqual([expect.stringMatching(new RegExp(`^notes/\\d{4}-\\d{2}-\\d{2}/thread-${thread?.id}\\.md$`))]);
+  expect(gitOut('log', '--format=%s', '--', notePaths[0] ?? 'notes/')).toBe(`thread ${thread?.id} note`);
+  expect(gitOut('status', '--porcelain', '--', 'notes/')).toBe('');
+  expect(gitOut('show', `HEAD:${notePaths[0]}`)).toContain(`## Summary\n\n${NOTE_SUMMARY}`);
+
   // Nothing failed, nothing left running or open.
   expect(await sql`SELECT task, last_error FROM jobs WHERE status <> 'done'`).toEqual([]);
   expect(await sql`SELECT agent_id FROM sessions WHERE closed_at IS NULL AND revoked_at IS NULL`).toEqual([]);
@@ -390,7 +405,7 @@ describe.skipIf(SKIP).concurrent('S-crash: kill -9 at every crash point → exac
   it('every crash point name parses, and an unknown one is refused', () => {
     for (const p of CRASH_POINTS) globalExpect(parseCrashAt(`${p}:2`)).toEqual({ name: p, nth: 2 });
     globalExpect(() => parseCrashAt('orch.nowhere')).toThrow(/unknown crash point/);
-    globalExpect(CRASH_POINTS.length).toBeGreaterThanOrEqual(18); // 17 with the Writer path (D-334), 18 with commits (D-342)
+    globalExpect(CRASH_POINTS.length).toBeGreaterThanOrEqual(20); // 17 with the Writer path (D-334), 18 with commits (D-342), 20 with notes (D-343)
   });
 
   it(`≥ 40 distinct crash scenarios, the nth variants drawn with seed ${SEED} (SBRAIN_CRASH_SEED)`, () => {
@@ -482,6 +497,10 @@ describe.skipIf(SKIP).concurrent('S-crash: kill -9 at every crash point → exac
       };
 
       let child = await start(s.crashAt);
+      // An owner conversation with the main agent, ended: its recap and its note run next to the inbound flow (D-343).
+      const thread = await openThread(db.sql, { agentId: 'main', surface: 'chat', mode: 'discuss', domain: 'synthetic', projectId: null });
+      for (const [author, text] of OWNER_TURNS) await appendMessage(db.sql, thread, { author, text });
+      await enqueueThreadClose(db.sql, thread);
       const said = await simSay(db.sql, { as: 'alex', channel: 'runtime', text: TEXT, at: T, dup: true });
       firstEvent = said.id;
       expect(said.deliveries[1]).toBeNull(); // the duplicate delivery is dropped

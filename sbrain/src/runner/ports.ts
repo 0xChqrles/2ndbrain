@@ -7,7 +7,7 @@
 //
 // The Writer adapter returns the Writer's text as written (D-318, D-333). Engine errors (Google down) throw.
 
-import type { CaptureOutput, QReadOutput, WriterOutput } from '../core/protocol.js';
+import type { QReadOutput, RecapOutput, WriterOutput } from '../core/protocol.js';
 import type { QReader, RecapStep, StepAuth as OrchStepAuth, WriterStep } from '../orch/ports.js';
 import { loadCharter } from './charters.js';
 import type { StepAuth, StepEngine } from './engine.js';
@@ -47,7 +47,7 @@ export function createStepPorts(engine: StepEngine, opts: StepPortsOptions = {})
       },
     },
     recap: {
-      async capture(input, a): Promise<CaptureOutput> {
+      async capture(input, a): Promise<RecapOutput> {
         return (await metered(a).run(recapStep(input, charter('recap')), auth(a))).output;
       },
     },

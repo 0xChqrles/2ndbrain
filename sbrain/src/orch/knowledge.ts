@@ -236,7 +236,7 @@ export interface ReindexResult {
 /**
  * Brings `knowledge_files` to the repository's HEAD. Idempotent: a second call at the same HEAD reads nothing. A
  * rename is a delete plus an add. Serialized by an advisory lock; a pass that finds another already moved the index
- * leaves it. `sbrain serve` calls it at boot and on every sweep (orch/start.ts).
+ * starts again from there. `sbrain serve` calls it at boot and on every sweep (orch/start.ts).
  */
 export async function reindex(sql: Sql, dir: string): Promise<ReindexResult> {
   if (!existsSync(join(dir, '.git'))) return { head: null, paths: 0, full: false };
@@ -274,5 +274,7 @@ export async function reindex(sql: Sql, dir: string): Promise<ReindexResult> {
     await tx`INSERT INTO knowledge_index (id, head, at) VALUES (true, ${head}, now())
              ON CONFLICT (id) DO UPDATE SET head = EXCLUDED.head, at = EXCLUDED.at`;
   });
-  return moved ? { head: null, paths: 0, full: false } : { head, paths: paths.length, full };
+  // Another pass moved the index meanwhile (a commit job next to a note job, D-343): read again from where it is now, so
+  // the last pass to finish leaves the index at the newest HEAD.
+  return moved ? reindex(sql, dir) : { head, paths: paths.length, full };
 }

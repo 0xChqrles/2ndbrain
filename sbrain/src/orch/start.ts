@@ -1,6 +1,6 @@
 // Orch as a module of `sbrain serve` (docs/m0-runtime.md): the job worker running the pipeline handlers, a second
 // worker for missions, a third for the other background sessions (heartbeat wakes, inbound sessions, mission reviews,
-// D-282), a fourth for the owner's turns (D-284), a fifth for the knowledge commits (D-342). Each worker runs every job
+// D-282), a fourth for the owner's turns (D-284), a fifth for the knowledge commits and notes (D-342, D-343). Each worker runs every job
 // it claims at once: no concurrency cap (D-317); the separation only keeps each kind's claim loop apart. Plus the
 // timers: the gate's outbox every second, the expiry and reconciliation sweeps every minute, and, when the entrypoint
 // turns it on, the heartbeat (plan A8, D-281).
@@ -19,9 +19,12 @@ import { inboundStage, sendOutcomes, stoppedByHalt } from './inbound.js';
 import { missionReportStage, missionRunStage, missionSweep, missionXreviewStage } from './missions.js';
 import { normalizeStage, qreadStage, routeStage } from './stages.js';
 import { knowledgeCommitStage, reindex } from './knowledge.js';
+import { noteStage } from './notes.js';
 import type { OrchDeps } from './support.js';
 
 const Uuid = z.uuid();
+/** Where a note may go: `[projects/<slug>/]notes/<date>/<name>.md`, never outside knowledge/. */
+const NOTE_PATH_RE = /^(projects\/[a-z0-9][a-z0-9_-]{0,31}\/)?notes\/\d{4}-\d{2}-\d{2}\/[a-z0-9-]+\.md$/;
 
 function payload<T>(schema: z.ZodType<T>, job: JobContext): T {
   const r = schema.safeParse(job.payload);
@@ -68,6 +71,11 @@ export function pipelineHandlers(deps: OrchDeps): Handlers {
     'knowledge.commit': async (j) => {
       await knowledgeCommitStage(deps, payload(z.object({ paths: z.array(z.string().min(1)), message: z.string().min(1) }), j));
     },
+    // A closed thread's note, rendered from its recap, written and committed once (D-343).
+    note: async (j) => {
+      await noteStage(deps, payload(z.object({ kind: z.literal('thread'), id: Uuid, path: z.string().regex(NOTE_PATH_RE),
+        time_zone: z.string().min(1) }), j));
+    },
   };
 }
 
@@ -77,8 +85,8 @@ export const MISSION_TASKS: readonly TaskName[] = ['mission.run'];
 export const BACKGROUND_TASKS: readonly TaskName[] = ['heartbeat', 'inbound', 'mission.xreview', 'mission.report'];
 /** Owner turns (each as long as the agent works, D-317): a worker of their own (D-284 (13)). */
 export const SESSION_TASKS: readonly TaskName[] = ['lead.turn'];
-/** The knowledge commits (D-342): a worker of their own, so a commit never waits behind a pipeline stage's claim. */
-export const COMMIT_TASKS: readonly TaskName[] = ['knowledge.commit'];
+/** The knowledge commits (D-342) and notes (D-343): a worker of their own, so a commit never waits behind a pipeline stage's claim. */
+export const COMMIT_TASKS: readonly TaskName[] = ['knowledge.commit', 'note'];
 
 /** One outbox pass, then the halt list and the failed sends, then the notifications whose time came are delivered. */
 export async function outboxTick(deps: OrchDeps): Promise<void> {

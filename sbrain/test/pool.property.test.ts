@@ -144,7 +144,7 @@ describe('pickLane: the rules', () => {
   it('the API lanes have no spend cap: configured means eligible (D-316)', () => {
     const refused = [A(0.99, REJ), B(0.99, REJ)];
     expect(laneOf(pick('lead', refused))).toBe('claude-api/default');
-    expect(pick('writer', [])).toMatchObject({ kind: 'lane', lane: 'gemini-api', step: 0 });
+    expect(pick('writer', [])).toMatchObject({ kind: 'lane', lane: 'gemini-api', step: 1 }); // gemini-plan not configured here
     expect(pick('lead', refused, { lanes: PLANS })).toMatchObject({ kind: 'queue',
       reasons: expect.arrayContaining(['step 1 claude-api: not configured']) });
   });
@@ -318,9 +318,11 @@ describe('pickLane: properties', () => {
       const allowed = pickLane({ ...i, windows: i.windows.map((x) => ({ ...x, status: 'allowed' })) });
       if (p.kind === 'lane') expect(allowed.kind).toBe('lane');
       // with every window allowed, any configured lane on an enabled rung of the harness is taken
-      const served = i.ladder.some((s) => s.enabled && (i.harness === undefined || i.harness === (s.lane === 'codex' ? 'codex' : s.lane === 'gemini-api' ? 'gemini' : 'claude'))
+      const served = i.ladder.some((s) => s.enabled && (i.harness === undefined || i.harness === (s.lane === 'codex' ? 'codex' : s.lane === 'gemini-api' ? 'gemini'
+        : s.lane === 'gemini-plan' ? 'agy' : 'claude'))
         && (s.lane === 'claude-plans' ? s.provider === 'anthropic' && plansOf(i).length > 0 : s.lane === 'codex' ? i.lanes.codex.length > 0
-          : s.lane === 'claude-api' ? i.lanes.claude.some((c) => c.lane === 'claude-api') : i.lanes.gemini !== null));
+          : s.lane === 'claude-api' ? i.lanes.claude.some((c) => c.lane === 'claude-api') : s.lane === 'gemini-plan' ? (i.lanes.geminiPlan ?? null) !== null
+            : i.lanes.gemini !== null));
       expect(allowed.kind).toBe(served ? 'lane' : 'queue');
     }), RUNS);
   });

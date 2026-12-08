@@ -86,7 +86,8 @@ export async function runOps(command: string, argv: readonly string[], io: Io): 
         }
         const { nightly } = await import('../ops/selftest.js');
         const r = await nightly({ sql, serverUrl: env['SBRAIN_REPLAY_DATABASE_URL'] ?? dbUrl, log: quiet(io.log),
-          live: { credentials, geminiKey: lanes.gemini?.key ?? null, ...(env['SBRAIN_CLAUDE_BIN'] ? { claudeBin: env['SBRAIN_CLAUDE_BIN'] } : {}) } });
+          live: { credentials, geminiKey: lanes.gemini?.key ?? null, agy: lanes.agy,
+            ...(env['SBRAIN_CLAUDE_BIN'] ? { claudeBin: env['SBRAIN_CLAUDE_BIN'] } : {}) } });
         for (const f of r.failures) io.out(`FAIL ${f}`);
         io.out(`nightly ${r.scenario}: ${r.ok ? 'passed' : 'FAILED'}; ${r.ledger.calls} model calls, `
           + `${r.ledger.tokens} weighted tokens, ${Math.round(r.ms / 1000)} s`

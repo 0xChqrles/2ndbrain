@@ -8,7 +8,7 @@ the same script.
 | Path | What |
 |---|---|
 | `deploy/provision.sh` | fresh host → instance (packages, pinned Node 24 and restic, users, database, units, first deploy) |
-| `deploy/deploy.sh` | every later deploy: pull, install, build, the Claude CLI pin (`deploy/claude`), the Codex CLI pin (`deploy/codex`), migrate, restart, selftest |
+| `deploy/deploy.sh` | every later deploy: pull, install, build, the Claude CLI pin (`deploy/claude`), the Codex CLI pin (`deploy/codex`), the Antigravity CLI pin (`deploy/agy`), migrate, restart, selftest |
 | `deploy/systemd/sbrain.service` | the service: `sbrain serve --connectors` as user `sbrain` |
 | `deploy/systemd/sbrain-{backup,restore-test,heartbeat,nightly}.{service,timer}` | the ops timers |
 | `deploy/tmpfiles.d/sbrain.conf` | `/run/sbrain/halt` (the halt sentinel's directory) |
@@ -60,6 +60,14 @@ Then, as the script prints:
    copies share a refresh token and break each other). Then `sudo systemctl restart sbrain`: serve polls each account's
    rate limits every 5 minutes; `sudo sbrain codex status` shows them. The codex homes are not backed up: after a
    restore, sign in again.
+7. The Writer's gemini-plan lane (the owner's Google AI plan, D-354): `sudo sbrain agy login` makes `data/agy` (mode
+   0700, the home of the pinned `/opt/sbrain/agy/agy`) and runs the unmodified agy in your terminal: it prints a Google
+   URL, you sign in with the plan's account in a browser and paste the code it shows, then leave agy with `/exit`; the
+   command then prints `agy usage`. Then `sudo systemctl restart sbrain`: the Writer runs on the plan
+   (`gemini-4-hydrogen-low` through `agy -p` headless, which Google permits) and falls back to `gemini-api-key` when
+   Google refuses the plan (signed out, quota). serve reads the plan's five-hour and weekly windows every 5 minutes;
+   `sudo sbrain agy status` shows them. The home is not backed up: after a restore, sign in again. The binary never
+   self-updates (root-owned, `AGY_CLI_DISABLE_AUTO_UPDATE=true`); a new version is a pin bump in `deploy/agy/pin`.
 
 Secrets are plain files readable by the `sbrain` group only (D-226): the service, the CLI and the agent sessions (which
 run as `sbrain`, D-241) read them. They are not in any backup: keep your own copy.
@@ -113,7 +121,7 @@ Alerts 3 and 4 are interrupts. Alerts 1 and 2 go into the daily brief. **The hea
 every 5 minutes while serve runs. Use any push monitor (healthchecks.io, Uptime Kuma, Better Stack): when the pings
 stop, it alerts you. That covers "the box is down" without any code on the box.
 
-**Backups** (nightly 03:30): `pg_dump -Fc`, plus attachments, the cockpit keys, the Lead worktrees and the repo base clones (with the Leads' commits; not the codex homes), in one restic snapshot to
+**Backups** (nightly 03:30): `pg_dump -Fc`, plus attachments, the cockpit keys, the Lead worktrees and the repo base clones (with the Leads' commits; not the codex homes or the agy home), in one restic snapshot to
 `SBRAIN_BACKUP_REPO`. Use an off-box target: `rest:` (ideally rest-server `--append-only`, with
 `SBRAIN_BACKUP_APPEND_ONLY=1`; then pruning runs from elsewhere), `s3:` with object lock, or `sftp:`. Retention is
 7 daily, 4 weekly, 6 monthly.

@@ -9,9 +9,15 @@
 //   gemini-api   default    gemini-api-key         (billing-enabled)  none: the proxy injects it (D-118)
 //   codex        <name>     <dataDir>/codex/<name>, a CODEX_HOME (mode 0700) signed in with `sbrain codex login <name>`
 //                           (`codex login --device-auth` under it, plan C9); never copied from another machine
+//   gemini-plan  default    the owner's Google AI plan, held by the official Antigravity CLI (`agy`) in its own home
+//                           (SBRAIN_AGY_HOME, default <dataDir>/agy, mode 0700), signed in with `sbrain agy login`;
+//                           sbrain never reads its tokens: it only runs the unmodified binary (D-354)
 //
 // The codex runtime (D-303): SBRAIN_CODEX_BIN (default `codex`; on the VPS the pinned /opt/sbrain/codex/bin/codex,
 // deploy/codex/). No per-account session cap (D-316).
+// The agy runtime (D-354): SBRAIN_AGY_BIN (default /opt/sbrain/agy/agy, the pinned CLI, deploy/agy/), SBRAIN_AGY_HOME. The
+// lane is configured when both the binary and the home exist; whether the plan still serves is the vendor's answer (the
+// usage poller's windows, the engine's `shed`), never a check of sbrain's.
 // Dev (SBRAIN_ENV=dev): `SBRAIN_CRED_<NAME>` (core/config.ts readCredential), e.g. SBRAIN_CRED_CLAUDE_OAUTH_TOKEN_B
 // in ~/.config/2ndbrain/dev.env; the older names CLAUDE_CODE_OAUTH_TOKEN (plan A) and GEMINI_API_KEY are still read.
 // There is no dev ANTHROPIC_API_KEY variable: one in a shell would reach every Claude Code the owner runs.
@@ -19,11 +25,11 @@
 // is the metering proxy, which forwards to api.anthropic.com only.
 
 import { createHash } from 'node:crypto';
-import { readdirSync } from 'node:fs';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { readCredential, type InstanceConfig } from './config.js';
 
-export const LANES = ['claude-a', 'claude-b', 'claude-api', 'codex', 'gemini-api'] as const;
+export const LANES = ['claude-a', 'claude-b', 'claude-api', 'codex', 'gemini-api', 'gemini-plan'] as const;
 export type Lane = (typeof LANES)[number];
 /** The Claude lanes, in config order (ties in the picker go to this order, plan L4). */
 export const CLAUDE_LANES = ['claude-a', 'claude-b', 'claude-api'] as const;
@@ -61,6 +67,35 @@ export interface CodexLaneConfig {
   home: string;
 }
 
+/** The owner's Google AI plan through the Antigravity CLI (D-354): the binary and the home it keeps its sign-in in. */
+export interface AgyLaneConfig {
+  lane: 'gemini-plan';
+  account: 'default';
+  /** The unmodified `agy` binary (SBRAIN_AGY_BIN). */
+  bin: string;
+  /** HOME (and the XDG dirs) of every agy child (SBRAIN_AGY_HOME): its settings, sign-in state and conversations. */
+  home: string;
+}
+
+/** The pinned CLI on the VPS (deploy/agy, installed by deploy.sh). */
+export const AGY_BIN_DEFAULT = '/opt/sbrain/agy/agy';
+
+/** The agy binary and home from the env (SBRAIN_AGY_BIN, SBRAIN_AGY_HOME), whether or not they exist. */
+export function agyRuntime(dataDir: string, env: NodeJS.ProcessEnv = process.env): { bin: string; home: string } {
+  return { bin: env['SBRAIN_AGY_BIN']?.trim() || AGY_BIN_DEFAULT, home: env['SBRAIN_AGY_HOME']?.trim() || join(dataDir, 'agy') };
+}
+
+/** The gemini-plan lane when its binary is a file and its home a directory (`sbrain agy login` makes it); else null. */
+export function agyLane(dataDir: string, env: NodeJS.ProcessEnv = process.env): AgyLaneConfig | null {
+  const { bin, home } = agyRuntime(dataDir, env);
+  try {
+    if (!existsSync(bin) || !statSync(bin).isFile() || !statSync(home).isDirectory()) return null;
+  } catch {
+    return null;
+  }
+  return { lane: 'gemini-plan', account: 'default', bin, home };
+}
+
 /** How sbrain runs codex for every account: the binary (plan C10; D-303). */
 export interface CodexRuntime {
   bin: string;
@@ -73,6 +108,8 @@ export interface Lanes {
   /** Codex accounts (existing `<dataDir>/codex/<account>` directories), by name. */
   codex: readonly CodexLaneConfig[];
   codexRuntime: CodexRuntime;
+  /** The owner's Google AI plan through agy (D-354), null when its binary or home is missing. */
+  agy: AgyLaneConfig | null;
 }
 
 /** The codex runtime from the env (SBRAIN_CODEX_BIN). */
@@ -157,6 +194,7 @@ export async function loadLanes(cfg: InstanceConfig, env: NodeJS.ProcessEnv = pr
     gemini: g === null ? null : { lane: 'gemini-api', account: 'default', credential: 'gemini-api-key', key: g },
     codex: codexAccounts(cfg.dataDir),
     codexRuntime: codexRuntime(env),
+    agy: agyLane(cfg.dataDir, env),
   };
 }
 
@@ -225,14 +263,16 @@ export function laneFingerprints(lanes: Lanes): ReadonlyMap<string, { lane: Clau
 
 /** The lanes as the picker takes them (llmproxy/pool.ts PoolLanes): names and account labels only, no secret. */
 export function poolLanes(lanes: Lanes): { claude: { lane: ClaudeLane; account: string }[]; codex: { account: string }[];
-  gemini: { account: string } | null } {
+  gemini: { account: string } | null; geminiPlan: { account: string } | null } {
   return { claude: lanes.claude.map((l) => ({ lane: l.lane, account: l.account })), codex: lanes.codex.map((c) => ({ account: c.account })),
-    gemini: lanes.gemini === null ? null : { account: lanes.gemini.account } };
+    gemini: lanes.gemini === null ? null : { account: lanes.gemini.account },
+    geminiPlan: lanes.agy === null ? null : { account: lanes.agy.account } };
 }
 
 /** Names only, for a log line (never a secret): comma-separated Claude lanes and codex accounts. */
-export function laneSummary(lanes: Lanes): { claude: string; gemini: boolean; codex: string } {
-  return { claude: lanes.claude.map((l) => l.lane).join(','), gemini: lanes.gemini !== null, codex: lanes.codex.map((c) => c.account).join(',') };
+export function laneSummary(lanes: Lanes): { claude: string; gemini: boolean; codex: string; gemini_plan: boolean } {
+  return { claude: lanes.claude.map((l) => l.lane).join(','), gemini: lanes.gemini !== null, codex: lanes.codex.map((c) => c.account).join(','),
+    gemini_plan: lanes.agy !== null };
 }
 
 /** The operator's hint when serve, chat or attach finds no Claude credential at all (a plan token or the Console key). */

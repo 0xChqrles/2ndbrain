@@ -3,7 +3,8 @@
 // one retry when the output doesn't validate. The runner holds no credentials of its own: Anthropic calls run
 // through the unmodified `claude` binary against the metering proxy, Gemini calls through the proxy's Google route,
 // which holds the key, and OpenAI calls (a codex rung of a step ladder, off until its eval, plan W3) through a codex
-// account's own `codex app-server` and ChatGPT login (./codex.ts).
+// account's own `codex app-server` and ChatGPT login (./codex.ts), and the Writer on the owner's Google AI plan through
+// the unmodified Antigravity CLI, which holds its own sign-in (./agy.ts, D-354).
 
 import { z } from 'zod';
 import type { Lane } from '../core/lanes.js';

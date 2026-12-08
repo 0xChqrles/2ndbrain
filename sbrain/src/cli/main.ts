@@ -93,6 +93,10 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             <data dir>/codex/<account> (mode 0700) and runs \`codex login --device-auth\` there, on the
                             VPS (never copy a signed-in home: the refresh token breaks both copies; not backed up, sign
                             in again after a restore); status: each account signed in or not, and its rate-limit windows
+           agy login | status   the gemini-plan lane (D-354): login runs the unmodified Antigravity CLI in the terminal
+                            with its home (SBRAIN_AGY_HOME, default <data dir>/agy, mode 0700) so the owner signs in to
+                            the Google AI plan (not backed up, sign in again after a restore); status: signed in or not,
+                            and the plan's usage windows
            topics setup | list [--chat <id>]   the cockpit's forum (D-279): one topic per agent (Main, each Project
                             Lead) and System; the owner talks to an agent in its topic. The forum is
                             SBRAIN_TELEGRAM_FORUM_CHAT_ID; setup also mutes it for triage (sbrain topics help)
@@ -174,6 +178,8 @@ export const main: EntryMain = async (argv) => {
       return runTopicsCommand(argv.slice(1));
     case 'codex':
       return runCodexCommand(argv.slice(1));
+    case 'agy':
+      return runAgyCliCommand(argv.slice(1));
     case 'status':
     case 'selftest':
     case 'backup':
@@ -427,6 +433,28 @@ async function runCodexCommand(argv: readonly string[]): Promise<number> {
         observed_at: Date }[]>`
         SELECT account, window_name, status, utilization, resets_at, observed_at FROM plan_windows
         WHERE lane = 'codex' ORDER BY account, window_name`;
+    } }, io);
+  } finally {
+    await (sql as ReturnType<typeof createPool> | null)?.end({ timeout: 1 });
+  }
+}
+
+async function runAgyCliCommand(argv: readonly string[]): Promise<number> {
+  const { runAgyCommand } = await import('./agy.js');
+  const { loadInstanceConfig, readCredential } = await import('../core/config.js');
+  const io = { out: (l: string) => process.stdout.write(`${l}\n`), err: (l: string) => process.stderr.write(`${l}\n`) };
+  const cfg = loadInstanceConfig();
+  const { createPool } = await import('../core/db.js');
+  let sql: ReturnType<typeof createPool> | null = null;
+  try {
+    return await runAgyCommand(argv, { dataDir: cfg.dataDir, windows: async () => {
+      // status only: the poller's rows, when the database answers (login needs none)
+      const url = await readCredential('db-url', cfg).catch(() => null);
+      if (url === null) return null;
+      sql = createPool({ url, role: 'sbrain_deploy', max: 1 });
+      return sql<{ window_name: string; status: string | null; utilization: number | null; resets_at: Date | null; observed_at: Date }[]>`
+        SELECT window_name, status, utilization, resets_at, observed_at FROM plan_windows
+        WHERE lane = 'gemini-plan' ORDER BY window_name`;
     } }, io);
   } finally {
     await (sql as ReturnType<typeof createPool> | null)?.end({ timeout: 1 });

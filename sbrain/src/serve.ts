@@ -18,6 +18,9 @@
 //                   a short-lived stdio `codex app-server` registered for halt (llmproxy/codex-poller.ts, D-303); its
 //                   hooks meter the codex sessions missions are pinned to (D-305) and the codex step engine's turns
 //                   (runner/codex.ts: a step on a codex rung, plan W3, D-312, D-316)
+//   agy poller      with the gemini-plan lane (the agy binary and its home): the owner's Google AI plan's Gemini windows
+//                   into plan_windows every 5 min and after each call, through `agy usage` (llmproxy/agy-poller.ts); its
+//                   hook meters the agy step engine's calls (runner/agy.ts: the Writer's first rung, D-354)
 //
 // One serve per database (D-113): it holds an advisory lock for its life, and at boot recovers what a dead
 // predecessor left in flight (jobs, runs, sessions, executions; #17, ARCHITECTURE.md §13.2 "Crash points"),
@@ -33,7 +36,7 @@
 // in dev SBRAIN_CRED_<NAME>, or CLAUDE_CODE_OAUTH_TOKEN and GEMINI_API_KEY); telegram-bot-token (TELEGRAM_BOT_TOKEN) with
 // SBRAIN_TELEGRAM_OWNER_ID / TELEGRAM_OWNER_ID; SBRAIN_HALT_SENTINEL; SBRAIN_DATA_DIR; SBRAIN_MIRRORS_DIR;
 // SBRAIN_CLAUDE_BIN (default `claude`, the step runner's and the agent sessions'); SBRAIN_CODEX_BIN (default `codex`,
-// core/lanes.ts codexRuntime); SBRAIN_STEP_CASSETTES=<dir>
+// core/lanes.ts codexRuntime); SBRAIN_AGY_BIN, SBRAIN_AGY_HOME (core/lanes.ts agyRuntime); SBRAIN_STEP_CASSETTES=<dir>
 // with SBRAIN_STEP_CASSETTE_MODE=record|update|replay to record or replay the step traffic (stable ids).
 
 import type { Server } from 'node:http';
@@ -58,9 +61,12 @@ import type { LeadEngine } from './harness/driver.js';
 import { pruneWorktrees } from './harness/repo.js';
 import { createMeteringProxy, type ProxyLanes } from './llmproxy/proxy.js';
 import { startCodexPoller, type CodexPoller } from './llmproxy/codex-poller.js';
+import { startAgyPoller, type AgyPoller } from './llmproxy/agy-poller.js';
+import { createAgyStepEngine } from './runner/agy.js';
+import { stepRoutes } from './runner/routes.js';
 import { CODEX_MODELS } from './harness/codex/driver.js';
 import { createCodexStepEngine } from './runner/codex.js';
-import type { CodexLaneConfig } from './core/lanes.js';
+import type { AgyLaneConfig, CodexLaneConfig } from './core/lanes.js';
 import type { HeadroomConfig } from './llmproxy/headroom.js';
 import { createLanePicker } from './llmproxy/picker.js';
 import type { PoolLanes } from './llmproxy/pool.js';
@@ -97,9 +103,10 @@ export interface ServeOptions {
   /**
    * The step engine for the Q-reader, the recap and the Writer (live: routed claude-cli + gemini; CI: cassettes). A function is called
    * once at start with the codex step engine serve builds when a codex account is configured (on the poller's metering
-   * hooks; runner/codex.ts, plan W3, D-312), so it can route OpenAI steps there inside its cassette layer.
+   * hooks; runner/codex.ts, plan W3, D-312), so it can route OpenAI steps there inside its cassette layer, and the agy
+   * step engine when the gemini-plan lane is (runner/agy.ts, D-354), for the steps picked onto that lane.
    */
-  stepEngine: StepEngine | ((extra: { openai?: StepEngine }) => StepEngine);
+  stepEngine: StepEngine | ((extra: { openai?: StepEngine; agy?: StepEngine }) => StepEngine);
   /** The Lead engine (live: claude-cli on the host; CI: fixture). */
   leadEngine: LeadEngine;
   /**
@@ -117,6 +124,11 @@ export interface ServeOptions {
    * account (tests, the replay and crash harnesses): no codex process is ever started. `pollMs`: tests.
    */
   codex?: { accounts: readonly CodexLaneConfig[]; bin: string; pollMs?: number | null } | null;
+  /**
+   * The gemini-plan lane (core/lanes.ts agyLane, D-354): the agy poller and the agy step engine. Absent (tests, the
+   * replay and crash harnesses): no agy process is ever started. `pollMs`: tests.
+   */
+  agy?: { lane: AgyLaneConfig; pollMs?: number | null } | null;
   mcp: { host: string; port: number };
   /** Every MCP tool call with its arguments and answer (the replay harness's agent recording, D-351). */
   mcpObserve?: McpDeps['observe'];
@@ -294,8 +306,10 @@ export async function startServe(o: ServeOptions): Promise<Served> {
   let cockpit: CockpitHandle | null = null;
   let web: WebHandle | null = null;
   let codexPoller: CodexPoller | null = null;
+  let agyPoller: AgyPoller | null = null;
   const teardown = async (): Promise<void> => {
     await codexPoller?.stop();
+    await agyPoller?.stop();
     await web?.stop();
     await cockpit?.stop();
     await Promise.all(servers.map(close));
@@ -377,7 +391,14 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     // with no account there is none and none is picked.
     const codexSteps = codex && poller ? createCodexStepEngine({ accounts: codex.accounts, codexBin: codex.bin, haltSentinel: o.haltSentinel, log,
       onRateLimits: (account, r) => poller.onRateLimits(account, r), onTurnUsage: (u) => poller.onTurnUsage(u) }) : null;
-    const stepEngine = typeof o.stepEngine === 'function' ? o.stepEngine(codexSteps ? { openai: codexSteps } : {}) : o.stepEngine;
+    // The owner's Google AI plan (D-354): read every 5 min and after each call; the Writer's first rung runs on it.
+    const agy = o.agy ?? null;
+    if (agy) agyPoller = startAgyPoller({ sql, lane: agy.lane, haltSentinel: o.haltSentinel, log, ...(agy.pollMs !== undefined ? { everyMs: agy.pollMs } : {}) });
+    const agyMeter = agyPoller;
+    const agySteps = agy && agyMeter ? createAgyStepEngine({ lane: agy.lane, haltSentinel: o.haltSentinel, log, ...(o.pool ? { routes: stepRoutes(o.pool.models) } : {}),
+      onCall: (c) => agyMeter.onCall(c) }) : null;
+    const stepEngine = typeof o.stepEngine === 'function'
+      ? o.stepEngine({ ...(codexSteps ? { openai: codexSteps } : {}), ...(agySteps ? { agy: agySteps } : {}) }) : o.stepEngine;
     const steps = createStepPorts(stepEngine, { systemDir }); // the step charters from the same system dir as the agents
     // Plan windows are read on the wall clock, like the proxy's own reads (they reset on real time). No session cap on
     // a codex account (D-316).
@@ -401,7 +422,7 @@ export async function startServe(o: ServeOptions): Promise<Served> {
       : startMonitor({ sql, log, deps: { sql, now: clock.now, notifier, timeZone: gate.timeZone, log }, everyMs: o.monitorMs,
         pool: headroom });
     log.info('serve started', { proxy: proxyUrl, mcp: mcpUrl, cockpit: live !== null, time_zone: gate.timeZone, env: o.env,
-      codex_accounts: o.codex?.accounts.length ?? 0 });
+      codex_accounts: o.codex?.accounts.length ?? 0, gemini_plan: agySteps !== null });
 
     return {
       proxyUrl, mcpUrl, gate, notifier,
@@ -474,7 +495,7 @@ export const main: EntryMain = async (argv) => {
       if (!models.routes[def.model_route]) log.warn('agent definition names a route models.yaml does not have', { agent: def.id, route: def.model_route });
     }
   }
-  const { createRoutedEngine, stepRoutes } = await import('./runner/routes.js');
+  const { createRoutedEngine } = await import('./runner/routes.js');
   const { createClaudeCliEngine } = await import('./runner/claude-cli.js');
   const { createGeminiEngine } = await import('./runner/gemini.js');
   const { createCassetteEngine } = await import('./runner/cassette.js');
@@ -502,18 +523,20 @@ export const main: EntryMain = async (argv) => {
   const routes = stepRoutes(models);
   // The codex step engine (OpenAI steps, plan W3) is serve's to build, on the poller's hooks: it joins the routed
   // engine here, inside the cassette layer, so a replay never reaches codex (D-74, D-312).
-  const live = (extra: { openai?: StepEngine }): StepEngine => createRoutedEngine({
+  // The agy step engine (the gemini-plan lane, D-354) is serve's too, on its poller's hook: a step picked onto that lane
+  // runs there (dispatch by lane), every other Google step on the gemini engine.
+  const live = (extra: { openai?: StepEngine; agy?: StepEngine }): StepEngine => createRoutedEngine({
     anthropic: createClaudeCliEngine({ proxyUrl, credentials, command: env['SBRAIN_CLAUDE_BIN'] ?? 'claude', routes }),
     google: createGeminiEngine({ proxyUrl, routes }),
     ...(extra.openai ? { openai: extra.openai } : {}),
-  }, routes);
+  }, routes, extra.agy ? { 'gemini-plan': extra.agy } : {});
   const cassettes = env['SBRAIN_STEP_CASSETTES'];
   const mode = env['SBRAIN_STEP_CASSETTE_MODE'] ?? 'record';
   if (cassettes && mode !== 'record' && mode !== 'update' && mode !== 'replay') {
     log.error('SBRAIN_STEP_CASSETTE_MODE must be record, update or replay');
     return 78;
   }
-  const stepEngine = (extra: { openai?: StepEngine }): StepEngine => cassettes
+  const stepEngine = (extra: { openai?: StepEngine; agy?: StepEngine }): StepEngine => cassettes
     ? createCassetteEngine({ dir: cassettes, mode: mode as 'record' | 'update' | 'replay', inner: live(extra), stableIds: true })
     : live(extra);
 
@@ -538,6 +561,7 @@ export const main: EntryMain = async (argv) => {
       proxy: { ...addr.proxy, googleApiKey: lanes.gemini?.key ?? null, lanes: { fingerprints: laneFingerprints(lanes), default: claudeLane } },
       pool: { lanes: poolLanes(lanes), models },
       codex: { accounts: lanes.codex, bin: lanes.codexRuntime.bin },
+      agy: lanes.agy ? { lane: lanes.agy } : null,
       mcp: addr.mcp,
       telegram,
       web: webOptionsFromEnv(env),

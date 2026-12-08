@@ -75,7 +75,7 @@ there, on the real accounts. Step 4b ships as one PR from branch `main-agent-mem
 | Halt drill | unchanged: DB stopped and serve SIGSTOPped, everything stops within 1 s (2 tests). The new flows' halts are tested in their own suites (an inbound session, a Writer call, a `git` child, the curator, an absorb session), not in the drill (D-352) |
 | Evals | triage **32** items, extraction **60** items (cassettes unchanged), voice **8** items (no cassettes yet: its CI run is a `todo`) |
 | Surfaces | **9** MCP tools (`memory_search`, `memory_get`, `memory_propose`, `action_submit`, `mission_start`, `notify_owner`, `message_draft`, `message_send`, `handoff`); **7** registered action types (the four sends take a `draft_id` and refuse `action_submit`); 10 model routes (`curator` and `judge` added); 8 agent definitions in `system/agents/` |
-| Migrations | 0029 to 0044 (0044: the review cards, D-353) |
+| Migrations | 0029 to 0045 (0044: the review cards, D-353; 0045: the gemini-plan lane, D-354) |
 | `sbrain/src` diff | `git diff --shortstat 329500f HEAD -- sbrain/src` (before this docs commit): 123 files changed, **6,288 insertions, 4,224 deletions**: the step adds about 2,060 lines net. The issue's criterion (remove more than it adds) is **missed**; the owner decides between accepting it and a further deletion pass (D-352) |
 
 **Owner live checks for step 4b** (everything above ran against fakes, scripted vendors and recorded models; agent
@@ -119,6 +119,16 @@ sessions recorded live on the owner's dev credentials on 2026-12-08, the Writer 
   replaces it), on a fourth Drop (nothing goes out; the main agent's next conversation knows). Tap the same card in
   Telegram and on the web: one send. The next night's curator run lists `lessons` in its manifest and edits `STYLE.md`
   or a `people/` file from them. When the voice is good enough, `/send auto`.
+- *The Writer on the Google plan* (D-354): after the deploy (it installs `/opt/sbrain/agy/agy` 1.5.26, SHA-512
+  checked), `sudo sbrain agy login`: open the URL agy prints, sign in with the plan's Google account, paste the code,
+  `/exit`; it then prints `agy usage`. `sudo systemctl restart sbrain`; `sudo sbrain agy status` shows `signed in` and
+  the `5h`/`7d` windows, and `/status` a `gemini-plan` line. Whether agy keeps its sign-in on the headless Debian host
+  (no Secret Service) is being checked separately; if it does not, set `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true` in
+  `/etc/sbrain/sbrain.env` (a switch found in the binary, unchecked) and log in again. Then the first live Writer draft
+  through `gemini-plan`: a real ask answered by an inbound session, `sbrain trace` on the writer run shows lane
+  `gemini-plan`, model `gemini-4-hydrogen-low`, one ledger row with tokens and no dollars. Sign out (or wait for a
+  spent quota) and check the next draft runs on `gemini-api` in the same activation. Then re-record the Writer
+  cassettes and the voice suite on the plan (`SBRAIN_AGY_BIN`, `SBRAIN_AGY_HOME` set locally).
 
 ### Step 2, "Unblock" (built 2026-12-05 on branch `unblock`, merged in PR #82 on 2026-12-07; plan `docs/plans/step2-unblock.md`; D-249 to D-284)
 

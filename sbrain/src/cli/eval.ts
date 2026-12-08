@@ -114,7 +114,7 @@ export async function runEval(argv: readonly string[], io: EvalIo): Promise<numb
       io.err('--model <route>=openai/<model> needs a codex account (sbrain codex login <account>)');
       return 78;
     }
-    live = { credentials, geminiKey: lanes.gemini?.key ?? null, ...(env['SBRAIN_CLAUDE_BIN'] ? { claudeBin: env['SBRAIN_CLAUDE_BIN'] } : {}),
+    live = { credentials, geminiKey: lanes.gemini?.key ?? null, agy: lanes.agy, ...(env['SBRAIN_CLAUDE_BIN'] ? { claudeBin: env['SBRAIN_CLAUDE_BIN'] } : {}),
       ...(onCodex && account !== undefined ? { codex: { account, bin: lanes.codexRuntime.bin } } : {}) };
   }
 

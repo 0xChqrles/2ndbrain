@@ -5,8 +5,8 @@
 #   sudo sh /srv/sbrain/app/deploy/deploy.sh [--no-pull] [--no-restart] [--ref <branch>]
 #
 # In order: git pull --ff-only (unless --no-pull); pnpm install --frozen-lockfile --ignore-scripts and build; the
-# pinned Claude Code CLI for the step runner and the agent sessions and the pinned Codex CLI for the codex lane (each
-# reinstalled only when its pin changes); stop sbrain;
+# pinned Claude Code CLI for the step runner and the agent sessions, the pinned Codex CLI for the codex lane and the
+# pinned Antigravity CLI for the Writer's gemini-plan lane (each reinstalled only when its pin changes); stop sbrain;
 # sbrain migrate (forward-only); start sbrain and wait until it holds its lock (unless --no-restart, which leaves it
 # stopped); sbrain selftest. Every step stops the deploy on failure. serve is stopped before migrating because a
 # migration may contract the schema (0014 drops columns the previous code writes, D-256, D-257; 0017 narrows
@@ -87,6 +87,32 @@ if [ "$(cat /opt/sbrain/codex/.pin 2>/dev/null || true)" != "$PIN" ]; then
   mv /opt/sbrain/codex.new /opt/sbrain/codex
 fi
 /opt/sbrain/codex/bin/codex --version
+
+say "Antigravity CLI for the Writer's gemini-plan lane (pinned by deploy/agy)"
+# The unmodified binary of Google's release (D-354), SHA-512 checked, root-owned so the sbrain user cannot replace it;
+# every agy child gets AGY_CLI_DISABLE_AUTO_UPDATE=true (runner/agy.ts), so it never self-updates either. The lane's
+# home (<data dir>/agy, `sbrain agy login`) is untouched by a reinstall. Another CPU: no pin, the Writer runs on gemini-api.
+. deploy/agy/pin
+case "$(uname -m)" in
+  x86_64|amd64)
+    if [ "$(cat /opt/sbrain/agy/.pin 2>/dev/null || true)" != "$AGY_SHA512_X64" ]; then
+      rm -rf /opt/sbrain/agy.new
+      install -d /opt/sbrain/agy.new
+      curl -fsSL "$AGY_URL_X64" -o /opt/sbrain/agy.new/agy.tar.gz
+      got=$(sha512sum /opt/sbrain/agy.new/agy.tar.gz | cut -d' ' -f1)
+      if [ "$got" != "$AGY_SHA512_X64" ]; then echo "checksum mismatch for agy $AGY_VERSION" >&2; rm -rf /opt/sbrain/agy.new; exit 1; fi
+      tar -xzf /opt/sbrain/agy.new/agy.tar.gz -C /opt/sbrain/agy.new antigravity
+      mv /opt/sbrain/agy.new/antigravity /opt/sbrain/agy.new/agy
+      chmod 0755 /opt/sbrain/agy.new/agy
+      rm -f /opt/sbrain/agy.new/agy.tar.gz
+      echo "$AGY_SHA512_X64" > /opt/sbrain/agy.new/.pin
+      rm -rf /opt/sbrain/agy
+      mv /opt/sbrain/agy.new /opt/sbrain/agy
+    fi
+    echo "agy $(AGY_CLI_DISABLE_AUTO_UPDATE=true /opt/sbrain/agy/agy --version)"
+    ;;
+  *) echo "no agy pin for $(uname -m): the Writer runs on gemini-api" ;;
+esac
 
 say "stop sbrain, migrate"
 # A contracting migration must not run under the old serve (D-257); stopping an inactive unit is a no-op. Stopping it

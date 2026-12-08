@@ -46,12 +46,13 @@ import { cassettePath, createCassetteEngine, IdMap } from '../../runner/cassette
 import { createClaudeCliEngine } from '../../runner/claude-cli.js';
 import { StepError, type StepAuth, type StepEngine, type StepResult, type StepSpec } from '../../runner/engine.js';
 import { createGeminiEngine } from '../../runner/gemini.js';
+import { createAgyStepEngine } from '../../runner/agy.js';
 import { createRoutedEngine } from '../../runner/routes.js';
 import { startServe, type Served } from '../../serve.js';
 import { DEFAULT_WORLD_DIR } from '../sim.js';
 import { eventIdOf, checkExpectation, closingInvariants, latestBrief, type CheckContext, type CheckResult, type Named } from './expect.js';
 import { FIXTURES_DIR, type Scenario, type Step } from './scenario.js';
-import type { ClaudeCredentials } from '../../core/lanes.js';
+import type { AgyLaneConfig, ClaudeCredentials } from '../../core/lanes.js';
 import { MOCK_TOKEN, TelegramBotMock } from './telegram-mock.js';
 
 export type LlmMode = 'cassette' | 'live' | 'record' | 'update';
@@ -69,7 +70,7 @@ export interface ReplayOptions {
   /** Agent sessions: scripted or recorded (`fixture`, default), live, or live and recorded (D-351). */
   agents?: AgentsMode;
   /** For `live` and `record` (of `--llm` or `--agents`): the credentials serve's proxy and the `claude` children use. Never logged. */
-  live?: { credentials: ClaudeCredentials; geminiKey: string | null; claudeBin?: string };
+  live?: { credentials: ClaudeCredentials; geminiKey: string | null; claudeBin?: string; agy?: AgyLaneConfig | null };
   /** Tests only: the step engine to use instead of cassettes (scripted fakes); reported as cassette mode. */
   engine?: StepEngine;
   /** How long one step may take to settle. Default 60 s with cassettes, 10 min live. */
@@ -256,7 +257,8 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
       const proxyUrl = served.proxyUrl;
       live.set(createRoutedEngine({
         anthropic: createClaudeCliEngine({ proxyUrl, credentials: o.live.credentials, command: o.live.claudeBin ?? 'claude' }),
-        google: createGeminiEngine({ proxyUrl }),
+        // the Writer on the owner's Google AI plan when the gemini-plan lane is configured (D-354), else the Gemini key
+        google: o.live.agy ? createAgyStepEngine({ lane: o.live.agy, haltSentinel: join(o.workDir, 'halt', 'HALT') }) : createGeminiEngine({ proxyUrl }),
       }));
     }
     const gate = served.gate;

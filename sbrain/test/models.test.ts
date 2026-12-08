@@ -42,7 +42,7 @@ describe('system/models.yaml', () => {
     const lanes = (r: string) => models.routes[r]?.ladder.map((s) => `${s.lane}${s.enabled ? '' : ' (off)'}`);
     for (const r of ['qreader', 'recap', 'bulk', 'mission']) expect(lanes(r), r).toEqual(['claude-plans', 'codex', 'claude-api']);
     expect(lanes('lead')).toEqual(['claude-plans', 'claude-api']);
-    expect(lanes('writer')).toEqual(['gemini-api']);
+    expect(lanes('writer')).toEqual(['gemini-plan', 'gemini-api']); // the owner's Google plan through agy, then the key (D-354)
     // No Anthropic rung: a message to a person is never written by Claude (D-333).
     expect(models.routes['writer']?.ladder.some((st) => st.provider === 'anthropic')).toBe(false);
     expect(models.routes['review']?.ladder.map((s) => s.provider)).toEqual(['openai', 'anthropic', 'anthropic']);

@@ -22,13 +22,14 @@ export type Thinking = (typeof THINKING)[number];
 
 /**
  * Ladder entries name lanes (§12.1, plan L1, L6). `claude-plans` is the Claude plan in use, then the other one (D-247:
- * one plan until Anthropic refuses it; which one is the picker's choice); the others are single lanes.
+ * one plan until Anthropic refuses it; which one is the picker's choice); the others are single lanes. `gemini-plan`
+ * is the owner's Google AI plan through the Antigravity CLI (D-354).
  */
-export const LANE_REFS = ['claude-plans', 'claude-api', 'codex', 'gemini-api'] as const;
+export const LANE_REFS = ['claude-plans', 'claude-api', 'codex', 'gemini-plan', 'gemini-api'] as const;
 export type LaneRef = (typeof LANE_REFS)[number];
 /** The vendor whose models a lane runs (D-243: a Claude token only ever reaches Anthropic, through the claude binary). */
 export const LANE_VENDOR: Readonly<Record<LaneRef, Provider>> = {
-  'claude-plans': 'anthropic', 'claude-api': 'anthropic', codex: 'openai', 'gemini-api': 'google',
+  'claude-plans': 'anthropic', 'claude-api': 'anthropic', codex: 'openai', 'gemini-plan': 'google', 'gemini-api': 'google',
 };
 
 export interface ModelRef {

@@ -66,6 +66,15 @@ describe('headroom (pure)', () => {
     expect(text(headroomOf(inputs([marker]), {}, NOW))).toBe('codex/main no window reported');
   });
 
+  it('the gemini-plan lane (D-354): its windows like a plan\'s, a signed-out marker as refused, and seen without the configuration', () => {
+    const lanes: PoolLanes = { ...PLANS, geminiPlan: { account: 'default' } };
+    expect(text(headroomOf(inputs([w('gemini-plan', 'default', '5h', 0.4, { resetsAt: at(2 * H) }), w('gemini-plan', 'default', '7d', 0.1)]),
+      { lanes }, NOW))).toBe('claude-a no data yet · claude-b no data yet · gemini-plan 5h 40% (resets Mon 14:00)');
+    expect(laneText(headroomOf(inputs([w('gemini-plan', 'default', 'overall', null, { status: 'rejected', resetsAt: null })]), {}, NOW)[0]!, 'UTC'))
+      .toBe('gemini-plan overall rejected (refused)');
+    expect(laneModels(defaultModels(), 'gemini-plan')).toEqual(['gemini-4-hydrogen']);
+  });
+
   it('without the configuration: the observed lanes, and an API lane only once it spent this month (no cap, D-316)', () => {
     const spend = { 'claude-api': { dayMicros: 0, monthMicros: 0 }, 'gemini-api': { dayMicros: 2_100_000, monthMicros: 4_400_000 } };
     const h = headroomOf(inputs([w('claude-b', 'b', '7d', 0.12, { resetsAt: null })], { spend }), {}, NOW);
@@ -161,10 +170,10 @@ describe('headroom (pure)', () => {
       // a Console key alone runs an instance (D-316)
       const key = { ...base, SBRAIN_CRED_ANTHROPIC_API_KEY: 'sk-ant-api-test' };
       expect((await instanceHeadroomConfig(loadInstanceConfig(key), key)).lanes).toEqual({
-        claude: [{ lane: 'claude-api', account: 'default' }], codex: [], gemini: null });
+        claude: [{ lane: 'claude-api', account: 'default' }], codex: [], gemini: null, geminiPlan: null });
       const plan = { ...key, CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat-test' };
       expect((await instanceHeadroomConfig(loadInstanceConfig(plan), plan)).lanes).toEqual({
-        claude: [{ lane: 'claude-a', account: 'a' }, { lane: 'claude-api', account: 'default' }], codex: [], gemini: null });
+        claude: [{ lane: 'claude-a', account: 'a' }, { lane: 'claude-api', account: 'default' }], codex: [], gemini: null, geminiPlan: null });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -11,6 +11,8 @@
 // replay …`), migrated, seeded with the synthetic world, and dropped afterwards. The Lead is always the fixture engine
 // and Telegram is a local mock: a replay sends nothing to anyone. Live modes read the lanes (core/lanes.ts: the Claude
 // credentials and gemini-api-key; dev: ~/.config/2ndbrain/dev.env, loaded into this process only and never printed).
+// With the gemini-plan lane (SBRAIN_AGY_BIN and SBRAIN_AGY_HOME, D-354) the Writer runs on the owner's Google AI plan
+// through agy, else on the Gemini key.
 
 import { randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -68,7 +70,8 @@ export async function runReplay(argv: readonly string[], io: ReplayIo): Promise<
 
   const { loadInstanceConfig, readCredential } = await import('../core/config.js');
   const cfg = loadInstanceConfig(env);
-  let live: { credentials: import('../core/lanes.js').ClaudeCredentials; geminiKey: string | null; claudeBin?: string } | undefined;
+  let live: { credentials: import('../core/lanes.js').ClaudeCredentials; geminiKey: string | null; claudeBin?: string;
+    agy?: import('../core/lanes.js').AgyLaneConfig | null } | undefined;
   if (mode !== 'cassette' || agents !== 'fixture') {
     if (cfg.env === 'dev') {
       const { loadDevSecrets } = await import('./dev.js');
@@ -82,8 +85,9 @@ export async function runReplay(argv: readonly string[], io: ReplayIo): Promise<
       io.err(`--llm live/record needs a Claude plan: ${NO_CLAUDE_PLAN}`);
       return 78;
     }
-    live = { credentials, geminiKey: lanes.gemini?.key ?? null, ...(env['SBRAIN_CLAUDE_BIN'] ? { claudeBin: env['SBRAIN_CLAUDE_BIN'] } : {}) };
-    if (live.geminiKey === null) io.err('warning: no Gemini key (credential gemini-api-key; GEMINI_API_KEY in dev): Writer calls will fail');
+    live = { credentials, geminiKey: lanes.gemini?.key ?? null, agy: lanes.agy, ...(env['SBRAIN_CLAUDE_BIN'] ? { claudeBin: env['SBRAIN_CLAUDE_BIN'] } : {}) };
+    if (lanes.agy) io.err(`the Writer runs on gemini-plan (agy ${lanes.agy.bin})`);
+    else if (live.geminiKey === null) io.err('warning: no gemini-plan lane (SBRAIN_AGY_BIN, SBRAIN_AGY_HOME) and no Gemini key (credential gemini-api-key; GEMINI_API_KEY in dev): Writer calls will fail');
   }
 
   const serverUrl = env['SBRAIN_REPLAY_DATABASE_URL'] ?? await readCredential('db-url', cfg, env);

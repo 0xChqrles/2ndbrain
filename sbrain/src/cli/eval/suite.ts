@@ -21,9 +21,10 @@ import { loadCharter } from '../../runner/charters.js';
 import { createClaudeCliEngine } from '../../runner/claude-cli.js';
 import { addUsage, outputJsonSchema, StepError, type StepEngine, type StepSpec, type StepUsage } from '../../runner/engine.js';
 import { createRoutedEngine, defaultRoutes, routeTarget, type RouteTarget } from '../../runner/routes.js';
-import type { ClaudeCredentials, CodexLaneConfig } from '../../core/lanes.js';
+import type { AgyLaneConfig, ClaudeCredentials, CodexLaneConfig } from '../../core/lanes.js';
 import { createCodexStepEngine } from '../../runner/codex.js';
 import { createGeminiEngine } from '../../runner/gemini.js';
+import { createAgyStepEngine } from '../../runner/agy.js';
 import { EVALS_DIR, loadDataset, type EvalItem, type Suite } from './dataset.js';
 import { judgeCharter, loadVoiceDataset, runVoice, scoreVoice } from './voice.js';
 import { EVAL_INTERRUPT_SENDERS, NOTIFY_DELAY_MS, runItems } from './run.js';
@@ -41,8 +42,10 @@ export interface EvalOptions {
    * route measured on `openai/<model>` runs on (the codex step engine, plan W3, D-312).
    */
   live?: { credentials: ClaudeCredentials; claudeBin?: string; codex?: { account: CodexLaneConfig; bin: string };
-    /** The Gemini key the Writer's steps run on (the `voice` suite, D-351). */
-    geminiKey?: string | null };
+    /** The Gemini key the Writer's steps run on (the `voice` suite, D-351), unless the gemini-plan lane is given. */
+    geminiKey?: string | null;
+    /** The gemini-plan lane: the Writer's steps run on the owner's Google AI plan through agy (D-354). */
+    agy?: AgyLaneConfig | null };
   /**
    * The route table the live Q-reader runs with (default defaultRoutes(): the repo's system/models.yaml); `sbrain eval --model`
    * passes an override to measure a candidate model. Cassette mode replays what was recorded, whatever it says.
@@ -115,7 +118,8 @@ export async function runEvalSuite(o: EvalOptions): Promise<EvalResult> {
     const routes = o.routes ?? defaultRoutes();
     const codex = o.live.codex;
     live = createRoutedEngine({ anthropic: createClaudeCliEngine({ proxyUrl, credentials: o.live.credentials,
-      command: o.live.claudeBin ?? 'claude', routes }), google: createGeminiEngine({ proxyUrl, routes }),
+      command: o.live.claudeBin ?? 'claude', routes }),
+    google: o.live.agy ? createAgyStepEngine({ lane: o.live.agy, routes, ...(o.log ? { log: o.log } : {}) }) : createGeminiEngine({ proxyUrl, routes }),
     ...(codex ? { openai: createCodexStepEngine({ accounts: [codex.account], codexBin: codex.bin, routes, ...(o.log ? { log: o.log } : {}) }) } : {}) },
     routes);
   }

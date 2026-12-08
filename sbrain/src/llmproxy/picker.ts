@@ -52,6 +52,7 @@ function laneSubset(lanes: PoolLanes, keep: (l: Lane) => boolean): PoolLanes {
     claude: lanes.claude.filter((c) => keep(c.lane)),
     codex: keep('codex') ? lanes.codex : [],
     gemini: lanes.gemini !== null && keep('gemini-api') ? lanes.gemini : null,
+    geminiPlan: lanes.geminiPlan && keep('gemini-plan') ? lanes.geminiPlan : null,
   };
 }
 

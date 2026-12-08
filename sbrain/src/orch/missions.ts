@@ -131,7 +131,7 @@ interface MissionPin {
 async function missionPick(deps: OrchDeps, m: MissionRow): Promise<MissionPin | null> {
   if (!deps.picker) return null;
   // A session runs on the claude binary or a codex app-server: never a Gemini lane, whatever models.yaml lists.
-  const p = await deps.picker.pick({ route: MISSION_ROUTE, prefer: m.lane, exclude: ['gemini-api'] });
+  const p = await deps.picker.pick({ route: MISSION_ROUTE, prefer: m.lane, exclude: ['gemini-api', 'gemini-plan'] });
   if (p.kind === 'queue') {
     deps.log?.info('mission waits for a lane with room', { mission: m.id, until: p.until?.toISOString() ?? null });
     throw deferUntilRoom(noRoomText(MISSION_AGENT, MISSION_ROUTE, p), p.until);

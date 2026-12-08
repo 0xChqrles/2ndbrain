@@ -81,7 +81,7 @@ adding one needs no decision-log line.
 | DB driver | `postgres` (postgres.js), raw SQL | No ORM. Numbered forward-only `.sql` migrations |
 | Jobs / cron | our Postgres `jobs` table and scheduler (D-142) | Idempotency comes from domain state, never from a job key (D-72) |
 | Schemas | `zod` 4 | Exported as JSON Schema for MCP tools |
-| Engines | Claude Code CLI (pinned), Codex CLI `app-server` (pinned), Gemini API through `ai` + `@ai-sdk/google` | §12 |
+| Engines | Claude Code CLI (pinned), Codex CLI `app-server` (pinned), Antigravity CLI headless (pinned, the Writer on the Google plan, D-354), Gemini API through `ai` + `@ai-sdk/google` | §12 |
 | MCP | `@modelcontextprotocol/sdk`, Streamable HTTP | sbrain's tools for every agent (§5.1) |
 | Telegram | the cockpit bot on our own `fetch` client for the Bot API (`cockpit/telegram.ts`, no dependency, as built since M0) and `mtcute` (owner account, read and send, D-269) | GramJS was archived in July 2026 [R:stack-pivot]; v2's first draft named `grammy` for the bot, corrected in step 2 (plan H4, D-283) |
 | Slack | plain `fetch` against the Web API (no SDK, D-126, D-267), Socket Mode | User token with `chat:write`, `reactions:write`, `reactions:read` |
@@ -787,6 +787,9 @@ and the reverse) [R:stack-pivot]. Engine-native subagents have no budget either 
 > lanes** (the owner uses `agy` by hand on the VPS), and `codex` runs only its top GPT-6.2 models. `claude-a` and
 > `claude-b` have **no role split** and share one `CLAUDE_CONFIG_DIR`: the system uses one plan until Anthropic
 > refuses it, then the other (no reserve, D-316).
+>
+> **Amended by D-354 (2026-12-08):** the owner's Google AI plan is a lane again, `gemini-plan`, for the Writer only:
+> Google's FAQ now permits the unmodified Antigravity CLI in headless mode called from another harness.
 
 | Lane | Harness | Account | Used for | Usage signal |
 |---|---|---|---|---|
@@ -794,7 +797,8 @@ and the reverse) [R:stack-pivot]. Engine-native subagents have no budget either 
 | `claude-b` | same | Claude plan B | everything, when Anthropic refuses plan A | same |
 | `claude-api` | unmodified `claude` binary, Console key (D-288) | the plans' included API credits, then paid usage | the last rung of every Anthropic route: work runs rather than waits (D-316) | spend, information only |
 | `codex` | one stdio `codex app-server` per session, signed in with ChatGPT (`sbrain codex login`; never the self-updating daemon, D-301) | ChatGPT plan, one `CODEX_HOME` per account | missions on the plans' overflow, the cross-vendor review, the step routes' codex rung (D-305, D-309, D-312, D-316) | a poller's `account/rateLimits/read` every 5 min plus `account/rateLimits/updated` during turns (5 h and weekly `usedPercent`, D-303) |
-| `gemini-api` | Gemini API, paid (billing-enabled) key | Google | the Writer only (Gemini 4 Hydrogen, D-311) | spend, information only |
+| `gemini-plan` | the unmodified Antigravity CLI (`agy`, pinned) headless, one child per attempt, in its own home (`sbrain agy login`, D-354) | the owner's Google AI plan | the Writer's first rung (Gemini 4 Hydrogen, `gemini-4-hydrogen-<level>`) | a poller's `agy usage` every 5 min and after each call (the Gemini group's five-hour and weekly buckets) |
+| `gemini-api` | Gemini API, paid (billing-enabled) key | Google | the Writer's second rung (Gemini 4 Hydrogen, D-311) | spend, information only |
 
 > **As built (D-288, step 4):** `sbrain/src/core/lanes.ts` `loadLanes()` is the one lane configuration, read by serve
 > and every CLI that runs a model. Credentials (files in `/etc/sbrain/creds`; dev: `SBRAIN_CRED_<NAME>`):
@@ -828,8 +832,18 @@ and the reverse) [R:stack-pivot]. Engine-native subagents have no budget either 
 > `account/rateLimits/updated` in between. Each codex turn adds one `ledger` row (lane `codex`, provider
 > `openai`, the turn's total tokens, no dollars) on its session. No account configured: no codex process at all.
 
-Antigravity is not integrated (Q19, D-247): Google's terms forbid third-party use of its consumer login and
-suspensions have hit the official CLI too [R:stack-pivot]; the owner runs `agy` by hand.
+~~Antigravity is not integrated (Q19, D-247).~~ **As built (D-354):** the `gemini-plan` lane runs the unmodified `agy`
+(`sbrain/src/runner/agy.ts`): `--input-format stream-json --output-format stream-json --json-schema <file> --model
+<model>-<level> --disable-slash-commands --settings <every tool denied>`, the prompt as one `user` event on stdin, the
+step's system text as `AGENTS.md` in an empty per-attempt cwd, an env from scratch (HOME and XDG in the lane's home,
+`AGY_CLI_DISABLE_AUTO_UPDATE=true`), its process group registered for halt. Google's FAQ: "running the unmodified
+Antigravity CLI in headless mode (`agy -p`)—including calling it as a tool or subagent from another harness—is permitted
+under our Terms of Service" [R:antigravity.google/docs/faq, read 2026-12-08]. sbrain never reads or reuses agy's
+sign-in, never patches the binary, and sends it whole Writer tasks. Configured when `SBRAIN_AGY_BIN` (default
+`/opt/sbrain/agy/agy`, `deploy/agy/pin`, SHA-512 checked) and `SBRAIN_AGY_HOME` (default `<dataDir>/agy`, not backed up)
+exist. `sbrain/src/llmproxy/agy-poller.ts` writes the plan's `5h` and `7d` rows (used = 1 − remaining; `rejected` at
+zero) and, for a home that is not signed in, an `overall` `rejected` row; each call adds one `ledger` row (lane
+`gemini-plan`, provider `google`, total tokens, no dollars).
 
 **Never:** a Claude or Google consumer OAuth token inside a third-party harness (OpenCode, OpenClaw, CLIProxyAPI and
 the like). Anthropic and Google enforce this with bans, and a banned account is a lost lane. A Claude token is never
@@ -911,7 +925,7 @@ other; every codex rung runs gpt-6.2-sol):
 | `lead` | every agent session in quick mode: Leads, the CoS, the heartbeat, owner turns, consults, a mission's report | Opus 5.5 medium (D-237) | the Claude plans → `claude-api` |
 | `lead_thorough` | thorough work: `--thorough`, attach, thorough consults, chat in the plan and decide modes | Fable 5.2 high (D-237) | the Claude plans → `claude-api` |
 | `recap` | captures | Opus 5.5 medium | the Claude plans → `codex` medium → `claude-api` |
-| `writer` | the text of every message to a person, from an agent's brief (`message_draft`, D-333) | Gemini 4 Hydrogen (the tier below Neon), thinking low, on `gemini-api` (D-311) | none: Gemini only; a Writer error fails the call (D-333) |
+| `writer` | the text of every message to a person, from an agent's brief (`message_draft`, D-333) | Gemini 4 Hydrogen (the tier below Neon), thinking low, on `gemini-plan` (the owner's Google plan through agy, D-354) | `gemini-api` (the same model on the paid key) when Google refuses the plan; Gemini only, no Claude rung; a Writer error fails the call (D-333) |
 | `mission` | missions (one row until the §10.2 profiles add `mission_<profile>`) | Opus 5.5 medium | the Claude plans → `codex` medium → `claude-api` |
 | `review` | cross-vendor review (rule `other_vendor`, D-309) | Codex high for Claude's missions; Opus 5.5 high for Codex's | Codex's: the Claude plans → `claude-api`; every such lane refused: waits (D-316) |
 | `bulk` | summaries, backfills, classification at volume | Opus 5.5 medium (D-247) | the Claude plans → `codex` medium → `claude-api` |

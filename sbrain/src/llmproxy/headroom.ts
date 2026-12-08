@@ -5,8 +5,8 @@
 // (the enabled rungs of its ladder entry, D-296): a window scoped to another model family (`7d_sonnet` when every plan
 // rung is Opus) neither closes the lane nor names its binding window, as it never stops a pick.
 //
-//   readHeadroom(sql, o)      one entry per lane: each Claude plan and codex account (its binding window, utilization,
-//                             reset, and whether its vendor refuses it), then claude-api and gemini-api (spend this
+//   readHeadroom(sql, o)      one entry per lane: each Claude plan, codex account and the gemini-plan lane (its binding
+//                             window, utilization, reset, and whether its vendor refuses it), then claude-api and gemini-api (spend this
 //                             UTC day and month, information only)
 //   lanesText(h, tz)          the brief's `Lanes:` text, the same in status and /status; null when nothing was observed
 //                             (no `plan_windows` row, no API spend this month), so replay and selftest output stay
@@ -89,7 +89,7 @@ export async function instanceHeadroomConfig(cfg: InstanceConfig, env: NodeJS.Pr
  * The models the route table runs on a lane: the enabled rungs of its ladder entry (`claude-plans` for a plan, with an
  * Anthropic model, as the picker requires; `codex` for a codex account). Empty when no route uses it.
  */
-export function laneModels(models: Models, ref: 'claude-plans' | 'codex'): string[] {
+export function laneModels(models: Models, ref: MeteredRef): string[] {
   const out = new Set<string>();
   for (const route of Object.values(models.routes)) {
     for (const s of route.ladder) {
@@ -99,7 +99,10 @@ export function laneModels(models: Models, ref: 'claude-plans' | 'codex'): strin
   return [...out].sort();
 }
 
-const planOrCodex = (l: Lane): boolean => l === 'codex' || (CLAUDE_PLAN_LANES as readonly Lane[]).includes(l);
+/** The ladder entries whose lanes report windows (plan_windows): the plans, codex, and the Google plan through agy (D-354). */
+type MeteredRef = 'claude-plans' | 'codex' | 'gemini-plan';
+
+const planOrCodex = (l: Lane): boolean => l === 'codex' || l === 'gemini-plan' || (CLAUDE_PLAN_LANES as readonly Lane[]).includes(l);
 
 /** The lanes to report: the configured ones, else the observed plans and codex accounts (API lanes: see readHeadroom). */
 export function reportedLanes(config: HeadroomConfig, windows: readonly PoolWindow[]): PoolLanes {
@@ -107,10 +110,12 @@ export function reportedLanes(config: HeadroomConfig, windows: readonly PoolWind
   const seen = new Map<string, { lane: Lane; account: string }>();
   for (const w of windows) if (planOrCodex(w.lane)) seen.set(`${w.lane}\u0000${w.account}`, { lane: w.lane, account: w.account });
   const rows = [...seen.values()].sort((x, y) => (x.lane === y.lane ? (x.account < y.account ? -1 : 1) : x.lane < y.lane ? -1 : 1));
+  const plan = rows.find((r) => r.lane === 'gemini-plan');
   return {
-    claude: rows.filter((r) => r.lane !== 'codex').map((r) => ({ lane: r.lane as ClaudeLane, account: r.account })),
+    claude: rows.filter((r) => r.lane !== 'codex' && r.lane !== 'gemini-plan').map((r) => ({ lane: r.lane as ClaudeLane, account: r.account })),
     codex: rows.filter((r) => r.lane === 'codex').map((r) => ({ account: r.account })),
     gemini: null,
+    geminiPlan: plan ? { account: plan.account } : null,
   };
 }
 
@@ -123,9 +128,10 @@ function closing(blocking: readonly PoolWindow[]): PoolWindow | null {
 export function headroomOf(inputs: PoolInputs, config: HeadroomConfig, now: Date): LaneHeadroom[] {
   const lanes = reportedLanes(config, inputs.windows);
   const routes = config.models ?? defaultModels();
-  const modelsOn = { 'claude-plans': laneModels(routes, 'claude-plans'), codex: laneModels(routes, 'codex') };
+  const modelsOn = { 'claude-plans': laneModels(routes, 'claude-plans'), codex: laneModels(routes, 'codex'),
+    'gemini-plan': laneModels(routes, 'gemini-plan') };
   const out: LaneHeadroom[] = [];
-  const meter = (lane: Lane, account: string, ref: 'claude-plans' | 'codex'): void => {
+  const meter = (lane: Lane, account: string, ref: MeteredRef): void => {
     // the picker's verdict for each model the routes run here (no route uses it: every window applies)
     const forModels: (string | null)[] = modelsOn[ref].length > 0 ? modelsOn[ref] : [null];
     const ms = forModels.map((model) => metered(lane, account, inputs.windows, model, now));
@@ -149,6 +155,7 @@ export function headroomOf(inputs: PoolInputs, config: HeadroomConfig, now: Date
   };
   for (const c of lanes.claude) if ((CLAUDE_PLAN_LANES as readonly Lane[]).includes(c.lane)) meter(c.lane, c.account, 'claude-plans');
   for (const c of lanes.codex) meter('codex', c.account, 'codex');
+  if (lanes.geminiPlan) meter('gemini-plan', lanes.geminiPlan.account, 'gemini-plan');
   const api: { lane: ApiLane; account: string | undefined }[] = config.lanes
     ? [{ lane: 'claude-api', account: config.lanes.claude.find((c) => c.lane === 'claude-api')?.account },
       { lane: 'gemini-api', account: config.lanes.gemini?.account }]
@@ -188,7 +195,7 @@ export function laneText(h: LaneHeadroom, tz: string): string {
   if (h.window === null) return `${name} windows reset`;
   const until = h.reopensAt ? ` until ${when(h.reopensAt, tz)}` : '';
   if (h.refused) return `${name} ${h.refused.window} ${h.refused.status ?? ''} (refused${until})`;
-  if (h.lane === 'codex' && h.window.utilization === null) return `${name} no window reported`; // a read with no 5h or 7d window (D-307)
+  if ((h.lane === 'codex' || h.lane === 'gemini-plan') && h.window.utilization === null) return `${name} no window reported`; // a read with no 5h or 7d window (D-307)
   const notes = [...(h.window.resetsAt ? [`resets ${when(h.window.resetsAt, tz)}`] : []),
     ...(h.closedFor ? [`${h.closedFor.window} ${h.closedFor.status ?? ''}`] : [])];
   return `${name} ${h.window.window} ${pct(h.window.utilization)}${notes.length > 0 ? ` (${notes.join('; ')})` : ''}`;
@@ -232,6 +239,7 @@ export function exhaustedOf(inputs: PoolInputs, models: Models, config: Headroom
     'claude-plans': lanes.claude.some((c) => (CLAUDE_PLAN_LANES as readonly Lane[]).includes(c.lane)),
     'claude-api': lanes.claude.some((c) => c.lane === 'claude-api'),
     codex: lanes.codex.length > 0,
+    'gemini-plan': (lanes.geminiPlan ?? null) !== null,
     'gemini-api': lanes.gemini !== null,
   };
   const groups = new Map<string, ExhaustedLadder>();

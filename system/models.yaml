@@ -11,7 +11,7 @@
 #   retry     a same-provider model for the one retry after a transient Google error (Gemini engine only)
 #   rule      other_vendor: no primary; the ladder lists every candidate (the cross-vendor review)
 #   ladder    the lanes in order (§12.2, plan L6), the primary's own lane first. `claude-plans` = the Claude plan in use,
-#             then the other (D-247); `claude-api`, `codex`, `gemini-api` are single lanes. A bare lane runs the
+#             then the other (D-247); `claude-api`, `codex`, `gemini-plan`, `gemini-api` are single lanes. A bare lane runs the
 #             primary; a map {lane, model, effort | thinking} runs that model there. `enabled: false` lists a rung
 #             without using it (an owner knob; none is off, D-316); serve refuses an enabled codex rung on a model codex
 #             does not run. No reserve, spend cap or session cap (D-316): a lane is skipped only when its vendor
@@ -19,7 +19,8 @@
 #             rather than waits. Only when every lane is refused does the work wait for the first reopening.
 #
 # Lanes run one vendor each: claude-plans and claude-api Anthropic (the unmodified claude binary), codex OpenAI (its
-# own ChatGPT login), gemini-api Google (D-243). Exact ids from the live checks (Claude 2026-11-30, codex model/list
+# own ChatGPT login), gemini-plan Google (the owner's Google AI plan through the unmodified agy CLI, D-354), gemini-api
+# Google (the paid key, D-243). Exact ids from the live checks (Claude 2026-11-30, codex model/list
 # 2026-12-05). Owner, 2026-12-04 (D-237, D-247): Opus 5.5 at medium effort is the floor; Fable 5.2 for design and
 # really high thinking; below the floor only the Writer (Gemini) and, after its eval, triage (Sonnet 5.5, D-248).
 
@@ -36,10 +37,12 @@ routes:
   # pick a session's route yet). Owner turns resume Claude transcripts: no codex.
   lead:          {primary: anthropic/claude-opus-5-5, effort: medium, ladder: [claude-plans, claude-api]}
   lead_thorough: {primary: anthropic/claude-fable-5-2, effort: high, ladder: [claude-plans, claude-api]}
-  # Outgoing drafts in the owner's voice, on the paid key: Gemini 4 Hydrogen, the tier below Neon (D-247; id from the
-  # API's model list 2026-12-07, D-311). No retry model: a transient Google error is retried once on Hydrogen. Gemini
-  # only (D-333): no Claude rung; a Writer error fails the `message_draft` call and nothing else writes the text.
-  writer:   {primary: google/gemini-4-hydrogen, thinking: low, ladder: [gemini-api]}
+  # Outgoing drafts in the owner's voice: Gemini 4 Hydrogen, the tier below Neon (D-247; id from the API's model list
+  # 2026-12-07, D-311), on the owner's Google AI plan through agy (gemini-4-hydrogen-low there, D-354), then on the paid
+  # key when Google refuses the plan (not signed in, quota). No retry model: a transient Google error on the key is
+  # retried once on Hydrogen. Gemini only (D-333): no Claude rung; a Writer error fails the `message_draft` call and
+  # nothing else writes the text.
+  writer:   {primary: google/gemini-4-hydrogen, thinking: low, ladder: [gemini-plan, gemini-api]}
   # The knowledge curator (D-346): one nightly session per root of knowledge/, in its own worktree, merging the day's
   # notes into the memory files. Opus 5.5 at high effort [ASSUMPTION]; a Claude session (the claude binary): no codex.
   curator:  {primary: anthropic/claude-opus-5-5, effort: high, ladder: [claude-plans, claude-api]}

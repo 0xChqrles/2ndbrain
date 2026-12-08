@@ -94,7 +94,8 @@ export function notifierResult(r: DeliverResult): NotifierResult {
  */
 export const STALE_MESSAGE_MS = 10 * 60_000;
 
-const HELP = 'sbrain cockpit. Write to an agent in its topic (outside any topic: the main agent); /done ends that conversation. '
+const HELP = 'sbrain cockpit. Write to an agent in its topic (outside any topic: the main agent); /done or /new ends that '
+  + 'conversation (your next message starts a new one). '
   + 'Commands: /status, /focus 2h | until 15:30 | off, /quiet 19:00-08:00 [weekends] | off, '
   + '/windows 09:30,13:30,17:30, /vip add|remove <handle>, /pause [reason], /unpause, /halt [reason], /resume [reason].';
 
@@ -367,6 +368,7 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
       case 'resume':
         return onResume(where, cmd?.[2] ?? null);
       case 'done':
+      case 'new': // an alias (D-339): the next message opens a new thread, a fresh session from a new pack
         return onDone(m, where);
       case 'help':
       case 'start':
@@ -405,7 +407,10 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
       ...(where.topicId === null ? {} : { message_thread_id: where.topicId }) }).catch(() => undefined);
   }
 
-  /** /done: ends the conversation with this topic's agent; its recap card follows (§5.5). While it answers, after its reply. */
+  /**
+   * /done (alias /new, D-339): ends the conversation with this topic's agent; its recap card follows (§5.5). While it
+   * answers, after its reply.
+   */
   async function onDone(m: TgMessage, where: Where): Promise<void> {
     const agentId = await agentOf(m, where);
     const r = await endTopicThread(deps.sql, agentId);

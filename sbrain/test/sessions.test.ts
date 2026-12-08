@@ -2,7 +2,8 @@
 // headless session's leftovers die with its root and cannot hold the run open past its exit; one process scan per halt
 // for every session; a process that runs sessions kills them on SIGHUP/SIGTERM; one session at a time in a Lead's
 // worktree (a busy one gives a side worktree); a worktree is moved aside only on a positive mismatch; `sim seed` keeps
-// the synthetic base, and with it the Leads' branches.
+// the synthetic base, and with it the Leads' branches; a Lead's owner conversation resumes its engine session in its
+// worktree, and a side worktree falls back to a fresh seeded session (D-339).
 
 import { execFileSync, spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -14,7 +15,11 @@ import { planACredentials } from '../src/core/lanes.js';
 import { killAll } from '../src/core/children.js';
 import { killTrees } from '../src/core/proctree.js';
 import { leadProcess, runHeadless, STDIO_DRAIN_MS } from '../src/harness/claude.js';
+import type { Sql } from '../src/core/db.js';
+import { loadModeCard } from '../src/core/modes.js';
 import { leadOwnerSystemAppend } from '../src/harness/prompt.js';
+import { DEFAULT_SYSTEM_DIR } from '../src/runner/charters.js';
+import { createOwnerTurnPort } from '../src/serve/ownerturn.js';
 import { buildSyntheticRepo, ensureWorktree, leadWorkspace, leaseLeadWorktree, mirrorDir, seedSyntheticRepo } from '../src/harness/repo.js';
 
 const SBRAIN_DIR = new URL('..', import.meta.url).pathname;
@@ -253,6 +258,79 @@ describe('the Lead\'s lease (D-274)', () => {
     expect((JSON.parse(readFileSync(`${ws.dir}.lease`, 'utf8')) as { pid: number }).pid).toBe(process.pid);
     await free.release();
   });
+});
+
+describe('a Lead\'s owner conversation is one engine session (D-339)', () => {
+  it('the second turn resumes in the Lead\'s worktree; a side worktree has no transcript and starts a fresh seeded session', async () => {
+    const mirrors = join(scratch, 'turn-mirrors');
+    const base = mirrorDir(mirrors, 'test-org/runtime-synth');
+    await buildSyntheticRepo(FIXTURE, base);
+    const worktrees = join(scratch, 'turn-worktrees');
+    // A stand-in Claude Code that keeps a transcript per (cwd, session id), as the real one does: a resume elsewhere finds none.
+    const store = join(scratch, 'turn-transcripts');
+    mkdirSync(store, { recursive: true });
+    const log = join(scratch, 'turn-starts.jsonl');
+    const bin = standIn('claude-transcripts', `
+      const fs = require('node:fs'); const path = require('node:path');
+      const a = process.argv.slice(2);
+      const at = (f) => (a.indexOf(f) >= 0 ? a[a.indexOf(f) + 1] : null);
+      let input = '';
+      process.stdin.on('data', (c) => { input += c; });
+      process.stdin.on('end', () => {
+        const id = at('--resume') ?? at('--session-id');
+        const file = at('--append-system-prompt-file');
+        fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ argv: a, cwd: process.cwd(), input,
+          system: file ? fs.readFileSync(file, 'utf8') : null }) + '\\n');
+        const key = path.join(${JSON.stringify(store)}, encodeURIComponent(process.cwd()) + '--' + id);
+        if (at('--resume') !== null && !fs.existsSync(key)) { process.stderr.write('No conversation found'); process.exit(1); }
+        fs.writeFileSync(key, 'x');
+        process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'reply in ' + process.cwd() }) + '\\n');
+      });`);
+    const port = createOwnerTurnPort({ sql: (async () => [{ repo: 'test-org/runtime-synth' }]) as unknown as Sql,
+      engine: { ...ENGINE, claudeBin: bin }, mcpUrl: 'http://127.0.0.1:1/mcp', mirrorsDir: mirrors, worktreesDir: worktrees,
+      knowledgeDir: join(scratch, 'turn-knowledge'), dataDir: join(scratch, 'turn-data'), systemDir: DEFAULT_SYSTEM_DIR });
+    const threadId = '01890000-0000-7000-8000-000000000011';
+    const turn = (engineSessionId: string | null, message: string, history: { author: 'owner' | 'agent'; text: string }[]) =>
+      port.turn({ threadId, agentId: 'pl:runtime', projectId: '01890000-0000-7000-8000-000000000012', domain: 'synthetic',
+        sessionToken: 'S'.repeat(43), history, message, mode: loadModeCard('discuss', DEFAULT_SYSTEM_DIR), directives: ['be brief'],
+        redo: null, pack: { text: '<memory_pack>the lead pack</memory_pack>', hash: '0'.repeat(64) }, engineSessionId });
+    const starts = (): { argv: string[]; cwd: string; input: string; system: string | null }[] =>
+      readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as never);
+    const ws = leadWorkspace(worktrees, 'pl:runtime');
+
+    const t1 = await turn(null, 'first message', []);
+    expect(t1.text).toBe(`reply in ${ws.dir}`);
+    const sid = t1.engineSessionId ?? '';
+    expect(sid).toMatch(/^[0-9a-f-]{36}$/);
+    const t2 = await turn(sid, 'second message', [{ author: 'owner', text: 'first message' }, { author: 'agent', text: t1.text }]);
+    expect(t2.engineSessionId).toBe(sid);
+    const [s1, s2] = starts();
+    expect(s1?.argv).toContain('--session-id');
+    expect(s2?.argv.slice(s2.argv.indexOf('--resume'), s2.argv.indexOf('--resume') + 2)).toEqual(['--resume', sid]);
+    expect(s2?.input).toContain('second message');
+    expect(s2?.input).not.toContain('first message'); // only the new message: the session holds the rest
+    expect(s2?.input.startsWith('<live>')).toBe(true); // the mode card and directives head the turn
+    // The frozen system addition: the same bytes on both turns, with the pack, without the mode card or a commit.
+    expect(s2?.system).toBe(s1?.system);
+    expect(s1?.system).toContain('the lead pack');
+    expect(s1?.system).not.toContain('be brief');
+
+    // Another session holds the Lead's worktree: the turn runs in a side worktree, where the resume finds nothing.
+    const held = await leaseLeadWorktree({ base, ...ws, waitMs: 0 });
+    try {
+      const t3 = await turn(sid, 'third message', [{ author: 'owner', text: 'first message' }, { author: 'agent', text: t1.text },
+        { author: 'owner', text: 'second message' }, { author: 'agent', text: t2.text }]);
+      expect(t3.text).toMatch(/runtime\.run-/);
+      expect(t3.engineSessionId).not.toBe(sid);
+      const [, , resumed, fresh] = starts();
+      expect(resumed?.argv).toContain('--resume');
+      expect(fresh?.argv).toContain('--session-id');
+      expect(fresh?.input).toContain('The conversation so far');
+      expect(fresh?.input).toContain('first message');
+    } finally {
+      await held.release();
+    }
+  }, 30_000);
 });
 
 describe('worktrees moved aside only on a positive mismatch (D-274)', () => {

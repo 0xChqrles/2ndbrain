@@ -148,4 +148,19 @@ describe.skipIf(!TEST_DB_URL)('sbrain chat (scripted Lead, live database)', () =
       io: { read: async () => null, write: () => {} }, turn: async () => ({ text: 'x' }) });
     expect(r.turns).toBe(0);
   });
+
+  it('/new closes the conversation and opens the next in the same terminal, with no history (D-339)', async () => {
+    const lines = ['one', '/new', 'two'];
+    const calls: ChatTurnInput[] = [];
+    const r = await runChatLoop({ sql: db.sql, agentId: 'pl:runtime', domain: 'synthetic', projectId: null, systemDir: SYSTEM,
+      io: { read: async () => lines.shift() ?? null, write: () => {} },
+      turn: async (i) => { calls.push(i); return { text: `re ${i.message}` }; } });
+    expect(r.turns).toBe(2);
+    const [a, b] = calls;
+    expect(a?.threadId).not.toBe(b?.threadId);
+    expect(b?.threadId).toBe(r.threadId);
+    expect(b?.history).toEqual([]);
+    expect(await db.sql`SELECT count(*)::int AS n FROM jobs WHERE task = 'thread.close'
+                        AND payload->>'thread_id' IN (${a?.threadId ?? ''}, ${r.threadId})`).toEqual([{ n: 2 }]);
+  });
 });

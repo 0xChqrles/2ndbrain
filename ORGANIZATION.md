@@ -87,8 +87,14 @@ the mission `failed` with a report saying why.
 
 Agents do not message each other. Work moves between agents in two ways: a **mission** (`mission_start`, §10.1), whose
 report reaches the agent that owns it through `missions.report` and the `mission.report` job, which wakes that agent
-with the report (D-281); and a **handoff** from the main agent to a project Lead with a note (plan step 4b P7; not
-built yet). Every agent can read every thread and every memory item directly (§8).
+with the report (D-281); and a **handoff** from the main agent to a project Lead with a note (plan step 4b P7, D-340).
+Every agent can read every thread and every memory item directly (§8).
+
+*As built (step 4b, D-340):* the `handoff` tool (`to: pl:<slug>`, `note`) writes one `handoffs` row per call and
+activation (a re-run of a crashed turn writes none) with the owner conversation it came from, and posts one line in
+the Lead's topic through the notifier. The Lead's next thread, on any surface, consumes the pending rows at its first
+turn: its frozen pack carries each note and the conversation up to the handoff. Nothing runs at handoff and no model
+is called; work to be done without the owner is a mission.
 
 *As built (step 4b, D-331):* consults are deleted. There is no `consult_request` or `consult_reply` tool and no
 `agent_messages` table (migration 0033). For a project's content the main agent reads `knowledge/projects/<slug>/`

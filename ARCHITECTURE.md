@@ -329,12 +329,21 @@ Removed (D-239). The section number is kept for references.
   tool call, outside a timeout, an abort or a halt (D-278). The id is a host-local cache: it is
   neither exported nor imported. Each owner turn, in the cockpit or in `sbrain chat`, is a run on the owner's message
   (`runs`, trigger `message`) with its own gate session, so its effecting tools key on that message and its consult
-  bounds are the turn's (D-278). Project Leads keep a fresh, seeded activation per turn (D-273). The 60%
+  bounds are the turn's (D-278). ~~Project Leads keep a fresh, seeded activation per turn (D-273).~~ (superseded by
+  D-339, below.) The 60%
   rotation is not built yet [UNVERIFIED: live resume behaviour of the Claude Code CLI].
 - *As built (step 4b, D-338):* a main agent thread's system addition (charter, directory, its frozen pack, §5.3) is
   the same file on every turn and on a fallback to a fresh session, so the resumed session and a re-seeded one see
   the same prefix; the mode card and the directives travel in the user turn. `threads.pack_hash` never changes
   within a thread.
+- *As built (step 4b, D-339):* one thread is one engine session for every agent. A Project Lead's turn resumes the
+  thread's session in the Lead's worktree (leased for the turn, D-274) with only the new message; a side worktree
+  has no transcript, so the resume fails before any tool call and a fresh session is seeded with the conversation so
+  far. Its frozen pack (`buildLeadPack`): `SOUL.md`, `USER.md`, the project's `PROJECT.md`, its open commitments, its
+  notes past the watermark plus today's and yesterday's, its other threads whose note is not committed, the handoffs
+  its thread consumed (D-340) and the project's file tree. A thread closes on `/done` or its alias `/new` on every
+  surface (in `sbrain chat` and the web cockpit `/new` also opens the next thread with the same agent), after 45 min
+  idle in Telegram, or when the owner ends it in the cockpit.
 
 ### 5.6 How the owner talks to any agent
 
@@ -347,7 +356,9 @@ Removed (D-239). The section number is kept for references.
 | **WhatsApp groups** (later) | one group per agent on the owner's existing bot number (D-244) |
 
 The main agent is the owner's one voice, both ways (alerts, brief, decisions; every ask, D-325). The owner talks to a
-Project Lead directly only in its topic, or when the main agent hands a project's work to it.
+Project Lead directly only in its topic, or when the main agent hands a project's work to it (`handoff`, D-340: the
+Lead's next thread, on any surface, starts from the note and the main thread so far, and a line in the Lead's topic
+says so).
 
 *As built (step 2, D-279):* the forum is `SBRAIN_TELEGRAM_FORUM_CHAT_ID`; `sbrain topics setup` creates the topics Main
 (the CoS topic before D-325, renamed by migration 0029; the Pro and Perso topics are forgotten), one per active Project

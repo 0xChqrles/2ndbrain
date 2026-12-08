@@ -8,6 +8,9 @@
 //   notifyOwner    a notifier item of kind `agent` (urgent: an interrupt, the agent's call, D-322), once per key,
 //                  posted in the calling agent's Telegram topic (a mission's or its reviewer's: the mission's, `mission:<id>`)
 //   draftMessage   the Writer step for one `message_draft` call (orch/writer.ts, D-333); the gate stores the draft
+//   handoff        a `handoffs` row once per idempotency key (the calling owner conversation and its message, when the
+//                  run answers one), then one line in the Lead's topic (a notifier item keyed on the row, D-340); the
+//                  Lead's next thread consumes the row (orch/pack.ts threadPack)
 
 import type { Sql } from '../core/db.js';
 import type { JsonObject } from '../core/hash.js';
@@ -35,6 +38,16 @@ export function agentTools(deps: OrchDeps, opts: { knowledgeDir?: string | null 
       const parent = PER_MISSION_AGENTS.has(i.agentId) ? await missionOfSession(deps.sql, i.sessionId, i.agentId) : null;
       const ownerAgent = PER_MISSION_AGENTS.has(i.ownerAgent) ? parent?.owner_agent ?? 'main' : i.ownerAgent;
       return missionStart(deps.sql, { ...i, ownerAgent });
+    },
+    async handoff(i) {
+      const r = await recordHandoff(deps.sql, i);
+      if (!r.ok) return r;
+      // One line in the Lead's topic, keyed on the row: a re-run of the call finds the row and the same notification.
+      const first = i.note.split(/\r?\n/).find((l) => l.trim() !== '')?.trim() ?? i.note.trim();
+      const n = await notify(notifierDeps(deps), { kind: 'agent', tier: 'decide', dedupKey: `handoff:${r.handoff_id}`,
+        body: { what: `${i.agentId} handed off to ${i.to}: ${first}`, text: i.note, session: i.sessionId }, topic: i.to });
+      if (!n) deps.log?.warn('handoff line not written', { handoff: r.handoff_id });
+      return r;
     },
     async notifyOwner(i) {
       const firstLine = i.text.split(/\r?\n/).find((l) => l.trim() !== '')?.trim() ?? i.text.trim();
@@ -76,5 +89,28 @@ export async function missionStart(sql: Sql, i: { sessionId: string; agentId: st
     }
     await enqueue(tx, 'mission.run', { mission_id: m.id }, { jobKey: `mission:${m.id}`, maxAttempts: MISSION_RUN_ATTEMPTS });
     return { ok: true as const, mission_id: m.id, status: 'queued', deduped: false };
+  });
+}
+
+/**
+ * The handoff row, once per idempotency key (D-340). The conversation it comes from: the thread of the owner message the
+ * calling run answers (trigger `message`), up to that message; none for a background run.
+ */
+export async function recordHandoff(sql: Sql, i: { sessionId: string; agentId: string; to: string; note: string; idemKey: string })
+  : Promise<{ ok: true; handoff_id: string; deduped: boolean } | { ok: false; error: string }> {
+  return sql.begin(async (tx) => {
+    const [to] = await tx<{ status: string; runtime: string }[]>`SELECT status, runtime FROM agents WHERE id = ${i.to}`;
+    if (!to || to.status !== 'active' || to.runtime !== 'agent') return { ok: false as const, error: 'unknown_agent' };
+    const [from] = await tx<{ thread_id: string; message_id: string }[]>`
+      SELECT m.thread_id, m.id AS message_id FROM runs r JOIN messages m ON m.id = r.trigger_ref
+      WHERE r.session_id = ${i.sessionId} AND r.trigger_kind = 'message' LIMIT 1`;
+    const [h] = await tx<{ id: string }[]>`
+      INSERT INTO handoffs (from_agent, to_agent, session_id, from_thread, upto_message, note, idem_key)
+      VALUES (${i.agentId}, ${i.to}, ${i.sessionId}, ${from?.thread_id ?? null}, ${from?.message_id ?? null}, ${i.note}, ${i.idemKey})
+      ON CONFLICT (idem_key) DO NOTHING RETURNING id`;
+    if (h) return { ok: true as const, handoff_id: h.id, deduped: false };
+    const [old] = await tx<{ id: string }[]>`SELECT id FROM handoffs WHERE idem_key = ${i.idemKey}`;
+    if (!old) throw new Error('handoff conflict without a row');
+    return { ok: true as const, handoff_id: old.id, deduped: true };
   });
 }

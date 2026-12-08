@@ -441,6 +441,18 @@ describe.skipIf(!TEST_DB_URL)('cockpit forum topics (mock Telegram, live databas
     await createCockpit(deps).handleUpdate(say('/done', { topic: topics['main'] }));
     expect(texts()).toEqual(['Conversation with main ended; its recap follows.']);
     expect(await db.sql`SELECT closed_at IS NOT NULL AS closed FROM threads WHERE id = ${c.threadId}`).toEqual([{ closed: true }]);
+
+    // /new is an alias (D-339): the thread closes, and the next message opens a new one (a fresh session from a new pack).
+    const e = await postTopicMessage(db.sql, gate, { agentId: 'pl:beta', text: 'fifth', now, telegram: target });
+    if (!e.ok) throw new Error(e.reason);
+    await db.sql`UPDATE jobs SET status = 'done' WHERE task = 'lead.turn' AND status = 'queued'`;
+    tg.clear();
+    await createCockpit(deps).handleUpdate(say('/new', { topic: topics['pl:beta'] }));
+    expect(texts()).toEqual(['Conversation with pl:beta ended; its recap follows.']);
+    expect(await db.sql`SELECT closed_at IS NOT NULL AS closed FROM threads WHERE id = ${e.threadId}`).toEqual([{ closed: true }]);
+    const f = await postTopicMessage(db.sql, gate, { agentId: 'pl:beta', text: 'sixth', now, telegram: target });
+    if (!f.ok) throw new Error(f.reason);
+    expect(f.threadId).not.toBe(e.threadId);
   });
 
   it('a message while the agent answers is queued (D-317): its turn waits for the running one, each reply follows its message', async () => {

@@ -164,13 +164,13 @@ export interface OwnerTurnInput {
   /** Set on the one redo: what the previous reply got wrong. */
   redo: string | null;
   /**
-   * The thread's frozen pack (orch/pack.ts, D-338): the same bytes on every turn, in the system prompt addition. Null:
-   * none (a Project Lead's turn, until commit 11).
+   * The thread's frozen pack (orch/pack.ts, D-338, D-339): the same bytes on every turn, in the system prompt addition.
+   * Null: none (a caller without one).
    */
   pack: { text: string; hash: string } | null;
   /**
-   * The conversation's engine session (threads.engine_session_id, §5.5): an agent without a repository resumes it, so
-   * the earlier turns are in its context; null on the first turn. A Project Lead's turn is a fresh activation.
+   * The conversation's engine session (threads.engine_session_id, §5.5): every agent resumes it, so the earlier turns
+   * are in its context (D-339); null on the first turn.
    */
   engineSessionId: string | null;
   /**
@@ -271,7 +271,7 @@ export interface MissionWorkspace {
 }
 
 /**
- * One background session of an agent with full tools (serve: Claude Code on the host, harness/turn.ts; the replay and
+ * One background session of an agent with full tools (serve: Claude Code on the host, serve/agentrun.ts; the replay and
  * tests: a fake). Its effects go through sbrain's tools (keyed on the run's trigger) or its own (Bash, git); orch never
  * runs one activation twice (orch/missions.ts, orch/heartbeat.ts).
  */

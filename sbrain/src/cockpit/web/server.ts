@@ -5,7 +5,8 @@
 //   /                 Inbox: held and waiting notifications with when they arrive, recent actions
 //   /card/<id>        one proposal's card text and status, read-only (no approval cards, D-318)
 //   /threads          owner conversations (chat, attach, Remote Control, the cockpit's own); start one with a Lead
-//   /thread/<id>      a conversation, readable; reply (a `lead.turn` job in serve), end (→ the recap card)
+//   /thread/<id>      a conversation, readable; reply (a `lead.turn` job in serve), end (→ the recap card); `/done` or
+//                     `/new` typed as the reply ends it, `/new` then opens the next one with the same agent (D-339)
 //   /controls         status, focus, halt and resume (D-322), push on this device, paired devices
 //   /pair             one-time pairing (sbrain cockpit pair)
 //
@@ -250,6 +251,16 @@ export function createWebServer(deps: WebDeps): Server {
     if (m && UUID.test(m[1] ?? '')) {
       const id = m[1] ?? '';
       if (m[2] === 'reply') {
+        // `/done` or `/new` typed as the message (D-339): the conversation ends (its recap card follows); `/new` opens the
+        // next one with the same agent, a fresh session from a new pack.
+        const typed = (body.get('text') ?? '').trim();
+        if (typed === '/done' || typed === '/new') {
+          const t = await appThread(deps.sql, id, deps.now());
+          if (t?.surface === 'app' && t.closed_at === null) await endAppThread(deps.sql, id);
+          if (typed === '/done' || !t) return redirect(res, withNotice(`/thread/${id}`, 'ended'));
+          const n = await openAppThread(deps.sql, deps.gate, { agentId: t.agent_id, mode: body.get('mode') ?? t.mode });
+          return n.ok ? redirect(res, `/thread/${n.threadId}`) : redirect(res, withNotice('/threads', n.reason === 'halted' ? 'halted' : n.reason));
+        }
         const r = await postOwnerMessage(deps.sql, id, { text: body.get('text') ?? '', mode: body.get('mode'), now: deps.now() });
         return redirect(res, withNotice(`/thread/${id}`, r.ok ? 'sent' : r.reason));
       }

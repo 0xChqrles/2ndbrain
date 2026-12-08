@@ -1,6 +1,7 @@
 // The agent session tools of step 2 (plan A7, commit 15; D-277) through the real MCP endpoint and orch's hooks:
 // mission_start and notify_owner; exactly-once of the effecting tools across a crashed activation's re-run (the key comes
-// from the run's trigger, not the session); halt; and the CoS's owner conversation resuming its engine session.
+// from the run's trigger, not the session); halt; the CoS's owner conversation resuming its engine session; handoff to a
+// Project Lead, consumed by the Lead's next thread (D-340).
 // Runs only with SBRAIN_TEST_DATABASE_URL.
 
 import type { Server } from 'node:http';
@@ -12,6 +13,8 @@ import { m0Registry } from '../src/gate/actions.js';
 import { openSession, type GateDeps } from '../src/gate/gateway.js';
 import { activationOf, createMcpServer, effectKey, type AgentTools } from '../src/gate/mcp.js';
 import { agentTools } from '../src/orch/agenttools.js';
+import { threadPack } from '../src/orch/pack.js';
+import { appendMessage, openThread } from '../src/orch/threads.js';
 import { leadTurnStage, openAppThread, postOwnerMessage } from '../src/orch/ownerturn.js';
 import type { NotificationToDeliver, OwnerTurnInput, OwnerTurnPort } from '../src/orch/ports.js';
 import type { OrchDeps } from '../src/orch/support.js';
@@ -35,7 +38,10 @@ describe.skipIf(!TEST_DB_URL)('agent session tools (live database)', () => {
     await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES
       ('cos', 'cos', 'agent', '{"workdir": "knowledge"}', ${'0'.repeat(64)}),
       ('lead:perso', 'lead', 'agent', '{"workdir": "knowledge/perso"}', ${'0'.repeat(64)}),
-      ('qreader', 'step', 'step', '{}', ${'0'.repeat(64)})`;
+      ('qreader', 'step', 'step', '{}', ${'0'.repeat(64)}),
+      ('pl:acme', 'lead', 'agent', '{}', ${'0'.repeat(64)})`;
+    await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('main', 'main', 'agent', '{"workdir": "knowledge"}', ${'0'.repeat(64)})
+                 ON CONFLICT (id) DO UPDATE SET status = 'active', runtime = 'agent'`;
     orch = { sql: db.sql, gate, now: () => T0, steps: { notifier: { deliver: async (n: NotificationToDeliver) => {
       delivered.push(n.id);
       return { status: 'sent' as const };
@@ -71,13 +77,13 @@ describe.skipIf(!TEST_DB_URL)('agent session tools (live database)', () => {
   };
   const uuid = async (): Promise<string> => (await db.sql<{ id: string }[]>`SELECT uuidv7()::text AS id`)[0]?.id ?? '';
 
-  it('every session lists the same eight tools; no consult tool (D-331)', async () => {
+  it('every session lists the same nine tools; no consult tool (D-331)', async () => {
     const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'cli' });
     const res = await fetch(mcpUrl, { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
       headers: { 'content-type': 'application/json', authorization: `Bearer ${s.token}` } });
     const body = (await res.json()) as { result: { tools: { name: string }[] } };
     expect(body.result.tools.map((t) => t.name)).toEqual(['memory_search', 'memory_get', 'memory_propose', 'action_submit',
-      'mission_start', 'notify_owner', 'message_draft', 'message_send']);
+      'mission_start', 'notify_owner', 'message_draft', 'message_send', 'handoff']);
     const gone = await fetch(mcpUrl, { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call',
       params: { name: 'consult_request', arguments: { to_agent: 'main', question: 'x' } } }),
       headers: { 'content-type': 'application/json', authorization: `Bearer ${s.token}` } });
@@ -152,10 +158,52 @@ describe.skipIf(!TEST_DB_URL)('agent session tools (live database)', () => {
   it('every new tool refuses under halt, and nothing is written', async () => {
     const s = await runSession('cos', await uuid());
     await db.sql`UPDATE system_flags SET value = '{"level": "hard"}' WHERE key = 'halt'`;
-    for (const [name, args] of [['mission_start', { brief: 'halted mission' }], ['notify_owner', { text: 'halted note' }]] as const) {
+    for (const [name, args] of [['mission_start', { brief: 'halted mission' }], ['notify_owner', { text: 'halted note' }],
+      ['handoff', { to: 'pl:acme', note: 'halted handoff' }]] as const) {
       expect((await toolCall(s.token, name, args)).payload, name).toEqual({ ok: false, error: 'halted' });
     }
     expect(await db.sql`SELECT 1 FROM missions WHERE brief->>'brief' = 'halted mission'`).toHaveLength(0);
+    expect(await db.sql`SELECT 1 FROM handoffs WHERE note = 'halted handoff'`).toHaveLength(0);
+  });
+
+  it('handoff: once per call in an activation; the Lead\'s next thread has the note and the main thread so far, and consumes it (D-340)', async () => {
+    const main = await openThread(db.sql, { agentId: 'main', surface: 'app', mode: 'discuss', domain: 'synthetic', projectId: null });
+    await appendMessage(db.sql, main, { author: 'owner', text: 'The acme export breaks on empty rows.' });
+    await appendMessage(db.sql, main, { author: 'agent', text: 'I see it in the parser. Want the Lead on it?' });
+    const ask = await appendMessage(db.sql, main, { author: 'owner', text: 'Yes, hand it over.' });
+    const note = 'Fix the export on empty rows: the parser skips the header. The owner wants a test with it.';
+    const first = await runSession('main', ask.id);
+    const h1 = await toolCall(first.token, 'handoff', { to: 'pl:acme', note });
+    const h2 = await toolCall(first.token, 'handoff', { to: 'pl:acme', note });
+    // The turn crashed and is re-run: a new session under the same trigger hands off nothing new.
+    const again = await runSession('main', ask.id);
+    const h3 = await toolCall(again.token, 'handoff', { to: 'pl:acme', note });
+    expect(h1.payload).toMatchObject({ ok: true, deduped: false });
+    expect(h2.payload).toMatchObject({ ok: true, deduped: true, handoff_id: h1.payload['handoff_id'] });
+    expect(h3.payload).toMatchObject({ ok: true, deduped: true, handoff_id: h1.payload['handoff_id'] });
+    expect(await db.sql`SELECT from_agent, to_agent, from_thread, upto_message, note FROM handoffs`).toEqual([
+      { from_agent: 'main', to_agent: 'pl:acme', from_thread: main, upto_message: ask.id, note }]);
+    expect((await toolCall(again.token, 'handoff', { to: 'pl:nobody', note: 'x' })).payload).toEqual({ ok: false, error: 'unknown_agent' });
+    expect((await toolCall(again.token, 'handoff', { to: 'main', note: 'x' })).payload).toEqual({ ok: false, error: 'invalid_arguments' });
+    // One line in the Lead's topic, once.
+    expect(await db.sql`SELECT topic, body->>'what' AS what FROM notifications WHERE dedup_key = ${`handoff:${String(h1.payload['handoff_id'])}`}`)
+      .toEqual([{ topic: 'pl:acme', what: expect.stringMatching(/^main handed off to pl:acme: Fix the export on empty rows/) as unknown }]);
+
+    // The Lead's next thread, on any surface: its pack carries the note and the main thread up to the handoff.
+    await appendMessage(db.sql, main, { author: 'agent', text: 'Handed to the acme Lead.' });
+    const lead = await openThread(db.sql, { agentId: 'pl:acme', surface: 'telegram', mode: 'discuss', domain: 'synthetic', projectId: null });
+    const pack = await threadPack({ sql: db.sql, now: T0, timeZone: 'UTC' }, lead);
+    expect(pack.text).toContain(note);
+    expect(pack.text).toContain('OWNER: The acme export breaks on empty rows.');
+    expect(pack.text).toContain('MAIN: I see it in the parser. Want the Lead on it?');
+    expect(pack.text).toContain('OWNER: Yes, hand it over.');
+    expect(pack.text).not.toContain('Handed to the acme Lead.'); // after the handoff
+    expect(pack.items).toContain(`handoff:${String(h1.payload['handoff_id'])}`);
+    expect(await db.sql`SELECT consumed_by FROM handoffs`).toEqual([{ consumed_by: lead }]);
+    expect((await threadPack({ sql: db.sql, now: T0, timeZone: 'UTC' }, lead)).hash).toBe(pack.hash); // stored: the same bytes
+    // The next one has none: the row is consumed.
+    const later = await openThread(db.sql, { agentId: 'pl:acme', surface: 'app', mode: 'discuss', domain: 'synthetic', projectId: null });
+    expect((await threadPack({ sql: db.sql, now: T0, timeZone: 'UTC' }, later)).text).not.toContain(note);
   });
 
   it('a cockpit conversation with the CoS resumes its engine session from turn to turn (§5.5)', async () => {

@@ -18,7 +18,7 @@ import type { GateDeps } from '../src/gate/gateway.js';
 import { ensureKnowledgeRepo } from '../src/harness/knowledge.js';
 import { agentSessionSystemAppend } from '../src/harness/prompt.js';
 import { leadTurnStage, openAppThread, postOwnerMessage } from '../src/orch/ownerturn.js';
-import { buildPack, localDate, threadPack } from '../src/orch/pack.js';
+import { buildLeadPack, buildPack, localDate, threadPack } from '../src/orch/pack.js';
 import { appendMessage, openThread } from '../src/orch/threads.js';
 import { createOwnerTurnPort } from '../src/serve/ownerturn.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
@@ -109,6 +109,27 @@ describe.skipIf(!TEST_DB_URL)('the frozen pack (live database)', () => {
     const inbound = await buildPack(deps(), { agentId: 'main', inbound: { authorId: ALEX } });
     expect(inbound.text).toContain('<person path="people/alex.md" sender="true">');
     expect(inbound.items).toContain('people/alex.md');
+  });
+
+  it('a Project Lead\'s pack: SOUL, USER, its PROJECT.md whole, its notes, its tree; nothing of the main agent\'s (D-339)', async () => {
+    put(dir, `projects/acme/notes/${day(3)}/mission-m.md`, '# acme mission note\n');
+    put(dir, `projects/other/notes/${day(0)}/mission-o.md`, '# other project note\n');
+    commit(dir, 'project notes');
+    const p = await buildLeadPack(deps(), { agentId: 'pl:acme', slug: 'acme', projectId: null });
+    const at = (s: string): number => {
+      const i = p.text.indexOf(s);
+      expect(i, s).toBeGreaterThanOrEqual(0);
+      return i;
+    };
+    const order = [at('<file path="SOUL.md">'), at('<file path="USER.md">'), at('<file path="projects/acme/PROJECT.md">'),
+      at(`<note path="projects/acme/notes/${day(3)}/mission-m.md">`), at('<tree>')];
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(p.text).toContain('# acme\n\nIndex.\n\n## Now'); // whole
+    expect(p.text).toContain(`your memory is ${dir}/projects/acme/`);
+    for (const absent of ['<file path="MEMORY.md">', 'Send the deck', 'other project note', `notes/${day(0)}/thread-z.md`, 'people/alex.md']) {
+      expect(p.text, absent).not.toContain(absent);
+    }
+    expect(p.items.slice(0, 3)).toEqual(['SOUL.md', 'USER.md', 'projects/acme/PROJECT.md']);
   });
 
   it('thread 2 on a later day holds thread 1\'s turns while its note is missing, then the note instead (acceptance 6)', async () => {

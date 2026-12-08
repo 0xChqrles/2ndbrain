@@ -12,11 +12,11 @@
 // session tools of step 2 (§5.1, plan A7, D-277): `mission_start` (queued at once, §10.1), `notify_owner` (through the notifier),
 // `message_draft` (the Writer's text for a message to a person, stored as a draft, gate/drafts.ts, D-333) and
 // `message_send` (that draft, sent: the only way to a message to a person; action_submit refuses the four message
-// types, D-334). The tools
+// types, D-334) and `handoff` (a piece of work to a Project Lead with a note, read by the Lead's next thread, D-340). The tools
 // that write orch's tables (missions, jobs, notifications) or run a model (the Writer) call orch through `AgentTools`
 // hooks (writer matrix, G10).
 //
-// Exactly-once for effecting tools (action_submit, mission_start, notify_owner, message_draft, message_send): their key is derived from
+// Exactly-once for effecting tools (action_submit, mission_start, notify_owner, message_draft, message_send, handoff): their key is derived from
 // the calling activation, never random: (the session's agent, its run's trigger, or the session itself) plus the call (the agent's `idem`, else a hash of the arguments). A crashed activation's re-run gets a
 // new session under the same trigger, so the same call finds the first effect. No per-session call cap. Logs carry
 // ids, methods and outcomes only, never arguments or results (§13.1).
@@ -40,7 +40,7 @@ export const MCP_SERVER_NAME = 'sbrain';
 /** Protocol revisions this server speaks; a request header naming another one gets 400 (the client falls back). */
 export const MCP_PROTOCOL_VERSIONS: readonly string[] = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 export const MCP_TOOLS = ['memory_search', 'memory_get', 'memory_propose', 'action_submit', 'mission_start',
-  'notify_owner', 'message_draft', 'message_send'] as const;
+  'notify_owner', 'message_draft', 'message_send', 'handoff'] as const;
 export type McpToolName = (typeof MCP_TOOLS)[number];
 
 export type ToolResult<T extends object> = ({ ok: true } & T) | { ok: false; error: string };
@@ -57,6 +57,9 @@ export interface AgentTools {
     => Promise<ToolResult<{ notification_id: string; delivery: string; deduped: boolean }>>;
   /** Runs the Writer for one draft (orch/agenttools.ts); the gate stores the draft (gate/drafts.ts). */
   draftMessage?: WriterHook;
+  /** A `handoffs` row and one line in the Lead's topic, once per idempotency key (orch/agenttools.ts, D-340). */
+  handoff?: (i: { sessionId: string; agentId: string; to: string; note: string; idemKey: string })
+    => Promise<ToolResult<{ handoff_id: string; deduped: boolean }>>;
 }
 
 export interface McpDeps {
@@ -129,6 +132,14 @@ const NotifyOwnerArgs = z.strictObject({
   when: z.enum(['now', 'brief']).optional(),
   /** true: interrupt the owner now (held only by their `off` mode and quiet hours; D-322). Ignored with when: brief. */
   urgent: z.boolean().optional(),
+  idem: Idem.optional(),
+});
+
+const HandoffArgs = z.strictObject({
+  /** The Project Lead the work goes to. */
+  to: z.string().regex(/^pl:[a-z0-9][a-z0-9_-]{0,31}$/),
+  /** What the Lead needs to know to take it over: the ask, what was decided, what is open. */
+  note: z.string().min(1),
   idem: Idem.optional(),
 });
 
@@ -224,6 +235,16 @@ const TOOL_DEFS: readonly ToolDef[] = [
       'Returns the action id and its status.',
     ].join(' '),
     inputSchema: jsonSchema(MessageSendArgs),
+  },
+  {
+    name: 'handoff',
+    description: [
+      'Hand a piece of work to a Project Lead (to: pl:<project>) with a note: the ask, what was decided, what is open.',
+      'The Lead\'s next conversation, on any surface, starts with your note and this conversation so far; a line in its',
+      'topic tells the owner. Nothing runs now: to get the work done without the owner, start a mission instead. The same',
+      'call twice in this turn hands off once. Returns the handoff id.',
+    ].join(' '),
+    inputSchema: jsonSchema(HandoffArgs),
   },
 ];
 
@@ -433,7 +454,7 @@ export function createMcpServer(deps: McpDeps): Server {
       outcome(r.ok, r.ok ? `${r.status}${r.deduped ? ' deduped' : ''}` : r.error);
       return rpcResult(id, toolText(r, !r.ok));
     }
-    if (tool.name === 'mission_start' || tool.name === 'notify_owner') {
+    if (tool.name === 'mission_start' || tool.name === 'notify_owner' || tool.name === 'handoff') {
       const r = await orchTool(session, tool.name, args);
       outcome(r.ok, r.ok ? '' : r.error);
       return rpcResult(id, toolText(r, !r.ok));
@@ -450,7 +471,7 @@ export function createMcpServer(deps: McpDeps): Server {
   }
 
   /** The tools orch carries out (AgentTools hooks); the gate validates, derives the idempotency key and checks halt. */
-  async function orchTool(session: McpSession, name: 'mission_start' | 'notify_owner',
+  async function orchTool(session: McpSession, name: 'mission_start' | 'notify_owner' | 'handoff',
     args: Record<string, unknown>): Promise<ToolResult<object>> {
     const tools = deps.tools ?? {};
     const key = async (tool: string, call: Record<string, unknown>): Promise<string> =>
@@ -462,6 +483,13 @@ export function createMcpServer(deps: McpDeps): Server {
       const brief: JsonObject = { v: 1, title: a.data.title ?? null, brief: a.data.brief, repo: a.data.repo ?? null };
       return tools.missionStart({ sessionId: session.id, agentId: session.agentId, ownerAgent: a.data.owner_agent ?? session.agentId,
         brief, idemKey: await key('mission_start', args) });
+    }
+    if (name === 'handoff') {
+      const a = HandoffArgs.safeParse(args);
+      if (!a.success) return { ok: false, error: 'invalid_arguments' };
+      if (!tools.handoff) return { ok: false, error: 'unavailable' };
+      return tools.handoff({ sessionId: session.id, agentId: session.agentId, to: a.data.to, note: a.data.note,
+        idemKey: await key('handoff', args) });
     }
     const a = NotifyOwnerArgs.safeParse(args);
     if (!a.success) return { ok: false, error: 'invalid_arguments' };

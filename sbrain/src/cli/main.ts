@@ -47,9 +47,9 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             <data dir>/lead-login, mounted only into "attach --remote-control"; those sessions
                             talk to Anthropic directly (vendor-forced, D-179, D-322)
            chat [main | pl:<project>] [--mode <m>] [--thorough]   talk with the main agent (default) or a Project
-                            Lead in the terminal (M2 S-chat, D-325): one activation per turn with the conversation so
-                            far, the mode card (reply validated, redone once) and your L0 directives; /mode <m> switches, /done ends it and serve sends the
-                            recap card to Telegram. Needs sbrain serve (scripts/dev up)
+                            Lead in the terminal (M2 S-chat, D-325, D-339): one engine session per conversation, resumed
+                            each turn, the mode card (reply validated, redone once) and your L0 directives; /mode <m> switches, /done ends it and serve sends the
+                            recap card to Telegram, /new does the same and starts a new conversation. Needs sbrain serve (scripts/dev up)
            memory list|show|search|confirm|reject|l0|correct   the claim memory (M2): list current claims, show one
                             with its evidence, history and correction count, search like an agent, confirm or reject as
                             the owner (a directive confirmed here takes effect at once), list the directives in standing

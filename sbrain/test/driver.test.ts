@@ -15,10 +15,9 @@ import { claudeDriver } from '../src/harness/claude-driver.js';
 import { leadProcess, sessionEnv, STDIO_DRAIN_MS, type ClaudeCliEngine, type LeadLaunchOptions } from '../src/harness/claude.js';
 import type { DriverEvent, DriverOpen } from '../src/harness/driver.js';
 import { fixtureDriver } from '../src/harness/fixture.js';
-import { driverFor } from '../src/harness/driver.js';
+import { driverFor, runOneTurn } from '../src/harness/driver.js';
 import { backgroundSystemAppend } from '../src/harness/prompt.js';
 import { runAgentTurn } from '../src/harness/session.js';
-import { runLeadTurn } from '../src/harness/turn.js';
 import { DEFAULT_SYSTEM_DIR } from '../src/runner/charters.js';
 import { createAgentRunPort } from '../src/serve/agentrun.js';
 
@@ -90,7 +89,9 @@ describe('spawned Claude sessions: argv, stdin and env unchanged (plan M1)', () 
     mkdirSync(cwd, { recursive: true });
     const common = { sessionToken: TOKEN, mcpUrl: 'http://127.0.0.1:8791/mcp', cwd, timeoutMs: 10_000 };
 
-    const once = await runLeadTurn(engine, { ...common, mode: 'thorough', systemAppend: 'lead owner append', prompt: 'the chat so far' });
+    // A one-off session (codex steps use the shape; the Claude one keeps its launch snapshot).
+    const { engineSessionId: _none, ...once } = await runOneTurn(claudeDriver(engine), { start: { kind: 'once' }, ...common,
+      mode: 'thorough', systemAppend: 'lead owner append' }, 'the chat so far', {});
     expect(once).toMatchObject({ ok: true, text: 'the answer', toolCalls: [] });
     const resumed = await runAgentTurn(claudeDriver(engine), { ...common, mode: 'quick', systemAppend: 'agent append', engineSessionId: SID,
       prompts: { resume: 'the new message', fresh: 'the whole conversation' } });

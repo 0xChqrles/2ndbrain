@@ -1,10 +1,10 @@
 // An agent session's system prompt (L0, ARCHITECTURE.md §5.3; ORGANIZATION.md §4.2): the agent's charter from its
 // definition (sessionCharter, core/agents.ts: system/agents/pl-template.md for a Project Lead), then what code knows
 // about this run: the worktree or directory, then the frozen pack (orch/pack.ts, D-338). Who the agent is and how it
-// works live in the charter only. For the main agent and background runs the system prompt is frozen: the mode card
-// and the owner's directives are the live tail at the head of each user turn (liveTail), so a `/mode` switch or a new
-// directive reaches a resumed session and the cached prefix stays byte-identical. A Lead's owner session (one-off
-// turns, attach) still carries them in its system prompt (commit 11 moves it).
+// works live in the charter only. For every agent's owner conversation (the main agent's, a Project Lead's, D-339) and
+// background runs the system prompt is frozen: the mode card and the owner's directives are the live tail at the head
+// of each user turn (liveTail), so a `/mode` switch or a new directive reaches a resumed session and the cached prefix
+// stays byte-identical. Only `sbrain attach` (an interactive TUI, no turns to prefix) carries them in its system prompt.
 
 /** quick → route `lead` (Opus), thorough → `lead_thorough` (Fable at high effort) (§4.2, D-237). */
 export type LeadMode = 'quick' | 'thorough';
@@ -57,27 +57,39 @@ function dirLines(workdir: string): string[] {
 const TOOL_LINES = [
   "sbrain's tools are on its MCP server (mcp__sbrain__*): memory_search, memory_get and memory_propose; mission_start;",
   'notify_owner; message_draft and message_send (a message to a person: the Writer writes it from your brief, you read',
-  'it and send it, never editing it); action_submit (any other act in the world, at most once). A tool that changes',
-  'something (action_submit, message_draft, message_send, mission_start, notify_owner) does it once per call in this',
-  'turn, even if this turn is run again: to do the same thing twice, pass a different idem.',
+  'it and send it, never editing it); action_submit (any other act in the world, at most once); handoff (a piece of work',
+  "to a Project Lead with a note: its next conversation starts with it). A tool that changes something (action_submit,",
+  'message_draft, message_send, mission_start, notify_owner, handoff) does it once per call in this turn, even if this',
+  'turn is run again: to do the same thing twice, pass a different idem.',
 ];
 
 /**
- * The owner's interactive session (`sbrain attach pl:<p>`, §5.6): appended to Claude Code's system prompt. A mode card
- * body (system/modes/<m>.md, §5.7), when the owner picked one, follows verbatim.
+ * A Project Lead's owner session, appended to Claude Code's system prompt. With `pack` (an owner conversation, D-339):
+ * frozen for the thread, resumed turn to turn like the main agent's, the mode card and the directives in the user turn
+ * (liveTail); pass no `repoCommit` then, so the bytes stay the same. Without (`sbrain attach pl:<p>`, §5.6, an
+ * interactive session): the directives and the mode card body (system/modes/<m>.md, §5.7), when the owner picked one.
  */
 export function leadOwnerSystemAppend(i: { agentId: string; charter: string; repoCommit?: string; branch?: string; leadBranch?: string;
-  modeCard?: { id: string; body: string } | null; directives?: readonly string[] }): string {
+  modeCard?: { id: string; body: string } | null; directives?: readonly string[]; pack?: string | null }): string {
+  const turns = i.pack !== undefined;
   const lines = [
     i.charter.trim(),
     '',
     `## This session (${i.agentId})`,
     '',
-    'The owner is talking to you directly, in an interactive session.',
+    turns ? 'The owner is talking to you directly. Each of their messages resumes this conversation.'
+      : 'The owner is talking to you directly, in an interactive session.',
     ...workspaceLines(i),
+    ...(turns ? TOOL_LINES : []),
     "The owner's own decisions are captured from this conversation when it ends.",
-    ...directivesBlock(i.directives),
   ];
+  if (turns) {
+    lines.push('Each owner message starts with the live part of your instructions (the interaction mode, the standing directives): follow',
+      'the latest.');
+    if (i.pack) lines.push('', i.pack);
+    return lines.join('\n');
+  }
+  lines.push(...directivesBlock(i.directives));
   const body = i.modeCard?.body.trim();
   if (body) lines.push('', `Interaction mode: ${i.modeCard?.id}.`, body);
   return lines.join('\n');

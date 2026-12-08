@@ -44,6 +44,7 @@ import { isClaudeLane } from '../core/lanes.js';
 import { uuidOf } from '../gate/drafts.js';
 import { audit } from '../gate/gateway.js';
 import { clearPause, pauseUntil } from '../gate/halt.js';
+import { setRealSourcesActivation } from '../gate/sources.js';
 import { SESSION_IDLE_MS } from '../harness/driver.js';
 import { ensurePersonFile } from '../harness/knowledge.js';
 import { outputJsonSchema } from '../runner/engine.js';
@@ -524,9 +525,7 @@ export async function migrateQueuedQreads(sql: Sql, opts: { dryRun?: boolean; ac
   const source = opts.source ?? null;
   try {
     return await sql.begin(async (tx) => {
-      const activated = opts.activatedAt === undefined ? [] : (await tx<{ id: string }[]>`
-        UPDATE sources SET activated_at = ${opts.activatedAt} WHERE connector <> 'sim' AND (${source}::text IS NULL OR id = ${source}::text)
-        RETURNING id`).map((r) => r.id).sort();
+      const activated = opts.activatedAt === undefined ? [] : await setRealSourcesActivation(tx, opts.activatedAt, source);
       const rows = await tx<{ job: string; event: string; source: string; conversation: string }[]>`
         SELECT j.id::text AS job, e.id::text AS event, e.source_id AS source, n.result->'conversation'->>'key' AS conversation
         FROM jobs j

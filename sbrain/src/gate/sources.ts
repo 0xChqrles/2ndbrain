@@ -4,7 +4,7 @@
 // The gate owns `sources` (test/writers.test.ts); revocation stays in control.ts (`sbrain revoke source`, plan G7).
 
 import { z } from 'zod';
-import type { Sql } from '../core/db.js';
+import type { Db, Sql } from '../core/db.js';
 import type { JsonObject } from '../core/hash.js';
 import { audit } from './gateway.js';
 
@@ -94,4 +94,15 @@ export async function setSourceActivation(sql: Sql, id: string, at: Date | null,
   const rows = await sql`UPDATE sources SET activated_at = coalesce(${at}::timestamptz, '-infinity') WHERE id = ${id} RETURNING id`;
   if (rows.length > 0) await audit(sql, { actor, event: 'source.activation', payload: { source: id, activated_at: at?.toISOString() ?? null } });
   return rows.length > 0;
+}
+
+/**
+ * Sets the activation date of every real (non-sim) source, or of one (`sbrain absorb migrate --activated-at`, D-349).
+ * Runs in the caller's transaction, which audits the migration as a whole. Returns the ids changed, sorted.
+ */
+export async function setRealSourcesActivation(sql: Db, at: Date, source: string | null): Promise<string[]> {
+  const rows = await sql<{ id: string }[]>`
+    UPDATE sources SET activated_at = ${at} WHERE connector <> 'sim' AND (${source}::text IS NULL OR id = ${source}::text)
+    RETURNING id`;
+  return rows.map((r) => r.id).sort();
 }

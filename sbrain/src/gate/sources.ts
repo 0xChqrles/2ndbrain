@@ -25,6 +25,11 @@ export const AddSourceInput = z.strictObject({
   defaultScope: ScopeValue.nullable(),
   /** The connector's read scope (sources.scope, e.g. Telegram `channels` / `exclude`); undefined keeps the current one. */
   readScope: z.record(z.string(), z.unknown()).optional(),
+  /**
+   * When sbrain starts reading the source (D-348): messages before it are absorbed, never triaged. Undefined: now on
+   * insert and on a re-add from `revoked`; a re-add of a paused or active source keeps its date.
+   */
+  activatedAt: z.date().optional(),
 });
 export type AddSourceInput = z.infer<typeof AddSourceInput>;
 
@@ -32,7 +37,8 @@ export type AddSourceResult = { ok: true; created: boolean; was: string | null }
 
 /**
  * Creates the source, or updates it (account, domain, default scope, read scope) and makes it active again: a paused,
- * imported or revoked row comes back by re-adding it. A source id names one connector for good. Audited.
+ * imported or revoked row comes back by re-adding it. A source id names one connector for good. The activation date
+ * (D-348) is set on insert and on a re-add from `revoked`, kept otherwise, unless given. Audited.
  */
 export async function addSource(sql: Sql, raw: AddSourceInput, actor: string): Promise<AddSourceResult> {
   const input = AddSourceInput.parse(raw);
@@ -41,20 +47,24 @@ export async function addSource(sql: Sql, raw: AddSourceInput, actor: string): P
       SELECT connector, status FROM sources WHERE id = ${input.id} FOR UPDATE`;
     if (prev && prev.connector !== input.connector) return { ok: false, reason: 'connector_mismatch' } as const;
     const readScope = (input.readScope ?? null) as JsonObject | null;
+    const at = input.activatedAt ?? null;
     if (prev) {
       await tx`
         UPDATE sources SET account_ref = ${input.accountRef}, domain = ${input.domain}, default_scope = ${input.defaultScope},
           scope = coalesce(${readScope === null ? null : tx.json(readScope)}::jsonb, scope), status = 'active',
-          authorized_by = 'owner', authorized_at = now()
+          authorized_by = 'owner', authorized_at = now(),
+          activated_at = coalesce(${at}::timestamptz, CASE WHEN status = 'revoked' THEN now() ELSE activated_at END)
         WHERE id = ${input.id}`;
     } else {
       await tx`
-        INSERT INTO sources (id, connector, account_ref, domain, directions, scope, default_scope, status, authorized_by)
+        INSERT INTO sources (id, connector, account_ref, domain, directions, scope, default_scope, status, authorized_by,
+                             activated_at)
         VALUES (${input.id}, ${input.connector}, ${input.accountRef}, ${input.domain}, ARRAY['in', 'out'],
-                ${tx.json(readScope ?? {})}, ${input.defaultScope}, 'active', 'owner')`;
+                ${tx.json(readScope ?? {})}, ${input.defaultScope}, 'active', 'owner', coalesce(${at}::timestamptz, now()))`;
     }
     await audit(tx, { actor, event: 'source.add', payload: { source: input.id, connector: input.connector,
-      domain: input.domain, default_scope: input.defaultScope, was: prev?.status ?? null } });
+      domain: input.domain, default_scope: input.defaultScope, was: prev?.status ?? null,
+      ...(at ? { activated_at: at.toISOString() } : {}) } });
     return { ok: true, created: !prev, was: prev?.status ?? null };
   });
 }
@@ -68,11 +78,20 @@ export interface SourceRow {
   default_scope: string;
   status: string;
   authorized_at: Date;
+  /** Messages before it are absorbed, not triaged (D-348); null when it has none (`-infinity`: the sim source). */
+  activated_at: Date | null;
 }
 
 export async function listSources(sql: Sql): Promise<SourceRow[]> {
   return sql<SourceRow[]>`
     SELECT id, connector, account_ref, domain, coalesce(default_scope, domain_scope(domain)) AS default_scope, status,
-           authorized_at
+           authorized_at, CASE WHEN isfinite(activated_at) THEN activated_at END AS activated_at
     FROM sources ORDER BY id`;
+}
+
+/** Sets a source's activation date by hand (D-348; the replay harness's `activated_at`). Audited. */
+export async function setSourceActivation(sql: Sql, id: string, at: Date | null, actor: string): Promise<boolean> {
+  const rows = await sql`UPDATE sources SET activated_at = coalesce(${at}::timestamptz, '-infinity') WHERE id = ${id} RETURNING id`;
+  if (rows.length > 0) await audit(sql, { actor, event: 'source.activation', payload: { source: id, activated_at: at?.toISOString() ?? null } });
+  return rows.length > 0;
 }

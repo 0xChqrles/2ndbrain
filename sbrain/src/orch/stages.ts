@@ -189,7 +189,7 @@ export interface RouteStage extends JsonObject {
    * Absent on records written before migration 0016.
    */
   scope?: string;
-  /** 'qread', or why the event stops here. */
+  /** 'qread', 'absorb' (history, D-348), or why the event stops here. */
   next: string;
 }
 
@@ -297,6 +297,10 @@ export async function routeStage(deps: OrchDeps, eventId: string): Promise<Route
   const done = await getStage<RouteStage>(sql, eventId, 'route');
   if (done) {
     if (done.next === 'qread') await enqueue(sql, 'qread', { event_id: eventId }, { jobKey: `event:${eventId}:qread` });
+    if (done.next === 'absorb') {
+      const norm = await getStage<NormalizeStage>(sql, eventId, 'normalize');
+      if (norm) await enqueueAbsorb(sql, (await loadEvent(sql, eventId)).source_id, norm.conversation.key);
+    }
     return done;
   }
   const e = await loadEvent(sql, eventId);
@@ -367,20 +371,37 @@ export async function routeStage(deps: OrchDeps, eventId: string): Promise<Route
   // thread, but not Q-read again: a corrected typo would otherwise start a second inbound session on the same
   // ask, and the sender would get two replies (D-284 (10)). A session still running sees the edit in its thread; a
   // queued send on the thread was already invalidated by the edit's arrival (newer inbound).
+  // History (D-348): a message from before the source's activation is absorbed into knowledge/ by the `absorb` job,
+  // never Q-read, the owner's own included; so is a later edit of a message that was absorbed.
+  if (next === 'qread') {
+    const [h] = await sql<{ history: boolean }[]>`
+      SELECT e.occurred_at < s.activated_at AS history FROM events e JOIN sources s ON s.id = e.source_id WHERE e.id = ${eventId}`;
+    if (h?.history === true) next = 'absorb';
+  }
   if (next === 'qread' && norm.kind === 'edit') {
-    const [read] = await sql`
-      SELECT 1 FROM events o JOIN event_stages s ON s.event_id = o.id AND s.stage = 'route'
+    const [read] = await sql<{ next: string }[]>`
+      SELECT s.result->>'next' AS next FROM events o JOIN event_stages s ON s.event_id = o.id AND s.stage = 'route'
       WHERE o.source_id = ${e.source_id} AND o.object_key = ${e.object_key} AND o.id <> ${eventId}
-        AND s.result->>'next' IN ('qread', 'edited', 'sender_quota') LIMIT 1`; // sender_quota: rows from before D-321
-    if (read) next = 'edited';
+        AND s.result->>'next' IN ('qread', 'edited', 'sender_quota', 'absorb') -- sender_quota: rows from before D-321
+      ORDER BY (s.result->>'next' = 'absorb') DESC LIMIT 1`;
+    if (read) next = read.next === 'absorb' ? 'absorb' : 'edited';
   }
   const result = await recordStage<RouteStage>(sql, eventId, 'route', {
     author_id: author?.id ?? null, author_status: author?.status ?? null, conversation_id: conv?.id ?? null,
     channel: norm.conversation.title ?? null, owner_member: ownerMember, project_id: projectId, method, scope, next,
   });
-  crashPoint('orch.route.after_stage_write'); // restart: the re-run finds the record and enqueues qread
+  crashPoint('orch.route.after_stage_write'); // restart: the re-run finds the record and enqueues qread or absorb
   if (result.next === 'qread') await enqueue(sql, 'qread', { event_id: eventId }, { jobKey: `event:${eventId}:qread` });
+  if (result.next === 'absorb') await enqueueAbsorb(sql, e.source_id, norm.conversation.key);
   return result;
+}
+
+/**
+ * One pending `absorb` job per source and conversation (D-348, plan H2): the pass reads the conversation's history in
+ * order from its own watermark, so a thousand old messages of one chat make one job, not a thousand.
+ */
+async function enqueueAbsorb(sql: Db, source: string, conversation: string): Promise<void> {
+  await enqueue(sql, 'absorb', { source, conversation }, { jobKey: `absorb:${source}:${conversation}` });
 }
 
 // ─────────────────────────────── 3. qread + triage ───────────────────────────────

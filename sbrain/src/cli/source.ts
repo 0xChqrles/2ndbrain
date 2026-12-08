@@ -2,7 +2,7 @@
 // conversations without SQL.
 //
 //   sbrain source add <id> --connector slack|telegram_user --account <ref> --domain work|personal
-//                     [--scope project:<name>] [--read-scope <json>]
+//                     [--scope project:<name>] [--read-scope <json>] [--activated-at <iso>]
 //   sbrain source list
 //   sbrain route set <conversation> main|project:<name>|<name>|mute   its route (D-326): one value per conversation
 //   sbrain route clear <conversation>                                  back to the source's default, unmuted
@@ -17,14 +17,16 @@ import { listConversationRoutes, resolveRouteTarget, setConversationRoute } from
 import { CONVERSATION_KEY } from './settings.js';
 
 export const SOURCE_USAGE = `usage: sbrain source add <id> --connector ${SOURCE_CONNECTORS.join('|')} --account <ref> --domain work|personal
-                         [--scope project:<name>] [--read-scope <json>]
+                         [--scope project:<name>] [--read-scope <json>] [--activated-at <iso>]
        sbrain source list
   --account: slack <team id>/<user id> (optional: filled from auth.test with the slack-user-token credential, and
   checked against it when given); telegram_user the Telegram user id \`sbrain telegram login\` printed.
   --scope: the default scope of its events (else main). Re-adding a source updates it and makes it active again.
   --read-scope: optional connector settings; telegram_user {"exclude": [<chat id>, …]} chats never read (every other
   chat is, broadcast channels included); any connector {"attachments_max_bytes": n} a per-file download cap (none
-  by default).`;
+  by default).
+  --activated-at: when sbrain starts reading the source (default: now for a new or revoked source, kept on a re-add).
+  Messages from before it are history: absorbed into knowledge/, never triaged or answered (D-348).`;
 
 export const ROUTE_USAGE = `usage: sbrain route set <conversation> main|project:<name>|mute
        sbrain route clear <conversation>
@@ -43,7 +45,8 @@ export async function runSource(argv: readonly string[], sql: Sql, io: Io,
   if (sub === 'list') {
     const rows = await listSources(sql);
     for (const r of rows) {
-      io.out(`${r.id}  ${r.connector}  ${r.account_ref}  ${r.domain} → ${r.default_scope}  ${r.status}`);
+      io.out(`${r.id}  ${r.connector}  ${r.account_ref}  ${r.domain} → ${r.default_scope}  ${r.status}`
+        + `  activated ${r.activated_at?.toISOString() ?? '-'}`);
     }
     if (rows.length === 0) io.out('no sources');
     return 0;
@@ -56,7 +59,7 @@ export async function runSource(argv: readonly string[], sql: Sql, io: Io,
   try {
     parsed = parseArgs({ args: [...rest], allowPositionals: true, strict: true, options: {
       connector: { type: 'string' }, account: { type: 'string' }, domain: { type: 'string' }, scope: { type: 'string' },
-      'read-scope': { type: 'string' } } });
+      'read-scope': { type: 'string' }, 'activated-at': { type: 'string' } } });
   } catch (e) {
     io.err(`${(e as Error).message}\n${SOURCE_USAGE}`);
     return 64;
@@ -94,8 +97,16 @@ export async function runSource(argv: readonly string[], sql: Sql, io: Io,
       return 64;
     }
   }
+  let activatedAt: Date | undefined;
+  if (v['activated-at'] !== undefined) {
+    activatedAt = new Date(v['activated-at']);
+    if (!/^\d{4}-\d{2}-\d{2}/.test(v['activated-at']) || Number.isNaN(activatedAt.getTime())) {
+      io.err('--activated-at is an ISO 8601 date or time, e.g. 2026-12-05T09:00:00Z');
+      return 64;
+    }
+  }
   const input = sourceInputOf({ id: positionals[0], connector: v.connector, accountRef, domain: v.domain,
-    defaultScope: v.scope ?? null, ...(readScope ? { readScope } : {}) });
+    defaultScope: v.scope ?? null, ...(readScope ? { readScope } : {}), ...(activatedAt ? { activatedAt } : {}) });
   if (typeof input === 'string') {
     io.err(input);
     return 64;

@@ -171,6 +171,11 @@ export const Scenario = z.strictObject({
   /** The scenario's clock at boot: the first message's time. */
   start: Iso,
   /**
+   * The sim source's activation (D-348): a message said before it is history, absorbed and never triaged. Absent: the
+   * sim source has no history, every message is triaged.
+   */
+  activated_at: Iso.optional(),
+  /**
    * The scripted inbound sessions (fixture engine, D-327), by the name of the message they answer: the MCP tool calls
    * each makes, in order (`{{channel}}`, `{{thread_key}}` and `{{event}}` in a string stand for the message's; `{{draft_id}}`
    * for the draft the last message_draft returned, D-334), then its last message.

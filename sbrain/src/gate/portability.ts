@@ -66,7 +66,7 @@ function exportQueries(): Record<LineType, string> {
                       UNION SELECT session_id FROM (${threads}) y WHERE session_id IS NOT NULL)`;
   return {
     source: `SELECT jsonb_build_object('id', s.id, 'connector', s.connector, 'account_ref', s.account_ref, 'domain', s.domain,
-               'directions', s.directions, 'default_scope', s.default_scope) AS j
+               'directions', s.directions, 'default_scope', s.default_scope, 'activated_at', s.activated_at) AS j
              FROM sources s WHERE s.id IN (SELECT source_id FROM (${events}) x) ORDER BY s.id`,
     agent: `SELECT jsonb_build_object('id', a.id, 'role', a.role, 'runtime', a.runtime, 'def', a.def, 'def_sha', a.def_sha) AS j
             FROM agents a WHERE a.id IN (SELECT agent_id FROM (${sessions}) x UNION SELECT agent_id FROM (${threads}) y)

@@ -56,8 +56,9 @@ export async function runConnector(o: { sql: Sql; cfg: InstanceConfig; source: s
 }
 
 /**
- * The first time a connector ran for this source (`_first_run`, written once, database time). Information only since
- * D-321: the first sweep reads the whole history and its asks are triaged like any other (no `before_first_run`).
+ * The first time a connector ran for this source (`_first_run`, written once, database time). Information only: the
+ * first sweep reads the whole history, and what came before the source's `activated_at` is absorbed, not triaged
+ * (D-348; migration 0043 backfilled `activated_at` from this cursor).
  */
 export const FIRST_RUN_CURSOR = '_first_run';
 

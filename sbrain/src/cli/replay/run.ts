@@ -25,6 +25,7 @@ import type { AgentScript } from '../../harness/fixture.js';
 import type { LeadEngine } from '../../harness/driver.js';
 import { resumeAll } from '../../halt/halt.js';
 import { OWNER_SETTING_KEYS, setOwnerSetting, type OwnerSettingKey } from '../../gate/settings.js';
+import { setSourceActivation } from '../../gate/sources.js';
 import type { JsonValue } from '../../core/hash.js';
 import { telegramBotApi, type TgMessage, type TgUpdate } from '../../cockpit/telegram.js';
 import { briefDeps, briefNow } from '../../orch/brief.js';
@@ -130,6 +131,8 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
     if (p.repo === null) continue;
     await buildSyntheticRepo(join(DEFAULT_WORLD_DIR, '..', 'repos', p.repo.split('/')[1] ?? ''), mirrorDir(mirrors, p.repo));
   }
+
+  if (s.activated_at !== undefined) await setSourceActivation(sql, 'sim', new Date(s.activated_at), 'replay');
 
   // The scenario's time: messages are stamped with it; the system clock runs one second ahead of it, plus the wall
   // time the run takes. Both move together on a `clock` step.

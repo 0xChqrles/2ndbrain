@@ -49,10 +49,34 @@ describe.skipIf(!TEST_DB_URL)('source and route commands (live database)', () =>
       '--domain', 'personal', '--scope', 'project:atlas']);
     expect(again).toMatchObject({ code: 0, out: expect.stringMatching(/^updated \(was paused\)/) });
     const list = await run(runSource, ['list']);
-    expect(list.out).toContain('slack-work  slack  T0SYNTH01/U0OWNER01  personal → project:atlas  active');
-    expect(list.out).toContain('sim  sim  sim  synthetic → main  active');
+    expect(list.out).toContain('slack-work  slack  T0SYNTH01/U0OWNER01  personal → project:atlas  active  activated 20');
+    expect(list.out).toContain('sim  sim  sim  synthetic → main  active  activated -');
     const [audit] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM audit_log WHERE event = 'source.add'`;
     expect(audit?.n).toBe(2);
+  });
+
+  it('the activation date (D-348): set on insert, kept on a re-add, set again from revoked; --activated-at sets it', async () => {
+    const at = async () => (await db.sql<{ a: Date }[]>`SELECT activated_at AS a FROM sources WHERE id = 'tg-act'`)[0]?.a;
+    const add = (extra: string[] = []) => run(runSource, ['add', 'tg-act', '--connector', 'telegram_user', '--account', '5000000003',
+      '--domain', 'personal', ...extra]);
+    const before = Date.now();
+    expect((await add()).code).toBe(0);
+    const first = await at();
+    expect(first?.getTime()).toBeGreaterThanOrEqual(before - 5_000);
+    await db.sql`UPDATE sources SET status = 'paused' WHERE id = 'tg-act'`;
+    expect((await add()).code).toBe(0);
+    expect(await at()).toEqual(first); // a paused source keeps its history boundary
+    await db.sql`UPDATE sources SET status = 'revoked', activated_at = activated_at - interval '1 day' WHERE id = 'tg-act'`;
+    expect((await add()).code).toBe(0);
+    expect((await at())?.getTime()).toBeGreaterThanOrEqual(first?.getTime() ?? Infinity); // revoked: a new boundary
+    const hand = new Date(Date.now() - 30 * 86_400_000);
+    expect((await add(['--activated-at', hand.toISOString()])).code).toBe(0);
+    expect(await at()).toEqual(hand);
+    expect((await add(['--activated-at', 'yesterday'])).code).toBe(64);
+    const [audit] = await db.sql<{ payload: Record<string, unknown> }[]>`
+      SELECT payload FROM audit_log WHERE event = 'source.add' AND payload->>'source' = 'tg-act' ORDER BY seq DESC LIMIT 1`;
+    expect(audit?.payload['activated_at']).toBe(hand.toISOString());
+    await db.sql`UPDATE sources SET status = 'revoked' WHERE id = 'tg-act'`;
   });
 
   it('source add for Slack fills the account from auth.test, or refuses one that is not the token\'s (D-284)', async () => {

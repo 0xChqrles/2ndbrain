@@ -441,9 +441,10 @@ connector ─▶ raw_inbound ─▶ normalize ─▶ events ─▶ route-rules �
 - **Every real source is triaged.** The v1.1 `pipelineDomains = ['synthetic']` default is removed (D-239); `domain`
   survives as `synthetic`, `work` or `personal`, and gives a source its default scope (§7.5). As built (D-260): no
   domain gate in the route stage, no `directions` check in the Slack or Telegram ingest, no unverified-sender floor
-  in triage. Ingestion reads everything (D-321): no triage age limit (an event of any age is Q-read), the first
-  sweep of a Slack or Telegram source reads the whole history (a `backfillMs` override stays for tests), its asks are
-  triaged like any other (no `before_first_run` downgrade), every sweep runs to the end of each conversation (no page
+  in triage. Ingestion reads everything (D-321): no triage age limit, the first
+  sweep of a Slack or Telegram source reads the whole history (a `backfillMs` override stays for tests). That history
+  is absorbed, not triaged (D-348, superseding D-321 (2)'s "triaged like any other"): a message that occurred before
+  its source's `activated_at` is routed to the `absorb` job (§7.6), never Q-read and never answered; every sweep runs to the end of each conversation (no page
   cap), archived Slack channels and Telegram broadcast channels are read (a Telegram `exclude` list stays the owner's
   tool), and attachments are downloaded whole (no size cap unless the owner sets `scope.attachments_max_bytes`) with
   their text passed whole.
@@ -466,7 +467,14 @@ connector ─▶ raw_inbound ─▶ normalize ─▶ events ─▶ route-rules �
 Adding a source is a connector plus a row in `sources`. No authorization step (D-239). As built (D-260):
 `sbrain source add <id> --connector slack|telegram_user --account <ref> --domain work|personal [--scope …]` writes
 the row (re-adding updates it and makes it active again); `sbrain source list` shows each source's effective default
-scope. `sbrain telegram login` prints the command to run.
+scope and its activation date. `sbrain telegram login` prints the command to run.
+
+**Activation** (D-348, migration 0043): `sources.activated_at` is when sbrain starts reading the source; what occurred
+before it is history (§7.6). `source add` sets it to now on insert, keeps it on a re-add of a paused or active source,
+sets it again on a re-add of a revoked one, and `--activated-at <iso>` sets it by hand. The migration backfilled the
+real sources from their `_first_run` cursor (the first time a connector ran), else `authorized_at`. The sim source,
+rows written by hand and test rows default to `-infinity`: no history, everything is triaged; a replay scenario may
+set the sim source's `activated_at`. An export carries the date with the source; an older export imports `-infinity`.
 
 ### 7.3 The InboundEvent envelope
 
@@ -506,6 +514,8 @@ As built (migration 0016, D-261):
   everything). The Q-reader's input does not carry the scope.
 - **Not built yet:** the last routing step, the Q-reader's `project` field when its confidence is ≥ 0.8 (it waits for
   step 7, plan T7). The route stage runs before Q-read and stops at the sender's single active project.
+- **History** (D-348): routing (people, project, scope) runs on old messages too, so the absorb pass finds their
+  senders resolved; only the prefilter's outcome differs (§7.6).
 
 ### 7.6 Prefilter, Q-read and resolve
 
@@ -518,6 +528,12 @@ As built (M0–M1, D-63, D-75, D-141), with two changes:
   triaged (route `muted`); serve also mutes the cockpit bot's own chat and a separate cockpit chat. Own echo (§7.7)
   routes `own_echo`. A Telegram bot is a bot like a Slack one (D-265): the connector stores the sender's `bot` flag
   (`sender_bot`) and the normalizer makes it a `telegram_bot` author, read like any sender (D-321).
+- **History is absorbed, not triaged** (D-348, plan step 4b H2): a message that would be Q-read but occurred before
+  its source's `activated_at` (§7.2) routes `absorb`, the owner's own messages included (no commitment is recorded
+  from an old message of the owner's), and so does a later edit of a message that was absorbed. The route stage
+  enqueues one `absorb` job per source and conversation (job key `absorb:<source>:<conversation key>`, collapsing
+  pending work), never a `qread` or `inbound` job. The absorb pass that reads them into `knowledge/` is plan step 4b
+  commit 20; until it lands no worker has a handler for the task, so the jobs wait in the queue.
 - **No unverified-sender floor** (D-260): an unknown sender's explicit ask to the owner is acted on like anyone's;
   nothing bounds a flood (D-321). In a Telegram private chat (`user`) and a Slack
   group DM (`mpim`), as in a Slack DM, the owner is a member.

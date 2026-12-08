@@ -410,6 +410,30 @@ describe.skipIf(!TEST_DB_URL)('migrate (live database)', { timeout: 30_000 }, ()
     }
   });
 
+  it('0043 (activation, D-348): a real source\'s activated_at comes from its _first_run cursor, else authorized_at; sim has none', async () => {
+    const old = await freshDb({ migrate: false });
+    const dir = mkdtempSync(join(tmpdir(), 'sbrain-migrations-0042-'));
+    try {
+      for (const f of all.filter((f) => f < '0043')) cpSync(join(MIGRATIONS_DIR, f), join(dir, f));
+      await migrate(old.sql, dir);
+      const sql = old.sql;
+      await sql`INSERT INTO sources (id, connector, account_ref, domain, directions, status, authorized_by, authorized_at)
+                VALUES ('tg', 'telegram_user', '1', 'personal', ARRAY['in'], 'active', 'owner', '2026-11-20T08:00:00Z'),
+                       ('sl', 'slack', 'T/U', 'work', ARRAY['in'], 'paused', 'owner', '2026-11-21T08:00:00Z')`;
+      await sql`INSERT INTO source_cursors (source_id, cursor_key, value) VALUES ('tg', '_first_run', '2026-11-22 09:30:00.5+00')`;
+      expect(await migrate(sql)).toEqual(all.filter((f) => f >= '0043'));
+      expect(await sql`SELECT id, CASE WHEN isfinite(activated_at) THEN activated_at END AS at FROM sources ORDER BY id`).toEqual([
+        { id: 'sim', at: null }, { id: 'sl', at: new Date('2026-11-21T08:00:00Z') }, { id: 'tg', at: new Date('2026-11-22T09:30:00.500Z') }]);
+      // A row inserted afterwards without a date has no history.
+      await sql`INSERT INTO sources (id, connector, account_ref, domain, directions, status, authorized_by)
+                VALUES ('x', 'slack', 'T/V', 'work', ARRAY['in'], 'active', 'owner')`;
+      expect(await sql`SELECT isfinite(activated_at) AS f FROM sources WHERE id = 'x'`).toEqual([{ f: false }]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      await old.drop();
+    }
+  });
+
   it('refuses an applied migration whose text changed', async () => {
     cpSync(MIGRATIONS_DIR, tmp, { recursive: true });
     appendFileSync(join(tmp, '0001_extensions.sql'), '\n-- edited\n');

@@ -13,7 +13,8 @@
 //      follow-up's own session answers. The first session also writes a knowledge file, which orch commits (D-342),
 //      and an owner conversation with the main agent closes: its recap runs and its note is committed (D-343); another,
 //      open, whose last turn filled 70% of the window, takes the owner's next message: it rolls over (D-345); once all
-//      that is done, the knowledge curator runs on the root and merges the notes (D-346);
+//      that is done, a message Alex sent the day before the sim source's activation is absorbed (D-349), then the
+//      knowledge curator runs on the root and merges the notes (D-346);
 //   3. the child must SIGKILL itself at the point (a point the flow never reaches fails the test);
 //   4. restart it without the variable (boot recovery takes over) and drive the flow to its end;
 //   5. re-enqueue every completed job (same task, payload and key) and let them run;
@@ -24,7 +25,8 @@
 //      `not_sent`, never re-sent, §9.6) and the commitment recorded once, no failed or pending job, no notification
 //      still due, no open session, at most one `ok` run per activation; the knowledge file, the thread's note and each
 //      inbound session's note (D-344) committed once; the rolling conversation's part stored once and its turn answered
-//      once (D-345); the curator's merge made once, the watermark past every note and none past it unmerged (D-346).
+//      once (D-345); the history message absorbed once: never Q-read, one absorb merge, its commitment and ask stored
+//      once (D-349); the curator's merge made once, the watermark past every note and none past it unmerged (D-346).
 //
 // Randomized nth variants (M4, issue #37; D-218): HITS records how many times each point is reached in the first
 // process of each flow (main, follow-up). Two traced runs without a crash
@@ -53,8 +55,9 @@ import { closeSession, openSession } from '../src/gate/gateway.js';
 import { m0Registry } from '../src/gate/actions.js';
 import { enqueue } from '../src/orch/jobs.js';
 import { readParts } from '../src/orch/rollover.js';
-import { COMMITMENT, CURATOR_MEMORY, FOLLOW_UP, FOLLOW_UP_REPLY, NOTE_PATH, NOTE_SUMMARY, NOTE_TEXT, OWNER, OWNER_TURNS, REPLY, ROLLING_ASK,
-  ROLLING_REPLY, ROLLING_TURNS, T, TEXT } from './support/crash-flow.js';
+import { COMMITMENT, CURATOR_MEMORY, FOLLOW_UP, FOLLOW_UP_REPLY, HISTORY_ASK, HISTORY_AT, HISTORY_COMMITMENT, HISTORY_FILE, HISTORY_PATH,
+  HISTORY_TEXT, NOTE_PATH, NOTE_SUMMARY, NOTE_TEXT, OWNER, OWNER_TURNS, REPLY, ROLLING_ASK, ROLLING_REPLY, ROLLING_TURNS, T,
+  TEXT } from './support/crash-flow.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 import { TelegramBotMock, type MockCall } from './support/telegram-bot-mock.js';
 
@@ -91,19 +94,19 @@ const HITS: Record<Flow, Partial<Record<CrashPoint, number>>> = {
   main: {
     'gate.commitment.after_insert': 1, 'gate.draft.after_store': 1, 'gate.outbox.after_auto_checks': 2,
     'gate.outbox.after_claim': 2, 'gate.outbox.after_execute': 2, 'gate.propose.after_bind_claims': 2,
-    'gate.send.after_propose': 1, 'orch.commit.after_git_commit': 3, 'orch.curator.after_merge': 1, 'orch.curator.before_merge': 1,
-    'orch.inbound.after_run': 1, 'orch.job.after_claim': 10, 'orch.job.before_complete': 10,
-    'orch.normalize.after_stage_write': 1, 'orch.note.after_commit': 2, 'orch.note.after_write': 2, 'orch.notifier.after_write': 1, 'orch.notifier.release.after_decide': 1,
-    'orch.qread.after_stage_write': 1, 'orch.rollover.after_part': 1, 'orch.route.after_stage_write': 1, 'orch.step.qreader.after_model_call': 1,
+    'gate.send.after_propose': 1, 'orch.absorb.after_merge': 1, 'orch.commit.after_git_commit': 3, 'orch.curator.after_merge': 1,
+    'orch.curator.before_merge': 1, 'orch.inbound.after_run': 1, 'orch.job.after_claim': 13, 'orch.job.before_complete': 13,
+    'orch.normalize.after_stage_write': 2, 'orch.note.after_commit': 2, 'orch.note.after_write': 2, 'orch.notifier.after_write': 1, 'orch.notifier.release.after_decide': 1,
+    'orch.qread.after_stage_write': 1, 'orch.rollover.after_part': 1, 'orch.route.after_stage_write': 2, 'orch.step.qreader.after_model_call': 1,
     'orch.step.writer.after_model_call': 1,
   },
   followUp: {
     'gate.commitment.after_insert': 1, 'gate.draft.after_store': 2, 'gate.outbox.after_auto_checks': 3,
     'gate.outbox.after_claim': 3, 'gate.outbox.after_execute': 3, 'gate.propose.after_bind_claims': 3,
-    'gate.send.after_propose': 2, 'orch.commit.after_git_commit': 4, 'orch.curator.after_merge': 1, 'orch.curator.before_merge': 1,
-    'orch.inbound.after_run': 2, 'orch.job.after_claim': 15, 'orch.job.before_complete': 15,
-    'orch.normalize.after_stage_write': 2, 'orch.note.after_commit': 3, 'orch.note.after_write': 3, 'orch.notifier.after_write': 2, 'orch.notifier.release.after_decide': 2,
-    'orch.qread.after_stage_write': 2, 'orch.rollover.after_part': 1, 'orch.route.after_stage_write': 2, 'orch.step.qreader.after_model_call': 2,
+    'gate.send.after_propose': 2, 'orch.absorb.after_merge': 1, 'orch.commit.after_git_commit': 4, 'orch.curator.after_merge': 1,
+    'orch.curator.before_merge': 1, 'orch.inbound.after_run': 2, 'orch.job.after_claim': 18, 'orch.job.before_complete': 18,
+    'orch.normalize.after_stage_write': 3, 'orch.note.after_commit': 3, 'orch.note.after_write': 3, 'orch.notifier.after_write': 2, 'orch.notifier.release.after_decide': 2,
+    'orch.qread.after_stage_write': 2, 'orch.rollover.after_part': 1, 'orch.route.after_stage_write': 3, 'orch.step.qreader.after_model_call': 2,
     'orch.step.writer.after_model_call': 2,
   },
 };
@@ -304,10 +307,10 @@ async function assertExactlyOnce(expect: Expect, sql: Sql, tg: TelegramBotMock, 
   : Promise<void> {
   const count = async (q: Promise<{ n: number }[]>): Promise<number> => (await q)[0]?.n ?? -1;
   const flow = flowOf(s);
-  // Each message stored once (the duplicate delivery dropped).
+  // Each message stored once (the duplicate delivery dropped), the history message too.
   const messages = sessionsOf(flow);
-  expect(await count(sql`SELECT count(*)::int AS n FROM raw_inbound`)).toBe(messages);
-  expect(await count(sql`SELECT count(*)::int AS n FROM events`)).toBe(messages);
+  expect(await count(sql`SELECT count(*)::int AS n FROM raw_inbound`)).toBe(messages + 1);
+  expect(await count(sql`SELECT count(*)::int AS n FROM events`)).toBe(messages + 1);
 
   // One `ok` session per message, run at most twice (once more after a crash, D-327).
   const runs = await sql<{ ref: string; ok: number; all: number }[]>`
@@ -367,7 +370,7 @@ async function assertExactlyOnce(expect: Expect, sql: Sql, tg: TelegramBotMock, 
   expect((await sql<{ text: string }[]>`SELECT channel, thread_key, text FROM sim_outbox ORDER BY id`))
     .toEqual(sent.map((text) => ({ channel: 'runtime', thread_key: threadKey, text })));
   expect(execs.filter((e) => e.type === 'commitment.record').map((e) => e.status)).toEqual(['succeeded']);
-  expect(await sql`SELECT side, text, thread_key FROM commitments`).toEqual([{ side: 'me', text: COMMITMENT, thread_key: threadKey }]);
+  expect(await sql`SELECT side, text, thread_key FROM commitments WHERE source_event IS NULL`).toEqual([{ side: 'me', text: COMMITMENT, thread_key: threadKey }]);
   // Bound claims (D-58): one for the commitment's proposal, never duplicated by a re-run; it stays `proposed` for the
   // owner (an auto send confirms nothing, G9), and the commitment points at it.
   const bound = await sql<{ proposal_id: string; status: string; current_id: string }[]>`
@@ -376,7 +379,7 @@ async function assertExactlyOnce(expect: Expect, sql: Sql, tg: TelegramBotMock, 
   expect(bound.map((b) => b.proposal_id)).toEqual(proposals.filter((p) => p.type === 'commitment.record').map((p) => p.id));
   expect(await count(sql`SELECT count(DISTINCT lineage_id)::int AS n FROM claims WHERE kind = 'commitment'`)).toBe(1);
   expect(bound[0]?.status).toBe('proposed');
-  expect(await sql`SELECT claim_id FROM commitments`).toEqual([{ claim_id: bound[0]?.current_id }]);
+  expect(await sql`SELECT claim_id FROM commitments WHERE source_event IS NULL`).toEqual([{ claim_id: bound[0]?.current_id }]);
 
   // The first session's knowledge file, committed once by orch whatever crashed (D-342), and the index at that commit.
   const knowledge = join(dataDir, 'knowledge');
@@ -422,15 +425,34 @@ async function assertExactlyOnce(expect: Expect, sql: Sql, tg: TelegramBotMock, 
     .toEqual([...ROLLING_TURNS, ['owner', ROLLING_ASK], ['agent', ROLLING_REPLY]].map(([author, text]) => ({ author, text })));
   expect(await sql`SELECT engine_session_id FROM threads WHERE id = ${rolling?.id ?? null}`).toEqual([{ engine_session_id: null }]);
 
+  // History (D-349): Alex's message from before the activation, never Q-read nor handled, absorbed by one run merged
+  // once whatever crashed (the watermark names it); its topic file at HEAD; its commitment and its ask stored once.
+  const [history] = await sql<{ id: string }[]>`SELECT id::text FROM events WHERE text = ${HISTORY_TEXT}`;
+  expect(await sql`SELECT stage FROM event_stages WHERE event_id = ${history?.id ?? null} ORDER BY stage`)
+    .toEqual([{ stage: 'absorb' }, { stage: 'normalize' }, { stage: 'route' }]);
+  const absorbRuns = await sql<{ ref: string; key: string }[]>`
+    SELECT trigger_ref::text AS ref, context_manifest->>'key' AS key FROM runs WHERE trigger_kind = 'absorb' AND status = 'ok'`;
+  expect(absorbRuns).toHaveLength(1);
+  const merges = gitOut('log', '--merges', '--format=%s').split('\n');
+  expect(merges.filter((m) => m.startsWith('absorb '))).toEqual([expect.stringMatching(/^absorb absorb\/sim\/\S+: merge 1 message up to [0-9a-f]{12}$/)]);
+  expect((JSON.parse(gitOut('show', 'HEAD:.sbrain/watermarks.json')) as Record<string, { run?: string }>)[absorbRuns[0]?.key ?? '']?.run)
+    .toBe(absorbRuns[0]?.ref);
+  expect(gitOut('show', `HEAD:${HISTORY_PATH}`)).toBe(HISTORY_FILE.trim());
+  expect(gitOut('branch', '--list', 'absorb/*')).toBe('');
+  expect(await sql`SELECT side, text, source_event::text AS event FROM commitments WHERE source_event IS NOT NULL`)
+    .toEqual([{ side: 'them', text: HISTORY_COMMITMENT, event: history?.id }]);
+  expect(await sql`SELECT result->'asks' AS asks FROM event_stages WHERE event_id = ${history?.id ?? null} AND stage = 'absorb'`)
+    .toEqual([{ asks: [{ index: 0, text: HISTORY_ASK, triage: 'brief', reason: 'unanswered' }] }]);
+
   // The knowledge curator (D-346): one merge whatever crashed, MEMORY.md as its session left it, the watermark in the
   // merge: every note at HEAD is at or before it (none past it unmerged), and its worktree and branch are gone.
-  expect(gitOut('log', '--merges', '--format=%s')).toMatch(/^curator root: merge \d+ notes? up to [0-9a-f]{12}$/);
+  expect(merges.filter((m) => m.startsWith('curator '))).toEqual([expect.stringMatching(/^curator root: merge \d+ notes? up to [0-9a-f]{12}$/)]);
   expect(gitOut('show', 'HEAD:MEMORY.md')).toBe(CURATOR_MEMORY.trim());
   const mark = (JSON.parse(gitOut('show', 'HEAD:.sbrain/watermarks.json')) as { root?: { commit?: string } }).root?.commit ?? '';
   expect(gitOut('ls-tree', '-r', '--name-only', mark, '--', 'notes/')).toBe(gitOut('ls-tree', '-r', '--name-only', 'HEAD', '--', 'notes/'));
   expect(gitOut('branch', '--list', 'curator/*')).toBe('');
   expect(existsSync(join(dataDir, 'curator', 'root'))).toBe(false);
-  expect(await count(sql`SELECT count(*)::int AS n FROM runs WHERE agent_id = 'curator' AND status = 'ok'`)).toBe(1);
+  expect(await count(sql`SELECT count(*)::int AS n FROM runs WHERE agent_id = 'curator' AND trigger_kind = 'curator' AND status = 'ok'`)).toBe(1);
 
   // Nothing failed, nothing left running or open.
   expect(await sql`SELECT task, last_error FROM jobs WHERE status <> 'done'`).toEqual([]);
@@ -446,7 +468,7 @@ describe.skipIf(SKIP).concurrent('S-crash: kill -9 at every crash point → exac
   it('every crash point name parses, and an unknown one is refused', () => {
     for (const p of CRASH_POINTS) globalExpect(parseCrashAt(`${p}:2`)).toEqual({ name: p, nth: 2 });
     globalExpect(() => parseCrashAt('orch.nowhere')).toThrow(/unknown crash point/);
-    globalExpect(CRASH_POINTS.length).toBeGreaterThanOrEqual(20); // 17 with the Writer path (D-334), 18 with commits (D-342), 20 with notes (D-343), 21 with rollover (D-345), 23 with the curator (D-346)
+    globalExpect(CRASH_POINTS.length).toBeGreaterThanOrEqual(20); // 17 with the Writer path (D-334), 18 with commits (D-342), 20 with notes (D-343), 21 with rollover (D-345), 23 with the curator (D-346), 24 with the absorb pass (D-349)
   });
 
   it(`≥ 40 distinct crash scenarios, the nth variants drawn with seed ${SEED} (SBRAIN_CRASH_SEED)`, () => {
@@ -512,6 +534,9 @@ describe.skipIf(SKIP).concurrent('S-crash: kill -9 at every crash point → exac
                    ON CONFLICT (id) DO UPDATE SET offset_ms = EXCLUDED.offset_ms`;
       let followedUp = flowOf(s) !== 'followUp';
       let firstEvent = '';
+      let historySaid = false;
+      // History (D-349): what Alex said before the sim source's activation is absorbed, never Q-read.
+      await db.sql`UPDATE sources SET activated_at = ${T} WHERE id = 'sim'`;
       const play = async (): Promise<void> => {
         // A notification waits for its decision window (INTERFACE.md §11.3): fast-forward the child's clock to it, as the main
         // flow's step 9 does (orch reads the offset every outbox tick). Only while the child is quiet, so the clock never
@@ -536,7 +561,18 @@ describe.skipIf(SKIP).concurrent('S-crash: kill -9 at every crash point → exac
           await simSay(db.sql, { as: 'alex', channel: 'runtime', thread: firstEvent, text: FOLLOW_UP, at: new Date(T.getTime() + 30_000) });
           return;
         }
-        // Everything else is done: tonight's knowledge curator run on the root (D-346), enqueued as its timer would.
+        // Everything else is done: a message from before the activation arrives (Alex's, the day before), and is absorbed
+        // (D-349); then tonight's knowledge curator run on the root (D-346), enqueued as its timer would.
+        if (followedUp && !historySaid) {
+          const [quietNow] = await db.sql`
+            SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM jobs WHERE status IN ('queued', 'running'))
+              AND NOT EXISTS (SELECT 1 FROM executions WHERE status IN ('queued', 'executing'))
+              AND (SELECT count(*) FROM runs WHERE agent_id = 'main' AND trigger_kind = 'inbound' AND status = 'ok') = ${sessionsOf(flowOf(s))}`;
+          if (!quietNow) return;
+          historySaid = true;
+          await simSay(db.sql, { as: 'alex', channel: 'runtime', text: HISTORY_TEXT, at: HISTORY_AT });
+          return;
+        }
         if (followedUp) {
           await db.sql`
             INSERT INTO jobs (task, payload, job_key)
@@ -544,6 +580,7 @@ describe.skipIf(SKIP).concurrent('S-crash: kill -9 at every crash point → exac
             WHERE NOT EXISTS (SELECT 1 FROM jobs WHERE task = 'curator')
               AND NOT EXISTS (SELECT 1 FROM jobs WHERE status IN ('queued', 'running'))
               AND NOT EXISTS (SELECT 1 FROM executions WHERE status IN ('queued', 'executing'))
+              AND EXISTS (SELECT 1 FROM jobs WHERE task = 'absorb' AND status = 'done')
               AND (SELECT count(*) FROM runs WHERE agent_id = 'main' AND trigger_kind = 'inbound' AND status = 'ok') = ${sessionsOf(flowOf(s))}`;
         }
       };

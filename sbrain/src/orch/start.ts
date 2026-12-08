@@ -21,6 +21,7 @@ import { normalizeStage, qreadStage, routeStage } from './stages.js';
 import { knowledgeCommitStage, reindex } from './knowledge.js';
 import { noteStage } from './notes.js';
 import { curatorStage, curatorTick, isCuratorRoot } from './curator.js';
+import { absorbStage } from './absorb.js';
 import type { OrchDeps } from './support.js';
 
 const Uuid = z.uuid();
@@ -83,16 +84,21 @@ export function pipelineHandlers(deps: OrchDeps): Handlers {
       await curatorStage(deps, payload(z.object({ root: z.string().refine(isCuratorRoot), date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) }), j),
         j.signal);
     },
+    // A conversation's history (or a source's STYLE.md pass) read into knowledge/, one slice per activation (D-349).
+    absorb: async (j) => {
+      await absorbStage(deps, payload(z.union([z.object({ source: z.string().min(1), conversation: z.string().min(1) }).strict(),
+        z.object({ source: z.string().min(1), style: z.literal(true) }).strict()]), j), j.id, j.signal);
+    },
   };
 }
 
 /** Tasks the missions' worker runs, and only it (every mission at once, D-317). */
 export const MISSION_TASKS: readonly TaskName[] = ['mission.run'];
 /**
- * Background agent sessions (a heartbeat wake, an inbound item, a mission's review and report, the knowledge curator):
- * a worker of their own (D-282, D-346).
+ * Background agent sessions (a heartbeat wake, an inbound item, a mission's review and report, the knowledge curator,
+ * the absorb pass): a worker of their own (D-282, D-346, D-349).
  */
-export const BACKGROUND_TASKS: readonly TaskName[] = ['heartbeat', 'inbound', 'mission.xreview', 'mission.report', 'curator'];
+export const BACKGROUND_TASKS: readonly TaskName[] = ['heartbeat', 'inbound', 'mission.xreview', 'mission.report', 'curator', 'absorb'];
 /** Owner turns (each as long as the agent works, D-317): a worker of their own (D-284 (13)). */
 export const SESSION_TASKS: readonly TaskName[] = ['lead.turn'];
 /** The knowledge commits (D-342) and notes (D-343): a worker of their own, so a commit never waits behind a pipeline stage's claim. */

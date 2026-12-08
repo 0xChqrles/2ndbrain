@@ -216,12 +216,12 @@ export interface OwnerTurnPort {
 // ─────────────────────────────── background agent sessions (heartbeat, missions; plan A8, A9) ───────────────────────────────
 
 /** Why a background agent session runs; the session's system prompt says so (the owner is not in the conversation). */
-export type AgentRunPurpose = 'heartbeat' | 'inbound' | 'mission' | 'mission_report' | 'xreview' | 'curator';
+export type AgentRunPurpose = 'heartbeat' | 'inbound' | 'mission' | 'mission_report' | 'xreview' | 'curator' | 'absorb';
 
 export interface AgentRunInput {
   /**
    * `main` (a heartbeat, an inbound session), `mission` (a mission's own session), `reviewer` (its cross-vendor review),
-   * `curator` (the knowledge curator, in its worktree, D-346), or the agent a mission reports to.
+   * `curator` (the knowledge curator and the absorb pass, in a worktree, D-346, D-349), or the agent a mission reports to.
    */
   agentId: string;
   purpose: AgentRunPurpose;

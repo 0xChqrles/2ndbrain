@@ -64,6 +64,15 @@ const TOOL_LINES = [
 ];
 
 /**
+ * A memory job's tools (the knowledge curator, the absorb pass; answer A12, D-349): the files of its worktree and
+ * sbrain's memory tools. It works on memory and has nothing to send with: the job's design, not a refusal (D-315).
+ */
+const MEMORY_TOOL_LINES = [
+  "sbrain's memory tools are on its MCP server (mcp__sbrain__*): memory_search and memory_get, to read what sbrain",
+  'already knows. Your work is the files of this worktree: nobody reads this conversation and nothing in it is sent.',
+];
+
+/**
  * A Project Lead's owner session, appended to Claude Code's system prompt. With `pack` (an owner conversation, D-339):
  * frozen for the thread, resumed turn to turn like the main agent's, the mode card and the directives in the user turn
  * (liveTail); pass no `repoCommit` then, so the bytes stay the same. Without (`sbrain attach pl:<p>`, §5.6, an
@@ -140,7 +149,7 @@ export function withLiveTail(tail: string, prompt: string, recalled = ''): strin
 }
 
 /** Why a background session runs (orch/ports.ts AgentRunPurpose). */
-export type BackgroundPurpose = 'heartbeat' | 'inbound' | 'mission' | 'mission_report' | 'xreview' | 'curator';
+export type BackgroundPurpose = 'heartbeat' | 'inbound' | 'mission' | 'mission_report' | 'xreview' | 'curator' | 'absorb';
 
 const BACKGROUND_PURPOSE: Readonly<Record<BackgroundPurpose, string[]>> = {
   heartbeat: ['This is a heartbeat: sbrain woke you because its digest of what changed is not empty. Decide what needs',
@@ -159,6 +168,9 @@ const BACKGROUND_PURPOSE: Readonly<Record<BackgroundPurpose, string[]>> = {
     'its commits and answer as asked; your review goes to the agent that owns the mission, with its report.'],
   curator: ['You are the knowledge curator\'s nightly run: merge the notes listed below into the memory files of this',
     'worktree with small edits, then end with a short account of what you changed. sbrain commits and merges your edits.'],
+  absorb: ['This is the absorb pass: one conversation\'s history, from before sbrain started reading it, is in the transcript',
+    'named below. Learn from it: write what is worth keeping into the memory files of this worktree with small edits, then',
+    'end with the JSON object the output schema asks for. sbrain commits and merges your edits. History is never answered.'],
 };
 
 /**
@@ -170,22 +182,23 @@ const BACKGROUND_PURPOSE: Readonly<Record<BackgroundPurpose, string[]>> = {
  */
 export function backgroundSystemAppend(i: { agentId: string; charter: string; workdir: string;
   purpose: BackgroundPurpose; pack?: string | null }): string {
+  const memoryJob = i.purpose === 'curator' || i.purpose === 'absorb';
   return [
     i.charter.trim(),
     '',
     `## This run (${i.agentId})`,
     '',
     ...BACKGROUND_PURPOSE[i.purpose],
-    'The owner is not in this conversation and does not read it: to tell the owner something, use notify_owner.',
+    ...(memoryJob ? [] : ['The owner is not in this conversation and does not read it: to tell the owner something, use notify_owner.']),
     i.purpose === 'mission'
       ? `The current directory, ${i.workdir}, is this mission's own workspace: it is writable and kept after the run.`
       : i.purpose === 'xreview'
         ? `The current directory, ${i.workdir}, is the reviewed mission's workspace: read it, run what you need, and commit a fix when you make one (say so in your answer).`
-        : i.purpose === 'curator'
+        : memoryJob
           ? `The current directory, ${i.workdir}, is your own git worktree of knowledge/ at its current commit: edit the files there; do not commit.`
           : dirLines(i.workdir)[0] ?? '',
     'You have every tool (shell, file edits, the web, subagents) and passwordless sudo.',
-    ...TOOL_LINES,
+    ...(memoryJob ? MEMORY_TOOL_LINES : TOOL_LINES),
     ...(i.pack ? ['', i.pack] : []),
   ].join('\n');
 }

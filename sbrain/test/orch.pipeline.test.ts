@@ -549,6 +549,9 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
 
   it('history (D-348): a message from before the source\'s activation is absorbed, never Q-read; one absorb job per conversation', async () => {
     await realSources();
+    // The absorb jobs stay queued: their pass (orch/absorb.ts, D-349) has its own test (absorb.test.ts).
+    const { absorb: _absorb, ...rest } = pipelineHandlers(deps);
+    const routeOnly = () => drainJobs(db.sql, { handlers: rest, backoffMs: () => 0 });
     const act = Math.floor(T0.getTime() / 1000);
     await db.sql`UPDATE sources SET activated_at = ${new Date(act * 1000)} WHERE id = 'tg-test'`;
     const chat = { peer: '5000000088', kind: 'user', title: 'Old friend' };
@@ -564,7 +567,7 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
       const older = await ingest('tg-test', 'hist-2', msg(9302, act - 3600, 'are you around this weekend?'));
       const own = await ingest('tg-test', 'hist-3', { ...tgRaw('private-out', { id: 9303, date: act - 60, message: owned, peerId,
         replyTo: null }), chat });
-      await drain();
+      await routeOnly();
       for (const r of [old, older, own]) expect(await eventOf(r)).toMatchObject({ next: 'absorb' });
       expect(fakes.qreadCalls).toHaveLength(0);
       // The owner's own old promise is history too: no commitment is recorded from it.
@@ -573,7 +576,7 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
       expect(k?.n).toBe(0);
       // An edit, after the activation, of a message that was absorbed is absorbed too.
       const edit = await ingest('tg-test', 'hist-1e', msg(9301, act - 1, 'can you lend me the big tent?', { editDate: act + 30 }));
-      await drain();
+      await routeOnly();
       expect(await eventOf(edit)).toMatchObject({ next: 'absorb' });
       const jobs = await db.sql<{ payload: JsonObject; status: string; job_key: string }[]>`
         SELECT payload, status, job_key FROM jobs WHERE task = 'absorb'`;
@@ -583,12 +586,12 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
 
       // One second after the activation, a message is triaged as before.
       const fresh = await ingest('tg-test', 'hist-4', msg(9304, act + 1, 'and can you bring it on Sunday?'));
-      await drain();
+      await routeOnly();
       expect(await eventOf(fresh)).toMatchObject({ next: 'qread' });
       expect(fakes.qreadCalls.map((q) => q.text)).toEqual(['and can you bring it on Sunday?']);
       // A re-run of an absorbed event's route enqueues nothing new while the job waits.
       await enqueue(db.sql, 'route', { event_id: (await eventOf(old))?.id ?? '' });
-      await drain();
+      await routeOnly();
       expect(await db.sql`SELECT 1 FROM jobs WHERE task = 'absorb'`).toHaveLength(1);
     } finally {
       await db.sql`UPDATE sources SET activated_at = '-infinity' WHERE id = 'tg-test'`;

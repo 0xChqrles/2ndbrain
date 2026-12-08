@@ -7,10 +7,13 @@
 // agent closes (thread.close): its recap (a script) has nothing to capture, and its note is written and committed
 // (note, D-343). Each inbound session leaves a note too (D-344). An open owner conversation whose context is past the
 // rollover ratio takes one more owner turn: it rolls over to a part note and a fresh session (D-345). Once all that is
-// done, the knowledge curator merges the notes into MEMORY.md (a script writing it) and moves the watermark (D-346). The
+// done, a message from before the sim source's activation is absorbed (D-349: a scripted absorb session writes a topic
+// file and reports a commitment and an ask), then the knowledge curator merges the notes into MEMORY.md (a script
+// writing it) and moves the watermark (D-346). The
 // Q-read never leaves the cassette: a miss fails closed. The follow-up's Q-read, which the scenario never recorded,
 // falls back to a script, and so does the Writer, which writes the brief as it is (the flow's texts are known).
 
+import { readFileSync } from 'node:fs';
 import { cassetteDirOf } from '../../src/cli/replay/run.js';
 import { loadScenario } from '../../src/cli/replay/scenario.js';
 import type { QReadOutput, SessionNote } from '../../src/core/protocol.js';
@@ -37,6 +40,14 @@ export const NOTE_TEXT = '# Scheduling\n\n## Now\n\n- Alex asked for the new sch
 
 /** The knowledge curator's run (D-346): MEMORY.md as its scripted session leaves it, merged once. */
 export const CURATOR_MEMORY = '# Memory\n\nThe index of this repository.\n\n## Now\n\n- Scheduler: the new strategy promised to Alex by Friday.\n\n## Dormant\n';
+
+/** History (D-349): Alex's message from the day before the sim source's activation (T), absorbed once, never Q-read. */
+export const HISTORY_TEXT = 'Last week you asked for the old benchmark numbers: I will dig them out next week.';
+export const HISTORY_AT = new Date(T.getTime() - 86_400_000);
+export const HISTORY_PATH = 'topics/benchmarks.md';
+export const HISTORY_FILE = '# Benchmarks\n\n- Alex keeps the old benchmark numbers; promised to dig them out.\n';
+export const HISTORY_COMMITMENT = 'Dig out the old benchmark numbers';
+export const HISTORY_ASK = 'Confirm which benchmark numbers are wanted';
 
 /** The owner conversation closed in every scenario: its note is committed once (D-343). */
 export const OWNER_TURNS: readonly ['owner' | 'agent', string][] = [
@@ -106,6 +117,13 @@ function seedOf(prompt: string): { item: { event: string; text: string | null; t
 export function crashAgentScript(): (ctx: { purpose: string; prompt: string }) => Promise<AgentScript | null> {
   return async ({ purpose, prompt }) => {
     if (purpose === 'curator') return { text: 'MEMORY.md: the scheduler under Now.', calls: [], edits: [{ path: 'MEMORY.md', text: CURATOR_MEMORY }] };
+    if (purpose === 'absorb') {
+      // The history message's event id, from the transcript the prompt names.
+      const transcript = readFileSync(/ in (\S+transcript\.md)/.exec(prompt)?.[1] ?? '', 'utf8');
+      const event = /· event ([0-9a-f-]{36})$/m.exec(transcript)?.[1] ?? '';
+      return { text: { report: `${HISTORY_PATH}: the benchmarks.`, commitments: [{ event, side: 'them', text: HISTORY_COMMITMENT, due_text: null }],
+        asks: [{ event, text: HISTORY_ASK }] }, calls: [], edits: [{ path: HISTORY_PATH, text: HISTORY_FILE }] };
+    }
     if (purpose !== 'inbound') return null;
     const seed = seedOf(prompt);
     const thread = seed.item.thread_key;

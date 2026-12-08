@@ -28,7 +28,8 @@ import type { Logger } from '../core/log.js';
  * (orch/inbound.ts, D-327). `knowledge.commit` commits the knowledge files a turn edited (orch/knowledge.ts, D-342); `note`
  * writes and commits a closed thread's note (orch/notes.ts, D-343). `curator` is one night's knowledge curator run on one
  * root of knowledge/ (orch/curator.ts, D-346). `absorb` reads one conversation's history (messages from before its
- * source's activation, D-348) into knowledge/; no worker has a handler for it until the absorb pass lands, so its jobs wait.
+ * source's activation, D-348) into knowledge/, one slice per activation, or a source's owner messages into STYLE.md
+ * (orch/absorb.ts, D-349).
  */
 export const TASKS = ['normalize', 'route', 'qread', 'inbound', 'thread.close', 'lead.turn', 'telegram.reply', 'heartbeat', 'mission.run', 'mission.xreview', 'mission.report', 'knowledge.commit', 'note', 'curator', 'absorb'] as const;
 export type TaskName = (typeof TASKS)[number];

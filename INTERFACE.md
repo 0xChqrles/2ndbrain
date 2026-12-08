@@ -230,6 +230,9 @@ Owner-tunable settings are deliberately **not** in signed git policy. The owner-
   `knowledge/MEMORY.md` and each `projects/<slug>/PROJECT.md` at the repository's HEAD (a project's prefixed by its
   slug): contradictions the knowledge curator could not settle, files it rewrote, a night whose merge conflicted twice
   (MEMORY.md §8.5). Omitted when there is none. The owner (or an agent) clears an item by editing the file.
+  **As built for step 4b (D-349):** the `Asks that may be for you` line also lists the unanswered asks the absorb pass
+  found in a source's history (from the 30 days before its activation; reason `unanswered, from before sbrain`), in
+  the first brief after the source's pass has ended; `[handle n]` hands one to an inbound session like any other ask.
 - **Weekly system report** (Sunday) [graft:pragmatist §11.1]:
   1. cost per agent (plus mission CI-minute estimates from P2);
   2. actions run in the owner's name: count, outcomes (`done`, `not_sent`, `unknown` reconciled) and the owner's

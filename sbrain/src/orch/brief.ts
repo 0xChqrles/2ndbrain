@@ -19,7 +19,8 @@
 // was observed, so replay and selftest output stay byte-stable. It replaces the health line's `plan <window> <n>%`.
 // And the `To check:` line (D-346): the items under "## To check" in MEMORY.md and each PROJECT.md at the knowledge
 // repository's HEAD (contradictions the curator could not settle, files it rewrote, a merge that conflicted twice);
-// omitted when there is none.
+// omitted when there is none. The asks include the unanswered ones the absorb pass found in a source's history
+// (event_stages stage `absorb`, the ASK_WINDOW_DAYS before its activation; D-349), once its pass has ended.
 
 import { createHash } from 'node:crypto';
 import type { Db, Sql } from '../core/db.js';
@@ -186,11 +187,14 @@ export async function selectBrief(sql: Db, m: Marks): Promise<BriefContent> {
 
   const asks = await sql<{ event_id: string; ask_index: number; who: string | null; text: string | null; reason: string; domain: string }[]>`
     SELECT s.event_id, (a->>'index')::int AS ask_index, au.name AS who,
-           s.result #>> ARRAY['output', 'asks', a->>'index', 'text'] AS text, a->>'reason' AS reason, e.domain
+           coalesce(a->>'text', s.result #>> ARRAY['output', 'asks', a->>'index', 'text']) AS text, a->>'reason' AS reason, e.domain
     FROM event_stages s JOIN events e ON e.id = s.event_id LEFT JOIN entities au ON au.id = e.author_id
     CROSS JOIN LATERAL jsonb_array_elements(coalesce(s.result->'asks', '[]'::jsonb)) a
-    WHERE s.stage = 'qread' AND a->>'triage' = 'brief'
+    WHERE s.stage IN ('qread', 'absorb') AND a->>'triage' = 'brief'
       AND NOT EXISTS (SELECT 1 FROM brief_items i WHERE i.event_id = s.event_id AND i.ask_index = (a->>'index')::int)
+      -- An unanswered ask from history (D-349): in the first brief after its source's absorb pass ended.
+      AND (s.stage = 'qread' OR NOT EXISTS (SELECT 1 FROM jobs j WHERE j.task = 'absorb' AND j.status IN ('queued', 'running')
+                                             AND j.payload->>'source' = e.source_id))
     ORDER BY e.occurred_at, s.event_id, (a->>'index')::int`;
 
   const confirmable = (await sql<{ id: string; kind: string; origin: string; status: string; text: string; domain: string }[]>`
@@ -271,7 +275,7 @@ function tokensLabel(n: number): string {
   return String(n);
 }
 
-const REASON: Readonly<Record<string, string>> = { unverified_sender: 'unverified sender', implicit: 'implicit',
+const REASON: Readonly<Record<string, string>> = { unanswered: 'unanswered, from before sbrain', unverified_sender: 'unverified sender', implicit: 'implicit',
   'addressee:owner_likely': 'probably for you', 'addressee:group': 'to the group', 'addressee:other': 'to someone else' };
 
 /** Lists up to PER_LINE entries, then "+k more". */

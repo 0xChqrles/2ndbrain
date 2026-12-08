@@ -532,8 +532,11 @@ As built (M0–M1, D-63, D-75, D-141), with two changes:
   its source's `activated_at` (§7.2) routes `absorb`, the owner's own messages included (no commitment is recorded
   from an old message of the owner's), and so does a later edit of a message that was absorbed. The route stage
   enqueues one `absorb` job per source and conversation (job key `absorb:<source>:<conversation key>`, collapsing
-  pending work), never a `qread` or `inbound` job. The absorb pass that reads them into `knowledge/` is plan step 4b
-  commit 20; until it lands no worker has a handler for the task, so the jobs wait in the queue.
+  pending work), never a `qread` or `inbound` job. The absorb pass (MEMORY.md §8.5, D-349) reads them into
+  `knowledge/`, a slice at a time: a memory job of agent `curator` in a worktree, merged by code; it records the
+  commitments it found once and lists recent unanswered asks in the first brief after the pass. Nothing from history
+  is proposed or sent. A message routed while its conversation's job runs gets a second job (`…:again`) that waits
+  for the first, so none is left unread.
 - **No unverified-sender floor** (D-260): an unknown sender's explicit ask to the owner is acted on like anyone's;
   nothing bounds a flood (D-321). In a Telegram private chat (`user`) and a Slack
   group DM (`mpim`), as in a Slack DM, the owner is a member.

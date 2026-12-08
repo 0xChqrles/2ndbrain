@@ -40,6 +40,8 @@ export const CRASH_POINTS = [
   // watermark, the worktree not yet dropped
   'orch.curator.before_merge',
   'orch.curator.after_merge',
+  // orch: the absorb pass (D-349): a slice's worktree merged with its watermark, its commitments and asks not yet stored
+  'orch.absorb.after_merge',
   // orch: the notifier (M3): a notification row written, not yet delivered; a held or windowed row released, not yet sent
   'orch.notifier.after_write',
   'orch.notifier.release.after_decide',

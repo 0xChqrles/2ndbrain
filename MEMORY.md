@@ -278,6 +278,24 @@ The 24-hour delay on directives confirmed from Telegram and the `clean_chain` re
   "To check". A run that did not finish (crash, halt) is dropped with its worktree and made again from the watermark; a
   run that finished has its edits committed on its branch, which a restart merges once. Boot recovery aborts a merge a
   dead process left half-done. The pack (§8.6) reads "past the watermark" from the same file.
+- **The absorb pass (as built, D-349).** History, the messages a source carried from before its `activated_at`
+  (ARCHITECTURE §7.6, D-348), is read into `knowledge/` once, never triaged or answered. One `absorb` job per source and
+  conversation runs a memory job like the curator's: a session of agent `curator` (purpose `absorb`, the curator's
+  route) in a worktree of its own (`<data>/absorb/<name>/knowledge`, branch `absorb/<name>`), told of the memory files
+  and the memory tools only (answer A12: it has nothing to send with, by design). Each activation reads one slice, the
+  next 400 messages of the conversation not yet absorbed [ASSUMPTION: a batch for one context, not a cap], oldest
+  first, from a transcript file (`<data>/absorb/<name>/transcript.md`, each message headed by its event id); code
+  makes a `people/` file (bound by `sbrain-entity:`) for every sender first. After the session, code commits the
+  worktree and merges it with the curator's `mergeWorktree`, the watermark `absorb/<source>/<conversation>` naming the
+  run in the merge commit; then, in one transaction, every message of the slice gets an `absorb` stage
+  (`event_stages`), the commitments the session reported are inserted (idem key `absorb:<event>:<n>`, at most once),
+  and the asks it reported are kept only if no later owner message exists in their thread (SQL): those from the 30
+  days before the activation go to the first brief after the source's pass (answer A10), older ones stay in memory.
+  More left: the job goes back to the queue for the next slice, until everything is read. A source's `STYLE.md` is
+  written by one more job (`absorb:<source>:style`) over the owner's own old messages, once no conversation job of the
+  source is pending. A crashed or halted session is dropped with its worktree and read again; a finished one is merged
+  once (a restart after the merge finds the watermark naming its run and only stores, crash point
+  `orch.absorb.after_merge`).
 
 ### 8.6 Retrieval
 

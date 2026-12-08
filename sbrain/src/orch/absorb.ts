@@ -1,0 +1,458 @@
+// The absorb pass (MEMORY.md §8.5, ARCHITECTURE.md §7.6; plan step 4b H3–H5, answer A12; D-349): a conversation's
+// history, the messages from before its source's activation (routed `absorb` by orch/stages.ts, D-348), is read into
+// knowledge/, never triaged or answered. A memory job like the knowledge curator (orch/curator.ts, D-346): a session of
+// agent `curator` (purpose `absorb`) edits files in a git worktree of its own; code commits, merges and writes the
+// watermark into the merge commit; then code stores what it found.
+//
+//   absorbStage     the `absorb` job, one pending per source and conversation (`absorb:<source>:<conversation>`), and
+//                   one per source for STYLE.md (`absorb:<source>:style`, H4). One slice per activation: the next
+//                   ABSORB_SLICE messages of the conversation not yet absorbed, oldest first, written as a transcript
+//                   to `<dataDir>/absorb/<name>/transcript.md`; a `people/` file made (ensurePersonFile) in the
+//                   worktree for every sender; the session (outputSchema ABSORB_SCHEMA) in `<dataDir>/absorb/<name>/knowledge`
+//                   on branch `absorb/<name>`; commitWorktree and mergeWorktree (the curator's), the watermark
+//                   `absorb/<source>/<conversation>` naming the run in the merge commit; then, in one transaction, an
+//                   `absorb` stage on every message of the slice (with the asks kept), the commitments (idem key
+//                   `absorb:<event>:<n>`) and the run marked stored. More left: the job goes back to the queue
+//                   (DeferJobError, no attempt spent) for the next slice. Done: the source's STYLE.md job is enqueued
+//                   when the source has owner messages it has not read, and runs once no conversation job of the source
+//                   is pending.
+//   asks (H5)       an ask the session reports is kept only if SQL finds no later message from the owner in its thread;
+//                   one from the ASK_WINDOW_DAYS before the activation goes to the first brief after the pass
+//                   (orch/brief.ts, `triage: 'brief'`), an older one is memory only (`triage: 'memory'`, answer A10)
+//   enqueueAbsorb   the route stage's enqueue: a second key (`…:again`) when the job is already pending, so a message
+//                   routed while its conversation's job runs is never left without one; two jobs of one conversation
+//                   never run at once (the later defers)
+//
+// Crashes and halts: a run that did not finish is dropped with its worktree and made again (its effects are confined to
+// the worktree). A run that finished stored its branch commit: a restart before the merge merges it; a restart after
+// it finds the watermark naming the run and only stores (the commitments once, by their keys). Nothing is sent: the
+// session has the memory files and the memory tools (A12).
+
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { z } from 'zod';
+import type { Db, Sql } from '../core/db.js';
+import { sha256, type JsonObject } from '../core/hash.js';
+import { isClaudeLane } from '../core/lanes.js';
+import { uuidOf } from '../gate/drafts.js';
+import { SESSION_IDLE_MS } from '../harness/driver.js';
+import { ensurePersonFile } from '../harness/knowledge.js';
+import { outputJsonSchema } from '../runner/engine.js';
+import { CURATOR_AGENT, CURATOR_PICK, commitWorktree, dropWorktree, mergeWorktree, revParse } from './curator.js';
+import { resolveDeadline } from './deadline.js';
+import { DeferJobError, enqueue, PermanentJobError } from './jobs.js';
+import { gitOrThrow, readBlobs, reindex } from './knowledge.js';
+import { localDate, localTime } from './pack.js';
+import type { AgentRunPort } from './ports.js';
+import { loadOwnerSettings, runStep, type OrchDeps } from './support.js';
+
+/**
+ * Messages per session: a batch for one context, not a cap; every message is read, slice after slice
+ * [ASSUMPTION: 400 chat messages fit one session with room to work].
+ */
+export const ABSORB_SLICE = 400;
+/** Unanswered asks from this many days before the activation go to the first brief; older ones are memory (A10). */
+export const ASK_WINDOW_DAYS = 30;
+const WATERMARKS = '.sbrain/watermarks.json';
+/** How long a job waits for its conversation's other job, or a STYLE.md job for the source's conversation jobs. */
+const WAIT_MS = 1_000;
+/** A merge that conflicted twice: the job tries again later, on a newer HEAD. */
+const CONFLICT_WAIT_MS = 60_000;
+
+/** The `absorb` job's payload: a conversation of a source, or the source's STYLE.md pass. */
+export type AbsorbJob = { source: string; conversation: string } | { source: string; style: true };
+
+const isStyle = (j: AbsorbJob): j is { source: string; style: true } => 'style' in j;
+const jobKeyOf = (j: AbsorbJob): string => `absorb:${j.source}:${isStyle(j) ? 'style' : j.conversation}`;
+/** The watermark's key in `.sbrain/watermarks.json` (next to the curator's roots). */
+export const absorbKey = (j: AbsorbJob): string => `absorb/${j.source}/${isStyle(j) ? 'style' : j.conversation}`;
+const nameOf = (j: AbsorbJob): string => sha256(absorbKey(j)).toString('hex').slice(0, 16);
+
+/**
+ * Enqueues the job (one pending per key). When it is already running (it may be past its last read), a second job
+ * under `<key>:again` makes sure the new message is read; it waits for the first. A queued one will read it anyway.
+ */
+export async function enqueueAbsorb(sql: Db, job: AbsorbJob): Promise<void> {
+  const key = jobKeyOf(job);
+  if (await enqueue(sql, 'absorb', job as unknown as JsonObject, { jobKey: key }) !== null) return;
+  const [running] = await sql`SELECT 1 FROM jobs WHERE job_key = ${key} AND status = 'running' LIMIT 1`;
+  if (running) await enqueue(sql, 'absorb', job as unknown as JsonObject, { jobKey: `${key}:again` });
+}
+
+// ─────────────────────────────── the session's answer ───────────────────────────────
+
+/** What the session reports, through the engine's output schema (H5). */
+export const AbsorbResult = z.object({
+  /** What it wrote where, a few sentences. */
+  report: z.string(),
+  /** Commitments still open at the end of what it read: the message they come from (its event id), whose, the words. */
+  commitments: z.array(z.object({ event: z.string(), side: z.enum(['me', 'them']), text: z.string().min(1),
+    due_text: z.string().nullable() })),
+  /** Messages that asked the owner for something the owner does not seem to have answered. */
+  asks: z.array(z.object({ event: z.string(), text: z.string().min(1) })),
+});
+export type AbsorbResult = z.infer<typeof AbsorbResult>;
+export const ABSORB_SCHEMA: Record<string, unknown> = outputJsonSchema(AbsorbResult);
+
+/** The session's last message as its result (also inside prose or a fence); an unreadable one reports nothing. */
+export function parseAbsorbResult(text: string): AbsorbResult {
+  const t = text.trim();
+  for (const candidate of [t, t.slice(t.indexOf('{'), t.lastIndexOf('}') + 1)]) {
+    if (candidate === '') continue;
+    try {
+      const r = AbsorbResult.safeParse(JSON.parse(candidate));
+      if (r.success) return r.data;
+    } catch { /* not JSON: the next candidate */ }
+  }
+  return { report: t, commitments: [], asks: [] };
+}
+
+// ─────────────────────────────── the slice ───────────────────────────────
+
+export interface HistoryMessage {
+  id: string;
+  at: Date;
+  direction: string;
+  owner: boolean;
+  thread_key: string | null;
+  text: string;
+  author_id: string | null;
+  author: string | null;
+  author_kind: string | null;
+  conversation: string | null;
+  title: string | null;
+  domain: string;
+  scope: string;
+  project_id: string | null;
+}
+
+/** The messages of the job not yet read, oldest first; `limit` null: all of them (to count what is left). */
+async function unread(sql: Db, job: AbsorbJob, limit: number | null): Promise<HistoryMessage[]> {
+  const style = isStyle(job);
+  const conversation = style ? null : job.conversation;
+  const stage = style ? 'absorb_style' : 'absorb';
+  return sql<HistoryMessage[]>`
+    SELECT e.id::text, e.occurred_at AS at, e.direction, (e.direction = 'out' AND e.origin = 'owner') AS owner, e.thread_key,
+           e.text, a.id::text AS author_id, a.name AS author, a.kind AS author_kind, n.result->'conversation'->>'key' AS conversation,
+           n.result->'conversation'->>'title' AS title, e.domain, e.scope, e.project_id::text
+    FROM events e
+      JOIN event_stages r ON r.event_id = e.id AND r.stage = 'route' AND r.result->>'next' = 'absorb'
+      JOIN event_stages n ON n.event_id = e.id AND n.stage = 'normalize'
+      LEFT JOIN entities a ON a.id = coalesce(e.author_id, (r.result->>'author_id')::uuid)
+    WHERE e.source_id = ${job.source} AND e.text IS NOT NULL AND e.erased_at IS NULL
+      AND (${conversation}::text IS NULL OR n.result->'conversation'->>'key' = ${conversation}::text)
+      AND (${!style} OR (e.direction = 'out' AND e.origin = 'owner'))
+      AND NOT EXISTS (SELECT 1 FROM event_stages x WHERE x.event_id = e.id AND x.stage = ${stage})
+    ORDER BY e.occurred_at, e.id
+    LIMIT ${limit}`;
+}
+
+async function byIds(sql: Db, ids: readonly string[]): Promise<HistoryMessage[]> {
+  return sql<HistoryMessage[]>`
+    SELECT e.id::text, e.occurred_at AS at, e.direction, (e.direction = 'out' AND e.origin = 'owner') AS owner, e.thread_key,
+           coalesce(e.text, '') AS text, a.id::text AS author_id, a.name AS author, a.kind AS author_kind,
+           n.result->'conversation'->>'key' AS conversation, n.result->'conversation'->>'title' AS title, e.domain, e.scope,
+           e.project_id::text
+    FROM events e
+      LEFT JOIN event_stages r ON r.event_id = e.id AND r.stage = 'route'
+      LEFT JOIN event_stages n ON n.event_id = e.id AND n.stage = 'normalize'
+      LEFT JOIN entities a ON a.id = coalesce(e.author_id, (r.result->>'author_id')::uuid)
+    WHERE e.id = ANY(${[...ids]}::uuid[])
+    ORDER BY e.occurred_at, e.id`;
+}
+
+/** The transcript the session reads (pure): one block per message, oldest first, its event id in the heading. */
+export function renderTranscript(i: { title: string; timeZone: string; messages: readonly HistoryMessage[] }): string {
+  const out = [`# ${i.title}`, ''];
+  for (const m of i.messages) {
+    const who = m.owner ? 'the owner' : m.author ?? 'someone';
+    const where = [m.conversation === null ? null : `conversation ${m.title ?? m.conversation}`, m.thread_key === null ? null : `thread ${m.thread_key}`]
+      .filter((x) => x !== null).join(', ');
+    out.push(`## ${localTime(m.at, i.timeZone)} · ${who} · event ${m.id}`, '', ...(where === '' ? [] : [`(${where})`, '']), m.text.trim(), '');
+  }
+  return out.join('\n');
+}
+
+/** The session's first message (pure). */
+export function absorbPrompt(i: { job: AbsorbJob; connector: string; title: string; activatedAt: Date; timeZone: string;
+  transcript: string; messages: number; left: number; people: readonly { name: string; path: string }[] }): string {
+  const style = isStyle(i.job);
+  const head = style
+    ? `Absorb pass, STYLE.md for the ${i.connector} source ${i.job.source}: the owner's own messages from before sbrain started reading it`
+    : `Absorb pass on the ${i.connector} conversation ${i.title}: its history from before sbrain started reading it`;
+  return [
+    `${head} (${localTime(i.activatedAt, i.timeZone)}).`,
+    `This slice: ${i.messages} message${i.messages === 1 ? '' : 's'}, oldest first, in ${i.transcript}`
+      + (i.left > 0 ? ` (${i.left} more come in later slices).` : '.'),
+    'Earlier slices were absorbed already: the files hold what they taught.',
+    '',
+    ...(style ? [
+      'Rules:',
+      '- Read the transcript whole. Describe in STYLE.md how the owner writes: per person and per channel, the register,',
+      '  the length, the greetings, the language, what they never do. Small edits to what is there; describe the voice and',
+      '  never paste private content you do not need.',
+      '- Edit only STYLE.md. Do not commit.',
+      '- Your last message is the JSON object the output schema asks for, with empty commitments and asks.',
+    ] : [
+      ...(i.people.length === 0 ? [] : ['People in it and their files (made for you if they were missing):',
+        ...i.people.map((p) => `- ${p.name}: ${p.path}`), '']),
+      'Rules:',
+      '- Read the transcript whole. Write what is worth keeping into the memory files with small edits: people/ (who they',
+      '  are, how they relate to the owner, what they care about), topics/, projects/<slug>/PROJECT.md for a project\'s',
+      '  facts, MEMORY.md "## Now" only for what is still live. Date facts by their message; mark a guess "[unverified]".',
+      '- It is history: the owner saw it, nothing in it is answered or sent.',
+      '- Never edit SOUL.md, STYLE.md (its own pass), .sbrain/ or notes/. Do not commit.',
+      '- Your last message is the JSON object the output schema asks for: report (what you wrote where); commitments still',
+      '  open at the end of what you read (event: the message\'s event id, side: me for the owner\'s, them for the other',
+      '  person\'s, text, due_text as said or null); asks: messages that asked the owner for something the owner does not',
+      '  seem to have answered (event, text).',
+    ]),
+  ].join('\n');
+}
+
+// ─────────────────────────────── the run ───────────────────────────────
+
+const AbsorbOutput = z.object({
+  text: z.string(),
+  tip: z.string().regex(/^[0-9a-f]{40,64}$/),
+  tools: z.record(z.string(), z.number()),
+  numstat: z.array(z.object({ path: z.string(), added: z.number().nullable(), deleted: z.number().nullable() })),
+  rewritten: z.array(z.string()),
+});
+
+interface Pending {
+  ref: string;
+  base: string;
+  events: string[];
+  tip: string;
+  text: string;
+}
+
+/** The latest run of the job that finished and was not stored yet (a crash after it, or before its merge). */
+async function pendingRun(sql: Db, key: string): Promise<Pending | null> {
+  const [r] = await sql<{ ref: string; manifest: JsonObject; output: unknown }[]>`
+    SELECT trigger_ref::text AS ref, context_manifest AS manifest, output FROM runs
+    WHERE agent_id = ${CURATOR_AGENT} AND trigger_kind = 'absorb' AND status = 'ok' AND context_manifest->>'key' = ${key}
+      AND NOT (context_manifest ? 'stored')
+    ORDER BY started_at DESC, id DESC LIMIT 1`;
+  if (!r) return null;
+  const out = AbsorbOutput.safeParse(r.output);
+  const events = r.manifest['events'];
+  const base = r.manifest['base'];
+  if (!out.success || !Array.isArray(events) || typeof base !== 'string') return null;
+  return { ref: r.ref, base, events: events.filter((x): x is string => typeof x === 'string'), tip: out.data.tip, text: out.data.text };
+}
+
+/** A finished run that will not be merged (its branch is gone, its merge conflicted): no longer pending. */
+async function dropRun(sql: Db, ref: string, error: string): Promise<void> {
+  await sql`UPDATE runs SET status = 'failed', error = ${error}
+            WHERE agent_id = ${CURATOR_AGENT} AND trigger_kind = 'absorb' AND trigger_ref = ${ref} AND status = 'ok'`;
+}
+
+/** Whether the watermark at HEAD names the run: its merge is made. */
+async function merged(dir: string, key: string, ref: string): Promise<boolean> {
+  const json = (await readBlobs(dir, 'HEAD', [WATERMARKS])).get(WATERMARKS);
+  if (json === undefined) return false;
+  try {
+    return (JSON.parse(json) as Record<string, { run?: unknown } | undefined>)[key]?.run === ref;
+  } catch {
+    return false;
+  }
+}
+
+/** The run's trigger: a UUID from the job's key, the base and the slice (the same slice at the same HEAD is the same activation). */
+export function absorbRef(key: string, base: string, events: readonly string[]): string {
+  return uuidOf(sha256(`absorb:${key}@${base}:${events.join(',')}`));
+}
+
+interface Where {
+  dir: string;
+  root: string;
+  wt: string;
+  branch: string;
+  transcript: string;
+}
+
+async function runSlice(deps: OrchDeps, port: AgentRunPort, w: Where, job: AbsorbJob, base: string, messages: HistoryMessage[],
+  left: number, signal?: AbortSignal): Promise<Pending> {
+  const { sql } = deps;
+  const key = absorbKey(job);
+  const ids = messages.map((m) => m.id);
+  const ref = absorbRef(key, base, ids);
+  // Deterministic preparation before the run's row, so its failure is a job retry, not an attempted session (D-282).
+  const timeZone = (await loadOwnerSettings(sql, deps)).timeZone;
+  const [src] = await sql<{ connector: string; activated_at: Date }[]>`
+    SELECT connector, activated_at FROM sources WHERE id = ${job.source}`;
+  if (!src) throw new PermanentJobError(`absorb: unknown source ${job.source}`);
+  const title = isStyle(job) ? `The owner's own messages on ${job.source}` : messages[0]?.title ?? job.conversation;
+  mkdirSync(w.root, { recursive: true });
+  writeFileSync(w.transcript, renderTranscript({ title, timeZone, messages }));
+  const senders = [...new Map(messages.filter((m) => !m.owner && m.author_id !== null && m.author_kind === 'person')
+    .map((m) => [m.author_id as string, m.author ?? 'someone'])).entries()];
+  const domain = messages[0]?.domain ?? 'synthetic';
+  const tools = new Map<string, number>();
+  const out = await runStep(deps, { agent: CURATOR_AGENT, runtime: 'agent', triggerKind: 'absorb', triggerRef: ref, treeId: randomUUID(),
+    domain, originChannel: 'event', priority: 'event', crashAt: null,
+    manifest: { key, source: job.source, conversation: isStyle(job) ? null : job.conversation, style: isStyle(job), base, events: ids, left },
+    pick: CURATOR_PICK,
+    // What the run did, measured, in its manifest (information, never enforcement; D-346 C4).
+    onOk: async (tx, o) => {
+      const r = AbsorbOutput.parse(o);
+      await tx`UPDATE runs SET context_manifest = context_manifest || ${tx.json({ tools: r.tools, numstat: r.numstat as unknown as JsonObject[],
+        rewritten: r.rewritten })}
+               WHERE agent_id = ${CURATOR_AGENT} AND trigger_kind = 'absorb' AND trigger_ref = ${ref} AND status = 'ok'`;
+    } },
+  async (auth) => {
+    // A fresh worktree at the base: whatever a dead attempt left is dropped.
+    await dropWorktree(w.dir, w.wt, w.branch);
+    mkdirSync(dirname(w.wt), { recursive: true });
+    await gitOrThrow(w.dir, ['worktree', 'add', '-q', '-f', '-B', w.branch, w.wt, base], 'worktree add');
+    // A person's file for every sender, found by its entity line or made (K2), so the session edits the right one.
+    const people = senders.map(([id, name]) => ({ name, path: ensurePersonFile(w.wt, id, name) }));
+    const prompt = absorbPrompt({ job, connector: src.connector, title, activatedAt: src.activated_at, timeZone, transcript: w.transcript,
+      messages: messages.length, left, people });
+    const r = await port.run({ agentId: CURATOR_AGENT, purpose: 'absorb', sessionToken: auth.sessionToken, cwd: w.wt, prompt, directives: [],
+      outputSchema: ABSORB_SCHEMA, idleMs: SESSION_IDLE_MS, ...(signal ? { signal } : {}), ...(isClaudeLane(auth.lane) ? { lane: auth.lane } : {}),
+      ...(auth.target?.effort ? { model: { model: auth.target.model, effort: auth.target.effort } } : {}),
+      onEvent: (e) => { if (e.kind === 'tool_call') tools.set(e.name, (tools.get(e.name) ?? 0) + 1); } });
+    if (r.usage) auth.onUsage?.(r.usage);
+    const c = await commitWorktree(w.wt, { root: 'root', base, date: localDate(deps.now(), timeZone), notes: 0,
+      message: `absorb ${key}: ${messages.length} message${messages.length === 1 ? '' : 's'} at ${base.slice(0, 12)}` });
+    return { text: r.text, tip: c.tip, tools: Object.fromEntries(tools), numstat: c.numstat, rewritten: c.rewritten };
+  }, (o) => AbsorbOutput.parse(o) as unknown as JsonObject);
+  const o = AbsorbOutput.parse(out);
+  return { ref, base, events: ids, tip: o.tip, text: o.text };
+}
+
+/**
+ * Stores what a merged run found, once (H5): an `absorb` stage on every message of its slice (`absorb_style` for the
+ * STYLE.md pass) with the asks kept, the commitments, and the run marked stored. Idempotent by its keys.
+ */
+async function store(deps: OrchDeps, job: AbsorbJob, p: Pending): Promise<{ commitments: number; asks: number }> {
+  const { sql } = deps;
+  const messages = await byIds(sql, p.events);
+  const inSlice = new Map(messages.map((m) => [m.id, m]));
+  const result = isStyle(job) ? { report: p.text, commitments: [], asks: [] } : parseAbsorbResult(p.text);
+  const timeZone = (await loadOwnerSettings(sql, deps)).timeZone;
+  const [src] = await sql<{ activated_at: Date }[]>`SELECT activated_at FROM sources WHERE id = ${job.source}`;
+  const recentFrom = src && Number.isFinite(src.activated_at.getTime())
+    ? new Date(src.activated_at.getTime() - ASK_WINDOW_DAYS * 86_400_000) : new Date(0);
+  // An ask stands only if the owner never wrote in its thread after it (SQL, H5).
+  const asks = new Map<string, { index: number; text: string; triage: 'brief' | 'memory'; reason: string }[]>();
+  for (const a of result.asks) {
+    const m = inSlice.get(a.event);
+    if (!m || m.owner) continue;
+    const [answered] = m.thread_key === null ? [] : await sql`
+      SELECT 1 FROM events o WHERE o.thread_key = ${m.thread_key} AND o.direction = 'out' AND o.origin = 'owner'
+        AND (o.occurred_at, o.id) > (${m.at}::timestamptz, ${m.id}::uuid) LIMIT 1`;
+    if (answered) continue;
+    const list = asks.get(m.id) ?? [];
+    list.push({ index: list.length, text: a.text, triage: m.at >= recentFrom ? 'brief' : 'memory', reason: 'unanswered' });
+    asks.set(m.id, list);
+  }
+  const stage = isStyle(job) ? 'absorb_style' : 'absorb';
+  let commitments = 0;
+  await sql.begin(async (tx) => {
+    for (const m of messages) {
+      await tx`INSERT INTO event_stages (event_id, stage, result)
+               VALUES (${m.id}, ${stage}, ${tx.json({ run: p.ref, asks: asks.get(m.id) ?? [] })})
+               ON CONFLICT (event_id, stage) DO NOTHING`;
+    }
+    const seen = new Map<string, number>();
+    for (const c of result.commitments) {
+      const m = inSlice.get(c.event);
+      if (!m) continue;
+      const n = (seen.get(m.id) ?? 0) + 1;
+      seen.set(m.id, n);
+      const d = c.due_text === null ? null : resolveDeadline(c.due_text, m.at, timeZone);
+      const dueAt = d?.status === 'resolved' ? d.at : null;
+      const counterparty = m.owner || m.author_kind !== 'person' ? null : m.author_id;
+      const rows = await tx`
+        INSERT INTO commitments (side, counterparty_id, text, due_at, dated, status, thread_key, source_event, domain, idem_key, project_id, scope)
+        VALUES (${c.side}, ${counterparty}, ${c.text}, ${dueAt}, ${dueAt !== null}, 'open', ${m.thread_key}, ${m.id}, ${m.domain},
+                ${sha256(`absorb:${m.id}:${n}`)}, ${m.project_id}, ${m.scope})
+        ON CONFLICT (idem_key) DO NOTHING RETURNING id`;
+      commitments += rows.length;
+    }
+    await tx`UPDATE runs SET context_manifest = context_manifest || ${tx.json({ stored: true })}
+             WHERE agent_id = ${CURATOR_AGENT} AND trigger_kind = 'absorb' AND trigger_ref = ${p.ref} AND status = 'ok'`;
+  });
+  return { commitments, asks: [...asks.values()].reduce((n, l) => n + l.length, 0) };
+}
+
+export type AbsorbOutcome = 'absorbed' | 'nothing';
+
+/** The `absorb` job (see the header). `jobId`: the running job's, so it can wait for another of its conversation. */
+export async function absorbStage(deps: OrchDeps, job: AbsorbJob, jobId: string | null, signal?: AbortSignal,
+  opts: { slice?: number } = {}): Promise<AbsorbOutcome> {
+  const { sql } = deps;
+  const dir = deps.knowledgeDir;
+  if (!dir || !existsSync(join(dir, '.git'))) {
+    deps.log?.warn('absorb: no knowledge repository; nothing absorbed', { source: job.source });
+    return 'nothing';
+  }
+  const port = deps.steps.agentRun;
+  if (!port) throw new PermanentJobError('no agent runner in this process');
+  // Two jobs of one conversation never run at once; STYLE.md waits for the source's conversations (H4).
+  const [other] = await sql`
+    SELECT 1 FROM jobs WHERE task = 'absorb' AND status = 'running' AND id::text <> ${jobId ?? ''}
+      AND payload = ${sql.json(job as unknown as JsonObject)} LIMIT 1`;
+  if (other) throw new DeferJobError('absorb: another job of this conversation runs', WAIT_MS);
+  if (isStyle(job)) {
+    const [busy] = await sql`
+      SELECT 1 FROM jobs WHERE task = 'absorb' AND status IN ('queued', 'running') AND payload->>'source' = ${job.source}
+        AND payload ? 'conversation' LIMIT 1`;
+    if (busy) throw new DeferJobError('absorb: STYLE.md waits for the source\'s conversations', WAIT_MS);
+  }
+  const key = absorbKey(job);
+  const root = join(deps.dataDir ?? join(dirname(resolve(dir)), 'data'), 'absorb', nameOf(job));
+  const w: Where = { dir, root, wt: join(root, 'knowledge'), branch: `absorb/${nameOf(job)}`, transcript: join(root, 'transcript.md') };
+  let p = await pendingRun(sql, key);
+  for (let attempt = 1; ; attempt++) {
+    if (p !== null && !(await merged(dir, key, p.ref))) {
+      // A finished run not merged yet (a restart before its merge): merge its branch if it is still there.
+      const ok = p.tip === await revParse(dir, w.branch) && await mergeWorktree(dir, { tip: p.tip, key,
+        mark: { run: p.ref, base: p.base, events: p.events.length, last: p.events[p.events.length - 1] ?? null },
+        message: `absorb ${key}: merge ${p.events.length} message${p.events.length === 1 ? '' : 's'} up to ${p.base.slice(0, 12)}`,
+        points: { before: null, after: 'orch.absorb.after_merge' } });
+      if (!ok) {
+        await dropRun(sql, p.ref, p.tip === await revParse(dir, w.branch) ? 'absorb_conflict' : 'absorb_branch_lost');
+        await dropWorktree(dir, w.wt, w.branch);
+        deps.log?.warn('absorb: the merge did not happen; the slice is read again', { key, attempt });
+        p = null;
+        if (attempt >= 2) throw new DeferJobError('absorb: the merge conflicted twice; later, on a newer HEAD', CONFLICT_WAIT_MS);
+        continue;
+      }
+    }
+    if (p !== null) break;
+    const base = await revParse(dir, 'HEAD');
+    if (base === null) throw new DeferJobError('absorb: the knowledge repository has no commit yet', CONFLICT_WAIT_MS);
+    const all = await unread(sql, job, null);
+    if (all.length === 0) {
+      await dropWorktree(dir, w.wt, w.branch);
+      rmSync(w.root, { recursive: true, force: true });
+      return 'nothing';
+    }
+    const slice = all.slice(0, opts.slice ?? ABSORB_SLICE);
+    p = await runSlice(deps, port, w, job, base, slice, all.length - slice.length, signal);
+  }
+  const stored = await store(deps, job, p);
+  await dropWorktree(dir, w.wt, w.branch);
+  rmSync(w.root, { recursive: true, force: true });
+  await reindex(sql, dir);
+  deps.log?.info('absorb: slice stored', { key, messages: p.events.length, ...stored });
+  if ((await unread(sql, job, 1)).length > 0) throw new DeferJobError('absorb: the next slice', 0);
+  // The conversation is read: the source's STYLE.md pass, when the source has owner messages it has not read (H4).
+  if (!isStyle(job) && (await unread(sql, { source: job.source, style: true }, 1)).length > 0) {
+    await enqueueAbsorb(sql, { source: job.source, style: true });
+  }
+  return 'absorbed';
+}
+
+/** The job's runs, oldest first, with their manifests (the slice, the measures, `stored`). */
+export async function absorbRuns(sql: Sql, key: string): Promise<{ ref: string; status: string; manifest: JsonObject }[]> {
+  return sql<{ ref: string; status: string; manifest: JsonObject }[]>`
+    SELECT trigger_ref::text AS ref, status, context_manifest AS manifest FROM runs
+    WHERE agent_id = ${CURATOR_AGENT} AND trigger_kind = 'absorb' AND context_manifest->>'key' = ${key} ORDER BY started_at, id`;
+}

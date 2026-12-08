@@ -16,7 +16,7 @@
 //                   (C1), so it never passes an unmerged note. A conflict aborts the merge and the run is made again
 //                   once on the new HEAD; a second conflict leaves the watermark, the notes wait for the next night and
 //                   a line goes under "To check" (C3)
-//   mergeWorktree   the merge, shared with the absorb pass (plan commit 20)
+//   mergeWorktree   the merge, shared with the absorb pass (orch/absorb.ts, D-349), which names its own crash point
 //
 // Crashes and halts (C2): a run that did not finish is dropped with its worktree and made again from the watermark (its
 // effects are confined to the worktree). A run that finished has its edits committed on its branch: a restart before the
@@ -26,7 +26,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { z } from 'zod';
-import { crashPoint } from '../core/crash.js';
+import { crashPoint, type CrashPoint } from '../core/crash.js';
 import type { Db, Sql } from '../core/db.js';
 import { sha256, type JsonObject } from '../core/hash.js';
 import { uuidOf } from '../gate/drafts.js';
@@ -67,7 +67,7 @@ const nameOf = (root: string): string => root.replaceAll('/', '-');
 /** The curator's branch for a root. */
 export const branchOf = (root: string): string => `curator/${nameOf(root)}`;
 
-async function revParse(dir: string, rev: string): Promise<string | null> {
+export async function revParse(dir: string, rev: string): Promise<string | null> {
   const out = (await git(dir, ['rev-parse', '--verify', '-q', `${rev}^{commit}`]))?.toString('utf8').trim() ?? '';
   return SHA_RE.test(out) ? out : null;
 }
@@ -187,7 +187,7 @@ function worktreeDir(deps: Pick<OrchDeps, 'dataDir'>, dir: string, root: string)
 }
 
 /** The worktree and its branch, gone (whatever is left of them). */
-async function dropWorktree(dir: string, wt: string, branch: string): Promise<void> {
+export async function dropWorktree(dir: string, wt: string, branch: string): Promise<void> {
   await gitRun(dir, ['worktree', 'remove', '--force', '--force', wt]);
   rmSync(wt, { recursive: true, force: true });
   await gitRun(dir, ['worktree', 'prune']);
@@ -205,7 +205,7 @@ export interface NumstatRow {
  * After the session (C3, C4): SOUL.md and .sbrain/ as they were at the base, every edit staged and measured, a file that
  * lost most of its lines listed under "To check", then one commit on the branch. Returns the commit and the measures.
  */
-async function commitWorktree(wt: string, c: { root: string; base: string; date: string; notes: number })
+export async function commitWorktree(wt: string, c: { root: string; base: string; date: string; notes: number; message?: string })
   : Promise<{ tip: string; numstat: NumstatRow[]; rewritten: string[] }> {
   for (const p of ['SOUL.md', '.sbrain']) {
     if ((await gitRun(wt, ['cat-file', '-e', `${c.base}:${p}`])).code === 0) await gitOrThrow(wt, ['checkout', c.base, '--', p], 'restore');
@@ -235,7 +235,7 @@ async function commitWorktree(wt: string, c: { root: string; base: string; date:
     await stage();
   }
   await gitOrThrow(wt, [...COMMIT_IDENTITY, 'commit', '-q', '--no-verify', '--allow-empty', '-m',
-    `curator ${c.root}: ${c.notes} note${c.notes === 1 ? '' : 's'} at ${c.base.slice(0, 12)}`], 'commit');
+    c.message ?? `curator ${c.root}: ${c.notes} note${c.notes === 1 ? '' : 's'} at ${c.base.slice(0, 12)}`], 'commit');
   const tip = await revParse(wt, 'HEAD');
   if (tip === null) throw new Error('curator: the worktree has no commit');
   return { tip, numstat, rewritten };
@@ -248,16 +248,21 @@ async function commitPending(dir: string, message: string): Promise<void> {
   await gitOrThrow(dir, [...COMMIT_IDENTITY, 'commit', '-q', '--no-verify', '-m', message], 'commit');
 }
 
+/** The crash points of a merge: the curator's (D-346), or the absorb pass's (after the merge only, D-349). */
+const CURATOR_POINTS = { before: 'orch.curator.before_merge', after: 'orch.curator.after_merge' } as const;
+
 /**
  * Merges `tip` into the main checkout (C1, C3), one commit at a time with the commit queue: the pending edits committed
  * first, then a `--no-ff` merge whose commit also writes the watermark `key` → `mark`. A conflict (or a merge git
- * refuses) is aborted: false. Shared with the absorb pass (plan commit 20).
+ * refuses) is aborted: false. Shared with the absorb pass (orch/absorb.ts, D-349), which passes its own crash points.
  */
-export async function mergeWorktree(dir: string, m: { tip: string; key: string; mark: JsonObject; message: string }): Promise<boolean> {
+export async function mergeWorktree(dir: string, m: { tip: string; key: string; mark: JsonObject; message: string;
+  points?: { before: CrashPoint | null; after: CrashPoint } }): Promise<boolean> {
+  const points = m.points ?? CURATOR_POINTS;
   return serialized(dir, async () => {
     await abortStaleMerge(dir);
     await commitPending(dir, `${m.message}: pending edits`);
-    crashPoint('orch.curator.before_merge'); // restart: the run is stored, its branch kept: the rerun merges it once
+    if (points.before) crashPoint(points.before); // restart: the run is stored, its branch kept: the rerun merges it once
     const r = await gitRun(dir, [...COMMIT_IDENTITY, 'merge', '-q', '--no-ff', '--no-commit', m.tip]);
     if (r.code !== 0) {
       await abortStaleMerge(dir);
@@ -275,7 +280,7 @@ export async function mergeWorktree(dir: string, m: { tip: string; key: string; 
     writeFileSync(path, `${JSON.stringify(Object.fromEntries(Object.entries(marks).sort(([a], [b]) => a.localeCompare(b))), null, 2)}\n`);
     await gitOrThrow(dir, ['add', '--', WATERMARKS], 'add');
     await gitOrThrow(dir, [...COMMIT_IDENTITY, 'commit', '-q', '--no-verify', '-m', m.message], 'commit');
-    crashPoint('orch.curator.after_merge'); // restart: no note is past the new watermark; the worktree is dropped
+    crashPoint(points.after); // restart: the watermark names the run (no note past it, the absorb run merged); the worktree is dropped
     return true;
   });
 }

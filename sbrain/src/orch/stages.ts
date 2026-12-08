@@ -6,6 +6,7 @@ import { normalizeSim } from '../conn/sim.js';
 import { normalizeSlack } from '../conn/slack/normalize.js';
 import { normalizeTelegram } from '../conn/telegram/normalize.js';
 import { recordOwnerCommitments } from './memory.js';
+import { enqueueAbsorb } from './absorb.js';
 import { crashPoint } from '../core/crash.js';
 import type { Db } from '../core/db.js';
 import { QReadOutput, type QReadAsk } from '../core/protocol.js';
@@ -299,7 +300,7 @@ export async function routeStage(deps: OrchDeps, eventId: string): Promise<Route
     if (done.next === 'qread') await enqueue(sql, 'qread', { event_id: eventId }, { jobKey: `event:${eventId}:qread` });
     if (done.next === 'absorb') {
       const norm = await getStage<NormalizeStage>(sql, eventId, 'normalize');
-      if (norm) await enqueueAbsorb(sql, (await loadEvent(sql, eventId)).source_id, norm.conversation.key);
+      if (norm) await enqueueAbsorb(sql, { source: (await loadEvent(sql, eventId)).source_id, conversation: norm.conversation.key });
     }
     return done;
   }
@@ -392,16 +393,8 @@ export async function routeStage(deps: OrchDeps, eventId: string): Promise<Route
   });
   crashPoint('orch.route.after_stage_write'); // restart: the re-run finds the record and enqueues qread or absorb
   if (result.next === 'qread') await enqueue(sql, 'qread', { event_id: eventId }, { jobKey: `event:${eventId}:qread` });
-  if (result.next === 'absorb') await enqueueAbsorb(sql, e.source_id, norm.conversation.key);
+  if (result.next === 'absorb') await enqueueAbsorb(sql, { source: e.source_id, conversation: norm.conversation.key });
   return result;
-}
-
-/**
- * One pending `absorb` job per source and conversation (D-348, plan H2): the pass reads the conversation's history in
- * order from its own watermark, so a thousand old messages of one chat make one job, not a thousand.
- */
-async function enqueueAbsorb(sql: Db, source: string, conversation: string): Promise<void> {
-  await enqueue(sql, 'absorb', { source, conversation }, { jobKey: `absorb:${source}:${conversation}` });
 }
 
 // ─────────────────────────────── 3. qread + triage ───────────────────────────────

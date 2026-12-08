@@ -125,6 +125,14 @@ stop, it alerts you. That covers "the box is down" without any code on the box.
 
 Then it runs the selftest.
 
+**Moving the memory to another instance** (D-347): `sudo sbrain export --out /root/sbrain-export` writes
+`memory.jsonl` (the claim memory, every owner thread and message) and `knowledge.bundle` (the knowledge repository,
+`git bundle --all`). On the new instance, before serve runs (its database must be empty, and its knowledge directory
+empty, missing or at an older commit of the same repository), `sudo sbrain import /root/sbrain-export` checks the
+bundle's sha256 against the header, restores the repository, loads the database and rebuilds the search index. Sources
+come back paused and agents retired; a deploy defines the agents again. A backup restore is the other path and needs
+none of this.
+
 **The nightly live run** (04:30) plays the main flow with live models (its tokens counted, never capped, D-315), the fixture
 Lead and a mock Telegram, on a scratch database. It sends nothing to anyone.
 

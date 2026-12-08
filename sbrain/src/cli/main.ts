@@ -54,16 +54,18 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             with its evidence, history and correction count, search like an agent, confirm or reject as
                             the owner (a directive confirmed here takes effect at once), list the directives in standing
                             context (L0); correct <id> <new text>: your text supersedes the claim, confirmed (M4, D-211)
-           export --jsonl [--out <file>] [--domain <d>]   the claim memory as JSON lines (M4, D-210): every claim
-                            version, evidence, transitions, commitments, entities and the events, messages, sessions
-                            and agents they cite; deterministic (the same memory gives the same bytes)
-           import --jsonl <file>   load an export into an empty database (refused otherwise), ids, statuses, origins,
-                            lineage and times preserved; sources come back paused, agents retired
+           export --out <dir> [--domain <d>]   the memory (M4, D-210, D-347): <dir>/memory.jsonl (every claim
+                            version, evidence, transitions, commitments, entities, every owner thread and message, and
+                            the events, sessions and agents they cite; deterministic) and <dir>/knowledge.bundle (the
+                            knowledge repository, git bundle --all); --jsonl [--out <file>] writes the JSON lines alone
+           import <dir> | --jsonl <file>   load an export into an empty database (refused otherwise), ids, statuses,
+                            origins, lineage and times preserved; sources come back paused, agents retired; <dir> also
+                            restores the knowledge repository (empty, or an ancestor of the export's) and its search index
            forget event|claim|source|person <id> [--confirm]   erase (R3, M4, D-212): hard-deletes the raw and
                             normalized events, retracts and wipes the claims they alone supported (every version), wipes
-                            what their sessions produced (actions, sends, notes, run outputs, brief and
-                            recap lines) and invalidates their live cards; person: also the name and aliases; source:
-                            also revokes it. Without --confirm it prints what it would erase. The audit log keeps ids
+                            what their sessions produced (actions, sends, drafts, notes, run outputs, brief and
+                            recap lines, the lines of knowledge/ notes that copy it) and invalidates their live cards;
+                            person: also the name and aliases; source: also revokes it. Without --confirm it prints what it would erase. The audit log keeps ids
                             and hashes only; delivered Telegram messages are not deleted (shown as residue)
            settings show | set <key> <json>   the owner's attention settings (M3, D-187): windows, quiet hours,
                             interrupt and after-hours senders, caps
@@ -236,9 +238,10 @@ async function runMemoryOpsCommand(argv: readonly string[]): Promise<number> {
   const io = { out: (l: string) => process.stdout.write(`${l}\n`), err: (l: string) => process.stderr.write(`${l}\n`) };
   try {
     const [command, ...rest] = argv;
-    if (command === 'export') return await runExport(rest, sql, io);
-    if (command === 'import') return await runImport(rest, sql, io);
-    return await runForget(rest, sql, { registry: gateRegistry(), timeZone: 'UTC' }, io, { dataDir: cfg.dataDir });
+    if (command === 'export') return await runExport(rest, sql, io, { knowledgeDir: cfg.knowledgeDir });
+    if (command === 'import') return await runImport(rest, sql, io, { knowledgeDir: cfg.knowledgeDir });
+    return await runForget(rest, sql, { registry: gateRegistry(), timeZone: 'UTC' }, io,
+      { dataDir: cfg.dataDir, knowledgeDir: cfg.knowledgeDir });
   } finally {
     await sql.end();
   }

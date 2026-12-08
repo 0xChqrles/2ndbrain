@@ -6,7 +6,9 @@
 // trace of their target.
 // Runs only with SBRAIN_TEST_DATABASE_URL.
 
-import { mkdirSync, mkdtempSync, rmSync, existsSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -20,7 +22,9 @@ import { gateRegistry, m0Registry } from '../src/gate/actions.js';
 import { confirmClaims, correctClaim, l0Directives, proposeClaim } from '../src/gate/claims.js';
 import { forget } from '../src/gate/forget.js';
 import { openSession, runOutbox, type GateDeps } from '../src/gate/gateway.js';
+import { ensureKnowledgeRepo } from '../src/harness/knowledge.js';
 import { heartbeatTick } from '../src/orch/heartbeat.js';
+import { commitPaths, knowledgeCommitStage, type KnowledgeCommit } from '../src/orch/knowledge.js';
 import { createFakeEngine } from '../src/runner/fake.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 
@@ -311,6 +315,46 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
     // The normalize jobs the raw rows enqueued are gone too.
     const [j] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM jobs WHERE payload->>'raw_id' IN (${raw1?.id ?? ''}, ${raw2?.id ?? ''})`;
     expect(j?.n).toBe(0);
+  });
+
+  it('forget reaches the notes at HEAD and the drafts that copy the message (D-347)', async () => {
+    const m = `${MARK}note`;
+    const said = `The ${m} figures are due on Monday, keep it quiet.`;
+    const k = join(workDir, 'knowledge');
+    expect(ensureKnowledgeRepo(k).error).toBeNull();
+    const note = 'notes/2026/12/01-thread.md';
+    mkdirSync(join(k, 'notes/2026/12'), { recursive: true });
+    writeFileSync(join(k, note), `# A thread\n\n- Zoe said:   ${said.toUpperCase()}\n- The demo moved to Thursday.\n`);
+    expect(await commitPaths(k, [note], 'a note')).not.toBeNull();
+    const [e] = await db.sql<{ id: string }[]>`
+      INSERT INTO events (source_id, domain, direction, object_key, object_version, occurred_at, thread_key, text, content_hash, origin)
+      VALUES ('sim', 'synthetic', 'in', ${`sim:note:${m}`}, 1, now(), 'sim:note:1', ${said}, '\\x00', 'external') RETURNING id`;
+    // A draft in another conversation that quotes it (the 0035 trigger only knows the event's own thread), and one that does not.
+    const s = await openSession(db.sql, deps, { agentId: 'pl:runtime', domain: 'synthetic', originChannel: 'cli' });
+    const draft = (slot: string, brief: string) => db.sql`
+      INSERT INTO message_drafts (id, session_id, agent_id, activation, slot, version, conversation, thread_key, brief, text, text_hash)
+      VALUES (gen_random_uuid(), ${s.id}, 'pl:runtime', 'a', ${slot}, 1, 'sim:other', 'sim:other:1', ${brief}, 'Noted.',
+              ${createHash('sha256').update('Noted.').digest()})`;
+    await draft('quotes', `Tell Sam: ${said}`);
+    await draft('clean', 'Tell Sam the demo moved.');
+
+    const lines: string[] = [];
+    const io = { out: (l: string) => void lines.push(l), err: (l: string) => void lines.push(l) };
+    expect(await runForget(['event', e?.id ?? '', '--confirm'], db.sql, deps, io, { knowledgeDir: k })).toBe(0);
+    expect(lines.at(-1)).toMatch(/1 draft\(s\); 1 note\(s\) redacted/);
+    expect(await db.sql`SELECT slot FROM message_drafts WHERE session_id = ${s.id}`).toEqual([{ slot: 'clean' }]);
+    // The working tree is redacted in the forget's transaction; the commit goes through the queue.
+    expect(readFileSync(join(k, note), 'utf8')).toBe('# A thread\n\n[forgotten]\n- The demo moved to Thursday.\n');
+    const jobs = await db.sql<{ payload: KnowledgeCommit }[]>`SELECT payload FROM jobs WHERE task = 'knowledge.commit' AND status = 'queued'`;
+    expect(jobs.map((j) => j.payload)).toEqual([{ paths: [note], message: 'forget: notes redacted' }]);
+    await knowledgeCommitStage({ sql: db.sql, knowledgeDir: k }, jobs[0]?.payload ?? { paths: [], message: '' });
+    const atHead = execFileSync('git', ['-C', k, 'show', `HEAD:${note}`], { encoding: 'utf8' });
+    expect(atHead).toBe('# A thread\n\n[forgotten]\n- The demo moved to Thursday.\n');
+    expect(execFileSync('git', ['-C', k, 'status', '--porcelain'], { encoding: 'utf8' })).toBe('');
+    // Nothing kept the text: not the audit row, not the job, not the search index rebuilt from HEAD.
+    expect(await scan(db.sql, m)).toEqual([]);
+    const [ix] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM knowledge_files WHERE path = ${note}`;
+    expect(ix?.n).toBeGreaterThan(0);
   });
 
   it('refuses agents\' and other actors\' calls, and unknown targets', async () => {

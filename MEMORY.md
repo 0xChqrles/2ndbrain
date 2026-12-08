@@ -420,6 +420,26 @@ knowledge-repo rewrite are superseded.
   version), evidence, transitions, commitments, entities, and the events, messages, sessions and agents they cite.
   `sbrain import --jsonl` loads it into an empty database only, ids and times preserved. CI checks that export →
   import → export is byte-identical and that the claim graph is the same.
+  *As built (step 4b, D-347):* `sbrain export --out <dir>` writes `memory.jsonl` in format version 2 and
+  `knowledge.bundle` (`git bundle create --all` of the knowledge repository). Version 2 carries every owner thread of
+  the domain with all its messages (version 1 carried only the messages cited as evidence), and its header names the
+  bundle: `knowledge: {bundle_sha256, head, ref}`. A thread's pack, its engine session and lane and
+  `note_committed_at` are host caches and stay behind; so do Writer drafts (operational, §8.2) and the
+  `knowledge_files` index. `sbrain import <dir>` refuses a non-empty database before it touches anything, checks the
+  bundle's sha256, restores the repository (missing or empty: checked out at the bundle's HEAD; at an ancestor of
+  it: moved forward, uncommitted files kept; anything else: refused, unchanged), loads the rows, then rebuilds the
+  search index from the restored HEAD. A version 1 file still imports (`--jsonl`). CI: export → import into an empty
+  instance → export gives the same lines and the same HEAD; only the bundle's sha may differ, git's pack bytes not
+  being stable across repositories.
+  *Forget reaches the notes (D-347, migration 0042):* `memory_forget` also deletes the Writer drafts whose brief, text
+  or feedback shows a forgotten fragment (the 0035 trigger already deletes those answering the event, in its thread or
+  by its sessions), with their Writer run's output, and returns the fragments. `gate/forget.ts` `redactNotes` replaces
+  every line of a file under a `notes/` directory of the knowledge repository (`notes/`, `projects/<slug>/notes/`) that
+  shows one with `[forgotten]`, in the working tree, inside the forget's transaction, and enqueues one
+  `knowledge.commit` job in it, so the line is gone at the next HEAD. The fragments are never stored (not in the audit
+  row, not in the job). The text stays in the repository's history and in older bundles: history is not rewritten
+  (plan Q7; `git revert` of older commits keeps working). Files the curator already merged a note into are not
+  scanned [ASSUMPTION: the curator's merge quotes notes rarely; the issue asks for `notes/`].
 - **Tests:** `test/memory.ops.test.ts` covers the round trip and correction. `test/forget.test.ts` covers erasure:
   after the real pipeline carried a marker into every store and the message is forgotten, the marker is in no text,
   jsonb, array or tsvector column of any table (§8.9 "erased resurrection", database scope).

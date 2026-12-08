@@ -6,13 +6,17 @@
 //                member never executes; an executed bundle keeps its hashes), then
 //                memory_forget (migrations/0011_memory_ops.sql; 0021 wraps it for the step-2 tables, 0023 adds
 //                missions.review and mission_events, 0031 inbound sessions, 0032 drops cases, 0033 consults, 0034
-//                approvals) deletes and wipes, and
+//                approvals, 0042 Writer drafts) deletes and wipes,
+//                redactNotes replaces the lines of the knowledge repository's notes that copy a forgotten fragment, and
+//                the commit goes through the commit queue (D-347), in the same transaction, and
 //                the audit row is appended
 //
 // This module is the only caller of memory_forget (test/writers.test.ts). The audit log holds ids and hashes only, so
 // nothing in it is rewritten.
 
-import type { Sql } from '../core/db.js';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { Db, Sql } from '../core/db.js';
 import { audit, invalidateProposal, type GateDeps } from './gateway.js';
 
 export const FORGET_KINDS = ['event', 'claim', 'source', 'person'] as const;
@@ -75,14 +79,68 @@ export interface ForgetCounts {
   mission_events: number;
   agent_notifications: number;
   background_runs: number;
+  /** Writer drafts deleted because they copied a fragment (migration 0042, D-347). */
+  drafts: number;
+  /** Note files in the knowledge repository whose lines were redacted (D-347). */
+  notes: number;
+}
+
+/** What the gate needs to reach the notes (D-347): the repository and the commit queue (orch fills it; the gate calls no git). */
+export interface ForgetNotes {
+  dir: string;
+  /** Enqueues the commit of `paths` (relative to `dir`) in the forget's transaction. */
+  commit: (tx: Db, paths: string[], key: string) => Promise<unknown>;
+}
+
+const FORGOTTEN = '[forgotten]';
+
+/** A note: a file under a `notes/` directory of the repository (`notes/…`, `projects/<slug>/notes/…`; MEMORY §8.1). */
+function noteFiles(dir: string, rel = ''): string[] {
+  const out: string[] = [];
+  let entries;
+  try {
+    entries = readdirSync(join(dir, rel), { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const e of entries) {
+    if (e.name.startsWith('.')) continue;
+    const path = rel === '' ? e.name : `${rel}/${e.name}`;
+    if (e.isDirectory()) out.push(...noteFiles(dir, path));
+    else if (e.isFile() && path.split('/').slice(0, -1).includes('notes')) out.push(path);
+  }
+  return out;
+}
+
+/**
+ * Replaces every line of the notes in `dir` (the working tree) that shows one of `fragments` with `[forgotten]`, as
+ * redact_lines does for briefs (D-212): whitespace runs collapsed, lower-cased. Returns the paths changed, relative.
+ */
+export function redactNotes(dir: string, fragments: readonly string[]): string[] {
+  if (fragments.length === 0 || !existsSync(dir)) return [];
+  const changed: string[] = [];
+  for (const path of noteFiles(dir)) {
+    const text = readFileSync(join(dir, path), 'utf8');
+    let hit = false;
+    const lines = text.split('\n').map((l) => {
+      const norm = l.replace(/\s+/g, ' ').toLowerCase();
+      if (!fragments.some((f) => norm.includes(f))) return l;
+      hit = true;
+      return FORGOTTEN;
+    });
+    if (!hit) continue;
+    writeFileSync(join(dir, path), lines.join('\n'));
+    changed.push(path);
+  }
+  return changed;
 }
 
 export type ForgetResult = { ok: true; actionId: string; invalidated: number; counts: ForgetCounts;
   /** sha256 of attachment files whose rows were deleted; the caller deletes the blobs nothing references any more. */
   files: string[] } | { ok: false; error: string };
 
-export async function forget(sql: Sql, deps: GateDeps, input: { kind: ForgetKind; target: string; channel: 'cli' })
-  : Promise<ForgetResult> {
+export async function forget(sql: Sql, deps: GateDeps, input: { kind: ForgetKind; target: string; channel: 'cli' },
+  opts: { notes?: ForgetNotes | null } = {}): Promise<ForgetResult> {
   void deps;
   try {
     return await sql.begin(async (tx) => {
@@ -98,10 +156,16 @@ export async function forget(sql: Sql, deps: GateDeps, input: { kind: ForgetKind
         await invalidateProposal(tx, p.id, 'forgotten');
         invalidated++;
       }
-      const [r] = await tx<{ out: ForgetCounts & { files: string[] } }[]>`
+      const [r] = await tx<{ out: Omit<ForgetCounts, 'notes'> & { files: string[]; fragments: string[] } }[]>`
         SELECT memory_forget('gate:owner', ${input.kind}, ${input.target}, ${actionId}) AS out`;
       if (!r) throw new Error('memory_forget returned nothing');
-      const { files, ...counts } = r.out;
+      // The fragments are content: they reach the notes and are never stored (not in the audit row, not in a job).
+      const { files, fragments, ...rest } = r.out;
+      // The notes are redacted in the working tree before the transaction commits, so a crash after it never leaves a
+      // note unredacted (the fragments are gone with the rows); the commit job is enqueued in it.
+      const notes = opts.notes ? redactNotes(opts.notes.dir, fragments) : [];
+      if (opts.notes && notes.length > 0) await opts.notes.commit(tx, notes, `forget:${actionId}`);
+      const counts: ForgetCounts = { ...rest, notes: notes.length };
       await audit(tx, { actor: `owner:${input.channel}`, event: 'memory.forget', ref: actionId,
         payload: { kind: input.kind, target: input.target, invalidated, ...counts } });
       return { ok: true as const, actionId, invalidated, counts, files };

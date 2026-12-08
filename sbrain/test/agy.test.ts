@@ -98,6 +98,16 @@ describe('the agy step engine (runner/agy.ts)', () => {
       .rejects.toMatchObject({ code: 'invalid_output' });
   });
 
+  it('each run\'s saved conversation is deleted from agy\'s home once it returned (D-356), one clean per attempt', async () => {
+    const cleaned = join(fresh('cl'), 'c.log');
+    const state = join(fresh('st'), 'n');
+    const engine = createAgyStepEngine({ lane: lane(), parentEnv: parentEnv({ AGY_FAKE_CLEANED: cleaned, AGY_FAKE_STATE: state, AGY_FAKE_MODE: 'invalid-then-ok' }) });
+    expect((await engine.run(spec(), AUTH)).output).toEqual({ text: 'hello' });
+    expect(readFileSync(cleaned, 'utf8').trim().split('\n'))
+      .toEqual(['conversations clean -y c74e1692-404f-4b07-80fe-40d27ed57c05', 'conversations clean -y c74e1692-404f-4b07-80fe-40d27ed57c05']);
+    expect(readFileSync(state, 'utf8')).toBe('2'); // the cleans are not runs
+  });
+
   it('the model\'s JSON answer that agy put as text into a field is unwrapped; with no structured_output, the response\'s last line', async () => {
     const run = (mode: string) => createAgyStepEngine({ lane: lane(), parentEnv: parentEnv({ AGY_FAKE_MODE: mode, AGY_FAKE_OUTPUT: '{"text":"thanks, glad it worked"}' }) })
       .run(spec(), AUTH);
@@ -151,6 +161,13 @@ describe('the agy step engine (runner/agy.ts)', () => {
     const e = await caught;
     expect(Date.now() - t0).toBeLessThan(1000);
     expect(e).toMatchObject({ code: 'killed' });
+  });
+
+  it('a Writer draft that is JSON or a code block is invalid output (D-356), a plain message is not', async () => {
+    const { WriterOutput } = await import('../src/core/protocol.js');
+    expect(WriterOutput.safeParse({ v: 1, text: '{"reply": "Hi Sam"}' }).success).toBe(false);
+    expect(WriterOutput.safeParse({ v: 1, text: '  ```json\n{"text":"hi"}\n```' }).success).toBe(false);
+    expect(WriterOutput.safeParse({ v: 1, text: 'Hi Sam, the build is green {finally}' }).success).toBe(true);
   });
 
   it('model and prompt helpers: the level suffix, a system text too large for a rule file goes in the prompt', () => {

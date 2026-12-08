@@ -8,11 +8,18 @@
 //                   | wrapped (the model's JSON answer put as text into the schema's `text`, as seen live) | response-only
 //                   (no structured_output: the message, then the object on its own line)
 //   AGY_FAKE_USAGE  ok | exhausted | signed-out | garbage (the `usage` subcommand)
+//   AGY_FAKE_CLEANED a file the `conversations clean` calls are appended to
 //   AGY_FAKE_STATE  a file counting calls; AGY_FAKE_OUTPUT the structured answer (JSON)
 
 import { appendFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 
 const argv = process.argv.slice(2);
+// `agy conversations clean -y <id>` (runner/agy.ts deletes each run's conversation): recorded in AGY_FAKE_CLEANED, not
+// counted as a call.
+if (argv[0] === 'conversations') {
+  if (process.env.AGY_FAKE_CLEANED) appendFileSync(process.env.AGY_FAKE_CLEANED, `${argv.join(' ')}\n`);
+  process.exit(0);
+}
 const state = process.env.AGY_FAKE_STATE;
 let n = 0;
 if (state) {

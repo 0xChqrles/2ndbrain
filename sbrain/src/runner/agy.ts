@@ -31,6 +31,9 @@
 // anything else → `upstream`. Usage: provider google, the model id, tokens (input net of cache reads, output net of
 // thinking, as the gemini engine reports them), no dollars; `onCall` (serve: the agy poller's) writes one ledger row per
 // call and re-reads the plan's windows.
+// Forget: agy saves every run as a conversation in its home (about 480 KB each, checked live 2026-12-08). The draft is
+// already sbrain's (gate/drafts.ts), so once a run has returned, `agy conversations clean -y <conversation_id>` deletes
+// it (D-356): agy's home never fills up with copies of the owner's messages. A failed delete is logged, never the step's error.
 
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -320,6 +323,19 @@ export interface AgyStepOptions {
   log?: Logger;
 }
 
+/** A conversation id as agy prints it (a UUID); anything else is never passed to `clean`. */
+export const AGY_CONVERSATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** Deletes one run's saved conversation from agy's home (D-356). Never throws: a failure is logged. */
+async function forgetConversation(o: AgyStepOptions, id: string, cwd: string): Promise<void> {
+  try {
+    const r = await runAgy(o.lane.bin, ['conversations', 'clean', '-y', id], '', agyEnv(o.lane.home, o.parentEnv), cwd, o.idleMs ?? STEP_IDLE_MS);
+    if (r.code !== 0 || /error/i.test(r.stderr)) o.log?.warn('agy_conversation_not_deleted', { code: r.code, stderr: r.stderr.trim().slice(0, 200) });
+  } catch (e) {
+    o.log?.warn('agy_conversation_not_deleted', { error: e instanceof Error ? e.message.slice(0, 200) : String(e) });
+  }
+}
+
 export function createAgyStepEngine(o: AgyStepOptions): StepEngine {
   const idleMs = o.idleMs ?? STEP_IDLE_MS;
   const halted = (): boolean => o.haltSentinel !== undefined && existsSync(o.haltSentinel);
@@ -351,6 +367,10 @@ export function createAgyStepEngine(o: AgyStepOptions): StepEngine {
             } catch (e) {
               o.log?.warn('agy_call_not_metered', { error: e instanceof Error ? e.message.slice(0, 200) : String(e) });
             }
+          }
+          const conversation = outcome.result?.['conversation_id'];
+          if (typeof conversation === 'string' && AGY_CONVERSATION_ID.test(conversation) && !halted()) {
+            await forgetConversation(o, conversation, cwd);
           }
           return parseAgyOutcome(outcome, model, halted());
         } finally {

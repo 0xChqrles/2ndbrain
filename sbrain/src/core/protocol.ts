@@ -96,7 +96,9 @@ export function qreadSchemaFor(candidates: { projects: readonly string[]; people
 
 export const WriterOutput = z.object({
   v: z.literal(1),
-  text: z.string().min(1),
+  // The message itself, never a JSON object or a code fence around it: agy can put the model's own JSON answer into
+  // the field (seen live 2026-12-08, D-356). Such a draft is invalid output, rewritten once with the note.
+  text: z.string().min(1).refine((t) => !/^\s*(\{|```)/.test(t), 'text must be the message itself, not JSON or a code block'),
 });
 export type WriterOutput = z.infer<typeof WriterOutput>;
 

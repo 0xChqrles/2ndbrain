@@ -23,6 +23,12 @@
 //                   routed while its conversation's job runs is never left without one; two jobs of one conversation
 //                   never run at once (the later defers)
 //
+//   migrateQueuedQreads  `sbrain absorb migrate` (D-350): on a live instance, the `qread` jobs queued before the
+//                   activation dates existed move to the pass, in one transaction: the route record says `absorb`, the
+//                   job is deleted, the conversation's job enqueued; the soft pause is set (or the owner's marked) and
+//                   one `absorb:end:<mark>` job clears it (absorbEndStage) once no other absorb job is pending
+//   absorbStatus    `sbrain absorb status`: per source, what is routed to the pass, read, and pending
+//
 // Crashes and halts: a run that did not finish is dropped with its worktree and made again (its effects are confined to
 // the worktree). A run that finished stored its branch commit: a restart before the merge merges it; a restart after
 // it finds the watermark naming the run and only stores (the commitments once, by their keys). Nothing is sent: the
@@ -36,6 +42,8 @@ import type { Db, Sql } from '../core/db.js';
 import { sha256, type JsonObject } from '../core/hash.js';
 import { isClaudeLane } from '../core/lanes.js';
 import { uuidOf } from '../gate/drafts.js';
+import { audit } from '../gate/gateway.js';
+import { clearPause, pauseUntil } from '../gate/halt.js';
 import { SESSION_IDLE_MS } from '../harness/driver.js';
 import { ensurePersonFile } from '../harness/knowledge.js';
 import { outputJsonSchema } from '../runner/engine.js';
@@ -62,6 +70,9 @@ const CONFLICT_WAIT_MS = 60_000;
 
 /** The `absorb` job's payload: a conversation of a source, or the source's STYLE.md pass. */
 export type AbsorbJob = { source: string; conversation: string } | { source: string; style: true };
+
+/** The job that ends a migration's pause (D-350): it runs when no other absorb job is pending. */
+export interface AbsorbEndJob { end: string }
 
 const isStyle = (j: AbsorbJob): j is { source: string; style: true } => 'style' in j;
 const jobKeyOf = (j: AbsorbJob): string => `absorb:${j.source}:${isStyle(j) ? 'style' : j.conversation}`;
@@ -455,4 +466,139 @@ export async function absorbRuns(sql: Sql, key: string): Promise<{ ref: string; 
   return sql<{ ref: string; status: string; manifest: JsonObject }[]>`
     SELECT trigger_ref::text AS ref, status, context_manifest AS manifest FROM runs
     WHERE agent_id = ${CURATOR_AGENT} AND trigger_kind = 'absorb' AND context_manifest->>'key' = ${key} ORDER BY started_at, id`;
+}
+
+// ─────────────────────────────── the live-instance migration (D-350) ───────────────────────────────
+
+/** How long the end job waits between two looks at the pending absorb jobs. */
+const END_WAIT_MS = 30_000;
+export const ABSORB_ACTOR = 'system:absorb';
+
+/**
+ * The `absorb:end:<mark>` job: once no other absorb job is queued or running, the pause the migration marked is
+ * cleared (`clearPause` with the mark: a pause the owner set again since is kept). Under a halt it is not claimed.
+ */
+export async function absorbEndStage(deps: Pick<OrchDeps, 'sql' | 'log'>, job: AbsorbEndJob, jobId: string | null): Promise<'cleared' | 'kept'> {
+  const { sql } = deps;
+  const [busy] = await sql`
+    SELECT 1 FROM jobs WHERE task = 'absorb' AND status IN ('queued', 'running') AND id::text <> ${jobId ?? ''}
+      AND NOT (payload ? 'end') LIMIT 1`;
+  if (busy) throw new DeferJobError('absorb: the pass is not over', END_WAIT_MS);
+  const r = await clearPause(sql, { actor: ABSORB_ACTOR }, job.end);
+  deps.log?.info('absorb: the pass is over', { mark: job.end, pause: r.ok ? 'cleared' : r.reason });
+  return r.ok ? 'cleared' : 'kept';
+}
+
+export interface AbsorbMigration {
+  dryRun: boolean;
+  /** Sources whose activation was set by `--activated-at`. */
+  activated: string[];
+  /** `qread` jobs deleted, their events routed to the pass. */
+  jobs: number;
+  /** Conversations they belong to, and how many of them got a new `absorb` job (the others had one pending). */
+  conversations: number;
+  enqueued: number;
+  /** `qread` jobs left queued: their events are from after their source's activation. */
+  kept: number;
+  /** The pause: set, the owner's marked, or none (a hard halt, or nothing to absorb). */
+  pause: 'set' | 'marked' | 'halted' | 'none';
+  mark: string | null;
+}
+
+class DryRun extends Error {
+  readonly result: AbsorbMigration;
+  constructor(result: AbsorbMigration) {
+    super('dry run');
+    this.result = result;
+  }
+}
+
+/**
+ * Moves the queued Q-reads of history to the pass (see the header), in one transaction; `dryRun` rolls it back after
+ * counting. Idempotent: a second run finds no such job and changes nothing. A job running under a live lease is left
+ * alone (serve is stopped first: the runbook in deploy/README.md); one whose event has a `qread` record was read.
+ */
+export async function migrateQueuedQreads(sql: Sql, opts: { dryRun?: boolean; activatedAt?: Date; source?: string;
+  actor?: string } = {}): Promise<AbsorbMigration> {
+  const actor = opts.actor ?? 'owner:cli';
+  const source = opts.source ?? null;
+  try {
+    return await sql.begin(async (tx) => {
+      const activated = opts.activatedAt === undefined ? [] : (await tx<{ id: string }[]>`
+        UPDATE sources SET activated_at = ${opts.activatedAt} WHERE connector <> 'sim' AND (${source}::text IS NULL OR id = ${source}::text)
+        RETURNING id`).map((r) => r.id).sort();
+      const rows = await tx<{ job: string; event: string; source: string; conversation: string }[]>`
+        SELECT j.id::text AS job, e.id::text AS event, e.source_id AS source, n.result->'conversation'->>'key' AS conversation
+        FROM jobs j
+          JOIN events e ON e.id = (j.payload->>'event_id')::uuid
+          JOIN sources s ON s.id = e.source_id
+          JOIN event_stages n ON n.event_id = e.id AND n.stage = 'normalize'
+        WHERE j.task = 'qread' AND (j.status = 'queued' OR (j.status = 'running' AND j.lease_until < now()))
+          AND e.occurred_at < s.activated_at AND (${source}::text IS NULL OR e.source_id = ${source}::text)
+          AND n.result->'conversation'->>'key' IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM event_stages q WHERE q.event_id = e.id AND q.stage = 'qread')
+        ORDER BY e.occurred_at, e.id
+        FOR UPDATE OF j`;
+      const conversations = new Map<string, AbsorbJob>();
+      for (const r of rows) conversations.set(`${r.source}\u0000${r.conversation}`, { source: r.source, conversation: r.conversation });
+      if (rows.length > 0) {
+        const events = rows.map((r) => r.event);
+        await tx`UPDATE event_stages SET result = result || ${tx.json({ next: 'absorb', migrated_from: 'qread' })}
+                 WHERE stage = 'route' AND event_id = ANY(${events}::uuid[])`;
+        await tx`DELETE FROM jobs WHERE id = ANY(${rows.map((r) => r.job)}::bigint[])`;
+      }
+      let enqueued = 0;
+      for (const job of conversations.values()) {
+        if (await enqueue(tx, 'absorb', job as unknown as JsonObject, { jobKey: jobKeyOf(job) }) !== null) enqueued += 1;
+      }
+      const [k] = await tx<{ n: number }[]>`SELECT count(*)::int AS n FROM jobs WHERE task = 'qread' AND status = 'queued'`;
+      let pause: AbsorbMigration['pause'] = 'none';
+      let mark: string | null = null;
+      if (rows.length > 0) {
+        mark = randomUUID();
+        pause = await pauseUntil(tx, { actor, reason: 'absorb pass', mark });
+        if (pause === 'halted') mark = null;
+        else await enqueue(tx, 'absorb', { end: mark }, { jobKey: `absorb:end:${mark}` });
+      }
+      const result: AbsorbMigration = { dryRun: opts.dryRun === true, activated, jobs: rows.length, conversations: conversations.size,
+        enqueued, kept: k?.n ?? 0, pause, mark };
+      await audit(tx, { actor, event: 'absorb.migrate', payload: { ...result, activated: result.activated.length } as unknown as JsonObject });
+      if (opts.dryRun) throw new DryRun(result);
+      return result;
+    });
+  } catch (e) {
+    if (e instanceof DryRun) return e.result;
+    throw e;
+  }
+}
+
+export interface AbsorbSourceStatus {
+  source: string;
+  connector: string;
+  activatedAt: Date | null;
+  /** Messages routed to the pass, and how many of them were read. */
+  routed: number;
+  absorbed: number;
+  queued: number;
+  running: number;
+  failed: number;
+}
+
+/** `sbrain absorb status`: per source, the pass's progress; the pause and the end jobs pending. */
+export async function absorbStatus(sql: Sql): Promise<{ sources: AbsorbSourceStatus[]; pause: string; endsWith: string | null; ends: number }> {
+  const sources = await sql<AbsorbSourceStatus[]>`
+    SELECT s.id AS source, s.connector, CASE WHEN s.activated_at = '-infinity' THEN NULL ELSE s.activated_at END AS "activatedAt",
+      (SELECT count(*)::int FROM events e JOIN event_stages r ON r.event_id = e.id AND r.stage = 'route' AND r.result->>'next' = 'absorb'
+       WHERE e.source_id = s.id) AS routed,
+      (SELECT count(*)::int FROM events e JOIN event_stages r ON r.event_id = e.id AND r.stage = 'route' AND r.result->>'next' = 'absorb'
+       WHERE e.source_id = s.id AND EXISTS (SELECT 1 FROM event_stages a WHERE a.event_id = e.id AND a.stage = 'absorb')) AS absorbed,
+      (SELECT count(*)::int FROM jobs j WHERE j.task = 'absorb' AND j.payload->>'source' = s.id AND j.status = 'queued') AS queued,
+      (SELECT count(*)::int FROM jobs j WHERE j.task = 'absorb' AND j.payload->>'source' = s.id AND j.status = 'running') AS running,
+      (SELECT count(*)::int FROM jobs j WHERE j.task = 'absorb' AND j.payload->>'source' = s.id AND j.status = 'failed') AS failed
+    FROM sources s ORDER BY s.id`;
+  const [flag] = await sql<{ level: string | null; ends: string | null }[]>`
+    SELECT value->>'level' AS level, value->>'ends_with' AS ends FROM system_flags WHERE key = 'halt'`;
+  const [e] = await sql<{ n: number }[]>`
+    SELECT count(*)::int AS n FROM jobs WHERE task = 'absorb' AND payload ? 'end' AND status IN ('queued', 'running')`;
+  return { sources, pause: flag?.level ?? 'missing', endsWith: flag?.ends ?? null, ends: e?.n ?? 0 };
 }

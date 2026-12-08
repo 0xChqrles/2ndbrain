@@ -21,7 +21,7 @@ import { normalizeStage, qreadStage, routeStage } from './stages.js';
 import { knowledgeCommitStage, reindex } from './knowledge.js';
 import { noteStage } from './notes.js';
 import { curatorStage, curatorTick, isCuratorRoot } from './curator.js';
-import { absorbStage } from './absorb.js';
+import { absorbEndStage, absorbStage } from './absorb.js';
 import type { OrchDeps } from './support.js';
 
 const Uuid = z.uuid();
@@ -84,10 +84,13 @@ export function pipelineHandlers(deps: OrchDeps): Handlers {
       await curatorStage(deps, payload(z.object({ root: z.string().refine(isCuratorRoot), date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) }), j),
         j.signal);
     },
-    // A conversation's history (or a source's STYLE.md pass) read into knowledge/, one slice per activation (D-349).
+    // A conversation's history (or a source's STYLE.md pass) read into knowledge/, one slice per activation (D-349); or
+    // the end of a live-instance migration's pass, which clears the pause it marked (D-350).
     absorb: async (j) => {
-      await absorbStage(deps, payload(z.union([z.object({ source: z.string().min(1), conversation: z.string().min(1) }).strict(),
-        z.object({ source: z.string().min(1), style: z.literal(true) }).strict()]), j), j.id, j.signal);
+      const p = payload(z.union([z.object({ source: z.string().min(1), conversation: z.string().min(1) }).strict(),
+        z.object({ source: z.string().min(1), style: z.literal(true) }).strict(), z.object({ end: z.string().min(1) }).strict()]), j);
+      if ('end' in p) await absorbEndStage(deps, p, j.id);
+      else await absorbStage(deps, p, j.id, j.signal);
     },
   };
 }

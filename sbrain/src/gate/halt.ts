@@ -13,6 +13,8 @@
 //
 // setPause / clearPause (M3, issue #31; §9.8 "/pause (soft)", D-196): flag `soft`. A pause starts no new activation
 // (orch's worker claims no model task) but leaves the gate working: queued actions still execute. It never downgrades a hard halt, and clearing it never clears one.
+// pauseUntil (D-350): the pause of a live-instance migration, marked `ends_with` <mark> on the flag (an owner's pause
+// already on gets the mark), so code clears that pause, and no other, when the work it waited for is done.
 
 import { existsSync } from 'node:fs';
 import type { Db, Sql } from '../core/db.js';
@@ -113,7 +115,7 @@ export async function haltFlag(sql: Sql): Promise<{ level: string | null; reason
   return row ?? null;
 }
 
-export type PauseResult = { ok: true } | { ok: false; reason: 'halted' | 'not_paused' | 'already_paused' };
+export type PauseResult = { ok: true } | { ok: false; reason: 'halted' | 'not_paused' | 'already_paused' | 'not_marked' };
 
 /** Sets the soft pause (`/pause`, `sbrain pause`). Refused while hard-halted: the halt is stronger. */
 export async function setPause(sql: Sql, input: HaltInput): Promise<PauseResult> {
@@ -131,16 +133,43 @@ export async function setPause(sql: Sql, input: HaltInput): Promise<PauseResult>
   });
 }
 
-/** Ends a soft pause (`/unpause`, `sbrain unpause`). A hard halt is left alone: only `resume --confirm` clears it. */
-export async function clearPause(sql: Sql, input: HaltInput): Promise<PauseResult> {
+/**
+ * Ends a soft pause (`/unpause`, `sbrain unpause`). A hard halt is left alone: only `resume --confirm` clears it.
+ * `mark`: only the pause `pauseUntil` marked with it (code ending its own pause, D-350); a pause set again since is kept.
+ */
+export async function clearPause(sql: Sql, input: HaltInput, mark?: string): Promise<PauseResult> {
   return sql.begin(async (tx) => {
-    const [row] = await tx<{ level: string | null }[]>`SELECT value->>'level' AS level FROM system_flags WHERE key = 'halt' FOR UPDATE`;
+    const [row] = await tx<{ level: string | null; ends: string | null }[]>`
+      SELECT value->>'level' AS level, value->>'ends_with' AS ends FROM system_flags WHERE key = 'halt' FOR UPDATE`;
     if (row?.level !== 'soft') return { ok: false, reason: row?.level === 'none' ? 'not_paused' : 'halted' };
+    if (mark !== undefined && row.ends !== mark) return { ok: false, reason: 'not_marked' };
     await tx`UPDATE system_flags SET value = ${tx.json({ level: 'none' })}, updated_by = ${input.actor}, updated_at = now()
              WHERE key = 'halt'`;
-    await audit(tx, { actor: input.actor, event: 'system.unpause', payload: null });
+    await audit(tx, { actor: input.actor, event: 'system.unpause', payload: mark === undefined ? null : { mark } });
     return { ok: true };
   });
+}
+
+/**
+ * The soft pause of a live-instance migration (D-350), in the caller's transaction: set and marked when nothing is on,
+ * marked when the owner's pause is on (it then ends with the work), left alone under a hard halt.
+ */
+export async function pauseUntil(tx: Db, input: HaltInput & { mark: string }): Promise<'set' | 'marked' | 'halted'> {
+  const [row] = await tx<{ level: string | null }[]>`SELECT value->>'level' AS level FROM system_flags WHERE key = 'halt' FOR UPDATE`;
+  if (row !== undefined && row.level !== 'none' && row.level !== 'soft') return 'halted';
+  const reason = clip(input.reason);
+  if (row?.level === 'soft') {
+    await tx`UPDATE system_flags SET value = value || ${tx.json({ ends_with: input.mark })}, updated_by = ${input.actor}, updated_at = now()
+             WHERE key = 'halt'`;
+  } else {
+    const value = { level: 'soft', reason, at: new Date().toISOString(), ends_with: input.mark };
+    await tx`
+      INSERT INTO system_flags (key, value, updated_by) VALUES ('halt', ${tx.json(value)}, ${input.actor})
+      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = now()`;
+  }
+  await audit(tx, { actor: input.actor, event: 'system.pause', payload: { mark: input.mark, ...(reason === null ? {} : { reason }),
+    kept: row?.level === 'soft' } });
+  return row?.level === 'soft' ? 'marked' : 'set';
 }
 
 /** `hard` (halted: the sentinel, the flag, or an unreadable/missing flag), `soft` (paused) or `none`. */

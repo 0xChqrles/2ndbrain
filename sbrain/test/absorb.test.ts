@@ -16,7 +16,11 @@ import { m0Registry } from '../src/gate/actions.js';
 import type { GateDeps } from '../src/gate/gateway.js';
 import { ensureKnowledgeRepo } from '../src/harness/knowledge.js';
 import { backgroundSystemAppend } from '../src/harness/prompt.js';
-import { ABSORB_SCHEMA, absorbKey, absorbRuns, absorbStage, parseAbsorbResult, type AbsorbJob } from '../src/orch/absorb.js';
+import { runAbsorb } from '../src/cli/absorb.js';
+import { controlLevel } from '../src/gate/halt.js';
+import { ABSORB_SCHEMA, absorbEndStage, absorbKey, absorbRuns, absorbStage, migrateQueuedQreads, parseAbsorbResult,
+  type AbsorbJob } from '../src/orch/absorb.js';
+import { claimableTasks } from '../src/orch/control.js';
 import { selectBrief } from '../src/orch/brief.js';
 import { DeferJobError, drainJobs } from '../src/orch/jobs.js';
 import type { AgentRunInput, AgentRunPort } from '../src/orch/ports.js';
@@ -279,6 +283,99 @@ describe.skipIf(!TEST_DB_URL)('the absorb pass (live database, real repository)'
     await expect(absorbStage(deps, job(), randomId())).rejects.toThrow(/another job of this conversation runs/);
     expect(await absorbStage(deps, job(), running?.id ?? null)).toBe('absorbed');
     expect(runs).toHaveLength(1);
+  });
+
+  // ─────────────── the live-instance migration (plan commit 21, D-350) ───────────────
+
+  /**
+   * Messages stored and routed `qread` before activation dates existed, each with its queued Q-read job: `n` messages
+   * over `conversations` conversations of the sim source, `at` + `minutes` apart. Returns their event ids.
+   */
+  const routedForQread = async (tag: string, n: number, conversations: number, at: Date): Promise<string[]> => {
+    const rows = await db.sql<{ id: string }[]>`
+      INSERT INTO events (source_id, domain, direction, object_key, object_version, occurred_at, text, content_hash, origin, scope)
+      SELECT 'sim', s.domain, 'in', ${tag} || '-' || i, 1, ${at}::timestamptz + i * interval '1 minute', 'history ' || i,
+             sha256(convert_to(${tag} || i, 'UTF8')), 'external', 'main'
+      FROM generate_series(1, ${n}::int) i, sources s WHERE s.id = 'sim'
+      RETURNING id::text`;
+    const ids = rows.map((r) => r.id);
+    await db.sql`
+      INSERT INTO event_stages (event_id, stage, result)
+      SELECT e.id, 'normalize', jsonb_build_object('conversation', jsonb_build_object('key',
+               'sim:' || ${tag} || ':' || (split_part(e.object_key, '-', 2)::int % ${conversations}::int), 'title', 'old chat'))
+      FROM events e WHERE e.id = ANY(${ids}::uuid[])`;
+    await db.sql`INSERT INTO event_stages (event_id, stage, result) SELECT id, 'route', '{"next": "qread"}' FROM unnest(${ids}::uuid[]) id`;
+    await db.sql`INSERT INTO jobs (task, payload, job_key) SELECT 'qread', jsonb_build_object('event_id', id), 'event:' || id || ':qread'
+                 FROM unnest(${ids}::uuid[]) id`;
+    return ids;
+  };
+
+  it('moves 3,100 queued Q-reads of history over 40 conversations to 40 absorb jobs, once; newer messages keep theirs', async () => {
+    const old = await routedForQread('mig', 3_100, 40, ago(10));
+    const recent = await routedForQread('new', 5, 1, new Date(ACT.getTime() + 60_000));
+    const lines: string[] = [];
+    const io = { out: (l: string) => lines.push(l), err: (l: string) => lines.push(`ERR ${l}`) };
+
+    // The dry run counts and changes nothing.
+    expect(await runAbsorb(['migrate', '--dry-run'], db.sql, io)).toBe(0);
+    expect(lines.join('\n')).toContain('dry run: 3100 queued Q-reads of history would move to the absorb pass, over 40 conversations (40 new absorb jobs); 5 Q-reads of newer messages kept');
+    expect(await db.sql`SELECT count(*)::int AS n FROM jobs WHERE task = 'qread'`).toEqual([{ n: 3_105 }]);
+    expect(await controlLevel(db.sql)).toBe('none');
+
+    const r = await migrateQueuedQreads(db.sql);
+    expect(r).toMatchObject({ dryRun: false, activated: [], jobs: 3_100, conversations: 40, enqueued: 40, kept: 5, pause: 'set' });
+    const qreads = await db.sql<{ event: string }[]>`SELECT payload->>'event_id' AS event FROM jobs WHERE task = 'qread'`;
+    expect(qreads.map((q) => q.event).sort()).toEqual([...recent].sort());
+    expect(await db.sql`SELECT count(*)::int AS n FROM jobs WHERE task = 'absorb' AND payload ? 'conversation'`).toEqual([{ n: 40 }]);
+    expect(await db.sql`SELECT payload FROM jobs WHERE task = 'absorb' AND payload ? 'end'`).toEqual([{ payload: { end: r.mark } }]);
+    expect(await db.sql`SELECT count(*)::int AS n FROM event_stages WHERE stage = 'route' AND result->>'next' = 'absorb'
+                        AND event_id = ANY(${old}::uuid[])`).toEqual([{ n: 3_100 }]);
+    expect(await controlLevel(db.sql)).toBe('soft');
+
+    // A second run changes nothing: no job, no pause mark, no second end job.
+    expect(await migrateQueuedQreads(db.sql)).toMatchObject({ jobs: 0, conversations: 0, enqueued: 0, kept: 5, pause: 'none', mark: null });
+    expect(await db.sql`SELECT count(*)::int AS n FROM jobs WHERE task = 'absorb'`).toEqual([{ n: 41 }]);
+
+    lines.length = 0;
+    expect(await runAbsorb(['status'], db.sql, io)).toBe(0);
+    expect(lines.find((l) => l.startsWith('sim '))).toContain('jobs 40 queued, 0 running, 0 failed');
+    expect(lines.at(-1)).toBe(`pause: soft (ends with the absorb pass ${r.mark}); 1 end job pending`);
+    await db.sql`UPDATE system_flags SET value = '{"level": "none"}' WHERE key = 'halt'`;
+  });
+
+  it('under its pause the pass runs and Q-read waits; the pause ends with the last absorb job', async () => {
+    const old = await routedForQread('pz', 6, 3, ago(3));
+    const recent = await routedForQread('pn', 1, 1, new Date(ACT.getTime() + 60_000));
+    const r = await migrateQueuedQreads(db.sql);
+    expect(r).toMatchObject({ jobs: 6, conversations: 3, pause: 'set' });
+    const ran: string[] = [];
+    script = async (i) => {
+      ran.push(`absorb ${eventsIn(transcriptOf(i)).length}`);
+      return JSON.stringify({ report: 'ok', commitments: [], asks: [] });
+    };
+    const all = pipelineHandlers(deps);
+    const absorb = all.absorb;
+    if (!absorb) throw new Error('no absorb handler');
+    await drainJobs(db.sql, { backoffMs: () => 0, taskFilter: claimableTasks(deps), handlers: {
+      absorb: async (j) => {
+        if ('end' in j.payload) ran.push(`end under ${await controlLevel(db.sql)}`);
+        await absorb(j);
+      },
+      qread: async (j) => { ran.push(`qread ${String(j.payload['event_id'] === recent[0])} under ${await controlLevel(db.sql)}`); } } });
+    expect(ran).toEqual(['absorb 2', 'absorb 2', 'absorb 2', 'end under soft', 'qread true under none']);
+    expect(await db.sql`SELECT count(*)::int AS n FROM event_stages WHERE stage = 'absorb' AND event_id = ANY(${old}::uuid[])`).toEqual([{ n: 6 }]);
+    expect(await db.sql`SELECT actor, payload FROM audit_log WHERE event = 'system.unpause' ORDER BY seq DESC LIMIT 1`)
+      .toEqual([{ actor: 'system:absorb', payload: { mark: r.mark } }]);
+  });
+
+  it('a pause the owner set again after the migration is kept when the pass ends', async () => {
+    await routedForQread('po', 1, 1, ago(1));
+    const r = await migrateQueuedQreads(db.sql);
+    expect(r.pause).toBe('set');
+    await db.sql`UPDATE system_flags SET value = '{"level": "soft", "reason": "mine"}' WHERE key = 'halt'`;
+    await db.sql`DELETE FROM jobs WHERE task = 'absorb' AND payload ? 'conversation'`;
+    expect(await absorbEndStage(deps, { end: r.mark ?? '' }, null)).toBe('kept');
+    expect(await controlLevel(db.sql)).toBe('soft');
   });
 });
 

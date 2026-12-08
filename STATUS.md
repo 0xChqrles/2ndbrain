@@ -32,6 +32,10 @@ the step 2 and step 4 live checks below there, on the real accounts. Step 2 was 
   main agent answers); a second turn less than 5 min after the first reads at least the pack from cache (the proxy
   ledger's `cache_read_input_tokens` of that turn ≥ the pack's tokens), and a `/mode` switch keeps
   `threads.pack_hash`.
+- *Live-instance migration of the queued Q-reads* (D-350): deploy step 4b on the VPS with the runbook in
+  `deploy/README.md` ("Deploying step 4b on a running instance"): `deploy.sh --no-restart`, `sbrain absorb migrate
+  --dry-run`, `sbrain absorb migrate`, start serve; `sbrain absorb status` until every source reads `absorbed n/n`;
+  the pause then ends by itself and the first brief lists the recent unanswered asks from history. Not run yet.
 
 ### Step 2, "Unblock" (built 2026-12-05 on branch `unblock`, merged in PR #82 on 2026-12-07; plan `docs/plans/step2-unblock.md`; D-249 to D-284)
 

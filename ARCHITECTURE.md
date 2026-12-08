@@ -536,7 +536,11 @@ As built (M0–M1, D-63, D-75, D-141), with two changes:
   `knowledge/`, a slice at a time: a memory job of agent `curator` in a worktree, merged by code; it records the
   commitments it found once and lists recent unanswered asks in the first brief after the pass. Nothing from history
   is proposed or sent. A message routed while its conversation's job runs gets a second job (`…:again`) that waits
-  for the first, so none is left unread.
+  for the first, so none is left unread. The `absorb` task runs under a pause, not under a halt (D-350). On an
+  instance that queued Q-reads before activation dates existed, `sbrain absorb migrate` moves them to the pass in one
+  transaction (route record `absorb`, job deleted, the conversation's job enqueued), sets the pause (or marks the
+  owner's) and one `absorb:end:<mark>` job clears that pause, and only it, once no other absorb job is pending
+  (`deploy/README.md` runbook).
 - **No unverified-sender floor** (D-260): an unknown sender's explicit ask to the owner is acted on like anyone's;
   nothing bounds a flood (D-321). In a Telegram private chat (`user`) and a Slack
   group DM (`mpim`), as in a Slack DM, the owner is a member.

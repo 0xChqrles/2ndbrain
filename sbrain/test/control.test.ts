@@ -16,7 +16,7 @@ import { m0Registry } from '../src/gate/actions.js';
 import { revokeSession, revokeSource } from '../src/gate/control.js';
 import { isHalted, openSession, propose, revokeTree, runOutbox, sessionByToken,
   type GateDeps } from '../src/gate/gateway.js';
-import { clearHalt, clearPause, controlLevel, setHalt, setPause } from '../src/gate/halt.js';
+import { clearHalt, clearPause, controlLevel, pauseUntil, setHalt, setPause } from '../src/gate/halt.js';
 import type { ActionSpec } from '../src/gate/registry.js';
 import { pgMeterStore } from '../src/llmproxy/store.js';
 import { claimableTasks, setAgentStatus } from '../src/orch/control.js';
@@ -94,8 +94,9 @@ describe.skipIf(!TEST_DB_URL)('owner controls (live database)', () => {
       const filter = claimableTasks(orch);
       expect(await filter(TASKS)).toEqual(TASKS);
       await setPause(db.sql, { actor: 'owner:cli' });
-      expect(await filter(TASKS)).toEqual(['normalize', 'route', 'thread.close', 'lead.turn', 'telegram.reply', 'knowledge.commit', 'note']);
+      expect(await filter(TASKS)).toEqual(['normalize', 'route', 'thread.close', 'lead.turn', 'telegram.reply', 'knowledge.commit', 'note', 'absorb']);
       await setHalt(db.sql, { actor: 'owner:cli' });
+      // A hard halt stops the absorb pass too (D-350), with every other activation.
       expect(await filter(TASKS)).toEqual(['normalize', 'route', 'telegram.reply']);
       // a queued inbound session waits: the worker never claims it
       await enqueue(db.sql, 'inbound', { event_id: '00000000-0000-0000-0000-000000000000' });
@@ -117,6 +118,20 @@ describe.skipIf(!TEST_DB_URL)('owner controls (live database)', () => {
       expect(await setPause(db.sql, { actor: 'owner:cli' })).toEqual({ ok: false, reason: 'already_paused' });
       expect(await clearPause(db.sql, { actor: 'owner:cli' })).toEqual({ ok: true });
       expect(await controlLevel(db.sql)).toBe('none');
+    });
+
+    it('a migration\'s pause is marked; only that pause is cleared by its mark, never a halt (D-350)', async () => {
+      expect(await db.sql.begin((tx) => pauseUntil(tx, { actor: 'system:absorb', mark: 'm1' }))).toBe('set');
+      expect(await controlLevel(db.sql)).toBe('soft');
+      expect(await clearPause(db.sql, { actor: 'system:absorb' }, 'm2')).toEqual({ ok: false, reason: 'not_marked' });
+      expect(await clearPause(db.sql, { actor: 'system:absorb' }, 'm1')).toEqual({ ok: true });
+      await setPause(db.sql, { actor: 'owner:cli', reason: 'mine' });
+      expect(await db.sql.begin((tx) => pauseUntil(tx, { actor: 'system:absorb', mark: 'm3' }))).toBe('marked');
+      expect(await clearPause(db.sql, { actor: 'system:absorb' }, 'm3')).toEqual({ ok: true });
+      await setHalt(db.sql, { actor: 'owner:cli' });
+      expect(await db.sql.begin((tx) => pauseUntil(tx, { actor: 'system:absorb', mark: 'm4' }))).toBe('halted');
+      expect(await clearPause(db.sql, { actor: 'system:absorb' }, 'm4')).toEqual({ ok: false, reason: 'halted' });
+      expect(await controlLevel(db.sql)).toBe('hard');
     });
 
     it('a deferred job keeps its attempts and waits', async () => {

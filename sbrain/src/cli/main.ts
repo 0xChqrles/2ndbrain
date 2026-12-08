@@ -85,6 +85,8 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             (default: main). source list: every source
            route set <conversation> main|project:<name>|mute | clear <conversation> | list
                             route one real conversation (D-326); mute: stored, never triaged (D-262)
+           absorb migrate [--dry-run] [--activated-at <iso>] [--source <id>] | status   move the queued Q-reads
+                            of history to the absorb pass, paused until it ends (D-350; deploy/README.md runbook)
            codex login <account> | status   the codex lane's ChatGPT accounts (plan C9, D-303): login makes
                             <data dir>/codex/<account> (mode 0700) and runs \`codex login --device-auth\` there, on the
                             VPS (never copy a signed-in home: the refresh token breaks both copies; not backed up, sign
@@ -160,6 +162,8 @@ export const main: EntryMain = async (argv) => {
     case 'source':
     case 'route':
       return runSourceCommand(command, argv.slice(1));
+    case 'absorb':
+      return runAbsorbCommand(argv.slice(1));
     case 'knowledge':
       return runKnowledgeCommand(argv.slice(1));
     case 'topics':
@@ -430,6 +434,23 @@ async function runSourceCommand(command: 'source' | 'route', argv: readonly stri
       return fetchSlackWebApi({ userToken: await readCredential('slack-user-token', cfg), maxRetries: 1 }).authTest();
     };
     return await (command === 'source' ? runSource(argv, sql, io, { slackAuth }) : runRoute(argv, sql, io));
+  } finally {
+    await sql.end();
+  }
+}
+
+async function runAbsorbCommand(argv: readonly string[]): Promise<number> {
+  const { ABSORB_USAGE, runAbsorb } = await import('./absorb.js');
+  if (argv.length === 0 || argv[0] === 'help') {
+    process.stdout.write(`${ABSORB_USAGE}\n`);
+    return argv.length === 0 ? 64 : 0;
+  }
+  const { loadInstanceConfig, readCredential } = await import('../core/config.js');
+  const { createPool } = await import('../core/db.js');
+  const cfg = loadInstanceConfig();
+  const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_deploy', max: 2 });
+  try {
+    return await runAbsorb(argv, sql, { out: (l) => process.stdout.write(`${l}\n`), err: (l) => process.stderr.write(`${l}\n`) });
   } finally {
     await sql.end();
   }

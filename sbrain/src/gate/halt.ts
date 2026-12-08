@@ -3,8 +3,8 @@
 // written before this runs and is enough on its own: `isHalted` reads the sentinel first and the DB flag second.
 //
 // setHalt: flag `hard`, NOTIFY sbrain_halt, and every approved bundle that still has a member not started is stopped:
-// its queued members are cancelled (`cancelled:halted`), its approval, if it was asked, revoked, and orch parks its
-// case for the owner (plan G6, D-258). An approval given before a halt, or an action queued without one, therefore
+// its queued members are cancelled (`cancelled:halted`), its approval, if it was asked, revoked (plan G6, D-258; the
+// case parking went with the case pipeline, D-329). An approval given before a halt, or an action queued without one, therefore
 // never executes after the resume: the owner restarts on purpose (R6 freeze drill).
 // reconcileHalt (M4, D-216): the same, done late by serve when the sentinel is present but the halt never reached
 // the DB (it was stopped or unreachable when `sbrain halt` ran).

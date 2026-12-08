@@ -27,8 +27,7 @@ import type { Logger } from '../core/log.js';
  * (plan A8, A9; D-281). `inbound` is one main agent session on an inbound message the Q-reader marked for action
  * (orch/inbound.ts, D-327).
  */
-export const TASKS = ['normalize', 'route', 'qread', 'inbound', 'case.open', 'consult', 'cos.case', 'draft', 'propose', 'notify',
-  'thread.close', 'lead.turn', 'telegram.reply', 'heartbeat', 'mission.run', 'mission.xreview', 'mission.report'] as const;
+export const TASKS = ['normalize', 'route', 'qread', 'inbound', 'thread.close', 'lead.turn', 'telegram.reply', 'heartbeat', 'mission.run', 'mission.xreview', 'mission.report'] as const;
 export type TaskName = (typeof TASKS)[number];
 
 /**

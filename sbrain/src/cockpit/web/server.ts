@@ -240,7 +240,7 @@ export function createWebServer(deps: WebDeps): Server {
   async function post(res: ServerResponse, path: string, body: URLSearchParams, device: Device): Promise<void> {
     let m: RegExpExecArray | null;
     if (path === '/threads') {
-      // `agent`: `cos` or `pl:<project>` (the form's select); `project`: a project name (older pages).
+      // `agent`: `main` or `pl:<project>` (the form's select); `project`: a project name (older pages).
       const agent = body.get('agent');
       const r = await openAppThread(deps.sql, deps.gate, { ...(agent ? { agentId: agent } : { projectName: body.get('project') ?? '' }),
         mode: body.get('mode') ?? '' });

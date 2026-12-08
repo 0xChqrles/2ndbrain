@@ -11,8 +11,8 @@
 // What is exported: claims (every version), their evidence and transitions, commitments, the entity directory, and
 // what those rows point at so the graph re-imports: the events and thread messages cited as evidence (and their
 // threads), the sources of those events, and the sessions and agents the claims and threads name (as stubs: the
-// fields below). Operational state is not memory and stays behind (§8.2): cases, proposals, runs, raw rows,
-// `commitments.case_id`, `messages.run_id`, `events.raw_id` (D-210).
+// fields below). Operational state is not memory and stays behind (§8.2): proposals, runs, raw rows,
+// `messages.run_id`, `events.raw_id` (D-210).
 //
 // This module is the only caller of memory_import_* (test/writers.test.ts); the SQL refuses a non-empty database.
 
@@ -66,7 +66,7 @@ function exportQueries(): Record<LineType, string> {
     claim: `SELECT to_jsonb(c) - 'tsv' AS j FROM (${claims}) c ORDER BY c.id`,
     claim_evidence: `SELECT to_jsonb(e) AS j FROM (${evidence}) e ORDER BY e.claim_id, to_jsonb(e)::text`,
     claim_transition: `SELECT to_jsonb(t) AS j FROM claim_transitions t WHERE t.claim_id IN (SELECT id FROM (${claims}) x) ORDER BY t.id`,
-    commitment: `SELECT to_jsonb(k) - 'case_id' AS j FROM (${commitments}) k ORDER BY k.id`,
+    commitment: `SELECT to_jsonb(k) AS j FROM (${commitments}) k ORDER BY k.id`,
   };
 }
 

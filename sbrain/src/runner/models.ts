@@ -169,13 +169,13 @@ export function claudeRoute(models: Models, name: string): { model: string; effo
 
 /** The routes the agent sessions run by name (harness/claude.ts modelFor: quick and thorough). */
 export const SESSION_ROUTES = ['lead', 'lead_thorough'] as const;
-/** The routes the built steps run by name (runner/steps/*: the Q-reader, the CoS case step, the recap, the Writer). */
-export const STEP_ROUTES = ['qreader', 'cos', 'recap', 'writer'] as const;
+/** The routes the built steps run by name (runner/steps/*: the Q-reader, the recap, the Writer). */
+export const STEP_ROUTES = ['qreader', 'recap', 'writer'] as const;
 /**
  * The step routes whose ladder has a codex rung (§12.3, plan L6, W3): enabled (D-316: no quality gate keeps a lane
  * unused); test/codex.step.test.ts holds the repo's file to that.
  */
-export const CODEX_STEP_ROUTES = ['qreader', 'cos', 'recap', 'bulk'] as const;
+export const CODEX_STEP_ROUTES = ['qreader', 'recap', 'bulk'] as const;
 /** The route missions are picked on by name (orch/missions.ts MISSION_ROUTE, D-305). */
 export const MISSION_ROUTE_NAME = 'mission';
 /** The cross-vendor review's route (orch/missions.ts REVIEW_ROUTE, D-309): rule other_vendor, a codex and a Claude rung. */
@@ -187,7 +187,7 @@ export interface RouteNeeds {
   /** The providers that have a step engine (serve: anthropic and google); each step route's primary needs one. */
   stepEngines?: readonly Provider[];
   /**
-   * The models the codex step engine runs (serve: CODEX_MODELS): an enabled codex rung on a step route (`qreader`, `cos`,
+   * The models the codex step engine runs (serve: CODEX_MODELS): an enabled codex rung on a step route (`qreader`,
    * `recap`, `bulk`; plan W3, D-312) must name one and give an effort, so a rung turned on in the file cannot fail every
    * step it is picked for.
    */

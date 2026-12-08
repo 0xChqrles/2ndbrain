@@ -1,28 +1,16 @@
 // M3 attention on a live database (issue #27; INTERFACE.md §11.3): the notifier's rows and its due tick (focus stacks,
 // respond_by break-through, no per-window or daily interrupt cap (D-322), an agent's interrupt, an owner
-// conversation's implicit deep, quiet hours), S-async's late consult reply (the card made without it is withdrawn, the case rechecked
-// with the answer, the owner told) and R9's sender quota (a flood is stored but not read). Fakes for the steps; the
-// real gate and orch.
+// conversation's implicit deep, quiet hours). The real gate and orch. S-async's late consult reply went with the case
+// pipeline (D-329).
 
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { DEFAULT_WORLD_DIR } from '../src/cli/sim.js';
-import { simSay } from '../src/conn/sim.js';
-import type { CosCaseOutput, QReadOutput } from '../src/core/protocol.js';
 import { gateRegistry } from '../src/gate/actions.js';
-import { consultRequest, submitConsultReply } from '../src/gate/consult.js';
 import { closeSession, openSession, type GateDeps } from '../src/gate/gateway.js';
 import { setOwnerSetting } from '../src/gate/settings.js';
 import { runSettings } from '../src/cli/settings.js';
-import { drainJobs } from '../src/orch/jobs.js';
 import { deliverDue, notify, type NotifierDeps } from '../src/orch/notifier.js';
-import type { CosCaseInput } from '../src/orch/ports.js';
-import { outboxTick, pipelineHandlers } from '../src/orch/start.js';
-import type { OrchDeps } from '../src/orch/support.js';
 import { loadWorld, seedWorld } from '../src/orch/world.js';
-import { withCaseOpen } from './support/legacy-cases.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 
 const T0 = new Date('2026-12-01T09:02:00Z'); // Tue 10:02 Paris
@@ -186,94 +174,5 @@ describe.skipIf(!TEST_DB_URL)('attention (live database)', () => {
     const b = await plain('idem', { respondBy: new Date('2026-12-01T12:40:00Z') });
     expect(b?.id).toBe(a?.id);
     expect(sent).toEqual([a!.id]);
-  });
-});
-
-// ─────────────────────────────── S-async and R9 through the pipeline ───────────────────────────────
-
-const fyi = (): QReadOutput => ({ v: 1, kind: 'fyi', topic: 'other', project: null, project_confidence: 0, people: [], asks: [],
-  commitments: [], claimed_urgency: 'none', gist: 'fyi' });
-const request = (quote: string, due: string): QReadOutput => ({
-  v: 1, kind: 'request', topic: 'technical', project: null, project_confidence: 0.5, people: [],
-  asks: [{ text: quote, quote, explicitness: 'explicit', addressee_hint: 'owner', due_text: due }],
-  commitments: [], claimed_urgency: 'normal', gist: 'an ask',
-});
-const cosOut = (i: CosCaseInput): CosCaseOutput => ({
-  v: 1, decision: 'propose',
-  what: i.consult.status === 'answered' ? 'Reply to Alex: yes, with the Lead\'s answer' : 'Holding reply to Alex',
-  why: i.consult.status === 'answered' ? 'The Lead says it is feasible' : 'Lead: no answer',
-  recommend: 'Approve the reply',
-  content_spec: { v: 1, recipient: 'alex', lang: 'en', register: 'pro', facts: [], commitments: [],
-    plain_draft: i.consult.status === 'answered' ? 'Yes, that works.' : 'Thanks Alex, I am checking with the team.' },
-  issue: null,
-});
-const LEAD_REPLY = { answer: 'Feasible: the plug-in point exists.', verdict: 'feasible' as const, confidence: 0.8, est_effort: '1d' as const,
-  risks: [], citations: [{ kind: 'code' as const, id: 'scheduler/strategy.ts:1-10' }] };
-
-describe.skipIf(!TEST_DB_URL)('S-async and R9 (live database, step fakes)', () => {
-  let db: FreshDb;
-  let dataDir: string;
-  let now = T0;
-  let deps: OrchDeps;
-  let script: (text: string) => QReadOutput = () => fyi();
-  let calleeSession: string | null = null;
-  const cosCalls: CosCaseInput[] = [];
-  const qreads: string[] = [];
-  const delivered: string[] = [];
-  const gate: GateDeps = { registry: gateRegistry(), timeZone: 'Europe/Paris', now: () => now };
-  const drain = () => drainJobs(db.sql, { handlers: withCaseOpen(db.sql, pipelineHandlers(deps)) });
-
-  beforeAll(async () => {
-    db = await freshDb();
-    dataDir = mkdtempSync(join(tmpdir(), 'sbrain-attention-'));
-    await seedWorld(db.sql, await loadWorld(DEFAULT_WORLD_DIR));
-    deps = {
-      sql: db.sql, gate, now: () => now,
-      steps: {
-        qreader: { classify: async (e) => { qreads.push(e.text); return script(e.text); } },
-        // The Lead is slow: the request is made, but orch's wait ends before the reply (S-async).
-        consulter: { consult: async (i) => {
-          const r = await consultRequest(db.sql, gate, { fromSessionId: i.fromSessionId, toAgent: i.leadAgent, caseId: i.caseId, request: i.request });
-          if (!r.ok) return { status: 'failed', reason: r.reason };
-          calleeSession = r.callee.sessionId;
-          return { status: 'timed_out' };
-        } },
-        cos: { caseStep: async (i) => { cosCalls.push(i); return cosOut(i); } },
-        writer: { draft: async (i) => ({ v: 1, text: `Hi Alex, ${i.spec.plain_draft}` }) },
-        notifier: { deliver: async (n) => {
-          delivered.push(n.kind);
-          await db.sql`UPDATE notifications SET delivered_at = ${now} WHERE id = ${n.id}`;
-          return { status: 'sent' };
-        } },
-      },
-    };
-  });
-  afterAll(async () => {
-    rmSync(dataDir, { recursive: true, force: true });
-    await db.drop();
-  });
-
-  it('S-async (default): the reply went out without the Lead; its late answer says so and withdraws nothing (D-258)', async () => {
-    const text = 'Could we support the round-robin strategy by Friday?';
-    script = (t) => (t === text ? request(text, 'by Friday') : fyi());
-    now = new Date(T0.getTime() + 3 * H);
-    const said = await simSay(db.sql, { as: 'alex', channel: 'runtime', text, at: now, thread: null, dup: false, channelType: 'channel',
-      files: [], forwardedFrom: null }, { dataDir });
-    await drain();
-    const [p] = await db.sql<{ id: string; status: string }[]>`
-      SELECT p.id, p.status FROM proposals p JOIN cases c ON c.id = p.case_id WHERE c.thread_key = ${said.threadKey}`;
-    expect(p?.status).toBe('approved');
-    await outboxTick(deps);
-    expect(await db.sql`SELECT 1 FROM sim_outbox WHERE thread_key = ${said.threadKey}`).toHaveLength(1);
-    now = new Date(now.getTime() + 7 * 60_000);
-    expect(await submitConsultReply(db.sql, gate, { sessionId: calleeSession!, reply: LEAD_REPLY })).toMatchObject({ ok: true, late: true });
-    await outboxTick(deps);
-    await drain();
-    const [late] = await db.sql<{ tier: string; recommend: string }[]>`
-      SELECT tier, body->>'recommend' AS recommend FROM notifications WHERE kind = 'consult_late' ORDER BY created_at DESC LIMIT 1`;
-    expect(late).toEqual({ tier: 'decide', recommend: 'The reply already went out without it; check it still holds.' });
-    const [c] = await db.sql<{ state: string; revision: number }[]>`SELECT state, revision FROM cases WHERE thread_key = ${said.threadKey}`;
-    expect(c).toEqual({ state: 'done', revision: 0 });
-    expect(await db.sql`SELECT 1 FROM sim_outbox WHERE thread_key = ${said.threadKey}`).toHaveLength(1);
   });
 });

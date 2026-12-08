@@ -49,7 +49,6 @@ wake: {owner_msg: true, consult: true, routed_events: all, heartbeat: true, sche
 | **Reviewer** (`reviewer`) | The cross-vendor review of a mission that committed code (§10.7): the other vendor than the mission's author reads its commits and writes notes for the agent that owns it | a mission's end with commits (`mission.xreview`) | agent session in the mission's worktree, route `review` (the other vendor: Codex `review/start`, or Claude with a JSON schema). *As built (D-309):* one `reviewer` row runs every review; no headroom on that vendor skips it with the reason |
 | **Q-reader** (`qreader`) | Reads one inbound item: kind, asks, commitments, decisions, deadline text, people, project, with verbatim quotes; the fast first pass on inbound (noise, FYI, needs action) | every routed event the rules didn't settle | step, route `qreader` |
 | **Writer** (`writer`) | Turns what the main agent or a Lead wants to say to a person into the owner's voice (EN/FR) without adding facts | called through `draft_message` | step, route `writer` |
-| **Checker** (`checker`) | Compares a draft with its spec (dates, numbers, promises); its result is a warning or a redraft (§9.3) | after each draft | step, other vendor than the Writer |
 | **Recap** (`recap`) | Extracts captures from a closed thread (the main agent's or a Lead's) | thread close | step, route `recap` |
 | **Meeting** (later) | Pre-meeting briefs (T-30 min), post-meeting extraction from transcripts | calendar, transcript import | agent session |
 

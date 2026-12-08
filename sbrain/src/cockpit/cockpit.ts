@@ -3,7 +3,7 @@
 //   deliver(notificationId)  notification row → its renderer → sendMessage → delivery fields; with a forum (D-279)
 //                            in the notification's topic (an agent's; System for alerts; else Main)
 //   long polling             getUpdates with a stored update_id cursor → handleUpdate
-//   callback (button tap)    owner + owner-chat checks → memory cards, the brief, the paused-cases card, feedback.
+//   callback (button tap)    owner + owner-chat checks → memory cards, the brief, feedback.
 //                            There are no approval cards (D-318): actions run without the owner.
 //   message                  owner only, in the private chat or the forum: commands first (/halt never waits for a
 //                            topic lookup or the DB); other text goes to the topic's agent (outside any topic: the main agent)
@@ -25,8 +25,6 @@ import { sentinelPresent } from '../halt/sentinel.js';
 import type { JsonObject } from '../core/hash.js';
 import type { NotifierResult } from '../orch/ports.js';
 import { clearPause, setPause } from '../gate/halt.js';
-import { closeCase, restartCase } from '../orch/control.js';
-import { parseCaseCallbackData, pausedCasesRenderer, renderPausedCases } from './control.js';
 import { getOwnerSetting, setOwnerSetting, type OwnerSettingKey, type SetOwnerSettingResult } from '../gate/settings.js';
 import { effectiveMode, loadAttention } from '../orch/notifier.js';
 import { onBriefTap, parseBriefCallback } from './brief.js';
@@ -37,14 +35,14 @@ import { FEEDBACK_VERDICT, parseFeedbackData, parseMemoryCallbackData, plainMess
 import { TelegramError, type TelegramApi, type TgCallbackQuery, type TgChat, type TgMessage, type TgUpdate, type TgUser } from './telegram.js';
 import { ensureMissionTopic, isForumChatId, MAIN_TOPIC, missionOfTopic, SYSTEM_TOPIC, topicKeyOf, topicThreadOf } from './topics.js';
 
-/** Renders a notification kind that has its own card (the brief, the paused-cases card); null: nothing to send. */
+/** Renders a notification kind that has its own card (the brief); null: nothing to send. */
 export type KindRenderer = (tx: Db, notificationId: string) => Promise<TelegramOutgoing[] | null>;
 
 export interface DeliverDeps {
   sql: Sql;
   gate: GateDeps;
   api: TelegramApi;
-  /** Renderers for kinds other modules own (the brief, issue #28; the paused-cases card, issue #31). */
+  /** Renderers for kinds other modules own (the brief, issue #28). */
   renderers?: Readonly<Record<string, KindRenderer>>;
   /** The owner's private chat with the bot (equals the owner's user id for a private chat). */
   ownerChatId: number;
@@ -90,9 +88,6 @@ export function notifierResult(r: DeliverResult): NotifierResult {
     : { status: 'skipped', reason: r.reason };
 }
 
-/** Renderers for kinds this module owns (the paused-cases card, D-198); `deps.renderers` adds or overrides. */
-const BUILTIN_RENDERERS: Readonly<Record<string, KindRenderer>> = { paused_cases: (tx) => pausedCasesRenderer(tx) };
-
 /**
  * A /halt or /resume older than this is backlog (the cockpit was down) and is not acted on: replayed late, it would
  * undo a halt or resume made meanwhile elsewhere. Every other message is processed however old (D-322).
@@ -121,8 +116,8 @@ export async function deliver(deps: DeliverDeps, notificationId: string): Promis
       return { status: 'already_delivered', messageId: n.telegram_msg_id === null ? null : Number(n.telegram_msg_id) };
     }
     const where = await deliveryTarget(tx, deps, n.topic ?? (SYSTEM_KINDS.includes(n.kind) ? SYSTEM_TOPIC : MAIN_TOPIC));
-    // Kinds with their own renderer (the daily brief, the paused-cases card).
-    const special = deps.renderers?.[n.kind] ?? BUILTIN_RENDERERS[n.kind];
+    // Kinds with their own renderer (the daily brief).
+    const special = deps.renderers?.[n.kind];
     if (special) {
       const parts = await special(tx, n.id);
       if (parts === null) return { status: 'skipped', reason: `${n.kind}_empty` };
@@ -131,13 +126,10 @@ export async function deliver(deps: DeliverDeps, notificationId: string): Promis
       await tx`UPDATE notifications SET telegram_msg_id = ${ids.at(-1) ?? null}, delivered_at = ${now()} WHERE id = ${n.id}`;
       return { status: 'sent', messageIds: ids };
     }
-    // Plain notifications written by code: an alert, a late consult reply, a stack header, a collapse line, what an
-    // auto-executed proposal did (`done`, which names its proposal but is no card).
-    if (n.body !== null && (n.proposal_id === null || n.kind === 'done')) {
-      const feedback = n.kind === 'system' || n.kind === 'consult_late' || n.kind === 'done';
-      const label = n.kind === 'done' && n.proposal_id !== null ? await domainLabel(tx, n.proposal_id) : null;
+    // Plain notifications written by code or an agent: an alert, an agent's note, a stack header, a collapse line.
+    if (n.body !== null && n.proposal_id === null) {
       const ids: number[] = [];
-      for (const part of renderPlainNotification(n.body, { badges: n.badges, feedbackFor: feedback ? n.id : null, label })) {
+      for (const part of renderPlainNotification(n.body, { badges: n.badges, feedbackFor: n.kind === 'system' ? n.id : null })) {
         ids.push((await send(deps.api, where, part)).message_id);
       }
       await tx`UPDATE notifications SET telegram_msg_id = ${ids.at(-1) ?? null}, delivered_at = ${now()} WHERE id = ${n.id}`;
@@ -145,7 +137,7 @@ export async function deliver(deps: DeliverDeps, notificationId: string): Promis
     }
     // Memory cards (M2): a thread's recap, or one capture that needs its own tap.
     if (n.proposal_id === null) return deliverMemory(deps, tx, n.id, now, n.topic);
-    // A proposal card: none is made any more (no approval cards, D-318).
+    // A row of a proposal card or an outcome line, kinds no longer written (D-318, D-330): nothing to send.
     return { status: 'skipped', reason: 'no_card' };
   });
 }
@@ -181,13 +173,6 @@ async function deliverMemory(deps: DeliverDeps, tx: Db, notificationId: string, 
 /** Shown above a synthetic-world card, so made-up people and messages are never mistaken for real ones. */
 export const SYNTHETIC_LABEL = '[synthetic world] sbrain demo: made-up people and messages, nothing real is sent.';
 
-/** The label for a proposal's domain: only `synthetic` gets one. */
-async function domainLabel(sql: Db, proposalId: string): Promise<string | null> {
-  const [row] = await sql<{ domain: string }[]>`
-    SELECT s.domain FROM proposals p JOIN sessions s ON s.id = p.session_id WHERE p.id = ${proposalId}`;
-  return row?.domain === 'synthetic' ? SYNTHETIC_LABEL : null;
-}
-
 /** Where a message goes: a chat, and in a forum a topic (null: General). */
 export interface Where {
   chatId: number;
@@ -195,7 +180,7 @@ export interface Where {
 }
 
 /** Notification kinds that go to the System topic. */
-const SYSTEM_KINDS: readonly string[] = ['system', 'paused_cases'];
+const SYSTEM_KINDS: readonly string[] = ['system'];
 
 /**
  * The private chat, or with a forum the topic of `key` (an agent id or `system`; else the Main topic, else General). A
@@ -276,8 +261,6 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
       await answer(q, '');
       return;
     }
-    const cc = parseCaseCallbackData(q.data);
-    if (cc) return onCaseControl(q, msg, cc);
     const fb = parseFeedbackData(q.data);
     if (fb) return onFeedback(q, msg, fb);
     const br = parseBriefCallback(q.data);
@@ -295,30 +278,6 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
     const mem = parseMemoryCallbackData(q.data);
     if (mem) return onMemory(q, msg, mem);
     await answer(q, 'Unknown button. Nothing changed.');
-  }
-
-  /** Restart or Close on the paused-cases card (D-198), from the message that card was delivered as. */
-  async function onCaseControl(q: TgCallbackQuery, msg: TgMessage, cc: { action: 'restart' | 'close'; caseId: string }): Promise<void> {
-    const [n] = await deps.sql`SELECT 1 FROM notifications WHERE kind = 'paused_cases' AND telegram_msg_id = ${msg.message_id}`;
-    if (!n) {
-      await answer(q, 'Unknown card. Nothing changed.');
-      return;
-    }
-    const cdeps = { sql: deps.sql, gate: deps.gate };
-    const r = cc.action === 'restart' ? await restartCase(cdeps, cc.caseId, 'owner:telegram') : await closeCase(cdeps, cc.caseId, 'owner:telegram');
-    log?.info('case control tap', { case: cc.caseId, action: cc.action, ok: r.ok, reason: r.ok ? null : r.reason });
-    if (!r.ok) {
-      await answer(q, r.reason === 'halted' ? 'sbrain is halted: /resume first.' : `Nothing changed (${r.reason.replace('state:', 'the case is ')}).`, true);
-      return;
-    }
-    await answer(q, cc.action === 'restart' ? 'Restarted: the case picks up where it stopped.' : 'Closed.');
-    try {
-      const next = await renderPausedCases(deps.sql);
-      await deps.api.call('editMessageText', { chat_id: msg.chat.id, message_id: msg.message_id,
-        ...(next ?? { ...plainMessage('Every paused case was restarted or closed.'), reply_markup: { inline_keyboard: [] } }) });
-    } catch (err) {
-      log?.warn('paused card edit failed', { error: err instanceof TelegramError ? err.code : 'unknown' });
-    }
   }
 
   /** A feedback tap (§11.3): recorded against the notification the card was delivered as; it decides nothing. */

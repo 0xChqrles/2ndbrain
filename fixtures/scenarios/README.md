@@ -90,19 +90,16 @@ running, no Telegram update waiting, every button tap answered.
 | `{"brief": {}}` | builds today's daily brief at the scenario clock and delivers it now (as `sbrain brief --send` with serve up; once per owner-local date) |
 | `{"brief_tap": {"button": "ok 1", "answer": "^Commitment 1"}}` | the owner taps a button of the latest brief by its text (`ok n`, `fix n`, `handle n`, `Confirm k`); `answer` checks the cockpit's reply |
 | `{"pause": {"reason": "lunch"}}` / `{"unpause": {}}` | the owner sends `/pause` / `/unpause` in Telegram (the soft pause) |
-| `{"lead_reply": {"case": "main"}}` | waits (wall time, up to 60 s) until the Lead's reply for that case has landed |
 | `{"alert": {"what": "…", "why": "…", "critical": false}}` | a system alert written by code through the notifier (S-focus); `critical` makes it system-critical |
-| `{"paused_card": {"case": "main", "button": "restart", "answer": "^Restarted"}}` | the owner taps Restart (or `close`) for that case on the latest paused-cases card |
 | `{"setting": {"key": "mode", "value": "normal"}}` | sets an owner setting as `sbrain settings set` would (`ask_actions` is gone with the approval cards, D-318) |
 | `{"expect": {"name": "after Approve", …}}` | checks at this point (below) |
 
-Expectations (every key optional; `of` names the message whose case or event is meant):
+Expectations (every key optional; `of` names the message whose event is meant; `cases`, `case`, `lead_reply` and
+`paused_card` went with the case pipeline, D-329):
 
 | Key | Checks |
 |---|---|
-| `cases` | how many cases exist |
-| `case` | `{of, state, revision, consult_status, deadline, respond_by}` (one or a list) |
-| `proposal` | `{of, statuses, status, actions, text_match, text_no_match, card_match}`: the proposals of the message's inbound sessions (one per `action_submit`) or of its case: every one's status oldest first, or the latest one's status; the action types over all of them, the latest `chat.send` text and the latest card lines (patterns are case-insensitive regular expressions) |
+| `proposal` | `{of, statuses, status, actions, text_match, text_no_match, card_match}`: the proposals of the message's inbound sessions (one per `action_submit`): every one's status oldest first, or the latest one's status; the action types over all of them, the latest `chat.send` text and the latest card lines (patterns are case-insensitive regular expressions) |
 | `inbound` | `{of, runs}`: the message's inbound session runs, oldest first, each `status` or `status:error` (`["ok"]`, `["failed:halted"]`, `[]` for none) |
 | `qread` | `{of, kind, triage, reason, claimed_urgency}` of a message's Q-read stage |
 | `event` | `{of, badges, attachments}` of a message's normalized event |
@@ -113,7 +110,7 @@ Expectations (every key optional; `of` names the message whose case or event is 
 | `ledger_rows` | ledger rows, checked with cassettes only (0 = no model was called live) |
 | `halted` | boolean |
 | `bot_replies_match`, `card_edits_match` | patterns over the bot's plain replies and the edited cards |
-| `messages_match` | patterns over every message the bot sent (cards and paused-cases cards included) |
+| `messages_match` | patterns over every message the bot sent (cards included) |
 | `owner_setting` | `{key: value}` |
 | `notified` | `{held, waiting, delivered}`: undelivered notifications held (focus, conversation, quiet hours) or waiting for a window, and the kinds delivered so far in order |
 | `routes` | `{<next>: count}`: route-stage outcomes over all events (`qread`, `muted`, …), listed keys only |

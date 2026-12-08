@@ -13,7 +13,7 @@ export const DEFAULT_SYSTEM_DIR = fileURLToPath(new URL('../../../system/', impo
 
 export { charterText };
 
-export function loadCharter(agent: 'qreader' | 'cos' | 'writer' | 'recap', systemDir: string = DEFAULT_SYSTEM_DIR): string {
+export function loadCharter(agent: 'qreader' | 'writer' | 'recap', systemDir: string = DEFAULT_SYSTEM_DIR): string {
   const text = charterText(readFileSync(join(systemDir, 'agents', `${agent}.md`), 'utf8'));
   if (text.length === 0 || /^TODO\b/m.test(text)) throw new Error(`charter ${agent} has no text`);
   return text;

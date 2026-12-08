@@ -1,5 +1,5 @@
 // `codex` step engine (ROADMAP §16 step 4, plan W3, D-312): a tool-less step (D-103) on a codex rung of a step ladder
-// (§12.3: `qreader`, `cos`, `recap`, `bulk`: the Claude plan in use, the other plan, then codex, then the Console key).
+// (§12.3: `qreader`, `recap`, `bulk`: the Claude plan in use, the other plan, then codex, then the Console key).
 // The rungs are enabled (D-316): the picker names codex for a step when Anthropic refuses both plans. Per attempt, through the codex driver (harness/codex/driver.ts), one short-lived stdio
 // `codex app-server` under the picked account's CODEX_HOME (its ChatGPT login, never an API key; the allowlisted env,
 // D-243), registered for halt like every codex child (C5):

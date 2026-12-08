@@ -144,8 +144,9 @@ setting `ask_actions`, the approve / reject / not-needed flow (Telegram buttons,
 `sbrain revoke approval`), the hash-bound single-use approvals, the pending-card TTL and the approval expiry
 (`too_late`, `expirePending`, `expireApprovals`) are gone, and so is the `ask` effect above. Every proposal is queued
 at once. The owner's controls on running work are the halt, the pause, session and tree revocation, and the case
-paused-cards (Restart / Close). The proposal's card text stays as the record of what the bundle does (trace, the web
-cockpit's read-only `/card/<id>`, the owner's `done` notification).
+paused-cards (Restart / Close; gone with the case pipeline, D-329). The proposal's card text stays as the record of what
+the bundle does (trace, the web cockpit's read-only `/card/<id>`; the owner's `done` notification is no longer written,
+D-330).
 
 ### 9.6 Executors, idempotency and at-most-once — D-23
 
@@ -160,7 +161,9 @@ As built (M1, D-163, D-166, D-167), unchanged:
 - *As built (D-258, D-318):* every action is auto: the claim (`queued → executing`, conditional) is its single use
   (crash point `gate.outbox.after_auto_checks`), with the same reconcile and `unknown` handling. A bundle that reconcile found `not_sent`
   is never re-queued: the case goes back to the CoS with `recheck.reason = not_sent`, and the owner's `done`
-  notification says that nothing went out (INTERFACE §11, plan G5).
+  notification says that nothing went out (INTERFACE §11, plan G5). *Amended by D-329, D-330:* with the case pipeline
+  gone nothing re-proposes it and no `done` notification is written; the inbound session that proposed it is not run
+  again. Telling the owner about a send that ended `failed` or `unknown` is the Writer path's (step 4b plan W7).
 
 This matters more than in v1.1: with real sends and a payment card, a duplicate is a real cost.
 
@@ -177,28 +180,30 @@ As built (M0, M4, D-136, D-196, D-198, D-209, D-216, D-219), unchanged in substa
   executors stop, registered children are killed. Measured: everything stops 13–65 ms after the sentinel, with the DB
   down.
 - **`/pause`** starts no new activations; in-flight ones finish. The owner's own conversations still run (D-196).
-  *As built (D-280):* under a halt the worker still claims the deterministic tasks (normalize, route, notify) and
+  *As built (D-280):* under a halt the worker still claims the deterministic tasks (normalize, route; `notify` went with
+  the case pipeline, D-329) and
   `telegram.reply`, which pushes a reply an agent already wrote to the owner's message (no model, no third party).
 - **Resume** with `sbrain resume --confirm`, `/resume` in Telegram or the web cockpit's Resume button (D-322; all three
-  call the same `resumeAll`: the DB flag first, the sentinel last): halted cases come back `paused`, and the owner
-  restarts or closes each. Only the owner
-  restarts what a halt stopped (D-284 (3), (4)): an agent's `case_update` cannot restart or close a `halted` or
-  `paused` case, a mission the halt stopped gets no review session (which would invite its owner to start it again),
+  call the same `resumeAll`: the DB flag first, the sentinel last): the owner gets one list of the inbound items the
+  halt stopped (D-328; the paused cases and their Restart / Close went with the case pipeline, D-329). Only the owner
+  restarts what a halt stopped (D-284 (3), (4)): a mission the halt stopped gets no review session (which would invite its owner to start it again),
   and an owner turn a halt killed is not run again after the resume: the owner gets a reply saying so where they
   wrote.
-- *As built (D-258, plan G6):* a halt stops every approved bundle that still has a member not started, asked or auto.
+- *As built (D-258, plan G6; the case parts superseded by D-329):* a halt stops every approved bundle that still has a member not started, asked or auto.
   Its queued members become `cancelled` (execution error `cancelled:halted`), and orch
   parks its case `halted`, which becomes `paused` at the resume. Nothing queued before a halt runs after it unless the
   owner restarts the case. The halt report counts these bundles ("approved actions stopped"). *As built (D-284 (6)):*
   a send already claimed that the executor's own halt check refuses before anything goes out (D-268) is recorded
   `cancelled:halted` too, so its case is parked the same way instead of ending `failed`.
-- *As built (D-259):* `propose` and `approve` hold a share lock on the halt flag row, so a halt that lands while one is
+- *As built (D-259; the case parts superseded by D-329: no case is parked, paused or restarted, and the at-birth `seen`
+  check is gone):* `propose` and `approve` hold a share lock on the halt flag row, so a halt that lands while one is
   in flight waits for it and then cancels what it queued. A drafting case whose proposal for its revision already
   exists is not parked (its propose job finds that proposal after the resume), and the owner cannot restart a paused
   case whose latest proposal has a member that ran or may have (`already_acted`): a new revision would decide, and key,
   the reply again. A bundle a halt or a newer message stopped after its reply went out ends the case `failed`, and the
   owner's `done` notification says what went out, then what did not and why.
-- *As built (D-259):* a case reply is also checked against the thread at birth. The CoS run records the thread events it
+- *As built (D-259; superseded by D-329, the check is deleted with the CoS step):* a case reply is also checked against
+  the thread at birth. The CoS run records the thread events it
   saw; when the thread already holds a newer inbound message the CoS never saw, the gate stores the proposal and
   invalidates it at once (`newer_inbound`), nothing runs, and the case goes back to the CoS. A per-thread lock shared
   with the invalidation on ingest means the message is caught by one check or the other.
@@ -207,8 +212,9 @@ As built (M0, M4, D-136, D-196, D-198, D-209, D-216, D-219), unchanged in substa
   proposal, and a newer inbound message on that thread invalidates the unstarted actions of a session that answered an
   older one; the newer message gets its own inbound session, whose seed lists the stopped sends. A halt cancels a
   session's queued actions as it does any; the session itself, killed by the halt, is never run again, and after the
-  resume one `system` notification lists the items it stopped. The at-birth check (`seen`) applies to case replies only
-  until the Writer path checks newer inbound messages at send (plan commit 7).
+  resume one `system` notification lists the items it stopped. With the case pipeline deleted (D-329) there is no
+  at-birth check until the Writer path checks newer inbound messages at send (plan commit 7); until then a newer
+  message stops a reply only while it is still queued.
 - *As built (step 2, D-273, D-274):* agent sessions are host processes with full tools, so "registered children are
   killed" means each session's whole process tree. A headless session leads its own process group; on halt
   `killTrees` (`core/proctree.ts`) SIGSTOPs every session's root and group, takes one `ps` snapshot for all of them

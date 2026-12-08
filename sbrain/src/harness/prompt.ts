@@ -23,7 +23,7 @@ export interface LeadPromptInput {
   leadBranch?: string;
   /** An agent without a repository (the main agent): its working directory (core/agents.ts agentWorkdir). */
   workdir?: string;
-  /** Who asks (the consult's sender agent); default the Chief of Staff. */
+  /** Who asks (the consult's sender agent); default the main agent. */
   from?: string;
 }
 
@@ -63,14 +63,14 @@ function dirLines(workdir: string): string[] {
 const TOOL_LINES = [
   "sbrain's tools are on its MCP server (mcp__sbrain__*): memory_search, memory_get and memory_propose; consult_request",
   '(ask any agent; want "errand" hands work over); mission_start; notify_owner; action_submit (act in the world, at most',
-  'once); case_get and case_update. A tool that changes something (action_submit, mission_start, notify_owner) does it',
+  'once). A tool that changes something (action_submit, mission_start, notify_owner) does it',
   'once per call in this turn, even if this turn is run again: to do the same thing twice, pass a different idem.',
 ];
 
 /** Appended to Claude Code's own system prompt (never replaces it: the tool instructions live there). */
 export function leadSystemAppend(i: Pick<LeadPromptInput, 'agentId' | 'charter' | 'repoCommit' | 'branch' | 'leadBranch' | 'directives'
   | 'workdir' | 'from' | 'want'>): string {
-  const who = i.from === undefined || i.from === 'cos' ? 'the Chief of Staff' : i.from;
+  const who = i.from === undefined || i.from === 'main' ? 'the main agent' : i.from;
   return [
     i.charter.trim(),
     '',

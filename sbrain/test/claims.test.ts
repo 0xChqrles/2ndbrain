@@ -282,10 +282,11 @@ describe.skipIf(!TEST_DB_URL)('claims (live database)', () => {
   describe('bound claims (D-58)', () => {
     it('a send runs without confirming its gate-computed commitment claim; the owner\'s confirm makes it owner_confirmed', async () => {
       const ext = await event('Could we support the new scheduling strategy by Friday?');
-      const [c] = await db.sql<{ id: string }[]>`
-        INSERT INTO cases (domain, thread_key, ask_hash, source_event) VALUES ('synthetic', 'sim:runtime:1', '\\x02', ${ext}) RETURNING id`;
-      const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', caseId: c?.id ?? null });
-      const r = await propose(db.sql, deps, { sessionId: s.id, caseId: c?.id ?? null, what: 'Alex asks', why: 'Direct ask', recommend: 'Reply',
+      // The inbound session on the ask (D-327): its run's trigger is the event.
+      const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
+      await db.sql`INSERT INTO runs (session_id, agent_id, runtime, trigger_kind, trigger_ref, tree_id, prompt_bundle_sha, context_manifest, status)
+                   VALUES (${s.id}, 'cos', 'agent', 'inbound', ${ext}, ${s.treeId}, ${'0'.repeat(64)}, '{}', 'running')`;
+      const r = await propose(db.sql, deps, { sessionId: s.id, what: 'Alex asks', why: 'Direct ask', recommend: 'Reply',
         actions: [
           { type: 'chat.send', params: { channel: 'runtime', thread_key: 'sim:runtime:1', text: 'Yes, by Friday.' } },
           { type: 'commitment.record', params: { side: 'me', text: 'support scheduling strategy X', due_at: '2026-12-04T17:00:00Z', thread_key: 'sim:runtime:1' } },

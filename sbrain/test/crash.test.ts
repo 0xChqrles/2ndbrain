@@ -71,14 +71,12 @@ const FLOWS: readonly Flow[] = ['main', 'followUp'];
 const flowOf = (s: Scenario): Flow => s.flow ?? 'main';
 
 /**
- * Points the case pipeline and consults reach, unreachable since inbound sessions replaced cases on the dispatch path
- * (D-327): not run, and not required to be reached. Emptied when their code is deleted (plan step 4b commits 4 and 5).
+ * Points no flow reaches until their code changes: the consult reply (deleted with consults, plan step 4b commit 5) and
+ * the Writer step, which no stage runs between the case pipeline's deletion (D-329) and the Writer path (commits 6 and
+ * 7). Not run, and not required to be reached.
  */
 const RETIRING: ReadonlySet<CrashPoint> = new Set<CrashPoint>([
-  'orch.step.consult.after_model_call', 'orch.step.cos.after_model_call', 'orch.step.writer.after_model_call',
-  'orch.case_open.after_insert', 'orch.case_open.after_transition', 'orch.consult.after_request', 'orch.consult.after_transition',
-  'orch.cos.before_enqueue_draft', 'orch.propose.after_gate_propose', 'orch.propose.after_transition',
-  'orch.outcome.after_transition', 'orch.recheck.after_transition', 'gate.consult_reply.after_store',
+  'orch.step.writer.after_model_call', 'gate.consult_reply.after_store',
 ]);
 const LIVE_POINTS: readonly CrashPoint[] = CRASH_POINTS.filter((p) => !RETIRING.has(p));
 
@@ -294,11 +292,10 @@ async function waitFor(what: string, fn: () => Promise<boolean>, ms: number, tic
 async function assertExactlyOnce(expect: Expect, sql: Sql, tg: TelegramBotMock, threadKey: string, s: Scenario): Promise<void> {
   const count = async (q: Promise<{ n: number }[]>): Promise<number> => (await q)[0]?.n ?? -1;
   const flow = flowOf(s);
-  // Each message stored once (the duplicate delivery dropped); no case (D-327).
+  // Each message stored once (the duplicate delivery dropped).
   const messages = sessionsOf(flow);
   expect(await count(sql`SELECT count(*)::int AS n FROM raw_inbound`)).toBe(messages);
   expect(await count(sql`SELECT count(*)::int AS n FROM events`)).toBe(messages);
-  expect(await count(sql`SELECT count(*)::int AS n FROM cases`)).toBe(0);
 
   // One `ok` session per message, run at most twice (once more after a crash, D-327).
   const runs = await sql<{ ref: string; ok: number; all: number }[]>`
@@ -366,7 +363,7 @@ describe.skipIf(SKIP).concurrent('S-crash: kill -9 at every crash point → exac
   it('every crash point name parses, and an unknown one is refused', () => {
     for (const p of CRASH_POINTS) globalExpect(parseCrashAt(`${p}:2`)).toEqual({ name: p, nth: 2 });
     globalExpect(() => parseCrashAt('orch.nowhere')).toThrow(/unknown crash point/);
-    globalExpect(CRASH_POINTS.length).toBeGreaterThanOrEqual(20);
+    globalExpect(CRASH_POINTS.length).toBeGreaterThanOrEqual(16); // 16 since the case pipeline went (D-329)
   });
 
   it(`≥ 40 distinct crash scenarios, the nth variants drawn with seed ${SEED} (SBRAIN_CRASH_SEED)`, () => {

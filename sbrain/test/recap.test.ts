@@ -61,7 +61,6 @@ describe.skipIf(!TEST_DB_URL)('recap cards (S-chat memory, mock Telegram, live d
     deps = { sql: db.sql, gate, now: () => new Date(), steps: {
       qreader: { classify: async () => { throw new Error('unused'); } },
       consulter: { consult: async () => ({ status: 'failed', reason: 'unused' }) },
-      cos: { caseStep: async () => { throw new Error('unused'); } },
       writer: { draft: async () => { throw new Error('unused'); } },
       notifier: { deliver: async (n) => notifierResult(await deliver(cdeps, n.id)) },
       recap: { capture: async (i) => { captured.push(i); return script(i); } },

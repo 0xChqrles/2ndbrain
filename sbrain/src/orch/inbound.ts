@@ -219,7 +219,7 @@ export async function inboundStage(deps: OrchDeps, eventId: string, signal?: Abo
   const where = port.prepare ? await port.prepare(INBOUND_AGENT) : null;
   try {
     await runStep(deps, { agent: INBOUND_AGENT, runtime: 'agent', triggerKind: 'inbound', triggerRef: eventId, treeId: eventId,
-      caseId: null, domain: e.domain, originChannel: 'event', priority: 'event',
+      domain: e.domain, originChannel: 'event', priority: 'event',
       // restart: the run is abandoned; the job's second attempt runs the session again, its seed listing what this one did
       crashAt: 'orch.inbound.after_run',
       manifest: { event: eventId, thread: seed.thread.length, thread_seen: seed.thread.map((m) => m.eventId),

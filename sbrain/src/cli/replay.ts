@@ -5,7 +5,7 @@
 //   --llm live       live models through the metering proxy, nothing recorded (spends plan tokens)
 //   --llm record     live, and rewrite the scenario's cassettes (spends plan tokens: run only when asked)
 //   --llm update     replay the cassettes there are, record only the missing ones live (after a charter edit)
-//   --keep           keep the scratch database and work directory, and print how to `sbrain trace` the cases
+//   --keep           keep the scratch database and work directory, and print how to `sbrain trace` the messages
 //
 // The scratch database `sbrain_replay_<hex>` is created on the server of the db-url credential (in dev: `scripts/dev run
 // replay …`), migrated, seeded with the synthetic world, and dropped afterwards. The Lead is always the fixture engine
@@ -25,7 +25,7 @@ export const REPLAY_USAGE = `usage: sbrain replay <scenario|all> [--llm cassette
   --llm        cassette (default, CI): recorded step traffic, a miss fails; live: live models, nothing recorded;
                record: live models, and the scenario's cassettes are rewritten (spends plan tokens);
                update: replay the cassettes there are and record only the missing ones
-  --keep       keep the scratch database and print how to trace its cases
+  --keep       keep the scratch database and print how to trace its messages
   --verbose    list every check, not only the failures`;
 
 export interface ReplayIo {
@@ -111,7 +111,7 @@ export async function runReplay(argv: readonly string[], io: ReplayIo): Promise<
     if (mode === 'record' || mode === 'update') io.out(`  cassettes in ${r.cassetteDir}`);
     if (keep) {
       io.out(`  kept database ${dbName} and ${workDir}`);
-      for (const [name, id] of Object.entries(r.cases)) io.out(`  case ${name}: SBRAIN_CRED_DB_URL=${redact(url)} sbrain trace ${id}`);
+      for (const [name, id] of Object.entries(r.events)) io.out(`  message ${name}: SBRAIN_CRED_DB_URL=${redact(url)} sbrain trace ${id}`);
     }
     if (!r.ok) failed++;
   }

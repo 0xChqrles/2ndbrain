@@ -5,7 +5,8 @@
 //   forget       invalidates every live card in the scope through the gate's own invalidateProposal (a pending or
 //                approved-but-unstarted bundle never executes; an executed one keeps its approval and hashes), then
 //                memory_forget (migrations/0011_memory_ops.sql; 0021 wraps it for the step-2 tables, 0023 adds
-//                missions.review and mission_events) deletes and wipes, and the audit row is appended
+//                missions.review and mission_events, 0031 inbound sessions, 0032 drops cases) deletes and wipes, and
+//                the audit row is appended
 //
 // This module is the only caller of memory_forget (test/writers.test.ts). The audit log holds ids and hashes only, so
 // nothing in it is rewritten.
@@ -22,7 +23,6 @@ export interface ForgetScope {
   events: string[];
   raw: string[];
   people: string[];
-  cases: string[];
   sessions: string[];
   proposals: string[];
   actions: string[];
@@ -57,7 +57,6 @@ export async function forgetPlan(sql: Sql, kind: ForgetKind, target: string): Pr
 export interface ForgetCounts {
   events: number;
   raw: number;
-  cases: number;
   proposals: number;
   actions: number;
   agent_messages: number;

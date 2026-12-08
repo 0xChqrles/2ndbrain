@@ -1,6 +1,6 @@
 # Model routes (ARCHITECTURE.md §12.3). Data, not code: sbrain/src/runner/models.ts reads this file (D-285); serve
 # reads <systemDir>/models.yaml at start and refuses to start (exit 78) on a file that does not load or lacks a route
-# the code runs (D-286: lead, lead_thorough, qreader, cos, recap, writer; D-307: mission, its codex rung on a model the
+# the code runs (D-286: lead, lead_thorough, qreader, recap, writer; D-307: mission, its codex rung on a model the
 # codex driver runs; D-309: review, an enabled codex rung on such a model and a claude-plans rung). One `name: {…}` line per route under
 # `routes:`; a flow map whose brackets are still open continues on the next lines.
 #
@@ -24,24 +24,22 @@
 # really high thinking; below the floor only the Writer (Gemini) and, after its eval, triage (Sonnet 5.5, D-248).
 
 routes:
-  # Steps: the Q-reader, the CoS case step (runner/steps/cos.ts; the CoS's session runs on `lead`), captures, bulk.
+  # Steps: the Q-reader, captures, bulk.
   qreader:  {primary: anthropic/claude-opus-5-5, effort: medium,
-             ladder: [claude-plans, {lane: codex, model: openai/gpt-6.2-sol, effort: medium}, claude-api]}
-  cos:      {primary: anthropic/claude-opus-5-5, effort: medium,
              ladder: [claude-plans, {lane: codex, model: openai/gpt-6.2-sol, effort: medium}, claude-api]}
   recap:    {primary: anthropic/claude-opus-5-5, effort: medium,
              ladder: [claude-plans, {lane: codex, model: openai/gpt-6.2-sol, effort: medium}, claude-api]}
   bulk:     {primary: anthropic/claude-opus-5-5, effort: medium,
              ladder: [claude-plans, {lane: codex, model: openai/gpt-6.2-sol, effort: medium}, claude-api]}
-  # Every agent session (Leads, the CoS, the heartbeat, missions) in quick mode, and thorough work: `--thorough`,
+  # Every agent session (the main agent, Leads, inbound sessions, the heartbeat) in quick mode, and thorough work: `--thorough`,
   # attach, thorough consults, chat in the plan and decide modes (D-286: an agent definition's model_route does not
   # pick a session's route yet). Owner turns resume Claude transcripts: no codex.
   lead:          {primary: anthropic/claude-opus-5-5, effort: medium, ladder: [claude-plans, claude-api]}
   lead_thorough: {primary: anthropic/claude-fable-5-2, effort: high, ladder: [claude-plans, claude-api]}
   # Outgoing drafts in the owner's voice, on the paid key: Gemini 4 Hydrogen, the tier below Neon (D-247; id from the
   # API's model list 2026-12-07, D-311). No retry model: a transient Google error is retried once on Hydrogen, then
-  # the draft falls over to Opus on a plan, as on a refusal (orch fallOverOnFailure); at the bottom of the ladder the
-  # card carries the CoS's plain draft (§15.1 step 7).
+  # the draft falls over to Opus on a plan, as on a refusal (no step runs the Writer until the Writer path, plan
+  # step 4b commits 6 and 7).
   writer:   {primary: google/gemini-4-hydrogen, thinking: low,
              ladder: [gemini-api, {lane: claude-plans, model: anthropic/claude-opus-5-5, effort: medium},
                       {lane: claude-api, model: anthropic/claude-opus-5-5, effort: medium}]}
@@ -54,6 +52,4 @@ routes:
   review:   {rule: other_vendor,
              ladder: [{lane: codex, model: openai/gpt-6.2-sol, effort: high}, {lane: claude-plans, model: anthropic/claude-opus-5-5, effort: high},
                       {lane: claude-api, model: anthropic/claude-opus-5-5, effort: high}]}
-  # Not built: no step runs it yet (system/agents/checker.md). Another vendor than the Writer's draft.
-  checker:  {primary: anthropic/claude-opus-5-5, effort: medium, ladder: [claude-plans, claude-api]}
   # Later: extract_hi, embed (when the eval asks), second_opinion, critic, transcribe, judge (evals).

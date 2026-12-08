@@ -1,10 +1,9 @@
 // Orch as a module of `sbrain serve` (docs/m0-runtime.md): the job worker running the pipeline handlers, a second
-// worker for missions, a third for the other background sessions (heartbeat wakes, mission reviews, D-282), a fourth
-// for the owner's turns and the Lead consults (D-284). Each worker runs every job it claims at once: no concurrency
+// worker for missions, a third for the other background sessions (heartbeat wakes, inbound sessions, mission reviews,
+// D-282), a fourth for the owner's turns (D-284). Each worker runs every job it claims at once: no concurrency
 // cap (D-317); the separation only keeps each kind's claim loop apart. Plus
 // the timers: the gate's outbox every second, the expiry and reconciliation sweeps every minute, and, when the
-// entrypoint turns it on, the heartbeat (plan A8, D-281). Each pass ends with syncCases, so a case follows its card
-// (approved, executed, invalidated, expired) within a tick.
+// entrypoint turns it on, the heartbeat (plan A8, D-281).
 
 import { z } from 'zod';
 import { closeAndNotify } from './threads.js';
@@ -12,12 +11,10 @@ import { closeIdleTopicThreads, leadTurnStage, TelegramTarget, telegramReplyStag
 import type { OffsetClock } from '../core/clock.js';
 import { expireConsults } from '../gate/consult.js';
 import { reconcileStuck, runOutbox } from '../gate/gateway.js';
-import { caseOpenStage, consultStage, cosCaseStage, draftStage, lateConsultTick, notifyStage, proposeStage, syncCases } from './cases.js';
 import { PermanentJobError, startWorker, type Handlers, type JobContext, type Stoppable, type TaskName } from './jobs.js';
 import { briefDeps, briefTick } from './brief.js';
-import { claimableTasks, syncControl } from './control.js';
+import { claimableTasks } from './control.js';
 import { deliverDue, notifierDeps } from './notifier.js';
-import { outcomeTick } from './outcomes.js';
 import { heartbeatStage, heartbeatTick } from './heartbeat.js';
 import { inboundStage, stoppedByHalt } from './inbound.js';
 import { missionReportStage, missionRunStage, missionSweep, missionXreviewStage } from './missions.js';
@@ -25,7 +22,6 @@ import { normalizeStage, qreadStage, routeStage } from './stages.js';
 import type { OrchDeps } from './support.js';
 
 const Uuid = z.uuid();
-const Rev = z.number().int().nonnegative();
 
 function payload<T>(schema: z.ZodType<T>, job: JobContext): T {
   const r = schema.safeParse(job.payload);
@@ -35,34 +31,12 @@ function payload<T>(schema: z.ZodType<T>, job: JobContext): T {
 
 /** The handler for every task in the allowlist (jobs.TASKS). */
 export function pipelineHandlers(deps: OrchDeps): Handlers {
-  const caseRev = z.object({ case_id: Uuid, revision: Rev });
   return {
     normalize: async (j) => { await normalizeStage(deps, payload(z.object({ raw_id: Uuid }), j).raw_id); },
     route: async (j) => { await routeStage(deps, payload(z.object({ event_id: Uuid }), j).event_id); },
     qread: async (j) => { await qreadStage(deps, payload(z.object({ event_id: Uuid }), j).event_id); },
     // A message marked for action: one main agent session with full tools (D-327); the lease-lost signal kills it.
     inbound: async (j) => { await inboundStage(deps, payload(z.object({ event_id: Uuid }), j).event_id, j.signal); },
-    'case.open': async (j) => {
-      const p = payload(z.object({ event_id: Uuid, ask: z.number().int().min(0).max(9) }), j);
-      await caseOpenStage(deps, p.event_id, p.ask);
-    },
-    consult: async (j) => {
-      const p = payload(caseRev, j);
-      await consultStage(deps, p.case_id, p.revision, j.signal);
-    },
-    'cos.case': async (j) => {
-      const p = payload(caseRev, j);
-      await cosCaseStage(deps, p.case_id, p.revision);
-    },
-    draft: async (j) => {
-      const p = payload(caseRev, j);
-      await draftStage(deps, p.case_id, p.revision);
-    },
-    propose: async (j) => {
-      const p = payload(caseRev.extend({ writer_fallback: z.boolean() }), j);
-      await proposeStage(deps, p.case_id, p.revision, p.writer_fallback);
-    },
-    notify: async (j) => { await notifyStage(deps, payload(z.object({ proposal_id: Uuid }), j).proposal_id); },
     // An owner conversation with a Lead ended (sbrain chat, attach, a Remote Control session): captures → recap cards.
     'thread.close': async (j) => {
       const threadId = payload(z.object({ thread_id: Uuid }), j).thread_id;
@@ -96,29 +70,23 @@ export function pipelineHandlers(deps: OrchDeps): Handlers {
 export const MISSION_TASKS: readonly TaskName[] = ['mission.run'];
 /** Background agent sessions (a heartbeat wake, an inbound item, a mission's review and report): a worker of their own (D-282). */
 export const BACKGROUND_TASKS: readonly TaskName[] = ['heartbeat', 'inbound', 'mission.xreview', 'mission.report'];
-/** Owner turns and Lead consults (each as long as the agent works, D-317): a worker of their own (D-284 (13)). */
-export const SESSION_TASKS: readonly TaskName[] = ['lead.turn', 'consult'];
+/** Owner turns (each as long as the agent works, D-317): a worker of their own (D-284 (13)). */
+export const SESSION_TASKS: readonly TaskName[] = ['lead.turn'];
 
-/** One outbox pass, then the cases follow their cards, then the notifications whose time came are delivered. */
+/** One outbox pass, then the halt list, then the notifications whose time came are delivered. */
 export async function outboxTick(deps: OrchDeps): Promise<void> {
   await runOutbox(deps.sql, deps.gate);
-  await lateConsultTick(deps);
-  await syncCases(deps);
-  await syncControl(deps); // a halt parks cases before their card; a resume pauses them for the owner (D-198)
   await stoppedByHalt(deps); // after a resume: the inbound items a halt stopped, listed once for the owner (D-328)
-  await outcomeTick(deps); // what auto actions did (D-258)
   await deliverDue(notifierDeps(deps));
 }
 
 /**
- * The minute sweep: consult expiry, reconciliation of stuck executions, then the cases, then idle
+ * The minute sweep: consult expiry, reconciliation of stuck executions, then idle
  * Telegram conversations, then missions whose job ended without ending them.
  */
 export async function sweepTick(deps: OrchDeps): Promise<void> {
   await expireConsults(deps.sql, deps.gate);
   await reconcileStuck(deps.sql, deps.gate);
-  await syncCases(deps);
-  await syncControl(deps);
   await closeIdleTopicThreads(deps.sql, deps.now()); // Telegram conversations idle 45 min: closed, recap (§5.5)
   await missionSweep(deps); // missions whose job ended without ending them: failed and reported, or unreviewed (D-282)
 }

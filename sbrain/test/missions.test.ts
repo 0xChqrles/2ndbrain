@@ -339,7 +339,7 @@ describe.skipIf(!TEST_DB_URL)('missions (live database)', () => {
       await until(() => running === 3);
       expect(running).toBe(3);
       // The pipeline's worker is free: a job of its own runs while the three missions run.
-      await db.sql`INSERT INTO jobs (task, payload) VALUES ('notify', ${db.sql.json({ proposal_id: '00000000-0000-7000-8000-000000000000' })})`;
+      await db.sql`INSERT INTO jobs (task, payload) VALUES ('route', ${db.sql.json({ proposal_id: '00000000-0000-7000-8000-000000000000' })})`;
       await new Promise((r) => setTimeout(r, 200));
       expect(await db.sql`SELECT status FROM jobs WHERE payload->>'proposal_id' = '00000000-0000-7000-8000-000000000000'`).toEqual([{ status: 'failed' }]);
       while (release.length > 0 || running > 0 || (await db.sql`SELECT 1 FROM missions WHERE id = ANY(${ids}::uuid[]) AND status IN ('queued', 'running')`).length > 0) {
@@ -369,12 +369,12 @@ describe.skipIf(!TEST_DB_URL)('missions (live database)', () => {
       await until(() => release !== null);
       expect(release).not.toBeNull();
       // The pipeline's single slot is free while the review runs: a job of its own runs (and fails on its bad payload).
-      await db.sql`INSERT INTO jobs (task, payload) VALUES ('notify', ${db.sql.json({ bogus: true })})`;
+      await db.sql`INSERT INTO jobs (task, payload) VALUES ('route', ${db.sql.json({ bogus: true })})`;
       for (let i = 0; i < 40; i++) {
-        if ((await db.sql`SELECT 1 FROM jobs WHERE task = 'notify' AND payload->>'bogus' = 'true' AND status = 'failed'`).length > 0) break;
+        if ((await db.sql`SELECT 1 FROM jobs WHERE task = 'route' AND payload->>'bogus' = 'true' AND status = 'failed'`).length > 0) break;
         await new Promise((r) => setTimeout(r, 25));
       }
-      expect(await db.sql`SELECT status FROM jobs WHERE task = 'notify' AND payload->>'bogus' = 'true'`).toEqual([{ status: 'failed' }]);
+      expect(await db.sql`SELECT status FROM jobs WHERE task = 'route' AND payload->>'bogus' = 'true'`).toEqual([{ status: 'failed' }]);
       (release as (() => void) | null)?.();
       for (let i = 0; i < 200 && (await mission(id))?.status !== 'done'; i++) await new Promise((r) => setTimeout(r, 25));
     } finally {

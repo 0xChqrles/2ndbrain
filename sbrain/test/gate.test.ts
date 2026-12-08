@@ -117,7 +117,7 @@ describe.skipIf(!TEST_DB_URL)('gate (live database)', () => {
   const cos = () => openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
   const sentCount = async () => Number((await db.sql`SELECT count(*)::int AS n FROM sim_outbox`)[0]?.['n']);
   const card = (actions: { type: string; params: unknown }[]) =>
-    cos().then((s) => propose(db.sql, deps, { sessionId: s.id, caseId: null, what: 'Alex asks if the fix shipped',
+    cos().then((s) => propose(db.sql, deps, { sessionId: s.id, what: 'Alex asks if the fix shipped',
       why: 'Direct question, due today', recommend: 'Reply yes', actions }));
 
   it('main path: propose → queued at once → execute once, in order (no approval cards, D-318)', async () => {
@@ -159,7 +159,7 @@ describe.skipIf(!TEST_DB_URL)('gate (live database)', () => {
 
   it('any role may propose (no capability set); unknown actions, bad params and an unavailable executor are denied', async () => {
     const q = await openSession(db.sql, deps, { agentId: 'qreader', domain: 'synthetic', originChannel: 'event' });
-    const base = { sessionId: q.id, caseId: null, what: 'w', why: 'y', recommend: 'r' };
+    const base = { sessionId: q.id, what: 'w', why: 'y', recommend: 'r' };
     expect(await propose(db.sql, deps, { ...base, actions: [send('from the qreader')] }))
       .toMatchObject({ ok: true, decision: 'allow', status: 'approved' });
     const s = await cos();
@@ -203,8 +203,8 @@ describe.skipIf(!TEST_DB_URL)('gate (live database)', () => {
   });
 
   // ── auto-execution (D-241, D-258): the default path, at most once without an approval ──
-  const auto = (actions: { type: string; params: unknown }[], o: { caseId?: string | null; idem?: string } = {}) =>
-    cos().then((s) => propose(db.sql, deps, { sessionId: s.id, caseId: o.caseId ?? null, what: 'Alex asks if the fix shipped',
+  const auto = (actions: { type: string; params: unknown }[], o: { idem?: string } = {}) =>
+    cos().then((s) => propose(db.sql, deps, { sessionId: s.id, what: 'Alex asks if the fix shipped',
       why: 'Direct question', recommend: 'Reply yes', actions, ...(o.idem === undefined ? {} : { idem: o.idem }) }));
   const execs = (proposalId: string) => db.sql<{ authorization_kind: string; authorization_id: string | null; status: string; error: string | null }[]>`
     SELECT x.authorization_kind, x.authorization_id, x.status, x.error FROM executions x JOIN actions a ON a.id = x.action_id
@@ -232,17 +232,16 @@ describe.skipIf(!TEST_DB_URL)('gate (live database)', () => {
     expect(e?.['payload']).toMatchObject({ decision: 'allow', mode: 'auto' });
   });
 
-  it('auto: a crash re-run of the same case revision returns the same proposal and keys; a dead one is never re-queued', async () => {
-    const [c] = await db.sql<{ id: string }[]>`INSERT INTO cases (domain, thread_key, ask_hash) VALUES ('synthetic', 'auto-dedup', '\x02') RETURNING id`;
-    const a = await auto([send('auto dedup')], { caseId: c?.id ?? null });
-    const b = await auto([send('auto dedup')], { caseId: c?.id ?? null });
+  it('auto: a crash re-run with the same idem returns the same proposal and keys; a dead one is never re-queued', async () => {
+    const a = await auto([send('auto dedup')], { idem: 'auto-dedup' });
+    const b = await auto([send('auto dedup')], { idem: 'auto-dedup' });
     if (!a.ok || !b.ok) throw new Error('propose failed');
     expect(b).toMatchObject({ deduped: true, proposalId: a.proposalId, status: 'approved', actionIds: a.actionIds });
-    expect(await db.sql`SELECT 1 FROM proposals WHERE case_id = ${c?.id ?? null}`).toHaveLength(1);
-    // The halt cancels it before it runs (G6); the same revision proposed again finds it, dead, and queues nothing.
+    expect(await db.sql`SELECT DISTINCT a.proposal_id FROM actions a WHERE a.params->>'text' = 'auto dedup'`).toHaveLength(1);
+    // The halt cancels it before it runs (G6); the same call made again finds it, dead, and queues nothing.
     await setHalt(db.sql, { actor: 'owner:cli' });
     await clearHalt(db.sql, { actor: 'owner:cli' });
-    const again = await auto([send('auto dedup')], { caseId: c?.id ?? null });
+    const again = await auto([send('auto dedup')], { idem: 'auto-dedup' });
     expect(again).toMatchObject({ ok: true, deduped: true, proposalId: a.proposalId, status: 'invalidated' });
     const before = await sentCount();
     expect(await runOutbox(db.sql, deps)).toEqual([]);

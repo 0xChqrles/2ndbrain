@@ -71,8 +71,8 @@ export async function runForget(argv: readonly string[], sql: Sql, gate: GateDep
     const s = p.scope;
     io.out(`forget ${k} ${target} would erase: ${s.events.length} event(s), ${s.raw.length} raw row(s); retract or wipe `
       + `${s.lineages.length} claim lineage(s) (${s.versions.length} version(s)) and ${s.commitments.length} commitment(s); `
-      + `wipe what ${s.cases.length} case(s) produced (${s.proposals.length} card(s), ${p.liveProposals} still live: they are `
-      + `invalidated)${k === 'person' ? `; the person's name and aliases (${s.people.length} entit${s.people.length === 1 ? 'y' : 'ies'})` : ''}`
+      + `wipe what ${s.sessions.length} session(s) produced (${s.proposals.length} proposal(s), ${p.liveProposals} still live: `
+      + `they are invalidated)${k === 'person' ? `; the person's name and aliases (${s.people.length} entit${s.people.length === 1 ? 'y' : 'ies'})` : ''}`
       + `${k === 'source' ? '; the source is revoked' : ''}.`);
     io.out('This cannot be undone. Run again with --confirm.');
     return 64;
@@ -92,7 +92,7 @@ export async function runForget(argv: readonly string[], sql: Sql, gate: GateDep
   const c = r.counts;
   io.out(`forgotten (action ${r.actionId}): ${c.events} event(s), ${c.raw} raw row(s), ${blobs} file(s); `
     + `${c.claims_retracted} claim(s) retracted, ${c.claim_versions_wiped} version(s) wiped, ${c.commitments} commitment(s); `
-    + `${c.cases} case(s): ${c.proposals} card(s) (${r.invalidated} invalidated), ${c.actions} action(s), `
+    + `${c.proposals} proposal(s) (${r.invalidated} invalidated), ${c.actions} action(s), `
     + `${c.agent_messages} consult message(s), ${c.notifications} notification(s); ${c.briefs} brief(s), ${c.recaps} recap(s).`);
   if (c.telegram_residue > 0) {
     io.out(`${c.telegram_residue} delivered Telegram message(s) showed this content and were not deleted: delete them in the chat.`);

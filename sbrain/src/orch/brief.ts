@@ -209,7 +209,7 @@ export async function selectBrief(sql: Db, m: Marks): Promise<BriefContent> {
       (SELECT count(*)::int FROM jobs WHERE status = 'failed' AND updated_at >= ${m.sinceDb}) AS failures,
       (SELECT coalesce(sum(tokens), 0)::text FROM ledger WHERE kind = 'settle' AND at >= ${m.sinceDb}) AS tokens,
       (SELECT max(delivered_at) FROM notifications WHERE delivered_at IS NOT NULL AND delivered_at >= ${m.since}
-        AND kind IN ('proposal', 'system', 'consult_late')) AS last_needed`;
+        AND kind IN ('system', 'agent')) AS last_needed`;
   const briefedWhat = (await sql<{ what: string | null }[]>`
     SELECT coalesce(n.body->>'what', p.what, n.kind) AS what FROM notifications n LEFT JOIN proposals p ON p.id = n.proposal_id
     WHERE n.delivery = 'brief' AND n.briefed_at IS NULL ORDER BY n.created_at, n.id LIMIT 2`).map((r) => clip(r.what ?? '', 50));
@@ -503,14 +503,6 @@ export async function briefTap(deps: Pick<BriefDeps, 'sql' | 'gate' | 'now'>, in
     await enqueueInbound(tx, item.event_id as string);
   });
   return { ok: true, message: `Ask ${input.n}: the main agent is on it.` };
-}
-
-/** Whether the owner tapped [handle] on this ask in a brief: case.open then accepts an ask the triage sent there. */
-export async function askHandledFromBrief(sql: Db, eventId: string, askIndex: number): Promise<boolean> {
-  const [r] = await sql<{ n: number }[]>`
-    SELECT count(*)::int AS n FROM brief_items
-    WHERE kind = 'ask' AND event_id = ${eventId} AND ask_index = ${askIndex} AND outcome = 'handled'`;
-  return (r?.n ?? 0) > 0;
 }
 
 /** A brief and its items, as the cockpit renders it (also after taps). */

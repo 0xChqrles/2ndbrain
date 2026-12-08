@@ -21,8 +21,8 @@ const OWNER: Readonly<Record<string, string | readonly string[]>> = {
   raw_inbound: 'conn/', source_cursors: 'conn/', attachments: 'conn/',
   // The notifier decides and inserts (orch); the cockpit writes only the delivery fields (docs/m0-runtime.md).
   notifications: ['orch/', 'cockpit/'],
-  // Orch (docs/m0-runtime.md): its queue, the pipeline's records, cases, the entity directory and step runs.
-  jobs: 'orch/', events: 'orch/', event_stages: 'orch/', cases: 'orch/', case_transitions: 'orch/', entities: 'orch/',
+  // Orch (docs/m0-runtime.md): its queue, the pipeline's records, the entity directory and step runs.
+  jobs: 'orch/', events: 'orch/', event_stages: 'orch/', entities: 'orch/',
   entity_aliases: 'orch/', runs: 'orch/',
   // Agent definitions: the synthetic world's seed (orch/world.ts) and `sbrain project add` (orch/projects.ts, #32).
   agents: 'orch/',
@@ -35,7 +35,7 @@ const OWNER: Readonly<Record<string, string | readonly string[]>> = {
   // The daily brief (M3, issue #28): built, and its items decided, by orch.
   briefs: 'orch/', brief_items: 'orch/',
   // Missions (§10.1, D-277): queued by the `mission_start` MCP tool. The agent session tools (gate/mcp.ts) write no
-  // orch table themselves: missions, their jobs, `notify_owner`'s notifications and `case_update`'s transitions are
+  // orch table themselves: missions, their jobs and `notify_owner`'s notifications are
   // written by orch's hooks (orch/agenttools.ts), so the rows above keep their single writer (plan G10, updated on
   // purpose with commit 15).
   missions: 'orch/',

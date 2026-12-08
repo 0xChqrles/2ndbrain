@@ -180,7 +180,7 @@ const AUTO_TAG = Buffer.from('auto', 'utf8');
 /**
  * The idempotency key of an action that runs without an approval (`authorization_kind = 'auto'`, D-241, D-258):
  * sha256(action_hash || anchor || seq || "auto"), with the 32-byte action hash, the 32-byte anchor (the proposal's
- * dedup key: its case revision, or the caller's idem) and the member's seq as two big-endian bytes. Every field but
+ * dedup key: the caller's idem, or the proposal itself) and the member's seq as two big-endian bytes. Every field but
  * the constant tag has a fixed width, so the encoding is unambiguous; the tag keeps it apart from `idemKey`, whose
  * input is 48 bytes. A crash re-run of the same proposal computes the same keys, so the provider (and
  * executions.idem_key UNIQUE) sees one action, never two.

@@ -296,7 +296,7 @@ describe.skipIf(!TEST_DB_URL)('a step on the codex rung, through runStep (live d
   };
   const recap = (): StepRunSpec => {
     const r = ref();
-    return { agent: 'recap', runtime: 'step', triggerKind: 'thread', triggerRef: r, treeId: r, caseId: null, domain: 'synthetic', manifest: {}, pick: { route: 'recap' } };
+    return { agent: 'recap', runtime: 'step', triggerKind: 'thread', triggerRef: r, treeId: r, domain: 'synthetic', manifest: {}, pick: { route: 'recap' } };
   };
   /** serve's wiring: the step ports on a routed engine whose OpenAI engine is the codex step engine, metered by codexMeter. */
   const ports = (bin: string, o: Partial<CodexStepOptions> = {}, anthropic?: StepEngine) => createStepPorts(createRoutedEngine({

@@ -177,7 +177,7 @@ describe.skipIf(!TEST_DB_URL)('heartbeat (live database)', () => {
     await db.sql`INSERT INTO runs (agent_id, runtime, trigger_kind, trigger_ref, tree_id, prompt_bundle_sha, context_manifest, status, error)
       VALUES ('main', 'agent', 'inbound', ${e?.id ?? null}, ${e?.id ?? null}, 'x', '{}', 'failed', 'halted')`;
     const s = await openSession(db.sql, gate, { agentId: 'main', domain: 'synthetic', originChannel: 'event' });
-    const p = await propose(db.sql, gate, { sessionId: s.id, caseId: null, what: 'Post the release note', why: 'Asked', recommend: 'Approve',
+    const p = await propose(db.sql, gate, { sessionId: s.id, what: 'Post the release note', why: 'Asked', recommend: 'Approve',
       actions: [{ type: 'chat.send', params: { channel: 'general', thread_key: 'sim:general:42', text: 'Release is out.' } }] });
     expect(p.ok).toBe(true);
     const r = await tick('2026-12-04T09:00:00Z');

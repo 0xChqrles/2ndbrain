@@ -42,13 +42,12 @@ interface SessionScope {
   id: string;
   agent_id: string;
   domain: string;
-  case_id: string | null;
 }
 
 /** A session neither closed nor revoked (sessions have no expiry, D-317). */
 async function liveSession(tx: Db, sessionId: string): Promise<SessionScope | null> {
   const [s] = await tx<SessionScope[]>`
-    SELECT id, agent_id, domain, case_id FROM sessions
+    SELECT id, agent_id, domain FROM sessions
     WHERE id = ${sessionId} AND revoked_at IS NULL AND closed_at IS NULL`;
   return s ?? null;
 }
@@ -83,8 +82,11 @@ export async function proposeClaimTx(tx: TxSql, input: { sessionId: string; draf
     if (!s) return { ok: false, error: 'session_invalid' };
     // No per-session count (D-319): an agent records what its work turns up.
     const projectId = await agentProject(tx, s.agent_id);
-    // Scope (plan T4): the case's when the session works one, else the Lead's project (claim_insert's fallback).
-    const [cs] = s.case_id === null ? [] : await tx<{ scope: string }[]>`SELECT scope FROM cases WHERE id = ${s.case_id}`;
+    // Scope (plan T4): the event's when the session is an inbound one (D-327), else the Lead's project (claim_insert's
+    // fallback).
+    const [cs] = await tx<{ scope: string }[]>`
+      SELECT e.scope FROM runs r JOIN events e ON e.id = r.trigger_ref
+      WHERE r.session_id = ${s.id} AND r.trigger_kind = 'inbound' LIMIT 1`;
     const attrs: JsonObject = input.viaConsultReply ? { consult_reply: input.viaConsultReply } : {};
     try {
       // Under a savepoint: a refused insert (bad quote, foreign supersession) must leave the transaction usable.
@@ -109,19 +111,16 @@ export async function proposeClaimTx(tx: TxSql, input: { sessionId: string; draf
 
 /**
  * Bound claims (D-58), inside the propose transaction: one `proposed` commitment claim per commitment.record member,
- * text and due date from the member's own params, evidence = the case's source event. Its origin is computed from
+ * text and due date from the member's own params, evidence = the inbound session's event. Its origin is computed from
  * that event (an external ask makes it `untrusted`), never above `agent`.
  */
-export async function bindCommitments(tx: Db, input: { proposalId: string; sessionId: string; caseId: string | null;
+export async function bindCommitments(tx: Db, input: { proposalId: string; sessionId: string;
   members: readonly { actionId: string; type: string; params: JsonObject }[] }): Promise<string[]> {
   const ids: string[] = [];
   const [s] = await tx<{ agent_id: string; domain: string }[]>`SELECT agent_id, domain FROM sessions WHERE id = ${input.sessionId}`;
   if (!s) throw new Error('bindCommitments: session not found');
-  // What the commitment answers: the case's ask, or the event of the inbound session that proposed it (D-327).
-  const [c] = input.caseId !== null ? await tx<{ source_event: string | null; project_id: string | null; sender_id: string | null;
-    scope: string }[]>`
-    SELECT source_event, project_id, sender_id, scope FROM cases WHERE id = ${input.caseId}`
-    : await tx<{ source_event: string | null; project_id: string | null; sender_id: string | null; scope: string }[]>`
+  // What the commitment answers: the event of the inbound session that proposed it (D-327).
+  const [c] = await tx<{ source_event: string | null; project_id: string | null; sender_id: string | null; scope: string }[]>`
     SELECT e.id AS source_event, e.project_id, e.author_id AS sender_id, e.scope FROM runs r JOIN events e ON e.id = r.trigger_ref
     WHERE r.session_id = ${input.sessionId} AND r.trigger_kind = 'inbound' LIMIT 1`;
   for (const m of input.members) {

@@ -1,4 +1,4 @@
-// The live AgentRunPort (plan A8, A9; D-281): one background session of an agent, run by serve's `cos.heartbeat`,
+// The live AgentRunPort (plan A8, A9; D-281): one background session of an agent, run by serve's `heartbeat`, `inbound`,
 // `mission.run` and `mission.report` jobs through the engine's CodingAgentDriver (harness/driver.ts, plan M1: Claude
 // Code on the host with full tools, or the fixture's scripted reply), the agent's charter and a system prompt that says
 // the owner is not in the conversation (harness/prompt.ts backgroundSystemAppend).

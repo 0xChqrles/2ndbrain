@@ -276,7 +276,7 @@ describe.skipIf(!TEST_DB_URL)('Slack sends through the gateway (live database)',
   async function queued(params: JsonObject = {}, d: GateDeps = deps) {
     const s = await openSession(db.sql, d, { agentId: 'cos', domain: 'work', originChannel: 'event' });
     n++;
-    const p = await propose(db.sql, d, { sessionId: s.id, caseId: null, what: 'Answer Alex', why: 'He asked', recommend: 'Reply',
+    const p = await propose(db.sql, d, { sessionId: s.id, what: 'Answer Alex', why: 'He asked', recommend: 'Reply',
       idem: `slack-${n}`, actions: [{ type: 'slack.message.reply', params: { conversation: CONV, thread_ts: THREAD, text: `Reply ${n}.`, ...params } }] });
     if (!p.ok) throw new Error(`propose failed: ${p.reason}`);
     expect(p.status).toBe('approved');
@@ -343,7 +343,7 @@ describe.skipIf(!TEST_DB_URL)('Slack sends through the gateway (live database)',
     const id2 = await queued({}, bare);
     expect(await runOutbox(db.sql, bare)).toEqual([{ actionId: id2, status: 'failed', reason: 'not_sent' }]);
     const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
-    expect(await propose(db.sql, deps, { sessionId: s.id, caseId: null, what: 'w', why: 'y', recommend: 'r',
+    expect(await propose(db.sql, deps, { sessionId: s.id, what: 'w', why: 'y', recommend: 'r',
       actions: [{ type: 'slack.message.send', params: { conversation: CONV, text: 'hi' } }] }))
       .toMatchObject({ ok: false, denied: [{ seq: 0, reason: 'no_executor_for_domain' }] });
     expect(fake.posts).toBe(0);
@@ -441,7 +441,7 @@ describe.skipIf(!TEST_DB_URL)('Slack sends through the gateway (live database)',
   it('a send to people opens (or reuses) their DM and posts there once; reconcile finds it by the same DM (D-318)', async () => {
     const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'work', originChannel: 'event' });
     const to = `slack:${TEAM}:U0ALEX001`;
-    const p = await propose(db.sql, deps, { sessionId: s.id, caseId: null, what: 'Write to Alex', why: 'y', recommend: 'r', idem: 'dm-alex',
+    const p = await propose(db.sql, deps, { sessionId: s.id, what: 'Write to Alex', why: 'y', recommend: 'r', idem: 'dm-alex',
       actions: [{ type: 'slack.message.send', params: { conversation: to, text: 'Hi Alex, a quick one.' } }] });
     if (!p.ok) throw new Error(p.reason);
     const [out] = await runOutbox(db.sql, deps);

@@ -5,7 +5,7 @@
 // Built only where lanes are configured (`sbrain serve`, attach, chat): tests, the replay harness and the crash
 // harness run without a picker, and every session then runs on the default plan, as before the pool.
 //
-//   route     the models.yaml route whose ladder is walked (lead, lead_thorough, qreader, cos, recap, writer, ...)
+//   route     the models.yaml route whose ladder is walked (lead, lead_thorough, qreader, recap, writer, ...)
 //   only      keep these ladder lanes (a codex-only or plans-only caller: the review's other vendor, attach's Remote
 //             Control session, which needs a claude.ai login)
 //   exclude   lanes already refused in this activation (a tool-less step's fallover, plan L10)

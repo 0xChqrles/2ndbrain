@@ -4,14 +4,14 @@
 //   revokeSession(id)     the session and every session below it (its consult callees): their tokens stop working at
 //                         the metering proxy and the gate's MCP endpoint at once, and a queued action proposed
 //                         under one of them never executes (the outbox re-evaluates the proposing session, §9.6)
-//   revokeTree(id)        the same for a whole case tree (gateway.ts)
+//   revokeTree(id)        the same for a whole session tree (gateway.ts)
 //   revokeSource(id)      the source stops being ingested: normalize drops its raw rows, the connector stops
 //
 // The Telegram lock (D-197) is gone (D-253).
 //
 // The agent pause (`sbrain agent pause`) is an orch-owned DB override (agents.status): src/orch/control.ts.
 
-import type { Db, Sql } from '../core/db.js';
+import type { Sql } from '../core/db.js';
 import { audit } from './gateway.js';
 
 /** Revokes a session and its descendants (parent chain). Returns how many sessions were revoked now. */
@@ -43,17 +43,4 @@ export async function revokeSource(sql: Sql, sourceId: string, actor: string): P
     await audit(tx, { actor, event: 'source.revoke', payload: { source: sourceId, connector: s.connector, was: s.status } });
     return { ok: true, connector: s.connector, wasStatus: s.status };
   });
-}
-
-/**
- * Cancels a case's consult requests that never got an answer (open, or timed out with no reply yet): a halt killed
- * their Lead (S-halt, D-198), so a reply can't come, and the restart must be able to ask again (a request that is not
- * cancelled counts as a duplicate). Returns how many were cancelled.
- */
-export async function cancelCaseConsults(sql: Db, caseId: string, actor: string): Promise<number> {
-  const rows = await sql<{ id: string }[]>`
-    UPDATE agent_messages SET status = 'cancelled'
-    WHERE kind = 'consult.request' AND case_id = ${caseId} AND status IN ('open', 'timed_out') RETURNING id`;
-  if (rows.length > 0) await audit(sql, { actor, event: 'consult.cancel', ref: caseId, payload: { count: rows.length } });
-  return rows.length;
 }

@@ -238,7 +238,7 @@ describe.skipIf(!TEST_DB_URL)('migrate (live database)', { timeout: 30_000 }, ()
 
       expect(await migrate(sql)).toEqual(all.filter((f) => f >= '0029'));
       expect(await sql`SELECT id, role, runtime, status FROM agents ORDER BY id`).toEqual([
-        { id: 'cos', role: 'step', runtime: 'step', status: 'active' }, { id: 'lead:perso', role: 'lead', runtime: 'agent', status: 'retired' },
+        { id: 'cos', role: 'step', runtime: 'step', status: 'retired' }, { id: 'lead:perso', role: 'lead', runtime: 'agent', status: 'retired' },
         { id: 'lead:pro', role: 'lead', runtime: 'agent', status: 'retired' }, { id: 'main', role: 'main', runtime: 'agent', status: 'active' },
         { id: 'pl:x', role: 'lead', runtime: 'agent', status: 'active' }]);
       expect(await sql`SELECT agent_id, engine_session_id, engine_lane FROM threads ORDER BY agent_id, surface`).toEqual([
@@ -287,7 +287,14 @@ describe.skipIf(!TEST_DB_URL)('migrate (live database)', { timeout: 30_000 }, ()
       await sql`SELECT claim_insert('gate:agent', ${sql.json({ session_id: s?.id ?? null, author: 'cos', kind: 'fact', status: 'proposed',
         text: 'f', domain: 'work', scope: 'pro' })})`;
 
-      expect(await migrate(sql)).toEqual(all.filter((f) => f >= '0030'));
+      // Up to 0031: 0032 (D-329) then drops the cases (its own test below).
+      const upto = mkdtempSync(join(tmpdir(), 'sbrain-migrations-0031-'));
+      for (const f of all.filter((f) => f < '0032')) cpSync(join(MIGRATIONS_DIR, f), join(upto, f));
+      try {
+        expect(await migrate(sql, upto)).toEqual(all.filter((f) => f >= '0030' && f < '0032'));
+      } finally {
+        rmSync(upto, { recursive: true, force: true });
+      }
       expect(await sql`SELECT id, default_scope FROM sources WHERE id IN ('tg', 'sl') ORDER BY id`).toEqual([
         { id: 'sl', default_scope: 'project:atlas' }, { id: 'tg', default_scope: null }]);
       expect(await sql`SELECT object_key, scope FROM events ORDER BY object_key`).toEqual([
@@ -303,6 +310,48 @@ describe.skipIf(!TEST_DB_URL)('migrate (live database)', { timeout: 30_000 }, ()
       expect(await sql`SELECT scope FROM events WHERE object_key = 'k3'`).toEqual([{ scope: 'main' }]);
       await expect(sql`UPDATE events SET scope = 'perso' WHERE object_key = 'k1'`).rejects.toMatchObject({ code: '23514' });
       await expect(sql`UPDATE sources SET default_scope = 'pro' WHERE id = 'sl'`).rejects.toMatchObject({ code: '23514' });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      await old.drop();
+    }
+  });
+
+  it('0032 (no cases, D-329): the case tables, columns and jobs go; cos and checker are retired; forget and import still run', async () => {
+    const old = await freshDb({ migrate: false });
+    const dir = mkdtempSync(join(tmpdir(), 'sbrain-migrations-0031-'));
+    try {
+      for (const f of all.filter((f) => f < '0032')) cpSync(join(MIGRATIONS_DIR, f), join(dir, f));
+      await migrate(old.sql, dir);
+      const sql = old.sql;
+      await sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('main', 'main', 'agent', '{}', ${'0'.repeat(64)}),
+                ('cos', 'step', 'step', '{}', ${'0'.repeat(64)}), ('checker', 'step', 'step', '{}', ${'0'.repeat(64)})`;
+      const [e] = await sql<{ id: string }[]>`
+        INSERT INTO events (source_id, domain, direction, object_key, object_version, occurred_at, content_hash, origin, text, thread_key)
+        VALUES ('sim', 'synthetic', 'in', 'k1', 1, now(), '\\x00', 'external', 'Can you send the notes?', 't1') RETURNING id`;
+      const [c] = await sql<{ id: string }[]>`
+        INSERT INTO cases (domain, thread_key, ask_hash, source_event) VALUES ('synthetic', 't1', '\\x01', ${e?.id ?? null}) RETURNING id`;
+      const [s] = await sql<{ id: string }[]>`
+        INSERT INTO sessions (tree_id, agent_id, domain, origin_channel, token_hash, budget_tokens, expires_at, case_id)
+        VALUES (uuidv7(), 'cos', 'synthetic', 'event', ${Buffer.alloc(32, 2)}, 0, now() + interval '1 hour', ${c?.id ?? null}) RETURNING id`;
+      await sql`INSERT INTO commitments (side, text, dated, domain, case_id) VALUES ('me', 'send the notes', false, 'synthetic', ${c?.id ?? null})`;
+      for (const task of ['case.open', 'cos.case', 'propose', 'notify', 'qread']) {
+        await sql`INSERT INTO jobs (task, payload) VALUES (${task}, ${sql.json({ event_id: e?.id ?? null })})`;
+      }
+
+      expect(await migrate(sql)).toEqual(all.filter((f) => f >= '0032'));
+      for (const t of ['cases', 'case_transitions', 'case_state_edges', 'content_specs']) {
+        expect(await sql`SELECT 1 FROM pg_tables WHERE schemaname = 'public' AND tablename = ${t}`).toEqual([]);
+      }
+      const cols = await sql<{ table_name: string }[]>`
+        SELECT table_name FROM information_schema.columns WHERE column_name = 'case_id' AND table_schema = 'public' ORDER BY 1`;
+      expect(cols.map((r) => r.table_name)).toEqual(['agent_messages']); // goes with consults (plan commit 5)
+      expect(await sql`SELECT id FROM sessions`).toEqual([{ id: s?.id }]);
+      expect(await sql`SELECT task FROM jobs`).toEqual([{ task: 'qread' }]);
+      expect(await sql`SELECT id, status FROM agents ORDER BY id`).toEqual([{ id: 'checker', status: 'retired' },
+        { id: 'cos', status: 'retired' }, { id: 'main', status: 'active' }]);
+      // forget_scope and memory_import_open no longer read the dropped tables.
+      expect(await sql`SELECT forget_scope('event', ${e?.id ?? ''}) ? 'cases' AS has`).toEqual([{ has: false }]);
+      await expect(sql.begin((tx) => tx`SELECT memory_import_open()`)).rejects.toThrow(/has rows/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
       await old.drop();

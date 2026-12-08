@@ -313,7 +313,7 @@ describe.skipIf(!TEST_DB_URL)('Telegram sends through the gateway (live database
   async function queued(over: Partial<TelegramMessageSendParams> = {}, d: GateDeps = deps) {
     const s = await openSession(db.sql, d, { agentId: 'cos', domain: 'personal', originChannel: 'event' });
     n++;
-    const p = await propose(db.sql, d, { sessionId: s.id, caseId: null, what: 'Answer Alex', why: 'He asked', recommend: 'Reply',
+    const p = await propose(db.sql, d, { sessionId: s.id, what: 'Answer Alex', why: 'He asked', recommend: 'Reply',
       idem: `tg-${n}`, actions: [{ type: 'telegram.message.send', params: { ...params({ text: `Reply ${n}.` }), ...over } as JsonObject }] });
     if (!p.ok) throw new Error(`propose failed: ${p.reason}`);
     expect(p.status).toBe('approved');
@@ -423,7 +423,7 @@ describe.skipIf(!TEST_DB_URL)('Telegram sends through the gateway (live database
     const id2 = await queued({}, bare);
     expect(await runOutbox(db.sql, bare)).toEqual([{ actionId: id2, status: 'failed', reason: 'not_sent' }]);
     const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
-    expect(await propose(db.sql, deps, { sessionId: s.id, caseId: null, what: 'w', why: 'y', recommend: 'r',
+    expect(await propose(db.sql, deps, { sessionId: s.id, what: 'w', why: 'y', recommend: 'r',
       actions: [{ type: 'telegram.message.send', params: params() as JsonObject }] }))
       .toMatchObject({ ok: false, denied: [{ seq: 0, reason: 'no_executor_for_domain' }] });
     expect(fake.posts).toBe(0);
@@ -560,7 +560,7 @@ describe.skipIf(!TEST_DB_URL)('a Telegram send executes at most once (property, 
       const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'personal', originChannel: 'event' });
       n++;
       const text = `Reply ${n}.`;
-      const p = await propose(db.sql, deps, { sessionId: s.id, caseId: null, what: 'Answer', why: 'Asked', recommend: 'Reply', idem: `prop-${n}`,
+      const p = await propose(db.sql, deps, { sessionId: s.id, what: 'Answer', why: 'Asked', recommend: 'Reply', idem: `prop-${n}`,
         actions: [{ type: 'telegram.message.send', params: params({ text }) as JsonObject }] });
       if (!p.ok) throw new Error(p.reason);
       const id = p.actionIds[0] ?? '';

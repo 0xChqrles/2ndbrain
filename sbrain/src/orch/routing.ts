@@ -1,5 +1,5 @@
 // Scopes and conversation routing rules (ARCHITECTURE.md §7.5; MEMORY.md §8.7; D-261, D-326). A scope is `main` or
-// `project:<slug>` (the project's `project` alias), set at insert on events, cases, claims, commitments and threads:
+// `project:<slug>` (the project's `project` alias), set at insert on events, claims, commitments and threads:
 // unguarded ranking and routing metadata that no read path filters by (D-240). Every source domain defaults to `main`
 // (or the source's own `default_scope`); a project match overrides it. The SQL side (scope_valid, domain_scope,
 // project_scope) is in migrations/0016_scope.sql and 0030_scope_main.sql; these mirror it.

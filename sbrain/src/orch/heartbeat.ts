@@ -244,7 +244,7 @@ export async function heartbeatStage(deps: OrchDeps, heartbeatId: string, signal
   const where = port.prepare ? await port.prepare(HEARTBEAT_AGENT) : null;
   try {
     await runStep(deps, { agent: HEARTBEAT_AGENT, runtime: 'agent', triggerKind: 'heartbeat', triggerRef: heartbeatId, treeId: heartbeatId,
-      caseId: null, domain, originChannel: 'event', priority: 'event',
+      domain, originChannel: 'event', priority: 'event',
       crashAt: null, manifest: { heartbeat: heartbeatId, items: h.items },
       // With no room the job is deferred until the first reopening, unattempted (the default `defer`): this digest's
       // events are seen then, and the tick writes no new wake meanwhile (D-293 (2)).

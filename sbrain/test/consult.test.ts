@@ -267,13 +267,6 @@ describe.skipIf(!TEST_DB_URL)('consults through the gate (live database)', () =>
         expect(r.ok).toBe(true);
       }
 
-      const [kase] = await db.sql<{ id: string }[]>`
-        INSERT INTO cases (domain, thread_key, ask_hash) VALUES ('synthetic', 'sim:runtime:9', ${sha256('ask')}) RETURNING id`;
-      const caseId = kase?.id ?? null;
-      for (const i of [1, 2, 3, 4, 5, 6, 7]) {
-        const r = await consultRequest(db.sql, deps, { fromSessionId: (await cos()).id, toAgent: 'pl:runtime', caseId, request: ask(`case ${i}`) });
-        expect(r.ok).toBe(true);
-      }
     });
 
     it('action_submit queues an action at once; there is no ask (D-318); idem dedups; errors queue nothing (D-258)', async () => {

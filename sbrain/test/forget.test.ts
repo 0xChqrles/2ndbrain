@@ -147,7 +147,7 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
       const lines: string[] = [];
       const io = { out: (l: string) => void lines.push(l), err: (l: string) => void lines.push(l) };
       expect(await runForget(['event', ev], db.sql, deps, io)).toBe(64);
-      expect(lines.join('\n')).toMatch(/would erase: 1 event\(s\), 1 raw row\(s\).*1 card\(s\), 1 still live/s);
+      expect(lines.join('\n')).toMatch(/would erase: 1 event\(s\), 1 raw row\(s\).*1 proposal\(s\), 1 still live/s);
       const [still] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM events WHERE id = ${ev}`;
       expect(still?.n).toBe(1);
       const props = await proposalsOf(ev);
@@ -172,11 +172,11 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
     // Its cross-vendor review quotes it too (missions.review, plan M4), and its session left events and a run whose
     // output shows no fragment (migration 0023, D-308); another mission's events stay unless one shows a fragment.
     const [ms] = await db.sql<{ id: string }[]>`INSERT INTO missions (owner_agent, created_by_agent, brief, idem_key, review)
-                 VALUES ('cos', 'cos', ${db.sql.json({ v: 1, brief: `Follow up: deliver the ${MARK} work`, repo: null, title: null })}, 'forget-test',
+                 VALUES ('main', 'main', ${db.sql.json({ v: 1, brief: `Follow up: deliver the ${MARK} work`, repo: null, title: null })}, 'forget-test',
                          ${db.sql.json({ v: 1, verdict: 'changes', notes: `The ${MARK} change lacks a test.` })}) RETURNING id::text`;
     const [other] = await db.sql<{ id: string }[]>`INSERT INTO missions (owner_agent, created_by_agent, brief, idem_key)
-                 VALUES ('cos', 'cos', ${db.sql.json({ v: 1, brief: 'Tidy the README.', repo: null, title: null })}, 'forget-test-other') RETURNING id::text`;
-    const missionRun = async (missionId: string, output: string, agent = 'cos'): Promise<string> => {
+                 VALUES ('main', 'main', ${db.sql.json({ v: 1, brief: 'Tidy the README.', repo: null, title: null })}, 'forget-test-other') RETURNING id::text`;
+    const missionRun = async (missionId: string, output: string, agent = 'main'): Promise<string> => {
       const [r] = await db.sql<{ id: string }[]>`
         INSERT INTO runs (agent_id, runtime, trigger_kind, trigger_ref, tree_id, prompt_bundle_sha, context_manifest, status, output)
         VALUES (${agent}, 'agent', 'mission', ${missionId}, ${missionId}, 'x', '{}', 'ok', ${db.sql.json({ text: output, engine_session_id: null })})
@@ -198,7 +198,7 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
     const r = await forget(db.sql, deps, { kind: 'event', target: ev, channel: 'cli' });
     if (!r.ok) throw new Error(r.error);
     expect(r.invalidated).toBe(0); // executed: its approval and hashes stay
-    expect(r.counts).toMatchObject({ events: 1, raw: 1, cases: 0, proposals: 2, commitments: 1, heartbeats: 1, missions: 1,
+    expect(r.counts).toMatchObject({ events: 1, raw: 1, proposals: 2, commitments: 1, heartbeats: 1, missions: 1,
       mission_events: 5 });
     // The redacted mission's events are gone and its run's output wiped; the other mission keeps its two clean ones.
     expect(await db.sql`SELECT mission_id::text, count(*)::int AS n FROM mission_events GROUP BY 1`).toEqual([{ mission_id: other?.id, n: 2 }]);

@@ -61,8 +61,8 @@ describe.skipIf(!TEST_DB_URL)('bundle lifecycle (live database)', () => {
     await db.sql`UPDATE proposals SET status = 'rejected' WHERE status IN ('pending', 'approved')`;
   }
 
-  /** A case on a fresh thread; `askAt` creates the inbound event the case answers (cases.source_event). */
-  async function mkCase(opts: { askAt?: Date } = {}): Promise<{ id: string; thread: string }> {
+  /** A fresh thread; `askAt` creates the inbound event an inbound session answers (its run's trigger, D-327). */
+  async function mkAsk(opts: { askAt?: Date } = {}): Promise<{ eventId: string | null; thread: string }> {
     const thread = `sim:t:${randomBytes(4).toString('hex')}`;
     let eventId: string | null = null;
     if (opts.askAt) {
@@ -73,17 +73,20 @@ describe.skipIf(!TEST_DB_URL)('bundle lifecycle (live database)', () => {
         RETURNING id`;
       eventId = e?.id ?? null;
     }
-    const [c] = await db.sql<{ id: string }[]>`
-      INSERT INTO cases (domain, thread_key, ask_hash, source_event)
-      VALUES ('synthetic', ${thread}, '\\x01', ${eventId}) RETURNING id`;
-    if (!c) throw new Error('case insert failed');
-    return { id: c.id, thread };
+    return { eventId, thread };
   }
 
-  /** A bundle, queued at once (no approval cards, D-318); returns the proposal and its session's tree. */
-  async function cardOk(actions: { type: string; params: unknown }[], caseId: string | null) {
+  /**
+   * A bundle, queued at once (no approval cards, D-318), proposed by the inbound session of `ask` when it has an event;
+   * returns the proposal and its session's tree.
+   */
+  async function cardOk(actions: { type: string; params: unknown }[], ask: { eventId: string | null } | null) {
     const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
-    const r = await propose(db.sql, deps, { sessionId: s.id, caseId, what: 'Alex asks a question', why: 'Direct ask', recommend: 'Reply',
+    if (ask?.eventId) {
+      await db.sql`INSERT INTO runs (session_id, agent_id, runtime, trigger_kind, trigger_ref, tree_id, prompt_bundle_sha, context_manifest, status)
+                   VALUES (${s.id}, 'cos', 'agent', 'inbound', ${ask.eventId}, ${s.treeId}, ${'0'.repeat(64)}, '{}', 'running')`;
+    }
+    const r = await propose(db.sql, deps, { sessionId: s.id, what: 'Alex asks a question', why: 'Direct ask', recommend: 'Reply',
       actions });
     if (!r.ok) throw new Error(`propose failed: ${r.reason}`);
     return { ...r, treeId: s.treeId };
@@ -95,8 +98,8 @@ describe.skipIf(!TEST_DB_URL)('bundle lifecycle (live database)', () => {
 
   describe('invalidation by a newer inbound message', () => {
     it('kills a queued, unexecuted reply: nothing is sent', async () => {
-      const c = await mkCase({ askAt: at(-5 * MIN) });
-      const p = await cardOk([send('queued reply')], c.id);
+      const c = await mkAsk({ askAt: at(-5 * MIN) });
+      const p = await cardOk([send('queued reply', c.thread)], c);
       now = at(10 * MIN);
       expect(await invalidateByInbound(db.sql, { threadKey: c.thread, occurredAt: at(9 * MIN) })).toEqual([p.proposalId]);
       expect(await runOutbox(db.sql, deps)).toEqual([]);
@@ -105,14 +108,14 @@ describe.skipIf(!TEST_DB_URL)('bundle lifecycle (live database)', () => {
     });
 
     it('a late-ingested message sent after the ask still invalidates a draft made before it was seen', async () => {
-      const c = await mkCase({ askAt: at(-10 * MIN) });
-      const p = await cardOk([send('late')], c.id); // drafted at T0
+      const c = await mkAsk({ askAt: at(-10 * MIN) });
+      const p = await cardOk([send('late', c.thread)], c); // drafted at T0
       expect(await invalidateByInbound(db.sql, { threadKey: c.thread, occurredAt: at(-2 * MIN) })).toEqual([p.proposalId]);
     });
 
     it('ignores messages older than the ask, other threads, and bundles already executed', async () => {
-      const c = await mkCase({ askAt: at(-5 * MIN) });
-      const p = await cardOk([send('keep me')], c.id);
+      const c = await mkAsk({ askAt: at(-5 * MIN) });
+      const p = await cardOk([send('keep me', c.thread)], c);
       expect(await invalidateByInbound(db.sql, { threadKey: c.thread, occurredAt: at(-6 * MIN) })).toEqual([]);
       expect(await invalidateByInbound(db.sql, { threadKey: 'sim:other', occurredAt: at(MIN) })).toEqual([]);
       expect((await runOutbox(db.sql, deps)).map((o) => o.status)).toEqual(['succeeded']);
@@ -121,16 +124,16 @@ describe.skipIf(!TEST_DB_URL)('bundle lifecycle (live database)', () => {
       expect(await memberStatuses(p.proposalId)).toEqual(['succeeded']);
     });
 
-    it('without a source event, compares with the time the proposal was made', async () => {
-      const c = await mkCase();
-      const p = await cardOk([send('no source event')], c.id);
+    it('without an inbound session, compares with the time the proposal was made', async () => {
+      const c = await mkAsk();
+      const p = await cardOk([send('no source event', c.thread)], c);
       expect(await invalidateByInbound(db.sql, { threadKey: c.thread, occurredAt: at(-MIN) })).toEqual([]);
       expect(await invalidateByInbound(db.sql, { threadKey: c.thread, occurredAt: at(MIN) })).toEqual([p.proposalId]);
     });
 
     it('mid-bundle: members already run stay done, the rest never run', async () => {
-      const c = await mkCase({ askAt: at(-5 * MIN) });
-      const p = await cardOk([noteA(1), send('after the note')], c.id);
+      const c = await mkAsk({ askAt: at(-5 * MIN) });
+      const p = await cardOk([noteA(1), send('after the note', c.thread)], c);
       expect((await runOutbox(db.sql, deps, 1)).map((o) => o.status)).toEqual(['succeeded']);
       expect(await invalidateByInbound(db.sql, { threadKey: c.thread, occurredAt: at(MIN) })).toEqual([p.proposalId]);
       expect(await runOutbox(db.sql, deps)).toEqual([]);
@@ -178,10 +181,10 @@ describe.skipIf(!TEST_DB_URL)('bundle lifecycle (live database)', () => {
     await fc.assert(
       fc.asyncProperty(fc.integer({ min: 1, max: 3 }), fc.array(arbOp, { minLength: 1, maxLength: 8 }), async (size, ops) => {
         await reset();
-        const c = await mkCase({ askAt: at(-5 * MIN) });
+        const c = await mkAsk({ askAt: at(-5 * MIN) });
         const tag = randomBytes(4).toString('hex');
         const members = Array.from({ length: size }, (_, i) => (i === size - 1 ? send(`prop ${tag}`, c.thread) : noteA(i)));
-        const p = await cardOk(members, c.id);
+        const p = await cardOk(members, c);
         const done = async () => Number((await db.sql`
           SELECT count(*)::int AS n FROM actions WHERE proposal_id = ${p.proposalId} AND status IN ('executing', 'succeeded')`)[0]?.['n']);
         let killedAt: number | null = null; // executed count when the bundle died

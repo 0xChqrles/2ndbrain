@@ -352,7 +352,7 @@ export async function leadTurnStage(deps: OwnerTurnDeps, threadId: string, messa
   let out: z.infer<typeof TurnOutput>;
   try {
     out = TurnOutput.parse(await runStep(deps, { agent: t.agent_id, runtime: 'agent', triggerKind: 'message', triggerRef: messageId,
-      treeId: messageId, caseId: null, domain: t.domain,
+      treeId: messageId, domain: t.domain,
       originChannel: t.surface === 'telegram' ? 'telegram' : 'web', priority: 'owner',
       crashAt: null, manifest: { thread: threadId, message: messageId, mode: card.id, history: history.length },
       pick: { route: 'lead', harness: 'claude', prefer: t.engine_lane, onExhausted: 'throw' } },

@@ -188,12 +188,8 @@ describe.skipIf(!TEST_DB_URL)('sbrain project (live database)', () => {
           return { answer: 'It is there.', verdict: 'feasible', confidence: 0.9, est_effort: 'hours', risks: [], citations: [{ kind: 'doc', id: 'README.md' }] };
         } } });
       const [proj] = await db.sql<{ id: string }[]>`SELECT entity_id AS id FROM entity_aliases WHERE alias_kind = 'project' AND value = '2ndbrain'`;
-      const [c] = await db.sql<{ id: string; tree_id: string }[]>`
-        INSERT INTO cases (domain, project_id, thread_key, ask_hash) VALUES ('personal', ${proj?.id ?? null}, 'sim:test:1', ${sha256('ask')})
-        RETURNING id, tree_id`;
-      const cos = await openSession(db.sql, deps, { agentId: 'cos', domain: 'personal', originChannel: 'event', treeId: c?.tree_id ?? '',
-        caseId: c?.id ?? null });
-      const out = await consulter.consult({ caseId: c?.id ?? '', treeId: c?.tree_id ?? '', domain: 'personal', leadAgent: 'pl:2ndbrain',
+      const cos = await openSession(db.sql, deps, { agentId: 'main', domain: 'personal', originChannel: 'event' });
+      const out = await consulter.consult({ caseId: cos.id, treeId: cos.treeId, domain: 'personal', leadAgent: 'pl:2ndbrain',
         projectId: proj?.id ?? '', fromSessionId: cos.id, signal: new AbortController().signal,
         request: { v: 1, question: 'Is the new file there?', why: 'test', want: 'feasibility', mode: 'quick', context_refs: [] } });
       expect(out).toEqual({ status: 'answered', reply: expect.objectContaining({ verdict: 'feasible' }), messageId: expect.any(String) });

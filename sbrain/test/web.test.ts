@@ -75,8 +75,8 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
   }
 
   async function newCard(text: string, channel = 'general', what = 'Alex asks if the fix shipped') {
-    const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
-    const p = await propose(db.sql, gate, { sessionId: s.id, caseId: null, what, why: 'Direct question', recommend: 'Reply yes',
+    const s = await openSession(db.sql, gate, { agentId: 'main', domain: 'synthetic', originChannel: 'event' });
+    const p = await propose(db.sql, gate, { sessionId: s.id, what, why: 'Direct question', recommend: 'Reply yes',
       actions: [{ type: 'chat.send', params: { channel, thread_key: null, text } }] });
     if (!p.ok) throw new Error(`propose failed: ${p.reason}`);
     return p.proposalId;
@@ -283,17 +283,17 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
     expect((await call('GET', '/controls')).body).toContain('data-key="BKEY"');
   });
 
-  it('fan-out: Telegram first, then push; without Telegram a push is the delivery; nothing for a skipped card', async () => {
+  it('fan-out: Telegram first, then push; without Telegram a push is the delivery; nothing for a skipped one', async () => {
     const sent: { endpoint: string; msg: PushMessage }[] = [];
     let outcome: 'sent' | 'gone' | 'failed' = 'sent';
     const push: PushSender = { async send(s: PushSubscriptionKeys, msg) { sent.push({ endpoint: s.endpoint, msg }); return outcome; } };
-    const id = await newCard('Shipped.');
     const [n] = await db.sql<{ id: string }[]>`
-      INSERT INTO notifications (proposal_id, kind, tier, delivery, deliver_at) VALUES (${id}, 'proposal', 'interrupt', 'now', ${now}) RETURNING id`;
-    const nt = { id: n!.id, proposalId: id, caseId: null, kind: 'proposal' as const, tier: 'interrupt' as const };
+      INSERT INTO notifications (kind, tier, delivery, deliver_at, body)
+      VALUES ('agent', 'interrupt', 'now', ${now}, ${db.sql.json({ what: 'main: Alex asks if the fix shipped' })}) RETURNING id`;
+    const nt = { id: n!.id, proposalId: null, kind: 'agent' as const, tier: 'interrupt' as const };
     // No Telegram: the push is the delivery and is recorded.
     expect(await webPushNotifier({ sql: db.sql, telegram: null, push, now: () => now }).deliver(nt)).toEqual({ status: 'sent' });
-    expect(sent.map((s) => s.msg)).toEqual([{ title: 'Needs you now', body: 'Alex asks if the fix shipped', url: `/card/${id}`, tag: `card-${id}` }]);
+    expect(sent.map((s) => s.msg)).toEqual([{ title: 'sbrain', body: 'main: Alex asks if the fix shipped', url: '/', tag: n!.id }]);
     expect((await db.sql`SELECT delivered_at FROM notifications WHERE id = ${n!.id}`)[0]?.['delivered_at']).toEqual(now);
     // Telegram skipped the card (it died): nothing is pushed.
     const skipped = webPushNotifier({ sql: db.sql, telegram: { deliver: async () => ({ status: 'skipped', reason: 'proposal_rejected' }) }, push,

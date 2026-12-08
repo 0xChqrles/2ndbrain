@@ -175,7 +175,7 @@ export async function consultRequest(sql: Sql, deps: GateDeps, input: ConsultReq
 
     const deadline = new Date(now.getTime() + (request.mode === 'thorough' ? bounds.thoroughDeadlineMs : bounds.quickDeadlineMs));
     const calleeSession = await openSessionTx(tx, deps, {
-      agentId: input.toAgent, domain: sender.domain, originChannel: 'consult', caseId, parentId: sender.id,
+      agentId: input.toAgent, domain: sender.domain, originChannel: 'consult', parentId: sender.id,
       priority: sender.priority, lane: input.lane ?? null,
     });
 

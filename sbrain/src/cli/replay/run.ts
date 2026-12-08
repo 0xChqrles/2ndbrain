@@ -41,7 +41,7 @@ import { createGeminiEngine } from '../../runner/gemini.js';
 import { createRoutedEngine } from '../../runner/routes.js';
 import { startServe, type Served } from '../../serve.js';
 import { DEFAULT_WORLD_DIR } from '../sim.js';
-import { caseIdOf, sentMessages, checkExpectation, closingInvariants, latestBrief, type CheckContext, type CheckResult, type Named } from './expect.js';
+import { eventIdOf, checkExpectation, closingInvariants, latestBrief, type CheckContext, type CheckResult, type Named } from './expect.js';
 import { FIXTURES_DIR, type Scenario, type Step } from './scenario.js';
 import type { ClaudeCredentials } from '../../core/lanes.js';
 import { MOCK_TOKEN, TelegramBotMock } from './telegram-mock.js';
@@ -82,7 +82,7 @@ export interface ReplayResult {
   leadFailures: string[];
   cassetteDir: string;
   /** Case ids by the name of the message that opened them (for `sbrain trace`). */
-  cases: Record<string, string>;
+  events: Record<string, string>;
   steps: number;
 }
 
@@ -127,7 +127,7 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
   const timeout = o.stepTimeoutMs ?? (o.mode === 'cassette' ? 60_000 : 600_000);
   const dir = cassetteDirOf(s);
   const result: ReplayResult = { scenario: s.name, mode: o.mode, ok: false, checks: [], aborted: null, cassetteMisses: [],
-    leadFailures: [], cassetteDir: dir, cases: {}, steps: 0 };
+    leadFailures: [], cassetteDir: dir, events: {}, steps: 0 };
   if (o.mode !== 'cassette' && !o.live) throw new Error(`--llm ${o.mode} needs the live credentials`);
 
   // The synthetic world and each project's repo mirror (what `sbrain sim seed` does).
@@ -295,20 +295,6 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
       }
     };
 
-    /** Waits until the named message's case has an open consult request: the Lead is running (S-halt). */
-    const untilConsult = async (what: string, n: Named): Promise<void> => {
-      const end = Date.now() + timeout;
-      for (;;) {
-        if (result.cassetteMisses.length > 0) throw new ReplayAbort(`cassette miss after ${what}: ${result.cassetteMisses[0]}`);
-        const caseId = await caseIdOf(sql, n);
-        const [r] = caseId === null ? [] : await sql`
-          SELECT 1 FROM agent_messages WHERE kind = 'consult.request' AND case_id = ${caseId} AND status = 'open'`;
-        if (r) return;
-        if (Date.now() > end) throw new ReplayAbort(`no Lead consult started ${Math.round(timeout / 1000)} s after ${what}`);
-        await sleep(20);
-      }
-    };
-
     const ownerSays = async (text: string, replyTo: number | null): Promise<void> => {
       const date = Math.floor(clock.now().getTime() / 1000);
       const chat = { id: REPLAY_OWNER_ID, type: 'private' as const };
@@ -336,8 +322,7 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
             ok: r.deliveries.length === 2 && r.deliveries[1] === null, detail: show(r.deliveries.map((d) => (d === null ? 'dropped' : 'stored'))) });
         }
         progress(`${label}: ${m.as} in #${m.channel}${m.thread ? ` (thread ${m.thread})` : ''}: ${m.text.slice(0, 70)}`);
-        if (m.until === 'consult') await untilConsult(label, n);
-        else if (m.until === 'session') await untilSession(label, n);
+        if (m.until === 'session') await untilSession(label, n);
         else await settle(label);
       } else if ('clock' in step) {
         const delta = parseOffset(step.clock) ?? 0;
@@ -374,46 +359,10 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
         await ownerSays('/unpause', null);
         progress(`${label}: owner sends /unpause`);
         await settle(label);
-      } else if ('paused_card' in step) {
-        const caseId = await caseIdOf(sql, named(step.paused_card.case));
-        if (caseId === null) throw new ReplayAbort(`no case was opened by ${step.paused_card.case}`);
-        const [n] = await sql<{ telegram_msg_id: string | null }[]>`
-          SELECT telegram_msg_id FROM notifications WHERE kind = 'paused_cases' AND delivered_at IS NOT NULL
-          ORDER BY delivered_at DESC, id DESC LIMIT 1`;
-        if (!n?.telegram_msg_id) throw new ReplayAbort('no paused-cases card was delivered');
-        const data = `v5:${step.paused_card.button === 'restart' ? 'r' : 'c'}:${caseId.replaceAll('-', '')}`;
-        const sent = sentMessages(tg).some((m) => m.data.includes(data))
-          || tg.sent('editMessageText').some((p) => JSON.stringify(p['reply_markup'] ?? null).includes(data));
-        if (!sent) throw new ReplayAbort(`the paused-cases card has no ${step.paused_card.button} button for ${step.paused_card.case}`);
-        const id = `cq${updateId}`;
-        pendingAnswers.set(id, step.paused_card.answer ?? null);
-        tg.queue.push({ update_id: updateId++, callback_query: { id, from: { id: REPLAY_OWNER_ID, first_name: 'Owner' },
-          chat_instance: 'replay', data, message: { message_id: Number(n.telegram_msg_id), date: Math.floor(clock.now().getTime() / 1000),
-            chat: { id: REPLAY_OWNER_ID, type: 'private' } } } });
-        progress(`${label}: owner taps ${step.paused_card.button} for ${step.paused_card.case} on the paused-cases card`);
-        await settle(label);
-        const text = answered(id) ?? '';
-        if (step.paused_card.answer !== undefined) {
-          result.checks.push({ at: label, check: `the tap is answered /${step.paused_card.answer}/i`,
-            ok: new RegExp(step.paused_card.answer, 'i').test(text), detail: show(text) });
-        }
       } else if ('resume' in step) {
         const r = await resumeAll({ sentinel: join(o.workDir, 'halt', 'HALT'), sql }, { actor: 'owner:cli', reason: 'replay' });
         if (r.flag !== 'cleared' || r.sentinel !== 'cleared') throw new ReplayAbort(`resume failed: ${show(r)}`);
         progress(`${label}: sbrain resume --confirm`);
-        await settle(label);
-      } else if ('lead_reply' in step) {
-        const n = names.get(step.lead_reply.case);
-        const caseId = n ? await caseIdOf(sql, n) : null;
-        if (!caseId) throw new ReplayAbort(`no case for ${step.lead_reply.case}`);
-        const end = Date.now() + 60_000;
-        for (;;) {
-          const [r] = await sql`SELECT 1 FROM agent_messages WHERE case_id = ${caseId} AND kind = 'consult.reply'`;
-          if (r) break;
-          if (Date.now() > end) throw new ReplayAbort(`no Lead reply for ${step.lead_reply.case} within 60 s`);
-          await new Promise((resolve) => setTimeout(resolve, 100));
-        }
-        progress(`${label}: the Lead's reply for ${step.lead_reply.case} landed`);
         await settle(label);
       } else if ('alert' in step) {
         const a = step.alert;
@@ -472,8 +421,8 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
       result.aborted = err.message;
     }
     for (const [name, n] of names) {
-      const id = await caseIdOf(sql, n);
-      if (id !== null) result.cases[name] = id;
+      const id = await eventIdOf(sql, n);
+      if (id !== null) result.events[name] = id;
     }
   } finally {
     await served?.stop();

@@ -28,7 +28,7 @@ const Pattern = z.string().min(1).refine((s) => {
 const Iso = z.iso.datetime({ offset: true });
 
 const Say = z.strictObject({
-  /** Names this message, so later steps can say `"thread": "main"` or `"case": "main"`. */
+  /** Names this message, so later steps can say `"thread": "main"` or `"of": "main"`. */
   name: Name.optional(),
   as: z.string().min(1),
   channel: z.string().min(1),
@@ -43,9 +43,9 @@ const Say = z.strictObject({
   files: z.array(z.string().min(1)).max(10).optional(),
   /**
    * Instead of waiting until the system is idle: `session`, wait until the message's inbound session is running, so the
-   * next step lands mid-session (S-halt; its script needs a `delay_ms`); `consult`, until its case waits on its Lead.
+   * next step lands mid-session (S-halt; its script needs a `delay_ms`).
    */
-  until: z.enum(['consult', 'session']).optional(),
+  until: z.enum(['session']).optional(),
 });
 
 const OwnerMessage = z.strictObject({
@@ -53,18 +53,9 @@ const OwnerMessage = z.strictObject({
   text: z.string().min(1).max(4000),
 });
 
-const CaseCheck = z.strictObject({
-  of: Name,
-  state: z.string().optional(),
-  revision: z.number().int().nonnegative().optional(),
-  consult_status: z.enum(['none', 'pending', 'answered', 'timed_out']).optional(),
-  deadline: Iso.nullable().optional(),
-  respond_by: Iso.nullable().optional(),
-});
-
 const ProposalCheck = z.strictObject({
   of: Name,
-  /** Every proposal of the case, oldest first. */
+  /** Every proposal of the message's inbound sessions, oldest first. */
   statuses: z.array(z.string()).optional(),
   /** The latest proposal: */
   status: z.string().optional(),
@@ -82,16 +73,14 @@ const InboundCheck = z.strictObject({ of: Name, runs: z.array(z.string()) });
 const Expect = z.strictObject({
   /** Shown in the report. */
   name: z.string().min(1).max(80),
-  cases: z.number().int().nonnegative().optional(),
-  case: z.union([CaseCheck, z.array(CaseCheck)]).optional(),
-  /** The proposals of the message's inbound sessions (one per action_submit), or of its case. */
+  /** The proposals of the message's inbound sessions (one per action_submit). */
   proposal: z.union([ProposalCheck, z.array(ProposalCheck)]).optional(),
   inbound: z.union([InboundCheck, z.array(InboundCheck)]).optional(),
   /** The Q-read result of a named message. */
   qread: z.strictObject({
     of: Name,
     kind: z.string().optional(),
-    /** Per ask, in order: case | brief | none. */
+    /** Per ask, in order: act | brief | none. */
     triage: z.array(z.string()).optional(),
     reason: z.array(z.string()).optional(),
     claimed_urgency: z.string().optional(),
@@ -133,7 +122,7 @@ const Expect = z.strictObject({
   halted: z.boolean().optional(),
   /**
    * The notifier (M3): undelivered rows `held` (a focus, a conversation, quiet hours) and `waiting` (for a window), and
-   * the kinds of the rows delivered so far, in delivery order (`proposal`, `system`, `stack`, `consult_late`, …).
+   * the kinds of the rows delivered so far, in delivery order (`system`, `agent`, `stack`, `brief`, …).
    */
   notified: z.strictObject({ held: z.number().int().nonnegative().optional(), waiting: z.number().int().nonnegative().optional(),
     delivered: z.array(z.string()).optional() }).optional(),
@@ -162,16 +151,12 @@ export const Step = z.union([
   z.strictObject({ brief: z.strictObject({}) }),
   /** The owner taps a button of the latest brief, by its text (`ok 1`, `fix 2`, `handle 3`, `Confirm 2`). */
   z.strictObject({ brief_tap: z.strictObject({ button: z.string().min(1).max(20), answer: Pattern.optional() }) }),
-  /** Wait (wall time, up to 60 s) until the Lead's reply for the case a named message opened has landed (S-async). */
-  z.strictObject({ lead_reply: z.strictObject({ case: Name }) }),
   /** A system alert written by code, through the notifier (S-focus): not system-critical unless `critical`. */
   z.strictObject({ alert: z.strictObject({ what: z.string().min(1).max(90), why: z.string().max(90).optional(),
     critical: z.boolean().optional() }) }),
   /** `/pause` and `/unpause` from the owner's Telegram chat (the soft pause, D-196). */
   z.strictObject({ pause: z.strictObject({ reason: z.string().max(200).optional() }) }),
   z.strictObject({ unpause: z.strictObject({}) }),
-  /** The owner taps Restart or Close for the case a named message opened, on the paused-cases card (D-198). */
-  z.strictObject({ paused_card: z.strictObject({ case: Name, button: z.enum(['restart', 'close']), answer: Pattern.optional() }) }),
   /** `sbrain settings set <key> <value>` (e.g. `mode`). */
   z.strictObject({ setting: z.strictObject({ key: z.string().min(1).max(40), value: z.unknown() }) }),
   z.strictObject({ expect: Expect }),
@@ -241,10 +226,9 @@ function checkNames(s: Scenario): void {
         if (known.has(step.say.name)) throw new Error(`${s.name}: the name "${step.say.name}" is used twice`);
         known.add(step.say.name);
       }
-    } else if ('paused_card' in step) need(step.paused_card.case, i);
-    else if ('expect' in step) {
+    } else if ('expect' in step) {
       const e = step.expect;
-      for (const c of [e.case ?? [], e.proposal ?? [], e.inbound ?? []].flat()) need(c.of, i);
+      for (const c of [e.proposal ?? [], e.inbound ?? []].flat()) need(c.of, i);
       need(e.qread?.of, i);
       need(e.event?.of, i);
     }

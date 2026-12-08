@@ -116,19 +116,19 @@ describe.skipIf(!TEST_DB_URL)('replay harness', () => {
   it('reports a wrong expectation with what it found', async () => {
     const s = scenario([
       { say: { name: 'main', as: 'alex', channel: 'runtime', text: ASK } },
-      { expect: { name: 'wrong on purpose', cases: 2, tiers: ['interrupt'] } },
+      { expect: { name: 'wrong on purpose', approvals: 2, tiers: ['interrupt'] } },
     ]);
     const r = await runScenario({ scenario: s, sql: db.sql, mode: 'cassette', workDir, engine: fakeSteps() });
     expect(r.ok).toBe(false);
     expect(r.checks.filter((c) => !c.ok).map((c) => `${c.check}: ${c.detail}`))
-      .toEqual(['cases: got 0, want 2', 'notification tiers: got [], want ["interrupt"]']);
+      .toEqual(['notification tiers: got [], want ["interrupt"]', 'approvals: got 0, want 2']);
   }, 60_000);
 
   it('refuses a scenario that names a message before saying it', () => {
-    expect(() => scenario([{ paused_card: { case: 'main', button: 'restart' } }])).not.toThrow(); // schema-valid…
+    expect(() => scenario([{ expect: { name: 'x', inbound: { of: 'main', runs: [] } } }])).not.toThrow(); // schema-valid…
     const bad = join(workDir, 'bad.json');
     writeFileSync(bad, JSON.stringify({ v: 1, about: 'x', start: '2026-12-01T09:02:00Z', lead: null,
-      steps: [{ paused_card: { case: 'main', button: 'restart' } }] }));
+      steps: [{ expect: { name: 'x', inbound: { of: 'main', runs: [] } } }] }));
     expect(() => loadScenario(bad)).toThrow(/refers to "main" before a say names it/); // …but not a valid scenario
   });
 });

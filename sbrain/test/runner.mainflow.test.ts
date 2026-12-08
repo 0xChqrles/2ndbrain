@@ -1,9 +1,9 @@
-// The M0 main flow's three steps on recorded traffic (ROADMAP.md §15.1 steps 3, 6, 7; D-74), called through the
-// same ports orch uses (src/orch/ports.ts, implemented by src/runner/ports.ts): Alex's message → QReader.classify →
-// CosStep.caseStep (with the Lead's reply) → WriterStep.draft. CI replays the cassettes in
+// The M0 main flow's steps on recorded traffic (ROADMAP.md §15.1 steps 3 and 7; D-74), called through the same ports
+// orch uses (src/orch/ports.ts, implemented by src/runner/ports.ts): Alex's message → QReader.classify, and a recorded
+// ContentSpec (the deleted CoS step's, D-329) → WriterStep.draft. CI replays the cassettes in
 // fixtures/synthetic/cassettes/steps/; a miss fails closed.
 //
-// Recording (live: one Haiku, one Sonnet and one or two Gemini calls), from the repo root in a Node 24 container
+// Recording (live: one Opus and one or two Gemini calls), from the repo root in a Node 24 container
 // with the Claude CLI available and Postgres reachable:
 //   SBRAIN_RECORD_CASSETTES=1|update SBRAIN_TEST_DATABASE_URL=… SBRAIN_CLAUDE_BIN=… CLAUDE_CODE_OAUTH_TOKEN=… \
 //   GEMINI_API_KEY=… pnpm --filter sbrain exec vitest run test/runner.mainflow.test.ts
@@ -18,7 +18,7 @@ import { m0Registry } from '../src/gate/actions.js';
 import { openSession } from '../src/gate/gateway.js';
 import { createMeteringProxy } from '../src/llmproxy/proxy.js';
 import { pgMeterStore } from '../src/llmproxy/store.js';
-import type { CosCaseInput, QReadCandidates, QReadEvent, StepAuth } from '../src/orch/ports.js';
+import type { QReadCandidates, QReadEvent, StepAuth, WriterInput } from '../src/orch/ports.js';
 import { createCassetteEngine } from '../src/runner/cassette.js';
 import type { StepEngine } from '../src/runner/engine.js';
 import { liveEngine } from '../src/runner/main.js';
@@ -29,7 +29,7 @@ import { freshDb, type FreshDb } from './support/db.js';
 const FIXTURES = new URL('../../fixtures/synthetic/', import.meta.url);
 const CASSETTES = fileURLToPath(new URL('cassettes/steps/', FIXTURES));
 const INPUTS = JSON.parse(readFileSync(new URL('steps/main-flow.json', FIXTURES), 'utf8')) as
-  { candidates: QReadCandidates; event: QReadEvent; cos: CosCaseInput; style: StyleHints };
+  { candidates: QReadCandidates; event: QReadEvent; writer: Omit<WriterInput, 'caseId' | 'revision'>; style: StyleHints };
 /** `1`: re-record every step. `update`: record only the steps with no cassette (e.g. after a charter edit). */
 const RECORD_MODE = process.env['SBRAIN_RECORD_CASSETTES'];
 const RECORD = RECORD_MODE === '1' || RECORD_MODE === 'update';
@@ -46,9 +46,9 @@ describe('main flow steps through the orch ports (cassettes)', () => {
       return;
     }
     db = await freshDb();
-    await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('cos', 'cos', 'step', '{}', ${'0'.repeat(64)})`;
+    await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('qreader', 'step', 'step', '{}', ${'0'.repeat(64)})`;
     const s = await openSession(db.sql, { registry: m0Registry(), timeZone: 'UTC' },
-      { agentId: 'cos', domain: 'synthetic', originChannel: 'event', priority: 'event' });
+      { agentId: 'qreader', domain: 'synthetic', originChannel: 'event', priority: 'event' });
     auth = { sessionId: s.id, sessionToken: s.token };
     const key = process.env['GEMINI_API_KEY'];
     const proxy = createMeteringProxy({ store: pgMeterStore(db.sql), ...(key ? { google: { apiKey: key } } : {}) });
@@ -64,7 +64,7 @@ describe('main flow steps through the orch ports (cassettes)', () => {
     await db?.drop();
   });
 
-  it('reads the ask, specs the answer from the Lead reply and drafts it within the spec', async () => {
+  it('reads the ask and drafts the answer within the spec', async () => {
     const steps = createStepPorts(engine, { style: () => INPUTS.style });
 
     const q = await steps.qreader.classify(INPUTS.event, INPUTS.candidates, auth);
@@ -74,22 +74,13 @@ describe('main flow steps through the orch ports (cassettes)', () => {
     expect(ask?.due_text).toMatch(/friday/i);
     expect(INPUTS.event.text).toContain(ask?.quote ?? '\0');
 
-    const cos = await steps.cos.caseStep({ ...INPUTS.cos, ask: { text: ask?.text ?? '', quote: ask?.quote ?? '', dueText: ask?.due_text ?? null } }, auth);
-    expect(cos).toMatchObject({ v: 1, decision: 'propose' });
-    const spec = cos.content_spec;
-    expect(spec).toMatchObject({ v: 1, recipient: 'alex', lang: 'en' });
-    expect(spec.commitments).toHaveLength(1);
-    expect(spec.commitments[0]?.use_ask_deadline).toBe(true);
-    expect(cos.issue).not.toBeNull();
-
-    const draft = await steps.writer.draft({ caseId: INPUTS.cos.caseId, revision: 0, spec, thread: INPUTS.cos.thread,
-      recipient: { name: INPUTS.cos.sender.name } }, auth);
+    const draft = await steps.writer.draft({ caseId: 'case-synthetic-1', revision: 0, ...INPUTS.writer }, auth);
     expect(draft.text).not.toMatch(/\b(needs?|asks?|wants?|tell|let) Alex\b|\bAlex (needs|should|wants|has|is|asked|to confirm)\b/i);
     expect(draft.v).toBe(1);
 
     if (RECORD && db) {
       const ledger = await db.sql`SELECT provider, model, tokens, usage, incomplete, status FROM ledger ORDER BY id`;
-      console.log(JSON.stringify({ qreader: q, cos, draft, ledger }, null, 2));
+      console.log(JSON.stringify({ qreader: q, draft, ledger }, null, 2));
     }
   }, 600_000);
 });

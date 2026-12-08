@@ -1,21 +1,45 @@
 {
-  "_comment": "Synthetic inputs for the M0 main flow's steps (ROADMAP.md §15.1 steps 3, 6, 7), in orch's port shapes (sbrain/src/orch/ports.ts). Synthetic only. The chain and the cassettes are in sbrain/test/runner.mainflow.test.ts and fixtures/synthetic/cassettes/steps/.",
+  "_comment": "Synthetic inputs for the M0 main flow's steps (ROADMAP.md §15.1 steps 3 and 7), in orch's port shapes (sbrain/src/orch/ports.ts). Synthetic only. The Writer's spec is the one the CoS case step produced before the case pipeline was deleted (D-329). The chain and the cassettes are in sbrain/test/runner.mainflow.test.ts and fixtures/synthetic/cassettes/steps/.",
   "candidates": {
     "projects": [
-      { "id": "runtime", "name": "runtime", "description": "A toy job scheduler with pluggable scheduling strategies (scheduler/strategy.ts)." }
+      {
+        "id": "runtime",
+        "name": "runtime",
+        "description": "A toy job scheduler with pluggable scheduling strategies (scheduler/strategy.ts)."
+      }
     ],
     "people": [
-      { "id": "alex", "name": "Alex", "role": "runtime PM" },
-      { "id": "sam", "name": "Sam", "role": "engineer" },
-      { "id": "bob", "name": "Bob", "role": "external security auditor" }
+      {
+        "id": "alex",
+        "name": "Alex",
+        "role": "runtime PM"
+      },
+      {
+        "id": "sam",
+        "name": "Sam",
+        "role": "engineer"
+      },
+      {
+        "id": "bob",
+        "name": "Bob",
+        "role": "external security auditor"
+      }
     ]
   },
   "event": {
     "eventId": "evt-synthetic-1",
     "sourceId": "sim",
     "occurredAt": "2026-12-01T09:02:00.000Z",
-    "conversation": { "key": "sim:runtime", "type": "channel", "title": "runtime" },
-    "author": { "personId": "alex", "name": "Alex", "status": "active" },
+    "conversation": {
+      "key": "sim:runtime",
+      "type": "channel",
+      "title": "runtime"
+    },
+    "author": {
+      "personId": "alex",
+      "name": "Alex",
+      "status": "active"
+    },
     "direction": "in",
     "text": "Could we support the new scheduling strategy by Friday? Need it for the demo.",
     "mentionsOwner": false,
@@ -24,43 +48,38 @@
     "attachments": [],
     "thread": []
   },
-  "cos": {
-    "caseId": "case-synthetic-1",
-    "revision": 0,
-    "domain": "synthetic",
-    "project": { "id": "runtime", "name": "runtime", "lead": "pl:runtime", "repo": "test-org/runtime-synth" },
-    "sender": { "personId": "alex", "name": "Alex", "status": "active", "stakeholder": true },
-    "ask": { "text": "<from qreader>", "quote": "<from qreader>", "dueText": null },
-    "now": "Tue 2026-12-01 10:02 Europe/Paris",
-    "deadline": "2026-12-04T17:00:00.000Z",
-    "deadlineUnparsed": null,
-    "respondBy": "2026-12-02T16:30:00.000Z",
-    "thread": [
-      { "eventId": "evt-synthetic-1", "author": "Alex", "direction": "in", "occurredAt": "2026-12-01T09:02:00.000Z",
-        "text": "Could we support the new scheduling strategy by Friday? Need it for the demo." }
-    ],
-    "consult": {
-      "status": "answered",
-      "reply": {
-        "v": 1,
-        "answer": "Feasible by Friday. scheduler/strategy.ts already defines the Strategy interface from ADR-002, so a new strategy is one class plus its registration and tests.",
-        "verdict": "feasible",
-        "confidence": 0.8,
-        "est_effort": "1d",
-        "blockers": [],
-        "risks": ["no perf benchmark"],
-        "assumptions": [],
-        "touched_components": ["scheduler/strategy.ts"],
-        "citations": [
-          { "kind": "code", "id": "scheduler/strategy.ts:12-48" },
-          { "kind": "doc", "id": "knowledge/projects/runtime/decisions/ADR-002.md" }
-        ],
-        "related_work": [],
-        "needs_owner": null
-      }
+  "writer": {
+    "spec": {
+      "v": 1,
+      "recipient": "alex",
+      "lang": "en",
+      "register": "pro",
+      "facts": [
+        "Supporting the new scheduling strategy by Friday is feasible",
+        "It's about one day of work since the scheduler already has a strategy interface",
+        "There's no performance benchmark for it yet"
+      ],
+      "commitments": [
+        {
+          "what": "support the new scheduling strategy",
+          "due_text": "by Friday",
+          "use_ask_deadline": true
+        }
+      ],
+      "plain_draft": "Yes, we can support the new scheduling strategy by Friday for your demo. The scheduler already has a strategy interface, so it's about one day of work. One caveat: there's no performance benchmark for it yet."
     },
-    "recheck": null,
-    "githubRepo": "test-org/runtime-synth"
+    "thread": [
+      {
+        "eventId": "evt-synthetic-1",
+        "author": "Alex",
+        "direction": "in",
+        "occurredAt": "2026-12-01T09:02:00.000Z",
+        "text": "Could we support the new scheduling strategy by Friday? Need it for the demo."
+      }
+    ],
+    "recipient": {
+      "name": "Alex"
+    }
   },
   "style": {
     "hints": [

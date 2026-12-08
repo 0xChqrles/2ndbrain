@@ -12,7 +12,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { planACredentials } from '../src/core/lanes.js';
 import { z } from 'zod';
 import { killAll, liveCount } from '../src/core/children.js';
-import { CosCaseOutput, type ContentSpec } from '../src/core/protocol.js';
+import type { ContentSpec } from '../src/core/protocol.js';
 import type { QReadCandidates, QReadEvent, ThreadMessage } from '../src/orch/ports.js';
 import { createCassetteEngine, stepKey } from '../src/runner/cassette.js';
 import { charterText, loadCharter } from '../src/runner/charters.js';
@@ -68,7 +68,7 @@ describe('schemas and prompts', () => {
   });
 
   it('loads the charters without frontmatter, comments or TODOs', () => {
-    for (const a of ['qreader', 'cos', 'writer'] as const) {
+    for (const a of ['qreader', 'writer'] as const) {
       const t = loadCharter(a);
       expect(t).not.toMatch(/^---|<!--|TODO/m);
       expect(t.length).toBeGreaterThan(500);
@@ -365,7 +365,7 @@ describe('cassette engine', () => {
     expect(stepKey(spec({ input: { x: 1 } }) as StepSpec<unknown>)).toBe(k);
     expect(stepKey(spec({ input: { x: 2 } }) as StepSpec<unknown>)).not.toBe(k);
     expect(stepKey(spec({ system: 'Be long.' }) as StepSpec<unknown>)).not.toBe(k);
-    expect(stepKey(spec({ route: 'cos' }) as StepSpec<unknown>)).not.toBe(k);
+    expect(stepKey(spec({ route: 'recap' }) as StepSpec<unknown>)).not.toBe(k);
     expect(stepKey({ ...spec(), output: z.object({ text: z.string().max(5) }) } as StepSpec<unknown>)).not.toBe(k);
     expect(stepKey(spec({ input: { b: 1, a: undefined, d: new Date(0) } }) as StepSpec<unknown>))
       .toBe(stepKey(spec({ input: { d: '1970-01-01T00:00:00.000Z', b: 1 } }) as StepSpec<unknown>));
@@ -463,10 +463,6 @@ describe('draftMessage: the Writer\'s text as written, CoS fallback on a failure
 
 describe('orch ports on the step engines (src/runner/ports.ts)', () => {
   const ORCH_AUTH = { sessionId: 's1', sessionToken: AUTH.sessionToken };
-  const COS = {
-    v: 1, decision: 'propose', what: 'Alex asks for the new strategy by Friday', why: 'Lead: feasible, ~1d', recommend: 'Approve the reply',
-    content_spec: SPEC, issue: null,
-  };
 
   it('passes the pick\'s lane and model to the engine and reports each call\'s usage to the run (D-293)', async () => {
     const seen: unknown[] = [];
@@ -482,18 +478,11 @@ describe('orch ports on the step engines (src/runner/ports.ts)', () => {
     expect(usage).toMatchObject([{ model: 'claude-opus-5-5', inputTokens: 10, outputTokens: 5 }]);
   });
 
-  it('QReader and CosStep run their step with the session token and return the validated output', async () => {
-    const e = createFakeEngine({ qreader: () => READING, cos: () => COS });
+  it('QReader runs its step with the session token and returns the validated output', async () => {
+    const e = createFakeEngine({ qreader: () => READING });
     const ports = createStepPorts(e);
     expect(await ports.qreader.classify(EVENT, CANDIDATES, ORCH_AUTH)).toEqual(READING);
     expect(e.calls[0]?.input).toEqual({ event: EVENT, candidates: CANDIDATES });
-    const input = {
-      caseId: 'c1', revision: 0, domain: 'synthetic', project: null, sender: { personId: 'alex', name: 'Alex', status: 'active', stakeholder: true },
-      ask: { text: 'support it', quote: 'Could we support it by Friday?', dueText: 'by Friday' }, deadline: '2026-12-04T17:00:00.000Z',
-      now: 'Tue 2026-12-01 10:02 Europe/Paris', deadlineUnparsed: null, respondBy: null, thread: THREAD, consult: { status: 'timed_out' as const }, recheck: null, githubRepo: null,
-    };
-    expect(CosCaseOutput.parse(await ports.cos.caseStep(input, ORCH_AUTH))).toEqual(COS);
-    expect(e.calls[1]?.input).toEqual(input);
     const badProject = createStepPorts(createFakeEngine({ qreader: () => ({ ...READING, project: 'elsewhere' }) }));
     await expect(badProject.qreader.classify(EVENT, CANDIDATES, ORCH_AUTH)).rejects.toMatchObject({ code: 'invalid_output' });
   });

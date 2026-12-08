@@ -12,8 +12,8 @@
 // schema → queued at once in the outbox; no approval cards, D-241, D-318), and the agent
 // session tools of step 2 (§5.1, plan A7, D-277): `consult_request` (any agent session, bounds §6.3; the callee runs
 // through the `runConsult` hook and the caller holds ≤ 90 s for the reply), `mission_start` (queued at once, §10.1),
-// `notify_owner` (through the notifier), `case_get` and `case_update`. The tools that write orch's tables (missions,
-// jobs, notifications, cases) call orch through `AgentTools` hooks (writer matrix, G10).
+// `notify_owner` (through the notifier). The tools that write orch's tables (missions, jobs, notifications) call orch
+// through `AgentTools` hooks (writer matrix, G10).
 //
 // Exactly-once for effecting tools (action_submit, mission_start, notify_owner): their idempotency key is derived from
 // the calling activation, never random: (the session's agent, its run's trigger, or the consult it answers, or the
@@ -40,7 +40,7 @@ export const MCP_SERVER_NAME = 'sbrain';
 /** Protocol revisions this server speaks; a request header naming another one gets 400 (the client falls back). */
 export const MCP_PROTOCOL_VERSIONS: readonly string[] = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 export const MCP_TOOLS = ['consult_reply', 'memory_search', 'memory_get', 'memory_propose', 'action_submit', 'consult_request',
-  'mission_start', 'notify_owner', 'case_get', 'case_update'] as const;
+  'mission_start', 'notify_owner'] as const;
 export type McpToolName = (typeof MCP_TOOLS)[number];
 
 export interface ConsultReplied {
@@ -63,7 +63,7 @@ export interface ConsultToRun {
 export type ToolResult<T extends object> = ({ ok: true } & T) | { ok: false; error: string };
 
 /**
- * What the agent session tools need from orch (it owns missions, jobs, notifications and cases; the writer matrix,
+ * What the agent session tools need from orch (it owns missions, jobs and notifications; the writer matrix,
  * test/writers.test.ts, G10) and from serve (the consult callee's harness). serve fills them once orch is built; a
  * tool whose hook is missing answers `unavailable` and does nothing.
  */
@@ -73,16 +73,13 @@ export interface AgentTools {
     => Promise<ToolResult<{ mission_id: string; status: string; deduped: boolean }>>;
   notifyOwner?: (i: { sessionId: string; agentId: string; text: string; when: 'now' | 'brief'; urgent: boolean; dedupKey: string })
     => Promise<ToolResult<{ notification_id: string; delivery: string; deduped: boolean }>>;
-  caseGet?: (caseId: string) => Promise<ToolResult<{ case: JsonObject }>>;
-  caseUpdate?: (i: { agentId: string; caseId: string; op: 'close'; revision: number | null })
-    => Promise<ToolResult<{ state: string; revision: number }>>;
 }
 
 export interface McpDeps {
   sql: Sql;
   gate: GateDeps;
   log?: Logger;
-  /** Called after a reply commits (orch enqueues `cos.case`; a late reply bumps the case revision, §6.4). */
+  /** Called after a consult reply commits. */
   onConsultReply?: (e: ConsultReplied) => void | Promise<void>;
   /** The agent session tools' hooks (read at each call, so serve may fill the object after the server starts). */
   tools?: AgentTools;
@@ -95,7 +92,6 @@ interface McpSession {
   id: string;
   agentId: string;
   domain: string;
-  caseId: string | null;
 }
 
 export { activationOf, effectKey } from './activation.js';
@@ -163,14 +159,6 @@ const NotifyOwnerArgs = z.strictObject({
   /** true: interrupt the owner now (held only by their `off` mode and quiet hours; D-322). Ignored with when: brief. */
   urgent: z.boolean().optional(),
   idem: Idem.optional(),
-});
-const CaseGetArgs = z.strictObject({ case_id: z.uuid() });
-const CaseUpdateArgs = z.strictObject({
-  case_id: z.uuid(),
-  /** `close`: close it silently (nothing goes out). A case a halt paused is the owner's to restart or close (D-284). */
-  op: z.enum(['close']),
-  /** The revision case_get showed: the update applies only if the case is still at it. */
-  revision: z.number().int().nonnegative().optional(),
 });
 
 function jsonSchema(schema: z.ZodType): Record<string, unknown> {
@@ -261,24 +249,6 @@ const TOOL_DEFS: readonly ToolDef[] = [
       'same text twice in this turn is sent once. Do not use it to answer the owner in a conversation they are having with you.',
     ].join(' '),
     inputSchema: jsonSchema(NotifyOwnerArgs),
-  },
-  {
-    name: 'case_get',
-    description: [
-      'Read a case (an ask to the owner that came in): its state and revision, the ask, who sent it, the thread,',
-      'its consults and proposals with what each action did. Read-only.',
-    ].join(' '),
-    inputSchema: jsonSchema(CaseGetArgs),
-  },
-  {
-    name: 'case_update',
-    description: [
-      'Change a case: op "close" closes it silently (no reply goes out; only before a proposal). A case a halt',
-      'paused is the owner\'s to restart or close: tell them. Pass the revision case_get',
-      'showed, so a case that moved meanwhile is left alone. sbrain\'s case pipeline sends the replies: never send a',
-      'case\'s reply yourself with action_submit.',
-    ].join(' '),
-    inputSchema: jsonSchema(CaseUpdateArgs),
   },
 ];
 
@@ -383,9 +353,9 @@ export function createMcpServer(deps: McpDeps): Server {
     if (!m?.[1]) return null;
     const id = await sessionByToken(deps.sql, deps.gate, m[1]);
     if (!id) return null;
-    const [row] = await deps.sql<{ agent_id: string; domain: string; case_id: string | null }[]>`
-      SELECT agent_id, domain, case_id FROM sessions WHERE id = ${id}`;
-    return row ? { id, agentId: row.agent_id, domain: row.domain, caseId: row.case_id } : null;
+    const [row] = await deps.sql<{ agent_id: string; domain: string }[]>`
+      SELECT agent_id, domain FROM sessions WHERE id = ${id}`;
+    return row ? { id, agentId: row.agent_id, domain: row.domain } : null;
   }
 
   async function dispatch(session: McpSession, message: unknown): Promise<JsonRpcResponse | null> {
@@ -469,7 +439,7 @@ export function createMcpServer(deps: McpDeps): Server {
       // The idem is the activation's (D-277): a re-run of a crashed turn submits the same call under the same key.
       const idem = effectKey(session.agentId, await activationOf(deps.sql, session.id), 'action_submit',
         callKey({ type: a.data.type, params: a.data.params, ...(a.data.idem ? { idem: a.data.idem } : {}) }));
-      const r = await propose(deps.sql, deps.gate, { sessionId: session.id, caseId: null, actions: [{ type: a.data.type, params: a.data.params }],
+      const r = await propose(deps.sql, deps.gate, { sessionId: session.id, actions: [{ type: a.data.type, params: a.data.params }],
         what: a.data.what ?? `${session.agentId}: ${a.data.type}`.slice(0, 200),
         why: a.data.why ?? `Submitted by ${session.agentId} through action_submit`.slice(0, 200),
         recommend: 'Ran at once (D-241)',
@@ -487,7 +457,7 @@ export function createMcpServer(deps: McpDeps): Server {
         status: x?.status === 'approved' ? 'queued' : x?.status ?? r.status, deduped: r.deduped }));
     }
     if (tool.name === 'consult_request') return consultRequestTool(session, id, args, outcome);
-    if (tool.name === 'mission_start' || tool.name === 'notify_owner' || tool.name === 'case_get' || tool.name === 'case_update') {
+    if (tool.name === 'mission_start' || tool.name === 'notify_owner') {
       const r = await orchTool(session, tool.name, args);
       outcome(r.ok, r.ok ? '' : r.error);
       return rpcResult(id, toolText(r, !r.ok));
@@ -519,13 +489,12 @@ export function createMcpServer(deps: McpDeps): Server {
     if (!run) return fail('unavailable');
     const request: ConsultRequest = { v: 1, question: a.data.question, why: a.data.why ?? '', want: a.data.want ?? 'facts',
       mode: a.data.mode ?? 'quick', context_refs: [] };
-    const r = await consultRequest(deps.sql, deps.gate, { fromSessionId: session.id, toAgent: a.data.to_agent, caseId: session.caseId,
-      request });
+    const r = await consultRequest(deps.sql, deps.gate, { fromSessionId: session.id, toAgent: a.data.to_agent, request });
     let messageId: string;
     if (r.ok) {
       messageId = r.messageId;
       try {
-        run({ messageId, caseId: session.caseId, request, deadline: r.deadline, callee: r.callee });
+        run({ messageId, caseId: null, request, deadline: r.deadline, callee: r.callee });
       } catch {
         log?.error('mcp_run_consult_failed', { consult: messageId }); // the request times out; boot recovery cancels it
       }
@@ -547,7 +516,7 @@ export function createMcpServer(deps: McpDeps): Server {
   }
 
   /** The tools orch carries out (AgentTools hooks); the gate validates, derives the idempotency key and checks halt. */
-  async function orchTool(session: McpSession, name: 'mission_start' | 'notify_owner' | 'case_get' | 'case_update',
+  async function orchTool(session: McpSession, name: 'mission_start' | 'notify_owner',
     args: Record<string, unknown>): Promise<ToolResult<object>> {
     const tools = deps.tools ?? {};
     const key = async (tool: string, call: Record<string, unknown>): Promise<string> =>
@@ -560,24 +529,12 @@ export function createMcpServer(deps: McpDeps): Server {
       return tools.missionStart({ sessionId: session.id, agentId: session.agentId, ownerAgent: a.data.owner_agent ?? session.agentId,
         brief, idemKey: await key('mission_start', args) });
     }
-    if (name === 'notify_owner') {
-      const a = NotifyOwnerArgs.safeParse(args);
-      if (!a.success) return { ok: false, error: 'invalid_arguments' };
-      if (!tools.notifyOwner) return { ok: false, error: 'unavailable' };
-      return tools.notifyOwner({ sessionId: session.id, agentId: session.agentId, text: a.data.text, when: a.data.when ?? 'now',
-        urgent: a.data.urgent === true,
-        dedupKey: await key('notify_owner', args) });
-    }
-    if (name === 'case_get') {
-      const a = CaseGetArgs.safeParse(args);
-      if (!a.success) return { ok: false, error: 'invalid_arguments' };
-      if (!tools.caseGet) return { ok: false, error: 'unavailable' };
-      return tools.caseGet(a.data.case_id);
-    }
-    const a = CaseUpdateArgs.safeParse(args);
+    const a = NotifyOwnerArgs.safeParse(args);
     if (!a.success) return { ok: false, error: 'invalid_arguments' };
-    if (!tools.caseUpdate) return { ok: false, error: 'unavailable' };
-    return tools.caseUpdate({ agentId: session.agentId, caseId: a.data.case_id, op: a.data.op, revision: a.data.revision ?? null });
+    if (!tools.notifyOwner) return { ok: false, error: 'unavailable' };
+    return tools.notifyOwner({ sessionId: session.id, agentId: session.agentId, text: a.data.text, when: a.data.when ?? 'now',
+      urgent: a.data.urgent === true,
+      dedupKey: await key('notify_owner', args) });
   }
 }
 

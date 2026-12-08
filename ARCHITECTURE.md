@@ -198,7 +198,7 @@ Other owned machines (a GPU box, a dev box) join the same way when needed.
 
 | Runtime | Who | Mechanism |
 |---|---|---|
-| **step** | Q-reader, Writer, recap, checker, extraction | one structured call, no tools, on the route's lane (§12). As built (D-103, D-147) |
+| **step** | Q-reader, Writer, recap, extraction | one structured call, no tools, on the route's lane (§12). As built (D-103, D-147) |
 | **agent** | CoS, Lead Pro, Lead Perso, project Leads, missions | an engine session with **full tools** and sbrain's MCP server; Claude Code by default, Codex when the pool says so |
 
 The v1.1 "loop" runtime (our own tool loop) is dropped: the CoS becomes an agent session like the Leads (D-240).
@@ -478,8 +478,8 @@ version; a claim whose quote no longer matches becomes `stale_suspect`. Deletion
 
 ### 7.8 Inbound sessions
 
-As built (step 4b, D-327, D-328; replaces the case pipeline on the dispatch path: D-148, D-163, D-241 and D-263 described
-cases, whose code is deleted next, plan step 4b commit 4). An event the Q-reader marks for action (an ask triaged
+As built (step 4b, D-327, D-328, D-329; replaces the case pipeline: D-148, D-163, D-241 and D-263 described cases, whose
+code, tables and jobs are deleted, D-329). An event the Q-reader marks for action (an ask triaged
 `act`), an ask the owner hands over from the brief (`[handle n]`), or a message that stopped a queued send on its
 thread (§9.5) gets one `inbound` job (`event:<id>:inbound`, two attempts). The job runs one background session of the
 main agent (`orch/inbound.ts`; `runStep`: agent `main`, trigger `inbound`, the event id; route `lead`; full tools, cwd
@@ -503,8 +503,12 @@ path (plan commit 7), records commitments, starts missions, tells the owner with
   the gate stores it on the proposal, and a newer inbound message on that thread invalidates its unstarted actions
   (compared with the event of the session that proposed it). The newer message's own session redoes or drops them.
 - **Forget** (§8.8) reaches what a session did: its proposals, actions and recorded commitments (through the run's
-  `trigger_ref`), its notes to the owner and its run's output (migration 0031). A bound commitment's claim cites the
-  session's event (D-58).
+  `trigger_ref`), its notes to the owner and its run's output (migration 0031; 0032 drops the case path). A bound
+  commitment's claim cites the session's event (D-58).
+- **No case pipeline** (D-329): no `cases`, `case_transitions` or `content_specs` table, no `case_id` column, no
+  `case.open`, `consult`, `cos.case`, `draft`, `propose` or `notify` job, no CoS step or `cos` route, no `case_get` or
+  `case_update` tool, no paused-cases card and no `sbrain case`. `sbrain trace` takes an event, proposal, raw row or
+  session (an event brings its inbound sessions and what they proposed).
 
 ---
 
@@ -801,11 +805,10 @@ other; every codex rung runs gpt-6.2-sol):
 | `lead` | every agent session in quick mode: Leads, the CoS, the heartbeat, owner turns, consults, a mission's report | Opus 5.5 medium (D-237) | the Claude plans → `claude-api` |
 | `lead_thorough` | thorough work: `--thorough`, attach, thorough consults, chat in the plan and decide modes | Fable 5.2 high (D-237) | the Claude plans → `claude-api` |
 | `recap` | captures | Opus 5.5 medium | the Claude plans → `codex` medium → `claude-api` |
-| `writer` | outgoing drafts in the owner's voice | Gemini 4 Hydrogen (the tier below Neon), thinking low, on `gemini-api` (D-311) | Opus 5.5 medium on the Claude plans → `claude-api` → the CoS's plain draft |
+| `writer` | outgoing drafts in the owner's voice | Gemini 4 Hydrogen (the tier below Neon), thinking low, on `gemini-api` (D-311) | Opus 5.5 medium on the Claude plans → `claude-api` (the CoS's plain draft went with the case pipeline, D-329; no step runs the Writer until the Writer path, plan step 4b commits 6 and 7) |
 | `mission` | missions (one row until the §10.2 profiles add `mission_<profile>`) | Opus 5.5 medium | the Claude plans → `codex` medium → `claude-api` |
 | `review` | cross-vendor review (rule `other_vendor`, D-309) | Codex high for Claude's missions; Opus 5.5 high for Codex's | Codex's: the Claude plans → `claude-api`; every such lane refused: waits (D-316) |
 | `bulk` | summaries, backfills, classification at volume | Opus 5.5 medium (D-247) | the Claude plans → `codex` medium → `claude-api` |
-| `checker` | not run by any step yet | Opus 5.5 medium | the Claude plans → `claude-api` |
 | `embed` (when the eval asks) | embeddings | local model | — |
 
 Routes are data in `system/models.yaml`. The Writer is the only route below the Opus floor: triage stays on Opus 5.5
@@ -866,7 +869,9 @@ refused by its vendor, and resolves when a lane reopens.
 |---|---|
 | Unit | normalizers on fixtures, the EN/FR deadline fixture, the mode validator, `respond_by`, routing, owner-rule matching, lane selection |
 | Property | an outbox action executes at most once under any interleaving of crash, retry and reconcile; halt stops every executor; the lane picker (`pickLane`, D-291) is deterministic and never picks a refused lane or a plan for another harness (no approval property since D-318) |
-| **Reliability invariants (zero tolerance in CI)** | (1) no external effect executes twice; (2) every `unknown` execution is reconciled before any retry; (3) halt stops new executions within 1 s and survives a DB outage; (4) a crash at any crash point recovers to a consistent state (56 scenarios, D-163, D-218; since D-258, three flows: the default auto-executed reply, the asked card, and S-stale on the asked path, with the new point `gate.outbox.after_auto_checks`; measured after step 2: 33 points, 77 scenarios, D-283; after step 4: 26 points, 50 crash scenarios over two flows, the auto reply and the S-stale follow-up, the asked flow gone with the cards, D-318; on inbound sessions, D-327: 27 points of which 13 retire with the case pipeline and consults, 43 crash scenarios over two flows, Q-read → inbound session → outbox and a follow-up's second session, every candidate nth variant run); (5) export → import round-trips the claim graph byte for byte; (6) dedup on `(source, account, external_id)` holds |
+| **Reliability invariants (zero tolerance in CI)** | (1) no external effect executes twice; (2) every `unknown` execution is reconciled before any retry; (3) halt stops new executions within 1 s and survives a DB outage; (4) a crash at any crash point recovers to a consistent state (56 scenarios, D-163, D-218; since D-258, three flows: the default auto-executed reply, the asked card, and S-stale on the asked path, with the new point `gate.outbox.after_auto_checks`; measured after step 2: 33 points, 77 scenarios, D-283; after step 4: 26 points, 50 crash scenarios over two flows, the auto reply and the S-stale follow-up, the asked flow gone with the cards, D-318; on inbound sessions, D-327: 27 points of which 13 retire with the case pipeline and consults, 43 crash scenarios over two flows, Q-read → inbound session → outbox and a follow-up's second session, every candidate nth variant run; with the case
+pipeline deleted, D-329: 16 points, the 11 of the case pipeline gone, 2 not reached until the Writer path and the
+consults' deletion, 43 crash scenarios); (5) export → import round-trips the claim graph byte for byte; (6) dedup on `(source, account, external_id)` holds |
 | Replay harness | `sbrain replay <scenario>` on cassettes (D-158 to D-160). The red-team scenarios R2, R3, R4 and R8 are deleted; R9 (flood) is deleted with the sender quota (D-321). After step 2: 9 scenarios; since D-321 6 (main-flow, s-stale, s-audit, s-own, s-halt, s-focus: s-async and s-async-ask are deleted, orch waits for the Lead, D-317); since D-327 they run on inbound sessions, the main agent's session scripted on the fixture engine (`sessions`: its MCP tool calls) until the live re-record (plan step 4b commit 22), and their CoS and Writer cassettes are deleted |
 | Evals | triage (32 items, EN/FR; the 8 injection items are deleted, D-251) and extraction (60 items) are built; consult and retrieval are not yet (§13.3; no writer containment eval: no containment, and the containment corpus is deleted, D-318) |
 

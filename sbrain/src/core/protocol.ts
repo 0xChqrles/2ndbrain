@@ -137,10 +137,7 @@ export function qreadSchemaFor(candidates: { projects: readonly string[]; people
   });
 }
 
-// ─────────────────────────────── CoS case step (`cos.case`, D-52) ───────────────────────────────
-
-/** One line of the 3-line record: not empty, any length; the gate folds newlines to spaces (D-319). */
-export const CardLine = z.string().min(1);
+// ─────────────────────────────── ContentSpec (the Writer's input until the Writer path, plan step 4b commit 6) ─────
 
 export const ContentSpec = z.object({
   v: z.literal(1),
@@ -162,19 +159,6 @@ export const ContentSpec = z.object({
   plain_draft: z.string().min(1),
 });
 export type ContentSpec = z.infer<typeof ContentSpec>;
-
-export const CosCaseOutput = z.object({
-  v: z.literal(1),
-  /** `no_action`: nothing for the owner to send (the case closes silently). */
-  decision: z.enum(['propose', 'no_action']),
-  what: CardLine,
-  why: CardLine,
-  recommend: CardLine,
-  content_spec: ContentSpec,
-  /** A GitHub issue to file with the reply; used only when orch has a GitHub executor configured. */
-  issue: z.object({ title: z.string().min(1).max(256).regex(/^[^\r\n]*$/), body: z.string() }).nullable(),
-});
-export type CosCaseOutput = z.infer<typeof CosCaseOutput>;
 
 // ─────────────────────────────── Writer (`writer`) ───────────────────────────────
 

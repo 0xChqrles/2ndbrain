@@ -16,7 +16,6 @@ export { createFakeEngine, type FakeCall, type FakeEngine, type FakeHandler } fr
 export { loadCharter, DEFAULT_SYSTEM_DIR } from './charters.js';
 export { createStepPorts, type StepPorts, type StepPortsOptions } from './ports.js';
 export { qreaderStep, qreadSchema } from './steps/qreader.js';
-export { cosCaseStep } from './steps/cos.js';
 export {
   draftMessage, writeDraft, writerStep,
   type DraftRequest, type DraftResult, type StyleHints, type WriterStepInput,

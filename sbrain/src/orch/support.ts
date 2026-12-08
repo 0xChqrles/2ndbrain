@@ -13,14 +13,13 @@ import { CODEX_RETRY_MS, type Harness, type Pick as LanePick } from '../llmproxy
 import { StepError, type StepTarget } from '../runner/engine.js';
 import type { LaneRef } from '../runner/models.js';
 import { DEFAULT_DECISION_WINDOWS } from './deadline.js';
-import { DeferJobError, enqueue, type TaskName } from './jobs.js';
-import type { AgentRunPort, CosStep, LeadConsulter, Notifier, OwnerTurnPort, QReader, RecapStep, RunUsage, StepAuth,
+import { DeferJobError } from './jobs.js';
+import type { AgentRunPort, LeadConsulter, Notifier, OwnerTurnPort, QReader, RecapStep, RunUsage, StepAuth,
   ThreadMessage, WriterStep } from './ports.js';
 
 export interface OrchSteps {
   qreader: QReader;
   consulter: LeadConsulter;
-  cos: CosStep;
   writer: WriterStep;
   notifier: Notifier;
   /** Captures at the end of an owner conversation (S-chat, M2); without it a closed thread gets no recap. */
@@ -37,8 +36,6 @@ export interface OrchDeps {
   gate: GateDeps;
   now: Now;
   steps: OrchSteps;
-  /** When set, a proposal may carry `github.issue.create` on this repo (the gate's executor config must allow it). */
-  github?: { repo: string } | null;
   /**
    * Conversation keys never triaged, on top of the owner setting `muted_conversations` (§7.6, plan T8): serve passes
    * the cockpit bot's private chat and the cockpit chat, which the owner's own Telegram account also reads, so sbrain
@@ -106,58 +103,17 @@ export async function recordStage<T extends JsonObject>(sql: Db, eventId: string
   return (await getStage<T>(sql, eventId, stage)) ?? result;
 }
 
-// ─────────────────────────────── case transitions ───────────────────────────────
-
-export type CaseState = 'new' | 'investigating' | 'awaiting_consult' | 'drafting' | 'proposed' | 'approved' | 'executing'
-  | 'done' | 'rejected' | 'expired' | 'superseded' | 'failed' | 'halted' | 'paused' | 'closed_silent';
-
-/** The job a state change hands the case to, enqueued in the same transaction as the change. */
-export interface NextJob {
-  task: TaskName;
-  payload: JsonObject;
-  jobKey: string;
-}
-
-/**
- * Moves a case from one of `from` to `to` through the transition trigger (it checks the edge and writes
- * case_transitions with `sbrain.actor`). Guarded: returns false, changing nothing, when the case is not in `from` or
- * (if given) not at `revision`. `bumpRevision` starts a new revision (a recheck). `then` is the job the new state
- * needs, enqueued in the same transaction: a crash can't leave a case in a state whose job was never enqueued (#17).
- */
-export async function transitionCase(sql: Sql, caseId: string, from: readonly CaseState[], to: CaseState, actor: string,
-  opts: { revision?: number; bumpRevision?: boolean; consultStatus?: 'none' | 'pending' | 'answered' | 'timed_out';
-    then?: NextJob | null; crashAt?: CrashPoint } = {})
-  : Promise<boolean> {
-  return sql.begin(async (tx) => {
-    await tx`SELECT set_config('sbrain.actor', ${actor}, true)`; // SET LOCAL sbrain.actor
-    const rows = await tx`
-      UPDATE cases SET state = ${to},
-        revision = revision + ${opts.bumpRevision === true ? 1 : 0},
-        consult_status = coalesce(${opts.consultStatus ?? null}, consult_status)
-      WHERE id = ${caseId} AND state = ANY(${[...from]}::text[])
-        AND (${opts.revision ?? null}::int IS NULL OR revision = ${opts.revision ?? null}::int)
-      RETURNING id`;
-    if (rows.length !== 1) return false;
-    if (opts.then) await enqueue(tx, opts.then.task, opts.then.payload, { jobKey: opts.then.jobKey });
-    if (opts.crashAt) crashPoint(opts.crashAt); // inside the transaction: a crash here rolls the change back
-    return true;
-  });
-}
-
 // ─────────────────────────────── step runs (§13.1) ───────────────────────────────
 
 export interface StepRunSpec {
   /** runs.agent_id: the agent whose activation this is. */
   agent: string;
-  /** The agent the session is minted for (default: `agent`); a consult runs under the CoS session it is made for. */
-  sessionAgent?: string;
-  /** runs.runtime: a tool-less step, or an agent session (a consult's Lead, an owner turn; D-277). */
+  /** runs.runtime: a tool-less step, or an agent session (an owner turn, an inbound session; D-277). */
   runtime: 'step' | 'agent';
   /** With `triggerRef`, identifies the activation: at most one successful run per (agent, kind, ref). */
   triggerKind: string;
   triggerRef: string;
   treeId: string;
-  caseId: string | null;
   domain: string;
   manifest: JsonObject;
   /** The session's origin and shedding class (default `event`): an owner turn runs as `web`/`cli` with `owner`. */
@@ -286,9 +242,7 @@ export async function runStep<T extends JsonValue>(deps: StepDeps,
   const [agent] = await sql<{ def_sha: string; status: string }[]>`SELECT def_sha, status FROM agents WHERE id = ${spec.agent}`;
   if (!agent) throw new Error(`unknown agent: ${spec.agent}`);
   // A paused agent (`sbrain agent pause`, D-195) is skipped, not failed: the job waits until it is resumed.
-  const [holder] = spec.sessionAgent && spec.sessionAgent !== spec.agent
-    ? await sql<{ status: string }[]>`SELECT status FROM agents WHERE id = ${spec.sessionAgent}` : [agent];
-  if (agent.status !== 'active' || holder?.status !== 'active') throw new DeferJobError(`agent paused: ${spec.agent}`, 30_000);
+  if (agent.status !== 'active') throw new DeferJobError(`agent paused: ${spec.agent}`, 30_000);
   // The lane (D-293): read-only, before the session; a ladder with no room defers the job (or throws) with no session
   // and no run row, so it is not an attempt. The lane rides on the session's and the run's own inserts: no new write.
   // A pinned lane (a mission's, D-305) was picked by the caller before its own preparation: no second pick.
@@ -301,8 +255,8 @@ export async function runStep<T extends JsonValue>(deps: StepDeps,
   let lane: Lane | undefined = spec.pinned?.lane ?? first?.lane;
   let account: string | undefined = spec.pinned ? undefined : first?.account; // a codex step's account (plan W3)
   let target: StepTarget | undefined = spec.pinned?.target ?? (first ? targetOf(first) : undefined);
-  const session = await openSession(sql, deps.gate, { agentId: spec.sessionAgent ?? spec.agent, domain: spec.domain,
-    originChannel: spec.originChannel ?? 'event', caseId: spec.caseId, treeId: spec.treeId,
+  const session = await openSession(sql, deps.gate, { agentId: spec.agent, domain: spec.domain,
+    originChannel: spec.originChannel ?? 'event', treeId: spec.treeId,
     ...(spec.priority ? { priority: spec.priority } : {}), lane: lane ?? null });
   const [run] = await sql<{ id: string }[]>`
     INSERT INTO runs (session_id, agent_id, runtime, trigger_kind, trigger_ref, tree_id, prompt_bundle_sha,
@@ -382,8 +336,7 @@ export async function haltedActivation(sql: Db, agent: string, triggerKind: stri
 }
 
 const STEP_CRASH: Readonly<Record<string, CrashPoint>> = {
-  qreader: 'orch.step.qreader.after_model_call',
-  cos: 'orch.step.cos.after_model_call', writer: 'orch.step.writer.after_model_call',
+  qreader: 'orch.step.qreader.after_model_call', writer: 'orch.step.writer.after_model_call',
 };
 
 /**
@@ -460,9 +413,4 @@ export function normalizeForQuote(s: string): string {
 export function quoteInText(quote: string, text: string): boolean {
   const q = normalizeForQuote(quote);
   return q.length > 0 && normalizeForQuote(text).includes(q);
-}
-
-/** A card line: one line, newlines folded to spaces, any length (D-320). */
-export function cardLine(s: string): string {
-  return s.replace(/[\r\n]+/g, ' ').trim();
 }

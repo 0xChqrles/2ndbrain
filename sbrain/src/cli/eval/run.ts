@@ -61,7 +61,7 @@ export async function runItems(o: EvalRunOptions): Promise<Map<string, ItemOutco
   const unused = (what: string) => async (): Promise<never> => { throw new Error(`eval: ${what} is not part of the triage path`); };
   const deps: OrchDeps = {
     sql, gate, now: () => clock.now,
-    steps: { qreader: ports.qreader, consulter: { consult: unused('consult') }, cos: { caseStep: unused('cos') },
+    steps: { qreader: ports.qreader, consulter: { consult: unused('consult') },
       writer: { draft: unused('writer') }, notifier: { deliver: unused('notifier') } },
     ...(o.log ? { log: o.log } : {}),
   };

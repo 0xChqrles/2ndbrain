@@ -94,12 +94,12 @@ describe('headroom (pure)', () => {
     expect(exhaustedOf(inputs(polled), models, { lanes: ALL }, NOW)).toEqual([]);
     // plans and a codex account read by the poller: the routes with a codex rung (steps, missions, the review) run there
     const withCodex: PoolLanes = { ...PLANS, codex: [{ account: 'main' }] };
-    const noCodexRung = ['lead', 'lead_thorough', 'writer', 'checker'];
+    const noCodexRung = ['lead', 'lead_thorough', 'writer'];
     expect(exhaustedOf(inputs(polled), models, { lanes: withCodex }, NOW).map((x) => [x.ladder, x.routes])).toEqual([['claude-plans', noCodexRung]]);
     // a codex account with no fresh reading cannot take them (D-306): they wait too, as the picker says
     for (const codex of [[], [w('codex', 'main', '7d', 0.1, { observedAt: at(-H) })]]) {
       expect(exhaustedOf(inputs([...both, ...codex]), models, { lanes: withCodex }, NOW).map((x) => [x.ladder, x.routes]))
-        .toEqual([['claude-plans+codex', ['qreader', 'cos', 'recap', 'bulk', 'mission', 'review']], ['claude-plans', noCodexRung]]);
+        .toEqual([['claude-plans+codex', ['qreader', 'recap', 'bulk', 'mission', 'review']], ['claude-plans', noCodexRung]]);
     }
     // while halted the poller reads nothing (D-307): a stale codex account is judged by its last reading, so no page;
     // its reopening time is the plans' (the alert's text), never a codex retry
@@ -120,12 +120,12 @@ describe('headroom (pure)', () => {
     const out = [w('claude-a', 'a', '7d', 0.97, REJ), w('claude-b', 'b', '7d', 0.98, REJ), w('codex', 'main', '7d', 0.99, REJ)];
     const x = exhaustedOf(inputs(out), models, { lanes }, NOW);
     expect(x.map((g) => g.ladder)).toEqual(['claude-plans+codex', 'claude-plans']);
-    expect(x[0]?.routes).toEqual(['qreader', 'cos', 'recap', 'bulk', 'mission', 'review']);
+    expect(x[0]?.routes).toEqual(['qreader', 'recap', 'bulk', 'mission', 'review']);
   });
 
   it('judges a lane for the models the routes run there, as the picker does (D-296)', () => {
     const models = defaultModels();
-    const opus = modelRoute(models, 'cos').ladder; // claude-plans on Opus
+    const opus = modelRoute(models, 'recap').ladder; // claude-plans on Opus
     const onA: PoolLanes = { claude: [{ lane: 'claude-a', account: 'a' }], codex: [], gemini: null };
     const picks = (ws: PoolWindow[]): string => pickLane({ ladder: opus, windows: ws, lanes: onA, now: NOW }).kind;
     expect(laneModels(models, 'claude-plans')).toContain(opus[0]?.model);
@@ -144,7 +144,7 @@ describe('headroom (pure)', () => {
     const allFull = [w('claude-a', 'a', '7d', 0.3), w('claude-a', 'a', '7d_opus', 0.97, REJ), w('claude-a', 'a', '7d_fable', 0.98, { ...REJ, resetsAt: at(30 * H) })];
     expect(text(headroomOf(inputs(allFull), { lanes: onA }, NOW))).toBe('claude-a 7d_fable rejected (refused until Tue 14:00)');
     // a route table that runs Sonnet on the plans: the same Sonnet window now closes the lane
-    const onSonnet = { ...models, routes: { cos: { ...modelRoute(models, 'cos'),
+    const onSonnet = { ...models, routes: { recap: { ...modelRoute(models, 'recap'),
       ladder: opus.map((s) => ({ ...s, model: 'claude-sonnet-5-1' })) } } };
     expect(text(headroomOf(inputs(sonnet), { lanes: onA, models: onSonnet }, NOW))).toBe('claude-a 7d_sonnet rejected (refused until Tue 14:00)');
   });
@@ -217,7 +217,7 @@ describe.skipIf(!TEST_DB_URL)('headroom (database)', () => {
       VALUES ('claude-b', 'b', 'anthropic', '5h', 'rejected', 1, ${at(2 * H, now)}, ${at(-8 * H, now)})`;
     const a3 = (await evaluateAlerts(db.sql, now, plans)).filter((c) => c.alert === 3);
     expect(a3.map((c) => c.key)).toEqual(['ladder:claude-plans']);
-    expect(a3[0]?.what).toMatch(/^No lane serves qreader, cos, recap, bulk, lead, /);
+    expect(a3[0]?.what).toMatch(/^No lane serves qreader, recap, bulk, lead, /);
     expect(a3[0]?.what.length).toBeLessThanOrEqual(90);
     expect(a3[0]?.why).toMatch(/^claude-plans: all refused; the first one reopens \w{3} \d\d:\d\d UTC$/);
     await db.sql`DELETE FROM plan_windows WHERE lane = 'claude-b'`;

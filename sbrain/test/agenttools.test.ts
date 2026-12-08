@@ -1,6 +1,6 @@
 // The agent session tools of step 2 (plan A7, commit 15; D-277) through the real MCP endpoint and orch's hooks:
-// consult_request to any agent session (the callee run by a hook, here the fixture Lead), mission_start, notify_owner,
-// case_get and case_update; exactly-once of the effecting tools across a crashed activation's re-run (the key comes
+// consult_request to any agent session (the callee run by a hook, here the fixture Lead), mission_start and
+// notify_owner; exactly-once of the effecting tools across a crashed activation's re-run (the key comes
 // from the run's trigger, not the session); halt; and the CoS's owner conversation resuming its engine session.
 // Runs only with SBRAIN_TEST_DATABASE_URL.
 
@@ -9,9 +9,8 @@ import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { loadModeCard } from '../src/core/modes.js';
-import { sha256 } from '../src/core/hash.js';
 import { m0Registry } from '../src/gate/actions.js';
-import { openSession, propose, recoverAtBoot, type GateDeps } from '../src/gate/gateway.js';
+import { openSession, recoverAtBoot, type GateDeps } from '../src/gate/gateway.js';
 import { activationOf, createMcpServer, effectKey, type AgentTools, type ConsultToRun } from '../src/gate/mcp.js';
 import { runLead } from '../src/harness/lead.js';
 import { agentTools } from '../src/orch/agenttools.js';
@@ -214,63 +213,11 @@ describe.skipIf(!TEST_DB_URL)('agent session tools (live database)', () => {
     }
   });
 
-  it('case_get reads a case; case_update closes it once (guarded on the revision) or restarts a paused one', async () => {
-    const s = await runSession('cos', await uuid());
-    const [ev] = await db.sql<{ id: string }[]>`
-      INSERT INTO events (source_id, domain, direction, object_key, object_version, occurred_at, thread_key, text, content_hash, origin)
-      VALUES ('sim', 'synthetic', 'in', 'case-ev', 1, ${T0}, 'sim:perso:1', 'Can you send me the photos?', ${sha256('p')}, 'external')
-      RETURNING id`;
-    const [c] = await db.sql<{ id: string }[]>`
-      INSERT INTO cases (domain, thread_key, ask_hash, state, source_event) VALUES ('synthetic', 'sim:perso:1', ${sha256('a')}, 'drafting', ${ev?.id ?? null})
-      RETURNING id`;
-    if (!c) throw new Error('no case');
-    const got = await toolCall(s.token, 'case_get', { case_id: c.id });
-    expect(got.payload).toMatchObject({ ok: true, case: { id: c.id, state: 'drafting', revision: 0, ask: null, proposals: [], consults: [],
-      thread: [expect.objectContaining({ text: 'Can you send me the photos?', direction: 'in' })] } });
-    await db.sql`UPDATE cases SET state = 'paused' WHERE id = ${c.id}`; // a case a halt paused is the owner's (D-284)
-    expect((await toolCall(s.token, 'case_update', { case_id: c.id, op: 'close' })).payload).toEqual({ ok: false, error: 'paused_by_halt:owner_decides' });
-    await db.sql`UPDATE cases SET state = 'drafting' WHERE id = ${c.id}`;
-    expect((await toolCall(s.token, 'case_update', { case_id: c.id, op: 'close', revision: 3 })).payload).toEqual({ ok: false, error: 'revision:0' });
-    expect((await toolCall(s.token, 'case_update', { case_id: c.id, op: 'close', revision: 0 })).payload)
-      .toEqual({ ok: true, state: 'closed_silent', revision: 0 });
-    expect((await toolCall(s.token, 'case_update', { case_id: c.id, op: 'close' })).payload).toEqual({ ok: true, state: 'closed_silent', revision: 0 });
-    const [t] = await db.sql<{ by: string }[]>`SELECT by FROM case_transitions WHERE case_id = ${c.id} AND to_state = 'closed_silent'`;
-    expect(t?.by).toBe('agent:cos');
-    expect((await toolCall(s.token, 'case_update', { case_id: c.id, op: 'restart' })).payload).toEqual({ ok: false, error: 'invalid_arguments' });
-    expect((await toolCall(s.token, 'case_get', { case_id: '00000000-0000-7000-8000-000000000000' })).payload).toEqual({ ok: false, error: 'not_found' });
-  });
-
-  it('case_update close and the case proposal are serialized on the case row: no reply is queued for a closed case', async () => {
-    const s = await runSession('cos', await uuid());
-    const draftingCase = async (n: string): Promise<string> => {
-      const [c] = await db.sql<{ id: string }[]>`
-        INSERT INTO cases (domain, thread_key, ask_hash, state) VALUES ('synthetic', ${`sim:race:${n}`}, ${sha256(n)}, 'drafting') RETURNING id`;
-      if (!c) throw new Error('no case');
-      return c.id;
-    };
-    const reply = (caseId: string, text: string) => propose(db.sql, gate, { sessionId: s.id, caseId, what: 'Reply', why: 'Asked',
-      recommend: 'Send', actions: [{ type: 'chat.send', params: { channel: 'general', thread_key: null, text } }] });
-
-    // The proposal first (auto: its reply is queued at once, D-241), the case still `drafting`: the close is refused.
-    const a = await draftingCase('a');
-    expect(await reply(a, 'On my way.')).toMatchObject({ ok: true, status: 'approved' });
-    expect((await toolCall(s.token, 'case_update', { case_id: a, op: 'close' })).payload).toEqual({ ok: false, error: 'proposed' });
-    expect((await db.sql<{ state: string }[]>`SELECT state FROM cases WHERE id = ${a}`)[0]?.state).toBe('drafting');
-
-    // The close first: the proposal is refused and nothing is queued.
-    const b = await draftingCase('b');
-    expect((await toolCall(s.token, 'case_update', { case_id: b, op: 'close', revision: 0 })).payload)
-      .toEqual({ ok: true, state: 'closed_silent', revision: 0 });
-    expect(await reply(b, 'Too late.')).toMatchObject({ ok: false, reason: 'case_closed' });
-    expect(await db.sql`SELECT 1 FROM actions WHERE params->>'text' = 'Too late.'`).toHaveLength(0);
-  });
-
   it('every new tool refuses under halt, and nothing is written', async () => {
     const s = await runSession('cos', await uuid());
     await db.sql`UPDATE system_flags SET value = '{"level": "hard"}' WHERE key = 'halt'`;
     for (const [name, args] of [['mission_start', { brief: 'halted mission' }], ['notify_owner', { text: 'halted note' }],
-      ['consult_request', { to_agent: 'lead:perso', question: 'halted?' }], ['case_get', { case_id: await uuid() }],
-      ['case_update', { case_id: await uuid(), op: 'close' }]] as const) {
+      ['consult_request', { to_agent: 'lead:perso', question: 'halted?' }]] as const) {
       expect((await toolCall(s.token, name, args)).payload, name).toEqual({ ok: false, error: 'halted' });
     }
     expect(await db.sql`SELECT 1 FROM missions WHERE brief->>'brief' = 'halted mission'`).toHaveLength(0);

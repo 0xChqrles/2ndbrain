@@ -314,7 +314,7 @@ exports[`spawned Claude sessions: argv, stdin and env unchanged (plan M1) > a co
       "--mcp-config",
       "{"mcpServers":{"sbrain":{"type":"http","url":"http://127.0.0.1:8791/mcp","headers":{"Authorization":"Bearer \${SBRAIN_SESSION_TOKEN}"}}}}",
       "--append-system-prompt",
-      "<1266 chars, checked in harness.test.ts>",
+      "<1262 chars, checked in harness.test.ts>",
     ],
     "cwd": "<scratch>/wt",
     "input": "Consult (quick).

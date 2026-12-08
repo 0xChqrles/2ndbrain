@@ -57,7 +57,7 @@ describe.skipIf(!TEST_DB_URL)('inbound sessions (live database)', () => {
   const reply = async (i: AgentRunInput, text: string): Promise<void> => {
     const sid = await sessionByToken(db.sql, gate, i.sessionToken);
     const seed = seedOf(i.prompt);
-    const r = await propose(db.sql, gate, { sessionId: sid ?? '', caseId: null, what: 'Reply', why: 'Asked', recommend: 'Send',
+    const r = await propose(db.sql, gate, { sessionId: sid ?? '', what: 'Reply', why: 'Asked', recommend: 'Send',
       idem: `reply:${text}`, actions: [{ type: seed.reply.type, params: { ...seed.reply.params, text } }] });
     expect(r.ok).toBe(true);
   };
@@ -102,7 +102,6 @@ describe.skipIf(!TEST_DB_URL)('inbound sessions (live database)', () => {
     expect(p?.thread_key).toBe(seed.reply.params['thread_key']);
     await inboundStage(deps, ev);
     expect(runs).toHaveLength(1);
-    expect(await db.sql`SELECT 1 FROM cases`).toEqual([]);
   });
 
   it('two messages on one thread: the second waits for the first, then is a no-op when the first saw it', async () => {

@@ -117,7 +117,7 @@ describe.skipIf(!TEST_DB_URL)('halt with the gate and the proxy (live database)'
   /** A reply queued at once (no approval cards, D-318): its chat.send waits in the outbox. */
   async function approvedCard(text: string): Promise<string> {
     const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
-    const p = await propose(db.sql, gate, { sessionId: s.id, caseId: null, what: 'w', why: 'y', recommend: 'r',
+    const p = await propose(db.sql, gate, { sessionId: s.id, what: 'w', why: 'y', recommend: 'r',
       actions: [{ type: 'chat.send', params: { channel: 'general', thread_key: null, text } }] });
     if (!p.ok || p.status !== 'approved') throw new Error('propose failed');
     return p.proposalId;
@@ -150,7 +150,7 @@ describe.skipIf(!TEST_DB_URL)('halt with the gate and the proxy (live database)'
     expect(await runOutbox(db.sql, gate)).toEqual([{ actionId: expect.any(String), status: 'skipped', reason: 'halted' }]);
     expect(await sent()).toBe(before);
     const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
-    const p = await propose(db.sql, gate, { sessionId: s.id, caseId: null, what: 'w', why: 'y', recommend: 'r',
+    const p = await propose(db.sql, gate, { sessionId: s.id, what: 'w', why: 'y', recommend: 'r',
       actions: [{ type: 'chat.send', params: { channel: 'general', thread_key: null, text: 'during halt' } }] });
     expect(p).toMatchObject({ ok: false, denied: [{ seq: 0, reason: 'halted' }] });
     // Removed by hand (no resume, no serve to reconcile): the gate alone lets the approval run again.

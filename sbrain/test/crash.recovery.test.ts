@@ -8,7 +8,6 @@ import { DEFAULT_WORLD_DIR } from '../src/cli/sim.js';
 import { simSay } from '../src/conn/sim.js';
 import { gateRegistry } from '../src/gate/actions.js';
 import { openSession, propose, recoverAtBoot, revokeTree, runOutbox, type GateDeps } from '../src/gate/gateway.js';
-import { syncCases } from '../src/orch/cases.js';
 import { normalizeStage } from '../src/orch/stages.js';
 import type { OrchDeps } from '../src/orch/support.js';
 import { loadWorld, seedWorld } from '../src/orch/world.js';
@@ -36,25 +35,22 @@ describe.skipIf(!TEST_DB_URL)('crash recovery: the fixes the injector needed (li
     `CREATE TRIGGER crash_test BEFORE INSERT OR UPDATE ON ${table} FOR EACH ROW WHEN (${when}) EXECUTE FUNCTION crash_test_fail()`);
   const heal = (table: string) => db.sql.unsafe(`DROP TRIGGER crash_test ON ${table}`);
 
-  /** A proposed case on the thread of a fresh sim message, with a queued bundle (chat.send + commitment; no cards, D-318). */
-  async function caseWithCard() {
+  /** An inbound session's reply on the thread of a fresh sim message, with a queued bundle (chat.send + commitment). */
+  async function sessionWithReply() {
     const said = await simSay(db.sql, { as: 'alex', channel: 'runtime', text: `Could you look at it?`, at: T0 });
     const eventId = await normalizeStage(deps, said.deliveries[0] ?? '');
-    const [c] = await db.sql<{ id: string }[]>`
-      INSERT INTO cases (domain, thread_key, ask_hash, state, source_event)
-      VALUES ('synthetic', ${said.threadKey}, '\\x01', 'proposed', ${eventId}) RETURNING id`;
-    const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', caseId: c!.id });
-    const p = await propose(db.sql, gate, { sessionId: s.id, caseId: c!.id, what: 'Reply to Alex', why: 'He asked', recommend: 'Approve',
+    const s = await openSession(db.sql, gate, { agentId: 'main', domain: 'synthetic', originChannel: 'event' });
+    await db.sql`INSERT INTO runs (session_id, agent_id, runtime, trigger_kind, trigger_ref, tree_id, prompt_bundle_sha, context_manifest, status)
+                 VALUES (${s.id}, 'main', 'agent', 'inbound', ${eventId}, ${s.treeId}, ${'0'.repeat(64)}, '{}', 'running')`;
+    const p = await propose(db.sql, gate, { sessionId: s.id, what: 'Reply to Alex', why: 'He asked', recommend: 'Approve',
       actions: [{ type: 'chat.send', params: { channel: 'runtime', thread_key: said.threadKey, text: 'Yes.' } },
         { type: 'commitment.record', params: { side: 'me', text: 'Look at it', due_at: null, thread_key: said.threadKey } }] });
     if (!p.ok) throw new Error(p.reason);
-    return { said, caseId: c!.id, proposalId: p.proposalId, treeId: s.treeId };
+    return { said, proposalId: p.proposalId, treeId: s.treeId };
   }
-  const caseRow = async (id: string) => (await db.sql<{ state: string; revision: number }[]>`
-    SELECT state, revision FROM cases WHERE id = ${id}`)[0];
 
-  it('a newer message is stored only with the invalidation it causes, and the recheck only with its job', async () => {
-    const { said, caseId, proposalId } = await caseWithCard();
+  it('a newer message is stored only with the invalidation it causes', async () => {
+    const { said, proposalId } = await sessionWithReply();
     const follow = await simSay(db.sql, { as: 'alex', channel: 'runtime', thread: said.id, text: 'And the weighted one?',
       at: new Date(T0.getTime() + 60_000) });
     const raw = follow.deliveries[0] ?? '';
@@ -67,24 +63,16 @@ describe.skipIf(!TEST_DB_URL)('crash recovery: the fixes the injector needed (li
     expect(await db.sql`SELECT id FROM events WHERE raw_id = ${raw}`).toEqual([]);
     expect((await db.sql`SELECT status FROM proposals WHERE id = ${proposalId}`)[0]?.['status']).toBe('approved');
 
-    // The re-run stores it and kills the card; the recheck's job fails to enqueue: the case doesn't move. (Before the
-    // fix it moved to drafting at revision 1 with no cos.case job, out of every sweep's reach.)
-    await failOn('jobs', `NEW.task = 'cos.case'`);
-    await expect(normalizeStage(deps, raw)).rejects.toThrow(/injected/);
-    await heal('jobs');
+    // The re-run stores it and kills the queued reply.
+    await normalizeStage(deps, raw);
     expect(await db.sql`SELECT 1 FROM events WHERE raw_id = ${raw}`).toHaveLength(1);
     expect((await db.sql`SELECT status FROM proposals WHERE id = ${proposalId}`)[0]?.['status']).toBe('invalidated');
-    expect(await caseRow(caseId)).toEqual({ state: 'proposed', revision: 0 });
-
-    // The next pass rechecks, with its job.
-    await syncCases(deps);
-    expect(await caseRow(caseId)).toEqual({ state: 'drafting', revision: 1 });
-    expect(await db.sql`SELECT task, payload FROM jobs WHERE job_key = ${`case:${caseId}:cos:1`} AND status = 'queued'`)
-      .toEqual([{ task: 'cos.case', payload: { case_id: caseId, revision: 1 } }]);
+    await runOutbox(db.sql, gate);
+    expect(await db.sql`SELECT 1 FROM sim_outbox`).toEqual([]);
   });
 
-  it('a send a crash stopped after its claim is reconciled not sent at boot, and the CoS proposes again', async () => {
-    const { caseId, proposalId } = await caseWithCard();
+  it('a send a crash stopped after its claim is reconciled not sent at boot, never re-sent', async () => {
+    const { proposalId } = await sessionWithReply();
     // The claim of the send committed (`executing`), then the process died before the executor ran.
     const [send] = await db.sql<{ id: string }[]>`SELECT id FROM actions WHERE proposal_id = ${proposalId} AND seq = 0`;
     await db.sql`UPDATE executions SET status = 'executing', started_at = now() WHERE action_id = ${send!.id}`;
@@ -97,43 +85,15 @@ describe.skipIf(!TEST_DB_URL)('crash recovery: the fixes the injector needed (li
                         WHERE a.proposal_id = ${proposalId} ORDER BY a.seq`).toEqual([
       { type: 'chat.send', status: 'failed', error: 'reconcile:not_sent' },
       { type: 'commitment.record', status: 'failed', error: 'bundle_aborted' }]);
-
-    // Nothing took effect, so the case goes back to the CoS for a fresh proposal (never a re-send of the claimed one).
-    await syncCases(deps);
-    expect(await caseRow(caseId)).toEqual({ state: 'drafting', revision: 1 });
-    expect(await db.sql`SELECT 1 FROM jobs WHERE job_key = ${`case:${caseId}:cos:1`}`).toHaveLength(1);
+    await runOutbox(db.sql, gate);
     expect(await db.sql`SELECT 1 FROM sim_outbox`).toEqual([]);
-
-    // G5 is once per case (D-284 (7)): the CoS's new proposal is refused (e.g. too long for Slack), so the case fails
-    // at revision 1 while the not-sent bundle of revision 0 stays its latest. No second retry, no revision bump.
-    await db.sql`UPDATE cases SET state = 'failed' WHERE id = ${caseId}`;
-    await syncCases(deps);
-    await syncCases(deps);
-    expect(await caseRow(caseId)).toEqual({ state: 'failed', revision: 1 });
-    expect(await db.sql`SELECT 1 FROM jobs WHERE job_key = ${`case:${caseId}:cos:2`}`).toHaveLength(0);
   });
 
-  it('a send the executor\'s halt check refused after its claim parks the case for the owner (D-284 (6))', async () => {
-    const { caseId, proposalId } = await caseWithCard();
-    const [send] = await db.sql<{ id: string }[]>`SELECT id FROM actions WHERE proposal_id = ${proposalId} AND seq = 0`;
-    // What the outbox records for HaltedNotSentError (gateway.ts executeOne): failed, `cancelled:halted`.
-    await db.sql`UPDATE executions SET status = 'failed', error = 'cancelled:halted', finished_at = now() WHERE action_id = ${send!.id}`;
-    await db.sql`UPDATE actions SET status = 'failed' WHERE id = ${send!.id}`;
-    await db.sql`UPDATE cases SET state = 'approved' WHERE id = ${caseId}`;
-    await db.sql`UPDATE cases SET state = 'executing' WHERE id = ${caseId}`;
-    await syncCases(deps);
-    expect(await caseRow(caseId)).toEqual({ state: 'halted', revision: 0 });
-  });
-
-  it('a case whose session tree the owner revoked closes; its reply is never decided again (D-284 (8))', async () => {
-    const { caseId, proposalId, treeId } = await caseWithCard();
-    await db.sql`UPDATE cases SET state = 'approved' WHERE id = ${caseId}`;
+  it('a reply whose session tree the owner revoked never goes out (D-284 (8))', async () => {
+    const { proposalId, treeId } = await sessionWithReply();
     await revokeTree(db.sql, treeId, 'owner:cli');
     await runOutbox(db.sql, gate);
     expect((await db.sql`SELECT status FROM proposals WHERE id = ${proposalId}`)[0]?.['status']).toBe('invalidated');
-    await syncCases(deps);
-    expect(await caseRow(caseId)).toEqual({ state: 'closed_silent', revision: 0 });
-    expect(await db.sql`SELECT 1 FROM jobs WHERE job_key = ${`case:${caseId}:cos:1`}`).toHaveLength(0);
     expect(await db.sql`SELECT 1 FROM sim_outbox`).toEqual([]);
   });
 });

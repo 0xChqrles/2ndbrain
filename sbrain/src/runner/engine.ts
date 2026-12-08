@@ -9,11 +9,11 @@ import { z } from 'zod';
 import type { Lane } from '../core/lanes.js';
 import type { Effort, Provider, Thinking } from './models.js';
 
-export type StepAgent = 'qreader' | 'cos' | 'writer' | 'recap';
+export type StepAgent = 'qreader' | 'writer' | 'recap';
 
 export interface StepSpec<O> {
   agent: StepAgent;
-  /** Model route (system/models.yaml, read by ./models.ts): `qreader`, `cos`, `writer`, `recap`. */
+  /** Model route (system/models.yaml, read by ./models.ts): `qreader`, `writer`, `recap`. */
   route: string;
   system: string;
   /** Plain JSON data, shown to the model between <input> markers (renderPrompt). */

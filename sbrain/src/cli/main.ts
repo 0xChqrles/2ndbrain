@@ -29,8 +29,8 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             from the GramJS login keeps working (converted at each start); no new login is needed
            halt [reason]    stop everything now (ACTIONS §9.8): writes the halt sentinel (SBRAIN_HALT_SENTINEL,
                             default /run/sbrain/halt/HALT) first, then the DB flag; exit 1 only if the sentinel failed
-           resume --confirm [reason]   clear the DB flag, then the sentinel (also /resume, web Resume); cases the halt parked come
-                            back paused: sbrain case list | restart <id> | close <id>
+           resume --confirm [reason]   clear the DB flag, then the sentinel (also /resume, web Resume); the owner
+                            is then told which inbound items the halt stopped (nothing restarts them)
            pause [reason] | unpause   the soft pause: no new activation starts; queued actions still run
            revoke session|tree|source <id>   revocation (ACTIONS §9.5): audited, effective at the next check
            agent pause|resume <id>    stop or restart one agent (DB override, no deploy)
@@ -60,7 +60,7 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             lineage and times preserved; sources come back paused, agents retired
            forget event|claim|source|person <id> [--confirm]   erase (R3, M4, D-212): hard-deletes the raw and
                             normalized events, retracts and wipes the claims they alone supported (every version), wipes
-                            what their cases produced (cards, actions, sends, specs, consults, step outputs, brief and
+                            what their sessions produced (actions, sends, notes, run outputs, brief and
                             recap lines) and invalidates their live cards; person: also the name and aliases; source:
                             also revokes it. Without --confirm it prints what it would erase. The audit log keeps ids
                             and hashes only; delivered Telegram messages are not deleted (shown as residue)
@@ -174,7 +174,6 @@ export const main: EntryMain = async (argv) => {
     case 'agent':
     case 'pause':
     case 'unpause':
-    case 'case':
       return runControlCommand(argv);
     case 'telegram':
       if (argv[1] === 'login' && argv.length === 2) return runTelegramLogin();

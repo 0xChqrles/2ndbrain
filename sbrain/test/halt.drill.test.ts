@@ -348,7 +348,7 @@ async function tearDown(d: Drill): Promise<void> {
 /** A reply queued without a card (the default, D-241, D-258): its chat.send waits in the outbox for serve. */
 async function queuedAuto(sql: Sql, gate: GateDeps, text: string): Promise<string> {
   const s = await openSession(sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
-  const p = await propose(sql, gate, { sessionId: s.id, caseId: null, what: 'w', why: 'y', recommend: 'r',
+  const p = await propose(sql, gate, { sessionId: s.id, what: 'w', why: 'y', recommend: 'r',
     actions: [{ type: 'chat.send', params: { channel: 'general', thread_key: null, text } }] });
   if (!p.ok || p.status !== 'approved') throw new Error(`propose failed: ${JSON.stringify(p)}`);
   return p.proposalId;

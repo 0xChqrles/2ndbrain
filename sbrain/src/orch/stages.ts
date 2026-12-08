@@ -12,7 +12,6 @@ import { QReadOutput, type QReadAsk } from '../core/protocol.js';
 import type { JsonObject } from '../core/hash.js';
 import { invalidateByInboundTx } from '../gate/gateway.js';
 import { SLACK_LINK_SQL, slackComparable } from '../gate/slack.js';
-import { syncCases } from './cases.js';
 import { resolveDeadline } from './deadline.js';
 import { DeferJobError, enqueue, PermanentJobError } from './jobs.js';
 import type { QReadCandidates, QReadEvent } from './ports.js';
@@ -107,7 +106,7 @@ export async function normalizeStage(deps: OrchDeps, rawId: string): Promise<str
   // One transaction (#17): the event, the invalidation it causes and its stage record. A crash between the insert and
   // the invalidation used to store the message without killing the stale cards, and the re-run (which finds the event
   // already there) never invalidated them. The route job may come after: a re-run finds the event and enqueues it.
-  const { eventId, invalidated } = await sql.begin(async (tx) => {
+  const { eventId } = await sql.begin(async (tx) => {
     const inserted = await tx<{ id: string }[]>`
       INSERT INTO events (raw_id, source_id, domain, direction, object_key, object_version, occurred_at, thread_key, text,
                           content_hash, origin, permalink, scope)
@@ -138,7 +137,6 @@ export async function normalizeStage(deps: OrchDeps, rawId: string): Promise<str
     crashPoint('orch.normalize.after_stage_write'); // inside the transaction: the re-run starts from nothing
     return { eventId: id, invalidated: killed };
   });
-  if (invalidated.length > 0) await syncCases(deps); // their cases go back to the CoS now, not at the next tick
   await enqueue(sql, 'route', { event_id: eventId }, { jobKey: `event:${eventId}:route` });
   return eventId;
 }
@@ -366,9 +364,9 @@ export async function routeStage(deps: OrchDeps, eventId: string): Promise<Route
     : (e.text ?? '').trim() === '' ? 'empty'
     : 'qread';
   // An edit of a message already read (§7.7: an edit is a new version of the same object) is stored and shown in its
-  // thread, but not Q-read again: a corrected typo would otherwise open a second case on the same ask, and the sender
-  // would get two replies (D-284 (10)). A case still drafting sees the edit in its thread; a live bundle on the
-  // thread was already invalidated by the edit's arrival (newer inbound).
+  // thread, but not Q-read again: a corrected typo would otherwise start a second inbound session on the same
+  // ask, and the sender would get two replies (D-284 (10)). A session still running sees the edit in its thread; a
+  // queued send on the thread was already invalidated by the edit's arrival (newer inbound).
   if (next === 'qread' && norm.kind === 'edit') {
     const [read] = await sql`
       SELECT 1 FROM events o JOIN event_stages s ON s.event_id = o.id AND s.stage = 'route'
@@ -479,7 +477,7 @@ async function classify(deps: OrchDeps, eventId: string): Promise<QReadStage> {
   };
 
   const output = await runStep(deps, { agent: 'qreader', runtime: 'step', triggerKind: 'event', triggerRef: eventId,
-    treeId: eventId, caseId: null, domain: e.domain,
+    treeId: eventId, domain: e.domain,
     manifest: { event: eventId, candidates: { projects: projects.length, people: people.length } }, pick: { route: 'qreader' } },
   (auth) => deps.steps.qreader.classify(event, candidates, auth),
   (out) => QReadOutput.parse(out) as unknown as JsonObject);

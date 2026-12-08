@@ -68,7 +68,7 @@ async function claimGraph(sql: Sql): Promise<unknown> {
         'transitions', (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM claim_transitions t),
         'l0', (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM l0_directives l),
         'corrections', (SELECT jsonb_agg(to_jsonb(c) ORDER BY c.lineage_id) FROM claim_lineage_corrections c),
-        'commitments', (SELECT jsonb_agg(to_jsonb(k) - 'case_id' ORDER BY k.id) FROM commitments k),
+        'commitments', (SELECT jsonb_agg(to_jsonb(k) ORDER BY k.id) FROM commitments k),
         'session_agents', (SELECT jsonb_agg(jsonb_build_object('id', s.id, 'agent', s.agent_id, 'origin_channel', s.origin_channel) ORDER BY s.id)
                            FROM sessions s WHERE s.id IN (SELECT created_session FROM claims))) AS g`;
     return g?.g;
@@ -208,10 +208,10 @@ describe.skipIf(!TEST_DB_URL)('memory operations (live database)', () => {
       // a bound commitment: the send runs at once (D-318), then the owner confirms its claim (an external ask →
       // owner_confirmed, unclean)
       const ask = await event(sql, 'Could we support the new scheduling strategy by Friday?', 'external', base.alex);
-      const [c] = await sql<{ id: string }[]>`
-        INSERT INTO cases (domain, thread_key, ask_hash, source_event, sender_id) VALUES ('synthetic', 'sim:runtime:1', '\\x02', ${ask}, ${base.alex}) RETURNING id`;
-      const cos = await openSession(sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', caseId: c?.id ?? null });
-      const pr = await propose(sql, deps, { sessionId: cos.id, caseId: c?.id ?? null, what: 'Alex asks', why: 'Direct ask', recommend: 'Reply',
+      const cos = await openSession(sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
+      await sql`INSERT INTO runs (session_id, agent_id, runtime, trigger_kind, trigger_ref, tree_id, prompt_bundle_sha, context_manifest, status)
+                VALUES (${cos.id}, 'cos', 'agent', 'inbound', ${ask}, ${cos.treeId}, ${'0'.repeat(64)}, '{}', 'running')`;
+      const pr = await propose(sql, deps, { sessionId: cos.id, what: 'Alex asks', why: 'Direct ask', recommend: 'Reply',
         actions: [
           { type: 'chat.send', params: { channel: 'runtime', thread_key: 'sim:runtime:1', text: 'Yes, by Friday.' } },
           { type: 'commitment.record', params: { side: 'me', text: 'support scheduling strategy X', due_at: '2026-12-04T17:00:00Z', thread_key: 'sim:runtime:1' } },

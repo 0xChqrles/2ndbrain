@@ -53,7 +53,7 @@ describe.skipIf(!TEST_DB_URL)('cockpit (mock Telegram, live database)', () => {
   async function newCard(text = 'Done, merged this morning. Notes: https://evil.example.com/x', channel = 'general',
     extra: { type: string; params: unknown }[] = []) {
     const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
-    const p = await propose(db.sql, gate, { sessionId: s.id, caseId: null, what: 'Alex asks if the fix shipped', why: 'Direct question',
+    const p = await propose(db.sql, gate, { sessionId: s.id, what: 'Alex asks if the fix shipped', why: 'Direct question',
       recommend: 'Reply yes', actions: [{ type: 'chat.send', params: { channel, thread_key: null, text } }, ...extra] });
     if (!p.ok) throw new Error(`propose failed: ${p.reason}`);
     const [n] = await db.sql<{ id: string }[]>`

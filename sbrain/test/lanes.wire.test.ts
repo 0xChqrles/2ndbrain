@@ -56,7 +56,7 @@ describe.skipIf(!TEST_DB_URL)('the lane pick in the activations (live database)'
   const refuse = (lane: Lane, account: string, resetsInMs = 2 * HOUR): Promise<void> => window(lane, account, 1, resetsInMs, 'rejected');
   const step = (o: Partial<StepRunSpec> = {}): StepRunSpec => {
     const r = ref();
-    return { agent: 'qreader', runtime: 'step', triggerKind: 'event', triggerRef: r, treeId: r, caseId: null, domain: 'synthetic', manifest: {}, pick: { route: 'qreader' }, ...o };
+    return { agent: 'qreader', runtime: 'step', triggerKind: 'event', triggerRef: r, treeId: r, domain: 'synthetic', manifest: {}, pick: { route: 'qreader' }, ...o };
   };
   const usage = { model: 'claude-opus-5-5', inputTokens: 100, outputTokens: 20, cacheReadTokens: 5, cacheWriteTokens: 0, thinkingTokens: 3 };
   const runOf = async (spec: StepRunSpec) => (await db.sql<{ status: string; engine: string | null; model: string | null;

@@ -26,19 +26,7 @@ export const CRASH_POINTS = [
   'orch.qread.after_stage_write',
   // orch: a model step answered, its `runs` row not yet `ok`
   'orch.step.qreader.after_model_call',
-  'orch.step.consult.after_model_call',
-  'orch.step.cos.after_model_call',
   'orch.step.writer.after_model_call',
-  // orch: cases
-  'orch.case_open.after_insert',
-  'orch.case_open.after_transition',
-  'orch.consult.after_request',
-  'orch.consult.after_transition',
-  'orch.cos.before_enqueue_draft',
-  'orch.propose.after_gate_propose',
-  'orch.propose.after_transition',
-  'orch.outcome.after_transition',
-  'orch.recheck.after_transition',
   // orch: an inbound session answered, its `runs` row not yet `ok` (D-327)
   'orch.inbound.after_run',
   // orch: the notifier (M3): a notification row written, not yet delivered; a held or windowed row released, not yet sent

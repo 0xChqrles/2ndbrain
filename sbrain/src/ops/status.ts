@@ -1,8 +1,8 @@
 // `sbrain status` and `sbrain heartbeat` (M4, issue #36; ARCHITECTURE.md §13.1 "sbrain status (one screen)", the
 // external dead-man heartbeat; as built: D-233).
 //
-//   status      one screen, read-only: serve running (its advisory lock is held), halt / pause, pending cards, the
-//               oldest open case, failed jobs, open alerts, the last run of each ops check, connector heartbeats, the
+//   status      one screen, read-only: serve running (its advisory lock is held), halt / pause, the inbound items
+//               queued or in a session, failed jobs, open alerts, the last run of each ops check, connector heartbeats, the
 //               brief's Lanes line (step 4, plan B1, D-295: llmproxy/headroom.ts, in the owner's time zone; omitted
 //               while no lane was observed) and every plan window. Exit 0 always (a report, not a check).
 //   heartbeat   the external dead-man (sbrain-heartbeat.timer, every 5 min): when the box is healthy (the database
@@ -65,12 +65,12 @@ export async function statusLines(sql: Sql, now: Date = new Date(), lanes: Headr
   const level = h?.level ?? 'none';
   lines.push(`serve      ${running ? 'running' : 'NOT RUNNING'}`);
   lines.push(`halt       ${level === 'none' ? 'no' : level === 'soft' ? `paused by ${h?.by} ${ago(h?.at ?? null, now)}` : `HALTED by ${h?.by} ${ago(h?.at ?? null, now)}`}`);
-  const [c] = await sql<{ pending: number; oldest: Date | null; failed24: number; failed: number }[]>`
-    SELECT (SELECT count(*)::int FROM proposals WHERE status = 'pending') AS pending,
-           (SELECT min(created_at) FROM cases WHERE state NOT IN ('done', 'rejected', 'expired', 'superseded', 'failed', 'closed_silent')) AS oldest,
+  const [c] = await sql<{ inbound: number; oldest: Date | null; failed24: number; failed: number }[]>`
+    SELECT (SELECT count(*)::int FROM jobs WHERE task = 'inbound' AND status IN ('queued', 'running')) AS inbound,
+           (SELECT min(created_at) FROM jobs WHERE task = 'inbound' AND status IN ('queued', 'running')) AS oldest,
            (SELECT count(*)::int FROM jobs WHERE status = 'failed' AND updated_at > ${now}::timestamptz - interval '24 hours') AS failed24,
            (SELECT count(*)::int FROM jobs WHERE status = 'failed') AS failed`;
-  lines.push(`cards      ${c?.pending ?? 0} pending; oldest open case ${c?.oldest ? ago(c.oldest, now) : 'none'}`);
+  lines.push(`inbound    ${c?.inbound ?? 0} item(s) queued or in a session; oldest ${c?.oldest ? ago(c.oldest, now) : 'none'}`);
   lines.push(`jobs       ${c?.failed24 ?? 0} failed in 24 h (${c?.failed ?? 0} in all)`);
   const alerts = await sql<{ alert: number; what: string; opened_at: Date }[]>`
     SELECT alert, what, opened_at FROM alerts WHERE resolved_at IS NULL ORDER BY opened_at`;

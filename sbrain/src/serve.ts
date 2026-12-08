@@ -3,7 +3,7 @@
 //   metering proxy  HTTP on SBRAIN_LLMPROXY_HOST:PORT (127.0.0.1:8790); the step runner's `claude` children and the
 //                   agent sessions (Claude Code on the host, D-273) meter through it; the Google route holds the Gemini key
 //   gate MCP        HTTP on SBRAIN_GATE_MCP_HOST:PORT (127.0.0.1:8791) /mcp; every agent session's tools (consults,
-//                   memory, actions, missions, notify_owner, cases; D-277), with orch's hooks and the consult callee runner
+//                   memory, actions, missions, notify_owner; D-277), with orch's hooks and the consult callee runner
 //   orch            the job worker with the real ports: steps = createStepPorts(routed claude-cli + gemini engine),
 //                   consulter = gate + Lead harness (src/serve/consulter.ts), notifier = the cockpit's deliver(),
 //                   background agent sessions (src/serve/agentrun.ts: the heartbeat, missions and their reviews,
@@ -94,7 +94,7 @@ export interface ServeOptions {
    */
   knowledgeDir?: string;
   /**
-   * The step engine for Q-reader, CoS and Writer (live: routed claude-cli + gemini; CI: cassettes). A function is called
+   * The step engine for the Q-reader, the recap and the Writer (live: routed claude-cli + gemini; CI: cassettes). A function is called
    * once at start with the codex step engine serve builds when a codex account is configured (on the poller's metering
    * hooks; runner/codex.ts, plan W3, D-312), so it can route OpenAI steps there inside its cassette layer.
    */
@@ -295,7 +295,7 @@ export async function startServe(o: ServeOptions): Promise<Served> {
       ...(o.proxy.googleApiKey ? { google: { apiKey: o.proxy.googleApiKey } } : {}) });
     servers.push(proxy);
     const proxyPort = await listen(proxy, o.proxy.host, o.proxy.port);
-    // The agent session tools' hooks (consult callees, orch's missions, notifications and cases), filled below.
+    // The agent session tools' hooks (consult callees, orch's missions and notifications), filled below.
     const tools: AgentTools = {};
     const mcp = createMcpServer({ sql, gate, log, tools });
     servers.push(mcp);
@@ -376,8 +376,8 @@ export async function startServe(o: ServeOptions): Promise<Served> {
       ...(o.telegram.ownerChatId !== o.telegram.ownerId ? [`telegram:${o.telegram.ownerChatId}`] : []),
       ...(forumChatId === null ? [] : [`telegram:${forumChatId}`]),
     ] : [];
-    const orchDeps: StartOrchOptions = { sql, gate, now: clock.now, log, github: null, mutedConversations, picker,
-      steps: { qreader: steps.qreader, cos: steps.cos, writer: steps.writer, recap: steps.recap, consulter, notifier, ownerTurn, agentRun },
+    const orchDeps: StartOrchOptions = { sql, gate, now: clock.now, log, mutedConversations, picker,
+      steps: { qreader: steps.qreader, writer: steps.writer, recap: steps.recap, consulter, notifier, ownerTurn, agentRun },
       ...(o.env === 'dev' ? { simClock: clock } : {}), heartbeatMs: o.heartbeatMs ?? null, ...o.orch };
     Object.assign(tools, agentTools(orchDeps), { runConsult: (c) => consulter.runCallee(c) } satisfies AgentTools);
     const orch = startOrch(orchDeps);

@@ -25,11 +25,11 @@ describe('system/models.yaml', () => {
     expect(loadModels()).toEqual(models);
     expect(defaultRoutes()).toEqual(stepRoutes(models));
     expect(Object.keys(models.routes).sort()).toEqual(
-      ['bulk', 'checker', 'cos', 'lead', 'lead_thorough', 'mission', 'qreader', 'recap', 'review', 'writer']);
+      ['bulk', 'lead', 'lead_thorough', 'mission', 'qreader', 'recap', 'review', 'writer']);
   });
 
   it('the §12.3 routes: Opus 5.5 at medium on the steps, Lead quick medium, Lead thorough Fable high, the Writer on Gemini', () => {
-    for (const r of ['qreader', 'cos', 'recap', 'bulk', 'lead', 'mission']) {
+    for (const r of ['qreader', 'recap', 'bulk', 'lead', 'mission']) {
       expect(claudeRoute(models, r), r).toEqual({ model: 'claude-opus-5-5', effort: 'medium' });
     }
     expect(claudeRoute(models, 'lead_thorough')).toEqual({ model: 'claude-fable-5-2', effort: 'high' });
@@ -39,9 +39,8 @@ describe('system/models.yaml', () => {
 
   it('ladders (plan L6, D-316): steps and missions → codex → claude-api, lead → claude-api, writer → Opus on a plan then the key', () => {
     const lanes = (r: string) => models.routes[r]?.ladder.map((s) => `${s.lane}${s.enabled ? '' : ' (off)'}`);
-    for (const r of ['qreader', 'cos', 'recap', 'bulk', 'mission']) expect(lanes(r), r).toEqual(['claude-plans', 'codex', 'claude-api']);
+    for (const r of ['qreader', 'recap', 'bulk', 'mission']) expect(lanes(r), r).toEqual(['claude-plans', 'codex', 'claude-api']);
     expect(lanes('lead')).toEqual(['claude-plans', 'claude-api']);
-    expect(lanes('checker')).toEqual(['claude-plans', 'claude-api']);
     expect(lanes('writer')).toEqual(['gemini-api', 'claude-plans', 'claude-api']);
     expect(models.routes['writer']?.ladder[1]).toMatchObject({ provider: 'anthropic', model: 'claude-opus-5-5', effort: 'medium' });
     expect(models.routes['review']?.ladder.map((s) => s.provider)).toEqual(['openai', 'anthropic', 'anthropic']);
@@ -90,7 +89,7 @@ describe('system/models.yaml', () => {
     expect(routeProblems(models, full)).toEqual([]);
     const line = (name: string, body: string): string => `  ${name}: {${body}}\n`;
     const opus = 'primary: anthropic/claude-opus-5-5, effort: medium, ladder: [claude-plans]';
-    const rows: Record<string, string> = { lead: opus, lead_thorough: opus, qreader: opus, cos: opus, recap: opus,
+    const rows: Record<string, string> = { lead: opus, lead_thorough: opus, qreader: opus, recap: opus,
       writer: 'primary: google/gemini-x, thinking: low, ladder: [gemini-api]' };
     const file = (r: Record<string, string>): string => `routes:\n${Object.entries(r).map(([n, b]) => line(n, b)).join('')}`;
     expect(routeProblems(parseModels(file(rows)), full)).toEqual([]);
@@ -100,8 +99,8 @@ describe('system/models.yaml', () => {
       .toEqual(['route lead is not an Anthropic route with an effort']);
     expect(routeProblems(parseModels(file({ ...rows, qreader: 'primary: openai/gpt-6.2-sol, effort: medium, ladder: [codex]' })), full))
       .toEqual(['route qreader: no step engine runs openai models']);
-    expect(routeProblems(parseModels(file({ ...rows, cos: 'rule: other_vendor, ladder: [{lane: codex, model: openai/gpt-6.2-sol, effort: high}]' })), full))
-      .toEqual(['route cos runs a step: it needs a primary, not a rule']);
+    expect(routeProblems(parseModels(file({ ...rows, recap: 'rule: other_vendor, ladder: [{lane: codex, model: openai/gpt-6.2-sol, effort: high}]' })), full))
+      .toEqual(['route recap runs a step: it needs a primary, not a rule']);
     // chat and attach run sessions only.
     expect(routeProblems(parseModels(file({ lead: opus, lead_thorough: opus })), { sessions: true })).toEqual([]);
     // serve runs missions by name on route `mission` (D-305): it must be there, Anthropic with an effort, and its codex
@@ -152,7 +151,7 @@ describe('eval route override (sbrain eval --model)', () => {
   it('swaps the model on the route\'s provider, keeps its effort unless given, drops nothing else', () => {
     const o = overrideRoute(defaultRoutes(), 'qreader=claude-sonnet-5-5');
     expect(o['qreader']).toEqual({ provider: 'anthropic', model: 'claude-sonnet-5-5', effort: 'medium' });
-    expect(o['cos']).toEqual(defaultRoutes()['cos']);
+    expect(o['recap']).toEqual(defaultRoutes()['recap']);
     expect(overrideRoute(defaultRoutes(), 'qreader=anthropic/claude-sonnet-5-5@high')['qreader']).toMatchObject({ model: 'claude-sonnet-5-5', effort: 'high' });
     expect(overrideRoute(defaultRoutes(), 'writer=gemini-3.6-flash')['writer']).toEqual({ provider: 'google', model: 'gemini-3.6-flash', thinking: 'low' });
     expect(defaultRoutes()['qreader']?.model).toBe('claude-opus-5-5'); // not mutated

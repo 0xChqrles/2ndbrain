@@ -59,8 +59,7 @@ export class NotSentError extends Error {
 
 /**
  * The executor's own halt check refused the send after the claim (D-268): nothing went out. The outbox records it as
- * the halt's cancellation (`cancelled:halted`), so orch parks the case for the owner like a bundle the halt cancelled
- * before its claim (G6; D-284 (6)).
+ * the halt's cancellation (`cancelled:halted`), like a bundle the halt cancelled before its claim (G6; D-284 (6)).
  */
 export class HaltedNotSentError extends NotSentError {
   override name = 'HaltedNotSentError';

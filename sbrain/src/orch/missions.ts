@@ -306,7 +306,7 @@ async function missionRunPinned(deps: OrchDeps, port: AgentRunPort, m0: MissionR
   let out: z.infer<typeof Output>;
   try {
     out = Output.parse(await runStep(deps, { agent: MISSION_AGENT, runtime: 'agent', triggerKind: 'mission', triggerRef: m.id,
-      treeId: m.id, caseId: null, domain, originChannel: 'event',
+      treeId: m.id, domain, originChannel: 'event',
       priority: 'event', crashAt: null,
       manifest: { mission: m.id, owner: m.owner_agent, workspace: ws.kind, ...(pin ? { engine: pin.harness } : {}) },
       ...(pin ? { pinned: { lane: pin.lane, target: pin.target } } : {}) },
@@ -445,7 +445,7 @@ export async function missionReportStage(deps: OrchDeps, missionId: string, sign
     const directives = (await l0Directives(sql, { domain, projectId: await ownerProjectId(sql, owner) })).map((d) => d.text);
     const where = port.prepare ? await port.prepare(owner) : null;
     try {
-      await runStep(deps, { agent: owner, runtime: 'agent', triggerKind: 'mission_report', triggerRef: m.id, treeId: m.id, caseId: null,
+      await runStep(deps, { agent: owner, runtime: 'agent', triggerKind: 'mission_report', triggerRef: m.id, treeId: m.id, 
         domain, originChannel: 'event', priority: 'event',
         crashAt: null, manifest: { mission: m.id, status: report.data.status },
         // A background session on route lead (the plans, then the Console key, D-316): with every lane refused by
@@ -607,7 +607,7 @@ async function xreviewPinned(deps: OrchDeps, m: MissionRow, report: MissionRepor
   try {
     // The reviewer's activation is (reviewer, mission, <id>): its own, and forget's wipe of a mission's runs covers it.
     out = ReviewOutput.parse(await runStep(deps, { agent: REVIEWER_AGENT, runtime: 'agent', triggerKind: 'mission', triggerRef: m.id,
-      treeId: m.id, caseId: null, domain, originChannel: 'event', priority: 'event',
+      treeId: m.id, domain, originChannel: 'event', priority: 'event',
       crashAt: null,
       manifest: { mission: m.id, author, reviewer, ...(pin ? { engine: pin.harness } : {}) },
       ...(pin ? { pinned: { lane: pin.lane, target: pin.target } } : {}) },

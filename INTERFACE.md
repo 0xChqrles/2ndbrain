@@ -83,9 +83,15 @@ above): items 1 and 3 were removed in step 2 (D-252); the list is kept as v1.1 h
 4. `Details` is sent as a `.txt` document, never as HTML;
 5. before posting content, the cockpit checks `getChatMemberCount == 2` and that the chat is still the owner's forum.
 
+**As built for step 4b (D-329, D-330):** the kinds `proposal` (an approval card, none since D-318), `paused_cases` (the
+paused-cases card), `done` (what an auto-executed case reply did) and `consult_late` (a Lead's late consult answer) are
+no longer written: the case pipeline that wrote the last three is deleted, and the cockpit and the web push lose their
+rendering for them. A row of one of them left from before is skipped (`no_card`). The written kinds are `recap`,
+`claim`, `system`, `agent`, `stack`, `collapse` (released only) and `brief`.
+
 **As built for step 2 (D-279):** a forum supergroup (`SBRAIN_TELEGRAM_FORUM_CHAT_ID`) with one topic per agent and
 System, created by `sbrain topics setup`; notifications go to their topic (an agent's own for `notify_owner`, System for
-alerts and the paused-cases card, a recap to the agent the owner talked to, Main for the rest); the owner's text
+alerts (and the paused-cases card until D-329), a recap to the agent the owner talked to, Main for the rest); the owner's text
 in a topic goes to that agent and is answered there (outside any topic: the main agent, D-325). Item 5 is a `getChat` check at start
 that the forum is a supergroup with topics; when it fails (or `SBRAIN_TELEGRAM_FORUM_CHAT_ID` is not a chat id) the
 cockpit stays on the private chat and says so. Text still never approves a card in step 2. The C-18 exemptions as built

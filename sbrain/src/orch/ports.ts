@@ -1,11 +1,11 @@
 // What orch needs from the other M0 modules (docs/m0-runtime.md). Orch owns the pipeline and its state; these
 // interfaces are the only way it reaches a model, a Lead or the owner's phone. Each is injected through
-// `OrchDeps` and implemented elsewhere: QReader, CosStep and WriterStep by the step runner (src/runner/), the
+// `OrchDeps` and implemented elsewhere: QReader, WriterStep and RecapStep by the step runner (src/runner/), the
 // LeadConsulter by the gate + Lead harness (src/gate/, src/harness/), the Notifier by the cockpit (src/cockpit/).
 // Tests use fakes. Everything an implementation returns is untrusted: orch validates it with the zod schemas in
 // src/core/protocol.ts and never branches on free text.
 
-import type { ConsultRequest, CosCaseOutput, ContentSpec, QReadOutput, WriterOutput } from '../core/protocol.js';
+import type { ConsultRequest, ContentSpec, QReadOutput, WriterOutput } from '../core/protocol.js';
 import type { JsonObject } from '../core/hash.js';
 import type { ClaudeLane, Lane } from '../core/lanes.js';
 import type { StepTarget } from '../runner/engine.js';
@@ -108,39 +108,6 @@ export interface LeadConsulter {
   consult(input: ConsultInput): Promise<ConsultOutcome>;
 }
 
-// ─────────────────────────────── CoS case step ───────────────────────────────
-
-export interface CosCaseInput {
-  caseId: string;
-  revision: number;
-  domain: string;
-  project: { id: string; name: string; lead: string | null; repo: string | null } | null;
-  sender: { personId: string | null; name: string | null; status: string | null; stakeholder: boolean };
-  ask: { text: string; quote: string; dueText: string | null };
-  /**
-   * The case's current time, from the gate clock, in the owner's time zone ("Tue 2026-12-01 10:02 Europe/Paris";
-   * D-238). Without it the model fell back on the date Claude Code injects, the wall clock, not the case's.
-   */
-  now: string;
-  /** Resolved by deadline.ts; null when there is none. `deadlineUnparsed` holds due text that didn't resolve. */
-  deadline: string | null;
-  deadlineUnparsed: string | null;
-  respondBy: string | null;
-  thread: readonly ThreadMessage[];
-  consult:
-    | { status: 'none'; skippedReason: string | null }
-    | { status: 'answered'; reply: JsonObject }
-    | { status: 'timed_out' };
-  /** Set on a recheck: why the previous card died (newer message, expired approval). */
-  recheck: { previousProposal: string; reason: string } | null;
-  /** The repo `github.issue.create` would target, or null when no GitHub executor is configured. */
-  githubRepo: string | null;
-}
-
-export interface CosStep {
-  caseStep(input: CosCaseInput, auth: StepAuth): Promise<CosCaseOutput>;
-}
-
 // ─────────────────────────────── Writer ───────────────────────────────
 
 export interface WriterInput {
@@ -161,21 +128,18 @@ export interface WriterStep {
 export type Tier = 'interrupt' | 'decide' | 'brief' | 'silent';
 
 /**
- * `proposal` (an action card), `recap` (a thread's recap card), `claim` (one capture that needs its own tap), and the
- * plain kinds written by code (src/orch/notifier.ts): `system` (an alert), `consult_late` (a Lead answered after the
- * CoS went on without it), `stack` (the header of items a hold released), `collapse` (the old per-window cap's summary
- * line, before D-322), `brief` (the daily brief), `paused_cases` (cases a halt left paused, to restart) and `done` (what an
- * auto-executed proposal did, D-258; it carries its proposal id but is a plain line, not a card), and `agent` (an
- * agent's own message to the owner, from the `notify_owner` MCP tool, D-277).
+ * `recap` (a thread's recap card), `claim` (one capture that needs its own tap), and the plain kinds written by code
+ * (src/orch/notifier.ts): `system` (an alert), `stack` (the header of items a hold released), `collapse` (the old
+ * per-window cap's summary line, before D-322), `brief` (the daily brief), and `agent` (an agent's own message to the
+ * owner, from the `notify_owner` MCP tool, D-277). `proposal`, `consult_late`, `paused_cases` and `done` are no longer
+ * written (D-318, D-330); old rows keep them.
  */
-export type NotificationKind = 'proposal' | 'recap' | 'claim' | 'system' | 'consult_late' | 'stack' | 'collapse' | 'brief'
-  | 'paused_cases' | 'done' | 'agent';
+export type NotificationKind = 'recap' | 'claim' | 'system' | 'stack' | 'collapse' | 'brief' | 'agent';
 
 export interface NotificationToDeliver {
   /** notifications.id: the cockpit records delivery on this row (delivered_at, telegram_msg_id). */
   id: string;
   proposalId: string | null;
-  caseId: string | null;
   kind: NotificationKind;
   tier: Tier;
 }

@@ -10,7 +10,6 @@
     { "expect": {
       "name": "two observed owner commitments, nothing on the phone",
       "qread": { "of": "numbers", "triage": [] },
-      "cases": 0,
       "cards": 0,
       "tiers": [],
       "commitments": { "count": 2, "side": "me", "due": ["2026-12-02T17:00:00Z", null],

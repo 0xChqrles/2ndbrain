@@ -157,7 +157,7 @@ export function chatActivation(deps: StepDeps, o: { agentId: string; domain: str
     let out: { text: string };
     try {
       out = await runStep(deps, { agent: o.agentId, runtime: 'agent', triggerKind: 'message', triggerRef: t.messageId,
-        treeId: t.messageId, caseId: null, domain: o.domain, originChannel: 'cli', priority: 'owner',
+        treeId: t.messageId, domain: o.domain, originChannel: 'cli', priority: 'owner',
         crashAt: null, manifest: { thread: t.threadId, message: t.messageId, mode: t.mode },
         // The owner's terminal sessions run on Claude (the plans, then the Console key; D-316): with every lane refused
         // by Anthropic the turn says so.

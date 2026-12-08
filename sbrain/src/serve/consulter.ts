@@ -18,7 +18,6 @@
 import { mkdirSync } from 'node:fs';
 import type { Now } from '../core/clock.js';
 import { agentWorkdir, projectOfLead, sessionCharter } from '../core/agents.js';
-import { crashPoint } from '../core/crash.js';
 import type { Sql } from '../core/db.js';
 import type { JsonObject } from '../core/hash.js';
 import type { Logger } from '../core/log.js';
@@ -157,14 +156,12 @@ export function createLeadConsulter(deps: LeadConsulterDeps): AgentConsulter {
         }
         return { status: 'failed', reason: `consult refused: ${req.reason}` };
       }
-      // restart: boot recovery cancels this open request and closes its callee session; the re-run asks again
-      crashPoint('orch.consult.after_request');
       let ws: Workspace | null = null;
       try {
         ws = await workspace(input.leadAgent, project, input.caseId);
         // Orch waits for the Lead's run to end, however long it works (D-317).
         const r = await startCallee({ agentId: input.leadAgent, token: req.callee.token, sessionId: req.callee.sessionId,
-          request: input.request, from: 'cos', charter, ws, signal: input.signal, caseId: input.caseId, lane: input.lane });
+          request: input.request, from: 'main', charter, ws, signal: input.signal, caseId: input.caseId, lane: input.lane });
         deps.onLeadResult?.(input.caseId, r);
         const u = r.turns ? turnsUsage(r.turns) : null;
         if (u) input.onUsage?.(u);
@@ -211,7 +208,7 @@ export function createLeadConsulter(deps: LeadConsulterDeps): AgentConsulter {
           }
           ws = await workspace(c.callee.agentId, await projectRepo(c.callee.agentId, null), c.caseId);
           await startCallee({ agentId: c.callee.agentId, token: c.callee.token, sessionId: c.callee.sessionId, request: c.request,
-            from: m?.from_agent ?? 'cos', charter, ws, caseId: c.caseId, lane });
+            from: m?.from_agent ?? 'main', charter, ws, caseId: c.caseId, lane });
         } catch (err) {
           // Nothing ran (no charter, no repo): the callee session closes below and the caller reads `timed_out`.
           log?.warn('consult callee did not run', { consult: c.messageId, lead: c.callee.agentId,

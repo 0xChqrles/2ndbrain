@@ -14,17 +14,15 @@
 //   • halt stops execution and cancels every member not yet started (G6); an ambiguous executor failure is `unknown`,
 //     never retried blindly: only `reconcile` (a provider lookup by idem_key) may turn it into `succeeded` or `failed`;
 //   • a newer inbound message on the thread or a revocation kills every member of the bundle that has not started; a
-//     dead member keeps every other unstarted member from running (D-81); a case reply decided on an older thread (a
-//     newer inbound message the CoS never saw) is invalidated at birth (D-259);
+//     dead member keeps every other unstarted member from running (D-81);
 //   • propose holds a share lock on the halt flag: a halt waits for it, then cancels what it queued.
 
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { crashPoint } from '../core/crash.js';
 import type { Db, Sql, TxSql } from '../core/db.js';
-import { actionHash, autoIdemKey, bundleHash, canonicalJson, renderedHash, sha256, type JsonObject, type JsonValue } from '../core/hash.js';
+import { actionHash, autoIdemKey, bundleHash, renderedHash, sha256, type JsonObject, type JsonValue } from '../core/hash.js';
 import type { Lane } from '../core/lanes.js';
-import type { ContentSpec } from '../core/protocol.js';
 import { bindCommitments } from './claims.js';
 import { bundleDecision, evaluate, type DecisionKind, type EvalSession, type Evaluated } from './policy.js';
 import { HaltedNotSentError, NotSentError, type ActionSpec, type Derived, type ExecuteResult, type ReconcileVerdict, type Registry } from './registry.js';
@@ -83,11 +81,7 @@ async function lockHaltFlag(tx: Tx): Promise<void> {
   await tx`SELECT 1 FROM system_flags WHERE key = 'halt' FOR SHARE`;
 }
 
-/**
- * Serializes, per thread, the storing of a new inbound message (invalidateByInboundTx) with the making of a case
- * proposal on that thread (propose's staleness check): whichever commits second sees the other, so a reply drafted
- * before a newer message never escapes both checks (S-stale, D-259).
- */
+/** Serializes, per thread, the storing of new inbound messages (invalidateByInboundTx). */
 async function lockThread(tx: Tx, threadKey: string): Promise<void> {
   await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`thread:${threadKey}`}, 0))`;
 }
@@ -98,7 +92,6 @@ export interface OpenSessionInput {
   agentId: string;
   domain: string;
   originChannel: 'telegram' | 'cli' | 'web' | 'event' | 'consult';
-  caseId?: string | null;
   treeId?: string;
   parentId?: string | null;
   runId?: string | null;
@@ -140,10 +133,10 @@ export async function openSessionTx(tx: Tx, deps: GateDeps, input: OpenSessionIn
     }
     const token = randomBytes(32).toString('base64url');
     const [row] = await tx<{ id: string; tree_id: string }[]>`
-      INSERT INTO sessions (tree_id, parent_id, run_id, agent_id, domain, depth, case_id, origin_channel,
+      INSERT INTO sessions (tree_id, parent_id, run_id, agent_id, domain, depth, origin_channel,
                             token_hash, budget_tokens, priority, created_at, lane)
       VALUES (coalesce(${treeId}::uuid, uuidv7()), ${input.parentId ?? null}, ${input.runId ?? null}, ${input.agentId},
-              ${input.domain}, ${depth}, ${input.caseId ?? null}, ${input.originChannel},
+              ${input.domain}, ${depth}, ${input.originChannel},
               ${sha256(token)}, 0, ${input.priority ?? 'event'}, ${now}, ${input.lane ?? null})
       RETURNING id, tree_id`;
     if (!row) throw new Error('session insert failed');
@@ -187,37 +180,15 @@ export async function revokeTree(sql: Sql, treeId: string, actor: string): Promi
 
 export interface ProposeInput {
   sessionId: string;
-  caseId: string | null;
   what: string;
   why: string;
   recommend: string;
   actions: readonly { type: string; params: unknown }[];
   /**
-   * The ContentSpec a reply was written from, and what else it drew on (D-38): stored with the proposal as trace.
-   * Never checked: the text goes out as written (D-318).
-   */
-  content?: ProposeContent | null;
-  /**
-   * The caller's idempotency key for a proposal outside a case (`action_submit`'s `idem`, ≤ 200 chars): a second call
-   * with the same agent and idem returns the first proposal (deduped) instead of making a new one. A case proposal is
-   * keyed on its case revision instead.
+   * The caller's idempotency key (`action_submit`'s `idem`, ≤ 200 chars): a second call with the same agent and idem
+   * returns the first proposal (deduped) instead of making a new one.
    */
   idem?: string | null;
-  /**
-   * What the case reply was decided on (S-stale, D-259): the thread events the CoS saw, and, when its thread window was
-   * full, the oldest message's time (older events were out of view on purpose). A newer inbound message on the thread
-   * that is not among them makes the proposal stale at birth: it is stored and at once invalidated (`newer_inbound`),
-   * so nothing runs and orch rechecks the case, as when the message lands after the proposal.
-   */
-  seen?: { eventIds: readonly string[]; since: string | null } | null;
-}
-
-export interface ProposeContent {
-  spec: ContentSpec;
-  thread: readonly { text: string; author?: string | null }[];
-  people?: readonly string[];
-  recipient?: string | null;
-  dates?: readonly string[];
 }
 
 export type ProposeResult =
@@ -270,22 +241,10 @@ export async function propose(sql: Sql, deps: GateDeps, input: ProposeInput): Pr
                   ${tx.json({})}, ${tx.json({})}, ${session.domain}, ${seq}, ${sha256(`denied:${seq}`)},
                   'deny', ${tx.json(e.trace as unknown as JsonValue)}, 'denied')`;
       }
-      await audit(tx, { actor: 'gate', event: 'proposal.denied', sessionId: session.id, ref: input.caseId,
+      await audit(tx, { actor: 'gate', event: 'proposal.denied', sessionId: session.id,
         payload: { denied: denied.map((d) => `${d.seq}:${d.reason}`) } });
       return { ok: false, reason: 'denied', denied };
     }
-
-    let caseRow: { revision: number; respond_by: Date | null; thread_key: string; state: string } | undefined;
-    if (input.caseId !== null) {
-      // The case row is locked for the proposal (D-278): an agent's `case_update` close takes the same lock and refuses
-      // once a live proposal exists, so a close and a proposal are serialized, and a case closed first proposes nothing.
-      [caseRow] = await tx<{ revision: number; respond_by: Date | null; thread_key: string; state: string }[]>`
-        SELECT revision, respond_by, thread_key, state FROM cases WHERE id = ${input.caseId} FOR UPDATE`;
-      if (!caseRow) return { ok: false, reason: 'unknown_case', denied: [] };
-      if (caseRow.state === 'closed_silent') return { ok: false, reason: 'case_closed', denied: [] };
-    }
-    const stale = caseRow !== undefined && input.caseId !== null && input.seen
-      ? await newerUnseen(tx, input.caseId, caseRow.thread_key, input.seen, now) : false;
 
     const [{ id: proposalId } = { id: '' }] = await tx<{ id: string }[]>`SELECT uuidv7()::text AS id`;
     const members = evaluated.map((e, seq) => {
@@ -298,15 +257,11 @@ export async function propose(sql: Sql, deps: GateDeps, input: ProposeInput): Pr
     const bundle = bundleHash({ proposalId, actionHashes: members.map((m) => m.hash), semantics: 'all_or_nothing' });
     const cardText = renderCard(deps, { what: input.what, why: input.why, recommend: input.recommend },
       members.map((m) => ({ type: m.spec.type, params: m.params, derived: m.derived })));
-    const respondBy = caseRow?.respond_by ?? null;
-    // The thread the bundle answers on: the case's, else the first send's own (ActionSpec.threadKey; plan A7, D-327).
-    const threadKey = caseRow?.thread_key
-      ?? members.map((m) => m.spec.threadKey?.(m.params) ?? null).find((k) => k !== null) ?? null;
-    // The dedup slot (one live proposal per key) and the members' idempotency anchor: the case revision, else the
-    // caller's idem, else this proposal alone (a caller that gave no idem asked for no dedup).
-    const dedupKey = input.caseId !== null ? sha256(`${input.caseId}|${caseRow?.revision ?? 0}|${session.agent_id}`)
-      : idem !== null ? sha256(`submit|${session.agent_id}|${idem}`)
-        : sha256(`proposal:${proposalId}`);
+    // The thread the bundle answers on: the first send's own (ActionSpec.threadKey; plan A7, D-327).
+    const threadKey = members.map((m) => m.spec.threadKey?.(m.params) ?? null).find((k) => k !== null) ?? null;
+    // The dedup slot (one live proposal per key) and the members' idempotency anchor: the caller's idem, else this
+    // proposal alone (a caller that gave no idem asked for no dedup).
+    const dedupKey = idem !== null ? sha256(`submit|${session.agent_id}|${idem}`) : sha256(`proposal:${proposalId}`);
     const autoKeys = members.map((m) => autoIdemKey(m.hash, dedupKey, m.seq));
     // A crash re-run whose first proposal has since died (halted, invalidated) frees the dedup slot but not its idem
     // keys: hand back that proposal rather than queue the same effect again (never re-sent blindly, §9.6).
@@ -320,11 +275,11 @@ export async function propose(sql: Sql, deps: GateDeps, input: ProposeInput): Pr
 
     const status = 'approved';
     const inserted = await tx<{ id: string }[]>`
-      INSERT INTO proposals (id, case_id, session_id, agent, what, why, recommend, semantics, bundle_hash, card_text,
-                             rendered_hash, respond_by, thread_key, status, supersedes, dedup_key, expires_at, decided_at,
+      INSERT INTO proposals (id, session_id, agent, what, why, recommend, semantics, bundle_hash, card_text,
+                             rendered_hash, thread_key, status, supersedes, dedup_key, expires_at, decided_at,
                              created_at)
-      VALUES (${proposalId}, ${input.caseId}, ${session.id}, ${session.agent_id}, ${input.what}, ${input.why},
-              ${input.recommend}, 'all_or_nothing', ${bundle}, ${cardText}, ${renderedHash(cardText)}, ${respondBy},
+      VALUES (${proposalId}, ${session.id}, ${session.agent_id}, ${input.what}, ${input.why},
+              ${input.recommend}, 'all_or_nothing', ${bundle}, ${cardText}, ${renderedHash(cardText)},
               ${threadKey}, ${status}, NULL, ${dedupKey}, ${now}, ${now}, ${now})
       ON CONFLICT (dedup_key) WHERE status IN ('pending', 'approved') DO NOTHING
       RETURNING id`;
@@ -351,49 +306,15 @@ export async function propose(sql: Sql, deps: GateDeps, input: ProposeInput): Pr
         INSERT INTO executions (action_id, authorization_kind, authorization_id, idem_key, status, queued_at)
         VALUES (${row.id}, 'auto', NULL, ${autoKeys[m.seq] ?? null}, 'queued', ${now})`;
     }
-    if (input.content) {
-      const spec = input.content.spec as unknown as JsonValue;
-      await tx`
-        INSERT INTO content_specs (proposal_id, session_id, case_id, spec, spec_hash, allowance)
-        VALUES (${proposalId}, ${session.id}, ${input.caseId}, ${tx.json(spec)}, ${sha256(canonicalJson(spec))},
-                ${tx.json({ thread: input.content.thread.map((m) => ({ text: m.text, author: m.author ?? null })),
-                  people: [...(input.content.people ?? [])], recipient: input.content.recipient ?? null,
-                  dates: [...(input.content.dates ?? [])] })})`;
-    }
     // Bound claims (D-58): computed here from the commitment.record members, never listed by the agent. The card
     // already renders each of those members as its own line, so rendered_hash covers them.
-    await bindCommitments(tx, { proposalId, sessionId: session.id, caseId: input.caseId, members: insertedMembers });
+    await bindCommitments(tx, { proposalId, sessionId: session.id, members: insertedMembers });
     crashPoint('gate.propose.after_bind_claims'); // inside the propose transaction: no proposal, no bound claim survives
     await audit(tx, { actor: 'gate', event: 'proposal.create', sessionId: session.id, ref: proposalId,
       payload: { bundle_hash: bundle.toString('hex'), actions: members.length, decision, mode: 'auto' } });
-    if (stale) {
-      // Decided on an older thread (S-stale): dead before anything could run; orch's syncCases rechecks the case.
-      await killProposal(tx, proposalId, 'invalidated', 'newer_inbound', { at: 'propose' });
-      return { ok: true, proposalId, deduped: false, decision, cardText, status: 'invalidated',
-        actionIds: insertedMembers.map((m) => m.actionId) };
-    }
     return { ok: true, proposalId, deduped: false, decision, cardText, status,
       actionIds: insertedMembers.map((m) => m.actionId) };
   });
-}
-
-/**
- * Whether the thread holds an inbound message newer than the one the case answers that the proposer did not see
- * (`seen`, D-259). The same rule as invalidateByInboundTx, at birth; the same messages threadMessages shows (text, not
- * erased), so a recheck that sees them all is never stale again. Takes the thread lock first.
- */
-async function newerUnseen(tx: Tx, caseId: string, threadKey: string, seen: NonNullable<ProposeInput['seen']>, now: Date)
-  : Promise<boolean> {
-  await lockThread(tx, threadKey);
-  const [newer] = await tx<{ id: string }[]>`
-    SELECT e.id FROM events e
-    WHERE e.thread_key = ${threadKey} AND e.direction = 'in' AND e.text IS NOT NULL AND e.erased_at IS NULL
-      AND e.occurred_at > coalesce((SELECT s.occurred_at FROM cases c JOIN events s ON s.id = c.source_event
-                                    WHERE c.id = ${caseId}), ${now}::timestamptz)
-      AND (${seen.since}::timestamptz IS NULL OR e.occurred_at > ${seen.since}::timestamptz)
-      AND NOT (e.id = ANY(${[...seen.eventIds]}::uuid[]))
-    LIMIT 1`;
-  return newer !== undefined;
 }
 
 /** The answer to a re-run that found its proposal already made: the first one, as it stands now. */
@@ -433,7 +354,6 @@ interface ProposalRow {
   bundle_hash: Buffer;
   card_text: string;
   rendered_hash: Buffer;
-  respond_by: Date | null;
   status: string;
   expires_at: Date;
 }
@@ -494,7 +414,7 @@ async function killProposal(tx: Tx, proposalId: string, status: 'invalidated' | 
  * Halt (§9.8, plan G6): every approved bundle with a member not yet started dies; its unstarted members are
  * `cancelled` (their queued executions fail `cancelled:halted`). Executing
  * members are left to finish or be reconciled. Nothing queued before a halt runs after the resume: an auto bundle is
- * never re-queued, and orch parks its case for the owner to restart (D-198, D-258). Returns the proposal ids.
+ * never re-queued; the owner is told what the halt stopped (D-328). Returns the proposal ids.
  */
 export async function cancelUnstarted(tx: Tx): Promise<string[]> {
   const rows = await tx<{ id: string }[]>`
@@ -509,10 +429,10 @@ export async function cancelUnstarted(tx: Tx): Promise<string[]> {
 /**
  * A newer inbound message on a thread (§9.5 invalidation): orch calls this for every new inbound event, with the
  * event's thread_key and occurred_at. Every bundle on that thread with a member
- * not yet started, is invalidated when the message is newer than the one it answers (the case's source_event, or the
- * event of the inbound session that proposed it, D-327; the proposal's creation time when there is neither). A reply drafted at 10:00 does not go out
- * unchanged after a 10:05 message, even if that message is ingested late. Bundles already fully started are not
- * touched. Returns the invalidated proposal ids (orch routes their cases to recheck).
+ * not yet started, is invalidated when the message is newer than the one it answers (the event of the inbound session
+ * that proposed it, D-327; the proposal's creation time otherwise). A reply drafted at 10:00 does not go out unchanged
+ * after a 10:05 message, even if that message is ingested late. Bundles already fully started are not touched. Returns
+ * the invalidated proposal ids (the newer message's own inbound session redoes or drops the reply).
  */
 export async function invalidateByInbound(sql: Sql, input: { threadKey: string; occurredAt: Date }): Promise<string[]> {
   return sql.begin((tx) => invalidateByInboundTx(tx, input));
@@ -523,15 +443,13 @@ export async function invalidateByInbound(sql: Sql, input: { threadKey: string; 
  * stage atomically, so a crash can't store the message without killing the cards it makes stale (#17).
  */
 export async function invalidateByInboundTx(tx: Tx, input: { threadKey: string; occurredAt: Date }): Promise<string[]> {
-  await lockThread(tx, input.threadKey); // a propose on this thread commits first and is seen, or sees this message
+  await lockThread(tx, input.threadKey);
   const rows = await tx<{ id: string }[]>`
     SELECT p.id FROM proposals p
-      LEFT JOIN cases c ON c.id = p.case_id
-      LEFT JOIN events e ON e.id = c.source_event
       LEFT JOIN LATERAL (SELECT ie.occurred_at FROM runs r JOIN events ie ON ie.id = r.trigger_ref
                          WHERE r.session_id = p.session_id AND r.trigger_kind = 'inbound' LIMIT 1) i ON true
     WHERE p.thread_key = ${input.threadKey} AND p.status IN ('pending', 'approved')
-      AND ${input.occurredAt}::timestamptz > coalesce(e.occurred_at, i.occurred_at, p.created_at)
+      AND ${input.occurredAt}::timestamptz > coalesce(i.occurred_at, p.created_at)
     ORDER BY p.id
     FOR UPDATE OF p`;
   const out: string[] = [];
@@ -764,7 +682,7 @@ export async function recoverAtBoot(sql: Sql, deps: GateDeps): Promise<BootRecov
  *   • an execution that ended `unknown` (an ambiguous executor failure), for up to `unknownMaxAgeMs` after it
  *     ended (finished_at is written by the database clock, so the window is measured on it too).
  * `spec.reconcile` looks the send up at the provider by idem_key: found → succeeded, provably absent → failed,
- * otherwise unknown (the CoS is told and must make a fresh proposal). An `unknown` that stays unknown is not
+ * otherwise unknown (the agent that proposed it decides what to do). An `unknown` that stays unknown is not
  * rewritten. Returns only the executions whose status changed.
  */
 export async function reconcileStuck(sql: Sql, deps: GateDeps, olderThanMs = 5 * MIN, unknownMaxAgeMs = 24 * H)

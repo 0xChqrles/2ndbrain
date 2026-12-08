@@ -1,9 +1,8 @@
-// `sbrain orch`: trusted, deterministic orchestrator. No LLM, no secrets. Routing, case state machine, the job
-// queue and the gate's timers (ARCHITECTURE.md §3.2, §7; docs/m0-runtime.md).
+// `sbrain orch`: trusted, deterministic orchestrator. No LLM, no secrets. Routing, the job queue and the gate's timers (ARCHITECTURE.md §3.2, §7; docs/m0-runtime.md).
 //
 // The full pipeline runs inside `sbrain serve`, which injects the step runner, the Lead harness and the cockpit
 // (startOrch in ./start.ts). Run alone, this unit does what needs no model: it normalizes and routes inbound rows,
-// runs the outbox and the expiry/reconciliation sweeps, and keeps cases in line with their cards. Jobs for the
+// runs the outbox and the expiry/reconciliation sweeps. Jobs for the
 // model steps stay queued until a process that has them runs. Credentials: db-url, and slack-user-token when Slack
 // sends are used (the outbox runs here too, D-267). In dev the clock follows `sbrain sim clock`.
 
@@ -35,7 +34,7 @@ export const main: EntryMain = async (argv) => {
     gate: { registry: gateRegistry(await loadGateExecutors(cfg)), timeZone: tz?.tz ?? 'UTC', now: clock.now,
       haltSentinel: haltSentinelPath() },
     now: clock.now,
-    steps: { qreader: { classify: unwired }, consulter: { consult: unwired }, cos: { caseStep: unwired },
+    steps: { qreader: { classify: unwired }, consulter: { consult: unwired },
       writer: { draft: unwired }, notifier: { deliver: unwired } },
     tasks: ['normalize', 'route'],
     log,

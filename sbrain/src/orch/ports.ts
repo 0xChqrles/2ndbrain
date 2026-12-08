@@ -254,10 +254,10 @@ export interface OwnerTurnPort {
 // ─────────────────────────────── background agent sessions (heartbeat, missions; plan A8, A9) ───────────────────────────────
 
 /** Why a background agent session runs; the session's system prompt says so (the owner is not in the conversation). */
-export type AgentRunPurpose = 'heartbeat' | 'mission' | 'mission_report' | 'xreview';
+export type AgentRunPurpose = 'heartbeat' | 'inbound' | 'mission' | 'mission_report' | 'xreview';
 
 export interface AgentRunInput {
-  /** `cos` (a heartbeat), `mission` (a mission's own session), `reviewer` (its cross-vendor review), or the agent a mission reports to. */
+  /** `main` (a heartbeat, an inbound session), `mission` (a mission's own session), `reviewer` (its cross-vendor review), or the agent a mission reports to. */
   agentId: string;
   purpose: AgentRunPurpose;
   /** The run's own session (origin `event`), opened and closed by orch (runStep); the token meters it at the proxy. */

@@ -6,6 +6,8 @@
 //     through serve's metering proxy and rewrites the cassettes; `update` replays what it has and records only the
 //     misses (after a charter or scenario edit); `live` runs the models without recording;
 //   - the Lead as the fixture engine (D-74), answering through the real MCP endpoint with the scenario's scripted reply;
+//   - inbound sessions as the fixture engine too (D-327): each plays the scenario's script for its message (`sessions`),
+//     its MCP tool calls over the real endpoint;
 //   - a local mock of the Telegram Bot API, where the owner's taps and messages are injected as the updates Telegram
 //     would deliver.
 // The harness drives the outbox itself (so a scenario can hold it), moves the clock, and after every step waits until
@@ -19,6 +21,7 @@ import type { Sql } from '../../core/db.js';
 import type { Logger } from '../../core/log.js';
 import { simSay } from '../../conn/sim.js';
 import { buildSyntheticRepo, mirrorDir } from '../../harness/repo.js';
+import type { AgentScript } from '../../harness/fixture.js';
 import type { LeadEngine } from '../../harness/lead.js';
 import { resumeAll } from '../../halt/halt.js';
 import { OWNER_SETTING_KEYS, setOwnerSetting, type OwnerSettingKey } from '../../gate/settings.js';
@@ -147,8 +150,7 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
   };
   await writeSimClock();
 
-  // Step engine. Every miss is recorded: orch degrades some failures (the Writer falls back to the CoS draft), so the
-  // harness, not the pipeline, is what makes a miss fail the scenario.
+  // Step engine. Every miss is recorded, so the harness, not the pipeline, is what makes a miss fail the scenario.
   const live = deferredEngine();
   if (o.mode === 'record') rmSync(dir, { recursive: true, force: true });
   const base: StepEngine = o.engine ?? (o.mode === 'cassette' ? createCassetteEngine({ dir, mode: 'replay', stableIds: true })
@@ -169,10 +171,27 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
   };
   const reply = leadReply(s);
   let firstConsult = true;
+  // An inbound session (D-327) plays the scenario's script for the message it answers: the prompt's first line names
+  // the event, the harness maps it back to the `say` that named it.
+  const names = new Map<string, Named>();
+  const agentRunScript = async (c: { purpose: string; prompt: string }): Promise<AgentScript | null> => {
+    if (c.purpose !== 'inbound') return null;
+    const eventId = /\(event ([0-9a-f-]{36})\)/.exec(c.prompt)?.[1];
+    const [ev] = eventId === undefined ? [] : await sql<{ object_key: string }[]>`SELECT object_key FROM events WHERE id = ${eventId}`;
+    const hit = [...names].find(([, n]) => n.objectKey === ev?.object_key);
+    const script = hit ? s.sessions[hit[0]] : undefined;
+    if (!hit || !script) return { calls: [], text: 'Nothing to do (fixture: no script for this message).' };
+    const n = hit[1];
+    const fill = (v: unknown): unknown => typeof v === 'string' ? v.replaceAll('{{channel}}', n.channel).replaceAll('{{thread_key}}', n.threadKey)
+      : Array.isArray(v) ? v.map(fill) : v !== null && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fill(x)])) : v;
+    return { calls: script.calls.map((x) => ({ name: x.tool, arguments: fill(x.args) as Record<string, unknown> })), text: script.text,
+      ...(script.delay_ms ? { delayMs: script.delay_ms } : {}) };
+  };
   const leadEngine: LeadEngine = { kind: 'fixture', reply: () => {
     if (reply === null) throw new Error('this scenario scripts no Lead reply');
     return reply;
   }, turnReply: ({ agentId }) => `Noted (fixture ${agentId}).`, // the owner's text to an agent (D-279)
+  agentRunScript,
   ...(s.lead_delay_ms ? { delayMs: () => {
     const ms = firstConsult ? s.lead_delay_ms ?? 0 : 0;
     firstConsult = false;
@@ -208,7 +227,6 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
     }
     const gate = served.gate;
     const orchDeps: OrchDeps = { sql, gate, now: clock.now, steps: { notifier: served.notifier } as never, log };
-    const names = new Map<string, Named>();
     const ctx: CheckContext = { sql, gate, tg, mode: o.mode, names };
     let outboxPaused = false;
     let updateId = 1;
@@ -263,6 +281,20 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
       return n;
     };
 
+    /** Waits until the named message's inbound session is running (S-halt, D-327). */
+    const untilSession = async (what: string, n: Named): Promise<void> => {
+      const end = Date.now() + timeout;
+      for (;;) {
+        if (result.cassetteMisses.length > 0) throw new ReplayAbort(`cassette miss after ${what}: ${result.cassetteMisses[0]}`);
+        const [r] = await sql`
+          SELECT 1 FROM runs r JOIN events e ON e.id = r.trigger_ref
+          WHERE r.trigger_kind = 'inbound' AND r.status = 'running' AND e.source_id = 'sim' AND e.object_key = ${n.objectKey}`;
+        if (r) return;
+        if (Date.now() > end) throw new ReplayAbort(`no inbound session started ${Math.round(timeout / 1000)} s after ${what}`);
+        await sleep(20);
+      }
+    };
+
     /** Waits until the named message's case has an open consult request: the Lead is running (S-halt). */
     const untilConsult = async (what: string, n: Named): Promise<void> => {
       const end = Date.now() + timeout;
@@ -305,6 +337,7 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
         }
         progress(`${label}: ${m.as} in #${m.channel}${m.thread ? ` (thread ${m.thread})` : ''}: ${m.text.slice(0, 70)}`);
         if (m.until === 'consult') await untilConsult(label, n);
+        else if (m.until === 'session') await untilSession(label, n);
         else await settle(label);
       } else if ('clock' in step) {
         const delta = parseOffset(step.clock) ?? 0;

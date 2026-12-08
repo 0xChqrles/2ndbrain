@@ -77,6 +77,11 @@ export interface ActionSpec<P extends JsonObject = JsonObject> {
   /** The exact lines shown to the owner, from canonical params only. */
   render(p: P, d: Derived, ctx: RenderCtx): string[];
   /**
+   * The conversation thread a send posts in (its events' `thread_key`), from canonical params: the proposal carries it,
+   * so a newer inbound message on that thread stops the send before it runs (§9.5; plan A7, D-327). Absent: no thread.
+   */
+  threadKey?(p: P): string | null;
+  /**
    * Why this action can't run here, or null: e.g. no executor is configured for this domain. Reliability (never queue
    * what can't execute), not permission (D-256).
    */

@@ -19,6 +19,7 @@ import { claimableTasks, syncControl } from './control.js';
 import { deliverDue, notifierDeps } from './notifier.js';
 import { outcomeTick } from './outcomes.js';
 import { heartbeatStage, heartbeatTick } from './heartbeat.js';
+import { inboundStage, stoppedByHalt } from './inbound.js';
 import { missionReportStage, missionRunStage, missionSweep, missionXreviewStage } from './missions.js';
 import { normalizeStage, qreadStage, routeStage } from './stages.js';
 import type { OrchDeps } from './support.js';
@@ -39,6 +40,8 @@ export function pipelineHandlers(deps: OrchDeps): Handlers {
     normalize: async (j) => { await normalizeStage(deps, payload(z.object({ raw_id: Uuid }), j).raw_id); },
     route: async (j) => { await routeStage(deps, payload(z.object({ event_id: Uuid }), j).event_id); },
     qread: async (j) => { await qreadStage(deps, payload(z.object({ event_id: Uuid }), j).event_id); },
+    // A message marked for action: one main agent session with full tools (D-327); the lease-lost signal kills it.
+    inbound: async (j) => { await inboundStage(deps, payload(z.object({ event_id: Uuid }), j).event_id, j.signal); },
     'case.open': async (j) => {
       const p = payload(z.object({ event_id: Uuid, ask: z.number().int().min(0).max(9) }), j);
       await caseOpenStage(deps, p.event_id, p.ask);
@@ -91,8 +94,8 @@ export function pipelineHandlers(deps: OrchDeps): Handlers {
 
 /** Tasks the missions' worker runs, and only it (every mission at once, D-317). */
 export const MISSION_TASKS: readonly TaskName[] = ['mission.run'];
-/** Background agent sessions (a heartbeat wake, a mission's review and report): a worker of their own (D-282). */
-export const BACKGROUND_TASKS: readonly TaskName[] = ['heartbeat', 'mission.xreview', 'mission.report'];
+/** Background agent sessions (a heartbeat wake, an inbound item, a mission's review and report): a worker of their own (D-282). */
+export const BACKGROUND_TASKS: readonly TaskName[] = ['heartbeat', 'inbound', 'mission.xreview', 'mission.report'];
 /** Owner turns and Lead consults (each as long as the agent works, D-317): a worker of their own (D-284 (13)). */
 export const SESSION_TASKS: readonly TaskName[] = ['lead.turn', 'consult'];
 
@@ -102,6 +105,7 @@ export async function outboxTick(deps: OrchDeps): Promise<void> {
   await lateConsultTick(deps);
   await syncCases(deps);
   await syncControl(deps); // a halt parks cases before their card; a resume pauses them for the owner (D-198)
+  await stoppedByHalt(deps); // after a resume: the inbound items a halt stopped, listed once for the owner (D-328)
   await outcomeTick(deps); // what auto actions did (D-258)
   await deliverDue(notifierDeps(deps));
 }

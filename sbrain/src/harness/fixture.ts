@@ -1,8 +1,9 @@
 // The `fixture` Lead engine (D-74): no model, fully deterministic. It plays a Lead against the real MCP endpoint over
 // HTTP (initialize → tools/list → tools/call consult_reply) with a scripted reply, so CI exercises the whole consult
 // path (auth, tool listing, the evaluated action, the agent_messages rows) without a model or the network. Background
-// sessions (missions, their reports, the heartbeat) reach it through fixtureDriver, the CodingAgentDriver (./driver.ts,
-// plan M1) that answers with the scripted `agentRunReply`.
+// sessions (missions, their reports, the heartbeat, inbound sessions) reach it through fixtureDriver, the
+// CodingAgentDriver (./driver.ts, plan M1) that runs the scripted `agentRunScript` (MCP tool calls over the real
+// endpoint, D-327) or answers with `agentRunReply`.
 
 import { register } from '../core/children.js';
 import type { CodingAgentDriver } from './driver.js';
@@ -31,30 +32,70 @@ export interface FixtureEngine {
    * one through serve without a model; absent, a background run on the fixture engine fails.
    */
   agentRunReply?: string | ((ctx: { agentId: string; purpose: string; prompt: string; cwd: string }) => string | Promise<string>);
+  /**
+   * A background session's script (an inbound session's, D-327): the MCP tool calls it makes over the real endpoint,
+   * in order, then its last message. Null for a session it does not script: `agentRunReply` answers that one. A call the
+   * gate answers with an error fails the session (a scripted session is a test's, and must not go wrong silently).
+   */
+  agentRunScript?: (ctx: { agentId: string; purpose: string; prompt: string; cwd: string }) => AgentScript | null | Promise<AgentScript | null>;
+}
+
+/** A scripted session: its tool calls (`name` without the `mcp__sbrain__` prefix), then its last message. */
+export interface AgentScript {
+  calls: readonly { name: string; arguments: Record<string, unknown> }[];
+  text: string;
+  /** Thinking time before the first call, as a killable child (a halt can land mid-session, S-halt). */
+  delayMs?: number;
 }
 
 /**
- * The fixture's CodingAgentDriver: each turn answers with `agentRunReply` (given the session's agent, purpose and
- * working directory and the turn's prompt), no process, no usage, no engine session. Without a scripted reply, or for
- * a session that does not say who runs it, the open fails as a background run on the fixture engine always has.
+ * The fixture's CodingAgentDriver: each turn runs the `agentRunScript` of the session's agent and purpose over the
+ * session's MCP endpoint, or answers with `agentRunReply`; no process, no usage, no engine session. Without either, or
+ * for a session that does not say who runs it, the open fails as a background run on the fixture engine always has.
  */
 export function fixtureDriver(engine: FixtureEngine): CodingAgentDriver {
   return {
     engine: 'fixture',
     async open(o) {
       const reply = engine.agentRunReply;
+      const scripted = engine.agentRunScript;
       const who = o.who;
-      if (reply === undefined || who === undefined) throw new Error('background agent runs need the claude-cli engine');
+      if ((reply === undefined && scripted === undefined) || who === undefined) {
+        throw new Error('background agent runs need the claude-cli engine');
+      }
+      const abort = new AbortController();
       return {
         engine: 'fixture',
         engineSessionId: null,
         async turn(prompt, t) {
           const started = Date.now();
-          const text = typeof reply === 'function' ? await reply({ agentId: who.agentId, purpose: who.purpose, prompt, cwd: o.cwd }) : reply;
+          const ctx = { agentId: who.agentId, purpose: who.purpose, prompt, cwd: o.cwd };
+          const script = scripted ? await scripted(ctx) : null;
+          let text: string;
+          const toolCalls: string[] = [];
+          if (script !== null) {
+            if ((script.delayMs ?? 0) > 0) await thinking(script.delayMs ?? 0, abort.signal);
+            const mcp = mcpClient(o.mcpUrl, o.sessionToken, abort.signal);
+            await mcp.init();
+            for (const c of script.calls) {
+              toolCalls.push(`mcp__sbrain__${c.name}`);
+              t.onEvent?.({ kind: 'tool_call', name: `mcp__sbrain__${c.name}` });
+              const r = await mcp.post('tools/call', { name: c.name, arguments: c.arguments });
+              if (r?.error || r?.result?.isError === true) {
+                const why = r?.error?.message ?? r?.result?.content?.find((x) => x.type === 'text')?.text ?? 'error';
+                throw new Error(`fixture ${c.name}: ${why}`.slice(0, 300));
+              }
+            }
+            text = script.text;
+          } else if (reply !== undefined) {
+            text = typeof reply === 'function' ? await reply(ctx) : reply;
+          } else {
+            throw new Error('background agent runs need the claude-cli engine');
+          }
           t.onEvent?.({ kind: 'finished', isError: false });
-          return { ok: true, text, toolCalls: [], durationMs: Date.now() - started };
+          return { ok: true, text, toolCalls, durationMs: Date.now() - started };
         },
-        interrupt: () => undefined,
+        interrupt: () => abort.abort(),
         usage: () => null,
         close: async () => undefined,
       };
@@ -80,29 +121,13 @@ export async function runFixture(engine: FixtureEngine,
   // A scripted fixture makes no progress between its calls: the idle limit bounds the whole run (tests only).
   const limits = [...(i.signal ? [i.signal] : []), ...(i.idleMs !== undefined ? [AbortSignal.timeout(i.idleMs)] : [])];
   const signal = AbortSignal.any(limits);
-  let nextId = 1;
-  let protocolVersion: string | null = null;
-  const post = async (method: string, params?: unknown, notify = false): Promise<RpcReply | null> => {
-    const headers: Record<string, string> = {
-      'content-type': 'application/json', accept: 'application/json, text/event-stream',
-      authorization: `Bearer ${i.sessionToken}`,
-    };
-    if (protocolVersion) headers['mcp-protocol-version'] = protocolVersion;
-    const body = notify ? { jsonrpc: '2.0', method, params } : { jsonrpc: '2.0', id: nextId++, method, params };
-    const res = await fetch(i.mcpUrl, { method: 'POST', headers, body: JSON.stringify(body), signal });
-    if (res.status === 202) return null;
-    if (!res.ok) throw new Error(`mcp ${method}: HTTP ${res.status}`);
-    return (await res.json()) as RpcReply;
-  };
-
+  const mcp = mcpClient(i.mcpUrl, i.sessionToken, signal);
+  const post = mcp.post;
 
   const delay = typeof engine.delayMs === 'function' ? engine.delayMs() : engine.delayMs ?? 0;
   if (delay > 0) await thinking(delay, signal);
 
-  const init = await post('initialize', { protocolVersion: '2025-06-18', capabilities: {},
-    clientInfo: { name: 'sbrain-fixture-lead', version: '0' } });
-  protocolVersion = (init?.result as { protocolVersion?: string } | undefined)?.protocolVersion ?? '2025-06-18';
-  await post('notifications/initialized', undefined, true);
+  await mcp.init();
   const listed = await post('tools/list', {});
   const tools = (listed?.result?.tools ?? []).map((t) => t.name).sort();
   const out: FixtureOutcome = { replyMessageId: null, replyErrors: [], toolCalls: [], tools };
@@ -127,6 +152,35 @@ export async function runFixture(engine: FixtureEngine,
   else if (payload.ok === true && typeof payload.message_id === 'string') out.replyMessageId = payload.message_id;
   else out.replyErrors.push(payload.error ?? 'unparseable');
   return out;
+}
+
+/** A minimal MCP client over the gate's HTTP endpoint (JSON responses): initialize, then JSON-RPC posts. */
+function mcpClient(url: string, token: string, signal: AbortSignal): {
+  init(): Promise<void>;
+  post(method: string, params?: unknown, notify?: boolean): Promise<RpcReply | null>;
+} {
+  let nextId = 1;
+  let protocolVersion: string | null = null;
+  const post = async (method: string, params?: unknown, notify = false): Promise<RpcReply | null> => {
+    const headers: Record<string, string> = {
+      'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${token}`,
+    };
+    if (protocolVersion) headers['mcp-protocol-version'] = protocolVersion;
+    const body = notify ? { jsonrpc: '2.0', method, params } : { jsonrpc: '2.0', id: nextId++, method, params };
+    const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal });
+    if (res.status === 202) return null;
+    if (!res.ok) throw new Error(`mcp ${method}: HTTP ${res.status}`);
+    return (await res.json()) as RpcReply;
+  };
+  return {
+    post,
+    async init() {
+      const init = await post('initialize', { protocolVersion: '2025-06-18', capabilities: {},
+        clientInfo: { name: 'sbrain-fixture', version: '0' } });
+      protocolVersion = (init?.result as { protocolVersion?: string } | undefined)?.protocolVersion ?? '2025-06-18';
+      await post('notifications/initialized', undefined, true);
+    },
+  };
 }
 
 /** Waits `ms`, as a killable child: a halt's killAll() aborts the wait (the run then fails like a killed session). */

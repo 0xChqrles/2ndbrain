@@ -9,8 +9,8 @@
 //   sendBrief(deps, id)    the `brief` notification (dedup_key `brief:<id>`), delivered at once: the owner's own
 //                          schedule, so owner-initiated for the policy; the hold was applied by briefTick (D-191)
 //   briefTap(deps, …)      a button: [ok n] confirms an owner commitment the system recorded silently, [fix n]
-//                          rejects it and drops the commitment, [handle n] opens a case for an ask that went to the
-//                          brief, [Confirm k] bulk-confirms the listed bulk-confirmable claims (D-192)
+//                          rejects it and drops the commitment, [handle n] hands an ask that went to the brief to an
+//                          inbound session (D-327), [Confirm k] bulk-confirms the listed bulk-confirmable claims (D-192)
 //
 // What it covers: everything not listed by an earlier brief (claims, asks), the open commitments due within a week
 // or overdue (both sides), the pending decisions, and counts since the previous brief. Then the `Lanes:` line (step 4,
@@ -27,7 +27,7 @@ import { lanesText, readHeadroom, type HeadroomConfig, type LaneHeadroom } from 
 import { bulkConfirmable, confirmClaims, rejectClaims } from '../gate/claims.js';
 import type { GateDeps } from '../gate/gateway.js';
 import { addDays, localParts, zonedTime } from './deadline.js';
-import { enqueue } from './jobs.js';
+import { enqueueInbound } from './stages.js';
 import { effectiveMode, loadAttention, notify } from './notifier.js';
 import type { Notifier } from './ports.js';
 
@@ -164,8 +164,9 @@ export async function selectBrief(sql: Db, m: Marks): Promise<BriefContent> {
   const open = await sql<{ id: string; side: 'me' | 'them'; text: string; due_at: Date | null; followup_at: Date | null;
     who: string | null; domain: string }[]>`
     SELECT k.id, k.side, k.text, k.due_at, k.followup_at, k.domain,
-           coalesce(cp.name, (SELECT e.name FROM cases cs JOIN entities e ON e.id = cs.sender_id
-                              WHERE cs.thread_key = k.thread_key AND k.thread_key IS NOT NULL ORDER BY cs.created_at LIMIT 1),
+           coalesce(cp.name, (SELECT a.name FROM events ev JOIN entities a ON a.id = ev.author_id
+                              WHERE ev.thread_key = k.thread_key AND k.thread_key IS NOT NULL AND ev.direction = 'in'
+                              ORDER BY ev.occurred_at, ev.id LIMIT 1),
                     k.counterparty_text) AS who
     FROM commitments k LEFT JOIN entities cp ON cp.id = k.counterparty_id
     WHERE k.status IN ('open', 'overdue')
@@ -495,14 +496,13 @@ export async function briefTap(deps: Pick<BriefDeps, 'sql' | 'gate' | 'now'>, in
     await mark([input.n], 'rejected');
     return { ok: true, message: `Commitment ${input.n} dropped. Say it again in your own words to record the right one.` };
   }
-  // handle: the owner's tap is what lets an ask that went to the brief open a case (askHandledFromBrief).
+  // handle: the owner's tap hands the ask that went to the brief to an inbound session of the main agent (D-327).
   await sql.begin(async (tx) => {
     await tx`UPDATE brief_items SET outcome = 'handled', decided_at = ${now}
              WHERE brief_id = ${input.briefId} AND n = ${input.n} AND outcome IS NULL`;
-    await enqueue(tx, 'case.open', { event_id: item.event_id as string, ask: item.ask_index as number },
-      { jobKey: `event:${item.event_id}:case:${item.ask_index}` });
+    await enqueueInbound(tx, item.event_id as string);
   });
-  return { ok: true, message: `Ask ${input.n}: a case is open; its card follows.` };
+  return { ok: true, message: `Ask ${input.n}: the main agent is on it.` };
 }
 
 /** Whether the owner tapped [handle] on this ask in a brief: case.open then accepts an ask the triage sent there. */

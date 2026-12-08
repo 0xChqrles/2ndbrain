@@ -29,6 +29,7 @@ import { outboxTick, pipelineHandlers } from '../src/orch/start.js';
 import type { OrchDeps } from '../src/orch/support.js';
 import { loadWorld, seedWorld } from '../src/orch/world.js';
 import { defaultModels } from '../src/runner/models.js';
+import { withCaseOpen } from './support/legacy-cases.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 import { MOCK_TOKEN, TelegramBotMock } from './support/telegram-bot-mock.js';
 
@@ -82,7 +83,7 @@ describe.skipIf(!TEST_DB_URL)('sbrain trace (live database, real pipeline with s
     const code = await runTrace(argv, db.sql, { out: (l) => out.push(l), err: (l) => err.push(l) });
     return { code, out, err };
   };
-  const drain = () => drainJobs(db.sql, { handlers: pipelineHandlers(deps) });
+  const drain = () => drainJobs(db.sql, { handlers: withCaseOpen(db.sql, pipelineHandlers(deps)) });
 
   beforeAll(async () => {
     db = await freshDb();
@@ -181,7 +182,7 @@ describe.skipIf(!TEST_DB_URL)('sbrain trace (live database, real pipeline with s
       / session +\S+ qreader via event priority=event lane=claude-a/,
       / run +qreader step event ok in \S+ model=claude-haiku-4-5 engine=claude-a tokens=1,500 in 200 out 30 cache-read session=/,
       / ledger +qreader anthropic\/claude-haiku-4-5 settle 1,500 tokens http 200 lane=claude-a\/a session=/,
-      / stage +qread: request\/technical urgency=normal asks=1 · ask 0 → case \(explicit_ask_to_owner\) due 2026-12-04T17:00:00.000Z/,
+      / stage +qread: request\/technical urgency=normal asks=1 · ask 0 → act \(explicit_ask_to_owner\) due 2026-12-04T17:00:00.000Z/,
       / case +\S+ opened \(now done, revision 0\) scope=project:runtime project=runtime sender=Alex deadline=2026-12-04T17:00:00.000Z \("by Friday"\) respond_by=2026-12-02T16:30:00.000Z consult=answered/,
       / case\.transition +new → investigating by orch:case\.open/,
       / case\.transition +investigating → awaiting_consult by orch:consult/,

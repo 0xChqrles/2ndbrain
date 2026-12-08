@@ -202,6 +202,13 @@ As built (M0, M4, D-136, D-196, D-198, D-209, D-216, D-219), unchanged in substa
   saw; when the thread already holds a newer inbound message the CoS never saw, the gate stores the proposal and
   invalidates it at once (`newer_inbound`), nothing runs, and the case goes back to the CoS. A per-thread lock shared
   with the invalidation on ingest means the message is caught by one check or the other.
+- *As built (step 4b, D-327, D-328):* inbound sessions replace cases on the dispatch path (ARCHITECTURE §7.8). Every send
+  type names its thread from its params (`ActionSpec.threadKey`; `commitment.record` too), the gate stores it on the
+  proposal, and a newer inbound message on that thread invalidates the unstarted actions of a session that answered an
+  older one; the newer message gets its own inbound session, whose seed lists the stopped sends. A halt cancels a
+  session's queued actions as it does any; the session itself, killed by the halt, is never run again, and after the
+  resume one `system` notification lists the items it stopped. The at-birth check (`seen`) applies to case replies only
+  until the Writer path checks newer inbound messages at send (plan commit 7).
 - *As built (step 2, D-273, D-274):* agent sessions are host processes with full tools, so "registered children are
   killed" means each session's whole process tree. A headless session leads its own process group; on halt
   `killTrees` (`core/proctree.ts`) SIGSTOPs every session's root and group, takes one `ps` snapshot for all of them

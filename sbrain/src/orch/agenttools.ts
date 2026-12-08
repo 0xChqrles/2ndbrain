@@ -50,7 +50,7 @@ export function agentTools(deps: OrchDeps): Required<Omit<AgentTools, 'runConsul
       const mission = PER_MISSION_AGENTS.has(i.agentId) ? await missionOfSession(deps.sql, i.sessionId, i.agentId) : null;
       const who = mission ? `${i.agentId === MISSION_AGENT ? '' : `${i.agentId} of `}mission ${mission.id.slice(0, 8)}` : i.agentId;
       const r = await notify(notifierDeps(deps), { kind: 'agent', tier: i.when === 'brief' ? 'brief' : i.urgent ? 'interrupt' : 'decide', dedupKey: i.dedupKey,
-        body: { what: `${who}: ${firstLine}`, text: i.text },
+        body: { what: `${who}: ${firstLine}`, text: i.text, session: i.sessionId }, // session: an inbound re-run's seed (D-327)
         topic: mission ? missionTopic(mission.id) : i.agentId });
       if (!r) return { ok: false, error: 'not_written' };
       return { ok: true, notification_id: r.id, delivery: r.delivery, deduped: before.length > 0 };

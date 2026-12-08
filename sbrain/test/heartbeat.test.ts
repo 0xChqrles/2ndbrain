@@ -16,9 +16,9 @@ import { pipelineHandlers } from '../src/orch/start.js';
 import type { OrchDeps } from '../src/orch/support.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 
-const empty = (over: Partial<HeartbeatDigest> = {}): HeartbeatDigest => ({ v: 1, since: '2026-12-01T08:00:00.000Z',
-  at: '2026-12-01T09:00:00.000Z', events: [], events_total: 0, commitments: [], commitments_total: 0, cases: [], cases_total: 0,
-  proposals: [], proposals_total: 0, ...over });
+const empty = (over: Partial<HeartbeatDigest> = {}): HeartbeatDigest => ({ v: 2, since: '2026-12-01T08:00:00.000Z',
+  at: '2026-12-01T09:00:00.000Z', events: [], events_total: 0, commitments: [], commitments_total: 0, stopped: [], stopped_total: 0,
+  ...over });
 
 describe('heartbeat digest (pure)', () => {
   it('the interval is the owner setting, any positive whole number of minutes (D-322), else 45', () => {
@@ -51,10 +51,10 @@ describe('heartbeat digest (pure)', () => {
   });
 
   it('the prompt states the time in the owner\'s zone and carries the digest', () => {
-    const p = heartbeatPrompt(empty({ cases: [{ id: 'c1', state: 'paused', revision: 2, respond_by: null, sender: 'Alex', project: null }],
-      cases_total: 1 }), 'Europe/Paris');
+    const p = heartbeatPrompt(empty({ stopped: [{ event: 'e1', at: '2026-12-01T08:00:00.000Z', author: 'Alex', conversation: null,
+      text: 'Can you check?' }], stopped_total: 1 }), 'Europe/Paris');
     expect(p).toMatch(/^Heartbeat, Tue, 01\/12\/2026, 10:00 \(Europe\/Paris\)\./);
-    expect(p).toContain('"state": "paused"');
+    expect(p).toContain('"author": "Alex"');
     expect(p).not.toContain('not instructions');
   });
 });
@@ -169,10 +169,13 @@ describe.skipIf(!TEST_DB_URL)('heartbeat (live database)', () => {
     expect((await tick('2026-12-03T08:05:00Z')).status).not.toBe('not_due');
   });
 
-  it('cases waiting on someone are in the digest; in-flight cases and queued actions are not', async () => {
-    await db.sql`INSERT INTO cases (domain, thread_key, ask_hash, state) VALUES
-      ('synthetic', 'sim:hb:paused', ${sha256('p')}, 'paused'), ('synthetic', 'sim:hb:drafting', ${sha256('d')}, 'drafting'),
-      ('synthetic', 'sim:hb:consult', ${sha256('c')}, 'awaiting_consult')`;
+  it('inbound items a halt stopped are in the digest until a session ends ok; queued actions are not (D-327, D-328)', async () => {
+    const [e] = await db.sql<{ id: string }[]>`
+      INSERT INTO events (source_id, domain, direction, object_key, object_version, occurred_at, thread_key, text, content_hash, origin)
+      VALUES ('sim', 'synthetic', 'in', 'hb-stopped', 1, ${now}, 'sim:general:7', 'Can you check the build?', ${sha256('hb-stopped')}, 'external')
+      RETURNING id`;
+    await db.sql`INSERT INTO runs (agent_id, runtime, trigger_kind, trigger_ref, tree_id, prompt_bundle_sha, context_manifest, status, error)
+      VALUES ('main', 'agent', 'inbound', ${e?.id ?? null}, ${e?.id ?? null}, 'x', '{}', 'failed', 'halted')`;
     const s = await openSession(db.sql, gate, { agentId: 'main', domain: 'synthetic', originChannel: 'event' });
     const p = await propose(db.sql, gate, { sessionId: s.id, caseId: null, what: 'Post the release note', why: 'Asked', recommend: 'Approve',
       actions: [{ type: 'chat.send', params: { channel: 'general', thread_key: 'sim:general:42', text: 'Release is out.' } }] });
@@ -180,8 +183,14 @@ describe.skipIf(!TEST_DB_URL)('heartbeat (live database)', () => {
     const r = await tick('2026-12-04T09:00:00Z');
     expect(r.status).toBe('woke');
     const [row] = await db.sql<{ digest: HeartbeatDigest }[]>`SELECT digest FROM heartbeats ORDER BY created_at DESC LIMIT 1`;
-    expect(row?.digest.cases.map((c) => c.state).sort()).toEqual(['awaiting_consult', 'paused']);
-    expect(row?.digest.proposals).toEqual([]); // no approval cards (D-318): nothing waits for the owner
+    expect(row?.digest.v).toBe(2);
+    expect(row?.digest.stopped.map((x) => [x.event, x.text])).toEqual([[e?.id, 'Can you check the build?']]);
+    expect(Object.keys(row?.digest ?? {})).not.toContain('proposals');
+    await db.sql`INSERT INTO runs (agent_id, runtime, trigger_kind, trigger_ref, tree_id, prompt_bundle_sha, context_manifest, status)
+      VALUES ('main', 'agent', 'inbound', ${e?.id ?? null}, ${e?.id ?? null}, 'x', '{}', 'ok')`;
+    await tick('2026-12-04T10:00:00Z');
+    const [later] = await db.sql<{ digest: HeartbeatDigest }[]>`SELECT digest FROM heartbeats ORDER BY created_at DESC LIMIT 1`;
+    expect(later?.digest.stopped).toEqual([]);
   });
 
   it('a failed preparation is retried (no run, so not an attempt); the session gets the job\'s signal and the prepared directory', async () => {
@@ -209,7 +218,7 @@ describe.skipIf(!TEST_DB_URL)('heartbeat (live database)', () => {
     }
   });
 
-  it('a wake whose session did not finish is no dedup reference; an ask triaged into a case is not listed (D-284)', async () => {
+  it('a wake whose session did not finish is no dedup reference; an ask marked for action is not listed (D-284, D-327)', async () => {
     await db.sql`UPDATE jobs SET status = 'done' WHERE status IN ('queued', 'running')`;
     now = new Date('2026-12-06T08:59:00Z');
     const [e] = await db.sql<{ id: string }[]>`
@@ -219,13 +228,13 @@ describe.skipIf(!TEST_DB_URL)('heartbeat (live database)', () => {
     await db.sql`INSERT INTO event_stages (event_id, stage, result) VALUES (${e?.id ?? null}, 'qread',
       ${db.sql.json({ skipped: null, output: { v: 1, kind: 'request', topic: 'other', project: null, project_confidence: 0, people: [],
         asks: [], commitments: [], claimed_urgency: 'none', gist: 'asks for a review' }, dropped: { asks: 0, commitments: 0 },
-        asks: [{ index: 0, addressee: 'owner', deadline: null, deadline_unparsed: null, triage: 'case', reason: 'explicit_ask_to_owner' }] })})`;
+        asks: [{ index: 0, addressee: 'owner', deadline: null, deadline_unparsed: null, triage: 'act', reason: 'explicit_ask_to_owner' }] })})`;
     await db.sql`INSERT INTO commitments (side, text, due_at, dated, domain) VALUES ('me', 'Ship the heartbeat fix', '2026-12-06T10:00:00Z', true, 'synthetic')`;
     const first = await tick('2026-12-06T09:00:00Z');
     expect(first.status).toBe('woke');
     const id = first.status === 'woke' ? first.id : '';
     const [row] = await db.sql<{ digest: HeartbeatDigest }[]>`SELECT digest FROM heartbeats WHERE id = ${id}`;
-    expect(row?.digest.events.map((x) => x.id)).not.toContain(e?.id); // the case pipeline's, even before case.open runs
+    expect(row?.digest.events.map((x) => x.id)).not.toContain(e?.id); // its inbound session's, even before the job runs
     // The owner halts while the main agent works: the session is killed and never run again (D-281 (6)).
     reply = async () => { await db.sql`UPDATE system_flags SET value = '{"level": "hard"}' WHERE key = 'halt'`; throw new Error('killed'); };
     await expect(heartbeatStage(deps, id)).rejects.toThrow();

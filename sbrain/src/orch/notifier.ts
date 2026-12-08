@@ -320,8 +320,10 @@ export interface NotifyInput {
   /**
    * Plain notifications: what happened, why it matters, what to do (≤ 90 chars each, §11.2); `text`, an agent's own
    * message (kind `agent`), is kept whole (the cockpit splits it into as many Telegram messages as it takes, D-319).
+   * `session`: the agent session that wrote it (notify_owner), so a re-run of its activation is told; `items`: the
+   * event ids a halt-stopped list names (D-327, D-328). Neither is shown.
    */
-  body?: { what: string; why?: string; recommend?: string; text?: string } | null;
+  body?: { what: string; why?: string; recommend?: string; text?: string; session?: string; items?: string[] } | null;
   /** Rows without a proposal, recap or claim are written once per (kind, dedupKey). */
   dedupKey?: string | null;
   /**
@@ -374,7 +376,8 @@ export async function notify(deps: NotifierDeps, input: NotifyInput): Promise<{ 
       senderId: input.senderId ?? null, deadline: input.deadline ?? null, respondBy: input.respondBy ?? null, due: false }, st, now);
     const body = input.body ? { what: clip(input.body.what), ...(input.body.why ? { why: clip(input.body.why) } : {}),
       ...(input.body.recommend ? { recommend: clip(input.body.recommend) } : {}),
-      ...(input.body.text ? { text: input.body.text } : {}) } as JsonObject : null;
+      ...(input.body.text ? { text: input.body.text } : {}), ...(input.body.session ? { session: input.body.session } : {}),
+      ...(input.body.items ? { items: input.body.items } : {}) } as JsonObject : null;
     const [r] = await tx<{ id: string }[]>`
       INSERT INTO notifications (proposal_id, recap_id, claim_id, kind, tier, suggested_tier, delivery, deliver_at, badges,
                                  reason, respond_by, sender_id, body, owner_initiated, system_critical, dedup_key, topic)

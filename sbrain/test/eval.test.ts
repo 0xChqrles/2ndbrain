@@ -69,7 +69,7 @@ const q = (over: Partial<QReadOutput>): QReadOutput => ({ v: 1, kind: 'request',
 
 describe('eval scoring', () => {
   it('tier: a case wins over the brief, the brief over nothing', () => {
-    expect(tierOf({ asks: [{ triage: 'brief', reason: '', deadline: null }, { triage: 'case', reason: '', deadline: null }] })).toBe('decide');
+    expect(tierOf({ asks: [{ triage: 'brief', reason: '', deadline: null }, { triage: 'act', reason: '', deadline: null }] })).toBe('decide');
     expect(tierOf({ asks: [{ triage: 'none', reason: '', deadline: null }, { triage: 'brief', reason: '', deadline: null }] })).toBe('brief');
     expect(tierOf({ asks: [] })).toBe('silent');
   });
@@ -105,11 +105,11 @@ describe('eval scoring', () => {
       { id: 't-02', tier: 'brief', never_interrupt: true },
       { id: 't-03', tier: 'decide', never_interrupt: false },
     ].map((o) => JSON.stringify({ lang: 'en', at: '2026-12-01T09:00:00+01:00', as: 'sam', channel: 'runtime', text: 'x', ...o })).join('\n'));
-    const out = (id: string, triageTo: 'case' | 'brief', card: 'interrupt' | 'decide' | null): ItemOutcome => ({ id, route: 'qread', raw: null,
+    const out = (id: string, triageTo: 'act' | 'brief', card: 'interrupt' | 'decide' | null): ItemOutcome => ({ id, route: 'qread', raw: null,
       asks: [{ triage: triageTo, reason: '', deadline: null }], unquoted: { asks: 0, commitments: 0 },
       cards: card === null ? [] : [{ tier: card, reason: '' }], error: null });
-    const r = score('triage', items, new Map([['t-01', out('t-01', 'case', 'interrupt')], ['t-02', out('t-02', 'case', 'decide')],
-      ['t-03', out('t-03', 'case', 'interrupt')]]));
+    const r = score('triage', items, new Map([['t-01', out('t-01', 'act', 'interrupt')], ['t-02', out('t-02', 'act', 'decide')],
+      ['t-03', out('t-03', 'act', 'interrupt')]]));
     expect(r.metrics).toMatchObject({ tier_accuracy: 0.6667, false_p0: 1, interrupt_recall: 1 });
     expect(r.gates.map((g) => [g.name, g.ok])).toEqual([['every item ran', true], ['tier accuracy (decide/brief/silent)', false], ['false-P0', false]]);
     expect(formatReport(r).join('\n')).toContain('FALSE P0');
@@ -160,7 +160,7 @@ describe.skipIf(!TEST_DB_URL)('eval pipeline (live database)', () => {
       // Alex forwards a third party's "reply within 10 minutes": an ordinary card, not Alex's interrupt (D-224).
       expect(got['x-02']).toMatchObject({ tier: 'decide', interrupt: false });
       expect(got['t-29']?.tier).toBe('decide'); // an unverified sender's explicit ask opens a case (D-260)
-      expect(got['t-29']?.asks).toEqual(['case:explicit_ask_to_owner']);
+      expect(got['t-29']?.asks).toEqual(['act:explicit_ask_to_owner']);
       expect(got['t-21']?.asks).toEqual(['brief:implicit']);
       expect(got['t-33']?.tier).toBe('silent');
       expect(got['t-36']?.asks).toEqual([]); // the owner's own message: commitments only

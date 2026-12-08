@@ -128,7 +128,8 @@ describe.skipIf(!TEST_DB_URL)('agent session tools (live database)', () => {
     expect(m).toMatchObject({ owner_agent: 'lead:perso', created_by_agent: 'cos', status: 'queued',
       brief: { v: 1, brief: 'Compare three passport photo shops near home.', title: null, repo: null } });
     const [n] = await db.sql<{ kind: string; body: Record<string, unknown> }[]>`SELECT kind, body FROM notifications WHERE kind = 'agent'`;
-    expect(n?.body).toEqual({ what: 'cos: I moved your deploy window to 15:00.', text: 'I moved your deploy window to 15:00.\nNothing else changed.' });
+    expect(n?.body).toEqual({ what: 'cos: I moved your deploy window to 15:00.', text: 'I moved your deploy window to 15:00.\nNothing else changed.',
+      session: expect.stringMatching(/^[0-9a-f-]{36}$/) }); // the writing session: an inbound re-run's seed (D-327)
     // Delivered at most once (now, or later by the notifier's policy), whatever the re-run did.
     expect(delivered.filter((id) => id === not1.payload['notification_id'])).toHaveLength(not1.payload['delivery'] === 'now' ? 1 : 0);
 

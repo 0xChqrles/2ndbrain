@@ -299,6 +299,9 @@ export async function propose(sql: Sql, deps: GateDeps, input: ProposeInput): Pr
     const cardText = renderCard(deps, { what: input.what, why: input.why, recommend: input.recommend },
       members.map((m) => ({ type: m.spec.type, params: m.params, derived: m.derived })));
     const respondBy = caseRow?.respond_by ?? null;
+    // The thread the bundle answers on: the case's, else the first send's own (ActionSpec.threadKey; plan A7, D-327).
+    const threadKey = caseRow?.thread_key
+      ?? members.map((m) => m.spec.threadKey?.(m.params) ?? null).find((k) => k !== null) ?? null;
     // The dedup slot (one live proposal per key) and the members' idempotency anchor: the case revision, else the
     // caller's idem, else this proposal alone (a caller that gave no idem asked for no dedup).
     const dedupKey = input.caseId !== null ? sha256(`${input.caseId}|${caseRow?.revision ?? 0}|${session.agent_id}`)
@@ -322,7 +325,7 @@ export async function propose(sql: Sql, deps: GateDeps, input: ProposeInput): Pr
                              created_at)
       VALUES (${proposalId}, ${input.caseId}, ${session.id}, ${session.agent_id}, ${input.what}, ${input.why},
               ${input.recommend}, 'all_or_nothing', ${bundle}, ${cardText}, ${renderedHash(cardText)}, ${respondBy},
-              ${caseRow?.thread_key ?? null}, ${status}, NULL, ${dedupKey}, ${now}, ${now}, ${now})
+              ${threadKey}, ${status}, NULL, ${dedupKey}, ${now}, ${now}, ${now})
       ON CONFLICT (dedup_key) WHERE status IN ('pending', 'approved') DO NOTHING
       RETURNING id`;
     if (inserted.length === 0) {
@@ -506,8 +509,8 @@ export async function cancelUnstarted(tx: Tx): Promise<string[]> {
 /**
  * A newer inbound message on a thread (§9.5 invalidation): orch calls this for every new inbound event, with the
  * event's thread_key and occurred_at. Every bundle on that thread with a member
- * not yet started, is invalidated when the message is newer than the one the case answers (the case's
- * source_event; the proposal's creation time when the case has none). A reply drafted at 10:00 does not go out
+ * not yet started, is invalidated when the message is newer than the one it answers (the case's source_event, or the
+ * event of the inbound session that proposed it, D-327; the proposal's creation time when there is neither). A reply drafted at 10:00 does not go out
  * unchanged after a 10:05 message, even if that message is ingested late. Bundles already fully started are not
  * touched. Returns the invalidated proposal ids (orch routes their cases to recheck).
  */
@@ -525,8 +528,10 @@ export async function invalidateByInboundTx(tx: Tx, input: { threadKey: string; 
     SELECT p.id FROM proposals p
       LEFT JOIN cases c ON c.id = p.case_id
       LEFT JOIN events e ON e.id = c.source_event
+      LEFT JOIN LATERAL (SELECT ie.occurred_at FROM runs r JOIN events ie ON ie.id = r.trigger_ref
+                         WHERE r.session_id = p.session_id AND r.trigger_kind = 'inbound' LIMIT 1) i ON true
     WHERE p.thread_key = ${input.threadKey} AND p.status IN ('pending', 'approved')
-      AND ${input.occurredAt}::timestamptz > coalesce(e.occurred_at, p.created_at)
+      AND ${input.occurredAt}::timestamptz > coalesce(e.occurred_at, i.occurred_at, p.created_at)
     ORDER BY p.id
     FOR UPDATE OF p`;
   const out: string[] = [];

@@ -22,6 +22,7 @@ import { closeSession, isHalted, openSession, propose } from '../gate/gateway.js
 import { resolveDeadline, respondBy } from './deadline.js';
 import { enqueue, PermanentJobError } from './jobs.js';
 import { askHandledFromBrief } from './brief.js';
+import { ownerLocalNow } from './inbound.js';
 import { notifierDeps, notify } from './notifier.js';
 import type { ConsultOutcome, CosCaseInput } from './ports.js';
 import type { NormalizeStage, QReadStage, RouteStage } from './stages.js';
@@ -75,7 +76,7 @@ export async function caseOpenStage(deps: OrchDeps, eventId: string, askIndex: n
   const ask = out?.asks[askIndex];
   if (!q || !route || !result || !ask) throw new PermanentJobError('no such triaged ask');
   // An ask the triage sent to the brief opens a case only when the owner tapped [handle] on it there (D-192).
-  if (result.triage !== 'case' && !(result.triage === 'brief' && await askHandledFromBrief(sql, eventId, askIndex))) {
+  if (result.triage !== 'act' && !(result.triage === 'brief' && await askHandledFromBrief(sql, eventId, askIndex))) {
     throw new PermanentJobError('no such triaged ask');
   }
   const [e] = await sql<{ domain: string; scope: string; thread_key: string | null; occurred_at: Date }[]>`
@@ -509,28 +510,6 @@ async function openCosSession(deps: OrchDeps, c: CaseRow): Promise<string> {
 
 // ─────────────────────────────── 9. notify ───────────────────────────────
 
-const H = 3_600_000;
-
-/** "Tue 2026-12-01 10:02 Europe/Paris": the case's time for the CoS (D-238). */
-export function ownerLocalNow(now: Date, timeZone: string): string {
-  const p = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone, weekday: 'short', year: 'numeric', month: '2-digit',
-    day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(now).map((x) => [x.type, x.value]));
-  return `${p['weekday']} ${p['year']}-${p['month']}-${p['day']} ${p['hour']}:${p['minute']} ${timeZone}`;
-}
-
-/**
- * The tier a proposal card suggests to the notifier: `interrupt` when the case's resolved deadline is under 4 h away
- * or the Q-reader read the ask as `urgent`, else `decide`. A suggestion only: the policy (`decide` in notifier.ts)
- * grants an interrupt by rule alone (the sender is in interrupt_senders and the deadline is under 4 h away).
- * A message that forwards someone else's (the `forwarded` badge, D-66) always suggests `decide`: its text, and so its
- * deadline, is not the sender's, so the sender's interrupt status must not lend it an interrupt (D-224; found by the
- * triage eval). Pure, so the eval (src/cli/eval/) runs the same mapping (D-222).
- */
-export function proposalTier(deadline: Date | null, urgent: boolean, now: Date, forwarded = false): 'interrupt' | 'decide' {
-  if (forwarded) return 'decide';
-  const soon = deadline !== null && deadline.getTime() - now.getTime() < 4 * H;
-  return soon || urgent ? 'interrupt' : 'decide';
-}
 
 /**
  * The `notify` job of an approval card. No card is made any more (D-318): a job left from before finds its proposal

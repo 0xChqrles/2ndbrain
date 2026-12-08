@@ -16,20 +16,21 @@ import type { JsonObject } from '../src/core/hash.js';
 import type { CosCaseOutput, QReadOutput } from '../src/core/protocol.js';
 import { gateRegistry } from '../src/gate/actions.js';
 import { createLanePicker } from '../src/llmproxy/picker.js';
-import { openSession, runOutbox, type GateDeps } from '../src/gate/gateway.js';
+import { openSession, propose, runOutbox, sessionByToken, type GateDeps } from '../src/gate/gateway.js';
 import { clearHalt, setHalt } from '../src/gate/halt.js';
-import { proposalTier, syncCases } from '../src/orch/cases.js';
+import { syncCases } from '../src/orch/cases.js';
 import { restartCase } from '../src/orch/control.js';
 import { drainJobs, enqueue } from '../src/orch/jobs.js';
 import { deliverDue, notifierDeps } from '../src/orch/notifier.js';
-import type { ConsultInput, CosCaseInput, NotificationToDeliver, QReadEvent, WriterInput } from '../src/orch/ports.js';
+import type { AgentRunInput, AgentRunPort, ConsultInput, CosCaseInput, NotificationToDeliver, QReadEvent, WriterInput } from '../src/orch/ports.js';
 import { resolveRouteTarget, setConversationRoute } from '../src/orch/routing.js';
-import { addresseeOf, normalizeStage } from '../src/orch/stages.js';
+import { addresseeOf, normalizeStage, suggestedTier as proposalTier } from '../src/orch/stages.js';
 import { outboxTick, pipelineHandlers, startOrch } from '../src/orch/start.js';
 import { threadMessages, transitionCase, type OrchDeps } from '../src/orch/support.js';
 import { loadWorld, seedWorld } from '../src/orch/world.js';
 import { defaultModels } from '../src/runner/models.js';
 import { StepError } from '../src/runner/engine.js';
+import { withCaseOpen } from './support/legacy-cases.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 import { FakeSlackSend } from './support/slack-api-mock.js';
 import { FakeTelegramSend } from './support/telegram-send-mock.js';
@@ -127,7 +128,7 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     const [r] = await db.sql<{ entity_id: string }[]>`SELECT entity_id FROM entity_aliases WHERE alias_kind = ${alias} AND value = ${value}`;
     return r?.entity_id ?? '';
   };
-  const drain = () => drainJobs(db.sql, { handlers: pipelineHandlers(deps) });
+  const drain = () => drainJobs(db.sql, { handlers: withCaseOpen(db.sql, pipelineHandlers(deps)) });
   const say = (as: string, channel: string, text: string, opts: { thread?: string; dup?: boolean; type?: 'channel' | 'group'; files?: { name: string; mime: string; bytes: Uint8Array }[]; forwardedFrom?: string } = {}) =>
     simSay(db.sql, { as, channel, text, at: now, thread: opts.thread ?? null, dup: opts.dup ?? false, channelType: opts.type ?? 'channel',
       files: opts.files ?? [], forwardedFrom: opts.forwardedFrom ? { name: opts.forwardedFrom, date: now } : null }, { dataDir });
@@ -487,7 +488,7 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     await drain();
     const stage = async (threadKey: string) => (await db.sql<{ result: { asks: { addressee: string; triage: string; reason: string }[] } }[]>`
       SELECT s.result FROM event_stages s JOIN events e ON e.id = s.event_id WHERE e.thread_key = ${threadKey} AND s.stage = 'qread'`)[0]?.result.asks;
-    expect(await stage(a.threadKey)).toEqual([expect.objectContaining({ addressee: 'owner', triage: 'case', reason: 'group_ask_on_owner_project' })]);
+    expect(await stage(a.threadKey)).toEqual([expect.objectContaining({ addressee: 'owner', triage: 'act', reason: 'group_ask_on_owner_project' })]);
     expect(await caseOf(a.threadKey)).toMatchObject({ state: 'proposed', consult_status: 'answered' });
     expect(fakes.consultCalls).toHaveLength(1);
     expect(await stage(b.threadKey)).toEqual([expect.objectContaining({ addressee: 'group', triage: 'brief', reason: 'addressee:group' })]);
@@ -531,7 +532,7 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     expect(p).toEqual({ status: 'unverified', name: 'sim_user:mallory' });
     const [stage] = await db.sql<{ result: { asks: { triage: string; reason: string }[] } }[]>`
       SELECT s.result FROM event_stages s JOIN events e ON e.id = s.event_id WHERE e.thread_key = ${said.threadKey} AND s.stage = 'qread'`;
-    expect(stage?.result.asks).toEqual([expect.objectContaining({ triage: 'case', reason: 'explicit_ask_to_owner' })]);
+    expect(stage?.result.asks).toEqual([expect.objectContaining({ triage: 'act', reason: 'explicit_ask_to_owner' })]);
     expect(await caseOf(said.threadKey)).toMatchObject({ state: 'proposed', sender_id: expect.any(String) });
   });
 
@@ -659,19 +660,34 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     expect(proposalTier(soon, true, at, true)).toBe('decide');
   });
 
-  it('startOrch runs the pipeline and the outbox in the background, and stops cleanly', async () => {
+  it('startOrch runs the pipeline, the inbound session and the outbox in the background, and stops cleanly (D-327)', async () => {
     const text = 'Could you sign off the scheduler changelog by Thursday?';
     fakes.script = (e) => (e.text === text ? request(text, 'by Thursday', 'admin') : fyi());
-    const orch = startOrch({ ...deps, pollMs: 10, outboxMs: 30, sweepMs: 10_000 });
+    const runs: AgentRunInput[] = [];
+    // The inbound session as a fake engine would run it: it replies through the gate under its own session.
+    const agentRun: AgentRunPort = {
+      run: async (i) => {
+        runs.push(i);
+        const sid = await sessionByToken(db.sql, gate, i.sessionToken);
+        const seed = JSON.parse(/```json\n([\s\S]*?)\n```/.exec(i.prompt)?.[1] ?? '{}') as
+          { reply: { type: string; params: Record<string, unknown> } };
+        const r = await propose(db.sql, gate, { sessionId: sid ?? '', caseId: null, what: 'Reply', why: 'Asked', recommend: 'Send',
+          idem: 'reply', actions: [{ type: seed.reply.type, params: { ...seed.reply.params, text: 'Signed off.' } }] });
+        expect(r.ok).toBe(true);
+        return { text: 'Replied.', engineSessionId: null };
+      },
+      missionWorkspace: async () => { throw new Error('no missions here'); },
+    };
+    const orch = startOrch({ ...deps, steps: { ...deps.steps, agentRun }, pollMs: 10, outboxMs: 30, sweepMs: 10_000 });
     try {
-      const said = await say('alex', 'runtime', text);
+      await say('alex', 'runtime', text);
       const waitFor = async (pred: () => Promise<boolean>) => {
         for (let i = 0; i < 300 && !(await pred()); i++) await new Promise((r) => setTimeout(r, 20));
         expect(await pred()).toBe(true);
       };
-      await waitFor(async () => (await caseOf(said.threadKey))?.state === 'done');
-      const p = await liveProposal((await caseOf(said.threadKey))!.id);
-      await waitFor(async () => (await doneNotes()).some((n) => n.proposalId === p!.id));
+      await waitFor(async () => (await db.sql`SELECT 1 FROM sim_outbox WHERE text = 'Signed off.'`).length === 1);
+      expect(runs.map((r) => r.purpose)).toEqual(['inbound']);
+      expect(await db.sql`SELECT 1 FROM cases WHERE thread_key IN (SELECT thread_key FROM events WHERE text = ${text})`).toEqual([]);
     } finally {
       await orch.stop();
     }
@@ -808,7 +824,7 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
       await drain();
       const viaServe = { ...deps, mutedConversations: ['sim:runtime'] };
       const b = await say('alex', 'runtime', text);
-      await drainJobs(db.sql, { handlers: pipelineHandlers(viaServe) });
+      await drainJobs(db.sql, { handlers: withCaseOpen(db.sql, pipelineHandlers(viaServe)) });
       const nexts = await db.sql<{ next: string }[]>`
         SELECT s.result->>'next' AS next FROM event_stages s JOIN events e ON e.id = s.event_id
         WHERE e.thread_key IN (${a.threadKey}, ${b.threadKey}) AND s.stage = 'route' ORDER BY e.occurred_at, e.id`;

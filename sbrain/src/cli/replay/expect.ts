@@ -52,6 +52,17 @@ export async function caseIdOf(sql: Sql, n: Named): Promise<string | null> {
   return c?.id ?? null;
 }
 
+/** The proposals a named message led to: its inbound sessions' (D-327), then its case's, oldest first. */
+async function proposalsOf(sql: Sql, n: Named): Promise<{ id: string; status: string; what: string; why: string; recommend: string }[]> {
+  return sql<{ id: string; status: string; what: string; why: string; recommend: string }[]>`
+    SELECT p.id, p.status, p.what, p.why, p.recommend FROM proposals p
+    WHERE p.session_id IN (SELECT r.session_id FROM runs r JOIN events e ON e.id = r.trigger_ref
+                           WHERE r.trigger_kind = 'inbound' AND e.source_id = 'sim' AND e.object_key = ${n.objectKey})
+       OR p.case_id IN (SELECT c.id FROM cases c JOIN events e ON e.id = c.source_event
+                        WHERE e.source_id = 'sim' AND e.object_key = ${n.objectKey})
+    ORDER BY p.created_at, p.id`;
+}
+
 /**
  * Telegram sendMessage calls that carried an action card's buttons (a `v1:` callback): the first row is the card's
  * decision buttons, the second (M3) the feedback row. Memory cards, plain notifications and briefs are not counted.
@@ -117,9 +128,7 @@ export async function checkExpectation(ctx: CheckContext, e: Expectation): Promi
     }
   }
   for (const p of [e.proposal ?? []].flat()) {
-    const id = await caseIdOf(sql, named(p.of));
-    const rows = id === null ? [] : await sql<{ id: string; status: string; what: string; why: string; recommend: string }[]>`
-      SELECT id, status, what, why, recommend FROM proposals WHERE case_id = ${id} ORDER BY created_at, id`;
+    const rows = await proposalsOf(sql, named(p.of));
     if (p.statuses !== undefined) cmp(`proposals of ${p.of}: statuses`, rows.map((r) => r.status), p.statuses);
     const last = rows.at(-1);
     if (!last) {
@@ -129,13 +138,21 @@ export async function checkExpectation(ctx: CheckContext, e: Expectation): Promi
       continue;
     }
     if (p.status !== undefined) cmp(`proposal of ${p.of}: status`, last.status, p.status);
+    // An inbound session submits one action a call: `actions` lists them over every proposal, in order.
     const actions = await sql<{ type: string; params: Record<string, JsonValue> }[]>`
-      SELECT type, params FROM actions WHERE proposal_id = ${last.id} ORDER BY seq`;
+      SELECT type, params FROM actions WHERE proposal_id = ANY(${rows.map((r) => r.id)}::uuid[]) ORDER BY created_at, seq`;
     if (p.actions !== undefined) cmp(`proposal of ${p.of}: actions`, actions.map((a) => a.type), p.actions);
-    const send = actions.find((a) => a.type === 'chat.send');
+    const send = actions.filter((a) => a.type === 'chat.send').at(-1);
     const text = typeof send?.params['text'] === 'string' ? send.params['text'] : null;
     matches(`proposal of ${p.of}: chat.send text`, text, p.text_match, p.text_no_match);
     matches(`proposal of ${p.of}: card lines`, `${last.what}\n${last.why}\n${last.recommend}`, p.card_match);
+  }
+  for (const c of [e.inbound ?? []].flat()) {
+    const runs = await sql<{ status: string; error: string | null }[]>`
+      SELECT r.status, r.error FROM runs r JOIN events e ON e.id = r.trigger_ref
+      WHERE r.trigger_kind = 'inbound' AND e.source_id = 'sim' AND e.object_key = ${named(c.of).objectKey}
+      ORDER BY r.started_at, r.id`;
+    cmp(`inbound session of ${c.of}: runs`, runs.map((r) => (r.error === null ? r.status : `${r.status}:${r.error}`)), c.runs);
   }
   if (e.qread) {
     const q = e.qread;

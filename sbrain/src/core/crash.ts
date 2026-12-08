@@ -39,6 +39,8 @@ export const CRASH_POINTS = [
   'orch.propose.after_transition',
   'orch.outcome.after_transition',
   'orch.recheck.after_transition',
+  // orch: an inbound session answered, its `runs` row not yet `ok` (D-327)
+  'orch.inbound.after_run',
   // orch: the notifier (M3): a notification row written, not yet delivered; a held or windowed row released, not yet sent
   'orch.notifier.after_write',
   'orch.notifier.release.after_decide',

@@ -1,10 +1,10 @@
 // Runs eval items through the real pipeline (ARCHITECTURE.md §13.3; D-222). On a scratch database seeded with the
 // synthetic world, each item is said into the sim source at its own time and taken through orch's own stages:
 // normalize → route → qread (the Q-reader step with the production charter, route and schema, through whatever step
-// engine is given: cassettes in CI) → resolve and triage. For every ask triage sends to a case, the card's tier is
-// computed the way notifyStage does (`proposalTier`) and decided by the notifier policy (`decide`) against the owner
+// engine is given: cassettes in CI) → resolve and triage. For every ask triage marks for action (D-327), the tier is
+// computed the way notifyStage does (`suggestedTier`) and decided by the notifier policy (`decide`) against the owner
 // state read from the database, so a false P0 is measured on the code path that would deliver it, not on the model's
-// `claimed_urgency` alone. Nothing past the triage runs: no case job is drained, no CoS, Lead or Writer is called.
+// `claimed_urgency` alone. Nothing past the triage runs: no inbound session runs.
 
 import { simSay } from '../../conn/sim.js';
 import type { Sql } from '../../core/db.js';
@@ -13,10 +13,9 @@ import { QReadOutput } from '../../core/protocol.js';
 import { gateRegistry } from '../../gate/actions.js';
 import type { GateDeps } from '../../gate/gateway.js';
 import { setOwnerSetting } from '../../gate/settings.js';
-import { proposalTier } from '../../orch/cases.js';
 import { respondBy } from '../../orch/deadline.js';
 import { decide, loadAttention, loadOwnerState } from '../../orch/notifier.js';
-import { normalizeStage, qreadStage, routeStage, type NormalizeStage, type RouteStage } from '../../orch/stages.js';
+import { normalizeStage, qreadStage, routeStage, suggestedTier, type NormalizeStage, type RouteStage } from '../../orch/stages.js';
 import { getStage, type OrchDeps } from '../../orch/support.js';
 import { loadWorld, seedWorld } from '../../orch/world.js';
 import { createStepPorts } from '../../runner/ports.js';
@@ -116,17 +115,17 @@ async function runItem(deps: OrchDeps, item: EvalItem, setNow: (t: Date) => void
   const raw = run ? QReadOutput.parse(run.output) : null;
   const kept = stage.output === null ? null : QReadOutput.parse(stage.output);
 
-  // The cards: one per ask triage sent to a case, notified NOTIFY_DELAY_MS after the message (notifyStage's mapping
+  // The cards: one per ask triage marks for action, notified NOTIFY_DELAY_MS after the message (notifyStage's mapping
   // and the notifier policy, against the owner state in the database).
   const cards: ItemOutcome['cards'] = [];
-  const caseAsks = stage.asks.filter((a) => a.triage === 'case');
-  if (caseAsks.length > 0) {
+  const actAsks = stage.asks.filter((a) => a.triage === 'act');
+  if (actAsks.length > 0) {
     const notifyAt = new Date(at.getTime() + NOTIFY_DELAY_MS);
     const attention = await loadAttention(sql, deps.gate.timeZone);
     const state = await loadOwnerState(sql, attention, notifyAt);
-    for (const a of caseAsks) {
+    for (const a of actAsks) {
       const deadline = a.deadline === null ? null : new Date(a.deadline);
-      const tier = proposalTier(deadline, kept?.claimed_urgency === 'urgent', notifyAt, norm?.badges.includes('forwarded') === true);
+      const tier = suggestedTier(deadline, kept?.claimed_urgency === 'urgent', notifyAt, norm?.badges.includes('forwarded') === true);
       const d = decide({ tier, byAgent: false, systemCritical: false, ownerInitiated: false, senderId: route.author_id, deadline,
         respondBy: deadline === null ? null : respondBy(deadline, at, attention.windows, attention.timeZone), due: false }, state, notifyAt);
       cards.push({ tier: d.tier, reason: d.reason });

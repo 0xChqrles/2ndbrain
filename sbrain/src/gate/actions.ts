@@ -35,6 +35,9 @@ export const chatSend: ActionSpec<ChatSendParams> = {
   render(p) {
     return [`Send to #${p.channel}${p.thread_key === null ? '' : ' (in thread)'}:`, quoteBlock(p.text)];
   },
+  threadKey(p) {
+    return p.thread_key; // the sim thread's key, as its events carry it (D-327)
+  },
   unavailable(_p, _d, ctx) {
     // Only the sim executor: a real-domain send has nowhere to go and must not be approvable.
     return ctx.domain === 'synthetic' ? null : 'no_executor_for_domain';
@@ -72,6 +75,9 @@ export const commitmentRecord: ActionSpec<CommitmentRecordParams> = {
   schema: CommitmentRecordParams,
   derive() {
     return { recipients: [], urls: [], mentions: [] };
+  },
+  threadKey(p) {
+    return p.thread_key; // a newer message on the thread stops it with the reply it goes with (D-327)
   },
   render(p, _d, ctx) {
     const who = p.side === 'me' ? 'you owe' : 'owed to you';

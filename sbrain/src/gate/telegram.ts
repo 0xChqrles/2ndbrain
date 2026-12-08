@@ -210,6 +210,10 @@ export function telegramMessageSend(cfg: TelegramExecutorConfig | null): ActionS
         .filter((x) => x !== null);
       return [`Send on Telegram to ${p.conversation}${where.length === 0 ? '' : ` (${where.join(', ')})`}:`, quoteBlock(p.text)];
     },
+    // The chat, or its forum topic `<conversation>:t<id>` (normalize's thread key, D-327).
+    threadKey(p) {
+      return p.topic_id === null ? p.conversation : `${p.conversation}:t${p.topic_id}`;
+    },
     // Synthetic content never reaches the owner's real account (test hygiene, like Slack's, D-267).
     unavailable(_p, _d, ctx) {
       return ctx.domain === 'synthetic' ? 'no_executor_for_domain' : null;

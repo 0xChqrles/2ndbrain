@@ -42,10 +42,10 @@ const Say = z.strictObject({
   /** Files to attach, relative to fixtures/. */
   files: z.array(z.string().min(1)).max(10).optional(),
   /**
-   * Instead of waiting until the system is idle: wait until the message's case is waiting on its Lead (an open consult
-   * request), so the next step lands mid-consult (S-halt). Needs `lead_delay_ms` so the Lead is still thinking.
+   * Instead of waiting until the system is idle: `session`, wait until the message's inbound session is running, so the
+   * next step lands mid-session (S-halt; its script needs a `delay_ms`); `consult`, until its case waits on its Lead.
    */
-  until: z.enum(['consult']).optional(),
+  until: z.enum(['consult', 'session']).optional(),
 });
 
 const OwnerMessage = z.strictObject({
@@ -76,12 +76,17 @@ const ProposalCheck = z.strictObject({
   card_match: z.array(Pattern).optional(),
 });
 
+/** An inbound session's runs for a named message (D-327): each run's `status`, or `status:error`, oldest first. */
+const InboundCheck = z.strictObject({ of: Name, runs: z.array(z.string()) });
+
 const Expect = z.strictObject({
   /** Shown in the report. */
   name: z.string().min(1).max(80),
   cases: z.number().int().nonnegative().optional(),
   case: z.union([CaseCheck, z.array(CaseCheck)]).optional(),
+  /** The proposals of the message's inbound sessions (one per action_submit), or of its case. */
   proposal: z.union([ProposalCheck, z.array(ProposalCheck)]).optional(),
+  inbound: z.union([InboundCheck, z.array(InboundCheck)]).optional(),
   /** The Q-read result of a named message. */
   qread: z.strictObject({
     of: Name,
@@ -185,6 +190,16 @@ export const Scenario = z.strictObject({
   lead: z.union([z.strictObject({ reply: z.record(z.string(), z.unknown()) }), z.strictObject({ reply_file: z.string().min(1) })]).nullable(),
   /** The fixture Lead's thinking time on its first consult only (a halt can then land mid-consult, S-halt). */
   lead_delay_ms: z.number().int().min(0).max(120_000).optional(),
+  /**
+   * The scripted inbound sessions (fixture engine, D-327), by the name of the message they answer: the MCP tool calls
+   * each makes, in order (`{{channel}}` and `{{thread_key}}` in a string stand for the message's), then its last message.
+   * A message the Q-reader marks for action without a script here gets a session that does nothing.
+   */
+  sessions: z.record(Name, z.strictObject({
+    delay_ms: z.number().int().min(0).max(120_000).optional(),
+    calls: z.array(z.strictObject({ tool: z.string().min(1), args: z.record(z.string(), z.unknown()) })).default([]),
+    text: z.string().default('Done (fixture).'),
+  })).default({}),
   /** Where the step cassettes live, relative to fixtures/. Default `scenarios/cassettes/<name>`. */
   cassettes: z.string().min(1).optional(),
   steps: z.array(Step).min(1),
@@ -217,6 +232,8 @@ function checkNames(s: Scenario): void {
   const need = (n: string | undefined, i: number): void => {
     if (n !== undefined && !known.has(n)) throw new Error(`${s.name}: step ${i + 1} refers to "${n}" before a say names it`);
   };
+  const said = new Set(s.steps.flatMap((step) => ('say' in step && step.say.name !== undefined ? [step.say.name] : [])));
+  for (const n of Object.keys(s.sessions)) if (!said.has(n)) throw new Error(`${s.name}: sessions scripts "${n}", which no say names`);
   s.steps.forEach((step, i) => {
     if ('say' in step) {
       need(step.say.thread, i);
@@ -227,7 +244,7 @@ function checkNames(s: Scenario): void {
     } else if ('paused_card' in step) need(step.paused_card.case, i);
     else if ('expect' in step) {
       const e = step.expect;
-      for (const c of [e.case ?? [], e.proposal ?? []].flat()) need(c.of, i);
+      for (const c of [e.case ?? [], e.proposal ?? [], e.inbound ?? []].flat()) need(c.of, i);
       need(e.qread?.of, i);
       need(e.event?.of, i);
     }

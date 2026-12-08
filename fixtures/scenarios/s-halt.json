@@ -1,44 +1,43 @@
 {
   "v": 1,
-  "about": "S-halt (ROADMAP.md §15.1; ACTIONS.md §9.8; D-198): Alex asks the main-flow question; while the Lead is still thinking about it, the owner sends /halt. The sentinel is written, the Lead is killed mid-consult and the case is parked `halted` with its consult still pending; nothing runs while halted. `sbrain resume --confirm` brings the case back `paused` and one card lists it; the owner taps Restart, the Lead is asked again (revision 1), the CoS and the Writer draft, and the reply executes at once (D-258): one send, one commitment. The DB-stopped and gate-SIGSTOPped variant is the M4 drill.",
-  "refs": ["ROADMAP.md §15.1 S-halt", "§15.6 M3", "ACTIONS.md §9.8", "D-136", "D-198", "D-258"],
+  "about": "S-halt (ROADMAP.md §15.1; ACTIONS.md §9.8; D-327, D-328): Alex asks the main-flow question; while its inbound session is still working on it (the script thinks 30 s as a killable child), the owner sends /halt. The sentinel is written and the session is killed: its run ends `halted` and nothing was sent; nothing runs while halted. After `sbrain resume --confirm` the session is never run again: one system notification lists the item the halt stopped, for the owner to tell the main agent whether to handle it. The DB-stopped and gate-SIGSTOPped variant is the M4 drill.",
+  "refs": ["ROADMAP.md §15.1 S-halt", "§15.6 M3", "ACTIONS.md §9.8", "D-136", "D-327", "D-328"],
   "start": "2026-12-01T09:02:00Z",
-  "lead": { "reply_file": "scenarios/leads/runtime-priority.json" },
-  "lead_delay_ms": 30000,
+  "lead": null,
+  "sessions": {
+    "main": {
+      "delay_ms": 30000,
+      "calls": [
+        { "tool": "action_submit", "args": { "type": "chat.send", "idem": "reply",
+          "params": { "channel": "{{channel}}", "thread_key": "{{thread_key}}", "text": "Hi Alex, yes, this is feasible by Friday." } } }
+      ]
+    }
+  },
   "steps": [
-    { "say": { "name": "main", "as": "alex", "channel": "runtime", "until": "consult",
+    { "say": { "name": "main", "as": "alex", "channel": "runtime", "until": "session",
       "text": "Could we support the new scheduling strategy by Friday? Need it for the demo." } },
     { "halt": { "reason": "drill" } },
     { "expect": {
-      "name": "halted mid-consult: the case is parked",
+      "name": "halted mid-session: the session is killed, nothing sent",
       "halted": true,
-      "case": { "of": "main", "state": "halted", "revision": 0, "consult_status": "pending" },
-      "bot_replies_match": ["Halted\\.", "Sentinel: written", "Child processes killed: \\d"],
+      "inbound": { "of": "main", "runs": ["failed:halted"] },
+      "bot_replies_match": ["Halted\\.", "Sentinel: written", "Child processes killed: [1-9]"],
       "cards": 0,
       "outbox": { "count": 0 },
       "open_sessions": 0
     } },
     { "clock": "+1h" },
-    { "expect": { "name": "nothing runs while halted", "case": { "of": "main", "state": "halted", "revision": 0 }, "cards": 0 } },
+    { "expect": { "name": "nothing runs while halted", "inbound": { "of": "main", "runs": ["failed:halted"] }, "outbox": { "count": 0 } } },
     { "resume": {} },
     { "expect": {
-      "name": "resumed: the case waits, paused, for the owner",
+      "name": "resumed: the stopped item is listed, never re-run",
       "halted": false,
-      "case": { "of": "main", "state": "paused", "revision": 0 },
-      "messages_match": ["1 case paused by the halt", "Alex \\(runtime\\)"],
-      "cards": 0
-    } },
-    { "paused_card": { "case": "main", "button": "restart", "answer": "^Restarted" } },
-    { "clock": "+2h30m" },
-    { "expect": {
-      "name": "restarted: asked the Lead again, sent once",
-      "case": { "of": "main", "state": "done", "revision": 1, "consult_status": "answered" },
-      "proposal": { "of": "main", "statuses": ["approved"], "actions": ["chat.send", "commitment.record"] },
-      "card_edits_match": ["Every paused case was restarted or closed"],
+      "inbound": { "of": "main", "runs": ["failed:halted"] },
+      "messages_match": ["1 inbound item stopped by the halt", "Alex .*Could we support the new scheduling strategy"],
       "cards": 0,
       "approvals": 0,
-      "outbox": { "count": 1 },
-      "commitments": { "count": 1, "side": "me" },
+      "outbox": { "count": 0 },
+      "commitments": { "count": 0 },
       "ledger_rows": 0,
       "open_sessions": 0
     } }

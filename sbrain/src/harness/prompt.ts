@@ -149,11 +149,15 @@ export function leadUserPrompt(i: LeadPromptInput): string {
 }
 
 /** Why a background session runs (orch/ports.ts AgentRunPurpose). */
-export type BackgroundPurpose = 'heartbeat' | 'mission' | 'mission_report' | 'xreview';
+export type BackgroundPurpose = 'heartbeat' | 'inbound' | 'mission' | 'mission_report' | 'xreview';
 
 const BACKGROUND_PURPOSE: Readonly<Record<BackgroundPurpose, string[]>> = {
   heartbeat: ['This is a heartbeat: sbrain woke you because its digest of what changed is not empty. Decide what needs',
     'doing and do it (act, delegate, start a mission), tell the owner what matters, and do nothing when nothing does.'],
+  inbound: ['This is an inbound session: a message came in that sbrain\'s Q-reader marked for action, and it is yours to',
+    'handle (orch/inbound.ts, D-327). Read the item, its thread and what an earlier attempt already did, then do what the',
+    'owner would want: reply with action_submit (the reply target is given), record commitments, start a mission, or',
+    'nothing. Tell the owner what you did with notify_owner when it matters.'],
   mission: ['You are a mission: one piece of work with a brief, started for the agent that owns it. Work until the brief is',
     'done or you are blocked; your last message is your report to that agent.'],
   mission_report: ['A mission you own has ended and its report is below. Review it, tell the owner what matters, and follow up',

@@ -27,7 +27,7 @@ import { runClaudeCli } from '../../src/harness/claude.js';
 import { codexDriver } from '../../src/harness/codex/driver.js';
 import { startServe } from '../../src/serve.js';
 import { writeFakeCodexBin } from './codex-app-server-fake.js';
-import { crashStepEngine, LEAD_REPLY } from './crash-flow.js';
+import { crashStepEngine } from './crash-flow.js';
 
 const env = process.env;
 const need = (k: string): string => {
@@ -40,7 +40,7 @@ const log = createLogger('serve');
 const sql = createPool({ url: need('DRILL_DB_URL'), role: 'sbrain_serve', max: 10 });
 const served = await startServe({
   sql, env: 'dev', log, haltSentinel: join(dataDir, 'halt', 'HALT'), dataDir, mirrorsDir: join(dataDir, 'mirrors'),
-  stepEngine: crashStepEngine(), leadEngine: { kind: 'fixture', reply: LEAD_REPLY },
+  stepEngine: crashStepEngine(), leadEngine: { kind: 'fixture', reply: {} },
   proxy: { host: '127.0.0.1', port: 0, googleApiKey: null, upstream: new URL(need('DRILL_UPSTREAM')) },
   mcp: { host: '127.0.0.1', port: 0 }, telegram: null,
   orch: { pollMs: 25, outboxMs: 100, sweepMs: 3_600_000 },

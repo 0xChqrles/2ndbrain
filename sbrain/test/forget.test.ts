@@ -1,7 +1,7 @@
 // `sbrain forget` (M4, issue #34; MEMORY.md §8.8 "As built (M4)"; D-212, D-213). Zero-tolerance (AGENTS.md: the §8.9
 // "erased resurrection" eval, scoped to the database): a marker planted in a message, carried by the real pipeline
-// into every store it reaches (Q-read, the case, the Lead's consult, the CoS card, the Writer's draft, the content
-// spec, the send, the bound commitment and its claim, the brief), is found in NO text, jsonb, array or tsvector
+// into every store it reaches (Q-read, the inbound session's run, its proposals and send, the bound commitment and its
+// claim, its note to the owner, the brief; D-327), is found in NO text, jsonb, array or tsvector
 // column of ANY table once the message is forgotten. Also: queued, unexecuted replies die instead of executing, and forget claim / person / source each leave no
 // trace of their target.
 // Runs only with SBRAIN_TEST_DATABASE_URL.
@@ -15,7 +15,7 @@ import { Scenario, type Step } from '../src/cli/replay/scenario.js';
 import { runForget } from '../src/cli/memory-ops.js';
 import type { Sql } from '../src/core/db.js';
 import { filePath } from '../src/core/attachments.js';
-import type { CosCaseOutput, QReadOutput } from '../src/core/protocol.js';
+import type { QReadOutput } from '../src/core/protocol.js';
 import { gateRegistry, m0Registry } from '../src/gate/actions.js';
 import { confirmClaims, correctClaim, l0Directives, proposeClaim } from '../src/gate/claims.js';
 import { forget } from '../src/gate/forget.js';
@@ -49,21 +49,25 @@ function fakeSteps() {
         people: [], asks: [{ text: `Alex asks: ${quote}`, quote, explicitness: 'explicit', addressee_hint: 'group', due_text: 'by Friday' }],
         commitments: [], claimed_urgency: 'soon', gist: `Alex asks about the ${MARK} work by Friday.` } satisfies QReadOutput;
     },
-    cos: () => ({ v: 1, decision: 'propose', what: `Alex asks for the ${MARK} work by Friday`, why: `Lead: ${MARK} is feasible, about 1d`,
-      recommend: `Approve the ${MARK} reply and the commitment`,
-      content_spec: { v: 1, recipient: 'alex', lang: 'en', register: 'pro', facts: [`the ${MARK} work is feasible`, 'about one day of work'],
-        commitments: [{ what: `Deliver the ${MARK} work`, due_text: 'by Friday', use_ask_deadline: true }],
-        plain_draft: `Yes, we can deliver the ${MARK} work by Friday.` }, issue: null } satisfies CosCaseOutput),
-    writer: () => ({ v: 1, text: `Yes, we can deliver the ${MARK} work by Friday.` }),
   });
 }
 
-const LEAD = { reply: { answer: `Feasible: the ${MARK} change is about a day.`, verdict: 'feasible', confidence: 0.8, est_effort: '1d',
-  risks: [`${MARK} touches the scheduler`], blockers: [], citations: [{ id: 'scheduler/strategy.ts:1-46', kind: 'code' }],
-  assumptions: [], needs_owner: null, touched_components: [] } };
+/** The scripted inbound sessions (fixture engine, D-327): each replies with the marker; the first also commits and tells the owner. */
+const reply = (text: string, what: string) => ({ tool: 'action_submit', args: { type: 'chat.send', idem: 'reply', what,
+  params: { channel: '{{channel}}', thread_key: '{{thread_key}}', text } } });
+const SESSIONS = {
+  main: { text: `Replied about the ${MARK} work.`, calls: [
+    reply(`Yes, we can deliver the ${MARK} work by Friday.`, `Reply to Alex about the ${MARK} work`),
+    { tool: 'action_submit', args: { type: 'commitment.record', idem: 'commitment',
+      params: { side: 'me', text: `Deliver the ${MARK} work`, due_at: '2026-12-04T17:00:00Z', thread_key: '{{thread_key}}' } } },
+    { tool: 'notify_owner', args: { text: `Replied to Alex: the ${MARK} work by Friday.` } }] },
+  pending: { calls: [reply(`I will review the ${MARK}pending plan by Friday.`, `Reply about the ${MARK}pending plan`)] },
+  approved: { calls: [reply(`We can ship the ${MARK}approved patch by Friday.`, `Reply about the ${MARK}approved patch`)] },
+};
 
 function scenario(steps: Step[]): Scenario {
-  return { ...Scenario.parse({ v: 1, about: 'forget self-test', start: '2026-12-01T09:02:00Z', lead: LEAD, steps }), name: 'forget', path: '<inline>' };
+  return { ...Scenario.parse({ v: 1, about: 'forget self-test', start: '2026-12-01T09:02:00Z', lead: null, sessions: SESSIONS, steps }),
+    name: 'forget', path: '<inline>' };
 }
 
 /** Every text, jsonb, json, array and tsvector column of every table, and where `needle` appears. bytea (hashes) is not text. */
@@ -87,17 +91,16 @@ async function scan(sql: Sql, needle: string): Promise<string[]> {
 describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
   let db: FreshDb;
   let workDir: string;
-  let cases: Record<string, string>;
 
   beforeAll(async () => {
     db = await freshDb();
     workDir = mkdtempSync(join(tmpdir(), 'sbrain-forget-'));
     const r = await runScenario({ scenario: scenario([
-      // every case reply runs at once (D-318); the outbox is held for the last two, so the forget meets queued,
-      // unexecuted replies
+      // every reply runs at once (D-318); the outbox is held for the last two, so the forget meets queued, unexecuted
+      // replies
       { say: { name: 'main', as: 'alex', channel: 'runtime', text: ASK } },
       { clock: '+3h30m' },
-      { expect: { name: 'sent', case: { of: 'main', state: 'done' }, outbox: { count: 1, match: [MARK] }, commitments: { count: 1 } } },
+      { expect: { name: 'sent', inbound: { of: 'main', runs: ['ok'] }, outbox: { count: 1, match: [MARK] }, commitments: { count: 1 } } },
       { clock: '+18h59m' },
       { brief: {} },
       { expect: { name: 'brief', brief: { match: [`Due from you \\(1\\): .*${MARK}`] } } },
@@ -108,7 +111,6 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
         outbox: { count: 1 } } },
     ]), sql: db.sql, mode: 'cassette', workDir, engine: fakeSteps() });
     expect(r.ok, formatResult(r, true).join('\n')).toBe(true);
-    cases = r.cases;
   }, 120_000);
 
   afterAll(async () => {
@@ -116,29 +118,31 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
     rmSync(workDir, { recursive: true, force: true });
   });
 
-  async function sourceEvent(caseId: string): Promise<string> {
-    const [c] = await db.sql<{ source_event: string }[]>`SELECT source_event FROM cases WHERE id = ${caseId}`;
-    if (!c) throw new Error('case not found');
-    return c.source_event;
+  async function eventOf(text: string): Promise<string> {
+    const [e] = await db.sql<{ id: string }[]>`SELECT id FROM events WHERE text = ${text}`;
+    if (!e) throw new Error('event not found');
+    return e.id;
   }
+  /** The proposals an event's inbound session made (D-327). */
+  const proposalsOf = (eventId: string) => db.sql<{ id: string; status: string }[]>`
+    SELECT p.id, p.status FROM proposals p JOIN runs r ON r.session_id = p.session_id
+    WHERE r.trigger_kind = 'inbound' AND r.trigger_ref = ${eventId} ORDER BY p.created_at`;
 
   it('the pipeline carried the marker everywhere it goes (the test would be vacuous otherwise)', async () => {
     const hits = (await scan(db.sql, MARK)).map((h) => h.replace(/ \(\d+\)$/, ''));
     for (const store of ['events.text', 'events.tsv', 'raw_inbound.payload', 'event_stages.result', 'proposals.what', 'proposals.card_text',
-      'actions.params', 'sim_outbox.text', 'commitments.text', 'claims.text', 'claims.tsv', 'runs.output', 'agent_messages.body',
-      'content_specs.spec', 'content_specs.allowance', 'briefs.card_text']) {
+      'actions.params', 'sim_outbox.text', 'commitments.text', 'claims.text', 'claims.tsv', 'runs.output', 'notifications.body',
+      'briefs.card_text']) {
       expect(hits, store).toContain(store);
     }
     expect(hits.some((h) => h.startsWith('audit_log.'))).toBe(false); // the audit log never held content
   });
 
   it('queued, unexecuted replies die when their message is forgotten; nothing executes', async () => {
-    const pendingCase = cases['pending'] ?? '';
-    const approvedCase = cases['approved'] ?? '';
+    const queued = [await eventOf(ASK2), await eventOf(ASK3)];
     const [before] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM sim_outbox`;
 
-    for (const c of [pendingCase, approvedCase]) {
-      const ev = await sourceEvent(c);
+    for (const ev of queued) {
       // Without --confirm: a plan, nothing changes.
       const lines: string[] = [];
       const io = { out: (l: string) => void lines.push(l), err: (l: string) => void lines.push(l) };
@@ -146,22 +150,21 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
       expect(lines.join('\n')).toMatch(/would erase: 1 event\(s\), 1 raw row\(s\).*1 card\(s\), 1 still live/s);
       const [still] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM events WHERE id = ${ev}`;
       expect(still?.n).toBe(1);
+      const props = await proposalsOf(ev);
       expect(await runForget(['event', ev, '--confirm'], db.sql, deps, io)).toBe(0);
       expect(lines.at(-1)).toMatch(/^forgotten \(action [0-9a-f-]{36}\): 1 event\(s\).*\(1 invalidated\)/);
+      const [p] = await db.sql<{ status: string }[]>`SELECT status FROM proposals WHERE id = ${props[0]?.id ?? null}`;
+      expect(p?.status).toBe('invalidated');
     }
-    const props = await db.sql<{ case_id: string; status: string }[]>`
-      SELECT case_id, status FROM proposals WHERE case_id IN (${pendingCase}, ${approvedCase})`;
-    expect(props.map((p) => p.status)).toEqual(['invalidated', 'invalidated']);
     await runOutbox(db.sql, deps);
     const [after] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM sim_outbox`;
     expect(after?.n).toBe(before?.n);
-    const st = await db.sql<{ state: string }[]>`SELECT state FROM cases WHERE id IN (${pendingCase}, ${approvedCase})`;
-    expect(st.map((s) => s.state)).toEqual(['closed_silent', 'closed_silent']);
   });
 
   it('forgetting the executed message leaves the marker in no column of any table', async () => {
-    const main = cases['main'] ?? '';
-    const ev = await sourceEvent(main);
+    const ev = await eventOf(ASK);
+    const mainProposals = (await proposalsOf(ev)).map((p) => p.id);
+    expect(mainProposals).toHaveLength(2);
     // The step-2 tables that copy memory text (D-284 (5)): a heartbeat digest (the overdue bound commitment) and a
     // mission whose brief quotes it.
     const tick = await heartbeatTick({ sql: db.sql, gate: deps, now: () => new Date('2026-12-07T10:00:00Z') });
@@ -195,7 +198,7 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
     const r = await forget(db.sql, deps, { kind: 'event', target: ev, channel: 'cli' });
     if (!r.ok) throw new Error(r.error);
     expect(r.invalidated).toBe(0); // executed: its approval and hashes stay
-    expect(r.counts).toMatchObject({ events: 1, raw: 1, cases: 1, proposals: 1, commitments: 1, heartbeats: 1, missions: 1,
+    expect(r.counts).toMatchObject({ events: 1, raw: 1, cases: 0, proposals: 2, commitments: 1, heartbeats: 1, missions: 1,
       mission_events: 5 });
     // The redacted mission's events are gone and its run's output wiped; the other mission keeps its two clean ones.
     expect(await db.sql`SELECT mission_id::text, count(*)::int AS n FROM mission_events GROUP BY 1`).toEqual([{ mission_id: other?.id, n: 2 }]);
@@ -206,14 +209,13 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
     const [red] = await db.sql<{ review: Record<string, unknown> }[]>`SELECT review FROM missions WHERE id = ${ms?.id ?? ''}`;
     expect(red?.review).toMatchObject({ v: 1, verdict: 'changes' }); // jsonb_forget keeps the verdict, wipes the notes
     expect(r.counts.claims_retracted).toBeGreaterThanOrEqual(1); // the bound commitment's lineage
-    expect(r.counts.telegram_residue).toBeGreaterThanOrEqual(1); // the delivered card, recorded not deleted
+    expect(r.counts.agent_notifications).toBeGreaterThanOrEqual(1); // the session's note to the owner (its session, D-327)
+    expect(r.counts.telegram_residue).toBeGreaterThanOrEqual(1); // that note was delivered: recorded, not deleted
     expect(await scan(db.sql, MARK)).toEqual([]);
-    // What stays is ids, hashes and statuses: the executed send, the done case, a retracted claim lineage.
+    // What stays is ids, hashes and statuses: the executed send, a retracted claim lineage.
     const [ap] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM executions x JOIN actions a ON a.id = x.action_id
-      JOIN proposals p ON p.id = a.proposal_id WHERE p.case_id = ${main} AND a.type = 'chat.send' AND x.status = 'succeeded'`;
+      WHERE a.proposal_id = ANY(${mainProposals}::uuid[]) AND a.type = 'chat.send' AND x.status = 'succeeded'`;
     expect(ap?.n).toBe(1);
-    const [cs] = await db.sql<{ state: string; source_event: string | null }[]>`SELECT state, source_event FROM cases WHERE id = ${main}`;
-    expect(cs).toEqual({ state: 'done', source_event: null });
     const heads = await db.sql<{ status: string }[]>`
       SELECT DISTINCT ON (lineage_id) status FROM claims WHERE text = '[forgotten]' ORDER BY lineage_id, lower(recorded) DESC`;
     expect(heads.length).toBeGreaterThan(0);

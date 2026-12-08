@@ -22,6 +22,7 @@ import type { CosCaseInput } from '../src/orch/ports.js';
 import { outboxTick, pipelineHandlers } from '../src/orch/start.js';
 import type { OrchDeps } from '../src/orch/support.js';
 import { loadWorld, seedWorld } from '../src/orch/world.js';
+import { withCaseOpen } from './support/legacy-cases.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 
 const T0 = new Date('2026-12-01T09:02:00Z'); // Tue 10:02 Paris
@@ -220,7 +221,7 @@ describe.skipIf(!TEST_DB_URL)('S-async and R9 (live database, step fakes)', () =
   const qreads: string[] = [];
   const delivered: string[] = [];
   const gate: GateDeps = { registry: gateRegistry(), timeZone: 'Europe/Paris', now: () => now };
-  const drain = () => drainJobs(db.sql, { handlers: pipelineHandlers(deps) });
+  const drain = () => drainJobs(db.sql, { handlers: withCaseOpen(db.sql, pipelineHandlers(deps)) });
 
   beforeAll(async () => {
     db = await freshDb();

@@ -1,15 +1,14 @@
 // The flow the crash harness (test/crash.test.ts) drives, shared by the test and the `sbrain serve` child it starts
 // (test/support/crash-child.ts): the replay harness's `main-flow` scenario (fixtures/scenarios/main-flow.json). Its
-// message, start time and scripted Lead reply, and its step cassettes (stable ids, D-152): Q-read, the CoS (a reply
-// plus commitment.record, so both executor paths, two-phase and transactional, are crossed) and the Writer. The main
-// flow never leaves the cassettes: a miss fails closed. Only the steps a crash or a follow-up adds, which the scenario
-// never recorded (the follow-up's Q-read, the CoS and Writer of a recheck at revision ≥ 1), fall back to a script.
+// message, start time and Q-read cassette (stable ids, D-152), then one inbound session of the main agent (D-327) on
+// the fixture engine: a reply (chat.send, the two-phase executor path), a commitment (commitment.record, the
+// transactional one) and a note to the owner, through the real MCP endpoint. The main flow never leaves the cassette:
+// a miss fails closed. Only the follow-up's Q-read, which the scenario never recorded, falls back to a script.
 
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { cassetteDirOf } from '../../src/cli/replay/run.js';
-import { FIXTURES_DIR, loadScenario } from '../../src/cli/replay/scenario.js';
-import type { CosCaseOutput, QReadOutput } from '../../src/core/protocol.js';
+import { loadScenario } from '../../src/cli/replay/scenario.js';
+import type { QReadOutput } from '../../src/core/protocol.js';
+import type { AgentScript } from '../../src/harness/fixture.js';
 import { createCassetteEngine } from '../../src/runner/cassette.js';
 import { StepError, type StepEngine } from '../../src/runner/engine.js';
 import { createFakeEngine } from '../../src/runner/fake.js';
@@ -20,54 +19,68 @@ if (!first || !('say' in first)) throw new Error('main-flow: the first step must
 
 export const TEXT = first.say.text;
 export const T = new Date(SCENARIO.start);
-export const LEAD_REPLY = (() => {
-  if (SCENARIO.lead === null) throw new Error('main-flow scripts no Lead reply');
-  if ('reply' in SCENARIO.lead) return SCENARIO.lead.reply;
-  const doc = JSON.parse(readFileSync(join(FIXTURES_DIR, SCENARIO.lead.reply_file), 'utf8')) as Record<string, unknown>;
-  return (doc['leadReply'] ?? doc) as Record<string, unknown>;
-})();
 export const OWNER = 4242;
-/** S-stale: Alex writes again while the first reply is drafted (the Writer holds for it in the follow-up flow). */
+/** A follow-up ask in the thread once the first session's actions ran: a second session on the thread (D-327). */
 export const FOLLOW_UP = 'Actually, could it also cover the weighted strategy?';
+export const REPLY = 'Hi Alex, yes, the new scheduling strategy is feasible by Friday.';
+export const FOLLOW_UP_REPLY = 'The weighted strategy is a separate piece of work; I will come back to you on it.';
+export const COMMITMENT = 'Support the new scheduling strategy by Friday';
 
 const script = createFakeEngine({
-  qreader: () => ({ v: 1, kind: 'fyi', topic: 'technical', project: null, project_confidence: 0, people: [], asks: [], commitments: [],
-    claimed_urgency: 'none', gist: 'A follow-up in the thread.' }) satisfies QReadOutput,
-  cos: () => ({ v: 1, decision: 'propose', what: 'Reply to Alex about the scheduling strategy',
-    why: 'The earlier card died before anything was sent', recommend: 'Approve the reply and record the commitment',
-    content_spec: { v: 1, recipient: 'alex', lang: 'en', register: 'pro', facts: ['feasible', 'weighted is a second strategy'],
-      commitments: [{ what: 'Support the new scheduling strategy', due_text: null, use_ask_deadline: true }],
-      plain_draft: 'Yes for the new strategy by Friday; the weighted one is a separate piece of work.' },
-    issue: null }) satisfies CosCaseOutput,
-  writer: () => ({ v: 1, text: 'Yes for the new strategy by Friday. The weighted one is a separate piece of work.' }),
+  qreader: () => ({ v: 1, kind: 'request', topic: 'technical', project: null, project_confidence: 0, people: [],
+    asks: [{ text: 'Cover the weighted strategy too', quote: 'could it also cover the weighted strategy?', explicitness: 'explicit',
+      addressee_hint: 'group', due_text: null }],
+    commitments: [], claimed_urgency: 'none', gist: 'A follow-up ask in the thread.' }) satisfies QReadOutput,
 });
 
-/** Whether a step is one the scenario never recorded: the follow-up's Q-read, or a recheck's CoS or Writer. */
-function unrecorded(agent: string, input: unknown): boolean {
-  const i = input as { event?: { text?: string }; recheck?: unknown; revision?: number };
-  if (agent === 'qreader') return i.event?.text !== TEXT;
-  if (agent === 'cos') return i.recheck !== null && i.recheck !== undefined;
-  if (agent === 'writer') return (i.revision ?? 0) > 0;
-  return false;
-}
-
-/**
- * `holdWriter` (the S-stale follow-up flow): the Writer of the first draft waits for it, so the follow-up message is
- * stored after the CoS decided and before the reply is proposed: the proposal is stale at birth and the case rechecks
- * (D-259), deterministically, whatever the outbox's pace (no approval cards to wait on, D-318).
- */
-export function crashStepEngine(opts: { holdWriter?: () => Promise<void> } = {}): StepEngine {
+/** The step engine: the scenario's Q-read cassette; the follow-up's Q-read (never recorded) from the script. */
+export function crashStepEngine(): StepEngine {
   const replay = createCassetteEngine({ dir: cassetteDirOf(SCENARIO), mode: 'replay', stableIds: true });
   return {
     name: 'crash-flow',
     async run(spec, auth) {
-      if (spec.agent === 'writer' && opts.holdWriter) await opts.holdWriter();
       try {
         return await replay.run(spec, auth);
       } catch (err) {
-        if (err instanceof StepError && err.code === 'cassette_miss' && unrecorded(spec.agent, spec.input)) return script.run(spec, auth);
+        const i = spec.input as { event?: { text?: string } };
+        if (err instanceof StepError && err.code === 'cassette_miss' && spec.agent === 'qreader' && i.event?.text !== TEXT) {
+          return script.run(spec, auth);
+        }
         throw err;
       }
     },
+  };
+}
+
+/** The seed an inbound session's prompt carries (orch/inbound.ts inboundPrompt): its JSON block. */
+function seedOf(prompt: string): { item: { text: string | null; thread_key: string }; reply: { params: { channel: string } } } {
+  const m = /```json\n([\s\S]*?)\n```/.exec(prompt);
+  if (!m?.[1]) throw new Error('no seed in the inbound prompt');
+  return JSON.parse(m[1]) as ReturnType<typeof seedOf>;
+}
+
+/**
+ * The inbound sessions' script. The first message's session replies, records the commitment and tells the owner; the
+ * follow-up's session answers it and tells the owner. A re-run after a crash makes the same calls: the gate keys them
+ * on the activation, so nothing happens twice (D-277).
+ */
+export function crashAgentScript(): (ctx: { purpose: string; prompt: string }) => Promise<AgentScript | null> {
+  return async ({ purpose, prompt }) => {
+    if (purpose !== 'inbound') return null;
+    const seed = seedOf(prompt);
+    const thread = seed.item.thread_key;
+    const channel = seed.reply.params.channel;
+    if (seed.item.text === FOLLOW_UP) {
+      return { text: 'Answered the follow-up.', calls: [
+        { name: 'action_submit', arguments: { type: 'chat.send', idem: 'reply', params: { channel, thread_key: thread, text: FOLLOW_UP_REPLY } } },
+        { name: 'notify_owner', arguments: { text: 'Told Alex the weighted strategy is separate work.' } },
+      ] };
+    }
+    return { text: 'Replied, recorded the commitment, told the owner.', calls: [
+      { name: 'action_submit', arguments: { type: 'chat.send', idem: 'reply', params: { channel, thread_key: thread, text: REPLY } } },
+      { name: 'action_submit', arguments: { type: 'commitment.record', idem: 'commitment',
+        params: { side: 'me', text: COMMITMENT, due_at: '2026-12-04T17:00:00Z', thread_key: thread } } },
+      { name: 'notify_owner', arguments: { text: `Replied to Alex in #runtime: "${REPLY}"` } },
+    ] };
   };
 }

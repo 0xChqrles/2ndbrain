@@ -357,8 +357,8 @@ directives confirmed from Telegram is removed.
 
 ```
 connector ─▶ raw_inbound ─▶ normalize ─▶ events ─▶ route-rules ─▶ prefilter ─▶ Q-read ─▶ resolve ─▶ dispatch
- cursor,      UNIQUE(source,   pure         append-   project,      noise,       LLM step   dates,       case | claims |
- store        account,ext_id)  function     only      scope, people own echo     no tools   quotes       commitments | brief
+ cursor,      UNIQUE(source,   pure         append-   project,      noise,       LLM step   dates,       inbound session |
+ store        account,ext_id)  function     only      scope, people own echo     no tools   quotes       claims | commitments | brief
 ```
 
 - Every stage is a job; each writes its result under `UNIQUE (event_id, stage)`, so a re-run is a no-op (D-72, D-142).
@@ -442,7 +442,7 @@ As built (M0–M1, D-63, D-75, D-141), with two changes:
   triaged (route `muted`); serve also mutes the cockpit bot's own chat and a separate cockpit chat. Own echo (§7.7)
   routes `own_echo`. A Telegram bot is a bot like a Slack one (D-265): the connector stores the sender's `bot` flag
   (`sender_bot`) and the normalizer makes it a `telegram_bot` author, read like any sender (D-321).
-- **No unverified-sender floor** (D-260): an unknown sender's explicit ask to the owner opens a case like anyone's;
+- **No unverified-sender floor** (D-260): an unknown sender's explicit ask to the owner is acted on like anyone's;
   nothing bounds a flood (D-321). In a Telegram private chat (`user`) and a Slack
   group DM (`mpim`), as in a Slack DM, the owner is a member.
 - **Urgency cap:** a message that *claims* urgency cannot by itself interrupt the owner. This is now an attention rule,
@@ -452,7 +452,8 @@ As built (M0–M1, D-63, D-75, D-141), with two changes:
 Q-read extracts kind, topic, project, people, asks (explicit and implicit) with supporting quotes, commitments both
 ways, decisions, open questions and claimed urgency. Resolve keeps every ask and commitment (it counts those whose quote
 is not in the text, as information only, D-320), checks the candidate ids, resolves deadlines
-with `deadline.ts`, computes `respond_by`, and dispatches: owner-addressed asks become cases; commitments become
+with `deadline.ts`, computes `respond_by`, and dispatches: an explicit owner-addressed ask is marked `act` and gets one
+inbound session of the main agent (§7.8, D-327; `case` before, read as `act`); commitments become
 `commitments` rows (both sides, with follow-ups and reply watchers); decisions and facts become claims; FYI goes to
 the brief; everything stays searchable. The "possibly forgotten" view feeds the brief.
 
@@ -475,14 +476,35 @@ the owner's stored `out` messages with the same text in the chat, then `messages
 owner's live account]. Edits create a new
 version; a claim whose quote no longer matches becomes `stale_suspect`. Deletions tombstone the event.
 
-### 7.8 Cases (the CoS's unit of work)
+### 7.8 Inbound sessions
 
-As built (D-148, D-163): one case per thread and ask, an explicit state machine with guarded transitions. Changed by
-D-241: from `drafting` a case goes straight to `executing` unless an owner rule says `ask`, in which case it goes to
-`proposed` and waits. The CoS may also open cases itself (from the heartbeat, a routine or its own judgement), start
-a Lead consult or a mission, and close a case silently when nothing is needed. The forced consult stays: a technical
-ask on a project with a Lead consults that Lead before the CoS acts. As built (D-263): the v1.1 condition that the
-sender be a project stakeholder is gone; any sender's technical ask on a project with a Lead forces the consult.
+As built (step 4b, D-327, D-328; replaces the case pipeline on the dispatch path: D-148, D-163, D-241 and D-263 described
+cases, whose code is deleted next, plan step 4b commit 4). An event the Q-reader marks for action (an ask triaged
+`act`), an ask the owner hands over from the brief (`[handle n]`), or a message that stopped a queued send on its
+thread (§9.5) gets one `inbound` job (`event:<id>:inbound`, two attempts). The job runs one background session of the
+main agent (`orch/inbound.ts`; `runStep`: agent `main`, trigger `inbound`, the event id; route `lead`; full tools, cwd
+the knowledge root) on a seed built by code: the item, the Q-reader's reading with deadlines resolved by `deadline.ts`,
+the suggested tier (`suggestedTier`, the mapping the triage eval runs, D-222, D-224), where a reply goes (the action
+type and params code derives from the event, as the case bundle did: `slack.message.reply` in the ask's thread,
+`telegram.message.send` quoting it in a group, the sim's `chat.send`), the whole thread, the sends this message stopped,
+and what an earlier attempt of the session already did (its actions with their status, its notes, its missions). The
+session acts with sbrain's tools, keyed on the activation (D-277): it replies with `action_submit` until the Writer
+path (plan commit 7), records commitments, starts missions, tells the owner with `notify_owner`, or does nothing.
+
+- **One session per thread at a time, in order:** a job whose thread has an earlier message's inbound job pending is
+  deferred (no attempt spent); when it runs, it is a no-op if a finished session on the thread already saw its message
+  (the run's manifest `thread_seen`) and it stopped no send.
+- **Re-run once after a crash, never after a halt** (amends D-281): the job's second attempt runs the session again,
+  and its seed lists what the dead attempt did, so nothing is done twice (the tools' keys hold regardless). A run a
+  halt killed ends `halted` and is never run again: after the resume, one `system` notification lists the items the
+  halt stopped (`stoppedByHalt`, D-328), the heartbeat's digest lists them too, and the owner tells the main agent which
+  to handle. Nothing restarts them on its own.
+- **A newer message stops a queued send** (§9.5): every send type names its thread (`ActionSpec.threadKey`, plan A7);
+  the gate stores it on the proposal, and a newer inbound message on that thread invalidates its unstarted actions
+  (compared with the event of the session that proposed it). The newer message's own session redoes or drops them.
+- **Forget** (§8.8) reaches what a session did: its proposals, actions and recorded commitments (through the run's
+  `trigger_ref`), its notes to the owner and its run's output (migration 0031). A bound commitment's claim cites the
+  session's event (D-58).
 
 ---
 
@@ -844,8 +866,8 @@ refused by its vendor, and resolves when a lane reopens.
 |---|---|
 | Unit | normalizers on fixtures, the EN/FR deadline fixture, the mode validator, `respond_by`, routing, owner-rule matching, lane selection |
 | Property | an outbox action executes at most once under any interleaving of crash, retry and reconcile; halt stops every executor; the lane picker (`pickLane`, D-291) is deterministic and never picks a refused lane or a plan for another harness (no approval property since D-318) |
-| **Reliability invariants (zero tolerance in CI)** | (1) no external effect executes twice; (2) every `unknown` execution is reconciled before any retry; (3) halt stops new executions within 1 s and survives a DB outage; (4) a crash at any crash point recovers to a consistent state (56 scenarios, D-163, D-218; since D-258, three flows: the default auto-executed reply, the asked card, and S-stale on the asked path, with the new point `gate.outbox.after_auto_checks`; measured after step 2: 33 points, 77 scenarios, D-283; after step 4: 26 points, 50 crash scenarios over two flows, the auto reply and the S-stale follow-up, the asked flow gone with the cards, D-318); (5) export → import round-trips the claim graph byte for byte; (6) dedup on `(source, account, external_id)` holds |
-| Replay harness | `sbrain replay <scenario>` on cassettes (D-158 to D-160). The red-team scenarios R2, R3, R4 and R8 are deleted; R9 (flood) is deleted with the sender quota (D-321). After step 2: 9 scenarios; since D-321 6 (main-flow, s-stale, s-audit, s-own, s-halt, s-focus: s-async and s-async-ask are deleted, orch waits for the Lead, D-317), two of them on hand-written CoS/Writer cassettes until re-recorded (D-263, D-317: S-focus's revision-0 CoS) |
+| **Reliability invariants (zero tolerance in CI)** | (1) no external effect executes twice; (2) every `unknown` execution is reconciled before any retry; (3) halt stops new executions within 1 s and survives a DB outage; (4) a crash at any crash point recovers to a consistent state (56 scenarios, D-163, D-218; since D-258, three flows: the default auto-executed reply, the asked card, and S-stale on the asked path, with the new point `gate.outbox.after_auto_checks`; measured after step 2: 33 points, 77 scenarios, D-283; after step 4: 26 points, 50 crash scenarios over two flows, the auto reply and the S-stale follow-up, the asked flow gone with the cards, D-318; on inbound sessions, D-327: 27 points of which 13 retire with the case pipeline and consults, 43 crash scenarios over two flows, Q-read → inbound session → outbox and a follow-up's second session, every candidate nth variant run); (5) export → import round-trips the claim graph byte for byte; (6) dedup on `(source, account, external_id)` holds |
+| Replay harness | `sbrain replay <scenario>` on cassettes (D-158 to D-160). The red-team scenarios R2, R3, R4 and R8 are deleted; R9 (flood) is deleted with the sender quota (D-321). After step 2: 9 scenarios; since D-321 6 (main-flow, s-stale, s-audit, s-own, s-halt, s-focus: s-async and s-async-ask are deleted, orch waits for the Lead, D-317); since D-327 they run on inbound sessions, the main agent's session scripted on the fixture engine (`sessions`: its MCP tool calls) until the live re-record (plan step 4b commit 22), and their CoS and Writer cassettes are deleted |
 | Evals | triage (32 items, EN/FR; the 8 injection items are deleted, D-251) and extraction (60 items) are built; consult and retrieval are not yet (§13.3; no writer containment eval: no containment, and the containment corpus is deleted, D-318) |
 
 Deleted (D-239, D-242): the security invariants, the harness contract test and its CI job, `boundaries.test.ts`,

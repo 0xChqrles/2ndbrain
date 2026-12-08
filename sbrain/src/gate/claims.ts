@@ -117,9 +117,13 @@ export async function bindCommitments(tx: Db, input: { proposalId: string; sessi
   const ids: string[] = [];
   const [s] = await tx<{ agent_id: string; domain: string }[]>`SELECT agent_id, domain FROM sessions WHERE id = ${input.sessionId}`;
   if (!s) throw new Error('bindCommitments: session not found');
-  const [c] = input.caseId === null ? [] : await tx<{ source_event: string | null; project_id: string | null; sender_id: string | null;
+  // What the commitment answers: the case's ask, or the event of the inbound session that proposed it (D-327).
+  const [c] = input.caseId !== null ? await tx<{ source_event: string | null; project_id: string | null; sender_id: string | null;
     scope: string }[]>`
-    SELECT source_event, project_id, sender_id, scope FROM cases WHERE id = ${input.caseId}`;
+    SELECT source_event, project_id, sender_id, scope FROM cases WHERE id = ${input.caseId}`
+    : await tx<{ source_event: string | null; project_id: string | null; sender_id: string | null; scope: string }[]>`
+    SELECT e.id AS source_event, e.project_id, e.author_id AS sender_id, e.scope FROM runs r JOIN events e ON e.id = r.trigger_ref
+    WHERE r.session_id = ${input.sessionId} AND r.trigger_kind = 'inbound' LIMIT 1`;
   for (const m of input.members) {
     if (m.type !== 'commitment.record') continue;
     const side = m.params['side'] === 'them' ? 'them' : 'me';

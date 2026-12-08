@@ -7,12 +7,12 @@ watcher) on a scratch database seeded with the synthetic world (`../synthetic/wo
 
 | Scenario | Covers | What it asserts |
 |---|---|---|
-| `main-flow` | §15.1 main flow, with the commitment path | duplicate delivery dropped; Q-read → case (`group_ask_on_owner_project`, deadline Fri 4 Dec 18:00 Paris, respond by Wed 17:30); forced consult answered; bundle `chat.send` + `commitment.record`, approved by the gate and executed at once (D-258: no card, no approval); the draft speaks to Alex, not about him; case `done`, one `sim_outbox` row, one commitment due at the ask's deadline; the owner gets one `done` notification (tier `decide`, the 13:30 window) saying what went out; no open session; the next morning (Wed 08:30) the daily brief lists "Due from you: … (Alex) · Fri 4 Dec" and the health line (step 13, M3) |
-| `s-stale` | §15.1 S-stale (M1) | the reply is queued while the outbox is held; Alex writes again in the thread → the queued bundle is `invalidated`, the case goes to revision 1 and the CoS rechecks (no new case for the follow-up); when the outbox resumes the dead bundle never executes and only the rechecked reply sends, once, with one commitment |
-| `s-audit` | D-129 S-audit, synthetic analog (M0 part), D-263 | an intro in a group chat, then Bob forwards the audit file and asks: one case (the intro opens none), the event carries `forwarded` and `attachment` badges and one stored file; the forced Lead consult is answered (any sender's technical ask on a project consults its Lead, D-263); the reply asks which revision was audited, goes out at once and the owner is told. Its CoS and Writer cassettes are hand-written until re-recorded (D-263) |
-| `s-own` | §15.1 S-own (M2), the brief half (M3, issue #28) | two owner promises in #runtime become observed owner commitments silently (no case, no card): one due Wed 18:00, one undated with a follow-up Fri 09:30; the daily brief lists both under "New commitments you made" with [ok] [fix]; ok confirms the first, fix rejects the second and drops its commitment; the brief is edited to the outcomes |
-| `s-halt` | §15.1 S-halt (M3), D-198 | `/halt` while the Lead is still thinking (`lead_delay_ms`): the sentinel is written, the Lead is killed, the case is parked `halted` with its consult pending and nothing runs; `resume --confirm` brings it back `paused` with one paused-cases card; Restart asks the Lead again at revision 1 and the reply executes once: one send, one commitment |
-| `s-focus` | §15.1 S-focus (M3), D-184, D-186, D-188, D-318 | `/focus 2h`; two asks answered at once (no approval cards, D-318) and a system alert: their `done` notifications and the alert are held during the block; at its end one stack (a header line, then each item) |
+| `main-flow` | §15.1 main flow, with the commitment path, on an inbound session (D-327) | duplicate delivery dropped; Q-read marks the ask `act` (`group_ask_on_owner_project`); one main agent session (scripted) replies with `chat.send`, records the commitment due at the ask's deadline and tells the owner with `notify_owner`; both run at once (no card, no approval); one `sim_outbox` row, one commitment; the owner's note is delivered in the 13:30 window; no open session; the next morning (Wed 08:30) the daily brief lists "Due from you: … (Alex) · Fri 4 Dec" and the health line (step 13, M3) |
+| `s-stale` | §15.1 S-stale (M1), D-327 | the session's reply and commitment are queued while the outbox is held; Alex writes again in the thread → both queued proposals are `invalidated`; the follow-up's own session (its seed lists the stopped sends) answers; when the outbox resumes only that answer sends, once, with one commitment |
+| `s-audit` | D-129 S-audit, synthetic analog, D-327 | an intro in a group chat, then Bob forwards the audit file and asks: one inbound session (the intro gets none), the event carries `forwarded` and `attachment` badges and one stored file; the session asks Bob which revision was audited and tells the owner |
+| `s-own` | §15.1 S-own (M2), the brief half (M3, issue #28) | two owner promises in #runtime become observed owner commitments silently (no session, no card): one due Wed 18:00, one undated with a follow-up Fri 09:30; the daily brief lists both under "New commitments you made" with [ok] [fix]; ok confirms the first, fix rejects the second and drops its commitment; the brief is edited to the outcomes |
+| `s-halt` | §15.1 S-halt (M3), D-328 | `/halt` while the inbound session is still working (its script thinks 30 s as a killable child): the sentinel is written, the session is killed, its run ends `halted`, nothing is sent and nothing runs; after `resume --confirm` the session is never run again and one system notification lists the stopped item |
+| `s-focus` | §15.1 S-focus (M3), D-184, D-186, D-327 | `/focus 2h`; two asks handled at once by their sessions, each telling the owner with `notify_owner`, and a system alert: the two notes and the alert are held during the block; at its end one stack (a header line, then each item) |
 
 Every run also ends with the same invariants: no job failed; one `sim_outbox` row per succeeded `chat.send` execution,
 no approval used twice, every executed asked action consumed an approval (exactly once; an auto action has none, D-258); every Telegram card carries
@@ -28,7 +28,7 @@ scripts/dev run replay s-stale --keep         # keep the scratch database; print
 cd sbrain && pnpm vitest run test/replay.test.ts   # the CI entry (needs SBRAIN_TEST_DATABASE_URL)
 ```
 
-`--llm` picks the step traffic (Q-reader, CoS, Writer):
+`--llm` picks the step traffic (the Q-reader; the CoS and Writer steps no longer run on the dispatch path, D-327):
 
 - `cassette` (default, CI): replays `cassettes/<name>/`. A miss **fails the scenario at once**; it never falls through
   to a live call (D-74). A cassette no step asked for fails the run too (it is stale).
@@ -60,6 +60,12 @@ A scenario is one JSON document (D-158: a header plus an ordered list, so JSON r
 
 - `start` is the first message's time. Messages are stamped with the scenario's time; the system clock runs one second
   ahead of it (plus the wall time the run takes), and a `clock` step moves both.
+- `sessions` (D-327): the scripted inbound sessions, by the name of the message they answer. Each is the MCP tool calls
+  the main agent's session makes, in order (`{"tool": "action_submit", "args": {…}}`; `{{channel}}` and `{{thread_key}}`
+  in a string stand for the message's), an optional `delay_ms` (thinking time, as a killable child, so a `/halt` can
+  land mid-session) and its last message `text`. They run on the fixture engine through the real MCP endpoint; a call
+  the gate refuses fails the session. A message marked for action without a script gets a session that does nothing.
+  The live re-record replaces them with the model (plan step 4b commit 22).
 - `lead` is the `consult_reply` arguments (`{"reply": {…}}`), a file under `fixtures/` holding them
   (`{"reply_file": …}`, its `leadReply` member if it has one), or `null` when no consult should happen.
 - `cassettes` (optional) overrides the cassette directory, relative to `fixtures/`.
@@ -75,7 +81,7 @@ running, no Telegram update waiting, every button tap answered.
 
 | Step | Does |
 |---|---|
-| `{"say": {"name": "main", "as": "alex", "channel": "runtime", "text": "…", "dup": true}}` | `sim say`. Optional: `thread` (the name of an earlier message: reply in its thread), `type` (`channel` / `group` / `im`), `forwarded_from`, `files` (paths under `fixtures/`), `dup` (a second delivery the raw key must drop; checked), `until` (`"consult"`: go on once the case's Lead consult is running instead of waiting for idle) |
+| `{"say": {"name": "main", "as": "alex", "channel": "runtime", "text": "…", "dup": true}}` | `sim say`. Optional: `thread` (the name of an earlier message: reply in its thread), `type` (`channel` / `group` / `im`), `forwarded_from`, `files` (paths under `fixtures/`), `dup` (a second delivery the raw key must drop; checked), `until` (`"session"`: go on once the message's inbound session is running instead of waiting for idle; `"consult"`: once a case's Lead consult is) |
 | `{"clock": "+2m"}` | moves the clock, then runs one expiry sweep |
 | `{"outbox": "pause"}` / `{"outbox": "resume"}` | holds or releases the outbox: queued actions don't execute while it is held |
 | `{"owner": {"text": "yes"}}` | the owner types in the private chat; a command is handled by the cockpit, other text is a turn of the main agent, which the fixture answers `Noted (fixture main).` (D-279, D-325) |
@@ -96,7 +102,8 @@ Expectations (every key optional; `of` names the message whose case or event is 
 |---|---|
 | `cases` | how many cases exist |
 | `case` | `{of, state, revision, consult_status, deadline, respond_by}` (one or a list) |
-| `proposal` | `{of, statuses, status, actions, text_match, text_no_match, card_match}`: every proposal's status oldest first, or the latest one's status, action types, `chat.send` text and card lines (patterns are case-insensitive regular expressions) |
+| `proposal` | `{of, statuses, status, actions, text_match, text_no_match, card_match}`: the proposals of the message's inbound sessions (one per `action_submit`) or of its case: every one's status oldest first, or the latest one's status; the action types over all of them, the latest `chat.send` text and the latest card lines (patterns are case-insensitive regular expressions) |
+| `inbound` | `{of, runs}`: the message's inbound session runs, oldest first, each `status` or `status:error` (`["ok"]`, `["failed:halted"]`, `[]` for none) |
 | `qread` | `{of, kind, triage, reason, claimed_urgency}` of a message's Q-read stage |
 | `event` | `{of, badges, attachments}` of a message's normalized event |
 | `tiers` | the tier of every notification, oldest first |

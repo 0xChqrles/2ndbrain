@@ -188,7 +188,7 @@ describe.skipIf(!TEST_DB_URL)('daily brief (live database, mock Telegram)', () =
     expect(n).toMatchObject({ tier: 'decide', delivery: 'now' });
   });
 
-  it('taps: ok confirms, fix drops, handle opens a case; each once, bound to the brief and its message', async () => {
+  it('taps: ok confirms, fix drops, handle hands the ask to an inbound session; each once, bound to the brief and its message', async () => {
     const [n] = await db.sql<{ telegram_msg_id: string; brief: string }[]>`
       SELECT telegram_msg_id, substring(dedup_key FROM 7) AS brief FROM notifications WHERE kind = 'brief'`;
     const msgId = Number(n!.telegram_msg_id);
@@ -216,14 +216,13 @@ describe.skipIf(!TEST_DB_URL)('daily brief (live database, mock Telegram)', () =
     expect((edit?.params['reply_markup'] as { inline_keyboard: { text: string }[][] }).inline_keyboard.map((r) => r.map((x) => x.text)))
       .toEqual([['handle 3']]);
 
-    // [handle]: the ask the triage sent to the brief opens a case once the owner says so.
-    expect(await db.sql`SELECT 1 FROM cases`).toHaveLength(0);
-    expect(await tap(briefCallbackData('handle', b.id, 3, b.renderedHash), msgId)).toMatch(/a case is open/);
-    await drain(['case.open']);
-    const cases = await db.sql<{ source_event: string; state: string }[]>`SELECT source_event, state FROM cases`;
-    expect(cases).toHaveLength(1);
-    expect(cases[0]?.source_event).toBe(items[2]?.event_id);
+    // [handle]: the ask the triage sent to the brief goes to an inbound session once the owner says so (D-327).
+    const inbound = () => db.sql<{ event_id: string }[]>`SELECT payload->>'event_id' AS event_id FROM jobs WHERE task = 'inbound'`;
+    expect(await inbound()).toHaveLength(0);
+    expect(await tap(briefCallbackData('handle', b.id, 3, b.renderedHash), msgId)).toMatch(/the main agent is on it/);
+    expect((await inbound()).map((j) => j.event_id)).toEqual([items[2]?.event_id]);
     expect(await tap(briefCallbackData('handle', b.id, 3, b.renderedHash), msgId)).toMatch(/Already handled/);
+    expect(await inbound()).toHaveLength(1);
   });
 
   it('the next brief lists only what is new; Confirm bulk-confirms owner decisions and leaves the rest', async () => {

@@ -305,6 +305,11 @@ function messageSpec<P extends SlackMessageSendParams | SlackMessageReplyParams>
     render(p) {
       return [head(p), quoteBlock(p.text)];
     },
+    // The ask's thread: `<conversation>:<thread ts>`, or the conversation itself at the top level (a DM, D-327).
+    threadKey(p) {
+      const ts = threadOf(p);
+      return ts === null ? p.conversation : `${p.conversation}:${ts}`;
+    },
     unavailable,
     async execute(p, { idemKey, halted }) {
       const w = await checkWorkspace(cfg, owner, p.conversation);

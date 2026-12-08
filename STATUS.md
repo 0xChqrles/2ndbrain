@@ -1,8 +1,8 @@
 # Status
 
-_Last updated: 2026-12-07 (spec v2; §16 step 2 merged, step 3 in progress on the owner's VPS, step 4 "Engine pool" built, waiting for the owner's live checks; next: step 4b, issue #83)_
+_Last updated: 2026-12-08 (spec v2; §16 step 2 merged, step 3 in progress on the owner's VPS, step 4 "Engine pool" and step 4b "Memory and sessions" built, waiting for the owner's live checks; next: step 5)_
 
-## Phase: M0–M4 built (MVP) → spec v2, efficiency first (2026-12-04) → §16 step 2 "Unblock" merged (PR #82) → step 3 "Real VPS" in progress → step 4 "Engine pool" built → step 4b "Memory and sessions" next
+## Phase: M0–M4 built (MVP) → spec v2, efficiency first (2026-12-04) → §16 step 2 "Unblock" merged (PR #82) → step 3 "Real VPS" in progress → step 4 "Engine pool" built → step 4b "Memory and sessions" built → step 5 "Email and calendar" next
 
 > **2026-12-04, owner pivot (D-239 to D-246).** The system is efficiency first, not security first: agents have
 > every capability the owner has (full tools, root-level access, credentials, the payment card), act without approval
@@ -18,24 +18,92 @@ _Last updated: 2026-12-07 (spec v2; §16 step 2 merged, step 3 in progress on th
 > ingestion caps, attention caps, service limits or audit chain. Only the reliability invariants, owner
 > authentication and the vendors' terms stay. The owner's answers of the same day are D-324.
 
-**Next: `ROADMAP.md` §16 step 4b, "Memory and sessions"** (GitHub issue #83): every conversation starts as a fresh
-session built from the shared `knowledge/` folder; it pulls the memory part of step 7 forward. In parallel, the owner
-finishes step 3 (the VPS is chosen and being provisioned, Q4; Tailscale and deploy per `deploy/README.md`) and runs
-the step 2 and step 4 live checks below there, on the real accounts. Step 2 was merged in PR #82 on 2026-12-07.
+> **2026-12-08, step 4b (D-325 to D-352).** One **main agent** replaces the CoS session, Lead Pro and Lead Perso;
+> Project Leads stay. The sections on steps 2 and 4 below describe cases, consults and the CoS as they were built
+> then; step 4b deleted them.
 
-**Owner live checks for step 4b so far** (built on branch `main-agent-memory`, not deployed) [UNVERIFIED]:
+**Next: `ROADMAP.md` §16 step 5, "Email and calendar".** In parallel, the owner finishes step 3 (the VPS is being
+provisioned, Q4; Tailscale and deploy per `deploy/README.md`) and runs the live checks of steps 2, 4 and 4b below
+there, on the real accounts. Step 4b ships as one PR from branch `main-agent-memory`.
 
+### Step 4b, "Memory and sessions" (built 2026-12-08 on branch `main-agent-memory`; plan `docs/plans/step4b-main-agent-memory.md`; GitHub issue #83; D-325 to D-352)
+
+**What it built** (the plan's 23 commits plus two that fixed the suite, each green on its own; migrations 0029 to
+0043; not deployed):
+
+- **One main agent** (D-325, D-326): `main` (`system/agents/main.md`) answers the owner on every surface (the `Main`
+  topic, General, the bot chat, the web cockpit, `sbrain chat`); `lead:pro`, `lead:perso` and `cos` are retired, their
+  threads, missions and jobs moved to `main`. Scopes are `main | project:<slug>`; `sbrain route set <conversation>
+  main|project:<slug>|mute`.
+- **Inbound sessions instead of cases** (D-327 to D-332): an ask the Q-reader marks `act` starts one background run of
+  the main agent per event, one at a time per thread, re-run once after a crash and never after a halt; what a halt
+  stopped is listed once for the owner after the resume. `orch/cases.ts`, consults, the approval tables, card
+  re-rendering and the notification kinds dead since D-318 are deleted.
+- **The Writer on every message to a person** (D-333 to D-335): `message_draft` (Gemini only, one draft per slot,
+  `redo_of` + feedback for the next version) and `message_send` (one send per draft slot, idem `send:<slot>`); the four
+  send executors refuse a text whose hash is not the draft's; a newer inbound message on the thread refuses the send
+  until a redraft; failed or `unknown` sends produce one `system` notification by code. Messages to the owner and
+  GitHub text never call the Writer.
+- **Memory** (D-336 to D-347): `memory_search` covers the owner's conversations and the `knowledge/` files (scope boost,
+  use count); `knowledge/` holds the memory layout and Claude Code's auto-memory is off; a main-agent thread is one
+  engine session seeded with a frozen pack (`--append-system-prompt-file`) and a live tail at the head of each turn;
+  every agent resumes its thread's session, and `handoff` passes work to a Project Lead with a note; recall on every
+  turn; one commit queue for `knowledge/`; notes for closed threads, inbound sessions and missions, follow-ups as
+  commitments; rollover at `rollover_ratio` (0.6) with part notes; the nightly knowledge curator with watermarks in
+  git; export version 2 carries `knowledge/` and every message, and forget reaches the notes.
+- **History** (D-348 to D-350): `sources.activated_at`; a message from before it is absorbed into `knowledge/` by the
+  absorb pass (a memory job like the curator), never Q-read; its commitments are stored once and the unanswered asks of
+  the last 30 days go to the first brief; `sbrain absorb migrate|status` moves a live instance's queued Q-reads.
+- **Evals** (D-351): agent cassettes (`sbrain replay --agents fixture|live|record`), four scenarios (`s-continuity`,
+  `s-voice`, `s-curator`, `s-absorb`) and the `voice` eval.
+
+**Measured from the code (2026-12-08; D-352):**
+
+| | |
+|---|---|
+| Test suite | typecheck clean; 80 test files. Each commit ran typecheck and the test files it touched; the test count of a full run is not recorded here (the full run is the PR's CI) |
+| Replay scenarios | **10** on cassettes: main-flow, s-stale, s-audit, s-own, s-halt, s-focus, s-continuity, s-voice, s-curator, s-absorb. Recorded live on 2026-12-08: s-continuity, s-curator, s-absorb, the Q-reads of s-own, s-halt and s-voice. The Writer cassettes of main-flow, s-stale, s-audit, s-focus and s-voice are hand-written stand-ins (Gemini 4 Hydrogen answered 503/429 all session, D-351) |
+| Crash points | **24** (`core/crash.ts`; was 26: the case and consult points went, the inbound, commit, note, rollover, curator, absorb, draft and send points came); every point is reached (`crash.test.ts` fails on a point its flows never hit: the inbound auto reply and the S-stale follow-up) |
+| Halt drill | unchanged: DB stopped and serve SIGSTOPped, everything stops within 1 s (2 tests). The new flows' halts are tested in their own suites (an inbound session, a Writer call, a `git` child, the curator, an absorb session), not in the drill (D-352) |
+| Evals | triage **32** items, extraction **60** items (cassettes unchanged), voice **8** items (no cassettes yet: its CI run is a `todo`) |
+| Surfaces | **9** MCP tools (`memory_search`, `memory_get`, `memory_propose`, `action_submit`, `mission_start`, `notify_owner`, `message_draft`, `message_send`, `handoff`); **7** registered action types (the four sends take a `draft_id` and refuse `action_submit`); 10 model routes (`curator` and `judge` added); 8 agent definitions in `system/agents/` |
+| Migrations | 0029 to 0043 |
+| `sbrain/src` diff | `git diff --shortstat 329500f HEAD -- sbrain/src` (before this docs commit): 123 files changed, **6,288 insertions, 4,224 deletions**: the step adds about 2,060 lines net. The issue's criterion (remove more than it adds) is **missed**; the owner decides between accepting it and a further deletion pass (D-352) |
+
+**Owner live checks for step 4b** (everything above ran against fakes, scripted vendors and recorded models; agent
+sessions recorded live on the owner's dev credentials on 2026-12-08, the Writer not) [UNVERIFIED]:
+
+- *Deploying it:* the runbook in `deploy/README.md` ("Deploying step 4b on a running instance"): `deploy.sh
+  --no-restart`, `sbrain absorb migrate --dry-run`, `sbrain absorb migrate`, start serve; `sbrain absorb status` until
+  every source reads `absorbed n/n`; the pause then ends by itself and the first brief lists the recent unanswered asks
+  from history (D-350). Then `sbrain knowledge migrate` once, if `pro/LEAD.md` or `perso/LEAD.md` exist (D-337), . In
+  the forum, rename the old CoS topic (now the main agent's) and delete the Pro and Perso topics by hand (D-325).
+- *The step's done-when:* a thread with the main agent on one day, `/done` (or 45 min idle); the next day a new thread
+  continues from it without you restating it; a reply 50 min after an idle close knows the closed thread.
 - *No auto-memory directory* (D-337): after a few owner turns and an inbound session on the VPS, no `memory/`
   directory under `<config dir>/projects/*/` of the lanes' config dirs (`CLAUDE_CONFIG_DIR`, else `~/.claude` of the
-  sbrain user); then `sbrain knowledge migrate` once, if `pro/LEAD.md` or `perso/LEAD.md` exist.
+  sbrain user).
 - *Frozen pack* (D-338): the pinned CLI accepts `--append-system-prompt-file` in print mode (an owner turn to the
   main agent answers); a second turn less than 5 min after the first reads at least the pack from cache (the proxy
   ledger's `cache_read_input_tokens` of that turn ≥ the pack's tokens), and a `/mode` switch keeps
   `threads.pack_hash`.
-- *Live-instance migration of the queued Q-reads* (D-350): deploy step 4b on the VPS with the runbook in
-  `deploy/README.md` ("Deploying step 4b on a running instance"): `deploy.sh --no-restart`, `sbrain absorb migrate
-  --dry-run`, `sbrain absorb migrate`, start serve; `sbrain absorb status` until every source reads `absorbed n/n`;
-  the pause then ends by itself and the first brief lists the recent unanswered asks from history. Not run yet.
+- *The Writer, live* (D-333, D-334, D-351): a real Slack ask and a real Telegram ask answered by an inbound session
+  through `message_draft` → `message_send` on Gemini 4 Hydrogen (`sbrain trace` on the writer run), each sent once,
+  their echoes routed `own_echo`; a second message on the thread before the send makes the session redraft. Then
+  re-record the Writer cassettes and the inbound sessions that draft (`sbrain replay all --llm record --agents
+  record`) and the voice suite (`sbrain eval voice --llm record`), so CI stops running hand-written stand-ins.
+- *Rollover and compaction* (D-345): a long thread rolls over at 0.6 of its window between turns, with a part note;
+  the stream-json line the pinned CLI writes when it compacts (the detector's guess is unchecked).
+- *The curator and notes* (D-342 to D-346): the first nightly curator run on the real `knowledge/`, its merge and the
+  brief's `To check` line; two thread closes close together give two commits and no `index.lock` error; a mission's note
+  lands under `projects/<slug>/notes/` and the Lead's next pack carries it.
+- *Handoff* (D-340): the main agent hands a piece of work to a Project Lead in the real forum; the Lead's next thread
+  carries the note.
+- *Halt:* `sudo sbrain halt` during an inbound session, a Writer call, a curator run and an absorb session stops each
+  within a second; after `sbrain resume` the stopped inbound items are listed once and nothing restarts by itself
+  (D-328).
+- *Your call* (D-352): the line criterion is missed (about 2,060 lines added net); the plan's thirteen questions were
+  answered for you under "fais pour le mieux" and can be overridden.
 
 ### Step 2, "Unblock" (built 2026-12-05 on branch `unblock`, merged in PR #82 on 2026-12-07; plan `docs/plans/step2-unblock.md`; D-249 to D-284)
 

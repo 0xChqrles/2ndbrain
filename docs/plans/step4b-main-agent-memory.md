@@ -1,5 +1,8 @@
 # Plan: ROADMAP §16 step 4b, "Memory and sessions" (GitHub issue #83)
 
+> **Done (2026-12-08).** All 23 commits are built (D-325 to D-352). The spec and `STATUS.md` describe the code as it
+> is now; this plan is history. Deviations are in each commit's D-row; the line criterion is missed (D-352).
+
 > Working plan for the implementation of step 4b (branch `main-agent-memory`, on top of `main` at `329500f`). Built
 > from a read of the code the issue's "Where things are" section names, on 2026-12-08. Each commit below must
 > typecheck and pass the whole suite on its own. Decisions taken while implementing get a `D-xx` row in

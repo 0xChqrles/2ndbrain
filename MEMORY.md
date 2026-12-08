@@ -280,6 +280,11 @@ strong raw-history retrieval [R:stack-pivot]. The retrieval eval (§8.9) decides
   source: a synthetic session then sees no file hit [ASSUMPTION]. `memory_get` reads a message id, a `path#section`, or
   a bare path (the whole file as indexed). `messages` lost its 100,000-character check and its search vector covers
   the whole text (it stopped at 20,000), which D-319 missed.
+- **Recall (step 4b, D-341):** orch runs `memory_search` itself on every owner message (and once on an inbound
+  session's item) with the session's scope, and gives the hits the conversation has not seen yet (not in the thread's
+  frozen pack, not recalled on an earlier turn, not one of the thread's own turns; up to the default 10) as a
+  `<recalled>` block in the user turn, after the live tail (ARCHITECTURE §5.3). The ids shown are recorded in the run's
+  `context_manifest.recalled`. The agent still calls `memory_search` and reads `knowledge/` for anything else.
 - (v1.1) All agent retrieval ran under an RLS role keyed on the session's grants. Removed (D-245).
 
 ### 8.7 Scope ranking (replaces ACL enforcement)

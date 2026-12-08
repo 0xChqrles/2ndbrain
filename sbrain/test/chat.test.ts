@@ -94,6 +94,30 @@ describe.skipIf(!TEST_DB_URL)('sbrain chat (scripted Lead, live database)', () =
     expect(agent.map((m) => m.run_id)).toEqual(runs.map((x) => x.id));
   });
 
+  it('recall on each message: the block reaches the turn, its ids the run\'s manifest (D-341)', async () => {
+    const gate = { registry: m0Registry(), timeZone: 'UTC' };
+    const lines = ['What about the queue?', '/done'];
+    const got: string[] = [];
+    const asked: { messageId: string; text: string }[] = [];
+    const r = await runChatLoop({ sql: db.sql, agentId: 'pl:runtime', domain: 'synthetic', projectId: null, systemDir: SYSTEM,
+      activate: chatActivation({ sql: db.sql, gate }, { agentId: 'pl:runtime', domain: 'synthetic' }),
+      recall: async (t) => {
+        asked.push({ messageId: t.messageId, text: t.text });
+        return { block: '<recalled>\n- [file a.md#0] 2026-12-01: queue\n</recalled>', ids: ['a.md#0'] };
+      },
+      io: { read: async () => lines.shift() ?? null, write: () => {} },
+      turn: async (i) => {
+        got.push(i.recalled);
+        return { text: 'Fine.' };
+      } });
+    const [owner] = await db.sql<{ id: string }[]>`SELECT id::text FROM messages WHERE thread_id = ${r.threadId} AND author = 'owner'`;
+    expect(asked).toEqual([{ messageId: owner?.id, text: 'What about the queue?' }]);
+    expect(got).toEqual(['<recalled>\n- [file a.md#0] 2026-12-01: queue\n</recalled>']);
+    const [run] = await db.sql<{ recalled: string[] }[]>`
+      SELECT context_manifest->'recalled' AS recalled FROM runs WHERE trigger_kind = 'message' AND trigger_ref = ${owner?.id ?? ''}`;
+    expect(run?.recalled).toEqual(['a.md#0']);
+  });
+
   it('each turn runs on the lane the picker names (D-293); with every lane refused the turn says so and nothing runs', async () => {
     const gate = { registry: m0Registry(), timeZone: 'UTC' };
     const picker = createLanePicker({ sql: db.sql, models: defaultModels(),

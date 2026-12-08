@@ -307,6 +307,13 @@ session's pack is the same plus the sender's `people/` file, built at activation
 card, the active directives) heads every user turn, so it never invalidates the cached prefix. The pack's item ids go
 into the run's `context_manifest`; there is no `session_reads` table. A Project Lead's pack is commit 11 of the plan.
 
+*As built (step 4b, D-341):* **recall on every turn.** Before each owner turn (web cockpit, Telegram, `sbrain chat`)
+orch runs `memory_search` on the owner's message and puts the hits the conversation has not seen (not in its pack, not
+recalled on an earlier turn, not one of its own turns; up to 10) into the user turn as a `<recalled>` block, after the
+live tail and before the message; nothing new means no block. An inbound session gets it once, on its item. Code only
+(`orch/recall.ts`); the ids shown go into the run's `context_manifest.recalled`. A change of topic finds its memory on
+the turn it happens, without `/new`, and the cached prefix is untouched.
+
 Every item carries its ID and its epistemic status (`[decision · confirmed · 2026-10-14]`, `[assumption ·
 proposed]`), and citations must name an item the agent actually read: that is about answers being right, not about
 trust. The v1.1 fencing of untrusted text and the session labels (§5.4) are removed; quoting external content in a

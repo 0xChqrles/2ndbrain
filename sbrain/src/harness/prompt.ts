@@ -131,9 +131,12 @@ export function liveTail(card: { id: string; body: string } | null, directives: 
   return lines.length === 0 ? '' : ['<live>', ...lines, '</live>'].join('\n');
 }
 
-/** The user turn with the live tail at its head (nothing when the tail is empty). */
-export function withLiveTail(tail: string, prompt: string): string {
-  return tail === '' ? prompt : `${tail}\n\n${prompt}`;
+/**
+ * The user turn: the live tail at its head, then the `<recalled>` block (orch/recall.ts, D-341), then the prompt;
+ * an empty tail or block is left out.
+ */
+export function withLiveTail(tail: string, prompt: string, recalled = ''): string {
+  return [tail, recalled, prompt].filter((p) => p !== '').join('\n\n');
 }
 
 /** Why a background session runs (orch/ports.ts AgentRunPurpose). */

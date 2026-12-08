@@ -85,9 +85,9 @@ export function createAgentRunPort(o: { sql: Sql; engine: LeadEngine; mcpUrl: st
       const where = i.cwd !== null ? { dir: i.cwd, release: async () => undefined } : await ownDir(i.agentId);
       // A native review takes no prompt: what to look for goes into the session's instructions (D-309).
       const native = i.review !== undefined && driver.engine === 'codex';
-      // The owner's directives head the prompt (the live tail, D-338); an inbound session's frozen pack is in the system
-      // prompt, from a file for the run.
-      const prompt = withLiveTail(liveTail(null, i.directives), i.prompt);
+      // The owner's directives head the prompt (the live tail, D-338), then an inbound session's recall (D-341); its
+      // frozen pack is in the system prompt, from a file for the run.
+      const prompt = withLiveTail(liveTail(null, i.directives), i.prompt, i.recalled ?? '');
       const packFile = i.pack ? join(o.dataDir, 'packs', `${i.pack.key}.md`) : undefined;
       const t = await runOneTurn(driver, { start: { kind: 'fresh' }, who: { agentId: i.agentId, purpose: i.purpose },
         sessionToken: i.sessionToken, mcpUrl: o.mcpUrl, cwd: where.dir, mode: 'quick', ...(i.model ? { model: i.model } : {}),

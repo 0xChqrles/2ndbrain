@@ -1,7 +1,8 @@
 // Conversations the owner holds with an agent from the web cockpit (M3, issue #44; D-203): a Project Lead, or an
 // agent without a repository, the main agent (plan A7, D-277, D-325). Same model as `sbrain chat` (§5.5): our tables are
 // canonical, every turn is a `messages` row, and the mode card and the L0 directives head every turn (the live tail,
-// D-338); a reply that breaks the mode card's machine parts is redone once. Every thread has a frozen pack (orch/pack.ts;
+// D-338), then the memory recalled on the owner's message (orch/recall.ts, D-341); a reply that breaks the mode
+// card's machine parts is redone once. Every thread has a frozen pack (orch/pack.ts;
 // a Project Lead's holds the handoffs it consumed, D-340), built at its first turn and passed byte for byte on every
 // turn, and one engine session, resumed turn to turn (threads.engine_session_id), for every agent (D-339). The turn runs
 // in serve, as the `lead.turn` job.
@@ -40,6 +41,7 @@ import { StepError } from '../runner/engine.js';
 import { DeferJobError, enqueue, PermanentJobError, type TaskName } from './jobs.js';
 import type { OwnerTurnPort } from './ports.js';
 import { threadPack } from './pack.js';
+import { turnRecall } from './recall.js';
 import { haltedActivation, loadOwnerSettings, runStep } from './support.js';
 import { appendMessage, enqueueThreadClose, openThread } from './threads.js';
 
@@ -351,6 +353,10 @@ export async function leadTurnStage(deps: OwnerTurnDeps, threadId: string, messa
   // Built here, before the run's row, so a failure is a job retry.
   const pack = await threadPack({ sql, knowledgeDir: deps.knowledgeDir, now, timeZone: (await loadOwnerSettings(sql, deps)).timeZone },
     threadId);
+  // Recall on the owner's message (D-341): memory the thread has not seen yet (not in its pack, not recalled on an
+  // earlier turn), after the live tail. Code only, before the run's row like the pack.
+  const recall = await turnRecall(sql, { threadId, agentId: t.agent_id, domain: t.domain, messageId, text: msg.text,
+    pack: pack.items });
   // The whole conversation so far (D-319).
   const history = msgs.slice(0, at).map((m) => ({ author: m.author, text: m.text }));
   // One run per owner message (agent, `message`, its id): its output is reused by a re-run, and its trigger keys the
@@ -363,7 +369,7 @@ export async function leadTurnStage(deps: OwnerTurnDeps, threadId: string, messa
       treeId: messageId, domain: t.domain,
       originChannel: t.surface === 'telegram' ? 'telegram' : 'web', priority: 'owner',
       crashAt: null, manifest: { thread: threadId, message: messageId, mode: card.id, history: history.length,
-        pack_hash: pack.hash, pack: pack.items },
+        pack_hash: pack.hash, pack: pack.items, recalled: recall.ids },
       pick: { route: 'lead', harness: 'claude', prefer: t.engine_lane, onExhausted: 'throw' } },
     async (auth) => {
       const lane = isClaudeLane(auth.lane) ? auth.lane : undefined;
@@ -371,7 +377,7 @@ export async function leadTurnStage(deps: OwnerTurnDeps, threadId: string, messa
       // conversation so far (harness/session.ts), never a resume across lanes (L9).
       let engineSessionId = resumableOn(t.engine_lane, lane) ? t.engine_session_id : null;
       const base = { threadId, agentId: t.agent_id, projectId: t.project_id, domain: t.domain, sessionToken: auth.sessionToken,
-        history, message: msg.text, mode: card, directives, pack: { text: pack.text, hash: pack.hash },
+        history, message: msg.text, mode: card, directives, pack: { text: pack.text, hash: pack.hash }, recalled: recall.block,
         ...(lane ? { lane } : {}) };
       const ask = async (redo: string | null): Promise<string> => {
         const r = await port.turn({ ...base, redo, engineSessionId });

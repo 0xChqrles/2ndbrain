@@ -169,6 +169,11 @@ export interface OwnerTurnInput {
    */
   pack: { text: string; hash: string } | null;
   /**
+   * The `<recalled>` block (orch/recall.ts, D-341): memory found for this message and not yet shown in the thread, after
+   * the live tail and before the message; '' when there is none.
+   */
+  recalled: string;
+  /**
    * The conversation's engine session (threads.engine_session_id, §5.5): every agent resumes it, so the earlier turns
    * are in its context (D-339); null on the first turn.
    */
@@ -219,6 +224,11 @@ export interface AgentRunInput {
    * `<data>/packs/<key>.md` for the run (removed after it). Absent: none.
    */
   pack?: { key: string; text: string };
+  /**
+   * An inbound session's `<recalled>` block (orch/recall.ts, D-341): memory found for the item, after the live tail and
+   * before the prompt. Absent or '': none.
+   */
+  recalled?: string;
   /** No progress for this long: the session is reaped as hung (SESSION_IDLE_MS, D-317); absent: no timer. */
   idleMs?: number | undefined;
   /** The job's lease-lost signal: aborted, the session is killed (another attempt may now own the activation). */

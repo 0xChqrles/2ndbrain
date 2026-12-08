@@ -67,8 +67,9 @@ export function createOwnerTurnPort(o: { sql: Sql; engine: LeadEngine; mcpUrl: s
       const t = await runAgentTurn(claudeDriver(engine), { sessionToken: i.sessionToken, mcpUrl: o.mcpUrl, cwd, mode: 'quick',
         idleMs: SESSION_IDLE_MS, engineSessionId: i.engineSessionId, ...(o.halted ? { halted: o.halted } : {}),
         systemAppend, systemAppendFile: join(o.dataDir, 'packs', `${i.threadId}.md`),
-        prompts: { resume: withLiveTail(tail, chatPrompt({ history: [], message: i.message, redo: i.redo })),
-          fresh: withLiveTail(tail, chatPrompt({ history: i.history, message: i.message, redo: i.redo })) } }).finally(release);
+        prompts: { resume: withLiveTail(tail, chatPrompt({ history: [], message: i.message, redo: i.redo }), i.recalled),
+          fresh: withLiveTail(tail, chatPrompt({ history: i.history, message: i.message, redo: i.redo }), i.recalled) } })
+        .finally(release);
       if (!t.ok) throw new Error(`${t.reason}: ${t.detail}`.slice(0, 300));
       return { text: t.text, engineSessionId: t.engineSessionId, usage: t.usage ?? null };
     },

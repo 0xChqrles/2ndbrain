@@ -107,6 +107,25 @@ describe.skipIf(!TEST_DB_URL)('inbound sessions (live database)', () => {
     expect(runs).toHaveLength(1);
   });
 
+  it('recall on the item, once: an earlier message elsewhere comes in <recalled>; the item itself does not (D-341)', async () => {
+    const word = `quokka${now.getTime()}`;
+    const earlierText = `The ${word} budget got approved.`;
+    await say(earlierText); // no question: not for action
+    await drain();
+    now = new Date(now.getTime() + 60_000);
+    const text = `Where is the ${word} budget?`;
+    await say(text);
+    await drain();
+    const [ev, earlier] = [await eventOf(text), await eventOf(earlierText)];
+    expect(runs).toHaveLength(1);
+    expect(runs[0]?.recalled).toContain(`[event ${earlier}]`);
+    expect(runs[0]?.recalled).not.toContain(`[event ${ev}]`);
+    const [run] = await db.sql<{ recalled: string[] }[]>`
+      SELECT context_manifest->'recalled' AS recalled FROM runs WHERE trigger_kind = 'inbound' AND trigger_ref = ${ev}`;
+    expect(run?.recalled).toContain(earlier);
+    expect(run?.recalled).not.toContain(ev);
+  });
+
   it('two messages on one thread: the second waits for the first, then is a no-op when the first saw it', async () => {
     const first = await say(`Is the deploy still on ${now.getTime()}?`);
     const second = await say(`And can you check the logs ${now.getTime()}?`, first.id);

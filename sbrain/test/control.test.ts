@@ -94,7 +94,7 @@ describe.skipIf(!TEST_DB_URL)('owner controls (live database)', () => {
       const filter = claimableTasks(orch);
       expect(await filter(TASKS)).toEqual(TASKS);
       await setPause(db.sql, { actor: 'owner:cli' });
-      expect(await filter(TASKS)).toEqual(['normalize', 'route', 'thread.close', 'lead.turn', 'telegram.reply']);
+      expect(await filter(TASKS)).toEqual(['normalize', 'route', 'thread.close', 'lead.turn', 'telegram.reply', 'knowledge.commit']);
       await setHalt(db.sql, { actor: 'owner:cli' });
       expect(await filter(TASKS)).toEqual(['normalize', 'route', 'telegram.reply']);
       // a queued inbound session waits: the worker never claims it

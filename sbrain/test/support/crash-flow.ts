@@ -2,7 +2,8 @@
 // (test/support/crash-child.ts): the replay harness's `main-flow` scenario (fixtures/scenarios/main-flow.json). Its
 // message, start time and Q-read cassette (stable ids, D-152), then one inbound session of the main agent (D-327) on
 // the fixture engine: a reply (message_draft, then message_send: chat.send, the two-phase executor path; D-334), a
-// commitment (commitment.record, the transactional one) and a note to the owner, through the real MCP endpoint. The
+// commitment (commitment.record, the transactional one) and a note to the owner, through the real MCP endpoint, and a
+// knowledge file written, which orch commits (knowledge.commit, D-342). The
 // Q-read never leaves the cassette: a miss fails closed. The follow-up's Q-read, which the scenario never recorded,
 // falls back to a script, and so does the Writer, which writes the brief as it is (the flow's texts are known).
 
@@ -26,6 +27,9 @@ export const FOLLOW_UP = 'Actually, could it also cover the weighted strategy?';
 export const REPLY = 'Hi Alex, yes, the new scheduling strategy is feasible by Friday.';
 export const FOLLOW_UP_REPLY = 'The weighted strategy is a separate piece of work; I will come back to you on it.';
 export const COMMITMENT = 'Support the new scheduling strategy by Friday';
+/** The knowledge file the first session writes (relative to its cwd, the knowledge root): one per-turn commit (D-342). */
+export const NOTE_PATH = 'topics/scheduling.md';
+export const NOTE_TEXT = '# Scheduling\n\n## Now\n\n- Alex asked for the new scheduling strategy; promised by Friday.\n';
 
 const script = createFakeEngine({
   writer: (input) => ({ v: 1, text: (input as { brief: string }).brief }),
@@ -83,7 +87,7 @@ export function crashAgentScript(): (ctx: { purpose: string; prompt: string }) =
         { name: 'notify_owner', arguments: { text: 'Told Alex the weighted strategy is separate work.' } },
       ] };
     }
-    return { text: 'Replied, recorded the commitment, told the owner.', calls: [
+    return { text: 'Replied, recorded the commitment, told the owner.', edits: [{ path: NOTE_PATH, text: NOTE_TEXT }], calls: [
       ...reply(REPLY),
       { name: 'action_submit', arguments: { type: 'commitment.record', idem: 'commitment',
         params: { side: 'me', text: COMMITMENT, due_at: '2026-12-04T17:00:00Z', thread_key: thread } } },

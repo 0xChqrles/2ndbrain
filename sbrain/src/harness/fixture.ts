@@ -3,6 +3,8 @@
 // the scripted `agentRunScript` (MCP tool calls over the real endpoint, D-327) or answers with `agentRunReply`, so CI
 // exercises the gate's tools (auth, the evaluated action, the outbox) without a model or the network.
 
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import { register } from '../core/children.js';
 import type { CodingAgentDriver } from './driver.js';
 
@@ -33,6 +35,11 @@ export interface FixtureEngine {
 export interface AgentScript {
   calls: readonly { name: string; arguments: Record<string, unknown> }[];
   text: string;
+  /**
+   * Files the session writes before its calls (`path` relative to its cwd), as Claude's Write tool would: each is a
+   * `Write` tool call whose path is in the turn's `touched` (the per-turn knowledge commit, D-342).
+   */
+  edits?: readonly { path: string; text: string }[];
   /** Thinking time before the first call, as a killable child (a halt can land mid-session, S-halt). */
   delayMs?: number;
 }
@@ -62,8 +69,17 @@ export function fixtureDriver(engine: FixtureEngine): CodingAgentDriver {
           const script = scripted ? await scripted(ctx) : null;
           let text: string;
           const toolCalls: string[] = [];
+          const touched: string[] = [];
           if (script !== null) {
             if ((script.delayMs ?? 0) > 0) await thinking(script.delayMs ?? 0, abort.signal);
+            for (const e of script.edits ?? []) {
+              const path = resolve(o.cwd, e.path);
+              mkdirSync(dirname(path), { recursive: true });
+              writeFileSync(path, e.text);
+              toolCalls.push('Write');
+              touched.push(path);
+              t.onEvent?.({ kind: 'tool_call', name: 'Write', item: 'tool_use', paths: [path] });
+            }
             const mcp = mcpClient(o.mcpUrl, o.sessionToken, abort.signal);
             await mcp.init();
             let draftId = ''; // the last message_draft's, for `{{draft_id}}` in a later call (message_send, D-334)
@@ -85,7 +101,7 @@ export function fixtureDriver(engine: FixtureEngine): CodingAgentDriver {
             throw new Error('background agent runs need the claude-cli engine');
           }
           t.onEvent?.({ kind: 'finished', isError: false });
-          return { ok: true, text, toolCalls, durationMs: Date.now() - started };
+          return { ok: true, text, toolCalls, durationMs: Date.now() - started, ...(touched.length > 0 ? { touched } : {}) };
         },
         interrupt: () => abort.abort(),
         usage: () => null,

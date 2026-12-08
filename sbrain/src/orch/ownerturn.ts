@@ -40,6 +40,7 @@ import { exhaustedText, type LanePicker } from '../llmproxy/picker.js';
 import { StepError } from '../runner/engine.js';
 import { DeferJobError, enqueue, PermanentJobError, type TaskName } from './jobs.js';
 import type { OwnerTurnPort } from './ports.js';
+import { enqueueKnowledgeCommit } from './knowledge.js';
 import { threadPack } from './pack.js';
 import { turnRecall } from './recall.js';
 import { haltedActivation, loadOwnerSettings, runStep } from './support.js';
@@ -281,7 +282,9 @@ export async function closeIdleTopicThreads(sql: Sql, now: Date): Promise<number
 
 const TurnOutput = z.object({ text: z.string(), engine_session_id: z.uuid().nullable(),
   /** The lane engine_session_id lives on (absent in outputs stored before the pool). */
-  engine_lane: z.enum(LANES).nullable().optional() });
+  engine_lane: z.enum(LANES).nullable().optional(),
+  /** The files the turn's edits named (D-342): committed with the reply; absent in outputs stored before it. */
+  touched: z.array(z.string()).optional() });
 
 /**
  * Whether a thread's engine session may be resumed on this turn's lane (plan L9): only on the lane it lives on. A
@@ -379,10 +382,12 @@ export async function leadTurnStage(deps: OwnerTurnDeps, threadId: string, messa
       const base = { threadId, agentId: t.agent_id, projectId: t.project_id, domain: t.domain, sessionToken: auth.sessionToken,
         history, message: msg.text, mode: card, directives, pack: { text: pack.text, hash: pack.hash }, recalled: recall.block,
         ...(lane ? { lane } : {}) };
+      const touched = new Set<string>();
       const ask = async (redo: string | null): Promise<string> => {
         const r = await port.turn({ ...base, redo, engineSessionId });
         if (r.engineSessionId !== undefined && r.engineSessionId !== null) engineSessionId = r.engineSessionId;
         if (r.usage) auth.onUsage?.(r.usage);
+        for (const p of r.touched ?? []) touched.add(p);
         return r.text;
       };
       let text = await ask(null);
@@ -392,7 +397,8 @@ export async function leadTurnStage(deps: OwnerTurnDeps, threadId: string, messa
         const still = validateReply(card, text);
         if (still.length > 0) deps.log?.warn('reply still breaks the mode card', { thread: threadId, mode: card.id, problems: still.length });
       }
-      return { text, engine_session_id: engineSessionId, engine_lane: lane ?? t.engine_lane };
+      return { text, engine_session_id: engineSessionId, engine_lane: lane ?? t.engine_lane,
+        ...(touched.size > 0 ? { touched: [...touched] } : {}) };
     }, (o) => TurnOutput.parse(o) as unknown as JsonObject));
   } catch (err) {
     if (!(err instanceof StepError && err.code === 'exhausted')) throw err;
@@ -407,9 +413,13 @@ export async function leadTurnStage(deps: OwnerTurnDeps, threadId: string, messa
   }
   const text = out.text;
   // Stamped on the injected clock, like the owner's message, so the idle checks compare one clock (not the DB's).
-  // Right after the owner's message, before any message queued while the agent answered (D-317).
+  // Right after the owner's message, before any message queued while the agent answered (D-317). The knowledge files
+  // the turn edited are committed by a job enqueued with the reply (D-342).
   await appendMessage(sql, threadId, { author: 'agent', text, mode: card.id, at: deps.gate.now?.() ?? new Date(), afterSeq: msg.seq },
-    telegram === null ? undefined : async (tx) => { await enqueueReply(tx, threadId, messageId, telegram); });
+    async (tx) => {
+      await enqueueKnowledgeCommit(tx, deps.knowledgeDir, out.touched, `turn:${messageId}`, `thread ${threadId} turn ${msg.seq}`);
+      if (telegram !== null) await enqueueReply(tx, threadId, messageId, telegram);
+    });
   if (telegram !== null) return; // the telegram.reply job pushes it
   try {
     await port.replied?.({ threadId, agentId: t.agent_id, text, telegram: null });

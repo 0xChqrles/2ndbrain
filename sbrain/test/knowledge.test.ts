@@ -1,9 +1,10 @@
 // The knowledge repository (D-279, D-337): `sbrain serve` creates `<instance>/knowledge` as a git repository with the
 // memory layout (MEMORY.md §8.1); `sbrain knowledge migrate` moves the step-2 dossiers to `topics/`; a person's file is
-// found by its entity line. Then the search index over it (D-336).
+// found by its entity line. Then the search index over it (D-336), and the commit queue: a turn's edits, committed by
+// orch, only those paths, one commit at a time (D-342).
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,7 +12,16 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { agentWorkdir, readAgentDefinitions } from '../src/core/agents.js';
 import { ensureKnowledgeRepo, ensurePersonFile, ensureProjectDir, findPersonFile, migrateKnowledge, personSlug }
   from '../src/harness/knowledge.js';
-import { fileScope, reindex, splitSections } from '../src/orch/knowledge.js';
+import { killAll, liveCount } from '../src/core/children.js';
+import { planACredentials } from '../src/core/lanes.js';
+import { m0Registry } from '../src/gate/actions.js';
+import type { GateDeps } from '../src/gate/gateway.js';
+import { DeferJobError, runOneJob } from '../src/orch/jobs.js';
+import { commitPaths, fileScope, git as git2, knowledgePaths, reindex, removeStaleIndexLock, splitSections } from '../src/orch/knowledge.js';
+import { leadTurnStage, openAppThread, postOwnerMessage } from '../src/orch/ownerturn.js';
+import { pipelineHandlers } from '../src/orch/start.js';
+import type { OrchDeps } from '../src/orch/support.js';
+import { createOwnerTurnPort } from '../src/serve/ownerturn.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 
 const SYSTEM_DIR = fileURLToPath(new URL('../../system/', import.meta.url));
@@ -177,5 +187,171 @@ describe.skipIf(!TEST_DB_URL)('knowledge search index: reindex (live database)',
     await db.sql`UPDATE knowledge_index SET head = ${'f'.repeat(40)}`;
     expect(await reindex(db.sql, dir)).toMatchObject({ head, full: true, paths: 4 });
     expect(await rows()).toHaveLength(4);
+  });
+});
+
+describe('the commit queue (D-342)', () => {
+  const repo = (name: string): string => {
+    const dir = join(tmp, 'commits', name);
+    expect(ensureKnowledgeRepo(dir).error).toBeNull();
+    return dir;
+  };
+  const subjects = (dir: string): string[] => git(dir, 'log', '--format=%s').split('\n');
+
+  it('keeps a turn\'s paths inside the repository, relative, never under .git', () => {
+    const dir = join(tmp, 'paths', 'knowledge');
+    expect(knowledgePaths(dir, [join(dir, 'people/sam.md'), join(dir, 'topics', '..', 'MEMORY.md'), join(tmp, 'paths', 'elsewhere.md'),
+      join(dir, '.git', 'config'), dir, join(dir, 'people/sam.md'), '/etc/passwd'])).toEqual(['MEMORY.md', 'people/sam.md']);
+    expect(knowledgePaths(dir, [])).toEqual([]);
+  });
+
+  it('commits only the turn\'s paths; another session\'s edits, staged or not, stay out', async () => {
+    const dir = repo('only');
+    writeFileSync(join(dir, 'MEMORY.md'), '# Memory\n\n## Now\n- the turn\'s edit\n');
+    mkdirSync(join(dir, 'people'), { recursive: true });
+    writeFileSync(join(dir, 'people', 'sam.md'), '# Sam\n');
+    writeFileSync(join(dir, 'USER.md'), '# User\nanother session, unstaged\n');
+    writeFileSync(join(dir, 'STYLE.md'), '# Style\nanother session, staged\n');
+    spawnSync('git', ['-C', dir, 'add', 'STYLE.md']);
+    rmSync(join(dir, 'research', '.gitkeep'));
+    const c = await commitPaths(dir, ['MEMORY.md', 'people/sam.md', 'research/.gitkeep', 'topics/never-written.md'], 'thread t turn 1');
+    expect(c).toBe(git(dir, 'rev-parse', 'HEAD'));
+    expect(subjects(dir)[0]).toBe('thread t turn 1');
+    expect(git(dir, 'show', '--name-status', '--format=', 'HEAD').split('\n').sort())
+      .toEqual(['A\tpeople/sam.md', 'D\tresearch/.gitkeep', 'M\tMEMORY.md']);
+    // The other session's files: unchanged in the index and the tree, uncommitted.
+    expect(git(dir, 'status', '--porcelain', '--', 'USER.md', 'STYLE.md')).toBe('M  STYLE.md\n M USER.md'.trim());
+    // Nothing left to commit: a re-run is a success that makes no commit.
+    expect(await commitPaths(dir, ['MEMORY.md', 'people/sam.md'], 'thread t turn 1')).toBeNull();
+    expect(await commitPaths(dir, [], 'empty')).toBeNull();
+    expect(await commitPaths(join(tmp, 'commits', 'not-a-repo'), ['x.md'], 'none')).toBeNull();
+    // An edit put back as it was at HEAD is nothing to commit either.
+    const before = readFileSync(join(dir, 'MEMORY.md'), 'utf8');
+    writeFileSync(join(dir, 'MEMORY.md'), 'scratch');
+    spawnSync('git', ['-C', dir, 'add', 'MEMORY.md']);
+    writeFileSync(join(dir, 'MEMORY.md'), before);
+    expect(await commitPaths(dir, ['MEMORY.md'], 'undone')).toBeNull();
+    expect(subjects(dir)).toHaveLength(2);
+  });
+
+  it('two commits at once both land, one after the other (acceptance 12, first half)', async () => {
+    const dir = repo('two');
+    writeFileSync(join(dir, 'USER.md'), '# User\none\n');
+    writeFileSync(join(dir, 'STYLE.md'), '# Style\ntwo\n');
+    const [a, b] = await Promise.all([commitPaths(dir, ['USER.md'], 'thread a turn 1'), commitPaths(dir, ['STYLE.md'], 'thread b turn 1')]);
+    expect(a).not.toBeNull();
+    expect(b).not.toBeNull();
+    expect(subjects(dir).slice(0, 2).sort()).toEqual(['thread a turn 1', 'thread b turn 1']);
+    expect(git(dir, 'status', '--porcelain')).toBe('');
+  });
+
+  it('another git holding index.lock defers the job; boot recovery removes a stale one', async () => {
+    const dir = repo('locked');
+    writeFileSync(join(dir, 'USER.md'), '# User\nlocked\n');
+    writeFileSync(join(dir, '.git', 'index.lock'), '');
+    await expect(commitPaths(dir, ['USER.md'], 'locked')).rejects.toBeInstanceOf(DeferJobError);
+    expect(removeStaleIndexLock(dir)).toBe(true);
+    expect(removeStaleIndexLock(dir)).toBe(false);
+    expect(await commitPaths(dir, ['USER.md'], 'unlocked')).not.toBeNull();
+  });
+
+  it('a git child is registered: a halt kills it', async () => {
+    const dir = repo('halt');
+    const before = liveCount();
+    const run = git2(dir, ['-c', 'alias.hold=!sleep 5 </dev/null >/dev/null 2>&1', 'hold']);
+    for (let i = 0; i < 100 && liveCount() === before; i++) await new Promise((r) => setTimeout(r, 10));
+    expect(liveCount()).toBe(before + 1);
+    const t0 = Date.now();
+    killAll();
+    expect(await run).toBeNull();
+    expect(Date.now() - t0).toBeLessThan(1_000);
+  });
+});
+
+describe.skipIf(!TEST_DB_URL)('the commit queue: per-turn commits (live database)', () => {
+  let db: FreshDb;
+  const scratch = mkdtempSync(join(tmpdir(), 'sbrain-commit-turn-'));
+  const dir = join(scratch, 'knowledge');
+  beforeAll(async () => {
+    db = await freshDb();
+    await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES
+      ('main', 'main', 'agent', ${db.sql.json({ workdir: 'knowledge', default_mode: 'quick' })}, ${'0'.repeat(64)})
+      ON CONFLICT (id) DO NOTHING`;
+    expect(ensureKnowledgeRepo(dir).error).toBeNull();
+    await reindex(db.sql, dir);
+  });
+  afterAll(async () => {
+    rmSync(scratch, { recursive: true, force: true });
+    await db.drop();
+  });
+
+  it('an owner turn\'s Write and Edit calls become one knowledge.commit job with the reply; the job commits them and reindexes', async () => {
+    // A stand-in Claude CLI: a Write inside the repository, an Edit outside it, then the reply.
+    const inside = join(dir, 'people', 'sam.md');
+    const outside = join(scratch, 'elsewhere.md');
+    const js = join(scratch, 'claude-edit.cjs');
+    writeFileSync(js, `
+      const fs = require('node:fs');
+      let input = '';
+      process.stdin.on('data', (c) => { input += c; });
+      process.stdin.on('end', () => {
+        fs.mkdirSync(${JSON.stringify(join(dir, 'people'))}, { recursive: true });
+        fs.writeFileSync(${JSON.stringify(inside)}, '# Sam\\n\\n## Now\\n- prefers mornings\\n');
+        fs.writeFileSync(${JSON.stringify(outside)}, 'not memory\\n');
+        const line = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
+        line({ type: 'system', subtype: 'init', model: 'claude-opus-5-5' });
+        line({ type: 'assistant', message: { id: 'm1', content: [
+          { type: 'tool_use', id: 't1', name: 'Write', input: { file_path: ${JSON.stringify(inside)}, content: 'x' } },
+          { type: 'tool_use', id: 't2', name: 'Edit', input: { file_path: ${JSON.stringify(outside)}, old_string: 'a', new_string: 'b' } },
+          { type: 'tool_use', id: 't3', name: 'Bash', input: { command: 'ls' } }] } });
+        line({ type: 'result', subtype: 'success', is_error: false, result: 'Noted Sam.' });
+      });`);
+    const bin = join(scratch, 'claude-edit');
+    writeFileSync(bin, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(js)} "$@"\n`);
+    chmodSync(bin, 0o755);
+    // Another session's edit, uncommitted: it stays out of the turn's commit.
+    writeFileSync(join(dir, 'USER.md'), '# User\nanother session\n');
+    const gate: GateDeps = { registry: m0Registry(), timeZone: 'UTC' };
+    const port = createOwnerTurnPort({ sql: db.sql, engine: { kind: 'claude-cli', proxyUrl: 'http://127.0.0.1:1',
+      credentials: planACredentials('sk-ant-oat01-fake-test-token'), claudeBin: bin }, mcpUrl: 'http://127.0.0.1:1/mcp',
+    mirrorsDir: join(scratch, 'mirrors'), worktreesDir: join(scratch, 'worktrees'), knowledgeDir: dir, dataDir: join(scratch, 'data'),
+    systemDir: SYSTEM_DIR });
+    const opened = await openAppThread(db.sql, gate, { agentId: 'main', mode: 'quick' });
+    if (!opened.ok) throw new Error(opened.reason);
+    const m = await postOwnerMessage(db.sql, opened.threadId, { text: 'Sam prefers mornings.', now: new Date() });
+    if (!m.ok) throw new Error(m.reason);
+    await leadTurnStage({ sql: db.sql, gate, ownerTurn: port, knowledgeDir: dir }, opened.threadId, m.messageId);
+    await db.sql`UPDATE jobs SET status = 'done' WHERE task = 'lead.turn'`;
+    const jobs = await db.sql<{ payload: { paths: string[]; message: string }; job_key: string }[]>`
+      SELECT payload, job_key FROM jobs WHERE task = 'knowledge.commit'`;
+    expect(jobs).toEqual([{ payload: { paths: ['people/sam.md'], message: `thread ${opened.threadId} turn 1` },
+      job_key: `knowledge:commit:turn:${m.messageId}` }]);
+    const [run] = await db.sql<{ touched: string[] }[]>`SELECT output->'touched' AS touched FROM runs WHERE trigger_kind = 'message'`;
+    expect(run?.touched).toEqual([inside, outside]);
+
+    // The job (serve's handler): the commit, then the index at the new HEAD.
+    const deps = { sql: db.sql, gate, now: () => new Date(), steps: {}, knowledgeDir: dir } as unknown as OrchDeps;
+    const commit = pipelineHandlers(deps)['knowledge.commit'];
+    if (!commit) throw new Error('no knowledge.commit handler');
+    const handlers = { 'knowledge.commit': commit };
+    expect(await runOneJob(db.sql, { handlers })).toBe('done');
+    expect(git(dir, 'log', '-1', '--format=%s')).toBe(`thread ${opened.threadId} turn 1`);
+    expect(git(dir, 'show', '--name-only', '--format=', 'HEAD')).toBe('people/sam.md');
+    expect(git(dir, 'status', '--porcelain')).toBe('M USER.md');
+    const [idx] = await db.sql<{ head: string }[]>`SELECT head FROM knowledge_index`;
+    expect(idx?.head).toBe(git(dir, 'rev-parse', 'HEAD'));
+    expect(await db.sql`SELECT path FROM knowledge_files WHERE path = 'people/sam.md' AND section = 1`).toEqual([{ path: 'people/sam.md' }]);
+
+    // An index.lock defers the job without spending an attempt; once it is gone, a re-run is a no-op.
+    await db.sql`INSERT INTO jobs (task, payload, job_key) SELECT task, payload, job_key FROM jobs WHERE task = 'knowledge.commit'`;
+    writeFileSync(join(dir, '.git', 'index.lock'), '');
+    writeFileSync(inside, '# Sam\n\n## Now\n- prefers afternoons\n');
+    expect(await runOneJob(db.sql, { handlers })).toBe('retry');
+    expect(await db.sql`SELECT status, attempts FROM jobs WHERE task = 'knowledge.commit' AND status <> 'done'`)
+      .toEqual([{ status: 'queued', attempts: 0 }]);
+    rmSync(join(dir, '.git', 'index.lock'));
+    await db.sql`UPDATE jobs SET run_at = now() WHERE status = 'queued'`;
+    expect(await runOneJob(db.sql, { handlers })).toBe('done');
+    expect(git(dir, 'rev-list', '--count', 'HEAD')).toBe('3');
   });
 });

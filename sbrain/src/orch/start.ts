@@ -1,9 +1,9 @@
 // Orch as a module of `sbrain serve` (docs/m0-runtime.md): the job worker running the pipeline handlers, a second
 // worker for missions, a third for the other background sessions (heartbeat wakes, inbound sessions, mission reviews,
-// D-282), a fourth for the owner's turns (D-284). Each worker runs every job it claims at once: no concurrency
-// cap (D-317); the separation only keeps each kind's claim loop apart. Plus
-// the timers: the gate's outbox every second, the expiry and reconciliation sweeps every minute, and, when the
-// entrypoint turns it on, the heartbeat (plan A8, D-281).
+// D-282), a fourth for the owner's turns (D-284), a fifth for the knowledge commits (D-342). Each worker runs every job
+// it claims at once: no concurrency cap (D-317); the separation only keeps each kind's claim loop apart. Plus the
+// timers: the gate's outbox every second, the expiry and reconciliation sweeps every minute, and, when the entrypoint
+// turns it on, the heartbeat (plan A8, D-281).
 
 import { z } from 'zod';
 import { closeAndNotify } from './threads.js';
@@ -18,7 +18,7 @@ import { heartbeatStage, heartbeatTick } from './heartbeat.js';
 import { inboundStage, sendOutcomes, stoppedByHalt } from './inbound.js';
 import { missionReportStage, missionRunStage, missionSweep, missionXreviewStage } from './missions.js';
 import { normalizeStage, qreadStage, routeStage } from './stages.js';
-import { reindex } from './knowledge.js';
+import { knowledgeCommitStage, reindex } from './knowledge.js';
 import type { OrchDeps } from './support.js';
 
 const Uuid = z.uuid();
@@ -64,6 +64,10 @@ export function pipelineHandlers(deps: OrchDeps): Handlers {
     // A mission that committed code is first reviewed by the other vendor (§10.7, D-309), then reported.
     'mission.xreview': async (j) => { await missionXreviewStage(deps, payload(z.object({ mission_id: Uuid }), j).mission_id, j.signal); },
     'mission.report': async (j) => { await missionReportStage(deps, payload(z.object({ mission_id: Uuid }), j).mission_id, j.signal); },
+    // The knowledge files a turn edited, committed (only them, one commit at a time), then indexed (D-342).
+    'knowledge.commit': async (j) => {
+      await knowledgeCommitStage(deps, payload(z.object({ paths: z.array(z.string().min(1)), message: z.string().min(1) }), j));
+    },
   };
 }
 
@@ -73,6 +77,8 @@ export const MISSION_TASKS: readonly TaskName[] = ['mission.run'];
 export const BACKGROUND_TASKS: readonly TaskName[] = ['heartbeat', 'inbound', 'mission.xreview', 'mission.report'];
 /** Owner turns (each as long as the agent works, D-317): a worker of their own (D-284 (13)). */
 export const SESSION_TASKS: readonly TaskName[] = ['lead.turn'];
+/** The knowledge commits (D-342): a worker of their own, so a commit never waits behind a pipeline stage's claim. */
+export const COMMIT_TASKS: readonly TaskName[] = ['knowledge.commit'];
 
 /** One outbox pass, then the halt list and the failed sends, then the notifications whose time came are delivered. */
 export async function outboxTick(deps: OrchDeps): Promise<void> {
@@ -113,7 +119,7 @@ export function startOrch(deps: StartOrchOptions): Stoppable {
   const all = pipelineHandlers(deps);
   const chosen: Handlers = deps.tasks === undefined ? all
     : Object.fromEntries(deps.tasks.flatMap((t) => (all[t] ? [[t, all[t]]] : [])));
-  const own = new Set<TaskName>([...MISSION_TASKS, ...BACKGROUND_TASKS, ...SESSION_TASKS]);
+  const own = new Set<TaskName>([...MISSION_TASKS, ...BACKGROUND_TASKS, ...SESSION_TASKS, ...COMMIT_TASKS]);
   const pick = (f: (t: TaskName) => boolean): Handlers => Object.fromEntries(Object.entries(chosen).filter(([t]) => f(t as TaskName)));
   const common = { taskFilter: claimableTasks(deps), pollMs: deps.pollMs ?? 250, ...(deps.log ? { log: deps.log } : {}) };
   const worker = startWorker(deps.sql, { handlers: pick((t) => !own.has(t)), ...common });
@@ -122,6 +128,7 @@ export function startOrch(deps: StartOrchOptions): Stoppable {
   const missionWorker = side(pick((t) => MISSION_TASKS.includes(t)));
   const backgroundWorker = side(pick((t) => BACKGROUND_TASKS.includes(t)));
   const sessionWorker = side(pick((t) => SESSION_TASKS.includes(t)));
+  const commitWorker = side(pick((t) => COMMIT_TASKS.includes(t)));
   const inFlight = new Set<Promise<void>>();
   const every = (ms: number, name: string, fn: () => Promise<void>): NodeJS.Timeout => {
     let busy = false;
@@ -154,7 +161,8 @@ export function startOrch(deps: StartOrchOptions): Stoppable {
     async stop() {
       for (const t of timers) clearInterval(t);
       await Promise.all([...inFlight]);
-      await Promise.all([worker.stop(), missionWorker?.stop(), backgroundWorker?.stop(), sessionWorker?.stop()]);
+      await Promise.all([worker.stop(), missionWorker?.stop(), backgroundWorker?.stop(), sessionWorker?.stop(),
+        commitWorker?.stop()]);
     },
   };
 }

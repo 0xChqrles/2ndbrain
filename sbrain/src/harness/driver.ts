@@ -15,6 +15,7 @@
 // The owner's TUI (./attach.ts) stays on Claude's own launch: it runs interactively, and its threads resume Claude
 // transcripts (plan L7).
 
+import { resolve } from 'node:path';
 import type { ClaudeLane } from '../core/lanes.js';
 import type { Effort } from '../runner/models.js';
 import { claudeDriver } from './claude-driver.js';
@@ -87,11 +88,13 @@ export interface DriverReviewTarget {
 /**
  * What a turn reports while it runs: metadata only, never content (a mission's are stored in mission_events, plan M3,
  * D-308). `item`: the engine's item type for the call (Claude `tool_use`; Codex `commandExecution`, `mcpToolCall`,
- * `fileChange`, …). `status`: how the turn ended in the engine's words (Codex's turn status, Claude's result subtype).
+ * `fileChange`, …). `paths`: the files a file-editing call names (Claude's Edit, Write and NotebookEdit; Codex's
+ * `fileChange`), as the engine gave them (D-342). `status`: how the turn ended in the engine's words (Codex's turn
+ * status, Claude's result subtype).
  */
 export type DriverEvent =
   | { kind: 'started'; model: string }
-  | { kind: 'tool_call'; name: string; item?: string }
+  | { kind: 'tool_call'; name: string; item?: string; paths?: string[] }
   /** The engine served the turn with another model than asked (Codex `model/rerouted`): a floor event (plan C6). */
   | { kind: 'rerouted'; from: string; to: string; reason: string }
   | { kind: 'finished'; isError: boolean; status?: string };
@@ -105,11 +108,16 @@ export interface SessionUsage {
   cacheWriteTokens: number;
 }
 
-/** `usage`: what this turn used, as the engine reported it (the proxy ledger stays the metering authority). */
+/**
+ * `usage`: what this turn used, as the engine reported it (the proxy ledger stays the metering authority). `touched`:
+ * the absolute paths the turn's file-editing calls named (resolved against the session's cwd), for the per-turn
+ * knowledge commit (D-342); absent: none, or an engine that reports none (edits through the shell are not in it).
+ */
 export type DriverTurnResult =
-  | { ok: true; text: string; toolCalls: string[]; durationMs: number; usage?: SessionUsage }
+  | { ok: true; text: string; toolCalls: string[]; durationMs: number; usage?: SessionUsage; touched?: string[] }
   /** `toolCalls`: what the turn did before it failed (a resume that failed after acting is not re-run, ./session.ts). */
   | { ok: false; reason: 'timeout' | 'no_reply' | 'failed'; detail: string; durationMs: number; toolCalls: string[]; usage?: SessionUsage;
+      touched?: string[];
       /** The engine's error class when it gave one (Codex `codexErrorInfo`, e.g. `usageLimitExceeded`; D-312). */
       errorInfo?: string };
 
@@ -154,6 +162,11 @@ export interface CodingAgentDriver {
   readonly engine: DriverEngine;
   /** Opens a session; may throw (a lane that is not configured, a fixture with no scripted reply) before any turn runs. */
   open(o: DriverOpen): Promise<DriverSession>;
+}
+
+/** The distinct paths `raw` names, made absolute against `cwd` (a turn's `touched`). */
+export function touchedPaths(cwd: string, raw: Iterable<string>): string[] {
+  return [...new Set([...raw].filter((p) => p !== '').map((p) => resolve(cwd, p)))];
 }
 
 /**

@@ -71,7 +71,7 @@ export function createOwnerTurnPort(o: { sql: Sql; engine: LeadEngine; mcpUrl: s
           fresh: withLiveTail(tail, chatPrompt({ history: i.history, message: i.message, redo: i.redo }), i.recalled) } })
         .finally(release);
       if (!t.ok) throw new Error(`${t.reason}: ${t.detail}`.slice(0, 300));
-      return { text: t.text, engineSessionId: t.engineSessionId, usage: t.usage ?? null };
+      return { text: t.text, engineSessionId: t.engineSessionId, usage: t.usage ?? null, ...(t.touched ? { touched: t.touched } : {}) };
     },
     ...(o.replied ? { replied: o.replied } : {}),
   };

@@ -69,7 +69,7 @@ import { pgMeterStore } from './llmproxy/store.js';
 import type { Notifier, OwnerTurnPort } from './orch/ports.js';
 import { ensureKnowledgeRepo } from './harness/knowledge.js';
 import { listProjects } from './orch/projects.js';
-import { reindex } from './orch/knowledge.js';
+import { reindex, removeStaleIndexLock } from './orch/knowledge.js';
 import { requeueOrphanedJobs } from './orch/jobs.js';
 import { startOrch, type StartOrchOptions } from './orch/start.js';
 import { abandonOrphanedRuns } from './orch/support.js';
@@ -180,17 +180,19 @@ async function acquireServeLock(sql: Sql, waitMs: number): Promise<ReservedSql> 
 /**
  * Boot recovery (#17; ARCHITECTURE.md §13.2): with the lock held, whatever is still in flight was left by a process
  * that died. Its jobs are queued again now (not after their 60 s lease), its runs marked abandoned, its sessions
- * closed and its `executing` executions reconciled (a lookup, never a re-run). The agents'
+ * closed, its `executing` executions reconciled (a lookup, never a re-run) and a stale knowledge `index.lock` removed. The agents'
  * worktrees are kept (they hold uncommitted work, D-273): only the bases forget worktrees whose directory is gone.
  */
-async function recoverOrphans(sql: Sql, gate: GateDeps, log: Logger, mirrorsDir: string): Promise<void> {
+async function recoverOrphans(sql: Sql, gate: GateDeps, log: Logger, mirrorsDir: string, knowledgeDir: string): Promise<void> {
   const jobs = await requeueOrphanedJobs(sql);
   const runs = await abandonOrphanedRuns(sql);
   const g = await recoverAtBoot(sql, gate);
   await pruneWorktrees(mirrorsDir);
-  if (jobs + runs + g.sessions + g.reconciled.length > 0) {
+  // A knowledge commit killed mid-git leaves `.git/index.lock`, which would defer every later commit (D-342).
+  const lock = removeStaleIndexLock(knowledgeDir);
+  if (jobs + runs + g.sessions + g.reconciled.length > 0 || lock) {
     log.warn('boot recovery: work left by a dead process', { jobs, runs, sessions: g.sessions,
-      reconciled: g.reconciled.map((r) => r.status).join(',') });
+      reconciled: g.reconciled.map((r) => r.status).join(','), index_lock: lock });
   }
 }
 
@@ -257,7 +259,7 @@ export async function startServe(o: ServeOptions): Promise<Served> {
   };
   const systemDir = o.systemDir ?? systemDirPath(loadInstanceConfig({}));
   try {
-    await recoverOrphans(sql, gate, log, o.mirrorsDir);
+    await recoverOrphans(sql, gate, log, o.mirrorsDir, o.knowledgeDir ?? defaultKnowledgeDir(o.dataDir));
     // The agent definitions (system/agents/*.md) become their rows, so an edit applies after a restart (plan A5).
     const agents = await loadAgents(sql, systemDir);
     for (const e of agents.errors) log.error('agent definition skipped', { error: e.slice(0, 300) });

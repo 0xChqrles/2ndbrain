@@ -10,7 +10,7 @@
 //      action and one main agent session (D-327) replies (a Writer draft, then message_send, D-334), records the
 //      commitment and tells the owner, through the real MCP endpoint; both actions execute at once (D-241, D-318)
 //      and the note reaches the owner in its window. In the `followUp` flow Alex then asks again in the thread and the
-//      follow-up's own session answers;
+//      follow-up's own session answers. The first session also writes a knowledge file, which orch commits (D-342);
 //   3. the child must SIGKILL itself at the point (a point the flow never reaches fails the test);
 //   4. restart it without the variable (boot recovery takes over) and drive the flow to its end;
 //   5. re-enqueue every completed job (same task, payload and key) and let them run;
@@ -31,7 +31,7 @@
 // A child process and two boots per scenario (about 30 s for the file on 4 cores, five runs in parallel):
 // `SBRAIN_SKIP_CRASH=1 pnpm test` skips it, `pnpm test:crash` runs it alone.
 
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -43,7 +43,7 @@ import { CRASH_POINTS, parseCrashAt, type CrashPoint } from '../src/core/crash.j
 import type { Sql } from '../src/core/db.js';
 import { buildSyntheticRepo, mirrorDir } from '../src/harness/repo.js';
 import { loadWorld, seedWorld } from '../src/orch/world.js';
-import { COMMITMENT, FOLLOW_UP, FOLLOW_UP_REPLY, OWNER, REPLY, T, TEXT } from './support/crash-flow.js';
+import { COMMITMENT, FOLLOW_UP, FOLLOW_UP_REPLY, NOTE_PATH, NOTE_TEXT, OWNER, REPLY, T, TEXT } from './support/crash-flow.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 import { TelegramBotMock, type MockCall } from './support/telegram-bot-mock.js';
 
@@ -80,7 +80,8 @@ const HITS: Record<Flow, Partial<Record<CrashPoint, number>>> = {
   main: {
     'gate.commitment.after_insert': 1, 'gate.draft.after_store': 1, 'gate.outbox.after_auto_checks': 2,
     'gate.outbox.after_claim': 2, 'gate.outbox.after_execute': 2, 'gate.propose.after_bind_claims': 2,
-    'gate.send.after_propose': 1, 'orch.inbound.after_run': 1, 'orch.job.after_claim': 4, 'orch.job.before_complete': 4,
+    'gate.send.after_propose': 1, 'orch.commit.after_git_commit': 1, 'orch.inbound.after_run': 1, 'orch.job.after_claim': 5,
+    'orch.job.before_complete': 5,
     'orch.normalize.after_stage_write': 1, 'orch.notifier.after_write': 1, 'orch.notifier.release.after_decide': 1,
     'orch.qread.after_stage_write': 1, 'orch.route.after_stage_write': 1, 'orch.step.qreader.after_model_call': 1,
     'orch.step.writer.after_model_call': 1,
@@ -88,7 +89,8 @@ const HITS: Record<Flow, Partial<Record<CrashPoint, number>>> = {
   followUp: {
     'gate.commitment.after_insert': 1, 'gate.draft.after_store': 2, 'gate.outbox.after_auto_checks': 3,
     'gate.outbox.after_claim': 3, 'gate.outbox.after_execute': 3, 'gate.propose.after_bind_claims': 3,
-    'gate.send.after_propose': 2, 'orch.inbound.after_run': 2, 'orch.job.after_claim': 8, 'orch.job.before_complete': 8,
+    'gate.send.after_propose': 2, 'orch.commit.after_git_commit': 1, 'orch.inbound.after_run': 2, 'orch.job.after_claim': 9,
+    'orch.job.before_complete': 9,
     'orch.normalize.after_stage_write': 2, 'orch.notifier.after_write': 2, 'orch.notifier.release.after_decide': 2,
     'orch.qread.after_stage_write': 2, 'orch.route.after_stage_write': 2, 'orch.step.qreader.after_model_call': 2,
     'orch.step.writer.after_model_call': 2,
@@ -286,7 +288,8 @@ async function waitFor(what: string, fn: () => Promise<boolean>, ms: number, tic
 
 // ─────────────────────────────── the end state ───────────────────────────────
 
-async function assertExactlyOnce(expect: Expect, sql: Sql, tg: TelegramBotMock, threadKey: string, s: Scenario): Promise<void> {
+async function assertExactlyOnce(expect: Expect, sql: Sql, tg: TelegramBotMock, threadKey: string, s: Scenario, dataDir: string)
+  : Promise<void> {
   const count = async (q: Promise<{ n: number }[]>): Promise<number> => (await q)[0]?.n ?? -1;
   const flow = flowOf(s);
   // Each message stored once (the duplicate delivery dropped).
@@ -362,6 +365,17 @@ async function assertExactlyOnce(expect: Expect, sql: Sql, tg: TelegramBotMock, 
   expect(bound[0]?.status).toBe('proposed');
   expect(await sql`SELECT claim_id FROM commitments`).toEqual([{ claim_id: bound[0]?.current_id }]);
 
+  // The first session's knowledge file, committed once by orch whatever crashed (D-342), and the index at that commit.
+  const knowledge = join(dataDir, 'knowledge');
+  const gitOut = (...args: string[]): string => execFileSync('git', ['-C', knowledge, ...args], { encoding: 'utf8' }).trim();
+  const [commitJob] = await sql<{ message: string }[]>`
+    SELECT DISTINCT payload->>'message' AS message FROM jobs WHERE task = 'knowledge.commit'`;
+  expect(commitJob?.message).toMatch(/^inbound [0-9a-f-]{36}$/);
+  expect(gitOut('log', '--format=%s', '--', NOTE_PATH)).toBe(commitJob?.message);
+  expect(gitOut('status', '--porcelain', '--', NOTE_PATH)).toBe('');
+  expect(gitOut('show', `HEAD:${NOTE_PATH}`)).toBe(NOTE_TEXT.trim());
+  expect(await sql`SELECT head FROM knowledge_index`).toEqual([{ head: gitOut('rev-parse', 'HEAD') }]);
+
   // Nothing failed, nothing left running or open.
   expect(await sql`SELECT task, last_error FROM jobs WHERE status <> 'done'`).toEqual([]);
   expect(await sql`SELECT agent_id FROM sessions WHERE closed_at IS NULL AND revoked_at IS NULL`).toEqual([]);
@@ -376,7 +390,7 @@ describe.skipIf(SKIP).concurrent('S-crash: kill -9 at every crash point → exac
   it('every crash point name parses, and an unknown one is refused', () => {
     for (const p of CRASH_POINTS) globalExpect(parseCrashAt(`${p}:2`)).toEqual({ name: p, nth: 2 });
     globalExpect(() => parseCrashAt('orch.nowhere')).toThrow(/unknown crash point/);
-    globalExpect(CRASH_POINTS.length).toBeGreaterThanOrEqual(17); // 15 since consults (D-331), 17 with the Writer path (D-334)
+    globalExpect(CRASH_POINTS.length).toBeGreaterThanOrEqual(18); // 17 with the Writer path (D-334), 18 with commits (D-342)
   });
 
   it(`≥ 40 distinct crash scenarios, the nth variants drawn with seed ${SEED} (SBRAIN_CRASH_SEED)`, () => {
@@ -453,12 +467,14 @@ describe.skipIf(SKIP).concurrent('S-crash: kill -9 at every crash point → exac
                                AND deliver_at > now() + offset_ms * interval '1 millisecond')
             AND NOT EXISTS (SELECT 1 FROM jobs WHERE status IN ('queued', 'running'))`;
         if (!followedUp && firstEvent !== '') {
-          // The first inbound session ended and its two actions ran: Alex asks again in the thread (a later message does not
-          // stop actions that already ran, so the end state does not depend on the outbox's pace).
+          // The first inbound session ended, its two actions ran and its knowledge commit too: Alex asks again in the
+          // thread (a later message does not stop actions that already ran, so the end state does not depend on the
+          // outbox's pace; the first note is released before the follow-up's session writes the second).
           const [ready] = await db.sql`
             SELECT 1 WHERE EXISTS (SELECT 1 FROM runs WHERE agent_id = 'main' AND trigger_kind = 'inbound' AND status = 'ok')
               AND (SELECT count(*) FROM executions WHERE status NOT IN ('queued', 'executing')) >= 2
-              AND NOT EXISTS (SELECT 1 FROM executions WHERE status IN ('queued', 'executing'))`;
+              AND NOT EXISTS (SELECT 1 FROM executions WHERE status IN ('queued', 'executing'))
+              AND NOT EXISTS (SELECT 1 FROM jobs WHERE task = 'knowledge.commit' AND status IN ('queued', 'running'))`;
           if (!ready) return;
           followedUp = true;
           await simSay(db.sql, { as: 'alex', channel: 'runtime', thread: firstEvent, text: FOLLOW_UP, at: new Date(T.getTime() + 30_000) });
@@ -497,12 +513,12 @@ describe.skipIf(SKIP).concurrent('S-crash: kill -9 at every crash point → exac
         expect(observed, `the hit table (HITS.${s.trace}) no longer matches the code: update it to ${JSON.stringify(sorted)}`)
           .toEqual(HITS[s.trace]);
       }
-      await assertExactlyOnce(expect, db.sql, tg, said.threadKey, s);
+      await assertExactlyOnce(expect, db.sql, tg, said.threadKey, s, dataDir);
 
       // Re-enqueue of completed job keys: every done job again, with the same task, payload and key.
       expect(await reenqueueDone(db.sql)).toBeGreaterThanOrEqual(4);
       await waitFor('the re-enqueued jobs', () => quiet(db.sql), 30_000);
-      await assertExactlyOnce(expect, db.sql, tg, said.threadKey, s);
+      await assertExactlyOnce(expect, db.sql, tg, said.threadKey, s, dataDir);
 
       child.proc.kill('SIGTERM');
       expect(await child.exited).toEqual({ code: 0, signal: null });

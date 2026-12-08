@@ -48,8 +48,9 @@ export interface OrchDeps {
    */
   picker?: LanePicker | null;
   /**
-   * The knowledge repository: the sweep brings its search index (`knowledge_files`, orch/knowledge.ts) to HEAD.
-   * Absent (tests, the replay and crash harnesses): no index pass.
+   * The knowledge repository: the sweep brings its search index (`knowledge_files`, orch/knowledge.ts) to HEAD, and
+   * the `knowledge.commit` jobs commit the files a turn edited into it (D-342). Absent (tests, the replay harness): no
+   * index pass, and a turn's edits enqueue no commit.
    */
   knowledgeDir?: string | null;
   log?: Logger;
@@ -135,6 +136,11 @@ export interface StepRunSpec {
    * the session and the run are opened on it (`sessions.lane`, `runs.engine`, `runs.model`). Wins over `pick`.
    */
   pinned?: { lane: Lane; target: StepTarget };
+  /**
+   * Called in the transaction that stores the run's `ok` output, with that output: work that must follow the output
+   * exactly once (an inbound session's knowledge commit job, D-342).
+   */
+  onOk?: (tx: Db, output: JsonValue) => Promise<void>;
 }
 
 /** How runStep picks a run's lane (llmproxy/picker.ts LanePickRequest, plus what to do when nothing has room). */
@@ -286,8 +292,19 @@ export async function runStep<T extends JsonValue>(deps: StepDeps,
     const point = spec.crashAt !== undefined ? spec.crashAt : spec.runtime === 'step' ? STEP_CRASH[spec.agent] : undefined;
     if (point) crashPoint(point); // restart: the run is abandoned and the step called again with the same input
     const e = ended();
-    await sql`UPDATE runs SET status = 'ok', output = ${sql.json(output)}, ended_at = now(), engine = ${e.engine}, model = ${e.model},
+    const ok = async (db: Db): Promise<void> => {
+      await db`UPDATE runs SET status = 'ok', output = ${sql.json(output)}, ended_at = now(), engine = ${e.engine}, model = ${e.model},
                 tokens = ${e.tokens === null ? null : sql.json(e.tokens)} WHERE id = ${run.id}`;
+    };
+    const onOk = spec.onOk;
+    if (onOk) {
+      await sql.begin(async (tx) => {
+        await ok(tx);
+        await onOk(tx, output);
+      });
+    } else {
+      await ok(sql);
+    }
     return output;
   } catch (err) {
     // A run that ends while sbrain is halted is recorded `halted` (the halt killed it): an activation with direct

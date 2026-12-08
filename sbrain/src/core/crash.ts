@@ -29,6 +29,8 @@ export const CRASH_POINTS = [
   'orch.step.writer.after_model_call',
   // orch: an inbound session answered, its `runs` row not yet `ok` (D-327)
   'orch.inbound.after_run',
+  // orch: a turn's knowledge edits committed (D-342), the job not yet complete and the index not yet at HEAD
+  'orch.commit.after_git_commit',
   // orch: the notifier (M3): a notification row written, not yet delivered; a held or windowed row released, not yet sent
   'orch.notifier.after_write',
   'orch.notifier.release.after_decide',

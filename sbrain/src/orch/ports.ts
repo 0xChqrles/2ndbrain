@@ -189,8 +189,11 @@ export interface OwnerTurnInput {
 export interface OwnerTurnPort {
   /** The mode card (system/modes/<id>.md). */
   loadMode(id: string): import('../core/modes.js').ModeCard;
-  /** `engineSessionId`: the session to resume next turn (unchanged or absent: keep the thread's). */
-  turn(input: OwnerTurnInput): Promise<{ text: string; engineSessionId?: string | null; usage?: RunUsage | null }>;
+  /**
+   * `engineSessionId`: the session to resume next turn (unchanged or absent: keep the thread's). `touched`: the absolute
+   * paths the turn's file edits named (harness/driver.ts DriverTurnResult), for its knowledge commit (D-342).
+   */
+  turn(input: OwnerTurnInput): Promise<{ text: string; engineSessionId?: string | null; usage?: RunUsage | null; touched?: string[] }>;
   /**
    * The reply is stored: tell the owner (a push; it answers their own message, so it is not a notifier item). `telegram`:
    * a Telegram turn, answered in the chat and topic the owner wrote in (D-279); null: a web cockpit turn.
@@ -264,7 +267,7 @@ export interface AgentRunInput {
  */
 export type AgentRunEvent =
   | { kind: 'started'; model: string }
-  | { kind: 'tool_call'; name: string; item?: string }
+  | { kind: 'tool_call'; name: string; item?: string; paths?: string[] }
   | { kind: 'rerouted'; from: string; to: string; reason: string }
   | { kind: 'finished'; isError: boolean; status?: string }
   | { kind: 'usage'; usage: RunUsage };
@@ -286,7 +289,9 @@ export interface MissionWorkspace {
  * runs one activation twice (orch/missions.ts, orch/heartbeat.ts).
  */
 export interface AgentRunPort {
-  run(input: AgentRunInput): Promise<{ text: string; engineSessionId: string | null; usage?: RunUsage | null; engine?: AgentRunEngine }>;
+  /** `touched`: the absolute paths the session's file edits named, for an inbound session's knowledge commit (D-342). */
+  run(input: AgentRunInput): Promise<{ text: string; engineSessionId: string | null; usage?: RunUsage | null; engine?: AgentRunEngine;
+    touched?: string[] }>;
   /**
    * A mission's per-run workspace (ARCHITECTURE §10.4): a worktree of `repo`'s local base on `mission/<id>` when the
    * repository has one, else a scratch directory. Idempotent (a re-run gets the same one); never deleted by sbrain.

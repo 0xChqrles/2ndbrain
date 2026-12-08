@@ -25,9 +25,9 @@ import type { Logger } from '../core/log.js';
  * (queued by the `mission_start` tool) runs a mission on the missions' own worker, `mission.xreview` has the other vendor
  * review a mission that committed code (§10.7, D-309), and `mission.report` hands its report to the agent that owns it
  * (plan A8, A9; D-281). `inbound` is one main agent session on an inbound message the Q-reader marked for action
- * (orch/inbound.ts, D-327).
+ * (orch/inbound.ts, D-327). `knowledge.commit` commits the knowledge files a turn edited (orch/knowledge.ts, D-342).
  */
-export const TASKS = ['normalize', 'route', 'qread', 'inbound', 'thread.close', 'lead.turn', 'telegram.reply', 'heartbeat', 'mission.run', 'mission.xreview', 'mission.report'] as const;
+export const TASKS = ['normalize', 'route', 'qread', 'inbound', 'thread.close', 'lead.turn', 'telegram.reply', 'heartbeat', 'mission.run', 'mission.xreview', 'mission.report', 'knowledge.commit'] as const;
 export type TaskName = (typeof TASKS)[number];
 
 /**

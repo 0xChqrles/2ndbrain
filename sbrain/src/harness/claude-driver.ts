@@ -17,7 +17,8 @@ import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { claudeSecrets } from '../core/lanes.js';
 import { leadProcess, runHeadless, turnsUsage, type ClaudeCliEngine, type TurnUsage } from './claude.js';
-import type { CodingAgentDriver, DriverOpen, DriverSession, DriverTurnOptions, DriverTurnResult, SessionUsage } from './driver.js';
+import { touchedPaths, type CodingAgentDriver, type DriverOpen, type DriverSession, type DriverTurnOptions, type DriverTurnResult,
+  type SessionUsage } from './driver.js';
 
 export function claudeDriver(engine: ClaudeCliEngine): CodingAgentDriver {
   return {
@@ -81,7 +82,8 @@ class ClaudeSession implements DriverSession {
     const durationMs = Date.now() - started;
     this.#turns.push(...o.state.turns);
     const u = turnsUsage(o.state.turns);
-    const usage = u === null ? {} : { usage: u };
+    const usage = { ...(u === null ? {} : { usage: u }),
+      ...(o.state.touched.length > 0 ? { touched: touchedPaths(this.#o.cwd, o.state.touched) } : {}) };
     if (o.timedOut) return { ok: false, reason: 'timeout', detail: 'timeout', durationMs, toolCalls: o.state.toolCalls, ...usage };
     const text = o.state.resultText?.trim() ?? '';
     if (o.exitCode === 0 && text !== '' && o.state.result?.isError !== true) return { ok: true, text, toolCalls: o.state.toolCalls, durationMs, ...usage };

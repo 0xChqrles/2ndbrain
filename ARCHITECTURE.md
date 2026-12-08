@@ -244,6 +244,16 @@ const options = {
   (`sessionEnv`, `claudeEnv`), so nothing an agent learns lands in the CLI's config directory, outside the export and
   the backup; `knowledge/` is the only memory folder [UNVERIFIED on the pinned 2.1.332; the 2.1.339 binary reads the
   variable]. Codex has no equivalent that we found [UNVERIFIED].
+- **Agents edit, orch commits (D-342):** a session never needs to run `git` on `knowledge/`. Each file its turn
+  edits with Edit, Write or NotebookEdit (Codex: a `fileChange` item) is reported by the driver (`DriverEvent.paths`,
+  the turn's `touched`); orch enqueues one `knowledge.commit` job (`thread <id> turn <n>`, `inbound <event id>`) in
+  the transaction that stores the turn's reply or the inbound run's output. The job commits those paths and only them
+  (`commitPaths`, `git commit --only`): another session's edits, staged or not, stay out. One commit at a time per
+  repository (an in-process mutex; serve holds the single-instance lock), then the search index follows `HEAD`. A
+  `.git/index.lock` held by another git defers the job without spending an attempt; boot recovery removes a stale one.
+  Edits made through the shell are not reported: the knowledge curator commits pending edits (§16 step 4b). The task
+  runs under a pause (an owner turn still gets its commit), not under a halt; its `git` children are registered, so a
+  halt kills them.
 - **Run token:** the bearer on the MCP endpoint identifies the run, for the trace and the ledger. It is not a
   capability: every agent may call every tool. A session has no expiry: it ends when its run ends (`closed_at`, boot
   recovery) or when the owner revokes it (`revoked_at`); `sessions.expires_at` is written NULL (D-317).
@@ -915,7 +925,8 @@ refused by its vendor, and resolves when a lane reopens.
 pipeline deleted, D-329: 16 points, the 11 of the case pipeline gone, 2 not reached until the Writer path and the
 consults' deletion, 43 crash scenarios; with `message_draft` and `message_send`, D-333, D-334: the points
 `gate.draft.after_store` and `gate.send.after_propose`, the crash flow replying through the Writer: 17 points, 51
-crash scenarios, one draft, one `ok` Writer run and one send per reply); (5) export → import round-trips the claim graph byte for byte; (6) dedup on `(source, account, external_id)` holds |
+crash scenarios, one draft, one `ok` Writer run and one send per reply; with the commit queue, D-342: the point
+`orch.commit.after_git_commit`, the first session's knowledge file committed once: 18 points, 52 crash scenarios); (5) export → import round-trips the claim graph byte for byte; (6) dedup on `(source, account, external_id)` holds |
 | Replay harness | `sbrain replay <scenario>` on cassettes (D-158 to D-160). The red-team scenarios R2, R3, R4 and R8 are deleted; R9 (flood) is deleted with the sender quota (D-321). After step 2: 9 scenarios; since D-321 6 (main-flow, s-stale, s-audit, s-own, s-halt, s-focus: s-async and s-async-ask are deleted, orch waits for the Lead, D-317); since D-327 they run on inbound sessions, the main agent's session scripted on the fixture engine (`sessions`: its MCP tool calls) until the live re-record (plan step 4b commit 22), and their CoS and Writer cassettes are deleted; since D-334 a scripted reply is `message_draft` + `message_send`, with hand-written Writer cassettes until that re-record |
 | Evals | triage (32 items, EN/FR; the 8 injection items are deleted, D-251) and extraction (60 items) are built; consult and retrieval are not yet (§13.3; no writer containment eval: no containment, and the containment corpus is deleted, D-318) |
 

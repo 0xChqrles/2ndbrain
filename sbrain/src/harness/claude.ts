@@ -231,6 +231,8 @@ export interface TurnUsage {
 export class StreamState {
   inits: InitInfo[] = [];
   toolCalls: string[] = [];
+  /** The files the run's Edit, Write and NotebookEdit calls named, as given (D-342): the turn's knowledge commit. */
+  touched: string[] = [];
   turns: TurnUsage[] = [];
   result: ResultInfo | null = null;
   /** The final assistant text of a print-mode run (the `result` line), for owner chat turns. */
@@ -304,7 +306,9 @@ export class StreamState {
         if (b['type'] !== 'tool_use') continue;
         const name = String(b['name']);
         this.toolCalls.push(name);
-        this.#onEvent?.({ kind: 'tool_call', name, item: 'tool_use' });
+        const paths = editedPaths(name, b['input']);
+        for (const p of paths) if (!this.touched.includes(p)) this.touched.push(p);
+        this.#onEvent?.({ kind: 'tool_call', name, item: 'tool_use', ...(paths.length > 0 ? { paths } : {}) });
       }
     } else if (type === 'result') {
       if (typeof m['result'] === 'string') this.resultText = m['result'];
@@ -324,6 +328,18 @@ export class StreamState {
     }
   }
 
+}
+
+/** Claude Code's file-editing tools and the input field that names the file (D-342). */
+const EDIT_TOOLS: Readonly<Record<string, string>> = { Edit: 'file_path', MultiEdit: 'file_path', Write: 'file_path',
+  NotebookEdit: 'notebook_path' };
+
+/** The file a tool_use block edits, or none (any other tool, or an input without the path). */
+export function editedPaths(name: string, input: unknown): string[] {
+  const field = EDIT_TOOLS[name];
+  if (field === undefined || input === null || typeof input !== 'object') return [];
+  const p = (input as Record<string, unknown>)[field];
+  return typeof p === 'string' && p !== '' ? [p] : [];
 }
 
 export type { SessionUsage } from './driver.js';

@@ -101,7 +101,8 @@ export function createAgentRunPort(o: { sql: Sql; engine: LeadEngine; mcpUrl: st
       });
       if (t.usage) i.onEvent?.({ kind: 'usage', usage: t.usage }); // the session's tokens, whatever the outcome (D-308)
       if (!t.ok) throw new Error(`${t.reason}: ${t.detail}`.slice(0, 300));
-      return { text: t.text, engineSessionId: t.engineSessionId, usage: t.usage ?? null, engine: driver.engine };
+      return { text: t.text, engineSessionId: t.engineSessionId, usage: t.usage ?? null, engine: driver.engine,
+        ...(t.touched ? { touched: t.touched } : {}) };
     },
 
     async missionWorkspace(missionId, repo): Promise<MissionWorkspace> {

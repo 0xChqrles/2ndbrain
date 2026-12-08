@@ -18,6 +18,8 @@
 //                   activation (an inbound session has no thread), in the system prompt; its ids in the run's manifest
 //   its recall      memory_search on the item, once (orch/recall.ts, D-341): hits neither the pack nor the seeded
 //                   thread holds, a `<recalled>` block after the live tail; their ids in the manifest's `recalled`
+//   its commit      the knowledge files the session edited (Edit, Write, NotebookEdit) are committed by one
+//                   `knowledge.commit` job, enqueued with the run's output (D-342)
 //   stoppedByHalt   after a resume: one `system` notification listing the inbound items whose session a halt killed
 //                   (D-328); the owner tells the main agent which ones to handle. Nothing restarts them.
 //   sendOutcomes    a message to a person that ended `failed` or `unknown`: one `system` notification each, by code
@@ -39,6 +41,7 @@ import { DeferJobError, PermanentJobError } from './jobs.js';
 import { notifierDeps, notify } from './notifier.js';
 import type { ThreadMessage } from './ports.js';
 import { INBOUND_ATTEMPTS, suggestedTier, type NormalizeStage, type QReadStage } from './stages.js';
+import { enqueueKnowledgeCommit } from './knowledge.js';
 import { buildPack } from './pack.js';
 import { recallFor } from './recall.js';
 import { getStage, HALTED_RUN, loadOwnerSettings, runStep, threadMessages, type OrchDeps, type StepPick } from './support.js';
@@ -167,7 +170,8 @@ export function inboundPrompt(eventId: string, seed: InboundSeed): string {
   ].join('\n');
 }
 
-const Output = z.object({ text: z.string(), engine_session_id: z.string().nullable() });
+/** `touched`: the files the session's edits named (D-342); absent in outputs stored before it. */
+const Output = z.object({ text: z.string(), engine_session_id: z.string().nullable(), touched: z.array(z.string()).optional() });
 
 /** The `inbound` job (see the header). */
 export async function inboundStage(deps: OrchDeps, eventId: string, signal?: AbortSignal): Promise<void> {
@@ -223,13 +227,17 @@ export async function inboundStage(deps: OrchDeps, eventId: string, signal?: Abo
       manifest: { event: eventId, thread: seed.thread.length, thread_seen: seed.thread.map((m) => m.eventId),
         stopped_sends: seed.stopped_sends.length, retry: seed.earlier_attempt !== null, pack_hash: pack.hash, pack: pack.items,
         recalled: recall.ids },
-      pick: INBOUND_PICK },
+      pick: INBOUND_PICK,
+      // The knowledge files the session edited: one commit job, with the run's output (D-342).
+      onOk: async (tx, o) => {
+        await enqueueKnowledgeCommit(tx, deps.knowledgeDir, Output.parse(o).touched, `inbound:${eventId}`, `inbound ${eventId}`);
+      } },
     async (auth) => {
       const r = await port.run({ agentId: INBOUND_AGENT, purpose: 'inbound', sessionToken: auth.sessionToken, cwd: where?.dir ?? null,
         prompt, directives, pack: { key: `inbound-${eventId}`, text: pack.text }, recalled: recall.block, idleMs: SESSION_IDLE_MS, ...(signal ? { signal } : {}),
         ...(isClaudeLane(auth.lane) ? { lane: auth.lane } : {}) });
       if (r.usage) auth.onUsage?.(r.usage);
-      return { text: r.text, engine_session_id: r.engineSessionId };
+      return { text: r.text, engine_session_id: r.engineSessionId, ...(r.touched ? { touched: r.touched } : {}) };
     }, (o) => Output.parse(o) as unknown as JsonObject);
   } finally {
     await where?.release();

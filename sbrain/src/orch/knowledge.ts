@@ -3,12 +3,18 @@
 // from the working tree, so a file a running session is half-way through writing is not indexed. Incremental: the
 // files that changed between the indexed commit and HEAD; a full rebuild when there is no indexed commit or git no
 // longer knows it. An instance cache: not exported, rebuilt from the repository.
+// The commit queue (MEMORY §8.2, D-342): agents edit files, orch commits them. A turn's file edits (Edit, Write,
+// NotebookEdit; Codex's fileChange) become one `knowledge.commit` job, enqueued with the turn's reply or output;
+// `commitPaths` commits only those paths, one commit at a time per repository, then the index follows HEAD.
 
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, realpathSync, rmSync } from 'node:fs';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { register } from '../core/children.js';
-import type { Sql } from '../core/db.js';
+import { crashPoint } from '../core/crash.js';
+import type { Db, Sql } from '../core/db.js';
+import type { JsonObject } from '../core/hash.js';
+import { DeferJobError, enqueue } from './jobs.js';
 
 export interface Section {
   section: number;
@@ -63,17 +69,137 @@ export function indexable(path: string): boolean {
 }
 
 /** Runs git in `dir`; the child is registered, so a halt kills it. Resolves with stdout, or null on a non-zero exit. */
-export function git(dir: string, args: readonly string[], input?: string): Promise<Buffer | null> {
+export async function git(dir: string, args: readonly string[], input?: string): Promise<Buffer | null> {
+  const r = await gitRun(dir, args, input);
+  return r.code === 0 ? r.out : null;
+}
+
+/** git in `dir` with its exit code and stderr (null code: it could not start); registered, so a halt kills it. */
+function gitRun(dir: string, args: readonly string[], input?: string): Promise<{ code: number | null; out: Buffer; err: string }> {
   return new Promise((resolve) => {
-    const child = spawn('git', ['-C', dir, ...args], { stdio: ['pipe', 'pipe', 'ignore'] });
+    const child = spawn('git', ['-C', dir, ...args], { stdio: ['pipe', 'pipe', 'pipe'] });
     register(child);
     const chunks: Buffer[] = [];
+    let err = '';
     child.stdout.on('data', (c: Buffer) => chunks.push(c));
-    child.on('error', () => resolve(null));
-    child.on('close', (code) => resolve(code === 0 ? Buffer.concat(chunks) : null));
+    child.stderr.on('data', (c: Buffer) => { err = (err + c.toString('utf8')).slice(-2000); });
+    child.on('error', (e) => resolve({ code: null, out: Buffer.alloc(0), err: e.message }));
+    child.on('close', (code) => resolve({ code: code ?? null, out: Buffer.concat(chunks), err }));
     child.stdin.on('error', () => { /* the child exited early: close reports it */ });
     child.stdin.end(input ?? '');
   });
+}
+
+// ─────────────────────────────── the commit queue (D-342) ───────────────────────────────
+
+/** Commits carry an identity of their own, so they work before the sbrain user has one (as harness/knowledge.ts does). */
+const COMMIT_IDENTITY = ['-c', 'user.name=sbrain', '-c', 'user.email=sbrain@localhost', '-c', 'commit.gpgsign=false'];
+
+/** One commit at a time per repository in this process (`sbrain serve` holds the single-instance lock, D-113). */
+const commitChains = new Map<string, Promise<unknown>>();
+
+function serialized<T>(dir: string, fn: () => Promise<T>): Promise<T> {
+  const prev = commitChains.get(dir) ?? Promise.resolve();
+  const next = prev.then(fn, fn);
+  const tail = next.catch(() => undefined);
+  commitChains.set(dir, tail);
+  void tail.then(() => { if (commitChains.get(dir) === tail) commitChains.delete(dir); });
+  return next;
+}
+
+/** A git failure because another git process holds `.git/index.lock` (an agent's own git, a crash's leftover). */
+function lockError(err: string): boolean {
+  return /index\.lock/.test(err);
+}
+
+async function gitOrThrow(dir: string, args: readonly string[], what: string): Promise<Buffer> {
+  const r = await gitRun(dir, args);
+  if (r.code === 0) return r.out;
+  // Another git holds the index: the job waits and tries again, without spending an attempt.
+  if (lockError(r.err)) throw new DeferJobError(`knowledge ${what}: the index is locked`, 2_000);
+  throw new Error(`knowledge ${what} failed: ${r.err.trim().slice(0, 300)}`);
+}
+
+/**
+ * The paths of `touched` (absolute, a turn's file edits) that lie in the repository `dir`, relative to it; never under
+ * `.git/`. A path outside it (a Lead's worktree, a scratch file) is not memory.
+ */
+export function knowledgePaths(dir: string, touched: readonly string[]): string[] {
+  const roots = [resolve(dir)];
+  try {
+    const real = realpathSync(dir);
+    if (real !== roots[0]) roots.push(real);
+  } catch { /* not there: the plain path only */ }
+  const out = new Set<string>();
+  for (const t of touched) {
+    for (const root of roots) {
+      const rel = relative(root, resolve(root, t)).split(sep).join('/');
+      if (rel === '' || rel.startsWith('../') || rel === '..' || isAbsolute(rel)) continue;
+      if (rel === '.git' || rel.startsWith('.git/')) break;
+      out.add(rel);
+      break;
+    }
+  }
+  return [...out].sort();
+}
+
+/**
+ * Commits `paths` (relative to `dir`) as they are in the working tree, and only them (MEMORY §8.2, D-342): what other
+ * sessions changed or staged stays out of the commit. One commit at a time per repository (in-process). Returns the new
+ * commit, or null when none of the paths changed (a re-run after the commit, an edit undone). Another git holding the
+ * index defers the job (DeferJobError); any other git failure throws.
+ */
+export async function commitPaths(dir: string, paths: readonly string[], message: string): Promise<string | null> {
+  if (paths.length === 0 || !existsSync(join(dir, '.git'))) return null;
+  return serialized(dir, async () => {
+    const status = await gitOrThrow(dir, ['status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all', '--', ...paths], 'status');
+    const changed = status.toString('utf8').split('\0').filter((e) => e.length > 3).map((e) => e.slice(3));
+    if (changed.length === 0) return null;
+    await gitOrThrow(dir, ['add', '-A', '--', ...changed], 'add');
+    const staged = await gitRun(dir, ['diff', '--cached', '--quiet', '--', ...changed]);
+    if (staged.code === 0) return null; // the edits put the files back as they were at HEAD
+    await gitOrThrow(dir, [...COMMIT_IDENTITY, 'commit', '-q', '--no-verify', '-m', message, '--only', '--', ...changed], 'commit');
+    crashPoint('orch.commit.after_git_commit'); // restart: the job runs again, finds nothing to commit, and reindexes
+    return (await gitOrThrow(dir, ['rev-parse', 'HEAD'], 'rev-parse')).toString('utf8').trim();
+  });
+}
+
+/**
+ * Boot recovery (`sbrain serve`, under its single-instance lock): a `.git/index.lock` left by a git process that died
+ * with sbrain would block every commit. Returns whether one was removed.
+ */
+export function removeStaleIndexLock(dir: string): boolean {
+  const lock = join(dir, '.git', 'index.lock');
+  if (!existsSync(lock)) return false;
+  rmSync(lock, { force: true });
+  return true;
+}
+
+/** The `knowledge.commit` job's payload: the paths to commit, relative to the repository, and the commit message. */
+export interface KnowledgeCommit extends JsonObject {
+  paths: string[];
+  message: string;
+}
+
+/**
+ * Enqueues the commit of a turn's edits inside the repository (D-342), in the caller's transaction (the one that stores
+ * the turn's reply or output): nothing when the turn edited no file there. `key`: one commit job per turn.
+ */
+export async function enqueueKnowledgeCommit(tx: Db, dir: string | null | undefined, touched: readonly string[] | undefined,
+  key: string, message: string): Promise<boolean> {
+  if (!dir || !touched || touched.length === 0) return false;
+  const paths = knowledgePaths(dir, touched);
+  if (paths.length === 0) return false;
+  await enqueue(tx, 'knowledge.commit', { paths, message } satisfies KnowledgeCommit, { jobKey: `knowledge:commit:${key}` });
+  return true;
+}
+
+/** The `knowledge.commit` job: the paths committed, then the search index brought to the new HEAD. */
+export async function knowledgeCommitStage(deps: { sql: Sql; knowledgeDir?: string | null | undefined }, job: KnowledgeCommit)
+  : Promise<void> {
+  if (!deps.knowledgeDir) return;
+  await commitPaths(deps.knowledgeDir, job.paths, job.message);
+  await reindex(deps.sql, deps.knowledgeDir);
 }
 
 /** The blobs at `rev` for `paths`, by path; a path that is missing there or is not a text blob is absent. */

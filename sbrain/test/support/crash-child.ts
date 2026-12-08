@@ -3,7 +3,8 @@
 // Bot API over HTTP. Crash points arm from SBRAIN_CRASH_AT as in any sbrain process (src/core/crash.ts).
 //
 //   CRASH_CHILD_DB_URL     the test's fresh database
-//   CRASH_CHILD_DATA_DIR   data dir (the repo mirror is built under <dir>/mirrors; the cockpit cursor lives here)
+//   CRASH_CHILD_DATA_DIR   data dir (the repo mirror is built under <dir>/mirrors; the cockpit cursor lives here; the
+//                          knowledge repository is <dir>/knowledge)
 //   CRASH_CHILD_TG_URL     the mock Telegram Bot API base URL
 //   CRASH_CHILD_LOCK_WAIT_MS  optional: how long to wait for the single-instance lock
 //
@@ -28,7 +29,7 @@ const log = createLogger('serve');
 const sql = createPool({ url: need('CRASH_CHILD_DB_URL'), role: 'sbrain_serve', max: 10 });
 const served = await startServe({
   sql, env: 'dev', log, haltSentinel: join(dataDir, 'halt', 'HALT'), dataDir, mirrorsDir: join(dataDir, 'mirrors'),
-  stepEngine: crashStepEngine(),
+  knowledgeDir: join(dataDir, 'knowledge'), stepEngine: crashStepEngine(),
   leadEngine: { kind: 'fixture', agentRunScript: crashAgentScript() },
   proxy: { host: '127.0.0.1', port: 0, googleApiKey: null }, mcp: { host: '127.0.0.1', port: 0 },
   telegram: { api: telegramBotApi({ token: MOCK_TOKEN, baseUrl: need('CRASH_CHILD_TG_URL') }), ownerId: OWNER, ownerChatId: OWNER },

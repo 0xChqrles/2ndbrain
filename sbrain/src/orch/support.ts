@@ -53,6 +53,8 @@ export interface OrchDeps {
    * index pass, and a turn's edits enqueue no commit.
    */
   knowledgeDir?: string | null;
+  /** The instance's data directory: the curator's worktrees are `<dataDir>/curator/<root>` (D-346). Absent: next to knowledge/. */
+  dataDir?: string | null;
   log?: Logger;
 }
 

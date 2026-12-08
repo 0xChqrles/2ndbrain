@@ -53,6 +53,7 @@ export function validSetting(key: OwnerSettingKey, v: JsonValue): string | null 
       return parseQuietHours(v) !== null ? null : want;
     }
     case 'brief_time':
+    case 'curator_time':
       return typeof v === 'string' && HM.test(v) ? null : '"HH:MM"';
     case 'undated_followup':
       return null;

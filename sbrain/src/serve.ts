@@ -69,7 +69,7 @@ import { pgMeterStore } from './llmproxy/store.js';
 import type { Notifier, OwnerTurnPort } from './orch/ports.js';
 import { ensureKnowledgeRepo } from './harness/knowledge.js';
 import { listProjects } from './orch/projects.js';
-import { reindex, removeStaleIndexLock } from './orch/knowledge.js';
+import { abortStaleMerge, reindex, removeStaleIndexLock } from './orch/knowledge.js';
 import { requeueOrphanedJobs } from './orch/jobs.js';
 import { startOrch, type StartOrchOptions } from './orch/start.js';
 import { abandonOrphanedRuns } from './orch/support.js';
@@ -136,6 +136,11 @@ export interface ServeOptions {
    * main agent run); `sbrain serve` turns it on at 60 s. The interval between heartbeats is the owner's `heartbeat_minutes`.
    */
   heartbeatMs?: number | null;
+  /**
+   * The knowledge curator's timer period (D-346). Off when absent (tests, the replay and crash runs enqueue the
+   * `curator` job themselves); `sbrain serve` turns it on at 60 s. When it runs is the owner's `curator_time`.
+   */
+  curatorMs?: number | null;
   /** The clock shared by orch, the gate and the cockpit (tests). Default: the wall clock plus the dev sim offset. */
   clock?: OffsetClock;
   /** How long running jobs may finish after stop() before model children are killed. Default 20 s. */
@@ -180,7 +185,8 @@ async function acquireServeLock(sql: Sql, waitMs: number): Promise<ReservedSql> 
 /**
  * Boot recovery (#17; ARCHITECTURE.md §13.2): with the lock held, whatever is still in flight was left by a process
  * that died. Its jobs are queued again now (not after their 60 s lease), its runs marked abandoned, its sessions
- * closed, its `executing` executions reconciled (a lookup, never a re-run) and a stale knowledge `index.lock` removed. The agents'
+ * closed, its `executing` executions reconciled (a lookup, never a re-run), a stale knowledge `index.lock` removed and a curator
+ * merge left half-done aborted (D-346). The agents'
  * worktrees are kept (they hold uncommitted work, D-273): only the bases forget worktrees whose directory is gone.
  */
 async function recoverOrphans(sql: Sql, gate: GateDeps, log: Logger, mirrorsDir: string, knowledgeDir: string): Promise<void> {
@@ -190,9 +196,10 @@ async function recoverOrphans(sql: Sql, gate: GateDeps, log: Logger, mirrorsDir:
   await pruneWorktrees(mirrorsDir);
   // A knowledge commit killed mid-git leaves `.git/index.lock`, which would defer every later commit (D-342).
   const lock = removeStaleIndexLock(knowledgeDir);
-  if (jobs + runs + g.sessions + g.reconciled.length > 0 || lock) {
+  const merge = await abortStaleMerge(knowledgeDir);
+  if (jobs + runs + g.sessions + g.reconciled.length > 0 || lock || merge) {
     log.warn('boot recovery: work left by a dead process', { jobs, runs, sessions: g.sessions,
-      reconciled: g.reconciled.map((r) => r.status).join(','), index_lock: lock });
+      reconciled: g.reconciled.map((r) => r.status).join(','), index_lock: lock, merge });
   }
 }
 
@@ -383,7 +390,8 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     ] : [];
     const orchDeps: StartOrchOptions = { sql, gate, now: clock.now, log, mutedConversations, picker, knowledgeDir,
       steps: { qreader: steps.qreader, writer: steps.writer, recap: steps.recap, notifier, ownerTurn, agentRun },
-      ...(o.env === 'dev' ? { simClock: clock } : {}), heartbeatMs: o.heartbeatMs ?? null, ...o.orch };
+      ...(o.env === 'dev' ? { simClock: clock } : {}), heartbeatMs: o.heartbeatMs ?? null,
+      curatorMs: o.curatorMs ?? null, dataDir: o.dataDir, ...o.orch };
     Object.assign(tools, agentTools(orchDeps, { knowledgeDir }));
     const orch = startOrch(orchDeps);
     // The four alerts and the daily audit verification (M4, src/ops/alerts.ts); the entrypoint turns it on.
@@ -444,7 +452,7 @@ export const main: EntryMain = async (argv) => {
   let models: ReturnType<typeof loadCheckedModels>;
   try {
     models = loadCheckedModels(systemDirPath(cfg), { sessions: true, stepEngines: ['anthropic', 'google'], stepCodexModels: CODEX_MODELS,
-      missions: { codexModels: CODEX_MODELS } });
+      missions: { codexModels: CODEX_MODELS }, curator: true });
   } catch (err) {
     log.error(err instanceof Error ? err.message : String(err));
     return 78;
@@ -534,6 +542,7 @@ export const main: EntryMain = async (argv) => {
       systemDir: systemDirPath(cfg),
       monitorMs: 60_000,
       heartbeatMs: 60_000,
+      curatorMs: 60_000,
       onLockLost: () => lockLost.abort(),
       executors: await loadGateExecutors(cfg, env, { telegram: true }),
     });

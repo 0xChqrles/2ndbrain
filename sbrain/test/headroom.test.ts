@@ -95,7 +95,7 @@ describe('headroom (pure)', () => {
     expect(exhaustedOf(inputs(polled), models, { lanes: ALL }, NOW)).toEqual([]);
     // plans and a codex account read by the poller: the routes with a codex rung (steps, missions, the review) run there
     const withCodex: PoolLanes = { ...PLANS, codex: [{ account: 'main' }] };
-    const noCodexRung = ['lead', 'lead_thorough'];
+    const noCodexRung = ['lead', 'lead_thorough', 'curator'];
     expect(exhaustedOf(inputs(polled), models, { lanes: withCodex }, NOW).map((x) => [x.ladder, x.routes])).toEqual([['claude-plans', noCodexRung]]);
     // a codex account with no fresh reading cannot take them (D-306): they wait too, as the picker says
     for (const codex of [[], [w('codex', 'main', '7d', 0.1, { observedAt: at(-H) })]]) {

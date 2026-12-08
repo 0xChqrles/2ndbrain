@@ -73,6 +73,12 @@ describe('brief wording (pure)', () => {
     expect(r.items.map((i) => `${i.n}:${i.kind}`)).toEqual(['1:new_commitment', '2:ask', '3:confirmable']);
   });
 
+  it('the curator\'s "To check" items get a line of their own (D-346); none, no line', () => {
+    const r = renderBrief(content({ toCheck: ['2026-12-01: the dentist is Tuesday or Thursday?', 'acme: API v1 or v2?'] }));
+    expect(r.text.split('\n')).toContain('To check (2): 2026-12-01: the dentist is Tuesday or Thursday?; acme: API v1 or v2?');
+    expect(renderBrief(content()).text).not.toContain('To check');
+  });
+
   it('callback data round-trips, stays under 64 bytes, and Confirm is item 0 only', () => {
     const id = '01a23687-5367-77f6-aeb8-52e9de5b8d3f';
     const data = briefCallbackData('handle', id, 12, 'ab'.repeat(32));

@@ -88,7 +88,7 @@ const view = (d: DraftRow, deduped: boolean): DraftView =>
   ({ draft_id: d.id, version: d.version, text: d.text, conversation: d.conversation, reply_to: d.reply_to, deduped });
 
 /** A UUID from a hash (its first 16 bytes, RFC 4122 version 8 bits): the same slot and version give the same id. */
-function uuidOf(h: Buffer): string {
+export function uuidOf(h: Buffer): string {
   const b = Buffer.from(h.subarray(0, 16));
   b[6] = ((b[6] ?? 0) & 0x0f) | 0x80;
   b[8] = ((b[8] ?? 0) & 0x3f) | 0x80;

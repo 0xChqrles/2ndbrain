@@ -3,7 +3,7 @@
 //
 //   claimableTasks      a hard halt claims only normalize, route and telegram.reply; a soft pause also lets
 //                       the owner's own conversations run (lead.turn, knowledge.commit, thread.close, note); every other task (Q-read, an
-//                       inbound session, a mission) is an activation and waits (D-196). What a halt stopped is listed
+//                       inbound session, a mission, the knowledge curator) is an activation and waits (D-196, D-346). What a halt stopped is listed
 //                       by orch/inbound.ts (stoppedByHalt, D-328), never restarted by code
 //   setAgentStatus      `sbrain agent pause|resume` (agents is orch-owned, D-119): the gate opens no session for a
 //                       paused agent, its jobs wait (DeferJobError) (D-195)

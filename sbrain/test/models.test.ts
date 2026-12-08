@@ -25,7 +25,7 @@ describe('system/models.yaml', () => {
     expect(loadModels()).toEqual(models);
     expect(defaultRoutes()).toEqual(stepRoutes(models));
     expect(Object.keys(models.routes).sort()).toEqual(
-      ['bulk', 'lead', 'lead_thorough', 'mission', 'qreader', 'recap', 'review', 'writer']);
+      ['bulk', 'curator', 'lead', 'lead_thorough', 'mission', 'qreader', 'recap', 'review', 'writer']);
   });
 
   it('the §12.3 routes: Opus 5.5 at medium on the steps, Lead quick medium, Lead thorough Fable high, the Writer on Gemini', () => {
@@ -33,6 +33,7 @@ describe('system/models.yaml', () => {
       expect(claudeRoute(models, r), r).toEqual({ model: 'claude-opus-5-5', effort: 'medium' });
     }
     expect(claudeRoute(models, 'lead_thorough')).toEqual({ model: 'claude-fable-5-2', effort: 'high' });
+    expect(claudeRoute(models, 'curator')).toEqual({ model: 'claude-opus-5-5', effort: 'high' }); // D-346
     expect(defaultRoutes()['writer']).toEqual({ provider: 'google', model: 'gemini-4-hydrogen', thinking: 'low' }); // D-311
     expect(models.routes['review']).toMatchObject({ primary: null, rule: 'other_vendor' });
   });
@@ -102,6 +103,10 @@ describe('system/models.yaml', () => {
       .toEqual(['route qreader: no step engine runs openai models']);
     expect(routeProblems(parseModels(file({ ...rows, recap: 'rule: other_vendor, ladder: [{lane: codex, model: openai/gpt-6.2-sol, effort: high}]' })), full))
       .toEqual(['route recap runs a step: it needs a primary, not a rule']);
+    // serve runs the knowledge curator (D-346): route `curator`, Anthropic with an effort.
+    expect(routeProblems(parseModels(file(rows)), { curator: true })).toEqual(['no route curator']);
+    expect(routeProblems(parseModels(file({ ...rows, curator: opus })), { curator: true })).toEqual([]);
+    expect(routeProblems(models, { curator: true })).toEqual([]);
     // chat and attach run sessions only.
     expect(routeProblems(parseModels(file({ lead: opus, lead_thorough: opus })), { sessions: true })).toEqual([]);
     // serve runs missions by name on route `mission` (D-305): it must be there, Anthropic with an effort, and its codex

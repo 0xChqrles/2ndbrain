@@ -23,7 +23,7 @@
 // knowledge/ is read at HEAD from git objects (`git cat-file --batch`, orch/knowledge.ts), never from the working tree:
 // a file a running session is half-way through writing never enters a pack. The curator's watermarks are
 // `.sbrain/watermarks.json` at HEAD: `{ "root": { "commit": "<sha>" }, "projects/<slug>": { … } }`, the commit whose
-// notes the curator has merged (written by the curator, commit 17); a note added after it is "past the watermark".
+// notes the curator has merged (written by code with the merge, orch/curator.ts, D-346); a note added after it is "past the watermark".
 // Without one, every note is.
 //
 // The pack is a host-local cache on the thread (threads.pack, pack_hash, pack_commit, pack_items; migration 0038):
@@ -79,7 +79,7 @@ interface Tree {
 }
 
 /** A note of the scope (`''`: the root; `projects/<slug>/`: a project), its date in group 1. */
-const noteRe = (scope: string): RegExp => new RegExp(`^${scope}notes/(\\d{4}-\\d{2}-\\d{2})/[^/]+\\.md$`); // scope: no metacharacters
+export const noteRe = (scope: string): RegExp => new RegExp(`^${scope}notes/(\\d{4}-\\d{2}-\\d{2})/[^/]+\\.md$`); // scope: no metacharacters
 const THREAD_NOTE_RE = /(?:^|\/)notes\/[^/]+\/thread-([0-9a-f-]{36})\.md$/;
 const PROJECT_INDEX_RE = /^projects\/([a-z0-9][a-z0-9_-]{0,31})\/PROJECT\.md$/;
 const ENTITY_LINE_RE = /^sbrain-entity:\s*([0-9a-f-]{36})\s*$/i;
@@ -112,7 +112,7 @@ async function readTree(dir: string | null | undefined, scope = ''): Promise<Tre
 }
 
 /** The watermark commit of `key` in watermarks.json, or null (missing, malformed). */
-function watermark(json: string | undefined, key: string): string | null {
+export function watermark(json: string | undefined, key: string): string | null {
   if (json === undefined) return null;
   try {
     const c = (JSON.parse(json) as Record<string, { commit?: unknown } | undefined>)[key]?.commit;

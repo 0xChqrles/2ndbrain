@@ -169,6 +169,8 @@ export function claudeRoute(models: Models, name: string): { model: string; effo
 
 /** The routes the agent sessions run by name (harness/claude.ts modelFor: quick and thorough). */
 export const SESSION_ROUTES = ['lead', 'lead_thorough'] as const;
+/** The knowledge curator's route (orch/curator.ts CURATOR_PICK, D-346). */
+export const CURATOR_ROUTE_NAME = 'curator';
 /** The routes the built steps run by name (runner/steps/*: the Q-reader, the recap, the Writer). */
 export const STEP_ROUTES = ['qreader', 'recap', 'writer'] as const;
 /**
@@ -198,6 +200,8 @@ export interface RouteNeeds {
    * cross-vendor review, D-309) needs an enabled codex rung on such a model and an enabled claude-plans rung.
    */
   missions?: { codexModels: readonly string[] };
+  /** The knowledge curator runs (serve, D-346): route `curator` must be an Anthropic route with an effort (the claude binary). */
+  curator?: boolean;
 }
 
 /**
@@ -214,6 +218,16 @@ export function routeProblems(models: Models, need: RouteNeeds): string[] {
       }
       try {
         claudeRoute(models, name);
+      } catch (err) {
+        out.push(err instanceof Error ? err.message : String(err));
+      }
+    }
+  }
+  if (need.curator) {
+    if (!models.routes[CURATOR_ROUTE_NAME]) out.push(`no route ${CURATOR_ROUTE_NAME}`);
+    else {
+      try {
+        claudeRoute(models, CURATOR_ROUTE_NAME);
       } catch (err) {
         out.push(err instanceof Error ? err.message : String(err));
       }

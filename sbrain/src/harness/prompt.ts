@@ -140,7 +140,7 @@ export function withLiveTail(tail: string, prompt: string, recalled = ''): strin
 }
 
 /** Why a background session runs (orch/ports.ts AgentRunPurpose). */
-export type BackgroundPurpose = 'heartbeat' | 'inbound' | 'mission' | 'mission_report' | 'xreview';
+export type BackgroundPurpose = 'heartbeat' | 'inbound' | 'mission' | 'mission_report' | 'xreview' | 'curator';
 
 const BACKGROUND_PURPOSE: Readonly<Record<BackgroundPurpose, string[]>> = {
   heartbeat: ['This is a heartbeat: sbrain woke you because its digest of what changed is not empty. Decide what needs',
@@ -157,6 +157,8 @@ const BACKGROUND_PURPOSE: Readonly<Record<BackgroundPurpose, string[]>> = {
     'when work is left (a new mission).'],
   xreview: ['You are the cross-vendor reviewer of a mission that committed code: another vendor\'s engine wrote it. Review',
     'its commits and answer as asked; your review goes to the agent that owns the mission, with its report.'],
+  curator: ['You are the knowledge curator\'s nightly run: merge the notes listed below into the memory files of this',
+    'worktree with small edits, then end with a short account of what you changed. sbrain commits and merges your edits.'],
 };
 
 /**
@@ -179,7 +181,9 @@ export function backgroundSystemAppend(i: { agentId: string; charter: string; wo
       ? `The current directory, ${i.workdir}, is this mission's own workspace: it is writable and kept after the run.`
       : i.purpose === 'xreview'
         ? `The current directory, ${i.workdir}, is the reviewed mission's workspace: read it, run what you need, and commit a fix when you make one (say so in your answer).`
-        : dirLines(i.workdir)[0] ?? '',
+        : i.purpose === 'curator'
+          ? `The current directory, ${i.workdir}, is your own git worktree of knowledge/ at its current commit: edit the files there; do not commit.`
+          : dirLines(i.workdir)[0] ?? '',
     'You have every tool (shell, file edits, the web, subagents) and passwordless sudo.',
     ...TOOL_LINES,
     ...(i.pack ? ['', i.pack] : []),

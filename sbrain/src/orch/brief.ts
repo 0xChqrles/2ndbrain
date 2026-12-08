@@ -17,6 +17,9 @@
 // plan B1, D-295): each Claude plan and codex account (binding window, utilization, reset or refusal) and the API lanes'
 // spend this month, information only (llmproxy/headroom.ts, the picker's own inputs); omitted when nothing
 // was observed, so replay and selftest output stay byte-stable. It replaces the health line's `plan <window> <n>%`.
+// And the `To check:` line (D-346): the items under "## To check" in MEMORY.md and each PROJECT.md at the knowledge
+// repository's HEAD (contradictions the curator could not settle, files it rewrote, a merge that conflicted twice);
+// omitted when there is none.
 
 import { createHash } from 'node:crypto';
 import type { Db, Sql } from '../core/db.js';
@@ -27,6 +30,7 @@ import { lanesText, readHeadroom, type HeadroomConfig, type LaneHeadroom } from 
 import { bulkConfirmable, confirmClaims, rejectClaims } from '../gate/claims.js';
 import type { GateDeps } from '../gate/gateway.js';
 import { addDays, localParts, zonedTime } from './deadline.js';
+import { toCheckAtHead } from './knowledge.js';
 import { enqueueInbound } from './stages.js';
 import { effectiveMode, loadAttention, notify } from './notifier.js';
 import type { Notifier } from './ports.js';
@@ -53,13 +57,15 @@ export interface BriefDeps {
   log?: Logger;
   /** The configured lanes for the Lanes line (serve: the lane picker's); absent: the observed lanes. */
   lanes?: HeadroomConfig | null;
+  /** The knowledge repository: the "To check" line is read from its HEAD (D-346); absent: no line. */
+  knowledgeDir?: string | null;
 }
 
 /** The brief's deps from orch's. */
 export function briefDeps(d: { sql: Sql; gate: GateDeps; now: Now; steps: { notifier: Notifier }; log?: Logger;
-  picker?: { pool: HeadroomConfig } | null }): BriefDeps {
+  picker?: { pool: HeadroomConfig } | null; knowledgeDir?: string | null }): BriefDeps {
   return { sql: d.sql, gate: d.gate, now: d.now, notifier: d.steps.notifier, ...(d.log ? { log: d.log } : {}),
-    ...(d.picker ? { lanes: d.picker.pool } : {}) };
+    ...(d.picker ? { lanes: d.picker.pool } : {}), ...(d.knowledgeDir ? { knowledgeDir: d.knowledgeDir } : {}) };
 }
 
 // ─────────────────────────────── content ───────────────────────────────
@@ -93,6 +99,8 @@ export interface BriefContent {
   };
   /** Each lane's headroom (llmproxy/headroom.ts); the Lanes line is omitted when none was observed. */
   lanes: LaneHeadroom[];
+  /** The "To check" items at the knowledge repository's HEAD (D-346); absent or empty: no line. */
+  toCheck?: string[];
 }
 
 export interface CommitmentLine {
@@ -112,6 +120,8 @@ interface Marks {
   sinceDb: Date;
   /** The lanes the Lanes line reports (BriefDeps.lanes). */
   lanes?: HeadroomConfig | null;
+  /** The "To check" items, read from the knowledge repository before the brief's transaction (D-346). */
+  toCheck?: string[];
 }
 
 const clip = (s: string, n = ITEM_TEXT_MAX): string => {
@@ -226,6 +236,7 @@ export async function selectBrief(sql: Db, m: Marks): Promise<BriefContent> {
       events: c?.events ?? 0, failures: c?.failures ?? 0, tokens: Number(c?.tokens ?? 0),
       lastNeeded: c?.last_needed ?? null },
     lanes,
+    ...(m.toCheck && m.toCheck.length > 0 ? { toCheck: m.toCheck } : {}),
   };
 }
 
@@ -306,6 +317,8 @@ export function renderBrief(b: BriefContent): RenderedBrief {
     });
     lines.push(`To confirm (${b.confirmable.length}): ${listed(parts, b.more.confirmable)}`);
   }
+  const toCheck = b.toCheck ?? [];
+  if (toCheck.length > 0) lines.push(`To check (${toCheck.length}): ${listed(toCheck.map((t) => clip(t, 80)))}`);
   const c = b.counts;
   const also = [
     c.briefed > 0 ? `${c.briefed} held for the brief${c.briefedWhat.length > 0 ? ` (${c.briefedWhat.join('; ')}${c.briefed > c.briefedWhat.length ? '; …' : ''})` : ''}` : null,
@@ -340,15 +353,16 @@ export interface BuiltBrief {
  * Today's brief (owner-local date), built once: a second call returns the stored one. The brief-tier notifications
  * it lists are marked `briefed_at` in the same transaction.
  */
-export async function buildBrief(deps: Pick<BriefDeps, 'sql' | 'gate' | 'now' | 'lanes'>): Promise<BuiltBrief> {
+export async function buildBrief(deps: Pick<BriefDeps, 'sql' | 'gate' | 'now' | 'lanes' | 'knowledgeDir'>): Promise<BuiltBrief> {
   const now = deps.now();
+  const toCheck = await toCheckAtHead(deps.knowledgeDir); // git, outside the transaction
   return deps.sql.begin(async (tx) => {
     await tx`SELECT pg_advisory_xact_lock(${BRIEF_LOCK})`;
     const a = await loadAttention(tx, deps.gate.timeZone);
     const date = isoDate(now, a.timeZone);
     const [existing] = await tx<{ id: string; card_text: string }[]>`SELECT id, card_text FROM briefs WHERE local_date = ${date}::date`;
     if (existing) return { id: existing.id, created: false, text: existing.card_text };
-    const m = { ...(await marks(tx, now, a.timeZone)), lanes: deps.lanes ?? null };
+    const m = { ...(await marks(tx, now, a.timeZone)), lanes: deps.lanes ?? null, toCheck };
     const content = await selectBrief(tx, m);
     const r = renderBrief(content);
     const counts = { ...content.counts, synthetic: content.synthetic, lastNeeded: content.counts.lastNeeded?.toISOString() ?? null,

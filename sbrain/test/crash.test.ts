@@ -12,7 +12,8 @@
 //      and the note reaches the owner in its window. In the `followUp` flow Alex then asks again in the thread and the
 //      follow-up's own session answers. The first session also writes a knowledge file, which orch commits (D-342),
 //      and an owner conversation with the main agent closes: its recap runs and its note is committed (D-343); another,
-//      open, whose last turn filled 70% of the window, takes the owner's next message: it rolls over (D-345);
+//      open, whose last turn filled 70% of the window, takes the owner's next message: it rolls over (D-345); once all
+//      that is done, the knowledge curator runs on the root and merges the notes (D-346);
 //   3. the child must SIGKILL itself at the point (a point the flow never reaches fails the test);
 //   4. restart it without the variable (boot recovery takes over) and drive the flow to its end;
 //   5. re-enqueue every completed job (same task, payload and key) and let them run;
@@ -23,7 +24,7 @@
 //      `not_sent`, never re-sent, §9.6) and the commitment recorded once, no failed or pending job, no notification
 //      still due, no open session, at most one `ok` run per activation; the knowledge file, the thread's note and each
 //      inbound session's note (D-344) committed once; the rolling conversation's part stored once and its turn answered
-//      once (D-345).
+//      once (D-345); the curator's merge made once, the watermark past every note and none past it unmerged (D-346).
 //
 // Randomized nth variants (M4, issue #37; D-218): HITS records how many times each point is reached in the first
 // process of each flow (main, follow-up). Two traced runs without a crash
@@ -52,7 +53,7 @@ import { closeSession, openSession } from '../src/gate/gateway.js';
 import { m0Registry } from '../src/gate/actions.js';
 import { enqueue } from '../src/orch/jobs.js';
 import { readParts } from '../src/orch/rollover.js';
-import { COMMITMENT, FOLLOW_UP, FOLLOW_UP_REPLY, NOTE_PATH, NOTE_SUMMARY, NOTE_TEXT, OWNER, OWNER_TURNS, REPLY, ROLLING_ASK,
+import { COMMITMENT, CURATOR_MEMORY, FOLLOW_UP, FOLLOW_UP_REPLY, NOTE_PATH, NOTE_SUMMARY, NOTE_TEXT, OWNER, OWNER_TURNS, REPLY, ROLLING_ASK,
   ROLLING_REPLY, ROLLING_TURNS, T, TEXT } from './support/crash-flow.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 import { TelegramBotMock, type MockCall } from './support/telegram-bot-mock.js';
@@ -90,8 +91,8 @@ const HITS: Record<Flow, Partial<Record<CrashPoint, number>>> = {
   main: {
     'gate.commitment.after_insert': 1, 'gate.draft.after_store': 1, 'gate.outbox.after_auto_checks': 2,
     'gate.outbox.after_claim': 2, 'gate.outbox.after_execute': 2, 'gate.propose.after_bind_claims': 2,
-    'gate.send.after_propose': 1, 'orch.commit.after_git_commit': 3, 'orch.inbound.after_run': 1, 'orch.job.after_claim': 9,
-    'orch.job.before_complete': 9,
+    'gate.send.after_propose': 1, 'orch.commit.after_git_commit': 3, 'orch.curator.after_merge': 1, 'orch.curator.before_merge': 1,
+    'orch.inbound.after_run': 1, 'orch.job.after_claim': 10, 'orch.job.before_complete': 10,
     'orch.normalize.after_stage_write': 1, 'orch.note.after_commit': 2, 'orch.note.after_write': 2, 'orch.notifier.after_write': 1, 'orch.notifier.release.after_decide': 1,
     'orch.qread.after_stage_write': 1, 'orch.rollover.after_part': 1, 'orch.route.after_stage_write': 1, 'orch.step.qreader.after_model_call': 1,
     'orch.step.writer.after_model_call': 1,
@@ -99,8 +100,8 @@ const HITS: Record<Flow, Partial<Record<CrashPoint, number>>> = {
   followUp: {
     'gate.commitment.after_insert': 1, 'gate.draft.after_store': 2, 'gate.outbox.after_auto_checks': 3,
     'gate.outbox.after_claim': 3, 'gate.outbox.after_execute': 3, 'gate.propose.after_bind_claims': 3,
-    'gate.send.after_propose': 2, 'orch.commit.after_git_commit': 4, 'orch.inbound.after_run': 2, 'orch.job.after_claim': 14,
-    'orch.job.before_complete': 14,
+    'gate.send.after_propose': 2, 'orch.commit.after_git_commit': 4, 'orch.curator.after_merge': 1, 'orch.curator.before_merge': 1,
+    'orch.inbound.after_run': 2, 'orch.job.after_claim': 15, 'orch.job.before_complete': 15,
     'orch.normalize.after_stage_write': 2, 'orch.note.after_commit': 3, 'orch.note.after_write': 3, 'orch.notifier.after_write': 2, 'orch.notifier.release.after_decide': 2,
     'orch.qread.after_stage_write': 2, 'orch.rollover.after_part': 1, 'orch.route.after_stage_write': 2, 'orch.step.qreader.after_model_call': 2,
     'orch.step.writer.after_model_call': 2,
@@ -266,7 +267,8 @@ async function finished(sql: Sql, flow: Flow): Promise<boolean> {
        AND (SELECT count(*) FROM notifications WHERE kind = 'agent' AND delivered_at IS NOT NULL) = ${sessionsOf(flow)}
        AND NOT EXISTS (SELECT 1 FROM jobs WHERE status IN ('queued', 'running'))
        AND NOT EXISTS (SELECT 1 FROM executions WHERE status IN ('queued', 'executing'))
-       AND NOT EXISTS (SELECT 1 FROM notifications WHERE delivered_at IS NULL AND delivery IN ('now', 'window', 'held')) AS ok`;
+       AND NOT EXISTS (SELECT 1 FROM notifications WHERE delivered_at IS NULL AND delivery IN ('now', 'window', 'held'))
+       AND EXISTS (SELECT 1 FROM jobs WHERE task = 'curator' AND status = 'done') AS ok`;
   return r?.ok === true;
 }
 
@@ -420,6 +422,16 @@ async function assertExactlyOnce(expect: Expect, sql: Sql, tg: TelegramBotMock, 
     .toEqual([...ROLLING_TURNS, ['owner', ROLLING_ASK], ['agent', ROLLING_REPLY]].map(([author, text]) => ({ author, text })));
   expect(await sql`SELECT engine_session_id FROM threads WHERE id = ${rolling?.id ?? null}`).toEqual([{ engine_session_id: null }]);
 
+  // The knowledge curator (D-346): one merge whatever crashed, MEMORY.md as its session left it, the watermark in the
+  // merge: every note at HEAD is at or before it (none past it unmerged), and its worktree and branch are gone.
+  expect(gitOut('log', '--merges', '--format=%s')).toMatch(/^curator root: merge \d+ notes? up to [0-9a-f]{12}$/);
+  expect(gitOut('show', 'HEAD:MEMORY.md')).toBe(CURATOR_MEMORY.trim());
+  const mark = (JSON.parse(gitOut('show', 'HEAD:.sbrain/watermarks.json')) as { root?: { commit?: string } }).root?.commit ?? '';
+  expect(gitOut('ls-tree', '-r', '--name-only', mark, '--', 'notes/')).toBe(gitOut('ls-tree', '-r', '--name-only', 'HEAD', '--', 'notes/'));
+  expect(gitOut('branch', '--list', 'curator/*')).toBe('');
+  expect(existsSync(join(dataDir, 'curator', 'root'))).toBe(false);
+  expect(await count(sql`SELECT count(*)::int AS n FROM runs WHERE agent_id = 'curator' AND status = 'ok'`)).toBe(1);
+
   // Nothing failed, nothing left running or open.
   expect(await sql`SELECT task, last_error FROM jobs WHERE status <> 'done'`).toEqual([]);
   expect(await sql`SELECT agent_id FROM sessions WHERE closed_at IS NULL AND revoked_at IS NULL`).toEqual([]);
@@ -434,7 +446,7 @@ describe.skipIf(SKIP).concurrent('S-crash: kill -9 at every crash point → exac
   it('every crash point name parses, and an unknown one is refused', () => {
     for (const p of CRASH_POINTS) globalExpect(parseCrashAt(`${p}:2`)).toEqual({ name: p, nth: 2 });
     globalExpect(() => parseCrashAt('orch.nowhere')).toThrow(/unknown crash point/);
-    globalExpect(CRASH_POINTS.length).toBeGreaterThanOrEqual(20); // 17 with the Writer path (D-334), 18 with commits (D-342), 20 with notes (D-343), 21 with rollover (D-345)
+    globalExpect(CRASH_POINTS.length).toBeGreaterThanOrEqual(20); // 17 with the Writer path (D-334), 18 with commits (D-342), 20 with notes (D-343), 21 with rollover (D-345), 23 with the curator (D-346)
   });
 
   it(`≥ 40 distinct crash scenarios, the nth variants drawn with seed ${SEED} (SBRAIN_CRASH_SEED)`, () => {
@@ -522,6 +534,17 @@ describe.skipIf(SKIP).concurrent('S-crash: kill -9 at every crash point → exac
           if (!ready) return;
           followedUp = true;
           await simSay(db.sql, { as: 'alex', channel: 'runtime', thread: firstEvent, text: FOLLOW_UP, at: new Date(T.getTime() + 30_000) });
+          return;
+        }
+        // Everything else is done: tonight's knowledge curator run on the root (D-346), enqueued as its timer would.
+        if (followedUp) {
+          await db.sql`
+            INSERT INTO jobs (task, payload, job_key)
+            SELECT 'curator', ${db.sql.json({ root: 'root', date: T.toISOString().slice(0, 10) })}, ${`curator:root:${T.toISOString().slice(0, 10)}`}
+            WHERE NOT EXISTS (SELECT 1 FROM jobs WHERE task = 'curator')
+              AND NOT EXISTS (SELECT 1 FROM jobs WHERE status IN ('queued', 'running'))
+              AND NOT EXISTS (SELECT 1 FROM executions WHERE status IN ('queued', 'executing'))
+              AND (SELECT count(*) FROM runs WHERE agent_id = 'main' AND trigger_kind = 'inbound' AND status = 'ok') = ${sessionsOf(flowOf(s))}`;
         }
       };
 

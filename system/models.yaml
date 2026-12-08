@@ -1,6 +1,6 @@
 # Model routes (ARCHITECTURE.md §12.3). Data, not code: sbrain/src/runner/models.ts reads this file (D-285); serve
 # reads <systemDir>/models.yaml at start and refuses to start (exit 78) on a file that does not load or lacks a route
-# the code runs (D-286: lead, lead_thorough, qreader, recap, writer; D-307: mission, its codex rung on a model the
+# the code runs (D-286: lead, lead_thorough, qreader, recap, writer; D-346: curator; D-307: mission, its codex rung on a model the
 # codex driver runs; D-309: review, an enabled codex rung on such a model and a claude-plans rung). One `name: {…}` line per route under
 # `routes:`; a flow map whose brackets are still open continues on the next lines.
 #
@@ -40,6 +40,9 @@ routes:
   # API's model list 2026-12-07, D-311). No retry model: a transient Google error is retried once on Hydrogen. Gemini
   # only (D-333): no Claude rung; a Writer error fails the `message_draft` call and nothing else writes the text.
   writer:   {primary: google/gemini-4-hydrogen, thinking: low, ladder: [gemini-api]}
+  # The knowledge curator (D-346): one nightly session per root of knowledge/, in its own worktree, merging the day's
+  # notes into the memory files. Opus 5.5 at high effort [ASSUMPTION]; a Claude session (the claude binary): no codex.
+  curator:  {primary: anthropic/claude-opus-5-5, effort: high, ladder: [claude-plans, claude-api]}
   # Missions: picked before the mission starts and pinned (D-305); the rung's model
   # and effort run its session. The §10.2 profiles (code, deepcode, ultracode) add mission_<profile> rows when built.
   mission:  {primary: anthropic/claude-opus-5-5, effort: medium,

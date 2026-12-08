@@ -15,11 +15,12 @@ import { audit } from './gateway.js';
  * are gone (D-322: no interrupt or per-window card cap); a row left stored is read by nothing. `lane_budgets` (D-290) is gone (D-316: no spend cap); a row left
  * stored is read by nothing. `sender_quota` (D-189) is gone (D-321: no Q-read quota); migration 0027 deletes its row.
  * Plus `rollover_ratio` (D-345): how full an owner thread's context may get before its next turn starts a fresh session
- * from a part note (default 0.6): a quality trigger, not a budget.
+ * from a part note (default 0.6): a quality trigger, not a budget. Plus `curator_time` (D-346): when the knowledge curator
+ * runs each owner-local night, "HH:MM" (default 03:30).
  */
 export const OWNER_SETTING_KEYS = ['time_zone', 'decision_windows', 'interrupt_senders', 'after_hours_ok', 'mode',
   'undated_followup', 'quiet_hours', 'brief_time',
-  'muted_conversations', 'heartbeat_minutes', 'rollover_ratio'] as const;
+  'muted_conversations', 'heartbeat_minutes', 'rollover_ratio', 'curator_time'] as const;
 export type OwnerSettingKey = (typeof OWNER_SETTING_KEYS)[number];
 
 /** Inserts the settings that are not set yet; returns the keys it wrote. Unknown keys are refused. */

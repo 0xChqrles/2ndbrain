@@ -46,7 +46,7 @@ describe('agent definitions (system/agents)', () => {
 
   it('every file parses: the main agent, the system agents, the Project Lead template', () => {
     expect(defs.errors).toEqual([]);
-    expect(defs.agents.map((a) => a.def.id).sort()).toEqual(['main', 'mission', 'qreader', 'recap', 'reviewer', 'writer']);
+    expect(defs.agents.map((a) => a.def.id).sort()).toEqual(['curator', 'main', 'mission', 'qreader', 'recap', 'reviewer', 'writer']);
     expect(defs.template?.def).toMatchObject({ id: 'pl:<project>', role: 'lead', scope: 'project:<project>', runtime: 'agent', workdir: null });
     const by = new Map(defs.agents.map((a) => [a.def.id, a.def]));
     expect(by.get('main')).toEqual({ id: 'main', role: 'main', scope: null, runtime: 'agent', runtime_engine: 'claude',
@@ -59,6 +59,9 @@ describe('agent definitions (system/agents)', () => {
     // One row for every cross-vendor review: the reviewed mission's worktree is its directory, its engine the other vendor (D-309).
     expect(by.get('reviewer')).toMatchObject({ role: 'mission', scope: null, runtime: 'agent', runtime_engine: 'other-vendor',
       model_route: 'review', workdir: null, default_mode: null });
+    // The knowledge curator: one row for every night's run; its worktree is set per run by orch (D-346).
+    expect(by.get('curator')).toMatchObject({ role: 'curator', scope: null, runtime: 'agent', runtime_engine: 'claude',
+      model_route: 'curator', workdir: null, default_mode: null });
   });
 
   it('project Lead ids are pl:<project> (plan A4)', () => {
@@ -69,7 +72,7 @@ describe('agent definitions (system/agents)', () => {
   });
 
   it('no charter asks before buying or carries an injection guard (D-320); the main agent\'s charter is its body', () => {
-    for (const id of ['main', 'pl:runtime', 'mission', 'reviewer']) {
+    for (const id of ['main', 'pl:runtime', 'mission', 'reviewer', 'curator']) {
       const c = sessionCharter(id, DEFAULT_SYSTEM_DIR);
       expect(c, id).not.toMatch(PURCHASE);
       expect(c, id).not.toMatch(GUARD);
@@ -94,7 +97,7 @@ describe('agent definitions (system/agents)', () => {
       writeFileSync(join(dir, 'agents', 'stray.md'), '# no frontmatter\n');
       writeFileSync(join(dir, 'agents', 'wrong-name.md'), readAgentFile('mission.md'));
       const d = readAgentDefinitions(dir);
-      expect(d.agents.map((a) => a.def.id).sort()).toEqual(['mission', 'qreader', 'recap', 'reviewer', 'writer']);
+      expect(d.agents.map((a) => a.def.id).sort()).toEqual(['curator', 'mission', 'qreader', 'recap', 'reviewer', 'writer']);
       expect(d.errors).toEqual([
         expect.stringMatching(/^main\.md: .*allowed_actions/),
         'stray.md: no frontmatter',
@@ -111,7 +114,7 @@ describe('agent definitions (system/agents)', () => {
     try {
       mkdirSync(join(dir, 'agents', 'drafts.md'));
       const d = readAgentDefinitions(dir);
-      expect(d.agents.map((a) => a.def.id).sort()).toEqual(['main', 'mission', 'qreader', 'recap', 'reviewer', 'writer']);
+      expect(d.agents.map((a) => a.def.id).sort()).toEqual(['curator', 'main', 'mission', 'qreader', 'recap', 'reviewer', 'writer']);
       expect(d.template).not.toBeNull();
       expect(d.errors).toEqual([expect.stringMatching(/^drafts\.md: unreadable \(.*EISDIR/)]);
       expect(sessionCharter('pl:runtime', dir)).toMatch(/^# Project Lead: runtime\n/);
@@ -132,17 +135,17 @@ describe.skipIf(!TEST_DB_URL)('loadAgents (live database)', () => {
 
   it('makes the production rows, idempotently; keeps a paused agent paused and revives a retired placeholder', async () => {
     const first = await loadAgents(db.sql, DEFAULT_SYSTEM_DIR);
-    expect(first).toEqual({ loaded: ['main', 'mission', 'qreader', 'recap', 'reviewer', 'writer'], errors: [] });
+    expect(first).toEqual({ loaded: ['curator', 'main', 'mission', 'qreader', 'recap', 'reviewer', 'writer'], errors: [] });
     const rows = await db.sql<{ id: string; role: string; runtime: string; def: Record<string, unknown>; status: string }[]>`
       SELECT id, role, runtime, def, status FROM agents ORDER BY id`;
     expect(rows.map((r) => [r.id, r.role, r.runtime, r.status])).toEqual([
-      ['main', 'main', 'agent', 'active'], ['mission', 'mission', 'agent', 'active'], ['qreader', 'step', 'step', 'active'], ['recap', 'step', 'step', 'active'],
+      ['curator', 'curator', 'agent', 'active'], ['main', 'main', 'agent', 'active'], ['mission', 'mission', 'agent', 'active'], ['qreader', 'step', 'step', 'active'], ['recap', 'step', 'step', 'active'],
       ['reviewer', 'mission', 'agent', 'active'], ['writer', 'step', 'step', 'active']]);
     expect(rows.find((r) => r.id === 'main')?.def).toMatchObject({ file: 'system/agents/main.md', runtime: 'agent', scope: null, workdir: 'knowledge' });
 
     await db.sql`UPDATE agents SET status = 'paused' WHERE id = 'main'`;
     await db.sql`UPDATE agents SET status = 'retired', def_sha = ${'0'.repeat(64)} WHERE id = 'writer'`;
-    expect((await loadAgents(db.sql, DEFAULT_SYSTEM_DIR)).loaded).toHaveLength(6);
+    expect((await loadAgents(db.sql, DEFAULT_SYSTEM_DIR)).loaded).toHaveLength(7);
     const after = await db.sql<{ id: string; status: string; def_sha: string }[]>`SELECT id, status, def_sha FROM agents WHERE id IN ('main', 'writer') ORDER BY id`;
     expect(after.map((r) => [r.id, r.status])).toEqual([['main', 'paused'], ['writer', 'active']]);
     expect(after[1]?.def_sha).toBe(readAgentDefinitions(DEFAULT_SYSTEM_DIR).agents.find((a) => a.def.id === 'writer')?.sha);

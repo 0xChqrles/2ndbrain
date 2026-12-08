@@ -75,7 +75,7 @@ export async function git(dir: string, args: readonly string[], input?: string):
 }
 
 /** git in `dir` with its exit code and stderr (null code: it could not start); registered, so a halt kills it. */
-function gitRun(dir: string, args: readonly string[], input?: string): Promise<{ code: number | null; out: Buffer; err: string }> {
+export function gitRun(dir: string, args: readonly string[], input?: string): Promise<{ code: number | null; out: Buffer; err: string }> {
   return new Promise((resolve) => {
     const child = spawn('git', ['-C', dir, ...args], { stdio: ['pipe', 'pipe', 'pipe'] });
     register(child);
@@ -93,12 +93,13 @@ function gitRun(dir: string, args: readonly string[], input?: string): Promise<{
 // ─────────────────────────────── the commit queue (D-342) ───────────────────────────────
 
 /** Commits carry an identity of their own, so they work before the sbrain user has one (as harness/knowledge.ts does). */
-const COMMIT_IDENTITY = ['-c', 'user.name=sbrain', '-c', 'user.email=sbrain@localhost', '-c', 'commit.gpgsign=false'];
+export const COMMIT_IDENTITY = ['-c', 'user.name=sbrain', '-c', 'user.email=sbrain@localhost', '-c', 'commit.gpgsign=false'];
 
 /** One commit at a time per repository in this process (`sbrain serve` holds the single-instance lock, D-113). */
 const commitChains = new Map<string, Promise<unknown>>();
 
-function serialized<T>(dir: string, fn: () => Promise<T>): Promise<T> {
+/** Runs `fn` alone among the commits to `dir` in this process (commitPaths, the curator's merge, D-346). */
+export function serialized<T>(dir: string, fn: () => Promise<T>): Promise<T> {
   const prev = commitChains.get(dir) ?? Promise.resolve();
   const next = prev.then(fn, fn);
   const tail = next.catch(() => undefined);
@@ -108,11 +109,11 @@ function serialized<T>(dir: string, fn: () => Promise<T>): Promise<T> {
 }
 
 /** A git failure because another git process holds `.git/index.lock` (an agent's own git, a crash's leftover). */
-function lockError(err: string): boolean {
+export function lockError(err: string): boolean {
   return /index\.lock/.test(err);
 }
 
-async function gitOrThrow(dir: string, args: readonly string[], what: string): Promise<Buffer> {
+export async function gitOrThrow(dir: string, args: readonly string[], what: string): Promise<Buffer> {
   const r = await gitRun(dir, args);
   if (r.code === 0) return r.out;
   // Another git holds the index: the job waits and tries again, without spending an attempt.
@@ -172,6 +173,16 @@ export function removeStaleIndexLock(dir: string): boolean {
   const lock = join(dir, '.git', 'index.lock');
   if (!existsSync(lock)) return false;
   rmSync(lock, { force: true });
+  return true;
+}
+
+/**
+ * Boot recovery and the curator (D-346): a merge a dead process left half-done (`.git/MERGE_HEAD`) is aborted, so the
+ * next commit is not refused. Returns whether one was.
+ */
+export async function abortStaleMerge(dir: string): Promise<boolean> {
+  if (!existsSync(join(dir, '.git', 'MERGE_HEAD'))) return false;
+  if ((await gitRun(dir, ['merge', '--abort'])).code !== 0) await gitRun(dir, ['reset', '-q', '--merge']);
   return true;
 }
 
@@ -277,4 +288,52 @@ export async function reindex(sql: Sql, dir: string): Promise<ReindexResult> {
   // Another pass moved the index meanwhile (a commit job next to a note job, D-343): read again from where it is now, so
   // the last pass to finish leaves the index at the newest HEAD.
   return moved ? reindex(sql, dir) : { head, paths: paths.length, full };
+}
+
+// ─────────────────────────────── "To check" (D-346) ───────────────────────────────
+
+const TO_CHECK_RE = /^to check$/i;
+const INDEX_RE = /^(?:MEMORY\.md|projects\/([a-z0-9][a-z0-9_-]{0,31})\/PROJECT\.md)$/;
+
+/**
+ * `text` with `lines` added at the end of its `## To check` section; the section is made, before `## Dormant` (or at the
+ * end), when there is none. Pure.
+ */
+export function withToCheck(text: string, lines: readonly string[]): string {
+  if (lines.length === 0) return text;
+  const rows = text.split('\n');
+  const at = rows.findIndex((l) => TO_CHECK_RE.test(HEADING_RE.exec(l)?.[1]?.trim() ?? ''));
+  if (at >= 0) {
+    let end = rows.findIndex((l, i) => i > at && HEADING_RE.test(l));
+    if (end < 0) end = rows.length;
+    while (end > at + 1 && (rows[end - 1] ?? '').trim() === '') end--;
+    rows.splice(end, 0, ...lines);
+    return rows.join('\n');
+  }
+  const dormant = rows.findIndex((l) => /^dormant$/i.test(HEADING_RE.exec(l)?.[1]?.trim() ?? ''));
+  if (dormant >= 0) {
+    rows.splice(dormant, 0, '## To check', '', ...lines, '');
+    return rows.join('\n');
+  }
+  return `${text.replace(/\s*$/, '')}\n\n## To check\n\n${lines.join('\n')}\n`;
+}
+
+/**
+ * The items of the `## To check` sections of the indexes at HEAD (MEMORY.md, then each projects/<slug>/PROJECT.md,
+ * prefixed `<slug>: `), for the daily brief (D-346). Empty without a repository.
+ */
+export async function toCheckAtHead(dir: string | null | undefined): Promise<string[]> {
+  if (!dir || !existsSync(join(dir, '.git'))) return [];
+  const listed = await git(dir, ['ls-tree', '-r', '-z', '--name-only', 'HEAD']);
+  if (listed === null) return [];
+  const paths = listed.toString('utf8').split('\0').filter((p) => INDEX_RE.test(p)).sort((a, b) => Number(a !== 'MEMORY.md') - Number(b !== 'MEMORY.md') || a.localeCompare(b));
+  const blobs = await readBlobs(dir, 'HEAD', paths);
+  return paths.flatMap((p) => {
+    const slug = INDEX_RE.exec(p)?.[1];
+    const section = splitSections(blobs.get(p) ?? '').find((x) => TO_CHECK_RE.test(x.heading?.trim() ?? ''));
+    return (section?.text.split('\n').slice(1) ?? []).flatMap((l) => {
+      const m = /^\s*[-*]\s+(.+?)\s*$/.exec(l);
+      return m?.[1] ? [slug ? `${slug}: ${m[1]}` : m[1]] : [];
+    });
+  });
 }

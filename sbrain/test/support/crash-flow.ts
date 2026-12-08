@@ -6,7 +6,8 @@
 // knowledge file written, which orch commits (knowledge.commit, D-342). Next to it, an owner conversation with the main
 // agent closes (thread.close): its recap (a script) has nothing to capture, and its note is written and committed
 // (note, D-343). Each inbound session leaves a note too (D-344). An open owner conversation whose context is past the
-// rollover ratio takes one more owner turn: it rolls over to a part note and a fresh session (D-345). The
+// rollover ratio takes one more owner turn: it rolls over to a part note and a fresh session (D-345). Once all that is
+// done, the knowledge curator merges the notes into MEMORY.md (a script writing it) and moves the watermark (D-346). The
 // Q-read never leaves the cassette: a miss fails closed. The follow-up's Q-read, which the scenario never recorded,
 // falls back to a script, and so does the Writer, which writes the brief as it is (the flow's texts are known).
 
@@ -33,6 +34,9 @@ export const COMMITMENT = 'Support the new scheduling strategy by Friday';
 /** The knowledge file the first session writes (relative to its cwd, the knowledge root): one per-turn commit (D-342). */
 export const NOTE_PATH = 'topics/scheduling.md';
 export const NOTE_TEXT = '# Scheduling\n\n## Now\n\n- Alex asked for the new scheduling strategy; promised by Friday.\n';
+
+/** The knowledge curator's run (D-346): MEMORY.md as its scripted session leaves it, merged once. */
+export const CURATOR_MEMORY = '# Memory\n\nThe index of this repository.\n\n## Now\n\n- Scheduler: the new strategy promised to Alex by Friday.\n\n## Dormant\n';
 
 /** The owner conversation closed in every scenario: its note is committed once (D-343). */
 export const OWNER_TURNS: readonly ['owner' | 'agent', string][] = [
@@ -94,13 +98,14 @@ function seedOf(prompt: string): { item: { event: string; text: string | null; t
 }
 
 /**
- * The inbound sessions' script. The first message's session replies (a Writer draft, then its send), records the
+ * The inbound sessions' script, and the curator's (a whole MEMORY.md). The first message's session replies (a Writer draft, then its send), records the
  * commitment and tells the owner; the
  * follow-up's session answers it and tells the owner. A re-run after a crash makes the same calls: the gate keys them
  * on the activation, so nothing happens twice (D-277).
  */
 export function crashAgentScript(): (ctx: { purpose: string; prompt: string }) => Promise<AgentScript | null> {
   return async ({ purpose, prompt }) => {
+    if (purpose === 'curator') return { text: 'MEMORY.md: the scheduler under Now.', calls: [], edits: [{ path: 'MEMORY.md', text: CURATOR_MEMORY }] };
     if (purpose !== 'inbound') return null;
     const seed = seedOf(prompt);
     const thread = seed.item.thread_key;

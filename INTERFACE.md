@@ -225,6 +225,11 @@ Owner-tunable settings are deliberately **not** in signed git policy. The owner-
   refused window scoped to a family no route runs there is not shown, and a lane closed for some of its models only reads
   `claude-a 7d 30% (resets Mon 14:00; 7d_opus rejected)`. Alert 3 fires when every lane of a route's ladder is
   refused; one lane refused is silent. The lane-headroom history (§13.5) waits for the weekly report.
+
+  **As built for step 4b (D-346):** a `To check (n):` line before `Also:`, the items under `## To check` in
+  `knowledge/MEMORY.md` and each `projects/<slug>/PROJECT.md` at the repository's HEAD (a project's prefixed by its
+  slug): contradictions the knowledge curator could not settle, files it rewrote, a night whose merge conflicted twice
+  (MEMORY.md §8.5). Omitted when there is none. The owner (or an agent) clears an item by editing the file.
 - **Weekly system report** (Sunday) [graft:pragmatist §11.1]:
   1. cost per agent (plus mission CI-minute estimates from P2);
   2. actions run in the owner's name: count, outcomes (`done`, `not_sent`, `unknown` reconciled) and the owner's

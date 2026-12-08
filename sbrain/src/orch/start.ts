@@ -1,9 +1,9 @@
 // Orch as a module of `sbrain serve` (docs/m0-runtime.md): the job worker running the pipeline handlers, a second
 // worker for missions, a third for the other background sessions (heartbeat wakes, inbound sessions, mission reviews,
-// D-282), a fourth for the owner's turns (D-284), a fifth for the knowledge commits and notes (D-342, D-343). Each worker runs every job
+// the knowledge curator; D-282, D-346), a fourth for the owner's turns (D-284), a fifth for the knowledge commits and notes (D-342, D-343). Each worker runs every job
 // it claims at once: no concurrency cap (D-317); the separation only keeps each kind's claim loop apart. Plus the
 // timers: the gate's outbox every second, the expiry and reconciliation sweeps every minute, and, when the entrypoint
-// turns it on, the heartbeat (plan A8, D-281).
+// turns it on, the heartbeat (plan A8, D-281) and the knowledge curator's nightly tick (D-346).
 
 import { z } from 'zod';
 import { closeAndNotify } from './threads.js';
@@ -20,6 +20,7 @@ import { missionReportStage, missionRunStage, missionSweep, missionXreviewStage 
 import { normalizeStage, qreadStage, routeStage } from './stages.js';
 import { knowledgeCommitStage, reindex } from './knowledge.js';
 import { noteStage } from './notes.js';
+import { curatorStage, curatorTick, isCuratorRoot } from './curator.js';
 import type { OrchDeps } from './support.js';
 
 const Uuid = z.uuid();
@@ -77,13 +78,21 @@ export function pipelineHandlers(deps: OrchDeps): Handlers {
       await noteStage(deps, payload(z.object({ kind: z.enum(['thread', 'inbound', 'mission']), id: Uuid, path: z.string().regex(NOTE_PATH_RE),
         time_zone: z.string().min(1) }), j));
     },
+    // One night's knowledge curator run on one root of knowledge/: notes merged in a worktree, then into HEAD (D-346).
+    curator: async (j) => {
+      await curatorStage(deps, payload(z.object({ root: z.string().refine(isCuratorRoot), date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) }), j),
+        j.signal);
+    },
   };
 }
 
 /** Tasks the missions' worker runs, and only it (every mission at once, D-317). */
 export const MISSION_TASKS: readonly TaskName[] = ['mission.run'];
-/** Background agent sessions (a heartbeat wake, an inbound item, a mission's review and report): a worker of their own (D-282). */
-export const BACKGROUND_TASKS: readonly TaskName[] = ['heartbeat', 'inbound', 'mission.xreview', 'mission.report'];
+/**
+ * Background agent sessions (a heartbeat wake, an inbound item, a mission's review and report, the knowledge curator):
+ * a worker of their own (D-282, D-346).
+ */
+export const BACKGROUND_TASKS: readonly TaskName[] = ['heartbeat', 'inbound', 'mission.xreview', 'mission.report', 'curator'];
 /** Owner turns (each as long as the agent works, D-317): a worker of their own (D-284 (13)). */
 export const SESSION_TASKS: readonly TaskName[] = ['lead.turn'];
 /** The knowledge commits (D-342) and notes (D-343): a worker of their own, so a commit never waits behind a pipeline stage's claim. */
@@ -121,6 +130,11 @@ export interface StartOrchOptions extends OrchDeps {
    * unscripted main agent); `sbrain serve` turns it on at 60 s. The interval between heartbeats is the owner's setting.
    */
   heartbeatMs?: number | null;
+  /**
+   * The knowledge curator's timer period (D-346): off when absent or null (tests, the replay and crash runs enqueue the
+   * job themselves); `sbrain serve` turns it on at 60 s. When it runs is the owner's `curator_time`.
+   */
+  curatorMs?: number | null;
 }
 
 /** Starts the worker and the timers. `stop()` waits for in-flight passes and jobs to finish. */
@@ -165,6 +179,9 @@ export function startOrch(deps: StartOrchOptions): Stoppable {
     // The heartbeat (plan A8): only when the entrypoint turns it on, and not in `sbrain orch` alone.
     ...(deps.tasks === undefined && typeof deps.heartbeatMs === 'number' && deps.heartbeatMs > 0
       ? [every(deps.heartbeatMs, 'heartbeat', async () => { await heartbeatTick(deps); })] : []),
+    // The knowledge curator (D-346): only when the entrypoint turns it on, and not in `sbrain orch` alone.
+    ...(deps.tasks === undefined && typeof deps.curatorMs === 'number' && deps.curatorMs > 0
+      ? [every(deps.curatorMs, 'curator', async () => { await curatorTick(deps); })] : []),
   ];
   return {
     async stop() {

@@ -30,7 +30,7 @@ const PROJECT_PLACEHOLDER = /<project>/g;
 
 export const AgentDef = z.strictObject({
   id: z.string().refine((id) => id === LEAD_TEMPLATE_ID || AGENT_ID.test(id), 'not an agent id'),
-  role: z.enum(['main', 'lead', 'mission', 'step']),
+  role: z.enum(['main', 'lead', 'mission', 'curator', 'step']),
   /** Ranks memory and routes events (§7.5): null for every scope (the main agent, steps). */
   scope: z.string().regex(/^(?:main|project:(?:<project>|[a-z0-9][a-z0-9_-]{0,31}))$/).nullable(),
   runtime: z.enum(['agent', 'step']),

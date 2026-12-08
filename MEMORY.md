@@ -257,7 +257,27 @@ The 24-hour delay on directives confirmed from Telegram and the `clean_chain` re
 - **Conflicts (P1):** a nightly SQL job looks for the same `(subject, predicate)` single-valued slot with overlapping `valid` periods and different objects. Hits go to the brief and the review queue, never to interrupts. An LLM is used only for semantic near-duplicate *suggestions* [R:memory].
 - **Code anchors (P1):** claims about code must carry anchors. On every mirror sync, a deterministic job recomputes span hashes. On a mismatch the claim becomes `stale_suspect` and is rendered with a warning, and a cheap re-verify Lead step refreshes it or proposes a supersession [graft:intelligence §7.4].
 - **Review horizons (P1):** `review_after` is set per kind (status-fact 21 d, fact 120 d, preference 180 d, assumption 30 d, decision only on contradiction or anchor change, commitment at `due_at`). The review queue has no daily cap (D-323): every due item is listed, ranked by `salience × use_count × uncertainty`. Unreviewed items stay `proposed` and are rendered as such. They block nothing [graft:intelligence §7.4].
-- **Consolidation (P3):** a weekly job per project drafts one dossier-refresh diff ("4 changes [Approve] [Diff]"). It proposes and never promotes.
+- **Consolidation (P3):** a weekly job per project drafts one dossier-refresh diff ("4 changes [Approve] [Diff]"). It proposes and never promotes. *Superseded for `knowledge/` by the knowledge curator below (D-346).*
+- **The knowledge curator (as built, D-346).** Each owner-local night, from the owner setting `curator_time` (default
+  03:30) for two hours [ASSUMPTION], orch enqueues one `curator` job per root of `knowledge/` (the root; each
+  `projects/<slug>/` with a `PROJECT.md`) that has notes past its watermark; a root with nothing new gets no job. The
+  job runs one agent session (`system/agents/curator.md`, route `curator`: Opus 5.5 at high effort [ASSUMPTION]) in a
+  git worktree of its own, `<data>/curator/<root>` on branch `curator/<root>`, made fresh at HEAD (the base). Its first
+  message lists the notes to merge and, for the root, the owner's own messages of the last day (for `STYLE.md`); the
+  charter's rules: small Edit calls on existing files, `## Now` current, fronts untouched for weeks to `## Dormant`,
+  superseded facts dated and kept, contradictions under `## To check` (listed in the brief, INTERFACE §11.5), what was
+  learned about the owner into `USER.md` and about a person into their `people/` file. After the session, code puts
+  `SOUL.md` and `.sbrain/` back as they were at the base, stages every edit and measures it: the session's tool names
+  and `git diff --numstat` go into the run's `context_manifest` (information, never enforcement), and a file of 10 lines
+  or more that lost more than half of them is listed under "To check" [ASSUMPTION: the threshold]. Then one commit on
+  the branch, and, one commit at a time with the commit queue (§8.2): the main checkout's pending edits (shell edits)
+  are committed, the branch is merged `--no-ff`, and the merge commit also writes the watermark
+  (`.sbrain/watermarks.json`, `{ "<root>": { "commit": "<base>" } }`): the watermark lives in git, moves only with the
+  merge it describes and so never passes an unmerged note. A conflict aborts the merge and the run is made again once
+  on the new HEAD; a second conflict leaves the watermark, the notes wait for the next night, and a line goes under
+  "To check". A run that did not finish (crash, halt) is dropped with its worktree and made again from the watermark; a
+  run that finished has its edits committed on its branch, which a restart merges once. Boot recovery aborts a merge a
+  dead process left half-done. The pack (§8.6) reads "past the watermark" from the same file.
 
 ### 8.6 Retrieval
 

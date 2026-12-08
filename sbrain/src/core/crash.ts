@@ -36,6 +36,10 @@ export const CRASH_POINTS = [
   'orch.note.after_commit',
   // orch: an owner thread's part note stored and its engine session cleared (D-345), the turn not yet run
   'orch.rollover.after_part',
+  // orch: the knowledge curator (D-346): its run ok and its branch committed, the merge not yet made; merged with the
+  // watermark, the worktree not yet dropped
+  'orch.curator.before_merge',
+  'orch.curator.after_merge',
   // orch: the notifier (M3): a notification row written, not yet delivered; a held or windowed row released, not yet sent
   'orch.notifier.after_write',
   'orch.notifier.release.after_decide',

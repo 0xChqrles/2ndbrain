@@ -9,6 +9,7 @@
 //   MEMORY.md    the index: "## Now" (active fronts), durable facts, pointers; "## Dormant" at the end
 //   STYLE.md     the owner's writing voice, for the Writer
 //   notes/ people/ topics/ procedures/ research/ projects/<slug>/PROJECT.md
+//   inbox/       the owner's drop folder (README.md stays): the curator files each item, then deletes it (D-357)
 //   .sbrain/watermarks.json   the curator's watermarks (written by code, committed with the merge it describes)
 
 import { spawnSync } from 'node:child_process';
@@ -26,7 +27,17 @@ const FILES: readonly [string, string][] = [
   ['STYLE.md', '# Style\n\nThe owner\'s writing voice, per person and per channel, for the Writer. Curated from the '
     + 'owner\'s own sent messages.\n'],
   ['.sbrain/watermarks.json', '{}\n'],
+  ['inbox/README.md', '# Inbox\n\nDrop anything here for your agents: a note, a document, context on a person or a project, a '
+    + 'decision, a preference. Any format, any name, no structure needed.\n\nEach night the knowledge curator reads every '
+    + 'file in this folder, files what it says into the right places (`USER.md`, `MEMORY.md`, `STYLE.md`, `people/`, '
+    + '`topics/`, `projects/<slug>/`, …) and deletes it from here. This README stays.\n\nWhat you write here, and any edit '
+    + 'you push to this repository, is your word: the agents take it as confirmed and never revert or "correct" it. They '
+    + 'may reshape it into the memory format, never change its substance. On a conflict with an agent\'s edit, your '
+    + 'version wins; theirs stays in the history.\n'],
 ];
+
+/** The inbox's README (D-357): the curator never deletes it. */
+export const INBOX_README = 'inbox/README.md';
 
 /** Directories of the layout; git keeps an empty one through its `.gitkeep`. */
 const DIRS: readonly string[] = ['notes', 'people', 'topics', 'procedures', 'research', 'projects'];

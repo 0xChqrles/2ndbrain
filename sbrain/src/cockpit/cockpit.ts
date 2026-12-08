@@ -24,6 +24,7 @@ import { haltFlag } from '../gate/halt.js';
 import { haltAll, resumeAll } from '../halt/halt.js';
 import { lanesText, readHeadroom, type HeadroomConfig } from '../llmproxy/headroom.js';
 import { sentinelPresent } from '../halt/sentinel.js';
+import { syncStatusText } from '../ops/knowledge-sync.js';
 import type { JsonObject } from '../core/hash.js';
 import type { NotifierResult } from '../orch/ports.js';
 import { clearPause, setPause } from '../gate/halt.js';
@@ -618,6 +619,9 @@ export function createCockpit(deps: CockpitDeps): Cockpit {
     // The brief's Lanes line, read now (llmproxy/headroom.ts); omitted while no lane was observed.
     const lanes = lanesText(await readHeadroom(deps.sql, deps.lanes ?? {}), a.timeZone);
     if (lanes !== null) lines.push(`Lanes: ${lanes}`);
+    // knowledge/ with the owner's remote (D-357); omitted while it never ran.
+    const sync = await syncStatusText(deps.sql, now).catch(() => null);
+    if (sync !== null) lines.push(`Knowledge sync: ${sync}`);
     await reply(chatId, lines.join('\n'));
   }
 

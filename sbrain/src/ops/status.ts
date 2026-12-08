@@ -2,7 +2,8 @@
 // external dead-man heartbeat; as built: D-233).
 //
 //   status      one screen, read-only: serve running (its advisory lock is held), halt / pause, the inbound items
-//               queued or in a session, failed jobs, open alerts, the last run of each ops check, connector heartbeats, the
+//               queued or in a session, failed jobs, open alerts, the last run of each ops check, the knowledge sync
+//               (last ok, ahead/behind, the error while failing; D-357), connector heartbeats, the
 //               brief's Lanes line (step 4, plan B1, D-295: llmproxy/headroom.ts, in the owner's time zone; omitted
 //               while no lane was observed) and every plan window. Exit 0 always (a report, not a check).
 //   heartbeat   the external dead-man (sbrain-heartbeat.timer, every 5 min): when the box is healthy (the database
@@ -15,6 +16,7 @@ import { lanesText, readHeadroom, type HeadroomConfig } from '../llmproxy/headro
 import { planLaneLabel } from '../llmproxy/store.js';
 import { loadAttention } from '../orch/notifier.js';
 import { SERVE_LOCK_KEY } from '../serve.js';
+import { syncStatusText } from './knowledge-sync.js';
 
 /** Whether a live `sbrain serve` holds its single-instance lock on this database (D-164). */
 export async function serveRunning(sql: Sql): Promise<boolean> {
@@ -86,6 +88,8 @@ export async function statusLines(sql: Sql, now: Date = new Date(), lanes: Headr
     lines.push(`check      ${k.job.padEnd(13)} last ${k.ok === null ? 'never ran' : k.ok ? 'ok' : 'FAILED'} ${ago(k.last_run_at, now)}`
       + `${k.ok === false ? `; last ok ${ago(k.last_ok_at, now)}` : ''}${k.overdue ? ' (OVERDUE)' : ''}`);
   }
+  const sync = await syncStatusText(sql, now, ago);
+  if (sync !== null) lines.push(`knowledge  sync ${sync}`);
   const conns = await sql<{ id: string; status: string; at: Date | null }[]>`
     SELECT s.id, s.status, c.updated_at AS at FROM sources s
     LEFT JOIN source_cursors c ON c.source_id = s.id AND c.cursor_key = '_alive'

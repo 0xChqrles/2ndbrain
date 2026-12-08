@@ -68,6 +68,15 @@ Then, as the script prints:
    Google refuses the plan (signed out, quota). serve reads the plan's five-hour and weekly windows every 5 minutes;
    `sudo sbrain agy status` shows them. The home is not backed up: after a restore, sign in again. The binary never
    self-updates (root-owned, `AGY_CLI_DISABLE_AUTO_UPDATE=true`); a new version is a pin bump in `deploy/agy/pin`.
+8. Optional, `knowledge/` on your private git remote (D-357): create an empty private repository, check that the
+   `sbrain` user's git reaches it (`sudo -u sbrain -H git ls-remote https://github.com/<owner>/knowledge.git`: no
+   output and exit 0 for an empty repo; on GitHub its credential helper is `gh auth git-credential`), set
+   `SBRAIN_KNOWLEDGE_REMOTE=https://github.com/<owner>/knowledge.git` in `/etc/sbrain/sbrain.env` and
+   `sudo systemctl restart sbrain`. serve pushes the whole history at start (branch `master`), then syncs every 5
+   minutes and after each commit; `sudo sbrain knowledge sync` runs one now and prints it. Clone the repository on your
+   laptop (Obsidian opens the folder as a vault; any editor works), edit, drop anything in `inbox/`, push. Your edits
+   win any conflict (the agents' version stays in history); the curator files `inbox/` each night. Pull before you
+   edit. `sudo sbrain status` shows the `knowledge` line.
 
 Secrets are plain files readable by the `sbrain` group only (D-226): the service, the CLI and the agent sessions (which
 run as `sbrain`, D-241) read them. They are not in any backup: keep your own copy.
@@ -105,13 +114,15 @@ safe.
 
 | | |
 |---|---|
-| `sudo sbrain status` | one screen: serve, halt, cards, failed jobs, open alerts, last ops checks, connectors, plan windows |
+| `sudo sbrain status` | one screen: serve, halt, cards, failed jobs, open alerts, last ops checks, the knowledge sync, connectors, plan windows |
+| `sudo sbrain knowledge sync` | sync `knowledge/` with `SBRAIN_KNOWLEDGE_REMOTE` now and print what it did |
 | `sudo sbrain halt [reason]` | stop everything now; works with the database or serve down (65–85 ms on the test VM) |
 | `sudo sbrain resume --confirm` | clear the halt (also `/resume` in Telegram or Resume in the web cockpit, D-322) |
 | `journalctl -u sbrain` | logs (ids, hashes and counts only, never content) |
 
 **The four alerts** (ARCHITECTURE.md §13.1) are raised by serve's monitor every minute and sent through the notifier:
-1. a dead-lettered job, or a scheduled job that has not succeeded within its window (the dead-man table);
+1. a dead-lettered job, or a scheduled job that has not succeeded within its window (the dead-man table; the knowledge
+   sync with no ok run for an hour);
 2. a connector silent for over 2 minutes;
 3. a halt set by anything but you, or a route whose every lane its vendor refuses (one refused lane is silent: the
    next lane takes the work; sbrain has no reserve and no spend cap, D-316);

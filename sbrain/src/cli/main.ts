@@ -1,7 +1,7 @@
 // `sbrain <command>`: the owner/ops CLI (ARCHITECTURE.md §13.1, §13.4). So far: `migrate`, `trace`,
 // `telegram login`, `halt`, `resume`, `sim` (the synthetic-world driver, src/cli/sim.ts), `replay` (the scenario
 // harness, src/cli/replay.ts), `eval` (the eval suites, src/cli/eval.ts), `attach` (the owner's Lead session,
-// src/cli/attach.ts), `project` (real repos, src/cli/project.ts), `knowledge migrate` (src/harness/knowledge.ts),
+// src/cli/attach.ts), `project` (real repos, src/cli/project.ts), `knowledge migrate` (src/harness/knowledge.ts), `knowledge sync` (src/ops/knowledge-sync.ts),
 // `export` / `import` / `forget` (memory operations, src/cli/memory-ops.ts), `source` / `route` (real sources and
 // conversation rules, src/cli/source.ts), `topics` (the cockpit's forum topics, src/cli/topics.ts) and the ops
 // commands (src/cli/ops.ts).
@@ -80,6 +80,8 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
            project add <name> --repo <owner>/<repo> [--domain personal|work] [--url <git url>]   mirror a real
                             repo and register the project and its Lead pl:<name>
            project sync [<name>]   fetch the projects' mirrors
+           knowledge sync      one sync of knowledge/ with SBRAIN_KNOWLEDGE_REMOTE now (serve does it every 5 min
+                            and after each commit; the owner's edits win a conflict, D-357)
            knowledge migrate   move the step-2 dossiers pro/LEAD.md and perso/LEAD.md of the knowledge repository to
                             topics/work.md and topics/personal.md (git mv and one commit; a second run moves nothing)
            source add <id> --connector slack|telegram_user --account <ref> --domain work|personal [--scope <s>]
@@ -352,10 +354,11 @@ async function runSimCommand(argv: readonly string[]): Promise<number> {
 }
 
 async function runKnowledgeCommand(argv: readonly string[]): Promise<number> {
-  if (argv.length !== 1 || argv[0] !== 'migrate') {
-    process.stderr.write('usage: sbrain knowledge migrate\n');
+  if (argv.length !== 1 || (argv[0] !== 'migrate' && argv[0] !== 'sync')) {
+    process.stderr.write('usage: sbrain knowledge migrate | sync\n');
     return 64;
   }
+  if (argv[0] === 'sync') return runKnowledgeSync();
   const { loadInstanceConfig } = await import('../core/config.js');
   const { migrateKnowledge } = await import('../harness/knowledge.js');
   const r = migrateKnowledge(loadInstanceConfig().knowledgeDir);
@@ -364,6 +367,35 @@ async function runKnowledgeCommand(argv: readonly string[]): Promise<number> {
   if (r.moved.length === 0 && r.skipped.length === 0 && r.error === null) process.stdout.write('nothing to move\n');
   if (r.error !== null) process.stderr.write(`knowledge migrate failed: ${r.error}\n`);
   return r.error === null ? 0 : 1;
+}
+
+/** `sbrain knowledge sync`: one sync of knowledge/ with SBRAIN_KNOWLEDGE_REMOTE now (D-357), recorded like serve's. */
+async function runKnowledgeSync(): Promise<number> {
+  const { loadInstanceConfig, readCredential } = await import('../core/config.js');
+  const { createPool } = await import('../core/db.js');
+  const { haltSentinelPath, sentinelPresent } = await import('../halt/sentinel.js');
+  const { recordSync, syncKnowledge } = await import('../ops/knowledge-sync.js');
+  const { reindex } = await import('../orch/knowledge.js');
+  const cfg = loadInstanceConfig();
+  if (!cfg.knowledgeRemote) {
+    process.stderr.write('SBRAIN_KNOWLEDGE_REMOTE is not set: knowledge/ is not synced\n');
+    return 78;
+  }
+  const sentinel = haltSentinelPath(process.env);
+  const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_deploy', max: 2 });
+  try {
+    const r = await syncKnowledge({ dir: cfg.knowledgeDir, remote: cfg.knowledgeRemote, halted: () => sentinelPresent(sentinel),
+      onChanged: async () => { await reindex(sql, cfg.knowledgeDir); } });
+    await recordSync(sql, r);
+    process.stdout.write(`knowledge sync ${r.outcome}${r.branch ? ` (${r.branch})` : ''}: pulled ${r.pulled}, pushed ${r.pushed}`
+      + `${r.merge ? `, merge ${r.merge.slice(0, 12)}` : r.fastForward ? ', fast-forward' : ''}`
+      + `${r.conflicts.length > 0 ? `, owner won on ${r.conflicts.join(', ')}` : ''}; ahead ${r.ahead}, behind ${r.behind}\n`);
+    if (r.deferred.length > 0) process.stdout.write(`deferred: a session is writing ${r.deferred.join(', ')}\n`);
+    if (r.error !== null) process.stderr.write(`error: ${r.error}\n`);
+    return r.ok ? 0 : 1;
+  } finally {
+    await sql.end();
+  }
 }
 
 async function runProjectCommand(argv: readonly string[]): Promise<number> {

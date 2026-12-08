@@ -29,7 +29,7 @@ const tmp = mkdtempSync(join(tmpdir(), 'sbrain-knowledge-'));
 const git = (dir: string, ...args: string[]): string =>
   spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8' }).stdout.trim();
 
-const LAYOUT = ['.sbrain/watermarks.json', 'MEMORY.md', 'SOUL.md', 'STYLE.md', 'USER.md', 'notes/.gitkeep', 'people/.gitkeep',
+const LAYOUT = ['.sbrain/watermarks.json', 'MEMORY.md', 'SOUL.md', 'STYLE.md', 'USER.md', 'inbox/README.md', 'notes/.gitkeep', 'people/.gitkeep',
   'procedures/.gitkeep', 'projects/.gitkeep', 'research/.gitkeep', 'topics/.gitkeep'];
 
 describe('knowledge repository', () => {
@@ -38,7 +38,7 @@ describe('knowledge repository', () => {
   it('a fresh directory gets the layout and one commit; then it is left alone', () => {
     const dir = join(tmp, 'a', 'knowledge');
     const first = ensureKnowledgeRepo(dir, { projects: ['atlas'] });
-    expect(first).toEqual({ created: ['SOUL.md', 'USER.md', 'MEMORY.md', 'STYLE.md', '.sbrain/watermarks.json', 'notes/', 'people/',
+    expect(first).toEqual({ created: ['SOUL.md', 'USER.md', 'MEMORY.md', 'STYLE.md', '.sbrain/watermarks.json', 'inbox/README.md', 'notes/', 'people/',
       'topics/', 'procedures/', 'research/', 'projects/', 'projects/atlas/PROJECT.md', '.git', 'HEAD'], error: null });
     expect(git(dir, 'log', '--format=%an %s')).toBe('sbrain Knowledge repository: the memory layout');
     expect(git(dir, 'ls-files').split('\n').sort()).toEqual([...LAYOUT, 'projects/atlas/PROJECT.md'].sort());

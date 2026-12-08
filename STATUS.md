@@ -1,6 +1,6 @@
 # Status
 
-_Last updated: 2026-12-08 (spec v2; §16 step 2 merged, step 3 in progress on the owner's VPS, step 4 "Engine pool" and step 4b "Memory and sessions" built, waiting for the owner's live checks; next: step 5)_
+_Last updated: 2026-12-09 (spec v2; knowledge/ synced with the owner's private remote, D-357; §16 step 2 merged, step 3 in progress on the owner's VPS, step 4 "Engine pool" and step 4b "Memory and sessions" built, waiting for the owner's live checks; next: step 5)_
 
 ## Phase: M0–M4 built (MVP) → spec v2, efficiency first (2026-12-04) → §16 step 2 "Unblock" merged (PR #82) → step 3 "Real VPS" in progress → step 4 "Engine pool" built → step 4b "Memory and sessions" built → step 5 "Email and calendar" next
 
@@ -25,6 +25,18 @@ _Last updated: 2026-12-08 (spec v2; §16 step 2 merged, step 3 in progress on th
 **Next: `ROADMAP.md` §16 step 5, "Email and calendar".** In parallel, the owner finishes step 3 (the VPS is being
 provisioned, Q4; Tailscale and deploy per `deploy/README.md`) and runs the live checks of steps 2, 4 and 4b below
 there, on the real accounts. Step 4b ships as one PR from branch `main-agent-memory`.
+
+### knowledge/ on the owner's private remote (built 2026-12-09 on branch `knowledge-sync`; D-357)
+
+The owner asked to feed the memory from their laptop; the company agreed to its content being in the owner's private
+repo. With `SBRAIN_KNOWLEDGE_REMOTE` set, serve syncs `knowledge/` both ways (at start, every 5 min, after each commit;
+`sbrain knowledge sync` by hand): the owner's edits win conflicts, the agents' version stays in history, a session's
+uncommitted files are never touched (a changed dirty path defers the run), nothing is force-pushed. `inbox/` is the
+owner's drop folder: the nightly curator files each item and deletes it. Owner-written content is the owner's word.
+`sbrain status` and /status show the `knowledge_sync` check; an hour without an ok run is alert 1. Tests:
+`test/knowledge-sync.test.ts` (a local bare repository as the remote), the inbox case in `test/curator.test.ts`.
+**Owner's live check:** set the variable on the VPS (deploy/README.md, first install step 8), restart, then
+`sudo sbrain knowledge sync`; clone, edit a line an agent also edits, push, and see your text win.
 
 ### Step 4b, "Memory and sessions" (built 2026-12-08 on branch `main-agent-memory`; plan `docs/plans/step4b-main-agent-memory.md`; GitHub issue #83; D-325 to D-352)
 

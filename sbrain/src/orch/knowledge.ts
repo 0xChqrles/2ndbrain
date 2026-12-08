@@ -5,7 +5,8 @@
 // longer knows it. An instance cache: not exported, rebuilt from the repository.
 // The commit queue (MEMORY §8.2, D-342): agents edit files, orch commits them. A turn's file edits (Edit, Write,
 // NotebookEdit; Codex's fileChange) become one `knowledge.commit` job, enqueued with the turn's reply or output;
-// `commitPaths` commits only those paths, one commit at a time per repository, then the index follows HEAD.
+// `commitPaths` commits only those paths, one commit at a time per repository, then the index follows HEAD. The sync with
+// the owner's remote (ops/knowledge-sync.ts, D-357) takes the same per-repository lock to bring the owner's edits in.
 
 import { spawn } from 'node:child_process';
 import { existsSync, realpathSync, rmSync } from 'node:fs';
@@ -74,11 +75,22 @@ export async function git(dir: string, args: readonly string[], input?: string):
   return r.code === 0 ? r.out : null;
 }
 
-/** git in `dir` with its exit code and stderr (null code: it could not start); registered, so a halt kills it. */
+/** git in `dir` with its exit code and stderr (null code: it could not start); registered with its group, so a halt kills it. */
 export function gitRun(dir: string, args: readonly string[], input?: string): Promise<{ code: number | null; out: Buffer; err: string }> {
   return new Promise((resolve) => {
-    const child = spawn('git', ['-C', dir, ...args], { stdio: ['pipe', 'pipe', 'pipe'] });
-    register(child);
+    // Its own process group, killed whole by a halt: a hook, an alias or a helper git starts dies with it (a killed git
+    // alone can leave a grandchild holding its pipes, and `close` would wait for it).
+    const child = spawn('git', ['-C', dir, ...args], { stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+    const killGroup = (): boolean => {
+      try {
+        if (child.pid !== undefined) process.kill(-child.pid, 'SIGKILL');
+        return true;
+      } catch {
+        return child.kill('SIGKILL');
+      }
+    };
+    register({ get exitCode() { return child.exitCode; }, get signalCode() { return child.signalCode; }, kill: killGroup,
+      once: (e, l) => child.once(e, l) });
     const chunks: Buffer[] = [];
     let err = '';
     child.stdout.on('data', (c: Buffer) => chunks.push(c));
@@ -206,11 +218,12 @@ export async function enqueueKnowledgeCommit(tx: Db, dir: string | null | undefi
 }
 
 /** The `knowledge.commit` job: the paths committed, then the search index brought to the new HEAD. */
-export async function knowledgeCommitStage(deps: { sql: Sql; knowledgeDir?: string | null | undefined }, job: KnowledgeCommit)
-  : Promise<void> {
+export async function knowledgeCommitStage(deps: { sql: Sql; knowledgeDir?: string | null | undefined; knowledgeCommitted?: () => void },
+  job: KnowledgeCommit): Promise<void> {
   if (!deps.knowledgeDir) return;
-  await commitPaths(deps.knowledgeDir, job.paths, job.message);
+  const commit = await commitPaths(deps.knowledgeDir, job.paths, job.message);
   await reindex(deps.sql, deps.knowledgeDir);
+  if (commit !== null) deps.knowledgeCommitted?.(); // the sync with the owner's remote pushes it (D-357)
 }
 
 /** The blobs at `rev` for `paths`, by path; a path that is missing there or is not a text blob is absent. */

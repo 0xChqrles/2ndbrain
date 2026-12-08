@@ -13,7 +13,8 @@ import { m0Registry } from '../src/gate/actions.js';
 import type { GateDeps } from '../src/gate/gateway.js';
 import { ensureKnowledgeRepo } from '../src/harness/knowledge.js';
 import { PAUSE_TASKS } from '../src/orch/control.js';
-import { branchOf, curatorPrompt, curatorRef, curatorRuns, curatorStage, curatorTick, pendingNotes } from '../src/orch/curator.js';
+import { branchOf, curatorPrompt, curatorRef, curatorRuns, curatorStage, curatorTick, inboxItems, ownerEdits, pendingNotes }
+  from '../src/orch/curator.js';
 import { DeferJobError } from '../src/orch/jobs.js';
 import { commitPaths, toCheckAtHead, withToCheck } from '../src/orch/knowledge.js';
 import { buildPack } from '../src/orch/pack.js';
@@ -48,6 +49,16 @@ describe('the curator, pure parts', () => {
       notes: ['projects/acme/notes/2026-12-01/mission-y.md'], sent: [] });
     expect(project).toContain('projects/acme/PROJECT.md');
     expect(project).not.toContain('STYLE.md');
+  });
+
+  it('the prompt lists the owner\'s inbox and own edits as the owner\'s word (D-357)', () => {
+    const p = curatorPrompt({ root: 'root', date: '2026-12-09', timeZone: 'UTC', base: 'a'.repeat(40), watermark: 'b'.repeat(40),
+      notes: [], sent: [], inbox: ['inbox/porto.md'], ownerEdits: ['USER.md'] });
+    expect(p).toContain('No note to merge this night.');
+    expect(p).toContain('- inbox/porto.md');
+    expect(p).toContain('keep inbox/README.md');
+    expect(p).toMatch(/Files the owner edited themselves since the last run \(1\)[^\n]*\n- USER\.md/);
+    expect(p).toContain('never revert it, "correct" it');
   });
 
   it('the curator is an activation: neither a pause nor a halt lets it be claimed', () => {
@@ -262,5 +273,42 @@ describe.skipIf(!TEST_DB_URL)('the knowledge curator (live database, real reposi
     expect(await curatorStage(deps, { root: 'root', date: '2026-12-01' })).toBe('merged');
     expect(git(dir, 'show', 'HEAD:MEMORY.md')).toContain('- done');
     expect(git(dir, 'log', '--merges', '--format=%s')).toBe(`curator root: merge 1 note up to ${head.slice(0, 12)}`);
+  });
+
+  it('files the owner\'s inbox: a run for an inbox item alone, the item deleted, README.md kept, owner edits listed (D-357)', async () => {
+    const owner = ['-c', 'user.name=Owner', '-c', 'user.email=owner@example.com'];
+    // A first night sets the watermark.
+    await addNote('notes/2026-11-30/thread-a.md', '# A\n');
+    expect(await curatorStage(deps, { root: 'root', date: '2026-12-01' })).toBe('merged');
+    expect(await ownerEdits(dir, null, 'HEAD', 'root')).toEqual([]);
+    // The owner (another author) edits USER.md and drops a long item in inbox/: no note, still a job for the root.
+    writeFileSync(join(dir, 'USER.md'), '# The owner\n\n- Tea, never coffee.\n');
+    mkdirSync(join(dir, 'inbox'), { recursive: true });
+    writeFileSync(join(dir, 'inbox', 'porto.md'), `${Array.from({ length: 12 }, (_, k) => `- Porto, day ${k + 1}.`).join('\n')}\n`);
+    git(dir, 'add', '-A');
+    git(dir, ...owner, 'commit', '-q', '-m', 'from the laptop');
+    const wm = (await pendingNotes(dir, 'HEAD', 'root')).watermark;
+    expect(await ownerEdits(dir, wm, 'HEAD', 'root')).toEqual(['USER.md', 'inbox/porto.md']);
+    expect(await inboxItems(dir, 'HEAD')).toEqual(['inbox/porto.md']);
+    now = new Date('2026-12-02T02:40:00Z');
+    await db.sql`DELETE FROM jobs`;
+    expect(await curatorTick(deps)).toEqual(['root']);
+    script = async (i) => {
+      expect(i.prompt).toContain('- inbox/porto.md');
+      expect(i.prompt).toMatch(/Files the owner edited themselves[^\n]*\n- USER\.md\n- inbox\/porto\.md/);
+      edit(i, 'MEMORY.md', '## Now\n', '## Now\n\n- Porto trip (from the owner\'s inbox).\n');
+      rmSync(join(i.cwd ?? '', 'inbox', 'porto.md'));
+      rmSync(join(i.cwd ?? '', 'inbox', 'README.md')); // put back by code
+      return 'Filed the Porto trip.';
+    };
+    expect(await curatorStage(deps, { root: 'root', date: '2026-12-02' })).toBe('merged');
+    expect(git(dir, 'ls-files', 'inbox')).toBe('inbox/README.md');
+    expect(git(dir, 'show', 'HEAD:MEMORY.md')).toContain('Porto trip');
+    expect(git(dir, 'show', 'HEAD:USER.md')).toContain('Tea, never coffee.');
+    expect(git(dir, 'log', '-1', '--format=%s')).toMatch(/^curator root: merge 0 notes and 1 inbox item up to /);
+    const runsOf = await curatorRuns(db.sql, 'root');
+    expect(runsOf.at(-1)?.manifest).toMatchObject({ inbox: 1, owner_edits: 2, rewritten: [] }); // a filed item is not a rewrite
+    await db.sql`DELETE FROM jobs`;
+    expect(await curatorTick(deps)).toEqual([]);
   });
 });

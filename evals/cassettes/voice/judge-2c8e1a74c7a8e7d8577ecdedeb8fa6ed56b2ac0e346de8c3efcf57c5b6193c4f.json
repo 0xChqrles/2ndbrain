@@ -1,0 +1,25 @@
+{
+  "v": 1,
+  "agent": "judge",
+  "route": "judge",
+  "key": "2c8e1a74c7a8e7d8577ecdedeb8fa6ed56b2ac0e346de8c3efcf57c5b6193c4f",
+  "output": {
+    "v": 1,
+    "voice": 4,
+    "added_commitment": false,
+    "added_fact": false,
+    "reason": "The draft matches the owner's style: lowercase start, no greeting, direct \"yes\", no closing period. It's a bit longer than the owner's usual one-liners and repeats the brief's wording (\"plugs into the existing strategy registry\") more than the owner would. The Friday 4 Dec commitment and the technical details all come from the brief."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 408,
+    "cacheReadTokens": 948,
+    "cacheWriteTokens": 922,
+    "thinkingTokens": 156,
+    "durationMs": 4203,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-08T18:45:53.953Z"
+}

@@ -3,11 +3,20 @@
   "agent": "writer",
   "route": "writer",
   "key": "63f1cb071bd2e043d315b697079a1adbcb556d4486f538933c8a6517b4765334",
-  "note": "Hand-written stand-in (D-263, D-334, D-351): Gemini 4 Hydrogen answered 503 (high demand) for the whole live re-record of 2026-12-08; no model answered this. Re-record with --llm update once it answers.",
   "output": {
     "v": 1,
-    "text": "Hi Alex, I will look at the release notes before 1pm."
+    "text": "I'll take a look at the release notes before 1pm."
   },
-  "usage": null,
-  "recorded_at": "2026-12-08T04:21:23.379Z"
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 4462,
+    "outputTokens": 51,
+    "cacheReadTokens": 9648,
+    "cacheWriteTokens": 0,
+    "thinkingTokens": 258,
+    "durationMs": 5355,
+    "provider": "google",
+    "model": "gemini-4-hydrogen-low"
+  },
+  "recorded_at": "2026-12-08T18:41:06.183Z"
 }

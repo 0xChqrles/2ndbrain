@@ -22,7 +22,7 @@ import { readAgyUsage, startAgyPoller } from '../src/llmproxy/agy-poller.js';
 import { createLanePicker } from '../src/llmproxy/picker.js';
 import { pickLane, type PoolLanes } from '../src/llmproxy/pool.js';
 import { runStep, type StepRunSpec } from '../src/orch/support.js';
-import { agyEnv, agyFailure, agyModel, agyPrompt, AGY_RULE_MAX_BYTES, createAgyStepEngine, type AgyCall } from '../src/runner/agy.js';
+import { agyEnv, agyFailure, agyModel, agyPrompt, agyResponseJson, agyUnwrap, AGY_RULE_MAX_BYTES, createAgyStepEngine, type AgyCall } from '../src/runner/agy.js';
 import { StepError, type StepAuth, type StepEngine, type StepSpec } from '../src/runner/engine.js';
 import { defaultModels, modelRoute } from '../src/runner/models.js';
 import { createRoutedEngine } from '../src/runner/routes.js';
@@ -96,6 +96,25 @@ describe('the agy step engine (runner/agy.ts)', () => {
     expect(all[1]?.stdin).toContain('Your previous answer was rejected');
     await expect(createAgyStepEngine({ lane: lane(), parentEnv: parentEnv({ AGY_FAKE_MODE: 'invalid' }) }).run(spec(), AUTH))
       .rejects.toMatchObject({ code: 'invalid_output' });
+  });
+
+  it('the model\'s JSON answer that agy put as text into a field is unwrapped; with no structured_output, the response\'s last line', async () => {
+    const run = (mode: string) => createAgyStepEngine({ lane: lane(), parentEnv: parentEnv({ AGY_FAKE_MODE: mode, AGY_FAKE_OUTPUT: '{"text":"thanks, glad it worked"}' }) })
+      .run(spec(), AUTH);
+    const wrapped = await run('wrapped');
+    expect(wrapped.output).toEqual({ text: 'thanks, glad it worked' }); // the step's schema keeps its own keys
+    expect(wrapped.usage?.attempts).toBe(1);
+    expect((await run('response-only')).output).toEqual({ text: 'thanks, glad it worked' });
+    // the shapes seen live (2026-12-08): bare, pretty-printed, fenced; a plain text, or JSON without that key, stays as is
+    expect(agyUnwrap({ v: 1, text: '{"text": "thanks"}' })).toEqual({ v: 1, text: 'thanks' });
+    expect(agyUnwrap({ v: 1, text: '{\n "text": "thanks"\n}' })).toEqual({ v: 1, text: 'thanks' });
+    expect(agyUnwrap({ v: 1, text: '```json\n{"text": "thanks"}\n```' })).toEqual({ v: 1, text: 'thanks' });
+    expect(agyUnwrap({ v: 1, text: 'thanks, {see} you' })).toEqual({ v: 1, text: 'thanks, {see} you' });
+    expect(agyUnwrap({ v: 1, text: '{"other": 1}' })).toEqual({ v: 1, text: '{"other": 1}' });
+    expect(agyUnwrap('x')).toBe('x');
+    expect(agyResponseJson('hello\n{"text":"hello","v":1}\n')).toEqual({ text: 'hello', v: 1 });
+    expect(agyResponseJson('```json\n{"text": "a"}\n```')).toEqual({ text: 'a' });
+    expect(agyResponseJson('just words')).toBeNull();
   });
 
   it('refusals are `shed` (not signed in, the plan\'s limit), an unknown model `engine`, anything else `upstream`', async () => {

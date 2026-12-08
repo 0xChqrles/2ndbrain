@@ -1,0 +1,22 @@
+{
+  "v": 1,
+  "agent": "writer",
+  "route": "writer",
+  "key": "a3e4a6dcedce574b9a671705c6b758fa5fb96e32c669b0c8bcc58c9616168ead",
+  "output": {
+    "v": 1,
+    "text": "non, pas ce soir. on en parle demain au stand-up ?"
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 4643,
+    "outputTokens": 51,
+    "cacheReadTokens": 9824,
+    "cacheWriteTokens": 0,
+    "thinkingTokens": 439,
+    "durationMs": 6608,
+    "provider": "google",
+    "model": "gemini-4-hydrogen-low"
+  },
+  "recorded_at": "2026-12-08T18:46:25.805Z"
+}

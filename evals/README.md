@@ -10,7 +10,7 @@ every prompt, model or route change, and weekly live (capped at $3 a run). Synth
 | `extraction` | 60 | hallucinated quote = 0 | **built (M4)**; recorded live on Opus 5.5: P/R 1.0, hallucinated quotes 0 (D-238) |
 | `retrieval` | 60 | ACL leak = 0, resurrection = 0 | not yet |
 | `consult` | 15 | invalid citation < 2% | not yet |
-| `voice` (D-351) | 8 | added commitments = 0; mean voice ≥ 3.5 [ASSUMPTION] | **built (step 4b)**; not recorded: Gemini 4 Hydrogen answered 503 for the whole live re-record of 2026-12-08, so its CI run is a `todo` |
+| `voice` (D-351) | 8 | added commitments = 0; mean voice ≥ 3.5 [ASSUMPTION] | **built (step 4b)**; recorded live on 2026-12-08 (Writer on `gemini-plan`, `gemini-4-hydrogen-low`; judge `claude-opus-5-5`): PASS, mean voice **4.875**, minimum 4, added commitments 0, added facts 0 (D-355) |
 
 ## Running
 
@@ -68,7 +68,9 @@ database (the judge as agent `judge`, a row of the scratch database only), so a 
 Gates: every item ran; **added commitments = 0**; **mean voice ≥ 3.5** [ASSUMPTION: a first bar, to move with the
 owner's own reading of the drafts]. Reported: the lowest voice score and the added facts. Cassettes:
 `evals/cassettes/voice/` (`writer-*` and `judge-*`; `test/models.test.ts` ties each to its route's model).
-`sbrain eval voice --llm record` needs the Gemini key (`GEMINI_API_KEY` in dev) and a Claude plan.
+`sbrain eval voice --llm record` needs a Claude plan and either the gemini-plan lane (`SBRAIN_AGY_BIN` and
+`SBRAIN_AGY_HOME`, a home signed in to the owner's Google plan; D-354) or the Gemini key (`GEMINI_API_KEY` in dev).
+Recorded on 2026-12-08 through the plan (D-355).
 
 ## What runs (D-222)
 

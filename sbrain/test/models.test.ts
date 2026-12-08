@@ -15,6 +15,7 @@ import { cassetteDirOf } from '../src/cli/eval/suite.js';
 import { FIXTURES_DIR } from '../src/cli/replay/scenario.js';
 import { SUITES } from '../src/cli/eval/dataset.js';
 import { DEFAULT_SYSTEM_DIR } from '../src/runner/charters.js';
+import { agyModel } from '../src/runner/agy.js';
 import { claudeRoute, defaultModels, LANE_VENDOR, loadCheckedModels, loadModels, parseModels, routeProblems } from '../src/runner/models.js';
 import { overrideRoute, defaultRoutes, stepRoutes } from '../src/runner/routes.js';
 
@@ -203,7 +204,9 @@ describe('Writer cassette-model guard (plan W1)', () => {
   // scenarios, synthetic steps, any eval) to the `writer` route's model. A recording carries
   // the model Google reported (`modelVersion`), which is what is compared.
   const route = defaultRoutes()['writer'];
-  const allowed = [route?.model, route?.retry].filter((m): m is string => m !== undefined);
+  // agy (the gemini-plan lane, D-354) reports the model it ran with the thinking level as suffix (gemini-4-hydrogen-low)
+  const allowed = [route?.model, route?.retry].filter((m): m is string => m !== undefined)
+    .flatMap((m) => [m, agyModel(m, route?.thinking)]);
   // The route moved to Gemini 4 Hydrogen on 2026-12-07 (D-311) with no live re-recording: drafts recorded before that,
   // on the old route's models (3.5 Flash-Lite, and 3.5 Flash, which reported itself as gemini-3.6-flash, D-147), stay
   // until the scenarios are re-recorded (STATUS, owner live checks). Anything recorded since must be on the route.
@@ -227,8 +230,8 @@ describe('Writer cassette-model guard (plan W1)', () => {
   };
 
   it(`every recorded Writer draft was answered by the writer route's model (${allowed.join(', ')}), or predates its move`, () => {
-    // None until the live re-record (plan step 4b commit 22): the Writer's input became a brief (D-333), and its one
-    // cassette is a hand-written stand-in.
+    // Recorded live on 2026-12-08 through the gemini-plan lane (agy, gemini-4-hydrogen-low): the scenarios' drafts and the
+    // voice suite's.
     const off = recordings.filter(([, c]) => !onRoute(c)).map(([f, c]) => [f, c.usage?.model, c.recorded_at]);
     expect(off, 're-record with: sbrain replay <scenario> --llm record').toEqual([]);
   });
@@ -237,6 +240,8 @@ describe('Writer cassette-model guard (plan W1)', () => {
     const now = new Date().toISOString();
     const judge = onRoute;
     expect(judge({ usage: { model: route?.model ?? '' }, recorded_at: now })).toBe(true);
+    expect(judge({ usage: { model: `${route?.model ?? ''}-low` }, recorded_at: now })).toBe(true); // through agy
+    expect(judge({ usage: { model: `${route?.model ?? ''}-high` }, recorded_at: now })).toBe(false); // not the route's level
     expect(judge({ usage: { model: 'gemini-4-neon' }, recorded_at: now })).toBe(false);
     expect(judge({ usage: { model: 'gemini-3.5-flash-lite' }, recorded_at: now })).toBe(false);
     expect(judge({ usage: { model: 'gemini-3.5-flash-lite' }, recorded_at: '2026-12-04T15:28:15.793Z' })).toBe(true);

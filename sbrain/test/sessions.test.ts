@@ -68,11 +68,12 @@ const session = (bin: string) => leadProcess({ ...ENGINE, claudeBin: bin }, { mc
 
 describe('idle detection, not a wall clock (D-317)', () => {
   it('a session that keeps writing outlives its idle limit many times over; a silent one is reaped as hung', async () => {
-    // One output line every 100 ms for 1.5 s, against a 400 ms idle limit: never reaped.
+    // One output line every 100 ms for 3 s, against a 1 s idle limit: never reaped. (The limit leaves room for node's own
+    // start before the first line, which takes several hundred ms when the whole suite runs in parallel.)
     const busy = standIn('claude-busy', `
       const t = setInterval(() => process.stdout.write(JSON.stringify({ type: 'system', subtype: 'progress' }) + '\\n'), 100);
-      setTimeout(() => { clearInterval(t); process.exit(0); }, 1_500);`);
-    const a = await runHeadless(session(busy), { prompt: '', idleMs: 400, secrets: [] });
+      setTimeout(() => { clearInterval(t); process.exit(0); }, 3_000);`);
+    const a = await runHeadless(session(busy), { prompt: '', idleMs: 1_000, secrets: [] });
     expect(a).toMatchObject({ exitCode: 0, timedOut: false });
     // Silent for longer than the limit: reaped.
     const silent = standIn('claude-silent', 'setInterval(() => {}, 1 << 30);');

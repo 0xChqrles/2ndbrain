@@ -1,0 +1,25 @@
+{
+  "v": 1,
+  "agent": "judge",
+  "route": "judge",
+  "key": "296e82f76cc261a951607fde086055dd405a6455620977080e218c6541735058",
+  "output": {
+    "v": 1,
+    "voice": 5,
+    "added_commitment": false,
+    "added_fact": false,
+    "reason": "The draft is nearly word for word the owner's earlier message: lowercase French, no greeting, terse. \"je regarde\" matches the brief, which says the owner will check the metrics. It adds no commitment and no fact beyond the brief."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 218,
+    "cacheReadTokens": 948,
+    "cacheWriteTokens": 875,
+    "thinkingTokens": 0,
+    "durationMs": 2194,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-08T18:46:19.187Z"
+}

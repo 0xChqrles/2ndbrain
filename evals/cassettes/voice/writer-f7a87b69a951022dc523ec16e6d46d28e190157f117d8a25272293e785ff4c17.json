@@ -1,0 +1,22 @@
+{
+  "v": 1,
+  "agent": "writer",
+  "route": "writer",
+  "key": "f7a87b69a951022dc523ec16e6d46d28e190157f117d8a25272293e785ff4c17",
+  "output": {
+    "v": 1,
+    "text": "thanks, glad it worked"
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 4542,
+    "outputTokens": 41,
+    "cacheReadTokens": 9802,
+    "cacheWriteTokens": 0,
+    "thinkingTokens": 342,
+    "durationMs": 5397,
+    "provider": "google",
+    "model": "gemini-4-hydrogen-low"
+  },
+  "recorded_at": "2026-12-08T18:46:49.619Z"
+}

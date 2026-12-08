@@ -37,7 +37,8 @@ cd sbrain && pnpm vitest run test/replay.test.ts   # the CI entry (needs SBRAIN_
 - `cassette` (default, CI): replays `cassettes/<name>/`. A miss **fails the scenario at once**; it never falls through
   to a live call (D-74). A cassette no step asked for fails the run too (it is stale).
 - `record`: live models through serve's metering proxy, with the owner's subscription and the Gemini key from
-  `~/.config/2ndbrain/dev.env` (loaded into the process, never printed). Rewrites `cassettes/<name>/`. **Spends plan
+  `~/.config/2ndbrain/dev.env` (loaded into the process, never printed); the Writer runs on the owner's Google plan
+  through agy instead when `SBRAIN_AGY_BIN` and `SBRAIN_AGY_HOME` (a signed-in home) are set (D-354, D-355). Rewrites `cassettes/<name>/`. **Spends plan
   tokens: only when asked.**
 - `update`: replays the cassettes there are and records only the missing ones live, then deletes the unused ones
   (after a charter edit or a scenario change that touches one step).
@@ -78,7 +79,7 @@ A scenario is one JSON document (D-158: a header plus an ordered list, so JSON r
   the main agent's session makes, in order (`{"tool": "action_submit", "args": {…}}`; `{{channel}}`, `{{thread_key}}` and
   `{{event}}` in a string stand for the message's, `{{draft_id}}` for the draft the last `message_draft` returned: a
   reply is `message_draft` with `reply_to: "{{event}}"` and a brief, then `message_send` with that draft, D-334; the
-  Writer's cassettes are hand-written stand-ins, with a `note`, until Gemini answers a live re-record, D-351), an optional `delay_ms` (thinking time, as a killable child, so a `/halt` can
+  Writer's cassettes were recorded live on 2026-12-08 on the gemini-plan lane, D-355), an optional `delay_ms` (thinking time, as a killable child, so a `/halt` can
   land mid-session) and its last message `text`. They run on the fixture engine through the real MCP endpoint; a call
   the gate refuses fails the session. A message marked for action without a script gets a session that does nothing.
   An inbound session answers with its note (D-344): a plain `text` is taken as its report and summary. `--agents

@@ -24,7 +24,8 @@
 //     it started within a second; the group is reaped when it exits. The halt sentinel present before the spawn is
 //     `halted`, a run ended under it `killed`.
 // Result: the stream's final `result` event (the same envelope as `--output-format json`): SUCCESS → structured_output
-// (else the response parsed as JSON), checked by the step's zod schema with the engines' one retry (./engine.ts
+// (else the JSON object in the response), unwrapped when agy put the model's JSON answer into a string field (agyUnwrap),
+// checked by the step's zod schema with the engines' one retry (./engine.ts
 // validated). ERROR (or a non-zero exit with no result): not signed in, or a quota / limit / exhausted / 429 answer →
 // `shed` (the vendor refuses the lane: the picker moves to gemini-api, D-293, D-316); an unknown model → `engine`;
 // anything else → `upstream`. Usage: provider google, the model id, tokens (input net of cache reads, output net of
@@ -173,15 +174,60 @@ export function parseAgyOutcome(o: AgyOutcome, model: string, halted: boolean): 
     throw agyFailure(`${err}${tail ? ` | ${tail}` : ''}`);
   }
   const so = r['structured_output'];
-  if (so !== undefined && so !== null && typeof so === 'object') return { ok: true, value: so, usage };
+  if (so !== undefined && so !== null && typeof so === 'object') return { ok: true, value: agyUnwrap(so), usage };
   if (typeof r['response'] === 'string') {
-    try {
-      return { ok: true, value: JSON.parse(r['response']) as unknown, usage };
-    } catch {
-      // below
-    }
+    const v = agyResponseJson(r['response']);
+    if (v !== null) return { ok: true, value: agyUnwrap(v), usage };
   }
   return { ok: false, note: 'the answer was not a JSON object', usage };
+}
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** A JSON object in a string, alone or in one ```json fence; null when it is not one. */
+function jsonObjectIn(text: string): Record<string, unknown> | null {
+  const t = text.trim();
+  const fenced = /^```(?:json)?\s*\n([\s\S]*?)\n?```$/i.exec(t);
+  const body = (fenced?.[1] ?? t).trim();
+  if (!body.startsWith('{') || !body.endsWith('}')) return null;
+  try {
+    const v = JSON.parse(body) as unknown;
+    return isPlainObject(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * agy's structured output, unwrapped once. agy fills the schema from the agent's final message in a pass of its own;
+ * when the model already answered with the JSON object (often in a ```json fence), that pass can put the whole object,
+ * as text, into a string field: `{"v":1,"text":"{\"text\": \"thanks\"}"}` (seen live on 2026-12-08, Writer, two of
+ * eight voice items, five of six repeats of one). A string field that is itself a JSON object carrying that same key is
+ * that object: its keys are merged over the outer ones. Anything else is returned as is. Exported for tests.
+ */
+export function agyUnwrap(value: unknown): unknown {
+  if (!isPlainObject(value)) return value;
+  let out: Record<string, unknown> = value;
+  for (const [k, v] of Object.entries(value)) {
+    if (typeof v !== 'string') continue;
+    const inner = jsonObjectIn(v);
+    if (inner !== null && k in inner) out = { ...out, ...inner };
+  }
+  return out;
+}
+
+/**
+ * The JSON object in a `result.response` when no structured_output came: the whole text, else its last line (agy
+ * appends the structured object to the agent's message on a line of its own), else a ```json fence. Exported for tests.
+ */
+export function agyResponseJson(response: string): Record<string, unknown> | null {
+  const whole = jsonObjectIn(response);
+  if (whole !== null) return whole;
+  const lines = response.split('\n').map((l) => l.trim()).filter((l) => l !== '');
+  const last = lines.length > 0 ? jsonObjectIn(lines[lines.length - 1] ?? '') : null;
+  if (last !== null) return last;
+  const fence = /```(?:json)?\s*\n([\s\S]*?)\n?```/i.exec(response);
+  return fence?.[1] !== undefined ? jsonObjectIn(fence[1]) : null;
 }
 
 /**

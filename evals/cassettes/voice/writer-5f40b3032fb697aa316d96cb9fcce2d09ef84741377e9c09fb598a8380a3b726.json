@@ -1,0 +1,22 @@
+{
+  "v": 1,
+  "agent": "writer",
+  "route": "writer",
+  "key": "5f40b3032fb697aa316d96cb9fcce2d09ef84741377e9c09fb598a8380a3b726",
+  "output": {
+    "v": 1,
+    "text": "can't make tomorrow at 3pm. have Sam go instead"
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 4549,
+    "outputTokens": 49,
+    "cacheReadTokens": 9821,
+    "cacheWriteTokens": 0,
+    "thinkingTokens": 343,
+    "durationMs": 5676,
+    "provider": "google",
+    "model": "gemini-4-hydrogen-low"
+  },
+  "recorded_at": "2026-12-08T18:45:59.646Z"
+}

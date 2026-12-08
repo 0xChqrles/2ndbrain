@@ -69,17 +69,18 @@ there, on the real accounts. Step 4b ships as one PR from branch `main-agent-mem
 
 | | |
 |---|---|
-| Test suite | typecheck clean; 80 test files. Each commit ran typecheck and the test files it touched; the test count of a full run is not recorded here (the full run is the PR's CI) |
-| Replay scenarios | **10** on cassettes: main-flow, s-stale, s-audit, s-own, s-halt, s-focus, s-continuity, s-voice, s-curator, s-absorb. Recorded live on 2026-12-08: s-continuity, s-curator, s-absorb, the Q-reads of s-own, s-halt and s-voice. The Writer cassettes of main-flow, s-stale, s-audit, s-focus and s-voice are hand-written stand-ins (Gemini 4 Hydrogen answered 503/429 all session, D-351) |
+| Test suite | typecheck clean; 80 test files. Full run on 2026-12-08 after D-355: 1,104 passed, 4 skipped, 3 todo; then `crash.test.ts` and `halt.drill.test.ts`, 101 passed |
+| Replay scenarios | **10** on cassettes: main-flow, s-stale, s-audit, s-own, s-halt, s-focus, s-continuity, s-voice, s-curator, s-absorb. Recorded live on 2026-12-08: s-continuity, s-curator, s-absorb, the Q-reads of s-own, s-halt and s-voice, and the seven Writer drafts of main-flow, s-stale, s-audit, s-focus and s-voice (lane `gemini-plan`, `gemini-4-hydrogen-low` through agy; each scenario passed on its first live run; one Writer call 4.0 to 10.7 s, median 6.4 s; D-355). No Writer cassette is hand-written any more; the inbound sessions of those scenarios are still scripted |
 | Crash points | **26** (`core/crash.ts`; 24 at D-352, plus the review Send's two, D-353); every point is reached (`crash.test.ts` fails on a point its flows never hit: the inbound reply, now a review card the owner taps Send on twice, and the S-stale follow-up) |
 | Halt drill | unchanged: DB stopped and serve SIGSTOPped, everything stops within 1 s (2 tests). The new flows' halts are tested in their own suites (an inbound session, a Writer call, a `git` child, the curator, an absorb session), not in the drill (D-352) |
-| Evals | triage **32** items, extraction **60** items (cassettes unchanged), voice **8** items (no cassettes yet: its CI run is a `todo`) |
+| Evals | triage **32** items, extraction **60** items (cassettes unchanged), voice **8** items, recorded live on 2026-12-08 (Writer on `gemini-plan`, `gemini-4-hydrogen-low`; judge `claude-opus-5-5`): **PASS, mean voice 4.875** of 5 (gate ≥ 3.5), minimum 4, added commitments 0, added facts 0; its CI run enforces the gates (D-355) |
 | Surfaces | **9** MCP tools (`memory_search`, `memory_get`, `memory_propose`, `action_submit`, `mission_start`, `notify_owner`, `message_draft`, `message_send`, `handoff`); **7** registered action types (the four sends take a `draft_id` and refuse `action_submit`); 10 model routes (`curator` and `judge` added); 8 agent definitions in `system/agents/` |
 | Migrations | 0029 to 0045 (0044: the review cards, D-353; 0045: the gemini-plan lane, D-354) |
 | `sbrain/src` diff | `git diff --shortstat 329500f HEAD -- sbrain/src` (before this docs commit): 123 files changed, **6,288 insertions, 4,224 deletions**: the step adds about 2,060 lines net. The issue's criterion (remove more than it adds) is **missed**; the owner decides between accepting it and a further deletion pass (D-352) |
 
 **Owner live checks for step 4b** (everything above ran against fakes, scripted vendors and recorded models; agent
-sessions recorded live on the owner's dev credentials on 2026-12-08, the Writer not) [UNVERIFIED]:
+sessions recorded live on the owner's dev credentials on 2026-12-08; the Writer's cassettes and the voice suite on
+the owner's Google plan the same day, D-355) [UNVERIFIED]:
 
 - *Deploying it:* the runbook in `deploy/README.md` ("Deploying step 4b on a running instance"): `deploy.sh
   --no-restart`, `sbrain absorb migrate --dry-run`, `sbrain absorb migrate`, start serve; `sbrain absorb status` until
@@ -97,9 +98,9 @@ sessions recorded live on the owner's dev credentials on 2026-12-08, the Writer 
   `threads.pack_hash`.
 - *The Writer, live* (D-333, D-334, D-351): a real Slack ask and a real Telegram ask answered by an inbound session
   through `message_draft` → `message_send` on Gemini 4 Hydrogen (`sbrain trace` on the writer run), each sent once,
-  their echoes routed `own_echo`; a second message on the thread before the send makes the session redraft. Then
-  re-record the Writer cassettes and the inbound sessions that draft (`sbrain replay all --llm record --agents
-  record`) and the voice suite (`sbrain eval voice --llm record`), so CI stops running hand-written stand-ins.
+  their echoes routed `own_echo`; a second message on the thread before the send makes the session redraft. The
+  Writer cassettes and the voice suite are recorded (D-355); what is left is to record the inbound sessions that draft
+  (`sbrain replay all --llm update --agents record`), still scripted.
 - *Rollover and compaction* (D-345): a long thread rolls over at 0.6 of its window between turns, with a part note;
   the stream-json line the pinned CLI writes when it compacts (the detector's guess is unchecked).
 - *The curator and notes* (D-342 to D-346): the first nightly curator run on the real `knowledge/`, its merge and the
@@ -127,8 +128,10 @@ sessions recorded live on the owner's dev credentials on 2026-12-08, the Writer 
   `/etc/sbrain/sbrain.env` (a switch found in the binary, unchecked) and log in again. Then the first live Writer draft
   through `gemini-plan`: a real ask answered by an inbound session, `sbrain trace` on the writer run shows lane
   `gemini-plan`, model `gemini-4-hydrogen-low`, one ledger row with tokens and no dollars. Sign out (or wait for a
-  spent quota) and check the next draft runs on `gemini-api` in the same activation. Then re-record the Writer
-  cassettes and the voice suite on the plan (`SBRAIN_AGY_BIN`, `SBRAIN_AGY_HOME` set locally).
+  spent quota) and check the next draft runs on `gemini-api` in the same activation. The Writer cassettes and the
+  voice suite were recorded on the plan locally on 2026-12-08 (`SBRAIN_AGY_BIN`, `SBRAIN_AGY_HOME` = the signed-in
+  home; voice mean 4.875, D-355); that run found agy putting the model's JSON answer as text into the schema's field,
+  now unwrapped by the engine. Watch the first live drafts for any other wrapping (a draft that starts with `{`).
 
 ### Step 2, "Unblock" (built 2026-12-05 on branch `unblock`, merged in PR #82 on 2026-12-07; plan `docs/plans/step2-unblock.md`; D-249 to D-284)
 

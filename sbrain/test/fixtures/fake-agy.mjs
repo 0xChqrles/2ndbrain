@@ -5,6 +5,8 @@
 // --output-format json`, with the usage envelope. Only AGY_* variables reach it (runner/agy.ts agyEnv), so its knobs are
 // AGY_FAKE_*:
 //   AGY_FAKE_MODE   ok | invalid-then-ok | invalid | signed-out | quota | bad-model | error | hang | garbage
+//                   | wrapped (the model's JSON answer put as text into the schema's `text`, as seen live) | response-only
+//                   (no structured_output: the message, then the object on its own line)
 //   AGY_FAKE_USAGE  ok | exhausted | signed-out | garbage (the `usage` subcommand)
 //   AGY_FAKE_STATE  a file counting calls; AGY_FAKE_OUTPUT the structured answer (JSON)
 
@@ -87,5 +89,13 @@ if (mode === 'hang') {
   const answer = mode === 'invalid' || (mode === 'invalid-then-ok' && n === 0) ? { text: '' } : good;
   out({ event: 'step_update', step_update: { conversation_id: id, step_index: 1, state: 'DONE', step_type: 'agent_response',
     text_delta: `${JSON.stringify(answer)}\n`, usage } });
-  result({ status: 'SUCCESS', response: `${JSON.stringify(answer)}\n`, structured_output: answer });
+  if (mode === 'wrapped') {
+    const fenced = `\`\`\`json\n${JSON.stringify(answer, null, 1)}\n\`\`\``;
+    const so = { text: fenced, v: 1 };
+    result({ status: 'SUCCESS', response: `${fenced}\n${JSON.stringify(so)}\n`, structured_output: so });
+  } else if (mode === 'response-only') {
+    result({ status: 'SUCCESS', response: `${answer.text}\n${JSON.stringify(answer)}\n` });
+  } else {
+    result({ status: 'SUCCESS', response: `${JSON.stringify(answer)}\n`, structured_output: answer });
+  }
 }

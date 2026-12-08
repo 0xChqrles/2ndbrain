@@ -1,7 +1,7 @@
 // The M0 main flow's steps on recorded traffic (ROADMAP.md §15.1 steps 3 and 7; D-74), called through the same ports
 // orch uses (src/orch/ports.ts, implemented by src/runner/ports.ts): Alex's message → QReader.classify, and an agent's
 // brief → WriterStep.draft (D-333). CI replays the cassettes in fixtures/synthetic/cassettes/steps/; a miss fails
-// closed. The Writer's cassette is hand-written (its `note`) until the live re-record (plan step 4b commit 22).
+// closed. The Writer's cassette was recorded live on 2026-12-08 through the gemini-plan lane (agy, gemini-4-hydrogen-low; D-355).
 //
 // Recording (live: one Opus and one or two Gemini calls), from the repo root in a Node 24 container
 // with the Claude CLI available and Postgres reachable:

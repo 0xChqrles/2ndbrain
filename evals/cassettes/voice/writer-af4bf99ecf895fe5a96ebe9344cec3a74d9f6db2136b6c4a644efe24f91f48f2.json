@@ -1,0 +1,22 @@
+{
+  "v": 1,
+  "agent": "writer",
+  "route": "writer",
+  "key": "af4bf99ecf895fe5a96ebe9344cec3a74d9f6db2136b6c4a644efe24f91f48f2",
+  "output": {
+    "v": 1,
+    "text": "vas-y, merge. je regarde les métriques demain matin"
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 4478,
+    "outputTokens": 47,
+    "cacheReadTokens": 9817,
+    "cacheWriteTokens": 0,
+    "thinkingTokens": 273,
+    "durationMs": 4995,
+    "provider": "google",
+    "model": "gemini-4-hydrogen-low"
+  },
+  "recorded_at": "2026-12-08T18:46:16.907Z"
+}

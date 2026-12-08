@@ -137,8 +137,12 @@ export async function runEval(argv: readonly string[], io: EvalIo): Promise<numb
     let r: EvalResult;
     try {
       await migrate(sql);
-      const q = routes['qreader'];
-      io.out(`${suite} (--llm ${mode}${mode === 'cassette' ? '' : `, qreader ${q?.model ?? '?'}${q?.effort ? ` at ${q.effort}` : ''}`})`);
+      const named = (route: string): string => {
+        const t = routes[route];
+        return `${route} ${t?.model ?? '?'}${t?.effort ? ` at ${t.effort}` : t?.thinking ? ` at ${t.thinking}` : ''}`;
+      };
+      const which = suite === 'voice' ? `${named('writer')}${live?.agy ? ' (gemini-plan)' : ''}, ${named('judge')}` : named('qreader');
+      io.out(`${suite} (--llm ${mode}${mode === 'cassette' ? '' : `, ${which}`})`);
       r = await runEvalSuite({ suite, mode, sql, systemDir, routes, log: quiet(io.log), ...(live ? { live } : {}),
         progress: verbose || mode !== 'cassette' ? (l) => io.out(`  ${l}`) : () => {} });
     } finally {

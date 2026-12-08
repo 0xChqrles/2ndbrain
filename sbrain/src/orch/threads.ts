@@ -65,7 +65,7 @@ export async function appendMessage(sql: Sql, threadId: string, m: { author: 'ow
     const [r] = await tx<{ id: string; seq: number }[]>`
       INSERT INTO messages (thread_id, seq, author, text, run_id, mode, at)
       VALUES (${threadId}, coalesce(${seq}::int, (SELECT coalesce(max(seq), 0) + 1 FROM messages WHERE thread_id = ${threadId})), ${m.author},
-              ${m.text.slice(0, 100_000)}, ${m.runId ?? null}, ${m.mode ?? null}, coalesce(${m.at ?? null}::timestamptz, now()))
+              ${m.text}, ${m.runId ?? null}, ${m.mode ?? null}, coalesce(${m.at ?? null}::timestamptz, now()))
       RETURNING id, seq`;
     if (!r) throw new Error('message insert failed');
     if (then) await then(tx, r);

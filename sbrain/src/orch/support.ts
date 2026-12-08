@@ -47,6 +47,11 @@ export interface OrchDeps {
    * pick, every session runs on the default plan, as before the pool.
    */
   picker?: LanePicker | null;
+  /**
+   * The knowledge repository: the sweep brings its search index (`knowledge_files`, orch/knowledge.ts) to HEAD.
+   * Absent (tests, the replay and crash harnesses): no index pass.
+   */
+  knowledgeDir?: string | null;
   log?: Logger;
 }
 

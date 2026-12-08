@@ -243,6 +243,17 @@ strong raw-history retrieval [R:stack-pivot]. The retrieval eval (§8.9) decides
   [ASSUMPTION]; claim hits carry `kind`, `status` and `origin`. No `pg_trgm` entity match and no relevance threshold yet.
   *Read caps gone (D-319):* 10 hits by default, any `limit` the agent asks for and an `offset` for the next page; a
   query of any length; a hit's snippet is a 280-character pointer, and `memory_get` returns the whole text.
+- **As built (step 4b, D-336):** `memory_search` also covers the owner's conversations with the agents (`messages`,
+  hit type `message`, `thread_key` the thread; the domain is the thread's) and the sections of the `knowledge/` files
+  (hit type `file`, id `<path>#<section>`). Files are split at `##` headings by code (`orch/knowledge.ts`) and indexed
+  in `knowledge_files` from the git objects at `HEAD`, never the working tree, so a half-written file is not indexed;
+  the index follows the diff from its last commit (a full rebuild when git no longer knows it), at serve's boot and on
+  every minute sweep until the commit queue reindexes after each knowledge commit (§16 step 4b). It is an instance
+  cache: not exported, rebuilt from the repository. A file section ranks at 1.0 with no recency decay (a file is kept
+  current), a message like an event (0.9, decayed). The repository is real memory once the instance ingests a real
+  source: a synthetic session then sees no file hit [ASSUMPTION]. `memory_get` reads a message id, a `path#section`, or
+  a bare path (the whole file as indexed). `messages` lost its 100,000-character check and its search vector covers
+  the whole text (it stopped at 20,000), which D-319 missed.
 - (v1.1) All agent retrieval ran under an RLS role keyed on the session's grants. Removed (D-245).
 
 ### 8.7 Scope ranking (replaces ACL enforcement)
@@ -263,8 +274,12 @@ As built (migration 0016, D-261): `events.scope` and `cases.scope` are NOT NULL;
 Each is set at insert, without a guard: events by trigger and the route stage (§7.5), cases from their source event,
 claims from their case (else their project; a superseding claim keeps its predecessor's scope), commitments from
 their claim or case, threads from their project. `sources.default_scope` overrides the domain's default. Export and
-import carry every scope column. Not built yet: the ranking boost and the routing to Leads; the scope is stored
-metadata until then.
+import carry every scope column. Not built yet: the routing to Leads.
+
+As built (step 4b, D-336): the ranking boost. A Project Lead's session (`pl:<slug>`) ranks the items of
+`project:<slug>` ×1.5 in `memory_search` [ASSUMPTION: a tuning default]: events, claims, thread messages (the thread's
+scope) and `knowledge/` file sections (`project:<slug>` under `projects/<slug>/`, else `main`). Claims also rank
+×`1 + ln(1 + use_count)`.
 
 ### 8.8 Correction, deletion, retention, portability
 

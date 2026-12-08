@@ -34,6 +34,8 @@ const OWNER: Readonly<Record<string, string | readonly string[]>> = {
   // and their links by the gate; the owner's observed commitments (S-own) and threads, messages, recaps by orch.
   claims: [], claim_evidence: [], claim_transitions: [], proposal_claims: 'gate/', commitments: ['gate/', 'orch/'],
   threads: 'orch/', messages: 'orch/', recaps: ['orch/', 'gate/'],
+  // The knowledge repository's search index (D-336): a cache orch rebuilds from git (orch/knowledge.ts).
+  knowledge_files: 'orch/', knowledge_index: 'orch/',
   // The daily brief (M3, issue #28): built, and its items decided, by orch.
   briefs: 'orch/', brief_items: 'orch/',
   // Missions (§10.1, D-277): queued by the `mission_start` MCP tool. The agent session tools (gate/mcp.ts) write no

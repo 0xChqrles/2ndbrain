@@ -18,6 +18,7 @@ import { heartbeatStage, heartbeatTick } from './heartbeat.js';
 import { inboundStage, sendOutcomes, stoppedByHalt } from './inbound.js';
 import { missionReportStage, missionRunStage, missionSweep, missionXreviewStage } from './missions.js';
 import { normalizeStage, qreadStage, routeStage } from './stages.js';
+import { reindex } from './knowledge.js';
 import type { OrchDeps } from './support.js';
 
 const Uuid = z.uuid();
@@ -82,12 +83,13 @@ export async function outboxTick(deps: OrchDeps): Promise<void> {
 
 /**
  * The minute sweep: reconciliation of stuck executions, then idle
- * Telegram conversations, then missions whose job ended without ending them.
+ * Telegram conversations, then missions whose job ended without ending them, then the knowledge search index.
  */
 export async function sweepTick(deps: OrchDeps): Promise<void> {
   await reconcileStuck(deps.sql, deps.gate);
   await closeIdleTopicThreads(deps.sql, deps.now()); // Telegram conversations idle 45 min: closed, recap (§5.5)
   await missionSweep(deps); // missions whose job ended without ending them: failed and reported, or unreviewed (D-282)
+  if (deps.knowledgeDir) await reindex(deps.sql, deps.knowledgeDir); // the agents' commits, searchable (D-336)
 }
 
 export interface StartOrchOptions extends OrchDeps {

@@ -80,7 +80,7 @@ export async function runMemory(argv: readonly string[], sql: Sql, gate: GateDep
       const q = rest.join(' ').trim();
       if (q === '') return usage(out);
       for (const h of await memorySearch(sql, null, q)) {
-        out(`${h.type === 'claim' ? `claim ${h.kind}/${h.status}/${h.origin}` : `event ${h.source}`}  ${h.id}  ${h.occurred_at}  `
+        out(`${h.type === 'claim' ? `claim ${h.kind}/${h.status}/${h.origin}` : `${h.type} ${h.source}`}  ${h.id}  ${h.occurred_at}  `
           + `${h.snippet.replace(/\s+/g, ' ').slice(0, 120)}`);
       }
       return 0;

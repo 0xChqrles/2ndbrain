@@ -68,6 +68,7 @@ import type { Models } from './runner/models.js';
 import { pgMeterStore } from './llmproxy/store.js';
 import type { Notifier, OwnerTurnPort } from './orch/ports.js';
 import { ensureKnowledgeRepo } from './harness/knowledge.js';
+import { reindex } from './orch/knowledge.js';
 import { requeueOrphanedJobs } from './orch/jobs.js';
 import { startOrch, type StartOrchOptions } from './orch/start.js';
 import { abandonOrphanedRuns } from './orch/support.js';
@@ -263,6 +264,9 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     if (o.knowledgeDir !== undefined) {
       const k = ensureKnowledgeRepo(o.knowledgeDir);
       if (k.created.length > 0 || k.error !== null) log.info('knowledge repository', { created: k.created.join(','), error: k.error });
+      // Its search index (D-336), brought to HEAD before the first session; the sweep keeps it there.
+      await reindex(sql, o.knowledgeDir).catch((err: unknown) =>
+        log.error('knowledge index failed', { error: err instanceof Error ? err.message.slice(0, 200) : 'Error' }));
     }
   } catch (err) {
     await unlock();
@@ -372,7 +376,7 @@ export async function startServe(o: ServeOptions): Promise<Served> {
       ...(o.telegram.ownerChatId !== o.telegram.ownerId ? [`telegram:${o.telegram.ownerChatId}`] : []),
       ...(forumChatId === null ? [] : [`telegram:${forumChatId}`]),
     ] : [];
-    const orchDeps: StartOrchOptions = { sql, gate, now: clock.now, log, mutedConversations, picker,
+    const orchDeps: StartOrchOptions = { sql, gate, now: clock.now, log, mutedConversations, picker, knowledgeDir,
       steps: { qreader: steps.qreader, writer: steps.writer, recap: steps.recap, notifier, ownerTurn, agentRun },
       ...(o.env === 'dev' ? { simClock: clock } : {}), heartbeatMs: o.heartbeatMs ?? null, ...o.orch };
     Object.assign(tools, agentTools(orchDeps, { knowledgeDir }));

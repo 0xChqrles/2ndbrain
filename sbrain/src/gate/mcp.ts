@@ -69,6 +69,11 @@ export interface McpDeps {
   /** The agent session tools' hooks (read at each call, so serve may fill the object after the server starts). */
   tools?: AgentTools;
   maxBodyBytes?: number;
+  /**
+   * Sees every tool call after it ran, with its arguments and answer (the replay harness's agent recording, D-351).
+   * Information only: it cannot change or refuse a call.
+   */
+  observe?: (c: { sessionId: string; agentId: string; tool: string; args: Record<string, unknown>; ok: boolean; result: unknown }) => void;
 }
 
 interface McpSession {
@@ -378,8 +383,16 @@ export function createMcpServer(deps: McpDeps): Server {
         return rpcResult(id, {});
       case 'tools/list':
         return rpcResult(id, { tools: TOOL_DEFS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
-      case 'tools/call':
-        return callTool(session, id, params);
+      case 'tools/call': {
+        const r = await callTool(session, id, params);
+        if (deps.observe && 'result' in r) {
+          const p = params as { name?: unknown; arguments?: Record<string, unknown> } | undefined;
+          const res = r.result as { content?: { text?: string }[]; isError?: boolean };
+          deps.observe({ sessionId: session.id, agentId: session.agentId, tool: String(p?.name ?? ''), args: p?.arguments ?? {},
+            ok: res.isError !== true, result: JSON.parse(res.content?.[0]?.text ?? 'null') as unknown });
+        }
+        return r;
+      }
       default:
         return rpcError(id, METHOD_NOT_FOUND, 'method not found');
     }

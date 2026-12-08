@@ -18,13 +18,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import postgres from 'postgres';
 import type { Logger } from '../core/log.js';
+import type { AgentsMode } from './replay/agents.js';
 import type { LlmMode, ReplayResult } from './replay/run.js';
 
-export const REPLAY_USAGE = `usage: sbrain replay <scenario|all> [--llm cassette|live|record|update] [--keep] [--verbose]
+export const REPLAY_USAGE = `usage: sbrain replay <scenario|all> [--llm cassette|live|record|update] [--agents fixture|live|record] [--keep] [--verbose]
   <scenario>   a name under fixtures/scenarios/ (main-flow, s-stale, s-halt, …) or a path to a .json file
   --llm        cassette (default, CI): recorded step traffic, a miss fails; live: live models, nothing recorded;
                record: live models, and the scenario's cassettes are rewritten (spends plan tokens);
                update: replay the cassettes there are and record only the missing ones
+  --agents     fixture (default, CI): agent sessions from their recorded agent cassettes, else the scenario's scripts;
+               live: on Claude Code; record: live, and the scenario's agent cassettes are rewritten (spends plan tokens)
   --keep       keep the scratch database and print how to trace its messages
   --verbose    list every check, not only the failures`;
 
@@ -38,6 +41,7 @@ export interface ReplayIo {
 export async function runReplay(argv: readonly string[], io: ReplayIo): Promise<number> {
   const env = io.env ?? process.env;
   let mode: LlmMode = 'cassette';
+  let agents: AgentsMode = 'fixture';
   let keep = false;
   let verbose = false;
   const targets: string[] = [];
@@ -47,6 +51,10 @@ export async function runReplay(argv: readonly string[], io: ReplayIo): Promise<
       const m = argv[++i];
       if (m !== 'cassette' && m !== 'live' && m !== 'record' && m !== 'update') return usage(io, '--llm takes cassette, live, record or update');
       mode = m;
+    } else if (a === '--agents') {
+      const m = argv[++i];
+      if (m !== 'fixture' && m !== 'live' && m !== 'record') return usage(io, '--agents takes fixture, live or record');
+      agents = m;
     } else if (a === '--keep') keep = true;
     else if (a === '--verbose') verbose = true;
     else if (a.startsWith('-')) return usage(io, `unknown option ${a}`);
@@ -61,7 +69,7 @@ export async function runReplay(argv: readonly string[], io: ReplayIo): Promise<
   const { loadInstanceConfig, readCredential } = await import('../core/config.js');
   const cfg = loadInstanceConfig(env);
   let live: { credentials: import('../core/lanes.js').ClaudeCredentials; geminiKey: string | null; claudeBin?: string } | undefined;
-  if (mode !== 'cassette') {
+  if (mode !== 'cassette' || agents !== 'fixture') {
     if (cfg.env === 'dev') {
       const { loadDevSecrets } = await import('./dev.js');
       loadDevSecrets(env);
@@ -97,7 +105,7 @@ export async function runReplay(argv: readonly string[], io: ReplayIo): Promise<
       await migrate(sql);
       io.out(`${scenario.name}: ${scenario.about.split('. ')[0] ?? ''}`);
       r = await runScenario({ scenario, sql, mode, workDir, log: verbose ? io.log : quiet(io.log), progress: (l) => io.out(`  ${l}`),
-        ...(live ? { live } : {}) });
+        agents, ...(live ? { live } : {}) });
     } finally {
       await sql.end({ timeout: 5 });
       if (!keep) {

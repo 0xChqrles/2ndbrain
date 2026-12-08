@@ -1,6 +1,7 @@
 // The checks behind a scenario's `expect` steps, and the invariants every replay ends with (exactly-once sends,
 // no failed job, no action card). Read-only: SELECTs only.
 
+import { execFileSync } from 'node:child_process';
 import type { Sql } from '../../core/db.js';
 import type { JsonValue } from '../../core/hash.js';
 import { isHalted, type GateDeps } from '../../gate/gateway.js';
@@ -32,6 +33,18 @@ export interface CheckContext {
   tg: TelegramBotMock;
   mode: 'cassette' | 'live' | 'record' | 'update';
   names: ReadonlyMap<string, Named>;
+  /** The knowledge repository (D-351). */
+  knowledgeDir?: string;
+}
+
+/** A file of knowledge/ at a commit, or null. */
+function gitShow(dir: string | undefined, rev: string, path: string): string | null {
+  if (dir === undefined) return null;
+  try {
+    return execFileSync('git', ['show', `${rev}:${path}`], { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  } catch {
+    return null;
+  }
 }
 
 const show = (v: unknown): string => JSON.stringify(v) ?? 'undefined';
@@ -237,6 +250,48 @@ export async function checkExpectation(ctx: CheckContext, e: Expectation): Promi
     const b = latestBrief(ctx.tg);
     matches('the brief', b?.text ?? null, e.brief.match, e.brief.no_match);
     if (e.brief.buttons) cmp('the brief\'s buttons', b?.buttons ?? null, e.brief.buttons);
+  }
+  for (const k of e.knowledge ?? []) {
+    const text = gitShow(ctx.knowledgeDir, 'HEAD', k.path);
+    if (k.exists !== undefined) cmp(`knowledge/${k.path} exists`, text !== null, k.exists);
+    if (k.match || k.no_match) matches(`knowledge/${k.path}`, text, k.match, k.no_match);
+  }
+  for (const [kind, want] of Object.entries(e.agent_runs ?? {})) {
+    const rows = await sql<{ status: string }[]>`
+      SELECT status FROM runs WHERE runtime = 'agent' AND trigger_kind = ${kind} ORDER BY started_at, id`;
+    cmp(`${kind} agent runs`, rows.map((r) => r.status), want);
+  }
+  if (e.edits) {
+    const rows = await sql<{ manifest: { base?: string; tools?: Record<string, number>; numstat?: { path: string }[] } }[]>`
+      SELECT context_manifest AS manifest FROM runs WHERE runtime = 'agent' AND trigger_kind = ${e.edits.of} AND status = 'ok' ORDER BY started_at`;
+    const editing = new Set(['Edit', 'MultiEdit', 'Write', 'NotebookEdit']);
+    const tools = rows.map((r) => Object.keys(r.manifest.tools ?? {}).filter((t) => editing.has(t)));
+    const shell = rows.filter((r, i) => (r.manifest.numstat ?? []).length > 0 && tools[i]?.length === 0).length;
+    const used = [...new Set(tools.flat())].sort();
+    add(`${e.edits.of} runs change files with ${e.edits.tools.join(', ')} only, never through the shell`,
+      rows.length > 0 && shell === 0 && used.every((t) => e.edits?.tools.includes(t)),
+      `${rows.length} run(s), file tools: ${show(used)}${shell > 0 ? `, ${shell} run(s) changed files with no file tool` : ''}`);
+    if (e.edits.new_under !== undefined) {
+      const under = e.edits.new_under;
+      const fresh = rows.flatMap((r) => (r.manifest.numstat ?? []).filter((n) => r.manifest.base === undefined
+        || gitShow(ctx.knowledgeDir, r.manifest.base, n.path) === null).map((n) => n.path)).filter((p) => !under.some((u) => p.startsWith(u)));
+      add(`${e.edits.of} runs make new files only under ${show(under)}`, fresh.length === 0, fresh.length === 0 ? 'none elsewhere' : `new: ${show(fresh)}`);
+    }
+  }
+  if (e.pack) {
+    const [t] = await sql<{ pack: string | null }[]>`SELECT pack FROM threads WHERE agent_id = 'main' ORDER BY opened_at DESC, id DESC LIMIT 1`;
+    matches('the latest main thread\'s pack', t?.pack ?? null, e.pack.match, e.pack.no_match);
+  }
+  if (e.threads) {
+    const [t] = await sql<{ n: number; closed: number }[]>`
+      SELECT count(*)::int AS n, count(closed_at)::int AS closed FROM threads WHERE agent_id = 'main'`;
+    if (e.threads.count !== undefined) cmp('main threads', t?.n ?? 0, e.threads.count);
+    if (e.threads.closed !== undefined) cmp('main threads closed', t?.closed ?? 0, e.threads.closed);
+  }
+  if (e.handoffs) {
+    const rows = await sql<{ note: string }[]>`SELECT note FROM handoffs ORDER BY created_at`;
+    cmp('handoffs', rows.length, e.handoffs.count);
+    matches('handoff notes', rows.length === 0 ? null : rows.map((r) => r.note).join('\n---\n'), e.handoffs.match);
   }
   return out;
 }

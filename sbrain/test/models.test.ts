@@ -4,7 +4,7 @@
 // moving the route without re-recording fails here instead of keeping CI green on another model's answers; the same
 // guard for the Writer's recorded drafts (plan W1, D-311).
 
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -25,7 +25,7 @@ describe('system/models.yaml', () => {
     expect(loadModels()).toEqual(models);
     expect(defaultRoutes()).toEqual(stepRoutes(models));
     expect(Object.keys(models.routes).sort()).toEqual(
-      ['bulk', 'curator', 'lead', 'lead_thorough', 'mission', 'qreader', 'recap', 'review', 'writer']);
+      ['bulk', 'curator', 'judge', 'lead', 'lead_thorough', 'mission', 'qreader', 'recap', 'review', 'writer']);
   });
 
   it('the §12.3 routes: Opus 5.5 at medium on the steps, Lead quick medium, Lead thorough Fable high, the Writer on Gemini', () => {
@@ -175,7 +175,7 @@ describe('eval route override (sbrain eval --model)', () => {
 describe('cassette-model guard (plan W2)', () => {
   // The cassette key has no model (D-161), so only this test ties the recorded eval traffic to the route's model.
   const primary = defaultRoutes()['qreader']?.model;
-  for (const suite of SUITES) {
+  for (const suite of SUITES.filter((x) => x !== 'voice')) {
     it(`${suite}: every cassette was answered by the qreader primary (${primary})`, () => {
       const dir = cassetteDirOf(suite);
       const files = readdirSync(dir).filter((f) => f.endsWith('.json'));
@@ -185,6 +185,17 @@ describe('cassette-model guard (plan W2)', () => {
       expect(off, `re-record with: sbrain eval ${suite} --llm record`).toEqual([]);
     });
   }
+});
+
+describe('judge cassette-model guard (D-351)', () => {
+  // The voice eval's judge: every recorded verdict was answered by the `judge` route's primary.
+  it(`voice: every judge cassette was answered by the judge primary (${defaultRoutes()['judge']?.model})`, () => {
+    const dir = cassetteDirOf('voice');
+    const files = existsSync(dir) ? readdirSync(dir).filter((f) => f.startsWith('judge-')) : [];
+    const off = files.map((f) => [f, (JSON.parse(readFileSync(join(dir, f), 'utf8')) as { usage?: { model?: string } }).usage?.model] as const)
+      .filter(([, m]) => m !== defaultRoutes()['judge']?.model);
+    expect(off, 're-record with: sbrain eval voice --llm record').toEqual([]);
+  });
 });
 
 describe('Writer cassette-model guard (plan W1)', () => {

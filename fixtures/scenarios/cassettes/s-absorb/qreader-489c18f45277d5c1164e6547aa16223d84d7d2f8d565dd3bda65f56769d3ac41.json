@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "489c18f45277d5c1164e6547aa16223d84d7d2f8d565dd3bda65f56769d3ac41",
+  "output": {
+    "v": 1,
+    "kind": "question",
+    "topic": "other",
+    "project": "uuid:3",
+    "project_confidence": 0.5,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Give a status update on the roadmap draft",
+        "quote": "Any news on the roadmap draft?",
+        "explicitness": "explicit",
+        "addressee_hint": "owner",
+        "due_text": null
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "normal",
+    "gist": "Alex is asking the owner for a status update on the roadmap draft."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 459,
+    "cacheReadTokens": 0,
+    "cacheWriteTokens": 3561,
+    "thinkingTokens": 58,
+    "durationMs": 3785,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-08T04:21:03.308Z"
+}

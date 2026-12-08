@@ -23,7 +23,9 @@ import { addUsage, outputJsonSchema, StepError, type StepEngine, type StepSpec, 
 import { createRoutedEngine, defaultRoutes, routeTarget, type RouteTarget } from '../../runner/routes.js';
 import type { ClaudeCredentials, CodexLaneConfig } from '../../core/lanes.js';
 import { createCodexStepEngine } from '../../runner/codex.js';
+import { createGeminiEngine } from '../../runner/gemini.js';
 import { EVALS_DIR, loadDataset, type EvalItem, type Suite } from './dataset.js';
+import { judgeCharter, loadVoiceDataset, runVoice, scoreVoice } from './voice.js';
 import { EVAL_INTERRUPT_SENDERS, NOTIFY_DELAY_MS, runItems } from './run.js';
 import { score, type SuiteReport } from './score.js';
 
@@ -38,7 +40,9 @@ export interface EvalOptions {
    * Live modes: the subscription token for the `claude` children (never logged) and the binary; `codex`: the account a
    * route measured on `openai/<model>` runs on (the codex step engine, plan W3, D-312).
    */
-  live?: { credentials: ClaudeCredentials; claudeBin?: string; codex?: { account: CodexLaneConfig; bin: string } };
+  live?: { credentials: ClaudeCredentials; claudeBin?: string; codex?: { account: CodexLaneConfig; bin: string };
+    /** The Gemini key the Writer's steps run on (the `voice` suite, D-351). */
+    geminiKey?: string | null };
   /**
    * The route table the live Q-reader runs with (default defaultRoutes(): the repo's system/models.yaml); `sbrain eval --model`
    * passes an override to measure a candidate model. Cassette mode replays what was recorded, whatever it says.
@@ -80,12 +84,20 @@ export function qreaderBundleSha(systemDir?: string, routes: Readonly<Record<str
   return sha256(canonicalJson(json)).toString('hex');
 }
 
+/** The voice suite's bundle: the Writer's charter and route, the judge's charter and route (D-351). */
+export function voiceBundleSha(evalsDir?: string, systemDir?: string, routes: Readonly<Record<string, RouteTarget>> = defaultRoutes()): string {
+  const bundle = { writer: systemDir ? loadCharter('writer', systemDir) : loadCharter('writer'), judge: judgeCharter(evalsDir),
+    routes: { writer: { ...routeTarget('writer', routes) }, judge: { ...routeTarget('judge', routes) } } };
+  return sha256(canonicalJson(JSON.parse(JSON.stringify(bundle)) as JsonValue)).toString('hex');
+}
+
 export function cassetteDirOf(suite: Suite, evalsDir: string = EVALS_DIR): string {
   return join(evalsDir, 'cassettes', suite);
 }
 
 export async function runEvalSuite(o: EvalOptions): Promise<EvalResult> {
-  const items = o.items ?? loadDataset(o.suite, o.evalsDir);
+  const suite = o.suite;
+  const items = suite === 'voice' ? [] : o.items ?? loadDataset(suite, o.evalsDir);
   const dir = cassetteDirOf(o.suite, o.evalsDir);
   if (o.mode !== 'cassette' && !o.live && !o.inner && !o.engine) throw new Error(`--llm ${o.mode} needs the live credentials`);
 
@@ -95,14 +107,15 @@ export async function runEvalSuite(o: EvalOptions): Promise<EvalResult> {
   let stopProxy: (() => Promise<void>) | null = null;
   let live: StepEngine | null = null;
   if (o.live) {
-    const proxy = createMeteringProxy({ store: pgMeterStore(o.sql, { now: () => clock.now }), ...(o.log ? { log: o.log } : {}) });
+    const proxy = createMeteringProxy({ store: pgMeterStore(o.sql, { now: () => clock.now }), ...(o.log ? { log: o.log } : {}),
+      ...(o.live.geminiKey ? { google: { apiKey: o.live.geminiKey } } : {}) });
     await new Promise<void>((r) => proxy.listen(0, '127.0.0.1', r));
     stopProxy = () => new Promise((r) => proxy.close(() => r()));
     const proxyUrl = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`;
     const routes = o.routes ?? defaultRoutes();
     const codex = o.live.codex;
     live = createRoutedEngine({ anthropic: createClaudeCliEngine({ proxyUrl, credentials: o.live.credentials,
-      command: o.live.claudeBin ?? 'claude', routes }),
+      command: o.live.claudeBin ?? 'claude', routes }), google: createGeminiEngine({ proxyUrl, routes }),
     ...(codex ? { openai: createCodexStepEngine({ accounts: [codex.account], codexBin: codex.bin, routes, ...(o.log ? { log: o.log } : {}) }) } : {}) },
     routes);
   }
@@ -131,9 +144,15 @@ export async function runEvalSuite(o: EvalOptions): Promise<EvalResult> {
 
   let report: SuiteReport;
   try {
-    const outcomes = await runItems({ items, sql: o.sql, engine, clock, ...(o.systemDir ? { systemDir: o.systemDir } : {}),
-      ...(o.log ? { log: o.log } : {}), ...(o.progress ? { progress: o.progress } : {}) });
-    report = score(o.suite, items, outcomes);
+    if (suite === 'voice') {
+      const voice = loadVoiceDataset(o.evalsDir);
+      report = scoreVoice(voice, await runVoice({ items: voice, sql: o.sql, engine, clock, judge: judgeCharter(o.evalsDir),
+        ...(o.progress ? { progress: o.progress } : {}) }));
+    } else {
+      const outcomes = await runItems({ items, sql: o.sql, engine, clock, ...(o.systemDir ? { systemDir: o.systemDir } : {}),
+        ...(o.log ? { log: o.log } : {}), ...(o.progress ? { progress: o.progress } : {}) });
+      report = score(suite, items, outcomes);
+    }
   } finally {
     await stopProxy?.();
   }
@@ -149,7 +168,8 @@ export async function runEvalSuite(o: EvalOptions): Promise<EvalResult> {
   const staleFails = o.mode === 'cassette' && stale.length > 0 && report.errors === 0;
   const routes = o.routes ?? defaultRoutes();
   return { report, mode: o.mode, cassetteDir: dir, cassetteMisses: misses, stale, usage, models: [...models].sort(),
-    route: routeTarget('qreader', routes), promptBundleSha: qreaderBundleSha(o.systemDir, routes),
+    route: routeTarget(suite === 'voice' ? 'writer' : 'qreader', routes),
+    promptBundleSha: suite === 'voice' ? voiceBundleSha(o.evalsDir, o.systemDir, routes) : qreaderBundleSha(o.systemDir, routes),
     ok: report.ok && misses.length === 0 && !staleFails };
 }
 
@@ -171,7 +191,8 @@ export async function storeEvalRun(sql: Sql, r: EvalResult): Promise<string> {
   } as unknown as JsonObject;
   const [row] = await sql<{ id: string }[]>`
     INSERT INTO eval_runs (suite, engine, route, prompt_bundle_sha, results, cost_usd)
-    VALUES (${r.report.suite}, ${r.mode === 'cassette' ? 'cassette' : r.route.provider === 'openai' ? 'codex' : 'claude-cli'}, ${'qreader'}, ${r.promptBundleSha},
+    VALUES (${r.report.suite}, ${r.mode === 'cassette' ? 'cassette' : r.route.provider === 'openai' ? 'codex' : 'claude-cli'},
+            ${r.report.suite === 'voice' ? 'writer' : 'qreader'}, ${r.promptBundleSha},
             ${sql.json(results)}, ${null})
     RETURNING id`;
   if (!row) throw new Error('eval_runs insert failed');

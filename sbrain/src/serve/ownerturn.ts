@@ -22,6 +22,7 @@ import type { LeadEngine } from '../harness/driver.js';
 import { agentSessionSystemAppend, leadOwnerSystemAppend, liveTail, withLiveTail } from '../harness/prompt.js';
 import { fetchMirror, leadWorkspace, leaseLeadWorktree, mirrorDir } from '../harness/repo.js';
 import { claudeDriver } from '../harness/claude-driver.js';
+import { fixtureDriver } from '../harness/fixture.js';
 import { SESSION_IDLE_MS } from '../harness/driver.js';
 import { runAgentTurn } from '../harness/session.js';
 import type { OwnerTurnPort } from '../orch/ports.js';
@@ -36,7 +37,15 @@ export function createOwnerTurnPort(o: { sql: Sql; engine: LeadEngine; mcpUrl: s
     async turn(i) {
       if (o.engine.kind === 'fixture' && o.engine.turnReply !== undefined) { // the replay harness (D-279)
         const r = o.engine.turnReply;
-        return { text: typeof r === 'function' ? r({ agentId: i.agentId, message: i.message }) : r };
+        const reply = typeof r === 'function' ? r({ agentId: i.agentId, message: i.message }) : r;
+        if (typeof reply === 'string') return { text: reply };
+        // A scripted turn (D-351): its tool calls over the real endpoint, in the agent's knowledge checkout.
+        const s = await fixtureDriver({ kind: 'fixture', agentRunScript: () => reply }).open({ start: { kind: 'once' },
+          sessionToken: i.sessionToken, mcpUrl: o.mcpUrl, cwd: o.knowledgeDir, mode: 'quick', systemAppend: '',
+          who: { agentId: i.agentId, purpose: 'turn' } });
+        const t = await s.turn(i.message, {});
+        if (!t.ok) throw new Error('fixture turn failed');
+        return { text: t.text, ...(t.touched ? { touched: t.touched } : {}) };
       }
       if (o.engine.kind !== 'claude-cli') throw new Error('owner turns need the claude-cli Lead engine');
       // The turn's lane (orch's pick, plan L7, D-293); the engine session orch passes lives on it.

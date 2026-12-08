@@ -1,0 +1,42 @@
+{
+  "v": 1,
+  "agent": "recap",
+  "route": "recap",
+  "key": "238c3c9326f6f2a1cdda3e05c21cf6602760859e95d3b56d088123b56c97e501",
+  "output": {
+    "v": 2,
+    "captures": [
+      {
+        "kind": "question",
+        "text": "It is still unclear which Alex owns the rollout of the priority-based scheduler, and which project the scheduler belongs to.",
+        "quotes": [
+          {
+            "seq": 2,
+            "quote": "I still don't know which Alex you mean or which project the scheduler belongs to."
+          }
+        ]
+      }
+    ],
+    "summary": "The owner asked who owns the rollout of the priority-based scheduler. The agent said the owner had named Alex on Dec 1. The agent still doesn't know which Alex that is or which project the scheduler belongs to. It offered to check this week's plan with Alex once the owner clarifies. The owner hasn't answered yet.",
+    "follow_ups": [],
+    "learned_about_owner": [],
+    "learned_about_people": [
+      {
+        "who": "Alex",
+        "text": "According to the owner on Dec 1, Alex owns the rollout of the priority-based scheduler."
+      }
+    ]
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 515,
+    "cacheReadTokens": 1808,
+    "cacheWriteTokens": 665,
+    "thinkingTokens": 91,
+    "durationMs": 4415,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-08T04:21:05.637Z"
+}

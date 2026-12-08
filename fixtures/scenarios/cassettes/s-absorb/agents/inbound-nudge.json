@@ -1,0 +1,41 @@
+{
+  "v": 1,
+  "key": "inbound-nudge",
+  "agent": "main",
+  "model": "claude-opus-5-5",
+  "calls": [
+    {
+      "tool": "notify_owner",
+      "args": {
+        "text": "Alex is chasing the Q4 roadmap draft again (\"Any news on the roadmap draft?\", dm-alex, Wed 2 Dec). They first asked for it on 24 Nov, and I can't find anything showing it was sent. I haven't replied because I don't know where the draft stands. Tell me: send it now (point me to the file), give Alex a date, or give a status update, and I'll reply.",
+        "idem": "alex-roadmap-chase-2026-12-02"
+      }
+    }
+  ],
+  "edits": [],
+  "tools": {},
+  "text": {
+    "report": "Alex asked on 2026-12-02 for news on the roadmap draft. This is their second ask; the first was on 2026-11-24. Memory search found nothing showing the draft was sent, and I don't know where the draft stands or where it lives. I didn't reply to Alex, because any answer would need a status or date that only the owner has. I told the owner about the chase and asked them to choose: send the draft now (and point me to it), give Alex a date, or give a status update.",
+    "summary": "Alex followed up on 2026-12-02 about the Q4 roadmap draft they first asked for on 2026-11-24. Nothing shows it was sent. I have not replied to Alex and am waiting for the owner's decision on what to tell them.",
+    "follow_ups": [
+      {
+        "text": "Reply to Alex in dm-alex (thread {{thread_key}}) once the owner says whether to send the Q4 roadmap draft, give a date or give a status update",
+        "due_text": null
+      },
+      {
+        "text": "Check whether the owner answered about the roadmap draft; if not, raise it again in the daily brief",
+        "due_text": null
+      }
+    ],
+    "learned_about_owner": [
+      "The owner has not answered Alex's 2026-11-24 request for the Q4 roadmap draft as of 2026-12-02, at least not anywhere sbrain can see."
+    ],
+    "learned_about_people": [
+      {
+        "who": "Alex",
+        "text": "Followed up on 2026-12-02 about the roadmap draft they asked for on 2026-11-24, so they are waiting on it."
+      }
+    ]
+  },
+  "recorded_at": "2026-12-08T04:21:17.367Z"
+}

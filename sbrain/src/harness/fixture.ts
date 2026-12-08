@@ -3,7 +3,7 @@
 // the scripted `agentRunScript` (MCP tool calls over the real endpoint, D-327) or answers with `agentRunReply`, so CI
 // exercises the gate's tools (auth, the evaluated action, the outbox) without a model or the network.
 
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { register } from '../core/children.js';
 import type { CodingAgentDriver } from './driver.js';
@@ -12,9 +12,10 @@ export interface FixtureEngine {
   kind: 'fixture';
   /**
    * An owner turn's reply (a cockpit or Telegram conversation, D-279), so the replay harness can run one end to end
-   * without a model; absent, an owner turn on the fixture engine fails.
+   * without a model; absent, an owner turn on the fixture engine fails. A script (a recorded or scripted turn, D-351)
+   * runs through the fixture driver: its MCP calls over the real endpoint, then its text as the reply.
    */
-  turnReply?: string | ((ctx: { agentId: string; message: string }) => string);
+  turnReply?: string | ((ctx: { agentId: string; message: string }) => string | AgentScript);
   /**
    * A background session's last message (a heartbeat, a mission, a mission's review; plan A8, A9), so a test can run
    * one through serve without a model; absent, a background run on the fixture engine fails.
@@ -44,8 +45,8 @@ export interface AgentScript {
   calls: readonly { name: string; arguments: Record<string, unknown> }[];
   text: FixtureFinal;
   /**
-   * Files the session writes before its calls (`path` relative to its cwd), as Claude's Write tool would: each is a
-   * `Write` tool call whose path is in the turn's `touched` (the per-turn knowledge commit, D-342).
+   * Files the session writes before its calls (`path` relative to its cwd), whole: each is an `Edit` tool call when the
+   * file exists and a `Write` when it does not, whose path is in the turn's `touched` (the per-turn knowledge commit, D-342).
    */
   edits?: readonly { path: string; text: string }[];
   /** Thinking time before the first call, as a killable child (a halt can land mid-session, S-halt). */
@@ -82,11 +83,13 @@ export function fixtureDriver(engine: FixtureEngine): CodingAgentDriver {
             if ((script.delayMs ?? 0) > 0) await thinking(script.delayMs ?? 0, abort.signal);
             for (const e of script.edits ?? []) {
               const path = resolve(o.cwd, e.path);
+              // Claude edits a file that exists with Edit and makes one with Write (the curator's tool log, D-351).
+              const name = existsSync(path) ? 'Edit' : 'Write';
               mkdirSync(dirname(path), { recursive: true });
               writeFileSync(path, e.text);
-              toolCalls.push('Write');
+              toolCalls.push(name);
               touched.push(path);
-              t.onEvent?.({ kind: 'tool_call', name: 'Write', item: 'tool_use', paths: [path] });
+              t.onEvent?.({ kind: 'tool_call', name, item: 'tool_use', paths: [path] });
             }
             const mcp = mcpClient(o.mcpUrl, o.sessionToken, abort.signal);
             await mcp.init();

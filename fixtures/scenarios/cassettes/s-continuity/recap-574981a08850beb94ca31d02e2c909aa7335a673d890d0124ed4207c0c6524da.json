@@ -1,0 +1,62 @@
+{
+  "v": 1,
+  "agent": "recap",
+  "route": "recap",
+  "key": "574981a08850beb94ca31d02e2c909aa7335a673d890d0124ed4207c0c6524da",
+  "output": {
+    "v": 2,
+    "captures": [
+      {
+        "kind": "decision",
+        "text": "The scheduler uses the priority strategy, not round robin.",
+        "quotes": [
+          {
+            "seq": 1,
+            "quote": "For the scheduler we go with the priority strategy, not round robin."
+          }
+        ]
+      },
+      {
+        "kind": "decision",
+        "text": "Alex owns the rollout of the priority-based scheduler.",
+        "quotes": [
+          {
+            "seq": 1,
+            "quote": "Alex owns the rollout."
+          }
+        ]
+      },
+      {
+        "kind": "question",
+        "text": "How should the priority scheduler prevent low-priority jobs from starving: aging (priority slowly rises while a job waits), a guaranteed minimum share per priority level, or neither? Still undecided.",
+        "quotes": [
+          {
+            "seq": 2,
+            "quote": "It's worth deciding now whether to add aging, where a job's priority slowly rises while it waits, or a guaranteed minimum share for each priority level."
+          }
+        ]
+      }
+    ],
+    "summary": "The owner decided the scheduler will use the priority strategy instead of round robin, and that Alex owns the rollout. The agent pointed out that pure priority scheduling can starve low-priority jobs and suggested deciding on aging or a guaranteed minimum share per level. It also asked which project the scheduler belongs to and which Alex is meant. The owner answered none of these, so the starvation question, the project and Alex's identity are all still open.",
+    "follow_ups": [],
+    "learned_about_owner": [],
+    "learned_about_people": [
+      {
+        "who": "Alex",
+        "text": "Alex is responsible for rolling out the priority-based scheduler."
+      }
+    ]
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 812,
+    "cacheReadTokens": 1808,
+    "cacheWriteTokens": 840,
+    "thinkingTokens": 179,
+    "durationMs": 7027,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-08T04:20:42.757Z"
+}

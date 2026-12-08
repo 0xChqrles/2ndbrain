@@ -1,0 +1,126 @@
+{
+  "v": 1,
+  "about": "The knowledge curator over a week of notes (plan step 4b commit 22; D-346). Five notes from Mon 23 to Fri 27 Nov are committed under knowledge/notes/ as the note job writes them; that night the curator runs once for the root: it merges them into MEMORY.md (the decision) and USER.md (what was learned about the owner) with Edit calls (Write for a new topic file only; people/ files are code's, K2), never through the shell and never SOUL.md, and the merge commit moves the watermark. A second run the same night finds no note past the watermark and starts no session. The curator session is the fixture's script (curator-1) until recorded live (--agents record). The first live recording (2026-12-08) wrote through Bash and made people/ files by name, against K2: the charter now says so plainly (D-351).",
+  "refs": [
+    "D-344",
+    "D-346",
+    "D-351"
+  ],
+  "start": "2026-11-27T09:00:00Z",
+  "runs": {
+    "curator-1": {
+      "edits": [
+        {
+          "path": "MEMORY.md",
+          "text": "# Memory\n\nThe index of this repository: the active fronts, durable facts with dates, and pointers to `people/`, `topics/`, `projects/` and `notes/`. Kept current by the knowledge curator with small edits.\n\n## Now\n\n- runtime scheduler: the priority strategy (decided 24 Nov); Alex owns the rollout.\n- The scheduler audit by Bob (external) starts 2 Dec.\n\n## Dormant\n"
+        },
+        {
+          "path": "USER.md",
+          "text": "# The owner\n\nThe owner card: who the owner is, how they work, what they want from their agents. The curator merges what the agents learn about the owner here.\n\n- Wants decisions summarised in two lines, no more (26 Nov).\n"
+        }
+      ],
+      "text": "Merged five notes: the scheduler decision and the audit date into MEMORY.md, the owner's preference into USER.md."
+    }
+  },
+  "steps": [
+    {
+      "note": {
+        "path": "notes/2026-11-23/t-scheduler.md",
+        "text": "# Thread note · Mon 23 Nov\n\n## Summary\n\nThe owner and the main agent compared round robin and the priority strategy for the runtime scheduler. No decision yet.\n"
+      }
+    },
+    {
+      "note": {
+        "path": "notes/2026-11-24/t-scheduler.md",
+        "text": "# Thread note · Tue 24 Nov\n\n## Summary\n\nDecided: the runtime scheduler uses the priority strategy. Alex owns the rollout.\n"
+      }
+    },
+    {
+      "note": {
+        "path": "notes/2026-11-25/i-alex.md",
+        "text": "# Inbound note · Wed 25 Nov\n\n## Summary\n\nAlex asked for the strategy registry docs; the main agent pointed him to scheduler/strategy.ts.\n"
+      }
+    },
+    {
+      "note": {
+        "path": "notes/2026-11-26/t-owner.md",
+        "text": "# Thread note · Thu 26 Nov\n\n## Learned about the owner\n\nThe owner wants decisions summarised in two lines, no more.\n"
+      }
+    },
+    {
+      "note": {
+        "path": "notes/2026-11-27/t-audit.md",
+        "text": "# Thread note · Fri 27 Nov\n\n## Summary\n\nBob (external auditor) starts the scheduler audit on 2 Dec.\n"
+      }
+    },
+    {
+      "clock": "+18h"
+    },
+    {
+      "curator": {}
+    },
+    {
+      "expect": {
+        "name": "one curator run merged the week's notes with small edits",
+        "agent_runs": {
+          "curator": [
+            "ok"
+          ]
+        },
+        "edits": {
+          "of": "curator",
+          "tools": [
+            "Edit",
+            "Write"
+          ],
+          "new_under": [
+            "topics/",
+            "procedures/"
+          ]
+        },
+        "knowledge": [
+          {
+            "path": "MEMORY.md",
+            "match": [
+              "priority strategy"
+            ]
+          },
+          {
+            "path": "USER.md",
+            "match": [
+              "two lines"
+            ]
+          },
+          {
+            "path": ".sbrain/watermarks.json",
+            "match": [
+              "\"root\""
+            ]
+          },
+          {
+            "path": "SOUL.md",
+            "no_match": [
+              "priority"
+            ]
+          }
+        ],
+        "outbox": {
+          "count": 0
+        }
+      }
+    },
+    {
+      "curator": {}
+    },
+    {
+      "expect": {
+        "name": "no new note: no second run",
+        "agent_runs": {
+          "curator": [
+            "ok"
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -133,6 +133,23 @@ const Expect = z.strictObject({
    */
   brief: z.strictObject({ match: z.array(Pattern).optional(), no_match: z.array(Pattern).optional(),
     buttons: z.array(z.string().min(1)).optional() }).optional(),
+  /** Files of knowledge/ at HEAD (D-351): each must exist (or not, `exists: false`) and match the patterns. */
+  knowledge: z.array(z.strictObject({ path: z.string().min(1), exists: z.boolean().optional(), match: z.array(Pattern).optional(),
+    no_match: z.array(Pattern).optional() })).optional(),
+  /** Agent runs by trigger (`inbound`, `message`, `curator`, `absorb`): each run's status, oldest first. */
+  agent_runs: z.record(z.string(), z.array(z.string())).optional(),
+  /**
+   * The file edits of the `curator` or `absorb` runs, from their manifests (D-346 C4): a run that changed files did it
+   * with file tools (not the shell), all among `tools`; with `new_under`, a file that was not there at the run's base
+   * lies under one of these prefixes (`[]`: every changed file existed).
+   */
+  edits: z.strictObject({ of: z.enum(['curator', 'absorb']), tools: z.array(z.string()), new_under: z.array(z.string()).optional() }).optional(),
+  /** The frozen pack of the main agent's latest thread (D-338): patterns on its text. */
+  pack: z.strictObject({ match: z.array(Pattern).optional(), no_match: z.array(Pattern).optional() }).optional(),
+  /** The main agent's threads: how many, and how many closed. */
+  threads: z.strictObject({ count: z.number().int().nonnegative().optional(), closed: z.number().int().nonnegative().optional() }).optional(),
+  /** Handoff rows (D-340): how many, and patterns on their notes. */
+  handoffs: z.strictObject({ count: z.number().int().nonnegative(), match: z.array(Pattern).optional() }).optional(),
 });
 
 export const Step = z.union([
@@ -156,6 +173,10 @@ export const Step = z.union([
   /** `/pause` and `/unpause` from the owner's Telegram chat (the soft pause, D-196). */
   z.strictObject({ pause: z.strictObject({ reason: z.string().max(200).optional() }) }),
   z.strictObject({ unpause: z.strictObject({}) }),
+  /** A note file written into knowledge/ and committed, as the note job would (S-curator, D-351). */
+  z.strictObject({ note: z.strictObject({ path: z.string().regex(/^[A-Za-z0-9._/-]+\.md$/), text: z.string().min(1) }) }),
+  /** Tonight's knowledge curator, now: `curator_time` set to the scenario's time, then the tick (D-346). */
+  z.strictObject({ curator: z.strictObject({}) }),
   /** `sbrain settings set <key> <value>` (e.g. `mode`). */
   z.strictObject({ setting: z.strictObject({ key: z.string().min(1).max(40), value: z.unknown() }) }),
   z.strictObject({ expect: Expect }),
@@ -185,6 +206,16 @@ export const Scenario = z.strictObject({
     delay_ms: z.number().int().min(0).max(120_000).optional(),
     calls: z.array(z.strictObject({ tool: z.string().min(1), args: z.record(z.string(), z.unknown()) })).default([]),
     text: z.string().default('Done (fixture).'),
+  })).default({}),
+  /**
+   * The other scripted agent sessions (D-351), by `turn-<n>` (the n-th owner turn: its calls, then its reply),
+   * `curator-<n>` or `absorb-<n>` (the n-th session of that kind): calls, whole-file edits (relative to the session's
+   * checkout), the last message (an object for a structured answer). A recorded agent cassette of the same key wins.
+   */
+  runs: z.record(z.string().regex(/^(turn|curator|absorb)-\d+$/), z.strictObject({
+    calls: z.array(z.strictObject({ tool: z.string().min(1), args: z.record(z.string(), z.unknown()) })).default([]),
+    edits: z.array(z.strictObject({ path: z.string().min(1), text: z.string() })).default([]),
+    text: z.union([z.string(), z.record(z.string(), z.unknown())]).default('Done (fixture).'),
   })).default({}),
   /** Where the step cassettes live, relative to fixtures/. Default `scenarios/cassettes/<name>`. */
   cassettes: z.string().min(1).optional(),

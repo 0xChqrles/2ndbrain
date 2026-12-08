@@ -62,7 +62,7 @@ const reply = (text: string, what: string) => [
   { tool: 'message_draft', args: { reply_to: '{{event}}', brief: text } },
   { tool: 'message_send', args: { draft_id: '{{draft_id}}', what } }];
 const SESSIONS = {
-  main: { text: `Replied about the ${MARK} work.`, calls: [
+  main: { text: "Replied, recorded the commitment, told the owner.", calls: [
     ...reply(`Yes, we can deliver the ${MARK} work by Friday.`, `Reply to Alex about the ${MARK} work`),
     { tool: 'action_submit', args: { type: 'commitment.record', idem: 'commitment',
       params: { side: 'me', text: `Deliver the ${MARK} work`, due_at: '2026-12-04T17:00:00Z', thread_key: '{{thread_key}}' } } },

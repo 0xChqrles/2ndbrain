@@ -43,6 +43,9 @@ routes:
   # The knowledge curator (D-346): one nightly session per root of knowledge/, in its own worktree, merging the day's
   # notes into the memory files. Opus 5.5 at high effort [ASSUMPTION]; a Claude session (the claude binary): no codex.
   curator:  {primary: anthropic/claude-opus-5-5, effort: high, ladder: [claude-plans, claude-api]}
+  # The voice eval's judge (D-351): the other vendor than the Writer's (Gemini), so a model never grades its own
+  # vendor's drafts. Evals only; serve never runs it.
+  judge:    {primary: anthropic/claude-opus-5-5, effort: medium, ladder: [claude-plans, claude-api]}
   # Missions: picked before the mission starts and pinned (D-305); the rung's model
   # and effort run its session. The §10.2 profiles (code, deepcode, ultracode) add mission_<profile> rows when built.
   mission:  {primary: anthropic/claude-opus-5-5, effort: medium,
@@ -52,4 +55,4 @@ routes:
   review:   {rule: other_vendor,
              ladder: [{lane: codex, model: openai/gpt-6.2-sol, effort: high}, {lane: claude-plans, model: anthropic/claude-opus-5-5, effort: high},
                       {lane: claude-api, model: anthropic/claude-opus-5-5, effort: high}]}
-  # Later: extract_hi, embed (when the eval asks), second_opinion, critic, transcribe, judge (evals).
+  # Later: extract_hi, embed (when the eval asks), second_opinion, critic, transcribe.

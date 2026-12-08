@@ -9,7 +9,8 @@ import { z } from 'zod';
 import type { Lane } from '../core/lanes.js';
 import type { Effort, Provider, Thinking } from './models.js';
 
-export type StepAgent = 'qreader' | 'writer' | 'recap';
+/** `judge`: the voice eval's scorer (src/cli/eval/voice.ts, D-351), never run by serve. */
+export type StepAgent = 'qreader' | 'writer' | 'recap' | 'judge';
 
 export interface StepSpec<O> {
   agent: StepAgent;

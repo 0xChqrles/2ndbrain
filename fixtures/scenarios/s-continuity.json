@@ -1,0 +1,138 @@
+{
+  "v": 1,
+  "about": "Continuity across threads (plan step 4b commit 22; issue #83 'Done when'): a thread opened on a later day continues from yesterday without the owner restating it. Tue: the owner settles the scheduler question with the main agent and closes the thread (/done): the recap writes the thread's note into knowledge/notes/. Wed: a new thread's frozen pack carries that note, and the agent answers a question that only yesterday's decision settles. The owner goes quiet for 50 minutes: the thread closes idle (45 min) and the owner's next line opens a third thread whose pack carries the second's note. Thu: the owner asks the main agent to hand the rollout plan to the runtime Lead: one handoff row with a note naming the decision. Owner turns are the fixture's scripts (turn-n) until recorded live (--agents record).",
+  "refs": [
+    "issue #83",
+    "D-338",
+    "D-340",
+    "D-343",
+    "D-351"
+  ],
+  "start": "2026-12-01T09:00:00Z",
+  "runs": {
+    "turn-1": {
+      "text": "Noted: the scheduler gets the priority strategy, not round robin, and Alex owns the rollout."
+    },
+    "turn-2": {
+      "text": "Yesterday we settled on the priority strategy for the scheduler, with Alex owning the rollout; the plan follows from that."
+    },
+    "turn-3": {
+      "text": "Alex owns the rollout of the priority strategy."
+    },
+    "turn-4": {
+      "calls": [
+        {
+          "tool": "handoff",
+          "args": {
+            "to": "pl:runtime",
+            "note": "Rollout plan for the scheduler's priority strategy (decided Tue; Alex owns the rollout). Draft the plan in the repo."
+          }
+        }
+      ],
+      "text": "Handed the rollout plan to the runtime Lead."
+    }
+  },
+  "steps": [
+    {
+      "owner": {
+        "text": "For the scheduler we go with the priority strategy, not round robin. Alex owns the rollout."
+      }
+    },
+    {
+      "owner": {
+        "text": "/done"
+      }
+    },
+    {
+      "expect": {
+        "name": "Tue: the thread is closed and its note committed",
+        "threads": {
+          "count": 1,
+          "closed": 1
+        },
+        "agent_runs": {
+          "message": [
+            "ok"
+          ]
+        }
+      }
+    },
+    {
+      "clock": "+1d"
+    },
+    {
+      "owner": {
+        "text": "What's the plan for the scheduler work this week?"
+      }
+    },
+    {
+      "expect": {
+        "name": "Wed: the new thread's pack carries Tuesday's decision",
+        "threads": {
+          "count": 2,
+          "closed": 1
+        },
+        "pack": {
+          "match": [
+            "priority"
+          ]
+        },
+        "bot_replies_match": [
+          "priority strategy"
+        ]
+      }
+    },
+    {
+      "clock": "+50m"
+    },
+    {
+      "owner": {
+        "text": "And who owns it again?"
+      }
+    },
+    {
+      "expect": {
+        "name": "Wed, 50 min later: the idle thread closed, a third one carries its note",
+        "threads": {
+          "count": 3,
+          "closed": 2
+        },
+        "pack": {
+          "match": [
+            "priority"
+          ]
+        }
+      }
+    },
+    {
+      "clock": "+1d"
+    },
+    {
+      "owner": {
+        "text": "Hand the rollout plan over to the runtime Lead."
+      }
+    },
+    {
+      "expect": {
+        "name": "Thu: one handoff to the runtime Lead",
+        "handoffs": {
+          "count": 1,
+          "match": [
+            "priority"
+          ]
+        },
+        "agent_runs": {
+          "message": [
+            "ok",
+            "ok",
+            "ok",
+            "ok"
+          ]
+        },
+        "outbox": {
+          "count": 0
+        }
+      }
+    }
+  ]
+}

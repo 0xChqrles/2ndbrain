@@ -164,6 +164,12 @@ export async function forget(sql: Sql, deps: GateDeps, input: { kind: ForgetKind
       // The notes are redacted in the working tree before the transaction commits, so a crash after it never leaves a
       // note unredacted (the fragments are gone with the rows); the commit job is enqueued in it.
       const notes = opts.notes ? redactNotes(opts.notes.dir, fragments) : [];
+      // The search index of knowledge/ is a cache of HEAD (D-336): its sections that copy a fragment go now, and the
+      // reindex after the redaction's commit rebuilds them from the redacted files (D-351).
+      if (fragments.length > 0) {
+        await tx`DELETE FROM knowledge_files k WHERE EXISTS (SELECT 1 FROM unnest(${fragments}::text[]) f
+                 WHERE strpos(lower(regexp_replace(k.text, '\s+', ' ', 'g')), f) > 0)`;
+      }
       if (opts.notes && notes.length > 0) await opts.notes.commit(tx, notes, `forget:${actionId}`);
       const counts: ForgetCounts = { ...rest, notes: notes.length };
       await audit(tx, { actor: `owner:${input.channel}`, event: 'memory.forget', ref: actionId,

@@ -50,7 +50,7 @@ import type { EntryMain } from './core/entry.js';
 import { createLogger, type Logger } from './core/log.js';
 import { gateRegistry, type GateExecutors } from './gate/actions.js';
 import { recoverAtBoot, type GateDeps } from './gate/gateway.js';
-import { createMcpServer, MCP_PATH, type AgentTools } from './gate/mcp.js';
+import { createMcpServer, MCP_PATH, type AgentTools, type McpDeps } from './gate/mcp.js';
 import { agentTools } from './orch/agenttools.js';
 import { startHaltReconciler } from './halt/reconcile.js';
 import { startHaltWatcher } from './halt/watch.js';
@@ -118,6 +118,8 @@ export interface ServeOptions {
    */
   codex?: { accounts: readonly CodexLaneConfig[]; bin: string; pollMs?: number | null } | null;
   mcp: { host: string; port: number };
+  /** Every MCP tool call with its arguments and answer (the replay harness's agent recording, D-351). */
+  mcpObserve?: McpDeps['observe'];
   /**
    * Without it no card is delivered (they stay pending; `sbrain trace` shows them). `botId` (the bot token's numeric
    * prefix): the bot's private chat is muted for triage, with the cockpit chat when it is a group (D-262).
@@ -311,7 +313,7 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     const proxyPort = await listen(proxy, o.proxy.host, o.proxy.port);
     // The agent session tools' hooks (orch's missions and notifications), filled below.
     const tools: AgentTools = {};
-    const mcp = createMcpServer({ sql, gate, log, tools });
+    const mcp = createMcpServer({ sql, gate, log, tools, ...(o.mcpObserve ? { observe: o.mcpObserve } : {}) });
     servers.push(mcp);
     const mcpPort = await listen(mcp, o.mcp.host, o.mcp.port);
     const loopback = (h: string): string => (h === '0.0.0.0' || h === '::' ? '127.0.0.1' : h);

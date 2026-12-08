@@ -8,14 +8,18 @@
 //   - the Lead as the fixture engine (D-74), answering through the real MCP endpoint with the scenario's scripted reply;
 //   - inbound sessions as the fixture engine too (D-327): each plays the scenario's script for its message (`sessions`),
 //     its MCP tool calls over the real endpoint;
+//   - `--agents` (D-351): `fixture` (default, CI) plays each agent session (inbound, owner turn, curator, absorb) from
+//     its recorded agent cassette (agents.ts) when there is one, else from the scenario's script; `live` runs them on
+//     Claude Code; `record` runs them live and writes their cassettes;
 //   - a local mock of the Telegram Bot API, where the owner's taps and messages are injected as the updates Telegram
 //     would deliver.
 // The harness drives the outbox itself (so a scenario can hold it), moves the clock, and after every step waits until
 // the system is idle (no running job, no queued job the worker may claim now, no update waiting in the mock) before the
 // next one. A job a halt or a pause holds (control.ts claimableTasks) waits for the resume and is not busy.
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { dirname, join } from 'node:path';
 import { OffsetClock, parseOffset } from '../../core/clock.js';
 import type { Sql } from '../../core/db.js';
 import type { Logger } from '../../core/log.js';
@@ -23,6 +27,9 @@ import { simSay } from '../../conn/sim.js';
 import { buildSyntheticRepo, mirrorDir } from '../../harness/repo.js';
 import type { AgentScript } from '../../harness/fixture.js';
 import type { LeadEngine } from '../../harness/driver.js';
+import { curatorTick } from '../../orch/curator.js';
+import { commitPaths } from '../../orch/knowledge.js';
+import { agentsDirOf, loadAgentCassettes, recordAgentCassettes, scriptOf, type AgentCassette, type AgentsMode, type ObservedCall } from './agents.js';
 import { resumeAll } from '../../halt/halt.js';
 import { OWNER_SETTING_KEYS, setOwnerSetting, type OwnerSettingKey } from '../../gate/settings.js';
 import { setSourceActivation } from '../../gate/sources.js';
@@ -59,7 +66,9 @@ export interface ReplayOptions {
   mode: LlmMode;
   /** Scratch directory: repo mirrors, checkouts, the halt sentinel, the cockpit cursor. */
   workDir: string;
-  /** For `live` and `record`: the credentials serve's proxy and the `claude` children use. Never logged. */
+  /** Agent sessions: scripted or recorded (`fixture`, default), live, or live and recorded (D-351). */
+  agents?: AgentsMode;
+  /** For `live` and `record` (of `--llm` or `--agents`): the credentials serve's proxy and the `claude` children use. Never logged. */
   live?: { credentials: ClaudeCredentials; geminiKey: string | null; claudeBin?: string };
   /** Tests only: the step engine to use instead of cassettes (scripted fakes); reported as cassette mode. */
   engine?: StepEngine;
@@ -120,7 +129,9 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
   const dir = cassetteDirOf(s);
   const result: ReplayResult = { scenario: s.name, mode: o.mode, ok: false, checks: [], aborted: null, cassetteMisses: [],
     cassetteDir: dir, events: {}, steps: 0 };
-  if (o.mode !== 'cassette' && !o.live) throw new Error(`--llm ${o.mode} needs the live credentials`);
+  const agents = o.agents ?? 'fixture';
+  if ((o.mode !== 'cassette' || agents !== 'fixture') && !o.live) throw new Error('live models need the live credentials');
+  const knowledgeDir = join(o.workDir, 'knowledge');
 
   // The synthetic world and each project's repo mirror (what `sbrain sim seed` does).
   const mirrors = join(o.workDir, 'mirrors');
@@ -146,7 +157,8 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
 
   // Step engine. Every miss is recorded, so the harness, not the pipeline, is what makes a miss fail the scenario.
   const live = deferredEngine();
-  if (o.mode === 'record') rmSync(dir, { recursive: true, force: true });
+  // The step cassettes only: the agent cassettes (agents/) are `--agents record`'s.
+  if (o.mode === 'record' && existsSync(dir)) for (const f of readdirSync(dir).filter((x) => x.endsWith('.json'))) rmSync(join(dir, f));
   const base: StepEngine = o.engine ?? (o.mode === 'cassette' ? createCassetteEngine({ dir, mode: 'replay', stableIds: true })
     : o.mode === 'record' || o.mode === 'update' ? createCassetteEngine({ dir, mode: o.mode, inner: live.engine, stableIds: true })
       : live.engine);
@@ -163,26 +175,66 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
       }
     },
   };
-  // An inbound session (D-327) plays the scenario's script for the message it answers: the prompt's first line names
-  // the event, the harness maps it back to the `say` that named it.
+  // Agent sessions in fixture mode (D-327, D-351): an inbound session plays the cassette or the scenario's script for
+  // the message it answers (the prompt's first line names the event, mapped back to the `say` that named it); an owner
+  // turn, a curator or an absorb session the n-th one of its kind (`turn-<n>`, `curator-<n>`, `absorb-<n>`).
   const names = new Map<string, Named>();
+  const recorded = agents === 'fixture' ? loadAgentCassettes(dir) : new Map<string, AgentCassette>();
+  const counts = new Map<string, number>();
+  const nth = (kind: string): string => {
+    counts.set(kind, (counts.get(kind) ?? 0) + 1);
+    return `${kind}-${counts.get(kind) ?? 1}`;
+  };
+  const eventIds = new Map<string, string>(); // message name → event id, filled as the messages are stored
+  const fillFor = (n: Named | null, eventId: string) => {
+    const fill = (v: unknown): unknown => typeof v === 'string'
+      ? v.replace(/\{\{event:([a-z0-9_-]+)\}\}/g, (_, name: string) => eventIds.get(name) ?? '')
+        .replaceAll('{{channel}}', n?.channel ?? '').replaceAll('{{thread_key}}', n?.threadKey ?? '').replaceAll('{{event}}', eventId)
+      : Array.isArray(v) ? v.map(fill) : v !== null && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fill(x)])) : v;
+    return <T>(v: T): T => fill(v) as T;
+  };
+  const usedAgents = new Set<string>();
+  const cassetteOf = (key: string) => {
+    const c = recorded.get(key);
+    if (c) usedAgents.add(key);
+    return c;
+  };
+  const refreshEvents = async (): Promise<void> => {
+    for (const [name, n] of names) {
+      if (eventIds.has(name)) continue;
+      const id = await eventIdOf(sql, n);
+      if (id !== null) eventIds.set(name, id);
+    }
+  };
+  const scripted = (key: string): Scenario['runs'][string] | undefined => cassetteOf(key) ?? s.runs[key];
   const agentRunScript = async (c: { purpose: string; prompt: string }): Promise<AgentScript | null> => {
+    if (c.purpose === 'curator' || c.purpose === 'absorb') {
+      const script = scripted(nth(c.purpose));
+      await refreshEvents();
+      return script ? fillFor(null, '')(scriptOf(script)) : null;
+    }
     if (c.purpose !== 'inbound') return null;
     const eventId = /\(event ([0-9a-f-]{36})\)/.exec(c.prompt)?.[1];
     const [ev] = eventId === undefined ? [] : await sql<{ object_key: string }[]>`SELECT object_key FROM events WHERE id = ${eventId}`;
     const hit = [...names].find(([, n]) => n.objectKey === ev?.object_key);
-    const script = hit ? s.sessions[hit[0]] : undefined;
-    if (!hit || !script) return { calls: [], text: 'Nothing to do (fixture: no script for this message).' };
-    const n = hit[1];
-    const fill = (v: unknown): unknown => typeof v === 'string'
-      ? v.replaceAll('{{channel}}', n.channel).replaceAll('{{thread_key}}', n.threadKey).replaceAll('{{event}}', eventId ?? '')
-      : Array.isArray(v) ? v.map(fill) : v !== null && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fill(x)])) : v;
-    return { calls: script.calls.map((x) => ({ name: x.tool, arguments: fill(x.args) as Record<string, unknown> })), text: script.text,
-      ...(script.delay_ms ? { delayMs: script.delay_ms } : {}) };
+    const script = hit ? cassetteOf(`inbound-${hit[0]}`) ?? s.sessions[hit[0]] : undefined;
+    // An inbound session answers with its note (D-344): a scripted plain text is its report and summary.
+    const note = (t: string | Record<string, unknown>) => (typeof t !== 'string' ? t
+      : { report: t, summary: t, follow_ups: [], learned_about_owner: [], learned_about_people: [] });
+    if (!hit || !script) return { calls: [], text: note('Nothing to do (fixture: no script for this message).') };
+    await refreshEvents();
+    const filled = fillFor(hit[1], eventId ?? '')(scriptOf(script));
+    return { ...filled, text: note(filled.text) };
   };
-  const leadEngine: LeadEngine = { kind: 'fixture',
-    turnReply: ({ agentId }) => `Noted (fixture ${agentId}).`, // the owner's text to an agent (D-279)
-    agentRunScript };
+  const turnReply = ({ agentId }: { agentId: string }): string | AgentScript => {
+    const script = scripted(nth('turn'));
+    return script ? fillFor(null, '')(scriptOf(script)) : `Noted (fixture ${agentId}).`; // the owner's text to an agent (D-279)
+  };
+  const proxyPort = agents === 'fixture' ? 0 : await freePort();
+  const leadEngine: LeadEngine = agents === 'fixture' || !o.live ? { kind: 'fixture', turnReply, agentRunScript, agentRunReply: 'Nothing to do.' }
+    : { kind: 'claude-cli', proxyUrl: `http://127.0.0.1:${proxyPort}`, credentials: o.live.credentials,
+      ...(o.live.claudeBin ? { claudeBin: o.live.claudeBin } : {}) };
+  const observed: ObservedCall[] = [];
 
   const tg = new TelegramBotMock(REPLAY_OWNER_ID);
   tg.pollDelayMs = 50;
@@ -191,8 +243,9 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
   try {
     served = await startServe({
       sql, env: 'dev', log, clock, haltSentinel: join(o.workDir, 'halt', 'HALT'), dataDir: o.workDir, mirrorsDir: mirrors,
-      stepEngine, leadEngine,
-      proxy: { host: '127.0.0.1', port: 0, googleApiKey: o.live?.geminiKey ?? null },
+      stepEngine, leadEngine, knowledgeDir,
+      ...(agents === 'record' ? { mcpObserve: (c: ObservedCall) => { observed.push(c); } } : {}),
+      proxy: { host: '127.0.0.1', port: proxyPort, googleApiKey: o.live?.geminiKey ?? null },
       mcp: { host: '127.0.0.1', port: 0 },
       telegram: { api: telegramBotApi({ token: MOCK_TOKEN, baseUrl: tg.baseUrl }), ownerId: REPLAY_OWNER_ID,
         ownerChatId: REPLAY_OWNER_ID, pollTimeoutSec: 1 },
@@ -207,8 +260,8 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
       }));
     }
     const gate = served.gate;
-    const orchDeps: OrchDeps = { sql, gate, now: clock.now, steps: { notifier: served.notifier } as never, log };
-    const ctx: CheckContext = { sql, gate, tg, mode: o.mode, names };
+    const orchDeps: OrchDeps = { sql, gate, now: clock.now, steps: { notifier: served.notifier } as never, log, knowledgeDir };
+    const ctx: CheckContext = { sql, gate, tg, mode: o.mode, names, knowledgeDir };
     let outboxPaused = false;
     let updateId = 1;
     let ownerMessageId = 1;
@@ -344,6 +397,21 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
         if (r.flag !== 'cleared' || r.sentinel !== 'cleared') throw new ReplayAbort(`resume failed: ${show(r)}`);
         progress(`${label}: sbrain resume --confirm`);
         await settle(label);
+      } else if ('note' in step) {
+        // A note as the note job writes it (D-343): a file of knowledge/, committed (S-curator's week of notes).
+        const path = join(knowledgeDir, step.note.path);
+        mkdirSync(dirname(path), { recursive: true });
+        writeFileSync(path, step.note.text);
+        await commitPaths(knowledgeDir, [step.note.path], `replay: ${step.note.path}`);
+        progress(`${label}: note ${step.note.path}`);
+      } else if ('curator' in step) {
+        // The night's curator runs, now: curator_time set to the scenario's owner-local time, then the tick (D-346).
+        const tz = gate.timeZone ?? 'Europe/Paris';
+        const hm = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(clock.now());
+        await setOwnerSetting(sql, { key: 'curator_time', value: hm, actor: 'owner:cli', channel: 'cli' });
+        const roots = await curatorTick(orchDeps);
+        progress(`${label}: the curator (${roots.join(', ') || 'nothing to merge'})`);
+        await settle(label);
       } else if ('alert' in step) {
         const a = step.alert;
         const r = await notify(notifierDeps(orchDeps), { kind: 'system', tier: a.critical === true ? 'interrupt' : 'decide',
@@ -387,14 +455,21 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
         result.steps = i + 1;
       }
       result.checks.push(...await closingInvariants(ctx));
+      if (agents === 'record') {
+        const keys = await recordAgentCassettes({ sql, cassetteDir: dir, observed, names, knowledgeDir });
+        progress(`agent cassettes: ${keys.join(', ') || 'none'} in ${agentsDirOf(dir)}`);
+      }
       // Cassettes no step asked for are stale (a charter, input or scenario changed): `update` prunes them, a replay
       // reports them.
       const files = existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith('.json')).map((f) => join(dir, f)) : [];
+      const staleAgents = [...recorded.keys()].filter((k) => !usedAgents.has(k));
       const stale = files.filter((f) => !used.has(f));
       if (o.mode === 'update') for (const f of stale) rmSync(f);
       else if (o.mode === 'cassette' && !o.engine) {
         result.checks.push({ at: 'end', check: 'every cassette of the scenario was used', ok: stale.length === 0,
           detail: stale.length === 0 ? `${files.length} cassette(s)` : `stale: ${stale.map((f) => f.slice(dir.length + 1)).join(', ')}` });
+        result.checks.push({ at: 'end', check: 'every agent cassette of the scenario was used', ok: staleAgents.length === 0,
+          detail: staleAgents.length === 0 ? `${recorded.size} agent cassette(s)` : `stale: ${staleAgents.join(', ')}` });
       }
     } catch (err) {
       if (!(err instanceof ReplayAbort)) throw err;
@@ -428,4 +503,13 @@ export function formatResult(r: ReplayResult, verbose = false): string[] {
   lines.push(`${r.ok ? 'PASS' : 'FAIL'} ${r.scenario} (--llm ${r.mode}): ${r.checks.length - failed}/${r.checks.length} checks, `
     + `${r.steps} steps${r.cassetteMisses.length ? `, ${r.cassetteMisses.length} cassette miss(es)` : ''}`);
   return lines;
+}
+
+/** A free loopback port, for the proxy a live agent engine must know before serve starts (D-351). */
+async function freePort(): Promise<number> {
+  const srv = createServer();
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+  const port = (srv.address() as { port: number }).port;
+  await new Promise<void>((r) => srv.close(() => r()));
+  return port;
 }

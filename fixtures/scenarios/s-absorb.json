@@ -1,0 +1,164 @@
+{
+  "v": 1,
+  "about": "History is absorbed, not triaged (plan step 4b commit 22; D-348, D-349). The sim source is activated on Tue 1 Dec 09:00 UTC; two older conversations arrive: Alex asked the owner in the DM for the Q4 roadmap draft (never answered), and the owner promised Sam a migration guide in #runtime. Neither is Q-read: each conversation is one absorb session (absorb-1, absorb-2) that writes what it learned into knowledge/ (MEMORY.md, the sender's people/ file) (a people/ file per sender, made by code), then a STYLE.md pass reads the owner's old messages (absorb-3). The owner's promise becomes one commitment, Alex's unanswered ask goes to the first brief; nothing is sent. Alex's message after the activation is Q-read as usual. The absorb sessions are the fixture's scripts until recorded live (--agents record).",
+  "refs": [
+    "D-348",
+    "D-349",
+    "D-351"
+  ],
+  "start": "2026-11-24T09:00:00Z",
+  "activated_at": "2026-12-01T09:00:00Z",
+  "runs": {
+    "absorb-1": {
+      "edits": [
+        {
+          "path": "MEMORY.md",
+          "text": "# Memory\n\nThe index of this repository: the active fronts, durable facts with dates, and pointers to `people/`, `topics/`, `projects/` and `notes/`. Kept current by the knowledge curator with small edits.\n\n## Now\n\n- 24 Nov: Alex asked the owner for the Q4 roadmap draft; no answer in the DM.\n\n## Dormant\n"
+        }
+      ],
+      "text": {
+        "report": "MEMORY.md: Alex's request for the Q4 roadmap draft.",
+        "commitments": [],
+        "asks": [
+          {
+            "event": "{{event:roadmap}}",
+            "text": "Send Alex the Q4 roadmap draft"
+          }
+        ]
+      }
+    },
+    "absorb-2": {
+      "edits": [
+        {
+          "path": "topics/migration.md",
+          "text": "# Migration guide\n\n- 25 Nov: the owner promised Sam the migration guide by Thu 3 Dec.\n"
+        }
+      ],
+      "text": {
+        "report": "Wrote topics/migration.md: the owner's promise to Sam.",
+        "commitments": [
+          {
+            "event": "{{event:guide}}",
+            "side": "me",
+            "text": "Write the migration guide for Sam",
+            "due_text": "by Thursday 3 Dec"
+          }
+        ],
+        "asks": []
+      }
+    },
+    "absorb-3": {
+      "edits": [
+        {
+          "path": "STYLE.md",
+          "text": "# Style\n\nThe owner's writing voice, per person and per channel, for the Writer. Curated from the owner's own sent messages.\n\n- Sam, #runtime: short, lowercase, no greeting.\n"
+        }
+      ],
+      "text": {
+        "report": "STYLE.md: one line on how the owner writes to Sam.",
+        "commitments": [],
+        "asks": []
+      }
+    }
+  },
+  "steps": [
+    {
+      "say": {
+        "name": "roadmap",
+        "as": "alex",
+        "channel": "dm-alex",
+        "type": "im",
+        "text": "Can you send me the Q4 roadmap draft when you have a minute?"
+      }
+    },
+    {
+      "clock": "+1d"
+    },
+    {
+      "say": {
+        "name": "guide",
+        "as": "me",
+        "channel": "runtime",
+        "text": "sam, I'll write the migration guide for you by thursday 3 dec"
+      }
+    },
+    {
+      "expect": {
+        "name": "history: absorbed, never Q-read",
+        "routes": {
+          "absorb": 2,
+          "qread": 0
+        },
+        "agent_runs": {
+          "absorb": [
+            "ok",
+            "ok",
+            "ok"
+          ]
+        },
+        "commitments": {
+          "count": 1,
+          "side": "me"
+        },
+        "knowledge": [
+          {
+            "path": "people/alex.md",
+            "exists": true
+          },
+          {
+            "path": "MEMORY.md",
+            "match": [
+              "roadmap"
+            ]
+          },
+          {
+            "path": "STYLE.md",
+            "match": [
+              "no greeting|lowercase"
+            ]
+          }
+        ],
+        "outbox": {
+          "count": 0
+        }
+      }
+    },
+    {
+      "clock": "+7d"
+    },
+    {
+      "say": {
+        "name": "nudge",
+        "as": "alex",
+        "channel": "dm-alex",
+        "type": "im",
+        "text": "Any news on the roadmap draft?"
+      }
+    },
+    {
+      "expect": {
+        "name": "after the activation: Q-read as usual",
+        "routes": {
+          "absorb": 2,
+          "qread": 1
+        },
+        "outbox": {
+          "count": 0
+        }
+      }
+    },
+    {
+      "brief": {}
+    },
+    {
+      "expect": {
+        "name": "the first brief lists the unanswered ask from before sbrain",
+        "brief": {
+          "match": [
+            "roadmap"
+          ]
+        }
+      }
+    }
+  ]
+}

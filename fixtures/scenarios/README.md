@@ -13,6 +13,10 @@ watcher) on a scratch database seeded with the synthetic world (`../synthetic/wo
 | `s-own` | §15.1 S-own (M2), the brief half (M3, issue #28) | two owner promises in #runtime become observed owner commitments silently (no session, no card): one due Wed 18:00, one undated with a follow-up Fri 09:30; the daily brief lists both under "New commitments you made" with [ok] [fix]; ok confirms the first, fix rejects the second and drops its commitment; the brief is edited to the outcomes |
 | `s-halt` | §15.1 S-halt (M3), D-328 | `/halt` while the inbound session is still working (its script thinks 30 s as a killable child): the sentinel is written, the session is killed, its run ends `halted`, nothing is sent and nothing runs; after `resume --confirm` the session is never run again and one system notification lists the stopped item |
 | `s-focus` | §15.1 S-focus (M3), D-184, D-186, D-327 | `/focus 2h`; two asks handled at once by their sessions, each telling the owner with `notify_owner`, and a system alert: the two notes and the alert are held during the block; at its end one stack (a header line, then each item) |
+| `s-continuity` | issue #83 "Done when", D-338, D-340, D-343, D-351 | Tue: a decision with the main agent, `/done` → the recap writes the thread's note; Wed: a new thread's frozen pack carries it and the reply uses it unprompted; 50 min of silence closes the thread idle and the next line opens a third thread whose pack carries the second's note; Thu: a handoff to the runtime Lead, one `handoffs` row naming the decision |
+| `s-voice` | D-333, D-334, D-351 | the owner's own short lines in the DM with Alex, then Alex's ask: one session drafts with the Writer (whose input carries the owner's messages) and sends once; the voice itself is scored by the `voice` eval |
+| `s-curator` | D-344, D-346, D-351 | a week of notes committed under `knowledge/notes/`; that night one curator run merges them into `MEMORY.md` and `USER.md` with file tools (never the shell), new files only under `topics/` or `procedures/`, `SOUL.md` untouched, the watermark moved; a second tick starts nothing |
+| `s-absorb` | D-348, D-349, D-351 | the sim source activated on Tue 1 Dec: two older conversations are absorbed (one session each, then the STYLE.md pass), never Q-read; a `people/` file per sender; the owner's old promise becomes one commitment; nothing sent; a message after the activation is Q-read; the first brief lists the unanswered ask from before sbrain |
 
 Every run also ends with the same invariants: no job failed; one `sim_outbox` row per succeeded `chat.send` execution,
 no approval used twice, every executed asked action consumed an approval (exactly once; an auto action has none, D-258); every Telegram card carries
@@ -39,8 +43,19 @@ cd sbrain && pnpm vitest run test/replay.test.ts   # the CI entry (needs SBRAIN_
   (after a charter edit or a scenario change that touches one step).
 - `live`: live models, nothing recorded.
 
-The Lead is always the fixture engine (D-74): it answers through the real MCP endpoint with the scenario's scripted
-reply. Telegram is a local mock of the Bot API; nothing is sent to anyone. A refused or missing Lead reply fails the run.
+`--agents` picks the agent sessions (inbound sessions, owner turns, the curator, absorb passes; D-351):
+
+- `fixture` (default, CI): each session plays its **agent cassette** (`cassettes/<name>/agents/<key>.json`) when there
+  is one, else the scenario's script (`sessions`, `runs`), through the fixture engine and the real MCP endpoint. An
+  agent cassette no session asked for fails the run (it is stale).
+- `record`: the sessions run on Claude Code (the owner's plan, through serve's metering proxy) and each one's effective
+  MCP calls (the reads `memory_search` and `memory_get` left out), the files it changed (whole, from its commit), its
+  tool counts and its last message are written to `agents/`, ids of named messages and drafts as placeholders. Use it
+  with `--llm record`: the steps after a live session (recap, Writer) see its live text.
+- `live`: Claude Code, nothing recorded.
+
+Keys: `inbound-<message name>`, `turn-<n>` (the n-th owner turn), `curator-<n>`, `absorb-<n>`. Telegram is a local
+mock of the Bot API; nothing is sent to anyone.
 
 ## Writing one
 
@@ -63,10 +78,16 @@ A scenario is one JSON document (D-158: a header plus an ordered list, so JSON r
   the main agent's session makes, in order (`{"tool": "action_submit", "args": {…}}`; `{{channel}}`, `{{thread_key}}` and
   `{{event}}` in a string stand for the message's, `{{draft_id}}` for the draft the last `message_draft` returned: a
   reply is `message_draft` with `reply_to: "{{event}}"` and a brief, then `message_send` with that draft, D-334; the
-  Writer's cassettes are hand-written until the live re-record), an optional `delay_ms` (thinking time, as a killable child, so a `/halt` can
+  Writer's cassettes are hand-written stand-ins, with a `note`, until Gemini answers a live re-record, D-351), an optional `delay_ms` (thinking time, as a killable child, so a `/halt` can
   land mid-session) and its last message `text`. They run on the fixture engine through the real MCP endpoint; a call
   the gate refuses fails the session. A message marked for action without a script gets a session that does nothing.
-  The live re-record replaces them with the model (plan step 4b commit 22).
+  An inbound session answers with its note (D-344): a plain `text` is taken as its report and summary. `--agents
+  record` replaces a script with the model's session, as an agent cassette (D-351).
+- `runs` (D-351): the other scripted sessions, by `turn-<n>` (calls, then the reply), `curator-<n>` or `absorb-<n>`
+  (whole-file `edits` relative to the session's checkout, an `Edit` when the file exists and a `Write` when it does
+  not, calls, and the last message `text`, an object for a structured answer). `{{event:<name>}}` in a string stands
+  for a named message's event id. An agent cassette of the same key wins.
+- `activated_at` (optional): the sim source's activation (D-348); a message said before it is absorbed, never Q-read.
 - `cassettes` (optional) overrides the cassette directory, relative to `fixtures/`.
 - Decision cards wait for their window (INTERFACE §11.3): a scenario starting Tue 10:02 Paris moves the clock past the
   13:30 window (`{"clock": "+3h30m"}`) before it expects or taps a card, as §15.1 step 9 does. The synthetic world's
@@ -87,6 +108,8 @@ running, no Telegram update waiting, every button tap answered.
 | `{"brief_tap": {"button": "ok 1", "answer": "^Commitment 1"}}` | the owner taps a button of the latest brief by its text (`ok n`, `fix n`, `handle n`, `Confirm k`); `answer` checks the cockpit's reply |
 | `{"pause": {"reason": "lunch"}}` / `{"unpause": {}}` | the owner sends `/pause` / `/unpause` in Telegram (the soft pause) |
 | `{"alert": {"what": "…", "why": "…", "critical": false}}` | a system alert written by code through the notifier (S-focus); `critical` makes it system-critical |
+| `{"note": {"path": "notes/2026-11-23/t.md", "text": "…"}}` | writes and commits a file of `knowledge/`, as the note job would |
+| `{"curator": {}}` | tonight's curator, now: `curator_time` set to the scenario's owner-local time, then the tick |
 | `{"setting": {"key": "mode", "value": "normal"}}` | sets an owner setting as `sbrain settings set` would (`ask_actions` is gone with the approval cards, D-318) |
 | `{"expect": {"name": "after Approve", …}}` | checks at this point (below) |
 
@@ -111,6 +134,10 @@ Expectations (every key optional; `of` names the message whose event is meant; `
 | `notified` | `{held, waiting, delivered}`: undelivered notifications held (focus, conversation, quiet hours) or waiting for a window, and the kinds delivered so far in order |
 | `routes` | `{<next>: count}`: route-stage outcomes over all events (`qread`, `muted`, …), listed keys only |
 | `brief` | `{match, no_match, buttons}` on the daily brief as last shown in the chat (its latest send or edit): patterns on its text, and its buttons in order |
+| `knowledge` | `[{path, exists, match, no_match}]` on files of `knowledge/` at `HEAD` |
+| `agent_runs` | `{<trigger>: [status, …]}`: agent runs by trigger (`inbound`, `message`, `curator`, `absorb`), oldest first |
+| `edits` | `{of, tools, new_under}`: the `curator` or `absorb` runs changed files with these file tools only (never through the shell, from their manifests), and made new files only under these prefixes |
+| `pack`, `threads`, `handoffs` | patterns on the latest main thread's frozen pack; the main agent's thread count and closed count; handoff rows and patterns on their notes |
 
 Write the expectations from the spec, record once (`--llm record`), read the run's output and the new cassettes, and
 commit both. A scenario that fails on a fresh recording is a finding about the system, not a reason to loosen the

@@ -1,0 +1,98 @@
+{
+  "v": 1,
+  "about": "An ask from a known person answered in the owner's voice (plan step 4b commit 22; D-333, D-334). The owner's own earlier lines in the DM with Alex are short, lowercase and greet no one; Alex then asks whether the retry fix is in Tuesday's release. One main agent session answers: it asks the Writer for the reply with message_draft (brief: no, the next one, no date) and sends it with message_send. The Writer's input carries the owner's messages in that conversation; one sim send, and its text is the Writer's. How well the text matches the owner's voice is scored by the voice eval (evals/voice.jsonl), not here.",
+  "refs": [
+    "D-333",
+    "D-334",
+    "D-351"
+  ],
+  "start": "2026-12-01T09:02:00Z",
+  "sessions": {
+    "ask": {
+      "calls": [
+        {
+          "tool": "message_draft",
+          "args": {
+            "reply_to": "{{event}}",
+            "brief": "The retry fix is not in Tuesday's release; it goes in the next one. No date promised."
+          }
+        },
+        {
+          "tool": "message_send",
+          "args": {
+            "draft_id": "{{draft_id}}",
+            "what": "Reply to Alex: the retry fix is in the next release"
+          }
+        }
+      ],
+      "text": "Answered Alex: the retry fix goes in the next release."
+    }
+  },
+  "steps": [
+    {
+      "say": {
+        "name": "o1",
+        "as": "me",
+        "channel": "dm-alex",
+        "type": "im",
+        "text": "yes, ship it behind the flag. numbers look fine"
+      }
+    },
+    {
+      "clock": "+2h"
+    },
+    {
+      "say": {
+        "name": "o2",
+        "as": "me",
+        "channel": "dm-alex",
+        "type": "im",
+        "text": "not this week. the retry work comes first"
+      }
+    },
+    {
+      "clock": "+1h"
+    },
+    {
+      "say": {
+        "name": "ask",
+        "as": "alex",
+        "channel": "dm-alex",
+        "type": "im",
+        "text": "Is the retry fix in Tuesday's release or not? Sales keeps asking."
+      }
+    },
+    {
+      "expect": {
+        "name": "answered once, by the Writer's draft",
+        "qread": {
+          "of": "ask",
+          "triage": [
+            "act"
+          ]
+        },
+        "inbound": {
+          "of": "ask",
+          "runs": [
+            "ok"
+          ]
+        },
+        "proposal": {
+          "of": "ask",
+          "actions": [
+            "chat.send"
+          ]
+        },
+        "outbox": {
+          "count": 1,
+          "match": [
+            "next"
+          ]
+        },
+        "commitments": {
+          "count": 0
+        }
+      }
+    }
+  ]
+}

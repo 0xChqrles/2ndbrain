@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "agent": "writer",
+  "route": "writer",
+  "key": "6f9d67bc774d33da35d47ace35cc952b98b779db67e4fc6e417d8bdbc2bae1d0",
+  "note": "Hand-written stand-in (D-263, D-334, D-351): Gemini 4 Hydrogen answered 503 (high demand) for the whole live re-record of 2026-12-08; no model answered this. Re-record with --llm update once it answers.",
+  "output": {
+    "v": 1,
+    "text": "Hi Alex, yes, a new scheduling strategy by Friday is feasible."
+  },
+  "usage": null,
+  "recorded_at": "2026-12-08T04:21:19.418Z"
+}

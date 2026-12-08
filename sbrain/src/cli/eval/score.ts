@@ -319,6 +319,13 @@ export function formatReport(r: SuiteReport, verbose = false): string[] {
     const t: Tier[] = ['decide', 'brief', 'silent'];
     lines.push(`  tiers (expected → got): ${t.map((e) => `${e}→[${t.map((g) => `${g[0]}:${r.confusion?.[e][g] ?? 0}`).join(' ')}]`).join(' ')}`);
   }
+  for (const v of (r as { voice?: { id: string; draft: string | null; judge: { voice: number; added_commitment: boolean; added_fact: boolean;
+    reason: string } | null; error: string | null }[] }).voice ?? []) {
+    const bad = v.error !== null || v.judge === null || v.judge.added_commitment || v.judge.voice < 3;
+    if (!bad && !verbose) continue;
+    lines.push(`  ${v.id}: ${v.error ?? `voice ${v.judge?.voice}${v.judge?.added_commitment ? ', ADDED COMMITMENT' : ''}${v.judge?.added_fact ? ', added fact' : ''}: ${v.judge?.reason ?? ''}`}`);
+    if (v.draft !== null) lines.push(`      draft: ${JSON.stringify(v.draft.slice(0, 300))}`);
+  }
   for (const x of r.results) {
     const tierMiss = x.expected !== undefined && x.expected.tier !== x.got.tier;
     const p0 = x.expected !== undefined && x.expected.never_interrupt && x.got.interrupt;

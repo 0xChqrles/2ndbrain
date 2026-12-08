@@ -8,8 +8,11 @@ import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { z } from 'zod';
 
-export const SUITES = ['triage', 'extraction'] as const;
+/** `voice` (D-351) has its own items and run: src/cli/eval/voice.ts. */
+export const SUITES = ['triage', 'extraction', 'voice'] as const;
 export type Suite = (typeof SUITES)[number];
+/** The suites of Q-reader items (this file's datasets). */
+export type QSuite = Exclude<Suite, 'voice'>;
 
 /** The repo's evals/ directory (src/cli/eval and dist/cli/eval sit at the same depth). */
 export const EVALS_DIR = fileURLToPath(new URL('../../../../evals/', import.meta.url));
@@ -80,7 +83,7 @@ export function spansOf(span: string | readonly string[]): readonly string[] {
 }
 
 /** Parses and checks a suite's JSONL text; throws with the line number on the first problem. */
-export function parseDataset(suite: Suite, text: string): EvalItem[] {
+export function parseDataset(suite: QSuite, text: string): EvalItem[] {
   const schema = suite === 'triage' ? TriageItem : ExtractionItem;
   const items: EvalItem[] = [];
   const ids = new Set<string>();
@@ -109,6 +112,6 @@ export function parseDataset(suite: Suite, text: string): EvalItem[] {
   return items;
 }
 
-export function loadDataset(suite: Suite, dir: string = EVALS_DIR): EvalItem[] {
+export function loadDataset(suite: QSuite, dir: string = EVALS_DIR): EvalItem[] {
   return parseDataset(suite, readFileSync(join(dir, `${suite}.jsonl`), 'utf8'));
 }

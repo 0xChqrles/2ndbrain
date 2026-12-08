@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "1c17d984da882e22c9de1dfd44d66aebe70501ba9ca4fb66d94e93f65e30a5b8",
+  "output": {
+    "v": 1,
+    "kind": "question",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.7,
+    "people": [
+      "uuid:2"
+    ],
+    "asks": [
+      {
+        "text": "Confirm whether the retry fix is included in Tuesday's release; Sales keeps asking.",
+        "quote": "Is the retry fix in Tuesday's release or not?",
+        "explicitness": "explicit",
+        "addressee_hint": "owner",
+        "due_text": null
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "soon",
+    "gist": "Alex asks the owner whether the retry fix will ship in Tuesday's release, because Sales keeps asking."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 438,
+    "cacheReadTokens": 2470,
+    "cacheWriteTokens": 1107,
+    "thinkingTokens": 0,
+    "durationMs": 3581,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-08T04:23:09.084Z"
+}

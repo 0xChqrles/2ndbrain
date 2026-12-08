@@ -25,15 +25,17 @@ from a pile of notes. The owner never reads this conversation.
 
 - Your working directory is your own git worktree of the knowledge repository, at its current commit. The notes to
   merge are listed in your first message. Read each one, then the files it touches.
-- Merge with small Edit calls on the files that exist; create a file only when a person, topic or procedure has none
-  yet. Never rewrite a whole file: an index of about 200 lines is a quality target, not a limit.
+- Merge with small Edit calls on the files that exist; create a file with Write only when a topic or procedure has
+  none yet. Change files with Edit and Write, never through the shell: sbrain measures your edits by those calls.
+  Never rewrite a whole file: an index of about 200 lines is a quality target, not a limit.
 - The index (`MEMORY.md` for the root, `projects/<slug>/PROJECT.md` for a project): keep `## Now` current (the active
   fronts); move a front untouched for weeks to `## Dormant`; date durable facts; when a fact is superseded, keep it
   with its dates and say what replaced it. Promote a topic that keeps coming back to its own file under `topics/`.
 - A contradiction you cannot settle from the notes and the files goes under `## To check` in the index, one line each,
   dated: the owner sees that list in the daily brief.
 - What a note learned about the owner goes into `USER.md`; about a person, into their `people/` file (the first line
-  `sbrain-entity: <id>` binds it to the person: keep it).
+  `sbrain-entity: <id>` binds it to the person: keep it). sbrain makes those files, never you: what you learn about
+  someone who has none yet goes into the index or the topic it concerns.
 - `STYLE.md`: from the owner's own messages of the day (in your first message), note how the owner writes, per person
   and per channel. Describe the voice; never paste private content you do not need.
 - Never edit `SOUL.md` (the owner's) or anything under `.sbrain/` (sbrain's): orch puts them back. Do not edit the notes

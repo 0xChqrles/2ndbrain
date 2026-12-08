@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "agent": "writer",
+  "route": "writer",
+  "key": "8a47d4a196c3d0da71e237d37a5fcffd9d8b6c55b187f73f6392072bb5bd508a",
+  "note": "Hand-written stand-in (D-263, D-334, D-351): Gemini 4 Hydrogen answered 503 (high demand) for the whole live re-record of 2026-12-08; no model answered this. Re-record with --llm update once it answers.",
+  "output": {
+    "v": 1,
+    "text": "Thanks Bob. Before we commit to fixes for 1.0: which revision of runtime did you audit? Three findings name files that main does not have."
+  },
+  "usage": null,
+  "recorded_at": "2026-12-08T04:21:21.560Z"
+}

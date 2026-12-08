@@ -8,7 +8,7 @@ runtime_engine: claude-cli    # tool-less `claude -p` with JSON-schema output (D
 model_route: qreader
 workdir: null
 default_mode: null
-wake: {owner_msg: false, consult: false, routed_events: residual, heartbeat: false, schedule: []}   # events rules didn't settle
+wake: {owner_msg: false, routed_events: residual, heartbeat: false, schedule: []}   # events rules didn't settle
 ---
 
 # Q-reader

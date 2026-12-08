@@ -6,7 +6,7 @@
 // pivots to what that id belongs to and prints one chronological timeline of every row linked to it:
 //
 //   raw delivery (and redeliveries that mapped to the same message) → event + its event_stages → jobs → sessions →
-//   runs → ledger → agent_messages (consult request/reply) → proposals → actions (with the policy decision trace) →
+//   runs → ledger → proposals → actions (with the policy decision trace) →
 //   notifications → approvals → approval_uses → executions → commitments → audit_log rows
 //
 // Scope: an event or raw row brings its inbound sessions (runs.trigger_ref, D-327) and what they proposed; a proposal
@@ -35,13 +35,13 @@ export const EXIT_USAGE = 64;
 export type TraceRootKind = 'event' | 'proposal' | 'raw_inbound' | 'session';
 
 export type TraceEntryKind = 'raw' | 'raw.redelivery' | 'event' | 'stage' | 'job' | 'session'
-  | 'run' | 'ledger' | 'message' | 'proposal' | 'action' | 'notification' | 'approval' | 'approval.use' | 'execution'
+  | 'run' | 'ledger' | 'proposal' | 'action' | 'notification' | 'approval' | 'approval.use' | 'execution'
   | 'commitment' | 'audit';
 
 /** Tie-break for entries recorded in the same microsecond: the pipeline's causal order. */
 const KIND_RANK: Readonly<Record<TraceEntryKind, number>> = {
   raw: 0, 'raw.redelivery': 1, event: 2, stage: 3, job: 4, session: 7, run: 8, ledger: 9,
-  message: 10, proposal: 11, action: 12, notification: 13, approval: 14, 'approval.use': 15, execution: 16,
+  proposal: 11, action: 12, notification: 13, approval: 14, 'approval.use': 15, execution: 16,
   commitment: 17, audit: 18,
 };
 
@@ -306,11 +306,6 @@ export async function collectTrace(db: Db, root: { kind: TraceRootKind; id: stri
     SELECT id::text, session_id::text, run_id::text, provider, model, kind, tokens::text, incomplete, status, lane, account,
            (floor(extract(epoch FROM at) * 1000000))::int8::text AS us
     FROM ledger WHERE session_id = ANY(${sessionIds}::uuid[]) OR run_id = ANY(${runRows.map((r) => r.id)}::uuid[])`;
-  const messageRows = await db<MessageRow[]>`
-    SELECT id::text, tree_id::text, corr_id::text, parent_id::text, kind, from_session::text, from_agent, to_agent,
-           depth, deadline, body, status, created_at
-    FROM agent_messages
-    WHERE tree_id = ANY(${treeIds}::uuid[]) OR from_session = ANY(${sessionIds}::uuid[])`;
   const proposalRows = await db<ProposalRow[]>`
     SELECT id::text, session_id::text, agent, what, why, recommend, semantics, bundle_hash, rendered_hash,
            card_text, respond_by, status, supersedes::text, expires_at, decided_at, created_at
@@ -343,7 +338,7 @@ export async function collectTrace(db: Db, root: { kind: TraceRootKind; id: stri
     WHERE source_event = ANY(${eventIds}::uuid[])
        OR idem_key IN (SELECT idem_key FROM executions WHERE action_id = ANY(${actionIds}::uuid[]))`;
   const refIds = [...new Set([...sessionIds, ...proposalIds, ...actionIds, ...approvalRows.map((a) => a.id),
-    ...messageRows.map((m) => m.id), ...treeIds])];
+    ...treeIds])];
   const auditRows = await db<AuditRow[]>`
     SELECT seq::text, actor, session_id::text, event, ref::text, payload, (floor(extract(epoch FROM at) * 1000000))::int8::text AS us
     FROM audit_log WHERE ref = ANY(${refIds}::uuid[]) OR session_id = ANY(${sessionIds}::uuid[]) ORDER BY seq`;
@@ -440,12 +435,6 @@ export async function collectTrace(db: Db, root: { kind: TraceRootKind; id: stri
         + `${l.status !== null ? ` http ${l.status}` : ''}${l.lane ? ` lane=${l.lane}/${l.account ?? '?'}` : ''} session=${l.session_id ? short(l.session_id) : '-'}`,
       { agent, session_id: l.session_id, run_id: l.run_id, provider: l.provider, model: l.model, kind: l.kind, tokens, lane: l.lane, account: l.account,
         incomplete: l.incomplete, status: l.status });
-  }
-  for (const m of messageRows) {
-    push(at(m.id, null), 'message', m.id, `${m.kind} ${m.from_agent} → ${m.to_agent} ${m.status}: ${messageSummary(m, { clip, q })}`,
-      { kind: m.kind, from_session: m.from_session, from_agent: m.from_agent, to_agent: m.to_agent,
-        tree_id: m.tree_id, corr_id: m.corr_id, parent_id: m.parent_id, depth: m.depth, deadline: iso(m.deadline),
-        status: m.status, body: m.body, created_at: iso(m.created_at) });
   }
   for (const p of proposalRows) {
     push(at(p.id, null), 'proposal', p.id,
@@ -649,24 +638,6 @@ export function stageSummary(stage: string, r: JsonObject, h: { clip: (s: string
   }
 }
 
-function messageSummary(m: MessageRow, h: { clip: (s: string) => string; q: (s: string) => string }): string {
-  const b = m.body;
-  if (m.kind === 'consult.request') {
-    const req = obj(b['request']);
-    const gate = obj(b['gate']);
-    return `want=${str(req?.['want']) ?? '?'} mode=${str(req?.['mode']) ?? '?'}`
-      + `${str(gate?.['callee_session']) ? ` callee=${short(str(gate?.['callee_session']) ?? '')}` : ''}`
-      + ` deadline ${iso(m.deadline)} question ${h.q(str(req?.['question']) ?? '')}`;
-  }
-  if (m.kind === 'consult.reply') {
-    const confidence = b['confidence'];
-    return `verdict=${str(b['verdict']) ?? '?'} confidence=${typeof confidence === 'number' ? confidence : '?'}`
-      + `${str(b['est_effort']) ? ` effort=${str(b['est_effort'])}` : ''} citations=${arr(b['citations']).length}`
-      + ` answer ${h.q(str(b['answer']) ?? '')}`;
-  }
-  return h.clip(compactJson(b));
-}
-
 /** `step✓ step✓ … step✗(reason)`: the policy evaluator's trace (gate/policy.ts TraceStep[]). */
 function policySummary(trace: JsonValue): string {
   return arr(trace).map((t) => {
@@ -788,11 +759,6 @@ interface RunRow {
 interface LedgerRow {
   id: string; session_id: string | null; run_id: string | null; provider: string; model: string | null; kind: string;
   tokens: string; incomplete: boolean; status: number | null; lane: string | null; account: string | null; us: string;
-}
-interface MessageRow {
-  id: string; tree_id: string; corr_id: string; parent_id: string | null; kind: string; from_session: string;
-  from_agent: string; to_agent: string; depth: number; deadline: Date; body: JsonObject;
-  status: string; created_at: Date;
 }
 interface ProposalRow {
   id: string; session_id: string; agent: string; what: string; why: string; recommend: string;

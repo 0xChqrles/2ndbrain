@@ -42,7 +42,7 @@ const SESSIONS = { main: { calls: [
 ] } };
 
 function scenario(steps: Step[], extra: Record<string, unknown> = {}): Scenario {
-  return { ...Scenario.parse({ v: 1, about: 'harness self-test', start: '2026-12-01T09:02:00Z', lead: null, sessions: SESSIONS, steps, ...extra }),
+  return { ...Scenario.parse({ v: 1, about: 'harness self-test', start: '2026-12-01T09:02:00Z', sessions: SESSIONS, steps, ...extra }),
     name: 'harness', path: '<inline>' };
 }
 
@@ -127,7 +127,7 @@ describe.skipIf(!TEST_DB_URL)('replay harness', () => {
   it('refuses a scenario that names a message before saying it', () => {
     expect(() => scenario([{ expect: { name: 'x', inbound: { of: 'main', runs: [] } } }])).not.toThrow(); // schema-valid…
     const bad = join(workDir, 'bad.json');
-    writeFileSync(bad, JSON.stringify({ v: 1, about: 'x', start: '2026-12-01T09:02:00Z', lead: null,
+    writeFileSync(bad, JSON.stringify({ v: 1, about: 'x', start: '2026-12-01T09:02:00Z',
       steps: [{ expect: { name: 'x', inbound: { of: 'main', runs: [] } } }] }));
     expect(() => loadScenario(bad)).toThrow(/refers to "main" before a say names it/); // …but not a valid scenario
   });

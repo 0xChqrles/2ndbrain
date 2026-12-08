@@ -22,7 +22,7 @@ import type { Logger } from '../../core/log.js';
 import { simSay } from '../../conn/sim.js';
 import { buildSyntheticRepo, mirrorDir } from '../../harness/repo.js';
 import type { AgentScript } from '../../harness/fixture.js';
-import type { LeadEngine } from '../../harness/lead.js';
+import type { LeadEngine } from '../../harness/driver.js';
 import { resumeAll } from '../../halt/halt.js';
 import { OWNER_SETTING_KEYS, setOwnerSetting, type OwnerSettingKey } from '../../gate/settings.js';
 import type { JsonValue } from '../../core/hash.js';
@@ -78,8 +78,6 @@ export interface ReplayResult {
   aborted: string | null;
   /** Step cassettes the run could not find (cassette mode). */
   cassetteMisses: string[];
-  /** Consults the fixture Lead could not answer (its scripted reply refused by the gate, or none scripted). */
-  leadFailures: string[];
   cassetteDir: string;
   /** Case ids by the name of the message that opened them (for `sbrain trace`). */
   events: Record<string, string>;
@@ -95,13 +93,6 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 
 export function cassetteDirOf(s: Scenario): string {
   return join(FIXTURES_DIR, s.cassettes ?? join('scenarios', 'cassettes', s.name));
-}
-
-function leadReply(s: Scenario): unknown {
-  if (s.lead === null) return null;
-  if ('reply' in s.lead) return s.lead.reply;
-  const doc = JSON.parse(readFileSync(join(FIXTURES_DIR, s.lead.reply_file), 'utf8')) as Record<string, unknown>;
-  return doc['leadReply'] ?? doc;
 }
 
 /** A step engine whose live inner engine is wired once serve's proxy is listening (its port is only known then). */
@@ -127,7 +118,7 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
   const timeout = o.stepTimeoutMs ?? (o.mode === 'cassette' ? 60_000 : 600_000);
   const dir = cassetteDirOf(s);
   const result: ReplayResult = { scenario: s.name, mode: o.mode, ok: false, checks: [], aborted: null, cassetteMisses: [],
-    leadFailures: [], cassetteDir: dir, events: {}, steps: 0 };
+    cassetteDir: dir, events: {}, steps: 0 };
   if (o.mode !== 'cassette' && !o.live) throw new Error(`--llm ${o.mode} needs the live credentials`);
 
   // The synthetic world and each project's repo mirror (what `sbrain sim seed` does).
@@ -169,8 +160,6 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
       }
     },
   };
-  const reply = leadReply(s);
-  let firstConsult = true;
   // An inbound session (D-327) plays the scenario's script for the message it answers: the prompt's first line names
   // the event, the harness maps it back to the `say` that named it.
   const names = new Map<string, Named>();
@@ -187,17 +176,9 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
     return { calls: script.calls.map((x) => ({ name: x.tool, arguments: fill(x.args) as Record<string, unknown> })), text: script.text,
       ...(script.delay_ms ? { delayMs: script.delay_ms } : {}) };
   };
-  const leadEngine: LeadEngine = { kind: 'fixture', reply: () => {
-    if (reply === null) throw new Error('this scenario scripts no Lead reply');
-    return reply;
-  }, turnReply: ({ agentId }) => `Noted (fixture ${agentId}).`, // the owner's text to an agent (D-279)
-  agentRunScript,
-  ...(s.lead_delay_ms ? { delayMs: () => {
-    const ms = firstConsult ? s.lead_delay_ms ?? 0 : 0;
-    firstConsult = false;
-    return ms;
-  } } : {}) };
-  const sentinelPath = join(o.workDir, 'halt', 'HALT');
+  const leadEngine: LeadEngine = { kind: 'fixture',
+    turnReply: ({ agentId }) => `Noted (fixture ${agentId}).`, // the owner's text to an agent (D-279)
+    agentRunScript };
 
   const tg = new TelegramBotMock(REPLAY_OWNER_ID);
   tg.pollDelayMs = 50;
@@ -207,10 +188,6 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
     served = await startServe({
       sql, env: 'dev', log, clock, haltSentinel: join(o.workDir, 'halt', 'HALT'), dataDir: o.workDir, mirrorsDir: mirrors,
       stepEngine, leadEngine,
-      onLeadResult: (_caseId, r) => {
-        // A Lead a halt killed (S-halt) is the scenario's point, not a failure of the fixture.
-        if (r.status !== 'replied' && !existsSync(sentinelPath)) result.leadFailures.push(`${r.status}: ${r.error ?? r.replyErrors.join('; ')}`.slice(0, 300));
-      },
       proxy: { host: '127.0.0.1', port: 0, googleApiKey: o.live?.geminiKey ?? null },
       mcp: { host: '127.0.0.1', port: 0 },
       telegram: { api: telegramBotApi({ token: MOCK_TOKEN, baseUrl: tg.baseUrl }), ownerId: REPLAY_OWNER_ID,
@@ -248,7 +225,6 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
       let quiet = 0;
       for (;;) {
         if (result.cassetteMisses.length > 0) throw new ReplayAbort(`cassette miss after ${what}: ${result.cassetteMisses[0]}`);
-        if (result.leadFailures.length > 0) throw new ReplayAbort(`the fixture Lead did not answer after ${what}: ${result.leadFailures[0]}`);
         if (!outboxPaused) await outboxTick(orchDeps);
         else await deliverDue(notifierDeps(orchDeps)); // a held outbox holds actions, not notifications
         const claimable = await claimableTasks(orchDeps)(TASKS);
@@ -428,7 +404,7 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
     await served?.stop();
     await tg.stop();
   }
-  result.ok = result.aborted === null && result.cassetteMisses.length === 0 && result.leadFailures.length === 0
+  result.ok = result.aborted === null && result.cassetteMisses.length === 0
     && result.checks.every((c) => c.ok);
   return result;
 }

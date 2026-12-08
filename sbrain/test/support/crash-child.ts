@@ -29,7 +29,7 @@ const sql = createPool({ url: need('CRASH_CHILD_DB_URL'), role: 'sbrain_serve', 
 const served = await startServe({
   sql, env: 'dev', log, haltSentinel: join(dataDir, 'halt', 'HALT'), dataDir, mirrorsDir: join(dataDir, 'mirrors'),
   stepEngine: crashStepEngine(),
-  leadEngine: { kind: 'fixture', reply: {}, agentRunScript: crashAgentScript() },
+  leadEngine: { kind: 'fixture', agentRunScript: crashAgentScript() },
   proxy: { host: '127.0.0.1', port: 0, googleApiKey: null }, mcp: { host: '127.0.0.1', port: 0 },
   telegram: { api: telegramBotApi({ token: MOCK_TOKEN, baseUrl: need('CRASH_CHILD_TG_URL') }), ownerId: OWNER, ownerChatId: OWNER },
   orch: { pollMs: 25, outboxMs: 100, sweepMs: 3_600_000 },

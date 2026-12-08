@@ -38,7 +38,7 @@ describe('serve: a mission\'s workspace and the fixture engine', () => {
 
   it('a worktree of the repository\'s local base on mission/<id>, kept; a scratch directory otherwise', async () => {
     const built = await buildSyntheticRepo(FIXTURE, mirrorDir(join(scratch, 'mirrors'), 'synthetic/runtime'));
-    const p = port({ kind: 'fixture', reply: {} });
+    const p = port({ kind: 'fixture' });
     const w = await p.missionWorkspace(id, 'synthetic/runtime');
     expect(w).toEqual({ kind: 'worktree', dir: join(scratch, 'worktrees', 'mission', id), branch: `mission/${id}`, commit: built.commit });
     // Idempotent: the same worktree, with what the mission did in it.
@@ -58,12 +58,12 @@ describe('serve: a mission\'s workspace and the fixture engine', () => {
 
   it('the fixture engine answers a background run with its scripted reply, or refuses', async () => {
     const input: AgentRunInput = { agentId: 'mission', purpose: 'mission', sessionToken: 't', cwd: '/w', prompt: 'p', directives: [], idleMs: 1000 };
-    expect(await port({ kind: 'fixture', reply: {}, agentRunReply: (c) => `${c.agentId}:${c.purpose}:${c.cwd}` }).run(input))
+    expect(await port({ kind: 'fixture', agentRunReply: (c) => `${c.agentId}:${c.purpose}:${c.cwd}` }).run(input))
       .toEqual({ text: 'mission:mission:/w', engineSessionId: null, usage: null, engine: 'fixture' }); // through fixtureDriver (plan M1)
     // a codex pin with no codex account configured: refused before any process (D-305)
-    await expect(port({ kind: 'fixture', reply: {} }).run({ ...input, codex: { account: 'main' }, model: { model: 'gpt-6.2-sol', effort: 'medium' } }))
+    await expect(port({ kind: 'fixture' }).run({ ...input, codex: { account: 'main' }, model: { model: 'gpt-6.2-sol', effort: 'medium' } }))
       .rejects.toThrow(/codex account main is not configured/);
-    await expect(port({ kind: 'fixture', reply: {} }).run(input)).rejects.toThrow(/claude-cli/);
+    await expect(port({ kind: 'fixture' }).run(input)).rejects.toThrow(/claude-cli/);
   });
 });
 

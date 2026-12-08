@@ -3,7 +3,6 @@
   "about": "The main flow with the commitment path (ROADMAP.md §15.1 steps 1-12), on inbound sessions (D-327). Alex asks in #runtime on Tue 1 Dec 10:02 Paris whether the new scheduling strategy can land by Friday; a duplicate delivery is injected. Q-read marks the ask for action (deadline Fri 18:00), one main agent session handles it: it replies to Alex with action_submit, records the commitment due at the ask's deadline and tells the owner with notify_owner (its script stands in for the model until the live re-record). The gate queues both at once (spec v2), the outbox sends once, and the owner is told in the 13:30 window. Until the Writer path (plan commit 7), the session writes the reply itself.",
   "refs": ["ROADMAP.md §15.1 main flow", "§15.6 M0", "D-150", "D-152", "D-241", "D-327"],
   "start": "2026-12-01T09:02:00Z",
-  "lead": null,
   "sessions": {
     "main": {
       "calls": [

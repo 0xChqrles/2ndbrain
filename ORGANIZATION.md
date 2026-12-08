@@ -35,7 +35,7 @@ runtime_engine: claude        # claude | codex  (the pool may override, §12)
 model_route: lead
 workdir: knowledge            # a project Lead's is the repo worktree
 default_mode: discuss
-wake: {owner_msg: true, consult: true, routed_events: all, heartbeat: true, schedule: [brief]}
+wake: {owner_msg: true, routed_events: all, heartbeat: true, schedule: [brief]}
 ```
 
 ### 4.2 Catalogue
@@ -44,7 +44,7 @@ wake: {owner_msg: true, consult: true, routed_events: all, heartbeat: true, sche
 |---|---|---|---|
 | **Main agent** (`main`) | The only agent the owner talks to, on every surface (D-325). Everything that comes in, and the owner's whole life, work and personal: commitments both ways, possibly-forgotten items, the daily brief, the attention budget, cross-cutting asks ("what's on this week", "free Thursday afternoon"), errands. Acts on its own initiative: answers, schedules, delegates to a Project Lead, starts missions, closes what needs nothing silently. Replaces the Chief of Staff's agent session, Lead Pro and Lead Perso (issue #83) | owner message in the `Main` topic, outside any topic, in the web cockpit or `sbrain chat`; heartbeat (every `heartbeat_minutes` when the SQL digest has something new, D-245, D-281); brief cron; consult replies; mission reports | agent session (Claude Code, full tools), route `lead`; its charter is `system/agents/main.md` |
 | **CoS case step** (`cos`) | Until the case pipeline goes (plan commit 4): decides the reply to one case (§7.8) | every case | step, route `cos`. *As built (D-325):* a step only; its agent session is the main agent's |
-| **Project Lead** (`pl:<project>`) | Thinking partner and long-term memory of one project: architecture, specs, ADRs, RFCs, docs, feasibility, related work, consistency between decisions, docs and code, mission briefs and review of mission output. Works on a writable worktree of the real repo. The main agent hands a project's work to it or starts a mission on its repo | owner message in its topic, `sbrain attach`, consult, project events (daily digest), mission reports | agent session, route `lead` (Opus 5.5), `lead_thorough` (Fable 5.2) for design and decide/plan (D-285) |
+| **Project Lead** (`pl:<project>`) | Thinking partner and long-term memory of one project: architecture, specs, ADRs, RFCs, docs, feasibility, related work, consistency between decisions, docs and code, mission briefs and review of mission output. Works on a writable worktree of the real repo. The main agent hands a project's work to it or starts a mission on its repo | owner message in its topic, `sbrain attach`, project events (daily digest), mission reports | agent session, route `lead` (Opus 5.5), `lead_thorough` (Fable 5.2) for design and decide/plan (D-285) |
 | **Mission** (`mission:<id>`) | One piece of work with a brief and a mode: code, research, an errand. Started by the main agent, any Lead or the owner, without approval (D-241) | `mission_start`; retired at the end | agent session in its own worktree (§10), profile `code` / `deepcode` / `ultracode`. *As built (D-281, D-282):* one `mission` agent row runs every mission; a mission is a run whose trigger is the mission's id, in a `mission/<id>` worktree of the brief's repo or a scratch directory `<data>/missions/<id>`; profiles are step 9. Its engine is picked on route `mission` before it starts (a Claude plan below 0.90, else a codex account) and pinned when it starts running; with no room it waits for the first reset (D-305, D-306) |
 | **Reviewer** (`reviewer`) | The cross-vendor review of a mission that committed code (§10.7): the other vendor than the mission's author reads its commits and writes notes for the agent that owns it | a mission's end with commits (`mission.xreview`) | agent session in the mission's worktree, route `review` (the other vendor: Codex `review/start`, or Claude with a JSON schema). *As built (D-309):* one `reviewer` row runs every review; no headroom on that vendor skips it with the reason |
 | **Q-reader** (`qreader`) | Reads one inbound item: kind, asks, commitments, decisions, deadline text, people, project, with verbatim quotes; the fast first pass on inbound (noise, FYI, needs action) | every routed event the rules didn't settle | step, route `qreader` |
@@ -83,26 +83,22 @@ the mission `failed` with a report saying why.
 
 ## 6. Inter-agent protocol
 
-### 6.1 Transport — D-14
+### 6.1 Transport — D-14 (consults deleted, D-331)
 
-Agents talk through `agent_messages` rows written by sbrain's MCP tools (`consult_request`, `consult_reply`,
-`mission_report`, `note`). A new row wakes the recipient. Delivery is idempotent from domain state. Rows keep
-`tree_id` and `depth` for loop control; the v1.1 label columns are dropped.
+Agents do not message each other. Work moves between agents in two ways: a **mission** (`mission_start`, §10.1), whose
+report reaches the agent that owns it through `missions.report` and the `mission.report` job, which wakes that agent
+with the report (D-281); and a **handoff** from the main agent to a project Lead with a note (plan step 4b P7; not
+built yet). Every agent can read every thread and every memory item directly (§8).
 
-Every agent can also read every thread and every memory item directly (§8), so a consult is for asking another
-agent to **think**, not for getting access.
-
-*As built (step 2, D-281):* a mission's report reaches the agent that owns it through `missions.report` and the
-`mission.report` job (which wakes that agent with the report), not an `agent_messages` row.
+*As built (step 4b, D-331):* consults are deleted. There is no `consult_request` or `consult_reply` tool and no
+`agent_messages` table (migration 0033). For a project's content the main agent reads `knowledge/projects/<slug>/`
+itself, starts a mission on the project's repository, or hands off to its Lead.
 
 ### 6.2 Schemas
 
-`ConsultRequest`, `ConsultReply`, `MissionBrief` and `MissionReport` keep their v1.1 shapes
-(`docs/design-history/spec-v1.1/ORGANIZATION.md` §6.2; as built in `sbrain/src/core/protocol.ts`), with these
-changes:
+`MissionBrief` and `MissionReport` keep their v1.1 shapes (`docs/design-history/spec-v1.1/ORGANIZATION.md` §6.2), with
+these changes:
 
-- `ConsultRequest.want` adds `errand` (ask Lead Perso or Lead Pro to take something over) and `status` (ask for the
-  state of a domain). *As built (D-277).*
 - `Proposal` loses `suggested_tier` as an agent field (the notifier decides) and gains nothing else: it is now what an
   agent submits, and it runs at once: there are no approval cards (D-318).
 - `MissionBrief`: `budget_usd` and `egress_profile` are removed (no budget, D-315), `repo` and `base_ref` are
@@ -110,34 +106,16 @@ changes:
 - `MissionReport`: `checks` and the cost stay filled by trusted code (the runner reruns acceptance commands; the
   ledger gives the cost), because a report must be right, not because the agent is distrusted.
 
+`ConsultRequest` and `ConsultReply` are deleted with consults (D-331).
+
 ### 6.3 Bounds
 
-| Bound | Default | Why |
-|---|---|---|
-| Depth | none (D-319): recorded as data | an agent consults as deep as its work needs |
-| Cycles | reject a consult to an agent already in the hop path, or a duplicate question in the same tree | stops loops |
-| Fan-out | none (D-319) | an agent consults as wide as its work needs |
-| Concurrency | none (§10.6, D-317) | every claimed job runs at once |
-
-*As built (step 2, D-277, D-278; D-319):* no depth or fan-out bound (the depth, three-per-session, five-per-case and
-twelve-per-tree limits are gone, D-319); only the cycle and duplicate checks stop loops. A consult's question, why,
-answer, lists, citations and proposed claims have no size or count caps, and a reply needs no citation (D-319): the
-fields' types are the contract. Any active agent session (`runtime = 'agent'`: the CoS,
-Lead Pro, Lead Perso, any project Lead) may be consulted through `consult_request`; a step may not. The caller holds
-up to 90 s (`wait_s`), then gets `pending` and reads the answer by asking again. A consult has no deadline that ends it
-(D-317): the 5 min (quick) and 15 min (thorough) `deadline` is a label only (a reply after it is flagged `late`); the
-callee works until it answers, and a consult becomes `timed_out` only when its callee session ended (closed or revoked)
-without answering.
-
-Who may start a mission: any agent and the owner (D-240, D-241).
+None: missions have no depth, fan-out or concurrency bound (§10.6, D-317, D-319). Who may start a mission: any agent
+and the owner (D-240, D-241).
 
 ### 6.4 Async consults — D-15
 
-As built (M0–M1, D-137, D-138, D-188): the caller waits up to 90 s for a reply; otherwise the case goes to
-`awaiting_consult` and the reply wakes it later. Late replies are applied to the case's current revision.
-*Since D-317:* a case's forced consult waits for the Lead's answer however long the Lead works (no 5 min wait, no
-"Lead: no answer" on the clock); the CoS proposes without it only when the Lead's run ended with no answer (a hang
-reaped after 30 min without progress, a failure). The S-async scenarios are deleted.
+Deleted with consults (D-331).
 
 ---
 

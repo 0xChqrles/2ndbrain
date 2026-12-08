@@ -127,7 +127,7 @@ describe.skipIf(!TEST_DB_URL)('daily brief (live database, mock Telegram)', () =
       killAll: () => 0, pollTimeoutSec: 0, retryMs: 10 });
     const unwired = async (): Promise<never> => { throw new Error('not in this test'); };
     deps = { sql: db.sql, gate, now: () => now,
-      steps: { qreader: { classify: async (e) => script(e) }, consulter: { consult: unwired },
+      steps: { qreader: { classify: async (e) => script(e) },
         writer: { draft: unwired }, notifier: { deliver: async (n) => notifierResult(await deliver(ddeps, n.id)) } } };
     bdeps = { sql: db.sql, gate, now: () => now, notifier: deps.steps.notifier };
   });

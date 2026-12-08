@@ -2,10 +2,10 @@
 //
 //   metering proxy  HTTP on SBRAIN_LLMPROXY_HOST:PORT (127.0.0.1:8790); the step runner's `claude` children and the
 //                   agent sessions (Claude Code on the host, D-273) meter through it; the Google route holds the Gemini key
-//   gate MCP        HTTP on SBRAIN_GATE_MCP_HOST:PORT (127.0.0.1:8791) /mcp; every agent session's tools (consults,
-//                   memory, actions, missions, notify_owner; D-277), with orch's hooks and the consult callee runner
+//   gate MCP        HTTP on SBRAIN_GATE_MCP_HOST:PORT (127.0.0.1:8791) /mcp; every agent session's tools (memory,
+//                   actions, missions, notify_owner; D-277), with orch's hooks
 //   orch            the job worker with the real ports: steps = createStepPorts(routed claude-cli + gemini engine),
-//                   consulter = gate + Lead harness (src/serve/consulter.ts), notifier = the cockpit's deliver(),
+//                   notifier = the cockpit's deliver(),
 //                   background agent sessions (src/serve/agentrun.ts: the heartbeat, missions and their reviews,
 //                   D-281); the missions' own worker; the heartbeat timer when the entrypoint turns it on
 //   cockpit         Telegram long polling and card delivery (optional: without a bot token, cards stay undelivered); with
@@ -20,7 +20,7 @@
 //                   (runner/codex.ts: a step on a codex rung, plan W3, D-312, D-316)
 //
 // One serve per database (D-113): it holds an advisory lock for its life, and at boot recovers what a dead
-// predecessor left in flight (jobs, runs, sessions, consults, executions; #17, ARCHITECTURE.md §13.2 "Crash points"),
+// predecessor left in flight (jobs, runs, sessions, executions; #17, ARCHITECTURE.md §13.2 "Crash points"),
 // then loads the agent definitions (system/agents/*.md) into `agents` (orch/agents.ts, plan A5) and makes sure the
 // knowledge repository exists (a git repo with pro/ and perso/, harness/knowledge.ts, plan A6).
 //
@@ -54,7 +54,7 @@ import { createMcpServer, MCP_PATH, type AgentTools } from './gate/mcp.js';
 import { agentTools } from './orch/agenttools.js';
 import { startHaltReconciler } from './halt/reconcile.js';
 import { startHaltWatcher } from './halt/watch.js';
-import type { LeadEngine, LeadResult } from './harness/lead.js';
+import type { LeadEngine } from './harness/driver.js';
 import { pruneWorktrees } from './harness/repo.js';
 import { createMeteringProxy, type ProxyLanes } from './llmproxy/proxy.js';
 import { startCodexPoller, type CodexPoller } from './llmproxy/codex-poller.js';
@@ -74,7 +74,6 @@ import { abandonOrphanedRuns } from './orch/support.js';
 import { loadAgents } from './orch/agents.js';
 import type { StepEngine } from './runner/engine.js';
 import { createStepPorts } from './runner/ports.js';
-import { createLeadConsulter } from './serve/consulter.js';
 import { createOwnerTurnPort } from './serve/ownerturn.js';
 import { createAgentRunPort } from './serve/agentrun.js';
 import { startWeb, webOptionsFromEnv, type WebHandle, type WebOptions } from './cockpit/web/index.js';
@@ -135,7 +134,6 @@ export interface ServeOptions {
    * main agent run); `sbrain serve` turns it on at 60 s. The interval between heartbeats is the owner's `heartbeat_minutes`.
    */
   heartbeatMs?: number | null;
-  onLeadResult?: (caseId: string, r: LeadResult) => void;
   /** The clock shared by orch, the gate and the cockpit (tests). Default: the wall clock plus the dev sim offset. */
   clock?: OffsetClock;
   /** How long running jobs may finish after stop() before model children are killed. Default 20 s. */
@@ -180,7 +178,7 @@ async function acquireServeLock(sql: Sql, waitMs: number): Promise<ReservedSql> 
 /**
  * Boot recovery (#17; ARCHITECTURE.md §13.2): with the lock held, whatever is still in flight was left by a process
  * that died. Its jobs are queued again now (not after their 60 s lease), its runs marked abandoned, its sessions
- * closed, its open consults cancelled and its `executing` executions reconciled (a lookup, never a re-run). The agents'
+ * closed and its `executing` executions reconciled (a lookup, never a re-run). The agents'
  * worktrees are kept (they hold uncommitted work, D-273): only the bases forget worktrees whose directory is gone.
  */
 async function recoverOrphans(sql: Sql, gate: GateDeps, log: Logger, mirrorsDir: string): Promise<void> {
@@ -188,8 +186,8 @@ async function recoverOrphans(sql: Sql, gate: GateDeps, log: Logger, mirrorsDir:
   const runs = await abandonOrphanedRuns(sql);
   const g = await recoverAtBoot(sql, gate);
   await pruneWorktrees(mirrorsDir);
-  if (jobs + runs + g.sessions + g.consults + g.reconciled.length > 0) {
-    log.warn('boot recovery: work left by a dead process', { jobs, runs, sessions: g.sessions, consults: g.consults,
+  if (jobs + runs + g.sessions + g.reconciled.length > 0) {
+    log.warn('boot recovery: work left by a dead process', { jobs, runs, sessions: g.sessions,
       reconciled: g.reconciled.map((r) => r.status).join(',') });
   }
 }
@@ -295,7 +293,7 @@ export async function startServe(o: ServeOptions): Promise<Served> {
       ...(o.proxy.googleApiKey ? { google: { apiKey: o.proxy.googleApiKey } } : {}) });
     servers.push(proxy);
     const proxyPort = await listen(proxy, o.proxy.host, o.proxy.port);
-    // The agent session tools' hooks (consult callees, orch's missions and notifications), filled below.
+    // The agent session tools' hooks (orch's missions and notifications), filled below.
     const tools: AgentTools = {};
     const mcp = createMcpServer({ sql, gate, log, tools });
     servers.push(mcp);
@@ -366,8 +364,6 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     // Plan windows are read on the wall clock, like the proxy's own reads (they reset on real time). No session cap on
     // a codex account (D-316).
     const picker = o.pool ? createLanePicker({ sql, lanes: o.pool.lanes, models: o.pool.models }) : null;
-    const consulter = createLeadConsulter({ sql, gate, now: clock.now, engine: o.leadEngine, mcpUrl, mirrorsDir: o.mirrorsDir,
-      worktreesDir, knowledgeDir, dataDir: o.dataDir, systemDir, log, picker, ...(o.onLeadResult ? { onLeadResult: o.onLeadResult } : {}) });
     // The owner's Telegram account reads the chat with the cockpit bot and the cockpit's forum: never triage those, or
     // sbrain would read its own notifications and the owner's turns to its agents (plan T8, D-262, D-279).
     const forumChatId = o.telegram?.forumChatId ?? null;
@@ -377,9 +373,9 @@ export async function startServe(o: ServeOptions): Promise<Served> {
       ...(forumChatId === null ? [] : [`telegram:${forumChatId}`]),
     ] : [];
     const orchDeps: StartOrchOptions = { sql, gate, now: clock.now, log, mutedConversations, picker,
-      steps: { qreader: steps.qreader, writer: steps.writer, recap: steps.recap, consulter, notifier, ownerTurn, agentRun },
+      steps: { qreader: steps.qreader, writer: steps.writer, recap: steps.recap, notifier, ownerTurn, agentRun },
       ...(o.env === 'dev' ? { simClock: clock } : {}), heartbeatMs: o.heartbeatMs ?? null, ...o.orch };
-    Object.assign(tools, agentTools(orchDeps), { runConsult: (c) => consulter.runCallee(c) } satisfies AgentTools);
+    Object.assign(tools, agentTools(orchDeps));
     const orch = startOrch(orchDeps);
     // The four alerts and the daily audit verification (M4, src/ops/alerts.ts); the entrypoint turns it on.
     const monitor = o.monitorMs === undefined || o.monitorMs === null ? null

@@ -93,7 +93,7 @@ export async function runForget(argv: readonly string[], sql: Sql, gate: GateDep
   io.out(`forgotten (action ${r.actionId}): ${c.events} event(s), ${c.raw} raw row(s), ${blobs} file(s); `
     + `${c.claims_retracted} claim(s) retracted, ${c.claim_versions_wiped} version(s) wiped, ${c.commitments} commitment(s); `
     + `${c.proposals} proposal(s) (${r.invalidated} invalidated), ${c.actions} action(s), `
-    + `${c.agent_messages} consult message(s), ${c.notifications} notification(s); ${c.briefs} brief(s), ${c.recaps} recap(s).`);
+    + `${c.notifications} notification(s); ${c.briefs} brief(s), ${c.recaps} recap(s).`);
   if (c.telegram_residue > 0) {
     io.out(`${c.telegram_residue} delivered Telegram message(s) showed this content and were not deleted: delete them in the chat.`);
   }

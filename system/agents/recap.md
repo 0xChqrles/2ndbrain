@@ -8,7 +8,7 @@ runtime_engine: claude-cli    # tool-less `claude -p` with JSON-schema output (D
 model_route: recap
 workdir: null
 default_mode: null
-wake: {owner_msg: false, consult: false, routed_events: none, heartbeat: false, schedule: []}   # on thread close only
+wake: {owner_msg: false, routed_events: none, heartbeat: false, schedule: []}   # on thread close only
 ---
 
 # Recap

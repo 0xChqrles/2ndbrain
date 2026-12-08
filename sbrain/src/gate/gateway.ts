@@ -91,7 +91,7 @@ async function lockThread(tx: Tx, threadKey: string): Promise<void> {
 export interface OpenSessionInput {
   agentId: string;
   domain: string;
-  originChannel: 'telegram' | 'cli' | 'web' | 'event' | 'consult';
+  originChannel: 'telegram' | 'cli' | 'web' | 'event';
   treeId?: string;
   parentId?: string | null;
   runId?: string | null;
@@ -115,7 +115,7 @@ export async function openSession(sql: Sql, deps: GateDeps, input: OpenSessionIn
   return sql.begin((tx) => openSessionTx(tx, deps, input));
 }
 
-/** openSession inside the caller's transaction (the consult handler mints the callee session with its request). */
+/** openSession inside the caller's transaction. */
 export async function openSessionTx(tx: Tx, deps: GateDeps, input: OpenSessionInput): Promise<OpenedSession> {
   const now = clock(deps);
   {
@@ -146,7 +146,7 @@ export async function openSessionTx(tx: Tx, deps: GateDeps, input: OpenSessionIn
   }
 }
 
-/** Resolves a presented session token (MCP tools, consult replies) to its session id, or null. */
+/** Resolves a presented session token (MCP tools) to its session id, or null. */
 export async function sessionByToken(sql: Sql, _deps: GateDeps, token: string): Promise<string | null> {
   if (!/^[A-Za-z0-9_-]{43}$/.test(token)) return null;
   const [row] = await sql<{ id: string }[]>`
@@ -156,8 +156,8 @@ export async function sessionByToken(sql: Sql, _deps: GateDeps, token: string): 
 }
 
 /**
- * Moves a live session to another lane (sessions.lane): a tool-less step that fell over inside its activation, or a
- * consult callee picked after the MCP tool opened its session (D-293). The proxy reads it per request.
+ * Moves a live session to another lane (sessions.lane): a tool-less step that fell over inside its activation
+ * (D-293). The proxy reads it per request.
  */
 export async function setSessionLane(sql: Sql, sessionId: string, lane: Lane): Promise<void> {
   await sql`UPDATE sessions SET lane = ${lane} WHERE id = ${sessionId} AND closed_at IS NULL`;
@@ -648,32 +648,27 @@ async function recordOutcomeTx(tx: Tx, action: ActionRow, outcome: ExecOutcome, 
 
 export interface BootRecovery {
   sessions: number;
-  consults: number;
   reconciled: ExecOutcome[];
 }
 
 /**
  * Boot recovery (#17), for `sbrain serve` only and only while it holds the single-instance lock (D-113: one process
  * per database, so everything below belongs to a process that died):
- *   • sessions minted for event-driven work (step, proposal and consult-callee sessions) are closed: their holder
- *     died, and an agent session that outlived it can no longer act through the gate with its token;
- *   • open consult requests are cancelled (their callee can't answer any more); the consult's re-run asks again;
+ *   • sessions minted for event-driven work (step and background sessions) are closed: their holder died, and an
+ *     agent session that outlived it can no longer act through the gate with its token;
  *   • executions left `executing` are reconciled now, without waiting for the 5-minute sweep: a provider lookup by
  *     idem_key, never a re-run (§9.6).
  */
 export async function recoverAtBoot(sql: Sql, deps: GateDeps): Promise<BootRecovery> {
-  const { sessions, consults } = await sql.begin(async (tx) => {
+  const sessions = await sql.begin(async (tx) => {
+    // `consult`: a consult callee's session left open before consults went (D-331)
     const s = await tx`
       UPDATE sessions SET closed_at = now()
       WHERE closed_at IS NULL AND revoked_at IS NULL AND origin_channel IN ('event', 'consult') RETURNING id`;
-    const c = await tx`
-      UPDATE agent_messages SET status = 'cancelled' WHERE kind = 'consult.request' AND status = 'open' RETURNING id`;
-    if (s.length + c.length > 0) {
-      await audit(tx, { actor: 'gate', event: 'boot.recover', payload: { sessions: s.length, consults: c.length } });
-    }
-    return { sessions: s.length, consults: c.length };
+    if (s.length > 0) await audit(tx, { actor: 'gate', event: 'boot.recover', payload: { sessions: s.length } });
+    return s.length;
   });
-  return { sessions, consults, reconciled: await reconcileStuck(sql, deps, 0) };
+  return { sessions, reconciled: await reconcileStuck(sql, deps, 0) };
 }
 
 /**

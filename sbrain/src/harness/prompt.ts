@@ -1,21 +1,14 @@
-// A Lead session's system prompt (L0, ARCHITECTURE.md §5.3; ORGANIZATION.md §4.2 Project Lead, §6.2 ConsultReply):
-// the agent's charter from its definition (sessionCharter, core/agents.ts: system/agents/pl-template.md for a Project
-// Lead), then what code knows about this run: the worktree, the consult's reply format or the mode card, and the
-// owner's directives. Who the agent is and how it works live in the charter only.
+// An agent session's system prompt (L0, ARCHITECTURE.md §5.3; ORGANIZATION.md §4.2): the agent's charter from its
+// definition (sessionCharter, core/agents.ts: system/agents/pl-template.md for a Project Lead), then what code knows
+// about this run: the worktree or directory, the mode card, and the owner's directives. Who the agent is and how it
+// works live in the charter only.
 
+/** quick → route `lead` (Opus), thorough → `lead_thorough` (Fable at high effort) (§4.2, D-237). */
 export type LeadMode = 'quick' | 'thorough';
 
-export interface LeadPromptInput {
-  agentId: string;
-  /** The agent's charter (sessionCharter, core/agents.ts), first in the system prompt. */
-  charter: string;
-  /** L0 (§5.3): the owner's confirmed directives, always in the system prompt, never summarized. */
-  directives?: readonly string[];
-  question: string;
-  mode: LeadMode;
-  want?: string;
-  why?: string;
-  /** The worktree's HEAD when the run started; code citations are bound to it. */
+/** Where a Lead's session runs: its worktree (D-274). */
+interface Workspace {
+  /** The worktree's HEAD when the run started. */
   repoCommit?: string;
   /** The worktree's branch (`lead/<project>`). */
   branch?: string;
@@ -23,8 +16,6 @@ export interface LeadPromptInput {
   leadBranch?: string;
   /** An agent without a repository (the main agent): its working directory (core/agents.ts agentWorkdir). */
   workdir?: string;
-  /** Who asks (the consult's sender agent); default the main agent. */
-  from?: string;
 }
 
 /** The owner's standing directives (L0), as the system prompt states them. Empty when there are none. */
@@ -34,8 +25,8 @@ export function directivesBlock(directives: readonly string[] | undefined): stri
     ...directives.map((d) => `- ${d.replace(/[\r\n]+/g, ' ')}`)];
 }
 
-/** Where the Lead works and what it can do: the same lines for a consult and an owner session. */
-function workspaceLines(i: Pick<LeadPromptInput, 'repoCommit' | 'branch' | 'leadBranch' | 'workdir'>): string[] {
+/** Where the Lead works and what it can do. */
+function workspaceLines(i: Workspace): string[] {
   if (i.workdir !== undefined && i.branch === undefined && i.repoCommit === undefined) return dirLines(i.workdir);
   const at = [i.branch ? `branch ${i.branch}` : null, i.repoCommit ? `commit ${i.repoCommit}` : null].filter((x) => x !== null).join(', ');
   const side = i.leadBranch !== undefined && i.branch !== undefined && i.leadBranch !== i.branch;
@@ -61,39 +52,10 @@ function dirLines(workdir: string): string[] {
 
 /** sbrain's tools, named for agents whose charter predates them (the code-built part of L0). */
 const TOOL_LINES = [
-  "sbrain's tools are on its MCP server (mcp__sbrain__*): memory_search, memory_get and memory_propose; consult_request",
-  '(ask any agent; want "errand" hands work over); mission_start; notify_owner; action_submit (act in the world, at most',
-  'once). A tool that changes something (action_submit, mission_start, notify_owner) does it',
+  "sbrain's tools are on its MCP server (mcp__sbrain__*): memory_search, memory_get and memory_propose; mission_start;",
+  'notify_owner; action_submit (act in the world, at most once). A tool that changes something (action_submit, mission_start, notify_owner) does it',
   'once per call in this turn, even if this turn is run again: to do the same thing twice, pass a different idem.',
 ];
-
-/** Appended to Claude Code's own system prompt (never replaces it: the tool instructions live there). */
-export function leadSystemAppend(i: Pick<LeadPromptInput, 'agentId' | 'charter' | 'repoCommit' | 'branch' | 'leadBranch' | 'directives'
-  | 'workdir' | 'from' | 'want'>): string {
-  const who = i.from === undefined || i.from === 'main' ? 'the main agent' : i.from;
-  return [
-    i.charter.trim(),
-    '',
-    `## This run (${i.agentId})`,
-    '',
-    i.want === 'errand'
-      ? `You are answering one consult from ${who}: an errand, a piece of work handed over to you. Do it (or start it,`
-        + ' for example as a mission), then report with consult_reply what you did and what is left.'
-      : `You are answering one consult from ${who}, who needs a grounded answer to reply to someone.`,
-    ...workspaceLines(i),
-    'Prefer concrete file and line references over general statements.',
-    'When you have enough evidence, call the consult_reply tool exactly once with your structured answer:',
-    '- verdict: feasible | feasible_with_risks | infeasible | unclear | needs_owner | out_of_scope;',
-    '- confidence between 0 and 1; est_effort: hours | 1d | 2-3d | 1w+ | unknown;',
-    '- answer: plain text, written for the Chief of Staff;',
-    '- risks, blockers, assumptions: short strings; touched_components: files or modules a change would touch;',
-    '- citations: {kind:"code", id:"path/file.ts:12-40"} with a path relative to the repository root',
-    '  and a line range you actually read, {kind:"doc", id:"README.md"}, or {kind:"event", id:"<memory id>"}.',
-    'If consult_reply returns an error, fix the fields it names and call it again. After it returns ok, end your',
-    'turn with one short sentence.',
-    ...directivesBlock(i.directives),
-  ].join('\n');
-}
 
 /**
  * The owner's interactive session (`sbrain attach pl:<p>`, §5.6): appended to Claude Code's system prompt. A mode card
@@ -139,15 +101,6 @@ export function agentSessionSystemAppend(i: { agentId: string; charter: string; 
   return lines.join('\n');
 }
 
-export function leadUserPrompt(i: LeadPromptInput): string {
-  const lines = [`Consult (${i.mode}${i.want ? `, want: ${i.want}` : ''}).`, '', `Question: ${i.question}`];
-  if (i.why) lines.push(`Why it matters: ${i.why}`);
-  lines.push('', i.mode === 'quick'
-    ? 'This is a quick consult: read what you need to be confident, then answer.'
-    : 'This is a thorough consult: check the relevant code paths and tests before answering.');
-  return lines.join('\n');
-}
-
 /** Why a background session runs (orch/ports.ts AgentRunPurpose). */
 export type BackgroundPurpose = 'heartbeat' | 'inbound' | 'mission' | 'mission_report' | 'xreview';
 
@@ -161,7 +114,7 @@ const BACKGROUND_PURPOSE: Readonly<Record<BackgroundPurpose, string[]>> = {
   mission: ['You are a mission: one piece of work with a brief, started for the agent that owns it. Work until the brief is',
     'done or you are blocked; your last message is your report to that agent.'],
   mission_report: ['A mission you own has ended and its report is below. Review it, tell the owner what matters, and follow up',
-    'when work is left (a new mission, a consult).'],
+    'when work is left (a new mission).'],
   xreview: ['You are the cross-vendor reviewer of a mission that committed code: another vendor\'s engine wrote it. Review',
     'its commits and answer as asked; your review goes to the agent that owns the mission, with its report.'],
 };

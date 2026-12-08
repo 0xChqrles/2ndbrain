@@ -146,8 +146,8 @@ describe.skipIf(!TEST_DB_URL)('owner controls (live database)', () => {
   describe('revocation', () => {
     it('a revoked session: its token is refused by the gate and the metering proxy, and its proposal never executes', async () => {
       const p = await card([send('under a session about to be revoked')]);
-      const child = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'consult', parentId: p.session.id });
-      expect(await revokeSession(db.sql, p.session.id, 'owner:cli')).toBe(2); // the session and its callee
+      const child = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', parentId: p.session.id });
+      expect(await revokeSession(db.sql, p.session.id, 'owner:cli')).toBe(2); // the session and the one below it
       expect(await sessionByToken(db.sql, deps, p.session.token)).toBeNull();
       expect(await sessionByToken(db.sql, deps, child.token)).toBeNull();
       expect(await pgMeterStore(db.sql, { now: () => now }).resolve(child.token)).toBeNull();

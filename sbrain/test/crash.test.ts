@@ -71,12 +71,11 @@ const FLOWS: readonly Flow[] = ['main', 'followUp'];
 const flowOf = (s: Scenario): Flow => s.flow ?? 'main';
 
 /**
- * Points no flow reaches until their code changes: the consult reply (deleted with consults, plan step 4b commit 5) and
- * the Writer step, which no stage runs between the case pipeline's deletion (D-329) and the Writer path (commits 6 and
- * 7). Not run, and not required to be reached.
+ * Points no flow reaches until their code changes: the Writer step, which no stage runs between the case pipeline's
+ * deletion (D-329) and the Writer path (plan step 4b commits 6 and 7). Not run, and not required to be reached.
  */
 const RETIRING: ReadonlySet<CrashPoint> = new Set<CrashPoint>([
-  'orch.step.writer.after_model_call', 'gate.consult_reply.after_store',
+  'orch.step.writer.after_model_call',
 ]);
 const LIVE_POINTS: readonly CrashPoint[] = CRASH_POINTS.filter((p) => !RETIRING.has(p));
 
@@ -363,7 +362,7 @@ describe.skipIf(SKIP).concurrent('S-crash: kill -9 at every crash point → exac
   it('every crash point name parses, and an unknown one is refused', () => {
     for (const p of CRASH_POINTS) globalExpect(parseCrashAt(`${p}:2`)).toEqual({ name: p, nth: 2 });
     globalExpect(() => parseCrashAt('orch.nowhere')).toThrow(/unknown crash point/);
-    globalExpect(CRASH_POINTS.length).toBeGreaterThanOrEqual(16); // 16 since the case pipeline went (D-329)
+    globalExpect(CRASH_POINTS.length).toBeGreaterThanOrEqual(15); // 16 since the case pipeline went (D-329), 15 since consults (D-331)
   });
 
   it(`≥ 40 distinct crash scenarios, the nth variants drawn with seed ${SEED} (SBRAIN_CRASH_SEED)`, () => {

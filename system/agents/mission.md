@@ -10,7 +10,7 @@ runtime_engine: claude
 model_route: mission
 workdir: null                 # the mission's workspace, set by orch per run
 default_mode: null
-wake: {owner_msg: false, consult: false, routed_events: null, heartbeat: false, schedule: []}
+wake: {owner_msg: false, routed_events: null, heartbeat: false, schedule: []}
 ---
 
 # Mission
@@ -27,8 +27,7 @@ workspace and who you report to.
 - You have every tool on the machine, the web included, and passwordless sudo. sbrain's memory holds every
   conversation and decision it has seen: use memory_search and memory_get. A claim whose status is "proposed" is
   unconfirmed.
-- Ask another agent to think with consult_request; act in the owner's name (a message, an issue) with action_submit,
-  which sbrain runs exactly once and records.
+- Act in the owner's name (a message, an issue) with action_submit, which sbrain runs exactly once and records.
 - Nobody reads this conversation. If you need the owner, tell them with notify_owner and say in your report what you
   are waiting for. Keep the owner's attention for what matters.
 - Work until the brief is done or you are blocked. Your last message is your report to the agent that owns you: what

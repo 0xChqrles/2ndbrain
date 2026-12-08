@@ -1,12 +1,11 @@
 // What orch needs from the other M0 modules (docs/m0-runtime.md). Orch owns the pipeline and its state; these
 // interfaces are the only way it reaches a model, a Lead or the owner's phone. Each is injected through
-// `OrchDeps` and implemented elsewhere: QReader, WriterStep and RecapStep by the step runner (src/runner/), the
-// LeadConsulter by the gate + Lead harness (src/gate/, src/harness/), the Notifier by the cockpit (src/cockpit/).
+// `OrchDeps` and implemented elsewhere: QReader, WriterStep and RecapStep by the step runner (src/runner/), the agent
+// sessions by serve and the harness (src/serve/, src/harness/), the Notifier by the cockpit (src/cockpit/).
 // Tests use fakes. Everything an implementation returns is untrusted: orch validates it with the zod schemas in
 // src/core/protocol.ts and never branches on free text.
 
-import type { ConsultRequest, ContentSpec, QReadOutput, WriterOutput } from '../core/protocol.js';
-import type { JsonObject } from '../core/hash.js';
+import type { ContentSpec, QReadOutput, WriterOutput } from '../core/protocol.js';
 import type { ClaudeLane, Lane } from '../core/lanes.js';
 import type { StepTarget } from '../runner/engine.js';
 import type { Effort } from '../runner/models.js';
@@ -74,38 +73,6 @@ export interface QReadCandidates {
 
 export interface QReader {
   classify(event: QReadEvent, candidates: QReadCandidates, auth: StepAuth): Promise<QReadOutput>;
-}
-
-// ─────────────────────────────── Lead consult ───────────────────────────────
-
-export interface ConsultInput {
-  caseId: string;
-  treeId: string;
-  domain: string;
-  /** The Lead to consult, e.g. 'pl:runtime'. */
-  leadAgent: string;
-  /** The case's project (a Project Lead works in its repo); null for an agent without one. */
-  projectId: string | null;
-  /** The CoS session the consult is made on behalf of (agent_messages.from_session). */
-  fromSessionId: string;
-  request: ConsultRequest;
-  /** Orch waits for the Lead's answer however long it works (D-317); aborted (lease loss, halt), the Lead is killed. */
-  signal: AbortSignal;
-  /** The Claude lane the Lead runs on (the pick's; the callee session carries it); absent: the default plan. */
-  lane?: ClaudeLane;
-  /** Reports the Lead session's usage (the run's tokens). */
-  onUsage?: (u: RunUsage) => void;
-}
-
-export type ConsultOutcome =
-  /** `reply` is the Lead's ConsultReply as the gate stored it; orch passes it to the CoS and never branches on it. */
-  | { status: 'answered'; reply: JsonObject; messageId: string | null }
-  | { status: 'timed_out' }
-  | { status: 'failed'; reason: string };
-
-export interface LeadConsulter {
-  /** Opens the Lead session, writes the consult request, runs the Lead and returns its reply. */
-  consult(input: ConsultInput): Promise<ConsultOutcome>;
 }
 
 // ─────────────────────────────── Writer ───────────────────────────────

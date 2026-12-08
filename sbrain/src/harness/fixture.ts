@@ -1,27 +1,13 @@
-// The `fixture` Lead engine (D-74): no model, fully deterministic. It plays a Lead against the real MCP endpoint over
-// HTTP (initialize → tools/list → tools/call consult_reply) with a scripted reply, so CI exercises the whole consult
-// path (auth, tool listing, the evaluated action, the agent_messages rows) without a model or the network. Background
-// sessions (missions, their reports, the heartbeat, inbound sessions) reach it through fixtureDriver, the
-// CodingAgentDriver (./driver.ts, plan M1) that runs the scripted `agentRunScript` (MCP tool calls over the real
-// endpoint, D-327) or answers with `agentRunReply`.
+// The `fixture` agent engine (D-74): no model, fully deterministic. Background sessions (missions, their reports, the
+// heartbeat, inbound sessions) reach it through fixtureDriver, the CodingAgentDriver (./driver.ts, plan M1) that runs
+// the scripted `agentRunScript` (MCP tool calls over the real endpoint, D-327) or answers with `agentRunReply`, so CI
+// exercises the gate's tools (auth, the evaluated action, the outbox) without a model or the network.
 
 import { register } from '../core/children.js';
 import type { CodingAgentDriver } from './driver.js';
-import type { LeadPromptInput } from './prompt.js';
-
-/** The tools a consult needs from the gate's listing (every session sees every tool, §5.2). */
-const CONSULT_TOOLS = ['consult_reply', 'memory_search', 'memory_get'] as const;
 
 export interface FixtureEngine {
   kind: 'fixture';
-  /** The consult_reply arguments, or a function of the question and the Lead's worktree. */
-  reply: unknown | ((ctx: { question: string; cwd: string }) => unknown | Promise<unknown>);
-  /**
-   * Thinking time before the Lead answers (a number, or a function called once per run), so a test
-   * can halt mid-consult (S-halt). While it waits, the run is a registered child: a halt kills it as it would kill a
-   * Lead session (core/children.ts).
-   */
-  delayMs?: number | (() => number);
   /**
    * An owner turn's reply (a cockpit or Telegram conversation, D-279), so the replay harness can run one end to end
    * without a model; absent, an owner turn on the fixture engine fails.
@@ -103,55 +89,9 @@ export function fixtureDriver(engine: FixtureEngine): CodingAgentDriver {
   };
 }
 
-export interface FixtureOutcome {
-  replyMessageId: string | null;
-  replyErrors: string[];
-  toolCalls: string[];
-  tools: string[];
-}
-
 interface RpcReply {
   result?: { tools?: { name: string }[]; content?: { type: string; text: string }[]; isError?: boolean };
   error?: { code: number; message: string };
-}
-
-export async function runFixture(engine: FixtureEngine,
-  i: LeadPromptInput & { sessionToken: string; mcpUrl: string; cwd: string; idleMs?: number | undefined; signal?: AbortSignal })
-  : Promise<FixtureOutcome> {
-  // A scripted fixture makes no progress between its calls: the idle limit bounds the whole run (tests only).
-  const limits = [...(i.signal ? [i.signal] : []), ...(i.idleMs !== undefined ? [AbortSignal.timeout(i.idleMs)] : [])];
-  const signal = AbortSignal.any(limits);
-  const mcp = mcpClient(i.mcpUrl, i.sessionToken, signal);
-  const post = mcp.post;
-
-  const delay = typeof engine.delayMs === 'function' ? engine.delayMs() : engine.delayMs ?? 0;
-  if (delay > 0) await thinking(delay, signal);
-
-  await mcp.init();
-  const listed = await post('tools/list', {});
-  const tools = (listed?.result?.tools ?? []).map((t) => t.name).sort();
-  const out: FixtureOutcome = { replyMessageId: null, replyErrors: [], toolCalls: [], tools };
-  if (!CONSULT_TOOLS.every((t) => tools.includes(t))) {
-    out.replyErrors.push(`tools: ${tools.join(',')}`);
-    return out;
-  }
-
-  const args = typeof engine.reply === 'function'
-    ? await (engine.reply as (ctx: { question: string; cwd: string }) => unknown)({ question: i.question, cwd: i.cwd })
-    : engine.reply;
-  out.toolCalls.push('mcp__sbrain__consult_reply');
-  const r = await post('tools/call', { name: 'consult_reply', arguments: args });
-  const text = r?.result?.content?.find((c) => c.type === 'text')?.text ?? '';
-  let payload: { ok?: boolean; message_id?: string; error?: string } = {};
-  try {
-    payload = JSON.parse(text) as typeof payload;
-  } catch {
-    // leave empty
-  }
-  if (r?.error) out.replyErrors.push(r.error.message);
-  else if (payload.ok === true && typeof payload.message_id === 'string') out.replyMessageId = payload.message_id;
-  else out.replyErrors.push(payload.error ?? 'unparseable');
-  return out;
 }
 
 /** A minimal MCP client over the gate's HTTP endpoint (JSON responses): initialize, then JSON-RPC posts. */

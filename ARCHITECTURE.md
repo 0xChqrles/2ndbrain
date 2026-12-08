@@ -214,7 +214,10 @@ session; every agent session (consult, owner turn, attach) gets all of them plus
 the activation (the run's trigger, else the consult, else the session), the tool and the call (the agent's `idem`,
 else its arguments), so a re-run of a crashed activation finds its first effect (D-277). A consult callee's activation
 is the caller's activation, the callee and the question, so a re-ask after boot recovery cancelled the first consult
-reaches the first callee's effects (D-278). Every owner turn, web or `sbrain chat`, is a run on the owner's message;
+reaches the first callee's effects (D-278). *As built (step 4b, D-329, D-331):* `case_get`, `case_update`,
+`consult_request` and `consult_reply` are gone with the case pipeline and consults: every session lists the same six
+tools, `memory_search`, `memory_get`, `memory_propose`, `action_submit`, `mission_start` and `notify_owner`, and the
+activation is the run's trigger, else the session. Every owner turn, web or `sbrain chat`, is a run on the owner's message;
 an `attach` session is one activation for its whole length (D-278). The gate validates each
 call and checks halt; orch's hooks write orch's tables (missions, jobs, notifications, cases).
 

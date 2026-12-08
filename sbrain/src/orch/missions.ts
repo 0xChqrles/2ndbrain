@@ -220,7 +220,7 @@ export function missionReportPrompt(m: { id: string; created_by_agent: string },
     '',
     ...(review ? [...reviewLines(review), ''] : []),
     'Review it: check its work where it matters, tell the owner what they need to know with notify_owner (nothing when',
-    'nothing matters), and follow up when work is left (a new mission_start, a consult). End with one short sentence.',
+    'nothing matters), and follow up when work is left (a new mission_start). End with one short sentence.',
   ].join('\n');
 }
 

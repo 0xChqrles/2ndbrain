@@ -1,5 +1,5 @@
 // `sbrain attach pl:<p>`: the owner's interactive Claude Code session with a Project Lead (ARCHITECTURE.md §5.6;
-// ROADMAP §15.6 M2; D-242, D-273). The same launch as a consult (leadProcess in ./claude.ts builds both from one option
+// ROADMAP §15.6 M2; D-242, D-273). The same launch as a headless session (leadProcess in ./claude.ts builds both from one option
 // object): Claude Code on the host, full tools, bypassPermissions, the owner's settings and skills, the sbrain MCP
 // server, cwd = the Lead's persistent worktree. What differs: the owner's terminal (the TUI stays in the terminal's
 // foreground process group, so halt kills its process tree, not a group), no `-p`, and a fixed `--session-id`, so the

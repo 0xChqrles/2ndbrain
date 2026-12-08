@@ -2,8 +2,7 @@
 // live in SQL (migrations/0006_memory.sql: claim_insert, claim_transition and the write guard); this module is the
 // only code that calls them with a `gate:*` actor (test/writers.test.ts):
 //
-//   • proposeClaim     an agent session's `memory_propose` (MCP) or a consult reply's proposed_claims: `proposed` or
-//                      `inferred`, origin never above `agent`, lowered by its evidence;
+//   • proposeClaim     an agent session's `memory_propose` (MCP): `proposed` or `inferred`, origin never above `agent`, lowered by its evidence;
 //   • bindCommitments  at propose time, one `proposed` commitment claim per commitment.record member, derived by the
 //                      gate from the member's params (never listed by the agent);
 //   • confirmBound     inside commitment.record's execution: the approval that ran it confirms its bound claim;
@@ -61,17 +60,15 @@ async function agentProject(tx: Db, agentId: string): Promise<string | null> {
 }
 
 /**
- * An agent session proposes a claim (actor `gate:agent`): any live session may (no capability set since D-256), and
- * a consult callee also does it through its reply (`viaConsultReply`). Errors are reasons the agent can act on,
- * never content.
+ * An agent session proposes a claim (actor `gate:agent`): any live session may (no capability set since D-256).
+ * Errors are reasons the agent can act on, never content.
  */
-export async function proposeClaim(sql: Sql, deps: GateDeps, input: { sessionId: string; draft: unknown;
-  viaConsultReply?: string }): Promise<ProposeClaimResult> {
+export async function proposeClaim(sql: Sql, deps: GateDeps, input: { sessionId: string; draft: unknown })
+  : Promise<ProposeClaimResult> {
   return sql.begin((tx) => proposeClaimTx(tx, { ...input, at: deps.now?.() ?? new Date() }));
 }
 
-/** proposeClaim inside the caller's transaction (the consult reply stores its claims with the reply). */
-export async function proposeClaimTx(tx: TxSql, input: { sessionId: string; draft: unknown; viaConsultReply?: string;
+async function proposeClaimTx(tx: TxSql, input: { sessionId: string; draft: unknown;
   /** The gate's clock. */ at: Date })
   : Promise<ProposeClaimResult> {
   const parsed = ClaimDraft.safeParse(input.draft);
@@ -87,7 +84,7 @@ export async function proposeClaimTx(tx: TxSql, input: { sessionId: string; draf
     const [cs] = await tx<{ scope: string }[]>`
       SELECT e.scope FROM runs r JOIN events e ON e.id = r.trigger_ref
       WHERE r.session_id = ${s.id} AND r.trigger_kind = 'inbound' LIMIT 1`;
-    const attrs: JsonObject = input.viaConsultReply ? { consult_reply: input.viaConsultReply } : {};
+    const attrs: JsonObject = {};
     try {
       // Under a savepoint: a refused insert (bad quote, foreign supersession) must leave the transaction usable.
       const [row] = await tx.savepoint((sp: TxSql) => sp<{ id: string }[]>`

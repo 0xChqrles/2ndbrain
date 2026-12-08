@@ -14,12 +14,11 @@ import { StepError, type StepTarget } from '../runner/engine.js';
 import type { LaneRef } from '../runner/models.js';
 import { DEFAULT_DECISION_WINDOWS } from './deadline.js';
 import { DeferJobError } from './jobs.js';
-import type { AgentRunPort, LeadConsulter, Notifier, OwnerTurnPort, QReader, RecapStep, RunUsage, StepAuth,
+import type { AgentRunPort, Notifier, OwnerTurnPort, QReader, RecapStep, RunUsage, StepAuth,
   ThreadMessage, WriterStep } from './ports.js';
 
 export interface OrchSteps {
   qreader: QReader;
-  consulter: LeadConsulter;
   writer: WriterStep;
   notifier: Notifier;
   /** Captures at the end of an owner conversation (S-chat, M2); without it a closed thread gets no recap. */
@@ -117,7 +116,7 @@ export interface StepRunSpec {
   domain: string;
   manifest: JsonObject;
   /** The session's origin and shedding class (default `event`): an owner turn runs as `web`/`cli` with `owner`. */
-  originChannel?: 'telegram' | 'cli' | 'web' | 'event' | 'consult';
+  originChannel?: 'telegram' | 'cli' | 'web' | 'event';
   priority?: 'owner' | 'event';
   /**
    * The crash point between the model's answer and the run's `ok` (default: the step's own, STEP_CRASH; none for an

@@ -23,7 +23,7 @@ import type { OrchDeps } from './support.js';
  */
 const PER_MISSION_AGENTS: ReadonlySet<string> = new Set([MISSION_AGENT, REVIEWER_AGENT]);
 
-export function agentTools(deps: OrchDeps): Required<Omit<AgentTools, 'runConsult'>> {
+export function agentTools(deps: OrchDeps): Required<AgentTools> {
   return {
     async missionStart(i) {
       // A mission's (or its reviewer's) own mission_start: the new one reports to the same owner as the mission it runs

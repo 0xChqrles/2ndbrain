@@ -40,7 +40,7 @@ import { recordCheck } from './checks.js';
 
 /** Tables whose row counts the manifest records and the restore test compares (the durable state that matters). */
 export const COUNTED_TABLES = [
-  'raw_inbound', 'events', 'sessions', 'agent_messages', 'proposals', 'actions', 'approvals',
+  'raw_inbound', 'events', 'sessions', 'proposals', 'actions', 'approvals',
   'approval_uses', 'executions', 'commitments', 'notifications', 'runs', 'ledger', 'audit_log', 'threads', 'messages',
   'claims', 'claim_evidence', 'claim_transitions', 'entities', 'sources', 'attachments', 'briefs', 'jobs',
 ] as const;

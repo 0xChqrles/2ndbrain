@@ -8,7 +8,7 @@ runtime_engine: gemini        # generateContent through the metering proxy's Goo
 model_route: writer
 workdir: null
 default_mode: null
-wake: {owner_msg: false, consult: false, routed_events: none, heartbeat: false, schedule: []}   # called by the case pipeline
+wake: {owner_msg: false, routed_events: none, heartbeat: false, schedule: []}   # called by the case pipeline
 ---
 
 # Writer

@@ -344,13 +344,14 @@ describe.skipIf(!TEST_DB_URL)('migrate (live database)', { timeout: 30_000 }, ()
       }
       const cols = await sql<{ table_name: string }[]>`
         SELECT table_name FROM information_schema.columns WHERE column_name = 'case_id' AND table_schema = 'public' ORDER BY 1`;
-      expect(cols.map((r) => r.table_name)).toEqual(['agent_messages']); // goes with consults (plan commit 5)
+      expect(cols.map((r) => r.table_name)).toEqual([]); // agent_messages went with consults (0033, D-331)
+      expect(await sql`SELECT 1 FROM pg_tables WHERE schemaname = 'public' AND tablename = 'agent_messages'`).toEqual([]);
       expect(await sql`SELECT id FROM sessions`).toEqual([{ id: s?.id }]);
       expect(await sql`SELECT task FROM jobs`).toEqual([{ task: 'qread' }]);
       expect(await sql`SELECT id, status FROM agents ORDER BY id`).toEqual([{ id: 'checker', status: 'retired' },
         { id: 'cos', status: 'retired' }, { id: 'main', status: 'active' }]);
       // forget_scope and memory_import_open no longer read the dropped tables.
-      expect(await sql`SELECT forget_scope('event', ${e?.id ?? ''}) ? 'cases' AS has`).toEqual([{ has: false }]);
+      expect(await sql`SELECT forget_scope('event', ${e?.id ?? ''}) ?| ARRAY['cases', 'agent_messages'] AS has`).toEqual([{ has: false }]);
       await expect(sql.begin((tx) => tx`SELECT memory_import_open()`)).rejects.toThrow(/has rows/);
     } finally {
       rmSync(dir, { recursive: true, force: true });

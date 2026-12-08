@@ -42,7 +42,6 @@ export const AgentDef = z.strictObject({
   default_mode: z.enum(MODES).nullable(),
   wake: z.strictObject({
     owner_msg: z.boolean(),
-    consult: z.boolean(),
     routed_events: z.string().nullable(),
     heartbeat: z.boolean(),
     schedule: z.array(z.string()),

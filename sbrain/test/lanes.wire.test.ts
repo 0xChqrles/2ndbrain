@@ -4,8 +4,7 @@
 // `exhausted` for the callers that say so); a tool-less step the lane refused falls over to the next lane inside its
 // activation, an agent session never does; the Writer also falls over to Opus when Gemini failed to answer (plan W1);
 // an owner turn keeps its thread's lane while it is eligible, never resumes an engine session across lanes, and tells the
-// owner when every lane is refused; a paid API lane is never sticky; consult callees run on the pick and wait while every
-// lane is refused; a replay cassette miss never falls over; no reserve and no spend cap (D-316). Runs only with
+// owner when every lane is refused; a paid API lane is never sticky; a replay cassette miss never falls over; no reserve and no spend cap (D-316). Runs only with
 // SBRAIN_TEST_DATABASE_URL.
 
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -18,8 +17,7 @@ import type { JsonObject } from '../src/core/hash.js';
 import type { Lane } from '../src/core/lanes.js';
 import { loadModeCard } from '../src/core/modes.js';
 import { m0Registry } from '../src/gate/actions.js';
-import { consultRequest } from '../src/gate/consult.js';
-import { openSession, type GateDeps } from '../src/gate/gateway.js';
+import type { GateDeps } from '../src/gate/gateway.js';
 import { createLanePicker, type LanePicker } from '../src/llmproxy/picker.js';
 import type { PoolLanes } from '../src/llmproxy/pool.js';
 import { DeferJobError } from '../src/orch/jobs.js';
@@ -28,7 +26,6 @@ import type { OwnerTurnInput, OwnerTurnPort, StepAuth } from '../src/orch/ports.
 import { runStep, type StepRunSpec } from '../src/orch/support.js';
 import { createCassetteEngine } from '../src/runner/cassette.js';
 import { StepError } from '../src/runner/engine.js';
-import { createLeadConsulter } from '../src/serve/consulter.js';
 import { defaultModels } from '../src/runner/models.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 
@@ -241,67 +238,6 @@ describe.skipIf(!TEST_DB_URL)('the lane pick in the activations (live database)'
     }, (o) => o as JsonObject)).rejects.toMatchObject({ code: 'cassette_miss' });
     expect(calls).toBe(1);
     expect(await runOf(spec)).toEqual([expect.objectContaining({ status: 'failed', engine: 'claude-a' })]);
-  });
-
-  it('an agent\'s consult_request callee runs on the lead ladder\'s pick, its session moved there; with every lane refused it waits', async () => {
-    await refuse('claude-a', 'a');
-    await window('claude-b', 'b', 0.2);
-    const ran: string[] = [];
-    const consulter = createLeadConsulter({ sql: db.sql, gate, now: () => new Date(), mcpUrl: 'http://127.0.0.1:9/mcp',
-      mirrorsDir: join(scratch, 'mirrors'), worktreesDir: join(scratch, 'worktrees'), knowledgeDir: join(scratch, 'knowledge'),
-      dataDir: join(scratch, 'data'), systemDir: SYSTEM_DIR, picker: picker(ALL),
-      // No MCP server listens at mcpUrl: the fixture Lead stops at its first request. Its delay is read once per run,
-      // before any request, so it counts the callee runs that started.
-      engine: { kind: 'fixture', delayMs: () => { ran.push('run'); return 0; },
-        reply: { answer: 'Booked.', verdict: 'feasible', confidence: 0.9, risks: [], citations: [] } } });
-    const ask = async (mode: 'quick' | 'thorough', lane?: Lane) => {
-      const r = ref();
-      const from = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', treeId: r });
-      const req = await consultRequest(db.sql, gate, { fromSessionId: from.id, toAgent: 'main', caseId: null,
-        request: { v: 1, question: 'Is the dentist booked?', why: 'test', want: 'feasibility', mode, context_refs: [] },
-        ...(lane ? { lane } : {}) });
-      if (!req.ok) throw new Error(req.reason);
-      return req;
-    };
-    const settled = async (sessionId: string) => {
-      for (let i = 0; i < 200; i++) {
-        const [s] = await db.sql<{ lane: string | null; closed: boolean }[]>`
-          SELECT lane, closed_at IS NOT NULL AS closed FROM sessions WHERE id = ${sessionId}`;
-        if (s?.closed) return s.lane;
-        await new Promise((res) => setTimeout(res, 25));
-      }
-      throw new Error('the callee never ended');
-    };
-    // The orch path names the lane on the callee session itself (consultRequest's `lane`).
-    const named = await ask('quick', 'claude-b');
-    expect((await db.sql`SELECT lane FROM sessions WHERE id = ${named.callee.sessionId}`)[0]).toEqual({ lane: 'claude-b' });
-    // An agent's own consult: the consulter picks (plan A refused: plan B) and moves the session before the run.
-    const quick = await ask('quick');
-    consulter.runCallee({ messageId: quick.messageId, caseId: null, request: { v: 1, question: 'Is the dentist booked?', why: 'test',
-      want: 'feasibility', mode: 'quick', context_refs: [] }, deadline: quick.deadline, callee: quick.callee });
-    expect(await settled(quick.callee.sessionId)).toBe('claude-b');
-    expect(ran).toHaveLength(1);
-    // A thorough consult walks lead_thorough; both plans refused: the API lane takes it.
-    await refuse('claude-b', 'b');
-    const thorough = await ask('thorough');
-    consulter.runCallee({ messageId: thorough.messageId, caseId: null, request: { v: 1, question: 'Plan the move?', why: 'test',
-      want: 'feasibility', mode: 'thorough', context_refs: [] }, deadline: thorough.deadline, callee: thorough.callee });
-    expect(await settled(thorough.callee.sessionId)).toBe('claude-api');
-    expect(ran).toHaveLength(2);
-    // Every lane refused (plans only, both refused): the callee waits, picking again, and runs once plan B serves again.
-    const plansOnly = createLeadConsulter({ sql: db.sql, gate, now: () => new Date(), mcpUrl: 'http://127.0.0.1:9/mcp',
-      mirrorsDir: join(scratch, 'mirrors'), worktreesDir: join(scratch, 'worktrees'), knowledgeDir: join(scratch, 'knowledge'),
-      dataDir: join(scratch, 'data'), systemDir: SYSTEM_DIR, picker: picker(PLANS), calleeRepickMs: 30,
-      engine: { kind: 'fixture', delayMs: () => { ran.push('run'); return 0; },
-        reply: { answer: 'Booked.', verdict: 'feasible', confidence: 0.9, risks: [], citations: [] } } });
-    const waits = await ask('quick');
-    plansOnly.runCallee({ messageId: waits.messageId, caseId: null, request: { v: 1, question: 'Anything?', why: 'test',
-      want: 'feasibility', mode: 'quick', context_refs: [] }, deadline: waits.deadline, callee: waits.callee });
-    await new Promise((res) => setTimeout(res, 200));
-    expect(ran).toHaveLength(2); // still waiting
-    await window('claude-b', 'b', 0.3);
-    expect(await settled(waits.callee.sessionId)).toBe('claude-b');
-    expect(ran).toHaveLength(3);
   });
 
   it('without a picker nothing is picked: the session names no lane, as before the pool', async () => {

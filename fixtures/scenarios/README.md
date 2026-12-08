@@ -52,7 +52,6 @@ A scenario is one JSON document (D-158: a header plus an ordered list, so JSON r
   "about": "What it covers and why (first sentence is the run's title).",
   "refs": ["ROADMAP.md §15.1 S-stale"],
   "start": "2026-12-01T09:02:00Z",
-  "lead": { "reply_file": "scenarios/leads/runtime-priority.json" },
   "steps": [ … ],
   "pending": ["what it will also check once the feature lands (shown as todo)"]
 }
@@ -66,12 +65,7 @@ A scenario is one JSON document (D-158: a header plus an ordered list, so JSON r
   land mid-session) and its last message `text`. They run on the fixture engine through the real MCP endpoint; a call
   the gate refuses fails the session. A message marked for action without a script gets a session that does nothing.
   The live re-record replaces them with the model (plan step 4b commit 22).
-- `lead` is the `consult_reply` arguments (`{"reply": {…}}`), a file under `fixtures/` holding them
-  (`{"reply_file": …}`, its `leadReply` member if it has one), or `null` when no consult should happen.
 - `cassettes` (optional) overrides the cassette directory, relative to `fixtures/`.
-- `lead_delay_ms` (optional): the fixture Lead thinks this long on its first consult only, as a killable child, so a
-  `/halt` can land mid-consult.
-  Orch waits for the Lead however long it thinks (D-317: no consult timeout, so no S-async scenario).
 - Decision cards wait for their window (INTERFACE §11.3): a scenario starting Tue 10:02 Paris moves the clock past the
   13:30 window (`{"clock": "+3h30m"}`) before it expects or taps a card, as §15.1 step 9 does. The synthetic world's
   quiet hours are 19:00–08:00 and weekends.

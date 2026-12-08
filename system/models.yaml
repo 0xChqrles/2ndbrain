@@ -32,7 +32,7 @@ routes:
   bulk:     {primary: anthropic/claude-opus-5-5, effort: medium,
              ladder: [claude-plans, {lane: codex, model: openai/gpt-6.2-sol, effort: medium}, claude-api]}
   # Every agent session (the main agent, Leads, inbound sessions, the heartbeat) in quick mode, and thorough work: `--thorough`,
-  # attach, thorough consults, chat in the plan and decide modes (D-286: an agent definition's model_route does not
+  # attach, chat in the plan and decide modes (D-286: an agent definition's model_route does not
   # pick a session's route yet). Owner turns resume Claude transcripts: no codex.
   lead:          {primary: anthropic/claude-opus-5-5, effort: medium, ladder: [claude-plans, claude-api]}
   lead_thorough: {primary: anthropic/claude-fable-5-2, effort: high, ladder: [claude-plans, claude-api]}

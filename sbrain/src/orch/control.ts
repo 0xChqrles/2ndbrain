@@ -6,7 +6,7 @@
 //                       inbound session, a mission) is an activation and waits (D-196). What a halt stopped is listed
 //                       by orch/inbound.ts (stoppedByHalt, D-328), never restarted by code
 //   setAgentStatus      `sbrain agent pause|resume` (agents is orch-owned, D-119): the gate opens no session for a
-//                       paused agent, its jobs wait (DeferJobError), and the consult rule skips a paused Lead (D-195)
+//                       paused agent, its jobs wait (DeferJobError) (D-195)
 
 import type { Sql } from '../core/db.js';
 import { audit } from '../gate/gateway.js';

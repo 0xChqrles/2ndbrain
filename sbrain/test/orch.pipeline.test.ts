@@ -88,7 +88,6 @@ class Fakes {
     const unused = async (): Promise<never> => { throw new Error('not in this test'); };
     return {
       qreader: { classify: async (e) => { this.qreadCalls.push(e); return this.script(e); } },
-      consulter: { consult: unused },
       writer: { draft: unused },
       notifier: { deliver: async (n) => { this.delivered.push(n); return { status: 'sent' as const }; } },
       agentRun: this.agentRun(sql, gate),

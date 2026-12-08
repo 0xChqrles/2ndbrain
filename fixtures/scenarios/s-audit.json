@@ -8,7 +8,6 @@
     "fixtures/synthetic/world/scenarios/s-audit.json"
   ],
   "start": "2026-12-01T13:15:00Z",
-  "lead": null,
   "sessions": {
     "audit": {
       "calls": [

@@ -33,7 +33,6 @@ export const CRASH_POINTS = [
   'orch.notifier.after_write',
   'orch.notifier.release.after_decide',
   // gate
-  'gate.consult_reply.after_store',
   'gate.propose.after_bind_claims',
   'gate.outbox.after_auto_checks',
   'gate.outbox.after_claim',

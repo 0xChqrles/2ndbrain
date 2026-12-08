@@ -1,7 +1,7 @@
 // The owner's revocation surface on the gate's side (M3, issue #31; ACTIONS.md §9.5 "Revocation", C-14, D-71; as
 // built: D-195, D-197). Every function is audited and takes effect at the next check of the object it revokes:
 //
-//   revokeSession(id)     the session and every session below it (its consult callees): their tokens stop working at
+//   revokeSession(id)     the session and every session below it: their tokens stop working at
 //                         the metering proxy and the gate's MCP endpoint at once, and a queued action proposed
 //                         under one of them never executes (the outbox re-evaluates the proposing session, §9.6)
 //   revokeTree(id)        the same for a whole session tree (gateway.ts)

@@ -1,5 +1,5 @@
 // One owner chat turn with a Project Lead (`sbrain chat`, M2 S-chat; ARCHITECTURE.md §5.5–5.6): a headless Claude
-// Code activation with full tools in the Lead's worktree, the same flags and env as a consult (one `leadProcess`
+// Code activation with full tools in the Lead's worktree, the same flags and env as any headless session (one `leadProcess`
 // option object, §5.6), the conversation so far in the prompt, and the final assistant text read from the stream-json
 // `result` line. A one-off session of the Claude driver (./claude-driver.ts, plan M1): the CLI names it, nobody
 // resumes it. Halt kills its whole process tree.

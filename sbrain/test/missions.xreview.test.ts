@@ -100,7 +100,7 @@ describe.skipIf(!TEST_DB_URL)('cross-vendor review (live database)', () => {
       ('reviewer', 'mission', 'agent', '{}', ${'0'.repeat(64)})`;
     // serve's port: the fixture for Claude runs, the codex driver on the fake app-server for a codex pin; the mission's
     // workspace is a directory standing for its worktree, whose HEAD the session moved (or not)
-    const real = createAgentRunPort({ sql: db.sql, engine: { kind: 'fixture', reply: {}, agentRunReply: (c) => claudeReply(c.purpose) },
+    const real = createAgentRunPort({ sql: db.sql, engine: { kind: 'fixture', agentRunReply: (c) => claudeReply(c.purpose) },
       mcpUrl: 'http://127.0.0.1:1/mcp', mirrorsDir: join(scratch, 'mirrors'), worktreesDir: join(scratch, 'worktrees'),
       knowledgeDir: join(scratch, 'knowledge'), dataDir: scratch, systemDir: SYSTEM_DIR,
       codex: { accounts: [{ lane: 'codex', account: 'main', home }], bin: fake.bin } });

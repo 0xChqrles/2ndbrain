@@ -24,7 +24,7 @@ import { exhaustedText, type LanePicker } from '../llmproxy/picker.js';
 import { listProjects } from '../orch/projects.js';
 import { appendMessage, enqueueThreadClose, openThread } from '../orch/threads.js';
 
-/** How long attach waits for a consult or turn running in the Lead's worktree before taking a side one [ASSUMPTION]. */
+/** How long attach waits for a turn running in the Lead's worktree before taking a side one [ASSUMPTION]. */
 const ATTACH_LEASE_WAIT_MS = 30_000;
 
 export const ATTACH_USAGE = `usage: sbrain attach pl:<project> [--mode <m>] [--remote-control [name]] [--quick]
@@ -170,7 +170,7 @@ export async function runAttach(args: AttachArgs, d: AttachCommandDeps): Promise
     async worktree() {
       const f = await fetchMirror(mirror, { timeoutMs: 15_000 });
       if (f.status === 'failed') log.warn('mirror fetch failed; using the mirror as it is', { project: project.id, reason: f.reason ?? null });
-      // Held for the whole session; a consult or turn running in it gets a while to finish first (D-274).
+      // Held for the whole session; a turn running in it gets a while to finish first (D-274).
       const repo = await leaseLeadWorktree({ base: mirror, ...leadWorkspace(join(d.cfg.dataDir, 'worktrees'), agentId), log,
         waitMs: ATTACH_LEASE_WAIT_MS });
       if (repo.side) d.err(`the Lead is busy in another session: this one works in a side worktree on ${repo.branch}`);
@@ -240,7 +240,7 @@ export async function leadLoggedIn(dataDir: string): Promise<boolean> {
 
 /**
  * `sbrain lead login`: the owner logs in to Claude once (`claude auth login`, interactive, the host's CLI) into a
- * dedicated config directory (0700) that direct-mode attach sessions run on (D-179). Consults and chats never use it.
+ * dedicated config directory (0700) that direct-mode attach sessions run on (D-179). Chats never use it.
  */
 export async function runLeadLogin(argv: readonly string[]): Promise<number> {
   if (argv.length > 0) {

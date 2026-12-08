@@ -10,42 +10,6 @@ export const Ref = z.object({
 });
 export type Ref = z.infer<typeof Ref>;
 
-export const ConsultRequest = z.object({
-  v: z.literal(1),
-  question: z.string(),
-  why: z.string(), // what decision it unblocks
-  // `errand` hands a piece of work over to the callee, `status` asks where something stands (ORGANIZATION §6.2, D-277).
-  want: z.enum(['feasibility', 'facts', 'options', 'risk_check', 'review', 'estimate', 'mission_brief', 'errand', 'status']),
-  mode: z.enum(['quick', 'thorough']),
-  context_refs: z.array(Ref), // refs only; the callee re-reads under ITS grants
-});
-export type ConsultRequest = z.infer<typeof ConsultRequest>;
-
-/**
- * A consult answer (ORGANIZATION.md §6.2), as the gate stores it in `agent_messages.body` of the `consult.reply` row.
- * M0 subset (D-137): `proposed_claims` are taken by the gate as claims (M2, D-170; not stored here) and
- * `mission_brief_id` waits for P2;
- * `blockers`, `assumptions` and `touched_components` default to empty so a quick consult can omit them.
- * `related_work` is FILLED BY THE GATE (P1, deterministic search); whatever the agent sends there is discarded.
- * No size caps and no must-cite rule (D-319): the fields' types are the contract.
- */
-export const ConsultReply = z.object({
-  v: z.literal(1),
-  answer: z.string().min(1),
-  verdict: z.enum(['feasible', 'feasible_with_risks', 'infeasible', 'unclear', 'needs_owner', 'out_of_scope']),
-  confidence: z.number().min(0).max(1),
-  est_effort: z.enum(['hours', '1d', '2-3d', '1w+', 'unknown']).optional(),
-  blockers: z.array(z.string()).default([]),
-  risks: z.array(z.string()),
-  assumptions: z.array(z.string()).default([]),
-  touched_components: z.array(z.string()).default([]),
-  // Citation form (§5.3): `code` = `path:start-end` at the mounted commit, `doc` = a path, `event` = an event id.
-  citations: z.array(Ref),
-  related_work: z.array(Ref).default([]),
-  needs_owner: z.string().nullable().default(null),
-});
-export type ConsultReply = z.infer<typeof ConsultReply>;
-
 // ─────────────────────────────── claims an agent proposes (MEMORY.md §8.4, D-67) ───────────────────────────────
 
 /** Kinds an agent may propose. Commitments come only from the gate (bound claims) or orch (observed owner ones). */
@@ -59,7 +23,7 @@ export const ClaimEvidenceInput = z.union([
 ]);
 export type ClaimEvidenceInput = z.infer<typeof ClaimEvidenceInput>;
 
-/** What an agent may send (`memory_propose`, ConsultReply.proposed_claims). Status and origin are the gate's. */
+/** What an agent may send (`memory_propose`). Status and origin are the gate's. */
 export const ClaimDraft = z.strictObject({
   kind: z.enum(AGENT_CLAIM_KINDS),
   text: z.string().min(1).max(1000),
@@ -70,15 +34,6 @@ export const ClaimDraft = z.strictObject({
   supersedes: z.uuid().optional(),
 });
 export type ClaimDraft = z.infer<typeof ClaimDraft>;
-
-/**
- * What a Lead sends to the `consult_reply` MCP tool: the reply without the fields the gate stamps, plus any
- * `proposed_claims` (M2, D-170; no count cap, D-319). The gate stores the claims as `proposed` (never in the reply body, so the CoS's
- * input stays the reply alone).
- */
-export const ConsultReplyInput = ConsultReply.omit({ v: true, related_work: true })
-  .extend({ proposed_claims: z.array(ClaimDraft).optional() });
-export type ConsultReplyInput = z.input<typeof ConsultReplyInput>;
 
 // ─────────────────────────────── Q-reader (step `qreader`, §7.6) ───────────────────────────────
 // The model reads one item and returns what it says, with verbatim quotes. It never produces a date (due_text is
@@ -114,7 +69,7 @@ export type QReadCommitment = z.infer<typeof QReadCommitment>;
 export const QReadOutput = z.object({
   v: z.literal(1),
   kind: QReadKind,
-  topic: QReadTopic, // drives the forced-consult rule
+  topic: QReadTopic,
   /** One of the candidate project ids, or null. */
   project: z.string().nullable(),
   project_confidence: z.number().min(0).max(1),
@@ -145,7 +100,7 @@ export const ContentSpec = z.object({
   recipient: z.string(),
   lang: z.enum(['en', 'fr']),
   register: z.enum(['pro', 'casual']),
-  /** What the reply says: facts from the thread and the consult reply, nothing else (the Writer adds none). */
+  /** What the reply says: facts from the thread, nothing else (the Writer adds none). */
   facts: z.array(z.string().min(1)),
   /** What the owner commits to in the reply. Each one becomes a `commitment.record` on the card. */
   commitments: z.array(z.object({

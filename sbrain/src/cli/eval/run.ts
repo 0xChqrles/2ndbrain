@@ -31,7 +31,7 @@ import type { ItemOutcome } from './score.js';
  */
 export const EVAL_INTERRUPT_SENDERS = ['alex'] as const;
 
-/** A card reaches the notifier this long after the message (the consult and CoS steps in between) [ASSUMPTION]. */
+/** A card reaches the notifier this long after the message (the steps in between) [ASSUMPTION]. */
 export const NOTIFY_DELAY_MS = 5 * 60_000;
 
 export interface EvalRunOptions {
@@ -61,8 +61,7 @@ export async function runItems(o: EvalRunOptions): Promise<Map<string, ItemOutco
   const unused = (what: string) => async (): Promise<never> => { throw new Error(`eval: ${what} is not part of the triage path`); };
   const deps: OrchDeps = {
     sql, gate, now: () => clock.now,
-    steps: { qreader: ports.qreader, consulter: { consult: unused('consult') },
-      writer: { draft: unused('writer') }, notifier: { deliver: unused('notifier') } },
+    steps: { qreader: ports.qreader, writer: { draft: unused('writer') }, notifier: { deliver: unused('notifier') } },
     ...(o.log ? { log: o.log } : {}),
   };
 

@@ -100,7 +100,6 @@ describe.skipIf(!TEST_DB_URL)('sbrain trace (live database, real pipeline with s
           missionWorkspace: async () => { throw new Error('no missions here'); },
         },
         notifier: { deliver: async () => ({ status: 'sent' as const }) },
-        consulter: { consult: async () => { throw new Error('no consult here'); } },
         writer: { draft: async () => { throw new Error('no Writer here'); } },
       },
     };

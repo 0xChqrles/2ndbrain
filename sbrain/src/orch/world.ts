@@ -31,7 +31,7 @@ export const World = z.strictObject({
     lead: AgentId.nullable(),
     repo: z.string().regex(/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/).nullable(),
     default_branch: z.string().max(100).nullable(),
-    /** People whose technical asks force a Lead consult (SEC-08). */
+    /** People whose technical asks matter to the project (SEC-08). */
     stakeholders: z.array(Handle),
   })),
   people: z.array(z.strictObject({

@@ -171,10 +171,6 @@ export const Scenario = z.strictObject({
   refs: z.array(z.string()).default([]),
   /** The scenario's clock at boot: the first message's time. */
   start: Iso,
-  /** The Lead's consult_reply (fixture engine, D-74): the arguments, or a file under fixtures/ holding them. */
-  lead: z.union([z.strictObject({ reply: z.record(z.string(), z.unknown()) }), z.strictObject({ reply_file: z.string().min(1) })]).nullable(),
-  /** The fixture Lead's thinking time on its first consult only (a halt can then land mid-consult, S-halt). */
-  lead_delay_ms: z.number().int().min(0).max(120_000).optional(),
   /**
    * The scripted inbound sessions (fixture engine, D-327), by the name of the message they answer: the MCP tool calls
    * each makes, in order (`{{channel}}` and `{{thread_key}}` in a string stand for the message's), then its last message.

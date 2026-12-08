@@ -14,7 +14,7 @@ import { planACredentials } from '../src/core/lanes.js';
 import { killAll } from '../src/core/children.js';
 import { killTrees } from '../src/core/proctree.js';
 import { leadProcess, runHeadless, STDIO_DRAIN_MS } from '../src/harness/claude.js';
-import { leadOwnerSystemAppend, leadSystemAppend } from '../src/harness/prompt.js';
+import { leadOwnerSystemAppend } from '../src/harness/prompt.js';
 import { buildSyntheticRepo, ensureWorktree, leadWorkspace, leaseLeadWorktree, mirrorDir, seedSyntheticRepo } from '../src/harness/repo.js';
 
 const SBRAIN_DIR = new URL('..', import.meta.url).pathname;
@@ -202,7 +202,7 @@ describe('the Lead\'s lease (D-274)', () => {
     expect(clean.dir).toMatch(/runtime\.run-/);
     expect(clean.branch).toMatch(/^lead\/runtime\.run-/);
     expect(clean.commit).toBe(leadTip);
-    expect(leadSystemAppend({ agentId: 'pl:runtime', charter: 'c', branch: clean.branch, leadBranch: clean.leadBranch }))
+    expect(leadOwnerSystemAppend({ agentId: 'pl:runtime', charter: 'c', branch: clean.branch, leadBranch: clean.leadBranch }))
       .toContain('side git worktree of the repository');
     expect(leadOwnerSystemAppend({ agentId: 'pl:runtime', charter: 'c', branch: main.branch, leadBranch: main.leadBranch }))
       .toContain('your own git worktree of the repository (branch lead/runtime)');

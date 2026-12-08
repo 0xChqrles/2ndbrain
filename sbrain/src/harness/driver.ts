@@ -12,11 +12,27 @@
 // a turn that failed, timed out or was interrupted is the caller's to judge (a resume that did nothing may be seeded
 // fresh, harness/session.ts; nothing else is re-run, D-281). Halt is the engine's: every process a driver starts is
 // registered in core/children.ts and its tree is killed within a second, without the DB.
-// Consults (./lead.ts runLead) and the owner's TUI (./attach.ts) stay on Claude's own launch: they read the consult
-// reply from the stream and run interactively, and their threads resume Claude transcripts (plan L7).
+// The owner's TUI (./attach.ts) stays on Claude's own launch: it runs interactively, and its threads resume Claude
+// transcripts (plan L7).
 
+import type { ClaudeLane } from '../core/lanes.js';
 import type { Effort } from '../runner/models.js';
+import { claudeDriver } from './claude-driver.js';
+import type { ClaudeCliEngine } from './claude.js';
+import { fixtureDriver, type FixtureEngine } from './fixture.js';
 import type { LeadMode } from './prompt.js';
+
+export type { ClaudeCliEngine } from './claude.js';
+export type { FixtureEngine } from './fixture.js';
+
+/** serve's configured agent engine: Claude Code on the host, or the scripted fixture (CI, replay). */
+export type LeadEngine = ClaudeCliEngine | FixtureEngine;
+
+/** The agent-session driver of serve's configured engine (plan M1), on `lane` when the pick named one (D-293). */
+export function driverFor(engine: LeadEngine, lane?: ClaudeLane): CodingAgentDriver {
+  if (engine.kind === 'fixture') return fixtureDriver(engine);
+  return claudeDriver(lane ? { ...engine, lane } : engine);
+}
 
 export type DriverEngine = 'claude' | 'codex' | 'fixture';
 
@@ -92,7 +108,7 @@ export type DriverTurnResult =
       errorInfo?: string };
 
 /**
- * How long an agent session (a mission, an owner turn, a consult, a heartbeat wake, a review) may show no progress
+ * How long an agent session (a mission, an owner turn, a heartbeat wake, a review) may show no progress
  * before it is reaped as hung (D-317): no output line, no engine event for this long. Never a limit on total work: a
  * session that keeps producing output runs until it is done.
  */

@@ -45,7 +45,7 @@ describe.skipIf(!TEST_DB_URL)('claims (live database)', () => {
     if (!e) throw new Error('event insert failed');
     return e.id;
   }
-  async function leadSession(opts: { agent?: string; origin?: 'cli' | 'consult' } = {}) {
+  async function leadSession(opts: { agent?: string; origin?: 'cli' | 'event' } = {}) {
     return openSession(db.sql, deps, { agentId: opts.agent ?? 'pl:runtime', domain: 'synthetic', originChannel: opts.origin ?? 'cli' });
   }
   async function insert(actor: string, p: Record<string, unknown>): Promise<string> {
@@ -235,8 +235,8 @@ describe.skipIf(!TEST_DB_URL)('claims (live database)', () => {
   describe('agent proposals through the gate', () => {
     it('any live session may propose (no capability set, D-256); refuses invalid drafts; supersedes only its own agent\'s open proposals', async () => {
       const s = await leadSession();
-      const consultee = await openSession(db.sql, deps, { agentId: 'pl:runtime', domain: 'synthetic', originChannel: 'consult' });
-      expect(await proposeClaim(db.sql, deps, { sessionId: consultee.id, draft: { kind: 'fact', text: 'x' } }))
+      const background = await openSession(db.sql, deps, { agentId: 'pl:runtime', domain: 'synthetic', originChannel: 'event' });
+      expect(await proposeClaim(db.sql, deps, { sessionId: background.id, draft: { kind: 'fact', text: 'x' } }))
         .toMatchObject({ ok: true });
       expect(await proposeClaim(db.sql, deps, { sessionId: s.id, draft: { kind: 'commitment', text: 'x' } })).toMatchObject({ ok: false });
       expect(await proposeClaim(db.sql, deps, { sessionId: s.id, draft: { kind: 'fact', text: 'x', status: 'confirmed' } })).toMatchObject({ ok: false });

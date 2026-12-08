@@ -26,7 +26,7 @@ import type { Logger } from '../core/log.js';
 import type { CodexLaneConfig } from '../core/lanes.js';
 import { codexDriver, type CodexEngine } from '../harness/codex/driver.js';
 import { runOneTurn, type CodingAgentDriver } from '../harness/driver.js';
-import { driverFor, type LeadEngine } from '../harness/lead.js';
+import { driverFor, type LeadEngine } from '../harness/driver.js';
 import { backgroundSystemAppend } from '../harness/prompt.js';
 import { ensureWorktree, fetchMirror, leadWorkspace, leaseLeadWorktree, missionWorkspace, mirrorDir, worktreeHead } from '../harness/repo.js';
 import type { AgentRunInput, AgentRunPort, MissionWorkspace } from '../orch/ports.js';

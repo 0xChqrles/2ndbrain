@@ -14,7 +14,7 @@ import { agentWorkdir, projectOfLead, sessionCharter } from '../core/agents.js';
 import type { Sql } from '../core/db.js';
 import type { Logger } from '../core/log.js';
 import { loadModeCard } from '../core/modes.js';
-import type { LeadEngine } from '../harness/lead.js';
+import type { LeadEngine } from '../harness/driver.js';
 import { agentSessionSystemAppend, leadOwnerSystemAppend } from '../harness/prompt.js';
 import { fetchMirror, leadWorkspace, leaseLeadWorktree, mirrorDir } from '../harness/repo.js';
 import { claudeDriver } from '../harness/claude-driver.js';

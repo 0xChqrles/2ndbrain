@@ -1,10 +1,10 @@
 // The owner's control commands (M3, issue #31; ACTIONS.md §9.5 "Revocation", §9.8; D-71; as built: D-195 to D-198).
 // Each one goes through a gate or orch function that audits it.
 //
-//   revoke session <id>           the session and its consult callees: tokens refused at once, its proposals never execute
+//   revoke session <id>           the session and the sessions below it: tokens refused at once, its proposals never execute
 //   revoke tree <id>              every session of a tree
 //   revoke source <id>            ingestion stops; the stored credential the CLI knows is deleted (provider side: manual)
-//   agent pause|resume <id>       a DB override: no session opens for it, its jobs wait, the consult rule skips it
+//   agent pause|resume <id>       a DB override: no session opens for it, its jobs wait
 //   pause [reason] | unpause      the soft pause: no new activation starts; queued actions still run
 
 import { existsSync, rmSync } from 'node:fs';

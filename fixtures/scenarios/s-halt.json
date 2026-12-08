@@ -3,7 +3,6 @@
   "about": "S-halt (ROADMAP.md §15.1; ACTIONS.md §9.8; D-327, D-328): Alex asks the main-flow question; while its inbound session is still working on it (the script thinks 30 s as a killable child), the owner sends /halt. The sentinel is written and the session is killed: its run ends `halted` and nothing was sent; nothing runs while halted. After `sbrain resume --confirm` the session is never run again: one system notification lists the item the halt stopped, for the owner to tell the main agent whether to handle it. The DB-stopped and gate-SIGSTOPped variant is the M4 drill.",
   "refs": ["ROADMAP.md §15.1 S-halt", "§15.6 M3", "ACTIONS.md §9.8", "D-136", "D-327", "D-328"],
   "start": "2026-12-01T09:02:00Z",
-  "lead": null,
   "sessions": {
     "main": {
       "delay_ms": 30000,

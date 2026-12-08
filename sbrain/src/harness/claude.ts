@@ -16,11 +16,11 @@ import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { register } from '../core/children.js';
-import { claudeAuthEnv, claudeSecrets, resolveClaudeAuth, type ClaudeAuth, type ClaudeCredentials, type ClaudeLane } from '../core/lanes.js';
+import { claudeAuthEnv, resolveClaudeAuth, type ClaudeAuth, type ClaudeCredentials, type ClaudeLane } from '../core/lanes.js';
 import { killTree } from '../core/proctree.js';
 import { claudeRoute, defaultModels, type Effort, type Models } from '../runner/models.js';
 import type { DriverEvent, SessionUsage } from './driver.js';
-import { leadSystemAppend, leadUserPrompt, type LeadPromptInput, type LeadMode } from './prompt.js';
+import type { LeadMode } from './prompt.js';
 
 export const MCP_SERVER = 'sbrain';
 export const SESSION_TOKEN_ENV = 'SBRAIN_SESSION_TOKEN';
@@ -49,7 +49,7 @@ export interface ModelChoice {
 /**
  * The Lead's model (owner, 2026-12-04, D-237, D-247; amends §4.2), from system/models.yaml: route `lead` (Opus 5.5 at
  * medium effort) by default, `lead_thorough` (Fable 5.2 at high effort) for thorough work (design, `plan` and `decide`
- * conversations, `attach`, thorough consults). The effort is always passed, so no session runs at the CLI's default.
+ * conversations, `attach`). The effort is always passed, so no session runs at the CLI's default.
  */
 export function modelFor(mode: LeadMode, models: Models = defaultModels()): ModelChoice {
   return claudeRoute(models, mode === 'thorough' ? 'lead_thorough' : 'lead');
@@ -215,19 +215,16 @@ export interface TurnUsage {
 }
 
 /**
- * Incremental reader of `--output-format stream-json`: collects init, tool calls, the consult reply and the result, and
+ * Incremental reader of `--output-format stream-json`: collects init, tool calls and the result, and
  * reports init, each tool call and the result as driver events (./driver.ts) when given `onEvent`.
  */
 export class StreamState {
   inits: InitInfo[] = [];
   toolCalls: string[] = [];
   turns: TurnUsage[] = [];
-  replyMessageId: string | null = null;
-  replyErrors: string[] = [];
   result: ResultInfo | null = null;
   /** The final assistant text of a print-mode run (the `result` line), for owner chat turns. */
   resultText: string | null = null;
-  #replyToolIds = new Set<string>();
   #turnIndex = new Map<string, number>();
   #buf = '';
   readonly #onLine: ((line: string) => void) | undefined;
@@ -298,16 +295,6 @@ export class StreamState {
         const name = String(b['name']);
         this.toolCalls.push(name);
         this.#onEvent?.({ kind: 'tool_call', name, item: 'tool_use' });
-        if (name === `mcp__${MCP_SERVER}__consult_reply`) this.#replyToolIds.add(String(b['id']));
-      }
-    } else if (type === 'user') {
-      const msg = (m['message'] ?? {}) as { content?: unknown };
-      for (const b of Array.isArray(msg.content) ? (msg.content as Record<string, unknown>[]) : []) {
-        if (b['type'] !== 'tool_result' || !this.#replyToolIds.has(String(b['tool_use_id']))) continue;
-        const payload = toolResultJson(b['content']);
-        const id = payload?.['message_id'];
-        if (payload?.['ok'] === true && typeof id === 'string') this.replyMessageId = id;
-        else this.replyErrors.push(String(payload?.['error'] ?? 'unparseable'));
       }
     } else if (type === 'result') {
       if (typeof m['result'] === 'string') this.resultText = m['result'];
@@ -343,18 +330,6 @@ export function turnsUsage(turns: readonly TurnUsage[]): SessionUsage | null {
     outputTokens: a.outputTokens + t.output_tokens, cacheReadTokens: a.cacheReadTokens + t.cache_read_input_tokens,
     cacheWriteTokens: a.cacheWriteTokens + t.cache_creation_input_tokens }),
   { model: null, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
-}
-
-function toolResultJson(content: unknown): Record<string, unknown> | null {
-  const text = typeof content === 'string' ? content
-    : Array.isArray(content) ? (content as { type?: unknown; text?: unknown }[]).filter((c) => c.type === 'text').map((c) => String(c.text)).join('')
-      : '';
-  try {
-    const v = JSON.parse(text) as unknown;
-    return v !== null && typeof v === 'object' ? (v as Record<string, unknown>) : null;
-  } catch {
-    return null;
-  }
 }
 
 // ─────────────────────────────── run ───────────────────────────────
@@ -436,25 +411,6 @@ export async function runHeadless(lp: LeadProcess, o: { prompt: string; idleMs?:
   clearTimeout(timer);
   o.signal?.removeEventListener('abort', onAbort);
   return { state, exitCode, timedOut, stderrTail: redact(stderr, o.secrets) };
-}
-
-export interface ClaudeRunInput extends LeadPromptInput {
-  sessionToken: string;
-  mcpUrl: string;
-  /** The Lead's worktree (./repo.ts ensureWorktree). */
-  cwd: string;
-  /** No output for this long: the session is reaped as hung (D-317); absent: no timer. */
-  idleMs?: number | undefined;
-  signal?: AbortSignal;
-  /** Every raw stream-json line on stdout. */
-  onLine?: (line: string) => void;
-}
-
-/** One consult: the Lead answers with consult_reply (the reply id is read from the tool result). */
-export async function runClaudeCli(engine: ClaudeCliEngine, i: ClaudeRunInput): Promise<HeadlessOutcome> {
-  const lp = leadProcess(engine, { mcpUrl: i.mcpUrl, mode: i.mode, systemAppend: leadSystemAppend(i), sessionToken: i.sessionToken, cwd: i.cwd });
-  return runHeadless(lp, { prompt: leadUserPrompt(i), idleMs: i.idleMs, signal: i.signal,
-    secrets: [...claudeSecrets(engine.credentials), i.sessionToken], ...(i.onLine ? { onLine: i.onLine } : {}) });
 }
 
 export function redact(text: string, secrets: readonly string[]): string {

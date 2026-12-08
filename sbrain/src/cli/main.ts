@@ -20,7 +20,7 @@ units:     serve [--connectors]   every module in one process (D-113): proxy, ga
 commands:  migrate     apply pending SQL migrations (credential: db-url)
            trace <id> [--json] [--full]   one chronological timeline of everything linked to a case, event,
                             proposal, raw_inbound or session id (or a unique prefix, ≥ 8 hex digits): deliveries,
-                            stages, jobs, case transitions, sessions, runs, ledger, consults, proposals with their
+                            stages, jobs, case transitions, sessions, runs, ledger, proposals with their
                             policy traces, notifications, approvals, executions, commitments, audit rows; then totals.
                             Read-only. --full: untruncated text (default 120 characters); --json: machine-readable
            telegram login   log in to your Telegram account once, for a telegram_user source (D-127, D-269: mtcute).

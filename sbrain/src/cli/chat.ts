@@ -47,8 +47,8 @@ export type ChatTurn = (input: ChatTurnInput) => Promise<{ text: string; runId?:
 
 /**
  * Runs one owner turn (its first try and its one redo) as one activation keyed on the owner's message (D-278): the live
- * command runs it through orch's runStep, as the web cockpit's `lead.turn` does, so the turn's gate session, consult
- * bounds and effect keys are the turn's, not the whole conversation's.
+ * command runs it through orch's runStep, as the web cockpit's `lead.turn` does, so the turn's gate session and
+ * effect keys are the turn's, not the whole conversation's.
  */
 export type ChatActivate = (turn: { threadId: string; messageId: string; mode: string },
   answer: (auth: ChatTurnAuth) => Promise<{ text: string }>) => Promise<{ text: string; runId: string | null }>;
@@ -144,8 +144,8 @@ export async function runChatLoop(o: ChatOptions): Promise<ChatResult> {
 
 /**
  * The live `activate`: each owner turn is a run on the owner's message, as the web cockpit's (D-278), with its own gate
- * session (origin `cli`, priority `owner`, closed after the turn), so the consult bounds (ORGANIZATION §6.3) and the
- * effect keys (D-277) are the turn's.
+ * session (origin `cli`, priority `owner`, closed after the turn), so the effect keys (D-277) are
+ * the turn's.
  */
 export function chatActivation(deps: StepDeps, o: { agentId: string; domain: string;
   /** The turn's session route by its mode card (lead, or lead_thorough for design conversations); default lead. */
@@ -365,7 +365,7 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
             engineSessionId = t.engineSessionId;
             return { text: t.text };
           }
-          // The Lead's worktree is held for the turn only, so serve's consults and turns can use it between turns (D-274).
+          // The Lead's worktree is held for the turn only, so serve's turns and missions can use it between turns (D-274).
           const repo = await leaseLeadWorktree({ base: mirror, ...workspace, log });
           if (stop.closing || watcher.halted()) {
             await repo.release();

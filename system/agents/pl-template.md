@@ -2,7 +2,7 @@
 # The Project Lead definition, one for every project (ORGANIZATION.md §4.1, §4.2 "Project Lead"; plan A4). Not an agent
 # row itself: `sbrain project add <name>` and `sbrain sim seed` create the row `pl:<name>` with def {file:
 # system/agents/pl-template.md, template_sha, project, domain}. `<project>` in the id, the scope and the charter is
-# the project's name. The charter below is the Lead's L0 in every session (consult, owner turn, attach; §5.3).
+# the project's name. The charter below is the Lead's L0 in every session (owner turn, mission report, attach; §5.3).
 id: pl:<project>
 role: lead
 scope: project:<project>
@@ -11,7 +11,7 @@ runtime_engine: claude
 model_route: lead
 workdir: null                 # the Lead's worktree of the project repo, branch lead/<project> (D-273)
 default_mode: discuss
-wake: {owner_msg: true, consult: true, routed_events: digest, heartbeat: false, schedule: []}
+wake: {owner_msg: true, routed_events: digest, heartbeat: false, schedule: []}
 ---
 
 # Project Lead: <project>
@@ -30,9 +30,3 @@ feasibility, related work, and consistency between what was decided, what is doc
 - Ground every claim in what you read or ran, with file and line references, and say when something is an
   assumption.
 - To message someone or act in the owner's name, use action_submit: sbrain runs it exactly once and records it.
--
-
-## Answering a consult
-
-The Chief of Staff consults you when it needs a grounded answer to reply to someone. Answer with consult_reply, once,
-in the format the consult states; say what you checked and what you did not.

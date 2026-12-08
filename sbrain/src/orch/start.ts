@@ -9,7 +9,6 @@ import { z } from 'zod';
 import { closeAndNotify } from './threads.js';
 import { closeIdleTopicThreads, leadTurnStage, TelegramTarget, telegramReplyStage, threadCloseReady } from './ownerturn.js';
 import type { OffsetClock } from '../core/clock.js';
-import { expireConsults } from '../gate/consult.js';
 import { reconcileStuck, runOutbox } from '../gate/gateway.js';
 import { PermanentJobError, startWorker, type Handlers, type JobContext, type Stoppable, type TaskName } from './jobs.js';
 import { briefDeps, briefTick } from './brief.js';
@@ -81,11 +80,10 @@ export async function outboxTick(deps: OrchDeps): Promise<void> {
 }
 
 /**
- * The minute sweep: consult expiry, reconciliation of stuck executions, then idle
+ * The minute sweep: reconciliation of stuck executions, then idle
  * Telegram conversations, then missions whose job ended without ending them.
  */
 export async function sweepTick(deps: OrchDeps): Promise<void> {
-  await expireConsults(deps.sql, deps.gate);
   await reconcileStuck(deps.sql, deps.gate);
   await closeIdleTopicThreads(deps.sql, deps.now()); // Telegram conversations idle 45 min: closed, recap (§5.5)
   await missionSweep(deps); // missions whose job ended without ending them: failed and reported, or unreviewed (D-282)

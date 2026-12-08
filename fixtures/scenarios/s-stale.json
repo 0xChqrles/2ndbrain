@@ -3,7 +3,6 @@
   "about": "S-stale (ROADMAP.md §15.1; D-123, D-145, D-327): the main-flow ask is handled by its inbound session, whose reply and commitment are queued while the outbox is held; then Alex writes again in the thread before anything executed. The newer message stops both queued actions (§9.5), and its own inbound session, whose seed lists the stopped sends, answers with the clarified reply; when the outbox resumes only that answer goes out, once, and the commitment is recorded once.",
   "refs": ["ROADMAP.md §15.1 S-stale", "§15.6 M1", "D-123", "D-145", "D-327"],
   "start": "2026-12-01T09:02:00Z",
-  "lead": null,
   "sessions": {
     "main": {
       "calls": [

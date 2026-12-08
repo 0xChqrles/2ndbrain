@@ -66,7 +66,7 @@ const SESSIONS = {
 };
 
 function scenario(steps: Step[]): Scenario {
-  return { ...Scenario.parse({ v: 1, about: 'forget self-test', start: '2026-12-01T09:02:00Z', lead: null, sessions: SESSIONS, steps }),
+  return { ...Scenario.parse({ v: 1, about: 'forget self-test', start: '2026-12-01T09:02:00Z', sessions: SESSIONS, steps }),
     name: 'forget', path: '<inline>' };
 }
 

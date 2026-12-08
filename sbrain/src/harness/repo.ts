@@ -191,7 +191,7 @@ async function isWorktreeOf(base: string, dir: string): Promise<boolean> {
 }
 
 const locks = new Map<string, Promise<unknown>>();
-/** One ensureWorktree at a time per directory in this process (a consult and an owner turn may race for a Lead's). */
+/** One ensureWorktree at a time per directory in this process (an owner turn and a mission report may race for a Lead's). */
 function serialized<T>(key: string, fn: () => Promise<T>): Promise<T> {
   const prev = locks.get(key) ?? Promise.resolve();
   const next = prev.then(fn, fn);

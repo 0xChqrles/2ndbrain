@@ -92,7 +92,7 @@ describe.skipIf(!TEST_DB_URL)('mission routing (live database)', () => {
     codexHooks = poller();
     // serve's port: the fixture for Claude runs (it ignores the lane: the recorded input says which was asked), the codex
     // driver in the account's home for a codex pin, metered by the poller's hooks (serve.ts wires the same)
-    const real = createAgentRunPort({ sql: db.sql, engine: { kind: 'fixture', reply: {}, agentRunReply: (c) => `${c.purpose} done on claude` },
+    const real = createAgentRunPort({ sql: db.sql, engine: { kind: 'fixture', agentRunReply: (c) => `${c.purpose} done on claude` },
       mcpUrl: 'http://127.0.0.1:1/mcp', mirrorsDir: join(scratch, 'mirrors'), worktreesDir: join(scratch, 'worktrees'),
       knowledgeDir: join(scratch, 'knowledge'), dataDir: scratch, systemDir: SYSTEM_DIR,
       codex: { accounts: [{ lane: 'codex', account: 'main', home }], bin: fake.bin,

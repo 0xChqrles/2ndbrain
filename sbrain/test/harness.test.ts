@@ -16,9 +16,9 @@ import { DEFAULT_SYSTEM_DIR } from '../src/runner/charters.js';
 import { killAll, liveCount, register } from '../src/core/children.js';
 import { sessionProcesses } from '../src/core/proctree.js';
 import { startHaltWatcher } from '../src/halt/watch.js';
-import { claudeArgs, leadProcess, mcpConfigJson, modelFor, sessionEnv, StreamState, STRIPPED_ENV } from '../src/harness/claude.js';
+import { claudeArgs, leadProcess, mcpConfigJson, modelFor, runHeadless, sessionEnv, StreamState, STRIPPED_ENV } from '../src/harness/claude.js';
 import { claudeDriver } from '../src/harness/claude-driver.js';
-import { runLead } from '../src/harness/lead.js';
+import { leadOwnerSystemAppend } from '../src/harness/prompt.js';
 import { runAgentTurn } from '../src/harness/session.js';
 import { buildSyntheticRepo, cloneMirror, ensureWorktree, fetchMirror, leadWorkspace, missionWorkspace, mirrorDir, pruneWorktrees,
   removeWorktree, upstreamRef } from '../src/harness/repo.js';
@@ -102,7 +102,7 @@ describe('claude-cli launch (D-242)', () => {
   });
 });
 
-const init = (tools = ['Bash', 'Edit', 'Read', 'mcp__sbrain__consult_reply'], servers = [{ name: 'sbrain', status: 'connected' }]) =>
+const init = (tools = ['Bash', 'Edit', 'Read', 'mcp__sbrain__memory_propose'], servers = [{ name: 'sbrain', status: 'connected' }]) =>
   JSON.stringify({ type: 'system', subtype: 'init', tools, mcp_servers: servers, model: 'claude-opus-5-5', permissionMode: 'bypassPermissions',
     apiKeySource: 'none', claude_code_version: '2.1.332' });
 const assistant = (id: string, blocks: unknown[]) => JSON.stringify({ type: 'assistant', message: { id, model: 'claude-sonnet-5-5', content: blocks,
@@ -114,23 +114,21 @@ const STREAM = [
   assistant('msg_1', [{ type: 'tool_use', id: 'tu_1', name: 'Grep', input: {} }]),
   toolResult('tu_1', 'grep output'),
   assistant('msg_2', [{ type: 'text', text: 'ok' }]),
-  assistant('msg_2', [{ type: 'tool_use', id: 'tu_2', name: 'mcp__sbrain__consult_reply', input: {} }]),
+  assistant('msg_2', [{ type: 'tool_use', id: 'tu_2', name: 'mcp__sbrain__memory_propose', input: {} }]),
   toolResult('tu_2', { ok: false, error: 'schema' }),
-  assistant('msg_3', [{ type: 'tool_use', id: 'tu_3', name: 'mcp__sbrain__consult_reply', input: {} }]),
+  assistant('msg_3', [{ type: 'tool_use', id: 'tu_3', name: 'mcp__sbrain__memory_propose', input: {} }]),
   toolResult('tu_3', { ok: true, message_id: '0190e7a0-0000-7000-8000-000000000001', late: false }),
   JSON.stringify({ type: 'result', subtype: 'success', is_error: false, num_turns: 4, duration_ms: 31000, duration_api_ms: 29000,
     total_cost_usd: 0.12, usage: { input_tokens: 9 } }),
 ].join('\n');
 
 describe('stream-json reader', () => {
-  it('collects tool calls, per-response usage once, the reply id and the result, across split chunks', () => {
+  it('collects tool calls, per-response usage once and the result, across split chunks', () => {
     const s = new StreamState();
     for (let i = 0; i < STREAM.length; i += 11) s.feed(STREAM.slice(i, i + 11));
     s.feed('\n');
-    expect(s.toolCalls).toEqual(['Grep', 'mcp__sbrain__consult_reply', 'mcp__sbrain__consult_reply']);
+    expect(s.toolCalls).toEqual(['Grep', 'mcp__sbrain__memory_propose', 'mcp__sbrain__memory_propose']);
     expect(s.turns).toHaveLength(3);
-    expect(s.replyErrors).toEqual(['schema']);
-    expect(s.replyMessageId).toBe('0190e7a0-0000-7000-8000-000000000001');
     expect(s.result).toMatchObject({ subtype: 'success', numTurns: 4, totalCostUsd: 0.12 });
     expect(s.inits[0]?.permissionMode).toBe('bypassPermissions');
   });
@@ -172,11 +170,13 @@ describe('claude-cli engine on the host, against a stand-in claude', () => {
     mkdirSync(cwd, { recursive: true });
     process.env['ANTHROPIC_API_KEY'] = 'sk-ant-api-must-not-leak';
     try {
-      const r = await runLead({ agentId: 'pl:runtime', charter: sessionCharter('pl:runtime', DEFAULT_SYSTEM_DIR), sessionToken: TOKEN, mcpUrl: 'http://127.0.0.1:8791/mcp', cwd, branch: 'lead/runtime',
-        question: 'q?', idleMs: 10_000, engine: { ...ENGINE, claudeBin: bin } });
-      expect(r.status).toBe('replied');
-      expect(r.replyMessageId).toBe('0190e7a0-0000-7000-8000-000000000001');
-      expect(r.inits).toHaveLength(1);
+      const systemAppend = leadOwnerSystemAppend({ agentId: 'pl:runtime', charter: sessionCharter('pl:runtime', DEFAULT_SYSTEM_DIR),
+        branch: 'lead/runtime' });
+      const r = await runHeadless(leadProcess({ ...ENGINE, claudeBin: bin }, { mcpUrl: 'http://127.0.0.1:8791/mcp', mode: 'quick', systemAppend,
+        sessionToken: TOKEN, cwd }), { prompt: 'q?', idleMs: 10_000, secrets: [TOKEN] });
+      expect(r.exitCode).toBe(0);
+      expect(r.state.toolCalls).toEqual(['Grep', 'mcp__sbrain__memory_propose', 'mcp__sbrain__memory_propose']);
+      expect(r.state.inits).toHaveLength(1);
     } finally {
       delete process.env['ANTHROPIC_API_KEY'];
     }
@@ -188,9 +188,9 @@ describe('claude-cli engine on the host, against a stand-in claude', () => {
     const system = seen.argv[seen.argv.indexOf('--append-system-prompt') + 1] ?? '';
     expect(system).toContain('your own git worktree of the repository (branch lead/runtime)');
     expect(system).toContain('action_submit');
-    expect(system).toMatch(/^# Project Lead: runtime\n[\s\S]*## This run \(pl:runtime\)/);
+    expect(system).toMatch(/^# Project Lead: runtime\n[\s\S]*## This session \(pl:runtime\)/);
     expect(system).not.toContain('without asking the owner first');
-    expect(seen.input).toContain('Question: q?');
+    expect(seen.input).toBe('q?');
     expect(seen.env['ANTHROPIC_BASE_URL']).toBe('http://127.0.0.1:8790');
     expect(seen.env['ANTHROPIC_CUSTOM_HEADERS']).toBe(`x-sbrain-session: ${TOKEN}`);
     expect(seen.env['CLAUDE_CODE_OAUTH_TOKEN']).toBe(OAUTH);
@@ -222,15 +222,16 @@ describe('claude-cli engine on the host, against a stand-in claude', () => {
     mkdirSync(join(scratch, 'halt'), { recursive: true });
     const watcher = startHaltWatcher({ sentinel });
     try {
-      const run = runLead({ agentId: 'pl:runtime', charter: 'charter', sessionToken: TOKEN, mcpUrl: 'http://127.0.0.1:1/mcp', cwd: scratch,
-        question: 'q?', idleMs: 60_000, engine: { ...ENGINE, claudeBin: bin } });
+      const run = runHeadless(leadProcess({ ...ENGINE, claudeBin: bin }, { mcpUrl: 'http://127.0.0.1:1/mcp', mode: 'quick',
+        systemAppend: 'charter', sessionToken: TOKEN, cwd: scratch }), { prompt: 'q?', idleMs: 60_000, secrets: [TOKEN] });
       const deadline = Date.now() + 15_000;
       while (sockets.length < 4 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
       expect(sockets).toHaveLength(4);
       const at = Date.now();
       writeFileSync(sentinel, '{"by":"test"}\n');
       const r = await run;
-      expect(r.status).toBe('failed');
+      expect(r.exitCode).not.toBe(0);
+      expect(r.timedOut).toBe(false);
       while (sockets.some((x) => x.closedAt === null) && Date.now() < at + 3_000) await new Promise((res) => setTimeout(res, 20));
       const times = sockets.map((x) => (x.closedAt ?? Infinity) - at);
       expect(Math.max(...times), `close times ${times.join(',')}`).toBeLessThan(1_000);

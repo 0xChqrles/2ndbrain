@@ -1,6 +1,6 @@
 // The engine pool's lane picker (ARCHITECTURE.md §12.2; ROADMAP §16 step 4, plan L4–L7, L10; D-291). Pure: no I/O, no
 // clock, the same answer for the same input whatever the order of the window rows. The callers (picker.ts, wired into
-// steps, owner turns, consults and the CLIs by D-293; missions by D-305) read `plan_windows`, the lane
+// steps, owner turns and the CLIs by D-293; missions by D-305) read `plan_windows`, the lane
 // configuration, call `pickLane`, open the session on the lane it names (`sessions.lane`), or defer the job until `until`.
 //
 // Rules, per ladder step in order (the route's ladder from system/models.yaml; a step with `enabled: false` is skipped):

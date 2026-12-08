@@ -6,30 +6,23 @@
 //   GET  /mcp   405 (no server-initiated stream)
 //
 // Tools (snake_case, D-73), listed to every session (no capability set, ARCHITECTURE §6: every agent may call every
-// tool; D-256): `consult_reply` (meaningful for a consult callee only: any other session gets `no_consult_for_session`;
-// an evaluated internal action), `memory_search` and `memory_get` (read-only), `memory_propose` (writes `proposed` /
+// tool; D-256): `memory_search` and `memory_get` (read-only), `memory_propose` (writes `proposed` /
 // `inferred` claims only, origin computed by the gate), `action_submit` (any registered action, ACTIONS §9.1: halt →
 // schema → queued at once in the outbox; no approval cards, D-241, D-318), and the agent
-// session tools of step 2 (§5.1, plan A7, D-277): `consult_request` (any agent session, bounds §6.3; the callee runs
-// through the `runConsult` hook and the caller holds ≤ 90 s for the reply), `mission_start` (queued at once, §10.1),
-// `notify_owner` (through the notifier). The tools that write orch's tables (missions, jobs, notifications) call orch
+// session tools of step 2 (§5.1, plan A7, D-277): `mission_start` (queued at once, §10.1), `notify_owner` (through the notifier). The tools that write orch's tables (missions, jobs, notifications) call orch
 // through `AgentTools` hooks (writer matrix, G10).
 //
 // Exactly-once for effecting tools (action_submit, mission_start, notify_owner): their idempotency key is derived from
-// the calling activation, never random: (the session's agent, its run's trigger, or the consult it answers, or the
-// session itself) plus the call (the agent's `idem`, else a hash of the arguments). A crashed activation's re-run gets a
+// the calling activation, never random: (the session's agent, its run's trigger, or the session itself) plus the call (the agent's `idem`, else a hash of the arguments). A crashed activation's re-run gets a
 // new session under the same trigger, so the same call finds the first effect. No per-session call cap. Logs carry
 // ids, methods and outcomes only, never arguments or results (§13.1).
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { z } from 'zod';
-import { crashPoint } from '../core/crash.js';
 import type { Sql } from '../core/db.js';
 import type { Logger } from '../core/log.js';
 import { canonicalJson, sha256, type JsonObject } from '../core/hash.js';
-import { ConsultReplyInput, ConsultRequest, type ConsultReply } from '../core/protocol.js';
 import { activationOf, effectKey } from './activation.js';
-import { awaitConsultReply, CONSULT_BOUNDS, consultRequest, submitConsultReply } from './consult.js';
 import { isHalted, propose, sessionByToken, type GateDeps } from './gateway.js';
 import { ClaimDraft } from '../core/protocol.js';
 import { proposeClaim } from './claims.js';
@@ -39,36 +32,18 @@ export const MCP_PATH = '/mcp';
 export const MCP_SERVER_NAME = 'sbrain';
 /** Protocol revisions this server speaks; a request header naming another one gets 400 (the client falls back). */
 export const MCP_PROTOCOL_VERSIONS: readonly string[] = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
-export const MCP_TOOLS = ['consult_reply', 'memory_search', 'memory_get', 'memory_propose', 'action_submit', 'consult_request',
-  'mission_start', 'notify_owner'] as const;
+export const MCP_TOOLS = ['memory_search', 'memory_get', 'memory_propose', 'action_submit', 'mission_start',
+  'notify_owner'] as const;
 export type McpToolName = (typeof MCP_TOOLS)[number];
-
-export interface ConsultReplied {
-  requestId: string;
-  replyId: string;
-  caseId: string | null;
-  late: boolean;
-}
-
-/** A consult the gate just opened for `consult_request`: run its callee (serve: the agent session, in the background). */
-export interface ConsultToRun {
-  messageId: string;
-  caseId: string | null;
-  request: ConsultRequest;
-  deadline: Date;
-  /** The callee session: its token is shown once, here; the runner closes the session when the callee ends. */
-  callee: { agentId: string; sessionId: string; token: string };
-}
 
 export type ToolResult<T extends object> = ({ ok: true } & T) | { ok: false; error: string };
 
 /**
  * What the agent session tools need from orch (it owns missions, jobs and notifications; the writer matrix,
- * test/writers.test.ts, G10) and from serve (the consult callee's harness). serve fills them once orch is built; a
- * tool whose hook is missing answers `unavailable` and does nothing.
+ * test/writers.test.ts, G10). serve fills them once orch is built; a tool whose hook is missing answers `unavailable`
+ * and does nothing.
  */
 export interface AgentTools {
-  runConsult?: (c: ConsultToRun) => void;
   missionStart?: (i: { sessionId: string; agentId: string; ownerAgent: string; brief: JsonObject; idemKey: string })
     => Promise<ToolResult<{ mission_id: string; status: string; deduped: boolean }>>;
   notifyOwner?: (i: { sessionId: string; agentId: string; text: string; when: 'now' | 'brief'; urgent: boolean; dedupKey: string })
@@ -79,12 +54,8 @@ export interface McpDeps {
   sql: Sql;
   gate: GateDeps;
   log?: Logger;
-  /** Called after a consult reply commits. */
-  onConsultReply?: (e: ConsultReplied) => void | Promise<void>;
   /** The agent session tools' hooks (read at each call, so serve may fill the object after the server starts). */
   tools?: AgentTools;
-  /** The longest `consult_request` hold, ≤ CONSULT_BOUNDS.maxHoldMs (tests shorten it). */
-  consultHoldMs?: number;
   maxBodyBytes?: number;
 }
 
@@ -134,15 +105,6 @@ const ActionSubmitArgs = z.strictObject({
 
 const AgentId = z.string().regex(/^[a-z][a-z0-9_.:-]{0,63}$/);
 const Idem = z.string().min(1).max(200);
-const ConsultRequestArgs = z.strictObject({
-  to_agent: AgentId,
-  question: z.string().min(1),
-  why: z.string().optional(),
-  want: ConsultRequest.shape.want.optional(),
-  mode: ConsultRequest.shape.mode.optional(),
-  /** How long to wait for the answer before `pending` (seconds, ≤ 90). */
-  wait_s: z.number().int().min(0).max(90).optional(),
-});
 const MissionStartArgs = z.strictObject({
   brief: z.string().min(1),
   title: OneLine.optional(),
@@ -167,16 +129,6 @@ function jsonSchema(schema: z.ZodType): Record<string, unknown> {
 }
 
 const TOOL_DEFS: readonly ToolDef[] = [
-  {
-    name: 'consult_reply',
-    description: [
-      'Submit your answer to the consult you were asked. Call it exactly once, when you are done reading.',
-      'citations: {kind:"code", id:"path/to/file.ts:12-40"} for code (path relative to the repo root,',
-      'line range at the mounted commit), {kind:"doc", id:"docs/x.md"} for documents, {kind:"event", id:"<event id>"}',
-      'for memory_search results. On a validation error, fix the fields and call again.',
-    ].join(' '),
-    inputSchema: jsonSchema(ConsultReplyInput),
-  },
   {
     name: 'memory_search',
     description: [
@@ -218,17 +170,6 @@ const TOOL_DEFS: readonly ToolDef[] = [
       'null), reply_to_msg_id the message to quote (or null), text plain.',
     ].join(' '),
     inputSchema: jsonSchema(ActionSubmitArgs),
-  },
-  {
-    name: 'consult_request',
-    description: [
-      'Ask another agent (to_agent: a project Lead pl:<project>, or main) a question and get its',
-      'structured answer (verdict, answer, citations). want: feasibility | facts | options | risk_check | review |',
-      'estimate | mission_brief | errand (hand the work over to it) | status; mode quick (default) or thorough. Waits',
-      'up to wait_s seconds (default 60, at most 90); if the answer is not there yet the status is "pending": call',
-      'consult_request again with the same to_agent and question to read it (it is asked once).',
-    ].join(' '),
-    inputSchema: jsonSchema(ConsultRequestArgs),
   },
   {
     name: 'mission_start',
@@ -398,22 +339,6 @@ export function createMcpServer(deps: McpDeps): Server {
       log?.info('mcp_tool', { session: session.id, tool: tool.name, ok, detail: detail.slice(0, 64) });
     const args = p.data.arguments ?? {};
 
-    if (tool.name === 'consult_reply') {
-      const r = await submitConsultReply(deps.sql, deps.gate, { sessionId: session.id, reply: args });
-      if (!r.ok) {
-        outcome(false, r.reason);
-        return rpcResult(id, toolText({ ok: false, error: r.reason, ...(r.issues ? { issues: r.issues } : {}) }, true));
-      }
-      outcome(true, r.late ? 'late' : '');
-      crashPoint('gate.consult_reply.after_store'); // restart: the consult's re-run finds this reply and reuses it
-      try {
-        await deps.onConsultReply?.({ requestId: r.requestId, replyId: r.replyId, caseId: r.caseId, late: r.late });
-      } catch {
-        log?.error('mcp_on_consult_reply_failed', { reply: r.replyId }); // the reply is stored; orch's sweep catches up
-      }
-      return rpcResult(id, toolText({ ok: true, message_id: r.replyId, late: r.late }));
-    }
-
     if (await isHalted(deps.sql, deps.gate)) {
       outcome(false, 'halted');
       return rpcResult(id, toolText({ ok: false, error: 'halted' }, true));
@@ -456,7 +381,6 @@ export function createMcpServer(deps: McpDeps): Server {
       return rpcResult(id, toolText({ ok: true, proposal_id: r.proposalId, action_id: actionId,
         status: x?.status === 'approved' ? 'queued' : x?.status ?? r.status, deduped: r.deduped }));
     }
-    if (tool.name === 'consult_request') return consultRequestTool(session, id, args, outcome);
     if (tool.name === 'mission_start' || tool.name === 'notify_owner') {
       const r = await orchTool(session, tool.name, args);
       outcome(r.ok, r.ok ? '' : r.error);
@@ -470,49 +394,6 @@ export function createMcpServer(deps: McpDeps): Server {
     outcome(found !== null, found === null ? 'not_found' : '');
     return rpcResult(id, toolText(found === null ? { ok: false, error: 'not_found' }
       : event !== null ? { ok: true, event } : { ok: true, claim }, found === null));
-  }
-
-  /**
-   * `consult_request`: the gate opens the consult (bounds, callee session) and serve runs the callee in the background;
-   * the caller holds for the reply. Asking the same question of the same agent again in this activation's tree reads
-   * the first consult (the gate's duplicate check) rather than starting a second one.
-   */
-  async function consultRequestTool(session: McpSession, id: JsonRpcId, args: Record<string, unknown>,
-    outcome: (ok: boolean, detail?: string) => void): Promise<JsonRpcResponse> {
-    const fail = (error: string): JsonRpcResponse => {
-      outcome(false, error);
-      return rpcResult(id, toolText({ ok: false, error }, true));
-    };
-    const a = ConsultRequestArgs.safeParse(args);
-    if (!a.success) return fail('invalid_arguments');
-    const run = deps.tools?.runConsult;
-    if (!run) return fail('unavailable');
-    const request: ConsultRequest = { v: 1, question: a.data.question, why: a.data.why ?? '', want: a.data.want ?? 'facts',
-      mode: a.data.mode ?? 'quick', context_refs: [] };
-    const r = await consultRequest(deps.sql, deps.gate, { fromSessionId: session.id, toAgent: a.data.to_agent, request });
-    let messageId: string;
-    if (r.ok) {
-      messageId = r.messageId;
-      try {
-        run({ messageId, caseId: null, request, deadline: r.deadline, callee: r.callee });
-      } catch {
-        log?.error('mcp_run_consult_failed', { consult: messageId }); // the request times out; boot recovery cancels it
-      }
-    } else if (r.reason === 'duplicate' && r.existing) {
-      messageId = r.existing;
-    } else {
-      return fail(r.reason);
-    }
-    const holdMs = Math.min((a.data.wait_s ?? 60) * 1000, deps.consultHoldMs ?? CONSULT_BOUNDS.maxHoldMs);
-    const got = await awaitConsultReply(deps.sql, deps.gate, { messageId, holdMs });
-    outcome(true, got.status);
-    const reply = (x: ConsultReply): JsonObject => x as unknown as JsonObject;
-    return rpcResult(id, toolText(got.status === 'answered'
-      ? { ok: true, consult_id: messageId, status: 'answered', late: got.late, reply: reply(got.reply) }
-      : got.status === 'pending'
-        ? { ok: true, consult_id: messageId, status: 'pending', deadline: got.deadline.toISOString(),
-          next: 'Call consult_request again with the same to_agent and question to read the answer.' }
-        : { ok: true, consult_id: messageId, status: got.status }));
   }
 
   /** The tools orch carries out (AgentTools hooks); the gate validates, derives the idempotency key and checks halt. */

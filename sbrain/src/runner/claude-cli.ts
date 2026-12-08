@@ -73,6 +73,7 @@ export function claudeEnv(opts: ClaudeCliOptions, auth: StepAuth, home: string):
     DISABLE_ERROR_REPORTING: '1',
     DISABLE_AUTOUPDATER: '1',
     ENABLE_TOOL_SEARCH: 'false',
+    CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', // knowledge/ is the only memory (D-337)
     ...opts.extraEnv,
   };
   for (const k of CLAUDE_AUTH_ENV) delete env[k];

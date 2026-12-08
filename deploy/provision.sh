@@ -95,9 +95,10 @@ usermod -s /bin/bash -aG docker sbrain
 install -d -m 0755 /srv/sbrain /srv/sbrain/app
 install -d -m 0750 -o sbrain -g sbrain /srv/sbrain/home /srv/sbrain/home/data
 install -d -m 0700 -o sbrain -g sbrain /srv/sbrain/home/secrets
-# The owner's knowledge repository (plan A6, D-279): the CoS works at its root, Lead Pro in pro/, Lead Perso in perso/.
-# sbrain serve adds the dossier stubs and the first commit at boot; agents commit there.
-install -d -m 0750 -o sbrain -g sbrain /srv/sbrain/home/knowledge /srv/sbrain/home/knowledge/pro /srv/sbrain/home/knowledge/perso
+# The owner's knowledge repository and the agents' only memory (D-279, D-337): the main agent works at its root, a
+# Project Lead in projects/<slug>/. sbrain serve adds the layout (SOUL, USER, MEMORY, STYLE, notes/, people/, …) and
+# the first commit at boot.
+install -d -m 0750 -o sbrain -g sbrain /srv/sbrain/home/knowledge
 [ -d /srv/sbrain/home/knowledge/.git ] || sudo -u sbrain -H git -C /srv/sbrain/home/knowledge init -q
 install -d -m 0755 /etc/sbrain
 install -d -m 0750 -g sbrain /etc/sbrain/creds

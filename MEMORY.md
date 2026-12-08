@@ -18,12 +18,38 @@
 >   still need the owner's word, because they change what every agent believes (§8.4).
 > - **Retrieval is hybrid** (pgvector + pg_textsearch BM25, fused by RRF) behind one `memory_search` tool (§8.6).
 > - **Procedural memory is written by agents:** skills and procedures, with a curator (§8.1).
-> - Claude Code's auto memory points to a shared directory so every session, on the VPS or the Mac, sees what the
->   others learned.
+> - **`knowledge/` is the only memory folder (D-337).** Claude Code's auto-memory is off for every session
+>   (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`); what an agent learns goes into the repository, which is exported and backed
+>   up. *(Was: auto memory pointed to a shared directory, D-245.)*
 > - Text below that describes gate-only writers, session reads, labels or retention matrices is v1.1 history unless
 >   marked as built and still true.
 
 ### 8.1 Layers mapped to stores
+
+*As built (step 4b, D-337).* `<instance>/knowledge` is a git repository and the agents' only memory folder. `sbrain
+serve` creates what is missing of this layout at boot and never overwrites a file (`harness/knowledge.ts`):
+
+```
+knowledge/
+  SOUL.md                 # the main agent's voice and persona (owner-edited; the curator never edits it)
+  USER.md                 # the owner card
+  MEMORY.md               # the index: "## Now" (active fronts), durable facts, pointers; "## Dormant" at the end
+  STYLE.md                # the owner's writing voice, for the Writer
+  notes/YYYY-MM-DD/<thread|mission|inbound>-<id>.md   # daily notes, one file per session
+  people/<name>.md        # one per person; first line `sbrain-entity: <uuid>` binds it to the entity
+  topics/<topic>.md       # durable topic files (work areas, personal areas, decisions, open questions)
+  procedures/  research/
+  projects/<slug>/
+    PROJECT.md            # the Lead's index ("## Now" … "## Dormant"); created by `project add` and at boot
+    notes/YYYY-MM-DD/<id>.md
+  .sbrain/watermarks.json # the knowledge curator's watermarks, written by code with the merge they describe
+```
+
+A person's file is found by code from its entity line, never by its name (`findPersonFile`, `ensurePersonFile`: a
+numeric suffix on a name collision). Project Leads keep the repository's `CLAUDE.md`/`AGENTS.md` for code rules; their
+memory is `projects/<slug>/`. `sbrain knowledge migrate` moves the step-2 dossiers `pro/LEAD.md` and `perso/LEAD.md` to
+`topics/work.md` and `topics/personal.md` (`git mv`, one commit, once). The table below is the v1.1 mapping; where it
+names `knowledge/personal/owner.md`, `LEAD.md` dossiers or style cards, read `USER.md`, `PROJECT.md` and `STYLE.md`.
 
 | Brief layer | Canonical store |
 |---|---|
@@ -41,7 +67,7 @@
 | Events, messages, transcripts | DB | pipeline |
 | Claims, evidence, transitions | DB | agents write through `memory_write`; confirmation rules in §8.4 |
 | Operational state | DB | orch and gate |
-| ADRs, RFCs, specs, dossiers, owner card, style cards, procedures | **git** `/srv/sbrain/knowledge` | agents use `doc.propose` (P1), which makes the gate write branch `proposals/<id>` with a sidecar label; the owner approves the merge. Dossier edits whose label is `owner`/`system` integrity and whose compartments do not exceed the target file's are batched into **one brief line**: "Runtime dossier: 3 edits (+41/−7) · [Review] [Merge all]" [graft:contrarian §7.6]. Edits with an untrusted label are **never batchable**: they carry an `external content` badge and need per-hunk review in the CLI (web cockpit from P3); an edit that widens the file's compartments is a declassification (R3). Merged untrusted hunks are recorded in the sidecar and rendered fenced `<untrusted>` in L1 (SEC-03) |
+| ADRs, RFCs, specs, dossiers, owner card, style cards, procedures; since D-337 every file of the layout in §8.1 (the agents' only memory) | **git** `/srv/sbrain/home/knowledge` | agents use `doc.propose` (P1), which makes the gate write branch `proposals/<id>` with a sidecar label; the owner approves the merge. Dossier edits whose label is `owner`/`system` integrity and whose compartments do not exceed the target file's are batched into **one brief line**: "Runtime dossier: 3 edits (+41/−7) · [Review] [Merge all]" [graft:contrarian §7.6]. Edits with an untrusted label are **never batchable**: they carry an `external content` badge and need per-hunk review in the CLI (web cockpit from P3); an edit that widens the file's compartments is a declassification (R3). Merged untrusted hunks are recorded in the sidecar and rendered fenced `<untrusted>` in L1 (SEC-03) |
 | Agent definitions, routing, models, mode cards, notify defaults | **git** `/srv/sbrain/system` | owner commits and deploys; no agent write path. *(v1.1 also kept security-relevant owner settings here, `telegram_allowed_domains` and the Telegram content ceiling in `system/policy/floors.yaml`; both the file and the settings were removed in step 2, D-256.)* |
 | Owner-tunable **attention** settings (interrupt senders, interrupt rules, after-hours list, focus schedule, decision windows, learned notify rules) | DB `owner_settings`, `interrupt_rules`, `notify_rules` | gate only, on an owner-authenticated command (§11.4); the key allowlist is attention-only |
 | Style learning (P1, D-78) | style cards keyed by `(lang, register, relationship_class)` in git; exemplar pool = opted-in owner outbound events | exemplars are retrieved deterministically (same recipient, then relationship class, then lang/register; ranked by recency and length similarity). A weekly `style.refresh` step diffs `approved_edited` drafts against the sent text, proposes style-card edits via `doc.propose`, and adds owner-edited finals to the exemplar pool. Metric: edit distance of approved drafts (should fall), next to the monthly blind A/B |

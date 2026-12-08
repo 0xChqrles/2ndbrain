@@ -142,7 +142,8 @@ describe('claude-cli engine', () => {
     expect(rec.env['ANTHROPIC_BASE_URL']).toBe('http://127.0.0.1:9');
     expect(rec.env['ANTHROPIC_CUSTOM_HEADERS']).toBe(`x-sbrain-session: ${AUTH.sessionToken}`);
     expect(rec.env['CLAUDE_CODE_OAUTH_TOKEN']).toBe('sk-ant-oat01-test');
-    expect(rec.env).toMatchObject({ CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1' });
+    expect(rec.env).toMatchObject({ CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1',
+      CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' }); // knowledge/ is the only memory (D-337)
     expect(rec.env['ANTHROPIC_API_KEY']).toBeUndefined();
     const sbrainVars = Object.keys(rec.env).filter((k) => k.startsWith('SBRAIN_') || k.startsWith('PG'));
     expect(sbrainVars).toEqual([]);

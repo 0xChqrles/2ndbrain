@@ -1,9 +1,10 @@
 // `sbrain <command>`: the owner/ops CLI (ARCHITECTURE.md §13.1, §13.4). So far: `migrate`, `trace`,
 // `telegram login`, `halt`, `resume`, `sim` (the synthetic-world driver, src/cli/sim.ts), `replay` (the scenario
 // harness, src/cli/replay.ts), `eval` (the eval suites, src/cli/eval.ts), `attach` (the owner's Lead session,
-// src/cli/attach.ts), `project` (real repos, src/cli/project.ts), `export` / `import` / `forget` (memory operations,
-// src/cli/memory-ops.ts), `source` / `route` (real sources and conversation rules, src/cli/source.ts), `topics` (the
-// cockpit's forum topics, src/cli/topics.ts) and the ops commands (src/cli/ops.ts).
+// src/cli/attach.ts), `project` (real repos, src/cli/project.ts), `knowledge migrate` (src/harness/knowledge.ts),
+// `export` / `import` / `forget` (memory operations, src/cli/memory-ops.ts), `source` / `route` (real sources and
+// conversation rules, src/cli/source.ts), `topics` (the cockpit's forum topics, src/cli/topics.ts) and the ops
+// commands (src/cli/ops.ts).
 
 import { createLogger } from '../core/log.js';
 import type { EntryMain } from '../core/entry.js';
@@ -75,6 +76,8 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
            project add <name> --repo <owner>/<repo> [--domain personal|work] [--url <git url>]   mirror a real
                             repo and register the project and its Lead pl:<name>
            project sync [<name>]   fetch the projects' mirrors
+           knowledge migrate   move the step-2 dossiers pro/LEAD.md and perso/LEAD.md of the knowledge repository to
+                            topics/work.md and topics/personal.md (git mv and one commit; a second run moves nothing)
            source add <id> --connector slack|telegram_user --account <ref> --domain work|personal [--scope <s>]
                             register a real source (D-260): its events are triaged; scope project:<name>
                             (default: main). source list: every source
@@ -155,6 +158,8 @@ export const main: EntryMain = async (argv) => {
     case 'source':
     case 'route':
       return runSourceCommand(command, argv.slice(1));
+    case 'knowledge':
+      return runKnowledgeCommand(argv.slice(1));
     case 'topics':
       return runTopicsCommand(argv.slice(1));
     case 'codex':
@@ -316,6 +321,21 @@ async function runSimCommand(argv: readonly string[]): Promise<number> {
   }
 }
 
+async function runKnowledgeCommand(argv: readonly string[]): Promise<number> {
+  if (argv.length !== 1 || argv[0] !== 'migrate') {
+    process.stderr.write('usage: sbrain knowledge migrate\n');
+    return 64;
+  }
+  const { loadInstanceConfig } = await import('../core/config.js');
+  const { migrateKnowledge } = await import('../harness/knowledge.js');
+  const r = migrateKnowledge(loadInstanceConfig().knowledgeDir);
+  for (const m of r.moved) process.stdout.write(`moved ${m.from} -> ${m.to}\n`);
+  for (const s of r.skipped) process.stdout.write(`left ${s.from}: ${s.reason}\n`);
+  if (r.moved.length === 0 && r.skipped.length === 0 && r.error === null) process.stdout.write('nothing to move\n');
+  if (r.error !== null) process.stderr.write(`knowledge migrate failed: ${r.error}\n`);
+  return r.error === null ? 0 : 1;
+}
+
 async function runProjectCommand(argv: readonly string[]): Promise<number> {
   const { runProject, PROJECT_USAGE } = await import('./project.js');
   if (argv.length === 0 || argv[0] === 'help') {
@@ -328,7 +348,7 @@ async function runProjectCommand(argv: readonly string[]): Promise<number> {
   const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_deploy', max: 2 });
   try {
     return await runProject(argv, sql, { out: (l) => process.stdout.write(`${l}\n`), err: (l) => process.stderr.write(`${l}\n`),
-      mirrorsDir: cfg.mirrorsDir, systemDir: systemDirPath(cfg) });
+      mirrorsDir: cfg.mirrorsDir, systemDir: systemDirPath(cfg), knowledgeDir: cfg.knowledgeDir });
   } finally {
     await sql.end();
   }

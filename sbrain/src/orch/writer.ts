@@ -4,26 +4,21 @@
 // first `ok` output (runStep) and the Writer is called once per draft. Gemini only (models.yaml `writer`): a Writer
 // error fails the call, and nothing else writes the text.
 
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { JsonObject } from '../core/hash.js';
 import { WriterOutput } from '../core/protocol.js';
 import type { WriterCall, WriterHook } from '../gate/drafts.js';
+import { findPersonFile } from '../harness/knowledge.js';
 import { StepError } from '../runner/engine.js';
 import { DeferJobError } from './jobs.js';
 import type { WriterInput } from './ports.js';
 import { runStep, threadMessages, type OrchDeps } from './support.js';
 
-/** A person's file in `<knowledge>/people/`: the one whose first line is `sbrain-entity: <id>` (plan K2), or null. */
+/** A person's file in `<knowledge>/people/`, found by its entity line (plan K2): its text, or null. */
 export function personFile(knowledgeDir: string | null, entityId: string): string | null {
-  if (knowledgeDir === null) return null;
-  const dir = join(knowledgeDir, 'people');
-  if (!existsSync(dir)) return null;
-  for (const f of readdirSync(dir).filter((n) => n.endsWith('.md')).sort()) {
-    const text = readFileSync(join(dir, f), 'utf8');
-    if ((text.split('\n', 1)[0] ?? '').trim() === `sbrain-entity: ${entityId}`) return text;
-  }
-  return null;
+  const rel = knowledgeDir === null ? null : findPersonFile(knowledgeDir, entityId);
+  return knowledgeDir === null || rel === null ? null : readFileSync(join(knowledgeDir, rel), 'utf8');
 }
 
 /** The Writer's input for one draft (plan W3). */

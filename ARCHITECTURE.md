@@ -238,8 +238,12 @@ const options = {
 ```
 
 - **Tools:** everything Claude Code has, including Bash, Write, Edit, WebFetch, WebSearch, Agent and Workflow.
-- **Workspaces:** Leads work on writable worktrees of the real repos. Lead Pro and Lead Perso work in
-  `knowledge/pro/` and `knowledge/perso/` plus whatever they need on the machine.
+- **Workspaces:** Leads work on writable worktrees of the real repos; their memory is `knowledge/projects/<slug>/`.
+  The main agent works at the root of `knowledge/` (MEMORY §8.1), plus whatever it needs on the machine.
+- **Auto-memory off (D-337):** every Claude session and step runs with `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`
+  (`sessionEnv`, `claudeEnv`), so nothing an agent learns lands in the CLI's config directory, outside the export and
+  the backup; `knowledge/` is the only memory folder [UNVERIFIED on the pinned 2.1.332; the 2.1.339 binary reads the
+  variable]. Codex has no equivalent that we found [UNVERIFIED].
 - **Run token:** the bearer on the MCP endpoint identifies the run, for the trace and the ledger. It is not a
   capability: every agent may call every tool. A session has no expiry: it ends when its run ends (`closed_at`, boot
   recovery) or when the owner revokes it (`revoked_at`); `sessions.expires_at` is written NULL (D-317).

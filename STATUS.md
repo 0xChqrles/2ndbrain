@@ -23,6 +23,12 @@ session built from the shared `knowledge/` folder; it pulls the memory part of s
 finishes step 3 (the VPS is chosen and being provisioned, Q4; Tailscale and deploy per `deploy/README.md`) and runs
 the step 2 and step 4 live checks below there, on the real accounts. Step 2 was merged in PR #82 on 2026-12-07.
 
+**Owner live checks for step 4b so far** (built on branch `main-agent-memory`, not deployed) [UNVERIFIED]:
+
+- *No auto-memory directory* (D-337): after a few owner turns and an inbound session on the VPS, no `memory/`
+  directory under `<config dir>/projects/*/` of the lanes' config dirs (`CLAUDE_CONFIG_DIR`, else `~/.claude` of the
+  sbrain user); then `sbrain knowledge migrate` once, if `pro/LEAD.md` or `perso/LEAD.md` exist.
+
 ### Step 2, "Unblock" (built 2026-12-05 on branch `unblock`, merged in PR #82 on 2026-12-07; plan `docs/plans/step2-unblock.md`; D-249 to D-284)
 
 **What it built** (the plan's 18 commits plus their review-fix commits, each green on its own; migrations

@@ -85,7 +85,8 @@ describe('claude-cli launch (D-242)', () => {
     expect(env['CLAUDE_CONFIG_DIR']).toBe('/lanes/a');
     // Everything else is the parent's: agents may use sbrain's config and the owner's tools (D-241).
     expect(env).toMatchObject({ PATH: '/usr/bin', HOME: '/home/o', SBRAIN_CRED_DB_URL: 'postgres://sbrain:pw@h/db', GH_TOKEN: 'gh', SHELL: '/bin/bash' });
-    for (const k of ['ENABLE_TOOL_SEARCH', 'CLAUDE_CODE_DISABLE_AUTO_MEMORY', 'ENABLE_CLAUDEAI_MCP_SERVERS', 'DISABLE_AUTO_COMPACT']) expect(env[k], k).toBeUndefined();
+    for (const k of ['ENABLE_TOOL_SEARCH', 'ENABLE_CLAUDEAI_MCP_SERVERS', 'DISABLE_AUTO_COMPACT']) expect(env[k], k).toBeUndefined();
+    expect(env['CLAUDE_CODE_DISABLE_AUTO_MEMORY']).toBe('1'); // knowledge/ is the only memory (D-337)
     expect(STRIPPED_ENV).toContain('ANTHROPIC_API_KEY');
   });
 
@@ -196,6 +197,39 @@ describe('claude-cli engine on the host, against a stand-in claude', () => {
     expect(seen.env['CLAUDE_CODE_OAUTH_TOKEN']).toBe(OAUTH);
     expect(seen.env['ANTHROPIC_API_KEY']).toBeUndefined();
     expect(seen.env['PATH']).toBe(process.env['PATH']);
+  });
+
+  it('auto-memory is off: a session in knowledge/ leaves no memory directory under the config dir (D-337)', async () => {
+    // A stand-in that does what Claude Code's auto-memory does unless the variable is set: it writes
+    // <config dir>/projects/<cwd with every non-alphanumeric character as ->/memory/MEMORY.md.
+    const bin = standIn('claude-automemory', `
+      const fs = require('node:fs');
+      const path = require('node:path');
+      process.stdin.resume();
+      process.stdin.on('end', () => {
+        if (process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY !== '1') {
+          const dir = path.join(process.env.CLAUDE_CONFIG_DIR, 'projects', process.cwd().replace(/[^a-zA-Z0-9]/g, '-'), 'memory');
+          fs.mkdirSync(dir, { recursive: true });
+          fs.writeFileSync(path.join(dir, 'MEMORY.md'), 'learned');
+        }
+        process.stdout.write(${JSON.stringify(`${STREAM}
+`)});
+      });`);
+    const cwd = join(scratch, 'automemory', 'knowledge');
+    const configDir = join(scratch, 'automemory', 'config');
+    mkdirSync(cwd, { recursive: true });
+    mkdirSync(configDir, { recursive: true });
+    const memoryDirs = (): string[] => existsSync(join(configDir, 'projects'))
+      ? readdirSync(join(configDir, 'projects')).filter((d) => existsSync(join(configDir, 'projects', d, 'memory'))) : [];
+    const lp = leadProcess({ ...ENGINE, claudeBin: bin }, { mcpUrl: 'http://127.0.0.1:8791/mcp', mode: 'quick', systemAppend: 's',
+      sessionToken: TOKEN, cwd, parentEnv: { ...process.env, CLAUDE_CONFIG_DIR: configDir } });
+    expect(lp.configDir).toBe(configDir);
+    expect((await runHeadless(lp, { prompt: 'q?', idleMs: 10_000, secrets: [TOKEN] })).exitCode).toBe(0);
+    expect(memoryDirs()).toEqual([]);
+    // The stand-in does write one when the variable is missing, so the check above can fail.
+    const { CLAUDE_CODE_DISABLE_AUTO_MEMORY: _off, ...on } = lp.env;
+    expect((await runHeadless({ ...lp, env: on }, { prompt: 'q?', idleMs: 10_000, secrets: [TOKEN] })).exitCode).toBe(0);
+    expect(memoryDirs()).toHaveLength(1);
   });
 
   it('halt kills the session\'s whole process tree within 1 s, without the DB: children, a detached grandchild, an orphan in the group', async () => {

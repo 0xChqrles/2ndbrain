@@ -94,7 +94,8 @@ describe.skipIf(!TEST_DB_URL)('sbrain project (live database)', () => {
   let db: FreshDb;
   const mirrors = join(scratch, 'mirrors-db');
   const lines: string[] = [];
-  const io = { out: (l: string) => lines.push(l), err: (l: string) => lines.push(l), mirrorsDir: mirrors, systemDir: SYSTEM_DIR };
+  const io = { out: (l: string) => lines.push(l), err: (l: string) => lines.push(l), mirrorsDir: mirrors, systemDir: SYSTEM_DIR,
+    knowledgeDir: join(scratch, 'knowledge') };
   let up: ReturnType<typeof upstream>;
 
   beforeAll(async () => {
@@ -122,13 +123,15 @@ describe.skipIf(!TEST_DB_URL)('sbrain project (live database)', () => {
       SELECT role, runtime, def, def_sha, status FROM agents WHERE id = 'pl:2ndbrain'`;
     expect(agent).toEqual({ role: 'lead', runtime: 'agent', def, def_sha: sha256(canonicalJson(def)).toString('hex'), status: 'active' });
     expect(def).toMatchObject({ file: 'system/agents/pl-template.md', project: '2ndbrain', domain: 'personal' });
-    expect(lines.at(-1)).toMatch(/^project 2ndbrain created .*; lead pl:2ndbrain; mirror cloned at /);
+    expect(lines.at(-1)).toMatch(/^project 2ndbrain created .*; lead pl:2ndbrain; mirror cloned at .*; projects\/2ndbrain\/PROJECT\.md created$/);
+    // The Lead's memory folder (D-337).
+    expect(readFileSync(join(scratch, 'knowledge', 'projects', '2ndbrain', 'PROJECT.md'), 'utf8')).toMatch(/^# 2ndbrain\n[\s\S]*## Now\n/);
 
     // The owner describes the project; a re-run updates the repo fields and keeps that.
     await db.sql`UPDATE entities SET attrs = attrs || '{"description": "The owner''s agent OS"}' WHERE id = ${p?.id ?? null}`;
     const head = up.commit('CHANGELOG.md', 'x\n');
     expect(await runProject(argv, db.sql, io)).toBe(0);
-    expect(lines.at(-1)).toMatch(/^project 2ndbrain updated .*; mirror fetched/);
+    expect(lines.at(-1)).toMatch(/^project 2ndbrain updated .*; mirror fetched [^;]*$/); // PROJECT.md is never rewritten
     expect(gitIn(dir, 'rev-parse', 'refs/remotes/origin/main')).toBe(head);
     const rows = await db.sql<{ id: string; description: string }[]>`
       SELECT id, attrs->>'description' AS description FROM entities WHERE kind = 'project' AND name = '2ndbrain'`;

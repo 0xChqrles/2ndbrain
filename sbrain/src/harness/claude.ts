@@ -146,6 +146,9 @@ export function sessionEnv(o: { parentEnv: NodeJS.ProcessEnv; laneEnv?: Readonly
     // to other Anthropic endpoints. The CLI stays at its pinned version.
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
     DISABLE_AUTOUPDATER: '1',
+    // `knowledge/` is the agents' only memory (D-337): Claude Code's auto-memory would land in the config dir, outside
+    // the repository, neither exported nor backed up.
+    CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
   };
 }
 

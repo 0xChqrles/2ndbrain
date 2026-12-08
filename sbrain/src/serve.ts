@@ -22,7 +22,7 @@
 // One serve per database (D-113): it holds an advisory lock for its life, and at boot recovers what a dead
 // predecessor left in flight (jobs, runs, sessions, executions; #17, ARCHITECTURE.md §13.2 "Crash points"),
 // then loads the agent definitions (system/agents/*.md) into `agents` (orch/agents.ts, plan A5) and makes sure the
-// knowledge repository exists (a git repo with pro/ and perso/, harness/knowledge.ts, plan A6).
+// knowledge repository has its layout (SOUL, USER, MEMORY, STYLE, notes/, people/, …, harness/knowledge.ts, D-337).
 //
 // One GateDeps object (registry, owner time zone, halt sentinel, clock) is shared by orch, the cockpit and the MCP
 // endpoint: the card the cockpit re-renders must hash like the one the proposer stored. SIGTERM/SIGINT stop it:
@@ -68,6 +68,7 @@ import type { Models } from './runner/models.js';
 import { pgMeterStore } from './llmproxy/store.js';
 import type { Notifier, OwnerTurnPort } from './orch/ports.js';
 import { ensureKnowledgeRepo } from './harness/knowledge.js';
+import { listProjects } from './orch/projects.js';
 import { reindex } from './orch/knowledge.js';
 import { requeueOrphanedJobs } from './orch/jobs.js';
 import { startOrch, type StartOrchOptions } from './orch/start.js';
@@ -90,7 +91,7 @@ export interface ServeOptions {
   mirrorsDir: string;
   /**
    * The knowledge repository (plan A6); default `<dataDir>/../knowledge`. Given explicitly (`sbrain serve` does), boot
-   * creates it when missing: a git repository with `pro/` and `perso/` (harness/knowledge.ts, D-279).
+   * creates what is missing of its layout and of each real project's `projects/<slug>/` (harness/knowledge.ts, D-337).
    */
   knowledgeDir?: string;
   /**
@@ -262,7 +263,9 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     for (const e of agents.errors) log.error('agent definition skipped', { error: e.slice(0, 300) });
     log.info('agents loaded', { agents: agents.loaded.join(',') });
     if (o.knowledgeDir !== undefined) {
-      const k = ensureKnowledgeRepo(o.knowledgeDir);
+      // The layout, and each real project's memory folder (D-337); synthetic projects get none.
+      const projects = (await listProjects(sql)).filter((p) => p.domain !== 'synthetic').map((p) => p.name);
+      const k = ensureKnowledgeRepo(o.knowledgeDir, { projects });
       if (k.created.length > 0 || k.error !== null) log.info('knowledge repository', { created: k.created.join(','), error: k.error });
       // Its search index (D-336), brought to HEAD before the first session; the sweep keeps it there.
       await reindex(sql, o.knowledgeDir).catch((err: unknown) =>

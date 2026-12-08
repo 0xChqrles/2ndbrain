@@ -1,14 +1,16 @@
-// The knowledge repository (plan A6; D-279): `sbrain serve` creates `<instance>/knowledge` as a git repository with
-// `pro/` and `perso/`, where Lead Pro and Lead Perso work (agentWorkdir resolves their definitions' workdir there).
+// The knowledge repository (D-279, D-337): `sbrain serve` creates `<instance>/knowledge` as a git repository with the
+// memory layout (MEMORY.md §8.1); `sbrain knowledge migrate` moves the step-2 dossiers to `topics/`; a person's file is
+// found by its entity line. Then the search index over it (D-336).
 
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { agentWorkdir, readAgentDefinitions } from '../src/core/agents.js';
-import { ensureKnowledgeRepo } from '../src/harness/knowledge.js';
+import { ensureKnowledgeRepo, ensurePersonFile, ensureProjectDir, findPersonFile, migrateKnowledge, personSlug }
+  from '../src/harness/knowledge.js';
 import { fileScope, reindex, splitSections } from '../src/orch/knowledge.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 
@@ -17,20 +19,30 @@ const tmp = mkdtempSync(join(tmpdir(), 'sbrain-knowledge-'));
 const git = (dir: string, ...args: string[]): string =>
   spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8' }).stdout.trim();
 
+const LAYOUT = ['.sbrain/watermarks.json', 'MEMORY.md', 'SOUL.md', 'STYLE.md', 'USER.md', 'notes/.gitkeep', 'people/.gitkeep',
+  'procedures/.gitkeep', 'projects/.gitkeep', 'research/.gitkeep', 'topics/.gitkeep'];
+
 describe('knowledge repository', () => {
   afterAll(() => rmSync(tmp, { recursive: true, force: true }));
 
-  it('creates the repository with pro/ and perso/ dossiers and one commit, then leaves it alone', () => {
+  it('a fresh directory gets the layout and one commit; then it is left alone', () => {
     const dir = join(tmp, 'a', 'knowledge');
-    const first = ensureKnowledgeRepo(dir);
-    expect(first).toEqual({ created: ['README.md', 'pro/LEAD.md', 'perso/LEAD.md', '.git', 'HEAD'], error: null });
-    expect(git(dir, 'log', '--format=%an %s')).toBe('sbrain Knowledge repository: README, pro/ and perso/ dossiers');
-    expect(git(dir, 'ls-files').split('\n').sort()).toEqual(['README.md', 'perso/LEAD.md', 'pro/LEAD.md']);
+    const first = ensureKnowledgeRepo(dir, { projects: ['atlas'] });
+    expect(first).toEqual({ created: ['SOUL.md', 'USER.md', 'MEMORY.md', 'STYLE.md', '.sbrain/watermarks.json', 'notes/', 'people/',
+      'topics/', 'procedures/', 'research/', 'projects/', 'projects/atlas/PROJECT.md', '.git', 'HEAD'], error: null });
+    expect(git(dir, 'log', '--format=%an %s')).toBe('sbrain Knowledge repository: the memory layout');
+    expect(git(dir, 'ls-files').split('\n').sort()).toEqual([...LAYOUT, 'projects/atlas/PROJECT.md'].sort());
+    expect(readFileSync(join(dir, 'MEMORY.md'), 'utf8')).toMatch(/\n## Now\n\n## Dormant\n$/);
+    expect(readFileSync(join(dir, 'projects', 'atlas', 'PROJECT.md'), 'utf8')).toMatch(/^# atlas\n[\s\S]*## Now\n\n## Dormant\n$/);
+    expect(JSON.parse(readFileSync(join(dir, '.sbrain', 'watermarks.json'), 'utf8'))).toEqual({});
     // An agent's edits and commits are never touched again.
-    writeFileSync(join(dir, 'perso', 'LEAD.md'), '# Lead Perso\n\nDentist: Tuesday 9:30.\n');
-    expect(ensureKnowledgeRepo(dir)).toEqual({ created: [], error: null });
-    expect(readFileSync(join(dir, 'perso', 'LEAD.md'), 'utf8')).toMatch(/Dentist/);
+    writeFileSync(join(dir, 'MEMORY.md'), '# Memory\n\n## Now\n- Dentist: Tuesday 9:30.\n');
+    expect(ensureKnowledgeRepo(dir, { projects: ['atlas'] })).toEqual({ created: [], error: null });
+    expect(readFileSync(join(dir, 'MEMORY.md'), 'utf8')).toMatch(/Dentist/);
     expect(git(dir, 'rev-list', '--count', 'HEAD')).toBe('1');
+    // A project added later gets its folder, uncommitted, like an agent's edit; a second call creates nothing.
+    expect(ensureProjectDir(dir, 'beacon')).toBe('projects/beacon/PROJECT.md');
+    expect(ensureProjectDir(dir, 'beacon')).toBeNull();
   });
 
   it('commits into a repository provision.sh only initialized, and never into one with history', () => {
@@ -38,11 +50,53 @@ describe('knowledge repository', () => {
     mkdirSync(dir, { recursive: true });
     spawnSync('git', ['-C', dir, 'init', '-q']);
     writeFileSync(join(dir, 'notes.md'), 'mine\n');
-    expect(ensureKnowledgeRepo(dir).created).toEqual(['README.md', 'pro/LEAD.md', 'perso/LEAD.md', 'HEAD']);
+    expect(ensureKnowledgeRepo(dir).created).toContain('HEAD');
     expect(git(dir, 'ls-files')).toContain('notes.md');
-    rmSync(join(dir, 'pro'), { recursive: true });
-    expect(ensureKnowledgeRepo(dir)).toEqual({ created: ['pro/LEAD.md'], error: null }); // the file is back, uncommitted
+    rmSync(join(dir, 'STYLE.md'));
+    expect(ensureKnowledgeRepo(dir)).toEqual({ created: ['STYLE.md'], error: null }); // the file is back, uncommitted
     expect(git(dir, 'rev-list', '--count', 'HEAD')).toBe('1');
+  });
+
+  it('knowledge migrate moves the two step-2 dossiers to topics/ with git mv, once', () => {
+    const dir = join(tmp, 'm');
+    mkdirSync(join(dir, 'pro'), { recursive: true });
+    mkdirSync(join(dir, 'perso'), { recursive: true });
+    writeFileSync(join(dir, 'pro', 'LEAD.md'), '# Lead Pro\n\nQuarterly review on Friday.\n');
+    writeFileSync(join(dir, 'perso', 'LEAD.md'), '# Lead Perso\n\nDentist: Tuesday 9:30.\n');
+    expect(ensureKnowledgeRepo(dir).error).toBeNull(); // the step-2 repository, committed with its dossiers
+    writeFileSync(join(dir, 'perso', 'LEAD.md'), '# Lead Perso\n\nDentist: Tuesday 9:30.\nGym: Thursday.\n'); // uncommitted edit
+    writeFileSync(join(dir, 'scratch.md'), 'an agent\'s pending edit\n');
+    const r = migrateKnowledge(dir);
+    expect(r).toEqual({ moved: [{ from: 'pro/LEAD.md', to: 'topics/work.md' }, { from: 'perso/LEAD.md', to: 'topics/personal.md' }],
+      skipped: [], error: null });
+    expect(readFileSync(join(dir, 'topics', 'personal.md'), 'utf8')).toMatch(/Gym/);
+    expect(existsSync(join(dir, 'pro'))).toBe(false);
+    expect(existsSync(join(dir, 'perso'))).toBe(false);
+    expect(git(dir, 'rev-list', '--count', 'HEAD')).toBe('2');
+    const shown = git(dir, 'show', '--name-status', '--format=%s', 'HEAD');
+    expect(shown).toMatch(/^Knowledge: the Lead dossiers move to topics\//);
+    expect(shown).toMatch(/^R100\tpro\/LEAD\.md\ttopics\/work\.md$/m);
+    expect(shown).toMatch(/^R\d+\tperso\/LEAD\.md\ttopics\/personal\.md$/m); // a rename, with the pending edit
+    expect(git(dir, 'status', '--porcelain')).toBe('?? scratch.md'); // the move only; other edits stay pending
+    expect(migrateKnowledge(dir)).toEqual({ moved: [], skipped: [], error: null });
+    expect(git(dir, 'rev-list', '--count', 'HEAD')).toBe('2');
+  });
+
+  it('a person\'s file is found by its entity line, never by its name; a collision gets a suffix', () => {
+    const dir = join(tmp, 'p');
+    ensureKnowledgeRepo(dir);
+    const sam = '0190e7a0-0000-7000-8000-0000000000a1';
+    const other = '0190e7a0-0000-7000-8000-0000000000a2';
+    expect(personSlug('Zoë Ångström-Lee')).toBe('zoe-angstrom-lee');
+    expect(personSlug('  ')).toBe('person');
+    expect(findPersonFile(dir, sam)).toBeNull();
+    expect(ensurePersonFile(dir, sam, 'Sam Doe')).toBe('people/sam-doe.md');
+    expect(readFileSync(join(dir, 'people', 'sam-doe.md'), 'utf8')).toBe(`sbrain-entity: ${sam}\n# Sam Doe\n`);
+    expect(ensurePersonFile(dir, sam, 'Samuel Doe')).toBe('people/sam-doe.md'); // a new name finds the same file
+    expect(ensurePersonFile(dir, other, 'Sam Doe')).toBe('people/sam-doe-2.md');
+    // An agent may rename the file: the entity line still finds it.
+    spawnSync('mv', [join(dir, 'people', 'sam-doe.md'), join(dir, 'people', 'sam.md')]);
+    expect(findPersonFile(dir, sam.toUpperCase())).toBe('people/sam.md');
   });
 
   it('the main agent works at the knowledge root; a workdir under knowledge/ resolves there', () => {
@@ -50,7 +104,7 @@ describe('knowledge repository', () => {
     const dirs = { knowledgeDir: '/srv/sbrain/home/knowledge', dataDir: '/srv/sbrain/home/data' };
     const workdir = (id: string): string => agentWorkdir(id, defs.find((d) => d.def.id === id)?.def.workdir, dirs);
     expect(workdir('main')).toBe('/srv/sbrain/home/knowledge');
-    expect(agentWorkdir('x', 'knowledge/pro', dirs)).toBe('/srv/sbrain/home/knowledge/pro');
+    expect(agentWorkdir('x', 'knowledge/projects/atlas', dirs)).toBe('/srv/sbrain/home/knowledge/projects/atlas');
     expect(agentWorkdir('x', null, dirs)).toBe('/srv/sbrain/home/data/agents/x');
   });
 });

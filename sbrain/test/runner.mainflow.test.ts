@@ -1,7 +1,7 @@
 // The M0 main flow's steps on recorded traffic (ROADMAP.md §15.1 steps 3 and 7; D-74), called through the same ports
-// orch uses (src/orch/ports.ts, implemented by src/runner/ports.ts): Alex's message → QReader.classify, and a recorded
-// ContentSpec (the deleted CoS step's, D-329) → WriterStep.draft. CI replays the cassettes in
-// fixtures/synthetic/cassettes/steps/; a miss fails closed.
+// orch uses (src/orch/ports.ts, implemented by src/runner/ports.ts): Alex's message → QReader.classify, and an agent's
+// brief → WriterStep.draft (D-333). CI replays the cassettes in fixtures/synthetic/cassettes/steps/; a miss fails
+// closed. The Writer's cassette is hand-written (its `note`) until the live re-record (plan step 4b commit 22).
 //
 // Recording (live: one Opus and one or two Gemini calls), from the repo root in a Node 24 container
 // with the Claude CLI available and Postgres reachable:
@@ -23,13 +23,12 @@ import { createCassetteEngine } from '../src/runner/cassette.js';
 import type { StepEngine } from '../src/runner/engine.js';
 import { liveEngine } from '../src/runner/main.js';
 import { createStepPorts } from '../src/runner/ports.js';
-import type { StyleHints } from '../src/runner/steps/writer.js';
 import { freshDb, type FreshDb } from './support/db.js';
 
 const FIXTURES = new URL('../../fixtures/synthetic/', import.meta.url);
 const CASSETTES = fileURLToPath(new URL('cassettes/steps/', FIXTURES));
 const INPUTS = JSON.parse(readFileSync(new URL('steps/main-flow.json', FIXTURES), 'utf8')) as
-  { candidates: QReadCandidates; event: QReadEvent; writer: Omit<WriterInput, 'caseId' | 'revision'>; style: StyleHints };
+  { candidates: QReadCandidates; event: QReadEvent; writer: WriterInput };
 /** `1`: re-record every step. `update`: record only the steps with no cassette (e.g. after a charter edit). */
 const RECORD_MODE = process.env['SBRAIN_RECORD_CASSETTES'];
 const RECORD = RECORD_MODE === '1' || RECORD_MODE === 'update';
@@ -64,8 +63,8 @@ describe('main flow steps through the orch ports (cassettes)', () => {
     await db?.drop();
   });
 
-  it('reads the ask and drafts the answer within the spec', async () => {
-    const steps = createStepPorts(engine, { style: () => INPUTS.style });
+  it('reads the ask and drafts the answer from a brief', async () => {
+    const steps = createStepPorts(engine);
 
     const q = await steps.qreader.classify(INPUTS.event, INPUTS.candidates, auth);
     expect(q).toMatchObject({ v: 1, kind: 'request', topic: 'technical', project: 'runtime' });
@@ -74,7 +73,7 @@ describe('main flow steps through the orch ports (cassettes)', () => {
     expect(ask?.due_text).toMatch(/friday/i);
     expect(INPUTS.event.text).toContain(ask?.quote ?? '\0');
 
-    const draft = await steps.writer.draft({ caseId: 'case-synthetic-1', revision: 0, ...INPUTS.writer }, auth);
+    const draft = await steps.writer.draft(INPUTS.writer, auth);
     expect(draft.text).not.toMatch(/\b(needs?|asks?|wants?|tell|let) Alex\b|\bAlex (needs|should|wants|has|is|asked|to confirm)\b/i);
     expect(draft.v).toBe(1);
 

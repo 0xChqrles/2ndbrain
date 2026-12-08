@@ -92,29 +92,6 @@ export function qreadSchemaFor(candidates: { projects: readonly string[]; people
   });
 }
 
-// ─────────────────────────────── ContentSpec (the Writer's input until the Writer path, plan step 4b commit 6) ─────
-
-export const ContentSpec = z.object({
-  v: z.literal(1),
-  /** Who the reply is for (a person id from the input), for the Writer's register only. */
-  recipient: z.string(),
-  lang: z.enum(['en', 'fr']),
-  register: z.enum(['pro', 'casual']),
-  /** What the reply says: facts from the thread, nothing else (the Writer adds none). */
-  facts: z.array(z.string().min(1)),
-  /** What the owner commits to in the reply. Each one becomes a `commitment.record` on the card. */
-  commitments: z.array(z.object({
-    what: z.string().min(1),
-    /** The deadline as written in the thread ("by Friday"), resolved by orch; null = undated unless below. */
-    due_text: z.string().min(1).nullable(),
-    /** True: the commitment takes the ask's own resolved deadline (orch reads it from the case). */
-    use_ask_deadline: z.boolean(),
-  })),
-  /** The CoS's own plain reply, used when the Writer fails. */
-  plain_draft: z.string().min(1),
-});
-export type ContentSpec = z.infer<typeof ContentSpec>;
-
 // ─────────────────────────────── Writer (`writer`) ───────────────────────────────
 
 export const WriterOutput = z.object({

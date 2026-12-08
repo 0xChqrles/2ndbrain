@@ -71,11 +71,11 @@ const FLOWS: readonly Flow[] = ['main', 'followUp'];
 const flowOf = (s: Scenario): Flow => s.flow ?? 'main';
 
 /**
- * Points no flow reaches until their code changes: the Writer step, which no stage runs between the case pipeline's
- * deletion (D-329) and the Writer path (plan step 4b commits 6 and 7). Not run, and not required to be reached.
+ * Points no flow reaches until the scenarios call `message_draft` (plan step 4b commit 7): the Writer step and the
+ * stored draft (D-333). Not run, and not required to be reached; drafts.test.ts covers the re-run after a stored draft.
  */
 const RETIRING: ReadonlySet<CrashPoint> = new Set<CrashPoint>([
-  'orch.step.writer.after_model_call',
+  'orch.step.writer.after_model_call', 'gate.draft.after_store',
 ]);
 const LIVE_POINTS: readonly CrashPoint[] = CRASH_POINTS.filter((p) => !RETIRING.has(p));
 

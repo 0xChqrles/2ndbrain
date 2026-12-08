@@ -69,15 +69,14 @@ describe('pickLane: the rules', () => {
     expect(laneOf(pick('lead_thorough', ws))).toBe('claude-b/b'); // Fable
   });
 
-  it('walks the route\'s ladder: lead to claude-api, steps and missions to codex then claude-api, writer from Gemini to Opus', () => {
+  it('walks the route\'s ladder: lead to claude-api, steps and missions to codex then claude-api, writer on Gemini only', () => {
     const refused = [A(0.97, REJ), B(0.95, REJ)];
     expect(pick('lead', refused)).toMatchObject({ kind: 'lane', lane: 'claude-api', account: 'default', harness: 'claude', step: 1, utilization: null });
     // both plans refused, codex at 0.30: the mission runs on codex (plan M2's acceptance case)
     expect(pick('mission', [...refused, w('codex', 'main', '7d', 0.3)])).toMatchObject({ kind: 'lane', lane: 'codex', account: 'main',
       harness: 'codex', step: 1, model: { provider: 'openai', model: 'gpt-6.2-sol' }, effort: 'medium' });
     expect(pick('writer', [])).toMatchObject({ kind: 'lane', lane: 'gemini-api', harness: 'gemini', thinking: 'low' });
-    expect(pick('writer', [], { lanes: PLANS })).toMatchObject({ kind: 'lane', lane: 'claude-a', step: 1,
-      model: { model: 'claude-opus-5-5' } });
+    expect(pick('writer', [], { lanes: PLANS })).toMatchObject({ kind: 'queue' }); // no Gemini key: no Writer (D-333)
     // the step routes' codex rung is on (D-316), then the Console key
     expect(laneOf(pick('qreader', refused))).toBe('codex/main');
     expect(pick('qreader', refused, { lanes: { ...ALL, codex: [] } })).toMatchObject({ kind: 'lane', lane: 'claude-api', step: 2 });

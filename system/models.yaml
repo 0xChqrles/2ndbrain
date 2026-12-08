@@ -37,12 +37,9 @@ routes:
   lead:          {primary: anthropic/claude-opus-5-5, effort: medium, ladder: [claude-plans, claude-api]}
   lead_thorough: {primary: anthropic/claude-fable-5-2, effort: high, ladder: [claude-plans, claude-api]}
   # Outgoing drafts in the owner's voice, on the paid key: Gemini 4 Hydrogen, the tier below Neon (D-247; id from the
-  # API's model list 2026-12-07, D-311). No retry model: a transient Google error is retried once on Hydrogen, then
-  # the draft falls over to Opus on a plan, as on a refusal (no step runs the Writer until the Writer path, plan
-  # step 4b commits 6 and 7).
-  writer:   {primary: google/gemini-4-hydrogen, thinking: low,
-             ladder: [gemini-api, {lane: claude-plans, model: anthropic/claude-opus-5-5, effort: medium},
-                      {lane: claude-api, model: anthropic/claude-opus-5-5, effort: medium}]}
+  # API's model list 2026-12-07, D-311). No retry model: a transient Google error is retried once on Hydrogen. Gemini
+  # only (D-333): no Claude rung; a Writer error fails the `message_draft` call and nothing else writes the text.
+  writer:   {primary: google/gemini-4-hydrogen, thinking: low, ladder: [gemini-api]}
   # Missions: picked before the mission starts and pinned (D-305); the rung's model
   # and effort run its session. The §10.2 profiles (code, deepcode, ultracode) add mission_<profile> rows when built.
   mission:  {primary: anthropic/claude-opus-5-5, effort: medium,

@@ -9,10 +9,12 @@
 // tool; D-256): `memory_search` and `memory_get` (read-only), `memory_propose` (writes `proposed` /
 // `inferred` claims only, origin computed by the gate), `action_submit` (any registered action, ACTIONS §9.1: halt →
 // schema → queued at once in the outbox; no approval cards, D-241, D-318), and the agent
-// session tools of step 2 (§5.1, plan A7, D-277): `mission_start` (queued at once, §10.1), `notify_owner` (through the notifier). The tools that write orch's tables (missions, jobs, notifications) call orch
-// through `AgentTools` hooks (writer matrix, G10).
+// session tools of step 2 (§5.1, plan A7, D-277): `mission_start` (queued at once, §10.1), `notify_owner` (through the notifier),
+// and `message_draft` (the Writer's text for a message to a person, stored as a draft, gate/drafts.ts, D-333). The tools
+// that write orch's tables (missions, jobs, notifications) or run a model (the Writer) call orch through `AgentTools`
+// hooks (writer matrix, G10).
 //
-// Exactly-once for effecting tools (action_submit, mission_start, notify_owner): their idempotency key is derived from
+// Exactly-once for effecting tools (action_submit, mission_start, notify_owner, message_draft): their key is derived from
 // the calling activation, never random: (the session's agent, its run's trigger, or the session itself) plus the call (the agent's `idem`, else a hash of the arguments). A crashed activation's re-run gets a
 // new session under the same trigger, so the same call finds the first effect. No per-session call cap. Logs carry
 // ids, methods and outcomes only, never arguments or results (§13.1).
@@ -25,6 +27,7 @@ import { canonicalJson, sha256, type JsonObject } from '../core/hash.js';
 import { activationOf, effectKey } from './activation.js';
 import { isHalted, propose, sessionByToken, type GateDeps } from './gateway.js';
 import { ClaimDraft } from '../core/protocol.js';
+import { draftMessage, MessageDraftArgs, type WriterHook } from './drafts.js';
 import { proposeClaim } from './claims.js';
 import { memoryGet, memoryGetClaim, memorySearch, MEMORY_SEARCH_DEFAULT } from './memory.js';
 
@@ -33,7 +36,7 @@ export const MCP_SERVER_NAME = 'sbrain';
 /** Protocol revisions this server speaks; a request header naming another one gets 400 (the client falls back). */
 export const MCP_PROTOCOL_VERSIONS: readonly string[] = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 export const MCP_TOOLS = ['memory_search', 'memory_get', 'memory_propose', 'action_submit', 'mission_start',
-  'notify_owner'] as const;
+  'notify_owner', 'message_draft'] as const;
 export type McpToolName = (typeof MCP_TOOLS)[number];
 
 export type ToolResult<T extends object> = ({ ok: true } & T) | { ok: false; error: string };
@@ -48,6 +51,8 @@ export interface AgentTools {
     => Promise<ToolResult<{ mission_id: string; status: string; deduped: boolean }>>;
   notifyOwner?: (i: { sessionId: string; agentId: string; text: string; when: 'now' | 'brief'; urgent: boolean; dedupKey: string })
     => Promise<ToolResult<{ notification_id: string; delivery: string; deduped: boolean }>>;
+  /** Runs the Writer for one draft (orch/agenttools.ts); the gate stores the draft (gate/drafts.ts). */
+  draftMessage?: WriterHook;
 }
 
 export interface McpDeps {
@@ -190,6 +195,18 @@ const TOOL_DEFS: readonly ToolDef[] = [
       'same text twice in this turn is sent once. Do not use it to answer the owner in a conversation they are having with you.',
     ].join(' '),
     inputSchema: jsonSchema(NotifyOwnerArgs),
+  },
+  {
+    name: 'message_draft',
+    description: [
+      'Get the text of a message to a person (a reply on Slack or Telegram, a new message) from the Writer, in the',
+      'owner\'s voice: give a brief (what to say: the answer, the facts, any commitment and its deadline) and reply_to',
+      '(the event id of the message answered) or conversation (a conversation key, for a new message). You decide what to',
+      'say; the Writer decides how. Returns draft_id and text. Read it: to change it, call again with redo_of (the',
+      'draft id) and feedback (what to change); never edit the text yourself. The same call twice in this turn returns',
+      'the first draft; pass idem for a second message to the same place. Messages to the owner never need a draft.',
+    ].join(' '),
+    inputSchema: jsonSchema(MessageDraftArgs),
   },
 ];
 
@@ -380,6 +397,13 @@ export function createMcpServer(deps: McpDeps): Server {
       outcome(true, `${r.status}${r.deduped ? ' deduped' : ''}`);
       return rpcResult(id, toolText({ ok: true, proposal_id: r.proposalId, action_id: actionId,
         status: x?.status === 'approved' ? 'queued' : x?.status ?? r.status, deduped: r.deduped }));
+    }
+    if (tool.name === 'message_draft') {
+      const a = MessageDraftArgs.safeParse(args);
+      const r = !a.success ? { ok: false as const, error: 'invalid_arguments' }
+        : await draftMessage(deps.sql, deps.tools?.draftMessage, session, a.data);
+      outcome(r.ok, r.ok ? `v${r.version}${r.deduped ? ' deduped' : ''}` : r.error);
+      return rpcResult(id, toolText(r, !r.ok));
     }
     if (tool.name === 'mission_start' || tool.name === 'notify_owner') {
       const r = await orchTool(session, tool.name, args);

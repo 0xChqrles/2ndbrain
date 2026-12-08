@@ -37,12 +37,13 @@ describe('system/models.yaml', () => {
     expect(models.routes['review']).toMatchObject({ primary: null, rule: 'other_vendor' });
   });
 
-  it('ladders (plan L6, D-316): steps and missions → codex → claude-api, lead → claude-api, writer → Opus on a plan then the key', () => {
+  it('ladders (plan L6, D-316): steps and missions → codex → claude-api, lead → claude-api, writer on Gemini only (D-333)', () => {
     const lanes = (r: string) => models.routes[r]?.ladder.map((s) => `${s.lane}${s.enabled ? '' : ' (off)'}`);
     for (const r of ['qreader', 'recap', 'bulk', 'mission']) expect(lanes(r), r).toEqual(['claude-plans', 'codex', 'claude-api']);
     expect(lanes('lead')).toEqual(['claude-plans', 'claude-api']);
-    expect(lanes('writer')).toEqual(['gemini-api', 'claude-plans', 'claude-api']);
-    expect(models.routes['writer']?.ladder[1]).toMatchObject({ provider: 'anthropic', model: 'claude-opus-5-5', effort: 'medium' });
+    expect(lanes('writer')).toEqual(['gemini-api']);
+    // No Anthropic rung: a message to a person is never written by Claude (D-333).
+    expect(models.routes['writer']?.ladder.some((st) => st.provider === 'anthropic')).toBe(false);
     expect(models.routes['review']?.ladder.map((s) => s.provider)).toEqual(['openai', 'anthropic', 'anthropic']);
   });
 
@@ -210,7 +211,8 @@ describe('Writer cassette-model guard (plan W1)', () => {
   };
 
   it(`every recorded Writer draft was answered by the writer route's model (${allowed.join(', ')}), or predates its move`, () => {
-    expect(recordings.length).toBeGreaterThan(0);
+    // None until the live re-record (plan step 4b commit 22): the Writer's input became a brief (D-333), and its one
+    // cassette is a hand-written stand-in.
     const off = recordings.filter(([, c]) => !onRoute(c)).map(([f, c]) => [f, c.usage?.model, c.recorded_at]);
     expect(off, 're-record with: sbrain replay <scenario> --llm record').toEqual([]);
   });

@@ -87,14 +87,15 @@ describe('headroom (pure)', () => {
     const both = [refused('claude-a', 'a', 5 * H), refused('claude-b', 'b', 2 * H)];
     const plans = exhaustedOf(inputs(both), models, { lanes: PLANS }, NOW);
     expect(plans.map((x) => x.ladder)).toEqual(['claude-plans']);
-    expect(plans[0]?.routes).toEqual(Object.keys(models.routes));
+    // (every route but the Writer's, which has no Claude rung, D-333)
+    expect(plans[0]?.routes).toEqual(Object.keys(models.routes).filter((r) => r !== 'writer'));
     expect(plans[0]?.until).toEqual(at(2 * H));
     // with the Console key every Anthropic route overflows there: nothing waits
     const polled = [...both, w('codex', 'main', '7d', 0.1)];
     expect(exhaustedOf(inputs(polled), models, { lanes: ALL }, NOW)).toEqual([]);
     // plans and a codex account read by the poller: the routes with a codex rung (steps, missions, the review) run there
     const withCodex: PoolLanes = { ...PLANS, codex: [{ account: 'main' }] };
-    const noCodexRung = ['lead', 'lead_thorough', 'writer'];
+    const noCodexRung = ['lead', 'lead_thorough'];
     expect(exhaustedOf(inputs(polled), models, { lanes: withCodex }, NOW).map((x) => [x.ladder, x.routes])).toEqual([['claude-plans', noCodexRung]]);
     // a codex account with no fresh reading cannot take them (D-306): they wait too, as the picker says
     for (const codex of [[], [w('codex', 'main', '7d', 0.1, { observedAt: at(-H) })]]) {

@@ -1,5 +1,5 @@
 {
-  "_comment": "Synthetic inputs for the M0 main flow's steps (ROADMAP.md §15.1 steps 3 and 7), in orch's port shapes (sbrain/src/orch/ports.ts). Synthetic only. The Writer's spec is the one the CoS case step produced before the case pipeline was deleted (D-329). The chain and the cassettes are in sbrain/test/runner.mainflow.test.ts and fixtures/synthetic/cassettes/steps/.",
+  "_comment": "Synthetic inputs for the M0 main flow's steps (ROADMAP.md §15.1 steps 3 and 7), in orch's port shapes (sbrain/src/orch/ports.ts). Synthetic only. The Writer's input is a brief from an agent (D-333). The chain and the cassettes are in sbrain/test/runner.mainflow.test.ts and fixtures/synthetic/cassettes/steps/.",
   "candidates": {
     "projects": [
       {
@@ -49,26 +49,8 @@
     "thread": []
   },
   "writer": {
-    "spec": {
-      "v": 1,
-      "recipient": "alex",
-      "lang": "en",
-      "register": "pro",
-      "facts": [
-        "Supporting the new scheduling strategy by Friday is feasible",
-        "It's about one day of work since the scheduler already has a strategy interface",
-        "There's no performance benchmark for it yet"
-      ],
-      "commitments": [
-        {
-          "what": "support the new scheduling strategy",
-          "due_text": "by Friday",
-          "use_ask_deadline": true
-        }
-      ],
-      "plain_draft": "Yes, we can support the new scheduling strategy by Friday for your demo. The scheduler already has a strategy interface, so it's about one day of work. One caveat: there's no performance benchmark for it yet."
-    },
-    "thread": [
+    "brief": "Yes, the new scheduling strategy can be supported by Friday, for the demo. About one day of work: the scheduler already has a strategy interface. Caveat: no performance benchmark for it yet.",
+    "conversation": [
       {
         "eventId": "evt-synthetic-1",
         "author": "Alex",
@@ -78,19 +60,20 @@
       }
     ],
     "recipient": {
-      "name": "Alex"
-    }
-  },
-  "style": {
-    "hints": [
-      "No greeting in a thread reply; start with the answer.",
-      "Short sentences, plain words, no exclamation marks.",
-      "No sign-off."
+      "name": "Alex",
+      "file": "sbrain-entity: 00000000-0000-4000-8000-000000000001\n# Alex\n\nRuntime PM. Prefers short answers.\n"
+    },
+    "style": "# Style\n\n- No greeting in a thread reply; start with the answer.\n- Short sentences, plain words, no exclamation marks.\n- No sign-off.\n",
+    "owner_messages": [
+      {
+        "at": "2026-11-28T16:40:00.000Z",
+        "text": "Yes, that works. I'll have the fix in by Wednesday."
+      },
+      {
+        "at": "2026-11-28T16:40:00.000Z",
+        "text": "Not this week, sorry. Next sprint is realistic."
+      }
     ],
-    "exemplars": [
-      "Yes, that works. I'll have the fix in by Wednesday.",
-      "Not this week, sorry. Next sprint is realistic.",
-      "Looked at it: the cache layer is the bottleneck. About two days to fix properly."
-    ]
+    "previous": null
   }
 }

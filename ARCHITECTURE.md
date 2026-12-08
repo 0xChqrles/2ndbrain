@@ -491,8 +491,9 @@ the suggested tier (`suggestedTier`, the mapping the triage eval runs, D-222, D-
 type and params code derives from the event, as the case bundle did: `slack.message.reply` in the ask's thread,
 `telegram.message.send` quoting it in a group, the sim's `chat.send`), the whole thread, the sends this message stopped,
 and what an earlier attempt of the session already did (its actions with their status, its notes, its missions). The
-session acts with sbrain's tools, keyed on the activation (D-277): it replies with `action_submit` until the Writer
-path (plan commit 7), records commitments, starts missions, tells the owner with `notify_owner`, or does nothing.
+session acts with sbrain's tools, keyed on the activation (D-277): it gets a reply's text from the Writer with
+`message_draft` (D-333) and sends it with `action_submit` until `message_send` (plan commit 7), records commitments,
+starts missions, tells the owner with `notify_owner`, or does nothing.
 
 - **One session per thread at a time, in order:** a job whose thread has an earlier message's inbound job pending is
   deferred (no attempt spent); when it runs, it is a no-op if a finished session on the thread already saw its message
@@ -751,7 +752,7 @@ sent to a non-Anthropic base URL.
 - **Ladders are per route (D-247, D-316; §12.3, `system/models.yaml`):** a route walks only its own rungs, in order,
   skipping a lane its vendor refuses. The step routes and missions: the Claude plans → `codex` (gpt-6.2-sol) →
   `claude-api`; the Leads and every other agent session: the Claude plans → `claude-api` (they resume Claude
-  transcripts); the Writer: `gemini-api` → Opus 5.5 on a plan → `claude-api` → the CoS's plain draft; the review: the
+  transcripts); the Writer: `gemini-api` only, a failure failing the `message_draft` call (D-333); the review: the
   other vendor's rungs. Work runs rather than waits: the paid Console key is the last rung of every Anthropic route,
   and work queues until the first reopening only when every rung of its route is refused.
 
@@ -768,15 +769,14 @@ sent to a non-Anthropic base URL.
 > and calls `pickLane`. Orch's `runStep` picks before the session: the lane rides on the session's insert
 > (`sessions.lane`) and the run's (`runs.engine` = the lane, `runs.model`), so a pick adds no write, and with no room
 > the job is deferred until the first reopening with no session and no run (not an attempt) — or, for a caller with a
-> fallback, StepError `exhausted`: the Writer's card takes the CoS's plain draft, an owner turn (web, Telegram, `sbrain
+> fallback, StepError `exhausted`: a `message_draft` call fails (D-333), an owner turn (web, Telegram, `sbrain
 > chat`) is answered "Anthropic refuses every configured Claude lane… nothing ran". The heartbeat tick writes its wake
 > whatever the lanes say; its job waits (D-316, superseding D-294's `no_room`), and a consult callee waits for a lane
 > however long (D-317) instead of not running. A tool-less step whose lane refuses
 > before answering (StepError `shed`: the proxy's `sbrain_plan_shed`, a 429, a usage limit) runs
-> again on the next lane in the same run, its session moved there; an agent session never does (D-281, D-282). The
-> Writer also falls over when its lane fails to answer (an upstream error, a
-> timeout, invalid output twice, an engine error): the next rung of another vendor, so Gemini → Opus on a plan → the
-> CoS's plain draft (D-311, plan W1; there is no draft check since D-318). Routes:
+> again on the next lane in the same run, its session moved there; an agent session never does (D-281, D-282). A lane
+> that fails to answer (an upstream error, a timeout, invalid output twice, an engine error) is not a refusal: the
+> failure stands (D-333 removed the Writer's fallover to another vendor). Routes:
 > the steps their own, consults, owner turns, the heartbeat, a mission's report, attach and chat `lead` (plan → other
 > plan → `claude-api`, L7; no plans-only restriction, D-316; attach exits 75 only when Anthropic refuses every lane). A
 > conversation is **pinned** to the lane its engine session lives on (`threads.engine_lane`), kept while
@@ -808,7 +808,7 @@ other; every codex rung runs gpt-6.2-sol):
 | `lead` | every agent session in quick mode: Leads, the CoS, the heartbeat, owner turns, consults, a mission's report | Opus 5.5 medium (D-237) | the Claude plans → `claude-api` |
 | `lead_thorough` | thorough work: `--thorough`, attach, thorough consults, chat in the plan and decide modes | Fable 5.2 high (D-237) | the Claude plans → `claude-api` |
 | `recap` | captures | Opus 5.5 medium | the Claude plans → `codex` medium → `claude-api` |
-| `writer` | outgoing drafts in the owner's voice | Gemini 4 Hydrogen (the tier below Neon), thinking low, on `gemini-api` (D-311) | Opus 5.5 medium on the Claude plans → `claude-api` (the CoS's plain draft went with the case pipeline, D-329; no step runs the Writer until the Writer path, plan step 4b commits 6 and 7) |
+| `writer` | the text of every message to a person, from an agent's brief (`message_draft`, D-333) | Gemini 4 Hydrogen (the tier below Neon), thinking low, on `gemini-api` (D-311) | none: Gemini only; a Writer error fails the call (D-333) |
 | `mission` | missions (one row until the §10.2 profiles add `mission_<profile>`) | Opus 5.5 medium | the Claude plans → `codex` medium → `claude-api` |
 | `review` | cross-vendor review (rule `other_vendor`, D-309) | Codex high for Claude's missions; Opus 5.5 high for Codex's | Codex's: the Claude plans → `claude-api`; every such lane refused: waits (D-316) |
 | `bulk` | summaries, backfills, classification at volume | Opus 5.5 medium (D-247) | the Claude plans → `codex` medium → `claude-api` |
@@ -836,9 +836,9 @@ medium (D-314); the deterministic prefilter keeps noise away from it.
 > (D-305): its rung's model and effort run the mission's session on Claude or Codex. The heartbeat CoS session's codex
 > rung (L7) comes with a route of its own; until then it runs on `lead` (plans, then the Console key; D-316). **Writer (D-311, plan W1):**
 > `gemini-4-hydrogen` (Gemini 4 Hydrogen, the tier below Neon by price; the id read from the API's model list on
-> 2026-12-07) at thinking `low` on the paid key, no retry model, then Opus 5.5 medium on a plan, then the CoS's plain
-> draft; a test ties every recorded Writer draft to the route's model (drafts recorded on 3.5 Flash-Lite before the
-> move stay until the scenarios are re-recorded) [UNVERIFIED: a live Hydrogen draft]. **Codex step engine (D-312,
+> 2026-12-07) at thinking `low` on the paid key, no retry model, and nothing after it (D-333: no Claude rung, no plain
+> draft; a Writer error fails the `message_draft` call); a test ties every recorded Writer draft to the route's model
+> (none until the live re-record, plan step 4b commit 22) [UNVERIFIED: a live Hydrogen draft]. **Codex step engine (D-312,
 > plan W3):** `sbrain/src/runner/codex.ts` runs a step on a codex rung through the codex driver: one ephemeral,
 > `danger-full-access` thread per attempt on the picked account (D-320), no sbrain MCP server, the step's JSON Schema as turn/start's
 > `outputSchema`, the engines' one retry; Codex's usage or rate limit is `shed` (at the bottom of
@@ -874,7 +874,8 @@ refused by its vendor, and resolves when a lane reopens.
 | Property | an outbox action executes at most once under any interleaving of crash, retry and reconcile; halt stops every executor; the lane picker (`pickLane`, D-291) is deterministic and never picks a refused lane or a plan for another harness (no approval property since D-318) |
 | **Reliability invariants (zero tolerance in CI)** | (1) no external effect executes twice; (2) every `unknown` execution is reconciled before any retry; (3) halt stops new executions within 1 s and survives a DB outage; (4) a crash at any crash point recovers to a consistent state (56 scenarios, D-163, D-218; since D-258, three flows: the default auto-executed reply, the asked card, and S-stale on the asked path, with the new point `gate.outbox.after_auto_checks`; measured after step 2: 33 points, 77 scenarios, D-283; after step 4: 26 points, 50 crash scenarios over two flows, the auto reply and the S-stale follow-up, the asked flow gone with the cards, D-318; on inbound sessions, D-327: 27 points of which 13 retire with the case pipeline and consults, 43 crash scenarios over two flows, Q-read → inbound session → outbox and a follow-up's second session, every candidate nth variant run; with the case
 pipeline deleted, D-329: 16 points, the 11 of the case pipeline gone, 2 not reached until the Writer path and the
-consults' deletion, 43 crash scenarios); (5) export → import round-trips the claim graph byte for byte; (6) dedup on `(source, account, external_id)` holds |
+consults' deletion, 43 crash scenarios; with `message_draft`, D-333: the point `gate.draft.after_store`, not reached by
+the crash flows until the scenarios call it, plan commit 7); (5) export → import round-trips the claim graph byte for byte; (6) dedup on `(source, account, external_id)` holds |
 | Replay harness | `sbrain replay <scenario>` on cassettes (D-158 to D-160). The red-team scenarios R2, R3, R4 and R8 are deleted; R9 (flood) is deleted with the sender quota (D-321). After step 2: 9 scenarios; since D-321 6 (main-flow, s-stale, s-audit, s-own, s-halt, s-focus: s-async and s-async-ask are deleted, orch waits for the Lead, D-317); since D-327 they run on inbound sessions, the main agent's session scripted on the fixture engine (`sessions`: its MCP tool calls) until the live re-record (plan step 4b commit 22), and their CoS and Writer cassettes are deleted |
 | Evals | triage (32 items, EN/FR; the 8 injection items are deleted, D-251) and extraction (60 items) are built; consult and retrieval are not yet (§13.3; no writer containment eval: no containment, and the containment corpus is deleted, D-318) |
 

@@ -5,21 +5,19 @@
 //                                       google: createGeminiEngine({ proxyUrl }) });
 //   orch.start({ ..., steps: createStepPorts(engine) });
 //
-// The Writer adapter returns the Writer's text as written (no draft check, D-318). Engine errors (Google down) throw.
+// The Writer adapter returns the Writer's text as written (D-318, D-333). Engine errors (Google down) throw.
 
-import type { CaptureOutput, ContentSpec, QReadOutput, WriterOutput } from '../core/protocol.js';
+import type { CaptureOutput, QReadOutput, WriterOutput } from '../core/protocol.js';
 import type { QReader, RecapStep, StepAuth as OrchStepAuth, WriterStep } from '../orch/ports.js';
 import { loadCharter } from './charters.js';
 import type { StepAuth, StepEngine } from './engine.js';
 import { qreaderStep } from './steps/qreader.js';
 import { recapStep } from './steps/recap.js';
-import { writeDraft, type StyleHints } from './steps/writer.js';
+import { writeDraft } from './steps/writer.js';
 
 export interface StepPortsOptions {
   /** Charters directory (the deploy-owned system dir); default the repo's `system/`. */
   systemDir?: string;
-  /** The owner's style card for a spec's (lang, register). Default: no hints, no exemplars. */
-  style?: (spec: ContentSpec) => StyleHints;
 }
 
 export interface StepPorts {
@@ -55,8 +53,7 @@ export function createStepPorts(engine: StepEngine, opts: StepPortsOptions = {})
     },
     writer: {
       async draft(input, a): Promise<WriterOutput> {
-        const r = await writeDraft(metered(a), { spec: input.spec, thread: input.thread, system: charter('writer'),
-          recipient: input.recipient ?? null, ...(opts.style ? { style: opts.style(input.spec) } : {}) }, auth(a));
+        const r = await writeDraft(metered(a), input, auth(a), charter('writer'));
         return { v: 1, text: r.text };
       },
     },

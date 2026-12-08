@@ -2,13 +2,13 @@
 // metering proxy, the Claude lanes' credentials passed to the `claude` child only. Orch uses the library (src/runner/index.ts); this entrypoint is
 // the dev command that runs one step by hand and records cassettes:
 //
-//   sbrain runner step <qreader|draft> --input <file.json> [--record <dir> | --replay <dir>]
-// Inputs: qreader {event, candidates} (orch QReadEvent, QReadCandidates); draft: DraftRequest.
+//   sbrain runner step <qreader|writer> --input <file.json> [--record <dir> | --replay <dir>]
+// Inputs: qreader {event, candidates} (orch QReadEvent, QReadCandidates); writer: orch WriterInput.
 //
 // Env: SBRAIN_LLMPROXY_URL (default http://127.0.0.1:8790), SBRAIN_SESSION_TOKEN (a gate session token),
 // the Claude lanes (core/lanes.ts: credentials claude-oauth-token, claude-oauth-token-b, anthropic-api-key; in dev
 // SBRAIN_CRED_<NAME> or CLAUDE_CODE_OAUTH_TOKEN), SBRAIN_CLAUDE_BIN (default `claude`).
-// Prints `{output, usage}` (or the DraftResult for `draft`) as JSON on stdout.
+// Prints `{output, usage}` as JSON on stdout.
 
 import { readFileSync } from 'node:fs';
 import { loadInstanceConfig } from '../core/config.js';
@@ -20,9 +20,9 @@ import { createClaudeCliEngine } from './claude-cli.js';
 import { StepError, type StepEngine } from './engine.js';
 import { createGeminiEngine } from './gemini.js';
 import { createRoutedEngine } from './routes.js';
-import type { QReadCandidates, QReadEvent } from '../orch/ports.js';
+import type { QReadCandidates, QReadEvent, WriterInput } from '../orch/ports.js';
 import { qreaderStep } from './steps/qreader.js';
-import { draftMessage, type DraftRequest } from './steps/writer.js';
+import { writerStep } from './steps/writer.js';
 
 const log = createLogger('runner');
 
@@ -44,7 +44,7 @@ export const main: EntryMain = async (argv) => {
   const [cmd, agent] = argv;
   const inputPath = flag(argv, '--input');
   if (cmd !== 'step' || !agent || !inputPath) {
-    log.error('usage: sbrain runner step <qreader|draft> --input <file.json> [--record <dir> | --replay <dir>]');
+    log.error('usage: sbrain runner step <qreader|writer> --input <file.json> [--record <dir> | --replay <dir>]');
     return 2;
   }
   const record = flag(argv, '--record');
@@ -63,7 +63,7 @@ export const main: EntryMain = async (argv) => {
     if (agent === 'qreader') {
       const q = input as { event: QReadEvent; candidates: QReadCandidates };
       out = await engine.run(qreaderStep(q.event, q.candidates), auth);
-    } else if (agent === 'draft') out = await draftMessage(engine, input as DraftRequest, auth);
+    } else if (agent === 'writer') out = await engine.run(writerStep(input as WriterInput), auth);
     else {
       log.error('unknown step', { agent });
       return 2;

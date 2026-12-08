@@ -12,8 +12,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { planACredentials } from '../src/core/lanes.js';
 import { z } from 'zod';
 import { killAll, liveCount } from '../src/core/children.js';
-import type { ContentSpec } from '../src/core/protocol.js';
-import type { QReadCandidates, QReadEvent, ThreadMessage } from '../src/orch/ports.js';
+import type { QReadCandidates, QReadEvent, ThreadMessage, WriterInput } from '../src/orch/ports.js';
 import { createCassetteEngine, stepKey } from '../src/runner/cassette.js';
 import { charterText, loadCharter } from '../src/runner/charters.js';
 import { claudeArgs, createClaudeCliEngine, parseClaudeResult } from '../src/runner/claude-cli.js';
@@ -23,7 +22,7 @@ import { createGeminiEngine } from '../src/runner/gemini.js';
 import { createRoutedEngine, overrideRoute, defaultRoutes } from '../src/runner/routes.js';
 import { createStepPorts } from '../src/runner/ports.js';
 import { qreaderStep } from '../src/runner/steps/qreader.js';
-import { draftMessage, type DraftRequest } from '../src/runner/steps/writer.js';
+import { writeDraft } from '../src/runner/steps/writer.js';
 
 const FAKE_CLAUDE = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
 const AUTH = { sessionToken: 'tok_' + 'a'.repeat(39) };
@@ -427,37 +426,25 @@ describe('cassette engine', () => {
 
 const THREAD: ThreadMessage[] = [{ eventId: 'e1', author: 'Alex', direction: 'in', occurredAt: '2026-12-01T09:02:00.000Z',
   text: 'Could we support the new scheduling strategy by Friday? Need it for the demo.' }];
-const SPEC: ContentSpec = {
-  v: 1, recipient: 'alex', lang: 'en', register: 'pro',
-  facts: ['feasible', 'about one day of work', 'no perf benchmark yet'],
-  commitments: [{ what: 'support the new scheduling strategy', due_text: 'by Friday', use_ask_deadline: true }],
-  plain_draft: 'Yes, we can support the new scheduling strategy by Friday. It is about a day of work.',
-};
+const WI: WriterInput = { brief: 'Yes by Friday; about a day of work; no benchmark yet.', conversation: THREAD,
+  recipient: { name: 'Alex', file: null }, style: null, owner_messages: [], previous: null };
 const W = (text: string) => ({ v: 1, text });
 
-describe('draftMessage: the Writer\'s text as written, CoS fallback on a failure (§15.1 step 7, D-318)', () => {
-  const req: DraftRequest = { spec: SPEC, thread: THREAD, system: 'w' };
-
-  it('keeps the Writer draft as written, and gives the Writer the spec, the style and the thread', async () => {
+describe('writeDraft: the Writer\'s text as written, no fallback (D-333)', () => {
+  it('gives the Writer its input as is and keeps the text as written', async () => {
     const e = createFakeEngine({ writer: () => W("Yes, I'll support it by Friday, and I'll also update the docs.") });
-    const r = await draftMessage(e, { ...req, recipient: { name: 'Alex' }, style: { hints: ['No sign-off.'], exemplars: [] } }, AUTH);
-    expect(r).toMatchObject({ source: 'writer', text: "Yes, I'll support it by Friday, and I'll also update the docs.", writerError: null });
-    expect(e.calls).toHaveLength(1); // no draft check, no redraft
-    expect(e.calls[0]?.input).toEqual({ spec: SPEC, recipient: { name: 'Alex' }, style: { hints: ['No sign-off.'], exemplars: [] },
-      thread: THREAD, feedback: null });
+    const r = await writeDraft(e, WI, AUTH, 'w');
+    expect(r.text).toBe("Yes, I'll support it by Friday, and I'll also update the docs.");
+    expect(e.calls).toHaveLength(1);
+    expect(e.calls[0]?.input).toEqual(WI);
   });
 
-  it('falls back on a Writer failure, and propagates a halt or a cassette miss', async () => {
-    const broken = createFakeEngine({ writer: () => ({ wrong: 1 }) });
-    const r = await draftMessage(broken, req, AUTH);
-    expect(r).toMatchObject({ source: 'cos_fallback', text: SPEC.plain_draft });
-    expect(r.writerError).toMatch(/^invalid_output/);
+  it('propagates every failure: no plain draft to fall back on', async () => {
+    await expect(writeDraft(createFakeEngine({ writer: () => ({ wrong: 1 }) }), WI, AUTH, 'w')).rejects.toMatchObject({ code: 'invalid_output' });
     const overloaded = { name: 'o', run: () => Promise.reject(new StepError('upstream', 'gemini: HTTP 503 UNAVAILABLE', 503)) };
-    expect(await draftMessage(overloaded, req, AUTH)).toMatchObject({ source: 'cos_fallback', writerError: expect.stringMatching(/UNAVAILABLE/) });
+    await expect(writeDraft(overloaded, WI, AUTH, 'w')).rejects.toMatchObject({ code: 'upstream' });
     const halted = { name: 'h', run: () => Promise.reject(new StepError('halted', 'gemini: halted', 403)) };
-    await expect(draftMessage(halted, req, AUTH)).rejects.toMatchObject({ code: 'halted' });
-    const miss = { name: 'm', run: () => Promise.reject(new StepError('cassette_miss', 'no cassette')) };
-    await expect(draftMessage(miss, req, AUTH)).rejects.toMatchObject({ code: 'cassette_miss' });
+    await expect(writeDraft(halted, WI, AUTH, 'w')).rejects.toMatchObject({ code: 'halted' });
   });
 });
 
@@ -489,8 +476,8 @@ describe('orch ports on the step engines (src/runner/ports.ts)', () => {
 
   it('WriterStep returns {v, text} as written: no draft check (D-318)', async () => {
     const e = createFakeEngine({ writer: () => W("Sure, by Friday, and I'll also update the docs.") });
-    const ports = createStepPorts(e, { style: (sp) => ({ hints: [`lang ${sp.lang}`], exemplars: [] }) });
-    expect(await ports.writer.draft({ caseId: 'c2', revision: 1, spec: SPEC, thread: THREAD }, ORCH_AUTH))
+    const ports = createStepPorts(e);
+    expect(await ports.writer.draft(WI, ORCH_AUTH))
       .toEqual(W("Sure, by Friday, and I'll also update the docs."));
     expect(e.calls).toHaveLength(1);
   });
@@ -502,7 +489,7 @@ describe('orch ports on the step engines (src/runner/ports.ts)', () => {
       return { output: W('Yes, we will support the new scheduling strategy by Friday.') };
     } } as unknown as Parameters<typeof createStepPorts>[0];
     const ports = createStepPorts(flaky);
-    const input = { caseId: 'c3', revision: 0, spec: SPEC, thread: THREAD };
+    const input = WI;
     await expect(ports.writer.draft(input, ORCH_AUTH)).rejects.toMatchObject({ code: 'upstream', status: 503 });
     expect((await ports.writer.draft(input, ORCH_AUTH)).text).toMatch(/by Friday/);
   });

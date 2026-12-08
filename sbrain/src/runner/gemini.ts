@@ -131,7 +131,7 @@ export function createGeminiEngine(opts: GeminiOptions): StepEngine {
             return await once(target.retry ?? target.model, note);
           } catch (again) {
             // A second 429 (RESOURCE_EXHAUSTED: Google's rate or quota) is the lane refusing, not a failure (D-293 (3)):
-            // `shed`, so a picked Writer falls over to Opus on a plan (L6) instead of keeping the plain draft.
+            // `shed`: the lane refused (with the Writer's one-rung ladder, D-333, the call fails as `exhausted`).
             if (again instanceof StepError && again.code === 'upstream' && again.status === 429) {
               throw new StepError('shed', `gemini: lane refused (HTTP 429, ${again.message.replace(/^gemini: HTTP 429 /, '')})`, 429);
             }

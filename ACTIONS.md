@@ -100,9 +100,17 @@ of cold DMs and bursts from a personal Telegram account; see D-318.]
 
 The Writer drafts in the owner's voice (EN/FR). *Amended by D-318:* its text goes out as written. There is no
 containment check (no new dates, numbers or promises, D-38, D-174) anywhere: no draft check and redraft in the
-runner or orch, no `containment:*` refusal or `proposal.containment_warning` at the gate. The CoS's plain draft is
-used only when the Writer fails (an engine error). Step 2 uses connector-prefixed types (plan H1; one cross-channel
-`message.send` is step 5).
+runner or orch, no `containment:*` refusal or `proposal.containment_warning` at the gate. Step 2 uses
+connector-prefixed types (plan H1; one cross-channel `message.send` is step 5).
+
+*As built (D-333):* an agent gets the text of a message to a person from the Writer with the MCP tool
+`message_draft` (`brief`, and `reply_to` an event id or `conversation` a conversation key; `redo_of` + `feedback` for
+another version). The gate stores the draft in `message_drafts` (`gate/drafts.ts`: the text, its sha256, the thread
+and its newest inbound message at that time) and orch runs the Writer step on it (`orch/writer.ts`). One draft per
+slot (agent, activation, conversation, message replied to, idem): a crashed activation's re-run gets the stored draft
+and the Writer is not called again. The Writer runs on Gemini only: an error fails the call and nothing else writes
+the text (no plain draft, no Claude rung). Binding a send to its draft by hash and the `message_send` tool are plan
+step 4b commit 7; until then the agent passes the draft's text to `action_submit`.
 
 ### 9.4 The hands: web, credentials, payments — D-244
 

@@ -7,6 +7,7 @@
 //                  reviewed mission's owner
 //   notifyOwner    a notifier item of kind `agent` (urgent: an interrupt, the agent's call, D-322), once per key,
 //                  posted in the calling agent's Telegram topic (a mission's or its reviewer's: the mission's, `mission:<id>`)
+//   draftMessage   the Writer step for one `message_draft` call (orch/writer.ts, D-333); the gate stores the draft
 
 import type { Sql } from '../core/db.js';
 import type { JsonObject } from '../core/hash.js';
@@ -15,6 +16,7 @@ import { enqueue } from './jobs.js';
 import { MISSION_AGENT, MISSION_RUN_ATTEMPTS, missionTopic, REVIEWER_AGENT } from './missions.js';
 import { notifierDeps, notify } from './notifier.js';
 import type { OrchDeps } from './support.js';
+import { writerHook } from './writer.js';
 
 /**
  * The per-mission agents: one agent row for many activations, each triggered by (`mission`, <mission id>) and owning
@@ -23,8 +25,10 @@ import type { OrchDeps } from './support.js';
  */
 const PER_MISSION_AGENTS: ReadonlySet<string> = new Set([MISSION_AGENT, REVIEWER_AGENT]);
 
-export function agentTools(deps: OrchDeps): Required<AgentTools> {
+/** `knowledgeDir`: the knowledge repository, where the Writer reads `STYLE.md` and `people/` (none: neither). */
+export function agentTools(deps: OrchDeps, opts: { knowledgeDir?: string | null } = {}): Required<AgentTools> {
   return {
+    draftMessage: writerHook(deps, opts.knowledgeDir ?? null),
     async missionStart(i) {
       // A mission's (or its reviewer's) own mission_start: the new one reports to the same owner as the mission it runs
       // in (neither owns anything).

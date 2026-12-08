@@ -34,6 +34,8 @@ export const CRASH_POINTS = [
   'orch.notifier.release.after_decide',
   // gate
   'gate.propose.after_bind_claims',
+  // gate: a Writer draft stored (message_draft, D-333), the tool's answer not yet returned
+  'gate.draft.after_store',
   'gate.outbox.after_auto_checks',
   'gate.outbox.after_claim',
   'gate.outbox.after_execute',

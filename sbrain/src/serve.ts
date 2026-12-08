@@ -375,7 +375,7 @@ export async function startServe(o: ServeOptions): Promise<Served> {
     const orchDeps: StartOrchOptions = { sql, gate, now: clock.now, log, mutedConversations, picker,
       steps: { qreader: steps.qreader, writer: steps.writer, recap: steps.recap, notifier, ownerTurn, agentRun },
       ...(o.env === 'dev' ? { simClock: clock } : {}), heartbeatMs: o.heartbeatMs ?? null, ...o.orch };
-    Object.assign(tools, agentTools(orchDeps));
+    Object.assign(tools, agentTools(orchDeps, { knowledgeDir }));
     const orch = startOrch(orchDeps);
     // The four alerts and the daily audit verification (M4, src/ops/alerts.ts); the entrypoint turns it on.
     const monitor = o.monitorMs === undefined || o.monitorMs === null ? null

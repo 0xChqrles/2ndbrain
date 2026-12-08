@@ -5,7 +5,7 @@
 // Tests use fakes. Everything an implementation returns is untrusted: orch validates it with the zod schemas in
 // src/core/protocol.ts and never branches on free text.
 
-import type { ContentSpec, QReadOutput, WriterOutput } from '../core/protocol.js';
+import type { QReadOutput, WriterOutput } from '../core/protocol.js';
 import type { ClaudeLane, Lane } from '../core/lanes.js';
 import type { StepTarget } from '../runner/engine.js';
 import type { Effort } from '../runner/models.js';
@@ -77,13 +77,20 @@ export interface QReader {
 
 // ─────────────────────────────── Writer ───────────────────────────────
 
+/** The Writer's input (plan W3, D-333), built by orch for one `message_draft` call. */
 export interface WriterInput {
-  caseId: string;
-  revision: number;
-  spec: ContentSpec;
-  thread: readonly ThreadMessage[];
-  /** Who the message goes to (the case's sender), so the Writer speaks to them rather than about them. */
-  recipient?: { name: string | null } | null;
+  /** What the message must say, from the agent: the Writer decides how, never what. */
+  brief: string;
+  /** The conversation being answered or written in, oldest first: the whole thread (D-319). */
+  conversation: readonly ThreadMessage[];
+  /** Who it goes to: their name and their `people/` file in the knowledge repository, when known. */
+  recipient: { name: string | null; file: string | null } | null;
+  /** The owner's `STYLE.md`, or null when there is none yet. */
+  style: string | null;
+  /** The owner's own messages in this conversation, oldest first: how the owner writes to these people. */
+  owner_messages: readonly { at: string; text: string }[];
+  /** A redo: the previous version and what to change. */
+  previous: { text: string; feedback: string } | null;
 }
 
 export interface WriterStep {

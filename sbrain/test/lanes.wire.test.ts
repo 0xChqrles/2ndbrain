@@ -154,75 +154,37 @@ describe.skipIf(!TEST_DB_URL)('the lane pick in the activations (live database)'
     expect(calls).toBe(1);
   });
 
-  it('the Writer\'s ladder: Gemini (no spend cap, D-316), then Opus on a plan without a Gemini key (L6)', async () => {
+  it('the Writer\'s ladder is Gemini only (D-316, D-333): no Gemini key, or Gemini refusing, fails the call as `exhausted`', async () => {
     await window('claude-a', 'a', 0.1);
     const w = step({ agent: 'writer', pick: { route: 'writer', onExhausted: 'throw' } });
     const seen: StepAuth[] = [];
     await db.sql`INSERT INTO ledger (provider, kind, tokens, lane, account, usd_micros) VALUES ('google', 'settle', 1, 'gemini-api', 'default', 1000000000)`;
     await runStep({ sql: db.sql, gate, picker: picker(ALL) }, w, async (a) => { seen.push(a); return {}; }, (o) => o as JsonObject);
     expect(seen[0]).toMatchObject({ lane: 'gemini-api', target: { provider: 'google', model: 'gemini-4-hydrogen' } }); // $1000 spent today
-    const w2 = step({ agent: 'writer', pick: { route: 'writer', onExhausted: 'throw' } });
-    await runStep({ sql: db.sql, gate, picker: picker({ ...ALL, gemini: null }) }, w2, async (a) => { seen.push(a); return {}; }, (o) => o as JsonObject);
-    expect(seen[1]).toMatchObject({ lane: 'claude-a', target: { provider: 'anthropic', model: 'claude-opus-5-5', effort: 'medium' } });
+    const noKey = step({ agent: 'writer', pick: { route: 'writer', onExhausted: 'throw' } });
+    await expect(runStep({ sql: db.sql, gate, picker: picker({ ...ALL, gemini: null }) }, noKey, async () => ({}), (o) => o as JsonObject))
+      .rejects.toMatchObject({ code: 'exhausted' });
+    const refused = step({ agent: 'writer', pick: { route: 'writer', onExhausted: 'throw' } });
+    const lanes: (Lane | undefined)[] = [];
+    await expect(runStep({ sql: db.sql, gate, picker: picker(ALL) }, refused, async (a) => {
+      lanes.push(a.lane);
+      throw new StepError('shed', 'gemini: lane refused (HTTP 429, RESOURCE_EXHAUSTED)', 429);
+    }, (o) => o as JsonObject)).rejects.toMatchObject({ code: 'exhausted' });
+    expect(lanes).toEqual(['gemini-api']);
   });
 
-  it('a Writer whose Gemini lane refused (a 429 twice is `shed`) runs again on Opus on a plan, in the same run (L6)', async () => {
+  it('a step whose lane failed to answer does not fall over: the failure stands (D-333)', async () => {
     await window('claude-a', 'a', 0.1);
     await window('claude-b', 'b', 0.05);
-    const w = step({ agent: 'writer', pick: { route: 'writer', onExhausted: 'throw' } });
-    const seen: StepAuth[] = [];
-    await runStep({ sql: db.sql, gate, picker: picker(ALL) }, w, async (a) => {
-      seen.push(a);
-      if (a.lane === 'gemini-api') throw new StepError('shed', 'gemini: lane refused (HTTP 429, RESOURCE_EXHAUSTED)', 429);
-      return { v: 1, text: 'drafted' };
-    }, (o) => o as JsonObject);
-    expect(seen.map((a) => [a.lane, a.target?.model])).toEqual([['gemini-api', 'gemini-4-hydrogen'], ['claude-a', 'claude-opus-5-5']]);
-    expect(await runOf(w)).toEqual([expect.objectContaining({ status: 'ok', engine: 'claude-a', lane: 'claude-a' })]);
-  });
-
-  it('a Writer whose Gemini lane failed to answer runs again on Opus in the same run; Opus failing too, the failure stands (W1)', async () => {
-    await window('claude-a', 'a', 0.1);
-    await window('claude-b', 'b', 0.05);
-    const writer = (): StepRunSpec => step({ agent: 'writer', pick: { route: 'writer', onExhausted: 'throw', fallOverOnFailure: true } });
-    // Google down (a 503 after the engine's own retry), a timeout, invalid output twice, an engine error: each falls over.
     for (const failure of [new StepError('upstream', 'gemini: HTTP 503 UNAVAILABLE', 503), new StepError('timeout', 'gemini: timed out'),
       new StepError('invalid_output', 'writer: output invalid after retry'), new StepError('engine', 'invalid model id')]) {
-      const w = writer();
-      const seen: StepAuth[] = [];
-      const out = await runStep({ sql: db.sql, gate, picker: picker(ALL) }, w, async (a) => {
-        seen.push(a);
-        if (a.lane === 'gemini-api') throw failure;
-        a.onUsage?.(usage);
-        return { v: 1, text: 'drafted' };
-      }, (o) => o as JsonObject);
-      expect(out, failure.code).toEqual({ v: 1, text: 'drafted' });
-      expect(seen.map((a) => [a.lane, a.target?.model]), failure.code).toEqual([['gemini-api', 'gemini-4-hydrogen'], ['claude-a', 'claude-opus-5-5']]);
-      expect(await runOf(w), failure.code).toEqual([expect.objectContaining({ status: 'ok', engine: 'claude-a', lane: 'claude-a', model: 'claude-opus-5-5' })]);
-    }
-    // Opus fails too: plan B is the same vendor, so it is not tried; the Opus failure is thrown (not `exhausted`), the
-    // run is failed on claude-a, and orch's card carries the CoS's plain draft.
-    const both = writer();
-    const lanes: (Lane | undefined)[] = [];
-    await expect(runStep({ sql: db.sql, gate, picker: picker(ALL) }, both, async (a) => {
-      lanes.push(a.lane);
-      throw a.lane === 'gemini-api' ? new StepError('upstream', 'gemini: HTTP 500 INTERNAL', 500) : new StepError('engine', 'claude: exit 1, no JSON result');
-    }, (o) => o as JsonObject)).rejects.toMatchObject({ code: 'engine', message: 'claude: exit 1, no JSON result' });
-    expect(lanes).toEqual(['gemini-api', 'claude-a']);
-    expect(await runOf(both)).toEqual([expect.objectContaining({ status: 'failed', engine: 'claude-a' })]);
-    // Not a lane failure: a halt. One call, no fallover.
-    for (const stop of [new StepError('halted', 'gemini: halted', 403)]) {
-      const w = writer();
+      const w = step({ agent: 'writer', pick: { route: 'writer', onExhausted: 'throw' } });
       let calls = 0;
-      await expect(runStep({ sql: db.sql, gate, picker: picker(ALL) }, w, async () => { calls++; throw stop; }, (o) => o as JsonObject))
-        .rejects.toMatchObject({ code: stop.code });
-      expect(calls, `${stop.code} ${stop.status}`).toBe(1);
+      await expect(runStep({ sql: db.sql, gate, picker: picker(ALL) }, w, async () => { calls++; throw failure; }, (o) => o as JsonObject))
+        .rejects.toMatchObject({ code: failure.code });
+      expect(calls, failure.code).toBe(1);
+      expect(await runOf(w), failure.code).toEqual([expect.objectContaining({ status: 'failed', engine: 'gemini-api' })]);
     }
-    // A step whose pick does not ask for it (every route but the Writer) does not fall over on a failure.
-    const q = step();
-    let qcalls = 0;
-    await expect(runStep({ sql: db.sql, gate, picker: picker(ALL) }, q, async () => { qcalls++; throw new StepError('upstream', 'x', 500); },
-      (o) => o as JsonObject)).rejects.toMatchObject({ code: 'upstream' });
-    expect(qcalls).toBe(1);
   });
 
   it('a replay cassette miss under a picker stays `cassette_miss` and never falls over (D-74)', async () => {

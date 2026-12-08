@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "agent": "writer",
+  "route": "writer",
+  "key": "7e2b644e123f2732e0db74fb8de82fbd6f7afc933e3f1bd0e9bf32658c123934",
+  "note": "Hand-written stand-in (D-263, D-333): the Writer's input became a brief; no model answered this. Re-recorded live in plan step 4b commit 22.",
+  "output": {
+    "v": 1,
+    "text": "Yes, we can support it by Friday for the demo. It's about a day of work since the scheduler already has a strategy interface, but there's no performance benchmark for it yet."
+  },
+  "usage": null,
+  "recorded_at": "2026-12-08T00:00:00.000Z"
+}

@@ -127,6 +127,8 @@ export class CodexRpc {
   #partialChars = 0;
   #nextId = 1;
   #closed: string | null = null;
+  /** The pending close after a stdin write error, held for the grace so the child's exit (a better reason) wins. */
+  #stdinTimer: NodeJS.Timeout | undefined;
   #resolveDone!: (reason: string) => void;
   /** Resolves with the reason once the connection has ended. */
   readonly done: Promise<string>;
@@ -154,7 +156,16 @@ export class CodexRpc {
       void this.done.then(() => clearTimeout(t));
     });
     input.once('error', (e: Error) => this.close(`app-server stdout: ${e.message}`));
-    output.on('error', (e: Error) => this.close(`app-server stdin: ${e.message}`));
+    // A write error (EPIPE) also waits endGraceMs: a child that has just exited closes its stdin before its exit is
+    // seen, and the exit code is the better reason (overChild cancels this timer on exit).
+    output.on('error', (e: Error) => {
+      const reason = `app-server stdin: ${e.message}`;
+      if (endGraceMs <= 0) return this.close(reason);
+      if (this.#closed !== null || this.#stdinTimer !== undefined) return;
+      this.#stdinTimer = setTimeout(() => this.close(reason), endGraceMs);
+      this.#stdinTimer.unref();
+      void this.done.then(() => clearTimeout(this.#stdinTimer));
+    });
   }
 
   /**
@@ -168,6 +179,7 @@ export class CodexRpc {
     let exited: string | null = null;
     child.once('exit', (code, signal) => {
       exited = `app-server exited (${signal === null ? `code ${code}` : `signal ${signal}`})`;
+      clearTimeout(rpc.#stdinTimer); // the exit is the better reason than a write error that came first
       const t = setTimeout(() => rpc.close(exited!), STDIO_DRAIN_MS);
       t.unref();
       void rpc.done.then(() => clearTimeout(t));

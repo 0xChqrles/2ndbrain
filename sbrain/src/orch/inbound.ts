@@ -20,6 +20,9 @@
 //                   thread holds, a `<recalled>` block after the live tail; their ids in the manifest's `recalled`
 //   its commit      the knowledge files the session edited (Edit, Write, NotebookEdit) are committed by one
 //                   `knowledge.commit` job, enqueued with the run's output (D-342)
+//   its note        the session's last message is the JSON object of SESSION_NOTE_SCHEMA (its report, summary,
+//                   follow-ups, what it learned); the `note` job enqueued with the run's output renders it into
+//                   notes/<date>/inbound-<event>.md and commits it (orch/notes.ts, D-344)
 //   stoppedByHalt   after a resume: one `system` notification listing the inbound items whose session a halt killed
 //                   (D-328); the owner tells the main agent which ones to handle. Nothing restarts them.
 //   sendOutcomes    a message to a person that ended `failed` or `unknown`: one `system` notification each, by code
@@ -42,6 +45,7 @@ import { notifierDeps, notify } from './notifier.js';
 import type { ThreadMessage } from './ports.js';
 import { INBOUND_ATTEMPTS, suggestedTier, type NormalizeStage, type QReadStage } from './stages.js';
 import { enqueueKnowledgeCommit } from './knowledge.js';
+import { enqueueSessionNote, SESSION_NOTE_SCHEMA } from './notes.js';
 import { buildPack } from './pack.js';
 import { recallFor } from './recall.js';
 import { getStage, HALTED_RUN, loadOwnerSettings, runStep, threadMessages, type OrchDeps, type StepPick } from './support.js';
@@ -163,6 +167,9 @@ export function inboundPrompt(eventId: string, seed: InboundSeed): string {
     '- thread: the whole conversation thread, oldest first, this message included;',
     '- stopped_sends: replies queued on this thread that this message stopped before they went out (draft again or drop them);',
     '- earlier_attempt: what an earlier, interrupted attempt of this session already did (drafts, actions): do not do it again.',
+    'Your last message is the JSON object the output schema asks for: report (what you did), summary (a few sentences for',
+    'your notes), follow_ups (what is left to do or check, with due_text when someone said when), learned_about_owner and',
+    'learned_about_people (what this taught you, one statement each). sbrain files it as your note.',
     '',
     '```json',
     JSON.stringify(seed, null, 1),
@@ -213,7 +220,8 @@ export async function inboundStage(deps: OrchDeps, eventId: string, signal?: Abo
   const prompt = inboundPrompt(eventId, seed);
   const directives = (await l0Directives(sql, { domain: e.domain, projectId: e.project_id })).map((d) => d.text);
   // The main agent's frozen pack plus the sender's people/ file (D-338), in the system prompt; its ids in the manifest.
-  const pack = await buildPack({ sql, knowledgeDir: deps.knowledgeDir, now: deps.now(), timeZone: (await loadOwnerSettings(sql, deps)).timeZone },
+  const timeZone = (await loadOwnerSettings(sql, deps)).timeZone;
+  const pack = await buildPack({ sql, knowledgeDir: deps.knowledgeDir, now: deps.now(), timeZone },
     { agentId: INBOUND_AGENT, inbound: { authorId: e.author_id } });
   // Recall on the item, once (D-341): memory the pack and the seeded thread do not hold, after the live tail.
   const recall = await recallFor(sql, { agentId: INBOUND_AGENT, domain: e.domain, text: e.text ?? '',
@@ -228,13 +236,15 @@ export async function inboundStage(deps: OrchDeps, eventId: string, signal?: Abo
         stopped_sends: seed.stopped_sends.length, retry: seed.earlier_attempt !== null, pack_hash: pack.hash, pack: pack.items,
         recalled: recall.ids },
       pick: INBOUND_PICK,
-      // The knowledge files the session edited: one commit job, with the run's output (D-342).
+      // The knowledge files the session edited: one commit job (D-342); its note (D-344): with the run's output.
       onOk: async (tx, o) => {
         await enqueueKnowledgeCommit(tx, deps.knowledgeDir, Output.parse(o).touched, `inbound:${eventId}`, `inbound ${eventId}`);
+        await enqueueSessionNote(tx, deps.knowledgeDir, { kind: 'inbound', id: eventId, agentId: INBOUND_AGENT, at: deps.now(), timeZone });
       } },
     async (auth) => {
       const r = await port.run({ agentId: INBOUND_AGENT, purpose: 'inbound', sessionToken: auth.sessionToken, cwd: where?.dir ?? null,
-        prompt, directives, pack: { key: `inbound-${eventId}`, text: pack.text }, recalled: recall.block, idleMs: SESSION_IDLE_MS, ...(signal ? { signal } : {}),
+        prompt, directives, pack: { key: `inbound-${eventId}`, text: pack.text }, recalled: recall.block, outputSchema: SESSION_NOTE_SCHEMA,
+        idleMs: SESSION_IDLE_MS, ...(signal ? { signal } : {}),
         ...(isClaudeLane(auth.lane) ? { lane: auth.lane } : {}) });
       if (r.usage) auth.onUsage?.(r.usage);
       return { text: r.text, engine_session_id: r.engineSessionId, ...(r.touched ? { touched: r.touched } : {}) };

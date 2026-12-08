@@ -3,6 +3,7 @@
 // session already saw its message; a crashed session runs once more with a seed listing what the first attempt did; a
 // halted one never runs again and is listed for the owner once. Runs only with SBRAIN_TEST_DATABASE_URL.
 
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,6 +13,7 @@ import { simSay } from '../src/conn/sim.js';
 import type { QReadOutput } from '../src/core/protocol.js';
 import { gateRegistry } from '../src/gate/actions.js';
 import { propose, runOutbox, sessionByToken, type GateDeps } from '../src/gate/gateway.js';
+import { ensureKnowledgeRepo } from '../src/harness/knowledge.js';
 import { inboundStage, sendOutcomes, stoppedByHalt } from '../src/orch/inbound.js';
 import { DeferJobError, drainJobs } from '../src/orch/jobs.js';
 import type { AgentRunInput, AgentRunPort, QReadEvent } from '../src/orch/ports.js';
@@ -39,12 +41,13 @@ describe.skipIf(!TEST_DB_URL)('inbound sessions (live database)', () => {
   const gate: GateDeps = { registry: gateRegistry(), timeZone: 'Europe/Paris', now: () => now };
   const runs: AgentRunInput[] = [];
   let act: (i: AgentRunInput) => Promise<void> = async () => undefined;
+  let final = 'handled';
   let deps: OrchDeps;
   const agentRun: AgentRunPort = {
     run: async (i) => {
       runs.push(i);
       await act(i);
-      return { text: 'handled', engineSessionId: null };
+      return { text: final, engineSessionId: null };
     },
     missionWorkspace: async () => { throw new Error('no missions here'); },
   };
@@ -80,6 +83,7 @@ describe.skipIf(!TEST_DB_URL)('inbound sessions (live database)', () => {
   beforeEach(() => {
     runs.length = 0;
     act = async () => undefined;
+    final = 'handled';
     now = new Date(now.getTime() + 3_600_000);
   });
 
@@ -105,6 +109,38 @@ describe.skipIf(!TEST_DB_URL)('inbound sessions (live database)', () => {
     expect(p?.thread_key).toBe(seed.reply.params['thread_key']);
     await inboundStage(deps, ev);
     expect(runs).toHaveLength(1);
+  });
+
+  it('one note per inbound session (D-344): its last message, rendered and committed once under notes/', async () => {
+    const kdir = join(dataDir, 'knowledge');
+    expect(ensureKnowledgeRepo(kdir).error).toBeNull();
+    const git = (...args: string[]): string => execFileSync('git', ['-C', kdir, ...args], { encoding: 'utf8' }).trim();
+    final = JSON.stringify({ report: 'Told Alex the venue is booked.', summary: 'Alex asked about the venue; it is booked.',
+      follow_ups: [], learned_about_owner: [], learned_about_people: [{ who: 'Alex', text: 'Organises the offsite.' }] });
+    deps.knowledgeDir = kdir;
+    try {
+      const text = `Is the venue booked ${now.getTime()}?`;
+      await say(text);
+      await drain();
+      const ev = await eventOf(text);
+      expect(runs.map((r) => r.outputSchema)).toEqual([expect.objectContaining({ type: 'object' })]);
+      const paths = git('ls-files', 'notes/').split('\n').filter((p) => p.endsWith(`inbound-${ev}.md`));
+      expect(paths).toEqual([expect.stringMatching(new RegExp(`^notes/\\d{4}-\\d{2}-\\d{2}/inbound-${ev}\\.md$`))]);
+      expect(git('log', '--format=%s', '--', paths[0] ?? '')).toBe(`inbound ${ev} note`);
+      const note = git('show', `HEAD:${paths[0] ?? ''}`);
+      expect(note).toMatch(/^# Inbound message from .+ on sim, /);
+      expect(note).toContain(`event: ${ev} · handled: `);
+      expect(note).toContain('## Learned about people\n\n- Alex: Organises the offsite.');
+      // Again (a re-run, a re-enqueue): no second note job, no second commit.
+      await inboundStage(deps, ev);
+      await db.sql`INSERT INTO jobs (task, payload, job_key) SELECT task, payload, NULL FROM jobs WHERE job_key = ${`inbound:${ev}:note`}`;
+      await drain();
+      expect(git('log', '--format=%s', '--', paths[0] ?? '').split('\n')).toHaveLength(1);
+      expect(await db.sql`SELECT count(*)::int AS n FROM jobs WHERE task = 'note' AND payload->>'id' = ${ev} AND job_key IS NOT NULL`).toEqual([{ n: 1 }]);
+      expect(await db.sql`SELECT task, last_error FROM jobs WHERE status <> 'done'`).toEqual([]);
+    } finally {
+      delete deps.knowledgeDir;
+    }
   });
 
   it('recall on the item, once: an earlier message elsewhere comes in <recalled>; the item itself does not (D-341)', async () => {

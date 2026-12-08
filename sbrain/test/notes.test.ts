@@ -9,12 +9,12 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { RecapOutput } from '../src/core/protocol.js';
+import { parseSessionNote, type RecapOutput, type SessionNote } from '../src/core/protocol.js';
 import { m0Registry } from '../src/gate/actions.js';
 import type { GateDeps } from '../src/gate/gateway.js';
 import { ensureKnowledgeRepo } from '../src/harness/knowledge.js';
 import { drainJobs } from '../src/orch/jobs.js';
-import { noteStage, renderNote, threadNotePath, type NoteJob } from '../src/orch/notes.js';
+import { notePath as pathOf, noteStage, renderNote, renderSessionNote, threadNotePath, type NoteJob } from '../src/orch/notes.js';
 import { buildPack, buildLeadPack } from '../src/orch/pack.js';
 import type { RecapInput } from '../src/orch/ports.js';
 import { pipelineHandlers } from '../src/orch/start.js';
@@ -62,6 +62,34 @@ describe('renderNote (pure)', () => {
     // Nothing to say: the header alone.
     expect(renderNote({ ...input, kept: [], output: { ...OUTPUT, summary: '', follow_ups: [], learned_about_owner: [],
       learned_about_people: [] } }).split('\n').filter((l) => l.startsWith('## '))).toEqual([]);
+  });
+});
+
+describe('session notes (pure, D-344)', () => {
+  const NOTE: SessionNote = { report: 'Replied to Alex.', summary: 'Alex asked for the numbers; sent them.',
+    follow_ups: [{ text: 'Check Alex read them', due_text: 'Monday' }], learned_about_owner: [],
+    learned_about_people: [{ who: 'Alex', text: 'Wants numbers weekly.' }] };
+
+  it('a last message is the note when it is the object, also wrapped in prose; otherwise none', () => {
+    expect(parseSessionNote(JSON.stringify(NOTE))).toEqual(NOTE);
+    expect(parseSessionNote(`Done.\n\`\`\`json\n${JSON.stringify(NOTE)}\n\`\`\``)).toEqual(NOTE);
+    expect(parseSessionNote('Replied to Alex.')).toBeNull();
+    expect(parseSessionNote(JSON.stringify({ report: 'x' }))).toBeNull();
+  });
+
+  it('is byte-stable, laid out like a thread note; the path follows the kind and the owning Lead', () => {
+    const input = { title: 'Inbound message from Alex on slack, Mon 2026-03-02 10:00 Europe/Paris',
+      facts: 'event: e1 · handled: Mon 2026-03-02 10:05 Europe/Paris', note: NOTE };
+    expect(renderSessionNote(input)).toBe([
+      '# Inbound message from Alex on slack, Mon 2026-03-02 10:00 Europe/Paris', '',
+      'event: e1 · handled: Mon 2026-03-02 10:05 Europe/Paris', '',
+      '## Summary', '', 'Alex asked for the numbers; sent them.', '',
+      '## Open loops', '', '- Follow-up: Check Alex read them (due: Monday)', '',
+      '## Learned about people', '', '- Alex: Wants numbers weekly.', '',
+    ].join('\n'));
+    const at = new Date('2026-03-02T23:30:00Z'); // the next day in Paris
+    expect(pathOf('inbound', 'e1', 'main', at, TZ)).toBe('notes/2026-03-03/inbound-e1.md');
+    expect(pathOf('mission', 'm1', 'pl:acme-api', at, TZ)).toBe('projects/acme-api/notes/2026-03-03/mission-m1.md');
   });
 });
 

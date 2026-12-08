@@ -7,7 +7,8 @@
 //   1. SOUL.md, USER.md, MEMORY.md, whole;
 //   2. every project's `## Now` (projects/<slug>/PROJECT.md);
 //   3. the standing state: open commitments both ways, and the inbound items a halt stopped (the heartbeat's);
-//   4. the root notes past the curator's watermark, plus today's and yesterday's (owner-local), oldest first;
+//   4. the root notes (threads', inbound sessions', missions'; D-343, D-344) past the curator's watermark, plus today's
+//      and yesterday's (owner-local), oldest first;
 //   5. the turns of the main agent's other threads whose note is not in the repository yet: those still open (on
 //      another surface), those closed today or yesterday, and the last one closed (P4);
 //   6. the file tree, each file with its first line.

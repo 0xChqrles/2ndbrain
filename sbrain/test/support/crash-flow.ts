@@ -5,13 +5,13 @@
 // commitment (commitment.record, the transactional one) and a note to the owner, through the real MCP endpoint, and a
 // knowledge file written, which orch commits (knowledge.commit, D-342). Next to it, an owner conversation with the main
 // agent closes (thread.close): its recap (a script) has nothing to capture, and its note is written and committed
-// (note, D-343). The
+// (note, D-343). Each inbound session leaves a note too (D-344). The
 // Q-read never leaves the cassette: a miss fails closed. The follow-up's Q-read, which the scenario never recorded,
 // falls back to a script, and so does the Writer, which writes the brief as it is (the flow's texts are known).
 
 import { cassetteDirOf } from '../../src/cli/replay/run.js';
 import { loadScenario } from '../../src/cli/replay/scenario.js';
-import type { QReadOutput } from '../../src/core/protocol.js';
+import type { QReadOutput, SessionNote } from '../../src/core/protocol.js';
 import type { AgentScript } from '../../src/harness/fixture.js';
 import { createCassetteEngine } from '../../src/runner/cassette.js';
 import { StepError, type StepEngine } from '../../src/runner/engine.js';
@@ -69,6 +69,10 @@ export function crashStepEngine(): StepEngine {
   };
 }
 
+/** An inbound session's last message: its note (D-344), which orch commits under notes/. */
+export const sessionNote = (report: string): SessionNote => ({ report, summary: `Inbound: ${report}`, follow_ups: [],
+  learned_about_owner: [], learned_about_people: [] });
+
 /** The seed an inbound session's prompt carries (orch/inbound.ts inboundPrompt): its JSON block. */
 function seedOf(prompt: string): { item: { event: string; text: string | null; thread_key: string } } {
   const m = /```json\n([\s\S]*?)\n```/.exec(prompt);
@@ -92,12 +96,12 @@ export function crashAgentScript(): (ctx: { purpose: string; prompt: string }) =
       { name: 'message_send', arguments: { draft_id: '{{draft_id}}' } },
     ];
     if (seed.item.text === FOLLOW_UP) {
-      return { text: 'Answered the follow-up.', calls: [
+      return { text: sessionNote('Answered the follow-up.'), calls: [
         ...reply(FOLLOW_UP_REPLY),
         { name: 'notify_owner', arguments: { text: 'Told Alex the weighted strategy is separate work.' } },
       ] };
     }
-    return { text: 'Replied, recorded the commitment, told the owner.', edits: [{ path: NOTE_PATH, text: NOTE_TEXT }], calls: [
+    return { text: sessionNote('Replied, recorded the commitment, told the owner.'), edits: [{ path: NOTE_PATH, text: NOTE_TEXT }], calls: [
       ...reply(REPLY),
       { name: 'action_submit', arguments: { type: 'commitment.record', idem: 'commitment',
         params: { side: 'me', text: COMMITMENT, due_at: '2026-12-04T17:00:00Z', thread_key: thread } } },

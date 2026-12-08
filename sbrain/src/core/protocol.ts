@@ -162,6 +162,35 @@ export function readRecapOutput(o: unknown): RecapOutput {
   return RecapOutput.parse(o);
 }
 
+/**
+ * The last message of an inbound session or a mission (D-344), asked for through the engine's output schema
+ * (`--json-schema` on Claude, turn/start's `outputSchema` on Codex): `report` is what the session hands back (a
+ * mission's report to the agent that owns it, MissionReport.summary; an inbound session's account of what it did), the
+ * rest is its note, rendered by code into knowledge/ (orch/notes.ts) as a thread's recap fields are.
+ */
+export const SessionNote = z.object({
+  report: z.string(),
+  /** What the session did and where it ended, a few sentences. */
+  summary: z.string(),
+  follow_ups: z.array(FollowUp),
+  learned_about_owner: z.array(z.string().min(1)),
+  learned_about_people: z.array(z.object({ who: z.string().min(1), text: z.string().min(1) })),
+});
+export type SessionNote = z.infer<typeof SessionNote>;
+
+/** A session's last message as its note: the object (also when wrapped in prose or a code fence), else null. */
+export function parseSessionNote(text: string): SessionNote | null {
+  const t = text.trim();
+  for (const candidate of [t, t.slice(t.indexOf('{'), t.lastIndexOf('}') + 1)]) {
+    if (candidate === '') continue;
+    try {
+      const n = SessionNote.safeParse(JSON.parse(candidate));
+      if (n.success) return n.data;
+    } catch { /* not JSON: the next candidate */ }
+  }
+  return null;
+}
+
 // ─────────────────────────────── missions (ORGANIZATION.md §6.2, ARCHITECTURE.md §10.1; plan A9, D-281) ───────────────────────────────
 
 /**
@@ -184,7 +213,7 @@ export type MissionBrief = z.infer<typeof MissionBrief>;
 export const MissionReport = z.object({
   v: z.literal(1),
   status: z.enum(['done', 'failed']),
-  /** done: the mission's final message; failed: why (`interrupted`, `halted`, `timeout`, an error name). */
+  /** done: the mission's report (its last message's `report`, D-344; the message whole when it is not the object); failed: why. */
   summary: z.string(),
   reason: z.string().max(200).nullable(),
   workspace: z.object({

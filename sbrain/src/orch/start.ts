@@ -71,9 +71,10 @@ export function pipelineHandlers(deps: OrchDeps): Handlers {
     'knowledge.commit': async (j) => {
       await knowledgeCommitStage(deps, payload(z.object({ paths: z.array(z.string().min(1)), message: z.string().min(1) }), j));
     },
-    // A closed thread's note, rendered from its recap, written and committed once (D-343).
+    // A closed thread's, an inbound session's or a mission's note, rendered from what it stored, written and committed
+    // once (D-343, D-344).
     note: async (j) => {
-      await noteStage(deps, payload(z.object({ kind: z.literal('thread'), id: Uuid, path: z.string().regex(NOTE_PATH_RE),
+      await noteStage(deps, payload(z.object({ kind: z.enum(['thread', 'inbound', 'mission']), id: Uuid, path: z.string().regex(NOTE_PATH_RE),
         time_zone: z.string().min(1) }), j));
     },
   };

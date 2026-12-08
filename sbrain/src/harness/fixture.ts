@@ -19,7 +19,7 @@ export interface FixtureEngine {
    * A background session's last message (a heartbeat, a mission, a mission's review; plan A8, A9), so a test can run
    * one through serve without a model; absent, a background run on the fixture engine fails.
    */
-  agentRunReply?: string | ((ctx: { agentId: string; purpose: string; prompt: string; cwd: string }) => string | Promise<string>);
+  agentRunReply?: FixtureFinal | ((ctx: { agentId: string; purpose: string; prompt: string; cwd: string }) => FixtureFinal | Promise<FixtureFinal>);
   /**
    * A background session's script (an inbound session's, D-327): the MCP tool calls it makes over the real endpoint,
    * in order, then its last message. Null for a session it does not script: `agentRunReply` answers that one. A call the
@@ -29,12 +29,20 @@ export interface FixtureEngine {
 }
 
 /**
+ * A session's last message: a text, or an object, which stands for the structured answer an output schema asks for
+ * (an inbound session's or a mission's note, D-344) and is returned as its JSON, as the engines return it.
+ */
+export type FixtureFinal = string | Record<string, unknown>;
+
+const finalText = (f: FixtureFinal): string => (typeof f === 'string' ? f : JSON.stringify(f));
+
+/**
  * A scripted session: its tool calls (`name` without the `mcp__sbrain__` prefix), then its last message. `{{draft_id}}`
  * in a call's arguments stands for the draft the last `message_draft` call returned (to `message_send` it).
  */
 export interface AgentScript {
   calls: readonly { name: string; arguments: Record<string, unknown> }[];
-  text: string;
+  text: FixtureFinal;
   /**
    * Files the session writes before its calls (`path` relative to its cwd), as Claude's Write tool would: each is a
    * `Write` tool call whose path is in the turn's `touched` (the per-turn knowledge commit, D-342).
@@ -94,9 +102,9 @@ export function fixtureDriver(engine: FixtureEngine): CodingAgentDriver {
               const out = JSON.parse(r?.result?.content?.find((x) => x.type === 'text')?.text ?? '{}') as { draft_id?: unknown };
               if (c.name === 'message_draft' && typeof out.draft_id === 'string') draftId = out.draft_id;
             }
-            text = script.text;
+            text = finalText(script.text);
           } else if (reply !== undefined) {
-            text = typeof reply === 'function' ? await reply(ctx) : reply;
+            text = finalText(typeof reply === 'function' ? await reply(ctx) : reply);
           } else {
             throw new Error('background agent runs need the claude-cli engine');
           }

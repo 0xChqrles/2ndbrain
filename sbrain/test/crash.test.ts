@@ -20,8 +20,8 @@
 //      the reply carrying it (D-333, D-334), the owner told once per session (and once, by code, of a reply not sent),
 //      no approval, each reply sent at most once (a crash between the outbox claim and the send leaves it reconciled
 //      `not_sent`, never re-sent, §9.6) and the commitment recorded once, no failed or pending job, no notification
-//      still due, no open session, at most one `ok` run per activation; the knowledge file and the thread's note each
-//      committed once.
+//      still due, no open session, at most one `ok` run per activation; the knowledge file, the thread's note and each
+//      inbound session's note (D-344) committed once.
 //
 // Randomized nth variants (M4, issue #37; D-218): HITS records how many times each point is reached in the first
 // process of each flow (main, follow-up). Two traced runs without a crash
@@ -84,18 +84,18 @@ const HITS: Record<Flow, Partial<Record<CrashPoint, number>>> = {
   main: {
     'gate.commitment.after_insert': 1, 'gate.draft.after_store': 1, 'gate.outbox.after_auto_checks': 2,
     'gate.outbox.after_claim': 2, 'gate.outbox.after_execute': 2, 'gate.propose.after_bind_claims': 2,
-    'gate.send.after_propose': 1, 'orch.commit.after_git_commit': 2, 'orch.inbound.after_run': 1, 'orch.job.after_claim': 7,
-    'orch.job.before_complete': 7,
-    'orch.normalize.after_stage_write': 1, 'orch.note.after_commit': 1, 'orch.note.after_write': 1, 'orch.notifier.after_write': 1, 'orch.notifier.release.after_decide': 1,
+    'gate.send.after_propose': 1, 'orch.commit.after_git_commit': 3, 'orch.inbound.after_run': 1, 'orch.job.after_claim': 8,
+    'orch.job.before_complete': 8,
+    'orch.normalize.after_stage_write': 1, 'orch.note.after_commit': 2, 'orch.note.after_write': 2, 'orch.notifier.after_write': 1, 'orch.notifier.release.after_decide': 1,
     'orch.qread.after_stage_write': 1, 'orch.route.after_stage_write': 1, 'orch.step.qreader.after_model_call': 1,
     'orch.step.writer.after_model_call': 1,
   },
   followUp: {
     'gate.commitment.after_insert': 1, 'gate.draft.after_store': 2, 'gate.outbox.after_auto_checks': 3,
     'gate.outbox.after_claim': 3, 'gate.outbox.after_execute': 3, 'gate.propose.after_bind_claims': 3,
-    'gate.send.after_propose': 2, 'orch.commit.after_git_commit': 2, 'orch.inbound.after_run': 2, 'orch.job.after_claim': 11,
-    'orch.job.before_complete': 11,
-    'orch.normalize.after_stage_write': 2, 'orch.note.after_commit': 1, 'orch.note.after_write': 1, 'orch.notifier.after_write': 2, 'orch.notifier.release.after_decide': 2,
+    'gate.send.after_propose': 2, 'orch.commit.after_git_commit': 4, 'orch.inbound.after_run': 2, 'orch.job.after_claim': 13,
+    'orch.job.before_complete': 13,
+    'orch.normalize.after_stage_write': 2, 'orch.note.after_commit': 3, 'orch.note.after_write': 3, 'orch.notifier.after_write': 2, 'orch.notifier.release.after_decide': 2,
     'orch.qread.after_stage_write': 2, 'orch.route.after_stage_write': 2, 'orch.step.qreader.after_model_call': 2,
     'orch.step.writer.after_model_call': 2,
   },
@@ -386,10 +386,21 @@ async function assertExactlyOnce(expect: Expect, sql: Sql, tg: TelegramBotMock, 
   expect(thread?.noted).toBe(true);
   expect(await count(sql`SELECT count(*)::int AS n FROM runs WHERE agent_id = 'recap' AND status = 'ok'`)).toBe(1);
   const notePaths = gitOut('ls-files', 'notes/').split('\n').filter((p) => p !== '' && p !== 'notes/.gitkeep');
-  expect(notePaths).toEqual([expect.stringMatching(new RegExp(`^notes/\\d{4}-\\d{2}-\\d{2}/thread-${thread?.id}\\.md$`))]);
-  expect(gitOut('log', '--format=%s', '--', notePaths[0] ?? 'notes/')).toBe(`thread ${thread?.id} note`);
+  const threadNote = notePaths.filter((p) => p.endsWith(`/thread-${thread?.id}.md`));
+  expect(threadNote).toEqual([expect.stringMatching(new RegExp(`^notes/\\d{4}-\\d{2}-\\d{2}/thread-${thread?.id}\\.md$`))]);
+  expect(gitOut('log', '--format=%s', '--', threadNote[0] ?? 'notes/')).toBe(`thread ${thread?.id} note`);
   expect(gitOut('status', '--porcelain', '--', 'notes/')).toBe('');
-  expect(gitOut('show', `HEAD:${notePaths[0]}`)).toContain(`## Summary\n\n${NOTE_SUMMARY}`);
+  expect(gitOut('show', `HEAD:${threadNote[0]}`)).toContain(`## Summary\n\n${NOTE_SUMMARY}`);
+  // Each inbound session's note, committed once (D-344); no other note.
+  const handled = (await sql<{ ev: string }[]>`
+    SELECT trigger_ref AS ev FROM runs WHERE agent_id = 'main' AND trigger_kind = 'inbound' AND status = 'ok'`).map((r) => r.ev).sort();
+  expect(handled.length).toBeGreaterThan(0);
+  const inboundNotes = notePaths.filter((p) => !threadNote.includes(p));
+  expect(inboundNotes.map((p) => /\/inbound-([0-9a-f-]{36})\.md$/.exec(p)?.[1]).sort()).toEqual(handled);
+  for (const p of inboundNotes) {
+    expect(gitOut('log', '--format=%s', '--', p)).toBe(`inbound ${/inbound-([0-9a-f-]{36})/.exec(p)?.[1]} note`);
+    expect(gitOut('show', `HEAD:${p}`)).toContain('## Summary\n\nInbound: ');
+  }
 
   // Nothing failed, nothing left running or open.
   expect(await sql`SELECT task, last_error FROM jobs WHERE status <> 'done'`).toEqual([]);
@@ -482,14 +493,14 @@ describe.skipIf(SKIP).concurrent('S-crash: kill -9 at every crash point → exac
                                AND deliver_at > now() + offset_ms * interval '1 millisecond')
             AND NOT EXISTS (SELECT 1 FROM jobs WHERE status IN ('queued', 'running'))`;
         if (!followedUp && firstEvent !== '') {
-          // The first inbound session ended, its two actions ran and its knowledge commit too: Alex asks again in the
+          // The first inbound session ended, its two actions ran and its knowledge commit and note too: Alex asks again in the
           // thread (a later message does not stop actions that already ran, so the end state does not depend on the
           // outbox's pace; the first note is released before the follow-up's session writes the second).
           const [ready] = await db.sql`
             SELECT 1 WHERE EXISTS (SELECT 1 FROM runs WHERE agent_id = 'main' AND trigger_kind = 'inbound' AND status = 'ok')
               AND (SELECT count(*) FROM executions WHERE status NOT IN ('queued', 'executing')) >= 2
               AND NOT EXISTS (SELECT 1 FROM executions WHERE status IN ('queued', 'executing'))
-              AND NOT EXISTS (SELECT 1 FROM jobs WHERE task = 'knowledge.commit' AND status IN ('queued', 'running'))`;
+              AND NOT EXISTS (SELECT 1 FROM jobs WHERE task IN ('knowledge.commit', 'note') AND status IN ('queued', 'running'))`;
           if (!ready) return;
           followedUp = true;
           await simSay(db.sql, { as: 'alex', channel: 'runtime', thread: firstEvent, text: FOLLOW_UP, at: new Date(T.getTime() + 30_000) });

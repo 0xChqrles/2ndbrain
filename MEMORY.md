@@ -50,6 +50,14 @@ A thread's note is written by code when the thread closes (D-343): `notes/<owner
 committed by the `note` job. A thread's follow-ups become open `commitments` rows in the same transaction as its
 captures, so they reach the pack's standing state and the brief.
 
+Inbound sessions and missions leave one too (D-344). Their last message is a JSON object, asked
+for through the engine's output schema (`--json-schema` on Claude, `outputSchema` on Codex): `report`, `summary`,
+`follow_ups`, `learned_about_owner`, `learned_about_people` (`SessionNote`). The `note` job, enqueued in the transaction
+that stores the run's output, renders it by code into `notes/<owner-local date>/inbound-<event>.md` or
+`mission-<id>.md`; a mission owned by a Project Lead writes under `projects/<slug>/notes/`, so the Lead's next pack lists
+it. A last message that is not the object fails the note job and nothing is written; a mission still reports (its report
+is then the message whole). Their follow-ups are in the note, not recorded as commitments.
+
 A person's file is found by code from its entity line, never by its name (`findPersonFile`, `ensurePersonFile`: a
 numeric suffix on a name collision). Project Leads keep the repository's `CLAUDE.md`/`AGENTS.md` for code rules; their
 memory is `projects/<slug>/`. `sbrain knowledge migrate` moves the step-2 dossiers `pro/LEAD.md` and `perso/LEAD.md` to

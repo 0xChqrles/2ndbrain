@@ -607,6 +607,12 @@ behind them (D-282, D-284, D-317). A mission's session has no wall time: only 30
 hung (D-317). Modes per mission (the §10.2 profiles), `awaiting_owner` and cancellation are step 9; the engine is
 picked per mission since step 4 (below), and missions have no budget (D-315).
 
+*As built (step 4b, D-344):* a mission's last message is the JSON object of the session-note schema, passed to the
+engine as its output schema (`--json-schema` on Claude, turn/start's `outputSchema` on Codex): its `report` is the
+`MissionReport.summary` the owning agent reviews, the rest is the mission's note, which the `note` job (enqueued with the
+run's output) commits to `notes/<date>/mission-<id>.md`, under `projects/<slug>/` when a Project Lead owns the mission
+(MEMORY §8.1). A last message that is not the object is the report whole, and its note job fails.
+
 *As built (step 4, D-305, D-306, D-307; amended by D-316):* the engine is picked before anything is written: route
 `mission`, the Claude plan in use, the other plan, a codex account with a poller reading from the last 15 minutes, then
 the Console key (`claude-api`); no reserve and no per-account session cap. With every lane of the ladder refused by its

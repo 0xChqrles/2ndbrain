@@ -75,11 +75,22 @@ export async function git(dir: string, args: readonly string[], input?: string):
   return r.code === 0 ? r.out : null;
 }
 
-/** git in `dir` with its exit code and stderr (null code: it could not start); registered, so a halt kills it. */
+/** git in `dir` with its exit code and stderr (null code: it could not start); registered with its group, so a halt kills it. */
 export function gitRun(dir: string, args: readonly string[], input?: string): Promise<{ code: number | null; out: Buffer; err: string }> {
   return new Promise((resolve) => {
-    const child = spawn('git', ['-C', dir, ...args], { stdio: ['pipe', 'pipe', 'pipe'] });
-    register(child);
+    // Its own process group, killed whole by a halt: a hook, an alias or a helper git starts dies with it (a killed git
+    // alone can leave a grandchild holding its pipes, and `close` would wait for it).
+    const child = spawn('git', ['-C', dir, ...args], { stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+    const killGroup = (): boolean => {
+      try {
+        if (child.pid !== undefined) process.kill(-child.pid, 'SIGKILL');
+        return true;
+      } catch {
+        return child.kill('SIGKILL');
+      }
+    };
+    register({ get exitCode() { return child.exitCode; }, get signalCode() { return child.signalCode; }, kill: killGroup,
+      once: (e, l) => child.once(e, l) });
     const chunks: Buffer[] = [];
     let err = '';
     child.stdout.on('data', (c: Buffer) => chunks.push(c));

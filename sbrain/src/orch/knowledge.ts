@@ -5,7 +5,8 @@
 // longer knows it. An instance cache: not exported, rebuilt from the repository.
 // The commit queue (MEMORY §8.2, D-342): agents edit files, orch commits them. A turn's file edits (Edit, Write,
 // NotebookEdit; Codex's fileChange) become one `knowledge.commit` job, enqueued with the turn's reply or output;
-// `commitPaths` commits only those paths, one commit at a time per repository, then the index follows HEAD.
+// `commitPaths` commits only those paths, one commit at a time per repository, then the index follows HEAD. The sync with
+// the owner's remote (ops/knowledge-sync.ts, D-357) takes the same per-repository lock to bring the owner's edits in.
 
 import { spawn } from 'node:child_process';
 import { existsSync, realpathSync, rmSync } from 'node:fs';
@@ -206,11 +207,12 @@ export async function enqueueKnowledgeCommit(tx: Db, dir: string | null | undefi
 }
 
 /** The `knowledge.commit` job: the paths committed, then the search index brought to the new HEAD. */
-export async function knowledgeCommitStage(deps: { sql: Sql; knowledgeDir?: string | null | undefined }, job: KnowledgeCommit)
-  : Promise<void> {
+export async function knowledgeCommitStage(deps: { sql: Sql; knowledgeDir?: string | null | undefined; knowledgeCommitted?: () => void },
+  job: KnowledgeCommit): Promise<void> {
   if (!deps.knowledgeDir) return;
-  await commitPaths(deps.knowledgeDir, job.paths, job.message);
+  const commit = await commitPaths(deps.knowledgeDir, job.paths, job.message);
   await reindex(deps.sql, deps.knowledgeDir);
+  if (commit !== null) deps.knowledgeCommitted?.(); // the sync with the owner's remote pushes it (D-357)
 }
 
 /** The blobs at `rev` for `paths`, by path; a path that is missing there or is not a text blob is absent. */

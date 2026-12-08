@@ -20,6 +20,11 @@ export const InstanceConfig = z.object({
   mirrorsDir: z.string().min(1),
   /** The owner's knowledge repository (plan A6): the main agent works at its root (D-325). */
   knowledgeDir: z.string().min(1),
+  /**
+   * The owner's private git remote of knowledge/ (an https URL; the sbrain user's git credential helper authenticates
+   * it), synced both ways (D-357). null: no sync.
+   */
+  knowledgeRemote: z.string().min(1).nullable(),
 });
 export type InstanceConfig = z.infer<typeof InstanceConfig>;
 
@@ -29,6 +34,7 @@ export type InstanceConfig = z.infer<typeof InstanceConfig>;
  *   SBRAIN_TELEGRAM_SESSION_FILE  default `/srv/sbrain/<instance>/secrets/telegram.session` (mode 0600)
  *   SBRAIN_MIRRORS_DIR            default `<data dir>/mirrors`
  *   SBRAIN_KNOWLEDGE_DIR          default `<data dir>/../knowledge` (`/srv/sbrain/<instance>/knowledge`)
+ *   SBRAIN_KNOWLEDGE_REMOTE       unset or empty: knowledge/ is not synced (D-357)
  */
 export function loadInstanceConfig(env: NodeJS.ProcessEnv = process.env): InstanceConfig {
   const instance = env['SBRAIN_INSTANCE'] ?? 'home';
@@ -41,6 +47,7 @@ export function loadInstanceConfig(env: NodeJS.ProcessEnv = process.env): Instan
     telegramSessionFile: env['SBRAIN_TELEGRAM_SESSION_FILE'] ?? `/srv/sbrain/${instance}/secrets/telegram.session`,
     mirrorsDir: env['SBRAIN_MIRRORS_DIR'] ?? join(env['SBRAIN_DATA_DIR'] ?? `/srv/sbrain/${instance}/data`, 'mirrors'),
     knowledgeDir: env['SBRAIN_KNOWLEDGE_DIR'] ?? defaultKnowledgeDir(env['SBRAIN_DATA_DIR'] ?? `/srv/sbrain/${instance}/data`),
+    knowledgeRemote: env['SBRAIN_KNOWLEDGE_REMOTE']?.trim() || null,
   });
 }
 

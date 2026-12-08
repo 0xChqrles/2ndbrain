@@ -6,8 +6,8 @@
 // vs the owner's text, Redo feedback, Drops) to refine STYLE.md and the people/ files.
 //
 //   curatorTick     orch's timer (serve: every minute): from `curator_time` (default 03:30 owner-local) for
-//                   CURATOR_WINDOW_MS, one `curator` job per root with a note past its watermark, once per night
-//                   (`curator:<root>:<date>`); a root with nothing new gets no job
+//                   CURATOR_WINDOW_MS, one `curator` job per root with a note past its watermark (the root also for an
+//                   item in inbox/, D-357), once per night (`curator:<root>:<date>`); a root with nothing new gets no job
 //   curatorStage    the job: the notes past the watermark at HEAD (the base); none: nothing to do. The session (agent
 //                   `curator`, trigger a UUID of `<root>@<base>`) runs in `<dataDir>/curator/<root>` on branch `curator/<root>`,
 //                   made fresh at the base. After it, code puts SOUL.md and .sbrain/ back as they were, measures the
@@ -19,6 +19,10 @@
 //                   once on the new HEAD; a second conflict leaves the watermark, the notes wait for the next night and
 //                   a line goes under "To check" (C3)
 //   mergeWorktree   the merge, shared with the absorb pass (orch/absorb.ts, D-349), which names its own crash point
+//   inbox/          the owner's drop folder (D-357): the root's run files each item into the memory files and deletes it
+//                   (README.md stays, put back by code). The owner's own content (inbox items, the files the owner's
+//                   commits changed since the watermark, listed in the prompt) is the owner's word: confirmed, reshaped
+//                   at most, never reverted or "corrected".
 //
 // Crashes and halts (C2): a run that did not finish is dropped with its worktree and made again from the watermark (its
 // effects are confined to the worktree). A run that finished has its edits committed on its branch: a restart before the
@@ -54,6 +58,11 @@ const WATERMARKS = '.sbrain/watermarks.json';
 const SHA_RE = /^[0-9a-f]{40,64}$/;
 const ROOT_RE = /^(?:root|projects\/[a-z0-9][a-z0-9_-]{0,31})$/;
 const PROJECT_INDEX_RE = /^projects\/([a-z0-9][a-z0-9_-]{0,31})\/PROJECT\.md$/;
+/** The owner's drop folder (D-357) and its README, which stays. */
+const INBOX = 'inbox/';
+const INBOX_README = 'inbox/README.md';
+/** The author email of every commit sbrain and its agents make; any other author is the owner (D-357). */
+const SBRAIN_EMAIL = 'sbrain@localhost';
 /** A file with at least this many lines at the base that lost more than half of them was rewritten (C4) [ASSUMPTION]. */
 const REWRITE_MIN_LINES = 10;
 
@@ -85,6 +94,29 @@ export async function pendingNotes(dir: string, rev: string, root: string): Prom
   // A watermark git no longer knows: every note is past it (as orch/pack.ts reads it).
   const merged = new Set(wm === null ? [] : list(await git(dir, ['ls-tree', '-r', '-z', '--name-only', wm, '--', `${scope}notes/`])));
   return { watermark: wm, notes: notes.filter((p) => !merged.has(p)).sort() };
+}
+
+/** The items in inbox/ at `rev` (README.md aside), sorted (D-357). */
+export async function inboxItems(dir: string, rev: string): Promise<string[]> {
+  return list(await git(dir, ['ls-tree', '-r', '-z', '--name-only', rev, '--', INBOX])).filter((p) => p !== INBOX_README).sort();
+}
+
+/**
+ * The files under the root's scope that the owner's own commits (any author but sbrain) changed between the watermark and
+ * `rev`, sorted; none without a watermark (D-357).
+ */
+export async function ownerEdits(dir: string, watermark: string | null, rev: string, root: string): Promise<string[]> {
+  if (watermark === null) return [];
+  const out = await git(dir, ['-c', 'core.quotePath=false', 'log', '--no-merges', '--format=%x1e%ae', '--name-only', `${watermark}..${rev}`,
+    '--', root === 'root' ? '.' : `${root}/`]);
+  if (out === null) return [];
+  const files = new Set<string>();
+  for (const rec of out.toString('utf8').split('\x1e')) {
+    const [email = '', ...paths] = rec.split('\n');
+    if (email.trim() === '' || email.trim().toLowerCase() === SBRAIN_EMAIL) continue;
+    for (const p of paths) if (p.trim() !== '' && !p.startsWith('.sbrain/')) files.add(p);
+  }
+  return [...files].sort();
 }
 
 /** The roots at `rev`: the root, then every project with a PROJECT.md. */
@@ -126,7 +158,8 @@ export async function curatorTick(deps: Pick<OrchDeps, 'sql' | 'gate' | 'now' | 
   for (const root of await rootsAt(dir, head)) {
     const key = `curator:${root}:${date}`;
     const [seen] = await deps.sql`SELECT 1 FROM jobs WHERE task = 'curator' AND job_key = ${key} LIMIT 1`;
-    if (seen || (await pendingNotes(dir, head, root)).notes.length === 0) continue;
+    if (seen) continue;
+    if ((await pendingNotes(dir, head, root)).notes.length === 0 && (root !== 'root' || (await inboxItems(dir, head)).length === 0)) continue;
     if (await enqueue(deps.sql, 'curator', { root, date } satisfies CuratorJob, { jobKey: key })) out.push(root);
   }
   return out;
@@ -175,17 +208,32 @@ async function sendLessons(sql: Db, now: Date): Promise<SendLesson[]> {
 
 /** The session's first message (pure): the notes to merge, the owner's messages and draft reviews of the day for the root, the rules. */
 export function curatorPrompt(i: { root: string; date: string; timeZone: string; base: string; watermark: string | null;
-  notes: readonly string[]; sent: readonly SentMessage[]; lessons?: readonly SendLesson[] }): string {
+  notes: readonly string[]; sent: readonly SentMessage[]; lessons?: readonly SendLesson[]; inbox?: readonly string[];
+  ownerEdits?: readonly string[] }): string {
   const lessons = i.lessons ?? [];
+  const inbox = i.inbox ?? [];
+  const owned = i.ownerEdits ?? [];
   const index = indexOf(i.root);
   const what = i.root === 'root' ? 'the root of knowledge/ (the main agent\'s memory)' : `the project ${i.root.slice('projects/'.length)} (${i.root}/)`;
   return [
     `Knowledge curator run for ${what}, night of ${i.date} (${i.timeZone}).`,
     `Base commit ${i.base}; the watermark was ${i.watermark ?? 'not set (every note is new)'}.`,
     '',
-    `Notes to merge, oldest first (${i.notes.length}), relative to this worktree:`,
-    ...i.notes.map((n) => `- ${n}`),
+    ...(i.notes.length === 0 ? ['No note to merge this night.'] : [
+      `Notes to merge, oldest first (${i.notes.length}), relative to this worktree:`,
+      ...i.notes.map((n) => `- ${n}`)]),
     '',
+    ...(inbox.length === 0 ? [] : [
+      `The owner's inbox (${inbox.length}): material the owner dropped in inbox/ for you. File what each item says into the`,
+      'right places (USER.md, MEMORY.md, STYLE.md, people/, topics/, projects/<slug>/, procedures/, research/), then delete',
+      'the item with the shell (rm); keep inbox/README.md. An item you cannot file stays, with a dated line under',
+      '"## To check" in MEMORY.md saying why.',
+      ...inbox.map((n) => `- ${n}`),
+      '']),
+    ...(owned.length === 0 ? [] : [
+      `Files the owner edited themselves since the last run (${owned.length}): the owner's word, as written.`,
+      ...owned.map((n) => `- ${n}`),
+      '']),
     'Rules:',
     `- Merge them into ${index}${i.root === 'root' ? ', people/, topics/ and USER.md' : `, ${i.root}/ and people/`} with small Edit calls on`,
     '  existing files; never rewrite a whole file (orch measures your edits and lists a rewritten file under "To check").',
@@ -193,6 +241,9 @@ export function curatorPrompt(i: { root: string; date: string; timeZone: string;
     `- A contradiction you cannot settle goes under "## To check" in ${index}, one dated line each (the owner sees it in the brief).`,
     '- What a note learned about the owner goes into USER.md; about a person, into their people/ file.',
     '- Never edit SOUL.md, .sbrain/ or the notes; do not commit.',
+    '- What the owner wrote (an inbox item, a file the owner edited) is the owner\'s word: take it as confirmed. You may',
+    '  reshape it into the memory format; never revert it, "correct" it or drop its substance. A note that contradicts',
+    '  it loses; a line under "## To check" when it matters.',
     ...(i.root === 'root' ? [
       '',
       i.sent.length === 0 ? 'The owner sent no message of their own in the last day: leave STYLE.md as it is.'
@@ -240,7 +291,7 @@ export interface NumstatRow {
  */
 export async function commitWorktree(wt: string, c: { root: string; base: string; date: string; notes: number; message?: string })
   : Promise<{ tip: string; numstat: NumstatRow[]; rewritten: string[] }> {
-  for (const p of ['SOUL.md', '.sbrain']) {
+  for (const p of ['SOUL.md', '.sbrain', INBOX_README]) {
     if ((await gitRun(wt, ['cat-file', '-e', `${c.base}:${p}`])).code === 0) await gitOrThrow(wt, ['checkout', c.base, '--', p], 'restore');
     else rmSync(join(wt, p), { recursive: true, force: true });
   }
@@ -255,7 +306,7 @@ export async function commitWorktree(wt: string, c: { root: string; base: string
   const before = await readBlobs(wt, c.base, numstat.filter((n) => (n.deleted ?? 0) > 0).map((n) => n.path));
   const rewritten = numstat.filter((n) => {
     const lines = before.get(n.path)?.split('\n').filter((l, i, a) => i < a.length - 1 || l !== '').length ?? 0;
-    return lines >= REWRITE_MIN_LINES && (n.deleted ?? 0) * 2 > lines;
+    return !n.path.startsWith(INBOX) && lines >= REWRITE_MIN_LINES && (n.deleted ?? 0) * 2 > lines; // a filed inbox item is deleted
   }).map((n) => n.path);
   if (rewritten.length > 0) {
     const index = join(wt, indexOf(c.root));
@@ -334,6 +385,8 @@ interface RunContext {
   base: string;
   watermark: string | null;
   notes: string[];
+  inbox: string[];
+  ownerEdits: string[];
   wt: string;
   branch: string;
 }
@@ -365,12 +418,13 @@ async function curatorRun(deps: OrchDeps, port: AgentRunPort, dir: string, c: Ru
   const sent = c.root === 'root' ? await ownerSent(sql, now) : [];
   const lessons = c.root === 'root' ? await sendLessons(sql, now) : [];
   const prompt = curatorPrompt({ root: c.root, date: c.date, timeZone, base: c.base, watermark: c.watermark, notes: c.notes, sent,
-    lessons });
+    lessons, inbox: c.inbox, ownerEdits: c.ownerEdits });
   const domain = await ownerConversationDomain(sql);
   const tools = new Map<string, number>();
   const out = await runStep(deps, { agent: CURATOR_AGENT, runtime: 'agent', triggerKind: 'curator', triggerRef: ref, treeId: randomUUID(),
     domain, originChannel: 'event', priority: 'event', crashAt: null,
-    manifest: { root: c.root, base: c.base, watermark: c.watermark, notes: c.notes, sent: sent.length, lessons: lessons.length },
+    manifest: { root: c.root, base: c.base, watermark: c.watermark, notes: c.notes, inbox: c.inbox.length, owner_edits: c.ownerEdits.length,
+      sent: sent.length, lessons: lessons.length },
     pick: CURATOR_PICK,
     // C4: what the run did, measured, in its manifest (information, never enforcement).
     onOk: async (tx, o) => {
@@ -389,7 +443,9 @@ async function curatorRun(deps: OrchDeps, port: AgentRunPort, dir: string, c: Ru
       ...(auth.target?.effort ? { model: { model: auth.target.model, effort: auth.target.effort } } : {}),
       onEvent: (e) => { if (e.kind === 'tool_call') tools.set(e.name, (tools.get(e.name) ?? 0) + 1); } });
     if (r.usage) auth.onUsage?.(r.usage);
-    const w = await commitWorktree(c.wt, { root: c.root, base: c.base, date: c.date, notes: c.notes.length });
+    const w = await commitWorktree(c.wt, { root: c.root, base: c.base, date: c.date, notes: c.notes.length,
+      ...(c.inbox.length > 0 ? { message: `curator ${c.root}: ${c.notes.length} note${c.notes.length === 1 ? '' : 's'}, `
+        + `${c.inbox.length} inbox item${c.inbox.length === 1 ? '' : 's'} at ${c.base.slice(0, 12)}` } : {}) });
     return { text: r.text, tip: w.tip, tools: Object.fromEntries(tools), numstat: w.numstat, rewritten: w.rewritten };
   }, (o) => CuratorOutput.parse(o) as unknown as JsonObject);
   return CuratorOutput.parse(out).tip;
@@ -406,6 +462,7 @@ export async function curatorStage(deps: OrchDeps, job: CuratorJob, signal?: Abo
   if (!port) throw new PermanentJobError('no agent runner in this process');
   const result = await curate(deps, port, dir, job, signal);
   await reindex(deps.sql, dir);
+  if (result !== 'nothing') deps.knowledgeCommitted?.(); // pushed to the owner's remote (D-357)
   return result;
 }
 
@@ -418,14 +475,18 @@ async function curate(deps: OrchDeps, port: AgentRunPort, dir: string, job: Cura
     const base = await revParse(dir, 'HEAD');
     if (base === null) return 'nothing';
     const p = await pendingNotes(dir, base, root);
-    if (p.notes.length === 0) {
+    const inbox = root === 'root' ? await inboxItems(dir, base) : [];
+    if (p.notes.length === 0 && inbox.length === 0) {
       await dropWorktree(dir, wt, branch);
       return 'nothing';
     }
     first ??= p.watermark;
-    const tip = await curatorRun(deps, port, dir, { root, date: job.date, base, watermark: p.watermark, notes: p.notes, wt, branch }, signal);
+    const owned = await ownerEdits(dir, p.watermark, base, root);
+    const tip = await curatorRun(deps, port, dir, { root, date: job.date, base, watermark: p.watermark, notes: p.notes, inbox,
+      ownerEdits: owned, wt, branch }, signal);
     const merged = await mergeWorktree(dir, { tip, key: root, mark: { commit: base },
-      message: `curator ${root}: merge ${p.notes.length} note${p.notes.length === 1 ? '' : 's'} up to ${base.slice(0, 12)}` });
+      message: `curator ${root}: merge ${p.notes.length} note${p.notes.length === 1 ? '' : 's'}`
+        + `${inbox.length > 0 ? ` and ${inbox.length} inbox item${inbox.length === 1 ? '' : 's'}` : ''} up to ${base.slice(0, 12)}` });
     await dropWorktree(dir, wt, branch);
     if (merged) return 'merged';
     deps.log?.warn('curator: the merge conflicted', { root, attempt });

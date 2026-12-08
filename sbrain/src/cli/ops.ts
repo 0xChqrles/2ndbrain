@@ -102,9 +102,9 @@ export async function runOps(command: string, argv: readonly string[], io: Io): 
         return r.healthy ? 0 : 1;
       }
       case 'ops': {
-        const { armExpectations, CHECK_KINDS, isCheckKind, recordCheck } = await import('../ops/checks.js');
+        const { armExpectations, ARMED_KINDS, isCheckKind, recordCheck } = await import('../ops/checks.js');
         if (argv[0] === 'arm' && argv.length === 1) {
-          const armed = await armExpectations(sql, CHECK_KINDS);
+          const armed = await armExpectations(sql, ARMED_KINDS);
           io.out(armed.length === 0 ? 'already armed' : `armed: ${armed.join(', ')}`);
           return 0;
         }

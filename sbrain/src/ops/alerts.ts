@@ -1,7 +1,8 @@
 // The four alerts (M4, issue #36; ARCHITECTURE.md §13.1 "Exactly 4 alerts"; D-228). Deterministic: SQL over our own
 // tables, no model. serve runs monitorTick() every minute (startMonitor):
 //
-//   1  a dead-lettered job (once per failed job, grouped by task), or a dead-man miss (cron_expectations overdue)
+//   1  a dead-lettered job (once per failed job, grouped by task), or a dead-man miss (cron_expectations overdue; the
+//      knowledge sync with no ok run for an hour, D-357)
 //   2  a connector stale for more than 2× its heartbeat interval (the connector's `_alive` cursor, src/conn/main.ts)
 //   3  a budget halt or freeze: the halt flag set by anything but the owner, or a whole lane ladder exhausted (step 4,
 //      plan B1, D-295: every lane of a route's ladder refused by its vendor; one lane refused is silent, the ladder
@@ -44,6 +45,7 @@ const CHECKS_ALERTED = ['backup', 'restore_test', 'selftest', 'nightly_live'] as
 
 const LABEL: Record<string, string> = {
   backup: 'backup', restore_test: 'restore test', selftest: 'selftest', nightly_live: 'nightly live run',
+  knowledge_sync: 'knowledge sync',
 };
 
 function hoursSince(since: Date, now: Date): number {
@@ -67,8 +69,10 @@ export async function evaluateAlerts(sql: Sql, now: Date, pool: AlertPool = {}):
   // 1b: dead-man misses.
   for (const j of await overdueJobs(sql, now)) {
     out.push({ alert: 1, key: `cron:${j.job}`, what: `No successful ${LABEL[j.job] ?? j.job} for ${hoursSince(j.since, now)} h`,
-      why: `expected every ${Math.round((EXPECTATIONS[j.job as keyof typeof EXPECTATIONS]?.everyMs ?? 0) / 3_600_000)} h`,
-      recommend: `systemctl status sbrain-${j.job.replaceAll('_', '-')}.timer` });
+      ...(j.job === 'knowledge_sync'
+        ? { why: 'knowledge/ and the owner\'s remote drift apart', recommend: 'sbrain status; sbrain knowledge sync' }
+        : { why: `expected every ${Math.round((EXPECTATIONS[j.job as keyof typeof EXPECTATIONS]?.everyMs ?? 0) / 3_600_000)} h`,
+          recommend: `systemctl status sbrain-${j.job.replaceAll('_', '-')}.timer` }) });
   }
 
   // 2: stale connectors (only sources whose connector ever ran in this instance have an `_alive` cursor).

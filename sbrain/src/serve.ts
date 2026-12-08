@@ -35,6 +35,7 @@
 // (core/lanes.ts: claude-oauth-token, claude-oauth-token-b, anthropic-api-key, gemini-api-key, <data>/codex/<account>;
 // in dev SBRAIN_CRED_<NAME>, or CLAUDE_CODE_OAUTH_TOKEN and GEMINI_API_KEY); telegram-bot-token (TELEGRAM_BOT_TOKEN) with
 // SBRAIN_TELEGRAM_OWNER_ID / TELEGRAM_OWNER_ID; SBRAIN_HALT_SENTINEL; SBRAIN_DATA_DIR; SBRAIN_MIRRORS_DIR;
+// SBRAIN_KNOWLEDGE_REMOTE (the owner's private remote of knowledge/, synced both ways, D-357);
 // SBRAIN_CLAUDE_BIN (default `claude`, the step runner's and the agent sessions'); SBRAIN_CODEX_BIN (default `codex`,
 // core/lanes.ts codexRuntime); SBRAIN_AGY_BIN, SBRAIN_AGY_HOME (core/lanes.ts agyRuntime); SBRAIN_STEP_CASSETTES=<dir>
 // with SBRAIN_STEP_CASSETTE_MODE=record|update|replay to record or replay the step traffic (stable ids).
@@ -73,9 +74,10 @@ import type { PoolLanes } from './llmproxy/pool.js';
 import type { Models } from './runner/models.js';
 import { pgMeterStore } from './llmproxy/store.js';
 import type { Notifier, OwnerTurnPort } from './orch/ports.js';
-import { ensureKnowledgeRepo } from './harness/knowledge.js';
+import { ensureKnowledgeRepo, INBOX_README } from './harness/knowledge.js';
 import { listProjects } from './orch/projects.js';
-import { abortStaleMerge, reindex, removeStaleIndexLock } from './orch/knowledge.js';
+import { abortStaleMerge, commitPaths, reindex, removeStaleIndexLock } from './orch/knowledge.js';
+import { startKnowledgeSync, SYNC_EVERY_MS } from './ops/knowledge-sync.js';
 import { requeueOrphanedJobs } from './orch/jobs.js';
 import { startOrch, type StartOrchOptions } from './orch/start.js';
 import { abandonOrphanedRuns } from './orch/support.js';
@@ -100,6 +102,13 @@ export interface ServeOptions {
    * creates what is missing of its layout and of each real project's `projects/<slug>/` (harness/knowledge.ts, D-337).
    */
   knowledgeDir?: string;
+  /**
+   * The owner's private remote of the knowledge repository (SBRAIN_KNOWLEDGE_REMOTE, D-357): synced both ways at start,
+   * every `knowledgeSyncMs` and after each knowledge commit (ops/knowledge-sync.ts). Absent or null: no sync.
+   */
+  knowledgeRemote?: string | null;
+  /** The knowledge sync's timer period; default 5 min (SYNC_EVERY_MS). */
+  knowledgeSyncMs?: number | null;
   /**
    * The step engine for the Q-reader, the recap and the Writer (live: routed claude-cli + gemini; CI: cassettes). A function is called
    * once at start with the codex step engine serve builds when a codex account is configured (on the poller's metering
@@ -290,6 +299,11 @@ export async function startServe(o: ServeOptions): Promise<Served> {
       const projects = (await listProjects(sql)).filter((p) => p.domain !== 'synthetic').map((p) => p.name);
       const k = ensureKnowledgeRepo(o.knowledgeDir, { projects });
       if (k.created.length > 0 || k.error !== null) log.info('knowledge repository', { created: k.created.join(','), error: k.error });
+      // inbox/ came after the first layout (D-357): its README, made in a repository with history, is committed once.
+      if (k.created.includes(INBOX_README) && !k.created.includes('HEAD')) {
+        await commitPaths(o.knowledgeDir, [INBOX_README], 'Knowledge repository: inbox/').catch((err: unknown) =>
+          log.warn('knowledge inbox commit failed', { error: err instanceof Error ? err.message.slice(0, 200) : 'Error' }));
+      }
       // Its search index (D-336), brought to HEAD before the first session; the sweep keeps it there.
       await reindex(sql, o.knowledgeDir).catch((err: unknown) =>
         log.error('knowledge index failed', { error: err instanceof Error ? err.message.slice(0, 200) : 'Error' }));
@@ -411,7 +425,11 @@ export async function startServe(o: ServeOptions): Promise<Served> {
       ...(o.telegram.ownerChatId !== o.telegram.ownerId ? [`telegram:${o.telegram.ownerChatId}`] : []),
       ...(forumChatId === null ? [] : [`telegram:${forumChatId}`]),
     ] : [];
+    // knowledge/ with the owner's private remote (D-357): at start, every 5 min, after each commit; never while halted.
+    const knowledgeSync = startKnowledgeSync({ sql, dir: knowledgeDir, remote: o.knowledgeRemote ?? null, halted: () => watcher.halted(),
+      log, everyMs: o.knowledgeSyncMs ?? SYNC_EVERY_MS });
     const orchDeps: StartOrchOptions = { sql, gate, now: clock.now, log, mutedConversations, picker, knowledgeDir,
+      ...(o.knowledgeRemote ? { knowledgeCommitted: () => knowledgeSync.request() } : {}),
       steps: { qreader: steps.qreader, writer: steps.writer, recap: steps.recap, notifier, ownerTurn, agentRun },
       ...(o.env === 'dev' ? { simClock: clock } : {}), heartbeatMs: o.heartbeatMs ?? null,
       curatorMs: o.curatorMs ?? null, dataDir: o.dataDir, ...o.orch };
@@ -434,6 +452,7 @@ export async function startServe(o: ServeOptions): Promise<Served> {
         try {
           await monitor?.stop();
           await orch.stop();
+          await knowledgeSync.stop();
         } finally {
           clearTimeout(grace);
         }
@@ -557,6 +576,7 @@ export const main: EntryMain = async (argv) => {
   try {
     served = await startServe({
       sql, env: cfg.env, log, haltSentinel, dataDir: cfg.dataDir, mirrorsDir: cfg.mirrorsDir, knowledgeDir: cfg.knowledgeDir, stepEngine,
+      knowledgeRemote: cfg.knowledgeRemote,
       leadEngine: { kind: 'claude-cli', proxyUrl, credentials, claudeBin: env['SBRAIN_CLAUDE_BIN'] ?? 'claude', models },
       proxy: { ...addr.proxy, googleApiKey: lanes.gemini?.key ?? null, lanes: { fingerprints: laneFingerprints(lanes), default: claudeLane } },
       pool: { lanes: poolLanes(lanes), models },

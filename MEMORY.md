@@ -42,8 +42,20 @@ knowledge/
   projects/<slug>/
     PROJECT.md            # the Lead's index ("## Now" … "## Dormant"); created by `project add` and at boot
     notes/YYYY-MM-DD/<id>.md
+  inbox/README.md         # the owner's drop folder: the curator files each item, then deletes it (D-357)
   .sbrain/watermarks.json # the knowledge curator's watermarks, written by code with the merge they describe
 ```
+
+*As built (D-357).* **Synced with the owner's private remote.** With `SBRAIN_KNOWLEDGE_REMOTE` set (an https URL; the
+`sbrain` user's git credential helper authenticates it), serve syncs the repository both ways at start, every 5
+minutes and after each commit; `sbrain knowledge sync` runs one by hand. The owner clones the remote (Obsidian or any
+editor), edits or drops material in `inbox/`, and pushes. A run fetches, merges, pushes, and loops when the owner pushed
+meanwhile. **The owner wins:** a conflicting hunk takes the owner's side, a modify/delete too; the agents' version stays
+in history, nothing is rewritten or force-pushed. The merge is computed off the working tree and applied under the
+commit queue's lock to the changed paths only, so a session's uncommitted edits are never touched or committed; a
+changed path a session is writing defers the run. What the owner wrote (an inbox item, any commit not by sbrain) is the
+owner's word: confirmed, reshaped into the memory format at most, never reverted. `sbrain status` and /status show the
+`knowledge_sync` check; no ok run for an hour is alert 1.
 
 A thread's note is written by code when the thread closes (D-343): `notes/<owner-local date>/thread-<id>.md`, or
 `projects/<slug>/notes/…` for a Project Lead's thread, rendered from the recap step's output and the captures code kept,
@@ -80,7 +92,7 @@ names `knowledge/personal/owner.md`, `LEAD.md` dossiers or style cards, read `US
 | Events, messages, transcripts | DB | pipeline |
 | Claims, evidence, transitions | DB | agents write through `memory_write`; confirmation rules in §8.4 |
 | Operational state | DB | orch and gate |
-| ADRs, RFCs, specs, dossiers, owner card, style cards, procedures; since D-337 every file of the layout in §8.1 (the agents' only memory) | **git** `/srv/sbrain/home/knowledge` | *As built (D-342): agents edit the files with their own tools and orch commits them: one `knowledge.commit` job per turn commits the paths that turn's Edit, Write and NotebookEdit calls named, and only those, one commit at a time, then reindexes (ARCHITECTURE §5.2). Shell edits are committed by the curator. The `doc.propose` path below is v1.1 and was never built.* v1.1: agents use `doc.propose` (P1), which makes the gate write branch `proposals/<id>` with a sidecar label; the owner approves the merge. Dossier edits whose label is `owner`/`system` integrity and whose compartments do not exceed the target file's are batched into **one brief line**: "Runtime dossier: 3 edits (+41/−7) · [Review] [Merge all]" [graft:contrarian §7.6]. Edits with an untrusted label are **never batchable**: they carry an `external content` badge and need per-hunk review in the CLI (web cockpit from P3); an edit that widens the file's compartments is a declassification (R3). Merged untrusted hunks are recorded in the sidecar and rendered fenced `<untrusted>` in L1 (SEC-03) |
+| ADRs, RFCs, specs, dossiers, owner card, style cards, procedures; since D-337 every file of the layout in §8.1 (the agents' only memory) | **git** `/srv/sbrain/home/knowledge` | *As built (D-342): agents edit the files with their own tools and orch commits them: one `knowledge.commit` job per turn commits the paths that turn's Edit, Write and NotebookEdit calls named, and only those, one commit at a time, then reindexes (ARCHITECTURE §5.2). Shell edits are committed by the curator. With a remote configured, the owner's pushed edits come in through the sync (§8.1, D-357). The `doc.propose` path below is v1.1 and was never built.* v1.1: agents use `doc.propose` (P1), which makes the gate write branch `proposals/<id>` with a sidecar label; the owner approves the merge. Dossier edits whose label is `owner`/`system` integrity and whose compartments do not exceed the target file's are batched into **one brief line**: "Runtime dossier: 3 edits (+41/−7) · [Review] [Merge all]" [graft:contrarian §7.6]. Edits with an untrusted label are **never batchable**: they carry an `external content` badge and need per-hunk review in the CLI (web cockpit from P3); an edit that widens the file's compartments is a declassification (R3). Merged untrusted hunks are recorded in the sidecar and rendered fenced `<untrusted>` in L1 (SEC-03) |
 | Agent definitions, routing, models, mode cards, notify defaults | **git** `/srv/sbrain/system` | owner commits and deploys; no agent write path. *(v1.1 also kept security-relevant owner settings here, `telegram_allowed_domains` and the Telegram content ceiling in `system/policy/floors.yaml`; both the file and the settings were removed in step 2, D-256.)* |
 | Owner-tunable **attention** settings (interrupt senders, interrupt rules, after-hours list, focus schedule, decision windows, learned notify rules) | DB `owner_settings`, `interrupt_rules`, `notify_rules` | gate only, on an owner-authenticated command (§11.4); the key allowlist is attention-only |
 | Style learning (P1, D-78) | style cards keyed by `(lang, register, relationship_class)` in git; exemplar pool = opted-in owner outbound events | exemplars are retrieved deterministically (same recipient, then relationship class, then lang/register; ranked by recency and length similarity). A weekly `style.refresh` step diffs `approved_edited` drafts against the sent text, proposes style-card edits via `doc.propose`, and adds owner-edited finals to the exemplar pool. Metric: edit distance of approved drafts (should fall), next to the monthly blind A/B |
@@ -287,6 +299,11 @@ The 24-hour delay on directives confirmed from Telegram and the `clean_chain` re
   (`notes/<date>/send-<draft id>.md`): the main agent's next pack shows it and the curator merges it like any note.
   [ASSUMPTION: a root with lessons but no note past its watermark gets no run that night; in practice an Edit or a Redo
   follows an inbound session, which leaves its own note.]
+  *The owner's inbox and the owner's word (D-357).* The root also gets a run for an item in `inbox/` (README.md aside),
+  with or without a note. Its first message lists the items and the files the owner's own commits (any author but
+  `sbrain@localhost`) changed since the watermark. The session files each item into the memory files and deletes it;
+  code puts `inbox/README.md` back, and a deleted item is not a rewrite. What the owner wrote is confirmed: reshaped into
+  the memory format at most, never reverted or "corrected"; a note that contradicts it loses.
 - **The absorb pass (as built, D-349).** History, the messages a source carried from before its `activated_at`
   (ARCHITECTURE §7.6, D-348), is read into `knowledge/` once, never triaged or answered. One `absorb` job per source and
   conversation runs a memory job like the curator's: a session of agent `curator` (purpose `absorb`, the curator's

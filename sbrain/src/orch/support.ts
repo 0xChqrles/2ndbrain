@@ -53,6 +53,11 @@ export interface OrchDeps {
    * index pass, and a turn's edits enqueue no commit.
    */
   knowledgeDir?: string | null;
+  /**
+   * Called after a commit or a curator merge changed the knowledge repository's HEAD: serve asks the sync with the
+   * owner's remote for a run (ops/knowledge-sync.ts, D-357). Absent: nothing.
+   */
+  knowledgeCommitted?: () => void;
   /** The instance's data directory: the curator's worktrees are `<dataDir>/curator/<root>` (D-346). Absent: next to knowledge/. */
   dataDir?: string | null;
   log?: Logger;

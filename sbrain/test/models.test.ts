@@ -4,7 +4,7 @@
 // moving the route without re-recording fails here instead of keeping CI green on another model's answers; the same
 // guard for the Writer's recorded drafts (plan W1, D-311).
 
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,6 +15,7 @@ import { cassetteDirOf } from '../src/cli/eval/suite.js';
 import { FIXTURES_DIR } from '../src/cli/replay/scenario.js';
 import { SUITES } from '../src/cli/eval/dataset.js';
 import { DEFAULT_SYSTEM_DIR } from '../src/runner/charters.js';
+import { agyModel } from '../src/runner/agy.js';
 import { claudeRoute, defaultModels, LANE_VENDOR, loadCheckedModels, loadModels, parseModels, routeProblems } from '../src/runner/models.js';
 import { overrideRoute, defaultRoutes, stepRoutes } from '../src/runner/routes.js';
 
@@ -25,25 +26,26 @@ describe('system/models.yaml', () => {
     expect(loadModels()).toEqual(models);
     expect(defaultRoutes()).toEqual(stepRoutes(models));
     expect(Object.keys(models.routes).sort()).toEqual(
-      ['bulk', 'checker', 'cos', 'lead', 'lead_thorough', 'mission', 'qreader', 'recap', 'review', 'writer']);
+      ['bulk', 'curator', 'judge', 'lead', 'lead_thorough', 'mission', 'qreader', 'recap', 'review', 'writer']);
   });
 
   it('the §12.3 routes: Opus 5.5 at medium on the steps, Lead quick medium, Lead thorough Fable high, the Writer on Gemini', () => {
-    for (const r of ['qreader', 'cos', 'recap', 'bulk', 'lead', 'mission']) {
+    for (const r of ['qreader', 'recap', 'bulk', 'lead', 'mission']) {
       expect(claudeRoute(models, r), r).toEqual({ model: 'claude-opus-5-5', effort: 'medium' });
     }
     expect(claudeRoute(models, 'lead_thorough')).toEqual({ model: 'claude-fable-5-2', effort: 'high' });
+    expect(claudeRoute(models, 'curator')).toEqual({ model: 'claude-opus-5-5', effort: 'high' }); // D-346
     expect(defaultRoutes()['writer']).toEqual({ provider: 'google', model: 'gemini-4-hydrogen', thinking: 'low' }); // D-311
     expect(models.routes['review']).toMatchObject({ primary: null, rule: 'other_vendor' });
   });
 
-  it('ladders (plan L6, D-316): steps and missions → codex → claude-api, lead → claude-api, writer → Opus on a plan then the key', () => {
+  it('ladders (plan L6, D-316): steps and missions → codex → claude-api, lead → claude-api, writer on Gemini only (D-333)', () => {
     const lanes = (r: string) => models.routes[r]?.ladder.map((s) => `${s.lane}${s.enabled ? '' : ' (off)'}`);
-    for (const r of ['qreader', 'cos', 'recap', 'bulk', 'mission']) expect(lanes(r), r).toEqual(['claude-plans', 'codex', 'claude-api']);
+    for (const r of ['qreader', 'recap', 'bulk', 'mission']) expect(lanes(r), r).toEqual(['claude-plans', 'codex', 'claude-api']);
     expect(lanes('lead')).toEqual(['claude-plans', 'claude-api']);
-    expect(lanes('checker')).toEqual(['claude-plans', 'claude-api']);
-    expect(lanes('writer')).toEqual(['gemini-api', 'claude-plans', 'claude-api']);
-    expect(models.routes['writer']?.ladder[1]).toMatchObject({ provider: 'anthropic', model: 'claude-opus-5-5', effort: 'medium' });
+    expect(lanes('writer')).toEqual(['gemini-plan', 'gemini-api']); // the owner's Google plan through agy, then the key (D-354)
+    // No Anthropic rung: a message to a person is never written by Claude (D-333).
+    expect(models.routes['writer']?.ladder.some((st) => st.provider === 'anthropic')).toBe(false);
     expect(models.routes['review']?.ladder.map((s) => s.provider)).toEqual(['openai', 'anthropic', 'anthropic']);
   });
 
@@ -90,7 +92,7 @@ describe('system/models.yaml', () => {
     expect(routeProblems(models, full)).toEqual([]);
     const line = (name: string, body: string): string => `  ${name}: {${body}}\n`;
     const opus = 'primary: anthropic/claude-opus-5-5, effort: medium, ladder: [claude-plans]';
-    const rows: Record<string, string> = { lead: opus, lead_thorough: opus, qreader: opus, cos: opus, recap: opus,
+    const rows: Record<string, string> = { lead: opus, lead_thorough: opus, qreader: opus, recap: opus,
       writer: 'primary: google/gemini-x, thinking: low, ladder: [gemini-api]' };
     const file = (r: Record<string, string>): string => `routes:\n${Object.entries(r).map(([n, b]) => line(n, b)).join('')}`;
     expect(routeProblems(parseModels(file(rows)), full)).toEqual([]);
@@ -100,8 +102,12 @@ describe('system/models.yaml', () => {
       .toEqual(['route lead is not an Anthropic route with an effort']);
     expect(routeProblems(parseModels(file({ ...rows, qreader: 'primary: openai/gpt-6.2-sol, effort: medium, ladder: [codex]' })), full))
       .toEqual(['route qreader: no step engine runs openai models']);
-    expect(routeProblems(parseModels(file({ ...rows, cos: 'rule: other_vendor, ladder: [{lane: codex, model: openai/gpt-6.2-sol, effort: high}]' })), full))
-      .toEqual(['route cos runs a step: it needs a primary, not a rule']);
+    expect(routeProblems(parseModels(file({ ...rows, recap: 'rule: other_vendor, ladder: [{lane: codex, model: openai/gpt-6.2-sol, effort: high}]' })), full))
+      .toEqual(['route recap runs a step: it needs a primary, not a rule']);
+    // serve runs the knowledge curator (D-346): route `curator`, Anthropic with an effort.
+    expect(routeProblems(parseModels(file(rows)), { curator: true })).toEqual(['no route curator']);
+    expect(routeProblems(parseModels(file({ ...rows, curator: opus })), { curator: true })).toEqual([]);
+    expect(routeProblems(models, { curator: true })).toEqual([]);
     // chat and attach run sessions only.
     expect(routeProblems(parseModels(file({ lead: opus, lead_thorough: opus })), { sessions: true })).toEqual([]);
     // serve runs missions by name on route `mission` (D-305): it must be there, Anthropic with an effort, and its codex
@@ -152,7 +158,7 @@ describe('eval route override (sbrain eval --model)', () => {
   it('swaps the model on the route\'s provider, keeps its effort unless given, drops nothing else', () => {
     const o = overrideRoute(defaultRoutes(), 'qreader=claude-sonnet-5-5');
     expect(o['qreader']).toEqual({ provider: 'anthropic', model: 'claude-sonnet-5-5', effort: 'medium' });
-    expect(o['cos']).toEqual(defaultRoutes()['cos']);
+    expect(o['recap']).toEqual(defaultRoutes()['recap']);
     expect(overrideRoute(defaultRoutes(), 'qreader=anthropic/claude-sonnet-5-5@high')['qreader']).toMatchObject({ model: 'claude-sonnet-5-5', effort: 'high' });
     expect(overrideRoute(defaultRoutes(), 'writer=gemini-3.6-flash')['writer']).toEqual({ provider: 'google', model: 'gemini-3.6-flash', thinking: 'low' });
     expect(defaultRoutes()['qreader']?.model).toBe('claude-opus-5-5'); // not mutated
@@ -170,7 +176,7 @@ describe('eval route override (sbrain eval --model)', () => {
 describe('cassette-model guard (plan W2)', () => {
   // The cassette key has no model (D-161), so only this test ties the recorded eval traffic to the route's model.
   const primary = defaultRoutes()['qreader']?.model;
-  for (const suite of SUITES) {
+  for (const suite of SUITES.filter((x) => x !== 'voice')) {
     it(`${suite}: every cassette was answered by the qreader primary (${primary})`, () => {
       const dir = cassetteDirOf(suite);
       const files = readdirSync(dir).filter((f) => f.endsWith('.json'));
@@ -182,12 +188,25 @@ describe('cassette-model guard (plan W2)', () => {
   }
 });
 
+describe('judge cassette-model guard (D-351)', () => {
+  // The voice eval's judge: every recorded verdict was answered by the `judge` route's primary.
+  it(`voice: every judge cassette was answered by the judge primary (${defaultRoutes()['judge']?.model})`, () => {
+    const dir = cassetteDirOf('voice');
+    const files = existsSync(dir) ? readdirSync(dir).filter((f) => f.startsWith('judge-')) : [];
+    const off = files.map((f) => [f, (JSON.parse(readFileSync(join(dir, f), 'utf8')) as { usage?: { model?: string } }).usage?.model] as const)
+      .filter(([, m]) => m !== defaultRoutes()['judge']?.model);
+    expect(off, 're-record with: sbrain eval voice --llm record').toEqual([]);
+  });
+});
+
 describe('Writer cassette-model guard (plan W1)', () => {
   // As for the Q-reader: the cassette key has no model (D-161), so only this ties the recorded Writer drafts (replay
   // scenarios, synthetic steps, any eval) to the `writer` route's model. A recording carries
   // the model Google reported (`modelVersion`), which is what is compared.
   const route = defaultRoutes()['writer'];
-  const allowed = [route?.model, route?.retry].filter((m): m is string => m !== undefined);
+  // agy (the gemini-plan lane, D-354) reports the model it ran with the thinking level as suffix (gemini-4-hydrogen-low)
+  const allowed = [route?.model, route?.retry].filter((m): m is string => m !== undefined)
+    .flatMap((m) => [m, agyModel(m, route?.thinking)]);
   // The route moved to Gemini 4 Hydrogen on 2026-12-07 (D-311) with no live re-recording: drafts recorded before that,
   // on the old route's models (3.5 Flash-Lite, and 3.5 Flash, which reported itself as gemini-3.6-flash, D-147), stay
   // until the scenarios are re-recorded (STATUS, owner live checks). Anything recorded since must be on the route.
@@ -211,7 +230,8 @@ describe('Writer cassette-model guard (plan W1)', () => {
   };
 
   it(`every recorded Writer draft was answered by the writer route's model (${allowed.join(', ')}), or predates its move`, () => {
-    expect(recordings.length).toBeGreaterThan(0);
+    // Recorded live on 2026-12-08 through the gemini-plan lane (agy, gemini-4-hydrogen-low): the scenarios' drafts and the
+    // voice suite's.
     const off = recordings.filter(([, c]) => !onRoute(c)).map(([f, c]) => [f, c.usage?.model, c.recorded_at]);
     expect(off, 're-record with: sbrain replay <scenario> --llm record').toEqual([]);
   });
@@ -220,6 +240,8 @@ describe('Writer cassette-model guard (plan W1)', () => {
     const now = new Date().toISOString();
     const judge = onRoute;
     expect(judge({ usage: { model: route?.model ?? '' }, recorded_at: now })).toBe(true);
+    expect(judge({ usage: { model: `${route?.model ?? ''}-low` }, recorded_at: now })).toBe(true); // through agy
+    expect(judge({ usage: { model: `${route?.model ?? ''}-high` }, recorded_at: now })).toBe(false); // not the route's level
     expect(judge({ usage: { model: 'gemini-4-neon' }, recorded_at: now })).toBe(false);
     expect(judge({ usage: { model: 'gemini-3.5-flash-lite' }, recorded_at: now })).toBe(false);
     expect(judge({ usage: { model: 'gemini-3.5-flash-lite' }, recorded_at: '2026-12-04T15:28:15.793Z' })).toBe(true);

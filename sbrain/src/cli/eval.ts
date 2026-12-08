@@ -20,10 +20,12 @@ import type { RouteTarget } from '../runner/routes.js';
 import { SUITES, type Suite } from './eval/dataset.js';
 import type { EvalLlmMode, EvalResult } from './eval/suite.js';
 
-export const EVAL_USAGE = `usage: sbrain eval <triage|extraction|all> [--llm cassette|live|record|update] [--model <route>=<model>[@<effort>]]
+export const EVAL_USAGE = `usage: sbrain eval <triage|extraction|voice|all> [--llm cassette|live|record|update] [--model <route>=<model>[@<effort>]]
                    [--no-store] [--json <file>] [--verbose]
   triage       32 items: tier accuracy on decide/brief/silent (gate ≥ 0.85) and false-P0 (gate = 0)
   extraction   60 items: request/commitment P/R, implicit-ask recall; hallucinated quotes (gate = 0)
+  voice        the Writer's replies to known people, judged on the other vendor against the owner's past messages:
+               added commitments (gate = 0), mean voice 1-5 (gate ≥ 3.5)
   --llm        cassette (default, CI): evals/cassettes/<suite>/, a miss fails; live: live Q-reader, nothing recorded;
                record: live, and the suite's cassettes are rewritten (spends plan tokens);
                update: replay what exists and record only the misses
@@ -112,7 +114,7 @@ export async function runEval(argv: readonly string[], io: EvalIo): Promise<numb
       io.err('--model <route>=openai/<model> needs a codex account (sbrain codex login <account>)');
       return 78;
     }
-    live = { credentials, ...(env['SBRAIN_CLAUDE_BIN'] ? { claudeBin: env['SBRAIN_CLAUDE_BIN'] } : {}),
+    live = { credentials, geminiKey: lanes.gemini?.key ?? null, agy: lanes.agy, ...(env['SBRAIN_CLAUDE_BIN'] ? { claudeBin: env['SBRAIN_CLAUDE_BIN'] } : {}),
       ...(onCodex && account !== undefined ? { codex: { account, bin: lanes.codexRuntime.bin } } : {}) };
   }
 
@@ -135,8 +137,12 @@ export async function runEval(argv: readonly string[], io: EvalIo): Promise<numb
     let r: EvalResult;
     try {
       await migrate(sql);
-      const q = routes['qreader'];
-      io.out(`${suite} (--llm ${mode}${mode === 'cassette' ? '' : `, qreader ${q?.model ?? '?'}${q?.effort ? ` at ${q.effort}` : ''}`})`);
+      const named = (route: string): string => {
+        const t = routes[route];
+        return `${route} ${t?.model ?? '?'}${t?.effort ? ` at ${t.effort}` : t?.thinking ? ` at ${t.thinking}` : ''}`;
+      };
+      const which = suite === 'voice' ? `${named('writer')}${live?.agy ? ' (gemini-plan)' : ''}, ${named('judge')}` : named('qreader');
+      io.out(`${suite} (--llm ${mode}${mode === 'cassette' ? '' : `, ${which}`})`);
       r = await runEvalSuite({ suite, mode, sql, systemDir, routes, log: quiet(io.log), ...(live ? { live } : {}),
         progress: verbose || mode !== 'cassette' ? (l) => io.out(`  ${l}`) : () => {} });
     } finally {

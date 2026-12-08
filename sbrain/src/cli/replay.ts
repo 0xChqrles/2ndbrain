@@ -5,12 +5,14 @@
 //   --llm live       live models through the metering proxy, nothing recorded (spends plan tokens)
 //   --llm record     live, and rewrite the scenario's cassettes (spends plan tokens: run only when asked)
 //   --llm update     replay the cassettes there are, record only the missing ones live (after a charter edit)
-//   --keep           keep the scratch database and work directory, and print how to `sbrain trace` the cases
+//   --keep           keep the scratch database and work directory, and print how to `sbrain trace` the messages
 //
 // The scratch database `sbrain_replay_<hex>` is created on the server of the db-url credential (in dev: `scripts/dev run
 // replay …`), migrated, seeded with the synthetic world, and dropped afterwards. The Lead is always the fixture engine
 // and Telegram is a local mock: a replay sends nothing to anyone. Live modes read the lanes (core/lanes.ts: the Claude
 // credentials and gemini-api-key; dev: ~/.config/2ndbrain/dev.env, loaded into this process only and never printed).
+// With the gemini-plan lane (SBRAIN_AGY_BIN and SBRAIN_AGY_HOME, D-354) the Writer runs on the owner's Google AI plan
+// through agy, else on the Gemini key.
 
 import { randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -18,14 +20,17 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import postgres from 'postgres';
 import type { Logger } from '../core/log.js';
+import type { AgentsMode } from './replay/agents.js';
 import type { LlmMode, ReplayResult } from './replay/run.js';
 
-export const REPLAY_USAGE = `usage: sbrain replay <scenario|all> [--llm cassette|live|record|update] [--keep] [--verbose]
+export const REPLAY_USAGE = `usage: sbrain replay <scenario|all> [--llm cassette|live|record|update] [--agents fixture|live|record] [--keep] [--verbose]
   <scenario>   a name under fixtures/scenarios/ (main-flow, s-stale, s-halt, …) or a path to a .json file
   --llm        cassette (default, CI): recorded step traffic, a miss fails; live: live models, nothing recorded;
                record: live models, and the scenario's cassettes are rewritten (spends plan tokens);
                update: replay the cassettes there are and record only the missing ones
-  --keep       keep the scratch database and print how to trace its cases
+  --agents     fixture (default, CI): agent sessions from their recorded agent cassettes, else the scenario's scripts;
+               live: on Claude Code; record: live, and the scenario's agent cassettes are rewritten (spends plan tokens)
+  --keep       keep the scratch database and print how to trace its messages
   --verbose    list every check, not only the failures`;
 
 export interface ReplayIo {
@@ -38,6 +43,7 @@ export interface ReplayIo {
 export async function runReplay(argv: readonly string[], io: ReplayIo): Promise<number> {
   const env = io.env ?? process.env;
   let mode: LlmMode = 'cassette';
+  let agents: AgentsMode = 'fixture';
   let keep = false;
   let verbose = false;
   const targets: string[] = [];
@@ -47,6 +53,10 @@ export async function runReplay(argv: readonly string[], io: ReplayIo): Promise<
       const m = argv[++i];
       if (m !== 'cassette' && m !== 'live' && m !== 'record' && m !== 'update') return usage(io, '--llm takes cassette, live, record or update');
       mode = m;
+    } else if (a === '--agents') {
+      const m = argv[++i];
+      if (m !== 'fixture' && m !== 'live' && m !== 'record') return usage(io, '--agents takes fixture, live or record');
+      agents = m;
     } else if (a === '--keep') keep = true;
     else if (a === '--verbose') verbose = true;
     else if (a.startsWith('-')) return usage(io, `unknown option ${a}`);
@@ -60,8 +70,9 @@ export async function runReplay(argv: readonly string[], io: ReplayIo): Promise<
 
   const { loadInstanceConfig, readCredential } = await import('../core/config.js');
   const cfg = loadInstanceConfig(env);
-  let live: { credentials: import('../core/lanes.js').ClaudeCredentials; geminiKey: string | null; claudeBin?: string } | undefined;
-  if (mode !== 'cassette') {
+  let live: { credentials: import('../core/lanes.js').ClaudeCredentials; geminiKey: string | null; claudeBin?: string;
+    agy?: import('../core/lanes.js').AgyLaneConfig | null } | undefined;
+  if (mode !== 'cassette' || agents !== 'fixture') {
     if (cfg.env === 'dev') {
       const { loadDevSecrets } = await import('./dev.js');
       loadDevSecrets(env);
@@ -74,8 +85,9 @@ export async function runReplay(argv: readonly string[], io: ReplayIo): Promise<
       io.err(`--llm live/record needs a Claude plan: ${NO_CLAUDE_PLAN}`);
       return 78;
     }
-    live = { credentials, geminiKey: lanes.gemini?.key ?? null, ...(env['SBRAIN_CLAUDE_BIN'] ? { claudeBin: env['SBRAIN_CLAUDE_BIN'] } : {}) };
-    if (live.geminiKey === null) io.err('warning: no Gemini key (credential gemini-api-key; GEMINI_API_KEY in dev): Writer calls will fail');
+    live = { credentials, geminiKey: lanes.gemini?.key ?? null, agy: lanes.agy, ...(env['SBRAIN_CLAUDE_BIN'] ? { claudeBin: env['SBRAIN_CLAUDE_BIN'] } : {}) };
+    if (lanes.agy) io.err(`the Writer runs on gemini-plan (agy ${lanes.agy.bin})`);
+    else if (live.geminiKey === null) io.err('warning: no gemini-plan lane (SBRAIN_AGY_BIN, SBRAIN_AGY_HOME) and no Gemini key (credential gemini-api-key; GEMINI_API_KEY in dev): Writer calls will fail');
   }
 
   const serverUrl = env['SBRAIN_REPLAY_DATABASE_URL'] ?? await readCredential('db-url', cfg, env);
@@ -97,7 +109,7 @@ export async function runReplay(argv: readonly string[], io: ReplayIo): Promise<
       await migrate(sql);
       io.out(`${scenario.name}: ${scenario.about.split('. ')[0] ?? ''}`);
       r = await runScenario({ scenario, sql, mode, workDir, log: verbose ? io.log : quiet(io.log), progress: (l) => io.out(`  ${l}`),
-        ...(live ? { live } : {}) });
+        agents, ...(live ? { live } : {}) });
     } finally {
       await sql.end({ timeout: 5 });
       if (!keep) {
@@ -111,7 +123,7 @@ export async function runReplay(argv: readonly string[], io: ReplayIo): Promise<
     if (mode === 'record' || mode === 'update') io.out(`  cassettes in ${r.cassetteDir}`);
     if (keep) {
       io.out(`  kept database ${dbName} and ${workDir}`);
-      for (const [name, id] of Object.entries(r.cases)) io.out(`  case ${name}: SBRAIN_CRED_DB_URL=${redact(url)} sbrain trace ${id}`);
+      for (const [name, id] of Object.entries(r.events)) io.out(`  message ${name}: SBRAIN_CRED_DB_URL=${redact(url)} sbrain trace ${id}`);
     }
     if (!r.ok) failed++;
   }

@@ -47,7 +47,7 @@ describe('loadLanes', () => {
       { lane: 'codex', account: 'work', home: join(dataDir, 'codex', 'work') }]);
     expect(laneFingerprints(lanes).get(credentialFingerprint(B))).toEqual({ lane: 'claude-b', account: 'b' });
     expect(laneFingerprints(lanes).size).toBe(3);
-    expect(laneSummary(lanes)).toEqual({ claude: 'claude-a,claude-b,claude-api', gemini: true, codex: 'perso,work' });
+    expect(laneSummary(lanes)).toEqual({ claude: 'claude-a,claude-b,claude-api', gemini: true, codex: 'perso,work', gemini_plan: false });
     expect(JSON.stringify(laneSummary(lanes))).not.toContain(A);
     expect(claudeCredentials(lanes)).toEqual(ALL);
     expect(claudeCredentials(lanes, { plansOnly: true })).toEqual({ 'claude-a': ALL['claude-a'], 'claude-b': ALL['claude-b'] });

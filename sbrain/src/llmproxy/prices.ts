@@ -86,6 +86,25 @@ export function geminiUsdMicros(model: string | null, u: GoogleUsage): { micros:
   return { micros: Math.max(0, Math.ceil(micros - 1e-9)), known: hit !== undefined };
 }
 
+/**
+ * Context windows in tokens, by model id prefix (D-345): the denominator of an owner thread's rollover ratio
+ * (orch/rollover.ts). 200K for every Claude family we run [ASSUMPTION: the standard window, no 1M beta header on our
+ * calls]; a model not in the table counts as 200K too. Information for a quality trigger, never a limit on a call.
+ */
+const CONTEXT_WINDOWS: readonly (readonly [string, number])[] = [
+  ['claude-fable-5-2', 200_000],
+  ['claude-opus-5-5', 200_000],
+  ['claude-sonnet-5-5', 200_000],
+  ['claude-haiku-5-5', 200_000],
+];
+export const DEFAULT_CONTEXT_WINDOW = 200_000;
+
+/** The context window of a model (its id or a dated id of its family), in tokens. */
+export function contextWindow(model: string | null): number {
+  const hit = model === null ? undefined : CONTEXT_WINDOWS.find(([prefix]) => model.startsWith(prefix));
+  return hit?.[1] ?? DEFAULT_CONTEXT_WINDOW;
+}
+
 /** The lanes billed in dollars. */
 export const API_LANES = ['claude-api', 'gemini-api'] as const;
 export type ApiLane = (typeof API_LANES)[number];

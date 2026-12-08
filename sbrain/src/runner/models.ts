@@ -22,13 +22,14 @@ export type Thinking = (typeof THINKING)[number];
 
 /**
  * Ladder entries name lanes (§12.1, plan L1, L6). `claude-plans` is the Claude plan in use, then the other one (D-247:
- * one plan until Anthropic refuses it; which one is the picker's choice); the others are single lanes.
+ * one plan until Anthropic refuses it; which one is the picker's choice); the others are single lanes. `gemini-plan`
+ * is the owner's Google AI plan through the Antigravity CLI (D-354).
  */
-export const LANE_REFS = ['claude-plans', 'claude-api', 'codex', 'gemini-api'] as const;
+export const LANE_REFS = ['claude-plans', 'claude-api', 'codex', 'gemini-plan', 'gemini-api'] as const;
 export type LaneRef = (typeof LANE_REFS)[number];
 /** The vendor whose models a lane runs (D-243: a Claude token only ever reaches Anthropic, through the claude binary). */
 export const LANE_VENDOR: Readonly<Record<LaneRef, Provider>> = {
-  'claude-plans': 'anthropic', 'claude-api': 'anthropic', codex: 'openai', 'gemini-api': 'google',
+  'claude-plans': 'anthropic', 'claude-api': 'anthropic', codex: 'openai', 'gemini-plan': 'google', 'gemini-api': 'google',
 };
 
 export interface ModelRef {
@@ -169,13 +170,15 @@ export function claudeRoute(models: Models, name: string): { model: string; effo
 
 /** The routes the agent sessions run by name (harness/claude.ts modelFor: quick and thorough). */
 export const SESSION_ROUTES = ['lead', 'lead_thorough'] as const;
-/** The routes the built steps run by name (runner/steps/*: the Q-reader, the CoS case step, the recap, the Writer). */
-export const STEP_ROUTES = ['qreader', 'cos', 'recap', 'writer'] as const;
+/** The knowledge curator's route (orch/curator.ts CURATOR_PICK, D-346). */
+export const CURATOR_ROUTE_NAME = 'curator';
+/** The routes the built steps run by name (runner/steps/*: the Q-reader, the recap, the Writer). */
+export const STEP_ROUTES = ['qreader', 'recap', 'writer'] as const;
 /**
  * The step routes whose ladder has a codex rung (§12.3, plan L6, W3): enabled (D-316: no quality gate keeps a lane
  * unused); test/codex.step.test.ts holds the repo's file to that.
  */
-export const CODEX_STEP_ROUTES = ['qreader', 'cos', 'recap', 'bulk'] as const;
+export const CODEX_STEP_ROUTES = ['qreader', 'recap', 'bulk'] as const;
 /** The route missions are picked on by name (orch/missions.ts MISSION_ROUTE, D-305). */
 export const MISSION_ROUTE_NAME = 'mission';
 /** The cross-vendor review's route (orch/missions.ts REVIEW_ROUTE, D-309): rule other_vendor, a codex and a Claude rung. */
@@ -187,7 +190,7 @@ export interface RouteNeeds {
   /** The providers that have a step engine (serve: anthropic and google); each step route's primary needs one. */
   stepEngines?: readonly Provider[];
   /**
-   * The models the codex step engine runs (serve: CODEX_MODELS): an enabled codex rung on a step route (`qreader`, `cos`,
+   * The models the codex step engine runs (serve: CODEX_MODELS): an enabled codex rung on a step route (`qreader`,
    * `recap`, `bulk`; plan W3, D-312) must name one and give an effort, so a rung turned on in the file cannot fail every
    * step it is picked for.
    */
@@ -198,6 +201,8 @@ export interface RouteNeeds {
    * cross-vendor review, D-309) needs an enabled codex rung on such a model and an enabled claude-plans rung.
    */
   missions?: { codexModels: readonly string[] };
+  /** The knowledge curator runs (serve, D-346): route `curator` must be an Anthropic route with an effort (the claude binary). */
+  curator?: boolean;
 }
 
 /**
@@ -214,6 +219,16 @@ export function routeProblems(models: Models, need: RouteNeeds): string[] {
       }
       try {
         claudeRoute(models, name);
+      } catch (err) {
+        out.push(err instanceof Error ? err.message : String(err));
+      }
+    }
+  }
+  if (need.curator) {
+    if (!models.routes[CURATOR_ROUTE_NAME]) out.push(`no route ${CURATOR_ROUTE_NAME}`);
+    else {
+      try {
+        claudeRoute(models, CURATOR_ROUTE_NAME);
       } catch (err) {
         out.push(err instanceof Error ? err.message : String(err));
       }

@@ -1,0 +1,22 @@
+{
+  "v": 1,
+  "agent": "writer",
+  "route": "writer",
+  "key": "63f1cb071bd2e043d315b697079a1adbcb556d4486f538933c8a6517b4765334",
+  "output": {
+    "v": 1,
+    "text": "I'll take a look at the release notes before 1pm."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 4462,
+    "outputTokens": 51,
+    "cacheReadTokens": 9648,
+    "cacheWriteTokens": 0,
+    "thinkingTokens": 258,
+    "durationMs": 5355,
+    "provider": "google",
+    "model": "gemini-4-hydrogen-low"
+  },
+  "recorded_at": "2026-12-08T18:41:06.183Z"
+}

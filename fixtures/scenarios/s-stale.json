@@ -1,37 +1,51 @@
 {
   "v": 1,
-  "about": "S-stale (ROADMAP.md §15.1; D-123, D-145, D-258): the main-flow reply is approved by the gate and queued while the outbox is held, then Alex writes again in the thread before anything executed. The queued bundle is invalidated, the case goes back to drafting at revision 1 and the CoS rechecks with the newer message; when the outbox resumes only the new answer goes out, once, and the commitment is recorded once.",
-  "refs": ["ROADMAP.md §15.1 S-stale", "§15.6 M1", "D-123", "D-145", "D-258"],
+  "about": "S-stale (ROADMAP.md §15.1; D-123, D-145, D-327): the main-flow ask is handled by its inbound session, whose reply and commitment are queued while the outbox is held; then Alex writes again in the thread before anything executed. The newer message stops both queued actions (§9.5), and its own inbound session, whose seed lists the stopped sends, answers with the clarified reply; when the outbox resumes only that answer goes out, once, and the commitment is recorded once.",
+  "refs": ["ROADMAP.md §15.1 S-stale", "§15.6 M1", "D-123", "D-145", "D-327"],
   "start": "2026-12-01T09:02:00Z",
-  "lead": { "reply_file": "scenarios/leads/runtime-priority.json" },
+  "sessions": {
+    "main": {
+      "calls": [
+        { "tool": "message_draft", "args": { "reply_to": "{{event}}", "brief": "Yes, a new scheduling strategy by Friday is feasible." } },
+        { "tool": "message_send", "args": { "draft_id": "{{draft_id}}" } },
+        { "tool": "action_submit", "args": { "type": "commitment.record", "idem": "commitment",
+          "params": { "side": "me", "text": "Support the new scheduling strategy by Friday", "due_at": "2026-12-04T17:00:00Z", "thread_key": "{{thread_key}}" } } }
+      ]
+    },
+    "followup": {
+      "calls": [
+        { "tool": "message_draft", "args": { "reply_to": "{{event}}", "brief": "Yes, the priority strategy from the roadmap is feasible by Friday." } },
+        { "tool": "message_send", "args": { "draft_id": "{{draft_id}}" } },
+        { "tool": "action_submit", "args": { "type": "commitment.record", "idem": "commitment",
+          "params": { "side": "me", "text": "Support the priority scheduling strategy by Friday", "due_at": "2026-12-04T17:00:00Z", "thread_key": "{{thread_key}}" } } }
+      ]
+    }
+  },
   "steps": [
     { "outbox": "pause" },
     { "say": { "name": "main", "as": "alex", "channel": "runtime",
       "text": "Could we support the new scheduling strategy by Friday? Need it for the demo." } },
     { "clock": "+3h30m" },
-    { "expect": { "name": "queued, not executed", "case": { "of": "main", "state": "approved", "revision": 0 },
-      "proposal": { "of": "main", "statuses": ["approved"] }, "cards": 0, "approvals": 0, "outbox": { "count": 0 } } },
+    { "expect": { "name": "queued, not executed", "inbound": { "of": "main", "runs": ["ok"] },
+      "proposal": { "of": "main", "statuses": ["approved", "approved"] }, "cards": 0, "outbox": { "count": 0 } } },
     { "clock": "+2m" },
     { "say": { "name": "followup", "as": "alex", "channel": "runtime", "thread": "main",
       "text": "To be clear, I mean the priority strategy from the roadmap." } },
     { "clock": "+4h" },
     { "expect": {
-      "name": "the newer message killed the bundle",
-      "cases": 1,
-      "case": { "of": "main", "state": "approved", "revision": 1 },
-      "proposal": { "of": "main", "statuses": ["invalidated", "approved"] },
+      "name": "the newer message stopped the queued actions; its session answers",
+      "proposal": [{ "of": "main", "statuses": ["invalidated", "invalidated"] },
+        { "of": "followup", "statuses": ["approved", "approved"], "text_match": ["priority strategy"] }],
+      "inbound": [{ "of": "main", "runs": ["ok"] }, { "of": "followup", "runs": ["ok"] }],
       "cards": 0,
-      "approvals": 0,
       "outbox": { "count": 0 },
       "commitments": { "count": 0 }
     } },
     { "outbox": "resume" },
     { "expect": {
-      "name": "only the rechecked reply executes, once",
-      "case": { "of": "main", "state": "done", "revision": 1 },
-      "proposal": { "of": "main", "statuses": ["invalidated", "approved"] },
-      "approvals": 0,
-      "outbox": { "count": 1 },
+      "name": "only the follow-up's reply executes, once",
+      "proposal": [{ "of": "main", "statuses": ["invalidated", "invalidated"] }, { "of": "followup", "statuses": ["approved", "approved"] }],
+      "outbox": { "count": 1, "match": ["priority strategy"] },
       "commitments": { "count": 1, "due": ["2026-12-04T17:00:00Z"] },
       "ledger_rows": 0,
       "open_sessions": 0

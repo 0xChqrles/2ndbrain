@@ -16,11 +16,11 @@ import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { register } from '../core/children.js';
-import { claudeAuthEnv, claudeSecrets, resolveClaudeAuth, type ClaudeAuth, type ClaudeCredentials, type ClaudeLane } from '../core/lanes.js';
+import { claudeAuthEnv, resolveClaudeAuth, type ClaudeAuth, type ClaudeCredentials, type ClaudeLane } from '../core/lanes.js';
 import { killTree } from '../core/proctree.js';
 import { claudeRoute, defaultModels, type Effort, type Models } from '../runner/models.js';
 import type { DriverEvent, SessionUsage } from './driver.js';
-import { leadSystemAppend, leadUserPrompt, type LeadPromptInput, type LeadMode } from './prompt.js';
+import type { LeadMode } from './prompt.js';
 
 export const MCP_SERVER = 'sbrain';
 export const SESSION_TOKEN_ENV = 'SBRAIN_SESSION_TOKEN';
@@ -49,7 +49,7 @@ export interface ModelChoice {
 /**
  * The Lead's model (owner, 2026-12-04, D-237, D-247; amends §4.2), from system/models.yaml: route `lead` (Opus 5.5 at
  * medium effort) by default, `lead_thorough` (Fable 5.2 at high effort) for thorough work (design, `plan` and `decide`
- * conversations, `attach`, thorough consults). The effort is always passed, so no session runs at the CLI's default.
+ * conversations, `attach`). The effort is always passed, so no session runs at the CLI's default.
  */
 export function modelFor(mode: LeadMode, models: Models = defaultModels()): ModelChoice {
   return claudeRoute(models, mode === 'thorough' ? 'lead_thorough' : 'lead');
@@ -73,6 +73,12 @@ export interface LeadLaunchOptions {
   /** A pick's model and effort over `mode`'s route (a mission's ladder rung, D-305). */
   model?: ModelChoice;
   systemAppend: string;
+  /**
+   * Headless only: the file holding `systemAppend` (written by the caller, harness/claude-driver.ts), passed as
+   * `--append-system-prompt-file` instead of the text on argv (D-338): a frozen pack has no size cap, and Linux refuses
+   * one argument over 128 KiB. Absent: `--append-system-prompt <text>`.
+   */
+  systemAppendFile?: string;
   /** Headless continuity (§5.5): start a session under this id, or resume it. Absent: a new session the CLI names. */
   session?: { id: string; resume?: boolean };
   /**
@@ -107,7 +113,8 @@ export function claudeArgs(o: LeadLaunchOptions, models?: Models): string[] {
     if (o.session && !UUID_RE.test(o.session.id)) throw new Error('session id must be a lowercase UUID');
     const continuity = o.session ? [o.session.resume ? '--resume' : '--session-id', o.session.id] : [];
     const schema = o.jsonSchema ? ['--json-schema', JSON.stringify(o.jsonSchema)] : [];
-    return ['-p', '--output-format', 'stream-json', '--verbose', ...common, ...continuity, ...schema, '--append-system-prompt', o.systemAppend];
+    const system = o.systemAppendFile ? ['--append-system-prompt-file', o.systemAppendFile] : ['--append-system-prompt', o.systemAppend];
+    return ['-p', '--output-format', 'stream-json', '--verbose', ...common, ...continuity, ...schema, ...system];
   }
   const { sessionId, remoteControl } = o.interactive;
   if (!UUID_RE.test(sessionId)) throw new Error('session id must be a lowercase UUID');
@@ -146,6 +153,9 @@ export function sessionEnv(o: { parentEnv: NodeJS.ProcessEnv; laneEnv?: Readonly
     // to other Anthropic endpoints. The CLI stays at its pinned version.
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
     DISABLE_AUTOUPDATER: '1',
+    // `knowledge/` is the agents' only memory (D-337): Claude Code's auto-memory would land in the config dir, outside
+    // the repository, neither exported nor backed up.
+    CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
   };
 }
 
@@ -215,19 +225,24 @@ export interface TurnUsage {
 }
 
 /**
- * Incremental reader of `--output-format stream-json`: collects init, tool calls, the consult reply and the result, and
+ * Incremental reader of `--output-format stream-json`: collects init, tool calls and the result, and
  * reports init, each tool call and the result as driver events (./driver.ts) when given `onEvent`.
  */
 export class StreamState {
   inits: InitInfo[] = [];
   toolCalls: string[] = [];
+  /** The files the run's Edit, Write and NotebookEdit calls named, as given (D-342): the turn's knowledge commit. */
+  touched: string[] = [];
   turns: TurnUsage[] = [];
-  replyMessageId: string | null = null;
-  replyErrors: string[] = [];
   result: ResultInfo | null = null;
+  /**
+   * How many times Claude Code compacted the session's context in this run (D-345): a `system` line of subtype
+   * `compact_boundary` [UNVERIFIED: the stream-json line of the pinned CLI]. The rollover (orch/rollover.ts) should
+   * make it never happen; each one is logged and counted in the run's manifest.
+   */
+  compactions = 0;
   /** The final assistant text of a print-mode run (the `result` line), for owner chat turns. */
   resultText: string | null = null;
-  #replyToolIds = new Set<string>();
   #turnIndex = new Map<string, number>();
   #buf = '';
   readonly #onLine: ((line: string) => void) | undefined;
@@ -270,6 +285,11 @@ export class StreamState {
         version: String(m['claude_code_version'] ?? ''),
       });
       this.#onEvent?.({ kind: 'started', model: String(m['model'] ?? '') });
+    } else if (type === 'system' && m['subtype'] === 'compact_boundary') {
+      const meta = (m['compact_metadata'] ?? {}) as { trigger?: unknown; pre_tokens?: unknown };
+      this.compactions += 1;
+      this.#onEvent?.({ kind: 'compacted', trigger: typeof meta.trigger === 'string' ? meta.trigger : 'unknown',
+        ...(typeof meta.pre_tokens === 'number' ? { preTokens: meta.pre_tokens } : {}) });
     } else if (type === 'assistant') {
       const msg = (m['message'] ?? {}) as { id?: unknown; model?: unknown; content?: unknown; usage?: Record<string, unknown> };
       // One API response can arrive as several assistant lines (one per content block): one turn per message id,
@@ -297,17 +317,9 @@ export class StreamState {
         if (b['type'] !== 'tool_use') continue;
         const name = String(b['name']);
         this.toolCalls.push(name);
-        this.#onEvent?.({ kind: 'tool_call', name, item: 'tool_use' });
-        if (name === `mcp__${MCP_SERVER}__consult_reply`) this.#replyToolIds.add(String(b['id']));
-      }
-    } else if (type === 'user') {
-      const msg = (m['message'] ?? {}) as { content?: unknown };
-      for (const b of Array.isArray(msg.content) ? (msg.content as Record<string, unknown>[]) : []) {
-        if (b['type'] !== 'tool_result' || !this.#replyToolIds.has(String(b['tool_use_id']))) continue;
-        const payload = toolResultJson(b['content']);
-        const id = payload?.['message_id'];
-        if (payload?.['ok'] === true && typeof id === 'string') this.replyMessageId = id;
-        else this.replyErrors.push(String(payload?.['error'] ?? 'unparseable'));
+        const paths = editedPaths(name, b['input']);
+        for (const p of paths) if (!this.touched.includes(p)) this.touched.push(p);
+        this.#onEvent?.({ kind: 'tool_call', name, item: 'tool_use', ...(paths.length > 0 ? { paths } : {}) });
       }
     } else if (type === 'result') {
       if (typeof m['result'] === 'string') this.resultText = m['result'];
@@ -329,6 +341,18 @@ export class StreamState {
 
 }
 
+/** Claude Code's file-editing tools and the input field that names the file (D-342). */
+const EDIT_TOOLS: Readonly<Record<string, string>> = { Edit: 'file_path', MultiEdit: 'file_path', Write: 'file_path',
+  NotebookEdit: 'notebook_path' };
+
+/** The file a tool_use block edits, or none (any other tool, or an input without the path). */
+export function editedPaths(name: string, input: unknown): string[] {
+  const field = EDIT_TOOLS[name];
+  if (field === undefined || input === null || typeof input !== 'object') return [];
+  const p = (input as Record<string, unknown>)[field];
+  return typeof p === 'string' && p !== '' ? [p] : [];
+}
+
 export type { SessionUsage } from './driver.js';
 
 /** The sum over a run's API responses (the CLI's view; the proxy ledger stays the metering authority); null: none. */
@@ -343,18 +367,6 @@ export function turnsUsage(turns: readonly TurnUsage[]): SessionUsage | null {
     outputTokens: a.outputTokens + t.output_tokens, cacheReadTokens: a.cacheReadTokens + t.cache_read_input_tokens,
     cacheWriteTokens: a.cacheWriteTokens + t.cache_creation_input_tokens }),
   { model: null, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
-}
-
-function toolResultJson(content: unknown): Record<string, unknown> | null {
-  const text = typeof content === 'string' ? content
-    : Array.isArray(content) ? (content as { type?: unknown; text?: unknown }[]).filter((c) => c.type === 'text').map((c) => String(c.text)).join('')
-      : '';
-  try {
-    const v = JSON.parse(text) as unknown;
-    return v !== null && typeof v === 'object' ? (v as Record<string, unknown>) : null;
-  } catch {
-    return null;
-  }
 }
 
 // ─────────────────────────────── run ───────────────────────────────
@@ -436,25 +448,6 @@ export async function runHeadless(lp: LeadProcess, o: { prompt: string; idleMs?:
   clearTimeout(timer);
   o.signal?.removeEventListener('abort', onAbort);
   return { state, exitCode, timedOut, stderrTail: redact(stderr, o.secrets) };
-}
-
-export interface ClaudeRunInput extends LeadPromptInput {
-  sessionToken: string;
-  mcpUrl: string;
-  /** The Lead's worktree (./repo.ts ensureWorktree). */
-  cwd: string;
-  /** No output for this long: the session is reaped as hung (D-317); absent: no timer. */
-  idleMs?: number | undefined;
-  signal?: AbortSignal;
-  /** Every raw stream-json line on stdout. */
-  onLine?: (line: string) => void;
-}
-
-/** One consult: the Lead answers with consult_reply (the reply id is read from the tool result). */
-export async function runClaudeCli(engine: ClaudeCliEngine, i: ClaudeRunInput): Promise<HeadlessOutcome> {
-  const lp = leadProcess(engine, { mcpUrl: i.mcpUrl, mode: i.mode, systemAppend: leadSystemAppend(i), sessionToken: i.sessionToken, cwd: i.cwd });
-  return runHeadless(lp, { prompt: leadUserPrompt(i), idleMs: i.idleMs, signal: i.signal,
-    secrets: [...claudeSecrets(engine.credentials), i.sessionToken], ...(i.onLine ? { onLine: i.onLine } : {}) });
 }
 
 export function redact(text: string, secrets: readonly string[]): string {

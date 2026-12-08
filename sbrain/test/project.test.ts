@@ -1,12 +1,9 @@
 // Lead on a real repo (issue #32; D-79, D-106, D-273): `sbrain project add|sync`, the bare base clone (origin's branches
-// under refs/remotes/origin), and the consulter fetching a real base before the Lead's worktree run (synthetic bases
-// never fetched; a failed fetch falls back to the base as is).
+// under refs/remotes/origin).
 // No network: the "remote" is a local repository passed as --url. The DB parts run only with SBRAIN_TEST_DATABASE_URL.
 
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import type { Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -14,13 +11,9 @@ import { LEAD_TEMPLATE_FILE, runProject } from '../src/cli/project.js';
 import { DEFAULT_WORLD_DIR } from '../src/cli/sim.js';
 import { REPO_ROOT } from '../src/core/config.js';
 import { canonicalJson, sha256 } from '../src/core/hash.js';
-import { m0Registry } from '../src/gate/actions.js';
-import { openSession, type GateDeps } from '../src/gate/gateway.js';
-import { createMcpServer } from '../src/gate/mcp.js';
 import { buildSyntheticRepo, cloneMirror, ensureWorktree, fetchMirror, githubUrl, mirrorDir, mirrorOrigin } from '../src/harness/repo.js';
 import { leadDefinition } from '../src/orch/projects.js';
 import { loadWorld, seedWorld } from '../src/orch/world.js';
-import { createLeadConsulter } from '../src/serve/consulter.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 
 const scratch = mkdtempSync(join(tmpdir(), 'sbrain-project-test-'));
@@ -101,7 +94,8 @@ describe.skipIf(!TEST_DB_URL)('sbrain project (live database)', () => {
   let db: FreshDb;
   const mirrors = join(scratch, 'mirrors-db');
   const lines: string[] = [];
-  const io = { out: (l: string) => lines.push(l), err: (l: string) => lines.push(l), mirrorsDir: mirrors, systemDir: SYSTEM_DIR };
+  const io = { out: (l: string) => lines.push(l), err: (l: string) => lines.push(l), mirrorsDir: mirrors, systemDir: SYSTEM_DIR,
+    knowledgeDir: join(scratch, 'knowledge') };
   let up: ReturnType<typeof upstream>;
 
   beforeAll(async () => {
@@ -129,13 +123,15 @@ describe.skipIf(!TEST_DB_URL)('sbrain project (live database)', () => {
       SELECT role, runtime, def, def_sha, status FROM agents WHERE id = 'pl:2ndbrain'`;
     expect(agent).toEqual({ role: 'lead', runtime: 'agent', def, def_sha: sha256(canonicalJson(def)).toString('hex'), status: 'active' });
     expect(def).toMatchObject({ file: 'system/agents/pl-template.md', project: '2ndbrain', domain: 'personal' });
-    expect(lines.at(-1)).toMatch(/^project 2ndbrain created .*; lead pl:2ndbrain; mirror cloned at /);
+    expect(lines.at(-1)).toMatch(/^project 2ndbrain created .*; lead pl:2ndbrain; mirror cloned at .*; projects\/2ndbrain\/PROJECT\.md created$/);
+    // The Lead's memory folder (D-337).
+    expect(readFileSync(join(scratch, 'knowledge', 'projects', '2ndbrain', 'PROJECT.md'), 'utf8')).toMatch(/^# 2ndbrain\n[\s\S]*## Now\n/);
 
     // The owner describes the project; a re-run updates the repo fields and keeps that.
     await db.sql`UPDATE entities SET attrs = attrs || '{"description": "The owner''s agent OS"}' WHERE id = ${p?.id ?? null}`;
     const head = up.commit('CHANGELOG.md', 'x\n');
     expect(await runProject(argv, db.sql, io)).toBe(0);
-    expect(lines.at(-1)).toMatch(/^project 2ndbrain updated .*; mirror fetched/);
+    expect(lines.at(-1)).toMatch(/^project 2ndbrain updated .*; mirror fetched [^;]*$/); // PROJECT.md is never rewritten
     expect(gitIn(dir, 'rev-parse', 'refs/remotes/origin/main')).toBe(head);
     const rows = await db.sql<{ id: string; description: string }[]>`
       SELECT id, attrs->>'description' AS description FROM entities WHERE kind = 'project' AND name = '2ndbrain'`;
@@ -169,40 +165,5 @@ describe.skipIf(!TEST_DB_URL)('sbrain project (live database)', () => {
     expect(await runProject(['sync', '2ndbrain'], db.sql, io)).toBe(0);
     expect(lines).toEqual(['2ndbrain: fetched']);
     expect(await runProject(['sync', 'nope'], db.sql, io)).toBe(1);
-  });
-
-  it('the consulter fetches the real base and runs the Lead in its worktree, fast-forwarded', async () => {
-    const deps: GateDeps = { registry: m0Registry(), timeZone: 'UTC' };
-    const server: Server = createMcpServer({ sql: db.sql, gate: deps });
-    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-    const mcpUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`;
-    try {
-      const head = up.commit('ONLY-UPSTREAM.md', 'pushed after the last sync\n');
-      const seen: { files: boolean; commit: string; cwd: string }[] = [];
-      const leadErrors: string[] = [];
-      const consulter = createLeadConsulter({ sql: db.sql, gate: deps, now: () => new Date(), mcpUrl, mirrorsDir: mirrors,
-        worktreesDir: join(scratch, 'worktrees'), knowledgeDir: join(scratch, 'knowledge'), dataDir: join(scratch, 'data'),
-        onLeadResult: (_c, r) => leadErrors.push(r.error ?? ''),
-        engine: { kind: 'fixture', reply: ({ cwd }: { cwd: string }) => {
-          seen.push({ files: existsSync(join(cwd, 'ONLY-UPSTREAM.md')), commit: gitIn(cwd, 'rev-parse', 'HEAD'), cwd });
-          return { answer: 'It is there.', verdict: 'feasible', confidence: 0.9, est_effort: 'hours', risks: [], citations: [{ kind: 'doc', id: 'README.md' }] };
-        } } });
-      const [proj] = await db.sql<{ id: string }[]>`SELECT entity_id AS id FROM entity_aliases WHERE alias_kind = 'project' AND value = '2ndbrain'`;
-      const [c] = await db.sql<{ id: string; tree_id: string }[]>`
-        INSERT INTO cases (domain, project_id, thread_key, ask_hash) VALUES ('personal', ${proj?.id ?? null}, 'sim:test:1', ${sha256('ask')})
-        RETURNING id, tree_id`;
-      const cos = await openSession(db.sql, deps, { agentId: 'cos', domain: 'personal', originChannel: 'event', treeId: c?.tree_id ?? '',
-        caseId: c?.id ?? null });
-      const out = await consulter.consult({ caseId: c?.id ?? '', treeId: c?.tree_id ?? '', domain: 'personal', leadAgent: 'pl:2ndbrain',
-        projectId: proj?.id ?? '', fromSessionId: cos.id, signal: new AbortController().signal,
-        request: { v: 1, question: 'Is the new file there?', why: 'test', want: 'feasibility', mode: 'quick', context_refs: [] } });
-      expect(out).toEqual({ status: 'answered', reply: expect.objectContaining({ verdict: 'feasible' }), messageId: expect.any(String) });
-      expect(seen).toEqual([{ files: true, commit: head, cwd: join(scratch, 'worktrees', 'lead', '2ndbrain') }]);
-      expect(leadErrors).toEqual(['']);
-      expect(gitIn(mirrorDir(mirrors, '0xChqrles/2ndbrain'), 'rev-parse', 'refs/remotes/origin/main')).toBe(head);
-      expect(gitIn(join(scratch, 'worktrees', 'lead', '2ndbrain'), 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('lead/2ndbrain');
-    } finally {
-      await new Promise<void>((r) => server.close(() => r()));
-    }
   });
 });

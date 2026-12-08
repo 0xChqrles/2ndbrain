@@ -37,16 +37,11 @@ export async function pushAll(sql: Sql, sender: PushSender, msg: PushMessage, op
 
 const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
-/** What a push says for a notification row (its card's first line, or the plain body), or null for nothing. */
+/** What a push says for a notification row (its plain body's first line), or null for nothing. */
 export async function pushMessageFor(sql: Db, n: NotificationToDeliver): Promise<PushMessage | null> {
-  const [row] = await sql<{ kind: string; tier: string; what: string | null; body_what: string | null; proposal_id: string | null }[]>`
-    SELECT n.kind, n.tier, p.what, n.body->>'what' AS body_what, n.proposal_id
-    FROM notifications n LEFT JOIN proposals p ON p.id = n.proposal_id WHERE n.id = ${n.id}`;
+  const [row] = await sql<{ kind: string; body_what: string | null }[]>`
+    SELECT n.kind, n.body->>'what' AS body_what FROM notifications n WHERE n.id = ${n.id}`;
   if (!row) return null;
-  if (row.kind === 'proposal' && row.proposal_id) {
-    return { title: row.tier === 'interrupt' ? 'Needs you now' : 'Decision', body: clip(row.what ?? 'A card waits', 160),
-      url: `/card/${row.proposal_id}`, tag: `card-${row.proposal_id}` };
-  }
   if (row.kind === 'recap' || row.kind === 'claim') return { title: 'Recap', body: 'A conversation recap waits for your taps.', url: '/', tag: n.id };
   if (row.kind === 'brief') return { title: 'Daily brief', body: clip(row.body_what ?? 'Your brief is ready.', 160), url: '/', tag: 'brief' };
   return { title: 'sbrain', body: clip(row.body_what ?? 'Something needs a look.', 160), url: '/', tag: n.id };

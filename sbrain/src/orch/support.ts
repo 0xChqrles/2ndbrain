@@ -5,7 +5,7 @@ import type { Db, Sql } from '../core/db.js';
 import type { Now } from '../core/clock.js';
 import { crashPoint, type CrashPoint } from '../core/crash.js';
 import type { JsonObject, JsonValue } from '../core/hash.js';
-import { CLAUDE_LANES, type Lane } from '../core/lanes.js';
+import type { Lane } from '../core/lanes.js';
 import type { Logger } from '../core/log.js';
 import { closeSession, isHalted, openSession, setSessionLane, type GateDeps } from '../gate/gateway.js';
 import type { LanePicker, LanePickRequest } from '../llmproxy/picker.js';
@@ -13,21 +13,19 @@ import { CODEX_RETRY_MS, type Harness, type Pick as LanePick } from '../llmproxy
 import { StepError, type StepTarget } from '../runner/engine.js';
 import type { LaneRef } from '../runner/models.js';
 import { DEFAULT_DECISION_WINDOWS } from './deadline.js';
-import { DeferJobError, enqueue, type TaskName } from './jobs.js';
-import type { AgentRunPort, CosStep, LeadConsulter, Notifier, OwnerTurnPort, QReader, RecapStep, RunUsage, StepAuth,
+import { DeferJobError } from './jobs.js';
+import type { AgentRunPort, Notifier, OwnerTurnPort, QReader, RecapStep, RunUsage, StepAuth,
   ThreadMessage, WriterStep } from './ports.js';
 
 export interface OrchSteps {
   qreader: QReader;
-  consulter: LeadConsulter;
-  cos: CosStep;
   writer: WriterStep;
   notifier: Notifier;
   /** Captures at the end of an owner conversation (S-chat, M2); without it a closed thread gets no recap. */
   recap?: RecapStep;
   /** Owner turns of cockpit conversations (`lead.turn`, M3 #44); without it those jobs fail. */
   ownerTurn?: OwnerTurnPort;
-  /** Background agent sessions: the CoS heartbeat, missions and their reports (plan A8, A9); without it those jobs fail. */
+  /** Background agent sessions: the heartbeat, missions and their reports (plan A8, A9); without it those jobs fail. */
   agentRun?: AgentRunPort;
 }
 
@@ -37,8 +35,6 @@ export interface OrchDeps {
   gate: GateDeps;
   now: Now;
   steps: OrchSteps;
-  /** When set, a proposal may carry `github.issue.create` on this repo (the gate's executor config must allow it). */
-  github?: { repo: string } | null;
   /**
    * Conversation keys never triaged, on top of the owner setting `muted_conversations` (§7.6, plan T8): serve passes
    * the cockpit bot's private chat and the cockpit chat, which the owner's own Telegram account also reads, so sbrain
@@ -51,6 +47,14 @@ export interface OrchDeps {
    * pick, every session runs on the default plan, as before the pool.
    */
   picker?: LanePicker | null;
+  /**
+   * The knowledge repository: the sweep brings its search index (`knowledge_files`, orch/knowledge.ts) to HEAD, and
+   * the `knowledge.commit` jobs commit the files a turn edited into it (D-342). Absent (tests, the replay harness): no
+   * index pass, and a turn's edits enqueue no commit.
+   */
+  knowledgeDir?: string | null;
+  /** The instance's data directory: the curator's worktrees are `<dataDir>/curator/<root>` (D-346). Absent: next to knowledge/. */
+  dataDir?: string | null;
   log?: Logger;
 }
 
@@ -106,62 +110,21 @@ export async function recordStage<T extends JsonObject>(sql: Db, eventId: string
   return (await getStage<T>(sql, eventId, stage)) ?? result;
 }
 
-// ─────────────────────────────── case transitions ───────────────────────────────
-
-export type CaseState = 'new' | 'investigating' | 'awaiting_consult' | 'drafting' | 'proposed' | 'approved' | 'executing'
-  | 'done' | 'rejected' | 'expired' | 'superseded' | 'failed' | 'halted' | 'paused' | 'closed_silent';
-
-/** The job a state change hands the case to, enqueued in the same transaction as the change. */
-export interface NextJob {
-  task: TaskName;
-  payload: JsonObject;
-  jobKey: string;
-}
-
-/**
- * Moves a case from one of `from` to `to` through the transition trigger (it checks the edge and writes
- * case_transitions with `sbrain.actor`). Guarded: returns false, changing nothing, when the case is not in `from` or
- * (if given) not at `revision`. `bumpRevision` starts a new revision (a recheck). `then` is the job the new state
- * needs, enqueued in the same transaction: a crash can't leave a case in a state whose job was never enqueued (#17).
- */
-export async function transitionCase(sql: Sql, caseId: string, from: readonly CaseState[], to: CaseState, actor: string,
-  opts: { revision?: number; bumpRevision?: boolean; consultStatus?: 'none' | 'pending' | 'answered' | 'timed_out';
-    then?: NextJob | null; crashAt?: CrashPoint } = {})
-  : Promise<boolean> {
-  return sql.begin(async (tx) => {
-    await tx`SELECT set_config('sbrain.actor', ${actor}, true)`; // SET LOCAL sbrain.actor
-    const rows = await tx`
-      UPDATE cases SET state = ${to},
-        revision = revision + ${opts.bumpRevision === true ? 1 : 0},
-        consult_status = coalesce(${opts.consultStatus ?? null}, consult_status)
-      WHERE id = ${caseId} AND state = ANY(${[...from]}::text[])
-        AND (${opts.revision ?? null}::int IS NULL OR revision = ${opts.revision ?? null}::int)
-      RETURNING id`;
-    if (rows.length !== 1) return false;
-    if (opts.then) await enqueue(tx, opts.then.task, opts.then.payload, { jobKey: opts.then.jobKey });
-    if (opts.crashAt) crashPoint(opts.crashAt); // inside the transaction: a crash here rolls the change back
-    return true;
-  });
-}
-
 // ─────────────────────────────── step runs (§13.1) ───────────────────────────────
 
 export interface StepRunSpec {
   /** runs.agent_id: the agent whose activation this is. */
   agent: string;
-  /** The agent the session is minted for (default: `agent`); a consult runs under the CoS session it is made for. */
-  sessionAgent?: string;
-  /** runs.runtime: a tool-less step, or an agent session (a consult's Lead, an owner turn; D-277). */
+  /** runs.runtime: a tool-less step, or an agent session (an owner turn, an inbound session; D-277). */
   runtime: 'step' | 'agent';
   /** With `triggerRef`, identifies the activation: at most one successful run per (agent, kind, ref). */
   triggerKind: string;
   triggerRef: string;
   treeId: string;
-  caseId: string | null;
   domain: string;
   manifest: JsonObject;
   /** The session's origin and shedding class (default `event`): an owner turn runs as `web`/`cli` with `owner`. */
-  originChannel?: 'telegram' | 'cli' | 'web' | 'event' | 'consult';
+  originChannel?: 'telegram' | 'cli' | 'web' | 'event';
   priority?: 'owner' | 'event';
   /**
    * The crash point between the model's answer and the run's `ok` (default: the step's own, STEP_CRASH; none for an
@@ -175,6 +138,11 @@ export interface StepRunSpec {
    * the session and the run are opened on it (`sessions.lane`, `runs.engine`, `runs.model`). Wins over `pick`.
    */
   pinned?: { lane: Lane; target: StepTarget };
+  /**
+   * Called in the transaction that stores the run's `ok` output, with that output: work that must follow the output
+   * exactly once (an inbound session's knowledge commit job, D-342).
+   */
+  onOk?: (tx: Db, output: JsonValue) => Promise<void>;
 }
 
 /** How runStep picks a run's lane (llmproxy/picker.ts LanePickRequest, plus what to do when nothing has room). */
@@ -188,31 +156,9 @@ export interface StepPick {
   /**
    * When the whole ladder is out of room: `defer` (default) the job until the first lane reopens, without a run row (a
    * deferral is not an attempt); `throw` StepError `exhausted` for a caller that says so or has a fallback (an owner
-   * turn tells the owner, the Writer's card carries the CoS's plain draft).
+   * turn tells the owner, a `message_draft` call fails).
    */
   onExhausted?: 'defer' | 'throw';
-  /**
-   * A tool-less step whose lane failed to answer (`laneFailed`: the provider erred, timed out, or answered invalid
-   * output twice) also runs again in this activation, on the next rung of another vendor (the lanes of the failed one's
-   * vendor are excluded); with none left the failure itself is thrown. Default false: a step only falls over when its
-   * lane refused (`shed`). Set by the Writer: Gemini → Opus on a plan → the CoS's plain draft (plan W1, L6).
-   */
-  fallOverOnFailure?: boolean;
-}
-
-/**
- * Whether a step's error is its lane failing to answer, which another vendor's model may not (plan W1): an upstream
- * error, a timeout, output still invalid after the engine's retry, or an engine error. Not a refusal (`shed`, its own
- * fallover), nor a stop (halt, kill, cassette miss).
- */
-export function laneFailed(err: unknown): err is StepError {
-  if (!(err instanceof StepError)) return false;
-  return err.code === 'upstream' || err.code === 'timeout' || err.code === 'invalid_output' || err.code === 'engine';
-}
-
-/** The lanes that run the same vendor's models as `lane` (a failure falls over to another vendor, plan W1). */
-function vendorLanes(lane: Lane): readonly Lane[] {
-  return (CLAUDE_LANES as readonly Lane[]).includes(lane) ? CLAUDE_LANES : [lane];
 }
 
 /** How long a job waits when no lane says when it reopens [ASSUMPTION: 15 min]; at least 30 s otherwise. */
@@ -286,9 +232,7 @@ export async function runStep<T extends JsonValue>(deps: StepDeps,
   const [agent] = await sql<{ def_sha: string; status: string }[]>`SELECT def_sha, status FROM agents WHERE id = ${spec.agent}`;
   if (!agent) throw new Error(`unknown agent: ${spec.agent}`);
   // A paused agent (`sbrain agent pause`, D-195) is skipped, not failed: the job waits until it is resumed.
-  const [holder] = spec.sessionAgent && spec.sessionAgent !== spec.agent
-    ? await sql<{ status: string }[]>`SELECT status FROM agents WHERE id = ${spec.sessionAgent}` : [agent];
-  if (agent.status !== 'active' || holder?.status !== 'active') throw new DeferJobError(`agent paused: ${spec.agent}`, 30_000);
+  if (agent.status !== 'active') throw new DeferJobError(`agent paused: ${spec.agent}`, 30_000);
   // The lane (D-293): read-only, before the session; a ladder with no room defers the job (or throws) with no session
   // and no run row, so it is not an attempt. The lane rides on the session's and the run's own inserts: no new write.
   // A pinned lane (a mission's, D-305) was picked by the caller before its own preparation: no second pick.
@@ -301,8 +245,8 @@ export async function runStep<T extends JsonValue>(deps: StepDeps,
   let lane: Lane | undefined = spec.pinned?.lane ?? first?.lane;
   let account: string | undefined = spec.pinned ? undefined : first?.account; // a codex step's account (plan W3)
   let target: StepTarget | undefined = spec.pinned?.target ?? (first ? targetOf(first) : undefined);
-  const session = await openSession(sql, deps.gate, { agentId: spec.sessionAgent ?? spec.agent, domain: spec.domain,
-    originChannel: spec.originChannel ?? 'event', caseId: spec.caseId, treeId: spec.treeId,
+  const session = await openSession(sql, deps.gate, { agentId: spec.agent, domain: spec.domain,
+    originChannel: spec.originChannel ?? 'event', treeId: spec.treeId,
     ...(spec.priority ? { priority: spec.priority } : {}), lane: lane ?? null });
   const [run] = await sql<{ id: string }[]>`
     INSERT INTO runs (session_id, agent_id, runtime, trigger_kind, trigger_ref, tree_id, prompt_bundle_sha,
@@ -332,16 +276,14 @@ export async function runStep<T extends JsonValue>(deps: StepDeps,
       } catch (err) {
         // A tool-less step the lane refused before it answered runs again on the next lane of its ladder, in this
         // activation (plan L10): it has no effect to repeat, and runStep keeps one `ok` output. An agent session
-        // never does: it moves lanes at its next activation (D-281, D-282). A step whose pick says so also falls
-        // over when its lane failed to answer, to another vendor's rung; with none left, the failure stands (plan W1).
+        // never does: it moves lanes at its next activation (D-281, D-282). A lane that failed to answer is not
+        // refused: the failure stands (no fallover to another vendor, D-333).
         if (!(picker && request && lane !== undefined && spec.runtime === 'step')) throw err;
-        const shed = err instanceof StepError && err.code === 'shed';
-        if (!shed && !(spec.pick?.fallOverOnFailure === true && laneFailed(err))) throw err;
-        tried.push(...(shed ? [lane] : vendorLanes(lane)));
+        if (!(err instanceof StepError && err.code === 'shed')) throw err;
+        tried.push(lane);
         const next = await picker.pick({ ...request, exclude: tried, prefer: null });
-        if (next.kind === 'queue') throw shed ? noRoom(spec, tried.includes('codex') ? codexShedQueue(next) : next) : err;
-        deps.log?.info('step fell over to the next lane', { agent: spec.agent, from: lane, to: next.lane,
-          reason: err instanceof StepError ? err.code : null });
+        if (next.kind === 'queue') throw noRoom(spec, tried.includes('codex') ? codexShedQueue(next) : next);
+        deps.log?.info('step fell over to the next lane', { agent: spec.agent, from: lane, to: next.lane, reason: 'shed' });
         lane = next.lane;
         account = next.account;
         target = targetOf(next);
@@ -352,8 +294,19 @@ export async function runStep<T extends JsonValue>(deps: StepDeps,
     const point = spec.crashAt !== undefined ? spec.crashAt : spec.runtime === 'step' ? STEP_CRASH[spec.agent] : undefined;
     if (point) crashPoint(point); // restart: the run is abandoned and the step called again with the same input
     const e = ended();
-    await sql`UPDATE runs SET status = 'ok', output = ${sql.json(output)}, ended_at = now(), engine = ${e.engine}, model = ${e.model},
+    const ok = async (db: Db): Promise<void> => {
+      await db`UPDATE runs SET status = 'ok', output = ${sql.json(output)}, ended_at = now(), engine = ${e.engine}, model = ${e.model},
                 tokens = ${e.tokens === null ? null : sql.json(e.tokens)} WHERE id = ${run.id}`;
+    };
+    const onOk = spec.onOk;
+    if (onOk) {
+      await sql.begin(async (tx) => {
+        await ok(tx);
+        await onOk(tx, output);
+      });
+    } else {
+      await ok(sql);
+    }
     return output;
   } catch (err) {
     // A run that ends while sbrain is halted is recorded `halted` (the halt killed it): an activation with direct
@@ -382,8 +335,7 @@ export async function haltedActivation(sql: Db, agent: string, triggerKind: stri
 }
 
 const STEP_CRASH: Readonly<Record<string, CrashPoint>> = {
-  qreader: 'orch.step.qreader.after_model_call',
-  cos: 'orch.step.cos.after_model_call', writer: 'orch.step.writer.after_model_call',
+  qreader: 'orch.step.qreader.after_model_call', writer: 'orch.step.writer.after_model_call',
 };
 
 /**
@@ -460,9 +412,4 @@ export function normalizeForQuote(s: string): string {
 export function quoteInText(quote: string, text: string): boolean {
   const q = normalizeForQuote(quote);
   return q.length > 0 && normalizeForQuote(text).includes(q);
-}
-
-/** A card line: one line, newlines folded to spaces, any length (D-320). */
-export function cardLine(s: string): string {
-  return s.replace(/[\r\n]+/g, ' ').trim();
 }

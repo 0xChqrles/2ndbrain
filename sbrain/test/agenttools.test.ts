@@ -1,7 +1,7 @@
 // The agent session tools of step 2 (plan A7, commit 15; D-277) through the real MCP endpoint and orch's hooks:
-// consult_request to any agent session (the callee run by a hook, here the fixture Lead), mission_start, notify_owner,
-// case_get and case_update; exactly-once of the effecting tools across a crashed activation's re-run (the key comes
-// from the run's trigger, not the session); halt; and the CoS's owner conversation resuming its engine session.
+// mission_start and notify_owner; exactly-once of the effecting tools across a crashed activation's re-run (the key comes
+// from the run's trigger, not the session); halt; the CoS's owner conversation resuming its engine session; handoff to a
+// Project Lead, consumed by the Lead's next thread (D-340).
 // Runs only with SBRAIN_TEST_DATABASE_URL.
 
 import type { Server } from 'node:http';
@@ -9,12 +9,12 @@ import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { loadModeCard } from '../src/core/modes.js';
-import { sha256 } from '../src/core/hash.js';
 import { m0Registry } from '../src/gate/actions.js';
-import { openSession, propose, recoverAtBoot, type GateDeps } from '../src/gate/gateway.js';
-import { activationOf, createMcpServer, effectKey, type AgentTools, type ConsultToRun } from '../src/gate/mcp.js';
-import { runLead } from '../src/harness/lead.js';
+import { openSession, type GateDeps } from '../src/gate/gateway.js';
+import { activationOf, createMcpServer, effectKey, type AgentTools } from '../src/gate/mcp.js';
 import { agentTools } from '../src/orch/agenttools.js';
+import { threadPack } from '../src/orch/pack.js';
+import { appendMessage, openThread } from '../src/orch/threads.js';
 import { leadTurnStage, openAppThread, postOwnerMessage } from '../src/orch/ownerturn.js';
 import type { NotificationToDeliver, OwnerTurnInput, OwnerTurnPort } from '../src/orch/ports.js';
 import type { OrchDeps } from '../src/orch/support.js';
@@ -23,10 +23,6 @@ import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 const SYSTEM_DIR = fileURLToPath(new URL('../../system/', import.meta.url));
 
 const T0 = new Date('2026-12-01T09:00:00Z');
-const goodReply = {
-  answer: 'Lead Perso has the passport renewal: the appointment is on the 12th.',
-  verdict: 'feasible', confidence: 0.9, risks: [], citations: [{ kind: 'doc', id: 'perso/LEAD.md' }],
-};
 
 describe.skipIf(!TEST_DB_URL)('agent session tools (live database)', () => {
   let db: FreshDb;
@@ -35,7 +31,6 @@ describe.skipIf(!TEST_DB_URL)('agent session tools (live database)', () => {
   let orch: OrchDeps;
   const gate: GateDeps = { registry: m0Registry(), timeZone: 'UTC', now: () => T0 };
   const delivered: string[] = [];
-  const ran: ConsultToRun[] = [];
   const tools: AgentTools = {};
 
   beforeAll(async () => {
@@ -43,29 +38,24 @@ describe.skipIf(!TEST_DB_URL)('agent session tools (live database)', () => {
     await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES
       ('cos', 'cos', 'agent', '{"workdir": "knowledge"}', ${'0'.repeat(64)}),
       ('lead:perso', 'lead', 'agent', '{"workdir": "knowledge/perso"}', ${'0'.repeat(64)}),
-      ('qreader', 'step', 'step', '{}', ${'0'.repeat(64)})`;
+      ('qreader', 'step', 'step', '{}', ${'0'.repeat(64)}),
+      ('pl:acme', 'lead', 'agent', '{}', ${'0'.repeat(64)})`;
+    await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('main', 'main', 'agent', '{"workdir": "knowledge"}', ${'0'.repeat(64)})
+                 ON CONFLICT (id) DO UPDATE SET status = 'active', runtime = 'agent'`;
     orch = { sql: db.sql, gate, now: () => T0, steps: { notifier: { deliver: async (n: NotificationToDeliver) => {
       delivered.push(n.id);
       return { status: 'sent' as const };
     } } } as never };
-    server = createMcpServer({ sql: db.sql, gate, tools, consultHoldMs: 5_000 });
+    server = createMcpServer({ sql: db.sql, gate, tools });
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
     mcpUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`;
-    // The callee runner serve wires (serve/consulter.ts runCallee): here the fixture Lead answers over HTTP.
-    Object.assign(tools, agentTools(orch), {
-      runConsult: (c: ConsultToRun) => {
-        ran.push(c);
-        void runLead({ agentId: c.callee.agentId, charter: 'charter', sessionToken: c.callee.token, mcpUrl, cwd: '/nonexistent',
-          question: c.request.question, idleMs: 10_000, engine: { kind: 'fixture', reply: goodReply } });
-      },
-    } satisfies AgentTools);
+    Object.assign(tools, agentTools(orch));
   });
   afterAll(async () => {
     await new Promise<void>((r) => server.close(() => r()));
     await db.drop();
   });
   beforeEach(async () => {
-    ran.length = 0;
     await db.sql`UPDATE system_flags SET value = '{"level": "none"}' WHERE key = 'halt'`;
   });
 
@@ -87,6 +77,19 @@ describe.skipIf(!TEST_DB_URL)('agent session tools (live database)', () => {
   };
   const uuid = async (): Promise<string> => (await db.sql<{ id: string }[]>`SELECT uuidv7()::text AS id`)[0]?.id ?? '';
 
+  it('every session lists the same nine tools; no consult tool (D-331)', async () => {
+    const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'cli' });
+    const res = await fetch(mcpUrl, { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${s.token}` } });
+    const body = (await res.json()) as { result: { tools: { name: string }[] } };
+    expect(body.result.tools.map((t) => t.name)).toEqual(['memory_search', 'memory_get', 'memory_propose', 'action_submit',
+      'mission_start', 'notify_owner', 'message_draft', 'message_send', 'handoff']);
+    const gone = await fetch(mcpUrl, { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call',
+      params: { name: 'consult_request', arguments: { to_agent: 'main', question: 'x' } } }),
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${s.token}` } });
+    expect(((await gone.json()) as { error?: { message: string } }).error?.message).toBe('unknown tool: consult_request');
+  });
+
   it('the idempotency key comes from the activation: a re-run (new session, same trigger) keys the same', async () => {
     const ref = await uuid();
     const a = await runSession('cos', ref);
@@ -102,8 +105,11 @@ describe.skipIf(!TEST_DB_URL)('agent session tools (live database)', () => {
   it('effecting tools run once across a crashed turn\'s re-run, and again for another trigger', async () => {
     const ref = await uuid();
     const first = await runSession('cos', ref);
-    const params = { channel: 'general', thread_key: null, text: 'The deploy moved to 15:00.' };
-    const act1 = await toolCall(first.token, 'action_submit', { type: 'chat.send', params });
+    // A message to a person goes through message_draft and message_send only (D-334).
+    expect((await toolCall(first.token, 'action_submit', { type: 'chat.send',
+      params: { channel: 'general', thread_key: null, text: 'Hi.' } })).payload).toEqual({ ok: false, error: 'use_message_send' });
+    const params = { side: 'me', text: 'The deploy moved to 15:00.', due_at: null, thread_key: null };
+    const act1 = await toolCall(first.token, 'action_submit', { type: 'commitment.record', params });
     const mis1 = await toolCall(first.token, 'mission_start', { brief: 'Compare three passport photo shops near home.', owner_agent: 'lead:perso' });
     const not1 = await toolCall(first.token, 'notify_owner', { text: 'I moved your deploy window to 15:00.\nNothing else changed.' });
     expect(act1.payload).toMatchObject({ ok: true, status: 'queued', deduped: false });
@@ -114,7 +120,7 @@ describe.skipIf(!TEST_DB_URL)('agent session tools (live database)', () => {
 
     // The turn crashed before its run was recorded: the re-run mints a new session and makes the same calls.
     const again = await runSession('cos', ref);
-    const act2 = await toolCall(again.token, 'action_submit', { type: 'chat.send', params });
+    const act2 = await toolCall(again.token, 'action_submit', { type: 'commitment.record', params });
     const mis2 = await toolCall(again.token, 'mission_start', { brief: 'Compare three passport photo shops near home.', owner_agent: 'lead:perso' });
     const not2 = await toolCall(again.token, 'notify_owner', { text: 'I moved your deploy window to 15:00.\nNothing else changed.' });
     expect(act2.payload).toMatchObject({ ok: true, deduped: true, action_id: act1.payload['action_id'] });
@@ -128,7 +134,8 @@ describe.skipIf(!TEST_DB_URL)('agent session tools (live database)', () => {
     expect(m).toMatchObject({ owner_agent: 'lead:perso', created_by_agent: 'cos', status: 'queued',
       brief: { v: 1, brief: 'Compare three passport photo shops near home.', title: null, repo: null } });
     const [n] = await db.sql<{ kind: string; body: Record<string, unknown> }[]>`SELECT kind, body FROM notifications WHERE kind = 'agent'`;
-    expect(n?.body).toEqual({ what: 'cos: I moved your deploy window to 15:00.', text: 'I moved your deploy window to 15:00.\nNothing else changed.' });
+    expect(n?.body).toEqual({ what: 'cos: I moved your deploy window to 15:00.', text: 'I moved your deploy window to 15:00.\nNothing else changed.',
+      session: expect.stringMatching(/^[0-9a-f-]{36}$/) }); // the writing session: an inbound re-run's seed (D-327)
     // Delivered at most once (now, or later by the notifier's policy), whatever the re-run did.
     expect(delivered.filter((id) => id === not1.payload['notification_id'])).toHaveLength(not1.payload['delivery'] === 'now' ? 1 : 0);
 
@@ -141,139 +148,62 @@ describe.skipIf(!TEST_DB_URL)('agent session tools (live database)', () => {
     expect((await db.sql`SELECT tier, reason FROM notifications WHERE id = ${String(urgent.payload['notification_id'])}`)[0])
       .toMatchObject({ tier: 'interrupt' });
     const next = await runSession('cos', await uuid());
-    expect((await toolCall(next.token, 'action_submit', { type: 'chat.send', params })).payload).toMatchObject({ ok: true, deduped: false });
+    expect((await toolCall(next.token, 'action_submit', { type: 'commitment.record', params })).payload).toMatchObject({ ok: true, deduped: false });
     expect((await toolCall(next.token, 'mission_start', { brief: 'x', owner_agent: 'qreader' })).payload)
       .toEqual({ ok: false, error: 'unknown_owner_agent' }); // a step runs no mission
-  });
-
-  it('consult_request asks any agent session; the callee answers through the hook; asking again reads the same consult', async () => {
-    const s = await runSession('cos', await uuid());
-    const r = await toolCall(s.token, 'consult_request', { to_agent: 'lead:perso', question: 'Where is the passport renewal?', want: 'status', wait_s: 5 });
-    expect(r.payload).toMatchObject({ ok: true, status: 'answered', reply: { verdict: 'feasible', answer: goodReply.answer } });
-    expect(ran).toHaveLength(1);
-    expect(ran[0]).toMatchObject({ callee: { agentId: 'lead:perso' }, request: { want: 'status', mode: 'quick' } });
-    const again = await toolCall(s.token, 'consult_request', { to_agent: 'lead:perso', question: 'Where is the passport renewal?', wait_s: 1 });
-    expect(again.payload).toMatchObject({ ok: true, status: 'answered', consult_id: r.payload['consult_id'] });
-    expect(ran).toHaveLength(1); // asked once
-    const [row] = await db.sql<{ from_agent: string; to_agent: string; status: string }[]>`
-      SELECT from_agent, to_agent, status FROM agent_messages WHERE id = ${r.payload['consult_id']}`;
-    expect(row).toEqual({ from_agent: 'cos', to_agent: 'lead:perso', status: 'answered' });
-    // A step has no session to answer with; an errand hands work over (its own prompt line, harness/prompt.ts).
-    expect((await toolCall(s.token, 'consult_request', { to_agent: 'qreader', question: 'x' })).payload)
-      .toEqual({ ok: false, error: 'target_not_allowed' });
-    // Without a callee runner nothing is asked.
-    const run = tools.runConsult;
-    delete tools.runConsult;
-    try {
-      expect((await toolCall(s.token, 'consult_request', { to_agent: 'lead:perso', question: 'y' })).payload).toEqual({ ok: false, error: 'unavailable' });
-    } finally {
-      if (run) tools.runConsult = run;
-    }
-  });
-
-  it('a consult callee\'s effect runs once across a crash: boot recovery cancels the consult, the re-ask\'s callee dedups', async () => {
-    const callees: ConsultToRun[] = [];
-    const run = tools.runConsult;
-    tools.runConsult = (c) => void callees.push(c); // the callee is driven by hand below, then "dies" with serve
-    try {
-      const ref = await uuid();
-      const ask = { to_agent: 'lead:perso', question: 'Please tell the family thread the dinner moved to 20:00.', want: 'errand', wait_s: 0 };
-      const params = { channel: 'family', thread_key: null, text: 'Dinner moved to 20:00.' };
-      const caller1 = await runSession('cos', ref);
-      expect((await toolCall(caller1.token, 'consult_request', ask)).payload).toMatchObject({ ok: true, status: 'pending' });
-      const first = callees[0];
-      if (!first) throw new Error('no callee');
-      const act1 = await toolCall(first.callee.token, 'action_submit', { type: 'chat.send', params });
-      expect(act1.payload).toMatchObject({ ok: true, status: 'queued', deduped: false });
-
-      // serve crashes before either run is ok; boot recovery cancels the open consult and closes the callee's session.
-      await recoverAtBoot(db.sql, gate);
-      expect((await db.sql<{ status: string }[]>`SELECT status FROM agent_messages WHERE id = ${first.messageId}`)[0]?.status).toBe('cancelled');
-
-      // The CoS turn re-runs (new session, same trigger) and asks again: a new consult and a new callee session...
-      const caller2 = await runSession('cos', ref);
-      expect((await toolCall(caller2.token, 'consult_request', ask)).payload).toMatchObject({ ok: true, status: 'pending' });
-      const second = callees[1];
-      if (!second) throw new Error('no second callee');
-      expect(second.messageId).not.toBe(first.messageId);
-      expect(await activationOf(db.sql, second.callee.sessionId)).toBe(await activationOf(db.sql, first.callee.sessionId));
-      // ...whose same call finds the first action: the message goes out once.
-      const act2 = await toolCall(second.callee.token, 'action_submit', { type: 'chat.send', params });
-      expect(act2.payload).toMatchObject({ ok: true, deduped: true, action_id: act1.payload['action_id'] });
-      expect(await db.sql`SELECT 1 FROM actions WHERE params->>'text' = ${params.text}`).toHaveLength(1);
-
-      // Another question (or another caller activation) is another activation.
-      const other = await runSession('cos', await uuid());
-      await toolCall(other.token, 'consult_request', { ...ask, wait_s: 0 });
-      const third = callees[2];
-      if (!third) throw new Error('no third callee');
-      expect(await activationOf(db.sql, third.callee.sessionId)).not.toBe(await activationOf(db.sql, first.callee.sessionId));
-    } finally {
-      if (run) tools.runConsult = run;
-    }
-  });
-
-  it('case_get reads a case; case_update closes it once (guarded on the revision) or restarts a paused one', async () => {
-    const s = await runSession('cos', await uuid());
-    const [ev] = await db.sql<{ id: string }[]>`
-      INSERT INTO events (source_id, domain, direction, object_key, object_version, occurred_at, thread_key, text, content_hash, origin)
-      VALUES ('sim', 'synthetic', 'in', 'case-ev', 1, ${T0}, 'sim:perso:1', 'Can you send me the photos?', ${sha256('p')}, 'external')
-      RETURNING id`;
-    const [c] = await db.sql<{ id: string }[]>`
-      INSERT INTO cases (domain, thread_key, ask_hash, state, source_event) VALUES ('synthetic', 'sim:perso:1', ${sha256('a')}, 'drafting', ${ev?.id ?? null})
-      RETURNING id`;
-    if (!c) throw new Error('no case');
-    const got = await toolCall(s.token, 'case_get', { case_id: c.id });
-    expect(got.payload).toMatchObject({ ok: true, case: { id: c.id, state: 'drafting', revision: 0, ask: null, proposals: [], consults: [],
-      thread: [expect.objectContaining({ text: 'Can you send me the photos?', direction: 'in' })] } });
-    await db.sql`UPDATE cases SET state = 'paused' WHERE id = ${c.id}`; // a case a halt paused is the owner's (D-284)
-    expect((await toolCall(s.token, 'case_update', { case_id: c.id, op: 'close' })).payload).toEqual({ ok: false, error: 'paused_by_halt:owner_decides' });
-    await db.sql`UPDATE cases SET state = 'drafting' WHERE id = ${c.id}`;
-    expect((await toolCall(s.token, 'case_update', { case_id: c.id, op: 'close', revision: 3 })).payload).toEqual({ ok: false, error: 'revision:0' });
-    expect((await toolCall(s.token, 'case_update', { case_id: c.id, op: 'close', revision: 0 })).payload)
-      .toEqual({ ok: true, state: 'closed_silent', revision: 0 });
-    expect((await toolCall(s.token, 'case_update', { case_id: c.id, op: 'close' })).payload).toEqual({ ok: true, state: 'closed_silent', revision: 0 });
-    const [t] = await db.sql<{ by: string }[]>`SELECT by FROM case_transitions WHERE case_id = ${c.id} AND to_state = 'closed_silent'`;
-    expect(t?.by).toBe('agent:cos');
-    expect((await toolCall(s.token, 'case_update', { case_id: c.id, op: 'restart' })).payload).toEqual({ ok: false, error: 'invalid_arguments' });
-    expect((await toolCall(s.token, 'case_get', { case_id: '00000000-0000-7000-8000-000000000000' })).payload).toEqual({ ok: false, error: 'not_found' });
-  });
-
-  it('case_update close and the case proposal are serialized on the case row: no reply is queued for a closed case', async () => {
-    const s = await runSession('cos', await uuid());
-    const draftingCase = async (n: string): Promise<string> => {
-      const [c] = await db.sql<{ id: string }[]>`
-        INSERT INTO cases (domain, thread_key, ask_hash, state) VALUES ('synthetic', ${`sim:race:${n}`}, ${sha256(n)}, 'drafting') RETURNING id`;
-      if (!c) throw new Error('no case');
-      return c.id;
-    };
-    const reply = (caseId: string, text: string) => propose(db.sql, gate, { sessionId: s.id, caseId, what: 'Reply', why: 'Asked',
-      recommend: 'Send', actions: [{ type: 'chat.send', params: { channel: 'general', thread_key: null, text } }] });
-
-    // The proposal first (auto: its reply is queued at once, D-241), the case still `drafting`: the close is refused.
-    const a = await draftingCase('a');
-    expect(await reply(a, 'On my way.')).toMatchObject({ ok: true, status: 'approved' });
-    expect((await toolCall(s.token, 'case_update', { case_id: a, op: 'close' })).payload).toEqual({ ok: false, error: 'proposed' });
-    expect((await db.sql<{ state: string }[]>`SELECT state FROM cases WHERE id = ${a}`)[0]?.state).toBe('drafting');
-
-    // The close first: the proposal is refused and nothing is queued.
-    const b = await draftingCase('b');
-    expect((await toolCall(s.token, 'case_update', { case_id: b, op: 'close', revision: 0 })).payload)
-      .toEqual({ ok: true, state: 'closed_silent', revision: 0 });
-    expect(await reply(b, 'Too late.')).toMatchObject({ ok: false, reason: 'case_closed' });
-    expect(await db.sql`SELECT 1 FROM actions WHERE params->>'text' = 'Too late.'`).toHaveLength(0);
+    // Messages to the owner never call the Writer (D-334).
+    expect(await db.sql`SELECT 1 FROM runs WHERE agent_id = 'writer'`).toEqual([]);
   });
 
   it('every new tool refuses under halt, and nothing is written', async () => {
     const s = await runSession('cos', await uuid());
     await db.sql`UPDATE system_flags SET value = '{"level": "hard"}' WHERE key = 'halt'`;
     for (const [name, args] of [['mission_start', { brief: 'halted mission' }], ['notify_owner', { text: 'halted note' }],
-      ['consult_request', { to_agent: 'lead:perso', question: 'halted?' }], ['case_get', { case_id: await uuid() }],
-      ['case_update', { case_id: await uuid(), op: 'close' }]] as const) {
+      ['handoff', { to: 'pl:acme', note: 'halted handoff' }]] as const) {
       expect((await toolCall(s.token, name, args)).payload, name).toEqual({ ok: false, error: 'halted' });
     }
     expect(await db.sql`SELECT 1 FROM missions WHERE brief->>'brief' = 'halted mission'`).toHaveLength(0);
-    expect(ran).toHaveLength(0);
+    expect(await db.sql`SELECT 1 FROM handoffs WHERE note = 'halted handoff'`).toHaveLength(0);
+  });
+
+  it('handoff: once per call in an activation; the Lead\'s next thread has the note and the main thread so far, and consumes it (D-340)', async () => {
+    const main = await openThread(db.sql, { agentId: 'main', surface: 'app', mode: 'discuss', domain: 'synthetic', projectId: null });
+    await appendMessage(db.sql, main, { author: 'owner', text: 'The acme export breaks on empty rows.' });
+    await appendMessage(db.sql, main, { author: 'agent', text: 'I see it in the parser. Want the Lead on it?' });
+    const ask = await appendMessage(db.sql, main, { author: 'owner', text: 'Yes, hand it over.' });
+    const note = 'Fix the export on empty rows: the parser skips the header. The owner wants a test with it.';
+    const first = await runSession('main', ask.id);
+    const h1 = await toolCall(first.token, 'handoff', { to: 'pl:acme', note });
+    const h2 = await toolCall(first.token, 'handoff', { to: 'pl:acme', note });
+    // The turn crashed and is re-run: a new session under the same trigger hands off nothing new.
+    const again = await runSession('main', ask.id);
+    const h3 = await toolCall(again.token, 'handoff', { to: 'pl:acme', note });
+    expect(h1.payload).toMatchObject({ ok: true, deduped: false });
+    expect(h2.payload).toMatchObject({ ok: true, deduped: true, handoff_id: h1.payload['handoff_id'] });
+    expect(h3.payload).toMatchObject({ ok: true, deduped: true, handoff_id: h1.payload['handoff_id'] });
+    expect(await db.sql`SELECT from_agent, to_agent, from_thread, upto_message, note FROM handoffs`).toEqual([
+      { from_agent: 'main', to_agent: 'pl:acme', from_thread: main, upto_message: ask.id, note }]);
+    expect((await toolCall(again.token, 'handoff', { to: 'pl:nobody', note: 'x' })).payload).toEqual({ ok: false, error: 'unknown_agent' });
+    expect((await toolCall(again.token, 'handoff', { to: 'main', note: 'x' })).payload).toEqual({ ok: false, error: 'invalid_arguments' });
+    // One line in the Lead's topic, once.
+    expect(await db.sql`SELECT topic, body->>'what' AS what FROM notifications WHERE dedup_key = ${`handoff:${String(h1.payload['handoff_id'])}`}`)
+      .toEqual([{ topic: 'pl:acme', what: expect.stringMatching(/^main handed off to pl:acme: Fix the export on empty rows/) as unknown }]);
+
+    // The Lead's next thread, on any surface: its pack carries the note and the main thread up to the handoff.
+    await appendMessage(db.sql, main, { author: 'agent', text: 'Handed to the acme Lead.' });
+    const lead = await openThread(db.sql, { agentId: 'pl:acme', surface: 'telegram', mode: 'discuss', domain: 'synthetic', projectId: null });
+    const pack = await threadPack({ sql: db.sql, now: T0, timeZone: 'UTC' }, lead);
+    expect(pack.text).toContain(note);
+    expect(pack.text).toContain('OWNER: The acme export breaks on empty rows.');
+    expect(pack.text).toContain('MAIN: I see it in the parser. Want the Lead on it?');
+    expect(pack.text).toContain('OWNER: Yes, hand it over.');
+    expect(pack.text).not.toContain('Handed to the acme Lead.'); // after the handoff
+    expect(pack.items).toContain(`handoff:${String(h1.payload['handoff_id'])}`);
+    expect(await db.sql`SELECT consumed_by FROM handoffs`).toEqual([{ consumed_by: lead }]);
+    expect((await threadPack({ sql: db.sql, now: T0, timeZone: 'UTC' }, lead)).hash).toBe(pack.hash); // stored: the same bytes
+    // The next one has none: the row is consumed.
+    const later = await openThread(db.sql, { agentId: 'pl:acme', surface: 'app', mode: 'discuss', domain: 'synthetic', projectId: null });
+    expect((await threadPack({ sql: db.sql, now: T0, timeZone: 'UTC' }, later)).text).not.toContain(note);
   });
 
   it('a cockpit conversation with the CoS resumes its engine session from turn to turn (§5.5)', async () => {
@@ -304,5 +234,7 @@ describe.skipIf(!TEST_DB_URL)('agent session tools (live database)', () => {
                         AND tree_id IN (SELECT id FROM messages WHERE thread_id = ${opened.threadId}) ORDER BY started_at`).toEqual([
       { agent_id: 'cos', runtime: 'agent', trigger_kind: 'message', status: 'ok' },
       { agent_id: 'cos', runtime: 'agent', trigger_kind: 'message', status: 'ok' }]);
+    // A reply to the owner in the cockpit never calls the Writer (D-334).
+    expect(await db.sql`SELECT 1 FROM runs WHERE agent_id = 'writer'`).toEqual([]);
   });
 });

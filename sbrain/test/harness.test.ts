@@ -16,9 +16,9 @@ import { DEFAULT_SYSTEM_DIR } from '../src/runner/charters.js';
 import { killAll, liveCount, register } from '../src/core/children.js';
 import { sessionProcesses } from '../src/core/proctree.js';
 import { startHaltWatcher } from '../src/halt/watch.js';
-import { claudeArgs, leadProcess, mcpConfigJson, modelFor, sessionEnv, StreamState, STRIPPED_ENV } from '../src/harness/claude.js';
+import { claudeArgs, leadProcess, mcpConfigJson, modelFor, runHeadless, sessionEnv, StreamState, STRIPPED_ENV } from '../src/harness/claude.js';
 import { claudeDriver } from '../src/harness/claude-driver.js';
-import { runLead } from '../src/harness/lead.js';
+import { leadOwnerSystemAppend } from '../src/harness/prompt.js';
 import { runAgentTurn } from '../src/harness/session.js';
 import { buildSyntheticRepo, cloneMirror, ensureWorktree, fetchMirror, leadWorkspace, missionWorkspace, mirrorDir, pruneWorktrees,
   removeWorktree, upstreamRef } from '../src/harness/repo.js';
@@ -85,7 +85,8 @@ describe('claude-cli launch (D-242)', () => {
     expect(env['CLAUDE_CONFIG_DIR']).toBe('/lanes/a');
     // Everything else is the parent's: agents may use sbrain's config and the owner's tools (D-241).
     expect(env).toMatchObject({ PATH: '/usr/bin', HOME: '/home/o', SBRAIN_CRED_DB_URL: 'postgres://sbrain:pw@h/db', GH_TOKEN: 'gh', SHELL: '/bin/bash' });
-    for (const k of ['ENABLE_TOOL_SEARCH', 'CLAUDE_CODE_DISABLE_AUTO_MEMORY', 'ENABLE_CLAUDEAI_MCP_SERVERS', 'DISABLE_AUTO_COMPACT']) expect(env[k], k).toBeUndefined();
+    for (const k of ['ENABLE_TOOL_SEARCH', 'ENABLE_CLAUDEAI_MCP_SERVERS', 'DISABLE_AUTO_COMPACT']) expect(env[k], k).toBeUndefined();
+    expect(env['CLAUDE_CODE_DISABLE_AUTO_MEMORY']).toBe('1'); // knowledge/ is the only memory (D-337)
     expect(STRIPPED_ENV).toContain('ANTHROPIC_API_KEY');
   });
 
@@ -102,7 +103,7 @@ describe('claude-cli launch (D-242)', () => {
   });
 });
 
-const init = (tools = ['Bash', 'Edit', 'Read', 'mcp__sbrain__consult_reply'], servers = [{ name: 'sbrain', status: 'connected' }]) =>
+const init = (tools = ['Bash', 'Edit', 'Read', 'mcp__sbrain__memory_propose'], servers = [{ name: 'sbrain', status: 'connected' }]) =>
   JSON.stringify({ type: 'system', subtype: 'init', tools, mcp_servers: servers, model: 'claude-opus-5-5', permissionMode: 'bypassPermissions',
     apiKeySource: 'none', claude_code_version: '2.1.332' });
 const assistant = (id: string, blocks: unknown[]) => JSON.stringify({ type: 'assistant', message: { id, model: 'claude-sonnet-5-5', content: blocks,
@@ -114,23 +115,21 @@ const STREAM = [
   assistant('msg_1', [{ type: 'tool_use', id: 'tu_1', name: 'Grep', input: {} }]),
   toolResult('tu_1', 'grep output'),
   assistant('msg_2', [{ type: 'text', text: 'ok' }]),
-  assistant('msg_2', [{ type: 'tool_use', id: 'tu_2', name: 'mcp__sbrain__consult_reply', input: {} }]),
+  assistant('msg_2', [{ type: 'tool_use', id: 'tu_2', name: 'mcp__sbrain__memory_propose', input: {} }]),
   toolResult('tu_2', { ok: false, error: 'schema' }),
-  assistant('msg_3', [{ type: 'tool_use', id: 'tu_3', name: 'mcp__sbrain__consult_reply', input: {} }]),
+  assistant('msg_3', [{ type: 'tool_use', id: 'tu_3', name: 'mcp__sbrain__memory_propose', input: {} }]),
   toolResult('tu_3', { ok: true, message_id: '0190e7a0-0000-7000-8000-000000000001', late: false }),
   JSON.stringify({ type: 'result', subtype: 'success', is_error: false, num_turns: 4, duration_ms: 31000, duration_api_ms: 29000,
     total_cost_usd: 0.12, usage: { input_tokens: 9 } }),
 ].join('\n');
 
 describe('stream-json reader', () => {
-  it('collects tool calls, per-response usage once, the reply id and the result, across split chunks', () => {
+  it('collects tool calls, per-response usage once and the result, across split chunks', () => {
     const s = new StreamState();
     for (let i = 0; i < STREAM.length; i += 11) s.feed(STREAM.slice(i, i + 11));
     s.feed('\n');
-    expect(s.toolCalls).toEqual(['Grep', 'mcp__sbrain__consult_reply', 'mcp__sbrain__consult_reply']);
+    expect(s.toolCalls).toEqual(['Grep', 'mcp__sbrain__memory_propose', 'mcp__sbrain__memory_propose']);
     expect(s.turns).toHaveLength(3);
-    expect(s.replyErrors).toEqual(['schema']);
-    expect(s.replyMessageId).toBe('0190e7a0-0000-7000-8000-000000000001');
     expect(s.result).toMatchObject({ subtype: 'success', numTurns: 4, totalCostUsd: 0.12 });
     expect(s.inits[0]?.permissionMode).toBe('bypassPermissions');
   });
@@ -172,11 +171,13 @@ describe('claude-cli engine on the host, against a stand-in claude', () => {
     mkdirSync(cwd, { recursive: true });
     process.env['ANTHROPIC_API_KEY'] = 'sk-ant-api-must-not-leak';
     try {
-      const r = await runLead({ agentId: 'pl:runtime', charter: sessionCharter('pl:runtime', DEFAULT_SYSTEM_DIR), sessionToken: TOKEN, mcpUrl: 'http://127.0.0.1:8791/mcp', cwd, branch: 'lead/runtime',
-        question: 'q?', idleMs: 10_000, engine: { ...ENGINE, claudeBin: bin } });
-      expect(r.status).toBe('replied');
-      expect(r.replyMessageId).toBe('0190e7a0-0000-7000-8000-000000000001');
-      expect(r.inits).toHaveLength(1);
+      const systemAppend = leadOwnerSystemAppend({ agentId: 'pl:runtime', charter: sessionCharter('pl:runtime', DEFAULT_SYSTEM_DIR),
+        branch: 'lead/runtime' });
+      const r = await runHeadless(leadProcess({ ...ENGINE, claudeBin: bin }, { mcpUrl: 'http://127.0.0.1:8791/mcp', mode: 'quick', systemAppend,
+        sessionToken: TOKEN, cwd }), { prompt: 'q?', idleMs: 10_000, secrets: [TOKEN] });
+      expect(r.exitCode).toBe(0);
+      expect(r.state.toolCalls).toEqual(['Grep', 'mcp__sbrain__memory_propose', 'mcp__sbrain__memory_propose']);
+      expect(r.state.inits).toHaveLength(1);
     } finally {
       delete process.env['ANTHROPIC_API_KEY'];
     }
@@ -188,14 +189,47 @@ describe('claude-cli engine on the host, against a stand-in claude', () => {
     const system = seen.argv[seen.argv.indexOf('--append-system-prompt') + 1] ?? '';
     expect(system).toContain('your own git worktree of the repository (branch lead/runtime)');
     expect(system).toContain('action_submit');
-    expect(system).toMatch(/^# Project Lead: runtime\n[\s\S]*## This run \(pl:runtime\)/);
+    expect(system).toMatch(/^# Project Lead: runtime\n[\s\S]*## This session \(pl:runtime\)/);
     expect(system).not.toContain('without asking the owner first');
-    expect(seen.input).toContain('Question: q?');
+    expect(seen.input).toBe('q?');
     expect(seen.env['ANTHROPIC_BASE_URL']).toBe('http://127.0.0.1:8790');
     expect(seen.env['ANTHROPIC_CUSTOM_HEADERS']).toBe(`x-sbrain-session: ${TOKEN}`);
     expect(seen.env['CLAUDE_CODE_OAUTH_TOKEN']).toBe(OAUTH);
     expect(seen.env['ANTHROPIC_API_KEY']).toBeUndefined();
     expect(seen.env['PATH']).toBe(process.env['PATH']);
+  });
+
+  it('auto-memory is off: a session in knowledge/ leaves no memory directory under the config dir (D-337)', async () => {
+    // A stand-in that does what Claude Code's auto-memory does unless the variable is set: it writes
+    // <config dir>/projects/<cwd with every non-alphanumeric character as ->/memory/MEMORY.md.
+    const bin = standIn('claude-automemory', `
+      const fs = require('node:fs');
+      const path = require('node:path');
+      process.stdin.resume();
+      process.stdin.on('end', () => {
+        if (process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY !== '1') {
+          const dir = path.join(process.env.CLAUDE_CONFIG_DIR, 'projects', process.cwd().replace(/[^a-zA-Z0-9]/g, '-'), 'memory');
+          fs.mkdirSync(dir, { recursive: true });
+          fs.writeFileSync(path.join(dir, 'MEMORY.md'), 'learned');
+        }
+        process.stdout.write(${JSON.stringify(`${STREAM}
+`)});
+      });`);
+    const cwd = join(scratch, 'automemory', 'knowledge');
+    const configDir = join(scratch, 'automemory', 'config');
+    mkdirSync(cwd, { recursive: true });
+    mkdirSync(configDir, { recursive: true });
+    const memoryDirs = (): string[] => existsSync(join(configDir, 'projects'))
+      ? readdirSync(join(configDir, 'projects')).filter((d) => existsSync(join(configDir, 'projects', d, 'memory'))) : [];
+    const lp = leadProcess({ ...ENGINE, claudeBin: bin }, { mcpUrl: 'http://127.0.0.1:8791/mcp', mode: 'quick', systemAppend: 's',
+      sessionToken: TOKEN, cwd, parentEnv: { ...process.env, CLAUDE_CONFIG_DIR: configDir } });
+    expect(lp.configDir).toBe(configDir);
+    expect((await runHeadless(lp, { prompt: 'q?', idleMs: 10_000, secrets: [TOKEN] })).exitCode).toBe(0);
+    expect(memoryDirs()).toEqual([]);
+    // The stand-in does write one when the variable is missing, so the check above can fail.
+    const { CLAUDE_CODE_DISABLE_AUTO_MEMORY: _off, ...on } = lp.env;
+    expect((await runHeadless({ ...lp, env: on }, { prompt: 'q?', idleMs: 10_000, secrets: [TOKEN] })).exitCode).toBe(0);
+    expect(memoryDirs()).toHaveLength(1);
   });
 
   it('halt kills the session\'s whole process tree within 1 s, without the DB: children, a detached grandchild, an orphan in the group', async () => {
@@ -222,15 +256,16 @@ describe('claude-cli engine on the host, against a stand-in claude', () => {
     mkdirSync(join(scratch, 'halt'), { recursive: true });
     const watcher = startHaltWatcher({ sentinel });
     try {
-      const run = runLead({ agentId: 'pl:runtime', charter: 'charter', sessionToken: TOKEN, mcpUrl: 'http://127.0.0.1:1/mcp', cwd: scratch,
-        question: 'q?', idleMs: 60_000, engine: { ...ENGINE, claudeBin: bin } });
+      const run = runHeadless(leadProcess({ ...ENGINE, claudeBin: bin }, { mcpUrl: 'http://127.0.0.1:1/mcp', mode: 'quick',
+        systemAppend: 'charter', sessionToken: TOKEN, cwd: scratch }), { prompt: 'q?', idleMs: 60_000, secrets: [TOKEN] });
       const deadline = Date.now() + 15_000;
       while (sockets.length < 4 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
       expect(sockets).toHaveLength(4);
       const at = Date.now();
       writeFileSync(sentinel, '{"by":"test"}\n');
       const r = await run;
-      expect(r.status).toBe('failed');
+      expect(r.exitCode).not.toBe(0);
+      expect(r.timedOut).toBe(false);
       while (sockets.some((x) => x.closedAt === null) && Date.now() < at + 3_000) await new Promise((res) => setTimeout(res, 20));
       const times = sockets.map((x) => (x.closedAt ?? Infinity) - at);
       expect(Math.max(...times), `close times ${times.join(',')}`).toBeLessThan(1_000);

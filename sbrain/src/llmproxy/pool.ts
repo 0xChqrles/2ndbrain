@@ -1,6 +1,6 @@
 // The engine pool's lane picker (ARCHITECTURE.md §12.2; ROADMAP §16 step 4, plan L4–L7, L10; D-291). Pure: no I/O, no
 // clock, the same answer for the same input whatever the order of the window rows. The callers (picker.ts, wired into
-// steps, owner turns, consults and the CLIs by D-293; missions by D-305) read `plan_windows`, the lane
+// steps, owner turns and the CLIs by D-293; missions by D-305) read `plan_windows`, the lane
 // configuration, call `pickLane`, open the session on the lane it names (`sessions.lane`), or defer the job until `until`.
 //
 // Rules, per ladder step in order (the route's ladder from system/models.yaml; a step with `enabled: false` is skipped):
@@ -14,6 +14,9 @@
 //                 A stale account is transient (the poller reads again within minutes): with `codexRetryMs` (the
 //                 picker passes CODEX_RETRY_MS) the queue time is capped at now + it, never a plan's reset days away
 //                 (D-307). No per-account session cap (D-316).
+//   gemini-plan   the owner's Google AI plan through agy (D-354), when configured: eligible unless a live window of its
+//                 own (the agy usage poller's Gemini five-hour and weekly rows, or its `overall` row for a lapsed
+//                 sign-in) is refused; never observed: eligible at utilization 0, like a plan.
 //   claude-api,   always eligible when configured: no dollar cap of sbrain's (D-316); the vendor's own billing limits
 //   gemini-api    are the only stop.
 // Eligible (plans and codex): every live window that limits the step's model has an `allowed` / `allowed_warning`
@@ -30,8 +33,8 @@ import type { Effort, LadderStep, LaneRef, ModelRef, Thinking } from '../runner/
 import type { ApiLane } from './prices.js';
 import { windowApplies } from './usage.js';
 
-/** What runs the step: the unmodified claude binary, a codex app-server, or the proxy's Gemini route. */
-export type Harness = 'claude' | 'codex' | 'gemini';
+/** What runs the step: the unmodified claude binary, a codex app-server, the unmodified agy binary, or the proxy's Gemini route. */
+export type Harness = 'claude' | 'codex' | 'agy' | 'gemini';
 
 /** One `plan_windows` row. */
 export interface PoolWindow {
@@ -69,6 +72,8 @@ export interface PoolLanes {
   claude: readonly { lane: ClaudeLane; account: string }[];
   codex: readonly { account: string }[];
   gemini: { account: string } | null;
+  /** The gemini-plan lane (agy, D-354); absent or null: not configured. */
+  geminiPlan?: { account: string } | null;
 }
 
 export interface PickInput {
@@ -99,7 +104,8 @@ export type Pick =
       utilization: number | null }
   | { kind: 'queue'; until: Date | null; reasons: string[] };
 
-const HARNESS: Readonly<Record<LaneRef, Harness>> = { 'claude-plans': 'claude', 'claude-api': 'claude', codex: 'codex', 'gemini-api': 'gemini' };
+const HARNESS: Readonly<Record<LaneRef, Harness>> = { 'claude-plans': 'claude', 'claude-api': 'claude', codex: 'codex', 'gemini-plan': 'agy',
+  'gemini-api': 'gemini' };
 const OK_STATUS = new Set(['allowed', 'allowed_warning']);
 /** A window whose status refuses calls (`rejected`, or anything but `allowed` / `allowed_warning`). */
 export const refuses = (w: { status: string | null }): boolean => w.status !== null && !OK_STATUS.has(w.status);
@@ -204,6 +210,15 @@ export function pickLane(input: PickInput): Pick {
         else if (best === null || s.resetKey < best.resetKey) best = s; // ties keep the earlier one (config order)
       }
       if (best) return chosen(best.lane, best.account, best.binding);
+    } else if (step.lane === 'gemini-plan') {
+      const plan = input.lanes.geminiPlan ?? null;
+      if (plan === null) {
+        reasons.push(`${where}: not configured`);
+        continue;
+      }
+      const s = metered('gemini-plan', plan.account, input.windows, step.model, input.now);
+      if (s.ok) return chosen('gemini-plan', plan.account, s.binding);
+      blocked(s);
     } else {
       const lane: ApiLane = step.lane;
       const configured = lane === 'claude-api'

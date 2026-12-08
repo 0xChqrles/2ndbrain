@@ -1,25 +1,23 @@
 // The owner's control commands (M3, issue #31; ACTIONS.md §9.5 "Revocation", §9.8; D-71; as built: D-195 to D-198).
 // Each one goes through a gate or orch function that audits it.
 //
-//   revoke session <id>           the session and its consult callees: tokens refused at once, its proposals never execute
-//   revoke tree <id>              every session of a case tree
+//   revoke session <id>           the session and the sessions below it: tokens refused at once, its proposals never execute
+//   revoke tree <id>              every session of a tree
 //   revoke source <id>            ingestion stops; the stored credential the CLI knows is deleted (provider side: manual)
-//   agent pause|resume <id>       a DB override: no session opens for it, its jobs wait, the consult rule skips it
+//   agent pause|resume <id>       a DB override: no session opens for it, its jobs wait
 //   pause [reason] | unpause      the soft pause: no new activation starts; queued actions still run
-//   case list | restart <id> | close <id>   the cases a halt left paused
 
 import { existsSync, rmSync } from 'node:fs';
 import type { Sql } from '../core/db.js';
 import { revokeSession, revokeSource } from '../gate/control.js';
 import { revokeTree, type GateDeps } from '../gate/gateway.js';
 import { clearPause, setPause } from '../gate/halt.js';
-import { closeCase, pausedCases, restartCase, setAgentStatus } from '../orch/control.js';
+import { setAgentStatus } from '../orch/control.js';
 
 export const CONTROL_USAGE = `usage:
   sbrain revoke session|tree|source <id>
   sbrain agent pause|resume <agent id>
-  sbrain pause [reason] | sbrain unpause
-  sbrain case list | restart <case id> | close <case id>`;
+  sbrain pause [reason] | sbrain unpause`;
 
 export interface ControlIo {
   out(line: string): void;
@@ -35,7 +33,7 @@ export interface ControlOptions {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ACTOR = 'owner:cli';
 
-/** Runs one control command (`argv` starts at the command word: revoke, agent, pause, unpause, case, telegram). */
+/** Runs one control command (`argv` starts at the command word: revoke, agent, pause, unpause, telegram). */
 export async function runControl(argv: readonly string[], sql: Sql, io: ControlIo, o: ControlOptions): Promise<number> {
   const [cmd, sub, id, ...rest] = argv;
   const usage = (): number => { io.err(CONTROL_USAGE); return 64; };
@@ -88,21 +86,6 @@ export async function runControl(argv: readonly string[], sql: Sql, io: ControlI
       const r = await clearPause(sql, { actor: ACTOR });
       if (!r.ok) { io.err(r.reason === 'not_paused' ? 'not paused' : 'sbrain is halted: sbrain resume --confirm'); return 1; }
       io.out('unpaused');
-      return 0;
-    }
-    case 'case': {
-      if (sub === 'list') {
-        const cs = await pausedCases(sql);
-        if (cs.length === 0) io.out('no paused case');
-        for (const c of cs) io.out(`${c.id}  ${c.line}`);
-        return 0;
-      }
-      const cid = needId();
-      if (!cid || (sub !== 'restart' && sub !== 'close')) return usage();
-      const deps = { sql, gate: o.gate };
-      const r = sub === 'restart' ? await restartCase(deps, cid, ACTOR) : await closeCase(deps, cid, ACTOR);
-      if (!r.ok) { io.err(`case ${cid}: ${r.reason}`); return 1; }
-      io.out(`case ${cid}: ${r.state} (revision ${r.revision})`);
       return 0;
     }
     default:

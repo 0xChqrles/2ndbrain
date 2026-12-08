@@ -1,7 +1,8 @@
 // Every scenario in fixtures/scenarios/ (ARCHITECTURE.md §13.2 replay harness; issue #16) through the real serve
 // composition on a fresh database, with the step traffic from its cassettes (a miss fails the scenario), the fixture
-// Lead and the mock Telegram. Same thing as `sbrain replay all`. Recording: `scripts/dev run replay <name> --llm record`
-// (live models, plan tokens; see fixtures/scenarios/README.md).
+// Lead and the mock Telegram, and the agent sessions from their agent cassettes or scripts (D-351). Same thing as
+// `sbrain replay all`. Recording: `scripts/dev run replay <name> --llm record --agents record` (live models, plan
+// tokens; see fixtures/scenarios/README.md).
 
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -15,7 +16,8 @@ const names = listScenarios();
 
 describe('scenario files', () => {
   it('the core set is there and every file is a valid scenario', () => {
-    expect(names).toEqual(expect.arrayContaining(['main-flow', 's-stale', 's-audit', 's-halt']));
+    expect(names).toEqual(expect.arrayContaining(['main-flow', 's-stale', 's-audit', 's-halt', 's-continuity', 's-voice', 's-curator', 's-absorb']));
+    expect(names).toHaveLength(10);
     for (const n of names) expect(loadScenario(n).name).toBe(n);
   });
 });

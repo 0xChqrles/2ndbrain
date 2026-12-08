@@ -10,42 +10,6 @@ export const Ref = z.object({
 });
 export type Ref = z.infer<typeof Ref>;
 
-export const ConsultRequest = z.object({
-  v: z.literal(1),
-  question: z.string(),
-  why: z.string(), // what decision it unblocks
-  // `errand` hands a piece of work over to the callee, `status` asks where something stands (ORGANIZATION §6.2, D-277).
-  want: z.enum(['feasibility', 'facts', 'options', 'risk_check', 'review', 'estimate', 'mission_brief', 'errand', 'status']),
-  mode: z.enum(['quick', 'thorough']),
-  context_refs: z.array(Ref), // refs only; the callee re-reads under ITS grants
-});
-export type ConsultRequest = z.infer<typeof ConsultRequest>;
-
-/**
- * A consult answer (ORGANIZATION.md §6.2), as the gate stores it in `agent_messages.body` of the `consult.reply` row.
- * M0 subset (D-137): `proposed_claims` are taken by the gate as claims (M2, D-170; not stored here) and
- * `mission_brief_id` waits for P2;
- * `blockers`, `assumptions` and `touched_components` default to empty so a quick consult can omit them.
- * `related_work` is FILLED BY THE GATE (P1, deterministic search); whatever the agent sends there is discarded.
- * No size caps and no must-cite rule (D-319): the fields' types are the contract.
- */
-export const ConsultReply = z.object({
-  v: z.literal(1),
-  answer: z.string().min(1),
-  verdict: z.enum(['feasible', 'feasible_with_risks', 'infeasible', 'unclear', 'needs_owner', 'out_of_scope']),
-  confidence: z.number().min(0).max(1),
-  est_effort: z.enum(['hours', '1d', '2-3d', '1w+', 'unknown']).optional(),
-  blockers: z.array(z.string()).default([]),
-  risks: z.array(z.string()),
-  assumptions: z.array(z.string()).default([]),
-  touched_components: z.array(z.string()).default([]),
-  // Citation form (§5.3): `code` = `path:start-end` at the mounted commit, `doc` = a path, `event` = an event id.
-  citations: z.array(Ref),
-  related_work: z.array(Ref).default([]),
-  needs_owner: z.string().nullable().default(null),
-});
-export type ConsultReply = z.infer<typeof ConsultReply>;
-
 // ─────────────────────────────── claims an agent proposes (MEMORY.md §8.4, D-67) ───────────────────────────────
 
 /** Kinds an agent may propose. Commitments come only from the gate (bound claims) or orch (observed owner ones). */
@@ -59,7 +23,7 @@ export const ClaimEvidenceInput = z.union([
 ]);
 export type ClaimEvidenceInput = z.infer<typeof ClaimEvidenceInput>;
 
-/** What an agent may send (`memory_propose`, ConsultReply.proposed_claims). Status and origin are the gate's. */
+/** What an agent may send (`memory_propose`). Status and origin are the gate's. */
 export const ClaimDraft = z.strictObject({
   kind: z.enum(AGENT_CLAIM_KINDS),
   text: z.string().min(1).max(1000),
@@ -70,15 +34,6 @@ export const ClaimDraft = z.strictObject({
   supersedes: z.uuid().optional(),
 });
 export type ClaimDraft = z.infer<typeof ClaimDraft>;
-
-/**
- * What a Lead sends to the `consult_reply` MCP tool: the reply without the fields the gate stamps, plus any
- * `proposed_claims` (M2, D-170; no count cap, D-319). The gate stores the claims as `proposed` (never in the reply body, so the CoS's
- * input stays the reply alone).
- */
-export const ConsultReplyInput = ConsultReply.omit({ v: true, related_work: true })
-  .extend({ proposed_claims: z.array(ClaimDraft).optional() });
-export type ConsultReplyInput = z.input<typeof ConsultReplyInput>;
 
 // ─────────────────────────────── Q-reader (step `qreader`, §7.6) ───────────────────────────────
 // The model reads one item and returns what it says, with verbatim quotes. It never produces a date (due_text is
@@ -114,7 +69,7 @@ export type QReadCommitment = z.infer<typeof QReadCommitment>;
 export const QReadOutput = z.object({
   v: z.literal(1),
   kind: QReadKind,
-  topic: QReadTopic, // drives the forced-consult rule
+  topic: QReadTopic,
   /** One of the candidate project ids, or null. */
   project: z.string().nullable(),
   project_confidence: z.number().min(0).max(1),
@@ -137,45 +92,6 @@ export function qreadSchemaFor(candidates: { projects: readonly string[]; people
   });
 }
 
-// ─────────────────────────────── CoS case step (`cos.case`, D-52) ───────────────────────────────
-
-/** One line of the 3-line record: not empty, any length; the gate folds newlines to spaces (D-319). */
-export const CardLine = z.string().min(1);
-
-export const ContentSpec = z.object({
-  v: z.literal(1),
-  /** Who the reply is for (a person id from the input), for the Writer's register only. */
-  recipient: z.string(),
-  lang: z.enum(['en', 'fr']),
-  register: z.enum(['pro', 'casual']),
-  /** What the reply says: facts from the thread and the consult reply, nothing else (the Writer adds none). */
-  facts: z.array(z.string().min(1)),
-  /** What the owner commits to in the reply. Each one becomes a `commitment.record` on the card. */
-  commitments: z.array(z.object({
-    what: z.string().min(1),
-    /** The deadline as written in the thread ("by Friday"), resolved by orch; null = undated unless below. */
-    due_text: z.string().min(1).nullable(),
-    /** True: the commitment takes the ask's own resolved deadline (orch reads it from the case). */
-    use_ask_deadline: z.boolean(),
-  })),
-  /** The CoS's own plain reply, used when the Writer fails. */
-  plain_draft: z.string().min(1),
-});
-export type ContentSpec = z.infer<typeof ContentSpec>;
-
-export const CosCaseOutput = z.object({
-  v: z.literal(1),
-  /** `no_action`: nothing for the owner to send (the case closes silently). */
-  decision: z.enum(['propose', 'no_action']),
-  what: CardLine,
-  why: CardLine,
-  recommend: CardLine,
-  content_spec: ContentSpec,
-  /** A GitHub issue to file with the reply; used only when orch has a GitHub executor configured. */
-  issue: z.object({ title: z.string().min(1).max(256).regex(/^[^\r\n]*$/), body: z.string() }).nullable(),
-});
-export type CosCaseOutput = z.infer<typeof CosCaseOutput>;
-
 // ─────────────────────────────── Writer (`writer`) ───────────────────────────────
 
 export const WriterOutput = z.object({
@@ -185,9 +101,10 @@ export const WriterOutput = z.object({
 export type WriterOutput = z.infer<typeof WriterOutput>;
 
 // ─────────────────────────────── captures (step `recap`, ARCHITECTURE.md §5.7) ───────────────────────────────
-// At the end of an owner conversation with a Lead, the step reads the turns and lists what was decided, preferred,
+// At the end of an owner conversation with any agent, the step reads the turns and lists what was decided, preferred,
 // assumed, left open, corrected or instructed, each with verbatim quotes from numbered turns. Code checks every
-// quote against its turn and computes the origin (owner only when every quote is in an owner turn, D-21).
+// quote against its turn and computes the origin (owner only when every quote is in an owner turn, D-21). Since D-343
+// it also writes the thread's note: a summary, follow-ups, and what it learned about the owner and other people.
 
 export const CAPTURE_KINDS = ['decision', 'preference', 'assumption', 'question', 'correction', 'directive'] as const;
 
@@ -200,11 +117,79 @@ export const Capture = z.object({
 });
 export type Capture = z.infer<typeof Capture>;
 
+/** The v1 output (captures only): stored runs of threads closed before D-343 still read through readRecapOutput. */
 export const CaptureOutput = z.object({
   v: z.literal(1),
   captures: z.array(Capture),
 });
 export type CaptureOutput = z.infer<typeof CaptureOutput>;
+
+/**
+ * A follow-up the conversation left: something to do or to check later, by the owner or an agent (D-343). Code stores it
+ * as an open commitment (side `me`), dated by `due_text` (orch/deadline.ts) when it says when.
+ */
+export const FollowUp = z.object({
+  text: z.string().min(1),
+  /** When, in the conversation's words ("Friday", "next week"); null when nobody said. */
+  due_text: z.string().min(1).nullable(),
+});
+export type FollowUp = z.infer<typeof FollowUp>;
+
+/**
+ * The recap's output v2 (D-343): the captures, plus what the thread's note says. Code renders the note from it
+ * (orch/notes.ts renderNote): "Decisions" and "Open loops" from the captures code kept (with their claim ids), the rest
+ * from these fields as written.
+ */
+export const RecapOutput = z.object({
+  v: z.literal(2),
+  captures: z.array(Capture),
+  /** What the conversation was about and where it ended, a few sentences, in the conversation's language. */
+  summary: z.string(),
+  follow_ups: z.array(FollowUp),
+  /** What the conversation taught about the owner (how they work, what they want), one statement each. */
+  learned_about_owner: z.array(z.string().min(1)),
+  /** What it taught about other people: who (as named in the conversation) and what. */
+  learned_about_people: z.array(z.object({ who: z.string().min(1), text: z.string().min(1) })),
+});
+export type RecapOutput = z.infer<typeof RecapOutput>;
+
+/** A recap output as stored: v2 as is, a v1 one (captures only) with nothing else. */
+export function readRecapOutput(o: unknown): RecapOutput {
+  if ((o as { v?: unknown } | null)?.v === 1) {
+    return { v: 2, captures: CaptureOutput.parse(o).captures, summary: '', follow_ups: [], learned_about_owner: [],
+      learned_about_people: [] };
+  }
+  return RecapOutput.parse(o);
+}
+
+/**
+ * The last message of an inbound session or a mission (D-344), asked for through the engine's output schema
+ * (`--json-schema` on Claude, turn/start's `outputSchema` on Codex): `report` is what the session hands back (a
+ * mission's report to the agent that owns it, MissionReport.summary; an inbound session's account of what it did), the
+ * rest is its note, rendered by code into knowledge/ (orch/notes.ts) as a thread's recap fields are.
+ */
+export const SessionNote = z.object({
+  report: z.string(),
+  /** What the session did and where it ended, a few sentences. */
+  summary: z.string(),
+  follow_ups: z.array(FollowUp),
+  learned_about_owner: z.array(z.string().min(1)),
+  learned_about_people: z.array(z.object({ who: z.string().min(1), text: z.string().min(1) })),
+});
+export type SessionNote = z.infer<typeof SessionNote>;
+
+/** A session's last message as its note: the object (also when wrapped in prose or a code fence), else null. */
+export function parseSessionNote(text: string): SessionNote | null {
+  const t = text.trim();
+  for (const candidate of [t, t.slice(t.indexOf('{'), t.lastIndexOf('}') + 1)]) {
+    if (candidate === '') continue;
+    try {
+      const n = SessionNote.safeParse(JSON.parse(candidate));
+      if (n.success) return n.data;
+    } catch { /* not JSON: the next candidate */ }
+  }
+  return null;
+}
 
 // ─────────────────────────────── missions (ORGANIZATION.md §6.2, ARCHITECTURE.md §10.1; plan A9, D-281) ───────────────────────────────
 
@@ -228,7 +213,7 @@ export type MissionBrief = z.infer<typeof MissionBrief>;
 export const MissionReport = z.object({
   v: z.literal(1),
   status: z.enum(['done', 'failed']),
-  /** done: the mission's final message; failed: why (`interrupted`, `halted`, `timeout`, an error name). */
+  /** done: the mission's report (its last message's `report`, D-344; the message whole when it is not the object); failed: why. */
   summary: z.string(),
   reason: z.string().max(200).nullable(),
   workspace: z.object({

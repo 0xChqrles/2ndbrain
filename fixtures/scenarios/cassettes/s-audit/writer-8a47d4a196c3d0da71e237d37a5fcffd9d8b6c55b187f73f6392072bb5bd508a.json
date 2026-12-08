@@ -1,0 +1,22 @@
+{
+  "v": 1,
+  "agent": "writer",
+  "route": "writer",
+  "key": "8a47d4a196c3d0da71e237d37a5fcffd9d8b6c55b187f73f6392072bb5bd508a",
+  "output": {
+    "v": 1,
+    "text": "Thanks Bob. Before I commit to fixes for 1.0, which revision of runtime did you audit? Three of the findings name files that aren't in main."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 4668,
+    "outputTokens": 91,
+    "cacheReadTokens": 9819,
+    "cacheWriteTokens": 0,
+    "thinkingTokens": 454,
+    "durationMs": 7099,
+    "provider": "google",
+    "model": "gemini-4-hydrogen-low"
+  },
+  "recorded_at": "2026-12-08T18:40:45.079Z"
+}

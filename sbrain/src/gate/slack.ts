@@ -16,6 +16,10 @@
 //      (a post in flight when the process died may not be listed yet: recoverAtBoot reconciles at once); before
 //      that, or when the window is too long to list, `unknown` (looked up again on the next sweep).
 //
+// The two message types carry the Writer draft their text comes from (`draft_id`, ACTIONS §9.3, D-334): they are
+// proposed only by `message_send` (gate/drafts.ts), and execute refuses, before any call, a text whose unescaped form
+// does not hash to the draft's `text_hash`.
+//
 // The own-echo contract (ARCHITECTURE §7.7, D-262, D-264, test/echo-contract.test.ts): recipients name the
 // normalizer's conversation key `slack:<team>:<channel>`; external_ref is its object key
 // `slack:<team>:<channel>:<ts>`; `params.text` is the text posted (Slack mrkdwn, verbatim).
@@ -30,7 +34,7 @@ import { z } from 'zod';
 import type { Db } from '../core/db.js';
 import { Ts } from '../conn/slack/raw.js';
 import { SlackApiError, type SlackMetadata, type SlackSendApi } from '../conn/slack/web.js';
-import { extractMentions, extractUrls, HaltedNotSentError, NotSentError, type ActionSpec, type ReconcileVerdict } from './registry.js';
+import { assertWriterDraft, extractMentions, extractUrls, HaltedNotSentError, NotSentError, type ActionSpec, type ReconcileVerdict } from './registry.js';
 
 // ─────────────────────────────── params ───────────────────────────────
 
@@ -45,9 +49,13 @@ export const SlackSendTarget = z.string().regex(/^slack:[TE][A-Z0-9]{2,20}:(?:[C
 const SlackText = z.string().min(1).max(40_000).refine((t) => t.trim().length > 0, 'blank');
 const Emoji = z.string().regex(/^[a-z0-9_+'-]{1,80}(::skin-tone-[2-6])?$/);
 
+/** The Writer draft the text comes from (message_send, D-334): execute refuses a text that is not the draft's. */
+const DraftId = z.uuid();
+
 export const SlackMessageSendParams = z.strictObject({
   conversation: SlackSendTarget,
   text: SlackText,
+  draft_id: DraftId,
 });
 export type SlackMessageSendParams = z.infer<typeof SlackMessageSendParams>;
 
@@ -56,6 +64,7 @@ export const SlackMessageReplyParams = z.strictObject({
   /** The thread to reply in (its parent's ts); null replies at the top level (a DM whose ask was not threaded). */
   thread_ts: Ts.nullable(),
   text: SlackText,
+  draft_id: DraftId,
 });
 export type SlackMessageReplyParams = z.infer<typeof SlackMessageReplyParams>;
 
@@ -305,8 +314,14 @@ function messageSpec<P extends SlackMessageSendParams | SlackMessageReplyParams>
     render(p) {
       return [head(p), quoteBlock(p.text)];
     },
+    // The ask's thread: `<conversation>:<thread ts>`, or the conversation itself at the top level (a DM, D-327).
+    threadKey(p) {
+      const ts = threadOf(p);
+      return ts === null ? p.conversation : `${p.conversation}:${ts}`;
+    },
     unavailable,
-    async execute(p, { idemKey, halted }) {
+    async execute(p, { sql, idemKey, halted }) {
+      await assertWriterDraft(sql, p.draft_id, slackUnescape(p.text)); // the Writer's text, as it wrote it (D-334)
       const w = await checkWorkspace(cfg, owner, p.conversation);
       if (await halted?.()) throw new HaltedNotSentError(); // a halt that landed during auth.test (D-268)
       let posted: { channel: string; ts: string };
@@ -381,5 +396,3 @@ export function slackActions(cfg: SlackExecutorConfig | null): [ActionSpec<Slack
   const owner = cfg ? ownerOf(cfg) : null;
   return [slackMessageSend(cfg, owner), slackMessageReply(cfg, owner), slackReactionAdd(cfg, owner)];
 }
-
-export const SLACK_SEND_TYPES: ReadonlySet<string> = new Set(['slack.message.send', 'slack.message.reply']);

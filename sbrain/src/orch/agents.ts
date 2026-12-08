@@ -1,7 +1,7 @@
 // The agent loader (ORGANIZATION.md §4.1; plan A5): every definition in `system/agents/` becomes its `agents` row at
 // serve boot, so an edit to a definition (agents may make one, D-239) applies after a restart. It also runs in
-// `sbrain sim seed`, so a dev or test database has the same rows. Production gets cos, qreader, writer, recap (and
-// checker, lead:pro, lead:perso) without the synthetic world; project Leads come from `sbrain project add`
+// `sbrain sim seed`, so a dev or test database has the same rows. Production gets main, qreader, writer, recap (and
+// mission, reviewer) without the synthetic world; project Leads come from `sbrain project add`
 // (orch/projects.ts) and the world's projects, on the template, never from here.
 //
 // A row is upserted with its role, runtime, definition and def_sha; its status is the owner's (a paused agent stays

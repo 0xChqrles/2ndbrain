@@ -1,0 +1,37 @@
+{
+  "v": 1,
+  "agent": "recap",
+  "route": "recap",
+  "key": "b4af4c0bc00d06aa5d87de017c2c9b997ade806a2cafcc3225aee8416651aac4",
+  "output": {
+    "v": 2,
+    "captures": [
+      {
+        "kind": "question",
+        "text": "What is the plan for the scheduler work this week? No timeline, milestones or tasks are on record.",
+        "quotes": [
+          {
+            "seq": 1,
+            "quote": "What's the plan for the scheduler work this week?"
+          }
+        ]
+      }
+    ],
+    "summary": "The owner asked what the plan is for this week's scheduler work. The agent had no plan on record. It only had the Dec 1 notes: the scheduler uses the priority strategy, not round robin, and Alex runs the rollout. The agent still doesn't know which project this is or which Alex is meant, and last week's questions on both are unanswered. It said low-priority jobs could starve and named two fixes: aging or a minimum share per priority level. It offered to check the repo or ask Alex for a plan once the owner names the project and which Alex. The owner hasn't replied, so the plan is still unknown.",
+    "follow_ups": [],
+    "learned_about_owner": [],
+    "learned_about_people": []
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 799,
+    "cacheReadTokens": 1808,
+    "cacheWriteTokens": 943,
+    "thinkingTokens": 282,
+    "durationMs": 7380,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-08T04:20:58.292Z"
+}

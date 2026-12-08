@@ -1,12 +1,11 @@
 // What orch needs from the other M0 modules (docs/m0-runtime.md). Orch owns the pipeline and its state; these
 // interfaces are the only way it reaches a model, a Lead or the owner's phone. Each is injected through
-// `OrchDeps` and implemented elsewhere: QReader, CosStep and WriterStep by the step runner (src/runner/), the
-// LeadConsulter by the gate + Lead harness (src/gate/, src/harness/), the Notifier by the cockpit (src/cockpit/).
+// `OrchDeps` and implemented elsewhere: QReader, WriterStep and RecapStep by the step runner (src/runner/), the agent
+// sessions by serve and the harness (src/serve/, src/harness/), the Notifier by the cockpit (src/cockpit/).
 // Tests use fakes. Everything an implementation returns is untrusted: orch validates it with the zod schemas in
 // src/core/protocol.ts and never branches on free text.
 
-import type { ConsultRequest, CosCaseOutput, ContentSpec, QReadOutput, WriterOutput } from '../core/protocol.js';
-import type { JsonObject } from '../core/hash.js';
+import type { QReadOutput, WriterOutput } from '../core/protocol.js';
 import type { ClaudeLane, Lane } from '../core/lanes.js';
 import type { StepTarget } from '../runner/engine.js';
 import type { Effort } from '../runner/models.js';
@@ -76,80 +75,22 @@ export interface QReader {
   classify(event: QReadEvent, candidates: QReadCandidates, auth: StepAuth): Promise<QReadOutput>;
 }
 
-// ─────────────────────────────── Lead consult ───────────────────────────────
-
-export interface ConsultInput {
-  caseId: string;
-  treeId: string;
-  domain: string;
-  /** The Lead to consult, e.g. 'pl:runtime'. */
-  leadAgent: string;
-  /** The case's project (a Project Lead works in its repo); null for an agent without one. */
-  projectId: string | null;
-  /** The CoS session the consult is made on behalf of (agent_messages.from_session). */
-  fromSessionId: string;
-  request: ConsultRequest;
-  /** Orch waits for the Lead's answer however long it works (D-317); aborted (lease loss, halt), the Lead is killed. */
-  signal: AbortSignal;
-  /** The Claude lane the Lead runs on (the pick's; the callee session carries it); absent: the default plan. */
-  lane?: ClaudeLane;
-  /** Reports the Lead session's usage (the run's tokens). */
-  onUsage?: (u: RunUsage) => void;
-}
-
-export type ConsultOutcome =
-  /** `reply` is the Lead's ConsultReply as the gate stored it; orch passes it to the CoS and never branches on it. */
-  | { status: 'answered'; reply: JsonObject; messageId: string | null }
-  | { status: 'timed_out' }
-  | { status: 'failed'; reason: string };
-
-export interface LeadConsulter {
-  /** Opens the Lead session, writes the consult request, runs the Lead and returns its reply. */
-  consult(input: ConsultInput): Promise<ConsultOutcome>;
-}
-
-// ─────────────────────────────── CoS case step ───────────────────────────────
-
-export interface CosCaseInput {
-  caseId: string;
-  revision: number;
-  domain: string;
-  project: { id: string; name: string; lead: string | null; repo: string | null } | null;
-  sender: { personId: string | null; name: string | null; status: string | null; stakeholder: boolean };
-  ask: { text: string; quote: string; dueText: string | null };
-  /**
-   * The case's current time, from the gate clock, in the owner's time zone ("Tue 2026-12-01 10:02 Europe/Paris";
-   * D-238). Without it the model fell back on the date Claude Code injects, the wall clock, not the case's.
-   */
-  now: string;
-  /** Resolved by deadline.ts; null when there is none. `deadlineUnparsed` holds due text that didn't resolve. */
-  deadline: string | null;
-  deadlineUnparsed: string | null;
-  respondBy: string | null;
-  thread: readonly ThreadMessage[];
-  consult:
-    | { status: 'none'; skippedReason: string | null }
-    | { status: 'answered'; reply: JsonObject }
-    | { status: 'timed_out' };
-  /** Set on a recheck: why the previous card died (newer message, expired approval). */
-  recheck: { previousProposal: string; reason: string } | null;
-  /** The repo `github.issue.create` would target, or null when no GitHub executor is configured. */
-  githubRepo: string | null;
-}
-
-export interface CosStep {
-  caseStep(input: CosCaseInput, auth: StepAuth): Promise<CosCaseOutput>;
-}
-
 // ─────────────────────────────── Writer ───────────────────────────────
 
+/** The Writer's input (plan W3, D-333), built by orch for one `message_draft` call. */
 export interface WriterInput {
-  caseId: string;
-  revision: number;
-  spec: ContentSpec;
-  thread: readonly ThreadMessage[];
-  /** Who the message goes to (the case's sender), so the Writer speaks to them rather than about them. */
-  recipient?: { name: string | null } | null;
+  /** What the message must say, from the agent: the Writer decides how, never what. */
+  brief: string;
+  /** The conversation being answered or written in, oldest first: the whole thread (D-319). */
+  conversation: readonly ThreadMessage[];
+  /** Who it goes to: their name and their `people/` file in the knowledge repository, when known. */
+  recipient: { name: string | null; file: string | null } | null;
+  /** The owner's `STYLE.md`, or null when there is none yet. */
+  style: string | null;
+  /** The owner's own messages in this conversation, oldest first: how the owner writes to these people. */
+  owner_messages: readonly { at: string; text: string }[];
+  /** A redo: the previous version and what to change. */
+  previous: { text: string; feedback: string } | null;
 }
 
 export interface WriterStep {
@@ -161,21 +102,18 @@ export interface WriterStep {
 export type Tier = 'interrupt' | 'decide' | 'brief' | 'silent';
 
 /**
- * `proposal` (an action card), `recap` (a thread's recap card), `claim` (one capture that needs its own tap), and the
- * plain kinds written by code (src/orch/notifier.ts): `system` (an alert), `consult_late` (a Lead answered after the
- * CoS went on without it), `stack` (the header of items a hold released), `collapse` (the old per-window cap's summary
- * line, before D-322), `brief` (the daily brief), `paused_cases` (cases a halt left paused, to restart) and `done` (what an
- * auto-executed proposal did, D-258; it carries its proposal id but is a plain line, not a card), and `agent` (an
- * agent's own message to the owner, from the `notify_owner` MCP tool, D-277).
+ * `recap` (a thread's recap card), `claim` (one capture that needs its own tap), and the plain kinds written by code
+ * (src/orch/notifier.ts): `system` (an alert), `stack` (the header of items a hold released), `collapse` (the old
+ * per-window cap's summary line, before D-322), `brief` (the daily brief), and `agent` (an agent's own message to the
+ * owner, from the `notify_owner` MCP tool, D-277). `proposal`, `consult_late`, `paused_cases` and `done` are no longer
+ * written (D-318, D-330); old rows keep them.
  */
-export type NotificationKind = 'proposal' | 'recap' | 'claim' | 'system' | 'consult_late' | 'stack' | 'collapse' | 'brief'
-  | 'paused_cases' | 'done' | 'agent';
+export type NotificationKind = 'recap' | 'claim' | 'system' | 'stack' | 'collapse' | 'brief' | 'agent' | 'send';
 
 export interface NotificationToDeliver {
   /** notifications.id: the cockpit records delivery on this row (delivered_at, telegram_msg_id). */
   id: string;
   proposalId: string | null;
-  caseId: string | null;
   kind: NotificationKind;
   tier: Tier;
 }
@@ -197,37 +135,55 @@ export interface Notifier {
 // ─────────────────────────────── recap (S-chat, §5.7) ───────────────────────────────
 
 export interface RecapInput {
-  /** The Lead the owner talked to, its project and the conversation's last mode. */
+  /** The agent the owner talked to (the main agent or a Project Lead), its project and the conversation's last mode. */
   thread: { agent: string; project: string | null; mode: string };
   /** Every turn, numbered from 1, oldest first. Quote only from these. */
   turns: { seq: number; author: 'owner' | 'agent'; text: string }[];
 }
 
 export interface RecapStep {
-  capture(input: RecapInput, auth: StepAuth): Promise<import('../core/protocol.js').CaptureOutput>;
+  capture(input: RecapInput, auth: StepAuth): Promise<import('../core/protocol.js').RecapOutput | import('../core/protocol.js').CaptureOutput>;
 }
 
 // ─────────────────────────────── owner turns from the cockpit (M3, #44) ───────────────────────────────
 
 export interface OwnerTurnInput {
   threadId: string;
-  /** `pl:<project>`, or an agent without a repository (`cos`, `lead:pro`, `lead:perso`; D-277). */
+  /** `pl:<project>`, or an agent without a repository (`main`; D-277, D-325). */
   agentId: string;
   projectId: string | null;
   domain: string;
   /** The turn's own owner session (origin `web`, priority `owner`), opened and closed by orch. */
   sessionToken: string;
-  /** Earlier turns, oldest first, then the owner's new message. */
+  /**
+   * Earlier turns, oldest first: those since the thread's last part note (all of them when it has none), for a fresh
+   * session's seed.
+   */
   history: { author: 'owner' | 'agent'; text: string }[];
+  /**
+   * The thread's part notes, oldest first (threads.parts, D-345): a fresh session's seed starts with them, then
+   * `history`. Empty when the thread never rolled over.
+   */
+  parts: string[];
   message: string;
   mode: import('../core/modes.js').ModeCard;
-  /** L0: the owner's confirmed directives. */
+  /** L0: the owner's confirmed directives: the live tail at the head of the turn, with the mode card (D-338). */
   directives: string[];
   /** Set on the one redo: what the previous reply got wrong. */
   redo: string | null;
   /**
-   * The conversation's engine session (threads.engine_session_id, §5.5): an agent without a repository resumes it, so
-   * the earlier turns are in its context; null on the first turn. A Project Lead's turn is a fresh activation.
+   * The thread's frozen pack (orch/pack.ts, D-338, D-339): the same bytes on every turn, in the system prompt addition.
+   * Null: none (a caller without one).
+   */
+  pack: { text: string; hash: string } | null;
+  /**
+   * The `<recalled>` block (orch/recall.ts, D-341): memory found for this message and not yet shown in the thread, after
+   * the live tail and before the message; '' when there is none.
+   */
+  recalled: string;
+  /**
+   * The conversation's engine session (threads.engine_session_id, §5.5): every agent resumes it, so the earlier turns
+   * are in its context (D-339); null on the first turn.
    */
   engineSessionId: string | null;
   /**
@@ -241,8 +197,14 @@ export interface OwnerTurnInput {
 export interface OwnerTurnPort {
   /** The mode card (system/modes/<id>.md). */
   loadMode(id: string): import('../core/modes.js').ModeCard;
-  /** `engineSessionId`: the session to resume next turn (unchanged or absent: keep the thread's). */
-  turn(input: OwnerTurnInput): Promise<{ text: string; engineSessionId?: string | null; usage?: RunUsage | null }>;
+  /**
+   * `engineSessionId`: the session to resume next turn (unchanged or absent: keep the thread's). `touched`: the absolute
+   * paths the turn's file edits named (harness/driver.ts DriverTurnResult), for its knowledge commit (D-342).
+   * `compactions`: the engine compacted the context (D-345), logged and counted in the run's manifest.
+   */
+  turn(input: OwnerTurnInput): Promise<{ text: string; engineSessionId?: string | null; usage?: RunUsage | null; touched?: string[];
+    /** How many times the engine compacted the session's context during the turn (D-345). */
+    compactions?: number }>;
   /**
    * The reply is stored: tell the owner (a push; it answers their own message, so it is not a notifier item). `telegram`:
    * a Telegram turn, answered in the chat and topic the owner wrote in (D-279); null: a web cockpit turn.
@@ -254,10 +216,13 @@ export interface OwnerTurnPort {
 // ─────────────────────────────── background agent sessions (heartbeat, missions; plan A8, A9) ───────────────────────────────
 
 /** Why a background agent session runs; the session's system prompt says so (the owner is not in the conversation). */
-export type AgentRunPurpose = 'heartbeat' | 'mission' | 'mission_report' | 'xreview';
+export type AgentRunPurpose = 'heartbeat' | 'inbound' | 'mission' | 'mission_report' | 'xreview' | 'curator' | 'absorb';
 
 export interface AgentRunInput {
-  /** `cos` (a heartbeat), `mission` (a mission's own session), `reviewer` (its cross-vendor review), or the agent a mission reports to. */
+  /**
+   * `main` (a heartbeat, an inbound session), `mission` (a mission's own session), `reviewer` (its cross-vendor review),
+   * `curator` (the knowledge curator and the absorb pass, in a worktree, D-346, D-349), or the agent a mission reports to.
+   */
   agentId: string;
   purpose: AgentRunPurpose;
   /** The run's own session (origin `event`), opened and closed by orch (runStep); the token meters it at the proxy. */
@@ -269,8 +234,18 @@ export interface AgentRunInput {
   cwd: string | null;
   /** What the session is given: the digest, the brief, or the report, rendered by orch as data. */
   prompt: string;
-  /** L0: the owner's confirmed directives. */
+  /** L0: the owner's confirmed directives: the prompt's live tail (harness/prompt.ts liveTail, D-338). */
   directives: string[];
+  /**
+   * The session's frozen pack (an inbound session's, orch/pack.ts, D-338): in the system prompt addition, written to
+   * `<data>/packs/<key>.md` for the run (removed after it). Absent: none.
+   */
+  pack?: { key: string; text: string };
+  /**
+   * An inbound session's `<recalled>` block (orch/recall.ts, D-341): memory found for the item, after the live tail and
+   * before the prompt. Absent or '': none.
+   */
+  recalled?: string;
   /** No progress for this long: the session is reaped as hung (SESSION_IDLE_MS, D-317); absent: no timer. */
   idleMs?: number | undefined;
   /** The job's lease-lost signal: aborted, the session is killed (another attempt may now own the activation). */
@@ -306,9 +281,10 @@ export interface AgentRunInput {
  */
 export type AgentRunEvent =
   | { kind: 'started'; model: string }
-  | { kind: 'tool_call'; name: string; item?: string }
+  | { kind: 'tool_call'; name: string; item?: string; paths?: string[] }
   | { kind: 'rerouted'; from: string; to: string; reason: string }
   | { kind: 'finished'; isError: boolean; status?: string }
+  | { kind: 'compacted'; trigger: string; preTokens?: number }
   | { kind: 'usage'; usage: RunUsage };
 
 /** Which driver ran a background session (harness/driver.ts DriverEngine): a mission's report says it (D-305). */
@@ -323,12 +299,14 @@ export interface MissionWorkspace {
 }
 
 /**
- * One background session of an agent with full tools (serve: Claude Code on the host, harness/turn.ts; the replay and
+ * One background session of an agent with full tools (serve: Claude Code on the host, serve/agentrun.ts; the replay and
  * tests: a fake). Its effects go through sbrain's tools (keyed on the run's trigger) or its own (Bash, git); orch never
  * runs one activation twice (orch/missions.ts, orch/heartbeat.ts).
  */
 export interface AgentRunPort {
-  run(input: AgentRunInput): Promise<{ text: string; engineSessionId: string | null; usage?: RunUsage | null; engine?: AgentRunEngine }>;
+  /** `touched`: the absolute paths the session's file edits named, for an inbound session's knowledge commit (D-342). */
+  run(input: AgentRunInput): Promise<{ text: string; engineSessionId: string | null; usage?: RunUsage | null; engine?: AgentRunEngine;
+    touched?: string[] }>;
   /**
    * A mission's per-run workspace (ARCHITECTURE §10.4): a worktree of `repo`'s local base on `mission/<id>` when the
    * repository has one, else a scratch directory. Idempotent (a re-run gets the same one); never deleted by sbrain.

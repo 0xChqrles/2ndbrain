@@ -2,11 +2,13 @@
 // phone over Tailscale (`tailscale serve` in front of SBRAIN_WEB_HOST:PORT, default 127.0.0.1:8792). No framework,
 // no dependency, no client-side rendering:
 //
-//   /                 Inbox: held and waiting notifications with when they arrive, recent actions
+//   /                 Inbox: the review cards (send mode review, D-353: Send, Edit, Redo, Drop on each draft of a
+//                     message to a person), held and waiting notifications with when they arrive, recent actions
 //   /card/<id>        one proposal's card text and status, read-only (no approval cards, D-318)
 //   /threads          owner conversations (chat, attach, Remote Control, the cockpit's own); start one with a Lead
-//   /thread/<id>      a conversation, readable; reply (a `lead.turn` job in serve), end (→ the recap card)
-//   /controls         status, focus, halt and resume (D-322), push on this device, paired devices
+//   /thread/<id>      a conversation, readable; reply (a `lead.turn` job in serve), end (→ the recap card); `/done` or
+//                     `/new` typed as the reply ends it, `/new` then opens the next one with the same agent (D-339)
+//   /controls         status, focus, send mode (D-353), halt and resume (D-322), push on this device, paired devices
 //   /pair             one-time pairing (sbrain cockpit pair)
 //
 // Every page but /pair and the static assets needs a paired device's cookie; every POST also needs the device's form
@@ -16,8 +18,10 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { Sql } from '../../core/db.js';
 import type { Logger } from '../../core/log.js';
 import { MODES } from '../../core/modes.js';
-import { getCard, isHalted, type GateDeps } from '../../gate/gateway.js';
-import { setOwnerSetting } from '../../gate/settings.js';
+import { isHalted, type GateDeps } from '../../gate/gateway.js';
+import { getSendMode, setOwnerSetting, setSendMode } from '../../gate/settings.js';
+import { openCards, type CardView } from '../../gate/review.js';
+import { ownerTap } from '../../orch/review.js';
 import { haltAll, resumeAll } from '../../halt/halt.js';
 import { effectiveMode, loadAttention } from '../../orch/notifier.js';
 import { appThread, endAppThread, openAppThread, postOwnerMessage } from '../../orch/ownerturn.js';
@@ -76,6 +80,17 @@ const NOTICES: Readonly<Record<string, { text: string; kind: 'ok' | 'error' }>> 
   no_lead: { text: 'That project has no active Lead.', kind: 'error' },
   no_agent: { text: 'That agent is not active.', kind: 'error' },
   retried: { text: 'Asked the Lead again.', kind: 'ok' },
+  draft_sent: { text: 'Sent.', kind: 'ok' },
+  draft_edited: { text: 'Your text was sent as written.', kind: 'ok' },
+  draft_redrafting: { text: 'The Writer is rewriting it: the new card shows up here.', kind: 'ok' },
+  draft_dropped: { text: 'Dropped: nothing was sent.', kind: 'ok' },
+  draft_halted: { text: 'sbrain is halted: nothing was sent. The card stays; send it after you resume.', kind: 'error' },
+  draft_newer: { text: 'A newer message arrived in the conversation: nothing was sent. The Writer rewrites the draft.', kind: 'error' },
+  draft_done: { text: 'This card was already decided, or replaced. Nothing changed.', kind: 'error' },
+  draft_empty: { text: 'Type the text first.', kind: 'error' },
+  draft_failed: { text: 'Not sent. The card stays.', kind: 'error' },
+  send_review: { text: 'Send mode: review. Every message to someone else waits on a card for you.', kind: 'ok' },
+  send_auto: { text: 'Send mode: auto. Messages to others go out at once; cards already waiting stay.', kind: 'ok' },
 };
 
 class HttpError extends Error {
@@ -239,8 +254,25 @@ export function createWebServer(deps: WebDeps): Server {
 
   async function post(res: ServerResponse, path: string, body: URLSearchParams, device: Device): Promise<void> {
     let m: RegExpExecArray | null;
+    m = /^\/draft\/([0-9a-f-]{36})\/(send|edit|redo|drop)$/.exec(path);
+    if (m && UUID.test(m[1] ?? '')) {
+      // A review card (D-353): the same gate path as a Telegram tap; the edit box's text is sent exactly as typed.
+      const action = m[2] as 'send' | 'edit' | 'redo' | 'drop';
+      const r = await ownerTap({ sql: deps.sql, gate: deps.gate, now: deps.now }, { draftId: m[1] ?? '', action, via: 'web',
+        ...(action === 'edit' || action === 'redo' ? { text: body.get('text') ?? '' } : {}) });
+      log?.info('review tap from the web cockpit', { device: device.id, action, ok: r.ok, reason: r.ok ? null : r.reason });
+      const code = r.ok ? `draft_${r.outcome}` : r.reason === 'halted' ? 'draft_halted' : r.reason === 'newer_inbound' ? 'draft_newer'
+        : r.reason === 'empty' ? 'draft_empty' : r.reason.startsWith('state:') || r.reason === 'unknown' ? 'draft_done' : 'draft_failed';
+      return redirect(res, withNotice('/', code));
+    }
+    if (path === '/controls/send') {
+      const mode = body.get('mode');
+      if (mode !== 'review' && mode !== 'auto') throw new HttpError(400, 'review or auto');
+      await setSendMode(deps.sql, mode, 'web');
+      return redirect(res, withNotice('/controls', `send_${mode}`));
+    }
     if (path === '/threads') {
-      // `agent`: `cos` or `pl:<project>` (the form's select); `project`: a project name (older pages).
+      // `agent`: `main` or `pl:<project>` (the form's select); `project`: a project name (older pages).
       const agent = body.get('agent');
       const r = await openAppThread(deps.sql, deps.gate, { ...(agent ? { agentId: agent } : { projectName: body.get('project') ?? '' }),
         mode: body.get('mode') ?? '' });
@@ -250,6 +282,23 @@ export function createWebServer(deps: WebDeps): Server {
     if (m && UUID.test(m[1] ?? '')) {
       const id = m[1] ?? '';
       if (m[2] === 'reply') {
+        // `/done` or `/new` typed as the message (D-339): the conversation ends (its recap card follows); `/new` opens the
+        // next one with the same agent, a fresh session from a new pack.
+        const typed = (body.get('text') ?? '').trim();
+        // `/send review|auto` typed as the message switches the send mode (D-353), like /send in Telegram.
+        const send = /^\/send\s+(review|auto)$/i.exec(typed);
+        if (send) {
+          const mode = (send[1] ?? '').toLowerCase() as 'review' | 'auto';
+          await setSendMode(deps.sql, mode, 'web');
+          return redirect(res, withNotice(`/thread/${id}`, `send_${mode}`));
+        }
+        if (typed === '/done' || typed === '/new') {
+          const t = await appThread(deps.sql, id, deps.now());
+          if (t?.surface === 'app' && t.closed_at === null) await endAppThread(deps.sql, id);
+          if (typed === '/done' || !t) return redirect(res, withNotice(`/thread/${id}`, 'ended'));
+          const n = await openAppThread(deps.sql, deps.gate, { agentId: t.agent_id, mode: body.get('mode') ?? t.mode });
+          return n.ok ? redirect(res, `/thread/${n.threadId}`) : redirect(res, withNotice('/threads', n.reason === 'halted' ? 'halted' : n.reason));
+        }
         const r = await postOwnerMessage(deps.sql, id, { text: body.get('text') ?? '', mode: body.get('mode'), now: deps.now() });
         return redirect(res, withNotice(`/thread/${id}`, r.ok ? 'sent' : r.reason));
       }
@@ -299,27 +348,48 @@ export function createWebServer(deps: WebDeps): Server {
     const waiting = await deps.sql<{ kind: string; delivery: string; deliver_at: Date | null; what: string | null }[]>`
       SELECT kind, delivery, deliver_at, body->>'what' AS what FROM notifications
       WHERE delivered_at IS NULL AND proposal_id IS NULL AND delivery IN ('held', 'window') ORDER BY deliver_at`;
-    const recent = await deps.sql<{ id: string; what: string; status: string; decided_at: Date | null }[]>`
-      SELECT id, what, status, decided_at FROM proposals ORDER BY coalesce(decided_at, created_at) DESC LIMIT 10`;
+    const recent = await deps.sql<{ id: string; what: string; status: string; created_at: Date }[]>`
+      SELECT id, what, status, created_at FROM proposals ORDER BY created_at DESC LIMIT 10`;
     const halted = await isHalted(deps.sql, deps.gate);
+    const cards = await openCards(deps.sql);
     return page('Inbox', `${halted ? '<p class="notice error">HALTED: nothing runs until you resume it (Controls).</p>' : ''}
 <h1>Inbox</h1>
-${waiting.length === 0 && recent.length === 0 ? '<p class="meta">Nothing new.</p>' : ''}
+${waiting.length === 0 && recent.length === 0 && cards.length === 0 ? '<p class="meta">Nothing new.</p>' : ''}
+${cards.length > 0 ? `<h2>Drafts to review</h2>${cards.map((c) => reviewCard(c, device.csrf)).join('\n')}` : ''}
 ${waiting.length > 0 ? `<h2>Held and waiting</h2>${waiting.map((w) => `<div class="item"><div class="meta">${esc(w.kind)} · ${esc(
     w.delivery === 'window' ? `at the ${when(w.deliver_at, tz)} window` : `held until ${when(w.deliver_at, tz)}`)}</div>${
     w.what ? plain(w.what) : ''}</div>`).join('')}` : ''}
 ${recent.length > 0 ? `<h2>Recent actions</h2>${recent.map((r) => `<div class="item"><a href="/card/${r.id}">${esc(r.what)}</a>
-<div class="meta">${esc(r.status)}${r.decided_at ? ` · ${esc(when(r.decided_at, tz))}` : ''}</div></div>`).join('')}` : ''}`,
+<div class="meta">${esc(r.status)} · ${esc(when(r.created_at, tz))}</div></div>`).join('')}` : ''}`,
     { csrf: device.csrf, nav: 'inbox', notice });
+  }
+
+  /** A review card (D-353): who it is for, what it answers, the Writer's text, and Send, Edit, Redo, Drop. */
+  function reviewCard(c: CardView, csrf: string): string {
+    const where = c.conversation_title ? `${c.conversation_title} (${c.conversation})` : c.conversation;
+    const head = `<div class="meta">Draft for ${esc(c.recipient ?? 'someone')}, ${c.answering === null ? 'a new message' : 'a reply'} in ${
+      esc(where)}${c.version > 1 ? ` · v${c.version}` : ''} · by ${esc(c.agent_id)}${c.domain === 'synthetic' ? ' · synthetic world' : ''}</div>`;
+    const why = c.reason === 'redo' ? '<div class="meta">Rewritten with your feedback.</div>'
+      : c.reason === 'newer_inbound' ? '<div class="meta">A newer message arrived: rewritten against it.</div>' : '';
+    const answering = c.answering === null ? '' : `<div class="meta">Answering ${esc(c.answering.author ?? 'them')}:</div><p>${plain(c.answering.text ?? '')}</p>`;
+    if (c.review !== 'waiting') return `<div class="item">${head}${answering}<p class="meta">The Writer is rewriting this draft…</p></div>`;
+    const base = `/draft/${c.draft_id}`;
+    return `<div class="item">${head}${why}${answering}<pre class="card">${esc(c.text)}</pre>
+<div class="buttons">${form(`${base}/send`, csrf, '<button class="primary" type="submit">Send</button>', '')}${
+  form(`${base}/drop`, csrf, '<button class="danger" type="submit">Drop</button>', '')}</div>
+${form(`${base}/edit`, csrf, `<textarea name="text" required>${esc(c.text)}</textarea>
+<div class="buttons"><button type="submit">Send my text</button></div>`)}
+${form(`${base}/redo`, csrf, `<textarea name="text" required placeholder="What to change"></textarea>
+<div class="buttons"><button type="submit">Redo</button></div>`)}</div>`;
   }
 
   async function cardPage(device: Device, id: string, notice: { text: string; kind: 'ok' | 'error' } | null): Promise<string> {
     const tz = (await loadAttention(deps.sql, deps.gate.timeZone)).timeZone;
-    const [p] = await deps.sql<{ status: string; decided_at: Date | null }[]>`SELECT status, decided_at FROM proposals WHERE id = ${id}`;
-    const card = p ? await getCard(deps.sql, deps.gate, id) : null;
-    if (!p || !card) throw new HttpError(404, 'not found');
-    return page('Card', `<h1>Card · ${esc(p.status)}</h1><div class="item"><pre class="card">${links(esc(card.text))}</pre>
-<div class="meta">${p.decided_at ? `decided ${esc(when(p.decided_at, tz))}` : ''}</div></div>`, { csrf: device.csrf, nav: 'inbox', notice });
+    const [p] = await deps.sql<{ status: string; card_text: string; created_at: Date }[]>`
+      SELECT status, card_text, created_at FROM proposals WHERE id = ${id}`;
+    if (!p) throw new HttpError(404, 'not found');
+    return page('Card', `<h1>Card · ${esc(p.status)}</h1><div class="item"><pre class="card">${links(esc(p.card_text))}</pre>
+<div class="meta">${esc(when(p.created_at, tz))}</div></div>`, { csrf: device.csrf, nav: 'inbox', notice });
   }
 
   async function threadsPage(device: Device, notice: { text: string; kind: 'ok' | 'error' } | null): Promise<string> {
@@ -336,9 +406,9 @@ ${recent.length > 0 ? `<h2>Recent actions</h2>${recent.map((r) => `<div class="i
              (SELECT left(m.text, 160) FROM messages m WHERE m.thread_id = t.id ORDER BY m.seq DESC LIMIT 1) AS last
       FROM threads t ORDER BY (t.closed_at IS NULL) DESC, t.opened_at DESC LIMIT 50`;
     const projects = (await listProjects(deps.sql)).filter((p) => p.repo !== null);
-    // The CoS (and any other agent without a repository) first, then each project's Lead (D-277).
+    // The main agent (and any other agent without a repository) first, then each project's Lead (D-277).
     const agents = await deps.sql<{ id: string }[]>`
-      SELECT id FROM agents WHERE status = 'active' AND runtime = 'agent' AND id NOT LIKE 'pl:%' ORDER BY id <> 'cos', id`;
+      SELECT id FROM agents WHERE status = 'active' AND runtime = 'agent' AND id NOT LIKE 'pl:%' ORDER BY id <> 'main', id`;
     const choices = [...agents.map((a) => a.id), ...projects.map((p) => `pl:${p.name}`)];
     const start = choices.length === 0 ? '<p class="meta">No agent to talk to yet (sbrain project add).</p>'
       : form('/threads', device.csrf, `<div class="buttons"><select name="agent">${choices.map((id) =>
@@ -393,6 +463,11 @@ ${state}${reply}`;
              (SELECT count(*)::int FROM notifications WHERE delivered_at IS NULL AND delivery = 'window') AS waiting`;
     const halted = await isHalted(deps.sql, deps.gate);
     const devices = await listDevices(deps.sql);
+    const sendMode = await getSendMode(deps.sql);
+    const send = form('/controls/send', device.csrf, `<div class="buttons"><select name="mode">${(['review', 'auto'] as const).map((m) =>
+      `<option${m === sendMode ? ' selected' : ''}>${m}</option>`).join('')}</select><button type="submit">Set</button></div>`)
+      + `<p class="meta">${sendMode === 'review' ? 'Review: every message to someone else waits on a card in the inbox.'
+        : 'Auto: messages to others go out as soon as the agent sends them.'}</p>`;
     const focus = form('/controls/focus', device.csrf, `<div class="buttons"><select name="focus">${['30m', '1h', '2h', '4h']
       .map((d) => `<option${d === '2h' ? ' selected' : ''}>${d}</option>`).join('')}</select>
 <button type="submit">Focus</button></div>`) + (mode.mode === 'deep' && mode.source === 'setting'
@@ -411,6 +486,7 @@ ${state}${reply}`;
   mode.source === 'none' ? '' : ` (${esc(mode.source.replace('_', ' '))})`}</div>
 <div class="meta">${c?.held ?? 0} held · ${c?.waiting ?? 0} waiting for a window</div></div>
 <h2>Focus</h2>${focus}
+<h2>Send mode</h2>${send}
 <h2>Notifications</h2>${push}
 <h2>Halt</h2>${halt}
 <h2>Paired devices</h2>${devices.map((d) => `<div class="item">${esc(d.name)}${d.id === device.id ? ' (this one)' : ''}

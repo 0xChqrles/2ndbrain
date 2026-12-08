@@ -1,0 +1,32 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "9ba57d73713b88c3106a1aafc0938f58211ed1d9000bca765b236218068adf4a",
+  "output": {
+    "v": 1,
+    "kind": "decision",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.55,
+    "people": [
+      "uuid:4"
+    ],
+    "asks": [],
+    "commitments": [],
+    "claimed_urgency": "none",
+    "gist": "The owner tells Alex it won't happen this week because the retry work takes priority."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 447,
+    "cacheReadTokens": 2470,
+    "cacheWriteTokens": 1090,
+    "thinkingTokens": 107,
+    "durationMs": 3672,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-08T04:23:05.126Z"
+}

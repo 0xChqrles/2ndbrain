@@ -4,8 +4,7 @@
 // `exhausted` for the callers that say so); a tool-less step the lane refused falls over to the next lane inside its
 // activation, an agent session never does; the Writer also falls over to Opus when Gemini failed to answer (plan W1);
 // an owner turn keeps its thread's lane while it is eligible, never resumes an engine session across lanes, and tells the
-// owner when every lane is refused; a paid API lane is never sticky; consult callees run on the pick and wait while every
-// lane is refused; a replay cassette miss never falls over; no reserve and no spend cap (D-316). Runs only with
+// owner when every lane is refused; a paid API lane is never sticky; a replay cassette miss never falls over; no reserve and no spend cap (D-316). Runs only with
 // SBRAIN_TEST_DATABASE_URL.
 
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -18,8 +17,7 @@ import type { JsonObject } from '../src/core/hash.js';
 import type { Lane } from '../src/core/lanes.js';
 import { loadModeCard } from '../src/core/modes.js';
 import { m0Registry } from '../src/gate/actions.js';
-import { consultRequest } from '../src/gate/consult.js';
-import { openSession, type GateDeps } from '../src/gate/gateway.js';
+import type { GateDeps } from '../src/gate/gateway.js';
 import { createLanePicker, type LanePicker } from '../src/llmproxy/picker.js';
 import type { PoolLanes } from '../src/llmproxy/pool.js';
 import { DeferJobError } from '../src/orch/jobs.js';
@@ -28,7 +26,6 @@ import type { OwnerTurnInput, OwnerTurnPort, StepAuth } from '../src/orch/ports.
 import { runStep, type StepRunSpec } from '../src/orch/support.js';
 import { createCassetteEngine } from '../src/runner/cassette.js';
 import { StepError } from '../src/runner/engine.js';
-import { createLeadConsulter } from '../src/serve/consulter.js';
 import { defaultModels } from '../src/runner/models.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 
@@ -56,7 +53,7 @@ describe.skipIf(!TEST_DB_URL)('the lane pick in the activations (live database)'
   const refuse = (lane: Lane, account: string, resetsInMs = 2 * HOUR): Promise<void> => window(lane, account, 1, resetsInMs, 'rejected');
   const step = (o: Partial<StepRunSpec> = {}): StepRunSpec => {
     const r = ref();
-    return { agent: 'qreader', runtime: 'step', triggerKind: 'event', triggerRef: r, treeId: r, caseId: null, domain: 'synthetic', manifest: {}, pick: { route: 'qreader' }, ...o };
+    return { agent: 'qreader', runtime: 'step', triggerKind: 'event', triggerRef: r, treeId: r, domain: 'synthetic', manifest: {}, pick: { route: 'qreader' }, ...o };
   };
   const usage = { model: 'claude-opus-5-5', inputTokens: 100, outputTokens: 20, cacheReadTokens: 5, cacheWriteTokens: 0, thinkingTokens: 3 };
   const runOf = async (spec: StepRunSpec) => (await db.sql<{ status: string; engine: string | null; model: string | null;
@@ -66,10 +63,10 @@ describe.skipIf(!TEST_DB_URL)('the lane pick in the activations (live database)'
 
   beforeAll(async () => {
     db = await freshDb();
-    const def = db.sql.json({ default_mode: 'quick', scope: 'perso' });
+    const def = db.sql.json({ default_mode: 'quick', scope: 'main' });
     await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES
       ('qreader', 'step', 'step', '{}', ${'0'.repeat(64)}), ('writer', 'step', 'step', '{}', ${'0'.repeat(64)}),
-      ('mission', 'mission', 'agent', '{}', ${'0'.repeat(64)}), ('lead:perso', 'lead', 'agent', ${def}, ${'0'.repeat(64)}),
+      ('mission', 'mission', 'agent', '{}', ${'0'.repeat(64)}), ('main', 'main', 'agent', ${def}, ${'0'.repeat(64)}),
       ('cos', 'cos', 'agent', '{}', ${'0'.repeat(64)})`;
   });
   afterAll(async () => {
@@ -157,75 +154,37 @@ describe.skipIf(!TEST_DB_URL)('the lane pick in the activations (live database)'
     expect(calls).toBe(1);
   });
 
-  it('the Writer\'s ladder: Gemini (no spend cap, D-316), then Opus on a plan without a Gemini key (L6)', async () => {
+  it('the Writer\'s ladder is Gemini only (D-316, D-333): no Gemini key, or Gemini refusing, fails the call as `exhausted`', async () => {
     await window('claude-a', 'a', 0.1);
     const w = step({ agent: 'writer', pick: { route: 'writer', onExhausted: 'throw' } });
     const seen: StepAuth[] = [];
     await db.sql`INSERT INTO ledger (provider, kind, tokens, lane, account, usd_micros) VALUES ('google', 'settle', 1, 'gemini-api', 'default', 1000000000)`;
     await runStep({ sql: db.sql, gate, picker: picker(ALL) }, w, async (a) => { seen.push(a); return {}; }, (o) => o as JsonObject);
     expect(seen[0]).toMatchObject({ lane: 'gemini-api', target: { provider: 'google', model: 'gemini-4-hydrogen' } }); // $1000 spent today
-    const w2 = step({ agent: 'writer', pick: { route: 'writer', onExhausted: 'throw' } });
-    await runStep({ sql: db.sql, gate, picker: picker({ ...ALL, gemini: null }) }, w2, async (a) => { seen.push(a); return {}; }, (o) => o as JsonObject);
-    expect(seen[1]).toMatchObject({ lane: 'claude-a', target: { provider: 'anthropic', model: 'claude-opus-5-5', effort: 'medium' } });
+    const noKey = step({ agent: 'writer', pick: { route: 'writer', onExhausted: 'throw' } });
+    await expect(runStep({ sql: db.sql, gate, picker: picker({ ...ALL, gemini: null }) }, noKey, async () => ({}), (o) => o as JsonObject))
+      .rejects.toMatchObject({ code: 'exhausted' });
+    const refused = step({ agent: 'writer', pick: { route: 'writer', onExhausted: 'throw' } });
+    const lanes: (Lane | undefined)[] = [];
+    await expect(runStep({ sql: db.sql, gate, picker: picker(ALL) }, refused, async (a) => {
+      lanes.push(a.lane);
+      throw new StepError('shed', 'gemini: lane refused (HTTP 429, RESOURCE_EXHAUSTED)', 429);
+    }, (o) => o as JsonObject)).rejects.toMatchObject({ code: 'exhausted' });
+    expect(lanes).toEqual(['gemini-api']);
   });
 
-  it('a Writer whose Gemini lane refused (a 429 twice is `shed`) runs again on Opus on a plan, in the same run (L6)', async () => {
+  it('a step whose lane failed to answer does not fall over: the failure stands (D-333)', async () => {
     await window('claude-a', 'a', 0.1);
     await window('claude-b', 'b', 0.05);
-    const w = step({ agent: 'writer', pick: { route: 'writer', onExhausted: 'throw' } });
-    const seen: StepAuth[] = [];
-    await runStep({ sql: db.sql, gate, picker: picker(ALL) }, w, async (a) => {
-      seen.push(a);
-      if (a.lane === 'gemini-api') throw new StepError('shed', 'gemini: lane refused (HTTP 429, RESOURCE_EXHAUSTED)', 429);
-      return { v: 1, text: 'drafted' };
-    }, (o) => o as JsonObject);
-    expect(seen.map((a) => [a.lane, a.target?.model])).toEqual([['gemini-api', 'gemini-4-hydrogen'], ['claude-a', 'claude-opus-5-5']]);
-    expect(await runOf(w)).toEqual([expect.objectContaining({ status: 'ok', engine: 'claude-a', lane: 'claude-a' })]);
-  });
-
-  it('a Writer whose Gemini lane failed to answer runs again on Opus in the same run; Opus failing too, the failure stands (W1)', async () => {
-    await window('claude-a', 'a', 0.1);
-    await window('claude-b', 'b', 0.05);
-    const writer = (): StepRunSpec => step({ agent: 'writer', pick: { route: 'writer', onExhausted: 'throw', fallOverOnFailure: true } });
-    // Google down (a 503 after the engine's own retry), a timeout, invalid output twice, an engine error: each falls over.
     for (const failure of [new StepError('upstream', 'gemini: HTTP 503 UNAVAILABLE', 503), new StepError('timeout', 'gemini: timed out'),
       new StepError('invalid_output', 'writer: output invalid after retry'), new StepError('engine', 'invalid model id')]) {
-      const w = writer();
-      const seen: StepAuth[] = [];
-      const out = await runStep({ sql: db.sql, gate, picker: picker(ALL) }, w, async (a) => {
-        seen.push(a);
-        if (a.lane === 'gemini-api') throw failure;
-        a.onUsage?.(usage);
-        return { v: 1, text: 'drafted' };
-      }, (o) => o as JsonObject);
-      expect(out, failure.code).toEqual({ v: 1, text: 'drafted' });
-      expect(seen.map((a) => [a.lane, a.target?.model]), failure.code).toEqual([['gemini-api', 'gemini-4-hydrogen'], ['claude-a', 'claude-opus-5-5']]);
-      expect(await runOf(w), failure.code).toEqual([expect.objectContaining({ status: 'ok', engine: 'claude-a', lane: 'claude-a', model: 'claude-opus-5-5' })]);
-    }
-    // Opus fails too: plan B is the same vendor, so it is not tried; the Opus failure is thrown (not `exhausted`), the
-    // run is failed on claude-a, and orch's card carries the CoS's plain draft.
-    const both = writer();
-    const lanes: (Lane | undefined)[] = [];
-    await expect(runStep({ sql: db.sql, gate, picker: picker(ALL) }, both, async (a) => {
-      lanes.push(a.lane);
-      throw a.lane === 'gemini-api' ? new StepError('upstream', 'gemini: HTTP 500 INTERNAL', 500) : new StepError('engine', 'claude: exit 1, no JSON result');
-    }, (o) => o as JsonObject)).rejects.toMatchObject({ code: 'engine', message: 'claude: exit 1, no JSON result' });
-    expect(lanes).toEqual(['gemini-api', 'claude-a']);
-    expect(await runOf(both)).toEqual([expect.objectContaining({ status: 'failed', engine: 'claude-a' })]);
-    // Not a lane failure: a halt. One call, no fallover.
-    for (const stop of [new StepError('halted', 'gemini: halted', 403)]) {
-      const w = writer();
+      const w = step({ agent: 'writer', pick: { route: 'writer', onExhausted: 'throw' } });
       let calls = 0;
-      await expect(runStep({ sql: db.sql, gate, picker: picker(ALL) }, w, async () => { calls++; throw stop; }, (o) => o as JsonObject))
-        .rejects.toMatchObject({ code: stop.code });
-      expect(calls, `${stop.code} ${stop.status}`).toBe(1);
+      await expect(runStep({ sql: db.sql, gate, picker: picker(ALL) }, w, async () => { calls++; throw failure; }, (o) => o as JsonObject))
+        .rejects.toMatchObject({ code: failure.code });
+      expect(calls, failure.code).toBe(1);
+      expect(await runOf(w), failure.code).toEqual([expect.objectContaining({ status: 'failed', engine: 'gemini-api' })]);
     }
-    // A step whose pick does not ask for it (every route but the Writer) does not fall over on a failure.
-    const q = step();
-    let qcalls = 0;
-    await expect(runStep({ sql: db.sql, gate, picker: picker(ALL) }, q, async () => { qcalls++; throw new StepError('upstream', 'x', 500); },
-      (o) => o as JsonObject)).rejects.toMatchObject({ code: 'upstream' });
-    expect(qcalls).toBe(1);
   });
 
   it('a replay cassette miss under a picker stays `cassette_miss` and never falls over (D-74)', async () => {
@@ -241,67 +200,6 @@ describe.skipIf(!TEST_DB_URL)('the lane pick in the activations (live database)'
     }, (o) => o as JsonObject)).rejects.toMatchObject({ code: 'cassette_miss' });
     expect(calls).toBe(1);
     expect(await runOf(spec)).toEqual([expect.objectContaining({ status: 'failed', engine: 'claude-a' })]);
-  });
-
-  it('an agent\'s consult_request callee runs on the lead ladder\'s pick, its session moved there; with every lane refused it waits', async () => {
-    await refuse('claude-a', 'a');
-    await window('claude-b', 'b', 0.2);
-    const ran: string[] = [];
-    const consulter = createLeadConsulter({ sql: db.sql, gate, now: () => new Date(), mcpUrl: 'http://127.0.0.1:9/mcp',
-      mirrorsDir: join(scratch, 'mirrors'), worktreesDir: join(scratch, 'worktrees'), knowledgeDir: join(scratch, 'knowledge'),
-      dataDir: join(scratch, 'data'), systemDir: SYSTEM_DIR, picker: picker(ALL),
-      // No MCP server listens at mcpUrl: the fixture Lead stops at its first request. Its delay is read once per run,
-      // before any request, so it counts the callee runs that started.
-      engine: { kind: 'fixture', delayMs: () => { ran.push('run'); return 0; },
-        reply: { answer: 'Booked.', verdict: 'feasible', confidence: 0.9, risks: [], citations: [] } } });
-    const ask = async (mode: 'quick' | 'thorough', lane?: Lane) => {
-      const r = ref();
-      const from = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', treeId: r });
-      const req = await consultRequest(db.sql, gate, { fromSessionId: from.id, toAgent: 'lead:perso', caseId: null,
-        request: { v: 1, question: 'Is the dentist booked?', why: 'test', want: 'feasibility', mode, context_refs: [] },
-        ...(lane ? { lane } : {}) });
-      if (!req.ok) throw new Error(req.reason);
-      return req;
-    };
-    const settled = async (sessionId: string) => {
-      for (let i = 0; i < 200; i++) {
-        const [s] = await db.sql<{ lane: string | null; closed: boolean }[]>`
-          SELECT lane, closed_at IS NOT NULL AS closed FROM sessions WHERE id = ${sessionId}`;
-        if (s?.closed) return s.lane;
-        await new Promise((res) => setTimeout(res, 25));
-      }
-      throw new Error('the callee never ended');
-    };
-    // The orch path names the lane on the callee session itself (consultRequest's `lane`).
-    const named = await ask('quick', 'claude-b');
-    expect((await db.sql`SELECT lane FROM sessions WHERE id = ${named.callee.sessionId}`)[0]).toEqual({ lane: 'claude-b' });
-    // An agent's own consult: the consulter picks (plan A refused: plan B) and moves the session before the run.
-    const quick = await ask('quick');
-    consulter.runCallee({ messageId: quick.messageId, caseId: null, request: { v: 1, question: 'Is the dentist booked?', why: 'test',
-      want: 'feasibility', mode: 'quick', context_refs: [] }, deadline: quick.deadline, callee: quick.callee });
-    expect(await settled(quick.callee.sessionId)).toBe('claude-b');
-    expect(ran).toHaveLength(1);
-    // A thorough consult walks lead_thorough; both plans refused: the API lane takes it.
-    await refuse('claude-b', 'b');
-    const thorough = await ask('thorough');
-    consulter.runCallee({ messageId: thorough.messageId, caseId: null, request: { v: 1, question: 'Plan the move?', why: 'test',
-      want: 'feasibility', mode: 'thorough', context_refs: [] }, deadline: thorough.deadline, callee: thorough.callee });
-    expect(await settled(thorough.callee.sessionId)).toBe('claude-api');
-    expect(ran).toHaveLength(2);
-    // Every lane refused (plans only, both refused): the callee waits, picking again, and runs once plan B serves again.
-    const plansOnly = createLeadConsulter({ sql: db.sql, gate, now: () => new Date(), mcpUrl: 'http://127.0.0.1:9/mcp',
-      mirrorsDir: join(scratch, 'mirrors'), worktreesDir: join(scratch, 'worktrees'), knowledgeDir: join(scratch, 'knowledge'),
-      dataDir: join(scratch, 'data'), systemDir: SYSTEM_DIR, picker: picker(PLANS), calleeRepickMs: 30,
-      engine: { kind: 'fixture', delayMs: () => { ran.push('run'); return 0; },
-        reply: { answer: 'Booked.', verdict: 'feasible', confidence: 0.9, risks: [], citations: [] } } });
-    const waits = await ask('quick');
-    plansOnly.runCallee({ messageId: waits.messageId, caseId: null, request: { v: 1, question: 'Anything?', why: 'test',
-      want: 'feasibility', mode: 'quick', context_refs: [] }, deadline: waits.deadline, callee: waits.callee });
-    await new Promise((res) => setTimeout(res, 200));
-    expect(ran).toHaveLength(2); // still waiting
-    await window('claude-b', 'b', 0.3);
-    expect(await settled(waits.callee.sessionId)).toBe('claude-b');
-    expect(ran).toHaveLength(3);
   });
 
   it('without a picker nothing is picked: the session names no lane, as before the pool', async () => {
@@ -327,7 +225,7 @@ describe.skipIf(!TEST_DB_URL)('the lane pick in the activations (live database)'
     const target = { chat_id: -100, topic_id: null, message_id: 1 };
     const say = async (text: string, lanes: PoolLanes = PLANS): Promise<{ threadId: string; messageId: string }> => {
       await db.sql`UPDATE jobs SET status = 'done' WHERE status IN ('queued', 'running')`;
-      const m = await postTopicMessage(db.sql, gate, { agentId: 'lead:perso', text, now: new Date(), telegram: target });
+      const m = await postTopicMessage(db.sql, gate, { agentId: 'main', text, now: new Date(), telegram: target });
       if (!m.ok) throw new Error(m.reason);
       await leadTurnStage({ sql: db.sql, gate, ownerTurn: port, picker: picker(lanes) }, m.threadId, m.messageId, target);
       return m;

@@ -3,17 +3,19 @@
 // one retry when the output doesn't validate. The runner holds no credentials of its own: Anthropic calls run
 // through the unmodified `claude` binary against the metering proxy, Gemini calls through the proxy's Google route,
 // which holds the key, and OpenAI calls (a codex rung of a step ladder, off until its eval, plan W3) through a codex
-// account's own `codex app-server` and ChatGPT login (./codex.ts).
+// account's own `codex app-server` and ChatGPT login (./codex.ts), and the Writer on the owner's Google AI plan through
+// the unmodified Antigravity CLI, which holds its own sign-in (./agy.ts, D-354).
 
 import { z } from 'zod';
 import type { Lane } from '../core/lanes.js';
 import type { Effort, Provider, Thinking } from './models.js';
 
-export type StepAgent = 'qreader' | 'cos' | 'writer' | 'recap';
+/** `judge`: the voice eval's scorer (src/cli/eval/voice.ts, D-351), never run by serve. */
+export type StepAgent = 'qreader' | 'writer' | 'recap' | 'judge';
 
 export interface StepSpec<O> {
   agent: StepAgent;
-  /** Model route (system/models.yaml, read by ./models.ts): `qreader`, `cos`, `writer`, `recap`. */
+  /** Model route (system/models.yaml, read by ./models.ts): `qreader`, `writer`, `recap`. */
   route: string;
   system: string;
   /** Plain JSON data, shown to the model between <input> markers (renderPrompt). */

@@ -1,6 +1,7 @@
 // The checks behind a scenario's `expect` steps, and the invariants every replay ends with (exactly-once sends,
 // no failed job, no action card). Read-only: SELECTs only.
 
+import { execFileSync } from 'node:child_process';
 import type { Sql } from '../../core/db.js';
 import type { JsonValue } from '../../core/hash.js';
 import { isHalted, type GateDeps } from '../../gate/gateway.js';
@@ -32,6 +33,18 @@ export interface CheckContext {
   tg: TelegramBotMock;
   mode: 'cassette' | 'live' | 'record' | 'update';
   names: ReadonlyMap<string, Named>;
+  /** The knowledge repository (D-351). */
+  knowledgeDir?: string;
+}
+
+/** A file of knowledge/ at a commit, or null. */
+function gitShow(dir: string | undefined, rev: string, path: string): string | null {
+  if (dir === undefined) return null;
+  try {
+    return execFileSync('git', ['show', `${rev}:${path}`], { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  } catch {
+    return null;
+  }
 }
 
 const show = (v: unknown): string => JSON.stringify(v) ?? 'undefined';
@@ -44,12 +57,13 @@ export async function eventIdOf(sql: Sql, n: Named): Promise<string | null> {
   return e?.id ?? null;
 }
 
-/** The case a named message opened (its first ask's case). */
-export async function caseIdOf(sql: Sql, n: Named): Promise<string | null> {
-  const [c] = await sql<{ id: string }[]>`
-    SELECT c.id FROM cases c JOIN events e ON e.id = c.source_event
-    WHERE e.source_id = 'sim' AND e.object_key = ${n.objectKey} ORDER BY c.created_at, c.id LIMIT 1`;
-  return c?.id ?? null;
+/** The proposals a named message led to: its inbound sessions' (D-327), oldest first. */
+async function proposalsOf(sql: Sql, n: Named): Promise<{ id: string; status: string; what: string; why: string; recommend: string }[]> {
+  return sql<{ id: string; status: string; what: string; why: string; recommend: string }[]>`
+    SELECT p.id, p.status, p.what, p.why, p.recommend FROM proposals p
+    WHERE p.session_id IN (SELECT r.session_id FROM runs r JOIN events e ON e.id = r.trigger_ref
+                           WHERE r.trigger_kind = 'inbound' AND e.source_id = 'sim' AND e.object_key = ${n.objectKey})
+    ORDER BY p.created_at, p.id`;
 }
 
 /**
@@ -96,30 +110,8 @@ export async function checkExpectation(ctx: CheckContext, e: Expectation): Promi
     for (const p of no) add(`${check} does not match /${p}/i`, text !== null && !re(p).test(text), text === null ? 'no text' : `text: ${show(text.slice(0, 300))}`);
   };
 
-  if (e.cases !== undefined) {
-    const [r] = await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM cases`;
-    cmp('cases', r?.n, e.cases);
-  }
-  for (const c of [e.case ?? []].flat()) {
-    const id = await caseIdOf(sql, named(c.of));
-    if (id === null) {
-      add(`case ${c.of}`, false, 'no case was opened by this message');
-      continue;
-    }
-    const [row] = await sql<{ state: string; revision: number; consult_status: string; deadline: Date | null; respond_by: Date | null }[]>`
-      SELECT state, revision, consult_status, deadline, respond_by FROM cases WHERE id = ${id}`;
-    if (c.state !== undefined) cmp(`case ${c.of}: state`, row?.state, c.state);
-    if (c.revision !== undefined) cmp(`case ${c.of}: revision`, row?.revision, c.revision);
-    if (c.consult_status !== undefined) cmp(`case ${c.of}: consult_status`, row?.consult_status, c.consult_status);
-    if (c.deadline !== undefined) cmp(`case ${c.of}: deadline`, iso(row?.deadline), c.deadline === null ? null : new Date(c.deadline).toISOString());
-    if (c.respond_by !== undefined) {
-      cmp(`case ${c.of}: respond_by`, iso(row?.respond_by), c.respond_by === null ? null : new Date(c.respond_by).toISOString());
-    }
-  }
   for (const p of [e.proposal ?? []].flat()) {
-    const id = await caseIdOf(sql, named(p.of));
-    const rows = id === null ? [] : await sql<{ id: string; status: string; what: string; why: string; recommend: string }[]>`
-      SELECT id, status, what, why, recommend FROM proposals WHERE case_id = ${id} ORDER BY created_at, id`;
+    const rows = await proposalsOf(sql, named(p.of));
     if (p.statuses !== undefined) cmp(`proposals of ${p.of}: statuses`, rows.map((r) => r.status), p.statuses);
     const last = rows.at(-1);
     if (!last) {
@@ -129,13 +121,21 @@ export async function checkExpectation(ctx: CheckContext, e: Expectation): Promi
       continue;
     }
     if (p.status !== undefined) cmp(`proposal of ${p.of}: status`, last.status, p.status);
+    // An inbound session submits one action a call: `actions` lists them over every proposal, in order.
     const actions = await sql<{ type: string; params: Record<string, JsonValue> }[]>`
-      SELECT type, params FROM actions WHERE proposal_id = ${last.id} ORDER BY seq`;
+      SELECT type, params FROM actions WHERE proposal_id = ANY(${rows.map((r) => r.id)}::uuid[]) ORDER BY created_at, seq`;
     if (p.actions !== undefined) cmp(`proposal of ${p.of}: actions`, actions.map((a) => a.type), p.actions);
-    const send = actions.find((a) => a.type === 'chat.send');
+    const send = actions.filter((a) => a.type === 'chat.send').at(-1);
     const text = typeof send?.params['text'] === 'string' ? send.params['text'] : null;
     matches(`proposal of ${p.of}: chat.send text`, text, p.text_match, p.text_no_match);
     matches(`proposal of ${p.of}: card lines`, `${last.what}\n${last.why}\n${last.recommend}`, p.card_match);
+  }
+  for (const c of [e.inbound ?? []].flat()) {
+    const runs = await sql<{ status: string; error: string | null }[]>`
+      SELECT r.status, r.error FROM runs r JOIN events e ON e.id = r.trigger_ref
+      WHERE r.trigger_kind = 'inbound' AND e.source_id = 'sim' AND e.object_key = ${named(c.of).objectKey}
+      ORDER BY r.started_at, r.id`;
+    cmp(`inbound session of ${c.of}: runs`, runs.map((r) => (r.error === null ? r.status : `${r.status}:${r.error}`)), c.runs);
   }
   if (e.qread) {
     const q = e.qread;
@@ -202,10 +202,6 @@ export async function checkExpectation(ctx: CheckContext, e: Expectation): Promi
     const [r] = await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM l0_directives`;
     cmp('L0 directives', r?.n, e.l0);
   }
-  if (e.approvals !== undefined) {
-    const [r] = await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM approvals`;
-    cmp('approvals', r?.n, e.approvals);
-  }
   if (e.ledger_rows !== undefined && ctx.mode === 'cassette') {
     const [r] = await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM ledger`;
     cmp('ledger rows (cassette mode)', r?.n, e.ledger_rows);
@@ -235,8 +231,7 @@ export async function checkExpectation(ctx: CheckContext, e: Expectation): Promi
   if (e.notified) {
     const [c] = await sql<{ held: number; waiting: number }[]>`
       SELECT count(*) FILTER (WHERE n.delivery = 'held')::int AS held, count(*) FILTER (WHERE n.delivery = 'window')::int AS waiting
-      FROM notifications n LEFT JOIN proposals p ON p.id = n.proposal_id
-      WHERE n.delivered_at IS NULL AND (p.id IS NULL OR p.status = 'pending' OR n.kind <> 'proposal')`;
+      FROM notifications n WHERE n.delivered_at IS NULL`;
     if (e.notified.held !== undefined) cmp('notifications held', c?.held ?? 0, e.notified.held);
     if (e.notified.waiting !== undefined) cmp('notifications waiting for a window', c?.waiting ?? 0, e.notified.waiting);
     if (e.notified.delivered) {
@@ -255,6 +250,48 @@ export async function checkExpectation(ctx: CheckContext, e: Expectation): Promi
     const b = latestBrief(ctx.tg);
     matches('the brief', b?.text ?? null, e.brief.match, e.brief.no_match);
     if (e.brief.buttons) cmp('the brief\'s buttons', b?.buttons ?? null, e.brief.buttons);
+  }
+  for (const k of e.knowledge ?? []) {
+    const text = gitShow(ctx.knowledgeDir, 'HEAD', k.path);
+    if (k.exists !== undefined) cmp(`knowledge/${k.path} exists`, text !== null, k.exists);
+    if (k.match || k.no_match) matches(`knowledge/${k.path}`, text, k.match, k.no_match);
+  }
+  for (const [kind, want] of Object.entries(e.agent_runs ?? {})) {
+    const rows = await sql<{ status: string }[]>`
+      SELECT status FROM runs WHERE runtime = 'agent' AND trigger_kind = ${kind} ORDER BY started_at, id`;
+    cmp(`${kind} agent runs`, rows.map((r) => r.status), want);
+  }
+  if (e.edits) {
+    const rows = await sql<{ manifest: { base?: string; tools?: Record<string, number>; numstat?: { path: string }[] } }[]>`
+      SELECT context_manifest AS manifest FROM runs WHERE runtime = 'agent' AND trigger_kind = ${e.edits.of} AND status = 'ok' ORDER BY started_at`;
+    const editing = new Set(['Edit', 'MultiEdit', 'Write', 'NotebookEdit']);
+    const tools = rows.map((r) => Object.keys(r.manifest.tools ?? {}).filter((t) => editing.has(t)));
+    const shell = rows.filter((r, i) => (r.manifest.numstat ?? []).length > 0 && tools[i]?.length === 0).length;
+    const used = [...new Set(tools.flat())].sort();
+    add(`${e.edits.of} runs change files with ${e.edits.tools.join(', ')} only, never through the shell`,
+      rows.length > 0 && shell === 0 && used.every((t) => e.edits?.tools.includes(t)),
+      `${rows.length} run(s), file tools: ${show(used)}${shell > 0 ? `, ${shell} run(s) changed files with no file tool` : ''}`);
+    if (e.edits.new_under !== undefined) {
+      const under = e.edits.new_under;
+      const fresh = rows.flatMap((r) => (r.manifest.numstat ?? []).filter((n) => r.manifest.base === undefined
+        || gitShow(ctx.knowledgeDir, r.manifest.base, n.path) === null).map((n) => n.path)).filter((p) => !under.some((u) => p.startsWith(u)));
+      add(`${e.edits.of} runs make new files only under ${show(under)}`, fresh.length === 0, fresh.length === 0 ? 'none elsewhere' : `new: ${show(fresh)}`);
+    }
+  }
+  if (e.pack) {
+    const [t] = await sql<{ pack: string | null }[]>`SELECT pack FROM threads WHERE agent_id = 'main' ORDER BY opened_at DESC, id DESC LIMIT 1`;
+    matches('the latest main thread\'s pack', t?.pack ?? null, e.pack.match, e.pack.no_match);
+  }
+  if (e.threads) {
+    const [t] = await sql<{ n: number; closed: number }[]>`
+      SELECT count(*)::int AS n, count(closed_at)::int AS closed FROM threads WHERE agent_id = 'main'`;
+    if (e.threads.count !== undefined) cmp('main threads', t?.n ?? 0, e.threads.count);
+    if (e.threads.closed !== undefined) cmp('main threads closed', t?.closed ?? 0, e.threads.closed);
+  }
+  if (e.handoffs) {
+    const rows = await sql<{ note: string }[]>`SELECT note FROM handoffs ORDER BY created_at`;
+    cmp('handoffs', rows.length, e.handoffs.count);
+    matches('handoff notes', rows.length === 0 ? null : rows.map((r) => r.note).join('\n---\n'), e.handoffs.match);
   }
   return out;
 }

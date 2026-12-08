@@ -11,5 +11,6 @@
     "start": "19:00",
     "end": "08:00",
     "weekends": true
-  }
+  },
+  "send_mode": "auto"
 }

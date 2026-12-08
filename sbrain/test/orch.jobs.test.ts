@@ -37,7 +37,7 @@ describe.skipIf(!TEST_DB_URL)('jobs (live database)', () => {
   });
 
   it('claims only tasks the worker has handlers for', async () => {
-    const id = await enqueue(db.sql, 'notify', {});
+    const id = await enqueue(db.sql, 'heartbeat', {});
     expect(await runOneJob(db.sql, { handlers: { route: async () => {} } })).toBe('none');
     expect((await status(id!))?.status).toBe('queued');
   });

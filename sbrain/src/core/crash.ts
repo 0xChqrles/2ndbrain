@@ -26,25 +26,35 @@ export const CRASH_POINTS = [
   'orch.qread.after_stage_write',
   // orch: a model step answered, its `runs` row not yet `ok`
   'orch.step.qreader.after_model_call',
-  'orch.step.consult.after_model_call',
-  'orch.step.cos.after_model_call',
   'orch.step.writer.after_model_call',
-  // orch: cases
-  'orch.case_open.after_insert',
-  'orch.case_open.after_transition',
-  'orch.consult.after_request',
-  'orch.consult.after_transition',
-  'orch.cos.before_enqueue_draft',
-  'orch.propose.after_gate_propose',
-  'orch.propose.after_transition',
-  'orch.outcome.after_transition',
-  'orch.recheck.after_transition',
+  // orch: an inbound session answered, its `runs` row not yet `ok` (D-327)
+  'orch.inbound.after_run',
+  // orch: a turn's knowledge edits committed (D-342), the job not yet complete and the index not yet at HEAD
+  'orch.commit.after_git_commit',
+  // orch: a closed thread's note (D-343) written in place, not yet committed; committed, the thread not yet marked
+  'orch.note.after_write',
+  'orch.note.after_commit',
+  // orch: an owner thread's part note stored and its engine session cleared (D-345), the turn not yet run
+  'orch.rollover.after_part',
+  // orch: the knowledge curator (D-346): its run ok and its branch committed, the merge not yet made; merged with the
+  // watermark, the worktree not yet dropped
+  'orch.curator.before_merge',
+  'orch.curator.after_merge',
+  // orch: the absorb pass (D-349): a slice's worktree merged with its watermark, its commitments and asks not yet stored
+  'orch.absorb.after_merge',
   // orch: the notifier (M3): a notification row written, not yet delivered; a held or windowed row released, not yet sent
   'orch.notifier.after_write',
   'orch.notifier.release.after_decide',
   // gate
-  'gate.consult_reply.after_store',
   'gate.propose.after_bind_claims',
+  // gate: a Writer draft stored (message_draft, D-333), the tool's answer not yet returned
+  'gate.draft.after_store',
+  // gate: a draft's send queued (message_send, D-334), or in review mode its card made (D-353), the tool's answer not yet
+  // returned
+  'gate.send.after_propose',
+  // gate: the owner tapped Send on a review card (D-353): nothing queued yet; the send queued, the tap not yet answered
+  'gate.review.before_send',
+  'gate.review.after_send',
   'gate.outbox.after_auto_checks',
   'gate.outbox.after_claim',
   'gate.outbox.after_execute',

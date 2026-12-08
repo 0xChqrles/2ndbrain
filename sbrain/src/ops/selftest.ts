@@ -19,7 +19,7 @@ import { createPool, type Sql } from '../core/db.js';
 import type { JsonObject } from '../core/hash.js';
 import type { Logger } from '../core/log.js';
 import { migrate, MIGRATIONS_DIR } from '../core/migrate.js';
-import type { ClaudeCredentials } from '../core/lanes.js';
+import type { AgyLaneConfig, ClaudeCredentials } from '../core/lanes.js';
 import { sentinelPresent } from '../halt/sentinel.js';
 import { planLaneLabel } from '../llmproxy/store.js';
 import { recordCheck } from './checks.js';
@@ -38,7 +38,7 @@ export interface ScenarioRun {
 
 /** Runs one replay scenario against a fresh scratch database on `serverUrl`'s server, then drops it. */
 export async function runScratchScenario(o: { serverUrl: string; name: string; mode: 'cassette' | 'live';
-  live?: { credentials: ClaudeCredentials; geminiKey: string | null; claudeBin?: string }; log: Logger }): Promise<ScenarioRun> {
+  live?: { credentials: ClaudeCredentials; geminiKey: string | null; claudeBin?: string; agy?: AgyLaneConfig | null }; log: Logger }): Promise<ScenarioRun> {
   const started = Date.now();
   const { loadScenario } = await import('../cli/replay/scenario.js');
   const { runScenario } = await import('../cli/replay/run.js');
@@ -133,7 +133,8 @@ export async function selftest(o: { sql: Sql; serverUrl: string; dataDir: string
 }
 
 /** sbrain nightly: main-flow with live models. Records `nightly_live`, with its token count as information (D-315). */
-export async function nightly(o: { sql: Sql; serverUrl: string; live: { credentials: ClaudeCredentials; geminiKey: string | null; claudeBin?: string };
+export async function nightly(o: { sql: Sql; serverUrl: string; live: { credentials: ClaudeCredentials; geminiKey: string | null; claudeBin?: string;
+  agy?: AgyLaneConfig | null };
   log: Logger; scenario?: string }): Promise<ScenarioRun> {
   let r: ScenarioRun;
   try {

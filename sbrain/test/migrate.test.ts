@@ -102,7 +102,14 @@ describe.skipIf(!TEST_DB_URL)('migrate (live database)', { timeout: 30_000 }, ()
           text: kind, domain: 'personal' })})`;
       }
 
-      expect(await migrate(sql)).toEqual(all.filter((f) => f >= '0016'));
+      // Up to 0029: 0030 (D-326) then merges pro and perso into main (its own test below).
+      const upto = mkdtempSync(join(tmpdir(), 'sbrain-migrations-0029-'));
+      for (const f of all.filter((f) => f < '0030')) cpSync(join(MIGRATIONS_DIR, f), join(upto, f));
+      try {
+        expect(await migrate(sql, upto)).toEqual(all.filter((f) => f >= '0016' && f < '0030'));
+      } finally {
+        rmSync(upto, { recursive: true, force: true });
+      }
       expect(await sql`SELECT object_key, scope FROM events ORDER BY object_key`).toEqual([
         { object_key: 'k1', scope: 'perso' }, { object_key: 'k2', scope: 'project:atlas' }]);
       expect(await sql`SELECT scope FROM cases`).toEqual([{ scope: 'perso' }]);
@@ -131,8 +138,9 @@ describe.skipIf(!TEST_DB_URL)('migrate (live database)', { timeout: 30_000 }, ()
       await sql`INSERT INTO threads (agent_id, surface, domain) VALUES ('cos', 'app', 'synthetic')`;
 
       expect(await migrate(sql)).toEqual(all.filter((f) => f >= '0017'));
-      expect(await sql`SELECT id, runtime FROM agents ORDER BY id`).toEqual([
-        { id: 'cos', runtime: 'agent' }, { id: 'pl:x', runtime: 'agent' }, { id: 'qreader', runtime: 'step' }]);
+      // 0029 (D-325) then makes `cos` the case step's row and adds the main agent's
+      expect(await sql`SELECT id, runtime FROM agents ORDER BY id`).toEqual([{ id: 'cos', runtime: 'step' },
+        { id: 'main', runtime: 'agent' }, { id: 'pl:x', runtime: 'agent' }, { id: 'qreader', runtime: 'step' }]);
       await expect(sql`UPDATE agents SET runtime = 'harness' WHERE id = 'cos'`).rejects.toMatchObject({ code: '23514' });
       expect(await sql`SELECT engine_session_id FROM threads`).toEqual([{ engine_session_id: null }]);
       await sql`INSERT INTO threads (agent_id, surface, domain) VALUES ('cos', 'telegram', 'synthetic')`;
@@ -198,6 +206,228 @@ describe.skipIf(!TEST_DB_URL)('migrate (live database)', { timeout: 30_000 }, ()
       expect(f?.args).toBe('p_actor text, p_kind text, p_target text, p_action uuid');
       const [out] = await sql<{ o: Record<string, number> }[]>`SELECT memory_forget('gate:owner', 'source', 'sim', uuidv7()) AS o`;
       expect(out?.o).toMatchObject({ events: 0, missions: 0, mission_events: 0, background_runs: 0 });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      await old.drop();
+    }
+  });
+
+  it('0029 (main agent, D-325): CoS, Lead Pro and Lead Perso threads, missions, topics, notifications and heartbeat jobs move to main', async () => {
+    const old = await freshDb({ migrate: false });
+    const dir = mkdtempSync(join(tmpdir(), 'sbrain-migrations-0028-'));
+    try {
+      for (const f of all.filter((f) => f < '0029')) cpSync(join(MIGRATIONS_DIR, f), join(dir, f));
+      await migrate(old.sql, dir);
+      const sql = old.sql;
+      const sha = '0'.repeat(64);
+      await sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('cos', 'cos', 'agent', '{}', ${sha}),
+                ('lead:pro', 'lead', 'agent', '{}', ${sha}), ('lead:perso', 'lead', 'agent', '{}', ${sha}),
+                ('pl:x', 'lead', 'agent', '{}', ${sha})`;
+      const eng = '01900000-0000-7000-8000-000000000001';
+      await sql`INSERT INTO threads (agent_id, surface, domain, engine_session_id, engine_lane) VALUES
+                ('cos', 'telegram', 'synthetic', ${eng}, 'claude-a'), ('lead:perso', 'app', 'synthetic', NULL, NULL),
+                ('lead:pro', 'telegram', 'synthetic', NULL, NULL), ('pl:x', 'app', 'synthetic', ${eng}, 'claude-a')`;
+      await sql`INSERT INTO missions (owner_agent, created_by_agent, brief, idem_key) VALUES
+                ('lead:perso', 'cos', '{"v":1}', 'm1'), ('pl:x', 'pl:x', '{"v":1}', 'm2')`;
+      await sql`INSERT INTO telegram_topics (chat_id, key, thread_id, title) VALUES (-1001, 'cos', 2, 'CoS'),
+                (-1001, 'lead:pro', 3, 'Pro'), (-1001, 'lead:perso', 4, 'Perso'), (-1001, 'pl:x', 5, 'x'), (-1001, 'system', 6, 'System')`;
+      await sql`INSERT INTO notifications (kind, tier, delivery, topic, delivered_at) VALUES
+                ('agent', 'decide', 'now', 'lead:perso', NULL), ('agent', 'decide', 'now', 'lead:pro', now()),
+                ('agent', 'decide', 'now', 'pl:x', NULL)`;
+      await sql`INSERT INTO jobs (task, payload, job_key) VALUES ('cos.heartbeat', '{"heartbeat_id": "x"}', 'heartbeat:x')`;
+
+      expect(await migrate(sql)).toEqual(all.filter((f) => f >= '0029'));
+      expect(await sql`SELECT id, role, runtime, status FROM agents ORDER BY id`).toEqual([
+        { id: 'cos', role: 'step', runtime: 'step', status: 'retired' }, { id: 'lead:perso', role: 'lead', runtime: 'agent', status: 'retired' },
+        { id: 'lead:pro', role: 'lead', runtime: 'agent', status: 'retired' }, { id: 'main', role: 'main', runtime: 'agent', status: 'active' },
+        { id: 'pl:x', role: 'lead', runtime: 'agent', status: 'active' }]);
+      expect(await sql`SELECT agent_id, engine_session_id, engine_lane FROM threads ORDER BY agent_id, surface`).toEqual([
+        { agent_id: 'main', engine_session_id: null, engine_lane: null }, { agent_id: 'main', engine_session_id: null, engine_lane: null },
+        { agent_id: 'main', engine_session_id: null, engine_lane: null }, { agent_id: 'pl:x', engine_session_id: eng, engine_lane: 'claude-a' }]);
+      expect(await sql`SELECT owner_agent, created_by_agent FROM missions ORDER BY idem_key`).toEqual([
+        { owner_agent: 'main', created_by_agent: 'cos' }, { owner_agent: 'pl:x', created_by_agent: 'pl:x' }]);
+      expect(await sql`SELECT key, thread_id FROM telegram_topics ORDER BY thread_id`).toEqual([
+        { key: 'main', thread_id: 2 }, { key: 'pl:x', thread_id: 5 }, { key: 'system', thread_id: 6 }]);
+      expect(await sql`SELECT topic, delivered_at IS NULL AS pending FROM notifications ORDER BY id`).toEqual([
+        { topic: 'main', pending: true }, { topic: 'lead:pro', pending: false }, { topic: 'pl:x', pending: true }]);
+      expect(await sql`SELECT task, job_key, status FROM jobs`).toEqual([{ task: 'heartbeat', job_key: 'heartbeat:x', status: 'queued' }]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      await old.drop();
+    }
+  });
+
+  it('0030 (scopes, D-326): pro and perso become main everywhere, a source default goes back to the domain, rules follow', async () => {
+    const old = await freshDb({ migrate: false });
+    const dir = mkdtempSync(join(tmpdir(), 'sbrain-migrations-0029-'));
+    try {
+      for (const f of all.filter((f) => f < '0030')) cpSync(join(MIGRATIONS_DIR, f), join(dir, f));
+      await migrate(old.sql, dir);
+      const sql = old.sql;
+      await sql`INSERT INTO sources (id, connector, account_ref, domain, directions, default_scope, status, authorized_by)
+                VALUES ('tg', 'telegram_user', '1', 'personal', ARRAY['in'], 'pro', 'active', 'owner'),
+                       ('sl', 'slack', 'T/U', 'work', ARRAY['in'], 'project:atlas', 'active', 'owner')`;
+      const [proj] = await sql<{ id: string }[]>`INSERT INTO entities (kind, name) VALUES ('project', 'atlas') RETURNING id`;
+      await sql`INSERT INTO entity_aliases (entity_id, alias_kind, value) VALUES (${proj?.id ?? null}, 'project', 'atlas')`;
+      const [conv] = await sql<{ id: string }[]>`
+        INSERT INTO entities (kind, name, attrs) VALUES ('channel', 'telegram:-1', '{"key": "telegram:-1", "scope": "perso"}') RETURNING id`;
+      await sql`INSERT INTO entity_aliases (entity_id, alias_kind, value) VALUES (${conv?.id ?? null}, 'conversation', 'telegram:-1')`;
+      const [e1] = await sql<{ id: string }[]>`
+        INSERT INTO events (source_id, domain, direction, object_key, object_version, occurred_at, content_hash, origin, scope)
+        VALUES ('tg', 'personal', 'in', 'k1', 1, now(), '\\x00', 'external', 'perso'),
+               ('sl', 'work', 'in', 'k2', 1, now(), '\\x00', 'external', 'project:atlas') RETURNING id`;
+      await sql`INSERT INTO cases (domain, thread_key, ask_hash, source_event, scope) VALUES ('personal', 't1', '\\x01', ${e1?.id ?? null}, 'perso')`;
+      await sql`INSERT INTO commitments (side, text, dated, domain, scope) VALUES ('me', 'x', false, 'work', 'pro')`;
+      await sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('main', 'main', 'agent', '{}', ${'0'.repeat(64)}),
+                ('cos', 'step', 'step', '{}', ${'0'.repeat(64)})`;
+      await sql`INSERT INTO threads (agent_id, surface, domain, scope) VALUES ('main', 'app', 'work', 'pro')`;
+      const [s] = await sql<{ id: string }[]>`
+        INSERT INTO sessions (tree_id, agent_id, domain, origin_channel, token_hash, budget_tokens, expires_at)
+        VALUES (uuidv7(), 'cos', 'work', 'event', ${Buffer.alloc(32, 1)}, 1, now() + interval '1 hour') RETURNING id`;
+      await sql`SELECT claim_insert('gate:agent', ${sql.json({ session_id: s?.id ?? null, author: 'cos', kind: 'fact', status: 'proposed',
+        text: 'f', domain: 'work', scope: 'pro' })})`;
+
+      // Up to 0031: 0032 (D-329) then drops the cases (its own test below).
+      const upto = mkdtempSync(join(tmpdir(), 'sbrain-migrations-0031-'));
+      for (const f of all.filter((f) => f < '0032')) cpSync(join(MIGRATIONS_DIR, f), join(upto, f));
+      try {
+        expect(await migrate(sql, upto)).toEqual(all.filter((f) => f >= '0030' && f < '0032'));
+      } finally {
+        rmSync(upto, { recursive: true, force: true });
+      }
+      expect(await sql`SELECT id, default_scope FROM sources WHERE id IN ('tg', 'sl') ORDER BY id`).toEqual([
+        { id: 'sl', default_scope: 'project:atlas' }, { id: 'tg', default_scope: null }]);
+      expect(await sql`SELECT object_key, scope FROM events ORDER BY object_key`).toEqual([
+        { object_key: 'k1', scope: 'main' }, { object_key: 'k2', scope: 'project:atlas' }]);
+      expect(await sql`SELECT scope FROM cases`).toEqual([{ scope: 'main' }]);
+      expect(await sql`SELECT scope FROM commitments`).toEqual([{ scope: 'main' }]);
+      expect(await sql`SELECT scope FROM threads`).toEqual([{ scope: 'main' }]);
+      expect(await sql`SELECT scope FROM claims`).toEqual([{ scope: 'main' }]);
+      expect(await sql`SELECT attrs->>'scope' AS scope FROM entities WHERE id = ${conv?.id ?? null}`).toEqual([{ scope: 'main' }]);
+      // A new event of a personal source defaults to main; the old scopes are refused from now on.
+      await sql`INSERT INTO events (source_id, domain, direction, object_key, object_version, occurred_at, content_hash, origin)
+                VALUES ('tg', 'personal', 'in', 'k3', 1, now(), '\\x00', 'external')`;
+      expect(await sql`SELECT scope FROM events WHERE object_key = 'k3'`).toEqual([{ scope: 'main' }]);
+      await expect(sql`UPDATE events SET scope = 'perso' WHERE object_key = 'k1'`).rejects.toMatchObject({ code: '23514' });
+      await expect(sql`UPDATE sources SET default_scope = 'pro' WHERE id = 'sl'`).rejects.toMatchObject({ code: '23514' });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      await old.drop();
+    }
+  });
+
+  it('0032 (no cases, D-329): the case tables, columns and jobs go; cos and checker are retired; forget and import still run', async () => {
+    const old = await freshDb({ migrate: false });
+    const dir = mkdtempSync(join(tmpdir(), 'sbrain-migrations-0031-'));
+    try {
+      for (const f of all.filter((f) => f < '0032')) cpSync(join(MIGRATIONS_DIR, f), join(dir, f));
+      await migrate(old.sql, dir);
+      const sql = old.sql;
+      await sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('main', 'main', 'agent', '{}', ${'0'.repeat(64)}),
+                ('cos', 'step', 'step', '{}', ${'0'.repeat(64)}), ('checker', 'step', 'step', '{}', ${'0'.repeat(64)})`;
+      const [e] = await sql<{ id: string }[]>`
+        INSERT INTO events (source_id, domain, direction, object_key, object_version, occurred_at, content_hash, origin, text, thread_key)
+        VALUES ('sim', 'synthetic', 'in', 'k1', 1, now(), '\\x00', 'external', 'Can you send the notes?', 't1') RETURNING id`;
+      const [c] = await sql<{ id: string }[]>`
+        INSERT INTO cases (domain, thread_key, ask_hash, source_event) VALUES ('synthetic', 't1', '\\x01', ${e?.id ?? null}) RETURNING id`;
+      const [s] = await sql<{ id: string }[]>`
+        INSERT INTO sessions (tree_id, agent_id, domain, origin_channel, token_hash, budget_tokens, expires_at, case_id)
+        VALUES (uuidv7(), 'cos', 'synthetic', 'event', ${Buffer.alloc(32, 2)}, 0, now() + interval '1 hour', ${c?.id ?? null}) RETURNING id`;
+      await sql`INSERT INTO commitments (side, text, dated, domain, case_id) VALUES ('me', 'send the notes', false, 'synthetic', ${c?.id ?? null})`;
+      for (const task of ['case.open', 'cos.case', 'propose', 'notify', 'qread']) {
+        await sql`INSERT INTO jobs (task, payload) VALUES (${task}, ${sql.json({ event_id: e?.id ?? null })})`;
+      }
+
+      expect(await migrate(sql)).toEqual(all.filter((f) => f >= '0032'));
+      for (const t of ['cases', 'case_transitions', 'case_state_edges', 'content_specs']) {
+        expect(await sql`SELECT 1 FROM pg_tables WHERE schemaname = 'public' AND tablename = ${t}`).toEqual([]);
+      }
+      const cols = await sql<{ table_name: string }[]>`
+        SELECT table_name FROM information_schema.columns WHERE column_name = 'case_id' AND table_schema = 'public' ORDER BY 1`;
+      expect(cols.map((r) => r.table_name)).toEqual([]); // agent_messages went with consults (0033, D-331)
+      expect(await sql`SELECT 1 FROM pg_tables WHERE schemaname = 'public' AND tablename = 'agent_messages'`).toEqual([]);
+      expect(await sql`SELECT id FROM sessions`).toEqual([{ id: s?.id }]);
+      expect(await sql`SELECT task FROM jobs`).toEqual([{ task: 'qread' }]);
+      expect(await sql`SELECT id, status FROM agents ORDER BY id`).toEqual([{ id: 'checker', status: 'retired' },
+        { id: 'cos', status: 'retired' }, { id: 'main', status: 'active' }]);
+      // forget_scope and memory_import_open no longer read the dropped tables.
+      expect(await sql`SELECT forget_scope('event', ${e?.id ?? ''}) ?| ARRAY['cases', 'agent_messages'] AS has`).toEqual([{ has: false }]);
+      await expect(sql.begin((tx) => tx`SELECT memory_import_open()`)).rejects.toThrow(/has rows/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      await old.drop();
+    }
+  });
+
+  it('0034 (no approvals, D-332): the approval tables and card columns go; an old approval execution stays and is not live', async () => {
+    const old = await freshDb({ migrate: false });
+    const dir = mkdtempSync(join(tmpdir(), 'sbrain-migrations-0033-'));
+    try {
+      for (const f of all.filter((f) => f < '0034')) cpSync(join(MIGRATIONS_DIR, f), join(dir, f));
+      await migrate(old.sql, dir);
+      const sql = old.sql;
+      await sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('main', 'main', 'agent', '{}', ${'0'.repeat(64)})`;
+      const [s] = await sql<{ id: string }[]>`
+        INSERT INTO sessions (tree_id, agent_id, domain, origin_channel, token_hash, budget_tokens)
+        VALUES (uuidv7(), 'main', 'synthetic', 'event', ${Buffer.alloc(32, 3)}, 0) RETURNING id`;
+      const [p] = await sql<{ id: string }[]>`
+        INSERT INTO proposals (session_id, agent, what, why, recommend, semantics, bundle_hash, card_text, rendered_hash,
+                               status, dedup_key, expires_at, respond_by)
+        VALUES (${s?.id ?? null}, 'main', 'w', 'y', 'r', 'all_or_nothing', ${Buffer.alloc(32, 4)}, 'card', ${Buffer.alloc(32, 5)},
+                'approved', ${Buffer.alloc(32, 6)}, now(), now()) RETURNING id`;
+      const [a] = await sql<{ id: string }[]>`
+        INSERT INTO actions (proposal_id, session_id, type, type_version, params, derived, domain, seq, action_hash, decision,
+                             decision_trace, status)
+        VALUES (${p?.id ?? null}, ${s?.id ?? null}, 'chat.send', 1, '{}', '{}', 'synthetic', 0, ${Buffer.alloc(32, 7)},
+                'needs_approval', '[]', 'succeeded') RETURNING id`;
+      const [ap] = await sql<{ id: string }[]>`
+        INSERT INTO approvals (proposal_id, bundle_hash, approved_action_ids, rendered_hash, channel, expires_at)
+        VALUES (${p?.id ?? null}, ${Buffer.alloc(32, 4)}, ${[a?.id ?? '']}::uuid[], ${Buffer.alloc(32, 5)}, 'telegram',
+                now() + interval '1 hour') RETURNING id`;
+      await sql`INSERT INTO approval_uses (approval_id, action_id) VALUES (${ap?.id ?? null}, ${a?.id ?? null})`;
+      await sql`INSERT INTO executions (action_id, authorization_kind, authorization_id, idem_key, status)
+                VALUES (${a?.id ?? null}, 'approval', ${ap?.id ?? null}, ${Buffer.alloc(32, 8)}, 'succeeded')`;
+
+      expect(await migrate(sql)).toEqual(all.filter((f) => f >= '0034'));
+      for (const t of ['approvals', 'approval_uses']) {
+        expect(await sql`SELECT 1 FROM pg_tables WHERE schemaname = 'public' AND tablename = ${t}`).toEqual([]);
+      }
+      const cols = await sql<{ c: string }[]>`
+        SELECT table_name || '.' || column_name AS c FROM information_schema.columns WHERE table_schema = 'public'
+          AND (table_name, column_name) IN (('executions', 'authorization_id'), ('proposals', 'rendered_hash'),
+            ('proposals', 'respond_by'), ('proposals', 'supersedes'), ('proposals', 'expires_at'), ('proposals', 'decided_at'))`;
+      expect(cols).toEqual([]);
+      expect(await sql`SELECT authorization_kind, status FROM executions`).toEqual([{ authorization_kind: 'approval', status: 'succeeded' }]);
+      expect(await sql`SELECT forget_live_proposal(${p?.id ?? null}) AS live`).toEqual([{ live: false }]);
+      // One live proposal per dedup key still holds.
+      await expect(sql`
+        INSERT INTO proposals (session_id, agent, what, why, recommend, semantics, bundle_hash, card_text, status, dedup_key)
+        VALUES (${s?.id ?? null}, 'main', 'w', 'y', 'r', 'all_or_nothing', ${Buffer.alloc(32, 4)}, 'card', 'approved',
+                ${Buffer.alloc(32, 6)})`).rejects.toMatchObject({ code: '23505' });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      await old.drop();
+    }
+  });
+
+  it('0043 (activation, D-348): a real source\'s activated_at comes from its _first_run cursor, else authorized_at; sim has none', async () => {
+    const old = await freshDb({ migrate: false });
+    const dir = mkdtempSync(join(tmpdir(), 'sbrain-migrations-0042-'));
+    try {
+      for (const f of all.filter((f) => f < '0043')) cpSync(join(MIGRATIONS_DIR, f), join(dir, f));
+      await migrate(old.sql, dir);
+      const sql = old.sql;
+      await sql`INSERT INTO sources (id, connector, account_ref, domain, directions, status, authorized_by, authorized_at)
+                VALUES ('tg', 'telegram_user', '1', 'personal', ARRAY['in'], 'active', 'owner', '2026-11-20T08:00:00Z'),
+                       ('sl', 'slack', 'T/U', 'work', ARRAY['in'], 'paused', 'owner', '2026-11-21T08:00:00Z')`;
+      await sql`INSERT INTO source_cursors (source_id, cursor_key, value) VALUES ('tg', '_first_run', '2026-11-22 09:30:00.5+00')`;
+      expect(await migrate(sql)).toEqual(all.filter((f) => f >= '0043'));
+      expect(await sql`SELECT id, CASE WHEN isfinite(activated_at) THEN activated_at END AS at FROM sources ORDER BY id`).toEqual([
+        { id: 'sim', at: null }, { id: 'sl', at: new Date('2026-11-21T08:00:00Z') }, { id: 'tg', at: new Date('2026-11-22T09:30:00.500Z') }]);
+      // A row inserted afterwards without a date has no history.
+      await sql`INSERT INTO sources (id, connector, account_ref, domain, directions, status, authorized_by)
+                VALUES ('x', 'slack', 'T/V', 'work', ARRAY['in'], 'active', 'owner')`;
+      expect(await sql`SELECT isfinite(activated_at) AS f FROM sources WHERE id = 'x'`).toEqual([{ f: false }]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
       await old.drop();

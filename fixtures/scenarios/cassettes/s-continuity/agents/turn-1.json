@@ -1,0 +1,11 @@
+{
+  "v": 1,
+  "key": "turn-1",
+  "agent": "main",
+  "model": "claude-opus-5-5",
+  "calls": [],
+  "edits": [],
+  "tools": {},
+  "text": "Got it: the scheduler uses the priority strategy, not round robin, and Alex owns the rollout. It'll be saved as a decision when this conversation ends.\n\nOne weak point: with pure priority scheduling, low-priority jobs can wait forever if higher-priority work keeps arriving. Round robin can't have that problem. It's worth deciding now whether to add aging, where a job's priority slowly rises while it waits, or a guaranteed minimum share for each priority level. Otherwise Alex will have to settle it during the rollout.\n\nI also have nothing yet on which project this scheduler belongs to, or which Alex this is. If you tell me, I'll link the decision to the right place.",
+  "recorded_at": "2026-12-08T04:21:14.969Z"
+}

@@ -5,20 +5,22 @@
 // scratch directory). The database parts run only with SBRAIN_TEST_DATABASE_URL.
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Sql } from '../src/core/db.js';
 import type { JsonObject } from '../src/core/hash.js';
 import { MissionReport } from '../src/core/protocol.js';
 import { m0Registry } from '../src/gate/actions.js';
 import { openSession, type GateDeps } from '../src/gate/gateway.js';
+import { ensureKnowledgeRepo } from '../src/harness/knowledge.js';
 import { buildSyntheticRepo, mirrorDir } from '../src/harness/repo.js';
 import { agentTools, missionStart } from '../src/orch/agenttools.js';
 import { claimableTasks } from '../src/orch/control.js';
 import { claimNext, drainJobs } from '../src/orch/jobs.js';
 import { missionReportStage, missionRunStage, missionSweep, ownerProjectId } from '../src/orch/missions.js';
+import { buildLeadPack } from '../src/orch/pack.js';
 import type { AgentRunInput, AgentRunPort, MissionWorkspace, NotificationToDeliver } from '../src/orch/ports.js';
 import { pipelineHandlers, startOrch, sweepTick } from '../src/orch/start.js';
 import type { OrchDeps } from '../src/orch/support.js';
@@ -38,7 +40,7 @@ describe('serve: a mission\'s workspace and the fixture engine', () => {
 
   it('a worktree of the repository\'s local base on mission/<id>, kept; a scratch directory otherwise', async () => {
     const built = await buildSyntheticRepo(FIXTURE, mirrorDir(join(scratch, 'mirrors'), 'synthetic/runtime'));
-    const p = port({ kind: 'fixture', reply: {} });
+    const p = port({ kind: 'fixture' });
     const w = await p.missionWorkspace(id, 'synthetic/runtime');
     expect(w).toEqual({ kind: 'worktree', dir: join(scratch, 'worktrees', 'mission', id), branch: `mission/${id}`, commit: built.commit });
     // Idempotent: the same worktree, with what the mission did in it.
@@ -58,12 +60,12 @@ describe('serve: a mission\'s workspace and the fixture engine', () => {
 
   it('the fixture engine answers a background run with its scripted reply, or refuses', async () => {
     const input: AgentRunInput = { agentId: 'mission', purpose: 'mission', sessionToken: 't', cwd: '/w', prompt: 'p', directives: [], idleMs: 1000 };
-    expect(await port({ kind: 'fixture', reply: {}, agentRunReply: (c) => `${c.agentId}:${c.purpose}:${c.cwd}` }).run(input))
+    expect(await port({ kind: 'fixture', agentRunReply: (c) => `${c.agentId}:${c.purpose}:${c.cwd}` }).run(input))
       .toEqual({ text: 'mission:mission:/w', engineSessionId: null, usage: null, engine: 'fixture' }); // through fixtureDriver (plan M1)
     // a codex pin with no codex account configured: refused before any process (D-305)
-    await expect(port({ kind: 'fixture', reply: {} }).run({ ...input, codex: { account: 'main' }, model: { model: 'gpt-6.2-sol', effort: 'medium' } }))
+    await expect(port({ kind: 'fixture' }).run({ ...input, codex: { account: 'main' }, model: { model: 'gpt-6.2-sol', effort: 'medium' } }))
       .rejects.toThrow(/codex account main is not configured/);
-    await expect(port({ kind: 'fixture', reply: {} }).run(input)).rejects.toThrow(/claude-cli/);
+    await expect(port({ kind: 'fixture' }).run(input)).rejects.toThrow(/claude-cli/);
   });
 });
 
@@ -92,7 +94,8 @@ describe.skipIf(!TEST_DB_URL)('missions (live database)', () => {
     await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES
       ('cos', 'cos', 'agent', '{"workdir": "knowledge"}', ${'0'.repeat(64)}),
       ('lead:perso', 'lead', 'agent', '{"workdir": "knowledge/perso"}', ${'0'.repeat(64)}),
-      ('mission', 'mission', 'agent', '{}', ${'0'.repeat(64)})`;
+      ('mission', 'mission', 'agent', '{}', ${'0'.repeat(64)}),
+      ('pl:acme-api', 'project_lead', 'agent', '{}', ${'0'.repeat(64)})`;
     deps = { sql: db.sql, gate, now: () => T0, steps: {
       notifier: { deliver: async (n: NotificationToDeliver) => { delivered.push(n.id); return { status: 'sent' as const }; } },
       agentRun: port,
@@ -155,6 +158,48 @@ describe.skipIf(!TEST_DB_URL)('missions (live database)', () => {
     await missionReportStage(deps, id);
     expect(runs).toHaveLength(2);
     expect(await lines(id)).toHaveLength(2);
+  });
+
+  it('leaves a note (D-344): a Lead\'s mission under its project, in the Lead\'s next pack; a last message that is not one still reports', async () => {
+    const kdir = join(realpathSync(mkdtempSync(join(tmpdir(), 'sbrain-mission-notes-'))), 'knowledge');
+    expect(ensureKnowledgeRepo(kdir, { projects: ['acme-api'] }).error).toBeNull();
+    const git = (...args: string[]): string => execFileSync('git', ['-C', kdir, ...args], { encoding: 'utf8' }).trim();
+    const note = { report: 'Fixed the flaky test on mission/x.', summary: 'The retry test raced the clock; it now waits on the event.',
+      follow_ups: [{ text: 'Watch the next CI runs', due_text: null }], learned_about_owner: [], learned_about_people: [] };
+    behave = async (i) => (i.purpose === 'mission' ? JSON.stringify(note) : 'noted');
+    deps.knowledgeDir = kdir;
+    try {
+      const id = await start({ v: 1, title: 'Fix the flaky test', brief: 'Fix the flaky retry test.', repo: null }, 'pl:acme-api');
+      await drain();
+      // The report is the note's `report`; the rest is the note, committed under the project.
+      expect(MissionReport.parse((await mission(id))?.report).summary).toBe(note.report);
+      expect(runs.find((r) => r.purpose === 'mission')?.outputSchema).toMatchObject({ type: 'object' });
+      const paths = git('ls-files', 'projects/acme-api/notes/').split('\n').filter((p) => p.endsWith(`mission-${id}.md`));
+      expect(paths).toEqual([expect.stringMatching(new RegExp(`^projects/acme-api/notes/\\d{4}-\\d{2}-\\d{2}/mission-${id}\\.md$`))]);
+      const path = paths[0] ?? '';
+      expect(git('log', '--format=%s', '--', path)).toBe(`mission ${id} note`);
+      const text = git('show', `HEAD:${path}`);
+      expect(text).toContain('# Mission: Fix the flaky test, ended ');
+      expect(text).toContain(`## Summary\n\n${note.summary}`);
+      expect(text).toContain('- Follow-up: Watch the next CI runs');
+      const pack = await buildLeadPack({ sql: db.sql, knowledgeDir: kdir, now: new Date(), timeZone: 'UTC' },
+        { agentId: 'pl:acme-api', slug: 'acme-api', projectId: null });
+      expect(pack.items).toContain(path);
+
+      // A last message that is not the object: the report is the message whole, the note job fails, nothing is written.
+      behave = async (i) => (i.purpose === 'mission' ? 'Done, no object.' : 'noted');
+      const plain = await start({ v: 1, title: 'Plain', brief: 'Answer in prose.', repo: null }, 'pl:acme-api');
+      await drain();
+      expect(MissionReport.parse((await mission(plain))?.report)).toMatchObject({ status: 'done', summary: 'Done, no object.' });
+      expect(runs.filter((r) => r.agentId === 'pl:acme-api' && r.purpose === 'mission_report')).toHaveLength(2);
+      expect(await db.sql`SELECT status, last_error FROM jobs WHERE job_key = ${`mission:${plain}:note`}`)
+        .toEqual([{ status: 'failed', last_error: expect.stringContaining('is not a note') }]);
+      expect(git('ls-files', 'projects/acme-api/notes/').split('\n').filter((p) => p.includes(plain))).toEqual([]);
+    } finally {
+      delete deps.knowledgeDir;
+      await db.sql`UPDATE jobs SET status = 'done' WHERE task = 'note'`;
+      rmSync(dirname(kdir), { recursive: true, force: true });
+    }
   });
 
   it('a session that started and never succeeded is not run again: the mission ends interrupted and says so', async () => {
@@ -339,7 +384,7 @@ describe.skipIf(!TEST_DB_URL)('missions (live database)', () => {
       await until(() => running === 3);
       expect(running).toBe(3);
       // The pipeline's worker is free: a job of its own runs while the three missions run.
-      await db.sql`INSERT INTO jobs (task, payload) VALUES ('notify', ${db.sql.json({ proposal_id: '00000000-0000-7000-8000-000000000000' })})`;
+      await db.sql`INSERT INTO jobs (task, payload) VALUES ('route', ${db.sql.json({ proposal_id: '00000000-0000-7000-8000-000000000000' })})`;
       await new Promise((r) => setTimeout(r, 200));
       expect(await db.sql`SELECT status FROM jobs WHERE payload->>'proposal_id' = '00000000-0000-7000-8000-000000000000'`).toEqual([{ status: 'failed' }]);
       while (release.length > 0 || running > 0 || (await db.sql`SELECT 1 FROM missions WHERE id = ANY(${ids}::uuid[]) AND status IN ('queued', 'running')`).length > 0) {
@@ -369,12 +414,12 @@ describe.skipIf(!TEST_DB_URL)('missions (live database)', () => {
       await until(() => release !== null);
       expect(release).not.toBeNull();
       // The pipeline's single slot is free while the review runs: a job of its own runs (and fails on its bad payload).
-      await db.sql`INSERT INTO jobs (task, payload) VALUES ('notify', ${db.sql.json({ bogus: true })})`;
+      await db.sql`INSERT INTO jobs (task, payload) VALUES ('route', ${db.sql.json({ bogus: true })})`;
       for (let i = 0; i < 40; i++) {
-        if ((await db.sql`SELECT 1 FROM jobs WHERE task = 'notify' AND payload->>'bogus' = 'true' AND status = 'failed'`).length > 0) break;
+        if ((await db.sql`SELECT 1 FROM jobs WHERE task = 'route' AND payload->>'bogus' = 'true' AND status = 'failed'`).length > 0) break;
         await new Promise((r) => setTimeout(r, 25));
       }
-      expect(await db.sql`SELECT status FROM jobs WHERE task = 'notify' AND payload->>'bogus' = 'true'`).toEqual([{ status: 'failed' }]);
+      expect(await db.sql`SELECT status FROM jobs WHERE task = 'route' AND payload->>'bogus' = 'true'`).toEqual([{ status: 'failed' }]);
       (release as (() => void) | null)?.();
       for (let i = 0; i < 200 && (await mission(id))?.status !== 'done'; i++) await new Promise((r) => setTimeout(r, 25));
     } finally {

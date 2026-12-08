@@ -1,23 +1,23 @@
-// The CoS heartbeat (ORGANIZATION.md §4.2, D-245; ROADMAP §16 step 2, plan A8; as built: D-281). Deterministic and
-// model-free up to the wake: the CoS runs only when the digest has something new.
+// The heartbeat (ORGANIZATION.md §4.2, D-245; ROADMAP §16 step 2, plan A8; as built: D-281; the main agent's since
+// D-325). Deterministic and model-free up to the wake: the main agent runs only when the digest has something new.
 //
 //   heartbeatTick      the timer (serve only, every minute; off in tests, the replay and crash runs, like the ops
 //                      monitor): once `heartbeat_minutes` (owner setting, any positive integer, default 45) have passed
 //                      since the last row, at any hour (quiet hours and mode `off` only hold notifications, D-322) and
 //                      with no halt or pause, it computes the digest and
 //                      writes one `heartbeats` row: empty → no wake; no new event and the same standing items as the
-//                      last wake the CoS handled (or will) → no wake; otherwise the row and its `cos.heartbeat` job, in one transaction.
-//   heartbeatDigest    the digest over the data step 2 has: events triaged since the last row that opened no case (and
-//                      had no ask triaged into one) and are not noise or the owner's own; every open dated commitment
-//                      (overdue first); cases waiting on the
-//                      owner or a Lead (proposed, paused, awaiting_consult); proposals pending the owner. Every item is
-//                      listed (no per-section cap, D-322). The full
+//                      last wake the main agent handled (or will) → no wake; otherwise the row and its `heartbeat` job, in one
+//                      transaction.
+//   heartbeatDigest    the digest (v2, D-327) over the data step 4b has: events triaged since the last row that no
+//                      inbound session handles (no ask marked for action, no session run) and are not noise or the
+//                      owner's own; every open dated commitment (overdue first); the inbound items a halt stopped,
+//                      which only the owner restarts (D-328). Every item is listed (no per-section cap, D-322). The full
 //                      digest (stale PRs, the calendar, possibly-forgotten items) is step 7
-//   cosHeartbeatStage  the `cos.heartbeat` job: one CoS agent session (runStep: agent `cos`, trigger `heartbeat`, the
+//   heartbeatStage     the `heartbeat` job: one main agent session (runStep: agent `main`, trigger `heartbeat`, the
 //                      row's id) given the digest as data; it acts with its tools and tells the owner only what matters
 //                      (notify_owner). Run at most once: an attempt that started and did not finish is not run again
 //                      (its shell and web effects would repeat); its sbrain tools are keyed on the trigger (D-277). The
-//                      directives and the CoS's directory are prepared before the run's row (a failure retries), and the
+//                      directives and the main agent's directory are prepared before the run's row (a failure retries), and the
 //                      job's lease-lost signal kills the session (D-282). On route lead (the plans, then the Console
 //                      key; D-316); with every lane refused by its vendor the job is deferred until the first
 //                      reopening, unattempted (D-293 (2)): the wake is written, never dropped
@@ -36,19 +36,19 @@ import { loadAttention } from './notifier.js';
 import { ownerConversationDomain } from './ownerturn.js';
 import { activationState, runStep, type OrchDeps, type StepPick } from './support.js';
 
+/** The agent the heartbeat wakes (D-325). */
+export const HEARTBEAT_AGENT = 'main';
 /** The default interval between heartbeats (owner setting `heartbeat_minutes`; any positive integer, D-322). */
 export const HEARTBEAT_DEFAULT_MINUTES = 45;
-/** Attempts of a `cos.heartbeat` job: a re-run after a crash only sees the attempt and stops (cosHeartbeatStage). */
+/** Attempts of a `heartbeat` job: a re-run after a crash only sees the attempt and stops (heartbeatStage). */
 export const HEARTBEAT_ATTEMPTS = 3;
-/** The CoS's heartbeat session: a background session on route lead, any of its lanes (D-293 (5), D-316). */
+/** The main agent's heartbeat session: a background session on route lead, any of its lanes (D-293 (5), D-316). */
 export const HEARTBEAT_PICK = { route: 'lead' } as const satisfies StepPick;
 
 const HEARTBEAT_LOCK = 0x73686274; // 'shbt': one tick at a time (one serve per database; tests may call it concurrently)
-/** Cases waiting on someone: the owner (a card, a paused case) or a Lead. In-flight pipeline states are not listed. */
-const WAITING_CASES = ['proposed', 'paused', 'awaiting_consult'] as const;
 
 export interface HeartbeatDigest extends JsonObject {
-  v: 1;
+  v: 2;
   /** The digest's window for new events (database time, as Postgres prints it) and its time on the injected clock. */
   since: string;
   at: string;
@@ -57,13 +57,33 @@ export interface HeartbeatDigest extends JsonObject {
   events_total: number;
   commitments: { id: string; side: string; text: string; due_at: string | null; status: string; counterparty: string | null }[];
   commitments_total: number;
-  cases: { id: string; state: string; revision: number; respond_by: string | null; sender: string | null; project: string | null }[];
-  cases_total: number;
-  proposals: { id: string; what: string; respond_by: string | null; case_id: string | null }[];
-  proposals_total: number;
+  /** Inbound items whose session a halt stopped: never re-run by code, the owner says which to handle (D-328). */
+  stopped: StoppedItem[];
+  stopped_total: number;
+}
+
+export interface StoppedItem extends JsonObject {
+  event: string;
+  at: string;
+  author: string | null;
+  conversation: string | null;
+  text: string | null;
 }
 
 const iso = (d: Date | null): string | null => d?.toISOString() ?? null;
+
+/** Inbound items a halt stopped and that never ran to the end since (D-328), oldest first. */
+export async function stoppedInbound(sql: Db): Promise<StoppedItem[]> {
+  const rows = await sql<{ event: string; occurred_at: Date; author: string | null; thread_key: string | null; text: string | null }[]>`
+    SELECT DISTINCT ON (e.occurred_at, e.id) e.id::text AS event, e.occurred_at, a.name AS author, e.thread_key, e.text
+    FROM runs r JOIN events e ON e.id = r.trigger_ref LEFT JOIN entities a ON a.id = e.author_id
+    WHERE r.trigger_kind = 'inbound' AND r.status = 'failed' AND r.error = 'halted' -- HALTED_RUN; a literal for the partial index
+      AND r.agent_id = 'main' AND e.erased_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM runs k WHERE k.agent_id = 'main' AND k.trigger_kind = 'inbound' AND k.trigger_ref = e.id
+                        AND k.status = 'ok')
+    ORDER BY e.occurred_at, e.id`;
+  return rows.map((r) => ({ event: r.event, at: r.occurred_at.toISOString(), author: r.author, conversation: r.thread_key, text: r.text }));
+}
 
 /**
  * The digest, read in one snapshot. New events are those Q-read after `since` and up to the transaction's `now()`
@@ -81,12 +101,13 @@ export async function heartbeatDigest(sql: Db, w: { since: string; now: Date }):
       AND es.result->>'skipped' IS NULL AND coalesce(es.result->>'owner_message', 'false') <> 'true'
       AND jsonb_typeof(es.result->'output') = 'object' AND es.result->'output'->>'kind' IS DISTINCT FROM 'noise'
       AND e.direction = 'in' AND e.erased_at IS NULL
-      AND NOT EXISTS (SELECT 1 FROM cases c WHERE c.source_event = e.id)
-      -- an ask triaged into a case is the case pipeline's, even before its case.open job runs (or when it joined an
-      -- earlier case on the same ask): listing it would invite the CoS to answer it too (D-284 (2))
+      -- an event an inbound session handles is that session's, even before its job runs: listing it would invite the
+      -- main agent to answer it twice (D-284 (2), D-327). 'case': a record written before D-327.
+      AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.agent_id = 'main' AND r.trigger_kind = 'inbound' AND r.trigger_ref = e.id)
+      AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.task = 'inbound' AND j.job_key = 'event:' || e.id::text || ':inbound')
       AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(es.result->'asks') = 'array'
                                                               THEN es.result->'asks' ELSE '[]'::jsonb END) a
-                      WHERE a->>'triage' = 'case')
+                      WHERE a->>'triage' IN ('act', 'case'))
     ORDER BY es.at DESC, e.id`;
   const commitments = await sql<{ id: string; side: string; text: string; due_at: Date | null; status: string;
     counterparty: string | null; total: number }[]>`
@@ -95,48 +116,34 @@ export async function heartbeatDigest(sql: Db, w: { since: string; now: Date }):
     FROM commitments c LEFT JOIN entities p ON p.id = c.counterparty_id
     WHERE c.status IN ('open', 'overdue') AND c.due_at IS NOT NULL
     ORDER BY c.due_at, c.id`;
-  const cases = await sql<{ id: string; state: string; revision: number; respond_by: Date | null; sender: string | null;
-    project: string | null; total: number }[]>`
-    SELECT c.id::text, c.state, c.revision, c.respond_by, s.name AS sender, p.name AS project, count(*) OVER ()::int AS total
-    FROM cases c LEFT JOIN entities s ON s.id = c.sender_id LEFT JOIN entities p ON p.id = c.project_id
-    WHERE c.state = ANY(${[...WAITING_CASES]}::text[])
-    ORDER BY c.created_at, c.id`;
-  const proposals = await sql<{ id: string; what: string; respond_by: Date | null; case_id: string | null; total: number }[]>`
-    SELECT id::text, what, respond_by, case_id::text, count(*) OVER ()::int AS total
-    FROM proposals WHERE status = 'pending' ORDER BY created_at, id`;
+  const stopped = await stoppedInbound(sql);
   return {
-    v: 1, since: w.since, at: w.now.toISOString(),
+    v: 2, since: w.since, at: w.now.toISOString(),
     events: events.map((e) => ({ id: e.id, at: e.occurred_at.toISOString(), source: e.source_id, conversation: e.thread_key,
       author: e.author, kind: e.kind, urgency: e.urgency, gist: e.gist })),
     events_total: events[0]?.total ?? 0,
     commitments: commitments.map((c) => ({ id: c.id, side: c.side, text: c.text, due_at: iso(c.due_at), status: c.status,
       counterparty: c.counterparty })),
     commitments_total: commitments[0]?.total ?? 0,
-    cases: cases.map((c) => ({ id: c.id, state: c.state, revision: c.revision, respond_by: iso(c.respond_by), sender: c.sender,
-      project: c.project })),
-    cases_total: cases[0]?.total ?? 0,
-    proposals: proposals.map((p) => ({ id: p.id, what: p.what, respond_by: iso(p.respond_by), case_id: p.case_id })),
-    proposals_total: proposals[0]?.total ?? 0,
+    stopped, stopped_total: stopped.length,
   };
 }
 
 /** How many items the digest lists in all (0: empty). */
 export function digestItems(d: HeartbeatDigest): number {
-  return d.events_total + d.commitments_total + d.cases_total + d.proposals_total;
+  return d.events_total + d.commitments_total + d.stopped_total;
 }
 
 /**
- * The identity of the digest's standing items (due commitments, waiting cases, pending cards) and the state that
- * matters (a commitment's status and due date, a case's state and revision), never the window, the time or free text.
- * New events are new by construction (they come from this tick's window); standing items are not: a tick with no new
- * event whose standing items hash like the last wake's does not wake the CoS again for the same overdue commitment or
- * the same waiting card.
+ * The identity of the digest's standing items (due commitments, inbound items a halt stopped) and the state that
+ * matters (a commitment's status and due date), never the window, the time or free text. New events are new by
+ * construction (they come from this tick's window); standing items are not: a tick with no new event whose standing
+ * items hash like the last wake's does not wake the main agent again for the same overdue commitment.
  */
 export function digestSha(d: HeartbeatDigest): Buffer {
   const identity: JsonValue = {
     commitments: d.commitments.map((c) => [c.id, c.status, c.due_at]), commitments_total: d.commitments_total,
-    cases: d.cases.map((c) => [c.id, c.state, c.revision]), cases_total: d.cases_total,
-    proposals: d.proposals.map((p) => p.id), proposals_total: d.proposals_total,
+    stopped: d.stopped.map((x) => x.event), stopped_total: d.stopped_total,
   };
   return sha256(canonicalJson(identity));
 }
@@ -154,7 +161,7 @@ export type HeartbeatTickResult =
 export async function heartbeatTick(deps: Pick<OrchDeps, 'sql' | 'gate' | 'now' | 'log' | 'picker'>): Promise<HeartbeatTickResult> {
   const { sql } = deps;
   const now = deps.now();
-  // An autonomous activation: none under a halt or a pause (D-196). Quiet hours and mode `off` hold what the CoS
+  // An autonomous activation: none under a halt or a pause (D-196). Quiet hours and mode `off` hold what the main agent
   // tells the owner (the notifier), never its work (D-322).
   if (await controlLevel(sql, deps.gate.haltSentinel) !== 'none') return { status: 'halted' };
   const [setting] = await sql<{ value: unknown }[]>`SELECT value FROM owner_settings WHERE key = 'heartbeat_minutes'`;
@@ -171,16 +178,16 @@ export async function heartbeatTick(deps: Pick<OrchDeps, 'sql' | 'gate' | 'now' 
     const digest = await heartbeatDigest(tx, { since, now });
     const items = digestItems(digest);
     const sha = digestSha(digest);
-    // The reference is the latest wake the CoS handled (its session ended ok) or will handle (its job is pending): a
+    // The reference is the latest wake the main agent handled (its session ended ok) or will handle (its job is pending): a
     // wake whose session a halt killed, or that timed out or failed, is never re-run (D-281 (6)), so its items were
-    // never seen and a later tick with the same items wakes the CoS again (D-284 (1)).
+    // never seen and a later tick with the same items wakes the main agent again (D-284 (1)).
     const [lastWake] = await tx<{ digest_sha: Buffer }[]>`
       SELECT h.digest_sha FROM heartbeats h
-      WHERE h.woke AND (EXISTS (SELECT 1 FROM runs r WHERE r.agent_id = 'cos' AND r.trigger_kind = 'heartbeat'
+      WHERE h.woke AND (EXISTS (SELECT 1 FROM runs r WHERE r.agent_id = ${HEARTBEAT_AGENT} AND r.trigger_kind = 'heartbeat'
                                   AND r.trigger_ref = h.id AND r.status = 'ok')
                         OR EXISTS (SELECT 1 FROM jobs j WHERE j.job_key = 'heartbeat:' || h.id::text
                                      AND j.status IN ('queued', 'running')
-                                     AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.agent_id = 'cos' AND r.trigger_kind = 'heartbeat'
+                                     AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.agent_id = ${HEARTBEAT_AGENT} AND r.trigger_kind = 'heartbeat'
                                                        AND r.trigger_ref = h.id AND r.status NOT IN ('ok', 'running'))))
       ORDER BY h.created_at DESC, h.id DESC LIMIT 1`;
     const reason = items === 0 ? 'empty' : digest.events_total === 0 && lastWake?.digest_sha.equals(sha) === true ? 'unchanged' : 'woke';
@@ -189,25 +196,23 @@ export async function heartbeatTick(deps: Pick<OrchDeps, 'sql' | 'gate' | 'now' 
       VALUES (${now}, ${since}::timestamptz, ${tx.json(digest)}, ${sha}, ${items}, ${reason === 'woke'}, ${reason})
       ON CONFLICT (slot) DO NOTHING RETURNING id::text`;
     if (!row) return { status: 'not_due' }; // a tick at this very instant already wrote its row
-    if (reason === 'woke') await enqueue(tx, 'cos.heartbeat', { heartbeat_id: row.id }, { jobKey: `heartbeat:${row.id}`, maxAttempts: HEARTBEAT_ATTEMPTS });
+    if (reason === 'woke') await enqueue(tx, 'heartbeat', { heartbeat_id: row.id }, { jobKey: `heartbeat:${row.id}`, maxAttempts: HEARTBEAT_ATTEMPTS });
     return { status: reason, id: row.id, items };
   });
-  if (r.status === 'woke') deps.log?.info('heartbeat: waking the CoS', { heartbeat: r.id, items: r.items });
+  if (r.status === 'woke') deps.log?.info('heartbeat: waking the main agent', { heartbeat: r.id, items: r.items });
   return r;
 }
 
-/** What the CoS is given on a heartbeat: the time, then the digest as data. */
+/** What the main agent is given on a heartbeat: the time, then the digest as data. */
 export function heartbeatPrompt(d: HeartbeatDigest, timeZone: string): string {
   const local = new Intl.DateTimeFormat('en-GB', { timeZone, weekday: 'short', year: 'numeric', month: '2-digit', day: '2-digit',
     hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(d.at));
   return [
     `Heartbeat, ${local} (${timeZone}). sbrain's digest of what changed since the last heartbeat follows`,
-    '(the gists and texts are what people wrote). Ids work with memory_get and case_get.',
-    '- events: new messages triaged since then that opened no case;',
+    '(the gists and texts are what people wrote). Ids work with memory_get.',
+    '- events: new messages triaged since then that no inbound session handles;',
     '- commitments: every open one with a due date, overdue first, both ways (side "me" is the owner\'s);',
-    '- cases: asks waiting on the owner (proposed; paused: stopped by a halt, only the owner restarts or closes them)',
-    '  or on a Lead (awaiting_consult);',
-    '- proposals: cards waiting for the owner\'s answer.',
+    '- stopped: inbound items a halt stopped; nothing restarts them on its own: the owner says which to handle.',
     '',
     '```json',
     JSON.stringify(d, null, 1),
@@ -217,14 +222,14 @@ export function heartbeatPrompt(d: HeartbeatDigest, timeZone: string): string {
 
 const Output = z.object({ text: z.string(), engine_session_id: z.string().nullable() });
 
-/** The `cos.heartbeat` job (see the header). */
-export async function cosHeartbeatStage(deps: OrchDeps, heartbeatId: string, signal?: AbortSignal): Promise<void> {
+/** The `heartbeat` job (see the header). */
+export async function heartbeatStage(deps: OrchDeps, heartbeatId: string, signal?: AbortSignal): Promise<void> {
   const { sql } = deps;
   const [h] = await sql<{ id: string; woke: boolean; digest: HeartbeatDigest; items: number }[]>`
     SELECT id::text, woke, digest, items FROM heartbeats WHERE id = ${heartbeatId}`;
   if (!h) throw new PermanentJobError('heartbeat not found');
   if (!h.woke) return;
-  const state = await activationState(sql, 'cos', 'heartbeat', heartbeatId);
+  const state = await activationState(sql, HEARTBEAT_AGENT, 'heartbeat', heartbeatId);
   if (state === 'attempted') {
     deps.log?.warn('heartbeat session interrupted earlier: not run again', { heartbeat: heartbeatId });
     return;
@@ -236,16 +241,16 @@ export async function cosHeartbeatStage(deps: OrchDeps, heartbeatId: string, sig
   const timeZone = (await loadAttention(sql, deps.gate.timeZone)).timeZone;
   // Deterministic preparation before the run's row, so its failure is a job retry, not an attempted session (D-282).
   const directives = (await l0Directives(sql, { domain, projectId: null })).map((d) => d.text);
-  const where = port.prepare ? await port.prepare('cos') : null;
+  const where = port.prepare ? await port.prepare(HEARTBEAT_AGENT) : null;
   try {
-    await runStep(deps, { agent: 'cos', runtime: 'agent', triggerKind: 'heartbeat', triggerRef: heartbeatId, treeId: heartbeatId,
-      caseId: null, domain, originChannel: 'event', priority: 'event',
+    await runStep(deps, { agent: HEARTBEAT_AGENT, runtime: 'agent', triggerKind: 'heartbeat', triggerRef: heartbeatId, treeId: heartbeatId,
+      domain, originChannel: 'event', priority: 'event',
       crashAt: null, manifest: { heartbeat: heartbeatId, items: h.items },
       // With no room the job is deferred until the first reopening, unattempted (the default `defer`): this digest's
       // events are seen then, and the tick writes no new wake meanwhile (D-293 (2)).
       pick: HEARTBEAT_PICK },
     async (auth) => {
-      const r = await port.run({ agentId: 'cos', purpose: 'heartbeat', sessionToken: auth.sessionToken, cwd: where?.dir ?? null,
+      const r = await port.run({ agentId: HEARTBEAT_AGENT, purpose: 'heartbeat', sessionToken: auth.sessionToken, cwd: where?.dir ?? null,
         prompt: heartbeatPrompt(h.digest, timeZone), directives, idleMs: SESSION_IDLE_MS, ...(signal ? { signal } : {}),
         ...(isClaudeLane(auth.lane) ? { lane: auth.lane } : {}) });
       if (r.usage) auth.onUsage?.(r.usage);

@@ -8,7 +8,7 @@ the same script.
 | Path | What |
 |---|---|
 | `deploy/provision.sh` | fresh host → instance (packages, pinned Node 24 and restic, users, database, units, first deploy) |
-| `deploy/deploy.sh` | every later deploy: pull, install, build, the Claude CLI pin (`deploy/claude`), the Codex CLI pin (`deploy/codex`), migrate, restart, selftest |
+| `deploy/deploy.sh` | every later deploy: pull, install, build, the Claude CLI pin (`deploy/claude`), the Codex CLI pin (`deploy/codex`), the Antigravity CLI pin (`deploy/agy`), migrate, restart, selftest |
 | `deploy/systemd/sbrain.service` | the service: `sbrain serve --connectors` as user `sbrain` |
 | `deploy/systemd/sbrain-{backup,restore-test,heartbeat,nightly}.{service,timer}` | the ops timers |
 | `deploy/tmpfiles.d/sbrain.conf` | `/run/sbrain/halt` (the halt sentinel's directory) |
@@ -42,11 +42,11 @@ Then, as the script prints:
    connector of a source added later within 30 s; never run `sbrain conn` for a Telegram source beside serve (two
    clients on one session). Replies are sent as you without a card (D-241; no approval cards at all, D-318); the
    first sweep reads the whole history of every conversation (archived Slack channels and Telegram broadcast channels
-   included), and its asks are triaged like new ones, so an old ask can get a real reply as you (D-321). For a careful
-   first run, mute conversations (`sbrain route mute`) or keep the pause on.
-   `sudo sbrain route set
-   <conversation> pro|perso|project:<name>` routes a conversation and `sudo sbrain route mute <conversation>` stops
-   triaging it (D-261, D-262); these rules are instance data, never in the repo.
+   included); what came before the source's activation (`--activated-at`, default now) is absorbed into `knowledge/`,
+   never triaged or answered (D-348, D-349). For a careful first run, mute conversations
+   (`sbrain route set <conversation> mute`) or keep the pause on.
+   `sudo sbrain route set <conversation> main|project:<name>|mute` routes a conversation to the main agent or a
+   project, or stops triaging it (D-326); these rules are instance data, never in the repo.
 2. `/etc/sbrain/sbrain.env`: `SBRAIN_TELEGRAM_OWNER_ID`, `SBRAIN_BACKUP_REPO`, `SBRAIN_HEARTBEAT_URL`, `SBRAIN_COCKPIT_URL`,
    and for the agents' topics `SBRAIN_TELEGRAM_FORUM_CHAT_ID` (a Telegram group with you and the bot, Topics on, the bot an
    admin with "Manage topics"), then `sudo sbrain topics setup` (one topic per agent, D-279; run it again after
@@ -60,6 +60,14 @@ Then, as the script prints:
    copies share a refresh token and break each other). Then `sudo systemctl restart sbrain`: serve polls each account's
    rate limits every 5 minutes; `sudo sbrain codex status` shows them. The codex homes are not backed up: after a
    restore, sign in again.
+7. The Writer's gemini-plan lane (the owner's Google AI plan, D-354): `sudo sbrain agy login` makes `data/agy` (mode
+   0700, the home of the pinned `/opt/sbrain/agy/agy`) and runs the unmodified agy in your terminal: it prints a Google
+   URL, you sign in with the plan's account in a browser and paste the code it shows, then leave agy with `/exit`; the
+   command then prints `agy usage`. Then `sudo systemctl restart sbrain`: the Writer runs on the plan
+   (`gemini-4-hydrogen-low` through `agy -p` headless, which Google permits) and falls back to `gemini-api-key` when
+   Google refuses the plan (signed out, quota). serve reads the plan's five-hour and weekly windows every 5 minutes;
+   `sudo sbrain agy status` shows them. The home is not backed up: after a restore, sign in again. The binary never
+   self-updates (root-owned, `AGY_CLI_DISABLE_AUTO_UPDATE=true`); a new version is a pin bump in `deploy/agy/pin`.
 
 Secrets are plain files readable by the `sbrain` group only (D-226): the service, the CLI and the agent sessions (which
 run as `sbrain`, D-241) read them. They are not in any backup: keep your own copy.
@@ -113,7 +121,7 @@ Alerts 3 and 4 are interrupts. Alerts 1 and 2 go into the daily brief. **The hea
 every 5 minutes while serve runs. Use any push monitor (healthchecks.io, Uptime Kuma, Better Stack): when the pings
 stop, it alerts you. That covers "the box is down" without any code on the box.
 
-**Backups** (nightly 03:30): `pg_dump -Fc`, plus attachments, the cockpit keys, the Lead worktrees and the repo base clones (with the Leads' commits; not the codex homes), in one restic snapshot to
+**Backups** (nightly 03:30): `pg_dump -Fc`, plus attachments, the cockpit keys, the Lead worktrees and the repo base clones (with the Leads' commits; not the codex homes or the agy home), in one restic snapshot to
 `SBRAIN_BACKUP_REPO`. Use an off-box target: `rest:` (ideally rest-server `--append-only`, with
 `SBRAIN_BACKUP_APPEND_ONLY=1`; then pruning runs from elsewhere), `s3:` with object lock, or `sftp:`. Retention is
 7 daily, 4 weekly, 6 monthly.
@@ -125,6 +133,36 @@ stop, it alerts you. That covers "the box is down" without any code on the box.
 - the forward migration.
 
 Then it runs the selftest.
+
+**Moving the memory to another instance** (D-347): `sudo sbrain export --out /root/sbrain-export` writes
+`memory.jsonl` (the claim memory, every owner thread and message) and `knowledge.bundle` (the knowledge repository,
+`git bundle --all`). On the new instance, before serve runs (its database must be empty, and its knowledge directory
+empty, missing or at an older commit of the same repository), `sudo sbrain import /root/sbrain-export` checks the
+bundle's sha256 against the header, restores the repository, loads the database and rebuilds the search index. Sources
+come back paused and agents retired; a deploy defines the agents again. A backup restore is the other path and needs
+none of this.
+
+**Deploying step 4b on a running instance** (D-350): history is absorbed, not triaged (D-348, D-349), but Q-read jobs
+queued before migration 0043 gave each source its activation date are still Q-read jobs. Move them before serve
+starts again:
+
+1. `sudo sbrain pause step 4b` (optional: the migration pauses anyway, and keeps yours), then
+   `sudo sh /srv/sbrain/app/deploy/deploy.sh --no-restart`: serve stops, `sbrain migrate` runs, serve stays stopped.
+2. `sudo sbrain source list`: each real source's `activated` is its first connector run (the backfill of 0043). To set
+   one by hand, `sudo sbrain source add …  --activated-at <iso>` or `--activated-at <iso> [--source <id>]` below.
+3. `sudo sbrain absorb migrate --dry-run`: the Q-reads that would move, the conversations, the Q-reads kept (messages
+   from after the activation), and the pause. Nothing changes.
+4. `sudo sbrain absorb migrate`: one transaction. Every queued Q-read of a message from before its source's activation
+   is deleted, its route record says `absorb`, and its conversation gets one `absorb` job; sbrain is paused (or your
+   pause is marked) and one end job is queued. A second run changes nothing.
+5. `sudo systemctl start sbrain`, then `sudo sbrain selftest`. serve starts paused: the absorb pass runs (one memory
+   session per conversation slice, then each source's STYLE.md pass); Q-read, inbound sessions, the heartbeat, missions
+   and the curator wait. Your own conversations with the agents work. `sudo sbrain absorb status` shows the progress
+   (`absorbed n/m` per source, the jobs left, the pause).
+6. When the last absorb job ends, the end job clears the pause (audit actor `system:absorb`). A pause you set again
+   meanwhile is kept, and a halt stops the pass like everything else. The Q-reads of newer messages then run.
+7. The first brief after the pass lists the recent unanswered asks found in history (the 30 days before each source's
+   activation).
 
 **The nightly live run** (04:30) plays the main flow with live models (its tokens counted, never capped, D-315), the fixture
 Lead and a mock Telegram, on a scratch database. It sends nothing to anyone.

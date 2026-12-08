@@ -5,15 +5,23 @@
 //     L0 purity holds for a corrected directive.
 // Runs only with SBRAIN_TEST_DATABASE_URL.
 
+import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { m0Registry } from '../src/gate/actions.js';
 import { confirmClaims, correctClaim, l0Directives, proposeClaim, rejectClaims } from '../src/gate/claims.js';
 import { openSession, propose, runOutbox, type GateDeps } from '../src/gate/gateway.js';
 import { exportMemory, importMemory, parseExport } from '../src/gate/portability.js';
 import { runMemory } from '../src/cli/memory.js';
+import { BUNDLE_FILE, MEMORY_FILE, runExport, runImport } from '../src/cli/memory-ops.js';
+import { ensureKnowledgeRepo } from '../src/harness/knowledge.js';
+import { commitPaths } from '../src/orch/knowledge.js';
 import type { Sql } from '../src/core/db.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
+import { drafting } from './support/drafts.js';
 
 const deps: GateDeps = {
   registry: m0Registry(),
@@ -68,7 +76,7 @@ async function claimGraph(sql: Sql): Promise<unknown> {
         'transitions', (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM claim_transitions t),
         'l0', (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM l0_directives l),
         'corrections', (SELECT jsonb_agg(to_jsonb(c) ORDER BY c.lineage_id) FROM claim_lineage_corrections c),
-        'commitments', (SELECT jsonb_agg(to_jsonb(k) - 'case_id' ORDER BY k.id) FROM commitments k),
+        'commitments', (SELECT jsonb_agg(to_jsonb(k) ORDER BY k.id) FROM commitments k),
         'session_agents', (SELECT jsonb_agg(jsonb_build_object('id', s.id, 'agent', s.agent_id, 'origin_channel', s.origin_channel) ORDER BY s.id)
                            FROM sessions s WHERE s.id IN (SELECT created_session FROM claims))) AS g`;
     return g?.g;
@@ -208,14 +216,14 @@ describe.skipIf(!TEST_DB_URL)('memory operations (live database)', () => {
       // a bound commitment: the send runs at once (D-318), then the owner confirms its claim (an external ask →
       // owner_confirmed, unclean)
       const ask = await event(sql, 'Could we support the new scheduling strategy by Friday?', 'external', base.alex);
-      const [c] = await sql<{ id: string }[]>`
-        INSERT INTO cases (domain, thread_key, ask_hash, source_event, sender_id) VALUES ('synthetic', 'sim:runtime:1', '\\x02', ${ask}, ${base.alex}) RETURNING id`;
-      const cos = await openSession(sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', caseId: c?.id ?? null });
-      const pr = await propose(sql, deps, { sessionId: cos.id, caseId: c?.id ?? null, what: 'Alex asks', why: 'Direct ask', recommend: 'Reply',
-        actions: [
+      const cos = await openSession(sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
+      await sql`INSERT INTO runs (session_id, agent_id, runtime, trigger_kind, trigger_ref, tree_id, prompt_bundle_sha, context_manifest, status)
+                VALUES (${cos.id}, 'cos', 'agent', 'inbound', ${ask}, ${cos.treeId}, ${'0'.repeat(64)}, '{}', 'running')`;
+      const pr = await propose(sql, deps, { sessionId: cos.id, what: 'Alex asks', why: 'Direct ask', recommend: 'Reply',
+        actions: await drafting(sql, cos.id, [
           { type: 'chat.send', params: { channel: 'runtime', thread_key: 'sim:runtime:1', text: 'Yes, by Friday.' } },
           { type: 'commitment.record', params: { side: 'me', text: 'support scheduling strategy X', due_at: '2026-12-04T17:00:00Z', thread_key: 'sim:runtime:1' } },
-        ] });
+        ]) });
       if (!pr.ok) throw new Error(pr.reason);
       await runOutbox(sql, deps);
       const [bound] = await sql<{ claim_id: string }[]>`SELECT claim_id FROM proposal_claims WHERE proposal_id = ${pr.proposalId}`;
@@ -231,7 +239,9 @@ describe.skipIf(!TEST_DB_URL)('memory operations (live database)', () => {
 
       // A resumable engine session is a cache of this host (D-277): never exported, so the round trip is unchanged.
       // Nor is the lane its transcript lives on (D-287).
-      await sql`UPDATE threads SET engine_session_id = gen_random_uuid(), engine_lane = 'claude-b'`;
+      // Nor is a thread's frozen pack (D-338): rebuilt at the imported thread's next turn.
+      await sql`UPDATE threads SET engine_session_id = gen_random_uuid(), engine_lane = 'claude-b', pack = 'a frozen pack',
+                pack_hash = ${'a'.repeat(64)}, pack_commit = ${'b'.repeat(40)}, pack_items = '{SOUL.md}'`;
       // Export, import into a fresh database, export again.
       const first = await exportMemory(sql);
       const text = `${first.lines.join('\n')}\n`;
@@ -239,10 +249,12 @@ describe.skipIf(!TEST_DB_URL)('memory operations (live database)', () => {
       expect(first.counts).toMatchObject({ agent: 2, thread: 3, source: 1, message: 3, entity_alias: 2 });
       expect(text).not.toContain('engine_session_id');
       expect(text).not.toContain('engine_lane');
+      expect(text).not.toContain('pack_hash');
+      expect(text).not.toContain('a frozen pack');
       expect(first.counts.session).toBeGreaterThanOrEqual(3);
       expect(first.counts.commitment).toBeGreaterThanOrEqual(2);
       const header = JSON.parse(first.lines[0] ?? '{}') as Record<string, unknown>;
-      expect(header).toMatchObject({ type: 'header', format: 'sbrain.memory.jsonl', version: 1, domain: null });
+      expect(header).toMatchObject({ type: 'header', format: 'sbrain.memory.jsonl', version: 2, domain: null, knowledge: null });
       expect(parseExport(text).rows.get('claim')?.length).toBe(first.counts.claim);
 
       const fresh = await freshDb();
@@ -280,17 +292,26 @@ describe.skipIf(!TEST_DB_URL)('memory operations (live database)', () => {
         await fresh.drop();
       }
 
-      // An export written before 0014 carries `integrity` on its session and event lines (and nothing else that is
-      // gone), and before 0017 the agent sessions' runtime `harness`: it still imports, and re-exports as today's
-      // format (D-256, D-277).
-      const legacy = text.split('\n').map((l) => {
+      // A version 1 export (D-210: no `knowledge` in its header) still imports. An export written before 0014 carries `integrity` on its session and event lines (and nothing else that is
+      // gone), before 0017 the agent sessions' runtime `harness`, and before 0030 the scopes `pro` and `perso`: it
+      // still imports, and re-exports as today's format (D-256, D-277, D-326).
+      expect(text).toContain('"scope":"main"');
+      const legacy = text.split('\n').map((l, i) => {
         if (l === '') return l;
+        l = l.replaceAll('"scope":"main"', i % 2 === 0 ? '"scope":"pro"' : '"scope":"perso"');
         const row = JSON.parse(l) as Record<string, unknown>;
+        if (row['type'] === 'header') {
+          const { knowledge: _k, ...v1 } = row;
+          return JSON.stringify({ ...v1, version: 1 });
+        }
         if (row['type'] === 'agent' && row['runtime'] === 'agent') return JSON.stringify({ ...row, runtime: 'harness' });
         return row['type'] === 'session' || row['type'] === 'event' ? JSON.stringify({ ...row, integrity: 'untrusted' }) : l;
       }).join('\n');
       expect(legacy).toContain('"integrity":"untrusted"');
       expect(legacy).toContain('"runtime":"harness"');
+      expect(legacy).toContain('"scope":"pro"');
+      expect(legacy).toContain('"version":1');
+      expect(legacy).not.toContain('"scope":"main"');
       const older = await freshDb();
       try {
         expect((await importMemory(older.sql, legacy)).counts.claim).toBe(first.counts.claim);
@@ -299,6 +320,96 @@ describe.skipIf(!TEST_DB_URL)('memory operations (live database)', () => {
         await older.drop();
       }
     }, 30_000); // two fresh databases and two full exports: ~3 s alone, past the 5 s default under the full suite's load
+
+    it('export --out → import <dir> → export: the knowledge repository and every message round-trip (D-347)', async () => {
+      const root = mkdtempSync(join(tmpdir(), 'sbrain-export-'));
+      const git = (dir: string, ...args: string[]) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8' }).trim();
+      const lines: string[] = [];
+      const io = { out: (l: string) => void lines.push(l), err: (l: string) => void lines.push(l) };
+      const fresh = await freshDb();
+      const other = await freshDb();
+      try {
+        const k1 = join(root, 'k1');
+        expect(ensureKnowledgeRepo(k1).error).toBeNull();
+        mkdirSync(join(k1, 'notes'), { recursive: true });
+        writeFileSync(join(k1, 'notes/2026-12-01-thread.md'), '# A thread\n\n## Decided\n\nThe cache stays out of v1.\n');
+        expect(await commitPaths(k1, ['notes/2026-12-01-thread.md'], 'a note')).not.toBeNull();
+        // A conversation no claim cites: version 1 left it behind, version 2 carries it whole. Its pack does not travel.
+        const [t] = await db.sql<{ id: string }[]>`
+          INSERT INTO threads (agent_id, surface, domain, pack, pack_hash, pack_commit, pack_items)
+            VALUES ('pl:runtime', 'chat', 'synthetic', 'another frozen pack', ${'c'.repeat(64)}, ${'d'.repeat(40)}, '{SOUL.md}') RETURNING id`;
+        await db.sql`INSERT INTO messages (thread_id, seq, author, text) VALUES (${t?.id ?? null}, 1, 'owner', 'How is the cache going?'),
+                     (${t?.id ?? null}, 2, 'agent', 'Slowly: the p99 is still 40ms.')`;
+
+        const e1 = join(root, 'e1');
+        expect(await runExport(['--out', e1], db.sql, io, { knowledgeDir: k1 })).toBe(0);
+        const text1 = readFileSync(join(e1, MEMORY_FILE), 'utf8');
+        const h1 = JSON.parse(text1.split('\n', 1)[0] ?? '{}') as { version: number; counts: Record<string, number>;
+          knowledge: { head: string; ref: string; bundle_sha256: string } };
+        expect(h1.version).toBe(2);
+        expect(h1.knowledge.head).toBe(git(k1, 'rev-parse', 'HEAD'));
+        expect(h1.knowledge.ref).toBe(git(k1, 'symbolic-ref', 'HEAD'));
+        expect(existsSync(join(e1, BUNDLE_FILE))).toBe(true);
+        const [all] = await db.sql<{ n: number; t: number }[]>`SELECT (SELECT count(*)::int FROM messages) AS n, (SELECT count(*)::int FROM threads) AS t`;
+        expect(h1.counts['message']).toBe(all?.n);
+        expect(h1.counts['thread']).toBe(all?.t);
+        expect(text1).toContain('Slowly: the p99 is still 40ms.');
+        expect(text1).not.toContain('another frozen pack');
+
+        // Into an empty instance: no repository at all.
+        const k2 = join(root, 'k2');
+        expect(await runImport([e1], fresh.sql, io, { knowledgeDir: k2 }), lines.join('\n')).toBe(0);
+        expect(git(k2, 'rev-parse', 'HEAD')).toBe(h1.knowledge.head);
+        expect(git(k2, 'status', '--porcelain')).toBe('');
+        expect(readFileSync(join(k2, 'notes/2026-12-01-thread.md'), 'utf8')).toContain('The cache stays out of v1.');
+        // The search index is rebuilt from the restored HEAD; the pack is rebuilt at the thread's next turn.
+        const [ix] = await fresh.sql<{ n: number; head: string }[]>`
+          SELECT count(*)::int AS n, (SELECT head FROM knowledge_index) AS head FROM knowledge_files WHERE path = 'notes/2026-12-01-thread.md'`;
+        expect(ix).toEqual({ n: 2, head: h1.knowledge.head });
+        expect(await fresh.sql`SELECT count(*)::int AS n FROM threads WHERE pack IS NOT NULL`).toEqual([{ n: 0 }]);
+
+        // Export again: the same lines and the same HEAD. The bundle's own bytes are git's pack, which need not be
+        // byte-stable across repositories, so its sha is the one field that may differ.
+        const e2 = join(root, 'e2');
+        expect(await runExport(['--out', e2], fresh.sql, io, { knowledgeDir: k2 })).toBe(0);
+        const text2 = readFileSync(join(e2, MEMORY_FILE), 'utf8');
+        const h2 = JSON.parse(text2.split('\n', 1)[0] ?? '{}') as typeof h1;
+        expect({ ...h2, knowledge: { ...h2.knowledge, bundle_sha256: '' } }).toEqual({ ...h1, knowledge: { ...h1.knowledge, bundle_sha256: '' } });
+        expect(text2.split('\n').slice(1)).toEqual(text1.split('\n').slice(1));
+
+        // A second import is refused, the repository untouched; so is a bundle that is not the one the header names, and
+        // a repository with history of its own.
+        expect(await runImport([e1], fresh.sql, io, { knowledgeDir: k2 })).toBe(1);
+        expect(lines.at(-1)).toMatch(/import refused: memory import needs an empty database/);
+        const k3 = join(root, 'k3');
+        expect(ensureKnowledgeRepo(k3).error).toBeNull();
+        writeFileSync(join(k3, 'USER.md'), '# The owner\n\nAnother instance.\n');
+        expect(await commitPaths(k3, ['USER.md'], 'its own history')).not.toBeNull();
+        const own = git(k3, 'rev-parse', 'HEAD');
+        expect(await runImport([e1], other.sql, io, { knowledgeDir: k3 })).toBe(1);
+        expect(lines.at(-1)).toMatch(/import refused: the knowledge repository .* has history the export does not/);
+        expect(git(k3, 'rev-parse', 'HEAD')).toBe(own);
+        expect(git(k3, 'for-each-ref', 'refs/sbrain-import/')).toBe('');
+        writeFileSync(join(e2, BUNDLE_FILE), 'not a bundle');
+        expect(await runImport([e2], other.sql, io, { knowledgeDir: join(root, 'k4') })).toBe(1);
+        expect(lines.at(-1)).toMatch(/import refused: .* \(sha256 differs\)/);
+        expect(existsSync(join(root, 'k4'))).toBe(false);
+        expect(await other.sql`SELECT count(*)::int AS n FROM claims`).toEqual([{ n: 0 }]);
+        // A repository at an ancestor of the export's HEAD moves forward, its uncommitted files kept.
+        const k5 = join(root, 'k5');
+        execFileSync('git', ['clone', '-q', k1, k5]);
+        git(k5, 'reset', '-q', '--hard', 'HEAD~1');
+        writeFileSync(join(k5, 'scratch.md'), 'not committed yet\n');
+        expect(await runImport([e1], other.sql, io, { knowledgeDir: k5 }), lines.join('\n')).toBe(0);
+        expect(git(k5, 'rev-parse', 'HEAD')).toBe(h1.knowledge.head);
+        expect(git(k5, 'status', '--porcelain')).toBe('?? scratch.md');
+        expect(existsSync(join(k5, 'notes/2026-12-01-thread.md'))).toBe(true);
+      } finally {
+        await fresh.drop();
+        await other.drop();
+        rmSync(root, { recursive: true, force: true });
+      }
+    }, 30_000);
 
     it('a domain export keeps whole lineages of that domain only', async () => {
       const r = await exportMemory(db.sql, { domain: 'nope' });

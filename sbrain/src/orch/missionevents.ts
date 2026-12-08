@@ -59,6 +59,8 @@ export function eventColumns(e: AgentRunEvent): Omit<MissionEventRow, 'run_id' |
     case 'tool_call': return { ...none, kind: e.kind, tool: bounded(e.name, 200), item_type: bounded(e.item, 64) };
     case 'rerouted': return { ...none, kind: e.kind, from_model: bounded(e.from, 100), model: bounded(e.to, 100), status: bounded(e.reason, 64) };
     case 'finished': return { ...none, kind: e.kind, is_error: e.isError, status: bounded(e.status, 64) };
+    case 'compacted': return { ...none, kind: e.kind, status: bounded(e.trigger, 64),
+      input_tokens: e.preTokens === undefined ? null : count(e.preTokens) };
     case 'usage': return { ...none, kind: e.kind, model: bounded(e.usage.model ?? undefined, 100),
       input_tokens: count(e.usage.inputTokens), output_tokens: count(e.usage.outputTokens),
       cache_read_tokens: count(e.usage.cacheReadTokens), cache_write_tokens: count(e.usage.cacheWriteTokens) };

@@ -31,7 +31,7 @@ const TZ = 'Europe/Paris';
 
 const content = (over: Partial<BriefContent> = {}): BriefContent => ({
   date: '2026-12-02', timeZone: TZ, now: new Date('2026-12-02T07:30:00Z'), since: new Date('2026-12-01T07:30:00Z'), synthetic: false,
-  decisions: [], dueMe: [], dueThem: [], newCommitments: [], asks: [], confirmable: [],
+  dueMe: [], dueThem: [], newCommitments: [], asks: [], confirmable: [],
   more: { newCommitments: 0, asks: 0, confirmable: 0 },
   counts: { unrouted: 0, briefed: 0, briefedWhat: [], silent: 0, events: 0, failures: 0, tokens: 0, lastNeeded: null },
   lanes: [],
@@ -46,10 +46,7 @@ describe('brief wording (pure)', () => {
   });
 
   it('never more than 12 lines, numbered items for the buttons, "+k more" past three', () => {
-    const many = Array.from({ length: 9 }, (_, i) => ({ proposalId: `00000000-0000-0000-0000-00000000000${i}`, what: `Card ${i}`,
-      respondBy: new Date('2026-12-02T16:30:00Z') }));
     const r = renderBrief(content({
-      decisions: many,
       dueMe: [{ commitmentId: 'k1', text: 'Support the new scheduling strategy', who: 'Alex', dueAt: new Date('2026-12-04T17:00:00Z'), overdue: false, follow: false }],
       dueThem: [{ commitmentId: 'k2', text: 'Send the perf numbers', who: 'Sam', dueAt: new Date('2026-12-01T17:00:00Z'), overdue: true, follow: false }],
       newCommitments: [{ claimId: 'c1', commitmentId: null, text: 'look into the flaky test', dueAt: null }],
@@ -64,19 +61,22 @@ describe('brief wording (pure)', () => {
     expect(lines.length).toBeLessThanOrEqual(BRIEF_MAX_LINES);
     expect(lines).toEqual([
       'Brief · Wed 2 Dec',
-      'Decide (9): Card 0 (by Wed 17:30); Card 1 (by Wed 17:30); Card 2 (by Wed 17:30); +6 more',
       'Due from you (1): Support the new scheduling strategy (Alex) · Fri 4 Dec',
       'Waiting on them (1): OVERDUE Send the perf numbers (Sam) · Tue 1 Dec',
-      'New commitments you made (1): [4] look into the flaky test · undated',
-      'Asks that may be for you (3): [5] Bob: "can someone check the release?" (unverified sender); +2 more next time',
+      'New commitments you made (1): [1] look into the flaky test · undated',
+      'Asks that may be for you (3): [2] Bob: "can someone check the release?" (unverified sender); +2 more next time',
       'To confirm (1): decision: Ship round-robin first',
       'Also: 3 held for the brief (A; B; …) · 14 handled silently · 2 unrouted',
       'Lanes: claude-a 5h 42% (resets Wed 13:00)',
-      '9 decisions waiting · 0 events, 0 failures, 0 plan tokens',
+      'Nothing needed you since Tue 08:30 · 0 events, 0 failures, 0 plan tokens',
     ]);
-    // Only the three decisions the text shows are items, so a large backlog never overflows brief_items.n (1–99).
-    expect(r.items.map((i) => `${i.n}:${i.kind}`)).toEqual(['1:decision', '2:decision', '3:decision', '4:new_commitment', '5:ask',
-      '6:confirmable']);
+    expect(r.items.map((i) => `${i.n}:${i.kind}`)).toEqual(['1:new_commitment', '2:ask', '3:confirmable']);
+  });
+
+  it('the curator\'s "To check" items get a line of their own (D-346); none, no line', () => {
+    const r = renderBrief(content({ toCheck: ['2026-12-01: the dentist is Tuesday or Thursday?', 'acme: API v1 or v2?'] }));
+    expect(r.text.split('\n')).toContain('To check (2): 2026-12-01: the dentist is Tuesday or Thursday?; acme: API v1 or v2?');
+    expect(renderBrief(content()).text).not.toContain('To check');
   });
 
   it('callback data round-trips, stays under 64 bytes, and Confirm is item 0 only', () => {
@@ -127,7 +127,7 @@ describe.skipIf(!TEST_DB_URL)('daily brief (live database, mock Telegram)', () =
       killAll: () => 0, pollTimeoutSec: 0, retryMs: 10 });
     const unwired = async (): Promise<never> => { throw new Error('not in this test'); };
     deps = { sql: db.sql, gate, now: () => now,
-      steps: { qreader: { classify: async (e) => script(e) }, consulter: { consult: unwired }, cos: { caseStep: unwired },
+      steps: { qreader: { classify: async (e) => script(e) },
         writer: { draft: unwired }, notifier: { deliver: async (n) => notifierResult(await deliver(ddeps, n.id)) } } };
     bdeps = { sql: db.sql, gate, now: () => now, notifier: deps.steps.notifier };
   });
@@ -188,7 +188,7 @@ describe.skipIf(!TEST_DB_URL)('daily brief (live database, mock Telegram)', () =
     expect(n).toMatchObject({ tier: 'decide', delivery: 'now' });
   });
 
-  it('taps: ok confirms, fix drops, handle opens a case; each once, bound to the brief and its message', async () => {
+  it('taps: ok confirms, fix drops, handle hands the ask to an inbound session; each once, bound to the brief and its message', async () => {
     const [n] = await db.sql<{ telegram_msg_id: string; brief: string }[]>`
       SELECT telegram_msg_id, substring(dedup_key FROM 7) AS brief FROM notifications WHERE kind = 'brief'`;
     const msgId = Number(n!.telegram_msg_id);
@@ -216,14 +216,13 @@ describe.skipIf(!TEST_DB_URL)('daily brief (live database, mock Telegram)', () =
     expect((edit?.params['reply_markup'] as { inline_keyboard: { text: string }[][] }).inline_keyboard.map((r) => r.map((x) => x.text)))
       .toEqual([['handle 3']]);
 
-    // [handle]: the ask the triage sent to the brief opens a case once the owner says so.
-    expect(await db.sql`SELECT 1 FROM cases`).toHaveLength(0);
-    expect(await tap(briefCallbackData('handle', b.id, 3, b.renderedHash), msgId)).toMatch(/a case is open/);
-    await drain(['case.open']);
-    const cases = await db.sql<{ source_event: string; state: string }[]>`SELECT source_event, state FROM cases`;
-    expect(cases).toHaveLength(1);
-    expect(cases[0]?.source_event).toBe(items[2]?.event_id);
+    // [handle]: the ask the triage sent to the brief goes to an inbound session once the owner says so (D-327).
+    const inbound = () => db.sql<{ event_id: string }[]>`SELECT payload->>'event_id' AS event_id FROM jobs WHERE task = 'inbound'`;
+    expect(await inbound()).toHaveLength(0);
+    expect(await tap(briefCallbackData('handle', b.id, 3, b.renderedHash), msgId)).toMatch(/the main agent is on it/);
+    expect((await inbound()).map((j) => j.event_id)).toEqual([items[2]?.event_id]);
     expect(await tap(briefCallbackData('handle', b.id, 3, b.renderedHash), msgId)).toMatch(/Already handled/);
+    expect(await inbound()).toHaveLength(1);
   });
 
   it('the next brief lists only what is new; Confirm bulk-confirms owner decisions and leaves the rest', async () => {

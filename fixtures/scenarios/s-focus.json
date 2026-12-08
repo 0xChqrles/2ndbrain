@@ -1,18 +1,63 @@
 {
   "v": 1,
-  "about": "S-focus (ROADMAP.md §15.1; INTERFACE §11.3; D-184, D-186, D-318): the owner sends /focus 2h. During the block two asks are answered at once (no approval cards, D-318; the first with the Lead's answer: orch waits for it, D-317) and a mission-style system alert arrives; what the owner is told about them (the done notifications and the alert) is held. When the block ends at 12:02 the held items arrive as one stack: a header line, then each item.",
+  "about": "S-focus (ROADMAP.md §15.1; INTERFACE §11.3; D-184, D-186, D-327): the owner sends /focus 2h. During the block two asks are handled at once by their inbound sessions (no approval cards, D-318), each telling the owner what it did with notify_owner, and a mission-style system alert arrives; what the owner is told (the two agent notes and the alert) is held. When the block ends at 12:02 the held items arrive as one stack: a header line, then each item.",
   "refs": [
     "ROADMAP.md §15.1 S-focus",
     "§15.6 M3",
     "INTERFACE §11.3",
     "D-184",
     "D-186",
-    "D-188",
-    "D-318"
+    "D-318",
+    "D-327"
   ],
   "start": "2026-12-01T09:02:00Z",
-  "lead": {
-    "reply_file": "scenarios/leads/runtime-priority.json"
+  "sessions": {
+    "main": {
+      "calls": [
+        {
+          "tool": "message_draft",
+          "args": {
+            "reply_to": "{{event}}",
+            "brief": "Yes, the new scheduling strategy is feasible by Friday."
+          }
+        },
+        {
+          "tool": "message_send",
+          "args": {
+            "draft_id": "{{draft_id}}"
+          }
+        },
+        {
+          "tool": "notify_owner",
+          "args": {
+            "text": "Replied to Alex in #runtime: the new scheduling strategy by Friday is feasible."
+          }
+        }
+      ]
+    },
+    "notes": {
+      "calls": [
+        {
+          "tool": "message_draft",
+          "args": {
+            "reply_to": "{{event}}",
+            "brief": "The owner will look at the release notes before 1pm."
+          }
+        },
+        {
+          "tool": "message_send",
+          "args": {
+            "draft_id": "{{draft_id}}"
+          }
+        },
+        {
+          "tool": "notify_owner",
+          "args": {
+            "text": "Alex asks you to sign off the release notes by 1pm today; I told him you would look before then."
+          }
+        }
+      ]
+    }
   },
   "steps": [
     {
@@ -37,11 +82,6 @@
       }
     },
     {
-      "lead_reply": {
-        "case": "main"
-      }
-    },
-    {
       "alert": {
         "what": "Mission m-12 is blocked: CI fails on main",
         "why": "Its runner needs a decision on the flaky test."
@@ -62,19 +102,23 @@
         "notified": {
           "held": 3
         },
-        "case": [
+        "inbound": [
           {
             "of": "main",
-            "state": "done",
-            "revision": 0,
-            "consult_status": "answered"
+            "runs": [
+              "ok"
+            ]
           },
           {
             "of": "notes",
-            "state": "done",
-            "respond_by": "2026-12-01T10:31:00.000Z"
+            "runs": [
+              "ok"
+            ]
           }
-        ]
+        ],
+        "outbox": {
+          "count": 2
+        }
       }
     },
     {
@@ -82,7 +126,7 @@
     },
     {
       "expect": {
-        "name": "nothing breaks through: a done notification has no reply due",
+        "name": "nothing breaks through: an agent's note is not urgent",
         "cards": 0,
         "notified": {
           "held": 3,
@@ -101,9 +145,9 @@
           "held": 0,
           "delivered": [
             "stack",
-            "done",
+            "agent",
             "system",
-            "done"
+            "agent"
           ]
         },
         "messages_match": [

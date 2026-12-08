@@ -11,9 +11,13 @@ const SRC = fileURLToPath(new URL('../src/', import.meta.url));
 
 /** Table → the only src/ directories allowed to INSERT, UPDATE or DELETE it. */
 const OWNER: Readonly<Record<string, string | readonly string[]>> = {
-  sessions: 'gate/', agent_messages: 'gate/', proposals: 'gate/', actions: 'gate/', approvals: 'gate/',
-  approval_uses: 'gate/', executions: 'gate/', audit_log: 'gate/', system_flags: 'gate/', owner_settings: 'gate/',
+  sessions: 'gate/', proposals: 'gate/', actions: 'gate/',
+  executions: 'gate/', audit_log: 'gate/', system_flags: 'gate/', owner_settings: 'gate/',
   sim_outbox: 'gate/',
+  // Writer drafts (D-333): stored by the `message_draft` tool (gate/drafts.ts); orch only runs the Writer.
+  message_drafts: 'gate/',
+  // The owner's draft reviews (D-353): written by the review card's taps (gate/review.ts) and the import.
+  send_lessons: 'gate/',
   // Sources: authorized and revoked through the gate only (§7.2; revocation D-195). The sim row is a migration seed.
   sources: 'gate/',
   ledger: 'llmproxy/', plan_windows: 'llmproxy/',
@@ -21,24 +25,30 @@ const OWNER: Readonly<Record<string, string | readonly string[]>> = {
   raw_inbound: 'conn/', source_cursors: 'conn/', attachments: 'conn/',
   // The notifier decides and inserts (orch); the cockpit writes only the delivery fields (docs/m0-runtime.md).
   notifications: ['orch/', 'cockpit/'],
-  // Orch (docs/m0-runtime.md): its queue, the pipeline's records, cases, the entity directory and step runs.
-  jobs: 'orch/', events: 'orch/', event_stages: 'orch/', cases: 'orch/', case_transitions: 'orch/', entities: 'orch/',
+  // Orch (docs/m0-runtime.md): its queue, the pipeline's records, the entity directory and step runs.
+  jobs: 'orch/', events: 'orch/', event_stages: 'orch/', entities: 'orch/',
   entity_aliases: 'orch/', runs: 'orch/',
-  // Agent definitions: the synthetic world's seed (orch/world.ts) and `sbrain project add` (orch/projects.ts, #32).
-  agents: 'orch/',
+  // Agent definitions: the synthetic world's seed (orch/world.ts) and `sbrain project add` (orch/projects.ts, #32); the
+  // voice eval's `judge` step agent, in its scratch database only (cli/eval/voice.ts, D-351).
+  agents: ['orch/', 'cli/eval/'],
   // The CLI's dev clock (`sbrain sim clock`).
   sim_clock: 'cli/',
   // Memory (M2, §8.4): claims are written only by claim_insert / claim_transition (SQL guard trigger); bound claims
   // and their links by the gate; the owner's observed commitments (S-own) and threads, messages, recaps by orch.
   claims: [], claim_evidence: [], claim_transitions: [], proposal_claims: 'gate/', commitments: ['gate/', 'orch/'],
   threads: 'orch/', messages: 'orch/', recaps: ['orch/', 'gate/'],
+  // The knowledge repository's search index (D-336): a cache orch rebuilds from git (orch/knowledge.ts); forget deletes
+  // the sections that copy a forgotten fragment in its own transaction (gate/forget.ts, D-351 (6)).
+  knowledge_files: ['orch/', 'gate/'], knowledge_index: 'orch/',
   // The daily brief (M3, issue #28): built, and its items decided, by orch.
   briefs: 'orch/', brief_items: 'orch/',
   // Missions (§10.1, D-277): queued by the `mission_start` MCP tool. The agent session tools (gate/mcp.ts) write no
-  // orch table themselves: missions, their jobs, `notify_owner`'s notifications and `case_update`'s transitions are
+  // orch table themselves: missions, their jobs and `notify_owner`'s notifications are
   // written by orch's hooks (orch/agenttools.ts), so the rows above keep their single writer (plan G10, updated on
   // purpose with commit 15).
   missions: 'orch/',
+  // Handoffs to a Project Lead (D-340): written by the `handoff` hook, consumed by the Lead's next thread (orch/pack.ts).
+  handoffs: 'orch/',
   // A mission session's driver events, metadata only (D-308): the best-effort writer orch/missionevents.ts.
   mission_events: 'orch/',
   // The CoS heartbeat's rows (D-281): written by the tick, with its job (orch/heartbeat.ts).
@@ -61,8 +71,8 @@ function gateTableWrites(source: string): string[] {
 
 describe('writer matrix', () => {
   it('detects writes in any casing and spacing', () => {
-    expect(gateTableWrites('await tx`insert   into approvals (x)`; UPDATE executions SET')).toEqual(['approvals', 'executions']);
-    expect(gateTableWrites('SELECT * FROM approvals')).toEqual([]);
+    expect(gateTableWrites('await tx`insert   into proposals (x)`; UPDATE executions SET')).toEqual(['proposals', 'executions']);
+    expect(gateTableWrites('SELECT * FROM proposals')).toEqual([]);
   });
 
   it('only the owning module writes each guarded table', () => {

@@ -12,7 +12,10 @@
 //                       same guarded UPDATE, a line in the mission's Telegram topic, then one agent session (runStep:
 //                       agent `mission`, trigger `mission`, the mission's id, on the pinned lane) with the brief;
 //                       its driver events and usage go to mission_events, metadata only, best-effort (D-308).
-//                       running → reviewing (the session answered: its last message is the report) or failed, the
+//                       Its last message is the JSON object of SESSION_NOTE_SCHEMA (D-344): `report` is the mission's
+//                       report, the rest its note, which the `note` job enqueued with the run's output commits under
+//                       notes/ (a Project Lead's mission under projects/<slug>/notes/, so the Lead's next pack lists it).
+//                       running → reviewing (the session answered: its last message's report) or failed, the
 //                       report stored and the next job queued in one transaction: `mission.xreview` when the mission
 //                       committed code in its worktree (and was not halted), else `mission.report`; a line in the topic
 //   missionXreviewStage the cross-vendor review (§10.7, plan M4, D-309): the other vendor than the author's (Codex's
@@ -21,7 +24,7 @@
 //                       vendor; every such lane refused by its vendor defers the job until the first reopening (D-316:
 //                       the review waits, it is never dropped). The review (reviewed, skipped or failed) is stored in missions.review and `mission.report` queued in
 //                       one transaction; a line in the topic. Like every background session, never run twice
-//   missionReportStage  the owning agent (a Lead, or the CoS) gets one background session with the report, tells the
+//   missionReportStage  the owning agent (a Lead, or the main agent) gets one background session with the report, tells the
 //                       owner what matters (notify_owner) and follows up; reviewing → done, or `unreviewed` when that
 //                       session failed or was interrupted (a line in the topic says so; D-282)
 //   missionSweep        the minute sweep: a mission still queued or running whose `mission.run` job ended (out of
@@ -53,18 +56,19 @@ import { projectOfLead } from '../core/agents.js';
 import type { Db } from '../core/db.js';
 import type { JsonObject } from '../core/hash.js';
 import { isClaudeLane, type Lane } from '../core/lanes.js';
-import { MissionBrief, MissionReport, MissionReview, XReviewAnswer } from '../core/protocol.js';
+import { MissionBrief, MissionReport, MissionReview, parseSessionNote, XReviewAnswer } from '../core/protocol.js';
 import { l0Directives } from '../gate/claims.js';
 import { SESSION_IDLE_MS } from '../harness/driver.js';
 import { isHalted } from '../gate/gateway.js';
 import { DeferJobError, enqueue, PermanentJobError } from './jobs.js';
 import { missionEventWriter } from './missionevents.js';
+import { enqueueSessionNote, SESSION_NOTE_SCHEMA } from './notes.js';
 import { notifierDeps, notify } from './notifier.js';
-import { agentConversationDomain } from './ownerturn.js';
+import { ownerConversationDomain } from './ownerturn.js';
 import { outputJsonSchema, type StepTarget } from '../runner/engine.js';
 import { MISSION_ROUTE_NAME, REVIEW_ROUTE_NAME } from '../runner/models.js';
 import type { AgentRunEngine, AgentRunPort, MissionWorkspace } from './ports.js';
-import { activationState, deferUntilRoom, haltedActivation, noRoomText, runStep, targetOf, type OrchDeps } from './support.js';
+import { activationState, deferUntilRoom, haltedActivation, loadOwnerSettings, noRoomText, runStep, targetOf, type OrchDeps } from './support.js';
 
 /** The agent id every mission's session runs as (system/agents/mission.md); the mission's id is its run's trigger. */
 export const MISSION_AGENT = 'mission';
@@ -127,7 +131,7 @@ interface MissionPin {
 async function missionPick(deps: OrchDeps, m: MissionRow): Promise<MissionPin | null> {
   if (!deps.picker) return null;
   // A session runs on the claude binary or a codex app-server: never a Gemini lane, whatever models.yaml lists.
-  const p = await deps.picker.pick({ route: MISSION_ROUTE, prefer: m.lane, exclude: ['gemini-api'] });
+  const p = await deps.picker.pick({ route: MISSION_ROUTE, prefer: m.lane, exclude: ['gemini-api', 'gemini-plan'] });
   if (p.kind === 'queue') {
     deps.log?.info('mission waits for a lane with room', { mission: m.id, until: p.until?.toISOString() ?? null });
     throw deferUntilRoom(noRoomText(MISSION_AGENT, MISSION_ROUTE, p), p.until);
@@ -161,12 +165,12 @@ async function missionDomain(sql: Db, m: MissionRow): Promise<string> {
     const [s] = await sql<{ domain: string }[]>`SELECT domain FROM sessions WHERE id = ${m.created_by_session}`;
     if (s) return s.domain;
   }
-  return agentConversationDomain(sql, m.owner_agent);
+  return ownerConversationDomain(sql);
 }
 
 /**
  * The project whose directives a mission's sessions get: its owner's when that is a Project Lead (`pl:<project>`, the
- * project entity by its alias, as serve/agentrun.ts finds its repo), else none (the CoS, Lead Pro, Lead Perso).
+ * project entity by its alias, as serve/agentrun.ts finds its repo), else none (the main agent).
  */
 export async function ownerProjectId(sql: Db, ownerAgent: string): Promise<string | null> {
   const slug = projectOfLead(ownerAgent);
@@ -196,9 +200,11 @@ export function missionPrompt(m: { id: string; owner_agent: string; created_by_a
     'Brief:',
     brief.brief,
     '',
-    `Work until the brief is done or you are blocked. Your last message is your report to ${m.owner_agent}: what you did,`,
-    'what you found, where the work is (files, branch, commits, PR), and what is left. If you need the owner, say so',
-    'with notify_owner and say in the report what you are waiting for.',
+    'Work until the brief is done or you are blocked. Your last message is the JSON object the output schema asks for:',
+    `report: your report to ${m.owner_agent} (what you did, what you found, where the work is: files, branch, commits, PR;`,
+    'and what is left); summary: a few sentences for your notes; follow_ups: what is left to do or check, with due_text',
+    'when someone said when; learned_about_owner and learned_about_people: what this taught you, one statement each. If',
+    'you need the owner, say so with notify_owner and say in the report what you are waiting for.',
   ].join('\n');
 }
 
@@ -220,7 +226,7 @@ export function missionReportPrompt(m: { id: string; created_by_agent: string },
     '',
     ...(review ? [...reviewLines(review), ''] : []),
     'Review it: check its work where it matters, tell the owner what they need to know with notify_owner (nothing when',
-    'nothing matters), and follow up when work is left (a new mission_start, a consult). End with one short sentence.',
+    'nothing matters), and follow up when work is left (a new mission_start). End with one short sentence.',
   ].join('\n');
 }
 
@@ -302,14 +308,19 @@ async function missionRunPinned(deps: OrchDeps, port: AgentRunPort, m0: MissionR
     `${title}\nFor ${m.owner_agent}, started by ${m.created_by_agent}.${on}\n\n${brief.brief}`);
   const domain = await missionDomain(sql, m);
   const directives = (await l0Directives(sql, { domain, projectId: await ownerProjectId(sql, m.owner_agent) })).map((d) => d.text);
+  const timeZone = (await loadOwnerSettings(sql, deps)).timeZone;
   const mission = m;
   let out: z.infer<typeof Output>;
   try {
     out = Output.parse(await runStep(deps, { agent: MISSION_AGENT, runtime: 'agent', triggerKind: 'mission', triggerRef: m.id,
-      treeId: m.id, caseId: null, domain, originChannel: 'event',
+      treeId: m.id, domain, originChannel: 'event',
       priority: 'event', crashAt: null,
       manifest: { mission: m.id, owner: m.owner_agent, workspace: ws.kind, ...(pin ? { engine: pin.harness } : {}) },
-      ...(pin ? { pinned: { lane: pin.lane, target: pin.target } } : {}) },
+      ...(pin ? { pinned: { lane: pin.lane, target: pin.target } } : {}),
+      // Its note (D-344), with the run's output: under the owning Lead's project when it has one.
+      onOk: async (tx) => {
+        await enqueueSessionNote(tx, deps.knowledgeDir, { kind: 'mission', id: mission.id, agentId: mission.owner_agent, at: deps.now(), timeZone });
+      } },
     async (auth) => {
       // The session's events, best-effort, keyed on its run (mission_events, D-308): written before the run is marked.
       const events = auth.runId !== undefined
@@ -317,7 +328,8 @@ async function missionRunPinned(deps: OrchDeps, port: AgentRunPort, m0: MissionR
       let r: Awaited<ReturnType<AgentRunPort['run']>>;
       try {
         r = await port.run({ agentId: MISSION_AGENT, purpose: 'mission', sessionToken: auth.sessionToken, cwd: ws.dir,
-          prompt: missionPrompt(mission, brief, ws), directives, idleMs: SESSION_IDLE_MS, ...(signal ? { signal } : {}),
+          prompt: missionPrompt(mission, brief, ws), directives, outputSchema: SESSION_NOTE_SCHEMA, idleMs: SESSION_IDLE_MS,
+          ...(signal ? { signal } : {}),
           ...(pin?.harness === 'codex' ? { codex: { account: pin.account } } : isClaudeLane(pin?.lane) ? { lane: pin.lane } : {}),
           ...(pin?.target.effort ? { model: { model: pin.target.model, effort: pin.target.effort } } : {}),
           ...(events ? { onEvent: (e) => events.push(e) } : {}) });
@@ -337,7 +349,9 @@ async function missionRunPinned(deps: OrchDeps, port: AgentRunPort, m0: MissionR
         : `The mission's session failed (${reason}).` }, null, reportEngine(m, pin, null));
     return;
   }
-  await finish(deps, port, m, ws, { status: 'done', reason: null, summary: out.text }, out.engine_session_id, reportEngine(m, pin, out));
+  // The report is the note's `report`; a last message that is not the object is the report whole (its note job fails).
+  await finish(deps, port, m, ws, { status: 'done', reason: null, summary: parseSessionNote(out.text)?.report ?? out.text },
+    out.engine_session_id, reportEngine(m, pin, out));
 }
 
 /** A lane in words: `claude-a`, `codex/main`. */
@@ -445,7 +459,7 @@ export async function missionReportStage(deps: OrchDeps, missionId: string, sign
     const directives = (await l0Directives(sql, { domain, projectId: await ownerProjectId(sql, owner) })).map((d) => d.text);
     const where = port.prepare ? await port.prepare(owner) : null;
     try {
-      await runStep(deps, { agent: owner, runtime: 'agent', triggerKind: 'mission_report', triggerRef: m.id, treeId: m.id, caseId: null,
+      await runStep(deps, { agent: owner, runtime: 'agent', triggerKind: 'mission_report', triggerRef: m.id, treeId: m.id, 
         domain, originChannel: 'event', priority: 'event',
         crashAt: null, manifest: { mission: m.id, status: report.data.status },
         // A background session on route lead (the plans, then the Console key, D-316): with every lane refused by
@@ -607,7 +621,7 @@ async function xreviewPinned(deps: OrchDeps, m: MissionRow, report: MissionRepor
   try {
     // The reviewer's activation is (reviewer, mission, <id>): its own, and forget's wipe of a mission's runs covers it.
     out = ReviewOutput.parse(await runStep(deps, { agent: REVIEWER_AGENT, runtime: 'agent', triggerKind: 'mission', triggerRef: m.id,
-      treeId: m.id, caseId: null, domain, originChannel: 'event', priority: 'event',
+      treeId: m.id, domain, originChannel: 'event', priority: 'event',
       crashAt: null,
       manifest: { mission: m.id, author, reviewer, ...(pin ? { engine: pin.harness } : {}) },
       ...(pin ? { pinned: { lane: pin.lane, target: pin.target } } : {}) },

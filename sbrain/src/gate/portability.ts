@@ -1,18 +1,21 @@
-// Memory portability (M4, issue #34; MEMORY.md §8.8 "Portability"; D-210). `sbrain export --jsonl` writes the claim
-// memory as JSON lines; `sbrain import --jsonl` loads such a file into an empty database, every id, status, origin,
-// clean_chain, lineage and time preserved. CI round-trips it (test/memory.ops.test.ts): export → import into a fresh
-// database → export again gives the same bytes.
+// Memory portability (M4, issue #34; MEMORY.md §8.8 "Portability"; D-210, D-347). `sbrain export` writes the memory
+// as JSON lines (and the knowledge repository as a git bundle, cli/memory-ops.ts); `sbrain import` loads such a file
+// into an empty database, every id, status, origin, clean_chain, lineage and time preserved. CI round-trips it
+// (test/memory.ops.test.ts): export → import into a fresh database → export again gives the same lines.
 //
-// Format (version 1): the first line is the header {"type":"header","counts":{…},"domain":…,"format":…,"version":1};
-// then one line per row, `{"type":"<type>",…}` with the row's columns as RFC 8785 canonical JSON (sorted keys), in
-// TYPE_ORDER and, within a type, by primary key. Times are PostgreSQL's ISO text in UTC (microseconds kept), ranges
-// their text form, bytea `\x…` hex. No export time: the same memory gives the same bytes.
+// Format (version 2, D-347): the first line is the header {"type":"header","counts":{…},"domain":…,"format":…,
+// "knowledge":{…}|null,"version":2}; `knowledge` names the git bundle written next to the file: its sha256, the HEAD
+// commit and the branch HEAD is on (null: no bundle). Then one line per row, `{"type":"<type>",…}` with the row's
+// columns as RFC 8785 canonical JSON (sorted keys), in TYPE_ORDER and, within a type, by primary key. Times are
+// PostgreSQL's ISO text in UTC (microseconds kept), ranges their text form, bytea `\x…` hex. No export time: the same
+// memory gives the same bytes. Version 1 (no `knowledge`, only the cited messages) still imports.
 //
-// What is exported: claims (every version), their evidence and transitions, commitments, the entity directory, and
-// what those rows point at so the graph re-imports: the events and thread messages cited as evidence (and their
-// threads), the sources of those events, and the sessions and agents the claims and threads name (as stubs: the
-// fields below). Operational state is not memory and stays behind (§8.2): cases, proposals, runs, raw rows,
-// `commitments.case_id`, `messages.run_id`, `events.raw_id` (D-210).
+// What is exported: claims (every version), their evidence and transitions, commitments, the entity directory, every
+// owner thread of the domain with all its messages (version 2; version 1 had only the messages cited as evidence), the
+// lessons of the owner's draft reviews (`send_lesson`, D-353; a file without them imports as none), and
+// what those rows point at so the graph re-imports: the events cited as evidence, the sources of those events, and the
+// sessions and agents the claims and threads name (as stubs: the fields below). Operational state is not memory and
+// stays behind (§8.2): proposals, drafts, runs, raw rows, `messages.run_id`, `events.raw_id` (D-210).
 //
 // This module is the only caller of memory_import_* (test/writers.test.ts); the SQL refuses a non-empty database.
 
@@ -21,11 +24,23 @@ import type { Db, Sql, TxSql } from '../core/db.js';
 import { audit } from './gateway.js';
 
 export const EXPORT_FORMAT = 'sbrain.memory.jsonl';
-export const EXPORT_VERSION = 1;
+export const EXPORT_VERSION = 2;
+/** The versions an import reads: version 1 (D-210) differs only in its header and in carrying fewer messages. */
+export const IMPORT_VERSIONS: readonly number[] = [1, 2];
+
+/** The knowledge repository's bundle an export names (version 2): written by cli/memory-ops.ts. */
+export interface KnowledgeRef {
+  /** sha256 of the bundle file, hex. */
+  bundle_sha256: string;
+  /** The commit HEAD was at. */
+  head: string;
+  /** The branch HEAD was on (`refs/heads/…`), or null for a detached HEAD. */
+  ref: string | null;
+}
 
 /** Line types, in file (and import) order: every row's references come before it. */
 export const TYPE_ORDER = ['source', 'agent', 'entity', 'entity_alias', 'session', 'event', 'thread', 'message', 'claim',
-  'claim_evidence', 'claim_transition', 'commitment'] as const;
+  'claim_evidence', 'claim_transition', 'commitment', 'send_lesson'] as const;
 export type LineType = (typeof TYPE_ORDER)[number];
 
 const IMPORT_BATCH = 500;
@@ -42,13 +57,17 @@ function exportQueries(): Record<LineType, string> {
   const evidence = `SELECT e.* FROM claim_evidence e WHERE e.claim_id IN (SELECT id FROM (${claims}) x)`;
   const events = `SELECT ev.* FROM events ev WHERE ev.id IN (SELECT event_id FROM (${evidence}) x WHERE event_id IS NOT NULL
                     UNION SELECT source_event FROM (${commitments}) y WHERE source_event IS NOT NULL)`;
-  const messages = `SELECT m.* FROM messages m WHERE m.id IN (SELECT message_id FROM (${evidence}) x WHERE message_id IS NOT NULL)`;
-  const threads = `SELECT t.* FROM threads t WHERE t.id IN (SELECT thread_id FROM (${messages}) x)`;
+  // Every thread of the domain and every message of those threads (version 2, D-347), and the threads of the messages
+  // cited as evidence (a claim of the domain may cite a turn of another domain's thread).
+  const threads = `SELECT t.* FROM threads t WHERE $1::text IS NULL OR t.domain = $1::text
+                     OR t.id IN (SELECT m.thread_id FROM messages m WHERE m.id IN
+                                   (SELECT message_id FROM (${evidence}) x WHERE message_id IS NOT NULL))`;
+  const messages = `SELECT m.* FROM messages m WHERE m.thread_id IN (SELECT id FROM (${threads}) x)`;
   const sessions = `SELECT s.* FROM sessions s WHERE s.id IN (SELECT created_session FROM (${claims}) x WHERE created_session IS NOT NULL
                       UNION SELECT session_id FROM (${threads}) y WHERE session_id IS NOT NULL)`;
   return {
     source: `SELECT jsonb_build_object('id', s.id, 'connector', s.connector, 'account_ref', s.account_ref, 'domain', s.domain,
-               'directions', s.directions, 'default_scope', s.default_scope) AS j
+               'directions', s.directions, 'default_scope', s.default_scope, 'activated_at', s.activated_at) AS j
              FROM sources s WHERE s.id IN (SELECT source_id FROM (${events}) x) ORDER BY s.id`,
     agent: `SELECT jsonb_build_object('id', a.id, 'role', a.role, 'runtime', a.runtime, 'def', a.def, 'def_sha', a.def_sha) AS j
             FROM agents a WHERE a.id IN (SELECT agent_id FROM (${sessions}) x UNION SELECT agent_id FROM (${threads}) y)
@@ -60,13 +79,15 @@ function exportQueries(): Record<LineType, string> {
               FROM (${sessions}) s ORDER BY s.id`,
     event: `SELECT to_jsonb(ev) - 'tsv' - 'raw_id' AS j FROM (${events}) ev ORDER BY ev.id`,
     // engine_session_id names a transcript on this host and engine_lane the lane it lives on (a cache, §5.5): never
-    // exported (D-277, D-287).
-    thread: `SELECT to_jsonb(t) - 'engine_session_id' - 'engine_lane' AS j FROM (${threads}) t ORDER BY t.id`,
+    // exported (D-277, D-287); nor are the pack (D-338) and note_committed_at (this host's knowledge/, D-343).
+    thread: `SELECT to_jsonb(t) - 'engine_session_id' - 'engine_lane' - 'pack' - 'pack_hash' - 'pack_commit' - 'pack_items' - 'note_committed_at' AS j FROM (${threads}) t ORDER BY t.id`,
     message: `SELECT to_jsonb(m) - 'tsv' - 'run_id' AS j FROM (${messages}) m ORDER BY m.id`,
     claim: `SELECT to_jsonb(c) - 'tsv' AS j FROM (${claims}) c ORDER BY c.id`,
     claim_evidence: `SELECT to_jsonb(e) AS j FROM (${evidence}) e ORDER BY e.claim_id, to_jsonb(e)::text`,
     claim_transition: `SELECT to_jsonb(t) AS j FROM claim_transitions t WHERE t.claim_id IN (SELECT id FROM (${claims}) x) ORDER BY t.id`,
-    commitment: `SELECT to_jsonb(k) - 'case_id' AS j FROM (${commitments}) k ORDER BY k.id`,
+    commitment: `SELECT to_jsonb(k) AS j FROM (${commitments}) k ORDER BY k.id`,
+    // What the owner's reviews of the Writer's drafts taught (D-353): memory, not the drafts themselves.
+    send_lesson: `SELECT to_jsonb(l) AS j FROM send_lessons l WHERE $1::text IS NULL OR l.domain = $1::text ORDER BY l.id`,
   };
 }
 
@@ -87,8 +108,10 @@ export interface ExportResult {
  * The export as lines (header first), from one consistent snapshot. Read-only: it runs in a read-only, repeatable-read
  * transaction with the session settings that make PostgreSQL's text output of times, ranges and bytes fixed.
  */
-export async function exportMemory(sql: Sql, opts: { domain?: string | null } = {}): Promise<ExportResult> {
+export async function exportMemory(sql: Sql, opts: { domain?: string | null; knowledge?: KnowledgeRef | null } = {})
+  : Promise<ExportResult> {
   const domain = opts.domain ?? null;
+  const knowledge = opts.knowledge ?? null;
   return sql.begin('isolation level repeatable read read only', async (tx) => {
     await tx`SET LOCAL TimeZone = 'UTC'`;
     await tx`SET LOCAL DateStyle = 'ISO, YMD'`;
@@ -103,7 +126,7 @@ export async function exportMemory(sql: Sql, opts: { domain?: string | null } = 
       counts[type] = rows.length;
       for (const r of rows) body.push(line(type, r.j));
     }
-    const header = line('header', { counts, domain, format: EXPORT_FORMAT, version: EXPORT_VERSION } as unknown as JsonObject);
+    const header = line('header', { counts, domain, format: EXPORT_FORMAT, knowledge, version: EXPORT_VERSION } as unknown as JsonObject);
     return { lines: [header, ...body], counts };
   });
 }
@@ -117,8 +140,8 @@ export class ImportError extends Error {
 }
 
 /** Parses and checks an export file's lines: the header, known types in TYPE_ORDER, counts that match. */
-export function parseExport(text: string): { header: { domain: string | null; counts: Record<string, number> };
-  rows: Map<LineType, JsonObject[]> } {
+export function parseExport(text: string): { header: { domain: string | null; counts: Record<string, number>; version: number;
+  knowledge: KnowledgeRef | null }; rows: Map<LineType, JsonObject[]> } {
   const lines = text.split('\n');
   if (lines.at(-1) === '') lines.pop();
   if (lines.length === 0) throw new ImportError('empty file');
@@ -129,7 +152,14 @@ export function parseExport(text: string): { header: { domain: string | null; co
     throw new ImportError('line 1: not JSON');
   }
   if (header['type'] !== 'header' || header['format'] !== EXPORT_FORMAT) throw new ImportError(`line 1: not an ${EXPORT_FORMAT} header`);
-  if (header['version'] !== EXPORT_VERSION) throw new ImportError(`unsupported version ${String(header['version'])}`);
+  const version = header['version'];
+  if (typeof version !== 'number' || !IMPORT_VERSIONS.includes(version)) throw new ImportError(`unsupported version ${String(version)}`);
+  const k = header['knowledge'] as Partial<KnowledgeRef> | null | undefined;
+  if (k != null && (typeof k !== 'object' || typeof k.bundle_sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(k.bundle_sha256)
+    || typeof k.head !== 'string' || !/^[0-9a-f]{40,64}$/.test(k.head) || (k.ref != null && typeof k.ref !== 'string'))) {
+    throw new ImportError('line 1: a malformed knowledge entry');
+  }
+  const knowledge = k == null ? null : { bundle_sha256: k.bundle_sha256 ?? '', head: k.head ?? '', ref: k.ref ?? null };
   const counts = header['counts'];
   if (counts === null || typeof counts !== 'object') throw new ImportError('line 1: no counts');
   const rows = new Map<LineType, JsonObject[]>(TYPE_ORDER.map((t) => [t, []]));
@@ -153,7 +183,16 @@ export function parseExport(text: string): { header: { domain: string | null; co
     const want = (counts as Record<string, unknown>)[t] ?? 0;
     if (want !== rows.get(t)?.length) throw new ImportError(`header says ${String(want)} ${t} rows, the file has ${rows.get(t)?.length ?? 0}`);
   }
-  return { header: { domain: (header['domain'] as string | null) ?? null, counts: counts as Record<string, number> }, rows };
+  return { header: { domain: (header['domain'] as string | null) ?? null, counts: counts as Record<string, number>, version, knowledge },
+    rows };
+}
+
+/**
+ * Refuses (code 55000) unless the database is empty enough to import into: memory_import_open's check, in a transaction
+ * of its own whose import path closes with it. `sbrain import` runs it before it touches the knowledge repository.
+ */
+export async function assertImportable(sql: Sql): Promise<void> {
+  await sql.begin(async (tx) => { await tx`SELECT memory_import_open()`; });
 }
 
 /**

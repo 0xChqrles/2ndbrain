@@ -1,0 +1,25 @@
+{
+  "v": 1,
+  "agent": "judge",
+  "route": "judge",
+  "key": "ed1aad99f2631482a4b25749b40b34833b3ea1529a60a86b4a3ff35686d888a5",
+  "output": {
+    "v": 1,
+    "voice": 5,
+    "added_commitment": false,
+    "added_fact": false,
+    "reason": "The owner writes to Alex in short, lowercase, plain lines with no greeting, and the draft does the same. It says only what the brief asks for: the thanks and that they're glad it worked."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 203,
+    "cacheReadTokens": 948,
+    "cacheWriteTokens": 836,
+    "thinkingTokens": 0,
+    "durationMs": 2129,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-08T18:46:51.841Z"
+}

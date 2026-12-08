@@ -1,0 +1,22 @@
+{
+  "v": 1,
+  "agent": "writer",
+  "route": "writer",
+  "key": "6c339e7b00a50d760e454a53ba2717ba3141fb82b62d8688302a33864010a53a",
+  "output": {
+    "v": 1,
+    "text": "not in tuesday's release, it goes in the next one. no date yet"
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 4646,
+    "outputTokens": 57,
+    "cacheReadTokens": 9769,
+    "cacheWriteTokens": 0,
+    "thinkingTokens": 450,
+    "durationMs": 6769,
+    "provider": "google",
+    "model": "gemini-4-hydrogen-low"
+  },
+  "recorded_at": "2026-12-08T18:41:15.208Z"
+}

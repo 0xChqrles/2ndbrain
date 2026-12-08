@@ -42,8 +42,8 @@ import type { Logger } from '../../core/log.js';
 import { killTree } from '../../core/proctree.js';
 import { modelRoute, type Effort, type Models } from '../../runner/models.js';
 import { MCP_SERVER, redact, SESSION_TOKEN_ENV } from '../claude.js';
-import type { CodingAgentDriver, DriverEvent, DriverOpen, DriverReviewTarget, DriverSession, DriverTurnOptions, DriverTurnResult,
-  SessionUsage } from '../driver.js';
+import { touchedPaths, type CodingAgentDriver, type DriverEvent, type DriverOpen, type DriverReviewTarget, type DriverSession,
+  type DriverTurnOptions, type DriverTurnResult, type SessionUsage } from '../driver.js';
 import { autoAnswers } from './answers.js';
 import type { ModelListResponse } from './protocol/index.js';
 import type { JsonValue } from './protocol/serde_json/JsonValue.js';
@@ -245,6 +245,8 @@ class TurnRun {
   /** Notifications for this thread that came before turn/start's answer named the turn. */
   readonly early: CodexNotification[] = [];
   readonly toolCalls: string[] = [];
+  /** The files the turn's fileChange items named, as given. */
+  readonly touched: string[] = [];
   readonly #seenItems = new Set<string>();
   text: string | null = null;
   finalText: string | null = null;
@@ -278,10 +280,14 @@ class TurnRun {
 
   item(item: ThreadItem, phase: 'started' | 'completed'): void {
     const name = toolName(item);
+    // The files a fileChange names (D-342): the turn's knowledge commit; a move names both ends.
+    const paths = item.type === 'fileChange'
+      ? item.changes.flatMap((c) => [c.path, ...(c.kind.type === 'update' && c.kind.move_path !== null ? [c.kind.move_path] : [])]) : [];
+    for (const p of paths) if (!this.touched.includes(p)) this.touched.push(p);
     if (name !== null && !this.#seenItems.has(item.id)) {
       this.#seenItems.add(item.id);
       this.toolCalls.push(name);
-      this.onEvent?.({ kind: 'tool_call', name, item: item.type });
+      this.onEvent?.({ kind: 'tool_call', name, item: item.type, ...(paths.length > 0 ? { paths } : {}) });
     }
     if (phase === 'completed' && item.type === 'exitedReviewMode' && item.review.trim() !== '') this.reviewText = item.review;
     if (phase === 'completed' && item.type === 'agentMessage' && item.text.trim() !== '') {
@@ -452,7 +458,7 @@ class CodexSession implements DriverSession {
     const sent = starter.method;
     const started = Date.now();
     const fail = (reason: 'timeout' | 'no_reply' | 'failed', detail: string): DriverTurnResult =>
-      ({ ok: false, reason, detail, durationMs: Date.now() - started, toolCalls: [...run.toolCalls], ...this.#turnUsage(run),
+      ({ ok: false, reason, detail, durationMs: Date.now() - started, toolCalls: [...run.toolCalls], ...this.#turnUsage(run), ...this.#touched(run),
         ...(run.errorInfo !== null ? { errorInfo: run.errorInfo } : {}) });
     if (this.#resumeError !== null) return fail('failed', this.#resumeError);
     if (this.#dead !== null || this.#threadId === null) return fail('failed', `the codex session has ended: ${this.#dead ?? 'no thread'}`);
@@ -522,7 +528,8 @@ class CodexSession implements DriverSession {
       const c = run.completed;
       const text = run.reply();
       if (c?.status === 'completed' && text !== '') {
-        return { ok: true, text, toolCalls: [...run.toolCalls], durationMs: Date.now() - started, ...this.#turnUsage(run) };
+        return { ok: true, text, toolCalls: [...run.toolCalls], durationMs: Date.now() - started, ...this.#turnUsage(run),
+          ...this.#touched(run) };
       }
       if (run.stop === 'timeout') return fail('timeout', 'timeout');
       if (run.stop === 'interrupted') return fail('failed', 'interrupted');
@@ -553,6 +560,10 @@ class CodexSession implements DriverSession {
     } catch (e) {
       this.#engine.log?.warn('codex_turn_usage_not_recorded', { account: this.#engine.account, error: message(e).slice(0, 200) });
     }
+  }
+
+  #touched(run: TurnRun): { touched?: string[] } {
+    return run.touched.length === 0 ? {} : { touched: touchedPaths(this.#o.cwd, run.touched) };
   }
 
   #turnUsage(run: TurnRun): { usage?: SessionUsage } {

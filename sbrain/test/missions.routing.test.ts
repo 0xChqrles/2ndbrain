@@ -20,6 +20,7 @@ import { MissionReport } from '../src/core/protocol.js';
 import { m0Registry } from '../src/gate/actions.js';
 import { openSession, type GateDeps } from '../src/gate/gateway.js';
 import type { GetAccountRateLimitsResponse } from '../src/harness/codex/protocol/index.js';
+import { ensureKnowledgeRepo } from '../src/harness/knowledge.js';
 import { startCodexPoller } from '../src/llmproxy/codex-poller.js';
 import { createLanePicker } from '../src/llmproxy/picker.js';
 import { CODEX_RETRY_MS, type PoolLanes } from '../src/llmproxy/pool.js';
@@ -28,6 +29,7 @@ import { claimableTasks } from '../src/orch/control.js';
 import { DeferJobError, drainJobs } from '../src/orch/jobs.js';
 import { missionRunStage, missionSweep } from '../src/orch/missions.js';
 import type { AgentRunInput, AgentRunPort } from '../src/orch/ports.js';
+import { noteStage, type NoteJob } from '../src/orch/notes.js';
 import { pipelineHandlers } from '../src/orch/start.js';
 import type { OrchDeps } from '../src/orch/support.js';
 import { defaultModels } from '../src/runner/models.js';
@@ -92,7 +94,7 @@ describe.skipIf(!TEST_DB_URL)('mission routing (live database)', () => {
     codexHooks = poller();
     // serve's port: the fixture for Claude runs (it ignores the lane: the recorded input says which was asked), the codex
     // driver in the account's home for a codex pin, metered by the poller's hooks (serve.ts wires the same)
-    const real = createAgentRunPort({ sql: db.sql, engine: { kind: 'fixture', reply: {}, agentRunReply: (c) => `${c.purpose} done on claude` },
+    const real = createAgentRunPort({ sql: db.sql, engine: { kind: 'fixture', agentRunReply: (c) => `${c.purpose} done on claude` },
       mcpUrl: 'http://127.0.0.1:1/mcp', mirrorsDir: join(scratch, 'mirrors'), worktreesDir: join(scratch, 'worktrees'),
       knowledgeDir: join(scratch, 'knowledge'), dataDir: scratch, systemDir: SYSTEM_DIR,
       codex: { accounts: [{ lane: 'codex', account: 'main', home }], bin: fake.bin,
@@ -311,5 +313,39 @@ describe.skipIf(!TEST_DB_URL)('mission routing (live database)', () => {
     const m = await mission(done);
     expect(m?.status).toBe('reviewing');
     expect(MissionReport.parse(m?.report).engine).toEqual({ kind: 'fixture', lane: 'claude-b', account: null, model: 'claude-opus-5-5' });
+  });
+
+  it('a Codex-pinned mission leaves its note too (D-344): the schema on turn/start, the report from the object, the note under the project', async () => {
+    await refused('claude-a', 'a');
+    await refused('claude-b', 'b');
+    await codexAt(0.3);
+    const note = { report: 'Compared three shops; rue Lepic is cheapest.', summary: 'Three shops compared on price and delay.',
+      follow_ups: [{ text: 'Book the rue Lepic shop', due_text: 'this week' }], learned_about_owner: [], learned_about_people: [] };
+    const fakeNote = writeFakeCodexBin(scratch, 'codex-fake-note', { ...script, reply: JSON.stringify(note) });
+    const kdir = join(scratch, 'knowledge-notes');
+    expect(ensureKnowledgeRepo(kdir, { projects: ['acme-api'] }).error).toBeNull();
+    const port = createAgentRunPort({ sql: db.sql, engine: { kind: 'fixture', agentRunReply: 'unused' },
+      mcpUrl: 'http://127.0.0.1:1/mcp', mirrorsDir: join(scratch, 'mirrors'), worktreesDir: join(scratch, 'worktrees'),
+      knowledgeDir: kdir, dataDir: scratch, systemDir: SYSTEM_DIR, codex: { accounts: [{ lane: 'codex', account: 'main', home }], bin: fakeNote.bin } });
+    const d: OrchDeps = { ...deps, knowledgeDir: kdir, steps: { ...deps.steps, agentRun: port } };
+    await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('pl:acme-api', 'project_lead', 'agent', '{}', ${'0'.repeat(64)})
+                 ON CONFLICT (id) DO NOTHING`;
+    const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
+    const r = await missionStart(db.sql, { sessionId: s.id, agentId: 'cos', ownerAgent: 'pl:acme-api', idemKey: `route-${++n}`,
+      brief: { v: 1, title: 'Compare passport photo shops', brief: 'Compare three shops near home.', repo: null } });
+    if (!r.ok) throw new Error(r.error);
+    await missionRunStage(d, r.mission_id);
+
+    const m = await mission(r.mission_id);
+    expect(MissionReport.parse(m?.report)).toMatchObject({ status: 'done', summary: note.report, engine: { kind: 'codex' } });
+    const frames = readFileSync(fakeNote.frames, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { method?: string; params?: Record<string, unknown> });
+    expect(frames.find((f) => f.method === 'turn/start')?.params?.['outputSchema']).toMatchObject({ type: 'object',
+      required: expect.arrayContaining(['report', 'summary', 'follow_ups']) });
+    const [job] = await db.sql<{ payload: NoteJob }[]>`SELECT payload FROM jobs WHERE job_key = ${`mission:${r.mission_id}:note`}`;
+    expect(job?.payload.path).toMatch(new RegExp(`^projects/acme-api/notes/\\d{4}-\\d{2}-\\d{2}/mission-${r.mission_id}\\.md$`));
+    await noteStage(d, job?.payload as NoteJob);
+    const text = readFileSync(join(kdir, job?.payload.path ?? ''), 'utf8');
+    expect(text).toContain(`## Summary\n\n${note.summary}`);
+    expect(text).toContain('- Follow-up: Book the rue Lepic shop (due: this week)');
   });
 });

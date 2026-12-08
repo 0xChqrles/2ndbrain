@@ -285,9 +285,9 @@ describe.skipIf(!TEST_DB_URL)('serve lock watchdog', () => {
       leadEngine: { kind: 'fixture', reply: null } as never, proxy: { host: '127.0.0.1', port: 0 }, mcp: { host: '127.0.0.1', port: 0 },
       telegram: null, lockCheckMs: 50, onLockLost: () => { lost++; }, knowledgeDir: join(dir, 'knowledge') });
     try {
-      // Boot made the knowledge repository (plan A6, D-279).
+      // Boot made the knowledge repository with its layout (D-279, D-337).
       expect(existsSync(join(dir, 'knowledge', '.git'))).toBe(true);
-      expect(existsSync(join(dir, 'knowledge', 'perso', 'LEAD.md'))).toBe(true);
+      expect(existsSync(join(dir, 'knowledge', 'MEMORY.md'))).toBe(true);
       await new Promise((r) => setTimeout(r, 200));
       expect(lost).toBe(0);
       expect(await serveRunning(db.sql)).toBe(true);

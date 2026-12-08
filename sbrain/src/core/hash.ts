@@ -1,12 +1,10 @@
-// Canonical JSON (RFC 8785, JCS) and the SHA-256 hashes that approvals bind to (ACTIONS.md §9.2, §9.5; D-19).
+// Canonical JSON (RFC 8785, JCS) and the SHA-256 hashes of the outbox (ACTIONS.md §9.2; D-19, D-258).
 //
 //   action_hash   = sha256(JCS({type, type_version, params, recipients, domain}))
 //   bundle_hash   = sha256(id || ordered(action_hash) || semantics)
-//   rendered_hash = sha256(exact card text shown)
-//   idem_key      = sha256(action_hash || authorization_id)
+//   idem_key      = sha256(action_hash || anchor || seq || "auto")      (autoIdemKey; no approvals since D-318)
 //
-// These preimages are a compatibility contract: changing one invalidates every pending approval and every
-// idempotency key. test/hash.test.ts pins each one against a hand-written preimage.
+// These preimages are a compatibility contract: changing one changes every idempotency key. test/hash.test.ts pins each one against a hand-written preimage.
 //
 // Serialization is delegated to `canonicalize` (pinned; ARCHITECTURE.md §2.2). Before calling it we check that
 // the input is plain JSON data, because `canonicalize`, like JSON.stringify, silently drops `undefined`
@@ -165,25 +163,15 @@ export function bundleHash(b: BundleHashInput): Buffer {
   return sha256(Buffer.concat(parts));
 }
 
-/** rendered_hash = sha256(UTF-8 of the exact card text shown). No normalization of any kind. */
-export function renderedHash(cardText: string): Buffer {
-  return sha256(cardText);
-}
-
-/** idem_key = sha256(action_hash || authorization_id), the id as 16 raw bytes (ACTIONS.md §9.2 `executions`). */
-export function idemKey(actionHashValue: Uint8Array, authorizationId: string): Buffer {
-  return sha256(Buffer.concat([hashBytes(actionHashValue), uuidBytes(authorizationId)]));
-}
-
 const AUTO_TAG = Buffer.from('auto', 'utf8');
 
 /**
  * The idempotency key of an action that runs without an approval (`authorization_kind = 'auto'`, D-241, D-258):
  * sha256(action_hash || anchor || seq || "auto"), with the 32-byte action hash, the 32-byte anchor (the proposal's
- * dedup key: its case revision, or the caller's idem) and the member's seq as two big-endian bytes. Every field but
- * the constant tag has a fixed width, so the encoding is unambiguous; the tag keeps it apart from `idemKey`, whose
- * input is 48 bytes. A crash re-run of the same proposal computes the same keys, so the provider (and
- * executions.idem_key UNIQUE) sees one action, never two.
+ * dedup key: the caller's idem, or the proposal itself) and the member's seq as two big-endian bytes. Every field but
+ * the constant tag has a fixed width, so the encoding is unambiguous; the tag keeps it apart from the withdrawn
+ * approval key (sha256(action_hash || approval id), 48 bytes, D-318). A crash re-run of the same proposal computes
+ * the same keys, so the provider (and executions.idem_key UNIQUE) sees one action, never two.
  */
 export function autoIdemKey(actionHashValue: Uint8Array, anchor: Uint8Array, seq: number): Buffer {
   if (!Number.isInteger(seq) || seq < 0 || seq > 0xffff) throw new CanonicalizationError('seq must be an integer in 0..65535');

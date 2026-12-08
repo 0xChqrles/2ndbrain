@@ -1,11 +1,11 @@
-// `sbrain chat <pl:<project> | cos | lead:pro | lead:perso> [--mode <m>]` (M2 S-chat; ARCHITECTURE.md §5.5–5.7, D-12,
-// D-13, D-277): a line-based conversation with a Project Lead, or with an agent without a repository (its engine
-// session resumed from turn to turn), in the terminal. Our tables are canonical: every turn is a `messages` row as it
-// happens, so owner turns are exactly what the owner typed (§5.6). Each owner turn is one activation, a run on the
-// owner's message with its own gate session (D-278); a Project Lead's is fresh and seeded with the conversation so far
-// (§5.5), with the mode card and the L0 directives; a reply that breaks the mode card's machine parts is redone once,
-// in the same activation (§5.7). On `/done` or end of input the thread closes and serve makes the recap
-// card (`thread.close`).
+// `sbrain chat [main | pl:<project>] [--mode <m>]` (M2 S-chat; ARCHITECTURE.md §5.5–5.7, D-12,
+// D-13, D-277, D-339): a line-based conversation with the main agent or a Project Lead in the terminal, its engine
+// session resumed from turn to turn (a Lead's in its worktree). Our tables are canonical: every turn is a `messages`
+// row as it happens, so owner turns are exactly what the owner typed (§5.6). Each owner turn is one activation, a run
+// on the owner's message with its own gate session (D-278); the thread has a frozen pack in its system prompt and the
+// mode card and directives at the head of each turn (D-338), then the memory recalled on the message (D-341); a reply
+// that breaks the mode card's machine parts is redone once, in the same activation (§5.7). On `/done` or end of input the thread closes and serve makes the recap
+// card (`thread.close`); `/new` closes it the same way and opens a new one in the same terminal (D-339).
 //
 // The Lead turn itself (Claude Code on the host with full tools, in the Lead's worktree) is injected: see
 // `runChatCommand` below for the live wiring (with a halt watcher, D-273) and test/chat.test.ts for a scripted one.
@@ -18,18 +18,23 @@ import { SESSION_IDLE_MS } from '../harness/driver.js';
 import { exhaustedText } from '../llmproxy/picker.js';
 import { StepError } from '../runner/engine.js';
 import type { RunUsage } from '../orch/ports.js';
+import { NO_RECALL, type Recall } from '../orch/recall.js';
 import { runStep, type StepDeps } from '../orch/support.js';
 import { appendMessage, enqueueThreadClose, openThread } from '../orch/threads.js';
 
 export interface ChatTurnInput {
+  /** The conversation's thread (its frozen pack, D-338). */
+  threadId: string;
   /** Earlier turns, oldest first (all of them, D-319), then the owner's new message. */
   history: { author: 'owner' | 'agent'; text: string }[];
   message: string;
   mode: ModeCard;
-  /** L0: the owner's confirmed directives, placed in the system prompt (§5.3). */
+  /** L0: the owner's confirmed directives: the live tail with the mode card, at the head of the turn (D-338). */
   directives: string[];
   /** Set on the one redo: what the previous reply got wrong. */
   redo: string | null;
+  /** The `<recalled>` block (orch/recall.ts, D-341), after the live tail and before the message; '' when there is none. */
+  recalled: string;
   /** The gate session of this owner turn (its activation, `activate`), or null when the loop runs without one. */
   auth: ChatTurnAuth | null;
 }
@@ -47,10 +52,10 @@ export type ChatTurn = (input: ChatTurnInput) => Promise<{ text: string; runId?:
 
 /**
  * Runs one owner turn (its first try and its one redo) as one activation keyed on the owner's message (D-278): the live
- * command runs it through orch's runStep, as the web cockpit's `lead.turn` does, so the turn's gate session, consult
- * bounds and effect keys are the turn's, not the whole conversation's.
+ * command runs it through orch's runStep, as the web cockpit's `lead.turn` does, so the turn's gate session and
+ * effect keys are the turn's, not the whole conversation's.
  */
-export type ChatActivate = (turn: { threadId: string; messageId: string; mode: string },
+export type ChatActivate = (turn: { threadId: string; messageId: string; mode: string; recalled?: readonly string[] },
   answer: (auth: ChatTurnAuth) => Promise<{ text: string }>) => Promise<{ text: string; runId: string | null }>;
 
 export interface ChatIo {
@@ -71,20 +76,26 @@ export interface ChatOptions {
   activate?: ChatActivate;
   io: ChatIo;
   surface?: 'chat';
+  /** Recall on each owner message (orch/recall.ts turnRecall, D-341); absent: none (tests with a scripted Lead). */
+  recall?: (turn: { threadId: string; messageId: string; text: string }) => Promise<Recall>;
 }
 
 export interface ChatResult {
+  /** The last conversation's thread (`/new` closes one and opens the next). */
   threadId: string;
   turns: number;
   redone: number;
 }
 
 const HELP = 'Type to talk. /mode <quick|discuss|explore|review|brainstorm|socratic|decide|plan> changes the mode; '
+  + '/new closes this conversation (its recap card goes to Telegram) and starts a new one; '
   + '/done (or Ctrl-D) ends the conversation and sends the recap card to Telegram.';
 
 export async function runChatLoop(o: ChatOptions): Promise<ChatResult> {
   let card = loadModeCard(o.mode ?? DEFAULT_MODE, o.systemDir);
-  const threadId = await openThread(o.sql, { agentId: o.agentId, surface: 'chat', mode: card.id, domain: o.domain, projectId: o.projectId });
+  const open = (): Promise<string> => openThread(o.sql, { agentId: o.agentId, surface: 'chat', mode: card.id, domain: o.domain,
+    projectId: o.projectId });
+  let threadId = await open();
   const history: { author: 'owner' | 'agent'; text: string }[] = [];
   let turns = 0;
   let redone = 0;
@@ -97,6 +108,14 @@ export async function runChatLoop(o: ChatOptions): Promise<ChatResult> {
       if (text === '') continue;
       if (text === '/done' || text === '/exit' || text === '/quit') break;
       if (text === '/help') { o.io.write(HELP); continue; }
+      if (text === '/new') {
+        // `/done`, then a new conversation: a fresh engine session from a new pack (D-339).
+        await enqueueThreadClose(o.sql, threadId);
+        threadId = await open();
+        history.length = 0;
+        o.io.write(`New conversation with ${o.agentId}; the last one's recap card will arrive in Telegram.`);
+        continue;
+      }
       const m = /^\/mode\s+(\S+)$/.exec(text);
       if (m) {
         if (!isMode(m[1] ?? '')) { o.io.write(`Unknown mode. ${HELP}`); continue; }
@@ -108,9 +127,10 @@ export async function runChatLoop(o: ChatOptions): Promise<ChatResult> {
 
       const owner = await appendMessage(o.sql, threadId, { author: 'owner', text, mode: card.id });
       const directives = (await l0Directives(o.sql, { domain: o.domain, projectId: o.projectId })).map((d) => d.text);
-      const base = { history: [...history], message: text, mode: card, directives };
+      let recall = NO_RECALL;
       const turnCard = card;
       const answer = async (auth: ChatTurnAuth | null): Promise<{ text: string; runId: string | null }> => {
+        const base = { threadId, history: [...history], message: text, mode: turnCard, directives, recalled: recall.block };
         let r = await o.turn({ ...base, redo: null, auth });
         const problems = validateReply(turnCard, r.text);
         if (problems.length > 0) {
@@ -123,7 +143,9 @@ export async function runChatLoop(o: ChatOptions): Promise<ChatResult> {
       };
       let reply: { text: string; runId: string | null };
       try {
-        reply = o.activate ? await o.activate({ threadId, messageId: owner.id, mode: card.id }, answer) : await answer(null);
+        if (o.recall) recall = await o.recall({ threadId, messageId: owner.id, text });
+        reply = o.activate ? await o.activate({ threadId, messageId: owner.id, mode: card.id, recalled: recall.ids }, answer)
+          : await answer(null);
       } catch (err) {
         // No reply is stored for a failed turn: the owner's message stays, and the next turn sees it in the history.
         o.io.write(`(the Lead did not answer: ${err instanceof Error ? err.message.slice(0, 200) : 'error'})`);
@@ -144,8 +166,8 @@ export async function runChatLoop(o: ChatOptions): Promise<ChatResult> {
 
 /**
  * The live `activate`: each owner turn is a run on the owner's message, as the web cockpit's (D-278), with its own gate
- * session (origin `cli`, priority `owner`, closed after the turn), so the consult bounds (ORGANIZATION §6.3) and the
- * effect keys (D-277) are the turn's.
+ * session (origin `cli`, priority `owner`, closed after the turn), so the effect keys (D-277) are
+ * the turn's.
  */
 export function chatActivation(deps: StepDeps, o: { agentId: string; domain: string;
   /** The turn's session route by its mode card (lead, or lead_thorough for design conversations); default lead. */
@@ -157,8 +179,8 @@ export function chatActivation(deps: StepDeps, o: { agentId: string; domain: str
     let out: { text: string };
     try {
       out = await runStep(deps, { agent: o.agentId, runtime: 'agent', triggerKind: 'message', triggerRef: t.messageId,
-        treeId: t.messageId, caseId: null, domain: o.domain, originChannel: 'cli', priority: 'owner',
-        crashAt: null, manifest: { thread: t.threadId, message: t.messageId, mode: t.mode },
+        treeId: t.messageId, domain: o.domain, originChannel: 'cli', priority: 'owner',
+        crashAt: null, manifest: { thread: t.threadId, message: t.messageId, mode: t.mode, recalled: [...(t.recalled ?? [])] },
         // The owner's terminal sessions run on Claude (the plans, then the Console key; D-316): with every lane refused
         // by Anthropic the turn says so.
         pick: { route: o.route?.(t.mode) ?? 'lead', harness: 'claude', prefer: o.prefer?.() ?? null,
@@ -182,9 +204,16 @@ export function chatActivation(deps: StepDeps, o: { agentId: string; domain: str
   };
 }
 
-/** The user prompt of one chat activation: the conversation so far, then the new message (and a redo note). */
-export function chatPrompt(i: Pick<ChatTurnInput, 'history' | 'message' | 'redo'>): string {
+/**
+ * The user prompt of one chat activation: the part notes of the conversation's earlier parts when it rolled over
+ * (D-345), the conversation so far (since the last part), then the new message (and a redo note).
+ */
+export function chatPrompt(i: Pick<ChatTurnInput, 'history' | 'message' | 'redo'> & { parts?: readonly string[] }): string {
   const lines: string[] = [];
+  if (i.parts !== undefined && i.parts.length > 0) {
+    lines.push('Notes of the earlier parts of this conversation (oldest first):', '');
+    for (const p of i.parts) lines.push(p.trim(), '');
+  }
   if (i.history.length > 0) {
     lines.push('The conversation so far (oldest first):', '');
     for (const h of i.history) lines.push(`${h.author === 'owner' ? 'OWNER' : 'YOU'}: ${h.text}`, '');
@@ -196,14 +225,15 @@ export function chatPrompt(i: Pick<ChatTurnInput, 'history' | 'message' | 'redo'
 
 // ─────────────────────────────── the live command ───────────────────────────────
 
-export const CHAT_USAGE = 'usage: sbrain chat <pl:<project> | cos | lead:pro | lead:perso> [--mode <quick|discuss|explore|review|brainstorm|socratic|decide|plan>] [--thorough]';
+export const CHAT_USAGE = 'usage: sbrain chat [main | pl:<project>] [--mode <quick|discuss|explore|review|brainstorm|socratic|decide|plan>] [--thorough]';
 
 
 /** `sbrain chat …` from the command line (needs `sbrain serve`: its metering proxy, gate MCP endpoint and orch). */
 export async function runChatCommand(argv: readonly string[], log: import('../core/log.js').Logger): Promise<number> {
-  const m = /^pl:([a-z0-9][a-z0-9_-]{0,31})$/.exec(argv[0] ?? '');
-  // An agent without a repository (the CoS, Lead Pro, Lead Perso; D-277): its working directory, its engine session resumed.
-  const plainAgent = m === null && /^[a-z][a-z0-9_.:-]{0,63}$/.test(argv[0] ?? '') && !(argv[0] ?? '').startsWith('pl:') ? argv[0] ?? null : null;
+  // The main agent by default (D-325): its working directory, its engine session resumed (D-277).
+  const target = argv[0] === undefined || argv[0].startsWith('--') ? 'main' : argv[0];
+  const m = /^pl:([a-z0-9][a-z0-9_-]{0,31})$/.exec(target);
+  const plainAgent = target === 'main' ? target : null;
   const modeAt = argv.indexOf('--mode');
   const mode = modeAt >= 0 ? argv[modeAt + 1] : undefined;
   if ((!m?.[1] && plainAgent === null) || (modeAt >= 0 && (!mode || !isMode(mode)))) {
@@ -221,14 +251,16 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
   const { isHalted } = await import('../gate/gateway.js');
   const { haltSentinelPath } = await import('../halt/sentinel.js');
   const { startHaltWatcher } = await import('../halt/watch.js');
-  const { agentSessionSystemAppend, leadOwnerSystemAppend } = await import('../harness/prompt.js');
+  const { agentSessionSystemAppend, leadOwnerSystemAppend, liveTail, withLiveTail } = await import('../harness/prompt.js');
+  const { threadPack } = await import('../orch/pack.js');
+  const { turnRecall } = await import('../orch/recall.js');
+  const { loadOwnerSettings } = await import('../orch/support.js');
   const { agentWorkdir, sessionCharter } = await import('../core/agents.js');
   const { fetchMirror, leadWorkspace, leaseLeadWorktree, mirrorDir } = await import('../harness/repo.js');
-  const { runLeadTurn } = await import('../harness/turn.js');
   const { runAgentTurn } = await import('../harness/session.js');
   const { claudeDriver } = await import('../harness/claude-driver.js');
   const { listProjects } = await import('../orch/projects.js');
-  const { agentConversationDomain } = await import('../orch/ownerturn.js');
+  const { ownerConversationDomain } = await import('../orch/ownerturn.js');
   const { mkdirSync } = await import('node:fs');
   const env = process.env;
   const cfg = loadInstanceConfig(env);
@@ -289,11 +321,13 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
     const workspace = mirror === null ? null : leadWorkspace(join(cfg.dataDir, 'worktrees'), agentId);
     const plainDir = plainAgent === null ? null : agentWorkdir(plainAgent, plainRow?.workdir, cfg);
     if (plainDir !== null) mkdirSync(plainDir, { recursive: true });
-    const domain = project?.domain ?? await agentConversationDomain(sql, agentId);
-    // The agent's engine session, resumed turn after turn (§5.5): only the new message is sent, and only on the plan it
-    // lives on; a turn picked onto the other plan seeds a fresh one with the conversation so far (plan L9).
+    const domain = project?.domain ?? await ownerConversationDomain(sql);
+    // The thread's engine session, resumed turn after turn (§5.5, D-339): only the new message is sent, and only on the
+    // plan it lives on; a turn picked onto the other plan seeds a fresh one with the conversation so far (plan L9). A new
+    // thread (`/new`) starts a new one.
     let engineSessionId: string | null = null;
     let engineLane: ClaudeLane | null = null;
+    let engineThread: string | null = null;
     const { createLanePicker } = await import('../llmproxy/picker.js');
     const picker = createLanePicker({ sql, lanes: claudeLanes, models });
     const thorough = (modeId: string): boolean => argv.includes('--thorough') || modeId === 'plan' || modeId === 'decide';
@@ -333,6 +367,12 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
     try {
       const r = await runChatLoop({ sql, agentId, domain, projectId: project?.id ?? null, systemDir: systemDirPath(cfg),
         ...(mode ? { mode } : {}), activate,
+        // Recall on each message (D-341): the thread's pack is built first (its first turn) so its items are left out.
+        recall: async (t) => {
+          const pack = await threadPack({ sql, knowledgeDir: cfg.knowledgeDir, now: new Date(),
+            timeZone: (await loadOwnerSettings(sql, { gate })).timeZone }, t.threadId);
+          return turnRecall(sql, { ...t, agentId, domain, pack: pack.items });
+        },
         io: {
           async read() {
             process.stdout.write('\n> ');
@@ -350,34 +390,40 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
           const turnMode = thorough(i.mode.id) ? 'thorough' : 'quick';
           const lane = i.auth.lane;
           const laneEngine = lane ? { ...engine, lane } : engine;
-          if (plainDir !== null || mirror === null || workspace === null) {
-            const cwd = plainDir ?? '.';
-            const resume = lane === undefined || engineLane === lane ? engineSessionId : null;
-            const t = await runAgentTurn(claudeDriver(laneEngine), { sessionToken: session.token, mcpUrl: addr.mcpUrl, cwd, mode: turnMode,
-              idleMs: SESSION_IDLE_MS, engineSessionId: resume, halted: () => watcher.halted(),
-              systemAppend: agentSessionSystemAppend({ agentId, charter, workdir: cwd, modeCard: { id: i.mode.id, body: i.mode.prompt },
-                directives: i.directives }),
-              prompts: { resume: chatPrompt({ history: [], message: i.message, redo: i.redo }), fresh: chatPrompt(i) } });
-            if (t.usage) i.auth.onUsage?.(t.usage);
-            if (!t.ok) throw new Error(`${t.reason}: ${t.detail}`);
-            engineLane = lane ?? engineLane; // the session the next turn resumes lives on this plan
-            engineSessionId = t.engineSessionId;
-            return { text: t.text };
+          if (engineThread !== i.threadId) {
+            engineThread = i.threadId;
+            engineSessionId = null;
+            engineLane = null;
           }
-          // The Lead's worktree is held for the turn only, so serve's consults and turns can use it between turns (D-274).
-          const repo = await leaseLeadWorktree({ base: mirror, ...workspace, log });
-          if (stop.closing || watcher.halted()) {
-            await repo.release();
-            throw new Error(stop.closing ? 'sbrain chat is stopping' : 'sbrain is halted (sbrain resume --confirm)');
+          const resume = lane === undefined || engineLane === lane ? engineSessionId : null;
+          // The thread's frozen pack from a file, the same bytes every turn; the mode card and directives head the turn (D-338).
+          const pack = await threadPack({ sql, knowledgeDir: cfg.knowledgeDir, now: new Date(),
+            timeZone: (await loadOwnerSettings(sql, { gate })).timeZone }, i.threadId);
+          // Where the turn runs: the main agent's directory, or the Lead's worktree, held for the turn only so serve's turns
+          // and missions can use it between turns (D-274).
+          let cwd = plainDir ?? '.';
+          let systemAppend = agentSessionSystemAppend({ agentId, charter, workdir: cwd, pack: pack.text });
+          let release = async (): Promise<void> => {};
+          if (plainDir === null && mirror !== null && workspace !== null) {
+            const repo = await leaseLeadWorktree({ base: mirror, ...workspace, log });
+            if (stop.closing || watcher.halted()) {
+              await repo.release();
+              throw new Error(stop.closing ? 'sbrain chat is stopping' : 'sbrain is halted (sbrain resume --confirm)');
+            }
+            cwd = repo.dir;
+            release = () => repo.release();
+            systemAppend = leadOwnerSystemAppend({ agentId, charter, branch: repo.branch, leadBranch: repo.leadBranch, pack: pack.text });
           }
-          const t = await runLeadTurn(laneEngine, { sessionToken: session.token, mcpUrl: addr.mcpUrl, cwd: repo.dir,
-            mode: turnMode,
-            idleMs: SESSION_IDLE_MS,
-            systemAppend: leadOwnerSystemAppend({ agentId, charter, repoCommit: repo.commit, branch: repo.branch, leadBranch: repo.leadBranch,
-              modeCard: { id: i.mode.id, body: i.mode.prompt }, directives: i.directives }),
-            prompt: chatPrompt(i) }).finally(() => repo.release());
+          const tail = liveTail({ id: i.mode.id, body: i.mode.prompt }, i.directives);
+          const t = await runAgentTurn(claudeDriver(laneEngine), { sessionToken: session.token, mcpUrl: addr.mcpUrl, cwd, mode: turnMode,
+            idleMs: SESSION_IDLE_MS, engineSessionId: resume, halted: () => watcher.halted(),
+            systemAppend, systemAppendFile: join(cfg.dataDir, 'packs', `${i.threadId}.md`),
+            prompts: { resume: withLiveTail(tail, chatPrompt({ history: [], message: i.message, redo: i.redo }), i.recalled),
+              fresh: withLiveTail(tail, chatPrompt(i), i.recalled) } }).finally(release);
           if (t.usage) i.auth.onUsage?.(t.usage);
           if (!t.ok) throw new Error(`${t.reason}: ${t.detail}`);
+          engineLane = lane ?? engineLane; // the session the next turn resumes lives on this plan
+          engineSessionId = t.engineSessionId;
           return { text: t.text };
         } });
       log.info('chat closed', { thread: r.threadId, turns: r.turns, redone: r.redone, signal: stop.signal });

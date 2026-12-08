@@ -1,0 +1,95 @@
+// Recall on every turn (ARCHITECTURE §5.3, MEMORY §8.6; plan step 4b P9; D-341): before each owner message, and once on
+// an inbound session's item, orch runs memory_search on the text and puts the hits the conversation has not seen yet
+// into the user turn as a `<recalled>` block, after the live tail and before the message (harness/prompt.ts
+// withLiveTail). Code only, no model call. "Not seen yet": not in the thread's frozen pack, not recalled on an earlier
+// turn of the thread (its runs' `context_manifest.recalled`), not a turn of the conversation itself. The ids shown go
+// into the run's `context_manifest.recalled`. Nothing to recall: no block.
+
+import type { Db } from '../core/db.js';
+import { MEMORY_SEARCH_DEFAULT, memorySearch, sessionScope, type MemoryHit } from '../gate/memory.js';
+
+/** Hits shown per turn: memory_search's default (a tuning default; the agent asks memory_search for more). */
+export const RECALL_HITS = MEMORY_SEARCH_DEFAULT;
+/** How many hits each search page reads while the already-seen ones are skipped. */
+const PAGE = 50;
+
+export interface Recall {
+  /** The `<recalled>` block, or '' when there is nothing new. */
+  block: string;
+  /** The ids shown, in order (memory_search's: event, message and claim ids, `<path>#<section>` for a file). */
+  ids: string[];
+}
+
+export const NO_RECALL: Recall = { block: '', ids: [] };
+
+/** A hit already in the frozen pack's items (orch/pack.ts: paths, `path#section`, message ids, `event:<id>`). */
+function inPack(hit: MemoryHit, pack: ReadonlySet<string>): boolean {
+  if (pack.has(hit.id)) return true;
+  if (hit.type === 'event') return pack.has(`event:${hit.id}`);
+  if (hit.type === 'file') return pack.has(hit.id.replace(/#\d+$/, ''));
+  return false;
+}
+
+const oneLine = (s: string): string => s.replace(/\s+/g, ' ').trim();
+
+/** The block: one line per hit, its id first (memory_get reads it whole), as data. */
+export function renderRecalled(hits: readonly MemoryHit[]): string {
+  if (hits.length === 0) return '';
+  return [
+    '<recalled>',
+    "Memory sbrain's search found for this message and not yet shown in this conversation (snippets; memory_get <id> reads",
+    'one whole):',
+    ...hits.map((h) => {
+      const what = h.type === 'claim' ? `claim · ${h.kind ?? ''} · ${h.status ?? ''}` : h.type;
+      const who = h.type === 'file' ? '' : ` · ${h.author ?? h.source}`;
+      return `- [${what} ${h.id}] ${h.occurred_at.slice(0, 10)}${who}: ${oneLine(h.snippet)}`;
+    }),
+    '</recalled>',
+  ].join('\n');
+}
+
+/**
+ * The hits for `text` the conversation has not seen: memory_search with the session's scope (`agentId`, `domain`),
+ * minus `seen` (ids recalled earlier), the pack's items and the messages of `threadId` (the conversation itself), up to
+ * RECALL_HITS of them in memory_search's order.
+ */
+export async function recallFor(sql: Db, i: { agentId: string; domain: string; text: string; seen?: Iterable<string>;
+  pack?: readonly string[]; threadId?: string | null }): Promise<Recall> {
+  if (i.text.trim() === '') return NO_RECALL;
+  const seen = new Set(i.seen ?? []);
+  const pack = new Set(i.pack ?? []);
+  const scope = sessionScope({ agentId: i.agentId, domain: i.domain });
+  const hits: MemoryHit[] = [];
+  for (let offset = 0; hits.length < RECALL_HITS; offset += PAGE) {
+    const page = await memorySearch(sql, scope, i.text, PAGE, offset);
+    for (const h of page) {
+      if (seen.has(h.id) || inPack(h, pack) || (h.type === 'message' && h.thread_key === (i.threadId ?? null))) continue;
+      seen.add(h.id);
+      hits.push(h);
+      if (hits.length === RECALL_HITS) break;
+    }
+    if (page.length < PAGE) break;
+  }
+  return { block: renderRecalled(hits), ids: hits.map((h) => h.id) };
+}
+
+/**
+ * The ids recalled on the thread's earlier turns: the `context_manifest.recalled` of its finished runs (one per owner
+ * message, trigger `message`), the run of `messageId` itself left out (a re-run after a crash recalls again).
+ */
+export async function recalledInThread(sql: Db, i: { threadId: string; agentId: string; messageId: string }): Promise<string[]> {
+  const rows = await sql<{ id: string }[]>`
+    SELECT DISTINCT jsonb_array_elements_text(r.context_manifest->'recalled') AS id
+    FROM runs r
+    WHERE r.agent_id = ${i.agentId} AND r.trigger_kind = 'message' AND r.status = 'ok' AND r.trigger_ref <> ${i.messageId}::uuid
+      AND r.trigger_ref IN (SELECT m.id FROM messages m WHERE m.thread_id = ${i.threadId})
+      AND jsonb_typeof(r.context_manifest->'recalled') = 'array'`;
+  return rows.map((r) => r.id);
+}
+
+/** An owner turn's recall: the thread's earlier recalls and its pack left out (P9). */
+export async function turnRecall(sql: Db, i: { threadId: string; agentId: string; domain: string; messageId: string; text: string;
+  pack: readonly string[] }): Promise<Recall> {
+  const seen = await recalledInThread(sql, i);
+  return recallFor(sql, { agentId: i.agentId, domain: i.domain, text: i.text, seen, pack: i.pack, threadId: i.threadId });
+}

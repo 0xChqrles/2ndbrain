@@ -120,7 +120,7 @@ export function feedbackRow(notificationId: string, withNotNeeded: boolean): TgB
 }
 
 /**
- * A plain notification (an alert, a late consult reply, a stack header, a collapse line, an agent's own message): as
+ * A plain notification (an alert, a stack header, a collapse line, an agent's own message): as
  * many messages as it takes, cut at line boundaries, nothing dropped (D-319); the feedback row on the last one.
  */
 export function renderPlainNotification(body: { what?: unknown; why?: unknown; recommend?: unknown; text?: unknown }, opts: {

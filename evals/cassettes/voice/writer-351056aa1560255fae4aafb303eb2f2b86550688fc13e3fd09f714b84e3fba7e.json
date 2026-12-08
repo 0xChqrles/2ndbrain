@@ -1,0 +1,22 @@
+{
+  "v": 1,
+  "agent": "writer",
+  "route": "writer",
+  "key": "351056aa1560255fae4aafb303eb2f2b86550688fc13e3fd09f714b84e3fba7e",
+  "output": {
+    "v": 1,
+    "text": "Thanks Bob. The revision to audit is tag v0.4.2."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 4500,
+    "outputTokens": 53,
+    "cacheReadTokens": 9775,
+    "cacheWriteTokens": 0,
+    "thinkingTokens": 292,
+    "durationMs": 5824,
+    "provider": "google",
+    "model": "gemini-4-hydrogen-low"
+  },
+  "recorded_at": "2026-12-08T18:46:33.943Z"
+}

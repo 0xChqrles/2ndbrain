@@ -1,0 +1,22 @@
+{
+  "v": 1,
+  "agent": "writer",
+  "route": "writer",
+  "key": "fb0f17e9199875fb1c0af4da5e1b4049bfcf4938bc81a861eee9f439739b37e3",
+  "output": {
+    "v": 1,
+    "text": "Yes, we can support the priority strategy from the roadmap by Friday."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 4453,
+    "outputTokens": 48,
+    "cacheReadTokens": 9759,
+    "cacheWriteTokens": 0,
+    "thinkingTokens": 250,
+    "durationMs": 6306,
+    "provider": "google",
+    "model": "gemini-4-hydrogen-low"
+  },
+  "recorded_at": "2026-12-08T18:40:36.099Z"
+}

@@ -6,8 +6,8 @@
 #   sudo sh provision.sh [--repo <git url>] [--ref <branch>] [--from <local checkout>] [--no-start]
 #
 # It installs: PostgreSQL 18 + pgvector (PGDG), Docker (a tool for the agents; sbrain itself no longer uses it), git, a
-# pinned Node 24 and restic (SHA-256 checked), the pinned Claude Code CLI (deploy/claude) and Codex CLI (deploy/codex,
-# both through deploy.sh); creates the `sbrain` user
+# pinned Node 24 and restic (SHA-256 checked), the pinned Claude Code CLI (deploy/claude), Codex CLI (deploy/codex) and
+# Antigravity CLI (deploy/agy, SHA-512 checked; all three through deploy.sh); creates the `sbrain` user
 # (a bash shell and passwordless sudo: agent sessions run as this user with full tools, D-242, D-273), /srv/sbrain, the
 # database role (LOGIN CREATEDB, a random password) and database; writes /etc/sbrain/creds/db-url; installs the units,
 # tmpfiles and the /usr/local/bin/sbrain wrapper; then runs deploy/deploy.sh (build, migrate, restart, selftest).
@@ -95,9 +95,10 @@ usermod -s /bin/bash -aG docker sbrain
 install -d -m 0755 /srv/sbrain /srv/sbrain/app
 install -d -m 0750 -o sbrain -g sbrain /srv/sbrain/home /srv/sbrain/home/data
 install -d -m 0700 -o sbrain -g sbrain /srv/sbrain/home/secrets
-# The owner's knowledge repository (plan A6, D-279): the CoS works at its root, Lead Pro in pro/, Lead Perso in perso/.
-# sbrain serve adds the dossier stubs and the first commit at boot; agents commit there.
-install -d -m 0750 -o sbrain -g sbrain /srv/sbrain/home/knowledge /srv/sbrain/home/knowledge/pro /srv/sbrain/home/knowledge/perso
+# The owner's knowledge repository and the agents' only memory (D-279, D-337): the main agent works at its root, a
+# Project Lead in projects/<slug>/. sbrain serve adds the layout (SOUL, USER, MEMORY, STYLE, notes/, people/, …) and
+# the first commit at boot.
+install -d -m 0750 -o sbrain -g sbrain /srv/sbrain/home/knowledge
 [ -d /srv/sbrain/home/knowledge/.git ] || sudo -u sbrain -H git -C /srv/sbrain/home/knowledge init -q
 install -d -m 0755 /etc/sbrain
 install -d -m 0750 -g sbrain /etc/sbrain/creds
@@ -183,4 +184,7 @@ cat <<'EOF'
   5. sudo sbrain status
   6. optional, the codex lane (a ChatGPT plan): sudo sbrain codex login <account>, then systemctl restart sbrain
      (on this host, never a copied ~/.codex; not backed up: sign in again after a restore)
+  7. the Writer's gemini-plan lane (the owner's Google AI plan, D-354): sudo sbrain agy login (open the URL, paste
+     the code, then /exit), then systemctl restart sbrain; sudo sbrain agy status (not backed up: sign in again after
+     a restore). Without it the Writer runs on gemini-api-key
 EOF

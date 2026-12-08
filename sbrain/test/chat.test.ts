@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { threadExitHook } from '../src/cli/attach.js';
-import { chatActivation, chatPrompt, runChatLoop, type ChatTurnInput } from '../src/cli/chat.js';
+import { chatActivation, chatPrompt, runChatCommand, runChatLoop, type ChatTurnInput } from '../src/cli/chat.js';
+import { createLogger } from '../src/core/log.js';
 import { m0Registry } from '../src/gate/actions.js';
 import { activationOf } from '../src/gate/mcp.js';
 import { parseTranscript } from '../src/harness/attach.js';
@@ -15,6 +16,21 @@ import { defaultModels } from '../src/runner/models.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 
 const SYSTEM = fileURLToPath(new URL('../../system/', import.meta.url));
+
+describe('sbrain chat arguments (D-325)', () => {
+  it('talks with main or a Project Lead; the retired agents are a usage error', async () => {
+    const write = process.stderr.write.bind(process.stderr);
+    const err: string[] = [];
+    process.stderr.write = ((chunk: string | Uint8Array) => { err.push(String(chunk)); return true; }) as typeof process.stderr.write;
+    try {
+      for (const target of ['cos', 'lead:pro', 'lead:perso']) expect(await runChatCommand([target], createLogger('chat')), target).toBe(64);
+      expect(await runChatCommand(['--mode', 'nope'], createLogger('chat'))).toBe(64);
+    } finally {
+      process.stderr.write = write;
+    }
+    expect(err.every((l) => l.startsWith('usage: sbrain chat [main | pl:<project>]'))).toBe(true);
+  });
+});
 
 describe.skipIf(!TEST_DB_URL)('sbrain chat (scripted Lead, live database)', () => {
   let db: FreshDb;
@@ -78,6 +94,30 @@ describe.skipIf(!TEST_DB_URL)('sbrain chat (scripted Lead, live database)', () =
     expect(agent.map((m) => m.run_id)).toEqual(runs.map((x) => x.id));
   });
 
+  it('recall on each message: the block reaches the turn, its ids the run\'s manifest (D-341)', async () => {
+    const gate = { registry: m0Registry(), timeZone: 'UTC' };
+    const lines = ['What about the queue?', '/done'];
+    const got: string[] = [];
+    const asked: { messageId: string; text: string }[] = [];
+    const r = await runChatLoop({ sql: db.sql, agentId: 'pl:runtime', domain: 'synthetic', projectId: null, systemDir: SYSTEM,
+      activate: chatActivation({ sql: db.sql, gate }, { agentId: 'pl:runtime', domain: 'synthetic' }),
+      recall: async (t) => {
+        asked.push({ messageId: t.messageId, text: t.text });
+        return { block: '<recalled>\n- [file a.md#0] 2026-12-01: queue\n</recalled>', ids: ['a.md#0'] };
+      },
+      io: { read: async () => lines.shift() ?? null, write: () => {} },
+      turn: async (i) => {
+        got.push(i.recalled);
+        return { text: 'Fine.' };
+      } });
+    const [owner] = await db.sql<{ id: string }[]>`SELECT id::text FROM messages WHERE thread_id = ${r.threadId} AND author = 'owner'`;
+    expect(asked).toEqual([{ messageId: owner?.id, text: 'What about the queue?' }]);
+    expect(got).toEqual(['<recalled>\n- [file a.md#0] 2026-12-01: queue\n</recalled>']);
+    const [run] = await db.sql<{ recalled: string[] }[]>`
+      SELECT context_manifest->'recalled' AS recalled FROM runs WHERE trigger_kind = 'message' AND trigger_ref = ${owner?.id ?? ''}`;
+    expect(run?.recalled).toEqual(['a.md#0']);
+  });
+
   it('each turn runs on the lane the picker names (D-293); with every lane refused the turn says so and nothing runs', async () => {
     const gate = { registry: m0Registry(), timeZone: 'UTC' };
     const picker = createLanePicker({ sql: db.sql, models: defaultModels(),
@@ -131,5 +171,20 @@ describe.skipIf(!TEST_DB_URL)('sbrain chat (scripted Lead, live database)', () =
     const r = await runChatLoop({ sql: db.sql, agentId: 'pl:runtime', domain: 'synthetic', projectId: null, systemDir: SYSTEM,
       io: { read: async () => null, write: () => {} }, turn: async () => ({ text: 'x' }) });
     expect(r.turns).toBe(0);
+  });
+
+  it('/new closes the conversation and opens the next in the same terminal, with no history (D-339)', async () => {
+    const lines = ['one', '/new', 'two'];
+    const calls: ChatTurnInput[] = [];
+    const r = await runChatLoop({ sql: db.sql, agentId: 'pl:runtime', domain: 'synthetic', projectId: null, systemDir: SYSTEM,
+      io: { read: async () => lines.shift() ?? null, write: () => {} },
+      turn: async (i) => { calls.push(i); return { text: `re ${i.message}` }; } });
+    expect(r.turns).toBe(2);
+    const [a, b] = calls;
+    expect(a?.threadId).not.toBe(b?.threadId);
+    expect(b?.threadId).toBe(r.threadId);
+    expect(b?.history).toEqual([]);
+    expect(await db.sql`SELECT count(*)::int AS n FROM jobs WHERE task = 'thread.close'
+                        AND payload->>'thread_id' IN (${a?.threadId ?? ''}, ${r.threadId})`).toEqual([{ n: 2 }]);
   });
 });

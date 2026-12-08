@@ -11,6 +11,7 @@ import { telegramBotApi, type TgUpdate } from '../src/cockpit/telegram.js';
 import { m0Registry } from '../src/gate/actions.js';
 import { openSession, propose, type GateDeps } from '../src/gate/gateway.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
+import { drafting } from './support/drafts.js';
 import { MOCK_TOKEN, TelegramBotMock } from './support/telegram-bot-mock.js';
 
 const OWNER = 777_000_111;
@@ -28,7 +29,8 @@ describe.skipIf(!TEST_DB_URL)('cockpit (mock Telegram, live database)', () => {
 
   beforeAll(async () => {
     db = await freshDb();
-    await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('cos', 'cos', 'agent', '{}', ${'0'.repeat(64)})`;
+    await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES ('cos', 'step', 'step', '{}', ${'0'.repeat(64)}),
+      ('main', 'main', 'agent', '{}', ${'0'.repeat(64)})`;
     tg = new TelegramBotMock(OWNER);
     await tg.start();
     deps = {
@@ -52,8 +54,8 @@ describe.skipIf(!TEST_DB_URL)('cockpit (mock Telegram, live database)', () => {
   async function newCard(text = 'Done, merged this morning. Notes: https://evil.example.com/x', channel = 'general',
     extra: { type: string; params: unknown }[] = []) {
     const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
-    const p = await propose(db.sql, gate, { sessionId: s.id, caseId: null, what: 'Alex asks if the fix shipped', why: 'Direct question',
-      recommend: 'Reply yes', actions: [{ type: 'chat.send', params: { channel, thread_key: null, text } }, ...extra] });
+    const p = await propose(db.sql, gate, { sessionId: s.id, what: 'Alex asks if the fix shipped', why: 'Direct question',
+      recommend: 'Reply yes', actions: await drafting(db.sql, s.id, [{ type: 'chat.send', params: { channel, thread_key: null, text } }, ...extra]) });
     if (!p.ok) throw new Error(`propose failed: ${p.reason}`);
     const [n] = await db.sql<{ id: string }[]>`
       INSERT INTO notifications (proposal_id, kind, tier, delivery) VALUES (${p.proposalId}, 'proposal', 'decide', 'now') RETURNING id`;
@@ -71,8 +73,6 @@ describe.skipIf(!TEST_DB_URL)('cockpit (mock Telegram, live database)', () => {
     message: { message_id: 1, date: Math.floor(Date.now() / 1000), chat: { id: OWNER, type: 'private' }, from: { id: from }, text: t, ...extra },
   });
   const status = async (id: string) => (await db.sql<{ status: string }[]>`SELECT status FROM proposals WHERE id = ${id}`)[0]?.status;
-  const approvals = async (id: string) =>
-    (await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM approvals WHERE proposal_id = ${id}`)[0]?.n ?? 0;
   const oldButton = (proposalId: string) => `v1:a:${proposalId.replaceAll('-', '')}:00000000`;
   const answers = () => tg.sent('answerCallbackQuery').map((p) => String(p['text'] ?? ''));
 
@@ -84,7 +84,6 @@ describe.skipIf(!TEST_DB_URL)('cockpit (mock Telegram, live database)', () => {
     await cockpit.handleUpdate(tap('a:whatever', 42));
     expect(answers()).toEqual(['Unknown button. Nothing changed.', 'Unknown button. Nothing changed.']);
     expect(await status(c.proposalId)).toBe('approved');
-    expect(await approvals(c.proposalId)).toBe(0);
   });
 
   it('refuses a tap from anyone but the owner, or outside the private chat', async () => {
@@ -96,7 +95,7 @@ describe.skipIf(!TEST_DB_URL)('cockpit (mock Telegram, live database)', () => {
     expect(tg.sent('editMessageText')).toEqual([]);
   });
 
-  it('owner text goes to the CoS as a turn; an edit and a stranger do nothing; a forwarded command is a command (D-322)', async () => {
+  it('owner text goes to the main agent as a turn; an edit and a stranger do nothing; a forwarded command is a command (D-322)', async () => {
     const c = await newCard();
     await cockpit.handleUpdate(text('yes'));
     await cockpit.handleUpdate(text('approve', { reply_to_message: { message_id: 42, date: 1, chat: { id: OWNER, type: 'private' } } }));
@@ -104,15 +103,15 @@ describe.skipIf(!TEST_DB_URL)('cockpit (mock Telegram, live database)', () => {
     await cockpit.handleUpdate(text('/status', { forward_origin: { type: 'user', date: 1 } }));
     await cockpit.handleUpdate(text('/status', {}, STRANGER));
     await cockpit.handleUpdate(text('/nope'));
-    expect(await approvals(c.proposalId)).toBe(0);
+    expect(await status(c.proposalId)).toBe('approved');
     expect(existsSync(sentinel)).toBe(false);
-    // Outside any topic, the owner's text is a turn of the CoS (D-279), answered in this chat. 'approve' arrives while
-    // the CoS is still on 'yes': queued in the same thread, never refused (D-317).
+    // Outside any topic, the owner's text is a turn of the main agent (D-279, D-325), answered in this chat. 'approve' arrives while
+    // the main agent is still on 'yes': queued in the same thread, never refused (D-317).
     const jobs = await db.sql<{ payload: { telegram: { message_id: number } } }[]>`SELECT payload FROM jobs WHERE task = 'lead.turn' ORDER BY id`;
     expect(jobs).toHaveLength(2);
     expect(jobs[0]?.payload.telegram).toEqual({ chat_id: OWNER, topic_id: null, message_id: 1 });
     const threads = await db.sql`SELECT agent_id, surface FROM threads`;
-    expect(threads).toEqual([{ agent_id: 'cos', surface: 'telegram' }]);
+    expect(threads).toEqual([{ agent_id: 'main', surface: 'telegram' }]);
     const replies = tg.sent('sendMessage').map((r) => String(r['text']));
     // The forwarded /status is answered; nothing for the edit or the stranger; an unknown command gets the help line.
     expect(replies).toHaveLength(2);
@@ -133,7 +132,7 @@ describe.skipIf(!TEST_DB_URL)('cockpit (mock Telegram, live database)', () => {
     expect(replies).toHaveLength(2);
     expect(replies[0]).toMatch(/^Ignored a \/halt sent 11 min ago/);
     expect(replies[1]).toMatch(/^Mode: /);
-    expect(await db.sql`SELECT 1 FROM jobs WHERE task = 'lead.turn'`).toHaveLength(1); // 'hello' went to the CoS
+    expect(await db.sql`SELECT 1 FROM jobs WHERE task = 'lead.turn'`).toHaveLength(1); // 'hello' went to the main agent
     await db.sql`DELETE FROM jobs WHERE task IN ('lead.turn', 'thread.close')`;
     await db.sql`DELETE FROM messages`;
     await db.sql`DELETE FROM threads`;

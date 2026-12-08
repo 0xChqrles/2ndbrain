@@ -8,7 +8,7 @@
     "kind": "commitment_by_owner",
     "topic": "technical",
     "project": "uuid:3",
-    "project_confidence": 0.85,
+    "project_confidence": 0.8,
     "people": [
       "uuid:6"
     ],
@@ -23,18 +23,18 @@
       }
     ],
     "claimed_urgency": "normal",
-    "gist": "In the runtime channel, the owner promises to send Sam the benchmark numbers tomorrow."
+    "gist": "The owner says they'll send Sam the benchmark numbers tomorrow."
   },
   "usage": {
     "attempts": 1,
     "inputTokens": 2,
-    "outputTokens": 421,
+    "outputTokens": 416,
     "cacheReadTokens": 0,
-    "cacheWriteTokens": 4175,
+    "cacheWriteTokens": 3581,
     "thinkingTokens": 0,
-    "durationMs": 3187,
+    "durationMs": 3254,
     "provider": "anthropic",
     "model": "claude-opus-5-5"
   },
-  "recorded_at": "2026-12-04T15:30:03.333Z"
+  "recorded_at": "2026-12-08T04:23:36.549Z"
 }

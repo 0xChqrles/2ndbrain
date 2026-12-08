@@ -1,5 +1,5 @@
 // The coding-agent driver seam (plan step 4 M1, D-297; ARCHITECTURE §5.2, §10.2): what an agent session needs from an
-// engine, so the callers that run sessions (serve's AgentRunPort: missions, their reports, the CoS heartbeat; owner
+// engine, so the callers that run sessions (serve's AgentRunPort: missions, their reports, the heartbeat; owner
 // turns resumed through harness/session.ts) do not know which engine runs them. One driver per engine:
 //   • `claude` (./claude-driver.ts): the Claude Code CLI on the host, one `claude -p` process per turn, continuity by
 //     transcript id (`--session-id` on the first turn, `--resume` after); the launch is ./claude.ts leadProcess,
@@ -12,11 +12,28 @@
 // a turn that failed, timed out or was interrupted is the caller's to judge (a resume that did nothing may be seeded
 // fresh, harness/session.ts; nothing else is re-run, D-281). Halt is the engine's: every process a driver starts is
 // registered in core/children.ts and its tree is killed within a second, without the DB.
-// Consults (./lead.ts runLead) and the owner's TUI (./attach.ts) stay on Claude's own launch: they read the consult
-// reply from the stream and run interactively, and their threads resume Claude transcripts (plan L7).
+// The owner's TUI (./attach.ts) stays on Claude's own launch: it runs interactively, and its threads resume Claude
+// transcripts (plan L7).
 
+import { resolve } from 'node:path';
+import type { ClaudeLane } from '../core/lanes.js';
 import type { Effort } from '../runner/models.js';
+import { claudeDriver } from './claude-driver.js';
+import type { ClaudeCliEngine } from './claude.js';
+import { fixtureDriver, type FixtureEngine } from './fixture.js';
 import type { LeadMode } from './prompt.js';
+
+export type { ClaudeCliEngine } from './claude.js';
+export type { FixtureEngine } from './fixture.js';
+
+/** serve's configured agent engine: Claude Code on the host, or the scripted fixture (CI, replay). */
+export type LeadEngine = ClaudeCliEngine | FixtureEngine;
+
+/** The agent-session driver of serve's configured engine (plan M1), on `lane` when the pick named one (D-293). */
+export function driverFor(engine: LeadEngine, lane?: ClaudeLane): CodingAgentDriver {
+  if (engine.kind === 'fixture') return fixtureDriver(engine);
+  return claudeDriver(lane ? { ...engine, lane } : engine);
+}
 
 export type DriverEngine = 'claude' | 'codex' | 'fixture';
 
@@ -42,8 +59,14 @@ export interface DriverOpen {
    * `--effort`; the codex driver runs its engine's model and ignores this. Absent: `mode`'s route.
    */
   model?: { model: string; effort: Effort };
-  /** The system prompt's addition (charter, run card, directives); a function is called once, when the session opens. */
+  /** The system prompt's addition (charter, run card, frozen pack); a function is called once, when the session opens. */
   systemAppend: string | (() => string);
+  /**
+   * Where the Claude driver writes `systemAppend` and passes it from (`--append-system-prompt-file`, D-338): a thread's
+   * `<data>/packs/<thread id>.md`, rewritten with the same bytes each turn. Codex takes the text as its developer
+   * instructions and the fixture reads neither. Absent: the text goes on argv.
+   */
+  systemAppendFile?: string;
   /** Who runs and why (a background run's agent and purpose): the fixture driver's scripted reply reads them. */
   who?: { agentId: string; purpose: string };
   /**
@@ -65,13 +88,17 @@ export interface DriverReviewTarget {
 /**
  * What a turn reports while it runs: metadata only, never content (a mission's are stored in mission_events, plan M3,
  * D-308). `item`: the engine's item type for the call (Claude `tool_use`; Codex `commandExecution`, `mcpToolCall`,
- * `fileChange`, …). `status`: how the turn ended in the engine's words (Codex's turn status, Claude's result subtype).
+ * `fileChange`, …). `paths`: the files a file-editing call names (Claude's Edit, Write and NotebookEdit; Codex's
+ * `fileChange`), as the engine gave them (D-342). `status`: how the turn ended in the engine's words (Codex's turn
+ * status, Claude's result subtype).
  */
 export type DriverEvent =
   | { kind: 'started'; model: string }
-  | { kind: 'tool_call'; name: string; item?: string }
+  | { kind: 'tool_call'; name: string; item?: string; paths?: string[] }
   /** The engine served the turn with another model than asked (Codex `model/rerouted`): a floor event (plan C6). */
   | { kind: 'rerouted'; from: string; to: string; reason: string }
+  /** The engine compacted the session's context (Claude's `compact_boundary`, D-345): `trigger` auto or manual. */
+  | { kind: 'compacted'; trigger: string; preTokens?: number }
   | { kind: 'finished'; isError: boolean; status?: string };
 
 /** A session's usage as the engine reported it (orch's RunUsage: runs.tokens and runs.model, plan L12, D-293). */
@@ -83,16 +110,23 @@ export interface SessionUsage {
   cacheWriteTokens: number;
 }
 
-/** `usage`: what this turn used, as the engine reported it (the proxy ledger stays the metering authority). */
+/**
+ * `usage`: what this turn used, as the engine reported it (the proxy ledger stays the metering authority). `touched`:
+ * the absolute paths the turn's file-editing calls named (resolved against the session's cwd), for the per-turn
+ * knowledge commit (D-342); absent: none, or an engine that reports none (edits through the shell are not in it).
+ */
 export type DriverTurnResult =
-  | { ok: true; text: string; toolCalls: string[]; durationMs: number; usage?: SessionUsage }
+  | { ok: true; text: string; toolCalls: string[]; durationMs: number; usage?: SessionUsage; touched?: string[];
+      /** How many times the engine compacted the context during the turn (D-345); absent: none seen. */
+      compactions?: number }
   /** `toolCalls`: what the turn did before it failed (a resume that failed after acting is not re-run, ./session.ts). */
   | { ok: false; reason: 'timeout' | 'no_reply' | 'failed'; detail: string; durationMs: number; toolCalls: string[]; usage?: SessionUsage;
+      touched?: string[]; compactions?: number;
       /** The engine's error class when it gave one (Codex `codexErrorInfo`, e.g. `usageLimitExceeded`; D-312). */
       errorInfo?: string };
 
 /**
- * How long an agent session (a mission, an owner turn, a consult, a heartbeat wake, a review) may show no progress
+ * How long an agent session (a mission, an owner turn, a heartbeat wake, a review) may show no progress
  * before it is reaped as hung (D-317): no output line, no engine event for this long. Never a limit on total work: a
  * session that keeps producing output runs until it is done.
  */
@@ -132,6 +166,11 @@ export interface CodingAgentDriver {
   readonly engine: DriverEngine;
   /** Opens a session; may throw (a lane that is not configured, a fixture with no scripted reply) before any turn runs. */
   open(o: DriverOpen): Promise<DriverSession>;
+}
+
+/** The distinct paths `raw` names, made absolute against `cwd` (a turn's `touched`). */
+export function touchedPaths(cwd: string, raw: Iterable<string>): string[] {
+  return [...new Set([...raw].filter((p) => p !== '').map((p) => resolve(cwd, p)))];
 }
 
 /**

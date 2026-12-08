@@ -19,8 +19,9 @@ import { openSession, propose, recoverAtBoot, reconcileStuck, runOutbox, type Ga
 import { NotSentError, type ReconcileCtx } from '../src/gate/registry.js';
 import { TELEGRAM_SETTLE_MS, TelegramMessageSendParams, telegramMessageSend, telegramObjectKey, telegramRandomId,
   telegramTopicOf } from '../src/gate/telegram.js';
-import type { JsonObject } from '../src/core/hash.js';
+import { sha256, type JsonObject } from '../src/core/hash.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
+import { DRAFT_ID, draftSql, withDraft } from './support/drafts.js';
 import { FakeTelegramSend, TG_OWNER, type TgSendMode } from './support/telegram-send-mock.js';
 
 const PEER = '5000000002'; // Alex's private chat
@@ -31,7 +32,9 @@ const noRows = (async () => []) as never; // a capture stream with nothing store
 
 const spec = (fake: FakeTelegramSend | null) => telegramMessageSend(fake ? { account: async () => fake } : null);
 const params = (over: Partial<TelegramMessageSendParams> = {}): TelegramMessageSendParams =>
-  ({ conversation: CONV, topic_id: null, reply_to_msg_id: null, text: 'On it.', ...over });
+  ({ conversation: CONV, topic_id: null, reply_to_msg_id: null, text: 'On it.', draft_id: DRAFT_ID, ...over });
+/** The executor's draft lookup finds the Writer's text (D-334). */
+const drafted = draftSql('On it.');
 const ctx = (over: Partial<ReconcileCtx> = {}): ReconcileCtx => ({ sql: noRows, idemKey: IDEM, domain: 'personal',
   startedAt: new Date(Date.now() - 10 * 60_000), now: new Date(), ...over });
 
@@ -72,7 +75,7 @@ describe('Telegram action params and the idem mapping', () => {
 describe('Telegram execute', () => {
   it('sends once with random_id from the idem key; external_ref is the echo\'s object key; the result holds no text', async () => {
     const fake = new FakeTelegramSend();
-    const r = await spec(fake).execute(params({ text: 'Sent from sbrain.' }), { sql: noRows, idemKey: IDEM, domain: 'personal' });
+    const r = await spec(fake).execute(params({ text: 'Sent from sbrain.' }), { sql: draftSql('Sent from sbrain.'), idemKey: IDEM, domain: 'personal' });
     expect(fake.messages).toHaveLength(1);
     expect(fake.messages[0]).toMatchObject({ peer: PEER, text: 'Sent from sbrain.', randomId: telegramRandomId(IDEM) });
     expect(r.externalRef).toBe(`${CONV}:${fake.messages[0]!.id}`);
@@ -80,18 +83,28 @@ describe('Telegram execute', () => {
     expect(normalizeTelegram(fake.echo(fake.messages[0]!))?.objectKey).toBe(r.externalRef);
   });
 
+  it('refuses a text that is not the Writer\'s draft, or no draft, before the account is asked (D-334)', async () => {
+    const fake = new FakeTelegramSend();
+    let asked = 0;
+    const s = telegramMessageSend({ account: async () => { asked++; return fake; } });
+    await expect(s.execute(params(), { sql: draftSql('On it!'), idemKey: IDEM, domain: 'personal' }))
+      .rejects.toThrow(new NotSentError('not_a_writer_draft'));
+    await expect(s.execute(params(), { sql: noRows, idemKey: IDEM, domain: 'personal' })).rejects.toThrow(new NotSentError('not_a_writer_draft'));
+    expect(asked + fake.posts).toBe(0);
+  });
+
   it('fails cleanly, sending nothing: no session, an unusable session, an unknown chat, a refusal, a halt', async () => {
-    await expect(spec(null).execute(params(), { sql: noRows, idemKey: IDEM, domain: 'personal' })).rejects.toBeInstanceOf(NotSentError);
+    await expect(spec(null).execute(params(), { sql: drafted, idemKey: IDEM, domain: 'personal' })).rejects.toBeInstanceOf(NotSentError);
     const down = telegramMessageSend({ account: async () => { throw new Error('AUTH_KEY_UNREGISTERED'); } });
-    await expect(down.execute(params(), { sql: noRows, idemKey: IDEM, domain: 'personal' })).rejects.toBeInstanceOf(NotSentError);
+    await expect(down.execute(params(), { sql: drafted, idemKey: IDEM, domain: 'personal' })).rejects.toBeInstanceOf(NotSentError);
     const fake = new FakeTelegramSend();
     fake.unknownPeers.add(PEER);
-    await expect(spec(fake).execute(params(), { sql: noRows, idemKey: IDEM, domain: 'personal' })).rejects.toBeInstanceOf(NotSentError);
+    await expect(spec(fake).execute(params(), { sql: drafted, idemKey: IDEM, domain: 'personal' })).rejects.toBeInstanceOf(NotSentError);
     fake.unknownPeers.clear();
     fake.mode = 'refused';
-    await expect(spec(fake).execute(params(), { sql: noRows, idemKey: IDEM, domain: 'personal' })).rejects.toBeInstanceOf(NotSentError);
+    await expect(spec(fake).execute(params(), { sql: drafted, idemKey: IDEM, domain: 'personal' })).rejects.toBeInstanceOf(NotSentError);
     fake.mode = 'ok';
-    await expect(spec(fake).execute(params(), { sql: noRows, idemKey: IDEM, domain: 'personal', halted: async () => true }))
+    await expect(spec(fake).execute(params(), { sql: drafted, idemKey: IDEM, domain: 'personal', halted: async () => true }))
       .rejects.toThrow(/halted/);
     expect(fake.posts).toBe(0);
   });
@@ -100,7 +113,7 @@ describe('Telegram execute', () => {
     for (const mode of ['sent_then_error', 'error_before_send', 'random_id_duplicate'] as TgSendMode[]) {
       const fake = new FakeTelegramSend();
       fake.mode = mode;
-      const err = await spec(fake).execute(params(), { sql: noRows, idemKey: IDEM, domain: 'personal' }).catch((e: unknown) => e);
+      const err = await spec(fake).execute(params(), { sql: drafted, idemKey: IDEM, domain: 'personal' }).catch((e: unknown) => e);
       expect(err, mode).toBeInstanceOf(Error);
       expect(err, mode).not.toBeInstanceOf(NotSentError);
     }
@@ -313,8 +326,8 @@ describe.skipIf(!TEST_DB_URL)('Telegram sends through the gateway (live database
   async function queued(over: Partial<TelegramMessageSendParams> = {}, d: GateDeps = deps) {
     const s = await openSession(db.sql, d, { agentId: 'cos', domain: 'personal', originChannel: 'event' });
     n++;
-    const p = await propose(db.sql, d, { sessionId: s.id, caseId: null, what: 'Answer Alex', why: 'He asked', recommend: 'Reply',
-      idem: `tg-${n}`, actions: [{ type: 'telegram.message.send', params: { ...params({ text: `Reply ${n}.` }), ...over } as JsonObject }] });
+    const p = await propose(db.sql, d, { sessionId: s.id, what: 'Answer Alex', why: 'He asked', recommend: 'Reply',
+      idem: `tg-${n}`, actions: [await withDraft(db.sql, s.id, { type: 'telegram.message.send', params: { ...params({ text: `Reply ${n}.` }), ...over } as JsonObject })] });
     if (!p.ok) throw new Error(`propose failed: ${p.reason}`);
     expect(p.status).toBe('approved');
     return p.actionIds[0] ?? '';
@@ -340,6 +353,20 @@ describe.skipIf(!TEST_DB_URL)('Telegram sends through the gateway (live database
     expect(m.randomId).toBe(telegramRandomId(row.idem_key));
     expect(await runOutbox(db.sql, deps)).toEqual([]);
     expect(fake.posts).toBe(1);
+    // What was sent is the Writer's draft: its text hashes to the draft's text_hash (D-334).
+    const [d] = await db.sql<{ text_hash: Buffer }[]>`
+      SELECT d.text_hash FROM message_drafts d JOIN actions a ON a.params->>'draft_id' = d.id::text WHERE a.id = ${id}`;
+    expect(sha256(m.text)).toEqual(d?.text_hash);
+  });
+
+  it('a text that is not its draft\'s is refused and nothing is sent (D-334)', async () => {
+    const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'personal', originChannel: 'event' });
+    const a = await withDraft(db.sql, s.id, { type: 'telegram.message.send', params: params({ text: 'The draft.' }) as JsonObject });
+    const p = await propose(db.sql, deps, { sessionId: s.id, what: 'w', why: 'y', recommend: 'r', idem: 'edited',
+      actions: [{ type: a.type, params: { ...a.params, text: 'The draft, edited.' } }] });
+    if (!p.ok) throw new Error(p.reason);
+    expect(await runOutbox(db.sql, deps)).toEqual([{ actionId: p.actionIds[0], status: 'failed', reason: 'not_sent' }]);
+    expect(fake.requests).toBe(0);
   });
 
   it('two outbox runs at once post once', async () => {
@@ -423,7 +450,7 @@ describe.skipIf(!TEST_DB_URL)('Telegram sends through the gateway (live database
     const id2 = await queued({}, bare);
     expect(await runOutbox(db.sql, bare)).toEqual([{ actionId: id2, status: 'failed', reason: 'not_sent' }]);
     const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
-    expect(await propose(db.sql, deps, { sessionId: s.id, caseId: null, what: 'w', why: 'y', recommend: 'r',
+    expect(await propose(db.sql, deps, { sessionId: s.id, what: 'w', why: 'y', recommend: 'r',
       actions: [{ type: 'telegram.message.send', params: params() as JsonObject }] }))
       .toMatchObject({ ok: false, denied: [{ seq: 0, reason: 'no_executor_for_domain' }] });
     expect(fake.posts).toBe(0);
@@ -560,8 +587,8 @@ describe.skipIf(!TEST_DB_URL)('a Telegram send executes at most once (property, 
       const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'personal', originChannel: 'event' });
       n++;
       const text = `Reply ${n}.`;
-      const p = await propose(db.sql, deps, { sessionId: s.id, caseId: null, what: 'Answer', why: 'Asked', recommend: 'Reply', idem: `prop-${n}`,
-        actions: [{ type: 'telegram.message.send', params: params({ text }) as JsonObject }] });
+      const p = await propose(db.sql, deps, { sessionId: s.id, what: 'Answer', why: 'Asked', recommend: 'Reply', idem: `prop-${n}`,
+        actions: [await withDraft(db.sql, s.id, { type: 'telegram.message.send', params: params({ text }) as JsonObject })] });
       if (!p.ok) throw new Error(p.reason);
       const id = p.actionIds[0] ?? '';
       const row = async () => (await db.sql<{ status: string; external_ref: string | null; idem_key: Buffer }[]>`

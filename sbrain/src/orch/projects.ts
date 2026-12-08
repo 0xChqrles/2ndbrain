@@ -1,6 +1,6 @@
 // Real projects (issue #32 "Lead on a real repo"; D-79, D-106): `sbrain project add` registers a project entity with
 // its repo and its Lead agent row, the same shapes the synthetic world seeds (src/orch/world.ts, D-144), so routing,
-// consults and `sbrain attach` treat both alike. Orch owns `entities` and `entity_aliases` (test/writers.test.ts);
+// missions and `sbrain attach` treat both alike. Orch owns `entities` and `entity_aliases` (test/writers.test.ts);
 // the git side (the bare mirror) is src/harness/repo.ts.
 
 import { z } from 'zod';

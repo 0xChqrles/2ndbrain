@@ -1,0 +1,25 @@
+{
+  "v": 1,
+  "agent": "judge",
+  "route": "judge",
+  "key": "0815946c8f835e17ad6cf39fa6ceddfe4e0b61ad772a992f93513c92fb569a0c",
+  "output": {
+    "v": 1,
+    "voice": 5,
+    "added_commitment": false,
+    "added_fact": false,
+    "reason": "The draft is short, in lowercase French, has no greeting and is direct, the same way the owner writes to Sam (\"pas avant lundi, ...\"). It says only what the brief asks: a no for tonight and an offer to talk at stand-up."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 221,
+    "cacheReadTokens": 1460,
+    "cacheWriteTokens": 370,
+    "thinkingTokens": 0,
+    "durationMs": 2179,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-08T18:46:28.107Z"
+}

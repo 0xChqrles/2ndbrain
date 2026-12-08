@@ -1,5 +1,5 @@
-// Owner controls (M3, issue #31; ACTIONS.md §9.5 "Revocation", §9.8; D-71, D-195 to D-198): the soft pause, the
-// halt → paused → restart path of cases, the agent pause, session / tree / source revocation, the CLI, and the
+// Owner controls (M3, issue #31; ACTIONS.md §9.5 "Revocation", §9.8; D-71, D-195 to D-197): the soft pause, the
+// agent pause, session / tree / source revocation, the CLI, and the
 // property "after any revoke (approval, session, tree, halt) nothing authorized through the revoked object executes",
 // with the pause as a control that must NOT kill anything. Halt is a zero-tolerance reliability invariant (AGENTS.md).
 // Runs only with SBRAIN_TEST_DATABASE_URL.
@@ -13,18 +13,19 @@ import { z } from 'zod';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { runControl } from '../src/cli/control.js';
 import { m0Registry } from '../src/gate/actions.js';
-import { cancelCaseConsults, revokeSession, revokeSource } from '../src/gate/control.js';
+import { revokeSession, revokeSource } from '../src/gate/control.js';
 import { isHalted, openSession, propose, revokeTree, runOutbox, sessionByToken,
   type GateDeps } from '../src/gate/gateway.js';
-import { clearHalt, clearPause, controlLevel, setHalt, setPause } from '../src/gate/halt.js';
+import { clearHalt, clearPause, controlLevel, pauseUntil, setHalt, setPause } from '../src/gate/halt.js';
 import type { ActionSpec } from '../src/gate/registry.js';
 import { pgMeterStore } from '../src/llmproxy/store.js';
-import { claimableTasks, closeCase, pausedCases, restartCase, setAgentStatus, syncControl } from '../src/orch/control.js';
+import { claimableTasks, setAgentStatus } from '../src/orch/control.js';
 import { DeferJobError, drainJobs, enqueue, runOneJob, TASKS } from '../src/orch/jobs.js';
 import type { NotificationToDeliver } from '../src/orch/ports.js';
 import type { OrchDeps } from '../src/orch/support.js';
 import { runStep } from '../src/orch/support.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
+import { drafting } from './support/drafts.js';
 
 const T0 = new Date('2026-12-01T09:00:00Z');
 let now = T0;
@@ -61,28 +62,20 @@ describe.skipIf(!TEST_DB_URL)('owner controls (live database)', () => {
     await db.sql`UPDATE system_flags SET value = '{"level": "none"}' WHERE key = 'halt'`;
     await db.sql`UPDATE agents SET status = 'active'`;
     await db.sql`UPDATE executions SET status = 'failed', error = 'test_reset' WHERE status IN ('queued', 'executing')`;
-    await db.sql`UPDATE actions SET status = 'cancelled' WHERE status IN ('awaiting_approval', 'approved')`;
+    await db.sql`UPDATE actions SET status = 'cancelled' WHERE status = 'approved'`;
     await db.sql`UPDATE proposals SET status = 'rejected' WHERE status IN ('pending', 'approved')`;
     await db.sql`UPDATE jobs SET status = 'done' WHERE status IN ('queued', 'running')`;
   }
 
   async function card(actions: { type: string; params: unknown }[]) {
     const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
-    const r = await propose(db.sql, deps, { sessionId: s.id, caseId: null, what: 'Alex asks', why: 'Direct ask', recommend: 'Reply', actions });
+    const r = await propose(db.sql, deps, { sessionId: s.id, what: 'Alex asks', why: 'Direct ask', recommend: 'Reply',
+      actions: await drafting(db.sql, s.id, actions) });
     if (!r.ok) throw new Error(`propose failed: ${r.reason}`);
     return { proposalId: r.proposalId, session: s };
   }
   const started = async (id: string) => Number((await db.sql`
     SELECT count(*)::int AS n FROM actions WHERE proposal_id = ${id} AND status IN ('executing', 'succeeded')`)[0]?.['n']);
-
-  async function mkCase(state: string, consult: 'none' | 'pending' | 'answered' = 'none'): Promise<string> {
-    const [c] = await db.sql<{ id: string }[]>`
-      INSERT INTO cases (domain, thread_key, ask_hash, state, consult_status)
-      VALUES ('synthetic', ${`sim:t:${randomBytes(4).toString('hex')}`}, '\\x01', ${state}, ${consult}) RETURNING id`;
-    return c!.id;
-  }
-  const caseState = async (id: string) => (await db.sql<{ state: string; revision: number }[]>`
-    SELECT state, revision FROM cases WHERE id = ${id}`)[0];
 
   // ─────────────── the soft pause ───────────────
 
@@ -97,19 +90,20 @@ describe.skipIf(!TEST_DB_URL)('owner controls (live database)', () => {
       expect(await started(p.proposalId)).toBe(1);
     });
 
-    it('claims no activation while paused or halted; normalize, route, notify and telegram.reply keep running', async () => {
+    it('claims no activation while paused or halted; normalize, route and telegram.reply keep running', async () => {
       const filter = claimableTasks(orch);
       expect(await filter(TASKS)).toEqual(TASKS);
       await setPause(db.sql, { actor: 'owner:cli' });
-      expect(await filter(TASKS)).toEqual(['normalize', 'route', 'notify', 'thread.close', 'lead.turn', 'telegram.reply']);
+      expect(await filter(TASKS)).toEqual(['normalize', 'route', 'thread.close', 'lead.turn', 'telegram.reply', 'knowledge.commit', 'note', 'absorb']);
       await setHalt(db.sql, { actor: 'owner:cli' });
-      expect(await filter(TASKS)).toEqual(['normalize', 'route', 'notify', 'telegram.reply']);
-      // a queued propose waits: the worker never claims it
-      await enqueue(db.sql, 'propose', { case_id: '00000000-0000-0000-0000-000000000000', revision: 0, writer_fallback: false });
+      // A hard halt stops the absorb pass too (D-350), with every other activation.
+      expect(await filter(TASKS)).toEqual(['normalize', 'route', 'telegram.reply']);
+      // a queued inbound session waits: the worker never claims it
+      await enqueue(db.sql, 'inbound', { event_id: '00000000-0000-0000-0000-000000000000' });
       let ran = 0;
-      expect(await drainJobs(db.sql, { handlers: { propose: async () => { ran++; } }, taskFilter: filter })).toBe(0);
+      expect(await drainJobs(db.sql, { handlers: { inbound: async () => { ran++; } }, taskFilter: filter })).toBe(0);
       await clearHalt(db.sql, { actor: 'owner:cli' });
-      expect(await drainJobs(db.sql, { handlers: { propose: async () => { ran++; } }, taskFilter: filter })).toBe(1);
+      expect(await drainJobs(db.sql, { handlers: { inbound: async () => { ran++; } }, taskFilter: filter })).toBe(1);
       expect(ran).toBe(1);
     });
 
@@ -126,6 +120,20 @@ describe.skipIf(!TEST_DB_URL)('owner controls (live database)', () => {
       expect(await controlLevel(db.sql)).toBe('none');
     });
 
+    it('a migration\'s pause is marked; only that pause is cleared by its mark, never a halt (D-350)', async () => {
+      expect(await db.sql.begin((tx) => pauseUntil(tx, { actor: 'system:absorb', mark: 'm1' }))).toBe('set');
+      expect(await controlLevel(db.sql)).toBe('soft');
+      expect(await clearPause(db.sql, { actor: 'system:absorb' }, 'm2')).toEqual({ ok: false, reason: 'not_marked' });
+      expect(await clearPause(db.sql, { actor: 'system:absorb' }, 'm1')).toEqual({ ok: true });
+      await setPause(db.sql, { actor: 'owner:cli', reason: 'mine' });
+      expect(await db.sql.begin((tx) => pauseUntil(tx, { actor: 'system:absorb', mark: 'm3' }))).toBe('marked');
+      expect(await clearPause(db.sql, { actor: 'system:absorb' }, 'm3')).toEqual({ ok: true });
+      await setHalt(db.sql, { actor: 'owner:cli' });
+      expect(await db.sql.begin((tx) => pauseUntil(tx, { actor: 'system:absorb', mark: 'm4' }))).toBe('halted');
+      expect(await clearPause(db.sql, { actor: 'system:absorb' }, 'm4')).toEqual({ ok: false, reason: 'halted' });
+      expect(await controlLevel(db.sql)).toBe('hard');
+    });
+
     it('a deferred job keeps its attempts and waits', async () => {
       const id = await enqueue(db.sql, 'qread', { event_id: '00000000-0000-0000-0000-000000000000' });
       expect(await runOneJob(db.sql, { handlers: { qread: async () => { throw new DeferJobError('test', 60_000); } } })).toBe('retry');
@@ -134,62 +142,13 @@ describe.skipIf(!TEST_DB_URL)('owner controls (live database)', () => {
     });
   });
 
-  // ─────────────── halt → paused → restart (S-halt) ───────────────
-
-  describe('cases across a halt', () => {
-    it('a halt parks pre-proposal cases; the resume pauses them with one card; restart and close', async () => {
-      await db.sql`UPDATE cases SET state = 'closed_silent' WHERE state NOT IN ('done', 'closed_silent')`;
-      notified.length = 0;
-      const drafting = await mkCase('drafting');
-      const consulting = await mkCase('awaiting_consult', 'pending');
-      const proposed = await mkCase('proposed');
-      await setHalt(db.sql, { actor: 'owner:telegram' });
-      expect(await syncControl(orch)).toBe(2);
-      expect(await caseState(drafting)).toMatchObject({ state: 'halted' });
-      expect(await caseState(consulting)).toMatchObject({ state: 'halted' });
-      expect(await caseState(proposed)).toMatchObject({ state: 'proposed' }); // a card waits for the owner, as it is
-      expect(await restartCase(orch, drafting, 'owner:cli')).toEqual({ ok: false, reason: 'halted' });
-      expect(await syncControl(orch)).toBe(0);
-
-      await clearHalt(db.sql, { actor: 'owner:cli' });
-      expect(await syncControl(orch)).toBe(2);
-      expect(notified).toEqual(['paused_cases']);
-      expect(await syncControl(orch)).toBe(0); // idempotent: no second card
-      expect(notified).toEqual(['paused_cases']);
-      expect((await pausedCases(db.sql)).map((c) => c.id)).toEqual([drafting, consulting]);
-
-      // the consult never answered, but the case has no project: no consult applies, so the CoS drafts
-      expect(await restartCase(orch, drafting, 'owner:cli')).toEqual({ ok: true, state: 'drafting', revision: 1 });
-      const [job] = await db.sql<{ task: string; payload: unknown }[]>`
-        SELECT task, payload FROM jobs WHERE job_key = ${`case:${drafting}:cos:1`} AND status = 'queued'`;
-      expect(job).toEqual({ task: 'cos.case', payload: { case_id: drafting, revision: 1 } });
-      expect(await restartCase(orch, drafting, 'owner:cli')).toEqual({ ok: false, reason: 'state:drafting' });
-      expect(await closeCase(orch, consulting, 'owner:telegram')).toEqual({ ok: true, state: 'closed_silent', revision: 0 });
-      expect(await pausedCases(db.sql)).toEqual([]);
-    });
-
-    it('cancels a halted case\'s unanswered consult so the restart can ask again', async () => {
-      const c = await mkCase('awaiting_consult', 'pending');
-      const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
-      await db.sql`
-        INSERT INTO agent_messages (tree_id, corr_id, kind, from_session, from_agent, to_agent, case_id, domain, hop_path, depth,
-                                    deadline, body, status)
-        VALUES (${s.treeId}, uuidv7(), 'consult.request', ${s.id}, 'cos', 'pl:runtime', ${c}, 'synthetic', ARRAY['cos'], 1, now(),
-                '{}', 'open')`;
-      expect(await cancelCaseConsults(db.sql, c, 'orch:halt')).toBe(1);
-      expect(await cancelCaseConsults(db.sql, c, 'orch:halt')).toBe(0);
-    });
-  });
-
-  // ─────────────── agent pause ───────────────
-
   describe('agent pause', () => {
     it('no session opens for a paused agent, and its step defers instead of failing', async () => {
       expect(await setAgentStatus(db.sql, 'qreader', 'paused', 'owner:cli')).toBe(true);
       await expect(openSession(db.sql, deps, { agentId: 'qreader', domain: 'synthetic', originChannel: 'event' })).rejects.toThrow(/agent not active/);
       let called = false;
       await expect(runStep(orch, { agent: 'qreader', runtime: 'step', triggerKind: 'event', triggerRef: '00000000-0000-0000-0000-000000000001',
-        treeId: '00000000-0000-0000-0000-000000000001', caseId: null, domain: 'synthetic', manifest: {} },
+        treeId: '00000000-0000-0000-0000-000000000001', domain: 'synthetic', manifest: {} },
       async () => { called = true; return {}; }, (o) => o as never)).rejects.toBeInstanceOf(DeferJobError);
       expect(called).toBe(false);
       expect(await setAgentStatus(db.sql, 'qreader', 'active', 'owner:cli')).toBe(true);
@@ -204,8 +163,8 @@ describe.skipIf(!TEST_DB_URL)('owner controls (live database)', () => {
   describe('revocation', () => {
     it('a revoked session: its token is refused by the gate and the metering proxy, and its proposal never executes', async () => {
       const p = await card([send('under a session about to be revoked')]);
-      const child = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'consult', parentId: p.session.id });
-      expect(await revokeSession(db.sql, p.session.id, 'owner:cli')).toBe(2); // the session and its callee
+      const child = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', parentId: p.session.id });
+      expect(await revokeSession(db.sql, p.session.id, 'owner:cli')).toBe(2); // the session and the one below it
       expect(await sessionByToken(db.sql, deps, p.session.token)).toBeNull();
       expect(await sessionByToken(db.sql, deps, child.token)).toBeNull();
       expect(await pgMeterStore(db.sql, { now: () => now }).resolve(child.token)).toBeNull();
@@ -226,7 +185,7 @@ describe.skipIf(!TEST_DB_URL)('owner controls (live database)', () => {
 
   // ─────────────── the CLI ───────────────
 
-  describe('sbrain revoke | agent | pause | case', () => {
+  describe('sbrain revoke | agent | pause', () => {
     it('runs each command through its audited function, and refuses bad input', async () => {
       const out: string[] = [];
       const io = { out: (l: string) => out.push(l), err: (l: string) => out.push(`ERR ${l}`) };
@@ -247,9 +206,8 @@ describe.skipIf(!TEST_DB_URL)('owner controls (live database)', () => {
         const p = await card([noteA(1)]);
         expect(await runControl(['revoke', 'approval', p.proposalId], db.sql, io, o)).toBe(64); // no approvals (D-318)
         expect(await runControl(['revoke', 'tree', p.session.treeId], db.sql, io, o)).toBe(0);
-        expect(await runControl(['case', 'list'], db.sql, io, o)).toBe(0);
+        expect(await runControl(['case', 'list'], db.sql, io, o)).toBe(64); // no cases (D-329)
         expect(await runControl(['revoke', 'session', 'not-a-uuid'], db.sql, io, o)).toBe(64);
-        expect(await runControl(['case', 'restart'], db.sql, io, o)).toBe(64);
         expect(await runControl(['revoke', 'everything', 'x'], db.sql, io, o)).toBe(64);
         expect(out.join('\n')).toMatch(/paused: no new activation starts/);
         expect(out.join('\n')).toMatch(/deleted the Telegram session file/);

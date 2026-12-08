@@ -1,7 +1,8 @@
-// The live AgentRunPort (plan A8, A9; D-281): one background session of an agent, run by serve's `cos.heartbeat`,
+// The live AgentRunPort (plan A8, A9; D-281): one background session of an agent, run by serve's `heartbeat`, `inbound`,
 // `mission.run` and `mission.report` jobs through the engine's CodingAgentDriver (harness/driver.ts, plan M1: Claude
 // Code on the host with full tools, or the fixture's scripted reply), the agent's charter and a system prompt that says
-// the owner is not in the conversation (harness/prompt.ts backgroundSystemAppend).
+// the owner is not in the conversation (harness/prompt.ts backgroundSystemAppend), and the owner's directives at the
+// head of the prompt (the live tail, D-338).
 //   • the working directory: a mission's workspace (given), a Project Lead's persistent worktree (fetched base, leased
 //     for the run, D-273, D-274), or the agent's own directory (core/agents.ts agentWorkdir); orch takes the last two
 //     with prepare() before the run's row exists, so a failure there is retried (D-282);
@@ -18,7 +19,7 @@
 //     thread's instructions; on Claude, a turn with the prompt and `--json-schema` (the reviewer's answer schema).
 // Orch opens and closes the run's session, and never runs one activation twice (orch/missions.ts, orch/heartbeat.ts).
 
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { agentWorkdir, projectOfLead, sessionCharter } from '../core/agents.js';
 import type { Sql } from '../core/db.js';
@@ -26,8 +27,8 @@ import type { Logger } from '../core/log.js';
 import type { CodexLaneConfig } from '../core/lanes.js';
 import { codexDriver, type CodexEngine } from '../harness/codex/driver.js';
 import { runOneTurn, type CodingAgentDriver } from '../harness/driver.js';
-import { driverFor, type LeadEngine } from '../harness/lead.js';
-import { backgroundSystemAppend } from '../harness/prompt.js';
+import { driverFor, type LeadEngine } from '../harness/driver.js';
+import { backgroundSystemAppend, liveTail, withLiveTail } from '../harness/prompt.js';
 import { ensureWorktree, fetchMirror, leadWorkspace, leaseLeadWorktree, missionWorkspace, mirrorDir, worktreeHead } from '../harness/repo.js';
 import type { AgentRunInput, AgentRunPort, MissionWorkspace } from '../orch/ports.js';
 
@@ -84,16 +85,24 @@ export function createAgentRunPort(o: { sql: Sql; engine: LeadEngine; mcpUrl: st
       const where = i.cwd !== null ? { dir: i.cwd, release: async () => undefined } : await ownDir(i.agentId);
       // A native review takes no prompt: what to look for goes into the session's instructions (D-309).
       const native = i.review !== undefined && driver.engine === 'codex';
+      // The owner's directives head the prompt (the live tail, D-338), then an inbound session's recall (D-341); its
+      // frozen pack is in the system prompt, from a file for the run.
+      const prompt = withLiveTail(liveTail(null, i.directives), i.prompt, i.recalled ?? '');
+      const packFile = i.pack ? join(o.dataDir, 'packs', `${i.pack.key}.md`) : undefined;
       const t = await runOneTurn(driver, { start: { kind: 'fresh' }, who: { agentId: i.agentId, purpose: i.purpose },
         sessionToken: i.sessionToken, mcpUrl: o.mcpUrl, cwd: where.dir, mode: 'quick', ...(i.model ? { model: i.model } : {}),
-        ...(i.outputSchema ? { outputSchema: i.outputSchema } : {}),
+        ...(i.outputSchema ? { outputSchema: i.outputSchema } : {}), ...(packFile !== undefined ? { systemAppendFile: packFile } : {}),
         systemAppend: () => backgroundSystemAppend({ agentId: i.agentId, charter: sessionCharter(i.agentId, o.systemDir), workdir: where.dir,
-          purpose: i.purpose, directives: i.directives }) + (native ? `\n\n${i.prompt}` : '') },
-      i.prompt, { idleMs: i.idleMs, signal: i.signal, ...(i.onEvent ? { onEvent: i.onEvent } : {}) },
-      native ? i.review : undefined).finally(() => where.release());
+          purpose: i.purpose, pack: i.pack?.text ?? null }) + (native ? `\n\n${prompt}` : '') },
+      prompt, { idleMs: i.idleMs, signal: i.signal, ...(i.onEvent ? { onEvent: i.onEvent } : {}) },
+      native ? i.review : undefined).finally(async () => {
+        if (packFile !== undefined) rmSync(packFile, { force: true });
+        await where.release();
+      });
       if (t.usage) i.onEvent?.({ kind: 'usage', usage: t.usage }); // the session's tokens, whatever the outcome (D-308)
       if (!t.ok) throw new Error(`${t.reason}: ${t.detail}`.slice(0, 300));
-      return { text: t.text, engineSessionId: t.engineSessionId, usage: t.usage ?? null, engine: driver.engine };
+      return { text: t.text, engineSessionId: t.engineSessionId, usage: t.usage ?? null, engine: driver.engine,
+        ...(t.touched ? { touched: t.touched } : {}) };
     },
 
     async missionWorkspace(missionId, repo): Promise<MissionWorkspace> {

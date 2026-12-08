@@ -9,14 +9,18 @@
 //   sendBrief(deps, id)    the `brief` notification (dedup_key `brief:<id>`), delivered at once: the owner's own
 //                          schedule, so owner-initiated for the policy; the hold was applied by briefTick (D-191)
 //   briefTap(deps, …)      a button: [ok n] confirms an owner commitment the system recorded silently, [fix n]
-//                          rejects it and drops the commitment, [handle n] opens a case for an ask that went to the
-//                          brief, [Confirm k] bulk-confirms the listed bulk-confirmable claims (D-192)
+//                          rejects it and drops the commitment, [handle n] hands an ask that went to the brief to an
+//                          inbound session (D-327), [Confirm k] bulk-confirms the listed bulk-confirmable claims (D-192)
 //
 // What it covers: everything not listed by an earlier brief (claims, asks), the open commitments due within a week
-// or overdue (both sides), the pending decisions, and counts since the previous brief. Then the `Lanes:` line (step 4,
+// or overdue (both sides), and counts since the previous brief. Then the `Lanes:` line (step 4,
 // plan B1, D-295): each Claude plan and codex account (binding window, utilization, reset or refusal) and the API lanes'
 // spend this month, information only (llmproxy/headroom.ts, the picker's own inputs); omitted when nothing
 // was observed, so replay and selftest output stay byte-stable. It replaces the health line's `plan <window> <n>%`.
+// And the `To check:` line (D-346): the items under "## To check" in MEMORY.md and each PROJECT.md at the knowledge
+// repository's HEAD (contradictions the curator could not settle, files it rewrote, a merge that conflicted twice);
+// omitted when there is none. The asks include the unanswered ones the absorb pass found in a source's history
+// (event_stages stage `absorb`, the ASK_WINDOW_DAYS before its activation; D-349), once its pass has ended.
 
 import { createHash } from 'node:crypto';
 import type { Db, Sql } from '../core/db.js';
@@ -27,7 +31,8 @@ import { lanesText, readHeadroom, type HeadroomConfig, type LaneHeadroom } from 
 import { bulkConfirmable, confirmClaims, rejectClaims } from '../gate/claims.js';
 import type { GateDeps } from '../gate/gateway.js';
 import { addDays, localParts, zonedTime } from './deadline.js';
-import { enqueue } from './jobs.js';
+import { toCheckAtHead } from './knowledge.js';
+import { enqueueInbound } from './stages.js';
 import { effectiveMode, loadAttention, notify } from './notifier.js';
 import type { Notifier } from './ports.js';
 
@@ -53,13 +58,15 @@ export interface BriefDeps {
   log?: Logger;
   /** The configured lanes for the Lanes line (serve: the lane picker's); absent: the observed lanes. */
   lanes?: HeadroomConfig | null;
+  /** The knowledge repository: the "To check" line is read from its HEAD (D-346); absent: no line. */
+  knowledgeDir?: string | null;
 }
 
 /** The brief's deps from orch's. */
 export function briefDeps(d: { sql: Sql; gate: GateDeps; now: Now; steps: { notifier: Notifier }; log?: Logger;
-  picker?: { pool: HeadroomConfig } | null }): BriefDeps {
+  picker?: { pool: HeadroomConfig } | null; knowledgeDir?: string | null }): BriefDeps {
   return { sql: d.sql, gate: d.gate, now: d.now, notifier: d.steps.notifier, ...(d.log ? { log: d.log } : {}),
-    ...(d.picker ? { lanes: d.picker.pool } : {}) };
+    ...(d.picker ? { lanes: d.picker.pool } : {}), ...(d.knowledgeDir ? { knowledgeDir: d.knowledgeDir } : {}) };
 }
 
 // ─────────────────────────────── content ───────────────────────────────
@@ -71,7 +78,6 @@ export interface BriefContent {
   now: Date;
   since: Date;
   synthetic: boolean;
-  decisions: { proposalId: string; what: string; respondBy: Date | null }[];
   /** Open commitments, overdue first, then by due date; `follow` = an undated one whose follow-up is due. */
   dueMe: CommitmentLine[];
   dueThem: CommitmentLine[];
@@ -94,6 +100,8 @@ export interface BriefContent {
   };
   /** Each lane's headroom (llmproxy/headroom.ts); the Lanes line is omitted when none was observed. */
   lanes: LaneHeadroom[];
+  /** The "To check" items at the knowledge repository's HEAD (D-346); absent or empty: no line. */
+  toCheck?: string[];
 }
 
 export interface CommitmentLine {
@@ -113,6 +121,8 @@ interface Marks {
   sinceDb: Date;
   /** The lanes the Lanes line reports (BriefDeps.lanes). */
   lanes?: HeadroomConfig | null;
+  /** The "To check" items, read from the knowledge repository before the brief's transaction (D-346). */
+  toCheck?: string[];
 }
 
 const clip = (s: string, n = ITEM_TEXT_MAX): string => {
@@ -146,11 +156,6 @@ export async function selectBrief(sql: Db, m: Marks): Promise<BriefContent> {
   const { now, timeZone: tz } = m;
   const domains = new Set<string>();
 
-  const decisions = await sql<{ id: string; what: string; respond_by: Date | null; domain: string }[]>`
-    SELECT p.id, p.what, p.respond_by, s.domain FROM proposals p JOIN sessions s ON s.id = p.session_id
-    WHERE p.status = 'pending' ORDER BY p.respond_by NULLS LAST, p.created_at`;
-  for (const d of decisions) domains.add(d.domain);
-
   const newCommitments = await sql<{ id: string; commitment_id: string | null; text: string; due_at: Date | null; domain: string }[]>`
     SELECT c.id, k.id AS commitment_id, c.text, k.due_at, c.domain FROM claims c LEFT JOIN commitments k ON k.claim_id = c.id
     WHERE c.kind = 'commitment' AND c.status = 'observed' AND c.origin = 'owner' AND upper_inf(c.recorded)
@@ -164,8 +169,9 @@ export async function selectBrief(sql: Db, m: Marks): Promise<BriefContent> {
   const open = await sql<{ id: string; side: 'me' | 'them'; text: string; due_at: Date | null; followup_at: Date | null;
     who: string | null; domain: string }[]>`
     SELECT k.id, k.side, k.text, k.due_at, k.followup_at, k.domain,
-           coalesce(cp.name, (SELECT e.name FROM cases cs JOIN entities e ON e.id = cs.sender_id
-                              WHERE cs.thread_key = k.thread_key AND k.thread_key IS NOT NULL ORDER BY cs.created_at LIMIT 1),
+           coalesce(cp.name, (SELECT a.name FROM events ev JOIN entities a ON a.id = ev.author_id
+                              WHERE ev.thread_key = k.thread_key AND k.thread_key IS NOT NULL AND ev.direction = 'in'
+                              ORDER BY ev.occurred_at, ev.id LIMIT 1),
                     k.counterparty_text) AS who
     FROM commitments k LEFT JOIN entities cp ON cp.id = k.counterparty_id
     WHERE k.status IN ('open', 'overdue')
@@ -181,11 +187,14 @@ export async function selectBrief(sql: Db, m: Marks): Promise<BriefContent> {
 
   const asks = await sql<{ event_id: string; ask_index: number; who: string | null; text: string | null; reason: string; domain: string }[]>`
     SELECT s.event_id, (a->>'index')::int AS ask_index, au.name AS who,
-           s.result #>> ARRAY['output', 'asks', a->>'index', 'text'] AS text, a->>'reason' AS reason, e.domain
+           coalesce(a->>'text', s.result #>> ARRAY['output', 'asks', a->>'index', 'text']) AS text, a->>'reason' AS reason, e.domain
     FROM event_stages s JOIN events e ON e.id = s.event_id LEFT JOIN entities au ON au.id = e.author_id
     CROSS JOIN LATERAL jsonb_array_elements(coalesce(s.result->'asks', '[]'::jsonb)) a
-    WHERE s.stage = 'qread' AND a->>'triage' = 'brief'
+    WHERE s.stage IN ('qread', 'absorb') AND a->>'triage' = 'brief'
       AND NOT EXISTS (SELECT 1 FROM brief_items i WHERE i.event_id = s.event_id AND i.ask_index = (a->>'index')::int)
+      -- An unanswered ask from history (D-349): in the first brief after its source's absorb pass ended.
+      AND (s.stage = 'qread' OR NOT EXISTS (SELECT 1 FROM jobs j WHERE j.task = 'absorb' AND j.status IN ('queued', 'running')
+                                             AND j.payload->>'source' = e.source_id))
     ORDER BY e.occurred_at, s.event_id, (a->>'index')::int`;
 
   const confirmable = (await sql<{ id: string; kind: string; origin: string; status: string; text: string; domain: string }[]>`
@@ -208,9 +217,9 @@ export async function selectBrief(sql: Db, m: Marks): Promise<BriefContent> {
       (SELECT count(*)::int FROM jobs WHERE status = 'failed' AND updated_at >= ${m.sinceDb}) AS failures,
       (SELECT coalesce(sum(tokens), 0)::text FROM ledger WHERE kind = 'settle' AND at >= ${m.sinceDb}) AS tokens,
       (SELECT max(delivered_at) FROM notifications WHERE delivered_at IS NOT NULL AND delivered_at >= ${m.since}
-        AND kind IN ('proposal', 'system', 'consult_late')) AS last_needed`;
+        AND kind IN ('system', 'agent')) AS last_needed`;
   const briefedWhat = (await sql<{ what: string | null }[]>`
-    SELECT coalesce(n.body->>'what', p.what, n.kind) AS what FROM notifications n LEFT JOIN proposals p ON p.id = n.proposal_id
+    SELECT coalesce(n.body->>'what', n.kind) AS what FROM notifications n
     WHERE n.delivery = 'brief' AND n.briefed_at IS NULL ORDER BY n.created_at, n.id LIMIT 2`).map((r) => clip(r.what ?? '', 50));
   // Plan windows reset on real time, like the picker's reads: the wall clock, not the dev sim clock.
   const lanes = await readHeadroom(sql, m.lanes ?? {});
@@ -219,7 +228,6 @@ export async function selectBrief(sql: Db, m: Marks): Promise<BriefContent> {
   return {
     date: m.date, timeZone: tz, now, since: m.since,
     synthetic: domains.has('synthetic'),
-    decisions: decisions.map((d) => ({ proposalId: d.id, what: d.what, respondBy: d.respond_by })),
     dueMe, dueThem,
     newCommitments: newCommitments.slice(0, MAX_NEW_COMMITMENTS).map((k) => ({ claimId: k.id, commitmentId: k.commitment_id, text: k.text,
       dueAt: k.due_at })),
@@ -232,6 +240,7 @@ export async function selectBrief(sql: Db, m: Marks): Promise<BriefContent> {
       events: c?.events ?? 0, failures: c?.failures ?? 0, tokens: Number(c?.tokens ?? 0),
       lastNeeded: c?.last_needed ?? null },
     lanes,
+    ...(m.toCheck && m.toCheck.length > 0 ? { toCheck: m.toCheck } : {}),
   };
 }
 
@@ -239,8 +248,7 @@ export async function selectBrief(sql: Db, m: Marks): Promise<BriefContent> {
 
 export interface BriefItem {
   n: number;
-  kind: 'decision' | 'new_commitment' | 'ask' | 'confirmable';
-  proposalId?: string;
+  kind: 'new_commitment' | 'ask' | 'confirmable';
   claimId?: string;
   commitmentId?: string | null;
   eventId?: string;
@@ -267,7 +275,7 @@ function tokensLabel(n: number): string {
   return String(n);
 }
 
-const REASON: Readonly<Record<string, string>> = { unverified_sender: 'unverified sender', implicit: 'implicit',
+const REASON: Readonly<Record<string, string>> = { unanswered: 'unanswered, from before sbrain', unverified_sender: 'unverified sender', implicit: 'implicit',
   'addressee:owner_likely': 'probably for you', 'addressee:group': 'to the group', 'addressee:other': 'to someone else' };
 
 /** Lists up to PER_LINE entries, then "+k more". */
@@ -287,12 +295,6 @@ export function renderBrief(b: BriefContent): RenderedBrief {
   let n = 0;
   const lines: string[] = [`Brief · ${dayLabel(b.now, tz)}`];
 
-  if (b.decisions.length > 0) {
-    // Only the decisions the text shows are items (they carry no button); the rest wait on their own cards. Numbering
-    // every pending card would overflow brief_items.n (1–99) with a large backlog.
-    for (const d of b.decisions.slice(0, PER_LINE)) items.push({ n: ++n, kind: 'decision', proposalId: d.proposalId });
-    lines.push(`Decide (${b.decisions.length}): ${listed(b.decisions.map((d) => `${clip(d.what)}${d.respondBy ? ` (by ${dayTime(d.respondBy, tz)})` : ''}`))}`);
-  }
   const cline = (k: CommitmentLine): string => `${k.overdue ? 'OVERDUE ' : ''}${clip(k.text, 60)}${k.who ? ` (${k.who})` : ''}`
     + ` · ${k.follow ? 'follow up' : dayLabel(k.dueAt as Date, tz)}`;
   if (b.dueMe.length > 0) lines.push(`Due from you (${b.dueMe.length}): ${listed(b.dueMe.map(cline))}`);
@@ -319,6 +321,8 @@ export function renderBrief(b: BriefContent): RenderedBrief {
     });
     lines.push(`To confirm (${b.confirmable.length}): ${listed(parts, b.more.confirmable)}`);
   }
+  const toCheck = b.toCheck ?? [];
+  if (toCheck.length > 0) lines.push(`To check (${toCheck.length}): ${listed(toCheck.map((t) => clip(t, 80)))}`);
   const c = b.counts;
   const also = [
     c.briefed > 0 ? `${c.briefed} held for the brief${c.briefedWhat.length > 0 ? ` (${c.briefedWhat.join('; ')}${c.briefed > c.briefedWhat.length ? '; …' : ''})` : ''}` : null,
@@ -330,9 +334,7 @@ export function renderBrief(b: BriefContent): RenderedBrief {
   if (lanes !== null) lines.push(`Lanes: ${lanes}`);
   const health = [`${c.events} event${c.events === 1 ? '' : 's'}`, `${c.failures} failure${c.failures === 1 ? '' : 's'}`,
     `${tokensLabel(c.tokens)} plan tokens`].join(', ');
-  const head = b.decisions.length > 0 ? `${b.decisions.length} decision${b.decisions.length === 1 ? '' : 's'} waiting`
-    : `Nothing needed you since ${dayTime(c.lastNeeded ?? b.since, tz)}`;
-  lines.push(`${head} · ${health}`);
+  lines.push(`Nothing needed you since ${dayTime(c.lastNeeded ?? b.since, tz)} · ${health}`);
   const text = lines.slice(0, BRIEF_MAX_LINES).map((l) => (l.length > LINE_MAX ? `${l.slice(0, LINE_MAX - 1)}…` : l)).join('\n');
   return { text, items };
 }
@@ -355,15 +357,16 @@ export interface BuiltBrief {
  * Today's brief (owner-local date), built once: a second call returns the stored one. The brief-tier notifications
  * it lists are marked `briefed_at` in the same transaction.
  */
-export async function buildBrief(deps: Pick<BriefDeps, 'sql' | 'gate' | 'now' | 'lanes'>): Promise<BuiltBrief> {
+export async function buildBrief(deps: Pick<BriefDeps, 'sql' | 'gate' | 'now' | 'lanes' | 'knowledgeDir'>): Promise<BuiltBrief> {
   const now = deps.now();
+  const toCheck = await toCheckAtHead(deps.knowledgeDir); // git, outside the transaction
   return deps.sql.begin(async (tx) => {
     await tx`SELECT pg_advisory_xact_lock(${BRIEF_LOCK})`;
     const a = await loadAttention(tx, deps.gate.timeZone);
     const date = isoDate(now, a.timeZone);
     const [existing] = await tx<{ id: string; card_text: string }[]>`SELECT id, card_text FROM briefs WHERE local_date = ${date}::date`;
     if (existing) return { id: existing.id, created: false, text: existing.card_text };
-    const m = { ...(await marks(tx, now, a.timeZone)), lanes: deps.lanes ?? null };
+    const m = { ...(await marks(tx, now, a.timeZone)), lanes: deps.lanes ?? null, toCheck };
     const content = await selectBrief(tx, m);
     const r = renderBrief(content);
     const counts = { ...content.counts, synthetic: content.synthetic, lastNeeded: content.counts.lastNeeded?.toISOString() ?? null,
@@ -375,8 +378,8 @@ export async function buildBrief(deps: Pick<BriefDeps, 'sql' | 'gate' | 'now' | 
     if (!row) throw new Error('brief insert failed');
     for (const i of r.items) {
       await tx`
-        INSERT INTO brief_items (brief_id, n, kind, proposal_id, claim_id, commitment_id, event_id, ask_index)
-        VALUES (${row.id}, ${i.n}, ${i.kind}, ${i.proposalId ?? null}, ${i.claimId ?? null}, ${i.commitmentId ?? null},
+        INSERT INTO brief_items (brief_id, n, kind, claim_id, commitment_id, event_id, ask_index)
+        VALUES (${row.id}, ${i.n}, ${i.kind}, ${i.claimId ?? null}, ${i.commitmentId ?? null},
                 ${i.eventId ?? null}, ${i.askIndex ?? null})`;
     }
     await tx`UPDATE notifications SET briefed_at = ${now} WHERE delivery = 'brief' AND briefed_at IS NULL`;
@@ -495,22 +498,13 @@ export async function briefTap(deps: Pick<BriefDeps, 'sql' | 'gate' | 'now'>, in
     await mark([input.n], 'rejected');
     return { ok: true, message: `Commitment ${input.n} dropped. Say it again in your own words to record the right one.` };
   }
-  // handle: the owner's tap is what lets an ask that went to the brief open a case (askHandledFromBrief).
+  // handle: the owner's tap hands the ask that went to the brief to an inbound session of the main agent (D-327).
   await sql.begin(async (tx) => {
     await tx`UPDATE brief_items SET outcome = 'handled', decided_at = ${now}
              WHERE brief_id = ${input.briefId} AND n = ${input.n} AND outcome IS NULL`;
-    await enqueue(tx, 'case.open', { event_id: item.event_id as string, ask: item.ask_index as number },
-      { jobKey: `event:${item.event_id}:case:${item.ask_index}` });
+    await enqueueInbound(tx, item.event_id as string);
   });
-  return { ok: true, message: `Ask ${input.n}: a case is open; its card follows.` };
-}
-
-/** Whether the owner tapped [handle] on this ask in a brief: case.open then accepts an ask the triage sent there. */
-export async function askHandledFromBrief(sql: Db, eventId: string, askIndex: number): Promise<boolean> {
-  const [r] = await sql<{ n: number }[]>`
-    SELECT count(*)::int AS n FROM brief_items
-    WHERE kind = 'ask' AND event_id = ${eventId} AND ask_index = ${askIndex} AND outcome = 'handled'`;
-  return (r?.n ?? 0) > 0;
+  return { ok: true, message: `Ask ${input.n}: the main agent is on it.` };
 }
 
 /** A brief and its items, as the cockpit renders it (also after taps). */

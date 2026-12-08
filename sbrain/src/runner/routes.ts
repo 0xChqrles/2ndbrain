@@ -1,6 +1,7 @@
 // Route → provider, exact model id and effort for the steps, as system/models.yaml says (D-285: the file is the one
 // source of truth, read by ./models.ts). defaultRoutes() is the repo's copy; serve passes the routes of its own systemDir.
 
+import type { Lane } from '../core/lanes.js';
 import type { StepAuth, StepEngine, StepResult, StepSpec } from './engine.js';
 import { StepError } from './engine.js';
 import { defaultModels, EFFORTS, parseModelRef, type Effort, type Models, type Provider, type Thinking } from './models.js';
@@ -66,15 +67,24 @@ export function overrideRoute(routes: Readonly<Record<string, RouteTarget>>, spe
   return { ...routes, [name]: { ...rest, provider: ref.provider, model: ref.model, ...(effort ? { effort: effort as Effort } : {}) } };
 }
 
+/** Lanes with an engine of their own: a step picked onto one never runs on its provider's default engine. */
+export const OWN_ENGINE_LANES: readonly Lane[] = ['gemini-plan'];
+
 /**
- * Dispatches each step to the engine for its provider: the pick's ladder step's, else the route's (`claude-cli` for
+ * Dispatches each step by its lane, then by its provider (D-354). A lane with an engine of its own (`gemini-plan`: the
+ * agy engine) runs there; otherwise the provider's engine: the pick's ladder step's, else the route's (`claude-cli` for
  * Anthropic, `gemini` for Google, `codex` for OpenAI where one is given: serve with a codex account, an eval measuring
- * a codex rung; plan W3).
+ * a codex rung; plan W3). Without a pick (replay, eval) the provider decides: the caller puts the agy engine under
+ * `google` to run the Writer on the plan.
  */
-export function createRoutedEngine(engines: Partial<Record<Provider, StepEngine>>, routes?: Readonly<Record<string, RouteTarget>>): StepEngine {
+export function createRoutedEngine(engines: Partial<Record<Provider, StepEngine>>, routes?: Readonly<Record<string, RouteTarget>>,
+  lanes: Partial<Record<Lane, StepEngine>> = {}): StepEngine {
   return {
     name: 'routed',
     async run<O>(spec: StepSpec<O>, auth: StepAuth): Promise<StepResult<O>> {
+      const own = auth.lane === undefined ? undefined : lanes[auth.lane];
+      if (own) return own.run(spec, auth);
+      if (auth.lane !== undefined && OWN_ENGINE_LANES.includes(auth.lane)) throw new StepError('engine', `no engine for lane ${auth.lane}`);
       // The pick's ladder step may run another provider than the route's primary (the Writer's Opus step, D-293).
       const provider = auth.target?.provider ?? routeTarget(spec.route, routes ?? defaultRoutes()).provider;
       const engine = engines[provider];

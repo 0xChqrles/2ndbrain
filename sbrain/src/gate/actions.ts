@@ -4,12 +4,12 @@
 // `telegram.message.send` (plan commit 12, in telegram.ts). One cross-channel `message.send` comes in step 5 (plan H1).
 
 import { z } from 'zod';
-import { confirmBound } from './claims.js';
+import { boundClaim } from './claims.js';
 import { crashPoint } from '../core/crash.js';
 import { githubIssueCreate, type GitHubExecutorConfig } from './github.js';
 import { slackActions, type SlackExecutorConfig } from './slack.js';
 import { telegramMessageSend, type TelegramExecutorConfig } from './telegram.js';
-import { extractMentions, extractUrls, NotSentError, Registry, type ActionSpec } from './registry.js';
+import { assertWriterDraft, extractMentions, extractUrls, NotSentError, Registry, type ActionSpec } from './registry.js';
 
 const ChannelName = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,79}$/);
 const ThreadKey = z.string().min(1).max(200);
@@ -18,6 +18,8 @@ export const ChatSendParams = z.strictObject({
   channel: ChannelName,
   thread_key: ThreadKey.nullable(),
   text: z.string().min(1),
+  /** The Writer draft the text comes from (message_send, D-334). */
+  draft_id: z.uuid(),
 });
 export type ChatSendParams = z.infer<typeof ChatSendParams>;
 
@@ -35,14 +37,18 @@ export const chatSend: ActionSpec<ChatSendParams> = {
   render(p) {
     return [`Send to #${p.channel}${p.thread_key === null ? '' : ' (in thread)'}:`, quoteBlock(p.text)];
   },
+  threadKey(p) {
+    return p.thread_key; // the sim thread's key, as its events carry it (D-327)
+  },
   unavailable(_p, _d, ctx) {
-    // Only the sim executor: a real-domain send has nowhere to go and must not be approvable.
+    // Only the sim executor: a real-domain send has nowhere to go and must not be queued.
     return ctx.domain === 'synthetic' ? null : 'no_executor_for_domain';
   },
   // Not `transactional`, although the sim writes a local row: it stands in for a real channel send, so it runs the
   // two-phase path (claim, send, record; `unknown` + reconcile) that the Slack and Telegram executors will (#17).
   async execute(p, { sql, idemKey, domain }) {
     if (domain !== 'synthetic') throw new NotSentError('no executor for domain');
+    await assertWriterDraft(sql, p.draft_id, p.text); // a message to a person is the Writer's draft (D-334)
     const [row] = await sql<{ id: string }[]>`
       WITH ins AS (
         INSERT INTO sim_outbox (idem_key, channel, thread_key, text)
@@ -73,6 +79,9 @@ export const commitmentRecord: ActionSpec<CommitmentRecordParams> = {
   derive() {
     return { recipients: [], urls: [], mentions: [] };
   },
+  threadKey(p) {
+    return p.thread_key; // a newer message on the thread stops it with the reply it goes with (D-327)
+  },
   render(p, _d, ctx) {
     const who = p.side === 'me' ? 'you owe' : 'owed to you';
     const due = p.due_at === null ? 'no date' : `due ${formatDate(p.due_at, ctx.timeZone)}`;
@@ -81,8 +90,8 @@ export const commitmentRecord: ActionSpec<CommitmentRecordParams> = {
   // An internal record: it commits with the outbox claim, so a crash can't record it without the execution (#17).
   transactional: true,
   async execute(p, { sql, idemKey, domain, actionId }) {
-    // The approval that runs this member confirms its bound claim in the same transaction (D-58).
-    const claimId = actionId === undefined ? null : await confirmBound(sql, actionId);
+    // The bound claim (D-58) stays `proposed`: no approval confirms it (D-318).
+    const claimId = actionId === undefined ? null : await boundClaim(sql, actionId);
     const [row] = await sql<{ id: string }[]>`
       WITH ins AS (
         INSERT INTO commitments (side, text, due_at, dated, thread_key, domain, idem_key, claim_id, project_id, scope)
@@ -95,6 +104,10 @@ export const commitmentRecord: ActionSpec<CommitmentRecordParams> = {
     return { externalRef: `commitment:${row.id}`, result: null };
   },
 };
+
+/** The messages to people: they carry a Writer draft and only `message_send` proposes them (ACTIONS §9.3; D-334). */
+export const DRAFT_SEND_TYPES: ReadonlySet<string> = new Set(['chat.send', 'slack.message.send', 'slack.message.reply',
+  'telegram.message.send']);
 
 export function m0Registry(): Registry {
   return new Registry().register(chatSend).register(commitmentRecord);

@@ -31,6 +31,7 @@ import type { Sql } from '../src/core/db.js';
 import { gateRegistry } from '../src/gate/actions.js';
 import { openSession, propose, type GateDeps } from '../src/gate/gateway.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
+import { drafting } from './support/drafts.js';
 
 const SBRAIN_DIR = fileURLToPath(new URL('..', import.meta.url));
 const CHILD = fileURLToPath(new URL('./support/halt-drill-child.ts', import.meta.url));
@@ -348,8 +349,8 @@ async function tearDown(d: Drill): Promise<void> {
 /** A reply queued without a card (the default, D-241, D-258): its chat.send waits in the outbox for serve. */
 async function queuedAuto(sql: Sql, gate: GateDeps, text: string): Promise<string> {
   const s = await openSession(sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
-  const p = await propose(sql, gate, { sessionId: s.id, caseId: null, what: 'w', why: 'y', recommend: 'r',
-    actions: [{ type: 'chat.send', params: { channel: 'general', thread_key: null, text } }] });
+  const p = await propose(sql, gate, { sessionId: s.id, what: 'w', why: 'y', recommend: 'r',
+    actions: await drafting(sql, s.id, [{ type: 'chat.send', params: { channel: 'general', thread_key: null, text } }]) });
   if (!p.ok || p.status !== 'approved') throw new Error(`propose failed: ${JSON.stringify(p)}`);
   return p.proposalId;
 }

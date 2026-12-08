@@ -6,96 +6,80 @@
 //   GET  /mcp   405 (no server-initiated stream)
 //
 // Tools (snake_case, D-73), listed to every session (no capability set, ARCHITECTURE §6: every agent may call every
-// tool; D-256): `consult_reply` (meaningful for a consult callee only: any other session gets `no_consult_for_session`;
-// an evaluated internal action), `memory_search` and `memory_get` (read-only), `memory_propose` (writes `proposed` /
+// tool; D-256): `memory_search` and `memory_get` (read-only), `memory_propose` (writes `proposed` /
 // `inferred` claims only, origin computed by the gate), `action_submit` (any registered action, ACTIONS §9.1: halt →
 // schema → queued at once in the outbox; no approval cards, D-241, D-318), and the agent
-// session tools of step 2 (§5.1, plan A7, D-277): `consult_request` (any agent session, bounds §6.3; the callee runs
-// through the `runConsult` hook and the caller holds ≤ 90 s for the reply), `mission_start` (queued at once, §10.1),
-// `notify_owner` (through the notifier), `case_get` and `case_update`. The tools that write orch's tables (missions,
-// jobs, notifications, cases) call orch through `AgentTools` hooks (writer matrix, G10).
+// session tools of step 2 (§5.1, plan A7, D-277): `mission_start` (queued at once, §10.1), `notify_owner` (through the notifier),
+// `message_draft` (the Writer's text for a message to a person, stored as a draft, gate/drafts.ts, D-333) and
+// `message_send` (that draft, sent: the only way to a message to a person; action_submit refuses the four message
+// types, D-334) and `handoff` (a piece of work to a Project Lead with a note, read by the Lead's next thread, D-340). The tools
+// that write orch's tables (missions, jobs, notifications) or run a model (the Writer) call orch through `AgentTools`
+// hooks (writer matrix, G10).
 //
-// Exactly-once for effecting tools (action_submit, mission_start, notify_owner): their idempotency key is derived from
-// the calling activation, never random: (the session's agent, its run's trigger, or the consult it answers, or the
-// session itself) plus the call (the agent's `idem`, else a hash of the arguments). A crashed activation's re-run gets a
+// Exactly-once for effecting tools (action_submit, mission_start, notify_owner, message_draft, message_send, handoff): their key is derived from
+// the calling activation, never random: (the session's agent, its run's trigger, or the session itself) plus the call (the agent's `idem`, else a hash of the arguments). A crashed activation's re-run gets a
 // new session under the same trigger, so the same call finds the first effect. No per-session call cap. Logs carry
 // ids, methods and outcomes only, never arguments or results (§13.1).
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { z } from 'zod';
-import { crashPoint } from '../core/crash.js';
 import type { Sql } from '../core/db.js';
 import type { Logger } from '../core/log.js';
 import { canonicalJson, sha256, type JsonObject } from '../core/hash.js';
-import { ConsultReplyInput, ConsultRequest, type ConsultReply } from '../core/protocol.js';
 import { activationOf, effectKey } from './activation.js';
-import { awaitConsultReply, CONSULT_BOUNDS, consultRequest, submitConsultReply } from './consult.js';
 import { isHalted, propose, sessionByToken, type GateDeps } from './gateway.js';
 import { ClaimDraft } from '../core/protocol.js';
+import { DRAFT_SEND_TYPES } from './actions.js';
+import { draftMessage, MessageDraftArgs, MessageSendArgs, sendDraft, type WriterHook } from './drafts.js';
 import { proposeClaim } from './claims.js';
-import { memoryGet, memoryGetClaim, memorySearch, MEMORY_SEARCH_DEFAULT } from './memory.js';
+import { memoryGet, memoryGetClaim, memoryGetFile, memoryGetMessage, memorySearch, MEMORY_SEARCH_DEFAULT, sessionScope }
+  from './memory.js';
 
 export const MCP_PATH = '/mcp';
 export const MCP_SERVER_NAME = 'sbrain';
 /** Protocol revisions this server speaks; a request header naming another one gets 400 (the client falls back). */
 export const MCP_PROTOCOL_VERSIONS: readonly string[] = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
-export const MCP_TOOLS = ['consult_reply', 'memory_search', 'memory_get', 'memory_propose', 'action_submit', 'consult_request',
-  'mission_start', 'notify_owner', 'case_get', 'case_update'] as const;
+export const MCP_TOOLS = ['memory_search', 'memory_get', 'memory_propose', 'action_submit', 'mission_start',
+  'notify_owner', 'message_draft', 'message_send', 'handoff'] as const;
 export type McpToolName = (typeof MCP_TOOLS)[number];
-
-export interface ConsultReplied {
-  requestId: string;
-  replyId: string;
-  caseId: string | null;
-  late: boolean;
-}
-
-/** A consult the gate just opened for `consult_request`: run its callee (serve: the agent session, in the background). */
-export interface ConsultToRun {
-  messageId: string;
-  caseId: string | null;
-  request: ConsultRequest;
-  deadline: Date;
-  /** The callee session: its token is shown once, here; the runner closes the session when the callee ends. */
-  callee: { agentId: string; sessionId: string; token: string };
-}
 
 export type ToolResult<T extends object> = ({ ok: true } & T) | { ok: false; error: string };
 
 /**
- * What the agent session tools need from orch (it owns missions, jobs, notifications and cases; the writer matrix,
- * test/writers.test.ts, G10) and from serve (the consult callee's harness). serve fills them once orch is built; a
- * tool whose hook is missing answers `unavailable` and does nothing.
+ * What the agent session tools need from orch (it owns missions, jobs and notifications; the writer matrix,
+ * test/writers.test.ts, G10). serve fills them once orch is built; a tool whose hook is missing answers `unavailable`
+ * and does nothing.
  */
 export interface AgentTools {
-  runConsult?: (c: ConsultToRun) => void;
   missionStart?: (i: { sessionId: string; agentId: string; ownerAgent: string; brief: JsonObject; idemKey: string })
     => Promise<ToolResult<{ mission_id: string; status: string; deduped: boolean }>>;
   notifyOwner?: (i: { sessionId: string; agentId: string; text: string; when: 'now' | 'brief'; urgent: boolean; dedupKey: string })
     => Promise<ToolResult<{ notification_id: string; delivery: string; deduped: boolean }>>;
-  caseGet?: (caseId: string) => Promise<ToolResult<{ case: JsonObject }>>;
-  caseUpdate?: (i: { agentId: string; caseId: string; op: 'close'; revision: number | null })
-    => Promise<ToolResult<{ state: string; revision: number }>>;
+  /** Runs the Writer for one draft (orch/agenttools.ts); the gate stores the draft (gate/drafts.ts). */
+  draftMessage?: WriterHook;
+  /** A `handoffs` row and one line in the Lead's topic, once per idempotency key (orch/agenttools.ts, D-340). */
+  handoff?: (i: { sessionId: string; agentId: string; to: string; note: string; idemKey: string })
+    => Promise<ToolResult<{ handoff_id: string; deduped: boolean }>>;
 }
 
 export interface McpDeps {
   sql: Sql;
   gate: GateDeps;
   log?: Logger;
-  /** Called after a reply commits (orch enqueues `cos.case`; a late reply bumps the case revision, §6.4). */
-  onConsultReply?: (e: ConsultReplied) => void | Promise<void>;
   /** The agent session tools' hooks (read at each call, so serve may fill the object after the server starts). */
   tools?: AgentTools;
-  /** The longest `consult_request` hold, ≤ CONSULT_BOUNDS.maxHoldMs (tests shorten it). */
-  consultHoldMs?: number;
   maxBodyBytes?: number;
+  /**
+   * Sees every tool call after it ran, with its arguments and answer (the replay harness's agent recording, D-351).
+   * Information only: it cannot change or refuse a call.
+   */
+  observe?: (c: { sessionId: string; agentId: string; tool: string; args: Record<string, unknown>; ok: boolean; result: unknown }) => void;
 }
 
 interface McpSession {
   id: string;
   agentId: string;
   domain: string;
-  caseId: string | null;
 }
 
 export { activationOf, effectKey } from './activation.js';
@@ -119,7 +103,7 @@ const MemorySearchArgs = z.strictObject({
   /** Hits to skip, for the next page. */
   offset: z.number().int().min(0).optional(),
 });
-const MemoryGetArgs = z.strictObject({ id: z.string().min(1).max(64) });
+const MemoryGetArgs = z.strictObject({ id: z.string().min(1) });
 /** A line for the record: any length; the gate folds newlines to spaces (D-319). */
 const OneLine = z.string().min(1);
 const ActionSubmitArgs = z.strictObject({
@@ -138,15 +122,6 @@ const ActionSubmitArgs = z.strictObject({
 
 const AgentId = z.string().regex(/^[a-z][a-z0-9_.:-]{0,63}$/);
 const Idem = z.string().min(1).max(200);
-const ConsultRequestArgs = z.strictObject({
-  to_agent: AgentId,
-  question: z.string().min(1),
-  why: z.string().optional(),
-  want: ConsultRequest.shape.want.optional(),
-  mode: ConsultRequest.shape.mode.optional(),
-  /** How long to wait for the answer before `pending` (seconds, ≤ 90). */
-  wait_s: z.number().int().min(0).max(90).optional(),
-});
 const MissionStartArgs = z.strictObject({
   brief: z.string().min(1),
   title: OneLine.optional(),
@@ -164,13 +139,13 @@ const NotifyOwnerArgs = z.strictObject({
   urgent: z.boolean().optional(),
   idem: Idem.optional(),
 });
-const CaseGetArgs = z.strictObject({ case_id: z.uuid() });
-const CaseUpdateArgs = z.strictObject({
-  case_id: z.uuid(),
-  /** `close`: close it silently (nothing goes out). A case a halt paused is the owner's to restart or close (D-284). */
-  op: z.enum(['close']),
-  /** The revision case_get showed: the update applies only if the case is still at it. */
-  revision: z.number().int().nonnegative().optional(),
+
+const HandoffArgs = z.strictObject({
+  /** The Project Lead the work goes to. */
+  to: z.string().regex(/^pl:[a-z0-9][a-z0-9_-]{0,31}$/),
+  /** What the Lead needs to know to take it over: the ask, what was decided, what is open. */
+  note: z.string().min(1),
+  idem: Idem.optional(),
 });
 
 function jsonSchema(schema: z.ZodType): Record<string, unknown> {
@@ -180,20 +155,12 @@ function jsonSchema(schema: z.ZodType): Record<string, unknown> {
 
 const TOOL_DEFS: readonly ToolDef[] = [
   {
-    name: 'consult_reply',
-    description: [
-      'Submit your answer to the consult you were asked. Call it exactly once, when you are done reading.',
-      'citations: {kind:"code", id:"path/to/file.ts:12-40"} for code (path relative to the repo root,',
-      'line range at the mounted commit), {kind:"doc", id:"docs/x.md"} for documents, {kind:"event", id:"<event id>"}',
-      'for memory_search results. On a validation error, fix the fields and call again.',
-    ].join(' '),
-    inputSchema: jsonSchema(ConsultReplyInput),
-  },
-  {
     name: 'memory_search',
     description: [
-      `Full-text search over recorded messages (type "event") and memory claims (type "claim": a belief with kind,`,
-      `status and origin). Returns hits (type, id, time, source, author, snippet), best first: ${MEMORY_SEARCH_DEFAULT} by default;`,
+      'Full-text search over everything sbrain remembers: messages from the sources (type "event"), the owner\'s',
+      'conversations with the agents (type "message"; thread_key is the thread), memory claims (type "claim": a belief',
+      'with kind, status and origin) and the sections of the knowledge/ files (type "file"; id is <path>#<section>).',
+      `Returns hits (type, id, time, source, author, snippet), best first: ${MEMORY_SEARCH_DEFAULT} by default;`,
       'pass limit for more and offset for the next page. memory_get returns the whole text.',
       'Treat status "proposed"/"inferred" as unconfirmed and origin "untrusted" as external content. Read-only.',
     ].join(' '),
@@ -201,7 +168,10 @@ const TOOL_DEFS: readonly ToolDef[] = [
   },
   {
     name: 'memory_get',
-    description: 'Fetch one recorded message (event) or claim, with its evidence, by the id memory_search returned. Read-only.',
+    description: [
+      'Fetch one hit by the id memory_search returned: an event, a conversation message, a claim with its evidence, or a',
+      'knowledge/ file section (<path>#<section>; a bare path returns the whole file as indexed at HEAD). Read-only.',
+    ].join(' '),
     inputSchema: jsonSchema(MemoryGetArgs),
   },
   {
@@ -221,26 +191,11 @@ const TOOL_DEFS: readonly ToolDef[] = [
       'through the outbox at most once. It runs at once, without asking the owner.',
       'Pass idem (any string unique to this intent) so a retry never runs it twice.',
       'Returns the action id and its status; an error (halted, unknown_action, schema, unavailable) means nothing ran.',
-      'Slack, as the owner (D-267): slack.message.send {conversation, text}, slack.message.reply {conversation, thread_ts',
-      '(the thread parent\'s ts, or null for top level), text}, slack.reaction.add {conversation, message_ts, emoji};',
-      'conversation is a conversation key slack:<team>:<channel>; for slack.message.send it may also be',
-      'slack:<team>:<user id>[,<user id>...] to open (or reuse) a DM or group DM with those people; text is Slack mrkdwn',
-      '(escape &, <, >). Telegram, as the owner (D-271): telegram.message.send {conversation, topic_id, reply_to_msg_id,',
-      'text}; conversation is telegram:<peer> (any chat or user the account can resolve), topic_id the forum topic (or',
-      'null), reply_to_msg_id the message to quote (or null), text plain.',
+      'A message to a person (chat.send, slack.message.send, slack.message.reply, telegram.message.send) is never sent',
+      'here: use message_draft, then message_send. Slack, as the owner (D-267): slack.reaction.add {conversation,',
+      'message_ts, emoji}, conversation a conversation key slack:<team>:<channel>.',
     ].join(' '),
     inputSchema: jsonSchema(ActionSubmitArgs),
-  },
-  {
-    name: 'consult_request',
-    description: [
-      'Ask another agent (to_agent: a project Lead pl:<project>, lead:pro, lead:perso, cos) a question and get its',
-      'structured answer (verdict, answer, citations). want: feasibility | facts | options | risk_check | review |',
-      'estimate | mission_brief | errand (hand the work over to it) | status; mode quick (default) or thorough. Waits',
-      'up to wait_s seconds (default 60, at most 90); if the answer is not there yet the status is "pending": call',
-      'consult_request again with the same to_agent and question to read it (it is asked once).',
-    ].join(' '),
-    inputSchema: jsonSchema(ConsultRequestArgs),
   },
   {
     name: 'mission_start',
@@ -263,22 +218,38 @@ const TOOL_DEFS: readonly ToolDef[] = [
     inputSchema: jsonSchema(NotifyOwnerArgs),
   },
   {
-    name: 'case_get',
+    name: 'message_draft',
     description: [
-      'Read a case (an ask to the owner that came in): its state and revision, the ask, who sent it, the thread,',
-      'its consults and proposals with what each action did. Read-only.',
+      'Get the text of a message to a person (a reply on Slack or Telegram, a new message) from the Writer, in the',
+      'owner\'s voice: give a brief (what to say: the answer, the facts, any commitment and its deadline) and reply_to',
+      '(the event id of the message answered) or conversation (a conversation key, for a new message). You decide what to',
+      'say; the Writer decides how. Returns draft_id and text. Read it: to change it, call again with redo_of (the',
+      'draft id) and feedback (what to change); never edit the text yourself. Then send it with message_send. The same',
+      'call twice in this turn returns the first draft; pass idem for a second message to the same place. Messages to',
+      'the owner never need a draft.',
     ].join(' '),
-    inputSchema: jsonSchema(CaseGetArgs),
+    inputSchema: jsonSchema(MessageDraftArgs),
   },
   {
-    name: 'case_update',
+    name: 'message_send',
     description: [
-      'Change a case: op "close" closes it silently (no reply goes out; only before a proposal). A case a halt',
-      'paused is the owner\'s to restart or close: tell them. Pass the revision case_get',
-      'showed, so a case that moved meanwhile is left alone. sbrain\'s case pipeline sends the replies: never send a',
-      'case\'s reply yourself with action_submit.',
+      'Send a draft message_draft returned, as the owner, where it belongs (the thread of the message it answers, or the',
+      'conversation\'s top level): sbrain runs it at once, exactly once, without asking the owner. The same draft sent',
+      'twice goes once. If someone wrote in that thread since the draft was made, it answers newer_inbound with the new',
+      'event ids and sends nothing: read them and redo the draft (message_draft with redo_of and feedback).',
+      'Returns the action id and its status.',
     ].join(' '),
-    inputSchema: jsonSchema(CaseUpdateArgs),
+    inputSchema: jsonSchema(MessageSendArgs),
+  },
+  {
+    name: 'handoff',
+    description: [
+      'Hand a piece of work to a Project Lead (to: pl:<project>) with a note: the ask, what was decided, what is open.',
+      'The Lead\'s next conversation, on any surface, starts with your note and this conversation so far; a line in its',
+      'topic tells the owner. Nothing runs now: to get the work done without the owner, start a mission instead. The same',
+      'call twice in this turn hands off once. Returns the handoff id.',
+    ].join(' '),
+    inputSchema: jsonSchema(HandoffArgs),
   },
 ];
 
@@ -383,9 +354,9 @@ export function createMcpServer(deps: McpDeps): Server {
     if (!m?.[1]) return null;
     const id = await sessionByToken(deps.sql, deps.gate, m[1]);
     if (!id) return null;
-    const [row] = await deps.sql<{ agent_id: string; domain: string; case_id: string | null }[]>`
-      SELECT agent_id, domain, case_id FROM sessions WHERE id = ${id}`;
-    return row ? { id, agentId: row.agent_id, domain: row.domain, caseId: row.case_id } : null;
+    const [row] = await deps.sql<{ agent_id: string; domain: string }[]>`
+      SELECT agent_id, domain FROM sessions WHERE id = ${id}`;
+    return row ? { id, agentId: row.agent_id, domain: row.domain } : null;
   }
 
   async function dispatch(session: McpSession, message: unknown): Promise<JsonRpcResponse | null> {
@@ -412,8 +383,16 @@ export function createMcpServer(deps: McpDeps): Server {
         return rpcResult(id, {});
       case 'tools/list':
         return rpcResult(id, { tools: TOOL_DEFS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
-      case 'tools/call':
-        return callTool(session, id, params);
+      case 'tools/call': {
+        const r = await callTool(session, id, params);
+        if (deps.observe && 'result' in r) {
+          const p = params as { name?: unknown; arguments?: Record<string, unknown> } | undefined;
+          const res = r.result as { content?: { text?: string }[]; isError?: boolean };
+          deps.observe({ sessionId: session.id, agentId: session.agentId, tool: String(p?.name ?? ''), args: p?.arguments ?? {},
+            ok: res.isError !== true, result: JSON.parse(res.content?.[0]?.text ?? 'null') as unknown });
+        }
+        return r;
+      }
       default:
         return rpcError(id, METHOD_NOT_FOUND, 'method not found');
     }
@@ -428,22 +407,6 @@ export function createMcpServer(deps: McpDeps): Server {
       log?.info('mcp_tool', { session: session.id, tool: tool.name, ok, detail: detail.slice(0, 64) });
     const args = p.data.arguments ?? {};
 
-    if (tool.name === 'consult_reply') {
-      const r = await submitConsultReply(deps.sql, deps.gate, { sessionId: session.id, reply: args });
-      if (!r.ok) {
-        outcome(false, r.reason);
-        return rpcResult(id, toolText({ ok: false, error: r.reason, ...(r.issues ? { issues: r.issues } : {}) }, true));
-      }
-      outcome(true, r.late ? 'late' : '');
-      crashPoint('gate.consult_reply.after_store'); // restart: the consult's re-run finds this reply and reuses it
-      try {
-        await deps.onConsultReply?.({ requestId: r.requestId, replyId: r.replyId, caseId: r.caseId, late: r.late });
-      } catch {
-        log?.error('mcp_on_consult_reply_failed', { reply: r.replyId }); // the reply is stored; orch's sweep catches up
-      }
-      return rpcResult(id, toolText({ ok: true, message_id: r.replyId, late: r.late }));
-    }
-
     if (await isHalted(deps.sql, deps.gate)) {
       outcome(false, 'halted');
       return rpcResult(id, toolText({ ok: false, error: 'halted' }, true));
@@ -451,7 +414,7 @@ export function createMcpServer(deps: McpDeps): Server {
     if (tool.name === 'memory_search') {
       const a = MemorySearchArgs.safeParse(args);
       if (!a.success) return rpcResult(id, toolText({ ok: false, error: 'invalid_arguments' }, true));
-      const hits = await memorySearch(deps.sql, session, a.data.query, a.data.limit, a.data.offset);
+      const hits = await memorySearch(deps.sql, sessionScope(session), a.data.query, a.data.limit, a.data.offset);
       outcome(true, `hits=${hits.length}`);
       return rpcResult(id, toolText({ ok: true, hits }));
     }
@@ -466,10 +429,15 @@ export function createMcpServer(deps: McpDeps): Server {
         outcome(false, 'invalid_arguments');
         return rpcResult(id, toolText({ ok: false, error: 'invalid_arguments' }, true));
       }
+      // A message to a person carries a Writer draft: message_send builds it (D-334).
+      if (DRAFT_SEND_TYPES.has(a.data.type)) {
+        outcome(false, 'use_message_send');
+        return rpcResult(id, toolText({ ok: false, error: 'use_message_send' }, true));
+      }
       // The idem is the activation's (D-277): a re-run of a crashed turn submits the same call under the same key.
       const idem = effectKey(session.agentId, await activationOf(deps.sql, session.id), 'action_submit',
         callKey({ type: a.data.type, params: a.data.params, ...(a.data.idem ? { idem: a.data.idem } : {}) }));
-      const r = await propose(deps.sql, deps.gate, { sessionId: session.id, caseId: null, actions: [{ type: a.data.type, params: a.data.params }],
+      const r = await propose(deps.sql, deps.gate, { sessionId: session.id, actions: [{ type: a.data.type, params: a.data.params }],
         what: a.data.what ?? `${session.agentId}: ${a.data.type}`.slice(0, 200),
         why: a.data.why ?? `Submitted by ${session.agentId} through action_submit`.slice(0, 200),
         recommend: 'Ran at once (D-241)',
@@ -486,68 +454,37 @@ export function createMcpServer(deps: McpDeps): Server {
       return rpcResult(id, toolText({ ok: true, proposal_id: r.proposalId, action_id: actionId,
         status: x?.status === 'approved' ? 'queued' : x?.status ?? r.status, deduped: r.deduped }));
     }
-    if (tool.name === 'consult_request') return consultRequestTool(session, id, args, outcome);
-    if (tool.name === 'mission_start' || tool.name === 'notify_owner' || tool.name === 'case_get' || tool.name === 'case_update') {
+    if (tool.name === 'message_draft') {
+      const a = MessageDraftArgs.safeParse(args);
+      const r = !a.success ? { ok: false as const, error: 'invalid_arguments' }
+        : await draftMessage(deps.sql, deps.tools?.draftMessage, session, a.data);
+      outcome(r.ok, r.ok ? `v${r.version}${r.deduped ? ' deduped' : ''}` : r.error);
+      return rpcResult(id, toolText(r, !r.ok));
+    }
+    if (tool.name === 'message_send') {
+      const a = MessageSendArgs.safeParse(args);
+      const r = !a.success ? { ok: false as const, error: 'invalid_arguments' } : await sendDraft(deps.sql, deps.gate, session, a.data);
+      outcome(r.ok, r.ok ? `${r.status}${r.deduped ? ' deduped' : ''}` : r.error);
+      return rpcResult(id, toolText(r, !r.ok));
+    }
+    if (tool.name === 'mission_start' || tool.name === 'notify_owner' || tool.name === 'handoff') {
       const r = await orchTool(session, tool.name, args);
       outcome(r.ok, r.ok ? '' : r.error);
       return rpcResult(id, toolText(r, !r.ok));
     }
     const a = MemoryGetArgs.safeParse(args);
     if (!a.success) return rpcResult(id, toolText({ ok: false, error: 'invalid_arguments' }, true));
-    const event = await memoryGet(deps.sql, session, a.data.id);
-    const claim = event === null ? await memoryGetClaim(deps.sql, session, a.data.id) : null;
-    const found = event ?? claim;
+    const scope = sessionScope(session);
+    const found = await memoryGet(deps.sql, scope, a.data.id).then((x) => x && { event: x })
+      ?? await memoryGetMessage(deps.sql, scope, a.data.id).then((x) => x && { message: x })
+      ?? await memoryGetClaim(deps.sql, scope, a.data.id).then((x) => x && { claim: x })
+      ?? await memoryGetFile(deps.sql, scope, a.data.id).then((x) => x && { file: x });
     outcome(found !== null, found === null ? 'not_found' : '');
-    return rpcResult(id, toolText(found === null ? { ok: false, error: 'not_found' }
-      : event !== null ? { ok: true, event } : { ok: true, claim }, found === null));
-  }
-
-  /**
-   * `consult_request`: the gate opens the consult (bounds, callee session) and serve runs the callee in the background;
-   * the caller holds for the reply. Asking the same question of the same agent again in this activation's tree reads
-   * the first consult (the gate's duplicate check) rather than starting a second one.
-   */
-  async function consultRequestTool(session: McpSession, id: JsonRpcId, args: Record<string, unknown>,
-    outcome: (ok: boolean, detail?: string) => void): Promise<JsonRpcResponse> {
-    const fail = (error: string): JsonRpcResponse => {
-      outcome(false, error);
-      return rpcResult(id, toolText({ ok: false, error }, true));
-    };
-    const a = ConsultRequestArgs.safeParse(args);
-    if (!a.success) return fail('invalid_arguments');
-    const run = deps.tools?.runConsult;
-    if (!run) return fail('unavailable');
-    const request: ConsultRequest = { v: 1, question: a.data.question, why: a.data.why ?? '', want: a.data.want ?? 'facts',
-      mode: a.data.mode ?? 'quick', context_refs: [] };
-    const r = await consultRequest(deps.sql, deps.gate, { fromSessionId: session.id, toAgent: a.data.to_agent, caseId: session.caseId,
-      request });
-    let messageId: string;
-    if (r.ok) {
-      messageId = r.messageId;
-      try {
-        run({ messageId, caseId: session.caseId, request, deadline: r.deadline, callee: r.callee });
-      } catch {
-        log?.error('mcp_run_consult_failed', { consult: messageId }); // the request times out; boot recovery cancels it
-      }
-    } else if (r.reason === 'duplicate' && r.existing) {
-      messageId = r.existing;
-    } else {
-      return fail(r.reason);
-    }
-    const holdMs = Math.min((a.data.wait_s ?? 60) * 1000, deps.consultHoldMs ?? CONSULT_BOUNDS.maxHoldMs);
-    const got = await awaitConsultReply(deps.sql, deps.gate, { messageId, holdMs });
-    outcome(true, got.status);
-    const reply = (x: ConsultReply): JsonObject => x as unknown as JsonObject;
-    return rpcResult(id, toolText(got.status === 'answered'
-      ? { ok: true, consult_id: messageId, status: 'answered', late: got.late, reply: reply(got.reply) }
-      : got.status === 'pending'
-        ? { ok: true, consult_id: messageId, status: 'pending', deadline: got.deadline.toISOString(),
-          next: 'Call consult_request again with the same to_agent and question to read the answer.' }
-        : { ok: true, consult_id: messageId, status: got.status }));
+    return rpcResult(id, toolText(found === null ? { ok: false, error: 'not_found' } : { ok: true, ...found }, found === null));
   }
 
   /** The tools orch carries out (AgentTools hooks); the gate validates, derives the idempotency key and checks halt. */
-  async function orchTool(session: McpSession, name: 'mission_start' | 'notify_owner' | 'case_get' | 'case_update',
+  async function orchTool(session: McpSession, name: 'mission_start' | 'notify_owner' | 'handoff',
     args: Record<string, unknown>): Promise<ToolResult<object>> {
     const tools = deps.tools ?? {};
     const key = async (tool: string, call: Record<string, unknown>): Promise<string> =>
@@ -560,24 +497,19 @@ export function createMcpServer(deps: McpDeps): Server {
       return tools.missionStart({ sessionId: session.id, agentId: session.agentId, ownerAgent: a.data.owner_agent ?? session.agentId,
         brief, idemKey: await key('mission_start', args) });
     }
-    if (name === 'notify_owner') {
-      const a = NotifyOwnerArgs.safeParse(args);
+    if (name === 'handoff') {
+      const a = HandoffArgs.safeParse(args);
       if (!a.success) return { ok: false, error: 'invalid_arguments' };
-      if (!tools.notifyOwner) return { ok: false, error: 'unavailable' };
-      return tools.notifyOwner({ sessionId: session.id, agentId: session.agentId, text: a.data.text, when: a.data.when ?? 'now',
-        urgent: a.data.urgent === true,
-        dedupKey: await key('notify_owner', args) });
+      if (!tools.handoff) return { ok: false, error: 'unavailable' };
+      return tools.handoff({ sessionId: session.id, agentId: session.agentId, to: a.data.to, note: a.data.note,
+        idemKey: await key('handoff', args) });
     }
-    if (name === 'case_get') {
-      const a = CaseGetArgs.safeParse(args);
-      if (!a.success) return { ok: false, error: 'invalid_arguments' };
-      if (!tools.caseGet) return { ok: false, error: 'unavailable' };
-      return tools.caseGet(a.data.case_id);
-    }
-    const a = CaseUpdateArgs.safeParse(args);
+    const a = NotifyOwnerArgs.safeParse(args);
     if (!a.success) return { ok: false, error: 'invalid_arguments' };
-    if (!tools.caseUpdate) return { ok: false, error: 'unavailable' };
-    return tools.caseUpdate({ agentId: session.agentId, caseId: a.data.case_id, op: a.data.op, revision: a.data.revision ?? null });
+    if (!tools.notifyOwner) return { ok: false, error: 'unavailable' };
+    return tools.notifyOwner({ sessionId: session.id, agentId: session.agentId, text: a.data.text, when: a.data.when ?? 'now',
+      urgent: a.data.urgent === true,
+      dedupKey: await key('notify_owner', args) });
   }
 }
 

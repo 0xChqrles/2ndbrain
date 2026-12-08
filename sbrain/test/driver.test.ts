@@ -1,6 +1,6 @@
 // The CodingAgentDriver seam (plan step 4 M1, commit 8). First the no-behaviour-change pins, written against the code
 // before the extraction and kept since: the exact argv and env every Claude session launch builds (leadProcess, pure,
-// with a fixed parent env), and the argv, stdin and env each spawning path hands a stand-in `claude` (a consult, a
+// with a fixed parent env), and the argv, stdin and env each spawning path hands a stand-in `claude` (a
 // one-off Lead turn, an agent turn resumed and seeded fresh, a background run through serve's AgentRunPort). Then the
 // seam itself: the Claude driver's session continuity, events, usage and interrupt; the fixture driver; driverFor.
 
@@ -15,10 +15,9 @@ import { claudeDriver } from '../src/harness/claude-driver.js';
 import { leadProcess, sessionEnv, STDIO_DRAIN_MS, type ClaudeCliEngine, type LeadLaunchOptions } from '../src/harness/claude.js';
 import type { DriverEvent, DriverOpen } from '../src/harness/driver.js';
 import { fixtureDriver } from '../src/harness/fixture.js';
-import { driverFor, runLead } from '../src/harness/lead.js';
+import { driverFor, runOneTurn } from '../src/harness/driver.js';
 import { backgroundSystemAppend } from '../src/harness/prompt.js';
 import { runAgentTurn } from '../src/harness/session.js';
-import { runLeadTurn } from '../src/harness/turn.js';
 import { DEFAULT_SYSTEM_DIR } from '../src/runner/charters.js';
 import { createAgentRunPort } from '../src/serve/agentrun.js';
 
@@ -45,6 +44,8 @@ describe('Claude launch snapshots (no behaviour change, plan M1)', () => {
       fresh: launch(ENGINE, { session: { id: SID } }),
       resume: launch(ENGINE, { session: { id: SID, resume: true } }),
       thorough: launch(ENGINE, { mode: 'thorough', session: { id: SID } }),
+      // A thread's frozen pack (D-338): the system addition from a file, never on argv.
+      packFile: launch(ENGINE, { session: { id: SID, resume: true }, systemAppendFile: '/data/packs/thread.md' }),
       planB: launch({ ...ENGINE, lane: 'claude-b', laneEnv: { CLAUDE_CONFIG_DIR: '/lanes/claude' } }),
       api: launch({ ...ENGINE, lane: 'claude-api', claudeBin: '/opt/sbrain/claude/bin/claude' }),
       interactive: launch(ENGINE, { interactive: { sessionId: SID, remoteControl: 'lead-runtime' } }),
@@ -81,16 +82,16 @@ const norm = (s: string): string => s.split(scratch).join('<scratch>').replace(U
 const SHELL_VARS = new Set(['PWD', 'OLDPWD', 'SHLVL', '_']);
 
 describe('spawned Claude sessions: argv, stdin and env unchanged (plan M1)', () => {
-  it('a consult, a one-off Lead turn, a resumed and a fresh agent turn, a background run', async () => {
+  it('a one-off Lead turn, a resumed and a fresh agent turn, a background run', async () => {
     const r = recorder('claude-record');
     const engine: ClaudeCliEngine = { ...ENGINE, claudeBin: r.bin };
     const cwd = join(scratch, 'wt');
     mkdirSync(cwd, { recursive: true });
     const common = { sessionToken: TOKEN, mcpUrl: 'http://127.0.0.1:8791/mcp', cwd, timeoutMs: 10_000 };
 
-    const consult = await runLead({ ...common, agentId: 'pl:runtime', charter: 'the charter', question: 'q?', branch: 'lead/runtime', engine });
-    expect(consult.status).toBe('no_reply'); // the stand-in never calls consult_reply
-    const once = await runLeadTurn(engine, { ...common, mode: 'thorough', systemAppend: 'lead owner append', prompt: 'the chat so far' });
+    // A one-off session (codex steps use the shape; the Claude one keeps its launch snapshot).
+    const { engineSessionId: _none, ...once } = await runOneTurn(claudeDriver(engine), { start: { kind: 'once' }, ...common,
+      mode: 'thorough', systemAppend: 'lead owner append' }, 'the chat so far', {});
     expect(once).toMatchObject({ ok: true, text: 'the answer', toolCalls: [] });
     const resumed = await runAgentTurn(claudeDriver(engine), { ...common, mode: 'quick', systemAppend: 'agent append', engineSessionId: SID,
       prompts: { resume: 'the new message', fresh: 'the whole conversation' } });
@@ -101,25 +102,22 @@ describe('spawned Claude sessions: argv, stdin and env unchanged (plan M1)', () 
     expect(fresh.engineSessionId).toMatch(UUID_G);
     const port = createAgentRunPort({ sql: {} as Sql, engine, mcpUrl: common.mcpUrl, mirrorsDir: join(scratch, 'mirrors'),
       worktreesDir: join(scratch, 'worktrees'), knowledgeDir: join(scratch, 'knowledge'), dataDir: scratch, systemDir: DEFAULT_SYSTEM_DIR });
-    const bg = await port.run({ agentId: 'cos', purpose: 'heartbeat', sessionToken: TOKEN, cwd, prompt: 'the digest', directives: ['be brief'],
+    const bg = await port.run({ agentId: 'main', purpose: 'heartbeat', sessionToken: TOKEN, cwd, prompt: 'the digest', directives: ['be brief'],
       idleMs: 10_000, lane: 'claude-api' });
     expect(bg).toEqual({ text: 'the answer', engineSessionId: expect.stringMatching(UUID_G) as unknown, engine: 'claude',
       usage: { model: 'claude-opus-5-5', inputTokens: 5, outputTokens: 7, cacheReadTokens: 11, cacheWriteTokens: 13 } });
 
     const starts = r.starts();
-    expect(starts).toHaveLength(5);
+    expect(starts).toHaveLength(4);
     // The background run's system prompt is the charter's (it changes with system/): checked by value, then masked.
-    const bgArgv = starts[4]?.argv ?? [];
+    const bgArgv = starts[3]?.argv ?? [];
     const sys = bgArgv.indexOf('--append-system-prompt') + 1;
-    expect(bgArgv[sys]).toBe(backgroundSystemAppend({ agentId: 'cos', charter: sessionCharter('cos', DEFAULT_SYSTEM_DIR), workdir: cwd,
-      purpose: 'heartbeat', directives: ['be brief'] }));
+    expect(bgArgv[sys]).toBe(backgroundSystemAppend({ agentId: 'main', charter: sessionCharter('main', DEFAULT_SYSTEM_DIR), workdir: cwd,
+      purpose: 'heartbeat' }));
     bgArgv[sys] = '<background system append>';
-    const consultArgv = starts[0]?.argv ?? [];
-    const csys = consultArgv.indexOf('--append-system-prompt') + 1;
-    consultArgv[csys] = `<${consultArgv[csys]?.length ?? 0} chars, checked in harness.test.ts>`;
     expect(starts.map((s) => ({ argv: s.argv.map(norm), cwd: norm(s.cwd), input: norm(s.input) }))).toMatchSnapshot();
     // Each process got exactly the env sessionEnv builds for its lane from this process's env.
-    const lanes = [A, A, A, B, KEY];
+    const lanes = [A, A, B, KEY];
     starts.forEach((s, n) => {
       const lane = lanes[n] ?? '';
       const want = sessionEnv({ parentEnv: process.env, proxyUrl: ENGINE.proxyUrl, sessionToken: TOKEN,
@@ -161,6 +159,25 @@ describe('the Claude driver (plan M1)', () => {
     const starts = r.starts();
     expect(starts.map((x) => continuity(x.argv))).toEqual([['--session-id', s.engineSessionId], ['--resume', s.engineSessionId]]);
     expect(starts.map((x) => x.input)).toEqual(['first', 'second']);
+  });
+
+  it('a 300 KiB pack launches: the system addition goes through a file written whole, byte-identical every turn (D-338)', async () => {
+    const r = recorder('claude-pack', lines);
+    const file = join(scratch, 'packs', 'thread-1.md');
+    const pack = `<memory_pack>\n${'é memory line\n'.repeat(300 * 1024 / 14)}</memory_pack>`;
+    expect(Buffer.byteLength(pack)).toBeGreaterThan(300 * 1024);
+    for (const resume of [false, true]) {
+      const t = await runAgentTurn(claudeDriver({ ...ENGINE, claudeBin: r.bin }), { sessionToken: TOKEN, mcpUrl: OPEN.mcpUrl, cwd: scratch,
+        mode: 'quick', systemAppend: pack, systemAppendFile: file, engineSessionId: resume ? SID : null, prompts: { resume: 'next', fresh: 'first' } });
+      expect(t).toMatchObject({ ok: true });
+      expect(readFileSync(file, 'utf8')).toBe(pack);
+    }
+    for (const s of r.starts()) {
+      expect(s.argv.slice(s.argv.indexOf('--append-system-prompt-file'), s.argv.indexOf('--append-system-prompt-file') + 2))
+        .toEqual(['--append-system-prompt-file', file]);
+      expect(s.argv).not.toContain('--append-system-prompt');
+      expect(Math.max(...s.argv.map((a) => Buffer.byteLength(a)))).toBeLessThan(4096);
+    }
   });
 
   it('a fresh session whose turn never reached Claude Code keeps --session-id; a missing binary does too (D-298)', async () => {
@@ -271,7 +288,7 @@ describe('the Claude driver (plan M1)', () => {
 
 describe('the fixture driver and driverFor (plan M1)', () => {
   it('answers each turn with the scripted reply, given who runs, where and the prompt; no session, no usage', async () => {
-    const d = fixtureDriver({ kind: 'fixture', reply: {}, agentRunReply: (c) => `${c.agentId}/${c.purpose}/${c.cwd}/${c.prompt}` });
+    const d = fixtureDriver({ kind: 'fixture', agentRunReply: (c) => `${c.agentId}/${c.purpose}/${c.cwd}/${c.prompt}` });
     expect(d.engine).toBe('fixture');
     const s = await d.open({ ...OPEN, cwd: '/w', start: { kind: 'fresh' }, who: { agentId: 'mission', purpose: 'mission' },
       systemAppend: () => { throw new Error('the fixture reads no charter'); } });
@@ -280,13 +297,13 @@ describe('the fixture driver and driverFor (plan M1)', () => {
     expect(events).toEqual([{ kind: 'finished', isError: false }]);
     expect([s.engineSessionId, s.usage()]).toEqual([null, null]);
     await s.close();
-    await expect(fixtureDriver({ kind: 'fixture', reply: {} }).open({ ...OPEN, cwd: '/w', start: { kind: 'fresh' }, who: { agentId: 'cos', purpose: 'heartbeat' } }))
+    await expect(fixtureDriver({ kind: 'fixture' }).open({ ...OPEN, cwd: '/w', start: { kind: 'fresh' }, who: { agentId: 'main', purpose: 'heartbeat' } }))
       .rejects.toThrow(/claude-cli/);
     await expect(d.open({ ...OPEN, cwd: '/w', start: { kind: 'once' } })).rejects.toThrow(/claude-cli/);
   });
 
   it('driverFor: the engine\'s driver, on the pick\'s lane', async () => {
-    expect(driverFor({ kind: 'fixture', reply: {} }, 'claude-b').engine).toBe('fixture');
+    expect(driverFor({ kind: 'fixture' }, 'claude-b').engine).toBe('fixture');
     const r = recorder('claude-lane');
     const d = driverFor({ ...ENGINE, claudeBin: r.bin }, 'claude-b');
     expect(d.engine).toBe('claude');

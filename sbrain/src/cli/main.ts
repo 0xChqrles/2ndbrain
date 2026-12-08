@@ -1,9 +1,10 @@
 // `sbrain <command>`: the owner/ops CLI (ARCHITECTURE.md §13.1, §13.4). So far: `migrate`, `trace`,
 // `telegram login`, `halt`, `resume`, `sim` (the synthetic-world driver, src/cli/sim.ts), `replay` (the scenario
 // harness, src/cli/replay.ts), `eval` (the eval suites, src/cli/eval.ts), `attach` (the owner's Lead session,
-// src/cli/attach.ts), `project` (real repos, src/cli/project.ts), `export` / `import` / `forget` (memory operations,
-// src/cli/memory-ops.ts), `source` / `route` (real sources and conversation rules, src/cli/source.ts), `topics` (the
-// cockpit's forum topics, src/cli/topics.ts) and the ops commands (src/cli/ops.ts).
+// src/cli/attach.ts), `project` (real repos, src/cli/project.ts), `knowledge migrate` (src/harness/knowledge.ts),
+// `export` / `import` / `forget` (memory operations, src/cli/memory-ops.ts), `source` / `route` (real sources and
+// conversation rules, src/cli/source.ts), `topics` (the cockpit's forum topics, src/cli/topics.ts) and the ops
+// commands (src/cli/ops.ts).
 
 import { createLogger } from '../core/log.js';
 import type { EntryMain } from '../core/entry.js';
@@ -18,10 +19,10 @@ units:     serve [--connectors]   every module in one process (D-113): proxy, ga
                             or revoke paired devices (M3; served by sbrain serve on 127.0.0.1:8792, SBRAIN_WEB=off
                             turns it off; expose it with tailscale serve)
 commands:  migrate     apply pending SQL migrations (credential: db-url)
-           trace <id> [--json] [--full]   one chronological timeline of everything linked to a case, event,
+           trace <id> [--json] [--full]   one chronological timeline of everything linked to an event,
                             proposal, raw_inbound or session id (or a unique prefix, ≥ 8 hex digits): deliveries,
-                            stages, jobs, case transitions, sessions, runs, ledger, consults, proposals with their
-                            policy traces, notifications, approvals, executions, commitments, audit rows; then totals.
+                            stages, jobs, sessions, runs, ledger, proposals with their policy traces,
+                            notifications, executions, commitments, audit rows; then totals.
                             Read-only. --full: untruncated text (default 120 characters); --json: machine-readable
            telegram login   log in to your Telegram account once, for a telegram_user source (D-127, D-269: mtcute).
                             Reads TELEGRAM_API_ID / TELEGRAM_API_HASH (my.telegram.org), asks for the phone, the code
@@ -29,8 +30,8 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             from the GramJS login keeps working (converted at each start); no new login is needed
            halt [reason]    stop everything now (ACTIONS §9.8): writes the halt sentinel (SBRAIN_HALT_SENTINEL,
                             default /run/sbrain/halt/HALT) first, then the DB flag; exit 1 only if the sentinel failed
-           resume --confirm [reason]   clear the DB flag, then the sentinel (also /resume, web Resume); cases the halt parked come
-                            back paused: sbrain case list | restart <id> | close <id>
+           resume --confirm [reason]   clear the DB flag, then the sentinel (also /resume, web Resume); the owner
+                            is then told which inbound items the halt stopped (nothing restarts them)
            pause [reason] | unpause   the soft pause: no new activation starts; queued actions still run
            revoke session|tree|source <id>   revocation (ACTIONS §9.5): audited, effective at the next check
            agent pause|resume <id>    stop or restart one agent (DB override, no deploy)
@@ -45,27 +46,31 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
            lead login       log in to Claude once (full scope) for Remote Control Lead sessions (D-179, Q16): kept in
                             <data dir>/lead-login, mounted only into "attach --remote-control"; those sessions
                             talk to Anthropic directly (vendor-forced, D-179, D-322)
-           chat pl:<project> [--mode <m>] [--thorough]   talk with a Project Lead in the terminal (M2 S-chat): one
-                            fresh Lead activation per turn with the conversation so far, the mode card (reply validated,
-                            redone once) and your L0 directives; /mode <m> switches, /done ends it and serve sends the
-                            recap card to Telegram. Needs sbrain serve (scripts/dev up)
+           chat [main | pl:<project>] [--mode <m>] [--thorough]   talk with the main agent (default) or a Project
+                            Lead in the terminal (M2 S-chat, D-325, D-339): one engine session per conversation, resumed
+                            each turn, the mode card (reply validated, redone once) and your L0 directives; /mode <m> switches, /done ends it and serve sends the
+                            recap card to Telegram, /new does the same and starts a new conversation. Needs sbrain serve (scripts/dev up)
            memory list|show|search|confirm|reject|l0|correct   the claim memory (M2): list current claims, show one
                             with its evidence, history and correction count, search like an agent, confirm or reject as
                             the owner (a directive confirmed here takes effect at once), list the directives in standing
                             context (L0); correct <id> <new text>: your text supersedes the claim, confirmed (M4, D-211)
-           export --jsonl [--out <file>] [--domain <d>]   the claim memory as JSON lines (M4, D-210): every claim
-                            version, evidence, transitions, commitments, entities and the events, messages, sessions
-                            and agents they cite; deterministic (the same memory gives the same bytes)
-           import --jsonl <file>   load an export into an empty database (refused otherwise), ids, statuses, origins,
-                            lineage and times preserved; sources come back paused, agents retired
+           export --out <dir> [--domain <d>]   the memory (M4, D-210, D-347): <dir>/memory.jsonl (every claim
+                            version, evidence, transitions, commitments, entities, every owner thread and message, and
+                            the events, sessions and agents they cite; deterministic) and <dir>/knowledge.bundle (the
+                            knowledge repository, git bundle --all); --jsonl [--out <file>] writes the JSON lines alone
+           import <dir> | --jsonl <file>   load an export into an empty database (refused otherwise), ids, statuses,
+                            origins, lineage and times preserved; sources come back paused, agents retired; <dir> also
+                            restores the knowledge repository (empty, or an ancestor of the export's) and its search index
            forget event|claim|source|person <id> [--confirm]   erase (R3, M4, D-212): hard-deletes the raw and
                             normalized events, retracts and wipes the claims they alone supported (every version), wipes
-                            what their cases produced (cards, actions, sends, specs, consults, step outputs, brief and
-                            recap lines) and invalidates their live cards; person: also the name and aliases; source:
-                            also revokes it. Without --confirm it prints what it would erase. The audit log keeps ids
+                            what their sessions produced (actions, sends, drafts, notes, run outputs, brief and
+                            recap lines, the lines of knowledge/ notes that copy it) and invalidates their live cards;
+                            person: also the name and aliases; source: also revokes it. Without --confirm it prints what it would erase. The audit log keeps ids
                             and hashes only; delivered Telegram messages are not deleted (shown as residue)
            settings show | set <key> <json>   the owner's attention settings (M3, D-187): windows, quiet hours,
                             interrupt and after-hours senders, caps
+           send-mode [review|auto]   how messages to other people go out (D-353): review (default) puts each on a
+                            card for you (Telegram and the web inbox: Send, Edit, Redo, Drop); auto sends at once
            brief [--send]   today's daily brief (M3): prints it (or a preview when none is built yet); --send builds
                             it (once per day) and a running serve delivers it to Telegram
            dev up|run|env   the local dev loop: Postgres in Docker, migrate, seed, serve (sbrain dev help)
@@ -75,17 +80,25 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
            project add <name> --repo <owner>/<repo> [--domain personal|work] [--url <git url>]   mirror a real
                             repo and register the project and its Lead pl:<name>
            project sync [<name>]   fetch the projects' mirrors
+           knowledge migrate   move the step-2 dossiers pro/LEAD.md and perso/LEAD.md of the knowledge repository to
+                            topics/work.md and topics/personal.md (git mv and one commit; a second run moves nothing)
            source add <id> --connector slack|telegram_user --account <ref> --domain work|personal [--scope <s>]
-                            register a real source (D-260): its events are triaged; scope pro|perso|project:<name>
-                            (default: work → pro, personal → perso). source list: every source
-           route set <conversation> pro|perso|project:<name> | clear | mute | unmute <conversation> | list
-                            route one real conversation (D-261) or stop triaging it (D-262)
+                            register a real source (D-260): its events are triaged; scope project:<name>
+                            (default: main). source list: every source
+           route set <conversation> main|project:<name>|mute | clear <conversation> | list
+                            route one real conversation (D-326); mute: stored, never triaged (D-262)
+           absorb migrate [--dry-run] [--activated-at <iso>] [--source <id>] | status   move the queued Q-reads
+                            of history to the absorb pass, paused until it ends (D-350; deploy/README.md runbook)
            codex login <account> | status   the codex lane's ChatGPT accounts (plan C9, D-303): login makes
                             <data dir>/codex/<account> (mode 0700) and runs \`codex login --device-auth\` there, on the
                             VPS (never copy a signed-in home: the refresh token breaks both copies; not backed up, sign
                             in again after a restore); status: each account signed in or not, and its rate-limit windows
-           topics setup | list [--chat <id>]   the cockpit's forum (D-279): one topic per agent (CoS, Pro, Perso, each
-                            Project Lead) and System; the owner talks to an agent in its topic. The forum is
+           agy login | status   the gemini-plan lane (D-354): login runs the unmodified Antigravity CLI in the terminal
+                            with its home (SBRAIN_AGY_HOME, default <data dir>/agy, mode 0700) so the owner signs in to
+                            the Google AI plan (not backed up, sign in again after a restore); status: signed in or not,
+                            and the plan's usage windows
+           topics setup | list [--chat <id>]   the cockpit's forum (D-279): one topic per agent (Main, each Project
+                            Lead) and System; the owner talks to an agent in its topic. The forum is
                             SBRAIN_TELEGRAM_FORUM_CHAT_ID; setup also mutes it for triage (sbrain topics help)
 ops (M4):  status           one screen: serve running, halt/pause, pending cards, failed jobs, open alerts, the last run
                             of each ops check, connector heartbeats, plan windows
@@ -131,6 +144,8 @@ export const main: EntryMain = async (argv) => {
       return runMemoryOpsCommand(argv);
     case 'settings':
       return runSettingsCommand(argv.slice(1));
+    case 'send-mode':
+      return runSendModeCommand(argv.slice(1));
     case 'brief':
       return runBriefCommand(argv.slice(1));
     case 'lead': {
@@ -155,10 +170,16 @@ export const main: EntryMain = async (argv) => {
     case 'source':
     case 'route':
       return runSourceCommand(command, argv.slice(1));
+    case 'absorb':
+      return runAbsorbCommand(argv.slice(1));
+    case 'knowledge':
+      return runKnowledgeCommand(argv.slice(1));
     case 'topics':
       return runTopicsCommand(argv.slice(1));
     case 'codex':
       return runCodexCommand(argv.slice(1));
+    case 'agy':
+      return runAgyCliCommand(argv.slice(1));
     case 'status':
     case 'selftest':
     case 'backup':
@@ -174,7 +195,6 @@ export const main: EntryMain = async (argv) => {
     case 'agent':
     case 'pause':
     case 'unpause':
-    case 'case':
       return runControlCommand(argv);
     case 'telegram':
       if (argv[1] === 'login' && argv.length === 2) return runTelegramLogin();
@@ -232,9 +252,10 @@ async function runMemoryOpsCommand(argv: readonly string[]): Promise<number> {
   const io = { out: (l: string) => process.stdout.write(`${l}\n`), err: (l: string) => process.stderr.write(`${l}\n`) };
   try {
     const [command, ...rest] = argv;
-    if (command === 'export') return await runExport(rest, sql, io);
-    if (command === 'import') return await runImport(rest, sql, io);
-    return await runForget(rest, sql, { registry: gateRegistry(), timeZone: 'UTC' }, io, { dataDir: cfg.dataDir });
+    if (command === 'export') return await runExport(rest, sql, io, { knowledgeDir: cfg.knowledgeDir });
+    if (command === 'import') return await runImport(rest, sql, io, { knowledgeDir: cfg.knowledgeDir });
+    return await runForget(rest, sql, { registry: gateRegistry(), timeZone: 'UTC' }, io,
+      { dataDir: cfg.dataDir, knowledgeDir: cfg.knowledgeDir });
   } finally {
     await sql.end();
   }
@@ -249,6 +270,19 @@ async function runSettingsCommand(argv: readonly string[]): Promise<number> {
   try {
     return await runSettings(argv, sql, process.env['SBRAIN_TIME_ZONE'] ?? 'UTC', (l) => process.stdout.write(`${l}\n`),
       (l) => process.stderr.write(`${l}\n`));
+  } finally {
+    await sql.end();
+  }
+}
+
+async function runSendModeCommand(argv: readonly string[]): Promise<number> {
+  const { loadInstanceConfig, readCredential } = await import('../core/config.js');
+  const { createPool } = await import('../core/db.js');
+  const { runSendMode } = await import('./settings.js');
+  const cfg = loadInstanceConfig();
+  const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_gate', max: 2 });
+  try {
+    return await runSendMode(argv, sql, (l) => process.stdout.write(`${l}\n`), (l) => process.stderr.write(`${l}\n`));
   } finally {
     await sql.end();
   }
@@ -317,6 +351,21 @@ async function runSimCommand(argv: readonly string[]): Promise<number> {
   }
 }
 
+async function runKnowledgeCommand(argv: readonly string[]): Promise<number> {
+  if (argv.length !== 1 || argv[0] !== 'migrate') {
+    process.stderr.write('usage: sbrain knowledge migrate\n');
+    return 64;
+  }
+  const { loadInstanceConfig } = await import('../core/config.js');
+  const { migrateKnowledge } = await import('../harness/knowledge.js');
+  const r = migrateKnowledge(loadInstanceConfig().knowledgeDir);
+  for (const m of r.moved) process.stdout.write(`moved ${m.from} -> ${m.to}\n`);
+  for (const s of r.skipped) process.stdout.write(`left ${s.from}: ${s.reason}\n`);
+  if (r.moved.length === 0 && r.skipped.length === 0 && r.error === null) process.stdout.write('nothing to move\n');
+  if (r.error !== null) process.stderr.write(`knowledge migrate failed: ${r.error}\n`);
+  return r.error === null ? 0 : 1;
+}
+
 async function runProjectCommand(argv: readonly string[]): Promise<number> {
   const { runProject, PROJECT_USAGE } = await import('./project.js');
   if (argv.length === 0 || argv[0] === 'help') {
@@ -329,7 +378,7 @@ async function runProjectCommand(argv: readonly string[]): Promise<number> {
   const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_deploy', max: 2 });
   try {
     return await runProject(argv, sql, { out: (l) => process.stdout.write(`${l}\n`), err: (l) => process.stderr.write(`${l}\n`),
-      mirrorsDir: cfg.mirrorsDir, systemDir: systemDirPath(cfg) });
+      mirrorsDir: cfg.mirrorsDir, systemDir: systemDirPath(cfg), knowledgeDir: cfg.knowledgeDir });
   } finally {
     await sql.end();
   }
@@ -390,6 +439,28 @@ async function runCodexCommand(argv: readonly string[]): Promise<number> {
   }
 }
 
+async function runAgyCliCommand(argv: readonly string[]): Promise<number> {
+  const { runAgyCommand } = await import('./agy.js');
+  const { loadInstanceConfig, readCredential } = await import('../core/config.js');
+  const io = { out: (l: string) => process.stdout.write(`${l}\n`), err: (l: string) => process.stderr.write(`${l}\n`) };
+  const cfg = loadInstanceConfig();
+  const { createPool } = await import('../core/db.js');
+  let sql: ReturnType<typeof createPool> | null = null;
+  try {
+    return await runAgyCommand(argv, { dataDir: cfg.dataDir, windows: async () => {
+      // status only: the poller's rows, when the database answers (login needs none)
+      const url = await readCredential('db-url', cfg).catch(() => null);
+      if (url === null) return null;
+      sql = createPool({ url, role: 'sbrain_deploy', max: 1 });
+      return sql<{ window_name: string; status: string | null; utilization: number | null; resets_at: Date | null; observed_at: Date }[]>`
+        SELECT window_name, status, utilization, resets_at, observed_at FROM plan_windows
+        WHERE lane = 'gemini-plan' ORDER BY window_name`;
+    } }, io);
+  } finally {
+    await (sql as ReturnType<typeof createPool> | null)?.end({ timeout: 1 });
+  }
+}
+
 async function runSourceCommand(command: 'source' | 'route', argv: readonly string[]): Promise<number> {
   const { runRoute, runSource, ROUTE_USAGE, SOURCE_USAGE } = await import('./source.js');
   if (argv.length === 0 || argv[0] === 'help') {
@@ -408,6 +479,23 @@ async function runSourceCommand(command: 'source' | 'route', argv: readonly stri
       return fetchSlackWebApi({ userToken: await readCredential('slack-user-token', cfg), maxRetries: 1 }).authTest();
     };
     return await (command === 'source' ? runSource(argv, sql, io, { slackAuth }) : runRoute(argv, sql, io));
+  } finally {
+    await sql.end();
+  }
+}
+
+async function runAbsorbCommand(argv: readonly string[]): Promise<number> {
+  const { ABSORB_USAGE, runAbsorb } = await import('./absorb.js');
+  if (argv.length === 0 || argv[0] === 'help') {
+    process.stdout.write(`${ABSORB_USAGE}\n`);
+    return argv.length === 0 ? 64 : 0;
+  }
+  const { loadInstanceConfig, readCredential } = await import('../core/config.js');
+  const { createPool } = await import('../core/db.js');
+  const cfg = loadInstanceConfig();
+  const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_deploy', max: 2 });
+  try {
+    return await runAbsorb(argv, sql, { out: (l) => process.stdout.write(`${l}\n`), err: (l) => process.stderr.write(`${l}\n`) });
   } finally {
     await sql.end();
   }

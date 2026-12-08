@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "agent": "qreader",
+  "route": "qreader",
+  "key": "df7dea493a43c884362afe500ac023af06828d42c9bc394375bcdb01e806166a",
+  "output": {
+    "v": 1,
+    "kind": "decision",
+    "topic": "technical",
+    "project": "uuid:3",
+    "project_confidence": 0.5,
+    "people": [
+      "uuid:4"
+    ],
+    "asks": [
+      {
+        "text": "Ship it behind the feature flag, since the numbers look fine",
+        "quote": "ship it behind the flag",
+        "explicitness": "explicit",
+        "addressee_hint": "other",
+        "due_text": null
+      }
+    ],
+    "commitments": [],
+    "claimed_urgency": "none",
+    "gist": "The owner tells Alex to ship the change behind the feature flag because the numbers look fine."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 498,
+    "cacheReadTokens": 0,
+    "cacheWriteTokens": 3569,
+    "thinkingTokens": 89,
+    "durationMs": 4019,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-08T04:23:01.031Z"
+}

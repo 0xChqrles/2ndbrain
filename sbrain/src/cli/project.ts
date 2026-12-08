@@ -3,7 +3,8 @@
 //   project add <name> --repo <owner>/<repo> [--domain personal|work] [--url <git url>]
 //       clones a bare mirror (`git clone --mirror`, default https://github.com/<owner>/<repo>.git) into
 //       <mirrors>/<owner>/<repo> (or fetches it when it is already there), then creates or updates the project entity
-//       and its Lead `pl:<name>` (definition from system/agents/pl-template.md). Idempotent.
+//       and its Lead `pl:<name>` (definition from system/agents/pl-template.md), and the Lead's memory folder
+//       `<knowledge>/projects/<name>/PROJECT.md` when missing (D-337). Idempotent.
 //   project sync [<name>]
 //       `git fetch --prune` of the project's mirror, or of every project's; synthetic mirrors (no origin) are skipped.
 
@@ -11,6 +12,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Sql } from '../core/db.js';
 import { sha256 } from '../core/hash.js';
+import { ensureProjectDir } from '../harness/knowledge.js';
 import { cloneMirror, fetchMirror, githubUrl, mirrorDir } from '../harness/repo.js';
 import { addProject, listProjects, ProjectDomain, ProjectName, RepoName } from '../orch/projects.js';
 
@@ -28,6 +30,8 @@ export interface ProjectIo {
   mirrorsDir: string;
   /** The system dir (absolute), where agents/pl-template.md is read. */
   systemDir: string;
+  /** The knowledge repository, where the project's memory folder `projects/<name>/` is created (D-337). */
+  knowledgeDir?: string;
   /** Clone timeout (default 10 min) and sync fetch timeout (default 60 s). */
   cloneTimeoutMs?: number;
   fetchTimeoutMs?: number;
@@ -78,8 +82,9 @@ async function add(argv: readonly string[], sql: Sql, io: ProjectIo): Promise<nu
   }
   const r = await addProject(sql, { name: name.data, repo: repo.data, domain: domain.data, url,
     defaultBranch: await defaultBranch(dir), template: { file: LEAD_TEMPLATE_FILE, sha: sha256(templateText).toString('hex') } });
+  const index = io.knowledgeDir !== undefined ? ensureProjectDir(io.knowledgeDir, name.data) : null;
   io.out(`project ${name.data} ${r.created ? 'created' : 'updated'} (${r.projectId}); lead ${r.agentId}; `
-    + `mirror ${mirror.status} at ${dir} (HEAD ${mirror.head.slice(0, 12)})`);
+    + `mirror ${mirror.status} at ${dir} (HEAD ${mirror.head.slice(0, 12)})${index !== null ? `; ${index} created` : ''}`);
   return 0;
 }
 

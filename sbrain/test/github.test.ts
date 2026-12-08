@@ -227,7 +227,7 @@ describe.skipIf(!TEST_DB_URL)('github.issue.create through the gateway (live dat
   /** An issue queued at once (no approval cards, D-318). */
   async function approvedIssue(domain = 'personal', title = 'Scheduler strategy X') {
     const s = await openSession(db.sql, deps, { agentId: 'cos', domain, originChannel: 'event' });
-    return propose(db.sql, deps, { sessionId: s.id, caseId: null, what: 'Track the follow-up', why: 'Owner asked', recommend: 'Open an issue',
+    return propose(db.sql, deps, { sessionId: s.id, what: 'Track the follow-up', why: 'Owner asked', recommend: 'Open an issue',
       actions: [{ type: 'github.issue.create', params: { repo: REPO, title, body: 'Body text.' } }] });
   }
   const execRow = async (proposalId: string) => (await db.sql<{ status: string; external_ref: string | null; idem_key: Buffer; error: string | null }[]>`

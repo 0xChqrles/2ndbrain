@@ -9,9 +9,8 @@
 ## 11. Cockpit, UX and notification policy
 
 > **v2 (D-240, D-241, 2026-12-04).** What changes for the owner:
-> - **Topics per agent:** `CoS`, `Pro`, `Perso`, one per project Lead, one per running mission, `System`. A message
->   outside any topic goes to the CoS. The owner mostly talks to the Leads; the CoS is the default voice *to* the
->   owner (§5.6). *As built (step 2, D-281):* a mission's topic (`Mission: <title>`) is created on its first line (it
+> - **Topics per agent:** `Main`, one per project Lead, one per running mission, `System` (`CoS`, `Pro` and `Perso`
+>   until D-325). A message outside any topic goes to the main agent, the owner's one voice both ways (§5.6). *As built (step 2, D-281):* a mission's topic (`Mission: <title>`) is created on its first line (it
 >   started; it finished or failed, with its report's start); the mission's own `notify_owner` lands there (and its
 >   cross-vendor reviewer's, D-310), and the owner writing there talks to the agent that owns the mission. These lines
 >   are notifier items (kind `agent`, tier `decide`).
@@ -51,13 +50,13 @@
 The brief and UX-5 call for no dashboard until chat and the CLI demonstrably fail. The web cockpit therefore arrives in P3, for three concrete reasons: passkey step-up, diff review for dossiers and PRs, and long-form Lead reading. The judges rejected the security proposal's MVP web cockpit on owner-value grounds.
 
 **As built for M3 (D-200 to D-206; amends the row above and D-28).** The web cockpit's first slice arrives in M3 (D-113): a PWA served by `sbrain serve` (`sbrain/src/cockpit/web/`, 127.0.0.1:8792, published with `tailscale serve`):
-- **Pages.** Inbox: the held and waiting notifications, and recent actions (*amended by D-318:* no pending cards, no Approve / Reject / Not needed). A read-only card page; Threads, with reply and end; Controls: status, focus, halt, push, devices.
+- **Pages.** Inbox: the held and waiting notifications, and recent actions (*amended by D-318:* no pending cards, no Approve / Reject / Not needed; *amended by D-353:* the review cards of send mode review, "Drafts to review", §11.2). A read-only card page; Threads, with reply and end; Controls: status, focus, send mode (D-353), halt, push, devices.
 - **Rendering.** Server-rendered with no framework and no dependency (CSP `default-src 'self'`, no inline script; D-202). A paired device (`sbrain cockpit pair`) carries a cookie and a per-device form token (D-201).
 - **Push.** Web push to the home-screen app (RFC 8291/8292 with `node:crypto`, D-204).
 - **Conversations.** A Lead conversation runs in serve as `lead.turn` jobs (D-203).
 - **Not yet.** Step-up stays CLI-only until the passkey (P3). Memory review, Spend, Audit, diff review and the knowledge browser stay P3.
 
-CLI as built through M3: `serve, migrate, trace, halt, resume, pause, unpause, revoke approval|session|tree|source, agent pause|resume, telegram login (`lock|unlock` removed in step 2, D-253), case list|restart|close, settings, brief, cockpit pair|devices|revoke, memory, chat, attach, project, sim, replay, dev`. Added in M4: `export, import, forget, memory correct` (D-210 to D-212), `eval` (D-221), and the ops commands `status, selftest, backup, restore-test, nightly, heartbeat, ops arm|check` (D-227 to D-233). Added in step 2: `source add|list` and `route set|clear|mute|unmute|list` (D-260 to D-262), `topics setup|list` (D-279), `chat cos|lead:pro|lead:perso` (D-277). On the VPS they run through `sudo sbrain …`, the wrapper that re-enters as the service user (D-226).
+CLI as built through M3: `serve, migrate, trace, halt, resume, pause, unpause, revoke approval|session|tree|source, agent pause|resume, telegram login (`lock|unlock` removed in step 2, D-253), case list|restart|close, settings, brief, cockpit pair|devices|revoke, memory, chat, attach, project, sim, replay, dev`. Added in M4: `export, import, forget, memory correct` (D-210 to D-212), `eval` (D-221), and the ops commands `status, selftest, backup, restore-test, nightly, heartbeat, ops arm|check` (D-227 to D-233). Added in step 2: `source add|list` and `route set|clear|mute|unmute|list` (D-260 to D-262; since step 4b `route set <conversation> main|project:<name>|mute`, `clear` and `list`, D-326), `topics setup|list` (D-279), `chat cos|lead:pro|lead:perso` (D-277). On the VPS they run through `sudo sbrain …`, the wrapper that re-enters as the service user (D-226).
 
 ### 11.2 Notification object (typed; the renderer enforces the format)
 
@@ -84,10 +83,37 @@ above): items 1 and 3 were removed in step 2 (D-252); the list is kept as v1.1 h
 4. `Details` is sent as a `.txt` document, never as HTML;
 5. before posting content, the cockpit checks `getChatMemberCount == 2` and that the chat is still the owner's forum.
 
+**As built for step 4b (D-329, D-330):** the kinds `proposal` (an approval card, none since D-318), `paused_cases` (the
+paused-cases card), `done` (what an auto-executed case reply did) and `consult_late` (a Lead's late consult answer) are
+no longer written: the case pipeline that wrote the last three is deleted, and the cockpit and the web push lose their
+rendering for them. A row of one of them left from before is skipped (`no_card`). The written kinds are `recap`,
+`claim`, `system`, `agent`, `stack`, `collapse` (released only), `brief` and, since D-353, `send`.
+
+**The review card (D-353, owner 2026-12-08).** In send mode `review` (the default; ACTIONS §9.3) every message an agent
+sends to someone else waits on a card for the owner: the one approval card there is, an exception the owner asked for
+to D-318's "no approval cards". Orch's outbox tick posts one notification per card (kind `send`, tier `decide` with
+`respond_by` now: at once, focus included, held only by `off` and quiet hours), in the Main topic (or the private
+chat); the web inbox lists every waiting card whatever the notifier did. The card (`cockpit/review.ts`, no
+parse_mode, cut at line boundaries) shows who it is for and where (the recipient, the conversation's title and key, a
+reply or a new message, the version), the agent that asked, the inbound message it answers if any, and the Writer's
+text between rules; a card that replaced an earlier one says why (your Redo, or a newer message in the conversation).
+Buttons on its last message: **Send**, **Edit**, **Redo**, **Drop** (callback data `v5:<s|e|r|d>:<draft hex>`, bound to
+the draft id: a new version is a new card). Edit and Redo then take the owner's reply to the card (Telegram's reply to
+that message): after Edit, the owner's own text, sent exactly as written; after Redo, what to change. A reply to a
+card before either tap changes nothing and says so. A decided card is edited in place to its outcome line ("✅ Sent
+from Telegram.", "✅ Your text was sent from Telegram.", "↻ Redo asked …: a new card follows.", "✖ Dropped …") with no
+buttons; a tap on a card already decided or replaced answers so and does nothing ("Already sent. Nothing more was
+sent.", "This card was replaced by a newer one"). A tap while halted answers "sbrain is halted: nothing was sent. The
+card stays; tap again after /resume." On the web, the Inbox's "Drafts to review" shows the same card with Send and
+Drop, an edit box prefilled with the Writer's text ("Send my text") and a Redo box; the taps go through the same gate
+path (`orch/review.ts` `ownerTap`), so a tap on both surfaces sends once. No expiry: a card waits until the owner acts.
+`/send` shows the send mode, `/send review|auto` switches it (Telegram; on the web the Controls page's "Send mode",
+or `/send review|auto` typed in a conversation); `sbrain send-mode [review|auto]` on the CLI.
+
 **As built for step 2 (D-279):** a forum supergroup (`SBRAIN_TELEGRAM_FORUM_CHAT_ID`) with one topic per agent and
 System, created by `sbrain topics setup`; notifications go to their topic (an agent's own for `notify_owner`, System for
-alerts and the paused-cases card, a recap to the agent the owner talked to, the CoS's for the rest); the owner's text
-in a topic goes to that agent and is answered there (outside any topic: the CoS). Item 5 is a `getChat` check at start
+alerts (and the paused-cases card until D-329), a recap to the agent the owner talked to, Main for the rest); the owner's text
+in a topic goes to that agent and is answered there (outside any topic: the main agent, D-325). Item 5 is a `getChat` check at start
 that the forum is a supergroup with topics; when it fails (or `SBRAIN_TELEGRAM_FORUM_CHAT_ID` is not a chat id) the
 cockpit stays on the private chat and says so. Text still never approves a card in step 2. The C-18 exemptions as built
 (D-280): an agent's reply to the owner's message is pushed in place by its own `telegram.reply` job, retried until
@@ -179,11 +205,14 @@ Owner-tunable settings are deliberately **not** in signed git policy. The owner-
 - Every change is an owner-authenticated gate action, and it is audited.
 - *Removed (D-318):* `ask_actions` (D-258, D-259), the setting that made a listed action type wait for the owner's
   card. There are no approval cards; a stored row is read by nothing, and `sbrain settings set ask_actions` is refused.
-- *As built (D-281, D-322):* `heartbeat_minutes`, the interval between CoS heartbeats, any positive whole number of
-  minutes (default 45). The heartbeat runs at any hour (quiet hours and mode `off` only hold what the CoS sends), and
-  wakes the CoS only when its digest has something new.
+- *As built (D-281, D-322):* `heartbeat_minutes`, the interval between heartbeats, any positive whole number of
+  minutes (default 45). The heartbeat runs at any hour (quiet hours and mode `off` only hold what the main agent sends),
+  and wakes the main agent (D-325) only when its digest has something new.
 - *Removed (D-322):* `interrupt_cap` and `window_card_cap`. A stored row is read by nothing.
 - *Removed (D-316):* `lane_budgets`, the API lanes' dollar caps (D-290). No spend cap; a stored row is read by nothing.
+- *Added (D-353):* `send_mode`, `"review"` (absent: review) or `"auto"`: whether a message to someone else waits on a
+  review card (§11.2) or goes out at once. `/send review|auto`, the web Controls, `sbrain send-mode`, or
+  `sbrain settings set send_mode '"auto"'`. The synthetic world seeds `auto` (its replies only reach the sim outbox).
 
 ### 11.5 Briefs and visible silence
 
@@ -220,6 +249,14 @@ Owner-tunable settings are deliberately **not** in signed git policy. The owner-
   refused window scoped to a family no route runs there is not shown, and a lane closed for some of its models only reads
   `claude-a 7d 30% (resets Mon 14:00; 7d_opus rejected)`. Alert 3 fires when every lane of a route's ladder is
   refused; one lane refused is silent. The lane-headroom history (§13.5) waits for the weekly report.
+
+  **As built for step 4b (D-346):** a `To check (n):` line before `Also:`, the items under `## To check` in
+  `knowledge/MEMORY.md` and each `projects/<slug>/PROJECT.md` at the repository's HEAD (a project's prefixed by its
+  slug): contradictions the knowledge curator could not settle, files it rewrote, a night whose merge conflicted twice
+  (MEMORY.md §8.5). Omitted when there is none. The owner (or an agent) clears an item by editing the file.
+  **As built for step 4b (D-349):** the `Asks that may be for you` line also lists the unanswered asks the absorb pass
+  found in a source's history (from the 30 days before its activation; reason `unanswered, from before sbrain`), in
+  the first brief after the source's pass has ended; `[handle n]` hands one to an inbound session like any other ask.
 - **Weekly system report** (Sunday) [graft:pragmatist §11.1]:
   1. cost per agent (plus mission CI-minute estimates from P2);
   2. actions run in the owner's name: count, outcomes (`done`, `not_sent`, `unknown` reconciled) and the owner's

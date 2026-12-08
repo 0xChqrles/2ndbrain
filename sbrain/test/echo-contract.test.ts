@@ -12,7 +12,9 @@ import { describe, expect, it } from 'vitest';
 import type { JsonObject } from '../src/core/hash.js';
 import { gateRegistry } from '../src/gate/actions.js';
 import type { ActionSpec, ExecuteResult, ReconcileVerdict, Registry } from '../src/gate/registry.js';
+import { slackUnescape } from '../src/gate/slack.js';
 import { normalizeRaw } from '../src/orch/stages.js';
+import { DRAFT_ID, draftSql } from './support/drafts.js';
 import { FakeSlackSend } from './support/slack-api-mock.js';
 import { FakeTelegramSend } from './support/telegram-send-mock.js';
 
@@ -35,7 +37,8 @@ function slackCase(params: JsonObject, channelType: 'channel' | 'im'): EchoCase 
     async send(spec, p) {
       const idemKey = Buffer.alloc(32, 7);
       const sql = (async () => []) as never; // the capture-stream lookup finds nothing stored yet
-      const executed = await spec.execute(p, { sql, idemKey, domain: 'work' });
+      // The executor finds the Writer draft the text comes from (D-334).
+      const executed = await spec.execute(p, { sql: draftSql(slackUnescape(String(p['text']))), idemKey, domain: 'work' });
       const reconciled = await spec.reconcile!(p, { sql, idemKey, domain: 'work', startedAt: new Date(), now: new Date() });
       const posted = fake.messages[fake.messages.length - 1]!;
       return { executed, reconciled, echo: { connector: 'slack', payload: fake.echo(posted, channelType) } };
@@ -52,7 +55,7 @@ function telegramCase(params: JsonObject, kind: 'user' | 'supergroup'): EchoCase
     async send(spec, p) {
       const idemKey = Buffer.alloc(32, 9);
       const sql = (async () => []) as never; // the capture stream finds nothing stored yet, and no other send claims it
-      const executed = await spec.execute(p, { sql, idemKey, domain: 'personal' });
+      const executed = await spec.execute(p, { sql: draftSql(String(p['text'])), idemKey, domain: 'personal' });
       const reconciled = await spec.reconcile!(p, { sql, idemKey, domain: 'personal', startedAt: new Date(), now: new Date() });
       const posted = fake.messages[fake.messages.length - 1]!;
       return { executed, reconciled, echo: { connector: 'telegram_user', payload: fake.echo(posted, kind, kind === 'user' ? null : 'Runtime') } };
@@ -63,10 +66,10 @@ function telegramCase(params: JsonObject, kind: 'user' | 'supergroup'): EchoCase
 /** Message sends whose message comes back through a connector. */
 const ECHOING: Record<string, EchoCase> = {
   'slack.message.reply': slackCase({ conversation: 'slack:T0SYNTH01:C0RUNTIME1', thread_ts: '1796115600.000100',
-    text: 'On it: the fix &amp; its test ship today.' }, 'channel'),
-  'slack.message.send': slackCase({ conversation: 'slack:T0SYNTH01:D0OWNERDM1', text: 'Sent from sbrain.' }, 'im'),
+    text: 'On it: the fix &amp; its test ship today.', draft_id: DRAFT_ID }, 'channel'),
+  'slack.message.send': slackCase({ conversation: 'slack:T0SYNTH01:D0OWNERDM1', text: 'Sent from sbrain.', draft_id: DRAFT_ID }, 'im'),
   'telegram.message.send': telegramCase({ conversation: 'telegram:-1001700000001', topic_id: 7, reply_to_msg_id: 42,
-    text: 'On it: the fix ships today.' }, 'supergroup'),
+    text: 'On it: the fix ships today.', draft_id: DRAFT_ID }, 'supergroup'),
 };
 
 /** Message sends with no echo, and why. */

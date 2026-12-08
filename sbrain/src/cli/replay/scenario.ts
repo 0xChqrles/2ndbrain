@@ -28,7 +28,7 @@ const Pattern = z.string().min(1).refine((s) => {
 const Iso = z.iso.datetime({ offset: true });
 
 const Say = z.strictObject({
-  /** Names this message, so later steps can say `"thread": "main"` or `"case": "main"`. */
+  /** Names this message, so later steps can say `"thread": "main"` or `"of": "main"`. */
   name: Name.optional(),
   as: z.string().min(1),
   channel: z.string().min(1),
@@ -42,10 +42,10 @@ const Say = z.strictObject({
   /** Files to attach, relative to fixtures/. */
   files: z.array(z.string().min(1)).max(10).optional(),
   /**
-   * Instead of waiting until the system is idle: wait until the message's case is waiting on its Lead (an open consult
-   * request), so the next step lands mid-consult (S-halt). Needs `lead_delay_ms` so the Lead is still thinking.
+   * Instead of waiting until the system is idle: `session`, wait until the message's inbound session is running, so the
+   * next step lands mid-session (S-halt; its script needs a `delay_ms`).
    */
-  until: z.enum(['consult']).optional(),
+  until: z.enum(['session']).optional(),
 });
 
 const OwnerMessage = z.strictObject({
@@ -53,18 +53,9 @@ const OwnerMessage = z.strictObject({
   text: z.string().min(1).max(4000),
 });
 
-const CaseCheck = z.strictObject({
-  of: Name,
-  state: z.string().optional(),
-  revision: z.number().int().nonnegative().optional(),
-  consult_status: z.enum(['none', 'pending', 'answered', 'timed_out']).optional(),
-  deadline: Iso.nullable().optional(),
-  respond_by: Iso.nullable().optional(),
-});
-
 const ProposalCheck = z.strictObject({
   of: Name,
-  /** Every proposal of the case, oldest first. */
+  /** Every proposal of the message's inbound sessions, oldest first. */
   statuses: z.array(z.string()).optional(),
   /** The latest proposal: */
   status: z.string().optional(),
@@ -76,17 +67,20 @@ const ProposalCheck = z.strictObject({
   card_match: z.array(Pattern).optional(),
 });
 
+/** An inbound session's runs for a named message (D-327): each run's `status`, or `status:error`, oldest first. */
+const InboundCheck = z.strictObject({ of: Name, runs: z.array(z.string()) });
+
 const Expect = z.strictObject({
   /** Shown in the report. */
   name: z.string().min(1).max(80),
-  cases: z.number().int().nonnegative().optional(),
-  case: z.union([CaseCheck, z.array(CaseCheck)]).optional(),
+  /** The proposals of the message's inbound sessions (one per action_submit or message_send). */
   proposal: z.union([ProposalCheck, z.array(ProposalCheck)]).optional(),
+  inbound: z.union([InboundCheck, z.array(InboundCheck)]).optional(),
   /** The Q-read result of a named message. */
   qread: z.strictObject({
     of: Name,
     kind: z.string().optional(),
-    /** Per ask, in order: case | brief | none. */
+    /** Per ask, in order: act | brief | none. */
     triage: z.array(z.string()).optional(),
     reason: z.array(z.string()).optional(),
     claimed_urgency: z.string().optional(),
@@ -110,7 +104,6 @@ const Expect = z.strictObject({
     by: z.record(z.string(), z.number().int().nonnegative()).optional() }).optional(),
   /** Directives in standing context (L0): confirmed, owner-origin, clean only. */
   l0: z.number().int().nonnegative().optional(),
-  approvals: z.number().int().nonnegative().optional(),
   /** Rows in the ledger. Checked in cassette mode only: 0 there means no model was called live. */
   ledger_rows: z.number().int().nonnegative().optional(),
   /** Sessions still open (closed_at null). */
@@ -128,7 +121,7 @@ const Expect = z.strictObject({
   halted: z.boolean().optional(),
   /**
    * The notifier (M3): undelivered rows `held` (a focus, a conversation, quiet hours) and `waiting` (for a window), and
-   * the kinds of the rows delivered so far, in delivery order (`proposal`, `system`, `stack`, `consult_late`, …).
+   * the kinds of the rows delivered so far, in delivery order (`system`, `agent`, `stack`, `brief`, …).
    */
   notified: z.strictObject({ held: z.number().int().nonnegative().optional(), waiting: z.number().int().nonnegative().optional(),
     delivered: z.array(z.string()).optional() }).optional(),
@@ -140,6 +133,23 @@ const Expect = z.strictObject({
    */
   brief: z.strictObject({ match: z.array(Pattern).optional(), no_match: z.array(Pattern).optional(),
     buttons: z.array(z.string().min(1)).optional() }).optional(),
+  /** Files of knowledge/ at HEAD (D-351): each must exist (or not, `exists: false`) and match the patterns. */
+  knowledge: z.array(z.strictObject({ path: z.string().min(1), exists: z.boolean().optional(), match: z.array(Pattern).optional(),
+    no_match: z.array(Pattern).optional() })).optional(),
+  /** Agent runs by trigger (`inbound`, `message`, `curator`, `absorb`): each run's status, oldest first. */
+  agent_runs: z.record(z.string(), z.array(z.string())).optional(),
+  /**
+   * The file edits of the `curator` or `absorb` runs, from their manifests (D-346 C4): a run that changed files did it
+   * with file tools (not the shell), all among `tools`; with `new_under`, a file that was not there at the run's base
+   * lies under one of these prefixes (`[]`: every changed file existed).
+   */
+  edits: z.strictObject({ of: z.enum(['curator', 'absorb']), tools: z.array(z.string()), new_under: z.array(z.string()).optional() }).optional(),
+  /** The frozen pack of the main agent's latest thread (D-338): patterns on its text. */
+  pack: z.strictObject({ match: z.array(Pattern).optional(), no_match: z.array(Pattern).optional() }).optional(),
+  /** The main agent's threads: how many, and how many closed. */
+  threads: z.strictObject({ count: z.number().int().nonnegative().optional(), closed: z.number().int().nonnegative().optional() }).optional(),
+  /** Handoff rows (D-340): how many, and patterns on their notes. */
+  handoffs: z.strictObject({ count: z.number().int().nonnegative(), match: z.array(Pattern).optional() }).optional(),
 });
 
 export const Step = z.union([
@@ -157,16 +167,16 @@ export const Step = z.union([
   z.strictObject({ brief: z.strictObject({}) }),
   /** The owner taps a button of the latest brief, by its text (`ok 1`, `fix 2`, `handle 3`, `Confirm 2`). */
   z.strictObject({ brief_tap: z.strictObject({ button: z.string().min(1).max(20), answer: Pattern.optional() }) }),
-  /** Wait (wall time, up to 60 s) until the Lead's reply for the case a named message opened has landed (S-async). */
-  z.strictObject({ lead_reply: z.strictObject({ case: Name }) }),
   /** A system alert written by code, through the notifier (S-focus): not system-critical unless `critical`. */
   z.strictObject({ alert: z.strictObject({ what: z.string().min(1).max(90), why: z.string().max(90).optional(),
     critical: z.boolean().optional() }) }),
   /** `/pause` and `/unpause` from the owner's Telegram chat (the soft pause, D-196). */
   z.strictObject({ pause: z.strictObject({ reason: z.string().max(200).optional() }) }),
   z.strictObject({ unpause: z.strictObject({}) }),
-  /** The owner taps Restart or Close for the case a named message opened, on the paused-cases card (D-198). */
-  z.strictObject({ paused_card: z.strictObject({ case: Name, button: z.enum(['restart', 'close']), answer: Pattern.optional() }) }),
+  /** A note file written into knowledge/ and committed, as the note job would (S-curator, D-351). */
+  z.strictObject({ note: z.strictObject({ path: z.string().regex(/^[A-Za-z0-9._/-]+\.md$/), text: z.string().min(1) }) }),
+  /** Tonight's knowledge curator, now: `curator_time` set to the scenario's time, then the tick (D-346). */
+  z.strictObject({ curator: z.strictObject({}) }),
   /** `sbrain settings set <key> <value>` (e.g. `mode`). */
   z.strictObject({ setting: z.strictObject({ key: z.string().min(1).max(40), value: z.unknown() }) }),
   z.strictObject({ expect: Expect }),
@@ -181,10 +191,32 @@ export const Scenario = z.strictObject({
   refs: z.array(z.string()).default([]),
   /** The scenario's clock at boot: the first message's time. */
   start: Iso,
-  /** The Lead's consult_reply (fixture engine, D-74): the arguments, or a file under fixtures/ holding them. */
-  lead: z.union([z.strictObject({ reply: z.record(z.string(), z.unknown()) }), z.strictObject({ reply_file: z.string().min(1) })]).nullable(),
-  /** The fixture Lead's thinking time on its first consult only (a halt can then land mid-consult, S-halt). */
-  lead_delay_ms: z.number().int().min(0).max(120_000).optional(),
+  /**
+   * The sim source's activation (D-348): a message said before it is history, absorbed and never triaged. Absent: the
+   * sim source has no history, every message is triaged.
+   */
+  activated_at: Iso.optional(),
+  /**
+   * The scripted inbound sessions (fixture engine, D-327), by the name of the message they answer: the MCP tool calls
+   * each makes, in order (`{{channel}}`, `{{thread_key}}` and `{{event}}` in a string stand for the message's; `{{draft_id}}`
+   * for the draft the last message_draft returned, D-334), then its last message.
+   * A message the Q-reader marks for action without a script here gets a session that does nothing.
+   */
+  sessions: z.record(Name, z.strictObject({
+    delay_ms: z.number().int().min(0).max(120_000).optional(),
+    calls: z.array(z.strictObject({ tool: z.string().min(1), args: z.record(z.string(), z.unknown()) })).default([]),
+    text: z.string().default('Done (fixture).'),
+  })).default({}),
+  /**
+   * The other scripted agent sessions (D-351), by `turn-<n>` (the n-th owner turn: its calls, then its reply),
+   * `curator-<n>` or `absorb-<n>` (the n-th session of that kind): calls, whole-file edits (relative to the session's
+   * checkout), the last message (an object for a structured answer). A recorded agent cassette of the same key wins.
+   */
+  runs: z.record(z.string().regex(/^(turn|curator|absorb)-\d+$/), z.strictObject({
+    calls: z.array(z.strictObject({ tool: z.string().min(1), args: z.record(z.string(), z.unknown()) })).default([]),
+    edits: z.array(z.strictObject({ path: z.string().min(1), text: z.string() })).default([]),
+    text: z.union([z.string(), z.record(z.string(), z.unknown())]).default('Done (fixture).'),
+  })).default({}),
   /** Where the step cassettes live, relative to fixtures/. Default `scenarios/cassettes/<name>`. */
   cassettes: z.string().min(1).optional(),
   steps: z.array(Step).min(1),
@@ -217,6 +249,8 @@ function checkNames(s: Scenario): void {
   const need = (n: string | undefined, i: number): void => {
     if (n !== undefined && !known.has(n)) throw new Error(`${s.name}: step ${i + 1} refers to "${n}" before a say names it`);
   };
+  const said = new Set(s.steps.flatMap((step) => ('say' in step && step.say.name !== undefined ? [step.say.name] : [])));
+  for (const n of Object.keys(s.sessions)) if (!said.has(n)) throw new Error(`${s.name}: sessions scripts "${n}", which no say names`);
   s.steps.forEach((step, i) => {
     if ('say' in step) {
       need(step.say.thread, i);
@@ -224,10 +258,9 @@ function checkNames(s: Scenario): void {
         if (known.has(step.say.name)) throw new Error(`${s.name}: the name "${step.say.name}" is used twice`);
         known.add(step.say.name);
       }
-    } else if ('paused_card' in step) need(step.paused_card.case, i);
-    else if ('expect' in step) {
+    } else if ('expect' in step) {
       const e = step.expect;
-      for (const c of [e.case ?? [], e.proposal ?? []].flat()) need(c.of, i);
+      for (const c of [e.proposal ?? [], e.inbound ?? []].flat()) need(c.of, i);
       need(e.qread?.of, i);
       need(e.event?.of, i);
     }

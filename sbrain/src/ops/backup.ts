@@ -7,7 +7,7 @@
 //                   and deduplicates; the repository is off-box (rest-server --append-only, S3 with object lock, sftp…).
 //                   The agents' work is kept too (D-273): `worktrees/` (a Lead's uncommitted files) and `mirrors/`
 //                   (the base clones, whose object stores hold the Lead branches' commits, pushed or not), and the
-//                   knowledge repository (the CoS's, Lead Pro's and Lead Perso's files and commits, D-279), and
+//                   knowledge repository (the main agent's files and commits, D-279, D-325), and
 //                   `missions/` (missions' scratch directories; their worktrees are under `worktrees/`, D-281).
 //                   Unless the target is append-only, old snapshots are forgotten and pruned (7 daily, 4 weekly,
 //                   6 monthly). Not backed up: secrets (/etc/sbrain/creds, the Telegram session, the Lead login),
@@ -40,8 +40,7 @@ import { recordCheck } from './checks.js';
 
 /** Tables whose row counts the manifest records and the restore test compares (the durable state that matters). */
 export const COUNTED_TABLES = [
-  'raw_inbound', 'events', 'cases', 'case_transitions', 'sessions', 'agent_messages', 'proposals', 'actions', 'approvals',
-  'approval_uses', 'executions', 'commitments', 'notifications', 'runs', 'ledger', 'audit_log', 'threads', 'messages',
+  'raw_inbound', 'events', 'sessions', 'proposals', 'actions', 'executions', 'commitments', 'notifications', 'runs', 'ledger', 'audit_log', 'threads', 'messages',
   'claims', 'claim_evidence', 'claim_transitions', 'entities', 'sources', 'attachments', 'briefs', 'jobs',
 ] as const;
 
@@ -311,7 +310,7 @@ export async function dataInvariants(sql: Sql): Promise<RestoreCheck[]> {
   // No approvals since D-318: at-most-once is one executions row per action under a stable idempotency key.
   const [x] = await sql<{ dup_idem: number; live_twice: number }[]>`
     SELECT (SELECT count(*)::int FROM (SELECT idem_key FROM executions GROUP BY idem_key HAVING count(*) > 1) d) AS dup_idem,
-           (SELECT count(*)::int FROM (SELECT dedup_key FROM proposals WHERE status IN ('pending', 'approved')
+           (SELECT count(*)::int FROM (SELECT dedup_key FROM proposals WHERE status = 'approved'
               GROUP BY dedup_key HAVING count(*) > 1) p) AS live_twice`;
   return [
     { check: 'no idempotency key on two executions', ok: x?.dup_idem === 0, detail: `${x?.dup_idem}` },

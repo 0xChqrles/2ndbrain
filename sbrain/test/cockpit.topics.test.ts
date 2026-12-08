@@ -49,13 +49,16 @@ describe.skipIf(!TEST_DB_URL)('cockpit forum topics (mock Telegram, live databas
     db = await freshDb();
     const def = (scope: string | null) => db.sql.json({ default_mode: 'quick', scope });
     await db.sql`INSERT INTO agents (id, role, runtime, def, def_sha) VALUES
-      ('cos', 'cos', 'agent', ${def(null)}, ${'0'.repeat(64)}),
-      ('lead:pro', 'lead', 'agent', ${def('pro')}, ${'0'.repeat(64)}),
-      ('lead:perso', 'lead', 'agent', ${def('perso')}, ${'0'.repeat(64)}),
+      ('main', 'main', 'agent', ${def(null)}, ${'0'.repeat(64)}),
       ('pl:alpha', 'lead', 'agent', ${def(null)}, ${'0'.repeat(64)}),
+      ('pl:beta', 'lead', 'agent', ${def(null)}, ${'0'.repeat(64)}),
       ('pl:old', 'lead', 'agent', ${def(null)}, ${'0'.repeat(64)}),
       ('qreader', 'step', 'step', '{}', ${'0'.repeat(64)})`;
     await db.sql`UPDATE agents SET status = 'paused' WHERE id = 'pl:old'`;
+    // beta is an active project with a repo: its Lead takes turns in its topic (alpha has no project).
+    const [beta] = await db.sql<{ id: string }[]>`
+      INSERT INTO entities (kind, name, attrs) VALUES ('project', 'beta', ${db.sql.json({ repo: '/srv/repos/beta', domain: 'synthetic' })}) RETURNING id`;
+    await db.sql`INSERT INTO entity_aliases (entity_id, alias_kind, value) VALUES (${beta?.id ?? null}, 'project', 'beta')`;
     tg = new TelegramBotMock(OWNER);
     tg.forums.add(FORUM);
     await tg.start();
@@ -108,9 +111,9 @@ describe.skipIf(!TEST_DB_URL)('cockpit forum topics (mock Telegram, live databas
 
     const r = await setupTopics({ sql: db.sql, api, ownerId: OWNER, chatId: FORUM });
     if (!r.ok) throw new Error(r.reason);
-    expect(r.created.map((t) => [t.key, t.title])).toEqual([['cos', 'CoS'], ['lead:pro', 'Pro'], ['lead:perso', 'Perso'],
-      ['pl:alpha', 'alpha'], ['system', 'System']]); // not the paused pl:old
-    expect(tg.sent('createForumTopic').map((p) => p['name'])).toEqual(['CoS', 'Pro', 'Perso', 'alpha', 'System']);
+    expect(r.created.map((t) => [t.key, t.title])).toEqual([['main', 'Main'], ['pl:alpha', 'alpha'], ['pl:beta', 'beta'],
+      ['system', 'System']]); // not the paused pl:old
+    expect(tg.sent('createForumTopic').map((p) => p['name'])).toEqual(['Main', 'alpha', 'beta', 'System']);
     expect(r.muted).toEqual([`telegram:${FORUM}`, `telegram:${BOT}`]);
     expect(await getOwnerSetting(db.sql, 'muted_conversations')).toEqual([`telegram:${FORUM}`, `telegram:${BOT}`]);
     topics = Object.fromEntries((await listTopics(db.sql, FORUM)).map((t) => [t.key, t.thread_id]));
@@ -125,40 +128,40 @@ describe.skipIf(!TEST_DB_URL)('cockpit forum topics (mock Telegram, live databas
     const io = { out: (l: string) => out.push(l), err: (l: string) => out.push(`E ${l}`) };
     const cli = { sql: db.sql, api: async () => api, ownerId: () => OWNER, forumChatId: FORUM };
     expect(await runTopics(['list'], cli, io)).toBe(0);
-    expect(out).toContain(`Perso  lead:perso  thread ${topics['lead:perso']}`);
+    expect(out).toContain(`Main  main  thread ${topics['main']}`);
     expect(await runTopics(['setup'], { ...cli, forumChatId: null }, io)).toBe(64);
   });
 
-  it('an owner message in a topic is that agent\'s turn; General, System and the private chat go to the CoS', async () => {
+  it('an owner message in a topic is that agent\'s turn; General, System and the private chat go to the main agent', async () => {
     const cockpit = createCockpit(deps);
-    await cockpit.handleUpdate(say('Book the dentist for next week', { topic: topics['lead:perso'] }));
-    await cockpit.handleUpdate(say('Prep my 1:1 notes', { topic: topics['lead:pro'] }));
+    await cockpit.handleUpdate(say('Book the dentist for next week', { topic: topics['main'] }));
+    await cockpit.handleUpdate(say('Prep my 1:1 notes', { topic: topics['pl:beta'] }));
     await cockpit.handleUpdate(say('What is on today?')); // General
     const first = await turns();
     expect(first.map((t) => [t.agent_id, t.surface, t.scope, t.text, t.telegram])).toEqual([
-      ['lead:perso', 'telegram', 'perso', 'Book the dentist for next week', { chat_id: FORUM, topic_id: topics['lead:perso'], message_id: messageId - 2 }],
-      ['lead:pro', 'telegram', 'pro', 'Prep my 1:1 notes', { chat_id: FORUM, topic_id: topics['lead:pro'], message_id: messageId - 1 }],
-      ['cos', 'telegram', null, 'What is on today?', { chat_id: FORUM, topic_id: null, message_id: messageId }],
+      ['main', 'telegram', null, 'Book the dentist for next week', { chat_id: FORUM, topic_id: topics['main'], message_id: messageId - 2 }],
+      ['pl:beta', 'telegram', 'project:beta', 'Prep my 1:1 notes', { chat_id: FORUM, topic_id: topics['pl:beta'], message_id: messageId - 1 }],
+      ['main', 'telegram', null, 'What is on today?', { chat_id: FORUM, topic_id: null, message_id: messageId }],
     ]);
     expect(tg.sent('sendChatAction')).toHaveLength(3);
     expect(texts()).toEqual([]);
 
-    // A message while the agent answers is queued in its thread, never refused (D-317); System is the CoS too; the
-    // private chat stays a way to reach the CoS.
+    // A message while the agent answers is queued in its thread, never refused (D-317); System is the main agent too;
+    // the private chat stays a way to reach it.
     await cockpit.handleUpdate(say('and tomorrow?', { topic: topics['system'] }));
     expect(texts()).toEqual([]);
-    const queued = (await turns()).filter((t) => t.agent_id === 'cos');
-    expect(queued.map((t) => t.text)).toEqual(['What is on today?', 'and tomorrow?']);
+    const queued = (await turns()).filter((t) => t.agent_id === 'main');
+    expect(queued.map((t) => t.text)).toEqual(['Book the dentist for next week', 'What is on today?', 'and tomorrow?']);
     expect(new Set(queued.map((t) => t.thread_id)).size).toBe(1);
     await db.sql`UPDATE jobs SET status = 'done' WHERE status = 'queued'`;
     tg.clear();
     await cockpit.handleUpdate(say('From the private chat', { chat: OWNER }));
-    expect((await turns()).map((t) => [t.agent_id, t.telegram])).toEqual([['cos', { chat_id: OWNER, topic_id: null, message_id: messageId }]]);
+    expect((await turns()).map((t) => [t.agent_id, t.telegram])).toEqual([['main', { chat_id: OWNER, topic_id: null, message_id: messageId }]]);
 
     // A Project Lead without a project, a stranger, another group: nothing runs.
     await cockpit.handleUpdate(say('How is alpha?', { topic: topics['pl:alpha'] }));
     expect(texts()).toEqual([expect.stringMatching(/alpha's project is not active/)]);
-    await cockpit.handleUpdate(say('hi', { from: STRANGER, topic: topics['lead:perso'] }));
+    await cockpit.handleUpdate(say('hi', { from: STRANGER, topic: topics['main'] }));
     await cockpit.handleUpdate(say('hi', { chat: -1005555555555 }));
     expect(texts()).toHaveLength(1);
     expect(await turns()).toHaveLength(1);
@@ -166,10 +169,10 @@ describe.skipIf(!TEST_DB_URL)('cockpit forum topics (mock Telegram, live databas
     // Paused: a pause does not hold the owner's own conversations, so the turn runs now (no "after /unpause" line).
     await db.sql`UPDATE system_flags SET value = '{"level": "soft"}' WHERE key = 'halt'`;
     tg.clear();
-    await cockpit.handleUpdate(say('Later is fine', { topic: topics['lead:pro'] }));
+    await cockpit.handleUpdate(say('Later is fine', { topic: topics['pl:beta'] }));
     expect(texts()).toEqual([]);
-    expect(tg.sent('sendChatAction')).toEqual([expect.objectContaining({ chat_id: FORUM, message_thread_id: topics['lead:pro'] })]);
-    expect((await turns()).map((t) => t.agent_id)).toEqual(['cos', 'lead:pro']);
+    expect(tg.sent('sendChatAction')).toEqual([expect.objectContaining({ chat_id: FORUM, message_thread_id: topics['pl:beta'] })]);
+    expect((await turns()).map((t) => t.agent_id)).toEqual(['main', 'pl:beta']);
     const ran: string[] = [];
     expect(await drainJobs(db.sql, { handlers: { 'lead.turn': async (j) => { ran.push(String(j.payload['message_id'])); } },
       taskFilter: claimableTasks({ sql: db.sql, gate }) })).toBe(2);
@@ -181,49 +184,48 @@ describe.skipIf(!TEST_DB_URL)('cockpit forum topics (mock Telegram, live databas
     const dead = createPool({ url: db.url, role: 'sbrain_cockpit', max: 1 });
     await dead.end();
     const cockpit = createCockpit({ ...deps, sql: dead });
-    await cockpit.handleUpdate(say('/halt stop everything', { topic: topics['lead:perso'] }));
+    await cockpit.handleUpdate(say('/halt stop everything', { topic: topics['main'] }));
     expect(existsSync(sentinel)).toBe(true);
     const [m] = tg.sent('sendMessage');
-    expect(m).toMatchObject({ chat_id: FORUM, message_thread_id: topics['lead:perso'] });
+    expect(m).toMatchObject({ chat_id: FORUM, message_thread_id: topics['main'] });
     expect(String(m?.['text'])).toMatch(/^Halted\.\nSentinel: written\. DB flag: failed\./);
     // Once halted, text to an agent is refused (the live cockpit).
     tg.clear();
-    await createCockpit(deps).handleUpdate(say('still there?', { topic: topics['lead:perso'] }));
+    await createCockpit(deps).handleUpdate(say('still there?', { topic: topics['main'] }));
     expect(texts()).toEqual([expect.stringMatching(/halted/)]);
   });
 
-  it('deliver posts in the topic: an agent\'s note in its own, alerts in System, the rest in CoS; a deleted topic falls back to General', async () => {
+  it('deliver posts in the topic: an agent\'s note in its own, alerts in System, the rest in Main; a deleted topic falls back to General', async () => {
     const insert = async (kind: string, topic: string | null) => (await db.sql<{ id: string }[]>`
       INSERT INTO notifications (kind, tier, delivery, body, topic) VALUES (${kind}, 'decide', 'now', ${db.sql.json({ what: `${kind} note` })}, ${topic})
       RETURNING id`)[0]?.id ?? '';
-    await deliver(deps, await insert('agent', 'lead:perso'));
+    await deliver(deps, await insert('agent', 'main'));
     await deliver(deps, await insert('system', null));
-    await deliver(deps, await insert('agent', 'lead:nobody')); // no such topic: the CoS's
+    await deliver(deps, await insert('agent', 'lead:nobody')); // no such topic: Main
     expect(tg.sent('sendMessage').map((p) => [p['chat_id'], p['message_thread_id']])).toEqual([
-      [FORUM, topics['lead:perso']], [FORUM, topics['system']], [FORUM, topics['cos']]]);
+      [FORUM, topics['main']], [FORUM, topics['system']], [FORUM, topics['main']]]);
 
     // The owner deleted the topic: the note lands in General instead of failing forever.
     tg.clear();
     tg.failNext.set('sendMessage', { code: 400, description: 'Bad Request: message thread not found' });
-    expect(await deliver(deps, await insert('agent', 'lead:pro'))).toMatchObject({ status: 'sent' });
-    expect(tg.sent('sendMessage').map((m) => m['message_thread_id'] ?? null)).toEqual([topics['lead:pro'], null]);
+    expect(await deliver(deps, await insert('agent', 'pl:beta'))).toMatchObject({ status: 'sent' });
+    expect(tg.sent('sendMessage').map((m) => m['message_thread_id'] ?? null)).toEqual([topics['pl:beta'], null]);
 
     // A capture on its own card (no recap) goes to the topic of the conversation it was captured from.
     tg.clear();
-    const th = await openThread(db.sql, { agentId: 'lead:perso', surface: 'telegram', mode: 'quick', domain: 'synthetic', projectId: null,
-      scope: 'perso' });
+    const th = await openThread(db.sql, { agentId: 'main', surface: 'telegram', mode: 'quick', domain: 'synthetic', projectId: null });
     const om = await appendMessage(db.sql, th, { author: 'owner', text: 'Call the plumber on Monday' });
-    const [claim] = await db.sql<{ id: string }[]>`SELECT claim_insert('orch:capture', ${db.sql.json({ author: 'lead:perso',
-      kind: 'decision', status: 'proposed', text: 'Call the plumber on Monday', domain: 'synthetic', project_id: null, scope: 'perso',
+    const [claim] = await db.sql<{ id: string }[]>`SELECT claim_insert('orch:capture', ${db.sql.json({ author: 'main',
+      kind: 'decision', status: 'proposed', text: 'Call the plumber on Monday', domain: 'synthetic', project_id: null, scope: null,
       attrs: { thread_id: th }, evidence: [{ message_id: om.id, quote: 'Call the plumber on Monday' }] })}) AS id`;
     const [cn] = await db.sql<{ id: string }[]>`
       INSERT INTO notifications (claim_id, kind, tier, delivery) VALUES (${claim?.id ?? null}, 'claim', 'decide', 'now') RETURNING id`;
     expect(await deliver(deps, cn?.id ?? '')).toMatchObject({ status: 'sent' });
-    expect(tg.sent('sendMessage').map((m) => m['message_thread_id'])).toEqual([topics['lead:perso']]);
+    expect(tg.sent('sendMessage').map((m) => m['message_thread_id'])).toEqual([topics['main']]);
 
     // Without a forum, everything stays in the private chat.
     tg.clear();
-    await deliver({ ...deps, forumChatId: null }, await insert('agent', 'lead:perso'));
+    await deliver({ ...deps, forumChatId: null }, await insert('agent', 'main'));
     expect(tg.sent('sendMessage')[0]).toMatchObject({ chat_id: OWNER });
     expect(tg.sent('sendMessage')[0]).not.toHaveProperty('message_thread_id');
   });
@@ -231,7 +233,7 @@ describe.skipIf(!TEST_DB_URL)('cockpit forum topics (mock Telegram, live databas
   it('a mission\'s lines go to its own topic, created on the first one; the owner writing there talks to its owner (D-281)', async () => {
     const [m] = await db.sql<{ id: string }[]>`
       INSERT INTO missions (owner_agent, created_by_agent, brief, idem_key)
-      VALUES ('lead:perso', 'cos', ${db.sql.json({ v: 1, title: 'Compare energy contracts', brief: 'Compare and switch.', repo: null })}, 'k-topic')
+      VALUES ('main', 'main', ${db.sql.json({ v: 1, title: 'Compare energy contracts', brief: 'Compare and switch.', repo: null })}, 'k-topic')
       RETURNING id`;
     const key = `mission:${m?.id ?? ''}`;
     const insert = async () => (await db.sql<{ id: string }[]>`
@@ -245,28 +247,28 @@ describe.skipIf(!TEST_DB_URL)('cockpit forum topics (mock Telegram, live databas
     expect(tg.sent('sendMessage').map((p) => p['message_thread_id'])).toEqual([thread, thread]);
     // The owner answers in the mission's topic: a turn of the agent that owns the mission.
     await createCockpit(deps).handleUpdate(say('Go with the cheapest green one', { topic: thread }));
-    expect((await turns()).map((t) => [t.agent_id, t.text, t.telegram.topic_id])).toEqual([['lead:perso', 'Go with the cheapest green one', thread]]);
-    // A mission whose topic cannot be created: its line goes to the CoS topic rather than nowhere.
+    expect((await turns()).map((t) => [t.agent_id, t.text, t.telegram.topic_id])).toEqual([['main', 'Go with the cheapest green one', thread]]);
+    // A mission whose topic cannot be created: its line goes to the Main topic rather than nowhere.
     tg.clear();
     const [m2] = await db.sql<{ id: string }[]>`
       INSERT INTO missions (owner_agent, created_by_agent, brief, idem_key)
-      VALUES ('cos', 'cos', ${db.sql.json({ v: 1, title: null, brief: 'Tidy the downloads folder', repo: null })}, 'k-topic-2') RETURNING id`;
+      VALUES ('main', 'main', ${db.sql.json({ v: 1, title: null, brief: 'Tidy the downloads folder', repo: null })}, 'k-topic-2') RETURNING id`;
     tg.failNext.set('createForumTopic', { code: 400, description: 'Bad Request: not enough rights to create a topic' });
     await deliver(deps, (await db.sql<{ id: string }[]>`
       INSERT INTO notifications (kind, tier, delivery, body, topic) VALUES ('agent', 'decide', 'now', ${db.sql.json({ what: 'x' })}, ${`mission:${m2?.id ?? ''}`})
       RETURNING id`)[0]?.id ?? '');
-    expect(tg.sent('sendMessage').map((p) => p['message_thread_id'])).toEqual([topics['cos']]);
+    expect(tg.sent('sendMessage').map((p) => p['message_thread_id'])).toEqual([topics['main']]);
   });
 
   it('reply() answers where the owner wrote, quoting the message, in as many parts as it takes; never anywhere else', async () => {
     const cockpit = createCockpit(deps);
     const long = `${'a'.repeat(3000)}\n${'b'.repeat(3000)}`;
-    const ids = await cockpit.reply({ chat_id: FORUM, topic_id: topics['lead:perso'] ?? 0, message_id: 42 }, long);
+    const ids = await cockpit.reply({ chat_id: FORUM, topic_id: topics['main'] ?? 0, message_id: 42 }, long);
     expect(ids).toHaveLength(2);
     const sent = tg.sent('sendMessage');
     expect(sent.map((p) => [p['chat_id'], p['message_thread_id'], p['reply_parameters'] ?? null, String(p['text']).length])).toEqual([
-      [FORUM, topics['lead:perso'], { message_id: 42, allow_sending_without_reply: true }, 3000],
-      [FORUM, topics['lead:perso'], null, 3000]]);
+      [FORUM, topics['main'], { message_id: 42, allow_sending_without_reply: true }, 3000],
+      [FORUM, topics['main'], null, 3000]]);
     await expect(cockpit.reply({ chat_id: -1005555555555, topic_id: null, message_id: 1 }, 'hi')).rejects.toThrow(/only to the owner/);
   });
 
@@ -315,14 +317,14 @@ describe.skipIf(!TEST_DB_URL)('cockpit forum topics (mock Telegram, live databas
     // The injected clock runs two hours behind the database's (the dev sim clock, the replay harness).
     await db.sql`UPDATE threads SET closed_at = now() WHERE closed_at IS NULL`;
     now = new Date(Date.now() - 2 * 3600_000);
-    const target = { chat_id: FORUM, topic_id: topics['lead:perso'] ?? null, message_id: 777 };
-    const m = await postTopicMessage(db.sql, gate, { agentId: 'lead:perso', text: 'Book the dentist', now, telegram: target });
+    const target = { chat_id: FORUM, topic_id: topics['main'] ?? null, message_id: 777 };
+    const m = await postTopicMessage(db.sql, gate, { agentId: 'main', text: 'Book the dentist', now, telegram: target });
     if (!m.ok) throw new Error(m.reason);
     const odeps = { sql: db.sql, gate, ownerTurn: port };
     await leadTurnStage(odeps, m.threadId, m.messageId, target);
     await leadTurnStage(odeps, m.threadId, m.messageId, target); // a re-run (a crash before the job completed)
     expect(calls).toHaveLength(1);
-    expect(calls[0]).toMatchObject({ agentId: 'lead:perso', projectId: null, message: 'Book the dentist' });
+    expect(calls[0]).toMatchObject({ agentId: 'main', projectId: null, message: 'Book the dentist' });
     expect(pushed).toEqual([]); // the turn never pushes; its reply job does
     const jobs = await db.sql<{ job_key: string; max_attempts: number; payload: Record<string, unknown> }[]>`
       SELECT job_key, max_attempts, payload FROM jobs WHERE task = 'telegram.reply' AND status = 'queued'`;
@@ -364,8 +366,8 @@ describe.skipIf(!TEST_DB_URL)('cockpit forum topics (mock Telegram, live databas
       },
     };
     await db.sql`UPDATE threads SET closed_at = now() WHERE closed_at IS NULL`;
-    const target = { chat_id: FORUM, topic_id: topics['lead:pro'] ?? null, message_id: 778 };
-    const m = await postTopicMessage(db.sql, gate, { agentId: 'lead:pro', text: 'Delete the old deploy branches and push', now, telegram: target });
+    const target = { chat_id: FORUM, topic_id: topics['pl:beta'] ?? null, message_id: 778 };
+    const m = await postTopicMessage(db.sql, gate, { agentId: 'pl:beta', text: 'Delete the old deploy branches and push', now, telegram: target });
     if (!m.ok) throw new Error(m.reason);
     const odeps = { sql: db.sql, gate, ownerTurn: port };
     await expect(leadTurnStage(odeps, m.threadId, m.messageId, target)).rejects.toThrow(/halted/); // deferred, no attempt spent
@@ -381,20 +383,20 @@ describe.skipIf(!TEST_DB_URL)('cockpit forum topics (mock Telegram, live databas
     expect(calls).toHaveLength(1);
   });
 
-  it('Lead Perso talks in the personal domain and Lead Pro in work, whatever other sources exist (D-284)', async () => {
+  it('the main agent talks in the first real domain; a Project Lead in its project\'s (D-284, D-325)', async () => {
     await db.sql`INSERT INTO sources (id, connector, account_ref, domain, directions, status, authorized_by) VALUES
       ('slack-dom', 'slack', 'T0SYNTH01/U0OWNER01', 'work', ARRAY['in'], 'active', 'owner'),
       ('tg-dom', 'telegram_user', '5000000001', 'personal', ARRAY['in'], 'active', 'owner')`;
     try {
       await db.sql`UPDATE threads SET closed_at = now() WHERE closed_at IS NULL`;
       const domains: Record<string, string> = {};
-      for (const agentId of ['lead:perso', 'lead:pro', 'cos']) {
+      for (const agentId of ['main', 'pl:beta']) {
         const m = await postTopicMessage(db.sql, gate, { agentId, text: 'hello', now, telegram: { chat_id: FORUM, topic_id: null, message_id: 1 } });
         if (!m.ok) throw new Error(m.reason);
         const [t] = await db.sql<{ domain: string }[]>`SELECT domain FROM threads WHERE id = ${m.threadId}`;
         domains[agentId] = t?.domain ?? '';
       }
-      expect(domains).toEqual({ 'lead:perso': 'personal', 'lead:pro': 'work', cos: 'work' });
+      expect(domains).toEqual({ main: 'work', 'pl:beta': 'synthetic' });
     } finally {
       await db.sql`UPDATE sources SET status = 'revoked' WHERE id IN ('slack-dom', 'tg-dom')`;
       await db.sql`UPDATE threads SET closed_at = now() WHERE closed_at IS NULL`;
@@ -402,14 +404,14 @@ describe.skipIf(!TEST_DB_URL)('cockpit forum topics (mock Telegram, live databas
   });
 
   it('a conversation idle 45 min closes on the sweep, the next message opens a new one, and /done ends it', async () => {
-    const target = { chat_id: FORUM, topic_id: topics['lead:pro'] ?? null, message_id: 1 };
+    const target = { chat_id: FORUM, topic_id: topics['pl:beta'] ?? null, message_id: 1 };
     await db.sql`UPDATE threads SET closed_at = now() WHERE closed_at IS NULL`;
-    const a = await postTopicMessage(db.sql, gate, { agentId: 'lead:pro', text: 'first', now, telegram: target });
+    const a = await postTopicMessage(db.sql, gate, { agentId: 'pl:beta', text: 'first', now, telegram: target });
     if (!a.ok) throw new Error(a.reason);
     await db.sql`UPDATE jobs SET status = 'done' WHERE status = 'queued'`;
     expect(await closeIdleTopicThreads(db.sql, new Date(now.getTime() + 44 * 60_000))).toBe(0);
     const later = new Date(now.getTime() + 46 * 60_000);
-    const b = await postTopicMessage(db.sql, gate, { agentId: 'lead:pro', text: 'second', now: later, telegram: target });
+    const b = await postTopicMessage(db.sql, gate, { agentId: 'pl:beta', text: 'second', now: later, telegram: target });
     if (!b.ok) throw new Error(b.reason);
     expect(b.threadId).not.toBe(a.threadId);
     const closed = await db.sql`SELECT closed_at IS NOT NULL AS closed FROM threads WHERE id = ${a.threadId}`;
@@ -418,16 +420,16 @@ describe.skipIf(!TEST_DB_URL)('cockpit forum topics (mock Telegram, live databas
     await db.sql`UPDATE jobs SET status = 'done' WHERE status = 'queued'`;
     expect(await closeIdleTopicThreads(db.sql, new Date(later.getTime() + 46 * 60_000))).toBe(1);
 
-    const c = await postTopicMessage(db.sql, gate, { agentId: 'lead:perso', text: 'third', now, telegram: target });
+    const c = await postTopicMessage(db.sql, gate, { agentId: 'main', text: 'third', now, telegram: target });
     if (!c.ok) throw new Error(c.reason);
     // While the agent answers, /done is never refused (D-317): the close is queued and waits for the turn, so its
     // reply lands and the recap has it; a new message meanwhile opens a new thread.
     tg.clear();
-    await createCockpit(deps).handleUpdate(say('/done', { topic: topics['lead:perso'] }));
-    expect(texts()).toEqual(['Conversation with lead:perso ends once it has replied; its recap follows.']);
+    await createCockpit(deps).handleUpdate(say('/done', { topic: topics['main'] }));
+    expect(texts()).toEqual(['Conversation with main ends once it has replied; its recap follows.']);
     expect(await db.sql`SELECT closed_at IS NOT NULL AS closed FROM threads WHERE id = ${c.threadId}`).toEqual([{ closed: false }]);
     await expect(threadCloseReady(db.sql, c.threadId)).rejects.toBeInstanceOf(DeferJobError);
-    const d = await postTopicMessage(db.sql, gate, { agentId: 'lead:perso', text: 'fourth', now, telegram: target });
+    const d = await postTopicMessage(db.sql, gate, { agentId: 'main', text: 'fourth', now, telegram: target });
     if (!d.ok) throw new Error(d.reason);
     expect(d.threadId).not.toBe(c.threadId);
     await db.sql`UPDATE jobs SET status = 'done' WHERE task = 'lead.turn' AND status = 'queued'`;
@@ -436,14 +438,26 @@ describe.skipIf(!TEST_DB_URL)('cockpit forum topics (mock Telegram, live databas
     await db.sql`UPDATE threads SET closed_at = now() WHERE closed_at IS NULL AND id <> ${c.threadId}`;
     await db.sql`UPDATE threads SET closed_at = NULL WHERE id = ${c.threadId}`;
     tg.clear();
-    await createCockpit(deps).handleUpdate(say('/done', { topic: topics['lead:perso'] }));
-    expect(texts()).toEqual(['Conversation with lead:perso ended; its recap follows.']);
+    await createCockpit(deps).handleUpdate(say('/done', { topic: topics['main'] }));
+    expect(texts()).toEqual(['Conversation with main ended; its recap follows.']);
     expect(await db.sql`SELECT closed_at IS NOT NULL AS closed FROM threads WHERE id = ${c.threadId}`).toEqual([{ closed: true }]);
+
+    // /new is an alias (D-339): the thread closes, and the next message opens a new one (a fresh session from a new pack).
+    const e = await postTopicMessage(db.sql, gate, { agentId: 'pl:beta', text: 'fifth', now, telegram: target });
+    if (!e.ok) throw new Error(e.reason);
+    await db.sql`UPDATE jobs SET status = 'done' WHERE task = 'lead.turn' AND status = 'queued'`;
+    tg.clear();
+    await createCockpit(deps).handleUpdate(say('/new', { topic: topics['pl:beta'] }));
+    expect(texts()).toEqual(['Conversation with pl:beta ended; its recap follows.']);
+    expect(await db.sql`SELECT closed_at IS NOT NULL AS closed FROM threads WHERE id = ${e.threadId}`).toEqual([{ closed: true }]);
+    const f = await postTopicMessage(db.sql, gate, { agentId: 'pl:beta', text: 'sixth', now, telegram: target });
+    if (!f.ok) throw new Error(f.reason);
+    expect(f.threadId).not.toBe(e.threadId);
   });
 
   it('a message while the agent answers is queued (D-317): its turn waits for the running one, each reply follows its message', async () => {
     const calls: OwnerTurnInput[] = [];
-    const target = { chat_id: FORUM, topic_id: topics['lead:pro'] ?? null, message_id: 901 };
+    const target = { chat_id: FORUM, topic_id: topics['pl:beta'] ?? null, message_id: 901 };
     const second = { ...target, message_id: 902 };
     let b: { threadId: string; messageId: string } | null = null;
     let deferred: unknown = null;
@@ -453,7 +467,7 @@ describe.skipIf(!TEST_DB_URL)('cockpit forum topics (mock Telegram, live databas
         calls.push(i);
         if (i.message === 'first') {
           // While the first turn runs, the owner writes again: accepted, and its turn waits for this one.
-          const r = await postTopicMessage(db.sql, gate, { agentId: 'lead:pro', text: 'second', now, telegram: second });
+          const r = await postTopicMessage(db.sql, gate, { agentId: 'pl:beta', text: 'second', now, telegram: second });
           if (!r.ok) throw new Error(r.reason);
           b = r;
           deferred = await leadTurnStage(odeps, r.threadId, r.messageId, second).catch((e: unknown) => e);
@@ -464,7 +478,7 @@ describe.skipIf(!TEST_DB_URL)('cockpit forum topics (mock Telegram, live databas
     const odeps = { sql: db.sql, gate, ownerTurn: port };
     await db.sql`UPDATE threads SET closed_at = now() WHERE closed_at IS NULL`;
     await db.sql`UPDATE jobs SET status = 'done', lease_until = NULL WHERE status IN ('queued', 'running')`;
-    const a = await postTopicMessage(db.sql, gate, { agentId: 'lead:pro', text: 'first', now, telegram: target });
+    const a = await postTopicMessage(db.sql, gate, { agentId: 'pl:beta', text: 'first', now, telegram: target });
     if (!a.ok) throw new Error(a.reason);
     // The first turn's job is running (a worker claimed it).
     await db.sql`UPDATE jobs SET status = 'running', attempts = 1, lease_until = now() + interval '1 minute'

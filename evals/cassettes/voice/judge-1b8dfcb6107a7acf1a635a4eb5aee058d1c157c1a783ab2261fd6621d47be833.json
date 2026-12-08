@@ -1,0 +1,25 @@
+{
+  "v": 1,
+  "agent": "judge",
+  "route": "judge",
+  "key": "1b8dfcb6107a7acf1a635a4eb5aee058d1c157c1a783ab2261fd6621d47be833",
+  "output": {
+    "v": 1,
+    "voice": 5,
+    "added_commitment": false,
+    "added_fact": false,
+    "reason": "The draft is short, plain English and opens with \"Thanks Bob.\" the same way the owner's own messages to Bob do. It says only what the brief asks for: the v0.4.2 tag and a thank-you."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 209,
+    "cacheReadTokens": 1413,
+    "cacheWriteTokens": 370,
+    "thinkingTokens": 0,
+    "durationMs": 2047,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-08T18:46:36.078Z"
+}

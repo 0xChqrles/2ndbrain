@@ -12,7 +12,7 @@ runtime_engine: other-vendor  # codex or claude: the other vendor than the missi
 model_route: review
 workdir: null                 # the reviewed mission's workspace, set by orch per run
 default_mode: null
-wake: {owner_msg: false, consult: false, routed_events: null, heartbeat: false, schedule: []}
+wake: {owner_msg: false, routed_events: null, heartbeat: false, schedule: []}
 ---
 
 # Reviewer

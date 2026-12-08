@@ -1,0 +1,25 @@
+{
+  "v": 1,
+  "agent": "judge",
+  "route": "judge",
+  "key": "70522fe48cd1cff1966300b36987b0619d0cbc7cba39b27dadf358670c50edd2",
+  "output": {
+    "v": 1,
+    "voice": 5,
+    "added_commitment": false,
+    "added_fact": false,
+    "reason": "The draft matches how the owner writes: lowercase start, short clauses split by periods and commas, no greeting, blunt. It says only what the brief says: not in Tuesday's release, in the next one, no date."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 209,
+    "cacheReadTokens": 948,
+    "cacheWriteTokens": 956,
+    "thinkingTokens": 0,
+    "durationMs": 2341,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-08T18:46:11.905Z"
+}

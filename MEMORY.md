@@ -10,7 +10,7 @@
 
 > **v2 (D-245, 2026-12-04).** One memory for every agent. Provenance, epistemic status, the temporal model,
 > correction, deletion and export stay: they keep answers right. What changes:
-> - **Every agent reads everything.** A `scope` tag (`pro`, `perso`, `project:<slug>`) on events, claims, commitments
+> - **Every agent reads everything.** A `scope` tag (`main`, `project:<slug>`; D-326) on events, claims, commitments
 >   and documents ranks results for the agent whose scope matches; it never hides anything (§8.7). Compartments, RLS,
 >   sensitivity and session grants are dropped.
 > - **Agents write claims directly** through `memory_write`. Observed facts and owner-origin captures are confirmed
@@ -18,12 +18,51 @@
 >   still need the owner's word, because they change what every agent believes (§8.4).
 > - **Retrieval is hybrid** (pgvector + pg_textsearch BM25, fused by RRF) behind one `memory_search` tool (§8.6).
 > - **Procedural memory is written by agents:** skills and procedures, with a curator (§8.1).
-> - Claude Code's auto memory points to a shared directory so every session, on the VPS or the Mac, sees what the
->   others learned.
+> - **`knowledge/` is the only memory folder (D-337).** Claude Code's auto-memory is off for every session
+>   (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`); what an agent learns goes into the repository, which is exported and backed
+>   up. *(Was: auto memory pointed to a shared directory, D-245.)*
 > - Text below that describes gate-only writers, session reads, labels or retention matrices is v1.1 history unless
 >   marked as built and still true.
 
 ### 8.1 Layers mapped to stores
+
+*As built (step 4b, D-337).* `<instance>/knowledge` is a git repository and the agents' only memory folder. `sbrain
+serve` creates what is missing of this layout at boot and never overwrites a file (`harness/knowledge.ts`):
+
+```
+knowledge/
+  SOUL.md                 # the main agent's voice and persona (owner-edited; the curator never edits it)
+  USER.md                 # the owner card
+  MEMORY.md               # the index: "## Now" (active fronts), durable facts, pointers; "## Dormant" at the end
+  STYLE.md                # the owner's writing voice, for the Writer
+  notes/YYYY-MM-DD/<thread|mission|inbound>-<id>.md   # daily notes, one file per session
+  people/<name>.md        # one per person; first line `sbrain-entity: <uuid>` binds it to the entity
+  topics/<topic>.md       # durable topic files (work areas, personal areas, decisions, open questions)
+  procedures/  research/
+  projects/<slug>/
+    PROJECT.md            # the Lead's index ("## Now" … "## Dormant"); created by `project add` and at boot
+    notes/YYYY-MM-DD/<id>.md
+  .sbrain/watermarks.json # the knowledge curator's watermarks, written by code with the merge they describe
+```
+
+A thread's note is written by code when the thread closes (D-343): `notes/<owner-local date>/thread-<id>.md`, or
+`projects/<slug>/notes/…` for a Project Lead's thread, rendered from the recap step's output and the captures code kept,
+committed by the `note` job. A thread's follow-ups become open `commitments` rows in the same transaction as its
+captures, so they reach the pack's standing state and the brief.
+
+Inbound sessions and missions leave one too (D-344). Their last message is a JSON object, asked
+for through the engine's output schema (`--json-schema` on Claude, `outputSchema` on Codex): `report`, `summary`,
+`follow_ups`, `learned_about_owner`, `learned_about_people` (`SessionNote`). The `note` job, enqueued in the transaction
+that stores the run's output, renders it by code into `notes/<owner-local date>/inbound-<event>.md` or
+`mission-<id>.md`; a mission owned by a Project Lead writes under `projects/<slug>/notes/`, so the Lead's next pack lists
+it. A last message that is not the object fails the note job and nothing is written; a mission still reports (its report
+is then the message whole). Their follow-ups are in the note, not recorded as commitments.
+
+A person's file is found by code from its entity line, never by its name (`findPersonFile`, `ensurePersonFile`: a
+numeric suffix on a name collision). Project Leads keep the repository's `CLAUDE.md`/`AGENTS.md` for code rules; their
+memory is `projects/<slug>/`. `sbrain knowledge migrate` moves the step-2 dossiers `pro/LEAD.md` and `perso/LEAD.md` to
+`topics/work.md` and `topics/personal.md` (`git mv`, one commit, once). The table below is the v1.1 mapping; where it
+names `knowledge/personal/owner.md`, `LEAD.md` dossiers or style cards, read `USER.md`, `PROJECT.md` and `STYLE.md`.
 
 | Brief layer | Canonical store |
 |---|---|
@@ -41,7 +80,7 @@
 | Events, messages, transcripts | DB | pipeline |
 | Claims, evidence, transitions | DB | agents write through `memory_write`; confirmation rules in §8.4 |
 | Operational state | DB | orch and gate |
-| ADRs, RFCs, specs, dossiers, owner card, style cards, procedures | **git** `/srv/sbrain/knowledge` | agents use `doc.propose` (P1), which makes the gate write branch `proposals/<id>` with a sidecar label; the owner approves the merge. Dossier edits whose label is `owner`/`system` integrity and whose compartments do not exceed the target file's are batched into **one brief line**: "Runtime dossier: 3 edits (+41/−7) · [Review] [Merge all]" [graft:contrarian §7.6]. Edits with an untrusted label are **never batchable**: they carry an `external content` badge and need per-hunk review in the CLI (web cockpit from P3); an edit that widens the file's compartments is a declassification (R3). Merged untrusted hunks are recorded in the sidecar and rendered fenced `<untrusted>` in L1 (SEC-03) |
+| ADRs, RFCs, specs, dossiers, owner card, style cards, procedures; since D-337 every file of the layout in §8.1 (the agents' only memory) | **git** `/srv/sbrain/home/knowledge` | *As built (D-342): agents edit the files with their own tools and orch commits them: one `knowledge.commit` job per turn commits the paths that turn's Edit, Write and NotebookEdit calls named, and only those, one commit at a time, then reindexes (ARCHITECTURE §5.2). Shell edits are committed by the curator. The `doc.propose` path below is v1.1 and was never built.* v1.1: agents use `doc.propose` (P1), which makes the gate write branch `proposals/<id>` with a sidecar label; the owner approves the merge. Dossier edits whose label is `owner`/`system` integrity and whose compartments do not exceed the target file's are batched into **one brief line**: "Runtime dossier: 3 edits (+41/−7) · [Review] [Merge all]" [graft:contrarian §7.6]. Edits with an untrusted label are **never batchable**: they carry an `external content` badge and need per-hunk review in the CLI (web cockpit from P3); an edit that widens the file's compartments is a declassification (R3). Merged untrusted hunks are recorded in the sidecar and rendered fenced `<untrusted>` in L1 (SEC-03) |
 | Agent definitions, routing, models, mode cards, notify defaults | **git** `/srv/sbrain/system` | owner commits and deploys; no agent write path. *(v1.1 also kept security-relevant owner settings here, `telegram_allowed_domains` and the Telegram content ceiling in `system/policy/floors.yaml`; both the file and the settings were removed in step 2, D-256.)* |
 | Owner-tunable **attention** settings (interrupt senders, interrupt rules, after-hours list, focus schedule, decision windows, learned notify rules) | DB `owner_settings`, `interrupt_rules`, `notify_rules` | gate only, on an owner-authenticated command (§11.4); the key allowlist is attention-only |
 | Style learning (P1, D-78) | style cards keyed by `(lang, register, relationship_class)` in git; exemplar pool = opted-in owner outbound events | exemplars are retrieved deterministically (same recipient, then relationship class, then lang/register; ranked by recency and length similarity). A weekly `style.refresh` step diffs `approved_edited` drafts against the sent text, proposes style-card edits via `doc.propose`, and adds owner-edited finals to the exemplar pool. Metric: edit distance of approved drafts (should fall), next to the monthly blind A/B |
@@ -192,7 +231,8 @@ The 24-hour delay on directives confirmed from Telegram and the `clean_chain` re
   - the post-execution hook of an approved proposal, for its **bound claims**. Bound claims are **computed by the gate**, not listed by the agent: only claims of kind `commitment` whose text the gate derived from the `commitments[]` of this proposal's ContentSpec. Directives, corrections and every other kind are never bound. Each bound claim is rendered as its own line on the card, so `rendered_hash` covers it. **Approving a send confirms its bound commitment** at zero extra cost [graft:contrarian §7.3] (D-58).
     *As built (step 2, D-258 (7), plan G9):* only an asked, approved send confirms it. An auto-executed
     `commitment.record` (the default, D-241) links the commitment to its bound claim and leaves the claim `proposed`:
-    the owner never confirmed it. Auto-confirmation rules come in step 7.
+    the owner never confirmed it. Auto-confirmation rules come in step 7. *Amended by D-332:* with no approvals
+    (D-318) nothing confirms a bound claim at execution; the approval branch of the hook is deleted (`boundClaim`).
 - **Origin is computed by code (D-67).** Ordering, most to least trusted: `owner > owner_confirmed > system > agent > untrusted`. Event origins map as `owner → owner`, `system → system`, `owner_approved → agent` (its text was LLM-drafted, even though the owner approved it), `external → untrusted`. For a new claim, origin is the least-trusted origin among its evidence, lowered to `untrusted` if the creating session's integrity is `untrusted`. A capture is `owner` only when every quote is a substring of an owner-authored turn (D-21), and for `sbrain attach` owner turns are those recorded host-side (§5.6).
 - **Untrusted-origin claims** (including bound commitments, whose evidence includes the external request) are never confirmed in place. Confirmation creates a new claim with `origin=owner_confirmed` that supersedes the old one and keeps its evidence. Because the evidence is untrusted, `clean_chain=false` [graft:pragmatist §7.3]. Such claims are rendered in L2 fenced, as `<untrusted confirmed_by_owner="…">`, not as plain confirmed context (SEC-16).
 - **Core-memory purity:** L0 (owner card, directives) accepts only `status=confirmed AND origin IN ('owner') AND clean_chain`. Other confirmed claims appear in L2 retrieval with their citations, never as standing context [graft:security §7.3]. L1 dossiers keep merged untrusted hunks fenced (§8.2).
@@ -217,7 +257,54 @@ The 24-hour delay on directives confirmed from Telegram and the `clean_chain` re
 - **Conflicts (P1):** a nightly SQL job looks for the same `(subject, predicate)` single-valued slot with overlapping `valid` periods and different objects. Hits go to the brief and the review queue, never to interrupts. An LLM is used only for semantic near-duplicate *suggestions* [R:memory].
 - **Code anchors (P1):** claims about code must carry anchors. On every mirror sync, a deterministic job recomputes span hashes. On a mismatch the claim becomes `stale_suspect` and is rendered with a warning, and a cheap re-verify Lead step refreshes it or proposes a supersession [graft:intelligence §7.4].
 - **Review horizons (P1):** `review_after` is set per kind (status-fact 21 d, fact 120 d, preference 180 d, assumption 30 d, decision only on contradiction or anchor change, commitment at `due_at`). The review queue has no daily cap (D-323): every due item is listed, ranked by `salience × use_count × uncertainty`. Unreviewed items stay `proposed` and are rendered as such. They block nothing [graft:intelligence §7.4].
-- **Consolidation (P3):** a weekly job per project drafts one dossier-refresh diff ("4 changes [Approve] [Diff]"). It proposes and never promotes.
+- **Consolidation (P3):** a weekly job per project drafts one dossier-refresh diff ("4 changes [Approve] [Diff]"). It proposes and never promotes. *Superseded for `knowledge/` by the knowledge curator below (D-346).*
+- **The knowledge curator (as built, D-346).** Each owner-local night, from the owner setting `curator_time` (default
+  03:30) for two hours [ASSUMPTION], orch enqueues one `curator` job per root of `knowledge/` (the root; each
+  `projects/<slug>/` with a `PROJECT.md`) that has notes past its watermark; a root with nothing new gets no job. The
+  job runs one agent session (`system/agents/curator.md`, route `curator`: Opus 5.5 at high effort [ASSUMPTION]) in a
+  git worktree of its own, `<data>/curator/<root>` on branch `curator/<root>`, made fresh at HEAD (the base). Its first
+  message lists the notes to merge and, for the root, the owner's own messages of the last day (for `STYLE.md`); the
+  charter's rules: small Edit calls on existing files, `## Now` current, fronts untouched for weeks to `## Dormant`,
+  superseded facts dated and kept, contradictions under `## To check` (listed in the brief, INTERFACE §11.5), what was
+  learned about the owner into `USER.md` and about a person into their `people/` file. After the session, code puts
+  `SOUL.md` and `.sbrain/` back as they were at the base, stages every edit and measures it: the session's tool names
+  and `git diff --numstat` go into the run's `context_manifest` (information, never enforcement), and a file of 10 lines
+  or more that lost more than half of them is listed under "To check" [ASSUMPTION: the threshold]. Then one commit on
+  the branch, and, one commit at a time with the commit queue (§8.2): the main checkout's pending edits (shell edits)
+  are committed, the branch is merged `--no-ff`, and the merge commit also writes the watermark
+  (`.sbrain/watermarks.json`, `{ "<root>": { "commit": "<base>" } }`): the watermark lives in git, moves only with the
+  merge it describes and so never passes an unmerged note. A conflict aborts the merge and the run is made again once
+  on the new HEAD; a second conflict leaves the watermark, the notes wait for the next night, and a line goes under
+  "To check". A run that did not finish (crash, halt) is dropped with its worktree and made again from the watermark; a
+  run that finished has its edits committed on its branch, which a restart merges once. Boot recovery aborts a merge a
+  dead process left half-done. The pack (§8.6) reads "past the watermark" from the same file.
+  *The owner's draft reviews feed `STYLE.md` (D-353).* In send mode review (ACTIONS §9.3) every Edit (the Writer's
+  draft and what the owner sent instead), Redo (the owner's feedback) and Drop is a row of `send_lessons` (kind,
+  recipient, conversation, brief, draft, final text or feedback, time). The root's run gets the last day's rows in its
+  first message, after the owner's own messages, as JSON, with the rule to refine `STYLE.md` (how the owner writes) and
+  the recipient's `people/` file (how they talk to that person) with small edits; the run's manifest counts them
+  (`lessons`). This is how the Writer's voice gets good enough for auto. A Drop also leaves a note
+  (`notes/<date>/send-<draft id>.md`): the main agent's next pack shows it and the curator merges it like any note.
+  [ASSUMPTION: a root with lessons but no note past its watermark gets no run that night; in practice an Edit or a Redo
+  follows an inbound session, which leaves its own note.]
+- **The absorb pass (as built, D-349).** History, the messages a source carried from before its `activated_at`
+  (ARCHITECTURE §7.6, D-348), is read into `knowledge/` once, never triaged or answered. One `absorb` job per source and
+  conversation runs a memory job like the curator's: a session of agent `curator` (purpose `absorb`, the curator's
+  route) in a worktree of its own (`<data>/absorb/<name>/knowledge`, branch `absorb/<name>`), told of the memory files
+  and the memory tools only (answer A12: it has nothing to send with, by design). Each activation reads one slice, the
+  next 400 messages of the conversation not yet absorbed [ASSUMPTION: a batch for one context, not a cap], oldest
+  first, from a transcript file (`<data>/absorb/<name>/transcript.md`, each message headed by its event id); code
+  makes a `people/` file (bound by `sbrain-entity:`) for every sender first. After the session, code commits the
+  worktree and merges it with the curator's `mergeWorktree`, the watermark `absorb/<source>/<conversation>` naming the
+  run in the merge commit; then, in one transaction, every message of the slice gets an `absorb` stage
+  (`event_stages`), the commitments the session reported are inserted (idem key `absorb:<event>:<n>`, at most once),
+  and the asks it reported are kept only if no later owner message exists in their thread (SQL): those from the 30
+  days before the activation go to the first brief after the source's pass (answer A10), older ones stay in memory.
+  More left: the job goes back to the queue for the next slice, until everything is read. A source's `STYLE.md` is
+  written by one more job (`absorb:<source>:style`) over the owner's own old messages, once no conversation job of the
+  source is pending. A crashed or halted session is dropped with its worktree and read again; a finished one is merged
+  once (a restart after the merge finds the watermark naming its run and only stores, crash point
+  `orch.absorb.after_merge`).
 
 ### 8.6 Retrieval
 
@@ -242,12 +329,30 @@ strong raw-history retrieval [R:stack-pivot]. The retrieval eval (§8.9) decides
   [ASSUMPTION]; claim hits carry `kind`, `status` and `origin`. No `pg_trgm` entity match and no relevance threshold yet.
   *Read caps gone (D-319):* 10 hits by default, any `limit` the agent asks for and an `offset` for the next page; a
   query of any length; a hit's snippet is a 280-character pointer, and `memory_get` returns the whole text.
+- **As built (step 4b, D-336):** `memory_search` also covers the owner's conversations with the agents (`messages`,
+  hit type `message`, `thread_key` the thread; the domain is the thread's) and the sections of the `knowledge/` files
+  (hit type `file`, id `<path>#<section>`). Files are split at `##` headings by code (`orch/knowledge.ts`) and indexed
+  in `knowledge_files` from the git objects at `HEAD`, never the working tree, so a half-written file is not indexed;
+  the index follows the diff from its last commit (a full rebuild when git no longer knows it), at serve's boot and on
+  every minute sweep, and after each knowledge commit (`knowledge.commit`, D-342). It is an instance
+  cache: not exported, rebuilt from the repository. A file section ranks at 1.0 with no recency decay (a file is kept
+  current), a message like an event (0.9, decayed). The repository is real memory once the instance ingests a real
+  source: a synthetic session then sees no file hit [ASSUMPTION]. `memory_get` reads a message id, a `path#section`, or
+  a bare path (the whole file as indexed). `messages` lost its 100,000-character check and its search vector covers
+  the whole text (it stopped at 20,000), which D-319 missed.
+- **Recall (step 4b, D-341):** orch runs `memory_search` itself on every owner message (and once on an inbound
+  session's item) with the session's scope, and gives the hits the conversation has not seen yet (not in the thread's
+  frozen pack, not recalled on an earlier turn, not one of the thread's own turns; up to the default 10) as a
+  `<recalled>` block in the user turn, after the live tail (ARCHITECTURE §5.3). The ids shown are recorded in the run's
+  `context_manifest.recalled`. The agent still calls `memory_search` and reads `knowledge/` for anything else.
 - (v1.1) All agent retrieval ran under an RLS role keyed on the session's grants. Removed (D-245).
 
 ### 8.7 Scope ranking (replaces ACL enforcement)
 
-Every content row carries `scope` (`pro`, `perso`, `project:<slug>`, or null for owner-wide items such as people and
-preferences), set by routing (§7.5) or by the writing agent. Scope is used for two things only:
+Every content row carries `scope` (`main`, `project:<slug>`, or null for owner-wide items such as people and
+preferences), set by routing (§7.5) or by the writing agent. `main` is the main agent's: everything outside a project,
+work and personal alike (D-326; `pro` and `perso` were merged into it by migration 0030, and an older export's `pro` or
+`perso` imports as `main`). Scope is used for two things only:
 
 - **ranking**: an agent's own scope is boosted in `memory_search` and in L1/L2 of its context pack (§5.3);
 - **routing**: events of a scope wake the Lead that owns it (§4.2).
@@ -260,8 +365,12 @@ As built (migration 0016, D-261): `events.scope` and `cases.scope` are NOT NULL;
 Each is set at insert, without a guard: events by trigger and the route stage (§7.5), cases from their source event,
 claims from their case (else their project; a superseding claim keeps its predecessor's scope), commitments from
 their claim or case, threads from their project. `sources.default_scope` overrides the domain's default. Export and
-import carry every scope column. Not built yet: the ranking boost and the routing to Leads; the scope is stored
-metadata until then.
+import carry every scope column. Not built yet: the routing to Leads.
+
+As built (step 4b, D-336): the ranking boost. A Project Lead's session (`pl:<slug>`) ranks the items of
+`project:<slug>` ×1.5 in `memory_search` [ASSUMPTION: a tuning default]: events, claims, thread messages (the thread's
+scope) and `knowledge/` file sections (`project:<slug>` under `projects/<slug>/`, else `main`). Claims also rank
+×`1 + ln(1 + use_count)`.
 
 ### 8.8 Correction, deletion, retention, portability
 
@@ -338,6 +447,31 @@ knowledge-repo rewrite are superseded.
   version), evidence, transitions, commitments, entities, and the events, messages, sessions and agents they cite.
   `sbrain import --jsonl` loads it into an empty database only, ids and times preserved. CI checks that export →
   import → export is byte-identical and that the claim graph is the same.
+  *As built (step 4b, D-347):* `sbrain export --out <dir>` writes `memory.jsonl` in format version 2 and
+  `knowledge.bundle` (`git bundle create --all` of the knowledge repository). Version 2 carries every owner thread of
+  the domain with all its messages (version 1 carried only the messages cited as evidence), and its header names the
+  bundle: `knowledge: {bundle_sha256, head, ref}`. A thread's pack, its engine session and lane and
+  `note_committed_at` are host caches and stay behind; so do Writer drafts (operational, §8.2) and the
+  `knowledge_files` index. `sbrain import <dir>` refuses a non-empty database before it touches anything, checks the
+  bundle's sha256, restores the repository (missing or empty: checked out at the bundle's HEAD; at an ancestor of
+  it: moved forward, uncommitted files kept; anything else: refused, unchanged), loads the rows, then rebuilds the
+  search index from the restored HEAD. A version 1 file still imports (`--jsonl`). CI: export → import into an empty
+  instance → export gives the same lines and the same HEAD; only the bundle's sha may differ, git's pack bytes not
+  being stable across repositories.
+  *Draft-review lessons (D-353, migration 0044):* `send_lessons` is memory: the export carries it (type `send_lesson`,
+  after `commitment`, filtered by the draft session's domain; an older file has none and imports as none), the import
+  loads it and refuses a database where it has rows. Forget takes a lesson with its event (it answers it, or sits in its
+  thread: a trigger on the event's delete, like the drafts'), its person (the recipient) and any fragment its brief,
+  draft, owner text or feedback shows (`gate/forget.ts`; counted as `send_lessons`).
+  *Forget reaches the notes (D-347, migration 0042):* `memory_forget` also deletes the Writer drafts whose brief, text
+  or feedback shows a forgotten fragment (the 0035 trigger already deletes those answering the event, in its thread or
+  by its sessions), with their Writer run's output, and returns the fragments. `gate/forget.ts` `redactNotes` replaces
+  every line of a file under a `notes/` directory of the knowledge repository (`notes/`, `projects/<slug>/notes/`) that
+  shows one with `[forgotten]`, in the working tree, inside the forget's transaction, and enqueues one
+  `knowledge.commit` job in it, so the line is gone at the next HEAD. The fragments are never stored (not in the audit
+  row, not in the job). The text stays in the repository's history and in older bundles: history is not rewritten
+  (plan Q7; `git revert` of older commits keeps working). Files the curator already merged a note into are not
+  scanned [ASSUMPTION: the curator's merge quotes notes rarely; the issue asks for `notes/`].
 - **Tests:** `test/memory.ops.test.ts` covers the round trip and correction. `test/forget.test.ts` covers erasure:
   after the real pipeline carried a marker into every store and the message is forgotten, the marker is in no text,
   jsonb, array or tsvector column of any table (§8.9 "erased resurrection", database scope).

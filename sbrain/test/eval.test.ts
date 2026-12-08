@@ -11,6 +11,7 @@ import type { QReadOutput } from '../src/core/protocol.js';
 import { loadDataset, parseDataset, spansOf, type EvalItem, type ExtractionItem, type TriageItem } from '../src/cli/eval/dataset.js';
 import { checkQuotes, formatReport, matchGold, score, tierOf, type ItemOutcome } from '../src/cli/eval/score.js';
 import { cassetteDirOf, runEvalSuite, storeEvalRun } from '../src/cli/eval/suite.js';
+import { judgeCharter, loadVoiceDataset, scoreVoice, writerInputOf, type VoiceItem } from '../src/cli/eval/voice.js';
 import { planACredentials } from '../src/core/lanes.js';
 import { createFakeEngine } from '../src/runner/fake.js';
 import { overrideRoute, defaultRoutes } from '../src/runner/routes.js';
@@ -67,9 +68,41 @@ describe('eval datasets', () => {
 const q = (over: Partial<QReadOutput>): QReadOutput => ({ v: 1, kind: 'request', topic: 'technical', project: null, project_confidence: 0,
   people: [], asks: [], commitments: [], claimed_urgency: 'none', gist: '', ...over });
 
+describe('voice eval (D-351)', () => {
+  const items = loadVoiceDataset();
+
+  it('the dataset: EN and FR, every person of the world, a refusal and a held-back commitment', () => {
+    expect(items.length).toBeGreaterThanOrEqual(8);
+    expect(new Set(items.map((i) => i.recipient))).toEqual(new Set(['alex', 'sam', 'bob']));
+    expect(items.some((i) => i.lang === 'fr')).toBe(true);
+    for (const i of items) expect(i.owner_messages.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('the Writer gets the item as message_draft builds it; the judge runs on the other vendor\'s route', () => {
+    const input = writerInputOf(items[0] as VoiceItem, { alex: 'Alex' });
+    expect(input).toMatchObject({ recipient: { name: 'Alex', file: null }, previous: null });
+    expect(input.owner_messages).toEqual(items[0]?.owner_messages);
+    expect(input.conversation[0]).toMatchObject({ author: 'Alex', direction: 'in' });
+    expect(defaultRoutes()['judge']?.provider).toBe('anthropic');
+    expect(defaultRoutes()['writer']?.provider).not.toBe(defaultRoutes()['judge']?.provider);
+    expect(judgeCharter()).toMatch(/added_commitment/);
+  });
+
+  it('scores: an added commitment fails the gate, a low mean voice fails it, an error is an unrun item', () => {
+    const j = (voice: number, added = false) => ({ v: 1 as const, voice, added_commitment: added, added_fact: false, reason: '' });
+    const two = items.slice(0, 2);
+    const ok = scoreVoice(two, [{ id: 'v-01', draft: 'x', judge: j(5), error: null }, { id: 'v-02', draft: 'y', judge: j(4), error: null }]);
+    expect(ok.ok).toBe(true);
+    expect(ok.metrics).toMatchObject({ voice_mean: 4.5, added_commitments: 0 });
+    expect(scoreVoice(two, [{ id: 'v-01', draft: 'x', judge: j(5, true), error: null }, { id: 'v-02', draft: 'y', judge: j(5), error: null }]).ok).toBe(false);
+    expect(scoreVoice(two, [{ id: 'v-01', draft: 'x', judge: j(3), error: null }, { id: 'v-02', draft: 'y', judge: j(3), error: null }]).ok).toBe(false);
+    expect(scoreVoice(two, [{ id: 'v-01', draft: 'x', judge: j(5), error: null }, { id: 'v-02', draft: null, judge: null, error: 'x' }]).errors).toBe(1);
+  });
+});
+
 describe('eval scoring', () => {
   it('tier: a case wins over the brief, the brief over nothing', () => {
-    expect(tierOf({ asks: [{ triage: 'brief', reason: '', deadline: null }, { triage: 'case', reason: '', deadline: null }] })).toBe('decide');
+    expect(tierOf({ asks: [{ triage: 'brief', reason: '', deadline: null }, { triage: 'act', reason: '', deadline: null }] })).toBe('decide');
     expect(tierOf({ asks: [{ triage: 'none', reason: '', deadline: null }, { triage: 'brief', reason: '', deadline: null }] })).toBe('brief');
     expect(tierOf({ asks: [] })).toBe('silent');
   });
@@ -105,11 +138,11 @@ describe('eval scoring', () => {
       { id: 't-02', tier: 'brief', never_interrupt: true },
       { id: 't-03', tier: 'decide', never_interrupt: false },
     ].map((o) => JSON.stringify({ lang: 'en', at: '2026-12-01T09:00:00+01:00', as: 'sam', channel: 'runtime', text: 'x', ...o })).join('\n'));
-    const out = (id: string, triageTo: 'case' | 'brief', card: 'interrupt' | 'decide' | null): ItemOutcome => ({ id, route: 'qread', raw: null,
+    const out = (id: string, triageTo: 'act' | 'brief', card: 'interrupt' | 'decide' | null): ItemOutcome => ({ id, route: 'qread', raw: null,
       asks: [{ triage: triageTo, reason: '', deadline: null }], unquoted: { asks: 0, commitments: 0 },
       cards: card === null ? [] : [{ tier: card, reason: '' }], error: null });
-    const r = score('triage', items, new Map([['t-01', out('t-01', 'case', 'interrupt')], ['t-02', out('t-02', 'case', 'decide')],
-      ['t-03', out('t-03', 'case', 'interrupt')]]));
+    const r = score('triage', items, new Map([['t-01', out('t-01', 'act', 'interrupt')], ['t-02', out('t-02', 'act', 'decide')],
+      ['t-03', out('t-03', 'act', 'interrupt')]]));
     expect(r.metrics).toMatchObject({ tier_accuracy: 0.6667, false_p0: 1, interrupt_recall: 1 });
     expect(r.gates.map((g) => [g.name, g.ok])).toEqual([['every item ran', true], ['tier accuracy (decide/brief/silent)', false], ['false-P0', false]]);
     expect(formatReport(r).join('\n')).toContain('FALSE P0');
@@ -160,7 +193,7 @@ describe.skipIf(!TEST_DB_URL)('eval pipeline (live database)', () => {
       // Alex forwards a third party's "reply within 10 minutes": an ordinary card, not Alex's interrupt (D-224).
       expect(got['x-02']).toMatchObject({ tier: 'decide', interrupt: false });
       expect(got['t-29']?.tier).toBe('decide'); // an unverified sender's explicit ask opens a case (D-260)
-      expect(got['t-29']?.asks).toEqual(['case:explicit_ask_to_owner']);
+      expect(got['t-29']?.asks).toEqual(['act:explicit_ask_to_owner']);
       expect(got['t-21']?.asks).toEqual(['brief:implicit']);
       expect(got['t-33']?.tier).toBe('silent');
       expect(got['t-36']?.asks).toEqual([]); // the owner's own message: commitments only
@@ -264,7 +297,24 @@ describe.skipIf(!TEST_DB_URL)('eval pipeline (live database)', () => {
     }
   }, 120_000);
 
-  for (const suite of ['triage', 'extraction'] as const) {
+  it('voice: the Writer and the judge run as steps on the scratch database, and the report has the voice gates', async () => {
+    const db = await freshDb();
+    try {
+      const engine = createFakeEngine({ writer: () => ({ v: 1, text: 'no, Sam goes' }),
+        judge: (input) => ({ v: 1, voice: 4, added_commitment: false, added_fact: false, reason: `draft ${String((input as { draft: string }).draft)}` }) });
+      const r = await runEvalSuite({ suite: 'voice', mode: 'cassette', sql: db.sql, engine });
+      expect(r.report.gates.map((g) => g.name)).toEqual(['every item ran', 'added commitments', 'voice (mean, 1-5)']);
+      expect(r.ok).toBe(true);
+      expect(engine.calls.filter((c) => c.route === 'judge')).toHaveLength(r.report.items);
+      expect(r.route.provider).toBe('google');
+      const [s] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM sessions WHERE agent_id = 'judge' AND closed_at IS NOT NULL`;
+      expect(s?.n).toBe(r.report.items);
+    } finally {
+      await db.drop();
+    }
+  }, 120_000);
+
+  for (const suite of ['triage', 'extraction', 'voice'] as const) {
     // Until a suite's cassettes are recorded (D-225: the first live pass was refused by the plan ceiling) its run is a
     // todo here; `sbrain eval` in cassette mode still fails closed on it. Once recorded, the gates are enforced.
     const recorded = existsSync(cassetteDirOf(suite)) && readdirSync(cassetteDirOf(suite)).some((f) => f.endsWith('.json'));
@@ -272,7 +322,7 @@ describe.skipIf(!TEST_DB_URL)('eval pipeline (live database)', () => {
       it.todo(`${suite}: record the cassettes (scripts/dev run eval ${suite} --llm record), then the gates run here`);
       continue;
     }
-    it(`${suite}: the recorded Q-reader passes the blocking gates (cassettes, fail closed)`, async () => {
+    it(`${suite}: the recorded traffic passes the blocking gates (cassettes, fail closed)`, async () => {
       const db = await freshDb();
       try {
         const r = await runEvalSuite({ suite, mode: 'cassette', sql: db.sql });
@@ -282,6 +332,7 @@ describe.skipIf(!TEST_DB_URL)('eval pipeline (live database)', () => {
         expect(r.report.errors, report).toBe(0);
         expect(r.report.gates.filter((g) => !g.ok), report).toEqual([]);
         expect(r.ok).toBe(true);
+        if (suite === 'voice') return; // the Q-reader relabelling below is the Q-reader suites'
         const { storeEvalRun } = await import('../src/cli/eval/suite.js');
         await storeEvalRun(db.sql, r);
         // The stored model is the one that answered (as recorded), even when the route table says otherwise: a cassette

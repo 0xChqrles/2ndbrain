@@ -1,0 +1,22 @@
+{
+  "v": 1,
+  "agent": "writer",
+  "route": "writer",
+  "key": "7e2b644e123f2732e0db74fb8de82fbd6f7afc933e3f1bd0e9bf32658c123934",
+  "output": {
+    "v": 1,
+    "text": "Yes, we can support it by Friday for the demo. It's about a day of work since the scheduler already has a strategy interface, though there is no performance benchmark for it yet."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 4785,
+    "outputTokens": 107,
+    "cacheReadTokens": 9826,
+    "cacheWriteTokens": 0,
+    "thinkingTokens": 549,
+    "durationMs": 6587,
+    "provider": "google",
+    "model": "gemini-4-hydrogen-low"
+  },
+  "recorded_at": "2026-12-08T18:48:50.171Z"
+}

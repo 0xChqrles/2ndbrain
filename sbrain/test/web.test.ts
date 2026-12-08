@@ -20,13 +20,14 @@ import { startWeb } from '../src/cockpit/web/index.js';
 import { loadInstanceConfig, systemDirPath } from '../src/core/config.js';
 import { loadModeCard } from '../src/core/modes.js';
 import { m0Registry } from '../src/gate/actions.js';
-import { getCard, openSession, propose, type GateDeps } from '../src/gate/gateway.js';
+import { openSession, propose, type GateDeps } from '../src/gate/gateway.js';
 import { drainJobs } from '../src/orch/jobs.js';
 import { effectiveMode, loadAttention } from '../src/orch/notifier.js';
 import { leadTurnStage } from '../src/orch/ownerturn.js';
 import type { OwnerTurnInput, OwnerTurnPort } from '../src/orch/ports.js';
 import { loadWorld, seedWorld } from '../src/orch/world.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
+import { drafting, storeDraft } from './support/drafts.js';
 
 const SYSTEM_DIR = systemDirPath(loadInstanceConfig({}));
 
@@ -75,9 +76,9 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
   }
 
   async function newCard(text: string, channel = 'general', what = 'Alex asks if the fix shipped') {
-    const s = await openSession(db.sql, gate, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
-    const p = await propose(db.sql, gate, { sessionId: s.id, caseId: null, what, why: 'Direct question', recommend: 'Reply yes',
-      actions: [{ type: 'chat.send', params: { channel, thread_key: null, text } }] });
+    const s = await openSession(db.sql, gate, { agentId: 'main', domain: 'synthetic', originChannel: 'event' });
+    const p = await propose(db.sql, gate, { sessionId: s.id, what, why: 'Direct question', recommend: 'Reply yes',
+      actions: await drafting(db.sql, s.id, [{ type: 'chat.send', params: { channel, thread_key: null, text } }]) });
     if (!p.ok) throw new Error(`propose failed: ${p.reason}`);
     return p.proposalId;
   }
@@ -172,13 +173,12 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
 
   it('a card page is read-only: its text and status, no buttons and no decide route (no approval cards, D-318)', async () => {
     const id = await newCard('Yes, merged this morning.');
-    const card = await getCard(db.sql, gate, id);
     const html = (await call('GET', `/card/${id}`)).body;
     expect(html).toContain('Yes, merged this morning.');
     expect(html).toContain('Card · approved');
     expect(html).not.toMatch(/value="approve"|name="hash"/);
     expect((await call('GET', '/')).body).toContain(`/card/${id}`);
-    const r = await call('POST', `/card/${id}/decide`, { form: { action: 'approve', hash: card!.renderedHash, _csrf: csrf } });
+    const r = await call('POST', `/card/${id}/decide`, { form: { action: 'approve', hash: 'abababab', _csrf: csrf } });
     expect(r.status).toBe(404);
     expect(await status(id)).toBe('approved');
   });
@@ -272,6 +272,30 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
     expect((await call('GET', '/threads')).body).toContain(`/thread/${threadId}`);
   });
 
+  it('review cards (D-353): the inbox shows each waiting draft, escaped; Send sends once; the send mode switches', async () => {
+    const s = await openSession(db.sql, gate, { agentId: 'main', domain: 'synthetic', originChannel: 'event' });
+    const text = 'Sure <b>Thursday</b> & "10:00"';
+    const id = await storeDraft(db.sql, s.id, text, { conversation: 'sim:runtime', threadKey: 'sim:runtime' });
+    await db.sql`UPDATE message_drafts SET review = 'waiting' WHERE id = ${id}`;
+    const inbox = (await call('GET', '/')).body;
+    expect(inbox).toContain('Drafts to review');
+    expect(inbox).toContain('Sure &lt;b&gt;Thursday&lt;/b&gt; &amp; &quot;10:00&quot;');
+    expect(inbox).toContain(`action="/draft/${id}/send"`);
+    expect(inbox).toContain(`action="/draft/${id}/edit"`);
+    // A POST without the form token changes nothing; with it, one send, and a second tap nothing more.
+    expect((await call('POST', `/draft/${id}/send`, { form: { _csrf: 'nope' } })).status).toBe(403);
+    const r = await call('POST', `/draft/${id}/send`, { form: { _csrf: csrf } });
+    expect(r).toMatchObject({ status: 303, headers: { location: '/?n=draft_sent' } });
+    expect((await call('POST', `/draft/${id}/send`, { form: { _csrf: csrf } })).headers['location']).toBe('/?n=draft_done');
+    expect(await db.sql`SELECT params->>'text' AS text FROM actions WHERE params->>'draft_id' = ${id}`).toEqual([{ text }]);
+    expect((await call('GET', '/')).body).not.toContain(`/draft/${id}/send`);
+    // The send mode, from Controls.
+    expect((await call('GET', '/controls')).body).toContain('Send mode');
+    expect((await call('POST', '/controls/send', { form: { _csrf: csrf, mode: 'review' } })).headers['location']).toBe('/controls?n=send_review');
+    expect(await db.sql`SELECT value FROM owner_settings WHERE key = 'send_mode'`).toEqual([{ value: 'review' }]);
+    await db.sql`UPDATE owner_settings SET value = '"auto"' WHERE key = 'send_mode'`; // the world's, for the tests below
+  });
+
   it('push enrolment: any push endpoint, with the device token; revoking the device drops it', async () => {
     const sub = { endpoint: 'https://fcm.googleapis.com/fcm/send/abc', keys: { p256dh: `B${'A'.repeat(86)}`, auth: 'A'.repeat(22) } };
     expect((await call('POST', '/push/subscribe', { json: sub })).status).toBe(403);
@@ -283,17 +307,17 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
     expect((await call('GET', '/controls')).body).toContain('data-key="BKEY"');
   });
 
-  it('fan-out: Telegram first, then push; without Telegram a push is the delivery; nothing for a skipped card', async () => {
+  it('fan-out: Telegram first, then push; without Telegram a push is the delivery; nothing for a skipped one', async () => {
     const sent: { endpoint: string; msg: PushMessage }[] = [];
     let outcome: 'sent' | 'gone' | 'failed' = 'sent';
     const push: PushSender = { async send(s: PushSubscriptionKeys, msg) { sent.push({ endpoint: s.endpoint, msg }); return outcome; } };
-    const id = await newCard('Shipped.');
     const [n] = await db.sql<{ id: string }[]>`
-      INSERT INTO notifications (proposal_id, kind, tier, delivery, deliver_at) VALUES (${id}, 'proposal', 'interrupt', 'now', ${now}) RETURNING id`;
-    const nt = { id: n!.id, proposalId: id, caseId: null, kind: 'proposal' as const, tier: 'interrupt' as const };
+      INSERT INTO notifications (kind, tier, delivery, deliver_at, body)
+      VALUES ('agent', 'interrupt', 'now', ${now}, ${db.sql.json({ what: 'main: Alex asks if the fix shipped' })}) RETURNING id`;
+    const nt = { id: n!.id, proposalId: null, kind: 'agent' as const, tier: 'interrupt' as const };
     // No Telegram: the push is the delivery and is recorded.
     expect(await webPushNotifier({ sql: db.sql, telegram: null, push, now: () => now }).deliver(nt)).toEqual({ status: 'sent' });
-    expect(sent.map((s) => s.msg)).toEqual([{ title: 'Needs you now', body: 'Alex asks if the fix shipped', url: `/card/${id}`, tag: `card-${id}` }]);
+    expect(sent.map((s) => s.msg)).toEqual([{ title: 'sbrain', body: 'main: Alex asks if the fix shipped', url: '/', tag: n!.id }]);
     expect((await db.sql`SELECT delivered_at FROM notifications WHERE id = ${n!.id}`)[0]?.['delivered_at']).toEqual(now);
     // Telegram skipped the card (it died): nothing is pushed.
     const skipped = webPushNotifier({ sql: db.sql, telegram: { deliver: async () => ({ status: 'skipped', reason: 'proposal_rejected' }) }, push,

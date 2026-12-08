@@ -2,10 +2,11 @@
 // (test/writers.test.ts). Session lookups go through the same token hash the gate stores.
 
 import { existsSync } from 'node:fs';
-import type { Sql } from '../core/db.js';
+import type { Db, Sql } from '../core/db.js';
 import { sha256 } from '../core/hash.js';
 import type { Lane } from '../core/lanes.js';
 import type { LaneAccount, MeterStore, Scope, Settlement } from './proxy.js';
+import { contextWindow } from './prices.js';
 import type { PlanWindow } from './usage.js';
 
 /**
@@ -83,4 +84,23 @@ export function pgMeterStore(sql: Sql, opts: { haltSentinel?: string; now?: () =
       return { dayMicros: Number(r?.day ?? 0), monthMicros: Number(r?.month ?? 0) };
     },
   };
+}
+
+/**
+ * How full a session's context was at its last Anthropic call (plan R1, D-345): the prompt of the last `settle` row
+ * (input + cache read + cache write tokens), preferring `model`'s family when given (the run's model, so a side call
+ * on a small model is not read as the conversation's context), and that row's model's window. Null: no such row (a fixture turn, a turn
+ * that never reached the proxy).
+ */
+export async function contextOf(sql: Db, sessionId: string, model: string | null = null)
+  : Promise<{ tokens: number; window: number; model: string | null } | null> {
+  const [r] = await sql<{ tokens: string; model: string | null }[]>`
+    SELECT (coalesce((usage->>'input_tokens')::bigint, 0) + coalesce((usage->>'cache_read_input_tokens')::bigint, 0)
+            + coalesce((usage->>'cache_creation_input_tokens')::bigint, 0))::text AS tokens, model
+    FROM ledger
+    WHERE session_id = ${sessionId} AND kind = 'settle' AND provider = 'anthropic' AND usage IS NOT NULL
+    ORDER BY coalesce(starts_with(model, ${model}::text) OR starts_with(${model}::text, model), false) DESC, at DESC, id DESC
+    LIMIT 1`;
+  if (!r) return null;
+  return { tokens: Number(r.tokens), window: contextWindow(r.model), model: r.model };
 }

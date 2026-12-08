@@ -3,12 +3,10 @@
 // them into `agents` at serve boot (orch/agents.ts); the harness renders an agent session's charter from them (L0,
 // ARCHITECTURE.md §5.3).
 //
-//   <id>.md               one definition per agent, the file name being the id with ':' as '-' (`lead-perso.md`)
+//   <id>.md               one definition per agent, the file name being the id with ':' as '-' (`pl:x` → `pl-x.md`);
+//                         its body is the charter: an agent session's (`main.md`, D-325) or a step's
 //   pl-template.md        the Project Lead template, id `pl:<project>`: never a row itself; `project add` and the
 //                         synthetic world make `pl:<name>` rows from it, and `<project>` becomes the project's name
-//   a `session_charter`   a definition may name another file for its agent session's charter, when its own body is a
-//                         step's (the CoS: cos.md keys the cos cassettes, cos-session.md is the session's; plan A11).
-//                         That file has no frontmatter and is not a definition
 
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -32,9 +30,9 @@ const PROJECT_PLACEHOLDER = /<project>/g;
 
 export const AgentDef = z.strictObject({
   id: z.string().refine((id) => id === LEAD_TEMPLATE_ID || AGENT_ID.test(id), 'not an agent id'),
-  role: z.enum(['cos', 'lead', 'mission', 'step']),
-  /** Ranks memory and routes events (§7.5): null for every scope (the CoS, steps). */
-  scope: z.string().regex(/^(?:pro|perso|project:(?:<project>|[a-z0-9][a-z0-9_-]{0,31}))$/).nullable(),
+  role: z.enum(['main', 'lead', 'mission', 'curator', 'step']),
+  /** Ranks memory and routes events (§7.5): null for every scope (the main agent, steps). */
+  scope: z.string().regex(/^(?:main|project:(?:<project>|[a-z0-9][a-z0-9_-]{0,31}))$/).nullable(),
   runtime: z.enum(['agent', 'step']),
   /** `claude` | `codex` for agent sessions (`other-vendor`: the cross-vendor reviewer, D-309); the step engine (`claude-cli`, `gemini`) for steps. */
   runtime_engine: z.string().regex(/^[a-z][a-z0-9:-]{0,31}$/),
@@ -44,12 +42,10 @@ export const AgentDef = z.strictObject({
   default_mode: z.enum(MODES).nullable(),
   wake: z.strictObject({
     owner_msg: z.boolean(),
-    consult: z.boolean(),
     routed_events: z.string().nullable(),
     heartbeat: z.boolean(),
     schedule: z.array(z.string()),
   }),
-  session_charter: z.string().regex(/^[a-z0-9][a-z0-9-]*\.md$/).optional(),
 });
 export type AgentDef = z.infer<typeof AgentDef>;
 
@@ -59,9 +55,7 @@ export interface AgentDefinition {
   file: string;
   /** The body's charter text (frontmatter and HTML comments removed; runner/charters.ts). */
   charter: string;
-  /** The session charter's text, when `session_charter` names one. */
-  sessionCharter: string | null;
-  /** SHA-256 over the definition's file and its session charter's file, as read. */
+  /** SHA-256 over the definition's file, as read. */
   sha: string;
 }
 
@@ -102,39 +96,22 @@ export function readAgentDefinitions(systemDir: string): AgentDefinitions {
       errors.push(`${f}: unreadable (${err instanceof Error ? err.message : String(err)})`);
     }
   }
-  const parsed: { file: string; def: AgentDef; body: string }[] = [];
-  const sessionFiles = new Set<string>();
-  for (const [file, text] of texts) {
-    if (!text.startsWith('---\n')) continue; // a session charter, checked below
-    try {
-      const p = parseDefinition(file, text);
-      parsed.push({ file, ...p });
-      if (p.def.session_charter) sessionFiles.add(p.def.session_charter);
-    } catch (err) {
-      errors.push(`${file}: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }
-  for (const file of texts.keys()) {
-    if (!texts.get(file)?.startsWith('---\n') && !sessionFiles.has(file)) errors.push(`${file}: no frontmatter, and no definition names it`);
-  }
   const ids = new Set<string>();
   const out: AgentDefinitions = { agents: [], template: null, errors };
-  for (const p of parsed) {
-    const session = p.def.session_charter;
-    const sessionText = session === undefined ? null : texts.get(session) ?? null;
-    if (session !== undefined && (sessionText === null || sessionText.startsWith('---\n'))) {
-      errors.push(`${p.file}: session_charter ${session} is ${sessionText === null ? 'missing' : 'a definition'}`);
+  for (const [file, text] of texts) {
+    let p: { def: AgentDef; body: string };
+    try {
+      p = parseDefinition(file, text);
+    } catch (err) {
+      errors.push(`${file}: ${err instanceof Error ? err.message : String(err)}`);
       continue;
     }
     if (ids.has(p.def.id)) {
-      errors.push(`${p.file}: duplicate id ${p.def.id}`);
+      errors.push(`${file}: duplicate id ${p.def.id}`);
       continue;
     }
     ids.add(p.def.id);
-    const files: Record<string, string> = { [p.file]: texts.get(p.file) ?? '' };
-    if (session !== undefined && sessionText !== null) files[session] = sessionText;
-    const d: AgentDefinition = { def: p.def, file: p.file, charter: charterText(p.body),
-      sessionCharter: sessionText === null ? null : charterText(sessionText), sha: sha256(canonicalJson(files)).toString('hex') };
+    const d: AgentDefinition = { def: p.def, file, charter: charterText(p.body), sha: sha256(canonicalJson({ [file]: text })).toString('hex') };
     if (p.def.id === LEAD_TEMPLATE_ID) out.template = d;
     else out.agents.push(d);
   }
@@ -148,8 +125,8 @@ export function projectOfLead(agentId: string): string | null {
 }
 
 /**
- * The charter an agent session of `agentId` runs with (L0, §5.3): the session charter when the definition names one,
- * else its own body; a Project Lead's is the template's with its project's name. Throws for an unknown agent, a step
+ * The charter an agent session of `agentId` runs with (L0, §5.3): its definition's body; a Project Lead's is the
+ * template's with its project's name. Throws for an unknown agent, a step
  * agent and an empty or TODO charter: an agent session never starts without its charter.
  */
 export function sessionCharter(agentId: string, systemDir: string): string {
@@ -161,13 +138,13 @@ export function sessionCharter(agentId: string, systemDir: string): string {
     throw new Error(`no definition for agent ${agentId}${why ? ` (${why})` : ''}`);
   }
   if (d.def.runtime !== 'agent') throw new Error(`agent ${agentId} is a step: it has no session`);
-  const text = d.sessionCharter ?? d.charter;
+  const text = d.charter;
   if (text.length === 0 || /^TODO\b/m.test(text)) throw new Error(`agent ${agentId} has no charter text`);
   return project === null ? text : text.replace(PROJECT_PLACEHOLDER, project);
 }
 
 /**
- * The working directory of an agent session that has no repository (the CoS, Lead Pro, Lead Perso; ARCHITECTURE §5.2,
+ * The working directory of an agent session that has no repository (the main agent; ARCHITECTURE §5.2,
  * plan A6): its definition's `workdir`, where `knowledge[/…]` is under the instance's knowledge repository and any
  * other path under `<dataDir>/agents`; without one, `<dataDir>/agents/<id>` (the agent's home). A Project Lead's is its
  * worktree (harness/repo.ts), never this.

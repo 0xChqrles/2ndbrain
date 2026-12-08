@@ -7,13 +7,18 @@
 //     turn reached Claude Code, `--resume` after; D-298), `resume` passes `--resume <id>` from the first turn, `once`
 //     passes neither (the CLI names a session nobody resumes) and takes a single turn.
 //   • Usage is the CLI's per-response count, summed per turn and over the session (the proxy ledger meters, D-104).
+//   • `systemAppendFile` (a thread's frozen pack, D-338): the system addition is written there when the session opens
+//     and passed with `--append-system-prompt-file`, never on argv.
 //   • `outputSchema` (the Claude reviewer of a Codex mission, D-309) adds `--json-schema`: the turn's text is then the
 //     structured object. Claude has no native reviewer (no review()): a review is a turn with the prompt.
 
 import { randomUUID } from 'node:crypto';
+import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { claudeSecrets } from '../core/lanes.js';
 import { leadProcess, runHeadless, turnsUsage, type ClaudeCliEngine, type TurnUsage } from './claude.js';
-import type { CodingAgentDriver, DriverOpen, DriverSession, DriverTurnOptions, DriverTurnResult, SessionUsage } from './driver.js';
+import { touchedPaths, type CodingAgentDriver, type DriverOpen, type DriverSession, type DriverTurnOptions, type DriverTurnResult,
+  type SessionUsage } from './driver.js';
 
 export function claudeDriver(engine: ClaudeCliEngine): CodingAgentDriver {
   return {
@@ -40,6 +45,7 @@ class ClaudeSession implements DriverSession {
   constructor(engine: ClaudeCliEngine, o: DriverOpen) {
     this.#engine = engine;
     this.#o = { ...o, systemAppend: typeof o.systemAppend === 'function' ? o.systemAppend() : o.systemAppend };
+    if (o.systemAppendFile !== undefined) writeAtomic(o.systemAppendFile, this.#o.systemAppend);
     this.#id = o.start.kind === 'resume' ? o.start.id : o.start.kind === 'fresh' ? randomUUID() : null;
     this.#begun = o.start.kind === 'resume';
     this.#launch(); // a lane that is not configured, or a malformed id, fails the open, before any turn
@@ -52,7 +58,7 @@ class ClaudeSession implements DriverSession {
   #launch(): ReturnType<typeof leadProcess> {
     const o = this.#o;
     return leadProcess(this.#engine, { mcpUrl: o.mcpUrl, mode: o.mode, ...(o.model ? { model: o.model } : {}), systemAppend: o.systemAppend,
-      sessionToken: o.sessionToken, cwd: o.cwd, ...(this.#id === null ? {} : { session: { id: this.#id, resume: this.#begun } }),
+      ...(o.systemAppendFile !== undefined ? { systemAppendFile: o.systemAppendFile } : {}), sessionToken: o.sessionToken, cwd: o.cwd, ...(this.#id === null ? {} : { session: { id: this.#id, resume: this.#begun } }),
       ...(o.outputSchema ? { jsonSchema: o.outputSchema } : {}) });
   }
 
@@ -76,7 +82,9 @@ class ClaudeSession implements DriverSession {
     const durationMs = Date.now() - started;
     this.#turns.push(...o.state.turns);
     const u = turnsUsage(o.state.turns);
-    const usage = u === null ? {} : { usage: u };
+    const usage = { ...(u === null ? {} : { usage: u }),
+      ...(o.state.touched.length > 0 ? { touched: touchedPaths(this.#o.cwd, o.state.touched) } : {}),
+      ...(o.state.compactions > 0 ? { compactions: o.state.compactions } : {}) };
     if (o.timedOut) return { ok: false, reason: 'timeout', detail: 'timeout', durationMs, toolCalls: o.state.toolCalls, ...usage };
     const text = o.state.resultText?.trim() ?? '';
     if (o.exitCode === 0 && text !== '' && o.state.result?.isError !== true) return { ok: true, text, toolCalls: o.state.toolCalls, durationMs, ...usage };
@@ -95,4 +103,12 @@ class ClaudeSession implements DriverSession {
   async close(): Promise<void> {
     this.interrupt();
   }
+}
+
+/** Writes the file whole or not at all (a temp file renamed over it), so a turn never reads half a pack. */
+function writeAtomic(path: string, text: string): void {
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  writeFileSync(tmp, text);
+  renameSync(tmp, path);
 }

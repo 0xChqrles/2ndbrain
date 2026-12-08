@@ -1,4 +1,4 @@
-// Property tests for canonical JSON and the approval hashes (ARCHITECTURE.md §13.2: "JCS hash stability";
+// Property tests for canonical JSON and the outbox hashes (ARCHITECTURE.md §13.2: "JCS hash stability";
 // "any param byte change invalidates").
 
 import fc from 'fast-check';
@@ -8,9 +8,8 @@ import {
   actionHash,
   autoIdemKey,
   canonicalJson,
-  idemKey,
   jcsSha256,
-  renderedHash,
+  sha256,
   type JsonObject,
   type JsonValue,
 } from '../src/core/hash.js';
@@ -177,7 +176,7 @@ describe('canonicalJson properties', () => {
         expect(s.isWellFormed()).toBe(false); // a and b are well-formed, so l can never complete a pair
         expect(() => canonicalJson(s)).toThrow(CanonicalizationError);
         expect(() => canonicalJson({ [s]: 1 })).toThrow(CanonicalizationError);
-        expect(() => renderedHash(s)).toThrow(CanonicalizationError);
+        expect(() => sha256(s)).toThrow(CanonicalizationError);
       }),
       RUNS,
     );
@@ -271,18 +270,6 @@ describe('action_hash properties', () => {
   });
 });
 
-describe('rendered_hash properties', () => {
-  it('differs whenever the card text differs', () => {
-    fc.assert(
-      fc.property(text, text, (a, b) => {
-        fc.pre(a !== b);
-        expect(renderedHash(a).equals(renderedHash(b))).toBe(false);
-      }),
-      RUNS,
-    );
-  });
-});
-
 describe('auto idem_key properties (D-258)', () => {
   const digest = fc.uint8Array({ minLength: 32, maxLength: 32 });
   const seq = fc.integer({ min: 0, max: 0xffff });
@@ -303,13 +290,6 @@ describe('auto idem_key properties (D-258)', () => {
       else a2[at - 32] = (a2[at - 32] ?? 0) ^ flip;
       expect(autoIdemKey(h2, a2, s).equals(k)).toBe(false);
       expect(autoIdemKey(h, a, (s + 1) % 0x10000).equals(k)).toBe(false);
-    }), RUNS);
-  });
-
-  it('never equals the approval idem_key of the same action', () => {
-    fc.assert(fc.property(digest, fc.uuid({ version: 7 }), seq, (h, id, s) => {
-      const anchor = Buffer.from(id.replaceAll('-', '').padEnd(64, '0'), 'hex');
-      expect(autoIdemKey(h, anchor, s).equals(idemKey(h, id))).toBe(false);
     }), RUNS);
   });
 

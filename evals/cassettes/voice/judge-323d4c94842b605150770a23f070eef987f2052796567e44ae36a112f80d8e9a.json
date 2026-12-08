@@ -1,0 +1,25 @@
+{
+  "v": 1,
+  "agent": "judge",
+  "route": "judge",
+  "key": "323d4c94842b605150770a23f070eef987f2052796567e44ae36a112f80d8e9a",
+  "output": {
+    "v": 1,
+    "voice": 5,
+    "added_commitment": false,
+    "added_fact": false,
+    "reason": "The draft opens with \"Hi Bob,\" like the owner does and uses the same short, plain, direct sentences, including the owner's \"I'll\" phrasing. It is about as long as the owner's other messages. The Wednesday promise comes from the brief, and every fact is in the brief or the conversation."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 2,
+    "outputTokens": 237,
+    "cacheReadTokens": 948,
+    "cacheWriteTokens": 900,
+    "thinkingTokens": 0,
+    "durationMs": 2410,
+    "provider": "anthropic",
+    "model": "claude-opus-5-5"
+  },
+  "recorded_at": "2026-12-08T18:46:44.213Z"
+}

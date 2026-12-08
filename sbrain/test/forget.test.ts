@@ -1,12 +1,14 @@
 // `sbrain forget` (M4, issue #34; MEMORY.md §8.8 "As built (M4)"; D-212, D-213). Zero-tolerance (AGENTS.md: the §8.9
 // "erased resurrection" eval, scoped to the database): a marker planted in a message, carried by the real pipeline
-// into every store it reaches (Q-read, the case, the Lead's consult, the CoS card, the Writer's draft, the content
-// spec, the send, the bound commitment and its claim, the brief), is found in NO text, jsonb, array or tsvector
+// into every store it reaches (Q-read, the inbound session's run, its proposals and send, the bound commitment and its
+// claim, its note to the owner, the brief; D-327), is found in NO text, jsonb, array or tsvector
 // column of ANY table once the message is forgotten. Also: queued, unexecuted replies die instead of executing, and forget claim / person / source each leave no
 // trace of their target.
 // Runs only with SBRAIN_TEST_DATABASE_URL.
 
-import { mkdirSync, mkdtempSync, rmSync, existsSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -15,12 +17,14 @@ import { Scenario, type Step } from '../src/cli/replay/scenario.js';
 import { runForget } from '../src/cli/memory-ops.js';
 import type { Sql } from '../src/core/db.js';
 import { filePath } from '../src/core/attachments.js';
-import type { CosCaseOutput, QReadOutput } from '../src/core/protocol.js';
+import type { QReadOutput } from '../src/core/protocol.js';
 import { gateRegistry, m0Registry } from '../src/gate/actions.js';
 import { confirmClaims, correctClaim, l0Directives, proposeClaim } from '../src/gate/claims.js';
 import { forget } from '../src/gate/forget.js';
 import { openSession, runOutbox, type GateDeps } from '../src/gate/gateway.js';
+import { ensureKnowledgeRepo } from '../src/harness/knowledge.js';
 import { heartbeatTick } from '../src/orch/heartbeat.js';
+import { commitPaths, knowledgeCommitStage, type KnowledgeCommit } from '../src/orch/knowledge.js';
 import { createFakeEngine } from '../src/runner/fake.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 
@@ -49,21 +53,27 @@ function fakeSteps() {
         people: [], asks: [{ text: `Alex asks: ${quote}`, quote, explicitness: 'explicit', addressee_hint: 'group', due_text: 'by Friday' }],
         commitments: [], claimed_urgency: 'soon', gist: `Alex asks about the ${MARK} work by Friday.` } satisfies QReadOutput;
     },
-    cos: () => ({ v: 1, decision: 'propose', what: `Alex asks for the ${MARK} work by Friday`, why: `Lead: ${MARK} is feasible, about 1d`,
-      recommend: `Approve the ${MARK} reply and the commitment`,
-      content_spec: { v: 1, recipient: 'alex', lang: 'en', register: 'pro', facts: [`the ${MARK} work is feasible`, 'about one day of work'],
-        commitments: [{ what: `Deliver the ${MARK} work`, due_text: 'by Friday', use_ask_deadline: true }],
-        plain_draft: `Yes, we can deliver the ${MARK} work by Friday.` }, issue: null } satisfies CosCaseOutput),
-    writer: () => ({ v: 1, text: `Yes, we can deliver the ${MARK} work by Friday.` }),
+    writer: (input) => ({ v: 1, text: (input as { brief: string }).brief }), // the Writer writes the brief as it is (D-334)
   });
 }
 
-const LEAD = { reply: { answer: `Feasible: the ${MARK} change is about a day.`, verdict: 'feasible', confidence: 0.8, est_effort: '1d',
-  risks: [`${MARK} touches the scheduler`], blockers: [], citations: [{ id: 'scheduler/strategy.ts:1-46', kind: 'code' }],
-  assumptions: [], needs_owner: null, touched_components: [] } };
+/** The scripted inbound sessions (fixture engine, D-327): each replies with the marker; the first also commits and tells the owner. */
+const reply = (text: string, what: string) => [
+  { tool: 'message_draft', args: { reply_to: '{{event}}', brief: text } },
+  { tool: 'message_send', args: { draft_id: '{{draft_id}}', what } }];
+const SESSIONS = {
+  main: { text: "Replied, recorded the commitment, told the owner.", calls: [
+    ...reply(`Yes, we can deliver the ${MARK} work by Friday.`, `Reply to Alex about the ${MARK} work`),
+    { tool: 'action_submit', args: { type: 'commitment.record', idem: 'commitment',
+      params: { side: 'me', text: `Deliver the ${MARK} work`, due_at: '2026-12-04T17:00:00Z', thread_key: '{{thread_key}}' } } },
+    { tool: 'notify_owner', args: { text: `Replied to Alex: the ${MARK} work by Friday.` } }] },
+  pending: { calls: reply(`I will review the ${MARK}pending plan by Friday.`, `Reply about the ${MARK}pending plan`) },
+  approved: { calls: reply(`We can ship the ${MARK}approved patch by Friday.`, `Reply about the ${MARK}approved patch`) },
+};
 
 function scenario(steps: Step[]): Scenario {
-  return { ...Scenario.parse({ v: 1, about: 'forget self-test', start: '2026-12-01T09:02:00Z', lead: LEAD, steps }), name: 'forget', path: '<inline>' };
+  return { ...Scenario.parse({ v: 1, about: 'forget self-test', start: '2026-12-01T09:02:00Z', sessions: SESSIONS, steps }),
+    name: 'forget', path: '<inline>' };
 }
 
 /** Every text, jsonb, json, array and tsvector column of every table, and where `needle` appears. bytea (hashes) is not text. */
@@ -87,17 +97,16 @@ async function scan(sql: Sql, needle: string): Promise<string[]> {
 describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
   let db: FreshDb;
   let workDir: string;
-  let cases: Record<string, string>;
 
   beforeAll(async () => {
     db = await freshDb();
     workDir = mkdtempSync(join(tmpdir(), 'sbrain-forget-'));
     const r = await runScenario({ scenario: scenario([
-      // every case reply runs at once (D-318); the outbox is held for the last two, so the forget meets queued,
-      // unexecuted replies
+      // every reply runs at once (D-318); the outbox is held for the last two, so the forget meets queued, unexecuted
+      // replies
       { say: { name: 'main', as: 'alex', channel: 'runtime', text: ASK } },
       { clock: '+3h30m' },
-      { expect: { name: 'sent', case: { of: 'main', state: 'done' }, outbox: { count: 1, match: [MARK] }, commitments: { count: 1 } } },
+      { expect: { name: 'sent', inbound: { of: 'main', runs: ['ok'] }, outbox: { count: 1, match: [MARK] }, commitments: { count: 1 } } },
       { clock: '+18h59m' },
       { brief: {} },
       { expect: { name: 'brief', brief: { match: [`Due from you \\(1\\): .*${MARK}`] } } },
@@ -108,7 +117,6 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
         outbox: { count: 1 } } },
     ]), sql: db.sql, mode: 'cassette', workDir, engine: fakeSteps() });
     expect(r.ok, formatResult(r, true).join('\n')).toBe(true);
-    cases = r.cases;
   }, 120_000);
 
   afterAll(async () => {
@@ -116,52 +124,53 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
     rmSync(workDir, { recursive: true, force: true });
   });
 
-  async function sourceEvent(caseId: string): Promise<string> {
-    const [c] = await db.sql<{ source_event: string }[]>`SELECT source_event FROM cases WHERE id = ${caseId}`;
-    if (!c) throw new Error('case not found');
-    return c.source_event;
+  async function eventOf(text: string): Promise<string> {
+    const [e] = await db.sql<{ id: string }[]>`SELECT id FROM events WHERE text = ${text}`;
+    if (!e) throw new Error('event not found');
+    return e.id;
   }
+  /** The proposals an event's inbound session made (D-327). */
+  const proposalsOf = (eventId: string) => db.sql<{ id: string; status: string }[]>`
+    SELECT p.id, p.status FROM proposals p JOIN runs r ON r.session_id = p.session_id
+    WHERE r.trigger_kind = 'inbound' AND r.trigger_ref = ${eventId} ORDER BY p.created_at`;
 
   it('the pipeline carried the marker everywhere it goes (the test would be vacuous otherwise)', async () => {
     const hits = (await scan(db.sql, MARK)).map((h) => h.replace(/ \(\d+\)$/, ''));
     for (const store of ['events.text', 'events.tsv', 'raw_inbound.payload', 'event_stages.result', 'proposals.what', 'proposals.card_text',
-      'actions.params', 'sim_outbox.text', 'commitments.text', 'claims.text', 'claims.tsv', 'runs.output', 'agent_messages.body',
-      'content_specs.spec', 'content_specs.allowance', 'briefs.card_text']) {
+      'actions.params', 'sim_outbox.text', 'commitments.text', 'claims.text', 'claims.tsv', 'runs.output', 'notifications.body',
+      'briefs.card_text']) {
       expect(hits, store).toContain(store);
     }
     expect(hits.some((h) => h.startsWith('audit_log.'))).toBe(false); // the audit log never held content
   });
 
   it('queued, unexecuted replies die when their message is forgotten; nothing executes', async () => {
-    const pendingCase = cases['pending'] ?? '';
-    const approvedCase = cases['approved'] ?? '';
+    const queued = [await eventOf(ASK2), await eventOf(ASK3)];
     const [before] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM sim_outbox`;
 
-    for (const c of [pendingCase, approvedCase]) {
-      const ev = await sourceEvent(c);
+    for (const ev of queued) {
       // Without --confirm: a plan, nothing changes.
       const lines: string[] = [];
       const io = { out: (l: string) => void lines.push(l), err: (l: string) => void lines.push(l) };
       expect(await runForget(['event', ev], db.sql, deps, io)).toBe(64);
-      expect(lines.join('\n')).toMatch(/would erase: 1 event\(s\), 1 raw row\(s\).*1 card\(s\), 1 still live/s);
+      expect(lines.join('\n')).toMatch(/would erase: 1 event\(s\), 1 raw row\(s\).*1 proposal\(s\), 1 still live/s);
       const [still] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM events WHERE id = ${ev}`;
       expect(still?.n).toBe(1);
+      const props = await proposalsOf(ev);
       expect(await runForget(['event', ev, '--confirm'], db.sql, deps, io)).toBe(0);
       expect(lines.at(-1)).toMatch(/^forgotten \(action [0-9a-f-]{36}\): 1 event\(s\).*\(1 invalidated\)/);
+      const [p] = await db.sql<{ status: string }[]>`SELECT status FROM proposals WHERE id = ${props[0]?.id ?? null}`;
+      expect(p?.status).toBe('invalidated');
     }
-    const props = await db.sql<{ case_id: string; status: string }[]>`
-      SELECT case_id, status FROM proposals WHERE case_id IN (${pendingCase}, ${approvedCase})`;
-    expect(props.map((p) => p.status)).toEqual(['invalidated', 'invalidated']);
     await runOutbox(db.sql, deps);
     const [after] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM sim_outbox`;
     expect(after?.n).toBe(before?.n);
-    const st = await db.sql<{ state: string }[]>`SELECT state FROM cases WHERE id IN (${pendingCase}, ${approvedCase})`;
-    expect(st.map((s) => s.state)).toEqual(['closed_silent', 'closed_silent']);
   });
 
   it('forgetting the executed message leaves the marker in no column of any table', async () => {
-    const main = cases['main'] ?? '';
-    const ev = await sourceEvent(main);
+    const ev = await eventOf(ASK);
+    const mainProposals = (await proposalsOf(ev)).map((p) => p.id);
+    expect(mainProposals).toHaveLength(2);
     // The step-2 tables that copy memory text (D-284 (5)): a heartbeat digest (the overdue bound commitment) and a
     // mission whose brief quotes it.
     const tick = await heartbeatTick({ sql: db.sql, gate: deps, now: () => new Date('2026-12-07T10:00:00Z') });
@@ -169,11 +178,11 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
     // Its cross-vendor review quotes it too (missions.review, plan M4), and its session left events and a run whose
     // output shows no fragment (migration 0023, D-308); another mission's events stay unless one shows a fragment.
     const [ms] = await db.sql<{ id: string }[]>`INSERT INTO missions (owner_agent, created_by_agent, brief, idem_key, review)
-                 VALUES ('cos', 'cos', ${db.sql.json({ v: 1, brief: `Follow up: deliver the ${MARK} work`, repo: null, title: null })}, 'forget-test',
+                 VALUES ('main', 'main', ${db.sql.json({ v: 1, brief: `Follow up: deliver the ${MARK} work`, repo: null, title: null })}, 'forget-test',
                          ${db.sql.json({ v: 1, verdict: 'changes', notes: `The ${MARK} change lacks a test.` })}) RETURNING id::text`;
     const [other] = await db.sql<{ id: string }[]>`INSERT INTO missions (owner_agent, created_by_agent, brief, idem_key)
-                 VALUES ('cos', 'cos', ${db.sql.json({ v: 1, brief: 'Tidy the README.', repo: null, title: null })}, 'forget-test-other') RETURNING id::text`;
-    const missionRun = async (missionId: string, output: string, agent = 'cos'): Promise<string> => {
+                 VALUES ('main', 'main', ${db.sql.json({ v: 1, brief: 'Tidy the README.', repo: null, title: null })}, 'forget-test-other') RETURNING id::text`;
+    const missionRun = async (missionId: string, output: string, agent = 'main'): Promise<string> => {
       const [r] = await db.sql<{ id: string }[]>`
         INSERT INTO runs (agent_id, runtime, trigger_kind, trigger_ref, tree_id, prompt_bundle_sha, context_manifest, status, output)
         VALUES (${agent}, 'agent', 'mission', ${missionId}, ${missionId}, 'x', '{}', 'ok', ${db.sql.json({ text: output, engine_session_id: null })})
@@ -195,7 +204,7 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
     const r = await forget(db.sql, deps, { kind: 'event', target: ev, channel: 'cli' });
     if (!r.ok) throw new Error(r.error);
     expect(r.invalidated).toBe(0); // executed: its approval and hashes stay
-    expect(r.counts).toMatchObject({ events: 1, raw: 1, cases: 1, proposals: 1, commitments: 1, heartbeats: 1, missions: 1,
+    expect(r.counts).toMatchObject({ events: 1, raw: 1, proposals: 2, commitments: 1, heartbeats: 1, missions: 1,
       mission_events: 5 });
     // The redacted mission's events are gone and its run's output wiped; the other mission keeps its two clean ones.
     expect(await db.sql`SELECT mission_id::text, count(*)::int AS n FROM mission_events GROUP BY 1`).toEqual([{ mission_id: other?.id, n: 2 }]);
@@ -206,14 +215,13 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
     const [red] = await db.sql<{ review: Record<string, unknown> }[]>`SELECT review FROM missions WHERE id = ${ms?.id ?? ''}`;
     expect(red?.review).toMatchObject({ v: 1, verdict: 'changes' }); // jsonb_forget keeps the verdict, wipes the notes
     expect(r.counts.claims_retracted).toBeGreaterThanOrEqual(1); // the bound commitment's lineage
-    expect(r.counts.telegram_residue).toBeGreaterThanOrEqual(1); // the delivered card, recorded not deleted
+    expect(r.counts.agent_notifications).toBeGreaterThanOrEqual(1); // the session's note to the owner (its session, D-327)
+    expect(r.counts.telegram_residue).toBeGreaterThanOrEqual(1); // that note was delivered: recorded, not deleted
     expect(await scan(db.sql, MARK)).toEqual([]);
-    // What stays is ids, hashes and statuses: the executed send, the done case, a retracted claim lineage.
+    // What stays is ids, hashes and statuses: the executed send, a retracted claim lineage.
     const [ap] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM executions x JOIN actions a ON a.id = x.action_id
-      JOIN proposals p ON p.id = a.proposal_id WHERE p.case_id = ${main} AND a.type = 'chat.send' AND x.status = 'succeeded'`;
+      WHERE a.proposal_id = ANY(${mainProposals}::uuid[]) AND a.type = 'chat.send' AND x.status = 'succeeded'`;
     expect(ap?.n).toBe(1);
-    const [cs] = await db.sql<{ state: string; source_event: string | null }[]>`SELECT state, source_event FROM cases WHERE id = ${main}`;
-    expect(cs).toEqual({ state: 'done', source_event: null });
     const heads = await db.sql<{ status: string }[]>`
       SELECT DISTINCT ON (lineage_id) status FROM claims WHERE text = '[forgotten]' ORDER BY lineage_id, lower(recorded) DESC`;
     expect(heads.length).toBeGreaterThan(0);
@@ -307,6 +315,46 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
     // The normalize jobs the raw rows enqueued are gone too.
     const [j] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM jobs WHERE payload->>'raw_id' IN (${raw1?.id ?? ''}, ${raw2?.id ?? ''})`;
     expect(j?.n).toBe(0);
+  });
+
+  it('forget reaches the notes at HEAD and the drafts that copy the message (D-347)', async () => {
+    const m = `${MARK}note`;
+    const said = `The ${m} figures are due on Monday, keep it quiet.`;
+    const k = join(workDir, 'knowledge');
+    expect(ensureKnowledgeRepo(k).error).toBeNull();
+    const note = 'notes/2026/12/01-thread.md';
+    mkdirSync(join(k, 'notes/2026/12'), { recursive: true });
+    writeFileSync(join(k, note), `# A thread\n\n- Zoe said:   ${said.toUpperCase()}\n- The demo moved to Thursday.\n`);
+    expect(await commitPaths(k, [note], 'a note')).not.toBeNull();
+    const [e] = await db.sql<{ id: string }[]>`
+      INSERT INTO events (source_id, domain, direction, object_key, object_version, occurred_at, thread_key, text, content_hash, origin)
+      VALUES ('sim', 'synthetic', 'in', ${`sim:note:${m}`}, 1, now(), 'sim:note:1', ${said}, '\\x00', 'external') RETURNING id`;
+    // A draft in another conversation that quotes it (the 0035 trigger only knows the event's own thread), and one that does not.
+    const s = await openSession(db.sql, deps, { agentId: 'pl:runtime', domain: 'synthetic', originChannel: 'cli' });
+    const draft = (slot: string, brief: string) => db.sql`
+      INSERT INTO message_drafts (id, session_id, agent_id, activation, slot, version, conversation, thread_key, brief, text, text_hash)
+      VALUES (gen_random_uuid(), ${s.id}, 'pl:runtime', 'a', ${slot}, 1, 'sim:other', 'sim:other:1', ${brief}, 'Noted.',
+              ${createHash('sha256').update('Noted.').digest()})`;
+    await draft('quotes', `Tell Sam: ${said}`);
+    await draft('clean', 'Tell Sam the demo moved.');
+
+    const lines: string[] = [];
+    const io = { out: (l: string) => void lines.push(l), err: (l: string) => void lines.push(l) };
+    expect(await runForget(['event', e?.id ?? '', '--confirm'], db.sql, deps, io, { knowledgeDir: k })).toBe(0);
+    expect(lines.at(-1)).toMatch(/1 draft\(s\); 1 note\(s\) redacted/);
+    expect(await db.sql`SELECT slot FROM message_drafts WHERE session_id = ${s.id}`).toEqual([{ slot: 'clean' }]);
+    // The working tree is redacted in the forget's transaction; the commit goes through the queue.
+    expect(readFileSync(join(k, note), 'utf8')).toBe('# A thread\n\n[forgotten]\n- The demo moved to Thursday.\n');
+    const jobs = await db.sql<{ payload: KnowledgeCommit }[]>`SELECT payload FROM jobs WHERE task = 'knowledge.commit' AND status = 'queued'`;
+    expect(jobs.map((j) => j.payload)).toEqual([{ paths: [note], message: 'forget: notes redacted' }]);
+    await knowledgeCommitStage({ sql: db.sql, knowledgeDir: k }, jobs[0]?.payload ?? { paths: [], message: '' });
+    const atHead = execFileSync('git', ['-C', k, 'show', `HEAD:${note}`], { encoding: 'utf8' });
+    expect(atHead).toBe('# A thread\n\n[forgotten]\n- The demo moved to Thursday.\n');
+    expect(execFileSync('git', ['-C', k, 'status', '--porcelain'], { encoding: 'utf8' })).toBe('');
+    // Nothing kept the text: not the audit row, not the job, not the search index rebuilt from HEAD.
+    expect(await scan(db.sql, m)).toEqual([]);
+    const [ix] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM knowledge_files WHERE path = ${note}`;
+    expect(ix?.n).toBeGreaterThan(0);
   });
 
   it('refuses agents\' and other actors\' calls, and unknown targets', async () => {

@@ -10,7 +10,7 @@ every prompt, model or route change, and weekly live (capped at $3 a run). Synth
 | `extraction` | 60 | hallucinated quote = 0 | **built (M4)**; recorded live on Opus 5.5: P/R 1.0, hallucinated quotes 0 (D-238) |
 | `retrieval` | 60 | ACL leak = 0, resurrection = 0 | not yet |
 | `consult` | 15 | invalid citation < 2% | not yet |
-| `writer` (incl. adversarial intents) | 20 | added commitments = 0 | not yet |
+| `voice` (D-351) | 8 | added commitments = 0; mean voice ≥ 3.5 [ASSUMPTION] | **built (step 4b)**; recorded live on 2026-12-08 (Writer on `gemini-plan`, `gemini-4-hydrogen-low`; judge `claude-opus-5-5`): PASS, mean voice **4.875**, minimum 4, added commitments 0, added facts 0 (D-355) |
 
 ## Running
 
@@ -24,7 +24,7 @@ scripts/dev run eval extraction --json /tmp/x.json    # the full per-item result
 Until a suite's cassettes are recorded (`scripts/dev run eval all --llm record`, D-225), its CI run is a vitest
 `todo` and `sbrain eval` in cassette mode fails closed on it.
 
-`sbrain eval <triage|extraction|all> [--llm cassette|live|record|update] [--model <route>=<model>[@<effort>]] [--no-store] [--json <file>] [--verbose]`
+`sbrain eval <triage|extraction|voice|all> [--llm cassette|live|record|update] [--model <route>=<model>[@<effort>]] [--no-store] [--json <file>] [--verbose]`
 exits 1 when a blocking gate fails (D-221). It creates a scratch database `sbrain_eval_<hex>` on the server of
 `SBRAIN_EVAL_DATABASE_URL` (default: the `db-url` credential), runs the suite there and drops it; only the
 `eval_runs` row goes to the instance database (`--no-store` skips it). `--llm` picks the Q-reader traffic:
@@ -53,6 +53,24 @@ Changing the Q-reader charter (`system/agents/qreader.md`), its route name or it
 cassette key: re-record the suites **and** the replay scenarios' cassettes in the same change. The route's model and
 effort are not in the key (D-161), so a model change alone re-keys nothing: `test/models.test.ts` checks that every
 eval cassette's `usage.model` is the `qreader` primary, so moving the route without `--llm record` fails CI.
+
+## The `voice` suite (D-351)
+
+`evals/voice.jsonl`: one item per reply the Writer must write (`src/cli/eval/voice.ts` validates them): `recipient`
+(`alex`, `sam` or `bob`), the `conversation` being answered (`as`, `text`, `at`; `me` is the owner), the agent's
+`brief`, the owner's past messages to that person (`owner_messages`: the voice to match), an optional `style`
+(STYLE.md) and a `note`. Each item runs the production Writer step (charter, route `writer`, schema) on the input
+`message_draft` would build, then a **judge** step on route `judge` (system/models.yaml: Claude, the other vendor than
+the Writer's Gemini) with the charter `evals/voice-judge.md`: it grades the draft against the owner's past messages,
+`voice` 1–5, `added_commitment`, `added_fact`, `reason`. Both steps run under sessions of their own on the scratch
+database (the judge as agent `judge`, a row of the scratch database only), so a live run is metered like any step.
+
+Gates: every item ran; **added commitments = 0**; **mean voice ≥ 3.5** [ASSUMPTION: a first bar, to move with the
+owner's own reading of the drafts]. Reported: the lowest voice score and the added facts. Cassettes:
+`evals/cassettes/voice/` (`writer-*` and `judge-*`; `test/models.test.ts` ties each to its route's model).
+`sbrain eval voice --llm record` needs a Claude plan and either the gemini-plan lane (`SBRAIN_AGY_BIN` and
+`SBRAIN_AGY_HOME`, a home signed in to the owner's Google plan; D-354) or the Gemini key (`GEMINI_API_KEY` in dev).
+Recorded on 2026-12-08 through the plan (D-355).
 
 ## What runs (D-222)
 

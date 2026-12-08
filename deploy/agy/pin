@@ -1,0 +1,9 @@
+# deploy/agy/pin: the Antigravity CLI (`agy`) for the Writer's gemini-plan lane (D-354), sourced by deploy/deploy.sh.
+# The official release for linux-x64, from Google's manifest
+# (https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json, read 2026-12-08);
+# deploy.sh downloads it, checks the SHA-512 as the official installer does (https://antigravity.google/cli/install.sh)
+# and installs the unmodified binary as /opt/sbrain/agy/agy. A bump is a deploy: the new manifest's version, URL and
+# sha512 here, checked by downloading once. No arm64 pin yet (the VPS is x64).
+AGY_VERSION=1.5.26
+AGY_URL_X64=https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.26-5842117080252416/linux-x64/cli_linux_x64.tar.gz
+AGY_SHA512_X64=329e6075826b130477140cc53d19c51dc92336d417283902d33414a0bef4e3fbc9c504c93d8c3174ed5e2449d9378edffefbaeaca0c0a1c40a4b2fb74fb7fe81

@@ -1,9 +1,12 @@
 // Conversations the owner holds with an agent from the web cockpit (M3, issue #44; D-203): a Project Lead, or an
-// agent without a repository, the CoS first (plan A7, D-277). Same model as `sbrain chat` (§5.5): our tables are
-// canonical, every turn is a `messages` row, and the mode card and the L0 directives go with every turn; a reply that
-// breaks the mode card's machine parts is redone once. A Project Lead's turn is a fresh activation seeded with the
-// conversation so far; the CoS resumes the thread's engine session (threads.engine_session_id). The turn runs in
-// serve, as the `lead.turn` job.
+// agent without a repository, the main agent (plan A7, D-277, D-325). Same model as `sbrain chat` (§5.5): our tables are
+// canonical, every turn is a `messages` row, and the mode card and the L0 directives head every turn (the live tail,
+// D-338), then the memory recalled on the owner's message (orch/recall.ts, D-341); a reply that breaks the mode
+// card's machine parts is redone once. Every thread has a frozen pack (orch/pack.ts;
+// a Project Lead's holds the handoffs it consumed, D-340), built at its first turn and passed byte for byte on every
+// turn, and one engine session, resumed turn to turn (threads.engine_session_id), for every agent (D-339); past the
+// owner's `rollover_ratio` of the window the turn starts a fresh session from a part note instead (orch/rollover.ts,
+// D-345). The turn runs in serve, as the `lead.turn` job.
 //
 //   openAppThread      a thread (surface `app`) plus its presence session (origin `web`, priority `owner`):
 //                      while it is open the notifier holds everything else (implicit `deep`, §11.3)
@@ -37,9 +40,13 @@ import { closeSession, isHalted, openSession, type GateDeps } from '../gate/gate
 import { exhaustedText, type LanePicker } from '../llmproxy/picker.js';
 import { StepError } from '../runner/engine.js';
 import { DeferJobError, enqueue, PermanentJobError, type TaskName } from './jobs.js';
-import type { OwnerTurnPort } from './ports.js';
-import { haltedActivation, runStep } from './support.js';
+import type { OwnerTurnPort, RecapStep } from './ports.js';
+import { enqueueKnowledgeCommit } from './knowledge.js';
+import { threadPack } from './pack.js';
+import { turnRecall } from './recall.js';
+import { haltedActivation, loadOwnerSettings, runStep } from './support.js';
 import { appendMessage, enqueueThreadClose, openThread } from './threads.js';
+import { partsSeed, readParts, rollOver, rolloverDue, rolloverRatio, threadContext } from './rollover.js';
 
 
 export interface OwnerTurnDeps {
@@ -48,33 +55,27 @@ export interface OwnerTurnDeps {
   ownerTurn?: OwnerTurnPort | undefined;
   /** The lane picker (D-293); absent: every turn runs on the default plan. */
   picker?: LanePicker | null | undefined;
+  /** The knowledge repository the main agent's frozen pack is read from (orch/pack.ts); absent: the database part only. */
+  knowledgeDir?: string | null | undefined;
+  /** The recap step: a rollover's part note (orch/rollover.ts, D-345); absent: a rollover keeps the turns whole. */
+  recap?: RecapStep | undefined;
   log?: import('../core/log.js').Logger | undefined;
 }
 
 /**
- * The domain of the owner's conversations with an agent that has no project: a real one when the instance ingests a
- * real source (memory_search then reads all real memory, D-240), else the synthetic world (dev, tests). The agent's
- * scope picks it when it can (D-284 (11)): Lead Perso (`perso`) works in `personal`, Lead Pro (`pro`) in `work`, when
- * such a source is active, so their L0 directives and recap claims carry their own domain; the CoS (no scope) takes
- * the first active real domain.
+ * The domain of the owner's conversations with an agent that has no project (the main agent, D-325): a real one when
+ * the instance ingests a real source (memory_search then reads all real memory, D-240), the first active one, else the
+ * synthetic world (dev, tests).
  */
-export async function ownerConversationDomain(sql: Db, scope: string | null = null): Promise<string> {
-  const want = scope === 'perso' ? 'personal' : scope === 'pro' ? 'work' : null;
+export async function ownerConversationDomain(sql: Db): Promise<string> {
   const [r] = await sql<{ domain: string }[]>`
-    SELECT domain FROM sources WHERE status = 'active' AND domain <> 'synthetic'
-    ORDER BY (domain = ${want}) DESC NULLS LAST, domain DESC LIMIT 1`;
+    SELECT domain FROM sources WHERE status = 'active' AND domain <> 'synthetic' ORDER BY domain DESC LIMIT 1`;
   return r?.domain ?? 'synthetic';
-}
-
-/** ownerConversationDomain for an agent, by the scope its definition declares. */
-export async function agentConversationDomain(sql: Db, agentId: string): Promise<string> {
-  const [a] = await sql<{ scope: string | null }[]>`SELECT def->>'scope' AS scope FROM agents WHERE id = ${agentId}`;
-  return ownerConversationDomain(sql, a?.scope ?? null);
 }
 
 /**
  * Opens a cockpit conversation with a project's Lead (`projectName`) or with an agent session that has no repository
- * (`agentId`, e.g. `cos`).
+ * (`agentId`, `main`).
  */
 export async function openAppThread(sql: Sql, gate: GateDeps, input: { projectName?: string; agentId?: string; mode?: string })
   : Promise<{ ok: true; threadId: string } | { ok: false; reason: string }> {
@@ -84,7 +85,7 @@ export async function openAppThread(sql: Sql, gate: GateDeps, input: { projectNa
     const [agent] = await sql<{ status: string; runtime: string }[]>`SELECT status, runtime FROM agents WHERE id = ${agentId}`;
     if (agent?.status !== 'active' || agent.runtime !== 'agent') return { ok: false, reason: 'no_agent' };
     if (await isHalted(sql, gate)) return { ok: false, reason: 'halted' };
-    const domain = await agentConversationDomain(sql, agentId);
+    const domain = await ownerConversationDomain(sql);
     const presence = await openSession(sql, gate, { agentId, domain, originChannel: 'web', priority: 'owner' });
     const threadId = await openThread(sql, { agentId, surface: 'app', mode, domain, projectId: null });
     await sql`UPDATE threads SET session_id = ${presence.id} WHERE id = ${threadId}`;
@@ -123,12 +124,14 @@ export interface AppThreadState {
   engine_lane: Lane | null;
   /** The presence session is still live (one closed or revoked ends the thread on the next read; no expiry, D-317). */
   live: boolean;
+  /** The part notes of a thread that rolled over (orch/rollover.ts, D-345), oldest first, as stored. */
+  parts: unknown;
 }
 
 export async function appThread(sql: Sql, threadId: string, _now?: Date): Promise<AppThreadState | null> {
   const [t] = await sql<AppThreadState[]>`
     SELECT t.id, t.agent_id, t.surface, t.mode, t.domain, t.project_id, t.closed_at, t.session_id, t.engine_session_id, t.engine_lane,
-           coalesce(s.closed_at IS NULL AND s.revoked_at IS NULL, false) AS live
+           t.parts, coalesce(s.closed_at IS NULL AND s.revoked_at IS NULL, false) AS live
     FROM threads t LEFT JOIN sessions s ON s.id = t.session_id WHERE t.id = ${threadId}`;
   return t ?? null;
 }
@@ -179,7 +182,7 @@ export const TelegramTarget = z.strictObject({ chat_id: z.number().int(), topic_
 export type TelegramTarget = z.infer<typeof TelegramTarget>;
 
 /**
- * The owner's message to an agent in Telegram (its topic; the CoS outside any topic). One open `telegram` thread per
+ * The owner's message to an agent in Telegram (its topic; the main agent outside any topic). One open `telegram` thread per
  * agent: reused while it is active, closed (recap) and replaced once idle for 45 min, or once `/done` asked to close it
  * after its running turn. A message while the agent is still answering is queued, never refused (D-317).
  */
@@ -203,7 +206,7 @@ export async function postTopicMessage(sql: Sql, gate: GateDeps, input: { agentI
     project = { id: p.id, domain: p.domain ?? 'synthetic' };
   }
   if (await isHalted(sql, gate)) return { ok: false, reason: 'halted' };
-  const domain = project?.domain ?? await ownerConversationDomain(sql, agent.scope);
+  const domain = project?.domain ?? await ownerConversationDomain(sql);
   const mode = agent.mode && isMode(agent.mode) ? agent.mode : DEFAULT_MODE;
   return sql.begin(async (tx) => {
     // One open thread per agent: two messages at once must not open two.
@@ -285,7 +288,11 @@ export async function closeIdleTopicThreads(sql: Sql, now: Date): Promise<number
 
 const TurnOutput = z.object({ text: z.string(), engine_session_id: z.uuid().nullable(),
   /** The lane engine_session_id lives on (absent in outputs stored before the pool). */
-  engine_lane: z.enum(LANES).nullable().optional() });
+  engine_lane: z.enum(LANES).nullable().optional(),
+  /** The files the turn's edits named (D-342): committed with the reply; absent in outputs stored before it. */
+  touched: z.array(z.string()).optional(),
+  /** How many times the engine compacted the context during the turn (D-345); absent: none. */
+  compactions: z.number().int().min(1).optional() });
 
 /**
  * Whether a thread's engine session may be resumed on this turn's lane (plan L9): only on the lane it lives on. A
@@ -352,9 +359,38 @@ export async function leadTurnStage(deps: OwnerTurnDeps, threadId: string, messa
     await plainReply('Stopped by the halt before I finished; nothing restarts on its own. Send it again if you still want it.');
     return;
   }
+  // Rollover (D-345): past the owner's ratio of the window at the thread's last turn, the turns since the previous part
+  // become a part note and this turn starts a fresh session seeded with the parts and the later turns. Only a session
+  // that would be resumed, and only with turns to fold. A re-run of this turn finds its part (keyed on the message).
+  let parts = readParts(t.parts);
+  let threadSession = t.engine_session_id;
+  let rolled: { n: number; tokens: number; window: number } | null = null;
+  if (threadSession !== null && !parts.some((p) => p.message === messageId)) {
+    const since = msgs.slice(0, at).filter((m) => m.seq > partsSeed(parts).uptoSeq);
+    const ctx = since.length > 0 ? await threadContext(sql, threadId, t.agent_id, messageId) : null;
+    if (ctx !== null && rolloverDue(ctx, await rolloverRatio(sql))) {
+      const [p] = t.project_id === null ? [] : await sql<{ name: string }[]>`SELECT name FROM entities WHERE id = ${t.project_id}`;
+      parts = await rollOver({ sql, gate: deps.gate, picker: deps.picker, log: deps.log, recap: deps.recap,
+        now: () => deps.gate.now?.() ?? new Date() },
+      { threadId, agentId: t.agent_id, project: p?.name ?? null, domain: t.domain, mode: msg.mode ?? t.mode, messageId,
+        since: since.map((m) => ({ seq: m.seq, author: m.author, text: m.text })), ctx });
+      threadSession = null;
+      rolled = { n: parts.length, tokens: ctx.tokens, window: ctx.window };
+      deps.log?.info('owner thread rolled over', { thread: threadId, part: parts.length, tokens: ctx.tokens, window: ctx.window });
+    }
+  }
   const directives = (await l0Directives(sql, { domain: t.domain, projectId: t.project_id })).map((d) => d.text);
-  // The whole conversation so far (D-319).
-  const history = msgs.slice(0, at).map((m) => ({ author: m.author, text: m.text }));
+  // The thread's frozen pack (D-338, D-339): built at its first turn, the stored bytes after (a re-run, a `/mode` switch).
+  // Built here, before the run's row, so a failure is a job retry.
+  const pack = await threadPack({ sql, knowledgeDir: deps.knowledgeDir, now, timeZone: (await loadOwnerSettings(sql, deps)).timeZone },
+    threadId);
+  // Recall on the owner's message (D-341): memory the thread has not seen yet (not in its pack, not recalled on an
+  // earlier turn), after the live tail. Code only, before the run's row like the pack.
+  const recall = await turnRecall(sql, { threadId, agentId: t.agent_id, domain: t.domain, messageId, text: msg.text,
+    pack: pack.items });
+  // The conversation so far (D-319): after the last part, whose note stands for the turns before it (D-345).
+  const seed = partsSeed(parts);
+  const history = msgs.slice(0, at).filter((m) => m.seq > seed.uptoSeq).map((m) => ({ author: m.author, text: m.text }));
   // One run per owner message (agent, `message`, its id): its output is reused by a re-run, and its trigger keys the
   // agent's effecting tools (D-277). The session is the run's: origin `web` (`telegram` for a topic turn), priority
   // `owner`, closed after the turn. Its lane (plan L7, L9; D-293): the lead ladder (a plan, then the API lane), the
@@ -362,21 +398,29 @@ export async function leadTurnStage(deps: OwnerTurnDeps, threadId: string, messa
   let out: z.infer<typeof TurnOutput>;
   try {
     out = TurnOutput.parse(await runStep(deps, { agent: t.agent_id, runtime: 'agent', triggerKind: 'message', triggerRef: messageId,
-      treeId: messageId, caseId: null, domain: t.domain,
+      treeId: messageId, domain: t.domain,
       originChannel: t.surface === 'telegram' ? 'telegram' : 'web', priority: 'owner',
-      crashAt: null, manifest: { thread: threadId, message: messageId, mode: card.id, history: history.length },
+      crashAt: null, manifest: { thread: threadId, message: messageId, mode: card.id, history: history.length,
+        pack_hash: pack.hash, pack: pack.items, recalled: recall.ids, parts: parts.length,
+        ...(rolled !== null ? { rollover: rolled } : {}) },
       pick: { route: 'lead', harness: 'claude', prefer: t.engine_lane, onExhausted: 'throw' } },
     async (auth) => {
       const lane = isClaudeLane(auth.lane) ? auth.lane : undefined;
       // The thread's engine session is resumed only on its own lane; on another, a fresh session is seeded with the
       // conversation so far (harness/session.ts), never a resume across lanes (L9).
-      let engineSessionId = resumableOn(t.engine_lane, lane) ? t.engine_session_id : null;
+      // A lane switch starts fresh with the same seed as a rollover, and writes no part (D-345).
+      let engineSessionId = resumableOn(t.engine_lane, lane) ? threadSession : null;
       const base = { threadId, agentId: t.agent_id, projectId: t.project_id, domain: t.domain, sessionToken: auth.sessionToken,
-        history, message: msg.text, mode: card, directives, ...(lane ? { lane } : {}) };
+        history, parts: seed.notes, message: msg.text, mode: card, directives, pack: { text: pack.text, hash: pack.hash }, recalled: recall.block,
+        ...(lane ? { lane } : {}) };
+      const touched = new Set<string>();
+      let compactions = 0;
       const ask = async (redo: string | null): Promise<string> => {
         const r = await port.turn({ ...base, redo, engineSessionId });
         if (r.engineSessionId !== undefined && r.engineSessionId !== null) engineSessionId = r.engineSessionId;
         if (r.usage) auth.onUsage?.(r.usage);
+        for (const p of r.touched ?? []) touched.add(p);
+        compactions += r.compactions ?? 0;
         return r.text;
       };
       let text = await ask(null);
@@ -386,13 +430,20 @@ export async function leadTurnStage(deps: OwnerTurnDeps, threadId: string, messa
         const still = validateReply(card, text);
         if (still.length > 0) deps.log?.warn('reply still breaks the mode card', { thread: threadId, mode: card.id, problems: still.length });
       }
-      return { text, engine_session_id: engineSessionId, engine_lane: lane ?? t.engine_lane };
+      return { text, engine_session_id: engineSessionId, engine_lane: lane ?? t.engine_lane,
+        ...(touched.size > 0 ? { touched: [...touched] } : {}), ...(compactions > 0 ? { compactions } : {}) };
     }, (o) => TurnOutput.parse(o) as unknown as JsonObject));
   } catch (err) {
     if (!(err instanceof StepError && err.code === 'exhausted')) throw err;
     deps.log?.info('owner turn: no lane has room', { thread: threadId, until: err.until?.toISOString() ?? null });
     await plainReply(noLaneReply(err.until, deps.gate.timeZone));
     return;
+  }
+  // The engine compacted the context anyway (D-345): logged, and counted in the run's manifest.
+  if (out.compactions !== undefined) {
+    deps.log?.warn('the engine compacted an owner thread\'s session', { thread: threadId, compactions: out.compactions });
+    await sql`UPDATE runs SET context_manifest = context_manifest || ${sql.json({ compactions: out.compactions })}
+              WHERE agent_id = ${t.agent_id} AND trigger_kind = 'message' AND trigger_ref = ${messageId} AND status = 'ok'`;
   }
   // A re-run after a crash here finds the reply and stops above. The thread is pinned to the lane its session lives on.
   if (out.engine_session_id !== null) {
@@ -401,9 +452,13 @@ export async function leadTurnStage(deps: OwnerTurnDeps, threadId: string, messa
   }
   const text = out.text;
   // Stamped on the injected clock, like the owner's message, so the idle checks compare one clock (not the DB's).
-  // Right after the owner's message, before any message queued while the agent answered (D-317).
+  // Right after the owner's message, before any message queued while the agent answered (D-317). The knowledge files
+  // the turn edited are committed by a job enqueued with the reply (D-342).
   await appendMessage(sql, threadId, { author: 'agent', text, mode: card.id, at: deps.gate.now?.() ?? new Date(), afterSeq: msg.seq },
-    telegram === null ? undefined : async (tx) => { await enqueueReply(tx, threadId, messageId, telegram); });
+    async (tx) => {
+      await enqueueKnowledgeCommit(tx, deps.knowledgeDir, out.touched, `turn:${messageId}`, `thread ${threadId} turn ${msg.seq}`);
+      if (telegram !== null) await enqueueReply(tx, threadId, messageId, telegram);
+    });
   if (telegram !== null) return; // the telegram.reply job pushes it
   try {
     await port.replied?.({ threadId, agentId: t.agent_id, text, telegram: null });

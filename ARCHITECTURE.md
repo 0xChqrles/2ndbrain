@@ -58,7 +58,7 @@ effort except the Writer (§12, D-247).
 | P4 | **The stop button and the trace always work.** | Halt sentinel outside the DB and the LLM path (§9.8); every run, action and model call is a row (§13.1). |
 | P5 | **Deterministic problems get deterministic code.** | Routing, dedup, dates (`deadline.ts`), tiering, windows, budgets and conflict checks are code or SQL. |
 | P6 | **Memory is ours, portable and honest.** Speculation is never silently promoted to fact. | Claims with provenance, status and time; JSONL export round-trip (§8). |
-| P7 | **Context is assembled, not accumulated.** Owner directives are re-injected every turn. | ContextPack (§5.3). |
+| P7 | **Context is assembled, not accumulated.** Owner directives are re-injected every turn. | A frozen pack per thread, built by code from memory, and a live tail (mode card, directives) at the head of every turn (§5.3, D-338). |
 | P8 | **Own the brain, reuse the hands.** | §2.3. A hand is replaced without touching memory, triage or the outbox. |
 | P9 | **Every lane is used, none is burned.** | Engine pool with live window telemetry; no consumer OAuth token in a third-party harness (§12). |
 | P10 | **Operating it stays under 1 h/week.** If running the organization becomes a job, the system has failed. | Alerts, weekly report, restore test, monthly upgrade window (§13.4); supervision time is measured (§13.5). |
@@ -81,7 +81,7 @@ adding one needs no decision-log line.
 | DB driver | `postgres` (postgres.js), raw SQL | No ORM. Numbered forward-only `.sql` migrations |
 | Jobs / cron | our Postgres `jobs` table and scheduler (D-142) | Idempotency comes from domain state, never from a job key (D-72) |
 | Schemas | `zod` 4 | Exported as JSON Schema for MCP tools |
-| Engines | Claude Code CLI (pinned), Codex CLI `app-server` (pinned), Gemini API through `ai` + `@ai-sdk/google` | §12 |
+| Engines | Claude Code CLI (pinned), Codex CLI `app-server` (pinned), Antigravity CLI headless (pinned, the Writer on the Google plan, D-354), Gemini API through `ai` + `@ai-sdk/google` | §12 |
 | MCP | `@modelcontextprotocol/sdk`, Streamable HTTP | sbrain's tools for every agent (§5.1) |
 | Telegram | the cockpit bot on our own `fetch` client for the Bot API (`cockpit/telegram.ts`, no dependency, as built since M0) and `mtcute` (owner account, read and send, D-269) | GramJS was archived in July 2026 [R:stack-pivot]; v2's first draft named `grammy` for the bot, corrected in step 2 (plan H4, D-283) |
 | Slack | plain `fetch` against the Web API (no SDK, D-126, D-267), Socket Mode | User token with `chat:write`, `reactions:write`, `reactions:read` |
@@ -198,7 +198,7 @@ Other owned machines (a GPU box, a dev box) join the same way when needed.
 
 | Runtime | Who | Mechanism |
 |---|---|---|
-| **step** | Q-reader, Writer, recap, checker, extraction | one structured call, no tools, on the route's lane (§12). As built (D-103, D-147) |
+| **step** | Q-reader, Writer, recap, extraction | one structured call, no tools, on the route's lane (§12). As built (D-103, D-147) |
 | **agent** | CoS, Lead Pro, Lead Perso, project Leads, missions | an engine session with **full tools** and sbrain's MCP server; Claude Code by default, Codex when the pool says so |
 
 The v1.1 "loop" runtime (our own tool loop) is dropped: the CoS becomes an agent session like the Leads (D-240).
@@ -214,7 +214,10 @@ session; every agent session (consult, owner turn, attach) gets all of them plus
 the activation (the run's trigger, else the consult, else the session), the tool and the call (the agent's `idem`,
 else its arguments), so a re-run of a crashed activation finds its first effect (D-277). A consult callee's activation
 is the caller's activation, the callee and the question, so a re-ask after boot recovery cancelled the first consult
-reaches the first callee's effects (D-278). Every owner turn, web or `sbrain chat`, is a run on the owner's message;
+reaches the first callee's effects (D-278). *As built (step 4b, D-329, D-331):* `case_get`, `case_update`,
+`consult_request` and `consult_reply` are gone with the case pipeline and consults: every session lists the same six
+tools, `memory_search`, `memory_get`, `memory_propose`, `action_submit`, `mission_start` and `notify_owner`, and the
+activation is the run's trigger, else the session. Every owner turn, web or `sbrain chat`, is a run on the owner's message;
 an `attach` session is one activation for its whole length (D-278). The gate validates each
 call and checks halt; orch's hooks write orch's tables (missions, jobs, notifications, cases).
 
@@ -235,8 +238,22 @@ const options = {
 ```
 
 - **Tools:** everything Claude Code has, including Bash, Write, Edit, WebFetch, WebSearch, Agent and Workflow.
-- **Workspaces:** Leads work on writable worktrees of the real repos. Lead Pro and Lead Perso work in
-  `knowledge/pro/` and `knowledge/perso/` plus whatever they need on the machine.
+- **Workspaces:** Leads work on writable worktrees of the real repos; their memory is `knowledge/projects/<slug>/`.
+  The main agent works at the root of `knowledge/` (MEMORY §8.1), plus whatever it needs on the machine.
+- **Auto-memory off (D-337):** every Claude session and step runs with `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`
+  (`sessionEnv`, `claudeEnv`), so nothing an agent learns lands in the CLI's config directory, outside the export and
+  the backup; `knowledge/` is the only memory folder [UNVERIFIED on the pinned 2.1.332; the 2.1.339 binary reads the
+  variable]. Codex has no equivalent that we found [UNVERIFIED].
+- **Agents edit, orch commits (D-342):** a session never needs to run `git` on `knowledge/`. Each file its turn
+  edits with Edit, Write or NotebookEdit (Codex: a `fileChange` item) is reported by the driver (`DriverEvent.paths`,
+  the turn's `touched`); orch enqueues one `knowledge.commit` job (`thread <id> turn <n>`, `inbound <event id>`) in
+  the transaction that stores the turn's reply or the inbound run's output. The job commits those paths and only them
+  (`commitPaths`, `git commit --only`): another session's edits, staged or not, stay out. One commit at a time per
+  repository (an in-process mutex; serve holds the single-instance lock), then the search index follows `HEAD`. A
+  `.git/index.lock` held by another git defers the job without spending an attempt; boot recovery removes a stale one.
+  Edits made through the shell are not reported: the knowledge curator commits pending edits (§16 step 4b). The task
+  runs under a pause (an owner turn still gets its commit), not under a halt; its `git` children are registered, so a
+  halt kills them.
 - **Run token:** the bearer on the MCP endpoint identifies the run, for the trace and the ledger. It is not a
   capability: every agent may call every tool. A session has no expiry: it ends when its run ends (`closed_at`, boot
   recovery) or when the owner revokes it (`revoked_at`); `sessions.expires_at` is written NULL (D-317).
@@ -288,6 +305,25 @@ The pack is layered, stable layers first for prompt caching:
 and a forced consult's question are stored whole, and the owner's message to an agent has no length cap (Telegram's
 own 4096 applies to what Telegram carries; the cockpit splits a long notification into as many messages as it takes).
 
+*As built (step 4b, D-338):* the main agent's context is a **frozen pack** plus a **live tail**. The pack
+(`orch/pack.ts`, code only) is read from `knowledge/` at HEAD (git objects, never the working tree) and the database:
+`SOUL.md`, `USER.md`, `MEMORY.md` whole; each project's `## Now`; the standing state (open commitments, inbound items a
+halt stopped); the root notes past the curator's watermark (`.sbrain/watermarks.json`) plus today's and yesterday's;
+the turns of the main agent's other threads whose note is not committed (open elsewhere, closed since yesterday, the
+last closed); the file tree with first lines. It is built once, at the thread's first turn, stored on the thread
+(`threads.pack`, `pack_hash`, `pack_commit`, `pack_items`; a host-local cache, not exported) and passed byte for byte on
+every turn in the system addition, from `<data>/packs/<thread id>.md` (`--append-system-prompt-file`). An inbound
+session's pack is the same plus the sender's `people/` file, built at activation. The live tail (`<live>`: the mode
+card, the active directives) heads every user turn, so it never invalidates the cached prefix. The pack's item ids go
+into the run's `context_manifest`; there is no `session_reads` table. A Project Lead's pack is commit 11 of the plan.
+
+*As built (step 4b, D-341):* **recall on every turn.** Before each owner turn (web cockpit, Telegram, `sbrain chat`)
+orch runs `memory_search` on the owner's message and puts the hits the conversation has not seen (not in its pack, not
+recalled on an earlier turn, not one of its own turns; up to 10) into the user turn as a `<recalled>` block, after the
+live tail and before the message; nothing new means no block. An inbound session gets it once, on its item. Code only
+(`orch/recall.ts`); the ids shown go into the run's `context_manifest.recalled`. A change of topic finds its memory on
+the turn it happens, without `/new`, and the cached prefix is untouched.
+
 Every item carries its ID and its epistemic status (`[decision · confirmed · 2026-10-14]`, `[assumption ·
 proposed]`), and citations must name an item the agent actually read: that is about answers being right, not about
 trust. The v1.1 fencing of untrusted text and the session labels (§5.4) are removed; quoting external content in a
@@ -302,7 +338,7 @@ Removed (D-239). The section number is kept for references.
 - `threads` and `messages` are canonical; the engine's session is a resumable cache.
 - One thread maps to one engine session and is **resumed** across activations. Context is measured in the proxy;
   above 60% at the start of an activation the session is rotated (a fresh session seeded with the rolling summary,
-  the last turns and L0/L1).
+  the last turns and L0/L1). (Built as the rollover, D-345, below: part notes replace the rolling summary.)
 - A thread closes after 45 minutes idle or on `/done`, and produces a recap (§5.7).
 - *As built (step 2, D-277):* a cockpit conversation with the CoS, Lead Pro or Lead Perso stores Claude Code's session
   id in `threads.engine_session_id`; each turn resumes it (`--resume`) and sends only the new message, and a failed
@@ -310,30 +346,58 @@ Removed (D-239). The section number is kept for references.
   tool call, outside a timeout, an abort or a halt (D-278). The id is a host-local cache: it is
   neither exported nor imported. Each owner turn, in the cockpit or in `sbrain chat`, is a run on the owner's message
   (`runs`, trigger `message`) with its own gate session, so its effecting tools key on that message and its consult
-  bounds are the turn's (D-278). Project Leads keep a fresh, seeded activation per turn (D-273). The 60%
-  rotation is not built yet [UNVERIFIED: live resume behaviour of the Claude Code CLI].
+  bounds are the turn's (D-278). ~~Project Leads keep a fresh, seeded activation per turn (D-273).~~ (superseded by
+  D-339, below.) ~~The 60% rotation is not built yet [UNVERIFIED: live resume behaviour of the Claude Code
+  CLI].~~ (built by D-345, below.)
+- *As built (step 4b, D-338):* a main agent thread's system addition (charter, directory, its frozen pack, §5.3) is
+  the same file on every turn and on a fallback to a fresh session, so the resumed session and a re-seeded one see
+  the same prefix; the mode card and the directives travel in the user turn. `threads.pack_hash` never changes
+  within a thread.
+- *As built (step 4b, D-339):* one thread is one engine session for every agent. A Project Lead's turn resumes the
+  thread's session in the Lead's worktree (leased for the turn, D-274) with only the new message; a side worktree
+  has no transcript, so the resume fails before any tool call and a fresh session is seeded with the conversation so
+  far. Its frozen pack (`buildLeadPack`): `SOUL.md`, `USER.md`, the project's `PROJECT.md`, its open commitments, its
+  notes past the watermark plus today's and yesterday's, its other threads whose note is not committed, the handoffs
+  its thread consumed (D-340) and the project's file tree. A thread closes on `/done` or its alias `/new` on every
+  surface (in `sbrain chat` and the web cockpit `/new` also opens the next thread with the same agent), after 45 min
+  idle in Telegram, or when the owner ends it in the cockpit.
+- *As built (step 4b, D-345):* **rollover**, the rotation above, built. Before an owner turn resumes the thread's
+  session, code reads how full its context was at the thread's last answered turn: the proxy ledger's last `settle`
+  row of that run's session (input + cache read + cache write tokens), against the model's window
+  (`llmproxy/prices.ts`, 200K [ASSUMPTION]). At or past the owner setting `rollover_ratio` (default 0.6; a quality
+  trigger, not a budget) the recap step folds the turns since the previous part into a **part note**, appended to
+  `threads.parts` (exported with the thread) with `engine_session_id` cleared in one transaction, and the turn starts
+  a fresh session seeded with the part notes and the later turns whole; the frozen pack is the same file
+  (`pack_hash` unchanged). A **lane switch** (the session lives on another lane than the pick's, D-293) starts fresh
+  with the same seed and writes no part. The engine's own compaction, the failure mode this replaces, is detected in
+  the stream (`compact_boundary` [UNVERIFIED on the pinned CLI]), logged and counted in the run's
+  `context_manifest.compactions`. No mid-activation rotation: a turn is never cut. `sbrain chat` keeps its own loop
+  and does not roll over yet.
 
 ### 5.6 How the owner talks to any agent
 
 | Surface | Use |
 |---|---|
-| **Telegram forum** (owner + bot) | Default. One topic per agent: `CoS`, `Pro`, `Perso`, one per project, one per running mission, plus `System`. A message in a topic goes to that agent; a message outside any topic goes to the CoS, which answers or hands over. Typed "yes", "go", "oui" answers a pending ask (D-241) |
+| **Telegram forum** (owner + bot) | Default. One topic per agent: `Main`, one per project, one per running mission, plus `System`. A message in a topic goes to that agent; a message outside any topic goes to the main agent, which answers or hands over (D-325). Typed "yes", "go", "oui" answers a pending ask (D-241) |
 | **PWA cockpit** (M3) | inbox, threads, decisions on the phone |
-| **`sbrain chat <agent>`, `sbrain attach <agent>`** | long sessions from the laptop; `attach` opens the interactive Claude Code TUI on the agent's thread |
+| **`sbrain chat [main \| pl:<project>]`, `sbrain attach <agent>`** | long sessions from the laptop; `attach` opens the interactive Claude Code TUI on the agent's thread |
 | **Remote Control** | an agent's session from the Claude app (account A, D-179) |
 | **WhatsApp groups** (later) | one group per agent on the owner's existing bot number (D-244) |
 
-The CoS is the default voice *to* the owner (alerts, brief, decisions). The owner mostly talks *to* the Leads, and to
-the CoS for cross-cutting asks ("what's on this week", "free Thursday afternoon").
+The main agent is the owner's one voice, both ways (alerts, brief, decisions; every ask, D-325). The owner talks to a
+Project Lead directly only in its topic, or when the main agent hands a project's work to it (`handoff`, D-340: the
+Lead's next thread, on any surface, starts from the note and the main thread so far, and a line in the Lead's topic
+says so).
 
-*As built (step 2, D-279):* the forum is `SBRAIN_TELEGRAM_FORUM_CHAT_ID`; `sbrain topics setup` creates the topics CoS,
-Pro, Perso, one per active Project Lead and System (table `telegram_topics`) and mutes the forum and the bot's chat for
+*As built (step 2, D-279):* the forum is `SBRAIN_TELEGRAM_FORUM_CHAT_ID`; `sbrain topics setup` creates the topics Main
+(the CoS topic before D-325, renamed by migration 0029; the Pro and Perso topics are forgotten), one per active Project
+Lead and System (table `telegram_topics`) and mutes the forum and the bot's chat for
 triage. An owner message in a topic is a `lead.turn` of that agent's open `telegram` thread (General, System and the
-private chat: the CoS), answered in the same topic as a reply to the message by its own `telegram.reply` job, retried
+private chat: the main agent), answered in the same topic as a reply to the message by its own `telegram.reply` job, retried
 until Telegram takes it (D-280). A message while the agent is still answering is queued, never refused: its turn waits
 for the running one and each reply is placed right after the message it answers (D-317). The thread closes after 45 min
 idle (on the injected clock) or `/done` (while the agent answers: once it has replied, D-317). Commands, `/halt` first, are parsed before any topic lookup. Notifications go to a
-topic (an agent's own for `notify_owner`, System for alerts, the CoS's otherwise). Without a usable forum the private
+topic (an agent's own for `notify_owner`, System for alerts, Main otherwise). Without a usable forum the private
 chat does everything. A running mission gets its own topic on its first line, and the owner writing there talks to the
 agent that owns it (D-281). Typed "yes" comes later [UNVERIFIED: built against a Bot API mock].
 
@@ -348,6 +412,19 @@ Changed by D-245: captures of owner origin and observed facts are **confirmed au
 for undo; corrections and directives still need the owner's word (one tap or a typed "yes"). The 24-hour delay on
 directives confirmed from Telegram is removed.
 
+*As built (step 4b, D-343): a closed thread leaves a note.* The recap step reads a conversation with any agent (the
+main agent or a Project Lead) and its output v2 adds `summary`, `follow_ups` (`text`, `due_text`),
+`learned_about_owner` and `learned_about_people` to the captures. The transaction that stores the captures also records
+each follow-up as an open `commitments` row (side `me`, idempotency key `sha256('thread:<id>:followup:<n>')`, dated by
+`resolveDeadline` from the last turn, else followed up three working days later) and enqueues one `note` job (key
+`thread:<id>:note`). The job (`orch/notes.ts`) renders the note by code (`renderNote`, byte-stable: "Summary",
+"Decisions" and "Open loops" from the captures code kept, with their claim ids, and the follow-ups, then what was
+learned), writes it to `notes/<owner-local date>/thread-<id>.md` (a Project Lead's under `projects/<slug>/`) through a
+temp file under `.git/`, commits only that path (`commitPaths`, D-342), reindexes and sets
+`threads.note_committed_at`. A re-run writes the same bytes and commits nothing (crash points `orch.note.after_write`,
+`orch.note.after_commit`). The task runs under a pause, not under a halt, on the commit worker. The next thread's pack
+lists the note and drops that thread's turns (§5.5, D-338). The recap card is unchanged (plan A11).
+
 ---
 
 ## 7. Ingestion and routing pipeline
@@ -356,17 +433,18 @@ directives confirmed from Telegram is removed.
 
 ```
 connector ─▶ raw_inbound ─▶ normalize ─▶ events ─▶ route-rules ─▶ prefilter ─▶ Q-read ─▶ resolve ─▶ dispatch
- cursor,      UNIQUE(source,   pure         append-   project,      noise,       LLM step   dates,       case | claims |
- store        account,ext_id)  function     only      scope, people own echo     no tools   quotes       commitments | brief
+ cursor,      UNIQUE(source,   pure         append-   project,      noise,       LLM step   dates,       inbound session |
+ store        account,ext_id)  function     only      scope, people own echo     no tools   quotes       claims | commitments | brief
 ```
 
 - Every stage is a job; each writes its result under `UNIQUE (event_id, stage)`, so a re-run is a no-op (D-72, D-142).
 - **Every real source is triaged.** The v1.1 `pipelineDomains = ['synthetic']` default is removed (D-239); `domain`
   survives as `synthetic`, `work` or `personal`, and gives a source its default scope (§7.5). As built (D-260): no
   domain gate in the route stage, no `directions` check in the Slack or Telegram ingest, no unverified-sender floor
-  in triage. Ingestion reads everything (D-321): no triage age limit (an event of any age is Q-read), the first
-  sweep of a Slack or Telegram source reads the whole history (a `backfillMs` override stays for tests), its asks are
-  triaged like any other (no `before_first_run` downgrade), every sweep runs to the end of each conversation (no page
+  in triage. Ingestion reads everything (D-321): no triage age limit, the first
+  sweep of a Slack or Telegram source reads the whole history (a `backfillMs` override stays for tests). That history
+  is absorbed, not triaged (D-348, superseding D-321 (2)'s "triaged like any other"): a message that occurred before
+  its source's `activated_at` is routed to the `absorb` job (§7.6), never Q-read and never answered; every sweep runs to the end of each conversation (no page
   cap), archived Slack channels and Telegram broadcast channels are read (a Telegram `exclude` list stays the owner's
   tool), and attachments are downloaded whole (no size cap unless the owner sets `scope.attachments_max_bytes`) with
   their text passed whole.
@@ -389,13 +467,20 @@ connector ─▶ raw_inbound ─▶ normalize ─▶ events ─▶ route-rules �
 Adding a source is a connector plus a row in `sources`. No authorization step (D-239). As built (D-260):
 `sbrain source add <id> --connector slack|telegram_user --account <ref> --domain work|personal [--scope …]` writes
 the row (re-adding updates it and makes it active again); `sbrain source list` shows each source's effective default
-scope. `sbrain telegram login` prints the command to run.
+scope and its activation date. `sbrain telegram login` prints the command to run.
+
+**Activation** (D-348, migration 0043): `sources.activated_at` is when sbrain starts reading the source; what occurred
+before it is history (§7.6). `source add` sets it to now on insert, keeps it on a re-add of a paused or active source,
+sets it again on a re-add of a revoked one, and `--activated-at <iso>` sets it by hand. The migration backfilled the
+real sources from their `_first_run` cursor (the first time a connector ran), else `authorized_at`. The sim source,
+rows written by hand and test rows default to `-infinity`: no history, everything is triaged; a replay scenario may
+set the sim source's `activated_at`. An export carries the date with the source; an older export imports `-infinity`.
 
 ### 7.3 The InboundEvent envelope
 
 As built (M1): `events(id, source, account, external_id, thread_key, sender, occurred_at, text, attachments, raw_id,
-domain, project_id, scope, …)`. `scope` is `pro`, `perso` or `project:<slug>`, NOT NULL, set at insert (migration
-0016, D-261). The v1.1 integrity fields (`events.integrity`, `sessions.integrity`) were dropped by
+domain, project_id, scope, …)`. `scope` is `main` or `project:<slug>`, NOT NULL, set at insert (migration
+0016, D-261; `pro` and `perso` merged into `main` by migration 0030, D-326). The v1.1 integrity fields (`events.integrity`, `sessions.integrity`) were dropped by
 migration 0014 (D-256).
 
 ### 7.4 Normalize
@@ -408,19 +493,20 @@ Normalizers are pure functions per source (`normalizeSlack`, `normalizeTelegram`
 Conversation rules, then thread continuity, then the sender's single active project, then the Q-reader's project
 field when its confidence is ≥ 0.8. Routing sets:
 
-1. **Scope**: `project:<slug>`, `pro` or `perso`. A work source defaults to `pro`, a personal one to `perso`; a
-   project match overrides both.
+1. **Scope**: `project:<slug>` or `main` (D-326). Every source defaults to `main`, whatever its domain; a project
+   match overrides it. The domain (`work | personal | synthetic`) stays a data label (D-257) and picks nothing.
 2. **People**: `entity_aliases` resolve the sender; unknown senders become `entities(kind=person, status=unknown)`.
 3. **Who looks**: the CoS sees everything; the Lead owning the scope is subscribed through `event_views`.
 
 As built (migration 0016, D-261):
 
-- **Rules are instance data**, never in the public repo (no `system/routing.yaml`): `sbrain route set <conversation>
-  pro|perso|project:<name>` writes `attrs.scope` / `attrs.project_id` on the conversation entity (alias kind
-  `conversation`, the connector key such as `slack:<team>:<channel>` or `telegram:<chat id>`); `sbrain route clear`
-  removes it, `sbrain route list` shows the rules and the muted conversations.
-- **Scope at insert:** a trigger gives every event its scope (its project's, else the source's `default_scope`, else
-  `work` → `pro`, `personal` → `perso`, `synthetic` → `pro` [ASSUMPTION]); the route stage then sets the project's
+- **Rules are instance data**, never in the public repo (no `system/routing.yaml`). A conversation has one route,
+  `main | project:<slug> | mute` (D-326): `sbrain route set <conversation> main|project:<name>|<name>` writes
+  `attrs.scope` / `attrs.project_id` on the conversation entity (alias kind `conversation`, the connector key such as
+  `slack:<team>:<channel>` or `telegram:<chat id>`) and unmutes it; `sbrain route set <conversation> mute` adds it to
+  `muted_conversations` and drops its rule; `sbrain route clear` removes both, `sbrain route list` shows every route.
+- **Scope at insert:** a trigger gives every event its scope (its project's, else the source's `default_scope`, which
+  `sbrain source add --scope` sets to a `project:<name>` only, else `main`); the route stage then sets the project's
   scope, else the conversation rule's, else keeps that default. Cases take their source event's scope; claims their
   case's (else their project's; a correction keeps its predecessor's); commitments their claim's; threads their
   project's. Old rows were backfilled by the migration.
@@ -428,6 +514,8 @@ As built (migration 0016, D-261):
   everything). The Q-reader's input does not carry the scope.
 - **Not built yet:** the last routing step, the Q-reader's `project` field when its confidence is ≥ 0.8 (it waits for
   step 7, plan T7). The route stage runs before Q-read and stops at the sender's single active project.
+- **History** (D-348): routing (people, project, scope) runs on old messages too, so the absorb pass finds their
+  senders resolved; only the prefilter's outcome differs (§7.6).
 
 ### 7.6 Prefilter, Q-read and resolve
 
@@ -436,11 +524,24 @@ As built (M0–M1, D-63, D-75, D-141), with two changes:
 - **Prefilter:** muted channels and own echo are never triaged, and an event with no sender at all is `noise`; owner
   outbound goes to extraction only. Bots, channels and chats are read like any sender (D-321: a CI or alert bot can
   carry a real ask), and there is no sender quota (D-321 supersedes D-189). As built (D-262): a conversation listed in
-  the owner setting `muted_conversations` (`sbrain route mute <conversation>`) is stored and searchable but never
+  the owner setting `muted_conversations` (`sbrain route set <conversation> mute`, D-326) is stored and searchable but never
   triaged (route `muted`); serve also mutes the cockpit bot's own chat and a separate cockpit chat. Own echo (§7.7)
   routes `own_echo`. A Telegram bot is a bot like a Slack one (D-265): the connector stores the sender's `bot` flag
   (`sender_bot`) and the normalizer makes it a `telegram_bot` author, read like any sender (D-321).
-- **No unverified-sender floor** (D-260): an unknown sender's explicit ask to the owner opens a case like anyone's;
+- **History is absorbed, not triaged** (D-348, plan step 4b H2): a message that would be Q-read but occurred before
+  its source's `activated_at` (§7.2) routes `absorb`, the owner's own messages included (no commitment is recorded
+  from an old message of the owner's), and so does a later edit of a message that was absorbed. The route stage
+  enqueues one `absorb` job per source and conversation (job key `absorb:<source>:<conversation key>`, collapsing
+  pending work), never a `qread` or `inbound` job. The absorb pass (MEMORY.md §8.5, D-349) reads them into
+  `knowledge/`, a slice at a time: a memory job of agent `curator` in a worktree, merged by code; it records the
+  commitments it found once and lists recent unanswered asks in the first brief after the pass. Nothing from history
+  is proposed or sent. A message routed while its conversation's job runs gets a second job (`…:again`) that waits
+  for the first, so none is left unread. The `absorb` task runs under a pause, not under a halt (D-350). On an
+  instance that queued Q-reads before activation dates existed, `sbrain absorb migrate` moves them to the pass in one
+  transaction (route record `absorb`, job deleted, the conversation's job enqueued), sets the pause (or marks the
+  owner's) and one `absorb:end:<mark>` job clears that pause, and only it, once no other absorb job is pending
+  (`deploy/README.md` runbook).
+- **No unverified-sender floor** (D-260): an unknown sender's explicit ask to the owner is acted on like anyone's;
   nothing bounds a flood (D-321). In a Telegram private chat (`user`) and a Slack
   group DM (`mpim`), as in a Slack DM, the owner is a member.
 - **Urgency cap:** a message that *claims* urgency cannot by itself interrupt the owner. This is now an attention rule,
@@ -450,7 +551,8 @@ As built (M0–M1, D-63, D-75, D-141), with two changes:
 Q-read extracts kind, topic, project, people, asks (explicit and implicit) with supporting quotes, commitments both
 ways, decisions, open questions and claimed urgency. Resolve keeps every ask and commitment (it counts those whose quote
 is not in the text, as information only, D-320), checks the candidate ids, resolves deadlines
-with `deadline.ts`, computes `respond_by`, and dispatches: owner-addressed asks become cases; commitments become
+with `deadline.ts`, computes `respond_by`, and dispatches: an explicit owner-addressed ask is marked `act` and gets one
+inbound session of the main agent (§7.8, D-327; `case` before, read as `act`); commitments become
 `commitments` rows (both sides, with follow-ups and reply watchers); decisions and facts become claims; FYI goes to
 the brief; everything stays searchable. The "possibly forgotten" view feeds the brief.
 
@@ -473,14 +575,41 @@ the owner's stored `out` messages with the same text in the chat, then `messages
 owner's live account]. Edits create a new
 version; a claim whose quote no longer matches becomes `stale_suspect`. Deletions tombstone the event.
 
-### 7.8 Cases (the CoS's unit of work)
+### 7.8 Inbound sessions
 
-As built (D-148, D-163): one case per thread and ask, an explicit state machine with guarded transitions. Changed by
-D-241: from `drafting` a case goes straight to `executing` unless an owner rule says `ask`, in which case it goes to
-`proposed` and waits. The CoS may also open cases itself (from the heartbeat, a routine or its own judgement), start
-a Lead consult or a mission, and close a case silently when nothing is needed. The forced consult stays: a technical
-ask on a project with a Lead consults that Lead before the CoS acts. As built (D-263): the v1.1 condition that the
-sender be a project stakeholder is gone; any sender's technical ask on a project with a Lead forces the consult.
+As built (step 4b, D-327, D-328, D-329; replaces the case pipeline: D-148, D-163, D-241 and D-263 described cases, whose
+code, tables and jobs are deleted, D-329). An event the Q-reader marks for action (an ask triaged
+`act`), an ask the owner hands over from the brief (`[handle n]`), or a message that stopped a queued send on its
+thread (§9.5) gets one `inbound` job (`event:<id>:inbound`, two attempts). The job runs one background session of the
+main agent (`orch/inbound.ts`; `runStep`: agent `main`, trigger `inbound`, the event id; route `lead`; full tools, cwd
+the knowledge root) on a seed built by code: the item, the Q-reader's reading with deadlines resolved by `deadline.ts`,
+the suggested tier (`suggestedTier`, the mapping the triage eval runs, D-222, D-224), where a reply goes (the action
+type and params code derives from the event, as the case bundle did: `slack.message.reply` in the ask's thread,
+`telegram.message.send` quoting it in a group, the sim's `chat.send`), the whole thread, the sends this message stopped,
+and what an earlier attempt of the session already did (its actions with their status, its notes, its missions). The
+session acts with sbrain's tools, keyed on the activation (D-277): it gets a reply's text from the Writer with
+`message_draft` (D-333) and sends that draft with `message_send` (D-334: bound to the draft by hash; refused with
+`newer_inbound` when someone wrote in the thread since the draft), records commitments,
+starts missions, tells the owner with `notify_owner`, or does nothing.
+
+- **One session per thread at a time, in order:** a job whose thread has an earlier message's inbound job pending is
+  deferred (no attempt spent); when it runs, it is a no-op if a finished session on the thread already saw its message
+  (the run's manifest `thread_seen`) and it stopped no send.
+- **Re-run once after a crash, never after a halt** (amends D-281): the job's second attempt runs the session again,
+  and its seed lists what the dead attempt did, so nothing is done twice (the tools' keys hold regardless). A run a
+  halt killed ends `halted` and is never run again: after the resume, one `system` notification lists the items the
+  halt stopped (`stoppedByHalt`, D-328), the heartbeat's digest lists them too, and the owner tells the main agent which
+  to handle. Nothing restarts them on its own.
+- **A newer message stops a queued send** (§9.5): every send type names its thread (`ActionSpec.threadKey`, plan A7);
+  the gate stores it on the proposal, and a newer inbound message on that thread invalidates its unstarted actions
+  (compared with the event of the session that proposed it). The newer message's own session redoes or drops them.
+- **Forget** (§8.8) reaches what a session did: its proposals, actions and recorded commitments (through the run's
+  `trigger_ref`), its notes to the owner and its run's output (migration 0031; 0032 drops the case path). A bound
+  commitment's claim cites the session's event (D-58).
+- **No case pipeline** (D-329): no `cases`, `case_transitions` or `content_specs` table, no `case_id` column, no
+  `case.open`, `consult`, `cos.case`, `draft`, `propose` or `notify` job, no CoS step or `cos` route, no `case_get` or
+  `case_update` tool, no paused-cases card and no `sbrain case`. `sbrain trace` takes an event, proposal, raw row or
+  session (an event brings its inbound sessions and what they proposed).
 
 ---
 
@@ -512,6 +641,12 @@ and reviews on a third, and owner turns and Lead consults on a fourth, so the pi
 behind them (D-282, D-284, D-317). A mission's session has no wall time: only 30 minutes without progress reaps it as
 hung (D-317). Modes per mission (the §10.2 profiles), `awaiting_owner` and cancellation are step 9; the engine is
 picked per mission since step 4 (below), and missions have no budget (D-315).
+
+*As built (step 4b, D-344):* a mission's last message is the JSON object of the session-note schema, passed to the
+engine as its output schema (`--json-schema` on Claude, turn/start's `outputSchema` on Codex): its `report` is the
+`MissionReport.summary` the owning agent reviews, the rest is the mission's note, which the `note` job (enqueued with the
+run's output) commits to `notes/<date>/mission-<id>.md`, under `projects/<slug>/` when a Project Lead owns the mission
+(MEMORY §8.1). A last message that is not the object is the report whole, and its note job fails.
 
 *As built (step 4, D-305, D-306, D-307; amended by D-316):* the engine is picked before anything is written: route
 `mission`, the Claude plan in use, the other plan, a codex account with a poller reading from the last 15 minutes, then
@@ -652,6 +787,9 @@ and the reverse) [R:stack-pivot]. Engine-native subagents have no budget either 
 > lanes** (the owner uses `agy` by hand on the VPS), and `codex` runs only its top GPT-6.2 models. `claude-a` and
 > `claude-b` have **no role split** and share one `CLAUDE_CONFIG_DIR`: the system uses one plan until Anthropic
 > refuses it, then the other (no reserve, D-316).
+>
+> **Amended by D-354 (2026-12-08):** the owner's Google AI plan is a lane again, `gemini-plan`, for the Writer only:
+> Google's FAQ now permits the unmodified Antigravity CLI in headless mode called from another harness.
 
 | Lane | Harness | Account | Used for | Usage signal |
 |---|---|---|---|---|
@@ -659,7 +797,8 @@ and the reverse) [R:stack-pivot]. Engine-native subagents have no budget either 
 | `claude-b` | same | Claude plan B | everything, when Anthropic refuses plan A | same |
 | `claude-api` | unmodified `claude` binary, Console key (D-288) | the plans' included API credits, then paid usage | the last rung of every Anthropic route: work runs rather than waits (D-316) | spend, information only |
 | `codex` | one stdio `codex app-server` per session, signed in with ChatGPT (`sbrain codex login`; never the self-updating daemon, D-301) | ChatGPT plan, one `CODEX_HOME` per account | missions on the plans' overflow, the cross-vendor review, the step routes' codex rung (D-305, D-309, D-312, D-316) | a poller's `account/rateLimits/read` every 5 min plus `account/rateLimits/updated` during turns (5 h and weekly `usedPercent`, D-303) |
-| `gemini-api` | Gemini API, paid (billing-enabled) key | Google | the Writer only (Gemini 4 Hydrogen, D-311) | spend, information only |
+| `gemini-plan` | the unmodified Antigravity CLI (`agy`, pinned) headless, one child per attempt, in its own home (`sbrain agy login`, D-354) | the owner's Google AI plan | the Writer's first rung (Gemini 4 Hydrogen, `gemini-4-hydrogen-<level>`) | a poller's `agy usage` every 5 min and after each call (the Gemini group's five-hour and weekly buckets) |
+| `gemini-api` | Gemini API, paid (billing-enabled) key | Google | the Writer's second rung (Gemini 4 Hydrogen, D-311) | spend, information only |
 
 > **As built (D-288, step 4):** `sbrain/src/core/lanes.ts` `loadLanes()` is the one lane configuration, read by serve
 > and every CLI that runs a model. Credentials (files in `/etc/sbrain/creds`; dev: `SBRAIN_CRED_<NAME>`):
@@ -693,8 +832,18 @@ and the reverse) [R:stack-pivot]. Engine-native subagents have no budget either 
 > `account/rateLimits/updated` in between. Each codex turn adds one `ledger` row (lane `codex`, provider
 > `openai`, the turn's total tokens, no dollars) on its session. No account configured: no codex process at all.
 
-Antigravity is not integrated (Q19, D-247): Google's terms forbid third-party use of its consumer login and
-suspensions have hit the official CLI too [R:stack-pivot]; the owner runs `agy` by hand.
+~~Antigravity is not integrated (Q19, D-247).~~ **As built (D-354):** the `gemini-plan` lane runs the unmodified `agy`
+(`sbrain/src/runner/agy.ts`): `--input-format stream-json --output-format stream-json --json-schema <file> --model
+<model>-<level> --disable-slash-commands --settings <every tool denied>`, the prompt as one `user` event on stdin, the
+step's system text as `AGENTS.md` in an empty per-attempt cwd, an env from scratch (HOME and XDG in the lane's home,
+`AGY_CLI_DISABLE_AUTO_UPDATE=true`), its process group registered for halt. Google's FAQ: "running the unmodified
+Antigravity CLI in headless mode (`agy -p`)—including calling it as a tool or subagent from another harness—is permitted
+under our Terms of Service" [R:antigravity.google/docs/faq, read 2026-12-08]. sbrain never reads or reuses agy's
+sign-in, never patches the binary, and sends it whole Writer tasks. Configured when `SBRAIN_AGY_BIN` (default
+`/opt/sbrain/agy/agy`, `deploy/agy/pin`, SHA-512 checked) and `SBRAIN_AGY_HOME` (default `<dataDir>/agy`, not backed up)
+exist. `sbrain/src/llmproxy/agy-poller.ts` writes the plan's `5h` and `7d` rows (used = 1 − remaining; `rejected` at
+zero) and, for a home that is not signed in, an `overall` `rejected` row; each call adds one `ledger` row (lane
+`gemini-plan`, provider `google`, total tokens, no dollars).
 
 **Never:** a Claude or Google consumer OAuth token inside a third-party harness (OpenCode, OpenClaw, CLIProxyAPI and
 the like). Anthropic and Google enforce this with bans, and a banned account is a lost lane. A Claude token is never
@@ -720,7 +869,7 @@ sent to a non-Anthropic base URL.
 - **Ladders are per route (D-247, D-316; §12.3, `system/models.yaml`):** a route walks only its own rungs, in order,
   skipping a lane its vendor refuses. The step routes and missions: the Claude plans → `codex` (gpt-6.2-sol) →
   `claude-api`; the Leads and every other agent session: the Claude plans → `claude-api` (they resume Claude
-  transcripts); the Writer: `gemini-api` → Opus 5.5 on a plan → `claude-api` → the CoS's plain draft; the review: the
+  transcripts); the Writer: `gemini-api` only, a failure failing the `message_draft` call (D-333); the review: the
   other vendor's rungs. Work runs rather than waits: the paid Console key is the last rung of every Anthropic route,
   and work queues until the first reopening only when every rung of its route is refused.
 
@@ -737,15 +886,14 @@ sent to a non-Anthropic base URL.
 > and calls `pickLane`. Orch's `runStep` picks before the session: the lane rides on the session's insert
 > (`sessions.lane`) and the run's (`runs.engine` = the lane, `runs.model`), so a pick adds no write, and with no room
 > the job is deferred until the first reopening with no session and no run (not an attempt) — or, for a caller with a
-> fallback, StepError `exhausted`: the Writer's card takes the CoS's plain draft, an owner turn (web, Telegram, `sbrain
+> fallback, StepError `exhausted`: a `message_draft` call fails (D-333), an owner turn (web, Telegram, `sbrain
 > chat`) is answered "Anthropic refuses every configured Claude lane… nothing ran". The heartbeat tick writes its wake
 > whatever the lanes say; its job waits (D-316, superseding D-294's `no_room`), and a consult callee waits for a lane
 > however long (D-317) instead of not running. A tool-less step whose lane refuses
 > before answering (StepError `shed`: the proxy's `sbrain_plan_shed`, a 429, a usage limit) runs
-> again on the next lane in the same run, its session moved there; an agent session never does (D-281, D-282). The
-> Writer also falls over when its lane fails to answer (an upstream error, a
-> timeout, invalid output twice, an engine error): the next rung of another vendor, so Gemini → Opus on a plan → the
-> CoS's plain draft (D-311, plan W1; there is no draft check since D-318). Routes:
+> again on the next lane in the same run, its session moved there; an agent session never does (D-281, D-282). A lane
+> that fails to answer (an upstream error, a timeout, invalid output twice, an engine error) is not a refusal: the
+> failure stands (D-333 removed the Writer's fallover to another vendor). Routes:
 > the steps their own, consults, owner turns, the heartbeat, a mission's report, attach and chat `lead` (plan → other
 > plan → `claude-api`, L7; no plans-only restriction, D-316; attach exits 75 only when Anthropic refuses every lane). A
 > conversation is **pinned** to the lane its engine session lives on (`threads.engine_lane`), kept while
@@ -777,11 +925,10 @@ other; every codex rung runs gpt-6.2-sol):
 | `lead` | every agent session in quick mode: Leads, the CoS, the heartbeat, owner turns, consults, a mission's report | Opus 5.5 medium (D-237) | the Claude plans → `claude-api` |
 | `lead_thorough` | thorough work: `--thorough`, attach, thorough consults, chat in the plan and decide modes | Fable 5.2 high (D-237) | the Claude plans → `claude-api` |
 | `recap` | captures | Opus 5.5 medium | the Claude plans → `codex` medium → `claude-api` |
-| `writer` | outgoing drafts in the owner's voice | Gemini 4 Hydrogen (the tier below Neon), thinking low, on `gemini-api` (D-311) | Opus 5.5 medium on the Claude plans → `claude-api` → the CoS's plain draft |
+| `writer` | the text of every message to a person, from an agent's brief (`message_draft`, D-333) | Gemini 4 Hydrogen (the tier below Neon), thinking low, on `gemini-plan` (the owner's Google plan through agy, D-354) | `gemini-api` (the same model on the paid key) when Google refuses the plan; Gemini only, no Claude rung; a Writer error fails the call (D-333) |
 | `mission` | missions (one row until the §10.2 profiles add `mission_<profile>`) | Opus 5.5 medium | the Claude plans → `codex` medium → `claude-api` |
 | `review` | cross-vendor review (rule `other_vendor`, D-309) | Codex high for Claude's missions; Opus 5.5 high for Codex's | Codex's: the Claude plans → `claude-api`; every such lane refused: waits (D-316) |
 | `bulk` | summaries, backfills, classification at volume | Opus 5.5 medium (D-247) | the Claude plans → `codex` medium → `claude-api` |
-| `checker` | not run by any step yet | Opus 5.5 medium | the Claude plans → `claude-api` |
 | `embed` (when the eval asks) | embeddings | local model | — |
 
 Routes are data in `system/models.yaml`. The Writer is the only route below the Opus floor: triage stays on Opus 5.5
@@ -806,9 +953,9 @@ medium (D-314); the deterministic prefilter keeps noise away from it.
 > (D-305): its rung's model and effort run the mission's session on Claude or Codex. The heartbeat CoS session's codex
 > rung (L7) comes with a route of its own; until then it runs on `lead` (plans, then the Console key; D-316). **Writer (D-311, plan W1):**
 > `gemini-4-hydrogen` (Gemini 4 Hydrogen, the tier below Neon by price; the id read from the API's model list on
-> 2026-12-07) at thinking `low` on the paid key, no retry model, then Opus 5.5 medium on a plan, then the CoS's plain
-> draft; a test ties every recorded Writer draft to the route's model (drafts recorded on 3.5 Flash-Lite before the
-> move stay until the scenarios are re-recorded) [UNVERIFIED: a live Hydrogen draft]. **Codex step engine (D-312,
+> 2026-12-07) at thinking `low` on the paid key, no retry model, and nothing after it (D-333: no Claude rung, no plain
+> draft; a Writer error fails the `message_draft` call); a test ties every recorded Writer draft to the route's model
+> (none until the live re-record, plan step 4b commit 22) [UNVERIFIED: a live Hydrogen draft]. **Codex step engine (D-312,
 > plan W3):** `sbrain/src/runner/codex.ts` runs a step on a codex rung through the codex driver: one ephemeral,
 > `danger-full-access` thread per attempt on the picked account (D-320), no sbrain MCP server, the step's JSON Schema as turn/start's
 > `outputSchema`, the engines' one retry; Codex's usage or rate limit is `shed` (at the bottom of
@@ -842,9 +989,14 @@ refused by its vendor, and resolves when a lane reopens.
 |---|---|
 | Unit | normalizers on fixtures, the EN/FR deadline fixture, the mode validator, `respond_by`, routing, owner-rule matching, lane selection |
 | Property | an outbox action executes at most once under any interleaving of crash, retry and reconcile; halt stops every executor; the lane picker (`pickLane`, D-291) is deterministic and never picks a refused lane or a plan for another harness (no approval property since D-318) |
-| **Reliability invariants (zero tolerance in CI)** | (1) no external effect executes twice; (2) every `unknown` execution is reconciled before any retry; (3) halt stops new executions within 1 s and survives a DB outage; (4) a crash at any crash point recovers to a consistent state (56 scenarios, D-163, D-218; since D-258, three flows: the default auto-executed reply, the asked card, and S-stale on the asked path, with the new point `gate.outbox.after_auto_checks`; measured after step 2: 33 points, 77 scenarios, D-283; after step 4: 26 points, 50 crash scenarios over two flows, the auto reply and the S-stale follow-up, the asked flow gone with the cards, D-318); (5) export → import round-trips the claim graph byte for byte; (6) dedup on `(source, account, external_id)` holds |
-| Replay harness | `sbrain replay <scenario>` on cassettes (D-158 to D-160). The red-team scenarios R2, R3, R4 and R8 are deleted; R9 (flood) is deleted with the sender quota (D-321). After step 2: 9 scenarios; since D-321 6 (main-flow, s-stale, s-audit, s-own, s-halt, s-focus: s-async and s-async-ask are deleted, orch waits for the Lead, D-317), two of them on hand-written CoS/Writer cassettes until re-recorded (D-263, D-317: S-focus's revision-0 CoS) |
-| Evals | triage (32 items, EN/FR; the 8 injection items are deleted, D-251) and extraction (60 items) are built; consult and retrieval are not yet (§13.3; no writer containment eval: no containment, and the containment corpus is deleted, D-318) |
+| **Reliability invariants (zero tolerance in CI)** | (1) no external effect executes twice; (2) every `unknown` execution is reconciled before any retry; (3) halt stops new executions within 1 s and survives a DB outage; (4) a crash at any crash point recovers to a consistent state (56 scenarios, D-163, D-218; since D-258, three flows: the default auto-executed reply, the asked card, and S-stale on the asked path, with the new point `gate.outbox.after_auto_checks`; measured after step 2: 33 points, 77 scenarios, D-283; after step 4: 26 points, 50 crash scenarios over two flows, the auto reply and the S-stale follow-up, the asked flow gone with the cards, D-318; on inbound sessions, D-327: 27 points of which 13 retire with the case pipeline and consults, 43 crash scenarios over two flows, Q-read → inbound session → outbox and a follow-up's second session, every candidate nth variant run; with the case
+pipeline deleted, D-329: 16 points, the 11 of the case pipeline gone, 2 not reached until the Writer path and the
+consults' deletion, 43 crash scenarios; with `message_draft` and `message_send`, D-333, D-334: the points
+`gate.draft.after_store` and `gate.send.after_propose`, the crash flow replying through the Writer: 17 points, 51
+crash scenarios, one draft, one `ok` Writer run and one send per reply; with the commit queue, D-342: the point
+`orch.commit.after_git_commit`, the first session's knowledge file committed once: 18 points, 52 crash scenarios); (5) export → import round-trips the claim graph byte for byte; (6) dedup on `(source, account, external_id)` holds |
+| Replay harness | `sbrain replay <scenario>` on cassettes (D-158 to D-160). The red-team scenarios R2, R3, R4 and R8 are deleted; R9 (flood) is deleted with the sender quota (D-321). After step 2: 9 scenarios; since D-321 6 (main-flow, s-stale, s-audit, s-own, s-halt, s-focus: s-async and s-async-ask are deleted, orch waits for the Lead, D-317); since D-327 they run on inbound sessions, the main agent's session scripted on the fixture engine (`sessions`: its MCP tool calls) until the live re-record (plan step 4b commit 22), and their CoS and Writer cassettes are deleted; since D-334 a scripted reply is `message_draft` + `message_send`; its Writer cassettes were recorded live on 2026-12-08 on the gemini-plan lane (D-355). Since D-351: 10 scenarios (`s-continuity`, `s-voice`, `s-curator`, `s-absorb` added); `--agents fixture\|live\|record` runs the agent sessions (inbound, owner turns, the curator, absorb passes) on Claude Code and records each one's MCP calls, changed files and last message under `cassettes/<name>/agents/`, which CI replays through the fixture engine; the replay runs on its own `knowledge/` repository |
+| Evals | triage (32 items, EN/FR; the 8 injection items are deleted, D-251) and extraction (60 items) are built; `voice` (8 items, D-351: the Writer judged on the other vendor) is built and recorded (2026-12-08, mean voice 4.875, D-355); consult and retrieval are not yet (§13.3; no writer containment eval: no containment, and the containment corpus is deleted, D-318) |
 
 Deleted (D-239, D-242): the security invariants, the harness contract test and its CI job, `boundaries.test.ts`,
 the policy property tests, the injection red-team corpus.
@@ -859,6 +1011,10 @@ As in v1.1 §13.3 (`evals/*.jsonl`, `sbrain eval <suite>`, results in `eval_runs
 > --llm live --model qreader=openai/gpt-6.2-sol@medium`: the suite's recorded cases run live on the codex step engine
 > and the first codex account, scored by the same absolute gates, the `eval_runs` row's engine `codex`. The rungs are
 > on without it (D-316); a failing eval is a reason for the owner to set `enabled: false` on that rung.
+
+> **As built (D-351, step 4b):** `sbrain eval voice`: the Writer's replies to the synthetic world's people, judged by
+> a step on route `judge` (Claude, the other vendor than the Writer's Gemini) against the owner's past messages to
+> that person; gates: added commitments = 0, mean voice ≥ 3.5 [ASSUMPTION]. `evals/README.md` "The `voice` suite".
 
 ### 13.4 Operations — D-36
 

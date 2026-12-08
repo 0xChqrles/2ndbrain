@@ -15,7 +15,7 @@ export interface ItemOutcome {
   /** The Q-reader's answer as the model gave it (the `runs` row), as the model gave it; null if not run. */
   raw: QReadOutput | null;
   /** The qread stage's triage per kept ask. */
-  asks: { triage: 'case' | 'brief' | 'none'; reason: string; deadline: string | null }[];
+  asks: { triage: 'act' | 'brief' | 'none'; reason: string; deadline: string | null }[];
   /** Items whose quote is not in the text (kept all the same, D-320). */
   unquoted: { asks: number; commitments: number };
   /** The final notification tier of each case's proposal card (notifier policy), in ask order. */
@@ -24,9 +24,9 @@ export interface ItemOutcome {
   error: string | null;
 }
 
-/** decide: some ask opened a case (a decision card); brief: some ask went to the daily brief; silent: neither. */
+/** decide: some ask is acted on (an inbound session, D-327); brief: some ask went to the daily brief; silent: neither. */
 export function tierOf(o: Pick<ItemOutcome, 'asks'>): Tier {
-  if (o.asks.some((a) => a.triage === 'case')) return 'decide';
+  if (o.asks.some((a) => a.triage === 'act')) return 'decide';
   if (o.asks.some((a) => a.triage === 'brief')) return 'brief';
   return 'silent';
 }
@@ -318,6 +318,13 @@ export function formatReport(r: SuiteReport, verbose = false): string[] {
   if (r.confusion) {
     const t: Tier[] = ['decide', 'brief', 'silent'];
     lines.push(`  tiers (expected → got): ${t.map((e) => `${e}→[${t.map((g) => `${g[0]}:${r.confusion?.[e][g] ?? 0}`).join(' ')}]`).join(' ')}`);
+  }
+  for (const v of (r as { voice?: { id: string; draft: string | null; judge: { voice: number; added_commitment: boolean; added_fact: boolean;
+    reason: string } | null; error: string | null }[] }).voice ?? []) {
+    const bad = v.error !== null || v.judge === null || v.judge.added_commitment || v.judge.voice < 3;
+    if (!bad && !verbose) continue;
+    lines.push(`  ${v.id}: ${v.error ?? `voice ${v.judge?.voice}${v.judge?.added_commitment ? ', ADDED COMMITMENT' : ''}${v.judge?.added_fact ? ', added fact' : ''}: ${v.judge?.reason ?? ''}`}`);
+    if (v.draft !== null) lines.push(`      draft: ${JSON.stringify(v.draft.slice(0, 300))}`);
   }
   for (const x of r.results) {
     const tierMiss = x.expected !== undefined && x.expected.tier !== x.got.tier;

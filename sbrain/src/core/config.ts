@@ -18,7 +18,7 @@ export const InstanceConfig = z.object({
   telegramSessionFile: z.string().min(1),
   /** Read-only mirrors of the projects' repos, `<mirrors>/<owner>/<name>`: the Leads' checkout source (§13.4). */
   mirrorsDir: z.string().min(1),
-  /** The owner's knowledge repository (plan A6): the CoS works at its root, Lead Pro in `pro/`, Lead Perso in `perso/`. */
+  /** The owner's knowledge repository (plan A6): the main agent works at its root (D-325). */
   knowledgeDir: z.string().min(1),
 });
 export type InstanceConfig = z.infer<typeof InstanceConfig>;

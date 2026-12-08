@@ -12,9 +12,10 @@ import fc from 'fast-check';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { m0Registry } from '../src/gate/actions.js';
 import { bulkConfirmable, confirmClaims, l0Directives, proposeClaim, rejectClaims } from '../src/gate/claims.js';
-import { getCard, openSession, propose, runOutbox, type GateDeps } from '../src/gate/gateway.js';
+import { openSession, propose, runOutbox, type GateDeps } from '../src/gate/gateway.js';
 import { runMemory } from '../src/cli/memory.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
+import { drafting } from './support/drafts.js';
 
 const deps: GateDeps = {
   registry: m0Registry(),
@@ -45,7 +46,7 @@ describe.skipIf(!TEST_DB_URL)('claims (live database)', () => {
     if (!e) throw new Error('event insert failed');
     return e.id;
   }
-  async function leadSession(opts: { agent?: string; origin?: 'cli' | 'consult' } = {}) {
+  async function leadSession(opts: { agent?: string; origin?: 'cli' | 'event' } = {}) {
     return openSession(db.sql, deps, { agentId: opts.agent ?? 'pl:runtime', domain: 'synthetic', originChannel: opts.origin ?? 'cli' });
   }
   async function insert(actor: string, p: Record<string, unknown>): Promise<string> {
@@ -235,8 +236,8 @@ describe.skipIf(!TEST_DB_URL)('claims (live database)', () => {
   describe('agent proposals through the gate', () => {
     it('any live session may propose (no capability set, D-256); refuses invalid drafts; supersedes only its own agent\'s open proposals', async () => {
       const s = await leadSession();
-      const consultee = await openSession(db.sql, deps, { agentId: 'pl:runtime', domain: 'synthetic', originChannel: 'consult' });
-      expect(await proposeClaim(db.sql, deps, { sessionId: consultee.id, draft: { kind: 'fact', text: 'x' } }))
+      const background = await openSession(db.sql, deps, { agentId: 'pl:runtime', domain: 'synthetic', originChannel: 'event' });
+      expect(await proposeClaim(db.sql, deps, { sessionId: background.id, draft: { kind: 'fact', text: 'x' } }))
         .toMatchObject({ ok: true });
       expect(await proposeClaim(db.sql, deps, { sessionId: s.id, draft: { kind: 'commitment', text: 'x' } })).toMatchObject({ ok: false });
       expect(await proposeClaim(db.sql, deps, { sessionId: s.id, draft: { kind: 'fact', text: 'x', status: 'confirmed' } })).toMatchObject({ ok: false });
@@ -282,19 +283,19 @@ describe.skipIf(!TEST_DB_URL)('claims (live database)', () => {
   describe('bound claims (D-58)', () => {
     it('a send runs without confirming its gate-computed commitment claim; the owner\'s confirm makes it owner_confirmed', async () => {
       const ext = await event('Could we support the new scheduling strategy by Friday?');
-      const [c] = await db.sql<{ id: string }[]>`
-        INSERT INTO cases (domain, thread_key, ask_hash, source_event) VALUES ('synthetic', 'sim:runtime:1', '\\x02', ${ext}) RETURNING id`;
-      const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event', caseId: c?.id ?? null });
-      const r = await propose(db.sql, deps, { sessionId: s.id, caseId: c?.id ?? null, what: 'Alex asks', why: 'Direct ask', recommend: 'Reply',
-        actions: [
+      // The inbound session on the ask (D-327): its run's trigger is the event.
+      const s = await openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
+      await db.sql`INSERT INTO runs (session_id, agent_id, runtime, trigger_kind, trigger_ref, tree_id, prompt_bundle_sha, context_manifest, status)
+                   VALUES (${s.id}, 'cos', 'agent', 'inbound', ${ext}, ${s.treeId}, ${'0'.repeat(64)}, '{}', 'running')`;
+      const r = await propose(db.sql, deps, { sessionId: s.id, what: 'Alex asks', why: 'Direct ask', recommend: 'Reply',
+        actions: await drafting(db.sql, s.id, [
           { type: 'chat.send', params: { channel: 'runtime', thread_key: 'sim:runtime:1', text: 'Yes, by Friday.' } },
           { type: 'commitment.record', params: { side: 'me', text: 'support scheduling strategy X', due_at: '2026-12-04T17:00:00Z', thread_key: 'sim:runtime:1' } },
-        ] });
+        ]) });
       if (!r.ok) throw new Error(r.reason);
       const [bound] = await db.sql<{ claim_id: string }[]>`SELECT claim_id FROM proposal_claims WHERE proposal_id = ${r.proposalId}`;
       expect(await claim(bound?.claim_id ?? '')).toMatchObject({ status: 'proposed', origin: 'untrusted', clean_chain: false });
-      const card = await getCard(db.sql, deps, r.proposalId);
-      expect(card?.text).toContain('support scheduling strategy X');
+      expect(r.cardText).toContain('support scheduling strategy X');
       expect((await runOutbox(db.sql, deps)).map((o) => o.status)).toEqual(['succeeded', 'succeeded']);
       // The owner never saw it (no approval cards, D-318): the bound claim stays proposed (memory truthfulness).
       expect(await claim(bound?.claim_id ?? '')).toMatchObject({ status: 'proposed', current: true });

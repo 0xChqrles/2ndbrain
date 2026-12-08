@@ -6,17 +6,19 @@ import { normalizeSim } from '../conn/sim.js';
 import { normalizeSlack } from '../conn/slack/normalize.js';
 import { normalizeTelegram } from '../conn/telegram/normalize.js';
 import { recordOwnerCommitments } from './memory.js';
+import { enqueueAbsorb } from './absorb.js';
 import { crashPoint } from '../core/crash.js';
 import type { Db } from '../core/db.js';
 import { QReadOutput, type QReadAsk } from '../core/protocol.js';
 import type { JsonObject } from '../core/hash.js';
 import { invalidateByInboundTx } from '../gate/gateway.js';
+import { staleCardsTx } from '../gate/review.js';
+import { reviewHooks } from './review.js';
 import { SLACK_LINK_SQL, slackComparable } from '../gate/slack.js';
-import { syncCases } from './cases.js';
 import { resolveDeadline } from './deadline.js';
 import { DeferJobError, enqueue, PermanentJobError } from './jobs.js';
 import type { QReadCandidates, QReadEvent } from './ports.js';
-import { isScope, projectScope } from './scope.js';
+import { isScope, projectScope } from './routing.js';
 import { getStage, loadOwnerSettings, quoteInText, recordStage, runStep,
   threadMessages, type OrchDeps } from './support.js';
 
@@ -107,7 +109,7 @@ export async function normalizeStage(deps: OrchDeps, rawId: string): Promise<str
   // One transaction (#17): the event, the invalidation it causes and its stage record. A crash between the insert and
   // the invalidation used to store the message without killing the stale cards, and the re-run (which finds the event
   // already there) never invalidated them. The route job may come after: a re-run finds the event and enqueues it.
-  const { eventId, invalidated } = await sql.begin(async (tx) => {
+  const { eventId } = await sql.begin(async (tx) => {
     const inserted = await tx<{ id: string }[]>`
       INSERT INTO events (raw_id, source_id, domain, direction, object_key, object_version, occurred_at, thread_key, text,
                           content_hash, origin, permalink, scope)
@@ -127,6 +129,9 @@ export async function normalizeStage(deps: OrchDeps, rawId: string): Promise<str
     let killed: string[] = [];
     if (inserted.length > 0 && n.direction === 'in' && n.kind !== 'delete') {
       killed = await invalidateByInboundTx(tx, { threadKey: n.threadKey, occurredAt: new Date(n.occurredAt) });
+      // The review cards it makes stale go back to the Writer, and so do the owner's sends it just stopped (D-353).
+      await staleCardsTx(tx, reviewHooks({ now: deps.now, timeZone: deps.gate.timeZone }),
+        { threadKey: n.threadKey, occurredAt: new Date(n.occurredAt), killed });
     }
     await recordStage<NormalizeStage>(tx, id, 'normalize', {
       kind: n.kind, conversation: n.conversation, author: n.author, ...(n.authorName ? { author_name: n.authorName } : {}),
@@ -138,7 +143,6 @@ export async function normalizeStage(deps: OrchDeps, rawId: string): Promise<str
     crashPoint('orch.normalize.after_stage_write'); // inside the transaction: the re-run starts from nothing
     return { eventId: id, invalidated: killed };
   });
-  if (invalidated.length > 0) await syncCases(deps); // their cases go back to the CoS now, not at the next tick
   await enqueue(sql, 'route', { event_id: eventId }, { jobKey: `event:${eventId}:route` });
   return eventId;
 }
@@ -191,7 +195,7 @@ export interface RouteStage extends JsonObject {
    * Absent on records written before migration 0016.
    */
   scope?: string;
-  /** 'qread', or why the event stops here. */
+  /** 'qread', 'absorb' (history, D-348), or why the event stops here. */
   next: string;
 }
 
@@ -299,6 +303,10 @@ export async function routeStage(deps: OrchDeps, eventId: string): Promise<Route
   const done = await getStage<RouteStage>(sql, eventId, 'route');
   if (done) {
     if (done.next === 'qread') await enqueue(sql, 'qread', { event_id: eventId }, { jobKey: `event:${eventId}:qread` });
+    if (done.next === 'absorb') {
+      const norm = await getStage<NormalizeStage>(sql, eventId, 'normalize');
+      if (norm) await enqueueAbsorb(sql, { source: (await loadEvent(sql, eventId)).source_id, conversation: norm.conversation.key });
+    }
     return done;
   }
   const e = await loadEvent(sql, eventId);
@@ -366,22 +374,31 @@ export async function routeStage(deps: OrchDeps, eventId: string): Promise<Route
     : (e.text ?? '').trim() === '' ? 'empty'
     : 'qread';
   // An edit of a message already read (§7.7: an edit is a new version of the same object) is stored and shown in its
-  // thread, but not Q-read again: a corrected typo would otherwise open a second case on the same ask, and the sender
-  // would get two replies (D-284 (10)). A case still drafting sees the edit in its thread; a live bundle on the
-  // thread was already invalidated by the edit's arrival (newer inbound).
+  // thread, but not Q-read again: a corrected typo would otherwise start a second inbound session on the same
+  // ask, and the sender would get two replies (D-284 (10)). A session still running sees the edit in its thread; a
+  // queued send on the thread was already invalidated by the edit's arrival (newer inbound).
+  // History (D-348): a message from before the source's activation is absorbed into knowledge/ by the `absorb` job,
+  // never Q-read, the owner's own included; so is a later edit of a message that was absorbed.
+  if (next === 'qread') {
+    const [h] = await sql<{ history: boolean }[]>`
+      SELECT e.occurred_at < s.activated_at AS history FROM events e JOIN sources s ON s.id = e.source_id WHERE e.id = ${eventId}`;
+    if (h?.history === true) next = 'absorb';
+  }
   if (next === 'qread' && norm.kind === 'edit') {
-    const [read] = await sql`
-      SELECT 1 FROM events o JOIN event_stages s ON s.event_id = o.id AND s.stage = 'route'
+    const [read] = await sql<{ next: string }[]>`
+      SELECT s.result->>'next' AS next FROM events o JOIN event_stages s ON s.event_id = o.id AND s.stage = 'route'
       WHERE o.source_id = ${e.source_id} AND o.object_key = ${e.object_key} AND o.id <> ${eventId}
-        AND s.result->>'next' IN ('qread', 'edited', 'sender_quota') LIMIT 1`; // sender_quota: rows from before D-321
-    if (read) next = 'edited';
+        AND s.result->>'next' IN ('qread', 'edited', 'sender_quota', 'absorb') -- sender_quota: rows from before D-321
+      ORDER BY (s.result->>'next' = 'absorb') DESC LIMIT 1`;
+    if (read) next = read.next === 'absorb' ? 'absorb' : 'edited';
   }
   const result = await recordStage<RouteStage>(sql, eventId, 'route', {
     author_id: author?.id ?? null, author_status: author?.status ?? null, conversation_id: conv?.id ?? null,
     channel: norm.conversation.title ?? null, owner_member: ownerMember, project_id: projectId, method, scope, next,
   });
-  crashPoint('orch.route.after_stage_write'); // restart: the re-run finds the record and enqueues qread
+  crashPoint('orch.route.after_stage_write'); // restart: the re-run finds the record and enqueues qread or absorb
   if (result.next === 'qread') await enqueue(sql, 'qread', { event_id: eventId }, { jobKey: `event:${eventId}:qread` });
+  if (result.next === 'absorb') await enqueueAbsorb(sql, { source: e.source_id, conversation: norm.conversation.key });
   return result;
 }
 
@@ -392,13 +409,14 @@ export interface QReadAskResult extends JsonObject {
   addressee: 'owner' | 'owner_likely' | 'group' | 'other';
   deadline: string | null;
   deadline_unparsed: string | null;
-  triage: 'case' | 'brief' | 'none';
+  /** `act`: an inbound session handles it (D-327; `case` in records written before, read as `act`). */
+  triage: 'act' | 'brief' | 'none';
   reason: string;
 }
 
 export interface QReadStage extends JsonObject {
   skipped: string | null;
-  /** The event is the owner's own message: its commitments are recorded, its asks never open a case. */
+  /** The event is the owner's own message: its commitments are recorded, its asks are never acted on. */
   owner_message?: boolean;
   output: JsonObject | null;
   /** Asks and commitments whose quote is not in the text, kept all the same (information only, D-320). */
@@ -411,8 +429,10 @@ export async function qreadStage(deps: OrchDeps, eventId: string): Promise<QRead
   let stage = await getStage<QReadStage>(sql, eventId, 'qread');
   if (!stage) {
     stage = await recordStage<QReadStage>(sql, eventId, 'qread', await classify(deps, eventId));
-    crashPoint('orch.qread.after_stage_write'); // restart: the re-run reads the record (no model call), enqueues case.open
+    crashPoint('orch.qread.after_stage_write'); // restart: the re-run reads the record (no model call), enqueues inbound
   }
+  // A record written before D-327 says `case` for `act`.
+  stage = { ...stage, asks: stage.asks.map((a) => ((a.triage as string) === 'case' ? { ...a, triage: 'act' as const } : a)) };
   // The owner's own commitments (S-own): recorded once, silently; the record is idempotent on its own stage.
   const owned = stage.output === null ? [] : QReadOutput.parse(stage.output).commitments.filter((k) => k.who === 'owner');
   if (stage.owner_message === true && owned.length > 0) {
@@ -421,12 +441,33 @@ export async function qreadStage(deps: OrchDeps, eventId: string): Promise<QRead
     await recordOwnerCommitments(sql, { eventId, commitments: owned, occurredAt: e.occurred_at, timeZone, windows,
       domain: e.domain, scope: e.scope, projectId: e.project_id, threadKey: e.thread_key });
   }
-  for (const a of stage.asks) {
-    if (a.triage === 'case') {
-      await enqueue(sql, 'case.open', { event_id: eventId, ask: a.index }, { jobKey: `event:${eventId}:case:${a.index}` });
-    }
-  }
+  // One inbound session per event (D-327): for an ask marked for action, or for a message that stopped a queued send
+  // on its thread (the normalize stage's `invalidated`): the stopped reply is that session's to redo or drop.
+  const norm = await getStage<NormalizeStage>(sql, eventId, 'normalize');
+  if (stage.asks.some((a) => a.triage === 'act') || (norm?.invalidated.length ?? 0) > 0) await enqueueInbound(sql, eventId);
   return stage;
+}
+
+/** The `inbound` job of an event, once while pending (A3, D-327): a re-run after its crash point is a second attempt. */
+export async function enqueueInbound(sql: Db, eventId: string): Promise<void> {
+  await enqueue(sql, 'inbound', { event_id: eventId }, { jobKey: `event:${eventId}:inbound`, maxAttempts: INBOUND_ATTEMPTS });
+}
+
+/** Attempts of an `inbound` job: once more after a crash, never after a halt (orch/inbound.ts; D-327). */
+export const INBOUND_ATTEMPTS = 2;
+
+const H = 3_600_000;
+
+/**
+ * The tier an inbound item suggests (the seed of its session, and the triage eval): `interrupt` when its resolved
+ * deadline is under 4 h away or the Q-reader read it as `urgent`, else `decide`. A suggestion only: the notifier
+ * grants an interrupt by its own rule. A forwarded message always suggests `decide`: its text, and so its deadline, is
+ * not the sender's (D-224). Pure, so the eval (src/cli/eval/) runs the same mapping (D-222).
+ */
+export function suggestedTier(deadline: Date | null, urgent: boolean, now: Date, forwarded = false): 'interrupt' | 'decide' {
+  if (forwarded) return 'decide';
+  const soon = deadline !== null && deadline.getTime() - now.getTime() < 4 * H;
+  return soon || urgent ? 'interrupt' : 'decide';
 }
 
 async function classify(deps: OrchDeps, eventId: string): Promise<QReadStage> {
@@ -455,7 +496,7 @@ async function classify(deps: OrchDeps, eventId: string): Promise<QReadStage> {
   };
 
   const output = await runStep(deps, { agent: 'qreader', runtime: 'step', triggerKind: 'event', triggerRef: eventId,
-    treeId: eventId, caseId: null, domain: e.domain,
+    treeId: eventId, domain: e.domain,
     manifest: { event: eventId, candidates: { projects: projects.length, people: people.length } }, pick: { route: 'qreader' } },
   (auth) => deps.steps.qreader.classify(event, candidates, auth),
   (out) => QReadOutput.parse(out) as unknown as JsonObject);
@@ -501,9 +542,9 @@ export function addresseeOf(hint: QReadAsk['addressee_hint'], route: Pick<RouteS
 }
 
 /**
- * The triage rule (§7.6 dispatch): a case only for an explicit request or question that code finds addressed to the
- * owner, from any sender (the unverified-sender floor of SEC-08/D-68 is gone, D-260: real senders are created
- * `unverified` and open cases like anyone). Implicit and owner-likely asks go to the brief.
+ * The triage rule (§7.6 dispatch): `act` (an inbound session, D-327) only for an explicit request or question that
+ * code finds addressed to the owner, from any sender (the unverified-sender floor of SEC-08/D-68 is gone, D-260: real
+ * senders are created `unverified` and are handled like anyone). Implicit and owner-likely asks go to the brief.
  */
 function triage(a: QReadAsk, index: number, q: QReadOutput, route: RouteStage, occurredAt: Date, timeZone: string,
   mentionsOwner: boolean): QReadAskResult {
@@ -514,5 +555,5 @@ function triage(a: QReadAsk, index: number, q: QReadOutput, route: RouteStage, o
   if (q.kind !== 'request' && q.kind !== 'question') return { ...base, triage: 'none', reason: `kind:${q.kind}` };
   if (addressee !== 'owner') return { ...base, triage: 'brief', reason: `addressee:${addressee}` };
   if (a.explicitness !== 'explicit') return { ...base, triage: 'brief', reason: 'implicit' };
-  return { ...base, triage: 'case', reason: a.addressee_hint === 'group' ? 'group_ask_on_owner_project' : 'explicit_ask_to_owner' };
+  return { ...base, triage: 'act', reason: a.addressee_hint === 'group' ? 'group_ask_on_owner_project' : 'explicit_ask_to_owner' };
 }

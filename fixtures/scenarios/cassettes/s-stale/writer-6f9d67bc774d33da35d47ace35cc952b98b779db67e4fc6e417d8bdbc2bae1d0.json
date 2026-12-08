@@ -1,0 +1,22 @@
+{
+  "v": 1,
+  "agent": "writer",
+  "route": "writer",
+  "key": "6f9d67bc774d33da35d47ace35cc952b98b779db67e4fc6e417d8bdbc2bae1d0",
+  "output": {
+    "v": 1,
+    "text": "Yes, we can support the new scheduling strategy by Friday."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 11702,
+    "outputTokens": 32,
+    "cacheReadTokens": 0,
+    "cacheWriteTokens": 0,
+    "thinkingTokens": 224,
+    "durationMs": 4001,
+    "provider": "google",
+    "model": "gemini-4-hydrogen-low"
+  },
+  "recorded_at": "2026-12-08T18:40:29.168Z"
+}

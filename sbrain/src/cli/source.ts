@@ -2,11 +2,10 @@
 // conversations without SQL.
 //
 //   sbrain source add <id> --connector slack|telegram_user --account <ref> --domain work|personal
-//                     [--scope pro|perso|project:<name>] [--read-scope <json>]
+//                     [--scope project:<name>] [--read-scope <json>] [--activated-at <iso>]
 //   sbrain source list
-//   sbrain route set <conversation> pro|perso|project:<name>|<name>   scope (and project) of one conversation
-//   sbrain route clear <conversation>                                  back to the source's default
-//   sbrain route mute|unmute <conversation>                            never triage it (owner setting muted_conversations)
+//   sbrain route set <conversation> main|project:<name>|<name>|mute   its route (D-326): one value per conversation
+//   sbrain route clear <conversation>                                  back to the source's default, unmuted
 //   sbrain route list
 
 import { parseArgs } from 'node:util';
@@ -18,21 +17,22 @@ import { listConversationRoutes, resolveRouteTarget, setConversationRoute } from
 import { CONVERSATION_KEY } from './settings.js';
 
 export const SOURCE_USAGE = `usage: sbrain source add <id> --connector ${SOURCE_CONNECTORS.join('|')} --account <ref> --domain work|personal
-                         [--scope pro|perso|project:<name>] [--read-scope <json>]
+                         [--scope project:<name>] [--read-scope <json>] [--activated-at <iso>]
        sbrain source list
   --account: slack <team id>/<user id> (optional: filled from auth.test with the slack-user-token credential, and
   checked against it when given); telegram_user the Telegram user id \`sbrain telegram login\` printed.
-  --scope: the default scope of its events (else work → pro, personal → perso). Re-adding a source updates it and
-  makes it active again.
+  --scope: the default scope of its events (else main). Re-adding a source updates it and makes it active again.
   --read-scope: optional connector settings; telegram_user {"exclude": [<chat id>, …]} chats never read (every other
   chat is, broadcast channels included); any connector {"attachments_max_bytes": n} a per-file download cap (none
-  by default).`;
+  by default).
+  --activated-at: when sbrain starts reading the source (default: now for a new or revoked source, kept on a re-add).
+  Messages from before it are history: absorbed into knowledge/, never triaged or answered (D-348).`;
 
-export const ROUTE_USAGE = `usage: sbrain route set <conversation> pro|perso|project:<name>
+export const ROUTE_USAGE = `usage: sbrain route set <conversation> main|project:<name>|mute
        sbrain route clear <conversation>
-       sbrain route mute|unmute <conversation>
        sbrain route list
-  <conversation> is a connector key: slack:<team>:<channel>, telegram:<chat id> (see sbrain trace on one of its events).`;
+  <conversation> is a connector key: slack:<team>:<channel>, telegram:<chat id> (see sbrain trace on one of its events).
+  mute: its messages are stored and searchable, never triaged. A route replaces the previous one; clear removes it.`;
 
 interface Io {
   out: (l: string) => void;
@@ -45,7 +45,8 @@ export async function runSource(argv: readonly string[], sql: Sql, io: Io,
   if (sub === 'list') {
     const rows = await listSources(sql);
     for (const r of rows) {
-      io.out(`${r.id}  ${r.connector}  ${r.account_ref}  ${r.domain} → ${r.default_scope}  ${r.status}`);
+      io.out(`${r.id}  ${r.connector}  ${r.account_ref}  ${r.domain} → ${r.default_scope}  ${r.status}`
+        + `  activated ${r.activated_at?.toISOString() ?? '-'}`);
     }
     if (rows.length === 0) io.out('no sources');
     return 0;
@@ -58,7 +59,7 @@ export async function runSource(argv: readonly string[], sql: Sql, io: Io,
   try {
     parsed = parseArgs({ args: [...rest], allowPositionals: true, strict: true, options: {
       connector: { type: 'string' }, account: { type: 'string' }, domain: { type: 'string' }, scope: { type: 'string' },
-      'read-scope': { type: 'string' } } });
+      'read-scope': { type: 'string' }, 'activated-at': { type: 'string' } } });
   } catch (e) {
     io.err(`${(e as Error).message}\n${SOURCE_USAGE}`);
     return 64;
@@ -96,8 +97,16 @@ export async function runSource(argv: readonly string[], sql: Sql, io: Io,
       return 64;
     }
   }
+  let activatedAt: Date | undefined;
+  if (v['activated-at'] !== undefined) {
+    activatedAt = new Date(v['activated-at']);
+    if (!/^\d{4}-\d{2}-\d{2}/.test(v['activated-at']) || Number.isNaN(activatedAt.getTime())) {
+      io.err('--activated-at is an ISO 8601 date or time, e.g. 2026-12-05T09:00:00Z');
+      return 64;
+    }
+  }
   const input = sourceInputOf({ id: positionals[0], connector: v.connector, accountRef, domain: v.domain,
-    defaultScope: v.scope ?? null, ...(readScope ? { readScope } : {}) });
+    defaultScope: v.scope ?? null, ...(readScope ? { readScope } : {}), ...(activatedAt ? { activatedAt } : {}) });
   if (typeof input === 'string') {
     io.err(input);
     return 64;
@@ -119,8 +128,8 @@ function sourceInputOf(o: Record<string, unknown>): AddSourceInput | string {
   if (!(SOURCE_CONNECTORS as readonly unknown[]).includes(o['connector'])) return `--connector is one of ${SOURCE_CONNECTORS.join(', ')}`;
   if (o['domain'] !== 'work' && o['domain'] !== 'personal') return '--domain is work or personal';
   const s = o['defaultScope'];
-  if (s !== null && (typeof s !== 'string' || !/^(pro|perso|project:[a-z0-9][a-z0-9_-]{0,31})$/.test(s))) {
-    return '--scope is pro, perso or project:<name>';
+  if (s !== null && (typeof s !== 'string' || !/^project:[a-z0-9][a-z0-9_-]{0,31}$/.test(s))) {
+    return '--scope is project:<name> (every source defaults to main)';
   }
   return o as unknown as AddSourceInput;
 }
@@ -131,13 +140,11 @@ export async function runRoute(argv: readonly string[], sql: Sql, io: Io): Promi
     const routes = await listConversationRoutes(sql);
     for (const r of routes) io.out(`${r.key} → ${r.scope ?? '-'}${r.project ? ` (project ${r.project})` : ''}`);
     const muted = await mutedList(sql);
-    for (const k of muted) io.out(`${k} muted`);
+    for (const k of muted) io.out(`${k} → mute`);
     if (routes.length === 0 && muted.length === 0) io.out('no routing rules');
     return 0;
   }
-  const arity = sub === 'set' ? 1 : 0;
-  if (!['set', 'clear', 'mute', 'unmute'].includes(sub ?? '') || key === undefined || extra.length > 0
-    || (arity === 1) !== (target !== undefined)) {
+  if ((sub !== 'set' && sub !== 'clear') || key === undefined || extra.length > 0 || (sub === 'set') !== (target !== undefined)) {
     io.err(ROUTE_USAGE);
     return 64;
   }
@@ -145,28 +152,25 @@ export async function runRoute(argv: readonly string[], sql: Sql, io: Io): Promi
     io.err(`not a conversation key: ${key}\n${ROUTE_USAGE}`);
     return 64;
   }
-  if (sub === 'set' || sub === 'clear') {
-    const t = sub === 'set' ? await resolveRouteTarget(sql, target ?? '') : null;
-    if (sub === 'set' && t === null) {
-      io.err(`not a scope or a known project: ${target} (pro, perso, project:<name>; sbrain project add registers one)`);
-      return 64;
-    }
-    await setConversationRoute(sql, key, t);
-    io.out(t === null ? `${key}: rule cleared (the source's default scope)` : `${key} → ${t.scope}`);
-    return 0;
+  const mute = target === 'mute';
+  const t = sub === 'set' && !mute ? await resolveRouteTarget(sql, target ?? '') : null;
+  if (sub === 'set' && !mute && t === null) {
+    io.err(`not a route or a known project: ${target} (main, project:<name>, mute; sbrain project add registers one)`);
+    return 64;
   }
+  // One route per conversation: a scope rule and a mute never stand together.
   const before = await mutedList(sql);
-  const after = sub === 'mute' ? [...new Set([...before, key])] : before.filter((k) => k !== key);
-  if (after.length === before.length && after.every((k, i) => k === before[i])) {
-    io.out(`${key}: already ${sub === 'mute' ? 'muted' : 'not muted'}`);
-    return 0;
+  const after = mute ? [...new Set([...before, key])] : before.filter((k) => k !== key);
+  if (after.length !== before.length) {
+    const r = await setOwnerSetting(sql, { key: 'muted_conversations', value: after as JsonValue, actor: 'owner:cli', channel: 'cli' });
+    if (!r.ok) {
+      io.err(`not changed: ${r.reason}`);
+      return 1;
+    }
   }
-  const r = await setOwnerSetting(sql, { key: 'muted_conversations', value: after as JsonValue, actor: 'owner:cli', channel: 'cli' });
-  if (!r.ok) {
-    io.err(`not changed: ${r.reason}`);
-    return 1;
-  }
-  io.out(`${key}: ${sub === 'mute' ? 'muted (stored, never triaged)' : 'unmuted'}`);
+  await setConversationRoute(sql, key, t);
+  io.out(sub === 'clear' ? `${key}: route cleared (the source's default scope)`
+    : mute ? `${key} → mute (stored, never triaged)` : `${key} → ${t?.scope ?? ''}`);
   return 0;
 }
 

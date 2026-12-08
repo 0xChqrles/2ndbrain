@@ -3,14 +3,12 @@
   "about": "S-own (ROADMAP.md §15.1; MEMORY.md §8.4; M2): the owner writes two promises in #runtime. Each becomes an observed owner commitment, silently: no case, no card. The dated one ('tomorrow', Tue 10:02 Paris) is due Wed 18:00 (end of business day); the undated one gets a follow-up three working days later (Fri 09:30, the first decision window). Both are claims with origin owner and a clean chain, from the event and its verbatim quote.",
   "refs": ["ROADMAP.md §15.1 S-own", "§15.6 M2", "MEMORY.md §8.4", "D-21", "D-67"],
   "start": "2026-12-01T09:02:00Z",
-  "lead": null,
   "steps": [
     { "say": { "name": "numbers", "as": "me", "channel": "runtime", "text": "I'll send Sam the benchmark numbers tomorrow" } },
     { "say": { "name": "flaky", "as": "me", "channel": "runtime", "text": "I'll look into the flaky test" } },
     { "expect": {
       "name": "two observed owner commitments, nothing on the phone",
       "qread": { "of": "numbers", "triage": [] },
-      "cases": 0,
       "cards": 0,
       "tiers": [],
       "commitments": { "count": 2, "side": "me", "due": ["2026-12-02T17:00:00Z", null],

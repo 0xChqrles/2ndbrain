@@ -1,12 +1,12 @@
 // The cockpit's forum topics (ARCHITECTURE §5.6, INTERFACE §11, plan A10; D-279). One forum supergroup holds the owner
 // and the bot (an admin that may manage topics); it has one topic per agent and one for system alerts:
 //
-//   CoS (`cos`) · Pro (`lead:pro`) · Perso (`lead:perso`) · one per Project Lead (`pl:<project>`, titled <project>) · System
+//   Main (`main`) · one per Project Lead (`pl:<project>`, titled <project>) · System
 //
 // `sbrain topics setup` checks the forum, creates the topics that are missing (createForumTopic) and records them in
 // `telegram_topics`; it also mutes the forum and the bot's private chat for triage (`muted_conversations`, plan T8),
 // since the owner's Telegram account reads both. The cockpit routes an owner message by its topic (none, General or
-// System → the CoS; a mission's → the agent that owns it) and posts a notification in its topic. A running mission
+// System → the main agent; a mission's → the agent that owns it) and posts a notification in its topic. A running mission
 // gets its own topic (`mission:<id>`, titled after its brief) when its first line is delivered (ensureMissionTopic,
 // D-281). This module is the table's only writer.
 
@@ -18,9 +18,12 @@ import type { TelegramApi, TgChat, TgChatMember, TgForumTopic, TgUser } from './
 /** The topic key of system alerts (not an agent). */
 export const SYSTEM_TOPIC = 'system';
 
+/** The main agent's topic key: its agent id (D-325). */
+export const MAIN_TOPIC = 'main';
+
 /** The topics every forum has, in creation order (the System topic comes last). */
 export const FIXED_TOPICS: readonly { key: string; title: string }[] = [
-  { key: 'cos', title: 'CoS' }, { key: 'lead:pro', title: 'Pro' }, { key: 'lead:perso', title: 'Perso' },
+  { key: MAIN_TOPIC, title: 'Main' },
 ];
 
 /** A forum's Bot API chat id: a supergroup's (-100…). */
@@ -45,11 +48,11 @@ export async function topicKeyOf(sql: Db, chatId: number, threadId: number): Pro
   return r?.key ?? null;
 }
 
-/** The message thread id of a topic key in the forum, else the CoS topic's, else null (General). */
+/** The message thread id of a topic key in the forum, else the main agent's topic's, else null (General). */
 export async function topicThreadOf(sql: Db, chatId: number, key: string): Promise<number | null> {
   const rows = await sql<{ key: string; thread_id: number }[]>`
-    SELECT key, thread_id FROM telegram_topics WHERE chat_id = ${chatId} AND key IN (${key}, 'cos')`;
-  return rows.find((r) => r.key === key)?.thread_id ?? rows.find((r) => r.key === 'cos')?.thread_id ?? null;
+    SELECT key, thread_id FROM telegram_topics WHERE chat_id = ${chatId} AND key IN (${key}, ${MAIN_TOPIC})`;
+  return rows.find((r) => r.key === key)?.thread_id ?? rows.find((r) => r.key === MAIN_TOPIC)?.thread_id ?? null;
 }
 
 /** A mission's topic key (orch/missions.ts missionTopic): `mission:<uuid>`. */

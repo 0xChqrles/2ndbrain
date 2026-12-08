@@ -6,9 +6,8 @@
 //                        hold released together arrive as one stack (a header line, then each card)
 //   decide(item, state)  the pure policy (below), property-tested in test/notifier.property.test.ts
 //
-// Every bot-originated Telegram message goes through here (C-18): proposal cards, recap and claim cards, system
-// alerts, late consult replies, what auto actions did, an agent's own message, the held-items stack, the daily brief
-// and the paused-cases card.
+// Every bot-originated Telegram message goes through here (C-18): recap and claim cards, system alerts, an agent's own
+// message, the held-items stack and the daily brief.
 // The only exemption is the cockpit's direct answer to an owner command or tap. An interrupt is granted by a
 // structured rule (who the sender is, the resolved deadline, a system-critical flag set by code) or by an agent's own
 // call (notify_owner urgent, D-322). No daily interrupt cap and no per-window card cap (D-322): the owner's modes,
@@ -320,13 +319,15 @@ export interface NotifyInput {
   /**
    * Plain notifications: what happened, why it matters, what to do (≤ 90 chars each, §11.2); `text`, an agent's own
    * message (kind `agent`), is kept whole (the cockpit splits it into as many Telegram messages as it takes, D-319).
+   * `session`: the agent session that wrote it (notify_owner), so a re-run of its activation is told; `items`: the
+   * event ids a halt-stopped list names (D-327, D-328). Neither is shown.
    */
-  body?: { what: string; why?: string; recommend?: string; text?: string } | null;
+  body?: { what: string; why?: string; recommend?: string; text?: string; session?: string; items?: string[] } | null;
   /** Rows without a proposal, recap or claim are written once per (kind, dedupKey). */
   dedupKey?: string | null;
   /**
    * The Telegram forum topic it goes to (`notifications.topic`: an agent id, D-279); null: the cockpit decides (System
-   * for system alerts, else the CoS).
+   * for system alerts, else the main agent's).
    */
   topic?: string | null;
 }
@@ -346,7 +347,6 @@ interface Row {
   respond_by: Date | null;
   owner_initiated: boolean;
   system_critical: boolean;
-  deadline: Date | null;
   reason: string | null;
 }
 
@@ -374,7 +374,8 @@ export async function notify(deps: NotifierDeps, input: NotifyInput): Promise<{ 
       senderId: input.senderId ?? null, deadline: input.deadline ?? null, respondBy: input.respondBy ?? null, due: false }, st, now);
     const body = input.body ? { what: clip(input.body.what), ...(input.body.why ? { why: clip(input.body.why) } : {}),
       ...(input.body.recommend ? { recommend: clip(input.body.recommend) } : {}),
-      ...(input.body.text ? { text: input.body.text } : {}) } as JsonObject : null;
+      ...(input.body.text ? { text: input.body.text } : {}), ...(input.body.session ? { session: input.body.session } : {}),
+      ...(input.body.items ? { items: input.body.items } : {}) } as JsonObject : null;
     const [r] = await tx<{ id: string }[]>`
       INSERT INTO notifications (proposal_id, recap_id, claim_id, kind, tier, suggested_tier, delivery, deliver_at, badges,
                                  reason, respond_by, sender_id, body, owner_initiated, system_critical, dedup_key, topic)
@@ -414,11 +415,10 @@ export async function deliverRow(deps: NotifierDeps, id: string): Promise<boolea
 
 /** Hands one row to the cockpit; a row the cockpit can't deliver any more (its card died) becomes `log`. */
 async function send(deps: NotifierDeps, id: string): Promise<boolean> {
-  const [n] = await deps.sql<{ id: string; kind: NotificationKind; tier: Tier; proposal_id: string | null; case_id: string | null }[]>`
-    SELECT n.id, n.kind, n.tier, n.proposal_id, p.case_id FROM notifications n LEFT JOIN proposals p ON p.id = n.proposal_id
-    WHERE n.id = ${id}`;
+  const [n] = await deps.sql<{ id: string; kind: NotificationKind; tier: Tier; proposal_id: string | null }[]>`
+    SELECT n.id, n.kind, n.tier, n.proposal_id FROM notifications n WHERE n.id = ${id}`;
   if (!n) return false;
-  const r = await deps.notifier.deliver({ id: n.id, kind: n.kind, tier: n.tier, proposalId: n.proposal_id, caseId: n.case_id });
+  const r = await deps.notifier.deliver({ id: n.id, kind: n.kind, tier: n.tier, proposalId: n.proposal_id });
   if (r.status === 'skipped') {
     await deps.sql`UPDATE notifications SET delivery = 'log', reason = left(${`skipped:${r.reason}`}, 120)
       WHERE id = ${id} AND delivered_at IS NULL`;
@@ -438,17 +438,10 @@ export async function deliverDue(deps: NotifierDeps, limit = 50): Promise<number
   const now = deps.now();
   const plan = await deps.sql.begin(async (tx) => {
     await tx`SELECT pg_advisory_xact_lock(${NOTIFIER_LOCK})`;
-    // A card that died while it waited (decided elsewhere, invalidated, superseded, expired) is logged, not released:
-    // it would only be skipped by the cockpit, and it must not count in a stack line.
-    await tx`
-      UPDATE notifications n SET delivery = 'log', reason = left('skipped:proposal_' || p.status, 120)
-      FROM proposals p
-      WHERE p.id = n.proposal_id AND n.kind = 'proposal' AND p.status <> 'pending' AND n.delivered_at IS NULL
-        AND n.delivery IN ('window', 'held', 'collapsed') AND n.deliver_at <= ${now}`;
     const rows = await tx<Row[]>`
       SELECT n.id, n.kind, n.tier, n.suggested_tier, n.delivery, n.deliver_at, n.delivered_at, n.proposal_id, n.recap_id,
-             n.claim_id, n.sender_id, n.respond_by, n.owner_initiated, n.system_critical, n.reason, c.deadline
-      FROM notifications n LEFT JOIN proposals p ON p.id = n.proposal_id LEFT JOIN cases c ON c.id = p.case_id
+             n.claim_id, n.sender_id, n.respond_by, n.owner_initiated, n.system_critical, n.reason
+      FROM notifications n
       WHERE n.delivered_at IS NULL AND n.delivery IN ('now', 'window', 'held', 'collapsed') AND n.deliver_at <= ${now}
       ORDER BY n.deliver_at, n.id LIMIT ${limit}`;
     if (rows.length === 0) return { deliver: [] as string[], released: [] as string[], heldMode: null as string | null };
@@ -460,7 +453,7 @@ export async function deliverDue(deps: NotifierDeps, limit = 50): Promise<number
       if (r.delivery === 'now') { deliver.push(r.id); continue; }
       const d = decide({ tier: r.suggested_tier ?? r.tier, byAgent: r.kind === 'agent', systemCritical: r.system_critical,
         ownerInitiated: r.owner_initiated,
-        senderId: r.sender_id, deadline: r.deadline, respondBy: r.respond_by, due: true }, st, now);
+        senderId: r.sender_id, deadline: null, respondBy: r.respond_by, due: true }, st, now);
       if (d.delivery === 'now') {
         await tx`UPDATE notifications SET tier = ${d.tier}, delivery = 'now', deliver_at = ${now},
                    badges = coalesce((SELECT array_agg(DISTINCT b) FROM unnest(badges || ${d.badges}::text[]) b), '{}'),

@@ -10,6 +10,7 @@ import { openSession, propose, reconcileStuck, runOutbox, type GateDeps } from '
 import { clearHalt, setHalt } from '../src/gate/halt.js';
 import { evaluate, type EvalCtx, type EvalSession } from '../src/gate/policy.js';
 import { NotSentError, type ActionSpec } from '../src/gate/registry.js';
+import { drafting } from './support/drafts.js';
 import { freshDb, TEST_DB_URL, type FreshDb } from './support/db.js';
 
 const T0 = new Date('2026-12-01T09:00:00Z');
@@ -59,7 +60,8 @@ describe('policy evaluator: halt and schema deny', () => {
   const arbAction = fc.oneof(
     fc.record({
       type: fc.constant('chat.send'),
-      params: fc.record({ channel: fc.constantFrom('general', 'BAD NAME'), thread_key: fc.constantFrom(null, 't'), text: fc.string({ maxLength: 40 }) }),
+      params: fc.record({ channel: fc.constantFrom('general', 'BAD NAME'), thread_key: fc.constantFrom(null, 't'), text: fc.string({ maxLength: 40 }),
+        draft_id: fc.constantFrom('00000000-0000-4000-8000-00000000d0af', 'not-a-draft') }),
     }),
     fc.record({
       type: fc.constant('commitment.record'),
@@ -114,10 +116,13 @@ describe.skipIf(!TEST_DB_URL)('gate (live database)', () => {
     await db.sql`UPDATE executions SET status = 'failed', error = 'test_reset' WHERE status IN ('queued', 'executing')`;
   });
 
+  /** propose, each message to a person given its Writer draft (D-334). */
+  const prop = async (input: Parameters<typeof propose>[2]) =>
+    propose(db.sql, deps, { ...input, actions: await drafting(db.sql, input.sessionId, input.actions) });
   const cos = () => openSession(db.sql, deps, { agentId: 'cos', domain: 'synthetic', originChannel: 'event' });
   const sentCount = async () => Number((await db.sql`SELECT count(*)::int AS n FROM sim_outbox`)[0]?.['n']);
   const card = (actions: { type: string; params: unknown }[]) =>
-    cos().then((s) => propose(db.sql, deps, { sessionId: s.id, caseId: null, what: 'Alex asks if the fix shipped',
+    cos().then((s) => prop({ sessionId: s.id, what: 'Alex asks if the fix shipped',
       why: 'Direct question, due today', recommend: 'Reply yes', actions }));
 
   it('main path: propose → queued at once → execute once, in order (no approval cards, D-318)', async () => {
@@ -130,6 +135,19 @@ describe.skipIf(!TEST_DB_URL)('gate (live database)', () => {
     expect((await runOutbox(db.sql, deps)).map((o) => o.status)).toEqual(['succeeded', 'succeeded']);
     expect(await sentCount()).toBe(before + 1);
     expect(await runOutbox(db.sql, deps)).toEqual([]);
+  });
+
+  it('a message to a person without its Writer draft, or whose text is not the draft\'s, is never sent (D-334)', async () => {
+    const s = await cos();
+    const bare = { sessionId: s.id, what: 'w', why: 'y', recommend: 'r' };
+    expect(await propose(db.sql, deps, { ...bare, actions: [send('no draft')] }))
+      .toMatchObject({ ok: false, denied: [{ seq: 0, reason: 'schema' }] });
+    const [drafted] = await drafting(db.sql, s.id, [send('the draft')]);
+    const p = await propose(db.sql, deps, { ...bare, actions: [{ ...drafted!, params: { ...drafted!.params, text: 'the draft, edited' } }] });
+    if (!p.ok) throw new Error('propose failed');
+    const before = await sentCount();
+    expect(await runOutbox(db.sql, deps)).toEqual([{ actionId: p.actionIds[0], status: 'failed', reason: 'not_sent' }]);
+    expect(await sentCount()).toBe(before);
   });
 
   it('a first message to a recipient never addressed before runs like any other (D-256)', async () => {
@@ -159,24 +177,24 @@ describe.skipIf(!TEST_DB_URL)('gate (live database)', () => {
 
   it('any role may propose (no capability set); unknown actions, bad params and an unavailable executor are denied', async () => {
     const q = await openSession(db.sql, deps, { agentId: 'qreader', domain: 'synthetic', originChannel: 'event' });
-    const base = { sessionId: q.id, caseId: null, what: 'w', why: 'y', recommend: 'r' };
-    expect(await propose(db.sql, deps, { ...base, actions: [send('from the qreader')] }))
+    const base = { sessionId: q.id, what: 'w', why: 'y', recommend: 'r' };
+    expect(await prop({ ...base, actions: [send('from the qreader')] }))
       .toMatchObject({ ok: true, decision: 'allow', status: 'approved' });
     const s = await cos();
     const cbase = { ...base, sessionId: s.id };
-    expect(await propose(db.sql, deps, { ...cbase, actions: [{ type: 'repo.merge', params: {} }] }))
+    expect(await prop({ ...cbase, actions: [{ type: 'repo.merge', params: {} }] }))
       .toMatchObject({ ok: false, denied: [{ reason: 'unknown_action' }] });
-    expect(await propose(db.sql, deps, { ...cbase, actions: [{ type: 'chat.send', params: { channel: 'general', text: 'x', extra: 1 } }] }))
+    expect(await prop({ ...cbase, actions: [{ type: 'chat.send', params: { channel: 'general', text: 'x', extra: 1 } }] }))
       .toMatchObject({ ok: false, denied: [{ reason: 'schema' }] });
     const other = await openSession(db.sql, deps, { agentId: 'cos', domain: 'personal', originChannel: 'event' });
-    expect(await propose(db.sql, deps, { ...base, sessionId: other.id, actions: [send()] }))
+    expect(await prop({ ...base, sessionId: other.id, actions: [send()] }))
       .toMatchObject({ ok: false, denied: [{ reason: 'no_executor_for_domain' }] });
     // No expiry (D-317): a day later the session still proposes; only its close makes it invalid.
     now = new Date(T0.getTime() + 25 * H);
-    expect(await propose(db.sql, deps, { ...cbase, actions: [send()] })).not.toMatchObject({ denied: [{ reason: 'session_invalid' }] });
+    expect(await prop({ ...cbase, actions: [send()] })).not.toMatchObject({ denied: [{ reason: 'session_invalid' }] });
     const closed = await cos();
     await db.sql`UPDATE sessions SET closed_at = now() WHERE id = ${closed.id}`;
-    expect(await propose(db.sql, deps, { ...base, sessionId: closed.id, actions: [send()] }))
+    expect(await prop({ ...base, sessionId: closed.id, actions: [send()] }))
       .toMatchObject({ ok: false, denied: [{ reason: 'session_invalid' }] });
   });
 
@@ -203,11 +221,11 @@ describe.skipIf(!TEST_DB_URL)('gate (live database)', () => {
   });
 
   // ── auto-execution (D-241, D-258): the default path, at most once without an approval ──
-  const auto = (actions: { type: string; params: unknown }[], o: { caseId?: string | null; idem?: string } = {}) =>
-    cos().then((s) => propose(db.sql, deps, { sessionId: s.id, caseId: o.caseId ?? null, what: 'Alex asks if the fix shipped',
+  const auto = (actions: { type: string; params: unknown }[], o: { idem?: string } = {}) =>
+    cos().then((s) => prop({ sessionId: s.id, what: 'Alex asks if the fix shipped',
       why: 'Direct question', recommend: 'Reply yes', actions, ...(o.idem === undefined ? {} : { idem: o.idem }) }));
-  const execs = (proposalId: string) => db.sql<{ authorization_kind: string; authorization_id: string | null; status: string; error: string | null }[]>`
-    SELECT x.authorization_kind, x.authorization_id, x.status, x.error FROM executions x JOIN actions a ON a.id = x.action_id
+  const execs = (proposalId: string) => db.sql<{ authorization_kind: string; status: string; error: string | null }[]>`
+    SELECT x.authorization_kind, x.status, x.error FROM executions x JOIN actions a ON a.id = x.action_id
     WHERE a.proposal_id = ${proposalId} ORDER BY a.seq`;
 
   it('auto: propose queues every member at once; the outbox runs them once, in order, with no approval', async () => {
@@ -217,9 +235,8 @@ describe.skipIf(!TEST_DB_URL)('gate (live database)', () => {
     expect(p).toMatchObject({ decision: 'allow', status: 'approved', deduped: false });
     expect(p.actionIds).toHaveLength(2);
     expect(await execs(p.proposalId)).toEqual([
-      { authorization_kind: 'auto', authorization_id: null, status: 'queued', error: null },
-      { authorization_kind: 'auto', authorization_id: null, status: 'queued', error: null }]);
-    expect(await db.sql`SELECT 1 FROM approvals WHERE proposal_id = ${p.proposalId}`).toHaveLength(0);
+      { authorization_kind: 'auto', status: 'queued', error: null },
+      { authorization_kind: 'auto', status: 'queued', error: null }]);
     expect((await runOutbox(db.sql, deps)).map((o) => o.status)).toEqual(['succeeded', 'succeeded']);
     expect(await runOutbox(db.sql, deps)).toEqual([]);
     expect(await sentCount()).toBe(before + 1);
@@ -232,17 +249,16 @@ describe.skipIf(!TEST_DB_URL)('gate (live database)', () => {
     expect(e?.['payload']).toMatchObject({ decision: 'allow', mode: 'auto' });
   });
 
-  it('auto: a crash re-run of the same case revision returns the same proposal and keys; a dead one is never re-queued', async () => {
-    const [c] = await db.sql<{ id: string }[]>`INSERT INTO cases (domain, thread_key, ask_hash) VALUES ('synthetic', 'auto-dedup', '\x02') RETURNING id`;
-    const a = await auto([send('auto dedup')], { caseId: c?.id ?? null });
-    const b = await auto([send('auto dedup')], { caseId: c?.id ?? null });
+  it('auto: a crash re-run with the same idem returns the same proposal and keys; a dead one is never re-queued', async () => {
+    const a = await auto([send('auto dedup')], { idem: 'auto-dedup' });
+    const b = await auto([send('auto dedup')], { idem: 'auto-dedup' });
     if (!a.ok || !b.ok) throw new Error('propose failed');
     expect(b).toMatchObject({ deduped: true, proposalId: a.proposalId, status: 'approved', actionIds: a.actionIds });
-    expect(await db.sql`SELECT 1 FROM proposals WHERE case_id = ${c?.id ?? null}`).toHaveLength(1);
-    // The halt cancels it before it runs (G6); the same revision proposed again finds it, dead, and queues nothing.
+    expect(await db.sql`SELECT DISTINCT a.proposal_id FROM actions a WHERE a.params->>'text' = 'auto dedup'`).toHaveLength(1);
+    // The halt cancels it before it runs (G6); the same call made again finds it, dead, and queues nothing.
     await setHalt(db.sql, { actor: 'owner:cli' });
     await clearHalt(db.sql, { actor: 'owner:cli' });
-    const again = await auto([send('auto dedup')], { caseId: c?.id ?? null });
+    const again = await auto([send('auto dedup')], { idem: 'auto-dedup' });
     expect(again).toMatchObject({ ok: true, deduped: true, proposalId: a.proposalId, status: 'invalidated' });
     const before = await sentCount();
     expect(await runOutbox(db.sql, deps)).toEqual([]);
@@ -269,8 +285,8 @@ describe.skipIf(!TEST_DB_URL)('gate (live database)', () => {
     expect(revoked).toContain(p.proposalId);
     expect(await runOutbox(db.sql, deps)).toEqual([]);
     expect(await execs(p.proposalId)).toEqual([
-      { authorization_kind: 'auto', authorization_id: null, status: 'failed', error: 'cancelled:halted' },
-      { authorization_kind: 'auto', authorization_id: null, status: 'failed', error: 'cancelled:halted' }]);
+      { authorization_kind: 'auto', status: 'failed', error: 'cancelled:halted' },
+      { authorization_kind: 'auto', status: 'failed', error: 'cancelled:halted' }]);
     expect(await db.sql`SELECT status FROM actions WHERE proposal_id = ${p.proposalId}`).toEqual([{ status: 'cancelled' }, { status: 'cancelled' }]);
     await clearHalt(db.sql, { actor: 'owner:cli' });
     expect(await runOutbox(db.sql, deps)).toEqual([]);

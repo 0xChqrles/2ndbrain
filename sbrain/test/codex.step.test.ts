@@ -296,7 +296,7 @@ describe.skipIf(!TEST_DB_URL)('a step on the codex rung, through runStep (live d
   };
   const recap = (): StepRunSpec => {
     const r = ref();
-    return { agent: 'recap', runtime: 'step', triggerKind: 'thread', triggerRef: r, treeId: r, caseId: null, domain: 'synthetic', manifest: {}, pick: { route: 'recap' } };
+    return { agent: 'recap', runtime: 'step', triggerKind: 'thread', triggerRef: r, treeId: r, domain: 'synthetic', manifest: {}, pick: { route: 'recap' } };
   };
   /** serve's wiring: the step ports on a routed engine whose OpenAI engine is the codex step engine, metered by codexMeter. */
   const ports = (bin: string, o: Partial<CodexStepOptions> = {}, anthropic?: StepEngine) => createStepPorts(createRoutedEngine({
@@ -309,6 +309,7 @@ describe.skipIf(!TEST_DB_URL)('a step on the codex rung, through runStep (live d
   /** The CODEX_HOME the fake app-server was started under. */
   const home = (envFile: string): string | undefined => readFileSync(envFile, 'utf8').split('\n').find((l) => l.startsWith('CODEX_HOME='))?.slice(11);
   const input = { thread: [] } as unknown as RecapInput;
+  const EMPTY_RECAP = { v: 2, captures: [], summary: '', follow_ups: [], learned_about_owner: [], learned_about_people: [] };
 
   beforeAll(async () => {
     db = await freshDb();
@@ -330,7 +331,7 @@ describe.skipIf(!TEST_DB_URL)('a step on the codex rung, through runStep (live d
 
   it('off (an owner\'s `enabled: false`): both plans refused and codex at 0.30, the step waits for the plans; no session, no run, no process', async () => {
     await plansFullFor(3 * DAY);
-    const f = fake({ reply: JSON.stringify({ v: 1, captures: [] }) });
+    const f = fake({ reply: JSON.stringify(EMPTY_RECAP) });
     const spec = recap();
     const picker = createLanePicker({ sql: db.sql, lanes: LANES, models: disabled() });
     const err = await runStep({ sql: db.sql, gate, picker }, spec, (a) => ports(f.bin).recap.capture(input, a), (o) => o as never)
@@ -342,15 +343,15 @@ describe.skipIf(!TEST_DB_URL)('a step on the codex rung, through runStep (live d
   });
 
   it('enabled: the step runs on the codex account, the run records lane, model and tokens, the turn\'s ledger row is on its session', async () => {
-    const f = fake({ reply: JSON.stringify({ v: 1, captures: [] }), usage: { input: 500, output: 25 } });
+    const f = fake({ reply: JSON.stringify(EMPTY_RECAP), usage: { input: 500, output: 25 } });
     const spec = recap();
     const seen: OrchStepAuth[] = [];
     const picker = createLanePicker({ sql: db.sql, lanes: LANES, models: enabled() });
     const out = await runStep({ sql: db.sql, gate, picker }, spec, (a) => {
       seen.push(a);
       return ports(f.bin).recap.capture(input, a);
-    }, (o) => o as { v: number; captures: never[] });
-    expect(out).toEqual({ v: 1, captures: [] });
+    }, (o) => o as typeof EMPTY_RECAP);
+    expect(out).toEqual(EMPTY_RECAP);
     expect(seen[0]).toMatchObject({ lane: 'codex', account: 'main', target: TARGET });
     const [run] = await db.sql<{ status: string; engine: string; model: string; tokens: Record<string, number>; lane: string; session_id: string }[]>`
       SELECT r.status, r.engine, r.model, r.tokens, s.lane, r.session_id FROM runs r JOIN sessions s ON s.id = r.session_id
@@ -383,14 +384,14 @@ describe.skipIf(!TEST_DB_URL)('a step on the codex rung, through runStep (live d
     await db.sql`DELETE FROM plan_windows WHERE lane = 'codex'`;
     await window('codex', 'first', 'openai', 0.99);
     await window('codex', 'second', 'openai', 0.3);
-    const f = fake({ reply: JSON.stringify({ v: 1, captures: [] }), usage: { input: 300, output: 20 } });
+    const f = fake({ reply: JSON.stringify(EMPTY_RECAP), usage: { input: 300, output: 20 } });
     const spec = recap();
     const seen: OrchStepAuth[] = [];
     const picker = createLanePicker({ sql: db.sql, lanes: TWO, models: enabled() });
     await runStep({ sql: db.sql, gate, picker }, spec, (a) => {
       seen.push(a);
       return ports(f.bin, { accounts: [FIRST, SECOND] }).recap.capture(input, a);
-    }, (o) => o as { v: number; captures: never[] });
+    }, (o) => o as typeof EMPTY_RECAP);
     expect(seen.map((a) => [a.lane, a.account])).toEqual([['codex', 'second']]);
     expect(home(f.env)).toBe(SECOND.home); // the engine got the pick's account, not the first configured one
     const ledger = await db.sql<{ account: string }[]>`
@@ -404,7 +405,7 @@ describe.skipIf(!TEST_DB_URL)('a step on the codex rung, through runStep (live d
     await window('claude-b', 'b', 'anthropic', 0.99);
     await window('codex', 'first', 'openai', 0.99);
     await window('codex', 'second', 'openai', 0.3);
-    const f = fake({ reply: JSON.stringify({ v: 1, captures: [] }) });
+    const f = fake({ reply: JSON.stringify(EMPTY_RECAP) });
     const spec = recap();
     const seen: OrchStepAuth[] = [];
     const claude: StepAuth[] = [];
@@ -416,8 +417,8 @@ describe.skipIf(!TEST_DB_URL)('a step on the codex rung, through runStep (live d
     const out = await runStep({ sql: db.sql, gate, picker }, spec, (a) => {
       seen.push(a);
       return ports(f.bin, { accounts: [FIRST, SECOND] }, shedding).recap.capture(input, a);
-    }, (o) => o as { v: number; captures: never[] });
-    expect(out).toEqual({ v: 1, captures: [] });
+    }, (o) => o as typeof EMPTY_RECAP);
+    expect(out).toEqual(EMPTY_RECAP);
     expect(claude.map((a) => [a.lane, a.account])).toEqual([['claude-a', 'a']]);
     expect(seen.map((a) => [a.lane, a.account])).toEqual([['claude-a', 'a'], ['codex', 'second']]);
     expect(home(f.env)).toBe(SECOND.home);

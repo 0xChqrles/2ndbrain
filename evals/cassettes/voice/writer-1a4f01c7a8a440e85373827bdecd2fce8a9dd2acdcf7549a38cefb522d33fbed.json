@@ -1,0 +1,22 @@
+{
+  "v": 1,
+  "agent": "writer",
+  "route": "writer",
+  "key": "1a4f01c7a8a440e85373827bdecd2fce8a9dd2acdcf7549a38cefb522d33fbed",
+  "output": {
+    "v": 1,
+    "text": "Hi Bob, one of the two medium findings is fixed already and the second is in progress. I can't confirm both before the 15th yet, I'll let you know by Wednesday."
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 4607,
+    "outputTokens": 105,
+    "cacheReadTokens": 9813,
+    "cacheWriteTokens": 0,
+    "thinkingTokens": 376,
+    "durationMs": 5623,
+    "provider": "google",
+    "model": "gemini-4-hydrogen-low"
+  },
+  "recorded_at": "2026-12-08T18:46:41.710Z"
+}

@@ -544,15 +544,20 @@ export function addresseeOf(hint: QReadAsk['addressee_hint'], route: Pick<RouteS
 /**
  * The triage rule (§7.6 dispatch): `act` (an inbound session, D-327) only for an explicit request or question that
  * code finds addressed to the owner, from any sender (the unverified-sender floor of SEC-08/D-68 is gone, D-260: real
- * senders are created `unverified` and are handled like anyone). Implicit and owner-likely asks go to the brief.
+ * senders are created `unverified` and are handled like anyone). Implicit and owner-likely asks go to the brief; asks
+ * to someone else or to the group are `none`, stored but never briefed (D-359).
  */
-function triage(a: QReadAsk, index: number, q: QReadOutput, route: RouteStage, occurredAt: Date, timeZone: string,
+export function triage(a: QReadAsk, index: number, q: Pick<QReadOutput, 'kind'>,
+  route: Pick<RouteStage, 'owner_member' | 'project_id' | 'method'>, occurredAt: Date, timeZone: string,
   mentionsOwner: boolean): QReadAskResult {
   const addressee = addresseeOf(a.addressee_hint, route, mentionsOwner);
   const d = a.due_text === null ? null : resolveDeadline(a.due_text, occurredAt, timeZone);
   const base = { index, addressee, deadline: d?.status === 'resolved' ? d.at.toISOString() : null,
     deadline_unparsed: d?.status === 'unparsed' ? a.due_text : null };
   if (q.kind !== 'request' && q.kind !== 'question') return { ...base, triage: 'none', reason: `kind:${q.kind}` };
+  // An ask to someone else or to a whole channel is stored and searchable but not the owner's: it never reaches the
+  // brief (D-359). One the owner is likely the addressee of still does.
+  if (addressee === 'other' || addressee === 'group') return { ...base, triage: 'none', reason: `addressee:${addressee}` };
   if (addressee !== 'owner') return { ...base, triage: 'brief', reason: `addressee:${addressee}` };
   if (a.explicitness !== 'explicit') return { ...base, triage: 'brief', reason: 'implicit' };
   return { ...base, triage: 'act', reason: a.addressee_hint === 'group' ? 'group_ask_on_owner_project' : 'explicit_ask_to_owner' };

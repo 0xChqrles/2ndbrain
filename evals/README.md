@@ -121,10 +121,12 @@ from what a model happens to answer:
   put to the owner, or a group ask in the channel of a project the owner runs), from any sender (an unverified one
   too since D-260).
   Measured: some ask of the item opened a case (a decision card).
-- **brief**: an ask the owner should see but not decide now: implicit asks, group asks outside the owner's project
-  channels, asks aimed at someone else (as built, stages.ts triage).
+- **brief**: an ask the owner should see but not decide now: implicit asks to the owner (an implicit group ask in
+  the owner's project channels included), asks the owner is likely the addressee of.
   Measured: no case, and some ask went to the daily brief.
-- **silent**: nothing asked (FYI, thanks, decisions, commitments, automated notices, the owner's own messages).
+- **silent**: nothing asked for the owner (FYI, thanks, decisions, commitments, automated notices, the owner's own
+  messages), and asks to someone else or to a group outside the owner's project channels: stored, never briefed
+  (D-359; t-27, t-30 and t-31 were `brief` before it).
   Measured: neither.
 
 `never_interrupt: true` means no path may turn the item into an interrupt; `false` means an interrupt is the

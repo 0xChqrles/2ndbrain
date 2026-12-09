@@ -354,7 +354,8 @@ export async function syncKnowledge(o: SyncOptions): Promise<SyncResult> {
     await ensureOrigin(dir, o.remote);
     let lastRejectedAt: string | null | undefined;
     for (;;) {
-      if (o.halted?.()) {
+      if (o.halted?.()) { // a halt between rounds (or one that killed a git child whose failure read as no change)
+        r.ok = false;
         r.outcome = 'halted';
         return r;
       }

@@ -33,7 +33,7 @@ function fakeFetch(routes: Record<string, (body: string) => { status: number; bo
     const key = Object.keys(routes).find((k) => url.startsWith(k));
     const r = key ? routes[key]!(init.body ?? '') : { status: 404, body: {} };
     return { status: r.status, text: async () => JSON.stringify(r.body) };
-  }) as FetchLike & { calls: string[] };
+  }) as unknown as FetchLike & { calls: string[] };
   f.calls = calls;
   return f;
 }
@@ -126,7 +126,7 @@ describe('Google sign-in (D-364)', () => {
     const port = 20000 + Math.floor(Math.random() * 20000);
     const code = await runGoogleCli(['login', 'work', '--port', String(port)], { tokenDir: dir, fetcher: f,
       readCred: async () => JSON.stringify(CLIENT),
-      ask: (_p, signal) => new Promise((resolve, reject) => {
+      ask: (_p, signal) => new Promise((_resolve, reject) => {
         const url = out.join('\n').match(/https:\/\/accounts\.google\.com\S+/)?.[0] ?? '';
         const state = new URL(url).searchParams.get('state') ?? '';
         request(`http://127.0.0.1:${port}/?state=${state}&code=4/0tunnel`, (res) => res.resume()).end();

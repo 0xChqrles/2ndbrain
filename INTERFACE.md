@@ -216,7 +216,7 @@ Owner-tunable settings are deliberately **not** in signed git policy. The owner-
 
 ### 11.5 Briefs and visible silence
 
-- **Daily brief, at `brief_time`** (default 08:30; a focus, meeting or off span holds it until the span ends, so a quiet weekend has none). Deterministic selection and template wording (D-190, D-191), ≤ 12 lines plus buttons bound to its hash (D-192):
+- **Daily brief, at `brief_time`** (default 08:30; a focus, meeting or off span holds it until the span ends, so a quiet weekend has none). Deterministic selection and template wording (D-190, D-191), in French and one Telegram message with its buttons bound to its hash (D-192; the 12-line cap was dropped by D-358, see "As built for the readable brief" below):
   - today's decisions;
   - due and overdue commitments (waiting on me / on them);
   - new owner commitments detected silently ("2 new [ok] [fix]");
@@ -240,23 +240,84 @@ Owner-tunable settings are deliberately **not** in signed git policy. The owner-
 
   Not yet: possibly forgotten, dossier edits, memory review, "Handled silently" with sampled spot-checks (all P1), and the weekly report.
 
-  **As built for step 4 (D-295):** a `Lanes:` line before the health line: each Claude plan and codex account (its
-  binding window's utilization and reset, "refused until …" when its vendor refuses it, "no
-  data yet" when configured but never observed), then `claude-api` and `gemini-api` with their spend this month,
-  information only (`llmproxy/headroom.ts`, the picker's own inputs and rule; no reserve, no cap, D-316). Omitted while no
-  lane was observed, so replay and selftest output stay byte-stable; it replaces the health line's plan percentage.
-  `sbrain status` and `/status` print the same text. A lane is judged for the models the routes run on it (D-296): a
+  **As built for step 4 (D-295; the brief's line removed by D-358):** a `Lanes:` line in `sbrain status` and `/status`:
+  each Claude plan and codex account (its binding window's utilization and reset, "refused until …" when its vendor
+  refuses it, "no data yet" when configured but never observed), then `claude-api` and `gemini-api` with their spend
+  this month, information only (`llmproxy/headroom.ts`, the picker's own inputs and rule; no reserve, no cap, D-316).
+  Omitted while no lane was observed. The brief printed it too, before its health line, until D-358; it still reads the
+  same text and stores it in `briefs.counts.lanes`, unprinted, and its health line carries neither a plan percentage
+  nor plan tokens. A lane is judged for the models the routes run on it (D-296): a
   refused window scoped to a family no route runs there is not shown, and a lane closed for some of its models only reads
   `claude-a 7d 30% (resets Mon 14:00; 7d_opus rejected)`. Alert 3 fires when every lane of a route's ladder is
   refused; one lane refused is silent. The lane-headroom history (§13.5) waits for the weekly report.
 
-  **As built for step 4b (D-346):** a `To check (n):` line before `Also:`, the items under `## To check` in
+  **As built for step 4b (D-346):** a `To check` section (`🔎 À vérifier (n)` since D-358) before the `Aussi` line, the items under `## To check` in
   `knowledge/MEMORY.md` and each `projects/<slug>/PROJECT.md` at the repository's HEAD (a project's prefixed by its
   slug): contradictions the knowledge curator could not settle, files it rewrote, a night whose merge conflicted twice
   (MEMORY.md §8.5). Omitted when there is none. The owner (or an agent) clears an item by editing the file.
-  **As built for step 4b (D-349):** the `Asks that may be for you` line also lists the unanswered asks the absorb pass
-  found in a source's history (from the 30 days before its activation; reason `unanswered, from before sbrain`), in
-  the first brief after the source's pass has ended; `[handle n]` hands one to an inbound session like any other ask.
+  **As built for step 4b (D-349):** the asks section (`❓ Demandes peut-être pour toi` since D-358) also lists the unanswered asks the absorb pass
+  found in a source's history (from the 30 days before its activation; reason `sans réponse, d'avant sbrain`), in
+  the first brief after the source's pass has ended; `[Je m'en occupe n]` hands one to an inbound session like any other
+  ask.
+
+  **As built for the readable brief (D-358).** The owner could not read the one-line-per-kind English brief (items cut
+  mid-word at 60 characters, several per line joined by `;`, jargon, year-old overdue items first). The brief is now
+  French plain text (no `parse_mode`), still a template (`renderBrief`, pure, no model call, D-190), with a blank line
+  between sections and one item per line; empty sections are omitted:
+
+  ```
+  Brief du mercredi 9 décembre
+
+  📌 À faire de ton côté (1)
+  • <text> — <who> · en retard depuis le sam. 28 nov.
+
+  ⏳ On attend des autres (9)
+  • <text> — <who> · en retard depuis le lun. 7 déc.
+  • <text> — <who> · pour le ven. 11 déc.
+  • <text> — <who> · à relancer
+  … et 6 autres, dont 4 en retard de plus d'un mois
+
+  ✍️ Tes nouveaux engagements, à valider (3)
+  1. <text> · sans date
+  2. <text> · mar. 8 déc.
+
+  ❓ Demandes peut-être pour toi (42)
+  4. <who> : <text> · sans réponse, d'avant sbrain
+  … et 39 autres aux prochains briefs
+
+  ✅ À confirmer (k)
+  • décision : <text>
+
+  🔎 À vérifier (2)
+  • 8 déc. : <text>
+
+  Aussi : 1 notification gardée pour le brief (<what>) · 265 messages non classés · 3 traités en silence
+
+  Rien n'a eu besoin de toi depuis mar. 20:14 · 369 événements, 0 échec
+  ```
+
+  - **Dates** with `Intl` `fr-FR` in the owner's time zone ("sam. 28 nov.", "mar. 20:14"; the year when it is not the
+    brief's); the heading in full words. A to-check item's leading ISO date (`2026-12-08: `) reads `8 déc. : `.
+  - **Texts** are whitespace-collapsed and never cut mid-word: past 140 characters, clipped at a word boundary with `…`.
+    An ask whose text names its author in its first words is not prefixed with the author again.
+  - **Commitments** (both sides): overdue first, the most recently due first (a year-old one falls to the end), then the
+    upcoming ones by due date, then the undated ones to follow up. Up to three per section, then `… et k autres`, with
+    `, dont j en retard de plus d'un mois` when some of the hidden ones are more than 30 days overdue. Nothing is
+    dropped from the data, only from what is listed; the same for the to-check items.
+  - **Numbered items** keep their numbers, caps and buttons (`MAX_NEW_COMMITMENTS` 5, `MAX_ASKS` 3, `MAX_CONFIRMABLE` 10,
+    callback data `v5` unchanged): `n.` starts their line; the rest wait (`… et k autres aux prochains briefs`). Every
+    listed bulk-confirmable claim is shown, since its one button confirms them all. Ask reasons and claim kinds are in
+    French (`implicite`, `au groupe`, `sans doute pour toi`, `à quelqu'un d'autre`, `expéditeur non vérifié`;
+    `décision`, `préférence`, `question`).
+  - **Buttons** `✓ n` (ok), `✗ n` (fix), `Je m'en occupe n` (handle), `Tout confirmer (k)`; after taps the footer
+    reads `Fait : 1 confirmé · 2 abandonné · 4 pris en charge` (`laissé pour son propre bouton` for a skipped claim).
+    The synthetic world's label is French too.
+  - **Size:** no line cap. The text is at most `BRIEF_TEXT_MAX` (3,300 characters), which leaves room for the label
+    and the outcome footer under Telegram's 4,096, so the brief stays one message carrying its buttons. Too long, it
+    lists fewer commitments and to-check items first (down to one per section), then gives each item a shorter text,
+    always at a word boundary; numbered items are never dropped.
+  - **Not printed:** the `Lanes:` line and plan tokens (`sbrain status` and `/status` keep the lanes; the counts are
+    still stored in `briefs.counts`).
 - **Weekly system report** (Sunday) [graft:pragmatist §11.1]:
   1. cost per agent (plus mission CI-minute estimates from P2);
   2. actions run in the owner's name: count, outcomes (`done`, `not_sent`, `unknown` reconciled) and the owner's

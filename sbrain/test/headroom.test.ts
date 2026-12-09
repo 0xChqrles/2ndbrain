@@ -198,7 +198,7 @@ describe.skipIf(!TEST_DB_URL)('headroom (database)', () => {
       VALUES (${lane}, ${account}, 'anthropic', ${name}, ${status}, ${utilization}, ${resetsAt}, true, now())`;
   };
 
-  it('reads spend like the proxy writes it (no cap), and the brief prints the Lanes line before the health line', async () => {
+  it('reads spend like the proxy writes it (no cap); the brief stores the lanes text but does not print it (D-358)', async () => {
     const now = new Date();
     expect(await readHeadroom(db.sql)).toEqual([]);
     await window('claude-a', 'a', '5h', 0.4, at(3 * H, now));
@@ -212,10 +212,10 @@ describe.skipIf(!TEST_DB_URL)('headroom (database)', () => {
     const b = await buildBrief({ sql: db.sql, gate, now: () => now,
       lanes: { lanes: { claude: [{ lane: 'claude-a', account: 'a' }], codex: [], gemini: { account: 'default' } } } });
     const lines = b.text.split('\n');
-    expect(lines.at(-2)).toMatch(/^Lanes: claude-a 5h 40% \(resets \w{3} \d\d:\d\d\) · gemini-api \$1\.25 this month$/);
-    expect(lines.at(-1)).toMatch(/0 plan tokens$/); // the health line no longer carries a plan percentage
+    expect(b.text).not.toMatch(/Lanes|claude-a|gemini-api|tokens/);
+    expect(lines.at(-1)).toMatch(/^Rien n'a eu besoin de toi depuis /);
     const [c] = await db.sql<{ lanes: string | null }[]>`SELECT counts->>'lanes' AS lanes FROM briefs WHERE id = ${b.id}`;
-    expect(c?.lanes).toBe(lines.at(-2)?.slice('Lanes: '.length));
+    expect(c?.lanes).toMatch(/^claude-a 5h 40% \(resets \w{3} \d\d:\d\d\) · gemini-api \$1\.25 this month$/);
   });
 
   it('alert 3: one plan refused is silent; the whole ladder refused is one alert until a lane reopens', async () => {

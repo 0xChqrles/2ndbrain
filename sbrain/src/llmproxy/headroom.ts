@@ -8,7 +8,7 @@
 //   readHeadroom(sql, o)      one entry per lane: each Claude plan, codex account and the gemini-plan lane (its binding
 //                             window, utilization, reset, and whether its vendor refuses it), then claude-api and gemini-api (spend this
 //                             UTC day and month, information only)
-//   lanesText(h, tz)          the brief's `Lanes:` text, the same in status and /status; null when nothing was observed
+//   lanesText(h, tz)          the `Lanes:` text of status and /status (the brief stores it, unprinted, D-358); null when nothing was observed
 //                             (no `plan_windows` row, no API spend this month), so replay and selftest output stay
 //                             byte-stable
 //   exhaustedLadders(sql, o)  the routes whose whole ladder has no lane its vendor serves: alert 3. One lane refused is

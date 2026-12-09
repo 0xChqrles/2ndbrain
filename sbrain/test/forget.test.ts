@@ -109,7 +109,7 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
       { expect: { name: 'sent', inbound: { of: 'main', runs: ['ok'] }, outbox: { count: 1, match: [MARK] }, commitments: { count: 1 } } },
       { clock: '+18h59m' },
       { brief: {} },
-      { expect: { name: 'brief', brief: { match: [`Due from you \\(1\\): .*${MARK}`] } } },
+      { expect: { name: 'brief', brief: { match: [`À faire de ton côté \\(1\\)\\n• .*${MARK}`] } } },
       { outbox: 'pause' },
       { say: { name: 'pending', as: 'alex', channel: 'runtime', text: ASK2 } },
       { say: { name: 'approved', as: 'alex', channel: 'runtime', text: ASK3 } },

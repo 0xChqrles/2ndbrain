@@ -6,10 +6,12 @@ import { normalizeBear, type BearDocument } from '../conn/bear/normalize.js';
 import { normalizeSim } from '../conn/sim.js';
 import { normalizeSlack } from '../conn/slack/normalize.js';
 import { normalizeTelegram } from '../conn/telegram/normalize.js';
+import { normalizeGmail } from '../conn/google/gmail.js';
+import { normalizeCalendar } from '../conn/google/calendar.js';
 import { normalizeExport } from '../conn/aiexport/raw.js';
 import { isExportConnector } from '../gate/sources.js';
 import { recordOwnerCommitments } from './memory.js';
-import { enqueueAbsorb, type AbsorbJob } from './absorb.js';
+import { absorbConversation, enqueueAbsorb, type AbsorbJob } from './absorb.js';
 import { crashPoint } from '../core/crash.js';
 import type { Db } from '../core/db.js';
 import { QReadOutput, type QReadAsk } from '../core/protocol.js';
@@ -46,6 +48,13 @@ export interface Normalized {
   mentionsOwner: boolean;
   forwarded: { fromName: string | null; date: string } | null;
   badges: string[];
+  /**
+   * Stored and searchable but never Q-read (D-365, D-366): `promotions` / `social` (Gmail's categories, never absorbed
+   * either) or `calendar` (a calendar event; absorbed when it is history).
+   */
+  noTriage?: string | null;
+  /** The provider's copy carries sbrain's own send marker (Gmail's X-Sbrain-Idem header): the own echo (§7.7). */
+  ownEcho?: boolean;
   /** A document's facts for the absorb pass (a Bear note's title, place, tags; D-360). */
   document?: BearDocument;
 }
@@ -73,6 +82,14 @@ export function normalizeRaw(connector: string, payload: unknown): Normalized | 
       return { ...n, forwarded: n.forwarded ? { fromName: n.forwarded.fromName, date: n.forwarded.date } : null, badges: [...n.badges],
         authorName };
     }
+    case 'gmail': {
+      const n = normalizeGmail(payload);
+      return { ...n, forwarded: null, badges: [...n.badges], authorName: n.direction === 'in' ? n.authorName : null };
+    }
+    case 'google_calendar': {
+      const n = normalizeCalendar(payload);
+      return { ...n, forwarded: null, badges: [], authorName: n.direction === 'in' ? n.authorName : null };
+    }
     // An AI data export (D-362): the owner's chats with Claude or ChatGPT, stored by `sbrain import`.
     case 'claude_export':
     case 'chatgpt_export':
@@ -95,6 +112,8 @@ export interface NormalizeStage extends JsonObject {
   forwarded: { fromName: string | null; date: string } | null;
   attachments: { id: string; name: string | null; mime: string | null; size: number | null; status: string }[];
   invalidated: string[];
+  /** Normalized.noTriage (D-365, D-366); absent when the event is triaged as usual. */
+  no_triage?: string;
   /** A document's facts (a Bear note, D-360); absent for messages. */
   document?: BearDocument;
 }
@@ -121,7 +140,7 @@ export async function normalizeStage(deps: OrchDeps, rawId: string, opts: { enqu
   // An outbound message sbrain sent itself (its object key is an execution's external_ref) is `owner_approved`: the
   // own echo (§7.7, plan T8), never read as the owner's own words. The route stage catches an echo that arrives
   // before its execution recorded the ref.
-  const echo = n.direction === 'out' && await sentBySbrain(sql, n.objectKey);
+  const echo = n.direction === 'out' && (n.ownEcho === true || await sentBySbrain(sql, n.objectKey));
   // A document of the owner's (a Bear note, `internal`, D-360) is the owner's own words, whatever its badges say.
   const origin = echo ? 'owner_approved' : n.direction === 'internal' || (n.direction === 'out' && badges.length === 0) ? 'owner' : 'external';
   const contentHash = Buffer.from(n.contentHash, 'hex');
@@ -157,7 +176,7 @@ export async function normalizeStage(deps: OrchDeps, rawId: string, opts: { enqu
       mentions_owner: n.mentionsOwner, badges,
       forwarded: n.forwarded,
       attachments: files.map((f) => ({ id: f.id, name: f.name, mime: f.mime, size: f.size === null ? null : Number(f.size), status: f.status })),
-      invalidated: killed, ...(n.document ? { document: n.document } : {}),
+      invalidated: killed, ...(n.noTriage ? { no_triage: n.noTriage } : {}), ...(n.document ? { document: n.document } : {}),
     });
     crashPoint('orch.normalize.after_stage_write'); // inside the transaction: the re-run starts from nothing
     return { eventId: id, invalidated: killed };
@@ -284,8 +303,11 @@ async function resolveAuthor(sql: Db, author: { kind: string; id: string }, dire
   return winner;
 }
 
-/** Conversation types the owner is always a member of (plan T2): Slack `im` and `mpim`, a Telegram private chat. */
-const OWNER_MEMBER_TYPES: ReadonlySet<string> = new Set(['im', 'mpim', 'user']);
+/**
+ * Conversation types the owner is always a member of (plan T2): Slack `im` and `mpim`, a Telegram private chat, an email
+ * the owner sent or is a To/Cc recipient of (`email`; a list or Bcc copy is `email_list`, D-365).
+ */
+const OWNER_MEMBER_TYPES: ReadonlySet<string> = new Set(['im', 'mpim', 'user', 'email']);
 
 /**
  * How long the route stage waits for an outbound message that may be sbrain's own echo (plan T8): while a send to the
@@ -418,6 +440,16 @@ export async function routeStage(deps: OrchDeps, eventId: string): Promise<Route
       SELECT e.occurred_at < s.activated_at AS history FROM events e JOIN sources s ON s.id = e.source_id WHERE e.id = ${eventId}`;
     if (h?.history === true) next = 'absorb';
   }
+  // Never triaged (D-365, D-366): Gmail's promotions and social categories are stored and searchable only; a calendar
+  // event is the agenda, and absorbed when it is history (its start before the activation).
+  if (norm.no_triage !== undefined && norm.kind !== 'delete' && next !== 'muted' && next !== 'own_echo') {
+    if (norm.no_triage !== 'calendar') next = norm.no_triage;
+    else {
+      const [h] = await sql<{ history: boolean }[]>`
+        SELECT e.occurred_at < s.activated_at AS history FROM events e JOIN sources s ON s.id = e.source_id WHERE e.id = ${eventId}`;
+      next = h?.history === true && (e.text ?? '').trim() !== '' ? 'absorb' : 'calendar';
+    }
+  }
   // An AI data export (D-362) is the owner's own chats with an assistant, imported once: every message of it is
   // absorbed, whatever its date; nothing in it is an ask to triage or a commitment to a person.
   if (next !== 'deleted' && await exportSource(sql, e.source_id)) next = 'absorb';
@@ -445,12 +477,12 @@ async function exportSource(sql: Db, sourceId: string): Promise<boolean> {
 }
 
 /**
- * The absorb job an event routed `absorb` feeds: its conversation's; for an export source, the source's one job over
- * all its conversations (D-362), so thousands of short chats are read a slice at a time by one session after another,
- * never thousands of sessions at once.
+ * The absorb job an event routed `absorb` feeds: its conversation's (a Gmail thread's: its mailbox's, D-365); for an
+ * export source, the source's one job over all its conversations (D-362), so thousands of short chats are read a slice
+ * at a time by one session after another, never thousands of sessions at once.
  */
 async function absorbJobOf(sql: Db, sourceId: string, conversation: string): Promise<AbsorbJob> {
-  return await exportSource(sql, sourceId) ? { source: sourceId, all: true } : { source: sourceId, conversation };
+  return await exportSource(sql, sourceId) ? { source: sourceId, all: true } : { source: sourceId, conversation: absorbConversation(conversation) };
 }
 
 // ─────────────────────────────── 3. qread + triage ───────────────────────────────

@@ -2,8 +2,10 @@
 // `telegram login`, `halt`, `resume`, `sim` (the synthetic-world driver, src/cli/sim.ts), `replay` (the scenario
 // harness, src/cli/replay.ts), `eval` (the eval suites, src/cli/eval.ts), `attach` (the owner's Lead session,
 // src/cli/attach.ts), `project` (real repos, src/cli/project.ts), `knowledge migrate` (src/harness/knowledge.ts), `knowledge sync` (src/ops/knowledge-sync.ts),
-// `export` / `import` / `forget` (memory operations, src/cli/memory-ops.ts), `source` / `route` (real sources and
-// conversation rules, src/cli/source.ts), `bear ingest` (the Bear pusher's server end, src/cli/bear.ts), `topics` (the cockpit's forum topics, src/cli/topics.ts) and the ops
+// `export` / `import` / `forget` (memory operations, src/cli/memory-ops.ts), `google` (Google sign-ins, src/cli/google.ts),
+// `calendar` (the agenda, src/orch/calendar.ts), `source` / `route` (real sources and conversation rules,
+// src/cli/source.ts), `bear ingest` (the Bear pusher's server end, src/cli/bear.ts), `topics` (the cockpit's forum
+// topics, src/cli/topics.ts) and the ops
 // commands (src/cli/ops.ts).
 
 import { createLogger } from '../core/log.js';
@@ -88,9 +90,16 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             and after each commit; the owner's edits win a conflict, D-357)
            knowledge migrate   move the step-2 dossiers pro/LEAD.md and perso/LEAD.md of the knowledge repository to
                             topics/work.md and topics/personal.md (git mv and one commit; a second run moves nothing)
-           source add <id> --connector slack|telegram_user|bear --account <ref> --domain work|personal [--scope <s>]
-                            register a real source (D-260): its events are triaged; scope project:<name>
-                            (default: main). source list: every source
+           source add <id> --connector slack|telegram_user|gmail|google_calendar|bear --account <ref> --domain work|personal
+                            [--scope <s>]   register a real source (D-260): its events are triaged; scope
+                            project:<name> (default: main). gmail and google_calendar: --account is the sign-in's label.
+                            source list: every source
+           google login <label> [--port <n>] [--email <a>] | status   sign a Google account in for Gmail and Calendar
+                            (D-364): the owner's own OAuth client (credential google-oauth-client), the consent URL
+                            opened on any browser, the redirect caught on 127.0.0.1:<port> (8793; an SSH tunnel) or its
+                            address pasted; writes SBRAIN_GOOGLE_TOKEN_DIR/<label>.json (0600). status: each sign-in
+           calendar [today|tomorrow|<YYYY-MM-DD>] [--days <n>]   the owner's meetings from the Google calendars (D-366),
+                            with where, the video link and the ids calendar.event.update|respond need
            route set <conversation> main|project:<name>|mute | clear <conversation> | list
                             route one real conversation (D-326); mute: stored, never triaged (D-262)
            bear ingest <source>   the server end of the Bear pusher on the Mac (D-360, deploy/mac/README.md): stores
@@ -192,6 +201,10 @@ export const main: EntryMain = async (argv) => {
       return runCodexCommand(argv.slice(1));
     case 'agy':
       return runAgyCliCommand(argv.slice(1));
+    case 'google':
+      return runGoogleCommand(argv.slice(1));
+    case 'calendar':
+      return runCalendarCommand(argv.slice(1));
     case 'status':
     case 'selftest':
     case 'backup':
@@ -521,6 +534,54 @@ async function runAgyCliCommand(argv: readonly string[]): Promise<number> {
   }
 }
 
+async function runGoogleCommand(argv: readonly string[]): Promise<number> {
+  const { GOOGLE_USAGE, runGoogleCli } = await import('./google.js');
+  if (argv.length === 0 || argv[0] === 'help') {
+    process.stdout.write(`${GOOGLE_USAGE}\n`);
+    return argv.length === 0 ? 64 : 0;
+  }
+  const { loadInstanceConfig, readCredential } = await import('../core/config.js');
+  const { createInterface } = await import('node:readline/promises');
+  const cfg = loadInstanceConfig();
+  const rl = createInterface({ input: process.stdin, output: process.stdout, terminal: process.stdin.isTTY });
+  try {
+    return await runGoogleCli(argv, { tokenDir: cfg.googleTokenDir, readCred: (n) => readCredential(n, cfg),
+      ask: (prompt, signal) => rl.question(prompt, { signal }) },
+    { out: (l) => process.stdout.write(`${l}\n`), err: (l) => process.stderr.write(`${l}\n`) });
+  } finally {
+    rl.close();
+  }
+}
+
+async function runCalendarCommand(argv: readonly string[]): Promise<number> {
+  const { agenda, agendaText, localDay } = await import('../orch/calendar.js');
+  const { loadOwnerSettings } = await import('../orch/support.js');
+  const { loadInstanceConfig, readCredential } = await import('../core/config.js');
+  const { createPool } = await import('../core/db.js');
+  const di = argv.indexOf('--days');
+  const days = di >= 0 ? Number(argv[di + 1]) : 1;
+  const which = argv.find((a, i) => !a.startsWith('--') && (di < 0 || i !== di + 1)) ?? 'today';
+  if (!Number.isInteger(days) || days < 1 || !/^(today|tomorrow|\d{4}-\d{2}-\d{2})$/.test(which)) {
+    process.stderr.write('usage: sbrain calendar [today|tomorrow|<YYYY-MM-DD>] [--days <n>]\n');
+    return 64;
+  }
+  const cfg = loadInstanceConfig();
+  const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_deploy', max: 1 });
+  try {
+    const { timeZone } = await loadOwnerSettings(sql, { gate: { registry: undefined as never, timeZone: process.env['SBRAIN_TIME_ZONE'] ?? 'UTC' } });
+    const base = /^\d{4}/.test(which) ? new Date(`${which}T12:00:00Z`) : new Date();
+    const first = localDay(base, timeZone, which === 'tomorrow' ? 1 : 0);
+    for (let d = 0; d < days; d++) {
+      const day = localDay(first.from, timeZone, d);
+      const label = new Intl.DateTimeFormat('fr-FR', { timeZone, weekday: 'long', day: 'numeric', month: 'long' }).format(day.from);
+      process.stdout.write(`${label}\n${agendaText(await agenda(sql, day.from, day.to), timeZone).map((l) => `  ${l}`).join('\n')}\n`);
+    }
+    return 0;
+  } finally {
+    await sql.end();
+  }
+}
+
 async function runSourceCommand(command: 'source' | 'route', argv: readonly string[]): Promise<number> {
   const { runRoute, runSource, ROUTE_USAGE, SOURCE_USAGE } = await import('./source.js');
   if (argv.length === 0 || argv[0] === 'help') {
@@ -538,7 +599,11 @@ async function runSourceCommand(command: 'source' | 'route', argv: readonly stri
       const { fetchSlackWebApi } = await import('../conn/slack/web.js');
       return fetchSlackWebApi({ userToken: await readCredential('slack-user-token', cfg), maxRetries: 1 }).authTest();
     };
-    return await (command === 'source' ? runSource(argv, sql, io, { slackAuth }) : runRoute(argv, sql, io));
+    const googleSignIn = async (label: string): Promise<string | null> => {
+      const { readTokenFile } = await import('../conn/google/oauth.js');
+      return readTokenFile(cfg.googleTokenDir, label).then((f) => f.email, () => null);
+    };
+    return await (command === 'source' ? runSource(argv, sql, io, { slackAuth, googleSignIn }) : runRoute(argv, sql, io));
   } finally {
     await sql.end();
   }

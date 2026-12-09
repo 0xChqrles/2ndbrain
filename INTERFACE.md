@@ -268,6 +268,10 @@ Owner-tunable settings are deliberately **not** in signed git policy. The owner-
   ```
   Brief du mercredi 9 décembre
 
+  📅 Aujourd'hui (2)
+  • Toute la journée · <title>
+  • 10:00–11:00 · <title> — avec Alice, Bob +2 (pas encore répondu)
+
   📌 À faire de ton côté (9)
   • <text> — <who> · en retard depuis le lun. 7 déc.
   • <text> — <who> · en retard depuis le sam. 28 nov.
@@ -293,6 +297,10 @@ Owner-tunable settings are deliberately **not** in signed git policy. The owner-
   Rien n'a eu besoin de toi depuis mar. 20:14 · 369 événements, 0 échec
   ```
 
+  - **Aujourd'hui** (D-366, step 5): first, the meetings of the owner's Google calendars that are not over yet, in
+    order (all-day ones first), every one listed: the time span or `Toute la journée`, the title, `— avec` up to three
+    other people then `+k`, and `(pas encore répondu)` / `(peut-être)` when the owner has not accepted. Read from the
+    stored calendar events (`orch/calendar.ts`), no API call; omitted when the day is empty or no calendar is read.
   - **Dates** with `Intl` `fr-FR` in the owner's time zone ("sam. 28 nov.", "mar. 20:14"; the year when it is not the
     brief's); the heading in full words. A to-check item's leading ISO date (`2026-12-08: `) reads `8 déc. : `.
   - **Texts** are whitespace-collapsed and never cut mid-word: past 140 characters, clipped at a word boundary with `…`.

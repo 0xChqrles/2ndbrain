@@ -2,12 +2,15 @@
 // and its reconciliation need them (`sbrain serve` and `sbrain orch`); every other process builds `gateRegistry()`
 // without them, which registers the same types and evaluates them the same way, and never executes.
 
+import { stat } from 'node:fs/promises';
 import { readCredential, type InstanceConfig } from '../core/config.js';
 import { fetchSlackWebApi } from '../conn/slack/web.js';
 import { fetchGitHubClient } from './github.js';
 import type { TelegramSendApi } from '../conn/telegram/api.js';
 import type { GateExecutors } from './actions.js';
 import type { TelegramExecutorConfig } from './telegram.js';
+import type { GoogleExecutorConfig } from './gmail.js';
+import type { GoogleAccount } from '../conn/google/api.js';
 
 export interface LoadExecutorsOptions {
   /**
@@ -36,6 +39,34 @@ export async function loadGateExecutors(cfg: InstanceConfig, env: NodeJS.Process
     github: githubToken ? { client: fetchGitHubClient({ token: githubToken }) } : null,
     slack: userToken ? { client: fetchSlackWebApi({ userToken, maxRetries: 0, timeoutMs: 10_000 }) } : null,
     telegram: opts.telegram === true ? telegramAccount(cfg.telegramSessionFile) : null,
+    google: googleAccounts(cfg, env),
+  };
+}
+
+/**
+ * The Google sign-ins (D-364): an account per label, built on its first use from `<SBRAIN_GOOGLE_TOKEN_DIR>/<label>.json`
+ * and the OAuth client credential, and kept (its access token is refreshed as needed). A failed build is tried again on
+ * the next call, and a new sign-in (a new file) replaces the account built from the old one: no restart needed.
+ */
+export function googleAccounts(cfg: InstanceConfig, env: NodeJS.ProcessEnv = process.env): GoogleExecutorConfig {
+  const held = new Map<string, { mtime: number; account: Promise<GoogleAccount> }>();
+  return {
+    account: async (label) => {
+      const { tokenPath } = await import('../conn/google/oauth.js');
+      const mtime = await stat(tokenPath(cfg.googleTokenDir, label)).then((s) => s.mtimeMs, () => -1);
+      let h = held.get(label);
+      if (!h || h.mtime !== mtime) {
+        const account = import('../conn/google/account.js').then(({ loadGoogleAccount }) =>
+          loadGoogleAccount(cfg.googleTokenDir, label, (n) => readCredential(n, cfg, env)));
+        const entry = { mtime, account };
+        held.set(label, entry);
+        account.catch(() => {
+          if (held.get(label) === entry) held.delete(label);
+        });
+        h = entry;
+      }
+      return h.account;
+    },
   };
 }
 

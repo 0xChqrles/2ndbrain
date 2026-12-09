@@ -309,8 +309,9 @@ The 24-hour delay on directives confirmed from Telegram and the `clean_chain` re
   conversation runs a memory job like the curator's: a session of agent `curator` (purpose `absorb`, the curator's
   route) in a worktree of its own (`<data>/absorb/<name>/knowledge`, branch `absorb/<name>`), told of the memory files
   and the memory tools only (answer A12: it has nothing to send with, by design). Each activation reads one slice, the
-  next 400 messages of the conversation not yet absorbed [ASSUMPTION: a batch for one context, not a cap], oldest
-  first, from a transcript file (`<data>/absorb/<name>/transcript.md`, each message headed by its event id); code
+  next 400 messages of the conversation not yet absorbed, or fewer when their text passes `ABSORB_SLICE_CHARS`, 200,000
+  characters (at least one; D-363, D-365) [ASSUMPTION: a batch for one context, not a cap], oldest first (a Gmail thread
+  is read as its whole mailbox, `gmail:<label>`, slice after slice, D-365), from a transcript file (`<data>/absorb/<name>/transcript.md`, each message headed by its event id); code
   makes a `people/` file (bound by `sbrain-entity:`) for every sender first. After the session, code commits the
   worktree and merges it with the curator's `mergeWorktree`, the watermark `absorb/<source>/<conversation>` naming the
   run in the merge commit; then, in one transaction, every message of the slice gets an `absorb` stage

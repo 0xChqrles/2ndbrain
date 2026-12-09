@@ -16,6 +16,8 @@ export const InstanceConfig = z.object({
   dataDir: z.string().min(1),
   /** The Telegram session file `sbrain telegram login` writes and the `telegram_user` connector reads (D-127). */
   telegramSessionFile: z.string().min(1),
+  /** The Google sign-ins `sbrain google login <label>` writes, one `<label>.json` each (mode 0600; D-364). */
+  googleTokenDir: z.string().min(1),
   /** Read-only mirrors of the projects' repos, `<mirrors>/<owner>/<name>`: the Leads' checkout source (§13.4). */
   mirrorsDir: z.string().min(1),
   /** The owner's knowledge repository (plan A6): the main agent works at its root (D-325). */
@@ -32,6 +34,7 @@ export type InstanceConfig = z.infer<typeof InstanceConfig>;
  * Paths (D-110: everything an instance owns lives under its instance directory, default `/srv/sbrain/<instance>`):
  *   SBRAIN_DATA_DIR               default `/srv/sbrain/<instance>/data`
  *   SBRAIN_TELEGRAM_SESSION_FILE  default `/srv/sbrain/<instance>/secrets/telegram.session` (mode 0600)
+ *   SBRAIN_GOOGLE_TOKEN_DIR       default `/srv/sbrain/<instance>/secrets/google` (one `<label>.json` per Google account)
  *   SBRAIN_MIRRORS_DIR            default `<data dir>/mirrors`
  *   SBRAIN_KNOWLEDGE_DIR          default `<data dir>/../knowledge` (`/srv/sbrain/<instance>/knowledge`)
  *   SBRAIN_KNOWLEDGE_REMOTE       unset or empty: knowledge/ is not synced (D-357)
@@ -45,6 +48,7 @@ export function loadInstanceConfig(env: NodeJS.ProcessEnv = process.env): Instan
     systemDir: env['SBRAIN_SYSTEM_DIR'] ?? 'system',
     dataDir: env['SBRAIN_DATA_DIR'] ?? `/srv/sbrain/${instance}/data`,
     telegramSessionFile: env['SBRAIN_TELEGRAM_SESSION_FILE'] ?? `/srv/sbrain/${instance}/secrets/telegram.session`,
+    googleTokenDir: env['SBRAIN_GOOGLE_TOKEN_DIR'] ?? `/srv/sbrain/${instance}/secrets/google`,
     mirrorsDir: env['SBRAIN_MIRRORS_DIR'] ?? join(env['SBRAIN_DATA_DIR'] ?? `/srv/sbrain/${instance}/data`, 'mirrors'),
     knowledgeDir: env['SBRAIN_KNOWLEDGE_DIR'] ?? defaultKnowledgeDir(env['SBRAIN_DATA_DIR'] ?? `/srv/sbrain/${instance}/data`),
     knowledgeRemote: env['SBRAIN_KNOWLEDGE_REMOTE']?.trim() || null,

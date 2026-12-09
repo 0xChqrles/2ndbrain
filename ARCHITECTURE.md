@@ -456,8 +456,8 @@ connector ─▶ raw_inbound ─▶ normalize ─▶ events ─▶ route-rules �
 |---|---|---|---|
 | Telegram (owner account, MTProto) | all chats | send, reply, mark read | read built (M1), on mtcute since step 2 (D-269: GramJS session converted, payload unchanged) [UNVERIFIED live]; send and reply built in step 2 (`telegram.message.send`, random_id from the idem key, 30 sends/hour into existing conversations, D-271) [UNVERIFIED live]; mark read later |
 | Slack (user token) | all conversations | `chat.postMessage` as the owner; `reactions.add` | read built (M1); send built (step 2, D-267: `slack.message.send`, `slack.message.reply`, `slack.reaction.add`, existing conversations only) [UNVERIFIED live] |
-| Email (Gmail API, IMAP/JMAP) | all mail, `history.list` sync | send, reply in thread, archive, label | step 5 |
-| Calendar (Google) | events, `syncToken` | create, accept, decline, move | step 5 |
+| Email (Gmail API, IMAP/JMAP) | all mail, `history.list` sync | send, reply in thread, archive, label | Gmail built in step 5 (D-364, D-365, D-367): connector `gmail`, one source per account (its sign-in label), the whole mailbox imported then `history.list` every minute, each email an event in its thread; promotions and social stored, never triaged; replies and new emails through the Writer and `message_send` [UNVERIFIED live]; IMAP/JMAP not built |
+| Calendar (Google) | events, `syncToken` | create, accept, decline, move | built in step 5 (D-366, D-367): connector `google_calendar`, every calendar, instances by sync token, each version an event at its start, never triaged; the agenda (`sbrain calendar`, the brief's "Aujourd'hui"); `calendar.event.create|update|respond` [UNVERIFIED live] |
 | GitHub | notifications, PRs, issues | everything the CLI can do | issue create built; the rest through the agent's own `gh` |
 | WhatsApp (owner's account via bridge; agents' number via the existing Baileys adapter) | all chats | send | later (D-244) |
 | Signal, Messenger, Instagram, LinkedIn, X, Discord, Google Messages | via bridges | send (no send caps, D-318) | spike (§16) |
@@ -467,12 +467,13 @@ connector ─▶ raw_inbound ─▶ normalize ─▶ events ─▶ route-rules �
 | Claude.ai, ChatGPT (the owner's data exports) | one-shot import of the export zips: conversations, projects, memories, custom instructions | — | built (D-362, D-363): `sbrain import claude\|chatgpt`, absorbed, never triaged [UNVERIFIED on a real export] |
 
 Adding a source is a connector plus a row in `sources`. No authorization step (D-239). As built (D-260):
-`sbrain source add <id> --connector slack|telegram_user|bear --account <ref> --domain work|personal [--scope …]` writes
-the row (re-adding updates it and makes it active again); `sbrain source list` shows each source's effective default
+`sbrain source add <id> --connector slack|telegram_user|gmail|google_calendar|bear --account <ref> --domain
+work|personal [--scope …]` writes the row (for `gmail` and `google_calendar` the account is a Google sign-in's label,
+D-364) (re-adding updates it and makes it active again); `sbrain source list` shows each source's effective default
 scope and its activation date. `sbrain telegram login` prints the command to run.
 
 **Bear** (D-360): Bear runs on the owner's Mac, which the VPS cannot read, so the source is pushed, not pulled. No
-connector process runs for it (`serve --connectors` starts Slack and Telegram only). A pusher on the Mac
+connector process runs for it (`serve --connectors` starts Slack, Telegram, Gmail and Calendar only). A pusher on the Mac
 (`sbrain/src/conn/bear/push.ts`, node built-ins only, run by launchd every 60 s from `deploy/mac/`) reads the notes
 through Bear's own CLI, `bearcli` (bundled with Bear since 2.8; read commands only, never Bear's private Core Data
 database), and sends the notes whose metadata stamp changed since its last successful push, whole, with the bytes of

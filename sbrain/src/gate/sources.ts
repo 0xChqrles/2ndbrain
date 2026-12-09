@@ -9,8 +9,10 @@ import type { JsonObject } from '../core/hash.js';
 import { audit } from './gateway.js';
 
 export const SourceId = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/);
-/** The connectors a source can name: `sbrain conn` / `serve --connectors` run slack and telegram_user; a bear source is pushed from the Mac (`sbrain bear ingest`, D-360); the sim source is a migration seed. */
-export const SOURCE_CONNECTORS = ['slack', 'telegram_user', 'bear'] as const;
+/** The connectors `sbrain conn` / `serve --connectors` run (the sim source is a migration seed). */
+export const RUN_CONNECTORS = ['slack', 'telegram_user', 'gmail', 'google_calendar'] as const;
+/** The connectors `sbrain source add` registers: those that run, and bear, pushed from the Mac (`sbrain bear ingest`, D-360). */
+export const SOURCE_CONNECTORS = [...RUN_CONNECTORS, 'bear'] as const;
 /**
  * The connectors of a one-shot import (D-362): `sbrain import claude|chatgpt` registers the source and stores its rows;
  * nothing runs them, their messages are absorbed, never triaged.
@@ -26,8 +28,9 @@ export const AddSourceInput = z.strictObject({
   id: SourceId,
   connector: SourceConnector,
   /**
-   * Slack: `<team id>/<user id>`; telegram_user: the owner's Telegram user id (what the connector checks); bear: a label
-   * for the Mac (`mac`), part of every note's key; an export: the owner's account id at the vendor (D-362).
+   * Slack: `<team id>/<user id>`; telegram_user: the owner's Telegram user id (what the connector checks); gmail and
+   * google_calendar: the sign-in's label (`sbrain google login <label>`, D-364); bear: a label for the Mac (`mac`), part
+   * of every note's key; an export: the owner's account id at the vendor (D-362).
    */
   accountRef: z.string().min(1).max(200),
   domain: SourceDomain,

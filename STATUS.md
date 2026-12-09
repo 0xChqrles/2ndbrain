@@ -1,6 +1,6 @@
 # Status
 
-_Last updated: 2026-12-09 (spec v2; the owner's Claude.ai and ChatGPT data exports imported and absorbed, D-362, D-363; the owner's Bear notes as a source, D-360; the daily brief lists only what is for the owner, D-359; the daily brief readable, in French, D-358; knowledge/ synced with the owner's private remote, D-357; §16 step 2 merged, step 3 in progress on the owner's VPS, step 4 "Engine pool" and step 4b "Memory and sessions" built, waiting for the owner's live checks; next: step 5)_
+_Last updated: 2026-12-09 (spec v2; step 5 "Email and calendar" built, D-364 to D-367; the owner's Claude.ai and ChatGPT data exports imported and absorbed, D-362, D-363; the owner's Bear notes as a source, D-360; the daily brief lists only what is for the owner, D-359; the daily brief readable, in French, D-358; knowledge/ synced with the owner's private remote, D-357; §16 step 2 merged, step 3 in progress on the owner's VPS, step 4 "Engine pool" and step 4b "Memory and sessions" built, waiting for the owner's live checks; next: step 5)_
 
 ## Phase: M0–M4 built (MVP) → spec v2, efficiency first (2026-12-04) → §16 step 2 "Unblock" merged (PR #82) → step 3 "Real VPS" in progress → step 4 "Engine pool" built → step 4b "Memory and sessions" built → step 5 "Email and calendar" next
 
@@ -22,9 +22,72 @@ _Last updated: 2026-12-09 (spec v2; the owner's Claude.ai and ChatGPT data expor
 > Project Leads stay. The sections on steps 2 and 4 below describe cases, consults and the CoS as they were built
 > then; step 4b deleted them.
 
-**Next: `ROADMAP.md` §16 step 5, "Email and calendar".** In parallel, the owner finishes step 3 (the VPS is being
+**Next: the owner's Google Cloud project and sign-ins for step 5 (built, below), then step 6.** In parallel, the owner finishes step 3 (the VPS is being
 provisioned, Q4; Tailscale and deploy per `deploy/README.md`) and runs the live checks of steps 2, 4 and 4b below
 there, on the real accounts. Step 4b ships as one PR from branch `main-agent-memory`.
+
+### Step 5, "Email and calendar" (built 2026-12-09 on branch `source-google`; D-364 to D-367; migration 0047)
+
+The owner's personal Gmail and his work Google Workspace account (the company agreed), read and write.
+
+**What it built** (tested against scripted Gmail and Calendar accounts; not deployed, not run against Google):
+
+- **Sign-in** (D-364): the owner's own Google Cloud OAuth client ("Desktop app"), stored as the credential
+  `google-oauth-client` (or `google-oauth-client-<label>` for one account); `sbrain google login <label>` prints the
+  consent URL and catches the redirect on `127.0.0.1:8793` (an SSH tunnel), or takes the failed page's address pasted;
+  one sign-in per account in `<SBRAIN_GOOGLE_TOKEN_DIR>/<label>.json` (0600); `sbrain google status`. A sign-in Google
+  refuses (R14: a consent screen in Testing kills it after 7 days) stops its connectors with alert 2 and the command to
+  type.
+- **Gmail** (D-365): connector `gmail`, one source per account (`--account <label>`): the whole mailbox imported
+  (`--read-scope '{"query": "…"}'` narrows it), then `history.list` every minute; each email an event in its thread
+  (`gmail:<label>:<thread id>`), author the sender's address, text the new part (quoted reply cut), the subject as the
+  conversation's title; triaged like Slack and Telegram (an ask to the owner starts an inbound session or goes to the
+  brief); promotions and social stored, never triaged; spam, trash and drafts never stored; history absorbed mailbox by
+  mailbox in slices of 400 messages or about 200,000 characters (`ABSORB_SLICE_CHARS`, D-363).
+- **Calendar** (D-366): connector `google_calendar`: every calendar of the account, instances by sync token (a full
+  relisting when Google expires it), each version an event at its start, never triaged, history absorbed;
+  `sbrain calendar [today|tomorrow|<date>] [--days n]`; the brief opens with **📅 Aujourd'hui**.
+- **Hands** (D-367): `gmail.message.reply` (reply all, the owner left out, in the thread) and `gmail.message.send`
+  (`gmail:<label>:to:<address>…` and a subject, stored on the draft: migration 0047), both Writer drafts through
+  `message_send` (review cards in review mode); `gmail.thread.modify` (archive, read, labels);
+  `calendar.event.create|update|respond`. Each once through the outbox, idempotency from the idem key (Message-ID and
+  `X-Sbrain-Idem`; the Calendar event id), reconciled by reading Gmail's Sent folder or the event.
+
+**Measured:** typecheck clean; the whole suite (85 test files, crash and halt drill included) green locally on
+2026-12-09; the new tests are `test/google.test.ts` (sign-in, normalizers, MIME, executors, the login command, the
+brief's section) and `test/google.db.test.ts` (import, history, routing, drafts, sync token, agenda, the alert), and the
+two email sends joined the own-echo contract (`test/echo-contract.test.ts`). Migration 0047 follows the Bear
+PR's 0046 (the runner refuses a numbering gap).
+
+**Owner steps** (the full runbook is `deploy/README.md`, first install step 9):
+
+1. Google Cloud, personal account: a project; enable the Gmail API and the Google Calendar API; Google Auth Platform →
+   Audience **External**, then **Publish app** (In production: no 7-day expiry; Google shows "unverified app" once at
+   login: Advanced → continue); Clients → **Desktop app** → download the JSON →
+   `/etc/sbrain/creds/google-oauth-client` (`chgrp sbrain`, `chmod 0640`).
+2. Google Cloud, work account: a project in the company's organization; the same two APIs; Audience **Internal**;
+   a Desktop app client → `/etc/sbrain/creds/google-oauth-client-work`. If the Workspace admin restricts third-party
+   apps, the admin trusts that client id (Admin console → Security → Access and data control → API controls).
+3. Deploy (migration 0047), then from the Mac: `ssh -L 8793:127.0.0.1:8793 <vps>` and in it
+   `sudo sbrain google login perso`, open the URL, allow every box (or skip the tunnel and paste the page's address);
+   the same with `work`; `sudo sbrain google status` says `accepted` twice.
+4. `sudo sbrain source add perso-mail --connector gmail --account perso --domain personal`, `perso-cal`
+   (`google_calendar`), `work-mail` and `work-cal` (`--domain work`). Serve starts them within 30 s.
+
+**Owner's live checks** [UNVERIFIED]:
+
+- The import: `sudo sbrain absorb status` until both mailboxes read `absorbed n/n`; the next brief lists the
+  unanswered asks found in recent mail (D-349). Promotions never appear in a brief.
+- A real email asking you something: an inbound session answers it with `message_draft` → `message_send`; in review
+  mode the card shows the reply; Send it; it arrives once in the thread, to everyone on it but you, and its copy is
+  routed `own_echo` (`sbrain trace` on the draft). Check that Gmail kept the `<sbrain.…@…>` Message-ID (Show original):
+  if not, reconcile still works on the `X-Sbrain-Idem` header.
+- A crash after the send (kill serve while the outbox runs it): the execution reconciles `sent`, nothing goes out twice.
+- `sudo sbrain calendar tomorrow` lists tomorrow's meetings; ask the main agent to prepare them; the next brief opens
+  with today's meetings. Have it accept an invitation and move a meeting (`calendar.event.respond|update`).
+- Whether Google returns a sync token for a listing bounded by `timeMax` (`source_cursors` `sync:<calendar>` rows; if
+  only `updated:<calendar>` rows appear, the `updatedMin` path runs, which is fine).
+- R14: a week after the login, `sudo sbrain google status` still says `accepted` for both.
 
 ### The owner's AI chats, imported (built 2026-12-09 on branch `source-ai-exports`; D-362, D-363)
 

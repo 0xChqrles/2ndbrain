@@ -78,11 +78,21 @@ import { loadOwnerSettings, runStep, type OrchDeps } from './support.js';
  */
 export const ABSORB_SLICE = 400;
 /**
- * Characters of message text per session, likewise (D-362): a slice ends at the message that would pass it, and a slice
- * always holds at least one message [ASSUMPTION: about 50k tokens of transcript leave a session room to read the files
- * it edits].
+ * Characters of message text per session, likewise (D-362, D-363): a slice ends at the message that would pass it, and a
+ * slice always holds at least one message, so a slice of long emails or assistant answers still fits one context (D-365)
+ * [ASSUMPTION: about 50k tokens of transcript leave a session room to read the files it edits].
  */
 export const ABSORB_SLICE_CHARS = 200_000;
+
+/**
+ * The conversation an absorb job reads (D-365): a Gmail thread's key `gmail:<label>:<thread>` reads as its whole
+ * mailbox `gmail:<label>`, so a mailbox's history is absorbed slice after slice, oldest first, not in one session per
+ * thread. Any other key is its own conversation. The job's conversation matches its own key and every key under it.
+ */
+export function absorbConversation(key: string): string {
+  const m = /^(gmail:[^:]+):[^:]+$/.exec(key);
+  return m?.[1] ?? key;
+}
 /** Unanswered asks from this many days before the activation go to the first brief; older ones are memory (A10). */
 export const ASK_WINDOW_DAYS = 30;
 const WATERMARKS = '.sbrain/watermarks.json';
@@ -198,7 +208,8 @@ async function unread(sql: Db, job: AbsorbJob, limit: number | null): Promise<Hi
         JOIN event_stages n ON n.event_id = e.id AND n.stage = 'normalize'
         LEFT JOIN entities a ON a.id = coalesce(e.author_id, (r.result->>'author_id')::uuid)
       WHERE e.source_id = ${job.source} AND (e.text IS NOT NULL OR n.result->>'kind' = 'delete') AND e.erased_at IS NULL
-        AND (${conversation}::text IS NULL OR n.result->'conversation'->>'key' = ${conversation}::text)
+        AND (${conversation}::text IS NULL OR n.result->'conversation'->>'key' = ${conversation}::text
+             OR starts_with(n.result->'conversation'->>'key', ${conversation}::text || ':'))
         AND (${!style} OR (e.direction = 'out' AND e.origin = 'owner'))
         AND NOT EXISTS (SELECT 1 FROM event_stages x WHERE x.event_id = e.id AND x.stage = ${stage})
     ) m
@@ -217,7 +228,8 @@ async function unreadCount(sql: Db, job: AbsorbJob): Promise<number> {
       JOIN event_stages r ON r.event_id = e.id AND r.stage = 'route' AND r.result->>'next' = 'absorb'
       JOIN event_stages n ON n.event_id = e.id AND n.stage = 'normalize'
     WHERE e.source_id = ${job.source} AND (e.text IS NOT NULL OR n.result->>'kind' = 'delete') AND e.erased_at IS NULL
-      AND (${conversation}::text IS NULL OR n.result->'conversation'->>'key' = ${conversation}::text)
+      AND (${conversation}::text IS NULL OR n.result->'conversation'->>'key' = ${conversation}::text
+           OR starts_with(n.result->'conversation'->>'key', ${conversation}::text || ':'))
       AND (${!style} OR (e.direction = 'out' AND e.origin = 'owner'))
       AND NOT EXISTS (SELECT 1 FROM event_stages x WHERE x.event_id = e.id AND x.stage = ${stage})`;
   return r?.n ?? 0;
@@ -550,7 +562,9 @@ async function runSlice(deps: OrchDeps, port: AgentRunPort, w: Where, job: Absor
     SELECT connector, activated_at FROM sources WHERE id = ${job.source}`;
   if (!src) throw new PermanentJobError(`absorb: unknown source ${job.source}`);
   const title = isStyle(job) ? `The owner's own messages on ${job.source}`
-    : isAll(job) ? `The owner's conversations on ${job.source}` : messages[0]?.title ?? job.conversation;
+    : isAll(job) ? `The owner's conversations on ${job.source}`
+    : job.conversation.startsWith('gmail:') ? `the mailbox ${job.conversation} (every thread, oldest first)`
+    : messages[0]?.title ?? job.conversation;
   mkdirSync(w.root, { recursive: true });
   writeFileSync(w.transcript, notes === null ? renderTranscript({ title, timeZone, messages })
     : renderNotes({ timeZone, messages, readBefore: notes.readBefore }));
@@ -816,7 +830,10 @@ export async function migrateQueuedQreads(sql: Sql, opts: { dryRun?: boolean; ac
         ORDER BY e.occurred_at, e.id
         FOR UPDATE OF j`;
       const conversations = new Map<string, AbsorbJob>();
-      for (const r of rows) conversations.set(`${r.source}\u0000${r.conversation}`, { source: r.source, conversation: r.conversation });
+      for (const r of rows) {
+        const c = absorbConversation(r.conversation);
+        conversations.set(`${r.source}\u0000${c}`, { source: r.source, conversation: c });
+      }
       if (rows.length > 0) {
         const events = rows.map((r) => r.event);
         await tx`UPDATE event_stages SET result = result || ${tx.json({ next: 'absorb', migrated_from: 'qread' })}

@@ -31,6 +31,8 @@ import { isHalted, lockHaltFlag, lockThread, proposeTx, type GateDeps } from './
 import { getSendMode } from './settings.js';
 import { slackEscape, slackReplyTarget } from './slack.js';
 import { telegramTopicOf } from './telegram.js';
+import { replyAddressing } from '../conn/google/gmail.js';
+import { newEmailKey, parseNewEmailKey } from './gmail.js';
 
 export const MessageDraftArgs = z.strictObject({
   /** What the message must say: the facts, the answer, the commitments, in plain words. The Writer decides how. */
@@ -45,6 +47,11 @@ export const MessageDraftArgs = z.strictObject({
   /** A draft to write again, with `feedback` saying what to change. */
   redo_of: z.uuid().optional(),
   feedback: z.string().min(1).optional(),
+  /**
+   * A new email's subject (D-367): required with an email conversation `gmail:<label>:to:<address>[,…][:cc:<address>[,…]]`,
+   * refused anywhere else. A reply's subject is the email's own ("Re: …").
+   */
+  subject: z.string().min(1).max(998).optional(),
   /** The caller's own key, for two different messages to the same place in one turn. */
   idem: z.string().min(1).max(200).optional(),
 });
@@ -85,6 +92,7 @@ interface DraftRow {
   reply_to: string | null;
   brief: string;
   text: string;
+  subject: string | null;
 }
 
 const view = (d: DraftRow, deduped: boolean): DraftView =>
@@ -103,13 +111,14 @@ export function draftIdOf(agentId: string, activation: string, slot: string, ver
   return uuidOf(sha256(canonicalJson({ agent: agentId, activation, slot, version })));
 }
 
-const COLS = 'id::text, agent_id, activation, slot, version, conversation, thread_key, reply_to::text, brief, text';
+const COLS = 'id::text, agent_id, activation, slot, version, conversation, thread_key, reply_to::text, brief, text, subject';
 
 /** The `message_draft` tool (see the header). Halt is checked by the caller (the MCP endpoint). */
 export async function draftMessage(sql: Sql, writer: WriterHook | undefined,
   session: { id: string; agentId: string; domain: string }, args: MessageDraftArgs)
   : Promise<({ ok: true } & DraftView) | { ok: false; error: string }> {
-  let slotOf: { activation: string; slot: string; conversation: string; threadKey: string; replyTo: string | null };
+  let slotOf: { activation: string; slot: string; conversation: string; threadKey: string; replyTo: string | null;
+    subject: string | null };
   let version: number;
   let brief: string;
   let previous: WriterCall['previous'] = null;
@@ -122,7 +131,7 @@ export async function draftMessage(sql: Sql, writer: WriterHook | undefined,
       WHERE agent_id = $1 AND activation = $2 AND slot = $3 AND version = $4`, [base.agent_id, base.activation, base.slot, base.version + 1]);
     if (done) return { ok: true, ...view(done, true) };
     slotOf = { activation: base.activation, slot: base.slot, conversation: base.conversation, threadKey: base.thread_key,
-      replyTo: base.reply_to };
+      replyTo: base.reply_to, subject: base.subject };
     version = base.version + 1;
     brief = args.brief ?? base.brief;
     feedback = args.feedback;
@@ -143,18 +152,23 @@ export async function draftMessage(sql: Sql, writer: WriterHook | undefined,
       conversation = e.conversation;
       threadKey = e.thread_key;
     } else if (args.conversation !== undefined) {
-      conversation = args.conversation;
+      const email = parseNewEmailKey(args.conversation);
+      conversation = email === null ? args.conversation : newEmailKey(email.account, email.to, email.cc); // lowercased
       threadKey = args.conversation; // a new message, at the conversation's top level
     } else {
       return { ok: false, error: 'reply_to_or_conversation_required' };
     }
     const replyTo = args.reply_to ?? null;
+    // A new email needs its subject; nothing else takes one (D-367).
+    const newEmail = replyTo === null && parseNewEmailKey(conversation) !== null;
+    if (newEmail && args.subject === undefined) return { ok: false, error: 'subject_required' };
+    if (!newEmail && args.subject !== undefined) return { ok: false, error: 'subject_not_allowed' };
     const activation = await activationOf(sql, session.id);
     const slot = `s:${sha256(canonicalJson({ conversation, reply_to: replyTo, idem: args.idem ?? null })).toString('hex')}`;
     const [latest] = await sql.unsafe<DraftRow[]>(`SELECT ${COLS} FROM message_drafts
       WHERE agent_id = $1 AND activation = $2 AND slot = $3 ORDER BY version DESC LIMIT 1`, [session.agentId, activation, slot]);
     if (latest) return { ok: true, ...view(latest, true) };
-    slotOf = { activation, slot, conversation, threadKey, replyTo };
+    slotOf = { activation, slot, conversation, threadKey, replyTo, subject: args.subject ?? null };
     version = 1;
   }
   if (!writer) return { ok: false, error: 'unavailable' };
@@ -167,9 +181,10 @@ export async function draftMessage(sql: Sql, writer: WriterHook | undefined,
   if (!w.ok) return w;
   await sql`
     INSERT INTO message_drafts (id, session_id, agent_id, activation, slot, version, conversation, thread_key, reply_to, brief,
-                                feedback, text, text_hash, seen_at, run_id)
+                                feedback, text, text_hash, seen_at, run_id, subject)
     VALUES (${draftId}, ${session.id}, ${session.agentId}, ${slotOf.activation}, ${slotOf.slot}, ${version}, ${slotOf.conversation},
-            ${slotOf.threadKey}, ${slotOf.replyTo}, ${brief}, ${feedback}, ${w.text}, ${sha256(w.text)}, ${seen?.at ?? null}, ${w.runId})
+            ${slotOf.threadKey}, ${slotOf.replyTo}, ${brief}, ${feedback}, ${w.text}, ${sha256(w.text)}, ${seen?.at ?? null}, ${w.runId},
+            ${slotOf.subject})
     ON CONFLICT DO NOTHING`;
   // restart: the draft is stored; the re-run's same call finds it in its slot and the Writer is not called again
   crashPoint('gate.draft.after_store');
@@ -192,11 +207,13 @@ export type MessageSendArgs = z.infer<typeof MessageSendArgs>;
 /** Where a reply to an event goes, without its text: the action type and the params code derives (null: nowhere). */
 export async function replyTarget(sql: Db, eventId: string): Promise<{ type: string; params: JsonObject } | null> {
   const [e] = await sql<{ connector: string; object_key: string; thread_key: string | null; conversation: string | null;
-    ctype: string | null; title: string | null }[]>`
+    ctype: string | null; title: string | null; payload: unknown }[]>`
     SELECT s.connector, e.object_key, e.thread_key, ns.result->'conversation'->>'key' AS conversation,
-           ns.result->'conversation'->>'type' AS ctype, ns.result->'conversation'->>'title' AS title
+           ns.result->'conversation'->>'type' AS ctype, ns.result->'conversation'->>'title' AS title,
+           CASE WHEN s.connector = 'gmail' THEN r.payload END AS payload
     FROM events e JOIN sources s ON s.id = e.source_id
       LEFT JOIN event_stages ns ON ns.event_id = e.id AND ns.stage = 'normalize'
+      LEFT JOIN raw_inbound r ON r.id = e.raw_id
     WHERE e.id = ${eventId}`;
   if (!e || e.thread_key === null || e.conversation === null) return null;
   const conversation = e.conversation;
@@ -213,17 +230,26 @@ export async function replyTarget(sql: Db, eventId: string): Promise<{ type: str
     return { type: 'telegram.message.send', params: { conversation, topic_id: t.topic_id, reply_to_msg_id: quote } };
   }
   if (e.connector === 'sim') return { type: 'chat.send', params: { channel: e.title ?? '', thread_key: e.thread_key } };
+  if (e.connector === 'gmail' && e.payload !== null) {
+    // Reply all, the owner left out, in the email's thread (D-367).
+    const a = replyAddressing(e.payload);
+    return a.to.length === 0 ? null : { type: 'gmail.message.reply', params: a as unknown as JsonObject };
+  }
   return null;
 }
 
 /** Where a draft goes: the place of the message it answers, else its conversation's top level. */
-export async function sendTarget(sql: Db, d: { reply_to: string | null; conversation: string })
+export async function sendTarget(sql: Db, d: { reply_to: string | null; conversation: string; subject?: string | null })
   : Promise<{ type: string; params: JsonObject } | null> {
-  return d.reply_to !== null ? replyTarget(sql, d.reply_to) : newMessageTarget(d.conversation);
+  return d.reply_to !== null ? replyTarget(sql, d.reply_to) : newMessageTarget(d.conversation, d.subject ?? null);
 }
 
-/** Where a new message (no reply_to) goes: the conversation's top level. */
-function newMessageTarget(conversation: string): { type: string; params: JsonObject } | null {
+/** Where a new message (no reply_to) goes: the conversation's top level; a new email to its people (D-367). */
+function newMessageTarget(conversation: string, subject: string | null): { type: string; params: JsonObject } | null {
+  const email = parseNewEmailKey(conversation);
+  if (email !== null) {
+    return subject === null ? null : { type: 'gmail.message.send', params: { account: email.account, to: email.to, cc: email.cc, subject } };
+  }
   if (conversation.startsWith('slack:')) return { type: 'slack.message.send', params: { conversation } };
   if (conversation.startsWith('telegram:')) {
     return { type: 'telegram.message.send', params: { conversation, topic_id: null, reply_to_msg_id: null } };

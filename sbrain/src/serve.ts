@@ -13,7 +13,7 @@
 //   halt watcher    one per process: kills every registered child (claude steps, agent sessions with their whole
 //                   process trees) on the sentinel;
 //                   its reconciler writes a halt whose DB step failed to the DB once it answers (D-216)
-//   connectors      `--connectors`: one per active slack / telegram_user source, in this process
+//   connectors      `--connectors`: one per active slack / telegram_user / gmail / google_calendar source, in this process
 //   codex poller    with a codex account configured: each account's rate limits into plan_windows every 5 min, through
 //                   a short-lived stdio `codex app-server` registered for halt (llmproxy/codex-poller.ts, D-303); its
 //                   hooks meter the codex sessions missions are pinned to (D-305) and the codex step engine's turns
@@ -603,6 +603,7 @@ export const main: EntryMain = async (argv) => {
   let sourcePoll: NodeJS.Timeout | null = null;
   if (connectors) {
     const { runConnector } = await import('./conn/main.js');
+    const { RUN_CONNECTORS } = await import('./gate/sources.js');
     // Every active source gets a connector, including one added or re-activated while serve runs (`sbrain source add`
     // needs no restart): the sources are re-read every 30 s. A connector that stops (an error, a revoke) is started
     // again while its source is active, after a backoff that doubles up to 15 min (D-284 (14)). The error's message
@@ -610,7 +611,7 @@ export const main: EntryMain = async (argv) => {
     const live = new Map<string, { running: boolean; failures: number; retryAt: number }>();
     const startDue = async (): Promise<void> => {
       const sources = await sql<{ id: string }[]>`
-        SELECT id FROM sources WHERE status = 'active' AND connector IN ('slack', 'telegram_user') ORDER BY id`;
+        SELECT id FROM sources WHERE status = 'active' AND connector = ANY(${[...RUN_CONNECTORS]}::text[]) ORDER BY id`;
       let started = 0;
       for (const s of sources) {
         const st = live.get(s.id) ?? { running: false, failures: 0, retryAt: 0 };

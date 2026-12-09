@@ -110,6 +110,7 @@ interface TapRow {
   reply_to: string | null;
   brief: string;
   text: string;
+  subject: string | null;
   seen_at: Date | null;
   review: CardState | null;
   domain: string;
@@ -121,7 +122,7 @@ interface TapRow {
 async function lockCard(tx: Db, draftId: string): Promise<TapRow | null> {
   const [d] = await tx<TapRow[]>`
     SELECT d.id::text, d.agent_id, d.session_id::text, d.version, d.conversation, d.thread_key, d.reply_to::text, d.brief,
-           d.text, d.seen_at, d.review, s.domain, s.tree_id::text, s.revoked_at IS NOT NULL AS revoked
+           d.text, d.subject, d.seen_at, d.review, s.domain, s.tree_id::text, s.revoked_at IS NOT NULL AS revoked
     FROM message_drafts d JOIN sessions s ON s.id = d.session_id WHERE d.id = ${draftId} FOR UPDATE OF d`;
   return d ?? null;
 }

@@ -78,6 +78,10 @@ and initiative.
 *A source outside the steps, the owner's Bear notes (built 2026-12-09 on branch `source-bear`, D-360, D-361; migration
 0046):* a pusher on the Mac sends the notes that changed every minute over ssh, and every note is absorbed into
 `knowledge/`. It needs the VPS (step 3) and the owner's install on the Mac (`deploy/mac/README.md`) [UNVERIFIED live].
+*AI data exports (2026-12-09, D-362, D-363, branch `source-ai-exports`):* `sbrain import claude|chatgpt` reads the
+owner's Claude.ai and ChatGPT data exports into a source each, absorbed into `knowledge/`, never triaged; a later export
+adds only what is new. Built and tested on made-up exports; the owner's first real import is the live check listed in
+`STATUS.md` [UNVERIFIED].
 
 **Stop condition (kept from v1.1, R18):** if two consecutive weeks of running or supervising the system cost more than
 they return, stop and simplify.

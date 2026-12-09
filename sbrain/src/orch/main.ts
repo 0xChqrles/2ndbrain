@@ -35,11 +35,11 @@ export const main: EntryMain = async (argv) => {
       haltSentinel: haltSentinelPath() },
     now: clock.now,
     steps: { qreader: { classify: unwired }, writer: { draft: unwired }, notifier: { deliver: unwired } },
-    tasks: ['normalize', 'route'],
+    tasks: ['normalize', 'route', 'import'],
     log,
     ...(cfg.env === 'dev' ? { simClock: clock } : {}),
   });
-  log.info('orch started', { tasks: 'normalize,route', env: cfg.env });
+  log.info('orch started', { tasks: 'normalize,route,import', env: cfg.env });
   await new Promise<void>((resolve) => {
     for (const sig of ['SIGTERM', 'SIGINT'] as const) process.once(sig, () => resolve());
   });

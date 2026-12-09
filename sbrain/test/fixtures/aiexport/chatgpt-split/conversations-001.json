@@ -1,0 +1,8 @@
+[
+  {"title": "Gift ideas", "create_time": 1738100000, "conversation_id": "e0000000-0000-4000-8000-000000000005", "current_node": "a",
+   "mapping": {
+     "r": {"id": "r", "message": null, "parent": null, "children": ["u"]},
+     "u": {"id": "u", "parent": "r", "children": ["a"], "message": {"id": "u", "author": {"role": "user"}, "create_time": 1738100001, "content": {"content_type": "text", "parts": ["Gift ideas for my sister Noor, who loves hiking?"]}}},
+     "a": {"id": "a", "parent": "u", "children": ["u"], "message": {"id": "a", "author": {"role": "assistant"}, "create_time": 1738100002, "content": {"content_type": "text", "parts": ["A trail map of her favourite range, or wool socks."]}}}
+   }}
+]

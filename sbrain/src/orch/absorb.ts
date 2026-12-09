@@ -16,6 +16,15 @@
 //                   (DeferJobError, no attempt spent) for the next slice. Done: the source's STYLE.md job is enqueued
 //                   when the source has owner messages it has not read, and runs once no conversation job of the source
 //                   is pending.
+//   an export       an AI data export's source (D-362, `sbrain import claude|chatgpt`) has one job for all its
+//                   conversations (`absorb:<source>:all`), not one per conversation: thousands of short chats are read a
+//                   slice at a time, whole conversations in order, by one session after another (merges into the same
+//                   files never race, and live sources never wait: the pass is a background job). It waits while the
+//                   source's `import` job still routes rows. Its sessions are told the transcript is the owner talking with
+//                   an assistant; their commitments and asks are dropped (an AI chat holds none to a person), and its
+//                   STYLE.md pass writes only a section on how the owner writes to assistants.
+//   slices          ABSORB_SLICE messages, and about ABSORB_SLICE_CHARS of text (at least one message): an assistant's
+//                   answers are long, and a slice is one session's reading
 //   asks (H5)       an ask the session reports is kept only if SQL finds no later message from the owner in its thread;
 //                   one from the ASK_WINDOW_DAYS before the activation goes to the first brief after the pass
 //                   (orch/brief.ts, `triage: 'brief'`), an older one is memory only (`triage: 'memory'`, answer A10)
@@ -32,7 +41,7 @@
 //   Bear notes (D-360): a bear source's notes are documents, all routed here, whatever their date. Its one job
 //                   (`absorb:<source>:bear:<account>`) reads, per note, only the latest unread version (older unread ones
 //                   are marked read as superseded; the deletion of a note never read is marked without a session), waits
-//                   NOTE_SETTLE_MS after a note's last change, cuts slices by NOTES_BATCH_CHARS instead of ABSORB_SLICE,
+//                   NOTE_SETTLE_MS after a note's last change, cuts slices by ABSORB_SLICE_CHARS alone, not by count,
 //                   uses its own transcript (renderNotes: title, place, tags, `[bear <id>]`, "read before", deletions)
 //                   and prompt (notesPrompt), records no commitment or ask, and has no STYLE.md pass.
 //
@@ -51,7 +60,7 @@ import { isClaudeLane } from '../core/lanes.js';
 import { uuidOf } from '../gate/drafts.js';
 import { audit } from '../gate/gateway.js';
 import { clearPause, pauseUntil } from '../gate/halt.js';
-import { setRealSourcesActivation } from '../gate/sources.js';
+import { EXPORT_CONNECTORS, isExportConnector, setRealSourcesActivation } from '../gate/sources.js';
 import { SESSION_IDLE_MS } from '../harness/driver.js';
 import { ensurePersonFile } from '../harness/knowledge.js';
 import { outputJsonSchema } from '../runner/engine.js';
@@ -68,6 +77,12 @@ import { loadOwnerSettings, runStep, type OrchDeps } from './support.js';
  * [ASSUMPTION: 400 chat messages fit one session with room to work].
  */
 export const ABSORB_SLICE = 400;
+/**
+ * Characters of message text per session, likewise (D-362): a slice ends at the message that would pass it, and a slice
+ * always holds at least one message [ASSUMPTION: about 50k tokens of transcript leave a session room to read the files
+ * it edits].
+ */
+export const ABSORB_SLICE_CHARS = 200_000;
 /** Unanswered asks from this many days before the activation go to the first brief; older ones are memory (A10). */
 export const ASK_WINDOW_DAYS = 30;
 const WATERMARKS = '.sbrain/watermarks.json';
@@ -75,17 +90,24 @@ const WATERMARKS = '.sbrain/watermarks.json';
 const WAIT_MS = 1_000;
 /** A merge that conflicted twice: the job tries again later, on a newer HEAD. */
 const CONFLICT_WAIT_MS = 60_000;
+/** How long an export's job waits for its source's import job between two looks (D-362). */
+const IMPORT_WAIT_MS = 10_000;
 
-/** The `absorb` job's payload: a conversation of a source, or the source's STYLE.md pass. */
-export type AbsorbJob = { source: string; conversation: string } | { source: string; style: true };
+/**
+ * The `absorb` job's payload: a conversation of a source, every conversation of an export source (D-362), or the
+ * source's STYLE.md pass.
+ */
+export type AbsorbJob = { source: string; conversation: string } | { source: string; all: true } | { source: string; style: true };
 
 /** The job that ends a migration's pause (D-350): it runs when no other absorb job is pending. */
 export interface AbsorbEndJob { end: string }
 
 const isStyle = (j: AbsorbJob): j is { source: string; style: true } => 'style' in j;
-const jobKeyOf = (j: AbsorbJob): string => `absorb:${j.source}:${isStyle(j) ? 'style' : j.conversation}`;
+const isAll = (j: AbsorbJob): j is { source: string; all: true } => 'all' in j;
+const partOf = (j: AbsorbJob): string => (isStyle(j) ? 'style' : isAll(j) ? 'all' : j.conversation);
+const jobKeyOf = (j: AbsorbJob): string => `absorb:${j.source}:${partOf(j)}`;
 /** The watermark's key in `.sbrain/watermarks.json` (next to the curator's roots). */
-export const absorbKey = (j: AbsorbJob): string => `absorb/${j.source}/${isStyle(j) ? 'style' : j.conversation}`;
+export const absorbKey = (j: AbsorbJob): string => `absorb/${j.source}/${partOf(j)}`;
 const nameOf = (j: AbsorbJob): string => sha256(absorbKey(j)).toString('hex').slice(0, 16);
 
 /**
@@ -139,6 +161,8 @@ export interface HistoryMessage {
   author_id: string | null;
   author: string | null;
   author_kind: string | null;
+  /** Who said it when no person did: the name normalize recorded (an assistant, a document; D-362). */
+  author_label?: string | null;
   conversation: string | null;
   title: string | null;
   domain: string;
@@ -151,33 +175,71 @@ export interface HistoryMessage {
   document: JsonObject | null;
 }
 
-/** The messages of the job not yet read, oldest first; `limit` null: all of them (to count what is left). */
+/**
+ * The messages of the job not yet read, oldest first, at most `limit` (null: all of them, for a Bear job's notes). An export's job (D-362) reads whole conversations
+ * in turn: ordered by the first unread message of their thread, then in time.
+ */
 async function unread(sql: Db, job: AbsorbJob, limit: number | null): Promise<HistoryMessage[]> {
   const style = isStyle(job);
-  const conversation = style ? null : job.conversation;
+  const conversation = style || isAll(job) ? null : job.conversation;
   const stage = style ? 'absorb_style' : 'absorb';
   return sql<HistoryMessage[]>`
-    SELECT e.id::text, e.occurred_at AS at, e.direction, (e.direction = 'out' AND e.origin = 'owner') AS owner, e.thread_key,
-           coalesce(e.text, '') AS text, a.id::text AS author_id, a.name AS author, a.kind AS author_kind,
-           n.result->'conversation'->>'key' AS conversation, n.result->'conversation'->>'title' AS title, e.domain, e.scope,
-           e.project_id::text, n.result->>'kind' AS kind, e.object_version AS version, n.result->'document' AS document
+    SELECT id, at, direction, owner, thread_key, text, author_id, author, author_kind, author_label, conversation, title, domain,
+           scope, project_id, kind, version, document
+    FROM (
+      SELECT e.id::text, e.occurred_at AS at, e.direction, (e.direction = 'out' AND e.origin = 'owner') AS owner, e.thread_key,
+             coalesce(e.text, '') AS text, a.id::text AS author_id, a.name AS author, a.kind AS author_kind,
+             n.result->>'author_name' AS author_label, n.result->'conversation'->>'key' AS conversation,
+             n.result->'conversation'->>'title' AS title, e.domain, e.scope, e.project_id::text, n.result->>'kind' AS kind,
+             e.object_version AS version, n.result->'document' AS document,
+             CASE WHEN ${isAll(job)} THEN min(e.occurred_at) OVER (PARTITION BY e.thread_key) ELSE e.occurred_at END AS thread_at
+      FROM events e
+        JOIN event_stages r ON r.event_id = e.id AND r.stage = 'route' AND r.result->>'next' = 'absorb'
+        JOIN event_stages n ON n.event_id = e.id AND n.stage = 'normalize'
+        LEFT JOIN entities a ON a.id = coalesce(e.author_id, (r.result->>'author_id')::uuid)
+      WHERE e.source_id = ${job.source} AND (e.text IS NOT NULL OR n.result->>'kind' = 'delete') AND e.erased_at IS NULL
+        AND (${conversation}::text IS NULL OR n.result->'conversation'->>'key' = ${conversation}::text)
+        AND (${!style} OR (e.direction = 'out' AND e.origin = 'owner'))
+        AND NOT EXISTS (SELECT 1 FROM event_stages x WHERE x.event_id = e.id AND x.stage = ${stage})
+    ) m
+    ORDER BY thread_at, CASE WHEN ${isAll(job)} THEN thread_key END, at, id
+    LIMIT ${limit}`;
+}
+
+/** How many messages of the job are not read yet. */
+async function unreadCount(sql: Db, job: AbsorbJob): Promise<number> {
+  const style = isStyle(job);
+  const conversation = style || isAll(job) ? null : job.conversation;
+  const stage = style ? 'absorb_style' : 'absorb';
+  const [r] = await sql<{ n: number }[]>`
+    SELECT count(*)::int AS n
     FROM events e
       JOIN event_stages r ON r.event_id = e.id AND r.stage = 'route' AND r.result->>'next' = 'absorb'
       JOIN event_stages n ON n.event_id = e.id AND n.stage = 'normalize'
-      LEFT JOIN entities a ON a.id = coalesce(e.author_id, (r.result->>'author_id')::uuid)
     WHERE e.source_id = ${job.source} AND (e.text IS NOT NULL OR n.result->>'kind' = 'delete') AND e.erased_at IS NULL
       AND (${conversation}::text IS NULL OR n.result->'conversation'->>'key' = ${conversation}::text)
       AND (${!style} OR (e.direction = 'out' AND e.origin = 'owner'))
-      AND NOT EXISTS (SELECT 1 FROM event_stages x WHERE x.event_id = e.id AND x.stage = ${stage})
-    ORDER BY e.occurred_at, e.id
-    LIMIT ${limit}`;
+      AND NOT EXISTS (SELECT 1 FROM event_stages x WHERE x.event_id = e.id AND x.stage = ${stage})`;
+  return r?.n ?? 0;
+}
+
+/** The slice (pure): up to `max` messages and about `chars` characters of text, at least one message. */
+export function takeSlice<T extends { text: string }>(messages: readonly T[], max: number, chars: number): T[] {
+  const out: T[] = [];
+  let size = 0;
+  for (const m of messages) {
+    if (out.length >= max || (out.length > 0 && size + m.text.length > chars)) break;
+    out.push(m);
+    size += m.text.length;
+  }
+  return out;
 }
 
 async function byIds(sql: Db, ids: readonly string[]): Promise<HistoryMessage[]> {
   return sql<HistoryMessage[]>`
     SELECT e.id::text, e.occurred_at AS at, e.direction, (e.direction = 'out' AND e.origin = 'owner') AS owner, e.thread_key,
            coalesce(e.text, '') AS text, a.id::text AS author_id, a.name AS author, a.kind AS author_kind,
-           n.result->'conversation'->>'key' AS conversation, n.result->'conversation'->>'title' AS title, e.domain, e.scope,
+           n.result->>'author_name' AS author_label, n.result->'conversation'->>'key' AS conversation, n.result->'conversation'->>'title' AS title, e.domain, e.scope,
            e.project_id::text, n.result->>'kind' AS kind, e.object_version AS version, n.result->'document' AS document
     FROM events e
       LEFT JOIN event_stages r ON r.event_id = e.id AND r.stage = 'route'
@@ -191,7 +253,7 @@ async function byIds(sql: Db, ids: readonly string[]): Promise<HistoryMessage[]>
 export function renderTranscript(i: { title: string; timeZone: string; messages: readonly HistoryMessage[] }): string {
   const out = [`# ${i.title}`, ''];
   for (const m of i.messages) {
-    const who = m.owner ? 'the owner' : m.author ?? 'someone';
+    const who = m.owner ? 'the owner' : m.author ?? m.author_label ?? 'someone';
     const where = [m.conversation === null ? null : `conversation ${m.title ?? m.conversation}`, m.thread_key === null ? null : `thread ${m.thread_key}`]
       .filter((x) => x !== null).join(', ');
     out.push(`## ${localTime(m.at, i.timeZone)} · ${who} · event ${m.id}`, '', ...(where === '' ? [] : [`(${where})`, '']), m.text.trim(), '');
@@ -203,13 +265,13 @@ export function renderTranscript(i: { title: string; timeZone: string; messages:
 export function absorbPrompt(i: { job: AbsorbJob; connector: string; title: string; activatedAt: Date; timeZone: string;
   transcript: string; messages: number; left: number; people: readonly { name: string; path: string }[] }): string {
   const style = isStyle(i.job);
+  if (isExportConnector(i.connector)) return exportPrompt({ ...i, style });
   const head = style
     ? `Absorb pass, STYLE.md for the ${i.connector} source ${i.job.source}: the owner's own messages from before sbrain started reading it`
     : `Absorb pass on the ${i.connector} conversation ${i.title}: its history from before sbrain started reading it`;
   return [
     `${head} (${localTime(i.activatedAt, i.timeZone)}).`,
-    `This slice: ${i.messages} message${i.messages === 1 ? '' : 's'}, oldest first, in ${i.transcript}`
-      + (i.left > 0 ? ` (${i.left} more come in later slices).` : '.'),
+    sliceLine(i),
     'Earlier slices were absorbed already: the files hold what they taught.',
     '',
     ...(style ? [
@@ -236,15 +298,61 @@ export function absorbPrompt(i: { job: AbsorbJob; connector: string; title: stri
   ].join('\n');
 }
 
+function sliceLine(i: { messages: number; transcript: string; left: number }): string {
+  return `This slice: ${i.messages} message${i.messages === 1 ? '' : 's'}, oldest first, in ${i.transcript}`
+    + (i.left > 0 ? ` (${i.left} more come in later slices).` : '.');
+}
+
+/**
+ * The first message of a session on an AI data export (D-362, pure): the owner's own chats with an assistant. What they
+ * teach is the owner (their work, life, projects, the people they mention); the assistant's words are not facts.
+ */
+function exportPrompt(i: { job: AbsorbJob; connector: string; transcript: string; messages: number; left: number; style: boolean }): string {
+  const vendor = i.connector === 'claude_export' ? 'Claude' : 'ChatGPT';
+  if (i.style) {
+    return [
+      `Absorb pass, STYLE.md from the owner's ${vendor} data export (source ${i.job.source}): the owner's own messages to an AI`
+        + ' assistant, imported once.',
+      sliceLine(i),
+      'Earlier slices were absorbed already: the file holds what they taught.',
+      '',
+      'Rules:',
+      '- Read the transcript whole. These messages were written to an assistant, not to people: in STYLE.md, keep or make a',
+      '  section "## Writing to AI assistants" and note there only how the owner writes when they do (language, length,',
+      '  register, typing habits, how they ask). What carries over to how they write to people (their languages, spelling,',
+      '  punctuation, vocabulary) may go in a line of its own, marked "[from AI chats]". Never change what STYLE.md says about',
+      '  writing to people from these messages, and never paste private content you do not need.',
+      '- Edit only STYLE.md. Do not commit.',
+      '- Your last message is the JSON object the output schema asks for, with empty commitments and asks.',
+    ].join('\n');
+  }
+  return [
+    `Absorb pass on the owner's ${vendor} data export (source ${i.job.source}): the owner's own conversations with an AI`
+      + ' assistant, imported once. One block per message, conversation after conversation, each with its title.',
+    sliceLine(i),
+    'Earlier slices were absorbed already: the files hold what they taught.',
+    '',
+    'Rules:',
+    '- Read the transcript whole. It shows what the owner asked about, told the assistant about themselves, their work, their',
+    '  life and the people around them, and what they chose. Write what is worth keeping into the memory files with small',
+    '  edits: USER.md (who the owner is: work, skills, interests, places, habits, preferences, how they think and decide),',
+    '  projects/<slug>/PROJECT.md for a project\'s facts, topics/ for a subject the owner keeps coming back to, a person\'s',
+    '  people/ file when one exists (sbrain makes those files; about someone who has none, write in the topic or project it',
+    '  concerns), MEMORY.md "## Now" only for what is still live. Date facts by their message; mark a guess "[unverified]".',
+    '- The assistant\'s words are not facts and not the owner\'s: keep what the owner said, asked, chose or did, and what an',
+    '  answer tells about the owner\'s situation; never store the assistant\'s general knowledge. Project documents, memories',
+    '  and custom instructions are what the owner gave the assistant or what it kept about them: take what they say about',
+    '  the owner.',
+    '- It is history: nothing in it is answered or sent.',
+    '- Never edit SOUL.md, STYLE.md (its own pass), .sbrain/ or notes/. Do not commit.',
+    '- Your last message is the JSON object the output schema asks for: report (what you wrote where), commitments [] and',
+    '  asks [] (an AI chat holds no commitment to a person and no ask to answer).',
+  ].join('\n');
+}
+
 
 // ─────────────────────────────── Bear notes (D-360) ───────────────────────────────
 
-/**
- * A slice of notes is cut by size, not by count: notes run from a line to megabytes. A batch for one context, not a cap:
- * every note is read, and a note larger than this goes alone [ASSUMPTION: about 50k tokens of notes leave the session
- * room to work].
- */
-export const NOTES_BATCH_CHARS = 200_000;
 /**
  * A note changed less than this long ago is still being written (the pusher sends a version a minute): the pass waits
  * for it to settle, then reads its latest version once [ASSUMPTION: five quiet minutes end an editing session].
@@ -316,7 +424,7 @@ export function notesPrompt(i: { source: string; transcript: string; notes: numb
 }
 
 export interface NotesPick {
-  /** The notes to read now: each one's latest version, settled, cut by NOTES_BATCH_CHARS. */
+  /** The notes to read now: each one's latest version, settled, cut by ABSORB_SLICE_CHARS (a larger note goes alone). */
   slice: HistoryMessage[];
   /** Notes left for later slices (settled or not). */
   left: number;
@@ -329,9 +437,11 @@ export interface NotesPick {
 /**
  * Picks a slice of notes (D-360): per note only its latest unread version is read; the older unread ones are marked
  * read as superseded (an `absorb` record without a run); a deletion of a note never read is marked read without a
- * session. Notes changed within NOTE_SETTLE_MS wait. `count`: notes per slice instead of the size (tests).
+ * session. Notes changed within NOTE_SETTLE_MS wait. `opts.slice`: notes per slice instead of the size (tests);
+ * `opts.sliceChars`: the size instead of ABSORB_SLICE_CHARS.
  */
-async function pickNotes(sql: Db, all: readonly HistoryMessage[], now: Date, count?: number): Promise<NotesPick> {
+async function pickNotes(sql: Db, all: readonly HistoryMessage[], now: Date,
+  opts: { slice?: number; sliceChars?: number }): Promise<NotesPick> {
   const byNote = new Map<string, HistoryMessage[]>();
   for (const m of all) {
     const k = m.thread_key ?? m.id;
@@ -357,13 +467,8 @@ async function pickNotes(sql: Db, all: readonly HistoryMessage[], now: Date, cou
   }
   latest.sort((a, b) => a.at.getTime() - b.at.getTime() || (a.id < b.id ? -1 : 1));
   const settled = latest.filter((m) => m.kind === 'delete' || now.getTime() - m.at.getTime() >= NOTE_SETTLE_MS);
-  const slice: HistoryMessage[] = [];
-  let chars = 0;
-  for (const m of settled) {
-    if (slice.length > 0 && (count !== undefined ? slice.length >= count : chars + m.text.length > NOTES_BATCH_CHARS)) break;
-    slice.push(m);
-    chars += m.text.length;
-  }
+  const slice = opts.slice !== undefined ? takeSlice(settled, opts.slice, Infinity)
+    : takeSlice(settled, Infinity, opts.sliceChars ?? ABSORB_SLICE_CHARS);
   const waiting = latest.filter((m) => !settled.includes(m));
   const waitMs = slice.length > 0 || waiting.length === 0 ? null
     : Math.max(1_000, Math.min(...waiting.map((m) => m.at.getTime() + NOTE_SETTLE_MS - now.getTime())));
@@ -444,7 +549,8 @@ async function runSlice(deps: OrchDeps, port: AgentRunPort, w: Where, job: Absor
   const [src] = await sql<{ connector: string; activated_at: Date }[]>`
     SELECT connector, activated_at FROM sources WHERE id = ${job.source}`;
   if (!src) throw new PermanentJobError(`absorb: unknown source ${job.source}`);
-  const title = isStyle(job) ? `The owner's own messages on ${job.source}` : messages[0]?.title ?? job.conversation;
+  const title = isStyle(job) ? `The owner's own messages on ${job.source}`
+    : isAll(job) ? `The owner's conversations on ${job.source}` : messages[0]?.title ?? job.conversation;
   mkdirSync(w.root, { recursive: true });
   writeFileSync(w.transcript, notes === null ? renderTranscript({ title, timeZone, messages })
     : renderNotes({ timeZone, messages, readBefore: notes.readBefore }));
@@ -454,7 +560,8 @@ async function runSlice(deps: OrchDeps, port: AgentRunPort, w: Where, job: Absor
   const tools = new Map<string, number>();
   const out = await runStep(deps, { agent: CURATOR_AGENT, runtime: 'agent', triggerKind: 'absorb', triggerRef: ref, treeId: randomUUID(),
     domain, originChannel: 'event', priority: 'event', crashAt: null,
-    manifest: { key, source: job.source, conversation: isStyle(job) ? null : job.conversation, style: isStyle(job), base, events: ids, left },
+    manifest: { key, source: job.source, conversation: isStyle(job) || isAll(job) ? null : job.conversation, style: isStyle(job),
+      ...(isAll(job) ? { all: true } : {}), base, events: ids, left },
     pick: CURATOR_PICK,
     // What the run did, measured, in its manifest (information, never enforcement; D-346 C4).
     onOk: async (tx, o) => {
@@ -494,10 +601,12 @@ async function store(deps: OrchDeps, job: AbsorbJob, p: Pending, notes: boolean)
   const { sql } = deps;
   const messages = await byIds(sql, p.events);
   const inSlice = new Map(messages.map((m) => [m.id, m]));
-  // Notes are memory only (D-360): a session's commitments or asks from them are not recorded.
-  const result = isStyle(job) || notes ? { report: p.text, commitments: [], asks: [] } : parseAbsorbResult(p.text);
   const timeZone = (await loadOwnerSettings(sql, deps)).timeZone;
-  const [src] = await sql<{ activated_at: Date }[]>`SELECT activated_at FROM sources WHERE id = ${job.source}`;
+  const [src] = await sql<{ activated_at: Date; connector: string }[]>`SELECT activated_at, connector FROM sources WHERE id = ${job.source}`;
+  // Notes are memory only (D-360), and an AI chat holds no commitment to a person and no ask to answer (D-362): neither
+  // run's commitments or asks are recorded.
+  const result = isStyle(job) || notes || isExportConnector(src?.connector) ? { report: p.text, commitments: [], asks: [] }
+    : parseAbsorbResult(p.text);
   const recentFrom = src && Number.isFinite(src.activated_at.getTime())
     ? new Date(src.activated_at.getTime() - ASK_WINDOW_DAYS * 86_400_000) : new Date(0);
   // An ask stands only if the owner never wrote in its thread after it (SQL, H5).
@@ -547,7 +656,7 @@ export type AbsorbOutcome = 'absorbed' | 'nothing';
 
 /** The `absorb` job (see the header). `jobId`: the running job's, so it can wait for another of its conversation. */
 export async function absorbStage(deps: OrchDeps, job: AbsorbJob, jobId: string | null, signal?: AbortSignal,
-  opts: { slice?: number } = {}): Promise<AbsorbOutcome> {
+  opts: { slice?: number; sliceChars?: number } = {}): Promise<AbsorbOutcome> {
   const { sql } = deps;
   const dir = deps.knowledgeDir;
   if (!dir || !existsSync(join(dir, '.git'))) {
@@ -564,8 +673,14 @@ export async function absorbStage(deps: OrchDeps, job: AbsorbJob, jobId: string 
   if (isStyle(job)) {
     const [busy] = await sql`
       SELECT 1 FROM jobs WHERE task = 'absorb' AND status IN ('queued', 'running') AND payload->>'source' = ${job.source}
-        AND payload ? 'conversation' LIMIT 1`;
+        AND (payload ? 'conversation' OR payload ? 'all') LIMIT 1`;
     if (busy) throw new DeferJobError('absorb: STYLE.md waits for the source\'s conversations', WAIT_MS);
+  }
+  // An export is read once its import job has routed it (D-362): conversations whole, in order.
+  if (isStyle(job) || isAll(job)) {
+    const [importing] = await sql`
+      SELECT 1 FROM jobs WHERE task = 'import' AND status IN ('queued', 'running') AND payload->>'source' = ${job.source} LIMIT 1`;
+    if (importing) throw new DeferJobError('absorb: the import still routes the export', IMPORT_WAIT_MS);
   }
   const key = absorbKey(job);
   const [conn] = await sql<{ connector: string }[]>`SELECT connector FROM sources WHERE id = ${job.source}`;
@@ -592,14 +707,14 @@ export async function absorbStage(deps: OrchDeps, job: AbsorbJob, jobId: string 
     if (p !== null) break;
     const base = await revParse(dir, 'HEAD');
     if (base === null) throw new DeferJobError('absorb: the knowledge repository has no commit yet', CONFLICT_WAIT_MS);
-    const all = await unread(sql, job, null);
-    if (all.length === 0) {
+    const total = await unreadCount(sql, job);
+    if (total === 0) {
       await dropWorktree(dir, w.wt, w.branch);
       rmSync(w.root, { recursive: true, force: true });
       return 'nothing';
     }
     if (notes) {
-      const pick = await pickNotes(sql, all, deps.now(), opts.slice);
+      const pick = await pickNotes(sql, await unread(sql, job, null), deps.now(), opts);
       if (pick.slice.length === 0) {
         if (pick.waitMs !== null) throw new DeferJobError('absorb: notes still being edited', pick.waitMs);
         continue; // every unread version was superseded, or a deletion of a note never read: marked, nothing to read
@@ -607,8 +722,9 @@ export async function absorbStage(deps: OrchDeps, job: AbsorbJob, jobId: string 
       p = await runSlice(deps, port, w, job, base, pick.slice, pick.left, signal, { readBefore: pick.readBefore });
       continue;
     }
-    const slice = all.slice(0, opts.slice ?? ABSORB_SLICE);
-    p = await runSlice(deps, port, w, job, base, slice, all.length - slice.length, signal, null);
+    const max = opts.slice ?? ABSORB_SLICE;
+    const slice = takeSlice(await unread(sql, job, max), max, opts.sliceChars ?? ABSORB_SLICE_CHARS);
+    p = await runSlice(deps, port, w, job, base, slice, total - slice.length, signal, null);
   }
   const stored = await store(deps, job, p, notes);
   await dropWorktree(dir, w.wt, w.branch);
@@ -742,6 +858,8 @@ export interface AbsorbSourceStatus {
   queued: number;
   running: number;
   failed: number;
+  /** An export source's raw rows its `import` job has not routed yet (D-362); null for any other source. */
+  importPending: number | null;
 }
 
 /** `sbrain absorb status`: per source, the pass's progress; the pause and the end jobs pending. */
@@ -754,7 +872,12 @@ export async function absorbStatus(sql: Sql): Promise<{ sources: AbsorbSourceSta
        WHERE e.source_id = s.id AND EXISTS (SELECT 1 FROM event_stages a WHERE a.event_id = e.id AND a.stage = 'absorb')) AS absorbed,
       (SELECT count(*)::int FROM jobs j WHERE j.task = 'absorb' AND j.payload->>'source' = s.id AND j.status = 'queued') AS queued,
       (SELECT count(*)::int FROM jobs j WHERE j.task = 'absorb' AND j.payload->>'source' = s.id AND j.status = 'running') AS running,
-      (SELECT count(*)::int FROM jobs j WHERE j.task = 'absorb' AND j.payload->>'source' = s.id AND j.status = 'failed') AS failed
+      (SELECT count(*)::int FROM jobs j WHERE j.task = 'absorb' AND j.payload->>'source' = s.id AND j.status = 'failed') AS failed,
+      CASE WHEN s.connector = ANY(${[...EXPORT_CONNECTORS]}::text[]) THEN
+        (SELECT count(*)::int FROM raw_inbound r LEFT JOIN events e ON e.raw_id = r.id
+         WHERE r.source_id = s.id
+           AND (e.id IS NULL OR NOT EXISTS (SELECT 1 FROM event_stages x WHERE x.event_id = e.id AND x.stage = 'route'))) END
+        AS "importPending"
     FROM sources s ORDER BY s.id`;
   const [flag] = await sql<{ level: string | null; ends: string | null }[]>`
     SELECT value->>'level' AS level, value->>'ends_with' AS ends FROM system_flags WHERE key = 'halt'`;

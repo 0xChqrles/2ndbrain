@@ -6,8 +6,10 @@ import { normalizeBear, type BearDocument } from '../conn/bear/normalize.js';
 import { normalizeSim } from '../conn/sim.js';
 import { normalizeSlack } from '../conn/slack/normalize.js';
 import { normalizeTelegram } from '../conn/telegram/normalize.js';
+import { normalizeExport } from '../conn/aiexport/raw.js';
+import { isExportConnector } from '../gate/sources.js';
 import { recordOwnerCommitments } from './memory.js';
-import { enqueueAbsorb } from './absorb.js';
+import { enqueueAbsorb, type AbsorbJob } from './absorb.js';
 import { crashPoint } from '../core/crash.js';
 import type { Db } from '../core/db.js';
 import { QReadOutput, type QReadAsk } from '../core/protocol.js';
@@ -71,6 +73,10 @@ export function normalizeRaw(connector: string, payload: unknown): Normalized | 
       return { ...n, forwarded: n.forwarded ? { fromName: n.forwarded.fromName, date: n.forwarded.date } : null, badges: [...n.badges],
         authorName };
     }
+    // An AI data export (D-362): the owner's chats with Claude or ChatGPT, stored by `sbrain import`.
+    case 'claude_export':
+    case 'chatgpt_export':
+      return normalizeExport(payload);
     case 'bear':
       return normalizeBear(payload);
     default:
@@ -93,7 +99,11 @@ export interface NormalizeStage extends JsonObject {
   document?: BearDocument;
 }
 
-export async function normalizeStage(deps: OrchDeps, rawId: string): Promise<string | null> {
+/**
+ * `enqueueRoute: false`: the caller routes the event itself (the `import` job, D-362), so no `route` job is queued per
+ * message.
+ */
+export async function normalizeStage(deps: OrchDeps, rawId: string, opts: { enqueueRoute?: boolean } = {}): Promise<string | null> {
   const { sql } = deps;
   const [raw] = await sql<{ source_id: string; payload: unknown; connector: string; domain: string; scope: string; status: string }[]>`
     SELECT r.source_id, r.payload, s.connector, s.domain, coalesce(s.default_scope, domain_scope(s.domain)) AS scope, s.status
@@ -152,7 +162,7 @@ export async function normalizeStage(deps: OrchDeps, rawId: string): Promise<str
     crashPoint('orch.normalize.after_stage_write'); // inside the transaction: the re-run starts from nothing
     return { eventId: id, invalidated: killed };
   });
-  await enqueue(sql, 'route', { event_id: eventId }, { jobKey: `event:${eventId}:route` });
+  if (opts.enqueueRoute !== false) await enqueue(sql, 'route', { event_id: eventId }, { jobKey: `event:${eventId}:route` });
   return eventId;
 }
 
@@ -314,7 +324,7 @@ export async function routeStage(deps: OrchDeps, eventId: string): Promise<Route
     if (done.next === 'qread') await enqueue(sql, 'qread', { event_id: eventId }, { jobKey: `event:${eventId}:qread` });
     if (done.next === 'absorb') {
       const norm = await getStage<NormalizeStage>(sql, eventId, 'normalize');
-      if (norm) await enqueueAbsorb(sql, { source: (await loadEvent(sql, eventId)).source_id, conversation: norm.conversation.key });
+      if (norm) await enqueueAbsorb(sql, await absorbJobOf(sql, (await loadEvent(sql, eventId)).source_id, norm.conversation.key));
     }
     return done;
   }
@@ -408,6 +418,9 @@ export async function routeStage(deps: OrchDeps, eventId: string): Promise<Route
       SELECT e.occurred_at < s.activated_at AS history FROM events e JOIN sources s ON s.id = e.source_id WHERE e.id = ${eventId}`;
     if (h?.history === true) next = 'absorb';
   }
+  // An AI data export (D-362) is the owner's own chats with an assistant, imported once: every message of it is
+  // absorbed, whatever its date; nothing in it is an ask to triage or a commitment to a person.
+  if (next !== 'deleted' && await exportSource(sql, e.source_id)) next = 'absorb';
   if (next === 'qread' && norm.kind === 'edit') {
     const [read] = await sql<{ next: string }[]>`
       SELECT s.result->>'next' AS next FROM events o JOIN event_stages s ON s.event_id = o.id AND s.stage = 'route'
@@ -422,8 +435,22 @@ export async function routeStage(deps: OrchDeps, eventId: string): Promise<Route
   });
   crashPoint('orch.route.after_stage_write'); // restart: the re-run finds the record and enqueues qread or absorb
   if (result.next === 'qread') await enqueue(sql, 'qread', { event_id: eventId }, { jobKey: `event:${eventId}:qread` });
-  if (result.next === 'absorb') await enqueueAbsorb(sql, { source: e.source_id, conversation: norm.conversation.key });
+  if (result.next === 'absorb') await enqueueAbsorb(sql, await absorbJobOf(sql, e.source_id, norm.conversation.key));
   return result;
+}
+
+async function exportSource(sql: Db, sourceId: string): Promise<boolean> {
+  const [s] = await sql<{ connector: string }[]>`SELECT connector FROM sources WHERE id = ${sourceId}`;
+  return isExportConnector(s?.connector);
+}
+
+/**
+ * The absorb job an event routed `absorb` feeds: its conversation's; for an export source, the source's one job over
+ * all its conversations (D-362), so thousands of short chats are read a slice at a time by one session after another,
+ * never thousands of sessions at once.
+ */
+async function absorbJobOf(sql: Db, sourceId: string, conversation: string): Promise<AbsorbJob> {
+  return await exportSource(sql, sourceId) ? { source: sourceId, all: true } : { source: sourceId, conversation };
 }
 
 // ─────────────────────────────── 3. qread + triage ───────────────────────────────

@@ -464,6 +464,7 @@ connector ─▶ raw_inbound ─▶ normalize ─▶ events ─▶ route-rules �
 | iMessage, SMS | via `imsg` on the Mac | send | step 8 |
 | Bear notes (the owner's Mac) | every note, trash and archive included, pushed from the Mac by `bearcli` | — | built (D-360): absorbed into `knowledge/`, never triaged [UNVERIFIED live] |
 | Meetings | transcript import | — | later |
+| Claude.ai, ChatGPT (the owner's data exports) | one-shot import of the export zips: conversations, projects, memories, custom instructions | — | built (D-362, D-363): `sbrain import claude\|chatgpt`, absorbed, never triaged [UNVERIFIED on a real export] |
 
 Adding a source is a connector plus a row in `sources`. No authorization step (D-239). As built (D-260):
 `sbrain source add <id> --connector slack|telegram_user|bear --account <ref> --domain work|personal [--scope …]` writes
@@ -487,6 +488,13 @@ alert 2 (a closed laptop is not an outage). `normalizeBear` makes a note an `int
 conversation `bear:<account>`; a locked note has no text; the title, place (live, archive, trash), tags and Bear link
 ride in the normalize record's `document`. Routing sends every note version with text to the absorb pass whatever
 its date (§7.6), a locked note to `locked`, a deletion to the pass when an earlier version went there, else `deleted`.
+**AI data exports** (D-362, D-363): the owner's chats with Claude.ai and ChatGPT have no API, only the vendors' data
+exports. `sbrain import claude|chatgpt <zip-or-dir>… [--source <id>] [--domain personal|work] [--dry-run]` registers a
+source of its own (connector `claude_export` / `chatgpt_export`, default ids `claude-export` / `chatgpt-export`, domain
+personal) and stores one raw row per message, document, memory or set of custom instructions, deduped by conversation
+and message id, so a later export adds only what is new. No connector runs for it (`serve --connectors` starts only
+Slack and Telegram sources). Its rows get no per-row job: one `import` job per source normalizes and routes them in
+batches of 200, behind live work (§7.6). Formats, branches and malformed entries: D-362.
 
 **Activation** (D-348, migration 0043): `sources.activated_at` is when sbrain starts reading the source; what occurred
 before it is history (§7.6). `source add` sets it to now on insert, keeps it on a re-add of a paused or active source,
@@ -569,6 +577,14 @@ As built (M0–M1, D-63, D-75, D-141), with two changes:
   of about 200,000 characters (a larger note goes alone), with a transcript of titles, places, tags and `[bear <id>]`
   tags the session cites, and tells the session when a note it read before has a new version, went to the trash or was
   deleted. No commitment or ask is recorded from notes and there is no STYLE.md pass.
+- **An AI data export is absorbed, whatever its date** (D-362, D-363): every event of a `claude_export` or
+  `chatgpt_export` source routes `absorb`, never `qread`: the owner's own chats with an assistant hold no ask from a
+  person and no commitment to one. Its events feed one `absorb` job for the whole source (`absorb:<source>:all`), whole
+  conversations in order, one session after another, waiting while the source's `import` job still routes rows; the
+  pass records no commitment and no ask from it. The `import` job (one per source, `import:<source>`) normalizes and
+  routes 200 rows per activation with the pipeline's own stages, then requeues behind what was queued meanwhile, so an
+  import of 100,000 messages never holds a live message for more than a batch (a claim sorts the whole queue: 22 ms
+  each with 100,000 queued jobs). It runs under a pause, not a hard halt.
 - **No unverified-sender floor** (D-260): an unknown sender's explicit ask to the owner is acted on like anyone's;
   nothing bounds a flood (D-321). In a Telegram private chat (`user`) and a Slack
   group DM (`mpim`), as in a Slack DM, the owner is a member.

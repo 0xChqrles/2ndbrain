@@ -12,6 +12,7 @@
 //               nothing, so the service's own grace period raises the alarm; "the box is down" needs no code at all.
 
 import type { Sql } from '../core/db.js';
+import { EXPORT_CONNECTORS } from '../gate/sources.js';
 import { lanesText, readHeadroom, type HeadroomConfig } from '../llmproxy/headroom.js';
 import { planLaneLabel } from '../llmproxy/store.js';
 import { loadAttention } from '../orch/notifier.js';
@@ -90,11 +91,13 @@ export async function statusLines(sql: Sql, now: Date = new Date(), lanes: Headr
   }
   const sync = await syncStatusText(sql, now, ago);
   if (sync !== null) lines.push(`knowledge  sync ${sync}`);
-  // A bear source has no connector process: its line shows the Mac pusher's last push (D-360), never an alert 2.
+  // A bear source has no connector process: its line shows the Mac pusher's last push (D-360), never an alert 2; an
+  // import runs no connector at all and has no line (D-362).
   const conns = await sql<{ id: string; status: string; pushed: boolean; at: Date | null }[]>`
     SELECT s.id, s.status, s.connector = 'bear' AS pushed, c.updated_at AS at FROM sources s
     LEFT JOIN source_cursors c ON c.source_id = s.id AND c.cursor_key = CASE WHEN s.connector = 'bear' THEN '_last_push' ELSE '_alive' END
-    WHERE s.connector <> 'sim' ORDER BY s.id`;
+    WHERE s.connector <> 'sim' AND s.connector <> ALL(${[...EXPORT_CONNECTORS]}::text[])
+    ORDER BY s.id`;
   for (const s of conns) lines.push(`connector  ${s.id} (${s.status}): ${s.pushed ? 'last push' : 'heartbeat'} ${ago(s.at, now)}`);
   const lanesLine = lanesText(await readHeadroom(sql, lanes, now), (await loadAttention(sql, 'UTC')).timeZone);
   if (lanesLine !== null) lines.push(`lanes      ${lanesLine}`);

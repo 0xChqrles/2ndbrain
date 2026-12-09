@@ -168,9 +168,10 @@ const BACKGROUND_PURPOSE: Readonly<Record<BackgroundPurpose, string[]>> = {
     'its commits and answer as asked; your review goes to the agent that owns the mission, with its report.'],
   curator: ['You are the knowledge curator\'s nightly run: merge the notes listed below into the memory files of this',
     'worktree with small edits, then end with a short account of what you changed. sbrain commits and merges your edits.'],
-  absorb: ['This is the absorb pass: one conversation\'s history, from before sbrain started reading it, is in the transcript',
-    'named below. Learn from it: write what is worth keeping into the memory files of this worktree with small edits, then',
-    'end with the JSON object the output schema asks for. sbrain commits and merges your edits. History is never answered.'],
+  absorb: ['This is the absorb pass: one conversation\'s history from before sbrain started reading it, or a slice of the',
+    'owner\'s imported chats with an AI assistant, is in the transcript named below. Learn from it: write what is worth',
+    'keeping into the memory files of this worktree with small edits, then end with the JSON object the output schema asks',
+    'for. sbrain commits and merges your edits. History is never answered.'],
 };
 
 /**

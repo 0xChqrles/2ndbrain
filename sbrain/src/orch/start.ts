@@ -22,6 +22,7 @@ import { knowledgeCommitStage, reindex } from './knowledge.js';
 import { noteStage } from './notes.js';
 import { curatorStage, curatorTick, isCuratorRoot } from './curator.js';
 import { absorbEndStage, absorbStage } from './absorb.js';
+import { importStage } from './imports.js';
 import { postCards, redraftStage } from './review.js';
 import type { OrchDeps } from './support.js';
 
@@ -89,8 +90,11 @@ export function pipelineHandlers(deps: OrchDeps): Handlers {
     // the end of a live-instance migration's pass, which clears the pause it marked (D-350).
     // A review card's next version (D-353): the Writer with the owner's feedback, or against a newer inbound message.
     'send.redraft': async (j) => { await redraftStage(deps, payload(z.object({ draft_id: Uuid }), j).draft_id); },
+    // An AI data export's rows, normalized and routed a batch at a time (D-362).
+    import: async (j) => { await importStage(deps, payload(z.object({ source: z.string().min(1) }), j), j.id); },
     absorb: async (j) => {
       const p = payload(z.union([z.object({ source: z.string().min(1), conversation: z.string().min(1) }).strict(),
+        z.object({ source: z.string().min(1), all: z.literal(true) }).strict(),
         z.object({ source: z.string().min(1), style: z.literal(true) }).strict(), z.object({ end: z.string().min(1) }).strict()]), j);
       if ('end' in p) await absorbEndStage(deps, p, j.id);
       else await absorbStage(deps, p, j.id, j.signal);

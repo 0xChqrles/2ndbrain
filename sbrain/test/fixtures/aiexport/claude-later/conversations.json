@@ -1,0 +1,24 @@
+[
+  {
+    "uuid": "c0000000-0000-4000-8000-000000000001",
+    "name": "Planning the garden beds (renamed)",
+    "created_at": "2025-03-02T09:15:00.123456Z",
+    "updated_at": "2025-05-01T08:00:00Z",
+    "chat_messages": [
+      {"uuid": "a0000000-0000-4000-8000-000000000001", "text": "I'm building a raised bed for tomatoes with my neighbour Lea Martin. What soil mix should we use?", "sender": "human", "created_at": "2025-03-02T09:15:01Z",
+       "attachments": [{"file_name": "bed-plan.txt", "extracted_content": "Bed: 2m x 1m, 40cm deep, south-facing wall [corner {A}]"}], "files": [{"file_name": "photo-of-yard.jpg"}]},
+      {"uuid": "a0000000-0000-4000-8000-000000000002", "content": [{"type": "text", "text": "A common mix is 60% topsoil, 30% compost and 10% \"aeration\" material such as perlite."}], "sender": "assistant", "created_at": "2025-03-02T09:15:20Z"},
+      {"uuid": "a0000000-0000-4000-8000-000000000003", "text": "Great, we'll go with that. I'll order the compost on Friday.", "sender": "human", "created_at": "2025-03-02T09:16:00Z"},
+      {"uuid": "a0000000-0000-4000-8000-000000000007", "text": "Two months later: the tomatoes are flowering. Lea wants to add basil.", "sender": "human", "created_at": "2025-05-01T07:59:00Z"}
+    ]
+  },
+  {
+    "uuid": "c0000000-0000-4000-8000-000000000003",
+    "name": "Learning sourdough",
+    "created_at": "2025-05-03T20:00:00Z",
+    "chat_messages": [
+      {"uuid": "a0000000-0000-4000-8000-000000000021", "text": "How do I keep a sourdough starter alive while I'm away for a week?", "sender": "human", "created_at": "2025-05-03T20:00:00Z"},
+      {"uuid": "a0000000-0000-4000-8000-000000000022", "text": "Feed it, let it rise an hour, then refrigerate it; it keeps a week or two.", "sender": "assistant", "created_at": "2025-05-03T20:00:10Z"}
+    ]
+  }
+]

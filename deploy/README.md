@@ -183,6 +183,18 @@ starts again:
 7. The first brief after the pass lists the recent unanswered asks found in history (the 30 days before each source's
    activation).
 
+**Importing your Claude.ai or ChatGPT data export** (D-362, D-363): download every zip of the export (Claude.ai:
+Settings → Privacy → Export data; ChatGPT: Settings → Data controls → Export data), copy them to the host
+(`scp *.zip root@<host>:/root/exports/`), then:
+
+1. `sudo sbrain import claude /root/exports/<zips…> --dry-run` (or `chatgpt`): what it would read, what it leaves out,
+   any file a manifest names that no zip holds. Nothing changes.
+2. `sudo sbrain import claude /root/exports/<zips…>`: the source `claude-export` (or `chatgpt-export`; `--source`,
+   `--domain work`, `--scope project:<name>` to choose) is registered and every message stored; serve routes them in
+   batches (job `import:<source>`) and the absorb pass reads them into `knowledge/`. Nothing is triaged or sent.
+3. `sudo sbrain absorb status`: `import: n rows to route`, then `absorbed n/m`. A later export: the same command with
+   the new zips adds only what is new. Delete the zips from the host afterwards.
+
 **The nightly live run** (04:30) plays the main flow with live models (its tokens counted, never capped, D-315), the fixture
 Lead and a mock Telegram, on a scratch database. It sends nothing to anyone.
 

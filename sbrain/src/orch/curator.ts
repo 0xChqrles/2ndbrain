@@ -36,6 +36,7 @@ import { crashPoint, type CrashPoint } from '../core/crash.js';
 import type { Db, Sql } from '../core/db.js';
 import { sha256, type JsonObject } from '../core/hash.js';
 import { uuidOf } from '../gate/drafts.js';
+import { EXPORT_CONNECTORS } from '../gate/sources.js';
 import { isClaudeLane } from '../core/lanes.js';
 import { SESSION_IDLE_MS } from '../harness/driver.js';
 import { localParts, zonedTime } from './deadline.js';
@@ -182,6 +183,8 @@ async function ownerSent(sql: Db, now: Date): Promise<SentMessage[]> {
     LEFT JOIN event_stages ns ON ns.event_id = e.id AND ns.stage = 'normalize'
     WHERE e.direction = 'out' AND e.origin = 'owner' AND e.text IS NOT NULL AND e.erased_at IS NULL
       AND e.occurred_at > ${new Date(now.getTime() - 86_400_000)} AND e.occurred_at <= ${now}
+      -- the owner's chats with an assistant, imported (D-362), are not how they write to people: the absorb pass reads them
+      AND s.connector <> ALL(${[...EXPORT_CONNECTORS]}::text[])
     ORDER BY e.occurred_at, e.id`;
 }
 

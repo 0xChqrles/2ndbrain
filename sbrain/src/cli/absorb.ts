@@ -27,7 +27,8 @@ export async function runAbsorb(argv: readonly string[], sql: Sql, io: Io): Prom
     const s = await absorbStatus(sql);
     for (const r of s.sources) {
       io.out(`${r.source}  ${r.connector}  activated ${r.activatedAt?.toISOString() ?? '-'}  absorbed ${r.absorbed}/${r.routed}`
-        + `  jobs ${r.queued} queued, ${r.running} running, ${r.failed} failed`);
+        + `  jobs ${r.queued} queued, ${r.running} running, ${r.failed} failed`
+        + (r.importPending === null ? '' : `  import: ${r.importPending} row${r.importPending === 1 ? '' : 's'} to route`));
     }
     if (s.sources.length === 0) io.out('no sources');
     io.out(`pause: ${s.pause}${s.endsWith === null ? '' : ` (ends with the absorb pass ${s.endsWith})`}`

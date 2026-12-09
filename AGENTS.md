@@ -10,7 +10,8 @@ D-315 to D-323). `ROADMAP.md` §16 step 2, "Unblock", is merged (PR #82); step 4
 D-314); step 4b, "Memory and sessions" (GitHub issue #83), is built on branch `main-agent-memory` (D-325 to D-352):
 one main agent instead of the CoS, Lead Pro and Lead Perso, inbound sessions instead of cases, no consults, the
 Writer on every message to a person, and memory in `knowledge/`. All three wait for the owner's live checks listed in
-`STATUS.md`. Step 3, "Real VPS", is in progress. Next is step 5, email and calendar. Read `STATUS.md` first.
+`STATUS.md`. Step 3, "Real VPS", is in progress. Step 5, email and calendar, is built on branch `source-google` (D-364 to
+D-367) and waits for the owner's Google sign-ins. Read `STATUS.md` first.
 
 ## Ground rules
 

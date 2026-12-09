@@ -77,6 +77,34 @@ Then, as the script prints:
    laptop (Obsidian opens the folder as a vault; any editor works), edit, drop anything in `inbox/`, push. Your edits
    win any conflict (the agents' version stays in history); the curator files `inbox/` each night. Pull before you
    edit. `sudo sbrain status` shows the `knowledge` line.
+9. Optional, Gmail and Google Calendar (D-364 to D-367), for each Google account (here `perso`, a personal Gmail, and
+   `work`, a Google Workspace account):
+   1. **The OAuth client**, in the Google Cloud console (console.cloud.google.com) signed in with that account: create a
+      project (for `work`, inside the company's organization); APIs & Services → Library: enable **Gmail API** and
+      **Google Calendar API**; Google Auth Platform (the old "OAuth consent screen") → Get started: an app name
+      (`sbrain`), your address; **Audience**: `perso` **External**, then on the Audience page **Publish app** so it is
+      *In production* (a Testing app's refresh tokens die after 7 days, R14; an unverified app for your own use works,
+      Google shows "Google hasn't verified this app" once at login: Advanced → Go to sbrain); `work` **Internal** (no
+      expiry, no verification; only the organization's accounts can use it). Data Access: add the scopes
+      `.../auth/gmail.modify`, `.../auth/gmail.send`, `.../auth/calendar`. **Clients** → Create client → type
+      **Desktop app** → Create → Download JSON.
+   2. Copy each JSON to the VPS: `/etc/sbrain/creds/google-oauth-client` for `perso`,
+      `/etc/sbrain/creds/google-oauth-client-work` for `work` (`chgrp sbrain <file>; chmod 0640 <file>`). One client
+      serves every label without its own file. If the Workspace admin restricts third-party apps, the admin trusts the
+      work client id (Admin console → Security → Access and data control → API controls → Manage third-party app access).
+   3. Sign in, from your Mac: `ssh -L 8793:127.0.0.1:8793 <vps>`, then in that shell `sudo sbrain google login perso`:
+      open the URL it prints in a browser signed in to that account, allow every box; the redirect comes back through
+      the tunnel and it prints `Signed in: perso is <address>`. Without the tunnel the browser ends on a page that
+      cannot load: copy its whole address and paste it at the prompt. Then `sudo sbrain google login work`, and
+      `sudo sbrain google status` (`accepted` for each). The sign-ins are `/srv/sbrain/<instance>/secrets/google/<label>.json`,
+      not backed up: after a restore, log in again.
+   4. Register the sources: `sudo sbrain source add perso-mail --connector gmail --account perso --domain personal`,
+      `sudo sbrain source add perso-cal --connector google_calendar --account perso --domain personal`, and the same
+      with `work-mail`, `work-cal`, `--account work --domain work`. Serve starts them within 30 s. The first run imports
+      the whole mailbox (`--read-scope '{"query": "after:2024/01/01"}'` reads less) and every calendar
+      (`--read-scope '{"since": "2025-01-01"}'`); what came before the activation is absorbed into `knowledge/` (D-348).
+      `sudo sbrain calendar today` lists the day's meetings. A sign-in Google refuses later raises alert 2 with the
+      command to type.
 
 Secrets are plain files readable by the `sbrain` group only (D-226): the service, the CLI and the agent sessions (which
 run as `sbrain`, D-241) read them. They are not in any backup: keep your own copy.
@@ -123,7 +151,7 @@ safe.
 **The four alerts** (ARCHITECTURE.md §13.1) are raised by serve's monitor every minute and sent through the notifier:
 1. a dead-lettered job, or a scheduled job that has not succeeded within its window (the dead-man table; the knowledge
    sync with no ok run for an hour);
-2. a connector silent for over 2 minutes;
+2. a connector silent for over 2 minutes, or a Google sign-in Google refused (`sudo sbrain google login <label>`);
 3. a halt set by anything but you, or a route whose every lane its vendor refuses (one refused lane is silent: the
    next lane takes the work; sbrain has no reserve and no spend cap, D-316);
 4. a failed backup, restore test, selftest or nightly live run.

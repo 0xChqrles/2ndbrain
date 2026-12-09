@@ -20,18 +20,21 @@ export const SOURCE_USAGE = `usage: sbrain source add <id> --connector ${SOURCE_
                          [--scope project:<name>] [--read-scope <json>] [--activated-at <iso>]
        sbrain source list
   --account: slack <team id>/<user id> (optional: filled from auth.test with the slack-user-token credential, and
-  checked against it when given); telegram_user the Telegram user id \`sbrain telegram login\` printed.
+  checked against it when given); telegram_user the Telegram user id \`sbrain telegram login\` printed; gmail and
+  google_calendar the label of a sign-in \`sbrain google login <label>\` made (one account, both sources).
   --scope: the default scope of its events (else main). Re-adding a source updates it and makes it active again.
   --read-scope: optional connector settings; telegram_user {"exclude": [<chat id>, …]} chats never read (every other
   chat is, broadcast channels included); any connector {"attachments_max_bytes": n} a per-file download cap (none
-  by default).
+  by default); gmail {"query": "<a Gmail search>"} what the import reads (default: all mail but spam and trash, e.g.
+  "after:2024/01/01"); google_calendar {"since": "<ISO date>"} how far back calendars are read (default: all).
   --activated-at: when sbrain starts reading the source (default: now for a new or revoked source, kept on a re-add).
   Messages from before it are history: absorbed into knowledge/, never triaged or answered (D-348).`;
 
 export const ROUTE_USAGE = `usage: sbrain route set <conversation> main|project:<name>|mute
        sbrain route clear <conversation>
        sbrain route list
-  <conversation> is a connector key: slack:<team>:<channel>, telegram:<chat id> (see sbrain trace on one of its events).
+  <conversation> is a connector key: slack:<team>:<channel>, telegram:<chat id>, gmail:<label>:<thread id> (one email
+  thread), gcal:<label>:<calendar id> (see sbrain trace on one of its events).
   mute: its messages are stored and searchable, never triaged. A route replaces the previous one; clear removes it.`;
 
 interface Io {
@@ -40,7 +43,9 @@ interface Io {
 }
 
 export async function runSource(argv: readonly string[], sql: Sql, io: Io,
-  opts: { slackAuth?: () => Promise<{ teamId: string; userId: string }> } = {}): Promise<number> {
+  opts: { slackAuth?: () => Promise<{ teamId: string; userId: string }>;
+    /** The address of a Google sign-in label, or null when there is none (D-364). */
+    googleSignIn?: (label: string) => Promise<string | null> } = {}): Promise<number> {
   const [sub, ...rest] = argv;
   if (sub === 'list') {
     const rows = await listSources(sql);
@@ -85,6 +90,16 @@ export async function runSource(argv: readonly string[], sql: Sql, io: Io,
     }
     if (account === null && opts.slackAuth) io.err('warning: auth.test could not check --account (the connector refuses a mismatch at start)');
     accountRef = account ?? accountRef;
+  }
+  // Gmail and Calendar: the account is a sign-in label (D-364); the connector refuses to start without its sign-in.
+  if (v.connector === 'gmail' || v.connector === 'google_calendar') {
+    if (!/^[a-z][a-z0-9-]{0,31}$/.test(accountRef)) {
+      io.err('--account is the label of a Google sign-in (sbrain google login <label>)');
+      return 64;
+    }
+    const address = opts.googleSignIn ? await opts.googleSignIn(accountRef).catch(() => null) : null;
+    if (address === null && opts.googleSignIn) io.err(`warning: no Google sign-in ${accountRef} yet: sbrain google login ${accountRef}`);
+    else if (address !== null) io.out(`${accountRef} is ${address}`);
   }
   let readScope: Record<string, unknown> | undefined;
   if (v['read-scope'] !== undefined) {

@@ -61,6 +61,33 @@ import { loadOwnerSettings, runStep, type OrchDeps } from './support.js';
  * [ASSUMPTION: 400 chat messages fit one session with room to work].
  */
 export const ABSORB_SLICE = 400;
+/**
+ * Characters of message text per session, so a slice of long emails still fits one context (D-365): a batch, not a
+ * cap; a slice holds at least one message [ASSUMPTION: 300 000 characters, about 75 000 tokens].
+ */
+export const ABSORB_SLICE_CHARS = 300_000;
+
+/**
+ * The conversation an absorb job reads (D-365): a Gmail thread's key `gmail:<label>:<thread>` reads as its whole
+ * mailbox `gmail:<label>`, so a mailbox's history is absorbed slice after slice, oldest first, not in one session per
+ * thread. Any other key is its own conversation. The job's conversation matches its own key and every key under it.
+ */
+export function absorbConversation(key: string): string {
+  const m = /^(gmail:[^:]+):[^:]+$/.exec(key);
+  return m?.[1] ?? key;
+}
+
+/** The first messages of `all` that fit ABSORB_SLICE messages and `chars` characters (at least one). */
+export function sliceOf<T extends { text: string }>(all: readonly T[], max: number, chars = ABSORB_SLICE_CHARS): T[] {
+  const out: T[] = [];
+  let n = 0;
+  for (const m of all) {
+    if (out.length >= max || (out.length > 0 && n + m.text.length > chars)) break;
+    out.push(m);
+    n += m.text.length;
+  }
+  return out;
+}
 /** Unanswered asks from this many days before the activation go to the first brief; older ones are memory (A10). */
 export const ASK_WINDOW_DAYS = 30;
 const WATERMARKS = '.sbrain/watermarks.json';
@@ -153,7 +180,8 @@ async function unread(sql: Db, job: AbsorbJob, limit: number | null): Promise<Hi
       JOIN event_stages n ON n.event_id = e.id AND n.stage = 'normalize'
       LEFT JOIN entities a ON a.id = coalesce(e.author_id, (r.result->>'author_id')::uuid)
     WHERE e.source_id = ${job.source} AND e.text IS NOT NULL AND e.erased_at IS NULL
-      AND (${conversation}::text IS NULL OR n.result->'conversation'->>'key' = ${conversation}::text)
+      AND (${conversation}::text IS NULL OR n.result->'conversation'->>'key' = ${conversation}::text
+           OR starts_with(n.result->'conversation'->>'key', ${conversation}::text || ':'))
       AND (${!style} OR (e.direction = 'out' AND e.origin = 'owner'))
       AND NOT EXISTS (SELECT 1 FROM event_stages x WHERE x.event_id = e.id AND x.stage = ${stage})
     ORDER BY e.occurred_at, e.id
@@ -297,7 +325,9 @@ async function runSlice(deps: OrchDeps, port: AgentRunPort, w: Where, job: Absor
   const [src] = await sql<{ connector: string; activated_at: Date }[]>`
     SELECT connector, activated_at FROM sources WHERE id = ${job.source}`;
   if (!src) throw new PermanentJobError(`absorb: unknown source ${job.source}`);
-  const title = isStyle(job) ? `The owner's own messages on ${job.source}` : messages[0]?.title ?? job.conversation;
+  const title = isStyle(job) ? `The owner's own messages on ${job.source}`
+    : job.conversation.startsWith('gmail:') ? `the mailbox ${job.conversation} (every thread, oldest first)`
+    : messages[0]?.title ?? job.conversation;
   mkdirSync(w.root, { recursive: true });
   writeFileSync(w.transcript, renderTranscript({ title, timeZone, messages }));
   const senders = [...new Map(messages.filter((m) => !m.owner && m.author_id !== null && m.author_kind === 'person')
@@ -446,7 +476,7 @@ export async function absorbStage(deps: OrchDeps, job: AbsorbJob, jobId: string 
       rmSync(w.root, { recursive: true, force: true });
       return 'nothing';
     }
-    const slice = all.slice(0, opts.slice ?? ABSORB_SLICE);
+    const slice = sliceOf(all, opts.slice ?? ABSORB_SLICE);
     p = await runSlice(deps, port, w, job, base, slice, all.length - slice.length, signal);
   }
   const stored = await store(deps, job, p);
@@ -539,7 +569,10 @@ export async function migrateQueuedQreads(sql: Sql, opts: { dryRun?: boolean; ac
         ORDER BY e.occurred_at, e.id
         FOR UPDATE OF j`;
       const conversations = new Map<string, AbsorbJob>();
-      for (const r of rows) conversations.set(`${r.source}\u0000${r.conversation}`, { source: r.source, conversation: r.conversation });
+      for (const r of rows) {
+        const c = absorbConversation(r.conversation);
+        conversations.set(`${r.source}\u0000${c}`, { source: r.source, conversation: c });
+      }
       if (rows.length > 0) {
         const events = rows.map((r) => r.event);
         await tx`UPDATE event_stages SET result = result || ${tx.json({ next: 'absorb', migrated_from: 'qread' })}

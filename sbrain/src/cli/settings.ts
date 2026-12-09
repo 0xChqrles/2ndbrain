@@ -17,7 +17,7 @@ keys: ${OWNER_SETTING_KEYS.join(', ')}`;
 const HM = /^([01]\d|2[0-3]):[0-5]\d$/;
 const HANDLE = /^[a-z][a-z0-9_-]{0,39}$/;
 /** A connector's conversation key: `sim:runtime`, `slack:T0…:C0…`, `telegram:-100…`. */
-export const CONVERSATION_KEY = /^[a-z][a-z0-9_]*:[A-Za-z0-9:_.-]{1,190}$/;
+export const CONVERSATION_KEY = /^[a-z][a-z0-9_]*:[A-Za-z0-9:_.@#-]{1,190}$/; // gcal keys carry a calendar id (an address)
 const handles = (v: JsonValue): boolean => Array.isArray(v) && v.every((h) => typeof h === 'string' && HANDLE.test(h));
 
 /** Shape checks per key: a malformed value is refused here rather than ignored by the reader later. */

@@ -10,7 +10,7 @@ import { audit } from './gateway.js';
 
 export const SourceId = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/);
 /** The connectors `sbrain conn` / `serve --connectors` can run (the sim source is a migration seed). */
-export const SOURCE_CONNECTORS = ['slack', 'telegram_user'] as const;
+export const SOURCE_CONNECTORS = ['slack', 'telegram_user', 'gmail', 'google_calendar'] as const;
 export const SourceConnector = z.enum(SOURCE_CONNECTORS);
 export const SourceDomain = z.enum(['work', 'personal', 'synthetic']);
 const ScopeValue = z.string().regex(/^project:[a-z0-9][a-z0-9_-]{0,31}$/);
@@ -18,7 +18,10 @@ const ScopeValue = z.string().regex(/^project:[a-z0-9][a-z0-9_-]{0,31}$/);
 export const AddSourceInput = z.strictObject({
   id: SourceId,
   connector: SourceConnector,
-  /** Slack: `<team id>/<user id>`; telegram_user: the owner's Telegram user id (what the connector checks). */
+  /**
+   * Slack: `<team id>/<user id>`; telegram_user: the owner's Telegram user id (what the connector checks); gmail and
+   * google_calendar: the sign-in's label (`sbrain google login <label>`, D-364).
+   */
   accountRef: z.string().min(1).max(200),
   domain: SourceDomain,
   /** Null: the domain's default, `main` for every domain (D-326). */

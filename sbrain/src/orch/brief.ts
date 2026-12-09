@@ -19,7 +19,8 @@
 // And the "À vérifier" section (D-346): the items under "## To check" in MEMORY.md and each PROJECT.md at the knowledge
 // repository's HEAD (contradictions the curator could not settle, files it rewrote, a merge that conflicted twice);
 // omitted when there is none. The asks include the unanswered ones the absorb pass found in a source's history
-// (event_stages stage `absorb`, the ASK_WINDOW_DAYS before its activation; D-349), once its pass has ended.
+// (event_stages stage `absorb`, the ASK_WINDOW_DAYS before its activation; D-349), once its pass has ended. And
+// "Aujourd'hui" (D-366): the rest of today's meetings from the Google calendars (orch/calendar.ts), first.
 
 import { createHash } from 'node:crypto';
 import type { Db, Sql } from '../core/db.js';
@@ -30,6 +31,7 @@ import { lanesText, readHeadroom, type HeadroomConfig, type LaneHeadroom } from 
 import { bulkConfirmable, confirmClaims, rejectClaims } from '../gate/claims.js';
 import type { GateDeps } from '../gate/gateway.js';
 import { addDays, localParts, zonedTime } from './deadline.js';
+import { agenda, localDay, withWhom } from './calendar.js';
 import { toCheckAtHead } from './knowledge.js';
 import { enqueueInbound } from './stages.js';
 import { effectiveMode, loadAttention, notify } from './notifier.js';
@@ -104,6 +106,18 @@ export interface BriefContent {
   lanes: LaneHeadroom[];
   /** The "To check" items at the knowledge repository's HEAD (D-346); absent or empty: no section. */
   toCheck?: string[];
+  /** Today's meetings not over yet (D-366), in order; absent or empty: no section. */
+  today?: TodayLine[];
+}
+
+/** One meeting of the "Aujourd'hui" section. */
+export interface TodayLine {
+  /** `10:00–11:00`, or `Toute la journée`. */
+  when: string;
+  title: string;
+  with: string | null;
+  /** The owner has not answered (`needsAction`) or answered maybe (`tentative`). */
+  answer: 'pending' | 'maybe' | null;
 }
 
 export interface CommitmentLine {
@@ -219,6 +233,10 @@ export async function selectBrief(sql: Db, m: Marks): Promise<BriefContent> {
     WHERE n.delivery = 'brief' AND n.briefed_at IS NULL ORDER BY n.created_at, n.id LIMIT 2`).map((r) => clipWords(r.what ?? '', 60));
   // Plan windows reset on real time, like the picker's reads: the wall clock, not the dev sim clock.
   const lanes = await readHeadroom(sql, m.lanes ?? {});
+  const hm = (d: Date): string => fmt(tz, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }, 'fr-FR').format(d);
+  const meetings: TodayLine[] = (await agenda(sql, now, localDay(now, tz).to)).map((i) => ({
+    when: i.allDay ? 'Toute la journée' : `${hm(i.start)}–${hm(i.end)}`, title: i.title, with: withWhom(i),
+    answer: i.selfResponse === 'needsAction' ? 'pending' : i.selfResponse === 'tentative' ? 'maybe' : null }));
 
   for (const x of [...newCommitments, ...asks, ...confirmable]) domains.add(x.domain);
   return {
@@ -237,6 +255,7 @@ export async function selectBrief(sql: Db, m: Marks): Promise<BriefContent> {
       lastNeeded: c?.last_needed ?? null },
     lanes,
     ...(m.toCheck && m.toCheck.length > 0 ? { toCheck: m.toCheck } : {}),
+    ...(meetings.length > 0 ? { today: meetings } : {}),
   };
 }
 
@@ -377,6 +396,11 @@ function renderFit(b: BriefContent, fit: Fit): RenderedBrief {
     return lines;
   };
   const later = (k: number): string[] => (k > 0 ? [`… et ${plural(k, 'autre', 'autres')} aux prochains briefs`] : []);
+
+  // Every meeting of the day is listed: it is the day's plan (D-366).
+  const today = b.today ?? [];
+  section("📅 Aujourd'hui", today.length, today.map((t) => `• ${t.when} · ${clip(t.title)}${t.with ? ` — avec ${clipWords(t.with, 60)}` : ''}`
+    + `${t.answer === 'pending' ? ' (pas encore répondu)' : t.answer === 'maybe' ? ' (peut-être)' : ''}`));
 
   section('📌 À faire de ton côté', b.dueMe.length, commitments(b.dueMe));
   section('⏳ On attend des autres', b.dueThem.length, commitments(b.dueThem));

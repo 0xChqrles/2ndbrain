@@ -1,7 +1,8 @@
 // The action types: `chat.send` with the sim executor and `commitment.record` (M0, issue #6),
 // `github.issue.create` (M1, issue #19, in github.ts), and the Slack hands `slack.message.send`,
 // `slack.message.reply` and `slack.reaction.add` (step 2, plan commit 10, in slack.ts), and the Telegram account's
-// `telegram.message.send` (plan commit 12, in telegram.ts). One cross-channel `message.send` comes in step 5 (plan H1).
+// `telegram.message.send` (plan commit 12, in telegram.ts), and the Google hands of step 5 (D-367): `gmail.message.reply`,
+// `gmail.message.send`, `gmail.thread.modify` (gmail.ts) and `calendar.event.create|update|respond` (calendar.ts).
 
 import { z } from 'zod';
 import { boundClaim } from './claims.js';
@@ -9,6 +10,8 @@ import { crashPoint } from '../core/crash.js';
 import { githubIssueCreate, type GitHubExecutorConfig } from './github.js';
 import { slackActions, type SlackExecutorConfig } from './slack.js';
 import { telegramMessageSend, type TelegramExecutorConfig } from './telegram.js';
+import { gmailActions, type GoogleExecutorConfig } from './gmail.js';
+import { calendarActions } from './calendar.js';
 import { assertWriterDraft, extractMentions, extractUrls, NotSentError, Registry, type ActionSpec } from './registry.js';
 
 const ChannelName = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,79}$/);
@@ -107,7 +110,7 @@ export const commitmentRecord: ActionSpec<CommitmentRecordParams> = {
 
 /** The messages to people: they carry a Writer draft and only `message_send` proposes them (ACTIONS §9.3; D-334). */
 export const DRAFT_SEND_TYPES: ReadonlySet<string> = new Set(['chat.send', 'slack.message.send', 'slack.message.reply',
-  'telegram.message.send']);
+  'telegram.message.send', 'gmail.message.send', 'gmail.message.reply']);
 
 export function m0Registry(): Registry {
   return new Registry().register(chatSend).register(commitmentRecord);
@@ -121,6 +124,9 @@ export interface GateExecutors {
   /** The owner's Telegram account (the process's shared mtcute client, serve only). Without it the type is still
    * registered, and a send fails cleanly at execution (`telegram_not_configured`); reconcile reads the capture stream. */
   telegram?: TelegramExecutorConfig | null;
+  /** The Google sign-ins (`sbrain google login <label>`, D-364). Without them the Gmail and Calendar types are still
+   * registered, and run fails cleanly (`google_not_configured`, or `google_auth_failed` for a label with no sign-in). */
+  google?: GoogleExecutorConfig | null;
 }
 
 /**
@@ -130,8 +136,11 @@ export interface GateExecutors {
  */
 export function gateRegistry(opts: GateExecutors = {}): Registry {
   const [send, reply, react] = slackActions(opts.slack ?? null);
+  const [mreply, msend, mmodify] = gmailActions(opts.google ?? null);
+  const [ccreate, cupdate, crespond] = calendarActions(opts.google ?? null);
   return m0Registry().register(githubIssueCreate(opts.github ?? null)).register(send).register(reply).register(react)
-    .register(telegramMessageSend(opts.telegram ?? null));
+    .register(telegramMessageSend(opts.telegram ?? null))
+    .register(mreply).register(msend).register(mmodify).register(ccreate).register(cupdate).register(crespond);
 }
 
 /** Free text is shown in full, every line prefixed, so it can't pass for card structure. */

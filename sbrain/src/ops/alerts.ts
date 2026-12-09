@@ -3,7 +3,8 @@
 //
 //   1  a dead-lettered job (once per failed job, grouped by task), or a dead-man miss (cron_expectations overdue; the
 //      knowledge sync with no ok run for an hour, D-357)
-//   2  a connector stale for more than 2× its heartbeat interval (the connector's `_alive` cursor, src/conn/main.ts)
+//   2  a connector stale for more than 2× its heartbeat interval (the connector's `_alive` cursor, src/conn/main.ts), or a
+//      Google sign-in Google refused (its `_auth` cursor, conn/google/account.ts; D-364)
 //   3  a budget halt or freeze: the halt flag set by anything but the owner, or a whole lane ladder exhausted (step 4,
 //      plan B1, D-295: every lane of a route's ladder refused by its vendor; one lane refused is silent, the ladder
 //      moves on, INTERFACE §11)
@@ -83,6 +84,18 @@ export async function evaluateAlerts(sql: Sql, now: Date, pool: AlertPool = {}):
     const min = Math.max(1, Math.round((now.getTime() - s.at.getTime()) / 60_000));
     out.push({ alert: 2, key: `source:${s.id}`, what: `Connector ${s.id} silent for ${min} min`,
       why: 'new messages from this source are not coming in', recommend: 'journalctl -u sbrain; sbrain revoke source if intended' });
+  }
+
+  // 2b: a Google sign-in Google refused (the `_auth` cursor its connector stamps; R14, D-364): the connector stops, and
+  // only a new login brings it back.
+  const expired = await sql<{ id: string; label: string }[]>`
+    SELECT s.id, s.account_ref AS label FROM sources s
+      JOIN source_cursors c ON c.source_id = s.id AND c.cursor_key = '_auth' AND c.value = 'expired'
+    WHERE s.status = 'active' ORDER BY s.id`;
+  for (const s of expired) {
+    out.push({ alert: 2, key: `google-auth:${s.id}`, what: `Google sign-in ${s.label} refused: ${s.id} reads nothing`,
+      why: 'the refresh token was revoked or expired (a consent screen still in Testing expires it after 7 days)',
+      recommend: `sudo sbrain google login ${s.label}` });
   }
 
   // 3: a halt nobody on the owner side set, or a ladder with no lane left for system work. `system:halt-sentinel` is

@@ -5,8 +5,10 @@
 import { normalizeSim } from '../conn/sim.js';
 import { normalizeSlack } from '../conn/slack/normalize.js';
 import { normalizeTelegram } from '../conn/telegram/normalize.js';
+import { normalizeGmail } from '../conn/google/gmail.js';
+import { normalizeCalendar } from '../conn/google/calendar.js';
 import { recordOwnerCommitments } from './memory.js';
-import { enqueueAbsorb } from './absorb.js';
+import { absorbConversation, enqueueAbsorb } from './absorb.js';
 import { crashPoint } from '../core/crash.js';
 import type { Db } from '../core/db.js';
 import { QReadOutput, type QReadAsk } from '../core/protocol.js';
@@ -42,6 +44,13 @@ export interface Normalized {
   mentionsOwner: boolean;
   forwarded: { fromName: string | null; date: string } | null;
   badges: string[];
+  /**
+   * Stored and searchable but never Q-read (D-365, D-366): `promotions` / `social` (Gmail's categories, never absorbed
+   * either) or `calendar` (a calendar event; absorbed when it is history).
+   */
+  noTriage?: string | null;
+  /** The provider's copy carries sbrain's own send marker (Gmail's X-Sbrain-Idem header): the own echo (§7.7). */
+  ownEcho?: boolean;
 }
 
 /** Picks the source's normalizer. Null: the payload carries nothing someone said. Throws for an unknown connector. */
@@ -67,6 +76,14 @@ export function normalizeRaw(connector: string, payload: unknown): Normalized | 
       return { ...n, forwarded: n.forwarded ? { fromName: n.forwarded.fromName, date: n.forwarded.date } : null, badges: [...n.badges],
         authorName };
     }
+    case 'gmail': {
+      const n = normalizeGmail(payload);
+      return { ...n, forwarded: null, badges: [...n.badges], authorName: n.direction === 'in' ? n.authorName : null };
+    }
+    case 'google_calendar': {
+      const n = normalizeCalendar(payload);
+      return { ...n, forwarded: null, badges: [], authorName: n.direction === 'in' ? n.authorName : null };
+    }
     default:
       throw new PermanentJobError(`no normalizer for connector ${connector}`);
   }
@@ -83,6 +100,8 @@ export interface NormalizeStage extends JsonObject {
   forwarded: { fromName: string | null; date: string } | null;
   attachments: { id: string; name: string | null; mime: string | null; size: number | null; status: string }[];
   invalidated: string[];
+  /** Normalized.noTriage (D-365, D-366); absent when the event is triaged as usual. */
+  no_triage?: string;
 }
 
 export async function normalizeStage(deps: OrchDeps, rawId: string): Promise<string | null> {
@@ -103,7 +122,7 @@ export async function normalizeStage(deps: OrchDeps, rawId: string): Promise<str
   // An outbound message sbrain sent itself (its object key is an execution's external_ref) is `owner_approved`: the
   // own echo (§7.7, plan T8), never read as the owner's own words. The route stage catches an echo that arrives
   // before its execution recorded the ref.
-  const echo = n.direction === 'out' && await sentBySbrain(sql, n.objectKey);
+  const echo = n.direction === 'out' && (n.ownEcho === true || await sentBySbrain(sql, n.objectKey));
   const origin = echo ? 'owner_approved' : n.direction === 'out' && badges.length === 0 ? 'owner' : 'external';
   const contentHash = Buffer.from(n.contentHash, 'hex');
   // One transaction (#17): the event, the invalidation it causes and its stage record. A crash between the insert and
@@ -138,7 +157,7 @@ export async function normalizeStage(deps: OrchDeps, rawId: string): Promise<str
       mentions_owner: n.mentionsOwner, badges,
       forwarded: n.forwarded,
       attachments: files.map((f) => ({ id: f.id, name: f.name, mime: f.mime, size: f.size === null ? null : Number(f.size), status: f.status })),
-      invalidated: killed,
+      invalidated: killed, ...(n.noTriage ? { no_triage: n.noTriage } : {}),
     });
     crashPoint('orch.normalize.after_stage_write'); // inside the transaction: the re-run starts from nothing
     return { eventId: id, invalidated: killed };
@@ -265,8 +284,11 @@ async function resolveAuthor(sql: Db, author: { kind: string; id: string }, dire
   return winner;
 }
 
-/** Conversation types the owner is always a member of (plan T2): Slack `im` and `mpim`, a Telegram private chat. */
-const OWNER_MEMBER_TYPES: ReadonlySet<string> = new Set(['im', 'mpim', 'user']);
+/**
+ * Conversation types the owner is always a member of (plan T2): Slack `im` and `mpim`, a Telegram private chat, an email
+ * the owner sent or is a To/Cc recipient of (`email`; a list or Bcc copy is `email_list`, D-365).
+ */
+const OWNER_MEMBER_TYPES: ReadonlySet<string> = new Set(['im', 'mpim', 'user', 'email']);
 
 /**
  * How long the route stage waits for an outbound message that may be sbrain's own echo (plan T8): while a send to the
@@ -305,7 +327,7 @@ export async function routeStage(deps: OrchDeps, eventId: string): Promise<Route
     if (done.next === 'qread') await enqueue(sql, 'qread', { event_id: eventId }, { jobKey: `event:${eventId}:qread` });
     if (done.next === 'absorb') {
       const norm = await getStage<NormalizeStage>(sql, eventId, 'normalize');
-      if (norm) await enqueueAbsorb(sql, { source: (await loadEvent(sql, eventId)).source_id, conversation: norm.conversation.key });
+      if (norm) await enqueueAbsorb(sql, { source: (await loadEvent(sql, eventId)).source_id, conversation: absorbConversation(norm.conversation.key) });
     }
     return done;
   }
@@ -384,6 +406,16 @@ export async function routeStage(deps: OrchDeps, eventId: string): Promise<Route
       SELECT e.occurred_at < s.activated_at AS history FROM events e JOIN sources s ON s.id = e.source_id WHERE e.id = ${eventId}`;
     if (h?.history === true) next = 'absorb';
   }
+  // Never triaged (D-365, D-366): Gmail's promotions and social categories are stored and searchable only; a calendar
+  // event is the agenda, and absorbed when it is history (its start before the activation).
+  if (norm.no_triage !== undefined && norm.kind !== 'delete' && next !== 'muted' && next !== 'own_echo') {
+    if (norm.no_triage !== 'calendar') next = norm.no_triage;
+    else {
+      const [h] = await sql<{ history: boolean }[]>`
+        SELECT e.occurred_at < s.activated_at AS history FROM events e JOIN sources s ON s.id = e.source_id WHERE e.id = ${eventId}`;
+      next = h?.history === true && (e.text ?? '').trim() !== '' ? 'absorb' : 'calendar';
+    }
+  }
   if (next === 'qread' && norm.kind === 'edit') {
     const [read] = await sql<{ next: string }[]>`
       SELECT s.result->>'next' AS next FROM events o JOIN event_stages s ON s.event_id = o.id AND s.stage = 'route'
@@ -398,7 +430,7 @@ export async function routeStage(deps: OrchDeps, eventId: string): Promise<Route
   });
   crashPoint('orch.route.after_stage_write'); // restart: the re-run finds the record and enqueues qread or absorb
   if (result.next === 'qread') await enqueue(sql, 'qread', { event_id: eventId }, { jobKey: `event:${eventId}:qread` });
-  if (result.next === 'absorb') await enqueueAbsorb(sql, { source: e.source_id, conversation: norm.conversation.key });
+  if (result.next === 'absorb') await enqueueAbsorb(sql, { source: e.source_id, conversation: absorbConversation(norm.conversation.key) });
   return result;
 }
 

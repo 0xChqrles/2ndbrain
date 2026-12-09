@@ -5,6 +5,9 @@
 //     reads; sends are the gate's executors (gate/slack.ts, D-267), with the same user token.
 //   `telegram_user` (MTProto on mtcute, D-127, D-269). Credentials: db-url and the session file `sbrain telegram
 //     login` writes (SBRAIN_TELEGRAM_SESSION_FILE); the client is the process's shared one (telegram/account.ts).
+//   `gmail` and `google_calendar` (D-364 to D-366). Credentials: db-url, the OAuth client `google-oauth-client` (or
+//     `google-oauth-client-<label>`) and the sign-in `sbrain google login <label>` wrote in SBRAIN_GOOGLE_TOKEN_DIR; the
+//     source's account is that label.
 // Attachments (D-128) go to SBRAIN_DATA_DIR/files/<sha256>.
 // `sbrain serve --connectors` runs `runConnector` for every active source inside its own process.
 
@@ -130,6 +133,26 @@ async function runConnectorInner(o: { sql: Sql; cfg: InstanceConfig; source: str
     const lease = await leaseTelegramAccount(cfg.telegramSessionFile);
     // runTelegramConnector disconnects the api when it ends, which releases the lease.
     await runTelegramConnector({ sql, sourceId: source, api: lease.api, log: o.log, signal, dataDir: cfg.dataDir });
+    return 0;
+  }
+  if (row.connector === 'gmail' || row.connector === 'google_calendar') {
+    const { loadGoogleAccount, stampAuth } = await import('./google/account.js');
+    const { GoogleAuthExpiredError } = await import('./google/oauth.js');
+    const [src] = await sql<{ account_ref: string }[]>`SELECT account_ref FROM sources WHERE id = ${source}`;
+    let account;
+    try {
+      account = await loadGoogleAccount(cfg.googleTokenDir, src?.account_ref ?? '', (n) => readCredential(n, cfg));
+    } catch (err) {
+      if (err instanceof GoogleAuthExpiredError) await stampAuth(sql, source, 'expired');
+      throw err;
+    }
+    if (row.connector === 'gmail') {
+      const { runGmailConnector } = await import('./google/gmail-connector.js');
+      await runGmailConnector({ sql, sourceId: source, account, log: o.log, signal });
+    } else {
+      const { runCalendarConnector } = await import('./google/calendar-connector.js');
+      await runCalendarConnector({ sql, sourceId: source, account, log: o.log, signal });
+    }
     return 0;
   }
   o.log.error('no connector implementation', { source, connector: row.connector });

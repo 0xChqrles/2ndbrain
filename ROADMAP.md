@@ -75,7 +75,7 @@ recorded live on 2026-12-08 (D-351); on the owner's instance it needs the live c
 step 7's memory part forward (the scope boost, the shared memory folder, the curator); step 7 keeps hybrid retrieval
 and initiative.
 
-*Step 5 as built (2026-12-09, D-364 to D-367, branch `source-google`; migration 0048):* the owner's own Google OAuth
+*Step 5 as built (2026-12-09, D-364 to D-367, branch `source-google`; migration 0047):* the owner's own Google OAuth
 client and `sbrain google login <label>` (loopback or pasted redirect, one sign-in per account, a refused one is alert
 2); the `gmail` connector (the whole mailbox imported, `history.list` every minute, each email an event in its thread,
 triaged like Slack and Telegram, promotions and social stored only, history absorbed mailbox by mailbox); the

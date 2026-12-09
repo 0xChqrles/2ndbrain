@@ -26,7 +26,7 @@ _Last updated: 2026-12-09 (spec v2; step 5 "Email and calendar" built on branch 
 provisioned, Q4; Tailscale and deploy per `deploy/README.md`) and runs the live checks of steps 2, 4 and 4b below
 there, on the real accounts. Step 4b ships as one PR from branch `main-agent-memory`.
 
-### Step 5, "Email and calendar" (built 2026-12-09 on branch `source-google`; D-364 to D-367; migration 0048)
+### Step 5, "Email and calendar" (built 2026-12-09 on branch `source-google`; D-364 to D-367; migration 0047)
 
 The owner's personal Gmail and his work Google Workspace account (the company agreed), read and write.
 
@@ -48,7 +48,7 @@ The owner's personal Gmail and his work Google Workspace account (the company ag
   relisting when Google expires it), each version an event at its start, never triaged, history absorbed;
   `sbrain calendar [today|tomorrow|<date>] [--days n]`; the brief opens with **📅 Aujourd'hui**.
 - **Hands** (D-367): `gmail.message.reply` (reply all, the owner left out, in the thread) and `gmail.message.send`
-  (`gmail:<label>:to:<address>…` and a subject, stored on the draft: migration 0048), both Writer drafts through
+  (`gmail:<label>:to:<address>…` and a subject, stored on the draft: migration 0047), both Writer drafts through
   `message_send` (review cards in review mode); `gmail.thread.modify` (archive, read, labels);
   `calendar.event.create|update|respond`. Each once through the outbox, idempotency from the idem key (Message-ID and
   `X-Sbrain-Idem`; the Calendar event id), reconciled by reading Gmail's Sent folder or the event.
@@ -56,8 +56,8 @@ The owner's personal Gmail and his work Google Workspace account (the company ag
 **Measured:** typecheck clean; the whole suite (85 test files, crash and halt drill included) green locally on
 2026-12-09; the new tests are `test/google.test.ts` (sign-in, normalizers, MIME, executors, the login command, the
 brief's section) and `test/google.db.test.ts` (import, history, routing, drafts, sync token, agenda, the alert), and the
-two email sends joined the own-echo contract (`test/echo-contract.test.ts`). Migration 0048 assumes the sibling PRs'
-0046 and 0047 are merged first (the runner refuses a numbering gap).
+two email sends joined the own-echo contract (`test/echo-contract.test.ts`). Migration 0047 assumes the Bear PR's
+0046 is merged first (the runner refuses a numbering gap).
 
 **Owner steps** (the full runbook is `deploy/README.md`, first install step 9):
 
@@ -68,7 +68,7 @@ two email sends joined the own-echo contract (`test/echo-contract.test.ts`). Mig
 2. Google Cloud, work account: a project in the company's organization; the same two APIs; Audience **Internal**;
    a Desktop app client → `/etc/sbrain/creds/google-oauth-client-work`. If the Workspace admin restricts third-party
    apps, the admin trusts that client id (Admin console → Security → Access and data control → API controls).
-3. Deploy (migration 0048), then from the Mac: `ssh -L 8793:127.0.0.1:8793 <vps>` and in it
+3. Deploy (migration 0047), then from the Mac: `ssh -L 8793:127.0.0.1:8793 <vps>` and in it
    `sudo sbrain google login perso`, open the URL, allow every box (or skip the tunnel and paste the page's address);
    the same with `work`; `sudo sbrain google status` says `accepted` twice.
 4. `sudo sbrain source add perso-mail --connector gmail --account perso --domain personal`, `perso-cal`

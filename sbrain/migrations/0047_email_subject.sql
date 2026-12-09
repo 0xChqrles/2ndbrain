@@ -1,4 +1,4 @@
--- 0048: a new email's subject on its Writer draft (DECISIONS.md D-367; ACTIONS §9.3). Forward-only; never edit once
+-- 0047: a new email's subject on its Writer draft (DECISIONS.md D-367; ACTIONS §9.3). Forward-only; never edit once
 -- applied. Expanding: one nullable column, which the code before it never reads; serve need not stop first.
 --
 -- A new email (message_draft with a conversation `gmail:<label>:to:<address>…`) needs a subject, which the agent gives

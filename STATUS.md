@@ -1,6 +1,6 @@
 # Status
 
-_Last updated: 2026-12-09 (spec v2; step 5 "Email and calendar" built on branch `source-google`, D-364 to D-367; the daily brief readable, in French, D-358; knowledge/ synced with the owner's private remote, D-357; §16 step 2 merged, step 3 in progress on the owner's VPS, step 4 "Engine pool" and step 4b "Memory and sessions" built, waiting for the owner's live checks; next: step 5)_
+_Last updated: 2026-12-09 (spec v2; step 5 "Email and calendar" built, D-364 to D-367; the owner's Claude.ai and ChatGPT data exports imported and absorbed, D-362, D-363; the owner's Bear notes as a source, D-360; the daily brief lists only what is for the owner, D-359; the daily brief readable, in French, D-358; knowledge/ synced with the owner's private remote, D-357; §16 step 2 merged, step 3 in progress on the owner's VPS, step 4 "Engine pool" and step 4b "Memory and sessions" built, waiting for the owner's live checks; next: step 5)_
 
 ## Phase: M0–M4 built (MVP) → spec v2, efficiency first (2026-12-04) → §16 step 2 "Unblock" merged (PR #82) → step 3 "Real VPS" in progress → step 4 "Engine pool" built → step 4b "Memory and sessions" built → step 5 "Email and calendar" next
 
@@ -43,7 +43,7 @@ The owner's personal Gmail and his work Google Workspace account (the company ag
   (`gmail:<label>:<thread id>`), author the sender's address, text the new part (quoted reply cut), the subject as the
   conversation's title; triaged like Slack and Telegram (an ask to the owner starts an inbound session or goes to the
   brief); promotions and social stored, never triaged; spam, trash and drafts never stored; history absorbed mailbox by
-  mailbox in slices of 400 messages or 300 000 characters.
+  mailbox in slices of 400 messages or about 200,000 characters (`ABSORB_SLICE_CHARS`, D-363).
 - **Calendar** (D-366): connector `google_calendar`: every calendar of the account, instances by sync token (a full
   relisting when Google expires it), each version an event at its start, never triaged, history absorbed;
   `sbrain calendar [today|tomorrow|<date>] [--days n]`; the brief opens with **📅 Aujourd'hui**.
@@ -56,8 +56,8 @@ The owner's personal Gmail and his work Google Workspace account (the company ag
 **Measured:** typecheck clean; the whole suite (85 test files, crash and halt drill included) green locally on
 2026-12-09; the new tests are `test/google.test.ts` (sign-in, normalizers, MIME, executors, the login command, the
 brief's section) and `test/google.db.test.ts` (import, history, routing, drafts, sync token, agenda, the alert), and the
-two email sends joined the own-echo contract (`test/echo-contract.test.ts`). Migration 0047 assumes the Bear PR's
-0046 is merged first (the runner refuses a numbering gap).
+two email sends joined the own-echo contract (`test/echo-contract.test.ts`). Migration 0047 follows the Bear
+PR's 0046 (the runner refuses a numbering gap).
 
 **Owner steps** (the full runbook is `deploy/README.md`, first install step 9):
 
@@ -88,6 +88,73 @@ two email sends joined the own-echo contract (`test/echo-contract.test.ts`). Mig
 - Whether Google returns a sync token for a listing bounded by `timeMax` (`source_cursors` `sync:<calendar>` rows; if
   only `updated:<calendar>` rows appear, the `updatedMin` path runs, which is fine).
 - R14: a week after the login, `sudo sbrain google status` still says `accepted` for both.
+
+### The owner's AI chats, imported (built 2026-12-09 on branch `source-ai-exports`; D-362, D-363)
+
+The owner's chats with Claude.ai and ChatGPT have no API, only the vendors' data exports. `sbrain import claude|chatgpt
+<zip-or-dir>…` reads one (every zip of it, a manifest's split files included) into a source of its own
+(`claude-export` / `chatgpt-export`, domain personal): one thread of events per conversation, the owner's words as the
+owner's, the assistant's as the assistant's (no person is made for it), plus Claude's projects (instructions,
+documents) and memories, ChatGPT's custom instructions and saved memory. ChatGPT trees keep the active branch only.
+Unknown keys are ignored; malformed entries are skipped and counted. A later export adds only what is new. Every event
+is absorbed into `knowledge/` (USER.md, projects/, topics/, existing people/ files; a STYLE.md section on how the owner
+writes to assistants), never Q-read or briefed, and searchable. A bulk path keeps live sources first: one `import` job
+per source routes 200 rows at a time, and one absorb job per export source reads whole conversations one session after
+another. No migration. Tests: `test/aiexport.test.ts` (made-up exports in `sbrain/test/fixtures/aiexport/`: both formats,
+a split export across two zips with a manifest, Zip64, an overlapping later export, ChatGPT branches, malformed
+entries), `test/control.test.ts`.
+
+**Owner's steps to turn it on** (after deploying the branch; nothing to configure):
+
+1. Request the exports. Claude.ai: Settings → Privacy → Export data (a link by email, valid about a day
+   [UNVERIFIED]). ChatGPT: Settings → Data controls → Export data → Confirm (a link by email). Download every zip.
+2. Copy them to the VPS: `scp claude-*.zip chatgpt-*.zip root@<vps>:/root/exports/` (one export can be several zips:
+   copy them all).
+3. Check first, nothing changes: `sudo sbrain import claude /root/exports/<claude zips…> --dry-run`, the same with
+   `chatgpt`. It prints the conversations and messages it read, what it left out by reason, and any file a manifest
+   names that is missing.
+4. Import: `sudo sbrain import claude /root/exports/<claude zips…>` and `sudo sbrain import chatgpt
+   /root/exports/<chatgpt zips…>`. serve routes the rows (job `import:<source>`) and the absorb pass reads them, one
+   session at a time, on the curator's route (plan tokens; information only, no cap).
+5. Watch: `sudo sbrain absorb status` (`import: n rows to route`, then `absorbed n/m`). When it reads `absorbed n/n`
+   and no job is left, read `USER.md`, `projects/`, `topics/` and the `## Writing to AI assistants` section of
+   `STYLE.md` in your knowledge clone.
+6. Later, a new export: run step 4 again with the new zips; only what is new is added and absorbed.
+7. Then delete the zips from the VPS (`rm -r /root/exports`): the messages are in the database and the backups.
+
+[UNVERIFIED: both formats on a real export (the parsers follow public descriptions of 2024–2026 exports; no vendor
+schema), the time a real export takes to absorb (one session per slice of about 200,000 characters, one after another),
+and the quality of what the sessions write from AI chats.]
+
+### The owner's Bear notes as a source (built 2026-12-09 on branch `source-bear`; D-360, D-361; migration 0046)
+
+The owner wants the system to know everything in his Bear notes. Bear is on the Mac, so the Mac pushes: a pusher
+(`sbrain/src/conn/bear/push.ts`, node built-ins only, launchd every 60 s, `deploy/mac/`) reads the notes through Bear's
+own `bearcli` (read commands only) and sends the changed ones, whole, with new attachments and the list of every note
+id, over ssh into `sbrain bear ingest <source>`, which stores each version once and marks notes deleted in Bear. Notes
+are `internal` events of the owner's, never triaged: every version goes to the absorb pass, which reads each note's
+latest version once it has not changed for five minutes, in slices of about 200,000 characters, and writes what is
+worth keeping into `knowledge/` citing `[bear <id>]`; trashed, archived and deleted notes are labeled for the session;
+no commitment, ask or STYLE.md comes from notes. The first push sends every note (the whole history). An event's text
+of any length is now storable (D-361: a long note used to fail the insert on Postgres's 1 MB tsvector limit).
+Checked on the owner's Mac (counts only, no text printed): `bearcli` lists every note in under a second, a full
+`--stdout` run reads every note and attachment in about a minute, every line it produced passes the server's schema
+and normalizer, and `bearcli` reads the notes from a launchd agent with no permission prompt. Tests:
+`test/bear.test.ts` (a fake bearcli, a fake ssh, a live database, a scripted absorb session).
+**Owner's live check:** `sudo sbrain source add bear --connector bear --account mac --domain personal` on the VPS, then
+on the Mac `sh deploy/mac/install-bear-push.sh <ssh host>` (`deploy/mac/README.md`); the log shows `pushed: … server:
+{"ok":true,…}`, `sudo sbrain absorb status` shows `bear … absorbed n/m` climbing, and the knowledge repository gets
+files citing `[bear …]`. Edit a note, wait six minutes: its new version is absorbed; delete one for good in Bear: the
+next push marks it deleted and the pass is told [UNVERIFIED live].
+
+### The brief, only what is for the owner (built 2026-12-09 on branch `brief-relevance`; D-359)
+
+The owner found most of the readable brief irrelevant: of 46 asks waiting for it, 38 were put to someone else or to a
+whole channel, and `On attend des autres` listed other people's commitments. Now an ask to `other` or `group` is
+triaged `none` (stored, searchable, never briefed; old ones stored as `brief` are skipped by the selection), the
+`On attend des autres` section is gone (side `them` commitments stay tracked for the main agent), and an undated
+follow-up of the owner's reads `à faire`. Evals t-27, t-30, t-31 relabelled `silent`. Tests: `test/brief.test.ts`,
+`test/orch.pipeline.test.ts`. **Owner's live check:** the next brief lists only the owner's own to-dos and asks.
 
 ### The daily brief, readable (built 2026-12-09 on branch `readable-brief`; D-358)
 

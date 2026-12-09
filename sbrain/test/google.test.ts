@@ -18,7 +18,7 @@ import { gateRegistry } from '../src/gate/actions.js';
 import { calendarEventId } from '../src/gate/calendar.js';
 import { gmailMessageId, parseNewEmailKey } from '../src/gate/gmail.js';
 import { HaltedNotSentError, NotSentError } from '../src/gate/registry.js';
-import { absorbConversation, sliceOf } from '../src/orch/absorb.js';
+import { absorbConversation } from '../src/orch/absorb.js';
 import { renderBrief, type BriefContent } from '../src/orch/brief.js';
 import { DRAFT_ID, draftSql } from './support/drafts.js';
 import { FakeCalendar, FakeGmail, gmailMessage, OWNER, parseRaw } from './support/google-mock.js';
@@ -386,7 +386,7 @@ describe('Calendar executors (D-367)', () => {
 describe('the brief\'s "Aujourd\'hui" section (D-366)', () => {
   it('lists today\'s meetings first, in French, one per line', () => {
     const b: BriefContent = { date: '2026-12-09', timeZone: 'Europe/Paris', now: T, since: new Date(T.getTime() - 86_400_000), synthetic: false,
-      dueMe: [], dueThem: [], newCommitments: [], asks: [], confirmable: [], more: { newCommitments: 0, asks: 0, confirmable: 0 },
+      dueMe: [], newCommitments: [], asks: [], confirmable: [], more: { newCommitments: 0, asks: 0, confirmable: 0 },
       counts: { unrouted: 0, briefed: 0, briefedWhat: [], silent: 0, events: 3, failures: 0, tokens: 0, lastNeeded: null }, lanes: [],
       today: [{ when: 'Toute la journée', title: 'Salon', with: null, answer: null },
         { when: '10:00–11:00', title: 'Point budget', with: 'Alice Martin, Bob +2', answer: 'pending' }] };
@@ -401,11 +401,5 @@ describe('absorb of a mailbox (D-365)', () => {
     expect(absorbConversation('gmail:perso:18c0ffee')).toBe('gmail:perso');
     expect(absorbConversation('slack:T01:C02')).toBe('slack:T01:C02');
     expect(absorbConversation(`gcal:perso:${OWNER}`)).toBe(`gcal:perso:${OWNER}`);
-  });
-  it('slices by messages and by characters, at least one message', () => {
-    const m = (n: number) => ({ text: 'x'.repeat(n) });
-    expect(sliceOf([m(10), m(10), m(10)], 2)).toHaveLength(2);
-    expect(sliceOf([m(10), m(10), m(10)], 400, 25)).toHaveLength(2);
-    expect(sliceOf([m(100), m(1)], 400, 25)).toHaveLength(1);
   });
 });

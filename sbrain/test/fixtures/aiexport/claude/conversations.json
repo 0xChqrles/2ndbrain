@@ -1,0 +1,61 @@
+[
+  {
+    "uuid": "c0000000-0000-4000-8000-000000000001",
+    "name": "Planning the garden beds",
+    "summary": "",
+    "created_at": "2025-03-02T09:15:00.123456Z",
+    "updated_at": "2025-03-02T09:40:00.000000Z",
+    "account": {"uuid": "11111111-aaaa-4bbb-8ccc-000000000001"},
+    "chat_messages": [
+      {
+        "uuid": "a0000000-0000-4000-8000-000000000001",
+        "text": "I'm building a raised bed for tomatoes with my neighbour Lea Martin. What soil mix should we use?",
+        "content": [{"type": "text", "text": "I'm building a raised bed for tomatoes with my neighbour Lea Martin. What soil mix should we use?", "start_timestamp": "2025-03-02T09:15:01Z", "citations": []}],
+        "sender": "human",
+        "created_at": "2025-03-02T09:15:01.000000Z",
+        "updated_at": "2025-03-02T09:15:01.000000Z",
+        "attachments": [{"file_name": "bed-plan.txt", "file_size": 64, "file_type": "text/plain", "extracted_content": "Bed: 2m x 1m, 40cm deep, south-facing wall [corner {A}]"}],
+        "files": [{"file_name": "photo-of-yard.jpg"}]
+      },
+      {
+        "uuid": "a0000000-0000-4000-8000-000000000002",
+        "text": "",
+        "content": [
+          {"type": "thinking", "thinking": "The user wants a soil mix."},
+          {"type": "tool_use", "name": "web_search", "input": {"query": "raised bed soil mix tomatoes"}},
+          {"type": "tool_result", "name": "web_search", "content": [{"type": "text", "text": "a long page of results"}]},
+          {"type": "text", "text": "A common mix is 60% topsoil, 30% compost and 10% \"aeration\" material such as perlite."}
+        ],
+        "sender": "assistant",
+        "created_at": "2025-03-02T09:15:20.000000Z",
+        "attachments": [],
+        "files": []
+      },
+      {
+        "uuid": "a0000000-0000-4000-8000-000000000003",
+        "text": "Great, we'll go with that. I'll order the compost on Friday.",
+        "sender": "human",
+        "created_at": "2025-03-02T09:16:00Z",
+        "attachments": [],
+        "files": []
+      },
+      {"text": "a message with no uuid", "sender": "human", "created_at": "2025-03-02T09:17:00Z"},
+      {"uuid": "a0000000-0000-4000-8000-000000000005", "text": "", "content": [], "sender": "assistant", "created_at": "2025-03-02T09:17:30Z"},
+      {"uuid": "a0000000-0000-4000-8000-000000000006", "text": "hello", "sender": "robot", "created_at": "2025-03-02T09:18:00Z"}
+    ]
+  },
+  {
+    "uuid": "c0000000-0000-4000-8000-000000000002",
+    "name": "Cover letter for the bakery job",
+    "created_at": "2025-04-10T18:00:00Z",
+    "updated_at": "2025-04-10T18:05:00Z",
+    "chat_messages": [
+      {"uuid": "a0000000-0000-4000-8000-000000000011", "text": "Help me shorten my cover letter for the Sunrise Bakery night shift.", "sender": "human", "created_at": "2025-04-10T18:00:00Z"},
+      {"uuid": "a0000000-0000-4000-8000-000000000012", "text": "Here is a shorter version that keeps your five years of pastry experience up front.", "sender": "assistant"}
+    ],
+    "unknown_future_key": {"nested": [1, 2, 3]}
+  },
+  "not a conversation",
+  {"name": "no uuid here", "chat_messages": []},
+  {"id": "cg-shaped", "title": "A ChatGPT conversation", "mapping": {}}
+]

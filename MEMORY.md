@@ -309,9 +309,9 @@ The 24-hour delay on directives confirmed from Telegram and the `clean_chain` re
   conversation runs a memory job like the curator's: a session of agent `curator` (purpose `absorb`, the curator's
   route) in a worktree of its own (`<data>/absorb/<name>/knowledge`, branch `absorb/<name>`), told of the memory files
   and the memory tools only (answer A12: it has nothing to send with, by design). Each activation reads one slice, the
-  next 400 messages of the conversation not yet absorbed, or fewer when their text passes 300 000 characters (at least
-  one; D-365) [ASSUMPTION: a batch for one context, not a cap], oldest first (a Gmail thread is read as its whole
-  mailbox, `gmail:<label>`, slice after slice, D-365), from a transcript file (`<data>/absorb/<name>/transcript.md`, each message headed by its event id); code
+  next 400 messages of the conversation not yet absorbed, or fewer when their text passes `ABSORB_SLICE_CHARS`, 200,000
+  characters (at least one; D-363, D-365) [ASSUMPTION: a batch for one context, not a cap], oldest first (a Gmail thread
+  is read as its whole mailbox, `gmail:<label>`, slice after slice, D-365), from a transcript file (`<data>/absorb/<name>/transcript.md`, each message headed by its event id); code
   makes a `people/` file (bound by `sbrain-entity:`) for every sender first. After the session, code commits the
   worktree and merges it with the curator's `mergeWorktree`, the watermark `absorb/<source>/<conversation>` naming the
   run in the merge commit; then, in one transaction, every message of the slice gets an `absorb` stage
@@ -323,6 +323,20 @@ The 24-hour delay on directives confirmed from Telegram and the `clean_chain` re
   source is pending. A crashed or halted session is dropped with its worktree and read again; a finished one is merged
   once (a restart after the merge finds the watermark naming its run and only stores, crash point
   `orch.absorb.after_merge`).
+  *Slices and AI exports (D-363).* A slice is also cut at about 200,000 characters of text (at least one message):
+  an assistant's answers are long. An AI data export's source (D-362) has one job over all its conversations
+  (`absorb:<source>:all`), whole conversations in order, one session after another. Its sessions are told the transcript
+  is the owner talking with an assistant: what the owner said, asked, chose and did goes to `USER.md`, `projects/`,
+  `topics/` and the `people/` files that exist (no file is made for the assistant, which is not a person); the
+  assistant's general knowledge is never stored; no commitment or ask is recorded. Its STYLE.md pass writes only a
+  `## Writing to AI assistants` section, and the nightly curator's STYLE.md input leaves those sources out.
+- **The owner's Bear notes (as built, D-360).** The same pass reads the owner's notes, all of them and for good, not
+  only history: every note version a bear source stores routes to it (ARCHITECTURE §7.2, §7.6). Per note only the
+  latest unread version is read, once the note has not changed for five minutes; slices are cut at about 200,000
+  characters. The session is told the notes are the owner's own word (never "[unverified]"), to cite each fact's note
+  as `[bear <note id>]`, to replace what an earlier version taught when a note it read changes, and what a trashed,
+  archived or deleted note means; no commitment, ask or STYLE.md comes from notes. The memory files are where the
+  notes' content lives for the agents; every version also stays an event, searchable by `memory_search`.
 
 ### 8.6 Retrieval
 

@@ -21,7 +21,9 @@ export const SOURCE_USAGE = `usage: sbrain source add <id> --connector ${SOURCE_
        sbrain source list
   --account: slack <team id>/<user id> (optional: filled from auth.test with the slack-user-token credential, and
   checked against it when given); telegram_user the Telegram user id \`sbrain telegram login\` printed; gmail and
-  google_calendar the label of a sign-in \`sbrain google login <label>\` made (one account, both sources).
+  google_calendar the label of a sign-in \`sbrain google login <label>\` made (one account, both sources); bear a label
+  for the Mac its pusher runs on (letters, digits, dot, dash, underscore; e.g. mac): notes come from the pusher
+  (deploy/mac/README.md), every note is absorbed into knowledge/, none is triaged (D-360).
   --scope: the default scope of its events (else main). Re-adding a source updates it and makes it active again.
   --read-scope: optional connector settings; telegram_user {"exclude": [<chat id>, …]} chats never read (every other
   chat is, broadcast channels included); any connector {"attachments_max_bytes": n} a per-file download cap (none
@@ -132,8 +134,11 @@ export async function runSource(argv: readonly string[], sql: Sql, io: Io,
     return 1;
   }
   io.out(`${r.created ? 'added' : `updated (was ${r.was})`}: ${input.id} (${input.connector}, ${input.domain}`
-    + `${input.defaultScope ? `, scope ${input.defaultScope}` : ''}). A running serve --connectors starts it within 30 s`
-    + ` (sbrain conn ${input.id} only when serve is not running: never both on one Telegram session).`);
+    + `${input.defaultScope ? `, scope ${input.defaultScope}` : ''}).`
+    + (input.connector === 'bear'
+      ? ` Its notes arrive when the pusher on the Mac runs (deploy/mac/README.md): sbrain bear ingest ${input.id} on stdin.`
+      : ` A running serve --connectors starts it within 30 s`
+        + ` (sbrain conn ${input.id} only when serve is not running: never both on one Telegram session).`));
   return 0;
 }
 
@@ -142,6 +147,9 @@ function sourceInputOf(o: Record<string, unknown>): AddSourceInput | string {
   if (typeof o['id'] !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(o['id'])) return 'the id is lowercase letters, digits and dashes';
   if (!(SOURCE_CONNECTORS as readonly unknown[]).includes(o['connector'])) return `--connector is one of ${SOURCE_CONNECTORS.join(', ')}`;
   if (o['domain'] !== 'work' && o['domain'] !== 'personal') return '--domain is work or personal';
+  if (o['connector'] === 'bear' && (typeof o['accountRef'] !== 'string' || !/^[A-Za-z0-9_.-]{1,64}$/.test(o['accountRef']))) {
+    return '--account for bear is a label for the Mac: letters, digits, dot, dash, underscore (e.g. mac)';
+  }
   const s = o['defaultScope'];
   if (s !== null && (typeof s !== 'string' || !/^project:[a-z0-9][a-z0-9_-]{0,31}$/.test(s))) {
     return '--scope is project:<name> (every source defaults to main)';

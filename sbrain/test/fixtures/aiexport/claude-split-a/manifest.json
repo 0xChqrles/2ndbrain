@@ -1,0 +1,11 @@
+{
+  "export_version": "2099-01",
+  "created_at": "2025-06-01T00:00:00Z",
+  "data_files": [
+    "conversations-000.json",
+    {"path": "conversations-001.json", "type": "conversations", "count": 2},
+    {"path": "part-777.json", "type": "projects"},
+    {"path": "missing-002.json", "type": "conversations"}
+  ],
+  "unknown": true
+}

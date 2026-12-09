@@ -603,7 +603,7 @@ export const main: EntryMain = async (argv) => {
   let sourcePoll: NodeJS.Timeout | null = null;
   if (connectors) {
     const { runConnector } = await import('./conn/main.js');
-    const { SOURCE_CONNECTORS } = await import('./gate/sources.js');
+    const { RUN_CONNECTORS } = await import('./gate/sources.js');
     // Every active source gets a connector, including one added or re-activated while serve runs (`sbrain source add`
     // needs no restart): the sources are re-read every 30 s. A connector that stops (an error, a revoke) is started
     // again while its source is active, after a backoff that doubles up to 15 min (D-284 (14)). The error's message
@@ -611,7 +611,7 @@ export const main: EntryMain = async (argv) => {
     const live = new Map<string, { running: boolean; failures: number; retryAt: number }>();
     const startDue = async (): Promise<void> => {
       const sources = await sql<{ id: string }[]>`
-        SELECT id FROM sources WHERE status = 'active' AND connector = ANY(${[...SOURCE_CONNECTORS]}::text[]) ORDER BY id`;
+        SELECT id FROM sources WHERE status = 'active' AND connector = ANY(${[...RUN_CONNECTORS]}::text[]) ORDER BY id`;
       let started = 0;
       for (const s of sources) {
         const st = live.get(s.id) ?? { running: false, failures: 0, retryAt: 0 };

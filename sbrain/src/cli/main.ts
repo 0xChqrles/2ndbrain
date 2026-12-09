@@ -3,8 +3,9 @@
 // harness, src/cli/replay.ts), `eval` (the eval suites, src/cli/eval.ts), `attach` (the owner's Lead session,
 // src/cli/attach.ts), `project` (real repos, src/cli/project.ts), `knowledge migrate` (src/harness/knowledge.ts), `knowledge sync` (src/ops/knowledge-sync.ts),
 // `export` / `import` / `forget` (memory operations, src/cli/memory-ops.ts), `google` (Google sign-ins, src/cli/google.ts),
-// `calendar` (the agenda, src/orch/calendar.ts), `source` / `route` (real sources and
-// conversation rules, src/cli/source.ts), `topics` (the cockpit's forum topics, src/cli/topics.ts) and the ops
+// `calendar` (the agenda, src/orch/calendar.ts), `source` / `route` (real sources and conversation rules,
+// src/cli/source.ts), `bear ingest` (the Bear pusher's server end, src/cli/bear.ts), `topics` (the cockpit's forum
+// topics, src/cli/topics.ts) and the ops
 // commands (src/cli/ops.ts).
 
 import { createLogger } from '../core/log.js';
@@ -59,6 +60,10 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             version, evidence, transitions, commitments, entities, every owner thread and message, and
                             the events, sessions and agents they cite; deterministic) and <dir>/knowledge.bundle (the
                             knowledge repository, git bundle --all); --jsonl [--out <file>] writes the JSON lines alone
+           import claude|chatgpt <zip-or-dir>… [--source <id>] [--domain personal|work] [--dry-run]   the owner's
+                            Claude.ai or ChatGPT data export (every zip of it, copied to the host): one thread of events
+                            per conversation in its own source, never triaged, absorbed into knowledge/; projects,
+                            memories and custom instructions too. A later export adds only what is new (D-362)
            import <dir> | --jsonl <file>   load an export into an empty database (refused otherwise), ids, statuses,
                             origins, lineage and times preserved; sources come back paused, agents retired; <dir> also
                             restores the knowledge repository (empty, or an ancestor of the export's) and its search index
@@ -85,7 +90,7 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             and after each commit; the owner's edits win a conflict, D-357)
            knowledge migrate   move the step-2 dossiers pro/LEAD.md and perso/LEAD.md of the knowledge repository to
                             topics/work.md and topics/personal.md (git mv and one commit; a second run moves nothing)
-           source add <id> --connector slack|telegram_user|gmail|google_calendar --account <ref> --domain work|personal
+           source add <id> --connector slack|telegram_user|gmail|google_calendar|bear --account <ref> --domain work|personal
                             [--scope <s>]   register a real source (D-260): its events are triaged; scope
                             project:<name> (default: main). gmail and google_calendar: --account is the sign-in's label.
                             source list: every source
@@ -97,6 +102,8 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             with where, the video link and the ids calendar.event.update|respond need
            route set <conversation> main|project:<name>|mute | clear <conversation> | list
                             route one real conversation (D-326); mute: stored, never triaged (D-262)
+           bear ingest <source>   the server end of the Bear pusher on the Mac (D-360, deploy/mac/README.md): stores
+                            the changed notes it pipes on stdin, idempotently, and prints {"ok":true,…}
            absorb migrate [--dry-run] [--activated-at <iso>] [--source <id>] | status   move the queued Q-reads
                             of history to the absorb pass, paused until it ends (D-350; deploy/README.md runbook)
            codex login <account> | status   the codex lane's ChatGPT accounts (plan C9, D-303): login makes
@@ -148,8 +155,10 @@ export const main: EntryMain = async (argv) => {
     }
     case 'memory':
       return runMemoryCommand(argv.slice(1));
-    case 'export':
     case 'import':
+      if (argv[1] === 'claude' || argv[1] === 'chatgpt') return runAiImportCommand(argv.slice(1));
+      return runMemoryOpsCommand(argv);
+    case 'export':
     case 'forget':
       return runMemoryOpsCommand(argv);
     case 'settings':
@@ -182,6 +191,8 @@ export const main: EntryMain = async (argv) => {
       return runSourceCommand(command, argv.slice(1));
     case 'absorb':
       return runAbsorbCommand(argv.slice(1));
+    case 'bear':
+      return runBearCommand(argv.slice(1));
     case 'knowledge':
       return runKnowledgeCommand(argv.slice(1));
     case 'topics':
@@ -275,6 +286,24 @@ async function runMemoryOpsCommand(argv: readonly string[]): Promise<number> {
   }
 }
 
+/** `sbrain import claude|chatgpt <zip-or-dir>…` (D-362). */
+async function runAiImportCommand(argv: readonly string[]): Promise<number> {
+  const { AI_IMPORT_USAGE, isAiImport, runAiImport } = await import('./aiimport.js');
+  if (!isAiImport(argv)) {
+    process.stderr.write(`${AI_IMPORT_USAGE}\n`);
+    return 64;
+  }
+  const { loadInstanceConfig, readCredential } = await import('../core/config.js');
+  const { createPool } = await import('../core/db.js');
+  const cfg = loadInstanceConfig();
+  const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_conn', max: 2 });
+  try {
+    return await runAiImport(argv, sql, { out: (l) => process.stdout.write(`${l}\n`), err: (l) => process.stderr.write(`${l}\n`) });
+  } finally {
+    await sql.end();
+  }
+}
+
 async function runSettingsCommand(argv: readonly string[]): Promise<number> {
   const { loadInstanceConfig, readCredential } = await import('../core/config.js');
   const { createPool } = await import('../core/db.js');
@@ -322,7 +351,7 @@ async function runBriefCommand(argv: readonly string[]): Promise<number> {
     }
     const { instanceHeadroomConfig } = await import('../llmproxy/headroom.js');
     return await runBrief(argv, sql, { registry: gateRegistry(), timeZone: 'UTC' }, clock.now, (l) => process.stdout.write(`${l}\n`),
-      await instanceHeadroomConfig(cfg));
+      await instanceHeadroomConfig(cfg), cfg.knowledgeDir);
   } finally {
     await sql.end();
   }
@@ -575,6 +604,24 @@ async function runSourceCommand(command: 'source' | 'route', argv: readonly stri
       return readTokenFile(cfg.googleTokenDir, label).then((f) => f.email, () => null);
     };
     return await (command === 'source' ? runSource(argv, sql, io, { slackAuth, googleSignIn }) : runRoute(argv, sql, io));
+  } finally {
+    await sql.end();
+  }
+}
+
+async function runBearCommand(argv: readonly string[]): Promise<number> {
+  const { BEAR_USAGE, runBear } = await import('./bear.js');
+  if (argv.length === 0 || argv[0] === 'help') {
+    process.stdout.write(`${BEAR_USAGE}\n`);
+    return argv.length === 0 ? 64 : 0;
+  }
+  const { loadInstanceConfig, readCredential } = await import('../core/config.js');
+  const { createPool } = await import('../core/db.js');
+  const cfg = loadInstanceConfig();
+  const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_conn', max: 2 });
+  try {
+    return await runBear(argv, { sql, dataDir: cfg.dataDir, stdin: process.stdin,
+      io: { out: (l) => process.stdout.write(`${l}\n`), err: (l) => process.stderr.write(`${l}\n`) } });
   } finally {
     await sql.end();
   }

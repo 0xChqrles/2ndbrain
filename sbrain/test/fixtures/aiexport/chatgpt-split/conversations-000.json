@@ -1,0 +1,8 @@
+[
+  {"title": "Tax form question", "create_time": 1738000000.25, "update_time": 1738000100.0, "id": "e0000000-0000-4000-8000-000000000004", "current_node": "a",
+   "mapping": {
+     "r": {"id": "r", "message": null, "parent": null, "children": ["u"]},
+     "u": {"id": "u", "parent": "r", "children": ["a"], "message": {"id": "u", "author": {"role": "user"}, "create_time": 1738000001.5, "content": {"content_type": "text", "parts": ["Which box do night-shift bonuses go in?"]}}},
+     "a": {"id": "a", "parent": "u", "children": [], "message": {"id": "a", "author": {"role": "assistant"}, "create_time": 1738000002.5, "content": {"content_type": "text", "parts": ["They are usually part of gross salary; check your payslip."]}}}
+   }}
+]

@@ -94,9 +94,11 @@ describe.skipIf(!TEST_DB_URL)('owner controls (live database)', () => {
       const filter = claimableTasks(orch);
       expect(await filter(TASKS)).toEqual(TASKS);
       await setPause(db.sql, { actor: 'owner:cli' });
-      expect(await filter(TASKS)).toEqual(['normalize', 'route', 'thread.close', 'lead.turn', 'telegram.reply', 'knowledge.commit', 'note', 'absorb']);
+      // The absorb pass (D-350) and the import job that feeds it (D-363) run under a pause.
+      expect(await filter(TASKS)).toEqual(['normalize', 'route', 'thread.close', 'lead.turn', 'telegram.reply', 'knowledge.commit', 'note', 'absorb',
+        'import']);
       await setHalt(db.sql, { actor: 'owner:cli' });
-      // A hard halt stops the absorb pass too (D-350), with every other activation.
+      // A hard halt stops the absorb pass and the import too (D-350, D-363), with every other activation.
       expect(await filter(TASKS)).toEqual(['normalize', 'route', 'telegram.reply']);
       // a queued inbound session waits: the worker never claims it
       await enqueue(db.sql, 'inbound', { event_id: '00000000-0000-0000-0000-000000000000' });

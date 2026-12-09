@@ -19,7 +19,7 @@ import { openSession, propose, sessionByToken, type GateDeps } from '../src/gate
 import { drainJobs, enqueue } from '../src/orch/jobs.js';
 import type { AgentRunInput, AgentRunPort, NotificationToDeliver, QReadEvent } from '../src/orch/ports.js';
 import { resolveRouteTarget, setConversationRoute } from '../src/orch/routing.js';
-import { addresseeOf, suggestedTier as proposalTier } from '../src/orch/stages.js';
+import { addresseeOf, suggestedTier as proposalTier, triage } from '../src/orch/stages.js';
 import { outboxTick, pipelineHandlers, startOrch } from '../src/orch/start.js';
 import { threadMessages, type OrchDeps } from '../src/orch/support.js';
 import { loadWorld, seedWorld } from '../src/orch/world.js';
@@ -95,6 +95,31 @@ class Fakes {
     };
   }
 }
+
+describe('triage (§7.6 dispatch, pure)', () => {
+  const at = new Date('2026-12-01T09:02:00Z');
+  const ask = (addressee_hint: 'owner' | 'group' | 'other', explicitness: 'explicit' | 'implicit' = 'explicit') =>
+    ({ text: 'can you rerun the nightly pipeline?', quote: 'can you rerun the nightly pipeline?', explicitness, addressee_hint, due_text: null });
+  const route = (owner_member: boolean, project_id: string | null, method: 'channel' | 'thread' | 'sender' | null) =>
+    ({ owner_member, project_id, method });
+  const t = (a: ReturnType<typeof ask>, r: ReturnType<typeof route>, mentions = false) =>
+    triage(a, 0, { kind: 'request' }, r, at, 'Europe/Paris', mentions);
+
+  it('an ask to someone else or to the group is none: stored, never briefed (D-359)', () => {
+    expect(t(ask('other'), route(true, 'p', 'channel'), true)).toMatchObject({ addressee: 'other', triage: 'none', reason: 'addressee:other' });
+    expect(t(ask('other', 'implicit'), route(true, null, null))).toMatchObject({ triage: 'none', reason: 'addressee:other' });
+    expect(t(ask('group'), route(true, null, null))).toMatchObject({ addressee: 'group', triage: 'none', reason: 'addressee:group' });
+    expect(t(ask('group', 'implicit'), route(true, 'p', 'sender'))).toMatchObject({ triage: 'none', reason: 'addressee:group' });
+  });
+
+  it('owner-likely and implicit asks to the owner go to the brief; explicit ones act, the group ask on the owner\'s project too', () => {
+    expect(t(ask('owner'), route(false, 'p', 'channel'))).toMatchObject({ addressee: 'owner_likely', triage: 'brief', reason: 'addressee:owner_likely' });
+    expect(t(ask('owner', 'implicit'), route(true, null, null))).toMatchObject({ addressee: 'owner', triage: 'brief', reason: 'implicit' });
+    expect(t(ask('group', 'implicit'), route(true, 'p', 'channel'))).toMatchObject({ addressee: 'owner', triage: 'brief', reason: 'implicit' });
+    expect(t(ask('owner'), route(true, null, null))).toMatchObject({ triage: 'act', reason: 'explicit_ask_to_owner' });
+    expect(t(ask('group'), route(true, 'p', 'channel'))).toMatchObject({ triage: 'act', reason: 'group_ask_on_owner_project' });
+  });
+});
 
 describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps)', () => {
   let db: FreshDb;
@@ -250,8 +275,9 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
       SELECT s.result FROM event_stages s JOIN events e ON e.id = s.event_id WHERE e.thread_key = ${threadKey} AND s.stage = 'qread'`)[0]?.result.asks;
     expect(await stage(a.threadKey)).toEqual([expect.objectContaining({ addressee: 'owner', triage: 'act', reason: 'group_ask_on_owner_project' })]);
     expect(await inboundRuns(a.threadKey)).toEqual(['ok']);
-    expect(await stage(b.threadKey)).toEqual([expect.objectContaining({ addressee: 'group', triage: 'brief', reason: 'addressee:group' })]);
-    expect(await stage(c.threadKey)).toEqual([expect.objectContaining({ addressee: 'group', triage: 'brief' })]);
+    // Not the owner's: stored and searchable, never briefed (D-359).
+    expect(await stage(b.threadKey)).toEqual([expect.objectContaining({ addressee: 'group', triage: 'none', reason: 'addressee:group' })]);
+    expect(await stage(c.threadKey)).toEqual([expect.objectContaining({ addressee: 'group', triage: 'none' })]);
     expect(await inboundRuns(b.threadKey)).toEqual([]);
     expect(await inboundRuns(c.threadKey)).toEqual([]);
   });

@@ -1,0 +1,72 @@
+[
+  {
+    "title": "Rye bread ratios",
+    "create_time": 1736935200.123456,
+    "update_time": 1736936000.5,
+    "conversation_id": "e0000000-0000-4000-8000-000000000001",
+    "id": "e0000000-0000-4000-8000-000000000001",
+    "current_node": "n-a3",
+    "default_model_slug": "gpt-4o",
+    "is_archived": false,
+    "mapping": {
+      "n-root": {"id": "n-root", "message": null, "parent": null, "children": ["n-sys"]},
+      "n-sys": {"id": "n-sys", "parent": "n-root", "children": ["n-ctx"], "message": {
+        "id": "n-sys", "author": {"role": "system", "name": null, "metadata": {}}, "create_time": null, "update_time": null,
+        "content": {"content_type": "text", "parts": [""]}, "status": "finished_successfully", "end_turn": true, "weight": 0.0,
+        "metadata": {"is_visually_hidden_from_conversation": true}, "recipient": "all"}},
+      "n-ctx": {"id": "n-ctx", "parent": "n-sys", "children": ["n-u1", "n-u1b"], "message": {
+        "id": "n-ctx", "author": {"role": "user", "name": null, "metadata": {}}, "create_time": null,
+        "content": {"content_type": "user_editable_context", "user_profile": "I bake bread on night shifts and garden on weekends.", "user_instructions": "Be brief. Metric units."},
+        "metadata": {"is_visually_hidden_from_conversation": true, "is_user_system_message": true}}},
+      "n-u1": {"id": "n-u1", "parent": "n-ctx", "children": ["n-a1"], "message": {
+        "id": "n-u1", "author": {"role": "user"}, "create_time": 1736935201.0,
+        "content": {"content_type": "text", "parts": ["What's a good rye ratio?"]}, "metadata": {}}},
+      "n-a1": {"id": "n-a1", "parent": "n-u1", "children": [], "message": {
+        "id": "n-a1", "author": {"role": "assistant"}, "create_time": 1736935205.0,
+        "content": {"content_type": "text", "parts": ["It depends on the bread (old branch)."]}, "metadata": {}}},
+      "n-u1b": {"id": "n-u1b", "parent": "n-ctx", "children": ["n-thought"], "message": {
+        "id": "n-u1b", "author": {"role": "user"}, "create_time": 1736935300.0,
+        "content": {"content_type": "text", "parts": ["What's a good rye-to-wheat ratio for a country loaf? \"Quote\" and [brackets] {braces}"]}, "metadata": {}}},
+      "n-thought": {"id": "n-thought", "parent": "n-u1b", "children": ["n-tool"], "message": {
+        "id": "n-thought", "author": {"role": "assistant"}, "create_time": 1736935301.0,
+        "content": {"content_type": "thoughts", "thoughts": [{"summary": "thinking", "content": "hidden reasoning"}]}, "metadata": {}}},
+      "n-tool": {"id": "n-tool", "parent": "n-thought", "children": ["n-a1b"], "message": {
+        "id": "n-tool", "author": {"role": "tool", "name": "browser"}, "create_time": 1736935302.0,
+        "content": {"content_type": "text", "parts": ["Search results: country loaves use 10-30% rye."]}, "metadata": {}}},
+      "n-a1b": {"id": "n-a1b", "parent": "n-tool", "children": ["n-u2"], "message": {
+        "id": "n-a1b", "author": {"role": "assistant"}, "create_time": 1736935310.0,
+        "content": {"content_type": "text", "parts": ["Try 20% rye and 80% wheat."]}, "metadata": {}}},
+      "n-u2": {"id": "n-u2", "parent": "n-a1b", "children": ["n-mem"], "message": {
+        "id": "n-u2", "author": {"role": "user"}, "create_time": 1736935400.0,
+        "content": {"content_type": "multimodal_text", "parts": [{"content_type": "image_asset_pointer", "asset_pointer": "file-service://file-FAKE", "width": 800, "height": 600}, "Here's my crumb, is it underproofed?"]}, "metadata": {}}},
+      "n-mem": {"id": "n-mem", "parent": "n-u2", "children": ["n-code"], "message": {
+        "id": "n-mem", "author": {"role": "assistant"}, "create_time": 1736935401.0,
+        "content": {"content_type": "model_editable_context", "model_set_context": "1. [2025-01-15]. Bakes bread on night shifts.", "repository": null},
+        "metadata": {"is_visually_hidden_from_conversation": true}}},
+      "n-code": {"id": "n-code", "parent": "n-mem", "children": ["n-a3"], "message": {
+        "id": "n-code", "author": {"role": "assistant"}, "create_time": 1736935402.0,
+        "content": {"content_type": "code", "language": "python", "text": "print(20 / 80)"}, "metadata": {}, "recipient": "python"}},
+      "n-a3": {"id": "n-a3", "parent": "n-code", "children": [], "message": {
+        "id": "n-a3", "author": {"role": "assistant"}, "create_time": 1736935410.0,
+        "content": {"content_type": "text", "parts": ["Slightly underproofed: give it another hour."]}, "metadata": {}}}
+    }
+  },
+  {
+    "title": "Weekend plan",
+    "create_time": 1737000000,
+    "update_time": 1737000100,
+    "conversation_id": "e0000000-0000-4000-8000-000000000002",
+    "mapping": {
+      "r": {"id": "r", "message": null, "parent": null, "children": ["u"]},
+      "u": {"id": "u", "parent": "r", "children": ["a-old", "a-new"], "message": {"id": "u", "author": {"role": "user"}, "create_time": 1737000001,
+        "content": {"content_type": "text", "parts": ["Plan my Saturday: market, then the community garden."]}}},
+      "a-old": {"id": "a-old", "parent": "u", "children": [], "message": {"id": "a-old", "author": {"role": "assistant"}, "create_time": 1737000002,
+        "content": {"content_type": "text", "parts": ["An older draft of the plan."]}}},
+      "a-new": {"id": "a-new", "parent": "u", "children": [], "message": {"id": "a-new", "author": {"role": "assistant"}, "create_time": 1737000050,
+        "content": {"content_type": "text", "parts": ["Market at 9, the garden from 11."]}}}
+    }
+  },
+  {"title": "Broken", "create_time": 1737000000, "id": "e0000000-0000-4000-8000-000000000003"},
+  {"uuid": "c0000000-0000-4000-8000-0000000000ff", "name": "Claude-shaped", "chat_messages": []},
+  42
+]

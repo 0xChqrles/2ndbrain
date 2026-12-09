@@ -8,6 +8,10 @@
 //   `gmail` and `google_calendar` (D-364 to D-366). Credentials: db-url, the OAuth client `google-oauth-client` (or
 //     `google-oauth-client-<label>`) and the sign-in `sbrain google login <label>` wrote in SBRAIN_GOOGLE_TOKEN_DIR; the
 //     source's account is that label.
+//   `claude_export`, `chatgpt_export` (D-362): no connector runs; `sbrain import claude|chatgpt` stores the rows once
+//     (conn/aiexport/import.ts).
+//   `bear` (D-360) has no connector process: the pusher on the owner's Mac (conn/bear/push.ts) pipes the notes over ssh
+//     into `sbrain bear ingest <source>` (conn/bear/ingest.ts), which writes the same tables.
 // Attachments (D-128) go to SBRAIN_DATA_DIR/files/<sha256>.
 // `sbrain serve --connectors` runs `runConnector` for every active source inside its own process.
 
@@ -154,6 +158,11 @@ async function runConnectorInner(o: { sql: Sql; cfg: InstanceConfig; source: str
       await runCalendarConnector({ sql, sourceId: source, account, log: o.log, signal });
     }
     return 0;
+  }
+  if (row.connector === 'bear') {
+    // Pushed from the Mac (D-360): nothing runs here; the pusher calls `sbrain bear ingest <source>` over ssh.
+    o.log.error('a bear source is pushed from the Mac: sbrain bear ingest, not sbrain conn', { source });
+    return 78;
   }
   o.log.error('no connector implementation', { source, connector: row.connector });
   return 78;

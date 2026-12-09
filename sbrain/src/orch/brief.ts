@@ -13,8 +13,9 @@
 //                          rejects it and drops the commitment, [handle n] hands an ask that went to the brief to an
 //                          inbound session (D-327), [Confirm k] bulk-confirms the listed bulk-confirmable claims (D-192)
 //
-// What it covers: everything not listed by an earlier brief (claims, asks), the open commitments due within a week
-// or overdue (both sides), and counts since the previous brief. The lanes' headroom (step 4, D-295) is read and stored
+// What it covers: everything not listed by an earlier brief (claims, asks), the owner's open commitments due within a
+// week or overdue, and counts since the previous brief. Other people's commitments (side 'them') stay tracked for the
+// main agent but are not listed (D-359). The lanes' headroom (step 4, D-295) is read and stored
 // in the brief's counts but no longer printed (D-358): `sbrain status` and /status show it. The tokens likewise.
 // And the "À vérifier" section (D-346): the items under "## To check" in MEMORY.md and each PROJECT.md at the knowledge
 // repository's HEAD (contradictions the curator could not settle, files it rewrote, a merge that conflicted twice);
@@ -82,9 +83,8 @@ export interface BriefContent {
   now: Date;
   since: Date;
   synthetic: boolean;
-  /** Open commitments, in commitmentOrder; `follow` = an undated one whose follow-up is due. */
+  /** The owner's open commitments (side 'me'), in commitmentOrder; `follow` = an undated one whose follow-up is due. */
   dueMe: CommitmentLine[];
-  dueThem: CommitmentLine[];
   newCommitments: { claimId: string; commitmentId: string | null; text: string; dueAt: Date | null }[];
   asks: { eventId: string; askIndex: number; who: string | null; text: string; reason: string }[];
   confirmable: { claimId: string; kind: string; text: string }[];
@@ -177,23 +177,23 @@ export async function selectBrief(sql: Db, m: Marks): Promise<BriefContent> {
 
   const horizon = endOfLocalDay(now, tz, DUE_HORIZON_DAYS);
   const today = endOfLocalDay(now, tz);
-  const open = await sql<{ id: string; side: 'me' | 'them'; text: string; due_at: Date | null; followup_at: Date | null;
+  // Only the owner's: other people's commitments (side 'them') are tracked, not listed (D-359).
+  const open = await sql<{ id: string; text: string; due_at: Date | null; followup_at: Date | null;
     who: string | null; domain: string }[]>`
-    SELECT k.id, k.side, k.text, k.due_at, k.followup_at, k.domain,
+    SELECT k.id, k.text, k.due_at, k.followup_at, k.domain,
            coalesce(cp.name, (SELECT a.name FROM events ev JOIN entities a ON a.id = ev.author_id
                               WHERE ev.thread_key = k.thread_key AND k.thread_key IS NOT NULL AND ev.direction = 'in'
                               ORDER BY ev.occurred_at, ev.id LIMIT 1),
                     k.counterparty_text) AS who
     FROM commitments k LEFT JOIN entities cp ON cp.id = k.counterparty_id
-    WHERE k.status IN ('open', 'overdue')
+    WHERE k.status IN ('open', 'overdue') AND k.side = 'me'
       AND ((k.due_at IS NOT NULL AND k.due_at < ${horizon}) OR (k.due_at IS NULL AND k.followup_at IS NOT NULL AND k.followup_at < ${today}))
     ORDER BY coalesce(k.due_at, k.followup_at), k.id`;
   const line = (k: (typeof open)[number]): CommitmentLine => ({ commitmentId: k.id, text: k.text, who: k.who, dueAt: k.due_at,
     overdue: k.due_at !== null && k.due_at.getTime() < now.getTime(), follow: k.due_at === null });
   const listed = open.filter((k) => !newIds.has(k.id));
   for (const k of listed) domains.add(k.domain);
-  const dueMe = commitmentOrder(listed.filter((k) => k.side === 'me').map(line));
-  const dueThem = commitmentOrder(listed.filter((k) => k.side === 'them').map(line));
+  const dueMe = commitmentOrder(listed.map(line));
 
   const asks = await sql<{ event_id: string; ask_index: number; who: string | null; text: string | null; reason: string; domain: string }[]>`
     SELECT s.event_id, (a->>'index')::int AS ask_index, au.name AS who,
@@ -201,6 +201,8 @@ export async function selectBrief(sql: Db, m: Marks): Promise<BriefContent> {
     FROM event_stages s JOIN events e ON e.id = s.event_id LEFT JOIN entities au ON au.id = e.author_id
     CROSS JOIN LATERAL jsonb_array_elements(coalesce(s.result->'asks', '[]'::jsonb)) a
     WHERE s.stage IN ('qread', 'absorb') AND a->>'triage' = 'brief'
+      -- An ask to someone else or to the group is not the owner's (D-359): triaged 'none' since, skipped when stored before.
+      AND coalesce(a->>'reason', '') NOT IN ('addressee:other', 'addressee:group')
       AND NOT EXISTS (SELECT 1 FROM brief_items i WHERE i.event_id = s.event_id AND i.ask_index = (a->>'index')::int)
       -- An unanswered ask from history (D-349): in the first brief after its source's absorb pass ended.
       AND (s.stage = 'qread' OR NOT EXISTS (SELECT 1 FROM jobs j WHERE j.task = 'absorb' AND j.status IN ('queued', 'running')
@@ -242,7 +244,7 @@ export async function selectBrief(sql: Db, m: Marks): Promise<BriefContent> {
   return {
     date: m.date, timeZone: tz, now, since: m.since,
     synthetic: domains.has('synthetic'),
-    dueMe, dueThem,
+    dueMe,
     newCommitments: newCommitments.slice(0, MAX_NEW_COMMITMENTS).map((k) => ({ claimId: k.id, commitmentId: k.commitment_id, text: k.text,
       dueAt: k.due_at })),
     asks: asks.slice(0, MAX_ASKS).map((a) => ({ eventId: a.event_id, askIndex: a.ask_index, who: a.who, text: a.text ?? '(no text)',
@@ -312,8 +314,7 @@ export function clipWords(s: string, max = ITEM_TEXT_MAX): string {
 const plural = (n: number, one: string, many: string): string => `${n} ${n > 1 ? many : one}`;
 
 const REASON: Readonly<Record<string, string>> = { unanswered: "sans réponse, d'avant sbrain", unverified_sender: 'expéditeur non vérifié',
-  implicit: 'implicite', 'addressee:owner_likely': 'sans doute pour toi', 'addressee:group': 'au groupe',
-  'addressee:other': "à quelqu'un d'autre" };
+  implicit: 'implicite', 'addressee:owner_likely': 'sans doute pour toi' };
 const CLAIM_KIND: Readonly<Record<string, string>> = { decision: 'décision', preference: 'préférence', question: 'question' };
 
 const MONTH_MS = 30 * 86_400_000;
@@ -388,7 +389,7 @@ function renderFit(b: BriefContent, fit: Fit): RenderedBrief {
     const shown = all.slice(0, fit.perList);
     const hidden = all.slice(shown.length);
     const lines = shown.map((k) => `• ${clip(k.text)}${k.who ? ` — ${k.who}` : ''} · `
-      + `${k.overdue && k.dueAt ? `en retard depuis le ${jourFr(k.dueAt, tz, b.now)}` : k.follow || !k.dueAt ? 'à relancer' : `pour le ${jourFr(k.dueAt, tz, b.now)}`}`);
+      + `${k.overdue && k.dueAt ? `en retard depuis le ${jourFr(k.dueAt, tz, b.now)}` : k.follow || !k.dueAt ? 'à faire' : `pour le ${jourFr(k.dueAt, tz, b.now)}`}`);
     if (hidden.length > 0) {
       const old = hidden.filter((k) => k.overdue && k.dueAt !== null && k.dueAt.getTime() < oldBefore).length;
       lines.push(`… et ${plural(hidden.length, 'autre', 'autres')}${old > 0 ? `, dont ${old} en retard de plus d'un mois` : ''}`);
@@ -403,7 +404,6 @@ function renderFit(b: BriefContent, fit: Fit): RenderedBrief {
     + `${t.answer === 'pending' ? ' (pas encore répondu)' : t.answer === 'maybe' ? ' (peut-être)' : ''}`));
 
   section('📌 À faire de ton côté', b.dueMe.length, commitments(b.dueMe));
-  section('⏳ On attend des autres', b.dueThem.length, commitments(b.dueThem));
   section('✍️ Tes nouveaux engagements, à valider', b.newCommitments.length > 0 ? b.newCommitments.length + b.more.newCommitments : 0, [
     ...b.newCommitments.map((k) => {
       items.push({ n: ++n, kind: 'new_commitment', claimId: k.claimId, commitmentId: k.commitmentId });

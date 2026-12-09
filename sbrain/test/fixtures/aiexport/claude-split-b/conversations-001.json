@@ -1,0 +1,7 @@
+[
+  {"uuid": "c0000000-0000-4000-8000-000000000005", "name": "Choir rehearsal schedule", "created_at": "2025-06-02T19:00:00Z", "chat_messages": [
+    {"uuid": "a0000000-0000-4000-8000-000000000041", "text": "I sing tenor in the Tuesday choir; draft a rehearsal plan for the spring concert.", "sender": "human", "created_at": "2025-06-02T19:00:00Z"},
+    {"uuid": "a0000000-0000-4000-8000-000000000042", "text": "Here is a six-week plan, one piece a week, the full run-through in week six.", "sender": "assistant", "created_at": "2025-06-02T19:00:30Z"}
+  ]},
+  {"uuid": "c0000000-0000-4000-8000-000000000006", "name": "Empty chat", "created_at": "2025-06-03T08:00:00Z", "chat_messages": []}
+]

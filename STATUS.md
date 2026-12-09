@@ -1,6 +1,6 @@
 # Status
 
-_Last updated: 2026-12-09 (spec v2; the owner's Bear notes as a source, D-360; the daily brief readable, in French, D-358; knowledge/ synced with the owner's private remote, D-357; §16 step 2 merged, step 3 in progress on the owner's VPS, step 4 "Engine pool" and step 4b "Memory and sessions" built, waiting for the owner's live checks; next: step 5)_
+_Last updated: 2026-12-09 (spec v2; the owner's Bear notes as a source, D-360; the daily brief lists only what is for the owner, D-359; the daily brief readable, in French, D-358; knowledge/ synced with the owner's private remote, D-357; §16 step 2 merged, step 3 in progress on the owner's VPS, step 4 "Engine pool" and step 4b "Memory and sessions" built, waiting for the owner's live checks; next: step 5)_
 
 ## Phase: M0–M4 built (MVP) → spec v2, efficiency first (2026-12-04) → §16 step 2 "Unblock" merged (PR #82) → step 3 "Real VPS" in progress → step 4 "Engine pool" built → step 4b "Memory and sessions" built → step 5 "Email and calendar" next
 
@@ -46,6 +46,14 @@ on the Mac `sh deploy/mac/install-bear-push.sh <ssh host>` (`deploy/mac/README.m
 {"ok":true,…}`, `sudo sbrain absorb status` shows `bear … absorbed n/m` climbing, and the knowledge repository gets
 files citing `[bear …]`. Edit a note, wait six minutes: its new version is absorbed; delete one for good in Bear: the
 next push marks it deleted and the pass is told [UNVERIFIED live].
+### The brief, only what is for the owner (built 2026-12-09 on branch `brief-relevance`; D-359)
+
+The owner found most of the readable brief irrelevant: of 46 asks waiting for it, 38 were put to someone else or to a
+whole channel, and `On attend des autres` listed other people's commitments. Now an ask to `other` or `group` is
+triaged `none` (stored, searchable, never briefed; old ones stored as `brief` are skipped by the selection), the
+`On attend des autres` section is gone (side `them` commitments stay tracked for the main agent), and an undated
+follow-up of the owner's reads `à faire`. Evals t-27, t-30, t-31 relabelled `silent`. Tests: `test/brief.test.ts`,
+`test/orch.pipeline.test.ts`. **Owner's live check:** the next brief lists only the owner's own to-dos and asks.
 
 ### The daily brief, readable (built 2026-12-09 on branch `readable-brief`; D-358)
 

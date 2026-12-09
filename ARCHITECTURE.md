@@ -580,7 +580,10 @@ Q-read extracts kind, topic, project, people, asks (explicit and implicit) with 
 ways, decisions, open questions and claimed urgency. Resolve keeps every ask and commitment (it counts those whose quote
 is not in the text, as information only, D-320), checks the candidate ids, resolves deadlines
 with `deadline.ts`, computes `respond_by`, and dispatches: an explicit owner-addressed ask is marked `act` and gets one
-inbound session of the main agent (§7.8, D-327; `case` before, read as `act`); commitments become
+inbound session of the main agent (§7.8, D-327; `case` before, read as `act`); an implicit ask to the owner, or one the
+owner is likely the addressee of (`owner_likely`), is marked `brief`; an ask to someone else (`other`) or to the whole
+conversation outside the owner's projects (`group`, D-150) is marked `none`: stored and searchable, never briefed
+(D-359; it went to the brief before); commitments become
 `commitments` rows (both sides, with follow-ups and reply watchers); decisions and facts become claims; FYI goes to
 the brief; everything stays searchable. The "possibly forgotten" view feeds the brief.
 

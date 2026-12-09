@@ -218,7 +218,7 @@ Owner-tunable settings are deliberately **not** in signed git policy. The owner-
 
 - **Daily brief, at `brief_time`** (default 08:30; a focus, meeting or off span holds it until the span ends, so a quiet weekend has none). Deterministic selection and template wording (D-190, D-191), in French and one Telegram message with its buttons bound to its hash (D-192; the 12-line cap was dropped by D-358, see "As built for the readable brief" below):
   - today's decisions;
-  - due and overdue commitments (waiting on me / on them);
+  - due and overdue commitments (waiting on me; the ones others owe are tracked for the main agent, not listed, D-359);
   - new owner commitments detected silently ("2 new [ok] [fix]");
   - **possibly forgotten (k)** (P1): overdue commitments on both sides, unanswered threads, open questions past review (§7.6);
   - implicit or `owner_likely` asks, each with `[handle]` (an unverified sender's explicit ask opens a case since D-260);
@@ -231,9 +231,9 @@ Owner-tunable settings are deliberately **not** in signed git policy. The owner-
 
   **As built for M3 (D-190 to D-194).** The brief lists:
   - pending decisions, without buttons;
-  - commitments due within 7 days or overdue, both sides;
+  - the owner's commitments due within 7 days or overdue (both sides until D-359);
   - owner commitments recorded silently since the last brief, with [ok n] [fix n];
-  - asks the triage sent to the brief (implicit, probably for the owner, to the group), with [handle n], whatever their age (D-321; until D-260 also asks from an unverified sender);
+  - asks the triage sent to the brief (implicit, probably for the owner), with [handle n], whatever their age (D-321; until D-260 also asks from an unverified sender; until D-359 also asks to the group or to someone else);
   - bulk-confirmable claims, with one [Confirm k];
   - counts of brief-tier notifications, silent ones and unrouted events (no interrupt cap or sender quota to count, D-321, D-322);
   - the health line.
@@ -268,13 +268,10 @@ Owner-tunable settings are deliberately **not** in signed git policy. The owner-
   ```
   Brief du mercredi 9 décembre
 
-  📌 À faire de ton côté (1)
-  • <text> — <who> · en retard depuis le sam. 28 nov.
-
-  ⏳ On attend des autres (9)
+  📌 À faire de ton côté (9)
   • <text> — <who> · en retard depuis le lun. 7 déc.
-  • <text> — <who> · pour le ven. 11 déc.
-  • <text> — <who> · à relancer
+  • <text> — <who> · en retard depuis le sam. 28 nov.
+  • <text> — <who> · en retard depuis le ven. 2 oct.
   … et 6 autres, dont 4 en retard de plus d'un mois
 
   ✍️ Tes nouveaux engagements, à valider (3)
@@ -300,14 +297,15 @@ Owner-tunable settings are deliberately **not** in signed git policy. The owner-
     brief's); the heading in full words. A to-check item's leading ISO date (`2026-12-08: `) reads `8 déc. : `.
   - **Texts** are whitespace-collapsed and never cut mid-word: past 140 characters, clipped at a word boundary with `…`.
     An ask whose text names its author in its first words is not prefixed with the author again.
-  - **Commitments** (both sides): overdue first, the most recently due first (a year-old one falls to the end), then the
-    upcoming ones by due date, then the undated ones to follow up. Up to three per section, then `… et k autres`, with
+  - **Commitments** (the owner's only since D-359): overdue first, the most recently due first (a year-old one falls to
+    the end), then the upcoming ones by due date (`pour le <jour>`), then the undated ones whose follow-up is due
+    (`à faire`; `à relancer` until D-359). Up to three per section, then `… et k autres`, with
     `, dont j en retard de plus d'un mois` when some of the hidden ones are more than 30 days overdue. Nothing is
     dropped from the data, only from what is listed; the same for the to-check items.
   - **Numbered items** keep their numbers, caps and buttons (`MAX_NEW_COMMITMENTS` 5, `MAX_ASKS` 3, `MAX_CONFIRMABLE` 10,
     callback data `v5` unchanged): `n.` starts their line; the rest wait (`… et k autres aux prochains briefs`). Every
     listed bulk-confirmable claim is shown, since its one button confirms them all. Ask reasons and claim kinds are in
-    French (`implicite`, `au groupe`, `sans doute pour toi`, `à quelqu'un d'autre`, `expéditeur non vérifié`;
+    French (`implicite`, `sans doute pour toi`, `sans réponse, d'avant sbrain`, `expéditeur non vérifié`;
     `décision`, `préférence`, `question`).
   - **Buttons** `✓ n` (ok), `✗ n` (fix), `Je m'en occupe n` (handle), `Tout confirmer (k)`; after taps the footer
     reads `Fait : 1 confirmé · 2 abandonné · 4 pris en charge` (`laissé pour son propre bouton` for a skipped claim).
@@ -318,6 +316,14 @@ Owner-tunable settings are deliberately **not** in signed git policy. The owner-
     always at a word boundary; numbered items are never dropped.
   - **Not printed:** the `Lanes:` line and plan tokens (`sbrain status` and `/status` keep the lanes; the counts are
     still stored in `briefs.counts`).
+
+  **As built for "only what is for the owner" (D-359).** The owner, on the readable brief: most of it was irrelevant
+  (an invitation already declined, nobody they were waiting on), while what they had to do was missing. The brief now
+  lists only what is the owner's: the `⏳ On attend des autres` section is gone (other people's commitments stay in
+  `commitments`, followed up and seen by the main agent, just not listed), and the asks section no longer carries asks
+  to someone else or to a whole channel (the triage marks them `none`, §7.6; asks stored with triage `brief` and reason
+  `addressee:other` or `addressee:group` before D-359 are skipped by the selection). An undated owner commitment whose
+  follow-up is due reads `à faire`.
 - **Weekly system report** (Sunday) [graft:pragmatist §11.1]:
   1. cost per agent (plus mission CI-minute estimates from P2);
   2. actions run in the owner's name: count, outcomes (`done`, `not_sent`, `unknown` reconciled) and the owner's

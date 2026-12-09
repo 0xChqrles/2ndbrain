@@ -42,8 +42,8 @@ const Say = z.strictObject({
   /** Files to attach, relative to fixtures/. */
   files: z.array(z.string().min(1)).max(10).optional(),
   /**
-   * Instead of waiting until the system is idle: `session`, wait until the message's inbound session is running, so the
-   * next step lands mid-session (S-halt; its script needs a `delay_ms`).
+   * Instead of waiting until the system is idle: `session`, wait until the message's inbound session is running and its
+   * child is spawned, so the next step lands mid-session (S-halt; its script needs a `delay_ms`).
    */
   until: z.enum(['session']).optional(),
 });

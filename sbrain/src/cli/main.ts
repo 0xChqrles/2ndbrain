@@ -58,6 +58,10 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             version, evidence, transitions, commitments, entities, every owner thread and message, and
                             the events, sessions and agents they cite; deterministic) and <dir>/knowledge.bundle (the
                             knowledge repository, git bundle --all); --jsonl [--out <file>] writes the JSON lines alone
+           import claude|chatgpt <zip-or-dir>… [--source <id>] [--domain personal|work] [--dry-run]   the owner's
+                            Claude.ai or ChatGPT data export (every zip of it, copied to the host): one thread of events
+                            per conversation in its own source, never triaged, absorbed into knowledge/; projects,
+                            memories and custom instructions too. A later export adds only what is new (D-362)
            import <dir> | --jsonl <file>   load an export into an empty database (refused otherwise), ids, statuses,
                             origins, lineage and times preserved; sources come back paused, agents retired; <dir> also
                             restores the knowledge repository (empty, or an ancestor of the export's) and its search index
@@ -140,8 +144,10 @@ export const main: EntryMain = async (argv) => {
     }
     case 'memory':
       return runMemoryCommand(argv.slice(1));
-    case 'export':
     case 'import':
+      if (argv[1] === 'claude' || argv[1] === 'chatgpt') return runAiImportCommand(argv.slice(1));
+      return runMemoryOpsCommand(argv);
+    case 'export':
     case 'forget':
       return runMemoryOpsCommand(argv);
     case 'settings':
@@ -258,6 +264,24 @@ async function runMemoryOpsCommand(argv: readonly string[]): Promise<number> {
     if (command === 'import') return await runImport(rest, sql, io, { knowledgeDir: cfg.knowledgeDir });
     return await runForget(rest, sql, { registry: gateRegistry(), timeZone: 'UTC' }, io,
       { dataDir: cfg.dataDir, knowledgeDir: cfg.knowledgeDir });
+  } finally {
+    await sql.end();
+  }
+}
+
+/** `sbrain import claude|chatgpt <zip-or-dir>…` (D-362). */
+async function runAiImportCommand(argv: readonly string[]): Promise<number> {
+  const { AI_IMPORT_USAGE, isAiImport, runAiImport } = await import('./aiimport.js');
+  if (!isAiImport(argv)) {
+    process.stderr.write(`${AI_IMPORT_USAGE}\n`);
+    return 64;
+  }
+  const { loadInstanceConfig, readCredential } = await import('../core/config.js');
+  const { createPool } = await import('../core/db.js');
+  const cfg = loadInstanceConfig();
+  const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_conn', max: 2 });
+  try {
+    return await runAiImport(argv, sql, { out: (l) => process.stdout.write(`${l}\n`), err: (l) => process.stderr.write(`${l}\n`) });
   } finally {
     await sql.end();
   }

@@ -5,6 +5,8 @@
 //     reads; sends are the gate's executors (gate/slack.ts, D-267), with the same user token.
 //   `telegram_user` (MTProto on mtcute, D-127, D-269). Credentials: db-url and the session file `sbrain telegram
 //     login` writes (SBRAIN_TELEGRAM_SESSION_FILE); the client is the process's shared one (telegram/account.ts).
+//   `claude_export`, `chatgpt_export` (D-362): no connector runs; `sbrain import claude|chatgpt` stores the rows once
+//     (conn/aiexport/import.ts).
 // Attachments (D-128) go to SBRAIN_DATA_DIR/files/<sha256>.
 // `sbrain serve --connectors` runs `runConnector` for every active source inside its own process.
 

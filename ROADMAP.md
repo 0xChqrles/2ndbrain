@@ -75,6 +75,11 @@ recorded live on 2026-12-08 (D-351); on the owner's instance it needs the live c
 step 7's memory part forward (the scope boost, the shared memory folder, the curator); step 7 keeps hybrid retrieval
 and initiative.
 
+*AI data exports (2026-12-09, D-362, D-363, branch `source-ai-exports`):* `sbrain import claude|chatgpt` reads the
+owner's Claude.ai and ChatGPT data exports into a source each, absorbed into `knowledge/`, never triaged; a later export
+adds only what is new. Built and tested on made-up exports; the owner's first real import is the live check listed in
+`STATUS.md` [UNVERIFIED].
+
 **Stop condition (kept from v1.1, R18):** if two consecutive weeks of running or supervising the system cost more than
 they return, stop and simplify.
 

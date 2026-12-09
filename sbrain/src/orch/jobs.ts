@@ -30,9 +30,10 @@ import type { Logger } from '../core/log.js';
  * root of knowledge/ (orch/curator.ts, D-346). `absorb` reads one conversation's history (messages from before its
  * source's activation, D-348) into knowledge/, one slice per activation, or a source's owner messages into STYLE.md
  * (orch/absorb.ts, D-349). `send.redraft` asks the Writer for a review card's next version: the owner's Redo, or a newer
- * inbound message on its thread (orch/review.ts, D-353).
+ * inbound message on its thread (orch/review.ts, D-353). `import` normalizes and routes the rows `sbrain import
+ * claude|chatgpt` stored for an export source, a batch per activation (orch/imports.ts, D-362).
  */
-export const TASKS = ['normalize', 'route', 'qread', 'inbound', 'thread.close', 'lead.turn', 'telegram.reply', 'heartbeat', 'mission.run', 'mission.xreview', 'mission.report', 'knowledge.commit', 'note', 'curator', 'absorb', 'send.redraft'] as const;
+export const TASKS = ['normalize', 'route', 'qread', 'inbound', 'thread.close', 'lead.turn', 'telegram.reply', 'heartbeat', 'mission.run', 'mission.xreview', 'mission.report', 'knowledge.commit', 'note', 'curator', 'absorb', 'send.redraft', 'import'] as const;
 export type TaskName = (typeof TASKS)[number];
 
 /**

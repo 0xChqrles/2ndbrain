@@ -12,6 +12,7 @@
 //               nothing, so the service's own grace period raises the alarm; "the box is down" needs no code at all.
 
 import type { Sql } from '../core/db.js';
+import { EXPORT_CONNECTORS } from '../gate/sources.js';
 import { lanesText, readHeadroom, type HeadroomConfig } from '../llmproxy/headroom.js';
 import { planLaneLabel } from '../llmproxy/store.js';
 import { loadAttention } from '../orch/notifier.js';
@@ -93,7 +94,8 @@ export async function statusLines(sql: Sql, now: Date = new Date(), lanes: Headr
   const conns = await sql<{ id: string; status: string; at: Date | null }[]>`
     SELECT s.id, s.status, c.updated_at AS at FROM sources s
     LEFT JOIN source_cursors c ON c.source_id = s.id AND c.cursor_key = '_alive'
-    WHERE s.connector <> 'sim' ORDER BY s.id`;
+    WHERE s.connector <> 'sim' AND s.connector <> ALL(${[...EXPORT_CONNECTORS]}::text[]) -- an import runs no connector (D-362)
+    ORDER BY s.id`;
   for (const s of conns) lines.push(`connector  ${s.id} (${s.status}): heartbeat ${ago(s.at, now)}`);
   const lanesLine = lanesText(await readHeadroom(sql, lanes, now), (await loadAttention(sql, 'UTC')).timeZone);
   if (lanesLine !== null) lines.push(`lanes      ${lanesLine}`);

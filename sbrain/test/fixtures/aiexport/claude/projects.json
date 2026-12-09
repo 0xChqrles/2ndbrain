@@ -1,0 +1,18 @@
+[
+  {
+    "uuid": "b0000000-0000-4000-8000-000000000001",
+    "name": "Garden planner",
+    "description": "Planning the shared vegetable garden with the neighbours.",
+    "is_private": true,
+    "is_starter_project": false,
+    "prompt_template": "Answer in French. I garden in a small city yard; keep suggestions cheap.",
+    "created_at": "2025-02-20T10:00:00Z",
+    "updated_at": "2025-03-01T10:00:00Z",
+    "creator": {"uuid": "11111111-aaaa-4bbb-8ccc-000000000001", "full_name": "Sam Example"},
+    "docs": [
+      {"uuid": "d0000000-0000-4000-8000-000000000001", "filename": "planting-calendar.md", "content": "March: sow tomatoes indoors.\nMay: plant out after the last frost.", "created_at": "2025-02-21T10:00:00Z"},
+      {"uuid": "d0000000-0000-4000-8000-000000000002", "filename": "empty.md", "content": "", "created_at": "2025-02-21T10:00:00Z"}
+    ]
+  },
+  {"name": "no uuid"}
+]

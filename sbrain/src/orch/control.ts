@@ -3,7 +3,7 @@
 //
 //   claimableTasks      a hard halt claims only normalize, route and telegram.reply; a soft pause also lets
 //                       the owner's own conversations run (lead.turn, knowledge.commit, thread.close, note) and the absorb
-//                       pass (absorb, D-350); every other task (Q-read, an inbound session, a heartbeat, a mission, the
+//                       pass (absorb, D-350) and the import of an AI data export that feeds it (import, D-362); every other task (Q-read, an inbound session, a heartbeat, a mission, the
 //                       knowledge curator) is an activation and waits (D-196, D-346). What a halt stopped is listed
 //                       by orch/inbound.ts (stoppedByHalt, D-328), never restarted by code
 //   setAgentStatus      `sbrain agent pause|resume` (agents is orch-owned, D-119): the gate opens no session for a
@@ -24,10 +24,11 @@ export const HALT_TASKS: readonly TaskName[] = ['normalize', 'route', 'telegram.
  * A pause also lets the owner's own conversations run: a cockpit turn, its knowledge commit (D-342), the recap of a
  * conversation the owner ended and its note (D-343) (§9.8: a pause stops autonomous activations, not the owner's work;
  * `sbrain chat` keeps working too). And the absorb pass (D-350): it reads history into knowledge/ and sends nothing, so
- * a live instance's history is absorbed while the pause keeps everything that acts (Q-read, inbound sessions) waiting.
+ * a live instance's history is absorbed while the pause keeps everything that acts (Q-read, inbound sessions) waiting; and
+ * the `import` job that routes an AI data export to it (D-362), which only stores and routes.
  * A halt stops the commits and the pass too: no git process starts while halted.
  */
-export const PAUSE_TASKS: readonly TaskName[] = [...HALT_TASKS, 'thread.close', 'lead.turn', 'knowledge.commit', 'note', 'absorb'];
+export const PAUSE_TASKS: readonly TaskName[] = [...HALT_TASKS, 'thread.close', 'lead.turn', 'knowledge.commit', 'note', 'absorb', 'import'];
 
 /** The worker's task filter: what may be claimed under the current halt level. */
 export function claimableTasks(deps: Pick<OrchDeps, 'sql' | 'gate'>): (tasks: readonly TaskName[]) => Promise<readonly TaskName[]> {

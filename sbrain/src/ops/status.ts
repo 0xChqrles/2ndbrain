@@ -90,11 +90,12 @@ export async function statusLines(sql: Sql, now: Date = new Date(), lanes: Headr
   }
   const sync = await syncStatusText(sql, now, ago);
   if (sync !== null) lines.push(`knowledge  sync ${sync}`);
-  const conns = await sql<{ id: string; status: string; at: Date | null }[]>`
-    SELECT s.id, s.status, c.updated_at AS at FROM sources s
-    LEFT JOIN source_cursors c ON c.source_id = s.id AND c.cursor_key = '_alive'
+  // A bear source has no connector process: its line shows the Mac pusher's last push (D-360), never an alert 2.
+  const conns = await sql<{ id: string; status: string; pushed: boolean; at: Date | null }[]>`
+    SELECT s.id, s.status, s.connector = 'bear' AS pushed, c.updated_at AS at FROM sources s
+    LEFT JOIN source_cursors c ON c.source_id = s.id AND c.cursor_key = CASE WHEN s.connector = 'bear' THEN '_last_push' ELSE '_alive' END
     WHERE s.connector <> 'sim' ORDER BY s.id`;
-  for (const s of conns) lines.push(`connector  ${s.id} (${s.status}): heartbeat ${ago(s.at, now)}`);
+  for (const s of conns) lines.push(`connector  ${s.id} (${s.status}): ${s.pushed ? 'last push' : 'heartbeat'} ${ago(s.at, now)}`);
   const lanesLine = lanesText(await readHeadroom(sql, lanes, now), (await loadAttention(sql, 'UTC')).timeZone);
   if (lanesLine !== null) lines.push(`lanes      ${lanesLine}`);
   const windows = await sql<{ lane: string; account: string; window_name: string; status: string | null; utilization: number | null;

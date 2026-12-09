@@ -322,6 +322,13 @@ The 24-hour delay on directives confirmed from Telegram and the `clean_chain` re
   source is pending. A crashed or halted session is dropped with its worktree and read again; a finished one is merged
   once (a restart after the merge finds the watermark naming its run and only stores, crash point
   `orch.absorb.after_merge`).
+- **The owner's Bear notes (as built, D-360).** The same pass reads the owner's notes, all of them and for good, not
+  only history: every note version a bear source stores routes to it (ARCHITECTURE §7.2, §7.6). Per note only the
+  latest unread version is read, once the note has not changed for five minutes; slices are cut at about 200,000
+  characters. The session is told the notes are the owner's own word (never "[unverified]"), to cite each fact's note
+  as `[bear <note id>]`, to replace what an earlier version taught when a note it read changes, and what a trashed,
+  archived or deleted note means; no commitment, ask or STYLE.md comes from notes. The memory files are where the
+  notes' content lives for the agents; every version also stays an event, searchable by `memory_search`.
 
 ### 8.6 Retrieval
 

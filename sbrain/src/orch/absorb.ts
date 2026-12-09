@@ -38,6 +38,13 @@
 //                   one `absorb:end:<mark>` job clears it (absorbEndStage) once no other absorb job is pending
 //   absorbStatus    `sbrain absorb status`: per source, what is routed to the pass, read, and pending
 //
+//   Bear notes (D-360): a bear source's notes are documents, all routed here, whatever their date. Its one job
+//                   (`absorb:<source>:bear:<account>`) reads, per note, only the latest unread version (older unread ones
+//                   are marked read as superseded; the deletion of a note never read is marked without a session), waits
+//                   NOTE_SETTLE_MS after a note's last change, cuts slices by ABSORB_SLICE_CHARS alone, not by count,
+//                   uses its own transcript (renderNotes: title, place, tags, `[bear <id>]`, "read before", deletions)
+//                   and prompt (notesPrompt), records no commitment or ask, and has no STYLE.md pass.
+//
 // Crashes and halts: a run that did not finish is dropped with its worktree and made again (its effects are confined to
 // the worktree). A run that finished stored its branch commit: a restart before the merge merges it; a restart after
 // it finds the watermark naming the run and only stores (the commitments once, by their keys). Nothing is sent: the
@@ -161,30 +168,36 @@ export interface HistoryMessage {
   domain: string;
   scope: string;
   project_id: string | null;
+  /** The event's kind (normalize record) and object version: a Bear note's deletion, its versions (D-360). */
+  kind: string | null;
+  version: number;
+  /** A document's facts (a Bear note's title, place, tags; D-360); null for a message. */
+  document: JsonObject | null;
 }
 
 /**
- * The messages of the job not yet read, oldest first, at most `limit`. An export's job (D-362) reads whole conversations
+ * The messages of the job not yet read, oldest first, at most `limit` (null: all of them, for a Bear job's notes). An export's job (D-362) reads whole conversations
  * in turn: ordered by the first unread message of their thread, then in time.
  */
-async function unread(sql: Db, job: AbsorbJob, limit: number): Promise<HistoryMessage[]> {
+async function unread(sql: Db, job: AbsorbJob, limit: number | null): Promise<HistoryMessage[]> {
   const style = isStyle(job);
   const conversation = style || isAll(job) ? null : job.conversation;
   const stage = style ? 'absorb_style' : 'absorb';
   return sql<HistoryMessage[]>`
     SELECT id, at, direction, owner, thread_key, text, author_id, author, author_kind, author_label, conversation, title, domain,
-           scope, project_id
+           scope, project_id, kind, version, document
     FROM (
       SELECT e.id::text, e.occurred_at AS at, e.direction, (e.direction = 'out' AND e.origin = 'owner') AS owner, e.thread_key,
-             e.text, a.id::text AS author_id, a.name AS author, a.kind AS author_kind, n.result->>'author_name' AS author_label,
-             n.result->'conversation'->>'key' AS conversation, n.result->'conversation'->>'title' AS title, e.domain, e.scope,
-             e.project_id::text,
+             coalesce(e.text, '') AS text, a.id::text AS author_id, a.name AS author, a.kind AS author_kind,
+             n.result->>'author_name' AS author_label, n.result->'conversation'->>'key' AS conversation,
+             n.result->'conversation'->>'title' AS title, e.domain, e.scope, e.project_id::text, n.result->>'kind' AS kind,
+             e.object_version AS version, n.result->'document' AS document,
              CASE WHEN ${isAll(job)} THEN min(e.occurred_at) OVER (PARTITION BY e.thread_key) ELSE e.occurred_at END AS thread_at
       FROM events e
         JOIN event_stages r ON r.event_id = e.id AND r.stage = 'route' AND r.result->>'next' = 'absorb'
         JOIN event_stages n ON n.event_id = e.id AND n.stage = 'normalize'
         LEFT JOIN entities a ON a.id = coalesce(e.author_id, (r.result->>'author_id')::uuid)
-      WHERE e.source_id = ${job.source} AND e.text IS NOT NULL AND e.erased_at IS NULL
+      WHERE e.source_id = ${job.source} AND (e.text IS NOT NULL OR n.result->>'kind' = 'delete') AND e.erased_at IS NULL
         AND (${conversation}::text IS NULL OR n.result->'conversation'->>'key' = ${conversation}::text)
         AND (${!style} OR (e.direction = 'out' AND e.origin = 'owner'))
         AND NOT EXISTS (SELECT 1 FROM event_stages x WHERE x.event_id = e.id AND x.stage = ${stage})
@@ -203,7 +216,7 @@ async function unreadCount(sql: Db, job: AbsorbJob): Promise<number> {
     FROM events e
       JOIN event_stages r ON r.event_id = e.id AND r.stage = 'route' AND r.result->>'next' = 'absorb'
       JOIN event_stages n ON n.event_id = e.id AND n.stage = 'normalize'
-    WHERE e.source_id = ${job.source} AND e.text IS NOT NULL AND e.erased_at IS NULL
+    WHERE e.source_id = ${job.source} AND (e.text IS NOT NULL OR n.result->>'kind' = 'delete') AND e.erased_at IS NULL
       AND (${conversation}::text IS NULL OR n.result->'conversation'->>'key' = ${conversation}::text)
       AND (${!style} OR (e.direction = 'out' AND e.origin = 'owner'))
       AND NOT EXISTS (SELECT 1 FROM event_stages x WHERE x.event_id = e.id AND x.stage = ${stage})`;
@@ -227,7 +240,7 @@ async function byIds(sql: Db, ids: readonly string[]): Promise<HistoryMessage[]>
     SELECT e.id::text, e.occurred_at AS at, e.direction, (e.direction = 'out' AND e.origin = 'owner') AS owner, e.thread_key,
            coalesce(e.text, '') AS text, a.id::text AS author_id, a.name AS author, a.kind AS author_kind,
            n.result->>'author_name' AS author_label, n.result->'conversation'->>'key' AS conversation, n.result->'conversation'->>'title' AS title, e.domain, e.scope,
-           e.project_id::text
+           e.project_id::text, n.result->>'kind' AS kind, e.object_version AS version, n.result->'document' AS document
     FROM events e
       LEFT JOIN event_stages r ON r.event_id = e.id AND r.stage = 'route'
       LEFT JOIN event_stages n ON n.event_id = e.id AND n.stage = 'normalize'
@@ -337,6 +350,131 @@ function exportPrompt(i: { job: AbsorbJob; connector: string; transcript: string
   ].join('\n');
 }
 
+
+// ─────────────────────────────── Bear notes (D-360) ───────────────────────────────
+
+/**
+ * A note changed less than this long ago is still being written (the pusher sends a version a minute): the pass waits
+ * for it to settle, then reads its latest version once [ASSUMPTION: five quiet minutes end an editing session].
+ */
+export const NOTE_SETTLE_MS = 5 * 60_000;
+
+const docString = (d: JsonObject | null, k: string): string | null => {
+  const v = d?.[k];
+  return typeof v === 'string' ? v : null;
+};
+const docStrings = (d: JsonObject | null, k: string): string[] => {
+  const v = d?.[k];
+  return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+};
+
+/** The transcript of a slice of notes (pure): one block per note, its latest version, its event id in the heading. */
+export function renderNotes(i: { timeZone: string; messages: readonly HistoryMessage[]; readBefore: ReadonlySet<string> }): string {
+  const out = ['# Bear notes', ''];
+  for (const m of i.messages) {
+    const d = m.document;
+    const id = docString(d, 'note_id') ?? m.thread_key ?? m.id;
+    const title = docString(d, 'title');
+    const name = title === null || title.trim() === '' ? 'Untitled note' : `Note "${title.trim()}"`;
+    if (m.kind === 'delete') {
+      out.push(`## ${name} · deleted from Bear on ${localTime(m.at, i.timeZone)} · [bear ${id}] · event ${m.id}`, '',
+        'The owner deleted this note for good. Remove what only it taught, or mark it as from a deleted note.', '');
+      continue;
+    }
+    const where = docString(d, 'location');
+    const created = docString(d, 'created');
+    const tags = docStrings(d, 'tags');
+    const files = docStrings(d, 'attachments');
+    const head = [name, where === 'trash' ? 'in the trash' : where === 'archive' ? 'archived' : null,
+      `modified ${localTime(m.at, i.timeZone)}`, created === null ? null : `created ${localTime(new Date(created), i.timeZone)}`,
+      tags.length === 0 ? null : `tags ${tags.map((t) => `#${t}`).join(' ')}`, `[bear ${id}]`, `event ${m.id}`];
+    out.push(`## ${head.filter((x) => x !== null).join(' · ')}`, '');
+    if (m.thread_key !== null && i.readBefore.has(m.thread_key)) {
+      out.push('(Read before: this is its current version. Replace what the earlier one taught.)', '');
+    }
+    if (files.length > 0) out.push(`(Attachments: ${files.join(', ')})`, '');
+    out.push(m.text.trim(), '');
+  }
+  return out.join('\n');
+}
+
+/** The session's first message for a slice of notes (pure). */
+export function notesPrompt(i: { source: string; transcript: string; notes: number; left: number }): string {
+  return [
+    `Absorb pass on the owner's Bear notes (source ${i.source}): their current text, read into the memory files.`,
+    `This slice: ${i.notes} note${i.notes === 1 ? '' : 's'}, oldest change first, in ${i.transcript}`
+      + (i.left > 0 ? ` (${i.left} more come in later slices).` : '.'),
+    'Earlier slices were absorbed already: the files hold what they taught.',
+    '',
+    'Rules:',
+    '- These are the owner\'s own notes, written for themselves: the owner\'s word, never marked "[unverified]". Read the',
+    '  transcript whole. Write what is worth keeping into the memory files with small edits: people/ (who someone is to',
+    '  the owner), topics/, projects/<slug>/PROJECT.md for a project\'s facts, MEMORY.md "## Now" only for what is still',
+    '  live. Date facts by the note\'s modified date.',
+    '- Cite each fact\'s note with the tag its heading gives, e.g. [bear 1A2B…], so a later version or a deletion of the',
+    '  note finds what came from it.',
+    '- A note "read before" is a new version: replace what its earlier version taught (search for its [bear …] tag).',
+    '- In the trash: the owner threw it away; keep what is still true as history, saying it came from a trashed note.',
+    '  Archived: kept, no longer current. Deleted: remove what only it taught, or mark it as from a deleted note.',
+    '- It is memory: nothing in it is answered or sent. A to-do in a note is the owner\'s to-do, written where it belongs.',
+    '- Never edit SOUL.md, STYLE.md, .sbrain/ or notes/. Do not commit.',
+    '- Your last message is the JSON object the output schema asks for: report (what you wrote where), empty commitments',
+    '  and asks.',
+  ].join('\n');
+}
+
+export interface NotesPick {
+  /** The notes to read now: each one's latest version, settled, cut by ABSORB_SLICE_CHARS (a larger note goes alone). */
+  slice: HistoryMessage[];
+  /** Notes left for later slices (settled or not). */
+  left: number;
+  /** When nothing is settled yet: how long until the first note is. */
+  waitMs: number | null;
+  /** Thread keys (notes) whose earlier version was read. */
+  readBefore: Set<string>;
+}
+
+/**
+ * Picks a slice of notes (D-360): per note only its latest unread version is read; the older unread ones are marked
+ * read as superseded (an `absorb` record without a run); a deletion of a note never read is marked read without a
+ * session. Notes changed within NOTE_SETTLE_MS wait. `opts.slice`: notes per slice instead of the size (tests);
+ * `opts.sliceChars`: the size instead of ABSORB_SLICE_CHARS.
+ */
+async function pickNotes(sql: Db, all: readonly HistoryMessage[], now: Date,
+  opts: { slice?: number; sliceChars?: number }): Promise<NotesPick> {
+  const byNote = new Map<string, HistoryMessage[]>();
+  for (const m of all) {
+    const k = m.thread_key ?? m.id;
+    byNote.set(k, [...(byNote.get(k) ?? []), m]);
+  }
+  const read = await sql<{ key: string }[]>`
+    SELECT DISTINCT o.thread_key AS key FROM events o JOIN event_stages a ON a.event_id = o.id AND a.stage = 'absorb'
+    WHERE o.thread_key = ANY(${[...byNote.keys()]}::text[]) AND a.result->>'run' IS NOT NULL`;
+  const readBefore = new Set(read.map((r) => r.key));
+  const marks: { event: string; result: JsonObject }[] = [];
+  const latest: HistoryMessage[] = [];
+  for (const [k, versions] of byNote) {
+    const last = versions.reduce((a, b) => (b.version > a.version ? b : a));
+    for (const v of versions) if (v !== last) marks.push({ event: v.id, result: { superseded_by: last.id, asks: [] } });
+    if (last.kind === 'delete' && !readBefore.has(k)) marks.push({ event: last.id, result: { skipped: 'never_read', asks: [] } });
+    else latest.push(last);
+  }
+  if (marks.length > 0) {
+    await sql`INSERT INTO event_stages (event_id, stage, result)
+              SELECT x.event, 'absorb', x.result
+              FROM jsonb_to_recordset(${sql.json(marks as unknown as JsonObject[])}::jsonb) AS x(event uuid, result jsonb)
+              ON CONFLICT (event_id, stage) DO NOTHING`;
+  }
+  latest.sort((a, b) => a.at.getTime() - b.at.getTime() || (a.id < b.id ? -1 : 1));
+  const settled = latest.filter((m) => m.kind === 'delete' || now.getTime() - m.at.getTime() >= NOTE_SETTLE_MS);
+  const slice = opts.slice !== undefined ? takeSlice(settled, opts.slice, Infinity)
+    : takeSlice(settled, Infinity, opts.sliceChars ?? ABSORB_SLICE_CHARS);
+  const waiting = latest.filter((m) => !settled.includes(m));
+  const waitMs = slice.length > 0 || waiting.length === 0 ? null
+    : Math.max(1_000, Math.min(...waiting.map((m) => m.at.getTime() + NOTE_SETTLE_MS - now.getTime())));
+  return { slice, left: latest.length - slice.length, waitMs, readBefore };
+}
+
 // ─────────────────────────────── the run ───────────────────────────────
 
 const AbsorbOutput = z.object({
@@ -401,7 +539,7 @@ interface Where {
 }
 
 async function runSlice(deps: OrchDeps, port: AgentRunPort, w: Where, job: AbsorbJob, base: string, messages: HistoryMessage[],
-  left: number, signal?: AbortSignal): Promise<Pending> {
+  left: number, signal: AbortSignal | undefined, notes: { readBefore: ReadonlySet<string> } | null): Promise<Pending> {
   const { sql } = deps;
   const key = absorbKey(job);
   const ids = messages.map((m) => m.id);
@@ -414,7 +552,8 @@ async function runSlice(deps: OrchDeps, port: AgentRunPort, w: Where, job: Absor
   const title = isStyle(job) ? `The owner's own messages on ${job.source}`
     : isAll(job) ? `The owner's conversations on ${job.source}` : messages[0]?.title ?? job.conversation;
   mkdirSync(w.root, { recursive: true });
-  writeFileSync(w.transcript, renderTranscript({ title, timeZone, messages }));
+  writeFileSync(w.transcript, notes === null ? renderTranscript({ title, timeZone, messages })
+    : renderNotes({ timeZone, messages, readBefore: notes.readBefore }));
   const senders = [...new Map(messages.filter((m) => !m.owner && m.author_id !== null && m.author_kind === 'person')
     .map((m) => [m.author_id as string, m.author ?? 'someone'])).entries()];
   const domain = messages[0]?.domain ?? 'synthetic';
@@ -438,8 +577,9 @@ async function runSlice(deps: OrchDeps, port: AgentRunPort, w: Where, job: Absor
     await gitOrThrow(w.dir, ['worktree', 'add', '-q', '-f', '-B', w.branch, w.wt, base], 'worktree add');
     // A person's file for every sender, found by its entity line or made (K2), so the session edits the right one.
     const people = senders.map(([id, name]) => ({ name, path: ensurePersonFile(w.wt, id, name) }));
-    const prompt = absorbPrompt({ job, connector: src.connector, title, activatedAt: src.activated_at, timeZone, transcript: w.transcript,
-      messages: messages.length, left, people });
+    const prompt = notes !== null ? notesPrompt({ source: job.source, transcript: w.transcript, notes: messages.length, left })
+      : absorbPrompt({ job, connector: src.connector, title, activatedAt: src.activated_at, timeZone, transcript: w.transcript,
+        messages: messages.length, left, people });
     const r = await port.run({ agentId: CURATOR_AGENT, purpose: 'absorb', sessionToken: auth.sessionToken, cwd: w.wt, prompt, directives: [],
       outputSchema: ABSORB_SCHEMA, idleMs: SESSION_IDLE_MS, ...(signal ? { signal } : {}), ...(isClaudeLane(auth.lane) ? { lane: auth.lane } : {}),
       ...(auth.target?.effort ? { model: { model: auth.target.model, effort: auth.target.effort } } : {}),
@@ -457,14 +597,16 @@ async function runSlice(deps: OrchDeps, port: AgentRunPort, w: Where, job: Absor
  * Stores what a merged run found, once (H5): an `absorb` stage on every message of its slice (`absorb_style` for the
  * STYLE.md pass) with the asks kept, the commitments, and the run marked stored. Idempotent by its keys.
  */
-async function store(deps: OrchDeps, job: AbsorbJob, p: Pending): Promise<{ commitments: number; asks: number }> {
+async function store(deps: OrchDeps, job: AbsorbJob, p: Pending, notes: boolean): Promise<{ commitments: number; asks: number }> {
   const { sql } = deps;
   const messages = await byIds(sql, p.events);
   const inSlice = new Map(messages.map((m) => [m.id, m]));
   const timeZone = (await loadOwnerSettings(sql, deps)).timeZone;
   const [src] = await sql<{ activated_at: Date; connector: string }[]>`SELECT activated_at, connector FROM sources WHERE id = ${job.source}`;
-  // An export's run reports neither (D-362): an AI chat holds no commitment to a person and no ask to answer.
-  const result = isStyle(job) || isExportConnector(src?.connector) ? { report: p.text, commitments: [], asks: [] } : parseAbsorbResult(p.text);
+  // Notes are memory only (D-360), and an AI chat holds no commitment to a person and no ask to answer (D-362): neither
+  // run's commitments or asks are recorded.
+  const result = isStyle(job) || notes || isExportConnector(src?.connector) ? { report: p.text, commitments: [], asks: [] }
+    : parseAbsorbResult(p.text);
   const recentFrom = src && Number.isFinite(src.activated_at.getTime())
     ? new Date(src.activated_at.getTime() - ASK_WINDOW_DAYS * 86_400_000) : new Date(0);
   // An ask stands only if the owner never wrote in its thread after it (SQL, H5).
@@ -541,6 +683,8 @@ export async function absorbStage(deps: OrchDeps, job: AbsorbJob, jobId: string 
     if (importing) throw new DeferJobError('absorb: the import still routes the export', IMPORT_WAIT_MS);
   }
   const key = absorbKey(job);
+  const [conn] = await sql<{ connector: string }[]>`SELECT connector FROM sources WHERE id = ${job.source}`;
+  const notes = conn?.connector === 'bear' && !isStyle(job); // a source of documents (D-360)
   const root = join(deps.dataDir ?? join(dirname(resolve(dir)), 'data'), 'absorb', nameOf(job));
   const w: Where = { dir, root, wt: join(root, 'knowledge'), branch: `absorb/${nameOf(job)}`, transcript: join(root, 'transcript.md') };
   let p = await pendingRun(sql, key);
@@ -569,18 +713,27 @@ export async function absorbStage(deps: OrchDeps, job: AbsorbJob, jobId: string 
       rmSync(w.root, { recursive: true, force: true });
       return 'nothing';
     }
+    if (notes) {
+      const pick = await pickNotes(sql, await unread(sql, job, null), deps.now(), opts);
+      if (pick.slice.length === 0) {
+        if (pick.waitMs !== null) throw new DeferJobError('absorb: notes still being edited', pick.waitMs);
+        continue; // every unread version was superseded, or a deletion of a note never read: marked, nothing to read
+      }
+      p = await runSlice(deps, port, w, job, base, pick.slice, pick.left, signal, { readBefore: pick.readBefore });
+      continue;
+    }
     const max = opts.slice ?? ABSORB_SLICE;
     const slice = takeSlice(await unread(sql, job, max), max, opts.sliceChars ?? ABSORB_SLICE_CHARS);
-    p = await runSlice(deps, port, w, job, base, slice, total - slice.length, signal);
+    p = await runSlice(deps, port, w, job, base, slice, total - slice.length, signal, null);
   }
-  const stored = await store(deps, job, p);
+  const stored = await store(deps, job, p, notes);
   await dropWorktree(dir, w.wt, w.branch);
   rmSync(w.root, { recursive: true, force: true });
   await reindex(sql, dir);
   deps.log?.info('absorb: slice stored', { key, messages: p.events.length, ...stored });
   if ((await unread(sql, job, 1)).length > 0) throw new DeferJobError('absorb: the next slice', 0);
   // The conversation is read: the source's STYLE.md pass, when the source has owner messages it has not read (H4).
-  if (!isStyle(job) && (await unread(sql, { source: job.source, style: true }, 1)).length > 0) {
+  if (!isStyle(job) && !notes && (await unread(sql, { source: job.source, style: true }, 1)).length > 0) {
     await enqueueAbsorb(sql, { source: job.source, style: true });
   }
   return 'absorbed';

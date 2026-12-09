@@ -14,6 +14,7 @@ the same script.
 | `deploy/tmpfiles.d/sbrain.conf` | `/run/sbrain/halt` (the halt sentinel's directory) |
 | `deploy/bin/sbrain` | `/usr/local/bin/sbrain`: the CLI as the `sbrain` user with the service's settings |
 | `deploy/sbrain.env.example` | `/etc/sbrain/sbrain.env`: non-secret settings |
+| `deploy/mac/` | the owner's Mac: the Bear pusher's launchd agent and its installer (`deploy/mac/README.md`, D-360) |
 
 ## First install
 
@@ -77,6 +78,13 @@ Then, as the script prints:
    laptop (Obsidian opens the folder as a vault; any editor works), edit, drop anything in `inbox/`, push. Your edits
    win any conflict (the agents' version stays in history); the curator files `inbox/` each night. Pull before you
    edit. `sudo sbrain status` shows the `knowledge` line.
+9. Optional, your Bear notes (D-360): `sudo sbrain source add bear --connector bear --account mac --domain personal`,
+   then on the Mac `sh deploy/mac/install-bear-push.sh <ssh host of the VPS>` (`deploy/mac/README.md`: Node 24+, an
+   ssh Host over Tailscale that logs in without a prompt). Every minute the Mac pushes the notes that changed over ssh
+   into `sbrain bear ingest bear`; the first run sends them all. Notes are never triaged: every one is absorbed into
+   `knowledge/` (`sudo sbrain absorb status`), a note being edited a few minutes after it stops changing; a note
+   deleted in Bear is marked deleted and the memory told. `sudo sbrain status` shows `connector  bear (active): last
+   push …` (a closed laptop is no alert).
 
 Secrets are plain files readable by the `sbrain` group only (D-226): the service, the CLI and the agent sessions (which
 run as `sbrain`, D-241) read them. They are not in any backup: keep your own copy.
@@ -195,7 +203,8 @@ Lead and a mock Telegram, on a scratch database. It sends nothing to anyone.
 Nothing listens on a public interface:
 - the metering proxy and the gate MCP endpoint bind `127.0.0.1` (the agent sessions run on the host, D-273);
 - the web cockpit binds `127.0.0.1:8792`, and you publish it on your tailnet with `tailscale serve --bg 8792`;
-- Postgres stays on localhost.
+- Postgres stays on localhost;
+- the Bear pusher on the Mac comes in over SSH on the tailnet, like you (D-360): nothing new listens.
 
 The script changes no firewall and installs no Tailscale. On the VPS, do this:
 - install Tailscale;

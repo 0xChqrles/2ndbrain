@@ -2,6 +2,7 @@
 // Each stage records its result once in event_stages (D-72); a re-run reads the record instead of redoing the work,
 // so a crash after the Q-reader answered never costs a second model call.
 
+import { normalizeBear, type BearDocument } from '../conn/bear/normalize.js';
 import { normalizeSim } from '../conn/sim.js';
 import { normalizeSlack } from '../conn/slack/normalize.js';
 import { normalizeTelegram } from '../conn/telegram/normalize.js';
@@ -32,7 +33,8 @@ export interface Normalized {
   objectKey: string;
   objectVersion: number;
   occurredAt: string;
-  direction: 'in' | 'out';
+  /** `internal`: the owner's own document (a Bear note, D-360), not a message to or from anyone. */
+  direction: 'in' | 'out' | 'internal';
   threadKey: string;
   conversation: { key: string; type: string | null; title: string | null };
   author: { kind: string; id: string } | null;
@@ -44,6 +46,8 @@ export interface Normalized {
   mentionsOwner: boolean;
   forwarded: { fromName: string | null; date: string } | null;
   badges: string[];
+  /** A document's facts for the absorb pass (a Bear note's title, place, tags; D-360). */
+  document?: BearDocument;
 }
 
 /** Picks the source's normalizer. Null: the payload carries nothing someone said. Throws for an unknown connector. */
@@ -73,6 +77,8 @@ export function normalizeRaw(connector: string, payload: unknown): Normalized | 
     case 'claude_export':
     case 'chatgpt_export':
       return normalizeExport(payload);
+    case 'bear':
+      return normalizeBear(payload);
     default:
       throw new PermanentJobError(`no normalizer for connector ${connector}`);
   }
@@ -89,6 +95,8 @@ export interface NormalizeStage extends JsonObject {
   forwarded: { fromName: string | null; date: string } | null;
   attachments: { id: string; name: string | null; mime: string | null; size: number | null; status: string }[];
   invalidated: string[];
+  /** A document's facts (a Bear note, D-360); absent for messages. */
+  document?: BearDocument;
 }
 
 /**
@@ -114,7 +122,8 @@ export async function normalizeStage(deps: OrchDeps, rawId: string, opts: { enqu
   // own echo (§7.7, plan T8), never read as the owner's own words. The route stage catches an echo that arrives
   // before its execution recorded the ref.
   const echo = n.direction === 'out' && await sentBySbrain(sql, n.objectKey);
-  const origin = echo ? 'owner_approved' : n.direction === 'out' && badges.length === 0 ? 'owner' : 'external';
+  // A document of the owner's (a Bear note, `internal`, D-360) is the owner's own words, whatever its badges say.
+  const origin = echo ? 'owner_approved' : n.direction === 'internal' || (n.direction === 'out' && badges.length === 0) ? 'owner' : 'external';
   const contentHash = Buffer.from(n.contentHash, 'hex');
   // One transaction (#17): the event, the invalidation it causes and its stage record. A crash between the insert and
   // the invalidation used to store the message without killing the stale cards, and the re-run (which finds the event
@@ -148,7 +157,7 @@ export async function normalizeStage(deps: OrchDeps, rawId: string, opts: { enqu
       mentions_owner: n.mentionsOwner, badges,
       forwarded: n.forwarded,
       attachments: files.map((f) => ({ id: f.id, name: f.name, mime: f.mime, size: f.size === null ? null : Number(f.size), status: f.status })),
-      invalidated: killed,
+      invalidated: killed, ...(n.document ? { document: n.document } : {}),
     });
     crashPoint('orch.normalize.after_stage_write'); // inside the transaction: the re-run starts from nothing
     return { eventId: id, invalidated: killed };
@@ -383,6 +392,21 @@ export async function routeStage(deps: OrchDeps, eventId: string): Promise<Route
     : norm.author === null ? 'noise'
     : (e.text ?? '').trim() === '' ? 'empty'
     : 'qread';
+  // A Bear note (D-360) is the owner's document, not a message: never Q-read, whatever its date. Every version with text
+  // goes to the absorb pass (the pass reads the latest one); a locked note has no text to read; a deletion goes there
+  // only when an earlier version did, so the memory learns the note is gone.
+  const [src] = await sql<{ connector: string }[]>`SELECT connector FROM sources WHERE id = ${e.source_id}`;
+  if (src?.connector === 'bear' && next !== 'muted') {
+    if (norm.kind === 'delete') {
+      const [before] = await sql`
+        SELECT 1 FROM events o JOIN event_stages s ON s.event_id = o.id AND s.stage = 'route'
+        WHERE o.source_id = ${e.source_id} AND o.object_key = ${e.object_key} AND o.id <> ${eventId} AND s.result->>'next' = 'absorb'
+        LIMIT 1`;
+      next = before ? 'absorb' : 'deleted';
+    } else {
+      next = e.text === null ? 'locked' : e.text.trim() === '' ? 'empty' : 'absorb';
+    }
+  }
   // An edit of a message already read (§7.7: an edit is a new version of the same object) is stored and shown in its
   // thread, but not Q-read again: a corrected typo would otherwise start a second inbound session on the same
   // ask, and the sender would get two replies (D-284 (10)). A session still running sees the edit in its thread; a
@@ -571,15 +595,20 @@ export function addresseeOf(hint: QReadAsk['addressee_hint'], route: Pick<RouteS
 /**
  * The triage rule (§7.6 dispatch): `act` (an inbound session, D-327) only for an explicit request or question that
  * code finds addressed to the owner, from any sender (the unverified-sender floor of SEC-08/D-68 is gone, D-260: real
- * senders are created `unverified` and are handled like anyone). Implicit and owner-likely asks go to the brief.
+ * senders are created `unverified` and are handled like anyone). Implicit and owner-likely asks go to the brief; asks
+ * to someone else or to the group are `none`, stored but never briefed (D-359).
  */
-function triage(a: QReadAsk, index: number, q: QReadOutput, route: RouteStage, occurredAt: Date, timeZone: string,
+export function triage(a: QReadAsk, index: number, q: Pick<QReadOutput, 'kind'>,
+  route: Pick<RouteStage, 'owner_member' | 'project_id' | 'method'>, occurredAt: Date, timeZone: string,
   mentionsOwner: boolean): QReadAskResult {
   const addressee = addresseeOf(a.addressee_hint, route, mentionsOwner);
   const d = a.due_text === null ? null : resolveDeadline(a.due_text, occurredAt, timeZone);
   const base = { index, addressee, deadline: d?.status === 'resolved' ? d.at.toISOString() : null,
     deadline_unparsed: d?.status === 'unparsed' ? a.due_text : null };
   if (q.kind !== 'request' && q.kind !== 'question') return { ...base, triage: 'none', reason: `kind:${q.kind}` };
+  // An ask to someone else or to a whole channel is stored and searchable but not the owner's: it never reaches the
+  // brief (D-359). One the owner is likely the addressee of still does.
+  if (addressee === 'other' || addressee === 'group') return { ...base, triage: 'none', reason: `addressee:${addressee}` };
   if (addressee !== 'owner') return { ...base, triage: 'brief', reason: `addressee:${addressee}` };
   if (a.explicitness !== 'explicit') return { ...base, triage: 'brief', reason: 'implicit' };
   return { ...base, triage: 'act', reason: a.addressee_hint === 'group' ? 'group_ask_on_owner_project' : 'explicit_ask_to_owner' };

@@ -7,6 +7,8 @@
 //     login` writes (SBRAIN_TELEGRAM_SESSION_FILE); the client is the process's shared one (telegram/account.ts).
 //   `claude_export`, `chatgpt_export` (D-362): no connector runs; `sbrain import claude|chatgpt` stores the rows once
 //     (conn/aiexport/import.ts).
+//   `bear` (D-360) has no connector process: the pusher on the owner's Mac (conn/bear/push.ts) pipes the notes over ssh
+//     into `sbrain bear ingest <source>` (conn/bear/ingest.ts), which writes the same tables.
 // Attachments (D-128) go to SBRAIN_DATA_DIR/files/<sha256>.
 // `sbrain serve --connectors` runs `runConnector` for every active source inside its own process.
 
@@ -133,6 +135,11 @@ async function runConnectorInner(o: { sql: Sql; cfg: InstanceConfig; source: str
     // runTelegramConnector disconnects the api when it ends, which releases the lease.
     await runTelegramConnector({ sql, sourceId: source, api: lease.api, log: o.log, signal, dataDir: cfg.dataDir });
     return 0;
+  }
+  if (row.connector === 'bear') {
+    // Pushed from the Mac (D-360): nothing runs here; the pusher calls `sbrain bear ingest <source>` over ssh.
+    o.log.error('a bear source is pushed from the Mac: sbrain bear ingest, not sbrain conn', { source });
+    return 78;
   }
   o.log.error('no connector implementation', { source, connector: row.connector });
   return 78;

@@ -1,6 +1,6 @@
 # Status
 
-_Last updated: 2026-12-09 (spec v2; the owner's Claude.ai and ChatGPT data exports imported and absorbed, D-362, D-363; the daily brief readable, in French, D-358; knowledge/ synced with the owner's private remote, D-357; §16 step 2 merged, step 3 in progress on the owner's VPS, step 4 "Engine pool" and step 4b "Memory and sessions" built, waiting for the owner's live checks; next: step 5)_
+_Last updated: 2026-12-09 (spec v2; the owner's Claude.ai and ChatGPT data exports imported and absorbed, D-362, D-363; the owner's Bear notes as a source, D-360; the daily brief lists only what is for the owner, D-359; the daily brief readable, in French, D-358; knowledge/ synced with the owner's private remote, D-357; §16 step 2 merged, step 3 in progress on the owner's VPS, step 4 "Engine pool" and step 4b "Memory and sessions" built, waiting for the owner's live checks; next: step 5)_
 
 ## Phase: M0–M4 built (MVP) → spec v2, efficiency first (2026-12-04) → §16 step 2 "Unblock" merged (PR #82) → step 3 "Real VPS" in progress → step 4 "Engine pool" built → step 4b "Memory and sessions" built → step 5 "Email and calendar" next
 
@@ -62,6 +62,36 @@ entries), `test/control.test.ts`.
 [UNVERIFIED: both formats on a real export (the parsers follow public descriptions of 2024–2026 exports; no vendor
 schema), the time a real export takes to absorb (one session per slice of about 200,000 characters, one after another),
 and the quality of what the sessions write from AI chats.]
+
+### The owner's Bear notes as a source (built 2026-12-09 on branch `source-bear`; D-360, D-361; migration 0046)
+
+The owner wants the system to know everything in his Bear notes. Bear is on the Mac, so the Mac pushes: a pusher
+(`sbrain/src/conn/bear/push.ts`, node built-ins only, launchd every 60 s, `deploy/mac/`) reads the notes through Bear's
+own `bearcli` (read commands only) and sends the changed ones, whole, with new attachments and the list of every note
+id, over ssh into `sbrain bear ingest <source>`, which stores each version once and marks notes deleted in Bear. Notes
+are `internal` events of the owner's, never triaged: every version goes to the absorb pass, which reads each note's
+latest version once it has not changed for five minutes, in slices of about 200,000 characters, and writes what is
+worth keeping into `knowledge/` citing `[bear <id>]`; trashed, archived and deleted notes are labeled for the session;
+no commitment, ask or STYLE.md comes from notes. The first push sends every note (the whole history). An event's text
+of any length is now storable (D-361: a long note used to fail the insert on Postgres's 1 MB tsvector limit).
+Checked on the owner's Mac (counts only, no text printed): `bearcli` lists every note in under a second, a full
+`--stdout` run reads every note and attachment in about a minute, every line it produced passes the server's schema
+and normalizer, and `bearcli` reads the notes from a launchd agent with no permission prompt. Tests:
+`test/bear.test.ts` (a fake bearcli, a fake ssh, a live database, a scripted absorb session).
+**Owner's live check:** `sudo sbrain source add bear --connector bear --account mac --domain personal` on the VPS, then
+on the Mac `sh deploy/mac/install-bear-push.sh <ssh host>` (`deploy/mac/README.md`); the log shows `pushed: … server:
+{"ok":true,…}`, `sudo sbrain absorb status` shows `bear … absorbed n/m` climbing, and the knowledge repository gets
+files citing `[bear …]`. Edit a note, wait six minutes: its new version is absorbed; delete one for good in Bear: the
+next push marks it deleted and the pass is told [UNVERIFIED live].
+
+### The brief, only what is for the owner (built 2026-12-09 on branch `brief-relevance`; D-359)
+
+The owner found most of the readable brief irrelevant: of 46 asks waiting for it, 38 were put to someone else or to a
+whole channel, and `On attend des autres` listed other people's commitments. Now an ask to `other` or `group` is
+triaged `none` (stored, searchable, never briefed; old ones stored as `brief` are skipped by the selection), the
+`On attend des autres` section is gone (side `them` commitments stay tracked for the main agent), and an undated
+follow-up of the owner's reads `à faire`. Evals t-27, t-30, t-31 relabelled `silent`. Tests: `test/brief.test.ts`,
+`test/orch.pipeline.test.ts`. **Owner's live check:** the next brief lists only the owner's own to-dos and asks.
 
 ### The daily brief, readable (built 2026-12-09 on branch `readable-brief`; D-358)
 

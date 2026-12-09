@@ -32,7 +32,7 @@ const TZ = 'Europe/Paris';
 
 const content = (over: Partial<BriefContent> = {}): BriefContent => ({
   date: '2026-12-02', timeZone: TZ, now: new Date('2026-12-02T07:30:00Z'), since: new Date('2026-12-01T07:30:00Z'), synthetic: false,
-  dueMe: [], dueThem: [], newCommitments: [], asks: [], confirmable: [],
+  dueMe: [], newCommitments: [], asks: [], confirmable: [],
   more: { newCommitments: 0, asks: 0, confirmable: 0 },
   counts: { unrouted: 0, briefed: 0, briefedWhat: [], silent: 0, events: 0, failures: 0, tokens: 0, lastNeeded: null },
   lanes: [],
@@ -48,8 +48,8 @@ describe('brief wording (pure)', () => {
 
   it('French sections, one item per line, numbered items for the buttons, no Lanes line (D-358)', () => {
     const r = renderBrief(content({
-      dueMe: [{ commitmentId: 'k1', text: 'Support the new scheduling strategy', who: 'Alex', dueAt: new Date('2026-12-04T17:00:00Z'), overdue: false, follow: false }],
-      dueThem: [{ commitmentId: 'k2', text: 'Send the perf numbers', who: 'Sam', dueAt: new Date('2026-12-01T17:00:00Z'), overdue: true, follow: false }],
+      dueMe: [{ commitmentId: 'k1', text: 'Support the new scheduling strategy', who: 'Alex', dueAt: new Date('2026-12-04T17:00:00Z'), overdue: false, follow: false },
+        { commitmentId: 'k2', text: 'Fill out the offsite form', who: 'Jordan', dueAt: null, overdue: false, follow: true }],
       newCommitments: [{ claimId: 'c1', commitmentId: null, text: 'look into the flaky test', dueAt: null }],
       asks: [{ eventId: 'e1', askIndex: 0, who: 'Bob', text: 'can someone check the release?', reason: 'unverified_sender' }],
       confirmable: [{ claimId: 'c2', kind: 'decision', text: 'Ship round-robin first' }],
@@ -61,11 +61,9 @@ describe('brief wording (pure)', () => {
     expect(r.text.split('\n')).toEqual([
       'Brief du mercredi 2 décembre',
       '',
-      '📌 À faire de ton côté (1)',
+      '📌 À faire de ton côté (2)',
       '• Support the new scheduling strategy — Alex · pour le ven. 4 déc.',
-      '',
-      '⏳ On attend des autres (1)',
-      '• Send the perf numbers — Sam · en retard depuis le mar. 1 déc.',
+      '• Fill out the offsite form — Jordan · à faire', // undated, its follow-up due: the owner's to do (D-359)
       '',
       '✍️ Tes nouveaux engagements, à valider (1)',
       '1. look into the flaky test · sans date',
@@ -91,9 +89,9 @@ describe('brief wording (pure)', () => {
       ({ commitmentId: id, text, who, dueAt: due ? d(due) : null, overdue, follow: due === null });
     const b = content({
       date: '2026-12-09', now: d('2026-12-09T07:30:00Z'), since: d('2026-12-08T07:30:00Z'),
-      dueMe: [k('m1', "Look into Alex's prototype demo and give design feedback on the onboarding flow before the next review", 'Alex',
-        '2026-11-28T17:00:00Z', true)],
-      dueThem: [
+      dueMe: [
+        k('m1', "Look into Alex's prototype demo and give design feedback on the onboarding flow before the next review", 'Alex',
+          '2026-11-28T17:00:00Z', true),
         k('t1', 'Meet the owner for coffee around 18:30 and talk about the trip', 'Sam', '2025-03-18T17:30:00Z', true),
         k('t2', 'Get Robin more credits for the design tool', 'Jordan', '2026-06-27T10:00:00Z', true),
         k('t3', 'Talk with Casey as a possible hire', 'Riley', '2026-07-13T10:00:00Z', true),
@@ -112,7 +110,7 @@ describe('brief wording (pure)', () => {
       asks: [
         { eventId: 'e1', askIndex: 0, who: 'jordan', text: 'Jordan (to the whole channel, the owner included): fill out the offsite form by Friday', reason: 'unanswered' },
         { eventId: 'e2', askIndex: 0, who: 'Robin', text: "Add the link to Casey's article in the newsletter draft", reason: 'unanswered' },
-        { eventId: 'e3', askIndex: 1, who: 'Taylor Lee', text: 'Taylor tagged the owner among likely runners: react if you are in', reason: 'addressee:group' },
+        { eventId: 'e3', askIndex: 1, who: 'Taylor Lee', text: 'Taylor tagged the owner among likely runners: react if you are in', reason: 'addressee:owner_likely' },
       ],
       more: { newCommitments: 0, asks: 39, confirmable: 0 },
       toCheck: ['2026-12-08: the launch post was planned for Fri 2026-12-04; did it slip?',
@@ -126,19 +124,19 @@ describe('brief wording (pure)', () => {
     expect(lines[1]).toBe('');
     // sections: a title, its items, a blank line; one item per line, no ";"-joined lists
     const sections = r.text.split('\n\n').map((x) => x.split('\n'));
-    expect(sections.map((x) => x[0])).toEqual(['Brief du mercredi 9 décembre', '📌 À faire de ton côté (1)', '⏳ On attend des autres (9)',
+    expect(sections.map((x) => x[0])).toEqual(['Brief du mercredi 9 décembre', '📌 À faire de ton côté (10)',
       '✍️ Tes nouveaux engagements, à valider (3)', '❓ Demandes peut-être pour toi (42)', '🔎 À vérifier (2)',
       'Aussi : 1 notification gardée pour le brief (main: Alex reports that the mirror migration is done) · 265 messages non classés · 3 traités en silence',
       "Rien n'a eu besoin de toi depuis mar. 20:14 · 369 événements, 0 échec"]);
     expect(r.text).not.toMatch(/Lanes|plan tokens|OVERDUE/);
     expect(lines.filter((l) => (l.match(/•|\b\d+\. /g) ?? []).length > 1)).toEqual([]); // one item per line
-    // waiting on them: overdue most recent first, then upcoming; the 2025 one is not listed, it is counted
-    expect(sections[2]).toEqual(['⏳ On attend des autres (9)',
+    // overdue most recent first, then upcoming, then the undated; the 2025 one is not listed, it is counted
+    expect(sections[1]).toEqual(['📌 À faire de ton côté (10)',
       '• Send the signed partnership agreement — Morgan · en retard depuis le lun. 7 déc.',
+      "• Look into Alex's prototype demo and give design feedback on the onboarding flow before the next review — Alex · en retard depuis le sam. 28 nov.",
       '• Fix the staging deploy — Quinn · en retard depuis le ven. 2 oct.',
-      '• Send the audit report draft — Drew · en retard depuis le mar. 15 sept.',
-      "… et 6 autres, dont 3 en retard de plus d'un mois"]);
-    expect(commitmentOrder(b.dueThem).map((x) => x.commitmentId)).toEqual(['t4', 't8', 't9', 't3', 't2', 't1', 't5', 't6', 't7']);
+      "… et 7 autres, dont 4 en retard de plus d'un mois"]);
+    expect(commitmentOrder(b.dueMe).map((x) => x.commitmentId)).toEqual(['t4', 'm1', 't8', 't9', 't3', 't2', 't1', 't5', 't6', 't7']);
     // numbering: the numbered lines are the items, in order
     const numbered = lines.filter((l) => /^\d+\. /.test(l)).map((l) => Number(l.split('.')[0]));
     expect(numbered).toEqual(r.items.filter((i) => i.kind !== 'confirmable').map((i) => i.n));
@@ -146,7 +144,7 @@ describe('brief wording (pure)', () => {
     // the asker is not named twice
     expect(lines).toContain('4. Jordan (to the whole channel, the owner included): fill out the offsite form by Friday · sans réponse, d\'avant sbrain');
     expect(lines).toContain("5. Robin : Add the link to Casey's article in the newsletter draft · sans réponse, d'avant sbrain");
-    expect(lines).toContain('6. Taylor tagged the owner among likely runners: react if you are in · au groupe');
+    expect(lines).toContain('6. Taylor tagged the owner among likely runners: react if you are in · sans doute pour toi');
     expect(lines).toContain('… et 39 autres aux prochains briefs');
     expect(lines).toContain('• 8 déc. : the launch post was planned for Fri 2026-12-04; did it slip?');
     expect(lines).toContain('• acme: 8 déc. : the docs page names the wrong contact');
@@ -164,7 +162,7 @@ describe('brief wording (pure)', () => {
     const words = (i: number): string => `Item ${i} ${'lorem ipsum dolor sit amet consectetur '.repeat(6)}end`;
     const many = Array.from({ length: 40 }, (_, i) => ({ commitmentId: `k${i}`, text: words(i), who: `Person ${i}`,
       dueAt: new Date(Date.UTC(2026, 10, 1 + (i % 28))), overdue: true, follow: false }));
-    const b = content({ dueMe: many, dueThem: many,
+    const b = content({ dueMe: many,
       newCommitments: Array.from({ length: 5 }, (_, i) => ({ claimId: `n${i}`, commitmentId: null, text: words(i), dueAt: null })),
       asks: Array.from({ length: 3 }, (_, i) => ({ eventId: `e${i}`, askIndex: 0, who: 'Sam', text: words(i), reason: 'implicit' })),
       confirmable: Array.from({ length: 10 }, (_, i) => ({ claimId: `c${i}`, kind: 'preference', text: words(i) })),
@@ -268,6 +266,11 @@ describe.skipIf(!TEST_DB_URL)('daily brief (live database, mock Telegram)', () =
     await say('me', 'runtime', "I'll look into the flaky test");
     await say('bob', 'runtime', 'FYI someone should rerun the flaky retry test before the release');
     await drain();
+    // An ask to someone else stored with triage 'brief' before D-359: the brief skips it.
+    const legacy = await db.sql`UPDATE event_stages SET result = jsonb_set(result, '{asks}', result->'asks' || ${db.sql.json([{ index: 1, addressee: 'other',
+      deadline: null, deadline_unparsed: null, triage: 'brief', reason: 'addressee:other', text: 'Sam, a legacy ask to someone else' }])})
+                 WHERE stage = 'qread' AND result->'asks' @> '[{"triage": "brief"}]'`;
+    expect(legacy.count).toBe(1);
     await db.sql`INSERT INTO commitments (side, text, due_at, dated, domain, counterparty_text)
                  VALUES ('me', 'Support the new scheduling strategy', '2026-12-04T17:00:00Z', true, 'synthetic', 'Alex'),
                         ('them', 'Send the perf numbers', '2026-12-01T17:00:00Z', true, 'synthetic', 'Sam'),
@@ -287,9 +290,12 @@ describe.skipIf(!TEST_DB_URL)('daily brief (live database, mock Telegram)', () =
     expect(lines[0]).toBe('Brief du mercredi 2 décembre');
     expect(b!.text).toContain('📌 À faire de ton côté (1)\n• Support the new scheduling strategy — Alex · pour le ven. 4 déc.\n\n');
     expect(b!.text).not.toContain('Renew the domain'); // beyond the week
-    expect(b!.text).toContain('⏳ On attend des autres (1)\n• Send the perf numbers — Sam · en retard depuis le mar. 1 déc.\n\n');
+    // Other people's commitments stay tracked, not listed (D-359).
+    expect(b!.text).not.toContain('Send the perf numbers');
+    expect(b!.text).not.toContain('On attend');
+    expect(b!.text).not.toContain('legacy ask');
     expect(b!.text).toContain('✍️ Tes nouveaux engagements, à valider (2)\n1. send Sam the benchmark numbers · mer. 2 déc.\n2. look into the flaky test · sans date\n\n');
-    expect(b!.text).toMatch(/❓ Demandes peut-être pour toi \(1\)\n3\. Bob : someone should rerun the flaky retry test · (implicite|au groupe|sans doute pour toi)\n\n/);
+    expect(b!.text).toMatch(/❓ Demandes peut-être pour toi \(1\)\n3\. Bob : someone should rerun the flaky retry test · (implicite|sans doute pour toi)\n\n/);
     expect(b!.text).toContain('Aussi : 1 notification gardée pour le brief (Mirror fetch slow)');
     expect(lines.at(-1)).toMatch(/^Rien n'a eu besoin de toi depuis mar\. \d\d:\d\d · 3 événements, 0 échec$/);
     expect(b!.text.length).toBeLessThanOrEqual(BRIEF_TEXT_MAX);

@@ -1,6 +1,6 @@
 # Status
 
-_Last updated: 2026-12-09 (spec v2; knowledge/ synced with the owner's private remote, D-357; §16 step 2 merged, step 3 in progress on the owner's VPS, step 4 "Engine pool" and step 4b "Memory and sessions" built, waiting for the owner's live checks; next: step 5)_
+_Last updated: 2026-12-09 (spec v2; the daily brief readable, in French, D-358; knowledge/ synced with the owner's private remote, D-357; §16 step 2 merged, step 3 in progress on the owner's VPS, step 4 "Engine pool" and step 4b "Memory and sessions" built, waiting for the owner's live checks; next: step 5)_
 
 ## Phase: M0–M4 built (MVP) → spec v2, efficiency first (2026-12-04) → §16 step 2 "Unblock" merged (PR #82) → step 3 "Real VPS" in progress → step 4 "Engine pool" built → step 4b "Memory and sessions" built → step 5 "Email and calendar" next
 
@@ -25,6 +25,18 @@ _Last updated: 2026-12-09 (spec v2; knowledge/ synced with the owner's private r
 **Next: `ROADMAP.md` §16 step 5, "Email and calendar".** In parallel, the owner finishes step 3 (the VPS is being
 provisioned, Q4; Tailscale and deploy per `deploy/README.md`) and runs the live checks of steps 2, 4 and 4b below
 there, on the real accounts. Step 4b ships as one PR from branch `main-agent-memory`.
+
+### The daily brief, readable (built 2026-12-09 on branch `readable-brief`; D-358)
+
+The owner could not read the first live brief ("vraiment mal formatté, j'ai rien compris"). It is now French plain
+text: a heading (`Brief du mercredi 9 décembre`), one section per kind of item with its count, a blank line between
+sections, one item per line, texts clipped at a word boundary (140 characters), overdue commitments most recent first
+(year-old ones fall to the end), up to three per section then `… et k autres, dont j en retard de plus d'un mois`.
+Numbered items, caps and callback data are unchanged; the buttons read `✓ n`, `✗ n`, `Je m'en occupe n`,
+`Tout confirmer (k)`. No line cap any more: the text fits one Telegram message with its buttons (`BRIEF_TEXT_MAX`).
+The `Lanes:` line and plan tokens left the brief; `sbrain status` and `/status` keep the lanes. Still a template, no
+model call. Tests: `test/brief.test.ts` (a realistic day, an oversized one), the `main-flow` and `s-own` replays.
+**Owner's live check:** the next morning's brief on Telegram reads at a glance.
 
 ### knowledge/ on the owner's private remote (built 2026-12-09 on branch `knowledge-sync`; D-357)
 
@@ -282,7 +294,7 @@ each green on its own; migrations 0022 to 0028):
   15 minutes), then the Console key. Wired into the steps, consults, owner turns, the heartbeat, attach and chat; a
   tool-less step whose lane refuses runs again on the next lane in the same run; conversations stay pinned to their
   lane; runs record lane, model and tokens.
-- **Headroom** (D-295, D-296): the brief's `Lanes:` line, `sbrain status` and `/status` from the picker's own inputs;
+- **Headroom** (D-295, D-296): the `Lanes:` line of `sbrain status` and `/status` (the brief's until D-358) from the picker's own inputs;
   alert 3 only when every lane of a route's ladder is refused.
 - **Codex** (D-297 to D-304): the `CodingAgentDriver` seam with the Claude driver extracted unchanged; a
   dependency-free JSON-RPC client with vendored protocol types and a fake app-server; the codex driver (one stdio
@@ -319,7 +331,7 @@ each green on its own; migrations 0022 to 0028):
 framing, scripted vendors and recorded models; no plan B, Console key, paid Gemini key or signed-in codex account was
 available) [UNVERIFIED]:
 
-- *The step's done-when:* the daily brief's `Lanes:` line on live lanes; a mission falling over to Codex when Anthropic
+- *The step's done-when:* the `Lanes:` line on live lanes (`sbrain status`, `/status`; no longer in the brief, D-358); a mission falling over to Codex when Anthropic
   refuses both plans (the failover drill below).
 - *Credentials* (D-288, D-289, D-290): put plan B's token in `claude-oauth-token-b`, the Console key in
   `anthropic-api-key` and the paid (billing-enabled) Gemini key in `gemini-api-key`; a live call on plan B and on the
@@ -329,7 +341,7 @@ available) [UNVERIFIED]:
   want any: sbrain has none (D-316).
 - *Codex account:* the account signed in on the laptop is ChatGPT Plus; check that its 5 h and weekly limits carry the
   missions and reviews you expect, or sign in a higher plan. Sign in on the VPS, never by copying the laptop's login.
-- *Lanes line and alert 3* (D-295, D-296): the brief's `Lanes:` line, `sbrain status` and `/status` on live plan
+- *Lanes line and alert 3* (D-295, D-296): the `Lanes:` line of `sbrain status` and `/status` on live plan
   headers (plan A and B), a codex account and the paid Gemini key; whether Anthropic sends model-scoped windows at all;
   alert 3 paging once when every lane of a route's ladder is refused, and resolving when one reopens; `sbrain status`
   run as the deploy user reading the lane names (a credential it cannot read, or no Claude plan among the ones it
@@ -523,7 +535,8 @@ end state, 7 bugs fixed (#73). Slack live delivery confirmed for DMs; the Telegr
 - **Daily brief** (#28) at 08:30 owner-local, worded by a template rather than a model:
   - decisions, commitments both ways, silent owner commitments with [ok] [fix], implicit and unverified asks with [handle], [Confirm k];
   - counts, and the health line;
-  - held by focus or quiet hours, so a quiet weekend has none.
+  - held by focus or quiet hours, so a quiet weekend has none;
+  - French, one item per line, in sections, one Telegram message since D-358 (no 12-line cap).
 - **Revocation and `/pause`** (#31): `sbrain revoke approval|session|tree|source`, `agent pause|resume`, and `telegram lock|unlock` (removed in step 2, D-253). Also:
   - the soft pause: pending cards stay approvable; autonomous activations wait;
   - halt parks cases before their card, resume brings them back paused, and the owner restarts or closes each from one card or `sbrain case`;

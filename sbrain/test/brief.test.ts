@@ -11,12 +11,13 @@ import { runBrief } from '../src/cli/brief.js';
 import { DEFAULT_WORLD_DIR } from '../src/cli/sim.js';
 import { briefCallbackData, parseBriefCallback, renderBriefMessage, renderBriefNotification } from '../src/cockpit/brief.js';
 import { createCockpit, deliver, notifierResult, type Cockpit } from '../src/cockpit/cockpit.js';
+import { TELEGRAM_TEXT_LIMIT } from '../src/cockpit/render.js';
 import { telegramBotApi, type TgUpdate } from '../src/cockpit/telegram.js';
 import { simSay } from '../src/conn/sim.js';
 import type { QReadOutput } from '../src/core/protocol.js';
 import { gateRegistry } from '../src/gate/actions.js';
 import type { GateDeps } from '../src/gate/gateway.js';
-import { BRIEF_MAX_LINES, briefTick, buildBrief, getBrief, renderBrief, type BriefContent, type BriefDeps } from '../src/orch/brief.js';
+import { BRIEF_TEXT_MAX, briefTick, buildBrief, clipWords, commitmentOrder, getBrief, renderBrief, type BriefContent, type BriefDeps } from '../src/orch/brief.js';
 import { drainJobs } from '../src/orch/jobs.js';
 import type { QReadEvent } from '../src/orch/ports.js';
 import { pipelineHandlers } from '../src/orch/start.js';
@@ -39,13 +40,13 @@ const content = (over: Partial<BriefContent> = {}): BriefContent => ({
 });
 
 describe('brief wording (pure)', () => {
-  it('a quiet day is one line of visible silence', () => {
+  it('a quiet day is the heading and one line of visible silence', () => {
     const r = renderBrief(content({ counts: { ...content().counts, events: 23, tokens: 1_234_567, lastNeeded: new Date('2026-12-01T13:00:00Z') } }));
-    expect(r.text).toBe('Brief · Wed 2 Dec\nNothing needed you since Tue 14:00 · 23 events, 0 failures, 1.2M plan tokens');
+    expect(r.text).toBe("Brief du mercredi 2 décembre\n\nRien n'a eu besoin de toi depuis mar. 14:00 · 23 événements, 0 échec");
     expect(r.items).toEqual([]);
   });
 
-  it('never more than 12 lines, numbered items for the buttons, "+k more" past three', () => {
+  it('French sections, one item per line, numbered items for the buttons, no Lanes line (D-358)', () => {
     const r = renderBrief(content({
       dueMe: [{ commitmentId: 'k1', text: 'Support the new scheduling strategy', who: 'Alex', dueAt: new Date('2026-12-04T17:00:00Z'), overdue: false, follow: false }],
       dueThem: [{ commitmentId: 'k2', text: 'Send the perf numbers', who: 'Sam', dueAt: new Date('2026-12-01T17:00:00Z'), overdue: true, follow: false }],
@@ -53,30 +54,147 @@ describe('brief wording (pure)', () => {
       asks: [{ eventId: 'e1', askIndex: 0, who: 'Bob', text: 'can someone check the release?', reason: 'unverified_sender' }],
       confirmable: [{ claimId: 'c2', kind: 'decision', text: 'Ship round-robin first' }],
       more: { newCommitments: 0, asks: 2, confirmable: 0 },
-      counts: { ...content().counts, briefed: 3, briefedWhat: ['A', 'B'], silent: 14, unrouted: 2 },
+      counts: { ...content().counts, briefed: 3, briefedWhat: ['A', 'B'], silent: 14, unrouted: 2, tokens: 45_600_000 },
       lanes: [{ kind: 'metered', lane: 'claude-a', account: 'a', observed: true, live: 2, full: false, refused: null, closedFor: null, reopensAt: null,
         window: { lane: 'claude-a', account: 'a', window: '5h', status: 'allowed', utilization: 0.42, resetsAt: new Date('2026-12-02T12:00:00Z') } }],
     }));
-    const lines = r.text.split('\n');
-    expect(lines.length).toBeLessThanOrEqual(BRIEF_MAX_LINES);
-    expect(lines).toEqual([
-      'Brief · Wed 2 Dec',
-      'Due from you (1): Support the new scheduling strategy (Alex) · Fri 4 Dec',
-      'Waiting on them (1): OVERDUE Send the perf numbers (Sam) · Tue 1 Dec',
-      'New commitments you made (1): [1] look into the flaky test · undated',
-      'Asks that may be for you (3): [2] Bob: "can someone check the release?" (unverified sender); +2 more next time',
-      'To confirm (1): decision: Ship round-robin first',
-      'Also: 3 held for the brief (A; B; …) · 14 handled silently · 2 unrouted',
-      'Lanes: claude-a 5h 42% (resets Wed 13:00)',
-      'Nothing needed you since Tue 08:30 · 0 events, 0 failures, 0 plan tokens',
+    expect(r.text.split('\n')).toEqual([
+      'Brief du mercredi 2 décembre',
+      '',
+      '📌 À faire de ton côté (1)',
+      '• Support the new scheduling strategy — Alex · pour le ven. 4 déc.',
+      '',
+      '⏳ On attend des autres (1)',
+      '• Send the perf numbers — Sam · en retard depuis le mar. 1 déc.',
+      '',
+      '✍️ Tes nouveaux engagements, à valider (1)',
+      '1. look into the flaky test · sans date',
+      '',
+      '❓ Demandes peut-être pour toi (3)',
+      '2. Bob : can someone check the release? · expéditeur non vérifié',
+      '… et 2 autres aux prochains briefs',
+      '',
+      '✅ À confirmer (1)',
+      '• décision : Ship round-robin first',
+      '',
+      'Aussi : 3 notifications gardées pour le brief (A ; B ; …) · 2 messages non classés · 14 traités en silence',
+      '',
+      "Rien n'a eu besoin de toi depuis mar. 08:30 · 0 événement, 0 échec",
     ]);
+    expect(r.text).not.toMatch(/Lanes|tokens|claude-a/);
     expect(r.items.map((i) => `${i.n}:${i.kind}`)).toEqual(['1:new_commitment', '2:ask', '3:confirmable']);
   });
 
-  it('the curator\'s "To check" items get a line of their own (D-346); none, no line', () => {
+  it('a realistic day: oldest overdue last, "… et k autres" with the month-old ones, no word cut, one Telegram message', () => {
+    const d = (iso: string): Date => new Date(iso);
+    const k = (id: string, text: string, who: string | null, due: string | null, overdue: boolean) =>
+      ({ commitmentId: id, text, who, dueAt: due ? d(due) : null, overdue, follow: due === null });
+    const b = content({
+      date: '2026-12-09', now: d('2026-12-09T07:30:00Z'), since: d('2026-12-08T07:30:00Z'),
+      dueMe: [k('m1', "Look into Alex's prototype demo and give design feedback on the onboarding flow before the next review", 'Alex',
+        '2026-11-28T17:00:00Z', true)],
+      dueThem: [
+        k('t1', 'Meet the owner for coffee around 18:30 and talk about the trip', 'Sam', '2025-03-18T17:30:00Z', true),
+        k('t2', 'Get Robin more credits for the design tool', 'Jordan', '2026-06-27T10:00:00Z', true),
+        k('t3', 'Talk with Casey as a possible hire', 'Riley', '2026-07-13T10:00:00Z', true),
+        k('t4', 'Send the signed partnership agreement', 'Morgan', '2026-12-07T17:00:00Z', true),
+        k('t5', 'Share the benchmark numbers for the new cluster', 'Taylor', '2026-12-11T17:00:00Z', false),
+        k('t6', 'Review the pricing page copy', 'Jamie', '2026-12-14T17:00:00Z', false),
+        k('t7', 'Reply about the conference talk', 'Avery', null, false),
+        k('t8', 'Fix the staging deploy', 'Quinn', '2026-10-02T10:00:00Z', true),
+        k('t9', 'Send the audit report draft', 'Drew', '2026-09-15T10:00:00Z', true),
+      ],
+      newCommitments: [
+        { claimId: 'n1', commitmentId: 'x1', text: 'Aller probablement courir mercredi avec Alex (accord de principe, à confirmer la veille)', dueAt: null },
+        { claimId: 'n2', commitmentId: 'x2', text: 'Launch the benchmarking job on the shared cluster tomorrow morning so that the numbers are ready for the Thursday sync with the whole research team', dueAt: d('2026-12-08T17:00:00Z') },
+        { claimId: 'n3', commitmentId: 'x3', text: 'Ask Sam to set up at least 2 test machines for a few days', dueAt: d('2026-12-08T17:00:00Z') },
+      ],
+      asks: [
+        { eventId: 'e1', askIndex: 0, who: 'jordan', text: 'Jordan (to the whole channel, the owner included): fill out the offsite form by Friday', reason: 'unanswered' },
+        { eventId: 'e2', askIndex: 0, who: 'Robin', text: "Add the link to Casey's article in the newsletter draft", reason: 'unanswered' },
+        { eventId: 'e3', askIndex: 1, who: 'Taylor Lee', text: 'Taylor tagged the owner among likely runners: react if you are in', reason: 'addressee:group' },
+      ],
+      more: { newCommitments: 0, asks: 39, confirmable: 0 },
+      toCheck: ['2026-12-08: the launch post was planned for Fri 2026-12-04; did it slip?',
+        'acme: 2026-12-08: the docs page names the wrong contact'],
+      counts: { unrouted: 265, briefed: 1, briefedWhat: ['main: Alex reports that the mirror migration is done'], silent: 3, events: 369,
+        failures: 0, tokens: 45_600_000, lastNeeded: d('2026-12-08T19:14:00Z') },
+    });
+    const r = renderBrief(b);
+    const lines = r.text.split('\n');
+    expect(lines[0]).toBe('Brief du mercredi 9 décembre');
+    expect(lines[1]).toBe('');
+    // sections: a title, its items, a blank line; one item per line, no ";"-joined lists
+    const sections = r.text.split('\n\n').map((x) => x.split('\n'));
+    expect(sections.map((x) => x[0])).toEqual(['Brief du mercredi 9 décembre', '📌 À faire de ton côté (1)', '⏳ On attend des autres (9)',
+      '✍️ Tes nouveaux engagements, à valider (3)', '❓ Demandes peut-être pour toi (42)', '🔎 À vérifier (2)',
+      'Aussi : 1 notification gardée pour le brief (main: Alex reports that the mirror migration is done) · 265 messages non classés · 3 traités en silence',
+      "Rien n'a eu besoin de toi depuis mar. 20:14 · 369 événements, 0 échec"]);
+    expect(r.text).not.toMatch(/Lanes|plan tokens|OVERDUE/);
+    expect(lines.filter((l) => (l.match(/•|\b\d+\. /g) ?? []).length > 1)).toEqual([]); // one item per line
+    // waiting on them: overdue most recent first, then upcoming; the 2025 one is not listed, it is counted
+    expect(sections[2]).toEqual(['⏳ On attend des autres (9)',
+      '• Send the signed partnership agreement — Morgan · en retard depuis le lun. 7 déc.',
+      '• Fix the staging deploy — Quinn · en retard depuis le ven. 2 oct.',
+      '• Send the audit report draft — Drew · en retard depuis le mar. 15 sept.',
+      "… et 6 autres, dont 3 en retard de plus d'un mois"]);
+    expect(commitmentOrder(b.dueThem).map((x) => x.commitmentId)).toEqual(['t4', 't8', 't9', 't3', 't2', 't1', 't5', 't6', 't7']);
+    // numbering: the numbered lines are the items, in order
+    const numbered = lines.filter((l) => /^\d+\. /.test(l)).map((l) => Number(l.split('.')[0]));
+    expect(numbered).toEqual(r.items.filter((i) => i.kind !== 'confirmable').map((i) => i.n));
+    expect(r.items.map((i) => `${i.n}:${i.kind}`)).toEqual(['1:new_commitment', '2:new_commitment', '3:new_commitment', '4:ask', '5:ask', '6:ask']);
+    // the asker is not named twice
+    expect(lines).toContain('4. Jordan (to the whole channel, the owner included): fill out the offsite form by Friday · sans réponse, d\'avant sbrain');
+    expect(lines).toContain("5. Robin : Add the link to Casey's article in the newsletter draft · sans réponse, d'avant sbrain");
+    expect(lines).toContain('6. Taylor tagged the owner among likely runners: react if you are in · au groupe');
+    expect(lines).toContain('… et 39 autres aux prochains briefs');
+    expect(lines).toContain('• 8 déc. : the launch post was planned for Fri 2026-12-04; did it slip?');
+    expect(lines).toContain('• acme: 8 déc. : the docs page names the wrong contact');
+    // never a word cut: a clipped text is a word-boundary prefix of the original
+    const long = 'Launch the benchmarking job on the shared cluster tomorrow morning so that the numbers are ready for the Thursday sync with the whole research team';
+    const line2 = lines.find((l) => l.startsWith('2. '));
+    const clipped = /^2\. (.*)… · mar\. 8 déc\.$/.exec(line2 ?? '')?.[1];
+    expect(clipped).toBeDefined();
+    expect(long.startsWith(clipped!)).toBe(true);
+    expect(long[clipped!.length]).toBe(' ');
+    expect(r.text.length).toBeLessThanOrEqual(BRIEF_TEXT_MAX);
+  });
+
+  it('a brief too long for one message lists fewer commitments first, never cuts a word, and keeps every numbered item', () => {
+    const words = (i: number): string => `Item ${i} ${'lorem ipsum dolor sit amet consectetur '.repeat(6)}end`;
+    const many = Array.from({ length: 40 }, (_, i) => ({ commitmentId: `k${i}`, text: words(i), who: `Person ${i}`,
+      dueAt: new Date(Date.UTC(2026, 10, 1 + (i % 28))), overdue: true, follow: false }));
+    const b = content({ dueMe: many, dueThem: many,
+      newCommitments: Array.from({ length: 5 }, (_, i) => ({ claimId: `n${i}`, commitmentId: null, text: words(i), dueAt: null })),
+      asks: Array.from({ length: 3 }, (_, i) => ({ eventId: `e${i}`, askIndex: 0, who: 'Sam', text: words(i), reason: 'implicit' })),
+      confirmable: Array.from({ length: 10 }, (_, i) => ({ claimId: `c${i}`, kind: 'preference', text: words(i) })),
+      more: { newCommitments: 7, asks: 30, confirmable: 4 },
+      toCheck: Array.from({ length: 6 }, (_, i) => words(i)) });
+    const r = renderBrief(b);
+    expect(r.text.length).toBeLessThanOrEqual(BRIEF_TEXT_MAX);
+    expect(r.items).toHaveLength(18);
+    for (const l of r.text.split('\n')) {
+      const m = /(Item \d+ [a-z ]+?)…/.exec(l);
+      if (m) expect(words(0).replace('Item 0', `Item ${/Item (\d+)/.exec(l)?.[1]}`)[m[1]!.length]).toBe(' ');
+    }
+    // with the synthetic label and every outcome, still one message
+    const stored = { id: '01a23687-5367-77f6-aeb8-52e9de5b8d3f', text: r.text, renderedHash: 'ab'.repeat(32), synthetic: true,
+      items: r.items.map((i) => ({ n: i.n, kind: i.kind, outcome: i.kind === 'confirmable' ? 'skipped' : 'handled' })) };
+    expect(renderBriefMessage(stored).text.length).toBeLessThanOrEqual(TELEGRAM_TEXT_LIMIT);
+    expect(renderBriefMessage(stored).text).toMatch(/\n\nFait : 1 pris en charge · .* · 18 laissé pour son propre bouton$/);
+  });
+
+  it('clipWords collapses whitespace and cuts at a word boundary', () => {
+    expect(clipWords('  a   b\n c  ')).toBe('a b c');
+    expect(clipWords('the quick brown fox jumps', 15)).toBe('the quick…');
+    expect(clipWords('the quick, brown fox', 12)).toBe('the quick…');
+    expect(clipWords('x'.repeat(20), 10)).toBe(`${'x'.repeat(9)}…`);
+  });
+
+  it('the curator\'s "To check" items get a section of their own (D-346), dated in French; none, no section', () => {
     const r = renderBrief(content({ toCheck: ['2026-12-01: the dentist is Tuesday or Thursday?', 'acme: API v1 or v2?'] }));
-    expect(r.text.split('\n')).toContain('To check (2): 2026-12-01: the dentist is Tuesday or Thursday?; acme: API v1 or v2?');
-    expect(renderBrief(content()).text).not.toContain('To check');
+    expect(r.text).toContain('🔎 À vérifier (2)\n• 1 déc. : the dentist is Tuesday or Thursday?\n• acme: API v1 or v2?\n\n');
+    expect(renderBrief(content()).text).not.toContain('À vérifier');
   });
 
   it('callback data round-trips, stays under 64 bytes, and Confirm is item 0 only', () => {
@@ -166,23 +284,23 @@ describe.skipIf(!TEST_DB_URL)('daily brief (live database, mock Telegram)', () =
 
     const b = await getBrief(db.sql, id!);
     const lines = b!.text.split('\n');
-    expect(lines[0]).toBe('Brief · Wed 2 Dec');
-    expect(b!.text).toContain('Due from you (1): Support the new scheduling strategy (Alex) · Fri 4 Dec');
+    expect(lines[0]).toBe('Brief du mercredi 2 décembre');
+    expect(b!.text).toContain('📌 À faire de ton côté (1)\n• Support the new scheduling strategy — Alex · pour le ven. 4 déc.\n\n');
     expect(b!.text).not.toContain('Renew the domain'); // beyond the week
-    expect(b!.text).toContain('Waiting on them (1): OVERDUE Send the perf numbers (Sam) · Tue 1 Dec');
-    expect(b!.text).toContain('New commitments you made (2): [1] send Sam the benchmark numbers · Wed 2 Dec; [2] look into the flaky test · undated');
-    expect(b!.text).toMatch(/Asks that may be for you \(1\): \[3\] Bob: "someone should rerun the flaky retry test" \((implicit|to the group|probably for you)\)/);
-    expect(b!.text).toContain('Also: 1 held for the brief (Mirror fetch slow)');
-    expect(lines.at(-1)).toMatch(/^Nothing needed you since Tue \d\d:\d\d · 3 events, 0 failures, 0 plan tokens$/);
-    expect(lines.length).toBeLessThanOrEqual(BRIEF_MAX_LINES);
+    expect(b!.text).toContain('⏳ On attend des autres (1)\n• Send the perf numbers — Sam · en retard depuis le mar. 1 déc.\n\n');
+    expect(b!.text).toContain('✍️ Tes nouveaux engagements, à valider (2)\n1. send Sam the benchmark numbers · mer. 2 déc.\n2. look into the flaky test · sans date\n\n');
+    expect(b!.text).toMatch(/❓ Demandes peut-être pour toi \(1\)\n3\. Bob : someone should rerun the flaky retry test · (implicite|au groupe|sans doute pour toi)\n\n/);
+    expect(b!.text).toContain('Aussi : 1 notification gardée pour le brief (Mirror fetch slow)');
+    expect(lines.at(-1)).toMatch(/^Rien n'a eu besoin de toi depuis mar\. \d\d:\d\d · 3 événements, 0 échec$/);
+    expect(b!.text.length).toBeLessThanOrEqual(BRIEF_TEXT_MAX);
     expect((await db.sql`SELECT 1 FROM notifications WHERE delivery = 'brief' AND briefed_at IS NULL`).length).toBe(0);
 
     // Delivered once, through the notifier, with the label and its buttons.
-    const sent = tg.sent('sendMessage').filter((p) => String(p['text']).includes('Brief · Wed 2 Dec'));
+    const sent = tg.sent('sendMessage').filter((p) => String(p['text']).includes('Brief du mercredi 2 décembre'));
     expect(sent).toHaveLength(1);
-    expect(String(sent[0]?.['text'])).toMatch(/^\[synthetic world\]/);
+    expect(String(sent[0]?.['text'])).toMatch(/^\[monde synthétique\]/);
     const kb = (sent[0]?.['reply_markup'] as { inline_keyboard: { text: string }[][] }).inline_keyboard;
-    expect(kb.map((r) => r.map((x) => x.text))).toEqual([['ok 1', 'fix 1'], ['ok 2', 'fix 2'], ['handle 3']]);
+    expect(kb.map((r) => r.map((x) => x.text))).toEqual([['✓ 1', '✗ 1'], ['✓ 2', '✗ 2'], ["Je m'en occupe 3"]]);
     const [n] = await db.sql<{ tier: string; delivery: string; telegram_msg_id: string }[]>`
       SELECT tier, delivery, telegram_msg_id FROM notifications WHERE kind = 'brief'`;
     expect(n).toMatchObject({ tier: 'decide', delivery: 'now' });
@@ -212,9 +330,9 @@ describe.skipIf(!TEST_DB_URL)('daily brief (live database, mock Telegram)', () =
 
     // The message is edited: outcomes, and only the buttons left.
     const edit = tg.calls.filter((c) => c.method === 'editMessageText').at(-1);
-    expect(String(edit?.params['text'])).toMatch(/Done: \[1\] confirmed · \[2\] dropped$/);
+    expect(String(edit?.params['text'])).toMatch(/\n\nFait : 1 confirmé · 2 abandonné$/);
     expect((edit?.params['reply_markup'] as { inline_keyboard: { text: string }[][] }).inline_keyboard.map((r) => r.map((x) => x.text)))
-      .toEqual([['handle 3']]);
+      .toEqual([["Je m'en occupe 3"]]);
 
     // [handle]: the ask the triage sent to the brief goes to an inbound session once the owner says so (D-327).
     const inbound = () => db.sql<{ event_id: string }[]>`SELECT payload->>'event_id' AS event_id FROM jobs WHERE task = 'inbound'`;
@@ -244,12 +362,12 @@ describe.skipIf(!TEST_DB_URL)('daily brief (live database, mock Telegram)', () =
     const id = await briefTick(bdeps);
     expect(id).not.toBeNull();
     const b = (await getBrief(db.sql, id!))!;
-    expect(b.text).not.toContain('New commitments'); // already listed yesterday
-    expect(b.text).not.toContain('Asks that may be for you');
-    expect(b.text).toContain('To confirm (1): decision: Ship round-robin first');
+    expect(b.text).not.toContain('nouveaux engagements'); // already listed yesterday
+    expect(b.text).not.toContain('Demandes peut-être pour toi');
+    expect(b.text).toContain('✅ À confirmer (1)\n• décision : Ship round-robin first\n\n');
     expect(b.text).not.toContain('Always ask before deploying');
     const msg = renderBriefMessage(b);
-    expect(msg.reply_markup?.inline_keyboard.map((r) => r.map((x) => x.text))).toEqual([['Confirm 1']]);
+    expect(msg.reply_markup?.inline_keyboard.map((r) => r.map((x) => x.text))).toEqual([['Tout confirmer (1)']]);
     const [n] = await db.sql<{ telegram_msg_id: string }[]>`SELECT telegram_msg_id FROM notifications WHERE dedup_key = ${`brief:${id}`}`;
     expect(await tap(briefCallbackData('confirm', b.id, 0, b.renderedHash), Number(n!.telegram_msg_id))).toBe('Confirmed 1.');
     const [c] = await db.sql<{ status: string }[]>`SELECT status FROM claims WHERE lineage_id = (SELECT lineage_id FROM claims WHERE id = ${decision}) AND upper_inf(recorded)`;
@@ -273,7 +391,7 @@ describe.skipIf(!TEST_DB_URL)('daily brief (live database, mock Telegram)', () =
     now = new Date('2026-12-05T09:00:00Z'); // Sat: built by the previous test
     out.length = 0;
     expect(await run([])).toBe(0);
-    expect(out[0]?.split('\n')[0]).toBe('Brief · Sat 5 Dec');
+    expect(out[0]?.split('\n')[0]).toBe('Brief du samedi 5 décembre');
     now = new Date('2026-12-07T08:00:00Z'); // Mon: none yet
     out.length = 0;
     expect(await run([])).toBe(0);

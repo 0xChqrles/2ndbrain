@@ -165,7 +165,7 @@ export const Step = z.union([
   z.strictObject({ resume: z.strictObject({}) }),
   /** Build today's daily brief at the scenario clock and deliver it now (as `sbrain brief --send` with serve up). */
   z.strictObject({ brief: z.strictObject({}) }),
-  /** The owner taps a button of the latest brief, by its text (`ok 1`, `fix 2`, `handle 3`, `Confirm 2`). */
+  /** The owner taps a button of the latest brief, by its text (`✓ 1`, `✗ 2`, `Je m'en occupe 3`, `Tout confirmer (2)`). */
   z.strictObject({ brief_tap: z.strictObject({ button: z.string().min(1).max(20), answer: Pattern.optional() }) }),
   /** A system alert written by code, through the notifier (S-focus): not system-critical unless `critical`. */
   z.strictObject({ alert: z.strictObject({ what: z.string().min(1).max(90), why: z.string().max(90).optional(),

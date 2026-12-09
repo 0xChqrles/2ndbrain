@@ -20,15 +20,15 @@
     } },
     { "brief": {} },
     { "expect": {
-      "name": "both appear in the brief with [ok] [fix]",
-      "brief": { "match": ["New commitments you made \\(2\\): \\[1\\] .*benchmark.* · Wed 2 Dec; \\[2\\] .*flaky test.* · undated"],
-        "buttons": ["ok 1", "fix 1", "ok 2", "fix 2"] }
+      "name": "both appear in the brief with [✓] [✗]",
+      "brief": { "match": ["Tes nouveaux engagements, à valider \\(2\\)\\n1\\. .*benchmark.* · mer\\. 2 déc\\.\\n2\\. .*flaky test.* · sans date\\n"],
+        "buttons": ["✓ 1", "✗ 1", "✓ 2", "✗ 2"] }
     } },
-    { "brief_tap": { "button": "ok 1", "answer": "^Commitment 1 confirmed" } },
-    { "brief_tap": { "button": "fix 2", "answer": "^Commitment 2 dropped" } },
+    { "brief_tap": { "button": "✓ 1", "answer": "^Commitment 1 confirmed" } },
+    { "brief_tap": { "button": "✗ 2", "answer": "^Commitment 2 dropped" } },
     { "expect": {
-      "name": "ok confirms the dated one, fix drops the undated one",
-      "brief": { "match": ["Done: \\[1\\] confirmed · \\[2\\] dropped"], "buttons": [] },
+      "name": "✓ confirms the dated one, ✗ drops the undated one",
+      "brief": { "match": ["Fait : 1 confirmé · 2 abandonné$"], "buttons": [] },
       "claims": { "by": { "commitment/confirmed/owner/clean": 1, "commitment/rejected/owner/clean": 1, "commitment/observed/owner/clean": 0 } },
       "commitments": { "count": 2, "side": "me" },
       "outbox": { "count": 0 },

@@ -307,7 +307,7 @@ Removed (D-239).
 
 **Agents have no token budget: they do the task they were given** (owner directive 2026-12-07, D-315). No session,
 consult, mission, case tree, owner turn, attach or nightly run is capped in tokens; the ledger meters every call as
-information (the trace, `runs.tokens`, the brief's Lanes line), never as enforcement. `sessions.budget_tokens` stays
+information (the trace, `runs.tokens`, the Lanes line of `sbrain status` and `/status`), never as enforcement. `sessions.budget_tokens` stays
 in the schema, written 0 and read by nothing. **No lane reserve, no dollar cap, no concurrency cap of sbrain's
 either** (D-316): a plan or codex account is used until its vendor refuses it, the API lanes are metered in dollars
 as information only (the Console's and Cloud Billing's own limits are the owner's backstop), and a codex account runs
@@ -367,7 +367,7 @@ mitigation that keeps the system fast.
 | An agent does something wrong in the owner's name (a bad reply, a wrong purchase) | an apology, a refund | the trace, the owner's `done` notifications, halt and revocation |
 | A provider bans an account (Claude, Google, WhatsApp, LinkedIn, Discord) | a lost lane or channel | stay inside each vendor's terms (§12.1), one role per Claude account; no send caps (D-318: the owner accepts the risk) |
 | A crash during an action | a duplicate or a lost action | the outbox and reconcile (§9.6); crash-point tests |
-| A runaway agent burns the plan windows | the owner's own Claude work starves | the brief's Lanes line and alert 3 show it; the owner's pause and halt (no reserve, D-316) |
+| A runaway agent burns the plan windows | the owner's own Claude work starves | the Lanes line of `sbrain status` and `/status` and alert 3 show it; the owner's pause and halt (no reserve, D-316) |
 | The VPS is lost or wiped (root agents can do that too) | days of rebuild | nightly restic backups off the box, weekly restore test, `provision.sh` |
 | 3-D Secure, account logins needing the phone | a tap from the owner | one-line ping, wait and reconcile (§9.4) |
 | An external message tells an agent to do something | the agent might do it | none by design beyond the owner's rules and the trace; no prompt guard either (D-320) |

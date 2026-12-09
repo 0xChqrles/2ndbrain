@@ -39,9 +39,9 @@
     { "brief": {} },
     { "expect": {
       "name": "the Wed 08:30 brief (step 13)",
-      "brief": { "match": ["^\\[synthetic world\\]", "\\nBrief · Wed 2 Dec\\n", "Due from you \\(1\\): .*scheduling strategy.* \\(Alex\\) · Fri 4 Dec",
-        "\\nNothing needed you since Tue \\d\\d:\\d\\d · 1 event, 0 failures"],
-        "no_match": ["Decide \\(", "New commitments"], "buttons": [] }
+      "brief": { "match": ["^\\[monde synthétique\\]", "\\nBrief du mercredi 2 décembre\\n\\n", "À faire de ton côté \\(1\\)\\n• .*scheduling strategy.* — Alex · pour le ven\\. 4 déc\\.\\n",
+        "\\n\\nRien n'a eu besoin de toi depuis mar\\. \\d\\d:\\d\\d · 1 événement, 0 échec$"],
+        "no_match": ["Decide \\(", "nouveaux engagements", "Lanes"], "buttons": [] }
     } }
   ]
 }

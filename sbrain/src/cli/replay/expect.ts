@@ -296,10 +296,10 @@ export async function checkExpectation(ctx: CheckContext, e: Expectation): Promi
   return out;
 }
 
-/** The daily brief as last shown in the chat: its latest sendMessage or edit (a `Brief · ` text), and its buttons. */
+/** The daily brief as last shown in the chat: its latest sendMessage or edit (a `Brief du ` text), and its buttons. */
 export function latestBrief(tg: TelegramBotMock): { text: string; buttons: string[]; data: string[] } | null {
   const call = tg.calls.filter((c) => (c.method === 'sendMessage' || c.method === 'editMessageText')
-    && /(^|\n)Brief · /.test(String(c.params['text'] ?? ''))).at(-1);
+    && /(^|\n)Brief du /.test(String(c.params['text'] ?? ''))).at(-1);
   if (!call) return null;
   const kb = (call.params['reply_markup'] as { inline_keyboard?: { text: string; callback_data?: string }[][] } | undefined)?.inline_keyboard ?? [];
   return { text: String(call.params['text'] ?? ''), buttons: kb.flat().map((b) => b.text), data: kb.flat().map((b) => b.callback_data ?? '') };

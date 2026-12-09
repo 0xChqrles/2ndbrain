@@ -187,7 +187,7 @@ describe.skipIf(!TEST_DB_URL)('recap cards (S-chat memory, mock Telegram, live d
       SELECT side, dated, status, domain, project_id FROM commitments WHERE text = 'Send the owner the scheduler benchmark numbers'`;
     expect(rows).toEqual([{ side: 'me', dated: true, status: 'open', domain: 'synthetic', project_id: projectId }]);
     const brief = await buildBrief({ sql: db.sql, gate, now: () => new Date() });
-    expect(brief.text).toContain('Due from you (1): Send the owner the scheduler benchmark numbers');
+    expect(brief.text).toContain('📌 À faire de ton côté (1)\n• Send the owner the scheduler benchmark numbers');
   });
 
   it('a single-claim card refuses a stale hash and a decided claim; the card text is deterministic', async () => {

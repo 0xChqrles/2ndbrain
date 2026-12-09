@@ -59,8 +59,8 @@ its row is in the code and tested against fakes (a fake `codex app-server` speak
 fixtures; migrations 0022 and 0023. The owner's no-limits directive of 2026-12-07 (D-315 to D-323, migrations 0024 to
 0028) landed on the same branch and supersedes the plan's reserves, spend caps, session caps, budgets and "waiting
 beats paying": a lane is skipped only when its vendor refuses it, and the Console key ends every Anthropic ladder.
-The Q-reader's move to Sonnet was measured live and rejected (D-314). Its done-when (the brief's `Lanes:` line on live
-lanes, a mission falling over to Codex when Anthropic refuses both plans) needs the owner's live checks listed in
+The Q-reader's move to Sonnet was measured live and rejected (D-314). Its done-when (the `Lanes:` line on live lanes, in
+`sbrain status` and `/status` since the brief stopped printing it, D-358; a mission falling over to Codex when Anthropic refuses both plans) needs the owner's live checks listed in
 `STATUS.md` [UNVERIFIED].
 
 *Step 4b as built (2026-12-08, D-325 to D-352, `docs/plans/step4b-main-agent-memory.md`, branch
@@ -94,7 +94,7 @@ ones below are about capability, capacity and reliability.
 | R13 | A vendor changes subscription terms or pricing again (Anthropic changed it twice in 2026) | H | M | stay inside each vendor's line (§12.1); the pool moves load to other lanes; `claude-api` as fallback | monthly |
 | R14 | Gmail OAuth refresh tokens expire (7 days in Testing mode) | M | M | Personal-mode client; the connector-stale alert | step 5 |
 | R18 | Running the system becomes a job | M | H | one service, four alerts, a five-line weekly report, supervision time measured; the stop condition | weekly |
-| R21 | A runaway agent burns the plan windows or the API budgets | M | M | provider-side caps, the brief's Lanes line, the owner's pause and halt (no reserve or per-lane cap of sbrain's, D-316) | — |
+| R21 | A runaway agent burns the plan windows or the API budgets | M | M | provider-side caps, the Lanes line of `sbrain status` and `/status`, the owner's pause and halt (no reserve or per-lane cap of sbrain's, D-316) | — |
 | R32 | Anthropic restricts always-on use of a subscription ("ordinary, individual usage"), or treats two accounts in rotation as abuse | M | H | one plan at a time instead of rotation (D-247); `claude-api` and Codex absorb load; a lane Anthropic refuses is skipped (D-316) | D-243 |
 | R33 | A lost account (WhatsApp, LinkedIn, Discord, Google) through automation detection | M | M | official APIs where they exist; bridges over unofficial clients (no send caps or recipient restrictions, D-318: the owner accepts the risk) | step 8 |
 | R34 | An agent acts wrongly in the owner's name (bad reply, wrong purchase, deleted data) | M | M | trace, the `done` line on every action, owner rules added after the first surprise, backups, halt (no approval cards or card caps, D-318) | first month |

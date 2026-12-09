@@ -905,8 +905,8 @@ sent to a non-Anthropic base URL.
 > nothing then (D-307). Tests, the replay and the crash harnesses run without a picker (no lane, as before the pool).
 >
 > **As built (D-295, step 4):** `sbrain/src/llmproxy/headroom.ts` is the pool's read model: the picker's inputs
-> (`readPoolInputs`) judged by the picker's code (`metered`: refused windows only, D-316). It gives the daily
-> brief's `Lanes:` line (INTERFACE §11.5), the same text in `sbrain status` and the Telegram `/status`, and alert 3,
+> (`readPoolInputs`) judged by the picker's code (`metered`: refused windows only, D-316). It gives the `Lanes:`
+> line of `sbrain status` and the Telegram `/status` (the daily brief printed it too until D-358), and alert 3,
 > which fires only when every lane of a route's ladder is refused (one condition per set of rungs that could serve);
 > one lane refused is silent. A plan or codex account is judged for the models the route table runs on it, so a window
 > scoped to another model family never marks it refused (D-296).
@@ -1036,7 +1036,8 @@ As in v1.1 §13.5, with two changes: "approval burden" becomes **owner intervent
 corrections, undos), and a new line tracks **lane headroom** (share of hours where every lane of a route's ladder was refused, D-316; it
 waits for the weekly report, D-295).
 *Deferred (step 4, plan B2, D-295):* the lane-headroom history needs samples over time that nothing stores yet; it
-joins the weekly report when that is built. Until then the brief's `Lanes:` line shows each lane's headroom once a day.
+joins the weekly report when that is built. Until then the `Lanes:` line of `sbrain status` and `/status` shows each lane's headroom (the brief
+stores it in its counts, D-358).
 
 ---
 

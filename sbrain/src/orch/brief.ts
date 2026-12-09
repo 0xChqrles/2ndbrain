@@ -1,5 +1,6 @@
 // The daily brief (M3, issue #28; INTERFACE.md §11.5, D-62, D-63; as built: D-190 to D-194). Deterministic: the
-// selection is SQL and the wording a template (no model call, D-190). At most 12 lines, then buttons.
+// selection is SQL and the wording a template (no model call, D-190). French, one item per line, a blank line between
+// sections, sized to fit one Telegram message with its buttons (D-358).
 //
 //   briefTick(deps)        orch's timer: once per owner-local day, at `brief_time` (default 08:30) or as soon as
 //                          a focus, meeting or off span that covers it ends; builds the brief and hands it to the
@@ -13,11 +14,9 @@
 //                          inbound session (D-327), [Confirm k] bulk-confirms the listed bulk-confirmable claims (D-192)
 //
 // What it covers: everything not listed by an earlier brief (claims, asks), the open commitments due within a week
-// or overdue (both sides), and counts since the previous brief. Then the `Lanes:` line (step 4,
-// plan B1, D-295): each Claude plan and codex account (binding window, utilization, reset or refusal) and the API lanes'
-// spend this month, information only (llmproxy/headroom.ts, the picker's own inputs); omitted when nothing
-// was observed, so replay and selftest output stay byte-stable. It replaces the health line's `plan <window> <n>%`.
-// And the `To check:` line (D-346): the items under "## To check" in MEMORY.md and each PROJECT.md at the knowledge
+// or overdue (both sides), and counts since the previous brief. The lanes' headroom (step 4, D-295) is read and stored
+// in the brief's counts but no longer printed (D-358): `sbrain status` and /status show it. The tokens likewise.
+// And the "À vérifier" section (D-346): the items under "## To check" in MEMORY.md and each PROJECT.md at the knowledge
 // repository's HEAD (contradictions the curator could not settle, files it rewrote, a merge that conflicted twice);
 // omitted when there is none. The asks include the unanswered ones the absorb pass found in a source's history
 // (event_stages stage `absorb`, the ASK_WINDOW_DAYS before its activation; D-349), once its pass has ended.
@@ -37,18 +36,21 @@ import { effectiveMode, loadAttention, notify } from './notifier.js';
 import type { Notifier } from './ports.js';
 
 export const DEFAULT_BRIEF_TIME = '08:30';
-/** §11.5: at most 12 lines (the buttons are not lines). */
-export const BRIEF_MAX_LINES = 12;
+/**
+ * The brief's text is at most this long (D-358), so that with the synthetic label and the outcome footer it stays one
+ * Telegram message (TELEGRAM_TEXT_LIMIT, 4096) carrying its buttons.
+ */
+export const BRIEF_TEXT_MAX = 3300;
 /** Commitments due within this many days are listed [ASSUMPTION: a week, so Wed's brief shows Fri's]. */
 export const DUE_HORIZON_DAYS = 7;
-/** Items named per line before "+k more". */
-const PER_LINE = 3;
+/** Items listed per commitment or to-check section before "… et k autres". */
+const PER_LIST = 3;
 /** Items with their own buttons per brief; the rest wait for the next one. */
 const MAX_NEW_COMMITMENTS = 5;
 const MAX_ASKS = 3;
 const MAX_CONFIRMABLE = 10;
-const LINE_MAX = 400;
-const ITEM_TEXT_MAX = 70;
+/** An item's text budget, clipped at a word boundary. */
+const ITEM_TEXT_MAX = 140;
 
 export interface BriefDeps {
   sql: Sql;
@@ -56,9 +58,9 @@ export interface BriefDeps {
   now: Now;
   notifier: Notifier;
   log?: Logger;
-  /** The configured lanes for the Lanes line (serve: the lane picker's); absent: the observed lanes. */
+  /** The configured lanes whose headroom the brief stores (serve: the lane picker's); absent: the observed lanes. */
   lanes?: HeadroomConfig | null;
-  /** The knowledge repository: the "To check" line is read from its HEAD (D-346); absent: no line. */
+  /** The knowledge repository: the "To check" items are read from its HEAD (D-346); absent: none. */
   knowledgeDir?: string | null;
 }
 
@@ -78,7 +80,7 @@ export interface BriefContent {
   now: Date;
   since: Date;
   synthetic: boolean;
-  /** Open commitments, overdue first, then by due date; `follow` = an undated one whose follow-up is due. */
+  /** Open commitments, in commitmentOrder; `follow` = an undated one whose follow-up is due. */
   dueMe: CommitmentLine[];
   dueThem: CommitmentLine[];
   newCommitments: { claimId: string; commitmentId: string | null; text: string; dueAt: Date | null }[];
@@ -98,9 +100,9 @@ export interface BriefContent {
     /** The last time a card or alert reached the owner (null: none since `since`). */
     lastNeeded: Date | null;
   };
-  /** Each lane's headroom (llmproxy/headroom.ts); the Lanes line is omitted when none was observed. */
+  /** Each lane's headroom (llmproxy/headroom.ts): stored in the brief's counts, not printed (D-358). */
   lanes: LaneHeadroom[];
-  /** The "To check" items at the knowledge repository's HEAD (D-346); absent or empty: no line. */
+  /** The "To check" items at the knowledge repository's HEAD (D-346); absent or empty: no section. */
   toCheck?: string[];
 }
 
@@ -119,16 +121,11 @@ interface Marks {
   now: Date;
   since: Date;
   sinceDb: Date;
-  /** The lanes the Lanes line reports (BriefDeps.lanes). */
+  /** The lanes whose headroom the brief stores (BriefDeps.lanes). */
   lanes?: HeadroomConfig | null;
   /** The "To check" items, read from the knowledge repository before the brief's transaction (D-346). */
   toCheck?: string[];
 }
-
-const clip = (s: string, n = ITEM_TEXT_MAX): string => {
-  const t = s.replace(/\s+/g, ' ').trim();
-  return t.length > n ? `${t.slice(0, n - 1)}…` : t;
-};
 
 function isoDate(at: Date, tz: string): string {
   const l = localParts(at, tz);
@@ -181,9 +178,8 @@ export async function selectBrief(sql: Db, m: Marks): Promise<BriefContent> {
     overdue: k.due_at !== null && k.due_at.getTime() < now.getTime(), follow: k.due_at === null });
   const listed = open.filter((k) => !newIds.has(k.id));
   for (const k of listed) domains.add(k.domain);
-  const byOverdue = (a: CommitmentLine, b: CommitmentLine): number => Number(b.overdue) - Number(a.overdue);
-  const dueMe = listed.filter((k) => k.side === 'me').map(line).sort(byOverdue);
-  const dueThem = listed.filter((k) => k.side === 'them').map(line).sort(byOverdue);
+  const dueMe = commitmentOrder(listed.filter((k) => k.side === 'me').map(line));
+  const dueThem = commitmentOrder(listed.filter((k) => k.side === 'them').map(line));
 
   const asks = await sql<{ event_id: string; ask_index: number; who: string | null; text: string | null; reason: string; domain: string }[]>`
     SELECT s.event_id, (a->>'index')::int AS ask_index, au.name AS who,
@@ -220,7 +216,7 @@ export async function selectBrief(sql: Db, m: Marks): Promise<BriefContent> {
         AND kind IN ('system', 'agent')) AS last_needed`;
   const briefedWhat = (await sql<{ what: string | null }[]>`
     SELECT coalesce(n.body->>'what', n.kind) AS what FROM notifications n
-    WHERE n.delivery = 'brief' AND n.briefed_at IS NULL ORDER BY n.created_at, n.id LIMIT 2`).map((r) => clip(r.what ?? '', 50));
+    WHERE n.delivery = 'brief' AND n.briefed_at IS NULL ORDER BY n.created_at, n.id LIMIT 2`).map((r) => clipWords(r.what ?? '', 60));
   // Plan windows reset on real time, like the picker's reads: the wall clock, not the dev sim clock.
   const lanes = await readHeadroom(sql, m.lanes ?? {});
 
@@ -244,7 +240,7 @@ export async function selectBrief(sql: Db, m: Marks): Promise<BriefContent> {
   };
 }
 
-// ─────────────────────────────── wording (a template, D-190) ───────────────────────────────
+// ─────────────────────────────── wording (a template, D-190, D-358) ───────────────────────────────
 
 export interface BriefItem {
   n: number;
@@ -260,8 +256,8 @@ export interface RenderedBrief {
   items: BriefItem[];
 }
 
-const fmt = (tz: string, o: Intl.DateTimeFormatOptions): Intl.DateTimeFormat =>
-  new Intl.DateTimeFormat('en-GB', { timeZone: tz, ...o });
+const fmt = (tz: string, o: Intl.DateTimeFormatOptions, locale = 'en-GB'): Intl.DateTimeFormat =>
+  new Intl.DateTimeFormat(locale, { timeZone: tz, ...o });
 export function dayLabel(at: Date, tz: string): string {
   return fmt(tz, { weekday: 'short', day: 'numeric', month: 'short' }).format(at).replace(',', '');
 }
@@ -269,74 +265,158 @@ export function dayTime(at: Date, tz: string): string {
   return fmt(tz, { weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(at).replace(',', '');
 }
 
-function tokensLabel(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1_000) return `${Math.round(n / 1000)}k`;
-  return String(n);
+/** "sam. 28 nov." in the owner's time zone; the year is added when it is not `thisYear`'s ("mar. 18 mars 2025"). */
+export function jourFr(at: Date, tz: string, thisYear?: Date): string {
+  const year = thisYear !== undefined && fmt(tz, { year: 'numeric' }, 'fr-FR').format(at) !== fmt(tz, { year: 'numeric' }, 'fr-FR').format(thisYear);
+  return fmt(tz, { weekday: 'short', day: 'numeric', month: 'short', ...(year ? { year: 'numeric' } : {}) }, 'fr-FR').format(at);
+}
+/** "mar. 20:14" in the owner's time zone. */
+export function heureFr(at: Date, tz: string): string {
+  return fmt(tz, { weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }, 'fr-FR').format(at);
+}
+/** "mercredi 9 décembre", the heading's date. */
+export function dateLongueFr(at: Date, tz: string): string {
+  return fmt(tz, { weekday: 'long', day: 'numeric', month: 'long' }, 'fr-FR').format(at);
 }
 
-const REASON: Readonly<Record<string, string>> = { unanswered: 'unanswered, from before sbrain', unverified_sender: 'unverified sender', implicit: 'implicit',
-  'addressee:owner_likely': 'probably for you', 'addressee:group': 'to the group', 'addressee:other': 'to someone else' };
-
-/** Lists up to PER_LINE entries, then "+k more". */
-function listed(parts: string[], extra = 0): string {
-  const shown = parts.slice(0, PER_LINE);
-  const more = parts.length - shown.length + extra;
-  return `${shown.join('; ')}${more > 0 ? `; +${more} more` : ''}`;
+/** Whitespace collapsed; past `max` characters, cut at the last word boundary before it, with an ellipsis. */
+export function clipWords(s: string, max = ITEM_TEXT_MAX): string {
+  const t = s.replace(/\s+/g, ' ').trim();
+  if (t.length <= max) return t;
+  const head = t.slice(0, max); // max - 1 characters of text and the ellipsis still fit
+  const cut = head.lastIndexOf(' ', max - 1);
+  const words = cut > 0 ? head.slice(0, cut) : head.slice(0, max - 1); // one word longer than max: no boundary to keep
+  return `${words.replace(/[\s,;:.·—–-]+$/u, '')}…`;
 }
+
+/** French plural for a count (0 and 1 are singular). */
+const plural = (n: number, one: string, many: string): string => `${n} ${n > 1 ? many : one}`;
+
+const REASON: Readonly<Record<string, string>> = { unanswered: "sans réponse, d'avant sbrain", unverified_sender: 'expéditeur non vérifié',
+  implicit: 'implicite', 'addressee:owner_likely': 'sans doute pour toi', 'addressee:group': 'au groupe',
+  'addressee:other': "à quelqu'un d'autre" };
+const CLAIM_KIND: Readonly<Record<string, string>> = { decision: 'décision', preference: 'préférence', question: 'question' };
+
+const MONTH_MS = 30 * 86_400_000;
 
 /**
- * The brief's text and numbered items. Pure. Lines are omitted when empty; there are never more than 12. Items with
- * buttons are numbered `[n]` in the text, and the buttons say the same number.
+ * The order commitments are listed in: overdue first, the most recently due first (so year-old ones fall to the
+ * end); then the upcoming ones by due date; then the undated ones whose follow-up is due. Stable.
+ */
+export function commitmentOrder(ks: readonly CommitmentLine[]): CommitmentLine[] {
+  const rank = (k: CommitmentLine): number => (k.overdue ? 0 : k.follow || k.dueAt === null ? 2 : 1);
+  return [...ks].sort((a, b) => rank(a) - rank(b)
+    || (rank(a) === 0 ? (b.dueAt?.getTime() ?? 0) - (a.dueAt?.getTime() ?? 0) : rank(a) === 1 ? (a.dueAt?.getTime() ?? 0) - (b.dueAt?.getTime() ?? 0) : 0));
+}
+
+const normName = (s: string): string => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+/** Whether an ask's text already names its author in its first words ("Greg (to the channel): …"). */
+function namesWho(text: string, who: string): boolean {
+  const name = normName(who).split(/[^\p{L}\p{N}]+/u).find((w) => w !== '');
+  if (!name) return false;
+  return normName(text).split(/[^\p{L}\p{N}]+/u).filter((w) => w !== '').slice(0, 4).includes(name);
+}
+
+/** A to-check item: a leading ISO date ("2026-12-08: …", after an optional project slug) reads "8 déc. : …". */
+function toCheckText(t: string, now: Date, tz: string): string {
+  const m = /^((?:[\w-]+: )?)(\d{4})-(\d{2})-(\d{2}):\s*/.exec(t.trim());
+  if (!m) return t;
+  const at = new Date(Date.UTC(Number(m[2]), Number(m[3]) - 1, Number(m[4]), 12));
+  if (Number.isNaN(at.getTime())) return t;
+  const sameYear = Number(m[2]) === Number(fmt(tz, { year: 'numeric' }, 'en-GB').format(now));
+  const day = fmt('UTC', { day: 'numeric', month: 'short', ...(sameYear ? {} : { year: 'numeric' }) }, 'fr-FR').format(at);
+  return `${m[1]}${day} : ${t.trim().slice(m[0].length)}`;
+}
+
+/** How much the wording shows: items per commitment and to-check list, and each item's text budget. */
+interface Fit {
+  perList: number;
+  textMax: number;
+}
+/** Tried in order until the brief fits BRIEF_TEXT_MAX: fewer listed items first, then shorter item texts. */
+const FITS: readonly Fit[] = [{ perList: PER_LIST, textMax: ITEM_TEXT_MAX }, { perList: 2, textMax: ITEM_TEXT_MAX },
+  { perList: 1, textMax: ITEM_TEXT_MAX }, { perList: 1, textMax: 100 }, { perList: 1, textMax: 70 }, { perList: 1, textMax: 45 }];
+
+/**
+ * The brief's text and numbered items. Pure, French (D-358): a heading, then one section per kind of item, a blank
+ * line between sections, one item per line; empty sections are omitted. Items with buttons are numbered `n.` at the
+ * start of their line, and the buttons say the same number. The commitment and to-check lists show up to three
+ * items, then "… et k autres"; the whole text fits BRIEF_TEXT_MAX (one Telegram message with its buttons), listing
+ * fewer of those items first, then shorter texts, never a word cut.
  */
 export function renderBrief(b: BriefContent): RenderedBrief {
+  let last: RenderedBrief | null = null;
+  for (const fit of FITS) {
+    last = renderFit(b, fit);
+    if (last.text.length <= BRIEF_TEXT_MAX) return last;
+  }
+  return last as RenderedBrief;
+}
+
+function renderFit(b: BriefContent, fit: Fit): RenderedBrief {
   const tz = b.timeZone;
+  const clip = (s: string): string => clipWords(s, fit.textMax);
   const items: BriefItem[] = [];
   let n = 0;
-  const lines: string[] = [`Brief · ${dayLabel(b.now, tz)}`];
+  const sections: string[][] = [[`Brief du ${dateLongueFr(b.now, tz)}`]];
+  const section = (title: string, count: number, lines: string[]): void => {
+    if (count > 0) sections.push([`${title} (${count})`, ...lines]);
+  };
 
-  const cline = (k: CommitmentLine): string => `${k.overdue ? 'OVERDUE ' : ''}${clip(k.text, 60)}${k.who ? ` (${k.who})` : ''}`
-    + ` · ${k.follow ? 'follow up' : dayLabel(k.dueAt as Date, tz)}`;
-  if (b.dueMe.length > 0) lines.push(`Due from you (${b.dueMe.length}): ${listed(b.dueMe.map(cline))}`);
-  if (b.dueThem.length > 0) lines.push(`Waiting on them (${b.dueThem.length}): ${listed(b.dueThem.map(cline))}`);
-  if (b.newCommitments.length > 0) {
-    const parts = b.newCommitments.map((k) => {
+  const oldBefore = b.now.getTime() - MONTH_MS;
+  const commitments = (ks: readonly CommitmentLine[]): string[] => {
+    const all = commitmentOrder(ks);
+    const shown = all.slice(0, fit.perList);
+    const hidden = all.slice(shown.length);
+    const lines = shown.map((k) => `• ${clip(k.text)}${k.who ? ` — ${k.who}` : ''} · `
+      + `${k.overdue && k.dueAt ? `en retard depuis le ${jourFr(k.dueAt, tz, b.now)}` : k.follow || !k.dueAt ? 'à relancer' : `pour le ${jourFr(k.dueAt, tz, b.now)}`}`);
+    if (hidden.length > 0) {
+      const old = hidden.filter((k) => k.overdue && k.dueAt !== null && k.dueAt.getTime() < oldBefore).length;
+      lines.push(`… et ${plural(hidden.length, 'autre', 'autres')}${old > 0 ? `, dont ${old} en retard de plus d'un mois` : ''}`);
+    }
+    return lines;
+  };
+  const later = (k: number): string[] => (k > 0 ? [`… et ${plural(k, 'autre', 'autres')} aux prochains briefs`] : []);
+
+  section('📌 À faire de ton côté', b.dueMe.length, commitments(b.dueMe));
+  section('⏳ On attend des autres', b.dueThem.length, commitments(b.dueThem));
+  section('✍️ Tes nouveaux engagements, à valider', b.newCommitments.length > 0 ? b.newCommitments.length + b.more.newCommitments : 0, [
+    ...b.newCommitments.map((k) => {
       items.push({ n: ++n, kind: 'new_commitment', claimId: k.claimId, commitmentId: k.commitmentId });
-      return `[${n}] ${clip(k.text, 60)} · ${k.dueAt ? dayLabel(k.dueAt, tz) : 'undated'}`;
-    });
-    lines.push(`New commitments you made (${b.newCommitments.length + b.more.newCommitments}): ${parts.join('; ')}`
-      + `${b.more.newCommitments > 0 ? `; +${b.more.newCommitments} more next time` : ''}`);
-  }
-  if (b.asks.length > 0) {
-    const parts = b.asks.map((a) => {
+      return `${n}. ${clip(k.text)} · ${k.dueAt ? jourFr(k.dueAt, tz, b.now) : 'sans date'}`;
+    }),
+    ...later(b.more.newCommitments)]);
+  section('❓ Demandes peut-être pour toi', b.asks.length > 0 ? b.asks.length + b.more.asks : 0, [
+    ...b.asks.map((a) => {
       items.push({ n: ++n, kind: 'ask', eventId: a.eventId, askIndex: a.askIndex });
-      return `[${n}] ${a.who ?? 'someone'}: "${clip(a.text, 60)}" (${REASON[a.reason] ?? a.reason})`;
-    });
-    lines.push(`Asks that may be for you (${b.asks.length + b.more.asks}): ${parts.join('; ')}${b.more.asks > 0 ? `; +${b.more.asks} more next time` : ''}`);
-  }
-  if (b.confirmable.length > 0) {
-    const parts = b.confirmable.map((c) => {
+      const who = a.who && !namesWho(a.text, a.who) ? `${a.who} : ` : '';
+      return `${n}. ${who}${clip(a.text)} · ${REASON[a.reason] ?? a.reason}`;
+    }),
+    ...later(b.more.asks)]);
+  // Every listed claim is shown: the one button confirms them all.
+  section('✅ À confirmer', b.confirmable.length > 0 ? b.confirmable.length + b.more.confirmable : 0, [
+    ...b.confirmable.map((c) => {
       items.push({ n: ++n, kind: 'confirmable', claimId: c.claimId });
-      return `${c.kind}: ${clip(c.text, 50)}`;
-    });
-    lines.push(`To confirm (${b.confirmable.length}): ${listed(parts, b.more.confirmable)}`);
-  }
+      return `• ${CLAIM_KIND[c.kind] ?? c.kind} : ${clip(c.text)}`;
+    }),
+    ...later(b.more.confirmable)]);
   const toCheck = b.toCheck ?? [];
-  if (toCheck.length > 0) lines.push(`To check (${toCheck.length}): ${listed(toCheck.map((t) => clip(t, 80)))}`);
+  section('🔎 À vérifier', toCheck.length, [...toCheck.slice(0, fit.perList).map((t) => `• ${clip(toCheckText(t, b.now, tz))}`),
+    ...(toCheck.length > fit.perList ? [`… et ${plural(toCheck.length - fit.perList, 'autre', 'autres')}`] : [])]);
+
   const c = b.counts;
+  const what = c.briefedWhat.map((w) => clipWords(w, 60));
   const also = [
-    c.briefed > 0 ? `${c.briefed} held for the brief${c.briefedWhat.length > 0 ? ` (${c.briefedWhat.join('; ')}${c.briefed > c.briefedWhat.length ? '; …' : ''})` : ''}` : null,
-    c.silent > 0 ? `${c.silent} handled silently` : null,
-    c.unrouted > 0 ? `${c.unrouted} unrouted` : null,
+    c.briefed > 0 ? `${c.briefed} ${c.briefed > 1 ? 'notifications gardées' : 'notification gardée'} pour le brief`
+      + `${what.length > 0 ? ` (${what.join(' ; ')}${c.briefed > what.length ? ' ; …' : ''})` : ''}` : null,
+    c.unrouted > 0 ? `${plural(c.unrouted, 'message non classé', 'messages non classés')}` : null,
+    c.silent > 0 ? `${plural(c.silent, 'traité', 'traités')} en silence` : null,
   ].filter((x): x is string => x !== null);
-  if (also.length > 0) lines.push(`Also: ${also.join(' · ')}`);
-  const lanes = lanesText(b.lanes, tz);
-  if (lanes !== null) lines.push(`Lanes: ${lanes}`);
-  const health = [`${c.events} event${c.events === 1 ? '' : 's'}`, `${c.failures} failure${c.failures === 1 ? '' : 's'}`,
-    `${tokensLabel(c.tokens)} plan tokens`].join(', ');
-  lines.push(`Nothing needed you since ${dayTime(c.lastNeeded ?? b.since, tz)} · ${health}`);
-  const text = lines.slice(0, BRIEF_MAX_LINES).map((l) => (l.length > LINE_MAX ? `${l.slice(0, LINE_MAX - 1)}…` : l)).join('\n');
-  return { text, items };
+  if (also.length > 0) sections.push([`Aussi : ${also.join(' · ')}`]);
+  // Lanes and plan tokens are not printed (D-358): `sbrain status` and /status show the lanes.
+  sections.push([`Rien n'a eu besoin de toi depuis ${heureFr(c.lastNeeded ?? b.since, tz)} · `
+    + `${plural(c.events, 'événement', 'événements')}, ${plural(c.failures, 'échec', 'échecs')}`]);
+  return { text: sections.map((s) => s.join('\n')).join('\n\n'), items };
 }
 
 export function briefHash(text: string): Buffer {

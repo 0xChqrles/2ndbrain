@@ -8,7 +8,7 @@ the same script.
 | Path | What |
 |---|---|
 | `deploy/provision.sh` | fresh host → instance (packages, pinned Node 24 and restic, users, database, units, first deploy) |
-| `deploy/deploy.sh` | every later deploy: pull, install, build, the Claude CLI pin (`deploy/claude`), the Codex CLI pin (`deploy/codex`), the Antigravity CLI pin (`deploy/agy`), migrate, restart, selftest |
+| `deploy/deploy.sh` | every later deploy: pull, install, build, the Claude CLI pin (`deploy/claude`), the Codex CLI pin (`deploy/codex`), the Antigravity CLI pin (`deploy/agy`), the WhatsApp sidecar with the pinned Go (`deploy/whatsapp/pin`), migrate, restart, selftest |
 | `deploy/systemd/sbrain.service` | the service: `sbrain serve --connectors` as user `sbrain` |
 | `deploy/systemd/sbrain-{backup,restore-test,heartbeat,nightly}.{service,timer}` | the ops timers |
 | `deploy/tmpfiles.d/sbrain.conf` | `/run/sbrain/halt` (the halt sentinel's directory) |
@@ -113,6 +113,20 @@ Then, as the script prints:
     `knowledge/` (`sudo sbrain absorb status`), a note being edited a few minutes after it stops changing; a note
     deleted in Bear is marked deleted and the memory told. `sudo sbrain status` shows `connector  bear (active): last
     push …` (a closed laptop is no alert).
+11. Optional, your WhatsApp, read-only (D-368, D-369): deploy.sh has built `sbrain-whatsapp` (Go, pinned by
+    `deploy/whatsapp/pin`, into `sbrain/sidecars/whatsapp/bin/`). Run `sudo sbrain whatsapp login` and, on the phone,
+    WhatsApp > Settings > Linked devices > Link a device, then scan the QR code it prints (it renews itself until scanned);
+    or `sudo sbrain whatsapp login --phone 33612345678` (your number, international, digits only) and choose "Link with
+    phone number instead" on the phone, then type the 8-character code. It prints `Linked as +<number>` and the source
+    command: `sudo sbrain source add whatsapp --connector whatsapp --account <number> --domain personal`. A running serve
+    starts the connector within 30 s; the history the phone uploads is absorbed into `knowledge/`, new messages are
+    triaged. sbrain never sends anything on WhatsApp, never marks read and never shows you online. Link once: re-linking
+    often is a ban signal. Open WhatsApp on the phone at least every ~12 days (WhatsApp unlinks a companion after about
+    14 days without the phone; alert 2 warns at 10). `sudo sbrain whatsapp status` shows the link, the connector's state
+    and when the phone was last seen. The device store `secrets/whatsapp.db` (`SBRAIN_WHATSAPP_STORE`) is not backed up:
+    after a restore, or a "logged out" alert, log in again. To stop: `sudo sbrain revoke source whatsapp`, then remove
+    "sbrain" from Linked devices on the phone. When WhatsApp refuses the client as outdated (alert 2), bump whatsmeow in
+    `sbrain/sidecars/whatsapp/go.mod` (`go get go.mau.fi/whatsmeow@latest && go mod tidy`, `go test ./...`) and deploy.
 
 Secrets are plain files readable by the `sbrain` group only (D-226): the service, the CLI and the agent sessions (which
 run as `sbrain`, D-241) read them. They are not in any backup: keep your own copy.
@@ -151,6 +165,7 @@ safe.
 | | |
 |---|---|
 | `sudo sbrain status` | one screen: serve, halt, cards, failed jobs, open alerts, last ops checks, the knowledge sync, connectors, plan windows |
+| `sudo sbrain whatsapp status` | the WhatsApp link: linked or not, the connector's state, the phone last seen |
 | `sudo sbrain knowledge sync` | sync `knowledge/` with `SBRAIN_KNOWLEDGE_REMOTE` now and print what it did |
 | `sudo sbrain halt [reason]` | stop everything now; works with the database or serve down (65–85 ms on the test VM) |
 | `sudo sbrain resume --confirm` | clear the halt (also `/resume` in Telegram or Resume in the web cockpit, D-322) |
@@ -159,7 +174,9 @@ safe.
 **The four alerts** (ARCHITECTURE.md §13.1) are raised by serve's monitor every minute and sent through the notifier:
 1. a dead-lettered job, or a scheduled job that has not succeeded within its window (the dead-man table; the knowledge
    sync with no ok run for an hour);
-2. a connector silent for over 2 minutes, or a Google sign-in Google refused (`sudo sbrain google login <label>`);
+2. a connector silent for over 2 minutes, or a Google sign-in Google refused (`sudo sbrain google login <label>`), or a
+   WhatsApp link not linked, logged out, banned, outdated, replaced or offline for 15 minutes, or your phone not seen by WhatsApp
+   for 10 days;
 3. a halt set by anything but you, or a route whose every lane its vendor refuses (one refused lane is silent: the
    next lane takes the work; sbrain has no reserve and no spend cap, D-316);
 4. a failed backup, restore test, selftest or nightly live run.

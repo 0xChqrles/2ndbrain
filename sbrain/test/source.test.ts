@@ -107,6 +107,15 @@ describe.skipIf(!TEST_DB_URL)('source and route commands (live database)', () =>
       'owner:cli')).toEqual({ ok: false, reason: 'connector_mismatch' });
   });
 
+  it('a WhatsApp source takes the phone number, digits only, a leading + dropped (D-369)', async () => {
+    expect((await run(runSource, ['add', 'wa', '--connector', 'whatsapp', '--account', 'me', '--domain', 'personal'])).code).toBe(64);
+    const r = await run(runSource, ['add', 'wa', '--connector', 'whatsapp', '--account', '+15550100001', '--domain', 'personal']);
+    expect(r.code).toBe(0);
+    const [row] = await db.sql<{ account_ref: string; status: string }[]>`SELECT account_ref, status FROM sources WHERE id = 'wa'`;
+    expect(row).toEqual({ account_ref: '15550100001', status: 'active' });
+    expect(validSetting('muted_conversations', ['whatsapp:120363000000000001@g.us', 'whatsapp:15550100002@s.whatsapp.net'])).toBeNull();
+  });
+
   it('a Telegram source keeps its read scope unless it is given again', async () => {
     await run(runSource, ['add', 'tg-me', '--connector', 'telegram_user', '--account', '5000000001', '--domain', 'personal',
       '--read-scope', '{"channels":["-1001700000002"]}']);

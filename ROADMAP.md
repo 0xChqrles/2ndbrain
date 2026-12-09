@@ -43,7 +43,7 @@ Ordered steps. Each one is usable on its own and ends with something the owner u
 | 7 | **Initiative and retrieval** (1–2 weeks) | pgvector + pg_textsearch + RRF behind `memory_search`; auto-confirmation rules (D-245); agent-written skills; the full heartbeat digest; self-scheduled wake-ups; owner routines in plain language; the "possibly forgotten" brief section. Moved to step 4b and built there: the scope boost (D-336), the shared memory folder (`knowledge/`, auto-memory off, D-337) and the curator (D-346) | the main agent raises something the owner forgot, unprompted, and stays silent when the digest is empty |
 | 8 | **More hands** | Enable Banking for bank accounts; an MCP aggregator (Composio or Pipedream) for the long tail of apps | the main agent triages every channel |
 | 9 | **Missions at full power** | ultracode on; non-code missions for the main agent (compare, buy, book, cancel); cross-vendor review on every code mission | the main agent completes an errand end to end; a code mission lands a PR reviewed by the other vendor |
-| 10 | **Later** | WhatsApp (owner's existing Baileys number, one group per agent) and other networks through bridges; the Mac as a node (`imsg`, real Chrome) (D-248); voice (Twilio FR number + ElevenLabs or Vapi EU) and meetings (transcript import first); remote workers; spec and decision-log cleanup of v1.1 leftovers | as the owner's use asks |
+| 10 | **Later** | WhatsApp sending, and the agents' own number (the owner's existing Baileys number, one group per agent; the owner's account is read since D-368) and other networks through bridges; the Mac as a node (`imsg`, real Chrome) (D-248); voice (Twilio FR number + ElevenLabs or Vapi EU) and meetings (transcript import first); remote workers; spec and decision-log cleanup of v1.1 leftovers | as the owner's use asks |
 
 *Step 2 as built (2026-12-05, D-249 to D-284, `docs/plans/step2-unblock.md`; merged in PR #82 on 2026-12-07):*
 everything in its row is in the code and tested against mocks and recorded fixtures; there were no RLS policies to
@@ -93,6 +93,12 @@ reconcile. Tested against scripted accounts; its done-when (a reply to an email 
 crash; tomorrow's meetings prepared) needs the owner's Google Cloud project, two sign-ins and the live checks listed in
 `STATUS.md` [UNVERIFIED]. Not built: attachments of emails (named, not downloaded), Gmail push (Pub/Sub), IMAP/JMAP.
 
+*WhatsApp, read-only (2026-12-09, D-368, D-369, branch `source-whatsapp`, not deployed):* pulled forward from step 10
+by the owner. The owner's personal number is linked as a companion device through whatsmeow (a Go sidecar,
+`sbrain/sidecars/whatsapp`) and read: one-to-one and group chats, history at the first link (absorbed), live messages
+triaged like Telegram; nothing is ever sent. Tested with `go test` and against a fake sidecar; linking and reading a
+real account are the owner's live checks in `STATUS.md` [UNVERIFIED]. Sending stays step 10, behind a new decision.
+
 **Stop condition (kept from v1.1, R18):** if two consecutive weeks of running or supervising the system cost more than
 they return, stop and simplify.
 
@@ -114,7 +120,7 @@ ones below are about capability, capacity and reliability.
 | R18 | Running the system becomes a job | M | H | one service, four alerts, a five-line weekly report, supervision time measured; the stop condition | weekly |
 | R21 | A runaway agent burns the plan windows or the API budgets | M | M | provider-side caps, the Lanes line of `sbrain status` and `/status`, the owner's pause and halt (no reserve or per-lane cap of sbrain's, D-316) | — |
 | R32 | Anthropic restricts always-on use of a subscription ("ordinary, individual usage"), or treats two accounts in rotation as abuse | M | H | one plan at a time instead of rotation (D-247); `claude-api` and Codex absorb load; a lane Anthropic refuses is skipped (D-316) | D-243 |
-| R33 | A lost account (WhatsApp, LinkedIn, Discord, Google) through automation detection | M | M | official APIs where they exist; bridges over unofficial clients (no send caps or recipient restrictions, D-318: the owner accepts the risk) | step 8 |
+| R33 | A lost account (WhatsApp, LinkedIn, Discord, Google) through automation detection | M | M | official APIs where they exist; bridges over unofficial clients (no send caps or recipient restrictions, D-318: the owner accepts the risk); WhatsApp read-only on whatsmeow, linked once, backoff on reconnect, a current whatsmeow, alerts on ban, outdated client and phone unseen (D-368: about 1.5–4 %/yr temporary ban, 0.25–1 %/yr permanent [ASSUMPTION]) | step 8; WhatsApp built |
 | R34 | An agent acts wrongly in the owner's name (bad reply, wrong purchase, deleted data) | M | M | trace, the `done` line on every action, owner rules added after the first surprise, backups, halt (no approval cards or card caps, D-318) | first month |
 | R35 | Bot protection blocks the agent on key sites (Amazon, banks, administrations) | H | M | Browser Use Cloud with residential proxies and persistent profiles; a Mac node later if that is not enough (D-248) | step 6(a) |
 | R36 | 3-D Secure friction makes purchases slower than doing them by hand | M | L | small amounts pass often without a challenge; one-tap ping; measured in the purchase pilot | step 6(b) |

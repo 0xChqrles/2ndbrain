@@ -1,6 +1,6 @@
 # Status
 
-_Last updated: 2026-12-09 (spec v2; step 5 "Email and calendar" built, D-364 to D-367; the owner's Claude.ai and ChatGPT data exports imported and absorbed, D-362, D-363; the owner's Bear notes as a source, D-360; the daily brief lists only what is for the owner, D-359; the daily brief readable, in French, D-358; knowledge/ synced with the owner's private remote, D-357; §16 step 2 merged, step 3 in progress on the owner's VPS, step 4 "Engine pool" and step 4b "Memory and sessions" built, waiting for the owner's live checks; next: step 5)_
+_Last updated: 2026-12-09 (spec v2; WhatsApp read-only on the owner's number, D-368, D-369; step 5 "Email and calendar" built, D-364 to D-367; the owner's Claude.ai and ChatGPT data exports imported and absorbed, D-362, D-363; the owner's Bear notes as a source, D-360; the daily brief lists only what is for the owner, D-359; the daily brief readable, in French, D-358; knowledge/ synced with the owner's private remote, D-357; §16 step 2 merged, step 3 in progress on the owner's VPS, step 4 "Engine pool" and step 4b "Memory and sessions" built, waiting for the owner's live checks; next: step 5)_
 
 ## Phase: M0–M4 built (MVP) → spec v2, efficiency first (2026-12-04) → §16 step 2 "Unblock" merged (PR #82) → step 3 "Real VPS" in progress → step 4 "Engine pool" built → step 4b "Memory and sessions" built → step 5 "Email and calendar" next
 
@@ -25,6 +25,27 @@ _Last updated: 2026-12-09 (spec v2; step 5 "Email and calendar" built, D-364 to 
 **Next: the owner's Google Cloud project and sign-ins for step 5 (built, below), then step 6.** In parallel, the owner finishes step 3 (the VPS is being
 provisioned, Q4; Tailscale and deploy per `deploy/README.md`) and runs the live checks of steps 2, 4 and 4b below
 there, on the real accounts. Step 4b ships as one PR from branch `main-agent-memory`.
+
+### WhatsApp, read-only (built 2026-12-09 on branch `source-whatsapp`; D-368, D-369)
+
+The owner's personal WhatsApp number is linked as a companion device through whatsmeow and read; nothing is ever sent
+(no message, reaction, read receipt, presence or typing; the companion is never "online"). A Go sidecar,
+`sbrain/sidecars/whatsapp` (`sbrain-whatsapp`, pinned `go.mod`, static build), does the WhatsApp side; serve runs it
+as the `whatsapp` connector's child (registered for halt) and stores what it hands over, acknowledging each batch only
+after its commit, so WhatsApp's server redelivers whatever a crash or a halt cut off. One-to-one and group chats, text,
+captions, quotes, mentions, edits, revokes; files as metadata only. `thread_key` is the chat JID; the owner's own
+messages (from any of their devices) are `out`. The history the phone uploads at the first link is absorbed (D-348);
+live messages are routed and triaged like Telegram, and an ask reaches the main agent, which can only tell the owner
+what to answer. `sbrain status` has a `whatsapp` line; alert 2 fires when the link is not linked, logged out, banned,
+outdated, replaced or offline for 15 minutes, and when the phone was not seen for 10 days (WhatsApp unlinks companions
+after about 14). deploy.sh installs the pinned Go (`deploy/whatsapp/pin`) and builds the sidecar. Risk accepted by the
+owner, read-only: about half of whatsmeow's read+send numbers (3–8 %/yr temporary ban, 0.5–2 %/yr permanent;
+judgement, no published data). Tests: `go test` in the sidecar (conversion, history, the wire, backoff, no sending
+call), `test/whatsapp.test.ts` (normalizer, dedup, routing with history absorbed, the connector on a fake sidecar: acks
+after commit, halt within a second, logged out, ban, wrong account; the built sidecar on an empty store).
+**Owner's live check:** deploy, `sudo sbrain whatsapp login` (or `--phone <number>`), scan or type the code, run the
+`source add` it prints, then: the history absorbed, a message sent to you appears in the pipeline, your phone shows no
+blue ticks and stays notified, `sudo sbrain whatsapp status` and `sudo sbrain status` show it connected.
 
 ### Step 5, "Email and calendar" (built 2026-12-09 on branch `source-google`; D-364 to D-367; migration 0047)
 

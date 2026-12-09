@@ -1,0 +1,77 @@
+{
+  "_comment": "Made-up WhatsApp records as sbrain-whatsapp run prints them (a `msg` line each): numbers in the reserved +1 555 01xx range, invented names and texts. The owner is 15550100001.",
+  "direct-in": {
+    "t": "msg", "v": 1, "via": "live", "owner": "15550100001",
+    "chat": { "jid": "15550100002@s.whatsapp.net", "kind": "user", "name": "Alice Example" },
+    "id": "3EB0A1B2C3D4E5F60001", "ts": 1796115600, "from_me": false,
+    "sender": { "jid": "15550100002@s.whatsapp.net", "name": "Alice Example", "push_name": "Ali", "device": 0 },
+    "kind": "message", "text": "can you send me the deck by friday?"
+  },
+  "direct-out": {
+    "t": "msg", "v": 1, "via": "live", "owner": "15550100001",
+    "chat": { "jid": "15550100002@s.whatsapp.net", "kind": "user", "name": "Alice Example" },
+    "id": "3A9F00000000000000000001", "ts": 1796115700, "from_me": true,
+    "sender": { "jid": "15550100001@s.whatsapp.net", "device": 0 },
+    "kind": "message", "text": "sure, I'll send it thursday"
+  },
+  "group-mention-reply": {
+    "t": "msg", "v": 1, "via": "live", "owner": "15550100001",
+    "chat": { "jid": "120363000000000001@g.us", "kind": "group", "name": "Runtime core" },
+    "id": "3EB0A1B2C3D4E5F60002", "ts": 1796115800, "from_me": false,
+    "sender": { "jid": "15550100003@s.whatsapp.net", "push_name": "Bob B.", "name": "Bob B.", "device": 2 },
+    "kind": "message", "text": "@15550100001 is the release still on for monday?",
+    "quoted": { "id": "3EB0A1B2C3D4E5F60000", "sender": "15550100001@s.whatsapp.net", "text": "release planned monday" },
+    "mentions": ["15550100001@s.whatsapp.net"], "mentions_owner": true
+  },
+  "voice-note": {
+    "t": "msg", "v": 1, "via": "live", "owner": "15550100001",
+    "chat": { "jid": "15550100002@s.whatsapp.net", "kind": "user", "name": "Alice Example" },
+    "id": "3EB0A1B2C3D4E5F60003", "ts": 1796115900, "from_me": false,
+    "sender": { "jid": "15550100002@s.whatsapp.net", "name": "Alice Example", "device": 0 },
+    "kind": "message", "text": "",
+    "media": { "type": "voice", "mime": "audio/ogg; codecs=opus", "size": 20480, "seconds": 42 }
+  },
+  "forwarded-doc": {
+    "t": "msg", "v": 1, "via": "live", "owner": "15550100001",
+    "chat": { "jid": "120363000000000001@g.us", "kind": "group", "name": "Runtime core" },
+    "id": "3EB0A1B2C3D4E5F60004", "ts": 1796116000, "from_me": false,
+    "sender": { "jid": "900000000000007@lid", "push_name": "Dana", "name": "Dana", "device": 0 },
+    "kind": "message", "text": "the plan, fyi", "forwarded": true,
+    "media": { "type": "document", "mime": "application/pdf", "size": 48213, "name": "q4-plan.pdf" }
+  },
+  "sticker": {
+    "t": "msg", "v": 1, "via": "live", "owner": "15550100001",
+    "chat": { "jid": "15550100002@s.whatsapp.net", "kind": "user", "name": "Alice Example" },
+    "id": "3EB0A1B2C3D4E5F60005", "ts": 1796116100, "from_me": false,
+    "sender": { "jid": "15550100002@s.whatsapp.net", "name": "Alice Example", "device": 0 },
+    "kind": "message", "text": "", "media": { "type": "sticker", "mime": "image/webp" }
+  },
+  "edit": {
+    "t": "msg", "v": 1, "via": "live", "owner": "15550100001",
+    "chat": { "jid": "15550100002@s.whatsapp.net", "kind": "user", "name": "Alice Example" },
+    "id": "3EB0A1B2C3D4E5F60099", "ts": 1796115660, "from_me": false,
+    "sender": { "jid": "15550100002@s.whatsapp.net", "name": "Alice Example", "device": 0 },
+    "kind": "edit", "text": "can you send me the deck by thursday?", "target": "3EB0A1B2C3D4E5F60001", "edit_ts": 1796115660
+  },
+  "revoke": {
+    "t": "msg", "v": 1, "via": "live", "owner": "15550100001",
+    "chat": { "jid": "15550100002@s.whatsapp.net", "kind": "user", "name": "Alice Example" },
+    "id": "3EB0A1B2C3D4E5F6009A", "ts": 1796116200, "from_me": false,
+    "sender": { "jid": "15550100002@s.whatsapp.net", "name": "Alice Example", "device": 0 },
+    "kind": "revoke", "text": "", "target": "3EB0A1B2C3D4E5F60003"
+  },
+  "reaction": {
+    "t": "msg", "v": 1, "via": "live", "owner": "15550100001",
+    "chat": { "jid": "15550100002@s.whatsapp.net", "kind": "user", "name": "Alice Example" },
+    "id": "3EB0A1B2C3D4E5F6009B", "ts": 1796116300, "from_me": false,
+    "sender": { "jid": "15550100002@s.whatsapp.net", "name": "Alice Example", "device": 0 },
+    "kind": "reaction", "text": "👍", "target": "3A9F00000000000000000001"
+  },
+  "history-old": {
+    "t": "msg", "v": 1, "via": "history", "owner": "15550100001",
+    "chat": { "jid": "15550100004@s.whatsapp.net", "kind": "user", "name": "Carol Example" },
+    "id": "3EB0A1B2C3D4E5F60010", "ts": 1764000000, "from_me": false,
+    "sender": { "jid": "15550100004@s.whatsapp.net", "name": "Carol Example", "device": 0 },
+    "kind": "message", "text": "could you introduce me to your accountant?"
+  }
+}

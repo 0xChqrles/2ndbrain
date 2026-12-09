@@ -3,7 +3,7 @@
 // harness, src/cli/replay.ts), `eval` (the eval suites, src/cli/eval.ts), `attach` (the owner's Lead session,
 // src/cli/attach.ts), `project` (real repos, src/cli/project.ts), `knowledge migrate` (src/harness/knowledge.ts), `knowledge sync` (src/ops/knowledge-sync.ts),
 // `export` / `import` / `forget` (memory operations, src/cli/memory-ops.ts), `source` / `route` (real sources and
-// conversation rules, src/cli/source.ts), `topics` (the cockpit's forum topics, src/cli/topics.ts) and the ops
+// conversation rules, src/cli/source.ts), `bear ingest` (the Bear pusher's server end, src/cli/bear.ts), `topics` (the cockpit's forum topics, src/cli/topics.ts) and the ops
 // commands (src/cli/ops.ts).
 
 import { createLogger } from '../core/log.js';
@@ -84,11 +84,13 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             and after each commit; the owner's edits win a conflict, D-357)
            knowledge migrate   move the step-2 dossiers pro/LEAD.md and perso/LEAD.md of the knowledge repository to
                             topics/work.md and topics/personal.md (git mv and one commit; a second run moves nothing)
-           source add <id> --connector slack|telegram_user --account <ref> --domain work|personal [--scope <s>]
+           source add <id> --connector slack|telegram_user|bear --account <ref> --domain work|personal [--scope <s>]
                             register a real source (D-260): its events are triaged; scope project:<name>
                             (default: main). source list: every source
            route set <conversation> main|project:<name>|mute | clear <conversation> | list
                             route one real conversation (D-326); mute: stored, never triaged (D-262)
+           bear ingest <source>   the server end of the Bear pusher on the Mac (D-360, deploy/mac/README.md): stores
+                            the changed notes it pipes on stdin, idempotently, and prints {"ok":true,…}
            absorb migrate [--dry-run] [--activated-at <iso>] [--source <id>] | status   move the queued Q-reads
                             of history to the absorb pass, paused until it ends (D-350; deploy/README.md runbook)
            codex login <account> | status   the codex lane's ChatGPT accounts (plan C9, D-303): login makes
@@ -174,6 +176,8 @@ export const main: EntryMain = async (argv) => {
       return runSourceCommand(command, argv.slice(1));
     case 'absorb':
       return runAbsorbCommand(argv.slice(1));
+    case 'bear':
+      return runBearCommand(argv.slice(1));
     case 'knowledge':
       return runKnowledgeCommand(argv.slice(1));
     case 'topics':
@@ -511,6 +515,24 @@ async function runSourceCommand(command: 'source' | 'route', argv: readonly stri
       return fetchSlackWebApi({ userToken: await readCredential('slack-user-token', cfg), maxRetries: 1 }).authTest();
     };
     return await (command === 'source' ? runSource(argv, sql, io, { slackAuth }) : runRoute(argv, sql, io));
+  } finally {
+    await sql.end();
+  }
+}
+
+async function runBearCommand(argv: readonly string[]): Promise<number> {
+  const { BEAR_USAGE, runBear } = await import('./bear.js');
+  if (argv.length === 0 || argv[0] === 'help') {
+    process.stdout.write(`${BEAR_USAGE}\n`);
+    return argv.length === 0 ? 64 : 0;
+  }
+  const { loadInstanceConfig, readCredential } = await import('../core/config.js');
+  const { createPool } = await import('../core/db.js');
+  const cfg = loadInstanceConfig();
+  const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_conn', max: 2 });
+  try {
+    return await runBear(argv, { sql, dataDir: cfg.dataDir, stdin: process.stdin,
+      io: { out: (l) => process.stdout.write(`${l}\n`), err: (l) => process.stderr.write(`${l}\n`) } });
   } finally {
     await sql.end();
   }

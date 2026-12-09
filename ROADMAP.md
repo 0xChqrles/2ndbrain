@@ -75,6 +75,10 @@ recorded live on 2026-12-08 (D-351); on the owner's instance it needs the live c
 step 7's memory part forward (the scope boost, the shared memory folder, the curator); step 7 keeps hybrid retrieval
 and initiative.
 
+*A source outside the steps, the owner's Bear notes (built 2026-12-09 on branch `source-bear`, D-360, D-361; migration
+0046):* a pusher on the Mac sends the notes that changed every minute over ssh, and every note is absorbed into
+`knowledge/`. It needs the VPS (step 3) and the owner's install on the Mac (`deploy/mac/README.md`) [UNVERIFIED live].
+
 **Stop condition (kept from v1.1, R18):** if two consecutive weeks of running or supervising the system cost more than
 they return, stop and simplify.
 

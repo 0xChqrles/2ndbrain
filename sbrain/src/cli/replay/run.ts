@@ -20,6 +20,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { dirname, join } from 'node:path';
+import { liveCount } from '../../core/children.js';
 import { OffsetClock, parseOffset } from '../../core/clock.js';
 import type { Sql } from '../../core/db.js';
 import type { Logger } from '../../core/log.js';
@@ -324,7 +325,9 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
         const [r] = await sql`
           SELECT 1 FROM runs r JOIN events e ON e.id = r.trigger_ref
           WHERE r.trigger_kind = 'inbound' AND r.status = 'running' AND e.source_id = 'sim' AND e.object_key = ${n.objectKey}`;
-        if (r) return;
+        // Running, and its child spawned: the run row is written before the session opens and its turn starts, so a halt
+        // right after the row alone can land before there is a child to kill (seen under CI load).
+        if (r && liveCount() > 0) return;
         if (Date.now() > end) throw new ReplayAbort(`no inbound session started ${Math.round(timeout / 1000)} s after ${what}`);
         await sleep(20);
       }

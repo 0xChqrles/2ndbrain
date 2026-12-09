@@ -9,8 +9,8 @@ import type { JsonObject } from '../core/hash.js';
 import { audit } from './gateway.js';
 
 export const SourceId = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/);
-/** The connectors `sbrain conn` / `serve --connectors` can run (the sim source is a migration seed). */
-export const SOURCE_CONNECTORS = ['slack', 'telegram_user'] as const;
+/** The connectors a source can name: `sbrain conn` / `serve --connectors` run slack and telegram_user; a bear source is pushed from the Mac (`sbrain bear ingest`, D-360); the sim source is a migration seed. */
+export const SOURCE_CONNECTORS = ['slack', 'telegram_user', 'bear'] as const;
 export const SourceConnector = z.enum(SOURCE_CONNECTORS);
 export const SourceDomain = z.enum(['work', 'personal', 'synthetic']);
 const ScopeValue = z.string().regex(/^project:[a-z0-9][a-z0-9_-]{0,31}$/);
@@ -18,7 +18,10 @@ const ScopeValue = z.string().regex(/^project:[a-z0-9][a-z0-9_-]{0,31}$/);
 export const AddSourceInput = z.strictObject({
   id: SourceId,
   connector: SourceConnector,
-  /** Slack: `<team id>/<user id>`; telegram_user: the owner's Telegram user id (what the connector checks). */
+  /**
+   * Slack: `<team id>/<user id>`; telegram_user: the owner's Telegram user id (what the connector checks); bear: a label
+   * for the Mac (`mac`), part of every note's key.
+   */
   accountRef: z.string().min(1).max(200),
   domain: SourceDomain,
   /** Null: the domain's default, `main` for every domain (D-326). */

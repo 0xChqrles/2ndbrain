@@ -255,6 +255,8 @@ Owner-tunable settings are deliberately **not** in signed git policy. The owner-
   `knowledge/MEMORY.md` and each `projects/<slug>/PROJECT.md` at the repository's HEAD (a project's prefixed by its
   slug): contradictions the knowledge curator could not settle, files it rewrote, a night whose merge conflicted twice
   (MEMORY.md §8.5). Omitted when there is none. The owner (or an agent) clears an item by editing the file.
+  *Removed by D-370:* the items were the curator's notes for the agents (English, third person, cut at the first line),
+  and the owner could not tell what they were about. They stay in the files for the agents; the brief no longer lists them.
   **As built for step 4b (D-349):** the asks section (`❓ Demandes peut-être pour toi` since D-358) also lists the unanswered asks the absorb pass
   found in a source's history (from the 30 days before its activation; reason `sans réponse, d'avant sbrain`), in
   the first brief after the source's pass has ended; `[Je m'en occupe n]` hands one to an inbound session like any other
@@ -278,9 +280,9 @@ Owner-tunable settings are deliberately **not** in signed git policy. The owner-
   • <text> — <who> · en retard depuis le ven. 2 oct.
   … et 6 autres, dont 4 en retard de plus d'un mois
 
-  ✍️ Tes nouveaux engagements, à valider (3)
-  1. <text> · sans date
-  2. <text> · mar. 8 déc.
+  ✍️ Tes nouveaux engagements, à valider (2)
+  1. <text> · jeu. 10 déc.
+  2. <text> · ven. 11 déc.
 
   ❓ Demandes peut-être pour toi (42)
   4. <who> : <text> · sans réponse, d'avant sbrain
@@ -288,9 +290,6 @@ Owner-tunable settings are deliberately **not** in signed git policy. The owner-
 
   ✅ À confirmer (k)
   • décision : <text>
-
-  🔎 À vérifier (2)
-  • 8 déc. : <text>
 
   Aussi : 1 notification gardée pour le brief (<what>) · 265 messages non classés · 3 traités en silence
 
@@ -309,7 +308,9 @@ Owner-tunable settings are deliberately **not** in signed git policy. The owner-
     the end), then the upcoming ones by due date (`pour le <jour>`), then the undated ones whose follow-up is due
     (`à faire`; `à relancer` until D-359). Up to three per section, then `… et k autres`, with
     `, dont j en retard de plus d'un mois` when some of the hidden ones are more than 30 days overdue. Nothing is
-    dropped from the data, only from what is listed; the same for the to-check items.
+    dropped from the data, only from what is listed. **Since D-370:** a new commitment caught in the owner's own
+    message is listed under `Tes nouveaux engagements` only when it is dated and its day has not passed, and one still
+    unconfirmed whose day has passed is not listed as late in `À faire`: both stay recorded for the main agent.
   - **Numbered items** keep their numbers, caps and buttons (`MAX_NEW_COMMITMENTS` 5, `MAX_ASKS` 3, `MAX_CONFIRMABLE` 10,
     callback data `v5` unchanged): `n.` starts their line; the rest wait (`… et k autres aux prochains briefs`). Every
     listed bulk-confirmable claim is shown, since its one button confirms them all. Ask reasons and claim kinds are in

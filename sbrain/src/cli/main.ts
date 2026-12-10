@@ -351,7 +351,7 @@ async function runBriefCommand(argv: readonly string[]): Promise<number> {
     }
     const { instanceHeadroomConfig } = await import('../llmproxy/headroom.js');
     return await runBrief(argv, sql, { registry: gateRegistry(), timeZone: 'UTC' }, clock.now, (l) => process.stdout.write(`${l}\n`),
-      await instanceHeadroomConfig(cfg), cfg.knowledgeDir);
+      await instanceHeadroomConfig(cfg));
   } finally {
     await sql.end();
   }

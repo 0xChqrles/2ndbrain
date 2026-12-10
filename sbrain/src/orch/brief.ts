@@ -17,9 +17,10 @@
 // week or overdue, and counts since the previous brief. Other people's commitments (side 'them') stay tracked for the
 // main agent but are not listed (D-359). The lanes' headroom (step 4, D-295) is read and stored
 // in the brief's counts but no longer printed (D-358): `sbrain status` and /status show it. The tokens likewise.
-// And the "À vérifier" section (D-346): the items under "## To check" in MEMORY.md and each PROJECT.md at the knowledge
-// repository's HEAD (contradictions the curator could not settle, files it rewrote, a merge that conflicted twice);
-// omitted when there is none. The asks include the unanswered ones the absorb pass found in a source's history
+// The knowledge curator's "## To check" items (D-346) are not listed (D-370): they were notes for the agents, unreadable
+// to the owner. A new commitment of the owner is listed only when it is dated and its day has not passed, and an
+// unconfirmed one whose day passed is not listed as late (D-370): a promise caught in passing in a chat is usually kept
+// on the spot. The asks include the unanswered ones the absorb pass found in a source's history
 // (event_stages stage `absorb`, the ASK_WINDOW_DAYS before its activation; D-349), once its pass has ended. And
 // "Aujourd'hui" (D-366): the rest of today's meetings from the Google calendars (orch/calendar.ts), first.
 
@@ -33,7 +34,6 @@ import { bulkConfirmable, confirmClaims, rejectClaims } from '../gate/claims.js'
 import type { GateDeps } from '../gate/gateway.js';
 import { addDays, localParts, zonedTime } from './deadline.js';
 import { agenda, localDay, withWhom } from './calendar.js';
-import { toCheckAtHead } from './knowledge.js';
 import { enqueueInbound } from './stages.js';
 import { effectiveMode, loadAttention, notify } from './notifier.js';
 import type { Notifier } from './ports.js';
@@ -46,7 +46,7 @@ export const DEFAULT_BRIEF_TIME = '08:30';
 export const BRIEF_TEXT_MAX = 3300;
 /** Commitments due within this many days are listed [ASSUMPTION: a week, so Wed's brief shows Fri's]. */
 export const DUE_HORIZON_DAYS = 7;
-/** Items listed per commitment or to-check section before "… et k autres". */
+/** Items listed per commitment section before "… et k autres". */
 const PER_LIST = 3;
 /** Items with their own buttons per brief; the rest wait for the next one. */
 const MAX_NEW_COMMITMENTS = 5;
@@ -63,15 +63,13 @@ export interface BriefDeps {
   log?: Logger;
   /** The configured lanes whose headroom the brief stores (serve: the lane picker's); absent: the observed lanes. */
   lanes?: HeadroomConfig | null;
-  /** The knowledge repository: the "To check" items are read from its HEAD (D-346); absent: none. */
-  knowledgeDir?: string | null;
 }
 
 /** The brief's deps from orch's. */
 export function briefDeps(d: { sql: Sql; gate: GateDeps; now: Now; steps: { notifier: Notifier }; log?: Logger;
-  picker?: { pool: HeadroomConfig } | null; knowledgeDir?: string | null }): BriefDeps {
+  picker?: { pool: HeadroomConfig } | null }): BriefDeps {
   return { sql: d.sql, gate: d.gate, now: d.now, notifier: d.steps.notifier, ...(d.log ? { log: d.log } : {}),
-    ...(d.picker ? { lanes: d.picker.pool } : {}), ...(d.knowledgeDir ? { knowledgeDir: d.knowledgeDir } : {}) };
+    ...(d.picker ? { lanes: d.picker.pool } : {}) };
 }
 
 // ─────────────────────────────── content ───────────────────────────────
@@ -104,8 +102,6 @@ export interface BriefContent {
   };
   /** Each lane's headroom (llmproxy/headroom.ts): stored in the brief's counts, not printed (D-358). */
   lanes: LaneHeadroom[];
-  /** The "To check" items at the knowledge repository's HEAD (D-346); absent or empty: no section. */
-  toCheck?: string[];
   /** Today's meetings not over yet (D-366), in order; absent or empty: no section. */
   today?: TodayLine[];
 }
@@ -137,8 +133,6 @@ interface Marks {
   sinceDb: Date;
   /** The lanes whose headroom the brief stores (BriefDeps.lanes). */
   lanes?: HeadroomConfig | null;
-  /** The "To check" items, read from the knowledge repository before the brief's transaction (D-346). */
-  toCheck?: string[];
 }
 
 function isoDate(at: Date, tz: string): string {
@@ -167,10 +161,13 @@ export async function selectBrief(sql: Db, m: Marks): Promise<BriefContent> {
   const { now, timeZone: tz } = m;
   const domains = new Set<string>();
 
+  const startOfToday = endOfLocalDay(now, tz, -1);
+  // Only the dated ones whose day has not passed (D-370): an undated promise caught in a chat ("je demande à Abdel")
+  // is usually kept on the spot, and one whose day passed is done or moot. They stay recorded for the main agent.
   const newCommitments = await sql<{ id: string; commitment_id: string | null; text: string; due_at: Date | null; domain: string }[]>`
-    SELECT c.id, k.id AS commitment_id, c.text, k.due_at, c.domain FROM claims c LEFT JOIN commitments k ON k.claim_id = c.id
+    SELECT c.id, k.id AS commitment_id, c.text, k.due_at, c.domain FROM claims c JOIN commitments k ON k.claim_id = c.id
     WHERE c.kind = 'commitment' AND c.status = 'observed' AND c.origin = 'owner' AND upper_inf(c.recorded)
-      AND coalesce(c.attrs->>'side', 'me') = 'me'
+      AND coalesce(c.attrs->>'side', 'me') = 'me' AND k.due_at IS NOT NULL AND k.due_at >= ${startOfToday}
       AND NOT EXISTS (SELECT 1 FROM brief_items i WHERE i.claim_id = c.id)
     ORDER BY c.created_at, c.id`;
   const newIds = new Set(newCommitments.map((c) => c.commitment_id).filter((x): x is string => x !== null));
@@ -187,6 +184,9 @@ export async function selectBrief(sql: Db, m: Marks): Promise<BriefContent> {
                     k.counterparty_text) AS who
     FROM commitments k LEFT JOIN entities cp ON cp.id = k.counterparty_id
     WHERE k.status IN ('open', 'overdue') AND k.side = 'me'
+      -- An unconfirmed promise caught in a chat whose day has passed is not listed as late (D-370).
+      AND NOT (k.due_at IS NOT NULL AND k.due_at < ${startOfToday}
+               AND EXISTS (SELECT 1 FROM claims c WHERE c.id = k.claim_id AND c.status = 'observed'))
       AND ((k.due_at IS NOT NULL AND k.due_at < ${horizon}) OR (k.due_at IS NULL AND k.followup_at IS NOT NULL AND k.followup_at < ${today}))
     ORDER BY coalesce(k.due_at, k.followup_at), k.id`;
   const line = (k: (typeof open)[number]): CommitmentLine => ({ commitmentId: k.id, text: k.text, who: k.who, dueAt: k.due_at,
@@ -256,7 +256,6 @@ export async function selectBrief(sql: Db, m: Marks): Promise<BriefContent> {
       events: c?.events ?? 0, failures: c?.failures ?? 0, tokens: Number(c?.tokens ?? 0),
       lastNeeded: c?.last_needed ?? null },
     lanes,
-    ...(m.toCheck && m.toCheck.length > 0 ? { toCheck: m.toCheck } : {}),
     ...(meetings.length > 0 ? { today: meetings } : {}),
   };
 }
@@ -337,18 +336,7 @@ function namesWho(text: string, who: string): boolean {
   return normName(text).split(/[^\p{L}\p{N}]+/u).filter((w) => w !== '').slice(0, 4).includes(name);
 }
 
-/** A to-check item: a leading ISO date ("2026-12-08: …", after an optional project slug) reads "8 déc. : …". */
-function toCheckText(t: string, now: Date, tz: string): string {
-  const m = /^((?:[\w-]+: )?)(\d{4})-(\d{2})-(\d{2}):\s*/.exec(t.trim());
-  if (!m) return t;
-  const at = new Date(Date.UTC(Number(m[2]), Number(m[3]) - 1, Number(m[4]), 12));
-  if (Number.isNaN(at.getTime())) return t;
-  const sameYear = Number(m[2]) === Number(fmt(tz, { year: 'numeric' }, 'en-GB').format(now));
-  const day = fmt('UTC', { day: 'numeric', month: 'short', ...(sameYear ? {} : { year: 'numeric' }) }, 'fr-FR').format(at);
-  return `${m[1]}${day} : ${t.trim().slice(m[0].length)}`;
-}
-
-/** How much the wording shows: items per commitment and to-check list, and each item's text budget. */
+/** How much the wording shows: items per commitment list, and each item's text budget. */
 interface Fit {
   perList: number;
   textMax: number;
@@ -360,7 +348,7 @@ const FITS: readonly Fit[] = [{ perList: PER_LIST, textMax: ITEM_TEXT_MAX }, { p
 /**
  * The brief's text and numbered items. Pure, French (D-358): a heading, then one section per kind of item, a blank
  * line between sections, one item per line; empty sections are omitted. Items with buttons are numbered `n.` at the
- * start of their line, and the buttons say the same number. The commitment and to-check lists show up to three
+ * start of their line, and the buttons say the same number. The commitment lists show up to three
  * items, then "… et k autres"; the whole text fits BRIEF_TEXT_MAX (one Telegram message with its buttons), listing
  * fewer of those items first, then shorter texts, never a word cut.
  */
@@ -424,9 +412,6 @@ function renderFit(b: BriefContent, fit: Fit): RenderedBrief {
       return `• ${CLAIM_KIND[c.kind] ?? c.kind} : ${clip(c.text)}`;
     }),
     ...later(b.more.confirmable)]);
-  const toCheck = b.toCheck ?? [];
-  section('🔎 À vérifier', toCheck.length, [...toCheck.slice(0, fit.perList).map((t) => `• ${clip(toCheckText(t, b.now, tz))}`),
-    ...(toCheck.length > fit.perList ? [`… et ${plural(toCheck.length - fit.perList, 'autre', 'autres')}`] : [])]);
 
   const c = b.counts;
   const what = c.briefedWhat.map((w) => clipWords(w, 60));
@@ -461,16 +446,15 @@ export interface BuiltBrief {
  * Today's brief (owner-local date), built once: a second call returns the stored one. The brief-tier notifications
  * it lists are marked `briefed_at` in the same transaction.
  */
-export async function buildBrief(deps: Pick<BriefDeps, 'sql' | 'gate' | 'now' | 'lanes' | 'knowledgeDir'>): Promise<BuiltBrief> {
+export async function buildBrief(deps: Pick<BriefDeps, 'sql' | 'gate' | 'now' | 'lanes'>): Promise<BuiltBrief> {
   const now = deps.now();
-  const toCheck = await toCheckAtHead(deps.knowledgeDir); // git, outside the transaction
   return deps.sql.begin(async (tx) => {
     await tx`SELECT pg_advisory_xact_lock(${BRIEF_LOCK})`;
     const a = await loadAttention(tx, deps.gate.timeZone);
     const date = isoDate(now, a.timeZone);
     const [existing] = await tx<{ id: string; card_text: string }[]>`SELECT id, card_text FROM briefs WHERE local_date = ${date}::date`;
     if (existing) return { id: existing.id, created: false, text: existing.card_text };
-    const m = { ...(await marks(tx, now, a.timeZone)), lanes: deps.lanes ?? null, toCheck };
+    const m = { ...(await marks(tx, now, a.timeZone)), lanes: deps.lanes ?? null };
     const content = await selectBrief(tx, m);
     const r = renderBrief(content);
     const counts = { ...content.counts, synthetic: content.synthetic, lastNeeded: content.counts.lastNeeded?.toISOString() ?? null,

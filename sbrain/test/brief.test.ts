@@ -113,8 +113,6 @@ describe('brief wording (pure)', () => {
         { eventId: 'e3', askIndex: 1, who: 'Taylor Lee', text: 'Taylor tagged the owner among likely runners: react if you are in', reason: 'addressee:owner_likely' },
       ],
       more: { newCommitments: 0, asks: 39, confirmable: 0 },
-      toCheck: ['2026-12-08: the launch post was planned for Fri 2026-12-04; did it slip?',
-        'acme: 2026-12-08: the docs page names the wrong contact'],
       counts: { unrouted: 265, briefed: 1, briefedWhat: ['main: Alex reports that the mirror migration is done'], silent: 3, events: 369,
         failures: 0, tokens: 45_600_000, lastNeeded: d('2026-12-08T19:14:00Z') },
     });
@@ -125,7 +123,7 @@ describe('brief wording (pure)', () => {
     // sections: a title, its items, a blank line; one item per line, no ";"-joined lists
     const sections = r.text.split('\n\n').map((x) => x.split('\n'));
     expect(sections.map((x) => x[0])).toEqual(['Brief du mercredi 9 décembre', '📌 À faire de ton côté (10)',
-      '✍️ Tes nouveaux engagements, à valider (3)', '❓ Demandes peut-être pour toi (42)', '🔎 À vérifier (2)',
+      '✍️ Tes nouveaux engagements, à valider (3)', '❓ Demandes peut-être pour toi (42)',
       'Aussi : 1 notification gardée pour le brief (main: Alex reports that the mirror migration is done) · 265 messages non classés · 3 traités en silence',
       "Rien n'a eu besoin de toi depuis mar. 20:14 · 369 événements, 0 échec"]);
     expect(r.text).not.toMatch(/Lanes|plan tokens|OVERDUE/);
@@ -146,8 +144,6 @@ describe('brief wording (pure)', () => {
     expect(lines).toContain("5. Robin : Add the link to Casey's article in the newsletter draft · sans réponse, d'avant sbrain");
     expect(lines).toContain('6. Taylor tagged the owner among likely runners: react if you are in · sans doute pour toi');
     expect(lines).toContain('… et 39 autres aux prochains briefs');
-    expect(lines).toContain('• 8 déc. : the launch post was planned for Fri 2026-12-04; did it slip?');
-    expect(lines).toContain('• acme: 8 déc. : the docs page names the wrong contact');
     // never a word cut: a clipped text is a word-boundary prefix of the original
     const long = 'Launch the benchmarking job on the shared cluster tomorrow morning so that the numbers are ready for the Thursday sync with the whole research team';
     const line2 = lines.find((l) => l.startsWith('2. '));
@@ -166,8 +162,8 @@ describe('brief wording (pure)', () => {
       newCommitments: Array.from({ length: 5 }, (_, i) => ({ claimId: `n${i}`, commitmentId: null, text: words(i), dueAt: null })),
       asks: Array.from({ length: 3 }, (_, i) => ({ eventId: `e${i}`, askIndex: 0, who: 'Sam', text: words(i), reason: 'implicit' })),
       confirmable: Array.from({ length: 10 }, (_, i) => ({ claimId: `c${i}`, kind: 'preference', text: words(i) })),
-      more: { newCommitments: 7, asks: 30, confirmable: 4 },
-      toCheck: Array.from({ length: 6 }, (_, i) => words(i)) });
+      more: { newCommitments: 7, asks: 30, confirmable: 4 }
+    });
     const r = renderBrief(b);
     expect(r.text.length).toBeLessThanOrEqual(BRIEF_TEXT_MAX);
     expect(r.items).toHaveLength(18);
@@ -187,12 +183,6 @@ describe('brief wording (pure)', () => {
     expect(clipWords('the quick brown fox jumps', 15)).toBe('the quick…');
     expect(clipWords('the quick, brown fox', 12)).toBe('the quick…');
     expect(clipWords('x'.repeat(20), 10)).toBe(`${'x'.repeat(9)}…`);
-  });
-
-  it('the curator\'s "To check" items get a section of their own (D-346), dated in French; none, no section', () => {
-    const r = renderBrief(content({ toCheck: ['2026-12-01: the dentist is Tuesday or Thursday?', 'acme: API v1 or v2?'] }));
-    expect(r.text).toContain('🔎 À vérifier (2)\n• 1 déc. : the dentist is Tuesday or Thursday?\n• acme: API v1 or v2?\n\n');
-    expect(renderBrief(content()).text).not.toContain('À vérifier');
   });
 
   it('callback data round-trips, stays under 64 bytes, and Confirm is item 0 only', () => {
@@ -258,12 +248,14 @@ describe.skipIf(!TEST_DB_URL)('daily brief (live database, mock Telegram)', () =
       project_confidence: 0, people: [], asks: [], commitments: [{ who: 'owner', to_owner: false, text, due_text: due, quote }],
       claimed_urgency: 'none', gist: 'an owner promise' });
     script = (e) => (e.text.includes('benchmark') ? own('send Sam the benchmark numbers', 'send Sam the benchmark numbers tomorrow', 'tomorrow')
-      : e.text.includes('flaky') && e.author.name === 'Owner' ? own('look into the flaky test', 'look into the flaky test', null)
+      : e.text.includes('flaky') && e.author.name === 'Owner' ? own('look into the flaky test', 'look into the flaky test tomorrow', 'tomorrow')
+        : e.text.includes('Abdel') ? own('ask Abdel to invite you', 'ask Abdel to invite you', null)
         : { v: 1, kind: 'request', topic: 'technical', project: null, project_confidence: 0.4, people: [], claimed_urgency: 'none', gist: 'an ask',
           commitments: [], asks: [{ text: 'someone should rerun the flaky retry test', quote: 'someone should rerun the flaky retry test',
             explicitness: 'implicit', addressee_hint: 'group', due_text: null }] });
     await say('me', 'runtime', "I'll send Sam the benchmark numbers tomorrow");
-    await say('me', 'runtime', "I'll look into the flaky test");
+    await say('me', 'runtime', "I'll look into the flaky test tomorrow");
+    await say('me', 'runtime', "I'll ask Abdel to invite you"); // undated: recorded, not listed (D-370)
     await say('bob', 'runtime', 'FYI someone should rerun the flaky retry test before the release');
     await drain();
     // An ask to someone else stored with triage 'brief' before D-359: the brief skips it.
@@ -294,10 +286,11 @@ describe.skipIf(!TEST_DB_URL)('daily brief (live database, mock Telegram)', () =
     expect(b!.text).not.toContain('Send the perf numbers');
     expect(b!.text).not.toContain('On attend');
     expect(b!.text).not.toContain('legacy ask');
-    expect(b!.text).toContain('✍️ Tes nouveaux engagements, à valider (2)\n1. send Sam the benchmark numbers · mer. 2 déc.\n2. look into the flaky test · sans date\n\n');
+    expect(b!.text).toContain('✍️ Tes nouveaux engagements, à valider (2)\n1. send Sam the benchmark numbers · mer. 2 déc.\n2. look into the flaky test · mer. 2 déc.\n\n');
+    expect(b!.text).not.toContain('Abdel');
     expect(b!.text).toMatch(/❓ Demandes peut-être pour toi \(1\)\n3\. Bob : someone should rerun the flaky retry test · (implicite|sans doute pour toi)\n\n/);
     expect(b!.text).toContain('Aussi : 1 notification gardée pour le brief (Mirror fetch slow)');
-    expect(lines.at(-1)).toMatch(/^Rien n'a eu besoin de toi depuis mar\. \d\d:\d\d · 3 événements, 0 échec$/);
+    expect(lines.at(-1)).toMatch(/^Rien n'a eu besoin de toi depuis mar\. \d\d:\d\d · 4 événements, 0 échec$/);
     expect(b!.text.length).toBeLessThanOrEqual(BRIEF_TEXT_MAX);
     expect((await db.sql`SELECT 1 FROM notifications WHERE delivery = 'brief' AND briefed_at IS NULL`).length).toBe(0);
 

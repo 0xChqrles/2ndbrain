@@ -4,6 +4,7 @@
 //   sbrain source add <id> --connector slack|telegram_user --account <ref> --domain work|personal
 //                     [--scope project:<name>] [--read-scope <json>] [--activated-at <iso>]
 //   sbrain source list
+//   sbrain source note <id> [<text> | --clear]                         the owner's note on it, for the agents (D-372)
 //   sbrain route set <conversation> main|project:<name>|<name>|mute   its route (D-326): one value per conversation
 //   sbrain route clear <conversation>                                  back to the source's default, unmuted
 //   sbrain route list
@@ -12,13 +13,16 @@ import { parseArgs } from 'node:util';
 import type { Sql } from '../core/db.js';
 import type { JsonValue } from '../core/hash.js';
 import { getOwnerSetting, setOwnerSetting } from '../gate/settings.js';
-import { addSource, listSources, SOURCE_CONNECTORS, type AddSourceInput } from '../gate/sources.js';
+import { addSource, listSources, setSourceNote, sourceNote, SOURCE_CONNECTORS, type AddSourceInput } from '../gate/sources.js';
 import { listConversationRoutes, resolveRouteTarget, setConversationRoute } from '../orch/routing.js';
 import { CONVERSATION_KEY } from './settings.js';
 
 export const SOURCE_USAGE = `usage: sbrain source add <id> --connector ${SOURCE_CONNECTORS.join('|')} --account <ref> --domain work|personal
                          [--scope project:<name>] [--read-scope <json>] [--activated-at <iso>]
        sbrain source list
+       sbrain source note <id> [<text> | --clear]
+  note: what you want the agents reading the source to know about it, in your words (who else used the account, what
+  to take with a grain of salt); without <text> it prints the note, --clear removes it (D-372).
   --account: slack <team id>/<user id> (optional: filled from auth.test with the slack-user-token credential, and
   checked against it when given); telegram_user the Telegram user id \`sbrain telegram login\` printed; gmail and
   google_calendar the label of a sign-in \`sbrain google login <label>\` made (one account, both sources); bear a label
@@ -56,6 +60,30 @@ export async function runSource(argv: readonly string[], sql: Sql, io: Io,
         + `  activated ${r.activated_at?.toISOString() ?? '-'}`);
     }
     if (rows.length === 0) io.out('no sources');
+    return 0;
+  }
+  if (sub === 'note') {
+    const [id, ...words] = rest;
+    if (!id || (words.includes('--clear') && words.length !== 1)) {
+      io.err(SOURCE_USAGE);
+      return 64;
+    }
+    const current = await sourceNote(sql, id);
+    if (current === undefined) {
+      io.err(`no source ${id}`);
+      return 1;
+    }
+    if (words.length === 0) {
+      io.out(current ?? `${id}: no note`);
+      return 0;
+    }
+    const note = words[0] === '--clear' ? null : words.join(' ').trim();
+    if (note === '') {
+      io.err('the note is empty: give a text, or --clear');
+      return 64;
+    }
+    await setSourceNote(sql, id, note);
+    io.out(note === null ? `${id}: note cleared` : `${id}: note set`);
     return 0;
   }
   if (sub !== 'add') {

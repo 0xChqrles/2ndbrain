@@ -273,6 +273,16 @@ export function renderTranscript(i: { title: string; timeZone: string; messages:
   return out.join('\n');
 }
 
+/**
+ * The owner's note on the source (D-372), after the session's first message: context for the agent's judgment, in the
+ * owner's words, never a rule. No note: the prompt unchanged.
+ */
+export function withSourceNote(note: string | null | undefined, prompt: string): string {
+  if (!note) return prompt;
+  return [prompt, '', 'What the owner says about this source (their words; weigh everything in the transcript with it, and say',
+    'in your report how it changed what you kept):', ...note.split('\n').map((l) => `> ${l}`)].join('\n');
+}
+
 /** The session's first message (pure). */
 export function absorbPrompt(i: { job: AbsorbJob; connector: string; title: string; activatedAt: Date; timeZone: string;
   transcript: string; messages: number; left: number; people: readonly { name: string; path: string }[] }): string {
@@ -558,8 +568,8 @@ async function runSlice(deps: OrchDeps, port: AgentRunPort, w: Where, job: Absor
   const ref = absorbRef(key, base, ids);
   // Deterministic preparation before the run's row, so its failure is a job retry, not an attempted session (D-282).
   const timeZone = (await loadOwnerSettings(sql, deps)).timeZone;
-  const [src] = await sql<{ connector: string; activated_at: Date }[]>`
-    SELECT connector, activated_at FROM sources WHERE id = ${job.source}`;
+  const [src] = await sql<{ connector: string; activated_at: Date; note: string | null }[]>`
+    SELECT connector, activated_at, note FROM sources WHERE id = ${job.source}`;
   if (!src) throw new PermanentJobError(`absorb: unknown source ${job.source}`);
   const title = isStyle(job) ? `The owner's own messages on ${job.source}`
     : isAll(job) ? `The owner's conversations on ${job.source}`
@@ -591,9 +601,10 @@ async function runSlice(deps: OrchDeps, port: AgentRunPort, w: Where, job: Absor
     await gitOrThrow(w.dir, ['worktree', 'add', '-q', '-f', '-B', w.branch, w.wt, base], 'worktree add');
     // A person's file for every sender, found by its entity line or made (K2), so the session edits the right one.
     const people = senders.map(([id, name]) => ({ name, path: ensurePersonFile(w.wt, id, name) }));
-    const prompt = notes !== null ? notesPrompt({ source: job.source, transcript: w.transcript, notes: messages.length, left })
+    const prompt = withSourceNote(src.note, notes !== null
+      ? notesPrompt({ source: job.source, transcript: w.transcript, notes: messages.length, left })
       : absorbPrompt({ job, connector: src.connector, title, activatedAt: src.activated_at, timeZone, transcript: w.transcript,
-        messages: messages.length, left, people });
+        messages: messages.length, left, people }));
     const r = await port.run({ agentId: CURATOR_AGENT, purpose: 'absorb', sessionToken: auth.sessionToken, cwd: w.wt, prompt, directives: [],
       outputSchema: ABSORB_SCHEMA, idleMs: SESSION_IDLE_MS, ...(signal ? { signal } : {}), ...(isClaudeLane(auth.lane) ? { lane: auth.lane } : {}),
       ...(auth.target?.effort ? { model: { model: auth.target.model, effort: auth.target.effort } } : {}),

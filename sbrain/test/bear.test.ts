@@ -21,7 +21,7 @@ import { m0Registry } from '../src/gate/actions.js';
 import type { GateDeps } from '../src/gate/gateway.js';
 import { memorySearch } from '../src/gate/memory.js';
 import { ensureKnowledgeRepo } from '../src/harness/knowledge.js';
-import { absorbStage, NOTE_SETTLE_MS, notesPrompt, renderNotes, type AbsorbJob, type HistoryMessage } from '../src/orch/absorb.js';
+import { absorbStage, NOTE_SETTLE_MS, notesPrompt, withSourceNote, renderNotes, type AbsorbJob, type HistoryMessage } from '../src/orch/absorb.js';
 import { DeferJobError, drainJobs } from '../src/orch/jobs.js';
 import type { AgentRunInput, AgentRunPort } from '../src/orch/ports.js';
 import { pipelineHandlers } from '../src/orch/start.js';
@@ -428,5 +428,14 @@ describe.skipIf(!TEST_DB_URL)('the Bear source (live database)', () => {
     const [e] = await db.sql<{ len: number }[]>`SELECT length(text) AS len FROM events WHERE object_key = ${`bear:mac:${ID1}`}`;
     expect(e?.len).toBe(huge.length);
     expect((await memorySearch(db.sql, null, 'Zanzibarquest')).map((h) => h.type)).toContain('event');
+  });
+});
+
+describe('the owner\'s note on a source (D-372)', () => {
+  it('follows the first message, quoted, and leaves the prompt unchanged without one', () => {
+    expect(withSourceNote(null, 'P')).toBe('P');
+    const p = withSourceNote('Shared with a friend.\nSome chats are jokes.', 'P');
+    expect(p.startsWith('P\n\nWhat the owner says about this source')).toBe(true);
+    expect(p.endsWith('> Shared with a friend.\n> Some chats are jokes.')).toBe(true);
   });
 });

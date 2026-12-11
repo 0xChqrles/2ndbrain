@@ -173,6 +173,11 @@ async function runConnectorInner(o: { sql: Sql; cfg: InstanceConfig; source: str
     o.log.error('a bear source is pushed from the Mac: sbrain bear ingest, not sbrain conn', { source });
     return 78;
   }
+  if (row.connector === 'owntracks') {
+    // Posted by the phone (D-385): serve's listener stores it (SBRAIN_OWNTRACKS_LISTEN), nothing runs here.
+    o.log.error('an owntracks source is posted by the phone to sbrain serve (SBRAIN_OWNTRACKS_LISTEN), not sbrain conn', { source });
+    return 78;
+  }
   o.log.error('no connector implementation', { source, connector: row.connector });
   return 78;
 }

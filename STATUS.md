@@ -1,6 +1,6 @@
 # Status
 
-_Last updated: 2026-12-11 (spec v2; life-context step 1 "Ledger and statuses", D-373 to D-380; WhatsApp read-only on the owner's number, D-368, D-369; step 5 "Email and calendar" built, D-364 to D-367; the owner's Claude.ai and ChatGPT data exports imported and absorbed, D-362, D-363; the owner's Bear notes as a source, D-360; the daily brief lists only what is for the owner, D-359; the daily brief readable, in French, D-358; knowledge/ synced with the owner's private remote, D-357; §16 step 2 merged, step 3 in progress on the owner's VPS, step 4 "Engine pool" and step 4b "Memory and sessions" built, waiting for the owner's live checks; next: step 5)_
+_Last updated: 2026-12-11 (spec v2; life-context step 1 "Ledger and statuses", D-373 to D-380; the owner's location from the iPhone, OwnTracks, D-385, D-386; WhatsApp read-only on the owner's number, D-368, D-369; step 5 "Email and calendar" built, D-364 to D-367; the owner's Claude.ai and ChatGPT data exports imported and absorbed, D-362, D-363; the owner's Bear notes as a source, D-360; the daily brief lists only what is for the owner, D-359; the daily brief readable, in French, D-358; knowledge/ synced with the owner's private remote, D-357; §16 step 2 merged, step 3 in progress on the owner's VPS, step 4 "Engine pool" and step 4b "Memory and sessions" built, waiting for the owner's live checks; next: step 5)_
 
 ## Phase: M0–M4 built (MVP) → spec v2, efficiency first (2026-12-04) → §16 step 2 "Unblock" merged (PR #82) → step 3 "Real VPS" in progress → step 4 "Engine pool" built → step 4b "Memory and sessions" built → step 5 "Email and calendar" next
 
@@ -50,6 +50,31 @@ recheck driver, every item changing once per cause and nothing left suspect; `re
 end to end; `sbrain why`), `test/forget.test.ts` (the ledger's rows scanned), `test/memory.ops.test.ts` (the round trip
 with every new table), `test/knowledge.test.ts` (citations). **Owner steps:** none (deploy runs migration 0049; widening
 only).
+
+### The owner's location from the iPhone (built 2026-12-11 on branch `source-owntracks`; D-385, D-386; no migration)
+
+The life-context design's "Location" source, option (b) (`docs/design/life-context.md` §5, Q4): OwnTracks on the
+owner's iPhone, HTTP mode, "Significant changes", posting over Tailscale to a listener in `sbrain serve`
+(`SBRAIN_OWNTRACKS_LISTEN=<tailnet ip>:8795`, HTTP Basic with the credential `owntracks`; off when unset). Each message
+(location, transition, waypoint(s), status, lwt, anything else as-is) is one raw row of a source with connector
+`owntracks` (`sbrain source add location --connector owntracks --account <user>/<device> --domain personal`), deduped
+on the message's key so a post sent again is stored once; the answer is `200 []` only after the commit, 401 without the
+password, 503 under the halt (checked on every request, no DB), without an active source or when the store fails, so
+the phone posts again. Events are the owner's `internal` data at the fix time, searchable, routed `location`: never
+Q-read, never absorbed point by point. `sbrain location [today|yesterday|<date>] [--days n]` collapses a day's fixes
+into stays (one place for 10 min or more, named by the phone's regions) and moves, in the owner's time zone; the main
+agent knows the command. `sbrain status` shows the source's last post. Tests: `test/owntracks.test.ts` (every `_type`,
+retried posts, auth, halt and failures over HTTP on an ephemeral port, stays and moves, and on a live database the
+listener → raw rows → pipeline → `sbrain location`).
+
+**Owner steps:** `deploy/README.md` **Phone setup**: the credential, the variable, the nftables rule for 8795 on
+`tailscale0`, the source; on the phone Tailscale, then OwnTracks Mode HTTP, URL `http://<tailnet ip>:8795/owntracks`,
+Authentication with UserID, Password, DeviceID, Monitoring **Significant**.
+
+**Owner's live checks** [UNVERIFIED]: a manual publish from the phone shows in `sudo sbrain status` (`last push`) and
+`sudo sbrain location today`; after a day out, the stays and moves match the day; with the VPS's sbrain stopped for a
+few minutes, the phone's queued fixes arrive once when it is back (`sbrain location` shows no gap, no duplicate);
+whether OwnTracks iOS accepts the plain `http://` tailnet URL (else the `tailscale serve` variant in the runbook).
 
 ### WhatsApp, read-only (built 2026-12-09 on branch `source-whatsapp`; D-368, D-369)
 

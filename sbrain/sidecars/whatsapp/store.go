@@ -56,6 +56,10 @@ func OpenStore(ctx context.Context, path string, log waLog.Logger) (*Store, erro
 	q.Add("_pragma", "foreign_keys(1)")
 	q.Add("_pragma", "busy_timeout(10000)")
 	q.Add("_pragma", "journal_mode(WAL)")
+	// BEGIN IMMEDIATE: a deferred transaction that reads, then writes, cannot wait out another writer (SQLite answers
+	// SQLITE_BUSY at once, whatever busy_timeout says); seen live as "database is locked" while decrypting the phone's
+	// first messages after the link, each a lost message until the phone retries.
+	q.Add("_txlock", "immediate")
 	db, err := sql.Open("sqlite", "file:"+path+"?"+q.Encode())
 	if err != nil {
 		_ = lock.Close()

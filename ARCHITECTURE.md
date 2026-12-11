@@ -470,14 +470,16 @@ connector ─▶ raw_inbound ─▶ normalize ─▶ events ─▶ route-rules �
 | Signal, Messenger, Instagram, LinkedIn, X, Discord, Google Messages | via bridges | send (no send caps, D-318) | spike (§16) |
 | iMessage, SMS | via `imsg` on the Mac | send | step 8 |
 | Bear notes (the owner's Mac) | every note, trash and archive included, pushed from the Mac by `bearcli` | — | built (D-360): absorbed into `knowledge/`, never triaged [UNVERIFIED live] |
+| Location (the owner's iPhone) | OwnTracks in HTTP mode, "Significant changes", posting to serve over the tailnet | — | built (D-385, D-386): stored and searchable, never triaged or absorbed point by point; `sbrain location` [UNVERIFIED live] |
 | Meetings | transcript import | — | later |
 | Claude.ai, ChatGPT (the owner's data exports) | one-shot import of the export zips: conversations, projects, memories, custom instructions | — | built (D-362, D-363): `sbrain import claude\|chatgpt`, absorbed, never triaged [UNVERIFIED on a real export] |
 
 Adding a source is a connector plus a row in `sources`. No authorization step (D-239). As built (D-260):
-`sbrain source add <id> --connector slack|telegram_user|gmail|google_calendar|bear|whatsapp --account <ref> --domain
-work|personal [--scope …]` writes the row (for `gmail` and `google_calendar` the account is a Google sign-in's label,
-D-364) (re-adding updates it and makes it active again); `sbrain source list` shows each source's effective default
-scope and its activation date. `sbrain telegram login` and `sbrain whatsapp login` print the command to run.
+`sbrain source add <id> --connector slack|telegram_user|gmail|google_calendar|bear|whatsapp|owntracks --account <ref>
+--domain work|personal [--scope …]` writes the row (for `gmail` and `google_calendar` the account is a Google sign-in's
+label, D-364; for `owntracks` the phone's `<user>/<device>`, D-385) (re-adding updates it and makes it active again);
+`sbrain source list` shows each source's effective default scope and its activation date. `sbrain telegram login` and
+`sbrain whatsapp login` print the command to run.
 
 **WhatsApp** (D-368, D-369): `sbrain whatsapp login [--phone <number>]` links sbrain as a companion device once (a QR
 code, or a pairing code typed on the phone); the device store is `SBRAIN_WHATSAPP_STORE` (mode 0600, not backed up).
@@ -507,6 +509,30 @@ alert 2 (a closed laptop is not an outage). `normalizeBear` makes a note an `int
 conversation `bear:<account>`; a locked note has no text; the title, place (live, archive, trash), tags and Bear link
 ride in the normalize record's `document`. Routing sends every note version with text to the absorb pass whatever
 its date (§7.6), a locked note to `locked`, a deletion to the pass when an earlier version went there, else `deleted`.
+**Location** (D-385, D-386): the owner's iPhone runs OwnTracks (iOS) in HTTP mode with "Significant changes"
+monitoring (a fix when the phone has moved about 500 m or crossed a region) and posts each message to a listener in
+`sbrain serve` over the tailnet: the VPS has no public endpoint and the phone is a tailnet node. No connector process
+runs for it. `SBRAIN_OWNTRACKS_LISTEN=<host>:<port>` turns the listener on (unset: off; on the VPS the host is its
+tailnet address, port 8795); it binds in the background and retries every 5 s, since the tailnet address may appear
+after serve starts. `POST /owntracks` with HTTP Basic, the password being the credential `owntracks` (authenticating
+the owner, one of the four things kept by D-315; no rate limit, no allowlist, no size cap). The user and device come
+from `?u=&d=`, else `X-Limit-U`/`X-Limit-D`, else the message's `topic`, else the Basic user name; the source is the
+active `owntracks` source whose account is `<user>/<device>`, else the only active one. The body (one message or an
+array; a body that is not JSON is kept as `{"_type": "unparsed"}`) is stored in one transaction by
+`conn/owntracks/ingest.ts` (a connector: `raw_inbound` and its `_last_push` cursor only): one raw row per message,
+whatever its `_type` (location, transition, waypoint, waypoints, status, lwt, anything else as-is), keyed
+`location:<tst>`, `transition:<tst>:<event>:<region>`, `lwt:<tst>`, else `<type>:<tst>:<hash of the body without
+created_at>`, so a post the phone sends again stores nothing twice. The answer is `200 []` (OwnTracks reads a JSON array
+of messages for it) only after the commit; a wrong password is 401; a halt (the sentinel, read on every request, no DB),
+no active source, or a failed store is 503, and the phone keeps its queue and posts again [UNVERIFIED: how OwnTracks
+iOS backs off]. `sbrain status` shows the source's last post, never an alert 2 (a phone in a drawer is not an outage).
+`normalizeOwnTracks` makes each message an `internal` event of the owner's (origin `owner`, no author) at its `tst`,
+object key `owntracks:<user>/<device>:<dedup key>`, version 1, every message of the device in one conversation and
+thread `owntracks:<user>/<device>` (type `location`); the text is one searchable line (`Location · 48.85000, 2.35000
+±12 m · in Home · wifi … · battery 81%`, `Left Home`, …) and the normalize record's `document` holds lat, lon, acc, alt,
+vel, cog, battery, connectivity, SSID, regions, trigger, monitoring mode, tracker id, event and radius. Routing (§7.6):
+`location`. `sbrain location [today|yesterday|<date>] [--days n]` (`orch/location.ts`, D-386) collapses a day's fixes
+into stays and moves in the owner's time zone; the timeline of `docs/design/life-context.md` will read the same stays.
 **AI data exports** (D-362, D-363): the owner's chats with Claude.ai and ChatGPT have no API, only the vendors' data
 exports. `sbrain import claude|chatgpt <zip-or-dir>… [--source <id>] [--domain personal|work] [--dry-run]` registers a
 source of its own (connector `claude_export` / `chatgpt_export`, default ids `claude-export` / `chatgpt-export`, domain
@@ -604,6 +630,9 @@ As built (M0–M1, D-63, D-75, D-141), with two changes:
   routes 200 rows per activation with the pipeline's own stages, then requeues behind what was queued meanwhile, so an
   import of 100,000 messages never holds a live message for more than a batch (a claim sorts the whole queue: 22 ms
   each with 100,000 queued jobs). It runs under a pause, not a hard halt.
+- **Location is stored, not read** (D-385): an OwnTracks message routes `location` whatever its date: stored and
+  searchable, never Q-read, never absorbed point by point (a fix says nothing a memory session should write down; the
+  timeline step reads the day's stays, `sbrain location` shows them to the agents now).
 - **The owner's note on a source** (D-372): `sbrain source note <id> <text>` stores, in the owner's words, what the
   agents reading the source should know about it (an account shared with others, chats that are jokes). Every absorb
   session gets it after its first message, as context for its judgment: no rule in code filters on it.
@@ -1096,7 +1125,8 @@ As built (M4, D-226, D-229 to D-236, `deploy/README.md`): `provision.sh` and `de
 - Secrets: plain files in `/etc/sbrain/creds/`; agents may read them.
 - Upgrades: pinned versions, a monthly window; Claude Code and Codex bumps are tested by the replay suite, not by a
   contract test.
-- Network: Tailscale for owner access and the Mac node. Public ports only if a bridge or webhook needs one.
+- Network: Tailscale for owner access, the Mac node and the owner's phone (the OwnTracks listener binds the VPS's
+  tailnet address, D-385). Public ports only if a bridge or webhook needs one.
 - Migrations: forward-only, expand/contract where possible. `deploy.sh` stops serve before `sbrain migrate`, because
   a migration may contract the schema (0014 and 0017 do). Rolling code back past a contracting migration needs a DB restore
   (D-257).

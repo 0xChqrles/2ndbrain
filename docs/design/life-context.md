@@ -3,9 +3,12 @@
 > How sbrain comes to know the owner's life well enough to read anything in its context, how a wrong reading is
 > contained and corrected, and how tasks move from the daily brief to tickets in Linear.
 >
-> **Status: proposal (2026-12-11), not built.** Nothing here changes the spec until a step of §6 is built; each step
-> then updates the spec files and adds its `D-xx` rows in the same change (AGENTS.md). The proposed decisions are listed
-> in the appendix as LC-1 to LC-14; they get their `D-` numbers when built (open pull requests hold D-368 to D-371).
+> **Status: proposal (2026-12-11); step 1 of §6, "Ledger and statuses", built (D-373 to D-380, MEMORY §8.10).**
+> Nothing else here changes the spec until its step of §6 is built; each step then updates the spec files and adds its
+> `D-xx` rows in the same change (AGENTS.md). The proposed decisions are listed in the appendix as LC-1 to LC-14; they
+> get their `D-` numbers when built (open pull requests hold D-368 to D-371). Step 1 differs from this text in two
+> places, both recorded in D-377: a revision queues the home of every item it marks (not only its direct dependents),
+> and the walk ends because each item changes at most once per cause (not because each home runs once per cause).
 >
 > Evidence tags as in ARCHITECTURE.md: `[ASSUMPTION]` a design judgment or estimate, `[UNVERIFIED]` a fact not checked.
 > `[R:linear]` means Linear's public developer documentation, pricing page and SDK schema (`schema.graphql`) as read on

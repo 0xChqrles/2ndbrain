@@ -3,16 +3,18 @@
 // into an empty database, every id, status, origin, clean_chain, lineage and time preserved. CI round-trips it
 // (test/memory.ops.test.ts): export → import into a fresh database → export again gives the same lines.
 //
-// Format (version 2, D-347): the first line is the header {"type":"header","counts":{…},"domain":…,"format":…,
-// "knowledge":{…}|null,"version":2}; `knowledge` names the git bundle written next to the file: its sha256, the HEAD
+// Format (version 3, D-380; version 2, D-347): the first line is the header {"type":"header","counts":{…},"domain":…,
+// "format":…,"knowledge":{…}|null,"version":3}; `knowledge` names the git bundle written next to the file: its sha256, the HEAD
 // commit and the branch HEAD is on (null: no bundle). Then one line per row, `{"type":"<type>",…}` with the row's
 // columns as RFC 8785 canonical JSON (sorted keys), in TYPE_ORDER and, within a type, by primary key. Times are
 // PostgreSQL's ISO text in UTC (microseconds kept), ranges their text form, bytea `\x…` hex. No export time: the same
-// memory gives the same bytes. Version 1 (no `knowledge`, only the cited messages) still imports.
+// memory gives the same bytes. Versions 1 (no `knowledge`, only the cited messages) and 2 (no ledger) still import.
 //
 // What is exported: claims (every version), their evidence and transitions, commitments, the entity directory, every
 // owner thread of the domain with all its messages (version 2; version 1 had only the messages cited as evidence), the
-// lessons of the owner's draft reviews (`send_lesson`, D-353; a file without them imports as none), and
+// lessons of the owner's draft reviews (`send_lesson`, D-353; a file without them imports as none), the ledger (version
+// 3, D-380: every task revision, the `derived_from` rows of claims, tasks and actions, the revision log, the suspect
+// flags and the recheck queue; the rows of knowledge file sections are rebuilt by the indexer from the bundle), and
 // what those rows point at so the graph re-imports: the events cited as evidence, the sources of those events, and the
 // sessions and agents the claims and threads name (as stubs: the fields below). Operational state is not memory and
 // stays behind (§8.2): proposals, drafts, runs, raw rows, `messages.run_id`, `events.raw_id` (D-210).
@@ -24,9 +26,12 @@ import type { Db, Sql, TxSql } from '../core/db.js';
 import { audit } from './gateway.js';
 
 export const EXPORT_FORMAT = 'sbrain.memory.jsonl';
-export const EXPORT_VERSION = 2;
-/** The versions an import reads: version 1 (D-210) differs only in its header and in carrying fewer messages. */
-export const IMPORT_VERSIONS: readonly number[] = [1, 2];
+export const EXPORT_VERSION = 3;
+/**
+ * The versions an import reads: version 1 (D-210) differs only in its header and in carrying fewer messages, version 2
+ * (D-347) only in carrying no ledger (its tasks import at revision 1 with no reason, D-380).
+ */
+export const IMPORT_VERSIONS: readonly number[] = [1, 2, 3];
 
 /** The knowledge repository's bundle an export names (version 2): written by cli/memory-ops.ts. */
 export interface KnowledgeRef {
@@ -40,7 +45,8 @@ export interface KnowledgeRef {
 
 /** Line types, in file (and import) order: every row's references come before it. */
 export const TYPE_ORDER = ['source', 'agent', 'entity', 'entity_alias', 'session', 'event', 'thread', 'message', 'claim',
-  'claim_evidence', 'claim_transition', 'commitment', 'send_lesson'] as const;
+  'claim_evidence', 'claim_transition', 'commitment', 'send_lesson', 'commitment_revision', 'derived_from', 'revision',
+  'suspect', 'recheck'] as const;
 export type LineType = (typeof TYPE_ORDER)[number];
 
 const IMPORT_BATCH = 500;
@@ -55,8 +61,15 @@ function exportQueries(): Record<LineType, string> {
   const commitments = `SELECT k.* FROM commitments k WHERE $1::text IS NULL OR k.domain = $1::text
                          OR k.claim_id IN (SELECT id FROM (${claims}) x)`;
   const evidence = `SELECT e.* FROM claim_evidence e WHERE e.claim_id IN (SELECT id FROM (${claims}) x)`;
+  // The ledger (version 3, D-380): an item's rows travel with it; a knowledge file's are rebuilt from the bundle.
+  const exported = (kind: string, id: string, files = false): string => `($1::text IS NULL AND (${files} OR ${kind} <> 'file')
+    OR ${kind} = 'claim' AND ${id} IN (SELECT id::text FROM (${claims}) x)
+    OR ${kind} = 'task' AND ${id} IN (SELECT id::text FROM (${commitments}) y))`;
+  const ledger = `SELECT d.* FROM derived_from d WHERE ${exported('d.item_kind', 'd.item_id')}`;
+  const suspects = `SELECT s.* FROM suspects s WHERE ${exported('s.item_kind', 's.item_id', true)}`;
   const events = `SELECT ev.* FROM events ev WHERE ev.id IN (SELECT event_id FROM (${evidence}) x WHERE event_id IS NOT NULL
-                    UNION SELECT source_event FROM (${commitments}) y WHERE source_event IS NOT NULL)`;
+                    UNION SELECT source_event FROM (${commitments}) y WHERE source_event IS NOT NULL
+                    UNION SELECT on_id::uuid FROM (${ledger}) z WHERE on_kind = 'event')`;
   // Every thread of the domain and every message of those threads (version 2, D-347), and the threads of the messages
   // cited as evidence (a claim of the domain may cite a turn of another domain's thread).
   const threads = `SELECT t.* FROM threads t WHERE $1::text IS NULL OR t.domain = $1::text
@@ -88,6 +101,15 @@ function exportQueries(): Record<LineType, string> {
     commitment: `SELECT to_jsonb(k) AS j FROM (${commitments}) k ORDER BY k.id`,
     // What the owner's reviews of the Writer's drafts taught (D-353): memory, not the drafts themselves.
     send_lesson: `SELECT to_jsonb(l) AS j FROM send_lessons l WHERE $1::text IS NULL OR l.domain = $1::text ORDER BY l.id`,
+    commitment_revision: `SELECT to_jsonb(v) AS j FROM commitment_revisions v WHERE v.commitment_id IN (SELECT id FROM (${commitments}) x)
+                          ORDER BY v.commitment_id, v.rev`,
+    derived_from: `SELECT to_jsonb(d) AS j FROM (${ledger}) d ORDER BY d.item_kind, d.item_id, d.on_kind, d.on_id, d.role`,
+    revision: `SELECT to_jsonb(l) AS j FROM revision_log l WHERE ${exported('l.item_kind', 'l.item_id', true)}
+                 OR l.cause IN (SELECT cause FROM (${suspects}) s)
+               ORDER BY l.cause, l.item_kind, l.item_id`,
+    suspect: `SELECT to_jsonb(s) AS j FROM (${suspects}) s ORDER BY s.item_kind, s.item_id, s.cause`,
+    recheck: `SELECT to_jsonb(q) AS j FROM recheck_queue q WHERE $1::text IS NULL OR q.cause IN (SELECT cause FROM (${suspects}) s)
+              ORDER BY q.home, q.cause`,
   };
 }
 

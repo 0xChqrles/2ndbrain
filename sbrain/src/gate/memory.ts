@@ -48,6 +48,8 @@ export interface MemoryClaim {
   valid_from: string;
   attrs: Record<string, unknown>;
   evidence: { event_id: string | null; message_id: string | null; doc_path: string | null; quote: string | null; origin: string }[];
+  /** Something it rests on changed and it has not been re-read yet (life-context §3.5, D-377): read it with care. */
+  suspect: boolean;
 }
 
 /** Hits by default; a caller asks for more with `limit` and pages with `offset` (no maximum, D-319). */
@@ -225,5 +227,7 @@ export async function memoryGetClaim(sql: Db, scope: MemoryScope, id: string): P
   if (!c) return null;
   const evidence = await sql<MemoryClaim['evidence']>`
     SELECT event_id::text, message_id::text, doc_path, quote, origin FROM claim_evidence WHERE claim_id = ${id}`;
-  return { type: 'claim', ...c, evidence: [...evidence] };
+  const [s] = await sql<{ suspect: boolean }[]>`
+    SELECT EXISTS (SELECT 1 FROM suspects WHERE item_kind = 'claim' AND item_id = ${id} AND outcome IS NULL) AS suspect`;
+  return { type: 'claim', ...c, evidence: [...evidence], suspect: s?.suspect ?? false };
 }

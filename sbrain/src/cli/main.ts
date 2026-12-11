@@ -1,4 +1,5 @@
-// `sbrain <command>`: the owner/ops CLI (ARCHITECTURE.md §13.1, §13.4). So far: `migrate`, `trace`,
+// `sbrain <command>`: the owner/ops CLI (ARCHITECTURE.md §13.1, §13.4). So far: `migrate`, `trace`, `why` (the ledger,
+// src/cli/why.ts),
 // `telegram login`, `halt`, `resume`, `sim` (the synthetic-world driver, src/cli/sim.ts), `replay` (the scenario
 // harness, src/cli/replay.ts), `eval` (the eval suites, src/cli/eval.ts), `attach` (the owner's Lead session,
 // src/cli/attach.ts), `project` (real repos, src/cli/project.ts), `knowledge migrate` (src/harness/knowledge.ts), `knowledge sync` (src/ops/knowledge-sync.ts),
@@ -26,6 +27,9 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             stages, jobs, sessions, runs, ledger, proposals with their policy traces,
                             notifications, executions, commitments, audit rows; then totals.
                             Read-only. --full: untruncated text (default 120 characters); --json: machine-readable
+           why <id> [--json]   what a claim, task, event or knowledge file section (<path>#<n>) rests on and what
+                            rests on it (D-378): sources, basis, why, status history and revisions, dependents, suspect
+                            flags. Read-only
            telegram login   log in to your Telegram account once, for a telegram_user source (D-127, D-269: mtcute).
                             Reads TELEGRAM_API_ID / TELEGRAM_API_HASH (my.telegram.org), asks for the phone, the code
                             and the 2FA password, and writes SBRAIN_TELEGRAM_SESSION_FILE (mode 0600). A session file
@@ -144,6 +148,8 @@ export const main: EntryMain = async (argv) => {
       return runMigrate();
     case 'trace':
       return runTraceCommand(argv.slice(1));
+    case 'why':
+      return runWhyCommand(argv.slice(1));
     case 'halt':
       return runHalt(argv.slice(1));
     case 'resume':
@@ -380,6 +386,23 @@ async function runTraceCommand(argv: readonly string[]): Promise<number> {
   const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_deploy', max: 1 });
   try {
     return await runTrace(argv, sql, { out: (l) => process.stdout.write(`${l}\n`), err: (l) => process.stderr.write(`${l}\n`) });
+  } finally {
+    await sql.end();
+  }
+}
+
+async function runWhyCommand(argv: readonly string[]): Promise<number> {
+  const { runWhy, WHY_USAGE } = await import('./why.js');
+  if (argv.length === 0 || argv[0] === 'help' || argv[0] === '--help') {
+    process.stdout.write(`${WHY_USAGE}\n`);
+    return argv.length === 0 ? 64 : 0;
+  }
+  const { loadInstanceConfig, readCredential } = await import('../core/config.js');
+  const { createPool } = await import('../core/db.js');
+  const cfg = loadInstanceConfig();
+  const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_deploy', max: 1 });
+  try {
+    return await runWhy(argv, sql, { out: (l) => process.stdout.write(`${l}\n`), err: (l) => process.stderr.write(`${l}\n`) });
   } finally {
     await sql.end();
   }

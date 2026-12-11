@@ -82,7 +82,7 @@ describe.skipIf(!TEST_DB_URL)('agent session tools (live database)', () => {
     const res = await fetch(mcpUrl, { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
       headers: { 'content-type': 'application/json', authorization: `Bearer ${s.token}` } });
     const body = (await res.json()) as { result: { tools: { name: string }[] } };
-    expect(body.result.tools.map((t) => t.name)).toEqual(['memory_search', 'memory_get', 'memory_propose', 'action_submit',
+    expect(body.result.tools.map((t) => t.name)).toEqual(['memory_search', 'memory_get', 'record', 'action_submit',
       'mission_start', 'notify_owner', 'message_draft', 'message_send', 'handoff']);
     const gone = await fetch(mcpUrl, { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call',
       params: { name: 'consult_request', arguments: { to_agent: 'main', question: 'x' } } }),

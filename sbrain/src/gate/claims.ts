@@ -2,7 +2,8 @@
 // live in SQL (migrations/0006_memory.sql: claim_insert, claim_transition and the write guard); this module is the
 // only code that calls them with a `gate:*` actor (test/writers.test.ts):
 //
-//   • proposeClaim     an agent session's `memory_propose` (MCP): `proposed` or `inferred`, origin never above `agent`, lowered by its evidence;
+//   • proposeClaim     one `proposed` or `inferred` claim for a session (the `memory_propose` tool's path until `record`,
+//                      gate/record.ts, replaced the tool: D-374), origin never above `agent`, lowered by its evidence;
 //   • bindCommitments  at propose time, one `proposed` commitment claim per commitment.record member, derived by the
 //                      gate from the member's params (never listed by the agent);
 //   • boundClaim       inside commitment.record's execution: the bound claim's current version, left `proposed`;
@@ -17,6 +18,7 @@ import { ClaimDraft } from '../core/protocol.js';
 import type { Db, Sql, TxSql } from '../core/db.js';
 import type { JsonObject } from '../core/hash.js';
 import { audit, type GateDeps } from './gateway.js';
+import { addLedgerRows, reviseItem } from './ledger.js';
 
 export const CLAIM_KINDS = ['fact', 'preference', 'directive', 'assumption', 'decision', 'commitment', 'request',
   'question', 'risk', 'procedure', 'learning', 'note', 'correction'] as const;
@@ -194,6 +196,8 @@ export async function rejectClaims(sql: Sql, deps: GateDeps, input: { claimIds: 
         SELECT status, upper_inf(recorded) AS current FROM claims WHERE id = ${id} FOR UPDATE`;
       if (!c || !c.current || !['observed', 'inferred', 'proposed'].includes(c.status)) continue;
       await tx`SELECT claim_transition('gate:owner', ${id}, 'rejected', ${actionId}, ${`memory.reject via ${input.channel}`})`;
+      // What was built on it is suspect from now on (life-context §3.5, D-377): the owner's act is the cause.
+      await reviseItem(tx, { item: { kind: 'claim', id }, change: 'retracted', cause: actionId, actor: 'owner' });
       n++;
     }
     await audit(tx, { actor: `owner:${input.channel}`, event: 'memory.reject', ref: actionId,
@@ -227,6 +231,9 @@ export async function correctClaim(sql: Sql, deps: GateDeps, input: { claimId: s
       throw err;
     }
     await tx`UPDATE commitments SET claim_id = ${newId}, text = ${input.text.slice(0, 500)} WHERE claim_id = ${input.claimId}`;
+    // The new version rests on the owner's act; what was built on the old one is suspect (life-context §3.5, D-377).
+    await addLedgerRows(tx, { kind: 'claim', id: newId }, [{ on_kind: 'owner_act', on_id: actionId, role: 'source' }], null);
+    await reviseItem(tx, { item: { kind: 'claim', id: input.claimId }, change: 'revised', newId, cause: actionId, actor: 'owner' });
     const [c] = await tx<{ corrections: number }[]>`
       SELECT corrections FROM claim_lineage_corrections WHERE lineage_id = (SELECT lineage_id FROM claims WHERE id = ${newId})`;
     await audit(tx, { actor: `owner:${input.channel}`, event: 'memory.correct', ref: actionId,

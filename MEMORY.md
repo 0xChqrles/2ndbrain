@@ -518,6 +518,69 @@ knowledge-repo rewrite are superseded.
 | extraction (60 planted items in the MVP → 200 in P1; ≥ 20% implicit asks, plus undated and them-side commitments, EN/FR) | precision/recall per type, implicit-ask recall reported separately, date and owner accuracy, quote validity | hallucinated quote = 0 |
 | corrections → regression cases | auto-grown | must stay green |
 
+### 8.10 The ledger, statuses and corrections (life-context step 1)
+
+*As built (2026-12-11, `docs/design/life-context.md` §1, §3 and §6 row 1; D-373 to D-380; migration 0049). The design
+is the rationale; this section is the contract.*
+
+- **Kinds** (D-373). Claims gain `episode` (a timeline entry: `valid` is its span, closed by `valid_to`;
+  `attrs.mode` = `planned` | `happened` | `did_not_happen`, `attrs.precision`, `attrs.people` / `place` / `situation` /
+  `project` as entity ids) and `identity_link` (`attrs.people`: two person entities likely the same; a view over these
+  comes with step 8). Entities gain `place` and `situation` (their files under `knowledge/` come with the readers).
+- **Tasks** (D-375). A task stays a `commitments` row. States: `candidate` (heard, not judged; it is in the agents'
+  standing state, labelled, and never reaches the owner by itself: the brief, the heartbeat and every owner surface
+  read `open` only), `open`, `done`, `dropped`, `not_a_task`; `overdue` stays allowed until step 2 stops reading it
+  (nothing writes it). New columns: `rev` (bumped by a trigger whenever what the task says changes: state, side, text,
+  due date, counterparty, why, look-again, belief), `why`, `look_again_at` and `look_again_why` (stored; the wake comes
+  with step 5), `belief` (`observed` | `inferred` | `confirmed`; NULL for rows written before the ledger).
+  `commitment_revisions` holds every revision, whoever the writer (the trigger, with the transaction's `sbrain.actor`),
+  so "what did we believe on the 10th" is answerable for tasks as `recorded @> T` is for claims.
+- **The ledger** (D-373): `derived_from (item_kind, item_id, on_kind, on_id, role, run_id)`, items `claim` | `task` |
+  `file` | `action`, what they rest on `event` | `message` | `doc` | `claim` | `task` | `file` | `owner_act`, role
+  `source` (a raw item the conclusion is about) or `basis` (a derived item it leaned on). Ids are text (a file section is
+  `<path>#<n>`, the indexer's numbering); uuid kinds are checked. No foreign keys: forget deletes the rows naming an
+  erased event. `run_id` is the reading that asserted the row, NULL for code and owner acts. A dependency on a claim
+  names the version read; the walk treats every version of its lineage as the same item.
+- **`record`** (D-374) replaces `memory_propose` on the MCP server (gate/record.ts). Items: `claim` (any agent kind,
+  `episode`, `identity_link`; status `observed` when every source is quoted from a stored event or message, `inferred`
+  by default, `proposed` for a guess), `task` (`candidate` or `open`; `due_text` is the deadline as a source wrote it,
+  resolved by `deadline.ts` from the first source's time: no model produces a date), `revise` (a claim's new version
+  superseding it, or its retraction; a task's new revision, `retract` = `not_a_task`; never what the owner confirmed),
+  `keep` (a recheck found a suspect item sound). Each takes `sources`, `basis` (`ref` names an earlier item of the same
+  call) and `why`, stored on the item (`attrs.why`, `commitments.why`) or in the revision log. One call is one
+  transaction with its ledger rows; it is keyed on the activation (`record_calls`, D-277), so a re-run of a crashed turn
+  gets the first answer. A revision without new sources or basis keeps the old version's. `claim_insert` now lets
+  `gate:agent` write `observed` (every evidence item quoted) and supersede any current claim not `confirmed`;
+  `claim_transition` lets it retract one. Errors name the item; nothing of a failed call is kept.
+- **Revise and the suspect flag** (D-377). A cause is one revision of the memory (an agent's revision or retraction,
+  the owner's correction or rejection, a forget); `revision_log` records each item it changed (and each keep) with the
+  actor and why. `ledger_revise` marks suspect, in the same statement, every current item reachable from the changed
+  one through the ledger (`suspects`, one row per item and cause, `outcome` NULL while suspect), and queues
+  `(home, cause)` in `recheck_queue` for the home of every item it marked. Homes: `conv:<thread key>` (the reader of
+  the item's conversation), else `day:<YYYY-MM-DD>` (the day pass; UTC until the owner's zone is threaded through),
+  `curator:<path>` for a file section, `effects` for an action. `ledger_keep` settles an item `kept` and cuts every
+  other suspect of the cause no longer reachable from what the cause changed through items still suspect (early
+  cutoff). The flag is shown where agents read: `memory_get` (`suspect`), the pack's standing state, `sbrain why`. It
+  refuses and holds nothing.
+- **Termination** (D-377). An item changed under a cause is never marked or walked through again under it; a kept or
+  cut item is suspect again when something it rests on changes. So every item changes at most once per cause, and only
+  a change re-opens anything: the walk ends on any graph, cycles included. A recheck stays queued while its home has
+  suspects under its cause (`recheckDone`), so nothing suspect is left without a recheck waiting. The handlers (a
+  conversation's reader, the day pass, a curator run, the ticket sync) come with steps 4 to 6: step 1 only enqueues.
+- **Knowledge citations** (D-376). The indexer (orch/knowledge.ts) turns each section's `[ev <id>]` (source) and
+  `[cl <id>]` (basis) into ledger rows, rebuilt with the index from HEAD; they are not exported.
+- **`sbrain why <id> [--json]`** (D-378): a claim, task, event or file section: sources, basis, why, status history
+  and revisions, dependents, open suspect flags. Read-only.
+- **Forget** (D-379). The tasks in scope, and any whose text, why or revisions copy a forgotten fragment, lose their
+  words in every revision (an open one or a candidate is dropped); the revision log's reasons for forgotten items, or
+  that copy a fragment, go; what rested on a forgotten event, claim or task is suspect under the forget's cause (the
+  forgotten items themselves are not); the ledger rows naming an erased event are deleted. `test/forget.test.ts` scans
+  the new tables like every other.
+- **Export version 3** (D-380): adds `commitment_revision`, `derived_from` (claims', tasks' and actions' rows; a file
+  section's are rebuilt from the bundle), `revision`, `suspect`, `recheck`, and the commitments' new columns. Versions 1
+  and 2 still import (tasks at revision 1, no reason). The CI round trip (export → import → export, byte-identical)
+  covers them. `record_calls` is operational (like executions) and stays behind.
+
 ---
 
 ## Spec section map

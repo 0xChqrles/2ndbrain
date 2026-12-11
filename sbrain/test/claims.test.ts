@@ -234,7 +234,7 @@ describe.skipIf(!TEST_DB_URL)('claims (live database)', () => {
   });
 
   describe('agent proposals through the gate', () => {
-    it('any live session may propose (no capability set, D-256); refuses invalid drafts; supersedes only its own agent\'s open proposals', async () => {
+    it('any live session may propose (no capability set, D-256); refuses invalid drafts; revises any claim the owner has not confirmed (D-374)', async () => {
       const s = await leadSession();
       const background = await openSession(db.sql, deps, { agentId: 'pl:runtime', domain: 'synthetic', originChannel: 'event' });
       expect(await proposeClaim(db.sql, deps, { sessionId: background.id, draft: { kind: 'fact', text: 'x' } }))
@@ -251,8 +251,12 @@ describe.skipIf(!TEST_DB_URL)('claims (live database)', () => {
       const other = await leadSession({ agent: 'pl:other' });
       const own = await proposeClaim(db.sql, deps, { sessionId: s.id, draft: { kind: 'note', text: 'mine' } });
       if (!own.ok) throw new Error(own.error);
-      expect(await proposeClaim(db.sql, deps, { sessionId: other.id, draft: { kind: 'note', text: 'theirs', supersedes: own.claimId } }))
-        .toMatchObject({ ok: false });
+      // Another agent may revise it (life-context §3.5: a revision by whoever has the evidence), never a confirmed claim.
+      const theirs = await proposeClaim(db.sql, deps, { sessionId: other.id, draft: { kind: 'note', text: 'theirs', supersedes: own.claimId } });
+      if (!theirs.ok) throw new Error(theirs.error);
+      await confirmClaims(db.sql, deps, { claimIds: [theirs.claimId], bulk: false, channel: 'cli' });
+      expect(await proposeClaim(db.sql, deps, { sessionId: s.id, draft: { kind: 'note', text: 'mine again', supersedes: theirs.claimId } }))
+        .toMatchObject({ ok: false, error: expect.stringMatching(/not confirmed/) });
       expect(await proposeClaim(db.sql, deps, { sessionId: s.id, draft: { kind: 'note', text: 'x', evidence: [{ event_id: '00000000-0000-7000-8000-000000000000' }] } }))
         .toMatchObject({ ok: false });
     });

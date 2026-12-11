@@ -6,8 +6,9 @@
 //   GET  /mcp   405 (no server-initiated stream)
 //
 // Tools (snake_case, D-73), listed to every session (no capability set, ARCHITECTURE §6: every agent may call every
-// tool; D-256): `memory_search` and `memory_get` (read-only), `memory_propose` (writes `proposed` /
-// `inferred` claims only, origin computed by the gate), `action_submit` (any registered action, ACTIONS §9.1: halt →
+// tool; D-256): `memory_search` and `memory_get` (read-only), `record` (claims, episodes, identity links, tasks,
+// revisions and keeps, each with its sources, basis and why, stored with their ledger rows: gate/record.ts, D-374; it
+// replaced `memory_propose`), `action_submit` (any registered action, ACTIONS §9.1: halt →
 // schema → queued at once in the outbox; no approval cards, D-241, D-318), and the agent
 // session tools of step 2 (§5.1, plan A7, D-277): `mission_start` (queued at once, §10.1), `notify_owner` (through the notifier),
 // `message_draft` (the Writer's text for a message to a person, stored as a draft, gate/drafts.ts, D-333) and
@@ -16,7 +17,7 @@
 // that write orch's tables (missions, jobs, notifications) or run a model (the Writer) call orch through `AgentTools`
 // hooks (writer matrix, G10).
 //
-// Exactly-once for effecting tools (action_submit, mission_start, notify_owner, message_draft, message_send, handoff): their key is derived from
+// Exactly-once for effecting tools (record, action_submit, mission_start, notify_owner, message_draft, message_send, handoff): their key is derived from
 // the calling activation, never random: (the session's agent, its run's trigger, or the session itself) plus the call (the agent's `idem`, else a hash of the arguments). A crashed activation's re-run gets a
 // new session under the same trigger, so the same call finds the first effect. No per-session call cap. Logs carry
 // ids, methods and outcomes only, never arguments or results (§13.1).
@@ -28,10 +29,9 @@ import type { Logger } from '../core/log.js';
 import { canonicalJson, sha256, type JsonObject } from '../core/hash.js';
 import { activationOf, effectKey } from './activation.js';
 import { isHalted, propose, sessionByToken, type GateDeps } from './gateway.js';
-import { ClaimDraft } from '../core/protocol.js';
 import { DRAFT_SEND_TYPES } from './actions.js';
 import { draftMessage, MessageDraftArgs, MessageSendArgs, sendDraft, type WriterHook } from './drafts.js';
-import { proposeClaim } from './claims.js';
+import { recordCall, RecordArgs } from './record.js';
 import { memoryGet, memoryGetClaim, memoryGetFile, memoryGetMessage, memorySearch, MEMORY_SEARCH_DEFAULT, sessionScope }
   from './memory.js';
 
@@ -39,7 +39,7 @@ export const MCP_PATH = '/mcp';
 export const MCP_SERVER_NAME = 'sbrain';
 /** Protocol revisions this server speaks; a request header naming another one gets 400 (the client falls back). */
 export const MCP_PROTOCOL_VERSIONS: readonly string[] = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
-export const MCP_TOOLS = ['memory_search', 'memory_get', 'memory_propose', 'action_submit', 'mission_start',
+export const MCP_TOOLS = ['memory_search', 'memory_get', 'record', 'action_submit', 'mission_start',
   'notify_owner', 'message_draft', 'message_send', 'handoff'] as const;
 export type McpToolName = (typeof MCP_TOOLS)[number];
 
@@ -175,14 +175,26 @@ const TOOL_DEFS: readonly ToolDef[] = [
     inputSchema: jsonSchema(MemoryGetArgs),
   },
   {
-    name: 'memory_propose',
+    name: 'record',
     description: [
-      'Propose a claim for the owner to confirm later: a decision, preference, assumption, open question, risk,',
-      'fact or correction that came up in this conversation. It is stored as proposed (never confirmed by you);',
-      'cite evidence with {event_id, quote} from memory_search or {doc_path, quote} from the repo. To replace one of',
-      'your own earlier proposals, pass its id as supersedes.',
+      'Record what you concluded, in sbrain\'s memory, with where it comes from. items: any number of',
+      '{type: "claim", kind, text, status?, ...}: a belief (fact, decision, preference, risk, question, note, ...),',
+      'an "episode" (something planned or that happened in a span of time: mode planned|happened|did_not_happen,',
+      'valid_from, valid_to?, precision?, people?, place?, situation?, project? as entity ids) or an "identity_link"',
+      '(people: two person ids likely the same person); status "observed" when a source says it outright (every source',
+      'quoted), "inferred" (default) for your reading, "proposed" for a guess.',
+      '{type: "task", state: "candidate"|"open", side?: "me"|"them", text, due_text?, look_again_at?, look_again_why?}:',
+      'something to do; "candidate" when it was heard but may not be a task (it reaches nobody by itself), "open" when',
+      'you judge it real; due_text is the deadline as written ("by Friday"): sbrain resolves the date.',
+      '{type: "revise", item: {kind: "claim"|"task", id}, ...new fields, retract?, state?}: a new version of an earlier',
+      'item, or its retraction (a task: not_a_task); what was built on it is marked suspect for a re-read. Never on',
+      'what the owner confirmed. {type: "keep", item, cause}: a suspect item you re-read is still sound.',
+      'Every item takes why (one or two sentences: your reasoning), sources ({event_id, quote?} | {message_id, quote?}',
+      '| {doc_path, quote?}: what it is about) and basis ({kind: "claim"|"task"|"file"|"ref", id}: the derived items',
+      'you leaned on; a file is <path>#<section>; ref names an earlier item of this call by its ref). The same call',
+      'twice in this turn is stored once. Returns each item\'s id.',
     ].join(' '),
-    inputSchema: jsonSchema(ClaimDraft),
+    inputSchema: jsonSchema(RecordArgs),
   },
   {
     name: 'action_submit',
@@ -429,10 +441,11 @@ export function createMcpServer(deps: McpDeps): Server {
       outcome(true, `hits=${hits.length}`);
       return rpcResult(id, toolText({ ok: true, hits }));
     }
-    if (tool.name === 'memory_propose') {
-      const r = await proposeClaim(deps.sql, deps.gate, { sessionId: session.id, draft: args });
-      outcome(r.ok, r.ok ? '' : r.error);
-      return rpcResult(id, toolText(r.ok ? { ok: true, claim_id: r.claimId, status: 'proposed' } : { ok: false, error: r.error }, !r.ok));
+    if (tool.name === 'record') {
+      // Keyed on the activation (D-277): a crashed turn's re-run stores nothing twice.
+      const r = await recordCall(deps.sql, deps.gate, session, args);
+      outcome(r.ok, r.ok ? `items=${r.items.length}${r.deduped ? ' deduped' : ''}` : r.error);
+      return rpcResult(id, toolText(r, !r.ok));
     }
     if (tool.name === 'action_submit') {
       const a = ActionSubmitArgs.safeParse(args);

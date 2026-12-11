@@ -323,7 +323,7 @@ exists because a context filled past the ratio answers worse and ends in the eng
 **No size caps on what agents do, write or read** (D-319): an action's params are bounded only by the vendor's own
 limits (Slack text 40 000, a GitHub body 65 536 less the idempotency marker, a title 256), never below them; a bundle
 has no action count cap (its `seq` is a smallint); the record's `what`/`why`/`recommend` lines have any length (the
-gate folds newlines to spaces); a commitment's text has no length cap; `memory_propose` has no per-session count and a
+gate folds newlines to spaces); a commitment's text has no length cap; `record` (formerly `memory_propose`, D-374) has no per-session or per-call count and a
 claim no evidence count cap; the MCP tools' arguments (`question`, `why`, `brief`, `type`, `text`, a search `query`)
 have no length caps, and the endpoint takes bodies up to 32 MiB and batches of any size.
 

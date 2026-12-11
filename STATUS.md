@@ -1,6 +1,6 @@
 # Status
 
-_Last updated: 2026-12-11 (spec v2; the owner's location from the iPhone, OwnTracks, D-385, D-386; WhatsApp read-only on the owner's number, D-368, D-369; step 5 "Email and calendar" built, D-364 to D-367; the owner's Claude.ai and ChatGPT data exports imported and absorbed, D-362, D-363; the owner's Bear notes as a source, D-360; the daily brief lists only what is for the owner, D-359; the daily brief readable, in French, D-358; knowledge/ synced with the owner's private remote, D-357; §16 step 2 merged, step 3 in progress on the owner's VPS, step 4 "Engine pool" and step 4b "Memory and sessions" built, waiting for the owner's live checks; next: step 5)_
+_Last updated: 2026-12-11 (spec v2; life-context step 1 "Ledger and statuses", D-373 to D-380; the owner's location from the iPhone, OwnTracks, D-385, D-386; WhatsApp read-only on the owner's number, D-368, D-369; step 5 "Email and calendar" built, D-364 to D-367; the owner's Claude.ai and ChatGPT data exports imported and absorbed, D-362, D-363; the owner's Bear notes as a source, D-360; the daily brief lists only what is for the owner, D-359; the daily brief readable, in French, D-358; knowledge/ synced with the owner's private remote, D-357; §16 step 2 merged, step 3 in progress on the owner's VPS, step 4 "Engine pool" and step 4b "Memory and sessions" built, waiting for the owner's live checks; next: step 5)_
 
 ## Phase: M0–M4 built (MVP) → spec v2, efficiency first (2026-12-04) → §16 step 2 "Unblock" merged (PR #82) → step 3 "Real VPS" in progress → step 4 "Engine pool" built → step 4b "Memory and sessions" built → step 5 "Email and calendar" next
 
@@ -25,6 +25,31 @@ _Last updated: 2026-12-11 (spec v2; the owner's location from the iPhone, OwnTra
 **Next: the owner's Google Cloud project and sign-ins for step 5 (built, below), then step 6.** In parallel, the owner finishes step 3 (the VPS is being
 provisioned, Q4; Tailscale and deploy per `deploy/README.md`) and runs the live checks of steps 2, 4 and 4b below
 there, on the real accounts. Step 4b ships as one PR from branch `main-agent-memory`.
+
+### Life context, step 1 "Ledger and statuses" (built 2026-12-11 on branch `life-ledger`; D-373 to D-380; migration 0049)
+
+The first step of `docs/design/life-context.md` §6: everything derived names what it rests on, and a correction reaches
+what was built on the error. Spec: MEMORY §8.10.
+
+- **The ledger** `derived_from` (sources and basis of claims, tasks, knowledge file sections, actions), written by the
+  new MCP tool **`record`** (replaces `memory_propose`: claims, `episode` and `identity_link` claims, tasks as
+  `candidate` or `open`, revisions, retractions and keeps, each with sources, basis and why; one transaction, keyed on
+  the activation) and, for `[ev <id>]` / `[cl <id>]` citations in `knowledge/`, by the indexer. Entity kinds `place` and
+  `situation`.
+- **Tasks**: states `candidate` and `not_a_task`, `rev` with every revision kept (`commitment_revisions`, by trigger),
+  `why`, `look_again_at`, `belief`. Candidates reach no owner surface.
+- **Revise and the suspect flag**: a revision (an agent's, the owner's correction or rejection, a forget) marks every
+  item reachable through the ledger suspect at once and queues a recheck per home; a keep cuts the walk. The handlers
+  come with steps 4 to 6 (enqueue only). `sbrain why <id>` prints an item's derivation and dependents.
+- **Export version 3** carries the new tables; **forget** wipes the new rows and marks what rested on what it erased.
+
+**Measured:** typecheck clean; the whole suite green locally against PostgreSQL 18 with pgvector on 2026-12-11 (one
+`s-halt` replay check failed once under the parallel suite's load and passed alone). New: `test/ledger.test.ts`
+(properties: suspects = the reachable set; early cutoff against a reference model; termination on cyclic bases with a
+recheck driver, every item changing once per cause and nothing left suspect; `record` idempotent per activation; record
+end to end; `sbrain why`), `test/forget.test.ts` (the ledger's rows scanned), `test/memory.ops.test.ts` (the round trip
+with every new table), `test/knowledge.test.ts` (citations). **Owner steps:** none (deploy runs migration 0049; widening
+only).
 
 ### The owner's location from the iPhone (built 2026-12-11 on branch `source-owntracks`; D-385, D-386; no migration)
 

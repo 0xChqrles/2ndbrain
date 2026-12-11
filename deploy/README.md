@@ -127,6 +127,7 @@ Then, as the script prints:
     after a restore, or a "logged out" alert, log in again. To stop: `sudo sbrain revoke source whatsapp`, then remove
     "sbrain" from Linked devices on the phone. When WhatsApp refuses the client as outdated (alert 2), bump whatsmeow in
     `sbrain/sidecars/whatsapp/go.mod` (`go get go.mau.fi/whatsmeow@latest && go mod tidy`, `go test ./...`) and deploy.
+12. Optional, your location from your iPhone (OwnTracks, D-385, D-386): see **Phone setup** below.
 
 Secrets are plain files readable by the `sbrain` group only (D-226): the service, the CLI and the agent sessions (which
 run as `sbrain`, D-241) read them. They are not in any backup: keep your own copy.
@@ -240,6 +241,46 @@ Settings → Privacy → Export data; ChatGPT: Settings → Data controls → Ex
 3. `sudo sbrain absorb status`: `import: n rows to route`, then `absorbed n/m`. A later export: the same command with
    the new zips adds only what is new. Delete the zips from the host afterwards.
 
+**Phone setup** (OwnTracks on the iPhone, D-385). The phone posts its position to serve over Tailscale; nothing is
+public. Placeholders: `<tailnet ip>` is the VPS's Tailscale address (`tailscale ip -4` on the VPS, a `100.x.y.z`),
+`<password>` a long random string you choose, `<user>` and `<device>` short ids you choose (letters, digits, `.`, `_`,
+`-`; e.g. `me` and `iphone`).
+
+1. On the VPS:
+   1. The password: `openssl rand -base64 24 | sudo tee /etc/sbrain/creds/owntracks >/dev/null; sudo chgrp sbrain
+      /etc/sbrain/creds/owntracks; sudo chmod 0640 /etc/sbrain/creds/owntracks`, then `sudo cat
+      /etc/sbrain/creds/owntracks` to copy it to the phone.
+   2. In `/etc/sbrain/sbrain.env`: `SBRAIN_OWNTRACKS_LISTEN=<tailnet ip>:8795`, then `sudo systemctl restart sbrain`.
+      The log says `owntracks listening` (`journalctl -u sbrain | grep owntracks`); a malformed address or a missing
+      credential stops serve with exit 78 and says why.
+   3. The firewall: with nftables on default-deny inbound (see **Network**), open the port on the Tailscale interface
+      only: `sudo nft add rule inet filter input iifname "tailscale0" tcp dport 8795 accept`, and the same line
+      (`iifname "tailscale0" tcp dport 8795 accept`) in the input chain of `/etc/nftables.conf` so it survives a reboot
+      (adapt the table and chain names to your ruleset). The deploy scripts manage no firewall. If your tailnet has ACLs,
+      let your phone reach the VPS on `tcp:8795`.
+   4. The source: `sudo sbrain source add location --connector owntracks --account <user>/<device> --domain personal`.
+2. On the iPhone:
+   1. The Tailscale app, signed in to your tailnet, VPN on (On Demand keeps it on).
+   2. OwnTracks (App Store), its settings [UNVERIFIED: the exact labels of the current iOS version]:
+      - **Mode**: `HTTP`;
+      - **URL**: `http://<tailnet ip>:8795/owntracks`;
+      - **Authentication**: on; **UserID** `<user>`; **Password** `<password>`;
+      - **DeviceID** `<device>`; **TrackerID** two letters (shown on the map, e.g. `me`);
+      - **Monitoring**: on the map screen, the monitoring button until it reads **Significant** (significant location
+        changes: a fix after about 500 m or a region crossed, little battery);
+      - Location permission **Always**, Background App Refresh on.
+      Optional: add regions (OwnTracks' Regions: Home, Office…, with a radius): stays are named after them and their
+      enter and leave are recorded.
+      If OwnTracks refuses a plain `http://` URL [UNVERIFIED], serve it over HTTPS on the tailnet instead:
+      `SBRAIN_OWNTRACKS_LISTEN=127.0.0.1:8795`, `sudo tailscale serve --bg --https=8443 http://127.0.0.1:8795`, and the
+      URL `https://<host>.<tailnet>.ts.net:8443/owntracks` (no firewall rule then).
+3. Check: on the phone, publish your position by hand (the map's publish button); then `sudo sbrain status` shows
+   `connector  location (active): last push …`, and `sudo sbrain location today` lists today's stays and moves (one
+   stay after the first fix). `journalctl -u sbrain | grep owntracks` shows `owntracks post stored`. A wrong password
+   is a 401 the phone shows; under a halt, or before the source is added, the listener answers 503 and the phone keeps
+   its fixes queued and posts them again. Fixes are stored and searchable (`memory_search`), never triaged; the main
+   agent runs `sbrain location` when it needs to know where you were.
+
 **The nightly live run** (04:30) plays the main flow with live models (its tokens counted, never capped, D-315), the fixture
 Lead and a mock Telegram, on a scratch database. It sends nothing to anyone.
 
@@ -249,11 +290,13 @@ Nothing listens on a public interface:
 - the metering proxy and the gate MCP endpoint bind `127.0.0.1` (the agent sessions run on the host, D-273);
 - the web cockpit binds `127.0.0.1:8792`, and you publish it on your tailnet with `tailscale serve --bg 8792`;
 - Postgres stays on localhost;
-- the Bear pusher on the Mac comes in over SSH on the tailnet, like you (D-360): nothing new listens.
+- the Bear pusher on the Mac comes in over SSH on the tailnet, like you (D-360): nothing new listens;
+- the OwnTracks listener (D-385), when `SBRAIN_OWNTRACKS_LISTEN` is set, binds the VPS's tailnet address, port 8795:
+  open it on `tailscale0` only (**Phone setup**, step 1.3).
 
 The script changes no firewall and installs no Tailscale. On the VPS, do this:
 - install Tailscale;
-- allow SSH only on `tailscale0`;
+- allow SSH only on `tailscale0` (and, with the phone's location on, `tcp 8795` on `tailscale0`);
 - set nftables to default-deny inbound;
 - turn on unattended security upgrades.
 

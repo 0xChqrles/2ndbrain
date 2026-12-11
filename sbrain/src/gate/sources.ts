@@ -12,8 +12,11 @@ export const SourceId = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/);
 /** The connectors `sbrain conn` / `serve --connectors` run (the sim source is a migration seed; whatsapp runs the Go
  * sidecar as its child, D-369). */
 export const RUN_CONNECTORS = ['slack', 'telegram_user', 'gmail', 'google_calendar', 'whatsapp'] as const;
-/** The connectors `sbrain source add` registers: those that run, and bear, pushed from the Mac (`sbrain bear ingest`, D-360). */
-export const SOURCE_CONNECTORS = [...RUN_CONNECTORS, 'bear'] as const;
+/**
+ * The connectors `sbrain source add` registers: those that run; bear, pushed from the Mac (`sbrain bear ingest`, D-360);
+ * owntracks, posted by the owner's phone to serve's listener (D-385).
+ */
+export const SOURCE_CONNECTORS = [...RUN_CONNECTORS, 'bear', 'owntracks'] as const;
 /**
  * The connectors of a one-shot import (D-362): `sbrain import claude|chatgpt` registers the source and stores its rows;
  * nothing runs them, their messages are absorbed, never triaged.
@@ -31,8 +34,9 @@ export const AddSourceInput = z.strictObject({
   /**
    * Slack: `<team id>/<user id>`; telegram_user: the owner's Telegram user id (what the connector checks); gmail and
    * google_calendar: the sign-in's label (`sbrain google login <label>`, D-364); bear: a label for the Mac (`mac`), part
-   * of every note's key; an export: the owner's account id at the vendor (D-362); whatsapp: the
-   * owner's phone number, digits only (what `sbrain whatsapp login` printed; D-369).
+   * of every note's key; owntracks: `<user>/<device>`, the phone's OwnTracks user and device ids (D-385); an export:
+   * the owner's account id at the vendor (D-362); whatsapp: the owner's phone number, digits only (what `sbrain whatsapp
+   * login` printed; D-369).
    */
   accountRef: z.string().min(1).max(200),
   domain: SourceDomain,

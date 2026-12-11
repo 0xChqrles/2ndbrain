@@ -34,7 +34,7 @@ function filesUnder(dir: string): string[] {
 describe('one main agent, no case pipeline, no consults (issue #83 acceptance 1; D-325, D-329, D-331)', () => {
   it('sbrain/src and system/ name no CoS, case.open, Lead Pro, Lead Perso or consult tool', () => {
     const repo = fileURLToPath(new URL('../../', import.meta.url));
-    const gone = /\bcos\b|case\.open|lead:pro|lead:perso|consult_request|consult_reply|agent_messages|[cC]onsulter/;
+    const gone = /(?<!Math\.)\bcos\b|case\.open|lead:pro|lead:perso|consult_request|consult_reply|agent_messages|[cC]onsulter/;
     const hits = [...filesUnder(join(repo, 'sbrain', 'src')), ...filesUnder(join(repo, 'system'))]
       .flatMap((f) => readFileSync(f, 'utf8').split('\n').flatMap((l, i) => (gone.test(l) ? [`${relative(repo, f)}:${i + 1}`] : [])));
     expect(hits).toEqual([]);

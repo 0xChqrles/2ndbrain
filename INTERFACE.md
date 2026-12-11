@@ -332,6 +332,21 @@ Owner-tunable settings are deliberately **not** in signed git policy. The owner-
   to someone else or to a whole channel (the triage marks them `none`, §7.6; asks stored with triage `brief` and reason
   `addressee:other` or `addressee:group` before D-359 are skipped by the selection). An undated owner commitment whose
   follow-up is due reads `à faire`.
+- **Where the owner was** (D-386, from the location source of D-385): not in the brief. `sbrain location
+  [today|yesterday|<YYYY-MM-DD>] [--days <n>]` (the n days ending with that day) prints each day in the owner's time
+  zone: its stays (one place held 10 minutes or more, named by the phone's region, else a region defined on the phone
+  that contains it, else its coordinates; with the median accuracy, the fix count, the usual Wi-Fi and, when the stay
+  outlasts its last fix by over 30 minutes, `last fix hh:mm`), the moves between them (km through their fixes) and the
+  regions entered and left, in time order; `now` ends a stay still going. Read from the stored events (`orch/location.ts`),
+  deterministic, no model; the main agent runs it from its shell like `sbrain calendar`. Example:
+
+  ```text
+  jeudi 10 décembre 2026 (Europe/Paris)
+    00:00–08:35  stay  Home · 48.85025, 2.35000 ±10 m · 1 fix · wifi <ssid> · last fix 07:10
+    08:34        left Home
+    08:35–08:55  move  2.7 km · 3 fixes
+    08:55–12:30  stay  Office · 48.87010, 2.33000 ±10 m · 2 fixes
+  ```
 - **Weekly system report** (Sunday) [graft:pragmatist §11.1]:
   1. cost per agent (plus mission CI-minute estimates from P2);
   2. actions run in the owner's name: count, outcomes (`done`, `not_sent`, `unknown` reconciled) and the owner's

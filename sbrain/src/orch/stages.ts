@@ -3,6 +3,7 @@
 // so a crash after the Q-reader answered never costs a second model call.
 
 import { normalizeBear, type BearDocument } from '../conn/bear/normalize.js';
+import { normalizeOwnTracks, type LocationDocument } from '../conn/owntracks/normalize.js';
 import { normalizeSim } from '../conn/sim.js';
 import { normalizeSlack } from '../conn/slack/normalize.js';
 import { normalizeTelegram } from '../conn/telegram/normalize.js';
@@ -36,7 +37,7 @@ export interface Normalized {
   objectKey: string;
   objectVersion: number;
   occurredAt: string;
-  /** `internal`: the owner's own document (a Bear note, D-360), not a message to or from anyone. */
+  /** `internal`: the owner's own document or data (a Bear note, D-360; a location, D-385), not a message to anyone. */
   direction: 'in' | 'out' | 'internal';
   threadKey: string;
   conversation: { key: string; type: string | null; title: string | null };
@@ -51,14 +52,18 @@ export interface Normalized {
   badges: string[];
   /**
    * Stored and searchable but never Q-read (D-365, D-366): `promotions` / `social` (Gmail's categories, never absorbed
-   * either) or `calendar` (a calendar event; absorbed when it is history).
+   * either), `calendar` (a calendar event; absorbed when it is history) or `location` (an OwnTracks message, never
+   * absorbed, D-385).
    */
   noTriage?: string | null;
   /** The provider's copy carries sbrain's own send marker (Gmail's X-Sbrain-Idem header): the own echo (§7.7). */
   ownEcho?: boolean;
-  /** A document's facts for the absorb pass (a Bear note's title, place, tags; D-360). */
-  document?: BearDocument;
+  /** A document's facts: a Bear note's title, place, tags for the absorb pass (D-360); a location's fields (D-385). */
+  document?: EventDocument;
 }
+
+/** What rides in the normalize record's `document`. */
+export type EventDocument = BearDocument | LocationDocument;
 
 /** Picks the source's normalizer. Null: the payload carries nothing someone said. Throws for an unknown connector. */
 export function normalizeRaw(connector: string, payload: unknown): Normalized | null {
@@ -101,6 +106,11 @@ export function normalizeRaw(connector: string, payload: unknown): Normalized | 
       const n = normalizeWhatsApp(payload);
       return n === null ? null : { ...n, badges: [...n.badges] };
     }
+    // The owner's phone (D-385): every OwnTracks message is the owner's own data, `no_triage: location`.
+    case 'owntracks': {
+      const n = normalizeOwnTracks(payload);
+      return { ...n, badges: [...n.badges] };
+    }
     default:
       throw new PermanentJobError(`no normalizer for connector ${connector}`);
   }
@@ -119,8 +129,8 @@ export interface NormalizeStage extends JsonObject {
   invalidated: string[];
   /** Normalized.noTriage (D-365, D-366); absent when the event is triaged as usual. */
   no_triage?: string;
-  /** A document's facts (a Bear note, D-360); absent for messages. */
-  document?: BearDocument;
+  /** A document's facts (a Bear note, D-360; a location, D-385); absent for messages. */
+  document?: EventDocument;
 }
 
 /**
@@ -446,7 +456,9 @@ export async function routeStage(deps: OrchDeps, eventId: string): Promise<Route
     if (h?.history === true) next = 'absorb';
   }
   // Never triaged (D-365, D-366): Gmail's promotions and social categories are stored and searchable only; a calendar
-  // event is the agenda, and absorbed when it is history (its start before the activation).
+  // event is the agenda, and absorbed when it is history (its start before the activation). A location message
+  // (D-385) routes `location`: stored and searchable, never Q-read and never absorbed point by point, whatever its
+  // date (the timeline reads the stays, `sbrain location` shows them).
   if (norm.no_triage !== undefined && norm.kind !== 'delete' && next !== 'muted' && next !== 'own_echo') {
     if (norm.no_triage !== 'calendar') next = norm.no_triage;
     else {

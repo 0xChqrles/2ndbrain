@@ -16,6 +16,9 @@
 //   connectors      `--connectors`: one per active slack / telegram_user / gmail / google_calendar / whatsapp source, in
 //                   this process (a whatsapp connector runs the Go sidecar sbrain-whatsapp as its child, registered
 //                   for halt; D-369)
+//   owntracks       with SBRAIN_OWNTRACKS_LISTEN=<host>:<port> and the credential `owntracks`: HTTP POST /owntracks, the
+//                   owner's phone posting its location over the tailnet (conn/owntracks/server.ts, D-385); 503 while
+//                   halted; bound in the background (the tailnet address may come up after serve)
 //   codex poller    with a codex account configured: each account's rate limits into plan_windows every 5 min, through
 //                   a short-lived stdio `codex app-server` registered for halt (llmproxy/codex-poller.ts, D-303); its
 //                   hooks meter the codex sessions missions are pinned to (D-305) and the codex step engine's turns
@@ -89,6 +92,7 @@ import { createStepPorts } from './runner/ports.js';
 import { createOwnerTurnPort } from './serve/ownerturn.js';
 import { createAgentRunPort } from './serve/agentrun.js';
 import { startWeb, webOptionsFromEnv, type WebHandle, type WebOptions } from './cockpit/web/index.js';
+import { startOwnTracks, type OwnTracksListener } from './conn/owntracks/server.js';
 import { startMonitor } from './ops/alerts.js';
 import { defaultKnowledgeDir, loadInstanceConfig, systemDirPath } from './core/config.js';
 
@@ -184,6 +188,11 @@ export interface ServeOptions {
   lockCheckMs?: number;
   /** The executors' clients (the Slack user token, D-267; the Telegram account, D-271); `sbrain serve` reads them. */
   executors?: GateExecutors;
+  /**
+   * The OwnTracks listener (D-385): `SBRAIN_OWNTRACKS_LISTEN` and the credential `owntracks`. Absent or null: off (tests,
+   * the replay and crash harnesses, an instance without a phone).
+   */
+  owntracks?: { host: string; port: number; password: string } | null;
 }
 
 /** The advisory lock one `sbrain serve` holds on its database for its whole life (D-113): boot recovery needs it. */
@@ -323,7 +332,9 @@ export async function startServe(o: ServeOptions): Promise<Served> {
   let web: WebHandle | null = null;
   let codexPoller: CodexPoller | null = null;
   let agyPoller: AgyPoller | null = null;
+  let owntracks: OwnTracksListener | null = null;
   const teardown = async (): Promise<void> => {
+    await owntracks?.stop();
     await codexPoller?.stop();
     await agyPoller?.stop();
     await web?.stop();
@@ -370,6 +381,10 @@ export async function startServe(o: ServeOptions): Promise<Served> {
         return notifierResult(await live.deliver(n.id));
       },
     };
+    // The phone's location posts (D-385): stored as raw rows like any connector's; the pipeline does the rest.
+    if (o.owntracks) {
+      owntracks = startOwnTracks({ ...o.owntracks, sql, haltSentinel: o.haltSentinel, log, now: clock.now });
+    }
     if (o.web) {
       web = await startWeb({ ...o.web, sql, gate, now: clock.now, dataDir: o.dataDir, haltSentinel: o.haltSentinel, killAll, log });
       log.info('web cockpit listening', { url: web.url, push: web.push !== null });
@@ -561,6 +576,22 @@ export const main: EntryMain = async (argv) => {
     ? createCassetteEngine({ dir: cassettes, mode: mode as 'record' | 'update' | 'replay', inner: live(extra), stableIds: true })
     : live(extra);
 
+  // The OwnTracks listener (D-385): off unless SBRAIN_OWNTRACKS_LISTEN is set; then the credential `owntracks` is its
+  // password. A malformed address stops serve here (a typo is not a silent off); a missing credential too.
+  let owntracks: ServeOptions['owntracks'] = null;
+  try {
+    const { owntracksListenFromEnv, OWNTRACKS_CREDENTIAL } = await import('./conn/owntracks/server.js');
+    const listen = owntracksListenFromEnv(env);
+    if (listen) {
+      const password = await readCredential(OWNTRACKS_CREDENTIAL, cfg, env);
+      if (password === '') throw new Error(`the credential ${OWNTRACKS_CREDENTIAL} is empty`);
+      owntracks = { ...listen, password };
+    }
+  } catch (err) {
+    log.error(`owntracks: ${err instanceof Error ? err.message : String(err)}`);
+    return 78;
+  }
+
   let telegram: ServeOptions['telegram'] = null;
   const botToken = await botTokenFromEnv(env).catch(() => null);
   if (botToken) {
@@ -593,6 +624,7 @@ export const main: EntryMain = async (argv) => {
       curatorMs: 60_000,
       onLockLost: () => lockLost.abort(),
       executors: await loadGateExecutors(cfg, env, { telegram: true }),
+      owntracks,
     });
   } catch (err) {
     log.error('serve failed to start', { error: err instanceof Error ? err.message.slice(0, 200) : 'unknown' });

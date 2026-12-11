@@ -3,7 +3,7 @@
 // harness, src/cli/replay.ts), `eval` (the eval suites, src/cli/eval.ts), `attach` (the owner's Lead session,
 // src/cli/attach.ts), `project` (real repos, src/cli/project.ts), `knowledge migrate` (src/harness/knowledge.ts), `knowledge sync` (src/ops/knowledge-sync.ts),
 // `export` / `import` / `forget` (memory operations, src/cli/memory-ops.ts), `google` (Google sign-ins, src/cli/google.ts),
-// `calendar` (the agenda, src/orch/calendar.ts), `source` / `route` (real sources and conversation rules,
+// `calendar` (the agenda, src/orch/calendar.ts), `location` (stays and moves, src/cli/location.ts), `source` / `route` (real sources and conversation rules,
 // src/cli/source.ts), `bear ingest` (the Bear pusher's server end, src/cli/bear.ts), `topics` (the cockpit's forum
 // topics, src/cli/topics.ts) and the ops
 // commands (src/cli/ops.ts).
@@ -90,9 +90,10 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             and after each commit; the owner's edits win a conflict, D-357)
            knowledge migrate   move the step-2 dossiers pro/LEAD.md and perso/LEAD.md of the knowledge repository to
                             topics/work.md and topics/personal.md (git mv and one commit; a second run moves nothing)
-           source add <id> --connector slack|telegram_user|gmail|google_calendar|bear|whatsapp --account <ref>
-                            --domain work|personal [--scope <s>]   register a real source (D-260): its events are triaged; scope
-                            project:<name> (default: main). gmail and google_calendar: --account is the sign-in's label.
+           source add <id> --connector slack|telegram_user|gmail|google_calendar|bear|whatsapp|owntracks
+                            --account <ref> --domain work|personal [--scope <s>]   register a real source (D-260): its
+                            events are triaged; scope project:<name> (default: main). gmail and google_calendar:
+                            --account is the sign-in's label; owntracks: the phone's <user>/<device> (D-385).
                             source list: every source
            google login <label> [--port <n>] [--email <a>] | status   sign a Google account in for Gmail and Calendar
                             (D-364): the owner's own OAuth client (credential google-oauth-client), the consent URL
@@ -100,6 +101,8 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             address pasted; writes SBRAIN_GOOGLE_TOKEN_DIR/<label>.json (0600). status: each sign-in
            calendar [today|tomorrow|<YYYY-MM-DD>] [--days <n>]   the owner's meetings from the Google calendars (D-366),
                             with where, the video link and the ids calendar.event.update|respond need
+           location [today|yesterday|<YYYY-MM-DD>] [--days <n>]   where you were (D-386): each day's stays and moves
+                            and the regions entered and left, from the OwnTracks location source (D-385)
            route set <conversation> main|project:<name>|mute | clear <conversation> | list
                             route one real conversation (D-326); mute: stored, never triaged (D-262)
            bear ingest <source>   the server end of the Bear pusher on the Mac (D-360, deploy/mac/README.md): stores
@@ -211,6 +214,8 @@ export const main: EntryMain = async (argv) => {
       return runCalendarCommand(argv.slice(1));
     case 'whatsapp':
       return runWhatsAppCommand(argv.slice(1));
+    case 'location':
+      return runLocationCommand(argv.slice(1));
     case 'status':
     case 'selftest':
     case 'backup':
@@ -556,6 +561,26 @@ async function runGoogleCommand(argv: readonly string[]): Promise<number> {
     { out: (l) => process.stdout.write(`${l}\n`), err: (l) => process.stderr.write(`${l}\n`) });
   } finally {
     rl.close();
+  }
+}
+
+async function runLocationCommand(argv: readonly string[]): Promise<number> {
+  const { runLocation, LOCATION_USAGE } = await import('./location.js');
+  if (argv[0] === 'help' || argv[0] === '--help') {
+    process.stdout.write(`${LOCATION_USAGE}\n`);
+    return 0;
+  }
+  const { loadOwnerSettings } = await import('../orch/support.js');
+  const { loadInstanceConfig, readCredential } = await import('../core/config.js');
+  const { createPool } = await import('../core/db.js');
+  const cfg = loadInstanceConfig();
+  const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_deploy', max: 1 });
+  try {
+    const { timeZone } = await loadOwnerSettings(sql, { gate: { registry: undefined as never, timeZone: process.env['SBRAIN_TIME_ZONE'] ?? 'UTC' } });
+    return await runLocation(argv, { sql, timeZone, now: () => new Date(),
+      io: { out: (l) => process.stdout.write(`${l}\n`), err: (l) => process.stderr.write(`${l}\n`) } });
+  } finally {
+    await sql.end();
   }
 }
 

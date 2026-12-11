@@ -10,6 +10,7 @@ import { normalizeGmail } from '../conn/google/gmail.js';
 import { normalizeCalendar } from '../conn/google/calendar.js';
 import { normalizeExport } from '../conn/aiexport/raw.js';
 import { isExportConnector } from '../gate/sources.js';
+import { normalizeWhatsApp } from '../conn/whatsapp/normalize.js';
 import { recordOwnerCommitments } from './memory.js';
 import { absorbConversation, enqueueAbsorb, type AbsorbJob } from './absorb.js';
 import { crashPoint } from '../core/crash.js';
@@ -96,6 +97,10 @@ export function normalizeRaw(connector: string, payload: unknown): Normalized | 
       return normalizeExport(payload);
     case 'bear':
       return normalizeBear(payload);
+    case 'whatsapp': { // D-369: the owner's account through the read-only sidecar
+      const n = normalizeWhatsApp(payload);
+      return n === null ? null : { ...n, badges: [...n.badges] };
+    }
     default:
       throw new PermanentJobError(`no normalizer for connector ${connector}`);
   }

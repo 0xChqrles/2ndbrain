@@ -1,0 +1,9 @@
+# deploy/whatsapp/pin: the Go toolchain that builds the WhatsApp sidecar (sbrain/sidecars/whatsapp, D-369), sourced by
+# deploy/deploy.sh. The official release from https://go.dev/dl/ (checksums read from https://go.dev/dl/?mode=json on
+# 2026-12-09); deploy.sh downloads it, checks the SHA-256 and installs it as /opt/sbrain/go, root-owned. The sidecar's
+# own dependencies (whatsmeow and the rest) are pinned by sbrain/sidecars/whatsapp/go.mod and go.sum, checked by the Go
+# checksum database at build time. A whatsmeow bump (stay current: WhatsApp refuses outdated clients, alert 2
+# "client outdated") is `go get go.mau.fi/whatsmeow@<pseudo-version> && go mod tidy` there, its tests, a deploy.
+GO_VERSION=1.27.5
+GO_SHA256_AMD64=174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91
+GO_SHA256_ARM64=6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb

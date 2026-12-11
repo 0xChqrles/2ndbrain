@@ -6,7 +6,8 @@
 #
 # In order: git pull --ff-only (unless --no-pull); pnpm install --frozen-lockfile --ignore-scripts and build; the
 # pinned Claude Code CLI for the step runner and the agent sessions, the pinned Codex CLI for the codex lane and the
-# pinned Antigravity CLI for the Writer's gemini-plan lane (each reinstalled only when its pin changes); stop sbrain;
+# pinned Antigravity CLI for the Writer's gemini-plan lane (each reinstalled only when its pin changes); the WhatsApp
+# sidecar built with the pinned Go (deploy/whatsapp/pin); stop sbrain;
 # sbrain migrate (forward-only); start sbrain and wait until it holds its lock (unless --no-restart, which leaves it
 # stopped); sbrain selftest. Every step stops the deploy on failure. serve is stopped before migrating because a
 # migration may contract the schema (0014 drops columns the previous code writes, D-256, D-257; 0017 narrows
@@ -113,6 +114,34 @@ case "$(uname -m)" in
     ;;
   *) echo "no agy pin for $(uname -m): the Writer runs on gemini-api" ;;
 esac
+
+say "WhatsApp sidecar (Go pinned by deploy/whatsapp/pin; whatsmeow by sbrain/sidecars/whatsapp/go.sum)"
+# Built here, on the host, into the checkout (sbrain/sidecars/whatsapp/bin/sbrain-whatsapp, the connector's default
+# path; D-369): a static binary (CGO_ENABLED=0, pure-Go SQLite), its modules from the Go proxy checked against go.sum.
+# The toolchain is reinstalled only when its pin changes; the build cache makes an unchanged rebuild take seconds. The
+# device store (/srv/sbrain/<instance>/secrets/whatsapp.db, `sudo sbrain whatsapp login`) is untouched.
+. deploy/whatsapp/pin
+case "$(uname -m)" in
+  x86_64|amd64) GOARCH_PIN=amd64; GO_SHA=$GO_SHA256_AMD64 ;;
+  aarch64|arm64) GOARCH_PIN=arm64; GO_SHA=$GO_SHA256_ARM64 ;;
+  *) echo "unsupported CPU $(uname -m)" >&2; exit 1 ;;
+esac
+if [ "$(/opt/sbrain/go/bin/go env GOVERSION 2>/dev/null || true)" != "go$GO_VERSION" ]; then
+  rm -rf /opt/sbrain/go.new
+  install -d /opt/sbrain/go.new
+  curl -fsSL "https://go.dev/dl/go$GO_VERSION.linux-$GOARCH_PIN.tar.gz" -o /opt/sbrain/go.new/go.tar.gz
+  got=$(sha256sum /opt/sbrain/go.new/go.tar.gz | cut -d' ' -f1)
+  if [ "$got" != "$GO_SHA" ]; then echo "checksum mismatch for go $GO_VERSION" >&2; rm -rf /opt/sbrain/go.new; exit 1; fi
+  tar -xzf /opt/sbrain/go.new/go.tar.gz -C /opt/sbrain/go.new
+  rm -rf /opt/sbrain/go
+  mv /opt/sbrain/go.new/go /opt/sbrain/go
+  rm -rf /opt/sbrain/go.new
+fi
+(cd sbrain/sidecars/whatsapp \
+  && GOTOOLCHAIN=local GOFLAGS=-mod=readonly CGO_ENABLED=0 GOPATH=/opt/sbrain/gopath GOCACHE=/opt/sbrain/gocache \
+     /opt/sbrain/go/bin/go build -trimpath -o bin/sbrain-whatsapp.new . \
+  && mv bin/sbrain-whatsapp.new bin/sbrain-whatsapp)
+sbrain/sidecars/whatsapp/bin/sbrain-whatsapp version
 
 say "stop sbrain, migrate"
 # A contracting migration must not run under the old serve (D-257); stopping an inactive unit is a no-op. Stopping it

@@ -15,6 +15,7 @@ import type { Sql } from '../core/db.js';
 import { EXPORT_CONNECTORS } from '../gate/sources.js';
 import { lanesText, readHeadroom, type HeadroomConfig } from '../llmproxy/headroom.js';
 import { planLaneLabel } from '../llmproxy/store.js';
+import { healthProblem, phoneProblem, whatsappHealth } from '../conn/whatsapp/health.js';
 import { loadAttention } from '../orch/notifier.js';
 import { SERVE_LOCK_KEY } from '../serve.js';
 import { syncStatusText } from './knowledge-sync.js';
@@ -99,6 +100,12 @@ export async function statusLines(sql: Sql, now: Date = new Date(), lanes: Headr
     WHERE s.connector <> 'sim' AND s.connector <> ALL(${[...EXPORT_CONNECTORS]}::text[])
     ORDER BY s.id`;
   for (const s of conns) lines.push(`connector  ${s.id} (${s.status}): ${s.pushed ? 'last push' : 'heartbeat'} ${ago(s.at, now)}`);
+  // The WhatsApp link (D-369): the sidecar's state since when, the phone's last sign of life, what is wrong.
+  for (const w of await whatsappHealth(sql)) {
+    const problem = healthProblem(w, now) ?? phoneProblem(w, now);
+    lines.push(`whatsapp   ${w.id}: ${w.state === null ? 'never ran' : `${w.state} since ${ago(w.since, now)}`}`
+      + `; phone seen ${ago(w.phoneSeen, now)}${problem ? ` (${problem.what}: ${problem.recommend})` : ''}`);
+  }
   const lanesLine = lanesText(await readHeadroom(sql, lanes, now), (await loadAttention(sql, 'UTC')).timeZone);
   if (lanesLine !== null) lines.push(`lanes      ${lanesLine}`);
   const windows = await sql<{ lane: string; account: string; window_name: string; status: string | null; utilization: number | null;

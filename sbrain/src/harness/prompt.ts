@@ -55,10 +55,11 @@ function dirLines(workdir: string): string[] {
 
 /** sbrain's tools, named for agents whose charter predates them (the code-built part of L0). */
 const TOOL_LINES = [
-  "sbrain's tools are on its MCP server (mcp__sbrain__*): memory_search, memory_get and memory_propose; mission_start;",
+  "sbrain's tools are on its MCP server (mcp__sbrain__*): memory_search and memory_get; record (what you concluded, each",
+  'item with its sources, basis and why: claims, episodes, tasks, revisions); mission_start;',
   'notify_owner; message_draft and message_send (a message to a person: the Writer writes it from your brief, you read',
   'it and send it, never editing it); action_submit (any other act in the world, at most once); handoff (a piece of work',
-  "to a Project Lead with a note: its next conversation starts with it). A tool that changes something (action_submit,",
+  "to a Project Lead with a note: its next conversation starts with it). A tool that changes something (record, action_submit,",
   'message_draft, message_send, mission_start, notify_owner, handoff) does it once per call in this turn, even if this',
   'turn is run again: to do the same thing twice, pass a different idem.',
 ];

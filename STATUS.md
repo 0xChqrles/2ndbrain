@@ -26,6 +26,31 @@ _Last updated: 2026-12-09 (spec v2; step 5 "Email and calendar" built, D-364 to 
 provisioned, Q4; Tailscale and deploy per `deploy/README.md`) and runs the live checks of steps 2, 4 and 4b below
 there, on the real accounts. Step 4b ships as one PR from branch `main-agent-memory`.
 
+### Life context, step 1 "Ledger and statuses" (built 2026-12-11 on branch `life-ledger`; D-373 to D-380; migration 0049)
+
+The first step of `docs/design/life-context.md` §6: everything derived names what it rests on, and a correction reaches
+what was built on the error. Spec: MEMORY §8.10.
+
+- **The ledger** `derived_from` (sources and basis of claims, tasks, knowledge file sections, actions), written by the
+  new MCP tool **`record`** (replaces `memory_propose`: claims, `episode` and `identity_link` claims, tasks as
+  `candidate` or `open`, revisions, retractions and keeps, each with sources, basis and why; one transaction, keyed on
+  the activation) and, for `[ev <id>]` / `[cl <id>]` citations in `knowledge/`, by the indexer. Entity kinds `place` and
+  `situation`.
+- **Tasks**: states `candidate` and `not_a_task`, `rev` with every revision kept (`commitment_revisions`, by trigger),
+  `why`, `look_again_at`, `belief`. Candidates reach no owner surface.
+- **Revise and the suspect flag**: a revision (an agent's, the owner's correction or rejection, a forget) marks every
+  item reachable through the ledger suspect at once and queues a recheck per home; a keep cuts the walk. The handlers
+  come with steps 4 to 6 (enqueue only). `sbrain why <id>` prints an item's derivation and dependents.
+- **Export version 3** carries the new tables; **forget** wipes the new rows and marks what rested on what it erased.
+
+**Measured:** typecheck clean; the whole suite green locally against PostgreSQL 18 with pgvector on 2026-12-11 (one
+`s-halt` replay check failed once under the parallel suite's load and passed alone). New: `test/ledger.test.ts`
+(properties: suspects = the reachable set; early cutoff against a reference model; termination on cyclic bases with a
+recheck driver, every item changing once per cause and nothing left suspect; `record` idempotent per activation; record
+end to end; `sbrain why`), `test/forget.test.ts` (the ledger's rows scanned), `test/memory.ops.test.ts` (the round trip
+with every new table), `test/knowledge.test.ts` (citations). **Owner steps:** none (deploy runs migration 0049; widening
+only).
+
 ### Step 5, "Email and calendar" (built 2026-12-09 on branch `source-google`; D-364 to D-367; migration 0047)
 
 The owner's personal Gmail and his work Google Workspace account (the company agreed), read and write.

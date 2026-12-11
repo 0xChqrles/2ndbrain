@@ -169,13 +169,20 @@ describe.skipIf(!TEST_DB_URL)('knowledge search index: reindex (live database)',
     // An edit, a rename and a delete in one commit: only those paths are re-read.
     writeFileSync(join(dir, 'MEMORY.md'), '# Memory\n\n## Now\nThe offsite.\n\n## Dormant\nThe old site.\n');
     spawnSync('git', ['-C', dir, 'mv', 'projects/atlas/PROJECT.md', 'projects/atlas/README.md']);
-    writeFileSync(join(dir, 'notes.md'), '## Note\nA note.\n');
+    const ev = '0193a5b0-0000-7000-8000-00000000000e';
+    const cl = '0193a5b0-0000-7000-8000-00000000000c';
+    writeFileSync(join(dir, 'notes.md'), `## Note\nA note [ev ${ev}], read with [cl ${cl}].\n`);
     commit('two');
     const two = spawnSync('git', ['-C', dir, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
     expect(await reindex(db.sql, dir)).toMatchObject({ head: two, full: false, paths: 4 });
+    // A section's citations are its ledger rows (D-376), rebuilt with the index.
+    const ledger = () => db.sql`SELECT item_id, on_kind, on_id, role FROM derived_from WHERE item_kind = 'file' ORDER BY on_kind`;
+    expect(await ledger()).toEqual([{ item_id: 'notes.md#1', on_kind: 'claim', on_id: cl, role: 'basis' },
+      { item_id: 'notes.md#1', on_kind: 'event', on_id: ev, role: 'source' }]);
     rmSync(join(dir, 'notes.md'));
     commit('three');
     expect(await reindex(db.sql, dir)).toMatchObject({ full: false, paths: 1 });
+    expect(await ledger()).toEqual([]);
     expect(await rows()).toEqual([
       { path: 'MEMORY.md', section: 0, scope: 'main' }, { path: 'MEMORY.md', section: 1, scope: 'main' },
       { path: 'MEMORY.md', section: 2, scope: 'main' }, { path: 'projects/atlas/README.md', section: 1, scope: 'project:atlas' }]);

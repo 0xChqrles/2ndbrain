@@ -103,7 +103,7 @@ describe('claude-cli launch (D-242)', () => {
   });
 });
 
-const init = (tools = ['Bash', 'Edit', 'Read', 'mcp__sbrain__memory_propose'], servers = [{ name: 'sbrain', status: 'connected' }]) =>
+const init = (tools = ['Bash', 'Edit', 'Read', 'mcp__sbrain__record'], servers = [{ name: 'sbrain', status: 'connected' }]) =>
   JSON.stringify({ type: 'system', subtype: 'init', tools, mcp_servers: servers, model: 'claude-opus-5-5', permissionMode: 'bypassPermissions',
     apiKeySource: 'none', claude_code_version: '2.1.332' });
 const assistant = (id: string, blocks: unknown[]) => JSON.stringify({ type: 'assistant', message: { id, model: 'claude-sonnet-5-5', content: blocks,
@@ -115,9 +115,9 @@ const STREAM = [
   assistant('msg_1', [{ type: 'tool_use', id: 'tu_1', name: 'Grep', input: {} }]),
   toolResult('tu_1', 'grep output'),
   assistant('msg_2', [{ type: 'text', text: 'ok' }]),
-  assistant('msg_2', [{ type: 'tool_use', id: 'tu_2', name: 'mcp__sbrain__memory_propose', input: {} }]),
+  assistant('msg_2', [{ type: 'tool_use', id: 'tu_2', name: 'mcp__sbrain__record', input: {} }]),
   toolResult('tu_2', { ok: false, error: 'schema' }),
-  assistant('msg_3', [{ type: 'tool_use', id: 'tu_3', name: 'mcp__sbrain__memory_propose', input: {} }]),
+  assistant('msg_3', [{ type: 'tool_use', id: 'tu_3', name: 'mcp__sbrain__record', input: {} }]),
   toolResult('tu_3', { ok: true, message_id: '0190e7a0-0000-7000-8000-000000000001', late: false }),
   JSON.stringify({ type: 'result', subtype: 'success', is_error: false, num_turns: 4, duration_ms: 31000, duration_api_ms: 29000,
     total_cost_usd: 0.12, usage: { input_tokens: 9 } }),
@@ -128,7 +128,7 @@ describe('stream-json reader', () => {
     const s = new StreamState();
     for (let i = 0; i < STREAM.length; i += 11) s.feed(STREAM.slice(i, i + 11));
     s.feed('\n');
-    expect(s.toolCalls).toEqual(['Grep', 'mcp__sbrain__memory_propose', 'mcp__sbrain__memory_propose']);
+    expect(s.toolCalls).toEqual(['Grep', 'mcp__sbrain__record', 'mcp__sbrain__record']);
     expect(s.turns).toHaveLength(3);
     expect(s.result).toMatchObject({ subtype: 'success', numTurns: 4, totalCostUsd: 0.12 });
     expect(s.inits[0]?.permissionMode).toBe('bypassPermissions');
@@ -176,7 +176,7 @@ describe('claude-cli engine on the host, against a stand-in claude', () => {
       const r = await runHeadless(leadProcess({ ...ENGINE, claudeBin: bin }, { mcpUrl: 'http://127.0.0.1:8791/mcp', mode: 'quick', systemAppend,
         sessionToken: TOKEN, cwd }), { prompt: 'q?', idleMs: 10_000, secrets: [TOKEN] });
       expect(r.exitCode).toBe(0);
-      expect(r.state.toolCalls).toEqual(['Grep', 'mcp__sbrain__memory_propose', 'mcp__sbrain__memory_propose']);
+      expect(r.state.toolCalls).toEqual(['Grep', 'mcp__sbrain__record', 'mcp__sbrain__record']);
       expect(r.state.inits).toHaveLength(1);
     } finally {
       delete process.env['ANTHROPIC_API_KEY'];

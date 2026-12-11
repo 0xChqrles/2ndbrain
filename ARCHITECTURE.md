@@ -219,7 +219,10 @@ reaches the first callee's effects (D-278). *As built (step 4b, D-329, D-331):* 
 tools, `memory_search`, `memory_get`, `memory_propose`, `action_submit`, `mission_start` and `notify_owner`, and the
 activation is the run's trigger, else the session. Every owner turn, web or `sbrain chat`, is a run on the owner's message;
 an `attach` session is one activation for its whole length (D-278). The gate validates each
-call and checks halt; orch's hooks write orch's tables (missions, jobs, notifications, cases).
+call and checks halt; orch's hooks write orch's tables (missions, jobs, notifications, cases). *As built (life-context
+step 1, D-374):* `record` replaces `memory_propose`: claims (episodes and identity links included), tasks, revisions and
+keeps, each with its sources, basis and why, stored in one transaction with their ledger rows (MEMORY §8.10) and keyed
+on the activation like the other effecting tools; nine tools in all, with `message_draft`, `message_send` and `handoff`.
 
 ### 5.2 Agent sessions
 

@@ -15,6 +15,8 @@ import { m0Registry } from '../src/gate/actions.js';
 import { confirmClaims, correctClaim, l0Directives, proposeClaim, rejectClaims } from '../src/gate/claims.js';
 import { openSession, propose, runOutbox, type GateDeps } from '../src/gate/gateway.js';
 import { exportMemory, importMemory, parseExport } from '../src/gate/portability.js';
+import { recordCall } from '../src/gate/record.js';
+import { addLedgerRows } from '../src/gate/ledger.js';
 import { runMemory } from '../src/cli/memory.js';
 import { BUNDLE_FILE, MEMORY_FILE, runExport, runImport } from '../src/cli/memory-ops.js';
 import { ensureKnowledgeRepo } from '../src/harness/knowledge.js';
@@ -237,6 +239,26 @@ describe.skipIf(!TEST_DB_URL)('memory operations (live database)', () => {
         expect(has(s, o, cl), `${s}/${o}/${cl ? 'clean' : 'unclean'}`).toBe(true);
       }
 
+      // The ledger (export version 3, D-380): an episode and a candidate resting on it, a revision that marks the
+      // candidate suspect, a keep, a task revised to done; a knowledge file section's row, which the indexer rebuilds
+      // and the export leaves out.
+      const said = await event(sql, 'Bob: coming to your desk', 'external', base.alex);
+      const rec = await recordCall(sql, deps, { id: trusted.id, agentId: 'pl:runtime', domain: 'synthetic' }, { items: [
+        { type: 'claim', ref: 'office', kind: 'episode', mode: 'happened', text: 'At the office with Alex', valid_from: '2026-12-10T13:52:00Z',
+          why: 'Alex was coming to the desk.', sources: [{ event_id: said, quote: 'coming to your desk' }] },
+        { type: 'task', ref: 'ask', state: 'candidate', text: 'Ask Alex about tonight', why: 'Heard, not judged.', due_text: 'tonight',
+          sources: [{ event_id: said }], basis: [{ kind: 'ref', id: 'office' }], look_again_at: '2026-12-10T22:00:00Z', look_again_why: 'after the event' },
+        { type: 'task', state: 'open', text: 'Send the slides', why: 'Promised.' }] });
+      if (!rec.ok) throw new Error(rec.error);
+      const rev = await recordCall(sql, deps, { id: trusted.id, agentId: 'pl:runtime', domain: 'synthetic' }, { items: [
+        { type: 'revise', item: { kind: 'claim', id: rec.items[0]?.id ?? '' }, text: 'At the office with Alex, afternoon', why: 'More precise.' },
+        { type: 'revise', item: { kind: 'task', id: rec.items[2]?.id ?? '' }, state: 'done', why: 'Sent.' }] });
+      if (!rev.ok) throw new Error(rev.error);
+      const keep = await recordCall(sql, deps, { id: trusted.id, agentId: 'pl:runtime', domain: 'synthetic' }, { items: [
+        { type: 'keep', item: { kind: 'task', id: rec.items[1]?.id ?? '' }, cause: rev.items[0]?.cause ?? '', why: 'Still a candidate.' }] });
+      if (!keep.ok) throw new Error(keep.error);
+      await addLedgerRows(sql, { kind: 'file', id: 'people/alex.md#2' }, [{ on_kind: 'event', on_id: said, role: 'source' }], null);
+
       // A resumable engine session is a cache of this host (D-277): never exported, so the round trip is unchanged.
       // Nor is the lane its transcript lives on (D-287).
       // Nor is a thread's frozen pack (D-338): rebuilt at the imported thread's next turn.
@@ -253,8 +275,13 @@ describe.skipIf(!TEST_DB_URL)('memory operations (live database)', () => {
       expect(text).not.toContain('a frozen pack');
       expect(first.counts.session).toBeGreaterThanOrEqual(3);
       expect(first.counts.commitment).toBeGreaterThanOrEqual(2);
+      expect(first.counts).toMatchObject({ derived_from: expect.any(Number), revision: expect.any(Number), suspect: 1, recheck: 1 });
+      expect(first.counts.derived_from).toBeGreaterThanOrEqual(5);
+      expect(first.counts.revision).toBeGreaterThanOrEqual(5); // the agent's revisions and keep, the owner's correction and rejection
+      expect(first.counts.commitment_revision).toBeGreaterThanOrEqual(first.counts.commitment + 1);
+      expect(text).not.toContain('people/alex.md#2'); // a file section's ledger rows are rebuilt from the bundle
       const header = JSON.parse(first.lines[0] ?? '{}') as Record<string, unknown>;
-      expect(header).toMatchObject({ type: 'header', format: 'sbrain.memory.jsonl', version: 2, domain: null, knowledge: null });
+      expect(header).toMatchObject({ type: 'header', format: 'sbrain.memory.jsonl', version: 3, domain: null, knowledge: null });
       expect(parseExport(text).rows.get('claim')?.length).toBe(first.counts.claim);
 
       const fresh = await freshDb();
@@ -346,7 +373,7 @@ describe.skipIf(!TEST_DB_URL)('memory operations (live database)', () => {
         const text1 = readFileSync(join(e1, MEMORY_FILE), 'utf8');
         const h1 = JSON.parse(text1.split('\n', 1)[0] ?? '{}') as { version: number; counts: Record<string, number>;
           knowledge: { head: string; ref: string; bundle_sha256: string } };
-        expect(h1.version).toBe(2);
+        expect(h1.version).toBe(3);
         expect(h1.knowledge.head).toBe(git(k1, 'rev-parse', 'HEAD'));
         expect(h1.knowledge.ref).toBe(git(k1, 'symbolic-ref', 'HEAD'));
         expect(existsSync(join(e1, BUNDLE_FILE))).toBe(true);

@@ -29,6 +29,25 @@ const HEADING_RE = /^##[ \t]+(.+?)[ \t#]*$/;
 const FENCE_RE = /^\s*(```|~~~)/;
 const ENTITY_RE = /^sbrain-entity:\s*([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\s*$/i;
 const PROJECT_RE = /^projects\/([a-z0-9][a-z0-9_-]{0,31})\//;
+const CITATION_RE = /\[(ev|cl) ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\]/gi;
+
+/**
+ * The ledger rows of a file section (life-context §3.2, D-376): each `[ev <id>]` citation is a source (an event), each
+ * `[cl <id>]` a basis (a claim). Pure.
+ */
+export function sectionCitations(text: string): { on_kind: 'event' | 'claim'; on_id: string; role: 'source' | 'basis' }[] {
+  const seen = new Set<string>();
+  const out: { on_kind: 'event' | 'claim'; on_id: string; role: 'source' | 'basis' }[] = [];
+  for (const m of text.matchAll(CITATION_RE)) {
+    const ev = (m[1] ?? '').toLowerCase() === 'ev';
+    const id = (m[2] ?? '').toLowerCase();
+    const k = `${ev ? 'e' : 'c'}:${id}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push({ on_kind: ev ? 'event' : 'claim', on_id: id, role: ev ? 'source' : 'basis' });
+  }
+  return out;
+}
 
 /**
  * A file's sections: a new one at each `##` line outside a fenced code block. Section 0 is the text before the first
@@ -294,6 +313,14 @@ export async function reindex(sql: Sql, dir: string): Promise<ReindexResult> {
     for (let i = 0; i < rows.length; i += 500) {
       await tx`INSERT INTO knowledge_files ${tx(rows.slice(i, i + 500), 'path', 'section', 'heading', 'text', 'entity_id', 'scope',
         'commit', 'changed_at')}`;
+    }
+    // The sections' citations are their ledger rows (D-376): rebuilt with the index, like it a cache of HEAD.
+    if (full) await tx`DELETE FROM derived_from WHERE item_kind = 'file'`;
+    else await tx`DELETE FROM derived_from WHERE item_kind = 'file' AND regexp_replace(item_id, '#[0-9]+$', '') = ANY(${paths}::text[])`;
+    const cites = rows.flatMap((r) => sectionCitations(r.text).map((c) => ({ item_kind: 'file', item_id: `${r.path}#${r.section}`, ...c })));
+    for (let i = 0; i < cites.length; i += 500) {
+      await tx`INSERT INTO derived_from ${tx(cites.slice(i, i + 500), 'item_kind', 'item_id', 'on_kind', 'on_id', 'role')}
+               ON CONFLICT DO NOTHING`;
     }
     await tx`INSERT INTO knowledge_index (id, head, at) VALUES (true, ${head}, now())
              ON CONFLICT (id) DO UPDATE SET head = EXCLUDED.head, at = EXCLUDED.at`;

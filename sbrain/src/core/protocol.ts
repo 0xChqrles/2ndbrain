@@ -23,7 +23,7 @@ export const ClaimEvidenceInput = z.union([
 ]);
 export type ClaimEvidenceInput = z.infer<typeof ClaimEvidenceInput>;
 
-/** What an agent may send (`memory_propose`). Status and origin are the gate's. */
+/** One claim as the gate's proposeClaim takes it (the `memory_propose` tool's schema until `record` replaced it, D-374). */
 export const ClaimDraft = z.strictObject({
   kind: z.enum(AGENT_CLAIM_KINDS),
   text: z.string().min(1).max(1000),

@@ -21,6 +21,7 @@ import type { QReadOutput } from '../src/core/protocol.js';
 import { gateRegistry, m0Registry } from '../src/gate/actions.js';
 import { confirmClaims, correctClaim, l0Directives, proposeClaim } from '../src/gate/claims.js';
 import { forget } from '../src/gate/forget.js';
+import { recordCall } from '../src/gate/record.js';
 import { openSession, runOutbox, type GateDeps } from '../src/gate/gateway.js';
 import { ensureKnowledgeRepo } from '../src/harness/knowledge.js';
 import { heartbeatTick } from '../src/orch/heartbeat.js';
@@ -355,6 +356,44 @@ describe.skipIf(!TEST_DB_URL)('forget (live database)', () => {
     expect(await scan(db.sql, m)).toEqual([]);
     const [ix] = await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM knowledge_files WHERE path = ${note}`;
     expect(ix?.n).toBeGreaterThan(0);
+  });
+
+  it('forget reaches the ledger: the tasks and claims recorded from the message, their revisions and reasons (D-379)', async () => {
+    const m = `${MARK}ledger`;
+    const said = `I will bring the ${m} badges tonight.`;
+    const [e] = await db.sql<{ id: string }[]>`
+      INSERT INTO events (source_id, domain, direction, object_key, object_version, occurred_at, thread_key, text, content_hash, origin)
+      VALUES ('sim', 'synthetic', 'out', ${`sim:ledger:${m}`}, 1, now(), 'sim:ledger:1', ${said}, '\\x00', 'owner') RETURNING id`;
+    const [other] = await db.sql<{ id: string }[]>`
+      INSERT INTO events (source_id, domain, direction, object_key, object_version, occurred_at, thread_key, text, content_hash, origin)
+      VALUES ('sim', 'synthetic', 'in', 'sim:ledger:other', 1, now(), 'sim:ledger:2', 'See you there.', '\\x00', 'external') RETURNING id`;
+    const s = await openSession(db.sql, deps, { agentId: 'pl:runtime', domain: 'synthetic', originChannel: 'cli' });
+    const session = { id: s.id, agentId: 'pl:runtime', domain: 'synthetic' };
+    const r = await recordCall(db.sql, deps, session, { items: [
+      { type: 'claim', ref: 'plan', kind: 'episode', mode: 'planned', valid_from: '2026-12-10T19:00:00Z', text: `Bringing the ${m} badges tonight`,
+        why: `The owner wrote "${said}"`, sources: [{ event_id: e?.id ?? '', quote: `the ${m} badges` }] },
+      { type: 'task', ref: 'badges', state: 'candidate', text: `Bring the ${m} badges`, why: `Said: ${m}`, look_again_at: '2026-12-11T08:00:00Z',
+        look_again_why: `check the ${m} badges went`, sources: [{ event_id: e?.id ?? '', quote: said }] },
+      // Rests on the plan only, through another message: it stays, suspect, its words its own.
+      { type: 'task', state: 'open', text: 'Meet at the door', why: 'Agreed in the thread.', sources: [{ event_id: other?.id ?? '' }],
+        basis: [{ kind: 'ref', id: 'plan' }] }] });
+    if (!r.ok) throw new Error(r.error);
+    const rv = await recordCall(db.sql, deps, session, { items: [
+      { type: 'revise', item: { kind: 'task', id: r.items[1]?.id ?? '' }, state: 'open', why: `Real: the ${m} badges are needed` }] });
+    if (!rv.ok) throw new Error(rv.error);
+    const before = (await scan(db.sql, m)).map((h) => h.replace(/ \(\d+\)$/, ''));
+    expect(before).toEqual(expect.arrayContaining(['commitments.text', 'commitments.why', 'commitments.look_again_why',
+      'commitment_revisions.text', 'commitment_revisions.why', 'revision_log.why', 'claims.attrs']));
+
+    const f = await forget(db.sql, deps, { kind: 'event', target: e?.id ?? '', channel: 'cli' });
+    if (!f.ok) throw new Error(f.error);
+    expect(await scan(db.sql, m)).toEqual([]);
+    expect(f.counts).toMatchObject({ tasks: 1, suspects: 1 });
+    // The task that rested on the forgotten plan is suspect under the forget's cause; the ledger names no erased event.
+    expect(await db.sql`SELECT item_id FROM suspects WHERE cause = ${f.actionId} AND outcome IS NULL`).toEqual([{ item_id: r.items[2]?.id }]);
+    expect(await db.sql`SELECT count(*)::int AS n FROM derived_from WHERE on_kind = 'event' AND on_id = ${e?.id ?? ''}`).toEqual([{ n: 0 }]);
+    const [k] = await db.sql<{ status: string; text: string }[]>`SELECT status, text FROM commitments WHERE id = ${r.items[1]?.id ?? ''}`;
+    expect(k).toEqual({ status: 'dropped', text: '[forgotten]' });
   });
 
   it('refuses agents\' and other actors\' calls, and unknown targets', async () => {

@@ -153,10 +153,13 @@ function addFiles(b: Builder, tree: Tree, paths: readonly string[], tag = 'file'
  */
 async function addStandingState(b: Builder, deps: PackDeps, projectId: string | null | undefined): Promise<void> {
   const { sql } = deps;
-  const commitments = await sql<{ id: string; side: string; text: string; due_at: Date | null; status: string; counterparty: string | null }[]>`
-    SELECT c.id::text, c.side, c.text, c.due_at, c.status, coalesce(p.name, c.counterparty_text) AS counterparty
+  // Candidates too (D-375): heard, not judged, labelled so; a suspect one is marked (D-377).
+  const commitments = await sql<{ id: string; side: string; text: string; due_at: Date | null; status: string; counterparty: string | null;
+    suspect: boolean }[]>`
+    SELECT c.id::text, c.side, c.text, c.due_at, c.status, coalesce(p.name, c.counterparty_text) AS counterparty,
+           EXISTS (SELECT 1 FROM suspects s WHERE s.item_kind = 'task' AND s.item_id = c.id::text AND s.outcome IS NULL) AS suspect
     FROM commitments c LEFT JOIN entities p ON p.id = c.counterparty_id
-    WHERE c.status IN ('open', 'overdue') AND (${projectId === undefined} OR c.project_id = ${projectId ?? null}::uuid)
+    WHERE c.status IN ('candidate', 'open', 'overdue') AND (${projectId === undefined} OR c.project_id = ${projectId ?? null}::uuid)
     ORDER BY c.due_at NULLS LAST, c.id`;
   const stopped = projectId === undefined ? await stoppedInbound(sql) : [];
   if (commitments.length === 0 && stopped.length === 0) return;
@@ -165,7 +168,8 @@ async function addStandingState(b: Builder, deps: PackDeps, projectId: string | 
     lines.push(projectId === undefined ? 'Open commitments (side: who owes it):' : "The project's open commitments (side: who owes it):");
     for (const c of commitments) {
       const due = c.due_at === null ? 'no due date' : `due ${localTime(c.due_at, deps.timeZone)}`;
-      lines.push(`- [commitment:${c.id}] ${c.side}${c.counterparty ? ` · ${c.counterparty}` : ''} · ${c.status} · ${due}: ${oneLine(c.text)}`);
+      const status = c.status === 'candidate' ? 'candidate (heard, not judged)' : c.status;
+      lines.push(`- [commitment:${c.id}] ${c.side}${c.counterparty ? ` · ${c.counterparty}` : ''} · ${status}${c.suspect ? ' · suspect' : ''} · ${due}: ${oneLine(c.text)}`);
       b.items.push(`commitment:${c.id}`);
     }
   }

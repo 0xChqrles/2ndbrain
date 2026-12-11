@@ -9,7 +9,10 @@
 //                approvals, 0042 Writer drafts) deletes and wipes, the lessons of the owner's draft reviews about a
 //                forgotten person or copying a fragment go (D-353; 0044 deletes those of a forgotten event's thread),
 //                redactNotes replaces the lines of the knowledge repository's notes that copy a forgotten fragment, and
-//                the commit goes through the commit queue (D-347), in the same transaction, and
+//                the commit goes through the commit queue (D-347), in the same transaction,
+//                the ledger follows (D-379): what rested on a forgotten event, claim or task is marked suspect under the
+//                forget's cause, the tasks in scope or copying a fragment are wiped with every revision, the reasons
+//                logged for them go, and the ledger rows naming an erased event are deleted, and
 //                the audit row is appended
 //
 // This module is the only caller of memory_forget (test/writers.test.ts). The audit log holds ids and hashes only, so
@@ -19,6 +22,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Db, Sql } from '../core/db.js';
 import { audit, invalidateProposal, type GateDeps } from './gateway.js';
+import { reviseItem } from './ledger.js';
 
 export const FORGET_KINDS = ['event', 'claim', 'source', 'person'] as const;
 export type ForgetKind = (typeof FORGET_KINDS)[number];
@@ -86,6 +90,10 @@ export interface ForgetCounts {
   notes: number;
   /** Lessons of the owner's draft reviews deleted for a forgotten person or fragment (D-353). */
   send_lessons: number;
+  /** Tasks wiped with their revisions: those in scope and those copying a fragment (D-379). */
+  tasks: number;
+  /** Items marked suspect because they rested on what was forgotten (D-379). */
+  suspects: number;
 }
 
 /** What the gate needs to reach the notes (D-347): the repository and the commit queue (orch fills it; the gate calls no git). */
@@ -138,6 +146,54 @@ export function redactNotes(dir: string, fragments: readonly string[]): string[]
   return changed;
 }
 
+/**
+ * The ledger's part of a forget (D-379). What rested on a forgotten item is suspect under the forget's cause (its action
+ * id): only the roots something rests on are walked. The tasks in scope, and any whose text, reason or revisions copy a
+ * fragment, lose their words in every revision (an open one or a candidate is dropped); the reasons logged for the
+ * forgotten items go; the ledger rows that name an erased event are deleted (ids only, but they point at nothing).
+ */
+async function forgetLedger(tx: Db, s: ForgetScope, fragments: readonly string[], actionId: string)
+  : Promise<{ tasks: number; suspects: number }> {
+  const hit = (col: string): string => `EXISTS (SELECT 1 FROM unnest($2::text[]) f WHERE strpos(lower(regexp_replace(coalesce(${col}, ''), '[[:space:]]+', ' ', 'g')), f) > 0)`;
+  const tasks = await tx.unsafe<{ id: string }[]>(`
+    SELECT k.id::text FROM commitments k
+    WHERE k.id = ANY($1::uuid[]) OR ${hit('k.text')} OR ${hit('k.why')} OR ${hit('k.look_again_why')}
+       OR EXISTS (SELECT 1 FROM commitment_revisions v WHERE v.commitment_id = k.id
+                  AND (${hit('v.text')} OR ${hit('v.why')} OR ${hit('v.look_again_why')}))
+    ORDER BY 1`, [s.commitments, [...fragments]]);
+  const ids = tasks.map((t) => t.id);
+  // The forgotten tasks first (logged under the cause, so no later walk marks them), then the erased events and the
+  // forgotten claims that something rests on (a claim by its lineage's last version).
+  const roots = [...ids.map((id) => ({ kind: 'task', id })), ...await tx<{ kind: string; id: string }[]>`
+    SELECT DISTINCT d.on_kind AS kind, CASE WHEN d.on_kind = 'claim' THEN (
+             SELECT c.id::text FROM claims c WHERE c.lineage_id = (SELECT lineage_id FROM claims WHERE id = d.on_id::uuid)
+             ORDER BY lower(c.recorded) DESC, c.id DESC LIMIT 1) ELSE d.on_id END AS id
+    FROM derived_from d
+    WHERE (d.on_kind = 'event' AND d.on_id = ANY(${s.events}::text[]))
+       OR (d.on_kind = 'claim' AND d.on_id = ANY(${s.versions}::text[]))
+    ORDER BY 1, 2`];
+  for (const r of roots) {
+    await reviseItem(tx, { item: { kind: r.kind, id: r.id }, change: 'forgotten', cause: actionId, actor: 'forget' });
+  }
+  // A forgotten task an earlier root's walk reached is no suspect: it is gone.
+  await tx`DELETE FROM suspects WHERE cause = ${actionId} AND item_kind = 'task' AND item_id = ANY(${ids}::text[])`;
+  const [open] = await tx<{ n: number }[]>`SELECT count(*)::int AS n FROM suspects WHERE cause = ${actionId} AND outcome IS NULL`;
+  const suspects = open?.n ?? 0;
+  if (ids.length > 0) {
+    await tx`UPDATE commitments SET text = '[forgotten]', why = NULL, look_again_why = NULL, counterparty_text = NULL,
+             status = CASE WHEN status IN ('candidate', 'open', 'overdue') THEN 'dropped' ELSE status END
+             WHERE id = ANY(${ids}::uuid[])`;
+    await tx`UPDATE commitment_revisions SET text = '[forgotten]', why = NULL, look_again_why = NULL
+             WHERE commitment_id = ANY(${ids}::uuid[])`;
+  }
+  await tx.unsafe(`
+    UPDATE revision_log SET why = NULL
+    WHERE why IS NOT NULL AND ((item_kind = 'claim' AND item_id = ANY($1::text[])) OR (item_kind = 'task' AND item_id = ANY($3::text[]))
+           OR ${hit('why')})`, [s.versions, [...fragments], ids]);
+  await tx`DELETE FROM derived_from WHERE on_kind = 'event' AND on_id = ANY(${s.events}::text[])`;
+  return { tasks: ids.length, suspects };
+}
+
 export type ForgetResult = { ok: true; actionId: string; invalidated: number; counts: ForgetCounts;
   /** sha256 of attachment files whose rows were deleted; the caller deletes the blobs nothing references any more. */
   files: string[] } | { ok: false; error: string };
@@ -171,7 +227,7 @@ export async function forget(sql: Sql, deps: GateDeps, input: { kind: ForgetKind
       // reindex after the redaction's commit rebuilds them from the redacted files (D-351).
       if (fragments.length > 0) {
         await tx`DELETE FROM knowledge_files k WHERE EXISTS (SELECT 1 FROM unnest(${fragments}::text[]) f
-                 WHERE strpos(lower(regexp_replace(k.text, '\s+', ' ', 'g')), f) > 0)`;
+                 WHERE strpos(lower(regexp_replace(k.text, '[[:space:]]+', ' ', 'g')), f) > 0)`;
       }
       // The lessons of the owner's draft reviews (D-353): those about a forgotten person, or copying a fragment (the ones
       // answering a forgotten event or in its thread went with it: migration 0044's trigger).
@@ -179,10 +235,11 @@ export async function forget(sql: Sql, deps: GateDeps, input: { kind: ForgetKind
         DELETE FROM send_lessons l
         WHERE l.recipient_id = ANY(${sc.s.people}::uuid[])
            OR EXISTS (SELECT 1 FROM unnest(${fragments}::text[]) f
-                      WHERE strpos(lower(regexp_replace(concat_ws(' ', l.brief, l.draft_text, l.final_text, l.feedback), '\s+', ' ', 'g')), f) > 0)
+                      WHERE strpos(lower(regexp_replace(concat_ws(' ', l.brief, l.draft_text, l.final_text, l.feedback), '[[:space:]]+', ' ', 'g')), f) > 0)
         RETURNING l.id`;
       if (opts.notes && notes.length > 0) await opts.notes.commit(tx, notes, `forget:${actionId}`);
-      const counts: ForgetCounts = { ...rest, notes: notes.length, send_lessons: lessons.length };
+      const ledger = await forgetLedger(tx, sc.s, fragments, actionId);
+      const counts: ForgetCounts = { ...rest, notes: notes.length, send_lessons: lessons.length, ...ledger };
       await audit(tx, { actor: `owner:${input.channel}`, event: 'memory.forget', ref: actionId,
         payload: { kind: input.kind, target: input.target, invalidated, ...counts } });
       return { ok: true as const, actionId, invalidated, counts, files };

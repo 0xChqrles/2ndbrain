@@ -56,6 +56,11 @@ const OWNER: Readonly<Record<string, string | readonly string[]>> = {
   // The cockpit's forum topics (D-279): created and recorded by `sbrain topics setup` (cockpit/topics.ts), a mission's on
   // its first line (D-281).
   telegram_topics: 'cockpit/',
+  // The ledger (life-context step 1, D-373 to D-380): `record` and the owner's memory operations write it (gate/); the
+  // knowledge indexer writes the rows of file sections from their citations (orch/knowledge.ts, D-376). Task revisions
+  // are written by a trigger on commitments; forget wipes them (gate/forget.ts).
+  derived_from: ['gate/', 'orch/'], revision_log: 'gate/', suspects: 'gate/', recheck_queue: 'gate/',
+  record_calls: 'gate/', commitment_revisions: 'gate/',
 };
 
 /** Which src/ directories may call the claim functions with which actor (D-21, D-67). */
@@ -126,7 +131,7 @@ describe('writer matrix', () => {
   it('read-only commands write no table at all', () => {
     // `sbrain trace` (src/cli/trace.ts) only reads; it also runs in a read-only transaction (test/trace.test.ts).
     const ANY_WRITE = /\b(?:INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|TRUNCATE|MERGE\s+INTO|COPY\s+\w+\s+FROM|ALTER\s+TABLE|CREATE\s+TABLE|DROP\s+TABLE)\b/i;
-    for (const file of ['cli/trace.ts']) {
+    for (const file of ['cli/trace.ts', 'cli/why.ts']) {
       expect(ANY_WRITE.test(readFileSync(`${SRC}${file}`, 'utf8')), `${file} contains a write statement`).toBe(false);
     }
     expect(ANY_WRITE.test('await tx`update cases set state = 1`')).toBe(true);

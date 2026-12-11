@@ -601,6 +601,9 @@ As built (M0–M1, D-63, D-75, D-141), with two changes:
   routes 200 rows per activation with the pipeline's own stages, then requeues behind what was queued meanwhile, so an
   import of 100,000 messages never holds a live message for more than a batch (a claim sorts the whole queue: 22 ms
   each with 100,000 queued jobs). It runs under a pause, not a hard halt.
+- **The owner's note on a source** (D-372): `sbrain source note <id> <text>` stores, in the owner's words, what the
+  agents reading the source should know about it (an account shared with others, chats that are jokes). Every absorb
+  session gets it after its first message, as context for its judgment: no rule in code filters on it.
 - **No unverified-sender floor** (D-260): an unknown sender's explicit ask to the owner is acted on like anyone's;
   nothing bounds a flood (D-321). In a Telegram private chat (`user`) and a Slack
   group DM (`mpim`), as in a Slack DM, the owner is a member.

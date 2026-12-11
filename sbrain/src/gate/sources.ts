@@ -121,3 +121,15 @@ export async function setRealSourcesActivation(sql: Db, at: Date, source: string
     RETURNING id`;
   return rows.map((r) => r.id).sort();
 }
+
+/** The owner's note on a source (D-372): null clears it. False when there is no such source. */
+export async function setSourceNote(sql: Sql, id: string, note: string | null): Promise<boolean> {
+  const r = await sql`UPDATE sources SET note = ${note} WHERE id = ${id}`;
+  return r.count === 1;
+}
+
+/** The owner's note on a source (D-372); undefined when there is no such source. */
+export async function sourceNote(sql: Sql, id: string): Promise<string | null | undefined> {
+  const [row] = await sql<{ note: string | null }[]>`SELECT note FROM sources WHERE id = ${id}`;
+  return row ? row.note : undefined;
+}

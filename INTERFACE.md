@@ -216,7 +216,7 @@ Owner-tunable settings are deliberately **not** in signed git policy. The owner-
 
 ### 11.5 Briefs and visible silence
 
-- **Daily brief, at `brief_time`** (default 08:30; a focus, meeting or off span holds it until the span ends, so a quiet weekend has none). Deterministic selection and template wording (D-190, D-191), in French and one Telegram message with its buttons bound to its hash (D-192; the 12-line cap was dropped by D-358, see "As built for the readable brief" below):
+- **Daily brief, at `brief_time`** (default 08:30; `off`: none, D-371; a focus, meeting or off span holds it until the span ends, so a quiet weekend has none). Deterministic selection and template wording (D-190, D-191), in French and one Telegram message with its buttons bound to its hash (D-192; the 12-line cap was dropped by D-358, see "As built for the readable brief" below):
   - today's decisions;
   - due and overdue commitments (waiting on me; the ones others owe are tracked for the main agent, not listed, D-359);
   - new owner commitments detected silently ("2 new [ok] [fix]");

@@ -6,7 +6,8 @@
 Description=sbrain (gate, orch, cockpit, metering proxy, connectors, agent sessions)
 Documentation=file:///srv/sbrain/app/deploy/README.md
 Wants=network-online.target
-After=network-online.target postgresql.service
+# tailscaled: the OwnTracks listener binds the tailnet address (D-385; it also retries until the address is up).
+After=network-online.target postgresql.service tailscaled.service
 
 [Service]
 Type=simple

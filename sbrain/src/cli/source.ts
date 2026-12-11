@@ -1,7 +1,7 @@
 // `sbrain source …` and `sbrain route …` (plan T3, T5, T8; D-260 to D-262): register real sources and route real
 // conversations without SQL.
 //
-//   sbrain source add <id> --connector slack|telegram_user|gmail|google_calendar|bear|whatsapp --account <ref>
+//   sbrain source add <id> --connector slack|telegram_user|gmail|google_calendar|bear|whatsapp|owntracks --account <ref>
 //                     --domain work|personal [--scope project:<name>] [--read-scope <json>] [--activated-at <iso>]
 //   sbrain source list
 //   sbrain source note <id> [<text> | --clear]                         the owner's note on it, for the agents (D-372)
@@ -28,7 +28,9 @@ export const SOURCE_USAGE = `usage: sbrain source add <id> --connector ${SOURCE_
   google_calendar the label of a sign-in \`sbrain google login <label>\` made (one account, both sources); bear a label
   for the Mac its pusher runs on (letters, digits, dot, dash, underscore; e.g. mac): notes come from the pusher
   (deploy/mac/README.md), every note is absorbed into knowledge/, none is triaged (D-360); whatsapp the
-  phone number \`sbrain whatsapp login\` printed (digits only; read-only, D-368).
+  phone number \`sbrain whatsapp login\` printed (digits only; read-only, D-368); owntracks the phone's OwnTracks
+  <user>/<device> (its user and device ids): the phone posts to serve's listener (SBRAIN_OWNTRACKS_LISTEN,
+  deploy/README.md "Phone setup"), every message is stored and searchable, none is triaged or absorbed (D-385).
   --scope: the default scope of its events (else main). Re-adding a source updates it and makes it active again.
   --read-scope: optional connector settings; telegram_user {"exclude": [<chat id>, …]} chats never read (every other
   chat is, broadcast channels included); any connector {"attachments_max_bytes": n} a per-file download cap (none
@@ -175,6 +177,8 @@ export async function runSource(argv: readonly string[], sql: Sql, io: Io,
     + `${input.defaultScope ? `, scope ${input.defaultScope}` : ''}).`
     + (input.connector === 'bear'
       ? ` Its notes arrive when the pusher on the Mac runs (deploy/mac/README.md): sbrain bear ingest ${input.id} on stdin.`
+      : input.connector === 'owntracks'
+      ? ` The phone posts to serve's listener (SBRAIN_OWNTRACKS_LISTEN, deploy/README.md "Phone setup"); sbrain location today shows it.`
       : ` A running serve --connectors starts it within 30 s`
         + ` (sbrain conn ${input.id} only when serve is not running: never both on one Telegram session).`));
   return 0;
@@ -187,6 +191,10 @@ function sourceInputOf(o: Record<string, unknown>): AddSourceInput | string {
   if (o['domain'] !== 'work' && o['domain'] !== 'personal') return '--domain is work or personal';
   if (o['connector'] === 'bear' && (typeof o['accountRef'] !== 'string' || !/^[A-Za-z0-9_.-]{1,64}$/.test(o['accountRef']))) {
     return '--account for bear is a label for the Mac: letters, digits, dot, dash, underscore (e.g. mac)';
+  }
+  if (o['connector'] === 'owntracks'
+    && (typeof o['accountRef'] !== 'string' || !/^[A-Za-z0-9_.@-]{1,64}\/[A-Za-z0-9_.-]{1,64}$/.test(o['accountRef']))) {
+    return '--account for owntracks is <user>/<device>, the user and device ids set in OwnTracks (e.g. me/iphone)';
   }
   const s = o['defaultScope'];
   if (s !== null && (typeof s !== 'string' || !/^project:[a-z0-9][a-z0-9_-]{0,31}$/.test(s))) {

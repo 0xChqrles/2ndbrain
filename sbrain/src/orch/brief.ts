@@ -508,7 +508,9 @@ export async function briefNow(deps: BriefDeps): Promise<BuiltBrief & { notifica
   return { ...b, notificationId: s?.notificationId ?? null, delivered: s?.delivered ?? false };
 }
 
-function briefTimeOf(v: unknown): { h: number; m: number } {
+/** `brief_time`: "HH:MM" (default 08:30), or "off": no daily brief (D-371). */
+function briefTimeOf(v: unknown): { h: number; m: number } | null {
+  if (v === 'off') return null;
   const m = typeof v === 'string' ? /^([01]\d|2[0-3]):([0-5]\d)$/.exec(v) : null;
   return m ? { h: Number(m[1]), m: Number(m[2]) } : { h: 8, m: 30 };
 }
@@ -524,6 +526,7 @@ export async function briefTick(deps: BriefDeps): Promise<string | null> {
   const a = await loadAttention(deps.sql, deps.gate.timeZone);
   const [setting] = await deps.sql<{ value: unknown }[]>`SELECT value FROM owner_settings WHERE key = 'brief_time'`;
   const t = briefTimeOf(setting?.value);
+  if (!t) return null;
   const l = localParts(now, a.timeZone);
   if (now.getTime() < zonedTime({ y: l.y, m: l.m, d: l.d }, t.h, t.m, a.timeZone).getTime()) return null;
   const date = isoDate(now, a.timeZone);

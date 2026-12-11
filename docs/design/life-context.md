@@ -817,6 +817,13 @@ import round trip covers every new row and file.
 6. **How far back the timeline goes.** The last 90 days first, then everything, day by day (recommended: several days
    of background work on the lanes), or only the last 90 days?
 
+**The owner's answers (2026-12-11).** 1: the bot is its own actor (an OAuth application). 2: one team, `work` /
+`perso` labels, tickets in French. 3: hold doubtful tasks as candidates; a Triage issue with a recommendation only when
+a deadline is at stake. 4: open: the owner asked whether the iPhone's Find My can send the position instead (it has no
+API; the options are OwnTracks in its significant-changes mode, which uses the same low-power iOS service, or Shortcuts
+automations on arrival and departure, with no new app). 5: yes, Full Disk Access granted once; the pusher then reads
+continuously. 6: the last 90 days first, then everything.
+
 ---
 
 ## Appendix: decisions this design would record

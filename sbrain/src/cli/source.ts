@@ -1,8 +1,8 @@
 // `sbrain source …` and `sbrain route …` (plan T3, T5, T8; D-260 to D-262): register real sources and route real
 // conversations without SQL.
 //
-//   sbrain source add <id> --connector slack|telegram_user --account <ref> --domain work|personal
-//                     [--scope project:<name>] [--read-scope <json>] [--activated-at <iso>]
+//   sbrain source add <id> --connector slack|telegram_user|gmail|google_calendar|bear|whatsapp --account <ref>
+//                     --domain work|personal [--scope project:<name>] [--read-scope <json>] [--activated-at <iso>]
 //   sbrain source list
 //   sbrain source note <id> [<text> | --clear]                         the owner's note on it, for the agents (D-372)
 //   sbrain route set <conversation> main|project:<name>|<name>|mute   its route (D-326): one value per conversation
@@ -27,7 +27,8 @@ export const SOURCE_USAGE = `usage: sbrain source add <id> --connector ${SOURCE_
   checked against it when given); telegram_user the Telegram user id \`sbrain telegram login\` printed; gmail and
   google_calendar the label of a sign-in \`sbrain google login <label>\` made (one account, both sources); bear a label
   for the Mac its pusher runs on (letters, digits, dot, dash, underscore; e.g. mac): notes come from the pusher
-  (deploy/mac/README.md), every note is absorbed into knowledge/, none is triaged (D-360).
+  (deploy/mac/README.md), every note is absorbed into knowledge/, none is triaged (D-360); whatsapp the
+  phone number \`sbrain whatsapp login\` printed (digits only; read-only, D-368).
   --scope: the default scope of its events (else main). Re-adding a source updates it and makes it active again.
   --read-scope: optional connector settings; telegram_user {"exclude": [<chat id>, …]} chats never read (every other
   chat is, broadcast channels included); any connector {"attachments_max_bytes": n} a per-file download cap (none
@@ -40,7 +41,8 @@ export const ROUTE_USAGE = `usage: sbrain route set <conversation> main|project:
        sbrain route clear <conversation>
        sbrain route list
   <conversation> is a connector key: slack:<team>:<channel>, telegram:<chat id>, gmail:<label>:<thread id> (one email
-  thread), gcal:<label>:<calendar id> (see sbrain trace on one of its events).
+  thread), gcal:<label>:<calendar id>, whatsapp:<chat JID> (e.g. whatsapp:120363000000000000@g.us) (see sbrain trace on one
+  of its events).
   mute: its messages are stored and searchable, never triaged. A route replaces the previous one; clear removes it.`;
 
 interface Io {
@@ -130,6 +132,14 @@ export async function runSource(argv: readonly string[], sql: Sql, io: Io,
     const address = opts.googleSignIn ? await opts.googleSignIn(accountRef).catch(() => null) : null;
     if (address === null && opts.googleSignIn) io.err(`warning: no Google sign-in ${accountRef} yet: sbrain google login ${accountRef}`);
     else if (address !== null) io.out(`${accountRef} is ${address}`);
+  }
+  // WhatsApp: the account is the phone number `sbrain whatsapp login` printed (D-369); the connector checks it.
+  if (v.connector === 'whatsapp') {
+    accountRef = accountRef.replace(/^\+/, '');
+    if (!/^\d{5,20}$/.test(accountRef)) {
+      io.err('--account is the phone number sbrain whatsapp login printed, digits only (e.g. 33612345678)');
+      return 64;
+    }
   }
   let readScope: Record<string, unknown> | undefined;
   if (v['read-scope'] !== undefined) {

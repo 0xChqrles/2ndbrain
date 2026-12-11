@@ -90,8 +90,8 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             and after each commit; the owner's edits win a conflict, D-357)
            knowledge migrate   move the step-2 dossiers pro/LEAD.md and perso/LEAD.md of the knowledge repository to
                             topics/work.md and topics/personal.md (git mv and one commit; a second run moves nothing)
-           source add <id> --connector slack|telegram_user|gmail|google_calendar|bear --account <ref> --domain work|personal
-                            [--scope <s>]   register a real source (D-260): its events are triaged; scope
+           source add <id> --connector slack|telegram_user|gmail|google_calendar|bear|whatsapp --account <ref>
+                            --domain work|personal [--scope <s>]   register a real source (D-260): its events are triaged; scope
                             project:<name> (default: main). gmail and google_calendar: --account is the sign-in's label.
                             source list: every source
            google login <label> [--port <n>] [--email <a>] | status   sign a Google account in for Gmail and Calendar
@@ -117,6 +117,10 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
            topics setup | list [--chat <id>]   the cockpit's forum (D-279): one topic per agent (Main, each Project
                             Lead) and System; the owner talks to an agent in its topic. The forum is
                             SBRAIN_TELEGRAM_FORUM_CHAT_ID; setup also mutes it for triage (sbrain topics help)
+           whatsapp login [--phone <number>] | status   link sbrain to your WhatsApp as a companion device, once,
+                            read-only (D-368, D-369): QR codes, or an 8-character code with --phone; status: linked or
+                            not, the connector's state, when your phone was last seen (open WhatsApp on it at least
+                            every ~12 days: WhatsApp unlinks a companion after 14 days without the phone)
 ops (M4):  status           one screen: serve running, halt/pause, pending cards, failed jobs, open alerts, the last run
                             of each ops check, connector heartbeats, plan windows
            selftest [--all]   instance checks, then the main-flow scenario (every scenario with --all) on cassettes
@@ -205,6 +209,8 @@ export const main: EntryMain = async (argv) => {
       return runGoogleCommand(argv.slice(1));
     case 'calendar':
       return runCalendarCommand(argv.slice(1));
+    case 'whatsapp':
+      return runWhatsAppCommand(argv.slice(1));
     case 'status':
     case 'selftest':
     case 'backup':
@@ -657,6 +663,26 @@ async function runControlCommand(argv: readonly string[]): Promise<number> {
       { gate: { registry: gateRegistry(), timeZone: 'UTC', haltSentinel: haltSentinelPath() }, telegramSessionFile: cfg.telegramSessionFile });
   } finally {
     await sql.end();
+  }
+}
+
+async function runWhatsAppCommand(argv: readonly string[]): Promise<number> {
+  const { WHATSAPP_USAGE, runWhatsApp } = await import('./whatsapp.js');
+  if (argv.length === 0 || argv[0] === 'help') {
+    process.stdout.write(`${WHATSAPP_USAGE}\n`);
+    return argv.length === 0 ? 64 : 0;
+  }
+  const { loadInstanceConfig, readCredential } = await import('../core/config.js');
+  const { createPool } = await import('../core/db.js');
+  const { whatsappBin } = await import('../conn/whatsapp/connector.js');
+  const cfg = loadInstanceConfig();
+  const url = argv[0] === 'status' ? await readCredential('db-url', cfg).catch(() => null) : null;
+  const sql = url ? createPool({ url, role: 'sbrain_deploy', max: 1 }) : null;
+  try {
+    return await runWhatsApp(argv, { out: (l) => process.stdout.write(`${l}\n`), err: (l) => process.stderr.write(`${l}\n`) },
+      { bin: whatsappBin(), storeFile: cfg.whatsappStoreFile, sql });
+  } finally {
+    await sql?.end();
   }
 }
 

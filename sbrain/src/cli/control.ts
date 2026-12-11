@@ -52,6 +52,8 @@ export async function runControl(argv: readonly string[], sql: Sql, io: ControlI
             io.out(`deleted the Telegram session file ${o.telegramSessionFile}`);
           }
           io.out('also end the session at the provider: Telegram > Settings > Devices > terminate "sbrain"');
+        } else if (r.connector === 'whatsapp') {
+          io.out('also unlink "sbrain" on your phone (WhatsApp > Settings > Linked devices); the device store stays until then');
         } else if (r.connector === 'slack') {
           io.out('also revoke the tokens at the provider (api.slack.com/apps > the app > OAuth: revoke) and remove the '
             + 'slack-user-token and slack-app-token credentials');

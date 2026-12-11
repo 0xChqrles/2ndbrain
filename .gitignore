@@ -35,3 +35,6 @@ spikes/**/*.tar
 !spikes/**/fixtures/**
 *.session
 .claude/worktrees/
+
+# the WhatsApp sidecar binary (deploy.sh builds it; D-369)
+sbrain/sidecars/whatsapp/bin/

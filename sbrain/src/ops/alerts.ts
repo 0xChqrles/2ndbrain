@@ -4,7 +4,9 @@
 //   1  a dead-lettered job (once per failed job, grouped by task), or a dead-man miss (cron_expectations overdue; the
 //      knowledge sync with no ok run for an hour, D-357)
 //   2  a connector stale for more than 2× its heartbeat interval (the connector's `_alive` cursor, src/conn/main.ts), or a
-//      Google sign-in Google refused (its `_auth` cursor, conn/google/account.ts; D-364)
+//      Google sign-in Google refused (its `_auth` cursor, conn/google/account.ts; D-364),
+//      or a WhatsApp link not linked, banned, outdated, replaced or offline for 15 min, or whose phone was not seen for
+//      10 days (conn/whatsapp/health.ts, D-369)
 //   3  a budget halt or freeze: the halt flag set by anything but the owner, or a whole lane ladder exhausted (step 4,
 //      plan B1, D-295: every lane of a route's ladder refused by its vendor; one lane refused is silent, the ladder
 //      moves on, INTERFACE §11)
@@ -16,6 +18,7 @@
 // again. Event-like conditions (a dead-lettered job) open and resolve at once: they are told once.
 
 import { CONNECTOR_HEARTBEAT_MS } from '../conn/main.js';
+import { healthProblem, phoneProblem, whatsappHealth } from '../conn/whatsapp/health.js';
 import type { Sql } from '../core/db.js';
 import type { Logger } from '../core/log.js';
 import { exhaustedLadders, type HeadroomConfig } from '../llmproxy/headroom.js';
@@ -96,6 +99,12 @@ export async function evaluateAlerts(sql: Sql, now: Date, pool: AlertPool = {}):
     out.push({ alert: 2, key: `google-auth:${s.id}`, what: `Google sign-in ${s.label} refused: ${s.id} reads nothing`,
       why: 'the refresh token was revoked or expired (a consent screen still in Testing expires it after 7 days)',
       recommend: `sudo sbrain google login ${s.label}` });
+  }
+  // 2 (WhatsApp, D-369): the link's own states; a heartbeat alone can't tell a running sidecar that is not linked.
+  for (const w of await whatsappHealth(sql)) {
+    for (const p of [healthProblem(w, now), phoneProblem(w, now)]) {
+      if (p) out.push({ alert: 2, key: p.key, what: clip90(p.what), why: p.why, recommend: p.recommend });
+    }
   }
 
   // 3: a halt nobody on the owner side set, or a ladder with no lane left for system work. `system:halt-sentinel` is

@@ -27,6 +27,8 @@ export const InstanceConfig = z.object({
    * it), synced both ways (D-357). null: no sync.
    */
   knowledgeRemote: z.string().min(1).nullable(),
+  /** whatsmeow's device store (SQLite) `sbrain whatsapp login` links and the `whatsapp` connector's sidecar uses (D-369). */
+  whatsappStoreFile: z.string().min(1),
 });
 export type InstanceConfig = z.infer<typeof InstanceConfig>;
 
@@ -38,6 +40,7 @@ export type InstanceConfig = z.infer<typeof InstanceConfig>;
  *   SBRAIN_MIRRORS_DIR            default `<data dir>/mirrors`
  *   SBRAIN_KNOWLEDGE_DIR          default `<data dir>/../knowledge` (`/srv/sbrain/<instance>/knowledge`)
  *   SBRAIN_KNOWLEDGE_REMOTE       unset or empty: knowledge/ is not synced (D-357)
+ *   SBRAIN_WHATSAPP_STORE         default `/srv/sbrain/<instance>/secrets/whatsapp.db` (mode 0600, not backed up; D-369)
  */
 export function loadInstanceConfig(env: NodeJS.ProcessEnv = process.env): InstanceConfig {
   const instance = env['SBRAIN_INSTANCE'] ?? 'home';
@@ -52,6 +55,7 @@ export function loadInstanceConfig(env: NodeJS.ProcessEnv = process.env): Instan
     mirrorsDir: env['SBRAIN_MIRRORS_DIR'] ?? join(env['SBRAIN_DATA_DIR'] ?? `/srv/sbrain/${instance}/data`, 'mirrors'),
     knowledgeDir: env['SBRAIN_KNOWLEDGE_DIR'] ?? defaultKnowledgeDir(env['SBRAIN_DATA_DIR'] ?? `/srv/sbrain/${instance}/data`),
     knowledgeRemote: env['SBRAIN_KNOWLEDGE_REMOTE']?.trim() || null,
+    whatsappStoreFile: env['SBRAIN_WHATSAPP_STORE'] ?? `/srv/sbrain/${instance}/secrets/whatsapp.db`,
   });
 }
 

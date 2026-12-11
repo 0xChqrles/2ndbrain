@@ -13,7 +13,9 @@
 //   halt watcher    one per process: kills every registered child (claude steps, agent sessions with their whole
 //                   process trees) on the sentinel;
 //                   its reconciler writes a halt whose DB step failed to the DB once it answers (D-216)
-//   connectors      `--connectors`: one per active slack / telegram_user / gmail / google_calendar source, in this process
+//   connectors      `--connectors`: one per active slack / telegram_user / gmail / google_calendar / whatsapp source, in
+//                   this process (a whatsapp connector runs the Go sidecar sbrain-whatsapp as its child, registered
+//                   for halt; D-369)
 //   codex poller    with a codex account configured: each account's rate limits into plan_windows every 5 min, through
 //                   a short-lived stdio `codex app-server` registered for halt (llmproxy/codex-poller.ts, D-303); its
 //                   hooks meter the codex sessions missions are pinned to (D-305) and the codex step engine's turns

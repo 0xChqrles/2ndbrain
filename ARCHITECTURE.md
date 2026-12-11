@@ -71,7 +71,9 @@ effort except the Writer (§12, D-247).
 
 TypeScript for everything we write. Python or anything else runs only as a sidecar process or container behind a
 CLI or HTTP contract (embeddings, transcription, bridges). Dependencies are pinned exactly for reproducibility;
-adding one needs no decision-log line.
+adding one needs no decision-log line. *As built (D-369):* the WhatsApp sidecar `sbrain/sidecars/whatsapp` is Go
+(whatsmeow has no TypeScript equivalent of its standing), pinned by its `go.mod`/`go.sum` and `deploy/whatsapp/pin`
+(the toolchain), and speaks JSON lines on stdout/stdin to its connector.
 
 ### 2.2 Runtime dependencies
 
@@ -110,7 +112,8 @@ terms, D-243); Mem0, Zep, Letta, Cognee (no recall gain over raw history, D-245)
 | Outbox, halt, trace, replay | **Build** (built, M1–M4) | Exactly-once execution with a payment card is not optional |
 | Engine pool and metering | **Build** on the existing proxy (D-122) | No tool pools subscriptions within their vendors' terms [R:stack-pivot] |
 | Telegram, Slack, email | **Build** thin adapters on official libraries | Official APIs, deterministic, no ban risk |
-| WhatsApp | **Reuse** the owner's existing Baileys adapter (later) | Already written, already has a number |
+| WhatsApp, the owner's account | **Build** a read-only Go sidecar on whatsmeow (D-368, D-369) | The client Beeper and mautrix run; read-only halves the ban risk; Go only behind a CLI contract (§2.1) |
+| WhatsApp, the agents' number | **Reuse** the owner's existing Baileys adapter (later) | Already written, already has a number |
 | Other consumer networks (Signal, Messenger, Instagram, LinkedIn, X, Discord, Google Messages) | **Reuse** mautrix bridges, through Beeper Server or self-hosted (spike) | Same bridge code either way; monthly releases [R:stack-pivot] |
 | iMessage, SMS from the iPhone | **Reuse** `imsg` on the Mac | Reads `chat.db`, sends through Messages.app |
 | Browser | **Reuse** Claude Code tools, Playwright MCP, Browser Use Cloud, the Mac's Chrome | Browsing is solved; the problem is the datacenter IP |
@@ -141,7 +144,7 @@ terms, D-243); Mem0, Zep, Letta, Cognee (no recall gain over raw history, D-245)
 │        ▼                                                            ▼                                          │
 │  Claude Code sessions (CoS, Leads, missions; full tools)      PostgreSQL 18 (+ pgvector, pg_textsearch)        │
 │  codex app-server (one stdio child per Codex session)        files/ (attachments) · knowledge repo · worktrees │
-│  sidecars: bridges (later), embeddings (when needed)          halt sentinel (/run/sbrain/halt)                 │
+│  sidecars: sbrain-whatsapp (Go), bridges, embeddings (later)  halt sentinel (/run/sbrain/halt)                 │
 │                                                                                                                │
 └──────────────┬──────────────────────────────────┬──────────────────────────────────────────────────────────────┘
                │ Tailscale SSH                     │ HTTPS
@@ -459,7 +462,8 @@ connector ─▶ raw_inbound ─▶ normalize ─▶ events ─▶ route-rules �
 | Email (Gmail API, IMAP/JMAP) | all mail, `history.list` sync | send, reply in thread, archive, label | Gmail built in step 5 (D-364, D-365, D-367): connector `gmail`, one source per account (its sign-in label), the whole mailbox imported then `history.list` every minute, each email an event in its thread; promotions and social stored, never triaged; replies and new emails through the Writer and `message_send` [UNVERIFIED live]; IMAP/JMAP not built |
 | Calendar (Google) | events, `syncToken` | create, accept, decline, move | built in step 5 (D-366, D-367): connector `google_calendar`, every calendar, instances by sync token, each version an event at its start, never triaged; the agenda (`sbrain calendar`, the brief's "Aujourd'hui"); `calendar.event.create|update|respond` [UNVERIFIED live] |
 | GitHub | notifications, PRs, issues | everything the CLI can do | issue create built; the rest through the agent's own `gh` |
-| WhatsApp (owner's account via bridge; agents' number via the existing Baileys adapter) | all chats | send | later (D-244) |
+| WhatsApp (owner's account, linked companion device on whatsmeow) | all chats: one-to-one, groups, broadcast lists; history sync at the first link; files as metadata | none: read-only (D-368) | read built (D-369: Go sidecar `sbrain-whatsapp`, `sbrain whatsapp login`, connector `whatsapp`) [UNVERIFIED live] |
+| WhatsApp (the agents' number via the existing Baileys adapter) | — | send | later (D-244) |
 | Signal, Messenger, Instagram, LinkedIn, X, Discord, Google Messages | via bridges | send (no send caps, D-318) | spike (§16) |
 | iMessage, SMS | via `imsg` on the Mac | send | step 8 |
 | Bear notes (the owner's Mac) | every note, trash and archive included, pushed from the Mac by `bearcli` | — | built (D-360): absorbed into `knowledge/`, never triaged [UNVERIFIED live] |
@@ -467,10 +471,21 @@ connector ─▶ raw_inbound ─▶ normalize ─▶ events ─▶ route-rules �
 | Claude.ai, ChatGPT (the owner's data exports) | one-shot import of the export zips: conversations, projects, memories, custom instructions | — | built (D-362, D-363): `sbrain import claude\|chatgpt`, absorbed, never triaged [UNVERIFIED on a real export] |
 
 Adding a source is a connector plus a row in `sources`. No authorization step (D-239). As built (D-260):
-`sbrain source add <id> --connector slack|telegram_user|gmail|google_calendar|bear --account <ref> --domain
+`sbrain source add <id> --connector slack|telegram_user|gmail|google_calendar|bear|whatsapp --account <ref> --domain
 work|personal [--scope …]` writes the row (for `gmail` and `google_calendar` the account is a Google sign-in's label,
 D-364) (re-adding updates it and makes it active again); `sbrain source list` shows each source's effective default
-scope and its activation date. `sbrain telegram login` prints the command to run.
+scope and its activation date. `sbrain telegram login` and `sbrain whatsapp login` print the command to run.
+
+**WhatsApp** (D-368, D-369): `sbrain whatsapp login [--phone <number>]` links sbrain as a companion device once (a QR
+code, or a pairing code typed on the phone); the device store is `SBRAIN_WHATSAPP_STORE` (mode 0600, not backed up).
+serve runs `sbrain-whatsapp run` as the connector's child, registered for halt. The sidecar hands over JSON lines;
+a batch's `{"ack":seq}` goes back only after its records are committed to `raw_inbound` (external id `<chat
+JID>:<message id>`), and only then does whatsmeow acknowledge them to WhatsApp's server (`SynchronousAck`), so a crash
+or a halt loses nothing. Events: `thread_key` and conversation `whatsapp:<chat JID>`, author `whatsapp_user` (the
+sender's phone-number JID, else their LID), the address book or push name, group subjects; the owner's own messages,
+from any of their devices, are `out`. Never sent: messages, reactions, read receipts, presence, typing. The phone must
+open WhatsApp every ~12 days (WhatsApp unlinks a companion after about 14 days without it) [ASSUMPTION: WhatsApp's
+help pages]; alert 2 warns at 10 days and on any unlinked, banned, outdated, replaced or 15-minute offline state.
 
 **Bear** (D-360): Bear runs on the owner's Mac, which the VPS cannot read, so the source is pushed, not pulled. No
 connector process runs for it (`serve --connectors` starts Slack, Telegram, Gmail and Calendar only). A pusher on the Mac
@@ -1031,6 +1046,9 @@ the session's lane on the session line and the lane and account on each ledger l
 *As built (step 4, D-295, D-296, D-316):* alert 3 (the four alerts, D-228) no longer fires on one refused plan window;
 it fires once per set of lanes (`ladder:claude-plans+codex`, a fixed order) when every lane of a route's ladder is
 refused by its vendor, and resolves when a lane reopens.
+*As built (D-369):* alert 2 also covers the WhatsApp link's own states (not linked, logged out, wrong account,
+temporarily banned, client outdated, replaced, offline 15 min) and the owner's phone unseen for 10 days; `sbrain status`
+prints one `whatsapp` line per source.
 *As built (step 4, plan M3, D-308):* `mission_events` holds a mission session's driver events (metadata only, §10.3);
 `sbrain trace` on the mission's session shows the run's tool calls counted per tool.
 

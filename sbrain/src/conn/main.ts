@@ -12,6 +12,8 @@
 //     (conn/aiexport/import.ts).
 //   `bear` (D-360) has no connector process: the pusher on the owner's Mac (conn/bear/push.ts) pipes the notes over ssh
 //     into `sbrain bear ingest <source>` (conn/bear/ingest.ts), which writes the same tables.
+//   `whatsapp` (whatsmeow, read-only: D-368, D-369). Credentials: db-url and the device store `sbrain whatsapp login`
+//     linked (SBRAIN_WHATSAPP_STORE); the connector runs the Go sidecar (SBRAIN_WHATSAPP_BIN) as its child.
 // Attachments (D-128) go to SBRAIN_DATA_DIR/files/<sha256>.
 // `sbrain serve --connectors` runs `runConnector` for every active source inside its own process.
 
@@ -137,6 +139,13 @@ async function runConnectorInner(o: { sql: Sql; cfg: InstanceConfig; source: str
     const lease = await leaseTelegramAccount(cfg.telegramSessionFile);
     // runTelegramConnector disconnects the api when it ends, which releases the lease.
     await runTelegramConnector({ sql, sourceId: source, api: lease.api, log: o.log, signal, dataDir: cfg.dataDir });
+    return 0;
+  }
+  if (row.connector === 'whatsapp') {
+    const { runWhatsAppConnector, whatsappBin } = await import('./whatsapp/connector.js');
+    const { haltSentinelPath } = await import('../halt/sentinel.js');
+    await runWhatsAppConnector({ sql, sourceId: source, log: o.log, signal, bin: whatsappBin(), storeFile: cfg.whatsappStoreFile,
+      haltSentinel: haltSentinelPath() });
     return 0;
   }
   if (row.connector === 'gmail' || row.connector === 'google_calendar') {

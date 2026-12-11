@@ -78,10 +78,11 @@ export type ExportFileKind = 'conversations' | 'projects' | 'memories' | 'users'
 export function kindOf(f: Pick<ExportFile, 'base' | 'path'>): ExportFileKind {
   const b = f.base;
   if (/manifest/.test(b)) return 'manifest';
+  // The users file first: a 2026 ChatGPT export keeps user.json in its Conversations/ folder.
+  if (/^users?\.json$/.test(b)) return 'users';
   if (/^conversations?([-_. ].*)?\.json$/.test(b) || /(^|\/)conversations\/[^/]+\.json$/i.test(f.path)) return 'conversations';
   if (/^projects?([-_. ].*)?\.json$/.test(b)) return 'projects';
   if (/^memor(y|ies)([-_. ].*)?\.json$/.test(b)) return 'memories';
-  if (/^users?\.json$/.test(b)) return 'users';
   return 'other';
 }
 

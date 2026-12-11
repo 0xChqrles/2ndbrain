@@ -13,7 +13,7 @@ import { parseArgs } from 'node:util';
 import type { Sql } from '../core/db.js';
 import type { JsonValue } from '../core/hash.js';
 import { getOwnerSetting, setOwnerSetting } from '../gate/settings.js';
-import { addSource, listSources, SOURCE_CONNECTORS, type AddSourceInput } from '../gate/sources.js';
+import { addSource, listSources, setSourceNote, sourceNote, SOURCE_CONNECTORS, type AddSourceInput } from '../gate/sources.js';
 import { listConversationRoutes, resolveRouteTarget, setConversationRoute } from '../orch/routing.js';
 import { CONVERSATION_KEY } from './settings.js';
 
@@ -68,13 +68,13 @@ export async function runSource(argv: readonly string[], sql: Sql, io: Io,
       io.err(SOURCE_USAGE);
       return 64;
     }
-    const [row] = await sql<{ note: string | null }[]>`SELECT note FROM sources WHERE id = ${id}`;
-    if (!row) {
+    const current = await sourceNote(sql, id);
+    if (current === undefined) {
       io.err(`no source ${id}`);
       return 1;
     }
     if (words.length === 0) {
-      io.out(row.note ?? `${id}: no note`);
+      io.out(current ?? `${id}: no note`);
       return 0;
     }
     const note = words[0] === '--clear' ? null : words.join(' ').trim();
@@ -82,7 +82,7 @@ export async function runSource(argv: readonly string[], sql: Sql, io: Io,
       io.err('the note is empty: give a text, or --clear');
       return 64;
     }
-    await sql`UPDATE sources SET note = ${note} WHERE id = ${id}`;
+    await setSourceNote(sql, id, note);
     io.out(note === null ? `${id}: note cleared` : `${id}: note set`);
     return 0;
   }

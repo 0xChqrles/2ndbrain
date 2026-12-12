@@ -2,6 +2,7 @@
 // Each stage records its result once in event_stages (D-72); a re-run reads the record instead of redoing the work,
 // so a crash after the Q-reader answered never costs a second model call.
 
+import { z } from 'zod';
 import { normalizeBear, type BearDocument } from '../conn/bear/normalize.js';
 import { normalizeOwnTracks, type LocationDocument } from '../conn/owntracks/normalize.js';
 import { normalizeSim } from '../conn/sim.js';
@@ -13,7 +14,7 @@ import { normalizeExport } from '../conn/aiexport/raw.js';
 import { isExportConnector } from '../gate/sources.js';
 import { normalizeWhatsApp } from '../conn/whatsapp/normalize.js';
 import { recordOwnerCommitments } from './memory.js';
-import { absorbConversation, enqueueAbsorb, type AbsorbJob } from './absorb.js';
+import { absorbConversation, chatArchive, enqueueAbsorb, type AbsorbJob } from './absorb.js';
 import { crashPoint } from '../core/crash.js';
 import type { Db } from '../core/db.js';
 import { QReadOutput, type QReadAsk } from '../core/protocol.js';
@@ -22,6 +23,7 @@ import { invalidateByInboundTx } from '../gate/gateway.js';
 import { staleCardsTx } from '../gate/review.js';
 import { reviewHooks } from './review.js';
 import { SLACK_LINK_SQL, slackComparable } from '../gate/slack.js';
+import { localDate } from './day.js';
 import { resolveDeadline } from './deadline.js';
 import { DeferJobError, enqueue, PermanentJobError } from './jobs.js';
 import type { QReadCandidates, QReadEvent } from './ports.js';
@@ -44,6 +46,7 @@ export interface Normalized {
   author: { kind: string; id: string } | null;
   /** The author's display name as the connector saw it (D-284 (12)): names a first-seen person. */
   authorName?: string | null;
+  contactKey?: string;
   text: string | null;
   contentHash: string;
   permalink: string | null;
@@ -75,18 +78,22 @@ export function normalizeRaw(connector: string, payload: unknown): Normalized | 
     case 'slack': {
       const n = normalizeSlack(payload);
       if (!n) return null;
+      const email = n.direction === 'in' && n.author?.kind === 'slack_user'
+        ? (payload as { user_emails?: Record<string, string> }).user_emails?.[n.author.id] : undefined;
       const names = (payload as { user_names?: Record<string, string> }).user_names;
       const authorName = n.direction === 'in' && n.author?.kind === 'slack_user' ? names?.[n.author.id] ?? null : null;
       return { ...n, conversation: { key: n.conversation.key, type: n.conversation.type, title: null }, forwarded: null, badges: [],
-        authorName };
+        authorName, ...(email ? { contactKey: 'email:' + email.trim().toLowerCase() } : {}) };
     }
     case 'telegram_user': {
       const n = normalizeTelegram(payload);
       if (!n) return null;
+      const phone = n.direction === 'in' && n.author?.kind === 'telegram_user'
+        ? (payload as { sender_phone?: string }).sender_phone : undefined;
       const name = (payload as { sender_name?: string }).sender_name;
       const authorName = n.direction === 'in' && n.author?.kind === 'telegram_user' && typeof name === 'string' ? name : null;
       return { ...n, forwarded: n.forwarded ? { fromName: n.forwarded.fromName, date: n.forwarded.date } : null, badges: [...n.badges],
-        authorName };
+        authorName, ...(phone ? { contactKey: 'phone:' + phone.replace(/^\+/, '') } : {}) };
     }
     case 'gmail': {
       const n = normalizeGmail(payload);
@@ -122,6 +129,7 @@ export interface NormalizeStage extends JsonObject {
   author: { kind: string; id: string } | null;
   /** The author's display name the connector saw (D-284 (12)); absent when none. */
   author_name?: string;
+  contact_key?: string;
   mentions_owner: boolean;
   badges: string[];
   forwarded: { fromName: string | null; date: string } | null;
@@ -188,6 +196,7 @@ export async function normalizeStage(deps: OrchDeps, rawId: string, opts: { enqu
     }
     await recordStage<NormalizeStage>(tx, id, 'normalize', {
       kind: n.kind, conversation: n.conversation, author: n.author, ...(n.authorName ? { author_name: n.authorName } : {}),
+      ...(n.contactKey ? { contact_key: n.contactKey } : {}),
       mentions_owner: n.mentionsOwner, badges,
       forwarded: n.forwarded,
       attachments: files.map((f) => ({ id: f.id, name: f.name, mime: f.mime, size: f.size === null ? null : Number(f.size), status: f.status })),
@@ -354,11 +363,11 @@ async function mutedConversations(sql: Db, deps: Pick<OrchDeps, 'mutedConversati
   return new Set([...listed, ...(deps.mutedConversations ?? [])]);
 }
 
-export async function routeStage(deps: OrchDeps, eventId: string): Promise<RouteStage> {
+export async function routeStage(deps: OrchDeps, eventId: string, opts: { contextOnly?: boolean } = {}): Promise<RouteStage> {
   const { sql } = deps;
   const done = await getStage<RouteStage>(sql, eventId, 'route');
   if (done) {
-    if (done.next === 'qread') await enqueue(sql, 'qread', { event_id: eventId }, { jobKey: `event:${eventId}:qread` });
+    if (!opts.contextOnly && done.next === 'qread') await enqueue(sql, 'qread', { event_id: eventId }, { jobKey: `event:${eventId}:qread` });
     if (done.next === 'absorb') {
       const norm = await getStage<NormalizeStage>(sql, eventId, 'normalize');
       if (norm) await enqueueAbsorb(sql, await absorbJobOf(sql, (await loadEvent(sql, eventId)).source_id, norm.conversation.key));
@@ -383,6 +392,14 @@ export async function routeStage(deps: OrchDeps, eventId: string): Promise<Route
   }
 
   const author = norm.author ? await resolveAuthor(sql, norm.author, e.direction, norm.author_name ?? null) : null;
+  if (author && norm.contact_key && e.direction === 'in') {
+    // Knowledge identity only. Preserve routing ids and flag changed identifiers as ambiguous.
+    await sql`UPDATE entities SET attrs = attrs || jsonb_build_object('knowledge_contact',
+      CASE WHEN NOT (attrs ? 'knowledge_contact') THEN ${norm.contact_key}::text
+           WHEN attrs->>'knowledge_contact' = ${norm.contact_key} THEN ${norm.contact_key}::text ELSE NULL END)
+      WHERE id=${author.id} AND attrs->>'knowledge_contact' IS DISTINCT FROM ${norm.contact_key}
+        AND NOT (attrs ? 'owner')`;
+  }
   const conv = await entityByAlias(sql, 'conversation', norm.conversation.key);
   const ownerId = await ownerEntityId(sql);
   const members = Array.isArray(conv?.attrs['members']) ? (conv.attrs['members'] as string[]) : [];
@@ -483,7 +500,7 @@ export async function routeStage(deps: OrchDeps, eventId: string): Promise<Route
     channel: norm.conversation.title ?? null, owner_member: ownerMember, project_id: projectId, method, scope, next,
   });
   crashPoint('orch.route.after_stage_write'); // restart: the re-run finds the record and enqueues qread or absorb
-  if (result.next === 'qread') await enqueue(sql, 'qread', { event_id: eventId }, { jobKey: `event:${eventId}:qread` });
+  if (!opts.contextOnly && result.next === 'qread') await enqueue(sql, 'qread', { event_id: eventId }, { jobKey: `event:${eventId}:qread` });
   if (result.next === 'absorb') await enqueueAbsorb(sql, await absorbJobOf(sql, e.source_id, norm.conversation.key));
   return result;
 }
@@ -499,7 +516,9 @@ async function exportSource(sql: Db, sourceId: string): Promise<boolean> {
  * at a time by one session after another, never thousands of sessions at once.
  */
 async function absorbJobOf(sql: Db, sourceId: string, conversation: string): Promise<AbsorbJob> {
-  return await exportSource(sql, sourceId) ? { source: sourceId, all: true } : { source: sourceId, conversation: absorbConversation(conversation) };
+  const [s] = await sql<{ connector: string }[]>`SELECT connector FROM sources WHERE id = ${sourceId}`;
+  if (s && (isExportConnector(s.connector) || chatArchive(s.connector))) return { source: sourceId, all: true };
+  return { source: sourceId, conversation: absorbConversation(conversation) };
 }
 
 // ─────────────────────────────── 3. qread + triage ───────────────────────────────
@@ -528,7 +547,7 @@ export async function qreadStage(deps: OrchDeps, eventId: string): Promise<QRead
   const { sql } = deps;
   let stage = await getStage<QReadStage>(sql, eventId, 'qread');
   if (!stage) {
-    stage = await recordStage<QReadStage>(sql, eventId, 'qread', await classify(deps, eventId));
+    stage = await classify(deps, eventId);
     crashPoint('orch.qread.after_stage_write'); // restart: the re-run reads the record (no model call), enqueues inbound
   }
   // A record written before D-327 says `case` for `act`.
@@ -570,8 +589,7 @@ export function suggestedTier(deadline: Date | null, urgent: boolean, now: Date,
   return soon || urgent ? 'interrupt' : 'decide';
 }
 
-async function classify(deps: OrchDeps, eventId: string): Promise<QReadStage> {
-  const { sql } = deps;
+async function readItem(sql: Db, eventId: string) {
   const e = await loadEvent(sql, eventId);
   const norm = await getStage<NormalizeStage>(sql, eventId, 'normalize');
   const route = await getStage<RouteStage>(sql, eventId, 'route');
@@ -580,6 +598,73 @@ async function classify(deps: OrchDeps, eventId: string): Promise<QReadStage> {
 
   const [author] = route.author_id === null ? [] : await sql<{ name: string; status: 'active' | 'unverified' | 'archived' }[]>`
     SELECT name, status FROM entities WHERE id = ${route.author_id}`;
+  const event: QReadEvent = {
+    eventId, sourceId: e.source_id, occurredAt: e.occurred_at.toISOString(), conversation: norm.conversation,
+    author: { personId: route.author_id, name: author?.name ?? null, status: author?.status ?? null },
+    direction: e.direction === 'out' ? 'out' : 'in', text, mentionsOwner: norm.mentions_owner, badges: norm.badges,
+    forwarded: norm.forwarded, attachments: norm.attachments,
+    thread: [],
+  };
+  return { e, norm, route, event };
+}
+
+type Item = Awaited<ReturnType<typeof readItem>>;
+
+/** One in-flight read per conversation day in the serve process. Other jobs still own their own
+ * commitments and inbound dispatch. A message arriving mid-read joins the next burst. */
+const reading = new WeakMap<Db, Map<string, Promise<void>>>();
+
+async function classify(deps: OrchDeps, eventId: string): Promise<QReadStage> {
+  const { sql } = deps;
+  const item = await readItem(sql, eventId);
+  const { timeZone } = await loadOwnerSettings(sql, deps);
+  const day = localDate(item.e.occurred_at, timeZone);
+  const key = JSON.stringify([item.e.source_id, item.e.thread_key ?? eventId, day]);
+  const active = reading.get(sql) ?? new Map<string, Promise<void>>();
+  reading.set(sql, active);
+  for (;;) {
+    const pending = active.get(key);
+    if (pending) {
+      await pending;
+      const done = await getStage<QReadStage>(sql, eventId, 'qread');
+      if (done) return done;
+      continue;
+    }
+    const work = classifyPending(deps, item, timeZone, day);
+    active.set(key, work);
+    try {
+      await work;
+      const stage = await getStage<QReadStage>(sql, eventId, 'qread');
+      if (!stage) throw new Error('missing reading for event');
+      return stage;
+    } finally { active.delete(key); }
+  }
+}
+
+async function classifyPending(deps: OrchDeps, item: Item, timeZone: string, day: string): Promise<void> {
+  const { sql } = deps;
+  const { e } = item;
+  if (await getStage(sql, e.id, 'qread')) return;
+  const reader = deps.steps.qreader;
+  // Recover a successful single read from before its stage write, even if a new sibling arrived.
+  const [prior] = await sql`SELECT 1 FROM runs WHERE agent_id='qreader' AND trigger_kind='event'
+    AND trigger_ref=${e.id} AND status='ok'`;
+  const siblings = prior || !reader.classifyBurst || !e.thread_key ? [] : await sql<{ id: string }[]>`
+    SELECT DISTINCT o.id FROM events o JOIN jobs j ON j.job_key = 'event:' || o.id || ':qread'
+    JOIN event_stages r ON r.event_id = o.id AND r.stage='route' AND r.result->>'next'='qread'
+    WHERE o.source_id=${e.source_id} AND o.thread_key=${e.thread_key} AND o.domain=${e.domain} AND o.id<>${e.id}
+      AND (o.occurred_at AT TIME ZONE ${timeZone})::date = ${day}::date AND o.erased_at IS NULL
+      AND j.task='qread' AND j.status IN ('queued','running')
+      AND NOT EXISTS (SELECT 1 FROM event_stages q WHERE q.event_id=o.id AND q.stage='qread')
+      AND NOT EXISTS (SELECT 1 FROM runs u WHERE u.agent_id='qreader' AND u.trigger_kind='event'
+        AND u.trigger_ref=o.id AND u.status='ok')`;
+  const items = [item, ...await Promise.all(siblings.map((x) => readItem(sql, x.id)))].sort((a, b) =>
+    a.e.occurred_at.getTime() - b.e.occurred_at.getTime() || a.e.id.localeCompare(b.e.id));
+  const first = items[0]!;
+  const ids = items.map((x) => x.e.id);
+  if (e.thread_key) first.event.thread = await threadMessages(sql, e.thread_key, {
+    before: items[items.length - 1]!.e.occurred_at, excludeIds: ids, liveDays: { zone: timeZone, dates: [day] },
+  });
   const projects = await sql<{ id: string; name: string; description: string | null }[]>`
     SELECT id, name, attrs->>'description' AS description FROM entities
     WHERE kind = 'project' AND status = 'active' AND merged_into IS NULL ORDER BY name`;
@@ -587,21 +672,35 @@ async function classify(deps: OrchDeps, eventId: string): Promise<QReadStage> {
     SELECT id, name, attrs->>'role' AS role FROM entities
     WHERE kind = 'person' AND status = 'active' AND merged_into IS NULL ORDER BY name`;
   const candidates: QReadCandidates = { projects, people };
-  const event: QReadEvent = {
-    eventId, sourceId: e.source_id, occurredAt: e.occurred_at.toISOString(), conversation: norm.conversation,
-    author: { personId: route.author_id, name: author?.name ?? null, status: author?.status ?? null },
-    direction: e.direction === 'out' ? 'out' : 'in', text, mentionsOwner: norm.mentions_owner, badges: norm.badges,
-    forwarded: norm.forwarded, attachments: norm.attachments,
-    thread: e.thread_key === null ? [] : await threadMessages(sql, e.thread_key, { before: e.occurred_at, excludeEvent: eventId }),
-  };
+  const spec = { agent: 'qreader', runtime: 'step', triggerKind: 'event', triggerRef: e.id,
+    treeId: e.id, domain: e.domain, pick: { route: 'qreader' },
+    manifest: { event: e.id, events: ids, day, context: first.event.thread.length,
+      candidates: { projects: projects.length, people: people.length } } } as const;
+  if (items.length === 1 || !reader.classifyBurst) {
+    const output = await runStep(deps, spec, (auth) => reader.classify(item.event, candidates, auth),
+      (out) => QReadOutput.parse(out) as unknown as JsonObject);
+    await recordStage(sql, e.id, 'qread', resolveReading(deps, item, QReadOutput.parse(output), candidates, timeZone));
+    return;
+  }
+  // Persist every reading with the successful run. After a crash each job can dispatch its own
+  // result without asking the model again, even if the set of pending jobs has changed.
+  const burst = reader.classifyBurst.bind(reader);
+  await runStep(deps, { ...spec, onOk: async (tx, output) => {
+    for (const x of items) {
+      const q = QReadOutput.parse((output as JsonObject)[x.e.id]);
+      await recordStage(tx, x.e.id, 'qread', resolveReading(deps, x, q, candidates, timeZone));
+    }
+  } }, (auth) => burst(items.map((x) => x.event), candidates, auth), (out) => {
+    const rows = z.array(z.object({ eventId: z.string(), reading: QReadOutput })).parse(out);
+    const byId = new Map(rows.map((x) => [x.eventId, x.reading]));
+    if (rows.length !== ids.length || !ids.every((id) => byId.has(id))) throw new Error('incomplete or duplicate burst readings');
+    return Object.fromEntries(byId) as unknown as JsonObject;
+  });
+}
 
-  const output = await runStep(deps, { agent: 'qreader', runtime: 'step', triggerKind: 'event', triggerRef: eventId,
-    treeId: eventId, domain: e.domain,
-    manifest: { event: eventId, candidates: { projects: projects.length, people: people.length } }, pick: { route: 'qreader' } },
-  (auth) => deps.steps.qreader.classify(event, candidates, auth),
-  (out) => QReadOutput.parse(out) as unknown as JsonObject);
-  const q = QReadOutput.parse(output);
-
+function resolveReading(deps: OrchDeps, { e, event, norm, route }: Item, q: QReadOutput,
+  { projects, people }: QReadCandidates, timeZone: string): QReadStage {
+  const { text, eventId } = event;
   // Resolve (§7.6): every ask and commitment is kept, quoted or not (D-320: no quote filter; the count of unquoted ones is
   // information only); ids must be candidates (unknown ids would break the FK writes); deadlines come from deadline.ts.
   const { asks, commitments } = q;
@@ -612,7 +711,6 @@ async function classify(deps: OrchDeps, eventId: string): Promise<QReadStage> {
   const kept: QReadOutput = { ...q, asks, commitments,
     project: q.project !== null && projectIds.has(q.project) ? q.project : null,
     people: q.people.filter((p) => personIds.has(p)) };
-  const { timeZone } = await loadOwnerSettings(sql, deps);
   const ownerMessage = e.direction === 'out' && e.origin === 'owner';
   const results = asks.map((a, index) => (ownerMessage
     ? { index, addressee: 'other' as const, deadline: null, deadline_unparsed: null, triage: 'none' as const, reason: 'owner_message' }

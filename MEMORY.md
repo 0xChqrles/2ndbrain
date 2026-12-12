@@ -32,11 +32,14 @@ serve` creates what is missing of this layout at boot and never overwrites a fil
 ```
 knowledge/
   SOUL.md                 # the main agent's voice and persona (owner-edited; the curator never edits it)
-  USER.md                 # the owner card
+  USER.md                 # ## Essentials is the owner card, other sections stay searchable
   MEMORY.md               # the index: "## Now" (active fronts), durable facts, pointers; "## Dormant" at the end
   STYLE.md                # the owner's writing voice, for the Writer
+  journal/YYYY/YYYY-MM-DD.md  # sleep, created for days with evidence (D-388)
   notes/YYYY-MM-DD/<thread|mission|inbound>-<id>.md   # daily notes, one file per session
-  people/<name>.md        # one per person; first line `sbrain-entity: <uuid>` binds it to the entity
+  people/<name>.md        # one profile per known person, one leading sbrain-entity line per linked account
+  archive/                 # searchable supporting detail outside the default pack
+  .observations/           # cited import candidates awaiting synthesis (D-390)
   topics/<topic>.md       # durable topic files (work areas, personal areas, decisions, open questions)
   procedures/  research/
   projects/<slug>/
@@ -270,14 +273,44 @@ The 24-hour delay on directives confirmed from Telegram and the `clean_chain` re
 - **Code anchors (P1):** claims about code must carry anchors. On every mirror sync, a deterministic job recomputes span hashes. On a mismatch the claim becomes `stale_suspect` and is rendered with a warning, and a cheap re-verify Lead step refreshes it or proposes a supersession [graft:intelligence §7.4].
 - **Review horizons (P1):** `review_after` is set per kind (status-fact 21 d, fact 120 d, preference 180 d, assumption 30 d, decision only on contradiction or anchor change, commitment at `due_at`). The review queue has no daily cap (D-323): every due item is listed, ranked by `salience × use_count × uncertainty`. Unreviewed items stay `proposed` and are rendered as such. They block nothing [graft:intelligence §7.4].
 - **Consolidation (P3):** a weekly job per project drafts one dossier-refresh diff ("4 changes [Approve] [Diff]"). It proposes and never promotes. *Superseded for `knowledge/` by the knowledge curator below (D-346).*
+- **Sleep (D-387, D-388).** The owner-local day is the unit of experience. The root curator runs for changed
+  days even without notes. It starts with yesterday, then covers intervening days and late routed material.
+  Code assembles chronological live messages, calendar records, changed Bear notes, location stays and moves,
+  and conversations with sbrain. Historical imports have their own pass. Each changed day gets a temporary
+  JSON Lines file in the curator worktree. The curator reconciles plans with outcomes across sources, checks
+  patterns against prior days, and files durable learning in the appropriate standing files. It writes one JSON
+  report per day. Code validates dates and evidence ids, renders Markdown and removes the working files before
+  committing. An invalid report fails the run before publication. A fingerprint of the day's input in the journal
+  skips unchanged work. The journal and permanent edits share the curator's merge, search index and Git export.
+- **Visibility (D-388).** Each journal section cites source ids. A summary is active through the next local day.
+  Observations, situations and inferred patterns have an inclusive local end date or enter the archive immediately.
+  An open situation can instead stay visible until a later entry closes it by its first evidence id. Patterns are
+  marked `[unverified]`. Active entries enter the main agent's awareness. Archived entries remain searchable by cue
+  and readable by path, section or underlying record. Nothing expires from storage. Explicit owner forget also
+  redacts journal lines carrying the forgotten event id or text. Commitments keep their own lifecycle.
+- **Synthesis across sources (D-390).** A slice produces observations with a subject, an insight and evidence
+  from that slice. Code attaches the source, time and author, validates the ids, and publishes only the candidates
+  in `.observations/<run>.jsonl`. Those files are excluded from search and packs. The root curator groups them by
+  person or topic, reads them alongside daily evidence, replaces superseded claims and preserves owner corrections.
+  It can reorganize the files. A claim belongs in standing memory when it changes future help [ASSUMPTION].
+  Archive details under `archive/` when useful for retrieval. The same merge publishes the synthesis and removes
+  exactly its input files. Pending observations alone trigger the nightly root job.
+- **Relationships across apps (D-391).** Sender entities remain distinct for routing. Match unique provider phone
+  numbers on Telegram and WhatsApp and provider email addresses on Slack and email. Reject ambiguous contacts,
+  changed metadata and WhatsApp LIDs as automatic joins. Names never serve as keys. The root curator consults
+  the resulting directory before creating a meaningful profile. One leading `sbrain-entity: <uuid>` line per
+  account makes a link durable across renames and exports. A new link beyond the directory requires a cited
+  owner statement or evidence from each identity. Code checks the ids and the source authors, and the curator
+  judges the meaning [UNVERIFIED]. Omit uncertain matches. Reconcile duplicate bindings before commit and drop
+  empty stubs. The sender context and Writer resolve the same profile across apps.
 - **The knowledge curator (as built, D-346).** Each owner-local night, from the owner setting `curator_time` (default
   03:30) for two hours [ASSUMPTION], orch enqueues one `curator` job per root of `knowledge/` (the root; each
-  `projects/<slug>/` with a `PROJECT.md`) that has notes past its watermark; a root with nothing new gets no job. The
+  `projects/<slug>/` with a `PROJECT.md`) with new notes, or for the root with inbox items, changed days or staged observations (D-388, D-390). The
   job runs one agent session (`system/agents/curator.md`, route `curator`: Opus 5.5 at high effort [ASSUMPTION]) in a
   git worktree of its own, `<data>/curator/<root>` on branch `curator/<root>`, made fresh at HEAD (the base). Its first
   message lists the notes to merge and, for the root, the owner's own messages of the last day (for `STYLE.md`); the
-  charter's rules: small Edit calls on existing files, `## Now` current, fronts untouched for weeks to `## Dormant`,
-  superseded facts dated and kept, contradictions under `## To check` (listed in the brief, INTERFACE §11.5), what was
+  charter calls for consolidation, `## Now` current, fronts untouched for weeks to `## Dormant`,
+  superseded facts dated and archived, contradictions under `## To check` (listed in the brief, INTERFACE §11.5), what was
   learned about the owner into `USER.md` and about a person into their `people/` file. After the session, code puts
   `SOUL.md` and `.sbrain/` back as they were at the base, stages every edit and measures it: the session's tool names
   and `git diff --numstat` go into the run's `context_manifest` (information, never enforcement), and a file of 10 lines
@@ -305,31 +338,30 @@ The 24-hour delay on directives confirmed from Telegram and the `clean_chain` re
   code puts `inbox/README.md` back, and a deleted item is not a rewrite. What the owner wrote is confirmed: reshaped into
   the memory format at most, never reverted or "corrected"; a note that contradicts it loses.
 - **The absorb pass (as built, D-349).** History, the messages a source carried from before its `activated_at`
-  (ARCHITECTURE §7.6, D-348), is read into `knowledge/` once, never triaged or answered. One `absorb` job per source and
-  conversation runs a memory job like the curator's: a session of agent `curator` (purpose `absorb`, the curator's
+  (ARCHITECTURE §7.6, D-348), is read into `knowledge/` once, never triaged or answered. WhatsApp and Telegram user imports run one pass per source, grouped by thread (D-389).
+  Earlier per-chat jobs hand pending work to that pass after recovering any finished slice. Elsewhere the usual
+  per-conversation job runs a memory job like the curator's: a session of agent `curator` (purpose `absorb`, the curator's
   route) in a worktree of its own (`<data>/absorb/<name>/knowledge`, branch `absorb/<name>`), told of the memory files
   and the memory tools only (answer A12: it has nothing to send with, by design). Each activation reads one slice, the
   next 400 messages of the conversation not yet absorbed, or fewer when their text passes `ABSORB_SLICE_CHARS`, 200,000
   characters (at least one; D-363, D-365) [ASSUMPTION: a batch for one context, not a cap], oldest first (a Gmail thread
   is read as its whole mailbox, `gmail:<label>`, slice after slice, D-365), from a transcript file (`<data>/absorb/<name>/transcript.md`, each message headed by its event id); code
-  makes a `people/` file (bound by `sbrain-entity:`) for every sender first. After the session, code commits the
-  worktree and merges it with the curator's `mergeWorktree`, the watermark `absorb/<source>/<conversation>` naming the
+  stages cited observations without making sender files. Code commits the extraction and merges it with the curator's `mergeWorktree`, the watermark `absorb/<source>/<conversation>` naming the
   run in the merge commit; then, in one transaction, every message of the slice gets an `absorb` stage
   (`event_stages`), the commitments the session reported are inserted (idem key `absorb:<event>:<n>`, at most once),
   and the asks it reported are kept only if no later owner message exists in their thread (SQL): those from the 30
   days before the activation go to the first brief after the source's pass (answer A10), older ones stay in memory.
-  More left: the job goes back to the queue for the next slice, until everything is read. A source's `STYLE.md` is
-  written by one more job (`absorb:<source>:style`) over the owner's own old messages, once no conversation job of the
+  More left: the job goes back to the queue for the next slice, until everything is read. The source's style observations are
+  extracted by one more job (`absorb:<source>:style`) over the owner's own old messages, once no conversation job of the
   source is pending. A crashed or halted session is dropped with its worktree and read again; a finished one is merged
   once (a restart after the merge finds the watermark naming its run and only stores, crash point
   `orch.absorb.after_merge`).
   *Slices and AI exports (D-363).* A slice is also cut at about 200,000 characters of text (at least one message):
   an assistant's answers are long. An AI data export's source (D-362) has one job over all its conversations
   (`absorb:<source>:all`), whole conversations in order, one session after another. Its sessions are told the transcript
-  is the owner talking with an assistant: what the owner said, asked, chose and did goes to `USER.md`, `projects/`,
-  `topics/` and the `people/` files that exist (no file is made for the assistant, which is not a person); the
-  assistant's general knowledge is never stored; no commitment or ask is recorded. Its STYLE.md pass writes only a
-  `## Writing to AI assistants` section, and the nightly curator's STYLE.md input leaves those sources out.
+  is the owner talking with an assistant. Extract observations about the owner's choices with care about attribution.
+  Never treat an assistant's general knowledge as an owner fact. Record no commitment or ask. The style pass extracts
+  evidence for `## Writing to AI assistants` separately.
 - **The owner's Bear notes (as built, D-360).** The same pass reads the owner's notes, all of them and for good, not
   only history: every note version a bear source stores routes to it (ARCHITECTURE §7.2, §7.6). Per note only the
   latest unread version is read, once the note has not changed for five minutes; slices are cut at about 200,000

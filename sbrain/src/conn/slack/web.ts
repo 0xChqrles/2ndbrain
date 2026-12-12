@@ -28,7 +28,7 @@ export interface SlackWebApi {
   /** conversations.replies of one thread after `oldest` (exclusive). */
   replies(channel: string, threadTs: string, oldest: string, cursor: string | null): Promise<{ messages: unknown[]; next: string | null }>;
   /** users.info: a user's display name (users:read), or null when Slack has none (D-284 (12)). */
-  userName?(userId: string): Promise<string | null>;
+  userName?(userId: string, onEmail?: (email: string) => void): Promise<string | null>;
 }
 
 /** Reads made to settle an ambiguous send: from `oldest` inclusive, with message metadata (the idem marker). */
@@ -200,12 +200,13 @@ export function fetchSlackWebApi(opts: FetchSlackWebApiOptions): SlackWebApi & S
         next: next(j),
       };
     },
-    async userName(userId) {
+    async userName(userId, onEmail) {
       const j = await call('users.info', opts.userToken, { user: userId });
       const u = z.looseObject({ name: z.string().optional(), real_name: z.string().optional(),
-        profile: z.looseObject({ display_name: z.string().optional(), real_name: z.string().optional() }).optional() })
+        profile: z.looseObject({ email: z.string().optional(), display_name: z.string().optional(), real_name: z.string().optional() }).optional() })
         .safeParse(j['user']);
       if (!u.success) return null;
+      if (u.data.profile?.email) onEmail?.(u.data.profile.email);
       const name = [u.data.profile?.display_name, u.data.profile?.real_name, u.data.real_name, u.data.name]
         .find((n) => typeof n === 'string' && n.trim() !== '');
       return name === undefined ? null : name.trim().slice(0, 200);

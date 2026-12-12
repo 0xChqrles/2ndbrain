@@ -213,7 +213,14 @@ export async function runScenario(o: ReplayOptions): Promise<ReplayResult> {
     if (c.purpose === 'curator' || c.purpose === 'absorb') {
       const script = scripted(nth(c.purpose));
       await refreshEvents();
-      return script ? fillFor(null, '')(scriptOf(script)) : null;
+      if (!script) return null;
+      const reply = fillFor(null, '')(scriptOf(script));
+      // Pre-D-390 recordings capture direct edits. Their commitments and asks still replay,
+      // but they never extracted observations. Preserve the original recorded responses on disk.
+      if (c.purpose === 'absorb' && typeof reply.text === 'object' && !('observations' in reply.text)) {
+        return { ...reply, text: { ...reply.text, observations: [] } };
+      }
+      return reply;
     }
     if (c.purpose !== 'inbound') return null;
     const eventId = /\(event ([0-9a-f-]{36})\)/.exec(c.prompt)?.[1];

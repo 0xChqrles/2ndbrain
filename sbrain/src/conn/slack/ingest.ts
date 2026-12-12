@@ -21,6 +21,7 @@ export interface SlackSource {
   ownerUserId: string;
   teamUrl: string;
   /** Looks up authors' display names (the connector sets it over users.info, with a cache; D-284 (12)). */
+  userEmails?: ReadonlyMap<string, string>;
   userNames?: (userIds: readonly string[]) => Promise<Record<string, string>>;
 }
 
@@ -32,7 +33,12 @@ async function withNames(src: SlackSource, raw: RawSlack): Promise<RawSlack> {
     .filter((u): u is string => typeof u === 'string' && u !== src.ownerUserId))];
   if (ids.length === 0) return raw;
   const names = await src.userNames(ids).catch(() => ({}));
-  return Object.keys(names).length === 0 ? raw : { ...raw, user_names: names };
+  const emails = Object.fromEntries(ids.flatMap((id) => {
+    const email = src.userEmails?.get(id);
+    return email ? [[id, email]] : [];
+  }));
+  return { ...raw, ...(Object.keys(names).length ? { user_names: names } : {}),
+    ...(Object.keys(emails).length ? { user_emails: emails } : {}) };
 }
 
 /**

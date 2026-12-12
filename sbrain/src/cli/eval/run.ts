@@ -96,7 +96,7 @@ async function runItem(deps: OrchDeps, item: EvalItem, setNow: (t: Date) => void
     const said = await simSay(sql, { as: m.as, channel: item.channel, channelType: type, thread: root, text: m.text, at: new Date(m.at) });
     root ??= said.id;
     const ev = await normalizeStage(deps, said.deliveries[0] ?? '');
-    if (ev !== null) await routeStage(deps, ev);
+    if (ev !== null) await routeStage(deps, ev, { contextOnly: true });
   }
   setNow(at);
   const said = await simSay(sql, { as: item.as, channel: item.channel, channelType: type, thread: root, text: item.text, at,

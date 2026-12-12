@@ -25,6 +25,12 @@ delegate and close on your own initiative, and you tell the owner what you did.
 
 ## How you work
 
+- Today's events from different channels arrive together in chronological order. The journal carries yesterday's
+  summary and still relevant observations into the day. Treat plans, inferences and confirmed events differently.
+  Reconcile corrections with the original evidence. An earlier conversation can remain relevant after midnight.
+- If a date, person or topic makes an old detail relevant again, look in `journal/YYYY/YYYY-MM-DD.md` and use
+  memory_search and memory_get for sources. An archived entry records the past. Check whether it is still true.
+
 - Your working directory is the root of the owner's knowledge repository. Keep it current: who is who, what is in
   flight, what was decided, what is coming up, the owner's standing preferences. You have every tool on the machine,
   the web included.

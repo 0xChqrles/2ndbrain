@@ -302,21 +302,27 @@ The pack is layered, stable layers first for prompt caching:
 | L3 Thread | rolling summary + last N turns | 4k / 14k |
 | L4 Input | the trigger | — |
 
-*As built (D-319):* no window on the thread an agent is given: the Q-reader, the CoS case step, the Writer and
-`case_get` get the whole thread, and an owner turn or `sbrain chat` the whole conversation so far (the 10- and
-20-message windows are gone). An agent's own outputs are never cut: a mission's report, a review, a heartbeat's text
+*As built (D-387, amending D-319).* The main agent shares the owner's day across channels. On an owner turn
+the live tail carries today's new observations and active journal entries (§8.5 of MEMORY.md). Successful runs
+record which ids they showed. A fresh engine session receives the full day again, including after a lane change
+or a local date change. A resumed turn receives the difference. Earlier owner dialogue and rollover notes still
+seed a fresh session. The frozen pack stays byte-identical. An inbound session sees the other channels in its pack,
+using existing incoming message gists where available, with original records available for recall. Project Leads
+keep their project context. Actual provider cache hits depend on the engine and traffic [UNVERIFIED].
+
+An agent's own outputs are never cut: a mission's report, a review, a heartbeat's text
 and a forced consult's question are stored whole, and the owner's message to an agent has no length cap (Telegram's
 own 4096 applies to what Telegram carries; the cockpit splits a long notification into as many messages as it takes).
 
 *As built (step 4b, D-338):* the main agent's context is a **frozen pack** plus a **live tail**. The pack
 (`orch/pack.ts`, code only) is read from `knowledge/` at HEAD (git objects, never the working tree) and the database:
-`SOUL.md`, `USER.md`, `MEMORY.md` whole; each project's `## Now`; the standing state (open commitments, inbound items a
+`SOUL.md`, the `## Essentials` section of `USER.md` (legacy fallback to the whole file), `MEMORY.md`; each project's `## Now`; the standing state (open commitments, inbound items a
 halt stopped); the root notes past the curator's watermark (`.sbrain/watermarks.json`) plus today's and yesterday's;
 the turns of the main agent's other threads whose note is not committed (open elsewhere, closed since yesterday, the
 last closed); the file tree with first lines. It is built once, at the thread's first turn, stored on the thread
 (`threads.pack`, `pack_hash`, `pack_commit`, `pack_items`; a host-local cache, not exported) and passed byte for byte on
 every turn in the system addition, from `<data>/packs/<thread id>.md` (`--append-system-prompt-file`). An inbound
-session's pack is the same plus the sender's `people/` file, built at activation. The live tail (`<live>`: the mode
+session's pack adds the sender's shared profile at activation (D-391, MEMORY §8.5). The tree excludes the archive, journal and staged observations. The live tail (`<live>`: the mode
 card, the active directives) heads every user turn, so it never invalidates the cached prefix. The pack's item ids go
 into the run's `context_manifest`; there is no `session_reads` table. A Project Lead's pack is commit 11 of the plan.
 
@@ -359,7 +365,7 @@ Removed (D-239). The section number is kept for references.
 - *As built (step 4b, D-339):* one thread is one engine session for every agent. A Project Lead's turn resumes the
   thread's session in the Lead's worktree (leased for the turn, D-274) with only the new message; a side worktree
   has no transcript, so the resume fails before any tool call and a fresh session is seeded with the conversation so
-  far. Its frozen pack (`buildLeadPack`): `SOUL.md`, `USER.md`, the project's `PROJECT.md`, its open commitments, its
+  far. Its frozen pack (`buildLeadPack`): `SOUL.md`, the same owner card, the project's `PROJECT.md`, its open commitments, its
   notes past the watermark plus today's and yesterday's, its other threads whose note is not committed, the handoffs
   its thread consumed (D-340) and the project's file tree. A thread closes on `/done` or its alias `/new` on every
   surface (in `sbrain chat` and the web cockpit `/new` also opens the next thread with the same agent), after 45 min
@@ -603,7 +609,7 @@ As built (M0–M1, D-63, D-75, D-141), with two changes:
 - **History is absorbed, not triaged** (D-348, plan step 4b H2): a message that would be Q-read but occurred before
   its source's `activated_at` (§7.2) routes `absorb`, the owner's own messages included (no commitment is recorded
   from an old message of the owner's), and so does a later edit of a message that was absorbed. The route stage
-  enqueues one `absorb` job per source and conversation (job key `absorb:<source>:<conversation key>`, collapsing
+  enqueues one source-wide pass for WhatsApp and Telegram user history (D-389), otherwise one `absorb` job per source and conversation (job key `absorb:<source>:<conversation key>`, collapsing
   pending work), never a `qread` or `inbound` job. The absorb pass (MEMORY.md §8.5, D-349) reads them into
   `knowledge/`, a slice at a time: a memory job of agent `curator` in a worktree, merged by code; it records the
   commitments it found once and lists recent unanswered asks in the first brief after the pass. Nothing from history
@@ -639,6 +645,15 @@ As built (M0–M1, D-63, D-75, D-141), with two changes:
 - **Urgency cap:** a message that *claims* urgency cannot by itself interrupt the owner. This is now an attention rule,
   not a trust rule: only owner-defined `interrupt_rules`, VIP senders with a deadline under 4 h, or system-critical
   events interrupt.
+
+**Live conversations (D-387).** The production reader takes pending messages of a source, thread and local
+day together. It gets the day's earlier live messages and the preceding day's closing message once, before the
+new items. Pre-activation and absorbed history stay available through memory tools. One successful burst run
+records the ids in `context_manifest.events`. A missing, extra or duplicate answer fails the whole read. Code
+stores each event's resolved reading with the successful run, so every job can finish its own follow-up work after
+a crash. Messages arriving during a read form the next burst. The single-item path retains the existing schema.
+Inbound and Writer context covers the triggering day and today with the conversational handoff from the day
+preceding the trigger. The Writer's owner examples come from those active days.
 
 Q-read extracts kind, topic, project, people, asks (explicit and implicit) with supporting quotes, commitments both
 ways, decisions, open questions and claimed urgency. Resolve keeps every ask and commitment (it counts those whose quote
@@ -680,7 +695,7 @@ main agent (`orch/inbound.ts`; `runStep`: agent `main`, trigger `inbound`, the e
 the knowledge root) on a seed built by code: the item, the Q-reader's reading with deadlines resolved by `deadline.ts`,
 the suggested tier (`suggestedTier`, the mapping the triage eval runs, D-222, D-224), where a reply goes (the action
 type and params code derives from the event, as the case bundle did: `slack.message.reply` in the ask's thread,
-`telegram.message.send` quoting it in a group, the sim's `chat.send`), the whole thread, the sends this message stopped,
+`telegram.message.send` quoting it in a group, the sim's `chat.send`), the live conversation from §7.6, the sends this message stopped,
 and what an earlier attempt of the session already did (its actions with their status, its notes, its missions). The
 session acts with sbrain's tools, keyed on the activation (D-277): it gets a reply's text from the Writer with
 `message_draft` (D-333) and sends that draft with `message_send` (D-334: bound to the draft by hash; refused with

@@ -1,0 +1,117 @@
+// Sleep runs inside the existing root curator's crash-recoverable Git merge (D-388).
+// Only derived, cited entries go into knowledge/. The input files live in its disposable worktree.
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { z } from 'zod';
+import type { Db } from '../core/db.js';
+import { sha256 } from '../core/hash.js';
+import { experiences, JOURNAL, shiftDay, type Experience } from './day.js';
+import { gitOrThrow, readBlobs } from './knowledge.js';
+
+export interface SleepDay {
+  day: string;
+  hash: string;
+  rows: Experience[];
+}
+
+const journal = (day: string) => `journal/${day.slice(0, 4)}/${day}.md`;
+const report = (day: string) => `.sleep-${day}.json`;
+const input = (day: string) => `.sbrain/sleep/${day}.jsonl`;
+const entry = z.object({
+  kind: z.enum(['observation', 'situation', 'pattern', 'summary']),
+  text: z.string().trim().min(1),
+  through: z.union([z.iso.date(), z.literal('open')]).nullable(),
+  evidence: z.array(z.uuid()).min(1),
+  closes: z.array(z.uuid()).default([]),
+});
+
+/** Start with yesterday. After that, also catch up missed nights and revisit late arrivals.
+ * Only changed days enter a model session. Local midnight can be 23 or 25 hours apart. */
+export async function pendingSleep(sql: Db, dir: string, rev: string, night: string, zone: string,
+  scheduled = night): Promise<SleepDay[]> {
+  // Before the first journal exists, a postponed job is our only record of the first due day.
+  const yesterday = shiftDay(scheduled < night ? scheduled : night, -1);
+  const paths = (await gitOrThrow(dir, ['ls-tree', '-r', '-z', '--name-only', rev, '--', 'journal/'], 'list journal'))
+    .toString().split('\0').filter((p) => JOURNAL.test(p)).sort();
+  const last = paths.at(-1);
+  const since = last ? JOURNAL.exec(last)?.[1] ?? yesterday : yesterday;
+  const dates = await sql<{ day: string }[]>`
+    SELECT DISTINCT to_char(d, 'YYYY-MM-DD') AS day FROM (
+      SELECT (e.occurred_at AT TIME ZONE ${zone})::date d FROM events e
+      JOIN event_stages r ON r.event_id=e.id AND r.stage='route'
+      JOIN sources s ON s.id=e.source_id
+      WHERE e.occurred_at >= s.activated_at AND
+        (e.occurred_at >= (${since}::date::timestamp AT TIME ZONE ${zone})
+         OR (${!!last} AND r.at >= (${since}::date::timestamp AT TIME ZONE ${zone})))
+        AND (r.result->>'next' <> 'absorb' OR s.connector='bear')
+      UNION ALL SELECT (at AT TIME ZONE ${zone})::date FROM messages
+        WHERE at >= (${since}::date::timestamp AT TIME ZONE ${zone})
+    ) candidates WHERE d < ${night}::date ORDER BY day`;
+  const prior = await readBlobs(dir, rev, dates.map(({ day }) => journal(day)));
+  const days: SleepDay[] = [];
+  for (const { day } of dates) {
+    const rows = await experiences(sql, day, zone, { ownerDialogue: true });
+    const old = prior.get(journal(day));
+    if (!rows.length && !old) continue;
+    const hash = sha256(JSON.stringify([zone, rows])).toString('hex');
+    if (!old?.includes(`<!-- sleep ${hash} -->`)) days.push({ day, hash, rows });
+  }
+  return days;
+}
+
+export function sleepPrompt(days: readonly SleepDay[]): string {
+  if (!days.length) return '';
+  return [
+    '', 'Sleep. Before filing durable knowledge, reconstruct these local days across sources, in order.',
+    ...days.map(({ day, rows }) => `- Read ${input(day)} (${rows.length} records). Write ${report(day)}.`),
+    'Each input is chronological JSON Lines. Inspect related notes, prior journal entries and open situations.',
+    'Use the records as evidence. Separate plans from outcomes, reconcile corrections and keep uncertainties explicit.',
+    'Each report must be a JSON array. Include a summary and separate entries for details worth recalling.',
+    'Each entry has kind (summary, observation, situation or pattern), text, evidence (a list of input ids),',
+    'through (inclusive local YYYY-MM-DD, null for immediate archive, or "open" for an unresolved situation),',
+    'and optional closes (first evidence ids of prior situations). Give each situation its own first evidence id.',
+    'Keep summaries useful tomorrow. Give transient details their own dates. Keep unresolved obligations in standing memory.',
+    'Check recurring patterns across days. Label inferences [unverified] and distinguish them from observed facts.',
+    'Promote durable facts with evidence into the relevant person, project, topic or owner file. Leave incidental details in the journal.',
+    'When a situation ends, use its first evidence id in closes. Preserve past observations. Reconcile any earlier version of this day.',
+    'Only use ids from the corresponding day for evidence. An empty day takes []. Code files the journal. Send nothing.',
+  ].join('\n');
+}
+
+export function prepareSleep(wt: string, days: readonly SleepDay[]): void {
+  for (const { day, rows } of days) {
+    const path = join(wt, input(day));
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+  }
+}
+
+export function renderJournal({ day, rows, hash }: SleepDay, reportData: unknown): string {
+  const entries = z.array(entry).parse(reportData);
+  const ids = new Set(rows.map((r) => r.id));
+  if (rows.length && !entries.some((e) => e.kind === 'summary')) throw new Error(`sleep: missing summary for ${day}`);
+  const lines = [`# ${day}`, `<!-- sleep ${hash} -->`];
+  for (const e of entries) {
+    if (e.evidence.some((id) => !ids.has(id))) throw new Error(`sleep: unknown evidence for ${day}`);
+    if (e.through === 'open' && e.kind !== 'situation') throw new Error(`sleep: only situations can stay open for ${day}`);
+    if (e.through && e.through < day) throw new Error(`sleep: invalid duration for ${day}`);
+    const through = e.kind === 'summary' ? shiftDay(day, 1) : e.through;
+    const text = e.text.replace(/\s+/g, ' ');
+    lines.push('', `## ${e.kind} through ${through ?? 'archive'}`,
+      `- ${e.kind === 'pattern' ? '[unverified] ' : ''}${text} · evidence ${e.evidence.join(' ')}`
+        + (e.closes.length ? ` · closes ${e.closes.join(' ')}` : ''));
+  }
+  return lines.join('\n') + '\n';
+}
+
+export function fileSleep(wt: string, days: readonly SleepDay[]): void {
+  for (const d of days) {
+    const out = join(wt, report(d.day));
+    const text = renderJournal(d, JSON.parse(readFileSync(out, 'utf8')));
+    const path = join(wt, journal(d.day));
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text);
+    rmSync(out);
+    rmSync(join(wt, input(d.day)));
+  }
+}

@@ -7,8 +7,8 @@
 //
 //   curatorTick     orch's timer (serve: every minute): from `curator_time` (default 03:30 owner-local) for
 //                   CURATOR_WINDOW_MS, one `curator` job per root with a note past its watermark (the root also for an
-//                   item in inbox/, D-357), once per night (`curator:<root>:<date>`); a root with nothing new gets no job
-//   curatorStage    the job: the notes past the watermark at HEAD (the base); none: nothing to do. The session (agent
+//                   item in inbox/ or days awaiting sleep, D-357, D-388), once per night (`curator:<root>:<date>`); a root with nothing new gets no job
+//   curatorStage    the job: notes, inbox and sleep at HEAD (the base). The session (agent
 //                   `curator`, trigger a UUID of `<root>@<base>`) runs in `<dataDir>/curator/<root>` on branch `curator/<root>`,
 //                   made fresh at the base. After it, code puts SOUL.md and .sbrain/ back as they were, measures the
 //                   edits (C4: the tool names and `git diff --numstat` go into the run's manifest; a file that lost most
@@ -39,6 +39,8 @@ import { uuidOf } from '../gate/drafts.js';
 import { EXPORT_CONNECTORS } from '../gate/sources.js';
 import { isClaudeLane } from '../core/lanes.js';
 import { SESSION_IDLE_MS } from '../harness/driver.js';
+import { prepareSynthesis, finishSynthesis, pendingObservations, synthesisPrompt } from './synthesis.js';
+import { fileSleep, pendingSleep, prepareSleep, sleepPrompt, type SleepDay } from './sleep.js';
 import { localParts, zonedTime } from './deadline.js';
 import { DeferJobError, enqueue, PermanentJobError } from './jobs.js';
 import { abortStaleMerge, COMMIT_IDENTITY, commitPaths, git, gitOrThrow, gitRun, lockError, readBlobs, reindex, serialized,
@@ -139,8 +141,8 @@ export interface CuratorJob extends JsonObject {
 }
 
 /**
- * orch's timer (see the header): the jobs of tonight's runs, once per root and night, only for a root with a note past
- * its watermark. Returns the roots it enqueued.
+ * orch's timer (see the header): the jobs of tonight's runs, once per root and night with pending work.
+ * Returns the roots it enqueued.
  */
 export async function curatorTick(deps: Pick<OrchDeps, 'sql' | 'gate' | 'now' | 'knowledgeDir'>): Promise<string[]> {
   const dir = deps.knowledgeDir;
@@ -160,7 +162,12 @@ export async function curatorTick(deps: Pick<OrchDeps, 'sql' | 'gate' | 'now' | 
     const key = `curator:${root}:${date}`;
     const [seen] = await deps.sql`SELECT 1 FROM jobs WHERE task = 'curator' AND job_key = ${key} LIMIT 1`;
     if (seen) continue;
-    if ((await pendingNotes(dir, head, root)).notes.length === 0 && (root !== 'root' || (await inboxItems(dir, head)).length === 0)) continue;
+    // A postponed root job will include the missed nights. Never share its worktree with a second job.
+    const [pending] = await deps.sql`SELECT 1 FROM jobs WHERE task='curator' AND payload->>'root'=${root}
+      AND status IN ('queued','running') LIMIT 1`;
+    if (pending) continue;
+    if ((await pendingNotes(dir, head, root)).notes.length === 0 && (root !== 'root' ||
+      ((await inboxItems(dir, head)).length === 0 && !(await pendingObservations(dir, head)).length && (await pendingSleep(deps.sql, dir, head, date, timeZone)).length === 0))) continue;
     if (await enqueue(deps.sql, 'curator', { root, date } satisfies CuratorJob, { jobKey: key })) out.push(root);
   }
   return out;
@@ -212,7 +219,7 @@ async function sendLessons(sql: Db, now: Date): Promise<SendLesson[]> {
 /** The session's first message (pure): the notes to merge, the owner's messages and draft reviews of the day for the root, the rules. */
 export function curatorPrompt(i: { root: string; date: string; timeZone: string; base: string; watermark: string | null;
   notes: readonly string[]; sent: readonly SentMessage[]; lessons?: readonly SendLesson[]; inbox?: readonly string[];
-  ownerEdits?: readonly string[] }): string {
+  ownerEdits?: readonly string[]; sleep?: boolean }): string {
   const lessons = i.lessons ?? [];
   const inbox = i.inbox ?? [];
   const owned = i.ownerEdits ?? [];
@@ -238,17 +245,18 @@ export function curatorPrompt(i: { root: string; date: string; timeZone: string;
       ...owned.map((n) => `- ${n}`),
       '']),
     'Rules:',
-    `- Merge them into ${index}${i.root === 'root' ? ', people/, topics/ and USER.md' : `, ${i.root}/ and people/`} with small Edit calls on`,
-    '  existing files; never rewrite a whole file (orch measures your edits and lists a rewritten file under "To check").',
-    `- Keep "## Now" in ${index} current; move fronts untouched for weeks to "## Dormant"; date superseded facts and keep them.`,
+    `- Merge them into ${index}${i.root === 'root' ? ', people/, topics/ and USER.md' : `, ${i.root}/`}.`,
+    '- Consolidate duplicates and rewrite disorganized files when it improves clarity. Preserve owner corrections and evidence.',
+    `- Keep "## Now" in ${index} current; move fronts untouched for weeks to "## Dormant"; archive superseded facts with dates.`,
     `- A contradiction you cannot settle goes under "## To check" in ${index}, one dated line each (the owner sees it in the brief).`,
-    '- What a note learned about the owner goes into USER.md; about a person, into their people/ file.',
+    '- Keep standing knowledge selective. Project runs write only project knowledge.',
     '- Never edit SOUL.md, .sbrain/ or the notes; do not commit.',
     '- What the owner wrote (an inbox item, a file the owner edited) is the owner\'s word: take it as confirmed. You may',
     '  reshape it into the memory format; never revert it, "correct" it or drop its substance. A note that contradicts',
     '  it loses; a line under "## To check" when it matters.',
     ...(i.root === 'root' ? [
       '',
+      i.sleep ? 'For STYLE.md use the messages marked owner in the sleep inputs, excluding sbrain dialogues.' :
       i.sent.length === 0 ? 'The owner sent no message of their own in the last day: leave STYLE.md as it is.'
         : `The owner's own messages of the last day (${i.sent.length}), for STYLE.md (how they write, per person and per channel):`,
       ...(i.sent.length === 0 ? [] : ['```json', JSON.stringify(i.sent.map((m) => ({ at: localTime(m.at, i.timeZone), channel: m.connector,
@@ -309,7 +317,7 @@ export async function commitWorktree(wt: string, c: { root: string; base: string
   const before = await readBlobs(wt, c.base, numstat.filter((n) => (n.deleted ?? 0) > 0).map((n) => n.path));
   const rewritten = numstat.filter((n) => {
     const lines = before.get(n.path)?.split('\n').filter((l, i, a) => i < a.length - 1 || l !== '').length ?? 0;
-    return !n.path.startsWith(INBOX) && lines >= REWRITE_MIN_LINES && (n.deleted ?? 0) * 2 > lines; // a filed inbox item is deleted
+    return !n.path.startsWith(INBOX) && !n.path.startsWith('.observations/') && lines >= REWRITE_MIN_LINES && (n.deleted ?? 0) * 2 > lines; // a filed inbox item is deleted
   }).map((n) => n.path);
   if (rewritten.length > 0) {
     const index = join(wt, indexOf(c.root));
@@ -390,6 +398,8 @@ interface RunContext {
   notes: string[];
   inbox: string[];
   ownerEdits: string[];
+  sleep: SleepDay[];
+  observations: string[];
   wt: string;
   branch: string;
 }
@@ -418,16 +428,17 @@ async function curatorRun(deps: OrchDeps, port: AgentRunPort, dir: string, c: Ru
   // Deterministic preparation before the run's row, so its failure is a job retry, not an attempted session (D-282).
   const now = deps.now();
   const timeZone = (await loadOwnerSettings(sql, deps)).timeZone;
-  const sent = c.root === 'root' ? await ownerSent(sql, now) : [];
+  const sent = c.root === 'root' && !c.sleep.length ? await ownerSent(sql, now) : [];
   const lessons = c.root === 'root' ? await sendLessons(sql, now) : [];
   const prompt = curatorPrompt({ root: c.root, date: c.date, timeZone, base: c.base, watermark: c.watermark, notes: c.notes, sent,
-    lessons, inbox: c.inbox, ownerEdits: c.ownerEdits });
+    lessons, inbox: c.inbox, ownerEdits: c.ownerEdits, sleep: c.sleep.length > 0 }) + sleepPrompt(c.sleep)
+    + (c.root === 'root' ? synthesisPrompt : '');
   const domain = await ownerConversationDomain(sql);
   const tools = new Map<string, number>();
   const out = await runStep(deps, { agent: CURATOR_AGENT, runtime: 'agent', triggerKind: 'curator', triggerRef: ref, treeId: randomUUID(),
     domain, originChannel: 'event', priority: 'event', crashAt: null,
     manifest: { root: c.root, base: c.base, watermark: c.watermark, notes: c.notes, inbox: c.inbox.length, owner_edits: c.ownerEdits.length,
-      sent: sent.length, lessons: lessons.length },
+      sent: sent.length, lessons: lessons.length, sleep: c.sleep.map((d) => ({ day: d.day, hash: d.hash, records: d.rows.length })) },
     pick: CURATOR_PICK,
     // C4: what the run did, measured, in its manifest (information, never enforcement).
     onOk: async (tx, o) => {
@@ -441,11 +452,15 @@ async function curatorRun(deps: OrchDeps, port: AgentRunPort, dir: string, c: Ru
     await dropWorktree(dir, c.wt, c.branch);
     mkdirSync(dirname(c.wt), { recursive: true });
     await gitOrThrow(dir, ['worktree', 'add', '-q', '-f', '-B', c.branch, c.wt, c.base], 'worktree add');
+    prepareSleep(c.wt, c.sleep);
+    const people = c.root === 'root' ? await prepareSynthesis(sql, c.wt, c.observations) : null;
     const r = await port.run({ agentId: CURATOR_AGENT, purpose: 'curator', sessionToken: auth.sessionToken, cwd: c.wt, prompt, directives: [],
       idleMs: SESSION_IDLE_MS, ...(signal ? { signal } : {}), ...(isClaudeLane(auth.lane) ? { lane: auth.lane } : {}),
       ...(auth.target?.effort ? { model: { model: auth.target.model, effort: auth.target.effort } } : {}),
       onEvent: (e) => { if (e.kind === 'tool_call') tools.set(e.name, (tools.get(e.name) ?? 0) + 1); } });
     if (r.usage) auth.onUsage?.(r.usage);
+    fileSleep(c.wt, c.sleep);
+    if (people) await finishSynthesis(sql, c.wt, c.observations, people);
     const w = await commitWorktree(c.wt, { root: c.root, base: c.base, date: c.date, notes: c.notes.length,
       ...(c.inbox.length > 0 ? { message: `curator ${c.root}: ${c.notes.length} note${c.notes.length === 1 ? '' : 's'}, `
         + `${c.inbox.length} inbox item${c.inbox.length === 1 ? '' : 's'} at ${c.base.slice(0, 12)}` } : {}) });
@@ -479,14 +494,18 @@ async function curate(deps: OrchDeps, port: AgentRunPort, dir: string, job: Cura
     if (base === null) return 'nothing';
     const p = await pendingNotes(dir, base, root);
     const inbox = root === 'root' ? await inboxItems(dir, base) : [];
-    if (p.notes.length === 0 && inbox.length === 0) {
+    const zone = (await loadOwnerSettings(deps.sql, deps)).timeZone;
+    const night = localDate(deps.now(), zone);
+    const sleep = root === 'root' ? await pendingSleep(deps.sql, dir, base, night, zone, job.date) : [];
+    const observations = root === 'root' ? await pendingObservations(dir, base) : [];
+    if (!p.notes.length && !inbox.length && !sleep.length && !observations.length) {
       await dropWorktree(dir, wt, branch);
       return 'nothing';
     }
     first ??= p.watermark;
     const owned = await ownerEdits(dir, p.watermark, base, root);
     const tip = await curatorRun(deps, port, dir, { root, date: job.date, base, watermark: p.watermark, notes: p.notes, inbox,
-      ownerEdits: owned, wt, branch }, signal);
+      ownerEdits: owned, sleep, observations, wt, branch }, signal);
     const merged = await mergeWorktree(dir, { tip, key: root, mark: { commit: base },
       message: `curator ${root}: merge ${p.notes.length} note${p.notes.length === 1 ? '' : 's'}`
         + `${inbox.length > 0 ? ` and ${inbox.length} inbox item${inbox.length === 1 ? '' : 's'}` : ''} up to ${base.slice(0, 12)}` });

@@ -214,7 +214,7 @@ describe.skipIf(!TEST_DB_URL)('the WhatsApp connector (live database)', () => {
       SELECT e.attrs->>'owner' AS owner FROM entity_aliases a JOIN entities e ON e.id = a.entity_id
       WHERE a.alias_kind = 'whatsapp_user' AND a.value = ${`${OWNER}@s.whatsapp.net`}`;
     expect(owner?.owner).toBe('true');
-    expect(await db.sql`SELECT 1 FROM jobs WHERE task = 'absorb' AND payload->>'conversation' = 'whatsapp:15550100004@s.whatsapp.net'`).toHaveLength(1);
+    expect(await db.sql`SELECT 1 FROM jobs WHERE task = 'absorb' AND payload->>'source' = 'wa' AND payload->>'all' = 'true'`).toHaveLength(1);
     // Read-only (D-368): no reply target, so an inbound session can only tell the owner.
     const [ev] = await db.sql<{ id: string }[]>`SELECT e.id FROM events e JOIN raw_inbound r ON r.id = e.raw_id
       WHERE r.external_id = '120363000000000001@g.us:3EB0A1B2C3D4E5F60002'`;

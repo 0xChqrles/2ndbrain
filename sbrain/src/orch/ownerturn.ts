@@ -42,7 +42,7 @@ import { StepError } from '../runner/engine.js';
 import { DeferJobError, enqueue, PermanentJobError, type TaskName } from './jobs.js';
 import type { OwnerTurnPort, RecapStep } from './ports.js';
 import { enqueueKnowledgeCommit } from './knowledge.js';
-import { threadPack } from './pack.js';
+import { localDate, threadPack } from './pack.js';
 import { turnRecall } from './recall.js';
 import { haltedActivation, loadOwnerSettings, runStep } from './support.js';
 import { appendMessage, enqueueThreadClose, openThread } from './threads.js';
@@ -320,8 +320,8 @@ export async function leadTurnStage(deps: OwnerTurnDeps, threadId: string, messa
   const now = deps.gate.now?.() ?? new Date();
   const t = await appThread(sql, threadId, now);
   if (!t || (t.surface !== 'app' && t.surface !== 'telegram')) throw new PermanentJobError('thread not found');
-  const msgs = await sql<{ id: string; seq: number; author: 'owner' | 'agent'; text: string; mode: string | null }[]>`
-    SELECT id, seq, author, text, mode FROM messages WHERE thread_id = ${threadId} ORDER BY seq`;
+  const msgs = await sql<{ id: string; at: Date; seq: number; author: 'owner' | 'agent'; text: string; mode: string | null }[]>`
+    SELECT id, at, seq, author, text, mode FROM messages WHERE thread_id = ${threadId} ORDER BY seq`;
   const at = msgs.findIndex((m) => m.id === messageId);
   const msg = msgs[at];
   if (!msg || msg.author !== 'owner') throw new PermanentJobError('message not found');
@@ -382,12 +382,17 @@ export async function leadTurnStage(deps: OwnerTurnDeps, threadId: string, messa
   const directives = (await l0Directives(sql, { domain: t.domain, projectId: t.project_id })).map((d) => d.text);
   // The thread's frozen pack (D-338, D-339): built at its first turn, the stored bytes after (a re-run, a `/mode` switch).
   // Built here, before the run's row, so a failure is a job retry.
-  const pack = await threadPack({ sql, knowledgeDir: deps.knowledgeDir, now, timeZone: (await loadOwnerSettings(sql, deps)).timeZone },
+  const { timeZone } = await loadOwnerSettings(sql, deps);
+  // A new local day starts a fresh engine transcript. The actual dialogue and part
+  // notes are still seeded, but yesterday's automatic observations no longer ride along.
+  const previous = msgs[at - 1];
+  if (t.agent_id === 'main' && previous && localDate(previous.at, timeZone) !== localDate(now, timeZone)) threadSession = null;
+  const pack = await threadPack({ sql, knowledgeDir: deps.knowledgeDir, now, timeZone },
     threadId);
   // Recall on the owner's message (D-341): memory the thread has not seen yet (not in its pack, not recalled on an
   // earlier turn), after the live tail. Code only, before the run's row like the pack.
   const recall = await turnRecall(sql, { threadId, agentId: t.agent_id, domain: t.domain, messageId, text: msg.text,
-    pack: pack.items });
+    pack: pack.items, clock: { now, zone: timeZone } });
   // The conversation so far (D-319): after the last part, whose note stands for the turns before it (D-345).
   const seed = partsSeed(parts);
   const history = msgs.slice(0, at).filter((m) => m.seq > seed.uptoSeq).map((m) => ({ author: m.author, text: m.text }));
@@ -411,7 +416,7 @@ export async function leadTurnStage(deps: OwnerTurnDeps, threadId: string, messa
       // A lane switch starts fresh with the same seed as a rollover, and writes no part (D-345).
       let engineSessionId = resumableOn(t.engine_lane, lane) ? threadSession : null;
       const base = { threadId, agentId: t.agent_id, projectId: t.project_id, domain: t.domain, sessionToken: auth.sessionToken,
-        history, parts: seed.notes, message: msg.text, mode: card, directives, pack: { text: pack.text, hash: pack.hash }, recalled: recall.block,
+        history, parts: seed.notes, message: msg.text, mode: card, directives, pack: { text: pack.text, hash: pack.hash }, recalled: recall.block, freshRecall: recall.freshBlock ?? recall.block,
         ...(lane ? { lane } : {}) };
       const touched = new Set<string>();
       let compactions = 0;

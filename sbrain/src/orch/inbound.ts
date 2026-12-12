@@ -11,7 +11,7 @@
 //                   after a halt (D-281 amended): an item a halt stopped is listed for the owner and never restarted
 //   inboundSeed     the item, the Q-reader's reading with deadlines resolved by deadline.ts, the suggested tier, where a
 //                   reply goes (computed by the gate, gate/drafts.ts replyTarget; the session replies with message_draft
-//                   then message_send, D-334), the whole thread, the sends this message stopped (§9.5: a newer inbound
+//                   then message_send, D-334), the active days of the thread, the sends this message stopped (§9.5: a newer inbound
 //                   message kills an unstarted send on its thread; the seed says so, and the session drafts again) and
 //                   what an earlier attempt did (drafts, actions with their status, notifications, missions)
 //   its pack        the main agent's frozen pack plus the sender's people/ file (orch/pack.ts, D-338), built at
@@ -46,7 +46,7 @@ import type { ThreadMessage } from './ports.js';
 import { INBOUND_ATTEMPTS, suggestedTier, type NormalizeStage, type QReadStage } from './stages.js';
 import { enqueueKnowledgeCommit } from './knowledge.js';
 import { enqueueSessionNote, SESSION_NOTE_SCHEMA } from './notes.js';
-import { buildPack } from './pack.js';
+import { buildPack, localDate } from './pack.js';
 import { recallFor } from './recall.js';
 import { getStage, HALTED_RUN, loadOwnerSettings, runStep, threadMessages, type OrchDeps, type StepPick } from './support.js';
 
@@ -111,7 +111,10 @@ export async function inboundSeed(deps: Pick<OrchDeps, 'sql' | 'gate' | 'now'>, 
   const deadlines = (q?.asks ?? []).flatMap((a) => (a.deadline === null ? [] : [new Date(a.deadline)]));
   const soonest = deadlines.length === 0 ? null : new Date(Math.min(...deadlines.map((d) => d.getTime())));
   const tier = suggestedTier(soonest, out?.claimed_urgency === 'urgent', now, norm?.badges.includes('forwarded') === true);
-  const thread = e.thread_key === null ? [] : await threadMessages(sql, e.thread_key);
+  const { timeZone: zone } = await loadOwnerSettings(sql, deps);
+  const thread = e.thread_key === null ? [] : await threadMessages(sql, e.thread_key, {
+    liveDays: { zone, dates: [localDate(e.occurred_at, zone), localDate(now, zone)] },
+  });
   const stopped = (norm?.invalidated ?? []).length === 0 ? [] : await sql<{ proposal: string; type: string; text: string | null }[]>`
     SELECT p.id::text AS proposal, a.type, a.params->>'text' AS text FROM proposals p JOIN actions a ON a.proposal_id = p.id
     WHERE p.id = ANY(${norm?.invalidated ?? []}::uuid[]) ORDER BY p.created_at, a.seq`;
@@ -164,7 +167,7 @@ export function inboundPrompt(eventId: string, seed: InboundSeed): string {
     '  (reply_to: this event, brief: what to say), read it, then message_send it or ask for another with redo_of and',
     '  feedback; never write or edit the text yourself. message_send answers newer_inbound when someone wrote in the',
     '  thread since the draft: read the new messages and redo the draft;',
-    '- thread: the whole conversation thread, oldest first, this message included;',
+    '- thread: the message day and today, oldest first. Look up earlier context with memory_search and memory_get;',
     '- stopped_sends: replies queued on this thread that this message stopped before they went out (draft again or drop them);',
     '- earlier_attempt: what an earlier, interrupted attempt of this session already did (drafts, actions): do not do it again.',
     'Your last message is the JSON object the output schema asks for: report (what you did), summary (a few sentences for',
@@ -222,7 +225,7 @@ export async function inboundStage(deps: OrchDeps, eventId: string, signal?: Abo
   // The main agent's frozen pack plus the sender's people/ file (D-338), in the system prompt; its ids in the manifest.
   const timeZone = (await loadOwnerSettings(sql, deps)).timeZone;
   const pack = await buildPack({ sql, knowledgeDir: deps.knowledgeDir, now: deps.now(), timeZone },
-    { agentId: INBOUND_AGENT, inbound: { authorId: e.author_id } });
+    { agentId: INBOUND_AGENT, inbound: { authorId: e.author_id, threadKey: e.thread_key } });
   // Recall on the item, once (D-341): memory the pack and the seeded thread do not hold, after the live tail.
   const recall = await recallFor(sql, { agentId: INBOUND_AGENT, domain: e.domain, text: e.text ?? '',
     seen: [eventId, ...seed.thread.map((m) => m.eventId)], pack: pack.items });

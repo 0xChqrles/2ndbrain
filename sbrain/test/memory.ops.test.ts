@@ -333,7 +333,11 @@ describe.skipIf(!TEST_DB_URL)('memory operations (live database)', () => {
         expect(ensureKnowledgeRepo(k1).error).toBeNull();
         mkdirSync(join(k1, 'notes'), { recursive: true });
         writeFileSync(join(k1, 'notes/2026-12-01-thread.md'), '# A thread\n\n## Decided\n\nThe cache stays out of v1.\n');
-        expect(await commitPaths(k1, ['notes/2026-12-01-thread.md'], 'a note')).not.toBeNull();
+        const journal = 'journal/2026/2026-12-01.md';
+        const entry = '# 2026-12-01\n\n## observation through archive\n- Archived lunch · evidence 00000000-0000-4000-8000-000000000001\n';
+        mkdirSync(join(k1, 'journal/2026'), { recursive: true });
+        writeFileSync(join(k1, journal), entry);
+        expect(await commitPaths(k1, ['notes/2026-12-01-thread.md', journal], 'note and journal')).not.toBeNull();
         // A conversation no claim cites: version 1 left it behind, version 2 carries it whole. Its pack does not travel.
         const [t] = await db.sql<{ id: string }[]>`
           INSERT INTO threads (agent_id, surface, domain, pack, pack_hash, pack_commit, pack_items)
@@ -362,6 +366,9 @@ describe.skipIf(!TEST_DB_URL)('memory operations (live database)', () => {
         expect(git(k2, 'rev-parse', 'HEAD')).toBe(h1.knowledge.head);
         expect(git(k2, 'status', '--porcelain')).toBe('');
         expect(readFileSync(join(k2, 'notes/2026-12-01-thread.md'), 'utf8')).toContain('The cache stays out of v1.');
+        expect(readFileSync(join(k2, journal), 'utf8')).toBe(entry);
+        expect(await fresh.sql`SELECT heading FROM knowledge_files WHERE path=${journal} AND section=1`)
+          .toEqual([{ heading: 'observation through archive' }]);
         // The search index is rebuilt from the restored HEAD; the pack is rebuilt at the thread's next turn.
         const [ix] = await fresh.sql<{ n: number; head: string }[]>`
           SELECT count(*)::int AS n, (SELECT head FROM knowledge_index) AS head FROM knowledge_files WHERE path = 'notes/2026-12-01-thread.md'`;

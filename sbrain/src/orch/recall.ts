@@ -5,6 +5,8 @@
 // turn of the thread (its runs' `context_manifest.recalled`), not a turn of the conversation itself. The ids shown go
 // into the run's `context_manifest.recalled`. Nothing to recall: no block.
 
+import { activeJournal, experienceBlock, experiences, localDate } from './day.js';
+import { sha256 } from '../core/hash.js';
 import type { Db } from '../core/db.js';
 import { MEMORY_SEARCH_DEFAULT, memorySearch, sessionScope, type MemoryHit } from '../gate/memory.js';
 
@@ -16,6 +18,8 @@ const PAGE = 50;
 export interface Recall {
   /** The `<recalled>` block, or '' when there is nothing new. */
   block: string;
+  /** A new engine session has no previously appended day context. */
+  freshBlock?: string;
   /** The ids shown, in order (memory_search's: event, message and claim ids, `<path>#<section>` for a file). */
   ids: string[];
 }
@@ -89,7 +93,29 @@ export async function recalledInThread(sql: Db, i: { threadId: string; agentId: 
 
 /** An owner turn's recall: the thread's earlier recalls and its pack left out (P9). */
 export async function turnRecall(sql: Db, i: { threadId: string; agentId: string; domain: string; messageId: string; text: string;
-  pack: readonly string[] }): Promise<Recall> {
-  const seen = await recalledInThread(sql, i);
-  return recallFor(sql, { agentId: i.agentId, domain: i.domain, text: i.text, seen, pack: i.pack, threadId: i.threadId });
+  pack: readonly string[]; clock?: { now: Date; zone: string } }): Promise<Recall> {
+  const seen = new Set(await recalledInThread(sql, i));
+  const scope = { agentId: i.agentId, domain: i.domain, text: i.text, threadId: i.threadId };
+  if (!i.clock || i.agentId !== 'main') return recallFor(sql, { ...scope, seen, pack: i.pack });
+
+  const { now, zone } = i.clock;
+  const day = localDate(now, zone);
+  const events = await experiences(sql, day, zone, { until: now });
+  const files = await sql<{ path: string; body: string }[]>`
+    SELECT path, string_agg(text, E'\n' ORDER BY section) AS body FROM knowledge_files
+    WHERE path LIKE 'journal/%' GROUP BY path`;
+  const journal = activeJournal(new Map(files.map((f) => [f.path, f.body])), day);
+  // A corrected entry at the same address needs a fresh reading. An expired detail can
+  // still be recalled by an explicit cue, so its awareness marker differs from its search id.
+  const key = (j: { id: string; text: string }) => `active:${day}:${j.id}:${sha256(j.text).toString('hex')}`;
+  const fresh = events.filter((x) => !seen.has(`today:${x.id}`));
+  const updates = journal.filter((j) => !seen.has(key(j)));
+  const hits = await recallFor(sql, { ...scope, seen,
+    pack: [...i.pack, ...events.map((x) => x.id), ...journal.map((x) => x.id)] });
+  const block = (rows: typeof events, entries: typeof journal) => [
+    entries.length ? ['<journal>', ...entries.map((j) => `[${j.id}] ${j.text}`), '</journal>'].join('\n') : '',
+    experienceBlock(rows, zone), hits.block,
+  ].filter(Boolean).join('\n\n');
+  return { block: block(fresh, updates), freshBlock: block(events, journal),
+    ids: [...hits.ids, ...fresh.map((x) => `today:${x.id}`), ...updates.map(key)] };
 }

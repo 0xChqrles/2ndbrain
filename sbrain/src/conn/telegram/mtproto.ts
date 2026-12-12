@@ -65,14 +65,17 @@ export async function connectTelegram(client: TelegramClient, session: MtcuteSes
 /** mtcute's per-call options (timeout, retries, flood-wait sleep). */
 type CallParams = Parameters<TelegramClient['call']>[1];
 
-type Entities = Map<string, { chat: TgChat; bot: boolean }>;
+type Entities = Map<string, { chat: TgChat; bot: boolean; phone?: string }>;
 
 function entitiesOf(...lists: Iterable<unknown>[]): Entities {
   const map: Entities = new Map();
   for (const list of lists) {
     for (const e of list) {
       const chat = chatOf(e);
-      if (chat) map.set(chat.peer, { chat, bot: (e as { bot?: unknown }).bot === true });
+      if (chat) {
+        const { phone, bot } = e as { phone?: unknown; bot?: unknown };
+        map.set(chat.peer, { chat, bot: bot === true, ...(typeof phone === 'string' && phone ? { phone } : {}) });
+      }
     }
   }
   return map;
@@ -137,6 +140,7 @@ export function mtcuteTelegramApi(client: TelegramClient, opts: { release?: () =
     // The sender's display name (its User entity), so orch names a first-seen person (D-284 (12)).
     const senderName = senderEnt?.chat.title ?? null;
     return { chat: chatFor(peer.data, ents), message: json, attachments, ...(senderBot ? { senderBot: true as const } : {}),
+      ...(senderEnt?.phone ? { senderPhone: senderEnt.phone } : {}),
       ...(senderName !== null ? { senderName: senderName.slice(0, 200) } : {}) };
   };
 

@@ -12,6 +12,7 @@ import type { LanePicker, LanePickRequest } from '../llmproxy/picker.js';
 import { CODEX_RETRY_MS, type Harness, type Pick as LanePick } from '../llmproxy/pool.js';
 import { StepError, type StepTarget } from '../runner/engine.js';
 import type { LaneRef } from '../runner/models.js';
+import { dayBounds, shiftDay } from './day.js';
 import { DEFAULT_DECISION_WINDOWS } from './deadline.js';
 import { DeferJobError } from './jobs.js';
 import type { AgentRunPort, Notifier, OwnerTurnPort, QReader, RecapStep, RunUsage, StepAuth,
@@ -378,8 +379,20 @@ export async function runOutput(sql: Db, agent: string, triggerKind: string, tri
 // ─────────────────────────────── threads ───────────────────────────────
 
 /** The thread's messages, oldest first: all of them before `before` (inclusive), or the last `limit` when a caller asks. */
-export async function threadMessages(sql: Db, threadKey: string, opts: { before?: Date; excludeEvent?: string; limit?: number } = {})
+export async function threadMessages(sql: Db, threadKey: string, opts: {
+  before?: Date; excludeEvent?: string; limit?: number; liveDays?: { zone: string; dates: string[] }; excludeIds?: string[];
+} = {})
   : Promise<ThreadMessage[]> {
+  // Preserve the conversational handoff across midnight (e.g. the owner's promise
+  // yesterday and today's 'any update?'). Archived imports never become the handoff.
+  const day = opts.liveDays?.dates[0];
+  const prior = day && opts.liveDays ? dayBounds(shiftDay(day, -1), opts.liveDays.zone) : null;
+  const [handoff] = prior ? await sql<{ id: string }[]>`
+    SELECT e.id FROM events e JOIN sources s ON s.id=e.source_id
+    WHERE e.thread_key=${threadKey} AND e.occurred_at>=${prior.from} AND e.occurred_at<${prior.to}
+      AND e.occurred_at >= s.activated_at AND e.text IS NOT NULL AND e.erased_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM event_stages r WHERE r.event_id=e.id AND r.stage='route' AND r.result->>'next'='absorb')
+    ORDER BY e.occurred_at DESC, e.id DESC LIMIT 1` : [];
   // The author's name comes from the route stage's author_id, else from the sender identity the normalize stage
   // recorded (its alias): a step that runs while a newer message's route job is still queued (a recheck) sees the
   // same thread either way, so its input, and its cassette key, don't depend on that race.
@@ -393,7 +406,12 @@ export async function threadMessages(sql: Db, threadKey: string, opts: { before?
       LEFT JOIN event_stages ns ON ns.event_id = e.id AND ns.stage = 'normalize' AND e.author_id IS NULL
       LEFT JOIN entity_aliases al ON al.alias_kind = ns.result->'author'->>'kind' AND al.value = ns.result->'author'->>'id'
       LEFT JOIN entities an ON an.id = al.entity_id
-    WHERE e.thread_key = ${threadKey} AND e.text IS NOT NULL AND e.erased_at IS NULL
+    JOIN sources src ON src.id = e.source_id
+    WHERE e.thread_key = ${threadKey}
+      AND (${!opts.liveDays} OR e.id=${handoff?.id ?? null}::uuid OR (e.occurred_at >= src.activated_at
+        AND (e.occurred_at AT TIME ZONE ${opts.liveDays?.zone ?? 'UTC'})::date = ANY(${opts.liveDays?.dates ?? []}::date[])
+        AND NOT EXISTS (SELECT 1 FROM event_stages r WHERE r.event_id=e.id AND r.stage='route' AND r.result->>'next'='absorb')))
+      AND e.id <> ALL(${opts.excludeIds ?? []}::uuid[]) AND e.text IS NOT NULL AND e.erased_at IS NULL
       AND (${opts.before ?? null}::timestamptz IS NULL OR e.occurred_at <= ${opts.before ?? null}::timestamptz)
       AND (${opts.excludeEvent ?? null}::uuid IS NULL OR e.id <> ${opts.excludeEvent ?? null}::uuid)
     ORDER BY e.occurred_at DESC, e.id DESC LIMIT ${opts.limit ?? null}`; // no limit: the whole thread (D-319)

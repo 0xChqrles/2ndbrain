@@ -573,7 +573,7 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
     expect(fakes.qreadCalls).toHaveLength(1);
   });
 
-  it('history (D-348): a message from before the source\'s activation is absorbed, never Q-read; one absorb job per conversation', async () => {
+  it('history (D-348): a message from before the source\'s activation is absorbed, never Q-read; one Telegram pass per source', async () => {
     await realSources();
     // The absorb jobs stay queued: their pass (orch/absorb.ts, D-349) has its own test (absorb.test.ts).
     const { absorb: _absorb, ...rest } = pipelineHandlers(deps);
@@ -606,8 +606,8 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
       expect(await eventOf(edit)).toMatchObject({ next: 'absorb' });
       const jobs = await db.sql<{ payload: JsonObject; status: string; job_key: string }[]>`
         SELECT payload, status, job_key FROM jobs WHERE task = 'absorb'`;
-      expect(jobs).toEqual([{ payload: { source: 'tg-test', conversation: 'telegram:5000000088' }, status: 'queued',
-        job_key: 'absorb:tg-test:telegram:5000000088' }]);
+      expect(jobs).toEqual([{ payload: { source: 'tg-test', all: true }, status: 'queued',
+        job_key: 'absorb:tg-test:all' }]);
       expect(await db.sql`SELECT 1 FROM jobs WHERE task IN ('qread', 'inbound') AND status = 'queued'`).toHaveLength(0);
 
       // One second after the activation, a message is triaged as before.
@@ -615,6 +615,7 @@ describe.skipIf(!TEST_DB_URL)('orch pipeline (live database, fakes for the steps
       await routeOnly();
       expect(await eventOf(fresh)).toMatchObject({ next: 'qread' });
       expect(fakes.qreadCalls.map((q) => q.text)).toEqual(['and can you bring it on Sunday?']);
+      expect(fakes.qreadCalls[0]?.thread).toEqual([]); // pre-activation text and the later edit stay in the archive
       // A re-run of an absorbed event's route enqueues nothing new while the job waits.
       await enqueue(db.sql, 'route', { event_id: (await eventOf(old))?.id ?? '' });
       await routeOnly();

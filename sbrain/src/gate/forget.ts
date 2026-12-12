@@ -107,10 +107,10 @@ function noteFiles(dir: string, rel = ''): string[] {
     return out;
   }
   for (const e of entries) {
-    if (e.name.startsWith('.')) continue;
+    if (e.name.startsWith('.') && e.name !== '.observations') continue;
     const path = rel === '' ? e.name : `${rel}/${e.name}`;
     if (e.isDirectory()) out.push(...noteFiles(dir, path));
-    else if (e.isFile() && path.split('/').slice(0, -1).includes('notes')) out.push(path);
+    else if (e.isFile() && (path.startsWith('journal/') || path.startsWith('.observations/') || path.startsWith('archive/') || path.split('/').slice(0, -1).includes('notes'))) out.push(path);
   }
   return out;
 }
@@ -166,11 +166,11 @@ export async function forget(sql: Sql, deps: GateDeps, input: { kind: ForgetKind
       const { files, fragments, ...rest } = r.out;
       // The notes are redacted in the working tree before the transaction commits, so a crash after it never leaves a
       // note unredacted (the fragments are gone with the rows); the commit job is enqueued in it.
-      const notes = opts.notes ? redactNotes(opts.notes.dir, fragments) : [];
+      const notes = opts.notes ? redactNotes(opts.notes.dir, [...fragments, ...sc.s.events]) : [];
       // The search index of knowledge/ is a cache of HEAD (D-336): its sections that copy a fragment go now, and the
       // reindex after the redaction's commit rebuilds them from the redacted files (D-351).
-      if (fragments.length > 0) {
-        await tx`DELETE FROM knowledge_files k WHERE EXISTS (SELECT 1 FROM unnest(${fragments}::text[]) f
+      if (fragments.length > 0 || sc.s.events.length > 0) {
+        await tx`DELETE FROM knowledge_files k WHERE EXISTS (SELECT 1 FROM unnest(${[...fragments, ...sc.s.events]}::text[]) f
                  WHERE strpos(lower(regexp_replace(k.text, '\s+', ' ', 'g')), f) > 0)`;
       }
       // The lessons of the owner's draft reviews (D-353): those about a forgotten person, or copying a fragment (the ones

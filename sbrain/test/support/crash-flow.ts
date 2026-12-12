@@ -122,7 +122,7 @@ export function crashAgentScript(): (ctx: { purpose: string; prompt: string }) =
       const transcript = readFileSync(/ in (\S+transcript\.md)/.exec(prompt)?.[1] ?? '', 'utf8');
       const event = /· event ([0-9a-f-]{36})$/m.exec(transcript)?.[1] ?? '';
       return { text: { report: `${HISTORY_PATH}: the benchmarks.`, commitments: [{ event, side: 'them', text: HISTORY_COMMITMENT, due_text: null }],
-        asks: [{ event, text: HISTORY_ASK }] }, calls: [], edits: [{ path: HISTORY_PATH, text: HISTORY_FILE }] };
+        observations: [{ topic: 'benchmarks', text: HISTORY_FILE, evidence: [event] }], asks: [{ event, text: HISTORY_ASK }] }, calls: [], edits: [{ path: HISTORY_PATH, text: HISTORY_FILE }] };
     }
     if (purpose !== 'inbound') return null;
     const seed = seedOf(prompt);

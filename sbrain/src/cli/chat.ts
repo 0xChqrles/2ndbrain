@@ -35,6 +35,7 @@ export interface ChatTurnInput {
   redo: string | null;
   /** The `<recalled>` block (orch/recall.ts, D-341), after the live tail and before the message; '' when there is none. */
   recalled: string;
+  freshRecall?: string;
   /** The gate session of this owner turn (its activation, `activate`), or null when the loop runs without one. */
   auth: ChatTurnAuth | null;
 }
@@ -130,7 +131,7 @@ export async function runChatLoop(o: ChatOptions): Promise<ChatResult> {
       let recall = NO_RECALL;
       const turnCard = card;
       const answer = async (auth: ChatTurnAuth | null): Promise<{ text: string; runId: string | null }> => {
-        const base = { threadId, history: [...history], message: text, mode: turnCard, directives, recalled: recall.block };
+        const base = { threadId, history: [...history], message: text, mode: turnCard, directives, recalled: recall.block, freshRecall: recall.freshBlock ?? recall.block };
         let r = await o.turn({ ...base, redo: null, auth });
         const problems = validateReply(turnCard, r.text);
         if (problems.length > 0) {
@@ -252,7 +253,7 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
   const { haltSentinelPath } = await import('../halt/sentinel.js');
   const { startHaltWatcher } = await import('../halt/watch.js');
   const { agentSessionSystemAppend, leadOwnerSystemAppend, liveTail, withLiveTail } = await import('../harness/prompt.js');
-  const { threadPack } = await import('../orch/pack.js');
+  const { localDate, threadPack } = await import('../orch/pack.js');
   const { turnRecall } = await import('../orch/recall.js');
   const { loadOwnerSettings } = await import('../orch/support.js');
   const { agentWorkdir, sessionCharter } = await import('../core/agents.js');
@@ -326,6 +327,7 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
     // plan it lives on; a turn picked onto the other plan seeds a fresh one with the conversation so far (plan L9). A new
     // thread (`/new`) starts a new one.
     let engineSessionId: string | null = null;
+    let engineDay: string | null = null;
     let engineLane: ClaudeLane | null = null;
     let engineThread: string | null = null;
     const { createLanePicker } = await import('../llmproxy/picker.js');
@@ -369,9 +371,10 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
         ...(mode ? { mode } : {}), activate,
         // Recall on each message (D-341): the thread's pack is built first (its first turn) so its items are left out.
         recall: async (t) => {
-          const pack = await threadPack({ sql, knowledgeDir: cfg.knowledgeDir, now: new Date(),
-            timeZone: (await loadOwnerSettings(sql, { gate })).timeZone }, t.threadId);
-          return turnRecall(sql, { ...t, agentId, domain, pack: pack.items });
+          const now = new Date();
+          const { timeZone } = await loadOwnerSettings(sql, { gate });
+          const pack = await threadPack({ sql, knowledgeDir: cfg.knowledgeDir, now, timeZone }, t.threadId);
+          return turnRecall(sql, { ...t, agentId, domain, pack: pack.items, clock: { now, zone: timeZone } });
         },
         io: {
           async read() {
@@ -395,10 +398,14 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
             engineSessionId = null;
             engineLane = null;
           }
+          const { timeZone } = await loadOwnerSettings(sql, { gate });
+          const today = localDate(new Date(), timeZone);
+          if (agentId === 'main' && engineDay !== today) engineSessionId = null;
+          engineDay = today;
           const resume = lane === undefined || engineLane === lane ? engineSessionId : null;
           // The thread's frozen pack from a file, the same bytes every turn; the mode card and directives head the turn (D-338).
           const pack = await threadPack({ sql, knowledgeDir: cfg.knowledgeDir, now: new Date(),
-            timeZone: (await loadOwnerSettings(sql, { gate })).timeZone }, i.threadId);
+            timeZone }, i.threadId);
           // Where the turn runs: the main agent's directory, or the Lead's worktree, held for the turn only so serve's turns
           // and missions can use it between turns (D-274).
           let cwd = plainDir ?? '.';
@@ -419,7 +426,7 @@ export async function runChatCommand(argv: readonly string[], log: import('../co
             idleMs: SESSION_IDLE_MS, engineSessionId: resume, halted: () => watcher.halted(),
             systemAppend, systemAppendFile: join(cfg.dataDir, 'packs', `${i.threadId}.md`),
             prompts: { resume: withLiveTail(tail, chatPrompt({ history: [], message: i.message, redo: i.redo }), i.recalled),
-              fresh: withLiveTail(tail, chatPrompt(i), i.recalled) } }).finally(release);
+              fresh: withLiveTail(tail, chatPrompt(i), i.freshRecall ?? i.recalled) } }).finally(release);
           if (t.usage) i.auth.onUsage?.(t.usage);
           if (!t.ok) throw new Error(`${t.reason}: ${t.detail}`);
           engineLane = lane ?? engineLane; // the session the next turn resumes lives on this plan

@@ -58,6 +58,16 @@ export function splitSections(text: string): Section[] {
   return out;
 }
 
+// D-395. Only automatic prompt copies get a short citation. The originating file,
+// search index, memory_get and the forget operation retain the complete provenance.
+export function compactEvidence(body: string): string {
+  return body.replace(/ · evidence ((?:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12} )+[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/gim,
+    (_, raw: string) => {
+      const [first, ...others] = raw.split(' ');
+      return ' · evidence ' + first + ' (+' + others.length + ' in file)';
+    });
+}
+
 /** `project:<slug>` for a file under `projects/<slug>/`, else `main` (MEMORY.md §8.7). */
 export function fileScope(path: string): string {
   const m = PROJECT_RE.exec(path);

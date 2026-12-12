@@ -324,6 +324,10 @@ The 24-hour delay on directives confirmed from Telegram and the `clean_chain` re
   records, keeping the earliest record and last per speaker for each observation cited. Append supported updates
   to the relevant sections and file historical findings in the report. Validate references and account bindings
   in the separate worktree before the usual D-392 merge. Scheduled monthly reviews keep their existing route.
+- **Evidence in automatic context (D-395).** For standing files added to new packs, the inbound sender
+  profile, and the Writer's style and recipient inputs, replace a trailing list of evidence UUIDs with the
+  first UUID and the number of others in the file. The stored files, search index and explicit file reads
+  keep the complete references. Previously frozen packs retain their original bytes.
 - **The knowledge curator (as built, D-346).** Each owner-local night, from the owner setting `curator_time` (default
   03:30) for two hours [ASSUMPTION], orch enqueues one `curator` job per root of `knowledge/` (the root; each
   `projects/<slug>/` with a `PROJECT.md`) with new notes, or for the root with inbox items, changed days or staged observations (D-388, D-390). The

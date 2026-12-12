@@ -38,7 +38,7 @@ import { activeJournal, experienceBlock, experiences, JOURNAL, localDate, shiftD
 import { profileIds } from '../harness/knowledge.js';
 import { directory } from './synthesis.js';
 import { stoppedInbound } from './heartbeat.js';
-import { git, indexable, readBlobs, splitSections } from './knowledge.js';
+import { compactEvidence, git, indexable, readBlobs, splitSections } from './knowledge.js';
 
 export { localDate } from './day.js';
 
@@ -142,7 +142,7 @@ function addFiles(b: Builder, tree: Tree, paths: readonly string[], tag = 'file'
     const text = tree.files.get(path);
     if (text === undefined) continue;
     const essentials = path === 'USER.md' ? splitSections(text).find((s) => s.heading === 'Essentials') : undefined;
-    b.parts.push(block(tag, ` path="${path}"`, essentials?.text ?? text));
+    b.parts.push(block(tag, ` path="${path}"`, compactEvidence(essentials?.text ?? text)));
     b.items.push(essentials ? `${path}#${essentials.section}` : path);
   }
 }
@@ -278,7 +278,7 @@ export async function buildPack(deps: PackDeps, i: { agentId: string; threadId?:
     const path = tree.paths.find((p) => p.startsWith('people/')
       && profileIds(tree.files.get(p) ?? '').some((x) => ids.includes(x)));
     if (path !== undefined) {
-      b.parts.push(block('person', ` path="${path}" sender="true"`, tree.files.get(path) ?? ''));
+      b.parts.push(block('person', ` path="${path}" sender="true"`, compactEvidence(tree.files.get(path) ?? '')));
       b.items.push(path);
     }
   }

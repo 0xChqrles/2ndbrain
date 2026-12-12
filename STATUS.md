@@ -1,6 +1,6 @@
 # Status
 
-_Last updated: 2026-12-13 (daily memory and retrospectives, D-387 to D-394). Previous update: 2026-12-11 (spec v2; the owner's location from the iPhone, OwnTracks, D-385, D-386; WhatsApp read-only on the owner's number, D-368, D-369; step 5 "Email and calendar" built, D-364 to D-367; the owner's Claude.ai and ChatGPT data exports imported and absorbed, D-362, D-363; the owner's Bear notes as a source, D-360; the daily brief lists only what is for the owner, D-359; the daily brief readable, in French, D-358; knowledge/ synced with the owner's private remote, D-357; §16 step 2 merged, step 3 in progress on the owner's VPS, step 4 "Engine pool" and step 4b "Memory and sessions" built, waiting for the owner's live checks; next: step 5)_
+_Last updated: 2026-12-13 (daily memory and retrospectives, D-387 to D-395). Previous update: 2026-12-11 (spec v2; the owner's location from the iPhone, OwnTracks, D-385, D-386; WhatsApp read-only on the owner's number, D-368, D-369; step 5 "Email and calendar" built, D-364 to D-367; the owner's Claude.ai and ChatGPT data exports imported and absorbed, D-362, D-363; the owner's Bear notes as a source, D-360; the daily brief lists only what is for the owner, D-359; the daily brief readable, in French, D-358; knowledge/ synced with the owner's private remote, D-357; §16 step 2 merged, step 3 in progress on the owner's VPS, step 4 "Engine pool" and step 4b "Memory and sessions" built, waiting for the owner's live checks; next: step 5)_
 
 ## Phase: M0–M4 built (MVP) → spec v2, efficiency first (2026-12-04) → §16 step 2 "Unblock" merged (PR #82) → step 3 "Real VPS" in progress → step 4 "Engine pool" built → step 4b "Memory and sessions" built → step 5 "Email and calendar" next
 
@@ -29,7 +29,7 @@ there, on the real accounts. Step 4b ships as one PR from branch `main-agent-mem
 ### Initial review on Neon (2026-12-13, D-394, no migration)
 
 The standalone Google plan worker supports the initial retrospective via `sbrain absorb review`.
-`sbrain/test/day.test.ts` covers job selection, evidence checks, publication and re-entry.
+`sbrain/test/day.test.ts` covers job selection, evidence checks, publication and re-entry. Automatic context uses compact evidence references (D-395).
 [UNVERIFIED] Comparative memory quality.
 
 ### Google plan extraction (2026-12-12, D-393, no migration)

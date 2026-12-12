@@ -9,6 +9,7 @@ import { loadWorld, seedWorld } from '../src/orch/world.js';
 import { gateRegistry } from '../src/gate/actions.js';
 import { ensureKnowledgeRepo, findPersonFile } from '../src/harness/knowledge.js';
 import { curatorStage, curatorTick } from '../src/orch/curator.js';
+import { compactEvidence } from '../src/orch/knowledge.js';
 import { buildPack } from '../src/orch/pack.js';
 import { directory, finishSynthesis, groupPeople, stageObservations } from '../src/orch/synthesis.js';
 import type { OrchDeps } from '../src/orch/support.js';
@@ -19,6 +20,15 @@ const wa = { id: randomUUID(), app: 'whatsapp_user', name: 'Jo', value: '1555555
 const tg = { id: randomUUID(), app: 'telegram_user', name: 'Jay', value: '234', contact: 'phone:15555550123' };
 const slack = { id: randomUUID(), app: 'slack_user', name: 'Jo', value: 'U001', contact: 'email:jo@example.test' };
 const mail = { id: randomUUID(), app: 'email', name: 'J', value: 'Jo@example.test', contact: null };
+
+it('shortens only generated citation lists for the automatic context', () => {
+  const [a, b, c] = [wa.id, tg.id, mail.id];
+  const body = 'sbrain-entity: ' + a + '\n- [unverified] Change · evidence ' + a + ' ' + b + ' ' + c;
+  const single = '\n- Decision · evidence ' + a + '\n- example · evidence ' + a + ' ' + b + ' in a paragraph';
+  const compact = compactEvidence(body + single);
+  expect(compact).toBe('sbrain-entity: ' + a + '\n- [unverified] Change · evidence ' + a + ' (+2 in file)' + single);
+  expect(compactEvidence(compact)).toBe(compact);
+});
 
 it('links unique provider identifiers across apps and accepts explicit transitive links, never names', () => {
   const people = groupPeople([wa, tg, slack, mail]);

@@ -10,6 +10,7 @@ import type { JsonObject } from '../core/hash.js';
 import { WriterOutput } from '../core/protocol.js';
 import type { WriterCall, WriterHook } from '../gate/drafts.js';
 import { findPersonFile } from '../harness/knowledge.js';
+import { compactEvidence } from './knowledge.js';
 import { directory } from './synthesis.js';
 import { StepError } from '../runner/engine.js';
 import { DeferJobError } from './jobs.js';
@@ -49,8 +50,8 @@ export async function writerInput(deps: Pick<OrchDeps, 'sql' | 'gate' | 'now'>, 
   return {
     brief: c.brief,
     conversation: await threadMessages(sql, c.threadKey, { liveDays: { zone, dates } }),
-    recipient: to ? { name: to.name, file } : null,
-    style,
+    recipient: to ? { name: to.name, file: file === null ? null : compactEvidence(file) } : null,
+    style: style === null ? null : compactEvidence(style),
     owner_messages: own.map((m) => ({ at: m.at.toISOString(), text: m.text })),
     previous: c.previous,
   };

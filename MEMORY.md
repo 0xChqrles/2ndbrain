@@ -303,6 +303,21 @@ The 24-hour delay on directives confirmed from Telegram and the `clean_chain` re
   owner statement or evidence from each identity. Code checks the ids and the source authors, and the curator
   judges the meaning [UNVERIFIED]. Omit uncertain matches. Reconcile duplicate bindings before commit and drop
   empty stubs. The sender context and Writer resolve the same profile across apps.
+- **Historical and monthly retrospective (D-392).** Schedule the initial pass with `sbrain absorb retrospective`.
+  It keeps ordinary archive extraction and style jobs intact. A snapshot of older reads from before D-390 and
+  recent routed conversation evidence gets memory-only replay, by source. Consider the latest non-erased
+  versions and leave trashed Bear notes out of the replay. The root's nightly job defers until the initial review
+  finishes, keeping the staged observations together. Wait for imports and extraction to finish, including
+  recovery of failed jobs and unread records. The review runs through the Codex account with high effort and
+  receives the grouped observations, source notes, identity directory, journal references, existing knowledge
+  and, initially, the owner's conversations with the system. Separate speakers on shared accounts. Compare
+  early preferences and plans with later decisions and outcomes. Update useful standing knowledge, preserve
+  corrections and mark inferences. Code verifies that the cited event and message ids exist, then publishes
+  `archive/retrospectives/initial.md`, the edits, removal of consumed observations and the separate
+  `retrospective` watermark together. The normal note and sleep markers stay intact. Subsequent monthly
+  reviews consider the journal for each completed owner-local month starting with the month of the initial
+  review. The nightly tick catches up missed months oldest first. Each report is searchable at
+  `archive/retrospectives/YYYY-MM.md`. [UNVERIFIED] Quality of attribution and of the conclusions.
 - **The knowledge curator (as built, D-346).** Each owner-local night, from the owner setting `curator_time` (default
   03:30) for two hours [ASSUMPTION], orch enqueues one `curator` job per root of `knowledge/` (the root; each
   `projects/<slug>/` with a `PROJECT.md`) with new notes, or for the root with inbox items, changed days or staged observations (D-388, D-390). The

@@ -241,6 +241,16 @@ Settings → Privacy → Export data; ChatGPT: Settings → Data controls → Ex
 3. `sudo sbrain absorb status`: `import: n rows to route`, then `absorbed n/m`. A later export: the same command with
    the new zips adds only what is new. Delete the zips from the host afterwards.
 
+**Initial and monthly retrospective (D-392)**
+
+1. After registering the historical sources, run `sudo sbrain absorb retrospective --dry-run` to see additional
+   records for memory-only replay. Existing imports and pending archive jobs continue separately.
+2. Run `sudo sbrain absorb retrospective` once. The command queues work and leaves the service state unchanged.
+   Processing uses the curator route for extraction and a signed-in Codex account for GPT synthesis.
+3. `sudo sbrain absorb status` shows review state and coverage. Incomplete history or unresolved failed extraction
+   jobs defer the initial review. The nightly root job resumes after it succeeds. Find the report in
+   `archive/retrospectives/initial.md` and later reviews by month in the same folder.
+
 **Phone setup** (OwnTracks on the iPhone, D-385). The phone posts its position to serve over Tailscale; nothing is
 public. Placeholders: `<tailnet ip>` is the VPS's Tailscale address (`tailscale ip -4` on the VPS, a `100.x.y.z`),
 `<password>` a long random string you choose, `<user>` and `<device>` short ids you choose (letters, digits, `.`, `_`,

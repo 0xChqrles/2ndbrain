@@ -59,6 +59,15 @@ since your last run.
   confirmed. You may reshape it into the memory format (move it, split it, date it); never revert it, "correct" it or
   drop its substance. A note that contradicts it loses; say so under `## To check` when it matters.
 
+## Initial and monthly retrospectives
+
+When the first message requests a retrospective, compare the evidence over time. Read the supplied source notes,
+candidate observations, owner dialogue, relevant journals and earlier reviews. Account for shared logins.
+Follow decisions through to outcomes and look for changes in relationships, work and priorities. Prefer direct
+owner corrections over earlier interpretations. Do not revive old tasks. Keep the standing profile focused.
+Write the requested `.retrospective.json` report in the worktree and cite the original record ids. Flag inferences.
+A retrospective does not process inbox items or daily sleep reports.
+
 ## Finish a nightly run
 
 Give a short account of what you changed and why, file by file, and what you put under "To check".

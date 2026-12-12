@@ -39,6 +39,8 @@ import { uuidOf } from '../gate/drafts.js';
 import { EXPORT_CONNECTORS } from '../gate/sources.js';
 import { isClaudeLane } from '../core/lanes.js';
 import { SESSION_IDLE_MS } from '../harness/driver.js';
+import { awaitingInitial, finishReview, lastReview, nextMonth, planReview, prepareReview, reviewPrompt, waitForHistory,
+  type Review, type ReviewKind } from './retrospective.js';
 import { prepareSynthesis, finishSynthesis, pendingObservations, synthesisPrompt } from './synthesis.js';
 import { fileSleep, pendingSleep, prepareSleep, sleepPrompt, type SleepDay } from './sleep.js';
 import { localParts, zonedTime } from './deadline.js';
@@ -137,6 +139,7 @@ function timeOf(v: unknown): { h: number; m: number } {
 /** The `curator` job's payload: the root and the owner-local date of the night. */
 export interface CuratorJob extends JsonObject {
   root: string;
+  retrospective?: ReviewKind;
   date: string;
 }
 
@@ -169,6 +172,18 @@ export async function curatorTick(deps: Pick<OrchDeps, 'sql' | 'gate' | 'now' | 
     if ((await pendingNotes(dir, head, root)).notes.length === 0 && (root !== 'root' ||
       ((await inboxItems(dir, head)).length === 0 && !(await pendingObservations(dir, head)).length && (await pendingSleep(deps.sql, dir, head, date, timeZone)).length === 0))) continue;
     if (await enqueue(deps.sql, 'curator', { root, date } satisfies CuratorJob, { jobKey: key })) out.push(root);
+  }
+  // Nightly sleep gets first use of the root. A missed month is caught up in order.
+  const last = await lastReview(dir, head);
+  const period = last && nextMonth(last, date);
+  if (period) {
+    const [busy] = await deps.sql`SELECT 1 FROM jobs WHERE task='curator' AND payload->>'root'='root'
+      AND status IN ('queued','running') LIMIT 1`;
+    const key = 'retrospective:' + period;
+    const [attempted] = await deps.sql`SELECT 1 FROM jobs WHERE job_key=${key} AND status='failed'
+      AND payload->>'scheduled'=${date} LIMIT 1`;
+    if (!busy && !attempted && await enqueue(deps.sql, 'curator',
+      { root: 'root', date: period + '-01', retrospective: 'monthly', scheduled: date }, { jobKey: key })) out.push('root');
   }
   return out;
 }
@@ -400,6 +415,7 @@ interface RunContext {
   ownerEdits: string[];
   sleep: SleepDay[];
   observations: string[];
+  review: Review | null;
   wt: string;
   branch: string;
 }
@@ -415,7 +431,7 @@ export function curatorRef(root: string, base: string): string {
 
 async function curatorRun(deps: OrchDeps, port: AgentRunPort, dir: string, c: RunContext, signal?: AbortSignal): Promise<string> {
   const { sql } = deps;
-  const ref = curatorRef(c.root, c.base);
+  const ref = curatorRef(c.review ? 'retrospective/' + c.review.period : c.root, c.base);
   const [done] = await sql<{ output: unknown }[]>`
     SELECT output FROM runs WHERE agent_id = ${CURATOR_AGENT} AND trigger_kind = 'curator' AND trigger_ref = ${ref} AND status = 'ok'`;
   if (done) {
@@ -428,9 +444,10 @@ async function curatorRun(deps: OrchDeps, port: AgentRunPort, dir: string, c: Ru
   // Deterministic preparation before the run's row, so its failure is a job retry, not an attempted session (D-282).
   const now = deps.now();
   const timeZone = (await loadOwnerSettings(sql, deps)).timeZone;
-  const sent = c.root === 'root' && !c.sleep.length ? await ownerSent(sql, now) : [];
-  const lessons = c.root === 'root' ? await sendLessons(sql, now) : [];
-  const prompt = curatorPrompt({ root: c.root, date: c.date, timeZone, base: c.base, watermark: c.watermark, notes: c.notes, sent,
+  const sent = c.root === 'root' && !c.review && !c.sleep.length ? await ownerSent(sql, now) : [];
+  const lessons = c.root === 'root' && !c.review ? await sendLessons(sql, now) : [];
+  const prompt = c.review ? reviewPrompt(c.review) + synthesisPrompt : curatorPrompt({
+    root: c.root, date: c.date, timeZone, base: c.base, watermark: c.watermark, notes: c.notes, sent,
     lessons, inbox: c.inbox, ownerEdits: c.ownerEdits, sleep: c.sleep.length > 0 }) + sleepPrompt(c.sleep)
     + (c.root === 'root' ? synthesisPrompt : '');
   const domain = await ownerConversationDomain(sql);
@@ -438,8 +455,9 @@ async function curatorRun(deps: OrchDeps, port: AgentRunPort, dir: string, c: Ru
   const out = await runStep(deps, { agent: CURATOR_AGENT, runtime: 'agent', triggerKind: 'curator', triggerRef: ref, treeId: randomUUID(),
     domain, originChannel: 'event', priority: 'event', crashAt: null,
     manifest: { root: c.root, base: c.base, watermark: c.watermark, notes: c.notes, inbox: c.inbox.length, owner_edits: c.ownerEdits.length,
+      observations: c.observations.length, ...(c.review ? { retrospective: c.review.period } : {}),
       sent: sent.length, lessons: lessons.length, sleep: c.sleep.map((d) => ({ day: d.day, hash: d.hash, records: d.rows.length })) },
-    pick: CURATOR_PICK,
+    pick: c.review ? { route: 'retrospective', harness: 'codex' } : CURATOR_PICK,
     // C4: what the run did, measured, in its manifest (information, never enforcement).
     onOk: async (tx, o) => {
       const r = CuratorOutput.parse(o);
@@ -454,15 +472,21 @@ async function curatorRun(deps: OrchDeps, port: AgentRunPort, dir: string, c: Ru
     await gitOrThrow(dir, ['worktree', 'add', '-q', '-f', '-B', c.branch, c.wt, c.base], 'worktree add');
     prepareSleep(c.wt, c.sleep);
     const people = c.root === 'root' ? await prepareSynthesis(sql, c.wt, c.observations) : null;
+    if (c.review) {
+      if (deps.picker && (auth.lane !== 'codex' || !auth.account || !auth.target?.effort)) throw new Error('missing retrospective Codex pick');
+      await prepareReview(sql, c.wt, c.review);
+    }
     const r = await port.run({ agentId: CURATOR_AGENT, purpose: 'curator', sessionToken: auth.sessionToken, cwd: c.wt, prompt, directives: [],
       idleMs: SESSION_IDLE_MS, ...(signal ? { signal } : {}), ...(isClaudeLane(auth.lane) ? { lane: auth.lane } : {}),
+      ...(auth.lane === 'codex' && auth.account ? { codex: { account: auth.account } } : {}),
       ...(auth.target?.effort ? { model: { model: auth.target.model, effort: auth.target.effort } } : {}),
       onEvent: (e) => { if (e.kind === 'tool_call') tools.set(e.name, (tools.get(e.name) ?? 0) + 1); } });
     if (r.usage) auth.onUsage?.(r.usage);
     fileSleep(c.wt, c.sleep);
+    if (c.review) await finishReview(sql, c.wt, c.review);
     if (people) await finishSynthesis(sql, c.wt, c.observations, people);
     const w = await commitWorktree(c.wt, { root: c.root, base: c.base, date: c.date, notes: c.notes.length,
-      ...(c.inbox.length > 0 ? { message: `curator ${c.root}: ${c.notes.length} note${c.notes.length === 1 ? '' : 's'}, `
+      ...(c.review ? { message: 'Retrospective · ' + c.review.period } : c.inbox.length > 0 ? { message: `curator ${c.root}: ${c.notes.length} note${c.notes.length === 1 ? '' : 's'}, `
         + `${c.inbox.length} inbox item${c.inbox.length === 1 ? '' : 's'} at ${c.base.slice(0, 12)}` } : {}) });
     return { text: r.text, tip: w.tip, tools: Object.fromEntries(tools), numstat: w.numstat, rewritten: w.rewritten };
   }, (o) => CuratorOutput.parse(o) as unknown as JsonObject);
@@ -486,33 +510,46 @@ export async function curatorStage(deps: OrchDeps, job: CuratorJob, signal?: Abo
 
 async function curate(deps: OrchDeps, port: AgentRunPort, dir: string, job: CuratorJob, signal?: AbortSignal): Promise<CuratorResult> {
   const { root } = job;
-  const wt = worktreeDir(deps, dir, root);
-  const branch = branchOf(root);
+  if (job.retrospective && root !== 'root') throw new PermanentJobError('only the root reviews history');
+  if (!job.retrospective && root === 'root' && await awaitingInitial(deps.sql)) {
+    throw new DeferJobError('curator: historical observations reserved for the initial retrospective', 30_000);
+  }
+  const workspace = job.retrospective ? 'retrospective' : root;
+  const wt = worktreeDir(deps, dir, workspace);
+  const branch = branchOf(workspace);
   let first: string | null = null;
   for (let attempt = 1; attempt <= 2; attempt++) {
     const base = await revParse(dir, 'HEAD');
     if (base === null) return 'nothing';
-    const p = await pendingNotes(dir, base, root);
-    const inbox = root === 'root' ? await inboxItems(dir, base) : [];
     const zone = (await loadOwnerSettings(deps.sql, deps)).timeZone;
     const night = localDate(deps.now(), zone);
-    const sleep = root === 'root' ? await pendingSleep(deps.sql, dir, base, night, zone, job.date) : [];
-    const observations = root === 'root' ? await pendingObservations(dir, base) : [];
-    if (!p.notes.length && !inbox.length && !sleep.length && !observations.length) {
+    const review = job.retrospective ? await planReview(dir, base, job.retrospective, job.date, night) : null;
+    if (job.retrospective && !review) {
+      await dropWorktree(dir, wt, branch);
+      return 'nothing';
+    }
+    if (review?.kind === 'initial') await waitForHistory(deps.sql);
+    const p = review ? { notes: [], watermark: null } : await pendingNotes(dir, base, root);
+    const inbox = !review && root === 'root' ? await inboxItems(dir, base) : [];
+    const sleep = !review && root === 'root' ? await pendingSleep(deps.sql, dir, base, night, zone, job.date) : [];
+    const observations = root === 'root' && review?.kind !== 'monthly' ? await pendingObservations(dir, base) : [];
+    if (!review && !p.notes.length && !inbox.length && !sleep.length && !observations.length) {
       await dropWorktree(dir, wt, branch);
       return 'nothing';
     }
     first ??= p.watermark;
     const owned = await ownerEdits(dir, p.watermark, base, root);
     const tip = await curatorRun(deps, port, dir, { root, date: job.date, base, watermark: p.watermark, notes: p.notes, inbox,
-      ownerEdits: owned, sleep, observations, wt, branch }, signal);
-    const merged = await mergeWorktree(dir, { tip, key: root, mark: { commit: base },
-      message: `curator ${root}: merge ${p.notes.length} note${p.notes.length === 1 ? '' : 's'}`
+      ownerEdits: owned, sleep, observations, review, wt, branch }, signal);
+    const merged = await mergeWorktree(dir, { tip, key: review ? 'retrospective' : root,
+      mark: review ? { commit: base, period: review.period, date: review.date } : { commit: base },
+      message: review ? 'Merge retrospective · ' + review.period : `curator ${root}: merge ${p.notes.length} note${p.notes.length === 1 ? '' : 's'}`
         + `${inbox.length > 0 ? ` and ${inbox.length} inbox item${inbox.length === 1 ? '' : 's'}` : ''} up to ${base.slice(0, 12)}` });
     await dropWorktree(dir, wt, branch);
     if (merged) return 'merged';
     deps.log?.warn('curator: the merge conflicted', { root, attempt });
   }
+  if (job.retrospective) throw new DeferJobError('retrospective: retry on updated knowledge', 60_000);
   // A second conflict: the watermark stays, the notes wait for the next night, and the owner sees it under "To check".
   const index = indexOf(root);
   const abs = join(dir, index);

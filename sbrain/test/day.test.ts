@@ -19,6 +19,11 @@ import { activeJournal, dayBounds, experiences, localDate } from '../src/orch/da
 import { buildPack } from '../src/orch/pack.js';
 import type { QReadEvent } from '../src/orch/ports.js';
 import { turnRecall } from '../src/orch/recall.js';
+import { createLanePicker } from '../src/llmproxy/picker.js';
+import { defaultModels } from '../src/runner/models.js';
+import { lastReview, nextMonth, scheduleRetrospective, waitForHistory } from '../src/orch/retrospective.js';
+import { pipelineHandlers } from '../src/orch/start.js';
+import { DeferJobError, drainJobs } from '../src/orch/jobs.js';
 import { renderJournal } from '../src/orch/sleep.js';
 import { normalizeStage, qreadStage, routeStage } from '../src/orch/stages.js';
 import type { OrchDeps } from '../src/orch/support.js';
@@ -93,6 +98,90 @@ describe.skipIf(!TEST_DB_URL)('daily memory through the real pipeline, PostgreSQ
   afterEach(async () => {
     await db.drop();
     rmSync(root, { recursive: true, force: true });
+  });
+
+  it('reserves observations until the archive finishes, then routes synthesis to GPT and catches up months once', async () => {
+    const old = await ingest('Old choice', '2026-12-07T09:00:00Z');
+    const fresh = await ingest('A newer decision', '2026-12-07T12:00:00Z');
+    const job = { root: 'root', date: day, retrospective: 'initial' as const };
+    const plan = await scheduleRetrospective(db.sql, day, true);
+    expect(plan).toMatchObject({ status: 'planned', revisit: 1 });
+    expect(await db.sql`SELECT 1 FROM event_stages WHERE stage='retrospective_input'`).toEqual([]);
+    expect(await scheduleRetrospective(db.sql, day)).toMatchObject({ status: 'queued', revisit: 1 });
+    expect((await scheduleRetrospective(db.sql, day)).revisit).toBe(0);
+    const calls: string[] = [];
+    let invalid = true;
+    deps.steps.agentRun = {
+      missionWorkspace: async () => { throw new Error('unexpected mission'); },
+      run: async (i) => {
+        if (i.purpose === 'absorb') {
+          const revisit = i.prompt.includes('Retrospective replay');
+          const id = revisit ? fresh : old;
+          calls.push(revisit ? 'replay' : 'history');
+          return { text: JSON.stringify({ report: 'observed', asks: [],
+            commitments: revisit ? [{ event: fresh, side: 'me', text: 'do not create', due_text: null }] : [],
+            observations: [{ topic: 'garden', text: revisit ? 'Changed direction' : 'Early idea', evidence: [id] }] }),
+            engineSessionId: null };
+        }
+        expect(i.codex?.account).toBe('main');
+        expect(i.model?.effort).toBe('high');
+        const meta = JSON.parse(readFileSync(join(i.cwd!, '.sbrain/review.json'), 'utf8'));
+        calls.push(meta.period);
+        const facts = readFileSync(join(i.cwd!, '.sbrain/observations.jsonl'), 'utf8');
+        if (meta.period === 'initial') {
+          expect(facts).toContain(old);
+          expect(facts).toContain(fresh);
+          expect(i.prompt).toContain('ChatGPT');
+        } else expect(facts).toBe('');
+        writeFileSync(join(i.cwd!, '.retrospective.json'), JSON.stringify({ findings: [
+          { text: 'Shifted focus', evidence: [old, invalid ? randomUUID() : fresh], inferred: true },
+        ] }));
+        return { text: 'Reviewed.', engineSessionId: null };
+      },
+    };
+    await expect(curatorStage(deps, job)).rejects.toBeInstanceOf(DeferJobError);
+    await expect(curatorStage(deps, { root: 'root', date: day })).rejects.toBeInstanceOf(DeferJobError);
+    expect(calls).toEqual([]);
+    const { absorb } = pipelineHandlers(deps);
+    await drainJobs(db.sql, { handlers: { absorb: absorb! } });
+    expect(calls.sort()).toEqual(['history', 'replay']);
+    expect(await db.sql`SELECT 1 FROM commitments WHERE source_event=${fresh}`).toEqual([]);
+    expect(await db.sql`SELECT event_id FROM event_stages WHERE stage='retrospective_read'`).toEqual([{ event_id: fresh }]);
+    await db.sql`INSERT INTO plan_windows (lane, account, provider, window_name, status, utilization, resets_at, observed_at)
+      VALUES ('codex','main','openai','7d','allowed',0.1, now() + interval '1 day',now())`;
+    deps.picker = createLanePicker({ sql: db.sql, lanes: { claude: [], codex: [{ account: 'main' }], gemini: null },
+      models: defaultModels() });
+    await expect(curatorStage(deps, job)).rejects.toThrow('unknown or erased evidence');
+    expect(await lastReview(dir, 'HEAD')).toBeUndefined();
+    invalid = false;
+    const { curator } = pipelineHandlers(deps);
+    await drainJobs(db.sql, { handlers: { curator: curator! } });
+    expect(await lastReview(dir, 'HEAD')).toEqual({ period: 'initial', date: day });
+    expect(await curatorStage(deps, job)).toBe('nothing');
+    const report = 'archive/retrospectives/initial.md';
+    expect(readFileSync(join(dir, report), 'utf8')).toContain('[unverified] Shifted focus');
+    expect(existsSync(join(dir, '.sbrain/review.json'))).toBe(false);
+    expect((await memoryGetFile(db.sql, null, report + '#0'))?.text).toContain(fresh);
+    expect((await scheduleRetrospective(db.sql, day)).status).toBe('done');
+    now = new Date('2027-01-03T02:45:00Z');
+    expect(await curatorTick(deps)).toEqual(['root']);
+    expect(await curatorTick(deps)).toEqual([]);
+    await drainJobs(db.sql, { handlers: { curator: curator! } });
+    expect((await lastReview(dir, 'HEAD'))?.period).toBe('2026-12');
+    expect(await curatorTick(deps)).toEqual([]);
+    expect(calls.slice(2)).toEqual(['initial','initial','2026-12']);
+  });
+
+  it('replays legacy absorption without disturbing the original stage and detects a missing or failed slice', async () => {
+    const id = await ingest('Already read before synthesis', '2026-12-07T09:10:00Z');
+    const ref = randomUUID();
+    await db.sql`INSERT INTO event_stages(event_id,stage,result) VALUES (${id},'absorb',${db.sql.json({ run: ref })})`;
+    await db.sql`UPDATE jobs SET status='done' WHERE task='absorb'`;
+    expect((await scheduleRetrospective(db.sql, day)).revisit).toBe(1);
+    await db.sql`UPDATE jobs SET status='failed' WHERE task='absorb' AND payload ? 'revisit'`;
+    await expect(waitForHistory(db.sql)).rejects.toThrow('history incomplete');
+    expect(await db.sql`SELECT result FROM event_stages WHERE event_id=${id} AND stage='absorb'`).toEqual([{ result: { run: ref } }]);
+    expect(nextMonth({ period: '2026-12', date: day }, '2027-04-10')).toBe('2027-01');
   });
 
   it('coalesces jobs, rejects incomplete answers atomically and never replays imported history', async () => {

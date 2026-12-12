@@ -106,7 +106,7 @@ const IMPORT_WAIT_MS = 10_000;
  * The `absorb` job's payload: a conversation of a source, every conversation of an export source (D-362), or the
  * source's STYLE.md pass.
  */
-export type AbsorbJob = { source: string; conversation: string } | { source: string; all: true } | { source: string; style: true };
+export type AbsorbJob = { source: string; conversation: string } | { source: string; all: true; revisit?: true } | { source: string; style: true };
 
 /** The job that ends a migration's pause (D-350): it runs when no other absorb job is pending. */
 export interface AbsorbEndJob { end: string }
@@ -115,8 +115,10 @@ const isStyle = (j: AbsorbJob): j is { source: string; style: true } => 'style' 
 // A chat archive shares one memory workspace, like an export (D-389). Its source still
 // uses the ordinary people, commitment and style rules, never the AI export prompt.
 export const chatArchive = (connector: string) => connector === 'whatsapp' || connector === 'telegram_user';
-const isAll = (j: AbsorbJob): j is { source: string; all: true } => 'all' in j;
-const partOf = (j: AbsorbJob): string => (isStyle(j) ? 'style' : isAll(j) ? 'all' : j.conversation);
+const isAll = (j: AbsorbJob): j is { source: string; all: true; revisit?: true } => 'all' in j;
+const revisit = (j: AbsorbJob) => isAll(j) && j.revisit === true;
+const partOf = (j: AbsorbJob): string => (isStyle(j) ? 'style' : isAll(j) ? j.revisit ? 'revisit' : 'all' : j.conversation);
+const readingStage = (job: AbsorbJob) => revisit(job) ? 'retrospective_read' : isStyle(job) ? 'absorb_style' : 'absorb';
 const jobKeyOf = (j: AbsorbJob): string => `absorb:${j.source}:${partOf(j)}`;
 /** The watermark's key in `.sbrain/watermarks.json` (next to the curator's roots). */
 export const absorbKey = (j: AbsorbJob): string => `absorb/${j.source}/${partOf(j)}`;
@@ -195,7 +197,7 @@ export interface HistoryMessage {
 async function unread(sql: Db, job: AbsorbJob, limit: number | null): Promise<HistoryMessage[]> {
   const style = isStyle(job);
   const conversation = style || isAll(job) ? null : job.conversation;
-  const stage = style ? 'absorb_style' : 'absorb';
+  const stage = readingStage(job);
   return sql<HistoryMessage[]>`
     SELECT id, at, direction, owner, thread_key, text, author_id, author, author_kind, author_label, conversation, title, domain,
            scope, project_id, kind, version, document
@@ -207,7 +209,10 @@ async function unread(sql: Db, job: AbsorbJob, limit: number | null): Promise<Hi
              e.object_version AS version, n.result->'document' AS document,
              CASE WHEN ${isAll(job)} THEN min(e.occurred_at) OVER (PARTITION BY e.thread_key) ELSE e.occurred_at END AS thread_at
       FROM events e
-        JOIN event_stages r ON r.event_id = e.id AND r.stage = 'route' AND r.result->>'next' = 'absorb'
+        JOIN event_stages r ON r.event_id = e.id AND r.stage = 'route'
+          AND CASE WHEN ${revisit(job)} THEN EXISTS (
+            SELECT 1 FROM event_stages i WHERE i.event_id=e.id AND i.stage='retrospective_input'
+          ) ELSE r.result->>'next' = 'absorb' END
         JOIN event_stages n ON n.event_id = e.id AND n.stage = 'normalize'
         LEFT JOIN entities a ON a.id = coalesce(e.author_id, (r.result->>'author_id')::uuid)
       WHERE e.source_id = ${job.source} AND (e.text IS NOT NULL OR n.result->>'kind' = 'delete') AND e.erased_at IS NULL
@@ -224,11 +229,12 @@ async function unread(sql: Db, job: AbsorbJob, limit: number | null): Promise<Hi
 async function unreadCount(sql: Db, job: AbsorbJob): Promise<number> {
   const style = isStyle(job);
   const conversation = style || isAll(job) ? null : job.conversation;
-  const stage = style ? 'absorb_style' : 'absorb';
+  const stage = readingStage(job);
   const [r] = await sql<{ n: number }[]>`
     SELECT count(*)::int AS n
     FROM events e
-      JOIN event_stages r ON r.event_id = e.id AND r.stage = 'route' AND r.result->>'next' = 'absorb'
+      JOIN event_stages r ON r.event_id = e.id AND r.stage = ${revisit(job) ? 'retrospective_input' : 'route'}
+        AND (${revisit(job)} OR r.result->>'next' = 'absorb')
       JOIN event_stages n ON n.event_id = e.id AND n.stage = 'normalize'
     WHERE e.source_id = ${job.source} AND (e.text IS NOT NULL OR n.result->>'kind' = 'delete') AND e.erased_at IS NULL
       AND (${conversation}::text IS NULL OR n.result->'conversation'->>'key' = ${conversation}::text
@@ -305,7 +311,8 @@ export function absorbPrompt(i: { job: AbsorbJob; connector: string; title: stri
       ...(style ? ['Use topic "## Writing to AI assistants" and keep it separate from interpersonal style.'] : []),
     ] : []),
     ...(style ? ['Extract only distinctive writing habits by recipient and channel.'] : []),
-    style || exported ? 'Empty commitments and asks.' :
+    ...(revisit(i.job) ? ['Retrospective replay. Extract useful evidence including writing habits. No commitments or asks.'] : []),
+    style || exported || revisit(i.job) ? 'Empty commitments and asks.' :
       'Report still-open commitments and unanswered asks with their event ids. Nothing in history is answered or sent.',
   ].join('\n');
 }
@@ -521,7 +528,7 @@ async function runSlice(deps: OrchDeps, port: AgentRunPort, w: Where, job: Absor
   const out = await runStep(deps, { agent: CURATOR_AGENT, runtime: 'agent', triggerKind: 'absorb', triggerRef: ref, treeId: randomUUID(),
     domain, originChannel: 'event', priority: 'event', crashAt: null,
     manifest: { key, source: job.source, conversation: isStyle(job) || isAll(job) ? null : job.conversation, style: isStyle(job),
-      ...(isAll(job) ? { all: true } : {}), base, events: ids, left },
+      ...(isAll(job) ? { all: true } : {}), synthesis: true, revisit: revisit(job), base, events: ids, left },
     pick: CURATOR_PICK,
     // What the run did, measured, in its manifest (information, never enforcement; D-346 C4).
     onOk: async (tx, o) => {
@@ -569,7 +576,7 @@ async function store(deps: OrchDeps, job: AbsorbJob, p: Pending, notes: boolean)
   const [src] = await sql<{ activated_at: Date; connector: string }[]>`SELECT activated_at, connector FROM sources WHERE id = ${job.source}`;
   // Notes are memory only (D-360), and an AI chat holds no commitment to a person and no ask to answer (D-362): neither
   // run's commitments or asks are recorded.
-  const result = isStyle(job) || notes || isExportConnector(src?.connector) ? { report: p.text, commitments: [], asks: [] }
+  const result = revisit(job) || isStyle(job) || notes || isExportConnector(src?.connector) ? { report: p.text, commitments: [], asks: [] }
     : parseAbsorbResult(p.text);
   const recentFrom = src && Number.isFinite(src.activated_at.getTime())
     ? new Date(src.activated_at.getTime() - ASK_WINDOW_DAYS * 86_400_000) : new Date(0);
@@ -586,7 +593,7 @@ async function store(deps: OrchDeps, job: AbsorbJob, p: Pending, notes: boolean)
     list.push({ index: list.length, text: a.text, triage: m.at >= recentFrom ? 'brief' : 'memory', reason: 'unanswered' });
     asks.set(m.id, list);
   }
-  const stage = isStyle(job) ? 'absorb_style' : 'absorb';
+  const stage = readingStage(job);
   let commitments = 0;
   await sql.begin(async (tx) => {
     for (const m of messages) {
@@ -692,7 +699,7 @@ export async function absorbStage(deps: OrchDeps, job: AbsorbJob, jobId: string 
       rmSync(w.root, { recursive: true, force: true });
       return 'nothing';
     }
-    if (notes) {
+    if (notes && !revisit(job)) {
       const pick = await pickNotes(sql, await unread(sql, job, null), deps.now(), opts);
       if (pick.slice.length === 0) {
         if (pick.waitMs !== null) throw new DeferJobError('absorb: notes still being edited', pick.waitMs);
@@ -703,7 +710,7 @@ export async function absorbStage(deps: OrchDeps, job: AbsorbJob, jobId: string 
     }
     const max = opts.slice ?? ABSORB_SLICE;
     const slice = takeSlice(await unread(sql, job, max), max, opts.sliceChars ?? ABSORB_SLICE_CHARS);
-    p = await runSlice(deps, port, w, job, base, slice, total - slice.length, signal, null);
+    p = await runSlice(deps, port, w, job, base, slice, total - slice.length, signal, notes ? { readBefore: new Set() } : null);
   }
   const stored = await store(deps, job, p, notes);
   await dropWorktree(dir, w.wt, w.branch);
@@ -712,7 +719,7 @@ export async function absorbStage(deps: OrchDeps, job: AbsorbJob, jobId: string 
   deps.log?.info('absorb: slice stored', { key, messages: p.events.length, ...stored });
   if ((await unread(sql, job, 1)).length > 0) throw new DeferJobError('absorb: the next slice', 0);
   // The conversation is read: the source's STYLE.md pass, when the source has owner messages it has not read (H4).
-  if (!isStyle(job) && !notes && (await unread(sql, { source: job.source, style: true }, 1)).length > 0) {
+  if (!revisit(job) && !isStyle(job) && !notes && (await unread(sql, { source: job.source, style: true }, 1)).length > 0) {
     await enqueueAbsorb(sql, { source: job.source, style: true });
   }
   return 'absorbed';

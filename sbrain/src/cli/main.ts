@@ -107,6 +107,7 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             route one real conversation (D-326); mute: stored, never triaged (D-262)
            bear ingest <source>   the server end of the Bear pusher on the Mac (D-360, deploy/mac/README.md): stores
                             the changed notes it pipes on stdin, idempotently, and prints {"ok":true,…}
+           absorb retrospective [--dry-run]   plan a cross-source GPT review after historical extraction (D-392)
            absorb migrate [--dry-run] [--activated-at <iso>] [--source <id>] | status   move the queued Q-reads
                             of history to the absorb pass, paused until it ends (D-350; deploy/README.md runbook)
            codex login <account> | status   the codex lane's ChatGPT accounts (plan C9, D-303): login makes

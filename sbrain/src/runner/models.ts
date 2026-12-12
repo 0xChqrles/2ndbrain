@@ -203,6 +203,8 @@ export interface RouteNeeds {
   missions?: { codexModels: readonly string[] };
   /** The knowledge curator runs (serve, D-346): route `curator` must be an Anthropic route with an effort (the claude binary). */
   curator?: boolean;
+  /** Initial and monthly synthesis runs as a Codex session on the retrospective route. */
+  retrospective?: { codexModels: readonly string[] };
 }
 
 /**
@@ -232,6 +234,13 @@ export function routeProblems(models: Models, need: RouteNeeds): string[] {
       } catch (err) {
         out.push(err instanceof Error ? err.message : String(err));
       }
+    }
+  }
+  if (need.retrospective) {
+    const ladder = models.routes['retrospective']?.ladder.filter((s) => s.enabled && s.lane === 'codex') ?? [];
+    if (!ladder.length) out.push('route retrospective: no enabled codex rung');
+    for (const step of ladder) {
+      if (!need.retrospective.codexModels.includes(step.model)) out.push('route retrospective: unsupported model ' + step.model);
     }
   }
   if (need.stepEngines) {

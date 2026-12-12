@@ -511,7 +511,7 @@ export const main: EntryMain = async (argv) => {
   let models: ReturnType<typeof loadCheckedModels>;
   try {
     models = loadCheckedModels(systemDirPath(cfg), { sessions: true, stepEngines: ['anthropic', 'google'], stepCodexModels: CODEX_MODELS,
-      missions: { codexModels: CODEX_MODELS }, curator: true });
+      missions: { codexModels: CODEX_MODELS }, retrospective: { codexModels: CODEX_MODELS }, curator: true });
   } catch (err) {
     log.error(err instanceof Error ? err.message : String(err));
     return 78;

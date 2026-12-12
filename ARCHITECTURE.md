@@ -619,6 +619,10 @@ As built (M0–M1, D-63, D-75, D-141), with two changes:
   transaction (route record `absorb`, job deleted, the conversation's job enqueued), sets the pause (or marks the
   owner's) and one `absorb:end:<mark>` job clears that pause, and only it, once no other absorb job is pending
   (`deploy/README.md` runbook).
+- **Retrospective replay (D-392).** A source-wide `absorb` job with `revisit: true` reads records marked
+  `retrospective_input`, with its own `retrospective_read` stage. Preserve original route and absorb results.
+  No asks, commitments, triage, style jobs or messages arise from replay. The root `curator` job with
+  `retrospective: initial` or `monthly` has its own branch, activation id and watermark (MEMORY §8.5).
 - **Documents are absorbed, not triaged** (D-360): a Bear note is the owner's document, not a message. Every version
   routes `absorb` whatever its date; its source's one job (`absorb:<source>:bear:<account>`) reads only each note's
   latest unread version (older ones are marked read as superseded), five minutes after the note last changed, in slices
@@ -1023,8 +1027,6 @@ sent to a non-Anthropic base URL.
 
 ### 12.3 Routes
 
-| Route | Role | Primary | Ladder |
-|---|---|---|---|
 As built (step 4, `system/models.yaml`; "the Claude plans" is the `claude-plans` rung: the plan in use, then the
 other; every codex rung runs gpt-6.2-sol):
 
@@ -1036,6 +1038,8 @@ other; every codex rung runs gpt-6.2-sol):
 | `lead_thorough` | thorough work: `--thorough`, attach, thorough consults, chat in the plan and decide modes | Fable 5.2 high (D-237) | the Claude plans → `claude-api` |
 | `recap` | captures | Opus 5.5 medium | the Claude plans → `codex` medium → `claude-api` |
 | `writer` | the text of every message to a person, from an agent's brief (`message_draft`, D-333) | Gemini 4 Hydrogen (the tier below Neon), thinking low, on `gemini-plan` (the owner's Google plan through agy, D-354) | `gemini-api` (the same model on the paid key) when Google refuses the plan; Gemini only, no Claude rung; a Writer error fails the call (D-333) |
+| `curator` | nightly memory and historical extraction | Opus 5.5 high | the Claude plans → `claude-api` |
+| `retrospective` | initial and monthly memory reviews (D-392) | GPT-6.2-sol high | `codex` (wait when unavailable) |
 | `mission` | missions (one row until the §10.2 profiles add `mission_<profile>`) | Opus 5.5 medium | the Claude plans → `codex` medium → `claude-api` |
 | `review` | cross-vendor review (rule `other_vendor`, D-309) | Codex high for Claude's missions; Opus 5.5 high for Codex's | Codex's: the Claude plans → `claude-api`; every such lane refused: waits (D-316) |
 | `bulk` | summaries, backfills, classification at volume | Opus 5.5 medium (D-247) | the Claude plans → `codex` medium → `claude-api` |

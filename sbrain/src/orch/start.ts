@@ -83,7 +83,9 @@ export function pipelineHandlers(deps: OrchDeps): Handlers {
     },
     // One night's knowledge curator run on one root of knowledge/: notes merged in a worktree, then into HEAD (D-346).
     curator: async (j) => {
-      await curatorStage(deps, payload(z.object({ root: z.string().refine(isCuratorRoot), date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) }), j),
+      const p = payload(z.object({ root: z.string().refine(isCuratorRoot), date: z.iso.date(),
+        retrospective: z.enum(['initial', 'monthly']).optional() }), j);
+      await curatorStage(deps, { root: p.root, date: p.date, ...(p.retrospective ? { retrospective: p.retrospective } : {}) },
         j.signal);
     },
     // A conversation's history (or a source's STYLE.md pass) read into knowledge/, one slice per activation (D-349); or
@@ -95,6 +97,7 @@ export function pipelineHandlers(deps: OrchDeps): Handlers {
     absorb: async (j) => {
       const p = payload(z.union([z.object({ source: z.string().min(1), conversation: z.string().min(1) }).strict(),
         z.object({ source: z.string().min(1), all: z.literal(true) }).strict(),
+        z.object({ source: z.string().min(1), all: z.literal(true), revisit: z.literal(true) }).strict(),
         z.object({ source: z.string().min(1), style: z.literal(true) }).strict(), z.object({ end: z.string().min(1) }).strict()]), j);
       if ('end' in p) await absorbEndStage(deps, p, j.id);
       else await absorbStage(deps, p, j.id, j.signal);

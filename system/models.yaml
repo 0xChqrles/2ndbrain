@@ -7,7 +7,7 @@
 #   primary   <provider>/<exact model id>; provider anthropic, google or openai
 #   effort    low | medium | high | xhigh | max, for Anthropic and OpenAI models. Passed explicitly (`--effort`) on
 #             every Claude call; medium is the floor (D-247)
-#   thinking  minimal | low | medium | high, for Google models (the Gemini thinking level)
+#   thinking  minimal | low | medium | high, for Google models, also xhigh on Antigravity
 #   retry     a same-provider model for the one retry after a transient Google error (Gemini engine only)
 #   rule      other_vendor: no primary; the ladder lists every candidate (the cross-vendor review)
 #   ladder    the lanes in order (§12.2, plan L6), the primary's own lane first. `claude-plans` = the Claude plan in use,
@@ -48,6 +48,8 @@ routes:
   # The knowledge curator (D-346): one nightly session per root of knowledge/, in its own worktree, merging the day's
   # notes into the memory files. Opus 5.5 at high effort [ASSUMPTION]; a Claude session (the claude binary): no codex.
   curator:  {primary: anthropic/claude-opus-5-5, effort: high, ladder: [claude-plans, claude-api]}
+  # Explicit one-time Neon review via sbrain absorb review (D-394).
+  initial_review: {primary: google/gemini-4-neon, thinking: xhigh, ladder: [gemini-plan]}
   # Retrospective synthesis (D-392). The dedicated pass runs on the configured Codex account.
   retrospective: {primary: openai/gpt-6.2-sol, effort: high, ladder: [codex]}
   # The voice eval's judge (D-351): the other vendor than the Writer's (Gemini), so a model never grades its own

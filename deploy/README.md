@@ -251,7 +251,10 @@ Settings → Privacy → Export data; ChatGPT: Settings → Data controls → Ex
    the serve lock until extraction ends, processes only queued absorb jobs and leaves the retrospective queued.
    Run after imports have routed their events. The command needs the existing repository, curator and Google
    sign-in. It respects halt, waits for plan resets and exits with status 1 for unresolved extraction failures.
-3. `sudo sbrain absorb status` shows review state and coverage. Incomplete history or unresolved failed extraction
+3. To complete the queued initial review on Neon while serve remains stopped, run `sudo sbrain absorb review`
+   after extraction finishes. It uses only the signed-in Google plan, with no paid fallback. The report and
+   standing updates are published together. This does not change the monthly model.
+4. `sudo sbrain absorb status` shows review state and coverage. Incomplete history or unresolved failed extraction
    jobs defer the initial review. The nightly root job resumes after it succeeds. Find the report in
    `archive/retrospectives/initial.md` and later reviews by month in the same folder.
 

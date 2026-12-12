@@ -17,7 +17,7 @@ export type Provider = (typeof PROVIDERS)[number];
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 export type Effort = (typeof EFFORTS)[number];
 /** The Gemini thinking level. */
-export const THINKING = ['minimal', 'low', 'medium', 'high'] as const;
+export const THINKING = ['minimal', 'low', 'medium', 'high', 'xhigh'] as const;
 export type Thinking = (typeof THINKING)[number];
 
 /**

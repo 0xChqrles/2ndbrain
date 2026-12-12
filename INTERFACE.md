@@ -61,6 +61,9 @@ CLI as built through M3: `serve, migrate, trace, halt, resume, pause, unpause, r
 **Offline extraction (D-393).** Run `sbrain absorb run` while serve is stopped to drain the queued history
 on the Google plan. This leaves triage, delivery, the retrospective and nightly processing queued.
 
+**Initial review on the Google plan (D-394).** With serve stopped, `sbrain absorb review` claims only
+`retrospective:initial`. It exits successfully if that job already completed and leaves other jobs queued.
+
 **Retrospective (D-392).** `sbrain absorb retrospective --dry-run` counts additional records without scheduling.
 `sbrain absorb retrospective` queues the initial synthesis once. `sbrain absorb status` includes the latest
 review and progress through the additional records. Reports live under `archive/retrospectives/`.

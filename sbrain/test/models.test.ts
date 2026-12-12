@@ -26,7 +26,7 @@ describe('system/models.yaml', () => {
     expect(loadModels()).toEqual(models);
     expect(defaultRoutes()).toEqual(stepRoutes(models));
     expect(Object.keys(models.routes).sort()).toEqual(
-      ['absorb', 'bulk', 'curator', 'judge', 'lead', 'lead_thorough', 'mission', 'qreader', 'recap', 'retrospective', 'review', 'writer']);
+      ['absorb', 'bulk', 'curator', 'initial_review', 'judge', 'lead', 'lead_thorough', 'mission', 'qreader', 'recap', 'retrospective', 'review', 'writer']);
   });
 
   it('the §12.3 routes: Opus 5.5 at medium on the steps, Lead quick medium, Lead thorough Fable high, the Writer on Gemini', () => {

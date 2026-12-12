@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { reviewOnce } from '../src/cli/extract.js';
 import { DEFAULT_WORLD_DIR } from '../src/cli/sim.js';
 import { simSay } from '../src/conn/sim.js';
 import type { QReadOutput } from '../src/core/protocol.js';
@@ -98,6 +99,43 @@ describe.skipIf(!TEST_DB_URL)('daily memory through the real pipeline, PostgreSQ
   afterEach(async () => {
     await db.drop();
     rmSync(root, { recursive: true, force: true });
+  });
+
+  it('reviews only the initial job on Neon and publishes verified findings exactly once', async () => {
+    const id = await ingest('Garden meetings moved to Mondays', '2026-12-07T09:00:00Z');
+    deps.steps.agentRun = {
+      missionWorkspace: async () => { throw new Error('unexpected mission'); },
+      run: async () => ({ text: JSON.stringify({ report: 'observed', asks: [], commitments: [],
+        observations: [{ topic: 'garden', text: 'Meet on Mondays', evidence: [id] }] }), engineSessionId: null }),
+    };
+    const { absorb } = pipelineHandlers(deps);
+    await drainJobs(db.sql, { handlers: { absorb: absorb! } });
+    delete deps.steps.agentRun;
+    await db.sql`INSERT INTO jobs(task, job_key, payload) VALUES ('curator','older','{}')`;
+    await scheduleRetrospective(db.sql, day);
+    deps.picker = createLanePicker({ sql: db.sql, lanes: { claude: [], codex: [], gemini: null,
+      geminiPlan: { account: 'default' } }, models: defaultModels() });
+    let calls = 0;
+    deps.steps.initialReview = { name: 'fixture', async run(spec, auth) {
+      expect(auth.lane).toBe('gemini-plan');
+      expect(auth.target).toMatchObject({ model: 'gemini-4-neon', thinking: 'xhigh' });
+      const { observations } = spec.input as { observations: [number, string, string, string, number[]][] };
+      expect(observations).toHaveLength(1);
+      const item = { section: 'now', text: 'Garden meetings on Mondays', title: '', inferred: false,
+        people: [], evidence: [++calls === 1 ? 80 : 1] };
+      return { output: spec.output.parse({ findings: [item, { ...item, section: 'person',
+        people: observations[0]![4], title: 'Alex' }, { ...item, section: 'topic', title: 'Garden', inferred: true }] }) };
+    } };
+    await expect(curatorStage(deps, { root: 'root', date: day, retrospective: 'initial' })).rejects.toThrow('unknown review citation');
+    expect(await lastReview(dir, 'HEAD')).toBeUndefined();
+    expect(await reviewOnce(deps)).toBe(0);
+    expect(await reviewOnce(deps)).toBe(0);
+    expect(calls).toBe(2);
+    expect(await db.sql`SELECT job_key FROM jobs WHERE task='curator' AND status='queued'`).toEqual([{ job_key: 'older' }]);
+    expect(readFileSync(join(dir, 'MEMORY.md'), 'utf8')).toContain('Garden meetings on Mondays');
+    expect(readFileSync(join(dir, 'topics/garden.md'), 'utf8')).toContain('[unverified]');
+    expect(readFileSync(join(dir, 'archive/retrospectives/initial.md'), 'utf8')).toContain(id);
+    expect(existsSync(join(dir, '.sbrain/review.json'))).toBe(false);
   });
 
   it('reserves observations until the archive finishes, then routes synthesis to GPT and catches up months once', async () => {

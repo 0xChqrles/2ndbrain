@@ -97,7 +97,7 @@ describe('headroom (pure)', () => {
     const plans = exhaustedOf(inputs(both), models, { lanes: PLANS }, NOW);
     expect(plans.map((x) => x.ladder)).toEqual(['claude-plans']);
     // The Writer and archive extraction use Gemini and the retrospective uses Codex (D-333, D-392).
-    expect(plans[0]?.routes).toEqual(Object.keys(models.routes).filter((r) => r !== 'writer' && r !== 'absorb' && r !== 'retrospective'));
+    expect(plans[0]?.routes).toEqual(Object.keys(models.routes).filter((r) => r !== 'writer' && r !== 'absorb' && r !== 'initial_review' && r !== 'retrospective'));
     expect(plans[0]?.until).toEqual(at(2 * H));
     // with the Console key every Anthropic route overflows there: nothing waits
     const polled = [...both, w('codex', 'main', '7d', 0.1)];

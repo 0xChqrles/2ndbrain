@@ -19,7 +19,8 @@ import type { AgentRunPort, Notifier, OwnerTurnPort, QReader, RecapStep, RunUsag
   ThreadMessage, WriterStep } from './ports.js';
 
 export interface OrchSteps {
-  /** Structured inline archive extraction when the Google plan is configured (D-393). */
+  /** Explicit standalone initial review, independent of the scheduled model. */
+  initialReview?: import('../runner/engine.js').StepEngine;
   extract?: import('../runner/engine.js').StepEngine;
   qreader: QReader;
   writer: WriterStep;

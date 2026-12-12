@@ -107,6 +107,7 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             route one real conversation (D-326); mute: stored, never triaged (D-262)
            bear ingest <source>   the server end of the Bear pusher on the Mac (D-360, deploy/mac/README.md): stores
                             the changed notes it pipes on stdin, idempotently, and prints {"ok":true,…}
+           absorb review          run the queued initial retrospective on Gemini Neon alone
            absorb run             drain queued archive extraction on the Google plan alone
            absorb retrospective [--dry-run]   plan a cross-source GPT review after historical extraction (D-392)
            absorb migrate [--dry-run] [--activated-at <iso>] [--source <id>] | status   move the queued Q-reads
@@ -666,9 +667,9 @@ async function runAbsorbCommand(argv: readonly string[]): Promise<number> {
     process.stdout.write(`${ABSORB_USAGE}\n`);
     return argv.length === 0 ? 64 : 0;
   }
-  if (argv.length === 1 && argv[0] === 'run') {
+  if (argv.length === 1 && (argv[0] === 'run' || argv[0] === 'review')) {
     const { runExtraction } = await import('./extract.js');
-    return runExtraction();
+    return runExtraction(argv[0]);
   }
   const { loadInstanceConfig, readCredential } = await import('../core/config.js');
   const { createPool } = await import('../core/db.js');

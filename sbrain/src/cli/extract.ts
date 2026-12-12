@@ -1,4 +1,4 @@
-// D-393. Process only archive jobs while serve is offline. No connectors, timers
+// D-393, D-394. Process extraction or the initial review with serve offline. No connectors, timers
 // for other tasks, outbox, remote sync, paid API fallback or interactive agents.
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -15,7 +15,8 @@ import { startHaltWatcher } from '../halt/watch.js';
 import { startAgyPoller } from '../llmproxy/agy-poller.js';
 import { createLanePicker } from '../llmproxy/picker.js';
 import { claimableTasks } from '../orch/control.js';
-import { startWorker } from '../orch/jobs.js';
+import { INITIAL_KEY } from '../orch/retrospective.js';
+import { runOneJob, startWorker } from '../orch/jobs.js';
 import { abortStaleMerge, removeStaleIndexLock } from '../orch/knowledge.js';
 import { pipelineHandlers } from '../orch/start.js';
 import type { OrchDeps } from '../orch/support.js';
@@ -43,16 +44,26 @@ export async function drainExtraction(deps: OrchDeps, signal: AbortSignal): Prom
   return failed ? 1 : 0;
 }
 
-export async function runExtraction(): Promise<number> {
+export async function reviewOnce(deps: OrchDeps): Promise<number> {
+  const { curator } = pipelineHandlers(deps);
+  if (!curator || !deps.steps.initialReview || !deps.picker) throw new Error('missing initial review engine');
+  const result = await runOneJob(deps.sql, { handlers: { curator }, jobKey: INITIAL_KEY, taskFilter: claimableTasks(deps),
+    ...(deps.log ? { log: deps.log } : {}) });
+  const [job] = await deps.sql`SELECT status FROM jobs WHERE job_key=${INITIAL_KEY} ORDER BY id DESC LIMIT 1`;
+  deps.log?.info('initial review', { result, status: job?.['status'] ?? 'absent' });
+  return job?.['status'] === 'done' ? 0 : 1;
+}
+
+export async function runExtraction(mode: 'run' | 'review' = 'run'): Promise<number> {
   const cfg = loadInstanceConfig();
   const lane = agyLane(cfg.dataDir);
   if (!lane) throw new Error('no Antigravity installation or sign-in home');
   if (!existsSync(join(cfg.knowledgeDir, '.git'))) throw new Error('missing knowledge repository');
   const models = loadModels(systemDirPath(cfg));
-  if (!modelRoute(models, 'absorb').ladder.some((s) => s.enabled && s.lane === 'gemini-plan')) {
+  if (!modelRoute(models, mode === 'review' ? 'initial_review' : 'absorb').ladder.some((s) => s.enabled && s.lane === 'gemini-plan')) {
     throw new Error('absorb needs a Google plan route');
   }
-  const log = createLogger('extract');
+  const log = createLogger(mode === 'review' ? 'review' : 'extract');
   const haltSentinel = haltSentinelPath();
   const stop = new AbortController();
   const requestStop = () => { stop.abort(); killAll(); };
@@ -74,9 +85,10 @@ export async function runExtraction(): Promise<number> {
       const extract = createAgyStepEngine({ lane, haltSentinel, log, onCall: (call) => poller.onCall(call) });
       await poller.pollNow();
       if (stop.signal.aborted) return 75;
-      const result = await drainExtraction({ sql, log, picker, now, knowledgeDir: cfg.knowledgeDir, dataDir: cfg.dataDir,
+      const deps: OrchDeps = { sql, log, picker, now, knowledgeDir: cfg.knowledgeDir, dataDir: cfg.dataDir,
         gate: { registry: gateRegistry({}), timeZone: tz?.zone ?? 'UTC', now, haltSentinel },
-        steps: { extract, qreader: { classify: unwired }, writer: { draft: unwired }, notifier: { deliver: unwired } } }, stop.signal);
+        steps: { ...(mode === 'review' ? { initialReview: extract } : { extract }), qreader: { classify: unwired }, writer: { draft: unwired }, notifier: { deliver: unwired } } };
+      const result = mode === 'review' ? await reviewOnce(deps) : await drainExtraction(deps, stop.signal);
       return stop.signal.aborted ? 75 : result;
     } finally {
       process.off('SIGINT', requestStop);

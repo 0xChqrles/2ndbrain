@@ -41,6 +41,7 @@ import { isClaudeLane } from '../core/lanes.js';
 import { SESSION_IDLE_MS } from '../harness/driver.js';
 import { awaitingInitial, finishReview, lastReview, nextMonth, planReview, prepareReview, reviewPrompt, waitForHistory,
   type Review, type ReviewKind } from './retrospective.js';
+import { neonReview } from './neon-review.js';
 import { prepareSynthesis, finishSynthesis, pendingObservations, synthesisPrompt } from './synthesis.js';
 import { fileSleep, pendingSleep, prepareSleep, sleepPrompt, type SleepDay } from './sleep.js';
 import { localParts, zonedTime } from './deadline.js';
@@ -429,7 +430,7 @@ export function curatorRef(root: string, base: string): string {
   return uuidOf(sha256(`curator:${root}@${base}`));
 }
 
-async function curatorRun(deps: OrchDeps, port: AgentRunPort, dir: string, c: RunContext, signal?: AbortSignal): Promise<string> {
+async function curatorRun(deps: OrchDeps, port: AgentRunPort | undefined, dir: string, c: RunContext, signal?: AbortSignal): Promise<string> {
   const { sql } = deps;
   const ref = curatorRef(c.review ? 'retrospective/' + c.review.period : c.root, c.base);
   const [done] = await sql<{ output: unknown }[]>`
@@ -452,12 +453,13 @@ async function curatorRun(deps: OrchDeps, port: AgentRunPort, dir: string, c: Ru
     + (c.root === 'root' ? synthesisPrompt : '');
   const domain = await ownerConversationDomain(sql);
   const tools = new Map<string, number>();
-  const out = await runStep(deps, { agent: CURATOR_AGENT, runtime: 'agent', triggerKind: 'curator', triggerRef: ref, treeId: randomUUID(),
+  const neon = c.review?.kind === 'initial' ? deps.steps.initialReview : undefined;
+  const out = await runStep(deps, { agent: CURATOR_AGENT, runtime: neon ? 'step' : 'agent', triggerKind: 'curator', triggerRef: ref, treeId: randomUUID(),
     domain, originChannel: 'event', priority: 'event', crashAt: null,
     manifest: { root: c.root, base: c.base, watermark: c.watermark, notes: c.notes, inbox: c.inbox.length, owner_edits: c.ownerEdits.length,
       observations: c.observations.length, ...(c.review ? { retrospective: c.review.period } : {}),
       sent: sent.length, lessons: lessons.length, sleep: c.sleep.map((d) => ({ day: d.day, hash: d.hash, records: d.rows.length })) },
-    pick: c.review ? { route: 'retrospective', harness: 'codex' } : CURATOR_PICK,
+    pick: neon ? { route: 'initial_review', harness: 'agy' } : c.review ? { route: 'retrospective', harness: 'codex' } : CURATOR_PICK,
     // C4: what the run did, measured, in its manifest (information, never enforcement).
     onOk: async (tx, o) => {
       const r = CuratorOutput.parse(o);
@@ -473,22 +475,29 @@ async function curatorRun(deps: OrchDeps, port: AgentRunPort, dir: string, c: Ru
     prepareSleep(c.wt, c.sleep);
     const people = c.root === 'root' ? await prepareSynthesis(sql, c.wt, c.observations) : null;
     if (c.review) {
-      if (deps.picker && (auth.lane !== 'codex' || !auth.account || !auth.target?.effort)) throw new Error('missing retrospective Codex pick');
+      if (!neon && deps.picker && (auth.lane !== 'codex' || !auth.account || !auth.target?.effort)) throw new Error('missing retrospective Codex pick');
       await prepareReview(sql, c.wt, c.review);
     }
-    const r = await port.run({ agentId: CURATOR_AGENT, purpose: 'curator', sessionToken: auth.sessionToken, cwd: c.wt, prompt, directives: [],
-      idleMs: SESSION_IDLE_MS, ...(signal ? { signal } : {}), ...(isClaudeLane(auth.lane) ? { lane: auth.lane } : {}),
-      ...(auth.lane === 'codex' && auth.account ? { codex: { account: auth.account } } : {}),
-      ...(auth.target?.effort ? { model: { model: auth.target.model, effort: auth.target.effort } } : {}),
-      onEvent: (e) => { if (e.kind === 'tool_call') tools.set(e.name, (tools.get(e.name) ?? 0) + 1); } });
-    if (r.usage) auth.onUsage?.(r.usage);
+    let text: string;
+    if (neon && people) {
+      text = (await neonReview(c.wt, people, neon, auth)).text;
+    } else {
+      if (!port) throw new PermanentJobError('no agent runner in this process');
+      const r = await port.run({ agentId: CURATOR_AGENT, purpose: 'curator', sessionToken: auth.sessionToken, cwd: c.wt, prompt, directives: [],
+        idleMs: SESSION_IDLE_MS, ...(signal ? { signal } : {}), ...(isClaudeLane(auth.lane) ? { lane: auth.lane } : {}),
+        ...(auth.lane === 'codex' && auth.account ? { codex: { account: auth.account } } : {}),
+        ...(auth.target?.effort ? { model: { model: auth.target.model, effort: auth.target.effort } } : {}),
+        onEvent: (e) => { if (e.kind === 'tool_call') tools.set(e.name, (tools.get(e.name) ?? 0) + 1); } });
+      if (r.usage) auth.onUsage?.(r.usage);
+      text = r.text;
+    }
     fileSleep(c.wt, c.sleep);
     if (c.review) await finishReview(sql, c.wt, c.review);
     if (people) await finishSynthesis(sql, c.wt, c.observations, people);
     const w = await commitWorktree(c.wt, { root: c.root, base: c.base, date: c.date, notes: c.notes.length,
       ...(c.review ? { message: 'Retrospective · ' + c.review.period } : c.inbox.length > 0 ? { message: `curator ${c.root}: ${c.notes.length} note${c.notes.length === 1 ? '' : 's'}, `
         + `${c.inbox.length} inbox item${c.inbox.length === 1 ? '' : 's'} at ${c.base.slice(0, 12)}` } : {}) });
-    return { text: r.text, tip: w.tip, tools: Object.fromEntries(tools), numstat: w.numstat, rewritten: w.rewritten };
+    return { text, tip: w.tip, tools: Object.fromEntries(tools), numstat: w.numstat, rewritten: w.rewritten };
   }, (o) => CuratorOutput.parse(o) as unknown as JsonObject);
   return CuratorOutput.parse(out).tip;
 }
@@ -501,14 +510,14 @@ export async function curatorStage(deps: OrchDeps, job: CuratorJob, signal?: Abo
   if (!dir || !existsSync(join(dir, '.git'))) return 'nothing';
   if (!isCuratorRoot(job.root)) throw new PermanentJobError(`curator: not a root: ${job.root}`);
   const port = deps.steps.agentRun;
-  if (!port) throw new PermanentJobError('no agent runner in this process');
+  if (!port && !(job.retrospective === 'initial' && deps.steps.initialReview)) throw new PermanentJobError('no agent runner in this process');
   const result = await curate(deps, port, dir, job, signal);
   await reindex(deps.sql, dir);
   if (result !== 'nothing') deps.knowledgeCommitted?.(); // pushed to the owner's remote (D-357)
   return result;
 }
 
-async function curate(deps: OrchDeps, port: AgentRunPort, dir: string, job: CuratorJob, signal?: AbortSignal): Promise<CuratorResult> {
+async function curate(deps: OrchDeps, port: AgentRunPort | undefined, dir: string, job: CuratorJob, signal?: AbortSignal): Promise<CuratorResult> {
   const { root } = job;
   if (job.retrospective && root !== 'root') throw new PermanentJobError('only the root reviews history');
   if (!job.retrospective && root === 'root' && await awaitingInitial(deps.sql)) {

@@ -31,6 +31,9 @@ delegate and close on your own initiative, and you tell the owner what you did.
 - If a date, person or topic makes an old detail relevant again, look in `journal/YYYY/YYYY-MM-DD.md` and use
   memory_search and memory_get for sources. An archived entry records the past. Check whether it is still true.
 
+- Each relationship has one shared profile across apps. Look up the sender's existing profile and aliases before
+  using a name. Preserve every leading `sbrain-entity` line. Never infer identity from display names alone.
+  Leave new profiles and links for the root curator, with supporting evidence in the session note.
 - Your working directory is the root of the owner's knowledge repository. Keep it current: who is who, what is in
   flight, what was decided, what is coming up, the owner's standing preferences. You have every tool on the machine,
   the web included.

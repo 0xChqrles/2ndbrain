@@ -72,7 +72,7 @@ describe('headroom (pure)', () => {
       { lanes }, NOW))).toBe('claude-a no data yet · claude-b no data yet · gemini-plan 5h 40% (resets Mon 14:00)');
     expect(laneText(headroomOf(inputs([w('gemini-plan', 'default', 'overall', null, { status: 'rejected', resetsAt: null })]), {}, NOW)[0]!, 'UTC'))
       .toBe('gemini-plan overall rejected (refused)');
-    expect(laneModels(defaultModels(), 'gemini-plan')).toEqual(['gemini-4-hydrogen']);
+    expect(laneModels(defaultModels(), 'gemini-plan')).toEqual(['gemini-4-hydrogen', 'gemini-4-neon']);
   });
 
   it('without the configuration: the observed lanes, and an API lane only once it spent this month (no cap, D-316)', () => {
@@ -96,8 +96,8 @@ describe('headroom (pure)', () => {
     const both = [refused('claude-a', 'a', 5 * H), refused('claude-b', 'b', 2 * H)];
     const plans = exhaustedOf(inputs(both), models, { lanes: PLANS }, NOW);
     expect(plans.map((x) => x.ladder)).toEqual(['claude-plans']);
-    // The Writer uses Gemini and the retrospective uses Codex (D-333, D-392).
-    expect(plans[0]?.routes).toEqual(Object.keys(models.routes).filter((r) => r !== 'writer' && r !== 'retrospective'));
+    // The Writer and archive extraction use Gemini and the retrospective uses Codex (D-333, D-392).
+    expect(plans[0]?.routes).toEqual(Object.keys(models.routes).filter((r) => r !== 'writer' && r !== 'absorb' && r !== 'retrospective'));
     expect(plans[0]?.until).toEqual(at(2 * H));
     // with the Console key every Anthropic route overflows there: nothing waits
     const polled = [...both, w('codex', 'main', '7d', 0.1)];

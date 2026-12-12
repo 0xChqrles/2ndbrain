@@ -16,6 +16,9 @@ import { m0Registry } from '../src/gate/actions.js';
 import type { GateDeps } from '../src/gate/gateway.js';
 import { ensureKnowledgeRepo } from '../src/harness/knowledge.js';
 import { backgroundSystemAppend } from '../src/harness/prompt.js';
+import { drainExtraction } from '../src/cli/extract.js';
+import { createLanePicker } from '../src/llmproxy/picker.js';
+import { defaultModels } from '../src/runner/models.js';
 import { runAbsorb } from '../src/cli/absorb.js';
 import { controlLevel } from '../src/gate/halt.js';
 import { ABSORB_SCHEMA, absorbEndStage, absorbKey, absorbRuns, absorbStage, migrateQueuedQreads, parseAbsorbResult,
@@ -118,6 +121,34 @@ describe.skipIf(!TEST_DB_URL)('the absorb pass (live database, real repository)'
                  ON CONFLICT DO NOTHING`;
     await db.sql`DELETE FROM jobs`;
     await db.sql`DELETE FROM runs WHERE agent_id = 'curator'`;
+  });
+
+  it('extracts inline on the Google plan, maps citations back to UUIDs and leaves other work alone', async () => {
+    const m = await say('alex', 'Use the shared Tuesday report', ago(55));
+    convKey = await keyOf(m.event);
+    await db.sql`INSERT INTO jobs(task, payload) VALUES ('curator', '{}')`;
+    deps.picker = createLanePicker({ sql: db.sql, models: defaultModels(),
+      lanes: { claude: [], codex: [], gemini: null, geminiPlan: { account: 'default' } } });
+    let calls = 0;
+    deps.steps.extract = { name: 'fixture', async run(spec, auth) {
+      expect(auth.lane).toBe('gemini-plan');
+      expect(auth.target).toMatchObject({ model: 'gemini-4-neon', thinking: 'high' });
+      expect(spec.route).toBe('absorb');
+      expect(spec.input).toMatchObject({ transcript: expect.stringContaining('event e1') });
+      const event = ++calls === 1 ? 'e99' : 'e1';
+      return { output: spec.output.parse({ report: 'Saved', commitments: [], asks: [{ event, text: 'Use report' }],
+        observations: [{ topic: 'reports', text: 'Tuesday report', evidence: [event] }] }) };
+    } };
+    await expect(absorbStage(deps, job(), null)).rejects.toThrow('outside its slice');
+    expect(await db.sql`SELECT 1 FROM event_stages WHERE event_id=${m.event} AND stage='absorb'`).toEqual([]);
+    expect(await drainExtraction(deps, new AbortController().signal)).toBe(0);
+    expect(runs).toHaveLength(0);
+    expect(calls).toBe(2);
+    const [row] = await db.sql`SELECT engine, model, output->>'text' AS text FROM runs WHERE status='ok' AND trigger_kind='absorb'`;
+    expect(row).toMatchObject({ engine: 'gemini-plan', model: 'gemini-4-neon' });
+    expect(JSON.parse(row?.['text'])).toMatchObject({ asks: [{ event: m.event }], observations: [{ evidence: [m.event] }] });
+    expect(await db.sql`SELECT task FROM jobs WHERE status='queued'`).toEqual([{ task: 'curator' }]);
+    expect(git(dir, 'grep', '-l', m.event, 'HEAD', '--', '.observations/')).toContain('.jsonl');
   });
 
   it('absorbs a conversation oldest first: observations, commitments once, asks kept by SQL, nothing triaged or sent', async () => {

@@ -246,7 +246,11 @@ Settings → Privacy → Export data; ChatGPT: Settings → Data controls → Ex
 1. After registering the historical sources, run `sudo sbrain absorb retrospective --dry-run` to see additional
    records for memory-only replay. Existing imports and pending archive jobs continue separately.
 2. Run `sudo sbrain absorb retrospective` once. The command queues work and leaves the service state unchanged.
-   Processing uses the curator route for extraction and a signed-in Codex account for GPT synthesis.
+   With Antigravity configured, extraction uses the Google plan. GPT synthesis uses a signed-in Codex account.
+   To process history separately while serve is stopped, run `sudo sbrain absorb run` (D-393). It holds
+   the serve lock until extraction ends, processes only queued absorb jobs and leaves the retrospective queued.
+   Run after imports have routed their events. The command needs the existing repository, curator and Google
+   sign-in. It respects halt, waits for plan resets and exits with status 1 for unresolved extraction failures.
 3. `sudo sbrain absorb status` shows review state and coverage. Incomplete history or unresolved failed extraction
    jobs defer the initial review. The nightly root job resumes after it succeeds. Find the report in
    `archive/retrospectives/initial.md` and later reviews by month in the same folder.

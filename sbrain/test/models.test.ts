@@ -26,7 +26,7 @@ describe('system/models.yaml', () => {
     expect(loadModels()).toEqual(models);
     expect(defaultRoutes()).toEqual(stepRoutes(models));
     expect(Object.keys(models.routes).sort()).toEqual(
-      ['bulk', 'curator', 'judge', 'lead', 'lead_thorough', 'mission', 'qreader', 'recap', 'retrospective', 'review', 'writer']);
+      ['absorb', 'bulk', 'curator', 'judge', 'lead', 'lead_thorough', 'mission', 'qreader', 'recap', 'retrospective', 'review', 'writer']);
   });
 
   it('the §12.3 routes: Opus 5.5 at medium on the steps, Lead quick medium, Lead thorough Fable high, the Writer on Gemini', () => {
@@ -43,6 +43,7 @@ describe('system/models.yaml', () => {
     const lanes = (r: string) => models.routes[r]?.ladder.map((s) => `${s.lane}${s.enabled ? '' : ' (off)'}`);
     for (const r of ['qreader', 'recap', 'bulk', 'mission']) expect(lanes(r), r).toEqual(['claude-plans', 'codex', 'claude-api']);
     expect(lanes('lead')).toEqual(['claude-plans', 'claude-api']);
+    expect(lanes('absorb')).toEqual(['gemini-plan']);
     expect(lanes('retrospective')).toEqual(['codex']);
     expect(lanes('writer')).toEqual(['gemini-plan', 'gemini-api']); // the owner's Google plan through agy, then the key (D-354)
     // No Anthropic rung: a message to a person is never written by Claude (D-333).

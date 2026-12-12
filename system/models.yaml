@@ -43,6 +43,8 @@ routes:
   # retried once on Hydrogen. Gemini only (D-333): no Claude rung; a Writer error fails the `message_draft` call and
   # nothing else writes the text.
   writer:   {primary: google/gemini-4-hydrogen, thinking: low, ladder: [gemini-plan, gemini-api]}
+  # Archive evidence is extracted inline through Antigravity (D-393). Wait for the plan on refusal.
+  absorb:   {primary: google/gemini-4-neon, thinking: high, ladder: [gemini-plan]}
   # The knowledge curator (D-346): one nightly session per root of knowledge/, in its own worktree, merging the day's
   # notes into the memory files. Opus 5.5 at high effort [ASSUMPTION]; a Claude session (the claude binary): no codex.
   curator:  {primary: anthropic/claude-opus-5-5, effort: high, ladder: [claude-plans, claude-api]}

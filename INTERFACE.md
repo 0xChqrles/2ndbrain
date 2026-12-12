@@ -58,6 +58,9 @@ The brief and UX-5 call for no dashboard until chat and the CLI demonstrably fai
 
 CLI as built through M3: `serve, migrate, trace, halt, resume, pause, unpause, revoke approval|session|tree|source, agent pause|resume, telegram login (`lock|unlock` removed in step 2, D-253), case list|restart|close, settings, brief, cockpit pair|devices|revoke, memory, chat, attach, project, sim, replay, dev`. Added in M4: `export, import, forget, memory correct` (D-210 to D-212), `eval` (D-221), and the ops commands `status, selftest, backup, restore-test, nightly, heartbeat, ops arm|check` (D-227 to D-233). Added in step 2: `source add|list` and `route set|clear|mute|unmute|list` (D-260 to D-262; since step 4b `route set <conversation> main|project:<name>|mute`, `clear` and `list`, D-326), `topics setup|list` (D-279), `chat cos|lead:pro|lead:perso` (D-277). On the VPS they run through `sudo sbrain …`, the wrapper that re-enters as the service user (D-226).
 
+**Offline extraction (D-393).** Run `sbrain absorb run` while serve is stopped to drain the queued history
+on the Google plan. This leaves triage, delivery, the retrospective and nightly processing queued.
+
 **Retrospective (D-392).** `sbrain absorb retrospective --dry-run` counts additional records without scheduling.
 `sbrain absorb retrospective` queues the initial synthesis once. `sbrain absorb status` includes the latest
 review and progress through the additional records. Reports live under `archive/retrospectives/`.

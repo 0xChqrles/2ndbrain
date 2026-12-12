@@ -11,7 +11,7 @@ import type { Lane } from '../core/lanes.js';
 import type { Effort, Provider, Thinking } from './models.js';
 
 /** `judge`: the voice eval's scorer (src/cli/eval/voice.ts, D-351), never run by serve. */
-export type StepAgent = 'qreader' | 'writer' | 'recap' | 'judge';
+export type StepAgent = 'qreader' | 'writer' | 'recap' | 'judge' | 'curator';
 
 export interface StepSpec<O> {
   agent: StepAgent;

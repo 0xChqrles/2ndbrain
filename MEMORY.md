@@ -355,12 +355,14 @@ The 24-hour delay on directives confirmed from Telegram and the `clean_chain` re
 - **The absorb pass (as built, D-349).** History, the messages a source carried from before its `activated_at`
   (ARCHITECTURE §7.6, D-348), is read into `knowledge/` once, never triaged or answered. WhatsApp and Telegram user imports run one pass per source, grouped by thread (D-389).
   Earlier per-chat jobs hand pending work to that pass after recovering any finished slice. Elsewhere the usual
-  per-conversation job runs a memory job like the curator's: a session of agent `curator` (purpose `absorb`, the curator's
-  route) in a worktree of its own (`<data>/absorb/<name>/knowledge`, branch `absorb/<name>`), told of the memory files
-  and the memory tools only (answer A12: it has nothing to send with, by design). Each activation reads one slice, the
+  per-conversation job runs a memory job of agent `curator`. With Antigravity configured (D-393), a tool-free
+  Gemini 4 Neon step sees the transcript inline. Code resolves local message labels in observations, commitments
+  and asks to the original event UUIDs before storage. An unknown label fails the slice. The configured plan
+  waits on vendor refusal. Installations without Antigravity retain the curator session and transcript file.
+  Both paths use the same worktree and merge protocol. Each activation reads one slice, the
   next 400 messages of the conversation not yet absorbed, or fewer when their text passes `ABSORB_SLICE_CHARS`, 200,000
   characters (at least one; D-363, D-365) [ASSUMPTION: a batch for one context, not a cap], oldest first (a Gmail thread
-  is read as its whole mailbox, `gmail:<label>`, slice after slice, D-365), from a transcript file (`<data>/absorb/<name>/transcript.md`, each message headed by its event id); code
+  is read as its whole mailbox, `gmail:<label>`, slice after slice, D-365), from a transcript with an event reference per message; code
   stages cited observations without making sender files. Code commits the extraction and merges it with the curator's `mergeWorktree`, the watermark `absorb/<source>/<conversation>` naming the
   run in the merge commit; then, in one transaction, every message of the slice gets an `absorb` stage
   (`event_stages`), the commitments the session reported are inserted (idem key `absorb:<event>:<n>`, at most once),

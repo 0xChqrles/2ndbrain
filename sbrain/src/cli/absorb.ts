@@ -11,6 +11,7 @@ import { reviewStatus, scheduleRetrospective } from '../orch/retrospective.js';
 import { absorbStatus, migrateQueuedQreads } from '../orch/absorb.js';
 
 export const ABSORB_USAGE = `usage: sbrain absorb migrate [--dry-run] [--activated-at <iso>] [--source <id>]
+       sbrain absorb run   (Google plan only, while serve is stopped)
        sbrain absorb status
        sbrain absorb retrospective [--dry-run]
   retrospective: schedule initial cross-source review after historical extraction and monthly reviews thereafter.

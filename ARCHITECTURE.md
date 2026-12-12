@@ -1038,7 +1038,8 @@ other; every codex rung runs gpt-6.2-sol):
 | `lead_thorough` | thorough work: `--thorough`, attach, thorough consults, chat in the plan and decide modes | Fable 5.2 high (D-237) | the Claude plans → `claude-api` |
 | `recap` | captures | Opus 5.5 medium | the Claude plans → `codex` medium → `claude-api` |
 | `writer` | the text of every message to a person, from an agent's brief (`message_draft`, D-333) | Gemini 4 Hydrogen (the tier below Neon), thinking low, on `gemini-plan` (the owner's Google plan through agy, D-354) | `gemini-api` (the same model on the paid key) when Google refuses the plan; Gemini only, no Claude rung; a Writer error fails the call (D-333) |
-| `curator` | nightly memory and historical extraction | Opus 5.5 high | the Claude plans → `claude-api` |
+| `absorb` | structured historical extraction with Antigravity (D-393) | Gemini 4 Neon high | `gemini-plan` |
+| `curator` | nightly memory and historical extraction on installations without Antigravity | Opus 5.5 high | the Claude plans → `claude-api` |
 | `retrospective` | initial and monthly memory reviews (D-392) | GPT-6.2-sol high | `codex` (wait when unavailable) |
 | `mission` | missions (one row until the §10.2 profiles add `mission_<profile>`) | Opus 5.5 medium | the Claude plans → `codex` medium → `claude-api` |
 | `review` | cross-vendor review (rule `other_vendor`, D-309) | Codex high for Claude's missions; Opus 5.5 high for Codex's | Codex's: the Claude plans → `claude-api`; every such lane refused: waits (D-316) |

@@ -83,10 +83,13 @@ Then, as the script prints:
    1. **The OAuth client**, in the Google Cloud console (console.cloud.google.com) signed in with that account: create a
       project (for `work`, inside the company's organization); APIs & Services → Library: enable **Gmail API** and
       **Google Calendar API**; Google Auth Platform (the old "OAuth consent screen") → Get started: an app name
-      (`sbrain`), your address; **Audience**: `perso` **External**, then on the Audience page **Publish app** so it is
-      *In production* (a Testing app's refresh tokens die after 7 days, R14; an unverified app for your own use works,
-      Google shows "Google hasn't verified this app" once at login: Advanced → Go to sbrain); `work` **Internal** (no
-      expiry, no verification; only the organization's accounts can use it). Data Access: add the scopes
+      (`sbrain`) and support email. For the one-time Gmail import with an existing **External** app,
+      keep **Testing**, open **Audience → Test users → Add users**, save the personal address, and select
+      `.../auth/gmail.readonly` under **Data Access**. Use `--mail-readonly` at sign-in. Google expires
+      this authorization after seven days [R:[Google Auth Platform](https://support.google.com/cloud/answer/15549945)].
+      For ongoing personal sync, consider **Personal** when setting up a new project for its creator.
+      Existing External apps can finish Branding and publish separately. Use **Internal** for the Workspace
+      project where supported. For the full live Gmail and Calendar integration, add the scopes
       `.../auth/gmail.modify`, `.../auth/gmail.send`, `.../auth/calendar`. **Clients** → Create client → type
       **Desktop app** → Create → Download JSON.
    2. Copy each JSON to the VPS: `/etc/sbrain/creds/google-oauth-client` for `perso`,

@@ -151,8 +151,9 @@ PR's 0046 (the runner refuses a numbering gap).
 **Owner steps** (the full runbook is `deploy/README.md`, first install step 9):
 
 1. Google Cloud, personal account: a project; enable the Gmail API and the Google Calendar API; Google Auth Platform →
-   Audience **External**, then **Publish app** (In production: no 7-day expiry; Google shows "unverified app" once at
-   login: Advanced → continue); Clients → **Desktop app** → download the JSON →
+   Audience **External**. For the offline import, stay in **Testing** and add the personal address under
+   **Test users**. Use `--mail-readonly` at sign-in. See D-400 for the one-time import and the deploy
+   runbook for persistent sync. Choose **Clients → Desktop app** and download the JSON to
    `/etc/sbrain/creds/google-oauth-client` (`chgrp sbrain`, `chmod 0640`).
 2. Google Cloud, work account: a project in the company's organization; the same two APIs; Audience **Internal**;
    a Desktop app client → `/etc/sbrain/creds/google-oauth-client-work`. If the Workspace admin restricts third-party

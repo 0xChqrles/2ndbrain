@@ -99,6 +99,14 @@ function profilesAt(wt: string) {
   });
 }
 
+// D-397. A mention is anchored to a source, never to the author of that source.
+// It cannot select a recipient or participate in contact matching.
+function mentionAnchor(body: string): string | undefined {
+  const anchor = /^sbrain-mention: ([0-9a-f-]{36})\n# \S/i.exec(body)?.[1];
+  if (!anchor || !z.uuid().safeParse(anchor).success) return;
+  return body.split('\n').some((l) => l.split(' · evidence ')[1]?.split(' ').includes(anchor)) ? anchor : undefined;
+}
+
 /** The model edits one coherent profile per person. This also handles a new identifier
  * that connected two old files. Preserve both bodies until the curator distils them. */
 export function reconcileProfiles(wt: string, people: Map<string, Person>) {
@@ -108,7 +116,10 @@ export function reconcileProfiles(wt: string, people: Map<string, Person>) {
       rmSync(file);
       continue;
     }
-    if (!ids.length) throw new Error('person profile missing its entity binding');
+    if (!ids.length) {
+      if (!mentionAnchor(body)) throw new Error('person profile missing its entity binding or cited mention');
+      continue;
+    }
     const all = [...new Set(ids.flatMap((id) => people.get(id)?.ids ?? [id]))];
     const other = all.map((id) => seen.get(id)).find((p) => p !== undefined);
     const target = other ?? file;
@@ -153,6 +164,15 @@ export async function finishSynthesis(sql: Db, wt: string, paths: string[], peop
   // Existing links and unique contacts need no new citations. For new links, require
   // a direct owner source or evidence from each identity. A matching name is insufficient.
   for (const { ids: group, body } of profilesAt(wt)) {
+    if (!group.length) {
+      const anchor = mentionAnchor(body);
+      if (anchor) {
+        const [record] = await sql`SELECT id FROM events WHERE id=${anchor} AND erased_at IS NULL
+          UNION ALL SELECT id FROM messages WHERE id=${anchor} AND author='owner'`;
+        if (!record) throw new Error('unknown or erased relationship evidence');
+      }
+      continue;
+    }
     const accounts = new Set<Person>();
     for (const id of group) {
       const account = people.get(id);
@@ -180,12 +200,20 @@ export const synthesisPrompt = `
 Read .sbrain/observations.jsonl (historical candidates grouped across sources) and .sbrain/people.json (identities).
 Compare observations with today's evidence, prior knowledge and each other. An empty input is fine. Keep only
 understanding that changes a future decision, recommendation or interaction. Omit isolated requests, boilerplate,
-inventories and chronology. Combine repeated evidence into one useful statement, cite event ids, qualify inferences,
+inventories and undigested transcripts. Combine repeated evidence into one useful statement, cite event ids, qualify inferences,
 and replace stale claims. A past project or question does not establish a current priority or a preference.
 Use USER.md for lasting identity and preferences under "## Essentials". Put current priorities in MEMORY.md "## Now".
 Keep focused topic or project files only for material with independent use. Archive stale detail under archive/.
 For relationships, each directory entry is one person across all its apps. Check existing files by id before creating.
-Write a people/<slug>.md only for a meaningful relationship. Start with one "sbrain-entity: <uuid>" line per
+Consider close people mentioned in notes, AI chats or other conversations even if they have no sender account.
+For a significant relationship preserve the texture of shared life, routines, formative experiences, changes,
+and the latest known situation. Give each distinct memory its own dated, cited line. Separate feelings, drafts,
+and attributed statements from events. Keep older context searchable under separate ## headings in the same file.
+For substantial profiles put a short practical summary for incoming messages and drafting under "## Essentials".
+For a person known only by mention, use a single people/<slug>.md with first line "sbrain-mention: <uuid>"
+(the event or owner message cited on a line ending " · evidence <uuid>"), then "# Name". Check these files too.
+Never bind the author of a mention to its subject. Only replace that marker in place with a verified account
+when explicit evidence resolves the identity. Do not duplicate the file. For verified contacts, start with one "sbrain-entity: <uuid>" line per
 linked account, followed by the title and a synthesis. Preserve bindings. Only join separate entries when explicit
 evidence establishes the same person (cite full event UUIDs from each account or a direct owner statement in the body). Shared names alone are ambiguous. Leave uncertain links out and use
 "## To check" if resolving one matters. Omit bots, casual senders and placeholders. Distinguish shared accounts.

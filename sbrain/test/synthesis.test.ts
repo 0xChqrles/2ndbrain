@@ -9,7 +9,7 @@ import { loadWorld, seedWorld } from '../src/orch/world.js';
 import { gateRegistry } from '../src/gate/actions.js';
 import { ensureKnowledgeRepo, findPersonFile } from '../src/harness/knowledge.js';
 import { curatorStage, curatorTick } from '../src/orch/curator.js';
-import { compactEvidence } from '../src/orch/knowledge.js';
+import { compactEvidence, recipientContext } from '../src/orch/knowledge.js';
 import { buildPack } from '../src/orch/pack.js';
 import { directory, finishSynthesis, groupPeople, stageObservations } from '../src/orch/synthesis.js';
 import type { OrchDeps } from '../src/orch/support.js';
@@ -28,6 +28,15 @@ it('shortens only generated citation lists for the automatic context', () => {
   const compact = compactEvidence(body + single);
   expect(compact).toBe('sbrain-entity: ' + a + '\n- [unverified] Change · evidence ' + a + ' (+2 in file)' + single);
   expect(compactEvidence(compact)).toBe(compact);
+});
+
+it('uses the practical summary for routine replies while retaining legacy profiles', () => {
+  const header = 'sbrain-entity: ' + wa.id + '\n# Jo';
+  const details = '\n\n## History\nA trip to Paris.';
+  const summary = header + '\n\n## Essentials\nGarden co-founder.';
+  expect(recipientContext(summary + details)).toBe(summary);
+  expect(recipientContext(header + details)).toBe(header + details);
+  expect(recipientContext(header + '\n## Essentials' + details)).toContain('Paris');
 });
 
 it('links unique provider identifiers across apps and accepts explicit transitive links, never names', () => {
@@ -76,6 +85,14 @@ describe.skipIf(!TEST_DB_URL)('cross-source synthesis', () => {
   afterEach(async () => {
     await db.drop();
     rmSync(root, { recursive: true, force: true });
+  });
+
+  it('requires a real source for a person known by mention alone', async () => {
+    const id = randomUUID();
+    writeFileSync(path('people/sam.md'), `sbrain-mention: ${id}\n# Sam\n- Met at the garden · evidence ${id}\n`);
+    await expect(finishSynthesis(db.sql, dir, [], await directory(db.sql))).rejects.toThrow('relationship evidence');
+    writeFileSync(path('people/sam.md'), `sbrain-mention: ${id}\n# Sam\n- Uncited\n`);
+    await expect(finishSynthesis(db.sql, dir, [], await directory(db.sql))).rejects.toThrow('cited mention');
   });
 
   it('rejects a same-name link with a fabricated citation', async () => {

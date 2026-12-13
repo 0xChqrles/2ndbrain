@@ -4,6 +4,7 @@
 //   `msg:<peer>`   the newest message id swept from one chat's history.
 // Live updates never move a cursor, so whatever arrived while disconnected is always swept. Normalizing is orch's.
 
+import { setTimeout as sleep } from 'node:timers/promises';
 import { z } from 'zod';
 import type { Db, Sql } from '../../core/db.js';
 import { insertAttachments, maxBytesFromScope, prepareAttachments, type PreparedAttachment } from '../attachments.js';
@@ -160,6 +161,7 @@ export interface HistorySweepOptions {
   now: Date;
   /** How far back the first sweep of a chat reaches; absent (the default since D-321): the whole history. */
   backfillMs?: number;
+  signal?: AbortSignal;
   pageSize?: number; // default 100 (Telegram's maximum)
 }
 
@@ -171,8 +173,8 @@ export interface HistorySweepResult extends StoreResult {
 
 /**
  * Per-chat history reconciliation: for each chat in scope with messages newer than its `msg:<peer>` cursor, fetch
- * them (`messages.getHistory` with min_id), store them and advance the cursor in the same transaction, only after
- * a complete fetch. Covers supergroups and channels, which getDifference does not. Known limit: an edit to a message
+ * them (`messages.getHistory` with min_id), durably store each page and advance the cursor only with the final page.
+ * A repeated page is harmless (D-396). Covers supergroups and channels, which getDifference does not. Known limit: an edit to a message
  * older than the cursor is only seen live or through getDifference.
  */
 export async function sweepHistory(sql: Sql, src: TelegramSource, api: TelegramApi, opts: HistorySweepOptions): Promise<HistorySweepResult> {
@@ -181,6 +183,7 @@ export async function sweepHistory(sql: Sql, src: TelegramSource, api: TelegramA
   const limit = opts.pageSize ?? 100;
 
   for (const d of await api.dialogs()) {
+    opts.signal?.throwIfAborted();
     if (!inScope(src.scope, d.chat)) continue;
     result.chats++;
     try {
@@ -188,13 +191,24 @@ export async function sweepHistory(sql: Sql, src: TelegramSource, api: TelegramA
       const cur = curText === null ? null : Number(curText);
       if (cur !== null && d.topMessage <= cur) continue;
 
-      const items: TgItem[] = [];
       let newest = cur ?? 0;
       let complete = false;
       let offsetId = 0;
-      for (;;) { // no page cap (D-321): until a short page or the backfill override's start
+      for (;;) {
+        opts.signal?.throwIfAborted();
+        const items: TgItem[] = [];
         const before = offsetId;
-        const batch = await api.history(d.chat.peer, { minId: cur ?? 0, offsetId, limit });
+        let batch: TgItem[];
+        try {
+          batch = await api.history(d.chat.peer, { minId: cur ?? 0, offsetId, limit });
+        } catch (err) {
+          // A wait longer than mtcute sleeps internally is also cached across peers.
+          // Honour it here, then continue this page instead of failing every later chat.
+          const seconds = err instanceof Error ? /\bFLOOD_(?:PREMIUM_)?WAIT_(\d+)\b/.exec(err.message)?.[1] : undefined;
+          if (!seconds) throw err;
+          await sleep(Math.max(1, Number(seconds)) * 1000, undefined, { signal: opts.signal });
+          continue;
+        }
         let reachedOld = false;
         for (const it of batch) {
           const m = it.message as { id?: unknown; date?: unknown };
@@ -204,19 +218,19 @@ export async function sweepHistory(sql: Sql, src: TelegramSource, api: TelegramA
           if (cur === null && oldest !== null && m.date < oldest) reachedOld = true; // an owner-set backfill window
           else items.push(it);
         }
-        if (batch.length < limit || reachedOld) {
-          complete = true;
-          break;
-        }
-        if (offsetId === before) break; // a full page that did not move back: incomplete, retried next sweep
+        // A short page may be a filtered slice. Finish at the lower bound or an empty page.
+        complete = reachedOld || batch.length === 0 || offsetId === (cur ?? 0) + 1;
+        opts.signal?.throwIfAborted();
+        const r = await storeItems(sql, src, items, 'history',
+          complete && newest > (cur ?? 0) ? { key: historyCursorKey(d.chat.peer), value: String(newest), monotonic: true } : undefined);
+        result.stored += r.stored;
+        result.duplicates += r.duplicates;
+        result.skipped += r.skipped;
+        if (complete || offsetId === before) break;
       }
-      const r = await storeItems(sql, src, items, 'history',
-        complete && newest > (cur ?? 0) ? { key: historyCursorKey(d.chat.peer), value: String(newest), monotonic: true } : undefined);
-      result.stored += r.stored;
-      result.duplicates += r.duplicates;
-      result.skipped += r.skipped;
       if (!complete) result.incomplete.push(d.chat.peer);
     } catch {
+      opts.signal?.throwIfAborted();
       result.incomplete.push(d.chat.peer); // one bad chat never blocks the others
     }
   }

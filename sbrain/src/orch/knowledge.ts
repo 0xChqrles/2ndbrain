@@ -68,6 +68,15 @@ export function compactEvidence(body: string): string {
     });
 }
 
+// An explicit Essentials section keeps a detailed history out of routine replies.
+// Full profiles remain available on owner mention, search and explicit reads.
+export function recipientContext(body: string): string {
+  const sections = splitSections(body);
+  const essentials = sections.find((s) => s.heading === 'Essentials');
+  if (!essentials || !essentials.text.includes('\n')) return compactEvidence(body);
+  return compactEvidence(sections.filter((s) => s.section === 0 || s === essentials).map((s) => s.text).join('\n\n'));
+}
+
 /** `project:<slug>` for a file under `projects/<slug>/`, else `main` (MEMORY.md §8.7). */
 export function fileScope(path: string): string {
   const m = PROJECT_RE.exec(path);

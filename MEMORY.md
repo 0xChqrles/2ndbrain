@@ -37,7 +37,7 @@ knowledge/
   STYLE.md                # the owner's writing voice, for the Writer
   journal/YYYY/YYYY-MM-DD.md  # sleep, created for days with evidence (D-388)
   notes/YYYY-MM-DD/<thread|mission|inbound>-<id>.md   # daily notes, one file per session
-  people/<name>.md        # one profile per known person, one leading sbrain-entity line per linked account
+  people/<name>.md        # one profile per known person, linked accounts or a cited mention (D-397)
   archive/                 # searchable supporting detail outside the default pack
   .observations/           # cited import candidates awaiting synthesis (D-390)
   topics/<topic>.md       # durable topic files (work areas, personal areas, decisions, open questions)
@@ -303,6 +303,14 @@ The 24-hour delay on directives confirmed from Telegram and the `clean_chain` re
   owner statement or evidence from each identity. Code checks the ids and the source authors, and the curator
   judges the meaning [UNVERIFIED]. Omit uncertain matches. Reconcile duplicate bindings before commit and drop
   empty stubs. The sender context and Writer resolve the same profile across apps.
+- **People known through mentions (D-397).** Preserve distinct dated memories of shared life, changes,
+  communication and the last known situation. Distinguish the speaker from the subject. A profile without
+  a verified messaging identity starts with `sbrain-mention: <uuid>`, then `# Name`. The ID must occur in a
+  citation and identify a non-erased event or an owner message. Such a profile is searchable and cannot select
+  a sender or recipient. On explicit identification, replace the marker with verified entity lines in place.
+  An explicit nonempty `## Essentials` in a detailed profile selects the opening and summary for inbound
+  packs and the Writer. Without one, they receive the full profile. An owner mention can recall the full file.
+  Check existing files first. The standalone initial review keeps ambiguous same-title mentions in its report.
 - **Historical and monthly retrospective (D-392).** Schedule the initial pass with `sbrain absorb retrospective`.
   It keeps ordinary archive extraction and style jobs intact. A snapshot of older reads from before D-390 and
   recent routed conversation evidence gets memory-only replay, by source. Consider the latest non-erased
@@ -436,6 +444,11 @@ strong raw-history retrieval [R:stack-pivot]. The retrieval eval (§8.9) decides
   frozen pack, not recalled on an earlier turn, not one of the thread's own turns; up to the default 10) as a
   `<recalled>` block in the user turn, after the live tail (ARCHITECTURE §5.3). The ids shown are recorded in the run's
   `context_manifest.recalled`. The agent still calls `memory_search` and reads `knowledge/` for anything else.
+- **Named people on main owner turns (D-397).** With daily context, a whole profile title in the owner's
+  message also recalls that file with compact evidence. Ignore case and accents, skip duplicate titles and
+  prefer a longer matching title over its substring. The file follows the ordinary session scope. Track
+  content hashes in the thread to avoid reinserting unchanged profiles. Fresh sessions receive the current
+  matches. Names never establish account links.
 - (v1.1) All agent retrieval ran under an RLS role keyed on the session's grants. Removed (D-245).
 
 ### 8.7 Scope ranking (replaces ACL enforcement)

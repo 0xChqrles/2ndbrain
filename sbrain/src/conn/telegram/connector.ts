@@ -65,7 +65,7 @@ async function run(deps: TelegramConnectorDeps): Promise<void> {
       lastStart = Date.now();
       try {
         const d = await sweepDifference(deps.sql, src, deps.api);
-        const h = await sweepHistory(deps.sql, src, deps.api, { now: now(), ...(deps.backfillMs ? { backfillMs: deps.backfillMs } : {}) });
+        const h = await sweepHistory(deps.sql, src, deps.api, { now: now(), signal: deps.signal, ...(deps.backfillMs ? { backfillMs: deps.backfillMs } : {}) });
         deps.log.info('telegram sweep', { difference_pages: d.pages, chats: h.chats, stored: d.stored + h.stored,
           duplicates: d.duplicates + h.duplicates, incomplete: h.incomplete.length });
       } catch (err) {

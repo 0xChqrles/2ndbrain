@@ -6,9 +6,10 @@
 // into the run's `context_manifest.recalled`. Nothing to recall: no block.
 
 import { activeJournal, experienceBlock, experiences, localDate } from './day.js';
+import { compactEvidence } from './knowledge.js';
 import { sha256 } from '../core/hash.js';
 import type { Db } from '../core/db.js';
-import { MEMORY_SEARCH_DEFAULT, memorySearch, sessionScope, type MemoryHit } from '../gate/memory.js';
+import { MEMORY_SEARCH_DEFAULT, memoryGetFile, memorySearch, sessionScope, type MemoryHit } from '../gate/memory.js';
 
 /** Hits shown per turn: memory_search's default (a tuning default; the agent asks memory_search for more). */
 export const RECALL_HITS = MEMORY_SEARCH_DEFAULT;
@@ -91,6 +92,31 @@ export async function recalledInThread(sql: Db, i: { threadId: string; agentId: 
   return rows.map((r) => r.id);
 }
 
+// D-397. Match whole profile titles in the owner's words. This is a retrieval
+// cue only. It never binds accounts, picks a recipient or creates an identity.
+const words = (s: string) => s.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().match(/[\p{L}\p{N}]+/gu)?.join(' ') ?? '';
+
+export async function namedProfiles(sql: Db, domain: string, text: string) {
+  const cue = ' ' + words(text) + ' ';
+  const titles = await sql<{ path: string; title: string }[]>`
+    SELECT path, substring(text from '(?n)^# ([^\n]+)') AS title
+    FROM knowledge_files WHERE section=0 AND path LIKE 'people/%' ORDER BY path`;
+  const matches = new Map<string, string | null>();
+  for (const row of titles) {
+    const name = words(row.title ?? '');
+    if (name && cue.includes(' ' + name + ' ')) matches.set(name, matches.has(name) ? null : row.path);
+  }
+  const profiles = [];
+  for (const [name, path] of matches) {
+    if (!path || [...matches.keys()].some((n) => n !== name && (' ' + n + ' ').includes(' ' + name + ' '))) continue;
+    const file = await memoryGetFile(sql, sessionScope({ agentId: 'main', domain }), path);
+    if (!file) continue;
+    profiles.push({ path, id: 'profile:' + path + ':' + sha256(file.text).toString('hex'),
+      text: '[file ' + path + ']\n' + compactEvidence(file.text) });
+  }
+  return profiles;
+}
+
 /** An owner turn's recall: the thread's earlier recalls and its pack left out (P9). */
 export async function turnRecall(sql: Db, i: { threadId: string; agentId: string; domain: string; messageId: string; text: string;
   pack: readonly string[]; clock?: { now: Date; zone: string } }): Promise<Recall> {
@@ -110,12 +136,15 @@ export async function turnRecall(sql: Db, i: { threadId: string; agentId: string
   const key = (j: { id: string; text: string }) => `active:${day}:${j.id}:${sha256(j.text).toString('hex')}`;
   const fresh = events.filter((x) => !seen.has(`today:${x.id}`));
   const updates = journal.filter((j) => !seen.has(key(j)));
+  const profiles = (await namedProfiles(sql, i.domain, i.text)).filter((p) => !i.pack.includes(p.path));
+  const newlyNamed = profiles.filter((p) => !seen.has(p.id));
   const hits = await recallFor(sql, { ...scope, seen,
-    pack: [...i.pack, ...events.map((x) => x.id), ...journal.map((x) => x.id)] });
-  const block = (rows: typeof events, entries: typeof journal) => [
+    pack: [...i.pack, ...profiles.map((p) => p.path), ...events.map((x) => x.id), ...journal.map((x) => x.id)] });
+  const block = (rows: typeof events, entries: typeof journal, people: typeof profiles) => [
+    people.length ? ['<profiles>', ...people.map((p) => p.text), '</profiles>'].join('\n') : '',
     entries.length ? ['<journal>', ...entries.map((j) => `[${j.id}] ${j.text}`), '</journal>'].join('\n') : '',
     experienceBlock(rows, zone), hits.block,
   ].filter(Boolean).join('\n\n');
-  return { block: block(fresh, updates), freshBlock: block(events, journal),
-    ids: [...hits.ids, ...fresh.map((x) => `today:${x.id}`), ...updates.map(key)] };
+  return { block: block(fresh, updates, newlyNamed), freshBlock: block(events, journal, profiles),
+    ids: [...hits.ids, ...newlyNamed.map((p) => p.id), ...fresh.map((x) => `today:${x.id}`), ...updates.map(key)] };
 }

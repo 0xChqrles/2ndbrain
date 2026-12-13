@@ -3,7 +3,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { profileIds } from '../harness/knowledge.js';
+import { personSlug, profileIds } from '../harness/knowledge.js';
 import type { StepEngine } from '../runner/engine.js';
 import type { StepAuth } from './ports.js';
 import type { Person } from './synthesis.js';
@@ -37,7 +37,12 @@ Every finding goes in the retrospective. For topic, reuse a short descriptive ti
 For person, title is the person's name. Use people only for person, with the integer directory numbers
 of that person. Each directory entry already unifies its accounts. Merge entries only with explicit
 cross-account evidence from both sides. A matching name is insufficient. Omit uncertain links,
-incidental contacts, bots and placeholders. Write one coherent profile per person. Use [] for people
+incidental contacts, bots and placeholders. Review relationships separately. Preserve distinct dated findings
+about shared life, rituals, turning points, communication and current boundaries for important people.
+Use repeated person findings with the same verified directory numbers for distinct memories. For a significant
+person known only through mentions in notes or conversations, use section person with people [] and one rich
+finding with a unique, descriptive title. Never use the speaker's account for the person discussed. Check existing
+profiles and keep ambiguous matches in history. Use [] for people
 elsewhere. Do not put reference numbers or citations inside the text. Return only the requested JSON.`;
 
 function entries(wt: string, dir: string) {
@@ -93,6 +98,10 @@ export async function neonReview(wt: string, people: Map<string, Person>, engine
   const edits = new Map<string, Map<string, string[]>>();
   const files = new Map<string, string>();
   for (const p of profiles) for (const id of profileIds(read(p))) files.set(id, p);
+  const mentions = new Map<string, string>();
+  // A name collision is a reason to defer to the report, never permission to join two people.
+  const occupied = new Set([...profiles.map((p) => /^# (.+)$/m.exec(read(p))?.[1] ?? ''),
+    ...result.output.findings.filter((f) => f.section === 'person' && f.people.length).map((f) => f.title)].map(personSlug));
   const bindings = new Map<string, Set<string>>();
   const titles = new Map<string, string>();
   const findings = result.output.findings.map((item) => {
@@ -127,7 +136,17 @@ export async function neonReview(wt: string, people: Map<string, Person>, engine
           if (!person) throw new Error('unknown review person');
           return person.ids;
         });
-        if (!ids.length || !title) throw new Error('unbound relationship');
+        if (!title) throw new Error('missing relationship title');
+        if (!ids.length) {
+          const slug = personSlug(title);
+          file = 'people/' + slug + '.md';
+          if (occupied.has(slug) || existsSync(join(wt, file))) return finding;
+          occupied.add(slug);
+          mentions.set(file, evidence[0]!);
+          titles.set(file, title);
+          section = 'Relationship';
+          break;
+        }
         file = ids.map((id) => files.get(id)).find(Boolean) ?? 'people/' + ids[0] + '.md';
         const linked = bindings.get(file) ?? new Set<string>();
         for (const id of ids) { linked.add(id); files.set(id, file); }
@@ -148,6 +167,8 @@ export async function neonReview(wt: string, people: Map<string, Person>, engine
   for (const [file, sections] of edits) {
     const target = join(wt, file);
     let body = existsSync(target) ? read(file) : '# ' + (titles.get(file) ?? file) + '\n';
+    const anchor = mentions.get(file);
+    if (anchor) body = 'sbrain-mention: ' + anchor + '\n' + body;
     const linked = bindings.get(file);
     if (linked) {
       const prior = profileIds(body);

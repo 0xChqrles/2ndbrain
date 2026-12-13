@@ -38,7 +38,7 @@ import { activeJournal, experienceBlock, experiences, JOURNAL, localDate, shiftD
 import { profileIds } from '../harness/knowledge.js';
 import { directory } from './synthesis.js';
 import { stoppedInbound } from './heartbeat.js';
-import { compactEvidence, git, indexable, readBlobs, splitSections } from './knowledge.js';
+import { compactEvidence, git, indexable, readBlobs, recipientContext, splitSections } from './knowledge.js';
 
 export { localDate } from './day.js';
 
@@ -278,7 +278,7 @@ export async function buildPack(deps: PackDeps, i: { agentId: string; threadId?:
     const path = tree.paths.find((p) => p.startsWith('people/')
       && profileIds(tree.files.get(p) ?? '').some((x) => ids.includes(x)));
     if (path !== undefined) {
-      b.parts.push(block('person', ` path="${path}" sender="true"`, compactEvidence(tree.files.get(path) ?? '')));
+      b.parts.push(block('person', ` path="${path}" sender="true"`, recipientContext(tree.files.get(path) ?? '')));
       b.items.push(path);
     }
   }

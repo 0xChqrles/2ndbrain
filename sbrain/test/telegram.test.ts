@@ -335,6 +335,35 @@ describe.skipIf(!TEST_DB_URL)('Telegram ingestion (live database)', () => {
     expect(await cursor(historyCursorKey(ALEX.peer))).toBe('2');
   });
 
+  it('persists partial pages, waits at the same offset and advances only on completion', async () => {
+    const f = new FakeTelegram();
+    f.chats = [{ chat: ALEX, messages: [2, 4, 9].map((id) => msgItem(ALEX, id, 1796115600)) }];
+    const read = f.history.bind(f);
+    let waited = false;
+    f.history = async (peer, o) => {
+      if (o.offsetId === 9 && !waited) {
+        waited = true;
+        throw new Error('Telegram API error 420: FLOOD_WAIT_1');
+      }
+      if (o.offsetId === 4) throw new Error('disconnected');
+      return read(peer, { ...o, limit: 1 });
+    };
+    expect(await sweepHistory(db.sql, SRC, f, { now: NOW })).toMatchObject({ stored: 2, incomplete: [ALEX.peer] });
+    expect(waited).toBe(true);
+    expect(await cursor(historyCursorKey(ALEX.peer))).toBeNull();
+    f.history = read;
+    expect(await sweepHistory(db.sql, SRC, f, { now: NOW })).toMatchObject({ stored: 1, duplicates: 2, incomplete: [] });
+    expect(await cursor(historyCursorKey(ALEX.peer))).toBe('9');
+    f.chats[0]!.messages.push(msgItem(ALEX, 10, 1796115650));
+    const abort = new AbortController();
+    f.history = async () => {
+      abort.abort();
+      throw new Error('FLOOD_WAIT_90');
+    };
+    await expect(sweepHistory(db.sql, SRC, f, { now: NOW, signal: abort.signal })).rejects.toThrow();
+    expect(await cursor(historyCursorKey(ALEX.peer))).toBe('9');
+  });
+
   it('the connector loop: sweeps at start and on gaps, stores live messages, disconnects on abort', async () => {
     const f = new FakeTelegram();
     const recent = Math.floor(NOW.getTime() / 1000) - 3_600;

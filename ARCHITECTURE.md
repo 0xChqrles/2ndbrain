@@ -457,6 +457,10 @@ connector ─▶ raw_inbound ─▶ normalize ─▶ events ─▶ route-rules �
   cap), archived Slack channels and Telegram broadcast channels are read (a Telegram `exclude` list stays the owner's
   tool), and attachments are downloaded whole (no size cap unless the owner sets `scope.attachments_max_bytes`) with
   their text passed whole.
+  Telegram history pages are stored individually (D-396). A provider flood wait suspends the current page
+  until Telegram allows the next read or the connector stops. A short page may reflect filtering. Only an
+  empty page, the lower message bound or the configured start completes the chat and advances its cursor.
+  An interrupted sweep can re-read stored pages using the existing per-version deduplication key.
 - Push is a latency optimization; every source has a cursor-based reconciliation sweep [R:comms].
 
 ### 7.2 Sources

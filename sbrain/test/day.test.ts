@@ -19,7 +19,7 @@ import { curatorStage, curatorTick } from '../src/orch/curator.js';
 import { activeJournal, dayBounds, experiences, localDate } from '../src/orch/day.js';
 import { buildPack } from '../src/orch/pack.js';
 import type { QReadEvent } from '../src/orch/ports.js';
-import { turnRecall } from '../src/orch/recall.js';
+import { namedProfiles, turnRecall } from '../src/orch/recall.js';
 import { createLanePicker } from '../src/llmproxy/picker.js';
 import { defaultModels } from '../src/runner/models.js';
 import { lastReview, nextMonth, scheduleRetrospective, waitForHistory } from '../src/orch/retrospective.js';
@@ -124,13 +124,24 @@ describe.skipIf(!TEST_DB_URL)('daily memory through the real pipeline, PostgreSQ
       const item = { section: 'now', text: 'Garden meetings on Mondays', title: '', inferred: false,
         people: [], evidence: [++calls === 1 ? 80 : 1] };
       return { output: spec.output.parse({ findings: [item, { ...item, section: 'person',
-        people: observations[0]![4], title: 'Alex' }, { ...item, section: 'topic', title: 'Garden', inferred: true }] }) };
+        people: observations[0]![4], title: 'Alex' }, { ...item, section: 'person', title: 'Sam', text: 'Sam co-founded the garden.' },
+        { ...item, section: 'person', title: 'Alex', text: 'Ambiguous namesake.' }, { ...item, section: 'topic', title: 'Garden', inferred: true }] }) };
     } };
     await expect(curatorStage(deps, { root: 'root', date: day, retrospective: 'initial' })).rejects.toThrow('unknown review citation');
     expect(await lastReview(dir, 'HEAD')).toBeUndefined();
     expect(await reviewOnce(deps)).toBe(0);
     expect(await reviewOnce(deps)).toBe(0);
     expect(calls).toBe(2);
+    const mention = readFileSync(join(dir, 'people/sam.md'), 'utf8');
+    expect(mention).toContain(`sbrain-mention: ${id}\n# Sam`);
+    expect(mention).not.toContain('sbrain-entity:');
+    const named = await namedProfiles(db.sql, 'synthetic', 'Do you remember Sám?');
+    expect(named.map((p) => p.path)).toEqual(['people/sam.md']);
+    expect(named[0]?.text).toContain('co-founded');
+    expect(await namedProfiles(db.sql, 'synthetic', 'Same garden?')).toEqual([]);
+    await db.sql`UPDATE knowledge_files SET text='# Sam' WHERE path LIKE 'people/%' AND section=0`;
+    expect(await namedProfiles(db.sql, 'synthetic', 'Sam')).toEqual([]);
+    expect(existsSync(join(dir, 'people/alex.md'))).toBe(false);
     expect(await db.sql`SELECT job_key FROM jobs WHERE task='curator' AND status='queued'`).toEqual([{ job_key: 'older' }]);
     expect(readFileSync(join(dir, 'MEMORY.md'), 'utf8')).toContain('Garden meetings on Mondays');
     expect(readFileSync(join(dir, 'topics/garden.md'), 'utf8')).toContain('[unverified]');

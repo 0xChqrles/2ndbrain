@@ -15,6 +15,7 @@ import { commitPaths, gitOrThrow, readBlobs } from './knowledge.js';
 import { reviewArchive } from './neon-review.js';
 import { compareRecall, rebuildConfig } from './rebuild-eval.js';
 import { extractPage, extractionPages, replayRecords, type Observation } from './rebuild-history.js';
+import { selectMail } from './rebuild-mail.js';
 import { buildPairs } from './rebuild-pairs.js';
 import { buildPeople } from './rebuild-people.js';
 import { pairFile } from './relationships.js';
@@ -64,7 +65,11 @@ export async function rebuild(deps: OrchDeps, signal: AbortSignal) {
   const paths = (await git('ls-tree', '-r', '-z', '--name-only', base)).split('\0');
   const previous = await readBlobs(live, base, paths.filter((p) => /^people\/[^/]+\.md$/.test(p)));
   const people = await directory(sql, [...previous.values()].map(profileIds));
-  const records = await replayRecords(sql, config.broadcasts);
+  const snapshot = await replayRecords(sql, config.broadcasts);
+  // A completely filtered mailbox is still a present source. Check import
+  // completeness against the snapshot before selection.
+  const available = new Map(snapshot.map((r) => [r.source, r.connector]));
+  const { records, counts } = selectMail(snapshot, config.mail);
   if (!records.length) throw new Error('no archive records');
   const core = await readBlobs(live, base, ['USER.md', 'STYLE.md', 'MEMORY.md']);
   for (const [path, body] of core) {
@@ -75,7 +80,8 @@ export async function rebuild(deps: OrchDeps, signal: AbortSignal) {
   const pages = extractionPages(records, people, corrections);
   const totals = Object.fromEntries([...Map.groupBy(records, (r) => r.source)].map(([key, rows]) => [key, rows.length]));
   const status = (state: object) => {
-    writeFileSync(join(root, 'status.tmp'), JSON.stringify({ base, totals, pages: pages.length, ...state }));
+    writeFileSync(join(root, 'status.tmp'), JSON.stringify({ base, totals, mail: config.mail, mailCounts: counts,
+      pages: pages.length, ...state }));
     renameSync(join(root, 'status.tmp'), join(root, 'status.json'));
   };
   const observations: Observation[] = [];
@@ -88,7 +94,7 @@ export async function rebuild(deps: OrchDeps, signal: AbortSignal) {
   if (!observations.length) throw new Error('no supported observations');
   const completeMail = await sql<{ id: string }[]>`SELECT id FROM sources s WHERE connector='gmail'
     AND EXISTS (SELECT 1 FROM source_cursors c WHERE c.source_id=s.id AND c.cursor_key IN ('_import_done','rebuild:mail'))`;
-  const missing = config.requiredSources.filter((s) => !totals[s] || (records.some((r) => r.source === s && r.connector === 'gmail')
+  const missing = config.requiredSources.filter((s) => !available.has(s) || (available.get(s) === 'gmail'
     && !completeMail.some((m) => m.id === s)));
   if (missing.length) {
     status({ phase: 'awaiting sources', observations: observations.length, missing, complete: pages.length });

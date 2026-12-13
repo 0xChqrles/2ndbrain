@@ -15,6 +15,7 @@ const question = z.object({
 });
 export const rebuildConfig = z.object({
   broadcasts: z.boolean(),
+  mail: z.enum(['all', 'selective', 'correspondence']).default('all'),
   requiredSources: z.array(z.string().min(1)).default([]),
   questions: z.array(question.extend({ path: profile })).min(1),
   relationships: z.array(question.extend({ pair: z.tuple([profile, profile]) })).default([]),

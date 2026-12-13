@@ -8,6 +8,7 @@ import type { Person } from './synthesis.js';
 export interface RecordRow {
   id: string; at: Date; source: string; connector: string; note: string | null;
   thread: string; title: string | null; kind: string; author: string | null;
+  mailLabels?: string[] | null; mailSender?: string | null;
   speaker: string | null; origin: string; direction: string; forwarded: boolean; text: string;
 }
 
@@ -18,6 +19,9 @@ export async function replayRecords(sql: Db, broadcasts: boolean) {
       CASE WHEN s.connector='bear' THEN concat('[bear ', n.result->'document'->>'note_id', '] ',
         n.result->'document'->>'location', ' ', n.result->'document'->>'title')
         ELSE n.result->'conversation'->>'title' END AS title,
+      CASE WHEN s.connector='gmail' THEN (SELECT raw.payload->'message'->'labelIds' FROM raw_inbound raw
+        WHERE raw.id=e.raw_id) END AS "mailLabels",
+      CASE WHEN s.connector='gmail' THEN n.result->'author'->>'id' END AS "mailSender",
       n.result->'conversation'->>'type' AS kind, e.author_id AS author, n.result->>'author_name' AS speaker,
       e.origin, e.direction, (n.result->>'forwarded') IS NOT NULL AS forwarded, e.text
     FROM events e JOIN sources s ON s.id=e.source_id

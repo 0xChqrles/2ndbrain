@@ -151,6 +151,11 @@ Add `"requiredSources":["apple-messages","perso-mail"]` to the private checks fi
 If a required source is missing or mail intake is incomplete, extraction can finish and the command exits
 75 before synthesis. Re-run after import to incorporate new records and reuse matching pages.
 
+Set `"mail":"selective"` in the same file to focus Gmail replay on correspondence and likely durable
+records such as bookings and contracts. Use `"mail":"correspondence"` to omit the exception for those
+records, or `"mail":"all"` (default) to replay every eligible message. Both filters use deterministic
+rules and can miss relevant mail. Inspect `mailCounts` in the status file. The originals remain searchable.
+
 For Instagram, export Messages for all time as JSON and pass all ZIPs together. With serve stopped,
 run `sudo sbrain history instagram '<owner display name>' <zip…> --dry-run` and check outgoing coverage.
 Use the exact participant name from the archive. Run again without `--dry-run` to ingest and route the

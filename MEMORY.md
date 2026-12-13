@@ -381,6 +381,15 @@ The 24-hour delay on directives confirmed from Telegram and the `clean_chain` re
   Naming both profiles recalls their shared history, independently of prior previews. Private rebuild checks
   can include `relationships` entries with `question`, `pair` (two profile paths), `expected` and optional
   `absent` terms. Score the recalled pair file alone. [UNVERIFIED] Semantic accuracy and historical coverage.
+- **Mail in offline reconstruction (D-403).** The private rebuild setting `mail` defaults to `all` eligible
+  messages. Both `selective` and `correspondence` retain outgoing mail, incoming replies within the
+  same mailbox and thread, starred mail and likely direct correspondence. Skip recognizable incoming
+  access codes and sign-in messages first. In `selective` also retain likely travel, appointment,
+  contract and other significant records based on English and French subjects. Skip remaining bulk
+  and automated mail using category, sender and unsubscribe cues. Apply before building archive pages,
+  profiles and pair evidence. Preserve searchable originals and ordinary routing. Track counts per
+  selection reason. Use the unfiltered snapshot to check source readiness. [UNVERIFIED] Accuracy of
+  category and text cues, especially outside English and French.
 - **Evidence in automatic context (D-395).** For standing files added to new packs, the inbound sender
   profile, and the Writer's style and recipient inputs, replace a trailing list of evidence UUIDs with the
   first UUID and the number of others in the file. The stored files, search index and explicit file reads

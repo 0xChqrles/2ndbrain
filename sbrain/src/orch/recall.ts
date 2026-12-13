@@ -103,12 +103,17 @@ export async function namedProfiles(sql: Db, domain: string, text: string) {
     FROM knowledge_files WHERE section=0 AND path LIKE 'people/%' ORDER BY path`;
   const matches = new Map<string, string | null>();
   for (const row of titles) {
-    const name = words(row.title ?? '');
-    if (name && cue.includes(' ' + name + ' ')) matches.set(name, matches.has(name) ? null : row.path);
+    const title = row.title ?? '';
+    // A profile may record a familiar nickname in parentheses. Resolve each
+    // spelling independently and suppress ambiguous cues across profiles.
+    const alias = /^(.+?)\s+\(([^()]+)\)$/.exec(title);
+    for (const name of new Set((alias ? [alias[1]!, alias[2]!] : [title]).map(words))) {
+      if (name && cue.includes(' ' + name + ' ')) matches.set(name, matches.has(name) ? null : row.path);
+    }
   }
-  const profiles = [];
+  const profiles: { path: string; id: string; text: string }[] = [];
   for (const [name, path] of matches) {
-    if (!path || [...matches.keys()].some((n) => n !== name && (' ' + n + ' ').includes(' ' + name + ' '))) continue;
+    if (!path || profiles.some((p) => p.path === path) || [...matches.keys()].some((n) => n !== name && (' ' + n + ' ').includes(' ' + name + ' '))) continue;
     const file = await memoryGetFile(sql, sessionScope({ agentId: 'main', domain }), path);
     if (!file) continue;
     profiles.push({ path, id: 'profile:' + path + ':' + sha256(file.text).toString('hex'),

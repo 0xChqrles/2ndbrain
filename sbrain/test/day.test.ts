@@ -19,6 +19,8 @@ import { curatorStage, curatorTick } from '../src/orch/curator.js';
 import { activeJournal, dayBounds, experiences, localDate } from '../src/orch/day.js';
 import { buildPack } from '../src/orch/pack.js';
 import type { QReadEvent } from '../src/orch/ports.js';
+import { renderPrompt } from '../src/runner/engine.js';
+import { rebuild } from '../src/orch/rebuild.js';
 import { neonReview } from '../src/orch/neon-review.js';
 import { namedProfiles, turnRecall } from '../src/orch/recall.js';
 import { createLanePicker } from '../src/llmproxy/picker.js';
@@ -102,6 +104,81 @@ describe.skipIf(!TEST_DB_URL)('daily memory through the real pipeline, PostgreSQ
     rmSync(root, { recursive: true, force: true });
   });
 
+  it('resumes verified pages into a private worktree and tests named recall without publishing', async () => {
+    const id = await ingest('Sam planted crocuses', '2026-12-07T09:00:00Z');
+    await ingest('Ignored channel', '2026-12-07T09:01:00Z');
+    await db.sql`UPDATE sources SET connector='telegram_user' WHERE id='sim'`;
+    await db.sql`UPDATE event_stages SET result=jsonb_set(result,'{conversation,type}',
+      CASE WHEN event_id=${id} THEN '"user"'::jsonb ELSE '"channel"'::jsonb END) WHERE stage='normalize'`;
+    await db.sql`DELETE FROM jobs WHERE task IN ('normalize','route')`;
+    const folder = join(root, 'rebuild');
+    mkdirSync(folder);
+    const checks = { broadcasts: false, questions: [{ question: 'Remember Sam?', path: 'people/sam.md', expected: ['crocuses'] }] };
+    writeFileSync(join(folder, 'checks.json'), JSON.stringify(checks));
+    deps.picker = createLanePicker({ sql: db.sql, lanes: { claude: [], codex: [], gemini: null,
+      geminiPlan: { account: 'default' } }, models: defaultModels() });
+    let calls = 0;
+    deps.steps.extract = { name: 'fixture', async run(spec, auth) {
+      expect(auth.lane).toBe('gemini-plan');
+      expect(auth.target?.thinking).toBe(spec.route === 'absorb' ? 'high' : 'xhigh');
+      calls++;
+      const { transcript, candidates, endMarker } = spec.input as { transcript?: unknown[]; candidates?: unknown[]; endMarker: string };
+      const fact = { text: 'Planted crocuses', inferred: false, evidence: [1] };
+      if (transcript) {
+        expect(transcript).toHaveLength(1);
+        return { output: spec.output.parse({ endMarker, observations: [{ ...fact, topic: 'Garden', subject: 'Sam', account: 0 }] }) };
+      }
+      if (candidates) return { output: spec.output.parse({ endMarker: calls === 2 ? 'missing' : endMarker,
+        memories: [{ ...fact, subject: 1, heading: 'Essentials' }] }) };
+      return { output: spec.output.parse({ endMarker, findings: [{ ...fact, section: 'topic', title: 'Garden', people: [] }] }) };
+    } };
+    const run = () => rebuild(deps, new AbortController().signal);
+    await expect(run()).rejects.toThrow('incomplete relationships input');
+    writeFileSync(join(folder, 'checks.json'), JSON.stringify({ ...checks, requiredSources: ['mail'] }));
+    expect(await run()).toBe(75);
+    expect(calls).toBe(2);
+    writeFileSync(join(folder, 'checks.json'), JSON.stringify(checks));
+    expect(await run()).toBe(0);
+    expect(calls).toBe(4);
+    const report = () => JSON.parse(readFileSync(join(folder, 'status.json'), 'utf8'));
+    expect(report().scores.baseline[0].passed).toBe(false);
+    expect(report().scores.candidate[0].passed).toBe(true);
+    expect(readFileSync(join(report().wt, 'people/sam.md'), 'utf8')).toContain('sbrain-mention: ' + id);
+    expect(existsSync(join(folder, report().base + '.bundle'))).toBe(true);
+    expect(existsSync(join(dir, 'people/sam.md'))).toBe(false);
+    expect(await namedProfiles(db.sql, 'personal', 'Sam')).toEqual([]);
+    checks.questions[0]!.expected = ['tulips'];
+    writeFileSync(join(folder, 'checks.json'), JSON.stringify(checks));
+    expect(await run()).toBe(1);
+    expect(report().phase).toBe('compare');
+    expect(calls).toBe(4);
+  });
+
+  it('partitions oversized shared files and draft merges, checking every ending', async () => {
+    mkdirSync(join(dir, '.sbrain'), { recursive: true });
+    writeFileSync(join(dir, 'STYLE.md'), 'y'.repeat(205000));
+    writeFileSync(join(dir, '.sbrain/review.json'), JSON.stringify({ sources: [], journals: [], dialogues: [] }));
+    const ids = [randomUUID(),randomUUID()];
+    writeFileSync(join(dir, '.sbrain/observations.jsonl'), ids.map((id) => JSON.stringify({
+      topic: 'Garden', text: 'a'.repeat(90000), source: 'sim', evidence: [{ id, author: 'owner', at: now.toISOString() }],
+    })).join('\n'));
+    let pages = 0;
+    let merges = 0;
+    await neonReview(dir, new Map(), { name: 'fixture', async run(spec) {
+      expect(Buffer.byteLength(renderPrompt(spec.input, null))).toBeLessThanOrEqual(160000);
+      const { files, observations, drafts, endMarker } = spec.input as { files?: unknown[]; observations?: [number][];
+        drafts?: unknown[]; endMarker: string };
+      if (files) { pages++; return { output: spec.output.parse({ endMarker, summary: 'Gardeners' }) }; }
+      if (drafts) merges++;
+      const item = { section: 'now', title: '', inferred: false, people: [], text: drafts ? 'Consensus' : 'x'.repeat(90000),
+        evidence: drafts ? drafts.map((_,i) => i + 1) : [observations![0]![0]] };
+      return { output: spec.output.parse({ findings: [item], endMarker }) };
+    } }, { lane: 'gemini-plan', target: { provider: 'google', model: 'gemini-4-neon' }, sessionId: randomUUID(), sessionToken: 'test' });
+    expect(pages).toBeGreaterThan(1);
+    expect(merges).toBe(3);
+    expect(readFileSync(join(dir, 'MEMORY.md'), 'utf8')).toContain(ids.join(' '));
+  });
+
   it('verifies each part and maps cross-part findings through to original events', async () => {
     const ids = [randomUUID(), randomUUID()];
     mkdirSync(join(dir, '.sbrain'), { recursive: true });
@@ -162,6 +239,10 @@ describe.skipIf(!TEST_DB_URL)('daily memory through the real pipeline, PostgreSQ
     expect(named.map((p) => p.path)).toEqual(['people/sam.md']);
     expect(named[0]?.text).toContain('co-founded');
     expect(await namedProfiles(db.sql, 'synthetic', 'Same garden?')).toEqual([]);
+    await db.sql`UPDATE knowledge_files SET text='# Sam (Sammy)' WHERE path='people/sam.md' AND section=0`;
+    for (const question of ['Sam?', 'Sammy?', 'Sam (Sammy)?']) {
+      expect((await namedProfiles(db.sql, 'synthetic', question)).map((p) => p.path)).toEqual(['people/sam.md']);
+    }
     await db.sql`UPDATE knowledge_files SET text='# Sam' WHERE path LIKE 'people/%' AND section=0`;
     expect(await namedProfiles(db.sql, 'synthetic', 'Sam')).toEqual([]);
     expect(existsSync(join(dir, 'people/alex.md'))).toBe(false);

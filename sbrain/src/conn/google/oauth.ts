@@ -21,6 +21,7 @@ import { dirname, join } from 'node:path';
 import { z } from 'zod';
 
 /** Gmail read, send, labels (gmail.modify covers sending too; gmail.send is asked for clarity) and Calendar read+write. */
+export const GMAIL_READONLY = 'https://www.googleapis.com/auth/gmail.readonly';
 export const GOOGLE_SCOPES = [
   'openid',
   'email',
@@ -112,14 +113,14 @@ export interface AuthRequest {
 }
 
 /** The consent URL for an installed app (PKCE S256, offline access, the consent screen every time so a refresh token comes back). */
-export function authRequest(client: GoogleClient, redirectUri: string, opts: { loginHint?: string; random?: (n: number) => Buffer } = {})
+export function authRequest(client: GoogleClient, redirectUri: string, opts: { mailOnly?: boolean; loginHint?: string; random?: (n: number) => Buffer } = {})
   : AuthRequest {
   const rand = opts.random ?? randomBytes;
   const verifier = rand(48).toString('base64url');
   const state = rand(16).toString('base64url');
   const challenge = createHash('sha256').update(verifier).digest('base64url');
   const q = new URLSearchParams({ client_id: client.clientId, redirect_uri: redirectUri, response_type: 'code',
-    scope: GOOGLE_SCOPES.join(' '), access_type: 'offline', prompt: 'consent', include_granted_scopes: 'true',
+    scope: opts.mailOnly ? GMAIL_READONLY : GOOGLE_SCOPES.join(' '), access_type: 'offline', prompt: 'consent', include_granted_scopes: opts.mailOnly ? 'false' : 'true',
     code_challenge: challenge, code_challenge_method: 'S256', state });
   if (opts.loginHint) q.set('login_hint', opts.loginHint);
   return { url: `${AUTH_URL}?${q.toString()}`, state, verifier, redirectUri };

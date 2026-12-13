@@ -297,7 +297,7 @@ export function withSourceNote(note: string | null | undefined, prompt: string):
 export function absorbPrompt(i: { job: AbsorbJob; connector: string; title: string; activatedAt: Date; timeZone: string;
   transcript: string; messages: number; left: number; people?: readonly { name: string; path: string }[] }): string {
   const style = isStyle(i.job);
-  const exported = isExportConnector(i.connector);
+  const exported = i.connector === 'chatgpt_export' || i.connector === 'claude_export';
   const vendor = i.connector === 'claude_export' ? 'Claude' : 'ChatGPT';
   const head = exported
     ? `Absorb pass${style ? ', STYLE.md from' : ' on'} the owner's ${vendor} data export (source ${i.job.source})`

@@ -256,6 +256,10 @@ describe.skipIf(!TEST_DB_URL)('Telegram ingestion (live database)', () => {
     const lying = { fileKey: 'doc:3', name: 'x.txt', mime: 'text/plain', size: null, link: null, fetch: async () => Buffer.alloc(2000) };
     const broken = { fileKey: 'doc:4', name: 'y.txt', mime: 'text/plain', size: 10, link: null,
       fetch: async () => { throw new Error('FILE_REFERENCE_EXPIRED'); } };
+    const caption = item('supergroup-forwarded-doc', {}, [doc]);
+    await storeItems(db.sql, { ...SRC, files: null }, [caption], 'history');
+    expect(downloads).toBe(0);
+    expect(await storeItems(db.sql, SRC, [caption], 'history')).toMatchObject({ stored: 0, duplicates: 1 });
     await storeItems(db.sql, SRC, [item('supergroup-forwarded-doc', {}, [doc]), item('group-mention', {}, [big]),
       item('private-in', {}, [lying]), item('private-out', {}, [broken])], 'live');
     const rows = await db.sql<{ id: string; file_key: string; status: string; size: string | null; sha256: string | null; original_link: string | null }[]>`

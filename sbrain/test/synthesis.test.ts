@@ -44,6 +44,12 @@ it('links unique provider identifiers across apps and accepts explicit transitiv
   expect(people.get(tg.id)).toBe(people.get(wa.id));
   expect(people.get(mail.id)).toBe(people.get(slack.id));
   expect(people.get(slack.id)).not.toBe(people.get(wa.id));
+  const mobile = { ...tg, id: randomUUID(), app: 'imessage_user', value: '+15555550123' };
+  const apple = { ...mobile, id: randomUUID(), value: 'jo@example.test' };
+  const messages = groupPeople([wa, tg, slack, mail, mobile, apple]);
+  expect(messages.get(mobile.id)).toBe(messages.get(wa.id));
+  expect(messages.get(apple.id)).toBe(messages.get(mail.id));
+  expect(messages.get(apple.id)).not.toBe(messages.get(mobile.id));
   const linked = groupPeople([wa, tg, slack, mail], [[tg.id, mail.id]]);
   expect(new Set(linked.values()).size).toBe(1);
 });

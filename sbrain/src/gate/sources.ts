@@ -21,7 +21,7 @@ export const SOURCE_CONNECTORS = [...RUN_CONNECTORS, 'bear', 'owntracks'] as con
  * The connectors of a one-shot import (D-362): `sbrain import claude|chatgpt` registers the source and stores its rows;
  * nothing runs them, their messages are absorbed, never triaged.
  */
-export const EXPORT_CONNECTORS = ['claude_export', 'chatgpt_export'] as const;
+export const EXPORT_CONNECTORS = ['claude_export', 'chatgpt_export', 'messages_export'] as const;
 export const SourceConnector = z.enum([...SOURCE_CONNECTORS, ...EXPORT_CONNECTORS]);
 /** True for an import's connector (D-362). */
 export const isExportConnector = (c: string | null | undefined): boolean => (EXPORT_CONNECTORS as readonly string[]).includes(c ?? '');

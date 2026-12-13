@@ -295,11 +295,7 @@ export async function reindex(sql: Sql, dir: string): Promise<ReindexResult> {
   if (listed === null) throw new Error('git ls-tree failed');
   const paths = listed.toString('utf8').split('\0').filter((p) => p !== '');
   const blobs = await readBlobs(dir, head, paths.filter(indexable));
-  const rows = [...blobs].flatMap(([path, text]) => {
-    const entity = ENTITY_RE.exec(text.split('\n', 1)[0] ?? '')?.[1]?.toLowerCase() ?? null;
-    return splitSections(text).map((s) => ({ path, section: s.section, heading: s.heading, text: s.text, entity_id: entity,
-      scope: fileScope(path), commit: head, changed_at: new Date(time) }));
-  });
+  const rows = indexRows(blobs, head, time);
   let moved = false;
   await sql.begin(async (tx) => {
     await tx`SELECT pg_advisory_xact_lock(hashtext('knowledge_index'))`;
@@ -367,5 +363,13 @@ export async function toCheckAtHead(dir: string | null | undefined): Promise<str
       const m = /^\s*[-*]\s+(.+?)\s*$/.exec(l);
       return m?.[1] ? [slug ? `${slug}: ${m[1]}` : m[1]] : [];
     });
+  });
+}
+
+export function indexRows(blobs: Map<string, string>, head: string, time: string) {
+  return [...blobs].flatMap(([path, text]) => {
+    const entity = ENTITY_RE.exec(text.split('\n', 1)[0] ?? '')?.[1]?.toLowerCase() ?? null;
+    return splitSections(text).map((s) => ({ path, section: s.section, heading: s.heading, text: s.text, entity_id: entity,
+      scope: fileScope(path), commit: head, changed_at: new Date(time) }));
   });
 }

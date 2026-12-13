@@ -15,10 +15,10 @@
 
 import { createServer, type Server } from 'node:http';
 import { GMAIL_BASE } from '../conn/google/api.js';
-import { authRequest, exchangeCode, GoogleLabel, listLabels, loadClient, loadGoogleAuth, parseRedirect, readTokenFile, REQUIRED_SCOPES,
+import { GMAIL_READONLY, authRequest, exchangeCode, GoogleLabel, listLabels, loadClient, loadGoogleAuth, parseRedirect, readTokenFile, REQUIRED_SCOPES,
   writeTokenFile, type FetchLike } from '../conn/google/oauth.js';
 
-export const GOOGLE_USAGE = `usage: sbrain google login <label> [--port <n>] [--email <address>] | status
+export const GOOGLE_USAGE = `usage: sbrain google login <label> [--mail-readonly] [--port <n>] [--email <address>] | status
   login    sign a Google account in (a short label: perso, work): open the URL it prints in a browser signed in to that
            account and allow it. With an SSH tunnel on the port (ssh -L 8793:127.0.0.1:8793 <vps>) the browser's
            redirect finishes it by itself; otherwise the browser shows a page that cannot load: copy its whole address
@@ -88,8 +88,8 @@ export async function runGoogleCli(argv: readonly string[], deps: GoogleCliDeps,
       const state = await loadGoogleAuth(deps.tokenDir, label, deps.readCred, fetcher).then((a) => a.accessToken()).then(() => 'accepted',
         (err: unknown) => (err instanceof Error && err.name === 'GoogleAuthExpiredError' ? `REFUSED (${err.message}): sbrain google login ${label}`
           : `not checked (${err instanceof Error ? err.message.slice(0, 120) : 'error'})`));
-      const missing = REQUIRED_SCOPES.filter((s) => !f.scopes.includes(s));
-      io.out(`${label}: ${f.email}, signed in ${f.created_at.slice(0, 10)}, ${state}${missing.length > 0 ? `; missing scopes ${missing.join(' ')}` : ''}`);
+      const missing = f.scopes.includes(GMAIL_READONLY) ? [] : REQUIRED_SCOPES.filter((s) => !f.scopes.includes(s));
+      io.out(`${label}: ${f.email}, ${f.scopes.includes(GMAIL_READONLY) ? 'mail read only, ' : ''}signed in ${f.created_at.slice(0, 10)}, ${state}${missing.length > 0 ? `; missing scopes ${missing.join(' ')}` : ''}`);
     }
     return 0;
   }
@@ -120,7 +120,8 @@ export async function runGoogleCli(argv: readonly string[], deps: GoogleCliDeps,
   }
   const redirectUri = `http://127.0.0.1:${port}/`;
   const email = opt('--email');
-  const req = authRequest(client, redirectUri, email ? { loginHint: email } : {});
+  const mailOnly = rest.includes('--mail-readonly');
+  const req = authRequest(client, redirectUri, { mailOnly, ...(email ? { loginHint: email } : {}) });
   const listener = listenOnce(port);
   const listening = await listener.ready.then(() => true, () => false);
   io.out(`Open this URL in a browser signed in to the Google account for "${label}", and allow every box:\n\n${req.url}\n`);
@@ -150,7 +151,7 @@ export async function runGoogleCli(argv: readonly string[], deps: GoogleCliDeps,
       return 1;
     }
     const tokens = await exchangeCode(fetcher, client, req, r.code);
-    const missing = REQUIRED_SCOPES.filter((s) => !tokens.scopes.includes(s));
+    const missing = (mailOnly ? [GMAIL_READONLY] : REQUIRED_SCOPES).filter((s) => !tokens.scopes.includes(s));
     if (missing.length > 0) {
       io.err(`Google did not grant ${missing.join(', ')}: run it again and tick every box on the consent screen`);
       return 1;
@@ -159,8 +160,8 @@ export async function runGoogleCli(argv: readonly string[], deps: GoogleCliDeps,
     const path = await writeTokenFile(deps.tokenDir, { v: 1, label, email: address, client_id: client.clientId,
       refresh_token: tokens.refreshToken, scopes: tokens.scopes, created_at: (deps.now?.() ?? new Date()).toISOString() });
     io.out(`Signed in: ${label} is ${address}. Saved to ${path} (mode 0600; not backed up: sign in again after a restore).`);
-    io.out(`Register its sources (once): sbrain source add <id> --connector gmail --account ${label} --domain personal|work`);
-    io.out(`                             sbrain source add <id> --connector google_calendar --account ${label} --domain personal|work`);
+    if (!mailOnly) io.out(`Register its sources (once): sbrain source add <id> --connector gmail --account ${label} --domain personal|work`);
+    if (!mailOnly) io.out(`                             sbrain source add <id> --connector google_calendar --account ${label} --domain personal|work`);
     return 0;
   } catch (err) {
     io.err(`google login: ${err instanceof Error ? err.message.slice(0, 300) : 'failed'}`);

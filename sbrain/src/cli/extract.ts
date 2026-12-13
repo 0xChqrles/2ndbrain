@@ -15,6 +15,7 @@ import { startHaltWatcher } from '../halt/watch.js';
 import { startAgyPoller } from '../llmproxy/agy-poller.js';
 import { createLanePicker } from '../llmproxy/picker.js';
 import { claimableTasks } from '../orch/control.js';
+import { rebuild } from '../orch/rebuild.js';
 import { INITIAL_KEY } from '../orch/retrospective.js';
 import { runOneJob, startWorker } from '../orch/jobs.js';
 import { abortStaleMerge, removeStaleIndexLock } from '../orch/knowledge.js';
@@ -54,7 +55,7 @@ export async function reviewOnce(deps: OrchDeps): Promise<number> {
   return job?.['status'] === 'done' ? 0 : 1;
 }
 
-export async function runExtraction(mode: 'run' | 'review' = 'run'): Promise<number> {
+export async function runExtraction(mode: 'run' | 'review' | 'rebuild' = 'run'): Promise<number> {
   const cfg = loadInstanceConfig();
   const lane = agyLane(cfg.dataDir);
   if (!lane) throw new Error('no Antigravity installation or sign-in home');
@@ -70,7 +71,7 @@ export async function runExtraction(mode: 'run' | 'review' = 'run'): Promise<num
   const sql = createPool({ url: await readCredential('db-url', cfg), role: 'sbrain_serve' });
   try {
     const unlock = await holdServeLock(sql, { lockWaitMs: 0, onLockLost: requestStop }, log);
-    const watcher = startHaltWatcher({ sentinel: haltSentinel, log });
+    const watcher = startHaltWatcher({ sentinel: haltSentinel, log, killAll: () => { stop.abort(); return killAll(); } });
     const poller = startAgyPoller({ sql, lane, haltSentinel, log });
     process.once('SIGINT', requestStop);
     process.once('SIGTERM', requestStop);
@@ -88,7 +89,8 @@ export async function runExtraction(mode: 'run' | 'review' = 'run'): Promise<num
       const deps: OrchDeps = { sql, log, picker, now, knowledgeDir: cfg.knowledgeDir, dataDir: cfg.dataDir,
         gate: { registry: gateRegistry({}), timeZone: tz?.zone ?? 'UTC', now, haltSentinel },
         steps: { ...(mode === 'review' ? { initialReview: extract } : { extract }), qreader: { classify: unwired }, writer: { draft: unwired }, notifier: { deliver: unwired } } };
-      const result = mode === 'review' ? await reviewOnce(deps) : await drainExtraction(deps, stop.signal);
+      const result = mode === 'rebuild' ? await rebuild(deps, stop.signal)
+        : mode === 'review' ? await reviewOnce(deps) : await drainExtraction(deps, stop.signal);
       return stop.signal.aborted ? 75 : result;
     } finally {
       process.off('SIGINT', requestStop);

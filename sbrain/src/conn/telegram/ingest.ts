@@ -77,8 +77,10 @@ export async function storeItems(sql: Sql, src: TelegramSource, items: readonly 
     const raw = parsed.data;
     let prepared: PreparedAttachment[] = [];
     if (src.files && it.attachments.length > 0) {
-      const [seen] = await sql`SELECT 1 FROM raw_inbound
-        WHERE source_id = ${src.id} AND account = ${src.account} AND external_id = ${externalId(raw.message)}`;
+      // A caption imported without media still needs its files on the regular sweep.
+      const [seen] = await sql`SELECT 1 FROM raw_inbound r
+        WHERE source_id = ${src.id} AND account = ${src.account} AND external_id = ${externalId(raw.message)}
+          AND (NOT (payload ? 'message') OR EXISTS (SELECT 1 FROM attachments a WHERE a.raw_id=r.id))`;
       if (!seen) prepared = await prepareAttachments(sql, src.id, it.attachments, src.files);
     }
     rows.push({ raw, prepared });
@@ -93,6 +95,14 @@ export async function storeItems(sql: Sql, src: TelegramSource, items: readonly 
         RETURNING id`;
       const id = ins[0]?.id;
       if (id === undefined) {
+        if (prepared.length) {
+          const [prior] = await tx<{ id: string }[]>`SELECT id FROM raw_inbound
+            WHERE source_id=${src.id} AND account=${src.account} AND external_id=${externalId(raw.message)}
+              AND payload ? 'message' FOR UPDATE`;
+          if (prior && !(await tx`SELECT 1 FROM attachments WHERE raw_id=${prior.id} LIMIT 1`).length) {
+            await insertAttachments(tx, prior.id, src.id, prepared);
+          }
+        }
         result.duplicates++;
         continue;
       }

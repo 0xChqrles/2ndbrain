@@ -11,6 +11,7 @@ import { reviewStatus, scheduleRetrospective } from '../orch/retrospective.js';
 import { absorbStatus, migrateQueuedQreads } from '../orch/absorb.js';
 
 export const ABSORB_USAGE = `usage: sbrain absorb migrate [--dry-run] [--activated-at <iso>] [--source <id>]
+       sbrain absorb rebuild   (offline candidate and recall comparison)
        sbrain absorb review   (queued initial retrospective only, on Gemini Neon)
        sbrain absorb run   (Google plan only, while serve is stopped)
        sbrain absorb status

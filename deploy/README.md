@@ -127,7 +127,36 @@ Then, as the script prints:
     after a restore, or a "logged out" alert, log in again. To stop: `sudo sbrain revoke source whatsapp`, then remove
     "sbrain" from Linked devices on the phone. When WhatsApp refuses the client as outdated (alert 2), bump whatsmeow in
     `sbrain/sidecars/whatsapp/go.mod` (`go get go.mau.fi/whatsmeow@latest && go mod tidy`, `go test ./...`) and deploy.
-12. Optional, your location from your iPhone (OwnTracks, D-385, D-386): see **Phone setup** below.
+12. Optional, your location from your iPhone (OwnTracks, D-385, D-386): see **Offline reconstruction (D-399)**
+
+After completing ingestion and routing, keep serve stopped. In the private data directory create
+`rebuild/checks.json` with the Telegram broadcast choice and known-answer questions. For example, a
+synthetic check can use the following file.
+
+```json
+{"broadcasts":false,"questions":[{"question":"Remember Sam?","path":"people/sam.md","expected":["crocuses"],"absent":["tulips"]}]}
+```
+
+For Apple Messages, build sbrain on the Mac and run
+`node sbrain/dist/cli/messages-export.js --count` to inspect coverage. Then use
+`node sbrain/dist/cli/messages-export.js | ssh <vps> sudo -n sbrain history messages`.
+Add `--include-mobile` to the exporter for SMS and RCS. The Mac reads its local history only.
+For mail, use the SSH tunnel above and `sudo sbrain google login <label> --mail-readonly` for each
+mailbox, then register its Gmail source and run `sudo sbrain history gmail <source>`. This sign-in
+supports reading the mailbox only. Both history commands run offline with serve stopped.
+Add `"requiredSources":["apple-messages","perso-mail"]` to the private checks file as appropriate.
+If a required source is missing or mail intake is incomplete, extraction can finish and the command exits
+75 before synthesis. Re-run after import to incorporate new records and reuse matching pages.
+
+Run `sudo sbrain absorb rebuild` on the signed-in Google plan. It verifies a private Git bundle, replays
+the full eligible history and writes `rebuild/status.json` with counts, progress and the candidate location.
+Rerun the same command after interruption. Successful pages are reusable. An exit code of 0 with phase
+`ready` means the matching profile supplied every expected cue, excluded forbidden cues, kept tested
+bindings and the live base stayed unchanged. Phase `compare` means a check failed. Neither result publishes.
+Review the diff and source citations before any later fast-forward. Normal absorb jobs and the live search
+index remain untouched. Reconcile any pending history jobs before resuming serve.
+
+**Phone setup** below.
 
 Secrets are plain files readable by the `sbrain` group only (D-226): the service, the CLI and the agent sessions (which
 run as `sbrain`, D-241) read them. They are not in any backup: keep your own copy.

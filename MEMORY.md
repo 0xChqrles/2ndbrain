@@ -336,8 +336,29 @@ The 24-hour delay on directives confirmed from Telegram and the `clean_chain` re
   the encoded prompt size. Keep every record. A long transcript entry can span parts with the same citation ID.
   Each part must return its unique end marker. Check citations within that part. A multi-part initial review
   reconciles non-person findings across parts in a final marked call, tracing draft references back to their
-  original sources. Preserve detailed person findings. Incomplete delivery leaves the job uncommitted, including
-  when indivisible shared context or the combined findings exceed what the CLI can receive.
+  original sources. Preserve detailed person findings. D-399 partitions large shared files and reduces them
+  to comparison context before review. Include relevant directory entries per page. Reconcile large draft
+  sets recursively, retaining the underlying citations and inference flags. Fail before publishing on
+  non-shrinking summaries, indivisible oversized metadata, missing markers or invalid references.
+- **Offline reconstruction (D-399).** `sbrain absorb rebuild` creates a verified Git bundle of the current
+  knowledge commit and a separate candidate worktree. Leave the live branch, earlier extraction jobs and
+  watermarks untouched. Read the latest non-erased, routed text and captions across historical and recent
+  conversations, notes and exports. Respect routing exclusions, omit trashed notes and use the configured
+  choice for Telegram broadcast feeds. The ordinary sweep can add files omitted during a caption import.
+  Extract on Neon High, grouping by source and conversation. Revisit original records behind prior profile
+  references as leads. Retain the identity directory, earlier bindings and owner corrections. Review
+  relationship evidence separately on High, keeping mentions independent of the author. Run the cross-source
+  review on XHigh. Reuse successful verified pages by input, instructions, schema and route across restarts.
+  Compare private known-answer questions on actual owner-turn recall in the live and temporary candidate
+  indexes. Check expected profile paths, account bindings and answer cues. The result remains separate even
+  when all checks pass. [UNVERIFIED] Semantic recall, disambiguation and historical coverage.
+- **Additional replay sources (D-400).** Read Apple Messages as an offline snapshot. Use message GUID and
+  edit time for idempotent storage. Import eligible text from iMessage and optionally SMS and RCS. Exclude
+  reactions, retractions, failed sends and empty media placeholders. Apple handles link via explicit
+  international numbers or exact email addresses under D-391. A parenthesized nickname and the primary
+  title each trigger named recall when unambiguous. For Gmail, reuse the normal ingestion and filtering
+  rules with optional Gmail read-only consent. Hold the final synthesis for missing required sources and
+  incomplete mail imports. [UNVERIFIED] Local retention and message format differences across OS versions.
 - **Evidence in automatic context (D-395).** For standing files added to new packs, the inbound sender
   profile, and the Writer's style and recipient inputs, replace a trailing list of evidence UUIDs with the
   first UUID and the number of others in the file. The stored files, search index and explicit file reads

@@ -61,6 +61,13 @@ describe('Google sign-in (D-364)', () => {
     expect(u.searchParams.get('state')).toBe(r.state);
   });
 
+  it('requests only read-only Gmail for the offline retrospective', () => {
+    const req = authRequest(parseClient(JSON.stringify(CLIENT)), 'http://127.0.0.1:8793/', { mailOnly: true });
+    const q = new URL(req.url).searchParams;
+    expect(q.get('scope')).toBe('https://www.googleapis.com/auth/gmail.readonly');
+    expect(q.get('include_granted_scopes')).toBe('false');
+  });
+
   it('takes the pasted redirect address, its query, or the bare code', () => {
     expect(parseRedirect('http://127.0.0.1:8793/?state=abc&code=4/0Abc-def&scope=x')).toEqual({ code: '4/0Abc-def', state: 'abc' });
     expect(parseRedirect('code=4/0Abc-def&state=s')).toEqual({ code: '4/0Abc-def', state: 's' });

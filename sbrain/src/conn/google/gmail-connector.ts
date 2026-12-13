@@ -170,3 +170,9 @@ export async function runGmailConnector(deps: GmailConnectorDeps): Promise<void>
     await (importing ?? Promise.resolve());
   }
 }
+
+export async function markOfflineImport(sql: Sql, source: string, listed: number) {
+  await sql`INSERT INTO source_cursors(source_id,cursor_key,value,updated_at)
+        VALUES (${source},'rebuild:mail',${String(listed)},now())
+        ON CONFLICT (source_id,cursor_key) DO UPDATE SET value=excluded.value,updated_at=now()`;
+}

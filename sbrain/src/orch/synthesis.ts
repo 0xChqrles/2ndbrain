@@ -17,6 +17,8 @@ interface Account { id: string; name: string; app: string; value: string; contac
 export interface Person { ids: string[]; names: string[]; apps: string[] }
 
 function contact(a: Account): string | null {
+  if (a.app === 'imessage_user' && /^\+[1-9]\d{6,14}$/.test(a.value)) return 'phone:' + a.value.slice(1);
+  if (a.app === 'imessage_user' && /^[^@\s]+@[^@\s]+$/.test(a.value)) return 'email:' + a.value.trim().toLowerCase();
   if (a.app === 'whatsapp_user' && /^[1-9]\d{6,14}@s\.whatsapp\.net$/.test(a.value)) return 'phone:' + a.value.split('@')[0];
   if (a.app === 'email') return 'email:' + a.value.trim().toLowerCase();
   if (a.app === 'telegram_user' && /^phone:[1-9]\d{6,14}$/.test(a.contact ?? '')) return a.contact;

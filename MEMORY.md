@@ -38,6 +38,7 @@ knowledge/
   journal/YYYY/YYYY-MM-DD.md  # sleep, created for days with evidence (D-388)
   notes/YYYY-MM-DD/<thread|mission|inbound>-<id>.md   # daily notes, one file per session
   people/<name>.md        # one profile per known person, linked accounts or a cited mention (D-397)
+  relationships/<hash>.md # dated connections between two profiles (D-402)
   archive/                 # searchable supporting detail outside the default pack
   .observations/           # cited import candidates awaiting synthesis (D-390)
   topics/<topic>.md       # durable topic files (work areas, personal areas, decisions, open questions)
@@ -366,6 +367,20 @@ The 24-hour delay on directives confirmed from Telegram and the `clean_chain` re
   Import Instagram message JSON as historical text with conversation-local speaker labels. Do not bind a
   display name to a sender account. Treat shared captions as quoted material. Skip unsent and textless
   records. [UNVERIFIED] Export coverage and semantic matching across sources.
+- **Relationships between people (D-402).** Store one file per unordered pair, keyed by the SHA-256
+  of the JSON array of sorted profile paths. The two opening `sbrain-person:` lines identify those paths.
+  Preserve direction and attribution in each claim. Date it by its cited evidence and label it observed,
+  reported or inferred. A shared group, an ambiguous name or an incidental mention cannot establish a bond.
+  Account merges redirect the affected files and collapse duplicates. Never use a connection to join accounts.
+  In the offline rebuild, collect original records behind observations and direct name cues after profiles exist.
+  Check competing directory names. Use mail only through cited observations. Batch pairs on High before the
+  global review. Validate same-pair references and require a participant citation for observed interaction.
+  The root curator can supply new facts in a temporary `.relationships.json` report during its existing
+  session. Validate profiles and original event or owner message references before merging. Redact forgotten
+  evidence and remove unsupported headers. An owner cue for one profile recalls a preview per connection.
+  Naming both profiles recalls their shared history, independently of prior previews. Private rebuild checks
+  can include `relationships` entries with `question`, `pair` (two profile paths), `expected` and optional
+  `absent` terms. Score the recalled pair file alone. [UNVERIFIED] Semantic accuracy and historical coverage.
 - **Evidence in automatic context (D-395).** For standing files added to new packs, the inbound sender
   profile, and the Writer's style and recipient inputs, replace a trailing list of evidence UUIDs with the
   first UUID and the number of others in the file. The stored files, search index and explicit file reads

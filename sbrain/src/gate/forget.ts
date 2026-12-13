@@ -110,7 +110,8 @@ function noteFiles(dir: string, rel = ''): string[] {
     if (e.name.startsWith('.') && e.name !== '.observations') continue;
     const path = rel === '' ? e.name : `${rel}/${e.name}`;
     if (e.isDirectory()) out.push(...noteFiles(dir, path));
-    else if (e.isFile() && (path.startsWith('journal/') || path.startsWith('.observations/') || path.startsWith('archive/') || path.split('/').slice(0, -1).includes('notes'))) out.push(path);
+    else if (e.isFile() && (path.startsWith('journal/') || path.startsWith('relationships/') || path.startsWith('.observations/')
+      || path.startsWith('archive/') || path.split('/').slice(0, -1).includes('notes'))) out.push(path);
   }
   return out;
 }
@@ -132,6 +133,9 @@ export function redactNotes(dir: string, fragments: readonly string[]): string[]
       return FORGOTTEN;
     });
     if (!hit) continue;
+    // The title and endpoint markers alone disclose a connection.
+    if (path.startsWith('relationships/') && (!lines.some((l) => l.startsWith('- [') && l.includes(' · evidence '))
+      || lines.slice(0, 3).includes(FORGOTTEN))) lines.splice(0, lines.length, FORGOTTEN);
     writeFileSync(join(dir, path), lines.join('\n'));
     changed.push(path);
   }

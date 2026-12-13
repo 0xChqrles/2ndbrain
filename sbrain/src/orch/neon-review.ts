@@ -88,7 +88,7 @@ export async function reviewArchive(wt: string, people: Map<string, Person>, cal
     return [n, d.at, d.author, d.text];
   });
   const profiles = entries(wt, 'people');
-  const paths = ['USER.md', 'MEMORY.md', 'STYLE.md', 'SOUL.md', ...profiles, ...entries(wt, 'topics'),
+  const paths = ['USER.md', 'MEMORY.md', 'STYLE.md', 'SOUL.md', ...profiles, ...entries(wt, 'relationships'), ...entries(wt, 'topics'),
     ...entries(wt, 'archive/retrospectives'), ...meta.journals];
   const projects = join(wt, 'projects');
   if (existsSync(projects)) for (const name of readdirSync(projects)) paths.push('projects/' + name + '/PROJECT.md');
@@ -128,7 +128,7 @@ export async function reviewArchive(wt: string, people: Map<string, Person>, cal
   type Finding = z.infer<typeof resultSchema>['findings'][number];
   const output: { findings: Finding[] } = { findings: [] };
   const directions = instructions + (profilesReady
-    ? ' Dedicated relationship profiles have already been written. Leave them intact. Use history for additional relationship context.' : '');
+    ? ' People and pair files already exist. Avoid repeating them. Use history only for additional context.' : '');
   for (const [i, part] of parts.entries()) {
     const included = new Set(part.map((r) => r.value[0]));
     const result = await call({ phase: 'initial review', route: 'initial_review', schema: resultSchema, input: input(part),

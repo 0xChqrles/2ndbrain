@@ -20,6 +20,8 @@ import { activeJournal, dayBounds, experiences, localDate } from '../src/orch/da
 import { buildPack } from '../src/orch/pack.js';
 import type { QReadEvent } from '../src/orch/ports.js';
 import { renderPrompt } from '../src/runner/engine.js';
+import { compareRecall, rebuildConfig } from '../src/orch/rebuild-eval.js';
+import { pairPath, type Pair } from '../src/orch/relationships.js';
 import { rebuild } from '../src/orch/rebuild.js';
 import { neonReview } from '../src/orch/neon-review.js';
 import { namedProfiles, turnRecall } from '../src/orch/recall.js';
@@ -373,6 +375,46 @@ describe.skipIf(!TEST_DB_URL)('daily memory through the real pipeline, PostgreSQ
     expect(second.block).toContain('Parcel');
     expect(second.block).not.toContain('Fusilli');
     expect(second.freshBlock).toContain('Fusilli');
+  });
+
+  it('files one relationship during sleep, reads it from either profile and scores only the pair', async () => {
+    const id = await ingest('Sam and Jo started the club', '2026-12-07T16:00:00Z');
+    now = new Date('2026-12-08T02:40:00Z');
+    const job = { root: 'root', date: '2026-12-08' };
+    const pair: Pair = ['people/jo.md', 'people/sam.md'];
+    let invalid = true;
+    deps.steps.agentRun = {
+      missionWorkspace: async () => { throw new Error('unexpected mission'); },
+      run: async (i) => {
+        expect(i.prompt).toContain('.relationships.json');
+        for (const [j, name] of ['Jo', 'Sam (Sammy)'].entries()) {
+          writeFileSync(join(i.cwd!, pair[j]!), 'sbrain-mention: ' + id + '\n# ' + name + '\n- Member · evidence ' + id);
+        }
+        writeFileSync(join(i.cwd!, '.sleep-2026-12-07.json'), JSON.stringify(result(id)));
+        writeFileSync(join(i.cwd!, '.relationships.json'), JSON.stringify([
+          { pair, kind: 'reported', text: 'Alex reported co-founders.', evidence: [invalid ? randomUUID() : id] },
+        ]));
+        return { text: 'Filed.', engineSessionId: null };
+      },
+    };
+    await expect(curatorStage(deps, job)).rejects.toThrow('relationship citation');
+    invalid = false;
+    expect(await curatorStage(deps, job)).toBe('merged');
+    expect(existsSync(join(dir, '.relationships.json'))).toBe(false);
+    const file = pairPath(pair);
+    for (const text of ['Sammy', 'Jo', 'Sammy and Jo']) {
+      const turn = await turnRecall(db.sql, { agentId: 'main', domain: 'synthetic', threadId: randomUUID(),
+        messageId: randomUUID(), text, pack: [], clock: { now, zone } });
+      expect(turn.ids.some((id) => id.startsWith((text.includes('and') ? 'pair:' : 'pair-preview:') + file))).toBe(true);
+      expect(turn.block.match(/co-founders/g)).toHaveLength(1);
+    }
+    const head = (await memoryGetFile(db.sql, null, file))!.commit;
+    const config = rebuildConfig.parse({ broadcasts: false,
+      questions: [{ path: pair[0], question: 'Jo?', expected: ['Member'] }],
+      relationships: [{ pair, question: 'Jo and Sammy?', expected: ['co-founders'] }] });
+    expect((await compareRecall(db.sql, dir, head, config, now, zone)).passed).toBe(true);
+    config.relationships[0]!.expected = ['Member'];
+    expect((await compareRecall(db.sql, dir, head, config, now, zone)).passed).toBe(false);
   });
 
   it('sleeps without notes, retries invalid output, archives, recalls and revises a late day', async () => {

@@ -1,10 +1,11 @@
 // D-390/391. Import sessions extract cited observations. Only the curator sees these
 // together across sources and writes standing knowledge. Neither step changes routing.
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { z } from 'zod';
 import type { Db } from '../core/db.js';
 import { profileIds } from '../harness/knowledge.js';
+import { finishPairs, pairInstructions, storePairs } from './relationships.js';
 import { gitOrThrow } from './knowledge.js';
 
 export const Observation = z.object({
@@ -112,6 +113,7 @@ function mentionAnchor(body: string): string | undefined {
 /** The model edits one coherent profile per person. This also handles a new identifier
  * that connected two old files. Preserve both bodies until the curator distils them. */
 export function reconcileProfiles(wt: string, people: Map<string, Person>) {
+  const redirects = new Map<string, string>();
   const seen = new Map<string, string>();
   for (const { file, ids, body } of profilesAt(wt)) {
     if (!body.split('\n').some((l) => l.trim() && !l.startsWith('#'))) {
@@ -130,9 +132,13 @@ export function reconcileProfiles(wt: string, people: Map<string, Person>) {
     const merged = [...new Set([...prior, ...all])];
     const parts = [previous.split('\n').slice(prior.length).join('\n').trim(), body.trim()].filter(Boolean);
     writeFileSync(target, merged.map((id) => 'sbrain-entity: ' + id).join('\n') + '\n' + [...new Set(parts)].join('\n\n') + '\n');
-    if (other) rmSync(file);
+    if (other) {
+      redirects.set(relative(wt, file), relative(wt, target));
+      rmSync(file);
+    }
     for (const id of merged) seen.set(id, target);
   }
+  return redirects;
 }
 
 export async function prepareSynthesis(sql: Db, wt: string, paths: string[]) {
@@ -142,7 +148,8 @@ export async function prepareSynthesis(sql: Db, wt: string, paths: string[]) {
   for (const { ids } of current) {
     for (const id of ids) if (!people.has(id)) people.set(id, { ids, apps: [], names: [] });
   }
-  reconcileProfiles(wt, people);
+  const redirects = reconcileProfiles(wt, people);
+  if (redirects.size) storePairs(wt, [], new Map(), redirects);
   const groups = new Map<string, Set<string>>();
   for (const path of paths) {
     for (const line of readFileSync(join(wt, path), 'utf8').split('\n')) {
@@ -193,7 +200,7 @@ export async function finishSynthesis(sql: Db, wt: string, paths: string[], peop
     const person = { ids: [...accounts].flatMap((a) => a.ids), apps: [], names: [] };
     for (const id of person.ids) people.set(id, person);
   }
-  reconcileProfiles(wt, people);
+  await finishPairs(sql, wt, reconcileProfiles(wt, people));
   for (const path of paths) rmSync(join(wt, path), { force: true });
   for (const file of ['people.json', 'observations.jsonl']) rmSync(join(wt, '.sbrain', file), { force: true });
 }
@@ -222,4 +229,4 @@ linked account, followed by the title and a synthesis. Preserve bindings. Only j
 evidence establishes the same person (cite full event UUIDs from each account or a direct owner statement in the body). Shared names alone are ambiguous. Leave uncertain links out and use
 "## To check" if resolving one matters. Omit bots, casual senders and placeholders. Distinguish shared accounts.
 For STYLE.md separate writing to people from writing to AI. Respect [bear ...] revisions and deletions.
-`;
+` + pairInstructions;

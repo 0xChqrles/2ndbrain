@@ -15,7 +15,9 @@ import { commitPaths, gitOrThrow, readBlobs } from './knowledge.js';
 import { reviewArchive } from './neon-review.js';
 import { compareRecall, rebuildConfig } from './rebuild-eval.js';
 import { extractPage, extractionPages, replayRecords, type Observation } from './rebuild-history.js';
+import { buildPairs } from './rebuild-pairs.js';
 import { buildPeople } from './rebuild-people.js';
+import { pairFile } from './relationships.js';
 import { finishReview, prepareReview, type Review } from './retrospective.js';
 import { runStep, type OrchDeps } from './support.js';
 import { directory, finishSynthesis } from './synthesis.js';
@@ -98,11 +100,14 @@ export async function rebuild(deps: OrchDeps, signal: AbortSignal) {
   status({ phase: 'relationships', observations: observations.length, wt });
   for (const [path, body] of core) writeFileSync(join(wt, path), body);
   for (const path of paths) {
-    if (previous.has(path) || path === 'archive/retrospectives/initial.md' || (/^topics\/[^/]+\.md$/.test(path)
+    if (previous.has(path) || pairFile.test(path)
+      || path === 'archive/retrospectives/initial.md' || (/^topics\/[^/]+\.md$/.test(path)
       && readFileSync(join(wt, path), 'utf8').includes(' · evidence '))) rmSync(join(wt, path));
   }
   const profiles = await buildPeople(wt, previous, people, records, observations, corrections, call);
-  status({ phase: 'retrospective', profiles, observations: observations.length, wt });
+  status({ phase: 'pairs', profiles, observations: observations.length, wt });
+  const pairs = await buildPairs(wt, people, records, observations, corrections, call);
+  status({ phase: 'retrospective', profiles, pairs, observations: observations.length, wt });
   const zone = deps.gate.timeZone ?? 'UTC';
   const date = localDate(deps.now(), zone);
   const review: Review = { kind: 'initial', period: 'initial', date,
@@ -123,7 +128,7 @@ export async function rebuild(deps: OrchDeps, signal: AbortSignal) {
   const scores = await compareRecall(sql, wt, head, config, deps.now(), zone);
   const unchanged = base === await git('rev-parse', 'HEAD') && !(await git('status', '--porcelain'));
   const ready = unchanged && scores.passed;
-  status({ phase: ready ? 'ready' : 'compare', profiles, observations: observations.length, wt, head, scores, unchanged });
-  log?.info('candidate evaluated', { profiles, ready, head });
+  status({ phase: ready ? 'ready' : 'compare', profiles, pairs, observations: observations.length, wt, head, scores, unchanged });
+  log?.info('candidate evaluated', { profiles, pairs, ready, head });
   return ready ? 0 : 1;
 }

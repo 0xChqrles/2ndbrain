@@ -122,6 +122,28 @@ export async function namedProfiles(sql: Db, domain: string, text: string) {
   return profiles;
 }
 
+// D-402. Only start from profiles already resolved in this session's scope.
+// A single cue gets the newest cited line per neighbour. Two cues get the
+// shared history, with a separate seen key so a preview never hides the file.
+async function namedPairs(sql: Db, paths: string[]) {
+  if (!paths.length) return [];
+  const keys = paths.map((p) => 'sbrain-person: ' + p);
+  const rows = await sql<{ path: string; text: string }[]>`
+    SELECT path, text FROM knowledge_files WHERE section=0 AND path LIKE 'relationships/%'
+      AND (split_part(text, chr(10), 1)=ANY(${keys}::text[]) OR split_part(text, chr(10), 2)=ANY(${keys}::text[]))
+    ORDER BY path`;
+  const preview = paths.length === 1;
+  return rows.flatMap(({ path, text }) => {
+    const [a, b, title, ...lines] = text.split('\n');
+    if (!a || !b || !title?.startsWith('# ') || (!preview && (!keys.includes(a) || !keys.includes(b)))) return [];
+    const facts = lines.filter((l) => l.startsWith('- [') && l.includes(' · evidence '));
+    if (!facts.length) return [];
+    const body = [title, ...(preview ? facts.slice(0, 1) : facts)].join('\n');
+    const id = (preview ? 'pair-preview:' : 'pair:') + path + ':' + sha256(body).toString('hex');
+    return [{ path, id, text: '[file ' + path + ']\n' + compactEvidence(body) }];
+  });
+}
+
 /** An owner turn's recall: the thread's earlier recalls and its pack left out (P9). */
 export async function turnRecall(sql: Db, i: { threadId: string; agentId: string; domain: string; messageId: string; text: string;
   pack: readonly string[]; clock?: { now: Date; zone: string } }): Promise<Recall> {
@@ -141,7 +163,9 @@ export async function turnRecall(sql: Db, i: { threadId: string; agentId: string
   const key = (j: { id: string; text: string }) => `active:${day}:${j.id}:${sha256(j.text).toString('hex')}`;
   const fresh = events.filter((x) => !seen.has(`today:${x.id}`));
   const updates = journal.filter((j) => !seen.has(key(j)));
-  const profiles = (await namedProfiles(sql, i.domain, i.text)).filter((p) => !i.pack.includes(p.path));
+  const named = await namedProfiles(sql, i.domain, i.text);
+  const pairs = await namedPairs(sql, named.map((p) => p.path));
+  const profiles = [...named, ...pairs].filter((p) => !i.pack.includes(p.path));
   const newlyNamed = profiles.filter((p) => !seen.has(p.id));
   const hits = await recallFor(sql, { ...scope, seen,
     pack: [...i.pack, ...profiles.map((p) => p.path), ...events.map((x) => x.id), ...journal.map((x) => x.id)] });

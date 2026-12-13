@@ -6,7 +6,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DEFAULT_WORLD_DIR } from '../src/cli/sim.js';
 import { syncCalendar } from '../src/conn/google/calendar-connector.js';
-import { importMailbox, runGmailConnector, syncHistory } from '../src/conn/google/gmail-connector.js';
+import { GoogleApiError as MailError } from '../src/conn/google/api.js';
+import { mailboxReader, importMailbox, runGmailConnector, syncHistory } from '../src/conn/google/gmail-connector.js';
 import { GoogleAuthExpiredError } from '../src/conn/google/oauth.js';
 import type { GoogleSource } from '../src/conn/google/account.js';
 import { createLogger } from '../src/core/log.js';
@@ -195,4 +196,16 @@ describe.skipIf(!TEST_DB_URL)('Gmail and Calendar through the pipeline (live dat
     await run;
     expect((await evaluateAlerts(db.sql, new Date())).some((a) => a.key === 'google-auth:perso-mail')).toBe(false);
   });
+});
+
+it('retries the refused mailbox read after a shared wait and surfaces permission failures', async () => {
+  const waits: number[] = [];
+  const read = mailboxReader(undefined, async (ms) => { waits.push(ms); });
+  let calls = 0;
+  expect(await read(async () => {
+    if (++calls === 1) throw new MailError(403, 'rateLimitExceeded', 'gmail');
+    return 'same message';
+  })).toBe('same message');
+  await expect(read(async () => { throw new MailError(403, 'insufficientPermissions', 'gmail'); })).rejects.toThrow('insufficientPermissions');
+  expect(waits).toEqual([60_000]);
 });

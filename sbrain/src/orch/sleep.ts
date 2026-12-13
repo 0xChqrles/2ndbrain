@@ -72,6 +72,7 @@ export function sleepPrompt(days: readonly SleepDay[]): string {
     'and optional closes (first evidence ids of prior situations). Give each situation its own first evidence id.',
     'Keep summaries useful tomorrow. Give transient details their own dates. Keep unresolved obligations in standing memory.',
     'Check recurring patterns across days. Label inferences [unverified] and distinguish them from observed facts.',
+    'File relevant reports about someone under that person. Preserve who reported it, the date and uncertainty.',
     'Promote durable facts with evidence into the relevant person, project, topic or owner file. Leave incidental details in the journal.',
     'When a situation ends, use its first evidence id in closes. Preserve past observations. Reconcile any earlier version of this day.',
     'Only use ids from the corresponding day for evidence. An empty day takes []. Code files the journal. Send nothing.',

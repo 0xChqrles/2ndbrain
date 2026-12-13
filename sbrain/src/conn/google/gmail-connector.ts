@@ -16,7 +16,8 @@
 import type { Db, Sql } from '../../core/db.js';
 import type { Logger } from '../../core/log.js';
 import { abortableSleep, eachLimit, googleErrName, loadGoogleSource, stampAuth, withAuthStamp, type GoogleSource } from './account.js';
-import type { GmailApi } from './api.js';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { GoogleApiError, type GmailApi } from './api.js';
 import { GmailMessage, RawGmail, SKIPPED_LABELS } from './gmail.js';
 
 export interface GmailConnectorDeps {
@@ -71,19 +72,38 @@ export interface ImportResult {
   stored: number;
 }
 
+// When Gmail asks us to slow down, keep the page and retry only the refused read.
+// Workers share the same cooldown. An abort interrupts the wait.
+export function mailboxReader(signal?: AbortSignal, wait = (ms: number) => sleep(ms, undefined, { signal })) {
+  let cooldown: Promise<void> | undefined;
+  return async function read<T>(request: () => Promise<T>): Promise<T> {
+    for (;;) {
+      if (cooldown) await cooldown;
+      signal?.throwIfAborted();
+      try { return await request(); }
+      catch (err) {
+        if (!(err instanceof GoogleApiError) || !(err.status === 429 || (err.status === 403
+          && ['rateLimitExceeded', 'userRateLimitExceeded'].includes(err.reason)))) throw err;
+        cooldown ??= wait(60_000).finally(() => { cooldown = undefined; });
+      }
+    }
+  };
+}
+
 /** The import (see the header): every listed message not stored yet, fetched and stored. */
 export async function importMailbox(sql: Sql, src: GoogleSource, gmail: GmailApi, o: { signal?: AbortSignal; concurrency?: number } = {})
   : Promise<ImportResult> {
+  const read = mailboxReader(o.signal);
   const q = typeof src.readScope['query'] === 'string' ? src.readScope['query'] : undefined;
   const r: ImportResult = { listed: 0, stored: 0 };
   for (let page: string | null = null, first = true; first || page !== null; first = false) {
     if (o.signal?.aborted) return r;
-    const p: { ids: string[]; next: string | null } = await gmail.listMessageIds(page, q);
+    const p: { ids: string[]; next: string | null } = await read(() => gmail.listMessageIds(page, q));
     page = p.next;
     r.listed += p.ids.length;
     await eachLimit(await missing(sql, src, p.ids), o.concurrency ?? 8, async (id) => {
       if (o.signal?.aborted) return;
-      const m = await gmail.getMessage(id);
+      const m = await read(() => gmail.getMessage(id));
       if (m !== null && await storeGmailMessage(sql, src, m)) r.stored++;
     });
   }

@@ -107,7 +107,7 @@ commands:  migrate     apply pending SQL migrations (credential: db-url)
                             route one real conversation (D-326); mute: stored, never triaged (D-262)
            bear ingest <source>   the server end of the Bear pusher on the Mac (D-360, deploy/mac/README.md): stores
                             the changed notes it pipes on stdin, idempotently, and prints {"ok":true,…}
-           history messages | gmail <source>   ingest Apple Messages JSONL on stdin or read a Gmail mailbox offline
+           history messages | gmail <source> | instagram <owner-name> <zip...>   offline history import
            absorb rebuild         reconstruct and evaluate a separate knowledge candidate on Neon
            absorb review          run the queued initial retrospective on Gemini Neon alone
            absorb run             drain queued archive extraction on the Google plan alone

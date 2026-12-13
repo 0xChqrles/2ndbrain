@@ -323,6 +323,7 @@ const extraction = [
   'For observations, give topic (a reusable subject), text (one useful insight), evidence (event ids from this slice).',
   'Keep only evidence that would change future advice, decisions or interactions. [] is normal. Avoid inventories,',
   'isolated details and copies. Distinguish current reality, plans, corrections and uncertainty. Keep names in context.',
+  'When one person talks about another, retain relevant reports under the person discussed. Name the reporter and qualify hearsay.',
   'Preserve relationship history even for people only mentioned. Extract distinct dated moments, shared routines,',
   'formative experiences and changing dynamics. Separate speakers from subjects, drafts from events and past from present.',
   'For a relationship, include evidence from the person themselves where available. Never equate people by name alone.',

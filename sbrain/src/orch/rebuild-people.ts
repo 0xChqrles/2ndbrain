@@ -21,6 +21,9 @@ verified account aliases. Mentions and earlier citations are leads only. A match
 Use the context to disambiguate namesakes. Include mentions only with clear supporting details, never infer
 that a speaker is the person discussed. Keep uncertain material out. Honor owner corrections. Distinguish
 past from present, feelings from events, guest accounts, hypotheticals, AI suggestions and drafts from facts.
+If B tells the owner something relevant about A, keep it under A, with B as the source. Preserve what
+was reported versus directly confirmed. Only the cited speaker labels identify who contributed evidence.
+Never promote a rumor to certainty or infer a relationship from mere co-occurrence.
 Omit bots and incidental contacts. For meaningful relationships write a short actionable Essentials heading
 and individually cited dated memories under descriptive headings. Preserve the depth of close relationships
 with many distinct details when available. Preserve vocabulary for search, rituals, places, references, humor,
@@ -35,6 +38,12 @@ export async function buildPeople(wt: string, previous: Map<string, string>, peo
   const accounts = new Map<string, Subject>();
   const names = new Map<string, Set<Subject>>();
   const occupied = new Set(previous.keys());
+  function indexName(label: string, subject: Subject) {
+    const key = personSlug(label);
+    const matches = names.get(key) ?? new Set();
+    matches.add(subject);
+    names.set(key, matches);
+  }
   function create(title: string, ids: string[], path?: string) {
     const slug = personSlug(title);
     let file = path ?? 'people/' + slug + '.md';
@@ -48,11 +57,9 @@ export async function buildPeople(wt: string, previous: Map<string, string>, peo
     subjects.push(subject);
     for (const id of ids) accounts.set(id, subject);
     const alias = /^(.+?)\s+\(([^()]+)\)$/.exec(title);
-    for (const key of alias ? [slug, personSlug(alias[1]!), personSlug(alias[2]!)] : [slug]) {
-      const matches = names.get(key) ?? new Set();
-      matches.add(subject);
-      names.set(key, matches);
-    }
+    indexName(title, subject);
+    if (alias) { indexName(alias[1]!, subject); indexName(alias[2]!, subject); }
+    for (const id of ids) for (const label of people.get(id)?.names ?? []) indexName(label, subject);
     return subject;
   }
   const byId = new Map(records.map((r) => [r.id, r]));
@@ -70,14 +77,35 @@ export async function buildPeople(wt: string, previous: Map<string, string>, peo
     }
   }
   // Resolve account clusters first. Group same-title leads only for contextual review.
-  for (const o of observations) if (o.person && !accounts.has(o.person.ids[0]!)) create(clean(o.subject), o.person.ids);
-  for (const o of observations) {
-    if (!o.subject) continue;
+  // The model can accidentally return the reporter's account for the person discussed.
+  // A conflicting known subject disqualifies that link. Names only select leads for review.
+  const leads = observations.filter((o) => o.subject).map((o) => {
+    const known = names.get(personSlug(o.subject));
+    const sender = o.person && accounts.get(o.person.ids[0]!);
+    const conflict = known && o.person && (!sender || !known.has(sender))
+      && !o.person.names.some((name) => personSlug(name) === personSlug(o.subject));
+    return { o, person: conflict ? undefined : o.person };
+  });
+  for (const { o, person } of leads) if (person && !accounts.has(person.ids[0]!)) create(clean(o.subject), person.ids);
+  for (const { o, person } of leads) {
     const matches = names.get(personSlug(o.subject));
-    if (!o.person && matches && matches.size > 1) continue; // still available to the global review
-    const subject = o.person ? accounts.get(o.person.ids[0]!)! : matches?.values().next().value ?? create(clean(o.subject), []);
+    if (!person && matches && matches.size > 1) continue; // still available to the global review
+    const subject = person ? accounts.get(person.ids[0]!)! : matches?.values().next().value ?? create(clean(o.subject), []);
     subject.material.push({ ids: o.evidence.map((e) => e.id), date: o.evidence[0]!.at.toISOString(), source: o.source,
-      kind: o.person ? 'account evidence' : 'possible mention', text: o.text });
+      kind: person ? 'account evidence' : 'possible mention', text: o.text });
+  }
+  function speakers(ids: string[], subject: Subject) {
+    return [...new Set(ids.map((id) => {
+      const row = byId.get(id);
+      if (!row) throw new Error('missing relationship record');
+      if (row.forwarded) return 'forwarded';
+      if (row.origin === 'owner') return 'account side';
+      if (row.direction === 'out') return 'outbound, uncertain';
+      if (row.kind === 'ai_chat') return 'AI';
+      if (row.author && subject.ids.includes(row.author)) return 'subject';
+      const name = row.speaker || (row.author && people.get(row.author)?.names[0]);
+      return name && !name.includes('@') && !/\d{6}/.test(name) ? 'other speaker ' + clean(name) : 'other speaker';
+    }))];
   }
   const ready = subjects.filter((s) => s.material.length);
   const items = ready.flatMap((s, i) => s.material.sort((a, b) => a.date.localeCompare(b.date))
@@ -87,7 +115,8 @@ export async function buildPeople(wt: string, previous: Map<string, string>, peo
       const s = ready[n - 1]!;
       return [n, s.title, s.ids.length ? people.get(s.ids[0]!)?.names : 'mention only'];
     }),
-    candidates: part.map((m, i) => [i + 1, m.subject, m.date, m.source, m.kind, m.text]),
+    candidates: part.map((m, i) => [i + 1, m.subject, m.date, m.source,
+      m.kind + ' / ' + speakers(m.ids, ready[m.subject - 1]!).join(', '), m.text]),
   });
   const grouped = new Map<number, Map<string, Set<string>>>();
   for (const part of archiveParts(items, render, splitText)) {
@@ -103,7 +132,10 @@ export async function buildPeople(wt: string, previous: Map<string, string>, peo
       const heading = clean(m.heading).replace(/^#+\s*/, '');
       const lines = sections.get(heading) ?? new Set<string>();
       const evidence = [...new Set(m.evidence.flatMap((n) => part[n - 1]!.ids))];
-      lines.add('- ' + (m.inferred ? '[unverified] ' : '') + clean(m.text) + ' · evidence ' + evidence.join(' '));
+      const contributors = speakers(evidence, ready[m.subject - 1]!);
+      const indirect = contributors.every((who) => who !== 'subject' && who !== 'account side');
+      const attribution = indirect ? '[indirect · ' + contributors.join(', ') + '] ' : '';
+      lines.add('- ' + attribution + (m.inferred ? '[unverified] ' : '') + clean(m.text) + ' · evidence ' + evidence.join(' '));
       sections.set(heading, lines);
       grouped.set(m.subject, sections);
     }

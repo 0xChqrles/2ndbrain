@@ -151,6 +151,11 @@ Add `"requiredSources":["apple-messages","perso-mail"]` to the private checks fi
 If a required source is missing or mail intake is incomplete, extraction can finish and the command exits
 75 before synthesis. Re-run after import to incorporate new records and reuse matching pages.
 
+For Instagram, export Messages for all time as JSON and pass all ZIPs together. With serve stopped,
+run `sudo sbrain history instagram '<owner display name>' <zip…> --dry-run` and check outgoing coverage.
+Use the exact participant name from the archive. Run again without `--dry-run` to ingest and route the
+messages. The source is `instagram-export`. Attachments are excluded. [UNVERIFIED] Older archive variants.
+
 Run `sudo sbrain absorb rebuild` on the signed-in Google plan. It verifies a private Git bundle, replays
 the full eligible history and writes `rebuild/status.json` with counts, progress and the candidate location.
 Rerun the same command after interruption. Successful pages are reusable. An exit code of 0 with phase

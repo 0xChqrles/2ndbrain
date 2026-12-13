@@ -359,6 +359,13 @@ The 24-hour delay on directives confirmed from Telegram and the `clean_chain` re
   title each trigger named recall when unambiguous. For Gmail, reuse the normal ingestion and filtering
   rules with optional Gmail read-only consent. Hold the final synthesis for missing required sources and
   incomplete mail imports. [UNVERIFIED] Local retention and message format differences across OS versions.
+- **Third-party reports and Instagram (D-401).** A relevant report by one person about another belongs
+  with the person discussed. Preserve speaker attribution, the date and uncertainty. The profile builder marks
+  evidence exclusively from other speakers or uncertain sources as indirect. Keep a citation to the original
+  message. When several profiles have the same title, leave unresolved mentions to the retrospective.
+  Import Instagram message JSON as historical text with conversation-local speaker labels. Do not bind a
+  display name to a sender account. Treat shared captions as quoted material. Skip unsent and textless
+  records. [UNVERIFIED] Export coverage and semantic matching across sources.
 - **Evidence in automatic context (D-395).** For standing files added to new packs, the inbound sender
   profile, and the Writer's style and recipient inputs, replace a trailing list of evidence UUIDs with the
   first UUID and the number of others in the file. The stored files, search index and explicit file reads

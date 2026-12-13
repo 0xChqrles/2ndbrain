@@ -5,6 +5,7 @@
 import { z } from 'zod';
 import { normalizeBear, type BearDocument } from '../conn/bear/normalize.js';
 import { normalizeOwnTracks, type LocationDocument } from '../conn/owntracks/normalize.js';
+import { normalizeInstagram } from '../conn/instagram.js';
 import { normalizeAppleMessage } from '../conn/messages.js';
 import { normalizeSim } from '../conn/sim.js';
 import { normalizeSlack } from '../conn/slack/normalize.js';
@@ -96,6 +97,7 @@ export function normalizeRaw(connector: string, payload: unknown): Normalized | 
       return { ...n, forwarded: n.forwarded ? { fromName: n.forwarded.fromName, date: n.forwarded.date } : null, badges: [...n.badges],
         authorName, ...(phone ? { contactKey: 'phone:' + phone.replace(/^\+/, '') } : {}) };
     }
+    case 'instagram_export': return normalizeInstagram(payload);
     case 'messages_export': return normalizeAppleMessage(payload);
     case 'gmail': {
       const n = normalizeGmail(payload);

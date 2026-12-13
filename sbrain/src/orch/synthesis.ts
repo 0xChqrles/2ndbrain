@@ -207,6 +207,8 @@ and replace stale claims. A past project or question does not establish a curren
 Use USER.md for lasting identity and preferences under "## Essentials". Put current priorities in MEMORY.md "## Now".
 Keep focused topic or project files only for material with independent use. Archive stale detail under archive/.
 For relationships, each directory entry is one person across all its apps. Check existing files by id before creating.
+For relevant third-party reports, update the subject's profile with who said it, when and how certain it is.
+A reporter's identity belongs to the evidence and never establishes the subject's identity.
 Consider close people mentioned in notes, AI chats or other conversations even if they have no sender account.
 For a significant relationship preserve the texture of shared life, routines, formative experiences, changes,
 and the latest known situation. Give each distinct memory its own dated, cited line. Separate feelings, drafts,

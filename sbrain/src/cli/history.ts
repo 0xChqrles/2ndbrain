@@ -5,6 +5,7 @@ import { linesOf } from '../conn/bear/ingest.js';
 import { loadGoogleAccount, loadGoogleSource } from '../conn/google/account.js';
 import { importMailbox, markOfflineImport } from '../conn/google/gmail-connector.js';
 import { GoogleLabel } from '../conn/google/oauth.js';
+import { instagramArchive, storeInstagram } from '../conn/instagram.js';
 import { storeMessages } from '../conn/messages.js';
 import { loadInstanceConfig, readCredential } from '../core/config.js';
 import { createPool } from '../core/db.js';
@@ -41,8 +42,14 @@ export async function routeHistory(deps: OrchDeps, source: string, signal: Abort
 export async function historyCommand(args: string[]) {
   const [kind, label] = args;
   const mail = kind === 'gmail' && label && GoogleLabel.safeParse(label).success && args.length === 2;
-  if (!mail && !(kind === 'messages' && args.length === 1)) {
-    console.error('usage: sbrain history messages < messages.jsonl | sbrain history gmail <source>');
+  const instagram = kind === 'instagram' && label && args.length >= 3;
+  const inputs = args.slice(2).filter((a) => a !== '--dry-run');
+  if (instagram && args.includes('--dry-run')) {
+    console.log(JSON.stringify(await instagramArchive(inputs, label!, async () => {})));
+    return 0;
+  }
+  if (!mail && !instagram && !(kind === 'messages' && args.length === 1)) {
+    console.error('usage: sbrain history messages < messages.jsonl | sbrain history gmail <source> | sbrain history instagram <owner-name> <zip…> [--dry-run]');
     return 64;
   }
   const cfg = loadInstanceConfig();
@@ -57,7 +64,7 @@ export async function historyCommand(args: string[]) {
     const unlock = await holdServeLock(sql, { lockWaitMs: 0, onLockLost: abort }, log);
     try {
       if (existsSync(haltSentinel) || await controlLevel(sql, haltSentinel) === 'hard') return 75;
-      const source = mail ? label! : 'apple-messages';
+      const source = mail ? label! : instagram ? 'instagram-export' : 'apple-messages';
       let counts;
       if (mail) {
         const [row] = await sql<{ label: string }[]>`SELECT account_ref AS label FROM sources
@@ -68,7 +75,8 @@ export async function historyCommand(args: string[]) {
         const profile = await account.gmail.profile();
         if (profile.emailAddress.toLowerCase() !== src.email.toLowerCase()) throw new Error('wrong mailbox');
         counts = await importMailbox(sql, src, account.gmail, { signal: stop.signal });
-      } else counts = await storeMessages(sql, linesOf(process.stdin), stop.signal);
+      } else if (instagram) counts = await storeInstagram(sql, inputs, label!, stop.signal);
+      else counts = await storeMessages(sql, linesOf(process.stdin), stop.signal);
       const now = () => new Date();
       const unwired = async (): Promise<never> => { throw new Error('history only'); };
       const deps: OrchDeps = { sql, now, log, gate: { registry: gateRegistry({}), timeZone: 'UTC', now, haltSentinel },

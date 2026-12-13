@@ -332,6 +332,12 @@ The 24-hour delay on directives confirmed from Telegram and the `clean_chain` re
   records, keeping the earliest record and last per speaker for each observation cited. Append supported updates
   to the relevant sections and file historical findings in the report. Validate references and account bindings
   in the separate worktree before the usual D-392 merge. Scheduled monthly reviews keep their existing route.
+- **Inline archive delivery (D-398).** For Google plan extraction and initial review, divide large inputs using
+  the encoded prompt size. Keep every record. A long transcript entry can span parts with the same citation ID.
+  Each part must return its unique end marker. Check citations within that part. A multi-part initial review
+  reconciles non-person findings across parts in a final marked call, tracing draft references back to their
+  original sources. Preserve detailed person findings. Incomplete delivery leaves the job uncommitted, including
+  when indivisible shared context or the combined findings exceed what the CLI can receive.
 - **Evidence in automatic context (D-395).** For standing files added to new packs, the inbound sender
   profile, and the Writer's style and recipient inputs, replace a trailing list of evidence UUIDs with the
   first UUID and the number of others in the file. The stored files, search index and explicit file reads

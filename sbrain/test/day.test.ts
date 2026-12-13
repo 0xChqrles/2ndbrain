@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -19,6 +19,7 @@ import { curatorStage, curatorTick } from '../src/orch/curator.js';
 import { activeJournal, dayBounds, experiences, localDate } from '../src/orch/day.js';
 import { buildPack } from '../src/orch/pack.js';
 import type { QReadEvent } from '../src/orch/ports.js';
+import { neonReview } from '../src/orch/neon-review.js';
 import { namedProfiles, turnRecall } from '../src/orch/recall.js';
 import { createLanePicker } from '../src/llmproxy/picker.js';
 import { defaultModels } from '../src/runner/models.js';
@@ -101,6 +102,28 @@ describe.skipIf(!TEST_DB_URL)('daily memory through the real pipeline, PostgreSQ
     rmSync(root, { recursive: true, force: true });
   });
 
+  it('verifies each part and maps cross-part findings through to original events', async () => {
+    const ids = [randomUUID(), randomUUID()];
+    mkdirSync(join(dir, '.sbrain'), { recursive: true });
+    writeFileSync(join(dir, '.sbrain/review.json'), JSON.stringify({ sources: [], journals: [], dialogues: [] }));
+    writeFileSync(join(dir, '.sbrain/observations.jsonl'), ids.map((id) => JSON.stringify({
+      topic: 'Garden', text: 'a'.repeat(90000), source: 'sim', evidence: [{ id, author: 'owner', at: now.toISOString() }],
+    })).join('\n'));
+    let omitEnd = true;
+    const run = () => neonReview(dir, new Map(), { name: 'fixture', async run(spec) {
+      const { observations, drafts, endMarker } = spec.input as { observations?: [number][]; drafts?: unknown[]; endMarker: string };
+      const item = { section: 'now', title: '', inferred: false, people: [], text: 'Garden plans changed',
+        evidence: drafts ? [1, 2] : [observations![0]![0]] };
+      if (drafts) expect(drafts).toHaveLength(2);
+      return { output: spec.output.parse({ findings: [item], endMarker: omitEnd && drafts ? 'missing' : endMarker }) };
+    } }, { lane: 'gemini-plan', target: { provider: 'google', model: 'gemini-4-neon' }, sessionId: randomUUID(), sessionToken: 'test' });
+    await expect(run()).rejects.toThrow('incomplete final review input');
+    expect(existsSync(join(dir, '.retrospective.json'))).toBe(false);
+    omitEnd = false;
+    await run();
+    expect(readFileSync(join(dir, 'MEMORY.md'), 'utf8')).toContain(ids.join(' '));
+  });
+
   it('reviews only the initial job on Neon and publishes verified findings exactly once', async () => {
     const id = await ingest('Garden meetings moved to Mondays', '2026-12-07T09:00:00Z');
     deps.steps.agentRun = {
@@ -123,7 +146,7 @@ describe.skipIf(!TEST_DB_URL)('daily memory through the real pipeline, PostgreSQ
       expect(observations).toHaveLength(1);
       const item = { section: 'now', text: 'Garden meetings on Mondays', title: '', inferred: false,
         people: [], evidence: [++calls === 1 ? 80 : 1] };
-      return { output: spec.output.parse({ findings: [item, { ...item, section: 'person',
+      return { output: spec.output.parse({ endMarker: (spec.input as { endMarker: string }).endMarker, findings: [item, { ...item, section: 'person',
         people: observations[0]![4], title: 'Alex' }, { ...item, section: 'person', title: 'Sam', text: 'Sam co-founded the garden.' },
         { ...item, section: 'person', title: 'Alex', text: 'Ambiguous namesake.' }, { ...item, section: 'topic', title: 'Garden', inferred: true }] }) };
     } };

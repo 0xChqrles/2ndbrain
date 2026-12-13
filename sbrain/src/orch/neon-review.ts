@@ -1,4 +1,4 @@
-// D-394. A single structured pass over the whole initial archive. Model references
+// D-394, D-398. A structured review over the initial archive. Model references
 // are local to this input. File names, account bindings and citations come from code.
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -6,6 +6,8 @@ import { z } from 'zod';
 import { personSlug, profileIds } from '../harness/knowledge.js';
 import type { StepEngine } from '../runner/engine.js';
 import type { StepAuth } from './ports.js';
+import { archiveParts, endInstruction, endMarker } from './archive-input.js';
+import { compactEvidence } from './knowledge.js';
 import type { Person } from './synthesis.js';
 
 type Citation = { id: string; author: string | null; at: string };
@@ -75,7 +77,7 @@ export async function neonReview(wt: string, people: Map<string, Person>, engine
     const authors = new Set(refs.map((e) => e.author === 'owner' ? 'owner' : numbers.get(e.author ?? '')).filter(Boolean));
     return [i + 1, row.source, refs[0]?.at.slice(0, 10), refs.at(-1)?.at.slice(0, 10), [...authors], row.topic, row.text];
   });
-  const dialogues = meta.dialogues.map((d: Citation & { text: string }) => {
+  const dialogues: [number, string, string, string][] = meta.dialogues.map((d: Citation & { text: string }) => {
     const n = citations.size + 1;
     citations.set(n, [d]);
     return [n, d.at, d.author, d.text];
@@ -88,23 +90,68 @@ export async function neonReview(wt: string, people: Map<string, Person>, engine
   const standing = paths.filter((p) => existsSync(join(wt, p))).map((p) => {
     const body = read(p);
     const ids = profileIds(body);
-    return [p, ids.map((id) => numbers.get(id)), body.split('\n').slice(ids.length).join('\n')];
+    return [p, ids.map((id) => numbers.get(id)), compactEvidence(body.split('\n').slice(ids.length).join('\n'))];
   });
-  const input = { date: meta.date, sources: meta.sources, dialogues, standing,
-    directory: directory.map(({ names, apps }, i) => [i + 1, names, apps]), observations };
-  const result = await engine.run({ agent: 'curator', route: 'initial_review', system: instructions,
-    input, output: resultSchema }, auth);
-  if (result.usage) auth.onUsage?.(result.usage);
+  const common = { date: meta.date, sources: meta.sources, standing,
+    directory: directory.map(({ names, apps }, i) => [i + 1, names, apps]) };
+  // The synthesis input is already grouped by person/topic. Preserve that order
+  // and the original numbering even when the CLI needs several turns.
+  const rows = [...observations.map((value) => ({ kind: 'observation', value })),
+    ...dialogues.map((value) => ({ kind: 'dialogue', value }))];
+  const input = (part: typeof rows) => ({ ...common,
+    dialogues: part.filter((r) => r.kind === 'dialogue').map((r) => r.value),
+    observations: part.filter((r) => r.kind === 'observation').map((r) => r.value) });
+  const parts = archiveParts(rows, input);
+  const output: z.infer<typeof resultSchema> = { findings: [] };
+  for (const [i, part] of parts.entries()) {
+    const marker = endMarker();
+    const result = await engine.run({ agent: 'curator', route: 'initial_review',
+      system: instructions + ` Review part ${i + 1} of ${parts.length}. Cite only this part.` + endInstruction,
+      input: { ...input(part), endMarker: marker }, output: resultSchema.extend({ endMarker: z.string() }) }, auth);
+    if (result.usage) auth.onUsage?.(result.usage);
+    if (result.output.endMarker !== marker) throw new Error('incomplete initial review input');
+    const included = new Set(part.map((r) => r.value[0]));
+    for (const item of result.output.findings) {
+      if (item.evidence.some((n) => !included.has(n))) throw new Error('unknown review citation');
+      output.findings.push(item);
+    }
+  }
+  if (parts.length > 1 && output.findings.some((f) => f.section !== 'person')) {
+    // Reconcile priorities and reversals across the parts. Keep the detailed
+    // person findings intact, even when the archive-wide synthesis is terse.
+    const draft = output.findings;
+    const marker = endMarker();
+    const merged = await engine.run({ agent: 'curator', route: 'initial_review',
+      system: instructions + ' This final input contains numbered draft findings from all parts. '
+        + 'Reconcile them across time and sources into the final non-person findings. Keep important detail. '
+        + 'Person profiles are already retained. Cite only the draft numbers, never the source numbers.' + endInstruction,
+      input: { date: meta.date, sources: meta.sources, drafts: draft.map((f, i) =>
+        [i + 1, f.section, f.title, f.text, f.inferred]), endMarker: marker },
+      output: resultSchema.extend({ endMarker: z.string() }) }, auth);
+    if (merged.usage) auth.onUsage?.(merged.usage);
+    if (merged.output.endMarker !== marker) throw new Error('incomplete final review input');
+    const resolved = merged.output.findings.map((item) => {
+      if (item.section === 'person') throw new Error('unexpected final profile');
+      const sources = item.evidence.map((n) => {
+        const f = draft[n - 1];
+        if (!f) throw new Error('unknown draft finding');
+        return f;
+      });
+      return { ...item, inferred: item.inferred || sources.some((f) => f.inferred),
+        evidence: [...new Set(sources.flatMap((f) => f.evidence))] };
+    });
+    output.findings = [...draft.filter((f) => f.section === 'person'), ...resolved];
+  }
   const edits = new Map<string, Map<string, string[]>>();
   const files = new Map<string, string>();
   for (const p of profiles) for (const id of profileIds(read(p))) files.set(id, p);
   const mentions = new Map<string, string>();
   // A name collision is a reason to defer to the report, never permission to join two people.
   const occupied = new Set([...profiles.map((p) => /^# (.+)$/m.exec(read(p))?.[1] ?? ''),
-    ...result.output.findings.filter((f) => f.section === 'person' && f.people.length).map((f) => f.title)].map(personSlug));
+    ...output.findings.filter((f) => f.section === 'person' && f.people.length).map((f) => f.title)].map(personSlug));
   const bindings = new Map<string, Set<string>>();
   const titles = new Map<string, string>();
-  const findings = result.output.findings.map((item) => {
+  const findings = output.findings.map((item) => {
     const evidence = [...new Set(item.evidence.flatMap((n) => {
       const refs = citations.get(n);
       if (!refs?.length) throw new Error('unknown review citation');

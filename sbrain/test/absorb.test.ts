@@ -9,6 +9,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { archiveParts, splitText } from '../src/orch/archive-input.js';
 import { DEFAULT_WORLD_DIR } from '../src/cli/sim.js';
 import { simSay } from '../src/conn/sim.js';
 import type { JsonObject } from '../src/core/hash.js';
@@ -54,6 +55,14 @@ describe('the absorb pass, pure parts', () => {
     expect(s).not.toContain('notify_owner');
     expect(BACKGROUND_TASKS).toContain('absorb');
   });
+});
+
+it('partitions encoded archive records without dropping text or breaking surrogate pairs', () => {
+  const rows = [{ text: 'début' }, { text: '🪴'.repeat(90_000) }, { text: 'fin' }];
+  const parts = archiveParts(rows, (part) => ({ part }), splitText);
+  expect(parts.length).toBeGreaterThan(3);
+  expect(parts.flat().map((r) => r.text).join('')).toBe(rows.map((r) => r.text).join(''));
+  expect(parts.flat().every((r) => !/[\ud800-\udfff]/u.test(r.text))).toBe(true);
 });
 
 describe.skipIf(!TEST_DB_URL)('the absorb pass (live database, real repository)', () => {
@@ -135,15 +144,17 @@ describe.skipIf(!TEST_DB_URL)('the absorb pass (live database, real repository)'
       expect(auth.target).toMatchObject({ model: 'gemini-4-neon', thinking: 'high' });
       expect(spec.route).toBe('absorb');
       expect(spec.input).toMatchObject({ transcript: expect.stringContaining('event e1') });
-      const event = ++calls === 1 ? 'e99' : 'e1';
-      return { output: spec.output.parse({ report: 'Saved', commitments: [], asks: [{ event, text: 'Use report' }],
+      const event = ++calls === 2 ? 'e99' : 'e1';
+      const endMarker = calls === 1 ? 'MISSING' : (spec.input as { endMarker: string }).endMarker;
+      return { output: spec.output.parse({ endMarker, report: 'Saved', commitments: [], asks: [{ event, text: 'Use report' }],
         observations: [{ topic: 'reports', text: 'Tuesday report', evidence: [event] }] }) };
     } };
+    await expect(absorbStage(deps, job(), null)).rejects.toThrow('incomplete extraction input');
     await expect(absorbStage(deps, job(), null)).rejects.toThrow('outside its slice');
     expect(await db.sql`SELECT 1 FROM event_stages WHERE event_id=${m.event} AND stage='absorb'`).toEqual([]);
     expect(await drainExtraction(deps, new AbortController().signal)).toBe(0);
     expect(runs).toHaveLength(0);
-    expect(calls).toBe(2);
+    expect(calls).toBe(3);
     const [row] = await db.sql`SELECT engine, model, output->>'text' AS text FROM runs WHERE status='ok' AND trigger_kind='absorb'`;
     expect(row).toMatchObject({ engine: 'gemini-plan', model: 'gemini-4-neon' });
     expect(JSON.parse(row?.['text'])).toMatchObject({ asks: [{ event: m.event }], observations: [{ evidence: [m.event] }] });

@@ -57,7 +57,9 @@ export const CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img
 const SECURITY_HEADERS: Readonly<Record<string, string>> = {
   'Content-Security-Policy': CSP,
   'X-Content-Type-Options': 'nosniff',
-  'Referrer-Policy': 'no-referrer',
+  // same-origin, not no-referrer: under no-referrer a browser sends `Origin: null` on the cockpit's own form posts, which
+  // the same-origin check refused (D-412). Other sites still receive no referrer.
+  'Referrer-Policy': 'same-origin',
   'X-Frame-Options': 'DENY',
   'Cross-Origin-Opener-Policy': 'same-origin',
   'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
@@ -118,9 +120,14 @@ function isLocal(req: IncomingMessage): boolean {
   return h === 'localhost' || h === '127.0.0.1' || h === '[::1]';
 }
 
-/** A POST must come from a page of this origin (CSRF, D-201): the Origin header's host equals the Host header. */
+/**
+ * A POST must come from a page of this origin (CSRF, D-201): the Origin header's host equals the Host header. A browser
+ * that sends `Origin: null` for its own form (a privacy setting, an older referrer policy) is taken at its
+ * `Sec-Fetch-Site: same-origin` word, which a page of another site cannot set (D-412).
+ */
 function sameOrigin(req: IncomingMessage): boolean {
   const origin = req.headers.origin;
+  if (origin === 'null') return req.headers['sec-fetch-site'] === 'same-origin';
   if (typeof origin !== 'string') return false;
   try {
     return new URL(origin).host.toLowerCase() === hostOf(req);

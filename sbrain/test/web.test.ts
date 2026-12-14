@@ -123,12 +123,26 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
     expect(icon.headers['content-type']).toBe('image/png');
   });
 
+  it('a browser form post with Origin: null passes on Sec-Fetch-Site: same-origin; pages send no referrer to other sites (D-412)', async () => {
+    const page = await call('GET', '/pair?code=' + 'x'.repeat(43), { cookie: '' });
+    expect(page.headers['referrer-policy']).toBe('same-origin');
+    expect(page.body).toContain('<meta name="referrer" content="same-origin">');
+    const { code } = await createPairingCode(db.sql, now);
+    const r = await call('POST', '/pair', { cookie: '', form: { code, name: 'browser' }, origin: 'null',
+      headers: { 'Sec-Fetch-Site': 'same-origin' } });
+    expect(r.status).toBe(303);
+  });
+
   it('pairing: a GET never redeems; a code works once, for 10 minutes; the cookie is HttpOnly, SameSite=Strict, Secure off localhost', async () => {
     expect((await call('GET', '/', { cookie: 'x'.repeat(43) })).status).toBe(401);
     const { code } = await createPairingCode(db.sql, now);
     for (let i = 0; i < 2; i++) expect((await call('GET', `/pair?code=${code}`, { cookie: '' })).body).toMatch(/Pair this device/);
     expect((await call('POST', '/pair', { cookie: '', form: { code, name: 'x' }, origin: null })).status).toBe(403); // no Origin
     expect((await call('POST', '/pair', { cookie: '', form: { code, name: 'x' }, origin: 'https://evil.example' })).status).toBe(403);
+    // `Origin: null` (D-412): refused unless the browser itself says the form is this site's.
+    expect((await call('POST', '/pair', { cookie: '', form: { code, name: 'x' }, origin: 'null' })).status).toBe(403);
+    expect((await call('POST', '/pair', { cookie: '', form: { code, name: 'x' }, origin: 'null',
+      headers: { 'Sec-Fetch-Site': 'cross-site' } })).status).toBe(403);
     const ok = await call('POST', '/pair', { cookie: '', form: { code, name: '<b>laptop</b>' } });
     expect(ok.status).toBe(303);
     expect(String(ok.headers['set-cookie'])).toMatch(/^sb_dev=[A-Za-z0-9_-]{43}; Path=\/; HttpOnly; SameSite=Strict; Max-Age=\d+$/);

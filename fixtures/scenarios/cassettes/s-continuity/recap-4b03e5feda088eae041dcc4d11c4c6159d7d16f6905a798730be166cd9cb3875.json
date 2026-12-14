@@ -1,0 +1,37 @@
+{
+  "v": 1,
+  "agent": "recap",
+  "route": "recap",
+  "key": "4b03e5feda088eae041dcc4d11c4c6159d7d16f6905a798730be166cd9cb3875",
+  "output": {
+    "v": 2,
+    "captures": [
+      {
+        "kind": "question",
+        "text": "Quel est le plan prévu cette semaine pour les travaux sur l'ordonnanceur ?",
+        "quotes": [
+          {
+            "seq": 1,
+            "quote": "What's the plan for the scheduler work this week?"
+          }
+        ]
+      }
+    ],
+    "summary": "Le propriétaire a demandé quel était le plan de la semaine pour les travaux sur l'ordonnanceur. L'agent a indiqué ne disposer d'aucun calendrier, jalon ni tâche enregistrés au-delà des éléments du 1er décembre (stratégie par priorité plutôt que par tourniquet, déploiement mené par Alex), et ne pas pouvoir vérifier si Alex a publié un plan tant que le projet concerné et l'identité d'Alex restent non précisés depuis la semaine dernière. L'agent a également signalé un point à trancher avant le déploiement pour éviter la famine des tâches de basse priorité (par vieillissement ou par garantie d'une part minimale de capacité) et s'est proposé de consulter le dépôt du projet ou d'interroger Alex dès que ces précisions seront fournies ; le propriétaire n'a pas encore répondu.",
+    "follow_ups": [],
+    "learned_about_owner": [],
+    "learned_about_people": []
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 11596,
+    "outputTokens": 271,
+    "cacheReadTokens": 0,
+    "cacheWriteTokens": 0,
+    "thinkingTokens": 4954,
+    "durationMs": 40675,
+    "provider": "google",
+    "model": "gemini-4-neon-high"
+  },
+  "recorded_at": "2026-12-14T09:58:31.753Z"
+}

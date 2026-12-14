@@ -1,0 +1,26 @@
+{
+  "v": 1,
+  "agent": "recap",
+  "route": "recap",
+  "key": "070d7828ba4c96623f7a94aa64e5ceb1c5d2cbb51f4879a956c77aa159abe818",
+  "output": {
+    "v": 2,
+    "captures": [],
+    "summary": "Question rapide pour vérifier qui est responsable du déploiement de l'ordonnanceur à priorités. L'agent a rappelé que, selon ce qui lui avait été indiqué le 1er décembre, c'est Alex qui en a la charge, tout en soulignant qu'il ignore toujours de quel Alex il s'agit et à quel projet appartient cet ordonnanceur. Il a proposé de faire le point avec Alex sur le plan de cette semaine une fois ces deux précisions fournies, mais la conversation s'est terminée sans réponse.",
+    "follow_ups": [],
+    "learned_about_owner": [],
+    "learned_about_people": []
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 11395,
+    "outputTokens": 151,
+    "cacheReadTokens": 0,
+    "cacheWriteTokens": 0,
+    "thinkingTokens": 8349,
+    "durationMs": 61464,
+    "provider": "google",
+    "model": "gemini-4-neon-high"
+  },
+  "recorded_at": "2026-12-14T09:59:33.749Z"
+}

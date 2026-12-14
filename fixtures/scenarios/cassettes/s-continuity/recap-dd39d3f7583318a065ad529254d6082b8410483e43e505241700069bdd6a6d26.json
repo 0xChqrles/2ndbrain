@@ -1,0 +1,52 @@
+{
+  "v": 1,
+  "agent": "recap",
+  "route": "recap",
+  "key": "dd39d3f7583318a065ad529254d6082b8410483e43e505241700069bdd6a6d26",
+  "output": {
+    "v": 2,
+    "captures": [
+      {
+        "kind": "decision",
+        "text": "L'ordonnanceur utilise la stratégie par priorité plutôt que le tourniquet.",
+        "quotes": [
+          {
+            "seq": 1,
+            "quote": "For the scheduler we go with the priority strategy, not round robin."
+          }
+        ]
+      },
+      {
+        "kind": "decision",
+        "text": "Alex est responsable du déploiement de l'ordonnanceur.",
+        "quotes": [
+          {
+            "seq": 1,
+            "quote": "Alex owns the rollout."
+          }
+        ]
+      }
+    ],
+    "summary": "Le propriétaire a décidé que l'ordonnanceur utilisera la stratégie par priorité plutôt que le tourniquet et qu'Alex est responsable de son déploiement. L'agent a signalé qu'une stratégie purement par priorité risque de faire attendre indéfiniment les tâches de faible priorité, et a suggéré de décider entre un mécanisme de vieillissement ou une part minimale garantie par niveau de priorité afin qu'Alex n'ait pas à trancher lors du déploiement. Il a également demandé à quel projet appartient cet ordonnanceur et de quel Alex il s'agit pour rattacher la décision au bon endroit, mais la conversation s'est terminée avant que ces points ne soient précisés.",
+    "follow_ups": [],
+    "learned_about_owner": [],
+    "learned_about_people": [
+      {
+        "who": "Alex",
+        "text": "Alex est responsable du déploiement de l'ordonnanceur."
+      }
+    ]
+  },
+  "usage": {
+    "attempts": 1,
+    "inputTokens": 11508,
+    "outputTokens": 304,
+    "cacheReadTokens": 0,
+    "cacheWriteTokens": 0,
+    "thinkingTokens": 13354,
+    "durationMs": 94309,
+    "provider": "google",
+    "model": "gemini-4-neon-high"
+  },
+  "recorded_at": "2026-12-14T09:57:50.379Z"
+}

@@ -19,7 +19,10 @@ units:     serve [--connectors]   every module in one process (D-113): proxy, ga
            gate | llmproxy | orch | runner | cockpit | conn <source>   one module alone (development, tests)
            cockpit pair | devices | revoke <id>   pair a phone with the web cockpit (a one-time link, 10 min), list
                             or revoke paired devices (M3; served by sbrain serve on 127.0.0.1:8792, SBRAIN_WEB=off
-                            turns it off; expose it with tailscale serve)
+                            turns it off)
+           cockpit expose [--off | --check]   publish the web cockpit on your tailnet: tailscale serve
+                            https://<host>.<tailnet>.ts.net -> 127.0.0.1:8792 and SBRAIN_COCKPIT_URL in
+                            /etc/sbrain/sbrain.env (D-413); --check shows the state, --off removes the mapping
            cockpit web      the web cockpit alone, without serve's workers: explore memory, its history and the
                             recall inspector (Knowledge, issue #103) with the autonomous workers stopped. Same
                             address (SBRAIN_WEB_HOST / SBRAIN_WEB_PORT); stop serve first, they share the port

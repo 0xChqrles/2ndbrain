@@ -49,7 +49,7 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
   const origin = (): string => `http://127.0.0.1:${port}`;
 
   function call(method: string, path: string, o: { cookie?: string; form?: Record<string, string>; json?: unknown;
-    origin?: string | null; host?: string; headers?: Record<string, string> } = {}): Promise<Res> {
+    origin?: string | null; host?: string; headers?: Record<string, string>; port?: number } = {}): Promise<Res> {
     const body = o.form ? new URLSearchParams(o.form).toString() : o.json !== undefined ? JSON.stringify(o.json) : null;
     const headers: Record<string, string> = { ...(o.headers ?? {}) };
     if (o.host) headers['Host'] = o.host;
@@ -57,7 +57,7 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
     if (method === 'POST' && o.origin !== null) headers['Origin'] = o.origin ?? origin();
     if (body !== null) headers['Content-Type'] = o.form ? 'application/x-www-form-urlencoded' : 'application/json';
     return new Promise((resolve, reject) => {
-      const r = request({ host: '127.0.0.1', port, path, method, headers }, (res) => {
+      const r = request({ host: '127.0.0.1', port: o.port ?? port, path, method, headers }, (res) => {
         let b = '';
         res.setEncoding('utf8');
         res.on('data', (c: string) => { b += c; });
@@ -131,6 +131,52 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
     const r = await call('POST', '/pair', { cookie: '', form: { code, name: 'browser' }, origin: 'null',
       headers: { 'Sec-Fetch-Site': 'same-origin' } });
     expect(r.status).toBe(303);
+  });
+
+  it('behind a proxy that forwards Host 127.0.0.1: a POST from the public URL passes only when it is configured; its cookie is Secure (D-413)', async () => {
+    const PUBLIC = 'https://box.example.ts.net';
+    const local = `127.0.0.1:${port}`;
+    // Without SBRAIN_COCKPIT_URL the main server knows no public origin: refused.
+    const { code: c0 } = await createPairingCode(db.sql, now);
+    expect((await call('POST', '/pair', { cookie: '', form: { code: c0, name: 'x' }, host: local, origin: PUBLIC })).status).toBe(403);
+    // `X-Forwarded-Proto: https` from the proxy: the cookie is Secure even on a loopback Host.
+    const fwd = await call('POST', '/pair', { cookie: '', form: { code: c0, name: 'fwd' }, host: local,
+      headers: { 'X-Forwarded-Proto': 'https' } });
+    expect(fwd.status).toBe(303);
+    expect(String(fwd.headers['set-cookie'])).toMatch(/; Secure$/);
+    const pub = createWebServer({ sql: db.sql, gate, now: () => now, haltSentinel: sentinel, killAll: () => 0, publicUrl: `${PUBLIC}/` });
+    await new Promise<void>((r) => pub.listen(0, '127.0.0.1', () => r()));
+    const pport = (pub.address() as AddressInfo).port;
+    try {
+      const plocal = `127.0.0.1:${pport}`;
+      const { code } = await createPairingCode(db.sql, now);
+      expect((await call('POST', '/pair', { cookie: '', form: { code, name: 'x' }, host: plocal, origin: 'https://evil.example',
+        port: pport })).status).toBe(403);
+      expect((await call('POST', '/pair', { cookie: '', form: { code, name: 'x' }, host: plocal, origin: 'http://box.example.ts.net',
+        port: pport })).status).toBe(403); // not the public origin: the scheme differs
+      const ok = await call('POST', '/pair', { cookie: '', form: { code, name: 'tailnet' }, host: plocal, origin: PUBLIC, port: pport });
+      expect(ok.status).toBe(303);
+      const sc = String(ok.headers['set-cookie']);
+      expect(sc).toMatch(/; Secure$/);
+      const dev = /sb_dev=([A-Za-z0-9_-]{43})/.exec(sc)?.[1] ?? '';
+      const [d] = await db.sql<{ csrf_token: string }[]>`SELECT csrf_token FROM web_devices WHERE name = 'tailnet'`;
+      // Every form of the paired device passes the same way, the Knowledge section's included.
+      // (An unknown project: the form is processed and answered, and nothing changes for the tests that follow.)
+      expect((await call('POST', '/threads', { cookie: dev, form: { project: 'no-such-project', mode: 'quick', _csrf: d?.csrf_token ?? '' },
+        host: plocal, origin: PUBLIC, port: pport })).headers['location']).toBe('/threads?n=no_project');
+      const kn = await call('POST', '/knowledge/feedback', { cookie: dev, form: { _csrf: d?.csrf_token ?? '' }, host: plocal,
+        origin: PUBLIC, port: pport });
+      expect(kn.status).not.toBe(403);
+      expect(kn.status).toBeLessThan(500);
+      expect((await call('POST', '/knowledge/feedback', { cookie: dev, form: { _csrf: d?.csrf_token ?? '' }, host: plocal,
+        origin: 'https://evil.example', port: pport })).status).toBe(403);
+      // The Host-equals-Origin rule still holds next to it (tailscale serve forwards the tailnet name as Host).
+      const { code: c2 } = await createPairingCode(db.sql, now);
+      expect((await call('POST', '/pair', { cookie: '', form: { code: c2, name: 'ts' }, host: 'box.example.ts.net', origin: PUBLIC,
+        port: pport })).status).toBe(303);
+    } finally {
+      await new Promise<void>((r) => pub.close(() => r()));
+    }
   });
 
   it('pairing: a GET never redeems; a code works once, for 10 minutes; the cookie is HttpOnly, SameSite=Strict, Secure off localhost', async () => {
@@ -394,6 +440,12 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
     const io = { out: (l: string) => out.push(l), err: (l: string) => out.push(`ERR ${l}`) };
     expect(await runWebCli(['pair'], db.sql, io, { SBRAIN_COCKPIT_URL: 'https://box.tail1234.ts.net' }, () => now)).toBe(0);
     expect(out[0]).toMatch(/^https:\/\/box\.tail1234\.ts\.net\/pair\?code=[A-Za-z0-9_-]{43}$/);
+    expect(out).toHaveLength(2);
+    out.length = 0;
+    // Unset: the local link, and the one command that puts the cockpit on the tailnet (D-413).
+    expect(await runWebCli(['pair'], db.sql, io, {}, () => now)).toBe(0);
+    expect(out[0]).toMatch(/^http:\/\/localhost:8792\/pair\?code=[A-Za-z0-9_-]{43}$/);
+    expect(out[2]).toContain('`sudo sbrain cockpit expose` publishes the cockpit on your tailnet');
     out.length = 0;
     expect(await runWebCli(['devices'], db.sql, io, {}, () => now)).toBe(0);
     expect(out.some((l) => l.includes('phone'))).toBe(true);

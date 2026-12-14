@@ -14,7 +14,7 @@
 //   /pair             one-time pairing (sbrain cockpit pair)
 //
 // Every page but /pair and the static assets needs a paired device's cookie; every POST also needs the device's form
-// token and a same-origin Origin header. Agent and sender text is always escaped (html.ts).
+// token and a same-origin Origin header (the request's Host, or the public URL SBRAIN_COCKPIT_URL, D-413). Agent and sender text is always escaped (html.ts).
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { Sql } from '../../core/db.js';
@@ -49,6 +49,9 @@ export interface WebDeps {
   knowledgeDir?: string | null;
   /** The instance's data directory (the rebuild candidate's status). */
   dataDir?: string | null;
+  /** SBRAIN_COCKPIT_URL, the public origin (`sbrain cockpit expose`, D-413): a POST from a page of it is same-origin
+   * whatever Host the proxy forwards, and the cookie it pairs is Secure. */
+  publicUrl?: string | null;
 }
 
 export const CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; "
@@ -120,20 +123,50 @@ function isLocal(req: IncomingMessage): boolean {
   return h === 'localhost' || h === '127.0.0.1' || h === '[::1]';
 }
 
+/** The request's Origin as a lowercased origin (`https://host[:port]`); null when absent, `null` or not a URL. */
+function originOf(req: IncomingMessage): URL | null {
+  const origin = req.headers.origin;
+  if (typeof origin !== 'string' || origin === 'null') return null;
+  try {
+    return new URL(origin);
+  } catch {
+    return null;
+  }
+}
+
+/** The public origin from SBRAIN_COCKPIT_URL (D-413), lowercased; null when unset or not a URL. */
+function publicOriginOf(url: string | null | undefined): string | null {
+  if (!url) return null;
+  try {
+    return new URL(url).origin.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
 /**
- * A POST must come from a page of this origin (CSRF, D-201): the Origin header's host equals the Host header. A browser
+ * A POST must come from a page of this origin (CSRF, D-201): the Origin header's host equals the Host header, or the
+ * Origin is the configured public URL (D-413: the cockpit works whatever Host the proxy in front forwards). A browser
  * that sends `Origin: null` for its own form (a privacy setting, an older referrer policy) is taken at its
  * `Sec-Fetch-Site: same-origin` word, which a page of another site cannot set (D-412).
  */
-function sameOrigin(req: IncomingMessage): boolean {
-  const origin = req.headers.origin;
-  if (origin === 'null') return req.headers['sec-fetch-site'] === 'same-origin';
-  if (typeof origin !== 'string') return false;
-  try {
-    return new URL(origin).host.toLowerCase() === hostOf(req);
-  } catch {
-    return false;
-  }
+function sameOrigin(req: IncomingMessage, publicOrigin: string | null): boolean {
+  if (req.headers.origin === 'null') return req.headers['sec-fetch-site'] === 'same-origin';
+  const o = originOf(req);
+  if (o === null) return false;
+  return o.host.toLowerCase() === hostOf(req) || (publicOrigin !== null && o.origin.toLowerCase() === publicOrigin);
+}
+
+/**
+ * The session cookie is Secure unless the request is plain local http (D-201): off localhost, or when it came through
+ * https (the proxy's `X-Forwarded-Proto: https`, or an Origin that is the https public URL; D-413).
+ */
+function secureRequest(req: IncomingMessage, publicOrigin: string | null): boolean {
+  if (!isLocal(req)) return true;
+  const proto = req.headers['x-forwarded-proto'];
+  if (typeof proto === 'string' && proto.split(',')[0]?.trim().toLowerCase() === 'https') return true;
+  const o = originOf(req);
+  return o !== null && o.protocol === 'https:' && publicOrigin !== null && o.origin.toLowerCase() === publicOrigin;
 }
 
 async function readBody(req: IncomingMessage): Promise<string> {
@@ -167,6 +200,7 @@ export function createWebServer(deps: WebDeps): Server {
   const icons = new Map<string, Buffer>([['/icon-192.png', iconPng(192)], ['/icon-512.png', iconPng(512)],
     ['/apple-touch-icon.png', iconPng(180)]]);
   const log = deps.log;
+  const publicOrigin = publicOriginOf(deps.publicUrl);
 
   async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://cockpit.invalid');
@@ -183,7 +217,7 @@ export function createWebServer(deps: WebDeps): Server {
       if (icon) return send(res, 200, icon, 'image/png', { 'Cache-Control': 'max-age=86400' });
       if (path === '/healthz') return send(res, 200, 'ok\n', 'text/plain; charset=utf-8');
     }
-    if (method === 'POST' && !sameOrigin(req)) throw new HttpError(403, 'cross-origin request refused');
+    if (method === 'POST' && !sameOrigin(req, publicOrigin)) throw new HttpError(403, 'cross-origin request refused');
 
     // ── pairing ──
     if (path === '/pair') return pair(req, res, url, method);
@@ -247,7 +281,7 @@ export function createWebServer(deps: WebDeps): Server {
     const r = await redeemPairingCode(deps.sql, body.get('code') ?? '', body.get('name') ?? 'device', deps.now());
     if (!r) return html(res, 400, page('Pairing', '<h1>This pairing link is not valid</h1><p>Run <code>sbrain cockpit pair</code> again.</p>'));
     log?.info('web device paired', { device: r.device.id });
-    return redirect(res, '/', { 'Set-Cookie': sessionCookie(r.cookieToken, !isLocal(req)) });
+    return redirect(res, '/', { 'Set-Cookie': sessionCookie(r.cookieToken, secureRequest(req, publicOrigin)) });
   }
 
   // ─────────────────────────────── push enrolment ───────────────────────────────

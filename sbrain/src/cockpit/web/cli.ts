@@ -1,5 +1,6 @@
 // `sbrain cockpit pair | devices | revoke <id>` (M3, issue #44; D-201): pairing and revoking the web cockpit's
 // devices, from the server's shell only. `pair` prints a one-time link valid 10 minutes; open it on the phone.
+// `sbrain cockpit expose` (D-413) publishes the cockpit on the tailnet: tailnet.ts, dispatched by ../main.ts (no DB).
 // `sbrain cockpit web` (issue #103): the web cockpit alone, without serve's workers, so the Knowledge section (explore,
 // history, the recall inspector, feedback) works while the autonomous workers are stopped. It is the same server serve
 // starts (createWebServer through startWeb), with the same knowledge repository and data directory and the owner's
@@ -20,7 +21,10 @@ export const WEB_CLI_USAGE = `usage: sbrain cockpit web        the web cockpit a
                                   workers stopped); SBRAIN_WEB_HOST / SBRAIN_WEB_PORT as for serve (127.0.0.1:8792)
        sbrain cockpit pair        a one-time link (10 min) that pairs a phone or laptop with the web cockpit
        sbrain cockpit devices     paired devices
-       sbrain cockpit revoke <id> revoke a device: its cookie and its push subscriptions stop at once`;
+       sbrain cockpit revoke <id> revoke a device: its cookie and its push subscriptions stop at once
+       sbrain cockpit expose [--off | --check]   publish the web cockpit on your tailnet (tailscale serve, https on
+                                  443) and set SBRAIN_COCKPIT_URL in /etc/sbrain/sbrain.env; --check shows the state
+                                  (exit 0 when all agree), --off removes the mapping (D-413)`;
 
 export function isWebCliCommand(argv: readonly string[]): boolean {
   return argv[0] === 'pair' || argv[0] === 'devices' || argv[0] === 'revoke';
@@ -47,6 +51,10 @@ export async function runWebCli(argv: readonly string[], sql: Sql, io: WebCliIo,
       const { code, expiresAt } = await createPairingCode(sql, now());
       io.out(`${pairingBase(env)}/pair?code=${code}`);
       io.out(`Open it on the device within 10 minutes (until ${expiresAt.toISOString()}); it works once.`);
+      if (!webOptionsFromEnv(env)?.publicUrl) {
+        io.out('SBRAIN_COCKPIT_URL is not set: this link works on this machine only. `sudo sbrain cockpit expose` publishes '
+          + 'the cockpit on your tailnet (https://<host>.<tailnet>.ts.net) and sets it.');
+      }
       return 0;
     }
     case 'devices': {

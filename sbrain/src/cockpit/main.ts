@@ -89,6 +89,13 @@ export const main: EntryMain = async (argv) => {
     await sql.end({ timeout: 2 });
     return 0;
   }
+  // `sbrain cockpit expose [--off | --check]`: the web cockpit on the tailnet (D-413). No database: tailscale and the
+  // environment file only.
+  if (argv[0] === 'expose') {
+    const { runExpose, tailnetDepsFromEnv } = await import('./web/tailnet.js');
+    return runExpose(argv.slice(1), tailnetDepsFromEnv(process.env, { out: (l) => process.stdout.write(`${l}\n`),
+      err: (l) => process.stderr.write(`${l}\n`) }));
+  }
   // `sbrain cockpit pair | devices | revoke <id>`: the web cockpit's devices (M3 #44, D-201).
   if (argv.length > 0) {
     const { isWebCliCommand, runWebCli, WEB_CLI_USAGE } = await import('./web/cli.js');

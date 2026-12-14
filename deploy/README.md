@@ -20,7 +20,8 @@ the same script.
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/0xChqrles/2ndbrain/main/deploy/provision.sh
-sudo sh provision.sh            # --ref <branch>, --repo <url>, or --from <local checkout> on a test VM
+sudo sh provision.sh            # --ref <branch>, --repo <url>, or --from <local checkout> on a test VM;
+                                # --tailscale also installs Tailscale (see "Reach the cockpit over Tailscale")
 ```
 
 Then, as the script prints:
@@ -48,13 +49,15 @@ Then, as the script prints:
    (`sbrain route set <conversation> mute`) or keep the pause on.
    `sudo sbrain route set <conversation> main|project:<name>|mute` routes a conversation to the main agent or a
    project, or stops triaging it (D-326); these rules are instance data, never in the repo.
-2. `/etc/sbrain/sbrain.env`: `SBRAIN_TELEGRAM_OWNER_ID`, `SBRAIN_BACKUP_REPO`, `SBRAIN_HEARTBEAT_URL`, `SBRAIN_COCKPIT_URL`,
-   and for the agents' topics `SBRAIN_TELEGRAM_FORUM_CHAT_ID` (a Telegram group with you and the bot, Topics on, the bot an
+2. `/etc/sbrain/sbrain.env`: `SBRAIN_TELEGRAM_OWNER_ID`, `SBRAIN_BACKUP_REPO`, `SBRAIN_HEARTBEAT_URL`
+   (`SBRAIN_COCKPIT_URL` is written by `sudo sbrain cockpit expose`, step 5), and for the agents' topics `SBRAIN_TELEGRAM_FORUM_CHAT_ID` (a Telegram group with you and the bot, Topics on, the bot an
    admin with "Manage topics"), then `sudo sbrain topics setup` (one topic per agent, D-279; run it again after
    `sbrain project add`). Without a forum the private chat with the bot does everything.
 3. `sudo systemctl enable --now sbrain sbrain-backup.timer sbrain-restore-test.timer sbrain-heartbeat.timer sbrain-nightly.timer`
 4. `sudo sbrain backup && sudo sbrain restore-test && sudo sbrain ops arm` (arms the dead-man table)
-5. `sudo sbrain status`
+5. `sudo sbrain status`, then the web cockpit on your phone and laptop: **Reach the cockpit over Tailscale** below
+   (Tailscale, `sudo tailscale up`, HTTPS certificates on, `sudo sbrain cockpit expose`, `sudo systemctl restart
+   sbrain`, `sudo sbrain cockpit pair`).
 6. Optional, the codex lane (a ChatGPT plan, D-303): `sudo sbrain codex login <account>` (a short label such as `main`)
    makes `data/codex/<account>` (mode 0700, its `CODEX_HOME`) and runs `codex login --device-auth` there: open the URL
    it prints and enter the code. Sign in on this host, never by copying a `~/.codex` from another machine (the two
@@ -215,7 +218,7 @@ safe.
 | `journalctl -u sbrain` | logs (ids, hashes and counts only, never content) |
 
 **The Knowledge section** (INTERFACE.md §11.1, D-406 to D-411) is part of the web cockpit: with serve running, open
-`/knowledge` on the paired device. To browse while the workers are stopped (an offline rebuild, `sbrain absorb run`),
+`/knowledge` on a device paired over Tailscale (**Reach the cockpit over Tailscale**). To browse while the workers are stopped (an offline rebuild, `sbrain absorb run`),
 run the cockpit alone:
 
 ```sh
@@ -224,8 +227,9 @@ sudo sbrain cockpit web             # foreground; Ctrl-C (or SIGTERM) stops it
 sudo systemctl start sbrain         # afterwards
 ```
 
-It reads the same `/etc/sbrain/sbrain.env`, the same knowledge repository and data directory, and is reached through
-the same `tailscale serve`. It runs no orch, proxy, gate MCP, connectors or Telegram. Browsing, history and the recall
+It reads the same `/etc/sbrain/sbrain.env`, the same knowledge repository and data directory, and is reached at the
+same `https://<host>.<tailnet>.ts.net` (the serve mapping points at the port, whichever process holds it), with the
+same paired devices. It runs no orch, proxy, gate MCP, connectors or Telegram. Browsing, history and the recall
 inspector only read, and the inspector's queries roll back. Flags and corrections commit to `knowledge/` as your edits;
 the curator processes them once serve runs again.
 
@@ -358,18 +362,69 @@ public. Placeholders: `<tailnet ip>` is the VPS's Tailscale address (`tailscale 
 **The nightly live run** (04:30) plays the main flow with live models (its tokens counted, never capped, D-315), the fixture
 Lead and a mock Telegram, on a scratch database. It sends nothing to anyone.
 
+## Reach the cockpit over Tailscale
+
+The web cockpit (INTERFACE.md §11.1: Inbox, Threads, Knowledge, Controls) listens on `127.0.0.1:8792` only. Tailscale
+Serve publishes it on your tailnet at `https://<host>.<tailnet>.ts.net`, with a certificate tailscaled fetches and
+renews itself; only devices signed in to your tailnet reach it, and only paired devices see a page (D-200, D-201,
+D-413). `<host>` is the VPS's machine name in the tailnet, `<tailnet>` the tailnet's DNS name (`tailscale status`
+shows both). [UNVERIFIED] end to end on a fresh VPS and tailnet; the commands' Tailscale side is covered with a fake
+`tailscale` CLI.
+
+1. **Install Tailscale** on the VPS: `sudo sh provision.sh --tailscale` (the official package repository,
+   `pkgs.tailscale.com/stable`, Debian or Ubuntu; skipped when `tailscale` is already installed; enables
+   `tailscaled`), or by hand from Tailscale's Linux install page. The script never signs in and changes no firewall.
+2. **Sign in**: `sudo tailscale up`. It prints `To authenticate, visit:` and a URL; open it in any browser, sign in to
+   your tailnet and approve the machine. It returns with `Success.` once the node is up. Headless alternative: an auth
+   key from the admin console, `sudo tailscale up --auth-key=file:<path>`.
+3. **Turn on HTTPS certificates**, once per tailnet: admin console → DNS → MagicDNS on, then HTTPS Certificates →
+   Enable. The tailnet's machine names then appear in the public Certificate Transparency logs (Tailscale's HTTPS
+   documentation).
+4. **Publish**: `sudo sbrain cockpit expose`. It checks that `tailscale` is installed and the node is `Running` (else
+   it prints the command to run), that the tailnet has HTTPS certificates (else it names step 3 and changes nothing),
+   then runs `tailscale serve --bg --https=443 http://127.0.0.1:<SBRAIN_WEB_PORT>` (through sudo; kept across reboots)
+   and writes `SBRAIN_COCKPIT_URL=https://<host>.<tailnet>.ts.net` into `/etc/sbrain/sbrain.env` (every other line, the
+   owner and the mode kept). It prints the URL and the next steps. Running it again changes nothing.
+5. `sudo systemctl restart sbrain`, so serve reads the URL (pairing links, the push subject).
+6. **Pair a device**: `sudo sbrain cockpit pair` prints `https://<host>.<tailnet>.ts.net/pair?code=…`, valid 10
+   minutes, once. On the phone or laptop, with the Tailscale app signed in to the same tailnet and connected, open
+   the link and confirm on the page (opening it pairs nothing; the confirm does). Pair each device with its own link.
+7. On a phone, add it to the home screen (iOS Safari: Share → Add to Home Screen; Android Chrome: menu → Add to home
+   screen), then turn on push in Controls if you want it [UNVERIFIED: iOS delivers web push only to a home-screen app].
+
+`sudo sbrain cockpit devices` lists the paired devices and `sudo sbrain cockpit revoke <id>` cuts one off at once.
+
+**Diagnose**: `sudo sbrain cockpit expose --check` prints whether Tailscale is running, whether the serve mapping is
+present, the URL in `sbrain.env`, and whether they agree; it changes nothing and exits 0 only when all agree.
+`tailscale serve status` shows Tailscale's side. The page does not load: the device is off the tailnet, or serve is
+stopped (`sudo systemctl status sbrain`). A form refused with `cross-origin request refused`: open the cockpit at the URL
+`expose` printed and restart serve after `expose`. Without `SBRAIN_COCKPIT_URL`, `sbrain cockpit pair` prints a
+`http://localhost:8792` link (for an `ssh -L 8792:127.0.0.1:8792` tunnel) and says `sudo sbrain cockpit expose`
+publishes it.
+
+**Remove**: `sudo sbrain cockpit expose --off` removes that one mapping (`tailscale serve --https=443 --set-path=/ off`; without `--set-path` Tailscale drops every handler on 443) and leaves
+`SBRAIN_COCKPIT_URL` in place; it says so. Other mappings (the OwnTracks `--https=8443` one, **Phone setup**) stay.
+Paired devices keep their cookies until revoked.
+
+What is reachable: the cockpit, by devices of your tailnet (and only those its access rules let reach the VPS), and
+nothing else; Funnel (Tailscale's public exposure) is never used, so nothing is on the internet. Serve is answered by
+`tailscaled` on the tailnet address, so no firewall rule is needed [ASSUMPTION]. Tailscale's identity headers are not
+authentication (D-201): the paired-device cookie is.
+
 ## Network
 
 Nothing listens on a public interface:
 - the metering proxy and the gate MCP endpoint bind `127.0.0.1` (the agent sessions run on the host, D-273);
-- the web cockpit binds `127.0.0.1:8792`, and you publish it on your tailnet with `tailscale serve --bg 8792`;
+- the web cockpit binds `127.0.0.1:8792`, and `sudo sbrain cockpit expose` publishes it on your tailnet with
+  `tailscale serve` (**Reach the cockpit over Tailscale**);
 - Postgres stays on localhost;
 - the Bear pusher on the Mac comes in over SSH on the tailnet, like you (D-360): nothing new listens;
 - the OwnTracks listener (D-385), when `SBRAIN_OWNTRACKS_LISTEN` is set, binds the VPS's tailnet address, port 8795:
   open it on `tailscale0` only (**Phone setup**, step 1.3).
 
-The script changes no firewall and installs no Tailscale. On the VPS, do this:
-- install Tailscale;
+The script changes no firewall; it installs Tailscale only with `--tailscale`, and never signs in or publishes
+anything. On the VPS, do this:
+- install Tailscale (`provision.sh --tailscale` or by hand) and sign in (`sudo tailscale up`);
 - allow SSH only on `tailscale0` (and, with the phone's location on, `tcp 8795` on `tailscale0`);
 - set nftables to default-deny inbound;
 - turn on unattended security upgrades.

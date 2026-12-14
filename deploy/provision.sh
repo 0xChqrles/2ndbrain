@@ -3,7 +3,7 @@
 # idempotent (safe to run again after an upgrade or a partial failure). ROADMAP.md §15.6 M4; ARCHITECTURE.md §13.4;
 # as built: D-226, D-234.
 #
-#   sudo sh provision.sh [--repo <git url>] [--ref <branch>] [--from <local checkout>] [--no-start]
+#   sudo sh provision.sh [--repo <git url>] [--ref <branch>] [--from <local checkout>] [--no-start] [--tailscale]
 #
 # It installs: PostgreSQL 18 + pgvector (PGDG), Docker (a tool for the agents; sbrain itself no longer uses it), git, a
 # pinned Node 24 and restic (SHA-256 checked), the pinned Claude Code CLI (deploy/claude), Codex CLI (deploy/codex) and
@@ -12,8 +12,11 @@
 # database role (LOGIN CREATEDB, a random password) and database; writes /etc/sbrain/creds/db-url; installs the units,
 # tmpfiles and the /usr/local/bin/sbrain wrapper; then runs deploy/deploy.sh (build, migrate, restart, selftest).
 # What it leaves to the owner (printed at the end): the other secrets, the Telegram owner id, the backup target and the
-# heartbeat URL, then enabling the timers and `sbrain ops arm`. No firewall or Tailscale changes are made here: see
-# deploy/README.md "Network".
+# heartbeat URL, then enabling the timers and `sbrain ops arm`. With --tailscale it also installs Tailscale from its
+# official package repository (skipped when already installed) and enables tailscaled; it never signs in (`sudo
+# tailscale up` needs the owner) and never publishes anything (`sudo sbrain cockpit expose` does, D-413). Without the
+# flag nothing about Tailscale changes. No firewall change is made here: see deploy/README.md "Network" and "Reach the
+# cockpit over Tailscale".
 set -eu
 
 NODE_VERSION=24.22.3
@@ -22,12 +25,14 @@ REPO_URL=https://github.com/0xChqrles/2ndbrain.git
 REF=main
 FROM=
 START=1
+TAILSCALE=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --repo) REPO_URL=$2; shift 2 ;;
     --ref) REF=$2; shift 2 ;;
     --from) FROM=$2; shift 2 ;;
     --no-start) START=0; shift ;;
+    --tailscale) TAILSCALE=1; shift ;;
     *) echo "unknown option $1" >&2; exit 64 ;;
   esac
 done
@@ -69,6 +74,23 @@ if [ ! -f /etc/apt/sources.list.d/pgdg.list ]; then
 fi
 apt-get install -y -qq postgresql-18 postgresql-18-pgvector docker.io >/dev/null
 systemctl enable --now postgresql docker >/dev/null
+
+if [ "$TAILSCALE" = 1 ]; then
+  say "tailscale (official package repository)"
+  if ! command -v tailscale >/dev/null 2>&1; then
+    case "$ID" in
+      debian|ubuntu) ;;
+      *) echo "--tailscale: no Tailscale package path for $ID; install it by hand (deploy/README.md)" >&2; exit 1 ;;
+    esac
+    install -d -m 0755 /usr/share/keyrings
+    curl -fsSL "https://pkgs.tailscale.com/stable/$ID/$CODENAME.noarmor.gpg" -o /usr/share/keyrings/tailscale-archive-keyring.gpg
+    curl -fsSL "https://pkgs.tailscale.com/stable/$ID/$CODENAME.tailscale-keyring.list" -o /etc/apt/sources.list.d/tailscale.list
+    apt-get update -qq
+    apt-get install -y -qq tailscale >/dev/null
+  fi
+  systemctl enable --now tailscaled >/dev/null
+  echo "tailscale $(tailscale version 2>/dev/null | head -n 1) installed; not signed in by this script (see the steps at the end)"
+fi
 
 say "node $NODE_VERSION and restic $RESTIC_VERSION (pinned, sha256-checked)"
 install -d /opt/sbrain
@@ -178,10 +200,14 @@ cat <<'EOF'
   1. secrets, one file each in /etc/sbrain/creds (then: chgrp sbrain <file>; chmod 0640 <file>):
        claude-oauth-token (claude setup-token), telegram-bot-token, gemini-api-key, backup-password [, backup-env]
        [, claude-oauth-token-b (plan B), anthropic-api-key (Console key)]
-  2. /etc/sbrain/sbrain.env: SBRAIN_TELEGRAM_OWNER_ID, SBRAIN_BACKUP_REPO, SBRAIN_HEARTBEAT_URL, SBRAIN_COCKPIT_URL
+  2. /etc/sbrain/sbrain.env: SBRAIN_TELEGRAM_OWNER_ID, SBRAIN_BACKUP_REPO, SBRAIN_HEARTBEAT_URL
   3. systemctl enable --now sbrain sbrain-backup.timer sbrain-restore-test.timer sbrain-heartbeat.timer sbrain-nightly.timer
   4. sudo sbrain backup && sudo sbrain restore-test && sudo sbrain ops arm
-  5. sudo sbrain status
+  5. sudo sbrain status, then the web cockpit from your phone or laptop, over Tailscale (deploy/README.md "Reach the
+     cockpit over Tailscale"): Tailscale on this host (sudo sh provision.sh --tailscale, or by hand); sudo tailscale up
+     (open the login URL); in the Tailscale admin console, DNS: MagicDNS and HTTPS Certificates on;
+     sudo sbrain cockpit expose (publishes https://<host>.<tailnet>.ts.net, writes SBRAIN_COCKPIT_URL);
+     sudo systemctl restart sbrain; sudo sbrain cockpit pair, and open the link on a device signed in to the tailnet
   6. optional, the codex lane (a ChatGPT plan): sudo sbrain codex login <account>, then systemctl restart sbrain
      (on this host, never a copied ~/.codex; not backed up: sign in again after a restore)
   7. the Writer's gemini-plan lane (the owner's Google AI plan, D-354): sudo sbrain agy login (open the URL, paste

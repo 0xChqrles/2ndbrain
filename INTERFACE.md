@@ -49,7 +49,7 @@
 
 The brief and UX-5 call for no dashboard until chat and the CLI demonstrably fail. The web cockpit therefore arrives in P3, for three concrete reasons: passkey step-up, diff review for dossiers and PRs, and long-form Lead reading. The judges rejected the security proposal's MVP web cockpit on owner-value grounds.
 
-**As built for M3 (D-200 to D-206; amends the row above and D-28).** The web cockpit's first slice arrives in M3 (D-113): a PWA served by `sbrain serve` (`sbrain/src/cockpit/web/`, 127.0.0.1:8792, published with `tailscale serve`):
+**As built for M3 (D-200 to D-206; amends the row above and D-28).** The web cockpit's first slice arrives in M3 (D-113): a PWA served by `sbrain serve` (`sbrain/src/cockpit/web/`, 127.0.0.1:8792, published with `tailscale serve` by `sbrain cockpit expose`, D-413):
 - **Pages.** Inbox: the held and waiting notifications, and recent actions (*amended by D-318:* no pending cards, no Approve / Reject / Not needed; *amended by D-353:* the review cards of send mode review, "Drafts to review", §11.2). A read-only card page; Threads, with reply and end; Controls: status, focus, send mode (D-353), halt, push, devices.
 - **Rendering.** Server-rendered with no framework and no dependency (CSP `default-src 'self'`, no inline script; D-202). A paired device (`sbrain cockpit pair`) carries a cookie and a per-device form token (D-201).
 - **Push.** Web push to the home-screen app (RFC 8291/8292 with `node:crypto`, D-204).
@@ -91,8 +91,12 @@ zone. Browsing makes no model call.
   select a sender or recipient. The inspector labels a simulation apart from a recorded turn (`replay=` reruns one).
   It shows what the conversation already holds, what retrieval adds, the skipped hits with their reason, and the
   block the agent would get, in a `<pre>`, with an estimated token count.
-- **Running it.** With `sbrain serve` the section is part of the web cockpit (127.0.0.1:8792, published with `tailscale
-  serve`; pair a device with `sbrain cockpit pair`). With the workers stopped, `sbrain cockpit web` serves the same
+- **Running it.** With `sbrain serve` the section is part of the web cockpit (127.0.0.1:8792). On a VPS,
+  `sudo sbrain cockpit expose` publishes the cockpit on the owner's tailnet at `https://<host>.<tailnet>.ts.net`
+  (`tailscale serve`, never Funnel) and sets `SBRAIN_COCKPIT_URL`; after `sudo systemctl restart sbrain`,
+  `sudo sbrain cockpit pair` prints the pairing link to open on a phone or laptop signed in to the tailnet, and every
+  page and form, `/knowledge` included, works there (D-413; `deploy/README.md` "Reach the cockpit over Tailscale").
+  With the workers stopped, `sbrain cockpit web` serves the same
   cockpit alone, on `SBRAIN_WEB_HOST` / `SBRAIN_WEB_PORT` (D-411; stop serve first, they share the port; `deploy/README.md`). Without a knowledge repository the views fall back
   to the index; history, the candidate, flags and corrections then say they need the repository.
 - **Keyboard.** `/` focuses the search box; `j` and `k` move between results and items; Enter follows the focused

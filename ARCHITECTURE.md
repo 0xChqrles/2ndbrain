@@ -1153,7 +1153,9 @@ As built (M4, D-226, D-229 to D-236, `deploy/README.md`): `provision.sh` and `de
 - Upgrades: pinned versions, a monthly window; Claude Code and Codex bumps are tested by the replay suite, not by a
   contract test.
 - Network: Tailscale for owner access, the Mac node and the owner's phone (the OwnTracks listener binds the VPS's
-  tailnet address, D-385). Public ports only if a bridge or webhook needs one.
+  tailnet address, D-385). `provision.sh --tailscale` installs it; the owner signs in (`sudo tailscale up`) and
+  `sudo sbrain cockpit expose` publishes the web cockpit on the tailnet with Tailscale Serve (D-413). Public ports
+  only if a bridge or webhook needs one.
 - Migrations: forward-only, expand/contract where possible. `deploy.sh` stops serve before `sbrain migrate`, because
   a migration may contract the schema (0014 and 0017 do). Rolling code back past a contracting migration needs a DB restore
   (D-257).

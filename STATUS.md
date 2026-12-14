@@ -41,6 +41,12 @@ read-only). `sbrain cockpit web` serves
 the section with the workers stopped (D-411). [UNVERIFIED] Use on the real instance, on a phone, and the speed of a
 broad search over a large index.
 
+### The cockpit over Tailscale (2026-12-14, issue #103, D-413, no migration)
+
+`sudo sbrain cockpit expose [--check|--off]` publishes the web cockpit on the tailnet (`tailscale serve`) and writes
+`SBRAIN_COCKPIT_URL`; `provision.sh --tailscale` installs Tailscale; `deploy/README.md` "Reach the cockpit over
+Tailscale" is the path from a fresh VPS to a paired phone. [UNVERIFIED] On a real VPS and tailnet.
+
 ### French memory (2026-12-14, D-404, no migration)
 
 New memory and synthesis prompts ask for French prose with original quotes and vocabulary.

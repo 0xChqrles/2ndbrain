@@ -42,7 +42,7 @@ export async function runOps(command: string, argv: readonly string[], io: Io): 
       case 'status': {
         const { statusLines } = await import('../ops/status.js');
         const { instanceHeadroomConfig } = await import('../llmproxy/headroom.js');
-        for (const l of await statusLines(sql, new Date(), await instanceHeadroomConfig(cfg, env))) io.out(l);
+        for (const l of await statusLines(sql, new Date(), await instanceHeadroomConfig(cfg, env), env)) io.out(l);
         return 0;
       }
       case 'selftest': {

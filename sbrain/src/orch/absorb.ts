@@ -62,6 +62,7 @@ import { clearPause, pauseUntil } from '../gate/halt.js';
 import { EXPORT_CONNECTORS, isExportConnector, setRealSourcesActivation } from '../gate/sources.js';
 import { SESSION_IDLE_MS } from '../harness/driver.js';
 import { archiveParts, endInstruction, endMarker, splitText } from './archive-input.js';
+import { memoryLanguage } from './memory-language.js';
 import { Observation, stageObservations } from './synthesis.js';
 import { outputJsonSchema } from '../runner/engine.js';
 import { CURATOR_AGENT, CURATOR_PICK, commitWorktree, dropWorktree, mergeWorktree, revParse } from './curator.js';
@@ -319,6 +320,7 @@ export function absorbPrompt(i: { job: AbsorbJob; connector: string; title: stri
 }
 
 const extraction = [
+  memoryLanguage,
   'Read the whole transcript. Return the schema as JSON. Edit no files. The nightly curator synthesizes across sources.',
   'For observations, give topic (a reusable subject), text (one useful insight), evidence (event ids from this slice).',
   'Keep only evidence that would change future advice, decisions or interactions. [] is normal. Avoid inventories,',

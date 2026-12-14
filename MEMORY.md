@@ -390,6 +390,15 @@ The 24-hour delay on directives confirmed from Telegram and the `clean_chain` re
   profiles and pair evidence. Preserve searchable originals and ordinary routing. Track counts per
   selection reason. Use the unfiltered snapshot to check source readiness. [UNVERIFIED] Accuracy of
   category and text cues, especially outside English and French.
+- **Memory language (D-404).** Write new observations, session notes, daily summaries, profile and
+  relationship prose, free headings, topic titles and retrospective findings in natural French. Use the
+  owner's vocabulary, including conventional technical terms. Keep names, quotes and original time
+  expressions such as `due_text` as written. Retain the speaker, tone and uncertainty of reports.
+  Required headings, paths, markers, citations, schema keys and enum values keep their defined form.
+  This does not change the language of replies or rewrite source records. During the transition,
+  the rebuild can reuse a successful extraction under the precise previous prompt after checking
+  its input, route, schema and citations. Always synthesize in French, including from older English
+  observations. [UNVERIFIED] Effect on retrieval across languages.
 - **Evidence in automatic context (D-395).** For standing files added to new packs, the inbound sender
   profile, and the Writer's style and recipient inputs, replace a trailing list of evidence UUIDs with the
   first UUID and the number of others in the file. The stored files, search index and explicit file reads

@@ -61,6 +61,7 @@ import { l0Directives } from '../gate/claims.js';
 import { SESSION_IDLE_MS } from '../harness/driver.js';
 import { isHalted } from '../gate/gateway.js';
 import { DeferJobError, enqueue, PermanentJobError } from './jobs.js';
+import { noteLanguage } from './memory-language.js';
 import { missionEventWriter } from './missionevents.js';
 import { enqueueSessionNote, SESSION_NOTE_SCHEMA } from './notes.js';
 import { notifierDeps, notify } from './notifier.js';
@@ -205,6 +206,7 @@ export function missionPrompt(m: { id: string; owner_agent: string; created_by_a
     'and what is left); summary: a few sentences for your notes; follow_ups: what is left to do or check, with due_text',
     'when someone said when; learned_about_owner and learned_about_people: what this taught you, one statement each. If',
     'you need the owner, say so with notify_owner and say in the report what you are waiting for.',
+    noteLanguage,
   ].join('\n');
 }
 

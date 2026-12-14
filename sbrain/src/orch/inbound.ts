@@ -40,6 +40,7 @@ import { DRAFT_SEND_TYPES } from '../gate/actions.js';
 import { replyTarget } from '../gate/drafts.js';
 import { SESSION_IDLE_MS } from '../harness/driver.js';
 import { stoppedInbound } from './heartbeat.js';
+import { noteLanguage } from './memory-language.js';
 import { DeferJobError, PermanentJobError } from './jobs.js';
 import { notifierDeps, notify } from './notifier.js';
 import type { ThreadMessage } from './ports.js';
@@ -173,6 +174,7 @@ export function inboundPrompt(eventId: string, seed: InboundSeed): string {
     'Your last message is the JSON object the output schema asks for: report (what you did), summary (a few sentences for',
     'your notes), follow_ups (what is left to do or check, with due_text when someone said when), learned_about_owner and',
     'learned_about_people (what this taught you, one statement each). sbrain files it as your note.',
+    noteLanguage,
     '',
     '```json',
     JSON.stringify(seed, null, 1),

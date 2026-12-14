@@ -50,6 +50,7 @@ it('batches independent pairs and confines each claim to its own original eviden
   const observations = [{ topic: 'Garden', text: 'Jo works with Sam', subject: 'Jo', person: undefined,
     evidence: [{ id: mail.id, at: mail.at, author: c }], source: 'mail' }];
   const count = await buildPairs(wt, people, [cue, reply, mail], observations, '', async (page) => {
+    expect(page.system).toContain('natural French');
     const input = page.input as { pairs: unknown[]; transcript: unknown[][] };
     expect(input.pairs).toHaveLength(2);
     expect(input.transcript.map((r) => r[7])).toEqual(['Pat', 'Rémy Lane', 'Sam (Sammy)']);

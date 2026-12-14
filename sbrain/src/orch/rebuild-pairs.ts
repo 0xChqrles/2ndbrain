@@ -2,6 +2,7 @@
 // may have been lost in synthesis. Never enumerate the members of a group.
 import { z } from 'zod';
 import { archiveParts, splitText, type ArchiveCall } from './archive-input.js';
+import { memoryLanguage } from './memory-language.js';
 import type { Observation, RecordRow } from './rebuild-history.js';
 import { pairKind, pairPrompt, profileIndex, storePairs, type Pair, type PairFact } from './relationships.js';
 import type { Person } from './synthesis.js';
@@ -167,7 +168,8 @@ export async function buildPairs(wt: string, people: Map<string, Person>, record
   for (const batch of batches) {
     const part = batch.flat();
     if (!part.some((r) => r.primary)) continue;
-    const output = await call({ phase: 'pairs', route: 'absorb', system: prompt, input: render(part), schema,
+    const output = await call({ phase: 'pairs', route: 'absorb', system: prompt + '\n' + memoryLanguage,
+      input: render(part), schema,
       check: ({ facts }) => {
         for (const f of facts) {
           const cited = f.evidence.map((n) => part[n - 1]);

@@ -41,6 +41,7 @@ import { isClaudeLane } from '../core/lanes.js';
 import { SESSION_IDLE_MS } from '../harness/driver.js';
 import { awaitingInitial, finishReview, lastReview, nextMonth, planReview, prepareReview, reviewPrompt, waitForHistory,
   type Review, type ReviewKind } from './retrospective.js';
+import { memoryLanguage } from './memory-language.js';
 import { neonReview } from './neon-review.js';
 import { prepareSynthesis, finishSynthesis, pendingObservations, synthesisPrompt } from './synthesis.js';
 import { fileSleep, pendingSleep, prepareSleep, sleepPrompt, type SleepDay } from './sleep.js';
@@ -242,6 +243,7 @@ export function curatorPrompt(i: { root: string; date: string; timeZone: string;
   const index = indexOf(i.root);
   const what = i.root === 'root' ? 'the root of knowledge/ (the main agent\'s memory)' : `the project ${i.root.slice('projects/'.length)} (${i.root}/)`;
   return [
+    memoryLanguage,
     `Knowledge curator run for ${what}, night of ${i.date} (${i.timeZone}).`,
     `Base commit ${i.base}; the watermark was ${i.watermark ?? 'not set (every note is new)'}.`,
     '',

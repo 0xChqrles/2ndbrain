@@ -20,7 +20,7 @@ import { buildPairs } from './rebuild-pairs.js';
 import { buildPeople } from './rebuild-people.js';
 import { pairFile } from './relationships.js';
 import { finishReview, prepareReview, type Review } from './retrospective.js';
-import { runStep, type OrchDeps } from './support.js';
+import { runOutput, runStep, type OrchDeps } from './support.js';
 import { directory, finishSynthesis } from './synthesis.js';
 
 function checkpointed(deps: OrchDeps, signal: AbortSignal): ArchiveCall {
@@ -28,12 +28,27 @@ function checkpointed(deps: OrchDeps, signal: AbortSignal): ArchiveCall {
   if (!engine || !deps.picker) throw new Error('missing rebuild engine');
   return async (page) => {
     const { phase, route, system, input, schema } = page;
-    const triggerRef = uuidOf(sha256(JSON.stringify(['rebuild-v1', phase, route, system, input, outputJsonSchema(schema)])));
+    const shape = outputJsonSchema(schema);
+    const ref = (prompt: string) => uuidOf(sha256(JSON.stringify(['rebuild-v1', phase, route, prompt, input, shape])));
+    const triggerRef = ref(system);
+    // Only intermediate observations can cross the language change. Never execute a legacy prompt
+    // or reuse a synthesis. Prefer a current checkpoint and recheck citations against this page.
+    if (phase === 'extraction' && page.legacyExtractionSystem) {
+      signal.throwIfAborted();
+      const saved = await runOutput(deps.sql, 'curator', 'curator', triggerRef)
+        ?? await runOutput(deps.sql, 'curator', 'curator', ref(page.legacyExtractionSystem));
+      if (saved !== null) {
+        const result = schema.parse(saved);
+        page.check?.(result);
+        return result;
+      }
+    }
     for (;;) {
       signal.throwIfAborted();
       try {
         const data = await runStep(deps, { agent: 'curator', runtime: 'step', triggerKind: 'curator', triggerRef,
-          treeId: randomUUID(), domain: 'personal', manifest: { rebuild: phase }, crashAt: null, pick: { route, harness: 'agy' } },
+          treeId: randomUUID(), domain: 'personal', manifest: { rebuild: phase, memory_language: 'fr' },
+          crashAt: null, pick: { route, harness: 'agy' } },
         async (auth) => verifiedCall(engine, auth)(page), (raw) => schema.parse(raw) as JsonValue);
         const result = schema.parse(data);
         page.check?.(result);

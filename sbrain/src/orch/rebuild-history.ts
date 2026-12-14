@@ -3,6 +3,7 @@
 import { z } from 'zod';
 import type { Db } from '../core/db.js';
 import { archiveParts, splitText, type ArchiveCall } from './archive-input.js';
+import { memoryLanguage } from './memory-language.js';
 import type { Person } from './synthesis.js';
 
 export interface RecordRow {
@@ -94,7 +95,8 @@ export function extractionPages(rows: RecordRow[], people: Map<string, Person>, 
 export async function extractPage(page: ReturnType<typeof extractionPages>[number], call: ArchiveCall) {
   const { source, part, directory, input } = page;
   const byId = new Map(part.map((r) => [r.id, r]));
-  const { observations } = await call({ phase: 'extraction', route: 'absorb', system: extractPrompt, input, schema: extraction,
+  const { observations } = await call({ phase: 'extraction', route: 'absorb', system: extractPrompt + '\n' + memoryLanguage,
+    legacyExtractionSystem: extractPrompt, input, schema: extraction,
     check: (data) => {
       for (const o of data.observations) {
         if (o.evidence.some((n) => !byId.has(n))) throw new Error('unknown extraction citation');

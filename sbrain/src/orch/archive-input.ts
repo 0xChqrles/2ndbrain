@@ -39,6 +39,8 @@ export interface ArchivePage<S extends z.ZodRawShape> {
   phase: string;
   route: 'absorb' | 'initial_review';
   system: string;
+  /** D-404. Read-only compatibility with verified observations from before French synthesis. */
+  legacyExtractionSystem?: string;
   input: object;
   schema: z.ZodObject<S>;
   check?: (result: z.infer<z.ZodObject<S>>) => void;

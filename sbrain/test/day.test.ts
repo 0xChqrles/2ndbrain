@@ -19,7 +19,11 @@ import { curatorStage, curatorTick } from '../src/orch/curator.js';
 import { activeJournal, dayBounds, experiences, localDate } from '../src/orch/day.js';
 import { buildPack } from '../src/orch/pack.js';
 import type { QReadEvent } from '../src/orch/ports.js';
-import { renderPrompt } from '../src/runner/engine.js';
+import { sha256 } from '../src/core/hash.js';
+import { uuidOf } from '../src/gate/drafts.js';
+import { extractPage, extractionPages, replayRecords } from '../src/orch/rebuild-history.js';
+import { directory } from '../src/orch/synthesis.js';
+import { outputJsonSchema, renderPrompt } from '../src/runner/engine.js';
 import { compareRecall, rebuildConfig } from '../src/orch/rebuild-eval.js';
 import { pairPath, type Pair } from '../src/orch/relationships.js';
 import { rebuild } from '../src/orch/rebuild.js';
@@ -115,7 +119,7 @@ describe.skipIf(!TEST_DB_URL)('daily memory through the real pipeline, PostgreSQ
     await db.sql`DELETE FROM jobs WHERE task IN ('normalize','route')`;
     const folder = join(root, 'rebuild');
     mkdirSync(folder);
-    const checks = { broadcasts: false, questions: [{ question: 'Remember Sam?', path: 'people/sam.md', expected: ['crocuses'] }] };
+    const checks = { broadcasts: false, questions: [{ question: 'Remember Sam?', path: 'people/sam.md', expected: ['crocus'] }] };
     writeFileSync(join(folder, 'checks.json'), JSON.stringify(checks));
     deps.picker = createLanePicker({ sql: db.sql, lanes: { claude: [], codex: [], gemini: null,
       geminiPlan: { account: 'default' } }, models: defaultModels() });
@@ -125,10 +129,12 @@ describe.skipIf(!TEST_DB_URL)('daily memory through the real pipeline, PostgreSQ
       expect(auth.target?.thinking).toBe(spec.route === 'absorb' ? 'high' : 'xhigh');
       calls++;
       const { transcript, candidates, endMarker } = spec.input as { transcript?: unknown[]; candidates?: unknown[]; endMarker: string };
-      const fact = { text: 'Planted crocuses', inferred: false, evidence: [1] };
+      expect(spec.system).toContain('natural French');
+      expect(spec.system).toContain('quotes verbatim');
+      const fact = { text: 'Sam a planté des crocus.', inferred: false, evidence: [1] };
       if (transcript) {
         expect(transcript).toHaveLength(1);
-        return { output: spec.output.parse({ endMarker, observations: [{ ...fact, topic: 'Garden', subject: 'Sam', account: 0 }] }) };
+        return { output: spec.output.parse({ endMarker, observations: [{ ...fact, topic: 'Jardin', subject: 'Sam', account: 0 }] }) };
       }
       if (candidates) return { output: spec.output.parse({ endMarker: calls === 2 ? 'missing' : endMarker,
         memories: [{ ...fact, subject: 1, heading: 'Essentials' }] }) };
@@ -139,13 +145,28 @@ describe.skipIf(!TEST_DB_URL)('daily memory through the real pipeline, PostgreSQ
     writeFileSync(join(folder, 'checks.json'), JSON.stringify({ ...checks, requiredSources: ['mail'] }));
     expect(await run()).toBe(75);
     expect(calls).toBe(2);
+    // Simulate an interrupted pre-D-404 run. Only the prompt and observation language differ.
+    const [page] = extractionPages(await replayRecords(db.sql, false), await directory(db.sql, []),
+      readFileSync(join(dir, 'USER.md'), 'utf8'));
+    await extractPage(page!, async ({ phase, route, legacyExtractionSystem, input, schema }) => {
+      expect(legacyExtractionSystem).not.toContain('natural French');
+      const old = uuidOf(sha256(JSON.stringify(['rebuild-v1', phase, route, legacyExtractionSystem, input, outputJsonSchema(schema)])));
+      const output = { observations: [{ text: 'Planted crocuses', topic: 'Garden', subject: 'Sam', account: 0, evidence: [1] }] };
+      const updated = await db.sql`UPDATE runs SET trigger_ref=${old}, output=${db.sql.json(output)},
+        context_manifest='{"rebuild":"extraction"}' WHERE context_manifest->>'rebuild'='extraction' AND status='ok'`;
+      expect(updated.count).toBe(1);
+      return schema.parse(output);
+    });
     writeFileSync(join(folder, 'checks.json'), JSON.stringify(checks));
     expect(await run()).toBe(0);
     expect(calls).toBe(4);
     const report = () => JSON.parse(readFileSync(join(folder, 'status.json'), 'utf8'));
     expect(report().scores.baseline[0].passed).toBe(false);
     expect(report().scores.candidate[0].passed).toBe(true);
-    expect(readFileSync(join(report().wt, 'people/sam.md'), 'utf8')).toContain('sbrain-mention: ' + id);
+    const profile = readFileSync(join(report().wt, 'people/sam.md'), 'utf8');
+    expect(profile).toContain('sbrain-mention: ' + id);
+    expect(profile).toContain('Sam a planté des crocus.');
+    expect(profile).not.toContain('Planted crocuses');
     expect(existsSync(join(folder, report().base + '.bundle'))).toBe(true);
     expect(existsSync(join(dir, 'people/sam.md'))).toBe(false);
     expect(await namedProfiles(db.sql, 'personal', 'Sam')).toEqual([]);
@@ -167,6 +188,7 @@ describe.skipIf(!TEST_DB_URL)('daily memory through the real pipeline, PostgreSQ
     let pages = 0;
     let merges = 0;
     await neonReview(dir, new Map(), { name: 'fixture', async run(spec) {
+      expect(spec.system).toContain('natural French');
       expect(Buffer.byteLength(renderPrompt(spec.input, null))).toBeLessThanOrEqual(160000);
       const { files, observations, drafts, endMarker } = spec.input as { files?: unknown[]; observations?: [number][];
         drafts?: unknown[]; endMarker: string };
@@ -269,6 +291,7 @@ describe.skipIf(!TEST_DB_URL)('daily memory through the real pipeline, PostgreSQ
     deps.steps.agentRun = {
       missionWorkspace: async () => { throw new Error('unexpected mission'); },
       run: async (i) => {
+        expect(i.prompt).toContain('natural French');
         if (i.purpose === 'absorb') {
           const revisit = i.prompt.includes('Retrospective replay');
           const id = revisit ? fresh : old;

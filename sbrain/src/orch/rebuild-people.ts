@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { personSlug, profileIds } from '../harness/knowledge.js';
 import { archiveParts, splitText, type ArchiveCall } from './archive-input.js';
+import { memoryLanguage } from './memory-language.js';
 import type { Observation, RecordRow } from './rebuild-history.js';
 import type { Person } from './synthesis.js';
 
@@ -121,7 +122,8 @@ export async function buildPeople(wt: string, previous: Map<string, string>, peo
   const grouped = new Map<number, Map<string, Set<string>>>();
   for (const part of archiveParts(items, render, splitText)) {
     if (!part.length) continue;
-    const result = await call({ phase: 'relationships', route: 'absorb', system: prompt, input: render(part),
+    const result = await call({ phase: 'relationships', route: 'absorb', system: prompt + '\n' + memoryLanguage,
+      input: render(part),
       schema: profiles, check: ({ memories }) => {
         for (const m of memories) if (m.evidence.some((n) => part[n - 1]?.subject !== m.subject)) {
           throw new Error('cross-subject citation');

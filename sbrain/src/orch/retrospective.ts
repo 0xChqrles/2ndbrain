@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import type { Db, Sql } from '../core/db.js';
 import { JOURNAL } from './day.js';
+import { memoryLanguage } from './memory-language.js';
 import { DeferJobError, enqueue } from './jobs.js';
 import { gitOrThrow, readBlobs } from './knowledge.js';
 
@@ -113,6 +114,7 @@ export async function planReview(dir: string, rev: string, kind: ReviewKind, dat
 export function reviewPrompt(review: Review) {
   return [
     review.kind === 'initial' ? 'Initial retrospective across the entire imported history.' : 'Monthly retrospective for ' + review.period + '.',
+    memoryLanguage,
     'Read the grouped candidates, the source notes in .sbrain/review.json, existing profiles and owner corrections.',
     'Read the listed journals and prior retrospectives. Use memory_get on event ids to resolve important ambiguity.',
     'Compare earlier and later evidence about decisions, changing priorities, relationships, projects and recurring habits.',
@@ -144,11 +146,11 @@ export async function finishReview(sql: Db, wt: string, review: Review) {
   const known = await sql`SELECT id FROM events WHERE id=ANY(${ids}::uuid[]) AND erased_at IS NULL
     UNION SELECT id FROM messages WHERE id=ANY(${ids}::uuid[])`;
   if (ids.length !== known.length) throw new Error('retrospective: unknown or erased evidence');
-  const lines = ['# Retrospective · ' + review.period, 'Reviewed ' + review.date];
+  const lines = ['# Rétrospective · ' + review.period, 'Bilan du ' + review.date];
   for (const f of findings) {
     lines.push('- ' + (f.inferred ? '[unverified] ' : '') + f.text.replace(/\s+/g, ' ') + ' · evidence ' + f.evidence.join(' '));
   }
-  if (!findings.length) lines.push('No new supported findings.');
+  if (!findings.length) lines.push('Aucun élément nouveau suffisamment étayé.');
   const folder = join(wt, 'archive/retrospectives');
   mkdirSync(folder, { recursive: true });
   writeFileSync(join(folder, review.period + '.md'), lines.join('\n\n') + '\n');

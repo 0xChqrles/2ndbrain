@@ -214,6 +214,21 @@ safe.
 | `sudo sbrain resume --confirm` | clear the halt (also `/resume` in Telegram or Resume in the web cockpit, D-322) |
 | `journalctl -u sbrain` | logs (ids, hashes and counts only, never content) |
 
+**The Knowledge section** (INTERFACE.md §11.1, D-406 to D-411) is part of the web cockpit: with serve running, open
+`/knowledge` on the paired device. To browse while the workers are stopped (an offline rebuild, `sbrain absorb run`),
+run the cockpit alone:
+
+```sh
+sudo systemctl stop sbrain          # the two share SBRAIN_WEB_HOST:SBRAIN_WEB_PORT (127.0.0.1:8792)
+sudo sbrain cockpit web             # foreground; Ctrl-C (or SIGTERM) stops it
+sudo systemctl start sbrain         # afterwards
+```
+
+It reads the same `/etc/sbrain/sbrain.env`, the same knowledge repository and data directory, and is reached through
+the same `tailscale serve`. It runs no orch, proxy, gate MCP, connectors or Telegram. Browsing, history and the recall
+inspector only read, and the inspector's queries roll back. Flags and corrections commit to `knowledge/` as your edits;
+the curator processes them once serve runs again.
+
 **The four alerts** (ARCHITECTURE.md §13.1) are raised by serve's monitor every minute and sent through the notifier:
 1. a dead-lettered job, or a scheduled job that has not succeeded within its window (the dead-man table; the knowledge
    sync with no ok run for an hour);

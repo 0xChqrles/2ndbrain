@@ -8,6 +8,8 @@
 //   /threads          owner conversations (chat, attach, Remote Control, the cockpit's own); start one with a Lead
 //   /thread/<id>      a conversation, readable; reply (a `lead.turn` job in serve), end (→ the recap card); `/done` or
 //                     `/new` typed as the reply ends it, `/new` then opens the next one with the same agent (D-339)
+//   /knowledge/…      the Knowledge section (issue #103; knowledge/index.ts): explore memory and its evidence, history,
+//                     the recall inspector, feedback and corrections
 //   /controls         status, focus, send mode (D-353), halt and resume (D-322), push on this device, paired devices
 //   /pair             one-time pairing (sbrain cockpit pair)
 //
@@ -32,6 +34,7 @@ import { APP_CSS, APP_JS, iconPng, MANIFEST, SW_JS } from './assets.js';
 import { authenticate, csrfOk, listDevices, pairingCodeLive, readCookie, redeemPairingCode, sessionCookie, type Device } from './auth.js';
 import { esc, form, links, md, page, plain, when } from './html.js';
 import { pushEndpoint } from './push.js';
+import { isKnowledgePath, KNOWLEDGE_NOTICES, knowledgeRoute } from './knowledge/index.js';
 
 export interface WebDeps {
   sql: Sql;
@@ -42,6 +45,10 @@ export interface WebDeps {
   killAll?: () => number;
   /** The VAPID public key when web push is on (the Controls page offers to enable it). */
   pushPublicKey?: string | null;
+  /** The knowledge repository, for the Knowledge section's history and corrections (null: the index only). */
+  knowledgeDir?: string | null;
+  /** The instance's data directory (the rebuild candidate's status). */
+  dataDir?: string | null;
 }
 
 export const CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; "
@@ -184,9 +191,11 @@ export function createWebServer(deps: WebDeps): Server {
       if (path.startsWith('/push/')) return pushRoute(req, res, path, device);
       const body = new URLSearchParams(await readBody(req));
       if (!csrfOk(device, body.get('_csrf'))) throw new HttpError(403, 'bad form token');
+      if (isKnowledgePath(path)) return knowledge(res, url, 'POST', body, device);
       return post(res, path, body, device);
     }
     if (method !== 'GET') throw new HttpError(405, 'method not allowed');
+    if (isKnowledgePath(path)) return knowledge(res, url, 'GET', null, device);
     const notice = NOTICES[url.searchParams.get('n') ?? ''] ?? null;
     if (path === '/') return html(res, 200, await inboxPage(device, notice));
     let m = /^\/card\/([0-9a-f-]{36})$/.exec(path);
@@ -196,6 +205,20 @@ export function createWebServer(deps: WebDeps): Server {
     if (m && UUID.test(m[1] ?? '')) return threadPage(res, device, m[1] ?? '', notice);
     if (path === '/controls') return html(res, 200, await controlsPage(device, notice));
     throw new HttpError(404, 'not found');
+  }
+
+  // ─────────────────────────────── knowledge (issue #103) ───────────────────────────────
+
+  async function knowledge(res: ServerResponse, url: URL, method: 'GET' | 'POST', body: URLSearchParams | null, device: Device)
+    : Promise<void> {
+    const code = url.searchParams.get('n') ?? '';
+    const notice = KNOWLEDGE_NOTICES[code] ?? NOTICES[code] ?? null;
+    const timeZone = (await loadAttention(deps.sql, deps.gate.timeZone)).timeZone;
+    const r = await knowledgeRoute({ sql: deps.sql, gate: deps.gate, now: deps.now, knowledgeDir: deps.knowledgeDir ?? null,
+      dataDir: deps.dataDir ?? null, ...(log ? { log } : {}) },
+    { method, path: url.pathname, url, body, csrf: device.csrf, deviceId: device.id, timeZone, notice });
+    if (r.kind === 'redirect') return redirect(res, r.to);
+    return html(res, r.status ?? 200, page(r.title, r.body, { csrf: device.csrf, nav: 'knowledge', notice, wide: true }));
   }
 
   // ─────────────────────────────── pairing ───────────────────────────────
@@ -496,10 +519,11 @@ ${state}${reply}`;
 
   return createServer((req, res) => {
     route(req, res).catch((err: unknown) => {
-      const status = err instanceof HttpError ? err.status : 500;
+      const status = err instanceof HttpError ? err.status
+        : typeof (err as { status?: unknown } | null)?.status === 'number' ? (err as { status: number }).status : 500;
       if (status === 500) log?.error('web request failed', { error: err instanceof Error ? err.name : 'Error' });
       if (res.headersSent) { res.end(); return; }
-      html(res, status, page('Error', `<h1>${status === 500 ? 'Something failed' : esc(err instanceof Error ? err.message : 'error')}</h1>`
+      html(res, status, page('Error', `<h1>${status >= 500 ? 'Something failed' : esc(err instanceof Error ? err.message : 'error')}</h1>`
         + '<p><a href="/">Back to the inbox</a></p>'));
     });
   });

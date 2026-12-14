@@ -56,6 +56,9 @@ const OWNER: Readonly<Record<string, string | readonly string[]>> = {
   // The cockpit's forum topics (D-279): created and recorded by `sbrain topics setup` (cockpit/topics.ts), a mission's on
   // its first line (D-281).
   telegram_topics: 'cockpit/',
+  // The owner's flags and corrections from the web cockpit's Knowledge section (issue #103): written by its POST handlers
+  // (cockpit/web/knowledge/feedback.ts); forget redacts their text (gate/forget.ts).
+  knowledge_feedback: ['cockpit/', 'gate/'],
 };
 
 /** Which src/ directories may call the claim functions with which actor (D-21, D-67). */

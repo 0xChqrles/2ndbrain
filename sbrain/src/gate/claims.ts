@@ -8,7 +8,8 @@
 //   • boundClaim       inside commitment.record's execution: the bound claim's current version, left `proposed`;
 //   • confirmClaims / rejectClaims   owner taps (recap card, single-claim card, CLI), each one an owner action with
 //                      its own id in the audit log;
-//   • correctClaim     `sbrain memory correct` (M4, D-211): an owner-origin, confirmed claim supersedes the old one;
+//   • correctClaim     `sbrain memory correct` (M4, D-211) and the web cockpit's Knowledge section (issue #103): an
+//                      owner-origin, confirmed claim supersedes the old one;
 //   • l0Directives     the only claims allowed into standing context.
 // Memory never feeds policy: nothing in src/gate/policy.ts or the outbox reads claims.
 
@@ -208,9 +209,10 @@ export type CorrectResult = { ok: true; claimId: string; actionId: string; corre
 /**
  * The owner corrects a claim (`sbrain memory correct`, §8.8, D-211): a confirmed, owner-origin claim with the new text
  * supersedes it in the same lineage (claim_correct), and a commitments row that tracked the old claim follows the new
- * one. One owner action, its id in the audit log and on the new claim. Returns the lineage's correction count.
+ * one. One owner action, its id in the audit log and on the new claim. Returns the lineage's correction count. Channels:
+ * `cli`, and `web` (the web cockpit's Knowledge section, issue #103: the same correction, typed in the browser).
  */
-export async function correctClaim(sql: Sql, deps: GateDeps, input: { claimId: string; text: string; channel: 'cli' })
+export async function correctClaim(sql: Sql, deps: GateDeps, input: { claimId: string; text: string; channel: 'cli' | 'web' })
   : Promise<CorrectResult> {
   void deps;
   return sql.begin(async (tx) => {

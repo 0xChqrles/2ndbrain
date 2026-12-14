@@ -3,6 +3,7 @@
 // are PNGs drawn here and encoded with zlib, so nothing binary is committed.
 
 import { crc32, deflateSync } from 'node:zlib';
+import { KNOWLEDGE_CSS, KNOWLEDGE_JS } from './knowledge/index.js';
 
 export const APP_CSS = `
 :root { color-scheme: light dark; --bg: #f6f7f9; --fg: #1d2433; --muted: #5b6475; --card: #fff; --line: #d9dde5;
@@ -37,7 +38,7 @@ textarea { width: 100%; min-height: 6rem; }
 .notice { padding: .6rem .8rem; border-radius: 8px; border: 1px solid var(--line); }
 .notice.ok { border-color: var(--ok); color: var(--ok); } .notice.error { border-color: var(--err); color: var(--err); }
 a { color: var(--accent); }
-`;
+` + KNOWLEDGE_CSS;
 
 /** The cockpit's only script: the service worker, push enrolment, and confirm prompts. No rendering of content. */
 export const APP_JS = `'use strict';
@@ -63,7 +64,7 @@ if (btn) btn.addEventListener('click', function () {
     }).then(function (r) { say(r && r.ok ? 'Notifications on for this device.' : 'Could not register this device.'); });
   }).catch(function () { say('Could not turn notifications on.'); });
 });
-`;
+` + KNOWLEDGE_JS;
 
 export const SW_JS = `'use strict';
 self.addEventListener('install', function () { self.skipWaiting(); });

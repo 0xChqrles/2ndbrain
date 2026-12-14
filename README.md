@@ -137,7 +137,9 @@ what was done; `sbrain settings set ask_actions '["*"]'` brings the cards back).
 Approve/Reject, readable Lead conversations you can reply to, focus and halt controls, and web push. Pair a device
 with `sbrain cockpit pair`, publish it on your tailnet with `tailscale serve --bg 8792`, set
 `SBRAIN_COCKPIT_URL` to its https address, then add it to the iPhone home screen and enable notifications in
-Controls.
+Controls. Its Knowledge section (issue #103) searches and browses memory down to the cited records,
+shows history and the rebuild candidate, runs the recall inspector and takes your flags and corrections;
+`sbrain cockpit web` serves the cockpit alone while serve is stopped (INTERFACE.md §11.1).
 
 `attach` opens an owner session at the gate (metered by the proxy like any Lead run), starts Claude Code's TUI on the
 host with every tool (`--permission-mode bypassPermissions`, your settings and skills) in the Lead's own worktree

@@ -3,6 +3,7 @@
 // exact rendered hash the page showed and is single-use (no step-up since D-256: every card is approvable here); agent
 // and sender text never becomes markup; pages carry the CSP and load no inline script.
 
+import { execFileSync } from 'node:child_process';
 import { request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { mkdtempSync, rmSync, statSync } from 'node:fs';
@@ -15,10 +16,11 @@ import { pushAll, webPushNotifier } from '../src/cockpit/web/fanout.js';
 import type { PushMessage, PushSender, PushSubscriptionKeys } from '../src/cockpit/web/push.js';
 import { CSP, createWebServer } from '../src/cockpit/web/server.js';
 import { md, plain } from '../src/cockpit/web/html.js';
-import { runWebCli } from '../src/cockpit/web/cli.js';
+import { runWebCli, startCockpitWeb } from '../src/cockpit/web/cli.js';
 import { startWeb } from '../src/cockpit/web/index.js';
 import { loadInstanceConfig, systemDirPath } from '../src/core/config.js';
 import { loadModeCard } from '../src/core/modes.js';
+import { ensureKnowledgeRepo } from '../src/harness/knowledge.js';
 import { m0Registry } from '../src/gate/actions.js';
 import { openSession, propose, type GateDeps } from '../src/gate/gateway.js';
 import { drainJobs } from '../src/orch/jobs.js';
@@ -103,7 +105,7 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
   });
 
   it('every page carries the CSP and the security headers, and no inline script or style', async () => {
-    for (const path of ['/', '/threads', '/controls', '/app.js', '/sw.js', '/manifest.webmanifest', '/icon-192.png']) {
+    for (const path of ['/', '/threads', '/knowledge', '/controls', '/app.js', '/sw.js', '/manifest.webmanifest', '/icon-192.png']) {
       const r = await call('GET', path);
       expect(r.status, path).toBe(200);
       expect(r.headers['content-security-policy']).toBe(CSP);
@@ -340,6 +342,36 @@ describe.skipIf(!TEST_DB_URL)('web cockpit (live database)', () => {
       expect(statSync(join(tmp, 'web', 'vapid.json')).mode & 0o777).toBe(0o600);
     } finally {
       await w.stop();
+    }
+  });
+
+  it('sbrain cockpit web: the web cockpit alone, with the instance\'s knowledge repository and the owner\'s time zone', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'sbrain-web-alone-'));
+    const knowledge = join(root, 'knowledge');
+    expect(ensureKnowledgeRepo(knowledge).error).toBeNull();
+    const head = execFileSync('git', ['-C', knowledge, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+    const cfg = loadInstanceConfig({ SBRAIN_ENV: 'dev', SBRAIN_DATA_DIR: join(root, 'data'), SBRAIN_KNOWLEDGE_DIR: knowledge });
+    const jobs = async () => (await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM jobs`)[0]?.n;
+    const before = await jobs();
+    // SBRAIN_WEB=off turns serve's web module off; the command asks for the web cockpit itself, so it still listens.
+    const w = await startCockpitWeb({ sql: db.sql, cfg, env: { SBRAIN_WEB: 'off', SBRAIN_WEB_PORT: '0', SBRAIN_WEB_PUSH: 'off',
+      SBRAIN_HALT_SENTINEL: sentinel } });
+    try {
+      expect(w.push).toBeNull();
+      const get = (path: string) => fetch(`${w.url}${path}`, { headers: { Cookie: `sb_dev=${cookie}` } });
+      const k = await get('/knowledge');
+      expect(k.status).toBe(200);
+      expect(k.headers.get('content-security-policy')).toBe(CSP);
+      expect(await k.text()).toContain('aria-current="page">Knowledge</a>');
+      // The history reads the configured repository (the one serve would use), not the index alone.
+      const h = await get('/knowledge/history?path=MEMORY.md');
+      expect(h.status).toBe(200);
+      expect(await h.text()).toContain(head.slice(0, 8));
+      expect((await get('/')).status).toBe(200);
+      expect(await jobs()).toBe(before);
+    } finally {
+      await w.stop();
+      rmSync(root, { recursive: true, force: true });
     }
   });
 

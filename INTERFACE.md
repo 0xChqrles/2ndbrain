@@ -54,7 +54,52 @@ The brief and UX-5 call for no dashboard until chat and the CLI demonstrably fai
 - **Rendering.** Server-rendered with no framework and no dependency (CSP `default-src 'self'`, no inline script; D-202). A paired device (`sbrain cockpit pair`) carries a cookie and a per-device form token (D-201).
 - **Push.** Web push to the home-screen app (RFC 8291/8292 with `node:crypto`, D-204).
 - **Conversations.** A Lead conversation runs in serve as `lead.turn` jobs (D-203).
-- **Not yet.** Step-up stays CLI-only until the passkey (P3). Memory review, Spend, Audit, diff review and the knowledge browser stay P3.
+- **Not yet.** Step-up stays CLI-only until the passkey (P3). Memory review, Spend, Audit, diff review and the knowledge browser stay P3 (*amended by D-406:* the knowledge browser is built, below).
+
+**Knowledge section (issue #103, D-406 to D-411).** An entry of the cockpit's navigation, between Threads and Controls
+(`/knowledge`, `sbrain/src/cockpit/web/knowledge/`). The owner uses it to
+see what the system remembers, where each item came from, what changed, and what an agent would retrieve now. Every
+page is a shareable URL within the instance. Links keep the reader's place: query, filters, revision, thread and page
+(`q`, `kind`, `scope`, `source`, `from`, `to`, `status`, `offset`, `rev`, `thread`). Interface text is English whatever
+the stored language. Stored text, quotes and scripts are shown exactly as stored, escaped, and times use the owner's
+zone. Browsing makes no model call.
+
+| View | URL | Reads | Changes |
+|---|---|---|---|
+| Overview | `/knowledge` | `knowledge_files` (document kinds that exist, with counts), record, conversation and claim counts, recent commits (`git log`) | nothing |
+| Search | `/knowledge/search?q=&kind=&scope=&source=&from=&to=&status=&offset=` | `memorySearch` in the owner's scope (claims, events, messages, file sections: the agents' SQL), then `events`, `claims`, `threads` for the filters | nothing |
+| Browse | `/knowledge/browse?kind=&scope=` | `knowledge_files`, `git log` for last-change times | nothing |
+| Entry | `/knowledge/doc?path=&rev=&cite=&section=&raw=1` | the file from git objects at HEAD, at `rev` (any commit) or at the candidate; the cited records for the aside | nothing |
+| Record | `/knowledge/record?id=` | `events` (and thread neighbours), `messages`, `threads`, `claims`, `claim_evidence` and the lineage, `audit_log` forget rows, `knowledge_files` (what cites it) | nothing |
+| Person | `/knowledge/person?path=people/<x>.md` | the profile's `sbrain-entity:` / `sbrain-mention:` lines, `entities` (with `merged_into`), `entity_aliases`, the bound accounts' latest `events` | nothing |
+| Relations | `/knowledge/relations?path=&view=list\|graph&kind=&rev=` | relationship files (`sbrain-person:` headers) from the index or git at `rev` | nothing |
+| Timeline | `/knowledge/timeline?path=&from=&to=&kind=&offset=` | cited records, journal sections (`activeJournal`), relationship entries, `git log --follow`, `claims` | nothing |
+| History | `/knowledge/history?path=&a=&b=&diff=1` | `git log --follow`, `git show`, `git diff` | nothing |
+| Candidate | `/knowledge/candidate?path=` | `<data>/rebuild/status.json`, the candidate's commit in the shared object store, `git diff` against HEAD | nothing; never publishes |
+| Recall inspector | `/knowledge/recall?q=&thread=&replay=&agent=&rev=&compare=&expect=` | `turnRecall` over `memory_search` and the index; the thread's `pack_items`, its runs' `context_manifest.recalled`; for another revision, a temporary index filled from git | nothing: one transaction, always rolled back |
+| Feedback | `/knowledge/feedback`, `/knowledge/feedback/item?id=` | `knowledge_feedback`, the To check sections at HEAD | nothing (a flag whose To check line is gone at HEAD shows as processed; the section's next POST records it) |
+| Flag | `/knowledge/feedback/new?kind=&target=&rev=&q=`, POST `/knowledge/feedback` | the index file that receives the line | a `knowledge_feedback` row, a line under "## To check" of MEMORY.md (or the project's PROJECT.md), an owner commit, a reindex |
+| Correct | `/knowledge/correct?path=&section=&rev=` or `?claim=<id>`, POST `/knowledge/correct` | the file at `rev`, at HEAD and in the working tree; the claim's lineage | a section: the file in the working tree, an owner commit, a reindex, an `applied` row; a claim: a superseding owner claim (`correctClaim`, channel `web`), an `applied` row. Refused with 409, nothing written, when the entry changed since the revision shown |
+
+- **What each view shows.** Search groups results as synthesized knowledge (by document kind), claims (with status)
+  and original records, and its facets list only values present. An entry shows its sections, with each citation
+  opening its record alongside (`cite=`), and badges for compact, indirect, unverified and unsupported lines. It also
+  lists related entries and links to history, relations, timeline, recall, flag and correct. An event shows its
+  wording, author, source, time, permalink and thread context. A record that is erased, forgotten or not in this
+  instance is labelled and its text is never shown or reconstructed. A person's identity comes from stored bindings
+  only. Namesakes are shown apart ("a shared name is not evidence of identity"), and a mention-only profile can't
+  select a sender or recipient. The inspector labels a simulation apart from a recorded turn (`replay=` reruns one).
+  It shows what the conversation already holds, what retrieval adds, the skipped hits with their reason, and the
+  block the agent would get, in a `<pre>`, with an estimated token count.
+- **Running it.** With `sbrain serve` the section is part of the web cockpit (127.0.0.1:8792, published with `tailscale
+  serve`; pair a device with `sbrain cockpit pair`). With the workers stopped, `sbrain cockpit web` serves the same
+  cockpit alone, on `SBRAIN_WEB_HOST` / `SBRAIN_WEB_PORT` (D-411; stop serve first, they share the port; `deploy/README.md`). Without a knowledge repository the views fall back
+  to the index; history, the candidate, flags and corrections then say they need the repository.
+- **Keyboard.** `/` focuses the search box; `j` and `k` move between results and items; Enter follows the focused
+  link. A "Skip to content" link leads every page, and every control is a plain link or form. The graph is optional:
+  its nodes and lines are links, and the list view holds the same information.
+- **Mobile.** One column: the evidence aside stacks under the entry. From 60rem wide, the entry and its aside sit side
+  by side, with the aside sticky. No inline style or script (CSP): classes only; the cockpit's one script adds the keys.
 
 CLI as built through M3: `serve, migrate, trace, halt, resume, pause, unpause, revoke approval|session|tree|source, agent pause|resume, telegram login (`lock|unlock` removed in step 2, D-253), case list|restart|close, settings, brief, cockpit pair|devices|revoke, memory, chat, attach, project, sim, replay, dev`. Added in M4: `export, import, forget, memory correct` (D-210 to D-212), `eval` (D-221), and the ops commands `status, selftest, backup, restore-test, nightly, heartbeat, ops arm|check` (D-227 to D-233). Added in step 2: `source add|list` and `route set|clear|mute|unmute|list` (D-260 to D-262; since step 4b `route set <conversation> main|project:<name>|mute`, `clear` and `list`, D-326), `topics setup|list` (D-279), `chat cos|lead:pro|lead:perso` (D-277). On the VPS they run through `sudo sbrain …`, the wrapper that re-enters as the service user (D-226).
 

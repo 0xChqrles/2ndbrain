@@ -518,6 +518,18 @@ strong raw-history retrieval [R:stack-pivot]. The retrieval eval (§8.9) decides
   content hashes in the thread to avoid reinserting unchanged profiles. Fresh sessions receive the current
   matches. Names never establish account links.
 - (v1.1) All agent retrieval ran under an RLS role keyed on the session's grants. Removed (D-245).
+- **As built (issue #103, D-408): the recall inspector.** The cockpit's `/knowledge/recall` runs a question through
+  `turnRecall` itself, with an owner turn's inputs: the agent and its domain, the clock and zone, and either a fresh
+  session or a stored thread (its frozen `pack_items` and the `context_manifest.recalled` of its runs). For the same
+  inputs it returns the same ids and block as an agent turn (`test/knowledge.recall.test.ts`). `recallFor` and
+  `turnRecall` take an optional `explain` sink that only records the hits shown and the hits skipped with their reason:
+  recalled earlier, in the pack, the thread's own turn, or already given as a profile, today's or a journal entry.
+  Without the sink they return the same values as before. Another revision (a commit, or the rebuild candidate) is a
+  temporary `knowledge_files` filled from git, dated by its commit's time (`withIndex`/`withIndexAt`,
+  `orch/rebuild-eval.ts`, shared with `compareRecall`). Everything runs in one transaction that always rolls back, so
+  recall state, threads, runs, jobs, claims' `use_count` and the live index are unchanged. An expected item that did
+  not appear is explained only by what the path or the stored rows say; otherwise the page says the path gives no
+  reason.
 
 ### 8.7 Scope ranking (replaces ACL enforcement)
 
@@ -644,6 +656,19 @@ knowledge-repo rewrite are superseded.
   row, not in the job). The text stays in the repository's history and in older bundles: history is not rewritten
   (plan Q7; `git revert` of older commits keeps working). Files the curator already merged a note into are not
   scanned [ASSUMPTION: the curator's merge quotes notes rarely; the issue asks for `notes/`].
+- **As built (issue #103, D-409, D-410, migration 0049): corrections from the cockpit.** The Knowledge section's
+  correction form replaces one section of a file. The new text goes into the working tree and `commitPaths` commits it
+  under the owner's identity (`Owner (web cockpit) <owner@cockpit.invalid>`), so the curator's `ownerEdits` sees an
+  owner edit and keeps it; the index is then rebuilt. The form is refused, with nothing written, when the file at HEAD
+  or in the working tree is not the revision the owner was reading. A claim is corrected by `correctClaim` with channel
+  `web`, as `sbrain memory correct` does. A flag (missing, incorrect, stale, identity) is a dated line under "## To
+  check" of MEMORY.md, or of the project's PROJECT.md, committed the same way, for the curator to process (D-346). An
+  identity flag is the owner's cited statement and changes no binding (D-391). `knowledge_feedback` records each flag
+  and correction, `pending` until its line is gone at HEAD. Forget reaches both: `redactNotes` also redacts the To check
+  lines of the indexes (only those lines), and feedback notes, queries and targets that show a forgotten fragment or name
+  an id in the scope become `[forgotten]`. The table is not exported: the flags' words and the section corrections
+  travel in the knowledge bundle and a claim correction is an exported claim [ASSUMPTION: the row is routing
+  bookkeeping, like a thread's pack].
 - **Tests:** `test/memory.ops.test.ts` covers the round trip and correction. `test/forget.test.ts` covers erasure:
   after the real pipeline carried a marker into every store and the message is forgotten, the marker is in no text,
   jsonb, array or tsvector column of any table (§8.9 "erased resurrection", database scope).

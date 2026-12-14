@@ -179,9 +179,12 @@ export function knowledgePaths(dir: string, touched: readonly string[]): string[
  * Commits `paths` (relative to `dir`) as they are in the working tree, and only them (MEMORY §8.2, D-342): what other
  * sessions changed or staged stays out of the commit. One commit at a time per repository (in-process). Returns the new
  * commit, or null when none of the paths changed (a re-run after the commit, an edit undone). Another git holding the
- * index defers the job (DeferJobError); any other git failure throws.
+ * index defers the job (DeferJobError); any other git failure throws. `opts.identity`: the author's `-c` arguments, sbrain's
+ * (COMMIT_IDENTITY) by default; the web cockpit's owner corrections pass the owner's, so the curator sees an owner edit
+ * (orch/curator.ts ownerEdits, issue #103).
  */
-export async function commitPaths(dir: string, paths: readonly string[], message: string): Promise<string | null> {
+export async function commitPaths(dir: string, paths: readonly string[], message: string,
+  opts: { identity?: readonly string[] } = {}): Promise<string | null> {
   if (paths.length === 0 || !existsSync(join(dir, '.git'))) return null;
   return serialized(dir, async () => {
     const status = await gitOrThrow(dir, ['status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all', '--', ...paths], 'status');
@@ -190,7 +193,7 @@ export async function commitPaths(dir: string, paths: readonly string[], message
     await gitOrThrow(dir, ['add', '-A', '--', ...changed], 'add');
     const staged = await gitRun(dir, ['diff', '--cached', '--quiet', '--', ...changed]);
     if (staged.code === 0) return null; // the edits put the files back as they were at HEAD
-    await gitOrThrow(dir, [...COMMIT_IDENTITY, 'commit', '-q', '--no-verify', '-m', message, '--only', '--', ...changed], 'commit');
+    await gitOrThrow(dir, [...(opts.identity ?? COMMIT_IDENTITY), 'commit', '-q', '--no-verify', '-m', message, '--only', '--', ...changed], 'commit');
     crashPoint('orch.commit.after_git_commit'); // restart: the job runs again, finds nothing to commit, and reindexes
     return (await gitOrThrow(dir, ['rev-parse', 'HEAD'], 'rev-parse')).toString('utf8').trim();
   });

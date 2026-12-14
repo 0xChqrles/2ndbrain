@@ -333,6 +333,11 @@ live tail and before the message; nothing new means no block. An inbound session
 (`orch/recall.ts`); the ids shown go into the run's `context_manifest.recalled`. A change of topic finds its memory on
 the turn it happens, without `/new`, and the cached prefix is untouched.
 
+*As built (issue #103, D-408):* the web cockpit's recall inspector (`/knowledge/recall`, INTERFACE §11.1) runs this
+same `turnRecall` with an owner turn's inputs and an optional `explain` sink that only records what was shown and what
+was skipped and why. It can run against another revision of the index (a temporary `knowledge_files` from git, as the
+rebuild comparison does), and its transaction always rolls back, so no thread, run, job or index changes.
+
 Every item carries its ID and its epistemic status (`[decision · confirmed · 2026-10-14]`, `[assumption ·
 proposed]`), and citations must name an item the agent actually read: that is about answers being right, not about
 trust. The v1.1 fencing of untrusted text and the session labels (§5.4) are removed; quoting external content in a

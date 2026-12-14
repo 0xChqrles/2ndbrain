@@ -54,12 +54,12 @@ export interface WebHandle {
 }
 
 export async function startWeb(o: WebOptions & { sql: Sql; gate: GateDeps; now: () => Date; dataDir: string; haltSentinel: string;
-  killAll?: () => number; log?: Logger }): Promise<WebHandle> {
+  killAll?: () => number; log?: Logger; knowledgeDir?: string | null }): Promise<WebHandle> {
   const keys = o.push === false ? null : loadOrCreateVapid(join(o.dataDir, 'web', 'vapid.json'));
   const subject = o.pushSubject ?? (o.publicUrl?.startsWith('https://') ? o.publicUrl : 'mailto:owner@sbrain.invalid');
   const push = keys ? createPushSender({ keys, subject, now: o.now, ...(o.fetch ? { fetch: o.fetch } : {}) }) : null;
   const server: Server = createWebServer({ sql: o.sql, gate: o.gate, now: o.now, haltSentinel: o.haltSentinel,
-    pushPublicKey: keys?.publicKey ?? null, ...(o.killAll ? { killAll: o.killAll } : {}), ...(o.log ? { log: o.log } : {}) });
+    pushPublicKey: keys?.publicKey ?? null, knowledgeDir: o.knowledgeDir ?? null, dataDir: o.dataDir, ...(o.killAll ? { killAll: o.killAll } : {}), ...(o.log ? { log: o.log } : {}) });
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
     server.listen(o.port, o.host, () => {

@@ -1,8 +1,11 @@
 // Private known-answer fixtures never enter the extraction prompts. Run the actual
 // main turn retrieval against the live index and a transaction-local candidate index.
+// The transaction-local index (withIndex, withIndexAt) is shared with the cockpit's recall inspector (issue #103): a
+// temporary `knowledge_files` shadows the live one for the queries of that transaction only (pg_temp comes first in
+// the search path), so turnRecall reads another revision without a second store and without touching the live index.
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import type { Db, Sql } from '../core/db.js';
+import type { Db, Sql, TxSql } from '../core/db.js';
 import { profileIds } from '../harness/knowledge.js';
 import { gitOrThrow, indexable, indexRows, readBlobs } from './knowledge.js';
 import { pairPath } from './relationships.js';
@@ -40,9 +43,43 @@ async function scores(sql: Db, config: Config, now: Date, zone: string) {
   return values;
 }
 
+/** The indexable files of the repository `dir` at commit `rev`, by path (what a full reindex at `rev` would read). */
+export async function filesAt(dir: string, rev: string): Promise<Map<string, string>> {
+  const names = await gitOrThrow(dir, ['ls-tree', '-r', '-z', '--name-only', rev], 'candidate files');
+  return readBlobs(dir, rev, names.toString().split('\0').filter(indexable));
+}
+
+/**
+ * Runs `fn` with `rows` as the session's `knowledge_files`: a temporary table that shadows the live one, dropped
+ * before `fn`'s result is returned. On a pool: in a transaction of its own. Inside a transaction: under a savepoint,
+ * so the caller can run it more than once and still read the live index afterwards.
+ */
+export async function withIndex<T>(sql: Sql | TxSql, rows: ReturnType<typeof indexRows>, fn: (tx: TxSql) => Promise<T>): Promise<T> {
+  const run = async (tx: TxSql): Promise<T> => {
+    await tx`CREATE TEMP TABLE knowledge_files (LIKE public.knowledge_files INCLUDING ALL) ON COMMIT DROP`;
+    for (let i = 0; i < rows.length; i += 500) {
+      await tx`INSERT INTO pg_temp.knowledge_files ${tx(rows.slice(i, i + 500), 'path', 'section', 'heading', 'text',
+        'entity_id', 'scope', 'commit', 'changed_at')}`;
+    }
+    const out = await fn(tx);
+    await tx`DROP TABLE pg_temp.knowledge_files`;
+    return out;
+  };
+  return 'savepoint' in sql ? sql.savepoint(run) as Promise<T> : sql.begin(run) as Promise<T>;
+}
+
+/**
+ * Runs `fn` against the index of the repository `dir` at commit `rev` (withIndex). `time` stamps every row's
+ * `changed_at`, as a full reindex at that commit does with its commit time.
+ */
+export async function withIndexAt<T>(sql: Sql | TxSql, dir: string, rev: string, time: string,
+  fn: (tx: TxSql, files: Map<string, string>) => Promise<T>): Promise<T> {
+  const files = await filesAt(dir, rev);
+  return withIndex(sql, indexRows(files, rev, time), (tx) => fn(tx, files));
+}
+
 export async function compareRecall(sql: Sql, wt: string, head: string, config: Config, now: Date, zone: string) {
-  const names = await gitOrThrow(wt, ['ls-tree', '-r', '-z', '--name-only', head], 'candidate files');
-  const files = await readBlobs(wt, head, names.toString().split('\0').filter(indexable));
+  const files = await filesAt(wt, head);
   const rows = indexRows(files, head, now.toISOString());
   const ids = [...files].flatMap(([path, body]) => path.startsWith('people/') ? profileIds(body) : []);
   if (new Set(ids).size !== ids.length) throw new Error('duplicate profile binding');
@@ -54,13 +91,6 @@ export async function compareRecall(sql: Sql, wt: string, head: string, config: 
     return old.every((id) => next.includes(id)) && (!prior.get(path)?.startsWith('sbrain-mention:') || !next.length);
   });
   const baseline = await scores(sql, config, now, zone);
-  const candidate = await sql.begin(async (tx) => {
-    await tx`CREATE TEMP TABLE knowledge_files (LIKE public.knowledge_files INCLUDING ALL) ON COMMIT DROP`;
-    for (let i = 0; i < rows.length; i += 500) {
-      await tx`INSERT INTO pg_temp.knowledge_files ${tx(rows.slice(i, i + 500), 'path', 'section', 'heading', 'text',
-        'entity_id', 'scope', 'commit', 'changed_at')}`;
-    }
-    return scores(tx, config, now, zone);
-  });
+  const candidate = await withIndex(sql, rows, (tx) => scores(tx, config, now, zone));
   return { baseline, candidate, bindings, passed: bindings && candidate.every((s) => s.passed) };
 }

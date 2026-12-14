@@ -84,7 +84,9 @@ export interface PageOptions {
   /** The device's form token; set on every authenticated page. */
   csrf?: string | null;
   /** The navigation entry to mark as current. */
-  nav?: 'inbox' | 'threads' | 'controls' | null;
+  nav?: 'inbox' | 'threads' | 'knowledge' | 'controls' | null;
+  /** A wide main column (the Knowledge section's two-pane layout on desktop). */
+  wide?: boolean;
   /** A notice above the page (a decision's outcome), already chosen from a fixed table. */
   notice?: { text: string; kind: 'ok' | 'error' } | null;
   /** Reload the page every N seconds (a Lead turn in progress): a meta refresh, so no script is needed. */
@@ -93,7 +95,7 @@ export interface PageOptions {
 
 export function page(title: string, body: string, o: PageOptions = {}): string {
   const nav = !o.csrf ? '' : `<nav>${[
-    ['inbox', '/', 'Inbox'], ['threads', '/threads', 'Threads'], ['controls', '/controls', 'Controls'],
+    ['inbox', '/', 'Inbox'], ['threads', '/threads', 'Threads'], ['knowledge', '/knowledge', 'Knowledge'], ['controls', '/controls', 'Controls'],
   ].map(([k, href, label]) => `<a href="${href}"${o.nav === k ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav>`;
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -112,7 +114,7 @@ ${o.refreshSec ? `<meta http-equiv="refresh" content="${Math.max(2, Math.floor(o
 <script src="/app.js" defer></script>
 </head><body>
 <header><strong>sbrain</strong>${nav}</header>
-<main>
+<main${o.wide ? ' class="wide"' : ''}>
 ${o.notice ? `<p class="notice ${o.notice.kind}">${esc(o.notice.text)}</p>` : ''}
 ${body}
 </main>

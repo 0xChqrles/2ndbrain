@@ -392,7 +392,8 @@ export async function startServe(o: ServeOptions): Promise<Served> {
       owntracks = startOwnTracks({ ...o.owntracks, sql, haltSentinel: o.haltSentinel, log, now: clock.now });
     }
     if (o.web) {
-      web = await startWeb({ ...o.web, sql, gate, now: clock.now, dataDir: o.dataDir, haltSentinel: o.haltSentinel, killAll, log });
+      web = await startWeb({ ...o.web, sql, gate, now: clock.now, dataDir: o.dataDir, haltSentinel: o.haltSentinel, killAll, log,
+        knowledgeDir: o.knowledgeDir ?? defaultKnowledgeDir(o.dataDir) });
       log.info('web cockpit listening', { url: web.url, push: web.push !== null });
     }
     // Every delivery is also pushed to the paired devices; without Telegram the push is the delivery (D-204).

@@ -4,6 +4,9 @@
 // withLiveTail). Code only, no model call. "Not seen yet": not in the thread's frozen pack, not recalled on an earlier
 // turn of the thread (its runs' `context_manifest.recalled`), not a turn of the conversation itself. The ids shown go
 // into the run's `context_manifest.recalled`. Nothing to recall: no block.
+// The cockpit's recall inspector (issue #103) runs these same functions with an optional `explain` sink: it only
+// observes (the hits shown, the hits left out and why, the other blocks), so a call without one returns exactly what
+// it did before, and a call with one returns the same value.
 
 import { activeJournal, experienceBlock, experiences, localDate } from './day.js';
 import { compactEvidence } from './knowledge.js';
@@ -27,12 +30,45 @@ export interface Recall {
 
 export const NO_RECALL: Recall = { block: '', ids: [] };
 
-/** A hit already in the frozen pack's items (orch/pack.ts: paths, `path#section`, message ids, `event:<id>`). */
-function inPack(hit: MemoryHit, pack: ReadonlySet<string>): boolean {
-  if (pack.has(hit.id)) return true;
-  if (hit.type === 'event') return pack.has(`event:${hit.id}`);
-  if (hit.type === 'file') return pack.has(hit.id.replace(/#\d+$/, ''));
-  return false;
+/**
+ * Why a hit memory_search returned is not in the block: recalled on an earlier turn of the thread, in the thread's
+ * frozen pack, a turn of this same conversation, or already given by turnRecall's other blocks this turn (a named
+ * profile or relationship file, today's observations, the active journal).
+ */
+export type RecallSkip = 'recalled-earlier' | 'pack' | 'own-thread' | 'profiles' | 'today' | 'journal';
+
+/** What turnRecall put in its other blocks (main agent with a clock); `shown`: in this turn's block, else seen before. */
+export interface TurnExplain {
+  day: string;
+  /** The ids recalled on the thread's earlier turns (its runs' `context_manifest.recalled`). */
+  earlier: string[];
+  profiles: { path: string; id: string; text: string; shown: boolean }[];
+  today: { id: string; key: string; at: Date; source: string; author: string | null; text: string; shown: boolean }[];
+  journal: { id: string; key: string; text: string; shown: boolean }[];
+}
+
+/** An observer of recallFor / turnRecall (the recall inspector): filled in place, never read by them. */
+export interface RecallExplain {
+  /** The hits shown, in order. */
+  hits: MemoryHit[];
+  /** The hits read before the block was full and left out, in memory_search's order; `item`: the pack entry matched. */
+  skipped: { hit: MemoryHit; reason: RecallSkip; item?: string }[];
+  turn?: TurnExplain;
+}
+
+export function recallExplain(): RecallExplain {
+  return { hits: [], skipped: [] };
+}
+
+/** The frozen pack's item a hit is already in (orch/pack.ts: paths, `path#section`, message ids, `event:<id>`), or null. */
+function packItem(hit: MemoryHit, pack: ReadonlySet<string>): string | null {
+  if (pack.has(hit.id)) return hit.id;
+  if (hit.type === 'event') return pack.has(`event:${hit.id}`) ? `event:${hit.id}` : null;
+  if (hit.type === 'file') {
+    const path = hit.id.replace(/#\d+$/, '');
+    return pack.has(path) ? path : null;
+  }
+  return null;
 }
 
 const oneLine = (s: string): string => s.replace(/\s+/g, ' ').trim();
@@ -59,22 +95,39 @@ export function renderRecalled(hits: readonly MemoryHit[]): string {
  * RECALL_HITS of them in memory_search's order.
  */
 export async function recallFor(sql: Db, i: { agentId: string; domain: string; text: string; seen?: Iterable<string>;
-  pack?: readonly string[]; threadId?: string | null }): Promise<Recall> {
+  pack?: readonly string[]; threadId?: string | null; explain?: RecallExplain }): Promise<Recall> {
   if (i.text.trim() === '') return NO_RECALL;
   const seen = new Set(i.seen ?? []);
+  const prior = i.explain ? new Set(seen) : null;
   const pack = new Set(i.pack ?? []);
   const scope = sessionScope({ agentId: i.agentId, domain: i.domain });
   const hits: MemoryHit[] = [];
+  const skip = (hit: MemoryHit, reason: RecallSkip, item?: string): void => {
+    i.explain?.skipped.push(item === undefined ? { hit, reason } : { hit, reason, item });
+  };
   for (let offset = 0; hits.length < RECALL_HITS; offset += PAGE) {
     const page = await memorySearch(sql, scope, i.text, PAGE, offset);
     for (const h of page) {
-      if (seen.has(h.id) || inPack(h, pack) || (h.type === 'message' && h.thread_key === (i.threadId ?? null))) continue;
+      if (seen.has(h.id)) {
+        if (prior?.has(h.id)) skip(h, 'recalled-earlier');
+        continue;
+      }
+      const item = packItem(h, pack);
+      if (item !== null) {
+        skip(h, 'pack', item);
+        continue;
+      }
+      if (h.type === 'message' && h.thread_key === (i.threadId ?? null)) {
+        skip(h, 'own-thread');
+        continue;
+      }
       seen.add(h.id);
       hits.push(h);
       if (hits.length === RECALL_HITS) break;
     }
     if (page.length < PAGE) break;
   }
+  i.explain?.hits.push(...hits);
   return { block: renderRecalled(hits), ids: hits.map((h) => h.id) };
 }
 
@@ -146,9 +199,10 @@ async function namedPairs(sql: Db, paths: string[]) {
 
 /** An owner turn's recall: the thread's earlier recalls and its pack left out (P9). */
 export async function turnRecall(sql: Db, i: { threadId: string; agentId: string; domain: string; messageId: string; text: string;
-  pack: readonly string[]; clock?: { now: Date; zone: string } }): Promise<Recall> {
+  pack: readonly string[]; clock?: { now: Date; zone: string }; explain?: RecallExplain }): Promise<Recall> {
   const seen = new Set(await recalledInThread(sql, i));
-  const scope = { agentId: i.agentId, domain: i.domain, text: i.text, threadId: i.threadId };
+  const scope = { agentId: i.agentId, domain: i.domain, text: i.text, threadId: i.threadId,
+    ...(i.explain ? { explain: i.explain } : {}) };
   if (!i.clock || i.agentId !== 'main') return recallFor(sql, { ...scope, seen, pack: i.pack });
 
   const { now, zone } = i.clock;
@@ -167,8 +221,24 @@ export async function turnRecall(sql: Db, i: { threadId: string; agentId: string
   const pairs = await namedPairs(sql, named.map((p) => p.path));
   const profiles = [...named, ...pairs].filter((p) => !i.pack.includes(p.path));
   const newlyNamed = profiles.filter((p) => !seen.has(p.id));
+  const earlier = i.explain ? [...seen] : [];
   const hits = await recallFor(sql, { ...scope, seen,
     pack: [...i.pack, ...profiles.map((p) => p.path), ...events.map((x) => x.id), ...journal.map((x) => x.id)] });
+  if (i.explain) {
+    // recallFor saw one pack: name the part of it each skipped hit was in (the frozen pack's own items first).
+    const frozen = new Set(i.pack);
+    const profilePaths = new Set(profiles.map((p) => p.path));
+    const todayIds = new Set(events.map((x) => x.id));
+    for (const s of i.explain.skipped) {
+      if (s.reason !== 'pack' || s.item === undefined || packItem(s.hit, frozen) !== null) continue;
+      s.reason = profilePaths.has(s.item) ? 'profiles' : todayIds.has(s.item) ? 'today' : 'journal';
+    }
+    i.explain.turn = { day, earlier,
+      profiles: profiles.map((p) => ({ ...p, shown: newlyNamed.includes(p) })),
+      today: events.map((x) => ({ id: x.id, key: `today:${x.id}`, at: x.at, source: x.source, author: x.author, text: x.text,
+        shown: fresh.includes(x) })),
+      journal: journal.map((j) => ({ id: j.id, key: key(j), text: j.text, shown: updates.includes(j) })) };
+  }
   const block = (rows: typeof events, entries: typeof journal, people: typeof profiles) => [
     people.length ? ['<profiles>', ...people.map((p) => p.text), '</profiles>'].join('\n') : '',
     entries.length ? ['<journal>', ...entries.map((j) => `[${j.id}] ${j.text}`), '</journal>'].join('\n') : '',

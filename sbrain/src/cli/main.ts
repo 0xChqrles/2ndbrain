@@ -20,6 +20,9 @@ units:     serve [--connectors]   every module in one process (D-113): proxy, ga
            cockpit pair | devices | revoke <id>   pair a phone with the web cockpit (a one-time link, 10 min), list
                             or revoke paired devices (M3; served by sbrain serve on 127.0.0.1:8792, SBRAIN_WEB=off
                             turns it off; expose it with tailscale serve)
+           cockpit web      the web cockpit alone, without serve's workers: explore memory, its history and the
+                            recall inspector (Knowledge, issue #103) with the autonomous workers stopped. Same
+                            address (SBRAIN_WEB_HOST / SBRAIN_WEB_PORT); stop serve first, they share the port
 commands:  migrate     apply pending SQL migrations (credential: db-url)
            trace <id> [--json] [--full]   one chronological timeline of everything linked to an event,
                             proposal, raw_inbound or session id (or a unique prefix, ≥ 8 hex digits): deliveries,

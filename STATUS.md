@@ -1,6 +1,6 @@
 # Status
 
-_Last updated: 2026-12-14 (daily memory and retrospectives, D-387 to D-404). Previous update: 2026-12-11 (spec v2; the owner's location from the iPhone, OwnTracks, D-385, D-386; WhatsApp read-only on the owner's number, D-368, D-369; step 5 "Email and calendar" built, D-364 to D-367; the owner's Claude.ai and ChatGPT data exports imported and absorbed, D-362, D-363; the owner's Bear notes as a source, D-360; the daily brief lists only what is for the owner, D-359; the daily brief readable, in French, D-358; knowledge/ synced with the owner's private remote, D-357; §16 step 2 merged, step 3 in progress on the owner's VPS, step 4 "Engine pool" and step 4b "Memory and sessions" built, waiting for the owner's live checks; next: step 5)_
+_Last updated: 2026-12-14 (the web cockpit's Knowledge section, issue #103, D-406 to D-411; daily memory and retrospectives, D-387 to D-405). Previous update: 2026-12-11 (spec v2; the owner's location from the iPhone, OwnTracks, D-385, D-386; WhatsApp read-only on the owner's number, D-368, D-369; step 5 "Email and calendar" built, D-364 to D-367; the owner's Claude.ai and ChatGPT data exports imported and absorbed, D-362, D-363; the owner's Bear notes as a source, D-360; the daily brief lists only what is for the owner, D-359; the daily brief readable, in French, D-358; knowledge/ synced with the owner's private remote, D-357; §16 step 2 merged, step 3 in progress on the owner's VPS, step 4 "Engine pool" and step 4b "Memory and sessions" built, waiting for the owner's live checks; next: step 5)_
 
 ## Phase: M0–M4 built (MVP) → spec v2, efficiency first (2026-12-04) → §16 step 2 "Unblock" merged (PR #82) → step 3 "Real VPS" in progress → step 4 "Engine pool" built → step 4b "Memory and sessions" built → step 5 "Email and calendar" next
 
@@ -25,6 +25,21 @@ _Last updated: 2026-12-14 (daily memory and retrospectives, D-387 to D-404). Pre
 **Next: the owner's Google Cloud project and sign-ins for step 5 (built, below), then step 6.** In parallel, the owner finishes step 3 (the VPS is being
 provisioned, Q4; Tailscale and deploy per `deploy/README.md`) and runs the live checks of steps 2, 4 and 4b below
 there, on the real accounts. Step 4b ships as one PR from branch `main-agent-memory`.
+
+### Knowledge section in the web cockpit (2026-12-14, issue #103, D-406 to D-411, migration 0049)
+
+The web cockpit gains `/knowledge` (INTERFACE §11.1). It lets the owner search and browse memory, follow citations to
+their records, resolve identities through stored bindings, and see relationships, timelines, history and the rebuild
+candidate. The recall inspector runs `turnRecall` itself, in a transaction that always rolls back. The owner can flag
+an entry or correct it: corrections are owner commits through To check and `commitPaths`, or `correctClaim` with
+channel `web`. Branch `knowledge-explorer`. Covered by `test/knowledge.{explore,relations,recall,feedback,fixture}.test.ts`
+on synthetic fixtures (release example, empty, project-only, multilingual): grouped search, conflicting dates,
+third-party reports, namesakes, a renamed profile, unavailable and erased evidence, inspector parity with an agent turn,
+read-only checks, candidate isolation, conflicts, curator merges, export → import and forget; `test/knowledge.web.test.ts`
+walks the release example end to end over HTTP with no workers (state kept in every link, CSP, labels, every GET
+read-only). `sbrain cockpit web` serves
+the section with the workers stopped (D-411). [UNVERIFIED] Use on the real instance, on a phone, and the speed of a
+broad search over a large index.
 
 ### French memory (2026-12-14, D-404, no migration)
 

@@ -89,9 +89,13 @@ export async function buildPeople(wt: string, previous: Map<string, string>, peo
   });
   for (const { o, person } of leads) if (person && !accounts.has(person.ids[0]!)) create(clean(o.subject), person.ids);
   for (const { o, person } of leads) {
-    const matches = names.get(personSlug(o.subject));
-    if (!person && matches && matches.size > 1) continue; // still available to the global review
-    const subject = person ? accounts.get(person.ids[0]!)! : matches?.values().next().value ?? create(clean(o.subject), []);
+    const title = clean(o.subject);
+    const slug = personSlug(title);
+    const matches = names.get(slug);
+    // D-401. A retained filename can outlive a change of title. A path alone
+    // cannot identify the person. Leave ambiguous mentions for the global review.
+    if (!person && (matches ? matches.size > 1 : occupied.has('people/' + slug + '.md'))) continue;
+    const subject = person ? accounts.get(person.ids[0]!)! : matches?.values().next().value ?? create(title, []);
     subject.material.push({ ids: o.evidence.map((e) => e.id), date: o.evidence[0]!.at.toISOString(), source: o.source,
       kind: person ? 'account evidence' : 'possible mention', text: o.text });
   }

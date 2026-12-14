@@ -363,7 +363,8 @@ The 24-hour delay on directives confirmed from Telegram and the `clean_chain` re
 - **Third-party reports and Instagram (D-401).** A relevant report by one person about another belongs
   with the person discussed. Preserve speaker attribution, the date and uncertainty. The profile builder marks
   evidence exclusively from other speakers or uncertain sources as indirect. Keep a citation to the original
-  message. When several profiles have the same title, leave unresolved mentions to the retrospective.
+  message. Leave unresolved mentions to the retrospective when several profiles have the same title
+  or a mention matches only a reserved filename without a matching title or alias (D-405).
   Import Instagram message JSON as historical text with conversation-local speaker labels. Do not bind a
   display name to a sender account. Treat shared captions as quoted material. Skip unsent and textless
   records. [UNVERIFIED] Export coverage and semantic matching across sources.

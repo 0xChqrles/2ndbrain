@@ -35,6 +35,34 @@ it.skipIf(!TEST_DB_URL)('reads split Instagram JSON, preserves text attribution 
   } finally { rmSync(tmp, { recursive: true, force: true }); await db.drop(); }
 });
 
+it('defers a filename-only match without blocking other evidence or duplicating the renamed person', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sbrain-rename-'));
+  const id = randomUUID();
+  const previous = new Map([['people/sam.md', 'sbrain-entity: ' + id + '\n# Sam Martin']]);
+  const people = new Map([[id, { ids: [id], names: ['Sam Martin'], apps: ['telegram'] }]]);
+  const rows: RecordRow[] = ['Sam travels', 'Sam Martin gardens', 'Jo runs'].map((text) => ({
+    id: randomUUID(), at: new Date(), author: null, direction: 'out', origin: 'owner', speaker: null,
+    connector: 'instagram_export', source: 'ig', text, thread: 'x', title: null, note: null, kind: 'im', forwarded: false,
+  }));
+  const observations = rows.map((r, i) => ({ topic: 'activity', subject: ['Sam', 'Sam Martin', 'Jo'][i]!,
+    source: r.source, text: r.text, person: undefined, evidence: [{ id: r.id, at: r.at, author: 'owner' }] }));
+  try {
+    const count = await buildPeople(dir, previous, people, rows, observations, '', async (page) => {
+      expect(JSON.stringify(page.input)).not.toContain('Sam travels');
+      return page.schema.parse({ memories: rows.slice(1).map((r, i) => ({
+        subject: i + 1, evidence: [i + 1], heading: 'Essentials', text: r.text, inferred: false,
+      })) });
+    });
+    expect(count).toBe(2);
+    const sam = readFileSync(join(dir, 'people/sam.md'), 'utf8');
+    expect(sam).toContain('sbrain-entity: ' + id + '\n# Sam Martin');
+    expect(sam).toContain('Sam Martin gardens · evidence ' + rows[1]!.id);
+    expect(sam).not.toContain(rows[0]!.id);
+    expect(readFileSync(join(dir, 'people/jo.md'), 'utf8')).toContain('sbrain-mention: ' + rows[2]!.id);
+    expect(observations[0]!.text).toBe('Sam travels');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 it('keeps a report about Sam from Jo on Sam’s profile even if the extractor suggests Jo’s account', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'sbrain-report-'));
   const id = randomUUID(), a = randomUUID(), b = randomUUID();
